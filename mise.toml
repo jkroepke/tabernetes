@@ -11,8 +11,8 @@
 # and fixing whatever k8s/patch.go complains about.
 
 [tools]
-go = "1.27.3"
-node = "26.13.0"
+go = "1.27.4"
+node = "26.13.1"
 
 [env]
 # renovate: github-tags=kubernetes/kubernetes
@@ -21,6 +21,9 @@ NODE_IMAGE = "ghcr.io/jkroepke/tabernetes"
 # The shell of the terminal, vendored into the Kubernetes checkout by k8s/patch.go.
 # renovate: go=mvdan.cc/sh/v3
 MVDAN_SH_VERSION = "v3.14.1"
+# The image whose busybox runs the start that web/jit.mjs records.
+# renovate: docker=alpine
+JIT_ROOT_IMAGE = "alpine:3.22"
 
 [tasks.checkout]
 description = "Clone Kubernetes at KUBERNETES_VERSION into .build/kubernetes"
@@ -49,7 +52,7 @@ touch .build/kubernetes/.patched
 [tasks.wasm]
 description = "Build dist/tabernetes.wasm.zst"
 depends = ["patch"]
-sources = [".build/kubernetes/.patched", "k8s/build.sh"]
+sources = [".build/kubernetes/.patched", "k8s/build.sh", "k8s/snapshot.mjs", "web/src/fs.js"]
 outputs = ["dist/tabernetes.wasm.zst", ".build/wasm_exec.js"]
 run = '''
 mkdir -p dist
@@ -69,7 +72,7 @@ node -e '
 '''
 
 [tasks.vm]
-description = "Build the kernel, init and BIOS that v86 boots into dist/vm/"
+description = "Build the kernel and init that v86 boots into dist/vm/"
 run = '''
 # docker builds them (vm/Dockerfile) only when vm/ changed.
 out=dist/vm
@@ -95,6 +98,9 @@ out="$(cd dist && pwd)"
 # uses the node image of that release, everything else uses latest.
 image="$NODE_IMAGE:latest"
 if [ -n "${TABERNETES_VERSION:-}" ]; then image="$NODE_IMAGE:${TABERNETES_VERSION#v}"; fi
+# uname -r shows the release; the binary is the same for every release (CI
+# caches it), so the bundle hands the version to it (k8s/tabernetes/uname.go).
+version="${TABERNETES_VERSION:-dev}"
 cp .build/wasm_exec.js web/src/wasm_exec.js
 # Go reads the wall clock from Date.now(), in whole milliseconds, so two
 # events in the same millisecond get the same name. performance.now() is
@@ -112,6 +118,7 @@ cd web
 npm ci --no-audit --no-fund
 npx esbuild src/index.js --bundle --minify --format=esm --target=es2022 \
   --define:TABERNETES_IMAGE="\"$image\"" \
+  --define:TABERNETES_VERSION="\"$version\"" \
   --define:V86_VERSION="\"$(node -p 'require("./node_modules/v86/package.json").version')\"" \
   --outfile="$out/tabernetes.js"
 # The zstd decoder runs in a worker, so that the page does not freeze.
@@ -120,13 +127,32 @@ npx esbuild src/unzstd.js --bundle --minify --format=iife --target=es2022 --outf
 npx esbuild src/gpuworker.js --bundle --minify --format=iife --target=es2022 --outfile="$out/gpuworker.js"
 # The control plane runs in a shared worker, so that all tabs of the page join
 # one cluster (k8s/tabernetes/tabs.go).
-npx esbuild src/cluster.js --bundle --minify --format=iife --target=es2022 --outfile="$out/cluster.js"
+npx esbuild src/cluster.js --bundle --minify --format=iife --target=es2022 \
+  --define:TABERNETES_VERSION="\"$version\"" --outfile="$out/cluster.js"
 # Container images on the tab node run in v86, an x86 emulator, one worker per
 # pod. v86 imports node modules only when it runs in Node.js.
 npx esbuild src/vmworker.js --bundle --minify --format=iife --target=es2022 \
   --external:crypto --external:node:crypto --external:fs --external:node:fs/promises --external:perf_hooks \
   --outfile="$out/vmworker.js"
 cp node_modules/v86/build/v86.wasm "$out/v86.wasm"
+# The JIT modules of the kernel of the pods (web/jit.mjs, vm.js) and the state
+# of their booted VM (vmstate.js), for this v86 and this kernel. The page
+# passes the URLs as data-vm-jit and data-vm-state; without them the pods
+# start without the modules, and the first pod boots the kernel. The start that it records runs a busybox shell of
+# Alpine (linux/386; docker only exports the files, so no emulation).
+root="../.build/jitroot-$(echo "$JIT_ROOT_IMAGE" | tr ":/" "__").tar"
+if [ ! -f "$root" ] && command -v docker > /dev/null; then
+  mkdir -p ../.build
+  c="$(docker create --platform linux/386 "$JIT_ROOT_IMAGE")"
+  docker export "$c" > "$root.part" && mv "$root.part" "$root"
+  docker rm "$c" > /dev/null
+fi
+if [ -f "$root" ]; then
+  node jit.mjs ../dist/vm "$root" "$out/jit.bin" "$out/vmstate.bin"
+else
+  echo "no docker: dist/jit.bin and dist/vmstate.bin are missing, pods start without the JIT modules and the state of the kernel" >&2
+  rm -f "$out/jit.bin" "$out/vmstate.bin"
+fi
 cp node_modules/@xterm/xterm/css/xterm.css "$out/xterm.css"
 # The service worker of "proxy <port>". The page serves it as
 # /tabernetes-proxy/sw.js, its scope is /tabernetes-proxy/ (web/src/proxy.js).
@@ -146,19 +172,14 @@ tar -czf .build/tabernetes.tar.gz --exclude .sum -C dist .
 '''
 
 [tasks.test]
-description = "Run the control plane, shell and VM input tests; vet the node agent"
+description = "Run the control plane, shell and VM init tests; vet the node agent"
 depends = ["patch"]
 dir = "{{config_root}}/.build/kubernetes"
 run = """
 go test ./cmd/tabernetes/etcdshim/
 GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./cmd/tabernetes/
-if [ "$(go env GOOS)" = linux ]; then
-  go -C {{config_root}}/vm test -race ./init
-else
-  go -C {{config_root}}/vm test -race ./init/input.go ./init/protocol.go ./init/input_test.go
-fi
+node --test {{config_root}}/vm/test/*.test.mjs
 GOOS=linux go -C {{config_root}}/node/agent vet ./...
-GOOS=linux GOARCH=386 go -C {{config_root}}/vm vet ./...
 """
 
 [tasks.node-image]

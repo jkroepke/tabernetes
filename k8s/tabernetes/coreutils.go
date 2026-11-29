@@ -37,7 +37,7 @@ func init() {
 		"base64": base64Cmd, "cat": cat, "cut": cut, "env": env, "free": free, "grep": grep,
 		"head": head, "ls": ls, "mkdir": mkdir, "rm": rm, "seq": seq, "sleep": sleepCmd,
 		"sort": sortCmd, "tail": tail, "tee": tee, "touch": touch, "tr": tr,
-		"uniq": uniq, "vi": viCmd, "vim": viCmd, "wc": wc, "wget": wget, "xargs": xargs,
+		"uname": uname, "uniq": uniq, "vi": viCmd, "vim": viCmd, "wc": wc, "wget": wget, "xargs": xargs,
 	}
 }
 
@@ -682,7 +682,11 @@ func seq(_ context.Context, hc interp.HandlerContext, args []string, _ interp.Ex
 		return fail(hc, 1, "seq: step must not be 0")
 	}
 	for i := first; (step > 0 && i <= last) || (step < 0 && i >= last); i += step {
-		fmt.Fprintln(hc.Stdout, i)
+		// A failed write ends seq, like SIGPIPE: Ctrl-C, or "| head" that
+		// read enough.
+		if _, err := fmt.Fprintln(hc.Stdout, i); err != nil {
+			return interp.ExitStatus(1)
+		}
 	}
 	return nil
 }

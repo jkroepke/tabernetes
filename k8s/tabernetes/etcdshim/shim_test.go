@@ -1,6 +1,7 @@
 package etcdshim
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"testing"
@@ -55,6 +56,44 @@ func TestWatch(t *testing.T) {
 	t.Logf("txn ok=%v err=%v", tx.Succeeded, err)
 }
 
+// A txn is all or nothing: one that fails writes nothing, also when it
+// fails after a put.
+func TestTxnAtomic(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go Serve(l)
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{l.Addr().String()}, DialTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err = c.Txn(ctx).Then(clientv3.OpPut("/x", "1"), clientv3.OpPut("/y", "2", clientv3.WithLease(999))).Commit()
+	if err == nil {
+		t.Fatal("a put with an unknown lease worked")
+	}
+	r1, err := c.Put(ctx, "/z", "3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := c.Get(ctx, "/", clientv3.WithPrefix()); err != nil || len(r.Kvs) != 1 {
+		t.Fatalf("keys after the failed txn: %v, %v", r.Kvs, err)
+	}
+	// The compares of a nested txn see the store before the txn, as in etcd.
+	tx, err := c.Txn(ctx).If(clientv3.Compare(clientv3.Version("/z"), "=", 1)).Then(
+		clientv3.OpPut("/z", "4"),
+		clientv3.OpTxn([]clientv3.Cmp{clientv3.Compare(clientv3.Version("/z"), "=", 1)}, []clientv3.Op{clientv3.OpPut("/n", "ok")}, nil),
+	).Commit()
+	if err != nil || !tx.Succeeded || tx.Header.Revision != r1.Header.Revision+1 {
+		t.Fatalf("nested txn: %+v, %v", tx, err)
+	}
+	if r, _ := c.Get(ctx, "/n"); len(r.Kvs) != 1 {
+		t.Fatal("the nested txn took the wrong branch")
+	}
+}
+
 func TestSnapshot(t *testing.T) {
 	s := newStore()
 	s.mu.Lock()
@@ -90,8 +129,29 @@ func TestSnapshot(t *testing.T) {
 	if got := r.rangeKeys([]byte("/"), []byte("0")); len(got) != 2 {
 		t.Fatalf("keys %v", got)
 	}
+	// A snapshot from the records of the last one is the same as a new one.
+	s.mu.Lock()
+	_, cache := s.snapState().encode(nil)
+	s.rev++
+	s.put(s.rev, []byte("/a"), []byte("5"), 0)
+	cached, _ := s.snapState().encode(cache)
+	s.mu.Unlock()
+	if !bytes.Equal(cached, s.snapshot()) {
+		t.Fatal("the snapshot from the cache differs")
+	}
 	if err := r.restore([]byte("tbs1\x05")); err == nil {
 		t.Fatal("a cut snapshot restored")
+	}
+	w, err := Without(s.snapshot(), "/c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = newStore()
+	if err := r.restore(w); err != nil {
+		t.Fatal(err)
+	}
+	if r.current("/c") != nil || r.current("/a") == nil || r.rev != s.rev {
+		t.Fatalf("Without: /c %v, /a %v, rev %d", r.current("/c"), r.current("/a"), r.rev)
 	}
 }
 
@@ -134,4 +194,61 @@ func TestSaveLoop(t *testing.T) {
 	s.del(s.rev, "/registry/pods/default/a")
 	s.mu.Unlock()
 	saved(true, "a deleted pod")
+}
+
+// TestClient checks the in-process client: writes, reads, a watch, a lease
+// and that a write copies the value of the caller.
+func TestClient(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := Start(l, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := srv.Client()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if eps := c.Endpoints(); len(eps) != 1 {
+		t.Fatalf("endpoints %v", eps)
+	}
+	if st, err := c.Status(ctx, c.Endpoints()[0]); err != nil || st.Version == "" {
+		t.Fatalf("status %v %v", st, err)
+	}
+	w := c.Watch(ctx, "/a/", clientv3.WithPrefix())
+	val := []byte("1")
+	r, err := c.Put(ctx, "/a/x", string(val))
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := []byte("v")
+	tx, err := c.Txn(ctx).Then(clientv3.OpPut("/a/y", string(buf))).Commit()
+	if err != nil || !tx.Succeeded {
+		t.Fatal(err)
+	}
+	buf[0] = 'X'
+	g, err := c.KV.Get(ctx, "/a/", clientv3.WithPrefix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Kvs) != 2 || string(g.Kvs[1].Value) != "v" || g.Header.Revision != r.Header.Revision+1 {
+		t.Fatalf("get %v", g.Kvs)
+	}
+	got := 0
+	for got < 2 {
+		select {
+		case resp := <-w:
+			got += len(resp.Events)
+		case <-ctx.Done():
+			t.Fatalf("watch got %d events", got)
+		}
+	}
+	lease, err := c.Grant(ctx, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.KeepAliveOnce(ctx, lease.ID); err != nil {
+		t.Fatal(err)
+	}
 }

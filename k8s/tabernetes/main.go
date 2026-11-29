@@ -19,7 +19,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	etcdkube "go.etcd.io/etcd/client/v3/kubernetes"
 
+	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/apiserver/pkg/storage/storagebackend"
+	"k8s.io/apiserver/pkg/storage/storagebackend/factory"
 	"k8s.io/client-go/rest"
 	logsapi "k8s.io/component-base/logs/api/v1"
 
@@ -96,6 +100,15 @@ func boot() (*cluster, error) {
 	} else {
 		c = newCluster()
 	}
+	// A first visit starts from the cluster that the build booted
+	// (seed.go): its objects without its PKI.
+	seed := (*savedState)(nil)
+	if st == nil {
+		seed = loadSeed()
+	} else {
+		js.Global().Delete("tabernetesSeed")
+	}
+	makeSeed := js.Global().Get("tabernetesMakeSeed")
 	cfg, err := os.ReadFile(p("admin.kubeconfig"))
 	must(err)
 	must(os.MkdirAll("/root/.kube", 0o755))
@@ -114,10 +127,23 @@ func boot() (*cluster, error) {
 		Ready:    booted,
 		Volatile: []string{"/registry/leases/", "/registry/masterleases/", "/registry/peerserverleases/"},
 	}
-	if st != nil {
+	switch {
+	case st != nil:
 		opts.Snapshot = st.Etcd
+	case seed != nil:
+		opts.Snapshot = seed.Etcd
 	}
-	go func() { must(etcdshim.ServeWith(l, opts)) }()
+	if makeSeed.Type() == js.TypeFunction {
+		opts.Save = seedSaver(makeSeed)
+	}
+	shim, err := etcdshim.Start(l, opts)
+	must(err)
+	go func() { must(shim.Serve(l)) }()
+	// kube-apiserver calls the shim directly instead of over gRPC (one
+	// connection per resource, ~0.5 s of the boot).
+	factory.InProcessClient = func(storagebackend.TransportConfig) (*etcdkube.Client, error) {
+		return shim.Client(), nil
+	}
 
 	status("starting kube-apiserver")
 	apiserver := run("kube-apiserver", app.NewAPIServerCommand(), apiserverArgs())
@@ -125,17 +151,21 @@ func boot() (*cluster, error) {
 		return nil, fmt.Errorf("kube-apiserver did not get ready: %w", err)
 	}
 	if st != nil {
+		// The paired docker nodes stay (join --keep): the tabs dial them again.
+		if err := loadPairings(context.Background()); err != nil {
+			return nil, fmt.Errorf("reading the paired nodes: %w", err)
+		}
 		status("removing the nodes of your last visit")
 		if err := dropOldNodes(context.Background()); err != nil {
 			return nil, fmt.Errorf("removing the old nodes: %w", err)
 		}
 	}
 
-	startControllers()
-
 	// A restored cluster has its addons, maybe changed by the user. It gets
 	// them again only when this build brings other ones.
 	switch {
+	case st == nil && seed != nil:
+		// the seed has them
 	case st == nil:
 		status("installing addons")
 		if err := installAddons(context.Background(), false); err != nil {
@@ -149,6 +179,17 @@ func boot() (*cluster, error) {
 			status("the addons are not up to date: " + err.Error())
 		}
 	}
+	// The controllers start after the addons, which need none of them, and
+	// a moment after the cluster is ready: their start takes the CPU for
+	// ~1.5 s, and Go in Wasm has no preemption. First the tab that waits
+	// for the cluster opens its session and shows the prompt (~0.8 s sooner
+	// on the first visit than when they shared the CPU with the addons).
+	if makeSeed.Type() == js.TypeFunction {
+		// The seed is the cluster before the controllers ran.
+		close(booted)
+		return c, nil
+	}
+	startControllers(250 * time.Millisecond)
 	close(booted)
 	status("ready")
 	current = c
@@ -223,8 +264,31 @@ func apiserverArgs() []string {
 	}
 }
 
-func startControllers() {
+// startControllers starts kube-controller-manager and kube-scheduler after
+// a delay. The status lines come at once: later ones would end up below the
+// prompt.
+func startControllers(after time.Duration) {
 	status("starting kube-controller-manager")
+	status("starting kube-scheduler")
+	time.AfterFunc(after, runControllers)
+}
+
+func runControllers() {
+	// The scheduler first: it is ready ~0.3 s after its start when it has the
+	// thread to itself, but took ~2.5 s while the controller-manager started
+	// beside it, and a pod created at the prompt waited for it. The
+	// controller-manager waits for it, at most 5 s.
+	scheduler := runScheduler()
+	if err := waitServing("https://127.0.0.1:10259/readyz", scheduler); err != nil {
+		fmt.Fprintln(os.Stderr, "tabernetes: kube-scheduler is not ready:", err)
+	}
+	// the provisioner of the StorageClass standard (provision.go), after the
+	// controllers have started and the first pods of a visitor
+	time.AfterFunc(8*time.Second, func() {
+		if err := runProvisioner(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, "tabernetes: provisioner:", err)
+		}
+	})
 	run("kube-controller-manager", cmapp.NewControllerManagerCommand(), []string{
 		"--kubeconfig=" + p("controller-manager.kubeconfig"),
 		"--authentication-kubeconfig=" + p("controller-manager.kubeconfig"),
@@ -236,18 +300,39 @@ func startControllers() {
 		"--cluster-signing-key-file=" + p("ca.key"),
 		"--root-ca-file=" + p("ca.crt"),
 		"--service-account-private-key-file=" + p("sa.key"),
-		"--use-service-account-credentials=true",
+		// All controllers use the client of the controller-manager (the
+		// binding tabernetes:kube-controller-manager in addons/bootstrap.yaml),
+		// not a service account and a token each: ~40 clients, tokens and TLS
+		// connections less while the controllers start, right after the
+		// prompt. Measured in headless Chromium (kubectl run 1.5 s after the
+		// prompt, 14 rounds): run -> start message ~1.4 s -> 0.3-0.8 s.
+		"--use-service-account-credentials=false",
+		// The client of the controller-manager waits to stay under 20
+		// requests per second (burst 30). With a service account and a
+		// token for each of its ~40 controllers, that alone took ~5 s on the
+		// first visit, idle time in which no controller ran: no pod CIDR
+		// for the node, no default service account, the not-ready taint.
+		// kubectl run failed or waited. All of it runs in this process,
+		// there is nothing to protect.
+		"--kube-api-qps=1000",
+		"--kube-api-burst=1000",
 		"--controllers=*,bootstrapsigner,tokencleaner",
 		"--allocate-node-cidrs=true",
 		"--cluster-cidr=" + clusterCIDR,
 		"--service-cluster-ip-range=" + serviceCIDR,
 		"--leader-elect=false",
 		"--profiling=false",
+		// A pause of 20-40 ms between the starts of the ~40 controllers.
+		// Go in Wasm gives the JavaScript event loop a turn only when no
+		// goroutine can run; without a pause the start was ~2 s of solid
+		// CPU after the prompt, and a kubectl run typed then waited for it.
+		"--controller-start-interval=20ms",
 		"--v=1",
 	})
+}
 
-	status("starting kube-scheduler")
-	run("kube-scheduler", schedapp.NewSchedulerCommand(), []string{
+func runScheduler() <-chan error {
+	return run("kube-scheduler", schedapp.NewSchedulerCommand(), []string{
 		"--kubeconfig=" + p("scheduler.kubeconfig"),
 		"--authentication-kubeconfig=" + p("scheduler.kubeconfig"),
 		"--authorization-kubeconfig=" + p("scheduler.kubeconfig"),
@@ -264,14 +349,30 @@ func startControllers() {
 func waitReady(c *cluster, url string, exited <-chan error) error {
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(c.ca.caPEM)
+	return poll(url, &tls.Config{RootCAs: pool}, c.adminToken, bootTimeout, exited)
+}
+
+// waitServing waits for /readyz of a component that serves with a
+// self-signed certificate (kube-scheduler). The connection never leaves the
+// process, and /readyz needs no login.
+func waitServing(url string, exited <-chan error) error {
+	return poll(url, &tls.Config{InsecureSkipVerify: true}, "", 5*time.Second, exited)
+}
+
+// poll asks url every 100 ms until it answers 200, the component exits or
+// timeout passes.
+func poll(url string, tlsConfig *tls.Config, token string, timeout time.Duration, exited <-chan error) error {
 	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: pool},
+		TLSClientConfig: tlsConfig,
 		DialContext:     (&net.Dialer{}).DialContext, // force Go networking instead of fetch()
 	}}
-	deadline := time.After(bootTimeout)
+	defer hc.CloseIdleConnections()
+	deadline := time.After(timeout)
 	for {
 		req, _ := http.NewRequest(http.MethodGet, url+"?verbose", nil)
-		req.Header.Set("Authorization", "Bearer "+c.adminToken)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
 		resp, err := hc.Do(req)
 		if err == nil {
 			body, _ := io.ReadAll(resp.Body)
@@ -291,7 +392,7 @@ func waitReady(c *cluster, url string, exited <-chan error) error {
 		case exitErr := <-exited:
 			return exitErr
 		case <-deadline:
-			return fmt.Errorf("no answer after %v: %w", bootTimeout, err)
+			return fmt.Errorf("no answer after %v: %w", timeout, err)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -316,6 +417,17 @@ func promise(fn func() (any, error)) js.Value {
 }
 
 func main() {
+	// The build (k8s/snapshot.mjs) saves the heap at this point, after the
+	// init of all packages, and the page starts from that. The sleep hands
+	// control back to JavaScript, with nothing else left to run. In the page
+	// the timer of the sleep is long gone, so main goes on at once.
+	if js.Global().Get("tabernetesSnapshot").Truthy() {
+		time.Sleep(100 * time.Millisecond)
+	}
+	// Every start from the snapshot has the random seeds of the build. The
+	// names that Kubernetes generates (pods of a ReplicaSet, ...) come from
+	// util/rand, seeded with the clock during init: seed it again.
+	utilrand.Seed(time.Now().UnixNano())
 	// The allocation profiler takes a stack trace now and then. When that
 	// happens in runtime.beforeIdle, the js/wasm runtime cannot unwind the
 	// stack and dies with "invalid runtime symbol table". Nobody profiles
@@ -330,112 +442,101 @@ func main() {
 		status = func(s string) { cb.Invoke(s) }
 	}
 
-	// tabernetesRole "tab": the control plane runs in a SharedWorker, this
-	// tab joins it (tabs.go). Otherwise this instance boots the control plane,
-	// in a tab of its own or in the worker.
-	if r := js.Global().Get("tabernetesRole"); r.Type() == js.TypeString {
-		role = r.String()
-	}
-	var c *cluster
+	// This instance boots the control plane, in the SharedWorker
+	// (web/src/cluster.js) or in a tab without one. Every tab opens a session
+	// on it (openTab, session.go): its shell, kubectl and its node.
 	ready := promise(func() (any, error) {
-		var err error
-		if role == "tab" {
-			c, err = follow(js.Global().Get("tabernetesCluster"))
-		} else {
-			c, err = boot()
-			// a tab that runs the control plane itself is a node too; the
-			// SharedWorker has no document and is none
-			if err == nil && js.Global().Get("document").Truthy() {
-				go registerTab()
-			}
-		}
+		// The boot allocates a lot of short-lived garbage. Collect less
+		// often while it runs: the prompt comes ~0.1-0.25 s sooner, and the
+		// memory of the control plane grows ~35 MiB (260 -> 295 MiB).
+		gc := debug.SetGCPercent(400)
+		defer debug.SetGCPercent(gc)
+		_, err := boot()
 		return nil, err
 	})
 	api.Set("ready", ready)
 
-	// shell(src: string, write: (s: string) => void, builtins: {[name]: (args, {write, stdin}) => Promise}): Promise<number>
-	sh := newShell()
-	api.Set("shell", js.FuncOf(func(this js.Value, a []js.Value) any {
-		src, out, builtins := a[0].String(), a[1], js.Undefined()
-		if len(a) > 2 {
-			builtins = a[2]
-		}
-		return promise(func() (any, error) { return sh.run(src, out, builtins), nil })
-	}))
-	// incomplete(src: string): boolean, true while src needs more lines
-	api.Set("incomplete", js.FuncOf(func(this js.Value, a []js.Value) any { return incomplete(a[0].String()) }))
-	// commands(): {tools: string[], builtins: string[]} for the help text
-	api.Set("commands", js.FuncOf(func(js.Value, []js.Value) any { return commands() }))
-	// rawMode(): boolean, true while a full screen program (vi) wants every key
-	api.Set("rawMode", js.FuncOf(func(js.Value, []js.Value) any { return tty.raw.Load() }))
-	// input(data: string) passes keys to a raw mode program
-	api.Set("input", js.FuncOf(func(this js.Value, a []js.Value) any { tty.input(a[0].String()); return nil }))
-	// resize(cols: number, rows: number) tells programs the terminal size
-	api.Set("resize", js.FuncOf(func(this js.Value, a []js.Value) any { tty.resize(a[0].Int(), a[1].Int()); return nil }))
-	// complete(line: string, builtins: string[]): Promise<{word, items, noSpace}>, tab completion
-	api.Set("complete", js.FuncOf(func(this js.Value, a []js.Value) any {
-		line := a[0].String()
-		var builtins []string
-		if len(a) > 1 && a[1].Type() == js.TypeObject {
-			for i := range a[1].Length() {
-				builtins = append(builtins, a[1].Index(i).String())
-			}
-		}
+	// openTab(host): Promise<session>, see session.go
+	api.Set("openTab", js.FuncOf(func(this js.Value, a []js.Value) any {
+		host := a[0]
 		return promise(func() (any, error) {
-			c := sh.complete(line, builtins)
-			items := make([]any, len(c.items))
-			for i, it := range c.items {
-				items[i] = it
+			s, err := openTab(host)
+			if err != nil {
+				return nil, err
 			}
-			return map[string]any{"word": c.word, "items": items, "noSpace": c.noSpace}, nil
+			return s.api(), nil
 		})
 	}))
-	// cwd(): string, the working directory of the shell
-	api.Set("cwd", js.FuncOf(func(js.Value, []js.Value) any { return sh.dir() }))
-	// cancel() stops the running command line (Ctrl-C)
-	api.Set("cancel", js.FuncOf(func(js.Value, []js.Value) any { sh.stop(); return nil }))
+	// sessions(): the number of open sessions
+	api.Set("sessions", js.FuncOf(func(js.Value, []js.Value) any { return openSessions() }))
+	// dropping(): the number of nodes of closed tabs that are still being deleted
+	api.Set("dropping", js.FuncOf(func(js.Value, []js.Value) any { return droppingNodes() }))
 
 	// proxy(port, method, path, headers, body): Promise<{status, statusText, headers, body}>, see proxy.go
 	api.Set("proxy", js.FuncOf(func(this js.Value, a []js.Value) any { return proxyJS(a) }))
 	// tabernetes.dial(port, onData, onClose) for the VNC viewer, see dial.go.
 	api.Set("dial", js.FuncOf(func(this js.Value, a []js.Value) any { return dialJS(a) }))
 
-	// prepareJoin(open: (label: string) => Promise<RTCDataChannel>): Promise<{name, ip, token, ca, caHash}>
+	// prepareJoin(open: (label: string) => Promise<RTCDataChannel>, relay?: string): Promise<{name, ip, token, ca, caHash, pairing?}>
+	// With a relay URL, the node is paired (join --keep, paired.go).
 	api.Set("prepareJoin", js.FuncOf(func(this js.Value, a []js.Value) any {
 		open := a[0]
+		relay := ""
+		if len(a) > 1 && a[1].Type() == js.TypeString {
+			relay = a[1].String()
+		}
 		return promise(func() (any, error) {
-			if c == nil {
+			if current == nil {
 				return nil, fmt.Errorf("cluster is not ready yet")
 			}
-			if role == "tab" {
-				return nil, fmt.Errorf("the control plane in the shared worker prepares joins")
-			}
-			return c.prepareJoin(open)
+			return current.prepareJoin(open, relay)
 		})
+	}))
+	// prepareKubectl(relay: string): Promise<{name, token, ca, pairing}> pairs
+	// a kubectl outside the browser (join --kubectl, paired.go).
+	api.Set("prepareKubectl", js.FuncOf(func(this js.Value, a []js.Value) any {
+		relay := a[0].String()
+		return promise(func() (any, error) {
+			if current == nil {
+				return nil, fmt.Errorf("cluster is not ready yet")
+			}
+			return current.prepareKubectl(context.Background(), relay)
+		})
+	}))
+	// pairedNodes(): [{kind, name, ip, relay, topic, key}] of the paired docker nodes.
+	api.Set("pairedNodes", js.FuncOf(func(this js.Value, a []js.Value) any {
+		list := []any{}
+		for _, p := range pairings() {
+			list = append(list, p.js())
+		}
+		return js.ValueOf(list)
+	}))
+	// restoreNode(name, open) connects the kube-apiserver to the kubelet of a
+	// paired node again, through open (like the one of prepareJoin).
+	api.Set("restoreNode", js.FuncOf(func(this js.Value, a []js.Value) any {
+		if err := restoreNode(a[0].String(), a[1]); err != nil {
+			return js.Global().Get("Error").New(err.Error())
+		}
+		return nil
+	}))
+	// unjoin(name): Promise removes a paired node, its pairing and its pods.
+	api.Set("unjoin", js.FuncOf(func(this js.Value, a []js.Value) any {
+		name := a[0].String()
+		return promise(func() (any, error) { return nil, unjoin(context.Background(), name) })
 	}))
 	// attachChannel(dc: RTCDataChannel) for channels opened by a node agent.
 	api.Set("attachChannel", js.FuncOf(func(this js.Value, a []js.Value) any {
 		attachChannel(a[0])
 		return nil
 	}))
-	// attachPort(port: MessagePort, label: string) for connections that the
-	// other side of a tab and the shared worker opened (tabs.go).
+	// attachPort(port: MessagePort, label: string) for the data channels that
+	// a docker node opens: a tab bridges them to the shared worker (tabs.js).
 	api.Set("attachPort", js.FuncOf(func(this js.Value, a []js.Value) any {
 		attach(newPortConn(a[0]), a[1].String())
 		return nil
 	}))
-	// prepareTab(open: (label: string) => Promise<MessagePort>): Promise<{name, ip, token, files}>
-	// adds a tab to the control plane in the shared worker.
-	api.Set("prepareTab", js.FuncOf(func(this js.Value, a []js.Value) any {
-		open := a[0]
-		return promise(func() (any, error) {
-			if c == nil || role == "tab" {
-				return nil, fmt.Errorf("no control plane here")
-			}
-			return c.prepareTab(open)
-		})
-	}))
-	// dropNode(name: string) removes a node of a closed tab (tabs.go).
+	// dropNode(name: string) removes a node of a closed tab, with its
+	// session, or a node from join whose connections ended (tabs.go).
 	api.Set("dropNode", js.FuncOf(func(this js.Value, a []js.Value) any {
 		name := a[0].String()
 		go dropNode(name)

@@ -72,31 +72,373 @@ that name.
   Without SharedWorker or Web Locks the tab runs the control plane itself.
   Chrome on Android has SharedWorker again since Chrome 148. The worker is
   created with `extendedLifetime` (Chrome 148+), so it outlives the last tab
-  by about 30 s and a reload joins the running cluster (2-3 s to the prompt
-  instead of ~12 s). `forget` closes it with the last tab.
+  by about 30 s and a reload joins the running cluster. `forget` closes it
+  with the last tab.
+- **Thin tabs** (`k8s/tabernetes/session.go`, `web/src/bridge.js`): with the
+  SharedWorker, a tab runs no Go. The shell, kubectl and the kubelet of
+  every tab are a session in the worker; the tab keeps xterm, the line
+  editing, the built-ins in JS, WebRTC and the workers of its pods (a shared
+  worker cannot start workers, so the worker asks the tab to `spawn` one and
+  the tab relays its messages). Measured 2026-11-12 against v1.1.0
+  (headless Chromium): reload with a running worker 1.4-1.6 s -> 0.2 s to
+  the prompt, a further tab 1.5-1.9 s -> 0.2-0.3 s, and each further tab
+  ~730 MiB -> ~110 MiB of renderer RSS. Things that are process wide in Go
+  stay so: `os.Chdir` for kubectl, `localhost` of port-forward (shared by
+  all tabs), and the terminal hooks of moby/term and `kubectl edit`, which
+  is why only one `kubectl -t`/`edit` runs at a time (`ownTTY`). Without a
+  SharedWorker the tab runs the control plane and one session itself.
 - **The kubelet of a tab is like a Virtual Kubelet**: a node for the control
   plane, but no container runtime. Limit of 8 pods per tab (kept on purpose).
-- **Real images in a tab run in v86** (32-bit x86 JIT to Wasm, npm `v86`),
+- **The VM is the pod sandbox** (2026-11-18): one VM per pod, and init
+  (`vm/init/init.c`) starts and stops its containers on command of the
+  kubelet side (`start <n>`, `kill <n> <sig>`, `add <file>` on ttyS1; it
+  answers `started <n>`, `error <n> <msg>`, `exit <n> <code>`, `log <n>
+  <base64>`, `fail <msg>`). `k8s/tabernetes/v86.go` (`drive`) runs init
+  containers in order (a sidecar, restartPolicy Always, goes on once it
+  started or its startup probe passed), then the containers, with a
+  back-off per container; `probes.go` runs the probes. A pod with one
+  container keeps its image at `/` and starts as before (no fork for
+  mounts, same first-pod time); with more containers each image is under
+  `/.tabernetes/c/<n>` and init forks a child that mounts and `chroot`s
+  (mounts and user and PATH lookups happen inside the chroot, because images
+  have absolute symlinks). Volumes are files of the 9p tree under
+  `/.tabernetes/v/<name>` in the layout of the kubelet's AtomicWriter
+  (`..<stamp>`, `..data`, one link per key); init binds them in. The
+  console (ttyS0) is the log of the first container, the others go base64
+  over ttyS1, so kernel messages stay in the first log. ConfigMaps,
+  Secrets and the token are read once while the images pull (`resolveConfig`,
+  the worker waits for the `config` message); a change does not reach a
+  running pod. kubectl debug adds the image to the running fs9p
+  (`add` in `vmworker.js`; v86 keeps the names `Search`, `CreateDirectory`,
+  `LoadRecursive` and `CreateBinaryFile` in its Closure build). Not there:
+  `--target` process namespaces (all containers share one PID namespace
+  anyway), `subPathExpr`, volume updates, hostPath.
+- **PersistentVolumes in OPFS** (`provision.go`, `web/src/volumes.js`,
+  2026-11-27): the StorageClass `standard` (addons/storage.yaml, default,
+  `WaitForFirstConsumer`) belongs to a provisioner in the control plane,
+  like an external provisioner: it creates a `local` PV with the node
+  affinity `kubernetes.io/os=browser` (tab nodes come and go, OPFS is the
+  same for all of them), and deletes a released one with its data. The
+  pod worker loads the files into its tree at the start (as memory files)
+  and writes back the changes every 3 s and on `flush` (vm.js `stop`
+  waits for it, at most 9 s; a flush that comes while a write-back runs
+  starts one more after it). A write over 9p changes neither mtime nor
+  ctime in v86, and Linux sends no setattr for it, so the worker wraps
+  `fs9p.Write` to know the written files (a database page written in
+  place keeps the size). Only the control plane in the SharedWorker
+  deletes data without a PV at its start: without one, every tab is a
+  cluster of its own on the same OPFS. A pod that cannot get all of
+  its volumes lets go of the ones it got, else two pods that wait for
+  each other would wait forever. 9p is `cache=loose`, so the page cache of
+  the guest holds new data for ~30 s: init answers `sync` with `synced`
+  after sync(2). That changed init, so the saved state and `jit.bin` of
+  a build change too. Files are blobs that are new for every write, and
+  the index has two slots (`index-0.json`, `index-1.json`), so a write
+  that breaks off keeps the last one. Go allows one pod per volume at a
+  time (`volumeUsers`) and keeps it until the worker wrote back, so a
+  StatefulSet pod that comes back reads the newest data. The provisioner
+  starts 8 s after the controllers, and the cluster network informers
+  2 s after the first pod started: earlier, they made `kubectl run` ->
+  Ready of the first pod ~20 ms slower (10 rounds, noise-level but
+  consistent). With the delays, 8 alternating rounds (headless Chromium,
+  nginx:alpine 3 s after the prompt, against v1.25.1): median 772 -> 755
+  ms.
+- **Real images in a tab run in v86** (32-bit x86 JIT to Wasm, Joe's fork
+  [jkroepke/v86](https://github.com/jkroepke/v86), see below),
   one worker per pod, `linux/386` image variants. Chosen over TinyEMU (no JIT,
-  last release 2019). Kernel: Linux 6.8 i386 `tinyconfig` + `vm/kernel.config`
-  with `CONFIG_HIGHMEM4G` (pods up to 2 GiB; v86 caps guest RAM at
-  2 GiB - 128 KiB; without highmem the guest used only ~896 MiB).
-- **Saved VM states** (`web/src/vmstate.js`, `vm/init/stage0.go`): init
-  waits in an initramfs for the pod; the first VM per memory size saves its
-  state there, later pods restore it (~0.6 s less per start). After a restore,
+  last release 2019). Kernel: upstream stable Linux (7.3, a tag of
+  `gregkh/linux` pinned by its commit in `vm/Dockerfile`, Renovate bumps both)
+  for i386, `tinyconfig` + `vm/kernel.config` with `CONFIG_HIGHMEM4G` (pods
+  up to 2 GiB; v86 caps guest RAM at 2 GiB - 128 KiB; without highmem the
+  guest used only ~896 MiB). It was Linux 6.8 from Ubuntu's `linux-source`
+  until 2026-11-12.
+- **PID 1 of the VM is C** (`vm/init/init.c`, static, musl, compiled by
+  `zig cc -target x86-linux-musl` from pip in `vm/Dockerfile`; an i386
+  Alpine fails on the arm64 CI runners). It was Go until 2026-11-11. Measured
+  with the same pod: 77 KB instead of 3.1 MB, 0.2 MiB RSS and 1 thread
+  instead of 3.7 MiB and 5, a saved VM state of 17.9 instead of 23.7 MB, and
+  the pod starts ~80 ms sooner in the browser. Idle CPU did not change on
+  the tickless kernel (Go's sysmon sleeps when nothing runs). Keep it one
+  poll loop without threads, and keep the exec protocol of
+  `k8s/tabernetes/v86exec.go`. `vm/test` runs init on the host
+  (`TABERNETES_INIT_TEST`, no mounts, Linux only) and checks exec, attach,
+  stdin acks, ttys and exit codes.
+- **v86 is Joe's fork** (since 2026-11-13): jkroepke/v86 is a "hack fork"
+  tuned for pods (its `AGENTS.md` lists the changes and how to measure them
+  with `tools/pod-bench`). `web/package.json` pins a commit of its branch
+  `dist` (`github:jkroepke/v86#<commit>`), which holds only the built npm
+  package files (`tools/dist.sh` in the fork makes it), so the build needs
+  no Rust or Java. Its version is unique per commit: saved VM states are
+  keyed by it, and a state of another v86 build (other CPUID) must not be
+  restored. It needs Wasm SIMD (all current browsers). The 9p server calls
+  `readInto` of `LayerStorage`: in the worker of a pod, a read-only OPFS
+  sync access handle (`layers.js`) reads the file data straight into guest
+  memory, and v86 answers the read in the same call; browsers without the
+  `read-only` mode keep the Blob reads. Measured against v86 0.5.473
+  (2026-11-13, Node.js, `tools/pod-bench` of the fork, main-thread CPU,
+  medians of 10 alternating rounds on a busy machine): nginx from `go` to
+  HTTP 1500 -> 1040 ms, a static Go binary (start + 20 scrapes) 2810 ->
+  1780 ms, glibc text tools 10.1 -> 7.3 s, a JIT-bound shell/gzip/sha256
+  job 6.8 -> 6.4 s; sha256sum and AES in OpenSSL 1.7-3x (SHA and AES-NI).
+  Since 0.5.75-fork the JIT compiles one page per module: V8 recompiles
+  hot modules with TurboFan on background threads, which was ~60 % of the
+  CPU of a Spring Boot pod, and its cost grows faster than the module.
+  Process CPU (all threads) spring 263 -> 160 s, Go binary 12.5 -> 8.8 s,
+  nginx 3.75 -> 2.83 s; peak RSS of spring 1108 -> 770 MiB. 0.5.79-fork
+  raises the JIT threshold 200k -> 750k: process CPU nginx 2.83 -> 1.09 s,
+  Go binary 8.8 -> 3.1 s. The tab compiles v86.wasm once (`postStart` in
+  `vm.js`) and posts the Module with the start message of every pod; a
+  shared worker cannot post a Module, so `relay` in `bridge.js` adds it on
+  the tab side. A worker that compiles the file itself starts on baseline
+  code and V8 optimises the interpreter again (go to `started` 180 -> 70 ms,
+  ~0.4 s CPU per pod, headless Chromium). 0.5.80-fork compiles only the
+  side of a conditional jump that the interpreter saw run (cold code of a
+  module 55 % -> 15-20 %): process CPU spring 134 -> 110 s, glibc 11.9 ->
+  9.2 s, Go binary 3.9 -> 3.3 s; nginx compiles almost nothing anymore.
+  0.5.81-fork makes memory accesses in JIT code cheaper (one compare for
+  the TLB check; a miss leaves the module for the interpreter instead of
+  calling a slow path, so V8 keeps guest registers in host registers):
+  spring main thread 75.5 -> 59.3 s, process 106.7 -> 76.0 s. 0.5.84-fork
+  lets an idle guest sleep until its next timer instead of calling
+  main_loop again at once (~115 times per 10 ms tick in a Chromium worker):
+  an idle nginx pod 89 -> 20 ms CPU per second.
+  0.5.5103-fork lowers the JIT threshold 750k -> 200k again (2026-11-19):
+  750k was measured with rounds in one process, which share compiled
+  modules through the native module cache of V8; the first pod of a tab
+  does not. First pod (warm-up and kernel modules as in the tab), wall
+  time, headless Chromium: goapp 1205 -> 1124 ms, glibc tools 3532 ->
+  3344 ms, a CPU-bound job 4648 -> 4143 ms, nginx unchanged; Node.js:
+  spring 35.6 -> 33.0 s. TurboFan uses more CPU on other threads.
+- **Saved VM states** (`web/src/vmstate.js`, stage 0 in
+  `vm/init/init.c`): init waits in an initramfs for the pod; the first VM
+  per memory size saves its state there, later pods restore it (~0.6 s less
+  per start). After a restore,
   init must set the clock and reseed the RNG (else all pods share the random
   numbers), and v86 needs `preserve_mac_from_state_image` (else the network
-  adapter has the wrong MAC and port-forward hangs). `fastUnpack` replaces
-  v86's `unpack_memory`, which zeroed all guest RAM (160 ms and 240 MiB more
-  RSS per pod). Kernel options that cost boot time: legacy PTYs (310 ms),
-  gzip (LZ4 unpacks in a third of the time, in-guest zstd is 200 ms slower
-  than LZ4).
+  adapter has the wrong MAC and port-forward hangs). v86 0.5.473 zeroed all
+  guest RAM on restore (160 ms and 240 MiB more RSS per pod); the fork skips
+  that for fresh memory, so the `fastUnpack` override is gone. Kernel
+  options that cost boot time: legacy PTYs (310 ms), gzip (LZ4 unpacks in
+  a third of the time, in-guest zstd is 200 ms slower than LZ4); now the
+  kernel ships unpacked (next point).
+- **The build ships the state** (`vmstate.bin`, `web/jit.mjs`, since
+  2026-11-14): the boot of `jit.mjs` saves the 256 MiB VM where init waits
+  for the pod (zstd 10.2 -> 2.4 MB; v86 unpacks zstd itself, ~30 ms more
+  per restore). The page passes it as `data-vm-state` (the shortcode of the
+  blog needs it). A pod without a local state restores it, and the build ID
+  comes from `jit.bin` or this file, so no pod fetches `vmlinux` and `init`
+  (4.7 MB) to hash them anymore. It is the kernel only, the same state that
+  every pod saved and restored before, not a state of an app. Measured in
+  headless Chromium (nginx, `kubectl run` 3 s after the prompt, medians):
+  first pod after a release (layers in OPFS, no state) 1369 -> 1117 ms,
+  start -> `started` 611 -> 262 ms; first pod of a fresh visitor 2259 ->
+  2221 ms (start -> `started` -113 ms; the pull hides the rest); a return
+  visit and later pods unchanged. A spare worker that saved the shipped
+  state unpacked to OPFS made the next pod 50-70 ms slower: not done.
+- **JIT modules of the kernel** (`web/src/jit.js`, `web/jit.mjs`, since
+  2026-11-14): every pod restores the same state, so the kernel has the same
+  code at the same physical pages in every pod, but each pod starts with an
+  empty JIT, and the kernel (55 % of the instructions of an nginx start)
+  ran in the interpreter. The web task records a generic busybox start in
+  Node.js (Alpine linux/386 from Docker, `JIT_ROOT_IMAGE`) and writes the
+  100 most entered kernel modules to `dist/jit.bin` (2.0 MB, 0.3 MB
+  gzip; 50 until the worker of the first pod was made at the prompt, see
+  `web/jit.mjs` for the numbers of 50, 100 and all). The page passes it as `data-vm-jit` (the shortcode of the blog
+  needs it); the tab compiles and warms it once at the prompt
+  (`prefetchJIT`, `warm` in `jit.js`, see the next point), posts it with
+  the start message, and the worker installs it after the restore
+  (`jit_import` of the fork, 2-5 ms). The file states its build (the ID of
+  the saved states: v86 version, kernel, init); v86 also checks its layout
+  and the bytes of every page, so a mismatch installs nothing. Measured
+  2026-11-14 in Node.js (v86 0.5.90-fork, nginx and the Go binary of
+  pod-bench, 4 alternating runs of 3 pods per process): nginx, the first
+  pod of a process: wall 626 -> 657 ms, main thread 601 -> 512 ms, process
+  CPU 1.27 -> 1.71 s (V8 optimises the modules then, once per tab); every
+  later pod: wall 566 -> 465 ms, main thread 556 -> 444 ms, process 805 ->
+  755 ms. The Go binary to its first answer: 505 -> 535 ms first, 501 ->
+  448 ms later. More modules make the first pod slower and the later ones
+  faster (`web/jit.mjs`); headless Chromium showed the same.
+- **Warm the kernel JIT modules at the prompt** (`warm` in
+  `web/src/jit.js`, 2026-11-14): without it, V8 optimised the 50 modules
+  with TurboFan during the first pod of a tab (~0.8 s of CPU on other
+  threads). V8 tiers a Wasm function up when its budget is used up, and
+  only normal returns and loop back edges count (a call that throws does
+  not). With a scratch memory that holds the static data of v86.wasm, a module
+  reads zeroes as the TLB, bails at its first memory access and returns:
+  50 x 3000 calls (~40 ms) tier all 50 up (1000 calls: 47). The optimised
+  code stays with the Module that the tab posts to its pods
+  (`--trace-wasm-compilation-times`: 50 TurboFan compiles before the first
+  pod, none in the pods). The scratch memory had 64 pages before: the
+  modules read static data up to ~17 MiB, and in the headless Chromium of the
+  sandbox any Wasm out-of-bounds trap crashed the renderer, the real page
+  too. When: at the prompt. Started at page load (with the control plane
+  boot), it made the prompt of a reload later (10 rounds: 6188 -> 6538
+  ms); at the prompt it did not (6305 ms, noise). Measured in headless
+  Chromium with the real page (8 alternating rounds, nginx, `kubectl run`
+  -> HTTP; cold: new profile, image pulled from a local stand-in;
+  return: same profile, new browser), none / modules without warm-up /
+  with warm-up: run 3 s after the prompt (a person types): first pod cold
+  2344 / 2326 / 2253 ms, return 1155 / 1214 / 1033 ms; later pods 724-765 /
+  640-647 / 624-650 ms. `kubectl run` at the very prompt (22-27 runs
+  pooled): first pod cold 5092 / 4913 / 5076 ms, return 2921 / 2873 /
+  3002 ms, within the noise; the control plane is busy then (run -> start
+  of the VM ~1.8 s), and the warm-up shares the CPU with it.
+- **The worker of the first pod is made at the prompt, with warm emulator
+  code** (`prepareWorker` in `vm.js`, `exercise` in `vmworker.js`, `warm`
+  in `vm/init/init.c`, 2026-11-14): V8 optimises the hot functions of
+  v86.wasm (the interpreter) only after they ran for a while, and a VM that
+  restores a state has run nothing. The first pod of a tab ran on baseline
+  code; only a kernel boot before it (no saved state yet) warmed the code.
+  Node.js, nginx as the first pod of a new process from a saved state: 849
+  ms, after a kernel boot 761 ms, after a full nginx start 695-750 ms; the
+  process CPU of that pod 2.06 -> 1.58 s. Now the tab makes the worker of
+  its first pod at the prompt: it restores (or boots) the VM, then a second
+  VM from the same state gets the line `warm` instead of `go`, and init
+  runs what a program start does (fork, exec, page faults, files, a pipe,
+  TCP over loopback, a loop that the JIT compiles): 23 million
+  instructions, ~0.2 s of the worker, then that VM is thrown away. One
+  child program warmed as well as eight (Node.js: 756 / 750 / 737 ms with
+  1 / 3 / 8). A pod that starts meanwhile ends the warm-up. The tab makes
+  the worker itself, not through the shared worker: that one is busy after
+  the prompt, and its answer came 1-3 s late. Later spare workers do not
+  warm up (the code is shared by the tab). Measured in headless Chromium
+  (nginx, `kubectl run` 3 s after the prompt to HTTP, medians of 8
+  alternating rounds, each a fresh visitor and a return visit): fresh
+  visitor 2983 -> 2465 ms, return visit 1313 -> 1040 ms. In an earlier
+  series the spare worker alone gave 1270 -> 1160 ms on a return visit, with
+  warm code 965 ms. `kubectl run` at the very prompt (7 rounds): 6243 ->
+  6167 ms and 3622 -> 3536 ms, noise: the control plane needs seconds
+  then. The older finding that a VM booted ahead did not pay was 6 rounds
+  of that last case.
+- **Direct kernel boot, no SeaBIOS** (`web/src/kernelboot.js`, since
+  2026-11-12): the worker loads the segments of `vmlinux` (ELF, stripped),
+  the initramfs and the zero page (E820, cmdline, initrd) into the VM and
+  sets the CPU to `startup_32` in flat protected mode, like Firecracker.
+  Without a BIOS, Linux finds no PCI routing table: `routePCI` programs the
+  PIIX3 PIRQs (10, 10, 11, 11), the interrupt lines and the ELCR like
+  SeaBIOS, else virtio fails with "can't find IRQ for PCI INT A". Measured
+  in Node.js, run() to init `ready`, 3 x 6 rounds (medians): SeaBIOS +
+  bzImage ~300 ms (256 MiB) / ~400 ms (2 GiB), a bzImage without BIOS the
+  same, `vmlinux` ~280 / ~330 ms. So the BIOS was cheap; unpacking the
+  kernel on the emulated CPU was not. The worker also boots in the VM it
+  made for the state instead of a second one (`new V86` ~40 ms). In
+  headless Chromium, start to `started` of a pod without a saved state
+  (image present, 3 x 7 rounds): ~975 -> ~915 ms. Only the
+  first boot per memory size gains; restoring a state and nginx after `go`
+  did not change. Side effects: the state is 15.8 instead of 17.1 MiB, and
+  the guest gets 16 MiB more RAM (SeaBIOS reserved the top 16 MiB). GitHub
+  Pages gzips `vmlinux` (5.6 MB, 2 MB gzip).
+  v86 saves all VGA memory in a state: pods use the smallest size (256 KiB
+  instead of 8 MiB), which halves every state (15.8 -> 7.6 MiB).
+- **Kernel config trimmed** (2026-11-12): other CPU vendors, PCI quirks and
+  PCI serial cards, PTP, ethtool netlink, wireless, the crypto API, legacy
+  virtio and a 4 KiB log buffer are off. `vmlinux` 5.6 -> 4.7 MB (gzip
+  1.97 -> 1.81 MB), -10 % emulated instructions to "ready", +876 KiB free
+  memory per pod; the boot time gain is below the noise (~50 ms). Most boot
+  time is the JIT on cold kernel code, not idle waits. Keep PCI
+  configuration type 1 (direct boot needs it).
+- **Work before the save, not after `go`** (2026-11-12): what does not
+  depend on the pod happens in stage 0, so the saved state has it done.
+  Stage 0 brings up `lo` and `eth0` (eth0 fills its receive queue of 1024
+  buffers: 0.8 million instructions) and mounts `/dev` (with `/dev/pts`,
+  `/dev/shm` and the links), `/proc` and `/sys`; after `go` it moves them
+  into the 9p root (`MS_MOVE`). init reads the config once, and the page puts
+  `/etc/hosts` and `/etc/resolv.conf` into the tree instead of init writing
+  them over 9p. An empty `$PIR` table at 0xf0000 (`kernelboot.js`) ends the
+  search of Linux for a BIOS routing table (0.4 million instructions per
+  boot). The kernel is built with `-O2`: -5 % instructions, and v86 runs
+  that code faster. Measured in Node.js (256 MiB): `go` to `started`
+  2.35 -> 0.94 million instructions, ~100 -> ~40 ms; nginx from `go` to
+  HTTP ~2.2 -> ~1.95 s (3 x 4 rounds); boot to `ready` 11.1 -> 11.4
+  million instructions (once per memory size); state 7.6 -> 8.4 MiB.
+- **Fewer context switches** (2026-11-14, `vm/kernel-patches`): the
+  scheduler was ~12 % of the kernel instructions of the nginx start, for
+  ~1400 context switches on one CPU. Two thirds were ksoftirqd: tiny RCU
+  raises its softirq in every context switch while callbacks wait, and a
+  softirq raised in task context wakes ksoftirqd (`rcu-tiny-softirq.patch`
+  only marks it pending; the idle loop runs it before the CPU sleeps). The
+  rest were kworkers of netfs: every readahead request was collected and
+  freed in work items, although 9p has answered when the reads return
+  (`netfs-readahead-inline.patch` does both in the caller). Count them with
+  `ctxt` of `/proc/stat` and `voluntary_ctxt_switches` of each task. nginx
+  start 46.8M -> 43.9M instructions, scheduler 12 % -> 2.5 % of the
+  kernel; first pod in a fresh process (pod-bench, main thread CPU, 16
+  alternating runs): nginx -9.1 %, goapp -6.2 %; with the kernel JIT
+  modules (14 runs) nginx -15.6 %, goapp -3.0 %.
+- **Large folios for the image, 9p without an interrupt per request**
+  (2026-11-20, `vm/kernel-patches/9p-large-folios.patch`,
+  `9p-virtio-no-irq.patch`): page faults were 22 % of the guest
+  instructions of an nginx start, more than half of it reading the files
+  of the image into the page cache one 4 KiB folio at a time (allocate,
+  add to the page cache and LRU, map by fault-around, unmap at exit). The
+  pages are needed: a smaller mmap readahead did not cut instructions.
+  Now 9p files get large folios (needs `CONFIG_TRANSPARENT_HUGEPAGE`,
+  "never" for anonymous memory), a page fault reads 64 KiB folios for code
+  and data, and readahead skips a folio that is there instead of falling
+  back to 4 KiB for the rest of the window (the first page of every ELF
+  file was read with read() before). And the 9p transport collects the
+  answer right after the notify with the queue callback off: v86 answers
+  in the notify, so a request raised an interrupt for nothing (~660 per
+  nginx start, 43 now; v86 must honour `VIRTIO_F_RING_EVENT_IDX`, the
+  fork does since 2026-11-20). Profile with a stack sampler of the
+  fork (EBP chains of the kernel in `gueststat`): execve ~5 %, exit_group
+  ~4 % (the unmap of present 4 KiB pages, not empty page tables), 9p
+  RPCs ~6 % (walk, clunk, getattr, open per file). Guest instructions
+  (Node.js, pod-bench): nginx 44.0M -> 37.8M, goapp 84.2M -> 80.8M, glibc
+  text tools 847M -> 838M. Time of the first pod of a fresh process
+  (pod-bench `STATE_FILE`, 100 kernel JIT modules warmed, alternating,
+  medians): nginx 524 -> 491 ms (24 runs), goapp 1046 -> 1060 ms (16),
+  glibc 3223 -> 3308 ms (8), the last two within the noise. Headless
+  Chromium (`tools/pod-bench/chromium`, a new browser per run, 3 pods):
+  nginx first pod 484 -> 469 ms, later pods 409 -> 364 ms (12 runs);
+  goapp first pod 1179 -> 1198 ms, later pods ~957 -> ~1004 ms (26 runs,
+  noise ~10 %). The kernel time per instruction rises (more distinct
+  kernel code: 90 % of the kernel instructions of nginx on 43 instead of
+  34 pages even when packed). No gain: anonymous large folios
+  (`thp_anon=16K..64K`), fault-around 16/32/128 KiB, mmap readahead of
+  32/64/128 KiB.
+- **Kernel functions in the order of a pod** (2026-11-14,
+  `vm/kernel-order.txt`, details in `vm/kernel-order.md`): the JIT of v86
+  works per page of 4 KiB, and in link order 90 % of the kernel
+  instructions of a pod start were on ~100 pages. lld now places the
+  functions in C3 order from a v86 profile (`korder.cjs` of pod-bench in
+  jkroepke/v86), so they fit on ~50 pages; kernel code in JIT code with
+  `jit.bin`: nginx 52 -> 77 %, goapp 37 -> 67 %. Node.js: nginx first pod
+  -8 %, later pods -11 %, glibc -11 %, goapp -5 %, the CPU workload no change;
+  headless Chromium: nginx first pod 662 -> 554 ms, later 444 -> 408 ms; `jit.bin`
+  ~0.9 -> ~1.7 MB. The order belongs to one kernel: after a kernel minor
+  upgrade, check it with `kpages.cjs` and renew it (`vm/kernel-order.md`).
+  The build fails when it is not applied or when less than 90 % of its
+  names exist.
+- **Where the instructions go now** (Node.js profile, 256 MiB): boot to
+  `ready` is memory init (~19 %, grows with the RAM), alternatives
+  patching (~9 %), sysfs, kobjects and uevents (~15 %), printk into the log
+  buffer even with `quiet` (~6 %) and the random IP IDs of `ip_rt_init`
+  (~5 %). None has a Kconfig switch (`DEFERRED_STRUCT_PAGE_INIT` is 64-bit
+  only). nginx from `go` to HTTP is ~58 million instructions: ~37 % user
+  code, page faults ~15 %, system calls ~18 %; init is ~2 % of it. 9p has
+  a request in flight for only ~10 % of the time. v86 runs ~25-35 million
+  instructions per second here, so instructions are time.
 - **Node join over WebRTC** with copy and paste signaling and STUN, one UDP mux per
   node. The node runs without `--privileged`: the agent re-execs into
   user/mount/net/cgroup namespaces, pasta (built from passt.top at the fixed
   commit `6aa4f88`, no Renovate on purpose) for the network,
   `KubeletInUserNamespace`. Keep `VOLUME /var/lib/containerd`.
   A `--tmpfs` variant for containerd was discussed and not wanted.
+- **Paired nodes** (`join --keep`, 2026-11-12): signaling through an ntfy
+  relay (`https://ntfy.sh` by default, it sends CORS), sealed with AES-GCM
+  and a key per node, so a node on a server needs no open port and comes
+  back after a reload. Chosen over an HTTPS endpoint in the agent (every
+  visitor would need a reachable URL with TLS). The pairing is a Secret in
+  kube-system; `dropNode` and `dropOldNodes` skip paired nodes. After a
+  hibernation the worker calls `restoreNode` again: the old `open`
+  functions are dead stand-ins. Tested with a fake ntfy (POST, `/json`,
+  `/sse`, `since=`) and the agent with `--no-kubelet`; a sealed offer is
+  ~700 bytes (ntfy.sh takes 4096). `join --kubectl` uses the same pairing
+  (kind `kubectl`, no node, no IP) for a kubectl outside the browser; the
+  agent prints the kubeconfig on stdout and logs on stderr, on Joe's wish.
+  Tested with a real kubectl v1.37.2 (get, create, auth whoami, after a
+  reload).
 - **Persistence**: image layers in OPFS (`web/src/layers.js`, served to v86
   over 9p), cluster as an etcd snapshot in IndexedDB (`state.go`,
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB, saved VM states
@@ -105,6 +447,324 @@ that name.
 - **Terminal**: the shell is mvdan.cc/sh with Go built-ins (coreutils, `wget`,
   `vi`, `kubectl edit` in raw mode). busybox-wasm and vigo were tried and
   rejected.
+- **Terminal output** (2026-11-18, ideas from ttyd): Go sends bytes
+  (`jsWriter`), not strings: `string(b)` through syscall/js turned a UTF-8
+  character split over two writes into U+FFFD, and xterm.js keeps the
+  half itself. Flow control like ttyd: the tab acks every 64 KiB that
+  xterm.js has shown (`ack`), and the writers of commands wait while more
+  than 512 KiB are on the way (`waitOutput` in `tty.go`). With that and
+  `seq` stopping at a failed write, Ctrl-C on `seq 1 100000000` gives the
+  prompt back after 0.5 s (headless Chromium) instead of >120 s. The shared worker sends the
+  output of one Go run as one message (`out` in `bridge.js`), not one per
+  line. While `kubectl exec -t` owns the terminal, `convertEol` is off:
+  the tty in the container adds the `\r` itself, and a lone `\n` of top
+  or less means one line down. The WebGL renderer loads at the prompt
+  (DOM without WebGL 2 or after a context loss); +36 KB gzip of
+  `tabernetes.js` with the web links addon.
+- **Go heap snapshot** (`k8s/snapshot.mjs`, run by `k8s/build.sh`): Node.js
+  runs the binary until `main` sleeps (`tabernetesSnapshot`), and the memory
+  and Wasm globals become the data and globals of the shipped binary.
+  `runGo` in `web/src/wasm.js` rebuilds the JavaScript values that Go holds
+  (8, all found by name: `Object`, `fs`, ...) and resumes. Saves ~0.9 s of
+  package init per Go start (0.4 s init, 0.5 s lazy compile of init code),
+  +0.6 MB zst. The build fails if init leaves a value that cannot be found
+  by name or an open file. The env and `fs.constants` of the page must
+  match the build (checked at start). All starts share the random state of
+  the build: `main` reseeds `util/rand`; map order and `math/rand` repeat,
+  `crypto/rand` does not. The sleep must be long (100 ms): with 1 ms, work
+  left over from init lets the timer expire and Go never pauses. In-process
+  reloads gain less, Chrome reuses the compiled code of the same bytes.
+- **Hibernation** (`web/src/hibernate.js`, `cluster.js`): when the last tab
+  closes, the worker copies memory, Wasm globals (the build exports them as
+  `g<i>`), the fs and `go._values` in one JavaScript task, gzips the memory
+  (~360 MiB -> ~40 MB, ~5 s, CompressionStream) and puts it into IndexedDB
+  (`cluster` store, key `hibernated`). The next worker takes it (read and
+  delete), unpacks it while the tab sends the binary, and resumes instead of
+  `runGo`: prompt ~3.4 s instead of ~9 s (Chromium, 2026-11-12). Measured
+  stable over 8 chained resumes and after a faked 30 h and 60 h gap.
+  Rules: the image matches only its build (`build` in the snapshot section);
+  a joining tab voids it; the etcd saves pause while hibernated; a failed
+  resume does not drop the etcd snapshot. Stand-ins of tab objects must stay
+  recognisable (`standIns`): a Proxy looked like a plain object to the next
+  capture, and the second resume of a chain crashed on `postMessage`. On
+  resume the stand-ins' Go handlers get `onmessage({data: null})` and
+  `onclose()`, which ends the goroutines of the old tabs. Tab numbers are
+  the lowest free ones (tabs.go), else a hibernated cluster counts up
+  forever. Firefox and Safari end the worker with the last tab: no image.
+- **poweroff, shutdown, reboot** (`terminal.js`, `cluster.js`): stop the
+  control plane of every tab. The worker broadcasts a wall(1)-like message,
+  the tabs end their pods, and the worker runs `forget` (cluster, `/root`,
+  images, VM states) and closes like after a crash. Joe wants a wiped
+  cluster, like on the first visit, not a kept one (2026-11-12). reboot
+  then boots a new cluster in the same tab,
+  in place (`restart` in `index.js`), not by a reload: the blog page sits
+  behind a start button. The other tabs stay down until Enter. The tabs end
+  the workers of their pods and close their WebRTC connections, so Docker
+  nodes end too. A paired node does not end without a tab, so the worker
+  sends it "gone" through the relay first (`sayAllGone` in `relay.js`;
+  `unjoin` sends it too): the agent stops the kubelet, containerd and the
+  pods and waits for `docker rm` (an exit would make Docker restart it),
+  and a mark in its volume keeps it stopped after a restart. Without a
+  SharedWorker, poweroff and reboot reload the page.
+- **Image pulls** download and unpack up to 3 layers at once, like
+  containerd's `max_concurrent_downloads`, each in a layer worker: a worker
+  of the worker of the pod (`layerWorker` in `vmworker.js`, the same
+  script). `DecompressionStream`, `crypto.subtle.digest` (it blocks the
+  calling thread in Chromium, ~55 ms for 32 MB) and the OPFS writes all run
+  on the thread that reads the stream, so the two large layers of nginx
+  shared one thread before (~1.2 s for 64 MB: gunzip ~550 ms, writes
+  ~120 ms, two fsyncs ~170 ms, hashing ~110 ms). The workers start once a layer is
+  missing, while the config comes (not for a complete image: `kubectl run`
+  of a `:latest` image asks the registry on every start); a manifest that an index chose for linux/386 downloads
+  its layers while the config comes; the VM restores (~60-80 ms of the
+  thread) only once the layers download, else the manifest replies waited
+  for it. The layers are not flushed (`flush()` is an fsync, ~80 ms per
+  83 MB); `index()` checks the size of the tar instead. Without nested
+  workers or without OPFS the layers unpack in the worker of the pod as
+  before. Measured 2026-11-14 in headless Chromium (nginx, fresh profile,
+  `kubectl run` 3 s after the prompt, 8 alternating rounds, medians), start
+  -> `started` of the first pod, layers from local disk (CPU bound):
+  workers 1335 -> 1054 ms, no flush -> 921 ms (first pod 2051 -> 1896 ->
+  1698 ms); early workers, layers before the config and the later restore
+  895 -> 861 ms (noise level). With 40 ms per request and a shared 50 MB/s
+  link: 2001 -> 1835 (workers, no flush) -> 1781 ms (all), first pod
+  2770 -> 2466 ms. Later pods unchanged. Per large layer a worker is still ~550 ms busy: gunzip
+  ~310 ms, OPFS writes ~85 ms, reads and copies ~65 ms; the tar index is
+  ~5 ms. Tried without gain: reading the blob as fast as it comes and
+  hashing it in the worker of the pod while the layer worker unpacks (start
+  -> `started` +40-80 ms, more threads at once on 4 cores); a faster tar
+  parser (not needed). A separate writer thread per layer could save
+  ~150 ms more, but only on links over ~900 Mbit/s.
+- **Pod network** (2026-11-15): a pod has virtio-net with the fetch
+  adapter of v86 (`fake_network.js` ends TCP in JavaScript). `kubectl
+  port-forward`, `wget <pod IP>` and the kubelet (`exec`, port 60250) open
+  TCP connections into the VM (`dial` in `v86.go`, `connect` in
+  `vmworker.js`). Pods reach pods, Services and the cluster DNS through Go
+  (next point); anything else goes out only as HTTP on port 80, through
+  `fetch()`. What cost:
+  the pod worker posted one message per TCP segment (1460 bytes) through
+  the tab to the shared worker, and `wget <pod IP>` went through the
+  port-forward of the apiserver (two TLS connections in Go, SPDY, a
+  WebSocket, a list of pods per connection): the shared worker was busy
+  ~90 % of a download (CPU profile: TLS 29 %, SPDY and WebSocket ~30 %),
+  the pod worker idle 79 %. Now a run of the emulator is one message, and a
+  connection to a pod of a tab node goes straight to its VM (`podnet.go`;
+  pods on joined nodes keep the port-forward). In v86 (0.5.x-fork of
+  2026-11-15): the SYN carries an MSS (Linux sent 536-byte segments), the
+  guest offloads checksums and TCP segmentation (TSO, 64 KiB per segment),
+  and the adapter sends a window instead of one segment per ACK. Headless
+  Chromium, nginx:alpine, 4 MiB file, fresh profile, 3 alternating rounds,
+  before / after the Go and JS part / with the new v86: `wget <pod IP>`
+  2.6-3.2 / 17-21 / 59-72 MB/s, a small file 96-99 / 4.6-6 / 4.7-6 ms;
+  through `kubectl port-forward` 2.7-3.3 / 18.5-26.5 / 30-35 MB/s (TLS of
+  kubectl and apiserver in Go is now the cost), a small file 5-8 ms; an
+  upload with `kubectl exec -i ... < file` 0.6 / 0.6 / 4.5-5.3 MB/s. The
+  first pod (`kubectl run` -> Ready) unchanged. Not measured: nodes over
+  WebRTC (`tunnel.go`).
+- **Pod to pod, Services, cluster DNS** (`clusternet.go`, 2026-11-15): Go
+  plays kube-proxy and CoreDNS for the tab pods. v86 got hooks for it
+  (`claim_tcp`, `dns_resolver`, `arp_subnet`, `connect(port, src_ip)`, see
+  the AGENTS.md of the fork): the worker of the pod holds the SYN of a
+  connection to a pod IP or a ClusterIP (`clusterCIDRs` of the start
+  message) and posts `dial`; Go picks a ready endpoint at random, dials it
+  (another VM with the client pod IP as source, else the port-forward of
+  the apiserver; the endpoint `10.0.0.1` of the Service kubernetes is the
+  apiserver in the worker), and only then accepts the SYN, so a closed port
+  gives "connection refused" as it should. Both directions close on their
+  own (`vmConn.CloseWrite`, FIN), else `nc` with a request on stdin lost
+  the answer. A pod that reaches itself through its Service comes from the
+  gateway (Linux drops packets from its own address, kube-proxy
+  masquerades hairpin traffic). DNS: every query of a pod goes to Go, from
+  informers of Services and EndpointSlices that start on the first use (a
+  cluster without pod traffic does not pay). There is no upstream server:
+  names outside the cluster get `192.168.87.1`, which the fetch adapter
+  takes for HTTP by the Host header, as v86 answered before; names that
+  are meant relative to the search domains (`db-0.db`, `web.default`, a
+  single label) get NXDOMAIN like from a real upstream, else busybox
+  nslookup showed `192.168.87.1` for them. The answer must come from the
+  address that was asked (`10.96.0.10`): glibc and musl drop others.
+  Busybox `nslookup kubernetes.default` fails as in every cluster (busybox
+  does not use the search list for names with a dot); `wget` and other
+  programs do. Headless Chromium, nginx:alpine and busybox, 4 MiB through a
+  Service: same tab and across two tabs 0.20 s (~20 MB/s), a small request
+  ~11-15 ms including the start of wget. Not there: UDP between pods,
+  NodePorts, `sessionAffinity`, pods on joined nodes reaching tab pods.
+- **NetworkPolicy** (`netpol.go`, 2026-11-27): Go sees every TCP connection
+  and DNS query of a tab pod, so it checks the policies there, at the dial
+  (after the Service picked an endpoint, like after the DNAT of kube-proxy).
+  A denied connection is dropped (`drop` in `vmworker.js` forgets the held
+  SYN, so the retransmission is checked again and a new policy works on the
+  next try), not reset: the client times out as with Calico or Cilium. DNS
+  is checked as UDP 53 to the pods of kube-dns, or, without them (CoreDNS
+  runs on joined nodes only), to a pod with the labels of the selector of
+  the Service. HTTP to names outside the cluster goes through the fetch
+  adapter of v86 without Go, so Go sends each VM `egress(true|false)` when a
+  policy, a pod or a namespace changes; only an ipBlock of `0.0.0.0/0`
+  matches "outside", because the address is unknown. The informers
+  (policies, pods, namespaces) start with the others of `clusterNet`, 2 s
+  after the first pod of the session started (or at the first connection
+  or DNS query of a pod), so the first pod does not wait for them; until
+  they synced the pods may reach out. First pod unchanged
+  (headless Chromium, nginx:alpine `kubectl run` -> Ready 3 s after the
+  prompt, 5 alternating rounds, medians 784 -> 788 ms).
+- **From `kubectl run` to the start message** (2026-11-14): measured with
+  marks in the Go code (apiserver requests, scheduler, etcd writes, tab
+  node), read from the shared worker over CDP. 3 s after the prompt it was
+  ~120 ms: kubectl ~55 ms (the first run of a tab ~30 ms more: first use of
+  the code), scheduling and binding ~20 ms, then the tab node wrote the pod
+  status (GET + PUT, ~25 ms) before it started the VM. At the very prompt
+  it was ~3 s: the scheduler was ready only ~2.6 s after its start and the
+  node got its pod CIDR from the IPAM controller after ~2.4 s, because the
+  controller-manager starts ~40 controllers at once beside them; then the
+  status update waited ~0.5 s more for the client rate limit of the tab
+  node (client-go 5/s, burst 10, used up by the poll for the pod CIDR).
+  Now the tab node has the limits of the kubelet (50/s, burst 100), writes
+  the first status while the VM starts (like the status manager of the
+  kubelet), the scheduler starts first and the controller-manager waits
+  for its `/readyz` (~0.3 s), and the controller-manager builds and runs
+  the node IPAM controller before the others (patch.go): the pod CIDR comes
+  ~0.1 s after its start. Headless Chromium, nginx, fresh profile, 16
+  alternating rounds (8 for 1.5 s), medians, before -> after: run -> start
+  message at the prompt 2.8-3.2 s -> 0.83-0.88 s, 1.5 s after it 1.64 ->
+  1.25 s, 3 s after it 121-140 -> 90 ms, later pods 66-77 -> 50 ms; run ->
+  HTTP of the first pod at the prompt 4.36-4.84 -> 3.21-3.31 s, 3 s after
+  it 1.65 s (unchanged within the noise); prompt and later pods unchanged.
+  What is left: Go in Wasm returns to the JavaScript event loop only when
+  no goroutine can run, so while the controller-manager starts (~2.2 s of
+  CPU, ~0.3-2.4 s after the prompt) no message of a tab reaches the worker,
+  and a command typed then waits. `--controller-start-interval=1s` (each
+  controller starts 1-2 s after the informers) only moved that window:
+  1.5 s after the prompt 1.25 -> 0.28 s, but 3 s after it 0.09 -> 0.80 s.
+  Not kept. `--controller-start-interval=20ms` is kept: the controller
+  manager sleeps 20-40 ms between two controllers, Go goes idle and the
+  messages of the tabs get through, and all controllers still run ~1.2 s
+  after the start. Headless Chromium, nginx, fresh profile, 14 alternating
+  rounds, medians, before -> after: first pod (`kubectl run` -> HTTP) at
+  the prompt 3588 -> 3206 ms, 1.5 s after it 2102 -> 1610 ms (run -> start
+  message 789 -> 396 ms), 3 s after it 1538 -> 1574 ms (noise); prompt and
+  later pods unchanged.
+- **Time to the prompt** (2026-11-14): the shared worker is busy all the
+  time from the first chunk of the binary to the prompt; nothing waits on
+  the network or a timer except the one-second `wait.Poll` of two hooks.
+  Split of a first visit (Go marks, `tmark` in a patched tree, read over
+  CDP; page ms): binary sent and compiled ~1.2 s (the worker fed the
+  streaming compiler ~0.75 s), PKI and etcd 0.1 s, kube-apiserver
+  `NewConfig` 0.5 s, `CreateServerChain` 1.25 s, `PrepareRun` 1.4 s
+  (OpenAPI v2 and v3 of kube-apiserver 0.75 s, v3 discovery of the
+  aggregator 0.55 s), post-start hooks to `/readyz` 2.4 s (1 s of it the
+  first wait of rbac/bootstrap-roles and the priority classes; the type
+  converter of MutatingAdmissionPolicy fetched /openapi/v3 at once, which
+  built and hashed every v3 spec, ~0.7 s), addons 1.05 s (kubectl
+  validated them against /openapi/v3). A return visit had the same
+  apiserver part (~5.2 s) without the addons. Now: OpenAPI specs are
+  built on the first request (patch.go), those two hooks try at once,
+  the addons skip client-side validation, the data segments of the
+  binary (the heap snapshot) bypass the streaming compiler (`splitData` in
+  `wasm.js`, ~0.3 s), and GOGC is 400 during the boot (~0.1-0.25 s, +35
+  MiB of memory). Headless Chromium, `kubectl run` nginx 3 s after the
+  prompt, 8 alternating rounds, medians, before -> after: prompt of a
+  first visit 7960 -> 5793 ms, of a return visit 6209 -> 4477 ms; first
+  pod 1619 -> 1620 ms (first visit) and 990 -> 1028 ms (return), run ->
+  start message 84 -> 82 / 152 -> 150 ms (noise). The cost moved: the
+  first `kubectl apply` of a session takes ~1.15 s instead of ~0.15 s
+  (it builds the v3 specs), the first `kubectl explain` ~0.33 instead of
+  ~0.13 s. Upstream `TestUpdateOpenAPISpec` of k8s.io/apiserver/pkg/server
+  fails by design: it reads `StaticOpenAPISpec`, which no server fills
+  now (see `StaticOpenAPISpecLazy` below). What is left: `CreateServerChain`
+  (storage and handlers of every resource), `NewConfig` (admission
+  plugins, authorizers), the creation of the RBAC roles on a first
+  visit (~1.4 s) and ~0.6-0.9 s of lazy compilation of the Wasm functions
+  that the boot runs (`--no-wasm-lazy-compilation` made the apiserver
+  part 0.6-0.9 s shorter, but the compile 2.9 s longer). Tried without
+  gain: holding the first etcd snapshot back for 2 s (its encode is
+  ~0.1 s before the prompt; a return visit then often found no
+  snapshot). GOGC 400 alone, 8 rounds: 6385 / 4782 -> 6145 / 4668 ms.
+  Not tried: a code cache of the compiled Wasm (needs the unpacked
+  binary in Cache Storage, ~300 MB), shorter `/readyz` polling (each
+  poll costs a request of the apiserver).
+- **A first visit starts from a seed** (`k8s/tabernetes/seed.go`, since
+  2026-11-14): the build (`k8s/snapshot.mjs`, after the heap snapshot)
+  lets the binary go on in Node.js and boot the control plane (~5 s), and
+  keeps the etcd data right after the addons, before the controllers ran,
+  as the custom section `tabernetes.seed` of the binary (~165 KiB).
+  `wasm.js` hands it to Go as `globalThis.tabernetesSeed`; a visit without
+  a saved cluster starts etcd from it, like a return visit, and skips the
+  addons. It holds the bootstrap objects of kube-apiserver (RBAC,
+  priority classes, flow control, namespaces, the kubernetes Service) and
+  the addons, nothing of a visitor and no app. The PKI, tokens and
+  kubeconfigs are not in it: every cluster makes its own. The ConfigMap
+  `extension-apiserver-authentication` is left out (`etcdshim.Without`):
+  kube-apiserver adds its CAs to the ones that are there, so the CA of the
+  build would stay trusted. `loadSeed` sets the creation time and the
+  times of the managed fields of every object to the time of the boot
+  (`freshTimes`, ~10 ms for 220 objects): with the time of the build,
+  `kubectl get ds -A` showed the age of the binary in a new cluster, also
+  after `reboot`, and looked like a cluster that `forget` had not wiped.
+  The seed must come from the same build (version and addons), else Go
+  ignores it and boots as before. Measured in headless Chromium (nginx,
+  `kubectl run` 3 s after the prompt, 2 pods, 8 alternating rounds,
+  medians): prompt of a first visit 5925 -> 4338 ms (a return visit:
+  4567 ms); first pod 1469 -> 1526 ms, later pods 594 -> 645 ms; return
+  visits unchanged. The pods are a bit slower because the command comes
+  sooner after the start of the controller-manager (next point).
+- **The controller-manager after the prompt**: the shared worker is busy
+  for ~3 s after the prompt while the controllers start (CPU profile of the
+  worker, 1 s buckets), and a command typed then waits for it. Go in Wasm
+  returns to the event loop only when no goroutine can run. Tried
+  (2026-11-14): a patched runtime (`go build -overlay`) that hands control
+  back to JavaScript every 20 ms while goroutines still run (a pause with
+  a timeout of 0 ms through a MessageChannel). The messages of the tab then
+  reach Go at once, but kubectl still waits behind the goroutines of the
+  controllers (no preemption): run -> start message 1.5 s after the prompt
+  1023 -> 1007 ms, at the prompt 2690 -> 2403 ms, the prompt +100-300 ms
+  (5 rounds). Not kept. What paid: the controllers share the client of
+  the controller-manager (`--use-service-account-credentials=false`, the
+  binding `tabernetes:kube-controller-manager` to `cluster-admin` in
+  `addons/bootstrap.yaml`) instead of a service account, a token and a
+  client with its own TLS connection each (~40). Headless Chromium, nginx,
+  first visit, 2 pods, medians, before -> after: `kubectl run` 1.5 s after
+  the prompt, run -> start message 1409 -> 292 ms and 1416 -> 841 ms (6 and
+  8 rounds), first pod 3160 -> 1861 and 2972 -> 2200 ms; at the prompt
+  2792 -> 2092 ms and 2.4 -> 2.2 s (that case is bimodal: sometimes kubectl
+  runs before the controllers start); 3 s after the prompt and the prompt
+  unchanged. `kubectl get sa -n kube-system` no longer lists a service
+  account per controller. Profiles of the worker over CDP overstate the
+  console: with DevTools attached, `console.debug` of each log line looked
+  like ~1 s; without it, no gain from dropping it (6 rounds).
+- **kube-apiserver calls the etcd shim without gRPC**
+  (`etcdshim/client.go`, `factory/inprocess.go` in `k8s/_overlay`,
+  2026-11-14): the storage of kube-apiserver made one etcd client with its
+  own gRPC connection per resource, and every request went through HTTP/2
+  framing and protobuf both ways over the in-memory network: ~0.5 s of the
+  ~4.4 s of CPU of the shared worker to the prompt (CPU profile of the
+  worker from its start; under `syscall.Write` the profile shows nested
+  resumes of Go, not the console). Now `factory.InProcessClient` gives it
+  clients that call the shim like `v3client` of an embedded etcd (the
+  adapters of `grpcproxy/adapter`). Writes are copied (`copyWrites`),
+  answers hold the records of the store, which never change. The gRPC
+  server still listens on 2379. Headless Chromium, nginx, 2 pods, `kubectl
+  run` 3 s after the prompt, 8 alternating rounds, medians, before ->
+  after: prompt of a first visit 4354 -> 3802 ms, of a return visit 4585
+  -> 4111 ms; pods unchanged within the noise (first pod 1471 -> 1512 /
+  801 -> 795 ms). The boot of the seed in Node.js 5.4 -> 4.2 s.
+- **More of the OpenAPI work on the first request** (patch.go,
+  2026-11-14): apiextensions-apiserver and the kube-aggregator still built
+  their OpenAPI v2 spec at boot (~0.15 s). The CRD OpenAPI controller now
+  gets the spec of apiextensions-apiserver as a lazy value
+  (`StaticOpenAPISpecLazy`) and merges it with the CRDs on the first
+  request of `/openapi/v2`, like before; the aggregator builds its own
+  spec then too. `GetOpenAPIDefinitions` of the generated files was one
+  function with a map literal of 1500 entries; it is now a loop over two
+  tables that package init fills (so the heap snapshot holds them). Most
+  of what is left of it (~0.1 s) is V8 compiling the 1500 `schema_*`
+  functions on their first call, which kube-apiserver needs at boot for
+  the type converter of managed fields. Headless Chromium, nginx, first
+  visit, medians, before -> after: prompt 3923 -> 3740 ms (18 rounds),
+  return visit 4013 -> 3902 ms (8 rounds); first pod 1516 -> 1395 ms.
+  Tested: `kubectl explain`, `/openapi/v2` and `/openapi/v3`, and a CRD
+  that appears in `/openapi/v2` and in `kubectl explain`.
+- **kubectl translations are off** (patch.go): loading them zipped and parsed
+  the `.po` files during init (~0.1 s), and the terminal sets no `LANG`.
 - **Persistence rules**: the etcd snapshot is saved only after boot, and a
   change of lease keys alone does not trigger a save. A snapshot of another
   Kubernetes minor version, or one that fails to boot, is dropped. `forget`
@@ -124,12 +784,13 @@ that name.
   COOP/COEP, only `max-age=600`, and its CDN gzips the `.zst` again (so
   `Content-Length` is useless for progress; the page gets the exact size from
   the shortcode). Hence the binary is shipped as 32 MiB zstd frames and
-  decoded in a worker with fzstd; Chromium's `DecompressionStream` has no
-  zstd. ghcr.io answers the CORS preflight with 405, so OCI artifacts are no
+  decoded in workers with zstddec (zstd in Wasm, 2.5x faster than fzstd,
+  which `layers.js` still uses for streamed layers); Chromium's
+  `DecompressionStream` has no zstd. ghcr.io answers the CORS preflight with 405, so OCI artifacts are no
   option for the binary either.
 - The blog's CSP adds `'wasm-unsafe-eval'` only on pages with the shortcode.
 - Native `Content-Encoding: zstd` would need a proxy in front of Pages (for
-  example Cloudflare). Not wanted: the fzstd frames already decode in
+  example Cloudflare). Not wanted: the zstd frames already decode in
   parallel with download and compile.
 
 ## Runtime gotchas (Go `js/wasm` and browsers)
@@ -165,6 +826,22 @@ that name.
   Always test with a glibc image (`nginx`), not only Alpine. A fresh nginx
   refuses connections for 1-3 s after Ready. The guest must send a packet
   first (ping the router) so the network adapter learns its MAC.
+- v86 names the 9p device `host9p` and answers statfs with 256 GiB and the
+  size of the image as used. `kernelboot.js` renames the device to
+  `overlay` before boot (init mounts it by that name, so a saved state of
+  an older init does not fit) and `statRoot` (`rootfs.js`) reports the
+  ephemeral-storage limit or the image file system as the size, and the
+  files of the pod as used. v86 does not enforce that size.
+- v86 sends qid version 0 for every file, and Linux 9p then opens the file
+  without the page cache: every read() was a 9p request. init mounts with
+  `ignoreqv` (2026-11-14): glibc text tools -17 % CPU, 9p reads 9900 ->
+  2100. Linux allocated, zeroed and mapped a readdir buffer of msize for
+  every directory: `vm/kernel-patches/9p-readdir-buffer.patch` caps it at
+  16 KiB (glibc text tools -3.3 % CPU). `vm/Dockerfile` applies the files
+  of `vm/kernel-patches`; a new kernel version may need them updated.
+  Measured without gain: msize 64/128/512 KiB (256 KiB is best), `cache=mmap`,
+  a smaller readahead, large folios for 9p with 64 KiB exec folios,
+  fault_around_bytes 16 KiB.
 
 ## Node gotchas
 
@@ -202,11 +879,25 @@ that name.
   `/json/list`, `Runtime.evaluate`) to crash or inspect it. Write test output
   to a file; piping through `tail` hangs because the server keeps the pipe
   open.
-- Kernel builds: `LLVM=1 ARCH=i386` from Ubuntu `linux-source` (cloning kernel
-  trees from GitHub may be blocked in sandboxes). Delete the tree afterwards;
-  sandbox disks are small.
+- Kernel builds: `LLVM=1 ARCH=i386`. Sandboxes may block kernel.org and the
+  tarballs of GitHub, but a Git fetch of `gregkh/linux` (what `ADD ...git` in
+  `vm/Dockerfile` does) usually works. Delete the tree afterwards; sandbox
+  disks are small.
+- Boot test: `vm/test/boot.test.mjs` boots `dist/vm` in v86 in Node.js, saves
+  and restores the VM and starts a tiny ELF as the pod. `TABERNETES_VM` points
+  it at another directory. For a real image, export a `linux/386` image
+  (`docker export`) into a `Tree` with the files in memory; nginx (Debian)
+  answered HTTP on 7.3.4.
 - Measure performance in several rounds: run-to-run variance is about one
   second.
+- Count instructions of the VM with `emulator.get_instruction_counter()`;
+  a listener on `serial1-output-byte` reads it at the exact instruction, so
+  `report()` lines in init work as probes. For a profile, build the kernel
+  with `CONFIG_UNWINDER_FRAME_POINTER=y`, sample `cpu.instruction_pointer`
+  between v86 ticks and walk the EBP chain in `cpu.mem8` (the virtual
+  address minus 0xc0000000) against `System.map`. A tick often ends at an interrupt:
+  then `[esp]` is the interrupted EIP, and an ESP of 0xffc0xxxx (the entry
+  stack) means user mode.
 - Crash the control plane on purpose: CDP `Runtime.evaluate` of
   `globalThis.tabernetes.attachPort(null,'api')` in the SharedWorker. Test
   image GC with a vmworker bundle built with a small `IMAGE_FS` budget.
@@ -217,6 +908,12 @@ that name.
 
 ## Parked ideas (do not reopen without new numbers)
 
+- **Pod kernel knobs without gain** (2026-11-12, Node.js): `INIT_STACK_NONE`
+  (-0.5 % instructions), smaller hash tables on the command line
+  (`thash_entries`, `dhash_entries`, ...), `lpj=`, `nopti`. `PREEMPT_NONE`
+  and `PREEMPT_VOLUNTARY` do not exist for x86 anymore (lazy preemption).
+  `PRINTK=n` would save ~6 % of the first boot, but pods would lose kernel
+  messages (OOM kills, segfaults) in their log.
 - **Splitting the control plane into more workers** (apiserver / controllers /
   kubelet roles of one binary): measured on 2026-11-11, no gain beyond noise,
   +150 MiB per tab. Parked.
@@ -226,6 +923,8 @@ that name.
 - **Trimming controllers or APIs**: rejected (-0.4 s boot only).
   The `providerless` build tag of k0s/k3s is a no-op in v1.37.
 - **wasm-opt -Oz**: -0.6 % zst, no faster boot. Rejected.
+- **`GOWASM=satconv,signext`**: no-op, Go 1.27 always emits both.
+- **Eager Wasm compile** (no lazy compile): 2.9 s instead of 0.4 s.
 - **Leader/follower etcd replication between tabs**: moot with the
   SharedWorker.
 - **64-bit images (x86_64, arm64) via QEMU-wasm** (ktock/qemu-wasm, Wasm TCG

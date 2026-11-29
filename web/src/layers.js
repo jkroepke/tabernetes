@@ -24,6 +24,19 @@
 const IMAGE_FS = 4 * 2 ** 30;
 const HIGH = 0.85, LOW = 0.8, MIN_AGE = 2 * 60 * 1000;
 
+// imageFSCapacity returns the size of the image file system in bytes:
+// IMAGE_FS, or half of the quota of the origin if that is less. The root
+// file system of a pod shows it as its size (vmworker.js), like the disk of
+// /var/lib/containerd in a container on a real node.
+export async function imageFSCapacity() {
+  let capacity = IMAGE_FS;
+  try {
+    const { quota } = await navigator.storage.estimate();
+    if (quota) capacity = Math.min(capacity, quota / 2);
+  } catch { /* no estimate */ }
+  return capacity;
+}
+
 import { Decompress } from "fzstd";
 import { useLock, unpackLock, removeLayer } from "./state.js";
 
@@ -228,12 +241,16 @@ class OPFSStore {
     this.persistent = true;
   }
 
-  // index returns the index of an unpacked layer, or null.
+  // index returns the index of an unpacked layer, or null. The tar must
+  // have the size that the index names: add does not flush the files to
+  // disk (see there), so after a crash of the system the index may be there
+  // without all of the tar.
   async index(digest) {
     try {
-      const f = await (await this.dir.getFileHandle(fileName(digest) + ".json")).getFile();
+      const name = fileName(digest);
+      const [f, tar] = await Promise.all([this.dir.getFileHandle(name + ".json").then((h) => h.getFile()), this.dir.getFileHandle(name + ".tar").then((h) => h.getFile())]);
       const idx = JSON.parse(await f.text());
-      return idx.version === VERSION ? idx : null;
+      return idx.version === VERSION && idx.size === tar.size ? idx : null;
     } catch {
       return null;
     }
@@ -242,6 +259,12 @@ class OPFSStore {
   // add unpacks a layer, once for all tabs. fetch() returns the stream of
   // the compressed layer and verify() throws when its digest is wrong; the
   // index is written only after it passed, so a bad layer is never used.
+  // Neither file is flushed: flush() waits until the disk has the data
+  // (fsync), ~80 ms for the 83 MB tar of a layer of nginx, on the thread
+  // that unpacks and before the pod can start. Without it, a crash of the
+  // browser loses nothing (the system has the data), a crash of the system
+  // may: index() then finds a tar that is too short and the layer is
+  // pulled again.
   async add(digest, fetch, verify, mediaType) {
     const run = async () => {
       const have = await this.index(digest);
@@ -256,7 +279,6 @@ class OPFSStore {
             if (h.write(chunk, { at }) !== chunk.length) throw new DOMException("short write", "QuotaExceededError");
           });
           verify();
-          h.flush();
           idx = { version: VERSION, size, entries };
         } catch (e) {
           h.truncate(0); // give the room back, the layer has no index anyway
@@ -270,7 +292,6 @@ class OPFSStore {
         const b = new TextEncoder().encode(JSON.stringify(idx));
         j.truncate(0);
         j.write(b, { at: 0 });
-        j.flush();
       } finally {
         j.close();
       }
@@ -289,11 +310,13 @@ class OPFSStore {
         return new Promise(() => {}); // until the worker ends
       }));
     }
-    try {
+    // The time of use only orders the garbage collection. Writing it takes
+    // ~25 ms per layer (createWritable), so the pull does not wait for it.
+    (async () => {
       const w = await (await this.dir.getFileHandle(fileName(digest) + ".used", { create: true })).createWritable();
       await w.write(String(Date.now()));
       await w.close();
-    } catch { /* another pod touches it right now */ }
+    })().catch(() => { /* another pod touches it right now */ });
   }
 
   // gc removes the least recently used layers that no pod uses, once they
@@ -320,11 +343,7 @@ class OPFSStore {
       }
       let total = 0;
       for (const l of layers.values()) total += l.size;
-      let capacity = IMAGE_FS;
-      try {
-        const { quota } = await navigator.storage.estimate();
-        if (quota) capacity = Math.min(capacity, quota / 2);
-      } catch { /* no estimate */ }
+      const capacity = await imageFSCapacity();
       if (total <= capacity * HIGH) return 0;
       const goal = total - capacity * LOW;
       console.info(`tabernetes: image garbage collection: the image file system is at ${Math.round((total / capacity) * 100)} %, which is over the high threshold (${HIGH * 100} %). Trying to free ${goal} bytes down to the low threshold (${LOW * 100} %).`);
@@ -343,8 +362,29 @@ class OPFSStore {
 
   // layer is the reader of the tar of an unpacked layer.
   async layer(digest) {
-    const file = await (await this.dir.getFileHandle(fileName(digest) + ".tar")).getFile();
-    return { read: async (offset, length) => new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()) };
+    const handle = await this.dir.getFileHandle(fileName(digest) + ".tar");
+    const file = await handle.getFile();
+    const layer = { read: async (offset, length) => new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()) };
+    // In the worker of a pod, a sync access handle reads straight into the
+    // memory of the guest (v86 calls readInto with a view of it), and v86
+    // answers the read of the guest at once. Pods share layers, so only the
+    // "read-only" mode works (Chrome 121+, Firefox 133+). A browser that
+    // does not know the mode takes an exclusive lock: a second handle shows
+    // whether the mode works. Else the Blob reads stay. The handle closes
+    // with the worker of the pod.
+    try {
+      const h = await handle.createSyncAccessHandle({ mode: "read-only" });
+      try {
+        (await handle.createSyncAccessHandle({ mode: "read-only" })).close();
+      } catch {
+        h.close();
+        return layer;
+      }
+      layer.readInto = (offset, dest) => h.read(dest, { at: offset });
+    } catch {
+      // no sync access handles here (not a dedicated worker, old browser)
+    }
+    return layer;
   }
 }
 

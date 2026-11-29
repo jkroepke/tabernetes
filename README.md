@@ -11,6 +11,12 @@ Tabernetes started as a part of [my blog](https://github.com/jkroepke/blog)
 builds it and publishes every version as a GitHub release; the blog downloads
 a pinned release when it builds.
 
+New to it? Type `tour` in the terminal: it walks through the cluster step by
+step (nodes, a Deployment from Docker Hub, a Service with cluster DNS,
+`kubectl exec` and `logs`, self-healing). Each step puts a plain `kubectl`
+command on the prompt, and Enter runs it. At the end it offers to join a
+real node with Docker.
+
 ## How it works
 
 ```text
@@ -51,7 +57,10 @@ browser tab (single wasm binary)                     docker run tabernetes
   `/root` of the terminal (not `~/.kube`) go to IndexedDB, too, one record per
   file, a moment after each change. `forget` deletes the cluster, the files,
   the images and the models of `llm`. The layers of a pod that still runs
-  stay until the pod is gone, the next visit deletes them.
+  stay until the pod is gone, the next visit deletes them. `poweroff` (or
+  `shutdown`) stops the control plane for every tab and deletes what `forget`
+  deletes; `reboot` does the same, then the tab boots a new cluster, like on
+  the first visit, and the other tabs join it on Enter.
 - The terminal runs a real POSIX shell: [mvdan.cc/sh](https://github.com/mvdan/sh),
   a shell interpreter in Go, compiled into the same binary. Pipes, variables,
   loops, `$(...)`, redirects and here-documents work. There are no processes,
@@ -79,9 +88,10 @@ browser tab (single wasm binary)                     docker run tabernetes
   service worker under `/tabernetes-proxy/` (`web/proxy-sw.js`) hands
   every request of that tab to the terminal tab, which sends it to the
   in-process network. The tab works as long as the terminal tab is open.
-  Every terminal tab has its own `localhost`, so the worker remembers which
-  tab answers for a port, and it unregisters when the last terminal tab that
-  used it is gone. While
+  With the control plane in a SharedWorker, all terminal tabs share one
+  `localhost` (the one of the worker); without it, every tab has its own.
+  The service worker remembers which tab answers for a port, and it
+  unregisters when the last terminal tab that used it is gone. While
   `kubectl port-forward` runs, the status line under the terminal links each
   of its local ports the same way (`k8s/tabernetes/forwards.go`).
 - `vnc <port>` shows a VNC server on `localhost` of the Wasm (a
@@ -95,17 +105,30 @@ browser tab (single wasm binary)                     docker run tabernetes
   (`web/src/cluster.js`, `k8s/tabernetes/tabs.go`) that all tabs of the page
   share, and it lives as long as one of them is open: open a second tab, and
   it joins as `tab-2`; close the first one, and the cluster keeps running. The
-  first tab hands its download to the worker chunk by chunk (Safari cannot
-  transfer a stream), and the worker compiles a second instance of the binary
-  for the control plane. When the control plane fails or exits, the worker
-  ends, so a reload boots a new one even while other tabs are open. `logs`
-  reads the log of the worker, and its last lines once it has ended. Each tab
-  runs the binary for its shell, kubectl and kubelet, and every connection
-  between a tab and the worker is a
-  MessagePort of its own. A tab holds a Web Lock while it is open; the worker
-  waits for that lock, so it learns when a tab closes, deletes its node and
-  renews the node leases in between (timers of a hidden tab may fire only once
-  a minute). WebRTC does not exist in workers, so the tabs hold the
+  first tab downloads and unpacks the binary and hands it to the worker chunk
+  by chunk (Safari cannot transfer a stream; a shared worker cannot start the
+  workers that unpack it), and the worker compiles it. When the control plane
+  fails or exits, the worker ends, so a reload boots a new one even while
+  other tabs are open. `logs` reads the log of the worker, and its last lines
+  once it has ended. The tabs run no Go: the shell, kubectl and the kubelet of
+  every tab run in the worker too, in a session of the tab
+  (`k8s/tabernetes/session.go`, `web/src/bridge.js`). A tab only shows the
+  terminal and does the line editing; the command lines, the keys of `vi`
+  and the output go over one MessagePort per tab, and so do the built-ins
+  of the terminal (`join`, `proxy`, `vnc`, ...), which the shell calls in the
+  tab. So a tab that finds the worker running is at the prompt at once, and
+  it does not hold a Go heap of its own. The files of `/root` are the same in
+  all tabs; the working directory, the jobs and the history are per tab. A
+  shared worker cannot start workers, so the VMs and the language models of
+  the pods of a tab run in workers of that tab: the worker asks the tab to
+  start one and talks to it through the tab. Only one `kubectl exec -t`,
+  `attach -t` or `edit` runs at a time; another tab waits for it (the
+  terminal hooks of kubectl are process wide). A tab holds a Web Lock while
+  it is open; the worker waits for that lock, so it learns when a tab closes,
+  ends its session (with its jobs, a `kubectl port-forward &` too) and deletes
+  its node. The worker renews the node leases (timers of a hidden tab may
+  fire only once a minute, those of the worker do not slow down). WebRTC does
+  not exist in workers, so the tabs hold the
   connections to a node from `join`: every tab connects to every such node,
   and the data channels go on to the worker over MessagePorts. Only the first
   connection needs copy and paste. Every further tab sends its offer through
@@ -113,8 +136,8 @@ browser tab (single wasm binary)                     docker run tabernetes
   and the node agent answers on a new peer connection on the same UDP port.
   The node lives as long as one of these tabs is open; once none is left, the
   worker deletes the node, and the agent exits 30 seconds later. Without
-  SharedWorker or Web Locks (Chrome on Android), the tab runs the control
-  plane itself, as before.
+  SharedWorker or Web Locks, the tab runs the control plane and its session
+  itself.
 - `llm [model]` deploys a language model to the GPU of a tab: it applies the
   Deployment `llm` and returns, as `kubectl create deployment` would. The
   scheduler prefers the tab that ran `llm`; when that tab closes, the pod
@@ -145,7 +168,11 @@ browser tab (single wasm binary)                     docker run tabernetes
   of the image and verifies the blobs. Docker
   Hub sends no CORS headers, so the page pulls through a pull-through mirror
   of Docker Hub that does (`data-registry` in the shortcode; a `registry:3`
-  with `REGISTRY_PROXY_REMOTEURL` and a CORS middleware in front). The image
+  with `REGISTRY_PROXY_REMOTEURL` and a CORS middleware in front). Like the
+  kubelet, the worker follows `imagePullPolicy`: with `IfNotPresent` (the
+  default for a tag other than `latest`) and `Never`, an image that is
+  complete in the browser starts without a request to the mirror, and
+  `Never` without the image is `ErrImageNeverPull`. The image
   store is the origin private file system (OPFS) of the browser
   (`web/src/layers.js`): each layer is unpacked once, as the uncompressed tar
   plus an index with the path, metadata and offset of every entry. All pods
@@ -161,32 +188,90 @@ browser tab (single wasm binary)                     docker run tabernetes
   guest reads it; what the container writes stays in the memory of the
   worker. init mounts it as root, so the image is not in the RAM of the VM (256 MiB, or the memory limit of the pod,
   at most 2 GiB: more is not possible in v86).
-  The kernel is Linux 6.8 from Ubuntu for i386, `tinyconfig` plus
+  The kernel is an upstream stable Linux (7.3) for i386, `tinyconfig` plus
   `vm/kernel.config` (serial console, virtio-net, virtio-9p, highmem, so that
   it uses more than 896 MiB), built with clang
-  in `vm/Dockerfile` (`mise run vm`, needs Docker). PID 1
-  (`vm/init`) does what runc does: it mounts `/proc`, `/sys` and `/dev`,
-  writes `/etc/hosts` and `/etc/resolv.conf`, sets the hostname and starts
-  the entrypoint with the environment, working directory and user of the
-  image and the pod. The first serial port is the log of the container; the
-  second one tells the kubelet `started`, `exit <code>`, or why the
-  entrypoint did not start (`StartError`, exit code 128). The exit code goes
-  through the restart policy (`Completed`, `Error`, `CrashLoopBackOff`).
+  in `vm/Dockerfile` (`mise run vm`, needs Docker). There is no BIOS: like
+  Firecracker, the worker puts the unpacked kernel (`vmlinux`), the
+  initramfs and the boot parameters into the memory of the VM and starts the
+  kernel in protected mode (`web/src/kernelboot.js`). The VM is the sandbox
+  of the pod. PID 1 (`vm/init/init.c`, a static C program with musl) does
+  what containerd and runc do: it mounts `/proc`, `/sys` and `/dev`, sets the
+  hostname, and starts and stops the containers when the kubelet asks
+  (`start <n>`, `kill <n> <signal>`). Each container gets the environment,
+  working directory and user of its image and the pod. A pod with one
+  container has its image as `/`; with more (init containers, sidecars,
+  `kubectl debug`), each image is a root of its own under
+  `/.tabernetes/c/<n>`, and init starts the processes there with `chroot`.
+  The volumes (ConfigMap, Secret, downward API, projected with the token of
+  the service account, emptyDir, PersistentVolumeClaim) are files in
+  `/.tabernetes/v/<name>`, laid out like the kubelet writes them, and init
+  binds them into the containers.
+  A PersistentVolumeClaim of the default StorageClass `standard` gets a
+  volume in the storage of the browser (OPFS, `k8s/tabernetes/provision.go`,
+  `web/src/volumes.js`). Like the local-path provisioner of kind, the
+  volume is made when the first pod of the claim has a node
+  (`WaitForFirstConsumer`), as a PersistentVolume of the type `local` with
+  the node affinity `kubernetes.io/os=browser`, and the PV controller binds
+  it. All tabs of the browser share the storage, so the data survives a
+  pod that is deleted, a closed tab and a reload: a StatefulSet finds its
+  files again on a new tab node. The worker of the pod loads the files at
+  the start, and every 3 seconds and when the pod stops, init writes the
+  page cache back (`sync`) and the worker saves what changed. So a tab that
+  closes loses up to the last 3 seconds of writes. One pod at a time uses a
+  volume (a second one waits with `Multi-Attach error`), the size is not
+  enforced, and the nodes from `join` cannot use these volumes. Deleting
+  the claim deletes the volume and its data (reclaim policy `Delete`).
+  The first serial port is the log of the first container; the second one
+  tells the kubelet `started <n>`, `exit <n> <code>`, the log lines of the
+  other containers, or why a container did not start (`StartError`, exit
+  code 128). The exit code goes through the restart policy (`Completed`,
+  `Error`, `CrashLoopBackOff`). The kubelet side (`k8s/tabernetes/v86.go`)
+  runs the init containers in order, then the containers, and the probes
+  (`k8s/tabernetes/probes.go`: startup, liveness, readiness with exec,
+  httpGet, tcpSocket and gRPC).
   `kubectl port-forward` reaches the pod through the virtio network card of
   the VM. So does the kubelet for `kubectl exec` and `attach`: init listens
   on port 60250 and starts the command in the container, with a pty for
-  `-t` (`vm/init/exec.go`, `k8s/tabernetes/v86exec.go`). With `stdin` and
+  `-t` (`vm/init/init.c`, `k8s/tabernetes/v86exec.go`). With `stdin` and
   `tty` in the pod (`kubectl run -it`), the entrypoint gets a pty, too, and
   `kubectl attach` connects to it.
+  Pods reach each other, Services and the cluster DNS like in a cluster
+  with kube-proxy and CoreDNS (`k8s/tabernetes/clusternet.go`). The network
+  adapter of v86 ends TCP in JavaScript, so there is no network between the
+  VMs: the worker of the pod hands each connection to a pod IP or a
+  ClusterIP to Go, which picks a ready endpoint of the Service at random and
+  opens a connection into that VM, in any tab (or through the port-forward
+  of the apiserver for a pod on a joined node). The pod on the other side
+  sees the IP of the client pod. Go also answers the DNS queries of the
+  pods: Services (`web`, `web.default.svc.cluster.local`), the pods behind
+  a headless Service and StatefulSet replicas (`db-0.db`), SRV records of
+  named ports, ExternalName, `1-2-3-4.default.pod.cluster.local` and reverse
+  lookups. `/etc/resolv.conf` and `/etc/hosts` are what the kubelet writes
+  (`dnsPolicy`, `dnsConfig`, `hostname`, `subdomain`, `hostAliases`). Only
+  TCP and DNS: UDP between pods, NodePorts and `sessionAffinity` are not
+  there. Other names resolve to an address that goes out through `fetch()`,
+  HTTP on port 80 only.
+  NetworkPolicies work for the tab pods, as with a network plugin that
+  enforces them (`k8s/tabernetes/netpol.go`): Go checks the egress policies
+  of the client pod and the ingress policies of the server pod before it
+  opens a connection (pod selectors, namespace selectors, ipBlock, ports,
+  named ports and port ranges). A connection that no rule allows gets no
+  answer, so the client sees a timeout, as with Calico or Cilium. DNS is UDP
+  53 to the pods of `kube-system/kube-dns`, so a default-deny egress policy
+  needs a rule for it, as in any cluster. A name outside the cluster stands
+  for the internet, because the page does not know its address: only an
+  ipBlock of `0.0.0.0/0` (with or without `except`) allows it. Traffic from
+  the node (probes, `exec`, `port-forward`, `wget` in the terminal) is not
+  checked, and the pods of a node from `join` are not either (flannel has
+  no policies).
   The VM boots while the image is pulled. init starts in an initramfs and
   waits there for the pod; the first VM of each memory size saves its state
   at that point (`web/src/vmstate.js`, OPFS), and later pods restore it
   instead of booting the kernel. init then sets the clock, seeds the random
   number generator, mounts the 9p root and sets up eth0
-  (`vm/init/stage0.go`). With the image present, the container of
+  (stage 0 in `vm/init/init.c`). With the image present, the container of
   nginx:alpine starts about 0.5 s after the kubelet asks for it.
-  `examples/spring-boot` builds a Spring Boot app as a `linux/386` image; it
-  answers about 50 s after the start.
 - The terminal has no tty device, but kubectl gets one: the js variant of
   `github.com/moby/term` (`k8s/_overlay/`) reports the terminal of the page
   as a tty, so `kubectl exec -it`, `attach -it` and `run -it --rm` go to raw
@@ -207,6 +292,44 @@ browser tab (single wasm binary)                     docker run tabernetes
   also advertises `127.0.0.1` for the `-p 127.0.0.1:<port>:<port>/udp`
   mapping. That way it works on Docker Desktop, where the browser cannot
   reach container IPs.
+- A node of `join` leaves the cluster with its pods when its agent stops
+  (Ctrl-C, `docker stop`): before it ends, it opens a data channel `bye`
+  to every tab, and the tab drops the node. Without it, the node stayed
+  `NotReady` until the last tab closed. A node of `join --keep` sends no
+  goodbye, because a `docker stop` or a reboot of the host is no reason to
+  leave.
+- `join --keep` pairs the node instead (`k8s/tabernetes/paired.go`,
+  `web/src/relay.js`, `node/agent/relay.go`). The node stays in the cluster
+  when its tabs close and when the page reloads, and nothing is pasted back.
+  Signaling goes through a relay that both sides reach with outgoing HTTPS:
+  an [ntfy](https://ntfy.sh) server, `https://ntfy.sh` by default
+  (`join --relay <URL>` or `data-relay` for another one). The token has no
+  offer, but a random topic of the node and an AES-256 key. A tab posts its
+  offer to the topic and waits on a reply topic of its own; the agent
+  answers there. Both are sealed with AES-GCM, so the relay sees neither the
+  SDP nor the addresses in it, and an offer older than two minutes is
+  ignored. The agent reads the offers of the last 30 seconds too, so the
+  tab that ran `join` connects as soon as the container is up.
+  The pairing is a Secret `kube-system/tabernetes-pairing-<node>`: it lives
+  in the etcd snapshot, and `forget` removes it. On boot, the control plane
+  keeps the paired nodes (the other nodes of the last visit go), and every
+  tab dials them, every 5 s while the node is unreachable, then less often
+  (up to once a minute). A node with no tab is `NotReady`, its pods stay.
+  The container runs with `--restart unless-stopped` and without `--rm`, so
+  after a restart the kubelet keeps its certificate; the tabs see the
+  connection drop and dial again (about 12 s). `unjoin <node>` removes the
+  pairing, the node and its pods.
+- `join --kubectl` pairs a kubectl outside the browser the same way. The
+  node image runs as `<image> kubectl <token>`: no kubelet and no
+  namespaces, it only forwards port 6443 (`-p 127.0.0.1:6443:6443`) to the
+  kube-apiserver in the browser and prints a kubeconfig on stdout, the logs
+  go to stderr. So `docker logs tabernetes-kubectl-1 2>/dev/null` is the
+  kubeconfig. Its user is the ServiceAccount
+  `kube-system/tabernetes-kubectl-<n>`, bound to `cluster-admin`, with a
+  token for a year. The certificate of the kube-apiserver is valid for
+  `127.0.0.1`. `unjoin kubectl-<n>` deletes the ServiceAccount, which voids
+  the token. Everything runs on the one thread of the control plane, so a
+  busy kubectl slows the cluster down.
 
 ## Patches
 
@@ -237,7 +360,7 @@ container images needs Docker.
 
 ```bash
 mise run build       # everything into dist/
-mise run test        # etcd shim tests, shell tests, go vet of the agent and the VM init
+mise run test        # etcd shim tests, shell tests, VM init tests, go vet of the agent
 mise run dist        # dist/ packed into .build/tabernetes.tar.gz, the asset of a release
 mise run node-image  # ghcr.io/jkroepke/tabernetes:latest for the local platform
 ```
@@ -258,7 +381,7 @@ To try a local build on the blog, unpack `.build/tabernetes.tar.gz` into
 | `tabernetes.wasm.zst` | the binary, concatenated zstd frames of 32 MiB |
 | `tabernetes.js` | the terminal, an ES module |
 | `unzstd.js`, `cluster.js`, `gpuworker.js`, `vmworker.js` | the workers |
-| `v86.wasm`, `vm/{bzImage,init,seabios.bin}` | v86 and the VM that it boots for a pod |
+| `v86.wasm`, `vm/{vmlinux,init}` | v86 and the VM that it boots for a pod |
 | `xterm.css` | the style of the terminal |
 | `proxy-sw.js` | the service worker of `proxy <port>`, served as `/tabernetes-proxy/sw.js` |
 
@@ -291,12 +414,33 @@ gh attestation verify tabernetes.tar.gz --repo jkroepke/tabernetes
 The binary is around 290 MB, or 28 MB with zstd (gzip: 45 MB). GitHub Pages
 does not send `Content-Encoding` for it, and `DecompressionStream` has no
 zstd. The page fetches the `.zst` file and unpacks it with
-[fzstd](https://github.com/101arrowz/fzstd) in a Web Worker, block by block
-while it downloads. The browser compiles the WebAssembly while the bytes
+[zstddec](https://github.com/donmccurdy/zstddec) (zstd compiled to
+WebAssembly) in Web Workers, frame by frame while it downloads. The browser compiles the WebAssembly while the bytes
 arrive, so download, unpacking and compiling overlap. The first tab hands
 the unpacked bytes on to the shared worker of the control plane: a shared
 worker cannot start workers of its own and would unpack the frames one after
 the other, about 1.5 s longer.
+
+The binary holds a snapshot of its own heap after the init of all Go
+packages (`k8s/snapshot.mjs`, at build time). That init takes about 0.9 s in
+the browser. The page starts the program from the snapshot instead, in the
+tab and in the shared worker, so `main` runs after a few milliseconds.
+
+The shared worker takes the same kind of snapshot of the running control
+plane when the last tab closes (`web/src/hibernate.js`): the linear memory,
+the Wasm globals, the in-memory file system and the JavaScript values that Go
+holds, the memory gzipped to about 40 MB in IndexedDB. Go is paused between
+two JavaScript tasks, so a copy taken in a task of its own is consistent;
+it pauses the control plane for about 0.25 s. The next visit compiles the
+binary as always, but resumes the image instead of booting kube-apiserver:
+the prompt comes after ~3.4 s instead of ~9 s. Callbacks of `js.FuncOf` are
+made again by their Go ID, objects that Go built are rebuilt from their
+parts, and objects of the closed tabs (MessagePorts, data channels) become
+stand-ins that are closed at once, so the goroutines that used them end. The
+image is good for one start: the next visit deletes it as it reads it, and
+a tab that joins the running worker deletes it too. Only Chrome 148+ keeps
+the worker alive after the last tab (`extendedLifetime`), long enough to
+write the image; other browsers boot as before.
 
 The blog fingerprints the files with Hugo, so the name of the binary
 changes with its content. The page keeps the binary in the Cache Storage of
@@ -371,15 +515,18 @@ still works, too. Real isolation from the host needs rootless Docker or Podman.
 
 - Wasm runs on one thread. The boot takes about 15 seconds. Everything shares
   one CPU core.
-- A reload keeps the cluster, but not the nodes and pods of the last visit,
+- A reload keeps the cluster, but not the nodes and pods of the last visit
+  (except the nodes of `join --keep`),
   and not what a pod wrote. Another tab sees a new file in `~` after its next
   reload.
-- The kubelet of a tab is not the real one. It runs pods with one container
-  and no init containers, at most 8 per tab. It has no volumes and no probes,
-  and of the resources only the memory limit counts: it is the memory of the
-  VM. Of `valueFrom` it knows the fields of the pod, not ConfigMaps and
-  Secrets. A pod that asks for a volume or such a variable gets an
-  `Unsupported` warning event and starts without it.
+- The kubelet of a tab is not the real one. It runs at most 8 pods per tab.
+  Of the resources only the limits count: the memory and ephemeral storage
+  of the VM. Its volumes are ConfigMap, Secret, downwardAPI, projected,
+  emptyDir and PersistentVolumeClaim (of the StorageClass `standard`); the
+  files of the first ones are read once when the pod starts, so a change of a
+  ConfigMap does not reach a running pod. A pod that asks for another volume
+  gets an `Unsupported` warning event and starts without it. `kubectl logs
+  --previous` keeps the last run of each container.
 - `kubectl exec`, `logs` and `port-forward` go through the WebRTC tunnel to
   the kubelet. The apiserver cannot reach pod or service IPs, so service
   proxy URLs do not work.
@@ -389,5 +536,13 @@ still works, too. Real isolation from the host needs rootless Docker or Podman.
   `--advertise <LAN IP>` before the token. The browser hides its own addresses
   behind mDNS names, and the container cannot resolve them, so the browser has
   to reach the container.
-- Across different networks, WebRTC needs a port forward or TURN. There is no
-  TURN server.
+- A server with a public IP (a cloud VM) works without `--advertise` and
+  without a firewall rule: publish the port on all interfaces
+  (`-p 50001:50001/udp`). STUN tells both sides their public address, and
+  both send UDP to each other during the ICE checks. The packet of the node
+  opens the stateful firewall of the server (tested with an Oracle Cloud VM,
+  whose public IP is a 1:1 NAT), so the packets of the browser get in. With
+  `-p 127.0.0.1:...`, Docker drops them.
+- When both sides sit behind NAT, WebRTC needs a port forward or TURN. A
+  browser behind a symmetric NAT (mobile networks, some company networks)
+  cannot reach a node without TURN. There is no TURN server.

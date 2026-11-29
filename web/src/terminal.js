@@ -1,13 +1,32 @@
-// Browser terminal for Tabernetes: boots the control plane and runs a shell.
-// The shell (mvdan.cc/sh) and kubectl live in the wasm binary. This file
-// only does the line editing and the builtins that need the browser.
+// Browser terminal for Tabernetes: boots the control plane, or joins the one
+// in the shared worker, and runs a shell. The shell (mvdan.cc/sh) and
+// kubectl live in the wasm binary, in the shared worker or in this tab. This
+// file only does the line editing and the builtins that need the browser.
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { WebglAddon } from "@xterm/addon-webgl";
 import { installFS } from "./fs.js";
 import { clusterState, loadHome, saveHome, forget, sweepLayers, keepStorage } from "./state.js";
-import { zstdFrames, instantiate } from "./wasm.js";
+import { zstdFrames, instantiate, runGo } from "./wasm.js";
+import { vmAPI, prefetchJIT, prepareWorker } from "./vm.js";
+import { gpuAPI } from "./gpu.js";
+import { sayAllGone } from "./relay.js";
+import * as tourSteps from "./tour.js";
 
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
+// The terminal tells Go every ACK bytes that it has shown the output.
+const ACK = 64 << 10;
+
+// useWebGL switches the terminal to the WebGL renderer. Without WebGL 2, or
+// when the browser takes the GPU context away, the DOM renderer stays.
+function useWebGL(term) {
+  try {
+    const webgl = new WebglAddon();
+    webgl.onContextLoss(() => webgl.dispose());
+    term.loadAddon(webgl);
+  } catch { /* the DOM renderer draws */ }
+}
 
 export async function startTerminal(el, opts) {
   const term = new Terminal({
@@ -19,6 +38,8 @@ export async function startTerminal(el, opts) {
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
+  // URLs in the output (join, proxy, kubectl) open in a new tab on a click.
+  term.loadAddon(new WebLinksAddon());
   term.open(el);
   fit.fit();
   // Windows and Linux copy and paste with Ctrl, which xterm.js sends to the
@@ -39,34 +60,21 @@ export async function startTerminal(el, opts) {
       return key !== "v";
     });
   }
-  new ResizeObserver(() => fit.fit()).observe(el);
-
-  const logs = [];
-  globalThis.tabernetesLogs = logs;
-  // A crash trace is kept apart from the rotating log buffer, which would drop
-  // its beginning while the runtime prints thousands of goroutines.
-  const crash = [];
-  globalThis.tabernetesCrash = crash;
-  let crashing = false;
-  // The files of /root from the last visit (state.js).
-  const home = { records: await loadHome(), save: saveHome };
-  // The images that forget left to the pods that still ran with them.
-  sweepLayers().catch(() => {});
-  installFS((fd, s) => {
-    if (crashing || /^(panic:|fatal error:)/m.test(s)) {
-      crashing = true;
-      console.error(s);
-      if (crash.length < 2000) crash.push(s);
-    }
-    // Control plane logs: visible with the "Verbose" level in the DevTools console.
-    else console.debug(s.replace(/\n$/, ""));
-    // Expected in a single-threaded control plane: a controller found its
-    // informer a few versions behind its own write and retries. Kept in the
-    // console, left out of "logs".
-    if (s.includes("is not as new as written version")) return;
-    logs.push(s);
-    if (logs.length > 5000) logs.splice(0, logs.length - 5000);
-  }, home);
+  const resized = new ResizeObserver(() => fit.fit());
+  resized.observe(el);
+  // restart boots again after poweroff or reboot: in this page when the
+  // control plane runs in the shared worker (index.js), else by a reload,
+  // which ends the control plane of this tab.
+  let restarting = false;
+  const restart = () => {
+    if (restarting) return;
+    restarting = true;
+    if (!opts.restart) { location.reload(); return; }
+    resized.disconnect();
+    term.dispose();
+    el.replaceChildren();
+    opts.restart();
+  };
 
   term.writeln("\x1b[1mTabernetes\x1b[0m: a real Kubernetes control plane, compiled to WebAssembly, running in your browser.");
   term.writeln(DIM("kube-apiserver, kube-controller-manager, kube-scheduler and kubectl are the upstream"));
@@ -74,129 +82,97 @@ export async function startTerminal(el, opts) {
   term.writeln(DIM("The browser keeps the cluster and your files in ~ for the next visit; forget deletes them."));
   term.writeln("");
 
-  // ---- download + boot ----
-  // Download, decompression (in a worker) and compilation run at the same time.
   const t0 = performance.now();
   const since = () => ((performance.now() - t0) / 1000).toFixed(1).padStart(5);
   globalThis.tabernetesStatus = (s) => term.writeln(`${DIM(`[${since()}s]`)} ${s}`);
-  // With a shared worker, the control plane runs there and this tab joins it
-  // as a node (tabs.js). The worker reports how far it is.
+  // The images that forget left to the pods that still ran with them.
+  sweepLayers().catch(() => {});
+  // With a shared worker, the control plane runs there, and so do the shell,
+  // kubectl and the kubelet of this tab (tabs.js, bridge.js): the tab needs
+  // no Go. Without one, the tab runs all of it itself.
   const cluster = opts.cluster;
-  // Without a shared worker the control plane of this tab keeps the cluster.
-  const saved = cluster ? null : clusterState();
-  if (saved) globalThis.tabernetesState = saved;
-  let ended = false; // the worker said why already
-  if (cluster) {
-    // Another tab started the control plane: its boot steps are old news.
-    if (cluster.state === "ready") globalThis.tabernetesStatus("the control plane runs in a shared worker that another tab started");
-    else for (const s of cluster.status) globalThis.tabernetesStatus(s);
-    cluster.on("status", ({ text }) => globalThis.tabernetesStatus(text));
-    // The worker ends after both, so that a reload boots a new control plane
-    // even while other tabs are still open.
-    const again = () => { ended = true; term.writeln(DIM("Reload the page to start the control plane again.")); };
-    cluster.on("failed", ({ error }) => {
-      term.writeln(`\r\n\x1b[31mthe control plane did not start: ${error}\x1b[0m`);
-      again();
-    });
-    cluster.on("exited", ({ why, crash: trace }) => {
-      term.writeln(`\r\n\x1b[31mthe control plane exited${why ? `: ${why}` : ""}\x1b[0m`);
-      if (trace) {
-        crash.push(trace);
-        // The first lines name the cause and the crashing goroutine.
-        term.writeln(trace.split("\n").slice(0, 30).join("\n"));
-        term.writeln(DIM("The full trace is in tabernetesCrash in the DevTools console."));
-      }
-      again();
+  const logs = [];
+  const crash = [];
+  globalThis.tabernetesCrash = crash;
+  // poweroff in a tab without a shared worker reloaded the page: it stays
+  // off until a key is pressed.
+  if (!cluster && takePoweroff()) {
+    term.writeln("The control plane is powered off. Press Enter to start it.");
+    await new Promise((resolve) => {
+      const keys = term.onData((d) => { if (/[\r\n]/.test(d)) { keys.dispose(); resolve(); } });
     });
   }
-  const dl = await download(opts.wasmURL);
-  const { body, cached } = dl;
-  // The page knows the exact size of the file (data-size), the header only maybe.
-  const total = opts.wasmSize || dl.total;
-  let loaded = 0;
-  // The line must fit into one row: once it wraps, \r only returns to the
-  // start of the last row and every update adds a new line.
-  const progress = (n, t) => {
-    const mb = `${(n / 1048576).toFixed(1)}${t ? "/" + (t / 1048576).toFixed(1) : ""} MB`;
-    let what = cached ? "compiling from the browser cache" : "downloading and compiling";
-    const room = () => term.cols - 1 - what.length - mb.length - 4; // spaces and brackets
-    if (room() < 10) what = cached ? "compiling" : "downloading";
-    const w = Math.max(0, Math.min(30, room()));
-    const f = t ? Math.min(w, Math.round((n / t) * w)) : 0;
-    const line = `${DIM(what)} ${w ? `[${"#".repeat(f)}${" ".repeat(w - f)}] ` : ""}${mb}`;
-    return `\r\x1b[K${line}`;
-  };
-  const counted = body.pipeThrough(new TransformStream({
-    transform(chunk, ctl) {
-      loaded += chunk.length;
-      term.write(progress(loaded, total));
-      ctl.enqueue(chunk);
-    },
-  }));
-  const go = new globalThis.Go();
-  go.env = { HOME: "/root", USER: "root", PATH: "/usr/bin" };
-  let unpacked = unpack(opts.wasmURL, counted, total, opts.workerURL);
-  if (cluster?.needBinary) {
-    // The first tab: the worker compiles the same binary for the control
-    // plane. It gets the unpacked bytes: a shared worker cannot start
-    // workers, so it would unpack the frames one after the other (~1.5 s).
-    const [mine, theirs] = unpacked.tee();
-    unpacked = mine;
-    cluster.sendBinary(theirs);
-  }
-  const instance = await instantiate(unpacked, go.importObject);
-  term.writeln("");
-  globalThis.tabernetesStatus(cached ? "compiled WebAssembly from the browser cache" : "downloaded and compiled WebAssembly");
-  // The "free" command reads the size of the linear memory from here.
-  globalThis.tabernetesMemory = instance.exports.mem;
-  let booted = false;
-  const exited = (why) => {
-    // A saved cluster that crashes the control plane while it boots would
-    // do so after every reload: the next one starts a new cluster.
-    if (!booted) saved?.drop();
-    term.writeln(`\r\n\x1b[31m${cluster ? "this tab" : "the control plane"} exited${why ? `: ${why}` : ""}\x1b[0m`);
-    if (crash.length) {
-      // The first lines name the cause and the crashing goroutine.
-      term.writeln(crash.join("").split("\n").slice(0, 30).join("\n"));
-      term.writeln(DIM("The full trace is in tabernetesCrash in the DevTools console."));
-    }
-  };
-  if (cluster) {
-    // This tab: shell, kubectl and the kubelet of its node (k8s/tabernetes/tabs.go).
-    let info;
-    try {
-      info = await cluster.rpc("joinTab");
-    } catch (e) {
-      if (!ended) term.writeln(`\r\n\x1b[31mthe cluster did not start: ${e.message}\x1b[0m`);
-      return { term };
-    }
-    globalThis.tabernetesRole = "tab";
-    globalThis.tabernetesCluster = { info, open: (label) => cluster.open(label) };
-  }
-  go.run(instance).then(() => exited(), (e) => exited(e?.message ?? String(e)));
-  try {
-    await globalThis.tabernetes.ready;
-    booted = true;
-    keepStorage();
-  } catch (e) {
-    // A saved cluster that does not boot would not boot after a reload either.
-    await saved?.drop();
-    term.writeln(`\r\n\x1b[31mthe cluster did not start: ${e.message}\x1b[0m`);
-    term.writeln(DIM("The control plane logs are in tabernetesLogs in the DevTools console. Reload to try again."));
+  const started = cluster ? joinCluster(term, cluster, opts, crash) : bootHere(term, opts, logs, crash);
+  const joined = await started.catch((e) => {
+    if (e) term.writeln(`\r\n\x1b[31mthe cluster did not start: ${e.message}\x1b[0m`);
+    return null;
+  });
+  if (!joined) {
+    // poweroff or reboot in another tab while this one still started
+    term.onData((d) => { if (cluster?.ended?.off && /[\r\n]/.test(d)) restart(); });
     return { term };
   }
+  const { session } = joined;
+  // bytes of output from Go so far, and up to where xterm.js was asked to ack
+  let shown = 0, acked = 0;
+  globalThis.tabernetesNode = joined.name;
+  // The JIT modules of the kernel of the pods (jit.js) load, compile and get
+  // optimised now, not in the first pod. Not earlier: while the control
+  // plane boots, the work made the prompt of a reload ~0.35 s later.
+  if (opts.pods?.vm?.jitURL) prefetchJIT(opts.pods.vm.jitURL);
+  // The worker of the first pod, with its VM and warm code of the emulator.
+  if (opts.pods?.vm) setTimeout(() => prepareWorker(opts.pods.vm), 0);
+  // The WebGL renderer draws a lot of output faster than the DOM renderer.
+  // It starts at the prompt, so the boot does not wait for it.
+  setTimeout(() => useWebGL(term), 0);
+  keepStorage();
+  // tabernetes.shell for tests and the DevTools console, as before.
+  globalThis.tabernetes ??= {};
+  // The output of the shell comes as bytes (Uint8Array) and true/false for
+  // the tty mode (output below); this one gives strings, as before.
+  globalThis.tabernetes.shell = (src, write, fns) => {
+    const text = new TextDecoder();
+    return session.shell(src, (chunk) => {
+      if (typeof chunk === "boolean") return;
+      shown += chunk.length;
+      session.ack(shown);
+      write?.(text.decode(chunk, { stream: true }));
+    }, fns);
+  };
+  globalThis.tabernetesSession = session;
   term.writeln("");
-  term.writeln(`Try ${"\x1b[1m"}k version${"\x1b[0m"}, ${"\x1b[1m"}join${"\x1b[0m"}, ${"\x1b[1m"}doom${"\x1b[0m"}, ${"\x1b[1m"}llm${"\x1b[0m"} or ${"\x1b[1m"}help${"\x1b[0m"}.`);
+  term.writeln(`New here? Type ${"\x1b[1m"}tour${"\x1b[0m"} for a walk through the cluster. Or try ${"\x1b[1m"}k version${"\x1b[0m"}, ${"\x1b[1m"}join${"\x1b[0m"}, ${"\x1b[1m"}doom${"\x1b[0m"}, ${"\x1b[1m"}llm${"\x1b[0m"} or ${"\x1b[1m"}help${"\x1b[0m"}.`);
 
   // ---- shell ----
-  globalThis.tabernetes.resize(term.cols, term.rows);
-  term.onResize(({ cols, rows }) => globalThis.tabernetes.resize(cols, rows));
+  // output shows what the shell writes (jsWriter, tty.go): bytes, which
+  // xterm.js decodes itself, so a UTF-8 character split over two chunks
+  // stays whole; or true/false when a program with a tty (kubectl exec -t)
+  // takes the terminal or gives it back: its tty turns "\n" into "\r\n"
+  // itself, and a lone "\n" moves one line down (convertEol must be off).
+  // The change waits for the output before it. Flow control like ttyd: every
+  // ACK bytes, xterm.js tells Go when it has shown them, and Go holds the
+  // writers of commands while more than 512 KiB are on the way.
+  const output = (chunk) => {
+    if (typeof chunk === "boolean") {
+      term.write("", () => { term.options.convertEol = !chunk; });
+      return;
+    }
+    shown += chunk.length;
+    if (shown - acked < ACK) { term.write(chunk); return; }
+    const n = (acked = shown);
+    term.write(chunk, () => session.ack(n));
+  };
+  session.resize(term.cols, term.rows);
+  term.onResize(({ cols, rows }) => session.resize(cols, rows));
+  // The working directory for the prompt, after every command line.
+  let cwd = await session.cwd();
   const history = [];
   let hpos = 0, line = "", cursor = 0, busy = false, pending = "";
   let search = null; // { query, at, failed, saved: [line, cursor] }
+  let tour = null; // { step } while the tour (tour.js) runs
 
   const builtins = {
-    help(args, { write }) {
+    async help(args, { write }) {
       // Wrap a list of names to the terminal width, indented.
       const list = (names) => {
         const out = [];
@@ -207,7 +183,7 @@ export async function startTerminal(el, opts) {
         }
         return [...out, row];
       };
-      const { tools, builtins: shell } = globalThis.tabernetes.commands();
+      const { tools, builtins: shell } = await session.commands();
       const terminal = Object.keys(builtins).filter((n) => n !== "help").sort();
       write([
         "A POSIX shell (mvdan.cc/sh) inside the wasm binary: pipes, variables, loops,",
@@ -220,6 +196,9 @@ export async function startTerminal(el, opts) {
         "Terminal",
         "  join                     connect a real node via WebRTC (needs docker)",
         "  accept <answer>          finish a join later (join asks for it)",
+        "  join --keep              a node that stays and reconnects after a reload",
+        "  join --kubectl           use kubectl outside the browser (join --help)",
+        "  unjoin <node>            remove a node from join --keep",
         "  proxy <port>             open localhost:<port> (kubectl port-forward) in a new tab",
         "  vnc <port> [password]    show the VNC server on localhost:<port> on top of the terminal",
         "  doom                     KubeDoom on the node: shoot the pods of the default namespace",
@@ -227,8 +206,11 @@ export async function startTerminal(el, opts) {
         "  logs [n]                 the last n lines of the control plane logs",
         "  history [n] | -c         the commands of this tab (Ctrl-R searches them)",
         "  forget [-y]              delete the cluster, the files in ~ and the images this browser keeps",
+        "  poweroff, shutdown       stop the control plane of all tabs and forget the cluster",
+        "  reboot, shutdown -r      the same, then this tab boots a new cluster",
         "  clear                    clear the screen",
-        ...terminal.filter((n) => !["join", "accept", "proxy", "vnc", "logs", "history", "forget", "clear"].includes(n)).map((n) => `  ${n}`),
+        "  tour                     a walk through what the cluster can do",
+        ...terminal.filter((n) => !["tour", "join", "accept", "unjoin", "proxy", "vnc", "logs", "history", "forget", "poweroff", "shutdown", "reboot", "clear"].includes(n)).map((n) => `  ${n}`),
         "",
         "Tools (small versions, the common flags)",
         ...list(tools),
@@ -243,6 +225,9 @@ export async function startTerminal(el, opts) {
       ].join("\n"));
     },
     clear() { term.clear(); },
+    // tour starts after this command line (tour.js): its steps run as
+    // command lines of their own, not inside this one.
+    tour() { tour = { step: 0, start: true }; },
     // history lists the command lines of this tab like bash, history n the
     // last n, history -c forgets them.
     history(args, { write }) {
@@ -265,6 +250,24 @@ export async function startTerminal(el, opts) {
       // Their containers read the files from the layers (rootfs.js).
       if (kept) write("The images of the running pods stay until the pods are gone: the next visit deletes them.\n");
     },
+    // poweroff, shutdown and reboot stop the control plane: for every tab
+    // with a shared worker (cluster.js), else the one of this tab. They
+    // delete what forget deletes, so the next boot is a new cluster, like
+    // on the first visit. reboot boots it in this tab; the other tabs stay
+    // down until Enter.
+    poweroff(args, ctx) { return power(false, ctx); },
+    reboot(args, ctx) { return power(true, ctx); },
+    shutdown(args, ctx) {
+      let reboot = false;
+      for (const a of args) {
+        if (a === "-r" || a === "--reboot") reboot = true;
+        else if (!["-h", "-P", "-H", "--poweroff", "--halt", "now", "+0"].includes(a)) {
+          ctx.write("usage: shutdown [-r | -h] [now]\n");
+          return 1;
+        }
+      }
+      return power(reboot, ctx);
+    },
     async logs(args, { write }) {
       const n = Number(args[0]) || 40;
       // With a shared worker, the control plane logs there.
@@ -274,6 +277,24 @@ export async function startTerminal(el, opts) {
     },
     ...(opts.builtins || {}),
   };
+  async function power(reboot) {
+    if (cluster) {
+      // It answers once the cluster is deleted; the worker closes, and the
+      // tabs say so (joinCluster).
+      await cluster.rpc("poweroff", reboot).catch(() => {});
+      if (reboot) restart();
+      return 0;
+    }
+    // The control plane runs in this tab: a reload ends it.
+    broadcast(term, globalThis.tabernetesNode, reboot);
+    await sayAllGone();
+    await forget().catch(() => {});
+    if (!reboot) {
+      try { sessionStorage.setItem(POWEROFF, "1"); } catch { /* no storage: it boots again */ }
+    }
+    location.reload();
+    return 0;
+  }
   // ask reads one line from the keyboard while a builtin runs (join waits for
   // the accept line). Ctrl-C rejects.
   let reader = null;
@@ -315,12 +336,13 @@ export async function startTerminal(el, opts) {
   }]));
 
   // exec runs a command line in the shell and resolves to its exit status.
-  const exec = (src) => globalThis.tabernetes.shell(src, (s) => term.write(s), shellBuiltins);
+  const exec = (src) => Promise.resolve(session.shell(src, output, shellBuiltins))
+    .finally(async () => { cwd = await session.cwd(); });
 
   const prompt = () => {
     if (search) return `(${search.failed ? "failed " : ""}reverse-i-search)\`${search.query}': `;
     if (pending) return "> ";
-    const dir = globalThis.tabernetes.cwd().replace(/^\/root(?=\/|$)/, "~");
+    const dir = cwd.replace(/^\/root(?=\/|$)/, "~");
     return `\x1b[1;34mjkroepke.de\x1b[0m:\x1b[1;32m${dir}\x1b[0m$ `;
   };
   // redraw renders prompt and line, also when the line wraps over several rows.
@@ -346,7 +368,7 @@ export async function startTerminal(el, opts) {
     hpos = history.length;
     const src = pending ? pending + "\n" + input : input;
     // Open quotes, here-documents, loops without "done": read more lines.
-    if (globalThis.tabernetes.incomplete(src)) {
+    if (await session.incomplete(src)) {
       pending = src;
       redraw();
       return;
@@ -362,23 +384,57 @@ export async function startTerminal(el, opts) {
       if (term.buffer.active.cursorX > 0) term.write("\r\n");
     }
     row = 0;
+    if (tour && (await tourNext())) return submit();
     redraw();
+  }
+
+  // tourNext shows the next step of the tour and puts its command on the
+  // prompt. After the last one it offers join, and returns true when the
+  // line (join) is to run at once.
+  async function tourNext() {
+    if (tour.start) tour.start = false;
+    else tour.step++;
+    const i = tour.step;
+    if (i < tourSteps.steps.length) {
+      for (const l of tourSteps.intro(i)) term.writeln(l);
+      line = tourSteps.steps[i].cmd;
+      cursor = line.length;
+      return false;
+    }
+    tour = null;
+    for (const l of tourSteps.outro()) term.writeln(l);
+    let answer = "";
+    try { answer = await ask(tourSteps.joinQuestion); } catch { /* Ctrl-C: no */ }
+    if (/^y(es)?$/i.test(answer.trim())) {
+      line = "join";
+      cursor = line.length;
+      return true;
+    }
+    term.writeln("\x1b[2mRun join any time later, or tour again.\x1b[0m");
+    return false;
   }
 
   redraw();
   term.onData((data) => {
+    // poweroff or reboot: the control plane is gone, Enter boots a new one.
+    if (cluster?.ended?.off) {
+      if (/[\r\n]/.test(data)) restart();
+      return;
+    }
     // A builtin that asks for a line (join) gets the keys first.
     if (reader) return readerFeed(data);
     // Keys typed while a completion is running wait for it.
     if (completing) { queued += data; return; }
     if (!busy) return feed(data);
-    // A full screen program (vi, kubectl edit) gets every key.
-    if (globalThis.tabernetes.rawMode()) return globalThis.tabernetes.input(data);
-    if (data === "\x03") {
+    // A full screen program (vi, kubectl edit) gets every key. Else Ctrl-C
+    // cancels the command line.
+    const id = run;
+    Promise.resolve(session.key(data)).then((raw) => {
+      if (raw || data !== "\x03" || !busy || id !== run) return;
       run++;
-      globalThis.tabernetes.cancel();
+      session.cancel();
       term.write("^C\r\n");
-    }
+    });
   });
   // edit applies a change to the line and redraws it.
   const edit = (newLine, newCursor) => { line = newLine; cursor = newCursor; redraw(); };
@@ -453,7 +509,7 @@ export async function startTerminal(el, opts) {
   async function complete() {
     completing = true;
     try {
-      const { word, items, noSpace } = await globalThis.tabernetes.complete(line.slice(0, cursor), Object.keys(shellBuiltins));
+      const { word, items, noSpace } = await session.complete(line.slice(0, cursor), Object.keys(shellBuiltins));
       if (!items.length) return term.write("\x07");
       let insert = items[0];
       if (items.length === 1) insert += noSpace ? "" : " ";
@@ -511,7 +567,11 @@ export async function startTerminal(el, opts) {
       }
       switch (c) {
         case "\x7f": case "\b": if (cursor > 0) edit(line.slice(0, cursor - 1) + line.slice(cursor), cursor - 1); break;
-        case "\x03": cursor = line.length; redraw(); newline("^C"); line = ""; cursor = 0; pending = ""; redraw(); break;
+        case "\x03":
+          cursor = line.length; redraw(); newline("^C"); line = ""; cursor = 0; pending = "";
+          if (tour) { tour = null; term.writeln("\x1b[2mThe tour ended. Type tour to start it again.\x1b[0m"); }
+          redraw();
+          break;
         case "\x0c": term.clear(); row = 0; redraw(); break;
         case "\x15": edit(line.slice(cursor), 0); break; // Ctrl-U
         case "\x0b": edit(line.slice(0, cursor), cursor); break; // Ctrl-K
@@ -531,6 +591,188 @@ export async function startTerminal(el, opts) {
   }
   term.focus();
   return { term, exec };
+}
+
+// joinCluster joins the control plane in the shared worker: the session of
+// this tab runs there (bridge.js). The first tab downloads the binary for
+// the worker, which cannot start the workers that unpack it. It rejects
+// with null when the worker has said why already.
+async function joinCluster(term, cluster, opts, crash) {
+  let ended = false;
+  // Another tab started the control plane: its boot steps are old news.
+  if (cluster.state === "ready") globalThis.tabernetesStatus("the control plane runs in a shared worker that another tab started");
+  else for (const s of cluster.status) globalThis.tabernetesStatus(s);
+  cluster.on("status", ({ text }) => globalThis.tabernetesStatus(text));
+  // The worker ends after both, so that a reload boots a new control plane
+  // even while other tabs are still open.
+  const again = () => { ended = true; term.writeln(DIM("Reload the page to start the control plane again.")); };
+  cluster.on("failed", ({ error }) => {
+    term.writeln(`\r\n\x1b[31mthe control plane did not start: ${error}\x1b[0m`);
+    again();
+  });
+  // poweroff, shutdown or reboot in a tab (cluster.js): every tab gets the
+  // broadcast, then the end of the control plane.
+  cluster.on("shutdown", ({ by, reboot }) => broadcast(term, by, reboot));
+  cluster.on("exited", ({ why, crash: trace, off, by }) => {
+    if (off) {
+      ended = true;
+      if (off === "reboot" && by === globalThis.tabernetesNode) return; // it reloads
+      term.writeln(DIM(off === "reboot"
+        ? `${by || "Another tab"} boots a new cluster. Press Enter to join it.`
+        : "The control plane is powered off and the cluster is gone. Press Enter to boot a new one."));
+      return;
+    }
+    term.writeln(`\r\n\x1b[31mthe control plane exited${why ? `: ${why}` : ""}\x1b[0m`);
+    if (trace) {
+      crash.push(trace);
+      // The first lines name the cause and the crashing goroutine.
+      term.writeln(trace.split("\n").slice(0, 30).join("\n"));
+      term.writeln(DIM("The full trace is in tabernetesCrash in the DevTools console."));
+    }
+    again();
+  });
+  if (cluster.needBinary) {
+    // The worker compiles it while it arrives.
+    const { stream, cached } = await fetchBinary(term, opts);
+    cluster.sendBinary(stream).then(() => {
+      term.writeln("");
+      globalThis.tabernetesStatus(cached ? "read WebAssembly from the browser cache" : "downloaded WebAssembly");
+    });
+  }
+  let joined;
+  try {
+    joined = await cluster.openSession(opts.pods, (s) => globalThis.tabernetesStatus(s));
+  } catch (e) {
+    throw ended ? null : e;
+  }
+  // proxy.js and vnc.js reach localhost of the Go through the session.
+  globalThis.tabernetes = { proxy: joined.session.proxy, dial: joined.session.dial };
+  if (joined.forwards?.length) globalThis.tabernetesForwards?.(joined.forwards);
+  return joined;
+}
+
+// bootHere runs the control plane in this tab, where the browser has no
+// shared worker, and opens the session of the tab on it.
+async function bootHere(term, opts, logs, crash) {
+  // The control plane of this tab keeps the cluster.
+  const saved = clusterState();
+  globalThis.tabernetesState = saved;
+  globalThis.tabernetesLogs = logs;
+  // A crash trace is kept apart from the rotating log buffer, which would drop
+  // its beginning while the runtime prints thousands of goroutines.
+  let crashing = false;
+  // The files of /root from the last visit (state.js).
+  const home = { records: await loadHome(), save: saveHome };
+  installFS((fd, s) => {
+    if (crashing || /^(panic:|fatal error:)/m.test(s)) {
+      crashing = true;
+      console.error(s);
+      if (crash.length < 2000) crash.push(s);
+    }
+    // Control plane logs: visible with the "Verbose" level in the DevTools console.
+    else console.debug(s.replace(/\n$/, ""));
+    // Expected in a single-threaded control plane: a controller found its
+    // informer a few versions behind its own write and retries. Kept in the
+    // console, left out of "logs".
+    if (s.includes("is not as new as written version")) return;
+    logs.push(s);
+    if (logs.length > 5000) logs.splice(0, logs.length - 5000);
+  }, home);
+
+  const { stream, cached } = await fetchBinary(term, opts);
+  const go = new globalThis.Go();
+  go.env = { HOME: "/root", USER: "root", PATH: "/usr/bin" };
+  const instance = await instantiate(stream, go);
+  term.writeln("");
+  globalThis.tabernetesStatus(cached ? "compiled WebAssembly from the browser cache" : "downloaded and compiled WebAssembly");
+  // The "free" command reads the size of the linear memory from here.
+  globalThis.tabernetesMemory = instance.exports.mem;
+  // "uname -r" reads the release (TABERNETES_VERSION of the build).
+  globalThis.tabernetesVersion = typeof TABERNETES_VERSION === "string" ? TABERNETES_VERSION : "dev";
+  let booted = false;
+  runGo(go, instance).then(() => exited(), (e) => exited(e?.message ?? String(e)));
+  function exited(why) {
+    // A saved cluster that crashes the control plane while it boots would
+    // do so after every reload: the next one starts a new cluster.
+    if (!booted) saved.drop();
+    term.writeln(`\r\n\x1b[31mthe control plane exited${why ? `: ${why}` : ""}\x1b[0m`);
+    if (crash.length) {
+      // The first lines name the cause and the crashing goroutine.
+      term.writeln(crash.join("").split("\n").slice(0, 30).join("\n"));
+      term.writeln(DIM("The full trace is in tabernetesCrash in the DevTools console."));
+    }
+  }
+  try {
+    await globalThis.tabernetes.ready;
+    booted = true;
+  } catch (e) {
+    // A saved cluster that does not boot would not boot after a reload either.
+    await saved.drop();
+    term.writeln(`\r\n\x1b[31mthe cluster did not start: ${e.message}\x1b[0m`);
+    term.writeln(DIM("The control plane logs are in tabernetesLogs in the DevTools console. Reload to try again."));
+    throw null;
+  }
+  // The node of this tab runs its pods in workers of this tab.
+  const p = opts.pods || {};
+  const host = {
+    status: (s) => globalThis.tabernetesStatus(s),
+    vm: p.vm ? vmAPI(p.vm) : undefined,
+    gpu: p.gpu ? gpuAPI(p.gpu) : undefined,
+  };
+  const session = await globalThis.tabernetes.openTab(host);
+  return { session, name: session.name, ip: session.ip };
+}
+
+// broadcast prints what systemd sends to every terminal with wall(1) on
+// poweroff and reboot.
+function broadcast(term, by, reboot) {
+  term.write(`\r\n\r\nBroadcast message from root@jkroepke.de${by ? ` on ${by}` : ""}:\r\n\r\n`);
+  term.writeln(`The system will ${reboot ? "reboot" : "power off"} now!`);
+  term.writeln("");
+}
+
+// POWEROFF marks a tab without a shared worker that ran poweroff: the
+// reload after it does not boot until a key is pressed.
+const POWEROFF = "tabernetes-poweroff";
+function takePoweroff() {
+  try {
+    const off = sessionStorage.getItem(POWEROFF);
+    sessionStorage.removeItem(POWEROFF);
+    return !!off;
+  } catch {
+    return false;
+  }
+}
+
+// fetchBinary downloads the binary, or reads it from the Cache Storage, and
+// unpacks it. The progress goes to the terminal.
+async function fetchBinary(term, opts) {
+  // Download, decompression (in a worker) and compilation run at the same time.
+  const dl = await download(opts.wasmURL);
+  const { body, cached } = dl;
+  // The page knows the exact size of the file (data-size), the header only maybe.
+  const total = opts.wasmSize || dl.total;
+  let loaded = 0;
+  // The line must fit into one row: once it wraps, \r only returns to the
+  // start of the last row and every update adds a new line.
+  const progress = (n, t) => {
+    const mb = `${(n / 1048576).toFixed(1)}${t ? "/" + (t / 1048576).toFixed(1) : ""} MB`;
+    let what = cached ? "compiling from the browser cache" : "downloading and compiling";
+    const room = () => term.cols - 1 - what.length - mb.length - 4; // spaces and brackets
+    if (room() < 10) what = cached ? "compiling" : "downloading";
+    const w = Math.max(0, Math.min(30, room()));
+    const f = t ? Math.min(w, Math.round((n / t) * w)) : 0;
+    const line = `${DIM(what)} ${w ? `[${"#".repeat(f)}${" ".repeat(w - f)}] ` : ""}${mb}`;
+    return `\r\x1b[K${line}`;
+  };
+  const counted = body.pipeThrough(new TransformStream({
+    transform(chunk, ctl) {
+      loaded += chunk.length;
+      term.write(progress(loaded, total));
+      ctl.enqueue(chunk);
+    },
+  }));
+  return { stream: unpack(opts.wasmURL, counted, total, opts.workerURL), cached };
 }
 
 // escape returns the escape sequence at the start of s: CSI (ESC [ params

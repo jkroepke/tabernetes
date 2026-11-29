@@ -17,9 +17,20 @@ spec:
     spec:
       containers:
         - name: demo
-          image: jkroepke/tabernetes-spring-boot:latest
+          image: jkroepke/tabernetes-demo-spring-boot:latest
           ports:
             - containerPort: 8080
+          # The JVM needs about a minute in the VM before Tomcat listens.
+          startupProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            periodSeconds: 10
           resources:
             limits:
               # the memory of the VM; the app needs about 100 MiB

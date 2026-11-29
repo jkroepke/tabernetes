@@ -1,27 +1,46 @@
 // The tab side of the shared control plane (cluster.js, k8s/tabernetes/tabs.go).
 // connectCluster returns null where the browser has no SharedWorker or no Web
 // Locks: the tab then runs the control plane itself.
+import { tabSession } from "./bridge.js";
+
+// After poweroff or reboot the next control plane runs in a shared worker
+// of a new name (cluster.js sends it). Firefox may hand a new connection to
+// the worker that just closed itself, under the old name, and that one
+// never answers. The name is kept in localStorage, so that the other tabs
+// and the next visit find the same worker.
+const GENERATION = "tabernetes-cluster";
+const workerName = () => {
+  try {
+    const gen = localStorage.getItem(GENERATION);
+    return gen ? `tabernetes-${gen}` : "tabernetes";
+  } catch {
+    return "tabernetes";
+  }
+};
 
 export async function connectCluster(url, tries = 0) {
   if (typeof SharedWorker !== "function" || !navigator.locks?.request) return null;
   const id = crypto.randomUUID();
   const lock = `tabernetes-tab-${id}`;
-  // Held until the tab closes. The worker waits for it to learn that.
-  await new Promise((held) => navigator.locks.request(lock, () => { held(); return new Promise(() => {}); }));
+  // Held until the tab closes, or until it leaves this control plane
+  // (close). The worker waits for it to learn that.
+  let release;
+  await new Promise((held) => navigator.locks.request(lock, () => { held(); return new Promise((r) => { release = r; }); }));
 
   // extendedLifetime (Chrome 148+, others ignore it): the control plane runs
   // on for a short time (about 30 s in Chrome) after the last tab closed. A
   // reload of the only tab then joins the running cluster instead of
   // booting a new one: 3 s instead of 12.6 s to the prompt (v1.0.0).
   // The options must be the same for every tab of a page.
-  const worker = new SharedWorker(url, { name: "tabernetes", extendedLifetime: true });
+  const worker = new SharedWorker(url, { name: workerName(), extendedLifetime: true });
   const port = worker.port;
   const calls = new Map();
-  const listeners = { status: [], failed: [], exited: [], mesh: [] };
+  const listeners = { status: [], failed: [], exited: [], mesh: [], shutdown: [], closed: [] };
   const dataChannels = new Map(); // docker node name -> open(label) of join.js
   let seq = 0;
   let hello;
   let ended = null; // the message of the control plane that failed or exited
+  let session = null; // of this tab, once opened
   const gone = () => new Error(ended.type === "failed" ? ended.error : `the control plane exited${ended.why ? `: ${ended.why}` : ""}`);
   const greeted = new Promise((resolve, reject) => {
     hello = resolve;
@@ -32,12 +51,24 @@ export async function connectCluster(url, tries = 0) {
   port.onmessage = ({ data }) => {
     switch (data.type) {
       case "hello": hello(data); break;
-      case "status": case "failed": case "exited": case "mesh":
+      case "forwards":
+        // the ports of kubectl port-forward (proxy.js)
+        globalThis.tabernetesForwards?.(data.list);
+        break;
+      case "status": case "failed": case "exited": case "mesh": case "shutdown":
+        // poweroff or reboot: the pods end first, so that their layers
+        // can be deleted (cluster.js)
+        if (data.type === "shutdown") session?.stop();
         if (data.type === "failed" || data.type === "exited") {
-          // The worker closes in a moment: nothing answers a call anymore.
+          // The worker closes in a moment: nothing answers a call anymore,
+          // and the pods of this tab have no kubelet left.
           ended = data;
+          if (data.next) {
+            try { localStorage.setItem(GENERATION, data.next); } catch { /* the old name: a retry gets the new worker */ }
+          }
           for (const call of calls.values()) call.reject(gone());
           calls.clear();
+          session?.stop();
         }
         listeners[data.type].forEach((fn) => fn(data));
         break;
@@ -48,26 +79,23 @@ export async function connectCluster(url, tries = 0) {
         data.error ? call.reject(new Error(data.error)) : call.resolve(data.result);
         break;
       }
-      case "connect":
-        if (data.dc !== undefined) {
-          // The kube-apiserver to the kubelet of a docker node: a data channel.
-          const openDC = dataChannels.get(data.dc);
-          if (!openDC) { data.port.postMessage(null); break; }
-          openDC(data.label).then((dc) => pipe(dc, data.port), () => data.port.postMessage(null));
-        } else {
-          // The kube-apiserver to the kubelet of this tab.
-          globalThis.tabernetes.attachPort(data.port, data.label);
-        }
+      case "connect": {
+        // The kube-apiserver to the kubelet of a docker node: a data channel.
+        const openDC = dataChannels.get(data.dc);
+        if (!openDC) { data.port.postMessage(null); break; }
+        openDC(data.label).then((dc) => pipe(dc, data.port), () => data.port.postMessage(null));
         break;
+      }
     }
   };
   port.start();
   port.postMessage({ type: "hello", id, lock });
   const h = await greeted;
-  // A control plane that failed or exited: its worker closes in a moment
-  // (cluster.js), and the next one boots a new cluster.
-  if ((h.state === "failed" || h.state === "exited") && tries < 3) {
+  // A control plane that failed, exited or goes down (poweroff): its worker
+  // closes in a moment (cluster.js), and the next one boots a new cluster.
+  if (["failed", "exited", "stopping"].includes(h.state) && tries < 3) {
     port.close();
+    release();
     await new Promise((r) => setTimeout(r, 1500));
     return connectCluster(url, tries + 1);
   }
@@ -88,14 +116,36 @@ export async function connectCluster(url, tries = 0) {
         for (const r = stream.getReader(); ;) {
           const { value, done } = await r.read();
           if (done) break;
-          // a copy: the other branch of the tee reads the same chunk
-          const b = value.slice().buffer;
+          // The chunks are the unpacked zstd frames, each in a buffer of its
+          // own: hand it over without a copy (~25 ms per 32 MiB).
+          const whole = value.byteOffset === 0 && value.byteLength === value.buffer.byteLength;
+          const b = whole ? value.buffer : value.slice().buffer;
           port.postMessage({ type: "chunk", data: b }, [b]);
         }
         port.postMessage({ type: "chunk", done: true });
       } catch (e) {
         port.postMessage({ type: "chunk", error: String(e?.message || e) });
       }
+    },
+    // openSession opens the session of this tab in the worker: its shell,
+    // kubectl and its node (bridge.js). cfg says what the tab can run (the
+    // VMs and models of its pods), status gets the status lines of the
+    // session. It resolves to {session, name, ip, forwards} once the control
+    // plane is ready.
+    async openSession(cfg, status) {
+      const ch = new MessageChannel();
+      port.postMessage({ type: "session", port: ch.port2 }, [ch.port2]);
+      session = tabSession(ch.port1, { status });
+      const info = await this.rpc("joinTab", cfg);
+      return { session, ...info };
+    },
+    // close leaves a control plane that is gone (poweroff, reboot), before
+    // the tab connects to the next one.
+    close() {
+      session?.stop();
+      port.close();
+      release();
+      listeners.closed.forEach((fn) => fn());
     },
     // ended: the last lines of the logs of a control plane that is gone.
     get ended() { return ended; },

@@ -12,8 +12,8 @@ async function collect(t, sizes) {
     else delete globalThis.FileSystemFileHandle;
   });
   const removed = [];
-  // One clock reading for all layers: layer i is i ms older than layer 0,
-  // also when the runner is slow.
+  // one clock for all layers: Date.now() may tick between two of them, and
+  // then the older layer would not be the older one anymore
   const now = Date.now();
   const dir = {
     async getDirectoryHandle() { return this; },
