@@ -75,7 +75,7 @@ it that are not obvious from the code. Read both before you change something.
 
 ### Build and Test
 
-The tasks live in `mise.toml`. See [Build](./README.md#build) in the Readme.
+The tasks live in `mise.toml`. See [Build](./README.md#build) in the readme.
 
 ```bash
 mise run build       # everything into dist/

@@ -52,7 +52,7 @@ that name.
   commits here do not need Joe's GPG/SSH signature. Only the blog needs
   signed commits made on Joe's Mac.
 - Sign off as the maintainer, not as the agent: set `user.name` and
-  `user.email` of git before the first commit, sandboxes often default to
+  `user.email` of Git before the first commit, sandboxes often default to
   another name. The same goes for the blog.
 - Do not add yourself as a co-author or add any assisted-by, co-developed-by
   or similar trailer to commits, and do not name the agent in commit
