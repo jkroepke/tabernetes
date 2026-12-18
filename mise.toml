@@ -11,16 +11,16 @@
 # and fixing whatever k8s/patch.go complains about.
 
 [tools]
-go = "1.27.4"
-node = "26.13.1"
+go = "1.27.5"
+node = "26.15.0"
 
 [env]
 # renovate: github-tags=kubernetes/kubernetes
-KUBERNETES_VERSION = "v1.37.2"
+KUBERNETES_VERSION = "v1.37.4"
 NODE_IMAGE = "ghcr.io/jkroepke/tabernetes"
 # The shell of the terminal, vendored into the Kubernetes checkout by k8s/patch.go.
 # renovate: go=mvdan.cc/sh/v3
-MVDAN_SH_VERSION = "v3.14.1"
+MVDAN_SH_VERSION = "v3.15.0"
 # The image whose busybox runs the start that web/jit.mjs records.
 # renovate: docker=alpine
 JIT_ROOT_IMAGE = "alpine:3.22"
