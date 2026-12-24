@@ -18,7 +18,7 @@ import (
 //
 // mvdan.cc/sh hands a job the context of its command line, and that context
 // ends with the line, so every job would stop right away. k8s/patch.go adds
-// the hook interp.BackgroundContext, and a job gets its own context here:
+// the hook interp.TabernetesJobContext, and a job gets its own context here:
 // Ctrl-C leaves it alone, "kill %1" ends it.
 
 type job struct {
@@ -33,7 +33,7 @@ type jobTable struct {
 }
 
 func init() {
-	interp.BackgroundContext = func(ctx context.Context, stmt *syntax.Stmt) (context.Context, func()) {
+	interp.TabernetesJobContext = func(ctx context.Context, stmt *syntax.Stmt) (context.Context, func()) {
 		if s := sessionFrom(ctx); s != nil {
 			return s.jobs.start(ctx, stmt)
 		}
