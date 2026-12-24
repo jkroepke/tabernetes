@@ -25,6 +25,9 @@ pub static mut BAIL: u32 = 0;
 /// calls of modules, bails, instructions that ran in modules
 pub static mut STAT: [u64; 3] = [0; 3];
 pub static mut MODULES: u32 = 0;
+/// the last instructions that were not compiled (to see what is missing)
+pub static mut UNSUP: [u32; 64] = [0; 64];
+static mut UNSUP_N: usize = 0;
 pub static mut MODULE_BYTES: u32 = 0;
 
 /// first slot of the modules in the table of the CPU
@@ -65,6 +68,7 @@ const S0: u32 = 55;
 const S1: u32 = 56;
 const N_F32: u32 = 3;
 const L_V: u32 = 58;
+const VT0: u32 = 90;
 const N_V: u32 = 34;
 
 const K_SUB: u8 = 1;
@@ -1500,6 +1504,58 @@ impl Jit {
                 self.wz(rd, true);
                 Done::Next
             }
+            Op::Ldxr | Op::Ldar | Op::Stxr | Op::Stlr => {
+                let size = insn >> 30;
+                let excl = insn & (1 << 23) == 0;
+                let excl_at = &raw const crate::interp::EXCL as u32;
+                self.rsp(rn);
+                self.set(T0);
+                if op == Op::Ldxr || op == Op::Ldar {
+                    if excl {
+                        if size != 0 {
+                            self.get(T0);
+                            self.c64((1 << size) - 1);
+                            self.b(0x83);
+                            self.b(0x50);
+                            self.b(0x45);
+                            self.bail_if();
+                        }
+                        self.c32(excl_at);
+                        self.get(T0);
+                        self.mem(0x37, 3, 0);
+                    }
+                    self.access(1 << size, false);
+                    self.get(H);
+                    self.mem([0x31, 0x33, 0x35, 0x29][size as usize], 0, 0);
+                    self.wz(rd, true);
+                    return Done::Next;
+                }
+                if excl {
+                    self.c32(excl_at);
+                    self.mem(0x29, 3, 0);
+                    self.get(T0);
+                    self.b(0x51);
+                    self.if_();
+                }
+                self.access(1 << size, true);
+                self.get(H);
+                self.rz(rd, true);
+                self.mem([0x3c, 0x3d, 0x3e, 0x37][size as usize], 0, 0);
+                if excl {
+                    self.c32(0);
+                    self.set(I0);
+                    self.b(0x05);
+                    self.c32(1);
+                    self.set(I0);
+                    self.end();
+                    self.c32(excl_at);
+                    self.c64(!0);
+                    self.mem(0x37, 3, 0);
+                    self.get(I0);
+                    self.wz(rm, false);
+                }
+                Done::Next
+            }
             Op::Fcmp | Op::Fcsel | Op::Simd | Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR | Op::VPairOff | Op::VPairPost | Op::VPairPre => self.fpsimd(op, insn),
             _ => Done::Unsupported,
         }
@@ -1913,6 +1969,277 @@ impl Jit {
             self.fput(rd, dbl, true);
             return Done::Next;
         }
+        // SCVTF, UCVTF, FCVTZS, FCVTZU of a scalar in a vector register
+        if insn & 0xdfbf_fc00 == 0x5e21_d800 || insn & 0xdfbf_fc00 == 0x5ea1_b800 {
+            let dbl = insn & (1 << 22) != 0;
+            let u = insn & (1 << 29) != 0;
+            let f0 = if dbl { F0 } else { S0 };
+            self.fp = true;
+            if insn & 0x0080_0000 == 0 {
+                self.vget(rn);
+                self.simd(if dbl { 29 } else { 27 });
+                self.b(0);
+                self.b(if dbl { 0xb9 } else { 0xb2 } + u as u8);
+                self.set(f0);
+                self.fput(rd, dbl, false);
+            } else {
+                if u {
+                    return Done::Unsupported;
+                }
+                self.fget(rn, dbl);
+                self.tee(f0);
+                self.b(if dbl { 0x99 } else { 0x8b });
+                if dbl {
+                    self.b(0x44);
+                    for b in 9223372036854775808.0f64.to_le_bytes() {
+                        self.b(b);
+                    }
+                    self.b(0x63);
+                } else {
+                    self.b(0x43);
+                    for b in 2147483648.0f32.to_le_bytes() {
+                        self.b(b);
+                    }
+                    self.b(0x5d);
+                }
+                self.b(0x45);
+                self.bail_if();
+                self.vconst(&[0; 16]);
+                self.get(f0);
+                self.b(0xfc);
+                self.b(if dbl { 6 } else { 0 });
+                self.simd(if dbl { 30 } else { 28 });
+                self.b(0);
+                self.vset(rd);
+            }
+            return Done::Next;
+        }
+        // FABD of scalars
+        if insn & 0xffa0_fc00 == 0x7ea0_d400 {
+            let dbl = insn & (1 << 22) != 0;
+            let f0 = if dbl { F0 } else { S0 };
+            self.fget(rn, dbl);
+            self.fget(rm, dbl);
+            self.b(if dbl { 0xa1 } else { 0x93 });
+            self.b(if dbl { 0x99 } else { 0x8b });
+            self.set(f0);
+            self.fput(rd, dbl, true);
+            return Done::Next;
+        }
+        // SSHR, USHR, SHL of a vector by an immediate
+        if insn & 0x9f80_0400 == 0x0f00_0400 && (insn >> 19) & 15 != 0 {
+            let q = insn & (1 << 30) != 0;
+            let u = insn & (1 << 29) != 0;
+            let immhb = (insn >> 16) & 127;
+            let size = 31 - ((insn >> 19) & 15).leading_zeros();
+            let esize = 8u32 << size;
+            let opcode = (insn >> 11) & 31;
+            if (size == 3 && !q) || !(opcode == 0 || (opcode == 0x0a && !u)) {
+                return Done::Unsupported;
+            }
+            let base = [107, 139, 171, 203][size as usize];
+            if opcode == 0 {
+                let sh = 2 * esize - immhb;
+                if u && sh == esize {
+                    self.vconst(&[0; 16]);
+                    self.vset(rd);
+                    return Done::Next;
+                }
+                self.vget(rn);
+                self.c32(sh.min(esize - 1));
+                self.simd(base + if u { 2 } else { 1 });
+            } else {
+                self.vget(rn);
+                self.c32(immhb - esize);
+                self.simd(base);
+            }
+            if !q {
+                self.vconst(&LOW64);
+                self.simd(78);
+            }
+            self.vset(rd);
+            return Done::Next;
+        }
+        // SADDLP, UADDLP, SADALP, UADALP, and SCVTF, UCVTF of 32-bit lanes
+        if insn & 0x9f3e_0c00 == 0x0e20_0800 {
+            let q = insn & (1 << 30) != 0;
+            let u = insn & (1 << 29) != 0;
+            let size = ftype;
+            match (insn >> 12) & 31 {
+                o @ (2 | 6) if size < 2 => {
+                    self.vget(rn);
+                    self.simd(if size == 0 { 124 } else { 126 } + u as u32);
+                    if o == 6 {
+                        self.vget(rd);
+                        self.simd(if size == 0 { 142 } else { 174 });
+                    }
+                }
+                0x1d if size == 0 => {
+                    self.fp = true;
+                    self.vget(rn);
+                    self.simd(250 + u as u32);
+                }
+                _ => return Done::Unsupported,
+            }
+            if !q {
+                self.vconst(&LOW64);
+                self.simd(78);
+            }
+            self.vset(rd);
+            return Done::Next;
+        }
+        // MOVI, MVNI, FMOV of an immediate to a vector
+        if insn & 0x9ff8_0c00 == 0x0f00_0400 {
+            let q = insn & (1 << 30) != 0;
+            let op = insn & (1 << 29) != 0;
+            let cmode = (insn >> 12) & 15;
+            let imm8 = (((insn >> 16) & 7) << 5 | ((insn >> 5) & 31)) as u64;
+            let rep = |v: u64, bits: u32| {
+                let mut x = 0u64;
+                let mut i = 0;
+                while i < 64 {
+                    x |= v << i;
+                    i += bits;
+                }
+                x
+            };
+            let mut imm = match cmode {
+                0 | 2 | 4 | 6 => rep(imm8 << (8 * (cmode >> 1)), 32),
+                8 | 10 => rep(imm8 << (8 * ((cmode >> 1) & 1)), 16),
+                12 => rep(imm8 << 8 | 0xff, 32),
+                13 => rep(imm8 << 16 | 0xffff, 32),
+                14 if !op => rep(imm8, 8),
+                14 => {
+                    let mut x = 0u64;
+                    for i in 0..8 {
+                        if imm8 & (1 << i) != 0 {
+                            x |= 0xffu64 << (8 * i);
+                        }
+                    }
+                    x
+                }
+                15 if !op => {
+                    let (sign, b6, low) = (imm8 >> 7, (imm8 >> 6) & 1, imm8 & 0x3f);
+                    rep(sign << 31 | (if b6 != 0 { 0x7c } else { 0x80 } | (low >> 4)) << 23 | (low & 15) << 19, 32)
+                }
+                15 if q => {
+                    let (sign, b6, low) = (imm8 >> 7, (imm8 >> 6) & 1, imm8 & 0x3f);
+                    sign << 63 | (if b6 != 0 { 0x3fc } else { 0x400 } | (low >> 4)) << 52 | (low & 15) << 48
+                }
+                _ => return Done::Unsupported,
+            };
+            if op && cmode < 14 {
+                imm = !imm;
+            }
+            let mut v = [0u8; 16];
+            v[..8].copy_from_slice(&imm.to_le_bytes());
+            if q {
+                v[8..].copy_from_slice(&imm.to_le_bytes());
+            }
+            self.vconst(&v);
+            self.vset(rd);
+            return Done::Next;
+        }
+        // DUP, UMOV, INS with a general register, DUP of an element
+        if insn & 0x9fe0_8400 == 0x0e00_0400 {
+            let q = insn & (1 << 30) != 0;
+            let imm5 = (insn >> 16) & 31;
+            let size = imm5.trailing_zeros();
+            if size > 3 {
+                return Done::Unsupported;
+            }
+            let idx = (imm5 >> (size + 1)) as u8;
+            if size == 3 && !q {
+                return Done::Unsupported;
+            }
+            match (insn >> 11) & 15 {
+                1 if insn & (1 << 29) == 0 => {
+                    self.rz(rn, size == 3);
+                    self.simd(15 + size);
+                }
+                0 if insn & (1 << 29) == 0 => {
+                    self.vget(rn);
+                    self.simd([22, 25, 27, 29][size as usize]);
+                    self.b(idx);
+                    self.simd(15 + size);
+                }
+                7 if insn & (1 << 29) == 0 && (q || size < 3) && (!q || size == 3) => {
+                    self.vget(rn);
+                    self.simd([22, 25, 27, 29][size as usize]);
+                    self.b(idx);
+                    self.wz(rd, q);
+                    return Done::Next;
+                }
+                3 if insn & (1 << 29) == 0 && q => {
+                    self.vget(rd);
+                    self.rz(rn, size == 3);
+                    self.simd([23, 26, 28, 30][size as usize]);
+                    self.b(idx);
+                    self.vset(rd);
+                    return Done::Next;
+                }
+                _ => return Done::Unsupported,
+            }
+            if !q {
+                self.vconst(&LOW64);
+                self.simd(78);
+            }
+            self.vset(rd);
+            return Done::Next;
+        }
+        // AdvSIMD three same, FP: add, sub, mul, div, max, min and the fused FMLA, FMLS
+        if insn & 0x9f20_c400 == 0x0e20_c400 {
+            let q = insn & (1 << 30) != 0;
+            let u = insn & (1 << 29) != 0;
+            let dbl = insn & (1 << 22) != 0;
+            let a = insn & (1 << 23) != 0;
+            if dbl && !q {
+                return Done::Unsupported;
+            }
+            let base = if dbl { 240 } else { 228 };
+            let o = match ((insn >> 11) & 31, u, a) {
+                (0x1a, false, false) => base,
+                (0x1a, false, true) => base + 1,
+                (0x1b, true, false) => base + 2,
+                (0x1f, true, false) => base + 3,
+                (0x1e, false, true) => base + 4,
+                (0x1e, false, false) => base + 5,
+                (0x19, false, _) if FUSED != 0 => 0,
+                _ => return Done::Unsupported,
+            };
+            self.fp = true;
+            self.vget(rn);
+            self.vget(rm);
+            if o == 0 {
+                self.vget(rd);
+                self.simd(if dbl { 0x107 } else { 0x105 } + a as u32);
+            } else {
+                self.simd(o);
+            }
+            if !q {
+                self.vconst(&LOW64);
+                self.simd(78);
+            }
+            self.tee(VT0);
+            self.simd(if dbl { 236 } else { 224 });
+            let mut inf = [0u8; 16];
+            if dbl {
+                inf[..8].copy_from_slice(&f64::INFINITY.to_le_bytes());
+                inf[8..].copy_from_slice(&f64::INFINITY.to_le_bytes());
+            } else {
+                for i in 0..4 {
+                    inf[4 * i..4 * i + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+                }
+            }
+            self.vconst(&inf);
+            self.simd(if dbl { 73 } else { 67 });
+            self.simd(if dbl { 195 } else { 163 });
+            self.b(0x45);
+            self.bail_if();
+            self.get(VT0);
+            self.vset(rd);
+            return Done::Next;
+        }
         // AdvSIMD three same, integer
         if insn & 0x9f20_0400 == 0x0e20_0400 {
             let q = insn & (1 << 30) != 0;
@@ -1955,10 +2282,25 @@ impl Jit {
                     (0x0c, false) => 9,
                     (0x0c, true) => 10,
                     (0x13, false) => 11,
+                    (0x0e, _) if size < 3 => {
+                        // SABD, UABD: the maximum minus the minimum
+                        let t = &T[size as usize];
+                        self.simd(t[9 + u as usize]);
+                        self.vget(rn);
+                        self.vget(rm);
+                        self.simd(t[7 + u as usize]);
+                        self.simd(t[1]);
+                        if !q {
+                            self.vconst(&LOW64);
+                            self.simd(78);
+                        }
+                        self.vset(rd);
+                        return Done::Next;
+                    }
                     _ => return Done::Unsupported,
                 };
                 let o = T[size as usize][k];
-                if o == 0 {
+                if o == 0 || (size == 3 && !q) {
                     return Done::Unsupported;
                 }
                 self.simd(o);
@@ -2119,6 +2461,10 @@ pub unsafe fn compile(slot: usize) {
         };
         if end == Done::Unsupported {
             unsup[i] = true;
+            if !FORCE && !UNSUP.contains(&insn) {
+                UNSUP[UNSUP_N & 63] = insn;
+                UNSUP_N += 1;
+            }
         }
         if end != Done::Next && i + 1 < 1024 && dec[i + 1] {
             j.leader[i + 1] = 1;

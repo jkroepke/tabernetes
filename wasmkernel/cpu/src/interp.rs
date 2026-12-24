@@ -608,7 +608,7 @@ unsafe fn regoff(xp: *mut u64, insn: u32, scale: u32) -> u64 {
 
 const NO_EXCL: u64 = !0;
 /// the address that the exclusive monitor watches
-static mut EXCL: u64 = NO_EXCL;
+pub static mut EXCL: u64 = NO_EXCL;
 
 static mut CRC_TABLE: [[u32; 256]; 2] = [[0; 256]; 2];
 
