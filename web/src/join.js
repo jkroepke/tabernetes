@@ -2,7 +2,7 @@
 // using WebRTC data channels. Signaling is copy & paste, no server involved.
 // "join --keep" pairs the node instead: it stays in the cluster, and the tabs
 // reach it again after a reload through a relay (relay.js). "unjoin" ends
-// the pairing.
+// the pairing. The npm package has the same as calls (api, lib.js).
 import { DEFAULT_RELAY, exchange, sayGone } from "./relay.js";
 
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
@@ -44,9 +44,20 @@ const STATES = {
   closed: ["closed", "#8b949e"],
 };
 
-// joinBuiltins returns the join and accept commands. status is an element
+// dockerRun is the command that starts a node, in one line. remote: docker
+// runs on another machine than the browser, the port is on all interfaces.
+function dockerRun({ image, info, port, token, keep, remote, advertise }) {
+  return [
+    `docker run ${keep ? "-d --restart unless-stopped" : "--rm -it"}`,
+    `-p ${remote ? "" : "127.0.0.1:"}${port}:${port}/udp --name tabernetes-${info.name}`,
+    NODE_FLAGS, image, ...(advertise ? [`--advertise ${advertise}`] : []), token,
+  ].join(" ");
+}
+
+// joinNodes connects docker nodes. It returns the commands join, unjoin and
+// accept (builtins), and the same for the page (api). status is an element
 // that shows every node and the state of its WebRTC connection.
-export function joinBuiltins({ image, stun = "stun:stun.l.google.com:19302", relay = DEFAULT_RELAY, status, cluster }) {
+export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay = DEFAULT_RELAY, status, cluster }) {
   const nodes = [];
   let pending = null;
   let seq = 0;
@@ -276,33 +287,70 @@ export function joinBuiltins({ image, stun = "stun:stun.l.google.com:19302", rel
     list.forEach(keep);
   })().catch((e) => console.debug("tabernetes: paired nodes:", e));
 
+  // offer prepares a node that joins by copy and paste: the token carries
+  // the offer of the connection pc.
+  const offer = async () => {
+    const pc = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] });
+    pc.createDataChannel("ctl");
+    // With the control plane in the shared worker, the data channels go on there.
+    let joining = "";
+    pc.ondatachannel = incoming(pc, () => joining);
+    const open = channels(pc);
+    open.pc = pc;
+    let info;
+    if (cluster) {
+      info = await cluster.rpc("prepareJoin");
+      cluster.dataChannels.set(info.name, open);
+    } else info = await globalThis.tabernetes.prepareJoin(open);
+    joining = info.name;
+    await pc.setLocalDescription(await pc.createOffer());
+    await gatheringComplete(pc, 3000);
+    // One port per node: the names are unique in the cluster, a counter of
+    // this tab is not, and two containers cannot publish the same port.
+    const port = 50000 + ((Number(info.name.replace(/^\D+/, "")) || ++seq) % 10000);
+    const token = await encodeToken({
+      v: 1, n: info.name, ip: info.ip, t: info.token, ca: info.ca, sdp: pc.localDescription.sdp, p: port,
+    });
+    return { pc, info, port, token };
+  };
+
+  // answerSDP is the SDP in the "accept ..." line of a node, or null.
+  const answerSDP = async (answer) => {
+    try {
+      const { sdp } = await decodeToken(answer.trim().replace(/^accept\s+/, ""));
+      return typeof sdp === "string" ? sdp : null;
+    } catch { return null; }
+  };
+
   // finish hands the answer of the node to the pending connection.
   const finish = async (answer, term) => {
-    let ans;
-    try { ans = await decodeToken(answer.trim().replace(/^accept\s+/, "")); } catch { ans = null; }
-    if (typeof ans?.sdp !== "string") {
+    const sdp = await answerSDP(answer);
+    if (!sdp) {
       term.writeln(`That is not the ${B("accept ...")} line of the node.`);
       return false;
     }
-    await pending.pc.setRemoteDescription({ type: "answer", sdp: ans.sdp });
+    await pending.pc.setRemoteDescription({ type: "answer", sdp });
     term.writeln(`Connecting ${pending.info.name}... the status line below the terminal shows the connection.`);
     pending = null;
     render();
     return true;
   };
 
-  // joinPaired is join --keep: the token has no offer but the relay, the
-  // topic and the key of the node. The container starts the node at once
-  // and waits for offers; this tab sends one until the node answers.
-  const joinPaired = async (via, { term, active }, kubectl = false) => {
+  // relayURL returns the URL of a relay, or null for one that cannot be it.
+  const relayURL = (via) => {
     let url;
-    try { url = new URL(via); } catch { url = null; }
-    if (url?.protocol !== "https:" && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(url?.hostname ?? "")) {
-      term.writeln(`The relay must be an https:// URL of an ntfy server.`);
-      return;
-    }
+    try { url = new URL(via); } catch { return null; }
+    if (url.protocol !== "https:" && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname)) return null;
+    return url.href.replace(/\/+$/, "");
+  };
+  const BAD_RELAY = "The relay must be an https:// URL of an ntfy server.";
+
+  // pair prepares a node of join --keep (or a kubectl): the token has no
+  // offer but the relay, the topic and the key of the node. The container
+  // starts the node at once and waits for offers; this tab sends one until
+  // the node answers (keep).
+  const pair = async (href, kubectl = false) => {
     const noOpen = () => Promise.reject(new Error("no tab is connected to the node"));
-    const href = url.href.replace(/\/+$/, "");
     let info;
     if (kubectl) info = cluster ? await cluster.rpc("prepareKubectl", href) : await globalThis.tabernetes.prepareKubectl(href);
     else if (cluster) info = await cluster.rpc("prepareJoin", href);
@@ -316,6 +364,17 @@ export function joinBuiltins({ image, stun = "stun:stun.l.google.com:19302", rel
       ...(kubectl ? { kind: "kubectl" } : {}),
     });
     globalThis.tabernetesLastJoin = { token, port, name: info.name, paired: true };
+    return { info, p, port, token };
+  };
+
+  // joinPaired is join --keep and join --kubectl.
+  const joinPaired = async (via, { term, active }, kubectl = false) => {
+    const href = relayURL(via);
+    if (!href) {
+      term.writeln(BAD_RELAY);
+      return;
+    }
+    const { info, p, port, token } = await pair(href, kubectl);
     if (kubectl) return showKubectl(info, p, port, token, { term, active });
     const run = (ports) => `docker run -d --restart unless-stopped ${ports} --name tabernetes-${info.name}`;
     term.writeln(`Start the node on a machine with docker. It stays in the cluster: when this page`);
@@ -331,7 +390,7 @@ export function joinBuiltins({ image, stun = "stun:stun.l.google.com:19302", rel
     term.writeln(`${B(`unjoin ${info.name}`)} removes the node again.`);
     term.writeln("");
     if (navigator.clipboard?.writeText) {
-      const cmd = `${run(`-p ${port}:${port}/udp`)} ${NODE_FLAGS} ${image} ${token}`;
+      const cmd = dockerRun({ image, info, port, token, keep: true, remote: true });
       await navigator.clipboard.writeText(cmd).then(() => term.writeln(DIM("(the docker command was copied to your clipboard)")), () => {});
     }
     keep(p, true);
@@ -398,7 +457,81 @@ export function joinBuiltins({ image, stun = "stun:stun.l.google.com:19302", rel
     }
   };
 
-  return {
+  const pairedList = async () => (cluster ? cluster.rpc("pairedNodes") : globalThis.tabernetes.pairedNodes());
+
+  // unpair removes a paired node. It returns whether its agent was told: it
+  // stops the node (or the kubectl) then and waits for docker rm.
+  const unpair = async (name) => {
+    const p = (await pairedList()).find((x) => x.name === name);
+    if (cluster) await cluster.rpc("unjoin", name);
+    else await globalThis.tabernetes.unjoin(name);
+    unkeep(name);
+    return !!p && sayGone(p).then(() => true, (e) => { console.warn(`tabernetes: telling ${name} that it is gone:`, e); return false; });
+  };
+
+  // The calls of the page (lib.js). nodeReady(name) tells whether the node
+  // is Ready in the cluster.
+  const api = {
+    async join({ keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {
+      if (advertise !== undefined && !/^[\w.:-]+(,[\w.:-]+)*$/.test(advertise)) throw new TypeError("join: advertise must be an IP address");
+      const href = keepIt && relayURL(via);
+      if (keepIt && !href) throw new TypeError(`join: ${BAD_RELAY}`);
+      const { pc, info, p, port, token } = keepIt ? await pair(href) : await offer();
+      const { name } = info;
+      if (keepIt) keep(p, true);
+      else {
+        watch(pc, name);
+        nodes.push({ pc, info });
+        render();
+      }
+      // The node is there as long as this tab dials it or its connection may
+      // come up; unjoin, reset and poweroff end both.
+      const ready = (async () => {
+        for (let up = false; ; await new Promise((r) => setTimeout(r, up ? 1000 : 250))) {
+          if (keepIt ? !paired.has(name) : !nodes.some((n) => n.pc === pc)) throw new Error(`${name} was removed`);
+          if (!keepIt && !alive(pc)) throw new Error(`the connection to ${name} failed`);
+          up = nodes.some((n) => n.info.name === name && n.pc?.connectionState === "connected");
+          if (up && await nodeReady(name)) return;
+        }
+      })();
+      ready.catch(() => {}); // the caller may never await it
+      let accepted = false;
+      return {
+        name,
+        command: dockerRun({ image, info, port, token, keep: keepIt, remote: remote ?? (keepIt || !!advertise), advertise }),
+        ready,
+        async accept(answer) {
+          if (keepIt) throw new Error("accept: a node of join({ keep: true }) answers through the relay");
+          if (accepted) throw new Error(`accept: ${name} has its answer already`);
+          const sdp = await answerSDP(String(answer));
+          if (!sdp) throw new TypeError("accept: not the accept line of a node");
+          await pc.setRemoteDescription({ type: "answer", sdp });
+          accepted = true;
+          return ready;
+        },
+      };
+    },
+    async unjoin(name) {
+      if ((await pairedList()).some((p) => p.name === name)) {
+        await unpair(name);
+        return;
+      }
+      const gone = nodes.filter((n) => n.info.name === name);
+      if (!gone.length) throw new Error(`unjoin: ${name} is not a node of join`);
+      if (cluster) {
+        await cluster.rpc("nodeLeft", name);
+        cluster.dataChannels.delete(name);
+      } else globalThis.tabernetes.dropNode(name);
+      for (const n of gone) {
+        if (pending === n) pending = null;
+        n.pc?.close();
+        nodes.splice(nodes.indexOf(n), 1);
+      }
+      render();
+    },
+  };
+
+  const builtins = {
     async join(args, { term, ask, active }) {
       let keepIt = false, kubectl = false, via = relay;
       for (let i = 0; i < args.length; i++) {
@@ -422,28 +555,8 @@ export function joinBuiltins({ image, stun = "stun:stun.l.google.com:19302", rel
         pending = null;
         render();
       }
-      const pc = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] });
-      pc.createDataChannel("ctl");
-      // With the control plane in the shared worker, the data channels go on there.
-      let joining = "";
-      pc.ondatachannel = incoming(pc, () => joining);
-      const open = channels(pc);
-      open.pc = pc;
-      let info;
-      if (cluster) {
-        info = await cluster.rpc("prepareJoin");
-        cluster.dataChannels.set(info.name, open);
-      } else info = await globalThis.tabernetes.prepareJoin(open);
-      joining = info.name;
-      await pc.setLocalDescription(await pc.createOffer());
-      await gatheringComplete(pc, 3000);
+      const { pc, info, port, token } = await offer();
       if (!active()) { pc.close(); return; } // Ctrl-C while preparing
-      // One port per node: the names are unique in the cluster, a counter of
-      // this tab is not, and two containers cannot publish the same port.
-      const port = 50000 + ((Number(info.name.replace(/^\D+/, "")) || ++seq) % 10000);
-      const token = await encodeToken({
-        v: 1, n: info.name, ip: info.ip, t: info.token, ca: info.ca, sdp: pc.localDescription.sdp, p: port,
-      });
       watch(pc, info.name);
       pending = { pc, info };
       globalThis.tabernetesLastJoin = { token, port, name: info.name };
@@ -464,7 +577,7 @@ export function joinBuiltins({ image, stun = "stun:stun.l.google.com:19302", rel
       term.writeln(DIM(`  docker run ... -p ${port}:${port}/udp ... ${image} --advertise 192.168.x.y <token>`));
       term.writeln("");
       if (navigator.clipboard?.writeText) {
-        const cmd = `docker run --rm -it -p 127.0.0.1:${port}:${port}/udp --name tabernetes-${info.name} ${NODE_FLAGS} ${image} ${token}`;
+        const cmd = dockerRun({ image, info, port, token });
         await navigator.clipboard.writeText(cmd).then(() => term.writeln(DIM("(the docker command was copied to your clipboard)")), () => {});
       }
       term.writeln(`The node prints an ${B("accept ...")} line. Paste it here, or press Ctrl-C and run ${B("accept ...")} later.`);
@@ -484,19 +597,11 @@ export function joinBuiltins({ image, stun = "stun:stun.l.google.com:19302", rel
       }
       const name = args[0];
       if (!name) { term.writeln(`usage: unjoin <node>`); return; }
-      let p;
-      try {
-        const list = cluster ? await cluster.rpc("pairedNodes") : globalThis.tabernetes.pairedNodes();
-        p = list.find((x) => x.name === name);
-        if (cluster) await cluster.rpc("unjoin", name);
-        else await globalThis.tabernetes.unjoin(name);
-      } catch (e) {
+      let told;
+      try { told = await unpair(name); } catch (e) {
         term.writeln(e.message);
         return;
       }
-      unkeep(name);
-      // The agent stops the node (or the kubectl) and waits for docker rm.
-      const told = p && await sayGone(p).then(() => true, (e) => { console.warn(`tabernetes: telling ${name} that it is gone:`, e); return false; });
       const rm = B(`docker rm -f tabernetes-${name}`);
       if (name.startsWith("kubectl-")) {
         term.writeln(`The token of ${name} is void. ${told ? "Its container stopped" : "Its container still runs"}, remove it: ${rm}`);
@@ -511,4 +616,5 @@ export function joinBuiltins({ image, stun = "stun:stun.l.google.com:19302", rel
       await finish(args[0], term);
     },
   };
+  return { builtins, api };
 }

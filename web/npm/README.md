@@ -67,6 +67,26 @@ await cluster.reset(); // a new cluster, like the first visit (~5 s)
 command `reboot`, and every tab of the page boots again. It needs the
 `SharedWorker` (Chrome, Edge, Firefox, Safari 16+).
 
+A visitor can add a real node with Docker, like with the command `join`:
+
+```js
+const node = await cluster.join();
+show(node.command); // the docker run line, for the visitor to copy
+await node.accept(line); // the "accept ..." line that the node prints; resolves once it is Ready
+```
+
+With `join({ keep: true })` there is nothing to paste back, and the node
+stays in the cluster after a reload. Node and page find each other through
+an ntfy server (option `relay`, end to end encrypted, `https://ntfy.sh` by
+default):
+
+```js
+const node = await cluster.join({ keep: true });
+show(node.command);
+await node.ready;
+await cluster.unjoin(node.name); // removes it again
+```
+
 TypeScript types come with the package (`index.d.ts`), with every option.
 
 ## What the page needs

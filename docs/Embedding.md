@@ -59,6 +59,12 @@ await cluster.apply(yaml);
 const { output, exitCode } = await cluster.kubectl("get", "pods", "-o", "json");
 ```
 
+`cluster.join()` is the command `join` for a page: it returns the `docker run`
+line of a new node (`command`), takes the `accept ...` line of the node
+(`accept`) and resolves once the node is Ready (`ready`). With `{ keep: true }`
+the node answers through the relay, as with `join --keep`, and
+`cluster.unjoin(name)` removes a node. See [Joining nodes](Joining-Nodes).
+
 The package holds `dist/` without `tabernetes.js` as `assets/`; the page
 serves them from its own origin (the control plane runs in a shared worker).
 The bundle knows a hash of its assets and appends it to their URLs (`?v=`),
