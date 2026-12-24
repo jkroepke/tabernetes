@@ -115,6 +115,18 @@ export interface Cluster {
   kubectl(...args: string[]): Promise<ExecResult>;
   /** kubectl apply of YAML or JSON text, or of an object. */
   apply(manifest: string | object): Promise<ExecResult>;
+  /**
+   * `kubectl get <args> -o json`, parsed: a list without a name, the object
+   * with one. Rejects with the message of kubectl when it fails.
+   */
+  get<T = any>(...args: string[]): Promise<T>;
+  /**
+   * Deletes the cluster with all its objects, the files in `~` and the
+   * images, like the command `reboot`, and boots a new one in this page.
+   * Resolves at the new prompt. Every tab of the page boots again. Needs the
+   * SharedWorker (rejects without one).
+   */
+  reset(): Promise<void>;
   /** Types a command line into the terminal and runs it, as if the user did. */
   type(command: string): Promise<void>;
 }

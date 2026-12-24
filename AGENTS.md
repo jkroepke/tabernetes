@@ -459,8 +459,8 @@ that name.
   over 9p), cluster as an etcd snapshot in IndexedDB (`state.go`,
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB, saved VM states
   in OPFS. `forget` deletes all of it.
-- **npm package** (`web/src/lib.js`, `web/npm`, 2026-12-24): `createCluster`
-  with `exec`, `kubectl`, `apply` and `type`, hand-written types, the assets
+- **npm package** `@jkroepke/tabernetes` (`web/src/lib.js`, `web/npm`, 2026-12-24): `createCluster`
+  with `exec`, `kubectl`, `get`, `apply`, `reset` and `type`, hand-written types, the assets
   copied by the page (`tabernetes-assets`). It has the version of the
   release (1.x), and its API is marked experimental (Joe). No default
   registry mirror: library users bring their own (Joe). `index.js` of the

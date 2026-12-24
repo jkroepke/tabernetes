@@ -1,4 +1,4 @@
-# tabernetes
+# @jkroepke/tabernetes
 
 Kubernetes in your browser tab, for your page: a real Kubernetes control
 plane (kube-apiserver, kube-controller-manager, kube-scheduler, kubectl)
@@ -13,13 +13,13 @@ emulator, and Docker nodes join over WebRTC. See it on
 ## Use
 
 ```sh
-npm install tabernetes
+npm install @jkroepke/tabernetes
 # the binary (~29 MB), the workers and the VM, served by your page
 npx tabernetes-assets public/tabernetes
 ```
 
 ```js
-import { createCluster } from "tabernetes";
+import { createCluster } from "@jkroepke/tabernetes";
 
 const cluster = createCluster(document.getElementById("terminal"), {
   assets: "/tabernetes/",
@@ -49,6 +49,22 @@ of the terminal (`xterm.css` of the assets) is added to the page, unless
 shell with kubectl and small tools) without showing it and returns its output
 and exit status. It waits for a command line that runs in the terminal.
 
+For labs and tutorials: `apply` loads a scenario (YAML, several documents
+too, or an object), `get` checks the state from your code, and `reset`
+starts over with an empty cluster.
+
+```js
+await cluster.apply(scenarioYAML);
+// ... the visitor fixes it in the terminal ...
+const svc = await cluster.get("service", "web"); // kubectl get -o json, parsed
+const solved = svc.spec.selector.app === "web";
+await cluster.reset(); // a new cluster, like the first visit (~5 s)
+```
+
+`reset` deletes the cluster, the files in `~` and the images, like the
+command `reboot`, and every tab of the page boots again. It needs the
+`SharedWorker` (Chrome, Edge, Firefox, Safari 16+).
+
 TypeScript types come with the package (`index.d.ts`), with every option.
 
 ## What the page needs
@@ -56,7 +72,7 @@ TypeScript types come with the package (`index.d.ts`), with every option.
 - **Same origin.** The assets must be served by the origin of the page: the
   control plane runs in a `SharedWorker`, so that every tab of the page is a
   node of one cluster. Bundlers can copy them, for example with
-  `vite-plugin-static-copy` from `node_modules/tabernetes/assets`.
+  `vite-plugin-static-copy` from `node_modules/@jkroepke/tabernetes/assets`.
 - **One cluster per page.** `createCluster` throws the second time.
 - **CSP.** WebAssembly needs `script-src 'wasm-unsafe-eval'`.
 - **Storage.** The browser keeps the cluster, the files in `~` and the

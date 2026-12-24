@@ -607,7 +607,10 @@ export async function startTerminal(el, opts) {
     }
   }
   term.focus();
-  return { term, exec, capture, session };
+  // reboot wipes the cluster and boots a new one in this page, like the
+  // command reboot (the API of lib.js). Without a shared worker, reboot
+  // reloads the page: the API has none then.
+  return { term, exec, capture, session, reboot: opts.restart && cluster ? () => power(true) : null };
 }
 
 // joinCluster joins the control plane in the shared worker: the session of

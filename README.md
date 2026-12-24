@@ -362,7 +362,7 @@ container images needs Docker.
 mise run build       # everything into dist/
 mise run test        # etcd shim tests, shell tests, VM init tests, go vet of the agent
 mise run dist        # dist/ packed into .build/tabernetes.tar.gz, the asset of a release
-mise run npm         # the npm package with dist/ as its assets, .build/tabernetes-<version>.tgz
+mise run npm         # the npm package with dist/ as its assets, .build/jkroepke-tabernetes-<version>.tgz
 mise run node-image  # ghcr.io/jkroepke/tabernetes:latest for the local platform
 ```
 
@@ -407,10 +407,10 @@ Actions, Variables) switches the automatic releases on. Only the value `true`
 creates releases; without it, changes on `main` wait for the next release.
 
 The tag run also packs the npm package
-[`tabernetes`](https://www.npmjs.com/package/tabernetes) (`web/npm`, `mise
-run npm`) and publishes it with npm trusted publishing when the repository
-variable `NPM_PUBLISH` is `true`; npm must name `ci.yaml` of this
-repository as the trusted publisher of the package.
+[`@jkroepke/tabernetes`](https://www.npmjs.com/package/@jkroepke/tabernetes)
+(`web/npm`, `mise run npm`) and publishes it with npm trusted publishing
+when the repository variable `NPM_PUBLISH` is `true`; npm must name
+`ci.yaml` of this repository as the trusted publisher of the package.
 
 Check a download with:
 
@@ -456,12 +456,12 @@ only `max-age=600`.
 
 ## npm package
 
-The package `tabernetes` puts the terminal with its cluster into any page,
+The package `@jkroepke/tabernetes` puts the terminal with its cluster into any page,
 with an API and TypeScript types (`web/src/lib.js`, `web/npm/index.d.ts`;
 the readme of the package is `web/npm/README.md`). The API is experimental.
 
 ```js
-import { createCluster } from "tabernetes";
+import { createCluster } from "@jkroepke/tabernetes";
 
 const cluster = createCluster(document.getElementById("terminal"), {
   assets: "/tabernetes/", // npx tabernetes-assets public/tabernetes

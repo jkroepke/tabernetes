@@ -173,6 +173,23 @@ export function start(element, options, url, size = 0) {
       while (text.split("\n").includes(eof)) eof += "_";
       return exec(`kubectl apply -f - <<'${eof}'\n${text.replace(/\n?$/, "\n")}${eof}`);
     },
+    // get is kubectl get as JSON: a list without a name, the object with
+    // one. It throws with the message of kubectl when it fails.
+    async get(...args) {
+      const r = await exec(["kubectl", "get", ...args.map(quote), "-o", "json"].join(" "));
+      if (r.exitCode) throw Object.assign(new Error(r.output.trim()), r);
+      // warnings of kubectl come before the JSON
+      return JSON.parse(r.output.slice(r.output.search(/^[{[]/m)));
+    },
+    // reset deletes the cluster with all objects, the files in ~ and the
+    // images, like the command reboot, and boots a new one in this page. It
+    // resolves at the new prompt. Every tab of the page boots again.
+    async reset() {
+      const t = await up();
+      if (!t.reboot) throw new Error("reset needs the shared worker: the browser has none, or sharedWorker is false");
+      await t.reboot();
+      await up();
+    },
     async type(command) {
       const t = await up();
       t.term.paste(command.replace(/\n?$/, "\r"));

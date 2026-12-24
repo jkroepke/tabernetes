@@ -1,5 +1,5 @@
 {
-  "name": "tabernetes",
+  "name": "@jkroepke/tabernetes",
   "version": "0.0.0-dev",
   "description": "Kubernetes in your browser tab: a real control plane compiled to WebAssembly, with a terminal, for your page",
   "keywords": ["kubernetes", "kubectl", "webassembly", "wasm", "browser", "terminal", "playground"],
