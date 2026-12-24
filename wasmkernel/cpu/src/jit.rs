@@ -10,7 +10,7 @@
 //! only stored where `run_modules` or a caller needs it, and the flags are left in FLAGS
 //! as the operands of the last operation that set them.
 
-use crate::interp::{decode, Op};
+use crate::interp::{decode, Op, FORMS};
 use crate::layout::*;
 use crate::mmu;
 use crate::pages::{self, PAGE_FP};
@@ -3914,6 +3914,10 @@ pub unsafe fn compile(slot: usize) {
     for i in 0..1024 {
         if j.leader[i] == 2 {
             *ops.add(i) = Op::Jit as u16;
+            if i != 0 && *ops.add(i - 1) >= FORMS {
+                // the interpreter must come to this instruction
+                *ops.add(i - 1) = decode(j.word(i - 1)) as u16;
+            }
         }
     }
 }

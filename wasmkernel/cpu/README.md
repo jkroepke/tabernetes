@@ -50,7 +50,10 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   no call, each as the FAST copy, with five values in host registers (registers, host
   address of the instruction, budget, NZCV, the kinds of the page). The pc and the count
   of instructions are not kept: both follow from the host address. A jump to another page
-  stays in the loop when that page is in the TLB of code with its slot. Everything else
+  stays in the loop when that page is in the TLB of code with its slot. The loop has more
+  kinds than there are instructions: simple forms (a move, a comparison, an addition
+  without a shift, B.EQ) and 160 pairs of instructions that often follow each other, which
+  run after one dispatch. The first run of an instruction picks them. Everything else
   (the first run of an instruction, a TLB miss, FP and AdvSIMD, atomics, system
   instructions, the entry of a module) returns to `run`, which calls the handler of the
   kind through a table (`h::<K>`, the copy with the slow paths) for that one instruction
@@ -473,6 +476,27 @@ code in the JIT).
 What is left in a profile of python: modules 50 %, the interpreter 20 % (code below the
 threshold and what follows a bail), `find_helper` and `run_modules` 5 %. In the modules
 the time is flat: the TLB check and the two memory accesses of a guest load.
+
+## Simple forms and pairs (2026-12-24, seventh session)
+
+42 % of the first nginx pod is `hot`, for code that runs about a hundred times: 17M
+instructions, ~28 host cycles each on the cloud machine. 17 % of its samples are at the
+start of an arm (the mispredicted dispatch), 16 % in the head of the loop, 39 % right after
+a load. Counted over nginx, node, python and the glibc text tools, the 160 most frequent
+pairs are 42 % of all steps (60 pairs 32 %, 300 pairs 52 %): a comparison and its B.cond,
+ADRP and LDR of the PLT, loads and moves in a row.
+
+M4, Node.js 24, nginx, alternating runs of new processes, medians of 9-14, before / 150
+pairs / 160 pairs with the simple forms: first pod 159 / 153 / 153 ms, later pods 98 / 94 /
+94 ms; with `JIT=0` first 153 / 143 / 141 ms, later 117 / 109 / 107 ms. Cloud machine,
+`JIT=0`, later pods 282 / 285 / 271 ms. glibc text tools 789 -> 786 ms (they run in
+modules). a64-cpu.wasm 298 -> 379 KB (gzip 78 -> 87 KB).
+
+The test "random code gives the state of a single step" runs 60000 random instructions
+with nearly all pairs and compares with single steps, which know neither forms nor pairs.
+
+The threshold of the JIT does not matter for this pod (30000, 12000, 6000 and 3000 jumps:
+the same time, process CPU 878, 1078, 1295 and 1543 ms).
 
 ## Regions: several pages in one function (2026-12-24, not kept)
 

@@ -976,7 +976,7 @@ unsafe fn msr(r: *mut Regs, insn: u32, v: u64, nzcv: u32) -> u64 {
 /// The handler of a kind in the table: one instruction with everything it may need (a walk
 /// of the page tables, a fault, a call).
 unsafe extern "C" fn h<const K: u16>(xp: *mut u64, ip: u32, acc: u32, nzcv: u32, d: u32) -> u32 {
-    let next = exec::<K, false>(xp, ip, acc, nzcv, d);
+    let next = exec::<K, false, 0>(xp, ip, acc, nzcv, d);
     ST_IP = next.1;
     ST_ACC = next.2;
     ST_NZCV = next.3;
@@ -988,9 +988,10 @@ unsafe extern "C" fn h<const K: u16>(xp: *mut u64, ip: u32, acc: u32, nzcv: u32,
 /// instruction at the new ip; Stop, Leave and LeaveTo go back to `run` (at the ip, at the
 /// ip with d for `run`, at the stored pc with acc instructions left and d for `run`). FAST
 /// is the copy for the loop of `hot`, which has no calls: what needs one is left to the
-/// handler of the table (the kind is K again), with nothing changed.
+/// handler of the table (the kind is K again), with nothing changed. MID: this is not the
+/// last instruction of the page.
 #[inline(always)]
-unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, nzcv: u32, d: u32) -> (u16, u32, u32, u32, u32) {
+unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip: u32, acc: u32, nzcv: u32, d: u32) -> (u16, u32, u32, u32, u32) {
     let insn = *(ip as *const u32);
     let r = xp as *mut Regs;
     let tlb: *mut TlbEntry = mmu::TLB;
@@ -1086,6 +1087,16 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
         macro_rules! rm {
             () => {
                 (insn >> 16) & 31
+            };
+        }
+        // rn, which is not XZR in a simple form
+        macro_rules! xrn {
+            () => {
+                if FORM & SIMPLE != 0 {
+                    *xp.add(rn!() as usize)
+                } else {
+                    rz(xp, rn!())
+                }
             };
         }
         macro_rules! xsp {
@@ -1256,7 +1267,10 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
         }
         macro_rules! addsub_i {
             ($ty:ty, $sub:expr, $flags:expr) => {{
-                let imm = (((insn >> 10) & 0xfff) as u64) << (((insn >> 22) & 1) * 12);
+                let mut imm = ((insn >> 10) & 0xfff) as u64;
+                if FORM & SIMPLE == 0 || $flags {
+                    imm <<= ((insn >> 22) & 1) * 12;
+                }
                 let a = xsp!(rn!());
                 if $flags {
                     let (res, f) = if core::mem::size_of::<$ty>() == 8 {
@@ -1270,7 +1284,9 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
                         (res as u64, f)
                     };
                     nzcv = f;
-                    wz(xp, rd!(), res);
+                    if FORM & SIMPLE == 0 {
+                        wz(xp, rd!(), res);
+                    }
                 } else {
                     let res = if $sub { a.wrapping_sub(imm) } else { a.wrapping_add(imm) };
                     xsp!(rd!()) = res as $ty as u64;
@@ -1294,10 +1310,12 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
                         (res as u64, f)
                     };
                     nzcv = f;
-                    wz(xp, rd!(), res);
+                    if FORM & SIMPLE == 0 {
+                        wz(xp, rd!(), res);
+                    }
                 } else {
                     let res = (if $sub { a.wrapping_sub(b) } else { a.wrapping_add(b) }) as $ty as u64;
-                    if $sp {
+                    if $sp || FORM & SIMPLE != 0 {
                         xsp!(rd!()) = res;
                     } else {
                         wz(xp, rd!(), res);
@@ -1307,10 +1325,18 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
         }
         macro_rules! shifted {
             (u64) => {
-                shift64(rz(xp, rm!()), (insn >> 22) & 3, (insn >> 10) & 63)
+                if FORM & SIMPLE != 0 {
+                    xsp!(rm!())
+                } else {
+                    shift64(rz(xp, rm!()), (insn >> 22) & 3, (insn >> 10) & 63)
+                }
             };
             (u32) => {
-                shift32(rz(xp, rm!()) as u32, (insn >> 22) & 3, (insn >> 10) & 31) as u64
+                if FORM & SIMPLE != 0 {
+                    xsp!(rm!()) as u32 as u64
+                } else {
+                    shift32(rz(xp, rm!()) as u32, (insn >> 22) & 3, (insn >> 10) & 31) as u64
+                }
             };
         }
         macro_rules! extended {
@@ -1436,7 +1462,7 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
 
         match K {
             k::Fresh => {
-                *(d.wrapping_add(ip >> 1) as *mut u16) = decode(insn) as u16;
+                first_run(d.wrapping_add(ip >> 1) as *mut u16, ip);
                 break 'x (k::Next, ip, acc, nzcv, d);
             }
             k::Jit => {
@@ -1547,7 +1573,12 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
                 }
             }
             k::Bcond => {
-                if cond_holds(insn, nzcv) {
+                let holds = match FORM & (EQ | NE) {
+                    EQ => nzcv & (1 << 30) != 0,
+                    NE => nzcv & (1 << 30) == 0,
+                    _ => cond_holds(insn, nzcv),
+                };
+                if holds {
                     jump!(pc.wrapping_add((((insn << 8) as i32 >> 11) & !3) as i64 as u64))
                 }
             }
@@ -1592,6 +1623,8 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
             }
             k::And32 => logic_r!(u32, |a, b| a & b, false),
             k::Bic32 => logic_r!(u32, |a, b| a & !b, false),
+            // the simple form is a move
+            k::Orr32 if FORM & SIMPLE != 0 => xsp!(rd!()) = xsp!(rm!()) as u32 as u64,
             k::Orr32 => logic_r!(u32, |a, b| a | b, false),
             k::Orn32 => logic_r!(u32, |a, b| a | !b, false),
             k::Eor32 => logic_r!(u32, |a, b| a ^ b, false),
@@ -1600,20 +1633,22 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
             k::Bics32 => logic_r!(u32, |a, b| a & !b, true),
             k::And64 => logic_r!(u64, |a, b| a & b, false),
             k::Bic64 => logic_r!(u64, |a, b| a & !b, false),
+            // the simple form is a move
+            k::Orr64 if FORM & SIMPLE != 0 => xsp!(rd!()) = xsp!(rm!()),
             k::Orr64 => logic_r!(u64, |a, b| a | b, false),
             k::Orn64 => logic_r!(u64, |a, b| a | !b, false),
             k::Eor64 => logic_r!(u64, |a, b| a ^ b, false),
             k::Eon64 => logic_r!(u64, |a, b| a ^ !b, false),
             k::Ands64 => logic_r!(u64, |a, b| a & b, true),
             k::Bics64 => logic_r!(u64, |a, b| a & !b, true),
-            k::AddR32 => addsub_r!(u32, false, false, rz(xp, rn!()), shifted!(u32), false),
-            k::AddsR32 => addsub_r!(u32, false, true, rz(xp, rn!()), shifted!(u32), false),
-            k::SubR32 => addsub_r!(u32, true, false, rz(xp, rn!()), shifted!(u32), false),
-            k::SubsR32 => addsub_r!(u32, true, true, rz(xp, rn!()), shifted!(u32), false),
-            k::AddR64 => addsub_r!(u64, false, false, rz(xp, rn!()), shifted!(u64), false),
-            k::AddsR64 => addsub_r!(u64, false, true, rz(xp, rn!()), shifted!(u64), false),
-            k::SubR64 => addsub_r!(u64, true, false, rz(xp, rn!()), shifted!(u64), false),
-            k::SubsR64 => addsub_r!(u64, true, true, rz(xp, rn!()), shifted!(u64), false),
+            k::AddR32 => addsub_r!(u32, false, false, xrn!(), shifted!(u32), false),
+            k::AddsR32 => addsub_r!(u32, false, true, xrn!(), shifted!(u32), false),
+            k::SubR32 => addsub_r!(u32, true, false, xrn!(), shifted!(u32), false),
+            k::SubsR32 => addsub_r!(u32, true, true, xrn!(), shifted!(u32), false),
+            k::AddR64 => addsub_r!(u64, false, false, xrn!(), shifted!(u64), false),
+            k::AddsR64 => addsub_r!(u64, false, true, xrn!(), shifted!(u64), false),
+            k::SubR64 => addsub_r!(u64, true, false, xrn!(), shifted!(u64), false),
+            k::SubsR64 => addsub_r!(u64, true, true, xrn!(), shifted!(u64), false),
             k::AddX32 => addsub_r!(u32, false, false, xsp!(rn!()), extended!(), true),
             k::AddsX32 => addsub_r!(u32, false, true, xsp!(rn!()), extended!(), true),
             k::SubX32 => addsub_r!(u32, true, false, xsp!(rn!()), extended!(), true),
@@ -2142,10 +2177,156 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
             }
                 _ => undef!(),
         }    let nip = ip.wrapping_add(4);
-        if nip & 0xffc == 0 {
+        if FORM & MID == 0 && nip & 0xffc == 0 {
             break 'x (k::Stop, nip, acc, nzcv, d);
         }
         (k::Next, nip, acc, nzcv, d)
+    }
+}
+
+/// bits of FORM of `exec`: the next instruction is in the same page
+const MID: u8 = 1;
+/// a simple form of the instruction, see `forms`
+const SIMPLE: u8 = 2;
+/// B.EQ and B.NE
+const EQ: u8 = 4;
+const NE: u8 = 8;
+
+/// `hot` has more kinds than `Op`: from here on simple forms, then pairs.
+pub const FORMS: u16 = 256;
+const PAIRS: u16 = FORMS + 32;
+
+/// The usual forms of frequent instructions are kinds of their own, with less to do: a move,
+/// an addition without a shift, a comparison, B.EQ and B.NE. No register is XZR but the one
+/// that makes it a move or a comparison.
+macro_rules! forms {
+    ($($n:ident: $k:ident $form:ident, $i:ident $e:expr;)*) => {
+        #[allow(non_upper_case_globals)]
+        mod s {
+            enum E { $($n),* }
+            $(pub const $n: u16 = super::FORMS + E::$n as u16;)*
+        }
+        /// the `Op` and the FORM of a kind
+        const fn base(kind: u16) -> (u16, u8) {
+            $(if kind == s::$n { return (k::$k, $form); })*
+            (kind, 0)
+        }
+        /// the kind that `hot` runs an instruction as
+        fn kind_of(insn: u32) -> u16 {
+            let kind = decode(insn) as u16;
+            $(if kind == k::$k && { let $i = insn; $e } { return s::$n; })*
+            kind
+        }
+    };
+}
+const fn rd(i: u32) -> bool {
+    i & 31 != 31
+}
+const fn rn(i: u32) -> bool {
+    (i >> 5) & 31 != 31
+}
+/// a register as second operand without a shift
+const fn rm(i: u32) -> bool {
+    i & 0xc0_fc00 == 0 && (i >> 16) & 31 != 31
+}
+forms! {
+    Mov32: Orr32 SIMPLE, i rm(i) && !rn(i) && rd(i);
+    Mov64: Orr64 SIMPLE, i rm(i) && !rn(i) && rd(i);
+    Add64: AddR64 SIMPLE, i rm(i) && rn(i) && rd(i);
+    Sub64: SubR64 SIMPLE, i rm(i) && rn(i) && rd(i);
+    Cmp32: SubsR32 SIMPLE, i rm(i) && rn(i) && !rd(i);
+    Cmp64: SubsR64 SIMPLE, i rm(i) && rn(i) && !rd(i);
+    CmpI32: SubsI32 SIMPLE, i !rd(i);
+    CmpI64: SubsI64 SIMPLE, i !rd(i);
+    Inc64: AddI64 SIMPLE, i i & (1 << 22) == 0;
+    Beq: Bcond EQ, i i & 15 == 0;
+    Bne: Bcond NE, i i & 15 == 1;
+}
+
+/// Two instructions that often follow each other are one kind: `hot` runs both after one
+/// dispatch, which costs more than most instructions. `$m!` gets them all: the name, the
+/// first, the second. They are the most frequent pairs of the starts of nginx, node and
+/// python and of the glibc text tools.
+#[rustfmt::skip]
+macro_rules! with_pairs {
+    ($m:ident $($more:tt)*) => { $m! {
+    [$($more)*]
+    AdrpLd8U: Adrp Ld8U, AdrpLd64U: Adrp Ld64U, AdrpInc64: Adrp Inc64, AddI32St32U: AddI32 St32U, SubI32AndI32: SubI32 AndI32, SubI32St32U: SubI32 St32U,
+    SubI32CmpI32: SubI32 CmpI32, SubI64Ld64U: SubI64 Ld64U, SubI64Stp64Off: SubI64 Stp64Off, AndI32CmpI32: AndI32 CmpI32, AndI64Ld64U: AndI64 Ld64U, OrrI64Bics64: OrrI64 Bics64,
+    Movz32Movz32: Movz32 Movz32, Movz32Bl: Movz32 Bl, Movz32Ldp64Off: Movz32 Ldp64Off, Movz64Movz64: Movz64 Movz64, Movz64Ret: Movz64 Ret, Movz64Ld64U: Movz64 Ld64U,
+    Ubfm64Add64: Ubfm64 Add64, NopAdrp: Nop Adrp, NopSubI64: Nop SubI64, NopMovz64: Nop Movz64, NopB: Nop B, NopRet: Nop Ret,
+    NopLd64U: Nop Ld64U, NopStp64Pre: Nop Stp64Pre, SubsR64Bcond: SubsR64 Bcond, SubsR64Beq: SubsR64 Beq, SubsR64Bne: SubsR64 Bne, Rev64Rev64: Rev64 Rev64,
+    St32UCbnz32: St32U Cbnz32, St32ULd64U: St32U Ld64U, St32UInc64: St32U Inc64, St64UAdrp: St64U Adrp, St64UMovz64: St64U Movz64, St64UB: St64U B,
+    St64UBl: St64U Bl, St64USt32U: St64U St32U, St64USt64U: St64U St64U, St64ULd64U: St64U Ld64U, St64UMov64: St64U Mov64, St64UInc64: St64U Inc64,
+    Ld8UAndI32: Ld8U AndI32, Ld8UCbz32: Ld8U Cbz32, Ld8UCbnz32: Ld8U Cbnz32, Ld8UTbz: Ld8U Tbz, Ld8UTbnz: Ld8U Tbnz, Ld8ULd8U: Ld8U Ld8U,
+    Ld8UCmpI32: Ld8U CmpI32, Ld16UAndI32: Ld16U AndI32, Ld32UAddI32: Ld32U AddI32, Ld32USubI32: Ld32U SubI32, Ld32UCbnz32: Ld32U Cbnz32, Ld32UTbnz: Ld32U Tbnz,
+    Ld32USt32U: Ld32U St32U, Ld32ULd32U: Ld32U Ld32U, Ld32ULd64U: Ld32U Ld64U, Ld32UMov64: Ld32U Mov64, Ld32UCmp32: Ld32U Cmp32, Ld32UCmpI32: Ld32U CmpI32,
+    Ld64UAdrp: Ld64U Adrp, Ld64USubI64: Ld64U SubI64, Ld64UAndI64: Ld64U AndI64, Ld64UMovz32: Ld64U Movz32, Ld64UMovz64: Ld64U Movz64, Ld64UUbfm64: Ld64U Ubfm64,
+    Ld64UBl: Ld64U Bl, Ld64UCbz32: Ld64U Cbz32, Ld64UCbz64: Ld64U Cbz64, Ld64UCbnz64: Ld64U Cbnz64, Ld64UTbz: Ld64U Tbz, Ld64UTbnz: Ld64U Tbnz,
+    Ld64USubsR64: Ld64U SubsR64, Ld64USt64U: Ld64U St64U, Ld64ULd8U: Ld64U Ld8U, Ld64ULd32U: Ld64U Ld32U, Ld64ULd64U: Ld64U Ld64U, Ld64ULd64R: Ld64U Ld64R,
+    Ld64UStp64Off: Ld64U Stp64Off, Ld64ULdp64Off: Ld64U Ldp64Off, Ld64ULdp64Post: Ld64U Ldp64Post, Ld64UMov64: Ld64U Mov64, Ld64UAdd64: Ld64U Add64, Ld64UCmp64: Ld64U Cmp64,
+    Ld64UInc64: Ld64U Inc64, Ld64NCbz64: Ld64N Cbz64, Ld8RLd8R: Ld8R Ld8R, Ld8RInc64: Ld8R Inc64, Ld64RCbz64: Ld64R Cbz64, Ld64RLd64U: Ld64R Ld64U,
+    Stp64OffAdrp: Stp64Off Adrp, Stp64OffSt64U: Stp64Off St64U, Stp64OffLd64U: Stp64Off Ld64U, Stp64OffStp64Off: Stp64Off Stp64Off, Stp64OffMov32: Stp64Off Mov32, Stp64OffMov64: Stp64Off Mov64,
+    Stp64OffInc64: Stp64Off Inc64, Stp64PreInc64: Stp64Pre Inc64, Ldp64OffLd64U: Ldp64Off Ld64U, Ldp64OffLdp64Off: Ldp64Off Ldp64Off, Ldp64OffLdp64Post: Ldp64Off Ldp64Post, Ldp64OffMov64: Ldp64Off Mov64,
+    Ldp64OffCmp64: Ldp64Off Cmp64, Ldp64OffInc64: Ldp64Off Inc64, Ldp64PostRet: Ldp64Post Ret, Ldp64PostNop: Ldp64Post Nop, VPairOffVPairOff: VPairOff VPairOff, Mov32Stp64Off: Mov32 Stp64Off,
+    Mov32Ldp64Off: Mov32 Ldp64Off, Mov32Mov32: Mov32 Mov32, Mov32Mov64: Mov32 Mov64, Mov64Adrp: Mov64 Adrp, Mov64Movz32: Mov64 Movz32, Mov64Movz64: Mov64 Movz64,
+    Mov64Bl: Mov64 Bl, Mov64Cbz64: Mov64 Cbz64, Mov64St64U: Mov64 St64U, Mov64Ld8U: Mov64 Ld8U, Mov64Ld32U: Mov64 Ld32U, Mov64Ld64U: Mov64 Ld64U,
+    Mov64Stp64Off: Mov64 Stp64Off, Mov64Ldp64Off: Mov64 Ldp64Off, Mov64Mov32: Mov64 Mov32, Mov64Mov64: Mov64 Mov64, Mov64Cmp64: Mov64 Cmp64, Mov64Inc64: Mov64 Inc64,
+    Add64Ld64U: Add64 Ld64U, Add64Inc64: Add64 Inc64, Sub64OrrI64: Sub64 OrrI64, Cmp32Bcond: Cmp32 Bcond, Cmp32Beq: Cmp32 Beq, Cmp32Bne: Cmp32 Bne,
+    Cmp64Movz64: Cmp64 Movz64, Cmp64Bcond: Cmp64 Bcond, Cmp64Beq: Cmp64 Beq, Cmp64Bne: Cmp64 Bne, CmpI32Bcond: CmpI32 Bcond, CmpI32Beq: CmpI32 Beq,
+    CmpI32Bne: CmpI32 Bne, CmpI64Bcond: CmpI64 Bcond, CmpI64Beq: CmpI64 Beq, CmpI64Bne: CmpI64 Bne, Inc64Movz32: Inc64 Movz32, Inc64Ubfm64: Inc64 Ubfm64,
+    Inc64B: Inc64 B, Inc64Bl: Inc64 Bl, Inc64Cbz64: Inc64 Cbz64, Inc64Br: Inc64 Br, Inc64Blr: Inc64 Blr, Inc64Nop: Inc64 Nop,
+    Inc64St64U: Inc64 St64U, Inc64Ld8U: Inc64 Ld8U, Inc64Ld16U: Inc64 Ld16U, Inc64Ld32U: Inc64 Ld32U, Inc64Ld64U: Inc64 Ld64U, Inc64Stp64Off: Inc64 Stp64Off,
+    Inc64Mov64: Inc64 Mov64, Inc64Cmp64: Inc64 Cmp64, Inc64CmpI64: Inc64 CmpI64, Inc64Inc64: Inc64 Inc64,
+    } };
+}
+
+mod all {
+    pub use super::{k::*, s::*};
+}
+
+macro_rules! pair_kinds {
+    ([] $($n:ident: $a:ident $b:ident,)*) => {
+        /// the kinds of the pairs, after the ones of single instructions
+        #[allow(non_upper_case_globals)]
+        mod p {
+            #[allow(clippy::enum_variant_names)]
+            enum E { $($n),* }
+            $(pub const $n: u16 = super::PAIRS + E::$n as u16;)*
+        }
+        /// the kind of a pair
+        #[allow(non_upper_case_globals)]
+        fn pair(a: u16, b: u16) -> Option<u16> {
+            #[allow(unused_imports)]
+            use {k::*, s::*};
+            const fn key(a: u16, b: u16) -> u32 {
+                (a as u32) << 16 | b as u32
+            }
+            $(const $n: u32 = key($a, $b);)*
+            match key(a, b) {
+                $($n => Some(p::$n),)*
+                _ => None,
+            }
+        }
+    };
+}
+with_pairs!(pair_kinds);
+
+/// The instruction at ip runs for the first time: notes its kind at op, and the pairs that it
+/// makes with its neighbours in the page if those ran.
+unsafe fn first_run(op: *mut u16, ip: u32) {
+    let kind_at = |ip: u32| kind_of(*(ip as *const u32));
+    let kind = kind_at(ip);
+    let mut i = kind;
+    if ip & 0xffc != 0xffc && *op.add(1) > k::Jit {
+        // the next one may be the first of a pair
+        i = pair(kind, kind_at(ip + 4)).unwrap_or(kind);
+    }
+    *op = i;
+    if ip & 0xffc != 0 {
+        if let Some(p) = pair(*op.sub(1), kind) {
+            *op.sub(1) = p;
+        }
     }
 }
 
@@ -2157,16 +2338,24 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
 unsafe extern "C" fn hot(xp: *mut u64, mut ip: u32, mut acc: u32, mut nzcv: u32, mut d: u32) -> u32 {
     let mut op = *(d.wrapping_add(ip >> 1) as *const u16);
     macro_rules! arms {
-        ($($k:ident)*) => {
+        ([$($k:ident)*] $($n:ident: $a:ident $b:ident,)*) => {
             match op {
-                $(k::$k => exec::<{ k::$k }, true>(xp, ip, acc, nzcv, d),)*
+                $(all::$k => exec::<{ base(all::$k).0 }, true, { base(all::$k).1 }>(xp, ip, acc, nzcv, d),)*
+                $(p::$n => {
+                    let n = exec::<{ base(all::$a).0 }, true, { base(all::$a).1 | MID }>(xp, ip, acc, nzcv, d);
+                    if n.0 == k::Next {
+                        exec::<{ base(all::$b).0 }, true, { base(all::$b).1 }>(xp, n.1, acc, n.3, d)
+                    } else {
+                        n
+                    }
+                })*
                 _ => break (op, ip, acc, nzcv, d),
             }
         };
     }
     #[rustfmt::skip]
     let next = loop {
-        let n = arms!(
+        let n = with_pairs!(arms
             Adr Adrp
             AddI32 AddsI32 SubI32 SubsI32 AddI64 AddsI64 SubI64 SubsI64
             AndI32 OrrI32 EorI32 AndsI32 AndI64 OrrI64 EorI64 AndsI64
@@ -2174,6 +2363,7 @@ unsafe extern "C" fn hot(xp: *mut u64, mut ip: u32, mut acc: u32, mut nzcv: u32,
             Sbfm32 Bfm32 Ubfm32 Sbfm64 Bfm64 Ubfm64
             B Bl Cbz32 Cbnz32 Cbz64 Cbnz64 Tbz Tbnz Bcond
             Br Blr Ret Nop
+            Mov32 Mov64 Add64 Sub64 Cmp32 Cmp64 CmpI32 CmpI64 Inc64 Beq Bne
             And32 Bic32 Orr32 Orn32 Eor32 Eon32 Ands32 Bics32
             And64 Bic64 Orr64 Orn64 Eor64 Eon64 Ands64 Bics64
             AddR32 AddsR32 SubR32 SubsR32 AddR64 AddsR64 SubR64 SubsR64
@@ -2255,7 +2445,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
         {
             // a jump came here: an entry for the JIT, and the page gets hotter
             *ent.add(i >> 3) |= 1 << (i & 7);
-            if *(ops.add(i) as *const Op) != Op::Jit {
+            if *ops.add(i) != k::Jit {
                 (*pm).hot += 1;
                 if (*pm).hot >= (*pm).limit && use_jit {
                     if (*pm).flags & pages::PAGE_SEEN == 0 && !jit::FORCE {
