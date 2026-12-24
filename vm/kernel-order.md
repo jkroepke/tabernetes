@@ -108,8 +108,8 @@ still small with gzip).
 
 ## After a kernel upgrade
 
-A patch release of the same kernel (7.3.x) rarely renames functions; the
-order keeps working. A new minor version (7.4) or a new clang can rename,
+A patch release of the same kernel (7.4.x) rarely renames functions; the
+order keeps working. A new minor version (7.5) or a new clang can rename,
 inline or split hot functions and add new ones. What happens then:
 
 - Names that are gone are skipped. The functions behind them land after
@@ -184,12 +184,14 @@ clusters are sorted by heat per byte, hottest first. The heat of a function
 is the share of the sampled kernel instructions (one sample per 997
 instructions, at the start address of the block) that fell into it.
 
-The current file was made on 2026-11-20 from Linux 7.3.4 with the patches
-and the configuration of this directory (large folios for 9p, see
-`kernel-patches/9p-large-folios.patch`), built with clang 18. nginx had
-90 % of its kernel instructions on 57 pages (packed: 43). The large
-folios run more distinct kernel code than the 4 KiB pages did (packed 34
-before), so the page counts of the table above are not comparable.
+The current file was made on 2026-12-24 from Linux 7.4 with the patches
+and the configuration of this directory, built with clang 21. nginx has
+90 % of its kernel instructions on 59 pages (packed: 44), as with the
+order of 7.3 on 7.3.9; the order of 7.3 on 7.4 gave 64 pages (packed: 46).
+`korder.cjs` leaves out the functions of the entry code and of
+`.noinstr.text` (7.4 moved `irqentry_enter` there), because lld cannot
+move them and the check of the Dockerfile wants a function of `.text`
+first.
 
 ## What did not go in
 

@@ -166,7 +166,7 @@ that name.
 - **Real images in a tab run in v86** (32-bit x86 JIT to Wasm, Joe's fork
   [jkroepke/v86](https://github.com/jkroepke/v86), see below),
   one worker per pod, `linux/386` image variants. Chosen over TinyEMU (no JIT,
-  last release 2019). Kernel: upstream stable Linux (7.3, a tag of
+  last release 2019). Kernel: upstream stable Linux (7.4, a tag of
   `gregkh/linux` pinned by its commit in `vm/Dockerfile`, Renovate bumps both)
   for i386, `tinyconfig` + `vm/kernel.config` with `CONFIG_HIGHMEM4G` (pods
   up to 2 GiB; v86 caps guest RAM at 2 GiB - 128 KiB; without highmem the

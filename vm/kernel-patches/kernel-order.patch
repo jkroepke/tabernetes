@@ -14,10 +14,10 @@ call each other on the same pages. vm/kernel-order.md explains it, and how
 to check and renew the order after a kernel upgrade.
 
 diff --git a/Makefile b/Makefile
-index 05c5b682a..bad57f2ef 100644
+index 188477270..c95332f47 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1262,6 +1262,11 @@ ifdef CONFIG_LD_ORPHAN_WARN
+@@ -1256,6 +1256,11 @@ ifdef CONFIG_LD_ORPHAN_WARN
  LDFLAGS_vmlinux += --orphan-handling=$(CONFIG_LD_ORPHAN_WARN_LEVEL)
  endif
  
@@ -26,6 +26,6 @@ index 05c5b682a..bad57f2ef 100644
 +LDFLAGS_vmlinux += --symbol-ordering-file=$(KERNEL_ORDER) --no-warn-symbol-ordering
 +endif
 +
+ # --emit-relocs is added by scripts/link-vmlinux.sh, for the final link only.
  ifneq ($(CONFIG_ARCH_VMLINUX_NEEDS_RELOCS),)
- LDFLAGS_vmlinux	+= --emit-relocs --discard-none
- endif
+ LDFLAGS_vmlinux	+= --discard-none

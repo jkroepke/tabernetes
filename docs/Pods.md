@@ -71,7 +71,7 @@ in the RAM of the VM.
 The VM has 256 MiB of RAM, or the memory limit of the pod, at most 2 GiB (more
 is not possible in v86).
 
-The kernel is an upstream stable Linux (7.3) for i386, `tinyconfig` plus
+The kernel is an upstream stable Linux (7.4) for i386, `tinyconfig` plus
 `vm/kernel.config` (serial console, virtio-net, virtio-9p, highmem, so that it
 uses more than 896 MiB), built with clang in `vm/Dockerfile` (`mise run vm`,
 needs Docker).
