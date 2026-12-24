@@ -4,6 +4,8 @@
 #
 #   pull.sh <repository>[:tag] <directory> [architecture, default 386]
 #
+# REGISTRY: a pull-through mirror that needs no token (default: Docker Hub)
+#
 # The files are data from the network: they are only read by the tests and run in the VM.
 set -eu
 ref=$1 out=$2 arch=${3:-386}
@@ -11,11 +13,13 @@ repo=${ref%%:*} tag=${ref#*:}
 [ "$tag" = "$ref" ] && tag=latest
 case $repo in */*) ;; *) repo=library/$repo ;; esac
 mkdir -p "$out"
-token=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$repo:pull" | jq -r .token)
+registry=${REGISTRY:-https://registry-1.docker.io}
+token=
+[ -n "${REGISTRY:-}" ] || token=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$repo:pull" | jq -r .token)
 get() {
-	curl -fsSL -H "Authorization: Bearer $token" \
+	curl -fsSL ${token:+-H "Authorization: Bearer $token"} \
 		-H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-		"https://registry-1.docker.io/v2/$repo/$1"
+		"$registry/v2/$repo/$1"
 }
 get "manifests/$tag" > "$out/index.json"
 digest=$(jq -r --arg a "$arch" '.manifests[]? | select(.platform.architecture == $a and .platform.os == "linux") | .digest' "$out/index.json" | head -1)

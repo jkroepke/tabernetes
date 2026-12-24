@@ -261,9 +261,10 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: {name: data}
 spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 16Mi}}}
----${pod("writer", "echo kept > /data/file; mkdir -p /data/dir; ln -s ../file /data/dir/link; echo written; sleep 3600")}`);
+---${pod("writer", "echo kept > /data/file; mkdir -p /data/dir; ln -s ../file /data/dir/link; cat /data/dir/link; echo written; sleep 3600")}`);
   await phase("writer", "Running", 120000);
-  await until("kubectl logs writer", (r) => r.out.includes("written"), 20000);
+  const written = await until("kubectl logs writer", (r) => r.out.includes("written"), 20000);
+  assert(written.trim().split(/\s+/).join(" ") === "kept written", "a new symlink: " + written);
   await ok("kubectl delete pod writer --grace-period=2", 60000);
   await apply(pod("reader", "cat /data/dir/link; sleep 3600"));
   await phase("reader", "Running", 120000);

@@ -357,6 +357,17 @@ static void test_threads(void)
 	spin_stop = 1;
 	pthread_join(s, &r);
 	CHECK("preempt a spinning thread", (unsigned long)r > 0, "");
+	/* the argument order of clone(): tls is the fourth, child_tid the fifth (musl, node) */
+	{ static int ptid, ctid; static long tls[2]; int st = -1;
+	  long pid = syscall(SYS_clone, CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | SIGCHLD,
+			     0, &ptid, tls, &ctid);
+	  if (!pid) {
+		void *tp;
+		__asm__("mrs %0, tpidr_el0" : "=r" (tp));
+		syscall(SYS_exit_group, (tp == tls) | (ctid == syscall(SYS_getpid)) << 1);
+	  }
+	  waitpid(pid, &st, 0);
+	  CHECK("clone tls and tids", WIFEXITED(st) && WEXITSTATUS(st) == 3 && ptid == pid, "%x", st); }
 	/* a futex with a timeout */
 	{ int word = 0; struct timespec to = { 0, 5000000 };
 	  long e = syscall(SYS_futex, &word, FUTEX_WAIT, 0, &to, NULL, 0);

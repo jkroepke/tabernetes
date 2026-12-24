@@ -217,6 +217,11 @@ it like this, and `test/snapshot.test.mjs` starts three kernels from one snapsho
   initcalls of a level.
 - The assembler of clang for wasm crashes on `.weak` + `.set` aliases (`cond_syscall`)
   and has no `.pushsection`: `COND_SYSCALL` is a weak C function, `EXPORT_SYMBOL` is empty.
+- arm64 needs `CLONE_BACKWARDS`: without it `clone()` takes the TLS and the child tid the
+  other way round. glibc uses `clone3` and Go sets no TLS, so only node crashed.
+- Linux 7.4 reads the target of a symlink on 9p through the page cache (`cache=loose`), up
+  to the size that the server says: a new symlink without a size in the 9p server of v86 was
+  empty (MySQL followed `mysql.sock/mysql.sock/...` for ever).
 
 ## State
 
@@ -265,15 +270,15 @@ the process with the threads of V8.
 
 | workload (runs) | v86 first pod | wasm kernel first pod | v86 later pods | wasm kernel later pods |
 |---|---|---|---|---|
-| nginx (5) | 277 (890) | 184 (531) | 242 (520) | 125 (218) |
-| nginx:alpine (5) | 248 (800) | 191 (615) | 218 (500) | 109 (175) |
-| warm: busybox httpd, wget, gzip, find (5) | 480 (1030) | 202 (535) | 457 (830) | 137 (200) |
-| glibc text tools (5) | 2119 (3360) | 1027 (1505) | | 944 (1083) |
-| cpu: shell loop, gzip, sha256 (3) | 4302 (5110) | 1944 (2264) | | 1872 (1942) |
+| nginx (7) | 270 (840) | 183 (529) | 237 (500) | 125 (230) |
+| nginx:alpine (7) | 244 (770) | 187 (613) | 215 (490) | 110 (181) |
+| warm: busybox httpd, wget, gzip, find (5) | 462 (1000) | 203 (540) | 439 (800) | 139 (228) |
+| glibc text tools (5) | 2174 (3430) | 1056 (1542) | 2114 (3010) | 963 (1109) |
+| cpu: shell loop, gzip, sha256 (5) | 4184 (4960) | 1950 (2269) | | |
 
-The wasm kernel column is of 2026-12-24 after the work on the JIT in `cpu/README.md`
-("Steps of the JIT"); before it: 228 (823), 287 (1087), 261 (869), 1640 (2841) and 2940
-(3738) for the first pod. The v86 column was not measured again.
+Both sides in the same session of 2026-12-24, after the work on the JIT in `cpu/README.md`
+("Steps of the JIT"). Before that work the first pods of the wasm kernel took 228, 287, 261,
+1640 and 2940 ms.
 
 - **When the JIT compiles** (`DEFAULT_THRESHOLD` in `cpu/src/jit.rs`, jumps into a page):
   the first choice, 300, compiled 358 pages for the 30M instructions of an nginx start. Each
@@ -397,5 +402,11 @@ default and not in a release; `mise run wasmkernel` puts the files into `dist/wa
   in a noisy sandbox, `kubectl run web --image=nginx` 3 s after the prompt to the first
   HTTP answer, medians of 8 alternating rounds, v86 with its shipped state and kernel JIT
   modules -> the wasm kernel): a fresh visitor (the image is pulled from a local stand-in)
-  3291 -> 2214 ms, a return visit 1467 -> 1267 ms, a second pod 949 -> 742 ms (fresh) and
-  850 -> 706 ms (return); the prompt is the same within the noise (5.9-6.4 s here).
+  3658 -> 2066 ms, a return visit 1707 -> 1224 ms, a second pod 980 -> 742 ms (fresh) and
+  1028 -> 885 ms (return); the prompt is the same within the noise (6.4-6.7 s here).
+- Large images (`test/pull.sh`, `test/app.mjs`, Node.js in a noisy sandbox, unmodified arm64
+  images, none of them has a 386 variant): `node:24-slim` answers HTTP after 1.6 s,
+  `mongo:8` waits for connections after 4.2 s, `mysql:8.4` is ready after 106 s (its first
+  start makes the data directory, starts a temporary server and loads the time zones, which
+  alone takes ~45 s and which `MYSQL_INITDB_SKIP_TZINFO` skips; 16.5G instructions, 89 % of
+  the time in user mode).
