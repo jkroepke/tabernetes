@@ -63,7 +63,7 @@ const end = async (why) => {
   console.log(`\n== ${why} after ${((performance.now() - t0) / 1000).toFixed(2)} s (CPU: main thread ${main.toFixed(2)} s, process ${((pu.user + pu.system) / 1e6).toFixed(2)} s), ${(pod.vm.icount / 1e6).toFixed(0)}M user instructions, ${s.modules} modules, ${s.switches} switches, 9p ${pod.stats.p9.requests} in ${pod.stats.p9.ms.toFixed(0)} ms`);
   if (env.JITSTAT) {
     const st = (k) => pod.vm.cpu.a64_jit_stat(k) >>> 0;
-    console.log(`jit: ${st(0)} modules, ${st(1)} bytes, ${st(3)} calls, ${st(4)} bails, ${(st(5) / 1024).toFixed(1)}M instr in modules, all pages dropped ${st(6)} times, cold pages ${st(7)} times`);
+    console.log(`jit: ${st(0)} modules, ${st(1)} bytes, ${st(3)} calls, ${st(4)} bails, ${(st(5) / 1024).toFixed(1)}M instr in modules, all pages dropped ${st(6)} times, cold pages ${st(7)} times, code changed in ${st(8)} pages, ${st(9)} dropped`);
     if (env.JITSTAT === "2") { const u = []; for (let k = 1000; k < 1064; k++) if (st(k)) u.push(st(k).toString(16).padStart(8, "0")); console.log("not compiled: " + u.join(" ")); }
   }
   if (profiler) fs.writeFileSync(env.PROF, JSON.stringify((await profiler.post("Profiler.stop")).profile));

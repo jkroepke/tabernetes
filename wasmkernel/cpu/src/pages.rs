@@ -37,6 +37,8 @@ static mut FREE_N: usize = 0;
 pub static mut EPOCH: u32 = 0;
 /// how often the cold pages were dropped
 pub static mut EVICTIONS: u32 = 0;
+/// pages that the program or the kernel said had new code, and the ones that were dropped for it
+pub static mut CHANGES: [u32; 2] = [0; 2];
 
 #[inline(always)]
 pub unsafe fn meta(slot: usize) -> *mut Page {
@@ -176,7 +178,14 @@ pub unsafe fn changed(start: u32, end: u32) {
     }
     let mut page = start & !0xfff;
     loop {
-        if let Some(s) = find(page) {
+        // Code that never ran here is not decoded and in no module: nothing to drop. A JIT
+        // in the program (V8) fills its pages function by function and says so each time.
+        let lo = (start.max(page) - page) as usize >> 2;
+        let hi = ((end.min(page.wrapping_add(4096)).wrapping_sub(page)) as usize + 3) >> 2;
+        let ran = |s: usize| crate::jit::FORCE || (lo..hi.min(1024)).any(|i| *ops(s).add(i) != 0);
+        CHANGES[0] += 1;
+        if let Some(s) = find(page).filter(|&s| ran(s)) {
+            CHANGES[1] += 1;
             core::ptr::write_bytes(ops(s), 0, 1024);
             core::ptr::write_bytes(entries(s), 0, 128);
             (*meta(s)).hot = 0;

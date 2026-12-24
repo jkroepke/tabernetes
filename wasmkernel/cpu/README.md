@@ -34,10 +34,15 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   access; the check is one compare, `tag == (va + size - 1) >> 12`, which also fails for
   an access that crosses a page, a tagged address and the first write to a clean page.
   Code has a TLB of its own (1024 entries), which also holds the slot of the page.
-- **Pages of code** (`src/pages.rs`): 2048 slots by physical page, shared by all address
+- **Pages of code** (`src/pages.rs`): 4096 slots by physical page, shared by all address
   spaces. A slot holds one `u16` per instruction (the decoded kind, 0 = not decoded yet),
-  a bitmap of the instructions that were entered by a jump, and a counter.
-  `a64_code_changed()` and `IC IVAU` drop the slot and its module; nothing tracks writes.
+  a bitmap of the instructions that were entered by a jump, and a counter. When all slots
+  are used, the pages without a module that are not half way to one are freed (a large
+  program runs most of its pages a few times at its start); everything is dropped only
+  if that frees less than a quarter. `a64_code_changed()` and `IC IVAU` drop the slot
+  and its module if an instruction in the range was decoded (a module has only
+  instructions that ran); nothing tracks writes. A JIT in the program (V8 of node) fills
+  its pages function by function and flushes each one: that drops nothing.
 - **Interpreter** (`src/interp.rs`): a loop with one `match` over the kind; the fields
   are read from the instruction word. Stable Rust has no guaranteed tail calls (`become`
   is unstable), so that variant was not built. Faults are precise: nothing is written
@@ -67,8 +72,10 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   budget left, nothing pending, the page in the code TLB, its slot, a compiled block
   there, FPCR) and calls the module of the next page itself, as a tail call
   (`return_call_indirect`); when a check fails, or on a host without tail calls (a probe
-  at `a64_init()`), it returns to `run_modules`. AES and SHA call the function of the
-  interpreter through the table, with the registers they read stored first. FP in a module is the arithmetic of wasm with a check
+  at `a64_init()`), it returns to `run_modules`. AES, SHA, CRC32, MRS (not of NZCV), MSR of FPSR and every FP and
+  AdvSIMD instruction without code in the JIT call the function of the interpreter
+  through the table, with the registers they read stored first and the ones they write
+  read after it (`helper`). FP in a module is the arithmetic of wasm with a check
   that the result is finite (else bail: NaNs, infinities and flags are the work of the
   soft float), and only while FPCR is 0. FMADD and FMLA use relaxed SIMD `madd` if a
   probe at `a64_init()` shows that it is fused, else they bail.
@@ -89,12 +96,12 @@ Not there or different:
   DZC, OFC and QC are right. No trapped FP exceptions, no alternative half precision.
 - No alignment check of SP, of LDAR/STLR and of the LSE atomics; a cache instruction for
   an address that is not mapped does nothing.
-- The JIT does not compile: SVC, MSR and MRS (but TPIDR_EL0, and the reads of DCZID_EL0
-  and CTR_EL0), exclusive pairs, CASP and the signed and unsigned maximum and minimum of
-  the LSE atomics, CRC32, FCCMP, FP16 arithmetic, FRINT*, structure loads of
-  AdvSIMD other than LD1 and ST1 of whole registers, TBL/TBX, and part of the AdvSIMD
-  arithmetic (16 x 8-bit multiply, UZP/ZIP of some sizes, narrowing shifts other than
-  SHRN, ADDV, pairwise FP). A block ends before such an instruction and the interpreter
+- The JIT does not compile: SVC, MSR (but FPSR), MRS of NZCV, exclusive pairs, CASP and
+  the signed and unsigned maximum and minimum of the LSE atomics, FCCMP, and structure
+  loads of AdvSIMD other than LD1 and ST1 of whole registers. FP16 arithmetic, FRINT*,
+  TBL/TBX, CNT, ADDV, EXT, PMULL and the other FP and AdvSIMD instructions without code
+  are a call of the interpreter's function (20-50 ns), which is fine for one of them in a
+  function but not for a loop of them. A block ends before an instruction that is not compiled and the interpreter
   runs it and what follows up to the next entry of a block, so one of them in a loop
   costs far more than itself: the busybox gzip of Alpine spent a tenth of its time around
   `ldr h`, `uqsub h` and `str h`, the string functions of glibc around LD1, CMEQ with
@@ -170,6 +177,48 @@ Tried and dropped:
 - The threshold again with the smaller modules, 15000 / 30000 / 50000 jumps: nginx first
   pod 184 / 180 / 180 and later pods 113 / 123 / 133, alpine 200 / 194 / 193 and 102 /
   113 / 121, warm 206 / 207 / 218 and 132 / 145 / 158. 30000 stays.
+
+Large programs (2026-12-24, third session; Node.js 24 on a 4-core cloud machine that
+others use, `../test/app.mjs` with `JITSTAT=1`, medians of 2-4 alternating runs, wall
+time): `mysqld --initialize-insecure` (5.7-7.7G instructions, it varies with the timing
+of its threads), `mongod` to "Waiting for connections" (173M), `npm --version` (370M).
+
+Where their instructions ran before: MySQL 354M in pages without a module and 111M in
+compiled pages after an instruction without code (CRC32C of InnoDB, CNT + ADDV, TBL,
+MRS CNTVCT_EL0 in its spin loops), 173M entries of modules of 35 instructions each;
+mongod 66M of 183M and npm 227M of 370M in pages without a module: a large program runs
+thousands of pages a few times, and the interpreter needs 10-15 ns per instruction
+there (npm with `JIT=0`: 5.6 s, with the JIT 5.0 s).
+
+- 4096 slots and freeing the cold pages instead of all (npm dropped everything 4 times,
+  mongod twice, MySQL once in some runs), the helper call for CRC32 and the rest of FP and
+  AdvSIMD: npm 5.0 -> 4.4 s (instructions in modules 124M -> 194M), mongod 3.1 -> 2.6 s,
+  MySQL 41.0 -> 37.3 s on a busy machine (main thread 39.7 -> 36.5 s; 500 instead of 670
+  modules, 11M instead of 19M entries from the interpreter).
+- `IC IVAU` of code that never ran drops nothing: npm flushed 18354 lines, all of them
+  new code; before, each one dropped the page with the counters and the module of the
+  functions that were there. MRS and MSR FPSR through the helper: the only instruction
+  of a MySQL start that is left to the interpreter is SVC.
+- All of it against the start of the session: MySQL 32.2 -> 28.8 s (main thread 31.6 ->
+  28.4 s), the whole entrypoint of the image to "ready for connections" 58.3 -> 55.8 s
+  (one run each; 760 instead of 1330 modules, the base dropped all pages 4 times), npm
+  5.0 -> 4.6 s, mongod 2.8 -> 2.3 s, `node -e` with one hash 0.92 -> 0.94 s. The small
+  pods compile the same modules as before (nginx 26 modules of 280 KB, glibc 78, cpu
+  52), and their times were within the noise of that machine.
+
+Tried and dropped (third session):
+
+- A lower threshold for large programs: MySQL with 30000 / 8000 / 2000 jumps 29.8 / 28.0
+  / 28.5 s (2 runs each, within its noise), npm 4.8 / 5.0 / 7.1 s. With 2000, npm
+  compiles 2400 modules of 10 KB: `new WebAssembly.Module` 0.25 ms each and 2 s more in
+  the engine (first calls, tier-up), which is what the interpreter needed for that code.
+- V8 tiers: `node --liftoff-only` MySQL 70 s instead of 35 s, so the modules run as
+  optimised code; a 10 times lower `--wasm-tiering-budget` 38 s (noise); `--no-liftoff`
+  npm 8.0 s instead of 4.9 s.
+
+What is left for large programs: the time in modules (MySQL: ~3 ns per instruction
+against ~1 in a loop; registers are read from memory in every block and written
+through, 35 instructions per entry of a module), and cold code in the interpreter.
 
 What is left of an nginx first pod (profile, ~225 ms of CPU on the main thread): the
 interpreter 82 ms, JIT modules ~20 ms. The pages below the threshold are the cost now,

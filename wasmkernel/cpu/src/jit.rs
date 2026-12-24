@@ -1962,6 +1962,16 @@ impl Jit {
                 self.helper(insn, 4, &[rn], &vs, rd, true);
                 Done::Next
             }
+            // the counter, FPCR, FPSR and the ID registers, but not NZCV: the flags are not in memory
+            Op::Mrs if insn & 0xffff_ffe0 != 0xd53b_4200 => {
+                self.helper(insn, 5, &[], &[], rd, false);
+                Done::Next
+            }
+            // FPSR
+            Op::Msr if insn & 0xffff_ffe0 == 0xd51b_4420 => {
+                self.helper(insn, 6, &[rd], &[], 31, false);
+                Done::Next
+            }
             Op::Crc32 => {
                 self.helper(insn, 3, &[rn, rm], &[], rd, false);
                 Done::Next
@@ -3271,6 +3281,19 @@ extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
             1 => crate::crypto::sha2(r, insn),
             2 => crate::crypto::aes(r, insn),
             3 => crate::interp::crc32_regs(r, insn),
+            5 => match crate::sys::mrs(r, insn, 0) {
+                Some(v) => {
+                    if insn & 31 != 31 {
+                        (*r).x[(insn & 31) as usize] = v;
+                    }
+                    true
+                }
+                None => false,
+            },
+            6 => {
+                let v = if insn & 31 == 31 { 0 } else { (*r).x[(insn & 31) as usize] };
+                crate::sys::msr(r, insn, v, &mut 0)
+            }
             _ => crate::simd::exec(r, insn),
         };
         !ok as i32
