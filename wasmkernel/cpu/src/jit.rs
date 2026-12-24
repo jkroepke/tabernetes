@@ -1975,6 +1975,43 @@ impl Jit {
 
     unsafe fn fpsimd(&mut self, op: Op, insn: u32) -> Done {
         let (rd, rn, rm) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31);
+        if matches!(op, Op::Simd) {
+            // AES and SHA: the code of the interpreter, with the registers it reads in memory
+            let kind = if insn & 0xff20_8c00 == 0x5e00_0000 {
+                0
+            } else if insn & 0xffff_cc00 == 0x5e28_0800 {
+                1
+            } else if insn & 0xffff_cc00 == 0x4e28_4800 {
+                2
+            } else {
+                3
+            };
+            if kind < 3 {
+                for (i, n) in [rd, rn, rm].into_iter().enumerate() {
+                    if i < 2 || kind == 0 {
+                        self.get(L_R);
+                        self.vget(n);
+                        self.simd(11);
+                        self.u(3);
+                        self.u(288 + 16 * n);
+                    }
+                }
+                self.get(L_R);
+                self.c32(insn);
+                self.c32(kind);
+                self.c32(crypto_helper as *const () as usize as u32);
+                self.b(0x11);
+                self.u(0);
+                self.u(0);
+                self.bail_if();
+                self.get(L_R);
+                self.simd(0);
+                self.u(3);
+                self.u(288 + 16 * rd);
+                self.vset(rd);
+                return Done::Next;
+            }
+        }
         match op {
             Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR => {
                 let opc = (insn >> 22) & 3;
@@ -3148,6 +3185,18 @@ impl Jit {
             }
         }
         self.gh[g.leader] = (g.max - g.min) as u16;
+    }
+}
+
+/// AES and SHA for a module: 0, or 1 for an instruction that the interpreter must refuse.
+extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
+    unsafe {
+        let ok = match kind {
+            0 => crate::crypto::sha3(r, insn),
+            1 => crate::crypto::sha2(r, insn),
+            _ => crate::crypto::aes(r, insn),
+        };
+        !ok as i32
     }
 }
 
