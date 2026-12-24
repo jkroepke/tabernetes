@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: MIT
+//! The software TLB and the walk of the page tables of the contract.
+//!
+//! A TLB is direct mapped by the page number. An entry has one tag per kind
+//! of access: the page number if that access is allowed without a walk, else
+//! all ones. The check of an access of `size` bytes at `va` is one compare,
+//! `tag == (va + size - 1) >> 12` with the entry of `va >> 12`: it fails for
+//! another page, for an access that crosses into the next page, for a tagged
+//! address (top byte set) and for a write to a page that is not dirty yet.
+//! Everything else is the slow path here.
+//!
+//! There are 16 TLBs. An address space (asid) gets one on its first use and
+//! keeps it until another asid needs it, so a switch flushes nothing.
+
+use crate::layout::*;
+use crate::{ACC_EXEC, ACC_READ, ACC_WRITE, INFO};
+
+pub const PTE_PRESENT: u64 = 1 << 0;
+pub const PTE_WRITE: u64 = 1 << 1;
+pub const PTE_EXEC: u64 = 1 << 2;
+pub const PTE_ACCESSED: u64 = 1 << 3;
+pub const PTE_DIRTY: u64 = 1 << 4;
+pub const PTE_HUGE: u64 = 1 << 5;
+pub const PTE_ADDR: u64 = 0x0000_ffff_ffff_f000;
+
+pub const TLB_BITS: u32 = 12;
+pub const TLB_SIZE: usize = 1 << TLB_BITS;
+pub const TLB_MASK: usize = TLB_SIZE - 1;
+const TLB_BYTES: usize = TLB_SIZE * 32;
+const NCTX: usize = ((TLB_END - TLB_BASE) as usize) / TLB_BYTES;
+const NO_ASID: u32 = !0;
+
+#[repr(C)]
+pub struct TlbEntry {
+    pub r: u64,
+    pub w: u64,
+    pub x: u64,
+    /// host address of the page minus the low 32 bits of its virtual address
+    pub addend: u32,
+    pub pad: u32,
+}
+
+struct Ctx {
+    asid: u32,
+    used: bool,
+    age: u32,
+}
+
+static mut CTX: [Ctx; NCTX] = [const { Ctx { asid: NO_ASID, used: true, age: 0 } }; NCTX];
+static mut CLOCK: u32 = 0;
+static mut CUR_CTX: usize = 0;
+static mut PGD: u32 = 0;
+/// the TLB of the current address space
+pub static mut TLB: *mut TlbEntry = TLB_BASE as *mut TlbEntry;
+/// crossing accesses are assembled here
+static mut BOUNCE: [u64; 8] = [0; 8];
+
+#[inline(always)]
+fn ctx_tlb(i: usize) -> *mut TlbEntry {
+    (TLB_BASE as usize + i * TLB_BYTES) as *mut TlbEntry
+}
+
+unsafe fn flush_ctx(i: usize) {
+    if CTX[i].used {
+        core::ptr::write_bytes(ctx_tlb(i) as *mut u8, 0xff, TLB_BYTES);
+        CTX[i].used = false;
+    }
+}
+
+pub unsafe fn init() {
+    for i in 0..NCTX {
+        CTX[i].used = true;
+        CTX[i].asid = NO_ASID;
+        flush_ctx(i);
+    }
+    CTX[0].asid = 0;
+    CUR_CTX = 0;
+    TLB = ctx_tlb(0);
+    PGD = 0;
+}
+
+pub unsafe fn set_space(pgd: u32, asid: u32) {
+    PGD = pgd;
+    CLOCK = CLOCK.wrapping_add(1);
+    if CTX[CUR_CTX].asid == asid {
+        CTX[CUR_CTX].age = CLOCK;
+        return;
+    }
+    let mut best = 0;
+    let mut found = false;
+    for i in 0..NCTX {
+        if CTX[i].asid == asid {
+            best = i;
+            found = true;
+            break;
+        }
+        // the oldest; one that was never used is older than all
+        if CTX[i].asid == NO_ASID && CTX[best].asid != NO_ASID {
+            best = i;
+        } else if (CTX[i].asid == NO_ASID) == (CTX[best].asid == NO_ASID)
+            && CLOCK.wrapping_sub(CTX[i].age) > CLOCK.wrapping_sub(CTX[best].age)
+        {
+            best = i;
+        }
+    }
+    if !found {
+        flush_ctx(best);
+        CTX[best].asid = asid;
+    }
+    CTX[best].age = CLOCK;
+    CUR_CTX = best;
+    TLB = ctx_tlb(best);
+}
+
+pub unsafe fn flush_all() {
+    for i in 0..NCTX {
+        flush_ctx(i);
+    }
+}
+
+pub unsafe fn flush_asid(asid: u32) {
+    for i in 0..NCTX {
+        if CTX[i].asid == asid {
+            flush_ctx(i);
+        }
+    }
+}
+
+pub unsafe fn flush_range(asid: u32, start: u64, end: u64) {
+    for i in 0..NCTX {
+        if CTX[i].asid != asid || !CTX[i].used {
+            continue;
+        }
+        let first = start >> 12;
+        let last = end.wrapping_add(0xfff) >> 12;
+        if last.wrapping_sub(first) > 64 {
+            flush_ctx(i);
+            continue;
+        }
+        let tlb = ctx_tlb(i);
+        let mut p = first;
+        while p < last {
+            let e = tlb.add(p as usize & TLB_MASK);
+            (*e).r = !0;
+            (*e).w = !0;
+            (*e).x = !0;
+            p += 1;
+        }
+    }
+}
+
+#[cold]
+unsafe fn fault(va: u64, access: u32) -> u32 {
+    INFO.addr = va;
+    INFO.access = access;
+    0
+}
+
+/// Walks the tables for the page of `va` (no tag, bits 63..48 are 0), sets
+/// ACCESSED and DIRTY, fills the TLB entry. Returns the entry or null.
+#[inline(never)]
+unsafe fn walk(va: u64, access: u32) -> *mut TlbEntry {
+    let mut table = PGD as u64;
+    let mut shift = 39;
+    let mut pte_p;
+    let mut pte;
+    let page;
+    loop {
+        pte_p = (table as u32 + (((va >> shift) & 511) as u32) * 8) as *mut u64;
+        pte = *pte_p;
+        if pte & PTE_PRESENT == 0 {
+            return core::ptr::null_mut();
+        }
+        if shift == 12 {
+            page = (pte & PTE_ADDR) as u32;
+            break;
+        }
+        if shift == 21 && pte & PTE_HUGE != 0 {
+            page = ((pte & PTE_ADDR & !0x1f_ffff) | (va & 0x1f_f000)) as u32;
+            break;
+        }
+        table = pte & PTE_ADDR;
+        shift -= 9;
+    }
+    let mut want = PTE_ACCESSED;
+    if access == ACC_WRITE {
+        if pte & PTE_WRITE == 0 {
+            return core::ptr::null_mut();
+        }
+        want |= PTE_DIRTY;
+    } else if access == ACC_EXEC && pte & PTE_EXEC == 0 {
+        return core::ptr::null_mut();
+    }
+    if pte & want != want {
+        pte |= want;
+        *pte_p = pte;
+    }
+    let vpage = va >> 12;
+    let e = TLB.add(vpage as usize & TLB_MASK);
+    CTX[CUR_CTX].used = true;
+    (*e).r = vpage;
+    (*e).w = if pte & (PTE_WRITE | PTE_DIRTY) == (PTE_WRITE | PTE_DIRTY) { vpage } else { !0 };
+    (*e).x = if pte & PTE_EXEC != 0 { vpage } else { !0 };
+    (*e).addend = page.wrapping_sub((va as u32) & !0xfff);
+    e
+}
+
+/// Host address of `va` for an access inside one page, or 0 (fault recorded).
+#[inline(always)]
+unsafe fn translate(va: u64, access: u32) -> u32 {
+    let vpage = va >> 12;
+    let mut e = TLB.add(vpage as usize & TLB_MASK);
+    let tag = match access {
+        ACC_READ => (*e).r,
+        ACC_WRITE => (*e).w,
+        _ => (*e).x,
+    };
+    if tag != vpage {
+        if va >> 48 != 0 {
+            return fault(va, access);
+        }
+        e = walk(va, access);
+        if e.is_null() {
+            return fault(va, access);
+        }
+    }
+    (va as u32).wrapping_add((*e).addend)
+}
+
+/// The top byte of a data address is ignored.
+#[inline(always)]
+fn untag(va: u64) -> u64 {
+    va & 0x00ff_ffff_ffff_ffff
+}
+
+/// Slow path of a read of `size` bytes (at most 64): the host address of the
+/// data (maybe a copy), or 0 after a fault.
+#[inline(never)]
+pub unsafe fn slow_r(va: u64, size: u32) -> u32 {
+    let va = untag(va);
+    let in_page = 0x1000 - (va as u32 & 0xfff);
+    let h = translate(va, ACC_READ);
+    if h == 0 || size <= in_page {
+        return h;
+    }
+    let h2 = translate((va & !0xfff).wrapping_add(0x1000), ACC_READ);
+    if h2 == 0 {
+        return 0;
+    }
+    let b = &raw mut BOUNCE as *mut u8;
+    core::ptr::copy_nonoverlapping(h as *const u8, b, in_page as usize);
+    core::ptr::copy_nonoverlapping(h2 as *const u8, b.add(in_page as usize), (size - in_page) as usize);
+    b as u32
+}
+
+/// Slow path of a write: the host address to write to (inside one page), or
+/// the bounce buffer for a write that crosses a page (call `commit_w` after
+/// it), or 0 after a fault. Both pages are checked before anything is written.
+#[inline(never)]
+pub unsafe fn slow_w(va: u64, size: u32) -> u32 {
+    let va = untag(va);
+    let in_page = 0x1000 - (va as u32 & 0xfff);
+    let h = translate(va, ACC_WRITE);
+    if h == 0 || size <= in_page {
+        return h;
+    }
+    let h2 = translate((va & !0xfff).wrapping_add(0x1000), ACC_WRITE);
+    if h2 == 0 {
+        return 0;
+    }
+    CROSS = [h, h2, in_page, size];
+    &raw mut BOUNCE as u32
+}
+
+static mut CROSS: [u32; 4] = [0; 4];
+
+#[inline(always)]
+pub unsafe fn is_bounce(h: u32) -> bool {
+    h == &raw mut BOUNCE as u32
+}
+
+#[inline(never)]
+pub unsafe fn commit_w() {
+    let [h, h2, in_page, size] = CROSS;
+    let b = &raw const BOUNCE as *const u8;
+    core::ptr::copy_nonoverlapping(b, h as *mut u8, in_page as usize);
+    core::ptr::copy_nonoverlapping(b.add(in_page as usize), h2 as *mut u8, (size - in_page) as usize);
+}
+
+/// The addend of the code page of `pc` (host address = low 32 bits of the
+/// virtual address + addend), or None after a fault.
+#[inline(always)]
+pub unsafe fn exec_page(pc: u64) -> Option<u32> {
+    let vpage = pc >> 12;
+    let mut e = TLB.add(vpage as usize & TLB_MASK);
+    if (*e).x != vpage {
+        if pc >> 48 != 0 {
+            fault(pc, ACC_EXEC);
+            return None;
+        }
+        e = walk(pc, ACC_EXEC);
+        if e.is_null() {
+            fault(pc, ACC_EXEC);
+            return None;
+        }
+    }
+    Some((*e).addend)
+}
+
+/// Fast check and slow path of a read: host address or 0.
+#[inline(always)]
+pub unsafe fn ptr_r(va: u64, size: u32) -> u32 {
+    let e = TLB.add((va >> 12) as usize & TLB_MASK);
+    if (*e).r == va.wrapping_add(size as u64 - 1) >> 12 {
+        (va as u32).wrapping_add((*e).addend)
+    } else {
+        slow_r(va, size)
+    }
+}
+
+#[inline(always)]
+pub unsafe fn ptr_w(va: u64, size: u32) -> u32 {
+    let e = TLB.add((va >> 12) as usize & TLB_MASK);
+    if (*e).w == va.wrapping_add(size as u64 - 1) >> 12 {
+        (va as u32).wrapping_add((*e).addend)
+    } else {
+        slow_w(va, size)
+    }
+}

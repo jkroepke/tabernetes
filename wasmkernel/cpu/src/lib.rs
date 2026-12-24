@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: MIT
+//! AArch64 at EL0 for the wasm kernel of tabernetes: see ../include/a64_cpu.h
+//! for the contract and ../README.md for the design.
+#![no_std]
+#![allow(clippy::missing_safety_doc, static_mut_refs)]
+
+pub mod crypto;
+pub mod fp;
+pub mod interp;
+pub mod layout;
+pub mod mmu;
+pub mod simd;
+pub mod sys;
+
+#[cfg(not(test))]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    core::arch::wasm32::unreachable()
+}
+
+pub const A64_ABI: u32 = 1;
+
+pub const EV_BUDGET: u32 = 0;
+pub const EV_PENDING: u32 = 1;
+pub const EV_SYSCALL: u32 = 2;
+pub const EV_FAULT: u32 = 3;
+pub const EV_UNDEF: u32 = 4;
+pub const EV_BRK: u32 = 5;
+pub const EV_ALIGN: u32 = 6;
+pub const EV_STEP: u32 = 7;
+
+pub const ACC_READ: u32 = 0;
+pub const ACC_WRITE: u32 = 1;
+pub const ACC_EXEC: u32 = 2;
+
+/// struct a64_regs of the contract
+#[repr(C, align(16))]
+pub struct Regs {
+    pub x: [u64; 32], // x[31] is sp
+    pub pc: u64,
+    pub pstate: u64,
+    pub tpidr: u64,
+    pub fpcr: u32,
+    pub fpsr: u32,
+    pub v: [[u64; 2]; 32],
+}
+
+/// struct a64_info of the contract
+#[repr(C)]
+pub struct Info {
+    pub pending: u32,
+    pub access: u32,
+    pub addr: u64,
+    pub insn: u32,
+    pub hwcap2: u32,
+    pub hwcap: u64,
+    pub icount: u64,
+}
+
+pub static mut INFO: Info = Info { pending: 0, access: 0, addr: 0, insn: 0, hwcap2: 0, hwcap: 0, icount: 0 };
+
+#[link(wasm_import_module = "cpu")]
+extern "C" {
+    pub fn now() -> f64;
+    pub fn jit(code: u32, len: u32, slot: u32) -> u32;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn a64_init() -> u32 {
+    mmu::init();
+    sys::init();
+    crypto::init();
+    INFO.hwcap = sys::HWCAP;
+    INFO.hwcap2 = sys::HWCAP2;
+    A64_ABI
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn a64_info() -> *mut Info {
+    &raw mut INFO
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn a64_run(regs: *mut Regs, budget: i32, flags: u32) -> u32 {
+    interp::run(regs, budget, flags & 1 != 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn a64_set_space(pgd: u32, asid: u32) {
+    mmu::set_space(pgd, asid)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn a64_flush_all() {
+    mmu::flush_all()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn a64_flush_asid(asid: u32) {
+    mmu::flush_asid(asid)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn a64_flush_range(asid: u32, start: u64, end: u64) {
+    mmu::flush_range(asid, start, end)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn a64_code_changed(start: u32, end: u32) {
+    interp::code_changed(start, end)
+}

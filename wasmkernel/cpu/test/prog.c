@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: MIT
+// Test program for the AArch64 CPU, without a libc:
+//   aarch64-linux-gnu-gcc -O2 -static -nostdlib -ffreestanding -o prog prog.c
+// prog hello | fault | atomic | code | mix <n> [seed] | work <n> [seed] | getpid <n> | fp
+typedef unsigned long u64;
+typedef unsigned int u32;
+typedef unsigned char u8;
+
+static long sys(long nr, long a, long b, long c, long d, long e, long f)
+{
+	register long x8 __asm__("x8") = nr;
+	register long x0 __asm__("x0") = a;
+	register long x1 __asm__("x1") = b;
+	register long x2 __asm__("x2") = c;
+	register long x3 __asm__("x3") = d;
+	register long x4 __asm__("x4") = e;
+	register long x5 __asm__("x5") = f;
+	__asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+	return x0;
+}
+#define SYS_write 64
+#define SYS_exit 93
+#define SYS_getpid 172
+#define SYS_brk 214
+#define SYS_munmap 215
+#define SYS_mmap 222
+#define SYS_mprotect 226
+
+static u64 slen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
+static void puts_(const char *s) { sys(SYS_write, 1, (long)s, slen(s), 0, 0, 0); }
+static void hex(const char *name, u64 v)
+{
+	char b[64]; int n = 0;
+	while (*name) b[n++] = *name++;
+	b[n++] = '=';
+	for (int i = 60; i >= 0; i -= 4) b[n++] = "0123456789abcdef"[(v >> i) & 15];
+	b[n++] = '\n';
+	sys(SYS_write, 1, (long)b, n, 0, 0, 0);
+}
+static u64 num(const char *s) { u64 v = 0; while (*s) v = v * 10 + (*s++ - '0'); return v; }
+static int eq(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
+static void *map(u64 len, int prot) { return (void *)sys(SYS_mmap, 0, len, prot, 0x22, -1, 0); }
+
+static void hello(void)
+{
+	puts_("hello from user mode\n");
+	hex("pid", sys(SYS_getpid, 0, 0, 0, 0, 0, 0));
+	u64 brk = sys(SYS_brk, 0, 0, 0, 0, 0, 0);
+	u8 *p = (u8 *)sys(SYS_brk, brk + (1 << 20), 0, 0, 0, 0, 0) - (1 << 20);
+	hex("brk", (u64)p == brk);
+	u64 sum = 0;
+	for (u64 i = 0; i < (1 << 20); i += 4096) p[i] = i >> 12;
+	for (u64 i = 0; i < (1 << 20); i += 4096) sum += p[i];
+	hex("sum", sum);
+}
+
+// A loop with memory accesses, calls and conditions
+static u64 __attribute__((noinline)) step(u64 *t, u64 i, u64 acc)
+{
+	t[i & 255] += acc ^ (i << 3);
+	return acc * 6364136223846793005ul + t[(i * 7) & 255];
+}
+static u64 seed;
+static u64 work(u64 n)
+{
+	static u64 t[256];
+	u64 acc = seed;
+	for (u64 i = 0; i < n; i++) {
+		acc = step(t, i, acc);
+		if (acc & 1) acc += 3; else acc ^= i;
+	}
+	return acc;
+}
+
+// Every fault is reported to the test, which looks at the registers and
+// resumes at x19. x20 counts what ran after a fault that should not have.
+#define FAULT(setup, insn) __asm__ volatile(setup "\n adr x19, 1f\n" insn "\n add x20, x20, #1\n 1:" \
+	: : "r"(lo), "r"(hi), "r"(ro) : "x0", "x1", "x2", "x3", "x4", "x19", "x20", "x30", "memory")
+static void fault(void)
+{
+	// three pages: none, read-write, none; and a read-only page
+	u8 *m = map(3 * 4096, 3);
+	sys(SYS_munmap, (long)m, 4096, 0, 0, 0, 0);
+	sys(SYS_munmap, (long)m + 2 * 4096, 4096, 0, 0, 0, 0);
+	register u8 *lo __asm__("x9") = m + 4096, *hi __asm__("x10") = m + 2 * 4096;
+	register u8 *ro __asm__("x11") = map(4096, 1);
+	__asm__ volatile("mov x20, #0" : : : "x20");
+	lo[0] = 1;
+	FAULT("mov x1, #0x10", "ldr x0, [x1]");                           // 0 read of an unmapped page
+	FAULT("mov x0, #7", "str x0, [x11, #8]");                          // 1 write to a read-only page
+	FAULT("sub x1, x10, #8\n mov x2, #2\n mov x3, #3", "ldp x2, x3, [x1], #16");  // 2 second half faults: nothing changes
+	FAULT("mov x1, x9\n mov x2, #5", "str x2, [x1, #-8]!");            // 3 pre-index: no writeback
+	FAULT("sub x1, x10, #4\n mov x2, #-1", "str x2, [x1]");            // 4 crosses into an unmapped page: nothing written
+	FAULT("", ".inst 0x00000000");                                     // 5 udf
+	FAULT("", "brk #5");                                               // 6
+	FAULT("add x1, x9, #1", "ldxr x0, [x1]");                          // 7 exclusive, not aligned
+	FAULT("mov x1, #0x4000", "blr x1");                                // 8 jump to an unmapped page
+	FAULT("adr x1, 1f\n add x1, x1, #2", "br x1");                     // 9 pc not aligned
+	FAULT("sub x1, x10, #16\n mov x2, #0\n mov x4, #64", "ld1 {v0.16b, v1.16b}, [x1], x4"); // 10 vector load over the end
+	FAULT("mov x1, x11", "ldaddal x0, x2, [x1]");                      // 11 atomic on a read-only page
+	FAULT("", "mrs x0, ttbr0_el1");                                    // 12 not for EL0
+	FAULT("", "msr daifset, #2");                                      // 13
+	FAULT("sub x1, x10, #8", "dc zva, x1\n ldr x0, [x1, #-8]\n dc zva, x10"); // 14 the second ZVA faults
+	u64 ran;
+	__asm__ volatile("mov %0, x20" : "=r"(ran));
+	hex("ran", ran);
+	hex("lo", *(u64 *)(hi - 8) | lo[0]);
+	puts_("faults done\n");
+}
+
+static void atomic(void)
+{
+	static u64 cell[2] __attribute__((aligned(16)));
+	u64 old, st, n = 0;
+	cell[0] = 5;
+	for (int i = 0; i < 1000; i++) {
+		// the usual loop with exclusives
+		do {
+			__asm__ volatile("ldxr %0, [%2]\n add %0, %0, #3\n stxr %w1, %0, [%2]" : "=&r"(old), "=&r"(st) : "r"(cell) : "memory");
+			n += st;
+		} while (st);
+	}
+	hex("ldxr", cell[0]);
+	hex("retries", n);
+	// a store exclusive without a load fails, and after CLREX too
+	__asm__ volatile("mov x1, #9\n stxr %w0, x1, [%1]" : "=&r"(st) : "r"(cell) : "x1", "memory");
+	hex("stxr", st);
+	__asm__ volatile("ldxr x1, [%1]\n clrex\n stxr %w0, x1, [%1]" : "=&r"(st) : "r"(cell) : "x1", "memory");
+	hex("clrex", st);
+	old = 1;
+	__asm__ volatile("ldaddal %0, %0, [%1]" : "+r"(old) : "r"(cell) : "memory");
+	hex("ldadd", old * 1000000 + cell[0]);
+	u64 exp = cell[0];
+	__asm__ volatile("mov x1, #77\n casal %0, x1, [%1]" : "+r"(exp) : "r"(cell) : "x1", "memory");
+	hex("cas", exp * 1000 + cell[0]);
+	exp = 1;
+	__asm__ volatile("mov x1, #88\n casal %0, x1, [%1]" : "+r"(exp) : "r"(cell) : "x1", "memory");
+	hex("casfail", exp * 1000 + cell[0]);
+	old = 200;
+	__asm__ volatile("ldsmaxal %0, %0, [%1]\n swpal %0, x1, [%1]" : "+r"(old) : "r"(cell) : "x1", "memory");
+	hex("smax", old * 1000 + cell[0]);
+	cell[0] = 1; cell[1] = 2;
+	__asm__ volatile("mov x0, #1\n mov x1, #2\n mov x2, #10\n mov x3, #20\n caspal x0, x1, x2, x3, [%0]" : : "r"(cell) : "x0", "x1", "x2", "x3", "memory");
+	hex("casp", cell[0] * 100 + cell[1]);
+}
+
+// Code that changes: written by the program (IC IVAU) and remapped
+static void code(void)
+{
+	u32 *m = map(4096, 7);
+	u64 (*f)(u64) = (u64 (*)(u64))m;
+	for (int round = 1; round <= 3; round++) {
+		m[0] = 0x91000000 | (round << 10);  // add x0, x0, #round
+		m[1] = 0xd65f03c0;                  // ret
+		__asm__ volatile("ic ivau, %0\n dsb ish\n isb" : : "r"(m));
+		u64 s = 0;
+		for (int i = 0; i < 300000; i++) s = f(s);
+		hex(round == 1 ? "a" : round == 2 ? "b" : "c", s);
+	}
+	// a new mapping at the same address with other code
+	sys(SYS_munmap, (long)m, 4096, 0, 0, 0, 0);
+	u32 *m2 = (u32 *)sys(SYS_mmap, (long)m, 4096, 7, 0x32, -1, 0);
+	m2[0] = 0x91001000;  // add x0, x0, #4
+	m2[1] = 0xd65f03c0;
+	u64 s = 0;
+	for (int i = 0; i < 300000; i++) s = f(s);
+	hex("d", s);
+}
+
+// Uses every kind of state that a task switch must keep
+static void mix(u64 n)
+{
+	double d = 1.0;
+	u64 acc = seed;
+	__asm__ volatile("msr tpidr_el0, %0" : : "r"(acc * 3));
+	for (u64 i = 1; i <= n; i++) {
+		d = d * 1.0000001 + (double)(i & 7) / 3.0;
+		acc = work(3) ^ (acc << 1) ^ (u64)d;
+		if ((acc & 0xff) == 0) {
+			u64 t;
+			__asm__ volatile("mrs %0, tpidr_el0" : "=r"(t));
+			acc += t;
+		}
+	}
+	hex("mix", acc ^ (u64)(d * 1000));
+}
+
+static void fp(void)
+{
+	volatile double a = 1.5, b = 0.1, z = 0.0;
+	volatile float f = 3.25f;
+	hex("add", (u64)((a + b) * 1e15));
+	hex("div", (u64)((a / b) * 1e15));
+	hex("fma", (u64)(__builtin_fma(a, b, -0.15) * 1e30));
+	{ double s; __asm__("fsqrt %d0, %d1" : "=w"(s) : "w"(a)); hex("sqrt", (u64)(s * 1e15)); }
+	hex("cvt", (u64)(long)(-a * 4.0) + (u64)(f * 2));
+	union { double d; u64 u; } nan = { .d = z / z };
+	hex("nan", nan.u);
+	hex("cmp", (a > b) + 2 * (nan.d == nan.d) + 4 * (nan.d != nan.d));
+}
+
+int main(int argc, char **argv)
+{
+	const char *m = argc > 1 ? argv[1] : "hello";
+	u64 n = argc > 2 ? num(argv[2]) : 0;
+	// the seed of work and mix: the pid, or a number for a result that can be compared
+	seed = argc > 3 ? num(argv[3]) : (u64)sys(SYS_getpid, 0, 0, 0, 0, 0, 0);
+	if (eq(m, "hello")) hello();
+	else if (eq(m, "fault")) fault();
+	else if (eq(m, "atomic")) atomic();
+	else if (eq(m, "code")) code();
+	else if (eq(m, "mix")) mix(n);
+	else if (eq(m, "fp")) fp();
+	else if (eq(m, "work")) hex("work", work(n));
+	else if (eq(m, "getpid")) { u64 s = 0; for (u64 i = 0; i < n; i++) s += sys(SYS_getpid, 0, 0, 0, 0, 0, 0); hex("getpid", s); }
+	return 0;
+}
+
+__asm__(".globl _start\n_start:\n mov x29, #0\n mov x30, #0\n ldr x0, [sp]\n add x1, sp, #8\n bl main\n mov x8, #93\n svc #0\n");
