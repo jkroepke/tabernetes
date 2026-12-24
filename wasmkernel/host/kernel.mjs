@@ -23,6 +23,8 @@ const DEAD = { dead: true };
  * @param {Uint8Array} [o.initrd] cpio
  * @param {(bytes: Uint8Array) => void} o.write console output
  * @param {boolean} [o.jit]
+ * @param {Array<Function>} [o.devices] each is called with {memory, raise(irq)} and returns
+ *   the imports of its driver (module "host"); see p9.mjs, net.mjs, blk.mjs
  */
 export async function boot(o) {
   const ramPages = Math.ceil(o.memory / PAGE);
@@ -145,6 +147,12 @@ export async function boot(o) {
     }),
     yield: new WebAssembly.Suspending(() => { stats.yields++; return nextTurn(); }),
   };
+
+  for (const device of o.devices ?? []) Object.assign(host, device({ memory, raise }));
+  // a driver without its device: every call fails with ENODEV
+  for (const i of WebAssembly.Module.imports(kernelModule)) {
+    if (i.module === "host" && i.kind === "function" && !(i.name in host)) host[i.name] = () => -19;
+  }
 
   if (o.trace) {
     for (const [n, f] of Object.entries(host)) {
