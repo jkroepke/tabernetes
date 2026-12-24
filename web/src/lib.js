@@ -7,7 +7,7 @@
 // the package), served by the page from one directory: assets is its URL.
 import "./wasm_exec.js";
 import { startTerminal } from "./terminal.js";
-import { joinBuiltins } from "./join.js";
+import { joinNodes } from "./join.js";
 import { proxyBuiltins } from "./proxy.js";
 import { vncBuiltins } from "./vnc.js";
 import { connectCluster } from "./tabs.js";
@@ -111,6 +111,13 @@ export function start(element, options, url, size = 0) {
     const cluster = clusterURL
       ? await connectCluster(clusterURL).catch((e) => { console.warn("tabernetes:", e); return null; })
       : null;
+    const nodesOf = joinNodes({
+      image: options.nodeImage || TABERNETES_IMAGE,
+      stun: options.stun ?? undefined,
+      relay: options.relay || undefined,
+      status: status && nodes,
+      cluster,
+    });
     const t = await startTerminal(element, {
       cluster,
       pods,
@@ -124,18 +131,13 @@ export function start(element, options, url, size = 0) {
         run();
       }),
       builtins: {
-        ...joinBuiltins({
-          image: options.nodeImage || TABERNETES_IMAGE,
-          stun: options.stun ?? undefined,
-          relay: options.relay || undefined,
-          status: status && nodes,
-          cluster,
-        }),
+        ...nodesOf.builtins,
         ...pageBuiltins,
         ...options.builtins,
       },
     });
     globalThis.tabernetesTerminal = t;
+    t.nodes = nodesOf.api;
     return t;
   };
   const run = () => {
@@ -180,6 +182,20 @@ export function start(element, options, url, size = 0) {
       if (r.exitCode) throw Object.assign(new Error(r.output.trim()), r);
       // warnings of kubectl come before the JSON
       return JSON.parse(r.output.slice(r.output.search(/^[{[]/m)));
+    },
+    // join prepares a docker node, like the command join: the page shows
+    // command, and hands the line that the node prints to accept. With keep
+    // the node answers through the relay (join --keep).
+    async join(opts) {
+      const t = await up();
+      return t.nodes.join(opts, async (name) => {
+        const r = await exec(`kubectl get node ${quote(name)} --ignore-not-found -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'`);
+        return !r.exitCode && r.output.trim() === "True";
+      });
+    },
+    async unjoin(name) {
+      const t = await up();
+      return t.nodes.unjoin(name);
     },
     // reset deletes the cluster with all objects, the files in ~ and the
     // images, like the command reboot, and boots a new one in this page. It

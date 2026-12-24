@@ -182,7 +182,7 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
       }
       const f = getFd(fd), n = f.node;
       if ((f.flags & 3) === 0) throw fsErr("EBADF");
-      let pos = position ?? ((f.flags & constants.O_APPEND) ? n.size : f.pos);
+      const pos = position ?? ((f.flags & constants.O_APPEND) ? n.size : f.pos);
       ensureCap(n, pos + length);
       n.data.set(buf.subarray(offset, offset + length), pos);
       n.size = Math.max(n.size, pos + length);

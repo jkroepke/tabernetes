@@ -99,6 +99,47 @@ export interface Terminal {
   clear(): void;
 }
 
+export interface JoinOptions {
+  /**
+   * Pair the node, like `join --keep`: it stays in the cluster after a
+   * reload, and it answers through the relay, so there is nothing to paste
+   * back. `false`: it joins for this visit and ends with the last tab.
+   * Default: false.
+   */
+  keep?: boolean;
+  /** With `keep`: the ntfy server to signal through. Default: `relay` of the cluster. */
+  relay?: string;
+  /**
+   * Docker runs on another machine than the browser: the command publishes
+   * the UDP port on all interfaces instead of 127.0.0.1. Default: true with
+   * `keep` or `advertise`, else false.
+   */
+  remote?: boolean;
+  /** The IP address of the Docker machine in your network, for one that STUN does not find. */
+  advertise?: string;
+}
+
+/** A Docker node that `join` prepared. */
+export interface JoiningNode {
+  /** The name of the node in the cluster. */
+  readonly name: string;
+  /** The `docker run` command that starts the node. It holds a secret: show it only to the user. */
+  readonly command: string;
+  /**
+   * Resolves once the node is Ready in the cluster. Rejects when its
+   * connection fails, or when it is removed (`unjoin`, `reset`) before. It has no
+   * timeout: the user may never run the command. It asks kubectl, so it
+   * waits for a command line that runs in the terminal.
+   */
+  readonly ready: Promise<void>;
+  /**
+   * Takes the `accept ...` line that the node prints and resolves like
+   * `ready`. Rejects when the line is not one of a node; try again then. Not with
+   * `keep`.
+   */
+  accept(answer: string): Promise<void>;
+}
+
 export interface Cluster {
   /** Resolves at the first prompt; rejects when the cluster did not start. */
   readonly ready: Promise<void>;
@@ -120,6 +161,10 @@ export interface Cluster {
    * with one. Rejects with the message of kubectl when it fails.
    */
   get<T = any>(...args: string[]): Promise<T>;
+  /** Prepares a Docker node, like the command `join`. */
+  join(options?: JoinOptions): Promise<JoiningNode>;
+  /** Removes a node of `join`, also a kept one of an earlier visit. */
+  unjoin(name: string): Promise<void>;
   /**
    * Deletes the cluster with all its objects, the files in `~` and the
    * images, like the command `reboot`, and boots a new one in this page.
