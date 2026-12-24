@@ -59,6 +59,55 @@ images of today run unchanged.
 Node.js 24 or newer (JSPI). `patches/` is the series against Linux v7.4
 (`bff023e2cc93`); `build.sh` fetches the tree and applies it.
 
+## Numbers (2026-12-24)
+
+`test/bench.mjs`: the same initramfs on both sides (busybox-static 1.37.0-r24 of Alpine
+3.22 x86, and `tests/user/prog.c` of v86 built with `gcc -m32`), 256 MiB. The pod VM is
+`vm/vmlinux` of tabernetes v1.28.2 in full-system v86 (same v86 tree, release build,
+direct kernel boot with `kernelboot.js`, console on ttyS0). Node.js 24.24 on a 4-core
+sandbox, medians of 5 alternating rounds, each in a new process. Times are wall time
+between marker lines that `/init` prints.
+
+| | pod VM (v86, i386 kernel) | wasm kernel | |
+|---|---|---|---|
+| start of the VM to the first line of `/init` | 526 ms | 169 ms | 3.1x |
+| `getpid` x 1000000, per call | 1230 ns | 117 ns | 10.5x |
+| fork + exec + wait of `/bin/true` x 300, per round | 4174 us | 1238 us | 3.4x |
+| `prog work 100000000` (JIT code, memory accesses) | 1458 ms | 1400 ms | 1.0x |
+| shell loop to 20000 | 1635 ms | 1638 ms | 1.0x |
+| `sha256sum` of 4 MB through a pipe | 586 ms | 475 ms | 1.2x |
+| `gzip` of 2 MB through pipes | 1106 ms | 1056 ms | 1.0x |
+| CPU time of the process, all of it | 11162 ms | 7817 ms | 1.4x |
+
+- The start of the pod VM is a cold boot of its kernel. A pod of a tab restores a saved
+  state instead (~60-80 ms), so the 169 ms (of which ~70 ms are the compile of the two
+  modules and the start of v86) are not yet a gain for a pod; a snapshot of the booted
+  wasm kernel would be the same idea (the memory and the stack of one task).
+- User code is as fast as before: it is the same JIT. What changes is everything that
+  enters the kernel.
+- A round of fork + exec + wait is ~34000 user instructions, most of them in the
+  interpreter of v86 (cold code of a new process): that is what is left of the 1.2 ms.
+- JSPI in Node.js 24 (micro benchmark): suspend and resume of a stack 0.18 us, a new stack
+  that suspends once and ends 2.2 us, one that is unwound by an exception 7.9 us, one
+  that stays parked for the garbage collector 11.8 us. The stack of a task that exits is
+  unwound (`host.switch_last`).
+
+## Pitfalls that cost time
+
+- `va_arg(ap, u64)` reads with the alignment of the typedef (4), but the caller stores a
+  `long long` aligned to 8: use `long long` in `va_arg` (`net/9p/protocol.c` does that and
+  needs a patch when 9p is enabled).
+- Kernel code that loops until a timer ran never sees it run: nothing interrupts wasm.
+  Every 256th time that interrupts are enabled, the clock is looked at
+  (`asm/irqflags.h`). The first read of `/dev/urandom` still collected timer jitter for
+  many seconds, so the host seeds the RNG at boot (`add_bootloader_randomness`).
+- A MessageChannel keeps Node.js alive and an unref'ed one does not wake it: `ref()` it
+  only while a turn is awaited.
+- `--whole-archive` for `vmlinux.a`: the order of the objects is the order of the
+  initcalls of a level.
+- The assembler of clang for wasm crashes on `.weak` + `.set` aliases (`cond_syscall`)
+  and has no `.pushsection`: `COND_SYSCALL` is a weak C function, `EXPORT_SYMBOL` is empty.
+
 ## State
 
 Boots in Node.js to a busybox shell from an initramfs: fork, exec, wait, pipes, signals,

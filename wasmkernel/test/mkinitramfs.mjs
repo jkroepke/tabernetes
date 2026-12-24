@@ -6,7 +6,7 @@ import { cpio } from "../host/cpio.mjs";
 
 const [busybox, out, initFile, ...extra] = process.argv.slice(2);
 const applets = ["sh", "ls", "cat", "echo", "true", "false", "mount", "ps", "uname", "sleep", "seq", "wc", "head", "sha256sum",
-  "dmesg", "free", "kill", "env", "time", "mkdir", "rm", "grep", "sed", "awk", "gzip", "find", "dd", "date", "id", "poweroff", "md5sum"];
+  "dmesg", "free", "kill", "env", "time", "mkdir", "rm", "grep", "sed", "awk", "gzip", "find", "dd", "date", "id", "poweroff", "md5sum", "tail", "sysctl", "awk", "wget", "nc", "ifconfig", "ip", "ping", "httpd", "vi", "top", "stat", "df", "ln", "cp", "mv", "touch", "chmod", "test", "expr", "tr", "sort", "uniq", "cut", "xargs", "tar", "gunzip", "hostname", "nproc"];
 const init = initFile ? fs.readFileSync(initFile, "utf8") : `#!/bin/sh
 mount -t proc proc /proc
 mount -t sysfs sys /sys

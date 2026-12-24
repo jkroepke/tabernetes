@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Jan-Otto=20Kr=C3=B6pke?= <mail@jkroepke.de>
-Date: Thu, 24 Dec 2026 12:11:08 +0000
+Date: Thu, 24 Dec 2026 12:33:42 +0000
 Subject: [PATCH] mm: VMALLOC_FLAT, vmalloc from the page allocator
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

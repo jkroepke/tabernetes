@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Jan-Otto=20Kr=C3=B6pke?= <mail@jkroepke.de>
-Date: Thu, 24 Dec 2026 12:11:08 +0000
+Date: Thu, 24 Dec 2026 12:33:42 +0000
 Subject: [PATCH] wasm: a port for pods in a browser tab
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -20,7 +20,7 @@ Signed-off-by: Jan-Otto Kröpke <mail@jkroepke.de>
  arch/wasm/Kconfig.debug                  |   1 +
  arch/wasm/Makefile                       |  28 ++
  arch/wasm/boot/link.sh                   |  29 ++
- arch/wasm/configs/pod.config             |  43 ++
+ arch/wasm/configs/pod.config             |  46 ++
  arch/wasm/include/asm/Kbuild             |  16 +
  arch/wasm/include/asm/cache.h            |   8 +
  arch/wasm/include/asm/cacheflush.h       |  32 ++
@@ -30,9 +30,9 @@ Signed-off-by: Jan-Otto Kröpke <mail@jkroepke.de>
  arch/wasm/include/asm/elf.h              |  50 +++
  arch/wasm/include/asm/fault.h            |  10 +
  arch/wasm/include/asm/futex.h            |  65 +++
- arch/wasm/include/asm/host.h             |  65 +++
+ arch/wasm/include/asm/host.h             |  70 ++++
  arch/wasm/include/asm/irq.h              |  13 +
- arch/wasm/include/asm/irqflags.h         |  50 +++
+ arch/wasm/include/asm/irqflags.h         |  64 +++
  arch/wasm/include/asm/linkage.h          |   8 +
  arch/wasm/include/asm/mmu.h              |   7 +
  arch/wasm/include/asm/mmu_context.h      |  16 +
@@ -71,15 +71,15 @@ Signed-off-by: Jan-Otto Kröpke <mail@jkroepke.de>
  arch/wasm/kernel/Makefile.syscalls       |   6 +
  arch/wasm/kernel/asm-offsets.c           |   2 +
  arch/wasm/kernel/console.c               |  42 ++
- arch/wasm/kernel/entry.S                 |  60 +++
- arch/wasm/kernel/irq.c                   |  44 ++
- arch/wasm/kernel/process.c               | 212 ++++++++++
+ arch/wasm/kernel/entry.S                 |  71 ++++
+ arch/wasm/kernel/irq.c                   |  56 +++
+ arch/wasm/kernel/process.c               | 219 ++++++++++
  arch/wasm/kernel/ptrace.c                |  65 +++
  arch/wasm/kernel/sections-data.c         |  53 +++
  arch/wasm/kernel/sections-head.c         |   6 +
  arch/wasm/kernel/sections-tail.c         |   6 +
  arch/wasm/kernel/sections.h              |  52 +++
- arch/wasm/kernel/setup.c                 | 126 ++++++
+ arch/wasm/kernel/setup.c                 | 132 ++++++
  arch/wasm/kernel/signal.c                | 508 +++++++++++++++++++++++
  arch/wasm/kernel/sys_wasm.c              |  99 +++++
  arch/wasm/kernel/syscall.c               |  24 ++
@@ -95,7 +95,7 @@ Signed-off-by: Jan-Otto Kröpke <mail@jkroepke.de>
  arch/wasm/mm/init.c                      |  45 ++
  arch/wasm/mm/tlb.c                       |  78 ++++
  arch/wasm/mm/uaccess.c                   | 172 ++++++++
- 80 files changed, 4584 insertions(+)
+ 80 files changed, 4642 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -365,10 +365,10 @@ index 000000000..922ba80f8
 +	arch/wasm/kernel/sections-tail.o
 diff --git a/arch/wasm/configs/pod.config b/arch/wasm/configs/pod.config
 new file mode 100644
-index 000000000..52a99452b
+index 000000000..48e4af022
 --- /dev/null
 +++ b/arch/wasm/configs/pod.config
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,46 @@
 +# The kernel of a pod: allnoconfig and this
 +CONFIG_EXPERT=y
 +CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
@@ -412,6 +412,9 @@ index 000000000..52a99452b
 +CONFIG_SLUB=y
 +CONFIG_COMPAT_32BIT_TIME=y
 +CONFIG_CMDLINE_PARTITION=n
++CONFIG_SYSCTL=y
++CONFIG_SYSVIPC=y
++CONFIG_VM_EVENT_COUNTERS=y
 diff --git a/arch/wasm/include/asm/Kbuild b/arch/wasm/include/asm/Kbuild
 new file mode 100644
 index 000000000..6638e4061
@@ -722,10 +725,10 @@ index 000000000..f9fe25469
 +#endif
 diff --git a/arch/wasm/include/asm/host.h b/arch/wasm/include/asm/host.h
 new file mode 100644
-index 000000000..ec82e0be5
+index 000000000..ad783e314
 --- /dev/null
 +++ b/arch/wasm/include/asm/host.h
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,70 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _ASM_WASM_HOST_H
 +#define _ASM_WASM_HOST_H
@@ -763,7 +766,12 @@ index 000000000..ec82e0be5
 + */
 +WASM_HOST(switch_to) void wasm_host_switch(struct task_struct *prev,
 +					   struct task_struct *next);
-+/* the stack of a task that will not run again can be dropped */
++/*
++ * The same for a caller that has exited (entry.S): the host unwinds the stack
++ * of the caller instead of parking it, so the engine can use it again. Does
++ * not return.
++ */
++/* the stack of a task that never ran, or was parked, can be dropped */
 +WASM_HOST(task_free) void wasm_host_task_free(struct task_struct *task);
 +/*
 + * Suspends until the host sets a bit of wasm_irq_pending, at most @ms
@@ -812,10 +820,10 @@ index 000000000..3ec1b2ef8
 +#endif
 diff --git a/arch/wasm/include/asm/irqflags.h b/arch/wasm/include/asm/irqflags.h
 new file mode 100644
-index 000000000..584713b21
+index 000000000..69bc2604c
 --- /dev/null
 +++ b/arch/wasm/include/asm/irqflags.h
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,64 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _ASM_WASM_IRQFLAGS_H
 +#define _ASM_WASM_IRQFLAGS_H
@@ -824,22 +832,36 @@ index 000000000..584713b21
 + * Nothing interrupts wasm code. Interrupts are polled where the kernel can
 + * take them (idle, the end of a slice of user code, cpu_relax()), and only
 + * while this flag says that they are enabled.
++ *
++ * Kernel code that loops until a timer has run (jiffies, the entropy of the
++ * first getrandom()) would wait forever: so every WASM_IRQ_POLL times that
++ * interrupts are enabled, the clock and the pending interrupts are looked at
++ * there, which is where a CPU would take an interrupt that came meanwhile.
 + */
 +extern unsigned long wasm_irq_enabled;
++extern unsigned long wasm_irq_count;
++void wasm_irq_poll(void);
++
++#define WASM_IRQ_POLL	256
 +
 +static inline unsigned long arch_local_save_flags(void)
 +{
 +	return wasm_irq_enabled;
 +}
 +
-+static inline void arch_local_irq_restore(unsigned long flags)
-+{
-+	wasm_irq_enabled = flags;
-+}
-+
 +static inline void arch_local_irq_enable(void)
 +{
 +	wasm_irq_enabled = 1;
++	if (__builtin_expect(++wasm_irq_count >= WASM_IRQ_POLL, 0))
++		wasm_irq_poll();
++}
++
++static inline void arch_local_irq_restore(unsigned long flags)
++{
++	if (flags)
++		arch_local_irq_enable();
++	else
++		wasm_irq_enabled = 0;
 +}
 +
 +static inline void arch_local_irq_disable(void)
@@ -2350,10 +2372,10 @@ index 000000000..a9d8152d6
 +device_initcall(wasm_hvc_init);
 diff --git a/arch/wasm/kernel/entry.S b/arch/wasm/kernel/entry.S
 new file mode 100644
-index 000000000..815dc40fb
+index 000000000..fc4dbeeb8
 --- /dev/null
 +++ b/arch/wasm/kernel/entry.S
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,71 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * What C cannot say: the stack pointer of clang (the stack in the linear
@@ -2369,6 +2391,10 @@ index 000000000..815dc40fb
 +	.functype	wasm_host_switch (i32, i32) -> ()
 +	.import_module	wasm_host_switch, host
 +	.import_name	wasm_host_switch, switch_to
++	.functype	wasm_host_switch_last (i32) -> ()
++	.import_module	wasm_host_switch_last, host
++	.import_name	wasm_host_switch_last, switch_last
++	.functype	wasm_switch_dead () -> (i32)
 +
 +	.section	.text.wasm_get_sp,"",@
 +	.globl	wasm_get_sp
@@ -2409,6 +2435,13 @@ index 000000000..815dc40fb
 +	local.get	1
 +	call	wasm_switch_prepare
 +	global.set	__stack_pointer
++	call	wasm_switch_dead
++	if
++	/* prev will not run again: the host unwinds its stack, no return */
++	local.get	1
++	call	wasm_host_switch_last
++	unreachable
++	end_if
 +	local.get	0
 +	local.get	1
 +	call	wasm_host_switch
@@ -2416,10 +2449,10 @@ index 000000000..815dc40fb
 +	end_function
 diff --git a/arch/wasm/kernel/irq.c b/arch/wasm/kernel/irq.c
 new file mode 100644
-index 000000000..35d2e8025
+index 000000000..17aaca5e4
 --- /dev/null
 +++ b/arch/wasm/kernel/irq.c
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,56 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Interrupts are bits that the host sets in wasm_irq_pending while the
@@ -2457,6 +2490,18 @@ index 000000000..35d2e8025
 +	irq_exit();
 +}
 +
++unsigned long wasm_irq_count;
++
++/* interrupts were just enabled (asm/irqflags.h) */
++void wasm_irq_poll(void)
++{
++	wasm_irq_count = 0;
++	wasm_irq_enabled = 0;
++	wasm_timer_poll();
++	wasm_do_irqs();
++	wasm_irq_enabled = 1;
++}
++
 +void __init init_IRQ(void)
 +{
 +	int irq;
@@ -2466,10 +2511,10 @@ index 000000000..35d2e8025
 +}
 diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
 new file mode 100644
-index 000000000..3f6d4e8cc
+index 000000000..b70c1cce2
 --- /dev/null
 +++ b/arch/wasm/kernel/process.c
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,219 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Tasks. Every task of the kernel has a stack of the wasm engine of its own:
@@ -2515,6 +2560,13 @@ index 000000000..3f6d4e8cc
 +	wasm_last_task = prev;
 +	wasm_current = next;
 +	return next->thread.sp;
++}
++
++/* The task that is switched away from has exited: its stack can go */
++int wasm_switch_dead(void);
++int wasm_switch_dead(void)
++{
++	return READ_ONCE(wasm_last_task->__state) == TASK_DEAD;
 +}
 +
 +struct task_struct *wasm_switch_last(void)
@@ -2896,10 +2948,10 @@ index 000000000..d88e1e1bc
 +S(__idle_sched_class, __wasm_start_idle_sched_class, __sched_class_lowest)
 diff --git a/arch/wasm/kernel/setup.c b/arch/wasm/kernel/setup.c
 new file mode 100644
-index 000000000..8a1d73f62
+index 000000000..3179ed8ec
 --- /dev/null
 +++ b/arch/wasm/kernel/setup.c
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,132 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/init.h>
@@ -2971,6 +3023,7 @@ index 000000000..8a1d73f62
 +void __init setup_arch(char **cmdline_p)
 +{
 +	unsigned long image_end = PAGE_ALIGN((unsigned long)__heap_base);
++	u8 seed[32];
 +
 +	register_console(&wasm_early_console);
 +	atomic_notifier_chain_register(&panic_notifier_list, &wasm_panic_block);
@@ -2994,6 +3047,11 @@ index 000000000..8a1d73f62
 +	max_low_pfn = max_pfn = boot_ram_size >> PAGE_SHIFT;
 +	paging_init();
 +	wasm_cpu_init();
++
++	/* else the first getrandom() collects timer jitter for seconds */
++	wasm_host_random(seed, sizeof(seed));
++	add_bootloader_randomness(seed, sizeof(seed));
++	memzero_explicit(seed, sizeof(seed));
 +}
 +
 +static int show_cpuinfo(struct seq_file *m, void *v)

@@ -35,6 +35,7 @@ catch (e) {
   console.error(e);
   code = 2;
 }
-if (opt.stats) console.error(`\n${(performance.now() - t0).toFixed(0)} ms`, JSON.stringify(vm.stats));
+if (opt.stats) console.error(`\n${(performance.now() - t0).toFixed(0)} ms`, JSON.stringify(vm.stats),
+  `${(new Uint32Array(vm.memory.buffer, 664, 1)[0] / 1e6).toFixed(1)}M user instructions`);
 if (process.stdin.isTTY) process.stdin.setRawMode(false);
 process.exit(code);

@@ -11,6 +11,8 @@ const IRQ_CONSOLE = 1;
 class Exit extends Error {
   constructor(how) { super("exit " + how); this.how = how; }
 }
+// thrown through the wasm frames of a task that has exited, to unwind its stack
+const DEAD = { dead: true };
 
 /**
  * @param {object} o
@@ -69,7 +71,7 @@ export async function boot(o) {
   const parked = new Map();  // task -> resolve of its switch_to
   let k;                     // exports of the kernel
   let died;                  // rejects the promise of boot()'s result
-  const fail = (e) => died(e);
+  const fail = (e) => { if (e !== DEAD) died(e); };
   const input = [];          // console input
   let wake = null;           // resolve of the idle task
   const raise = (irq) => {
@@ -84,6 +86,15 @@ export async function boot(o) {
   channel.port1.unref?.();
   const nextTurn = () => new Promise((resolve) => { turn = resolve; channel.port1.ref?.(); channel.port2.postMessage(0); });
 
+  const resume = (next) => {
+    const go = parked.get(next);
+    if (go) { parked.delete(next); go(); }
+    else {
+      stats.tasks++;
+      // on a stack of its own, after the caller is suspended
+      queueMicrotask(() => taskEntry().catch(fail));
+    }
+  };
   const host = {
     write: (fd, ptr, len) => { views(); o.write(u8.slice(ptr, ptr + len), fd); },
     read: (ptr, len) => {
@@ -112,14 +123,14 @@ export async function boot(o) {
     switch_to: new WebAssembly.Suspending((prev, next) => new Promise((resolve) => {
       stats.switches++;
       parked.set(prev, resolve);
-      const go = parked.get(next);
-      if (go) { parked.delete(next); go(); }
-      else {
-        stats.tasks++;
-        // on a stack of its own, after this one is suspended
-        queueMicrotask(() => taskEntry().catch(fail));
-      }
+      resume(next);
     })),
+    // the caller has exited: its stack ends here, and the engine can use it for another task
+    switch_last: (next) => {
+      stats.switches++;
+      resume(next);
+      throw DEAD;
+    },
     task_free: (task) => { parked.delete(task); },
     idle: new WebAssembly.Suspending((ms) => {
       stats.idles++;

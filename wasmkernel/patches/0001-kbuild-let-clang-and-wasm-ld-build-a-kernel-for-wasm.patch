@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Jan-Otto=20Kr=C3=B6pke?= <mail@jkroepke.de>
-Date: Thu, 24 Dec 2026 12:11:07 +0000
+Date: Thu, 24 Dec 2026 12:33:41 +0000
 Subject: [PATCH] kbuild: let clang and wasm-ld build a kernel for wasm32
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
