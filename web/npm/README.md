@@ -95,4 +95,4 @@ nodes (`join`) pull as usual.
 
 ## License
 
-MIT
+MIT. The package also ships third-party software under other licenses, the Linux kernel of the pods under GPL-2.0 among them: see `THIRD-PARTY.md` and `assets/THIRD-PARTY-LICENSES.txt`.

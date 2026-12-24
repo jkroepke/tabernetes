@@ -56,7 +56,7 @@ touch .build/kubernetes/.patched
 description = "Build dist/tabernetes.wasm.zst"
 depends = ["patch"]
 sources = [".build/kubernetes/.patched", "k8s/build.sh", "k8s/snapshot.mjs", "web/src/fs.js"]
-outputs = ["dist/tabernetes.wasm.zst", ".build/wasm_exec.js"]
+outputs = ["dist/tabernetes.wasm.zst", ".build/wasm_exec.js", ".build/tabernetes.wasm.licenses"]
 run = '''
 mkdir -p dist
 k8s/build.sh .build/kubernetes .build/tabernetes.wasm
@@ -114,7 +114,7 @@ description = "Bundle the terminal into dist/"
 depends = ["vm"]
 wait_for = ["wasm"]
 run = '''
-if [ ! -f .build/wasm_exec.js ]; then mise run wasm; fi
+if [ ! -f .build/wasm_exec.js ] || [ ! -f .build/tabernetes.wasm.licenses ]; then mise run wasm; fi
 # The page that embeds them should give them fingerprinted URLs (the blog does it
 # with Hugo), so the browser can cache them for good.
 mkdir -p dist
@@ -129,22 +129,22 @@ version="${TABERNETES_VERSION:-dev}"
 mise run wasm-exec
 cd web
 npm ci --no-audit --no-fund
-npx esbuild src/index.js --bundle --minify --format=esm --target=es2022 \
+npx esbuild src/index.js --metafile=../.build/meta-index.json --bundle --minify --format=esm --target=es2022 \
   --define:TABERNETES_IMAGE="\"$image\"" \
   --define:TABERNETES_VERSION="\"$version\"" \
   --define:V86_VERSION="\"$(node -p 'require("./node_modules/v86/package.json").version')\"" \
   --outfile="$out/tabernetes.js"
 # The zstd decoder runs in a worker, so that the page does not freeze.
-npx esbuild src/unzstd.js --bundle --minify --format=iife --target=es2022 --outfile="$out/unzstd.js"
+npx esbuild src/unzstd.js --metafile=../.build/meta-unzstd.json --bundle --minify --format=iife --target=es2022 --outfile="$out/unzstd.js"
 # WebLLM for llm (tab node) runs in a worker of its own, loaded only by llm.
-npx esbuild src/gpuworker.js --bundle --minify --format=iife --target=es2022 --outfile="$out/gpuworker.js"
+npx esbuild src/gpuworker.js --metafile=../.build/meta-gpuworker.json --bundle --minify --format=iife --target=es2022 --outfile="$out/gpuworker.js"
 # The control plane runs in a shared worker, so that all tabs of the page join
 # one cluster (k8s/tabernetes/tabs.go).
-npx esbuild src/cluster.js --bundle --minify --format=iife --target=es2022 \
+npx esbuild src/cluster.js --metafile=../.build/meta-cluster.json --bundle --minify --format=iife --target=es2022 \
   --define:TABERNETES_VERSION="\"$version\"" --outfile="$out/cluster.js"
 # Container images on the tab node run in v86, an x86 emulator, one worker per
 # pod. v86 imports node modules only when it runs in Node.js.
-npx esbuild src/vmworker.js --bundle --minify --format=iife --target=es2022 \
+npx esbuild src/vmworker.js --metafile=../.build/meta-vmworker.json --bundle --minify --format=iife --target=es2022 \
   --external:crypto --external:node:crypto --external:fs --external:node:fs/promises --external:perf_hooks \
   --outfile="$out/vmworker.js"
 cp node_modules/v86/build/v86.wasm "$out/v86.wasm"
@@ -167,6 +167,9 @@ else
   rm -f "$out/jit.bin" "$out/vmstate.bin"
 fi
 cp node_modules/@xterm/xterm/css/xterm.css "$out/xterm.css"
+# The license texts of what dist/ is built from (THIRD-PARTY.md says what).
+cp ../THIRD-PARTY.md "$out/THIRD-PARTY.md"
+node licenses.mjs "$out/THIRD-PARTY-LICENSES.txt" ../.build/tabernetes.wasm.licenses ../dist/vm ../.build/meta-*.json
 # The service worker of "proxy <port>". The page serves it as
 # /tabernetes-proxy/sw.js, its scope is /tabernetes-proxy/ (web/src/proxy.js).
 cp proxy-sw.js "$out/proxy-sw.js"
@@ -216,7 +219,7 @@ npx esbuild src/lib.js --bundle --minify --format=esm --target=es2022 \
   --define:V86_VERSION="\"$(node -p 'require("./node_modules/v86/package.json").version')\"" \
   --outfile="../$out/index.js"
 cd ..
-cp -R web/npm/bin web/npm/index.d.ts web/npm/README.md LICENSE "$out/"
+cp -R web/npm/bin web/npm/index.d.ts web/npm/README.md LICENSE THIRD-PARTY.md "$out/"
 node -e '
   const fs = require("node:fs"), f = process.argv[1];
   const p = JSON.parse(fs.readFileSync("web/npm/package.json", "utf8"));

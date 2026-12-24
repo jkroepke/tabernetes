@@ -44,6 +44,7 @@ jobs:
           path: |
             dist/tabernetes.wasm.zst
             .build/wasm_exec.js
+            .build/tabernetes.wasm.licenses
           key: wasm-${{ hashFiles('mise.toml', 'k8s/**') }}
 
       # The kernel, init and BIOS for container images on tab nodes. The vm
