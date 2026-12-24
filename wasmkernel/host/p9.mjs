@@ -161,7 +161,7 @@ export function p9({ Virtio9p, mounts, stats }) {
         if (chain.replied) return 1;
         chain.later = true;
         chan.pending.set(tag, chain);
-        if (stats) stats.later++;
+        if (stats) { stats.later++; const id = new Uint8Array(memory.buffer, num(tc) + 4, 1)[0]; (stats.laterTypes ??= {})[id] = (stats.laterTypes[id] || 0) + 1; }
         return 0;
       },
       p9_done(c) {

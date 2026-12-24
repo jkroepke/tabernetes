@@ -94,6 +94,20 @@ enum { OUT_STDOUT = 1, OUT_STDERR = 2, OUT_EXIT = 3, OUT_ERROR = 4, OUT_STDIN_AC
 
 static int control = -1; // ttyS1
 
+// The kernel of the pod is the i386 kernel in v86 (the line to the page is
+// the second serial port, the root file system comes over virtio), or Linux
+// compiled to WebAssembly (wasmkernel/: a second terminal of the host, and
+// 9p by calls of the host).
+static int wasm_kernel(void) {
+  static int is = -1;
+  if (is < 0) is = access("/dev/ttyS1", F_OK) < 0 && access("/dev/hvc1", F_OK) == 0;
+  return is;
+}
+
+static int open_control(void) {
+  return open(wasm_kernel() ? "/dev/hvc1" : "/dev/ttyS1", O_RDWR | O_CLOEXEC);
+}
+
 static void report(const char *fmt, ...) {
   if (control < 0) return;
   char buf[4096];
@@ -1784,7 +1798,7 @@ out:
 
 static int stage0(void) {
   if (mount_dev_proc_sys() < 0) return -1;
-  int tty = open("/dev/ttyS1", O_RDWR | O_CLOEXEC);
+  int tty = open_control();
   if (tty < 0) return fail("open /dev/ttyS1: %s", errtext(errno));
   struct termios t;
   if (tcgetattr(tty, &t) == 0) {
@@ -1830,7 +1844,9 @@ static int stage0(void) {
   // ignoreqv: v86 sends version 0 in the qid of every file, and Linux reads
   // and writes such files without the page cache, one 9p request per read
   // call. With the page cache, a file is read once and with readahead.
-  if (mount(ROOT_TAG, NEW_ROOT, "9p", 0, "trans=virtio,version=9p2000.L,cache=loose,ignoreqv,msize=262144") < 0) return fail("mount 9p: %s", errtext(errno));
+  const char *opts = wasm_kernel() ? "trans=wasm,version=9p2000.L,cache=loose,ignoreqv,msize=262144"
+                                   : "trans=virtio,version=9p2000.L,cache=loose,ignoreqv,msize=262144";
+  if (mount(ROOT_TAG, NEW_ROOT, "9p", 0, opts) < 0) return fail("mount 9p: %s", errtext(errno));
   if (load_config(NEW_ROOT "/.tabernetes/config.json") < 0) return -1;
   if (setup_network(pod.ip, pod.gateway) < 0) return -1;
   // /dev (with /dev/pts and /dev/shm), /proc and /sys move into the root of
@@ -1918,7 +1934,7 @@ int main(int argc, char **argv) {
   } else if (argv[0] && !strcmp(argv[0], "warm")) return warm_child();
   else if (getpid() == 1 && !strcmp(argv[0], "/init")) ok = stage0() == 0;
   else {
-    control = open("/dev/ttyS1", O_RDWR | O_CLOEXEC);
+    control = open_control();
     ok = 1;
   }
   if (control_in < 0) control_in = control;

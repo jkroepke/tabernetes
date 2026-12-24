@@ -53,4 +53,8 @@ cp "$work/linux/vmlinux.wasm" "$here/dist/vmlinux.wasm"
 # the kernel has a copy of the contract with the CPU
 cmp "$work/linux/arch/wasm/include/asm/a64_cpu.h" "$here/cpu/include/a64_cpu.h" ||
 	echo "warning: a64_cpu.h of the kernel differs from cpu/include/a64_cpu.h" >&2
+# the 9p server and the network of v86 for the host (host/v86.mjs), without the debug code
+if [ -n "${V86_DIR:-}" ]; then
+	node "$here/host/bundle.mjs" "$V86_DIR" "$here/dist/v86-host.mjs"
+fi
 ls -l "$here/dist"
