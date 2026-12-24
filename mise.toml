@@ -4,6 +4,9 @@
 #   mise run web         rebuild only the terminal (needs .build/wasm_exec.js)
 #   mise run vm          build the VM for container images on tab nodes (needs docker)
 #   mise run dist        pack dist/ into .build/tabernetes.tar.gz, the asset of a release
+#   mise run npm         pack the npm package from dist/: a build, or a release unpacked
+#                        (gh release download vX.Y.Z -p tabernetes.tar.gz -O - | tar -xz -C dist,
+#                        then TABERNETES_VERSION=vX.Y.Z mise run npm)
 #   mise run test        run the etcd shim tests
 #   mise run node-image  build the node image (tabernetes) for the local platform
 #
@@ -84,6 +87,28 @@ if [ "$(cat "$out/.sum" 2>/dev/null)" != "$sum" ]; then
 fi
 '''
 
+[tasks.wasm-exec]
+description = "Put wasm_exec.js of Go into web/src, with a finer wall clock"
+run = '''
+src=.build/wasm_exec.js
+# Without a build of the binary (mise run npm with the dist/ of a release):
+# the one of the Go of this file, which builds the releases.
+if [ ! -f "$src" ]; then src="$(go env GOROOT)/lib/wasm/wasm_exec.js"; fi
+cp "$src" web/src/wasm_exec.js
+# Go reads the wall clock from Date.now(), in whole milliseconds, so two
+# events in the same millisecond get the same name. performance.now() is
+# finer (0.1 ms in Chrome, coarser in Firefox and Safari). It may drift from
+# the wall clock (laptop sleep), so it is used only while it agrees with
+# Date.now() to the millisecond.
+node -e '
+  const fs = require("node:fs"), f = process.argv[1];
+  const old = "const msec = (new Date).getTime();";
+  const src = fs.readFileSync(f, "utf8");
+  if (!src.includes(old)) throw new Error("wasm_exec.js: runtime.walltime changed, update the patch in mise.toml");
+  fs.writeFileSync(f, src.replace(old, "const now = Date.now(), fine = performance.timeOrigin + performance.now(); const msec = Math.abs(fine - now) < 1 ? fine : now;"));
+' web/src/wasm_exec.js
+'''
+
 [tasks.web]
 description = "Bundle the terminal into dist/"
 depends = ["vm"]
@@ -101,19 +126,7 @@ if [ -n "${TABERNETES_VERSION:-}" ]; then image="$NODE_IMAGE:${TABERNETES_VERSIO
 # uname -r shows the release; the binary is the same for every release (CI
 # caches it), so the bundle hands the version to it (k8s/tabernetes/uname.go).
 version="${TABERNETES_VERSION:-dev}"
-cp .build/wasm_exec.js web/src/wasm_exec.js
-# Go reads the wall clock from Date.now(), in whole milliseconds, so two
-# events in the same millisecond get the same name. performance.now() is
-# finer (0.1 ms in Chrome, coarser in Firefox and Safari). It may drift from
-# the wall clock (laptop sleep), so it is used only while it agrees with
-# Date.now() to the millisecond.
-node -e '
-  const fs = require("node:fs"), f = process.argv[1];
-  const old = "const msec = (new Date).getTime();";
-  const src = fs.readFileSync(f, "utf8");
-  if (!src.includes(old)) throw new Error("wasm_exec.js: runtime.walltime changed, update the patch in mise.toml");
-  fs.writeFileSync(f, src.replace(old, "const now = Date.now(), fine = performance.timeOrigin + performance.now(); const msec = Math.abs(fine - now) < 1 ? fine : now;"));
-' web/src/wasm_exec.js
+mise run wasm-exec
 cd web
 npm ci --no-audit --no-fund
 npx esbuild src/index.js --bundle --minify --format=esm --target=es2022 \
@@ -172,8 +185,14 @@ tar -czf .build/tabernetes.tar.gz --exclude .sum -C dist .
 '''
 
 [tasks.npm]
-description = "Pack the npm package (web/npm) with dist/ (mise run build) as its assets into .build/"
+description = "Pack the npm package (web/npm) with dist/ (mise run build, or a release unpacked) as its assets into .build/"
+depends = ["wasm-exec"]
 run = '''
+if [ ! -f dist/tabernetes.wasm.zst ]; then
+  echo "dist/ is empty: run mise run build, or unpack tabernetes.tar.gz of a release into dist/" >&2
+  exit 1
+fi
+if [ ! -d web/node_modules ]; then npm --prefix web ci --no-audit --no-fund; fi
 out=.build/npm
 rm -rf "$out"
 mkdir -p "$out/assets"

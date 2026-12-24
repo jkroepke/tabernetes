@@ -1,5 +1,7 @@
 # @jkroepke/tabernetes
 
+[![npm](https://img.shields.io/npm/v/@jkroepke/tabernetes)](https://www.npmjs.com/package/@jkroepke/tabernetes)
+
 Kubernetes in your browser tab, for your page: a real Kubernetes control
 plane (kube-apiserver, kube-controller-manager, kube-scheduler, kubectl)
 compiled to WebAssembly, with a terminal. Pods run in the tab in v86, an x86
