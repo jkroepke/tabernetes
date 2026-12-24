@@ -71,10 +71,15 @@ in the RAM of the VM.
 The VM has 256 MiB of RAM, or the memory limit of the pod, at most 2 GiB (more
 is not possible in v86).
 
-The kernel is an upstream stable Linux (7.4) for i386, `tinyconfig` plus
-`vm/kernel.config` (serial console, virtio-net, virtio-9p, highmem, so that it
-uses more than 896 MiB), built with clang in `vm/Dockerfile` (`mise run vm`,
-needs Docker).
+The kernel is an upstream stable Linux (7.4) for i386 with a few changes for
+pods: large folios and cheaper requests for the 9p file system, fewer context
+switches, and the hot functions side by side. It has the options that a
+container needs and little else (serial console, virtio-net, virtio-9p,
+highmem, so that it uses more than 896 MiB).
+[`jkroepke/linux`](https://github.com/jkroepke/linux) builds and releases it:
+its branch `tabernetes/7.4-x86` holds the changes and the configuration, and
+`vm/Dockerfile` pins one release by its checksum (`mise run vm`, needs
+Docker).
 
 There is no BIOS: like Firecracker, the worker puts the unpacked kernel
 (`vmlinux`), the initramfs and the boot parameters into the memory of the VM

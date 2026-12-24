@@ -152,7 +152,8 @@ export function splitData(stream) {
             }
             continue;
           }
-          let head = [id], s = size;
+          const head = [id];
+          let s = size;
           do { head.push((s & 127) | (s > 127 ? 128 : 0)); s = Math.floor(s / 128); } while (s > 0);
           ctl.enqueue(Uint8Array.from(head));
           await take(size, (b) => ctl.enqueue(b));

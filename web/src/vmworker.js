@@ -43,7 +43,7 @@ const SUBTLE_HASH_MAX = 64 * 2 ** 20;
 // files of the image are not in it, only what the container runs and writes
 // to tmpfs, plus the page cache. Every pod has a worker and a wasm memory of
 // its own, but v86 gives a VM at most 2 GiB (less 128 KiB). The kernel uses
-// all of it (highmem, vm/kernel.config), not only the first 896 MiB.
+// all of it (highmem, x86.config of jkroepke/linux), not only the first 896 MiB.
 const MIN_MEMORY = 128, DEFAULT_MEMORY = 256, MAX_MEMORY = 2048;
 
 class PullError extends Error {}
@@ -390,7 +390,7 @@ const fetchBytes = async (url) => new Uint8Array(await (await fetch(url)).arrayB
 
 // tsc=reliable: v86 has no second clock to check the TSC against, and
 // without the check the kernel never stops its tick in an idle pod
-// (vm/kernel.config). highres=off: timers keep the resolution of the tick
+// (x86.config of jkroepke/linux). highres=off: timers keep the resolution of the tick
 // (10 ms). With high resolution timers the short sleeps of the Go runtime
 // are real: a Go program ran 10 % more instructions (measured with
 // access-log-exporter, start and 50 scrapes).
@@ -425,7 +425,7 @@ function vmOptions(m, memory) {
     disable_mouse: true,
     disable_speaker: true,
     // The local APIC: its timer lets an idle kernel sleep for seconds. The
-    // kernel has no ACPI; it finds the APIC by CPUID (vm/kernel.config).
+    // kernel has no ACPI; it finds the APIC by CPUID (x86.config of jkroepke/linux).
     acpi: true,
     // The pod has no screen. v86 saves all VGA memory in the state: the
     // smallest size (256 KiB) instead of the default 8 MiB halves every
@@ -1065,7 +1065,8 @@ const ip4u = (a) => ((a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3]) >>> 0;
 
 // qname reads the name of the first question of a DNS query, in lower case.
 function qname(q) {
-  let i = 12, name = [];
+  const name = [];
+  let i = 12;
   while (i < q.length && q[i]) {
     const n = q[i];
     if (n > 63 || i + 1 + n > q.length) return null;

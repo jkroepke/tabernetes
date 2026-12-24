@@ -65,6 +65,8 @@ that name.
 - Keep commit messages short: the motivation and the measured numbers, not
   a list of code-level details.
 - Ask before a force push.
+- The routine for dependency bumps, the pod kernel and the rebase of the v86
+  fork is a skill: `.claude/skills/tabernetes-maintenance/SKILL.md`.
 - User-facing docs live in `docs/` and become the wiki on every push to
   `main` (`docs/README.md` has the rules). Update the page that a change
   touches in the same PR, and draw diagrams in Mermaid, not ASCII.
@@ -166,12 +168,26 @@ that name.
 - **Real images in a tab run in v86** (32-bit x86 JIT to Wasm, Joe's fork
   [jkroepke/v86](https://github.com/jkroepke/v86), see below),
   one worker per pod, `linux/386` image variants. Chosen over TinyEMU (no JIT,
-  last release 2019). Kernel: upstream stable Linux (7.4, a tag of
-  `gregkh/linux` pinned by its commit in `vm/Dockerfile`, Renovate bumps both)
-  for i386, `tinyconfig` + `vm/kernel.config` with `CONFIG_HIGHMEM4G` (pods
+  last release 2019). Kernel: upstream stable Linux (7.4) for
+  i386 with our changes, a release of
+  [`jkroepke/linux`](https://github.com/jkroepke/linux) (next point),
+  `tinyconfig` + `tabernetes/x86.config` with `CONFIG_HIGHMEM4G` (pods
   up to 2 GiB; v86 caps guest RAM at 2 GiB - 128 KiB; without highmem the
   guest used only ~896 MiB). It was Linux 6.8 from Ubuntu's `linux-source`
   until 2026-11-12.
+- **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
+  branches `tabernetes/<series>-<arch>` (`tabernetes/7.4-x86`), releases
+  `v7.4.1-tabernetes-x86.1` with `kernel.tar.gz` (`vmlinux` and its
+  license), which `vm/Dockerfile` pins by checksum. Before, `vm/` had an
+  upstream tag, patch files and the configuration, and built the kernel.
+  Why: the tag of a release is the complete source of its binary (GPL-2.0;
+  never delete one), and the changes are commits. The fork has no
+  scheduled job on purpose (Joe): the maintenance skill merges new stable
+  releases there, each push of a changed kernel makes a release, Renovate or
+  the skill updates the pin, and the boot test decides. The configuration, the function order and their
+  docs are in `tabernetes/` of that branch. To try a kernel before its
+  release: `docker build --build-context kernel=<tree>/out/kernel
+  --output type=local,dest=dist/vm vm`.
 - **PID 1 of the VM is C** (`vm/init/init.c`, static, musl, compiled by
   `zig cc -target x86-linux-musl` from pip in `vm/Dockerfile`; an i386
   Alpine fails on the arm64 CI runners). It was Go until 2026-11-11. Measured
@@ -371,23 +387,23 @@ that name.
   2.35 -> 0.94 million instructions, ~100 -> ~40 ms; nginx from `go` to
   HTTP ~2.2 -> ~1.95 s (3 x 4 rounds); boot to `ready` 11.1 -> 11.4
   million instructions (once per memory size); state 7.6 -> 8.4 MiB.
-- **Fewer context switches** (2026-11-14, `vm/kernel-patches`): the
+- **Fewer context switches** (2026-11-14, commits of `jkroepke/linux`): the
   scheduler was ~12 % of the kernel instructions of the nginx start, for
   ~1400 context switches on one CPU. Two thirds were ksoftirqd: tiny RCU
   raises its softirq in every context switch while callbacks wait, and a
-  softirq raised in task context wakes ksoftirqd (`rcu-tiny-softirq.patch`
+  softirq raised in task context wakes ksoftirqd (the commit "rcu: tiny RCU"
   only marks it pending; the idle loop runs it before the CPU sleeps). The
   rest were kworkers of netfs: every readahead request was collected and
   freed in work items, although 9p has answered when the reads return
-  (`netfs-readahead-inline.patch` does both in the caller). Count them with
+  (the commit "netfs: collect and free" does both in the caller). Count them with
   `ctxt` of `/proc/stat` and `voluntary_ctxt_switches` of each task. nginx
   start 46.8M -> 43.9M instructions, scheduler 12 % -> 2.5 % of the
   kernel; first pod in a fresh process (pod-bench, main thread CPU, 16
   alternating runs): nginx -9.1 %, goapp -6.2 %; with the kernel JIT
   modules (14 runs) nginx -15.6 %, goapp -3.0 %.
 - **Large folios for the image, 9p without an interrupt per request**
-  (2026-11-20, `vm/kernel-patches/9p-large-folios.patch`,
-  `9p-virtio-no-irq.patch`): page faults were 22 % of the guest
+  (2026-11-20, the commits "9p, mm: large folios" and "9p: collect the
+  answer of virtio" of `jkroepke/linux`): page faults were 22 % of the guest
   instructions of an nginx start, more than half of it reading the files
   of the image into the page cache one 4 KiB folio at a time (allocate,
   add to the page cache and LRU, map by fault-around, unmap at exit). The
@@ -418,7 +434,8 @@ that name.
   (`thp_anon=16K..64K`), fault-around 16/32/128 KiB, mmap readahead of
   32/64/128 KiB.
 - **Kernel functions in the order of a pod** (2026-11-14,
-  `vm/kernel-order.txt`, details in `vm/kernel-order.md`): the JIT of v86
+  `tabernetes/kernel-order.txt` of `jkroepke/linux`, details in
+  `kernel-order.md` beside it): the JIT of v86
   works per page of 4 KiB, and in link order 90 % of the kernel
   instructions of a pod start were on ~100 pages. lld now places the
   functions in C3 order from a v86 profile (`korder.cjs` of pod-bench in
@@ -427,7 +444,7 @@ that name.
   -8 %, later pods -11 %, glibc -11 %, goapp -5 %, the CPU workload no change;
   headless Chromium: nginx first pod 662 -> 554 ms, later 444 -> 408 ms; `jit.bin`
   ~0.9 -> ~1.7 MB. The order belongs to one kernel: after a kernel minor
-  upgrade, check it with `kpages.cjs` and renew it (`vm/kernel-order.md`).
+  upgrade, check it with `kpages.cjs` and renew it (`kernel-order.md`).
   The build fails when it is not applied or when less than 90 % of its
   names exist.
 - **Where the instructions go now** (Node.js profile, 256 MiB): boot to
@@ -464,7 +481,7 @@ that name.
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB, saved VM states
   in OPFS. `forget` deletes all of it.
 - **npm package** `@jkroepke/tabernetes` (`web/src/lib.js`, `web/npm`, 2026-12-24): `createCluster`
-  with `exec`, `kubectl`, `get`, `apply`, `reset` and `type`, hand-written types, the assets
+  with `exec`, `kubectl`, `get`, `apply`, `join`, `unjoin`, `reset` and `type`, hand-written types, the assets
   copied by the page (`tabernetes-assets`). It has the version of the
   release (1.x), and its API is marked experimental (Joe). No default
   registry mirror: library users bring their own (Joe). `index.js` of the
@@ -863,9 +880,8 @@ that name.
   without the page cache: every read() was a 9p request. init mounts with
   `ignoreqv` (2026-11-14): glibc text tools -17 % CPU, 9p reads 9900 ->
   2100. Linux allocated, zeroed and mapped a readdir buffer of msize for
-  every directory: `vm/kernel-patches/9p-readdir-buffer.patch` caps it at
-  16 KiB (glibc text tools -3.3 % CPU). `vm/Dockerfile` applies the files
-  of `vm/kernel-patches`; a new kernel version may need them updated.
+  every directory: a commit of `jkroepke/linux` caps it at 16 KiB (glibc text
+  tools -3.3 % CPU).
   Measured without gain: msize 64/128/512 KiB (256 KiB is best), `cache=mmap`,
   a smaller readahead, large folios for 9p with 64 KiB exec folios,
   fault_around_bytes 16 KiB.
@@ -906,10 +922,9 @@ that name.
   `/json/list`, `Runtime.evaluate`) to crash or inspect it. Write test output
   to a file; piping through `tail` hangs because the server keeps the pipe
   open.
-- Kernel builds: `LLVM=1 ARCH=i386`. Sandboxes may block kernel.org and the
-  tarballs of GitHub, but a Git fetch of `gregkh/linux` (what `ADD ...git` in
-  `vm/Dockerfile` does) usually works. Delete the tree afterwards; sandbox
-  disks are small.
+- Kernel builds: in a checkout of `jkroepke/linux`, see `tabernetes/README.md`
+  there (~10 min on 4 cores). A shallow clone is enough. Delete the tree
+  afterwards; sandbox disks are small.
 - Boot test: `vm/test/boot.test.mjs` boots `dist/vm` in v86 in Node.js, saves
   and restores the VM and starts a tiny ELF as the pod. `TABERNETES_VM` points
   it at another directory. For a real image, export a `linux/386` image
@@ -969,7 +984,7 @@ that name.
   ARM64 `virt` board has no virtio-9p, so the 9p layer rootfs does not work
   there without a port to virtio-mmio/pci.
   Measured with the pod setup (9p rootfs, fetch network, Go init, 512 MiB,
-  1 CPU, Node.js, x86_64 tinyconfig kernel = `vm/kernel.config` without the
+  1 CPU, Node.js, x86_64 tinyconfig kernel = the pod configuration without the
   i386 options): nginx answered HTTP after 2.5-2.9 s on v86 (386) and after
   7.0-8.0 s on v64 (x86_64), with Alpine and Debian alike. Inside a running
   pod, v64 is only 0-30 % slower (gzip, sha256, a shell loop); the gap is
