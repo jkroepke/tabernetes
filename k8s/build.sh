@@ -30,16 +30,19 @@ node "$HERE/snapshot.mjs" "$OUT" "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$HERE
   section "Kubernetes $V (k8s.io/kubernetes and its staging modules k8s.io/*)"
   cat LICENSE
   echo
-  GOOS=js GOARCH=wasm go list -deps -f '{{with .Module}}{{if .Version}}{{.Path}} {{.Version}}{{end}}{{end}}' ./cmd/tabernetes \
-    | LC_ALL=C sort -u | while read -r mod ver; do
-      found=
-      for f in "vendor/$mod"/LICENSE* "vendor/$mod"/LICENCE* "vendor/$mod"/COPYING* "vendor/$mod"/NOTICE*; do
-        [ -f "$f" ] || continue
-        [ -n "$found" ] || section "Go module $mod $ver"
-        found=1
-        cat "$f"
-        echo
-      done
-      [ -n "$found" ] || { echo "build.sh: no license file in vendor/$mod" >&2; exit 1; }
+  GOOS=js GOARCH=wasm go list -deps -f '{{with .Module}}{{if .Version}}{{.Path}} {{.Version}}{{end}}{{end}}' ./cmd/tabernetes |
+    LC_ALL=C sort -u | while read -r mod ver; do
+    found=
+    for f in "vendor/$mod"/LICENSE* "vendor/$mod"/LICENCE* "vendor/$mod"/COPYING* "vendor/$mod"/NOTICE*; do
+      [ -f "$f" ] || continue
+      [ -n "$found" ] || section "Go module $mod $ver"
+      found=1
+      cat "$f"
+      echo
     done
-} > "$OUT.licenses"
+    [ -n "$found" ] || {
+      echo "build.sh: no license file in vendor/$mod" >&2
+      exit 1
+    }
+  done
+} >"$OUT.licenses"

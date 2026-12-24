@@ -13,7 +13,7 @@ license files of what it bundles, so it follows every version bump.
 ## Release tarball and npm package
 
 | File | Contains | License | Source |
-|------|----------|---------|--------|
+| --- | --- | --- | --- |
 | `tabernetes.wasm.zst` | Kubernetes (kube-apiserver, kube-controller-manager, kube-scheduler, kubectl) with the patches of `k8s/` | Apache-2.0 | [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) at `KUBERNETES_VERSION` of `mise.toml`, patched by `k8s/patch.go` |
 | | Go modules that Kubernetes vendors (~110 linked) | Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC | `vendor/` of that Kubernetes version |
 | | [mvdan.cc/sh](https://github.com/mvdan/sh), the shell of the terminal | BSD-3-Clause | `MVDAN_SH_VERSION` of `mise.toml` |
@@ -39,8 +39,8 @@ license files of what it bundles, so it follows every version bump.
 
 `vm/vmlinux`, the kernel in `vmstate.bin` and `jit.bin` are built from:
 
-- upstream Linux at the tag of [gregkh/linux](https://github.com/gregkh/linux)
-  (the stable tree of kernel.org) that `vm/Dockerfile` names, with its commit
+- upstream Linux at the tag of the [stable tree of gregkh](https://github.com/gregkh/linux)
+  (a mirror of kernel.org) that `vm/Dockerfile` names, with its commit
   as the checksum; `vm/licenses/linux-version.txt` of a release names the
   same version;
 - the changes of Tabernetes: `vm/kernel-patches/`, `vm/kernel.config` and
@@ -56,14 +56,14 @@ All of it is in this repository at the tag of a release:
 the npm package. It holds:
 
 | Part | License | Source |
-|------|---------|--------|
+| --- | --- | --- |
 | the agent (`node/agent`) | MIT, its Go modules Apache-2.0, MIT, BSD | this repository, `node/agent/go.mod` |
 | Debian trixie-slim and its packages | various, `/usr/share/doc/*/copyright` in the image | [Debian](https://sources.debian.org/) |
 | kubelet, containerd, runc, CNI plugins, crictl | Apache-2.0 | their releases, versions in `node/Dockerfile` |
 | [passt / pasta](https://passt.top/passt) | GPL-2.0-or-later | built from `PASST_COMMIT` of `node/Dockerfile`, unmodified |
 | preloaded images: pause, kube-proxy, flannel, CoreDNS | Apache-2.0 | the images in `k8s/tabernetes/addons/`, each with its own license files |
 
-## Downloaded at run time
+## Downloaded at runtime
 
 Container images that pods pull and the models of `llm` (from Hugging Face)
 are not part of Tabernetes; they come with their own licenses.
