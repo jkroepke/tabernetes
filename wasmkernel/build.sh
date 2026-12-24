@@ -30,7 +30,8 @@ if [ -z "${WASM_OPT:-}" ]; then
     tgz="$work/binaryen/binaryen-$BINARYEN_VERSION.tgz"
     sum="sha512-$(openssl dgst -sha512 -binary "$tgz" | openssl base64 -A)"
     [ "$sum" = "$BINARYEN_INTEGRITY" ] || {
-      echo "binaryen: checksum mismatch: $sum" >&2; exit 1
+      echo "binaryen: checksum mismatch: $sum" >&2
+      exit 1
     }
     tar -xzf "$tgz" -C "$work/binaryen"
   fi
