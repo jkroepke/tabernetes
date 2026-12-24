@@ -12,7 +12,7 @@ set -eu
 
 LINUX_REPO="${LINUX_REPO:-https://github.com/jkroepke/linux}"
 # branch tabernetes/7.4-wasm
-LINUX_COMMIT=${LINUX_COMMIT:-f8afe26a1f36895f9aab5e6e2ffba372022d8751}
+LINUX_COMMIT=${LINUX_COMMIT:-ca799900e69465218f9e47e6ac939bbd429522cb}
 LLVM="${LLVM:--20}"
 BINARYEN_VERSION=134.0.0
 BINARYEN_INTEGRITY=sha512-iKmXcktGAG8SaA5fO89u/d+c4CI5cFttwa1jy092kLMaRsleMssPWa5cTDlc39iNVd5gzA+nv+ssqzR1eVUeJQ==

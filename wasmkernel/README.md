@@ -86,7 +86,7 @@ history of both repositories; `host/kernel-i386.mjs` still runs it.
     node wasmkernel/host/run.mjs --cpu wasmkernel/dist/a64-cpu.wasm \
         --vmlinux wasmkernel/dist/vmlinux.wasm --initrd /tmp/initramfs.cpio
     BUSYBOX=<busybox> node --test wasmkernel/test/k1.test.mjs wasmkernel/test/boot.test.mjs \
-        wasmkernel/test/k3.test.mjs
+        wasmkernel/test/k3.test.mjs wasmkernel/test/snapshot.test.mjs
 
 Node.js 24 or newer (JSPI). `test/mkroot.mjs` makes an initramfs from the tar of a root
 file system (a minirootfs of Alpine, a `docker export`). `test/k3.test.mjs` says which
@@ -144,51 +144,56 @@ wall time between marker lines that `/init` prints.
   that suspends once and ends 2.2 us, one that is unwound by an exception 7.9 us. The
   stack of a task that exits is unwound (`host.switch_last`).
 
-## A snapshot of the booted kernel (design, not built)
+## A snapshot of the booted kernel
 
-A boot is ~20 ms of kernel code plus ~50 ms of first-call compiles, and the init of a pod
-comes on top. A snapshot at build time (as `vmstate.bin` of today) would start a pod where
-init waits for its command. The memory is easy; the stacks are not: a task that does not
-run is suspended in `host.switch_to` on a stack of the engine, which cannot be saved.
+A boot is ~20 ms of kernel code plus the compiles of the engine at the first call of every
+function, and the init of a pod comes on top. A snapshot (as `vmstate.bin` of today)
+starts a pod where its init waits. The memory is easy; the stacks are not: a task that
+does not run is suspended in `host.switch_to` on a stack of the engine, which cannot be
+saved. `arch/wasm/kernel/snapshot.c` and `host/kernel.mjs` (`onSnapshot`, `snapshot`) do
+it like this, and `test/snapshot.test.mjs` starts three kernels from one snapshot:
 
 - **When.** A system call of our own (number 244, the first of the range for the
-  architecture), handled in `do_syscall` before the table, from PID 1 of the pod. At that
-  point the task holds no lock and its only frames are `wasm_user_loop` and
-  `wasm_task_entry`. It waits until nothing else can run, checks the tasks (below), sets
-  `x0` to 1 and calls the import `host.snapshot()`, which copies the memory; then it sets
-  `x0` to 0 and goes on. Like `fork`, the call returns twice: 0 now, 1 in every start from
-  the snapshot.
-- **What.** The pages of the linear memory above `A64_CPU_END` that are not zero (a
-  booted kernel with a busybox shell uses ~10 MiB of 256 there), the clock, and the pointer of the
-  current task. The CPU is not in it: it starts fresh (`a64_init`, an empty TLB, no
-  compiled code), so the contract only has to say that `a64_init` comes before anything
-  else, which it does.
-- **Start.** The host instantiates both modules (the data segments of the kernel are
-  written and then overwritten by the pages of the snapshot; `wasm-opt --remove-memory`
-  could drop them from a second module), copies the pages and calls the export
-  `wasm_resume(task)` on a new stack. The kernel sets up the CPU again, takes a clock
-  that goes on where the snapshot stopped (the host adds an offset to
-  `performance.now()`), sets the wall clock, mixes new random bytes of the host into the
-  RNG and reseeds it (what `add_vmfork_randomness` does for a forked VM; it is built only
-  with `CONFIG_VMGENID` today), and enters `wasm_user_loop` of the task.
-- **The other tasks** have no stack anymore. Each must be a kernel thread that sleeps in
-  the main loop of its thread function, so that calling the function again is the same as
-  waking it: `kthreadd`, `worker_thread` (an idle worker starts at `woke_up`),
-  `rescuer_thread`, `smpboot_thread_fn` (ksoftirqd), `kthread_worker_fn`, `kswapd`,
-  `oom_reaper`, `khvcd`. The start marks them: the next switch to such a task starts a new
-  stack in `wasm_task_entry`, which calls `schedule_tail()` and then
-  `kthread_func(current)(kthread_data(current))`. kdevtmpfs sets up its mount before its
-  loop and needs a second entry (a small patch), or the pod has no devtmpfs. Any other
-  task, a worker that is not idle or a second user task makes the system call fail.
-- **What pointed into the old stacks** (a wait queue entry of `wait_event`, the timer of
-  `schedule_timeout`) must stay valid memory: a restarted thread gets a new kernel stack
-  and the old one is never freed (16 KiB per thread, 20 threads after a boot). A wake-up through
-  such an entry wakes the right task once more than needed, which every sleeper of the
-  kernel allows for.
-- **Not solved by this:** the ~50 ms of first-call compiles of a new process, which a
-  shared `WebAssembly.Module` solves for every pod but the first of a tab; and a
-  snapshot fits one build of the kernel (the table indexes of functions are in the
-  memory), so it is keyed by the build like the VM states of today.
+  architecture), handled in `do_syscall` before the table, from PID 1. At that point the
+  task holds no lock and its only frames are `wasm_user_loop` and `wasm_task_entry`. Like
+  `fork`, the call returns in another world: it returns 1 in every kernel that starts
+  from the snapshot. The kernel that took it ends (it gave up its threads, next point).
+- **The other tasks** have no stack in the snapshot. Each must be a kernel thread that
+  sleeps in the main loop of its thread function, where calling the function again is
+  what a wake-up does: `kthreadd`, an idle `worker_thread` (it starts at `woke_up`),
+  rescuers, `smpboot_thread_fn` (ksoftirqd), `kthread_worker_fn`, `kswapd`, `oom_reaper`,
+  `khvcd`, and the idle task. Before the memory is saved they are made to look like new
+  tasks: the next switch to one starts a new stack in `wasm_task_entry`, which calls
+  `schedule_tail()` and then the function. kdevtmpfs makes its mount before its loop and
+  skips that the second time (`arch_kthread_restarted()`, the one change outside of
+  `arch/wasm` besides the RNG). A second user task or a worker in the middle of a work
+  item makes the system call fail with `EBUSY`.
+- **What pointed into the old stacks** (the entry of `wait_event` in a wait queue, the
+  timer of `schedule_timeout`) must stay valid memory: such a thread gets a new kernel
+  stack and the old one is never freed (16 KiB per thread, 20 threads after a boot). A
+  wake-up through such an entry wakes the right task once more than needed, which every
+  sleeper of the kernel allows for.
+- **What is saved.** The pages above `A64_CPU_END` that are not zero (8.4 MiB of 256 with
+  a busybox initramfs) and the clock. The CPU is not in it: it starts fresh (`a64_init`,
+  an empty TLB, no compiled code); the contract did not change.
+- **Start.** The host instantiates both modules, copies the pages over the data segments
+  of the kernel and calls the export `wasm_resume` on a new stack. The kernel sets up the
+  CPU, forgets which address space the CPU had, reseeds the RNG with bytes of the host
+  (`add_vmfork_randomness`: every start gets its own random numbers; the test checks it)
+  and sets the wall clock. The monotonic clock goes on where the snapshot stopped (the
+  host adds an offset to `performance.now()`).
+- **Numbers** (Node.js 24, the test, compiled modules): a boot to the first line of init
+  116-126 ms the first time in a process and 26-37 ms the second time; a start from the
+  snapshot to the first line of a shell that init runs then 14-32 ms. In a new process
+  each: ~138 ms against ~110 ms (medians of 5, noisy). So the snapshot saves the boot
+  (~20 ms), but not the first-call compiles of a new process; those go away with a
+  `WebAssembly.Module` that the tab shares with the workers of its pods. The gain grows
+  with what init does before the snapshot (stage 0 of `vm/init`).
+- **Not done:** a file format (the test keeps the snapshot as an object), devices (the
+  state of a driver in the host, such as the fids of 9p, is not in the memory: take the
+  snapshot before the devices are used, or teach them to reconnect), user threads other
+  than PID 1, and a build step that ships it. A snapshot fits one build of the kernel
+  (table indexes of functions are in the memory) and one memory size.
 - Rejected: Asyncify of Binaryen would put the stacks into the memory, but the kernel
   that resumes must be the transformed one (larger and slower everywhere).
 
@@ -220,7 +225,7 @@ from an initramfs), threads, Go, signals, ptrace, `/proc`, `/sys`, devtmpfs, tmp
 loopback networking.
 
 Not there yet: cgroups, core dumps, a vdso, SVE and the other optional register sets of
-ptrace, hardware breakpoints, the snapshot above. The devices and pod starts in Node.js
+ptrace, hardware breakpoints. The devices and pod starts in Node.js
 and Chromium are below.
 
 ## Devices of a pod (2026-12-24)
