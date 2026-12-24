@@ -15,7 +15,7 @@
     "@xterm/xterm": "6.0.0",
     "esbuild": "0.28.2",
     "fzstd": "0.1.1",
-    "v86": "github:jkroepke/v86#b9d3b52e9151f0690c41364e3273eb4d640852e4",
+    "v86": "github:jkroepke/v86#7eb0f249d5f23ea7d37585ad79df5d00ca8b0394",
     "zstddec": "0.3.4"
   }
 }
