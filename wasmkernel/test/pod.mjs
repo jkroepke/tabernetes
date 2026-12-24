@@ -63,6 +63,7 @@ export async function startPod(o) {
   };
   const network = net({ adapter: (bus, config) => new o.lib.FetchNetworkAdapter(bus, config), ip: IP, gateway: GATEWAY, mtu: o.mtu, stats: stats.net });
   const dec = new TextDecoder();
+  const tabfsDevice = o.tabfs ? tabfs({ ...o.tabfs, stats: stats.tabfs }) : null;
   const t0 = performance.now();
   const vm = await o.boot({
     ...o.kernel, memory: o.memory ?? 256 << 20,
@@ -73,7 +74,7 @@ export async function startPod(o) {
     cmdline: o.cmdline ?? "console=hvc0 quiet loglevel=3",
     write: (bytes) => { const text = dec.decode(bytes); con += text; o.log?.(text); },
     devices: [p9({ Virtio9p: o.lib.Virtio9p, mounts: o.fs ? { overlay: o.fs } : {}, stats: stats.p9 }), network, line,
-      ...(o.root ? [blk(o.root.devices, stats.blk)] : []), ...(o.tabfs ? [tabfs({ ...o.tabfs, stats: stats.tabfs })] : [])],
+      ...(o.root ? [blk(o.root.devices, stats.blk)] : []), ...(tabfsDevice ? [tabfsDevice] : [])],
   });
   const times = { boot: performance.now() - t0 };
   vm.done.then((how) => { lines.push(`halt ${how}`); for (const w of waiting.splice(0)) w(); }, (e) => { lines.push(`halt ${e?.stack ?? e}`); for (const w of waiting.splice(0)) w(); });
@@ -82,7 +83,7 @@ export async function startPod(o) {
   check(await wait("ready", (l) => l === "ready" || failed(l)));
   times.ready = performance.now() - t0;
   const pod = {
-    vm, adapter: network.adapter, control: lines, times, stats, wait, line,
+    vm, adapter: network.adapter, control: lines, times, stats, wait, line, tabfs: tabfsDevice,
     console: () => con,
     /** "go": init mounts the root, sets up the network and starts the containers */
     async go() {

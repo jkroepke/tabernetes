@@ -438,7 +438,7 @@ the noise), the readdir buffer too. Large folios for 9p need `TRANSPARENT_HUGEPA
 which this architecture does not have; the answer collected after the notify is what
 `trans_wasm` does by design.
 
-### tabfs: the root without 9p (2026-12-24, Node.js; not in the page yet)
+### tabfs: the file systems of a pod without 9p (2026-12-24)
 
 `fs/tabfs` of the kernel and `host/tabfs.mjs`. A kernel that lives in the memory of its host
 needs no protocol for names: the host copies an index per layer of the image into the
@@ -507,16 +507,41 @@ postgres 15.9 -> 15.2 s, mysql 29.9 -> 28.0 s, mongo 2.8 -> 2.3 s, node 1.9 -> 1
 runs is mostly the first read of the layer files from the disk of the sandbox. Numbers
 on a quiet machine are missing.
 
+In the page (`web/src/vmworker.js`, runtime "wasm"; the 9p device is not in `wasmvm.js`
+anymore):
+- **The index of a layer is a file of the image store** (`<digest>.tabfs` beside the tar
+  and its JSON index, `web/src/layers.js`): written at the pull (in the layer worker; the
+  entries of the tar index do not go to the worker of the pod anymore), or at the first use
+  of a layer that has none. The kernel reads it through a read-only sync access handle
+  straight into its memory (`{size, into}` instead of `index` in a layer of `mounts`), so
+  the worker of a pod holds no metadata of the image: no tree, no JSON, no index.
+- **Mounts.** Mount 0 is the root of the pod: its files (the JSON for init, ConfigMap,
+  Secret and token volumes in the layout of the AtomicWriter, emptyDir directories) over
+  the layers of the image. In a pod with several containers every container is a mount of
+  its own at `/.tabernetes/c/<n>` (`fs` in the config of init: path and options), and
+  `kubectl debug` pushes two more while the kernel runs (the image, and the JSON of the
+  container; `mount <options> <path>` on the line of init).
+- **A persistent volume** is a mount with the option `export`: at every `sync` of the guest
+  (init does one every 3 s for the write-back, and at the stop of the pod) the kernel has
+  written the dirty pages to the store and then hands over the tree of the mount
+  (`tabfs_export`: path, mode, owner, time, size, inode and where the bytes are). The
+  worker writes changed files to OPFS from the blob of the volume and the stored pages
+  (`file()` of the device); `changed` of the device names the inodes that were written. A
+  kernel that dies hands over nothing more: the volume keeps what the last write-back
+  saw, as with 9p. Two names of one file come back as two files (the format of
+  `volumes.js`, as before).
+- Writeback hands over up to 64 pages per call (`tabfs_stores`; fstest: 24588 pages in 392
+  calls). An inode of the image with several names is kept while it has a name. A
+  directory may have any number of whiteouts.
+- `test/browser/check.cjs wasm`: all 26 checks pass (new: the root is tabfs, a volume with
+  deletes, renames, modes, owners and a file changed in place over three pods, an emptyDir
+  shared by two containers with a 20 MiB file, a file of 192 MiB in a pod of 128 MiB);
+  node, python, httpd, mongo, postgres and mysql start in the page.
+
 Not done, and what to watch:
-- The page (`web/src/wasmvm.js`, `vmworker.js`) still uses 9p. What it needs: `layerIndex`
-  at the pull beside the tar index in OPFS; the files of `containerTree`/`volumeTree` as
-  `filesIndex`; `kubectl debug` as a second mount (`mounts.push`, an `add` of init that
-  mounts `index=<n>` at the root of the new container) instead of `LoadRecursive`;
-  PersistentVolumes either on a 9p mount for `/.tabernetes/v/<name>` as today or with a
-  host call that reads the pages of a file for the write-back (`sync` of init writes the
-  dirty pages to the store; what is only in the page cache and clean came from there).
-- Several containers per pod and volumes are only paths of the one tree and work as soon as
-  the page builds them as files of the top layer or as mounts; not run here.
+- A file of a volume that is deleted or cut between the sync and its write to OPFS is read
+  without its pages (they go with the inode); the next write-back, 3 s later, is right
+  again. The initial files of a volume are one blob in the memory of the worker, as with 9p.
 - No xattrs and ACLs (the tar index of the page has none either). No device nodes from
   the image (as before).
 - An inode with several names from the image whose known names are all deleted while

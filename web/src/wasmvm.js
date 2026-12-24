@@ -3,12 +3,12 @@
 // module, and an emulator (a64-cpu.wasm) runs only the linux/arm64 programs of the image.
 //
 // WasmVM has what vmworker.js uses of the V86 class of v86, so the worker of a pod is the
-// same for both: the two serial ports (the console, and the line of vm/init), the network
-// adapter of v86 with its hooks, and the 9p file system of v86 with the tree and the
-// storage of rootfs.js. The 9p server and the network adapter are the sources of
-// jkroepke/v86 (the npm package has only the compiled emulator), so this file is a bundle
-// of its own (dist/wasm/wasmvm.js, `mise run wasmkernel`) that vmworker.js loads when the
-// page asks for this runtime. The default build does not have it.
+// same for both: the two serial ports (the console, and the line of vm/init) and the network
+// adapter of v86 with its hooks. The file systems are not the 9p server of v86 but tabfs
+// (wasmkernel/host/tabfs.mjs): the worker fills `tabfs.mounts`. The network adapter is from
+// the sources of jkroepke/v86 (the npm package has only the compiled emulator), so this file
+// is a bundle of its own (dist/wasm/wasmvm.js, `mise run wasmkernel`) that vmworker.js loads
+// when the page asks for this runtime. The default build does not have it.
 import { boot } from "../../wasmkernel/host/kernel.mjs";
 import { tabfs } from "../../wasmkernel/host/tabfs.mjs";
 import { net } from "../../wasmkernel/host/net.mjs";

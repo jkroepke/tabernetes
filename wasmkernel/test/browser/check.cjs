@@ -331,7 +331,7 @@ spec:
   containers:
   - name: a
     image: busybox
-    command: [sh, -c, "yes abcdefgh | head -c 20971520 > /share/big.tmp && mv /share/big.tmp /share/big && md5sum < /share/big && sleep 3600"]
+    command: [sh, -c, "dd if=/dev/zero bs=1048576 count=20 2>/dev/null | tr '\\\\0' a > /share/big.tmp && mv /share/big.tmp /share/big && md5sum < /share/big && sleep 3600"]
     volumeMounts: [{name: share, mountPath: /share}]
   - name: b
     image: busybox
@@ -360,14 +360,14 @@ spec:
   containers:
   - name: c
     image: busybox
-    command: [sh, -c, "yes 0123456789abcdef | head -c 201326592 > /tmp/big; ls -l /tmp/big; md5sum < /tmp/big; echo done=$?"]
+    command: [sh, -c, "dd if=/dev/zero bs=1048576 count=192 2>/dev/null | tr '\\\\0' a > /tmp/big; ls -l /tmp/big; md5sum < /tmp/big; echo done=$?"]
     resources: {limits: {memory: 128Mi}}
 `);
   const out = await until("kubectl logs bigfile", (r) => /done=\d+/.test(r.out), 240000);
-  // md5 of 192 MiB of that line
+  // a page that got lost would be zeroes
   assert(out.includes("201326592") && out.includes("done=0"), out);
   const sum = out.match(/^([0-9a-f]{32})/m)?.[1];
-  const want = require("node:crypto").createHash("md5").update(Buffer.alloc(201326592, "0123456789abcdef\n")).digest("hex");
+  const want = require("node:crypto").createHash("md5").update(Buffer.alloc(201326592, "a")).digest("hex");
   assert(sum === want, `md5 ${sum}, want ${want}`);
   await gone("bigfile");
 });
