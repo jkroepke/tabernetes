@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// An initramfs with a static busybox (linux/386) and an init script.
+// An initramfs with a static busybox (linux/arm64) and an init script.
 //   mkinitramfs.mjs <busybox> <out.cpio> [init script file] [name=file ...]
 import fs from "node:fs";
 import { cpio } from "../host/cpio.mjs";
