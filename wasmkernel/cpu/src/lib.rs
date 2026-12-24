@@ -128,6 +128,9 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
             jit::THRESHOLD = if value != 0 { 1 } else { jit::DEFAULT_THRESHOLD };
         }
         3 => jit::CHAIN &= value != 0,
+        4 => jit::RLIMIT = value,
+        5 => jit::RMAX = value,
+        6 => jit::RMIN = value,
         _ => {}
     }
     pages::flush();
@@ -149,6 +152,7 @@ pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
         8 => pages::CHANGES[0],
         9 => pages::CHANGES[1],
         20..=27 => jit::DBG[key as usize - 20],
+        30..=37 => jit::RSTAT[key as usize - 30],
         _ => (jit::STAT[2] >> 10) as u32,
     }
 }

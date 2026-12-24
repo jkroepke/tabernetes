@@ -40,6 +40,12 @@ pub static mut EVICTIONS: u32 = 0;
 /// pages that the program or the kernel said had new code, and the ones that were dropped for it
 pub static mut CHANGES: [u32; 2] = [0; 2];
 
+/// slots below this number were used
+#[inline(always)]
+pub unsafe fn used() -> usize {
+    USED
+}
+
 #[inline(always)]
 pub unsafe fn meta(slot: usize) -> *mut Page {
     (PAGE_META as *mut Page).add(slot)
@@ -70,6 +76,8 @@ pub unsafe fn init() {
 pub unsafe fn flush() {
     core::ptr::write_bytes(PAGE_HT as *mut u16, 0, HT_SIZE);
     core::ptr::write_bytes(PAGE_META as *mut Page, 0, SLOTS);
+    core::ptr::write_bytes(REG_TAB as *mut u8, 0, SLOTS * 8);
+    crate::jit::forget_samples();
     USED = 0;
     FREE_N = 0;
     EPOCH = EPOCH.wrapping_add(1);
@@ -108,6 +116,7 @@ unsafe fn evict() {
     };
     EVICTIONS += 1;
     crate::mmu::forget_slots();
+    crate::jit::forget_samples();
     core::ptr::write_bytes(PAGE_HT as *mut u16, 0, HT_SIZE);
     for s in 0..SLOTS {
         let m = meta(s);
@@ -121,7 +130,7 @@ unsafe fn evict() {
     }
 }
 
-unsafe fn find(page: u32) -> Option<usize> {
+pub unsafe fn find(page: u32) -> Option<usize> {
     let ht = PAGE_HT as *mut u16;
     let mut h = hash(page);
     loop {
@@ -164,6 +173,7 @@ unsafe fn get_slow(page: u32) -> usize {
     };
     insert(page, s);
     *meta(s) = Page { key: page + 1, hot: 0, limit: (crate::jit::THRESHOLD / 2).max(1), flags: 0 };
+    *crate::jit::reg(s) = crate::jit::Reg { rid: 0, gk: 0, tries: 0 };
     core::ptr::write_bytes(ops(s), 0, 1024);
     core::ptr::write_bytes(entries(s), 0, 128);
     s
@@ -193,6 +203,7 @@ pub unsafe fn changed(start: u32, end: u32) {
             (*meta(s)).hot = 0;
             (*meta(s)).limit = (crate::jit::THRESHOLD / 2).max(1);
             (*meta(s)).flags = 0;
+            (*crate::jit::reg(s)).rid = 0;
         }
         page = page.wrapping_add(4096);
         if page >= end || page == 0 {

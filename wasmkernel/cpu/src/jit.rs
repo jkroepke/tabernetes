@@ -38,13 +38,89 @@ pub static mut UNSUP: [u32; 64] = [0; 64];
 static mut UNSUP_N: usize = 0;
 pub static mut MODULE_BYTES: u32 = 0;
 pub static mut DBG: [u32; 8] = [0; 8];
+/// Exits through one cell until the pages around it become a region (0: no regions), the
+/// pages of a region at most, and the count of a cell that makes its target a candidate.
+const fn env_or(v: Option<&str>, d: u32) -> u32 {
+    match v {
+        None => d,
+        Some(s) => {
+            let (b, mut i, mut n) = (s.as_bytes(), 0, 0);
+            while i < b.len() {
+                n = n * 10 + (b[i] - b'0') as u32;
+                i += 1;
+            }
+            n
+        }
+    }
+}
+pub const DEFAULT_RLIMIT: u32 = env_or(option_env!("RLIMIT"), 0);
+pub static mut RLIMIT: u32 = DEFAULT_RLIMIT;
+pub static mut RMAX: u32 = env_or(option_env!("RMAX"), 16);
+/// experiments: 1 direct jumps inside a region, 2 jumps through registers, 4 registers of loops in locals
+/// samples of an exit between two pages that put them into one region
+pub static mut RMIN: u32 = env_or(option_env!("RMIN"), 2);
+pub static mut RMODE: u32 = env_or(option_env!("RMODE"), 7);
+/// set by a module whose exit got hot: the address of its page
+pub static mut WANT: u64 = 0;
+
+/// triggers, regions made, their pages, their bytes, not made, nothing new
+pub static mut RSTAT: [u32; 8] = [0; 8];
+static mut NEXT_RID: u32 = 1;
+pub const MAX_PAGES: usize = 32;
+/// how often a page is compiled into a region at most
+const RTRIES: u16 = 4;
+
+/// The region of a page slot: its id (0: none), the number of the page in it * 1024, and
+/// how often the page was compiled into a region.
+#[repr(C)]
+pub struct Reg {
+    pub rid: u32,
+    pub gk: u16,
+    pub tries: u16,
+}
+#[inline(always)]
+pub unsafe fn reg(slot: usize) -> *mut Reg {
+    (REG_TAB as usize + slot * 8) as *mut Reg
+}
+
+/// What the analysis found in a page.
+#[repr(C)]
+struct Ana {
+    /// 2: a block starts at the instruction
+    leader: [u8; 1024],
+    /// the number of that block in the module
+    bidx: [u16; 1024],
+    dec: [bool; 1024],
+    unsup: [bool; 1024],
+    /// the block goes on after the instruction
+    next: [bool; 1024],
+    ok: [bool; 1024],
+    /// the registers that the instruction writes
+    xw: [u32; 1024],
+}
+#[inline(always)]
+unsafe fn ana(k: usize) -> *mut Ana {
+    (REG_ANA as usize + k * core::mem::size_of::<Ana>()) as *mut Ana
+}
+const _: () = assert!(core::mem::size_of::<Ana>() * MAX_PAGES <= (REG_EDGES - REG_ANA) as usize);
+
+/// a page of the module that is made
+#[derive(Clone, Copy)]
+struct RPage {
+    slot: u16,
+    /// host address of the page
+    host: u32,
+    cells: u32,
+    /// where the page is in the address space that runs (regions only)
+    vbase: u64,
+}
 
 /// first slot of the modules in the table of the CPU
 pub const SLOT_BASE: u32 = 4096;
 const PROBE_SLOT: u32 = SLOT_BASE + pages::SLOTS as u32;
 const MAX_BLOCK: usize = 48;
 const BODY: u32 = JIT_BUF + 0x2000;
-const BODY_LIMIT: u32 = JIT_BUF_END - 0x1_0000;
+const BODY_LIMIT: u32 = if cfg!(feature = "dbg") { 0x00f0_0000 } else { JIT_BUF_END } - 0x1_0000;
 
 // locals
 const L_R: u32 = 0;
@@ -94,7 +170,12 @@ const S0: u32 = 67;
 const S1: u32 = 68;
 const L_V: u32 = 70;
 const VT0: u32 = 102;
-const N_LOCALS: usize = (VT0 + 2) as usize;
+/// regions: the number of the current page * 1024 (an i32)
+const GK: u32 = 104;
+/// the fourth parameter: the address that the module below waits for (the return address
+/// of the call of the program that called this module), 0 if none waits
+const RETP: u32 = 105;
+const N_LOCALS: usize = (RETP + 1) as usize;
 const RK_RET: u32 = 1;
 const RK_CALL: u32 = 2;
 /// A call of the program is a call of the module of its target up to this depth, so that
@@ -162,6 +243,13 @@ struct Jit {
     lmap: [u8; N_LOCALS],
     ltype: [u8; N_LOCALS],
     nloc: u8,
+    /// parameters of the function
+    np: u8,
+    /// the module is a region: its id, its pages and the one that is compiled now
+    rid: u32,
+    nk: usize,
+    kcur: usize,
+    pg: [RPage; MAX_PAGES],
 }
 
 struct Group {
@@ -225,6 +313,10 @@ fn mem_form(op: Op, insn: u32) -> Option<(u32, i32, i32, bool, i32, u32)> {
 }
 
 impl Jit {
+    fn new() -> Jit {
+        const NONE: RPage = RPage { slot: 0, host: 0, cells: CELLS, vbase: 0 };
+        Jit { p: BODY as *mut u8, page: 0, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0, gl: [0; 1024], gd: [0; 1024], gh: [0; 1024], led: [0; 2], call: false, cells: CELLS, lmap: [0; N_LOCALS], ltype: [0; N_LOCALS], nloc: 4, np: 4, rid: 0, nk: 1, kcur: 0, pg: [NONE; MAX_PAGES] }
+    }
     #[inline(always)]
     unsafe fn b(&mut self, v: u8) {
         *self.p = v;
@@ -261,6 +353,9 @@ impl Jit {
         if l < L_X {
             return l;
         }
+        if l == RETP {
+            return 3;
+        }
         if self.lmap[l as usize] == 0 {
             self.lmap[l as usize] = self.nloc;
             self.ltype[self.nloc as usize] = if l < NZ {
@@ -271,8 +366,10 @@ impl Jit {
                 0x7c
             } else if l < L_V {
                 0x7d
-            } else {
+            } else if l < GK {
                 0x7b
+            } else {
+                0x7f
             };
             self.nloc += 1;
         }
@@ -458,7 +555,7 @@ impl Jit {
         self.c32(kind);
         self.c32(crypto_helper as *const () as usize as u32);
         self.b(0x11);
-        self.u(0);
+        self.u(1);
         self.u(0);
         self.bail_if();
         if v {
@@ -529,12 +626,201 @@ impl Jit {
             self.c64(t as u64 * 4);
             self.b(0x7c);
             self.set(NPC);
+            if self.rid != 0 {
+                self.region_jump(t as i64);
+            }
             if self.call {
                 self.call_exit();
             }
             self.predict();
             self.br_exit();
         }
+    }
+    /// A jump to the instruction `t` of this page (below 0 or above 1023: of a page before
+    /// or after it) of a region, the pc is in NPC. If the target is a block of the region,
+    /// and at run time the page there is still the page that was compiled, it is a `br`:
+    /// nothing is stored, the registers and the flags stay where they are. Else the code
+    /// that follows leaves the module.
+    unsafe fn region_jump(&mut self, t: i64) {
+        let (d, ti) = (t.div_euclid(1024), t.rem_euclid(1024) as usize);
+        let vb = self.pg[self.kcur].vbase;
+        if d == 0 || vb == 0 || RMODE & 1 == 0 || (self.call && RMODE & 2 == 0) {
+            return;
+        }
+        let vt = vb.wrapping_add((d * 4096) as u64);
+        let Some(kt) = (0..self.nk).find(|&k| self.pg[k].vbase == vt) else { return };
+        if (*ana(kt)).leader[ti] != 2 {
+            return;
+        }
+        let tb = (*ana(kt)).bidx[ti] as u32;
+        let slot = self.pg[kt].slot as u32;
+        // the page is in the TLB of code with its slot, and the slot is still of this region
+        self.c32(&raw const mmu::XTLB as u32);
+        self.mem(0x28, 2, 0);
+        self.get(NPC);
+        self.c64(12);
+        self.b(0x88);
+        self.b(0xa7);
+        self.c32(mmu::XTLB_MASK as u32);
+        self.b(0x71);
+        self.c32(5);
+        self.b(0x74);
+        self.b(0x6a);
+        self.tee(E);
+        self.mem(0x29, 3, 16);
+        self.get(NPC);
+        self.c64(12);
+        self.b(0x88);
+        self.b(0x51);
+        self.get(E);
+        self.mem(0x28, 2, 28);
+        self.c32(slot + 1);
+        self.b(0x46);
+        self.b(0x71);
+        self.c32(REG_TAB + slot * 8);
+        self.mem(0x28, 2, 0);
+        self.c32(self.rid);
+        self.b(0x46);
+        self.b(0x71);
+        if tb <= self.k {
+            // a jump back: out of budget or something pending leaves
+            self.get(L_LEFT);
+            self.c32(0);
+            self.b(0x4a);
+            self.b(0x71);
+            self.c32(&raw const crate::INFO.pending as u32);
+            self.mem(0x28, 2, 0);
+            self.b(0x45);
+            self.b(0x71);
+        }
+        self.if_();
+        self.dbg(7);
+        self.get(NPC);
+        self.c64(!0xfff);
+        self.b(0x83);
+        self.set(PBASE);
+        self.c32((kt as u32) << 10);
+        self.set(GK);
+        if tb > self.k {
+            let d = self.extra + tb - self.k - 1;
+            self.br(d);
+        } else {
+            self.c32(ti as u32);
+            self.set(L_IDX);
+            self.br_top();
+        }
+        self.end();
+    }
+    /// The same for a jump through a register (BR, BLR, RET; the pc is in NPC): the
+    /// page of the target is looked up among the pages of the region. A call inside a
+    /// region is a jump, so its return is one too.
+    unsafe fn region_dyn(&mut self, ret: bool) {
+        self.get(L_LEFT);
+        self.c32(0);
+        self.b(0x4a);
+        self.c32(&raw const crate::INFO.pending as u32);
+        self.mem(0x28, 2, 0);
+        self.b(0x45);
+        self.b(0x71);
+        if ret {
+            // not a return that the module below waits for: that one leaves
+            self.get(NPC);
+            self.get(RETP);
+            self.b(0x52);
+            self.b(0x71);
+        }
+        self.if_();
+        // in this page
+        self.get(NPC);
+        self.get(PBASE);
+        self.b(0x85);
+        self.c64(!0xffc);
+        self.b(0x83);
+        self.b(0x50);
+        self.if_();
+        self.get(NPC);
+        self.b(0xa7);
+        self.c32(2);
+        self.b(0x76);
+        self.c32(1023);
+        self.b(0x71);
+        self.tee(L_IDX);
+        self.set(BS);
+        self.br_top();
+        self.end();
+        // another page: in the TLB of code, with a slot of this region, and a block
+        // starts at the instruction
+        self.c32(&raw const mmu::XTLB as u32);
+        self.mem(0x28, 2, 0);
+        self.get(NPC);
+        self.c64(12);
+        self.b(0x88);
+        self.b(0xa7);
+        self.c32(mmu::XTLB_MASK as u32);
+        self.b(0x71);
+        self.c32(5);
+        self.b(0x74);
+        self.b(0x6a);
+        self.tee(E);
+        self.mem(0x29, 3, 16);
+        self.get(NPC);
+        self.c64(12);
+        self.b(0x88);
+        self.b(0x51);
+        self.get(NPC);
+        self.b(0xa7);
+        self.c32(3);
+        self.b(0x71);
+        self.b(0x45);
+        self.b(0x71);
+        self.if_();
+        self.get(E);
+        self.mem(0x28, 2, 28);
+        self.tee(H);
+        self.if_();
+        self.get(H);
+        self.c32(3);
+        self.b(0x74);
+        self.tee(E);
+        self.mem(0x28, 2, REG_TAB - 8);
+        self.c32(self.rid);
+        self.b(0x46);
+        self.get(NPC);
+        self.b(0xa7);
+        self.c32(0xffc);
+        self.b(0x71);
+        self.c32(1);
+        self.b(0x76);
+        self.get(H);
+        self.c32(11);
+        self.b(0x74);
+        self.b(0x6a);
+        self.mem(0x2f, 1, PAGE_OPS - 2048);
+        self.c32(Op::Jit as u32);
+        self.b(0x46);
+        self.b(0x71);
+        self.if_();
+        self.dbg(7);
+        self.get(E);
+        self.mem(0x2f, 1, REG_TAB - 8 + 4);
+        self.set(GK);
+        self.get(NPC);
+        self.c64(!0xfff);
+        self.b(0x83);
+        self.set(PBASE);
+        self.get(NPC);
+        self.b(0xa7);
+        self.c32(2);
+        self.b(0x76);
+        self.c32(1023);
+        self.b(0x71);
+        self.tee(L_IDX);
+        self.set(BS);
+        self.br_top();
+        self.end();
+        self.end();
+        self.end();
+        self.end();
     }
     /// Before an exit to another page: the cell that says where it went the last time.
     /// Every module is an instance of its own, and the instance and the memory of the
@@ -547,6 +833,27 @@ impl Jit {
     /// keeps the compiled code of a module for the next module of the same bytes (the
     /// next pod of the same image).
     unsafe fn predict(&mut self) {
+        if cfg!(feature = "dbg") {
+            // the trace of exits: from (page, instruction), to (the pc), the kind of jump
+            let kind = match decode(self.word(self.cur)) {
+                Op::Ret => 1,
+                Op::Bl => 2,
+                Op::Br => 3,
+                Op::Blr => 4,
+                _ => 0,
+            };
+            self.c32((self.page >> 12) << 10 | self.cur as u32);
+            self.get(NPC);
+            self.c64(2);
+            self.b(0x88);
+            self.b(0xa7);
+            self.c32(kind);
+            self.c32(edge as *const () as usize as u32);
+            self.b(0x11);
+            self.u(1);
+            self.u(0);
+            self.b(0x1a);
+        }
         self.c32(self.cells + ((self.cur as u32).wrapping_mul(0x9e37_79b1) >> 24) * 4);
         self.set(CELL);
     }
@@ -561,6 +868,21 @@ impl Jit {
     }
     /// The pc is the i64 on the stack: goes on there, inside the module if it can.
     unsafe fn goto_dyn(&mut self, op: Op) {
+        if self.rid != 0 && RMODE & 2 != 0 {
+            self.set(NPC);
+            self.region_dyn(op == Op::Ret);
+            match op {
+                Op::Ret => {
+                    self.c32(RK_RET);
+                    self.set(RK);
+                }
+                Op::Blr => self.call_exit(),
+                _ => {}
+            }
+            self.predict();
+            self.br_exit();
+            return;
+        }
         self.tee(NPC);
         self.get(PBASE);
         self.b(0x85);
@@ -579,8 +901,9 @@ impl Jit {
             // a call and its return are a call and a return of modules, also in one page
             match op {
                 Op::Ret => {
-                    self.get(DEPTH);
-                    self.b(0x45);
+                    self.get(NPC);
+                    self.get(RETP);
+                    self.b(0x52);
                     self.b(0x71);
                 }
                 Op::Blr => {
@@ -621,11 +944,15 @@ impl Jit {
     /// a direct jump to pc + off
     unsafe fn jump(&mut self, off: i64) {
         let t = self.cur as i64 + off / 4;
-        if (0..1024).contains(&t) && !(self.call && CHAIN) {
+        if (0..1024).contains(&t) && (!(self.call && CHAIN) || (self.rid != 0 && RMODE & 2 != 0 && self.leader[t as usize] == 2)) {
+            // (a call inside a page of a region is a jump, as all calls inside a region)
             self.goto(t as usize, t as usize <= self.cur);
         } else {
             self.pcrel(off);
             self.set(NPC);
+            if self.rid != 0 {
+                self.region_jump(t);
+            }
             if self.call {
                 self.call_exit();
             }
@@ -2198,7 +2525,7 @@ impl Jit {
                 self.c32(kind);
                 self.c32(crypto_helper as *const () as usize as u32);
                 self.b(0x11);
-                self.u(0);
+                self.u(1);
                 self.u(0);
                 self.bail_if();
                 self.get(L_R);
@@ -3149,6 +3476,11 @@ impl Jit {
             self.c32(1023);
             self.b(0x71);
             self.set(L_IDX);
+            if self.rid != 0 {
+                self.b(0x20);
+                self.u(4);
+                self.set(GK);
+            }
             if self.fp {
                 // the code of this module is for the default FPCR
                 self.get(L_R);
@@ -3177,7 +3509,7 @@ impl Jit {
         }
         let code_end = self.p as u32;
         self.p = JIT_BUF as *mut u8;
-        let (mut groups, mut i) = (0, L_X as usize);
+        let (mut groups, mut i) = (0, self.np as usize);
         while i < self.nloc as usize {
             groups += 1;
             let t = self.ltype[i];
@@ -3186,7 +3518,7 @@ impl Jit {
             }
         }
         self.u(groups);
-        i = L_X as usize;
+        i = self.np as usize;
         while i < self.nloc as usize {
             let (t, from) = (self.ltype[i], i);
             while i < self.nloc as usize && self.ltype[i] == t {
@@ -3201,26 +3533,87 @@ impl Jit {
         core::ptr::copy(JIT_BUF as *const u8, (BODY - pro) as *mut u8, pro as usize);
         let func = pro + (body_end as u32 - BODY);
         let leb = |v: u32| (32 - (v | 1).leading_zeros() + 6) / 7;
-        const HEAD: [u8; 61] = [
-            0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // magic, version
-            1, 8, 1, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, // type (i32, i32, i32) -> i32
-            2, 29, 2, 3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0, // import env.memory
-            3, b'e', b'n', b'v', 5, b't', b'a', b'b', b'l', b'e', 1, 0x70, 0, 0, // and env.table
-            3, 2, 1, 0, // function
-            7, 5, 1, 1, b'f', 0, 0, // export "f"
-            10, // code
-        ];
-        let hlen = HEAD.len() as u32 + leb(1 + leb(func) + func) + 1 + leb(func);
-        let start = BODY - pro - hlen;
-        self.p = start as *mut u8;
-        for x in HEAD {
+        // a region: one function per page behind the code, which calls the first with the
+        // number of its page
+        self.p = body_end;
+        let nw = if self.rid != 0 { self.nk as u32 } else { 0 };
+        for k in 0..nw {
+            let at = self.p;
+            self.b(0);
+            self.b(0);
+            for l in 0..4 {
+                self.b(0x20);
+                self.b(l);
+            }
+            self.c32(k << 10);
+            self.b(0x12);
+            self.b(0);
+            self.b(0x0b);
+            *at = (self.p as usize - at as usize - 1) as u8;
+        }
+        let end = self.p;
+        let wrappers = end as u32 - body_end as u32;
+        // what is before the code, written at JIT_BUF and then put in front of it
+        self.p = JIT_BUF as *mut u8;
+        for x in [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0] {
             self.b(x);
         }
-        self.u(1 + leb(func) + func);
-        self.b(1);
+        // types: a module (regs, index | depth, budget, return address) -> budget, a
+        // function of the CPU (i32, i32, i32) -> i32, and the function of a region, which
+        // also gets the number of the page
+        for x in [1, if nw == 0 { 16 } else { 25 }, if nw == 0 { 2 } else { 3 }, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7e, 1, 0x7f, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f] {
+            self.b(x);
+        }
+        if nw != 0 {
+            for x in [0x60, 5, 0x7f, 0x7f, 0x7f, 0x7e, 0x7f, 1, 0x7f] {
+                self.b(x);
+            }
+        }
+        const IMPORTS: [u8; 31] = [
+            2, 29, 2, 3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0, // import env.memory
+            3, b'e', b'n', b'v', 5, b't', b'a', b'b', b'l', b'e', 1, 0x70, 0, 0, // and env.table
+        ];
+        for x in IMPORTS {
+            self.b(x);
+        }
+        if nw == 0 {
+            // function, export "f"
+            for x in [3, 2, 1, 0, 7, 5, 1, 1, b'f', 0, 0] {
+                self.b(x);
+            }
+        } else {
+            self.b(3);
+            self.u(nw + 2);
+            self.u(nw + 1);
+            self.b(2);
+            for _ in 0..nw {
+                self.b(0);
+            }
+            for x in [7, 5, 1, 1, b'f', 0, 1] {
+                self.b(x);
+            }
+            // the functions of the pages go into the table of the CPU, at their slots
+            // (a slot of the table is 4096..8191: two bytes as a constant)
+            self.b(9);
+            self.u(1 + nw * 7);
+            self.u(nw);
+            for k in 0..nw as usize {
+                self.b(0);
+                self.c32(SLOT_BASE + self.pg[k].slot as u32);
+                self.b(0x0b);
+                self.b(1);
+                self.u(k as u32 + 1);
+            }
+        }
+        self.b(10);
+        self.u(1 + leb(func) + func + wrappers);
+        self.b(nw as u8 + 1);
         self.u(func);
-        self.p = body_end;
-        (start, body_end as u32 - start)
+        let hlen = self.p as u32 - JIT_BUF;
+        let start = BODY - pro - hlen;
+        core::ptr::copy(JIT_BUF as *const u8, start as *mut u8, hlen as usize);
+        self.p = end;
+        (start, end as u32 - start)
     }
 }
 
@@ -3242,25 +3635,29 @@ impl Jit {
     /// for a jump, as a call for a call of the program, and a return of the program
     /// returns to the module that called.
     unsafe fn chain(&mut self) {
-        // a return: the module that called checks where it went
+        // A return to the address that the module below waits for: it goes on there. A
+        // return to another place (a call inside a region is a jump, a function may
+        // return for its caller) is a jump, and the modules below stay.
         self.get(RK);
         self.c32(RK_RET);
         self.b(0x46);
-        self.get(DEPTH);
-        self.c32(0);
-        self.b(0x47);
-        self.b(0x71);
         self.if_();
-        self.get(DEPTH);
-        self.c32(64);
-        self.b(0x49);
+        self.get(NPC);
+        self.get(RETP);
+        self.b(0x51);
         self.if_();
         self.dbg(0);
         self.get(L_LEFT);
         self.b(0x0f);
         self.end();
+        // (the return of a call that was a jump)
         self.get(DEPTH);
         self.c32(64);
+        self.c32(0);
+        self.get(DEPTH);
+        self.c32(64);
+        self.b(0x4f);
+        self.b(0x1b);
         self.b(0x6b);
         self.set(DEPTH);
         self.end();
@@ -3364,6 +3761,12 @@ impl Jit {
         self.b(0x74);
         self.b(0x72);
         self.get(L_LEFT);
+        self.get(PBASE);
+        self.get(RI);
+        self.c32(2);
+        self.b(0x74);
+        self.b(0xad);
+        self.b(0x7c);
         self.get(PRED);
         self.c32(SLOT_BASE - 1);
         self.b(0x6a);
@@ -3442,6 +3845,7 @@ impl Jit {
         self.b(0x74);
         self.b(0x72);
         self.get(L_LEFT);
+        self.get(RETP);
         self.get(PRED);
         self.c32(SLOT_BASE - 1);
         self.b(0x6a);
@@ -3450,6 +3854,15 @@ impl Jit {
         self.u(0);
         self.end();
         self.end();
+        if RLIMIT != 0 {
+            // The budget is used up at this exit: a sample of the exits of modules, taken
+            // by the time they use. `run_modules` counts it for the two pages and makes a
+            // region of pages that exchange many.
+            self.b(0x05);
+            self.c32(&raw const WANT as u32);
+            self.get(PBASE);
+            self.mem(0x37, 3, 0);
+        }
         self.end();
     }
     /// Finds the groups of accesses in the block that starts at `l`. `xw` has the registers
@@ -3537,6 +3950,43 @@ impl Jit {
     }
 }
 
+/// dbg: counts the exits of modules by (page, page of the target, kind) in a hash table
+/// that a test tool reads out of the memory.
+pub const EDGES: u32 = 0x00f0_0000;
+extern "C" fn edge(from: u32, to: u32, kind: i32) -> i32 {
+    unsafe {
+        // `to` is the pc >> 2 (its low 32 bits; user addresses of 48 bits lose their top)
+        let x = mmu::XTLB.add((to >> 10) as usize & mmu::XTLB_MASK);
+        let mut tp = 0u32;
+        let mut k = kind as u32;
+        if (*x).x as u32 & 0x3f_ffff == to >> 10 {
+            let host = (to << 2 & !0xfff).wrapping_add((*x).addend);
+            tp = host >> 12;
+            let s = (*x).pad as usize;
+            if s != 0 && (*pages::meta(s - 1)).key == host + 1 && *pages::ops(s - 1).add(to as usize & 1023) == Op::Jit as u16 {
+                k |= 8;
+            }
+        }
+        let key = ((from >> 10) as u64) << 24 | (tp as u64) << 4 | k as u64 | 1 << 62;
+        let t = EDGES as *mut [u64; 2];
+        let mut h = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48) as usize;
+        loop {
+            let e = t.add(h);
+            if (*e)[0] == key {
+                (*e)[1] += 1;
+                break;
+            }
+            if (*e)[0] == 0 {
+                (*e)[0] = key;
+                (*e)[1] = 1;
+                break;
+            }
+            h = (h + 1) & 0xffff;
+        }
+        0
+    }
+}
+
 /// What a module leaves to the code of the interpreter (AES, SHA, CRC32, the rest of FP
 /// and AdvSIMD): 0, or 1 for an instruction that the interpreter must refuse.
 extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
@@ -3567,7 +4017,7 @@ extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
 
 /// Asks the host: is there a fused multiply-add in wasm (relaxed SIMD), are there tail calls?
 pub unsafe fn init() {
-    let mut j = Jit { p: BODY as *mut u8, page: 0, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0, gl: [0; 1024], gd: [0; 1024], gh: [0; 1024], led: [0; 2], call: false, cells: CELLS, lmap: [0; N_LOCALS], ltype: [0; N_LOCALS], nloc: L_X as u8 };
+    let mut j = Jit::new();
     let x = (1.0f64 + 1.0 / (1u64 << 30) as f64).to_le_bytes();
     let y = (-(1.0f64 + 1.0 / (1u64 << 29) as f64)).to_le_bytes();
     let mut v = [0u8; 16];
@@ -3590,8 +4040,8 @@ pub unsafe fn init() {
     let (start, len) = j.assemble(false);
     FUSED = 0;
     if crate::jit(start, len, PROBE_SLOT) != 0 {
-        let f: extern "C" fn(u32, u32, i32) -> i32 = core::mem::transmute(PROBE_SLOT as usize);
-        FUSED = f(0, 0, 0) as u32;
+        let f: extern "C" fn(u32, u32, i32, u64) -> i32 = core::mem::transmute(PROBE_SLOT as usize);
+        FUSED = f(0, 0, 0, 0) as u32;
     }
     // tail calls: a module with one that never runs must compile and run
     j.p = BODY as *mut u8;
@@ -3600,6 +4050,7 @@ pub unsafe fn init() {
     j.get(0);
     j.get(1);
     j.get(2);
+    j.get(RETP);
     j.c32(PROBE_SLOT);
     j.b(0x13);
     j.u(0);
@@ -3610,34 +4061,46 @@ pub unsafe fn init() {
     let (start, len) = j.assemble(false);
     CHAIN = false;
     if crate::jit(start, len, PROBE_SLOT) != 0 {
-        let f: extern "C" fn(u32, u32, i32) -> i32 = core::mem::transmute(PROBE_SLOT as usize);
-        CHAIN = f(0, 0, 0) == 1;
+        let f: extern "C" fn(u32, u32, i32, u64) -> i32 = core::mem::transmute(PROBE_SLOT as usize);
+        CHAIN = f(0, 0, 0, 0) == 1;
     }
 }
 
-/// Compiles the page of a slot: the blocks of instructions that ran.
-pub unsafe fn compile(slot: usize) {
-    let pm = pages::meta(slot);
-    let ops = pages::ops(slot);
-    let ent = pages::entries(slot);
-    let mut j = Jit { p: BODY as *mut u8, page: (*pm).key - 1, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0, gl: [0; 1024], gd: [0; 1024], gh: [0; 1024], led: [0; 2], call: false, cells: CELLS, lmap: [0; N_LOCALS], ltype: [0; N_LOCALS], nloc: L_X as u8 };
-    // 1024 groups of cells, found by 64 words of the page
+/// the 256 cells of a page: one of 1024 groups, found by 64 words of the page
+unsafe fn cells_of(host: u32) -> u32 {
     let mut h = 0x811c_9dc5u32;
     for i in 0..64 {
-        h = (h ^ j.word(i * 16 + (i & 15))).wrapping_mul(0x0100_0193);
+        h = (h ^ *((host as usize + (i * 16 + (i & 15)) * 4) as *const u32)).wrapping_mul(0x0100_0193);
         h ^= h >> 15;
     }
-    j.cells = CELLS + ((h >> 10) & 1023) * 1024;
-    let mut dec = [false; 1024];
-    let mut unsup = [false; 1024];
+    CELLS + ((h >> 10) & 1023) * 1024
+}
+
+/// Finds the blocks of page `k` of the module (the instructions that ran, cut at the
+/// targets of jumps): their number and the registers of its short loops. Leaves what it
+/// found in `ana(k)`.
+unsafe fn analyse(j: &mut Jit, k: usize) -> (usize, u32) {
+    let slot = j.pg[k].slot as usize;
+    let ops = pages::ops(slot);
+    let ent = pages::entries(slot);
+    let a = &mut *ana(k);
+    j.page = j.pg[k].host;
+    j.pg[k].cells = cells_of(j.page);
+    j.cells = j.pg[k].cells;
+    j.leader = [0; 1024];
+    j.global = !0;
+    let dec = &mut a.dec;
+    let unsup = &mut a.unsup;
     let mut xm = [0u32; 1024];
-    let mut xw = [0u32; 1024];
-    let mut next = [false; 1024];
-    let mut ok = [false; 1024];
-    (*pm).hot = 0;
-    (*pm).limit = (*pm).limit.saturating_mul(4);
+    let xw = &mut a.xw;
+    let next = &mut a.next;
+    let ok = &mut a.ok;
     for i in 0..1024 {
         dec[i] = FORCE || *ops.add(i) != 0;
+        unsup[i] = false;
+        xw[i] = 0;
+        next[i] = false;
+        ok[i] = false;
     }
     // leaders: where a jump went, the targets of jumps, what comes after a jump or after
     // an instruction that is not compiled
@@ -3708,14 +4171,10 @@ pub unsafe fn compile(slot: usize) {
         }
         run += 1;
     }
-    if n == 0 {
-        (*pm).limit = u32::MAX;
-        return;
-    }
     // the registers of short loops: of the instructions from the target of a jump back to
     // it. They are read at every entry of the module and written at every exit, also when
     // the loop does not run, and most visits of a page are short.
-    j.global = 0;
+    let mut global = 0;
     for i in 0..1024 {
         if !dec[i] || unsup[i] {
             continue;
@@ -3731,18 +4190,26 @@ pub unsafe fn compile(slot: usize) {
         if t >= 0 && t <= i as i64 && i as i64 - t <= LOOP_SPAN && j.leader[t as usize] == 2 {
             for k in t as usize..=i {
                 if dec[k] && !unsup[k] {
-                    j.global |= xm[k];
+                    global |= xm[k];
                 }
             }
         }
     }
+    a.leader = j.leader;
+    (n, global)
+}
+
+/// The code of the function, for the pages that `analyse` saw: `n` blocks in all, `global`
+/// the registers that live in locals. False if it does not fit.
+unsafe fn build(j: &mut Jit, n: usize, global: u32) -> bool {
+    j.global = global;
     j.xmask = 0;
     j.xwritten = 0;
     j.vmask = 0;
     j.vwritten = 0;
     j.fp = false;
     j.lmap = [0; N_LOCALS];
-    j.nloc = L_X as u8;
+    j.nloc = j.np;
     j.p = BODY as *mut u8;
     j.extra = 0;
     // loop again (after a call), block exit, loop top, block default, one block per
@@ -3755,62 +4222,88 @@ pub unsafe fn compile(slot: usize) {
         j.b(0x02);
         j.b(0x40);
     }
-    // the table covers the instructions from the first block to the last
-    let lo = (0..1024).find(|&i| j.leader[i] == 2).unwrap_or(0);
-    let hi = (0..1024).rfind(|&i| j.leader[i] == 2).unwrap_or(0);
-    j.get(L_IDX);
-    if lo != 0 {
-        j.c32(lo as u32);
-        j.b(0x6b);
-    }
-    j.b(0x0e);
-    j.u((hi - lo + 1) as u32);
+    // the numbers of the blocks, page by page
     let mut k = 0;
-    for i in lo..=hi {
-        if j.leader[i] == 2 {
-            j.bidx[i] = k as u16;
-            j.u(k);
-            k += 1;
-        } else {
-            j.u(n as u32);
+    for p in 0..j.nk {
+        let a = &mut *ana(p);
+        for i in 0..1024 {
+            if a.leader[i] == 2 {
+                a.bidx[i] = k;
+                k += 1;
+            }
+        }
+    }
+    j.get(L_IDX);
+    if j.rid != 0 {
+        // a region: 1024 entries per page
+        j.get(GK);
+        j.b(0x72);
+        j.b(0x0e);
+        j.u(j.nk as u32 * 1024);
+        for p in 0..j.nk {
+            let a = &*ana(p);
+            for i in 0..1024 {
+                j.u(if a.leader[i] == 2 { a.bidx[i] as u32 } else { n as u32 });
+            }
+        }
+    } else {
+        // the table covers the instructions from the first block to the last
+        let a = &*ana(0);
+        let lo = (0..1024).find(|&i| a.leader[i] == 2).unwrap_or(0);
+        let hi = (0..1024).rfind(|&i| a.leader[i] == 2).unwrap_or(0);
+        if lo != 0 {
+            j.c32(lo as u32);
+            j.b(0x6b);
+        }
+        j.b(0x0e);
+        j.u((hi - lo + 1) as u32);
+        for i in lo..=hi {
+            j.u(if a.leader[i] == 2 { a.bidx[i] as u32 } else { n as u32 });
         }
     }
     j.u(n as u32);
     let mut k = 0;
-    for l in 0..1024 {
-        if j.leader[l] != 2 {
-            continue;
-        }
-        j.b(0x0b);
-        j.outer = (n - 1 - k) as u32;
-        j.k = k as u32;
-        j.fl = None;
-        j.loaded = 0;
-        j.start = l;
-        j.led = [0; 2];
-        j.plan(l, &ok, &xw, &next);
-        j.c32(l as u32);
-        j.set(BS);
-        let mut i = l;
-        loop {
-            if i >= 1024 || !dec[i] || unsup[i] || (i != l && j.leader[i] != 0) {
-                j.cur = i - 1;
-                j.count();
-                if !(i < 1024 && j.leader[i] == 2) {
-                    j.goto(i, false);
+    for p in 0..j.nk {
+        let a = &*ana(p);
+        j.kcur = p;
+        j.page = j.pg[p].host;
+        j.cells = j.pg[p].cells;
+        j.leader = a.leader;
+        j.bidx = a.bidx;
+        for l in 0..1024 {
+            if j.leader[l] != 2 {
+                continue;
+            }
+            j.b(0x0b);
+            j.outer = (n - 1 - k) as u32;
+            j.k = k as u32;
+            j.fl = None;
+            j.loaded = 0;
+            j.start = l;
+            j.led = [0; 2];
+            j.plan(l, &a.ok, &a.xw, &a.next);
+            j.c32(l as u32);
+            j.set(BS);
+            let mut i = l;
+            loop {
+                if i >= 1024 || !a.dec[i] || a.unsup[i] || (i != l && j.leader[i] != 0) {
+                    j.cur = i - 1;
+                    j.count();
+                    if !(i < 1024 && j.leader[i] == 2) {
+                        j.goto(i, false);
+                    }
+                    break;
                 }
-                break;
+                j.cur = i;
+                match j.insn(j.word(i)) {
+                    Done::Next => i = j.cur + 1,
+                    _ => break,
+                }
             }
-            j.cur = i;
-            match j.insn(j.word(i)) {
-                Done::Next => i = j.cur + 1,
-                _ => break,
+            k += 1;
+            if j.p as u32 > BODY_LIMIT {
+                return false;
             }
-        }
-        k += 1;
-        if j.p as u32 > BODY_LIMIT {
-            (*pm).limit = u32::MAX;
-            return;
         }
     }
     // the default: the interpreter runs the instruction at idx
@@ -3868,24 +4361,284 @@ pub unsafe fn compile(slot: usize) {
     j.b(0x0b);
     j.b(0x00);
     j.b(0x0b);
+    true
+}
+
+/// The module is in the table: the entries of page `k` lead into it.
+unsafe fn mark(j: &Jit, k: usize) {
+    let slot = j.pg[k].slot as usize;
+    let ops = pages::ops(slot);
+    let a = &*ana(k);
+    let host = j.pg[k].host as usize;
+    for i in 0..1024 {
+        if *ops.add(i) == Op::Jit as u16 {
+            *ops.add(i) = decode(*((host + i * 4) as *const u32)) as u16;
+        }
+        if a.leader[i] == 2 {
+            *ops.add(i) = Op::Jit as u16;
+        }
+    }
+    let pm = pages::meta(slot);
+    (*pm).flags = (*pm).flags & !PAGE_FP | pages::PAGE_JIT | if j.fp { PAGE_FP } else { 0 };
+}
+
+/// Compiles the page of a slot: the blocks of instructions that ran.
+pub unsafe fn compile(slot: usize) {
+    let pm = pages::meta(slot);
+    let mut j = Jit::new();
+    j.pg[0].slot = slot as u16;
+    j.pg[0].host = (*pm).key - 1;
+    (*pm).hot = 0;
+    (*pm).limit = (*pm).limit.saturating_mul(4);
+    let (n, global) = analyse(&mut j, 0);
+    if n == 0 || !build(&mut j, n, global) {
+        (*pm).limit = u32::MAX;
+        return;
+    }
     let (start, len) = j.assemble(true);
     // the old entries are gone, the new ones lead into the module
+    let ops = pages::ops(slot);
     for i in 0..1024 {
         if *ops.add(i) == Op::Jit as u16 {
             *ops.add(i) = decode(j.word(i)) as u16;
         }
     }
+    (*reg(slot)).rid = 0;
     if crate::jit(start, len, SLOT_BASE + slot as u32) == 0 {
         (*pm).limit = u32::MAX;
         return;
     }
     MODULES += 1;
     MODULE_BYTES += len;
-    (*pm).flags = (*pm).flags & !PAGE_FP | pages::PAGE_JIT | if j.fp { PAGE_FP } else { 0 };
-    for i in 0..1024 {
-        if j.leader[i] == 2 {
-            *ops.add(i) = Op::Jit as u16;
+    mark(&j, 0);
+}
+
+/// sampled exits of each page since its last region
+static mut SAMP: [u16; pages::SLOTS] = [0; pages::SLOTS];
+const NEDGES: usize = 8192;
+static mut EDGES_USED: usize = 0;
+
+/// The slots of pages were given to other pages: the samples are of the old ones.
+pub unsafe fn forget_samples() {
+    core::ptr::write_bytes(REG_EDGES as *mut u8, 0, NEDGES * 8);
+    EDGES_USED = 0;
+    SAMP = [0; pages::SLOTS];
+}
+
+/// the slot of the page of code at an address, if the TLB of code has it
+unsafe fn slot_at(va: u64) -> Option<usize> {
+    let e = mmu::XTLB.add((va >> 12) as usize & mmu::XTLB_MASK);
+    if (*e).x != va >> 12 {
+        return None;
+    }
+    if (*e).pad != 0 {
+        return Some((*e).pad as usize - 1);
+    }
+    pages::find((va as u32 & !0xfff).wrapping_add((*e).addend))
+}
+
+/// A sampled exit of a module: from the page at `vbase` to `pc`. Counts it for the two
+/// pages, and after RLIMIT samples of a page makes a region around it.
+#[inline(never)]
+unsafe fn sample(vbase: u64, pc: u64) {
+    RSTAT[0] += 1;
+    if !CHAIN || RMODE & 8 != 0 {
+        return;
+    }
+    let Some(from) = slot_at(vbase) else { return };
+    if let Some(to) = slot_at(pc).filter(|&to| to != from) {
+        if EDGES_USED > NEDGES / 4 * 3 {
+            forget_samples();
         }
+        let key = 0x8000_0000 | (from as u32) << 12 | to as u32;
+        let t = REG_EDGES as *mut [u32; 2];
+        let mut h = (key.wrapping_mul(0x9e37_79b1) >> 19) as usize;
+        loop {
+            let e = t.add(h);
+            if (*e)[0] == key {
+                (*e)[1] += 1;
+                break;
+            }
+            if (*e)[0] == 0 {
+                *e = [key, 1];
+                EDGES_USED += 1;
+                break;
+            }
+            h = (h + 1) & (NEDGES - 1);
+        }
+    }
+    SAMP[from] += 1;
+    if SAMP[from] as u32 >= RLIMIT {
+        SAMP[from] = 0;
+        want(from);
+    }
+}
+
+/// Makes one function of the page `seed` and the pages that it exchanges jumps and calls
+/// with (and they with others), by the sampled exits, the most used first. A page that is
+/// in a region already brings its region along.
+#[inline(never)]
+unsafe fn want(seed: usize) {
+    let x = mmu::XTLB;
+    if (*pages::meta(seed)).flags & pages::PAGE_JIT == 0 || (*reg(seed)).tries >= RTRIES {
+        return;
+    }
+    let max = (RMAX as usize).clamp(1, MAX_PAGES);
+    let mut j = Jit::new();
+    let mut n = 0;
+    let mut inset = [false; pages::SLOTS];
+    let mut cand = [0u32; pages::SLOTS];
+    // where a page is in this address space: the entry of the TLB of code with its slot
+    let vbase_of = |slot: usize| -> u64 {
+        for i in 0..mmu::XTLB_SIZE {
+            let e = x.add(i);
+            if (*e).pad as usize == slot + 1 && (*e).x >> 36 == 0 {
+                return (*e).x << 12;
+            }
+        }
+        0
+    };
+    macro_rules! add {
+        ($s:expr) => {{
+            let s: usize = $s;
+            j.pg[n] = RPage { slot: s as u16, host: (*pages::meta(s)).key - 1, cells: 0, vbase: vbase_of(s) };
+            n += 1;
+            inset[s] = true;
+        }};
+    }
+    let members = |rid: u32, out: &mut [u16; MAX_PAGES]| -> usize {
+        let mut m = 0;
+        for s in 0..pages::used() {
+            if (*reg(s)).rid == rid && (*pages::meta(s)).key != 0 {
+                if m < MAX_PAGES {
+                    out[m] = s as u16;
+                }
+                m += 1;
+            }
+        }
+        m
+    };
+    let mut tmp = [0u16; MAX_PAGES];
+    let rid = (*reg(seed)).rid;
+    if rid != 0 {
+        let m = members(rid, &mut tmp);
+        if m >= max {
+            RSTAT[5] += 1;
+            return;
+        }
+        for i in 0..m {
+            add!(tmp[i] as usize);
+        }
+    } else {
+        add!(seed);
+    }
+    let n0 = n;
+    // the sampled exits: (from, to, count)
+    let min = RMIN.max(1);
+    let edges = REG_ANA as *mut [u32; 2];
+    let mut ne = 0;
+    for i in 0..NEDGES {
+        let [key, w] = *(REG_EDGES as *const [u32; 2]).add(i);
+        if w >= min {
+            *edges.add(ne) = [(key & 0x00ff_f000) << 4 | key & 0xfff, w];
+            ne += 1;
+        }
+    }
+    // a loop that calls into other pages ends its budget at its own jump back: the sample
+    // has no other page then, so the last targets of the exits of the seed stand in
+    if RMODE & 16 != 0 && !(0..ne).any(|i| { let st = (*edges.add(i))[0]; (st >> 16) as usize == seed || (st & 0xffff) as usize == seed }) {
+        let cells = cells_of((*pages::meta(seed)).key - 1) as *const u32;
+        for i in 0..256 {
+            let v = *cells.add(i) as usize;
+            if v != 0 && v <= pages::used() && v - 1 != seed {
+                *edges.add(ne) = [(seed as u32) << 16 | (v as u32 - 1), min];
+                ne += 1;
+            }
+        }
+    }
+    while n < max {
+        cand.fill(0);
+        for i in 0..ne {
+            let [st, w] = *edges.add(i);
+            let (s, t) = ((st >> 16) as usize, (st & 0xffff) as usize);
+            if inset[s] != inset[t] {
+                let o = if inset[s] { t } else { s };
+                cand[o] = cand[o].saturating_add(w);
+            }
+        }
+        let mut added = false;
+        loop {
+            let (mut best, mut bw) = (0, 0);
+            for s in 0..pages::used() {
+                if cand[s] > bw {
+                    bw = cand[s];
+                    best = s;
+                }
+            }
+            if bw < min {
+                break;
+            }
+            cand[best] = 0;
+            let pm = pages::meta(best);
+            if (*pm).key == 0 || (*pm).flags & pages::PAGE_JIT == 0 || (*reg(best)).tries >= RTRIES || vbase_of(best) == 0 {
+                continue;
+            }
+            let rid = (*reg(best)).rid;
+            if rid != 0 {
+                let m = members(rid, &mut tmp);
+                if n + m > max {
+                    continue;
+                }
+                for i in 0..m {
+                    add!(tmp[i] as usize);
+                }
+            } else {
+                add!(best);
+            }
+            added = true;
+            break;
+        }
+        if !added {
+            break;
+        }
+    }
+    if (n == n0 || n < 2) && !(max == 1 && rid == 0) {
+        RSTAT[5] += 1;
+        return;
+    }
+    j.nk = n;
+    j.np = 5;
+    j.nloc = 5;
+    j.rid = NEXT_RID;
+    NEXT_RID += 1;
+    let (mut blocks, mut global) = (0, 0);
+    for k in 0..n {
+        let (b, g) = analyse(&mut j, k);
+        blocks += b;
+        if RMODE & 4 != 0 {
+            global |= g;
+        }
+        (*reg(j.pg[k].slot as usize)).tries += 1;
+    }
+    if blocks == 0 || blocks > 60000 || !build(&mut j, blocks, global) {
+        RSTAT[4] += 1;
+        return;
+    }
+    let (start, len) = j.assemble(true);
+    if crate::jit(start, len, SLOT_BASE + j.pg[0].slot as u32) == 0 {
+        RSTAT[4] += 1;
+        return;
+    }
+    RSTAT[1] += 1;
+    RSTAT[2] += n as u32;
+    RSTAT[3] += len;
+    MODULES += 1;
+    MODULE_BYTES += len;
+    for k in 0..n {
+        mark(&j, k);
+        let r = reg(j.pg[k].slot as usize);
+        (*r).rid = j.rid;
+        (*r).gk = (k << 10) as u16;
     }
 }
 
@@ -3896,16 +4649,24 @@ pub unsafe fn run_modules(r: *mut crate::Regs, mut slot: usize, mut left: i32) -
     let tlb = mmu::XTLB;
     let mut pc = (*r).pc;
     loop {
-        let f: extern "C" fn(*mut crate::Regs, u32, i32) -> i32 = core::mem::transmute(SLOT_BASE as usize + slot);
+        let f: extern "C" fn(*mut crate::Regs, u32, i32, u64) -> i32 = core::mem::transmute(SLOT_BASE as usize + slot);
         let before = left;
-        left = f(r, (pc as u32 & 0xffc) >> 2, left);
+        left = f(r, (pc as u32 & 0xffc) >> 2, left, 0);
         if left < -(BAILED as i32 / 2) {
             left += BAILED as i32;
             BAIL = 1;
         }
         STAT[0] += 1;
         STAT[2] += (before - left) as u64;
+        if WANT != 0 {
+            let w = WANT;
+            WANT = 0;
+            sample(w, (*r).pc);
+        }
         if BAIL != 0 || left <= 0 || crate::INFO.pending != 0 {
+            if cfg!(feature = "dbg") {
+                RSTAT[if BAIL != 0 { 7 } else if left <= 0 { 6 } else { 5 }] += 1;
+            }
             return left;
         }
         pc = (*r).pc;

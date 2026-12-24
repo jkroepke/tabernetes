@@ -18,6 +18,12 @@ pub const PAGE_HT: u32 = 0x00b9_0000;
 pub const XTLB_BASE: u32 = 0x00ba_0000;
 /// 1024 x 256 cells of the JIT: the slot + 1 where an exit of a module went the last time
 pub const CELLS: u32 = 0x00c2_0000;
+/// the region of each page slot: 4096 x 8 bytes
+pub const REG_TAB: u32 = 0x00d2_0000;
+/// what the JIT found in the pages of the module that it makes: 32 x 12 KiB
+pub const REG_ANA: u32 = 0x00d2_8000;
+/// sampled exits of modules: 8192 x (from page, to page, count)
+pub const REG_EDGES: u32 = 0x00d9_0000;
 /// where the JIT writes a module
-pub const JIT_BUF: u32 = 0x00d2_0000;
+pub const JIT_BUF: u32 = 0x00da_0000;
 pub const JIT_BUF_END: u32 = 0x0100_0000;
