@@ -61,10 +61,14 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   from the stack pointer, 48 from another register, because such a group leaves the
   module when it crosses a page and its parts would not). A miss, and anything
   the JIT does not compile, is a bail: the module stores its registers, returns, and the
-  interpreter runs that one instruction. No slow-path calls, a module imports nothing but
-  the memory. Jumps back and indirect jumps check the budget and `pending`. Leaving the
-  page returns to `run_modules`, which looks the next page up in the code TLB and calls
-  its module through the table. FP in a module is the arithmetic of wasm with a check
+  interpreter runs that one instruction. No slow-path calls; a module imports the memory
+  and the table. Jumps back and indirect jumps check the budget and `pending`. At the
+  exit of a page the module does what `run_modules` does between two modules (no bail,
+  budget left, nothing pending, the page in the code TLB, its slot, a compiled block
+  there, FPCR) and calls the module of the next page itself, as a tail call
+  (`return_call_indirect`); when a check fails, or on a host without tail calls (a probe
+  at `a64_init()`), it returns to `run_modules`. AES and SHA call the function of the
+  interpreter through the table, with the registers they read stored first. FP in a module is the arithmetic of wasm with a check
   that the result is finite (else bail: NaNs, infinities and flags are the work of the
   soft float), and only while FPCR is 0. FMADD and FMLA use relaxed SIMD `madd` if a
   probe at `a64_init()` shows that it is fused, else they bail.
@@ -87,7 +91,7 @@ Not there or different:
   an address that is not mapped does nothing.
 - The JIT does not compile: SVC, MSR and MRS (but TPIDR_EL0, and the reads of DCZID_EL0
   and CTR_EL0), exclusive pairs, CASP and the signed and unsigned maximum and minimum of
-  the LSE atomics, CRC32, AES, SHA, FCCMP, FP16 arithmetic, FRINT*, structure loads of
+  the LSE atomics, CRC32, FCCMP, FP16 arithmetic, FRINT*, structure loads of
   AdvSIMD other than LD1 and ST1 of whole registers, TBL/TBX, and part of the AdvSIMD
   arithmetic (16 x 8-bit multiply, UZP/ZIP of some sizes, narrowing shifts other than
   SHRN, ADDV, pairwise FP). A block ends before such an instruction and the interpreter
@@ -96,8 +100,8 @@ Not there or different:
   `ldr h`, `uqsub h` and `str h`, the string functions of glibc around LD1, CMEQ with
   zero, SHRN, UMAXP and BIT. `JITSTAT=2` of `../test/pod-bench.mjs`
   (`a64_jit_stat(1000..)`) lists the instructions that a run did not compile.
-- One module per page: a call of a function in another page is a return to `run_modules`
-  and a call through the table (~17 ns). busybox runs 18-40 instructions per call.
+- One module per page: a call of a function in another page is a tail call through the
+  table after the checks of `run_modules`. busybox runs 18-40 instructions per call.
 - SVE, SME, PAC and BTI (NOPs), MTE, the crypto of ARMv8.2 (SHA3, SHA512, SM3/4): no.
 
 ## Tests
@@ -120,9 +124,61 @@ Not there or different:
   FRINT64), the alignment check of SP as a base register (SA0; here an unaligned SP just
   works), and exclusives with reserved fields.
 
+## Steps of the JIT (2026-12-24)
+
+Measured with `../test/pod-bench.mjs` on an M4 MacBook Air (Node.js 24 in a Linux VM,
+`PREWARM=1`, a new process per run, alternating, medians of 3-7): first pod ms (CPU of
+the process with the threads of V8), later pods ms.
+
+| workload | before | after |
+|---|---|---|
+| nginx | 220 (805), 129 | 184 (531), 125 |
+| nginx:alpine | 253 (993), 117 | 191 (615), 109 |
+| warm | 257 (845), 150 | 202 (535), 137 |
+| glibc text tools | 1567 (2682), 1405 | 1027 (1505), 944 |
+| cpu | 2876 (3659), 2715 | 1944 (2264), 1872 |
+
+Kept, in this order (first pod ms):
+
+- Lazy NZCV, a `br` for jumps forward, a `br_table` of only the entries, one shared exit
+  for bails, a 32-bit TLB hash: wasm of an nginx:alpine start 640 -> 566 KB; nginx 225 ->
+  197, alpine 281 -> 209, warm 278 -> 230, glibc 1616 -> 1501, cpu 2943 -> 2745.
+- One TLB check for the accesses of a block through one base register: 566 -> 521 KB,
+  cpu 2745 -> 2680, the others within the noise.
+- Only the registers of short loops in locals for the whole call (a jump back over at
+  most 5 instructions): cpu with 0 / 5 / 8 / 12 / 24 / any 2390 / 2325 / 2361 / 2453 /
+  2495 / 2683; nginx 197 -> 190; busybox awk 395 -> 332, seq 603 -> 502, mem 513 -> 440.
+- LD1/ST1, SHRN, CMxx with zero, UMAXP and its kind, BSL/BIT/BIF, saturating adds, the
+  LSE atomics, DC ZVA: glibc 1351 -> 1145, cpu 2290 -> 1916.
+- A page forgets after half of its jumps what ran in it: wasm of nginx 351 -> 275 KB,
+  alpine 586 -> 478 KB; nginx 190 -> 184 (process 579 -> 527), alpine 203 -> 197, glibc
+  1175 -> 1146 (process 1813 -> 1608), cpu 1933 -> 1957.
+- Modules call the next module (94-99 % of the exits go to a compiled block of another
+  page): calls from `run_modules` in an nginx start 327k -> 109k; glibc 1127 -> 1065,
+  cpu 1958 -> 1940, nginx, alpine and warm the same; busybox gzip 493 -> 450, awk 304 ->
+  276, seq 497 -> 466, int 91 -> 81, the shell loop 232 -> 240 ms. v86 found tail calls
+  slower in Node.js 22; in Node.js 24 they pay.
+- AES and SHA through the function of the interpreter: glibc 1060 -> 1027.
+
+Tried and dropped:
+
+- Forgetting after a quarter of the jumps instead of half: no better than half.
+- The first recompile of a page sooner (at the same count, or twice instead of 4 times
+  the count): within the noise for all five workloads.
+- The counters of `run_modules` (budget, pending) in locals of its loop: glibc 1121
+  against 1128, cpu 1979 against 2044: noise, and less to gain since modules chain.
+- The threshold again with the smaller modules, 15000 / 30000 / 50000 jumps: nginx first
+  pod 184 / 180 / 180 and later pods 113 / 123 / 133, alpine 200 / 194 / 193 and 102 /
+  113 / 121, warm 206 / 207 / 218 and 132 / 145 / 158. 30000 stays.
+
+What is left of an nginx first pod (profile, ~225 ms of CPU on the main thread): the
+interpreter 82 ms, JIT modules ~20 ms. The pages below the threshold are the cost now,
+not the compiled code.
+
 ## Numbers
 
-2026-12-24, a 4-core cloud machine that other builds shared, wall time of the whole
+Before the steps above (they made awk, seq, gzip and mem 6-20 % faster on the M4; this
+table was not measured again): 2026-12-24, a 4-core cloud machine that other builds shared, wall time of the whole
 program (start of the process to exit, compile of the modules included), medians of 5
 alternating fresh processes. Node.js 24; v86 (jkroepke/v86 in its user mode with the
 i386 busybox of `wasmkernel/test`) runs the same command.

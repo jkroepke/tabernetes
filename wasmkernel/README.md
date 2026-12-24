@@ -265,11 +265,15 @@ the process with the threads of V8.
 
 | workload (runs) | v86 first pod | wasm kernel first pod | v86 later pods | wasm kernel later pods |
 |---|---|---|---|---|
-| nginx (7) | 277 (890) | 228 (823) | 242 (520) | 132 (263) |
-| nginx:alpine (7) | 248 (800) | 287 (1087) | 218 (500) | 124 (298) |
-| warm: busybox httpd, wget, gzip, find (5) | 480 (1030) | 261 (869) | 457 (830) | 164 (295) |
-| glibc text tools (3) | 2119 (3360) | 1640 (2841) | | |
-| cpu: shell loop, gzip, sha256 (3) | 4302 (5110) | 2940 (3738) | | |
+| nginx (5) | 277 (890) | 184 (531) | 242 (520) | 125 (218) |
+| nginx:alpine (5) | 248 (800) | 191 (615) | 218 (500) | 109 (175) |
+| warm: busybox httpd, wget, gzip, find (5) | 480 (1030) | 202 (535) | 457 (830) | 137 (200) |
+| glibc text tools (5) | 2119 (3360) | 1027 (1505) | | 944 (1083) |
+| cpu: shell loop, gzip, sha256 (3) | 4302 (5110) | 1944 (2264) | | 1872 (1942) |
+
+The wasm kernel column is of 2026-12-24 after the work on the JIT in `cpu/README.md`
+("Steps of the JIT"); before it: 228 (823), 287 (1087), 261 (869), 1640 (2841) and 2940
+(3738) for the first pod. The v86 column was not measured again.
 
 - **When the JIT compiles** (`DEFAULT_THRESHOLD` in `cpu/src/jit.rs`, jumps into a page):
   the first choice, 300, compiled 358 pages for the 30M instructions of an nginx start. Each
