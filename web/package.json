@@ -4,9 +4,11 @@
   "type": "module",
   "description": "Browser terminal for the Tabernetes Kubernetes control plane",
   "scripts": {
+    "lint": "cd .. && web/node_modules/.bin/eslint -c web/eslint.config.mjs . && web/node_modules/.bin/tsc -p web/npm",
     "test": "node --test"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
     "@mlc-ai/web-llm": "0.2.89",
     "@novnc/novnc": "1.7.0",
     "@xterm/addon-fit": "0.11.0",
@@ -14,7 +16,10 @@
     "@xterm/addon-webgl": "0.19.0",
     "@xterm/xterm": "6.0.0",
     "esbuild": "0.28.2",
+    "eslint": "10.17.0",
     "fzstd": "0.1.1",
+    "globals": "17.15.1",
+    "typescript": "7.1.2",
     "v86": "github:jkroepke/v86#b9d3b52e9151f0690c41364e3273eb4d640852e4",
     "zstddec": "0.3.4"
   }

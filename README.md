@@ -125,6 +125,7 @@ container images needs Docker.
 ```bash
 mise run build       # everything into dist/
 mise run test        # etcd shim tests, shell tests, VM init tests, go vet of the agent
+mise run lint        # ESLint, and tsc for the types of the npm package
 ```
 
 See [Building](https://github.com/jkroepke/tabernetes/wiki/Building) for the

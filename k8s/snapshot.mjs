@@ -208,7 +208,7 @@ for (const s of secs) {
     const [n, p] = readLEB(body, 0);
     if (n !== 1) throw new Error("expected one memory");
     const flags = body[p];
-    let q = readLEB(body, p + 1)[1];
+    const q = readLEB(body, p + 1)[1];
     const max = flags & 1 ? body.subarray(q) : Buffer.alloc(0);
     body = Buffer.concat([uLEB(1), Buffer.from([flags]), uLEB(mem.length / PAGE), max]);
   } else if (s.id === 6) body = global;
