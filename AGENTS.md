@@ -168,12 +168,12 @@ that name.
   one worker per pod, `linux/386` image variants. Chosen over TinyEMU (no JIT,
   last release 2019). Kernel: upstream stable Linux (7.4) for
   i386 with our changes, a release of
-  [jkroepke/linux](https://github.com/jkroepke/linux) (next point),
+  [`jkroepke/linux`](https://github.com/jkroepke/linux) (next point),
   `tinyconfig` + `tabernetes/x86.config` with `CONFIG_HIGHMEM4G` (pods
   up to 2 GiB; v86 caps guest RAM at 2 GiB - 128 KiB; without highmem the
   guest used only ~896 MiB). It was Linux 6.8 from Ubuntu's `linux-source`
   until 2026-11-12.
-- **The pod kernel is built in a fork, jkroepke/linux** (Joe, 2026-12-24):
+- **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
   branches `tabernetes/<series>-<arch>` (`tabernetes/7.4-x86`), releases
   `v7.4.1-tabernetes-x86.1` with `kernel.tar.gz` (`vmlinux` and its
   license), which `vm/Dockerfile` pins by checksum. Before, `vm/` had an
@@ -384,7 +384,7 @@ that name.
   2.35 -> 0.94 million instructions, ~100 -> ~40 ms; nginx from `go` to
   HTTP ~2.2 -> ~1.95 s (3 x 4 rounds); boot to `ready` 11.1 -> 11.4
   million instructions (once per memory size); state 7.6 -> 8.4 MiB.
-- **Fewer context switches** (2026-11-14, commits of jkroepke/linux): the
+- **Fewer context switches** (2026-11-14, commits of `jkroepke/linux`): the
   scheduler was ~12 % of the kernel instructions of the nginx start, for
   ~1400 context switches on one CPU. Two thirds were ksoftirqd: tiny RCU
   raises its softirq in every context switch while callbacks wait, and a
@@ -400,7 +400,7 @@ that name.
   modules (14 runs) nginx -15.6 %, goapp -3.0 %.
 - **Large folios for the image, 9p without an interrupt per request**
   (2026-11-20, the commits "9p, mm: large folios" and "9p: collect the
-  answer of virtio" of jkroepke/linux): page faults were 22 % of the guest
+  answer of virtio" of `jkroepke/linux`): page faults were 22 % of the guest
   instructions of an nginx start, more than half of it reading the files
   of the image into the page cache one 4 KiB folio at a time (allocate,
   add to the page cache and LRU, map by fault-around, unmap at exit). The
@@ -431,7 +431,7 @@ that name.
   (`thp_anon=16K..64K`), fault-around 16/32/128 KiB, mmap readahead of
   32/64/128 KiB.
 - **Kernel functions in the order of a pod** (2026-11-14,
-  `tabernetes/kernel-order.txt` of jkroepke/linux, details in
+  `tabernetes/kernel-order.txt` of `jkroepke/linux`, details in
   `kernel-order.md` beside it): the JIT of v86
   works per page of 4 KiB, and in link order 90 % of the kernel
   instructions of a pod start were on ~100 pages. lld now places the
@@ -877,7 +877,7 @@ that name.
   without the page cache: every read() was a 9p request. init mounts with
   `ignoreqv` (2026-11-14): glibc text tools -17 % CPU, 9p reads 9900 ->
   2100. Linux allocated, zeroed and mapped a readdir buffer of msize for
-  every directory: a commit of jkroepke/linux caps it at 16 KiB (glibc text
+  every directory: a commit of `jkroepke/linux` caps it at 16 KiB (glibc text
   tools -3.3 % CPU).
   Measured without gain: msize 64/128/512 KiB (256 KiB is best), `cache=mmap`,
   a smaller readahead, large folios for 9p with 64 KiB exec folios,
@@ -919,7 +919,7 @@ that name.
   `/json/list`, `Runtime.evaluate`) to crash or inspect it. Write test output
   to a file; piping through `tail` hangs because the server keeps the pipe
   open.
-- Kernel builds: in a checkout of jkroepke/linux, see `tabernetes/README.md`
+- Kernel builds: in a checkout of `jkroepke/linux`, see `tabernetes/README.md`
   there (~10 min on 4 cores). A shallow clone is enough. Delete the tree
   afterwards; sandbox disks are small.
 - Boot test: `vm/test/boot.test.mjs` boots `dist/vm` in v86 in Node.js, saves

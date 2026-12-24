@@ -39,7 +39,7 @@ license files of what it bundles, so it follows every version bump.
 
 `vm/vmlinux`, the kernel in `vmstate.bin` and `jit.bin` are Linux with the
 changes of Tabernetes, built and released by
-[jkroepke/linux](https://github.com/jkroepke/linux). The complete source is
+[`jkroepke/linux`](https://github.com/jkroepke/linux). The complete source is
 the tag of that release, which `vm/licenses/linux-version.txt` names
 (without the `v`) and `vm/Dockerfile` pins:
 

@@ -76,7 +76,7 @@ pods: large folios and cheaper requests for the 9p file system, fewer context
 switches, and the hot functions side by side. It has the options that a
 container needs and little else (serial console, virtio-net, virtio-9p,
 highmem, so that it uses more than 896 MiB).
-[jkroepke/linux](https://github.com/jkroepke/linux) builds and releases it:
+[`jkroepke/linux`](https://github.com/jkroepke/linux) builds and releases it:
 its branch `tabernetes/7.4-x86` holds the changes and the configuration, and
 `vm/Dockerfile` pins one release by its checksum (`mise run vm`, needs
 Docker).
