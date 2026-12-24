@@ -77,11 +77,19 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   the JIT does not compile, is a bail: the module stores its registers, returns, and the
   interpreter runs that one instruction. No slow-path calls; a module imports the memory
   and the table. Jumps back and indirect jumps check the budget and `pending`. At the
-  exit of a page the module does what `run_modules` does between two modules (no bail,
-  budget left, nothing pending, the page in the code TLB, its slot, a compiled block
-  there, FPCR) and calls the module of the next page itself, as a tail call
-  (`return_call_indirect`); when a check fails, or on a host without tail calls (a probe
-  at `a64_init()`), it returns to `run_modules`. AES, SHA, CRC32, MRS (not of NZCV), MSR of FPSR and every FP and
+  exit of a page the module does what `run_modules` does between two modules (budget
+  left, nothing pending, the page in the code TLB, its slot, a compiled block there) and
+  calls the module of the next page itself: a jump is a tail call
+  (`return_call_indirect`), a call of the program (BL, BLR, also inside the page) is a
+  call of the module of its target up to 32 deep, and RET returns from the module; the
+  caller goes on if the pc is the instruction after its call, else it returns too.
+  Deeper calls are jumps and are counted, so that their returns are jumps as well. The
+  index of the call is what a cell of the exit says (where it went the last time) and
+  is only compared with the code TLB, see "Calls between modules". A bail takes 2^30
+  off the budget that the module returns, so no module reads a flag for it; a module
+  that needs the default FPCR checks it at its entry. When a check fails, or on a host
+  without tail calls (a probe at `a64_init()`), the module returns to `run_modules`. A
+  module declares only the locals it uses. AES, SHA, CRC32, MRS (not of NZCV), MSR of FPSR and every FP and
   AdvSIMD instruction without code in the JIT call the function of the interpreter
   through the table, with the registers they read stored first and the ones they write
   read after it (`helper`). FP in a module is the arithmetic of wasm with a check
@@ -334,7 +342,87 @@ the arm64 code of V8 and ~8 cycles even for one kind of instruction without oper
 depend on each other. Fewer dispatches (one kind for compare and branch, for ADRP and ADD,
 for the pairs of a function entry) are the next step; the kinds of a page would need the
 second instruction marked as run for the JIT. MRS of TPIDR_EL0 and the atomics in the loop.
-A jump inside a page through a register (BR, RET) still makes no entry for the JIT.
+
+## Calls between modules (2026-12-24, fifth session)
+
+`test/hop-gen.mjs` and `test/hop.mjs` are two "pages" in bare wasm that jump to each
+other with the checks of the chain (ns per jump, Node.js 24 on the M4 / on the cloud
+machine / Chrome 159 on the cloud machine, which is busy):
+
+| how the next page is called | M4 | cloud | Chrome |
+|---|---|---|---|
+| a module per page, `return_call_indirect` with the slot out of the code TLB (the JIT before) | 9.5 | 12.5 | 16.7 |
+| the same with both pages in one module (one instance) | 9.3 | 12.5 | 13.7 |
+| the slot is a constant, the code TLB is only compared with it | 3.7 | 10.5 | 9.1 |
+| the slot comes out of a cell at a constant address | 6.7 | 9.6 | 11.6 |
+| a call and its return (`call_indirect`, constant slot), per pair | 4.0 | 10.0 | 8.0 |
+| one module, a direct `return_call` behind the compare | 2.8 | 5.3-6.2 | 7.7 |
+| one function, a `br` behind the compare | 2.2 | 3.7-4.0 | 3.6 |
+
+So the cost was the chain of loads from jump to jump: the instance and the memory of
+the callee come out of the entry of the table, and its index came out of loads that need
+the memory of the caller. One instance alone does not help (the engine takes the
+instance out of the table entry anyway); an index that does not depend on the loads
+does, and a return does (the caller has its instance in its frame). With the chain
+gone, a jump is bound by its instructions: every check that was taken out of the exit
+showed (a flag for bails, the key of the slot, FPCR: m1 1047 -> 929 ms).
+
+Kept (M4, Node.js 24, medians of alternating runs; `micro.S` ms, apps s, pods first /
+later ms):
+
+| | before | after |
+|---|---|---|
+| m1 direct jump to another page and back | 1366 | 1047 |
+| m2 indirect jump to another page | 1378 | 1054 |
+| m4 call and return across pages | 1416 | 818 |
+| m5 dispatch through a table to 8 pages | 1243 | 1216 |
+| m6 the same in one page | 1723 | 234 |
+| m1 with `node --liftoff-only` | 7755 | 3432 |
+| python loop (`x += i % 7`, 3M times) | 5.66 | 5.1 |
+| python with imports | 3.38 | 3.31 |
+| postgres first start (CPU of the process) | 5.85 (9.75) | 5.91 (10.4) |
+| glibc text tools | 1016 / 937 | 973 / 892 |
+| cpu | 1903 / 1827 | 1892 / 1819 |
+| nginx | 180 / 124 | 182 / 129 |
+| nginx:alpine | 185 / 108 | 187 / 113 |
+| warm | 200 / 137 | 201 / 143 |
+
+- An indirect jump inside a page (BR, BLR, RET) counts as a jump into the page and
+  marks its target, like a direct one: a dispatch through a table inside one page was
+  never compiled (m6 6.99 -> 0.93 ns per instruction on the cloud machine).
+- Cells: 1024 groups of 256 (1 MiB), the group from 64 words of the page, the cell from
+  the instruction. The address is a constant of the module. An address computed from
+  the pc at run time puts the cell back into the chain (m1 1375 ms, as before); the slot
+  of the target as a constant of the module is fastest (m1 929 ms) but makes the bytes
+  of a module depend on the order in which pages ran, and the engine then compiles the
+  modules of the next pod of the same image again (nginx later pods 123 -> 140 ms).
+- Calls as calls: a python loop does 102M calls, 102M returns and 81M jumps between
+  modules in 4.9G instructions; 99.8 % of the calls come back to their caller. Calls
+  inside a page have to be calls too: with a `br` for them, a function that jumps on to
+  another page returned to the wrong module (9 % of the calls of python).
+- Locals: a module declared 100 locals (136 with vectors) and the baseline compiler
+  of V8 makes code for all of them: a jump between two modules took 58 ns in baseline
+  code, 25 ns with only the used locals declared. Modules run in that code until
+  TurboFan is done.
+- `cargo build --release --features dbg` counts the kinds of exits (`a64_jit_stat(20..26)`:
+  returns to a caller, calls, calls that came back, that did not, jumps, exits that
+  the cell did not predict, returns to `run_modules`).
+
+Not solved:
+
+- The later pods of the small images are 4 % slower (nginx 124 -> 129, alpine 108 ->
+  113, warm 137 -> 143 ms) and the modules are 8 % larger (nginx 280 -> 302 KB, npm
+  3.87 -> 4.21 MB; postgres +6 % CPU of the process): the exit has the code of the
+  call, of the return and of the cell. Which part costs the later pods was not found.
+- Large programs gain little (python 2 %, postgres nothing) although a jump in the
+  micro benchmark costs half: their jumps were not bound by the chain of loads, the
+  work around them overlaps it. What they pay is the instructions of an exit and an
+  entry (NZCV built and stored, registers through memory, the checks) every 16-35
+  instructions, and code of the baseline compiler. Regions (several pages in one
+  function) remove the exits instead of making them cheaper; not built.
+- A python loop interprets 250M of its 4.9G instructions with few bails. It is not the
+  start of python (74M instructions) and not the indirect jumps inside a page; the
+  interpreter is 5 % of the profile of that loop, the modules are the rest.
 
 ## Numbers
 

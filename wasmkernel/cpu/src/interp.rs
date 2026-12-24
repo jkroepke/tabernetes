@@ -1130,6 +1130,17 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
                     leave_to!(t, left);
                 }
                 let nip = (ip & !0xfff) | (t as u32 & 0xfff);
+                // an entry for the JIT like the target of a direct jump (a dispatch
+                // through a table inside one page is compiled that way)
+                let i = (nip as usize & 0xffc) >> 2;
+                let slot = (d.wrapping_add(nip >> 1).wrapping_sub(PAGE_OPS) >> 11) as usize;
+                let pm = pages::meta(slot);
+                *pages::entries(slot).add(i >> 3) |= 1 << (i & 7);
+                (*pm).hot += 1;
+                if (*pm).hot == (*pm).limit {
+                    (*pm).hot -= 1;
+                    leave_to!(t, left);
+                }
                 break 'x (k::Next, nip, nip.wrapping_add((left as u32) << 2), nzcv, d)
             }};
         }

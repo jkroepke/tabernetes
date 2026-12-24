@@ -73,6 +73,7 @@ pub unsafe fn flush() {
     USED = 0;
     FREE_N = 0;
     EPOCH = EPOCH.wrapping_add(1);
+    crate::mmu::forget_slots();
 }
 
 unsafe fn insert(page: u32, s: usize) {
@@ -106,6 +107,7 @@ unsafe fn evict() {
         return;
     };
     EVICTIONS += 1;
+    crate::mmu::forget_slots();
     core::ptr::write_bytes(PAGE_HT as *mut u16, 0, HT_SIZE);
     for s in 0..SLOTS {
         let m = meta(s);

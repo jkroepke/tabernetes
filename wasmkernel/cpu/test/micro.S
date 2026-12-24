@@ -3,6 +3,8 @@
 // to another page and back, 2 an indirect one, 3 an indirect jump in the page, 4 a call
 // and a return across pages, 5 a dispatch through a table to 8 pages (6: in one page), 7 a
 // loop of 50 instructions without a jump, 8 loads and stores in such a loop.
+// MODE 9 is a test (run.test.mjs, bin/calls): a recursion of 100 calls across pages, a
+// return that goes somewhere else, a function in the page of its caller that jumps on.
 //   for m in 0 1 2 3 4 5 6 7 8; do aarch64-linux-gnu-gcc -DMODE=$m -static -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 -o bin/m$m micro.S; done
 //   node micro.mjs bin/m1        (CPU=file.wasm, JIT=0, NOCHAIN=1)
 .text
@@ -132,8 +134,48 @@ H\n: add x1, x1, #1
     H 7
 .balign 8
 tab: .quad H0, H1, H2, H3, H4, H5, H6, H7
+#elif MODE==9
+    mov x19, #3000
+    mov x20, #0
+1:  mov x0, #100
+    bl rec
+    add x20, x20, x0        // 5050
+    bl twist
+    b bad
+    add x20, x20, #1
+    bl near
+    add x20, x20, x0        // 7
+    subs x19, x19, #1
+    b.ne 1b
+    and x0, x20, #127
+    b out
+bad:
+    mov x0, #1
+    b out
+near:
+    mov x0, #3
+    b far                   // its return is the return of near
+.balign 4096
+rec:
+    cbz x0, 2f
+    stp x29, x30, [sp, #-16]!
+    str x0, [sp, #-16]!
+    sub x0, x0, #1
+    bl rec
+    ldr x1, [sp], #16
+    add x0, x0, x1
+    ldp x29, x30, [sp], #16
+2:  ret
+.balign 4096
+twist:
+    add x30, x30, #4
+    ret
+far:
+    add x0, x0, #4
+    ret
 #endif
 done:
     mov x0, #0
+out:
     mov x8, #93
     svc #0

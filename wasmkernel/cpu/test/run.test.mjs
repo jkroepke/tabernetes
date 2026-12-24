@@ -144,6 +144,20 @@ test("pending ends a run, a budget is kept, single step", async () => {
   assert.equal(k.out, runProgram(k, elf, ["prog", "work", "1000000", "1"]).out);
 });
 
+test("calls and returns of modules: deep, to another place, through a jump", async () => {
+  const calls = new Uint8Array(fs.readFileSync(path.join(dir, "bin/calls")));
+  const res = [];
+  for (const [jit, threshold] of [[false, 0], [true, 0], [true, 20], [true, 1000]]) {
+    const { k, cpu } = await boot({ jit });
+    if (threshold) cpu.x.a64_jit_config(1, threshold);
+    const r = runProgram(k, calls, ["calls"]);
+    assert.equal(r.r, "exit"); assert.equal(r.status, 15174000 % 128);
+    res.push(r.instructions);
+    if (jit) assert(cpu.modules >= (threshold ? 3 : 1), `${cpu.modules} modules`);
+  }
+  assert.deepEqual(res, [res[0], res[0], res[0], res[0]]);
+});
+
 test("busybox (Alpine, static, musl)", async () => {
   const { k } = await boot();
   k.files.set("/bin/busybox", busybox);

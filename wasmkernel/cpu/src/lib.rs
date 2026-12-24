@@ -148,6 +148,7 @@ pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
         7 => pages::EVICTIONS,
         8 => pages::CHANGES[0],
         9 => pages::CHANGES[1],
+        20..=27 => jit::DBG[key as usize - 20],
         _ => (jit::STAT[2] >> 10) as u32,
     }
 }

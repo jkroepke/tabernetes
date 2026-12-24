@@ -81,6 +81,15 @@ fn ctx_tlb(i: usize) -> *mut TlbEntry {
     (TLB_BASE as usize + i * TLB_BYTES) as *mut TlbEntry
 }
 
+/// Slots of pages of code were given up: the entries of the code TLBs forget theirs. An
+/// entry has a slot only while that is the slot of its page (JIT code relies on it).
+pub unsafe fn forget_slots() {
+    let e = XTLB_BASE as *mut TlbEntry;
+    for i in 0..NCTX * XTLB_SIZE {
+        (*e.add(i)).pad = 0;
+    }
+}
+
 unsafe fn flush_ctx(i: usize) {
     if CTX[i].used {
         core::ptr::write_bytes(ctx_tlb(i) as *mut u8, 0xff, TLB_BYTES);

@@ -16,4 +16,5 @@ if [ ! -f "$here/bin/busybox" ]; then
 	cp "$tmp/bin/busybox.static" "$here/bin/busybox"
 	rm -rf "$tmp"
 fi
+aarch64-linux-gnu-gcc -DMODE=9 -static -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 -o "$here/bin/calls" "$here/micro.S"
 ls -l "$here/bin"
