@@ -1,7 +1,12 @@
 # Tabernetes
 
-[![CI](https://github.com/jkroepke/tabernetes/actions/workflows/ci.yaml/badge.svg)](https://github.com/jkroepke/tabernetes/actions/workflows/ci.yaml)
-[![npm](https://img.shields.io/npm/v/@jkroepke/tabernetes)](https://www.npmjs.com/package/@jkroepke/tabernetes)
+[![CI](https://github.com/jkroepke/tabernetes/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/jkroepke/tabernetes/actions/workflows/ci.yaml)
+[![GitHub license](https://img.shields.io/github/license/jkroepke/tabernetes)](https://github.com/jkroepke/tabernetes/blob/main/LICENSE)
+[![Current Release](https://img.shields.io/github/release/jkroepke/tabernetes.svg?logo=github)](https://github.com/jkroepke/tabernetes/releases/latest)
+[![GitHub Repo stars](https://img.shields.io/github/stars/jkroepke/tabernetes?style=flat&logo=github)](https://github.com/jkroepke/tabernetes/stargazers)
+[![GitHub all releases](https://img.shields.io/github/downloads/jkroepke/tabernetes/total?logo=github)](https://github.com/jkroepke/tabernetes/releases/latest)
+[![ghcr.io Pulls](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fipitio.github.io%2Fbackage%2Fjkroepke%2Ftabernetes%2Ftabernetes.json&query=%24.downloads&logo=github&label=ghcr.io%20pulls)](https://github.com/jkroepke/tabernetes/pkgs/container/tabernetes)
+[![npm](https://img.shields.io/npm/v/@jkroepke/tabernetes?logo=npm)](https://www.npmjs.com/package/@jkroepke/tabernetes)
 
 A real Kubernetes control plane in a browser tab. kube-apiserver,
 kube-controller-manager, kube-scheduler and kubectl are compiled with
@@ -100,3 +105,39 @@ other tasks, the patches of Kubernetes and how to update it.
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Open Source Sponsors
+
+Thanks to all sponsors!
+
+* [@numberly](https://github.com/numberly) (15$) **monthly**
+* [@hegawa](https://github.com/hegawa) (25$) onetime
+* [@Zero-Down-Time](https://github.com/Zero-Down-Time) (25$) onetime
+* [@k0ste](https://github.com/k0ste) (25$) onetime
+* [@konstantin-kelemen](https://github.com/konstantin-kelemen) (25$) onetime
+
+## Acknowledgements
+
+Thanks to JetBrains IDEs for their support.
+
+<table>
+  <thead>
+    <tr>
+      <th><a href="https://www.jetbrains.com/?from=jkroepke">JetBrains IDEs</a></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>
+        <p align="center">
+          <a href="https://www.jetbrains.com/?from=jkroepke">
+            <picture>
+              <source srcset="https://www.jetbrains.com/company/brand/img/logo_jb_dos_3.svg" media="(prefers-color-scheme: dark)">
+              <img src="https://resources.jetbrains.com/storage/products/company/brand/logos/jetbrains.svg" alt="JetBrains logo" style="height: 50px">
+            </picture>
+          </a>
+        </p>
+      </td>
+    </tr>
+  </tbody>
+</table>
