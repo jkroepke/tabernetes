@@ -1,5 +1,8 @@
 # Tabernetes
 
+[![CI](https://github.com/jkroepke/tabernetes/actions/workflows/ci.yaml/badge.svg)](https://github.com/jkroepke/tabernetes/actions/workflows/ci.yaml)
+[![npm](https://img.shields.io/npm/v/@jkroepke/tabernetes)](https://www.npmjs.com/package/@jkroepke/tabernetes)
+
 A real Kubernetes control plane in a browser tab. kube-apiserver,
 kube-controller-manager, kube-scheduler and kubectl are compiled with
 `GOOS=js GOARCH=wasm` into a single binary. The page at
