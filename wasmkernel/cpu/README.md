@@ -424,6 +424,78 @@ Not solved:
   start of python (74M instructions) and not the indirect jumps inside a page; the
   interpreter is 5 % of the profile of that loop, the modules are the rest.
 
+## Regions: several pages in one function (2026-12-24, not kept)
+
+The idea: hot code that spans several pages becomes one wasm function, so that the jumps,
+calls and returns between its pages stay inside. It was built and measured, and it does
+not pay. The code is on the branch `wk-cpu-regions` (off by default there: `RLIMIT=0`),
+not here.
+
+How many exits a region would keep (dbg trace of every exit of a module, simulated
+regions grown along the most used edges):
+
+| workload | instructions | exits | calls and returns | kept inside with 2 / 4 / 8 / 16 / 32 pages |
+|----------|--------------|-------|-------------------|--------------------------------------------|
+| pyloop   | 4820M        | 287M (1 per 17) | 72-80 % | 29 / 58 / 79 / 89 / 99.6 % |
+| python   | 1465M        | 74M (1 per 20)  |         | 30 / 44 / 59 / 66 / 77 %   |
+| postgres | 2363M        | 97M (1 per 24)  |         | 35 / 50 / 60 / 67 / 70 %   |
+| npm      |              | 8M (1 per 45)   |         | 35 / 49 / 58 / 62 / 64 %   |
+
+Only 11-28 % of the exits are plain jumps: a region must keep calls and returns inside.
+
+What was built: one function `main(regs, idx, left, ret, gk)` for up to 32 pages with one
+`br_table` over the leaders of all pages; a wrapper per page in the table of the CPU
+(element segments of the module, no change of the host); a jump or call to another page
+of the region checks the TLB of code (page, slot, the id of the region) and branches; BR,
+BLR and RET look the target up the same way; calls inside a region are jumps, and a RET
+returns from a wasm frame only when its target is the address that the frame waits for
+(a fourth parameter of every module). A page that changes, leaves its slot or is compiled
+alone ends its region (an id per slot). Regions grow from samples: a module whose budget
+ends at an exit leaves its page (no cost in the hot path, ~1 sample per 100K
+instructions), and after `RLIMIT` samples of a page the pages it exchanges exits with
+become one function.
+
+Numbers (M4, Node.js, `app.sh`; base = 6ef00a1):
+
+- micro.S (best of 3, first version with a counter per exit): m1 1064 -> 298 ms, m2
+  1067 -> 413, m4 831 -> 393, m5 1224 -> 397. Two small pages that call each other in a
+  loop are 2.5-3.5 times faster as one function.
+- pyloop (3M rounds / 9M rounds / seconds per 1M rounds between them; one run each, the
+  noise of the slope is ~5 %): base 5.04 / 13.99 / 1.49; the new module ABI alone 4.93 /
+  14.07 / 1.52; sampling without regions 4.94 / 15.04 / 1.68; regions of up to 4 pages
+  5.19 / 13.35 / 1.36 (process CPU 6.81 against 5.94 s at 3M); 8 pages 5.37 / 13.86 /
+  1.42 (7.51 s); 8 pages with the loop registers in locals 5.56 / 15.16 / 1.60; 16 pages
+  5.60 / 15.76 / 1.69 (9.07 s). An earlier round gave 4.93 / 13.28 / 1.39 for 8 pages
+  against 4.95 / 15.17 for the base. So: 5-9 % in the steady state at best, nothing or a
+  loss for the first 5 seconds.
+- python (3 alternating runs, wall / process CPU): base 3.40, 3.37, 3.31 s / 6.3 s; ABI
+  alone 3.43, 3.39, 3.36 s; 4 pages 4.49, 4.24, 4.29 s / 12.1-12.6 s; 8 pages 6.22, 6.75,
+  6.01 s / 21.5-24.8 s.
+- postgres (2 alternating runs): base 5.92, 5.81 s / 10.3 s; ABI alone 5.85, 5.82 s; 4
+  pages 7.10, 7.22 s / 18.2-18.5 s.
+
+Why:
+
+- TurboFan needs more than linear time for a large function: a page of 23 KB of wasm
+  25-31 ms, 2 pages (60-90 KB) 125-195 ms, 4 pages (100-130 KB) 230-450 ms, 8 pages
+  (180-220 KB) 0.95-1.6 s, 16 pages (390-400 KB) 3.5-5.3 s (Liftoff: 21-31 ms for all).
+  Until it is done the region runs Liftoff code, and the threads share the cores.
+- The code gets worse with the size: machine code per wasm byte 1.4-1.7 for a page, 1.8-1.9
+  for 2 pages, 2.1 for 8, 2.2 for 16; moves from and to the stack are 7.6 % of the
+  instructions of a page and 21.6 % of a region of 2 pages (the registers of loops in
+  locals over the whole function make it worse, see above).
+- The calls between modules are cheap already (cells, wasm calls and returns), so what a
+  region saves per exit is small, and every instruction more in the exit path costs:
+  pyloop takes 57M exits per second. A counter per exit with a shadow stack of return
+  addresses +9 %, a sample every 4096 exits +5 %, the wrappers ~5 %.
+- Concatenation alone (8 pages in one function, every exit still through the cells) is
+  21 % slower than modules of one page (1.99 against 1.65 s per 1M rounds).
+- Calls as jumps and returns as wasm returns do not mix: a return landed in the wrong
+  frame and unwound all of them (+26 %); hence the return address as a parameter.
+
+Not tried: regions of single functions of the program (a few hot blocks of each page
+instead of whole pages), which would keep the wasm function small.
+
 ## Numbers
 
 Before the steps above (they made awk, seq, gzip and mem 6-20 % faster on the M4; this
