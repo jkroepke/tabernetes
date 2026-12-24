@@ -17,7 +17,7 @@ const PAGE = 4096, CHUNK_PAGES = 16;
 
 const WHITEOUT = ".wh.", OPAQUE = ".wh..wh..opq";
 const OPAQUE_FLAG = 1, IMPLICIT_FLAG = 2;
-const enc = new TextEncoder();
+const enc = new TextEncoder(), dec = new TextDecoder();
 
 const dir = (name, e, implicit) => ({ name, e, kids: new Map(), flags: implicit ? IMPLICIT_FLAG : 0 });
 
@@ -183,9 +183,13 @@ export function filesIndex(files, size = 0) {
   let total = 0;
   for (const [path, f] of files instanceof Map ? files : Object.entries(files)) {
     const [parent, name] = parentOf(root, path);
-    if (!name) continue;
     const e = { mode: f.mode, uid: f.uid ?? 0, gid: f.gid ?? 0, mtime: f.mtime ?? 0, target: f.target };
     const fmt = f.mode & S_IFMT;
+    if (!name) {
+      // "": the root itself
+      if (fmt === S_IFDIR) { root.e = e; root.flags = f.opaque ? OPAQUE_FLAG : 0; }
+      continue;
+    }
     if (fmt === S_IFDIR) {
       const old = parent.kids.get(name);
       if (old?.kids) { old.e = e; old.flags = f.opaque ? OPAQUE_FLAG : 0; }
@@ -210,15 +214,30 @@ export function filesIndex(files, size = 0) {
  * @param {object} o
  * @param {Array<Array<{index: Uint8Array, blob: object}>>} o.mounts what `index=<n>` of a mount names: the
  *   layers, the top one first; more can be pushed while the kernel runs. A blob is {data: Uint8Array} or
- *   {readInto?(offset, dest): number, read(offset, length): Promise<Uint8Array>} (a layer of the image store)
+ *   {readInto?(offset, dest): number, read(offset, length): Promise<Uint8Array>} (a layer of the image store).
+ *   Instead of `index`, a layer may have {size, into(dest)}: the index is then read straight into the
+ *   memory of the kernel (a file of the image store) and is never in the memory of the host.
  * @param {object} [o.stats] filled with {reads, later, bytes, stores, loads, drops, ms}
- * @returns the device for `devices` of boot() (kernel.mjs); its property `store` has the written pages
+ * @param {(id: number, entries: Array) => void} [o.onExport] a mount with the option `export` hands over its
+ *   tree at every sync of the guest (a persistent volume): entries of {path, ino, mode, uid, gid, mtime,
+ *   size, target} in the order of a walk, the root ("") first; `file(entry)` of the device reads one
+ * @returns the device for `devices` of boot() (kernel.mjs); its property `store` has the written pages,
+ *   `changed` the inodes that were written or cut since the embedder last replaced the set
  */
-export function tabfs({ mounts, stats }) {
+export function tabfs({ mounts, stats, onExport }) {
   if (stats) Object.assign(stats, { reads: 0, later: 0, bytes: 0, stores: 0, loads: 0, drops: 0, ms: 0 });
   const blobs = [], ids = new Map(); // the blobs by the number that the kernel knows
   const store = new Map(); // inode -> Map(chunk -> {data, have})
   let scratch = new Uint8Array(64 * PAGE);
+  const put = (ino, pgoff, page) => {
+    let f = store.get(ino);
+    if (!f) store.set(ino, f = new Map());
+    const c = Math.floor(pgoff / CHUNK_PAGES), i = pgoff % CHUNK_PAGES;
+    let chunk = f.get(c);
+    if (!chunk) f.set(c, chunk = { data: new Uint8Array(CHUNK_PAGES * PAGE), have: 0 });
+    chunk.data.set(page, i * PAGE);
+    chunk.have |= 1 << i;
+  };
   const device = ({ memory, raise }) => {
     const done = []; // [token, errno]
     const finish = (token, errno) => { done.push([token, errno]); raise(IRQ_TABFS); };
@@ -236,9 +255,10 @@ export function tabfs({ mounts, stats }) {
       tabfs_index(id, layer, buf, len) {
         const l = mounts[id]?.[layer];
         if (!l) return -ENOENT;
-        if (!len) return l.index.length;
+        if (!len) return l.index ? l.index.length : l.size;
         const dest = new Uint8Array(memory.buffer, buf, len);
-        dest.set(l.index.subarray(0, len));
+        if (l.index) dest.set(l.index.subarray(0, len));
+        else l.into(dest);
         // the index is the same for every pod; the number of its blob is of this kernel
         let blob = ids.get(l.blob);
         if (blob === undefined) { blob = blobs.length; blobs.push(l.blob); ids.set(l.blob, blob); }
@@ -284,14 +304,41 @@ export function tabfs({ mounts, stats }) {
         return d[0];
       },
       tabfs_store(ino, pgoff, page) {
-        let f = store.get(ino);
-        if (!f) store.set(ino, f = new Map());
-        const c = Math.floor(pgoff / CHUNK_PAGES), i = pgoff % CHUNK_PAGES;
-        let chunk = f.get(c);
-        if (!chunk) f.set(c, chunk = { data: new Uint8Array(CHUNK_PAGES * PAGE), have: 0 });
-        chunk.data.set(new Uint8Array(memory.buffer, page, PAGE), i * PAGE);
-        chunk.have |= 1 << i;
+        put(ino, pgoff, new Uint8Array(memory.buffer, page, PAGE));
+        device.changed.add(ino);
         if (stats) stats.stores++;
+      },
+      // the pages of one writeback of an inode at once: [address u64, page u32, pad]
+      tabfs_stores(ino, pages, n) {
+        const v = new DataView(memory.buffer, pages, n * 16), u8 = new Uint8Array(memory.buffer);
+        for (let i = 0; i < n; i++) {
+          const addr = v.getUint32(i * 16, true) + v.getUint32(i * 16 + 4, true) * 0x100000000;
+          put(ino, v.getUint32(i * 16 + 8, true), u8.subarray(addr, addr + PAGE));
+        }
+        device.changed.add(ino);
+        if (stats) { stats.stores += n; stats.storeCalls = (stats.storeCalls || 0) + 1; }
+        return 0;
+      },
+      // the tree of a mount with the option export, at a sync of the guest
+      tabfs_export(id, buf, len, n) {
+        const v = new DataView(memory.buffer, buf, len), u8 = new Uint8Array(memory.buffer, buf, len);
+        const u64 = (at) => v.getUint32(at, true) + v.getUint32(at + 4, true) * 0x100000000;
+        const entries = [];
+        for (let i = 0, at = 0; i < n; i++) {
+          const parent = v.getUint32(at, true), nl = v.getUint32(at + 56, true), namelen = nl & 0xffff, linklen = v.getUint32(at + 60, true);
+          const name = dec.decode(u8.subarray(at + 64, at + 64 + namelen));
+          const e = {
+            path: parent === 0xffffffff ? "" : entries[parent].path ? `${entries[parent].path}/${name}` : name,
+            ino: v.getUint32(at + 4, true), mode: v.getUint32(at + 8, true), uid: v.getUint32(at + 12, true), gid: v.getUint32(at + 16, true),
+            mtime: u64(at + 20), blob: v.getUint32(at + 28, true), offset: u64(at + 32), backed: u64(at + 40), size: u64(at + 48),
+          };
+          if (linklen) e.target = dec.decode(u8.subarray(at + 64 + namelen, at + 64 + namelen + linklen));
+          entries.push(e);
+          at += 64 + ((namelen + linklen + 3) & ~3);
+        }
+        if (stats) stats.exports = (stats.exports || 0) + 1;
+        onExport?.(id, entries);
+        return 0;
       },
       tabfs_load(ino, pgoff, page) {
         const chunk = store.get(ino)?.get(Math.floor(pgoff / CHUNK_PAGES)), i = pgoff % CHUNK_PAGES;
@@ -301,6 +348,7 @@ export function tabfs({ mounts, stats }) {
         return 1;
       },
       tabfs_drop(ino, from) {
+        device.changed.add(ino);
         if (stats) stats.drops++;
         if (!from) { store.delete(ino); return; }
         const f = store.get(ino);
@@ -313,5 +361,26 @@ export function tabfs({ mounts, stats }) {
     };
   };
   device.store = store;
+  device.changed = new Set();
+  /**
+   * The data of a file of an exported tree, as it was at the last sync of the guest: what its layer
+   * has of it, and over that the pages that the guest wrote.
+   * @param {{ino: number, blob: number, offset: number, backed: number, size: number}} e
+   * @returns {Promise<Uint8Array>}
+   */
+  device.file = async (e) => {
+    const out = new Uint8Array(e.size), n = Math.min(e.backed, e.size), b = blobs[e.blob];
+    if (n && b) {
+      if (b.data) out.set(b.data.subarray(e.offset, e.offset + n));
+      else if (!b.readInto || b.readInto(e.offset, out.subarray(0, n)) < 0) out.set((await b.read(e.offset, n)).subarray(0, n));
+    }
+    for (const [c, chunk] of store.get(e.ino) ?? []) {
+      for (let i = 0; i < CHUNK_PAGES; i++) {
+        const at = (c * CHUNK_PAGES + i) * PAGE;
+        if (chunk.have & (1 << i) && at < e.size) out.set(chunk.data.subarray(i * PAGE, i * PAGE + Math.min(PAGE, e.size - at)), at);
+      }
+    }
+    return out;
+  };
   return device;
 }

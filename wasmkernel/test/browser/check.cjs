@@ -273,6 +273,105 @@ spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 16Mi}}}
   await sh("kubectl delete pvc data --wait=false");
 });
 
+check("PersistentVolumeClaim: deletes, renames, modes, owners, a file changed in place", async () => {
+  const pod = (name, command) => `
+apiVersion: v1
+kind: Pod
+metadata: {name: ${name}}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "${command}"]
+    volumeMounts: [{name: data, mountPath: /data}]
+  volumes: [{name: data, persistentVolumeClaim: {claimName: tree}}]
+`;
+  // what the volume has, in one line per entry: type, mode, owner, size, name, link target
+  const list = "cd /data && find . | sort | while read f; do echo $(stat -c %F:%a:%u:%g:%s $f) $f $(readlink $f); done; echo sum $(cat db a/kept dir2/inner | md5sum)";
+  await apply(`
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: tree}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 64Mi}}}
+---${pod("pv1", "sleep 3600")}`);
+  await phase("pv1", "Running", 120000);
+  await ok("kubectl exec pv1 -- sh -c 'cd /data && mkdir -p a/b dir1 && echo one > a/kept && echo two > a/b/gone && echo three > old-name && echo x > dir1/inner && head -c 3000000 /dev/zero | tr \"\\\\0\" q > db && chmod 600 a/kept && chown 1000:2000 a/kept dir1 && chmod 750 dir1 && ln -s a/kept link && ln a/kept hard && sync'");
+  // the write-back runs every 3 s; then change what it saw
+  await new Promise((r) => setTimeout(r, 5000));
+  await ok("kubectl exec pv1 -- sh -c 'cd /data && rm a/b/gone && rmdir a/b && mv old-name new-name && mv dir1 dir2 && printf CHANGED | dd of=db bs=1 seek=2000000 conv=notrunc 2>/dev/null && ln -sf new-name link && echo more >> a/kept'");
+  const want = (await ok(`kubectl exec pv1 -- sh -c '${list}'`)).trim().replace(/\r/g, "");
+  assert(/regular file:600:1000:2000:9 \.\/a\/kept/.test(want) && /directory:750:1000:2000:\d+ \.\/dir2/.test(want) && /symbolic link:\S+ \.\/link new-name/.test(want) &&
+    !want.includes("gone") && !want.includes("old-name") && want.includes("3000000 ./db"), want);
+  await ok("kubectl delete pod pv1 --grace-period=2", 60000);
+  // a pod that comes back sees the same tree and data
+  await apply(pod("pv2", "sleep 3600"));
+  await phase("pv2", "Running", 120000);
+  const got = (await ok(`kubectl exec pv2 -- sh -c '${list}'`)).trim().replace(/\r/g, "");
+  // the size of a directory is of the file system, and two names of a file come back as two files
+  const norm = (t) => t.split("\n").map((l) => l.replace(/^(directory:\d+:\d+:\d+):\d+/, "$1")).join("\n");
+  assert(norm(got) === norm(want), `the volume came back as\n${got}\nwritten was\n${want}`);
+  assert((await ok("kubectl exec pv2 -- sh -c 'dd if=/data/db bs=1 skip=1999998 count=11 2>/dev/null'")).trim() === "qqCHANGEDqq", "the file that was changed in place");
+  // and a pod that only deletes: the third finds the volume empty
+  await ok("kubectl exec pv2 -- sh -c 'rm -rf /data/* && sync'");
+  await ok("kubectl delete pod pv2 --grace-period=2", 60000);
+  await apply(pod("pv3", "ls -A /data | wc -l; sleep 3600"));
+  await phase("pv3", "Running", 120000);
+  await until("kubectl logs pv3", (r) => r.out.trim() === "0", 20000);
+  await ok("kubectl delete pod pv3 --grace-period=1", 60000);
+  await sh("kubectl delete pvc tree --wait=false");
+});
+
+check("emptyDir shared by two containers, a large file", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: share}
+spec:
+  containers:
+  - name: a
+    image: busybox
+    command: [sh, -c, "yes abcdefgh | head -c 20971520 > /share/big.tmp && mv /share/big.tmp /share/big && md5sum < /share/big && sleep 3600"]
+    volumeMounts: [{name: share, mountPath: /share}]
+  - name: b
+    image: busybox
+    command: [sh, -c, "until [ -f /share/big ]; do sleep 0.2; done; md5sum < /share/big; echo from-b > /share/b.txt; sleep 3600"]
+    volumeMounts: [{name: share, mountPath: /share}]
+  volumes: [{name: share, emptyDir: {}}]
+`);
+  await ready("share", 120000);
+  const a = (await until("kubectl logs share -c a", (r) => /^[0-9a-f]{32}/m.test(r.out), 60000)).trim();
+  const b = (await until("kubectl logs share -c b", (r) => /^[0-9a-f]{32}/m.test(r.out), 60000)).trim();
+  assert(a === b, `md5 of the file in a: ${a}, in b: ${b}`);
+  await until("kubectl exec share -c a -- cat /share/b.txt", (r) => r.out.trim() === "from-b", 20000);
+  // each container has a root of its own
+  assert((await sh("kubectl exec share -c a -- sh -c 'echo only-a > /tmp/x; ls /share'")).code === 0, "write in a");
+  assert((await sh("kubectl exec share -c b -- cat /tmp/x")).code !== 0, "the root of a is not the root of b");
+  await gone("share");
+});
+
+check("a file larger than the memory of the pod", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: bigfile}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "yes 0123456789abcdef | head -c 201326592 > /tmp/big; ls -l /tmp/big; md5sum < /tmp/big; echo done=$?"]
+    resources: {limits: {memory: 128Mi}}
+`);
+  const out = await until("kubectl logs bigfile", (r) => /done=\d+/.test(r.out), 240000);
+  // md5 of 192 MiB of that line
+  assert(out.includes("201326592") && out.includes("done=0"), out);
+  const sum = out.match(/^([0-9a-f]{32})/m)?.[1];
+  const want = require("node:crypto").createHash("md5").update(Buffer.alloc(201326592, "0123456789abcdef\n")).digest("hex");
+  assert(sum === want, `md5 ${sum}, want ${want}`);
+  await gone("bigfile");
+});
+
 check("exit codes and restarts", async () => {
   await ok("kubectl run once --image=busybox --restart=Never -- sh -c 'echo bye; exit 3'");
   await phase("once", "Failed");
@@ -315,6 +414,9 @@ spec:
 });
 
 check("df", async () => {
+  // the root is the file system of the runtime
+  const mounts = await ok("kubectl exec web -- sh -c 'grep \" / \" /proc/mounts'");
+  assert(mounts.includes(runtime === "wasm" ? "overlay / tabfs" : "overlay / 9p"), mounts);
   const out = await ok("kubectl exec web -- df -k /");
   const m = out.match(/^(\S+)\s+(\d+)\s+(\d+)\s+(\d+)/m);
   assert(m && m[1] === "overlay" && Number(m[2]) > 1024 * 1024 && Number(m[3]) > 50 * 1024, out);

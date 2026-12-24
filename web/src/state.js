@@ -185,7 +185,7 @@ export const unpackLock = (digest) => `tabernetes-layer-${digest}`;
 // tab runs with it or a pull unpacks it. It reports whether the layer is gone.
 export async function removeLayer(dir, name) {
   const rm = async () => {
-    for (const ext of ["json", "tar", "used", "forgotten"]) await dir.removeEntry(`${name}.${ext}`).catch(() => {});
+    for (const ext of ["json", "tar", "used", "forgotten", "tabfs"]) await dir.removeEntry(`${name}.${ext}`).catch(() => {});
     return true;
   };
   if (!navigator.locks) return rm();

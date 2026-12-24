@@ -39,6 +39,31 @@ export async function imageFSCapacity() {
 
 import { Decompress } from "fzstd";
 import { useLock, unpackLock, removeLayer } from "./state.js";
+import { layerIndex } from "../../wasmkernel/host/tabfs.mjs";
+
+// <digest>.tabfs: the index of the layer for tabfs, the file system of the
+// kernel that is compiled to WebAssembly (wasmkernel/host/tabfs.mjs). It is
+// made from the tar index when the layer is pulled for that runtime, or at
+// its first use. The kernel gets its bytes as they are, so a pod parses
+// nothing of an image. A head of 16 bytes: the magic, the version of the
+// format, and the size of the tar it belongs to.
+const TABFS_MAGIC = 0x31584254, TABFS_VERSION = 2, TABFS_HEAD = 16; // "TBX1"
+
+function tabfsFile(idx) {
+  const index = layerIndex(idx.entries);
+  const b = new Uint8Array(TABFS_HEAD + index.length), v = new DataView(b.buffer);
+  v.setUint32(0, TABFS_MAGIC, true);
+  v.setUint32(4, TABFS_VERSION, true);
+  v.setFloat64(8, idx.size, true);
+  b.set(index, TABFS_HEAD);
+  return b;
+}
+
+const tabfsValid = (head, tarSize) => head.byteLength === TABFS_HEAD && head.getUint32(0, true) === TABFS_MAGIC &&
+  head.getUint32(4, true) === TABFS_VERSION && head.getFloat64(8, true) === tarSize;
+
+// in memory: for a browser that cannot read the file straight into the kernel
+const tabfsBytes = (b) => ({ size: b.length - TABFS_HEAD, into: (dest) => dest.set(b.subarray(TABFS_HEAD, TABFS_HEAD + dest.length)) });
 
 const dec = new TextDecoder();
 const VERSION = 1; // of the index
@@ -265,10 +290,10 @@ class OPFSStore {
   // browser loses nothing (the system has the data), a crash of the system
   // may: index() then finds a tar that is too short and the layer is
   // pulled again.
-  async add(digest, fetch, verify, mediaType) {
+  async add(digest, fetch, verify, mediaType, tabfs = false) {
     const run = async () => {
       const have = await this.index(digest);
-      if (have) return have;
+      if (have) return tabfs ? (await this.#writeTabfs(digest, have), { tabfs: true }) : have;
       const name = fileName(digest);
       const h = await (await this.dir.getFileHandle(name + ".tar", { create: true })).createSyncAccessHandle();
       let idx;
@@ -295,9 +320,50 @@ class OPFSStore {
       } finally {
         j.close();
       }
-      return idx;
+      if (!tabfs) return idx;
+      // the caller opens it (tabfs), the entries do not go to the worker of the pod
+      await this.#writeTabfs(digest, idx);
+      return { tabfs: true };
     };
     return navigator.locks ? navigator.locks.request(unpackLock(digest), run) : run();
+  }
+
+  async #writeTabfs(digest, idx) {
+    const b = tabfsFile(idx);
+    try {
+      const h = await (await this.dir.getFileHandle(fileName(digest) + ".tabfs", { create: true })).createSyncAccessHandle();
+      try {
+        h.truncate(0);
+        h.write(b, { at: 0 });
+      } finally {
+        h.close();
+      }
+    } catch { /* another pod writes or reads it right now */ }
+    return b;
+  }
+
+  // tabfs returns the index of an unpacked layer for tabfs: {size,
+  // into(dest)}, or null when the layer is not there. into reads the file
+  // straight into dest (the memory of the kernel) through a read-only sync
+  // access handle, which closes with the worker; without such handles the
+  // bytes are read once and kept. A layer that has no such file yet (pulled
+  // for v86, or by an older version) gets it here.
+  async tabfs(digest) {
+    const name = fileName(digest);
+    try {
+      const [handle, tar] = await Promise.all([this.dir.getFileHandle(name + ".tabfs"), this.dir.getFileHandle(name + ".tar").then((h) => h.getFile())]);
+      const file = await handle.getFile();
+      if (tabfsValid(new DataView(await file.slice(0, TABFS_HEAD).arrayBuffer()), tar.size)) {
+        try {
+          const h = await handle.createSyncAccessHandle({ mode: "read-only" });
+          return { size: file.size - TABFS_HEAD, into: (dest) => h.read(dest, { at: TABFS_HEAD }) };
+        } catch {
+          return tabfsBytes(new Uint8Array(await file.arrayBuffer()));
+        }
+      }
+    } catch { /* no such file */ }
+    const idx = await this.index(digest);
+    return idx ? tabfsBytes(await this.#writeTabfs(digest, idx)) : null;
   }
 
   // use marks a layer as used by this worker until it ends, before the
@@ -402,6 +468,12 @@ class MemoryStore {
   // The layers go with the worker: nothing to collect.
   async use() {}
   async gc() { return 0; }
+
+  async tabfs(digest) {
+    const idx = this.indexes.get(digest);
+    if (!idx) return null;
+    return tabfsBytes(idx.tabfs ??= tabfsFile(idx));
+  }
 
   async add(digest, fetch, verify, mediaType) {
     const chunks = [];

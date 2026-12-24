@@ -22,6 +22,7 @@ import { bootKernel } from "./kernelboot.js";
 import { buildID, loadState, saveState, dropState, parseState } from "./vmstate.js";
 import { importJIT } from "./jit.js";
 import { openVolume, saveVolume } from "./volumes.js";
+import { filesIndex } from "../../wasmkernel/host/tabfs.mjs";
 
 const post = (m, transfer) => self.postMessage(m, transfer || []);
 const CACHE = "tabernetes-configs"; // the configs of the images, small JSON blobs
@@ -31,8 +32,13 @@ caches.delete("tabernetes-images").catch(() => {});
 // that is compiled to WebAssembly (runtime "wasmkernel", wasmvm.js).
 const PLATFORM = { os: "linux", architecture: "386" };
 const WASM_KERNEL = "wasmkernel";
+// The wasm kernel has the root file system of a pod as tabfs: the image
+// store keeps an index per layer that the kernel takes as it is (layers.js),
+// and this worker builds no tree of the image.
+let tabfs = false;
 function setRuntime(m) {
-  PLATFORM.architecture = m.runtime === WASM_KERNEL ? "arm64" : "386";
+  tabfs = m.runtime === WASM_KERNEL;
+  PLATFORM.architecture = tabfs ? "arm64" : "386";
 }
 const platform = () => `${PLATFORM.os}/${PLATFORM.architecture}`;
 const INDEX_TYPES = ["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"];
@@ -266,7 +272,7 @@ const presentImage = (p, ref, imageID, m) => unpackImage(p, ref, imageID, m);
 async function unpackImage(p, ref, imageID, m, { fetching, layers: onLayers, matched = false } = {}) {
   const size = m.layers.reduce((n, l) => n + (l.size || 0), 0) + (m.config.size || 0);
   await Promise.all(m.layers.map((l) => store.use(l.digest)));
-  const indexes = await Promise.all(m.layers.map((l) => store.index(l.digest)));
+  const indexes = await Promise.all(m.layers.map((l) => (tabfs ? store.tabfs(l.digest) : store.index(l.digest))));
   const present = (await p.cached(m.config.digest)) && indexes.every(Boolean);
   // The layer workers start while the config comes (~50 ms each). Not
   // for an image that is present: kubectl run of a :latest image asks the
@@ -305,6 +311,7 @@ async function unpackImage(p, ref, imageID, m, { fetching, layers: onLayers, mat
         const i = missing[next++];
         try {
           indexes[i] = await (w && !w.broken ? inWorker(w, p, m.layers[i]) : unpackLayer(p, m.layers[i]));
+          if (tabfs) indexes[i] = await store.tabfs(m.layers[i].digest);
         } catch (e) {
           failed = true; // start no more layers, the pull fails anyway
           throw e;
@@ -316,7 +323,7 @@ async function unpackImage(p, ref, imageID, m, { fetching, layers: onLayers, mat
   } finally {
     for (const w of workers) w?.terminate();
   }
-  const layers = m.layers.map((l, i) => ({ id: l.digest, entries: indexes[i].entries }));
+  const layers = m.layers.map((l, i) => (tabfs ? { id: l.digest, tabfs: indexes[i] } : { id: l.digest, entries: indexes[i].entries }));
   return { present, size, imageID, config: (await config).config || {}, layers };
 }
 
@@ -325,7 +332,7 @@ async function unpackImage(p, ref, imageID, m, { fetching, layers: onLayers, mat
 async function unpackLayer(p, l) {
   const { fetch, verify } = p.layer(l.digest, l.size);
   try {
-    return await store.add(l.digest, fetch, verify, l.mediaType);
+    return await store.add(l.digest, fetch, verify, l.mediaType, tabfs);
   } catch (e) {
     if (e instanceof PullError) throw e;
     const why = e?.name === "QuotaExceededError" ? "no space left on device" : e?.message || String(e);
@@ -361,13 +368,14 @@ function inWorker(w, p, l) {
       w.broken = true;
       unpackLayer(p, l).then(resolve, reject);
     };
-    w.postMessage({ type: "layer", registry: p.registry, image: p.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType } });
+    w.postMessage({ type: "layer", runtime: tabfs ? WASM_KERNEL : "", registry: p.registry, image: p.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType } });
   });
 }
 
 // layerJob is the side of the layer worker.
 async function layerJob(m) {
   try {
+    setRuntime(m);
     store ??= await openStore();
     post({ type: "layer", index: await unpackLayer(new Pull(m.registry, parseRef(m.image)), m.layer) });
   } catch (e) {
@@ -705,6 +713,95 @@ function memFile(tree, mem, path, data, mode = 0o644, uid = 0, gid = 0) {
   tree.set(path, { uid, gid, mtime: now(), mode: modes.S_IFREG | mode, size: data.length, key });
 }
 
+const hostsFile = (m) => m.hosts || `# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n${m.ip ? `${m.ip}\t${m.hostname || ""}\n` : ""}`;
+const resolvFile = (m) => m.resolvConf || (m.gateway ? `nameserver ${m.gateway}\n` : "");
+
+// ---- the wasm kernel: the file systems of a pod as tabfs ----
+//
+// A mount of tabfs is a list of layers, the top one first (`mounts` of
+// wasmkernel/host/tabfs.mjs; init mounts them by number). The root of the
+// pod is mount 0: the files of the pod (its JSON for init, the volumes) and,
+// in a pod with one container, the layers of its image below. With more
+// containers each has a mount of its own in .tabernetes/c/<n>: what the
+// kubelet puts into every container over the layers of its image. A
+// persistent volume is a mount too, with the option export: the kernel hands
+// its tree to this worker at every sync.
+
+const tfile = (data, mode = 0o644, uid = 0, gid = 0, mtime = now()) => ({ mode: modes.S_IFREG | mode, uid, gid, mtime, data });
+const tdir = (mode, extra) => ({ mode: modes.S_IFDIR | mode, mtime: now(), ...extra });
+
+// containerLayers is the mount of the root of one container.
+function containerLayers(m, img, size, files = new Map()) {
+  files.set("etc/hosts", tfile(enc.encode(hostsFile(m))));
+  const resolv = resolvFile(m);
+  if (resolv) files.set("etc/resolv.conf", tfile(enc.encode(resolv)));
+  // made when the image has none; else the image says what they are
+  for (const d of ["dev", "proc", "sys", "tmp"]) if (!files.has(d)) files.set(d, tdir(d === "tmp" ? 0o1777 : 0o755, { implicit: true }));
+  const layers = img.layers.map((l) => ({ size: l.tabfs.size, into: l.tabfs.into, blob: pod.layers.get(l.id) }));
+  return [filesIndex(files, size), ...layers.reverse()];
+}
+
+// volumeFiles is volumeTree for tabfs: the volumes as files of the root of
+// the pod, and the persistent ones as mounts.
+function volumeFiles(files, volumes, conf, pvs, mounts, size) {
+  const stamp = new Date().toISOString().replace(/[-:]/g, "_").replace("T", "_").replace("Z", "");
+  for (const [name, v] of Object.entries(volumes || {})) {
+    const dir = `${VOL_DIR}/${name}`;
+    const pv = pvs.get(name);
+    if (pv) {
+      const vol = new Map();
+      for (const [path, f] of pv.files) {
+        const e = { uid: f.uid, gid: f.gid, mtime: f.mtime };
+        if (f.type === "dir" || !path) vol.set(path, { ...e, mode: modes.S_IFDIR | (f.mode & 0o7777) });
+        else if (f.type === "link") vol.set(path, { ...e, mode: modes.S_IFLNK | 0o777, target: f.target });
+        else if (f.type === "file") vol.set(path, { ...e, mode: modes.S_IFREG | (f.mode & 0o7777), data: f.data });
+      }
+      if (!vol.has("")) vol.set("", tdir(0o777));
+      // the kernel has the files now (the blob of the index), not this map
+      pv.files = null;
+      pod.pvMounts.set(mounts.length, pv);
+      conf.fs.push({ path: "/" + dir, options: `index=${mounts.length},export` });
+      mounts.push([filesIndex(vol, size)]);
+      files.set(dir, tdir(0o755));
+      continue;
+    }
+    files.set(dir, tdir(v.files ? 0o1777 : 0o777));
+    if (v.medium === "Memory") conf.tmpfs.push({ path: "/" + dir, options: v.sizeLimit ? `size=${v.sizeLimit}` : "" });
+    if (!v.files) continue;
+    const data = `..${stamp}`;
+    files.set(`${dir}/${data}`, tdir(0o755));
+    files.set(`${dir}/..data`, { mode: modes.S_IFLNK | 0o777, mtime: now(), target: data });
+    const top = new Set();
+    for (const f of v.files) {
+      files.set(`${dir}/${data}/${f.path}`, tfile(f.data instanceof Uint8Array ? f.data : enc.encode(f.data ?? ""), f.mode ?? 0o644, 0, v.fsGroup ?? 0));
+      top.add(f.path.split("/")[0]);
+    }
+    for (const t of top) files.set(`${dir}/${t}`, { mode: modes.S_IFLNK | 0o777, mtime: now(), target: `..data/${t}` });
+  }
+}
+
+// podMounts fills the mounts of the VM for the pod and conf for init.
+function podMounts(m, imgs, containers, cfg, conf, pvs, mounts, size) {
+  const files = new Map();
+  conf.fs = [];
+  mounts.length = 1;
+  if (containers.length === 1) {
+    conf.containers.push(ctrConfig(imgs[0], containers[0], "/"));
+  } else {
+    imgs.forEach((img, i) => {
+      const root = `${CTR_DIR}/${i}`;
+      files.set(root, tdir(0o755));
+      conf.fs.push({ path: "/" + root, options: `index=${mounts.length}` });
+      mounts.push(containerLayers(m, img, size));
+      conf.containers.push(ctrConfig(img, containers[i], "/" + root));
+    });
+    for (const d of ["dev", "proc", "sys", "tmp"]) files.set(d, tdir(d === "tmp" ? 0o1777 : 0o755));
+  }
+  volumeFiles(files, cfg.volumes, conf, pvs, mounts, size);
+  files.set(".tabernetes/config.json", tfile(enc.encode(JSON.stringify(conf))));
+  mounts[0] = containers.length === 1 ? containerLayers(m, imgs[0], size, files) : [filesIndex(files, size)];
+}
+
 // containerTree is the root file system of one container: the layers of
 // its image, and what the kubelet puts into every container.
 function containerTree(m, img, mem) {
@@ -716,9 +813,8 @@ function containerTree(m, img, mem) {
   tree.layer = img.layers.length;
   // what the kubelet mounts into every container. init wrote them over
   // 9p, which took 0.3 million instructions of every start.
-  const hosts = m.hosts || `# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n${m.ip ? `${m.ip}\t${m.hostname || ""}\n` : ""}`;
-  memFile(tree, mem, "etc/hosts", enc.encode(hosts));
-  const resolv = m.resolvConf || (m.gateway ? `nameserver ${m.gateway}\n` : "");
+  memFile(tree, mem, "etc/hosts", enc.encode(hostsFile(m)));
+  const resolv = resolvFile(m);
   if (resolv) memFile(tree, mem, "etc/resolv.conf", enc.encode(resolv));
   for (const d of ["dev", "proc", "sys", "tmp"]) {
     if (!tree.files.has(d)) tree.set(d, { uid: 0, gid: 0, mtime: now(), mode: modes.S_IFDIR | (d === "tmp" ? 0o1777 : 0o755) });
@@ -851,7 +947,9 @@ async function start(m) {
   const mem = new Map();
   const conf = { hostname: m.hostname, ip: m.ip, gateway: m.gateway, start: (m.start || []).map(String), tmpfs: [], containers: [] };
   let tree;
-  if (!nested) {
+  if (tabfs) {
+    // no tree: the kernel merges the layers itself
+  } else if (!nested) {
     tree = containerTree(m, imgs[0], mem);
     conf.containers.push(ctrConfig(imgs[0], containers[0], "/"));
   } else {
@@ -864,7 +962,7 @@ async function start(m) {
     });
     for (const d of ["dev", "proc", "sys", "tmp"]) tree.set(d, { uid: 0, gid: 0, mtime: now(), mode: modes.S_IFDIR | (d === "tmp" ? 0o1777 : 0o755) });
   }
-  imgs.forEach((img) => (img.layers = null));
+  if (!tabfs) imgs.forEach((img) => (img.layers = null));
   // the persistent volumes, from the storage of the browser
   const pvs = new Map();
   try {
@@ -874,14 +972,21 @@ async function start(m) {
     post({ type: "error", message: `MountVolume.SetUp failed: the storage of the browser: ${e?.message || e}` });
     return;
   }
-  volumeTree(tree, mem, cfg.volumes, conf, pvs);
-  memFile(tree, mem, ".tabernetes/config.json", enc.encode(JSON.stringify(conf)));
   const layers = new Map(await opened);
-  const fsJSON = tree.v86();
+  let fsJSON;
+  if (!tabfs) {
+    volumeTree(tree, mem, cfg.volumes, conf, pvs);
+    memFile(tree, mem, ".tabernetes/config.json", enc.encode(JSON.stringify(conf)));
+    fsJSON = tree.v86();
+  }
 
   ({ emulator } = await vm);
   clusterNetwork(emulator.network_adapter, m);
-  pod = { m, mem, nested, layers, storage: null, pvs };
+  pod = { m, mem, nested, layers, storage: null, pvs, pvMounts: new Map(), size: 0 };
+  if (tabfs) {
+    pod.size = m.ephemeralStorage || (await imageFSCapacity());
+    podMounts(m, imgs, containers, cfg, conf, pvs, emulator.tabfs.mounts, pod.size);
+  }
 
   // The console is stdout and stderr of the container. Batch the bytes.
   // A character of several bytes may be split between two batches.
@@ -928,10 +1033,12 @@ async function start(m) {
     // restored: it waits for the pod already
     emulator.add_listener("serial1-output-byte", control);
   }
-  emulator.fs9p.storage = pod.storage = new LayerStorage(layers, mem);
-  emulator.fs9p.load_from_json(fsJSON);
-  statRoot(emulator.fs9p, m.ephemeralStorage || (await imageFSCapacity()));
-  if (pod.pvs.size) watchWrites(emulator.fs9p);
+  if (!tabfs) {
+    emulator.fs9p.storage = pod.storage = new LayerStorage(layers, mem);
+    emulator.fs9p.load_from_json(fsJSON);
+    statRoot(emulator.fs9p, m.ephemeralStorage || (await imageFSCapacity()));
+    if (pod.pvs.size) watchWrites(emulator.fs9p);
+  }
   emulator.run();
   // A restored VM has the clock and the random numbers of the saved one.
   const seed = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -986,7 +1093,9 @@ async function writeBackNow() {
   if (!pod?.pvs.size || !emulator) return;
   const synced = new Promise((r) => syncWaits.push(r));
   command("sync");
+  const exports = emulator.tabfs?.exports;
   await Promise.race([synced, new Promise((r) => setTimeout(r, SYNC_WAIT_MS))]);
+  if (tabfs) return writeBackTabfs(exports);
   const fs = emulator.fs9p;
   const changed = written;
   written = new Set();
@@ -1026,6 +1135,39 @@ async function writeBackNow() {
   }
 }
 
+// writeBackTabfs writes the volumes back from what the kernel handed over
+// at the sync (tabfs with the option export): the tree of each volume, and
+// the data of a file from the layer it came with and the pages that the
+// kernel wrote back since. A kernel that did not answer (it died, or the
+// guest is too busy) handed over nothing: what the last write-back kept
+// stays, at most a few seconds old.
+async function writeBackTabfs(before) {
+  const t = emulator.tabfs;
+  if (t.exports === before) return;
+  const changed = t.device.changed;
+  t.device.changed = new Set();
+  for (const [id, vol] of pod.pvMounts) {
+    const list = t.exported.get(id);
+    if (!list) continue;
+    const entries = new Map();
+    for (const f of list) {
+      const kind = f.mode & modes.S_IFMT;
+      const e = { mode: f.mode & 0o7777, uid: f.uid, gid: f.gid, mtime: f.mtime };
+      if (kind === modes.S_IFDIR) entries.set(f.path, { ...e, type: "dir" });
+      else if (kind === modes.S_IFLNK) entries.set(f.path, { ...e, type: "link", target: f.target });
+      else if (kind === modes.S_IFREG) {
+        entries.set(f.path, { ...e, type: "file", size: f.size, sig: `${f.mtime}:${f.size}`, dirty: changed.has(f.ino), read: () => t.device.file(f) });
+      }
+    }
+    try {
+      await saveVolume(vol, entries);
+    } catch (e) {
+      for (const f of changed) t.device.changed.add(f); // again next time
+      throw e;
+    }
+  }
+}
+
 // add pulls the image of a container that comes after the start (kubectl
 // debug, an ephemeral container), puts it into the file system of the
 // running VM and starts it.
@@ -1038,9 +1180,20 @@ async function add(c) {
     post(pullError(e, c.image));
     return;
   }
-  const fs = emulator.fs9p;
   const ids = img.layers.map((l) => l.id);
   for (const id of ids) if (!pod.layers.has(id)) pod.layers.set(id, await store.layer(id));
+  if (tabfs) {
+    // two more mounts: the root of the container, and its JSON for init
+    const mounts = emulator.tabfs.mounts, at = mounts.length;
+    mounts.push(containerLayers(pod.m, img, pod.size));
+    mounts.push([filesIndex(new Map([["ctr.json", tfile(enc.encode(JSON.stringify(ctrConfig(img, c, `/${CTR_DIR}/${i}`))))]]))]);
+    command(`mount index=${at} /${CTR_DIR}/${i}`);
+    command(`mount index=${at + 1} /.tabernetes/add/${i}`);
+    command(`add /.tabernetes/add/${i}/ctr.json`);
+    command(`start ${i}`);
+    return;
+  }
+  const fs = emulator.fs9p;
   const t = containerTree(pod.m, img, pod.mem);
   const root = `${CTR_DIR}/${i}`;
   // the directories down to .tabernetes/c

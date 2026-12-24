@@ -10,14 +10,12 @@
 // of its own (dist/wasm/wasmvm.js, `mise run wasmkernel`) that vmworker.js loads when the
 // page asks for this runtime. The default build does not have it.
 import { boot } from "../../wasmkernel/host/kernel.mjs";
-import { p9 } from "../../wasmkernel/host/p9.mjs";
+import { tabfs } from "../../wasmkernel/host/tabfs.mjs";
 import { net } from "../../wasmkernel/host/net.mjs";
 import { podline } from "../../wasmkernel/host/podline.mjs";
 import { cpio } from "../../wasmkernel/host/cpio.mjs";
-import { Virtio9p, FS, FetchNetworkAdapter } from "../../wasmkernel/host/v86-entry.mjs";
+import { FetchNetworkAdapter } from "../../wasmkernel/host/v86-entry.mjs";
 
-// The tag of the root file system of the pod, as kernelboot.js names it for v86.
-const MOUNT_TAG = "overlay";
 // The console is /dev/hvc0. The clock of the kernel is performance.now().
 const CMDLINE = "console=hvc0 quiet loglevel=3";
 
@@ -46,8 +44,12 @@ export class WasmVM {
     this.listeners = new Map();
     this.running = false;
     this.vm = null;
-    // an empty file system; the tree of the pod comes in before "go" (load_from_json)
-    this.fs9p = new FS(null);
+    // The file systems of the pod (wasmkernel/host/tabfs.mjs): the worker fills `mounts` before
+    // "go" (mount 0 is the root) and pushes more for a container that comes later. `exported`
+    // has the tree of every mount with the option export as of the last sync of the guest,
+    // `exports` counts them.
+    const t = this.tabfs = { mounts: [], exported: new Map(), exports: 0, device: null };
+    t.device = tabfs({ mounts: t.mounts, onExport: (id, entries) => { t.exported.set(id, entries); t.exports++; } });
     this.network = net({
       adapter: (bus, config) => new FetchNetworkAdapter(bus, config),
       ip: o.net_device?.vm_ip || "192.168.86.100", gateway: o.net_device?.router_ip || "192.168.86.1",
@@ -82,7 +84,7 @@ export class WasmVM {
       initrd: initramfs(o.init), cmdline: CMDLINE,
       jitThreshold: o.jit_threshold || 0,
       write: (bytes) => { for (let i = 0; i < bytes.length; i++) this.emit("serial0-output-byte", bytes[i]); },
-      devices: [p9({ Virtio9p, mounts: { [MOUNT_TAG]: this.fs9p } }), this.network, this.line],
+      devices: [this.tabfs.device, this.network, this.line],
     });
     if (!this.running) { vm.halt(); return; }
     this.vm = vm;

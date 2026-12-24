@@ -613,12 +613,20 @@ typedef struct {
   char *path, *options;
 } tmpfs_t;
 
+// A file system of the host beside the root (the wasm kernel, tabfs): the
+// image of a container of a pod with several, or a persistent volume.
+typedef struct {
+  char *path, *options;
+} fs_t;
+
 // the pod, from config.json
 typedef struct {
   char *hostname, *ip, *gateway;
   strv_t start; // the containers that start at once, by index
   tmpfs_t *tmpfs; // emptyDir volumes in memory
   int ntmpfs;
+  fs_t *fs;
+  int nfs;
 } pod_t;
 
 static pod_t pod;
@@ -707,6 +715,21 @@ static void tmpfs_item(json_t *j, void *arg) {
   if (js_object(j, tmpfs_field, t) < 0 || !t->path) j->err = 1;
 }
 
+static void fs_field(json_t *j, const char *k, void *arg) {
+  fs_t *f = arg;
+  if (!strcmp(k, "path")) f->path = js_string(j);
+  else if (!strcmp(k, "options")) f->options = js_string(j);
+  else js_skip(j);
+}
+
+static void fs_item(json_t *j, void *arg) {
+  pod_t *p = arg;
+  p->fs = xrealloc(p->fs, (p->nfs + 1) * sizeof(fs_t));
+  fs_t *f = &p->fs[p->nfs++];
+  memset(f, 0, sizeof(*f));
+  if (js_object(j, fs_field, f) < 0 || !f->path || !f->options) j->err = 1;
+}
+
 static void pod_field(json_t *j, const char *k, void *arg) {
   pod_t *p = arg;
   if (!strcmp(k, "hostname")) p->hostname = js_string(j);
@@ -715,6 +738,7 @@ static void pod_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "containers")) js_array(j, ctr_item, NULL);
   else if (!strcmp(k, "start")) js_strings(j, &p->start);
   else if (!strcmp(k, "tmpfs")) js_array(j, tmpfs_item, p);
+  else if (!strcmp(k, "fs")) js_array(j, fs_item, p);
   else js_skip(j);
 }
 
@@ -1408,13 +1432,22 @@ static void ctr_start(int i) {
   report("started %d", i);
 }
 
+// mount_host mounts a file system of the host (tabfs of the wasm kernel).
+static int mount_host(const char *path, const char *options) {
+  mkdir_p(path);
+  if (mount(ROOT_TAG, path, "tabfs", 0, options) < 0) return fail("mount %s (%s): %s", path, options, errtext(errno));
+  return 0;
+}
+
 // command runs a line of the page on ttyS1: "start <i>", "kill <i>
-// <signal>", "add <path>" (kubectl debug: a container in a file), "sync"
+// <signal>", "add <path>" (kubectl debug: a container in a file), "mount
+// <options> <path>" (the wasm kernel: the image of that container), "sync"
 // (the page writes the persistent volumes back and needs the data that the
-// page cache of 9p still holds: cache=loose writes back after ~30 s).
+// page cache still holds: 9p with cache=loose writes back after ~30 s, and
+// tabfs hands the tree of a volume to the host at a sync).
 static void command(char *line) {
   int i, sig;
-  char path[512];
+  char path[512], options[128];
   if (!strcmp(line, "sync")) {
     sync();
     report("synced");
@@ -1422,6 +1455,8 @@ static void command(char *line) {
     ctr_start(i);
   } else if (sscanf(line, "kill %d %d", &i, &sig) == 2) {
     if (i >= 0 && i < nctrs && ctrs[i]->started && !ctrs[i]->exited && !ctrs[i]->proc.done) kill(-ctrs[i]->proc.pid, sig);
+  } else if (sscanf(line, "mount %127s %511s", options, path) == 2) {
+    if (mount_host(path, options) < 0) report("fail %s", err_msg);
   } else if (sscanf(line, "add %511s", path) == 1) {
     if (load_container(path) < 0) report("fail %s", err_msg);
   }
@@ -1894,6 +1929,8 @@ static int setup_pod(void) {
     if (u >= 0 && inet_aton(pod.gateway, &to.sin_addr)) sendto(u, "", 1, 0, (struct sockaddr *)&to, sizeof(to));
     if (u >= 0) close(u);
   }
+  for (int i = 0; i < pod.nfs; i++)
+    if (mount_host(pod.fs[i].path, pod.fs[i].options) < 0) return -1;
   // emptyDir volumes with medium Memory
   for (int i = 0; i < pod.ntmpfs; i++) {
     mkdir_p(pod.tmpfs[i].path);
