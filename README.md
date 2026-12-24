@@ -27,6 +27,34 @@ step (nodes, a Deployment from Docker Hub, a Service with cluster DNS,
 command on the prompt, and Enter runs it. At the end it offers to join a
 real node with Docker.
 
+## Use it in your page
+
+[`@jkroepke/tabernetes`](https://www.npmjs.com/package/@jkroepke/tabernetes)
+puts a cluster with its terminal into any page. The TypeScript API is
+experimental.
+
+```bash
+npm install @jkroepke/tabernetes
+npx tabernetes-assets public/tabernetes   # copy the binary, workers and VM next to your page
+```
+
+```js
+import { createCluster } from "@jkroepke/tabernetes";
+
+const cluster = createCluster(document.getElementById("cluster"), {
+  assets: "/tabernetes/",
+  registry: "https://registry.example.com", // a Docker Hub mirror that sends CORS headers
+});
+await cluster.ready;
+await cluster.apply(yaml);
+const pods = await cluster.get("pods");
+```
+
+The assets must come from the origin of the page. There is no default
+registry: Docker Hub sends no CORS headers, so pods pull through a mirror
+that you run. See [Embedding](https://github.com/jkroepke/tabernetes/wiki/Embedding)
+for all options, `exec`, `kubectl`, `reset` and the CSP.
+
 ## How it works
 
 ```mermaid
