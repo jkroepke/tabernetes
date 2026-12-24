@@ -1,0 +1,124 @@
+/* SPDX-License-Identifier: MIT OR GPL-2.0-only */
+/*
+ * The contract between the wasm kernel (arch/wasm of jkroepke/linux) and
+ * the CPU of user mode: an emulator of AArch64 at EL0, written in Rust, in a
+ * wasm module of its own. Both modules import the same linear memory.
+ * There is one CPU, so nothing here is concurrent.
+ *
+ * Memory: a physical address is an address of the linear memory. The CPU
+ * module has its statics, tables and caches in [64 KiB, A64_CPU_END) and
+ * never grows the memory. The kernel image and the RAM come after that.
+ *
+ * Registers: the kernel owns one struct a64_regs per task and passes its
+ * address to a64_run(). The CPU keeps no register of a task anywhere else
+ * once a64_run() has returned, so a task switch and fork() copy nothing in
+ * the CPU.
+ */
+#ifndef A64_CPU_H
+#define A64_CPU_H
+
+#ifdef __KERNEL__
+#include <linux/types.h>
+#else
+#include <stdint.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+#endif
+
+#define A64_ABI		1
+#define A64_CPU_END	0x01000000	/* 16 MiB */
+
+struct a64_regs {
+	u64 x[31];		/*   0 */
+	u64 sp;			/* 248 */
+	u64 pc;			/* 256 */
+	u64 pstate;		/* 264: NZCV in bits 31..28, the rest is 0 */
+	/* up to here it is struct user_pt_regs of arm64 */
+	u64 tpidr;		/* 272: TPIDR_EL0 */
+	u32 fpcr;		/* 280 */
+	u32 fpsr;		/* 284 */
+	u64 v[32][2];		/* 288: Q0..Q31, the low half first */
+} __attribute__((aligned(16)));	/* 800 bytes */
+
+/*
+ * Page tables: 4 KiB pages, 4 levels of 512 entries of 8 bytes, 48-bit
+ * addresses. The format is ours. An address with other bits set in 55..48
+ * faults; the top byte of a data address is ignored (TBI, as on Linux).
+ *
+ * Entry of an upper level: PRESENT and the address of the next table.
+ * Entry of the last level: the bits below and the address of the page.
+ * All valid entries are readable. The CPU sets ACCESSED on the first access and
+ * DIRTY on the first write itself, like FEAT_HAFDBS; it never clears them.
+ */
+#define A64_PTE_PRESENT		(1ULL << 0)
+#define A64_PTE_WRITE		(1ULL << 1)
+#define A64_PTE_EXEC		(1ULL << 2)
+#define A64_PTE_ACCESSED	(1ULL << 3)
+#define A64_PTE_DIRTY		(1ULL << 4)
+#define A64_PTE_HUGE		(1ULL << 5)	/* reserved: a 2 MiB leaf */
+/* bits 6..11 and 48..63 belong to the kernel, the CPU ignores them */
+#define A64_PTE_ADDR		0x0000fffffffff000ULL
+
+/* what a64_run() returns */
+enum a64_event {
+	A64_EV_BUDGET = 0,	/* the budget is used up */
+	A64_EV_PENDING = 1,	/* the kernel or the host set info->pending */
+	A64_EV_SYSCALL = 2,	/* SVC; pc is after it */
+	A64_EV_FAULT = 3,	/* info->addr, info->access; pc at the instruction */
+	A64_EV_UNDEF = 4,	/* info->insn; pc at the instruction */
+	A64_EV_BRK = 5,		/* info->insn; pc at the instruction */
+	A64_EV_ALIGN = 6,	/* pc or an exclusive access; info->addr */
+	A64_EV_STEP = 7,	/* one instruction ran (A64_RUN_STEP) */
+};
+
+enum a64_access { A64_READ = 0, A64_WRITE = 1, A64_EXEC = 2 };
+
+/* at the address that a64_info() returns */
+struct a64_info {
+	u32 pending;		/*  0: written by the kernel and the host; the CPU
+				 *  looks at it at least at every jump back */
+	u32 access;		/*  4: enum a64_access */
+	u64 addr;		/*  8 */
+	u32 insn;		/* 16 */
+	u32 hwcap2;		/* 20: AT_HWCAP2 of what is implemented */
+	u64 hwcap;		/* 24: AT_HWCAP of what is implemented */
+	u64 icount;		/* 32: instructions run, for the clock and statistics */
+};
+
+/*
+ * Exports of the CPU. Pointers and physical addresses are i32, virtual
+ * addresses i64.
+ *
+ *   i32  a64_init(void)          A64_ABI; before anything else
+ *   i32  a64_info(void)          struct a64_info *
+ *   i32  a64_run(i32 regs, i32 budget, i32 flags)
+ *            enum a64_event. Runs about budget instructions at most (a block
+ *            may overrun it). Starts with an open exclusive monitor, like ERET.
+ *            A fault leaves the registers as they were before the
+ *            instruction, also for pairs and writeback.
+ *   void a64_set_space(i32 pgd, i32 asid)
+ *            The page tables of the next run. Translations are cached per
+ *            asid (0..65535), so a switch flushes nothing.
+ *   void a64_flush_all(void)
+ *   void a64_flush_asid(i32 asid)
+ *   void a64_flush_range(i32 asid, i64 start, i64 end)
+ *            After an entry changed in any way but for a new entry where none
+ *            was present, or more rights: the CPU walks the tables again
+ *            before it reports a fault.
+ *   void a64_code_changed(i32 start, i32 end)
+ *            The kernel wrote code to physical memory. Decoded and compiled
+ *            code is cached by physical page and shared by all address spaces.
+ *            The kernel calls it where arm64 cleans the caches: when a page
+ *            that is not marked clean (PG_arch_1) gets mapped executable.
+ *            IC IVAU of user code does the same in the CPU.
+ *
+ * Imports of the CPU (module "cpu", besides env.memory):
+ *
+ *   f64  now(void)               milliseconds, for CNTVCT_EL0 (1 GHz)
+ *   i32  jit(i32 code, i32 len, i32 slot)
+ *            Makes a module of the bytes and puts its export "f" into the
+ *            table of the CPU at slot, at once; 0 if it failed.
+ */
+#define A64_RUN_STEP	1	/* flags: one instruction, for ptrace */
+
+#endif
