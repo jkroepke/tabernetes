@@ -8,17 +8,17 @@
 
 int main(void)
 {
-	long r;
+  long r;
 
-	mount("proc", "/proc", "proc", 0, 0);
-	mount("tmp", "/tmp", "tmpfs", 0, 0);
-	printf("before the snapshot\n");
-	fflush(stdout);
-	r = syscall(244);
-	if (r != 1) {
-		printf("snapshot: %ld, errno %d\n", r, errno);
-		return 1;
-	}
-	execl("/bin/sh", "sh", "/after", (char *)0);
-	return 2;
+  mount("proc", "/proc", "proc", 0, 0);
+  mount("tmp", "/tmp", "tmpfs", 0, 0);
+  printf("before the snapshot\n");
+  fflush(stdout);
+  r = syscall(244);
+  if (r != 1) {
+    printf("snapshot: %ld, errno %d\n", r, errno);
+    return 1;
+  }
+  execl("/bin/sh", "sh", "/after", (char *)0);
+  return 2;
 }

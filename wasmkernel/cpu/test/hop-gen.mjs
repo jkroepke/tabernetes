@@ -30,7 +30,7 @@ const indirect = `(return_call_indirect (type $t) (local.get $r) (i32.shr_u (i32
 const chainDirect = (other, slot) => `
     (if ${guard1} (then
       (if (i32.and (i64.eq (i64.load offset=16 ${entry}) (i64.shr_u (local.get $npc) (i64.const 12)))
-                   (i32.eq (i32.load offset=28 (local.get $e)) (i32.const ${slot}))) (then
+                    (i32.eq (i32.load offset=28 (local.get $e)) (i32.const ${slot}))) (then
         (if (i32.eq (i32.load (i32.const ${META - 16 + slot * 16})) (i32.add (i32.add (i32.and (i32.wrap_i64 (local.get $npc)) (i32.const -4096)) (i32.load offset=24 (local.get $e))) (i32.const 1))) (then
           (if (i32.eq (i32.load16_u (i32.const ${OPS - 2048 + slot * 2048})) (i32.const 7)) (then
             (return_call ${other} (local.get $r) (i32.const 0) (local.get $left))))))))))
@@ -65,7 +65,7 @@ const out = {
       (i64.store offset=256 (local.get $r) (i64.xor (local.get $pbase) (i64.const 0x1000)))
       (local.set $left (call_indirect (type $t) (local.get $r) (i32.const 0) (local.get $left) (i32.const ${SLOT_BASE + 1})))
       (br_if $top (i32.and (i32.and ${guard1} (i64.eq (i64.load offset=256 (local.get $r)) (i64.add (local.get $pbase) (i64.const 8))))
-         (i64.eq (i64.shr_u (local.get $pbase) (i64.const 12)) (i64.load offset=16 (i32.add (i32.load (i32.const ${XTLBP})) (i32.shl (i32.and (i32.wrap_i64 (i64.shr_u (local.get $pbase) (i64.const 12))) (i32.const 1023)) (i32.const 5))))))))
+          (i64.eq (i64.shr_u (local.get $pbase) (i64.const 12)) (i64.load offset=16 (i32.add (i32.load (i32.const ${XTLBP})) (i32.shl (i32.and (i32.wrap_i64 (i64.shr_u (local.get $pbase) (i64.const 12))) (i32.const 1023)) (i32.const 5))))))))
     (local.get $left)`)),
   crB: mod(fn("$f", "f", `
     (i64.store offset=16 (local.get $r) (i64.add (i64.load offset=8 (local.get $r)) (i64.load (local.get $r))))
@@ -87,7 +87,7 @@ const out = {
       (local.set $left (i32.sub (local.get $left) (i32.const 3)))
       (if ${guard1} (then
         (if (i32.and (i64.eq (i64.load offset=16 ${entry}) (i64.shr_u (local.get $npc) (i64.const 12)))
-                   (i32.eq (i32.load offset=28 (local.get $e)) (i32.add (i32.const 1) (i32.and (i32.wrap_i64 (i64.shr_u (local.get $npc) (i64.const 12))) (i32.const 1))))) (then
+                    (i32.eq (i32.load offset=28 (local.get $e)) (i32.add (i32.const 1) (i32.and (i32.wrap_i64 (i64.shr_u (local.get $npc) (i64.const 12))) (i32.const 1))))) (then
           (if (i32.eq (i32.load16_u (i32.const ${OPS - 2048 + 2048})) (i32.const 7)) (then (br $top))))))))
     (i64.store offset=256 (local.get $r) (local.get $npc))
     (local.get $left)`)),

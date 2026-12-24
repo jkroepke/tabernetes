@@ -24,15 +24,15 @@ typedef unsigned char u8;
 
 static long sys(long nr, long a, long b, long c, long d, long e, long f)
 {
-	register long x8 __asm__("x8") = nr;
-	register long x0 __asm__("x0") = a;
-	register long x1 __asm__("x1") = b;
-	register long x2 __asm__("x2") = c;
-	register long x3 __asm__("x3") = d;
-	register long x4 __asm__("x4") = e;
-	register long x5 __asm__("x5") = f;
-	__asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
-	return x0;
+  register long x8 __asm__("x8") = nr;
+  register long x0 __asm__("x0") = a;
+  register long x1 __asm__("x1") = b;
+  register long x2 __asm__("x2") = c;
+  register long x3 __asm__("x3") = d;
+  register long x4 __asm__("x4") = e;
+  register long x5 __asm__("x5") = f;
+  __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+  return x0;
 }
 
 extern char tmpl_start[], tmpl_insn[], tmpl_end[], sig_handler[] __attribute__((visibility("hidden")));
@@ -97,59 +97,59 @@ __asm__(
 static u64 rng_state;
 static u64 rnd(void)
 {
-	u64 x = rng_state;
-	x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
-	rng_state = x;
-	return x * 0x2545f4914f6cdd1dul;
+  u64 x = rng_state;
+  x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
+  rng_state = x;
+  return x * 0x2545f4914f6cdd1dul;
 }
 
 static u64 special_int(void)
 {
-	u64 r = rnd();
-	switch (r & 15) {
-	case 0: return 0;
-	case 1: return 1;
-	case 2: return -1ul;
-	case 3: return 0x8000000000000000ul;
-	case 4: return 0x7ffffffffffffffful;
-	case 5: return 0x80000000ul;
-	case 6: return 0x7ffffffful;
-	case 7: return 0xfffffffful;
-	case 8: return (r >> 8) & 0xff;
-	case 9: return -((r >> 8) & 0xff);
-	case 10: return (r >> 8) & 0xffff;
-	case 11: return 1ul << ((r >> 8) & 63);
-	case 12: return (r >> 8) & 63;
-	default: return rnd();
-	}
+  u64 r = rnd();
+  switch (r & 15) {
+  case 0: return 0;
+  case 1: return 1;
+  case 2: return -1ul;
+  case 3: return 0x8000000000000000ul;
+  case 4: return 0x7ffffffffffffffful;
+  case 5: return 0x80000000ul;
+  case 6: return 0x7ffffffful;
+  case 7: return 0xfffffffful;
+  case 8: return (r >> 8) & 0xff;
+  case 9: return -((r >> 8) & 0xff);
+  case 10: return (r >> 8) & 0xffff;
+  case 11: return 1ul << ((r >> 8) & 63);
+  case 12: return (r >> 8) & 63;
+  default: return rnd();
+  }
 }
 
 // a value of a format with mbits and ebits: the interesting ones often
 static u64 fp_value(int mbits, int ebits)
 {
-	u64 r = rnd(), emax = (1ul << ebits) - 1, bias = emax >> 1, mmask = (1ul << mbits) - 1, e, m;
-	switch ((r >> 4) & 15) {
-	case 0: e = 0; break;
-	case 1: e = emax; break;
-	case 2: e = 1; break;
-	case 3: e = emax - 1; break;
-	case 4: e = bias + mbits; break;
-	case 5: e = bias + 31 + ((r >> 20) & 1) * 32 + ((r >> 21) & 3) - 1; break;
-	case 6: e = bias - 1; break;
-	case 7: e = bias + ((r >> 20) & 15); break;
-	case 8: e = (r >> 20) & emax; break;
-	default: e = bias - 4 + ((r >> 20) & 7); break;
-	}
-	switch ((r >> 8) & 7) {
-	case 0: m = 0; break;
-	case 1: m = 1; break;
-	case 2: m = 1ul << (mbits - 1); break;
-	case 3: m = mmask; break;
-	case 4: m = (1ul << (mbits - 1)) | ((r >> 32) & 3); break;
-	case 5: m = (rnd() & mmask) >> ((r >> 32) % mbits) << ((r >> 32) % mbits); break;
-	default: m = rnd() & mmask; break;
-	}
-	return (r & 1) << (mbits + ebits) | e << mbits | m;
+  u64 r = rnd(), emax = (1ul << ebits) - 1, bias = emax >> 1, mmask = (1ul << mbits) - 1, e, m;
+  switch ((r >> 4) & 15) {
+  case 0: e = 0; break;
+  case 1: e = emax; break;
+  case 2: e = 1; break;
+  case 3: e = emax - 1; break;
+  case 4: e = bias + mbits; break;
+  case 5: e = bias + 31 + ((r >> 20) & 1) * 32 + ((r >> 21) & 3) - 1; break;
+  case 6: e = bias - 1; break;
+  case 7: e = bias + ((r >> 20) & 15); break;
+  case 8: e = (r >> 20) & emax; break;
+  default: e = bias - 4 + ((r >> 20) & 7); break;
+  }
+  switch ((r >> 8) & 7) {
+  case 0: m = 0; break;
+  case 1: m = 1; break;
+  case 2: m = 1ul << (mbits - 1); break;
+  case 3: m = mmask; break;
+  case 4: m = (1ul << (mbits - 1)) | ((r >> 32) & 3); break;
+  case 5: m = (rnd() & mmask) >> ((r >> 32) % mbits) << ((r >> 32) % mbits); break;
+  default: m = rnd() & mmask; break;
+  }
+  return (r & 1) << (mbits + ebits) | e << mbits | m;
 }
 
 static u64 hash;
@@ -161,94 +161,94 @@ static void flush(void) { if (outlen) sys(64, 1, (long)outbuf, outlen, 0, 0, 0);
 static void put(const char *s) { while (*s) { if (outlen == sizeof outbuf) flush(); outbuf[outlen++] = *s++; } }
 static void hex(u64 v, int digits)
 {
-	char b[17];
-	for (int i = 0; i < digits; i++) b[i] = "0123456789abcdef"[(v >> (4 * (digits - 1 - i))) & 15];
-	b[digits] = 0;
-	put(b);
+  char b[17];
+  for (int i = 0; i < digits; i++) b[i] = "0123456789abcdef"[(v >> (4 * (digits - 1 - i))) & 15];
+  b[digits] = 0;
+  put(b);
 }
 
 struct sigaction_k { void *handler; u64 flags; void *restorer; u64 mask; };
 
 int main(int argc, char **argv)
 {
-	int full = argc > 1 && argv[1][0] == '-' && argv[1][1] == 'f';
-	u64 *st = (u64 *)sys(222, STATE, 0x10000, 3, 0x32, -1, 0);
-	u32 *code = (u32 *)sys(222, CODE, 0x10000, 7, 0x32, -1, 0);
-	static u8 altstack[65536];
-	u64 ss[3] = { (u64)altstack, 0, sizeof altstack };
-	if ((u64)st != STATE || (u64)code != CODE) { put("mmap failed\n"); flush(); return 1; }
-	sys(132, (long)ss, 0, 0, 0, 0, 0);
-	// SA_SIGINFO | SA_ONSTACK | SA_NODEFER
-	struct sigaction_k sa = { sig_handler, 0x4 | 0x08000000 | 0x40000000, 0, 0 };
-	static const int sigs[] = { 4, 5, 7, 8, 11 };
-	for (int i = 0; i < 5; i++) sys(134, sigs[i], (long)&sa, 0, 8, 0, 0);
-	u64 words = (tmpl_end - tmpl_start) / 4, insn_at = (tmpl_insn - tmpl_start) / 4;
-	for (u64 i = 0; i < words; i++) code[i] = ((u32 *)tmpl_start)[i];
-	u8 *buf = (u8 *)st + ST_BUF;
-	u64 n = 0;
-	for (;;) {
-		struct { u32 insn, flags; u64 seed; } c;
-		u64 got = 0;
-		while (got < sizeof c) {
-			long r = sys(63, 0, (long)&c + got, sizeof c - got, 0, 0, 0);
-			if (r <= 0) break;
-			got += r;
-		}
-		if (got < sizeof c) break;
-		rng_state = c.seed * 0x9e3779b97f4a7c15ul + 0x1234567;
-		rnd();
-		for (int i = 0; i < 31; i++) st[i] = (rnd() & 3) ? rnd() : special_int();
-		st[ST_SP / 8] = STATE + ST_BUF + 512;
-		st[ST_NZCV / 8] = (rnd() & 15) << 28;
-		st[ST_FPCR / 8] = ((u64)((c.flags >> 20) & 3) << 22) | ((u64)((c.flags >> 22) & 1) << 24) | ((u64)((c.flags >> 23) & 1) << 25) | ((u64)((c.flags >> 24) & 1) << 19);
-		st[ST_FPSR / 8] = 0;
-		st[ST_PATH / 8] = 0;
-		int kind = (c.flags >> 18) & 3;
-		for (int i = 0; i < 64; i++) {
-			u64 v;
-			if (kind == 0 || (rnd() & 7) == 0) v = (rnd() & 3) ? rnd() : special_int();
-			else if (kind == 3) v = fp_value(52, 11);
-			else if (kind == 2) v = fp_value(23, 8) | fp_value(23, 8) << 32;
-			else v = fp_value(10, 5) | fp_value(10, 5) << 16 | fp_value(10, 5) << 32 | fp_value(10, 5) << 48;
-			st[ST_V / 8 + i] = v;
-		}
-		for (int i = 0; i < BUF_SIZE / 8; i++) ((u64 *)buf)[i] = rnd();
-		if (c.flags & 1) st[(c.flags >> 1) & 31] = STATE + ST_BUF + 512 + (rnd() & 8);
-		if (c.flags & (1 << 6)) st[(c.flags >> 7) & 31] = (rnd() & 3) ? (rnd() % 24) : -(rnd() % 24);
-		if (c.flags & (1 << 12)) st[(c.flags >> 13) & 31] = CODE + (insn_at + 2) * 4;
-		code[insn_at] = c.insn;
-		__asm__ volatile("ic ivau, %0\n dsb ish\n isb" : : "r"(&code[insn_at]));
-		long sig = ((long (*)(u64 *))code)(st);
-		u64 fpsr_mask = (c.flags & (1 << 25)) ? 0x0800009f : 0x08000007;
-		st[ST_FPSR / 8] &= fpsr_mask;
-		if (full) {
-			put("case "); hex(n, 8); put(" insn "); hex(c.insn, 8); put(" sig "); hex(sig, 2); put("\n");
-			if (!sig) {
-				for (int i = 0; i < 31; i++) { put("x"); hex(i, 2); put(" "); hex(st[i], 16); put("\n"); }
-				put("sp  "); hex(st[ST_SP / 8], 16); put("\nnzcv "); hex(st[ST_NZCV / 8], 8); put("\nfpsr "); hex(st[ST_FPSR / 8], 8);
-				put("\npath "); hex(st[ST_PATH / 8], 1); put("\n");
-				for (int i = 0; i < 32; i++) { put("v"); hex(i, 2); put(" "); hex(st[ST_V / 8 + 2 * i + 1], 16); hex(st[ST_V / 8 + 2 * i], 16); put("\n"); }
-				for (int i = 0; i < BUF_SIZE / 8; i += 4) {
-					put("m"); hex(i * 8, 3);
-					for (int j = 0; j < 4; j++) { put(" "); hex(((u64 *)buf)[i + j], 16); }
-					put("\n");
-				}
-			}
-		} else {
-			hash = 0xcbf29ce484222325ul;
-			mix(sig);
-			if (!sig) {
-				for (int i = 0; i < 32; i++) mix(st[i]);
-				mix(st[ST_NZCV / 8]); mix(st[ST_FPSR / 8]); mix(st[ST_PATH / 8]);
-				for (int i = 0; i < 64; i++) mix(st[ST_V / 8 + i]);
-				for (int i = 0; i < BUF_SIZE / 8; i++) mix(((u64 *)buf)[i]);
-			}
-			hex(hash, 16); put("\n");
-		}
-		n++;
-	}
-	flush();
-	return 0;
+  int full = argc > 1 && argv[1][0] == '-' && argv[1][1] == 'f';
+  u64 *st = (u64 *)sys(222, STATE, 0x10000, 3, 0x32, -1, 0);
+  u32 *code = (u32 *)sys(222, CODE, 0x10000, 7, 0x32, -1, 0);
+  static u8 altstack[65536];
+  u64 ss[3] = { (u64)altstack, 0, sizeof altstack };
+  if ((u64)st != STATE || (u64)code != CODE) { put("mmap failed\n"); flush(); return 1; }
+  sys(132, (long)ss, 0, 0, 0, 0, 0);
+  // SA_SIGINFO | SA_ONSTACK | SA_NODEFER
+  struct sigaction_k sa = { sig_handler, 0x4 | 0x08000000 | 0x40000000, 0, 0 };
+  static const int sigs[] = { 4, 5, 7, 8, 11 };
+  for (int i = 0; i < 5; i++) sys(134, sigs[i], (long)&sa, 0, 8, 0, 0);
+  u64 words = (tmpl_end - tmpl_start) / 4, insn_at = (tmpl_insn - tmpl_start) / 4;
+  for (u64 i = 0; i < words; i++) code[i] = ((u32 *)tmpl_start)[i];
+  u8 *buf = (u8 *)st + ST_BUF;
+  u64 n = 0;
+  for (;;) {
+    struct { u32 insn, flags; u64 seed; } c;
+    u64 got = 0;
+    while (got < sizeof c) {
+      long r = sys(63, 0, (long)&c + got, sizeof c - got, 0, 0, 0);
+      if (r <= 0) break;
+      got += r;
+    }
+    if (got < sizeof c) break;
+    rng_state = c.seed * 0x9e3779b97f4a7c15ul + 0x1234567;
+    rnd();
+    for (int i = 0; i < 31; i++) st[i] = (rnd() & 3) ? rnd() : special_int();
+    st[ST_SP / 8] = STATE + ST_BUF + 512;
+    st[ST_NZCV / 8] = (rnd() & 15) << 28;
+    st[ST_FPCR / 8] = ((u64)((c.flags >> 20) & 3) << 22) | ((u64)((c.flags >> 22) & 1) << 24) | ((u64)((c.flags >> 23) & 1) << 25) | ((u64)((c.flags >> 24) & 1) << 19);
+    st[ST_FPSR / 8] = 0;
+    st[ST_PATH / 8] = 0;
+    int kind = (c.flags >> 18) & 3;
+    for (int i = 0; i < 64; i++) {
+      u64 v;
+      if (kind == 0 || (rnd() & 7) == 0) v = (rnd() & 3) ? rnd() : special_int();
+      else if (kind == 3) v = fp_value(52, 11);
+      else if (kind == 2) v = fp_value(23, 8) | fp_value(23, 8) << 32;
+      else v = fp_value(10, 5) | fp_value(10, 5) << 16 | fp_value(10, 5) << 32 | fp_value(10, 5) << 48;
+      st[ST_V / 8 + i] = v;
+    }
+    for (int i = 0; i < BUF_SIZE / 8; i++) ((u64 *)buf)[i] = rnd();
+    if (c.flags & 1) st[(c.flags >> 1) & 31] = STATE + ST_BUF + 512 + (rnd() & 8);
+    if (c.flags & (1 << 6)) st[(c.flags >> 7) & 31] = (rnd() & 3) ? (rnd() % 24) : -(rnd() % 24);
+    if (c.flags & (1 << 12)) st[(c.flags >> 13) & 31] = CODE + (insn_at + 2) * 4;
+    code[insn_at] = c.insn;
+    __asm__ volatile("ic ivau, %0\n dsb ish\n isb" : : "r"(&code[insn_at]));
+    long sig = ((long (*)(u64 *))code)(st);
+    u64 fpsr_mask = (c.flags & (1 << 25)) ? 0x0800009f : 0x08000007;
+    st[ST_FPSR / 8] &= fpsr_mask;
+    if (full) {
+      put("case "); hex(n, 8); put(" insn "); hex(c.insn, 8); put(" sig "); hex(sig, 2); put("\n");
+      if (!sig) {
+        for (int i = 0; i < 31; i++) { put("x"); hex(i, 2); put(" "); hex(st[i], 16); put("\n"); }
+        put("sp  "); hex(st[ST_SP / 8], 16); put("\nnzcv "); hex(st[ST_NZCV / 8], 8); put("\nfpsr "); hex(st[ST_FPSR / 8], 8);
+        put("\npath "); hex(st[ST_PATH / 8], 1); put("\n");
+        for (int i = 0; i < 32; i++) { put("v"); hex(i, 2); put(" "); hex(st[ST_V / 8 + 2 * i + 1], 16); hex(st[ST_V / 8 + 2 * i], 16); put("\n"); }
+        for (int i = 0; i < BUF_SIZE / 8; i += 4) {
+          put("m"); hex(i * 8, 3);
+          for (int j = 0; j < 4; j++) { put(" "); hex(((u64 *)buf)[i + j], 16); }
+          put("\n");
+        }
+      }
+    } else {
+      hash = 0xcbf29ce484222325ul;
+      mix(sig);
+      if (!sig) {
+        for (int i = 0; i < 32; i++) mix(st[i]);
+        mix(st[ST_NZCV / 8]); mix(st[ST_FPSR / 8]); mix(st[ST_PATH / 8]);
+        for (int i = 0; i < 64; i++) mix(st[ST_V / 8 + i]);
+        for (int i = 0; i < BUF_SIZE / 8; i++) mix(((u64 *)buf)[i]);
+      }
+      hex(hash, 16); put("\n");
+    }
+    n++;
+  }
+  flush();
+  return 0;
 }
 
 __asm__(".globl _start\n_start:\n mov x29, #0\n mov x30, #0\n ldr x0, [sp]\n add x1, sp, #8\n bl main\n mov x8, #93\n svc #0\n");

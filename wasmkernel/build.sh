@@ -23,38 +23,40 @@ mkdir -p "$work" "$here/dist"
 work=$(cd "$work" && pwd)
 
 if [ -z "${WASM_OPT:-}" ]; then
-	# the release of Binaryen as its npm package (wasm-opt compiled to wasm)
-	if [ ! -x "$work/binaryen/package/bin/wasm-opt" ]; then
-		mkdir -p "$work/binaryen"
-		(cd "$work/binaryen" && npm pack --silent "binaryen@$BINARYEN_VERSION" >/dev/null)
-		tgz="$work/binaryen/binaryen-$BINARYEN_VERSION.tgz"
-		sum="sha512-$(openssl dgst -sha512 -binary "$tgz" | openssl base64 -A)"
-		[ "$sum" = "$BINARYEN_INTEGRITY" ] || { echo "binaryen: checksum mismatch: $sum" >&2; exit 1; }
-		tar -xzf "$tgz" -C "$work/binaryen"
-	fi
-	WASM_OPT="$work/binaryen/package/bin/wasm-opt"
+  # the release of Binaryen as its npm package (wasm-opt compiled to wasm)
+  if [ ! -x "$work/binaryen/package/bin/wasm-opt" ]; then
+    mkdir -p "$work/binaryen"
+    (cd "$work/binaryen" && npm pack --silent "binaryen@$BINARYEN_VERSION" >/dev/null)
+    tgz="$work/binaryen/binaryen-$BINARYEN_VERSION.tgz"
+    sum="sha512-$(openssl dgst -sha512 -binary "$tgz" | openssl base64 -A)"
+    [ "$sum" = "$BINARYEN_INTEGRITY" ] || {
+      echo "binaryen: checksum mismatch: $sum" >&2; exit 1
+    }
+    tar -xzf "$tgz" -C "$work/binaryen"
+  fi
+  WASM_OPT="$work/binaryen/package/bin/wasm-opt"
 fi
 export WASM_OPT
 
 if [ ! -d "$work/linux/.git" ]; then
-	git init -q "$work/linux"
+  git init -q "$work/linux"
 fi
 if [ "$(git -C "$work/linux" rev-parse -q --verify HEAD 2>/dev/null | cut -c1-${#LINUX_COMMIT})" != "$LINUX_COMMIT" ]; then
-	git -C "$work/linux" fetch -q --depth 1 "$LINUX_REPO" "$LINUX_COMMIT"
-	git -C "$work/linux" checkout -q --detach FETCH_HEAD
+  git -C "$work/linux" fetch -q --depth 1 "$LINUX_REPO" "$LINUX_COMMIT"
+  git -C "$work/linux" checkout -q --detach FETCH_HEAD
 fi
 
 kmake() {
-	make -C "$work/linux" ARCH=wasm LLVM="$LLVM" LD="wasm-ld$LLVM" "$@"
+  make -C "$work/linux" ARCH=wasm LLVM="$LLVM" LD="wasm-ld$LLVM" "$@"
 }
 KCONFIG_ALLCONFIG=arch/wasm/configs/pod.config kmake allnoconfig >/dev/null
 kmake -j"$(nproc)" vmlinux.wasm
 cp "$work/linux/vmlinux.wasm" "$here/dist/vmlinux.wasm"
 # the kernel has a copy of the contract with the CPU
 cmp "$work/linux/arch/wasm/include/asm/a64_cpu.h" "$here/cpu/include/a64_cpu.h" ||
-	echo "warning: a64_cpu.h of the kernel differs from cpu/include/a64_cpu.h" >&2
+  echo "warning: a64_cpu.h of the kernel differs from cpu/include/a64_cpu.h" >&2
 # the network adapter of v86 for the host (host/v86.mjs), without the debug code
 if [ -n "${V86_DIR:-}" ]; then
-	node "$here/host/bundle.mjs" "$V86_DIR" "$here/dist/v86-host.mjs"
+  node "$here/host/bundle.mjs" "$V86_DIR" "$here/dist/v86-host.mjs"
 fi
 ls -l "$here/dist"

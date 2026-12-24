@@ -3,13 +3,13 @@
 An experiment (2026-12-24). Today a pod of a tab is a whole PC in v86: an emulated i386
 CPU runs an i386 Linux kernel, and that kernel runs the programs of the image. Here the
 kernel is a WebAssembly module itself (`arch/wasm`, Linux 7.4, branch
-`tabernetes/7.4-wasm` of [jkroepke/linux](https://github.com/jkroepke/linux)), and an
+`tabernetes/7.4-wasm` of [`jkroepke/linux`](https://github.com/jkroepke/linux)), and an
 emulator is only the CPU of user mode: `a64-cpu.wasm` (`cpu/`) runs the arm64 programs of
 the image and returns to the kernel for system calls and page faults. Kernel code runs as
-wasm that V8 compiled, not as emulated instructions.
+Wasm that V8 compiled, not as emulated instructions.
 
-It is our own port, not a copy of another one. The other ports of Linux to wasm run
-programs that were compiled to wasm; this one has the user ABI of arm64, so `linux/arm64`
+It is our own port, not a copy of another one. The other ports of Linux to Wasm run
+programs that were compiled to Wasm; this one has the user ABI of arm64, so `linux/arm64`
 images run unchanged. The first version (wasm32, the i386 ABI, v86 as the CPU of user mode)
 is only in the history of both repositories; some tables below still have its numbers.
 
@@ -38,7 +38,7 @@ is only in the history of both repositories; some tables below still have its nu
   the return (`mov x8, #139; svc 0`; glibc and musl have no restorer), TLS in `TPIDR_EL0`,
   the regsets of ptrace (`NT_PRSTATUS`, `NT_PRFPREG`, `NT_ARM_TLS`, `NT_ARM_SYSTEM_CALL`),
   single step, seccomp filters, `uname -m` and `/proc/cpuinfo` as on arm64. A wrapper per
-  system call takes the arguments from `pt_regs` (an indirect call in wasm traps when the
+  system call takes the arguments from `pt_regs` (an indirect call in Wasm traps when the
   type of the function differs).
 - **A vdso with the clock** (`arch/wasm/kernel/vdso/`): the image is a program for arm64,
   built with the same clang (`--target=aarch64`) and the ELF linker of LLVM (`ld.lld`, in
@@ -84,7 +84,7 @@ is only in the history of both repositories; some tables below still have its nu
   the kernel collects one bit per tick on its own (2.6 s to 256 bits).
 - **The console** is `/dev/hvc0` (`arch/wasm/kernel/console.c`).
 - **The configuration** is `allnoconfig` plus `arch/wasm/configs/pod.config`: what images
-  need (threads, futexes, epoll, eventfd, signalfd, timerfd, inotify, memfd, unix, IPv4
+  need (threads, futexes, epoll, eventfd, signalfd, timerfd, inotify, memfd, Unix, IPv4
   and IPv6, namespaces, tmpfs, proc, sysfs, devtmpfs, devpts, seccomp), no
   SMP, no block layer, no cgroups; tabfs, the network device and the control line are below.
 
@@ -110,13 +110,13 @@ the network poller). All pass, with no warning of the kernel.
 `test/bench.mjs`: the same initramfs on all sides (busybox-static 1.37.0 of Alpine 3.22
 for aarch64 and for x86, and `test/user/kbench.c`, static with musl, built by `zig cc`),
 256 MiB. The pod VM is `vm/vmlinux` of tabernetes v1.28.2 in full-system v86 (release
-build, direct kernel boot with `kernelboot.js`, console on ttyS0). "wasm kernel, i386" is
+build, direct kernel boot with `kernelboot.js`, console on ttyS0). "Wasm kernel, i386" is
 the first version with v86 as the CPU of user mode. Node.js 24.24 on a 4-core sandbox
 that other jobs share, medians of 5 alternating rounds, each in a new process. Times are
 wall time between marker lines that `/init` prints.
 
-| | wasm kernel, arm64 | wasm kernel, i386 | pod VM (v86, i386 kernel) |
-|---|---|---|---|
+| | Wasm kernel, arm64 | Wasm kernel, i386 | pod VM (v86, i386 kernel) |
+| --- | --- | --- | --- |
 | start to the first line of `/init` | 141 ms | 182 ms | 544 ms |
 | `getpid` x 1000000, per call | 134 ns | 148 ns | 1235 ns |
 | fork + exec + wait of `/bin/true` x 300, per round | 317 us | 556 us | 3452 us |
@@ -203,7 +203,7 @@ it like this, and `test/snapshot.test.mjs` starts three kernels from one snapsho
   state of a driver in the host, such as the pages that tabfs stored, is not in the memory: take the
   snapshot before the devices are used, or teach them to reconnect), user threads other
   than PID 1, and a build step that ships it. A snapshot fits one build of the kernel
-  (table indexes of functions are in the memory) and one memory size.
+  (table indices of functions are in the memory) and one memory size.
 - Rejected: Asyncify of Binaryen would put the stacks into the memory, but the kernel
   that resumes must be the transformed one (larger and slower everywhere).
 
@@ -215,7 +215,7 @@ its compiled modules, JavaScript (the host; the root file system was still the 9
 v86 then, with the tree of the image in JavaScript).
 
 | workload | busy time | kernel | CPU and its modules | JavaScript | the largest parts of the kernel |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | nginx, a later pod (M4, with the boot) | 203 ms | 20 ms (10 %) | 103 ms | 80 ms (33 of it the profiler) | page faults 6.4 ms, boot 3.6 ms (1.9 of it `a64_init`, 1.2 the memory map), execve 2.7 ms |
 | python: `import http.server, ssl, sqlite3, json` | 7.5 s | 0.14 s (1.8 %) | 7.0 s | 0.36 s | page faults 36 ms, the tick 24 ms, stat and open |
 | `npm --version` | 4.3 s | 0.15 s (3.4 %) | 3.8 s | 0.36 s | page faults 65 ms |
@@ -284,14 +284,14 @@ Tried and dropped:
   the npm package (the same release, pinned by its integrity hash).
 - `tar` in a sandbox may store symbolic links as files: `test/tarroot.mjs` reads the tar
   of a root file system itself.
-- Kernel code that loops until a timer ran never sees it run: nothing interrupts wasm.
+- Kernel code that loops until a timer ran never sees it run: nothing interrupts Wasm.
   Every 256th time that interrupts are enabled, the clock is looked at
   (`asm/irqflags.h`), and the handler of the tick must get registers (see the design).
 - A MessageChannel keeps Node.js alive and an unref'ed one does not wake it: `ref()` it
   only while a turn is awaited.
 - `--whole-archive` for `vmlinux.a`: the order of the objects is the order of the
   initcalls of a level.
-- The assembler of clang for wasm crashes on `.weak` + `.set` aliases (`cond_syscall`)
+- The assembler of clang for Wasm crashes on `.weak` + `.set` aliases (`cond_syscall`)
   and has no `.pushsection`: `COND_SYSCALL` is a weak C function, `EXPORT_SYMBOL` is empty.
 - arm64 needs `CLONE_BACKWARDS`: without it `clone()` takes the TLS and the child tid the
   other way round. glibc uses `clone3` and Go sets no TLS, so only node crashed.
@@ -308,19 +308,19 @@ and Chromium are below.
 
 ## Devices of a pod (2026-12-24)
 
-Drivers of the kernel (jkroepke/linux, `tabernetes/7.4-wasm`), each with its own host
+Drivers of the kernel (`jkroepke/linux`, `tabernetes/7.4-wasm`), each with its own host
 imports (`WASM_HOSTDEV`, `asm/hostdev.h`) and one bit of `wasm_irq_pending`. Addresses
 cross as 64-bit fields of a segment list (`{__le64 addr; __le32 len; __le32 pad}`).
 
 | driver | host module | what |
-|--------|-------------|------|
+| --- | --- | --- |
 | `fs/tabfs` | `host/tabfs.mjs` | all file systems of a pod: the metadata is in the kernel, file data goes straight into the pages of the page cache (its own section below) |
 | `drivers/net/wasm_net.c` (`eth0`) | `host/net.mjs` | transmit is one call with the fragments of the skb, checksum offload and TSO (the adapter ends TCP in JavaScript); receive through IRQ 3 and NAPI |
 | `drivers/tty/hvc/hvc_wasm_pod.c` (`/dev/hvc1`) | `host/podline.mjs` | the control line of `vm/init` (ttyS1 of the pod VM) |
 
 `host/net.mjs` gives the frames to the fetch adapter of v86 with its hooks (`claim_tcp`,
 `dns_resolver`, `arp_subnet`, `connect(port, src_ip)`); `build.sh` bundles it without its
-debug code (`dist/v86-host.mjs`). `vm/init` finds the wasm kernel by `/dev/hvc1`.
+debug code (`dist/v86-host.mjs`). `vm/init` finds the Wasm kernel by `/dev/hvc1`.
 
     test/pull.sh nginx $IMAGES/nginx                # layers from Docker Hub, no Docker
     IMAGES=... INIT=<vm/init for arm64> node test/pod-bench.mjs nginx 4
@@ -337,16 +337,16 @@ an M4 MacBook Air, which repeats within ~3 % (the cloud sandbox: 40 %). `go` of 
 or to the exit, a new process per run, alternating, medians; ms, in brackets the CPU time of
 the process with the threads of V8.
 
-| workload (runs) | v86 first pod | wasm kernel first pod | v86 later pods | wasm kernel later pods |
-|---|---|---|---|---|
+| workload (runs) | v86 first pod | Wasm kernel first pod | v86 later pods | Wasm kernel later pods |
+| --- | --- | --- | --- | --- |
 | nginx (7) | 270 (840) | 183 (529) | 237 (500) | 125 (230) |
 | nginx:alpine (7) | 244 (770) | 187 (613) | 215 (490) | 110 (181) |
 | warm: busybox httpd, wget, gzip, find (5) | 462 (1000) | 203 (540) | 439 (800) | 139 (228) |
 | glibc text tools (5) | 2174 (3430) | 1056 (1542) | 2114 (3010) | 963 (1109) |
-| cpu: shell loop, gzip, sha256 (5) | 4184 (4960) | 1950 (2269) | | |
+| CPU: shell loop, gzip, sha256 (5) | 4184 (4960) | 1950 (2269) | | |
 
 Both sides in the same session of 2026-12-24, after the work on the JIT in `cpu/README.md`
-("Steps of the JIT"). Before that work the first pods of the wasm kernel took 228, 287, 261,
+("Steps of the JIT"). Before that work the first pods of the Wasm kernel took 228, 287, 261,
 1640 and 2940 ms.
 
 - **When the JIT compiles** (`DEFAULT_THRESHOLD` in `cpu/src/jit.rs`, jumps into a page):
@@ -354,34 +354,34 @@ Both sides in the same session of 2026-12-24, after the work on the JIT in `cpu/
   module costs the main thread ~1.3 ms (check, Liftoff at the first call) and TurboFan
   ~10-40 ms on other threads. First / later pods of nginx with 300, 3000, 10000, 30000,
   100000 and without the JIT: 880 / 232, 514 / 121, 371 / 118, 233 / 132, 208 / 152 and
-  195 / 166 ms. glibc 1751 (3000), 1676, 1616 (30000), 1790 ms (100000); cpu the same with
+  195 / 166 ms. glibc 1751 (3000), 1676, 1616 (30000), 1790 ms (100000); CPU the same with
   all of them. 30000 is the default, about the 200k instructions per page of v86.
 
 ### A pod start: nginx from `go` of init to the first HTTP answer
 
 The pod VM of today is `tools/pod-bench` of jkroepke/v86 with a saved state, 100 kernel
-JIT modules (warmed), `PREWARM=init` and `readInto`, linux/386. The wasm kernel has the
+JIT modules (warmed), `PREWARM=init` and `readInto`, linux/386. The Wasm kernel has the
 arm64 interpreter (before the JIT ran in it), linux/arm64. "done" is `go` -> HTTP; "total" adds the VM
-(v86: constructor and restore; wasm kernel: the tree of the image in JavaScript, ~40-100 ms
+(v86: constructor and restore; Wasm kernel: the tree of the image in JavaScript, ~40-100 ms
 that tabernetes pays outside of the benchmark of v86, and the boot of the kernel, ~30 ms).
 Medians of alternating runs on a machine that other work shares; ms.
 
 | Node.js 24, 4 x 4 rounds | first pod done / total | later pods done / total | main thread CPU, later |
-|--------------------------|------------------------|-------------------------|------------------------|
+| --- | --- | --- | --- |
 | nginx (Debian), v86 386 | 896 / 975 | 770 / 850 | 753 |
-| nginx (Debian), wasm kernel arm64, after `warm` | 517 / 602 | 435 / 555 | 550 |
-| nginx (Debian), wasm kernel arm64, cold process | 525 / 766 | 465 / 584 | 567 |
+| nginx (Debian), Wasm kernel arm64, after `warm` | 517 / 602 | 435 / 555 | 550 |
+| nginx (Debian), Wasm kernel arm64, cold process | 525 / 766 | 465 / 584 | 567 |
 | nginx:alpine, v86 386 | 859 / 957 | 660 / 739 | 618 |
-| nginx:alpine, wasm kernel arm64, after `warm` | 569 / 624 | 433 / 478 | 432 |
-| nginx:alpine, wasm kernel arm64, cold process | 480 / 688 | 355 / 418 | 413 |
+| nginx:alpine, Wasm kernel arm64, after `warm` | 569 / 624 | 433 / 478 | 432 |
+| nginx:alpine, Wasm kernel arm64, cold process | 480 / 688 | 355 / 418 | 413 |
 
 | headless Chromium, a new browser per run, 5 x 4 rounds, layers in memory | first pod done | later pods done |
-|---------------------------------------------------|-----|-----|
+| --- | --- | --- |
 | nginx (Debian), v86 386 (`tools/pod-bench/chromium`) | 842 (in the earlier series 723) | ~510 (~620) |
-| wasm kernel arm64, after `warm` | 483 (total 548) | ~390 (total ~450) |
-| wasm kernel arm64, cold | 623 (total 808) | ~420 (total ~490) |
-| wasm kernel i386 with the CPU of v86, after `warm` | 616 | ~390 |
-| wasm kernel i386, cold | 1063 | ~340 |
+| Wasm kernel arm64, after `warm` | 483 (total 548) | ~390 (total ~450) |
+| Wasm kernel arm64, cold | 623 (total 808) | ~420 (total ~490) |
+| Wasm kernel i386 with the CPU of v86, after `warm` | 616 | ~390 |
+| Wasm kernel i386, cold | 1063 | ~340 |
 
 In Chromium the two modules compile in 80-190 ms (`compileStreaming`, kernel 5.2 MB and
 CPU 0.12 MB; once per tab, the Modules are posted to the workers). The renderer had
@@ -416,7 +416,7 @@ the kernel lost 9p, netfs, erofs, overlayfs and the block layer.
 
 `fs/tabfs` of the kernel and `host/tabfs.mjs`. A kernel that lives in the memory of its host
 needs no protocol for names: the host copies an index per layer of the image into the
-memory of the kernel at mount (48 bytes per entry and the names; nginx 334 KiB, mysql
+memory of the kernel at mount (48 bytes per entry and the names; nginx 334 KiB, MySQL
 1.9 MiB), and that is all the metadata that ever crosses.
 
 - **An index per layer, merged in the kernel.** `layerIndex(entries)` makes it from the tar
@@ -424,7 +424,7 @@ memory of the kernel at mount (48 bytes per entry and the names; nginx 334 KiB, 
   the layers of a pod, the top one first; the files of the pod (its JSON for init,
   `/etc/hosts`, volumes) are one more layer on top (`filesIndex`). Nothing is built per pod:
   the tree of the image in JavaScript and its conversion for the 9p server were 35-75 ms
-  for nginx and 200-330 ms for mysql per pod here.
+  for nginx and 200-330 ms for MySQL per pod here.
 - **Directories on first use.** The children of a directory are a range of entries per
   layer. When a directory is first looked into, the ranges of its layers are merged (an
   upper name hides the lower ones, a whiteout too, an opaque directory ends the list; a
@@ -457,7 +457,7 @@ Measured in the cloud sandbox (shared, noisy), `PREWARM=1`, layers read with pre
 kernel that still had both file systems, 9p -> tabfs:
 
 | workload | host calls | time in them | done | total |
-|----------|-----------|--------------|------|-------|
+| --- | --- | --- | --- | --- |
 | nginx (Debian), first pod, 3 alternating sets | 908 -> 156 | 36-74 -> 12-18 ms | 524, 439, 538 -> 426, 347, 418 ms | 609, 509, 623 -> 451, 375, 446 ms |
 | nginx (Debian), later pods (medians of 3 per set) | 908 -> 156 | 20-31 -> 11-16 ms | 324, 287, 375 -> 283, 331, 312 ms | 401, 354, 459 -> 309, 360, 340 ms |
 | nginx:alpine, first / later pod (1 set) | 723 -> 103 | 123 / 21 -> 28 / 7 ms | 717 / 277 -> 583 / 243 ms | 787 / 325 -> 618 / 280 ms |
@@ -465,20 +465,21 @@ kernel that still had both file systems, 9p -> tabfs:
 | glibc text tools over many files, later pods | 6561 -> 255 | 88 -> 9 ms | 2110 -> 1698 ms | 2194 -> 1747 ms |
 | `cat` of every file of the Debian image (`files`), later pods | 31425 -> 4077 | 387 -> 110 ms | 1276 -> 578 ms | 1351 -> 607 ms |
 
-"total" has the tree of the image (9p) or nothing (tabfs: the indexes of the layers exist,
-`layerIndex` took 26 ms for the layers of nginx and 106 ms for mysql, once per image) and
+"total" has the tree of the image (9p) or nothing (tabfs: the indices of the layers exist,
+`layerIndex` took 26 ms for the layers of nginx and 106 ms for MySQL, once per image) and
 the boot of the kernel. The big images of `apps.sh`, one run each: host calls python
 2267 -> 204, node 483 -> 386, npm 2778 -> 639, mongo 2944 -> 758, postgres first start
 30644 -> 546 reads and 12379 stored pages, `mysqld --initialize-insecure` 35806 -> 495
 reads and 44955 stored pages; context switches postgres 7627 -> 1029, mongo 2647 -> 1050,
-python 841 -> 187, mysql 167203 -> 115769. Their time is the emulated CPU, and one run
+python 841 -> 187, MySQL 167203 -> 115769. Their time is the emulated CPU, and one run
 on this machine shows no more than that it is not slower: python 12.1 -> 8.5 s,
-postgres 15.9 -> 15.2 s, mysql 29.9 -> 28.0 s, mongo 2.8 -> 2.3 s, node 1.9 -> 1.6 s
+postgres 15.9 -> 15.2 s, MySQL 29.9 -> 28.0 s, mongo 2.8 -> 2.3 s, node 1.9 -> 1.6 s
 (npm, with the first version of tabfs, 6.4 -> 6.5 s). The time in the calls of these
 runs is mostly the first read of the layer files from the disk of the sandbox. Numbers
 on a quiet machine are missing.
 
-In the page (`web/src/vmworker.js`, runtime "wasm"):
+In the page (`web/src/vmworker.js`, `podRuntime: "wasm"`):
+
 - **The index of a layer is a file of the image store** (`<digest>.tabfs` beside the tar
   and its JSON index, `web/src/layers.js`): written at the pull (in the layer worker; the
   entries of the tar index do not go to the worker of the pod anymore), or at the first use
@@ -506,9 +507,10 @@ In the page (`web/src/vmworker.js`, runtime "wasm"):
 - `test/browser/check.cjs wasm`: all 26 checks pass (new: the root is tabfs, a volume with
   deletes, renames, modes, owners and a file changed in place over three pods, an emptyDir
   shared by two containers with a 20 MiB file, a file of 192 MiB in a pod of 128 MiB);
-  node, python, httpd, mongo, postgres and mysql start in the page.
+  node, python, httpd, mongo, postgres and MySQL start in the page.
 
 Not done, and what to watch:
+
 - A file of a volume that is deleted or cut between the sync and its write to OPFS is read
   without its pages (they go with the inode); the next write-back, 3 s later, is right
   again. The initial files of a volume are one blob in the memory of the worker, as with 9p.
@@ -520,7 +522,7 @@ Not done, and what to watch:
 - The dentries and inodes of a directory that was looked into stay in memory (~0.9 KiB
   per entry), like in ramfs; `find /` of the Debian image is ~5 MiB.
 - More than 256 whiteouts in one directory of one pod: the rest is ignored.
-- A page is stored with one call each (mysql: 55807 calls, ~0.1 s); batch them if a
+- A page is stored with one call each (MySQL: 55807 calls, ~0.1 s); batch them if a
   workload shows it.
 
 ### Network (`test/net-check.mjs`, Node.js)
@@ -563,7 +565,7 @@ default and not in a release; `mise run wasmkernel` puts the files into `dist/wa
 - The first pod of a tab in the real page (`test/browser/firstpod.cjs`, headless Chromium
   in a noisy sandbox, `kubectl run web --image=nginx` 3 s after the prompt to the first
   HTTP answer, medians of 6 alternating rounds, v86 with its shipped state and kernel JIT
-  modules -> the wasm kernel with tabfs): a fresh visitor (the image is pulled from a local
+  modules -> the Wasm kernel with tabfs): a fresh visitor (the image is pulled from a local
   stand-in) 4313 -> 1990 ms, a return visit 2138 -> 1147 ms, a second pod 993 -> 640 ms
   (fresh) and 1143 -> 698 ms (return); the prompt is the same within the noise.
 - Large images (`test/pull.sh`, `test/app.mjs`, Node.js in a noisy sandbox, unmodified arm64

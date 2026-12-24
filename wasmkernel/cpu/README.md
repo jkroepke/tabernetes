@@ -1,7 +1,7 @@
-# a64-cpu: AArch64 user mode for the wasm kernel
+# a64-cpu: AArch64 user mode for the Wasm kernel
 
 The CPU of unmodified `linux/arm64` programs in a tab: an emulator of AArch64 at EL0,
-written in Rust (`no_std`), compiled to WebAssembly. The wasm kernel (`arch/wasm`) calls
+written in Rust (`no_std`), compiled to WebAssembly. The Wasm kernel (`arch/wasm`) calls
 it to run user code and gets back system calls, faults and the end of a time slice. The
 contract is `include/a64_cpu.h`. It is our own emulator: no code of QEMU or of another
 emulator is in it.
@@ -26,7 +26,7 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   [64 KiB, 1 MiB), its tables at fixed addresses up to 16 MiB (`src/layout.rs`); it never
   grows the memory.
 - **Registers stay with the kernel**: the interpreter reads and writes them through the
-  pointer that `a64_run()` gets; a JIT module keeps the ones of its loops in wasm locals.
+  pointer that `a64_run()` gets; a JIT module keeps the ones of its loops in Wasm locals.
 - **TLB** (`src/mmu.rs`): 4 address spaces keep their TLB over a switch. The data TLB has
   16384 entries of 32 bytes, indexed by a multiplicative hash of the page number (stack,
   heap and mmap of a process are often a multiple of the table size apart: a direct index
@@ -57,13 +57,13 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   has Stop for every other instruction. Faults are precise: nothing is written before the
   last check of an instruction.
 - **JIT** (`src/jit.rs`): after 30000 jumps into a page (4 times more after every compile)
-  the page becomes one wasm module with one function `f(regs, index, left) -> left`: a
+  the page becomes one Wasm module with one function `f(regs, index, left) -> left`: a
   `br_table` over the instructions that are entries, then blocks in the order of the
   page. Only blocks that start at an instruction the interpreter entered, or that a
   direct branch from one reaches, are compiled. After half of the jumps the page forgets
   what ran in it, so the module has what ran in the second half: code that ran once (the
   start of a program) is not in it. Registers that are used in a short loop of
-  the page (a jump back over up to 5 instructions) live in wasm locals for the whole
+  the page (a jump back over up to 5 instructions) live in Wasm locals for the whole
   call; the others are loaded at their first use in a block and written through. NZCV is not computed: the instruction that sets the
   flags leaves its operands and its kind in locals and the condition is compiled from
   them (`b.lt` after `cmp` is one signed compare); the four bits are built where an
@@ -92,13 +92,13 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   module declares only the locals it uses. AES, SHA, CRC32, MRS (not of NZCV), MSR of FPSR and every FP and
   AdvSIMD instruction without code in the JIT call the function of the interpreter
   through the table, with the registers they read stored first and the ones they write
-  read after it (`helper`). FP in a module is the arithmetic of wasm with a check
+  read after it (`helper`). FP in a module is the arithmetic of Wasm with a check
   that the result is finite (else bail: NaNs, infinities and flags are the work of the
   soft float), and only while FPCR is 0. FMADD and FMLA use relaxed SIMD `madd` if a
   probe at `a64_init()` shows that it is fused, else they bail.
 - **Floating point** (`src/fp.rs`): a soft float for half, single and double precision
   with the semantics of Arm (NaN propagation, default NaN, flush to zero, the rounding
-  modes, FPSR). Fast paths on the arithmetic of wasm for round to nearest with a finite
+  modes, FPSR). Fast paths on the arithmetic of Wasm for round to nearest with a finite
   result; FMADD of floats through a double with a rounding to odd, of doubles through an
   exact product and sum.
 
@@ -131,7 +131,7 @@ Not there or different:
 ## Tests
 
 - `test/run.test.mjs`: `prog` (integer, memory, FP, signals of faults) and busybox
-  (sh, sha256sum, gzip, awk, ...) under the JavaScript kernel, interpreter and JIT.
+  (sh, sha256sum, gzip, AWK, ...) under the JavaScript kernel, interpreter and JIT.
 - `test/difftest.mjs`: random instructions of 87 classes with random and special
   operands; `test/difftest.c` is one static binary that runs each case and prints the
   registers, flags, FPSR and memory, under `qemu-aarch64` (8.2, `-cpu cortex-a76`, or
@@ -155,31 +155,31 @@ Measured with `../test/pod-bench.mjs` on an M4 MacBook Air (Node.js 24 in a Linu
 the process with the threads of V8), later pods ms.
 
 | workload | before | after |
-|---|---|---|
+| --- | --- | --- |
 | nginx | 220 (805), 129 | 184 (531), 125 |
 | nginx:alpine | 253 (993), 117 | 191 (615), 109 |
 | warm | 257 (845), 150 | 202 (535), 137 |
 | glibc text tools | 1567 (2682), 1405 | 1027 (1505), 944 |
-| cpu | 2876 (3659), 2715 | 1944 (2264), 1872 |
+| CPU | 2876 (3659), 2715 | 1944 (2264), 1872 |
 
 Kept, in this order (first pod ms):
 
 - Lazy NZCV, a `br` for jumps forward, a `br_table` of only the entries, one shared exit
-  for bails, a 32-bit TLB hash: wasm of an nginx:alpine start 640 -> 566 KB; nginx 225 ->
-  197, alpine 281 -> 209, warm 278 -> 230, glibc 1616 -> 1501, cpu 2943 -> 2745.
+  for bails, a 32-bit TLB hash: Wasm of an nginx:alpine start 640 -> 566 KB; nginx 225 ->
+  197, alpine 281 -> 209, warm 278 -> 230, glibc 1616 -> 1501, CPU 2943 -> 2745.
 - One TLB check for the accesses of a block through one base register: 566 -> 521 KB,
-  cpu 2745 -> 2680, the others within the noise.
+  CPU 2745 -> 2680, the others within the noise.
 - Only the registers of short loops in locals for the whole call (a jump back over at
-  most 5 instructions): cpu with 0 / 5 / 8 / 12 / 24 / any 2390 / 2325 / 2361 / 2453 /
-  2495 / 2683; nginx 197 -> 190; busybox awk 395 -> 332, seq 603 -> 502, mem 513 -> 440.
+  most 5 instructions): CPU with 0 / 5 / 8 / 12 / 24 / any 2390 / 2325 / 2361 / 2453 /
+  2495 / 2683; nginx 197 -> 190; busybox AWK 395 -> 332, seq 603 -> 502, mem 513 -> 440.
 - LD1/ST1, SHRN, CMxx with zero, UMAXP and its kind, BSL/BIT/BIF, saturating adds, the
-  LSE atomics, DC ZVA: glibc 1351 -> 1145, cpu 2290 -> 1916.
-- A page forgets after half of its jumps what ran in it: wasm of nginx 351 -> 275 KB,
+  LSE atomics, DC ZVA: glibc 1351 -> 1145, CPU 2290 -> 1916.
+- A page forgets after half of its jumps what ran in it: Wasm of nginx 351 -> 275 KB,
   alpine 586 -> 478 KB; nginx 190 -> 184 (process 579 -> 527), alpine 203 -> 197, glibc
-  1175 -> 1146 (process 1813 -> 1608), cpu 1933 -> 1957.
+  1175 -> 1146 (process 1813 -> 1608), CPU 1933 -> 1957.
 - Modules call the next module (94-99 % of the exits go to a compiled block of another
   page): calls from `run_modules` in an nginx start 327k -> 109k; glibc 1127 -> 1065,
-  cpu 1958 -> 1940, nginx, alpine and warm the same; busybox gzip 493 -> 450, awk 304 ->
+  CPU 1958 -> 1940, nginx, alpine and warm the same; busybox gzip 493 -> 450, AWK 304 ->
   276, seq 497 -> 466, int 91 -> 81, the shell loop 232 -> 240 ms. v86 found tail calls
   slower in Node.js 22; in Node.js 24 they pay.
 - AES and SHA through the function of the interpreter: glibc 1060 -> 1027.
@@ -190,7 +190,7 @@ Tried and dropped:
 - The first recompile of a page sooner (at the same count, or twice instead of 4 times
   the count): within the noise for all five workloads.
 - The counters of `run_modules` (budget, pending) in locals of its loop: glibc 1121
-  against 1128, cpu 1979 against 2044: noise, and less to gain since modules chain.
+  against 1128, CPU 1979 against 2044: noise, and less to gain since modules chain.
 - The threshold again with the smaller modules, 15000 / 30000 / 50000 jumps: nginx first
   pod 184 / 180 / 180 and later pods 113 / 123 / 133, alpine 200 / 194 / 193 and 102 /
   113 / 121, warm 206 / 207 / 218 and 132 / 145 / 158. 30000 stays.
@@ -220,7 +220,7 @@ there (npm with `JIT=0`: 5.6 s, with the JIT 5.0 s).
   28.4 s), the whole entrypoint of the image to "ready for connections" 58.3 -> 55.8 s
   (one run each; 760 instead of 1330 modules, the base dropped all pages 4 times), npm
   5.0 -> 4.6 s, mongod 2.8 -> 2.3 s, `node -e` with one hash 0.92 -> 0.94 s. The small
-  pods compile the same modules as before (nginx 26 modules of 280 KB, glibc 78, cpu
+  pods compile the same modules as before (nginx 26 modules of 280 KB, glibc 78, CPU
   52), and their times were within the noise of that machine.
 
 Tried and dropped (third session):
@@ -238,7 +238,7 @@ What a jump between two modules costs (2026-12-24, fourth session; `test/micro.S
 shows the same shape at 12-15 ns):
 
 | loop | ns per instruction | ns per jump |
-|---|---|---|
+| --- | --- | --- |
 | in one page, registers in locals | 0.15 | - |
 | an indirect jump inside the page (through the `br_table`, registers in memory) | 0.55 | 2.4 |
 | a direct jump to another page and back | 3.4 | 9.7 |
@@ -254,7 +254,7 @@ loop of `s += i*i % 7` runs 4.7G instructions at 2.5 ns on the cloud machine) an
 C++ of MySQL (35 instructions per entry) are bound by the jumps, not by the code of
 V8: TurboFan makes ~130 instructions of x86 for an exit, the checks of the chain, the
 tail call and the entry (`node --print-wasm-code --print-wasm-code-function-index=0`
-prints them), but that count is not the cost. Two wasm modules that only tail call each
+prints them), but that count is not the cost. Two Wasm modules that only tail call each
 other through the table take 2.4 ns per call on the M4, as much as a direct tail call
 in one module: that is one store and load of the same address per round, ~10 cycles.
 What the 40 cycles of a jump most likely are: every module is an instance of its own,
@@ -269,14 +269,14 @@ Tried and dropped (fourth session):
   flags are stored and the next module loads them, `run_modules` builds the bits after
   the last one (~35 instructions and three branches less per jump). M4: direct jump
   1366 -> 1335 ms, call and return 1415 -> 1369 ms, table dispatch 1243 -> 1267 ms;
-  pods glibc 1016 -> 1030, cpu 1898 -> 1907, nginx 179 -> 180 ms. Noise.
+  pods glibc 1016 -> 1030, CPU 1898 -> 1907, nginx 179 -> 180 ms. Noise.
 - The pc as a parameter of the module instead of a load of the stored pc (no store and
   load of the pc between two modules): direct jump 1330 -> 1300 ms, the others the same.
 - Chaining off: see the table; the tail call is worth ~15 % of a jump, the rest is the
   same with a call from `run_modules`.
 
 What follows from it: fewer jumps between instances, not cheaper ones. Code of several
-pages in one wasm function (a region: the pages that jump to each other, counted at the
+pages in one Wasm function (a region: the pages that jump to each other, counted at the
 exits; one `br_table` over the entries of all its pages; a jump to another page of the
 region checks the code TLB entry of the target against the slot it was compiled for and
 is a `br`) would make a jump cost what the indirect jump inside a page costs, 2.4 ns
@@ -330,7 +330,7 @@ Tried and dropped:
   `hot` in front of it. V8 loads the instance of the callee from the table entry at every
   indirect call, and the memory base from the instance: handler to handler that is a
   chain of loads (memory base, kind, table entry, instance) that nothing can overlap. The same finding as for the jumps between modules. LLVM also makes a
-  `return_call` only of a call right before the only `ret` of a function (the wasm
+  `return_call` only of a call right before the only `ret` of a function (the Wasm
   backend does not duplicate the `ret`), so a handler needs one exit: the ways out were
   handlers too.
 - The same with `hot` calling the handlers of the rare kinds as tail calls and they
@@ -345,12 +345,12 @@ second instruction marked as run for the JIT. MRS of TPIDR_EL0 and the atomics i
 
 ## Calls between modules (2026-12-24, fifth session)
 
-`test/hop-gen.mjs` and `test/hop.mjs` are two "pages" in bare wasm that jump to each
+`test/hop-gen.mjs` and `test/hop.mjs` are two "pages" in bare Wasm that jump to each
 other with the checks of the chain (ns per jump, Node.js 24 on the M4 / on the cloud
 machine / Chrome 159 on the cloud machine, which is busy):
 
 | how the next page is called | M4 | cloud | Chrome |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | a module per page, `return_call_indirect` with the slot out of the code TLB (the JIT before) | 9.5 | 12.5 | 16.7 |
 | the same with both pages in one module (one instance) | 9.3 | 12.5 | 13.7 |
 | the slot is a constant, the code TLB is only compared with it | 3.7 | 10.5 | 9.1 |
@@ -371,7 +371,7 @@ Kept (M4, Node.js 24, medians of alternating runs; `micro.S` ms, apps s, pods fi
 later ms):
 
 | | before | after |
-|---|---|---|
+| --- | --- | --- |
 | m1 direct jump to another page and back | 1366 | 1047 |
 | m2 indirect jump to another page | 1378 | 1054 |
 | m4 call and return across pages | 1416 | 818 |
@@ -382,7 +382,7 @@ later ms):
 | python with imports | 3.38 | 3.31 |
 | postgres first start (CPU of the process) | 5.85 (9.75) | 5.91 (10.4) |
 | glibc text tools | 1016 / 937 | 973 / 892 |
-| cpu | 1903 / 1827 | 1892 / 1819 |
+| CPU | 1903 / 1827 | 1892 / 1819 |
 | nginx | 180 / 124 | 182 / 129 |
 | nginx:alpine | 185 / 108 | 187 / 113 |
 | warm | 200 / 137 | 201 / 143 |
@@ -392,7 +392,7 @@ later ms):
   never compiled (m6 6.99 -> 0.93 ns per instruction on the cloud machine).
 - Cells: 1024 groups of 256 (1 MiB), the group from 64 words of the page, the cell from
   the instruction. The address is a constant of the module. An address computed from
-  the pc at run time puts the cell back into the chain (m1 1375 ms, as before); the slot
+  the pc at runtime puts the cell back into the chain (m1 1375 ms, as before); the slot
   of the target as a constant of the module is fastest (m1 929 ms) but makes the bytes
   of a module depend on the order in which pages ran, and the engine then compiles the
   modules of the next pod of the same image again (nginx later pods 123 -> 140 ms).
@@ -426,7 +426,7 @@ Not solved:
 
 ## Regions: several pages in one function (2026-12-24, not kept)
 
-The idea: hot code that spans several pages becomes one wasm function, so that the jumps,
+The idea: hot code that spans several pages becomes one Wasm function, so that the jumps,
 calls and returns between its pages stay inside. It was built and measured, and it does
 not pay. The code is on the branch `wk-cpu-regions` (off by default there: `RLIMIT=0`),
 not here.
@@ -435,22 +435,22 @@ How many exits a region would keep (dbg trace of every exit of a module, simulat
 regions grown along the most used edges):
 
 | workload | instructions | exits | calls and returns | kept inside with 2 / 4 / 8 / 16 / 32 pages |
-|----------|--------------|-------|-------------------|--------------------------------------------|
-| pyloop   | 4820M        | 287M (1 per 17) | 72-80 % | 29 / 58 / 79 / 89 / 99.6 % |
-| python   | 1465M        | 74M (1 per 20)  |         | 30 / 44 / 59 / 66 / 77 %   |
-| postgres | 2363M        | 97M (1 per 24)  |         | 35 / 50 / 60 / 67 / 70 %   |
-| npm      |              | 8M (1 per 45)   |         | 35 / 49 / 58 / 62 / 64 %   |
+| --- | --- | --- | --- | --- |
+| pyloop | 4820M | 287M (1 per 17) | 72-80 % | 29 / 58 / 79 / 89 / 99.6 % |
+| python | 1465M | 74M (1 per 20) | | 30 / 44 / 59 / 66 / 77 % |
+| postgres | 2363M | 97M (1 per 24) | | 35 / 50 / 60 / 67 / 70 % |
+| npm | | 8M (1 per 45) | | 35 / 49 / 58 / 62 / 64 % |
 
 Only 11-28 % of the exits are plain jumps: a region must keep calls and returns inside.
 
 What was built: one function `main(regs, idx, left, ret, gk)` for up to 32 pages with one
 `br_table` over the leaders of all pages; a wrapper per page in the table of the CPU
 (element segments of the module, no change of the host); a jump or call to another page
-of the region checks the TLB of code (page, slot, the id of the region) and branches; BR,
+of the region checks the TLB of code (page, slot, the ID of the region) and branches; BR,
 BLR and RET look the target up the same way; calls inside a region are jumps, and a RET
-returns from a wasm frame only when its target is the address that the frame waits for
+returns from a Wasm frame only when its target is the address that the frame waits for
 (a fourth parameter of every module). A page that changes, leaves its slot or is compiled
-alone ends its region (an id per slot). Regions grow from samples: a module whose budget
+alone ends its region (an ID per slot). Regions grow from samples: a module whose budget
 ends at an exit leaves its page (no cost in the hot path, ~1 sample per 100K
 instructions), and after `RLIMIT` samples of a page the pages it exchanges exits with
 become one function.
@@ -476,42 +476,42 @@ Numbers (M4, Node.js, `app.sh`; base = 6ef00a1):
 
 Why:
 
-- TurboFan needs more than linear time for a large function: a page of 23 KB of wasm
+- TurboFan needs more than linear time for a large function: a page of 23 KB of Wasm
   25-31 ms, 2 pages (60-90 KB) 125-195 ms, 4 pages (100-130 KB) 230-450 ms, 8 pages
   (180-220 KB) 0.95-1.6 s, 16 pages (390-400 KB) 3.5-5.3 s (Liftoff: 21-31 ms for all).
   Until it is done the region runs Liftoff code, and the threads share the cores.
-- The code gets worse with the size: machine code per wasm byte 1.4-1.7 for a page, 1.8-1.9
+- The code gets worse with the size: machine code per Wasm byte 1.4-1.7 for a page, 1.8-1.9
   for 2 pages, 2.1 for 8, 2.2 for 16; moves from and to the stack are 7.6 % of the
   instructions of a page and 21.6 % of a region of 2 pages (the registers of loops in
   locals over the whole function make it worse, see above).
-- The calls between modules are cheap already (cells, wasm calls and returns), so what a
+- The calls between modules are cheap already (cells, Wasm calls and returns), so what a
   region saves per exit is small, and every instruction more in the exit path costs:
   pyloop takes 57M exits per second. A counter per exit with a shadow stack of return
   addresses +9 %, a sample every 4096 exits +5 %, the wrappers ~5 %.
 - Concatenation alone (8 pages in one function, every exit still through the cells) is
   21 % slower than modules of one page (1.99 against 1.65 s per 1M rounds).
-- Calls as jumps and returns as wasm returns do not mix: a return landed in the wrong
+- Calls as jumps and returns as Wasm returns do not mix: a return landed in the wrong
   frame and unwound all of them (+26 %); hence the return address as a parameter.
 
 Not tried: regions of single functions of the program (a few hot blocks of each page
-instead of whole pages), which would keep the wasm function small.
+instead of whole pages), which would keep the Wasm function small.
 
 ## Numbers
 
-Before the steps above (they made awk, seq, gzip and mem 6-20 % faster on the M4; this
+Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M4; this
 table was not measured again): 2026-12-24, a 4-core cloud machine that other builds shared, wall time of the whole
 program (start of the process to exit, compile of the modules included), medians of 5
 alternating fresh processes. Node.js 24; v86 (jkroepke/v86 in its user mode with the
 i386 busybox of `wasmkernel/test`) runs the same command.
 
 | workload | instructions | a64 ms | a64 M/s | v86 ms | interpreter only ms (M/s) | Chromium worker ms |
-|----------|-------------:|-------:|--------:|-------:|--------------------------:|-------------------:|
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | hello (busybox echo) | 0.02M | 17 | - | 27 | 13 | 12 |
 | shloop (10000 rounds of sh) | 150M | 889 | 169 | 1171 | 2251 (67) | 1130 |
 | sha256sum of 4 MiB | 212M | 224 | 949 | 1311 | 1772 (120) | 241 |
 | md5sum of 4 MiB | 44M | 167 | 264 | 252 | 523 (84) | 161 |
 | gzip of 2 MiB | 399M | 1854 | 215 | 1622 | 3537 (113) | 1328 |
-| awk loop | 259M | 958 | 270 | 1652 | 2635 (98) | 1005 |
+| AWK loop | 259M | 958 | 270 | 1652 | 2635 (98) | 1005 |
 | seq 1 200000 | 366M | 1372 | 267 | 1301 | 5850 (63) | 1492 |
 | int (C loop) | 81M | 162 | 501 | - | 695 (117) | 191 |
 | mem (memcpy, memset, sums) | 473M | 1103 | 429 | - | 5680 (83) | 1172 |
@@ -526,5 +526,5 @@ Steps that were measured (Node.js, alternating, medians): the decoded kind per p
 against decoding every time: sha256sum 59 -> 101, gzip 72 -> 99, int 62 -> 89 M/s. A
 code TLB and the hashed data TLB: bails of shloop 1.1M -> 10k. Only the registers of
 loops in locals instead of all 32 at every call: int 322 -> 246 ms, seq 2384 -> 2085,
-awk 1683 -> 1559 ms. JIT threshold 50 / 300 / 1500 / 6000 jumps: the same within the
+AWK 1683 -> 1559 ms. JIT threshold 50 / 300 / 1500 / 6000 jumps: the same within the
 noise here, but not for a pod start (30000 now, `../README.md`). FMADD of doubles without the soft float (interpreter): fp 24 -> 30 M/s.
