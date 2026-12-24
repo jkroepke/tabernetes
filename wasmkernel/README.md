@@ -2,105 +2,210 @@
 
 An experiment (2026-12-24). Today a pod of a tab is a whole PC in v86: an emulated i386
 CPU runs an i386 Linux kernel, and that kernel runs the programs of the image. Here the
-kernel is a WebAssembly module itself (`arch/wasm`, Linux 7.4), and v86 is only the CPU of
-user mode: it runs the i386 programs of the image and returns to the kernel for system
-calls and page faults. Kernel code runs as wasm that V8 compiled, not as emulated x86.
+kernel is a WebAssembly module itself (`arch/wasm`, Linux 7.4, branch
+`tabernetes/7.4-wasm` of [jkroepke/linux](https://github.com/jkroepke/linux)), and an
+emulator is only the CPU of user mode: `a64-cpu.wasm` (`cpu/`) runs the arm64 programs of
+the image and returns to the kernel for system calls and page faults. Kernel code runs as
+wasm that V8 compiled, not as emulated instructions.
 
 It is our own port, not a copy of another one. The other ports of Linux to wasm run
-programs that were compiled to wasm; this one keeps the i386 user ABI, so the `linux/386`
-images of today run unchanged.
+programs that were compiled to wasm; this one has the user ABI of arm64, so `linux/arm64`
+images run unchanged. The first version (wasm32, the i386 ABI, v86 as the CPU) is in the
+history of both repositories; `host/kernel-i386.mjs` still runs it.
 
 ## Design
 
-- **wasm32, one CPU, stock tools.** clang and wasm-ld of LLVM 20 from the distribution; no
-  patched LLVM. wasm-ld has no linker scripts: the start and stop symbols of the sections
-  that the kernel walks (initcalls, `__setup`, parameters, scheduling classes) come from
-  two objects that are linked first and last (`arch/wasm/kernel/sections.h`), and
-  `arch/wasm/boot/link.sh` links `vmlinux.a` whole and in its order.
-- **The i386 user ABI.** `unsigned long` is 32 bits as on i386. The system call table is the
-  one of i386, with a wrapper per system call that takes the arguments from `pt_regs`
-  (an indirect call in wasm traps when the type of the function differs). clang aligns
-  `long long` to 8 bytes on wasm32 and i386 to 4: `__u64`, `__s64`, `loff_t` and
-  `time64_t` are typedefs with `aligned(4)` (`__kernel_ll_attr`), so `stat64`,
-  `epoll_event` and the others have the i386 layout without a compat layer. Signal frames,
-  `sigreturn`, `set_thread_area` and the ELF loader are those of i386.
-- **A real MMU for user space, none for the kernel.** A process has page tables in the
-  format of i386 without PAE, and v86 walks them (its TLB, its accessed and dirty bits).
-  The kernel is not mapped in them: physical addresses are addresses of the linear memory
-  (`PAGE_OFFSET` 0), `vmalloc` is `kmalloc` (`CONFIG_VMALLOC_FLAT`), and
-  `copy_from_user` and friends walk the page tables in software and call
-  `handle_mm_fault` where the entry does not allow the access (`arch/wasm/mm/uaccess.c`).
-- **One memory, two modules.** `v86-user.wasm` (v86 linked with `--import-memory`) has
-  its statics in the first 17.2 MiB; the kernel image is linked at 18 MiB; the RAM is the
-  linear memory from 0, and the kernel reserves what is below the end of its image. The
-  kernel calls v86 through imports (`user_run`, `user_set_cr3`, `user_invlpg`, ...) and
-  reads and writes the registers at their fixed addresses.
+- **A 64-bit kernel in a 32-bit memory.** The kernel is compiled for wasm64 with stock
+  clang and wasm-ld of LLVM 20, so `long` and pointers have 64 bits as on arm64 and the
+  structures of the arm64 ABI need no compat layer. Then `wasm-opt --memory64-lowering
+  --table64-lowering` of Binaryen 134 makes it a module with a 32-bit memory and table
+  (`arch/wasm/boot/link.sh`): a 64-bit memory costs a bounds check per access in the
+  engines and shuts out older browsers. Pointers stay i64 in the code, with an
+  `i32.wrap_i64` (free on a 64-bit host) at each access: `strlen` is an i64 add, a wrap
+  and an `i32.load8_u` per byte. Imports take pointers as `u32` (`wasm_ptr_t`); the three
+  exports take i64 (a BigInt in JavaScript, three calls per boot plus one per new task).
+  `wasm-opt -O2` and `-O3` on top make the module 16 % smaller, take 75-110 s and are not
+  faster (boot, getpid, fork, faults, pipes, mmap: within the noise or slower, 7
+  alternating rounds): not used.
+- **One CPU, stock tools.** wasm-ld has no linker scripts: the start and stop symbols of
+  the sections that the kernel walks (initcalls, `__setup`, parameters, scheduling
+  classes) come from two objects that are linked first and last
+  (`arch/wasm/kernel/sections.h`), and `link.sh` links `vmlinux.a` whole and in its order.
+- **The user ABI of arm64.** The generic system call table (`scripts/syscall.tbl`) with
+  the ABIs of arm64, the uapi headers of arm64 (`pt_regs`, `sigcontext` with
+  `fpsimd_context` and `esr_context`, `ucontext`, hwcaps), `EM_AARCH64` with `AT_HWCAP`
+  and `AT_HWCAP2` from the CPU, signal frames as on arm64 with a `[sigpage]` mapping for
+  the return (`mov x8, #139; svc 0`; glibc and musl have no restorer), TLS in `TPIDR_EL0`,
+  the regsets of ptrace (`NT_PRSTATUS`, `NT_PRFPREG`, `NT_ARM_TLS`, `NT_ARM_SYSTEM_CALL`),
+  single step, seccomp filters, `uname -m` and `/proc/cpuinfo` as on arm64. A wrapper per
+  system call takes the arguments from `pt_regs` (an indirect call in wasm traps when the
+  type of the function differs). No vdso: a system call is ~130 ns.
+- **The contract with the CPU** is `cpu/include/a64_cpu.h` (the kernel has a copy,
+  `build.sh` compares them). The registers of a task are its `pt_regs` in the layout of
+  `struct a64_regs` and are passed by pointer: nothing is copied per system call.
+- **A real MMU for user space, none for the kernel.** A process has page tables in our
+  own format (4 levels, 4 KiB pages, 48 bits: `TASK_SIZE` is 2^48 as tcmalloc expects),
+  and the CPU walks them (its TLB, its accessed and dirty bits). Address spaces have
+  ASIDs (`arch/wasm/mm/tlb.c`): a task switch flushes nothing, and an address space that
+  dies is not flushed page by page. Code is invalidated like on arm64: `set_ptes` tells
+  the CPU about an executable page once (`PG_arch_1`). The kernel is not mapped in the
+  page tables: physical addresses are addresses of the linear memory (`PAGE_OFFSET` 0),
+  `vmalloc` is `kmalloc` (`CONFIG_VMALLOC_FLAT`), and `copy_from_user` and friends walk
+  the page tables in software and call `handle_mm_fault` where the entry does not allow
+  the access (`arch/wasm/mm/uaccess.c`).
+- **One memory, two modules.** `a64-cpu.wasm` has its statics below 16 MiB
+  (`A64_CPU_END`); the kernel image is linked there; the RAM is the linear memory from 0,
+  and the kernel reserves what is below the end of its image.
 - **A stack of the engine per task.** `__switch_to` calls one import that suspends
   (JavaScript Promise Integration); the host resumes the stack of the next task or starts
   a new one in the export `wasm_task_entry`. Only `switch_to`, `idle` and `yield` suspend.
-- **User mode is a loop** (`wasm_user_loop` in `arch/wasm/kernel/traps.c`): load the
-  registers, `user_run(budget)`, handle the system call or the exception, signals,
-  rescheduling. A slice is 100000 instructions; then the clock and the interrupts are
-  polled. Every 5 ms the host gets a turn of its event loop (a MessageChannel, not
-  `setTimeout`).
+- **User mode is a loop** (`wasm_user_loop` in `arch/wasm/kernel/traps.c`):
+  `a64_run(regs, budget)`, handle the event (system call, fault, undefined instruction,
+  `brk`, step), signals, rescheduling. A slice is 100000 instructions; then the clock
+  and the interrupts are polled. Every 5 ms the host gets a turn of its event loop (a
+  MessageChannel, not `setTimeout`).
 - **Interrupts are polled.** The host sets bits of `wasm_irq_pending`; the kernel looks at
   them at the end of a slice, in the idle task and in `cpu_relax()`. The clock is
-  `performance.now()`, the timer a deadline that is compared with it.
+  `performance.now()`, the timer a deadline that is compared with it. The polled tick
+  passes registers (`set_irq_regs`): without them `tick_nohz_handler()` skips
+  `update_process_times()`, and a task that never sleeps saw no timer wheel, no scheduler
+  tick and no CPU accounting. That was the "entropy problem" of the first version (the
+  RNG waited for a timer that never ran). The host still seeds the RNG at boot, because
+  the kernel collects one bit per tick on its own (2.6 s to 256 bits).
 - **The console** is `/dev/hvc0` (`arch/wasm/kernel/console.c`).
+- **The configuration** is `allnoconfig` plus `arch/wasm/configs/pod.config`: what images
+  need (threads, futexes, epoll, eventfd, signalfd, timerfd, inotify, memfd, unix, IPv4
+  and IPv6, namespaces, tmpfs, overlayfs, proc, sysfs, devtmpfs, devpts, seccomp), no
+  SMP, no cgroups; 9p, the network device and the other devices of a pod are below.
 
 ## Build and run
 
-    V86_DIR=<jkroepke/v86, branch feat/project-thread-ak6d2e> wasmkernel/build.sh
-    node wasmkernel/test/mkinitramfs.mjs <busybox, static, linux/386> /tmp/initramfs.cpio
-    node wasmkernel/host/run.mjs --v86 wasmkernel/dist/v86-user.wasm \
+    wasmkernel/build.sh              # dist/vmlinux.wasm: fetches the pinned commit of the fork
+    wasmkernel/cpu/build.sh          # dist/a64-cpu.wasm
+    node wasmkernel/test/mkinitramfs.mjs <busybox, static, linux/arm64> /tmp/initramfs.cpio
+    node wasmkernel/host/run.mjs --cpu wasmkernel/dist/a64-cpu.wasm \
         --vmlinux wasmkernel/dist/vmlinux.wasm --initrd /tmp/initramfs.cpio
-    BUSYBOX=<busybox> node --test wasmkernel/test/boot.test.mjs
+    BUSYBOX=<busybox> node --test wasmkernel/test/k1.test.mjs wasmkernel/test/boot.test.mjs \
+        wasmkernel/test/k3.test.mjs
 
-Node.js 24 or newer (JSPI). `patches/` is the series against Linux v7.4
-(`bff023e2cc93`); `build.sh` fetches the tree and applies it.
+Node.js 24 or newer (JSPI). `test/mkroot.mjs` makes an initramfs from the tar of a root
+file system (a minirootfs of Alpine, a `docker export`). `test/k3.test.mjs` says which
+files its tests need: an Alpine root (musl), a Debian root (glibc) with `test/user/ktest.c`
+(mmap, mprotect, COW, signal frames, threads, futexes, TLS, ptrace with single step) and
+the Go program `test/user/gotest` (goroutines on threads, signals, preemption by `SIGURG`,
+the network poller). All pass, with no warning of the kernel.
 
 ## Numbers (2026-12-24)
 
-`test/bench.mjs`: the same initramfs on both sides (busybox-static 1.37.0-r24 of Alpine
-3.22 x86, and `tests/user/prog.c` of v86 built with `gcc -m32`), 256 MiB. The pod VM is
-`vm/vmlinux` of tabernetes v1.28.2 in full-system v86 (same v86 tree, release build,
-direct kernel boot with `kernelboot.js`, console on ttyS0). Node.js 24.24 on a 4-core
-sandbox, medians of 5 alternating rounds, each in a new process. Times are wall time
-between marker lines that `/init` prints.
+`test/bench.mjs`: the same initramfs on all sides (busybox-static 1.37.0 of Alpine 3.22
+for aarch64 and for x86, and `test/user/kbench.c`, static with musl, built by `zig cc`),
+256 MiB. The pod VM is `vm/vmlinux` of tabernetes v1.28.2 in full-system v86 (release
+build, direct kernel boot with `kernelboot.js`, console on ttyS0). "wasm kernel, i386" is
+the first version with v86 as the CPU of user mode. Node.js 24.24 on a 4-core sandbox
+that other jobs share, medians of 5 alternating rounds, each in a new process. Times are
+wall time between marker lines that `/init` prints.
 
-| | pod VM (v86, i386 kernel) | wasm kernel | |
+| | wasm kernel, arm64 | wasm kernel, i386 | pod VM (v86, i386 kernel) |
 |---|---|---|---|
-| start of the VM to the first line of `/init` | 526 ms | 169 ms | 3.1x |
-| `getpid` x 1000000, per call | 1230 ns | 117 ns | 10.5x |
-| fork + exec + wait of `/bin/true` x 300, per round | 4174 us | 1238 us | 3.4x |
-| `prog work 100000000` (JIT code, memory accesses) | 1458 ms | 1400 ms | 1.0x |
-| shell loop to 20000 | 1635 ms | 1638 ms | 1.0x |
-| `sha256sum` of 4 MB through a pipe | 586 ms | 475 ms | 1.2x |
-| `gzip` of 2 MB through pipes | 1106 ms | 1056 ms | 1.0x |
-| CPU time of the process, all of it | 11162 ms | 7817 ms | 1.4x |
+| start to the first line of `/init` | 141 ms | 182 ms | 544 ms |
+| `getpid` x 1000000, per call | 134 ns | 148 ns | 1235 ns |
+| fork + exec + wait of `/bin/true` x 300, per round | 317 us | 556 us | 3452 us |
+| page faults on new anonymous memory x 102400, per fault | 1104 ns | 1617 ns | 7985 ns |
+| pipe ping-pong of two processes x 20000, per round trip | 7.5 us | 11.3 us | 57.8 us |
+| mmap + munmap x 100000, per pair | 2703 ns | 2662 ns | 24372 ns |
+| user code with memory accesses (`kbench work 30000000`) | 2512 ms | 657 ms | 676 ms |
+| shell loop to 20000 | 3363 ms | 1875 ms | 1875 ms |
+| `sha256sum` of 4 MB through a pipe | 642 ms | 481 ms | 592 ms |
+| `gzip` of 2 MB through pipes | 2852 ms | 1054 ms | 1491 ms |
+| CPU time of the process, all of it | 12662 ms | 7146 ms | 16397 ms |
 
-- The start of the pod VM is a cold boot of its kernel. A pod of a tab restores a saved
-  state instead (~60-80 ms), so the 169 ms (of which ~70 ms are the compile of the two
-  modules and the start of v86) are not yet a gain for a pod; a snapshot of the booted
-  wasm kernel would be the same idea (the memory and the stack of one task).
-- User code is as fast as before: it is the same JIT. What changes is everything that
-  enters the kernel.
-- A round of fork + exec + wait is ~34000 user instructions, most of them in the
-  interpreter of v86 (cold code of a new process): that is what is left of the 1.2 ms.
+- What enters the kernel is 5-10 times faster than in the pod VM, and faster than the
+  i386 variant where the address space matters (fork, exec, faults, switches: ASIDs
+  instead of a TLB flush, no copy of the registers).
+- User code is the interpreter of `a64-cpu.wasm` (no JIT yet, ~40-90 million instructions
+  per second), against the JIT of v86: 2-4 times slower for now.
+- **Where the boot goes** (`start` is the call of `boot()` with compiled modules; no
+  initramfs, to the panic for the missing root): the first boot of a process takes
+  69 ms, the second and third with the same `WebAssembly.Module` 19-24 ms. So the kernel
+  boots in ~20 ms, and ~50 ms are V8 compiling the functions of the boot on their first
+  call (lazy compilation; `--no-wasm-lazy-compilation` gives the same total). Reading the
+  files is 3-7 ms, `WebAssembly.compile` of both 20 ms. A tab should compile the kernel
+  once and post the Module to the worker of every pod, as it does with v86.wasm.
+  The initcalls are 21 ms with `initcall_debug` (158 calls, most of the time is the
+  printing): `wasm_hvc_init` 8.1 ms (it prints the log again on the new console; ~0 with
+  `quiet`), `inet_init` 2.8, `inet6_init` 2.2, `slab_late_init` 1.5, `chr_dev_init` 1.5,
+  `param_sysfs_builtin_init` 0.7, `pty_init` 0.4 ms. Nothing to cut that is worth a
+  change of the kernel.
+- A profile of the fork, pipe, mmap and fault loops (`node --cpu-prof`) is flat in the
+  kernel: `handle_mm_fault` with the clearing of the page (`memory.fill`) 19 %, the CPU
+  16 %, the page allocator 3 %, the maple tree 5 %; `a64_set_space` 1.3 %, the software
+  walk of `copy_to_user` 0.4 %.
 - JSPI in Node.js 24 (micro benchmark): suspend and resume of a stack 0.18 us, a new stack
-  that suspends once and ends 2.2 us, one that is unwound by an exception 7.9 us, one
-  that stays parked for the garbage collector 11.8 us. The stack of a task that exits is
-  unwound (`host.switch_last`).
+  that suspends once and ends 2.2 us, one that is unwound by an exception 7.9 us. The
+  stack of a task that exits is unwound (`host.switch_last`).
+
+## A snapshot of the booted kernel (design, not built)
+
+A boot is ~20 ms of kernel code plus ~50 ms of first-call compiles, and the init of a pod
+comes on top. A snapshot at build time (as `vmstate.bin` of today) would start a pod where
+init waits for its command. The memory is easy; the stacks are not: a task that does not
+run is suspended in `host.switch_to` on a stack of the engine, which cannot be saved.
+
+- **When.** A system call of our own (number 244, the first of the range for the
+  architecture), handled in `do_syscall` before the table, from PID 1 of the pod. At that
+  point the task holds no lock and its only frames are `wasm_user_loop` and
+  `wasm_task_entry`. It waits until nothing else can run, checks the tasks (below), sets
+  `x0` to 1 and calls the import `host.snapshot()`, which copies the memory; then it sets
+  `x0` to 0 and goes on. Like `fork`, the call returns twice: 0 now, 1 in every start from
+  the snapshot.
+- **What.** The pages of the linear memory above `A64_CPU_END` that are not zero (a
+  booted kernel with a busybox shell uses ~10 MiB of 256 there), the clock, and the pointer of the
+  current task. The CPU is not in it: it starts fresh (`a64_init`, an empty TLB, no
+  compiled code), so the contract only has to say that `a64_init` comes before anything
+  else, which it does.
+- **Start.** The host instantiates both modules (the data segments of the kernel are
+  written and then overwritten by the pages of the snapshot; `wasm-opt --remove-memory`
+  could drop them from a second module), copies the pages and calls the export
+  `wasm_resume(task)` on a new stack. The kernel sets up the CPU again, takes a clock
+  that goes on where the snapshot stopped (the host adds an offset to
+  `performance.now()`), sets the wall clock, mixes new random bytes of the host into the
+  RNG and reseeds it (what `add_vmfork_randomness` does for a forked VM; it is built only
+  with `CONFIG_VMGENID` today), and enters `wasm_user_loop` of the task.
+- **The other tasks** have no stack anymore. Each must be a kernel thread that sleeps in
+  the main loop of its thread function, so that calling the function again is the same as
+  waking it: `kthreadd`, `worker_thread` (an idle worker starts at `woke_up`),
+  `rescuer_thread`, `smpboot_thread_fn` (ksoftirqd), `kthread_worker_fn`, `kswapd`,
+  `oom_reaper`, `khvcd`. The start marks them: the next switch to such a task starts a new
+  stack in `wasm_task_entry`, which calls `schedule_tail()` and then
+  `kthread_func(current)(kthread_data(current))`. kdevtmpfs sets up its mount before its
+  loop and needs a second entry (a small patch), or the pod has no devtmpfs. Any other
+  task, a worker that is not idle or a second user task makes the system call fail.
+- **What pointed into the old stacks** (a wait queue entry of `wait_event`, the timer of
+  `schedule_timeout`) must stay valid memory: a restarted thread gets a new kernel stack
+  and the old one is never freed (16 KiB per thread, 20 threads after a boot). A wake-up through
+  such an entry wakes the right task once more than needed, which every sleeper of the
+  kernel allows for.
+- **Not solved by this:** the ~50 ms of first-call compiles of a new process, which a
+  shared `WebAssembly.Module` solves for every pod but the first of a tab; and a
+  snapshot fits one build of the kernel (the table indexes of functions are in the
+  memory), so it is keyed by the build like the VM states of today.
+- Rejected: Asyncify of Binaryen would put the stacks into the memory, but the kernel
+  that resumes must be the transformed one (larger and slower everywhere).
 
 ## Pitfalls that cost time
 
-- `va_arg(ap, u64)` reads with the alignment of the typedef (4), but the caller stores a
-  `long long` aligned to 8: use `long long` in `va_arg` (`net/9p/protocol.c` does that and
-  needs a patch when 9p is enabled).
+- `PTRACE_GETREGSET` is only there with `HAVE_ARCH_TRACEHOOK`; the page for the return of
+  signal handlers only with the macro `ARCH_HAS_SETUP_ADDITIONAL_PAGES` in `asm/elf.h`;
+  `copy_from_kernel_nofault` goes through the user access functions without
+  `HAVE_GET_KERNEL_NOFAULT` (the names in `/proc/self/maps` were `xxxx`).
+- The uapi `bitsperlong.h` of arm64 says 32 unless the compiler is one for aarch64.
+- The GitHub releases of Binaryen were not reachable from the sandbox: `build.sh` takes
+  the npm package (the same release, pinned by its integrity hash).
+- `tar` in a sandbox may store symbolic links as files: `test/tarroot.mjs` reads the tar
+  of a root file system itself.
 - Kernel code that loops until a timer ran never sees it run: nothing interrupts wasm.
   Every 256th time that interrupts are enabled, the clock is looked at
-  (`asm/irqflags.h`). The first read of `/dev/urandom` still collected timer jitter for
-  many seconds, so the host seeds the RNG at boot (`add_bootloader_randomness`).
+  (`asm/irqflags.h`), and the handler of the tick must get registers (see the design).
 - A MessageChannel keeps Node.js alive and an unref'ed one does not wake it: `ref()` it
   only while a turn is awaited.
 - `--whole-archive` for `vmlinux.a`: the order of the objects is the order of the
@@ -110,13 +215,13 @@ between marker lines that `/init` prints.
 
 ## State
 
-Boots in Node.js to a busybox shell from an initramfs: fork, exec, wait, pipes, signals,
-`/proc`, `/sys`, devtmpfs, tmpfs, timers, the JIT of v86 for user code.
+Runs in Node.js: static and dynamic programs of musl and glibc (Alpine and Debian roots
+from an initramfs), threads, Go, signals, ptrace, `/proc`, `/sys`, devtmpfs, tmpfs,
+loopback networking.
 
-Not there yet: a file system of the host (9p or a simpler transport for the image
-layers), a network device, threads were not tested, ptrace single step, core dumps, the
-vdso (`AT_SYSINFO`), the browser (the host has no Node.js API, but it was only run in
-Node.js).
+Not there yet: cgroups, core dumps, a vdso, SVE and the other optional register sets of
+ptrace, hardware breakpoints, the snapshot above. The devices and pod starts in Node.js
+and Chromium are below.
 
 ## Devices of a pod (2026-12-24)
 
