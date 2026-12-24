@@ -181,9 +181,10 @@ that name.
   license), which `vm/Dockerfile` pins by checksum. Before, `vm/` had an
   upstream tag, patch files and the configuration, and built the kernel.
   Why: the tag of a release is the complete source of its binary (GPL-2.0;
-  never delete one), and the changes are commits. The fork merges new stable
-  releases daily and releases them on its own; Renovate then updates the pin,
-  and the boot test decides. The configuration, the function order and their
+  never delete one), and the changes are commits. The fork has no
+  scheduled job on purpose (Joe): the maintenance skill merges new stable
+  releases there, each push of a changed kernel makes a release, Renovate or
+  the skill updates the pin, and the boot test decides. The configuration, the function order and their
   docs are in `tabernetes/` of that branch. To try a kernel before its
   release: `docker build --build-context kernel=<tree>/out/kernel
   --output type=local,dest=dist/vm vm`.
