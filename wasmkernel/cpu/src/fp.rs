@@ -109,6 +109,11 @@ impl Ctx {
             flags: 0,
         }
     }
+    /// for conversions between formats: FZ, never FZ16
+    #[inline(always)]
+    pub unsafe fn conv(r: *const Regs) -> Ctx {
+        Ctx::new(r, F64)
+    }
     #[inline(always)]
     pub unsafe fn done(&self, r: *mut Regs) {
         (*r).fpsr |= self.flags;
@@ -485,8 +490,19 @@ pub fn fma(a: u64, n: u64, m: u64, f: Fmt, c: &mut Ctx) -> u64 {
 }
 
 /// FCVT between formats
+/// Conversions never flush half precision (FPRoundCV and FPUnpackCV clear FZ16), so the
+/// context must come from Ctx::conv.
 pub fn convert(x: u64, from: Fmt, to: Fmt, c: &mut Ctx) -> u64 {
+    let fz = c.fz;
+    c.fz = fz && from.mbits != 10;
+    let v = convert_(x, from, to, c, fz && to.mbits != 10);
+    c.fz = fz;
+    v
+}
+
+fn convert_(x: u64, from: Fmt, to: Fmt, c: &mut Ctx, fz_out: bool) -> u64 {
     let u = unpack(x, from, c);
+    c.fz = fz_out;
     match u.class {
         Class::QNaN | Class::SNaN => {
             if u.class == Class::SNaN {
@@ -833,7 +849,7 @@ pub fn recpx(x: u64, f: Fmt, c: &mut Ctx) -> u64 {
 
 /// 2 - a * b
 pub fn recps(a: u64, b: u64, f: Fmt, c: &mut Ctx) -> u64 {
-    let a = if f.is_nan(a) { a } else { a ^ f.sign() };
+    let a = a ^ f.sign();
     let (ua, ub) = (unpack(a, f, c), unpack(b, f, c));
     if matches!((ua.class, ub.class), (Class::Inf, Class::Zero) | (Class::Zero, Class::Inf)) {
         return f.pow2(1);
@@ -843,7 +859,7 @@ pub fn recps(a: u64, b: u64, f: Fmt, c: &mut Ctx) -> u64 {
 
 /// (3 - a * b) / 2
 pub fn rsqrts(a: u64, b: u64, f: Fmt, c: &mut Ctx) -> u64 {
-    let a = if f.is_nan(a) { a } else { a ^ f.sign() };
+    let a = a ^ f.sign();
     let (ua, ub) = (unpack(a, f, c), unpack(b, f, c));
     if matches!((ua.class, ub.class), (Class::Inf, Class::Zero) | (Class::Zero, Class::Inf)) {
         return f.pow2(0) | f.quiet();
@@ -877,15 +893,6 @@ fn finite32(x: f32) -> bool {
     x.to_bits() & 0x7f80_0000 != 0x7f80_0000
 }
 
-macro_rules! soft2 {
-    ($r:expr, $f:expr, $op:ident, $a:expr, $b:expr) => {{
-        let mut c = Ctx::new($r, $f);
-        let v = $op($a, $b, $f, &mut c);
-        c.done($r);
-        v
-    }};
-}
-
 /// Arithmetic on the bits of a value of format f (0 half, 1 single, 2 double)
 pub const OP_ADD: u32 = 0;
 pub const OP_SUB: u32 = 1;
@@ -914,22 +921,8 @@ pub unsafe fn arith_soft(r: *mut Regs, op: u32, a: u64, b: u64, f: Fmt) -> u64 {
         OP_MAXNM => minmax(a, b, f, &mut c, false, true),
         OP_MINNM => minmax(a, b, f, &mut c, true, true),
         OP_MULX => mul_(a, b, f, &mut c, true),
-        OP_NMUL => {
-            let v = mul(a, b, f, &mut c);
-            if f.is_nan(v) {
-                v
-            } else {
-                v ^ f.sign()
-            }
-        }
-        OP_ABD => {
-            let v = sub(a, b, f, &mut c);
-            if f.is_nan(v) {
-                v
-            } else {
-                v & !f.sign()
-            }
-        }
+        OP_NMUL => mul(a, b, f, &mut c) ^ f.sign(),
+        OP_ABD => sub(a, b, f, &mut c) & !f.sign(),
         OP_RECPS => recps(a, b, f, &mut c),
         _ => rsqrts(a, b, f, &mut c),
     };
@@ -1081,4 +1074,51 @@ pub unsafe fn fmov_reg(r: *mut Regs, insn: u32, src: u32) {
     let f = fmt_of((insn >> 22) & 3);
     let v = get(r, src, f);
     set(r, insn & 31, v);
+}
+
+/// FJCVTZS: a double to an int32 modulo 2^32, toward zero: (result, NZCV)
+pub unsafe fn fjcvtzs(r: *mut Regs, x: u64) -> (u32, u32) {
+    let sign = x >> 63 != 0;
+    let exp = ((x >> 52) & 0x7ff) as i32;
+    let frac = x & ((1 << 52) - 1);
+    let fpcr = (*r).fpcr;
+    let mut flags = 0;
+    let mut z = true;
+    let mut res = 0u32;
+    if exp == 0x7ff {
+        flags = IOC;
+        z = false;
+    } else if exp == 0 {
+        if frac != 0 {
+            flags = if fpcr & FPCR_FZ != 0 { IDC } else { IXC };
+            z = false;
+        } else if sign {
+            z = false;
+        }
+    } else {
+        let mant = frac | 1 << 52;
+        let e = exp - 1075;
+        if e >= 0 {
+            // 2^52 or more
+            flags = IOC;
+            z = false;
+            let v = if e < 32 { (mant << e) as u32 } else { 0 };
+            res = if sign { v.wrapping_neg() } else { v };
+        } else {
+            let shift = (-e) as u32;
+            let (int, inexact) = if shift > 53 { (0, true) } else { (mant >> shift, mant & ((1 << shift) - 1) != 0) };
+            res = if sign { (int as u32).wrapping_neg() } else { int as u32 };
+            if int > (1 << 31) - 1 + sign as u64 {
+                flags = IOC;
+                z = false;
+            } else if inexact {
+                flags = IXC;
+                z = false;
+            } else if sign && int == 0 {
+                z = false;
+            }
+        }
+    }
+    (*r).fpsr |= flags;
+    (res, (z as u32) << 30)
 }

@@ -44,7 +44,7 @@ pub enum Op {
     Stp32Off, Stp32Post, Stp32Pre, Ldp32Off, Ldp32Post, Ldp32Pre,
     Stp64Off, Stp64Post, Stp64Pre, Ldp64Off, Ldp64Post, Ldp64Pre,
     LdpswOff, LdpswPost, LdpswPre,
-    Ldxr, Stxr, Ldxp, Stxp, Ldar, Stlr, Cas, Casp, Atomic,
+    Ldxr, Stxr, Ldxp, Stxp, Ldar, Stlr, Cas, Casp, Atomic, Fjcvtzs,
     /// FP and SIMD loads and stores
     VU, VN, VPo, VPr, VR, VLit, VPairOff, VPairPost, VPairPre, VStruct,
     Fcmp, Fccmp, Fcsel,
@@ -179,7 +179,7 @@ fn dec_dpreg(insn: u32) -> Op {
             }
             return op_at(Op::AddR32, insn >> 29);
         }
-        if (insn >> 22) & 3 != 0 {
+        if (insn >> 22) & 3 != 0 || (insn >> 10) & 7 > 4 {
             return Op::Udf;
         }
         return op_at(Op::AddX32, insn >> 29);
@@ -292,6 +292,9 @@ fn dec_ldst(insn: u32) -> Op {
             let l = (insn >> 22) & 1;
             let o1 = (insn >> 21) & 1;
             let rt2 = (insn >> 10) & 31;
+            let rs = (insn >> 16) & 31;
+            let o0 = (insn >> 15) & 1;
+            // registers that an instruction does not use must be 31
             match (o2, o1) {
                 (0, 0) => {
                     if l == 1 {
@@ -314,7 +317,10 @@ fn dec_ldst(insn: u32) -> Op {
                     }
                 }
                 (1, 0) => {
-                    if l == 1 {
+                    // LDLAR and STLLR (o0 = 0) are not there
+                    if o0 == 0 || rs != 31 || rt2 != 31 {
+                        Op::Udf
+                    } else if l == 1 {
                         Op::Ldar
                     } else {
                         Op::Stlr
@@ -458,6 +464,9 @@ fn dec_fpsimd(insn: u32) -> Op {
     }
     if insn & 0xff20_0c00 == 0x1e20_0c00 {
         return Op::Fcsel;
+    }
+    if insn & 0xffff_fc00 == 0x1e7e_0000 {
+        return Op::Fjcvtzs;
     }
     Op::Simd
 }
@@ -1403,11 +1412,6 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                     let size = insn >> 30;
                     let va = xsp!(rn!());
                     let excl = insn & (1 << 23) == 0;
-                    if excl && va & ((1 << size) - 1) != 0 {
-                        left += 1;
-                        ev = align_fault(va);
-                        break 'outer;
-                    }
                     if !excl || EXCL == va {
                         let v = rz(xp, rd!());
                         let h = wptr!(va, 1u32 << size);
@@ -1447,11 +1451,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                 Op::Stxp => {
                     let va = xsp!(rn!());
                     let size = 2 + ((insn >> 30) & 1);
-                    if va & ((2 << size) - 1) != 0 {
-                        left += 1;
-                        ev = align_fault(va);
-                        break 'outer;
-                    }
+                    // the monitor is only set for an aligned address
                     if EXCL == va {
                         let (a, b) = (rz(xp, rd!()), rz(xp, (insn >> 10) & 31));
                         let h = wptr!(va, 2u32 << size);
@@ -1756,6 +1756,11 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                     }
                     let src = if cond_holds(insn >> 12, nzcv) { rn!() } else { rm!() };
                     fp::fmov_reg(r, insn, src);
+                }
+                Op::Fjcvtzs => {
+                    let (v, f) = fp::fjcvtzs(r, (*r).v[rn!() as usize][0]);
+                    wz(xp, rd!(), v as u64);
+                    nzcv = f;
                 }
                 Op::Simd => {
                     if !simd::exec(r, insn) {

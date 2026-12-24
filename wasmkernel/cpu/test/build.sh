@@ -7,7 +7,7 @@ mkdir -p "$here/bin"
 CC="${CC:-aarch64-linux-gnu-gcc}"
 FLAGS="-O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -march=armv8.2-a -Wl,--build-id=none"
 $CC $FLAGS -o "$here/bin/prog" "$here/prog.c"
-[ -f "$here/difftest.c" ] && $CC $FLAGS -march=armv8.4-a+crypto+fp16+dotprod -o "$here/bin/difftest" "$here/difftest.c"
+$CC $FLAGS -mgeneral-regs-only -o "$here/bin/difftest" "$here/difftest.c"
 if [ ! -f "$here/bin/busybox" ]; then
 	apk="busybox-static-1.37.0-r24.apk"
 	tmp=$(mktemp -d)

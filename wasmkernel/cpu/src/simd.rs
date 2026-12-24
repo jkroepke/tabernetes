@@ -297,8 +297,8 @@ unsafe fn three_same(r: *mut Regs, insn: u32, scalar: bool) -> bool {
             2 => ((wx + wy + 1) >> 1) as u64,
             4 => ((wx - wy) >> 1) as u64,
             5 => sat(wx - wy, bits, u, &mut qc),
-            6 => (if wx > wy { !0 } else { 0 }),
-            7 => (if wx >= wy { !0 } else { 0 }),
+            6 => if wx > wy { !0 } else { 0 },
+            7 => if wx >= wy { !0 } else { 0 },
             8 => shift_lane(x, y as i8 as i32, bits, u, false, false, &mut qc),
             9 => shift_lane(x, y as i8 as i32, bits, u, false, true, &mut qc),
             10 => shift_lane(x, y as i8 as i32, bits, u, true, false, &mut qc),
@@ -481,7 +481,7 @@ unsafe fn fp3(r: *mut Regs, insn: u32, scalar: bool, f: Fmt) -> bool {
             0x00 => fp::arith(r, fp::OP_MAXNM, p, s, f),
             0x08 => fp::arith(r, fp::OP_MINNM, p, s, f),
             0x01 => fp::fmadd(r, z, p, s, f),
-            0x09 => fp::fmadd(r, z, if f.is_nan(p) { p } else { p ^ f.sign() }, s, f),
+            0x09 => fp::fmadd(r, z, p ^ f.sign(), s, f),
             0x02 => fp::arith(r, fp::OP_ADD, p, s, f),
             0x0a => fp::arith(r, fp::OP_SUB, p, s, f),
             0x1a => fp::arith(r, fp::OP_ABD, p, s, f),
@@ -593,15 +593,18 @@ unsafe fn two_reg_misc(r: *mut Regs, insn: u32, scalar: bool) -> bool {
             }
         }
         5 => {
-            if size != 0 {
+            // CNT; NOT (size 0) and RBIT (size 1) of bytes
+            if size > u as u32 {
                 return false;
             }
-            for i in 0..n {
+            for i in 0..(8 << q) {
                 let x = ln(&a, 0, i);
-                set_ln(&mut out, 0, i, if u { (x as u8).reverse_bits() as u64 } else { x.count_ones() as u64 });
-            }
-            if u && (insn >> 22) & 3 != 0 {
-                return false;
+                let v = match (u, size) {
+                    (false, _) => x.count_ones() as u64,
+                    (true, 0) => !x,
+                    _ => (x as u8).reverse_bits() as u64,
+                };
+                set_ln(&mut out, 0, i, v);
             }
         }
         7 => {
@@ -738,13 +741,13 @@ unsafe fn fp_misc(r: *mut Regs, insn: u32, scalar: bool, f: Fmt) -> bool {
         if scalar && !u {
             return false;
         }
-        let mut c = Ctx::new(r, to);
+        let mut c = Ctx::conv(r);
         if u {
             c.mode = fp::RO;
         }
         // flush to zero of the source is FZ, also for a half precision result
         let mut half_v = 0u64;
-        let n = if scalar { 1 } else { 8 >> fs };
+        let n = if scalar { 1 } else { 16 >> fs };
         for i in 0..n {
             let v = fp::convert(ln(&a, fs, i), from, to, &mut c);
             half_v |= v << (i * (4 << fs));
@@ -760,9 +763,9 @@ unsafe fn fp_misc(r: *mut Regs, insn: u32, scalar: bool, f: Fmt) -> bool {
             return false;
         }
         let (from, to, fs) = if size == 3 { (F32, F64, 2) } else { (F16, F32, 1) };
-        let mut c = Ctx::new(r, from);
+        let mut c = Ctx::conv(r);
         let src = a[q as usize];
-        for i in 0..(4 >> fs) + (fs == 1) as u32 * 2 {
+        for i in 0..(8 >> fs) {
             let v = fp::convert((src >> (i * (8 << fs))) & from.mask(), from, to, &mut c);
             set_ln(&mut out, fs + 1, i, v);
         }
@@ -1162,7 +1165,7 @@ unsafe fn indexed(r: *mut Regs, insn: u32, scalar: bool) -> bool {
             let (x, z) = (ln(&a, fs, i), ln(&d, fs, i));
             let v = match (opcode, u) {
                 (1, _) => fp::fmadd(r, z, x, e, f),
-                (5, _) => fp::fmadd(r, z, if f.is_nan(x) { x } else { x ^ f.sign() }, e, f),
+                (5, _) => fp::fmadd(r, z, x ^ f.sign(), e, f),
                 (9, false) => fp::arith(r, fp::OP_MUL, x, e, f),
                 _ => fp::arith(r, fp::OP_MULX, x, e, f),
             };
@@ -1854,11 +1857,7 @@ unsafe fn scalar_fp(r: *mut Regs, insn: u32) -> bool {
                 if to == f {
                     return false;
                 }
-                // flush to zero of the result is that of its format
-                let mut c2 = Ctx::new(r, to);
-                c2.fz = c.fz;
-                let mut cs = Ctx::new(r, f);
-                let _ = &mut cs;
+                let mut c2 = Ctx::conv(r);
                 let v = fp::convert(x, f, to, &mut c2);
                 c2.done(r);
                 fp::set(r, rd, v);
@@ -1920,7 +1919,7 @@ unsafe fn fmadd(r: *mut Regs, insn: u32) -> bool {
     let f = fp::fmt_of(ftype);
     let (rd, rn, rm, ra) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31, (insn >> 10) & 31);
     let (o1, o0) = ((insn >> 21) & 1, (insn >> 15) & 1);
-    let neg = |x: u64| if f.is_nan(x) { x } else { x ^ f.sign() };
+    let neg = |x: u64| x ^ f.sign();
     let (mut a, mut n, m) = (fp::get(r, ra, f), fp::get(r, rn, f), fp::get(r, rm, f));
     // FMADD a + n*m, FMSUB a - n*m, FNMADD -a - n*m, FNMSUB -a + n*m
     if o0 != o1 {
