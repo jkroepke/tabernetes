@@ -4,6 +4,7 @@
 import { p9 } from "../host/p9.mjs";
 import { net } from "../host/net.mjs";
 import { podline } from "../host/podline.mjs";
+import { blk } from "../host/blk.mjs";
 import { cpio } from "../host/cpio.mjs";
 
 export const IP = "192.168.86.100", GATEWAY = "192.168.86.1";
@@ -31,7 +32,8 @@ export function podFiles(conf) {
  * @param {object} o.kernel the modules for boot: {cpu, vmlinux} or {v86, vmlinux}
  * @param {Uint8Array} o.init vm/init of tabernetes, for the architecture of the image
  * @param {object} o.lib FS, Virtio9p and FetchNetworkAdapter of v86 (host/v86.mjs)
- * @param {object} o.fs FS of v86 with the root file system of the pod (mounted as "overlay")
+ * @param {object} [o.fs] FS of v86 with the root file system of the pod (mounted as "overlay")
+ * @param {object} [o.root] instead of o.fs: {devices} for host/blk.mjs, the root as erofs (test/erofs-root.mjs)
  * @param {number} [o.memory]
  * @param {(text: string) => void} [o.log] console output
  * @param {string} [o.cmdline]
@@ -41,7 +43,7 @@ export function podFiles(conf) {
 export async function startPod(o) {
   const lines = [], waiting = [];
   let con = "";
-  const stats = { p9: {}, net: {} };
+  const stats = { p9: {}, net: {}, blk: {} };
   const line = podline((l) => {
     lines.push(l);
     for (const w of waiting.splice(0)) w();
@@ -67,7 +69,8 @@ export async function startPod(o) {
       { name: "init", mode: 0o755, data: o.init }]),
     cmdline: o.cmdline ?? "console=hvc0 quiet loglevel=3",
     write: (bytes) => { const text = dec.decode(bytes); con += text; o.log?.(text); },
-    devices: [p9({ Virtio9p: o.lib.Virtio9p, mounts: { overlay: o.fs }, stats: o.stats === false ? undefined : stats.p9 }), network, line],
+    devices: [p9({ Virtio9p: o.lib.Virtio9p, mounts: o.fs ? { overlay: o.fs } : {}, stats: stats.p9 }), network, line,
+      ...(o.root ? [blk(o.root.devices, stats.blk)] : [])],
   });
   const times = { boot: performance.now() - t0 };
   vm.done.then((how) => { lines.push(`halt ${how}`); for (const w of waiting.splice(0)) w(); }, (e) => { lines.push(`halt ${e?.stack ?? e}`); for (const w of waiting.splice(0)) w(); });
