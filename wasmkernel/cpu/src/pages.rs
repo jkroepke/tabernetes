@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: MIT
+//! What the CPU knows about a physical page of code: the decoded instructions (the
+//! instructions that ran), the targets of jumps, how hot it is and its compiled module.
+//! All address spaces share it. Nothing tracks writes: A64 code must say when code changed
+//! (IC IVAU, a64_code_changed of the kernel).
+
+use crate::layout::*;
+
+pub const SLOTS: usize = 2048;
+const HT_SIZE: usize = 8192;
+
+#[repr(C)]
+pub struct Page {
+    /// host address of the page + 1, 0: free
+    pub key: u32,
+    /// taken jumps of the interpreter in this page since the last compile
+    pub hot: u32,
+    /// the count at which the page is compiled (again)
+    pub limit: u32,
+    /// PAGE_* bits
+    pub flags: u32,
+}
+
+/// the module of the page needs the default FPCR
+pub const PAGE_FP: u32 = 1;
+
+static mut USED: usize = 0;
+/// bumped when all pages are dropped
+pub static mut EPOCH: u32 = 0;
+
+#[inline(always)]
+pub unsafe fn meta(slot: usize) -> *mut Page {
+    (PAGE_META as *mut Page).add(slot)
+}
+
+/// the decoded instructions of a page: 1024 of 16 bits, 0 is not decoded
+#[inline(always)]
+pub unsafe fn ops(slot: usize) -> *mut u16 {
+    (PAGE_OPS as usize + slot * 2048) as *mut u16
+}
+
+/// one bit per instruction: a jump of the interpreter went here
+#[inline(always)]
+pub unsafe fn entries(slot: usize) -> *mut u8 {
+    (PAGE_ENTRIES as usize + slot * 128) as *mut u8
+}
+
+#[inline(always)]
+fn hash(page: u32) -> usize {
+    ((page >> 12).wrapping_mul(0x9e37_79b1) >> 19) as usize & (HT_SIZE - 1)
+}
+
+pub unsafe fn init() {
+    flush();
+}
+
+/// Drops everything.
+pub unsafe fn flush() {
+    core::ptr::write_bytes(PAGE_HT as *mut u16, 0, HT_SIZE);
+    core::ptr::write_bytes(PAGE_META as *mut Page, 0, SLOTS);
+    USED = 0;
+    EPOCH = EPOCH.wrapping_add(1);
+}
+
+unsafe fn find(page: u32) -> Option<usize> {
+    let ht = PAGE_HT as *mut u16;
+    let mut h = hash(page);
+    loop {
+        let s = *ht.add(h) as usize;
+        if s == 0 {
+            return None;
+        }
+        if (*meta(s - 1)).key == page + 1 {
+            return Some(s - 1);
+        }
+        h = (h + 1) & (HT_SIZE - 1);
+    }
+}
+
+/// The slot of the page at a host address (page aligned).
+#[inline(always)]
+pub unsafe fn get(page: u32) -> usize {
+    let ht = PAGE_HT as *mut u16;
+    let s = *ht.add(hash(page)) as usize;
+    if s != 0 && (*meta(s - 1)).key == page + 1 {
+        return s - 1;
+    }
+    get_slow(page)
+}
+
+#[inline(never)]
+unsafe fn get_slow(page: u32) -> usize {
+    if let Some(s) = find(page) {
+        return s;
+    }
+    if USED == SLOTS {
+        flush();
+    }
+    let s = USED;
+    USED += 1;
+    let ht = PAGE_HT as *mut u16;
+    let mut h = hash(page);
+    while *ht.add(h) != 0 {
+        h = (h + 1) & (HT_SIZE - 1);
+    }
+    *ht.add(h) = (s + 1) as u16;
+    *meta(s) = Page { key: page + 1, hot: 0, limit: crate::jit::THRESHOLD, flags: 0 };
+    core::ptr::write_bytes(ops(s), 0, 1024);
+    core::ptr::write_bytes(entries(s), 0, 128);
+    s
+}
+
+/// The code in [start, end) of the physical memory changed.
+pub unsafe fn changed(start: u32, end: u32) {
+    if USED == 0 || end <= start {
+        return;
+    }
+    if (end - start) as usize > SLOTS * 4096 {
+        flush();
+        return;
+    }
+    let mut page = start & !0xfff;
+    loop {
+        if let Some(s) = find(page) {
+            core::ptr::write_bytes(ops(s), 0, 1024);
+            core::ptr::write_bytes(entries(s), 0, 128);
+            (*meta(s)).hot = 0;
+            (*meta(s)).limit = crate::jit::THRESHOLD;
+            (*meta(s)).flags = 0;
+        }
+        page = page.wrapping_add(4096);
+        if page >= end || page == 0 {
+            break;
+        }
+    }
+}

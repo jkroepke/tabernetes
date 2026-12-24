@@ -8,3 +8,12 @@ pub const STATICS_END: u32 = 0x0010_0000;
 pub const TLB_BASE: u32 = 0x0010_0000;
 pub const TLB_END: u32 = 0x0030_0000;
 pub const CPU_END: u32 = 0x0100_0000;
+/// decoded instructions: 2048 pages of 1024 x 16 bits
+pub const PAGE_OPS: u32 = 0x0030_0000;
+/// jump targets: 2048 pages of 1024 bits
+pub const PAGE_ENTRIES: u32 = 0x0070_0000;
+pub const PAGE_META: u32 = 0x0074_0000;
+pub const PAGE_HT: u32 = 0x0074_8000;
+/// where the JIT writes a module
+pub const JIT_BUF: u32 = 0x0080_0000;
+pub const JIT_BUF_END: u32 = 0x0100_0000;

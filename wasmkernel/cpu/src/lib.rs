@@ -7,8 +7,10 @@
 pub mod crypto;
 pub mod fp;
 pub mod interp;
+pub mod jit;
 pub mod layout;
 pub mod mmu;
+pub mod pages;
 pub mod simd;
 pub mod sys;
 
@@ -70,6 +72,7 @@ pub unsafe extern "C" fn a64_init() -> u32 {
     mmu::init();
     sys::init();
     crypto::init();
+    pages::init();
     INFO.hwcap = sys::HWCAP;
     INFO.hwcap2 = sys::HWCAP2;
     A64_ABI

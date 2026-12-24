@@ -4,7 +4,7 @@
 
 use crate::mmu::{self, TlbEntry, TLB_MASK};
 use crate::sys::BITMASK;
-use crate::{fp, simd, sys, Regs, ACC_EXEC, EV_ALIGN, EV_BRK, EV_BUDGET, EV_FAULT, EV_PENDING, EV_STEP, EV_SYSCALL, EV_UNDEF, INFO};
+use crate::{fp, pages, simd, sys, Regs, ACC_EXEC, EV_ALIGN, EV_BRK, EV_BUDGET, EV_FAULT, EV_PENDING, EV_STEP, EV_SYSCALL, EV_UNDEF, INFO};
 
 /// What an instruction is. Fields are read from the instruction word when it
 /// runs: they are at fixed places in A64.
@@ -12,6 +12,10 @@ use crate::{fp, simd, sys, Regs, ACC_EXEC, EV_ALIGN, EV_BRK, EV_BUDGET, EV_FAULT
 #[repr(u16)]
 #[rustfmt::skip]
 pub enum Op {
+    /// not decoded yet
+    Fresh,
+    /// the entry of a compiled block
+    Jit,
     Udf,
     Adr, Adrp,
     AddI32, AddsI32, SubI32, SubsI32, AddI64, AddsI64, SubI64, SubsI64,
@@ -633,7 +637,9 @@ unsafe fn crc32(insn: u32, acc: u32, val: u64) -> u32 {
     c
 }
 
-pub unsafe fn code_changed(_start: u32, _end: u32) {}
+pub unsafe fn code_changed(start: u32, end: u32) {
+    pages::changed(start, end)
+}
 
 /// IC IVAU of user code: the line of `va`
 unsafe fn ic_ivau(va: u64) {
@@ -683,9 +689,16 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                 break;
             }
         };
+        let ops = pages::ops(pages::get((page_va as u32).wrapping_add(addend)));
         'page: loop {
             let insn = *((pc as u32).wrapping_add(addend) as *const u32);
             left -= 1;
+            let opp = ops.add((pc as usize & 0xffc) >> 2);
+            let mut op: Op = *(opp as *const Op);
+            if op == Op::Fresh {
+                op = decode(insn);
+                *(opp as *mut Op) = op;
+            }
 
             macro_rules! rptr {
                 ($va:expr, $size:expr) => {{
@@ -1058,8 +1071,8 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                 }};
             }
 
-            match decode(insn) {
-                Op::Udf => undef!(),
+            match op {
+                Op::Udf | Op::Fresh | Op::Jit => undef!(),
                 Op::Adr => {
                     let imm = (((insn << 8) as i32 >> 11) & !3) as i64 as u64 | ((insn >> 29) & 3) as u64;
                     wz(xp, rd!(), pc.wrapping_add(imm));

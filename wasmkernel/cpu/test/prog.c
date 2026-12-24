@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Test program for the AArch64 CPU, without a libc:
 //   aarch64-linux-gnu-gcc -O2 -static -nostdlib -ffreestanding -o prog prog.c
-// prog hello | fault | atomic | code | mix <n> [seed] | work <n> [seed] | getpid <n> | fp
+// prog hello | fault | atomic | code | mix <n> [seed] | work <n> [seed] | getpid <n> | fp | mem <n> | fploop <n> | neon <n>
 typedef unsigned long u64;
 typedef unsigned int u32;
 typedef unsigned char u8;
@@ -199,6 +199,85 @@ static void fp(void)
 	hex("cmp", (a > b) + 2 * (nan.d == nan.d) + 4 * (nan.d != nan.d));
 }
 
+#include <arm_neon.h>
+
+__attribute__((optimize("no-tree-loop-distribute-patterns"))) void *memset(void *d, int c, unsigned long n)
+{
+	unsigned char *p = d;
+	while (n--) *p++ = (unsigned char)c;
+	return d;
+}
+
+__attribute__((optimize("no-tree-loop-distribute-patterns"))) void *memcpy(void *d, const void *s, unsigned long n)
+{
+	unsigned char *p = d;
+	const unsigned char *q = s;
+	while (n--) *p++ = *q++;
+	return d;
+}
+
+// memory: fill, copy, a walk through a permutation, a byte histogram
+static u32 membuf[1 << 18], membuf2[1 << 18];
+static void mem(u64 n)
+{
+	u64 acc = 0;
+	u32 x = 1;
+	for (u64 i = 0; i < 1 << 18; i++) { x = x * 1664525 + 1013904223; membuf[i] = x; }
+	for (u64 p = 0; p < n; p++) {
+		for (u64 i = 0; i < 1 << 18; i++) membuf2[i] = membuf[i] + (u32)p;
+		u32 j = (u32)p;
+		for (u64 i = 0; i < 1 << 16; i++) { j = membuf2[j & 0x3ffff] ^ (j >> 3); acc += j; }
+		static u32 hist[256];
+		const unsigned char *b = (const unsigned char *)membuf2;
+		for (u64 i = 0; i < 1 << 18; i++) hist[b[i]]++;
+		acc ^= hist[p & 255];
+	}
+	hex("mem", acc);
+}
+
+static void fploop(u64 n)
+{
+	double acc = 0, x = 1.000001;
+	float f = 1.5f;
+	for (u64 i = 1; i <= n; i++) {
+		double t = (double)i * 0.001;
+		double poly = ((((0.1 * t + 0.25) * t - 0.5) * t + 0.75) * t - 1.0) * t + 2.0;
+		acc += poly / (1.0 + t * t) + __builtin_fabs(x - t);
+		x = x * 1.0000001 + 1e-9;
+		f = f * 0.999f + (float)t * 0.001f;
+		if ((i & 1023) == 0) acc += (double)(long)(acc * 0.5) * 1e-6;
+	}
+	union { double d; u64 u; } v = { acc + (double)f };
+	hex("fploop", v.u);
+}
+
+static float na[1 << 14], nb[1 << 14];
+static unsigned char nc[1 << 16], nd[1 << 16];
+static void neon(u64 n)
+{
+	for (int i = 0; i < 1 << 14; i++) { na[i] = (float)i * 0.5f; nb[i] = (float)(i & 255) * 0.25f; }
+	for (int i = 0; i < 1 << 16; i++) { nc[i] = (unsigned char)(i * 7); nd[i] = (unsigned char)(i * 13 >> 2); }
+	u64 acc = 0;
+	for (u64 p = 0; p < n; p++) {
+		float32x4_t k = vdupq_n_f32(0.5f + (float)p * 0.001f), s = vdupq_n_f32(0);
+		for (int i = 0; i < 1 << 14; i += 4) {
+			float32x4_t a = vld1q_f32(na + i), b = vld1q_f32(nb + i);
+			b = vfmaq_f32(b, a, k);
+			s = vaddq_f32(s, vmulq_f32(b, vdupq_n_f32(1e-6f)));
+			vst1q_f32(nb + i, vminq_f32(b, vdupq_n_f32(1e6f)));
+		}
+		uint32x4_t sum = vdupq_n_u32(0);
+		for (int i = 0; i < 1 << 16; i += 16) {
+			uint8x16_t a = vld1q_u8(nc + i), b = vld1q_u8(nd + i);
+			uint8x16_t d = vabdq_u8(a, b);
+			sum = vpadalq_u16(sum, vpaddlq_u8(d));
+			vst1q_u8(nc + i, veorq_u8(a, vshrq_n_u8(d, 1)));
+		}
+		acc += vaddvq_u32(sum) + (u64)(vaddvq_f32(s) * 1000.0f);
+	}
+	hex("neon", acc);
+}
+
 int main(int argc, char **argv)
 {
 	const char *m = argc > 1 ? argv[1] : "hello";
@@ -212,6 +291,9 @@ int main(int argc, char **argv)
 	else if (eq(m, "mix")) mix(n);
 	else if (eq(m, "fp")) fp();
 	else if (eq(m, "work")) hex("work", work(n));
+	else if (eq(m, "mem")) mem(n);
+	else if (eq(m, "fploop")) fploop(n);
+	else if (eq(m, "neon")) neon(n);
 	else if (eq(m, "getpid")) { u64 s = 0; for (u64 i = 0; i < n; i++) s += sys(SYS_getpid, 0, 0, 0, 0, 0, 0); hex("getpid", s); }
 	return 0;
 }
