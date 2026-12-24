@@ -65,6 +65,8 @@ that name.
 - Keep commit messages short: the motivation and the measured numbers, not
   a list of code-level details.
 - Ask before a force push.
+- The routine for dependency bumps, the pod kernel and the rebase of the v86
+  fork is a skill: `.claude/skills/tabernetes-maintenance/SKILL.md`.
 - User-facing docs live in `docs/` and become the wiki on every push to
   `main` (`docs/README.md` has the rules). Update the page that a change
   touches in the same PR, and draw diagrams in Mermaid, not ASCII.
