@@ -193,3 +193,37 @@ writes.
 ## Network
 
 See [Pod network](Pod%20Network).
+
+## Experimental: arm64 pods on a WebAssembly kernel
+
+A second pod runtime runs `linux/arm64` images: the kernel of the pod is Linux
+compiled to WebAssembly (`wasmkernel/`), and only the programs of the image
+are emulated (an AArch64 interpreter and JIT, `a64-cpu.wasm`). It is off by
+default, not part of a release, and may change or go away.
+
+To try it:
+
+```sh
+wasmkernel/build.sh && wasmkernel/cpu/build.sh   # vmlinux.wasm, a64-cpu.wasm
+V86_DIR=<checkout of jkroepke/v86> mise run wasmkernel   # dist/wasm/
+```
+
+Then give the page `data-pod-runtime="wasm"` and the URLs of the four files
+(`data-pod-vm` for `wasm/wasmvm.js`, `data-pod-kernel` for
+`wasm/vmlinux.wasm`, `data-pod-cpu` for `wasm/a64-cpu.wasm`, `data-pod-init`
+for `wasm/init`), or pass `podRuntime: "wasm"` to `createCluster` of the npm
+package. The registry mirror must have the arm64 variants of the images.
+
+What changes with it:
+
+- The tab node says `arm64` (`kubernetes.io/arch`, `kubectl get node -o wide`
+  shows the kernel version and `wasmkernel://<version>`), and an image without
+  a `linux/arm64` variant fails with `ErrImagePull`.
+- It needs JSPI (`WebAssembly.Suspending`). A browser without it runs the pods
+  in v86, without a message.
+- Everything else is the same code: init, the 9p root from the image store,
+  volumes, the network adapter, exec and port-forward. A pod boots its kernel
+  (no saved state), and the first pod of a tab gets a worker with warm code at
+  the prompt, as with v86.
+- `wasmkernel/test/browser/check.cjs` runs the list of pod features in
+  headless Chromium for either runtime, `firstpod.cjs` measures the first pod.

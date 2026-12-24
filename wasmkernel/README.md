@@ -362,3 +362,34 @@ ClusterIP taken with `claim_tcp` and accepted later, `arp_subnet`, `connect()` f
 another address: all pass on i386 and arm64. 4 MiB from the pod 100-130 MB/s (TSO: 64 KiB
 per call), to the pod 31 MB/s (i386, md5sum in the pod included; frames of the MTU, as
 with virtio-net in v86: no large receive).
+
+## In tabernetes (experimental, 2026-12-24)
+
+`podRuntime: "wasm"` (`data-pod-runtime="wasm"`) makes the pods of a tab run on this
+kernel instead of v86: the tab node is `arm64` and pulls `linux/arm64` images. Off by
+default and not in a release; `mise run wasmkernel` puts the files into `dist/wasm/`.
+
+- `web/src/wasmvm.js` is the VM for `web/src/vmworker.js`, with the surface of v86 that
+  the worker uses: two serial lines (hvc0 the console, hvc1 the control line of init),
+  `fs9p` (the 9p server of v86 over the image store, with `readInto`), the fetch network
+  adapter with its hooks, `destroy`. So the image pull, volumes, exec, port-forward, the
+  cluster network and the probes are the code of the v86 pods. It is a script of its own
+  (`dist/wasm/wasmvm.js`, loaded with `importScripts` for this runtime only), because the
+  9p server and the adapter come from the sources of v86 (`host/bundle.mjs`); the npm
+  package of `web/` has only the compiled emulator.
+- The tab compiles `vmlinux.wasm` and `a64-cpu.wasm` once and posts the Modules with the
+  start message of every pod. A pod boots the kernel (no saved state). The worker of the
+  first pod is made at the prompt and runs `warm` of init in a kernel that is thrown away
+  (JIT threshold 300 for that one).
+- Without JSPI the pods run in v86, without a message.
+- `vm.halt()` of `host/kernel.mjs` ends a kernel: no call of the host returns anymore.
+- `test/browser/page.mjs` serves `dist/` with a page for either runtime and a stand-in of
+  the registry mirror (with a cache on disk); `check.cjs <v86|wasm>` runs the list of pod
+  features through the real page in headless Chromium, `firstpod.cjs` measures the first
+  pod of a tab for both runtimes in turns.
+- The kernel needs `CONFIG_LRU_GEN`: with the classic LRU, a pod at its memory limit
+  did not get to the OOM killer. Reclaim dropped the file pages of the image, read them
+  again over 9p and never gave up (`super_cache_count`, `shrink_slab` and `shrink_node`
+  were 60 % of a profile), and since the kernel did not return to the host, the worker
+  of the pod took no message anymore. With it, `tail /dev/zero` in a pod of 160 MiB is
+  killed after ~2 s (exit code 137).

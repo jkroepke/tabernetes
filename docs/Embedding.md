@@ -31,6 +31,7 @@ The page passes their URLs to the terminal as `data-*` attributes of
 | `data-image` | the node image that `join` prints |
 | `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
 | `data-hostname` | the hostname in the prompt |
+| `data-pod-runtime`, `data-pod-vm`, `data-pod-kernel`, `data-pod-cpu`, `data-pod-init` | experimental: `wasm` and the files of `dist/wasm/` run linux/arm64 pods on a Linux compiled to WebAssembly, see [Pods](Pods#experimental-arm64-pods-on-a-webassembly-kernel) |
 
 The element `#tabernetes-status` under it, if there is one, gets the status
 line.

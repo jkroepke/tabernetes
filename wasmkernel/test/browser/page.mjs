@@ -5,15 +5,18 @@
 //
 //   /?runtime=wasm     the page with data-pod-runtime="wasm" (else v86)
 //   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
+//                      and not asked again (REFRESH=1: tags are)
 //
 // DIST    dist/ of `mise run build` with `mise run wasmkernel` (default: ../../../dist)
 // CACHE   directory for manifests and blobs (default: $TMPDIR/tabernetes-registry)
 // PORT    default 8079
+// OUTSIDE_PORT  80: the same server there too, for pods that fetch http://<x>.localhost/outside
 // DELAY   ms that every request of the registry waits (a slow link)
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
 
 const env = process.env;
@@ -83,12 +86,24 @@ async function registry(q, s, u) {
   const m = u.match(/^\/v2\/(.+)\/(manifests|blobs)\/([^/]+)$/);
   if (!m) { s.writeHead(404, cors); return s.end(); }
   const [, repo, kind, ref] = m;
+  // test/only-<architecture>: an image of one platform, made here (it has no layers)
+  const one = repo.match(/^test\/only-(\w+)$/);
+  if (one) {
+    const config = JSON.stringify({ architecture: one[1], os: "linux", config: { Cmd: ["/true"] }, rootfs: { type: "layers", diff_ids: [] } });
+    const digest = (text) => "sha256:" + crypto.createHash("sha256").update(text).digest("hex");
+    const manifest = JSON.stringify({ schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json",
+      config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: digest(config), size: config.length }, layers: [] });
+    const body = kind === "manifests" ? manifest : config;
+    s.writeHead(200, { ...cors, "content-type": kind === "manifests" ? "application/vnd.oci.image.manifest.v1+json" : "application/octet-stream", "content-length": body.length, "docker-content-digest": digest(body) });
+    return s.end(q.method === "HEAD" ? undefined : body);
+  }
   if (delay) await new Promise((r) => setTimeout(r, delay));
-  // a digest never changes; a tag is asked again after a minute
+  // A digest never changes. A tag is asked once too (REFRESH=1: every time): Docker Hub
+  // limits the requests of a machine without an account.
   const file = path.join(cache, encodeURIComponent(`${repo}:${kind}:${ref}`));
-  const fresh = fs.existsSync(file) && (ref.startsWith("sha256:") || Date.now() - fs.statSync(file).mtimeMs < 60000 || env.OFFLINE);
-  if (!fresh) {
-    const r = await upstream(repo, kind, ref, file);
+  if (!fs.existsSync(file) || (env.REFRESH && !ref.startsWith("sha256:"))) {
+    const r = await upstream(repo, kind, ref, file).catch((e) => ({ status: 502, error: e }));
+    if (r.error) console.error(`registry: ${repo} ${ref}: ${String(r.error.stderr || r.error.message).trim()}`);
     if (r.status !== 200 && !fs.existsSync(file)) { s.writeHead(r.status, cors); return s.end(); }
   }
   const meta = JSON.parse(fs.readFileSync(file + ".json", "utf8"));
@@ -97,9 +112,14 @@ async function registry(q, s, u) {
   fs.createReadStream(file).pipe(s);
 }
 
-http.createServer((q, s) => {
+const server = http.createServer((q, s) => {
   const url = new URL(q.url, "http://x");
   const u = decodeURIComponent(url.pathname);
+  // a site outside the cluster for the pods: fetch() of the network adapter needs CORS
+  if (u === "/outside") {
+    s.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" });
+    return s.end(q.method === "OPTIONS" ? "" : "outside-ok\n");
+  }
   if (u.startsWith("/v2/")) { registry(q, s, u).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
   if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams.get("runtime"))); }
   // the service worker of "proxy <port>", where the page of the blog has it
@@ -110,4 +130,9 @@ http.createServer((q, s) => {
     s.writeHead(200, { "content-type": types[path.extname(p)] || "application/octet-stream", "content-length": st.size });
     fs.createReadStream(p).pipe(s);
   });
-}).listen(Number(env.PORT || 8079), "127.0.0.1", () => console.log("listening"));
+});
+server.listen(Number(env.PORT || 8079), "127.0.0.1", () => console.log("listening"));
+// The pods reach the outside as HTTP on port 80 only; *.localhost is this machine for Chromium.
+if (env.OUTSIDE_PORT) {
+  http.createServer((q, s) => server.emit("request", q, s)).on("error", (e) => console.error("outside:", e.message)).listen(Number(env.OUTSIDE_PORT), "127.0.0.1");
+}

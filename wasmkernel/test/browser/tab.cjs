@@ -42,6 +42,26 @@ async function openTab(o = {}) {
         await new Promise((res) => setTimeout(res, every));
       }
     },
+    /** types into the terminal, as a person does */
+    type(text) { return page.evaluate((t) => globalThis.tabernetesTerminal.term.paste(t), text); },
+    /** the text of the terminal */
+    screen() {
+      return page.evaluate(() => {
+        const b = globalThis.tabernetesTerminal.term.buffer.active, lines = [];
+        for (let i = 0; i < b.length; i++) lines.push(b.getLine(i).translateToString(true));
+        return lines.join("\n").trimEnd();
+      });
+    },
+    /** waits until the terminal shows what test wants; returns its text */
+    async shows(test, ms = 30000) {
+      const end = Date.now() + ms;
+      for (;;) {
+        const text = await tab.screen();
+        if (test(text)) return text;
+        if (Date.now() > end) throw new Error(`the terminal shows: ${text.slice(-300)}`);
+        await new Promise((res) => setTimeout(res, 100));
+      }
+    },
     async close() { await context.close(); await browser?.close(); },
   };
   return tab;
