@@ -1,6 +1,8 @@
 // The host of tabfs (fs/tabfs of the kernel): the root file system of a pod without a
-// protocol. The kernel gets the metadata of the image once, as an index that is copied into
-// its memory at mount (buildIndex), and does every operation on names and attributes itself.
+// protocol. The kernel gets the metadata at mount: an index per layer of the image
+// (layerIndex, made once per layer) and one of the files of the pod (filesIndex), copied into
+// its memory. It merges them itself, a directory at a time when it is first looked into,
+// and does every operation on names and attributes itself.
 // Only file data crosses: reads of the layers go straight into the pages of the page cache
 // (a readahead window per call), and pages that the pod wrote are kept here by inode and
 // page when the kernel writes them back, so that it can reclaim them.
@@ -10,125 +12,91 @@
 const IRQ_TABFS = 6;
 const ENOENT = 2, EIO = 5;
 const S_IFMT = 0o170000, S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000;
-const HDR = 32, ENT = 48, MAGIC = 0x54414246, VERSION = 1;
+const HDR = 40, ENT = 48, MAGIC = 0x54414246, VERSION = 2;
 const PAGE = 4096, CHUNK_PAGES = 16;
 
-/**
- * The blobs that the indexes of one kernel point to: layers and files in memory.
- * A blob is {data: Uint8Array} or {readInto?(offset, dest): number, read(offset, length): Promise<Uint8Array>}.
- */
-export class Blobs {
-  constructor() { this.list = []; this.ids = new Map(); }
-  add(key, blob) {
-    let id = this.ids.get(key);
-    if (id === undefined) { id = this.list.length; this.list.push(blob); this.ids.set(key, id); }
-    return id;
+const WHITEOUT = ".wh.", OPAQUE = ".wh..wh..opq";
+const OPAQUE_FLAG = 1, IMPLICIT_FLAG = 2;
+const enc = new TextEncoder();
+
+const dir = (name, e, implicit) => ({ name, e, kids: new Map(), flags: implicit ? IMPLICIT_FLAG : 0 });
+
+// the directory of a path in the tree of nodes, made on the way (as "implicit": no entry of its own)
+function parentOf(root, path) {
+  let d = root, from = 0;
+  for (;;) {
+    const slash = path.indexOf("/", from);
+    if (slash < 0) return [d, path.slice(from)];
+    const name = path.slice(from, slash);
+    from = slash + 1;
+    if (!name || name === ".") continue;
+    let k = d.kids.get(name);
+    if (!k || !k.kids) d.kids.set(name, k = dir(name, { mode: S_IFDIR | 0o755, uid: 0, gid: 0, mtime: 0 }, true));
+    d = k;
   }
 }
 
-/**
- * The index of a tree for the kernel.
- * @param {Map<string, object>} files path without a leading slash -> {mode, uid, gid, mtime, size, key, target},
- *   as Tree of web/src/rootfs.js has them; key is "<layer id>:<offset>" or a key of mem
- * @param {object} o
- * @param {Blobs} o.blobs
- * @param {Map<string, object>} o.layers id -> layer ({readInto, read})
- * @param {Map<string, Uint8Array>} [o.mem]
- * @param {number} [o.size] bytes that statfs reports (0: the memory of the pod)
- * @param {string} [o.prefix] only what is below this directory, as the root
- * @returns {Uint8Array}
- */
-export function buildIndex(files, o) {
-  const { blobs, layers, mem } = o;
-  const prefix = o.prefix ? o.prefix + "/" : "";
-  // directories with their children; the root is ""
-  const root = { e: files.get(o.prefix ?? "") ?? { mode: S_IFDIR | 0o755, uid: 0, gid: 0, mtime: 0 }, name: "", kids: [] };
-  const dirs = new Map([["", root]]);
-  let count = 1, nameBytes = 1;
-  const paths = [];
-  for (const p of files.keys()) if (p.startsWith(prefix) && p.length > prefix.length) paths.push(p);
-  paths.sort();
-  for (const full of paths) {
-    const p = prefix ? full.slice(prefix.length) : full;
-    const slash = p.lastIndexOf("/");
-    const parent = dirs.get(slash < 0 ? "" : p.slice(0, slash));
-    if (!parent) continue; // below something that is no directory
-    const e = files.get(full), name = slash < 0 ? p : p.slice(slash + 1);
-    const node = { e, name, kids: null };
-    if ((e.mode & S_IFMT) === S_IFDIR) { node.kids = []; dirs.set(p, node); }
-    parent.kids.push(node);
-    count++;
-    nameBytes += name.length * 3 + 1 + ((e.mode & S_IFMT) === S_IFLNK ? e.target.length * 3 + 1 : 0);
+// The index of a tree of nodes {name, e: {mode, uid, gid, mtime, size, offset, target}, kids, flags, link}:
+// breadth first, so that the children of a directory are a range of entries.
+function encode(root, size = 0) {
+  let count = 0, nameBytes = 1;
+  const queue = [root];
+  for (let q = 0; q < queue.length; q++) {
+    const d = queue[q];
+    for (const k of d.kids.values()) {
+      nameBytes += k.name.length * 3 + 1 + (k.e.target ? k.e.target.length * 3 + 1 : 0);
+      if (k.kids) queue.push(k);
+    }
+    count += d.kids.size;
   }
+  count++;
   const names = HDR + count * ENT;
-  const buf = new Uint8Array(names + nameBytes), v = new DataView(buf.buffer), enc = new TextEncoder();
+  const buf = new Uint8Array(names + nameBytes), v = new DataView(buf.buffer);
   let at = names + 1, next = 1, bytes = 0; // string 0 is empty
   const str = (s) => {
     const off = at - names;
     at += enc.encodeInto(s, buf.subarray(at)).written + 1;
     return off;
   };
-  const links = new Map(); // key of a file -> [first entry, entries]
-  const blobOf = new Map();
   const put = (i, node) => {
     const o = HDR + i * ENT, e = node.e, fmt = e.mode & S_IFMT;
-    const start = at;
-    v.setUint32(o, node.name ? str(node.name) : 0, true);
-    v.setUint16(o + 4, node.name ? at - start - 1 : 0, true);
+    node.at = o;
+    if (node.name) {
+      const start = at;
+      v.setUint32(o, str(node.name), true);
+      v.setUint16(o + 4, at - start - 1, true);
+    }
     v.setUint16(o + 6, e.mode, true);
     v.setUint32(o + 8, e.uid, true);
     v.setUint32(o + 12, e.gid, true);
     v.setUint32(o + 16, e.mtime, true);
-    let nlink = 1;
     if (fmt === S_IFDIR) {
-      nlink = 2;
-      for (const k of node.kids) if (k.kids) nlink++;
-      v.setUint32(o + 28, node.kids.length, true); // the first child: below
+      v.setUint32(o + 20, node.flags, true);
+      v.setUint32(o + 28, node.kids.size, true); // the first child: when its children are written
     } else if (fmt === S_IFREG) {
-      const key = e.key ?? "";
-      const m = mem?.get(key);
-      let blob, offset = 0;
-      if (m) blob = blobs.add(m, { data: m });
-      else {
-        const colon = key.lastIndexOf(":"), id = key.slice(0, colon);
-        blob = blobOf.get(id);
-        if (blob === undefined) blobOf.set(id, blob = blobs.add(layers.get(id), layers.get(id)));
-        offset = Number(key.slice(colon + 1));
-        // the names of one file of a layer: hard links
-        const l = links.get(key);
-        if (l) l.push(o); else links.set(key, [o]);
-      }
-      v.setUint32(o + 24, blob, true);
-      v.setUint32(o + 28, offset % 0x100000000, true);
-      v.setUint32(o + 32, Math.floor(offset / 0x100000000), true);
+      const first = node.link?.[0];
+      if (first && first !== node) {
+        // one more name of a file
+        v.setUint32(o + 44, (first.at - HDR) / ENT + 1, true);
+        v.setUint32(first.at + 44, (first.at - HDR) / ENT + 1, true);
+        e.offset = first.e.offset; e.size = first.e.size;
+      } else bytes += e.size;
+      v.setUint32(o + 20, node.link ? node.link.length : 1, true);
+      v.setUint32(o + 28, e.offset % 0x100000000, true);
+      v.setUint32(o + 32, Math.floor(e.offset / 0x100000000), true);
       v.setUint32(o + 36, e.size % 0x100000000, true);
       v.setUint32(o + 40, Math.floor(e.size / 0x100000000), true);
-      bytes += e.size;
     } else if (fmt === S_IFLNK) {
       const s = at;
       v.setUint32(o + 24, str(e.target), true);
       v.setUint32(o + 36, at - s - 1, true);
     }
-    v.setUint32(o + 20, nlink, true);
   };
-  // breadth first: the children of a directory are a range, in the order of their names
-  const queue = [root];
-  root.index = 0;
   put(0, root);
   for (let q = 0; q < queue.length; q++) {
     const d = queue[q];
-    v.setUint32(HDR + d.index * ENT + 24, next, true);
-    for (const k of d.kids) {
-      k.index = next;
-      put(next++, k);
-      if (k.kids) queue.push(k);
-    }
-  }
-  for (const l of links.values()) {
-    if (l.length < 2) continue;
-    const id = (l[0] - HDR) / ENT + 1;
-    for (const o of l) { v.setUint32(o + 20, l.length, true); v.setUint32(o + 44, id, true); }
-    bytes -= (l.length - 1) * (v.getUint32(l[0] + 36, true) + v.getUint32(l[0] + 40, true) * 0x100000000);
+    v.setUint32(d.at + 24, next, true);
+    for (const k of d.kids.values()) put(next++, k);
   }
   v.setUint32(0, MAGIC, true);
   v.setUint32(4, VERSION, true);
@@ -137,19 +105,118 @@ export function buildIndex(files, o) {
   v.setUint32(16, at, true);
   v.setUint32(20, bytes % 0x100000000, true);
   v.setUint32(24, Math.floor(bytes / 0x100000000), true);
-  v.setUint32(28, Math.floor((o.size ?? 0) / 1024), true);
-  return buf.subarray(0, at);
+  v.setUint32(28, Math.floor(size / 1024), true);
+  return buf.slice(0, at);
+}
+
+/**
+ * The index of one layer of an image, made once (when the layer is pulled) and kept beside it.
+ * The kernel merges the layers of a pod itself, with their whiteouts and opaque directories.
+ * @param {Array} entries of the tar index of the layer (web/src/layers.js):
+ *   [name, type, perm, uid, gid, mtime, size, offset, link]
+ * @returns {Uint8Array}
+ */
+export function layerIndex(entries) {
+  const root = dir("", { mode: S_IFDIR | 0o755, uid: 0, gid: 0, mtime: 0 }, true);
+  const find = (path) => {
+    let d = root;
+    for (const name of path.split("/")) {
+      if (!name || name === ".") continue;
+      d = d?.kids?.get(name);
+    }
+    return d;
+  };
+  for (const [path, type, perm, uid, gid, mtime, size, offset, link] of entries) {
+    const [parent, name] = parentOf(root, path.endsWith("/") ? path.slice(0, -1) : path);
+    if (!name || name === ".") {
+      if (type === "5" && parent === root) { root.e = { mode: S_IFDIR | perm, uid, gid, mtime }; root.flags &= ~IMPLICIT_FLAG; }
+      continue;
+    }
+    if (name === OPAQUE) { parent.flags |= OPAQUE_FLAG; continue; }
+    if (name.startsWith(WHITEOUT)) {
+      const gone = name.slice(WHITEOUT.length);
+      if (!parent.kids.has(gone)) parent.kids.set(gone, { name: gone, e: { mode: 0, uid: 0, gid: 0, mtime: 0 } });
+      continue;
+    }
+    const meta = { uid, gid, mtime };
+    switch (type) {
+      case "0": case "\0": case "7":
+        parent.kids.set(name, { name, e: { ...meta, mode: S_IFREG | perm, size, offset } });
+        break;
+      case "1": { // one more name of a file of this layer
+        const target = find(link);
+        if (!target || target.kids || (target.e.mode & S_IFMT) !== S_IFREG) break;
+        const node = { name, e: { ...target.e }, link: target.link ??= [target] };
+        target.link.push(node);
+        parent.kids.set(name, node);
+        break;
+      }
+      case "2":
+        parent.kids.set(name, { name, e: { ...meta, mode: S_IFLNK | 0o777, target: link } });
+        break;
+      case "5": {
+        const old = parent.kids.get(name);
+        if (old?.kids) { old.e = { ...meta, mode: S_IFDIR | perm }; old.flags &= ~IMPLICIT_FLAG; }
+        else parent.kids.set(name, dir(name, { ...meta, mode: S_IFDIR | perm }));
+        break;
+      }
+      case "6":
+        parent.kids.set(name, { name, e: { ...meta, mode: 0o010000 | perm } });
+        break;
+      // character and block devices: devtmpfs provides /dev
+    }
+  }
+  return encode(root);
+}
+
+/**
+ * The index and the blob of files that are in memory: what the page puts into the root of a pod
+ * beside the image (the pod as JSON, /etc/hosts, the volumes). It is the top layer of the mount.
+ * @param {Map<string, object>|object} files path -> {mode, uid, gid, mtime, data?: Uint8Array|string, target?};
+ *   a directory that has no entry, or one with implicit: true, has the attributes of the layers below
+ * @param {number} [size] bytes that statfs reports as the size of the file system (0: the memory)
+ * @returns {{index: Uint8Array, blob: {data: Uint8Array}}}
+ */
+export function filesIndex(files, size = 0) {
+  const root = dir("", { mode: S_IFDIR | 0o755, uid: 0, gid: 0, mtime: 0 }, true);
+  const parts = [];
+  let total = 0;
+  for (const [path, f] of files instanceof Map ? files : Object.entries(files)) {
+    const [parent, name] = parentOf(root, path);
+    if (!name) continue;
+    const e = { mode: f.mode, uid: f.uid ?? 0, gid: f.gid ?? 0, mtime: f.mtime ?? 0, target: f.target };
+    const fmt = f.mode & S_IFMT;
+    if (fmt === S_IFDIR) {
+      const old = parent.kids.get(name);
+      if (old?.kids) { old.e = e; old.flags = f.opaque ? OPAQUE_FLAG : 0; }
+      else { const d = dir(name, e, f.implicit); if (f.opaque) d.flags |= OPAQUE_FLAG; parent.kids.set(name, d); }
+      continue;
+    }
+    if (fmt === S_IFREG) {
+      const data = typeof f.data === "string" ? enc.encode(f.data) : f.data ?? new Uint8Array(0);
+      e.offset = total; e.size = data.length;
+      parts.push(data);
+      total += data.length;
+    }
+    parent.kids.set(name, { name, e });
+  }
+  const data = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) { data.set(p, at); at += p.length; }
+  return { index: encode(root, size), blob: { data } };
 }
 
 /**
  * @param {object} o
- * @param {Array<Uint8Array>} o.indexes what `index=<n>` of a mount names; more can be pushed while the kernel runs
- * @param {Blobs} o.blobs
+ * @param {Array<Array<{index: Uint8Array, blob: object}>>} o.mounts what `index=<n>` of a mount names: the
+ *   layers, the top one first; more can be pushed while the kernel runs. A blob is {data: Uint8Array} or
+ *   {readInto?(offset, dest): number, read(offset, length): Promise<Uint8Array>} (a layer of the image store)
  * @param {object} [o.stats] filled with {reads, later, bytes, stores, loads, drops, ms}
  * @returns the device for `devices` of boot() (kernel.mjs); its property `store` has the written pages
  */
-export function tabfs({ indexes, blobs, stats }) {
+export function tabfs({ mounts, stats }) {
   if (stats) Object.assign(stats, { reads: 0, later: 0, bytes: 0, stores: 0, loads: 0, drops: 0, ms: 0 });
+  const blobs = [], ids = new Map(); // the blobs by the number that the kernel knows
   const store = new Map(); // inode -> Map(chunk -> {data, have})
   let scratch = new Uint8Array(64 * PAGE);
   const device = ({ memory, raise }) => {
@@ -166,15 +233,20 @@ export function tabfs({ indexes, blobs, stats }) {
       }
     };
     return {
-      tabfs_index(id, buf, len) {
-        const index = indexes[id];
-        if (!index) return -ENOENT;
-        if (!len) return index.length;
-        new Uint8Array(memory.buffer, buf, len).set(index.subarray(0, len));
+      tabfs_index(id, layer, buf, len) {
+        const l = mounts[id]?.[layer];
+        if (!l) return -ENOENT;
+        if (!len) return l.index.length;
+        const dest = new Uint8Array(memory.buffer, buf, len);
+        dest.set(l.index.subarray(0, len));
+        // the index is the same for every pod; the number of its blob is of this kernel
+        let blob = ids.get(l.blob);
+        if (blob === undefined) { blob = blobs.length; blobs.push(l.blob); ids.set(l.blob, blob); }
+        new DataView(memory.buffer, buf, len).setUint32(32, blob, true);
         return 0;
       },
       tabfs_read(blob, lo, hi, segs, n, token) {
-        const b = blobs.list[blob];
+        const b = blobs[blob];
         if (!b) return -EIO;
         const t0 = stats ? performance.now() : 0;
         const offset = lo + hi * 0x100000000;

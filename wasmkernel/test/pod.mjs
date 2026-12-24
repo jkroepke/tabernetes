@@ -5,7 +5,7 @@ import { p9 } from "../host/p9.mjs";
 import { net } from "../host/net.mjs";
 import { podline } from "../host/podline.mjs";
 import { blk } from "../host/blk.mjs";
-import { tabfs, buildIndex, Blobs } from "../host/tabfs.mjs";
+import { tabfs, layerIndex, filesIndex } from "../host/tabfs.mjs";
 import { cpio } from "../host/cpio.mjs";
 import { Tree, LayerStorage, modes } from "../../web/src/rootfs.js";
 
@@ -35,7 +35,7 @@ export function podFiles(conf) {
  * @param {Uint8Array} o.init vm/init of tabernetes, for the architecture of the image
  * @param {object} o.lib FS, Virtio9p and FetchNetworkAdapter of v86 (host/v86.mjs)
  * @param {object} [o.fs] FS of v86 with the root file system of the pod (mounted as "overlay")
- * @param {object} [o.tabfs] instead of o.fs: {indexes, blobs} for host/tabfs.mjs (tabfsRoot), the root as tabfs
+ * @param {object} [o.tabfs] instead of o.fs: {mounts} for host/tabfs.mjs (tabfsRoot), the root as tabfs
  * @param {object} [o.root] instead of o.fs: {devices} for host/blk.mjs, the root as erofs (test/erofs-root.mjs)
  * @param {number} [o.memory]
  * @param {(text: string) => void} [o.log] console output
@@ -140,11 +140,14 @@ export function rootTree(image, extra = {}) {
 }
 
 /**
- * The same root for tabfs (host/tabfs.mjs): the index of the tree and the blobs it points to.
- * @returns {{indexes: Uint8Array[], blobs: Blobs}} for o.tabfs of startPod
+ * The same root for tabfs (host/tabfs.mjs): the indexes of the layers, made once per image and kept
+ * with it (as the page keeps them beside the layers), and the files of the pod as the top layer.
+ * @returns {{mounts: Array}} for o.tabfs of startPod
  */
 export function tabfsRoot(image, extra = {}, size = 0) {
-  const { tree, storage } = rootTree(image, extra);
-  const blobs = new Blobs();
-  return { indexes: [buildIndex(tree.files, { blobs, layers: image.layers, mem: storage.mem, size })], blobs };
+  image.tabfs ??= image.indexes.map(([id, entries]) => ({ index: layerIndex(entries), blob: image.layers.get(id) })).reverse();
+  const now = Math.floor(Date.now() / 1000), files = {};
+  for (const [p, data] of Object.entries(extra)) files[p] = { mode: modes.S_IFREG | (p.endsWith("/init") ? 0o755 : 0o644), mtime: now, data };
+  for (const d of ["dev", "proc", "sys", "tmp"]) files[d] = { mode: modes.S_IFDIR | 0o1777, mtime: now, implicit: true };
+  return { mounts: [[filesIndex(files, size), ...image.tabfs]] };
 }
