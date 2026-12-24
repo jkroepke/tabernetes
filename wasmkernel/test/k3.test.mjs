@@ -33,6 +33,8 @@ async function run(entries, script, { memory = 512 << 20 } = {}) {
   const vm = await boot({
     cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")),
     initrd, memory, cmdline: "console=hvc0 quiet panic=-1",
+    // JIT_THRESHOLD=1: every page is compiled at its first jump
+    jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0),
     write: (bytes) => { out += Buffer.from(bytes).toString(); },
   });
   await vm.done;

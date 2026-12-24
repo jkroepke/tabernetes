@@ -24,6 +24,7 @@ const DEAD = { dead: true };
  * @param {Uint8Array} [o.initrd] cpio
  * @param {(bytes: Uint8Array, fd: number) => void} o.write console output
  * @param {boolean} [o.jit]
+ * @param {number} [o.jitThreshold] jumps into a page until it is compiled
  * @param {(snapshot: object) => void} [o.onSnapshot] gets the memory when PID 1 asks for a snapshot
  *   (system call 244); that kernel ends then (done resolves with "snapshot")
  * @param {object} [o.snapshot] start from it instead of a boot: the system call returns 1.
@@ -57,6 +58,7 @@ export async function boot(o) {
           try {
             const mod = new WebAssembly.Module(u8.subarray(code, code + len));
             const f = new WebAssembly.Instance(mod, { env: { memory, table: cpuTable }, cpu: cpu }).exports.f;
+            if (slot >= cpuTable.length) cpuTable.grow(slot + 1024 - cpuTable.length);
             cpuTable.set(slot, f);
             stats.modules++; stats.moduleBytes += len;
             return 1;
@@ -81,7 +83,8 @@ export async function boot(o) {
       a64_flush_all: () => {}, a64_flush_asid: () => {}, a64_flush_range: () => {}, a64_code_changed: () => {},
     };
   }
-  if (o.jit === false) cpu.a64_set_jit?.(0);
+  if (o.jit === false) cpu.a64_jit_config?.(0, 0);
+  if (o.jitThreshold) cpu.a64_jit_config?.(1, o.jitThreshold);
 
   // --- tasks: one stack of the engine per task ---
   const parked = new Map();  // task -> resolve of its switch_to

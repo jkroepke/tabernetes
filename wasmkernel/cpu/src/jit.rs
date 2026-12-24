@@ -14,7 +14,10 @@ use crate::layout::*;
 use crate::mmu;
 use crate::pages::{self, PAGE_FP};
 
-pub static mut THRESHOLD: u32 = 300;
+/// Jumps into a page until it is compiled. A module costs ~1.5 ms of the main thread (check,
+/// Liftoff) and ~40 ms of TurboFan on other threads, so it pays after a few 100k instructions.
+pub const DEFAULT_THRESHOLD: u32 = 30000;
+pub static mut THRESHOLD: u32 = DEFAULT_THRESHOLD;
 pub static mut ENABLED: bool = true;
 /// compile a page at its first entry, all of it (for tests)
 pub static mut FORCE: bool = false;

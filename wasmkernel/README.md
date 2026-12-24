@@ -122,8 +122,8 @@ wall time between marker lines that `/init` prints.
 - What enters the kernel is 5-10 times faster than in the pod VM, and faster than the
   i386 variant where the address space matters (fork, exec, faults, switches: ASIDs
   instead of a TLB flush, no copy of the registers).
-- User code is the interpreter of `a64-cpu.wasm` (no JIT yet, ~40-90 million instructions
-  per second), against the JIT of v86: 2-4 times slower for now.
+- User code is the interpreter of `a64-cpu.wasm` here (~40-90 million instructions per
+  second), against the JIT of v86; with the JIT see below.
 - **Where the boot goes** (`start` is the call of `boot()` with compiled modules; no
   initramfs, to the panic for the missing root): the first boot of a process takes
   69 ms, the second and third with the same `WebAssembly.Module` 19-24 ms. So the kernel
@@ -255,11 +255,35 @@ v86 with its hooks (`claim_tcp`, `dns_resolver`, `arp_subnet`, `connect(port, sr
     node test/browser/server.mjs &                  # then, with NODE_PATH for playwright:
     node test/browser/run.cjs nginx 5 4 "arch=arm64&read=opfs&prewarm=1"
 
+### With the JIT, against the pod VM of today (M4)
+
+`test/pod-bench.mjs` and `tools/pod-bench` of jkroepke/v86 (saved state, 100 warmed kernel
+JIT modules, `PREWARM=init`, `readInto`) with the same workloads, Node.js 24 in a Linux VM on
+an M4 MacBook Air, which repeats within ~3 % (the cloud sandbox: 40 %). `go` of init to HTTP
+or to the exit, a new process per run, alternating, medians; ms, in brackets the CPU time of
+the process with the threads of V8.
+
+| workload (runs) | v86 first pod | wasm kernel first pod | v86 later pods | wasm kernel later pods |
+|---|---|---|---|---|
+| nginx (7) | 277 (890) | 228 (823) | 242 (520) | 132 (263) |
+| nginx:alpine (7) | 248 (800) | 287 (1087) | 218 (500) | 124 (298) |
+| warm: busybox httpd, wget, gzip, find (5) | 480 (1030) | 261 (869) | 457 (830) | 164 (295) |
+| glibc text tools (3) | 2119 (3360) | 1640 (2841) | | |
+| cpu: shell loop, gzip, sha256 (3) | 4302 (5110) | 2940 (3738) | | |
+
+- **When the JIT compiles** (`DEFAULT_THRESHOLD` in `cpu/src/jit.rs`, jumps into a page):
+  the first choice, 300, compiled 358 pages for the 30M instructions of an nginx start. Each
+  module costs the main thread ~1.3 ms (check, Liftoff at the first call) and TurboFan
+  ~10-40 ms on other threads. First / later pods of nginx with 300, 3000, 10000, 30000,
+  100000 and without the JIT: 880 / 232, 514 / 121, 371 / 118, 233 / 132, 208 / 152 and
+  195 / 166 ms. glibc 1751 (3000), 1676, 1616 (30000), 1790 ms (100000); cpu the same with
+  all of them. 30000 is the default, about the 200k instructions per page of v86.
+
 ### A pod start: nginx from `go` of init to the first HTTP answer
 
 The pod VM of today is `tools/pod-bench` of jkroepke/v86 with a saved state, 100 kernel
 JIT modules (warmed), `PREWARM=init` and `readInto`, linux/386. The wasm kernel has the
-arm64 interpreter (no JIT yet), linux/arm64. "done" is `go` -> HTTP; "total" adds the VM
+arm64 interpreter (before the JIT ran in it), linux/arm64. "done" is `go` -> HTTP; "total" adds the VM
 (v86: constructor and restore; wasm kernel: the tree of the image in JavaScript, ~40-100 ms
 that tabernetes pays outside of the benchmark of v86, and the boot of the kernel, ~30 ms).
 Medians of alternating runs on a machine that other work shares; ms.

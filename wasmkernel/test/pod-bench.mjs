@@ -45,7 +45,7 @@ const tc = performance.now();
 const arm64 = env.ARCH === "arm64";
 const { boot } = await import(arm64 ? "../host/kernel.mjs" : "../host/kernel-i386.mjs");
 const kernel = {
-  ...(arm64 ? { cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))), jit: env.JIT !== "0" }
+  ...(arm64 ? { cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))), jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0) }
     : { v86: await WebAssembly.compile(fs.readFileSync(path.join(dist, "v86-user.wasm"))) }),
   vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))),
 };
@@ -64,7 +64,7 @@ function make(extra = {}) {
 let prewarm;
 if (env.PREWARM === "1") {
   const t = performance.now(), c = cpu();
-  const pod = await make();
+  const pod = await make({ kernel: { ...kernel, jitThreshold: Number(env.PREWARM_THRESHOLD ?? 300) } });
   pod.line.send("warm");
   await pod.wait("warmed", (l) => l === "warmed");
   prewarm = { ms: performance.now() - t, cpu: cpu() - c };

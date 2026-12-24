@@ -124,7 +124,7 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
         1 => jit::THRESHOLD = value,
         2 => {
             jit::FORCE = value != 0;
-            jit::THRESHOLD = if value != 0 { 1 } else { 300 };
+            jit::THRESHOLD = if value != 0 { 1 } else { jit::DEFAULT_THRESHOLD };
         }
         _ => {}
     }
