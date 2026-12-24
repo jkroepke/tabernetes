@@ -8,7 +8,7 @@ import { DEFAULT_RELAY, exchange, sayGone } from "./relay.js";
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
 
-// Instead of --privileged. See tabernetes/README.md for why each flag is needed.
+// Instead of --privileged. See docs/Node Container.md (the wiki) for why each flag is needed.
 const NODE_FLAGS = "--pull always --memory 2g --pids-limit 4096 --security-opt seccomp=unconfined --security-opt systempaths=unconfined --security-opt apparmor=unconfined --device /dev/net/tun";
 
 async function deflate(str) {

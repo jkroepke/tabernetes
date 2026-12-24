@@ -9,7 +9,8 @@ you change something and follow it, in particular:
 - [Build and Test](CONTRIBUTING.md#build-and-test)
 - [AI Guidance](CONTRIBUTING.md#ai-guidance)
 
-The [Readme](README.md) explains what Tabernetes is and how it works; this
+The [Readme](README.md) says what Tabernetes is, and the wiki (`docs/`,
+published by `.github/workflows/wiki.yaml`) explains how it works; this
 file holds the decisions, constraints and gotchas behind it that are not
 obvious from the code.
 
@@ -64,6 +65,9 @@ that name.
 - Keep commit messages short: the motivation and the measured numbers, not
   a list of code-level details.
 - Ask before a force push.
+- User-facing docs live in `docs/` and become the wiki on every push to
+  `main` (`docs/README.md` has the rules). Update the page that a change
+  touches in the same PR, and draw diagrams in Mermaid, not ASCII.
 - Ask the user for clarification only when the intended behavior or
   compatibility impact cannot be inferred from the request and local
   context.

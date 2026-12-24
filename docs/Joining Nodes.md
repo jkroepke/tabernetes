@@ -1,0 +1,126 @@
+# Joining nodes
+
+A real machine joins the cluster with Docker. The node container runs a
+kubelet, containerd, kube-proxy and the tabernetes agent, and it talks to the
+browser over WebRTC. The node images it needs (pause, kube-proxy, flannel,
+CoreDNS) are in the node image. See [Node container](Node%20Container) for
+the flags of `docker run`.
+
+## `join`
+
+`join` creates a bootstrap token and a WebRTC offer. Signaling is copy and
+paste: the offer goes into the `docker run` command, and `join` then asks for
+the answer of the node (`accept <answer>` works later, too).
+
+```mermaid
+sequenceDiagram
+  actor U as You
+  participant T as Tab
+  participant A as Node agent (docker run)
+  participant W as Shared worker
+
+  U->>T: join
+  T->>W: create a bootstrap token
+  T-->>U: docker run ... <token and offer>
+  U->>A: run the command
+  A-->>U: answer
+  U->>T: paste the answer
+  T<<->>A: WebRTC (STUN for NAT traversal)
+  A->>W: kubelet TLS bootstrap through a data channel
+  W-->>A: node Ready
+```
+
+A status line under the terminal shows every node and the state of its WebRTC
+connection. Every TCP stream (the kubelet to the apiserver at
+`127.0.0.1:6443`, the apiserver to the kubelet at `:10250`) is a data channel
+of its own.
+
+The node agent also advertises `127.0.0.1` for the
+`-p 127.0.0.1:<port>:<port>/udp` mapping. That way it works on Docker Desktop,
+where the browser cannot reach container IPs.
+
+Only the first connection needs copy and paste. Every further tab sends its
+offer through the worker and a tab that is already connected (a data channel
+`signal`), and the node agent answers on a new peer connection on the same UDP
+port. The node lives as long as one of these tabs is open; once none is left,
+the worker deletes the node, and the agent exits 30 seconds later.
+
+A node of `join` leaves the cluster with its pods when its agent stops
+(Ctrl-C, `docker stop`): before it ends, it opens a data channel `bye` to
+every tab, and the tab drops the node.
+
+## Paired nodes
+
+`join --keep` pairs the node instead (`k8s/tabernetes/paired.go`,
+`web/src/relay.js`, `node/agent/relay.go`). The node stays in the cluster when
+its tabs close and when the page reloads, and nothing is pasted back.
+
+Signaling goes through a relay that both sides reach with outgoing HTTPS: an
+[ntfy](https://ntfy.sh) server, `https://ntfy.sh` by default
+(`join --relay <URL>` or `data-relay` for another one).
+
+```mermaid
+sequenceDiagram
+  participant T as Tab
+  participant R as ntfy relay
+  participant A as Node agent
+
+  A->>R: subscribe to the node topic (offers of the last 30 s too)
+  T->>R: offer, sealed with AES-GCM, to the node topic
+  R-->>A: offer
+  A->>R: answer, sealed, to the reply topic of the tab
+  R-->>T: answer
+  T<<->>A: WebRTC
+```
+
+The token has no offer, but a random topic of the node and an AES-256 key. A
+tab posts its offer to the topic and waits on a reply topic of its own; the
+agent answers there. Both are sealed with AES-GCM, so the relay sees neither
+the SDP nor the addresses in it, and an offer older than two minutes is
+ignored. The agent reads the offers of the last 30 seconds too, so the tab that
+ran `join` connects as soon as the container is up.
+
+The pairing is a Secret `kube-system/tabernetes-pairing-<node>`: it lives in
+the etcd snapshot, and `forget` removes it. On boot, the control plane keeps
+the paired nodes (the other nodes of the last visit go), and every tab dials
+them, every 5 s while the node is unreachable, then less often (up to once a
+minute). A node with no tab is `NotReady`, its pods stay.
+
+The container runs with `--restart unless-stopped` and without `--rm`, so
+after a restart the kubelet keeps its certificate; the tabs see the connection
+drop and dial again (about 12 s). A paired node sends no goodbye, because a
+`docker stop` or a reboot of the host is no reason to leave. `unjoin <node>`
+removes the pairing, the node and its pods.
+
+## kubectl outside the browser
+
+`join --kubectl` pairs a kubectl outside the browser the same way. The node
+image runs as `<image> kubectl <token>`: no kubelet and no namespaces, it only
+forwards port 6443 (`-p 127.0.0.1:6443:6443`) to the kube-apiserver in the
+browser and prints a kubeconfig on stdout, the logs go to stderr. So
+`docker logs tabernetes-kubectl-1 2>/dev/null` is the kubeconfig.
+
+Its user is the ServiceAccount `kube-system/tabernetes-kubectl-<n>`, bound to
+`cluster-admin`, with a token for a year. The certificate of the
+kube-apiserver is valid for `127.0.0.1`. `unjoin kubectl-<n>` deletes the
+ServiceAccount, which voids the token. Everything runs on the one thread of
+the control plane, so a busy kubectl slows the cluster down.
+
+## Where the node runs
+
+- **Same machine as the browser.** The printed `docker run` works as it is.
+- **Another machine in the LAN.** Publish the port on all interfaces
+  (`-p 50001:50001/udp` for the first node) and pass `--advertise <LAN IP>`
+  before the token. The browser hides its own addresses behind mDNS names, and
+  the container cannot resolve them, so the browser has to reach the
+  container.
+- **A server with a public IP (a cloud VM).** No `--advertise` and no firewall
+  rule needed: publish the port on all interfaces (`-p 50001:50001/udp`).
+  STUN tells both sides their public address, and both send UDP to each other
+  during the ICE checks. The packet of the node opens the stateful firewall of
+  the server (tested with an Oracle Cloud VM, whose public IP is a 1:1 NAT),
+  so the packets of the browser get in. With `-p 127.0.0.1:...`, Docker drops
+  them.
+- **Both sides behind NAT.** WebRTC needs a port forward or TURN. A browser
+  behind a symmetric NAT (mobile networks, some company networks) cannot reach
+  a node without TURN. There is no TURN server.

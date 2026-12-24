@@ -1,0 +1,65 @@
+# Building
+
+The tasks live in `mise.toml`. mise installs Go and Node.js. The VM for
+container images needs Docker.
+
+```bash
+mise run build       # everything into dist/
+mise run test        # etcd shim tests, shell tests, VM init tests, go vet of the agent
+mise run dist        # dist/ packed into .build/tabernetes.tar.gz, the asset of a release
+mise run npm         # the npm package with dist/ as its assets, .build/jkroepke-tabernetes-<version>.tgz
+mise run node-image  # ghcr.io/jkroepke/tabernetes:latest for the local platform
+```
+
+The first build clones Kubernetes into `.build/kubernetes` and takes a few
+minutes; later builds only redo what changed.
+
+```mermaid
+flowchart LR
+  k8s["Kubernetes checkout"] --> patch["k8s/patch.go"]
+  sh["mvdan.cc/sh"] --> patch
+  patch --> go["go build GOOS=js GOARCH=wasm"]
+  go --> snap["k8s/snapshot.mjs:<br/>heap snapshot + seed"]
+  snap --> zst["tabernetes.wasm.zst"]
+  vmd["vm/Dockerfile"] --> vm["vmlinux, init"]
+  web["web/ (esbuild)"] --> js["tabernetes.js, workers"]
+  vm --> jit["web/jit.mjs:<br/>vmstate.bin, jit.bin"]
+  zst --> dist[("dist/")]
+  js --> dist
+  vm --> dist
+  jit --> dist
+```
+
+## Patches
+
+`k8s/patch.go` patches a Kubernetes checkout. It is plain Go, so it works the
+same on macOS and Linux:
+
+- Build-tag stubs for unix-only syscalls (journal, flock, termios, mount
+  helpers, SO_LINGER, `syscall.Exec` for kubectl plugins, signals).
+- ECDSA instead of RSA for self-signed certificates. RSA key generation takes
+  ages in single-threaded Wasm.
+- A sleep in the APF bootstrap ensurer. It busy-loops until the informer
+  catches up, and Wasm has no preemption, so the informer never gets the CPU.
+- An idempotent `SetupSignalContext`, because all components share one
+  process.
+- mvdan.cc/sh is vendored into the checkout at `MVDAN_SH_VERSION` from
+  `mise.toml`. Kubernetes already vendors its only dependencies. A hook in its
+  interpreter gives background jobs their own context, so they outlive their
+  command line.
+- `kubectl port-forward` and `kubectl proxy` stop with their command context.
+  Otherwise their listeners would stay until the tab closes.
+
+Every content patch fails when its target is gone. A Kubernetes update shows
+exactly what needs attention.
+
+## Update Kubernetes
+
+1. Bump `KUBERNETES_VERSION` in `mise.toml`.
+2. Run `mise run build`. When `patch.go` stops with "patch target not found",
+   adapt that patch.
+3. Run `mise run test` (etcd shim tests), then boot the page and run `join`.
+
+CI builds the node image with the same version. A release pushes it as
+`<version>` and `latest`. The printed `docker run` uses `--pull always`, so a
+join always runs the image of its page.

@@ -68,14 +68,18 @@ See `git help commit`:
 * `vm/`: the kernel, `init` and the tests of the VM that runs a pod.
 * `node/`: the Docker node image and its agent.
 * `examples/`: example manifests.
+* `docs/`: the pages of the [wiki](https://github.com/jkroepke/tabernetes/wiki),
+  published on every push to `main`.
 
-The [Readme](./README.md) explains how Tabernetes works.
+The [wiki](https://github.com/jkroepke/tabernetes/wiki) (`docs/`) explains how
+Tabernetes works.
 [AGENTS.md](./AGENTS.md) holds the decisions, constraints and gotchas behind
 it that are not obvious from the code. Read both before you change something.
 
 ### Build and Test
 
-The tasks live in `mise.toml`. See [Build](./README.md#build) in the readme.
+The tasks live in `mise.toml`. See
+[Building](https://github.com/jkroepke/tabernetes/wiki/Building) in the wiki.
 
 ```bash
 mise run build       # everything into dist/
