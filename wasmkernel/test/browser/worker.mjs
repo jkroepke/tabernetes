@@ -1,6 +1,5 @@
 // The worker of the pods of the page (index.html): it has the image layers (OPFS, as tabernetes
 // keeps them) and runs the pods one after the other on the wasm kernel.
-import { boot } from "../../host/kernel-i386.mjs";
 import * as lib from "/dist/v86-host.mjs";
 import { startPod, podConfig, podFiles, rootTree } from "../pod.mjs";
 import { workloads } from "../workloads.mjs";
@@ -49,11 +48,13 @@ onmessage = async ({ data: d }) => {
     const image = await loadImage(imageName, d.read);
     postMessage({ progress: `image ${imageName}: ${image.indexes.length} layers ready in ${(performance.now() - t).toFixed(0)} ms (${(image.stats.fetched / 1048576).toFixed(0)} MiB fetched)` });
     const conf = podConfig(wl), init = new Uint8Array(d.init);
+    const { boot } = await import(d.arm64 ? "../../host/kernel.mjs" : "../../host/kernel-i386.mjs");
+    const kernel = d.arm64 ? { cpu: d.cpu, vmlinux: d.vmlinux } : { v86: d.cpu, vmlinux: d.vmlinux };
     const make = () => {
       const { tree, storage } = rootTree(image, podFiles(conf));
       const fs = new lib.FS(storage);
       fs.load_from_json(tree.v86());
-      return startPod({ boot, kernel: { v86: d.v86, vmlinux: d.vmlinux }, init, lib, fs });
+      return startPod({ boot, kernel, init, lib, fs });
     };
     let prewarm;
     if (d.prewarm) {

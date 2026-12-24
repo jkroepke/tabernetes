@@ -12,7 +12,8 @@ const num = (x) => (typeof x === "bigint" ? Number(x) : x >>> 0);
 
 // what v86 calls a bus, for one adapter
 class Bus {
-  constructor() { this.listeners = new Map(); }
+  // one bus for both ends: v86 has a pair of connectors
+  constructor() { this.listeners = new Map(); this.pair = this; }
   register(name, fn, ctx) { (this.listeners.get(name) ?? this.listeners.set(name, []).get(name)).push(fn.bind(ctx)); }
   send(name, value) { for (const fn of this.listeners.get(name) ?? []) fn(value); }
 }

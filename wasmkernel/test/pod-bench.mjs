@@ -13,10 +13,10 @@
 // READ     sync (default: pread into the pages, like an OPFS sync access handle), memory, async
 // PREWARM  1: boot a VM and run the "warm" command of init before round 0, as a tab does at
 //          its prompt; round 0 is then the first pod of a tab
+// ARCH     386 (default: the i386 kernel with the CPU of v86, host/kernel-i386.mjs) or arm64 (host/kernel.mjs)
 // MTU, CMDLINE, MOUNT (9p|erofs, see blk.mjs), PROF=x.cpuprofile [PROFROUND=n]
 import fs from "node:fs";
 import path from "node:path";
-import { boot } from "../host/kernel-i386.mjs";
 import { v86lib } from "../host/v86.mjs";
 import { loadImage, rootTree } from "./image.mjs";
 import { startPod, podConfig, podFiles } from "./pod.mjs";
@@ -42,8 +42,11 @@ const cpu = () => { try { return Number(fs.readFileSync(schedstat, "utf8").split
 const pcpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
 
 const tc = performance.now();
+const arm64 = env.ARCH === "arm64";
+const { boot } = await import(arm64 ? "../host/kernel.mjs" : "../host/kernel-i386.mjs");
 const kernel = {
-  v86: await WebAssembly.compile(fs.readFileSync(path.join(dist, "v86-user.wasm"))),
+  ...(arm64 ? { cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))), jit: env.JIT !== "0" }
+    : { v86: await WebAssembly.compile(fs.readFileSync(path.join(dist, "v86-user.wasm"))) }),
   vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))),
 };
 const compile = performance.now() - tc;
@@ -102,7 +105,7 @@ for (let i = 0; i < Number(rounds); i++) {
   r.cpu = cpu() - c0;
   r.pcpu = pcpu() - p0;
   if (profiler && i === profRound) fs.writeFileSync(env.PROF, JSON.stringify((await profiler.post("Profiler.stop")).profile));
-  const user = new Uint32Array(pod.vm.memory.buffer, 664, 1)[0];
+  const user = arm64 ? pod.vm.icount : new Uint32Array(pod.vm.memory.buffer, 664, 1)[0];
   r.minstr = user / 1e6;
   r.p9 = pod.stats.p9.requests; r.p9ms = pod.stats.p9.ms; r.p9later = pod.stats.p9.later;
   r.blk = pod.stats.blk?.requests; r.blkms = pod.stats.blk?.ms;
