@@ -142,6 +142,8 @@ pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
         1000..=1063 => jit::UNSUP[key as usize - 1000],
         3 => jit::STAT[0] as u32,
         4 => jit::STAT[1] as u32,
+        6 => pages::EPOCH,
+        7 => pages::EVICTIONS,
         _ => (jit::STAT[2] >> 10) as u32,
     }
 }

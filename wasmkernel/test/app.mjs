@@ -48,6 +48,8 @@ if (env.PROF) {
 }
 const pod = await startPod({ boot, kernel, init: fs.readFileSync(env.INIT), lib, fs: fs9p, memory: Number(o.mem) << 20, cmdline: env.CMDLINE });
 const t0 = performance.now();
+let main0 = 0;
+try { main0 = Number(fs.readFileSync(`/proc/self/task/${process.pid}/schedstat`, "utf8").split(" ")[0]) / 1e9; } catch {}
 let seen = 0;
 const show = () => { const c = pod.console(); process.stdout.write(c.slice(seen)); seen = c.length; };
 const timer = setInterval(show, 100);
@@ -55,7 +57,15 @@ const end = async (why) => {
   clearInterval(timer);
   show();
   const s = pod.vm.stats;
-  console.log(`\n== ${why} after ${((performance.now() - t0) / 1000).toFixed(2)} s, ${(pod.vm.icount / 1e6).toFixed(0)}M user instructions, ${s.modules} modules, ${s.switches} switches, 9p ${pod.stats.p9.requests} in ${pod.stats.p9.ms.toFixed(0)} ms`);
+  let main = 0;
+  try { main = Number(fs.readFileSync(`/proc/self/task/${process.pid}/schedstat`, "utf8").split(" ")[0]) / 1e9 - main0; } catch {}
+  const pu = process.cpuUsage();
+  console.log(`\n== ${why} after ${((performance.now() - t0) / 1000).toFixed(2)} s (CPU: main thread ${main.toFixed(2)} s, process ${((pu.user + pu.system) / 1e6).toFixed(2)} s), ${(pod.vm.icount / 1e6).toFixed(0)}M user instructions, ${s.modules} modules, ${s.switches} switches, 9p ${pod.stats.p9.requests} in ${pod.stats.p9.ms.toFixed(0)} ms`);
+  if (env.JITSTAT) {
+    const st = (k) => pod.vm.cpu.a64_jit_stat(k) >>> 0;
+    console.log(`jit: ${st(0)} modules, ${st(1)} bytes, ${st(3)} calls, ${st(4)} bails, ${(st(5) / 1024).toFixed(1)}M instr in modules, all pages dropped ${st(6)} times, cold pages ${st(7)} times`);
+    if (env.JITSTAT === "2") { const u = []; for (let k = 1000; k < 1064; k++) if (st(k)) u.push(st(k).toString(16).padStart(8, "0")); console.log("not compiled: " + u.join(" ")); }
+  }
   if (profiler) fs.writeFileSync(env.PROF, JSON.stringify((await profiler.post("Profiler.stop")).profile));
   process.exit(0);
 };

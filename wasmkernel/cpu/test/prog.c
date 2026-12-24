@@ -302,6 +302,43 @@ static void group(void)
 	hex("group", acc);
 }
 
+// instructions that a module leaves to the code of the interpreter, in loops so short that
+// their registers live in locals of the module
+u64 hlp(u64 *p, u64 n, u64 *out);
+__asm__(".globl hlp\nhlp:\n"
+	" mov w3, #-1\n mov x4, #0\n mov x9, x0\n mov x10, x1\n"
+	"1: ldr x5, [x0], #8\n crc32cx w3, w3, x5\n crc32b w4, w4, w5\n subs x1, x1, #1\n b.ne 1b\n"
+	" mov x0, x9\n mov x1, x10\n mov x6, #0\n"
+	"2: ldr d0, [x0], #8\n cnt v0.8b, v0.8b\n addv b0, v0.8b\n umov w7, v0.b[0]\n add x6, x6, x7\n subs x1, x1, #1\n b.ne 2b\n"
+	" mov x0, x9\n mov x1, x10\n movi v2.16b, #0\n"
+	"3: ldr q0, [x0]\n ldr x7, [x0], #8\n and x7, x7, #0x0f0f0f0f0f0f0f0f\n fmov d1, x7\n tbl v1.16b, {v0.16b}, v1.16b\n eor v2.16b, v2.16b, v1.16b\n subs x1, x1, #1\n b.ne 3b\n"
+	" fmov x7, d2\n str x4, [x2]\n str x6, [x2, #8]\n str x7, [x2, #16]\n mov w0, w3\n ret\n");
+static void helper(void)
+{
+	static u64 d[258], out[3];
+	u64 bad = 0, acc = 0;
+	for (u64 round = 0; round < 40; round++) {
+		u64 c = 0xffffffff, c8 = 0, pop = 0;
+		for (int i = 0; i < 258; i++)
+			d[i] = (round + 1) * 0x9e3779b97f4a7c15ull * (i + 1) ^ (d[i] >> 7);
+		for (int i = 0; i < 256; i++) {
+			u64 v = d[i];
+			for (int b = 0; b < 64; b++, v >>= 1) {
+				c = (c ^ (v & 1)) & 1 ? (c >> 1) ^ 0x82f63b78 : c >> 1;
+				pop += v & 1;
+			}
+			v = d[i] & 0xff;
+			for (int b = 0; b < 8; b++, v >>= 1)
+				c8 = (c8 ^ (v & 1)) & 1 ? (c8 >> 1) ^ 0xedb88320 : c8 >> 1;
+		}
+		u64 r = hlp(d, 256, out);
+		bad += (r != c) + (out[0] != c8) + (out[1] != pop);
+		acc = acc * 31 + r + out[0] + out[1] + out[2];
+	}
+	hex("bad", bad);
+	hex("helper", acc);
+}
+
 int main(int argc, char **argv)
 {
 	const char *m = argc > 1 ? argv[1] : "hello";
@@ -313,6 +350,7 @@ int main(int argc, char **argv)
 	else if (eq(m, "atomic")) atomic();
 	else if (eq(m, "code")) code();
 	else if (eq(m, "group")) group();
+	else if (eq(m, "helper")) helper();
 	else if (eq(m, "mix")) mix(n);
 	else if (eq(m, "fp")) fp();
 	else if (eq(m, "work")) hex("work", work(n));

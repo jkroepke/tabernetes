@@ -6,8 +6,8 @@
 
 use crate::layout::*;
 
-pub const SLOTS: usize = 2048;
-const HT_SIZE: usize = 8192;
+pub const SLOTS: usize = 4096;
+const HT_SIZE: usize = 16384;
 
 #[repr(C)]
 pub struct Page {
@@ -25,10 +25,18 @@ pub struct Page {
 pub const PAGE_FP: u32 = 1;
 /// the page was hot once: what the interpreter saw before was dropped
 pub const PAGE_SEEN: u32 = 2;
+/// the page has a module
+pub const PAGE_JIT: u32 = 4;
 
+/// slots that were used at least once
 static mut USED: usize = 0;
+/// slots below USED that are free again
+static mut FREE: [u16; SLOTS] = [0; SLOTS];
+static mut FREE_N: usize = 0;
 /// bumped when all pages are dropped
 pub static mut EPOCH: u32 = 0;
+/// how often the cold pages were dropped
+pub static mut EVICTIONS: u32 = 0;
 
 #[inline(always)]
 pub unsafe fn meta(slot: usize) -> *mut Page {
@@ -49,7 +57,7 @@ pub unsafe fn entries(slot: usize) -> *mut u8 {
 
 #[inline(always)]
 fn hash(page: u32) -> usize {
-    ((page >> 12).wrapping_mul(0x9e37_79b1) >> 19) as usize & (HT_SIZE - 1)
+    ((page >> 12).wrapping_mul(0x9e37_79b1) >> 18) as usize & (HT_SIZE - 1)
 }
 
 pub unsafe fn init() {
@@ -61,7 +69,52 @@ pub unsafe fn flush() {
     core::ptr::write_bytes(PAGE_HT as *mut u16, 0, HT_SIZE);
     core::ptr::write_bytes(PAGE_META as *mut Page, 0, SLOTS);
     USED = 0;
+    FREE_N = 0;
     EPOCH = EPOCH.wrapping_add(1);
+}
+
+unsafe fn insert(page: u32, s: usize) {
+    let ht = PAGE_HT as *mut u16;
+    let mut h = hash(page);
+    while *ht.add(h) != 0 {
+        h = (h + 1) & (HT_SIZE - 1);
+    }
+    *ht.add(h) = (s + 1) as u16;
+}
+
+/// All slots are used: keeps the pages that have a module and the ones that are on
+/// their way to one, and frees the others (most pages of a large program run a few times
+/// at its start). Drops everything when that does not free a quarter of the slots.
+unsafe fn evict() {
+    let (mut jit, mut seen) = (0, 0);
+    for s in 0..SLOTS {
+        let f = (*meta(s)).flags;
+        if f & PAGE_JIT != 0 {
+            jit += 1;
+        } else if f & PAGE_SEEN != 0 {
+            seen += 1;
+        }
+    }
+    let keep = if jit + seen <= SLOTS / 4 * 3 {
+        PAGE_JIT | PAGE_SEEN
+    } else if jit <= SLOTS / 4 * 3 {
+        PAGE_JIT
+    } else {
+        flush();
+        return;
+    };
+    EVICTIONS += 1;
+    core::ptr::write_bytes(PAGE_HT as *mut u16, 0, HT_SIZE);
+    for s in 0..SLOTS {
+        let m = meta(s);
+        if (*m).flags & keep != 0 {
+            insert((*m).key - 1, s);
+        } else {
+            (*m).key = 0;
+            FREE[FREE_N] = s as u16;
+            FREE_N += 1;
+        }
+    }
 }
 
 unsafe fn find(page: u32) -> Option<usize> {
@@ -95,17 +148,17 @@ unsafe fn get_slow(page: u32) -> usize {
     if let Some(s) = find(page) {
         return s;
     }
-    if USED == SLOTS {
-        flush();
+    if FREE_N == 0 && USED == SLOTS {
+        evict();
     }
-    let s = USED;
-    USED += 1;
-    let ht = PAGE_HT as *mut u16;
-    let mut h = hash(page);
-    while *ht.add(h) != 0 {
-        h = (h + 1) & (HT_SIZE - 1);
-    }
-    *ht.add(h) = (s + 1) as u16;
+    let s = if FREE_N != 0 {
+        FREE_N -= 1;
+        FREE[FREE_N] as usize
+    } else {
+        USED += 1;
+        USED - 1
+    };
+    insert(page, s);
     *meta(s) = Page { key: page + 1, hot: 0, limit: (crate::jit::THRESHOLD / 2).max(1), flags: 0 };
     core::ptr::write_bytes(ops(s), 0, 1024);
     core::ptr::write_bytes(entries(s), 0, 128);

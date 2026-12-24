@@ -637,6 +637,14 @@ unsafe fn crc32(insn: u32, acc: u32, val: u64) -> u32 {
     c
 }
 
+/// CRC32 on the registers in memory, for a module
+pub unsafe fn crc32_regs(r: *mut Regs, insn: u32) -> bool {
+    let xp = r as *mut u64;
+    let res = crc32(insn, rz(xp, (insn >> 5) & 31) as u32, rz(xp, (insn >> 16) & 31));
+    wz(xp, insn & 31, res as u64);
+    true
+}
+
 pub unsafe fn code_changed(start: u32, end: u32) {
     pages::changed(start, end)
 }

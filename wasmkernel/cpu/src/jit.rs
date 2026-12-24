@@ -376,6 +376,54 @@ impl Jit {
         self.set(L_V + n);
     }
 
+    /// Calls the code of the interpreter for one instruction that reads the registers
+    /// `xs` and `vs` and writes `rd` (and V[rd] if `v`). The registers that live in locals
+    /// are stored before and read after it; the instruction is left to the interpreter
+    /// if the helper refuses it.
+    unsafe fn helper(&mut self, insn: u32, kind: u32, xs: &[u32], vs: &[u32], rd: u32, v: bool) {
+        for (i, &n) in xs.iter().chain(core::iter::once(&rd)).enumerate() {
+            if n != 31 && self.global & (1 << n) != 0 && !xs[..i.min(xs.len())].contains(&n) {
+                self.usex(n, false);
+                self.get(L_R);
+                self.get(L_X + n);
+                self.mem(0x37, 3, 8 * n);
+            }
+        }
+        for (i, &n) in vs.iter().enumerate() {
+            if !vs[..i].contains(&n) {
+                self.get(L_R);
+                self.vget(n);
+                self.simd(11);
+                self.u(3);
+                self.u(288 + 16 * n);
+            }
+        }
+        self.get(L_R);
+        self.c32(insn);
+        self.c32(kind);
+        self.c32(crypto_helper as *const () as usize as u32);
+        self.b(0x11);
+        self.u(0);
+        self.u(0);
+        self.bail_if();
+        if v {
+            self.get(L_R);
+            self.simd(0);
+            self.u(3);
+            self.u(288 + 16 * rd);
+            self.vset(rd);
+        }
+        if rd != 31 {
+            self.usex(rd, true);
+            self.get(L_R);
+            self.mem(0x29, 3, 8 * rd);
+            self.set(L_X + rd);
+            if self.global & (1 << rd) == 0 && self.extra == 0 {
+                self.loaded |= 1 << rd;
+            }
+        }
+    }
+
     // --- leaving ---
     /// The interpreter must run this instruction if the i32 on the stack is not zero. The
     /// default block counts the instructions of the block before it.
@@ -1892,7 +1940,33 @@ impl Jit {
                 }
                 Done::Next
             }
-            Op::Fcmp | Op::Fcsel | Op::Simd | Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR | Op::VPairOff | Op::VPairPost | Op::VPairPre | Op::VStruct => self.fpsimd(op, insn),
+            Op::Simd => {
+                let save = (self.p, self.extra, self.xmask, self.xwritten, self.loaded, self.vmask, self.vwritten, self.fl, self.fp);
+                let done = self.fpsimd(op, insn);
+                if done != Done::Unsupported {
+                    return done;
+                }
+                // what has no code here: the function of the interpreter
+                (self.p, self.extra, self.xmask, self.xwritten, self.loaded, self.vmask, self.vwritten, self.fl, self.fp) = save;
+                // an element by index has 4 bits for Rm when the elements are of 16 bits
+                let mut vs = [rd, rn, rm, rd, rd, rd, rm & 15];
+                if insn & 0xff00_0000 == 0x1f00_0000 {
+                    vs[3] = (insn >> 10) & 31;
+                }
+                if insn & 0xbf20_8c00 == 0x0e00_0000 {
+                    // TBL and TBX read up to four registers
+                    for i in 1..4 {
+                        vs[2 + i] = (rn + i as u32) & 31;
+                    }
+                }
+                self.helper(insn, 4, &[rn], &vs, rd, true);
+                Done::Next
+            }
+            Op::Crc32 => {
+                self.helper(insn, 3, &[rn, rm], &[], rd, false);
+                Done::Next
+            }
+            Op::Fcmp | Op::Fcsel | Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR | Op::VPairOff | Op::VPairPost | Op::VPairPre | Op::VStruct => self.fpsimd(op, insn),
             _ => Done::Unsupported,
         }
     }
@@ -3188,13 +3262,16 @@ impl Jit {
     }
 }
 
-/// AES and SHA for a module: 0, or 1 for an instruction that the interpreter must refuse.
+/// What a module leaves to the code of the interpreter (AES, SHA, CRC32, the rest of FP
+/// and AdvSIMD): 0, or 1 for an instruction that the interpreter must refuse.
 extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
     unsafe {
         let ok = match kind {
             0 => crate::crypto::sha3(r, insn),
             1 => crate::crypto::sha2(r, insn),
-            _ => crate::crypto::aes(r, insn),
+            2 => crate::crypto::aes(r, insn),
+            3 => crate::interp::crc32_regs(r, insn),
+            _ => crate::simd::exec(r, insn),
         };
         !ok as i32
     }
@@ -3503,7 +3580,7 @@ pub unsafe fn compile(slot: usize) {
     }
     MODULES += 1;
     MODULE_BYTES += len;
-    (*pm).flags = (*pm).flags & !PAGE_FP | if j.fp { PAGE_FP } else { 0 };
+    (*pm).flags = (*pm).flags & !PAGE_FP | pages::PAGE_JIT | if j.fp { PAGE_FP } else { 0 };
     for i in 0..1024 {
         if j.leader[i] == 2 {
             *ops.add(i) = Op::Jit as u16;
