@@ -77,7 +77,7 @@ await node.accept(line); // the "accept ..." line that the node prints; resolves
 
 With `join({ keep: true })` there is nothing to paste back, and the node
 stays in the cluster after a reload. Node and page find each other through
-an ntfy server (option `relay`, end to end encrypted, `https://ntfy.sh` by
+an ntfy server (option `relay`, end-to-end encrypted, `https://ntfy.sh` by
 default):
 
 ```js
