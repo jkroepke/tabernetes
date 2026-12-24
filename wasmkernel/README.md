@@ -360,6 +360,96 @@ the noise), the readdir buffer too. Large folios for 9p need `TRANSPARENT_HUGEPA
 which this architecture does not have; the answer collected after the notify is what
 `trans_wasm` does by design.
 
+### tabfs: the root without 9p (2026-12-24, Node.js; not in the page yet)
+
+`fs/tabfs` of the kernel and `host/tabfs.mjs`. A kernel that lives in the memory of its host
+needs no protocol for names: the host copies an index per layer of the image into the
+memory of the kernel at mount (48 bytes per entry and the names; nginx 334 KiB, mysql
+1.9 MiB), and that is all the metadata that ever crosses.
+
+- **An index per layer, merged in the kernel.** `layerIndex(entries)` makes it from the tar
+  index of a layer, once (in the page: at the pull, kept beside the layer). A mount names
+  the layers of a pod, the top one first; the files of the pod (its JSON for init,
+  `/etc/hosts`, volumes) are one more layer on top (`filesIndex`). Nothing is built per pod:
+  the tree of the image in JavaScript and its conversion for the 9p server were 35-75 ms
+  for nginx and 200-330 ms for mysql per pod here.
+- **Directories on first use.** The children of a directory are a range of entries per
+  layer. When a directory is first looked into, the ranges of its layers are merged (an
+  upper name hides the lower ones, a whiteout too, an opaque directory ends the list; a
+  directory in several layers keeps the ranges of all) and become dentries and inodes.
+  From then on it is a directory of libfs like in ramfs, so create, rename, unlink, links,
+  locks, inotify, sockets and FIFOs are the generic code and need no call of the host.
+  An image of 26000 files costs nothing for the directories that the pod never opens.
+- **Only file data crosses.** `tabfs_read(blob, offset, segments)` fills up to 64 pages of
+  the page cache in one call (readahead 256 KiB; one read of the layer per call, then the
+  pages). A layer that can only answer with a promise (Blobs) completes through IRQ 6.
+- **Written pages can be reclaimed.** Writeback hands a dirty page to the host
+  (`tabfs_store`, kept by inode and page in chunks of 64 KiB, memory of the worker as with
+  9p), and a page that is not in the page cache comes back with `tabfs_load`. A truncate
+  drops them. fsync does nothing: the store lives as long as the kernel. O_DIRECT is
+  taken and goes through the page cache. `fallocate` only sets the size.
+- `df`: the size comes with the index (`filesIndex(files, size)`, else the memory), used is
+  the sum of the file sizes of all layers plus what the pod wrote. Nothing enforces it,
+  as before.
+- `vm/init` mounts tabfs when the host has an index for mount 0 and else 9p as before,
+  so one kernel and one init serve both.
+
+`test/fs.test.mjs` runs `test/user/fstest.c` as the container of a pod on 9p and on tabfs
+(sync and promise reads): new and changed files, a file of the image changed in place and
+cut, sparse files, hard links, symlinks, rename over an open file, unlinked open files,
+directories of the image (rmdir, rename, readdir), shared mmap, exec, O_DIRECT, inotify,
+flock and fcntl locks, sockets and FIFOs, statfs, and 96 MiB written and read back in a
+pod of 192 MiB. tabfs passes all of it and shows the same tree of the image as the merge
+in JavaScript (a hash over stat, readlink and the data of 2973 entries). 9p with the
+server of v86 fails three: `fallocate`, reading a file of the image through a descriptor
+after a rename replaced it, and an fcntl lock beside a flock.
+
+Measured in the cloud sandbox (shared, noisy), `PREWARM=1`, layers read with pread, the
+kernel with both file systems, 9p -> tabfs:
+
+| workload | host calls | time in them | done | total |
+|----------|-----------|--------------|------|-------|
+| nginx (Debian), first pod, 3 alternating sets | 908 -> 156 | 36-74 -> 12-18 ms | 524, 439, 538 -> 426, 347, 418 ms | 609, 509, 623 -> 451, 375, 446 ms |
+| nginx (Debian), later pods (medians of 3 per set) | 908 -> 156 | 20-31 -> 11-16 ms | 324, 287, 375 -> 283, 331, 312 ms | 401, 354, 459 -> 309, 360, 340 ms |
+| nginx:alpine, first / later pod (1 set) | 723 -> 103 | 123 / 21 -> 28 / 7 ms | 717 / 277 -> 583 / 243 ms | 787 / 325 -> 618 / 280 ms |
+| busybox tools (`warm`), later pods | 3175 -> 46 | 34 -> 2 ms | 339 -> 362 ms | 384 -> 394 ms |
+| glibc text tools over many files, later pods | 6561 -> 255 | 88 -> 9 ms | 2110 -> 1698 ms | 2194 -> 1747 ms |
+| `cat` of every file of the Debian image (`files`), later pods | 31425 -> 4077 | 387 -> 110 ms | 1276 -> 578 ms | 1351 -> 607 ms |
+
+"total" has the tree of the image (9p) or nothing (tabfs: the indexes of the layers exist,
+`layerIndex` took 26 ms for the layers of nginx and 106 ms for mysql, once per image) and
+the boot of the kernel. The big images of `apps.sh`, one run each: host calls python
+2267 -> 204, node 483 -> 386, npm 2778 -> 639, mongo 2944 -> 758, postgres first start
+30644 -> 546 reads and 12379 stored pages, `mysqld --initialize-insecure` 35806 -> 495
+reads and 44955 stored pages; context switches postgres 7627 -> 1029, mongo 2647 -> 1050,
+python 841 -> 187, mysql 167203 -> 115769. Their time is the emulated CPU, and one run
+on this machine shows no more than that it is not slower: python 12.1 -> 8.5 s,
+postgres 15.9 -> 15.2 s, mysql 29.9 -> 28.0 s, mongo 2.8 -> 2.3 s, node 1.9 -> 1.6 s
+(npm, with the first version of tabfs, 6.4 -> 6.5 s). The time in the calls of these
+runs is mostly the first read of the layer files from the disk of the sandbox. Numbers
+on a quiet machine are missing.
+
+Not done, and what to watch:
+- The page (`web/src/wasmvm.js`, `vmworker.js`) still uses 9p. What it needs: `layerIndex`
+  at the pull beside the tar index in OPFS; the files of `containerTree`/`volumeTree` as
+  `filesIndex`; `kubectl debug` as a second mount (`mounts.push`, an `add` of init that
+  mounts `index=<n>` at the root of the new container) instead of `LoadRecursive`;
+  PersistentVolumes either on a 9p mount for `/.tabernetes/v/<name>` as today or with a
+  host call that reads the pages of a file for the write-back (`sync` of init writes the
+  dirty pages to the store; what is only in the page cache and clean came from there).
+- Several containers per pod and volumes are only paths of the one tree and work as soon as
+  the page builds them as files of the top layer or as mounts; not run here.
+- No xattrs and ACLs (the tar index of the page has none either). No device nodes from
+  the image (as before).
+- An inode with several names from the image whose known names are all deleted while
+  another name was never looked at loses its changed attributes, and its data if the
+  page cache drops it before the other name is first used.
+- The dentries and inodes of a directory that was looked into stay in memory (~0.9 KiB
+  per entry), like in ramfs; `find /` of the Debian image is ~5 MiB.
+- More than 256 whiteouts in one directory of one pod: the rest is ignored.
+- A page is stored with one call each (mysql: 55807 calls, ~0.1 s); batch them if a
+  workload shows it.
+
 ### Network (`test/net-check.mjs`, Node.js)
 
 HTTP to a name outside through `fetch()`, a cluster name answered by `dns_resolver`, a
