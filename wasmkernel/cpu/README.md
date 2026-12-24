@@ -108,7 +108,7 @@ Not there or different:
 2026-12-24, a 4-core cloud machine that other builds shared, wall time of the whole
 program (start of the process to exit, compile of the modules included), medians of 5
 alternating fresh processes. Node.js 24; v86 (jkroepke/v86 in its user mode with the
-i386 busybox of the same Alpine version, `wasmkernel/test`) runs the same command.
+i386 busybox of `wasmkernel/test`) runs the same command.
 
 | workload | instructions | a64 ms | a64 M/s | v86 ms | interpreter only ms (M/s) | Chromium worker ms |
 |----------|-------------:|-------:|--------:|-------:|--------------------------:|-------------------:|
@@ -124,8 +124,7 @@ i386 busybox of the same Alpine version, `wasmkernel/test`) runs the same comman
 | fp (double loop with FMADD) | 44M | 151 | 291 | - | 896 (49) | 159 |
 | neon (intrinsics) | 25M | 110 | 224 | - | 1398 (18) | 185 |
 
-The interpreter column is 3 runs. v86 has no SHA extensions in this comparison's
-busybox either; its gzip ends with status 1 in the toy kernel after the work. gzip and
+The interpreter column is 3 runs. The gzip of v86 ends with status 1 in the toy kernel after the work. gzip and
 seq are where v86 is as fast or faster: code that changes the page every ~20-40
 instructions, where the cost is the call of the next module, not the code in it.
 
