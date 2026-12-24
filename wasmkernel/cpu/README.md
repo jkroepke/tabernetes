@@ -9,26 +9,129 @@ emulator is in it.
 ## Build and test
 
     ./build.sh                    # ../dist/a64-cpu.wasm (cargo, target wasm32-unknown-unknown)
-    test/build.sh                 # test/bin: prog (aarch64-linux-gnu-gcc), busybox (Alpine)
-    node --test test/run.test.mjs
+    test/build.sh                 # test/bin: prog, difftest (aarch64-linux-gnu-gcc), busybox (Alpine)
+    node --test test/run.test.mjs test/difftest.test.mjs
+    node test/difftest.mjs --n 2000 --seed 11            # against qemu-aarch64 (apt: qemu-user)
+    node test/difftest.mjs --n 1000 --seed 77 --jit force
+    node test/bench.mjs --n 5 [--only sha256,gzip] [--jit 0] [--v86]
+    node test/bench-browser.mjs --n 5                    # headless Chromium, a dedicated worker
 
 `test/a64user.mjs` is a tiny kernel in JavaScript (page tables, demand paging, the system
-calls of a static busybox); the tests run `test/prog.c` and busybox with it.
+calls of a static busybox); the tests run `test/prog.c` and the static busybox of Alpine
+with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BUSYBOX_386`.
 
 ## Design
 
 - **One memory.** The module imports `env.memory`. Its statics and stack are in
-  [64 KiB, 1 MiB), its tables at fixed addresses up to 16 MiB (`src/layout.rs`).
-- **Registers stay with the kernel**: every access goes through the pointer that
-  `a64_run()` gets.
-- **TLB** (`src/mmu.rs`): direct mapped, 4096 entries, one tag per kind of access. The
-  check of an access is one compare, `tag == (va + size - 1) >> 12`, which also fails for
+  [64 KiB, 1 MiB), its tables at fixed addresses up to 16 MiB (`src/layout.rs`); it never
+  grows the memory.
+- **Registers stay with the kernel**: the interpreter reads and writes them through the
+  pointer that `a64_run()` gets; a JIT module keeps the ones of its loops in wasm locals.
+- **TLB** (`src/mmu.rs`): 4 address spaces keep their TLB over a switch. The data TLB has
+  16384 entries of 32 bytes, indexed by a multiplicative hash of the page number (stack,
+  heap and mmap of a process are often a multiple of the table size apart: a direct index
+  made the stack and an mmap area evict each other all the time). One tag per kind of
+  access; the check is one compare, `tag == (va + size - 1) >> 12`, which also fails for
   an access that crosses a page, a tagged address and the first write to a clean page.
-  16 TLBs: an address space keeps its TLB over a switch.
-- **Interpreter** (`src/interp.rs`): `decode()` gives the kind of an instruction (an
-  `Op`), the loop runs it; fields are read from the instruction word.
+  Code has a TLB of its own (1024 entries), which also holds the slot of the page.
+- **Pages of code** (`src/pages.rs`): 2048 slots by physical page, shared by all address
+  spaces. A slot holds one `u16` per instruction (the decoded kind, 0 = not decoded yet),
+  a bitmap of the instructions that were entered by a jump, and a counter.
+  `a64_code_changed()` and `IC IVAU` drop the slot and its module; nothing tracks writes.
+- **Interpreter** (`src/interp.rs`): a loop with one `match` over the kind; the fields
+  are read from the instruction word. Stable Rust has no guaranteed tail calls (`become`
+  is unstable), so that variant was not built. Faults are precise: nothing is written
+  before the last check of an instruction.
+- **JIT** (`src/jit.rs`): after 300 jumps into a page (4 times more after every compile)
+  the page becomes one wasm module with one function `f(regs, index, left) -> left`: a
+  `br_table` over the instructions that are entries, then blocks in the order of the
+  page. Only blocks that start at an instruction the interpreter entered, or that a
+  direct branch from one reaches, are compiled. Registers that are used in a loop of the
+  page live in wasm locals for the whole call; the others are loaded at their first use
+  in a block and written through. NZCV is not computed: the instruction that sets the
+  flags leaves its operands in locals and the condition is compiled from them (`b.lt`
+  after `cmp` is one signed compare); the four bits are built only where they leave the
+  module. A memory access is the one compare of the TLB and a load; a miss, and anything
+  the JIT does not compile, is a bail: the module stores its registers, returns, and the
+  interpreter runs that one instruction. No slow-path calls, a module imports nothing but
+  the memory. Jumps back and indirect jumps check the budget and `pending`. Leaving the
+  page returns to `run_modules`, which looks the next page up in the code TLB and calls
+  its module through the table. FP in a module is the arithmetic of wasm with a check
+  that the result is finite (else bail: NaNs, infinities and flags are the work of the
+  soft float), and only while FPCR is 0. FMADD and FMLA use relaxed SIMD `madd` if a
+  probe at `a64_init()` shows that it is fused, else they bail.
 - **Floating point** (`src/fp.rs`): a soft float for half, single and double precision
-  with the semantics of Arm, and fast paths on the arithmetic of wasm for round to
-  nearest with a finite result.
+  with the semantics of Arm (NaN propagation, default NaN, flush to zero, the rounding
+  modes, FPSR). Fast paths on the arithmetic of wasm for round to nearest with a finite
+  result; FMADD of floats through a double with a rounding to odd, of doubles through an
+  exact product and sum.
 
-See `PROGRESS` notes in the commit history for the state; numbers follow here.
+## What is there
+
+ARMv8.0-A at EL0 with AdvSIMD, and CRC32, AES, PMULL, SHA1, SHA2, LSE atomics, RDM,
+DotProd, FP16, LRCPC (and LDAPUR), JSCVT, FCMA. The hwcaps say exactly that.
+
+Not there or different:
+
+- FPSR: IXC (inexact), UFC and IDC are not set on the fast paths and in JIT code; IOC,
+  DZC, OFC and QC are right. No trapped FP exceptions, no alternative half precision.
+- No alignment check of SP, of LDAR/STLR and of the LSE atomics; a cache instruction for
+  an address that is not mapped does nothing.
+- The JIT bails for: SVC, MSR and MRS (but TPIDR_EL0), exclusive pairs, CAS and the LSE
+  atomics, CRC32, FCCMP, FP16, FRINT*, DC ZVA, structure loads of AdvSIMD (LD1 of
+  several registers, LD2..4), TBL/TBX, and part of the AdvSIMD arithmetic (16 x 8-bit
+  multiply, UZP/ZIP of some sizes, narrowing shifts, ADDV, pairwise FP, BSL/BIT/BIF).
+  `a64_jit_stat(1000..)` lists the instructions that a run did not compile.
+- One module per page: a call of a function in another page is a return to `run_modules`
+  and a call through the table (~17 ns). busybox runs 18-40 instructions per call.
+- SVE, SME, PAC and BTI (NOPs), MTE, the crypto of ARMv8.2 (SHA3, SHA512, SM3/4): no.
+
+## Tests
+
+- `test/run.test.mjs`: `prog` (integer, memory, FP, signals of faults) and busybox
+  (sh, sha256sum, gzip, awk, ...) under the JavaScript kernel, interpreter and JIT.
+- `test/difftest.mjs`: random instructions of 87 classes with random and special
+  operands; `test/difftest.c` is one static binary that runs each case and prints the
+  registers, flags, FPSR and memory, under `qemu-aarch64` (8.2, `-cpu cortex-a76`, or
+  neoverse-v1 for JSCVT and FCMA) or on real hardware (`--emit`, `--ref`). Last full
+  runs: interpreter 174000 cases (2000 per class, seed 11), forced JIT 60900 (700 per
+  class, seed 101), FMADD 20000: no difference. `test/difftest.ref` has 30 cases per
+  class for `node --test`, with the interpreter and with every case forced through the
+  JIT. Left out of the generator, because QEMU 8.2 differs from the Arm pseudocode
+  there: the scalar half precision FCVTZ with a fixed point, flags of FCMLA by element
+  on half precision with Q=0, FJCVTZS of a denormal with FZ.
+- Not tested: real hardware, more than one address space, `A64_EV_STEP` beyond a smoke
+  test, the kernel of `arch/wasm` (it was not ready).
+
+## Numbers
+
+2026-12-24, a 4-core cloud machine that other builds shared, wall time of the whole
+program (start of the process to exit, compile of the modules included), medians of 5
+alternating fresh processes. Node.js 24; v86 (jkroepke/v86 in its user mode with the
+i386 busybox of the same Alpine version, `wasmkernel/test`) runs the same command.
+
+| workload | instructions | a64 ms | a64 M/s | v86 ms | interpreter only ms (M/s) | Chromium worker ms |
+|----------|-------------:|-------:|--------:|-------:|--------------------------:|-------------------:|
+| hello (busybox echo) | 0.02M | 17 | - | 27 | 13 | 12 |
+| shloop (10000 rounds of sh) | 150M | 889 | 169 | 1171 | 2251 (67) | 1130 |
+| sha256sum of 4 MiB | 212M | 224 | 949 | 1311 | 1772 (120) | 241 |
+| md5sum of 4 MiB | 44M | 167 | 264 | 252 | 523 (84) | 161 |
+| gzip of 2 MiB | 399M | 1854 | 215 | 1622 | 3537 (113) | 1328 |
+| awk loop | 259M | 958 | 270 | 1652 | 2635 (98) | 1005 |
+| seq 1 200000 | 366M | 1372 | 267 | 1301 | 5850 (63) | 1492 |
+| int (C loop) | 81M | 162 | 501 | - | 695 (117) | 191 |
+| mem (memcpy, memset, sums) | 473M | 1103 | 429 | - | 5680 (83) | 1172 |
+| fp (double loop with FMADD) | 44M | 151 | 291 | - | 896 (49) | 159 |
+| neon (intrinsics) | 25M | 110 | 224 | - | 1398 (18) | 185 |
+
+The interpreter column is 3 runs. v86 has no SHA extensions in this comparison's
+busybox either; its gzip ends with status 1 in the toy kernel after the work. gzip and
+seq are where v86 is as fast or faster: code that changes the page every ~20-40
+instructions, where the cost is the call of the next module, not the code in it.
+
+Steps that were measured (Node.js, alternating, medians): the decoded kind per page
+against decoding every time: sha256sum 59 -> 101, gzip 72 -> 99, int 62 -> 89 M/s. A
+code TLB and the hashed data TLB: bails of shloop 1.1M -> 10k. Only the registers of
+loops in locals instead of all 32 at every call: int 322 -> 246 ms, seq 2384 -> 2085,
+awk 1683 -> 1559 ms. JIT threshold 50 / 300 / 1500 / 6000 jumps: the same within the
+noise. FMADD of doubles without the soft float (interpreter): fp 24 -> 30 M/s.
