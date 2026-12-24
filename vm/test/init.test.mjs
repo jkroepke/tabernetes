@@ -139,6 +139,10 @@ test("exec", { skip: !linux }, async (t) => {
     assert.deepEqual([s.out, s.err, s.exit], ["out\n", "err\n", 3]);
   });
 
+  await t.test("a writer to a closed pipe ends with SIGPIPE", async () => {
+    const s = await run(vm, { cmd: ["sh", "-c", "(yes; echo $? >&2) | head -n 1"] });
+    assert.deepEqual([s.out, s.err], ["y\n", "141\n"]);
+  });
   await t.test("a command that does not start", async () => {
     let s = await run(vm, { cmd: ["does-not-exist"] });
     assert.deepEqual([s.error, s.exit], ['exec: "does-not-exist": executable file not found in $PATH', null]);

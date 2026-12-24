@@ -817,6 +817,7 @@ static int proc_start(proc_t *p, ctr_t *c, char **argv, int tty, int with_stdin,
     sigset_t all;
     sigemptyset(&all);
     sigprocmask(SIG_SETMASK, &all, NULL);
+    signal(SIGPIPE, SIG_DFL); // ignored signals stay ignored over exec: `yes | head` must end
     setsid();
     // in the tests on the host, init is not PID 1: its children must not
     // outlive it
