@@ -185,7 +185,10 @@ export async function startTerminal(el, opts) {
       };
       const { tools, builtins: shell } = await session.commands();
       const terminal = Object.keys(builtins).filter((n) => n !== "help").sort();
+      const version = typeof TABERNETES_VERSION === "string" ? TABERNETES_VERSION : "dev";
       write([
+        `Tabernetes ${version} by Jan-Otto Kröpke, MIT licensed, https://github.com/jkroepke/tabernetes`,
+        "",
         "A POSIX shell (mvdan.cc/sh) inside the wasm binary: pipes, variables, loops,",
         "functions, $(...), redirects and here-documents work. All commands:",
         "",
