@@ -14,7 +14,7 @@ test("instructions give the state that qemu-aarch64 gives", async () => {
     const [cls, insn, flags, seed, want] = l.split(" ");
     return { cls, insn: parseInt(insn, 16), flags: parseInt(flags, 16), seed: BigInt("0x" + seed), want };
   });
-  for (const opts of [{}]) {
+  for (const opts of [{ jit: false }, { forceJit: true }]) {
     const out = (await runOurs(encode(cases), [], undefined, opts)).out.trim().split("\n");
     assert.equal(out.length, cases.length);
     const bad = cases.filter((c, i) => out[i] !== c.want).map((c) => `${c.cls} ${c.insn.toString(16).padStart(8, "0")} flags ${c.flags.toString(16)} seed ${c.seed.toString(16)}`);

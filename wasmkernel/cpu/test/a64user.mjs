@@ -25,13 +25,15 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
         try {
           const bytes = new Uint8Array(memory.buffer, code, len);
           const m = new WebAssembly.Module(bytes);
-          const i = new WebAssembly.Instance(m, { env: { memory, table: cpu.x.__indirect_function_table }, cpu: cpu.x });
-          cpu.x.__indirect_function_table.set(slot, i.exports.f);
+          const i = new WebAssembly.Instance(m, { env: { memory } });
+          const table = cpu.x.__indirect_function_table;
+          if (table.length <= slot) table.grow(slot + 1 - table.length);
+          table.set(slot, i.exports.f);
           cpu.modules++; cpu.moduleBytes += len;
           return 1;
         } catch (e) {
           if (opts.jitError) opts.jitError(e, new Uint8Array(memory.buffer, code, len).slice());
-          else console.error("jit:", e.message);
+          else if (cpu.x) console.error("jit:", e.message);   // the probe at a64_init may fail
           return 0;
         }
       },
@@ -44,6 +46,10 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   cpu.dv = new DataView(memory.buffer);
   cpu.size = memBytes;
   if (cpu.x.a64_init() !== 1) throw new Error("a64_init: wrong ABI");
+  cpu.modules = 0; cpu.moduleBytes = 0;
+  if (opts.jit === false) cpu.x.a64_jit_config(0, 0);
+  if (opts.threshold !== undefined) cpu.x.a64_jit_config(1, opts.threshold);
+  if (opts.forceJit) cpu.x.a64_jit_config(2, 1);
   cpu.info = cpu.x.a64_info();
   Object.defineProperty(cpu, "icount", { get: () => Number(cpu.dv.getBigUint64(cpu.info + 32, true)) });
   cpu.hwcap = Number(cpu.dv.getBigUint64(cpu.info + 24, true));

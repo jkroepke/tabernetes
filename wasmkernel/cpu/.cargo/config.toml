@@ -10,4 +10,5 @@ rustflags = [
   "-C", "link-arg=-zstack-size=262144",
   "-C", "link-arg=--export=__heap_base",
   "-C", "link-arg=--export-table",
+  "-C", "link-arg=--growable-table",
 ]

@@ -73,6 +73,7 @@ pub unsafe extern "C" fn a64_init() -> u32 {
     sys::init();
     crypto::init();
     pages::init();
+    jit::init();
     INFO.hwcap = sys::HWCAP;
     INFO.hwcap2 = sys::HWCAP2;
     A64_ABI
@@ -111,4 +112,31 @@ pub unsafe extern "C" fn a64_flush_range(asid: u32, start: u64, end: u64) {
 #[no_mangle]
 pub unsafe extern "C" fn a64_code_changed(start: u32, end: u32) {
     interp::code_changed(start, end)
+}
+
+/// Settings of the JIT, not part of the contract: 0 on/off, 1 the count of jumps in a
+/// page that compiles it, 2 compile every page at its first entry (tests). Drops all
+/// decoded and compiled code.
+#[no_mangle]
+pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
+    match key {
+        0 => jit::ENABLED = value != 0,
+        1 => jit::THRESHOLD = value,
+        2 => {
+            jit::FORCE = value != 0;
+            jit::THRESHOLD = if value != 0 { 1 } else { 300 };
+        }
+        _ => {}
+    }
+    pages::flush();
+}
+
+/// 0 modules compiled, 1 their bytes, 2 a fused multiply-add was found
+#[no_mangle]
+pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
+    match key {
+        0 => jit::MODULES,
+        1 => jit::MODULE_BYTES,
+        _ => jit::FUSED,
+    }
 }

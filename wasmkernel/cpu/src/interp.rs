@@ -4,7 +4,7 @@
 
 use crate::mmu::{self, TlbEntry, TLB_MASK};
 use crate::sys::BITMASK;
-use crate::{fp, pages, simd, sys, Regs, ACC_EXEC, EV_ALIGN, EV_BRK, EV_BUDGET, EV_FAULT, EV_PENDING, EV_STEP, EV_SYSCALL, EV_UNDEF, INFO};
+use crate::{fp, jit, pages, simd, sys, Regs, ACC_EXEC, EV_ALIGN, EV_BRK, EV_BUDGET, EV_FAULT, EV_PENDING, EV_STEP, EV_SYSCALL, EV_UNDEF, INFO};
 
 /// What an instruction is. Fields are read from the instruction word when it
 /// runs: they are at fixed places in A64.
@@ -667,6 +667,9 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
     let seqmask: u64 = if step { 0 } else { 0xffc };
     EXCL = NO_EXCL;
     let ev;
+    let use_jit = jit::ENABLED && !step;
+    // the instruction at the pc is one that a module left to the interpreter
+    let mut skip_jit = false;
 
     'outer: loop {
         if left <= 0 {
@@ -689,15 +692,44 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                 break;
             }
         };
-        let ops = pages::ops(pages::get((page_va as u32).wrapping_add(addend)));
+        let slot = pages::get((page_va as u32).wrapping_add(addend));
+        let ops = pages::ops(slot);
+        let pm = pages::meta(slot);
+        let ent = pages::entries(slot);
+        {
+            // a jump came here: an entry for the JIT, and the page gets hotter
+            let i = (pc as usize & 0xffc) >> 2;
+            *ent.add(i >> 3) |= 1 << (i & 7);
+            (*pm).hot += 1;
+            if (*pm).hot >= (*pm).limit && use_jit && *(ops.add(i) as *const Op) != Op::Jit {
+                jit::compile(slot);
+            }
+        }
         'page: loop {
             let insn = *((pc as u32).wrapping_add(addend) as *const u32);
             left -= 1;
             let opp = ops.add((pc as usize & 0xffc) >> 2);
             let mut op: Op = *(opp as *const Op);
-            if op == Op::Fresh {
-                op = decode(insn);
-                *(opp as *mut Op) = op;
+            if (op as u16) < 2 {
+                if op == Op::Fresh {
+                    op = decode(insn);
+                    *(opp as *mut Op) = op;
+                } else if skip_jit || !use_jit || ((*pm).flags & pages::PAGE_FP != 0 && (*r).fpcr != 0) {
+                    skip_jit = false;
+                    op = decode(insn);
+                } else {
+                    (*r).pc = pc;
+                    (*r).pstate = nzcv as u64;
+                    let f: extern "C" fn(*mut Regs, u32, i32) -> i32 = core::mem::transmute(jit::SLOT_BASE as usize + slot);
+                    left = f(r, (pc as u32 & 0xffc) >> 2, left + 1);
+                    pc = (*r).pc;
+                    nzcv = (*r).pstate as u32;
+                    if jit::BAIL != 0 {
+                        jit::BAIL = 0;
+                        skip_jit = true;
+                    }
+                    continue 'outer;
+                }
             }
 
             macro_rules! rptr {
@@ -776,6 +808,13 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                 ($target:expr) => {{
                     pc = $target;
                     if (pc ^ page_va) > 0xfff || left <= 0 || INFO.pending != 0 {
+                        continue 'outer;
+                    }
+                    let i = (pc as usize & 0xffc) >> 2;
+                    *ent.add(i >> 3) |= 1 << (i & 7);
+                    (*pm).hot += 1;
+                    if (*pm).hot == (*pm).limit {
+                        (*pm).hot -= 1;
                         continue 'outer;
                     }
                     continue 'page;

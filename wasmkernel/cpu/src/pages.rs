@@ -104,7 +104,7 @@ unsafe fn get_slow(page: u32) -> usize {
         h = (h + 1) & (HT_SIZE - 1);
     }
     *ht.add(h) = (s + 1) as u16;
-    *meta(s) = Page { key: page + 1, hot: 0, limit: crate::jit::THRESHOLD, flags: 0 };
+    *meta(s) = Page { key: page + 1, hot: 0, limit: crate::jit::THRESHOLD.max(1), flags: 0 };
     core::ptr::write_bytes(ops(s), 0, 1024);
     core::ptr::write_bytes(entries(s), 0, 128);
     s
@@ -125,7 +125,7 @@ pub unsafe fn changed(start: u32, end: u32) {
             core::ptr::write_bytes(ops(s), 0, 1024);
             core::ptr::write_bytes(entries(s), 0, 128);
             (*meta(s)).hot = 0;
-            (*meta(s)).limit = crate::jit::THRESHOLD;
+            (*meta(s)).limit = crate::jit::THRESHOLD.max(1);
             (*meta(s)).flags = 0;
         }
         page = page.wrapping_add(4096);

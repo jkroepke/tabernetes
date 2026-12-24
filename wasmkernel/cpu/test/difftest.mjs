@@ -200,6 +200,7 @@ export async function runOurs(input, args = [], wasm = process.env.A64_WASM || p
   const cpu = await loadCPU(wasm, 64 << 20, opts), k = new Kernel(cpu);
   const r = runProgram(k, new Uint8Array(fs.readFileSync(path.join(dir, "bin/difftest"))), ["difftest", ...args], { stdin: input });
   if (r.r !== "exit") throw new Error("difftest on the CPU under test: " + r.killed);
+  r.modules = cpu.modules;
   return r;
 }
 
@@ -222,7 +223,8 @@ if (process.argv[1] === import.meta.filename) {
   const t0 = performance.now();
   const ref = arg("ref") ? fs.readFileSync(arg("ref"), "latin1").trim().split("\n") : runRef(cases);
   const t1 = performance.now();
-  const r = await runOurs(input);
+  const opts = arg("jit") === "force" ? { forceJit: true } : arg("jit") === "0" ? { jit: false } : {};
+  const r = await runOurs(input, [], undefined, opts);
   const ours = r.out.trim().split("\n");
   if (arg("write-ref")) {
     fs.writeFileSync(arg("write-ref"), cases.map((c, i) => `${c.cls} ${c.insn.toString(16).padStart(8, "0")} ${c.flags.toString(16)} ${c.seed.toString(16)} ${ref[i]}`).join("\n") + "\n");
@@ -236,13 +238,13 @@ if (process.argv[1] === import.meta.filename) {
     console.log(`${cls}: ${list.length} of ${perClass} differ`);
     for (const c of list.slice(0, show)) {
       const one = encode([c]);
-      const a = runRef([c], ["-f"]).split("\n"), b = (await runOurs(one, ["-f"])).out.split("\n");
+      const a = runRef([c], ["-f"]).split("\n"), b = (await runOurs(one, ["-f"], undefined, opts)).out.split("\n");
       console.log(`  insn ${c.insn.toString(16).padStart(8, "0")} flags ${c.flags.toString(16)} seed ${c.seed.toString(16)}  ${disasm(c.insn)}`);
       let shown = 0;
       for (let i = 0; i < Math.max(a.length, b.length) && shown < 6; i++) if (a[i] !== b[i]) { console.log(`    want ${a[i]}\n    have ${b[i]}`); shown++; }
     }
   }
-  console.log(`${cases.length} cases, ${total} differ (reference ${(t1 - t0).toFixed(0)} ms, ours ${r.ms.toFixed(0)} ms, ${(r.instructions / r.ms / 1000).toFixed(0)}M instructions/s)`);
+  console.log(`${cases.length} cases, ${total} differ (reference ${(t1 - t0).toFixed(0)} ms, ours ${r.ms.toFixed(0)} ms, ${(r.instructions / r.ms / 1000).toFixed(0)}M instructions/s, ${r.modules} modules)`);
   process.exit(total ? 1 : 0);
 }
 
