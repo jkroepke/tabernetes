@@ -3320,7 +3320,7 @@ pub unsafe fn compile(slot: usize) {
     }
     MODULES += 1;
     MODULE_BYTES += len;
-    (*pm).flags = if j.fp { PAGE_FP } else { 0 };
+    (*pm).flags = (*pm).flags & !PAGE_FP | if j.fp { PAGE_FP } else { 0 };
     for i in 0..1024 {
         if j.leader[i] == 2 {
             *ops.add(i) = Op::Jit as u16;

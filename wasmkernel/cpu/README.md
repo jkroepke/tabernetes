@@ -42,11 +42,13 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   are read from the instruction word. Stable Rust has no guaranteed tail calls (`become`
   is unstable), so that variant was not built. Faults are precise: nothing is written
   before the last check of an instruction.
-- **JIT** (`src/jit.rs`): after 300 jumps into a page (4 times more after every compile)
+- **JIT** (`src/jit.rs`): after 30000 jumps into a page (4 times more after every compile)
   the page becomes one wasm module with one function `f(regs, index, left) -> left`: a
   `br_table` over the instructions that are entries, then blocks in the order of the
   page. Only blocks that start at an instruction the interpreter entered, or that a
-  direct branch from one reaches, are compiled. Registers that are used in a short loop of
+  direct branch from one reaches, are compiled. After half of the jumps the page forgets
+  what ran in it, so the module has what ran in the second half: code that ran once (the
+  start of a program) is not in it. Registers that are used in a short loop of
   the page (a jump back over up to 5 instructions) live in wasm locals for the whole
   call; the others are loaded at their first use in a block and written through. NZCV is not computed: the instruction that sets the
   flags leaves its operands and its kind in locals and the condition is compiled from

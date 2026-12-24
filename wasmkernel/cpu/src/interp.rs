@@ -703,7 +703,17 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
             if *(ops.add(i) as *const Op) != Op::Jit {
                 (*pm).hot += 1;
                 if (*pm).hot >= (*pm).limit && use_jit {
-                    jit::compile(slot);
+                    if (*pm).flags & pages::PAGE_SEEN == 0 && !jit::FORCE {
+                        // half way to its module: forget what ran in the page so far, so
+                        // that the module has only what runs again
+                        (*pm).flags |= pages::PAGE_SEEN;
+                        (*pm).limit = (*pm).limit.saturating_mul(2);
+                        core::ptr::write_bytes(ops, 0, 1024);
+                        core::ptr::write_bytes(ent, 0, 128);
+                        *ent.add(i >> 3) |= 1 << (i & 7);
+                    } else {
+                        jit::compile(slot);
+                    }
                 }
             }
         }
