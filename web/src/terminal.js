@@ -29,6 +29,8 @@ function useWebGL(term) {
 }
 
 export async function startTerminal(el, opts) {
+  // the host name of the prompt and of the wall messages
+  const host = opts.host || "tabernetes";
   const term = new Terminal({
     convertEol: true,
     cursorBlink: true,
@@ -130,15 +132,28 @@ export async function startTerminal(el, opts) {
   globalThis.tabernetes ??= {};
   // The output of the shell comes as bytes (Uint8Array) and true/false for
   // the tty mode (output below); this one gives strings, as before.
-  globalThis.tabernetes.shell = (src, write, fns) => {
-    const text = new TextDecoder();
-    return session.shell(src, (chunk) => {
-      if (typeof chunk === "boolean") return;
-      shown += chunk.length;
-      session.ack(shown);
-      write?.(text.decode(chunk, { stream: true }));
-    }, fns);
+  // capture runs a command line outside of the terminal (the API of
+  // lib.js): its output goes to write, not to the screen. The session has
+  // one shell at a time, so it waits for the command line of the terminal,
+  // and a command line typed meanwhile waits for it (submit).
+  let busy = false; // a command line of the terminal runs
+  const idle = [];
+  const capture = (src, write, fns) => {
+    const run = gate.then(async () => {
+      while (busy) await new Promise((r) => idle.push(r));
+      const text = new TextDecoder();
+      return session.shell(src, (chunk) => {
+        if (typeof chunk === "boolean") return;
+        shown += chunk.length;
+        session.ack(shown);
+        write?.(text.decode(chunk, { stream: true }));
+      }, fns);
+    });
+    gate = run.catch(() => {});
+    return run;
   };
+  let gate = Promise.resolve();
+  globalThis.tabernetes.shell = capture;
   globalThis.tabernetesSession = session;
   term.writeln("");
   term.writeln(`New here? Type ${"\x1b[1m"}tour${"\x1b[0m"} for a walk through the cluster. Or try ${"\x1b[1m"}k version${"\x1b[0m"}, ${"\x1b[1m"}join${"\x1b[0m"}, ${"\x1b[1m"}doom${"\x1b[0m"}, ${"\x1b[1m"}llm${"\x1b[0m"} or ${"\x1b[1m"}help${"\x1b[0m"}.`);
@@ -167,7 +182,7 @@ export async function startTerminal(el, opts) {
   // The working directory for the prompt, after every command line.
   let cwd = await session.cwd();
   const history = [];
-  let hpos = 0, line = "", cursor = 0, busy = false, pending = "";
+  let hpos = 0, line = "", cursor = 0, pending = "";
   let search = null; // { query, at, failed, saved: [line, cursor] }
   let tour = null; // { step } while the tour (tour.js) runs
 
@@ -286,7 +301,7 @@ export async function startTerminal(el, opts) {
       return 0;
     }
     // The control plane runs in this tab: a reload ends it.
-    broadcast(term, globalThis.tabernetesNode, reboot);
+    broadcast(term, globalThis.tabernetesNode, reboot, host);
     await sayAllGone();
     await forget().catch(() => {});
     if (!reboot) {
@@ -343,7 +358,7 @@ export async function startTerminal(el, opts) {
     if (search) return `(${search.failed ? "failed " : ""}reverse-i-search)\`${search.query}': `;
     if (pending) return "> ";
     const dir = cwd.replace(/^\/root(?=\/|$)/, "~");
-    return `\x1b[1;34mjkroepke.de\x1b[0m:\x1b[1;32m${dir}\x1b[0m$ `;
+    return `\x1b[1;34m${host}\x1b[0m:\x1b[1;32m${dir}\x1b[0m$ `;
   };
   // redraw renders prompt and line, also when the line wraps over several rows.
   let row = 0; // row of the cursor, relative to the prompt
@@ -375,10 +390,12 @@ export async function startTerminal(el, opts) {
     }
     pending = "";
     if (src.trim()) {
+      await gate; // a command line of the API (capture)
       busy = true;
       run++;
       try { await exec(src); } catch (e) { term.writeln(`tabernetes: ${e.message}`); }
       busy = false;
+      idle.splice(0).forEach((r) => r());
       // Output without a final newline: start the prompt on a new line.
       await new Promise((r) => term.write("", r));
       if (term.buffer.active.cursorX > 0) term.write("\r\n");
@@ -590,7 +607,7 @@ export async function startTerminal(el, opts) {
     }
   }
   term.focus();
-  return { term, exec };
+  return { term, exec, capture, session };
 }
 
 // joinCluster joins the control plane in the shared worker: the session of
@@ -612,7 +629,7 @@ async function joinCluster(term, cluster, opts, crash) {
   });
   // poweroff, shutdown or reboot in a tab (cluster.js): every tab gets the
   // broadcast, then the end of the control plane.
-  cluster.on("shutdown", ({ by, reboot }) => broadcast(term, by, reboot));
+  cluster.on("shutdown", ({ by, reboot }) => broadcast(term, by, reboot, opts.host || "tabernetes"));
   cluster.on("exited", ({ why, crash: trace, off, by }) => {
     if (off) {
       ended = true;
@@ -725,8 +742,8 @@ async function bootHere(term, opts, logs, crash) {
 
 // broadcast prints what systemd sends to every terminal with wall(1) on
 // poweroff and reboot.
-function broadcast(term, by, reboot) {
-  term.write(`\r\n\r\nBroadcast message from root@jkroepke.de${by ? ` on ${by}` : ""}:\r\n\r\n`);
+function broadcast(term, by, reboot, host) {
+  term.write(`\r\n\r\nBroadcast message from root@${host}${by ? ` on ${by}` : ""}:\r\n\r\n`);
   term.writeln(`The system will ${reboot ? "reboot" : "power off"} now!`);
   term.writeln("");
 }

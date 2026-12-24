@@ -1,0 +1,80 @@
+# tabernetes
+
+Kubernetes in your browser tab, for your page: a real Kubernetes control
+plane (kube-apiserver, kube-controller-manager, kube-scheduler, kubectl)
+compiled to WebAssembly, with a terminal. Pods run in the tab in v86, an x86
+emulator, and Docker nodes join over WebRTC. See it on
+<https://jkroepke.de/tabernetes/> and read how it works in the
+[repository](https://github.com/jkroepke/tabernetes).
+
+> [!WARNING]
+> The JavaScript API is experimental: it may change in a minor release.
+
+## Use
+
+```sh
+npm install tabernetes
+# the binary (~29 MB), the workers and the VM, served by your page
+npx tabernetes-assets public/tabernetes
+```
+
+```js
+import { createCluster } from "tabernetes";
+
+const cluster = createCluster(document.getElementById("terminal"), {
+  assets: "/tabernetes/",
+  // optional, see "Container images" below
+  registry: "https://registry-mirror.example.com",
+});
+await cluster.ready;
+
+await cluster.apply(`
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hello
+data:
+  greeting: hi
+`);
+const { output, exitCode } = await cluster.kubectl("get", "configmap", "hello", "-o", "json");
+await cluster.type("kubectl get pods -A"); // runs in the terminal, as if typed
+```
+
+The element gets the terminal (xterm.js); give it a height. The stylesheet
+of the terminal (`xterm.css` of the assets) is added to the page, unless
+`css: false`. The terminal works without the API: a visitor types `tour`,
+`kubectl`, `join` and the rest of `help`.
+
+`exec(commandLine)` runs a line of the shell of the terminal (a POSIX
+shell with kubectl and small tools) without showing it and returns its output
+and exit status. It waits for a command line that runs in the terminal.
+
+TypeScript types come with the package (`index.d.ts`), with every option.
+
+## What the page needs
+
+- **Same origin.** The assets must be served by the origin of the page: the
+  control plane runs in a `SharedWorker`, so that every tab of the page is a
+  node of one cluster. Bundlers can copy them, for example with
+  `vite-plugin-static-copy` from `node_modules/tabernetes/assets`.
+- **One cluster per page.** `createCluster` throws the second time.
+- **CSP.** WebAssembly needs `script-src 'wasm-unsafe-eval'`.
+- **Storage.** The browser keeps the cluster, the files in `~` and the
+  images for the next visit (IndexedDB, OPFS, Cache Storage). The command
+  `forget` deletes them.
+- **Optional:** `proxy <port>` opens a forwarded port in a new tab through
+  a service worker (`proxy-sw.js` of the assets, scope `<assets>/proxy/`).
+
+## Container images
+
+Pods of the tab nodes pull `linux/386` images from Docker Hub. Docker Hub
+sends no CORS headers, so the browser cannot read from it: the page needs a
+pull-through mirror that adds them, given as `registry`. A `registry:3` in
+proxy mode with a proxy in front that adds `Access-Control-Allow-Origin` for
+GET and HEAD does it. There is no default: without a mirror, a pod on a tab
+node fails with `ErrImagePull` and the rest of the cluster works. Docker
+nodes (`join`) pull as usual.
+
+## License
+
+MIT

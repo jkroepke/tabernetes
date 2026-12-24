@@ -85,7 +85,9 @@ async function sha256(bytes) {
 class Pull {
   constructor(registry, ref) {
     this.registry = registry;
-    this.base = registry.replace(/\/+$/, "") + "/v2/" + ref.repo;
+    // no mirror (the option registry of the npm package): only images that
+    // are present start
+    this.base = registry ? registry.replace(/\/+$/, "") + "/v2/" + ref.repo : "";
     this.ref = ref;
     this.fetched = 0; // bytes that came over the network
     this.cache = caches.open(CACHE).catch(() => null);
@@ -218,6 +220,9 @@ async function pullImage(registry, image, policy, on) {
     const img = hit?.manifest?.layers && (await presentImage(p, ref, hit.imageID, hit.manifest));
     if (img) return img;
     if (policy === "Never") throw new NeverPullError(`Container image "${image}" is not present with pull policy of Never`);
+  }
+  if (!registry) {
+    throw new PullError(`failed to resolve reference "${ref.name}": no registry mirror: the page sets none for the tab nodes (Docker Hub sends no CORS headers)`);
   }
   return pullFromRegistry(p, ref, on);
 }

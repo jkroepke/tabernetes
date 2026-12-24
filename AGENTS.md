@@ -459,6 +459,15 @@ that name.
   over 9p), cluster as an etcd snapshot in IndexedDB (`state.go`,
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB, saved VM states
   in OPFS. `forget` deletes all of it.
+- **npm package** (`web/src/lib.js`, `web/npm`, 2026-12-24): `createCluster`
+  with `exec`, `kubectl`, `apply` and `type`, hand-written types, the assets
+  copied by the page (`tabernetes-assets`). It has the version of the
+  release (1.x), and its API is marked experimental (Joe). No default
+  registry mirror: library users bring their own (Joe). `index.js` of the
+  blog calls `start` of `lib.js` with the `data-*` URLs. The globals
+  (`globalThis.tabernetes*`) allow one cluster per page. `exec` runs
+  through `capture` of `terminal.js`: the session has one shell at a time,
+  so it waits for the command line of the terminal and the other way round.
 - **Build tooling is mise** (`mise.toml` tasks), not a Makefile.
 - **Terminal**: the shell is mvdan.cc/sh with Go built-ins (coreutils, `wget`,
   `vi`, `kubectl edit` in raw mode). busybox-wasm and vigo were tried and
