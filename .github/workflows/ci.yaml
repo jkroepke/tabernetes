@@ -92,6 +92,8 @@ jobs:
         with:
           name: npm
           path: .build/jkroepke-tabernetes-*.tgz
+          # a pattern does not match in a hidden directory (.build) without it
+          include-hidden-files: true
           if-no-files-found: error
 
   image:

@@ -179,7 +179,8 @@ rm -rf "$out"
 mkdir -p "$out/assets"
 cp -R dist/. "$out/assets/"
 # the page of the blog (index.js) and what CI leaves behind
-rm -f "$out/assets/tabernetes.js" "$out/assets/.sum"
+rm -f "$out/assets/tabernetes.js"
+find "$out/assets" -name .sum -delete
 # A new build gets new URLs (?v=, lib.js): the browser may cache the files
 # for good, and the shared worker of a new build is a cluster of its own.
 build="$(cd "$out/assets" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)"
