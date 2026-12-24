@@ -306,6 +306,8 @@ jobs:
       && vars.NPM_PUBLISH == 'true'
     needs:
       - publish
+    # only v* tags may use it, and npm trusts only runs in it
+    environment: npm
     runs-on: ubuntu-26.04
     permissions:
       contents: read
