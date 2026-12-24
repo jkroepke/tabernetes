@@ -162,6 +162,11 @@ jobs:
           # Only a release pushes: <version> for the bundle of that release,
           # latest for local builds.
           tags: ${{ steps.version.outputs.tags }}
+          # The labels of node/Dockerfile are in the image configs; the index
+          # of a multi-platform image needs them as annotations for ghcr.io.
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/jkroepke/tabernetes
+            index:org.opencontainers.image.description=Tabernetes node: joins a Tabernetes cluster in a browser tab over WebRTC
 
   super-lint:
     name: super-lint

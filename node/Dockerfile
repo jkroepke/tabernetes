@@ -96,6 +96,9 @@ RUN set -eux; \
     cat "${out}/index.json"
 
 FROM ${BASE_IMAGE}
+# ghcr.io links the package to the repository of this label
+LABEL org.opencontainers.image.source="https://github.com/jkroepke/tabernetes" \
+      org.opencontainers.image.description="Tabernetes node: joins a Tabernetes cluster in a browser tab over WebRTC"
 # only while building, not in the image
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
