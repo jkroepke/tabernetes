@@ -19,7 +19,7 @@ const wait = Number(process.env.WAIT ?? 3000);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // kubectl run, then the address of the pod, then HTTP: the time is taken in the page
-const run = (name) => `kubectl run ${name} --image=nginx > /dev/null; ip=; until [ -n "$ip" ]; do ip=$(kubectl get pod ${name} -o jsonpath='{.status.podIP}'); done; until wget -q -O /dev/null -T 1 $ip 2> /dev/null; do sleep 0.01; done`;
+const run = (name) => `kubectl run ${name} --image=nginx > /dev/null; ip=; until [ -n "$ip" ]; do ip=$(kubectl get pod ${name} -o jsonpath='{.status.podIP}'); done; until wget -qO- $ip > /dev/null 2>&1; do sleep 0.01; done`;
 
 async function visit(runtime, profile, names) {
   const tab = await openTab({ url: process.env.URL, runtime, profile });

@@ -26,10 +26,11 @@ async function openTab(o = {}) {
     page, context, prompt: Date.now() - t0,
     /** runs a command line in the shell of the terminal: {out, code} */
     sh(command, timeout = 120000) {
+      let timer;
       return Promise.race([
         page.evaluate(async (c) => { let out = ""; const code = await globalThis.tabernetesTerminal.capture(c, (s) => { out += s; }); return { out, code }; }, command),
-        new Promise((_, reject) => setTimeout(() => reject(new Error(`timeout: ${command}`)), timeout)),
-      ]);
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timeout: ${command}`)), timeout); }),
+      ]).finally(() => clearTimeout(timer));
     },
     /** repeats a command until test(result) holds; returns the last result (ok: it held) */
     async until(command, test, ms = 90000, every = 500) {
@@ -62,7 +63,7 @@ async function openTab(o = {}) {
         await new Promise((res) => setTimeout(res, 100));
       }
     },
-    async close() { await context.close(); await browser?.close(); },
+    async close() { await context.close().catch(() => {}); await browser?.close().catch(() => {}); },
   };
   return tab;
 }
