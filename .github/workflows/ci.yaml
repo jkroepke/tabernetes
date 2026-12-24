@@ -83,6 +83,19 @@ jobs:
             .build/tabernetes.tar.gz.sha256
           if-no-files-found: error
 
+      # The npm package: the API of web/src/lib.js with dist/ as its assets.
+      - name: Pack npm package
+        run: mise run npm
+
+      - name: Upload npm package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm
+          path: .build/jkroepke-tabernetes-*.tgz
+          # a pattern does not match in a hidden directory (.build) without it
+          include-hidden-files: true
+          if-no-files-found: error
+
   image:
     name: Node image
     runs-on: ubuntu-26.04
@@ -268,3 +281,38 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: gh release create "${TAG}" --verify-tag --generate-notes --title "${TAG}" dist/tabernetes.tar.gz dist/tabernetes.tar.gz.sha256
+
+  # Publishes the npm package of a release with npm trusted publishing (OIDC,
+  # provenance), only when the repository variable NPM_PUBLISH is true. npm
+  # must know this workflow as the trusted publisher of the package.
+  npm:
+    name: Publish npm package
+    if: >-
+      github.repository_owner == 'jkroepke'
+      && github.ref_type == 'tag'
+      && startsWith(github.ref_name, 'v')
+      && vars.NPM_PUBLISH == 'true'
+    needs:
+      - publish
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # node of mise.toml: trusted publishing needs npm 11.5.1 or later
+      - name: Setup mise
+        uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+
+      - name: Download npm package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm
+          path: .build
+
+      - name: Publish
+        run: npm publish --access public .build/jkroepke-tabernetes-*.tgz

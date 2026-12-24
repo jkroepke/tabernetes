@@ -171,6 +171,42 @@ tar -czf .build/tabernetes.tar.gz --exclude .sum -C dist .
 (cd .build && shasum -a 256 tabernetes.tar.gz > tabernetes.tar.gz.sha256)
 '''
 
+[tasks.npm]
+description = "Pack the npm package (web/npm) with dist/ (mise run build) as its assets into .build/"
+run = '''
+out=.build/npm
+rm -rf "$out"
+mkdir -p "$out/assets"
+cp -R dist/. "$out/assets/"
+# the page of the blog (index.js) and what CI leaves behind
+rm -f "$out/assets/tabernetes.js"
+find "$out/assets" -name .sum -delete
+# A new build gets new URLs (?v=, lib.js): the browser may cache the files
+# for good, and the shared worker of a new build is a cluster of its own.
+build="$(cd "$out/assets" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)"
+version="${TABERNETES_VERSION:-0.0.0-dev}"
+version="${version#v}"
+image="$NODE_IMAGE:latest"
+if [ -n "${TABERNETES_VERSION:-}" ]; then image="$NODE_IMAGE:$version"; fi
+cd web
+npx esbuild src/lib.js --bundle --minify --format=esm --target=es2022 \
+  --define:TABERNETES_IMAGE="\"$image\"" \
+  --define:TABERNETES_VERSION="\"${TABERNETES_VERSION:-dev}\"" \
+  --define:TABERNETES_BUILD="\"$build\"" \
+  --define:TABERNETES_WASM_SIZE="$(($(wc -c < ../dist/tabernetes.wasm.zst)))" \
+  --define:V86_VERSION="\"$(node -p 'require("./node_modules/v86/package.json").version')\"" \
+  --outfile="../$out/index.js"
+cd ..
+cp -R web/npm/bin web/npm/index.d.ts web/npm/README.md LICENSE "$out/"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1];
+  const p = JSON.parse(fs.readFileSync("web/npm/package.json", "utf8"));
+  p.version = process.argv[2];
+  fs.writeFileSync(f, JSON.stringify(p, null, 2) + "\n");
+' "$out/package.json" "$version"
+(cd "$out" && npm pack --pack-destination ..)
+'''
+
 [tasks.test]
 description = "Run the control plane, shell and VM init tests; vet the node agent"
 depends = ["patch"]

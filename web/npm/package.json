@@ -1,0 +1,31 @@
+{
+  "name": "@jkroepke/tabernetes",
+  "version": "0.0.0-dev",
+  "description": "Kubernetes in your browser tab: a real control plane compiled to WebAssembly, with a terminal, for your page",
+  "keywords": ["kubernetes", "kubectl", "webassembly", "wasm", "browser", "terminal", "playground"],
+  "homepage": "https://jkroepke.de/tabernetes/",
+  "bugs": "https://github.com/jkroepke/tabernetes/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jkroepke/tabernetes.git"
+  },
+  "license": "MIT",
+  "author": "Jan-Otto Kröpke",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./assets/*": "./assets/*",
+    "./package.json": "./package.json"
+  },
+  "types": "./index.d.ts",
+  "bin": {
+    "tabernetes-assets": "bin/tabernetes-assets.mjs"
+  },
+  "files": ["index.js", "index.d.ts", "assets/", "bin/"],
+  "engines": {
+    "node": ">=18"
+  }
+}

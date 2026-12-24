@@ -362,6 +362,7 @@ container images needs Docker.
 mise run build       # everything into dist/
 mise run test        # etcd shim tests, shell tests, VM init tests, go vet of the agent
 mise run dist        # dist/ packed into .build/tabernetes.tar.gz, the asset of a release
+mise run npm         # the npm package with dist/ as its assets, .build/jkroepke-tabernetes-<version>.tgz
 mise run node-image  # ghcr.io/jkroepke/tabernetes:latest for the local platform
 ```
 
@@ -405,6 +406,12 @@ The repository variable `RELEASES_ENABLED` (Settings, Secrets and variables,
 Actions, Variables) switches the automatic releases on. Only the value `true`
 creates releases; without it, changes on `main` wait for the next release.
 
+The tag run also packs the npm package
+[`@jkroepke/tabernetes`](https://www.npmjs.com/package/@jkroepke/tabernetes)
+(`web/npm`, `mise run npm`) and publishes it with npm trusted publishing
+when the repository variable `NPM_PUBLISH` is `true`; npm must name
+`ci.yaml` of this repository as the trusted publisher of the package.
+
 Check a download with:
 
 ```bash
@@ -446,6 +453,30 @@ The blog fingerprints the files with Hugo, so the name of the binary
 changes with its content. The page keeps the binary in the Cache Storage of
 the browser and the next visit downloads nothing. GitHub Pages itself sends
 only `max-age=600`.
+
+## npm package
+
+The package `@jkroepke/tabernetes` puts the terminal with its cluster into any page,
+with an API and TypeScript types (`web/src/lib.js`, `web/npm/index.d.ts`;
+the readme of the package is `web/npm/README.md`). The API is experimental.
+
+```js
+import { createCluster } from "@jkroepke/tabernetes";
+
+const cluster = createCluster(document.getElementById("terminal"), {
+  assets: "/tabernetes/", // npx tabernetes-assets public/tabernetes
+  registry: "https://registry-mirror.example.com", // no default
+});
+await cluster.ready;
+await cluster.apply(yaml);
+const { output, exitCode } = await cluster.kubectl("get", "pods", "-o", "json");
+```
+
+The package holds `dist/` without `tabernetes.js` as `assets/`; the page
+serves them from its own origin (the control plane runs in a shared
+worker). The bundle knows a hash of its assets and appends it to their URLs
+(`?v=`), like the fingerprints of the blog. There is no default registry
+mirror: the mirror of the blog sends CORS headers only to the blog.
 
 ## Update Kubernetes
 
