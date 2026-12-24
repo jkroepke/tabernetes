@@ -142,11 +142,9 @@ func main() {
 	edit("staging/src/k8s.io/client-go/util/cert/cert.go",
 		"rsa.GenerateKey(cryptorand.Reader, 2048)",
 		"ecdsa.GenerateKey(elliptic.P256(), cryptorand.Reader)",
-		"\tif err := pem.Encode(&keyBuffer, &pem.Block{Type: keyutil.RSAPrivateKeyBlockType, Bytes: x509.MarshalPKCS1PrivateKey(priv)}); err != nil {",
-		"\tprivDER, err := x509.MarshalECPrivateKey(priv)\n\tif err != nil {\n\t\treturn nil, nil, err\n\t}\n\tif err := pem.Encode(&keyBuffer, &pem.Block{Type: keyutil.ECPrivateKeyBlockType, Bytes: privDER}); err != nil {",
-		"\t\"crypto/rsa\"\n",
-		"\t\"crypto/ecdsa\"\n\t\"crypto/elliptic\"\n",
 	)
+	addImport("staging/src/k8s.io/client-go/util/cert/cert.go", "crypto/ecdsa")
+	addImport("staging/src/k8s.io/client-go/util/cert/cert.go", "crypto/elliptic")
 
 	// wasm has no preemption: give the informer a chance to catch up instead of
 	// busy-looping.
@@ -158,7 +156,7 @@ func main() {
 
 	// All components run in one process: make the signal handler setup
 	// idempotent.
-	edit("staging/src/k8s.io/apiserver/pkg/server/signal.go",
+	edit("staging/src/k8s.io/apiserver/pkg/server/signals/signal.go",
 		"func SetupSignalContext() context.Context {\n\tclose(onlyOneSignalHandler) // panics when called twice\n",
 		"func SetupSignalContext() context.Context {\n\tsignalOnce.Do(func() { signalCtx = setupSignalContext() })\n\treturn signalCtx\n}\n\nvar (\n\tsignalOnce sync.Once\n\tsignalCtx  context.Context\n)\n\nfunc setupSignalContext() context.Context {\n\tclose(onlyOneSignalHandler) // panics when called twice\n",
 		"\t\"os/signal\"\n",
@@ -195,10 +193,9 @@ func main() {
 	// all v3 specs to hash them for /openapi/v3 (~1.3 s of the boot). Only
 	// kubectl explain, client-side validation and the like read them. Build
 	// each spec on the first request for it instead; the content is the
-	// same. The CRD OpenAPI controller of apiextensions-apiserver merges
-	// its v2 spec with the CRDs: it gets it as a lazy value too
-	// (StaticOpenAPISpecLazy), and the kube-aggregator builds its own v2
-	// spec on the first request as well (~0.15 s of the boot together).
+	// same. Since 1.38 upstream builds the v2 specs on the first request
+	// (feature gate OpenAPIV2LazyBuild, on by default); the v3 specs are
+	// still built at boot.
 	edit("staging/src/k8s.io/apiserver/pkg/server/routes/openapi.go",
 		`	for gv, ws := range grouped {
 		spec, err := builder3.BuildOpenAPISpecFromRoutes(restfuladapter.AdaptWebServices(ws), oa.V3Config)
@@ -227,78 +224,6 @@ func main() {
 		})))
 	}
 `,
-		"// Install adds the SwaggerUI webservice to the given mux.\nfunc (oa OpenAPI) InstallV2(",
-		`// InstallV2Lazy is InstallV2 without the spec: it is built on the first
-// request. Added by tabernetes (k8s/patch.go).
-func (oa OpenAPI) InstallV2Lazy(c *restful.Container, mux *mux.PathRecorderMux) (*handler.OpenAPIService, cached.Value[*spec.Swagger]) {
-	webServices := c.RegisteredWebServices()
-	v := cached.Once(cached.Func(func() (*spec.Swagger, string, error) {
-		spec, err := builder2.BuildOpenAPISpecFromRoutes(restfuladapter.AdaptWebServices(webServices), oa.Config)
-		if err != nil {
-			klog.Errorf("Failed to build open api spec for root: %v", err)
-			return nil, "", err
-		}
-		spec.Definitions = handler.PruneDefaults(spec.Definitions)
-		return spec, "static", nil
-	}))
-	s := handler.NewOpenAPIServiceLazy(v)
-	s.RegisterOpenAPIVersionedService("/openapi/v2", mux)
-	return s, v
-}
-
-// Install adds the SwaggerUI webservice to the given mux.
-func (oa OpenAPI) InstallV2(`,
-	)
-	addImport("staging/src/k8s.io/apiserver/pkg/server/routes/openapi.go", "k8s.io/kube-openapi/pkg/cached")
-	edit("staging/src/k8s.io/apiserver/pkg/server/genericapiserver.go",
-		`	if s.openAPIConfig != nil && !s.skipOpenAPIInstallation {
-		s.OpenAPIVersionedService, s.StaticOpenAPISpec = routes.OpenAPI{`,
-		`	// tabernetes: lazy (k8s/patch.go)
-	if s.openAPIConfig != nil && !s.skipOpenAPIInstallation {
-		s.OpenAPIVersionedService, s.StaticOpenAPISpecLazy = routes.OpenAPI{
-			Config: s.openAPIConfig,
-		}.InstallV2Lazy(s.Handler.GoRestfulContainer, s.Handler.NonGoRestfulMux)
-	} else if false {
-		s.OpenAPIVersionedService, s.StaticOpenAPISpec = routes.OpenAPI{`,
-		"\tStaticOpenAPISpec *spec.Swagger\n",
-		"\tStaticOpenAPISpec *spec.Swagger\n\n\t// StaticOpenAPISpecLazy builds the spec of StaticOpenAPISpec on its first\n\t// use. Added by tabernetes (k8s/patch.go).\n\tStaticOpenAPISpecLazy cached.Value[*spec.Swagger]\n",
-	)
-	addImport("staging/src/k8s.io/apiserver/pkg/server/genericapiserver.go", "k8s.io/kube-openapi/pkg/cached")
-	edit("staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/apiserver.go",
-		"if s.GenericAPIServer.StaticOpenAPISpec != nil {",
-		"if s.GenericAPIServer.StaticOpenAPISpecLazy != nil {",
-		"go openapiController.Run(s.GenericAPIServer.StaticOpenAPISpec,",
-		"go openapiController.Run(s.GenericAPIServer.StaticOpenAPISpecLazy,",
-	)
-	edit("staging/src/k8s.io/apiextensions-apiserver/pkg/controller/openapi/controller.go",
-		"\tstaticSpec *spec.Swagger\n",
-		"\tstaticSpec cached.Value[*spec.Swagger]\n",
-		"func (c *Controller) Run(staticSpec *spec.Swagger,",
-		"func (c *Controller) Run(staticSpec cached.Value[*spec.Swagger],",
-		"\t\tmergedSpec, err := builder.MergeSpecs(c.staticSpec, localCRDSpec...)\n",
-		"\t\tstaticSpec, _, err := c.staticSpec.Get()\n\t\tif err != nil {\n\t\t\treturn nil, \"\", err\n\t\t}\n\t\tmergedSpec, err := builder.MergeSpecs(staticSpec, localCRDSpec...)\n",
-	)
-	edit("staging/src/k8s.io/kube-aggregator/pkg/controllers/openapi/aggregator/aggregator.go",
-		`	aggregatorOpenAPISpec, err := builder.BuildOpenAPISpecFromRoutes(restfuladapter.AdaptWebServices(webServices), config)
-	if err != nil {
-		return nil, err
-	}
-	aggregatorOpenAPISpec.Definitions = handler.PruneDefaults(aggregatorOpenAPISpec.Definitions)
-`,
-		`	// tabernetes: built on the first request (k8s/patch.go).
-	aggregatorOpenAPISpec := cached.Once(cached.Func(func() (*spec.Swagger, string, error) {
-		s, err := builder.BuildOpenAPISpecFromRoutes(restfuladapter.AdaptWebServices(webServices), config)
-		if err != nil {
-			return nil, "", err
-		}
-		s.Definitions = handler.PruneDefaults(s.Definitions)
-		return s, "never-changes", nil
-	}))
-`,
-		"func buildAndRegisterSpecAggregatorForLocalServices(downloader *Downloader, aggregatorSpec *spec.Swagger,",
-		"func buildAndRegisterSpecAggregatorForLocalServices(downloader *Downloader, aggregatorSpec cached.Value[*spec.Swagger],",
-		"\tcachedAggregatorSpec := cached.Static(aggregatorSpec, \"never-changes\")\n",
-		"\tcachedAggregatorSpec := aggregatorSpec\n",
 	)
 	// The aggregator asks the local servers for their /openapi/v3 discovery
 	// at once, and again every second; their answer hashes every spec.
@@ -394,24 +319,17 @@ func (t *typeConverterManager) fetchPaths() (done bool, err error) {
 		"\tgv := gvk.GroupVersion()\n\n\texisting, entry, err := func()",
 		"\tt.usedOnce.Do(func() {\n\t\t_, _ = t.fetchPaths()\n\t\tclose(t.used)\n\t})\n\n\tgv := gvk.GroupVersion()\n\n\texisting, entry, err := func()",
 	)
-	// The RBAC roles and the priority classes are created by post-start
-	// hooks that wait a second before their first try (wait.Poll), and the
-	// apiserver is not ready before they are done. Try at once.
-	for _, f := range []string{"pkg/registry/rbac/rest/storage_rbac.go", "pkg/registry/scheduling/rest/storage_scheduling.go"} {
-		edit(f, "err := wait.Poll(1*time.Second, 30*time.Second,", "err := wait.PollImmediate(1*time.Second, 30*time.Second,")
-	}
-
 	// The shell of the terminal. Its only other dependencies, golang.org/x/sys
 	// and golang.org/x/term, are vendored by Kubernetes already.
 	vendorModule("mvdan.cc/sh/v3", os.Getenv("MVDAN_SH_VERSION"),
-		"expand", "fileutil", "internal", "interp", "pattern", "syntax")
+		"expand", "fileutil", "internal", "internal/arithm", "interp", "pattern", "syntax")
 
 	// A background job ("k port-forward ... &") runs with the context of its
 	// command line, which ends with the line. The hook lets tabernetes give each
 	// job its own context (tabernetes/jobs.go).
 	edit("vendor/mvdan.cc/sh/v3/interp/runner.go",
-		"\t\tgo func() {\n\t\t\tr2.Run(ctx, &st2)\n",
-		"\t\tctx, done := BackgroundContext(ctx, &st2) // tabernetes\n\t\tgo func() {\n\t\t\tdefer done()\n\t\t\tr2.Run(ctx, &st2)\n",
+		"\t\tr.bgJobs.Go(func() {\n\t\t\tr2.Run(bgCtx, &st2)\n",
+		"\t\tjobCtx, done := TabernetesJobContext(bgCtx, &st2) // tabernetes\n\t\tr.bgJobs.Go(func() {\n\t\t\tdefer done()\n\t\t\tr2.Run(jobCtx, &st2)\n",
 	)
 	write("vendor/mvdan.cc/sh/v3/interp/tabernetes.go", `package interp
 
@@ -421,9 +339,9 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// BackgroundContext returns the context of a background job and the func
+// TabernetesJobContext returns the context of a background job and the func
 // called when the job ends. Added by tabernetes (k8s/patch.go).
-var BackgroundContext = func(ctx context.Context, stmt *syntax.Stmt) (context.Context, func()) {
+var TabernetesJobContext = func(ctx context.Context, stmt *syntax.Stmt) (context.Context, func()) {
 	return ctx, func() {}
 }
 `)

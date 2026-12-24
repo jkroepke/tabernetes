@@ -684,9 +684,10 @@ that name.
   start message 84 -> 82 / 152 -> 150 ms (noise). The cost moved: the
   first `kubectl apply` of a session takes ~1.15 s instead of ~0.15 s
   (it builds the v3 specs), the first `kubectl explain` ~0.33 instead of
-  ~0.13 s. Upstream `TestUpdateOpenAPISpec` of k8s.io/apiserver/pkg/server
-  fails by design: it reads `StaticOpenAPISpec`, which no server fills
-  now (see `StaticOpenAPISpecLazy` below). What is left: `CreateServerChain`
+  ~0.13 s. Since Kubernetes 1.38 upstream builds the v2 specs on the
+  first request itself (feature gate `OpenAPIV2LazyBuild`, on by default)
+  and tries the two hooks at once, so patch.go keeps only the v3 part.
+  What is left: `CreateServerChain`
   (storage and handlers of every resource), `NewConfig` (admission
   plugins, authorizers), the creation of the RBAC roles on a first
   visit (~1.4 s) and ~0.6-0.9 s of lazy compilation of the Wasm functions
@@ -765,11 +766,8 @@ that name.
   801 -> 795 ms). The boot of the seed in Node.js 5.4 -> 4.2 s.
 - **More of the OpenAPI work on the first request** (patch.go,
   2026-11-14): apiextensions-apiserver and the kube-aggregator still built
-  their OpenAPI v2 spec at boot (~0.15 s). The CRD OpenAPI controller now
-  gets the spec of apiextensions-apiserver as a lazy value
-  (`StaticOpenAPISpecLazy`) and merges it with the CRDs on the first
-  request of `/openapi/v2`, like before; the aggregator builds its own
-  spec then too. `GetOpenAPIDefinitions` of the generated files was one
+  their OpenAPI v2 spec at boot (~0.15 s); patch.go made them lazy until
+  Kubernetes 1.38 did the same upstream (`OpenAPIV2LazyBuild`). `GetOpenAPIDefinitions` of the generated files was one
   function with a map literal of 1500 entries; it is now a loop over two
   tables that package init fills (so the heap snapshot holds them). Most
   of what is left of it (~0.1 s) is V8 compiling the 1500 `schema_*`
@@ -937,7 +935,7 @@ that name.
   bug (ready before the default ServiceAccount existed). Two rounds were not
   enough to see that.
 - **Trimming controllers or APIs**: rejected (-0.4 s boot only).
-  The `providerless` build tag of k0s/k3s is a no-op in v1.37.
+  The `providerless` build tag of k0s/k3s is a no-op since v1.37.
 - **wasm-opt -Oz**: -0.6 % zst, no faster boot. Rejected.
 - **`GOWASM=satconv,signext`**: no-op, Go 1.27 always emits both.
 - **Eager Wasm compile** (no lazy compile): 2.9 s instead of 0.4 s.
