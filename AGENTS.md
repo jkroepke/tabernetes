@@ -189,8 +189,7 @@ that name.
   release: `docker build --build-context kernel=<tree>/out/kernel
   --output type=local,dest=dist/vm vm`.
 - **Experimental second pod runtime: our own Linux compiled to WebAssembly**
-  (`wasmkernel/`, `podRuntime: "wasm"`, since 2026-12-24, off by default and
-  not in a release). `arch/wasm` of `jkroepke/linux`, branch
+  (`wasmkernel/`, `podRuntime: "wasm"`, since 2026-12-24, off by default). `arch/wasm` of `jkroepke/linux`, branch
   `tabernetes/7.4-wasm`, runs as Wasm; only the programs of `linux/arm64`
   images are emulated, by our own CPU (`wasmkernel/cpu`, Rust, an
   interpreter and a JIT to Wasm). Joe's goals: our own kernel, shaped for

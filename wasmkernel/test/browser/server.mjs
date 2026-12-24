@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Serves the page of the pod benchmark: the checkout at /, and
-//   /dist/    WASMKERNEL_DIST (vmlinux.wasm and v86-host.mjs of build.sh, a64-cpu.wasm)
+//   /dist/    WASMKERNEL_DIST (vmlinux.wasm, a64-cpu.wasm and v86-host.mjs of `mise run test-wasmkernel`)
 //   /images/  IMAGES (test/pull.sh; the index of a layer is written beside its tar)
 //   /init     INIT (vm/init of tabernetes)
 // PORT (default 8078). No headers for cross-origin isolation: GitHub Pages cannot send them.

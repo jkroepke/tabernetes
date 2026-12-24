@@ -2,7 +2,7 @@
 // fetch_network.js.
 //
 //   const lib = await v86lib("/path/to/v86")              from a checkout of the sources
-//   const lib = await import(".../dist/v86-host.mjs")     the bundle of build.sh, without the
+//   const lib = await import(".../dist/v86-host.mjs")     the bundle of mise.toml, without the
 //                                                         debug code (what a page and the
 //                                                         benchmarks use)
 export async function v86lib(dir) {

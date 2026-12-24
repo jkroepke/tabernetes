@@ -2,16 +2,17 @@
 // everything that the files of dist/ are built from (THIRD-PARTY.md says
 // what and where the source is).
 //
-//   node licenses.mjs <out.txt> <go licenses> <dist/vm> <esbuild metafile>...
+//   node licenses.mjs <out.txt> <go licenses> <dist/vm> <dist/wasm> <esbuild metafile>...
 //
 // The Go part comes from k8s/build.sh (<binary>.licenses), the kernel part
-// from vm/Dockerfile (dist/vm/licenses), the npm packages are the ones that
-// esbuild put into a bundle, and ../licenses holds the texts of what the
+// from vm/Dockerfile and wasmkernel/Dockerfile (licenses/ in dist/vm and
+// dist/wasm), the npm packages are the ones that esbuild put into a bundle,
+// and ../licenses holds the texts of what the
 // packages and the VM carry inside without a license file of their own.
 import fs from "node:fs";
 import path from "node:path";
 
-const [out, goLicenses, vmDir, ...metafiles] = process.argv.slice(2);
+const [out, goLicenses, vmDir, wasmDir, ...metafiles] = process.argv.slice(2);
 const here = path.dirname(new URL(import.meta.url).pathname);
 const line = "=".repeat(80);
 const parts = [];
@@ -45,12 +46,14 @@ const extra = [
   ["softfloat.txt", "Berkeley SoftFloat 3e (in v86.wasm)"],
   ["zstd.txt", "Zstandard decoder (in v86.wasm, BSD-3-Clause of its BSD OR GPL-2.0)"],
   ["loglevel.txt", "loglevel (in the bundle of @mlc-ai/web-llm)"],
-  ["musl.txt", "musl libc (static in vm/init)"],
-  ["zig.txt", "Zig compiler-rt (static in vm/init)"],
+  ["musl.txt", "musl libc (static in vm/init and wasm/init)"],
+  ["zig.txt", "Zig compiler-rt (static in vm/init and wasm/init)"],
+  ["rust.txt", "core and compiler_builtins of Rust (in wasm/a64-cpu.wasm, MIT of its MIT OR Apache-2.0)"],
 ];
 for (const [file, title] of extra) section(title, read(path.join(here, "../licenses", file)));
 
-section(`Linux ${read(path.join(vmDir, "licenses/linux-version.txt")).trim()} (vm/vmlinux, and the kernel in vmstate.bin and jit.bin)`,
+const linux = (dir) => read(path.join(dir, "licenses/linux-version.txt")).trim();
+section(`Linux ${linux(vmDir)} (vm/vmlinux, and the kernel in vmstate.bin and jit.bin) and ${linux(wasmDir)} (wasm/vmlinux.wasm)`,
   read(path.join(vmDir, "licenses/linux.txt")));
 
 parts.push(read(goLicenses));

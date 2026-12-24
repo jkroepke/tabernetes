@@ -55,6 +55,13 @@ jobs:
           path: dist/vm
           key: vm-${{ hashFiles('vm/**') }}
 
+      # The runtime for linux/arm64 pods, the same way (wasmkernel task).
+      - name: Cache wasmkernel
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: wasmkernel/dist
+          key: wasmkernel-${{ hashFiles('wasmkernel/Dockerfile', 'wasmkernel/.dockerignore', 'wasmkernel/cpu/**', 'vm/init/**') }}
+
       - name: Build
         run: mise run "${TARGET}"
         env:
@@ -73,6 +80,10 @@ jobs:
       - name: VM tests
         if: steps.cache-wasm.outputs.cache-hit == 'true'
         run: node --test vm/test/*.test.mjs
+
+      # On this arm64 runner the test programs come from its own gcc.
+      - name: Tests of the arm64 pod runtime
+        run: mise run test-wasmkernel
 
       - name: Pack
         run: mise run dist

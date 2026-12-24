@@ -3,11 +3,13 @@
 #   mise run build       build the WebAssembly binary and the terminal into dist/
 #   mise run web         rebuild only the terminal (needs .build/wasm_exec.js)
 #   mise run vm          build the VM for container images on tab nodes (needs docker)
+#   mise run wasmkernel  build the experimental runtime for linux/arm64 pods (needs docker)
 #   mise run dist        pack dist/ into .build/tabernetes.tar.gz, the asset of a release
 #   mise run npm         pack the npm package from dist/: a build, or a release unpacked
 #                        (gh release download vX.Y.Z -p tabernetes.tar.gz -O - | tar -xz -C dist,
 #                        then TABERNETES_VERSION=vX.Y.Z mise run npm)
 #   mise run test        run the etcd shim tests
+#   mise run test-wasmkernel  run the tests of that runtime
 #   mise run lint        run ESLint, and tsc for the types of the npm package
 #   mise run node-image  build the node image (tabernetes) for the local platform
 #
@@ -112,7 +114,7 @@ node -e '
 
 [tasks.web]
 description = "Bundle the terminal into dist/"
-depends = ["vm"]
+depends = ["vm", "wasmkernel", "v86-src"]
 wait_for = ["wasm"]
 run = '''
 if [ ! -f .build/wasm_exec.js ] || [ ! -f .build/tabernetes.wasm.licenses ]; then mise run wasm; fi
@@ -167,44 +169,46 @@ else
   echo "no docker: dist/jit.bin and dist/vmstate.bin are missing, pods start without the JIT modules and the state of the kernel" >&2
   rm -f "$out/jit.bin" "$out/vmstate.bin"
 fi
+# The experimental pod runtime for linux/arm64 images (wasmkernel/). The page
+# loads these files only with podRuntime "wasm" (data-pod-runtime).
+rm -rf "$out/wasm"
+mkdir -p "$out/wasm"
+(cd ../wasmkernel/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/wasm/")
+NODE_PATH="$PWD/node_modules" node ../wasmkernel/host/bundle.mjs ../.build/v86 "$out/wasm/wasmvm.js" src/wasmvm.js TabernetesWasmVM ../.build/meta-wasmvm.json
 cp node_modules/@xterm/xterm/css/xterm.css "$out/xterm.css"
 # The license texts of what dist/ is built from (THIRD-PARTY.md says what).
 cp ../THIRD-PARTY.md "$out/THIRD-PARTY.md"
-node licenses.mjs "$out/THIRD-PARTY-LICENSES.txt" ../.build/tabernetes.wasm.licenses ../dist/vm ../.build/meta-*.json
+node licenses.mjs "$out/THIRD-PARTY-LICENSES.txt" ../.build/tabernetes.wasm.licenses ../dist/vm ../dist/wasm ../.build/meta-*.json
 # The service worker of "proxy <port>". The page serves it as
 # /tabernetes-proxy/sw.js, its scope is /tabernetes-proxy/ (web/src/proxy.js).
 cp proxy-sw.js "$out/proxy-sw.js"
 '''
 
 [tasks.wasmkernel]
-description = "Experimental: put the pod runtime of wasmkernel/ (linux/arm64 pods, podRuntime \"wasm\") into dist/wasm/"
+description = "Build the experimental pod runtime for linux/arm64 images (podRuntime \"wasm\") into wasmkernel/dist/"
 run = '''
-# Not part of `mise run build` and of a release. Needs:
-#   wasmkernel/dist/vmlinux.wasm   wasmkernel/build.sh
-#   wasmkernel/dist/a64-cpu.wasm   wasmkernel/cpu/build.sh
-#   (or WASMKERNEL_DIST: a directory with both)
-#   V86_DIR                        a checkout of jkroepke/v86: the sources of its 9p
-#                                  server and network adapter (the npm package of web/
-#                                  has only the compiled emulator)
-#   zig (python -m ziglang, as vm/Dockerfile) for init
-from="${WASMKERNEL_DIST:-wasmkernel/dist}"
-if [ ! -f "$from/vmlinux.wasm" ] || [ ! -f "$from/a64-cpu.wasm" ]; then
-  echo "$from: vmlinux.wasm or a64-cpu.wasm is missing: run wasmkernel/build.sh and wasmkernel/cpu/build.sh" >&2
-  exit 1
+# docker builds it (wasmkernel/Dockerfile) only when its sources changed.
+out=wasmkernel/dist
+sum="$(find wasmkernel/Dockerfile wasmkernel/.dockerignore wasmkernel/cpu/Cargo.* wasmkernel/cpu/.cargo wasmkernel/cpu/src vm/init -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d" " -f1)"
+if [ "$(cat "$out/.sum" 2>/dev/null)" != "$sum" ]; then
+  rm -rf "$out"
+  docker build --build-context init=vm/init --output "type=local,dest=$out" wasmkernel
+  echo "$sum" > "$out/.sum"
 fi
-if [ ! -d "${V86_DIR:-}/lib" ]; then
-  echo "V86_DIR must be a checkout of jkroepke/v86" >&2
-  exit 1
+'''
+
+[tasks.v86-src]
+description = "Get the sources of v86 into .build/v86: the wasm runtime uses its network adapter"
+run = '''
+# The npm package has only the compiled emulator. Its version names the commit
+# (0.5.5129-fork.<sha>).
+sha="$(node -p 'require("./web/package-lock.json").packages["node_modules/v86"].version.split(".").pop()')"
+if [ "$(cat .build/v86/.sha 2>/dev/null)" != "$sha" ]; then
+  rm -rf .build/v86
+  mkdir -p .build/v86
+  curl -fsSL "https://github.com/jkroepke/v86/archive/$sha.tar.gz" | tar -xz --strip-components 1 -C .build/v86
+  echo "$sha" > .build/v86/.sha
 fi
-if [ ! -d web/node_modules ]; then npm --prefix web ci --no-audit --no-fund; fi
-out=dist/wasm
-mkdir -p "$out"
-cp "$from/vmlinux.wasm" "$from/a64-cpu.wasm" "$out/"
-# PID 1 of a pod, the same source as for v86
-python3 -m ziglang cc -target aarch64-linux-musl -static -Os -s -Wall -Wextra -Werror -o "$out/init" vm/init/init.c
-# the VM for vmworker.js: a script of its own, loaded only with this runtime
-NODE_PATH="$PWD/web/node_modules" node wasmkernel/host/bundle.mjs "$V86_DIR" "$out/wasmvm.js" web/src/wasmvm.js TabernetesWasmVM
-ls -l "$out"
 '''
 
 [tasks.build]
@@ -278,6 +282,18 @@ GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./
 node --test {{config_root}}/vm/test/*.test.mjs
 GOOS=linux go -C {{config_root}}/node/agent vet ./...
 """
+
+[tasks.test-wasmkernel]
+description = "Test the runtime for linux/arm64 pods (wasmkernel/) in Node.js"
+depends = ["wasmkernel", "v86-src"]
+run = '''
+if [ ! -d web/node_modules ]; then npm --prefix web ci --no-audit --no-fund; fi
+NODE_PATH="$PWD/web/node_modules" node wasmkernel/host/bundle.mjs .build/v86 wasmkernel/dist/v86-host.mjs
+wasmkernel/test/setup.sh .build/wasmkernel-test
+. .build/wasmkernel-test/env.sh
+export INIT="$PWD/wasmkernel/dist/init"
+node --test wasmkernel/test/*.test.mjs wasmkernel/cpu/test/*.test.mjs
+'''
 
 [tasks.node-image]
 description = "Build the node image for the local platform"

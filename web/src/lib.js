@@ -25,7 +25,7 @@ export const assetFiles = Object.freeze({
   vmInit: "vm/init",
   vmJit: "jit.bin",
   vmState: "vmstate.bin",
-  // only with podRuntime "wasm" (`mise run wasmkernel` makes them)
+  // only with podRuntime "wasm"
   podVM: "wasm/wasmvm.js",
   podKernel: "wasm/vmlinux.wasm",
   podCPU: "wasm/a64-cpu.wasm",

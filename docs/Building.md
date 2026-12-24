@@ -6,6 +6,7 @@ container images needs Docker.
 ```bash
 mise run build       # everything into dist/
 mise run test        # etcd shim tests, shell tests, VM init tests, go vet of the agent
+mise run test-wasmkernel  # the experimental runtime for linux/arm64 pods in Node.js
 mise run lint        # ESLint, and tsc for the types of the npm package
 mise run dist        # dist/ packed into .build/tabernetes.tar.gz, the asset of a release
 mise run npm         # the npm package with dist/ as its assets, .build/jkroepke-tabernetes-<version>.tgz
@@ -24,10 +25,12 @@ flowchart LR
   snap --> zst["tabernetes.wasm.zst"]
   vmd["vm/Dockerfile"] --> vm["vmlinux, init"]
   web["web/ (esbuild)"] --> js["tabernetes.js, workers"]
+  wkd["wasmkernel/Dockerfile"] --> wk["wasm/: vmlinux.wasm,<br/>a64-cpu.wasm, init"]
   vm --> jit["web/jit.mjs:<br/>vmstate.bin, jit.bin"]
   zst --> dist[("dist/")]
   js --> dist
   vm --> dist
+  wk --> dist
   jit --> dist
 ```
 

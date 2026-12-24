@@ -50,8 +50,8 @@ is only in the history of both repositories; some tables below still have its nu
   page (`update_vsyscall()`: base, multiplier and shift as the kernel computes them, so the
   vdso and the system call agree to the nanosecond). Other clocks go on to the system call.
   Signal handlers still return through `[sigpage]`.
-- **The contract with the CPU** is `cpu/include/a64_cpu.h` (the kernel has a copy,
-  `build.sh` compares them). The registers of a task are its `pt_regs` in the layout of
+- **The contract with the CPU** is `cpu/include/a64_cpu.h` (the kernel has a copy in
+  `arch/wasm/include/asm`: change both, and release the kernel first). The registers of a task are its `pt_regs` in the layout of
   `struct a64_regs` and are passed by pointer: nothing is copied per system call.
 - **A real MMU for user space, none for the kernel.** A process has page tables in our
   own format (4 levels, 4 KiB pages, 48 bits: `TASK_SIZE` is 2^48 as tcmalloc expects),
@@ -90,8 +90,15 @@ is only in the history of both repositories; some tables below still have its nu
 
 ## Build and run
 
-    wasmkernel/build.sh              # dist/vmlinux.wasm: fetches the pinned commit of the fork
-    wasmkernel/cpu/build.sh          # dist/a64-cpu.wasm
+    mise run wasmkernel              # dist/: the released kernel, the CPU and init (Docker)
+    mise run test-wasmkernel         # all tests in Node.js (test/setup.sh gets what they need)
+
+`wasmkernel/Dockerfile` pins a kernel release of `jkroepke/linux` by its checksum
+(`tabernetes/README.md` on the branch `tabernetes/7.4-wasm` says how to build one). To
+try another kernel or CPU, put it into `dist/`:
+
+    cp <jkroepke/linux>/vmlinux.wasm wasmkernel/dist/
+    wasmkernel/cpu/build.sh          # dist/a64-cpu.wasm, needs cargo
     node wasmkernel/test/mkinitramfs.mjs <busybox, static, linux/arm64> /tmp/initramfs.cpio
     node wasmkernel/host/run.mjs --cpu wasmkernel/dist/a64-cpu.wasm \
         --vmlinux wasmkernel/dist/vmlinux.wasm --initrd /tmp/initramfs.cpio
@@ -280,8 +287,8 @@ Tried and dropped:
   `copy_from_kernel_nofault` goes through the user access functions without
   `HAVE_GET_KERNEL_NOFAULT` (the names in `/proc/self/maps` were `xxxx`).
 - The uapi `bitsperlong.h` of arm64 says 32 unless the compiler is one for aarch64.
-- The GitHub releases of Binaryen were not reachable from the sandbox: `build.sh` takes
-  the npm package (the same release, pinned by its integrity hash).
+- wasm-opt comes from the npm package of Binaryen: distributions have older releases,
+  and 134 is the first whose lowering of the 64-bit memory is right for this kernel.
 - `tar` in a sandbox may store symbolic links as files: `test/tarroot.mjs` reads the tar
   of a root file system itself.
 - Kernel code that loops until a timer ran never sees it run: nothing interrupts Wasm.
@@ -319,7 +326,7 @@ cross as 64-bit fields of a segment list (`{__le64 addr; __le32 len; __le32 pad}
 | `drivers/tty/hvc/hvc_wasm_pod.c` (`/dev/hvc1`) | `host/podline.mjs` | the control line of `vm/init` (ttyS1 of the pod VM) |
 
 `host/net.mjs` gives the frames to the fetch adapter of v86 with its hooks (`claim_tcp`,
-`dns_resolver`, `arp_subnet`, `connect(port, src_ip)`); `build.sh` bundles it without its
+`dns_resolver`, `arp_subnet`, `connect(port, src_ip)`); `mise run test-wasmkernel` bundles it without its
 debug code (`dist/v86-host.mjs`). `vm/init` finds the Wasm kernel by `/dev/hvc1`.
 
     test/pull.sh nginx $IMAGES/nginx                # layers from Docker Hub, no Docker
@@ -537,7 +544,7 @@ with virtio-net in v86: no large receive).
 
 `podRuntime: "wasm"` (`data-pod-runtime="wasm"`) makes the pods of a tab run on this
 kernel instead of v86: the tab node is `arm64` and pulls `linux/arm64` images. Off by
-default and not in a release; `mise run wasmkernel` puts the files into `dist/wasm/`.
+default; the files are in `dist/wasm/` of a build and of a release.
 
 - `web/src/wasmvm.js` is the VM for `web/src/vmworker.js`, with the surface of v86 that
   the worker uses: two serial lines (hvc0 the console, hvc1 the control line of init),

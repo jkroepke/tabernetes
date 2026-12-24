@@ -67,10 +67,9 @@ export interface ClusterOptions {
   /**
    * Experimental. What runs the container images of the tab nodes. `"v86"`:
    * linux/386 images in an x86 emulator. `"wasm"`: linux/arm64 images on a
-   * Linux kernel that is compiled to WebAssembly; it needs the files
-   * `podVM`, `podKernel`, `podCPU` and `podInit`, which are not in the
-   * assets of the package yet, and JavaScript Promise Integration. Where
-   * one of them is missing, the pods run in v86. Default: `"v86"`.
+   * Linux kernel that is compiled to WebAssembly (the assets `podVM`,
+   * `podKernel`, `podCPU` and `podInit`). It needs JavaScript Promise
+   * Integration: a browser without it runs the pods in v86. Default: `"v86"`.
    */
   podRuntime?: "v86" | "wasm";
   /**

@@ -31,17 +31,22 @@ license files of what it bundles, so it follows every version bump.
 | `vmstate.bin` | the memory of the pod VM, booted: Linux and `vm/init` | GPL-2.0 (Linux), MIT (init) | [below](#linux-kernel-source) |
 | `jit.bin` | WebAssembly that v86 compiled from the code of that Linux kernel | GPL-2.0 WITH Linux-syscall-note | [below](#linux-kernel-source); made by `web/jit.mjs` |
 | `vm/init` | PID 1 of the pod VM (`vm/init/init.c`), statically linked with musl and compiler-rt of Zig | MIT | this repository; musl and compiler-rt come with the Zig version of `vm/Dockerfile` |
+| `wasm/vmlinux.wasm` | Linux compiled to WebAssembly, the kernel of the experimental arm64 pods | GPL-2.0 WITH Linux-syscall-note | [below](#linux-kernel-source) |
+| `wasm/a64-cpu.wasm` | the CPU of those pods (`wasmkernel/cpu`) with `core` and `compiler_builtins` of Rust | MIT | this repository; [rust-lang/rust](https://github.com/rust-lang/rust), the version of `wasmkernel/Dockerfile` |
+| `wasm/wasmvm.js` | the host of that kernel (`wasmkernel/host`) with the network adapter of [v86](https://github.com/jkroepke/v86) | MIT, BSD-2-Clause (v86) | this repository; v86 as above |
+| `wasm/init` | `vm/init/init.c` for arm64, linked as `vm/init` | MIT | as `vm/init` |
 
-`vm/licenses/` holds the license of the kernel (`linux.txt`) and its version
-(`linux-version.txt`).
+`vm/licenses/` and `wasm/licenses/` hold the license of the kernel
+(`linux.txt`) and its version (`linux-version.txt`).
 
 ## Linux kernel source
 
-`vm/vmlinux`, the kernel in `vmstate.bin` and `jit.bin` are Linux with the
-changes of Tabernetes, built and released by
-[`jkroepke/linux`](https://github.com/jkroepke/linux). The complete source is
-the tag of that release, which `vm/licenses/linux-version.txt` names
-(without the `v`) and `vm/Dockerfile` pins:
+`vm/vmlinux`, the kernel in `vmstate.bin` and `jit.bin`, and
+`wasm/vmlinux.wasm` are Linux with the changes of Tabernetes, built and
+released by [`jkroepke/linux`](https://github.com/jkroepke/linux). The
+complete source is the tag of the release, which `linux-version.txt` in
+`vm/licenses/` and `wasm/licenses/` names (without the `v`) and
+`vm/Dockerfile` and `wasmkernel/Dockerfile` pin:
 
 - `https://github.com/jkroepke/linux/tree/<tag>`, or as an archive
   `https://github.com/jkroepke/linux/archive/refs/tags/<tag>.tar.gz`;

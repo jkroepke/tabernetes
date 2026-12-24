@@ -7,7 +7,7 @@
 //   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
 //                      and not asked again (REFRESH=1: tags are)
 //
-// DIST    dist/ of `mise run build` with `mise run wasmkernel` (default: ../../../dist)
+// DIST    dist/ of `mise run build` (default: ../../../dist)
 // CACHE   directory for manifests and blobs (default: $TMPDIR/tabernetes-registry)
 // PORT    default 8079
 // OUTSIDE_PORT  80: the same server there too, for pods that fetch http://<x>.localhost/outside

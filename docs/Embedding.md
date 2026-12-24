@@ -10,10 +10,11 @@
 | `tabernetes.js` | the terminal, an ES module |
 | `unzstd.js`, `cluster.js`, `gpuworker.js`, `vmworker.js` | the workers |
 | `v86.wasm`, `vm/{vmlinux,init}` | v86 and the VM that it boots for a pod |
+| `wasm/{wasmvm.js,vmlinux.wasm,a64-cpu.wasm,init}` | experimental: the runtime for linux/arm64 pods, only loaded when the page asks for it |
 | `jit.bin`, `vmstate.bin` | the JIT modules of the pod kernel and the saved state of a booted VM (only from a build with Docker) |
 | `xterm.css` | the style of the terminal |
 | `proxy-sw.js` | the service worker of `proxy <port>`, served as `/tabernetes-proxy/sw.js` |
-| `THIRD-PARTY.md`, `THIRD-PARTY-LICENSES.txt`, `vm/licenses/` | what of others the files hold, their licenses and where their source is (the pod kernel is GPL-2.0); keep them with the files |
+| `THIRD-PARTY.md`, `THIRD-PARTY-LICENSES.txt`, `vm/licenses/`, `wasm/licenses/` | what of others the files hold, their licenses and where their source is (the pod kernels are GPL-2.0); keep them with the files |
 
 The page passes their URLs to the terminal as `data-*` attributes of
 `<div id="tabernetes">` (`web/src/index.js`); the shortcode

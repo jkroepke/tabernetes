@@ -37,8 +37,9 @@ The kernel is built and released in `jkroepke/linux`, branch `tabernetes/<series
 2. Push the branch. The push builds the kernel and releases it as `v<version>-tabernetes-x86.<n>` in about 7 minutes. The build fails when the function order is stale. Never delete or move a tag there: it is the GPL source of a kernel that we shipped.
 3. Put the version and the sha256 of the new `kernel.tar.gz` (`SHA256SUMS` of the release) into `vm/Dockerfile`, or take the PR of Renovate if there is one. CI runs the boot test.
 4. For a new minor (7.5), make a new branch as `tabernetes/README.md` there describes, and renew the function order (`tabernetes/kernel-order.md` there). Then update the version in `docs/` and `AGENTS.md`.
-5. Compare the old and the new kernel with `tools/pod-bench` of `v86` (nginx, goapp, glibc).
-6. To build a kernel in a sandbox, start dockerd by hand; it takes about 10 minutes on 4 cores.
+5. Do the same for the branch `tabernetes/<series>-wasm`, the kernel of the experimental arm64 pods: its release goes into `wasmkernel/Dockerfile`, and `mise run test-wasmkernel` (in CI) decides. A merge that touches what `arch/wasm` replaces may need work there.
+6. Compare the old and the new kernel with `tools/pod-bench` of `v86` (nginx, goapp, glibc).
+7. To build a kernel in a sandbox, start dockerd by hand; it takes about 10 minutes on 4 cores.
 
 ## 4. Rebase the v86 fork on copy/v86
 
