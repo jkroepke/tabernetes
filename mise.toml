@@ -8,6 +8,7 @@
 #                        (gh release download vX.Y.Z -p tabernetes.tar.gz -O - | tar -xz -C dist,
 #                        then TABERNETES_VERSION=vX.Y.Z mise run npm)
 #   mise run test        run the etcd shim tests
+#   mise run lint        run ESLint, and tsc for the types of the npm package
 #   mise run node-image  build the node image (tabernetes) for the local platform
 #
 # Updating Kubernetes means bumping KUBERNETES_VERSION, running `mise run build`
@@ -227,6 +228,13 @@ node -e '
   fs.writeFileSync(f, JSON.stringify(p, null, 2) + "\n");
 ' "$out/package.json" "$version"
 (cd "$out" && npm pack --pack-destination ..)
+'''
+
+[tasks.lint]
+description = "ESLint for all JavaScript, tsc for the types of the npm package"
+run = '''
+if [ ! -x web/node_modules/.bin/eslint ]; then npm --prefix web ci --no-audit --no-fund; fi
+npm --prefix web run lint
 '''
 
 [tasks.test]

@@ -1,0 +1,39 @@
+// ESLint for all JavaScript of the repository (mise run lint). It looks for
+// bugs, not for style.
+import js from "@eslint/js";
+import globals from "globals";
+
+// esbuild puts these in (mise.toml).
+const defines = {
+  TABERNETES_BUILD: "readonly",
+  TABERNETES_IMAGE: "readonly",
+  TABERNETES_VERSION: "readonly",
+  TABERNETES_WASM_SIZE: "readonly",
+  V86_VERSION: "readonly",
+};
+
+export default [
+  { ignores: ["**/node_modules/", ".build/", "dist/", "web/src/wasm_exec.js"] }, // wasm_exec.js: of Go
+  js.configs.recommended,
+  {
+    linterOptions: { reportUnusedDisableDirectives: "error" },
+    rules: {
+      eqeqeq: ["error", "always", { null: "ignore" }],
+      "no-var": "error",
+      "prefer-const": ["error", { destructuring: "all" }],
+      "no-empty": ["error", { allowEmptyCatch: true }],
+      "no-unused-vars": ["error", { ignoreRestSiblings: true }],
+      // ANSI escape sequences of the terminal
+      "no-control-regex": "off",
+    },
+  },
+  {
+    files: ["**/*.mjs"],
+    languageOptions: { globals: globals.node },
+  },
+  {
+    // The page, its workers and what both share.
+    files: ["web/**/*.js"],
+    languageOptions: { globals: { ...globals.browser, ...globals.worker, ...globals.serviceworker, ...defines } },
+  },
+];

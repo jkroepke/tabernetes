@@ -6,6 +6,7 @@ container images needs Docker.
 ```bash
 mise run build       # everything into dist/
 mise run test        # etcd shim tests, shell tests, VM init tests, go vet of the agent
+mise run lint        # ESLint, and tsc for the types of the npm package
 mise run dist        # dist/ packed into .build/tabernetes.tar.gz, the asset of a release
 mise run npm         # the npm package with dist/ as its assets, .build/jkroepke-tabernetes-<version>.tgz
 mise run node-image  # ghcr.io/jkroepke/tabernetes:latest for the local platform
