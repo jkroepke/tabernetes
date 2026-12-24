@@ -47,7 +47,7 @@ jobs:
             .build/tabernetes.wasm.licenses
           key: wasm-${{ hashFiles('mise.toml', 'k8s/**') }}
 
-      # The kernel, init and BIOS for container images on tab nodes. The vm
+      # The kernel (a release of jkroepke/linux) and init for pods. The vm
       # task rebuilds them (with docker) only when vm/ changed.
       - name: Cache VM
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
