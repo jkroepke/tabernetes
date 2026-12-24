@@ -14,6 +14,7 @@
 // PREWARM  1: boot a VM and run the "warm" command of init before round 0, as a tab does at
 //          its prompt; round 0 is then the first pod of a tab
 // ARCH     386 (default: the i386 kernel with the CPU of v86, host/kernel-i386.mjs) or arm64 (host/kernel.mjs)
+// JITSTAT  1: the counters of the JIT per round, 2: also instructions that were not compiled
 // MTU, CMDLINE, MOUNT (9p|erofs, see blk.mjs), PROF=x.cpuprofile [PROFROUND=n]
 import fs from "node:fs";
 import path from "node:path";
@@ -116,6 +117,11 @@ for (let i = 0; i < Number(rounds); i++) {
   console.log(`${workload} round ${i}: ready ${f(r.ready)} ms, started ${f(r.started)} ms, done ${f(r.done)} ms, total ${f(r.total)} ms, cpu ${f(r.cpu)} ms, process ${f(r.pcpu)} ms, ` +
     `${f(r.minstr, 1)}M user instr, 9p ${f(r.p9)} calls ${f(r.p9ms, 1)} ms (${f(r.p9later)} later), blk ${f(r.blk)} calls ${f(r.blkms, 1)} ms, layer reads ${f(r.reads)} ${f(r.readMB, 1)} MiB ${f(r.readms, 1)} ms, ${r.switches} switches, ${r.modules} JIT modules`);
   if (env.TYPES) console.log(JSON.stringify(pod.stats));
+  if (env.JITSTAT && arm64) {
+    const st = (k) => pod.vm.cpu.a64_jit_stat(k) >>> 0;
+    console.log(`jit: ${st(0)} modules, ${st(1)} bytes, ${st(3)} calls, ${st(4)} bails, ${(st(5) / 1024).toFixed(1)}M instr in modules`);
+    if (env.JITSTAT === "2") { const u = []; for (let k = 1000; k < 1064; k++) if (st(k)) u.push(st(k).toString(16).padStart(8, "0")); console.log("not compiled: " + u.join(" ")); }
+  }
 }
 const median = (k) => { const a = results.map((r) => r[k]).filter((v) => v !== undefined).sort((x, y) => x - y); return a.length ? a[Math.floor((a.length - 1) / 2)] : undefined; };
 const out = { workload, compile, prewarm, first: results[0] };

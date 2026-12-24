@@ -53,27 +53,36 @@ const FA: u32 = 39;
 const FB: u32 = 40;
 const NPC: u32 = 41;
 const PBASE: u32 = 42;
-const N_I64: u32 = 40;
-const NZ: u32 = 43;
-const TLB: u32 = 44;
-const E: u32 = 45;
-const H: u32 = 46;
-const I0: u32 = 47;
-const I1: u32 = 48;
-const I2: u32 = 49;
-const GA: u32 = 50;
-const GB: u32 = 51;
-const N_I32: u32 = 9;
-const F0: u32 = 52;
-const F1: u32 = 53;
+const MA: u32 = 43;
+const MB: u32 = 44;
+const MR: u32 = 45;
+const N_I64: u32 = 43;
+const NZ: u32 = 46;
+const TLB: u32 = 47;
+const E: u32 = 48;
+const H: u32 = 49;
+const I0: u32 = 50;
+const I1: u32 = 51;
+const I2: u32 = 52;
+const GA: u32 = 53;
+const GB: u32 = 54;
+/// first instruction of the block that runs
+const BS: u32 = 55;
+/// what NZCV is: 0 the value in NZ, else K_* * 2 - 1 (32 bits, operands in GA and GB) or
+/// K_* * 2 (64 bits, FA and FB)
+const FK: u32 = 56;
+const N_I32: u32 = 11;
+const F0: u32 = 57;
+const F1: u32 = 58;
 const N_F64: u32 = 3;
-const S0: u32 = 55;
-const S1: u32 = 56;
+const S0: u32 = 60;
+const S1: u32 = 61;
 const N_F32: u32 = 3;
-const L_V: u32 = 58;
-const VT0: u32 = 90;
+const L_V: u32 = 63;
+const VT0: u32 = 95;
 const N_V: u32 = 34;
 
+/// NZCV of a - b, of a + b, of a (the result of a logical operation)
 const K_SUB: u8 = 1;
 const K_ADD: u8 = 2;
 const K_LOGIC: u8 = 3;
@@ -102,6 +111,9 @@ struct Jit {
     fl: Option<(u8, bool)>,
     fp: bool,
     leader: [u8; 1024],
+    /// the number of the block that starts at an instruction, and of the one compiled now
+    bidx: [u16; 1024],
+    k: u32,
 }
 
 impl Jit {
@@ -288,23 +300,19 @@ impl Jit {
 
     // --- leaving ---
     /// The interpreter must run this instruction.
+    /// The default block counts the instructions of the block before this one.
     unsafe fn bail(&mut self) {
-        let done = (self.cur - self.start) as u32;
-        if done != 0 {
-            self.get(L_LEFT);
-            self.c32(done);
-            self.b(0x6b);
-            self.set(L_LEFT);
-        }
         self.c32(self.cur as u32);
         self.set(L_IDX);
         self.br_default();
     }
     /// bails if the i32 on the stack is not zero
     unsafe fn bail_if(&mut self) {
-        self.if_();
-        self.bail();
-        self.end();
+        self.c32(self.cur as u32);
+        self.set(L_IDX);
+        self.b(0x0d);
+        let d = self.extra + self.outer;
+        self.u(d);
     }
     /// counts the instructions of the block up to and with the current one
     unsafe fn count(&mut self) {
@@ -332,9 +340,15 @@ impl Jit {
                 self.br_exit();
                 self.end();
             }
-            self.c32(t as u32);
-            self.set(L_IDX);
-            self.br_top();
+            if self.bidx[t] as u32 > self.k {
+                // a later block: its label is one of the open blocks
+                let d = self.extra + self.bidx[t] as u32 - self.k - 1;
+                self.br(d);
+            } else {
+                self.c32(t as u32);
+                self.set(L_IDX);
+                self.br_top();
+            }
         } else {
             self.get(PBASE);
             self.c64(t as u64 * 4);
@@ -396,11 +410,11 @@ impl Jit {
         self.get(T0);
         self.c64(12);
         self.b(0x88);
-        self.c64(mmu::TLB_HASH);
-        self.b(0x7e);
-        self.c64(64 - mmu::TLB_BITS as u64 - 5);
-        self.b(0x88);
         self.b(0xa7);
+        self.c32(mmu::TLB_HASH);
+        self.b(0x6c);
+        self.c32(32 - mmu::TLB_BITS - 5);
+        self.b(0x76);
         self.c32((mmu::TLB_MASK as u32) << 5);
         self.b(0x71);
         self.b(0x6a);
@@ -424,90 +438,169 @@ impl Jit {
     }
 
     // --- flags ---
-    /// NZCV of a - b or a + b; a, b and the result are in the locals (T1, T2, T3) or
-    /// (I0, I1, I2).
+    /// NZCV is the one of a - b or a + b; a and b are in the locals (T1, T2) or (I0, I1).
     unsafe fn flags_addsub(&mut self, sf: bool, sub: bool) {
-        let (a, b, r) = if sf { (T1, T2, T3) } else { (I0, I1, I2) };
-        // N
-        self.get(r);
-        if sf {
-            self.c64(32);
-            self.b(0x88);
-            self.b(0xa7);
-        }
-        self.c32(0x8000_0000);
-        self.b(0x71);
-        // Z
-        self.get(r);
-        self.cmp(0x45, sf);
-        self.c32(30);
-        self.b(0x74);
-        self.b(0x72);
-        // C
-        if sub {
-            self.get(a);
-            self.get(b);
-            self.cmp(0x4f, sf);
-        } else {
-            self.get(r);
-            self.get(a);
-            self.cmp(0x49, sf);
-        }
-        self.c32(29);
-        self.b(0x74);
-        self.b(0x72);
-        // V
+        let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
         self.get(a);
+        self.set(if sf { FA } else { GA });
         self.get(b);
-        self.ar(0x73, sf);
-        if !sub {
-            self.c(!0, sf);
-            self.ar(0x73, sf);
-        }
-        self.get(a);
-        self.get(r);
-        self.ar(0x73, sf);
-        self.ar(0x71, sf);
-        self.c(if sf { 63 } else { 31 }, sf);
-        self.ar(0x76, sf);
-        if sf {
-            self.b(0xa7);
-        }
-        self.c32(28);
-        self.b(0x74);
-        self.b(0x72);
-        self.set(NZ);
-        if sub {
-            self.get(a);
-            self.set(if sf { FA } else { GA });
-            self.get(b);
-            self.set(if sf { FB } else { GB });
-            self.fl = Some((K_SUB, sf));
-        } else {
-            self.get(r);
-            self.set(if sf { FA } else { GA });
-            self.fl = Some((K_ADD, sf));
-        }
+        self.set(if sf { FB } else { GB });
+        self.lazy(if sub { K_SUB } else { K_ADD }, sf);
     }
     /// NZCV of the result of a logical operation, on the stack; leaves it there
     unsafe fn flags_logic(&mut self, sf: bool) {
-        let r = if sf { FA } else { GA };
-        self.tee(r);
-        self.get(r);
-        if sf {
-            self.c64(32);
-            self.b(0x88);
-            self.b(0xa7);
-        }
+        self.tee(if sf { FA } else { GA });
+        self.lazy(K_LOGIC, sf);
+    }
+    /// NZCV is from now on what FA and FB (GA and GB) say
+    unsafe fn lazy(&mut self, kind: u8, sf: bool) {
+        self.c32(kind as u32 * 2 - !sf as u32);
+        self.set(FK);
+        self.fl = Some((kind, sf));
+    }
+    /// NZCV is from now on the value of NZ, which the caller sets
+    unsafe fn eager(&mut self) {
+        self.c32(0);
+        self.set(FK);
+        self.fl = None;
+    }
+    /// N and Z of the i64 in MR, or'ed to the i32 on the stack, into NZ
+    unsafe fn nz_of_mr(&mut self) {
+        self.get(MR);
+        self.c64(32);
+        self.b(0x88);
+        self.b(0xa7);
         self.c32(0x8000_0000);
         self.b(0x71);
-        self.get(r);
-        self.cmp(0x45, sf);
+        self.b(0x72);
+        self.get(MR);
+        self.b(0x50);
         self.c32(30);
         self.b(0x74);
         self.b(0x72);
         self.set(NZ);
-        self.fl = Some((K_LOGIC, sf));
+    }
+    /// C and V of MA - MB = MR (or MA + MB) as bits 29 and 28, on the stack
+    unsafe fn cv_of_mr(&mut self, sub: bool) {
+        if sub {
+            self.get(MA);
+            self.get(MB);
+            self.b(0x5a);
+        } else {
+            self.get(MR);
+            self.get(MA);
+            self.b(0x54);
+        }
+        self.c32(29);
+        self.b(0x74);
+        self.get(MA);
+        self.get(MB);
+        self.b(0x85);
+        if !sub {
+            self.c64(!0);
+            self.b(0x85);
+        }
+        self.get(MA);
+        self.get(MR);
+        self.b(0x85);
+        self.b(0x83);
+        self.c64(63);
+        self.b(0x88);
+        self.b(0xa7);
+        self.c32(28);
+        self.b(0x74);
+        self.b(0x72);
+    }
+    /// Makes NZ the flags. A flag operation of 32 bits is the one of 64 bits with the
+    /// operands shifted up by 32.
+    unsafe fn need_nz(&mut self) {
+        if let Some((kind, sf)) = self.fl {
+            // known here: only that one
+            for (m, l64, l32) in [(MA, FA, GA), (MB, FB, GB)] {
+                if m == MB && kind == K_LOGIC {
+                    break;
+                }
+                if sf {
+                    self.get(l64);
+                } else {
+                    self.get(l32);
+                    self.b(0xad);
+                    self.c64(32);
+                    self.b(0x86);
+                }
+                self.set(m);
+            }
+            match kind {
+                K_LOGIC => {
+                    self.get(MA);
+                    self.set(MR);
+                    self.c32(0);
+                }
+                _ => {
+                    self.get(MA);
+                    self.get(MB);
+                    self.b(if kind == K_SUB { 0x7d } else { 0x7c });
+                    self.set(MR);
+                    self.cv_of_mr(kind == K_SUB);
+                }
+            }
+            self.nz_of_mr();
+            self.c32(0);
+            self.set(FK);
+            return;
+        }
+        self.get(FK);
+        self.if_();
+        self.get(FK);
+        self.c32(1);
+        self.b(0x71);
+        self.if_();
+        for (m, l) in [(MA, GA), (MB, GB)] {
+            self.get(l);
+            self.b(0xad);
+            self.c64(32);
+            self.b(0x86);
+            self.set(m);
+        }
+        self.b(0x05);
+        self.get(FA);
+        self.set(MA);
+        self.get(FB);
+        self.set(MB);
+        self.end();
+        self.get(FK);
+        self.c32(K_SUB as u32 * 2);
+        self.b(0x4d);
+        self.b(0x04);
+        self.b(0x7f);
+        self.extra += 1;
+        self.get(MA);
+        self.get(MB);
+        self.b(0x7d);
+        self.set(MR);
+        self.cv_of_mr(true);
+        self.b(0x05);
+        self.get(FK);
+        self.c32(K_ADD as u32 * 2);
+        self.b(0x4d);
+        self.b(0x04);
+        self.b(0x7f);
+        self.extra += 1;
+        self.get(MA);
+        self.get(MB);
+        self.b(0x7c);
+        self.set(MR);
+        self.cv_of_mr(false);
+        self.b(0x05);
+        self.get(MA);
+        self.set(MR);
+        self.c32(0);
+        self.end();
+        self.end();
+        self.nz_of_mr();
+        self.c32(0);
+        self.set(FK);
+        self.end();
     }
     /// pushes 1 if the condition holds, else 0
     unsafe fn cond(&mut self, cond: u32) {
@@ -544,7 +637,15 @@ impl Jit {
                 self.cmp(op, sf);
                 return;
             }
-            if (kind == K_ADD && matches!(cond, 0 | 1 | 4 | 5)) || kind == K_LOGIC {
+            if kind == K_ADD && matches!(cond, 0 | 1 | 4 | 5) {
+                self.get(a);
+                self.get(b);
+                self.ar(0x6a, sf);
+                self.c(0, sf);
+                self.cmp([0x46, 0x47, 0, 0, 0x48, 0x4e][cond as usize], sf);
+                return;
+            }
+            if kind == K_LOGIC {
                 let op = match cond {
                     0 => 0x46,
                     1 => 0x47,
@@ -564,6 +665,7 @@ impl Jit {
                 return;
             }
         }
+        self.need_nz();
         self.get(NZ);
         match cond >> 1 {
             0 => {
@@ -665,14 +767,12 @@ impl Jit {
     }
     /// a - b or a + b from the locals into rd, with the flags if asked
     unsafe fn addsub(&mut self, insn: u32, sf: bool, sub: bool, flags: bool, rd_sp: bool) {
-        let (a, b, r) = if sf { (T1, T2, T3) } else { (I0, I1, I2) };
+        let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
         self.get(a);
         self.get(b);
         self.ar(if sub { 0x6b } else { 0x6a }, sf);
         if flags {
-            self.set(r);
             self.flags_addsub(sf, sub);
-            self.get(r);
         }
         if rd_sp {
             self.wsp(insn & 31, sf)
@@ -1021,6 +1121,7 @@ impl Jit {
                 self.ar(0x73, sf);
             }
             self.set(b);
+            self.need_nz();
             self.get(a);
             self.get(b);
             self.ar(0x6a, sf);
@@ -1091,7 +1192,7 @@ impl Jit {
                 self.b(0x74);
                 self.b(0x72);
                 self.set(NZ);
-                self.fl = None;
+                self.eager();
             }
             self.get(r);
             self.wz(rd, sf);
@@ -1100,7 +1201,7 @@ impl Jit {
         if let Some(k) = fam(op, Op::CcmR32, Op::CcmI64) {
             let sf = k & 1 != 0;
             let sub = insn & (1 << 30) != 0;
-            let (a, b, r) = if sf { (T1, T2, T3) } else { (I0, I1, I2) };
+            let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
             self.cond((insn >> 12) & 15);
             self.if_();
             self.rz(rn, sf);
@@ -1111,14 +1212,11 @@ impl Jit {
                 self.rz(rm, sf);
             }
             self.set(b);
-            self.get(a);
-            self.get(b);
-            self.ar(if sub { 0x6b } else { 0x6a }, sf);
-            self.set(r);
             self.flags_addsub(sf, sub);
             self.b(0x05);
             self.c32((insn & 15) << 28);
             self.set(NZ);
+            self.eager();
             self.end();
             self.fl = None;
             return Done::Next;
@@ -1772,7 +1870,7 @@ impl Jit {
                 self.b(lt);
                 self.b(0x1b);
                 self.set(NZ);
-                self.fl = None;
+                self.eager();
                 Done::Next
             }
             Op::Fcsel => {
@@ -2424,7 +2522,7 @@ impl Jit {
 
 /// Is there a fused multiply-add in wasm (relaxed SIMD) on this host?
 pub unsafe fn init() {
-    let mut j = Jit { p: BODY as *mut u8, page: 0, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024] };
+    let mut j = Jit { p: BODY as *mut u8, page: 0, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0 };
     let x = (1.0f64 + 1.0 / (1u64 << 30) as f64).to_le_bytes();
     let y = (-(1.0f64 + 1.0 / (1u64 << 29) as f64)).to_le_bytes();
     let mut v = [0u8; 16];
@@ -2457,7 +2555,7 @@ pub unsafe fn compile(slot: usize) {
     let pm = pages::meta(slot);
     let ops = pages::ops(slot);
     let ent = pages::entries(slot);
-    let mut j = Jit { p: BODY as *mut u8, page: (*pm).key - 1, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024] };
+    let mut j = Jit { p: BODY as *mut u8, page: (*pm).key - 1, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0 };
     let mut dec = [false; 1024];
     let mut unsup = [false; 1024];
     let mut xm = [0u32; 1024];
@@ -2573,12 +2671,20 @@ pub unsafe fn compile(slot: usize) {
         j.b(0x02);
         j.b(0x40);
     }
+    // the table covers the instructions from the first block to the last
+    let lo = (0..1024).find(|&i| j.leader[i] == 2).unwrap_or(0);
+    let hi = (0..1024).rfind(|&i| j.leader[i] == 2).unwrap_or(0);
     j.get(L_IDX);
+    if lo != 0 {
+        j.c32(lo as u32);
+        j.b(0x6b);
+    }
     j.b(0x0e);
-    j.u(1024);
+    j.u((hi - lo + 1) as u32);
     let mut k = 0;
-    for i in 0..1024 {
+    for i in lo..=hi {
         if j.leader[i] == 2 {
+            j.bidx[i] = k as u16;
             j.u(k);
             k += 1;
         } else {
@@ -2593,9 +2699,12 @@ pub unsafe fn compile(slot: usize) {
         }
         j.b(0x0b);
         j.outer = (n - 1 - k) as u32;
+        j.k = k as u32;
         j.fl = None;
         j.loaded = 0;
         j.start = l;
+        j.c32(l as u32);
+        j.set(BS);
         let mut i = l;
         loop {
             if i >= 1024 || !dec[i] || unsup[i] || (i != l && j.leader[i] != 0) {
@@ -2623,6 +2732,12 @@ pub unsafe fn compile(slot: usize) {
     j.c32(&raw const BAIL as u32);
     j.c32(1);
     j.mem(0x36, 2, 0);
+    j.get(L_LEFT);
+    j.get(L_IDX);
+    j.get(BS);
+    j.b(0x6b);
+    j.b(0x6b);
+    j.set(L_LEFT);
     j.get(PBASE);
     j.get(L_IDX);
     j.b(0xad);
@@ -2649,6 +2764,9 @@ pub unsafe fn compile(slot: usize) {
             j.u(288 + 16 * r);
         }
     }
+    j.fl = None;
+    j.extra = 0;
+    j.need_nz();
     j.get(L_R);
     j.get(NZ);
     j.b(0xad);

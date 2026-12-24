@@ -30,10 +30,10 @@ pub const TLB_MASK: usize = TLB_SIZE - 1;
 /// The entry of a page: a multiplicative hash of the page number. With the low bits
 /// alone, regions that are a multiple of the size apart (a stack and a heap) fight for
 /// the same entries, and code in a module leaves it on every miss.
-pub const TLB_HASH: u64 = 0x9e37_79b9_7f4a_7c15;
+pub const TLB_HASH: u32 = 0x9e37_79b1;
 #[inline(always)]
 pub fn tlb_index(vpage: u64) -> usize {
-    (vpage.wrapping_mul(TLB_HASH) >> (64 - TLB_BITS)) as usize
+    ((vpage as u32).wrapping_mul(TLB_HASH) >> (32 - TLB_BITS)) as usize
 }
 const TLB_BYTES: usize = TLB_SIZE * 32;
 const NCTX: usize = ((TLB_END - TLB_BASE) as usize) / TLB_BYTES;

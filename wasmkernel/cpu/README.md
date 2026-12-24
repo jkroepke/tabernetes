@@ -49,9 +49,11 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   direct branch from one reaches, are compiled. Registers that are used in a loop of the
   page live in wasm locals for the whole call; the others are loaded at their first use
   in a block and written through. NZCV is not computed: the instruction that sets the
-  flags leaves its operands in locals and the condition is compiled from them (`b.lt`
-  after `cmp` is one signed compare); the four bits are built only where they leave the
-  module. A memory access is the one compare of the TLB and a load; a miss, and anything
+  flags leaves its operands and its kind in locals and the condition is compiled from
+  them (`b.lt` after `cmp` is one signed compare); the four bits are built where an
+  instruction needs them and the block does not know what set them, and at the exit of
+  the module. A jump to a later block of the page is a `br`, only a jump back goes
+  through the `br_table`. A memory access is the one compare of the TLB and a load; a miss, and anything
   the JIT does not compile, is a bail: the module stores its registers, returns, and the
   interpreter runs that one instruction. No slow-path calls, a module imports nothing but
   the memory. Jumps back and indirect jumps check the budget and `pending`. Leaving the
