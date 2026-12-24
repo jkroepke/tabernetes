@@ -188,6 +188,22 @@ that name.
   docs are in `tabernetes/` of that branch. To try a kernel before its
   release: `docker build --build-context kernel=<tree>/out/kernel
   --output type=local,dest=dist/vm vm`.
+- **Experimental second pod runtime: our own Linux compiled to WebAssembly**
+  (`wasmkernel/`, `podRuntime: "wasm"`, since 2026-12-24, off by default and
+  not in a release). `arch/wasm` of `jkroepke/linux`, branch
+  `tabernetes/7.4-wasm`, runs as wasm; only the programs of `linux/arm64`
+  images are emulated, by our own CPU (`wasmkernel/cpu`, Rust, an
+  interpreter and a JIT to wasm). Joe's goals: our own kernel, shaped for
+  pods, no copy of another port and no PC (tabfs instead of 9p or a disk, no
+  PCI, no virtio); arm64 first; v86 and 32-bit images go away in the mid
+  term when this works well. It needs JSPI; without it the pods run in v86.
+  Design, numbers and dead ends are in `wasmkernel/README.md` and
+  `wasmkernel/cpu/README.md`: read them before you change or measure
+  something there. `vm/init`, `vmworker.js`, the network adapter and the
+  tests of `wasmkernel/test/browser/check.cjs` are shared by both runtimes,
+  so a change there needs `check.cjs v86` and `check.cjs wasm`. Headless
+  Chromium, first nginx pod of a fresh visitor 4313 -> 1990 ms, of a return
+  visit 2138 -> 1147 ms (v86 -> wasm, 6 alternating rounds).
 - **PID 1 of the VM is C** (`vm/init/init.c`, static, musl, compiled by
   `zig cc -target x86-linux-musl` from pip in `vm/Dockerfile`; an i386
   Alpine fails on the arm64 CI runners). It was Go until 2026-11-11. Measured

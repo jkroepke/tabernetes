@@ -59,7 +59,7 @@ else if (process.argv[1] === import.meta.filename) {
     const res = list.map(() => []);
     for (let i = 0; i < n; i++) list.forEach((w, j) => {   // alternating rounds
       try { res[j].push(JSON.parse(execFileSync(process.execPath, [import.meta.filename, "--child", name, "--wasm", w, "--jit", arg("jit", "1")], { stdio: ["ignore", "pipe", "inherit"] }).toString())); }
-      catch (e) { res[j].push({ r: "crash", instructions: 0, ms: 0, cpu: 0 }); }
+      catch { res[j].push({ r: "crash", instructions: 0, ms: 0, cpu: 0 }); }
     });
     list.forEach((w, j) => {
       const ms = med(res[j].map((x) => x.ms)), ins = res[j][0].instructions;

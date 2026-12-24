@@ -37,7 +37,7 @@ export default [
     languageOptions: { sourceType: "commonjs", globals: { ...globals.node, ...globals.browser } },
   },
   {
-    files: ["wasmkernel/test/browser/worker.mjs"],
+    files: ["wasmkernel/test/browser/worker.mjs", "wasmkernel/cpu/test/bench-worker.mjs", "wasmkernel/cpu/test/bench-browser.mjs"],
     languageOptions: { globals: globals.worker },
   },
   {

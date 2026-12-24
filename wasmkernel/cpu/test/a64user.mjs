@@ -299,7 +299,7 @@ export class Kernel {
   }
 
   syscall(task, nr, a) {
-    const s = task.space, { dv } = this.cpu;
+    const s = task.space;
     const put = (va, bytes) => (this.copyOut(s, va, bytes) ? 0 : -E.FAULT);
     const u64s = (...v) => { const b = new Uint8Array(v.length * 8), d = new DataView(b.buffer); v.forEach((x, i) => d.setBigUint64(i * 8, BigInt.asUintN(64, BigInt(x)), true)); return b; };
     const stat = (va, f) => {

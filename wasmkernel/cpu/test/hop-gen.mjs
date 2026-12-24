@@ -3,7 +3,7 @@
 // like JIT modules do, to see what a jump costs in the engine.  node hop-gen.mjs && node hop.mjs
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-const XTLBP = 64, XTLB = 0x10000, META = 0x20000, OPS = 0x30000, PEND = 72, BAIL = 76, SLOT_BASE = 16;
+const XTLBP = 64, META = 0x20000, OPS = 0x30000, PEND = 72, BAIL = 76, SLOT_BASE = 16;
 // the checks of the chain; leaves (npc, H) in locals
 const head = `
     (local $pbase i64) (local $npc i64) (local $e i32) (local $h i32) (local $i0 i32)
@@ -27,7 +27,7 @@ const chainToday = (call) => `
     (local.get $left)`;
 const indirect = `(return_call_indirect (type $t) (local.get $r) (i32.shr_u (i32.and (i32.wrap_i64 (local.get $npc)) (i32.const 0xffc)) (i32.const 2)) (local.get $left) (i32.add (local.get $h) (i32.const ${SLOT_BASE - 1})))`;
 // the guard as a predicted branch: the entry of the code TLB still names the slot that was compiled against
-const chainDirect = (other, slot, pcparam) => `
+const chainDirect = (other, slot) => `
     (if ${guard1} (then
       (if (i32.and (i64.eq (i64.load offset=16 ${entry}) (i64.shr_u (local.get $npc) (i64.const 12)))
                    (i32.eq (i32.load offset=28 (local.get $e)) (i32.const ${slot}))) (then

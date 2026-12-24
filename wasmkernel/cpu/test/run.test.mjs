@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert";
 import { test } from "node:test";
-import { loadCPU, Kernel, runProgram, EV, REGS } from "./a64user.mjs";
+import { loadCPU, Kernel, runProgram, EV } from "./a64user.mjs";
 
 const dir = import.meta.dirname;
 const wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm");
