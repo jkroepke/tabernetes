@@ -241,6 +241,16 @@ Steps:
 - **ethtool for `eth0`** (`wasm_net`: driver name, link, six counters): mongod warned at
   every start that it cannot get the driver information of the interface.
 
+What `vmlinux.wasm` is made of (5.24 MB, 1.88 MB gzip; function bodies by the object that
+defines them): code 4.22 MB, data 0.57 MB, the names of the functions 0.42 MB. The code:
+networking 1.5 MB (`net/ipv4` 502 KiB, `net/core` 478, `net/ipv6` 336, netlink, ethtool,
+unix, packet), `fs` without its directories 431, `mm` 428, `lib` 254, `kernel` 230 and
+`kernel/sched` 157, the block layer 166 (with iomap and erofs ~200: only the comparison
+with erofs needs it), overlayfs 74, tty 67, proc 60, 9p with netfs 82, `arch/wasm` 17.
+`WebAssembly.compile` of it takes 22 ms (Node.js 24: the functions are compiled at their
+first call), so its size is a matter of the download only. `wasm-opt --strip-debug` drops
+the names: 4.82 MB, 1.73 MB gzip (-8 %), but then a profile has no function names.
+
 Tried and dropped:
 
 - **Not clearing pages that were never used.** New linear memory is zero, so the page

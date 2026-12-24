@@ -4,7 +4,7 @@
 #
 #   build.sh [work directory]     default: ../.build/wasmkernel
 #
-# Needs clang, wasm-ld and llvm-ar of LLVM 20 or newer (LLVM=-20: the suffix
+# Needs clang, wasm-ld, ld.lld (for the arm64 vdso) and llvm-ar of LLVM 20 or newer (LLVM=-20: the suffix
 # of the tools, as for the kernel), make, flex, bison, bc, and Node.js with
 # npm for wasm-opt of Binaryen (or WASM_OPT: a wasm-opt of version 134 or
 # newer). The CPU of user mode is built by cpu/build.sh.
