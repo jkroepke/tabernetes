@@ -1,0 +1,75 @@
+# Node container
+
+The node container runs a kubelet, containerd and runc, but it needs neither
+`--privileged` nor extra capabilities. The printed `docker run` uses:
+
+| Flag | Why |
+| --- | --- |
+| `--pull always` | `latest` of a local build changes; this fetches the current one instead of a cached old one |
+| `--memory 2g --pids-limit 4096` | the node evicts and garbage collects almost never, so the limits keep a runaway pod from taking down the host |
+| `--security-opt seccomp=unconfined` | Docker's profile allows a new user namespace only with `CAP_SYS_ADMIN` |
+| `--security-opt systempaths=unconfined` | the kernel refuses a new `sysfs` and `cgroup2` mount while Docker masks parts of `/proc` and `/sys` |
+| `--device /dev/net/tun` | pasta connects the node's network namespace through a tap device |
+| `--security-opt apparmor=unconfined` | the `docker-default` AppArmor profile denies `mount` (Linux hosts with AppArmor, untested) |
+
+## User namespace
+
+Without `CAP_SYS_ADMIN`, the agent starts itself again in new user, mount,
+network, cgroup, UTS and IPC namespaces (`agent/userns.go`). There it is root
+with all capabilities, but only over these namespaces.
+
+```mermaid
+flowchart TB
+  subgraph c["Docker container (no extra capabilities)"]
+    agent0["tabernetes agent"]
+    pasta["pasta"]
+    subgraph ns["New user, mount, net, cgroup, UTS, IPC namespaces"]
+      agent["agent (root in the namespaces)"]
+      kubelet["kubelet<br/>KubeletInUserNamespace"]
+      ctrd["containerd"]
+      runc["runc (through the agent)"]
+    end
+  end
+  agent0 -- "re-exec" --> agent
+  pasta -- "tap device, NAT,<br/>WebRTC UDP port" --> ns
+  agent --> kubelet --> ctrd --> runc
+```
+
+- uid and gid 0-65535 map to themselves, so files keep their owners.
+- pasta copies the container's address into the new network namespace, NATs
+  outgoing traffic and forwards the WebRTC UDP port. WebRTC, flannel and
+  kube-proxy work as before.
+- A new `cgroup2` mount gives the kubelet a writable cgroup tree.
+- The kubelet runs with the feature gate `KubeletInUserNamespace`.
+  containerd runs with `restrict_oom_score_adj` and without AppArmor.
+- Docker's `/sys` is read-only, and in a user namespace the kernel allows only
+  read-only `sysfs` mounts. containerd calls runc through the agent
+  (`agent/runc.go`), which marks the `sysfs` mounts of containers read-only.
+- `/dev/kmsg` links to `/dev/null`, so the kubelet's OOM watcher starts. OOM
+  kills still show up as `OOMKilled` in the pod status.
+
+## Capabilities instead
+
+An alternative that keeps Docker's seccomp profile: capabilities instead of a
+user namespace.
+
+```text
+--cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_RESOURCE --cap-add SYS_PTRACE --security-opt apparmor=unconfined
+```
+
+Then the agent remounts `/sys/fs/cgroup` and `/proc/sys` read-write and calls
+runc with `--no-new-keyring --no-pivot`, because the profile blocks `keyctl`
+and `pivot_root`. `CAP_SYS_ADMIN` is close to root, though. `--privileged`
+still works, too. Real isolation from the host needs rootless Docker or
+Podman.
+
+## Images of the node
+
+The node image also brings the images that every join needs: pause,
+kube-proxy, flannel and CoreDNS. The `images` stage of `node/Dockerfile` takes
+the list from the addon manifests in `k8s/tabernetes/addons/` and the pause
+image from containerd, so an update needs no extra step. The agent serves them
+to containerd from a read-only registry on 127.0.0.1
+(`node/agent/imagemirror.go`); every other image comes from its registry as
+before. Downloads from the registries stalled now and then on Docker Desktop,
+and the join waited for the retries.

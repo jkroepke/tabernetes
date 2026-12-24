@@ -1,0 +1,24 @@
+# Limits
+
+- Wasm runs on one thread. The boot takes about 15 seconds. Everything shares
+  one CPU core.
+- A reload keeps the cluster, but not the nodes and pods of the last visit
+  (except the nodes of `join --keep`), and not what a pod wrote outside a
+  PersistentVolumeClaim. Another tab sees a new file in `~` after its next
+  reload.
+- The kubelet of a tab is not the real one. It runs at most 8 pods per tab.
+  Of the resources only the limits count: the memory and ephemeral storage of
+  the VM. Its volumes are ConfigMap, Secret, downwardAPI, projected, emptyDir
+  and PersistentVolumeClaim (of the StorageClass `standard`); the files of the
+  first ones are read once when the pod starts, so a change of a ConfigMap
+  does not reach a running pod. A pod that asks for another volume gets an
+  `Unsupported` warning event and starts without it. `kubectl logs
+  --previous` keeps the last run of each container.
+- Pods in the tab run `linux/386` images only, with at most 2 GiB of RAM.
+- Between pods only TCP and DNS work: no UDP, no NodePorts, no
+  `sessionAffinity`. Pods reach the outside only with HTTP on port 80.
+- `kubectl exec`, `logs` and `port-forward` to a joined node go through the
+  WebRTC tunnel to its kubelet. The apiserver cannot reach pod or service IPs,
+  so service proxy URLs do not work.
+- WebRTC needs a port forward or TURN when both sides sit behind NAT, and
+  there is no TURN server. See [Joining nodes](Joining%20Nodes#where-the-node-runs).
