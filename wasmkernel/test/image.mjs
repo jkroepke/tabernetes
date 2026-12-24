@@ -1,5 +1,5 @@
 // An image that test/pull.sh fetched, as the tests need it: the layers as indexed tar files
-// (like the store of web/src/layers.js) and the root file system of web/src/rootfs.js.
+// (like the store of web/src/layers.js).
 // Node.js only.
 import fs from "node:fs";
 import path from "node:path";
@@ -73,4 +73,4 @@ export function loadImage(dir, o = {}) {
   return { manifest, config: config.config ?? {}, layers, indexes, stats };
 }
 
-export { rootTree, tabfsRoot } from "./pod.mjs";
+export { tabfsRoot } from "./pod.mjs";

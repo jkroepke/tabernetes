@@ -12,7 +12,7 @@ set -eu
 
 LINUX_REPO="${LINUX_REPO:-https://github.com/jkroepke/linux}"
 # branch tabernetes/7.4-wasm
-LINUX_COMMIT=${LINUX_COMMIT:-19448b861effe052a6e93a7109550e5640050745}
+LINUX_COMMIT=${LINUX_COMMIT:-bd05c3c16ed15e2aa553e00b869db25cf740969b}
 LLVM="${LLVM:--20}"
 BINARYEN_VERSION=134.0.0
 BINARYEN_INTEGRITY=sha512-iKmXcktGAG8SaA5fO89u/d+c4CI5cFttwa1jy092kLMaRsleMssPWa5cTDlc39iNVd5gzA+nv+ssqzR1eVUeJQ==
@@ -53,7 +53,7 @@ cp "$work/linux/vmlinux.wasm" "$here/dist/vmlinux.wasm"
 # the kernel has a copy of the contract with the CPU
 cmp "$work/linux/arch/wasm/include/asm/a64_cpu.h" "$here/cpu/include/a64_cpu.h" ||
 	echo "warning: a64_cpu.h of the kernel differs from cpu/include/a64_cpu.h" >&2
-# the 9p server and the network of v86 for the host (host/v86.mjs), without the debug code
+# the network adapter of v86 for the host (host/v86.mjs), without the debug code
 if [ -n "${V86_DIR:-}" ]; then
 	node "$here/host/bundle.mjs" "$V86_DIR" "$here/dist/v86-host.mjs"
 fi

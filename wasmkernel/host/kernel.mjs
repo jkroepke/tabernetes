@@ -30,7 +30,7 @@ const DEAD = { dead: true };
  * @param {object} [o.snapshot] start from it instead of a boot: the system call returns 1.
  *   It fits the vmlinux and the memory size that made it; cmdline and initrd are in it.
  * @param {Array<Function>} [o.devices] each is called with {memory, raise(irq)} and returns
- *   the imports of its driver (module "host"); see p9.mjs, net.mjs, blk.mjs
+ *   the imports of its driver (module "host"); see tabfs.mjs, net.mjs, podline.mjs
  */
 export async function boot(o) {
   const ramPages = Math.ceil(o.memory / PAGE);

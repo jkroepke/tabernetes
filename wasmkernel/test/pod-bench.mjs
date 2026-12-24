@@ -13,13 +13,13 @@
 // READ     sync (default: pread into the pages, like an OPFS sync access handle), memory, async
 // PREWARM  1: boot a VM and run the "warm" command of init before round 0, as a tab does at
 //          its prompt; round 0 is then the first pod of a tab
-// ARCH     386 (default: the i386 kernel with the CPU of v86, host/kernel-i386.mjs) or arm64 (host/kernel.mjs)
 // JITSTAT  1: the counters of the JIT per round, 2: also instructions that were not compiled
-// MTU, CMDLINE, MOUNT (9p|tabfs|erofs, see tabfs.mjs and blk.mjs), PROF=x.cpuprofile [PROFROUND=n]
+// CPU      another a64-cpu.wasm; JIT=0, JIT_THRESHOLD
+// MTU, CMDLINE, PROF=x.cpuprofile [PROFROUND=n]
 import fs from "node:fs";
 import path from "node:path";
 import { v86lib } from "../host/v86.mjs";
-import { loadImage, rootTree, tabfsRoot } from "./image.mjs";
+import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles } from "./pod.mjs";
 import { workloads } from "./workloads.mjs";
 
@@ -34,8 +34,6 @@ const lib = !env.V86_SRC && fs.existsSync(bundle) ? await import(bundle) : await
 const image = loadImage(path.join(env.IMAGES, imageName), { read: env.READ });
 const init = fs.readFileSync(env.INIT);
 const conf = podConfig(wl);
-let root;
-if (env.MOUNT === "erofs") root = (await import("./erofs-root.mjs")).erofsRoot(image, podFiles(conf), { read: env.READ });
 
 // CPU time of the main thread and of the process (Linux)
 const schedstat = `/proc/self/task/${process.pid}/schedstat`;
@@ -43,24 +41,14 @@ const cpu = () => { try { return Number(fs.readFileSync(schedstat, "utf8").split
 const pcpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
 
 const tc = performance.now();
-const arm64 = env.ARCH === "arm64";
-const { boot } = await import(arm64 ? "../host/kernel.mjs" : "../host/kernel-i386.mjs");
 const kernel = {
-  ...(arm64 ? { cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))), jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0) }
-    : { v86: await WebAssembly.compile(fs.readFileSync(path.join(dist, "v86-user.wasm"))) }),
+  cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))), jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0),
   vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))),
 };
 const compile = performance.now() - tc;
 
 function make(extra = {}) {
-  let fs9p, tab;
-  if (env.MOUNT === "tabfs") tab = tabfsRoot(image, podFiles(conf));
-  else if (!root) {
-    const { tree, storage } = rootTree(image, podFiles(conf));
-    fs9p = new lib.FS(storage);
-    fs9p.load_from_json(tree.v86());
-  }
-  return startPod({ boot, kernel, init, lib, fs: fs9p, root, tabfs: tab, mtu: env.MTU ? Number(env.MTU) : undefined, cmdline: env.CMDLINE, ...extra });
+  return startPod({ kernel, init, lib, tabfs: tabfsRoot(image, podFiles(conf)), mtu: env.MTU ? Number(env.MTU) : undefined, cmdline: env.CMDLINE, ...extra });
 }
 
 let prewarm;
@@ -107,19 +95,16 @@ for (let i = 0; i < Number(rounds); i++) {
   r.cpu = cpu() - c0;
   r.pcpu = pcpu() - p0;
   if (profiler && i === profRound) fs.writeFileSync(env.PROF, JSON.stringify((await profiler.post("Profiler.stop")).profile));
-  const user = arm64 ? pod.vm.icount : new Uint32Array(pod.vm.memory.buffer, 664, 1)[0];
-  r.minstr = user / 1e6;
-  r.p9 = pod.stats.p9.requests; r.p9ms = pod.stats.p9.ms; r.p9later = pod.stats.p9.later;
-  r.blk = pod.stats.blk?.requests; r.blkms = pod.stats.blk?.ms;
-  r.tab = pod.stats.tabfs?.reads; r.tabms = pod.stats.tabfs?.ms; r.tabstores = pod.stats.tabfs?.stores;
+  r.minstr = pod.vm.icount / 1e6;
+  r.tab = pod.stats.tabfs.reads; r.tabms = pod.stats.tabfs.ms; r.tabstores = pod.stats.tabfs.stores;
   r.reads = image.stats.reads; r.readMB = image.stats.bytes / 1048576; r.readms = image.stats.ms;
   r.switches = pod.vm.stats.switches; r.modules = pod.vm.stats.modules;
   results.push(r);
   const f = (v, d = 0) => (v === undefined ? "-" : v.toFixed(d));
   console.log(`${workload} round ${i}: ready ${f(r.ready)} ms, started ${f(r.started)} ms, done ${f(r.done)} ms, total ${f(r.total)} ms, cpu ${f(r.cpu)} ms, process ${f(r.pcpu)} ms, ` +
-    `${f(r.minstr, 1)}M user instr, 9p ${f(r.p9)} calls ${f(r.p9ms, 1)} ms (${f(r.p9later)} later), blk ${f(r.blk)} calls ${f(r.blkms, 1)} ms, tabfs ${f(r.tab)} reads ${f(r.tabms, 1)} ms ${f(r.tabstores)} stores, layer reads ${f(r.reads)} ${f(r.readMB, 1)} MiB ${f(r.readms, 1)} ms, ${r.switches} switches, ${r.modules} JIT modules`);
+    `${f(r.minstr, 1)}M user instr, tabfs ${f(r.tab)} reads ${f(r.tabms, 1)} ms ${f(r.tabstores)} stores, layer reads ${f(r.reads)} ${f(r.readMB, 1)} MiB ${f(r.readms, 1)} ms, ${r.switches} switches, ${r.modules} JIT modules`);
   if (env.TYPES) console.log(JSON.stringify(pod.stats));
-  if (env.JITSTAT && arm64) {
+  if (env.JITSTAT) {
     const st = (k) => pod.vm.cpu.a64_jit_stat(k) >>> 0;
     console.log(`jit: ${st(0)} modules, ${st(1)} bytes, ${st(3)} calls, ${st(4)} bails, ${(st(5) / 1024).toFixed(1)}M instr in modules`);
     if (env.JITSTAT === "2") { const u = []; for (let k = 1000; k < 1064; k++) if (st(k)) u.push(st(k).toString(16).padStart(8, "0")); console.log("not compiled: " + u.join(" ")); }

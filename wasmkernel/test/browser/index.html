@@ -5,7 +5,6 @@
 // &read=opfs|memory|blob        layers in OPFS with read-only sync access handles (as tabernetes
 //                               keeps them), in memory, or OPFS files read as Blobs (promises)
 // &prewarm=1                    a VM that runs "warm" of init and is thrown away before round 0
-// &arch=arm64                  the 64-bit kernel with the arm64 CPU (dist/a64-cpu.wasm) instead of i386 with the CPU of v86
 // &keep=1                       the last pod stays (to look at the memory of the tab)
 // The result is window.result: {compile, rounds: [...], log}.
 const q = new URLSearchParams(location.search);
@@ -14,9 +13,8 @@ const log = [];
 const say = (s) => { log.push(s); console.log(s); };
 try {
   const t0 = performance.now();
-  const arm64 = q.get("arch") === "arm64";
   const [cpu, vmlinux, init] = await Promise.all([
-    WebAssembly.compileStreaming(fetch(arm64 ? "/dist/a64-cpu.wasm" : "/dist/v86-user.wasm")), WebAssembly.compileStreaming(fetch("/dist/vmlinux.wasm")),
+    WebAssembly.compileStreaming(fetch("/dist/a64-cpu.wasm")), WebAssembly.compileStreaming(fetch("/dist/vmlinux.wasm")),
     fetch("/init").then((r) => r.arrayBuffer()),
   ]);
   const compile = performance.now() - t0;
@@ -26,7 +24,7 @@ try {
     const w = new Worker("worker.mjs", { type: "module" });
     w.onerror = (e) => reject(new Error(e.message));
     w.onmessage = ({ data }) => { if (data.progress) say(data.progress); else if (data.error) reject(new Error(data.error)); else resolve({ ...data, worker: w }); };
-    w.postMessage({ cpu, arm64, vmlinux, init, ...opts, ...o });
+    w.postMessage({ cpu, vmlinux, init, ...opts, ...o });
   });
   let rounds = [], prewarm;
   if (!each) ({ rounds, prewarm } = await run({}));

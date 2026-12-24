@@ -11,6 +11,7 @@
 // CACHE   directory for manifests and blobs (default: $TMPDIR/tabernetes-registry)
 // PORT    default 8079
 // OUTSIDE_PORT  80: the same server there too, for pods that fetch http://<x>.localhost/outside
+// REGISTRY  a pull-through mirror that needs no token (default: Docker Hub)
 // DELAY   ms that every request of the registry waits (a slow link)
 import http from "node:http";
 import fs from "node:fs";
@@ -47,6 +48,7 @@ const page = (runtime) => `<!doctype html>
 const wasmSize = () => 0;
 
 // --- the registry: one curl per blob or manifest that is not in the cache ---
+const hub = env.REGISTRY ?? "https://registry-1.docker.io";
 const tokens = new Map(); // repo -> {token, until}
 function token(repo) {
   const t = tokens.get(repo);
@@ -61,8 +63,8 @@ function upstream(repo, kind, ref, file) {
   if (!fetching.has(file)) {
     fetching.set(file, new Promise((resolve) => {
       const part = `${file}.${process.pid}.part`;
-      const c = spawn("curl", ["-sSL", "-m", "600", "-o", part, "-D", part + ".h", "-w", "%{http_code}", "-H", `Authorization: Bearer ${token(repo)}`, "-H", `Accept: ${ACCEPT}`,
-        `https://registry-1.docker.io/v2/${repo}/${kind}/${ref}`]);
+      const c = spawn("curl", ["-sSL", "-m", "600", "-o", part, "-D", part + ".h", "-w", "%{http_code}", ...(env.REGISTRY ? [] : ["-H", `Authorization: Bearer ${token(repo)}`]), "-H", `Accept: ${ACCEPT}`,
+        `${hub}/v2/${repo}/${kind}/${ref}`]);
       let code = "";
       c.stdout.on("data", (d) => (code += d));
       c.on("close", () => {

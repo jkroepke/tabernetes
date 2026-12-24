@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // What a root file system of a pod must do, checked from inside: fs.test.mjs runs it as the
-// container of a pod, on 9p and on tabfs, and compares. One line per check: "ok <name>" or
+// container of a pod. One line per check: "ok <name>" or
 // "FAIL <name>: ...", then "image <hash> <entries>" (the tree of the image as stat, readlink
 // and read see it) and "fstest done".
 //   zig cc -target aarch64-linux-musl -static -O2 -o fstest fstest.c

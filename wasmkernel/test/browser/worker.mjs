@@ -1,7 +1,7 @@
 // The worker of the pods of the page (index.html): it has the image layers (OPFS, as tabernetes
 // keeps them) and runs the pods one after the other on the wasm kernel.
 import * as lib from "/dist/v86-host.mjs";
-import { startPod, podConfig, podFiles, rootTree } from "../pod.mjs";
+import { startPod, podConfig, podFiles, tabfsRoot } from "../pod.mjs";
 import { workloads } from "../workloads.mjs";
 
 // the layers of an image: fetched once into OPFS, then read like layers.js of tabernetes does
@@ -48,14 +48,8 @@ onmessage = async ({ data: d }) => {
     const image = await loadImage(imageName, d.read);
     postMessage({ progress: `image ${imageName}: ${image.indexes.length} layers ready in ${(performance.now() - t).toFixed(0)} ms (${(image.stats.fetched / 1048576).toFixed(0)} MiB fetched)` });
     const conf = podConfig(wl), init = new Uint8Array(d.init);
-    const { boot } = await import(d.arm64 ? "../../host/kernel.mjs" : "../../host/kernel-i386.mjs");
-    const kernel = d.arm64 ? { cpu: d.cpu, vmlinux: d.vmlinux } : { v86: d.cpu, vmlinux: d.vmlinux };
-    const make = () => {
-      const { tree, storage } = rootTree(image, podFiles(conf));
-      const fs = new lib.FS(storage);
-      fs.load_from_json(tree.v86());
-      return startPod({ boot, kernel, init, lib, fs });
-    };
+    const kernel = { cpu: d.cpu, vmlinux: d.vmlinux };
+    const make = () => startPod({ kernel, init, lib, tabfs: tabfsRoot(image, podFiles(conf)) });
     let prewarm;
     if (d.prewarm) {
       const t = performance.now();
@@ -80,12 +74,12 @@ onmessage = async ({ data: d }) => {
       }
       r.done = performance.now() - pod.times.go;
       r.total = performance.now() - t0;
-      r.p9 = pod.stats.p9.requests; r.p9ms = pod.stats.p9.ms; r.p9later = pod.stats.p9.later;
+      r.tab = pod.stats.tabfs.reads; r.tabms = pod.stats.tabfs.ms; r.tablater = pod.stats.tabfs.later;
       r.reads = image.stats.reads; r.readMB = image.stats.bytes / 1048576; r.readms = image.stats.ms;
       r.switches = pod.vm.stats.switches; r.idles = pod.vm.stats.idles; r.yields = pod.vm.stats.yields; r.modules = pod.vm.stats.modules;
       rounds.push(r);
       const f = (v) => v.toFixed(0);
-      postMessage({ progress: `${d.wl} round ${d.first ?? i}: ready ${f(r.ready)} ms, started ${f(r.started)} ms, done ${f(r.done)} ms, total ${f(r.total)} ms, 9p ${r.p9} calls ${r.p9ms.toFixed(1)} ms (${r.p9later} later), layer reads ${r.reads} ${r.readMB.toFixed(1)} MiB ${r.readms.toFixed(1)} ms, ${r.switches} switches, ${r.idles} idles, ${r.yields} yields` });
+      postMessage({ progress: `${d.wl} round ${d.first ?? i}: ready ${f(r.ready)} ms, started ${f(r.started)} ms, done ${f(r.done)} ms, total ${f(r.total)} ms, tabfs ${r.tab} reads ${r.tabms.toFixed(1)} ms (${r.tablater ?? 0} later), layer reads ${r.reads} ${r.readMB.toFixed(1)} MiB ${r.readms.toFixed(1)} ms, ${r.switches} switches, ${r.idles} idles, ${r.yields} yields` });
     }
     postMessage({ rounds, prewarm });
   } catch (e) { postMessage({ error: String(e?.stack ?? e) }); }

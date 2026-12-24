@@ -1,17 +1,16 @@
 #!/usr/bin/env node
 // The wasm kernel (64-bit, linux/arm64 user programs on a64-cpu.wasm) against the pod VM of
-// today (the i386 kernel of tabernetes in full-system v86) and against the first wasm kernel
-// (wasm32, linux/386 user programs on v86), with the same initramfs: a static busybox and
+// today (the i386 kernel of tabernetes in full-system v86), with
+// the same initramfs: a static busybox and
 // user/kbench.c. Node.js 24+.
 //
 //   bench.mjs [rounds]              alternating rounds in new processes, prints medians
-//   bench.mjs one a64|i386|v86      one run, prints JSON
+//   bench.mjs one a64|v86      one run, prints JSON
 //
 // BUSYBOX          static linux/arm64 busybox
-// BUSYBOX_386      static linux/386 busybox (for i386 and v86)
+// BUSYBOX_386      static linux/386 busybox (side v86)
 // WASMKERNEL_DIST  directory with vmlinux.wasm and a64-cpu.wasm (default ../dist)
-// I386_DIST        directory with the vmlinux.wasm of the i386 kernel (side i386)
-// V86_DIR          checkout of jkroepke/v86 with build/v86.wasm, build/libv86.mjs, build/v86-user.wasm
+// V86_DIR          checkout of jkroepke/v86 with build/v86.wasm, build/libv86.mjs
 // VMLINUX          vmlinux of a tabernetes release (vm/vmlinux of tabernetes.tar.gz; side v86)
 // ZIG              the cross compiler of kbench.c (default "python3 -m ziglang")
 // BENCH_KERNEL=1  only the steps that measure the kernel (one side: print JSON and compare by hand)
@@ -102,15 +101,6 @@ const sides = {
       const { boot } = await import("../host/kernel.mjs");
       const files = { cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")) };
       const initrd = initramfs("arm64");
-      return kernel({ boot, files, initrd }, marks(performance.now()));
-    },
-  },
-  i386: {
-    name: "wasm kernel, i386", have: () => env.BUSYBOX_386 && env.I386_DIST && v86dir,
-    async run() {
-      const { boot } = await import("../host/kernel-i386.mjs");
-      const files = { v86: fs.readFileSync(path.join(v86dir, "build/v86-user.wasm")), vmlinux: fs.readFileSync(path.join(env.I386_DIST, "vmlinux.wasm")) };
-      const initrd = initramfs("386");
       return kernel({ boot, files, initrd }, marks(performance.now()));
     },
   },

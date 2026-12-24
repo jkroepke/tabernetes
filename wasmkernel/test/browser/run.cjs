@@ -44,7 +44,7 @@ function rss() {
   }
   for (const v of queries) {
     const first = res[v].map((r) => r.rounds[0]), later = res[v].flatMap((r) => r.rounds.slice(1));
-    const line = (name, a) => `${name} (${a.length}): ` + ["ready", "started", "done", "total", "p9ms", "readms", "switches", "idles", "yields"].map((k) => `${k} ${med(a.map((x) => x[k])).toFixed(k.endsWith("ms") ? 1 : 0)}`).join("  ");
+    const line = (name, a) => `${name} (${a.length}): ` + ["ready", "started", "done", "total", "tabms", "readms", "switches", "idles", "yields"].map((k) => `${k} ${med(a.map((x) => x[k])).toFixed(k.endsWith("ms") ? 1 : 0)}`).join("  ");
     console.log(`${v || "default"}: compile ${med(res[v].map((r) => r.compile)).toFixed(0)} ms${process.env.RSS ? `, renderer RSS ${med(res[v].map((r) => r.rss)).toFixed(0)} MiB` : ""}\n  ${line("first pod", first)}\n  ${line("later pods", later)}`);
   }
 })();

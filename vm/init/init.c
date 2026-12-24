@@ -8,8 +8,8 @@
 // pods (web/src/vmworker.js). The page then sends "go <unix time in ms>
 // <random bytes in hex>" on ttyS1. A restored VM has the clock and the random
 // numbers of the saved one, so init sets both first. Then it mounts the root
-// file system of the pod over 9p, with the pod as /.tabernetes/config.json,
-// sets up eth0 and makes the 9p file system the root.
+// file system of the pod (9p in v86, tabfs on the wasm kernel), with the pod
+// as /.tabernetes/config.json, sets up eth0 and makes it the root.
 //
 // The VM is the sandbox of the pod, and init is what containerd and runc are
 // for its containers. A pod with one container has the image as its root; a
@@ -97,7 +97,7 @@ static int control = -1; // ttyS1
 // The kernel of the pod is the i386 kernel in v86 (the line to the page is
 // the second serial port, the root file system comes over virtio), or Linux
 // compiled to WebAssembly (wasmkernel/: a second terminal of the host, and
-// 9p by calls of the host).
+// tabfs, a file system of that kernel).
 static int wasm_kernel(void) {
   static int is = -1;
   if (is < 0) is = access("/dev/ttyS1", F_OK) < 0 && access("/dev/hvc1", F_OK) == 0;
@@ -1876,16 +1876,16 @@ static int stage0(void) {
   if (add_entropy(seed) < 0) return -1;
 
   mkdir(NEW_ROOT, 0755);
-  // cache=loose: only the guest changes the files, it may keep them.
-  // ignoreqv: v86 sends version 0 in the qid of every file, and Linux reads
-  // and writes such files without the page cache, one 9p request per read
-  // call. With the page cache, a file is read once and with readahead.
-  const char *opts = wasm_kernel() ? "trans=wasm,version=9p2000.L,cache=loose,ignoreqv,msize=262144"
-                                   : "trans=virtio,version=9p2000.L,cache=loose,ignoreqv,msize=262144";
-  // The wasm kernel has a file system of its own for the root (tabfs: the
-  // metadata of the image is in the kernel, only file data comes from the
-  // host), when the host has an index for it; else 9p as in v86.
-  if (!wasm_kernel() || mount(ROOT_TAG, NEW_ROOT, "tabfs", 0, "index=0") < 0) {
+  if (wasm_kernel()) {
+    // tabfs: the metadata of the image is in the kernel, only file data
+    // comes from the host
+    if (mount(ROOT_TAG, NEW_ROOT, "tabfs", 0, "index=0") < 0) return fail("mount tabfs: %s", errtext(errno));
+  } else {
+    // cache=loose: only the guest changes the files, it may keep them.
+    // ignoreqv: v86 sends version 0 in the qid of every file, and Linux reads
+    // and writes such files without the page cache, one 9p request per read
+    // call. With the page cache, a file is read once and with readahead.
+    const char *opts = "trans=virtio,version=9p2000.L,cache=loose,ignoreqv,msize=262144";
     if (mount(ROOT_TAG, NEW_ROOT, "9p", 0, opts) < 0) return fail("mount 9p: %s", errtext(errno));
   }
   if (load_config(NEW_ROOT "/.tabernetes/config.json") < 0) return -1;

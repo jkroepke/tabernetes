@@ -1,6 +1,6 @@
-// The root file system of a pod, checked from inside by user/fstest.c: on tabfs
-// (host/tabfs.mjs) and on 9p as the reference, with the same image; both must see the same
-// tree of the image. Skipped without its files:
+// The root file system of a pod (tabfs, host/tabfs.mjs), checked from inside by user/fstest.c.
+// Its tree of the image must be the one that web/src/rootfs.js merges from the layers for the
+// pods in v86. Skipped without its files:
 //   FSTEST   zig cc -target aarch64-linux-musl -static -O2 user/fstest.c
 //   INIT     vm/init of tabernetes for linux/arm64
 //   IMAGES   directory with the images of test/pull.sh (nginx)
@@ -8,8 +8,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boot } from "../host/kernel.mjs";
-import { loadImage, rootTree, tabfsRoot } from "./image.mjs";
+import { Tree } from "../../web/src/rootfs.js";
+import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 
 const env = process.env;
@@ -17,47 +17,65 @@ const dist = env.WASMKERNEL_DIST ?? path.join(import.meta.dirname, "../dist");
 const skip = ["FSTEST", "INIT", "IMAGES"].filter((n) => !env[n]).map((n) => n + " is not set").join(", ") || false;
 const lib = skip ? null : await import(path.join(dist, "v86-host.mjs"));
 
-async function run(mount, read) {
+const DIRS = ["/etc", "/usr/lib", "/usr/sbin", "/var"];
+
+async function run(read) {
   const kernel = { cpu: await WebAssembly.compile(fs.readFileSync(path.join(dist, "a64-cpu.wasm"))), vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))) };
   const image = loadImage(path.join(env.IMAGES, "nginx"), { read });
-  const conf = podConfig({ args: ["/fstest.bin/init", "/etc", "/usr/lib", "/usr/sbin", "/var"], env: [PATH] });
-  const extra = { ...podFiles(conf), "fstest.bin/init": fs.readFileSync(env.FSTEST) };
-  let o;
-  if (mount === "tabfs") o = { tabfs: tabfsRoot(image, extra, 8 * 2 ** 30) };
-  else {
-    const { tree, storage } = rootTree(image, extra);
-    o = { fs: new lib.FS(storage) };
-    o.fs.load_from_json(tree.v86());
-  }
-  const pod = await startPod({ boot, kernel, init: fs.readFileSync(env.INIT), lib, memory: 192 << 20, cmdline: "console=hvc0 loglevel=4", ...o });
+  const conf = podConfig({ args: ["/fstest.bin/init", ...DIRS], env: [PATH] });
+  const files = podFiles(conf);
+  const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), lib, memory: 192 << 20, cmdline: "console=hvc0 loglevel=4",
+    tabfs: tabfsRoot(image, { ...files, "fstest.bin/init": fs.readFileSync(env.FSTEST) }, 8 * 2 ** 30) });
   await pod.go();
   const exit = await pod.wait("exit", (l) => l.startsWith("exit 0 ") || l.startsWith("halt "), 110000);
   const out = pod.console();
   pod.vm.halt();
-  return { exit, out, stats: pod.stats, image: out.match(/^image (\w+ \d+)/m)?.[1], ok: [...out.matchAll(/^ok (\w+)/gm)].map((m) => m[1]) };
+  return { exit, out, stats: pod.stats, files, image: out.match(/^image (\w+ \d+)/m)?.[1], ok: [...out.matchAll(/^ok (\w+)/gm)].map((m) => m[1]) };
+}
+
+// what visit() of fstest.c computes, over the tree that rootfs.js makes: the sum of an FNV
+// hash of every entry (path, mode, owner, time, link target, data)
+async function reference(files) {
+  const image = loadImage(path.join(env.IMAGES, "nginx"), {}), tree = new Tree(), enc = new TextEncoder();
+  for (const [id, entries] of image.indexes) { tree.addLayer(id, entries); tree.layer++; }
+  for (const [p, data] of Object.entries(files)) tree.set(p, { uid: 0, gid: 0, mtime: 0, mode: 0o100644, size: enc.encode(data).length, data: enc.encode(data) });
+  let hi, lo, sum = 0n, n = 0;
+  const mix = (b) => {
+    for (let i = 0; i < b.length; i++) {
+      const x = (lo ^ b[i]) >>> 0, l = x * 0x1b3; // the prime is 2^40 + 0x1b3
+      hi = (hi * 0x1b3 + Math.floor(l / 2 ** 32) + ((x << 8) >>> 0)) >>> 0;
+      lo = l >>> 0;
+    }
+  };
+  const mixn = (v) => mix(new Uint8Array(new BigUint64Array([BigInt(v)]).buffer));
+  for (const [p, e] of tree.files) {
+    if (!DIRS.some((d) => ("/" + p + "/").startsWith(d + "/"))) continue;
+    n++;
+    [hi, lo] = [1469598103934665603n >> 32n, 1469598103934665603n & 0xffffffffn].map(Number);
+    mix(enc.encode("/" + p));
+    mixn(e.mode); mixn(e.uid); mixn(e.gid);
+    if (!e.data) mixn(e.mtime);
+    if (e.target !== undefined) mix(enc.encode(e.target));
+    else if (e.size !== undefined) {
+      mixn(e.size);
+      const at = e.key?.lastIndexOf(":");
+      mix(e.data ?? await image.layers.get(e.key.slice(0, at)).read(Number(e.key.slice(at + 1)), e.size));
+    }
+    sum += BigInt(hi) << 32n | BigInt(lo);
+  }
+  return `${BigInt.asUintN(64, sum).toString(16).padStart(16, "0")} ${n}`;
 }
 
 const CHECKS = ["new_file", "image_file", "truncate_sparse", "links", "rename_open", "dirs", "shared_mmap", "exec_file", "direct", "notify", "locks", "specials", "df", "big"];
-let reference;
-
-test("9p: the reference", { skip, timeout: 120000 }, async () => {
-  const r = await run("9p");
-  reference = r.image;
-  assert.match(r.out, /fstest (done|FAILED)/, r.out.slice(-3000));
-  // what 9p of v86 does not do stays visible in the output, but is no failure of this test
-  console.log(r.out.split("\n").filter((l) => /^(FAIL|image|statfs|fstest)/.test(l)).join("\n"));
-  assert.ok(r.image);
-});
 
 for (const read of ["sync", "async"]) {
   test(`tabfs, layer reads ${read}`, { skip, timeout: 120000 }, async () => {
-    const r = await run("tabfs", read);
+    const r = await run(read);
     assert.equal(r.exit, "exit 0 0", r.out.slice(-3000));
     assert.doesNotMatch(r.out, /FAIL|WARNING|BUG:|Call Trace/, r.out.slice(-3000));
     assert.deepEqual(r.ok, CHECKS);
     assert.match(r.out, /statfs: 8192 MiB/);
-    if (reference) assert.equal(r.image, reference, "the tree of the image as 9p shows it");
-    assert.equal(r.stats.p9.requests, 0);
+    assert.equal(r.image, await reference(r.files), "the tree of the image as web/src/rootfs.js merges it");
     assert.ok(r.stats.tabfs.stores > 1000 && r.stats.tabfs.loads > 1000, JSON.stringify(r.stats.tabfs));
     if (read === "async") assert.ok(r.stats.tabfs.later > 10);
     console.log(r.out.split("\n").filter((l) => /^(image|statfs|fstest)/.test(l)).join("\n"), JSON.stringify(r.stats.tabfs));
@@ -92,7 +110,7 @@ test("tabfs: whiteouts, hard links, the tree of a volume", { skip, timeout: 1200
   const keep = new Uint8Array(10000).fill(113);
   root.mounts.push([filesIndex({ "": { mode: 0o040770, uid: 5, gid: 6 }, old: { mode: 0o100644, data: "o" }, x: { mode: 0o100600, uid: 3, data: "xx" }, keep: { mode: 0o100644, data: keep } })]);
   const exported = [];
-  const pod = await startPod({ boot, kernel, init: fs.readFileSync(env.INIT), lib, memory: 192 << 20, cmdline: "console=hvc0 loglevel=4",
+  const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), lib, memory: 192 << 20, cmdline: "console=hvc0 loglevel=4",
     tabfs: { ...root, // the data is read at once: a file that is deleted later takes its pages along
       onExport: (id, entries) => exported.push({ id, entries, changed: new Set(pod.tabfs.changed), data: new Map(entries.filter((e) => (e.mode & 0o170000) === 0o100000).map((e) => [e.path, pod.tabfs.file(e)])) }) } });
   await pod.go();

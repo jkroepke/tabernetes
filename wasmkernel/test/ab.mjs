@@ -2,7 +2,7 @@
 // Alternating runs of pod-bench.mjs with different environments, each run a new process, and
 // the medians of what the runs printed.
 //   ab.mjs <repetitions> <workload> <rounds> <name>[:KEY=value[,KEY=value...]] ...
-// Example: ab.mjs 5 nginx 4 9p erofs:MOUNT=erofs,INIT=/tmp/init-erofs
+// Example: ab.mjs 5 nginx 4 base new:CPU=/tmp/a64-cpu.wasm
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
@@ -20,7 +20,7 @@ for (let i = 0; i < Number(reps); i++) {
   }
 }
 const median = (a) => { a = a.filter((v) => typeof v === "number").sort((x, y) => x - y); return a.length ? a[Math.floor((a.length - 1) / 2)] : NaN; };
-const keys = ["ready", "started", "done", "total", "cpu", "pcpu", "p9", "p9ms", "blk", "blkms", "reads", "readms", "switches"];
+const keys = ["ready", "started", "done", "total", "cpu", "pcpu", "tab", "tabms", "tabstores", "reads", "readms", "switches"];
 const row = (name, what, rs) => console.log(`${name.padEnd(12)} ${what.padEnd(6)} ` + keys.map((k) => `${k} ${median(rs.map((r) => r?.[k])).toFixed(k.endsWith("ms") ? 1 : 0)}`).join("  "));
 for (const [name, rs] of runs) {
   row(name, "first", rs.map((r) => r.first));

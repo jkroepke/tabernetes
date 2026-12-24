@@ -5,12 +5,11 @@
 //   app.mjs <directory of pull.sh> [--mem MiB] [--http port[/path]] [--until regex] [--env K=V]
 //           [--file path=host file] [--time s] [command args ...]     (default: entrypoint and cmd)
 //
-// WASMKERNEL_DIST, INIT, V86_DIR, MOUNT as in pod-bench.mjs; JIT=0, JIT_THRESHOLD; PROF=x.cpuprofile
+// WASMKERNEL_DIST, INIT, V86_DIR as in pod-bench.mjs; JIT=0, JIT_THRESHOLD; PROF=x.cpuprofile
 import fs from "node:fs";
 import path from "node:path";
 import { v86lib } from "../host/v86.mjs";
-import { boot } from "../host/kernel.mjs";
-import { loadImage, rootTree, tabfsRoot } from "./image.mjs";
+import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 
 const env = process.env, here = import.meta.dirname;
@@ -35,15 +34,7 @@ const kernel = {
 };
 const pc = podConfig(wl);
 const extra = { ...podFiles(pc), ...Object.fromEntries(o.file.map((f) => { const i = f.indexOf("="); return [f.slice(0, i), fs.readFileSync(f.slice(i + 1))]; })) };
-const tTree = performance.now();
-let fs9p, tab;
-if (env.MOUNT === "tabfs") tab = tabfsRoot(loadImage(dir, {}), extra);
-else {
-  const { tree, storage } = rootTree(loadImage(dir, {}), extra);
-  fs9p = new lib.FS(storage);
-  fs9p.load_from_json(tree.v86());
-}
-const treeMs = performance.now() - tTree;
+const root = tabfsRoot(loadImage(dir, {}), extra);
 let profiler;
 if (env.PROF) {
   const insp = await import("node:inspector/promises");
@@ -53,7 +44,7 @@ if (env.PROF) {
   await profiler.post("Profiler.setSamplingInterval", { interval: 500 });
   await profiler.post("Profiler.start");
 }
-const pod = await startPod({ boot, kernel, init: fs.readFileSync(env.INIT), lib, fs: fs9p, tabfs: tab, memory: Number(o.mem) << 20, cmdline: env.CMDLINE });
+const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), lib, tabfs: root, memory: Number(o.mem) << 20, cmdline: env.CMDLINE });
 const t0 = performance.now();
 let main0 = 0;
 try { main0 = Number(fs.readFileSync(`/proc/self/task/${process.pid}/schedstat`, "utf8").split(" ")[0]) / 1e9; } catch {}
@@ -67,7 +58,7 @@ const end = async (why) => {
   let main = 0;
   try { main = Number(fs.readFileSync(`/proc/self/task/${process.pid}/schedstat`, "utf8").split(" ")[0]) / 1e9 - main0; } catch {}
   const pu = process.cpuUsage();
-  console.log(`\n== ${why} after ${((performance.now() - t0) / 1000).toFixed(2)} s (CPU: main thread ${main.toFixed(2)} s, process ${((pu.user + pu.system) / 1e6).toFixed(2)} s), ${(pod.vm.icount / 1e6).toFixed(0)}M user instructions, ${s.modules} modules, ${s.switches} switches, 9p ${pod.stats.p9.requests} in ${pod.stats.p9.ms.toFixed(0)} ms, tabfs ${pod.stats.tabfs.reads ?? 0} reads ${pod.stats.tabfs.stores ?? 0} stores ${pod.stats.tabfs.loads ?? 0} loads in ${(pod.stats.tabfs.ms ?? 0).toFixed(0)} ms, tree ${treeMs.toFixed(0)} ms`);
+  console.log(`\n== ${why} after ${((performance.now() - t0) / 1000).toFixed(2)} s (CPU: main thread ${main.toFixed(2)} s, process ${((pu.user + pu.system) / 1e6).toFixed(2)} s), ${(pod.vm.icount / 1e6).toFixed(0)}M user instructions, ${s.modules} modules, ${s.switches} switches, tabfs ${pod.stats.tabfs.reads ?? 0} reads ${pod.stats.tabfs.stores ?? 0} stores ${pod.stats.tabfs.loads ?? 0} loads in ${(pod.stats.tabfs.ms ?? 0).toFixed(0)} ms`);
   if (env.JITSTAT) {
     const st = (k) => pod.vm.cpu.a64_jit_stat(k) >>> 0;
     console.log(`jit: ${st(0)} modules, ${st(1)} bytes, ${st(3)} calls, ${st(4)} bails, ${(st(5) / 1024).toFixed(1)}M instr in modules, all pages dropped ${st(6)} times, cold pages ${st(7)} times, code changed in ${st(8)} pages, ${st(9)} dropped`);

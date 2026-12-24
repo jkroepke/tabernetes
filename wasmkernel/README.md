@@ -10,8 +10,8 @@ wasm that V8 compiled, not as emulated instructions.
 
 It is our own port, not a copy of another one. The other ports of Linux to wasm run
 programs that were compiled to wasm; this one has the user ABI of arm64, so `linux/arm64`
-images run unchanged. The first version (wasm32, the i386 ABI, v86 as the CPU) is in the
-history of both repositories; `host/kernel-i386.mjs` still runs it.
+images run unchanged. The first version (wasm32, the i386 ABI, v86 as the CPU of user mode)
+is only in the history of both repositories; some tables below still have its numbers.
 
 ## Design
 
@@ -85,8 +85,8 @@ history of both repositories; `host/kernel-i386.mjs` still runs it.
 - **The console** is `/dev/hvc0` (`arch/wasm/kernel/console.c`).
 - **The configuration** is `allnoconfig` plus `arch/wasm/configs/pod.config`: what images
   need (threads, futexes, epoll, eventfd, signalfd, timerfd, inotify, memfd, unix, IPv4
-  and IPv6, namespaces, tmpfs, overlayfs, proc, sysfs, devtmpfs, devpts, seccomp), no
-  SMP, no cgroups; 9p, the network device and the other devices of a pod are below.
+  and IPv6, namespaces, tmpfs, proc, sysfs, devtmpfs, devpts, seccomp), no
+  SMP, no block layer, no cgroups; tabfs, the network device and the control line are below.
 
 ## Build and run
 
@@ -200,7 +200,7 @@ it like this, and `test/snapshot.test.mjs` starts three kernels from one snapsho
   `WebAssembly.Module` that the tab shares with the workers of its pods. The gain grows
   with what init does before the snapshot (stage 0 of `vm/init`).
 - **Not done:** a file format (the test keeps the snapshot as an object), devices (the
-  state of a driver in the host, such as the fids of 9p, is not in the memory: take the
+  state of a driver in the host, such as the pages that tabfs stored, is not in the memory: take the
   snapshot before the devices are used, or teach them to reconnect), user threads other
   than PID 1, and a build step that ships it. A snapshot fits one build of the kernel
   (table indexes of functions are in the memory) and one memory size.
@@ -211,7 +211,8 @@ it like this, and `test/snapshot.test.mjs` starts three kernels from one snapsho
 
 Profiles of the main thread (`PROF=` of `test/app.mjs` and `test/pod-bench.mjs`; the name
 section of `vmlinux.wasm` gives the functions), split by module: the kernel, the CPU with
-its compiled modules, JavaScript (the tree of the image, the 9p server, the host).
+its compiled modules, JavaScript (the host; the root file system was still the 9p server of
+v86 then, with the tree of the image in JavaScript).
 
 | workload | busy time | kernel | CPU and its modules | JavaScript | the largest parts of the kernel |
 |---|---|---|---|---|---|
@@ -241,15 +242,12 @@ Steps:
 - **ethtool for `eth0`** (`wasm_net`: driver name, link, six counters): mongod warned at
   every start that it cannot get the driver information of the interface.
 
-What `vmlinux.wasm` is made of (5.24 MB, 1.88 MB gzip; function bodies by the object that
-defines them): code 4.22 MB, data 0.57 MB, the names of the functions 0.42 MB. The code:
-networking 1.5 MB (`net/ipv4` 502 KiB, `net/core` 478, `net/ipv6` 336, netlink, ethtool,
-unix, packet), `fs` without its directories 431, `mm` 428, `lib` 254, `kernel` 230 and
-`kernel/sched` 157, the block layer 166 (with iomap and erofs ~200: only the comparison
-with erofs needs it), overlayfs 74, tty 67, proc 60, 9p with netfs 82, `arch/wasm` 17.
-`WebAssembly.compile` of it takes 22 ms (Node.js 24: the functions are compiled at their
-first call), so its size is a matter of the download only. `wasm-opt --strip-debug` drops
-the names: 4.82 MB, 1.73 MB gzip (-8 %), but then a profile has no function names.
+`vmlinux.wasm` is 4.70 MB (1.69 MB gzip; 5.24 and 1.90 MB with 9p, netfs, erofs, overlayfs
+and the block layer). Most of the code is networking (`net/ipv4`, `net/core` and `net/ipv6`
+1.3 MB), `fs`, `mm`, `lib` and `kernel` are 0.2-0.4 MB each, `arch/wasm` 17 KiB, the names
+of the functions 0.4 MB. `WebAssembly.compile` of it takes ~20 ms (Node.js 24: the functions
+are compiled at their first call), so its size is a matter of the download only.
+`wasm-opt --strip-debug` drops the names (-8 %), but then a profile has no function names.
 
 Tried and dropped:
 
@@ -297,9 +295,6 @@ Tried and dropped:
   and has no `.pushsection`: `COND_SYSCALL` is a weak C function, `EXPORT_SYMBOL` is empty.
 - arm64 needs `CLONE_BACKWARDS`: without it `clone()` takes the TLS and the child tid the
   other way round. glibc uses `clone3` and Go sets no TLS, so only node crashed.
-- Linux reads the target of a symlink on 9p through the page cache (`cache=loose`), up to
-  the size that the server says: a new symlink without a size in the 9p server of v86 was
-  empty (MySQL followed `mysql.sock/mysql.sock/...` for ever).
 
 ## State
 
@@ -315,28 +310,24 @@ and Chromium are below.
 
 Drivers of the kernel (jkroepke/linux, `tabernetes/7.4-wasm`), each with its own host
 imports (`WASM_HOSTDEV`, `asm/hostdev.h`) and one bit of `wasm_irq_pending`. Addresses
-cross as 64-bit fields of a segment list (`{__le64 addr; __le32 len; __le32 pad}`), so the
-drivers are the same for any word size and user ABI; they ran on the i386 kernel first.
+cross as 64-bit fields of a segment list (`{__le64 addr; __le32 len; __le32 pad}`).
 
 | driver | host module | what |
 |--------|-------------|------|
-| `net/9p/trans_wasm.c` (`trans=wasm`) | `host/p9.mjs` | one call per 9p request; the answer is written in place and the data of a read goes into the pages of the page cache; an answer that needs a promise completes later (IRQ 2, `p9_done`) |
+| `fs/tabfs` | `host/tabfs.mjs` | all file systems of a pod: the metadata is in the kernel, file data goes straight into the pages of the page cache (its own section below) |
 | `drivers/net/wasm_net.c` (`eth0`) | `host/net.mjs` | transmit is one call with the fragments of the skb, checksum offload and TSO (the adapter ends TCP in JavaScript); receive through IRQ 3 and NAPI |
 | `drivers/tty/hvc/hvc_wasm_pod.c` (`/dev/hvc1`) | `host/podline.mjs` | the control line of `vm/init` (ttyS1 of the pod VM) |
-| `drivers/block/wasm_blk.c` (`/dev/wblkN`) | `host/blk.mjs` | bio based, reads into the pages of the bio; only for the comparison below |
 
-`host/p9.mjs` runs the 9p server of v86 (`lib/9p.js`, `FS`) without virtio, over the same
-`Tree` and `LayerStorage` (`web/src/rootfs.js`) as a pod of today, so volumes, `df` and
-`kubectl debug` keep their code. `host/net.mjs` gives the frames to the fetch adapter of
-v86 with its hooks (`claim_tcp`, `dns_resolver`, `arp_subnet`, `connect(port, src_ip)`).
-`build.sh` bundles these parts of v86 without their debug code (`dist/v86-host.mjs`).
-`vm/init` finds the wasm kernel by `/dev/hvc1` and mounts with `trans=wasm`.
+`host/net.mjs` gives the frames to the fetch adapter of v86 with its hooks (`claim_tcp`,
+`dns_resolver`, `arp_subnet`, `connect(port, src_ip)`); `build.sh` bundles it without its
+debug code (`dist/v86-host.mjs`). `vm/init` finds the wasm kernel by `/dev/hvc1`.
 
-    test/pull.sh nginx $IMAGES/nginx arm64          # layers from Docker Hub, no Docker
-    ARCH=arm64 IMAGES=... INIT=<vm/init for arm64> node test/pod-bench.mjs nginx 4
-    ARCH=arm64 ... node test/net-check.mjs          # the network and its hooks
+    test/pull.sh nginx $IMAGES/nginx                # layers from Docker Hub, no Docker
+    IMAGES=... INIT=<vm/init for arm64> node test/pod-bench.mjs nginx 4
+    IMAGES=... INIT=... node test/app.mjs $IMAGES/nginx --http 80/      # any image
+    IMAGES=... INIT=... node test/net-check.mjs     # the network and its hooks
     node test/browser/server.mjs &                  # then, with NODE_PATH for playwright:
-    node test/browser/run.cjs nginx 5 4 "arch=arm64&read=opfs&prewarm=1"
+    node test/browser/run.cjs nginx 5 4 "read=opfs&prewarm=1"
 
 ### With the JIT, against the pod VM of today (M4)
 
@@ -408,35 +399,18 @@ OPFS reads cost what memory costs. Without `readInto` (Blobs, the way of Firefox
 Safari) every read completes through the interrupt: nginx 374 -> 643 ms, the pod is idle
 ~320 times for a turn of the event loop.
 
-### 9p or a block device
+### Why not 9p or a block device
 
-The same image as erofs (`mkfs.erofs --tar=i`: metadata only, the data stays in the layer
-tars as a second device) under overlayfs with a tmpfs, read with sync host calls into the
-pages of the bio (`MOUNT=erofs`, `test/erofs-root.mjs`). i386 kernel, Node.js, 5 x 4
-alternating rounds, later pods, `go` -> done / main thread CPU in ms:
-
-| workload | 9p: host calls, time in them | erofs: host calls, time | 9p | erofs |
-|----------|-----------|------------|----|-------|
-| nginx (Debian) to HTTP | 641, 30-45 ms | 243, 13-25 ms | 562 / 534 | 592 / 534 |
-| nginx:alpine to HTTP | | | 551 / 526 | 475 / 395 |
-| busybox tools (`warm`) | 3166, 36 ms | | 484 / 513 | 442 / 474 |
-| glibc text tools over many files | 6630, 108 ms | | 3047 / 3003 | 2844 / 2850 |
-| `cat` of every file of the Debian image (157 MiB, 5000 files) | 31661, 448 ms (133 ms of it the reads) | 4355, 133 ms | 1770 / 1393 | 1138 / 992 |
-
-A pod start is the same on both; a program that opens thousands of files pays six 9p
-requests per file (walk, walk of the clone, open, getattr, read, clunk), ~10 us each in
-the JavaScript server, and erofs none. The times of erofs leave out mkfs (130 ms for
-nginx; the 9p column pays its tree in "total" too). 9p stays: volumes, the write-back to
-OPFS, `df` and `kubectl debug` work with it, and it needs no image format. If the scan of
-many files matters later, the next step is a 9p server over the `Tree` itself (no `FS` of
-v86, no JSON per pod) before a second file system.
-
-The patches of the pod kernel of v86 (`tabernetes/7.4-x86`): the readahead of netfs
-collected in the caller and the softirq of tiny RCU without ksoftirqd are in (nginx start:
-1008 -> 321 -> 268 context switches, each a switch of the JSPI stack; the time is within
-the noise), the readdir buffer too. Large folios for 9p need `TRANSPARENT_HUGEPAGE`,
-which this architecture does not have; the answer collected after the notify is what
-`trans_wasm` does by design.
+The first versions had the 9p server of v86 behind a transport of this kernel (one host
+call per request), and for comparison the image as erofs (metadata only, the data stays in
+the layer tars as a second device) under overlayfs on a small block driver. 5 x 4
+alternating rounds, Node.js, later pods, ms of the main thread: nginx 534 with both,
+nginx:alpine 526 with 9p and 395 with erofs, glibc text tools 3003 and 2850, `cat` of every
+file of the Debian image 1393 and 992. A 9p open is six requests of ~10 us in JavaScript
+(walk, clone, open, getattr, read, clunk; 31661 calls for the last one against 4355), and
+the tree of the image in JavaScript is 35-330 ms per pod. erofs needs an image format,
+overlayfs, the block layer, and cannot do volumes. tabfs has what both are good at, and
+the kernel lost 9p, netfs, erofs, overlayfs and the block layer.
 
 ### tabfs: the file systems of a pod without 9p (2026-12-24)
 
@@ -462,28 +436,25 @@ memory of the kernel at mount (48 bytes per entry and the names; nginx 334 KiB, 
   the page cache in one call (readahead 256 KiB; one read of the layer per call, then the
   pages). A layer that can only answer with a promise (Blobs) completes through IRQ 6.
 - **Written pages can be reclaimed.** Writeback hands a dirty page to the host
-  (`tabfs_store`, kept by inode and page in chunks of 64 KiB, memory of the worker as with
-  9p), and a page that is not in the page cache comes back with `tabfs_load`. A truncate
+  (`tabfs_store`, kept by inode and page in chunks of 64 KiB in the memory of the worker), and a page that is not in the page cache comes back with `tabfs_load`. A truncate
   drops them. fsync does nothing: the store lives as long as the kernel. O_DIRECT is
   taken and goes through the page cache. `fallocate` only sets the size.
 - `df`: the size comes with the index (`filesIndex(files, size)`, else the memory), used is
   the sum of the file sizes of all layers plus what the pod wrote. Nothing enforces it,
   as before.
-- `vm/init` mounts tabfs when the host has an index for mount 0 and else 9p as before,
-  so one kernel and one init serve both.
 
-`test/fs.test.mjs` runs `test/user/fstest.c` as the container of a pod on 9p and on tabfs
-(sync and promise reads): new and changed files, a file of the image changed in place and
+`test/fs.test.mjs` runs `test/user/fstest.c` as the container of a pod (sync and promise
+reads): new and changed files, a file of the image changed in place and
 cut, sparse files, hard links, symlinks, rename over an open file, unlinked open files,
 directories of the image (rmdir, rename, readdir), shared mmap, exec, O_DIRECT, inotify,
 flock and fcntl locks, sockets and FIFOs, statfs, and 96 MiB written and read back in a
 pod of 192 MiB. tabfs passes all of it and shows the same tree of the image as the merge
-in JavaScript (a hash over stat, readlink and the data of 2973 entries). 9p with the
-server of v86 fails three: `fallocate`, reading a file of the image through a descriptor
+of `web/src/rootfs.js` for v86 (a hash over stat, readlink and the data of 2973 entries).
+9p with the server of v86 failed three: `fallocate`, reading a file of the image through a descriptor
 after a rename replaced it, and an fcntl lock beside a flock.
 
 Measured in the cloud sandbox (shared, noisy), `PREWARM=1`, layers read with pread, the
-kernel with both file systems, 9p -> tabfs:
+kernel that still had both file systems, 9p -> tabfs:
 
 | workload | host calls | time in them | done | total |
 |----------|-----------|--------------|------|-------|
@@ -507,8 +478,7 @@ postgres 15.9 -> 15.2 s, mysql 29.9 -> 28.0 s, mongo 2.8 -> 2.3 s, node 1.9 -> 1
 runs is mostly the first read of the layer files from the disk of the sandbox. Numbers
 on a quiet machine are missing.
 
-In the page (`web/src/vmworker.js`, runtime "wasm"; the 9p device is not in `wasmvm.js`
-anymore):
+In the page (`web/src/vmworker.js`, runtime "wasm"):
 - **The index of a layer is a file of the image store** (`<digest>.tabfs` beside the tar
   and its JSON index, `web/src/layers.js`): written at the pull (in the layer worker; the
   entries of the tar index do not go to the worker of the pod anymore), or at the first use
@@ -557,8 +527,8 @@ Not done, and what to watch:
 
 HTTP to a name outside through `fetch()`, a cluster name answered by `dns_resolver`, a
 ClusterIP taken with `claim_tcp` and accepted later, `arp_subnet`, `connect()` from
-another address: all pass on i386 and arm64. 4 MiB from the pod 100-130 MB/s (TSO: 64 KiB
-per call), to the pod 31 MB/s (i386, md5sum in the pod included; frames of the MTU, as
+another address: all pass. 4 MiB from the pod 100-130 MB/s (TSO: 64 KiB
+per call), to the pod 31 MB/s (md5sum in the pod included; frames of the MTU, as
 with virtio-net in v86: no large receive).
 
 ## In tabernetes (experimental, 2026-12-24)
@@ -569,12 +539,11 @@ default and not in a release; `mise run wasmkernel` puts the files into `dist/wa
 
 - `web/src/wasmvm.js` is the VM for `web/src/vmworker.js`, with the surface of v86 that
   the worker uses: two serial lines (hvc0 the console, hvc1 the control line of init),
-  `fs9p` (the 9p server of v86 over the image store, with `readInto`), the fetch network
-  adapter with its hooks, `destroy`. So the image pull, volumes, exec, port-forward, the
-  cluster network and the probes are the code of the v86 pods. It is a script of its own
-  (`dist/wasm/wasmvm.js`, loaded with `importScripts` for this runtime only), because the
-  9p server and the adapter come from the sources of v86 (`host/bundle.mjs`); the npm
-  package of `web/` has only the compiled emulator.
+  the fetch network adapter with its hooks, `destroy`; the file systems are the `mounts` of
+  tabfs. So the image pull, exec, port-forward, the cluster network and the probes are the
+  code of the v86 pods. It is a script of its own (`dist/wasm/wasmvm.js`, loaded with
+  `importScripts` for this runtime only), because the adapter comes from the sources of v86
+  (`host/bundle.mjs`); the npm package of `web/` has only the compiled emulator.
 - The tab compiles `vmlinux.wasm` and `a64-cpu.wasm` once and posts the Modules with the
   start message of every pod. A pod boots the kernel (no saved state). The worker of the
   first pod is made at the prompt and runs `warm` of init in a kernel that is thrown away
@@ -587,16 +556,16 @@ default and not in a release; `mise run wasmkernel` puts the files into `dist/wa
   pod of a tab for both runtimes in turns.
 - The kernel needs `CONFIG_LRU_GEN`: with the classic LRU, a pod at its memory limit
   did not get to the OOM killer. Reclaim dropped the file pages of the image, read them
-  again over 9p and never gave up (`super_cache_count`, `shrink_slab` and `shrink_node`
+  again and never gave up (`super_cache_count`, `shrink_slab` and `shrink_node`
   were 60 % of a profile), and since the kernel did not return to the host, the worker
   of the pod took no message anymore. With it, `tail /dev/zero` in a pod of 160 MiB is
   killed after ~2 s (exit code 137).
 - The first pod of a tab in the real page (`test/browser/firstpod.cjs`, headless Chromium
   in a noisy sandbox, `kubectl run web --image=nginx` 3 s after the prompt to the first
-  HTTP answer, medians of 8 alternating rounds, v86 with its shipped state and kernel JIT
-  modules -> the wasm kernel): a fresh visitor (the image is pulled from a local stand-in)
-  3658 -> 2066 ms, a return visit 1707 -> 1224 ms, a second pod 980 -> 742 ms (fresh) and
-  1028 -> 885 ms (return); the prompt is the same within the noise (6.4-6.7 s here).
+  HTTP answer, medians of 6 alternating rounds, v86 with its shipped state and kernel JIT
+  modules -> the wasm kernel with tabfs): a fresh visitor (the image is pulled from a local
+  stand-in) 4313 -> 1990 ms, a return visit 2138 -> 1147 ms, a second pod 993 -> 640 ms
+  (fresh) and 1143 -> 698 ms (return); the prompt is the same within the noise.
 - Large images (`test/pull.sh`, `test/app.mjs`, Node.js in a noisy sandbox, unmodified arm64
   images, none of them has a 386 variant): `node:24-slim` answers HTTP after 1.6 s,
   `mongo:8` waits for connections after 4.2 s, `mysql:8.4` is ready after 106 s (its first

@@ -7,20 +7,18 @@
 //   arp      arp_subnet: a neighbour of the subnet answers ping
 //   connect  the host connects to a port of the pod from another address (connect(port, src_ip))
 //   down/up  4 MiB from the pod and to the pod (md5 compared), MB/s
-// Environment as pod-bench.mjs (ARCH, IMAGES, INIT, WASMKERNEL_DIST), image alpine.
+// Environment as pod-bench.mjs (IMAGES, INIT, WASMKERNEL_DIST), image alpine.
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import assert from "node:assert";
 import { v86lib } from "../host/v86.mjs";
-import { loadImage, rootTree } from "./image.mjs";
+import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 
 const env = process.env, here = import.meta.dirname;
 const dist = env.WASMKERNEL_DIST ?? path.join(here, "../dist");
-const arm64 = env.ARCH === "arm64";
-const { boot } = await import(arm64 ? "../host/kernel.mjs" : "../host/kernel-i386.mjs");
-const kernel = { [arm64 ? "cpu" : "v86"]: fs.readFileSync(path.join(dist, arm64 ? "a64-cpu.wasm" : "v86-user.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")) };
+const kernel = { cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")) };
 const bundle = path.join(dist, "v86-host.mjs");
 const lib = !env.V86_SRC && fs.existsSync(bundle) ? await import(bundle) : await v86lib(env.V86_DIR);
 const image = loadImage(path.join(env.IMAGES, "alpine"));
@@ -36,11 +34,8 @@ nc -l -p 9001 < /tmp/big; echo "down=$?"
 nc -l -p 9002 | md5sum; echo "up=$?"
 echo done`;
 const conf = podConfig({ args: ["/bin/sh", "-c", script], env: [PATH] });
-const { tree, storage } = rootTree(image, podFiles(conf));
-const fs9p = new lib.FS(storage);
-fs9p.load_from_json(tree.v86());
 let out = "";
-const pod = await startPod({ boot, kernel, init: fs.readFileSync(env.INIT), lib, fs: fs9p, mtu: env.MTU ? Number(env.MTU) : undefined, log: (t) => { out += t; if (env.SHOW) process.stdout.write(t); } });
+const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), lib, tabfs: tabfsRoot(image, podFiles(conf)), mtu: env.MTU ? Number(env.MTU) : undefined, log: (t) => { out += t; if (env.SHOW) process.stdout.write(t); } });
 if (env.FRAMES) { const send = pod.adapter.send.bind(pod.adapter); pod.adapter.send = (f) => { if (f[23] === 6 && (f[34] << 8 | f[35]) === 9001) console.error('tx', f.length, 'iplen', f[16] << 8 | f[17], 'seq', f.readUInt32BE ? 0 : new DataView(f.buffer, f.byteOffset).getUint32(38), 'flags', f[47].toString(16)); return send(f); }; }
 const a = pod.adapter, enc = new TextEncoder(), dec = new TextDecoder();
 const seen = { fetch: [], dns: [], claim: [] };

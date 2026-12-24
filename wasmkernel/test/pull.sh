@@ -2,13 +2,13 @@
 # Fetches an image from Docker Hub without Docker, for the tests: the manifest, the config and
 # the layers (unpacked to tar, as layers.js keeps them in OPFS).
 #
-#   pull.sh <repository>[:tag] <directory> [architecture, default 386]
+#   pull.sh <repository>[:tag] <directory> [architecture, default arm64]
 #
 # REGISTRY: a pull-through mirror that needs no token (default: Docker Hub)
 #
 # The files are data from the network: they are only read by the tests and run in the VM.
 set -eu
-ref=$1 out=$2 arch=${3:-386}
+ref=$1 out=$2 arch=${3:-arm64}
 repo=${ref%%:*} tag=${ref#*:}
 [ "$tag" = "$ref" ] && tag=latest
 case $repo in */*) ;; *) repo=library/$repo ;; esac

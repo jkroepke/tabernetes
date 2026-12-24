@@ -1,13 +1,12 @@
-// A pod on the wasm kernel, as the tests and the benchmarks start it: the image over 9p, the
+// A pod on the wasm kernel, as the tests and the benchmarks start it: the image over tabfs, the
 // init of tabernetes (vm/init) in the initramfs, the network of fetch_network.js of v86.
 // No Node.js API in here: it also runs in a worker of a browser (test/browser).
-import { p9 } from "../host/p9.mjs";
+import { boot } from "../host/kernel.mjs";
 import { net } from "../host/net.mjs";
 import { podline } from "../host/podline.mjs";
-import { blk } from "../host/blk.mjs";
 import { tabfs, layerIndex, filesIndex } from "../host/tabfs.mjs";
 import { cpio } from "../host/cpio.mjs";
-import { Tree, LayerStorage, modes } from "../../web/src/rootfs.js";
+import { modes } from "../../web/src/rootfs.js";
 
 export const IP = "192.168.86.100", GATEWAY = "192.168.86.1";
 export const PATH = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -30,13 +29,10 @@ export function podFiles(conf) {
 /**
  * Boots the kernel to the point where init waits for the pod ("ready"), then starts the pod.
  * @param {object} o
- * @param {Function} o.boot of host/kernel.mjs (arm64) or host/kernel-i386.mjs
- * @param {object} o.kernel the modules for boot: {cpu, vmlinux} or {v86, vmlinux}
- * @param {Uint8Array} o.init vm/init of tabernetes, for the architecture of the image
- * @param {object} o.lib FS, Virtio9p and FetchNetworkAdapter of v86 (host/v86.mjs)
- * @param {object} [o.fs] FS of v86 with the root file system of the pod (mounted as "overlay")
- * @param {object} [o.tabfs] instead of o.fs: {mounts} for host/tabfs.mjs (tabfsRoot), the root as tabfs
- * @param {object} [o.root] instead of o.fs: {devices} for host/blk.mjs, the root as erofs (test/erofs-root.mjs)
+ * @param {object} o.kernel the modules for boot of host/kernel.mjs: {cpu, vmlinux}
+ * @param {Uint8Array} o.init vm/init of tabernetes for linux/arm64
+ * @param {object} o.lib FetchNetworkAdapter of v86 (host/v86.mjs)
+ * @param {object} o.tabfs the root file system: {mounts} for host/tabfs.mjs (tabfsRoot)
  * @param {number} [o.memory]
  * @param {(text: string) => void} [o.log] console output
  * @param {string} [o.cmdline]
@@ -46,7 +42,7 @@ export function podFiles(conf) {
 export async function startPod(o) {
   const lines = [], waiting = [];
   let con = "";
-  const stats = { p9: {}, net: {}, blk: {}, tabfs: {} };
+  const stats = { net: {}, tabfs: {} };
   const line = podline((l) => {
     lines.push(l);
     for (const w of waiting.splice(0)) w();
@@ -63,9 +59,9 @@ export async function startPod(o) {
   };
   const network = net({ adapter: (bus, config) => new o.lib.FetchNetworkAdapter(bus, config), ip: IP, gateway: GATEWAY, mtu: o.mtu, stats: stats.net });
   const dec = new TextDecoder();
-  const tabfsDevice = o.tabfs ? tabfs({ ...o.tabfs, stats: stats.tabfs }) : null;
+  const files = tabfs({ ...o.tabfs, stats: stats.tabfs });
   const t0 = performance.now();
-  const vm = await o.boot({
+  const vm = await boot({
     ...o.kernel, memory: o.memory ?? 256 << 20,
     // /dev/console: the wasm kernel has no built-in initramfs that brings it, and init needs
     // its standard files open before it opens anything else
@@ -73,8 +69,7 @@ export async function startPod(o) {
       { name: "init", mode: 0o755, data: o.init }]),
     cmdline: o.cmdline ?? "console=hvc0 quiet loglevel=3",
     write: (bytes) => { const text = dec.decode(bytes); con += text; o.log?.(text); },
-    devices: [p9({ Virtio9p: o.lib.Virtio9p, mounts: o.fs ? { overlay: o.fs } : {}, stats: stats.p9 }), network, line,
-      ...(o.root ? [blk(o.root.devices, stats.blk)] : []), ...(tabfsDevice ? [tabfsDevice] : [])],
+    devices: [files, network, line],
   });
   const times = { boot: performance.now() - t0 };
   vm.done.then((how) => { lines.push(`halt ${how}`); for (const w of waiting.splice(0)) w(); }, (e) => { lines.push(`halt ${e?.stack ?? e}`); for (const w of waiting.splice(0)) w(); });
@@ -83,7 +78,7 @@ export async function startPod(o) {
   check(await wait("ready", (l) => l === "ready" || failed(l)));
   times.ready = performance.now() - t0;
   const pod = {
-    vm, adapter: network.adapter, control: lines, times, stats, wait, line, tabfs: tabfsDevice,
+    vm, adapter: network.adapter, control: lines, times, stats, wait, line, tabfs: files,
     console: () => con,
     /** "go": init mounts the root, sets up the network and starts the containers */
     async go() {
@@ -123,26 +118,12 @@ export async function startPod(o) {
 }
 
 /**
- * The root file system of a pod with one container: the tree of the image with extra files.
+ * The root file system of a pod with one container for host/tabfs.mjs: the indexes of the layers, made
+ * once per image and kept with it (as the page keeps them beside the layers), and the files of the pod
+ * as the top layer.
  * @param image {indexes: [[id, entries of the tar index]], layers: Map(id -> {read, readInto})}, as loadImage of image.mjs makes it
  * @param {Record<string, string|Uint8Array>} [extra] path -> content
- */
-export function rootTree(image, extra = {}) {
-  const tree = new Tree();
-  for (const [id, entries] of image.indexes) { tree.addLayer(id, entries); tree.layer++; }
-  const now = Math.floor(Date.now() / 1000), mem = new Map(), enc = new TextEncoder();
-  for (const [p, d] of Object.entries(extra)) {
-    const data = typeof d === "string" ? enc.encode(d) : d, key = `mem:${mem.size}`;
-    mem.set(key, data);
-    tree.set(p, { uid: 0, gid: 0, mtime: now, mode: modes.S_IFREG | (p.endsWith("/init") ? 0o755 : 0o644), size: data.length, key });
-  }
-  for (const d of ["dev", "proc", "sys", "tmp"]) if (!tree.files.has(d)) tree.set(d, { uid: 0, gid: 0, mtime: now, mode: modes.S_IFDIR | 0o1777 });
-  return { tree, storage: new LayerStorage(image.layers, mem) };
-}
-
-/**
- * The same root for tabfs (host/tabfs.mjs): the indexes of the layers, made once per image and kept
- * with it (as the page keeps them beside the layers), and the files of the pod as the top layer.
+ * @param {number} [size] of the file system for df
  * @returns {{mounts: Array}} for o.tabfs of startPod
  */
 export function tabfsRoot(image, extra = {}, size = 0) {
