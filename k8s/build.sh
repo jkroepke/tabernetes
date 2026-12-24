@@ -19,3 +19,27 @@ GOOS=js GOARCH=wasm go build -trimpath -ldflags="$LD" -o "$OUT" ./cmd/tabernetes
 # Save the heap after package init into the binary (snapshot.mjs): the page
 # skips ~0.9 s of init in every tab and in the shared worker.
 node "$HERE/snapshot.mjs" "$OUT" "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$HERE/../web/src/fs.js"
+# The license texts of what the binary is built from, next to it
+# (<out>.licenses): Go, Kubernetes and every module it links from vendor/.
+# The web task puts them into dist/THIRD-PARTY-LICENSES.txt.
+{
+  section() { printf '%s\n%s\n%s\n\n' "================================================================================" "$1" "================================================================================"; }
+  section "Go $(go env GOVERSION) (runtime, standard library, wasm_exec.js)"
+  cat "$(go env GOROOT)/LICENSE"
+  echo
+  section "Kubernetes $V (k8s.io/kubernetes and its staging modules k8s.io/*)"
+  cat LICENSE
+  echo
+  GOOS=js GOARCH=wasm go list -deps -f '{{with .Module}}{{if .Version}}{{.Path}} {{.Version}}{{end}}{{end}}' ./cmd/tabernetes \
+    | LC_ALL=C sort -u | while read -r mod ver; do
+      found=
+      for f in "vendor/$mod"/LICENSE* "vendor/$mod"/LICENCE* "vendor/$mod"/COPYING* "vendor/$mod"/NOTICE*; do
+        [ -f "$f" ] || continue
+        [ -n "$found" ] || section "Go module $mod $ver"
+        found=1
+        cat "$f"
+        echo
+      done
+      [ -n "$found" ] || { echo "build.sh: no license file in vendor/$mod" >&2; exit 1; }
+    done
+} > "$OUT.licenses"

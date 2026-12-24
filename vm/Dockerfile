@@ -51,7 +51,12 @@ RUN set -eux; \
     # The kernel unpacked: a bzImage unpacks itself on the emulated CPU,
     # which took longer than the BIOS. Without symbols it has 5.6 MB, 2 MB
     # with gzip, which GitHub Pages uses (the bzImage had 2.2 MB).
-    llvm-objcopy --strip-all vmlinux /out/vmlinux
+    llvm-objcopy --strip-all vmlinux /out/vmlinux; \
+    # Linux is GPL-2.0 with the syscall note: its license goes with it, and
+    # the version names the source (THIRD-PARTY.md).
+    mkdir /out/licenses; \
+    cat COPYING LICENSES/preferred/GPL-2.0 LICENSES/exceptions/Linux-syscall-note > /out/licenses/linux.txt; \
+    make -s kernelversion > /out/licenses/linux-version.txt
 
 # PID 1 of the VM, a static binary for linux/386 with musl. zig cc comes
 # with musl for i386 and cross-compiles on any build platform (an i386
@@ -66,4 +71,5 @@ RUN mkdir /out \
 
 FROM scratch
 COPY --from=kernel /out/vmlinux /vmlinux
+COPY --from=kernel /out/licenses/ /licenses/
 COPY --from=init /out/init /init

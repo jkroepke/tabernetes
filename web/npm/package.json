@@ -24,7 +24,7 @@
   "bin": {
     "tabernetes-assets": "bin/tabernetes-assets.mjs"
   },
-  "files": ["index.js", "index.d.ts", "assets/", "bin/"],
+  "files": ["index.js", "index.d.ts", "assets/", "bin/", "THIRD-PARTY.md"],
   "engines": {
     "node": ">=18"
   }
