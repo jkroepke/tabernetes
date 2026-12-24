@@ -5,6 +5,7 @@ import { p9 } from "../host/p9.mjs";
 import { net } from "../host/net.mjs";
 import { podline } from "../host/podline.mjs";
 import { blk } from "../host/blk.mjs";
+import { tabfs, buildIndex, Blobs } from "../host/tabfs.mjs";
 import { cpio } from "../host/cpio.mjs";
 import { Tree, LayerStorage, modes } from "../../web/src/rootfs.js";
 
@@ -34,6 +35,7 @@ export function podFiles(conf) {
  * @param {Uint8Array} o.init vm/init of tabernetes, for the architecture of the image
  * @param {object} o.lib FS, Virtio9p and FetchNetworkAdapter of v86 (host/v86.mjs)
  * @param {object} [o.fs] FS of v86 with the root file system of the pod (mounted as "overlay")
+ * @param {object} [o.tabfs] instead of o.fs: {indexes, blobs} for host/tabfs.mjs (tabfsRoot), the root as tabfs
  * @param {object} [o.root] instead of o.fs: {devices} for host/blk.mjs, the root as erofs (test/erofs-root.mjs)
  * @param {number} [o.memory]
  * @param {(text: string) => void} [o.log] console output
@@ -44,7 +46,7 @@ export function podFiles(conf) {
 export async function startPod(o) {
   const lines = [], waiting = [];
   let con = "";
-  const stats = { p9: {}, net: {}, blk: {} };
+  const stats = { p9: {}, net: {}, blk: {}, tabfs: {} };
   const line = podline((l) => {
     lines.push(l);
     for (const w of waiting.splice(0)) w();
@@ -71,7 +73,7 @@ export async function startPod(o) {
     cmdline: o.cmdline ?? "console=hvc0 quiet loglevel=3",
     write: (bytes) => { const text = dec.decode(bytes); con += text; o.log?.(text); },
     devices: [p9({ Virtio9p: o.lib.Virtio9p, mounts: o.fs ? { overlay: o.fs } : {}, stats: stats.p9 }), network, line,
-      ...(o.root ? [blk(o.root.devices, stats.blk)] : [])],
+      ...(o.root ? [blk(o.root.devices, stats.blk)] : []), ...(o.tabfs ? [tabfs({ ...o.tabfs, stats: stats.tabfs })] : [])],
   });
   const times = { boot: performance.now() - t0 };
   vm.done.then((how) => { lines.push(`halt ${how}`); for (const w of waiting.splice(0)) w(); }, (e) => { lines.push(`halt ${e?.stack ?? e}`); for (const w of waiting.splice(0)) w(); });
@@ -135,4 +137,14 @@ export function rootTree(image, extra = {}) {
   }
   for (const d of ["dev", "proc", "sys", "tmp"]) if (!tree.files.has(d)) tree.set(d, { uid: 0, gid: 0, mtime: now, mode: modes.S_IFDIR | 0o1777 });
   return { tree, storage: new LayerStorage(image.layers, mem) };
+}
+
+/**
+ * The same root for tabfs (host/tabfs.mjs): the index of the tree and the blobs it points to.
+ * @returns {{indexes: Uint8Array[], blobs: Blobs}} for o.tabfs of startPod
+ */
+export function tabfsRoot(image, extra = {}, size = 0) {
+  const { tree, storage } = rootTree(image, extra);
+  const blobs = new Blobs();
+  return { indexes: [buildIndex(tree.files, { blobs, layers: image.layers, mem: storage.mem, size })], blobs };
 }

@@ -15,11 +15,11 @@
 //          its prompt; round 0 is then the first pod of a tab
 // ARCH     386 (default: the i386 kernel with the CPU of v86, host/kernel-i386.mjs) or arm64 (host/kernel.mjs)
 // JITSTAT  1: the counters of the JIT per round, 2: also instructions that were not compiled
-// MTU, CMDLINE, MOUNT (9p|erofs, see blk.mjs), PROF=x.cpuprofile [PROFROUND=n]
+// MTU, CMDLINE, MOUNT (9p|tabfs|erofs, see tabfs.mjs and blk.mjs), PROF=x.cpuprofile [PROFROUND=n]
 import fs from "node:fs";
 import path from "node:path";
 import { v86lib } from "../host/v86.mjs";
-import { loadImage, rootTree } from "./image.mjs";
+import { loadImage, rootTree, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles } from "./pod.mjs";
 import { workloads } from "./workloads.mjs";
 
@@ -53,13 +53,14 @@ const kernel = {
 const compile = performance.now() - tc;
 
 function make(extra = {}) {
-  let fs9p;
-  if (!root) {
+  let fs9p, tab;
+  if (env.MOUNT === "tabfs") tab = tabfsRoot(image, podFiles(conf));
+  else if (!root) {
     const { tree, storage } = rootTree(image, podFiles(conf));
     fs9p = new lib.FS(storage);
     fs9p.load_from_json(tree.v86());
   }
-  return startPod({ boot, kernel, init, lib, fs: fs9p, root, mtu: env.MTU ? Number(env.MTU) : undefined, cmdline: env.CMDLINE, ...extra });
+  return startPod({ boot, kernel, init, lib, fs: fs9p, root, tabfs: tab, mtu: env.MTU ? Number(env.MTU) : undefined, cmdline: env.CMDLINE, ...extra });
 }
 
 let prewarm;
@@ -110,12 +111,13 @@ for (let i = 0; i < Number(rounds); i++) {
   r.minstr = user / 1e6;
   r.p9 = pod.stats.p9.requests; r.p9ms = pod.stats.p9.ms; r.p9later = pod.stats.p9.later;
   r.blk = pod.stats.blk?.requests; r.blkms = pod.stats.blk?.ms;
+  r.tab = pod.stats.tabfs?.reads; r.tabms = pod.stats.tabfs?.ms; r.tabstores = pod.stats.tabfs?.stores;
   r.reads = image.stats.reads; r.readMB = image.stats.bytes / 1048576; r.readms = image.stats.ms;
   r.switches = pod.vm.stats.switches; r.modules = pod.vm.stats.modules;
   results.push(r);
   const f = (v, d = 0) => (v === undefined ? "-" : v.toFixed(d));
   console.log(`${workload} round ${i}: ready ${f(r.ready)} ms, started ${f(r.started)} ms, done ${f(r.done)} ms, total ${f(r.total)} ms, cpu ${f(r.cpu)} ms, process ${f(r.pcpu)} ms, ` +
-    `${f(r.minstr, 1)}M user instr, 9p ${f(r.p9)} calls ${f(r.p9ms, 1)} ms (${f(r.p9later)} later), blk ${f(r.blk)} calls ${f(r.blkms, 1)} ms, layer reads ${f(r.reads)} ${f(r.readMB, 1)} MiB ${f(r.readms, 1)} ms, ${r.switches} switches, ${r.modules} JIT modules`);
+    `${f(r.minstr, 1)}M user instr, 9p ${f(r.p9)} calls ${f(r.p9ms, 1)} ms (${f(r.p9later)} later), blk ${f(r.blk)} calls ${f(r.blkms, 1)} ms, tabfs ${f(r.tab)} reads ${f(r.tabms, 1)} ms ${f(r.tabstores)} stores, layer reads ${f(r.reads)} ${f(r.readMB, 1)} MiB ${f(r.readms, 1)} ms, ${r.switches} switches, ${r.modules} JIT modules`);
   if (env.TYPES) console.log(JSON.stringify(pod.stats));
   if (env.JITSTAT && arm64) {
     const st = (k) => pod.vm.cpu.a64_jit_stat(k) >>> 0;

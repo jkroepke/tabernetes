@@ -1846,7 +1846,12 @@ static int stage0(void) {
   // call. With the page cache, a file is read once and with readahead.
   const char *opts = wasm_kernel() ? "trans=wasm,version=9p2000.L,cache=loose,ignoreqv,msize=262144"
                                    : "trans=virtio,version=9p2000.L,cache=loose,ignoreqv,msize=262144";
-  if (mount(ROOT_TAG, NEW_ROOT, "9p", 0, opts) < 0) return fail("mount 9p: %s", errtext(errno));
+  // The wasm kernel has a file system of its own for the root (tabfs: the
+  // metadata of the image is in the kernel, only file data comes from the
+  // host), when the host has an index for it; else 9p as in v86.
+  if (!wasm_kernel() || mount(ROOT_TAG, NEW_ROOT, "tabfs", 0, "index=0") < 0) {
+    if (mount(ROOT_TAG, NEW_ROOT, "9p", 0, opts) < 0) return fail("mount 9p: %s", errtext(errno));
+  }
   if (load_config(NEW_ROOT "/.tabernetes/config.json") < 0) return -1;
   if (setup_network(pod.ip, pod.gateway) < 0) return -1;
   // /dev (with /dev/pts and /dev/shm), /proc and /sys move into the root of

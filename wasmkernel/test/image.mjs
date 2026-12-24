@@ -73,4 +73,4 @@ export function loadImage(dir, o = {}) {
   return { manifest, config: config.config ?? {}, layers, indexes, stats };
 }
 
-export { rootTree } from "./pod.mjs";
+export { rootTree, tabfsRoot } from "./pod.mjs";
