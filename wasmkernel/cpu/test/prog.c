@@ -278,6 +278,30 @@ static void neon(u64 n)
 	hex("neon", acc);
 }
 
+// several loads and stores through one base register, at every offset around the end of a
+// page: the JIT checks them as one access
+u64 grp(u64 *p, u64 v);
+__asm__(".globl grp\ngrp:\n"
+	" stp x1, x1, [x0]\n add x2, x1, #1\n stp x2, x1, [x0, #16]\n str x2, [x0, #32]\n"
+	" ldp x3, x4, [x0, #8]\n ldr x5, [x0, #24]\n ldr w6, [x0, #36]\n ldp x7, x8, [x0], #16\n"
+	" ldr x9, [x0, #16]\n str x9, [x0, #-8]!\n ldr x10, [x0, #-8]\n ldr x11, [x0]\n"
+	" add x3, x3, x4, lsl #1\n add x3, x3, x5, lsl #2\n add x3, x3, x6, lsl #3\n add x3, x3, x7, lsl #4\n"
+	" add x3, x3, x8, lsl #5\n add x3, x3, x9, lsl #6\n add x3, x3, x10, lsl #7\n add x0, x3, x11, lsl #8\n ret\n");
+static void group(void)
+{
+	char *b = map(3 * 4096, 3);
+	u64 bad = 0, acc = 0;
+	for (u64 round = 0; round < 3; round++)
+		for (u64 off = 4096 - 64; off < 4096 + 16; off++) {
+			u64 v = (round << 40) + (off << 33) + off * 0x9e3779b97f4a7c15ull, w = v + 1;
+			u64 r = grp((u64 *)(b + off), v);
+			bad += r != v + (w << 1) + (v << 2) + ((w >> 32) << 3) + (v << 4) + (v << 5) + (w << 6) + (v << 7) + (w << 8);
+			acc = acc * 31 + r;
+		}
+	hex("bad", bad);
+	hex("group", acc);
+}
+
 int main(int argc, char **argv)
 {
 	const char *m = argc > 1 ? argv[1] : "hello";
@@ -288,6 +312,7 @@ int main(int argc, char **argv)
 	else if (eq(m, "fault")) fault();
 	else if (eq(m, "atomic")) atomic();
 	else if (eq(m, "code")) code();
+	else if (eq(m, "group")) group();
 	else if (eq(m, "mix")) mix(n);
 	else if (eq(m, "fp")) fp();
 	else if (eq(m, "work")) hex("work", work(n));

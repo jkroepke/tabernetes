@@ -71,18 +71,27 @@ const BS: u32 = 55;
 /// what NZCV is: 0 the value in NZ, else K_* * 2 - 1 (32 bits, operands in GA and GB) or
 /// K_* * 2 (64 bits, FA and FB)
 const FK: u32 = 56;
-const N_I32: u32 = 11;
-const F0: u32 = 57;
-const F1: u32 = 58;
+/// host address of the lowest byte of a group of reads, of writes
+const HG: u32 = 57;
+const N_I32: u32 = 13;
+const F0: u32 = 59;
+const F1: u32 = 60;
 const N_F64: u32 = 3;
-const S0: u32 = 60;
-const S1: u32 = 61;
+const S0: u32 = 62;
+const S1: u32 = 63;
 const N_F32: u32 = 3;
-const L_V: u32 = 63;
-const VT0: u32 = 95;
+const L_V: u32 = 65;
+const VT0: u32 = 97;
 const N_V: u32 = 34;
 
 /// NZCV of a - b, of a + b, of a (the result of a logical operation)
+/// Accesses of a block through the same base register are checked once, as one access of
+/// all their bytes, if those are not more than this (the stack pointer, another register).
+/// A group that crosses a page leaves the module where its parts would not: the more
+/// bytes, the more often.
+const GROUP_SP: i32 = 256;
+const GROUP: i32 = 48;
+
 const K_SUB: u8 = 1;
 const K_ADD: u8 = 2;
 const K_LOGIC: u8 = 3;
@@ -114,6 +123,73 @@ struct Jit {
     /// the number of the block that starts at an instruction, and of the one compiled now
     bidx: [u16; 1024],
     k: u32,
+    /// groups of accesses: the instruction with the check of the group + 1 (0: none), the
+    /// offset of the access from the lowest byte of the group, the bytes of the group
+    gl: [u16; 1024],
+    gd: [i16; 1024],
+    gh: [u16; 1024],
+    /// the last group whose check was compiled in this block, for reads and for writes
+    led: [u16; 2],
+}
+
+struct Group {
+    reg: u32,
+    write: bool,
+    leader: usize,
+    /// what was added to the register since the check
+    adj: i32,
+    min: i32,
+    max: i32,
+    n: u32,
+}
+
+/// A load or store of X registers with a base register and a constant offset: the base,
+/// the offset, the bytes, is it a store, what is added to the base after it, and the
+/// registers that it loads.
+fn mem_form(op: Op, insn: u32) -> Option<(u32, i32, i32, bool, i32, u32)> {
+    let rn = (insn >> 5) & 31;
+    let rd = insn & 31;
+    if let Some(k) = fam(op, Op::St8U, Op::Ls16wPr) {
+        let (mode, k) = (k / 13, k % 13);
+        let size = match k {
+            0..=3 => k,
+            4..=7 => k - 4,
+            8..=10 => k - 8,
+            _ => k - 11,
+        };
+        let imm9 = (insn << 11) as i32 >> 23;
+        let (off, wb) = match mode {
+            0 => ((((insn >> 10) & 0xfff) << size) as i32, 0),
+            1 => (imm9, 0),
+            2 if insn & (1 << 21) == 0 => (0, imm9),
+            3 => (imm9, imm9),
+            _ => return None,
+        };
+        let loads = if k >= 4 && rd != 31 { 1 << rd } else { 0 };
+        return Some((rn, off, 1 << size, k < 4, wb, loads));
+    }
+    if let Some(k) = fam(op, Op::Stp32Off, Op::LdpswPre) {
+        let (kind, mode) = (k / 3, k % 3);
+        let size: i32 = if kind == 2 || kind == 3 { 8 } else { 4 };
+        let imm = ((insn << 10) as i32 >> 25) * size;
+        let store = kind == 0 || kind == 2;
+        let rt2 = (insn >> 10) & 31;
+        let (off, wb) = match mode {
+            0 => (imm, 0),
+            1 => (0, imm),
+            _ => (imm, imm),
+        };
+        let mut loads = 0;
+        if !store {
+            for r in [rd, rt2] {
+                if r != 31 {
+                    loads |= 1 << r;
+                }
+            }
+        }
+        return Some((rn, off, 2 * size, store, wb, loads));
+    }
+    None
 }
 
 impl Jit {
@@ -201,10 +277,6 @@ impl Jit {
     unsafe fn br(&mut self, depth: u32) {
         self.b(0x0c);
         self.u(depth);
-    }
-    unsafe fn br_default(&mut self) {
-        let d = self.extra + self.outer;
-        self.br(d);
     }
     unsafe fn br_top(&mut self) {
         let d = self.extra + self.outer + 1;
@@ -299,14 +371,8 @@ impl Jit {
     }
 
     // --- leaving ---
-    /// The interpreter must run this instruction.
-    /// The default block counts the instructions of the block before this one.
-    unsafe fn bail(&mut self) {
-        self.c32(self.cur as u32);
-        self.set(L_IDX);
-        self.br_default();
-    }
-    /// bails if the i32 on the stack is not zero
+    /// The interpreter must run this instruction if the i32 on the stack is not zero. The
+    /// default block counts the instructions of the block before it.
     unsafe fn bail_if(&mut self) {
         self.c32(self.cur as u32);
         self.set(L_IDX);
@@ -404,10 +470,44 @@ impl Jit {
     }
 
     // --- memory ---
+    /// An access that may be part of a group: the check of the group covers all of its
+    /// bytes, the others only add their offset.
+    unsafe fn access_g(&mut self, size: u32, write: bool) {
+        let i = self.cur;
+        let g = self.gl[i] as usize;
+        let d = self.gd[i] as u32;
+        if g == i + 1 {
+            self.get(T0);
+            if d != 0 {
+                self.c64(d as u64);
+                self.b(0x7d);
+            }
+            self.set(T3);
+            self.access_at(T3, self.gh[i] as u32, write);
+            self.get(H);
+            self.set(HG + write as u32);
+            self.led[write as usize] = g as u16;
+        } else if g != 0 && self.led[write as usize] == g as u16 {
+            self.get(HG + write as u32);
+            self.set(H);
+        } else {
+            self.access(size, write);
+            return;
+        }
+        if d != 0 {
+            self.get(H);
+            self.c32(d);
+            self.b(0x6a);
+            self.set(H);
+        }
+    }
     /// The address is in T0: checks the TLB and puts the host address into H.
     unsafe fn access(&mut self, size: u32, write: bool) {
+        self.access_at(T0, size, write)
+    }
+    unsafe fn access_at(&mut self, a: u32, size: u32, write: bool) {
         self.get(TLB);
-        self.get(T0);
+        self.get(a);
         self.c64(12);
         self.b(0x88);
         self.b(0xa7);
@@ -420,7 +520,7 @@ impl Jit {
         self.b(0x6a);
         self.tee(E);
         self.mem(0x29, 3, if write { 8 } else { 0 });
-        self.get(T0);
+        self.get(a);
         if size > 1 {
             self.c64(size as u64 - 1);
             self.b(0x7c);
@@ -429,7 +529,7 @@ impl Jit {
         self.b(0x88);
         self.b(0x52);
         self.bail_if();
-        self.get(T0);
+        self.get(a);
         self.b(0xa7);
         self.get(E);
         self.mem(0x28, 2, 24);
@@ -1447,7 +1547,11 @@ impl Jit {
                 }
             }
             self.set(T0);
-            self.access(1 << size, k < 4);
+            if mode < 4 {
+                self.access_g(1 << size, k < 4);
+            } else {
+                self.access(1 << size, k < 4);
+            }
             if k < 4 {
                 self.get(H);
                 self.rz(rd, true);
@@ -1500,7 +1604,7 @@ impl Jit {
             }
             self.set(T0);
             let store = kind == 0 || kind == 2;
-            self.access(2 * size, store);
+            self.access_g(2 * size, store);
             if store {
                 let st = if size == 8 { 0x37 } else { 0x3e };
                 self.get(H);
@@ -2520,9 +2624,95 @@ impl Jit {
     }
 }
 
+impl Jit {
+    /// Finds the groups of accesses in the block that starts at `l`. `xw` has the registers
+    /// that an instruction writes, `next` if the block goes on after it.
+    unsafe fn plan(&mut self, l: usize, ok: &[bool; 1024], xw: &[u32; 1024], next: &[bool; 1024]) {
+        const NONE: Group = Group { reg: 0, write: false, leader: 0, adj: 0, min: 0, max: 0, n: 0 };
+        let mut gs = [NONE; 4];
+        let mut i = l;
+        loop {
+            self.gl[i] = 0;
+            let insn = self.word(i);
+            if let Some((rn, off, size, write, wb, loads)) = mem_form(decode(insn), insn) {
+                let limit = if rn == 31 { GROUP_SP } else { GROUP };
+                let mut joined = false;
+                if let Some(k) = gs.iter().position(|g| g.n != 0 && g.reg == rn && g.write == write) {
+                    let rel = gs[k].adj + off;
+                    let (min, max) = (gs[k].min.min(rel), gs[k].max.max(rel + size));
+                    if max - min <= limit {
+                        gs[k].min = min;
+                        gs[k].max = max;
+                        gs[k].n += 1;
+                        self.gl[i] = gs[k].leader as u16 + 1;
+                        self.gd[i] = rel as i16;
+                        joined = true;
+                    } else {
+                        self.close(&gs[k], i);
+                        gs[k].n = 0;
+                    }
+                }
+                if !joined && size <= limit {
+                    // a new group, in a free place or in the place of the oldest
+                    let mut k = 0;
+                    for q in 1..4 {
+                        if gs[k].n != 0 && (gs[q].n == 0 || gs[q].leader < gs[k].leader) {
+                            k = q;
+                        }
+                    }
+                    if gs[k].n != 0 {
+                        self.close(&gs[k], i);
+                    }
+                    gs[k] = Group { reg: rn, write, leader: i, adj: 0, min: off, max: off + size, n: 1 };
+                    self.gl[i] = i as u16 + 1;
+                    self.gd[i] = off as i16;
+                }
+                for g in gs.iter_mut() {
+                    if g.n != 0 && loads & (1 << g.reg) != 0 {
+                        self.close(g, i + 1);
+                        g.n = 0;
+                    } else if g.n != 0 && g.reg == rn {
+                        g.adj += wb;
+                    }
+                }
+            } else {
+                for g in gs.iter_mut() {
+                    if g.n != 0 && xw[i] & (1 << g.reg) != 0 {
+                        self.close(g, i + 1);
+                        g.n = 0;
+                    }
+                }
+            }
+            i += 1;
+            if !next[i - 1] || i >= 1024 || !ok[i] || self.leader[i] != 0 {
+                break;
+            }
+        }
+        for g in gs.iter() {
+            if g.n != 0 {
+                self.close(g, i);
+            }
+        }
+    }
+    /// The group is complete: its accesses are before `end`.
+    unsafe fn close(&mut self, g: &Group, end: usize) {
+        let tag = g.leader as u16 + 1;
+        for i in g.leader..end {
+            if self.gl[i] == tag {
+                if g.n < 2 {
+                    self.gl[i] = 0;
+                } else {
+                    self.gd[i] = (self.gd[i] as i32 - g.min) as i16;
+                }
+            }
+        }
+        self.gh[g.leader] = (g.max - g.min) as u16;
+    }
+}
+
 /// Is there a fused multiply-add in wasm (relaxed SIMD) on this host?
 pub unsafe fn init() {
-    let mut j = Jit { p: BODY as *mut u8, page: 0, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0 };
+    let mut j = Jit { p: BODY as *mut u8, page: 0, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0, gl: [0; 1024], gd: [0; 1024], gh: [0; 1024], led: [0; 2] };
     let x = (1.0f64 + 1.0 / (1u64 << 30) as f64).to_le_bytes();
     let y = (-(1.0f64 + 1.0 / (1u64 << 29) as f64)).to_le_bytes();
     let mut v = [0u8; 16];
@@ -2555,10 +2745,13 @@ pub unsafe fn compile(slot: usize) {
     let pm = pages::meta(slot);
     let ops = pages::ops(slot);
     let ent = pages::entries(slot);
-    let mut j = Jit { p: BODY as *mut u8, page: (*pm).key - 1, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0 };
+    let mut j = Jit { p: BODY as *mut u8, page: (*pm).key - 1, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0, gl: [0; 1024], gd: [0; 1024], gh: [0; 1024], led: [0; 2] };
     let mut dec = [false; 1024];
     let mut unsup = [false; 1024];
     let mut xm = [0u32; 1024];
+    let mut xw = [0u32; 1024];
+    let mut next = [false; 1024];
+    let mut ok = [false; 1024];
     (*pm).hot = 0;
     (*pm).limit = (*pm).limit.saturating_mul(4);
     for i in 0..1024 {
@@ -2592,11 +2785,14 @@ pub unsafe fn compile(slot: usize) {
         j.p = BODY as *mut u8;
         j.extra = 0;
         j.xmask = 0;
+        j.xwritten = 0;
         let end = match op {
             Op::Udf => Done::Unsupported,
             _ => j.insn(insn),
         };
         xm[i] = j.xmask;
+        xw[i] = j.xwritten;
+        next[i] = end == Done::Next;
         if j.cur > i {
             xm[j.cur] = j.xmask;
         }
@@ -2619,6 +2815,7 @@ pub unsafe fn compile(slot: usize) {
             run = 0;
             continue;
         }
+        ok[i] = true;
         if run == 0 || run >= MAX_BLOCK {
             j.leader[i] = 1;
         }
@@ -2703,6 +2900,8 @@ pub unsafe fn compile(slot: usize) {
         j.fl = None;
         j.loaded = 0;
         j.start = l;
+        j.led = [0; 2];
+        j.plan(l, &ok, &xw, &next);
         j.c32(l as u32);
         j.set(BS);
         let mut i = l;

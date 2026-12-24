@@ -53,7 +53,11 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   them (`b.lt` after `cmp` is one signed compare); the four bits are built where an
   instruction needs them and the block does not know what set them, and at the exit of
   the module. A jump to a later block of the page is a `br`, only a jump back goes
-  through the `br_table`. A memory access is the one compare of the TLB and a load; a miss, and anything
+  through the `br_table`. A memory access is the one compare of the TLB and a load; the loads and stores
+  of a block through one base register with constant offsets (the register pairs of a
+  function entry) are checked once, as one access of all their bytes (up to 256 bytes
+  from the stack pointer, 48 from another register, because such a group leaves the
+  module when it crosses a page and its parts would not). A miss, and anything
   the JIT does not compile, is a bail: the module stores its registers, returns, and the
   interpreter runs that one instruction. No slow-path calls, a module imports nothing but
   the memory. Jumps back and indirect jumps check the budget and `pending`. Leaving the
