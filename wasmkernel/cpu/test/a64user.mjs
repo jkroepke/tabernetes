@@ -3,7 +3,8 @@
 // CPU module, keeps page tables in the format of a64_cpu.h, pages programs in
 // on demand and answers the system calls that a static busybox needs. It is
 // what the wasm kernel does with the CPU, as small as possible. No fork.
-import fs from "node:fs";
+const latin1 = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255);
+const fromLatin1 = (b) => { let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return s; };
 
 export const CPU_END = 16 << 20;
 export const EV = { BUDGET: 0, PENDING: 1, SYSCALL: 2, FAULT: 3, UNDEF: 4, BRK: 5, ALIGN: 6, STEP: 7 };
@@ -15,7 +16,8 @@ const E = { NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, INVAL: 22, NOTTY: 25, NOSYS
 
 export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   const memory = new WebAssembly.Memory({ initial: memBytes >>> 16, maximum: memBytes >>> 16 });
-  const module = await WebAssembly.compile(fs.readFileSync(wasmPath));
+  // wasmPath: a file name (Node.js) or the bytes
+  const module = await WebAssembly.compile(typeof wasmPath === "string" ? (await import("node:fs")).readFileSync(wasmPath) : wasmPath);
   const cpu = { memory, modules: 0, moduleBytes: 0 };
   const imports = {
     env: { memory },
@@ -224,7 +226,7 @@ export class Kernel {
     // strings, then the vectors
     let sp = stackTop;
     const push = (bytes) => { sp -= bytes.length; this.copyOut(space, sp, bytes); return sp; };
-    const cstr = (s) => push(new Uint8Array([...Buffer.from(s, "latin1"), 0]));
+    const cstr = (s) => push(new Uint8Array([...latin1(s), 0]));
     const random = push(new Uint8Array(16).map((_, i) => i * 17 + 1));
     const argp = argv.map(cstr), envp = env.map(cstr);
     const aux = [[3, phdr], [4, phentsize], [5, phnum], [6, PAGE], [7, 0], [9, entry], [11, 0], [12, 0], [13, 0], [14, 0],
@@ -310,7 +312,7 @@ export class Kernel {
       const f = task.fds.get(fd);
       if (!f) return -E.BADF;
       if (f.kind !== "out") return -E.BADF;
-      this.out += Buffer.from(bytes).toString("latin1"); this.outBytes.push(bytes.slice());
+      this.out += fromLatin1(bytes); this.outBytes.push(bytes.slice());
       return bytes.length;
     };
     const read = (fd, va, len) => {
@@ -418,7 +420,7 @@ export class Kernel {
       case 135: return 0;                                                            // rt_sigprocmask
       case 160: {                                                                    // uname
         const b = new Uint8Array(65 * 6);
-        ["Linux", "tab", "7.4.0", "#1", "aarch64", ""].forEach((v, i) => b.set(Buffer.from(v), i * 65));
+        ["Linux", "tab", "7.4.0", "#1", "aarch64", ""].forEach((v, i) => b.set(latin1(v), i * 65));
         return put(a[0], b);
       }
       case 172: case 178: return task.pid;                                           // getpid, gettid
