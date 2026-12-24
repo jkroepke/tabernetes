@@ -16,7 +16,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
   && apt-get install -y --no-install-recommends bc bison clang flex libelf-dev libssl-dev lld llvm lz4 make patch perl python3 \
   && rm -rf /var/lib/apt/lists/*
-ADD --checksum=d88db0afbbce4f1e9d73fcd16ec4ed872b6a5bc5 https://github.com/gregkh/linux.git#v7.3.9 /src
+ADD --checksum=87b69755cfd30f028f8f8822a7f1ea88036f7d88 https://github.com/gregkh/linux.git#v7.4 /src
 WORKDIR /src
 COPY kernel.config /kernel.config
 # Small changes to the kernel for pods; the head of each file says why.
