@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Loops that show what a jump costs in JIT code: MODE 0 a loop in one page, 1 a direct jump
 // to another page and back, 2 an indirect one, 3 an indirect jump in the page, 4 a call
-// and a return across pages, 5 a dispatch through a table to 8 pages (6: in one page).
-//   for m in 0 1 2 3 4 5 6; do aarch64-linux-gnu-gcc -DMODE=$m -static -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 -o bin/m$m micro.S; done
+// and a return across pages, 5 a dispatch through a table to 8 pages (6: in one page), 7 a
+// loop of 50 instructions without a jump, 8 loads and stores in such a loop.
+//   for m in 0 1 2 3 4 5 6 7 8; do aarch64-linux-gnu-gcc -DMODE=$m -static -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 -o bin/m$m micro.S; done
 //   node micro.mjs bin/m1        (CPU=file.wasm, JIT=0, NOCHAIN=1)
 .text
 .globl _start
@@ -85,6 +86,30 @@ H\n: add x1, x1, #1
     H 7
 .balign 8
 tab: .quad H0, H1, H2, H3, H4, H5, H6, H7
+#elif MODE==7
+    lsr x0, x0, #3
+1:
+.rept 16
+    add x1, x1, #1
+    add x2, x1, x0
+    eor x3, x2, x1
+.endr
+    subs x0, x0, #1
+    b.ne 1b
+    b done
+#elif MODE==8
+    lsr x0, x0, #3
+    sub sp, sp, #64
+1:
+.rept 12
+    str x1, [sp, #8]
+    ldr x2, [sp, #16]
+    add x1, x1, #1
+    ldrb w3, [sp, #24]
+.endr
+    subs x0, x0, #1
+    b.ne 1b
+    b done
 #elif MODE==6
     adr x5, tab
     b H0

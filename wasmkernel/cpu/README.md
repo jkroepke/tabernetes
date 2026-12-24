@@ -43,10 +43,19 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   and its module if an instruction in the range was decoded (a module has only
   instructions that ran); nothing tracks writes. A JIT in the program (V8 of node) fills
   its pages function by function and flushes each one: that drops nothing.
-- **Interpreter** (`src/interp.rs`): a loop with one `match` over the kind; the fields
-  are read from the instruction word. Stable Rust has no guaranteed tail calls (`become`
-  is unstable), so that variant was not built. Faults are precise: nothing is written
-  before the last check of an instruction.
+- **Interpreter** (`src/interp.rs`): `exec::<K, FAST>` is one instruction of kind K (a
+  const generic, so every copy is one arm of the `match`); the fields are read from the
+  instruction word. `hot` is the loop: a `match` over the kinds that are frequent and need
+  no call, each as the FAST copy, with five values in host registers (registers, host
+  address of the instruction, budget, NZCV, the kinds of the page). The pc and the count
+  of instructions are not kept: both follow from the host address. A jump to another page
+  stays in the loop when that page is in the TLB of code with its slot. Everything else
+  (the first run of an instruction, a TLB miss, FP and AdvSIMD, atomics, system
+  instructions, the entry of a module) returns to `run`, which calls the handler of the
+  kind through a table (`h::<K>`, the copy with the slow paths) for that one instruction
+  and enters the loop again. A single step runs the same code with a table of kinds that
+  has Stop for every other instruction. Faults are precise: nothing is written before the
+  last check of an instruction.
 - **JIT** (`src/jit.rs`): after 30000 jumps into a page (4 times more after every compile)
   the page becomes one wasm module with one function `f(regs, index, left) -> left`: a
   `br_table` over the instructions that are entries, then blocks in the order of the
@@ -274,6 +283,58 @@ through, 35 instructions per entry of a module), and cold code in the interprete
 What is left of an nginx first pod (profile, ~225 ms of CPU on the main thread): the
 interpreter 82 ms, JIT modules ~20 ms. The pages below the threshold are the cost now,
 not the compiled code.
+
+## The interpreter (2026-12-24, fifth session)
+
+Before, the interpreter was one loop with all kinds in one function. V8 (TurboFan) made
+119 KB of x86 of it with 86 locals and a frame of 500 bytes: the head of the loop alone
+loaded and stored a dozen of them (`node --print-wasm-code
+--print-wasm-code-function-index=<n>` prints it). Now `hot` has what a taken branch and
+217 frequent kinds need and no call, so that nothing is spilled around one.
+
+`test/micro.S` with the JIT off, ns per instruction on an M4 (Node.js 24), before / after:
+a loop of 5 instructions 3.6 / 2.6, 50 instructions without a jump 3.8 / 2.5, with loads
+and stores 3.8 / 2.4, one kind only 3.2 / 1.8, a call and a return across pages 5.0 / 4.2,
+a dispatch through a table to 8 pages 4.8 / 3.9.
+
+Pods on the M4 (`../test/pod-bench.mjs`, `PREWARM=1`, a new process per run, alternating,
+medians of 3-4; first pod ms, later pods ms): nginx 181 / 122 -> 169 / 108, nginx:alpine
+187 / 108 -> 177 / 98, warm 201 / 131 -> 195 / 125, glibc text tools 1027 / 951 -> 1036 /
+949 (noise); with `JIT=0` nginx 185 / 160 -> 156 / 129. `app.sh python` 3.36-3.40 ->
+3.37 s, the python loop 5.59 -> 5.61 s: no change, their interpreted instructions are
+few at a time between two modules, and that way (module, `run_modules`, `run`, the loop,
+the entry of the next module) costs what it did. a64-cpu.wasm 191 -> 275 KB (217 kinds
+are there twice).
+
+What an nginx start does in the interpreter (30M instructions, 17M of them interpreted):
+1.0M jumps to another page (0.86M of them direct or through a register, which stay in
+the loop now when the page is in the TLB of code and is not compiled just then), 145k first runs of an instruction
+(decode), 112k entries of modules, and 0.33M instructions of kinds that the loop does not
+have: FP and AdvSIMD 101k (plus 110k loads and stores of V registers, in the loop now),
+REV, CLZ, UDIV and UMADDL 135k (in the loop now), MRS 34k, SYS 13k, atomics and
+exclusives 22k.
+
+Tried and dropped:
+
+- Threaded code, one function per kind that ends with `return_call_indirect` of the next
+  (the five values as parameters): 9.5 ns per instruction against 6.5 before on the cloud
+  machine, 2.55 / 5.7 / 4.6 ns for the first, fifth and sixth loop above on the M4 with
+  `hot` in front of it. V8 loads the instance of the callee from the table entry at every
+  indirect call, and the memory base from the instance: handler to handler that is a
+  chain of loads (memory base, kind, table entry, instance) that nothing can overlap. The same finding as for the jumps between modules. LLVM also makes a
+  `return_call` only of a call right before the only `ret` of a function (the wasm
+  backend does not duplicate the `ret`), so a handler needs one exit: the ways out were
+  handlers too.
+- The same with `hot` calling the handlers of the rare kinds as tail calls and they
+  `hot`: 5.7 against 5.45 ns for the call and return across pages with plain calls and
+  returns, the rest the same. Plain calls need no tail calls in the build.
+
+Not done: the dispatch is a `br_table`, which is three taken branches per instruction in
+the arm64 code of V8 and ~8 cycles even for one kind of instruction without operands that
+depend on each other. Fewer dispatches (one kind for compare and branch, for ADRP and ADD,
+for the pairs of a function entry) are the next step; the kinds of a page would need the
+second instruction marked as run for the JIT. MRS of TPIDR_EL0 and the atomics in the loop.
+A jump inside a page through a register (BR, RET) still makes no entry for the JIT.
 
 ## Numbers
 
