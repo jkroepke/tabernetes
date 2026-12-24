@@ -297,8 +297,8 @@ Tried and dropped:
   and has no `.pushsection`: `COND_SYSCALL` is a weak C function, `EXPORT_SYMBOL` is empty.
 - arm64 needs `CLONE_BACKWARDS`: without it `clone()` takes the TLS and the child tid the
   other way round. glibc uses `clone3` and Go sets no TLS, so only node crashed.
-- Linux 7.4 reads the target of a symlink on 9p through the page cache (`cache=loose`), up
-  to the size that the server says: a new symlink without a size in the 9p server of v86 was
+- Linux reads the target of a symlink on 9p through the page cache (`cache=loose`), up to
+  the size that the server says: a new symlink without a size in the 9p server of v86 was
   empty (MySQL followed `mysql.sock/mysql.sock/...` for ever).
 
 ## State
