@@ -115,7 +115,8 @@ pub unsafe extern "C" fn a64_code_changed(start: u32, end: u32) {
 }
 
 /// Settings of the JIT, not part of the contract: 0 on/off, 1 the count of jumps in a
-/// page that compiles it, 2 compile every page at its first entry (tests). Drops all
+/// page that compiles it, 2 compile every page at its first entry (tests), 3 with 0:
+/// modules return to `run_modules` instead of calling the next one (to measure). Drops all
 /// decoded and compiled code.
 #[no_mangle]
 pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
@@ -126,6 +127,7 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
             jit::FORCE = value != 0;
             jit::THRESHOLD = if value != 0 { 1 } else { jit::DEFAULT_THRESHOLD };
         }
+        3 => jit::CHAIN &= value != 0,
         _ => {}
     }
     pages::flush();

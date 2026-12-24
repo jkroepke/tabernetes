@@ -216,6 +216,57 @@ Tried and dropped (third session):
   optimised code; a 10 times lower `--wasm-tiering-budget` 38 s (noise); `--no-liftoff`
   npm 8.0 s instead of 4.9 s.
 
+What a jump between two modules costs (2026-12-24, fourth session; `test/micro.S` and
+`test/micro.mjs`, loops of 6-7 instructions, an M4 with Node.js 24; the cloud machine
+shows the same shape at 12-15 ns):
+
+| loop | ns per instruction | ns per jump |
+|---|---|---|
+| in one page, registers in locals | 0.15 | - |
+| an indirect jump inside the page (through the `br_table`, registers in memory) | 0.55 | 2.4 |
+| a direct jump to another page and back | 3.4 | 9.7 |
+| an indirect jump to another page | 3.4 | 9.9 |
+| a call and a return across pages | 3.0 | 10 |
+| a dispatch through a table to 8 pages | 2.7 | 9.3 |
+| the same without chaining (`a64_jit_config(3, 0)`: back to `run_modules`) | 2.9-3.9 | 11.5 |
+| the interpreter | 3.6-5.0 | - |
+
+So code that leaves its page every 6 instructions is no faster in modules than in the
+interpreter, and python (its eval loop is 15 pages, one indirect jump per bytecode: a
+loop of `s += i*i % 7` runs 4.7G instructions at 2.5 ns on the cloud machine) and the
+C++ of MySQL (35 instructions per entry) are bound by the jumps, not by the code of
+V8: TurboFan makes ~130 instructions of x86 for an exit, the checks of the chain, the
+tail call and the entry (`node --print-wasm-code --print-wasm-code-function-index=0`
+prints them), but that count is not the cost. Two wasm modules that only tail call each
+other through the table take 2.4 ns per call on the M4, as much as a direct tail call
+in one module: that is one store and load of the same address per round, ~10 cycles.
+What the 40 cycles of a jump most likely are: every module is an instance of its own,
+the callee loads its memory base from its instance, and the instance comes out of the
+table entry, whose index comes out of loads that need the memory base of the caller
+(the pointer of the code TLB, its entry, then the table and the instance of V8). That
+is one chain of 6-7 loads from jump to jump which the CPU cannot overlap.
+
+Tried and dropped (fourth session):
+
+- NZCV not built at the exit of a module: the kind and the two operands of the lazy
+  flags are stored and the next module loads them, `run_modules` builds the bits after
+  the last one (~35 instructions and three branches less per jump). M4: direct jump
+  1366 -> 1335 ms, call and return 1415 -> 1369 ms, table dispatch 1243 -> 1267 ms;
+  pods glibc 1016 -> 1030, cpu 1898 -> 1907, nginx 179 -> 180 ms. Noise.
+- The pc as a parameter of the module instead of a load of the stored pc (no store and
+  load of the pc between two modules): direct jump 1330 -> 1300 ms, the others the same.
+- Chaining off: see the table; the tail call is worth ~15 % of a jump, the rest is the
+  same with a call from `run_modules`.
+
+What follows from it: fewer jumps between instances, not cheaper ones. Code of several
+pages in one wasm function (a region: the pages that jump to each other, counted at the
+exits; one `br_table` over the entries of all its pages; a jump to another page of the
+region checks the code TLB entry of the target against the slot it was compiled for and
+is a `br`) would make a jump cost what the indirect jump inside a page costs, 2.4 ns
+and less with the registers of the region in locals. Not built. The other way, all
+modules as functions of one instance, needs a module that is compiled again with
+every new page, or a host that links them (`WebAssembly.Module` per batch of pages).
+
 What is left for large programs: the time in modules (MySQL: ~3 ns per instruction
 against ~1 in a loop; registers are read from memory in every block and written
 through, 35 instructions per entry of a module), and cold code in the interpreter.
