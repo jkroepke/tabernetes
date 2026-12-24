@@ -22,6 +22,8 @@ pub static mut FORCE: bool = false;
 pub static mut FUSED: u32 = 0;
 /// set by a module that left at an instruction that the interpreter must run
 pub static mut BAIL: u32 = 0;
+/// calls of modules, bails, instructions that ran in modules
+pub static mut STAT: [u64; 3] = [0; 3];
 pub static mut MODULES: u32 = 0;
 pub static mut MODULE_BYTES: u32 = 0;
 
@@ -351,7 +353,11 @@ impl Jit {
     unsafe fn access(&mut self, size: u32, write: bool) {
         self.get(TLB);
         self.get(T0);
-        self.c64(7);
+        self.c64(12);
+        self.b(0x88);
+        self.c64(mmu::TLB_HASH);
+        self.b(0x7e);
+        self.c64(64 - mmu::TLB_BITS as u64 - 5);
         self.b(0x88);
         self.b(0xa7);
         self.c32((mmu::TLB_MASK as u32) << 5);
@@ -2257,6 +2263,42 @@ pub unsafe fn compile(slot: usize) {
     for i in 0..1024 {
         if j.leader[i] == 2 {
             *ops.add(i) = Op::Jit as u16;
+        }
+    }
+}
+
+/// Runs the module of a page at the pc, and then the modules of the pages where they
+/// leave to, as long as that is the entry of a block and nothing else is to do.
+#[inline(never)]
+pub unsafe fn run_modules(r: *mut crate::Regs, mut slot: usize, mut left: i32) -> i32 {
+    let tlb = mmu::XTLB;
+    let mut pc = (*r).pc;
+    loop {
+        let f: extern "C" fn(*mut crate::Regs, u32, i32) -> i32 = core::mem::transmute(SLOT_BASE as usize + slot);
+        let before = left;
+        left = f(r, (pc as u32 & 0xffc) >> 2, left);
+        STAT[0] += 1;
+        STAT[2] += (before - left) as u64;
+        if BAIL != 0 || left <= 0 || crate::INFO.pending != 0 {
+            return left;
+        }
+        pc = (*r).pc;
+        let e = tlb.add((pc >> 12) as usize & mmu::XTLB_MASK);
+        if (*e).x != pc >> 12 || pc & 3 != 0 {
+            return left;
+        }
+        let host = (pc as u32 & !0xfff).wrapping_add((*e).addend);
+        let mut s = (*e).pad as usize;
+        if s == 0 || (*pages::meta(s - 1)).key != host + 1 {
+            s = pages::get(host) + 1;
+            (*e).pad = s as u32;
+        }
+        slot = s - 1;
+        if *pages::ops(slot).add((pc as usize & 0xffc) >> 2) != Op::Jit as u16 {
+            return left;
+        }
+        if (*pages::meta(slot)).flags & PAGE_FP != 0 && (*r).fpcr != 0 {
+            return left;
         }
     }
 }

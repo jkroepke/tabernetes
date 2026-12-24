@@ -2,7 +2,7 @@
 //! The interpreter: the decoder of the A64 instruction classes and the loop
 //! that runs them.
 
-use crate::mmu::{self, TlbEntry, TLB_MASK};
+use crate::mmu::{self, TlbEntry};
 use crate::sys::BITMASK;
 use crate::{fp, jit, pages, simd, sys, Regs, ACC_EXEC, EV_ALIGN, EV_BRK, EV_BUDGET, EV_FAULT, EV_PENDING, EV_STEP, EV_SYSCALL, EV_UNDEF, INFO};
 
@@ -700,9 +700,11 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
             // a jump came here: an entry for the JIT, and the page gets hotter
             let i = (pc as usize & 0xffc) >> 2;
             *ent.add(i >> 3) |= 1 << (i & 7);
-            (*pm).hot += 1;
-            if (*pm).hot >= (*pm).limit && use_jit && *(ops.add(i) as *const Op) != Op::Jit {
-                jit::compile(slot);
+            if *(ops.add(i) as *const Op) != Op::Jit {
+                (*pm).hot += 1;
+                if (*pm).hot >= (*pm).limit && use_jit {
+                    jit::compile(slot);
+                }
             }
         }
         'page: loop {
@@ -715,18 +717,27 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                     op = decode(insn);
                     *(opp as *mut Op) = op;
                 } else if skip_jit || !use_jit || ((*pm).flags & pages::PAGE_FP != 0 && (*r).fpcr != 0) {
+                    if skip_jit {
+                        // a module left this instruction to the interpreter: the next
+                        // one becomes an entry, so that the next module goes on there
+                        let i = ((pc as usize & 0xffc) >> 2) + 1;
+                        if i < 1024 {
+                            *ent.add(i >> 3) |= 1 << (i & 7);
+                            (*pm).hot += 1;
+                        }
+                    }
                     skip_jit = false;
                     op = decode(insn);
                 } else {
                     (*r).pc = pc;
                     (*r).pstate = nzcv as u64;
-                    let f: extern "C" fn(*mut Regs, u32, i32) -> i32 = core::mem::transmute(jit::SLOT_BASE as usize + slot);
-                    left = f(r, (pc as u32 & 0xffc) >> 2, left + 1);
+                    left = jit::run_modules(r, slot, left + 1);
                     pc = (*r).pc;
                     nzcv = (*r).pstate as u32;
                     if jit::BAIL != 0 {
                         jit::BAIL = 0;
                         skip_jit = true;
+                        jit::STAT[1] += 1;
                     }
                     continue 'outer;
                 }
@@ -735,7 +746,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
             macro_rules! rptr {
                 ($va:expr, $size:expr) => {{
                     let va: u64 = $va;
-                    let e = tlb.add((va >> 12) as usize & TLB_MASK);
+                    let e = tlb.add(mmu::tlb_index(va >> 12));
                     if (*e).r == va.wrapping_add($size as u64 - 1) >> 12 {
                         (va as u32).wrapping_add((*e).addend)
                     } else {
@@ -752,7 +763,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
             macro_rules! wptr {
                 ($va:expr, $size:expr) => {{
                     let va: u64 = $va;
-                    let e = tlb.add((va >> 12) as usize & TLB_MASK);
+                    let e = tlb.add(mmu::tlb_index(va >> 12));
                     if (*e).w == va.wrapping_add($size as u64 - 1) >> 12 {
                         (va as u32).wrapping_add((*e).addend)
                     } else {

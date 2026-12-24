@@ -35,7 +35,7 @@ async function child(name, wasm, jit) {
   const r = runProgram(k, elf, [prog, ...argv].slice(prog === "busybox" ? 1 : 0));
   const ms = performance.now() - t0;
   const u = process.resourceUsage();
-  console.log(JSON.stringify({ r: r.r === "exit" ? r.status : r.killed || r.r, instructions: r.instructions, ms, cpu: (u.userCPUTime + u.systemCPUTime) / 1000, modules: cpu.modules, bytes: cpu.moduleBytes, out: (r.out || "").slice(0, 60) }));
+  console.log(JSON.stringify({ r: r.r === "exit" ? r.status : r.killed || r.r, instructions: r.instructions, ms, cpu: (u.userCPUTime + u.systemCPUTime) / 1000, modules: cpu.modules, bytes: cpu.moduleBytes, fused: cpu.x.a64_jit_stat(2), calls: cpu.x.a64_jit_stat(3), bails: cpu.x.a64_jit_stat(4), jitted: cpu.x.a64_jit_stat(5) * 1024, out: (r.out || "").slice(0, 60) }));
 }
 
 const arg = (name, def) => { const i = process.argv.indexOf("--" + name); return i < 0 ? def : process.argv[i + 1]; };
@@ -54,7 +54,7 @@ else if (process.argv[1] === import.meta.filename) {
     });
     wasms.forEach((w, j) => {
       const ms = med(res[j].map((x) => x.ms)), ins = res[j][0].instructions;
-      console.log(`${name.padEnd(10)} ${path.basename(w).padEnd(20)} ${(ins / 1e6).toFixed(1).padStart(9)} ${ms.toFixed(0).padStart(6)} ${(ins / ms / 1000).toFixed(1).padStart(6)} ${med(res[j].map((x) => x.cpu)).toFixed(0).padStart(7)} ${String(res[j][0].modules ?? "").padStart(6)}  ${res[j][0].r === 0 ? "" : "status " + res[j][0].r}`);
+      console.log(`${name.padEnd(10)} ${path.basename(w).padEnd(20)} ${(ins / 1e6).toFixed(1).padStart(9)} ${ms.toFixed(0).padStart(6)} ${(ins / ms / 1000).toFixed(1).padStart(6)} ${med(res[j].map((x) => x.cpu)).toFixed(0).padStart(7)} ${String(res[j][0].modules ?? "").padStart(6)} ${(res[j][0].bytes / 1024).toFixed(0).padStart(5)}K ${(100 * res[j][0].jitted / (ins || 1)).toFixed(0).padStart(3)}% jit, ${(res[j][0].jitted / (res[j][0].calls || 1)).toFixed(1)} per call, ${res[j][0].bails} bails ${res[j][0].r === 0 ? "" : "status " + res[j][0].r}`);
     });
   }
 }

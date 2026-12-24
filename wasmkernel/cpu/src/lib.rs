@@ -131,12 +131,16 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
     pages::flush();
 }
 
-/// 0 modules compiled, 1 their bytes, 2 a fused multiply-add was found
+/// 0 modules compiled, 1 their bytes, 2 a fused multiply-add was found, 3 calls of
+/// modules, 4 bails, 5 instructions that ran in modules / 1024
 #[no_mangle]
 pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
     match key {
         0 => jit::MODULES,
         1 => jit::MODULE_BYTES,
-        _ => jit::FUSED,
+        2 => jit::FUSED,
+        3 => jit::STAT[0] as u32,
+        4 => jit::STAT[1] as u32,
+        _ => (jit::STAT[2] >> 10) as u32,
     }
 }

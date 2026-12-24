@@ -23,9 +23,18 @@ pub const PTE_DIRTY: u64 = 1 << 4;
 pub const PTE_HUGE: u64 = 1 << 5;
 pub const PTE_ADDR: u64 = 0x0000_ffff_ffff_f000;
 
-pub const TLB_BITS: u32 = 12;
+pub const TLB_BITS: u32 = 14;
 pub const TLB_SIZE: usize = 1 << TLB_BITS;
 pub const TLB_MASK: usize = TLB_SIZE - 1;
+
+/// The entry of a page: a multiplicative hash of the page number. With the low bits
+/// alone, regions that are a multiple of the size apart (a stack and a heap) fight for
+/// the same entries, and code in a module leaves it on every miss.
+pub const TLB_HASH: u64 = 0x9e37_79b9_7f4a_7c15;
+#[inline(always)]
+pub fn tlb_index(vpage: u64) -> usize {
+    (vpage.wrapping_mul(TLB_HASH) >> (64 - TLB_BITS)) as usize
+}
 const TLB_BYTES: usize = TLB_SIZE * 32;
 const NCTX: usize = ((TLB_END - TLB_BASE) as usize) / TLB_BYTES;
 const NO_ASID: u32 = !0;
@@ -55,6 +64,18 @@ pub static mut TLB: *mut TlbEntry = TLB_BASE as *mut TlbEntry;
 /// crossing accesses are assembled here
 static mut BOUNCE: [u64; 8] = [0; 8];
 
+/// the TLB of the code of the current address space: only x, addend and pad (the slot of
+/// the page in `pages` + 1) are used. Code has its own so that a page of code and a page
+/// of data never fight for an entry.
+pub static mut XTLB: *mut TlbEntry = XTLB_BASE as *mut TlbEntry;
+pub const XTLB_SIZE: usize = 1024;
+pub const XTLB_MASK: usize = XTLB_SIZE - 1;
+
+#[inline(always)]
+fn ctx_xtlb(i: usize) -> *mut TlbEntry {
+    (XTLB_BASE as usize + i * XTLB_SIZE * 32) as *mut TlbEntry
+}
+
 #[inline(always)]
 fn ctx_tlb(i: usize) -> *mut TlbEntry {
     (TLB_BASE as usize + i * TLB_BYTES) as *mut TlbEntry
@@ -63,6 +84,7 @@ fn ctx_tlb(i: usize) -> *mut TlbEntry {
 unsafe fn flush_ctx(i: usize) {
     if CTX[i].used {
         core::ptr::write_bytes(ctx_tlb(i) as *mut u8, 0xff, TLB_BYTES);
+        core::ptr::write_bytes(ctx_xtlb(i) as *mut u8, 0xff, XTLB_SIZE * 32);
         CTX[i].used = false;
     }
 }
@@ -76,6 +98,7 @@ pub unsafe fn init() {
     CTX[0].asid = 0;
     CUR_CTX = 0;
     TLB = ctx_tlb(0);
+    XTLB = ctx_xtlb(0);
     PGD = 0;
 }
 
@@ -110,6 +133,7 @@ pub unsafe fn set_space(pgd: u32, asid: u32) {
     CTX[best].age = CLOCK;
     CUR_CTX = best;
     TLB = ctx_tlb(best);
+    XTLB = ctx_xtlb(best);
 }
 
 pub unsafe fn flush_all() {
@@ -140,10 +164,10 @@ pub unsafe fn flush_range(asid: u32, start: u64, end: u64) {
         let tlb = ctx_tlb(i);
         let mut p = first;
         while p < last {
-            let e = tlb.add(p as usize & TLB_MASK);
+            let e = tlb.add(tlb_index(p));
             (*e).r = !0;
             (*e).w = !0;
-            (*e).x = !0;
+            (*ctx_xtlb(i).add(p as usize & XTLB_MASK)).x = !0;
             p += 1;
         }
     }
@@ -196,11 +220,17 @@ unsafe fn walk(va: u64, access: u32) -> *mut TlbEntry {
         *pte_p = pte;
     }
     let vpage = va >> 12;
-    let e = TLB.add(vpage as usize & TLB_MASK);
     CTX[CUR_CTX].used = true;
+    if access == ACC_EXEC {
+        let e = XTLB.add(vpage as usize & XTLB_MASK);
+        (*e).x = vpage;
+        (*e).addend = page.wrapping_sub((va as u32) & !0xfff);
+        (*e).pad = 0;
+        return e;
+    }
+    let e = TLB.add(tlb_index(vpage));
     (*e).r = vpage;
     (*e).w = if pte & (PTE_WRITE | PTE_DIRTY) == (PTE_WRITE | PTE_DIRTY) { vpage } else { !0 };
-    (*e).x = if pte & PTE_EXEC != 0 { vpage } else { !0 };
     (*e).addend = page.wrapping_sub((va as u32) & !0xfff);
     e
 }
@@ -209,12 +239,8 @@ unsafe fn walk(va: u64, access: u32) -> *mut TlbEntry {
 #[inline(always)]
 unsafe fn translate(va: u64, access: u32) -> u32 {
     let vpage = va >> 12;
-    let mut e = TLB.add(vpage as usize & TLB_MASK);
-    let tag = match access {
-        ACC_READ => (*e).r,
-        ACC_WRITE => (*e).w,
-        _ => (*e).x,
-    };
+    let mut e = TLB.add(tlb_index(vpage));
+    let tag = if access == ACC_READ { (*e).r } else { (*e).w };
     if tag != vpage {
         if va >> 48 != 0 {
             return fault(va, access);
@@ -292,7 +318,7 @@ pub unsafe fn commit_w() {
 #[inline(always)]
 pub unsafe fn exec_page(pc: u64) -> Option<u32> {
     let vpage = pc >> 12;
-    let mut e = TLB.add(vpage as usize & TLB_MASK);
+    let mut e = XTLB.add(vpage as usize & XTLB_MASK);
     if (*e).x != vpage {
         if pc >> 48 != 0 {
             fault(pc, ACC_EXEC);
@@ -310,7 +336,7 @@ pub unsafe fn exec_page(pc: u64) -> Option<u32> {
 /// Fast check and slow path of a read: host address or 0.
 #[inline(always)]
 pub unsafe fn ptr_r(va: u64, size: u32) -> u32 {
-    let e = TLB.add((va >> 12) as usize & TLB_MASK);
+    let e = TLB.add(tlb_index(va >> 12));
     if (*e).r == va.wrapping_add(size as u64 - 1) >> 12 {
         (va as u32).wrapping_add((*e).addend)
     } else {
@@ -320,7 +346,7 @@ pub unsafe fn ptr_r(va: u64, size: u32) -> u32 {
 
 #[inline(always)]
 pub unsafe fn ptr_w(va: u64, size: u32) -> u32 {
-    let e = TLB.add((va >> 12) as usize & TLB_MASK);
+    let e = TLB.add(tlb_index(va >> 12));
     if (*e).w == va.wrapping_add(size as u64 - 1) >> 12 {
         (va as u32).wrapping_add((*e).addend)
     } else {
