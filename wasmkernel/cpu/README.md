@@ -83,11 +83,17 @@ Not there or different:
   DZC, OFC and QC are right. No trapped FP exceptions, no alternative half precision.
 - No alignment check of SP, of LDAR/STLR and of the LSE atomics; a cache instruction for
   an address that is not mapped does nothing.
-- The JIT bails for: SVC, MSR and MRS (but TPIDR_EL0), exclusive pairs, CAS and the LSE
-  atomics, CRC32, FCCMP, FP16, FRINT*, DC ZVA, structure loads of AdvSIMD (LD1 of
-  several registers, LD2..4), TBL/TBX, and part of the AdvSIMD arithmetic (16 x 8-bit
-  multiply, UZP/ZIP of some sizes, narrowing shifts, ADDV, pairwise FP, BSL/BIT/BIF).
-  `a64_jit_stat(1000..)` lists the instructions that a run did not compile.
+- The JIT does not compile: SVC, MSR and MRS (but TPIDR_EL0, and the reads of DCZID_EL0
+  and CTR_EL0), exclusive pairs, CASP and the signed and unsigned maximum and minimum of
+  the LSE atomics, CRC32, AES, SHA, FCCMP, FP16 arithmetic, FRINT*, structure loads of
+  AdvSIMD other than LD1 and ST1 of whole registers, TBL/TBX, and part of the AdvSIMD
+  arithmetic (16 x 8-bit multiply, UZP/ZIP of some sizes, narrowing shifts other than
+  SHRN, ADDV, pairwise FP). A block ends before such an instruction and the interpreter
+  runs it and what follows up to the next entry of a block, so one of them in a loop
+  costs far more than itself: the busybox gzip of Alpine spent a tenth of its time around
+  `ldr h`, `uqsub h` and `str h`, the string functions of glibc around LD1, CMEQ with
+  zero, SHRN, UMAXP and BIT. `JITSTAT=2` of `../test/pod-bench.mjs`
+  (`a64_jit_stat(1000..)`) lists the instructions that a run did not compile.
 - One module per page: a call of a function in another page is a return to `run_modules`
   and a call through the table (~17 ns). busybox runs 18-40 instructions per call.
 - SVE, SME, PAC and BTI (NOPs), MTE, the crypto of ARMv8.2 (SHA3, SHA512, SM3/4): no.

@@ -1740,11 +1740,102 @@ impl Jit {
                 self.goto_dyn();
                 Done::End
             }
+            Op::Mrs if insn & 0xffff_ffe0 == 0xd53b_00e0 || insn & 0xffff_ffe0 == 0xd53b_0020 => {
+                // DCZID_EL0, CTR_EL0
+                self.c64(if insn & 0x80 != 0 { crate::sys::DCZID_EL0 } else { crate::sys::CTR_EL0 });
+                self.wz(rd, true);
+                Done::Next
+            }
+            Op::Msr if insn & 0xffff_ffe0 == 0xd51b_d040 => {
+                // TPIDR_EL0
+                self.get(L_R);
+                self.rz(rd, true);
+                self.mem(0x37, 3, 272);
+                Done::Next
+            }
+            Op::SysOp if insn & 0xffff_ffe0 == 0xd50b_7420 => {
+                // DC ZVA: 64 bytes of zeroes
+                self.rz(rd, true);
+                self.c64(!63);
+                self.b(0x83);
+                self.set(T0);
+                self.access(64, true);
+                for k in 0..4 {
+                    self.get(H);
+                    self.vconst(&[0; 16]);
+                    self.b(0xfd);
+                    self.u(11);
+                    self.u(0);
+                    self.u(16 * k);
+                }
+                Done::Next
+            }
             Op::Mrs if insn & 0xffff_ffe0 == 0xd53b_d040 => {
                 // TPIDR_EL0
                 self.get(L_R);
                 self.mem(0x29, 3, 272);
                 self.wz(rd, true);
+                Done::Next
+            }
+            Op::Atomic | Op::Cas => {
+                // one CPU and nothing between the instructions of a module: a load and a store
+                let size = insn >> 30;
+                let o = (insn >> 12) & 15;
+                if op == Op::Atomic && !matches!(o, 0..=3 | 8) {
+                    return Done::Unsupported;
+                }
+                let mask = if size == 3 { !0u64 } else { (1u64 << (8 << size)) - 1 };
+                self.rsp(rn);
+                self.set(T0);
+                if size != 0 {
+                    // not aligned: a fault of the interpreter
+                    self.get(T0);
+                    self.c64((1 << size) - 1);
+                    self.b(0x83);
+                    self.b(0x50);
+                    self.b(0x45);
+                    self.bail_if();
+                }
+                self.access(1 << size, true);
+                self.get(H);
+                self.mem([0x31, 0x33, 0x35, 0x29][size as usize], 0, 0);
+                self.set(T1);
+                self.rz(rm, true);
+                if size != 3 {
+                    self.c64(mask);
+                    self.b(0x83);
+                }
+                self.set(T2);
+                let st = [0x3c, 0x3d, 0x3e, 0x37][size as usize];
+                if op == Op::Cas {
+                    self.rz(rd, true);
+                    self.set(T3);
+                    self.get(T1);
+                    self.get(T2);
+                    self.b(0x51);
+                    self.if_();
+                    self.get(H);
+                    self.get(T3);
+                    self.mem(st, 0, 0);
+                    self.end();
+                    self.get(T1);
+                    self.wz(rm, true);
+                } else {
+                    // LDADD, LDCLR, LDEOR, LDSET, SWP
+                    self.get(H);
+                    self.get(T2);
+                    if o == 1 {
+                        self.c64(!0);
+                        self.b(0x85);
+                    }
+                    if o != 8 {
+                        self.get(T1);
+                        self.b([0x7c, 0x83, 0x85, 0x84][o as usize]);
+                    }
+                    self.mem(st, 0, 0);
+                    self.get(T1);
+                    self.wz(rd, true);
+                }
                 Done::Next
             }
             Op::Ldxr | Op::Ldar | Op::Stxr | Op::Stlr => {
@@ -1799,7 +1890,7 @@ impl Jit {
                 }
                 Done::Next
             }
-            Op::Fcmp | Op::Fcsel | Op::Simd | Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR | Op::VPairOff | Op::VPairPost | Op::VPairPre => self.fpsimd(op, insn),
+            Op::Fcmp | Op::Fcsel | Op::Simd | Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR | Op::VPairOff | Op::VPairPost | Op::VPairPre | Op::VStruct => self.fpsimd(op, insn),
             _ => Done::Unsupported,
         }
     }
@@ -1807,8 +1898,35 @@ impl Jit {
 
 const LOW64: [u8; 16] = [255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0];
 const LOW32: [u8; 16] = [255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const LOW16: [u8; 16] = [255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const LOW8: [u8; 16] = [255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// add, sub, eq, gt_s, gt_u, ge_s, ge_u, min_s, min_u, max_s, max_u, mul, abs, neg, ne of
+/// i8x16, i16x8, i32x4, i64x2 (0: wasm has none)
+const LANES: [[u32; 15]; 4] = [
+    [110, 113, 35, 39, 40, 43, 44, 118, 119, 120, 121, 0, 96, 97, 36],
+    [142, 145, 45, 49, 50, 53, 54, 150, 151, 152, 153, 149, 128, 129, 46],
+    [174, 177, 55, 59, 60, 63, 64, 182, 183, 184, 185, 181, 160, 161, 56],
+    [206, 209, 214, 217, 0, 219, 0, 0, 0, 0, 0, 0, 192, 193, 215],
+];
 
 impl Jit {
+    /// The low halves of the lanes of the vector on the stack, as lanes of `bytes` bytes in
+    /// the low half of a vector.
+    unsafe fn narrow(&mut self, bytes: usize) {
+        self.vconst(&[0; 16]);
+        let mut m = [16u8; 16];
+        for i in 0..8 {
+            m[i] = (i / bytes * 2 * bytes + i % bytes) as u8;
+        }
+        self.shuffle(&m);
+    }
+    /// i8x16.shuffle of the two vectors on the stack
+    unsafe fn shuffle(&mut self, m: &[u8; 16]) {
+        self.simd(13);
+        for &x in m {
+            self.b(x);
+        }
+    }
     unsafe fn vconst(&mut self, v: &[u8; 16]) {
         self.simd(12);
         for &x in v {
@@ -1859,9 +1977,6 @@ impl Jit {
             Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR => {
                 let opc = (insn >> 22) & 3;
                 let scale = if opc & 2 != 0 { 4 } else { insn >> 30 };
-                if scale < 2 {
-                    return Done::Unsupported;
-                }
                 let imm9 = ((insn << 11) as i32 >> 23) as i64 as u64;
                 self.rsp(rn);
                 match op {
@@ -1901,6 +2016,41 @@ impl Jit {
                         self.c64(imm9);
                         self.b(0x7c);
                     }
+                    self.wsp(rn, true);
+                }
+                Done::Next
+            }
+            Op::VStruct => {
+                // LD1 and ST1 of whole registers
+                let n = match (insn >> 12) & 15 {
+                    7 => 1,
+                    10 => 2,
+                    6 => 3,
+                    2 => 4,
+                    _ => return Done::Unsupported,
+                };
+                let post = insn & (1 << 23) != 0;
+                if insn & (1 << 24 | 1 << 21) != 0 || (!post && rm != 0) {
+                    return Done::Unsupported;
+                }
+                let q = (insn >> 30) & 1;
+                let load = insn & (1 << 22) != 0;
+                let each = 8 << q;
+                self.rsp(rn);
+                self.set(T0);
+                self.access(n * each, !load);
+                for k in 0..n {
+                    self.get(H);
+                    self.vmem((rd + k) & 31, 3 + q, load, k * each);
+                }
+                if post {
+                    self.get(T0);
+                    if rm == 31 {
+                        self.c64((n * each) as u64);
+                    } else {
+                        self.rz(rm, true);
+                    }
+                    self.b(0x7c);
                     self.wsp(rn, true);
                 }
                 Done::Next
@@ -2004,6 +2154,24 @@ impl Jit {
 
     /// loads or stores V n at the host address on the stack plus an offset
     unsafe fn vmem(&mut self, n: u32, scale: u32, load: bool, off: u32) {
+        if scale < 2 {
+            // 8 and 16 bits: wasm has no load of them that clears the rest
+            if load {
+                self.mem(if scale == 0 { 0x2d } else { 0x2f }, 0, off);
+                self.set(I2);
+                self.vconst(&[0; 16]);
+                self.get(I2);
+                self.simd(if scale == 0 { 23 } else { 26 });
+                self.b(0);
+                self.vset(n);
+            } else {
+                self.vget(n);
+                self.simd(if scale == 0 { 22 } else { 25 });
+                self.b(0);
+                self.mem(if scale == 0 { 0x3a } else { 0x3b }, 0, off);
+            }
+            return;
+        }
         if load {
             self.b(0xfd);
             self.u(match scale {
@@ -2269,6 +2437,79 @@ impl Jit {
             self.fput(rd, dbl, true);
             return Done::Next;
         }
+        // ADDHN, SUBHN: the high halves of the lanes of a sum or a difference
+        if insn & 0xff20_dc00 == 0x0e20_4000 && ftype < 3 {
+            self.vget(rn);
+            self.vget(rm);
+            self.simd(LANES[ftype as usize + 1][(insn >> 13 & 1) as usize]);
+            self.c32(8 << ftype);
+            self.simd([139, 171, 203][ftype as usize] + 2);
+            self.narrow(1 << ftype);
+            self.vset(rd);
+            return Done::Next;
+        }
+        // SHRN: the low halves of the lanes shifted right
+        if insn & 0xff80_fc00 == 0x0f00_8400 && matches!((insn >> 19) & 15, 1..=7) {
+            let size = 31 - ((insn >> 19) & 15).leading_zeros();
+            let bytes = 1usize << size;
+            self.vget(rn);
+            self.c32((16 << size) - ((insn >> 16) & 127));
+            self.simd([139, 171, 203][size as usize] + 2);
+            self.narrow(bytes);
+            self.vset(rd);
+            return Done::Next;
+        }
+        // AdvSIMD two-register miscellaneous, integer: compares with zero, ABS, NEG, NOT, REV
+        if insn & 0x9f3e_0c00 == 0x0e20_0800 {
+            let q = insn & (1 << 30) != 0;
+            let u = insn & (1 << 29) != 0;
+            let size = ftype as usize;
+            let t = &LANES[size];
+            let mut ok = true;
+            match ((insn >> 12) & 31, u) {
+                _ if size == 3 && !q => ok = false,
+                (0x08, _) | (0x09, false) => {
+                    self.vget(rn);
+                    self.vconst(&[0; 16]);
+                    self.simd(if insn & (1 << 12) != 0 { t[2] } else if u { t[5] } else { t[3] });
+                }
+                (0x09, true) | (0x0a, false) => {
+                    self.vconst(&[0; 16]);
+                    self.vget(rn);
+                    self.simd(if u { t[5] } else { t[3] });
+                }
+                (0x0b, _) => {
+                    self.vget(rn);
+                    self.simd(t[12 + u as usize]);
+                }
+                (0x05, true) if size == 0 => {
+                    self.vget(rn);
+                    self.simd(77);
+                }
+                (0x00, _) | (0x01, false) if size + (if insn & (1 << 12) != 0 { 2 } else { u as usize }) < 3 => {
+                    // REV64, REV32, REV16: the lanes of every 8, 4 or 2 bytes in reverse
+                    let group = 8usize >> if insn & (1 << 12) != 0 { 2 } else { u as usize };
+                    let bytes = 1usize << size;
+                    let mut m = [0u8; 16];
+                    for i in 0..16 {
+                        let j = i % group;
+                        m[i] = (i - j + (group / bytes - 1 - j / bytes) * bytes + j % bytes) as u8;
+                    }
+                    self.vget(rn);
+                    self.vget(rn);
+                    self.shuffle(&m);
+                }
+                _ => ok = false,
+            }
+            if ok {
+                if !q {
+                    self.vconst(&LOW64);
+                    self.simd(78);
+                }
+                self.vset(rd);
+                return Done::Next;
+            }
+        }
         // SSHR, USHR, SHL of a vector by an immediate
         if insn & 0x9f80_0400 == 0x0f00_0400 && (insn >> 19) & 15 != 0 {
             let q = insn & (1 << 30) != 0;
@@ -2483,12 +2724,97 @@ impl Jit {
             self.vset(rd);
             return Done::Next;
         }
+        // SQADD, UQADD, SQSUB, UQSUB of vectors and of scalars, 8 and 16 bits
+        if (insn & 0x9f20_0400 == 0x0e20_0400 || insn & 0xdf20_0400 == 0x5e20_0400) && ftype < 2 && matches!((insn >> 11) & 31, 1 | 5) {
+            let scalar = insn & (1 << 28) != 0;
+            let u = insn & (1 << 29) != 0;
+            let sub = insn & (1 << 13) != 0;
+            let mask = match (scalar, ftype, insn & (1 << 30) != 0) {
+                (true, 0, _) => Some(&LOW8),
+                (true, _, _) => Some(&LOW16),
+                (false, _, false) => Some(&LOW64),
+                _ => None,
+            };
+            let t = &LANES[ftype as usize];
+            self.vget(rn);
+            self.vget(rm);
+            self.simd(t[sub as usize] + 1 + u as u32);
+            self.set(VT0);
+            // QC: a lane is not what the operation without the limits gives
+            self.vget(rn);
+            self.vget(rm);
+            self.simd(t[sub as usize]);
+            self.get(VT0);
+            self.simd(t[14]);
+            if let Some(m) = mask {
+                self.vconst(m);
+                self.simd(78);
+            }
+            self.simd(83);
+            self.if_();
+            self.get(L_R);
+            self.get(L_R);
+            self.mem(0x28, 2, 284);
+            self.c32(1 << 27);
+            self.b(0x72);
+            self.mem(0x36, 2, 284);
+            self.end();
+            self.get(VT0);
+            if let Some(m) = mask {
+                self.vconst(m);
+                self.simd(78);
+            }
+            self.vset(rd);
+            return Done::Next;
+        }
         // AdvSIMD three same, integer
         if insn & 0x9f20_0400 == 0x0e20_0400 {
             let q = insn & (1 << 30) != 0;
             let u = insn & (1 << 29) != 0;
             let size = ftype;
             let opcode = (insn >> 11) & 31;
+            if opcode == 3 && u && size != 0 {
+                // BSL, BIT, BIF: bits of two registers, chosen by the third
+                let (a, b, c) = [(rn, rm, rd), (rn, rd, rm), (rd, rn, rm)][size as usize - 1];
+                self.vget(a);
+                self.vget(b);
+                self.vget(c);
+                self.simd(82);
+                if !q {
+                    self.vconst(&LOW64);
+                    self.simd(78);
+                }
+                self.vset(rd);
+                return Done::Next;
+            }
+            if matches!(opcode, 0x14 | 0x15 | 0x17) && size < 3 && !(opcode == 0x17 && u) {
+                // SMAXP, UMAXP, SMINP, UMINP, ADDP: of the pairs of lanes of rn, then of rm
+                let bytes = 1usize << size;
+                let lanes = (if q { 16 } else { 8 }) / bytes;
+                for odd in 0..2 {
+                    let mut m = [0u8; 16];
+                    for i in 0..lanes * bytes {
+                        let p = 2 * (i / bytes) + odd;
+                        m[i] = (if p < lanes { p * bytes } else { 16 + (p - lanes) * bytes } + i % bytes) as u8;
+                    }
+                    self.vget(rn);
+                    self.vget(rm);
+                    self.shuffle(&m);
+                }
+                self.simd(LANES[size as usize][match (opcode, u) {
+                    (0x14, false) => 9,
+                    (0x14, true) => 10,
+                    (0x15, false) => 7,
+                    (0x15, true) => 8,
+                    _ => 0,
+                }]);
+                if !q {
+                    self.vconst(&LOW64);
+                    self.simd(78);
+                }
+                self.vset(rd);
+                return Done::Next;
+            }
             self.vget(rn);
             self.vget(rm);
             if opcode == 3 {
