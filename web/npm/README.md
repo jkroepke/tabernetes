@@ -40,7 +40,7 @@ const { output, exitCode } = await cluster.kubectl("get", "configmap", "hello", 
 await cluster.type("kubectl get pods -A"); // runs in the terminal, as if typed
 ```
 
-The element gets the terminal (xterm.js); give it a height. The stylesheet
+The element gets the terminal (xterm.js); give it a height. The style sheet
 of the terminal (`xterm.css` of the assets) is added to the page, unless
 `css: false`. The terminal works without the API: a visitor types `tour`,
 `kubectl`, `join` and the rest of `help`.
