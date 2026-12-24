@@ -5,7 +5,7 @@ description: "Run the maintenance routine of Tabernetes: Renovate PRs, Kubernete
 
 # Tabernetes maintenance
 
-Repositories: `jkroepke/tabernetes` (product) and `jkroepke/v86` (emulator fork, pinned by Tabernetes). Read `AGENTS.md` and `CONTRIBUTING.md` of both first.
+Repositories: `jkroepke/tabernetes` (product), `jkroepke/v86` (emulator fork) and `jkroepke/linux` (kernel fork). Tabernetes pins a build of both forks. Read `AGENTS.md` and `CONTRIBUTING.md` of `tabernetes` and `v86` and `tabernetes/README.md` of the kernel branch first.
 
 ## Rules
 
@@ -31,11 +31,14 @@ Repositories: `jkroepke/tabernetes` (product) and `jkroepke/v86` (emulator fork,
 
 ## 3. Pod kernel
 
-1. Bump the tag and the commit in `vm/Dockerfile`. Fix patches in `vm/kernel-patches` that no longer apply.
-2. In a sandbox, start dockerd by hand; `docker build --target kernel vm` takes about 6 minutes.
-3. For a kernel minor, renew the function order as `vm/kernel-order.md` describes.
-4. Compare the old and the new kernel with `tools/pod-bench` of v86 (nginx, goapp, glibc).
-5. Update the version in `docs/` and `AGENTS.md`.
+The kernel is built and released in `jkroepke/linux`, branch `tabernetes/<series>-x86`. That repository has no scheduled job on purpose: this routine merges the stable releases.
+
+1. Clone the branch (`git clone --depth 1 -b tabernetes/7.4-x86 https://github.com/jkroepke/linux`), set the Git user and run `tabernetes/merge-stable.sh`. It merges the newest stable release of the series, or says that the branch has it. If it reports conflicts, merge by hand.
+2. Push the branch. The push builds the kernel and releases it as `v<version>-tabernetes-x86.<n>` in about 7 minutes. The build fails when the function order is stale. Never delete or move a tag there: it is the GPL source of a kernel that we shipped.
+3. Put the version and the sha256 of the new `kernel.tar.gz` (`SHA256SUMS` of the release) into `vm/Dockerfile`, or take the PR of Renovate if there is one. CI runs the boot test.
+4. For a new minor (7.5), make a new branch as `tabernetes/README.md` there describes, and renew the function order (`tabernetes/kernel-order.md` there). Then update the version in `docs/` and `AGENTS.md`.
+5. Compare the old and the new kernel with `tools/pod-bench` of `v86` (nginx, goapp, glibc).
+6. To build a kernel in a sandbox, start dockerd by hand; it takes about 10 minutes on 4 cores.
 
 ## 4. Rebase the v86 fork on copy/v86
 

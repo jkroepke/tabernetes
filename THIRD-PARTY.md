@@ -37,18 +37,16 @@ license files of what it bundles, so it follows every version bump.
 
 ## Linux kernel source
 
-`vm/vmlinux`, the kernel in `vmstate.bin` and `jit.bin` are built from:
+`vm/vmlinux`, the kernel in `vmstate.bin` and `jit.bin` are Linux with the
+changes of Tabernetes, built and released by
+[`jkroepke/linux`](https://github.com/jkroepke/linux). The complete source is
+the tag of that release, which `vm/licenses/linux-version.txt` names
+(without the `v`) and `vm/Dockerfile` pins:
 
-- upstream Linux at the tag of the [stable tree of gregkh](https://github.com/gregkh/linux)
-  (a mirror of kernel.org) that `vm/Dockerfile` names, with its commit
-  as the checksum; `vm/licenses/linux-version.txt` of a release names the
-  same version;
-- the changes of Tabernetes: `vm/kernel-patches/`, `vm/kernel.config` and
-  `vm/kernel-order.txt`, applied and built by `vm/Dockerfile`.
-
-All of it is in this repository at the tag of a release:
-`https://github.com/jkroepke/tabernetes/tree/<tag>/vm`. `docker build
---output type=local,dest=out vm` builds the same kernel from it.
+- `https://github.com/jkroepke/linux/tree/<tag>`, or as an archive
+  `https://github.com/jkroepke/linux/archive/refs/tags/<tag>.tar.gz`;
+- it holds upstream Linux, the changes as commits, and in `tabernetes/` the
+  configuration, the function order and the `Dockerfile` that builds it.
 
 ## Node image
 
