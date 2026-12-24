@@ -118,11 +118,12 @@ struct a64_info {
  *   i32  jit(i32 code, i32 len, i32 slot)
  *            Makes a module of the bytes and puts its export "f" into the
  *            table of the CPU at slot, at once; 0 if it failed. The module
- *            imports only "env" "memory". The table is the export
- *            __indirect_function_table of the CPU; the slots are 4096 and
- *            up, so the host grows the table first when it is too short
- *            (table.grow). a64_init() calls jit() once with a module that
- *            needs relaxed SIMD and may fail to compile: return 0 then.
+ *            imports "env" "memory" and "env" "table". The table is the
+ *            export __indirect_function_table of the CPU; the slots are
+ *            4096 and up, so the host grows the table first when it is too
+ *            short (table.grow). a64_init() calls jit() with two modules
+ *            that need relaxed SIMD and tail calls and may fail to
+ *            compile: return 0 then.
  */
 #define A64_RUN_STEP	1	/* flags: one instruction, for ptrace */
 

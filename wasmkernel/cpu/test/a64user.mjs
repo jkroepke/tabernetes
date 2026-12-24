@@ -27,8 +27,8 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
         try {
           const bytes = new Uint8Array(memory.buffer, code, len);
           const m = new WebAssembly.Module(bytes);
-          const i = new WebAssembly.Instance(m, { env: { memory } });
           const table = cpu.x.__indirect_function_table;
+          const i = new WebAssembly.Instance(m, { env: { memory, table } });
           if (table.length <= slot) table.grow(slot + 1 - table.length);
           table.set(slot, i.exports.f);
           cpu.modules++; cpu.moduleBytes += len;

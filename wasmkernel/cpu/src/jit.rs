@@ -28,6 +28,8 @@ pub static mut BAIL: u32 = 0;
 /// calls of modules, bails, instructions that ran in modules
 pub static mut STAT: [u64; 3] = [0; 3];
 pub static mut MODULES: u32 = 0;
+/// a module calls the module of the next page itself (a tail call)
+pub static mut CHAIN: bool = false;
 /// the last instructions that were not compiled (to see what is missing)
 pub static mut UNSUP: [u32; 64] = [0; 64];
 static mut UNSUP_N: usize = 0;
@@ -2932,10 +2934,11 @@ impl Jit {
         core::ptr::copy(JIT_BUF as *const u8, (BODY - pro) as *mut u8, pro as usize);
         let func = pro + (body_end as u32 - BODY);
         let leb = |v: u32| (32 - (v | 1).leading_zeros() + 6) / 7;
-        const HEAD: [u8; 47] = [
+        const HEAD: [u8; 61] = [
             0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // magic, version
             1, 8, 1, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, // type (i32, i32, i32) -> i32
-            2, 15, 1, 3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0, // import env.memory
+            2, 29, 2, 3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0, // import env.memory
+            3, b'e', b'n', b'v', 5, b't', b'a', b'b', b'l', b'e', 1, 0x70, 0, 0, // and env.table
             3, 2, 1, 0, // function
             7, 5, 1, 1, b'f', 0, 0, // export "f"
             10, // code
@@ -2955,6 +2958,114 @@ impl Jit {
 }
 
 impl Jit {
+    /// At the exit, with the registers stored: what `run_modules` does between two modules.
+    /// If the next pc is the entry of a block of another module, calls it.
+    unsafe fn chain(&mut self) {
+        self.c32(&raw const BAIL as u32);
+        self.mem(0x28, 2, 0);
+        self.b(0x45);
+        self.get(L_LEFT);
+        self.c32(0);
+        self.b(0x4a);
+        self.b(0x71);
+        self.c32(&raw const crate::INFO.pending as u32);
+        self.mem(0x28, 2, 0);
+        self.b(0x45);
+        self.b(0x71);
+        self.if_();
+        // the entry of the page in the TLB of code
+        self.c32(&raw const mmu::XTLB as u32);
+        self.mem(0x28, 2, 0);
+        self.get(NPC);
+        self.c64(12);
+        self.b(0x88);
+        self.b(0xa7);
+        self.c32(mmu::XTLB_MASK as u32);
+        self.b(0x71);
+        self.c32(5);
+        self.b(0x74);
+        self.b(0x6a);
+        self.tee(E);
+        self.mem(0x29, 3, 16);
+        self.get(NPC);
+        self.c64(12);
+        self.b(0x88);
+        self.b(0x51);
+        self.get(NPC);
+        self.b(0xa7);
+        self.c32(3);
+        self.b(0x71);
+        self.b(0x45);
+        self.b(0x71);
+        self.if_();
+        // its slot, if that still is the slot of the page
+        self.get(E);
+        self.mem(0x28, 2, 28);
+        self.tee(H);
+        self.if_();
+        self.get(H);
+        self.c32(4);
+        self.b(0x74);
+        self.c32(PAGE_META - 16);
+        self.b(0x6a);
+        self.tee(I0);
+        self.mem(0x28, 2, 0);
+        self.get(NPC);
+        self.b(0xa7);
+        self.c32(!0xfff);
+        self.b(0x71);
+        self.get(E);
+        self.mem(0x28, 2, 24);
+        self.b(0x6a);
+        self.c32(1);
+        self.b(0x6a);
+        self.b(0x46);
+        self.if_();
+        // a block starts there, and the module may run with this FPCR
+        self.get(NPC);
+        self.b(0xa7);
+        self.c32(0xffc);
+        self.b(0x71);
+        self.c32(1);
+        self.b(0x76);
+        self.get(H);
+        self.c32(11);
+        self.b(0x74);
+        self.b(0x6a);
+        self.mem(0x2f, 1, PAGE_OPS - 2048);
+        self.c32(Op::Jit as u32);
+        self.b(0x46);
+        self.get(I0);
+        self.mem(0x28, 2, 12);
+        self.c32(PAGE_FP);
+        self.b(0x71);
+        self.b(0x45);
+        self.get(L_R);
+        self.mem(0x28, 2, 280);
+        self.b(0x45);
+        self.b(0x72);
+        self.b(0x71);
+        self.if_();
+        self.get(L_R);
+        self.get(NPC);
+        self.b(0xa7);
+        self.c32(0xffc);
+        self.b(0x71);
+        self.c32(2);
+        self.b(0x76);
+        self.get(L_LEFT);
+        self.get(H);
+        self.c32(SLOT_BASE - 1);
+        self.b(0x6a);
+        self.b(0x13);
+        self.u(0);
+        self.u(0);
+        self.end();
+        self.end();
+        self.end();
+        self.end();
+        self.end();
+    }
     /// Finds the groups of accesses in the block that starts at `l`. `xw` has the registers
     /// that an instruction writes, `next` if the block goes on after it.
     unsafe fn plan(&mut self, l: usize, ok: &[bool; 1024], xw: &[u32; 1024], next: &[bool; 1024]) {
@@ -3040,7 +3151,7 @@ impl Jit {
     }
 }
 
-/// Is there a fused multiply-add in wasm (relaxed SIMD) on this host?
+/// Asks the host: is there a fused multiply-add in wasm (relaxed SIMD), are there tail calls?
 pub unsafe fn init() {
     let mut j = Jit { p: BODY as *mut u8, page: 0, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0, gl: [0; 1024], gd: [0; 1024], gh: [0; 1024], led: [0; 2] };
     let x = (1.0f64 + 1.0 / (1u64 << 30) as f64).to_le_bytes();
@@ -3067,6 +3178,26 @@ pub unsafe fn init() {
     if crate::jit(start, len, PROBE_SLOT) != 0 {
         let f: extern "C" fn(u32, u32, i32) -> i32 = core::mem::transmute(PROBE_SLOT as usize);
         FUSED = f(0, 0, 0) as u32;
+    }
+    // tail calls: a module with one that never runs must compile and run
+    j.p = BODY as *mut u8;
+    j.c32(0);
+    j.if_();
+    j.get(0);
+    j.get(1);
+    j.get(2);
+    j.c32(PROBE_SLOT);
+    j.b(0x13);
+    j.u(0);
+    j.u(0);
+    j.b(0x0b);
+    j.c32(1);
+    j.b(0x0b);
+    let (start, len) = j.assemble(false);
+    CHAIN = false;
+    if crate::jit(start, len, PROBE_SLOT) != 0 {
+        let f: extern "C" fn(u32, u32, i32) -> i32 = core::mem::transmute(PROBE_SLOT as usize);
+        CHAIN = f(0, 0, 0) == 1;
     }
 }
 
@@ -3305,6 +3436,9 @@ pub unsafe fn compile(slot: usize) {
     j.get(L_R);
     j.get(NPC);
     j.mem(0x37, 3, 256);
+    if CHAIN {
+        j.chain();
+    }
     j.get(L_LEFT);
     j.b(0x0b);
     let (start, len) = j.assemble(true);
