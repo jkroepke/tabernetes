@@ -393,3 +393,9 @@ default and not in a release; `mise run wasmkernel` puts the files into `dist/wa
   were 60 % of a profile), and since the kernel did not return to the host, the worker
   of the pod took no message anymore. With it, `tail /dev/zero` in a pod of 160 MiB is
   killed after ~2 s (exit code 137).
+- The first pod of a tab in the real page (`test/browser/firstpod.cjs`, headless Chromium
+  in a noisy sandbox, `kubectl run web --image=nginx` 3 s after the prompt to the first
+  HTTP answer, medians of 8 alternating rounds, v86 with its shipped state and kernel JIT
+  modules -> the wasm kernel): a fresh visitor (the image is pulled from a local stand-in)
+  3291 -> 2214 ms, a return visit 1467 -> 1267 ms, a second pod 949 -> 742 ms (fresh) and
+  850 -> 706 ms (return); the prompt is the same within the noise (5.9-6.4 s here).
