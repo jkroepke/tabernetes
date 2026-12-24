@@ -86,6 +86,10 @@ struct Jit {
     /// registers that the module reads or writes
     xmask: u32,
     xwritten: u32,
+    /// registers that live in locals for the whole module, and the others that are in
+    /// their local in the block that is compiled now
+    global: u32,
+    loaded: u32,
     vmask: u32,
     vwritten: u32,
     /// first instruction of the block and the instruction that is compiled now
@@ -197,10 +201,38 @@ impl Jit {
     }
 
     // --- registers ---
-    fn usex(&mut self, n: u32, write: bool) {
-        self.xmask |= 1 << n;
-        if write {
-            self.xwritten |= 1 << n;
+    /// Before a read or a write of register n. A register that a loop of the page uses
+    /// lives in its local from the entry of the module to its exit. The others are read
+    /// from the registers in memory at their first use in a block and written through, so
+    /// a visit of the module that only passes through a few blocks does not load and
+    /// store every register that the page uses.
+    unsafe fn usex(&mut self, n: u32, write: bool) {
+        let bit = 1 << n;
+        if self.global & bit != 0 {
+            self.xmask |= bit;
+            if write {
+                self.xwritten |= bit;
+            }
+        } else if !write && self.loaded & bit == 0 {
+            self.get(L_R);
+            self.mem(0x29, 3, 8 * n);
+            self.set(L_X + n);
+            // inside an if, the load is not there for the code after it
+            if self.extra == 0 {
+                self.loaded |= bit;
+            }
+        }
+    }
+    /// after the local of register n was set
+    unsafe fn wrote(&mut self, n: u32) {
+        let bit = 1 << n;
+        if self.global & bit == 0 {
+            self.get(L_R);
+            self.get(L_X + n);
+            self.mem(0x37, 3, 8 * n);
+            if self.extra == 0 {
+                self.loaded |= bit;
+            }
         }
     }
     /// register n or zero, of the width
@@ -230,6 +262,7 @@ impl Jit {
             }
             self.usex(n, true);
             self.set(L_X + n);
+            self.wrote(n);
         }
     }
     unsafe fn wsp(&mut self, n: u32, sf: bool) {
@@ -238,6 +271,7 @@ impl Jit {
         }
         self.usex(n, true);
         self.set(L_X + n);
+        self.wrote(n);
     }
     unsafe fn vget(&mut self, n: u32) {
         self.vmask |= 1 << n;
@@ -2387,7 +2421,7 @@ impl Jit {
 
 /// Is there a fused multiply-add in wasm (relaxed SIMD) on this host?
 pub unsafe fn init() {
-    let mut j = Jit { p: BODY as *mut u8, page: 0, extra: 0, outer: 0, xmask: 0, xwritten: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024] };
+    let mut j = Jit { p: BODY as *mut u8, page: 0, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024] };
     let x = (1.0f64 + 1.0 / (1u64 << 30) as f64).to_le_bytes();
     let y = (-(1.0f64 + 1.0 / (1u64 << 29) as f64)).to_le_bytes();
     let mut v = [0u8; 16];
@@ -2420,9 +2454,10 @@ pub unsafe fn compile(slot: usize) {
     let pm = pages::meta(slot);
     let ops = pages::ops(slot);
     let ent = pages::entries(slot);
-    let mut j = Jit { p: BODY as *mut u8, page: (*pm).key - 1, extra: 0, outer: 0, xmask: 0, xwritten: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024] };
+    let mut j = Jit { p: BODY as *mut u8, page: (*pm).key - 1, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024] };
     let mut dec = [false; 1024];
     let mut unsup = [false; 1024];
+    let mut xm = [0u32; 1024];
     (*pm).hot = 0;
     (*pm).limit = (*pm).limit.saturating_mul(4);
     for i in 0..1024 {
@@ -2455,10 +2490,15 @@ pub unsafe fn compile(slot: usize) {
         j.cur = i;
         j.p = BODY as *mut u8;
         j.extra = 0;
+        j.xmask = 0;
         let end = match op {
             Op::Udf => Done::Unsupported,
             _ => j.insn(insn),
         };
+        xm[i] = j.xmask;
+        if j.cur > i {
+            xm[j.cur] = j.xmask;
+        }
         if end == Done::Unsupported {
             unsup[i] = true;
             if !FORCE && !UNSUP.contains(&insn) {
@@ -2491,6 +2531,28 @@ pub unsafe fn compile(slot: usize) {
     if n == 0 {
         (*pm).limit = u32::MAX;
         return;
+    }
+    // the registers of loops: of the instructions from the target of a jump back to it
+    j.global = 0;
+    for i in 0..1024 {
+        if !dec[i] || unsup[i] {
+            continue;
+        }
+        let insn = j.word(i);
+        let off = match decode(insn) {
+            Op::B => (((insn << 6) as i32 >> 6) as i64) << 2,
+            Op::Bcond | Op::Cbz32 | Op::Cbnz32 | Op::Cbz64 | Op::Cbnz64 => imm19(insn),
+            Op::Tbz | Op::Tbnz => (((insn << 13) as i32 >> 18) as i64) << 2,
+            _ => continue,
+        };
+        let t = i as i64 + off / 4;
+        if t >= 0 && t <= i as i64 && j.leader[t as usize] == 2 {
+            for k in t as usize..=i {
+                if dec[k] && !unsup[k] {
+                    j.global |= xm[k];
+                }
+            }
+        }
     }
     j.xmask = 0;
     j.xwritten = 0;
@@ -2529,6 +2591,7 @@ pub unsafe fn compile(slot: usize) {
         j.b(0x0b);
         j.outer = (n - 1 - k) as u32;
         j.fl = None;
+        j.loaded = 0;
         j.start = l;
         let mut i = l;
         loop {

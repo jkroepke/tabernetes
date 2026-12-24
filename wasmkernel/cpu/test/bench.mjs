@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Workloads on the CPU with the tiny kernel of a64user.mjs: every run is a fresh Node.js
 // process (V8 shares compiled wasm code inside one), the table shows medians.
-//   node test/bench.mjs [--n 5] [--only regex] [--wasm file ...] [--jit 0]
+//   node test/bench.mjs [--n 5] [--only regex] [--wasm file[@threshold] ...] [--jit 0] [--v86]
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -29,9 +29,11 @@ async function childV86(name) {
   console.log(JSON.stringify({ r: r === "exit" ? task.exited : r, instructions: (cpu.icount - i0) >>> 0, ms, cpu: (u.userCPUTime + u.systemCPUTime) / 1000, modules: cpu.modules, bytes: 0, jitted: 0, calls: 0, bails: 0, out: k.out.slice(0, 60) }));
 }
 
+// wasm: a file, or file@n for a JIT threshold of n
 async function child(name, wasm, jit) {
   const [prog, argv, size] = workloads[name];
-  const cpu = await loadCPU(wasm, 256 << 20, { jit: jit !== "0" });
+  const [file, threshold] = wasm.split("@");
+  const cpu = await loadCPU(file, 256 << 20, { jit: jit !== "0", threshold: threshold === undefined ? undefined : +threshold });
   const k = new Kernel(cpu);
   const elf = new Uint8Array(fs.readFileSync(path.join(dir, "bin", prog)));
   k.files.set("/bin/busybox", elf);
