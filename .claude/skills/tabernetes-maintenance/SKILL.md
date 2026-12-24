@@ -44,7 +44,7 @@ Repositories: `jkroepke/tabernetes` (product) and `jkroepke/v86` (emulator fork,
 3. Rebase on a work branch, not on `master`. Check the result with `git range-diff`: only commits with conflicts should differ.
 4. Install `rustup target add wasm32-unknown-unknown`, `nasm`, `gdb`, `gcc-multilib` and `wabt`. The tests need disk images in `images/`; do not commit them.
 5. Run `nasmtests`, `nasmtests-force-jit`, `rust-test`, `kvm-unit-test`, `jitpagingtests`, `expect-tests`, `tests/api` and `tests/devices`.
-6. Run every failure on the old `master` as well. Known without a rebase (2026-12-24): `expect-tests` with SIMD (old libwabt), `while-do` and `xor8`, `tests/api/floppy.js` (`RegExp.escape` is missing in Node.js 22). If upstream changed the code generator on purpose, accept the `.wast` files in a commit of their own.
+6. Run every failure on the old `master` as well. Known without a rebase (2026-12-24): `expect-tests` with SIMD (old libwabt), `while-do` and `xor8`, `tests/api/floppy.js` (`RegExp.escape` is missing in Node.js 22). If upstream changed the code generator on purpose, accept the new expected files (`--accept-all`) in a commit of their own.
 7. Compare old and new with pod-bench: at least 8 rounds of nginx, with the order flipped every round. A fixed order once showed a 15 % slowdown that did not exist. Check `IDLE_MS` too.
 8. Moving `master` to the rebased branch is a force push: ask first, push the old `master` to `backup/master-<date>`, and use `--force-with-lease`.
 9. From a clean checkout of the new `master`, run `tools/dist.sh --push`. Then set the new commit of `dist` in `web/package.json`, run `npm install` in `web/` and open a PR. The saved VM states are keyed by the v86 version, so nothing else has to change.
