@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jan-Otto=20Kr=C3=B6pke?= <mail@jkroepke.de>
+Date: Thu, 24 Dec 2026 12:11:07 +0000
+Subject: [PATCH] kbuild: let clang and wasm-ld build a kernel for wasm32
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Objects of wasm are not ELF, the assembler has no .pushsection or
+.previous and no .incbin into a section with flags, and wasm-ld has no
+linker script: no export table (no modules), no built-in initramfs (the
+host loads it), and jiffies as an alias of jiffies_64.
+
+Signed-off-by: Jan-Otto Kröpke <mail@jkroepke.de>
+---
+ .gitignore             |  2 ++
+ include/linux/export.h | 12 ++++++++++++
+ kernel/time/timer.c    |  5 +++++
+ scripts/Makefile.clang |  1 +
+ scripts/mod/Makefile   |  4 ++++
+ usr/Makefile           |  3 +++
+ 6 files changed, 27 insertions(+)
+
+diff --git a/.gitignore b/.gitignore
+index f3efefe2d..b87146c77 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -196,3 +196,5 @@ sphinx_*/
+ 
+ # bc language scripts (not LLVM bitcode)
+ !kernel/time/timeconst.bc
++vmlinux.wasm
++vmlinux.wasm.map
+diff --git a/include/linux/export.h b/include/linux/export.h
+index a686fd0ba..26e06fb86 100644
+--- a/include/linux/export.h
++++ b/include/linux/export.h
+@@ -51,6 +51,18 @@
+ 
+ #define __EXPORT_SYMBOL(sym, license, ns)	__GENKSYMS_EXPORT_SYMBOL(sym)
+ 
++#elif defined(CONFIG_WASM)
++
++/*
++ * No modules, and the assembler of clang for wasm has no .section with
++ * flags and no .previous.
++ */
++#ifdef __ASSEMBLY__
++#define __EXPORT_SYMBOL(sym, license, ns)
++#else
++#define __EXPORT_SYMBOL(sym, license, ns)	extern typeof(sym) sym;
++#endif
++
+ #elif defined(__ASSEMBLY__)
+ 
+ #define __EXPORT_SYMBOL(sym, license, ns) \
+diff --git a/kernel/time/timer.c b/kernel/time/timer.c
+index a3c4e20a4..7b2e2709a 100644
+--- a/kernel/time/timer.c
++++ b/kernel/time/timer.c
+@@ -62,6 +62,11 @@ __visible u64 jiffies_64 __cacheline_aligned_in_smp = INITIAL_JIFFIES;
+ 
+ EXPORT_SYMBOL(jiffies_64);
+ 
++#ifdef CONFIG_WASM
++/* no linker script: jiffies is the low word of jiffies_64 by an alias */
++extern unsigned long volatile jiffies __attribute__((alias("jiffies_64")));
++#endif
++
+ /*
+  * The timer wheel has LVL_DEPTH array levels. Each level provides an array of
+  * LVL_SIZE buckets. Each level is driven by its own clock and therefore each
+diff --git a/scripts/Makefile.clang b/scripts/Makefile.clang
+index b67636b28..fa13f2494 100644
+--- a/scripts/Makefile.clang
++++ b/scripts/Makefile.clang
+@@ -14,6 +14,7 @@ CLANG_TARGET_FLAGS_sparc	:= sparc64-linux-gnu
+ CLANG_TARGET_FLAGS_x86		:= x86_64-linux-gnu
+ # This is only for i386 UM builds, which need the 32-bit target not -m32
+ CLANG_TARGET_FLAGS_i386		:= i386-linux-gnu
++CLANG_TARGET_FLAGS_wasm		:= wasm32-unknown-unknown
+ CLANG_TARGET_FLAGS_um		:= $(CLANG_TARGET_FLAGS_$(SUBARCH))
+ CLANG_TARGET_FLAGS		:= $(CLANG_TARGET_FLAGS_$(SRCARCH))
+ 
+diff --git a/scripts/mod/Makefile b/scripts/mod/Makefile
+index c729bc936..e589cbba6 100644
+--- a/scripts/mod/Makefile
++++ b/scripts/mod/Makefile
+@@ -20,6 +20,10 @@ $(obj)/file2alias.o: $(obj)/$(devicetable-offsets-file)
+ 
+ quiet_cmd_elfconfig = MKELF   $@
+       cmd_elfconfig = $(obj)/mk_elfconfig < $< > $@
++# the objects of wasm are not ELF
++ifdef CONFIG_WASM
++      cmd_elfconfig = echo '\#define KERNEL_ELFCLASS ELFCLASS32' > $@
++endif
+ 
+ $(obj)/elfconfig.h: $(obj)/empty.o $(obj)/mk_elfconfig FORCE
+ 	$(call if_changed,elfconfig)
+diff --git a/usr/Makefile b/usr/Makefile
+index 975c68e5b..cc414d765 100644
+--- a/usr/Makefile
++++ b/usr/Makefile
+@@ -12,7 +12,10 @@ compress-$(CONFIG_INITRAMFS_COMPRESSION_LZO)	:= lzo
+ compress-$(CONFIG_INITRAMFS_COMPRESSION_LZ4)	:= lz4
+ compress-$(CONFIG_INITRAMFS_COMPRESSION_ZSTD)	:= zstd
+ 
++# wasm: the host loads the initramfs, the assembler has no .incbin section
++ifndef CONFIG_WASM
+ obj-$(CONFIG_BLK_DEV_INITRD) := initramfs_data.o
++endif
+ 
+ $(obj)/initramfs_data.o: $(obj)/initramfs_inc_data
+ 
