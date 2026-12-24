@@ -221,8 +221,11 @@ What changes with it:
   a `linux/arm64` variant fails with `ErrImagePull`.
 - It needs JSPI (`WebAssembly.Suspending`). A browser without it runs the pods
   in v86, without a message.
-- Everything else is the same code: init, the 9p root from the image store,
-  volumes, the network adapter, exec and port-forward. A pod boots its kernel
+- The files of the image come from `tabfs`, a file system of this kernel: it
+  gets the index of each layer once and keeps all names and metadata, and only
+  file data comes from the image store of the browser.
+- Everything else is the same code: init, the image store, volumes, the
+  network adapter, exec and port-forward. A pod boots its kernel
   (no saved state), and the first pod of a tab gets a worker with warm code at
   the prompt, as with v86.
 - `wasmkernel/test/browser/check.cjs` runs the list of pod features in
