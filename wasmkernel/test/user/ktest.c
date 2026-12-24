@@ -428,6 +428,75 @@ static void test_ptrace(void)
 	CHECK("ptrace exit", WIFEXITED(st) && WEXITSTATUS(st) == 23, "%x", st);
 }
 
+/* --- the vdso: the clock without a system call --- */
+static long long ts_ns(const struct timespec *t) { return t->tv_sec * 1000000000LL + t->tv_nsec; }
+
+static void *clock_thread(void *arg)
+{
+	struct timespec a, b, s;
+	long bad = 0;
+
+	clock_gettime(CLOCK_MONOTONIC, &a);
+	for (int i = 0; i < 20000; i++) {
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		if (ts_ns(&b) < ts_ns(&a) || b.tv_nsec < 0 || b.tv_nsec >= 1000000000) bad++;
+		a = b;
+		if (i % 1000 == 0) {
+			/* the system call is taken after the vdso and before the next read */
+			syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &s);
+			clock_gettime(CLOCK_MONOTONIC, &b);
+			if (ts_ns(&s) < ts_ns(&a) || ts_ns(&b) < ts_ns(&s)) bad++;
+			a = b;
+			sched_yield();
+		}
+	}
+	return (void *)bad;
+}
+
+static void test_vdso(void)
+{
+	static const int ids[] = { CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_MONOTONIC_RAW, CLOCK_REALTIME_COARSE,
+				   CLOCK_MONOTONIC_COARSE, CLOCK_BOOTTIME, CLOCK_TAI, CLOCK_PROCESS_CPUTIME_ID };
+	unsigned long base = getauxval(AT_SYSINFO_EHDR);
+	struct timespec a, s, b, r, rs;
+	struct timeval tv;
+	pthread_t t[3];
+	long bad = 0;
+	char name[48];
+
+	CHECK("vdso mapped", base && !memcmp((void *)base, ELFMAG, 4) && ((Elf64_Ehdr *)base)->e_machine == EM_AARCH64,
+	      "%lx", base);
+	for (unsigned i = 0; i < sizeof(ids) / sizeof(*ids); i++) {
+		/* coarse clocks move with the tick: vdso and system call see the same value or the next */
+		int coarse = ids[i] == CLOCK_REALTIME_COARSE || ids[i] == CLOCK_MONOTONIC_COARSE;
+		int ra = clock_gettime(ids[i], &a);
+		int rsys = syscall(SYS_clock_gettime, ids[i], &s);
+		int rb = clock_gettime(ids[i], &b);
+
+		snprintf(name, sizeof(name), "vdso clock %d", ids[i]);
+		CHECK(name, !ra && !rsys && !rb && ts_ns(&a) <= ts_ns(&s) && ts_ns(&s) <= ts_ns(&b) &&
+		      ts_ns(&b) - ts_ns(&a) < (coarse ? 100000000 : 50000000),
+		      "%lld %lld %lld", ts_ns(&a), ts_ns(&s), ts_ns(&b));
+		snprintf(name, sizeof(name), "vdso getres %d", ids[i]);
+		CHECK(name, !clock_getres(ids[i], &r) && !syscall(SYS_clock_getres, ids[i], &rs) && ts_ns(&r) == ts_ns(&rs),
+		      "%lld %lld", ts_ns(&r), ts_ns(&rs));
+	}
+	clock_gettime(CLOCK_REALTIME, &a);
+	gettimeofday(&tv, NULL);
+	clock_gettime(CLOCK_REALTIME, &b);
+	{ long long us = tv.tv_sec * 1000000LL + tv.tv_usec;
+	  CHECK("vdso gettimeofday", ts_ns(&a) / 1000 <= us && us <= ts_ns(&b) / 1000, "%lld %lld %lld", ts_ns(&a), us, ts_ns(&b)); }
+	CHECK("vdso bad clock", clock_gettime(12345, &a) == -1 && errno == EINVAL, "%d", errno);
+	for (int i = 0; i < 3; i++) pthread_create(&t[i], NULL, clock_thread, NULL);
+	for (int i = 0; i < 3; i++) { void *v; pthread_join(t[i], &v); bad += (long)v; }
+	CHECK("vdso monotonic in threads", !bad, "%ld", bad);
+	/* a child has the same pages */
+	{ pid_t pid = fork(); int st = 0;
+	  if (!pid) { clock_gettime(CLOCK_MONOTONIC, &b); clock_gettime(CLOCK_MONOTONIC, &a); _exit(ts_ns(&a) >= ts_ns(&b) ? 0 : 1); }
+	  waitpid(pid, &st, 0);
+	  CHECK("vdso after fork", WIFEXITED(st) && !WEXITSTATUS(st), "%x", st); }
+}
+
 static void test_misc(void)
 {
 	struct timespec a, b;
@@ -455,6 +524,7 @@ int main(int argc, char **argv)
 	int all = !strcmp(which, "all");
 
 	if (all || !strcmp(which, "misc")) test_misc();
+	if (all || !strcmp(which, "vdso")) test_vdso();
 	if (all || !strcmp(which, "mm")) test_mm();
 	if (all || !strcmp(which, "signals")) test_signals();
 	if (all || !strcmp(which, "threads")) test_threads();

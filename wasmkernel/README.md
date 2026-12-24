@@ -39,7 +39,17 @@ history of both repositories; `host/kernel-i386.mjs` still runs it.
   the regsets of ptrace (`NT_PRSTATUS`, `NT_PRFPREG`, `NT_ARM_TLS`, `NT_ARM_SYSTEM_CALL`),
   single step, seccomp filters, `uname -m` and `/proc/cpuinfo` as on arm64. A wrapper per
   system call takes the arguments from `pt_regs` (an indirect call in wasm traps when the
-  type of the function differs). No vdso: a system call is ~130 ns.
+  type of the function differs).
+- **A vdso with the clock** (`arch/wasm/kernel/vdso/`): the image is a program for arm64,
+  built with the same clang (`--target=aarch64`) and the ELF linker of LLVM (`ld.lld`, in
+  the package of `wasm-ld`), and mapped into every process after a page of data
+  (`[vvar]`, `[vdso]`, `AT_SYSINFO_EHDR`). `__kernel_clock_gettime`, `__kernel_gettimeofday`
+  and `__kernel_clock_getres` (the names and the version `LINUX_2.6.39` that glibc, musl
+  and Go look up) read `CNTVCT_EL0` of the CPU, which is the clock source of the kernel
+  (both are `now()` of the host in nanoseconds), and what the timekeeper wrote into the
+  page (`update_vsyscall()`: base, multiplier and shift as the kernel computes them, so the
+  vdso and the system call agree to the nanosecond). Other clocks go on to the system call.
+  Signal handlers still return through `[sigpage]`.
 - **The contract with the CPU** is `cpu/include/a64_cpu.h` (the kernel has a copy,
   `build.sh` compares them). The registers of a task are its `pt_regs` in the layout of
   `struct a64_regs` and are passed by pointer: nothing is copied per system call.
@@ -197,6 +207,64 @@ it like this, and `test/snapshot.test.mjs` starts three kernels from one snapsho
 - Rejected: Asyncify of Binaryen would put the stacks into the memory, but the kernel
   that resumes must be the transformed one (larger and slower everywhere).
 
+## Where the kernel stands, and what was tried (2026-12-24, evening)
+
+Profiles of the main thread (`PROF=` of `test/app.mjs` and `test/pod-bench.mjs`; the name
+section of `vmlinux.wasm` gives the functions), split by module: the kernel, the CPU with
+its compiled modules, JavaScript (the tree of the image, the 9p server, the host).
+
+| workload | busy time | kernel | CPU and its modules | JavaScript | the largest parts of the kernel |
+|---|---|---|---|---|---|
+| nginx, a later pod (M4, with the boot) | 203 ms | 20 ms (10 %) | 103 ms | 80 ms (33 of it the profiler) | page faults 6.4 ms, boot 3.6 ms (1.9 of it `a64_init`, 1.2 the memory map), execve 2.7 ms |
+| python: `import http.server, ssl, sqlite3, json` | 7.5 s | 0.14 s (1.8 %) | 7.0 s | 0.36 s | page faults 36 ms, the tick 24 ms, stat and open |
+| `npm --version` | 4.3 s | 0.15 s (3.4 %) | 3.8 s | 0.36 s | page faults 65 ms |
+| mongo to "Waiting for connections" | 3.1 s | 0.61 s (19 %) | 1.4 s | 1.1 s | `pwrite` through netfs 268 ms (the journal), page faults 151 ms |
+| postgres, first start with initdb | 26.6 s | 1.5 s (5.6 %) | 23.2 s | 1.9 s | page faults 354 ms, open 204 ms, write 151 ms, close 94 ms, the tick 105 ms |
+
+(All but the first line on the cloud sandbox, under the profiler.) The kernel is flat and
+small: what a pod start costs today is user code in the CPU, then the file system and
+JavaScript around it. An idle kernel wakes up twice per second (22 calls of `idle` and 17
+context switches in 10 s with a shell that sleeps). Idle time is not lost either: mongo
+and postgres slept 9 and 150 ms in timers of the host during their starts, as asked.
+
+Steps:
+
+- **The vdso** (above). One million calls, Node.js 24 on the M4, a static glibc program,
+  system call -> vdso: `clock_gettime(CLOCK_MONOTONIC)` 222 -> 198 ns, `gettimeofday`
+  233 -> 190 ns, `CLOCK_MONOTONIC_COARSE` 96 -> 64 ns; `getppid` is 104 ns. Reading the
+  clock is the cost on both ways: `MRS CNTVCT_EL0` and `ktime_get()` are a call of
+  `performance.now()` in the host, ~120 ns in Node.js. A cheaper precise clock would have to
+  come from the CPU or the host. Pod starts did not change (M4, 3 alternating runs, first /
+  later pod: nginx 180 / 124 -> 181 / 123 ms, busybox tools 201 / 130 -> 199 / 134 ms).
+  `test/user/ktest.c` checks every clock against its system call (the vdso before and after
+  it), `clock_getres`, `gettimeofday`, three threads and a child.
+- **ethtool for `eth0`** (`wasm_net`: driver name, link, six counters): mongod warned at
+  every start that it cannot get the driver information of the interface.
+
+Tried and dropped:
+
+- **Not clearing pages that were never used.** New linear memory is zero, so the page
+  allocator kept a bit per page frame (set when a page is freed, and for what memblock took
+  back) and skipped the clearing of `__GFP_ZERO` for pages that came straight from the
+  boot; anonymous faults and shmem went through it. It works (the tests pass, a program
+  that reads all of 128 MiB of new memory sees zeroes), and the profile shows the clearing
+  gone (`handle_mm_fault` self 97 -> 26 ms for 98000 new pages, the later rounds clear in the allocator), but the time does not change:
+  32768 new pages, read and then written, took 64.9-80.7 ms without and 64.7-66.5 ms with
+  it, and 55 ms in both when the pages are used a second time. What a fresh page costs is
+  its first touch in the host (the page fault of the host and its own clearing), and that
+  moves from `memory.fill` in the kernel to the first write of the program. `memory.fill`
+  of 4 KiB over 128 MiB of memory that is in use, page after page, is 450-800 ns per page
+  on the cloud sandbox: bound by the memory, 512 `i64.store` take the same. The
+  patch is in the notes of the project (`results/fresh-pages-zero.patch`).
+- **Files of `/sys/kernel/mm/transparent_hugepage`** for mongod: it logs that it cannot
+  read them, as on every kernel without THP. Files that claim THP would be a lie, and
+  mongod 8 warns about "never" as well.
+- Not built, because the profiles above leave nothing for them to win: mapping several
+  anonymous pages per fault (all page faults are 1-3 % of a start, half of them file
+  pages), cheaper context switches (mysqld `--initialize` does 166000 in 28 s at ~2 us
+  each, 1 %: a pipe round trip with two switches is 5 us; the others do 200-7000), a smaller tick (26 us per tick at 100 Hz: 0.3 %), and
+  options of the build (`allnoconfig` plus `pod.config` is 196 options).
+
 ## Pitfalls that cost time
 
 - `PTRACE_GETREGSET` is only there with `HAVE_ARCH_TRACEHOOK`; the page for the return of
@@ -229,7 +297,7 @@ Runs in Node.js: static and dynamic programs of musl and glibc (Alpine and Debia
 from an initramfs), threads, Go, signals, ptrace, `/proc`, `/sys`, devtmpfs, tmpfs,
 loopback networking.
 
-Not there yet: cgroups, core dumps, a vdso, SVE and the other optional register sets of
+Not there yet: cgroups, core dumps, SVE and the other optional register sets of
 ptrace, hardware breakpoints. The devices and pod starts in Node.js
 and Chromium are below.
 
