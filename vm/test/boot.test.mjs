@@ -94,6 +94,42 @@ function hello(text) {
   code.push(0xbb, ...le(3)); // mov ebx, 3
   code.push(0xcd, 0x80);
   assert.equal(code.length, codeLen);
+  return elf(code, msg);
+}
+
+// newLink makes a symlink to its own file (/hello), reads 4 bytes through it and
+// ends with the result of read(2): 4, or an error.
+function newLink() {
+  const base = 0x08048000, hdr = 52 + 32;
+  const target = new TextEncoder().encode("hello\0"), link = new TextEncoder().encode("/link\0");
+  const le = (n) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255];
+  const codeLen = 5 * 7 + 2 * 8 + 3;
+  const data = base + hdr + codeLen;
+  const code = [
+    0xb8, ...le(83), // mov eax, 83 (symlink)
+    0xbb, ...le(data), // mov ebx, target
+    0xb9, ...le(data + target.length), // mov ecx, link
+    0xcd, 0x80,
+    0xb8, ...le(5), // mov eax, 5 (open)
+    0xbb, ...le(data + target.length), // mov ebx, link
+    0x31, 0xc9, // xor ecx, ecx (O_RDONLY)
+    0xcd, 0x80,
+    0x89, 0xc3, // mov ebx, eax (the fd)
+    0xb8, ...le(3), // mov eax, 3 (read)
+    0x89, 0xe1, // mov ecx, esp
+    0xba, ...le(4), // mov edx, 4
+    0xcd, 0x80,
+    0x89, 0xc3, // mov ebx, eax (the result)
+    0x31, 0xc0, 0x40, // xor eax, eax; inc eax (exit)
+    0xcd, 0x80,
+  ];
+  assert.equal(code.length, codeLen);
+  return elf(code, new Uint8Array([...target, ...link]));
+}
+
+// elf puts code and the data behind it into a static program.
+function elf(code, msg) {
+  const base = 0x08048000, hdr = 52 + 32;
   const size = hdr + code.length + msg.length;
   const b = new Uint8Array(size);
   const v = new DataView(b.buffer);
@@ -121,14 +157,14 @@ function hello(text) {
 
 // rootfs is the 9p file system of the pod, built like vmworker.js does: the
 // program as the image, the config of init on top.
-function rootfs(text) {
+function rootfs(program) {
   const now = Math.floor(Date.now() / 1000);
   const conf = {
     hostname: "boot-test", ip: IP, gateway: GATEWAY, start: ["0"], tmpfs: [],
     containers: [{ name: "hello", root: "/", args: ["/hello"], env: ["PATH=/bin"], cwd: "/", user: "", console: true, stdin: false, stdinOnce: false, tty: false, mounts: [] }],
   };
   const mem = new Map([
-    ["mem:0", hello(text)],
+    ["mem:0", program],
     ["mem:1", new TextEncoder().encode(JSON.stringify(conf))],
   ]);
   const tree = new Tree();
@@ -175,7 +211,7 @@ const done = (control, i) => control.some((l) => l.startsWith(`exit ${i} `));
 async function startPod(e, control, t) {
   const console = lines(e, 0);
   const text = "hello from the pod";
-  const fsys = rootfs(text + "\n");
+  const fsys = rootfs(hello(text + "\n"));
   e.fs9p.storage = fsys.storage;
   e.fs9p.load_from_json(fsys.json);
   const t0 = Date.now();
@@ -264,6 +300,26 @@ test("the kernel boots, init starts a pod, the saved VM restores", { skip, timeo
     const control = lines(r, 1);
     try {
       await startPod(r, control, t);
+    } finally {
+      await r.destroy();
+    }
+  });
+
+  // Linux reads the target of a symlink through the page cache, up to the
+  // size that the 9p server of v86 says (7.4: links made in a pod were empty)
+  await t.test("a pod reads through a symlink that it made", async () => {
+    const r = new V86(options({}));
+    await new Promise((res) => r.add_listener("emulator-loaded", res));
+    await r.restore_state(state);
+    const control = lines(r, 1);
+    try {
+      const fsys = rootfs(newLink());
+      r.fs9p.storage = fsys.storage;
+      r.fs9p.load_from_json(fsys.json);
+      r.run();
+      r.serial_send_bytes(1, new TextEncoder().encode(`go ${Date.now()} ${"ab".repeat(32)}\n`));
+      await until("exit", () => done(control, 0) || control.some((l) => l.startsWith("fail ")));
+      assert.deepEqual(control, ["started 0", "exit 0 4"], `init: ${control.join(" | ")}`);
     } finally {
       await r.destroy();
     }
