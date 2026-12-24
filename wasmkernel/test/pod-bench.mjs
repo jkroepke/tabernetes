@@ -19,25 +19,13 @@ import path from "node:path";
 import { boot } from "../host/kernel-i386.mjs";
 import { v86lib } from "../host/v86.mjs";
 import { loadImage, rootTree } from "./image.mjs";
-import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
+import { startPod, podConfig, podFiles } from "./pod.mjs";
+import { workloads } from "./workloads.mjs";
 
 const env = process.env, here = import.meta.dirname;
 const dist = env.WASMKERNEL_DIST ?? path.join(here, "../dist");
 const [workload = "nginx", rounds = "3"] = process.argv.slice(2);
 
-// the scripts of tools/pod-bench/core.mjs of jkroepke/v86
-const CPU_SCRIPT = "i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done; cat /bin/busybox /bin/busybox /bin/busybox /bin/busybox > /tmp/b; gzip -c /tmp/b > /tmp/b.gz; gunzip -c /tmp/b.gz | sha256sum; sha256sum /tmp/b; echo done";
-const GLIBC_SCRIPT = "find / -xdev -name '*.pm' | xargs cat > /tmp/a; cat /tmp/a /tmp/a /tmp/a /tmp/a > /tmp/b; grep -c sub /tmp/b; grep -ci 'return undef' /tmp/b; sort /tmp/b | uniq | wc -l; tr a-z A-Z < /tmp/b | grep -c SUB; sed 's/my /our /g' /tmp/b | wc -c; awk '{n+=length($0)} END {print n}' /tmp/b; cut -c1-20 /tmp/b | sort -u | wc -l; cmp /tmp/b /tmp/b; sha256sum /tmp/b; sha256sum < /tmp/b; echo done";
-const WARM_SCRIPT = "httpd -p 127.0.0.1:8080 -h /etc; for i in 1 2 3 4 5 6 7 8; do wget -q -O /tmp/p http://127.0.0.1:8080/passwd; ls -l /usr/bin /lib > /dev/null; cat /etc/* 2>/dev/null | gzip | wc -c > /dev/null; done; find / -xdev > /tmp/b; sha256sum /tmp/b; sha256sum < /tmp/b; echo done";
-// many files: every file of the image is read once (what a first start of a large program does)
-const FILES_SCRIPT = "find /usr /etc /var /bin /sbin /lib -xdev -type f | xargs cat | wc -c; find / -xdev | wc -l; echo done";
-const nginx = { args: ["/docker-entrypoint.sh", "nginx", "-g", "daemon off;"], env: [PATH, "NGINX_VERSION=1"], http: 80 };
-const sh = (script) => ({ args: ["/bin/sh", "-c", script], env: [PATH] });
-const workloads = {
-  nginx: ["nginx", nginx], "nginx-alpine": ["nginx-alpine", nginx],
-  glibc: ["nginx", sh(env.SCRIPT ?? GLIBC_SCRIPT)], files: ["nginx", sh(FILES_SCRIPT)],
-  warm: ["alpine", sh(WARM_SCRIPT)], cpu: ["alpine", sh(env.SCRIPT ?? CPU_SCRIPT)], tiny: ["alpine", sh("echo done")],
-};
 const [imageName, wl] = workloads[workload];
 
 const bundle = path.join(dist, "v86-host.mjs");

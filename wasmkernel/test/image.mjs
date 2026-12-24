@@ -3,7 +3,6 @@
 // Node.js only.
 import fs from "node:fs";
 import path from "node:path";
-import { Tree, LayerStorage, modes } from "../../web/src/rootfs.js";
 
 const dec = new TextDecoder();
 const str = (b, off, len) => { let end = off; while (end < off + len && b[end]) end++; return dec.decode(b.subarray(off, end)); };
@@ -74,20 +73,4 @@ export function loadImage(dir, o = {}) {
   return { manifest, config: config.config ?? {}, layers, indexes, stats };
 }
 
-/**
- * The root file system of a pod with one container: the tree of the image with extra files.
- * @param image of loadImage
- * @param {Record<string, string|Uint8Array>} [extra] path -> content
- */
-export function rootTree(image, extra = {}) {
-  const tree = new Tree();
-  for (const [id, entries] of image.indexes) { tree.addLayer(id, entries); tree.layer++; }
-  const now = Math.floor(Date.now() / 1000), mem = new Map(), enc = new TextEncoder();
-  for (const [p, d] of Object.entries(extra)) {
-    const data = typeof d === "string" ? enc.encode(d) : d, key = `mem:${mem.size}`;
-    mem.set(key, data);
-    tree.set(p, { uid: 0, gid: 0, mtime: now, mode: modes.S_IFREG | (p.endsWith("/init") ? 0o755 : 0o644), size: data.length, key });
-  }
-  for (const d of ["dev", "proc", "sys", "tmp"]) if (!tree.files.has(d)) tree.set(d, { uid: 0, gid: 0, mtime: now, mode: modes.S_IFDIR | 0o1777 });
-  return { tree, storage: new LayerStorage(image.layers, mem) };
-}
+export { rootTree } from "./pod.mjs";

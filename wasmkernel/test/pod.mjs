@@ -6,6 +6,7 @@ import { net } from "../host/net.mjs";
 import { podline } from "../host/podline.mjs";
 import { blk } from "../host/blk.mjs";
 import { cpio } from "../host/cpio.mjs";
+import { Tree, LayerStorage, modes } from "../../web/src/rootfs.js";
 
 export const IP = "192.168.86.100", GATEWAY = "192.168.86.1";
 export const PATH = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -116,4 +117,22 @@ export async function startPod(o) {
     },
   };
   return pod;
+}
+
+/**
+ * The root file system of a pod with one container: the tree of the image with extra files.
+ * @param image {indexes: [[id, entries of the tar index]], layers: Map(id -> {read, readInto})}, as loadImage of image.mjs makes it
+ * @param {Record<string, string|Uint8Array>} [extra] path -> content
+ */
+export function rootTree(image, extra = {}) {
+  const tree = new Tree();
+  for (const [id, entries] of image.indexes) { tree.addLayer(id, entries); tree.layer++; }
+  const now = Math.floor(Date.now() / 1000), mem = new Map(), enc = new TextEncoder();
+  for (const [p, d] of Object.entries(extra)) {
+    const data = typeof d === "string" ? enc.encode(d) : d, key = `mem:${mem.size}`;
+    mem.set(key, data);
+    tree.set(p, { uid: 0, gid: 0, mtime: now, mode: modes.S_IFREG | (p.endsWith("/init") ? 0o755 : 0o644), size: data.length, key });
+  }
+  for (const d of ["dev", "proc", "sys", "tmp"]) if (!tree.files.has(d)) tree.set(d, { uid: 0, gid: 0, mtime: now, mode: modes.S_IFDIR | 0o1777 });
+  return { tree, storage: new LayerStorage(image.layers, mem) };
 }
