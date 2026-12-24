@@ -1,0 +1,50 @@
+// The real page of tabernetes in headless Chromium, for check.cjs and firstpod.cjs:
+// page.mjs serves it. Needs playwright (NODE_PATH).
+const { chromium } = require("playwright");
+
+/**
+ * @param {object} o
+ * @param {string} [o.url] of page.mjs
+ * @param {"v86"|"wasm"} [o.runtime]
+ * @param {string} [o.profile] a directory for a profile on disk (OPFS of an incognito context is in memory)
+ * @param {(text: string) => void} [o.log] console of the page and its workers
+ * @returns {Promise<object>} the tab: {page, sh(command), until(command, test), close()}; prompt: ms to the prompt
+ */
+async function openTab(o = {}) {
+  const url = `${o.url ?? "http://127.0.0.1:8079"}/?runtime=${o.runtime ?? "v86"}`;
+  let browser, context;
+  if (o.profile) context = await chromium.launchPersistentContext(o.profile, {});
+  else { browser = await chromium.launch(); context = await browser.newContext(); }
+  const page = context.pages()[0] ?? await context.newPage();
+  page.on("console", (m) => o.log?.(`[${m.type()}] ${m.text()}`));
+  page.on("pageerror", (e) => o.log?.(`[pageerror] ${e.message}`));
+  page.on("worker", (w) => w.on("console", (m) => o.log?.(`[worker ${m.type()}] ${m.text()}`)));
+  const t0 = Date.now();
+  await page.goto(url);
+  await page.waitForFunction(() => typeof globalThis.tabernetesTerminal?.capture === "function", null, { timeout: 180000 });
+  const tab = {
+    page, context, prompt: Date.now() - t0,
+    /** runs a command line in the shell of the terminal: {out, code} */
+    sh(command, timeout = 120000) {
+      return Promise.race([
+        page.evaluate(async (c) => { let out = ""; const code = await globalThis.tabernetesTerminal.capture(c, (s) => { out += s; }); return { out, code }; }, command),
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`timeout: ${command}`)), timeout)),
+      ]);
+    },
+    /** repeats a command until test(result) holds; returns the last result (ok: it held) */
+    async until(command, test, ms = 90000, every = 500) {
+      const end = Date.now() + ms;
+      let r;
+      for (;;) {
+        r = await tab.sh(command).catch((e) => ({ out: String(e), code: -1 }));
+        if (test(r)) return { ...r, ok: true };
+        if (Date.now() > end) return { ...r, ok: false };
+        await new Promise((res) => setTimeout(res, every));
+      }
+    },
+    async close() { await context.close(); await browser?.close(); },
+  };
+  return tab;
+}
+
+module.exports = { openTab };

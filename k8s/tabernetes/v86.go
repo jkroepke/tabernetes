@@ -41,16 +41,56 @@ func (n *tabNode) hasVM() bool {
 	return n.host.Get("vm").Type() == js.TypeObject
 }
 
+// vmOption is a string of the options of host.vm (web/src/vm.js), or "".
+func (n *tabNode) vmOption(name string) string {
+	if !n.hasVM() {
+		return ""
+	}
+	if v := n.host.Get("vm").Get(name); v.Type() == js.TypeString {
+		return v.String()
+	}
+	return ""
+}
+
+// vmName is the runtime of the container images of the tab: "v86", or
+// "wasmkernel" when the page chose the kernel compiled to WebAssembly
+// (wasmkernel/, web/src/wasmvm.js). The pods are the same for both.
+func (n *tabNode) vmName() string {
+	if r := n.vmOption("runtime"); r != "" {
+		return r
+	}
+	return "v86"
+}
+
 // vmRuntime is the container runtime of the node, as kubectl get nodes -o
 // wide shows it, or "" if the tab runs no container images.
 func (n *tabNode) vmRuntime() string {
 	if !n.hasVM() {
 		return ""
 	}
-	return "v86://" + n.host.Get("vm").Get("version").String()
+	return n.vmName() + "://" + n.host.Get("vm").Get("version").String()
 }
 
-func (v *v86Pod) runtime() string { return "v86" }
+// vmArch is the architecture of the node: the one of the images that its
+// runtime takes, if the runtime runs the kernel of the pods as WebAssembly
+// (linux/arm64). With v86 it stays "wasm": the node itself is the browser.
+func (n *tabNode) vmArch() string {
+	if a := n.vmOption("arch"); a != "" {
+		return a
+	}
+	return "wasm"
+}
+
+// vmKernel is the kernel of the pods where every pod has the same one that
+// runs as WebAssembly, else "-".
+func (n *tabNode) vmKernel() string {
+	if k := n.vmOption("kernelVersion"); k != "" {
+		return k
+	}
+	return "-"
+}
+
+func (v *v86Pod) runtime() string { return v.tp.n.vmName() }
 
 // gateway is the first address of the pod CIDR of the node, as a bridge
 // would have it.

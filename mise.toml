@@ -176,6 +176,37 @@ node licenses.mjs "$out/THIRD-PARTY-LICENSES.txt" ../.build/tabernetes.wasm.lice
 cp proxy-sw.js "$out/proxy-sw.js"
 '''
 
+[tasks.wasmkernel]
+description = "Experimental: put the pod runtime of wasmkernel/ (linux/arm64 pods, podRuntime \"wasm\") into dist/wasm/"
+run = '''
+# Not part of `mise run build` and of a release. Needs:
+#   wasmkernel/dist/vmlinux.wasm   wasmkernel/build.sh
+#   wasmkernel/dist/a64-cpu.wasm   wasmkernel/cpu/build.sh
+#   (or WASMKERNEL_DIST: a directory with both)
+#   V86_DIR                        a checkout of jkroepke/v86: the sources of its 9p
+#                                  server and network adapter (the npm package of web/
+#                                  has only the compiled emulator)
+#   zig (python -m ziglang, as vm/Dockerfile) for init
+from="${WASMKERNEL_DIST:-wasmkernel/dist}"
+if [ ! -f "$from/vmlinux.wasm" ] || [ ! -f "$from/a64-cpu.wasm" ]; then
+  echo "$from: vmlinux.wasm or a64-cpu.wasm is missing: run wasmkernel/build.sh and wasmkernel/cpu/build.sh" >&2
+  exit 1
+fi
+if [ ! -d "${V86_DIR:-}/lib" ]; then
+  echo "V86_DIR must be a checkout of jkroepke/v86" >&2
+  exit 1
+fi
+if [ ! -d web/node_modules ]; then npm --prefix web ci --no-audit --no-fund; fi
+out=dist/wasm
+mkdir -p "$out"
+cp "$from/vmlinux.wasm" "$from/a64-cpu.wasm" "$out/"
+# PID 1 of a pod, the same source as for v86
+python3 -m ziglang cc -target aarch64-linux-musl -static -Os -s -Wall -Wextra -Werror -o "$out/init" vm/init/init.c
+# the VM for vmworker.js: a script of its own, loaded only with this runtime
+NODE_PATH="$PWD/web/node_modules" node wasmkernel/host/bundle.mjs "$V86_DIR" "$out/wasmvm.js" web/src/wasmvm.js TabernetesWasmVM
+ls -l "$out"
+'''
+
 [tasks.build]
 description = "Build everything into dist/"
 depends = ["wasm", "web"]

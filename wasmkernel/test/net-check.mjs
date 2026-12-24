@@ -14,7 +14,7 @@ import crypto from "node:crypto";
 import assert from "node:assert";
 import { v86lib } from "../host/v86.mjs";
 import { loadImage, rootTree } from "./image.mjs";
-import { startPod, podConfig, podFiles, PATH, IP } from "./pod.mjs";
+import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 
 const env = process.env, here = import.meta.dirname;
 const dist = env.WASMKERNEL_DIST ?? path.join(here, "../dist");
@@ -97,7 +97,8 @@ await saw(/arp=\d/);
   const c = await dial(9000, new Uint8Array([10, 244, 0, 7]));
   c.write(enc.encode("hi\n")); c.close();
 }
-const sum = (await saw(/([0-9a-f]{32})  -\r?\n/))[1];
+const sum = (await saw(/([0-9a-f]{32}) {2}-\r?\n/))[1];
+let down, up;
 {
   const md5 = crypto.createHash("md5");
   let n = 0, full;
@@ -106,7 +107,7 @@ const sum = (await saw(/([0-9a-f]{32})  -\r?\n/))[1];
   const c = await dial(9001, undefined, (d) => { md5.update(d); n += d.length; if (n >= SIZE) full(); });
   c.on("close", full); c.on("shutdown", full);
   await all;
-  var down = { bytes: n, md5: md5.digest("hex"), mbs: n / 1e6 / ((performance.now() - t) / 1000) };
+  down = { bytes: n, md5: md5.digest("hex"), mbs: n / 1e6 / ((performance.now() - t) / 1000) };
   c.close();
 }
 await saw(/down=\d/);
@@ -114,8 +115,8 @@ const data = crypto.randomBytes(SIZE);
 {
   const c = await dial(9002), t = performance.now();
   c.write(data); c.close();
-  const got = (await saw(/([0-9a-f]{32})  -\r?\nup=/))[1];
-  var up = { md5: got, mbs: SIZE / 1e6 / ((performance.now() - t) / 1000) };
+  const got = (await saw(/([0-9a-f]{32}) {2}-\r?\nup=/))[1];
+  up = { md5: got, mbs: SIZE / 1e6 / ((performance.now() - t) / 1000) };
 }
 await pod.wait("exit", (l) => l.startsWith("exit 0 ") || l.startsWith("halt "));
 if (!env.SHOW) console.log(out);

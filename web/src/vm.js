@@ -59,6 +59,16 @@ export function prefetchJIT(url) {
 // a shared worker cannot post a Module (messageerror), so there the tab
 // adds them (relay in bridge.js).
 export async function postStart(worker, m, transfer = []) {
+  if (m.cpuURL) {
+    // the wasm kernel (podRuntime): the kernel and the CPU of user mode
+    const [kernelModule, cpuModule] = await Promise.all([wasmModule(m.kernelURL), wasmModule(m.cpuURL)]);
+    try {
+      worker.postMessage({ ...m, kernelModule, cpuModule }, transfer);
+    } catch {
+      worker.postMessage(m, transfer);
+    }
+    return;
+  }
   const [module, jit] = await Promise.all([wasmModule(m.wasmURL), jitModules(m.jitURL)]);
   try {
     worker.postMessage(module ? { ...m, wasmModule: module, jit } : m, transfer);
@@ -66,6 +76,51 @@ export async function postStart(worker, m, transfer = []) {
     // the Module does not clone (another agent cluster): without it
     worker.postMessage(m, transfer);
   }
+}
+
+// podRuntime chooses what runs the container images of this tab. vm are
+// the options of vmAPI for v86, with vm.pod when the page asked for the
+// kernel that is compiled to WebAssembly (podRuntime "wasm" of lib.js,
+// web/src/wasmvm.js): the URLs of its files. That runtime needs JavaScript
+// Promise Integration and its files; without them the pods run in v86, and
+// the page does not notice. It resolves to the options of vmAPI.
+export async function podRuntime(vm) {
+  if (!vm?.pod) return vm;
+  const { pod, ...v86 } = vm;
+  try {
+    if (typeof WebAssembly.Suspending !== "function") throw new Error("no JavaScript Promise Integration in this browser");
+    if (!pod.vmURL || !pod.kernelURL || !pod.cpuURL || !pod.initURL) throw new Error("a file of the runtime has no URL");
+    const res = await fetch(pod.kernelURL);
+    if (!res.ok) throw new Error(`${pod.kernelURL}: ${res.status}`);
+    // The Modules of this tab, as with v86.wasm. The kernel compiles while
+    // its release is read: the node shows it (uname -r of the pods).
+    const copy = res.clone();
+    modules.set(pod.kernelURL, WebAssembly.compileStreaming(copy).catch(() => undefined));
+    wasmModule(pod.cpuURL);
+    const release = kernelRelease(new Uint8Array(await res.arrayBuffer()));
+    if (!release) throw new Error(`${pod.kernelURL} is no kernel`);
+    return {
+      runtime: "wasmkernel", arch: "arm64", version: release, kernelVersion: release,
+      workerURL: vm.workerURL, registry: vm.registry,
+      vmURL: pod.vmURL, kernelURL: pod.kernelURL, cpuURL: pod.cpuURL, initURL: pod.initURL,
+    };
+  } catch (e) {
+    console.debug("tabernetes: the pods run in v86:", e?.message || e);
+    return v86;
+  }
+}
+
+// kernelRelease reads the release (uname -r) from the banner in the data of
+// vmlinux.wasm: "Linux version 7.4.0 (...".
+function kernelRelease(bytes) {
+  const mark = new TextEncoder().encode("Linux version ");
+  for (let i = bytes.indexOf(mark[0]); i >= 0; i = bytes.indexOf(mark[0], i + 1)) {
+    if (!mark.every((b, j) => bytes[i + j] === b)) continue;
+    let end = i + mark.length;
+    while (end < bytes.length && bytes[end] > 32 && bytes[end] < 127) end++;
+    if (bytes[end] === 32 && end > i + mark.length) return new TextDecoder().decode(bytes.subarray(i + mark.length, end));
+  }
+  return "";
 }
 
 // The first pod of a tab gets a worker that is made at the prompt
@@ -105,8 +160,12 @@ export function takeWorker(url) {
 
 // spawn starts the worker. In the shared worker it is a worker of the tab
 // (bridge.js), since a shared worker cannot start workers.
-export function vmAPI({ version, workerURL, wasmURL, kernelURL, initURL, jitURL, stateURL, registry, spawn }) {
+export function vmAPI({ version, workerURL, wasmURL, kernelURL, initURL, jitURL, stateURL, registry, spawn, runtime, arch, kernelVersion, vmURL, cpuURL }) {
   const abs = (u) => new URL(u, location.href).href;
+  // what the worker of a pod needs of the runtime: v86, or the wasm kernel (podRuntime)
+  const files = runtime
+    ? { version, runtime, vmURL: abs(vmURL), kernelURL: abs(kernelURL), cpuURL: abs(cpuURL), initURL: abs(initURL) }
+    : { version, wasmURL: abs(wasmURL), kernelURL: abs(kernelURL), initURL: abs(initURL), jitURL: jitURL && abs(jitURL), stateURL: stateURL && abs(stateURL) };
   // The ID of the saved VM states (vmstate.js) of this kernel and init, as
   // the worker of a pod computed it. Later pods look for a state with it
   // first and need not fetch and hash the kernel.
@@ -126,7 +185,7 @@ export function vmAPI({ version, workerURL, wasmURL, kernelURL, initURL, jitURL,
     const w = newWorker();
     w.onmessage = ({ data: m }) => { if (m.type === "build") build = m.build; };
     w.onerror = (e) => { e.preventDefault(); if (spare === w) spare = null; };
-    const m = { type: "warm", version, build, wasmURL: abs(wasmURL), kernelURL: abs(kernelURL), initURL: abs(initURL), jitURL: jitURL && abs(jitURL), stateURL: stateURL && abs(stateURL) };
+    const m = { type: "warm", build, ...files };
     if (spawn) w.postMessage(m);
     else postStart(w, m);
     spare = w;
@@ -138,8 +197,10 @@ export function vmAPI({ version, workerURL, wasmURL, kernelURL, initURL, jitURL,
     timer = setTimeout(() => { timer = 0; if (!spare) warmUp(); }, 2000);
   };
   return {
-    version, // of v86, for the container runtime of the node
+    version, // of v86 (or of the wasm kernel), for the container runtime of the node
     registry,
+    // only with the wasm kernel: the node tells them (k8s/tabernetes/v86.go)
+    runtime, arch, kernelVersion,
 
     // start pulls the image and boots it. opts: image, container (command,
     // args, env as "NAME=value", workingDir), hostname, ip, gateway, memory
@@ -187,13 +248,8 @@ export function vmAPI({ version, workerURL, wasmURL, kernelURL, initURL, jitURL,
         type: "start",
         ...opts,
         registry,
-        version,
         build,
-        wasmURL: abs(wasmURL),
-        kernelURL: abs(kernelURL),
-        initURL: abs(initURL),
-        jitURL: jitURL && abs(jitURL),
-        stateURL: stateURL && abs(stateURL),
+        ...files,
       };
       // With spawn, the tab adds the Module when it passes the message on.
       // Without, this is the tab: what follows waits for the start message.

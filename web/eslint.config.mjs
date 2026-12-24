@@ -32,6 +32,15 @@ export default [
     languageOptions: { globals: globals.node },
   },
   {
+    // scripts of the tests that drive a browser: Node.js, and functions that run in the page
+    files: ["**/*.cjs"],
+    languageOptions: { sourceType: "commonjs", globals: { ...globals.node, ...globals.browser } },
+  },
+  {
+    files: ["wasmkernel/test/browser/worker.mjs"],
+    languageOptions: { globals: globals.worker },
+  },
+  {
     // The page, its workers and what both share.
     files: ["web/**/*.js"],
     languageOptions: { globals: { ...globals.browser, ...globals.worker, ...globals.serviceworker, ...defines } },

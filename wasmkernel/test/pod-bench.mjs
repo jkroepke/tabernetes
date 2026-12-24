@@ -123,7 +123,6 @@ for (let i = 0; i < Number(rounds); i++) {
     if (env.JITSTAT === "2") { const u = []; for (let k = 1000; k < 1064; k++) if (st(k)) u.push(st(k).toString(16).padStart(8, "0")); console.log("not compiled: " + u.join(" ")); }
   }
 }
-const median = (k) => { const a = results.map((r) => r[k]).filter((v) => v !== undefined).sort((x, y) => x - y); return a.length ? a[Math.floor((a.length - 1) / 2)] : undefined; };
 const out = { workload, compile, prewarm, first: results[0] };
 if (results.length > 1) { out.later = {}; const rest = results.slice(1); for (const k of Object.keys(results[0])) { const a = rest.map((r) => r[k]).filter((v) => v !== undefined).sort((x, y) => x - y); out.later[k] = a[Math.floor((a.length - 1) / 2)]; } }
 console.log("RESULT " + JSON.stringify(out));

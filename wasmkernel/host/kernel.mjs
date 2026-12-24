@@ -48,7 +48,7 @@ export async function boot(o) {
   // --- the CPU of user mode ---
   let cpu;
   if (cpuModule) {
-    let cpuTable;
+    let cpuTable; // eslint-disable-line prefer-const -- the import jit() uses it
     const instance = await WebAssembly.instantiate(cpuModule, {
       env: { memory },
       cpu: {
@@ -88,13 +88,15 @@ export async function boot(o) {
 
   // --- tasks: one stack of the engine per task ---
   const parked = new Map();  // task -> resolve of its switch_to
-  let k;                     // exports of the kernel
   let died;                  // rejects the promise of boot()'s result
   const fail = (e) => { if (e !== DEAD) died(e); };
   const input = [];          // console input
   let wake = null;           // resolve of the idle task
   let irqPending = 0;        // address of wasm_irq_pending
+  let halted = false;        // halt(): no task goes on
+  const never = () => new Promise(() => {});
   const raise = (irq) => {
+    if (halted) return;
     u32[irqPending >> 2] |= 1 << irq;
     if (wake) { const w = wake; wake = null; w(); }
   };
@@ -105,7 +107,7 @@ export async function boot(o) {
   channel.port1.unref?.();
   const nextTurn = () => new Promise((resolve) => { turn = resolve; channel.port1.ref?.(); channel.port2.postMessage(0); });
 
-  let taskEntry;
+  let taskEntry; // eslint-disable-line prefer-const -- set once the kernel is there
   const resume = (next) => {
     const go = parked.get(next);
     if (go) { parked.delete(next); go(); }
@@ -146,7 +148,7 @@ export async function boot(o) {
       o.onSnapshot?.({ memory: u8.length, clock: now(), pages: new Uint32Array(pages), data });
       throw new Exit("snapshot");
     },
-    switch_to: new WebAssembly.Suspending((prev, next) => new Promise((resolve) => {
+    switch_to: new WebAssembly.Suspending((prev, next) => halted ? never() : new Promise((resolve) => {
       stats.switches++;
       parked.set(prev, resolve);
       resume(next);
@@ -160,6 +162,7 @@ export async function boot(o) {
     task_free: (task) => { parked.delete(task); },
     idle: new WebAssembly.Suspending((ms) => {
       stats.idles++;
+      if (halted) return never();
       // short waits: one turn of the event loop, timers of the host are too coarse
       if (ms >= 0 && ms < 2) return nextTurn();
       return new Promise((resolve) => {
@@ -169,7 +172,7 @@ export async function boot(o) {
         else o.idle?.();
       });
     }),
-    yield: new WebAssembly.Suspending(() => { stats.yields++; return nextTurn(); }),
+    yield: new WebAssembly.Suspending(() => { stats.yields++; return halted ? never() : nextTurn(); }),
     ...o.host,
   };
 
@@ -185,7 +188,7 @@ export async function boot(o) {
     }
   }
 
-  k = (await WebAssembly.instantiate(kernelModule, { env: { memory }, host, cpu })).exports;
+  const k = (await WebAssembly.instantiate(kernelModule, { env: { memory }, host, cpu })).exports;
   // exported addresses are i64 globals of the wasm64 kernel
   irqPending = Number(k.wasm_irq_pending.value);
   taskEntry = WebAssembly.promising(k.wasm_task_entry);
@@ -195,6 +198,18 @@ export async function boot(o) {
   });
   const vm = {
     done, stats, memory, cpu, kernel: k,
+    /**
+     * Stops the kernel for good, between two instructions of nobody: every task stays where it
+     * waits or gives the CPU away next (at the latest after 5 ms of user code), and the memory
+     * goes with the last reference to this object.
+     */
+    halt() {
+      halted = true;
+      wake = null;
+      turn = null;
+      parked.clear();
+      channel.port1.close();
+    },
     /** console input */
     input(bytes) { input.push(bytes); raise(IRQ_CONSOLE); },
     /** instructions of user code that ran */

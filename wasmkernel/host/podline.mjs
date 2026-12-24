@@ -10,7 +10,7 @@ const num = (x) => (typeof x === "bigint" ? Number(x) : x >>> 0);
 
 /**
  * @param {(line: string) => void} onLine
- * @returns the device for `devices` of boot() (kernel.mjs), with send(line)
+ * @returns the device for `devices` of boot() (kernel.mjs), with send(line) and sendBytes(bytes)
  */
 export function podline(onLine) {
   const input = [];
@@ -44,9 +44,11 @@ export function podline(onLine) {
       },
     };
   };
-  device.send = (text) => {
-    input.push(new TextEncoder().encode(text + "\n"));
+  /** bytes for init, as they are */
+  device.sendBytes = (bytes) => {
+    input.push(bytes);
     raise?.(IRQ_POD);
   };
+  device.send = (text) => device.sendBytes(new TextEncoder().encode(text + "\n"));
   return device;
 }

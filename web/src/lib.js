@@ -11,6 +11,7 @@ import { joinNodes } from "./join.js";
 import { proxyBuiltins } from "./proxy.js";
 import { vncBuiltins } from "./vnc.js";
 import { connectCluster } from "./tabs.js";
+import { podRuntime } from "./vm.js";
 
 // The files of the assets directory, by the names of the options.
 export const assetFiles = Object.freeze({
@@ -24,6 +25,11 @@ export const assetFiles = Object.freeze({
   vmInit: "vm/init",
   vmJit: "jit.bin",
   vmState: "vmstate.bin",
+  // only with podRuntime "wasm" (`mise run wasmkernel` makes them)
+  podVM: "wasm/wasmvm.js",
+  podKernel: "wasm/vmlinux.wasm",
+  podCPU: "wasm/a64-cpu.wasm",
+  podInit: "wasm/init",
   css: "xterm.css",
   proxyWorker: "proxy-sw.js",
 });
@@ -86,8 +92,14 @@ export function start(element, options, url, size = 0) {
       // optional: the state of a booted pod VM (web/jit.mjs, vmstate.js)
       stateURL: url("vmState"),
       registry: options.registry || undefined,
+      // Experimental: the kernel of the pods compiled to WebAssembly, with
+      // linux/arm64 images (web/src/wasmvm.js). podRuntime (vm.js) falls
+      // back to v86 where the browser cannot run it.
+      pod: options.podRuntime === "wasm" ? { vmURL: url("podVM"), kernelURL: url("podKernel"), cpuURL: url("podCPU"), initURL: url("podInit") } : undefined,
     } : undefined,
   };
+  // the runtime of the pods is known when the node of the tab registers
+  const runtime = podRuntime(pods.vm).then((vm) => ({ ...pods, vm }));
   // The status line: the nodes, then the forwarded ports.
   const status = options.status;
   const nodes = document.createElement("span");
@@ -120,7 +132,7 @@ export function start(element, options, url, size = 0) {
     });
     const t = await startTerminal(element, {
       cluster,
-      pods,
+      pods: runtime,
       host: options.hostname,
       wasmURL: url("wasm"),
       workerURL: url("unzstd"),

@@ -27,7 +27,14 @@ const post = (m, transfer) => self.postMessage(m, transfer || []);
 const CACHE = "tabernetes-configs"; // the configs of the images, small JSON blobs
 // The layers were here before they moved to the image store.
 caches.delete("tabernetes-images").catch(() => {});
+// The images of the pods: linux/386 for v86, linux/arm64 for the kernel
+// that is compiled to WebAssembly (runtime "wasmkernel", wasmvm.js).
 const PLATFORM = { os: "linux", architecture: "386" };
+const WASM_KERNEL = "wasmkernel";
+function setRuntime(m) {
+  PLATFORM.architecture = m.runtime === WASM_KERNEL ? "arm64" : "386";
+}
+const platform = () => `${PLATFORM.os}/${PLATFORM.architecture}`;
 const INDEX_TYPES = ["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"];
 const MANIFEST_TYPES = ["application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"];
 // Layers that download at once, the default of containerd.
@@ -122,8 +129,10 @@ class Pull {
     if (c) await c.put(this.refURL(), new Response(JSON.stringify({ imageID, manifest }))).catch(() => {});
   }
 
+  // The resolution is of one platform: the other runtime has its own.
   refURL() {
-    return new URL(`/tabernetes-refs/${encodeURIComponent(this.ref.name)}`, self.location.href).href;
+    const arch = PLATFORM.architecture === "386" ? "" : PLATFORM.architecture + "/";
+    return new URL(`/tabernetes-refs/${arch}${encodeURIComponent(this.ref.name)}`, self.location.href).href;
   }
 
   blobURL(digest) {
@@ -235,7 +244,7 @@ async function pullFromRegistry(p, ref, on) {
   let matched = false; // the manifest of linux/386 in an index
   if (m.manifests) {
     const d = m.manifests.find((x) => x.platform?.os === PLATFORM.os && x.platform?.architecture === PLATFORM.architecture);
-    if (!d) throw new PullError(`failed to pull and unpack image "${ref.name}": no match for platform in manifest: not found (the tab node runs linux/386 images, ${ref.name} has ${[...new Set(m.manifests.map((x) => x.platform && `${x.platform.os}/${x.platform.architecture}`).filter((x) => x && !x.startsWith("unknown")))].join(", ")})`);
+    if (!d) throw new PullError(`failed to pull and unpack image "${ref.name}": no match for platform in manifest: not found (the tab node runs ${platform()} images, ${ref.name} has ${[...new Set(m.manifests.map((x) => x.platform && `${x.platform.os}/${x.platform.architecture}`).filter((x) => x && !x.startsWith("unknown")))].join(", ")})`);
     m = (await p.manifest(d.digest, MANIFEST_TYPES)).json;
     matched = true;
   } else if (m.config) {
@@ -271,7 +280,7 @@ async function unpackImage(p, ref, imageID, m, { fetching, layers: onLayers, mat
   const config = p.blob(m.config.digest).then((b) => {
     const c = JSON.parse(new TextDecoder().decode(b));
     if (c.architecture && c.architecture !== PLATFORM.architecture) {
-      throw new PullError(`failed to pull and unpack image "${ref.name}": no match for platform in manifest: not found (the tab node runs linux/386 images, this one is ${c.os}/${c.architecture})`);
+      throw new PullError(`failed to pull and unpack image "${ref.name}": no match for platform in manifest: not found (the tab node runs ${platform()} images, this one is ${c.os}/${c.architecture})`);
     }
     return c;
   });
@@ -441,6 +450,7 @@ function vmOptions(m, memory) {
 // state, from the state of the build, or by booting the kernel. It resolves
 // once init waits for the pod. A restore waits for the promise gate.
 async function bootVM(m, memory, gate = null) {
+  if (m.runtime === WASM_KERNEL) return bootWasm(m, memory);
   const base = vmOptions(m, memory);
   // Most pods restore a state: v86 compiles its wasm while the state loads.
   const loaded = (v) => new Promise((r) => v.add_listener("emulator-loaded", r));
@@ -515,6 +525,79 @@ async function bootVM(m, memory, gate = null) {
   return { emulator: e };
 }
 
+// The kernel that is compiled to WebAssembly (wasmvm.js): its VM has what
+// this file uses of v86. The script is not part of this bundle; the page
+// that chose the runtime names it.
+let wasmFiles = null; // {WasmVM, init}, once per worker
+function loadWasmVM(m) {
+  wasmFiles ??= (async () => {
+    self.importScripts(m.vmURL);
+    return { WasmVM: self.TabernetesWasmVM.WasmVM, init: await fetchBytes(m.initURL) };
+  })();
+  return wasmFiles;
+}
+
+// newWasmVM makes the VM. The tab compiled the kernel and the CPU (postStart
+// in vm.js); without its Modules the worker loads the files.
+async function newWasmVM(m, memory, jitThreshold = 0) {
+  const { WasmVM, init } = await loadWasmVM(m);
+  const [kernel, cpu] = await Promise.all([m.kernelModule || fetchBytes(m.kernelURL), m.cpuModule || fetchBytes(m.cpuURL)]);
+  return new WasmVM({ kernel, cpu, init, memory_size: memory, jit_threshold: jitThreshold, net_device: { vm_ip: m.ip, router_ip: m.gateway } });
+}
+
+// bootWasm boots the kernel of the pod (~30 ms; no saved state). It resolves
+// once init waits for the pod.
+async function bootWasm(m, memory) {
+  const e = await newWasmVM(m, memory);
+  const ready = new Promise((resolve, reject) => {
+    onControl = (l) => {
+      if (l === "ready") resolve();
+      else if (l.startsWith("fail ")) reject(new Error(`the VM did not boot: ${l.slice(5)}`));
+    };
+    e.done.then((how) => reject(new Error(`the kernel stopped: ${how}`)), reject);
+  });
+  e.add_listener("serial1-output-byte", control);
+  await e.boot();
+  await ready;
+  // the kernel stops only when it fails: init never ends
+  e.done.then((how) => `the kernel stopped: ${how}`, (err) => `the kernel failed: ${err?.message || err}`)
+    .then((message) => { if (e.is_running()) post({ type: "error", message }); });
+  return { emulator: e, wasm: true };
+}
+
+// exerciseWasm is exercise for the kernel that is compiled to WebAssembly:
+// a second kernel runs the "warm" command of init and is thrown away. Its
+// CPU compiles a page after 300 jumps into it instead of 30000, so the
+// compiler of the CPU and the code that it calls get warm too.
+const WARM_JIT_THRESHOLD = 300;
+async function exerciseWasm(m, memory) {
+  let e, timer;
+  try {
+    e = await newWasmVM(m, memory, WARM_JIT_THRESHOLD);
+    if (podCame) return;
+    exercising = e;
+    let l = "";
+    const warmed = new Promise((resolve) => {
+      e.add_listener("serial1-output-byte", (b) => {
+        if (b !== 10) { l += String.fromCharCode(b); return; }
+        if (l === "ready") e.serial_send_bytes(1, enc.encode("warm\n"));
+        else if (l === "warmed" || l.startsWith("fail ")) resolve();
+        l = "";
+      });
+      e.done.then(resolve, resolve);
+      timer = setTimeout(resolve, 10000);
+    });
+    await e.boot();
+    if (exercising === e) await warmed;
+  } catch (err) {
+    console.warn("tabernetes: warm:", err);
+  } finally {
+    clearTimeout(timer);
+    if (exercising === e) exercising = null;
+    e?.destroy();
+  }
+}
+
 const opfs = () => navigator.storage?.getDirectory?.().then(() => true, () => false) ?? Promise.resolve(false);
 
 let line = "";
@@ -562,7 +645,9 @@ async function exercise(m, memory, { state, build }) {
     if (exercising === e) { exercising = null; e?.destroy(); }
   }
 }
+let podCame = false; // no exercise starts anymore
 function stopExercise() {
+  podCame = true;
   const e = exercising;
   exercising = null;
   try { e?.destroy(); } catch {}
@@ -576,7 +661,11 @@ let warm = null; // {memory, vm}
 function warmUp(m) {
   const memory = memoryOf(m);
   warm = { memory, vm: bootVM(m, memory) };
-  warm.vm.then((v) => { if (m.exercise && v.restored && warm) exercise(m, memory, v.restored); }, () => {});
+  warm.vm.then((v) => {
+    if (!m.exercise || !warm) return;
+    if (v.wasm) exerciseWasm(m, memory);
+    else if (v.restored) exercise(m, memory, v.restored);
+  }, () => {});
   openStore().then((s) => { store ??= s; }, () => {});
 }
 
@@ -1078,9 +1167,9 @@ function qname(q) {
 
 self.onmessage = ({ data: m }) => {
   switch (m.type) {
-    case "warm": warmUp(m); break;
+    case "warm": setRuntime(m); warmUp(m); break;
     case "layer": layerJob(m); break;
-    case "start": start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;
+    case "start": setRuntime(m); start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;
     case "config": gotConfig(m.config); break;
     case "command": command(m.line); break;
     case "add": add(m.container).catch((e) => post({ type: "error", i: m.container.index, message: String(e?.message || e) })); break;

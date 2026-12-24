@@ -215,7 +215,7 @@ func (n *tabNode) node() *corev1.Node {
 				"kubernetes.io/hostname":           n.name,
 				"node-role.kubernetes.io/browser":  "",
 				"kubernetes.io/os":                 "browser",
-				"kubernetes.io/arch":               "wasm",
+				"kubernetes.io/arch":               n.vmArch(),
 				"node.kubernetes.io/instance-type": "browser-tab",
 				webgpuResource:                     strconv.FormatBool(n.gpu != nil),
 			},
@@ -241,12 +241,12 @@ func (n *tabNode) node() *corev1.Node {
 				MachineID:               randToken(32),
 				SystemUUID:              randToken(32),
 				BootID:                  randToken(32),
-				KernelVersion:           "-",
+				KernelVersion:           n.vmKernel(),
 				OSImage:                 browserName(),
 				ContainerRuntimeVersion: runtime,
 				KubeletVersion:          version.Get().GitVersion,
 				OperatingSystem:         "browser",
-				Architecture:            "wasm",
+				Architecture:            n.vmArch(),
 			},
 		},
 	}
@@ -277,6 +277,13 @@ func (n *tabNode) register(ctx context.Context) error {
 	}
 	if err != nil {
 		return fmt.Errorf("registering node %s: %w", n.name, err)
+	}
+	// the node of an earlier visit, whose page had another pod runtime
+	if arch := want.Labels["kubernetes.io/arch"]; got.Labels["kubernetes.io/arch"] != arch {
+		patch := fmt.Sprintf(`{"metadata":{"labels":{"kubernetes.io/arch":%q}}}`, arch)
+		if got, err = n.cs.CoreV1().Nodes().Patch(ctx, n.name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
+			return fmt.Errorf("registering node %s: %w", n.name, err)
+		}
 	}
 	if err := n.updateStatus(ctx); err != nil {
 		return err
@@ -336,9 +343,10 @@ func (n *tabNode) updateStatus(ctx context.Context) error {
 			return err
 		}
 		fresh := n.node().Status
-		fresh.NodeInfo = node.Status.NodeInfo
-		if fresh.NodeInfo.MachineID == "" {
-			fresh.NodeInfo = n.node().Status.NodeInfo
+		// The node of an earlier visit keeps its IDs. The rest is of this
+		// visit: the browser, and the runtime that the page chose.
+		if old := node.Status.NodeInfo; old.MachineID != "" {
+			fresh.NodeInfo.MachineID, fresh.NodeInfo.SystemUUID, fresh.NodeInfo.BootID = old.MachineID, old.SystemUUID, old.BootID
 		}
 		// keep the transition times of conditions that did not change
 		for i, c := range fresh.Conditions {

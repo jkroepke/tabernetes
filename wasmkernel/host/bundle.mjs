@@ -2,15 +2,20 @@
 // Bundles what the host takes from jkroepke/v86 (v86-entry.mjs) into one module without the
 // debug code: the sources import all of v86 for their types.
 //   bundle.mjs <v86 checkout> <out file>          needs esbuild (NODE_PATH)
+//   bundle.mjs <v86 checkout> <out file> <entry> <global>
+//       another entry that imports v86-entry.mjs, as a script that sets the global (the pod
+//       runtime of the page, web/src/wasmvm.js: `mise run wasmkernel`)
 import { createRequire } from "node:module";
 import path from "node:path";
 
-const [v86, out] = process.argv.slice(2);
+const [v86arg, out, entry, globalName] = process.argv.slice(2);
+const v86 = path.resolve(v86arg);
 const esbuild = createRequire(path.join(process.cwd(), "x")).resolve("esbuild", { paths: (process.env.NODE_PATH ?? "").split(":").filter(Boolean) });
 const { build } = await import(esbuild);
 await build({
-  entryPoints: [path.join(import.meta.dirname, "v86-entry.mjs")],
-  bundle: true, format: "esm", outfile: out, minifySyntax: true, logLevel: "error",
+  entryPoints: [entry ?? path.join(import.meta.dirname, "v86-entry.mjs")],
+  bundle: true, outfile: out, logLevel: "error",
+  ...(entry ? { format: "iife", globalName, minify: true, target: "es2022" } : { format: "esm", minifySyntax: true }),
   define: { DEBUG: "false" }, pure: ["dbg_log", "dbg_assert"],
   external: ["crypto", "fs", "perf_hooks", "node:*", "./capstone-x86.min.js", "./libwabt.cjs"],
   plugins: [{

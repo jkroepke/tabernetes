@@ -78,7 +78,7 @@ export async function boot(o) {
 
   // --- tasks: one stack of the engine per task ---
   const parked = new Map();  // task -> resolve of its switch_to
-  let k;                     // exports of the kernel
+  let k; // eslint-disable-line prefer-const -- exports of the kernel
   let died;                  // rejects the promise of boot()'s result
   const fail = (e) => { if (e !== DEAD) died(e); };
   const input = [];          // console input

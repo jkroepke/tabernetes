@@ -17,10 +17,16 @@ const attrs = {
   vmInit: d.vmInit,
   vmJit: d.vmJit,
   vmState: d.vmState,
+  podVM: d.podVm,
+  podKernel: d.podKernel,
+  podCPU: d.podCpu,
+  podInit: d.podInit,
 };
 const url = (name) => attrs[name] && new URL(attrs[name], location.href).href;
 start(el, {
   registry: d.registry,
+  // "wasm": experimental, see lib.js
+  podRuntime: d.podRuntime,
   status: document.getElementById("tabernetes-status") ?? undefined,
   // the service worker of proxy: /tabernetes-proxy/sw.js (proxy.js)
   proxy: {},

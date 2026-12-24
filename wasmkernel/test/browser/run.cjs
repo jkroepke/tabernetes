@@ -10,7 +10,7 @@ if (!queries.length) queries.push("");
 const port = process.env.PORT || 8078;
 const med = (a) => { a = a.filter((x) => Number.isFinite(x)).sort((x, y) => x - y); return a.length ? a[(a.length - 1) >> 1] : NaN; };
 // resident memory of the renderer processes below the browser (Linux)
-function rss(pid) {
+function rss() {
   let total = 0;
   for (const p of fs.readdirSync("/proc").filter((x) => /^\d+$/.test(x))) {
     try {

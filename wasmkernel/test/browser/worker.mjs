@@ -19,7 +19,7 @@ async function loadImage(name, read) {
       const tar = new Uint8Array(await (await fetch(`${base}${id}.tar`)).arrayBuffer());
       layer = { read: async (offset, length) => tar.subarray(offset, offset + length), readInto: counted((offset, dest) => { dest.set(tar.subarray(offset, offset + dest.length)); return dest.length; }) };
     } else {
-      let handle = await dir.getFileHandle(id + ".tar", { create: true });
+      const handle = await dir.getFileHandle(id + ".tar", { create: true });
       if ((await handle.getFile()).size === 0) {
         const w = await handle.createSyncAccessHandle();
         const body = (await fetch(`${base}${id}.tar`)).body.getReader();

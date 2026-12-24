@@ -121,9 +121,10 @@ export async function startTerminal(el, opts) {
   // The JIT modules of the kernel of the pods (jit.js) load, compile and get
   // optimised now, not in the first pod. Not earlier: while the control
   // plane boots, the work made the prompt of a reload ~0.35 s later.
-  if (opts.pods?.vm?.jitURL) prefetchJIT(opts.pods.vm.jitURL);
+  const pods = await opts.pods;
+  if (pods?.vm?.jitURL) prefetchJIT(pods.vm.jitURL);
   // The worker of the first pod, with its VM and warm code of the emulator.
-  if (opts.pods?.vm) setTimeout(() => prepareWorker(opts.pods.vm), 0);
+  if (pods?.vm) setTimeout(() => prepareWorker(pods.vm), 0);
   // The WebGL renderer draws a lot of output faster than the DOM renderer.
   // It starts at the prompt, so the boot does not wait for it.
   setTimeout(() => useWebGL(term), 0);
@@ -664,7 +665,7 @@ async function joinCluster(term, cluster, opts, crash) {
   }
   let joined;
   try {
-    joined = await cluster.openSession(opts.pods, (s) => globalThis.tabernetesStatus(s));
+    joined = await cluster.openSession(await opts.pods, (s) => globalThis.tabernetesStatus(s));
   } catch (e) {
     throw ended ? null : e;
   }
@@ -736,7 +737,7 @@ async function bootHere(term, opts, logs, crash) {
     throw null;
   }
   // The node of this tab runs its pods in workers of this tab.
-  const p = opts.pods || {};
+  const p = (await opts.pods) || {};
   const host = {
     status: (s) => globalThis.tabernetesStatus(s),
     vm: p.vm ? vmAPI(p.vm) : undefined,

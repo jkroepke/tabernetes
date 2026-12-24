@@ -13,6 +13,10 @@ export declare const assetFiles: Readonly<{
   vmInit: string;
   vmJit: string;
   vmState: string;
+  podVM: string;
+  podKernel: string;
+  podCPU: string;
+  podInit: string;
   css: string;
   proxyWorker: string;
 }>;
@@ -60,6 +64,15 @@ export interface ClusterOptions {
   css?: boolean;
   /** Pods on the tab nodes (v86). `false`: no pods run in the tab. Default: true. */
   pods?: boolean;
+  /**
+   * Experimental. What runs the container images of the tab nodes. `"v86"`:
+   * linux/386 images in an x86 emulator. `"wasm"`: linux/arm64 images on a
+   * Linux kernel that is compiled to WebAssembly; it needs the files
+   * `podVM`, `podKernel`, `podCPU` and `podInit`, which are not in the
+   * assets of the package yet, and JavaScript Promise Integration. Where
+   * one of them is missing, the pods run in v86. Default: `"v86"`.
+   */
+  podRuntime?: "v86" | "wasm";
   /**
    * The service worker of `proxy <port>` and its scope. Default: the
    * proxy-sw.js of the assets, scope `<assets>/proxy/`. `false`: no proxy.
