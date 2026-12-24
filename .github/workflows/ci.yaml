@@ -11,8 +11,10 @@ on:
 
 permissions: {}
 
+# A new push to a pull request cancels its older run. Pushes to main and tags
+# run side by side: only the release job is serialised (create-tag below).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -208,7 +210,11 @@ jobs:
       && vars.RELEASES_ENABLED == 'true'
     name: Release
     runs-on: ubuntu-26.04
-    concurrency: create-tag
+    # One release at a time. A newer push waits here, and an even newer one
+    # replaces the waiting job: its release includes the commits of both.
+    concurrency:
+      group: create-tag
+      cancel-in-progress: false
     needs:
       - build
       - image
