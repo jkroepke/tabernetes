@@ -117,3 +117,110 @@ Not there yet: a file system of the host (9p or a simpler transport for the imag
 layers), a network device, threads were not tested, ptrace single step, core dumps, the
 vdso (`AT_SYSINFO`), the browser (the host has no Node.js API, but it was only run in
 Node.js).
+
+## Devices of a pod (2026-12-24)
+
+Drivers of the kernel (jkroepke/linux, `tabernetes/7.4-wasm`), each with its own host
+imports (`WASM_HOSTDEV`, `asm/hostdev.h`) and one bit of `wasm_irq_pending`. Addresses
+cross as 64-bit fields of a segment list (`{__le64 addr; __le32 len; __le32 pad}`), so the
+drivers are the same for any word size and user ABI; they ran on the i386 kernel first.
+
+| driver | host module | what |
+|--------|-------------|------|
+| `net/9p/trans_wasm.c` (`trans=wasm`) | `host/p9.mjs` | one call per 9p request; the answer is written in place and the data of a read goes into the pages of the page cache; an answer that needs a promise completes later (IRQ 2, `p9_done`) |
+| `drivers/net/wasm_net.c` (`eth0`) | `host/net.mjs` | transmit is one call with the fragments of the skb, checksum offload and TSO (the adapter ends TCP in JavaScript); receive through IRQ 3 and NAPI |
+| `drivers/tty/hvc/hvc_wasm_pod.c` (`/dev/hvc1`) | `host/podline.mjs` | the control line of `vm/init` (ttyS1 of the pod VM) |
+| `drivers/block/wasm_blk.c` (`/dev/wblkN`) | `host/blk.mjs` | bio based, reads into the pages of the bio; only for the comparison below |
+
+`host/p9.mjs` runs the 9p server of v86 (`lib/9p.js`, `FS`) without virtio, over the same
+`Tree` and `LayerStorage` (`web/src/rootfs.js`) as a pod of today, so volumes, `df` and
+`kubectl debug` keep their code. `host/net.mjs` gives the frames to the fetch adapter of
+v86 with its hooks (`claim_tcp`, `dns_resolver`, `arp_subnet`, `connect(port, src_ip)`).
+`build.sh` bundles these parts of v86 without their debug code (`dist/v86-host.mjs`).
+`vm/init` finds the wasm kernel by `/dev/hvc1` and mounts with `trans=wasm`.
+
+    test/pull.sh nginx $IMAGES/nginx arm64          # layers from Docker Hub, no Docker
+    ARCH=arm64 IMAGES=... INIT=<vm/init for arm64> node test/pod-bench.mjs nginx 4
+    ARCH=arm64 ... node test/net-check.mjs          # the network and its hooks
+    node test/browser/server.mjs &                  # then, with NODE_PATH for playwright:
+    node test/browser/run.cjs nginx 5 4 "arch=arm64&read=opfs&prewarm=1"
+
+### A pod start: nginx from `go` of init to the first HTTP answer
+
+The pod VM of today is `tools/pod-bench` of jkroepke/v86 with a saved state, 100 kernel
+JIT modules (warmed), `PREWARM=init` and `readInto`, linux/386. The wasm kernel has the
+arm64 interpreter (no JIT yet), linux/arm64. "done" is `go` -> HTTP; "total" adds the VM
+(v86: constructor and restore; wasm kernel: the tree of the image in JavaScript, ~40-100 ms
+that tabernetes pays outside of the benchmark of v86, and the boot of the kernel, ~30 ms).
+Medians of alternating runs on a machine that other work shares; ms.
+
+| Node.js 24, 4 x 4 rounds | first pod done / total | later pods done / total | main thread CPU, later |
+|--------------------------|------------------------|-------------------------|------------------------|
+| nginx (Debian), v86 386 | 896 / 975 | 770 / 850 | 753 |
+| nginx (Debian), wasm kernel arm64, after `warm` | 517 / 602 | 435 / 555 | 550 |
+| nginx (Debian), wasm kernel arm64, cold process | 525 / 766 | 465 / 584 | 567 |
+| nginx:alpine, v86 386 | 859 / 957 | 660 / 739 | 618 |
+| nginx:alpine, wasm kernel arm64, after `warm` | 569 / 624 | 433 / 478 | 432 |
+| nginx:alpine, wasm kernel arm64, cold process | 480 / 688 | 355 / 418 | 413 |
+
+| headless Chromium, a new browser per run, 5 x 4 rounds, layers in memory | first pod done | later pods done |
+|---------------------------------------------------|-----|-----|
+| nginx (Debian), v86 386 (`tools/pod-bench/chromium`) | 842 (in the earlier series 723) | ~510 (~620) |
+| wasm kernel arm64, after `warm` | 483 (total 548) | ~390 (total ~450) |
+| wasm kernel arm64, cold | 623 (total 808) | ~420 (total ~490) |
+| wasm kernel i386 with the CPU of v86, after `warm` | 616 | ~390 |
+| wasm kernel i386, cold | 1063 | ~340 |
+
+In Chromium the two modules compile in 80-190 ms (`compileStreaming`, kernel 5.2 MB and
+CPU 0.12 MB; once per tab, the Modules are posted to the workers). The renderer had
+240 MiB (echo) to 310 MiB (nginx) resident after 2-3 pods of 256 MiB with the last one
+running. An echo pod takes 45-60 ms from the boot of the kernel to its exit. Where the
+time of an nginx start goes (CPU profile of the worker over CDP, `test/browser/prof.cjs`):
+the interpreter of the CPU ~75 % of the busy time, the kernel ~12 % (page faults first),
+the tree of the image in JavaScript ~6 %, the 9p server ~3 %. The pod needs JSPI and
+nothing else: no cross-origin isolation, no SharedArrayBuffer.
+
+Differences from Node.js: OPFS of an incognito context (what Playwright opens by default)
+is in memory and a read with a sync access handle takes ~1 ms (200 reads of an nginx
+start: 220-350 ms instead of 10 ms): measure with a profile on disk (`PROFILE=1`), then
+OPFS reads cost what memory costs. Without `readInto` (Blobs, the way of Firefox and
+Safari) every read completes through the interrupt: nginx 374 -> 643 ms, the pod is idle
+~320 times for a turn of the event loop.
+
+### 9p or a block device
+
+The same image as erofs (`mkfs.erofs --tar=i`: metadata only, the data stays in the layer
+tars as a second device) under overlayfs with a tmpfs, read with sync host calls into the
+pages of the bio (`MOUNT=erofs`, `test/erofs-root.mjs`). i386 kernel, Node.js, 5 x 4
+alternating rounds, later pods, `go` -> done / main thread CPU in ms:
+
+| workload | 9p: host calls, time in them | erofs: host calls, time | 9p | erofs |
+|----------|-----------|------------|----|-------|
+| nginx (Debian) to HTTP | 641, 30-45 ms | 243, 13-25 ms | 562 / 534 | 592 / 534 |
+| nginx:alpine to HTTP | | | 551 / 526 | 475 / 395 |
+| busybox tools (`warm`) | 3166, 36 ms | | 484 / 513 | 442 / 474 |
+| glibc text tools over many files | 6630, 108 ms | | 3047 / 3003 | 2844 / 2850 |
+| `cat` of every file of the Debian image (157 MiB, 5000 files) | 31661, 448 ms (133 ms of it the reads) | 4355, 133 ms | 1770 / 1393 | 1138 / 992 |
+
+A pod start is the same on both; a program that opens thousands of files pays six 9p
+requests per file (walk, walk of the clone, open, getattr, read, clunk), ~10 us each in
+the JavaScript server, and erofs none. The times of erofs leave out mkfs (130 ms for
+nginx; the 9p column pays its tree in "total" too). 9p stays: volumes, the write-back to
+OPFS, `df` and `kubectl debug` work with it, and it needs no image format. If the scan of
+many files matters later, the next step is a 9p server over the `Tree` itself (no `FS` of
+v86, no JSON per pod) before a second file system.
+
+The patches of the pod kernel of v86 (`tabernetes/7.4-x86`): the readahead of netfs
+collected in the caller and the softirq of tiny RCU without ksoftirqd are in (nginx start:
+1008 -> 321 -> 268 context switches, each a switch of the JSPI stack; the time is within
+the noise), the readdir buffer too. Large folios for 9p need `TRANSPARENT_HUGEPAGE`,
+which this architecture does not have; the answer collected after the notify is what
+`trans_wasm` does by design.
+
+### Network (`test/net-check.mjs`, Node.js)
+
+HTTP to a name outside through `fetch()`, a cluster name answered by `dns_resolver`, a
+ClusterIP taken with `claim_tcp` and accepted later, `arp_subnet`, `connect()` from
+another address: all pass on i386 and arm64. 4 MiB from the pod 100-130 MB/s (TSO: 64 KiB
+per call), to the pod 31 MB/s (i386, md5sum in the pod included; frames of the MTU, as
+with virtio-net in v86: no large receive).
