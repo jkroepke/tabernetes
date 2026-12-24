@@ -92,6 +92,10 @@ const N_V: u32 = 34;
 const GROUP_SP: i32 = 256;
 const GROUP: i32 = 48;
 
+/// A jump back over at most this many instructions is a loop whose registers stay in
+/// locals for the whole call of the module.
+const LOOP_SPAN: i64 = 5;
+
 const K_SUB: u8 = 1;
 const K_ADD: u8 = 2;
 const K_LOGIC: u8 = 3;
@@ -2830,7 +2834,9 @@ pub unsafe fn compile(slot: usize) {
         (*pm).limit = u32::MAX;
         return;
     }
-    // the registers of loops: of the instructions from the target of a jump back to it
+    // the registers of short loops: of the instructions from the target of a jump back to
+    // it. They are read at every entry of the module and written at every exit, also when
+    // the loop does not run, and most visits of a page are short.
     j.global = 0;
     for i in 0..1024 {
         if !dec[i] || unsup[i] {
@@ -2844,7 +2850,7 @@ pub unsafe fn compile(slot: usize) {
             _ => continue,
         };
         let t = i as i64 + off / 4;
-        if t >= 0 && t <= i as i64 && j.leader[t as usize] == 2 {
+        if t >= 0 && t <= i as i64 && i as i64 - t <= LOOP_SPAN && j.leader[t as usize] == 2 {
             for k in t as usize..=i {
                 if dec[k] && !unsup[k] {
                     j.global |= xm[k];

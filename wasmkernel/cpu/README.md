@@ -46,9 +46,9 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   the page becomes one wasm module with one function `f(regs, index, left) -> left`: a
   `br_table` over the instructions that are entries, then blocks in the order of the
   page. Only blocks that start at an instruction the interpreter entered, or that a
-  direct branch from one reaches, are compiled. Registers that are used in a loop of the
-  page live in wasm locals for the whole call; the others are loaded at their first use
-  in a block and written through. NZCV is not computed: the instruction that sets the
+  direct branch from one reaches, are compiled. Registers that are used in a short loop of
+  the page (a jump back over up to 5 instructions) live in wasm locals for the whole
+  call; the others are loaded at their first use in a block and written through. NZCV is not computed: the instruction that sets the
   flags leaves its operands and its kind in locals and the condition is compiled from
   them (`b.lt` after `cmp` is one signed compare); the four bits are built where an
   instruction needs them and the block does not know what set them, and at the exit of
