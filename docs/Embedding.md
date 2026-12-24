@@ -29,7 +29,7 @@ The page passes their URLs to the terminal as `data-*` attributes of
 | `data-registry` | the pull-through mirror of Docker Hub with CORS headers |
 | `data-image` | the node image that `join` prints |
 | `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
-| `data-hostname` | the host name in the prompt |
+| `data-hostname` | the hostname in the prompt |
 
 The element `#tabernetes-status` under it, if there is one, gets the status
 line.

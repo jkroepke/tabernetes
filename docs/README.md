@@ -12,8 +12,8 @@ are published to the
 
 The workflow removes the first line of every published file, because the wiki
 shows the page name itself. Keep the title on the first line of a page, so the
-files read well in the repository. `_Footer.md` starts with an empty line
-instead.
+files read well in the repository. `_Footer.md` has no title: its first
+line is a markdownlint comment that the workflow drops.
 
 When you add or rename a page, update `Home.md` and `_Sidebar.md`. Link pages
 without the `.md` suffix and with `%20` for spaces:
