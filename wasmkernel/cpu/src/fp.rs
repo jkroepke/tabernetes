@@ -1026,6 +1026,48 @@ pub unsafe fn fmadd(r: *mut Regs, a: u64, n: u64, m: u64, f: Fmt) -> u64 {
             }
         }
     }
+    if f.mbits == 52 && !special(r) {
+        // exponents in a range where neither the product, the sum nor their error
+        // terms overflow or get subnormal; a zero addend is fine
+        let e = |x: u64| ((x >> 52) & 0x7ff) as i32;
+        let (en, em, ea) = (e(n), e(m), e(a));
+        let ep = en + em - 1023;
+        if en > 100 && em > 100 && en < 1900 && em < 1900 && ep > 120 && ep < 1900 && ((ea > 120 && ea < 1900) || a << 1 == 0) {
+            let (x, y, c) = (f64::from_bits(n), f64::from_bits(m), f64::from_bits(a));
+            // TwoProduct with the split of Veltkamp: x * y = uh + ul
+            const SPLIT: f64 = 134217729.0;
+            let uh = x * y;
+            let t = SPLIT * x;
+            let xh = t - (t - x);
+            let xl = x - xh;
+            let t = SPLIT * y;
+            let yh = t - (t - y);
+            let yl = y - yh;
+            let ul = ((xh * yh - uh) + xh * yl + xl * yh) + xl * yl;
+            let two_sum = |p: f64, q: f64| {
+                let s = p + q;
+                let bb = s - p;
+                (s, (p - (s - bb)) + (q - bb))
+            };
+            // Boldo and Melquiond: the sum of the low parts rounded to odd, then one
+            // addition that rounds to nearest
+            let (th, tl) = two_sum(c, ul);
+            let (vh, vl) = two_sum(uh, th);
+            let (z, err) = two_sum(tl, vl);
+            let mut bits = z.to_bits();
+            if err != 0.0 && bits & 1 == 0 {
+                if (err < 0.0) == (z < 0.0) {
+                    bits += 1;
+                } else {
+                    bits -= 1;
+                }
+            }
+            let v = vh + f64::from_bits(bits);
+            if v != 0.0 {
+                return v.to_bits();
+            }
+        }
+    }
     fma_soft(r, a, n, m, f)
 }
 
