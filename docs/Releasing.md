@@ -32,7 +32,9 @@ The tag run also packs the npm package
 [`@jkroepke/tabernetes`](https://www.npmjs.com/package/@jkroepke/tabernetes)
 (`web/npm`, `mise run npm`) and publishes it with npm trusted publishing when
 the repository variable `NPM_PUBLISH` is `true`; npm must name `ci.yaml` of
-this repository as the trusted publisher of the package.
+this repository and the environment `npm` as the trusted publisher of the
+package. The environment accepts only `v*` tags, so a run on a branch cannot
+publish.
 
 Check a download with:
 
