@@ -1005,7 +1005,7 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
             ($pc:expr, $left:expr) => {{
                 let t: u64 = $pc;
                 let left: i32 = $left;
-                if FAST && left > 0 && t & 3 == 0 && INFO.pending == 0 {
+                if FAST && left > 0 && t & 3 == 0 {
                     let e = mmu::XTLB.add((t >> 12) as usize & mmu::XTLB_MASK);
                     let s = (*e).pad as usize;
                     let host = (t as u32 & !0xfff).wrapping_add((*e).addend);
@@ -1104,7 +1104,7 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
             ($target:expr) => {{
                 let t: u64 = $target;
                 let left = (acc.wrapping_sub(ip) as i32 >> 2) - 1;
-                if (t ^ pc) > 0xfff || left <= 0 || INFO.pending != 0 {
+                if (t ^ pc) > 0xfff || left <= 0 {
                     leave_to!(t, left);
                 }
                 let nip = (ip & !0xfff) | (t as u32 & 0xfff);
@@ -1126,7 +1126,7 @@ unsafe fn exec<const K: u16, const FAST: bool>(xp: *mut u64, ip: u32, acc: u32, 
                 let t: u64 = $target;
                 let left = (acc.wrapping_sub(ip) as i32 >> 2) - 1;
                 // also checks the alignment
-                if (t ^ pc) > 0xfff || t & 3 != 0 || left <= 0 || INFO.pending != 0 {
+                if (t ^ pc) > 0xfff || t & 3 != 0 || left <= 0 {
                     leave_to!(t, left);
                 }
                 let nip = (ip & !0xfff) | (t as u32 & 0xfff);

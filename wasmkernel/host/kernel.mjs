@@ -4,6 +4,8 @@
 //
 // Runs in Node.js 24+ and in a worker of a browser; no Node.js API in here.
 
+import { jitHost } from "./jit.mjs";
+
 const PAGE = 65536;
 const SNAP_PAGE = 4096;
 const IRQ_CONSOLE = 1;
@@ -48,31 +50,21 @@ export async function boot(o) {
   // --- the CPU of user mode ---
   let cpu;
   if (cpuModule) {
-    let cpuTable; // eslint-disable-line prefer-const -- the import jit() uses it
+    const jit = jitHost(memory, o.onJitError);
     const instance = await WebAssembly.instantiate(cpuModule, {
       env: { memory },
       cpu: {
         now,
-        // the bytes of a module with the export "f", for the slot of the table of the CPU
         jit: (code, len, slot) => {
-          try {
-            const mod = new WebAssembly.Module(u8.subarray(code, code + len));
-            const f = new WebAssembly.Instance(mod, { env: { memory, table: cpuTable }, cpu: cpu }).exports.f;
-            if (slot >= cpuTable.length) cpuTable.grow(slot + 1024 - cpuTable.length);
-            cpuTable.set(slot, f);
-            stats.modules++; stats.moduleBytes += len;
-            return 1;
-          }
-          catch (e) {
-            o.onJitError?.(e);
-            return 0;
-          }
+          const ok = jit.jit(code, len, slot);
+          stats.modules = jit.modules; stats.moduleBytes = jit.bytes;
+          return ok;
         },
         log: (ptr, len) => o.write(u8.slice(ptr, ptr + len), 2),
       },
     });
     cpu = instance.exports;
-    cpuTable = cpu.__indirect_function_table ?? cpu.table;
+    jit.table = cpu.__indirect_function_table;
   }
   else {
     // enough for a boot up to the first user program

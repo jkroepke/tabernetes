@@ -511,7 +511,7 @@ In the page (`web/src/vmworker.js`, `podRuntime: "wasm"`):
 - Writeback hands over up to 64 pages per call (`tabfs_stores`; fstest: 24588 pages in 392
   calls). An inode of the image with several names is kept while it has a name. A
   directory may have any number of whiteouts.
-- `test/browser/check.cjs wasm`: all 26 checks pass (new: the root is tabfs, a volume with
+- `test/browser/check.cjs wasm`: all 25 checks pass (new: the root is tabfs, a volume with
   deletes, renames, modes, owners and a file changed in place over three pods, an emptyDir
   shared by two containers with a 20 MiB file, a file of 192 MiB in a pod of 128 MiB);
   node, python, httpd, mongo, postgres and MySQL start in the page.

@@ -74,6 +74,7 @@ pub unsafe fn flush() {
     FREE_N = 0;
     EPOCH = EPOCH.wrapping_add(1);
     crate::mmu::forget_slots();
+    crate::mmu::renew();
 }
 
 unsafe fn insert(page: u32, s: usize) {
@@ -188,6 +189,9 @@ pub unsafe fn changed(start: u32, end: u32) {
         CHANGES[0] += 1;
         if let Some(s) = find(page).filter(|&s| ran(s)) {
             CHANGES[1] += 1;
+            if (*meta(s)).flags & PAGE_JIT != 0 {
+                crate::mmu::renew();
+            }
             core::ptr::write_bytes(ops(s), 0, 1024);
             core::ptr::write_bytes(entries(s), 0, 128);
             (*meta(s)).hot = 0;

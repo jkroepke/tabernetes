@@ -27,13 +27,12 @@ pub const TLB_BITS: u32 = 14;
 pub const TLB_SIZE: usize = 1 << TLB_BITS;
 pub const TLB_MASK: usize = TLB_SIZE - 1;
 
-/// The entry of a page: a multiplicative hash of the page number. With the low bits
-/// alone, regions that are a multiple of the size apart (a stack and a heap) fight for
-/// the same entries, and code in a module leaves it on every miss.
-pub const TLB_HASH: u32 = 0x9e37_79b1;
+/// The entry of a page: the low bits of its number. The kernel puts the stack, the heap and
+/// the mappings of a process at random pages, so they rarely share entries; a hash of the
+/// number costs a multiplication at every access of a module.
 #[inline(always)]
 pub fn tlb_index(vpage: u64) -> usize {
-    ((vpage as u32).wrapping_mul(TLB_HASH) >> (32 - TLB_BITS)) as usize
+    vpage as usize & TLB_MASK
 }
 const TLB_BYTES: usize = TLB_SIZE * 32;
 const NCTX: usize = ((TLB_END - TLB_BASE) as usize) / TLB_BYTES;
@@ -53,9 +52,58 @@ struct Ctx {
     asid: u32,
     used: bool,
     age: u32,
+    /// see XGEN
+    gen: u64,
+    /// pages (a hash of their number) that have cells of `gen`
+    code: [u32; CODE_WORDS],
+}
+const CODE_WORDS: usize = 256;
+
+static mut CTX: [Ctx; NCTX] = [const { Ctx { asid: NO_ASID, used: true, age: 0, gen: 0, code: [0; CODE_WORDS] } }; NCTX];
+
+/// The cells of the JIT have the address where an exit of a module went the last time, and
+/// they are valid as long as that address has the same module: in this address space, and
+/// until something that the code TLB said is no more true, a page of code with a module
+/// changed, or FPCR did. Each such state has a number in the bits 48 and up of XGEN, and a
+/// cell has its address xor that number.
+pub static mut XGEN: u64 = 0;
+static mut GENS: u64 = 0;
+
+unsafe fn new_gen(i: usize) {
+    if GENS == 0xffff {
+        // all numbers were used: no cell may have an old one
+        GENS = 0;
+        core::ptr::write_bytes(CELLS as *mut u8, 0, (JIT_BUF - CELLS) as usize);
+        for c in 0..NCTX {
+            if c != i {
+                new_gen(c);
+            }
+        }
+    }
+    GENS += 1;
+    CTX[i].gen = GENS << 48;
+    CTX[i].code = [0; CODE_WORDS];
+    XGEN = CTX[CUR_CTX].gen;
 }
 
-static mut CTX: [Ctx; NCTX] = [const { Ctx { asid: NO_ASID, used: true, age: 0 } }; NCTX];
+/// No cell of the JIT is valid any more.
+pub unsafe fn renew() {
+    for i in 0..NCTX {
+        new_gen(i);
+    }
+}
+
+/// A cell for this address is made.
+pub unsafe fn cell_for(pc: u64) -> u64 {
+    let (w, bit) = code_bit(pc >> 12);
+    CTX[CUR_CTX].code[w] |= bit;
+    pc ^ XGEN
+}
+
+fn code_bit(vpage: u64) -> (usize, u32) {
+    let h = (vpage as u32).wrapping_mul(0x9e37_79b1) >> 19;
+    ((h >> 5) as usize, 1 << (h & 31))
+}
 static mut CLOCK: u32 = 0;
 static mut CUR_CTX: usize = 0;
 static mut PGD: u32 = 0;
@@ -95,6 +143,7 @@ unsafe fn flush_ctx(i: usize) {
         core::ptr::write_bytes(ctx_tlb(i) as *mut u8, 0xff, TLB_BYTES);
         core::ptr::write_bytes(ctx_xtlb(i) as *mut u8, 0xff, XTLB_SIZE * 32);
         CTX[i].used = false;
+        new_gen(i);
     }
 }
 
@@ -108,6 +157,7 @@ pub unsafe fn init() {
     CUR_CTX = 0;
     TLB = ctx_tlb(0);
     XTLB = ctx_xtlb(0);
+    XGEN = CTX[0].gen;
     PGD = 0;
 }
 
@@ -143,6 +193,7 @@ pub unsafe fn set_space(pgd: u32, asid: u32) {
     CUR_CTX = best;
     TLB = ctx_tlb(best);
     XTLB = ctx_xtlb(best);
+    XGEN = CTX[best].gen;
 }
 
 pub unsafe fn flush_all() {
@@ -177,6 +228,10 @@ pub unsafe fn flush_range(asid: u32, start: u64, end: u64) {
             (*e).r = !0;
             (*e).w = !0;
             (*ctx_xtlb(i).add(p as usize & XTLB_MASK)).x = !0;
+            let (w, bit) = code_bit(p);
+            if CTX[i].code[w] & bit != 0 {
+                new_gen(i);
+            }
             p += 1;
         }
     }

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! The JIT: one wasm module per physical page of code, made of the basic blocks that the
-//! interpreter saw run. The guest registers that the page uses are wasm locals, a memory
-//! access checks the TLB inline with one compare, and whatever is not the fast path leaves
-//! the module ("bail"): the interpreter runs that instruction. A module has no call in it.
+//! interpreter saw run. A block reads a guest register from memory at its first use and
+//! writes it through, a memory access checks the TLB inline with one compare, and whatever
+//! is not the fast path leaves the module ("bail"): the interpreter runs that instruction.
 //!
-//!   f(regs, index of the first instruction, budget) -> budget left
+//!   f(regs, pc, budget, depth) -> budget left
 //!
-//! The module reads the pc (for the address of its page) and NZCV from the registers and
-//! writes them back at its one exit.
+//! A module calls the module of the next page itself. The pc is a parameter there and is
+//! only stored where `run_modules` or a caller needs it, and the flags are left in FLAGS
+//! as the operands of the last operation that set them.
 
 use crate::interp::{decode, Op};
 use crate::layout::*;
@@ -36,58 +37,76 @@ pub static mut CHAIN: bool = false;
 /// the last instructions that were not compiled (to see what is missing)
 pub static mut UNSUP: [u32; 64] = [0; 64];
 static mut UNSUP_N: usize = 0;
+/// the FPCR of the modules that ran last
+static mut FPCR: u32 = 0;
 pub static mut MODULE_BYTES: u32 = 0;
 pub static mut DBG: [u32; 8] = [0; 8];
 
 /// first slot of the modules in the table of the CPU
 pub const SLOT_BASE: u32 = 4096;
-const PROBE_SLOT: u32 = SLOT_BASE + pages::SLOTS as u32;
+/// slot of the modules of `init`
+const PROBE_SLOT: u32 = pages::SLOTS as u32;
+/// size of the table of the modules: the slots and that one
+const TABLE: u32 = pages::SLOTS as u32 + 1;
+
+type Module = extern "C" fn(*mut crate::Regs, u64, i32, u32) -> i32;
+#[inline(always)]
+unsafe fn module(slot: usize) -> Module {
+    core::mem::transmute(SLOT_BASE as usize + slot)
+}
 const MAX_BLOCK: usize = 48;
+/// cells of a page
+const NCELLS: u32 = 128;
+const CELL_GROUPS: u32 = (JIT_BUF - CELLS) / (NCELLS * 16);
+/// the exits of a module, as labels around the default block
+const X_CALL: u32 = 1;
+const X_RET: u32 = 2;
+const X_JUMP: u32 = 3;
 const BODY: u32 = JIT_BUF + 0x2000;
 const BODY_LIMIT: u32 = JIT_BUF_END - 0x1_0000;
 
-// locals
+// locals: the four parameters, then what a module uses
 const L_R: u32 = 0;
-const L_IDX: u32 = 1;
+/// the address where the module starts
+const L_PC: u32 = 1;
 const L_LEFT: u32 = 2;
-const L_X: u32 = 3;
-const T0: u32 = 35;
-const T1: u32 = 36;
-const T2: u32 = 37;
-const T3: u32 = 38;
-const FA: u32 = 39;
-const FB: u32 = 40;
-const NPC: u32 = 41;
-const PBASE: u32 = 42;
-const MA: u32 = 43;
-const MB: u32 = 44;
-const MR: u32 = 45;
-const NZ: u32 = 46;
-const TLB: u32 = 47;
-const E: u32 = 48;
-const H: u32 = 49;
-const I0: u32 = 50;
-const I1: u32 = 51;
-const I2: u32 = 52;
-const GA: u32 = 53;
-const GB: u32 = 54;
-/// first instruction of the block that runs
-const BS: u32 = 55;
-/// what NZCV is: 0 the value in NZ, else K_* * 2 - 1 (32 bits, operands in GA and GB) or
-/// K_* * 2 (64 bits, FA and FB)
-const FK: u32 = 56;
-/// host address of the lowest byte of a group of reads, of writes
-const HG: u32 = 57;
-/// how the module leaves: 0 a jump, RK_RET a return, RK_CALL a call that returns to RI
-const RK: u32 = 59;
-/// the slot + 1 where this exit went the last time, and the cell that holds it (at an
-/// exit: its number among the cells of the page)
-const PRED: u32 = 60;
-const CELL: u32 = 61;
 /// modules below this one that wait for a return of the program, and from bit 6 the calls
 /// of the program above them that were jumps
-const DEPTH: u32 = 62;
-const RI: u32 = 63;
+const L_DEPTH: u32 = 3;
+const L_X: u32 = 4;
+const T0: u32 = 36;
+const T1: u32 = 37;
+const T2: u32 = 38;
+const T3: u32 = 39;
+/// operands of the last flag operation of the block, 64 bits
+const FA: u32 = 40;
+const FB: u32 = 41;
+const NPC: u32 = 42;
+const PBASE: u32 = 43;
+const MA: u32 = 44;
+const MB: u32 = 45;
+const MR: u32 = 46;
+/// NZCV if the flags are K_NZ
+const NZ: u32 = 47;
+const TLB: u32 = 48;
+const E: u32 = 49;
+const H: u32 = 50;
+const I0: u32 = 51;
+const I1: u32 = 52;
+const I2: u32 = 53;
+/// operands of the last flag operation of the block, 32 bits
+const GA: u32 = 54;
+const GB: u32 = 55;
+/// did the condition of the last CCMP hold
+const CC: u32 = 56;
+/// host address of the lowest byte of a group of reads, of writes
+const HG: u32 = 57;
+/// An exit to another module: its cell * 16, and for a call the index of the instruction
+/// after it from bit 16.
+const SITE: u32 = 59;
+/// the instruction where the dispatch goes; at a bail the instruction to interpret, with
+/// the number of instructions of the block before it from bit 10
+const L_IDX: u32 = 60;
 const F0: u32 = 64;
 const F1: u32 = 65;
 const S0: u32 = 67;
@@ -95,15 +114,12 @@ const S1: u32 = 68;
 const L_V: u32 = 70;
 const VT0: u32 = 102;
 const N_LOCALS: usize = (VT0 + 2) as usize;
-const RK_RET: u32 = 1;
-const RK_CALL: u32 = 2;
 /// A call of the program is a call of the module of its target up to this depth, so that
 /// the return is a return: the engine and the CPU predict it, and the caller has its
 /// instance and its memory at hand again. Deeper calls are jumps, and they are counted, so
 /// that their returns are jumps too.
 const MAX_DEPTH: u32 = 32;
 
-/// NZCV of a - b, of a + b, of a (the result of a logical operation)
 /// Accesses of a block through the same base register are checked once, as one access of
 /// all their bytes, if those are not more than this (the stack pointer, another register).
 /// A group that crosses a page leaves the module where its parts would not: the more
@@ -111,13 +127,93 @@ const MAX_DEPTH: u32 = 32;
 const GROUP_SP: i32 = 256;
 const GROUP: i32 = 48;
 
-/// A jump back over at most this many instructions is a loop whose registers stay in
-/// locals for the whole call of the module.
-const LOOP_SPAN: i64 = 5;
-
+/// What the flags are in the block that is compiled: not known (they are in FLAGS), NZCV
+/// of a - b, of a + b, of a (the result of a logical operation), or the value of NZ
+const K_MEM: u8 = 0;
 const K_SUB: u8 = 1;
 const K_ADD: u8 = 2;
 const K_LOGIC: u8 = 3;
+const K_NZ: u8 = 4;
+
+#[derive(Clone, Copy)]
+struct Fl {
+    kind: u8,
+    sf: bool,
+    /// after a CCMP: NZCV if its condition did not hold (CC is 0)
+    imm: Option<u32>,
+    /// they are in FLAGS too
+    saved: bool,
+}
+const FL_MEM: Fl = Fl { kind: K_MEM, sf: false, imm: None, saved: true };
+
+/// The flags between two blocks: a block writes what it computed them from, if anything
+/// may read them, and whoever reads them does the rest. `kind` is 0 for the value in nz, or
+/// K_* * 2 - 1 (operands of 32 bits) or K_* * 2.
+#[repr(C)]
+pub struct Flags {
+    kind: u32,
+    nz: u32,
+    a: u64,
+    b: u64,
+}
+pub static mut FLAGS: Flags = Flags { kind: 0, nz: 0, a: 0, b: 0 };
+
+/// NZCV
+pub unsafe fn flags() -> u32 {
+    let kind = FLAGS.kind;
+    if kind == 0 {
+        return FLAGS.nz;
+    }
+    // of 32 bits: the operation of 64 bits with the operands shifted up
+    let up = (kind & 1) * 32;
+    let (a, b) = (FLAGS.a << up, FLAGS.b << up);
+    let (r, cv) = match (kind as u8).div_ceil(2) {
+        K_SUB => {
+            let r = a.wrapping_sub(b);
+            (r, ((a >= b) as u32) << 29 | (((a ^ b) & (a ^ r)) >> 63 << 28) as u32)
+        }
+        K_ADD => {
+            let r = a.wrapping_add(b);
+            (r, ((r < a) as u32) << 29 | ((!(a ^ b) & (a ^ r)) >> 63 << 28) as u32)
+        }
+        _ => (a, 0),
+    };
+    FLAGS.nz = (r >> 32) as u32 & 0x8000_0000 | ((r == 0) as u32) << 30 | cv;
+    FLAGS.kind = 0;
+    FLAGS.nz
+}
+
+/// Which flags an instruction reads and writes: (reads, writes)
+fn flag_use(op: Op) -> (bool, bool) {
+    if let Some(k) = fam(op, Op::AddI32, Op::SubsI64).or(fam(op, Op::AddR32, Op::SubsX64)) {
+        return (false, k & 1 != 0);
+    }
+    if let Some(k) = fam(op, Op::AndI32, Op::AndsI64) {
+        return (false, k & 3 == 3);
+    }
+    if let Some(k) = fam(op, Op::And32, Op::Bics64) {
+        return (false, k & 7 >= 6);
+    }
+    if let Some(k) = fam(op, Op::Adc32, Op::Sbcs64) {
+        return (true, k & 1 != 0);
+    }
+    if fam(op, Op::CcmR32, Op::CcmI64).is_some() {
+        return (true, true);
+    }
+    if fam(op, Op::Csel32, Op::Csneg64).is_some() || matches!(op, Op::Bcond | Op::Fcsel) {
+        return (true, false);
+    }
+    // MRS and MSR of NZCV are not compiled
+    (false, matches!(op, Op::Fcmp))
+}
+
+/// An instruction that cannot bail and is no jump
+fn stays(op: Op) -> bool {
+    matches!(op, Op::Nop | Op::Adr | Op::Adrp | Op::Extr32 | Op::Extr64)
+        || [(Op::AddI32, Op::SubsI64), (Op::AndI32, Op::AndsI64), (Op::Movn32, Op::Movk64), (Op::Sbfm32, Op::Ubfm64), (Op::And32, Op::Bics64), (Op::AddR32, Op::SubsX64), (Op::Adc32, Op::Sbcs64), (Op::CcmR32, Op::CcmI64), (Op::Csel32, Op::Csneg64), (Op::Udiv32, Op::Rorv64), (Op::Rbit32, Op::Cls64), (Op::Madd32, Op::Umulh)]
+            .into_iter()
+            .any(|(a, b)| fam(op, a, b).is_some())
+}
 
 struct Jit {
     p: *mut u8,
@@ -127,20 +223,22 @@ struct Jit {
     extra: u32,
     /// labels between the code of this block and the label of the default block
     outer: u32,
-    /// registers that the module reads or writes
-    xmask: u32,
+    /// X and V registers that were read, that were written (to look at an instruction)
+    xread: u32,
     xwritten: u32,
-    /// registers that live in locals for the whole module, and the others that are in
-    /// their local in the block that is compiled now
-    global: u32,
-    loaded: u32,
-    vmask: u32,
+    vread: u32,
     vwritten: u32,
+    /// registers that are in their locals here
+    loaded: u32,
+    vloaded: u32,
+    /// the block is a loop: a jump to its start is a jump to the label around it
+    in_loop: bool,
     /// first instruction of the block and the instruction that is compiled now
     start: usize,
     cur: usize,
-    /// what set the flags in this block: (kind, 64 bits)
-    fl: Option<(u8, bool)>,
+    fl: Fl,
+    /// may the flags be read before they are written, from an instruction on
+    live: [bool; 1024],
     fp: bool,
     leader: [u8; 1024],
     /// the number of the block that starts at an instruction, and of the one compiled now
@@ -155,8 +253,9 @@ struct Jit {
     led: [u16; 2],
     /// the jump that is compiled now is a call
     call: bool,
-    /// the 256 cells of the page
+    /// the 128 cells of the page, and how many exits have one
     cells: u32,
+    ncells: u32,
     /// the local of the module for each local of the JIT (0: not used yet), the types of
     /// the locals of the module and their number with the parameters
     lmap: [u8; N_LOCALS],
@@ -225,6 +324,16 @@ fn mem_form(op: Op, insn: u32) -> Option<(u32, i32, i32, bool, i32, u32)> {
 }
 
 impl Jit {
+    fn new(page: u32) -> Jit {
+        // SAFETY: a value of zeroes is one of every field
+        let mut j: Jit = unsafe { core::mem::zeroed() };
+        j.p = BODY as *mut u8;
+        j.page = page;
+        j.fl = FL_MEM;
+        j.cells = CELLS;
+        j.nloc = L_X as u8;
+        j
+    }
     #[inline(always)]
     unsafe fn b(&mut self, v: u8) {
         *self.p = v;
@@ -339,48 +448,45 @@ impl Jit {
         self.b(0x0c);
         self.u(depth);
     }
+    /// to the dispatch
     unsafe fn br_top(&mut self) {
-        let d = self.extra + self.outer + 1;
+        let d = self.extra + self.outer + 4;
         self.br(d);
     }
-    unsafe fn br_exit(&mut self) {
-        let d = self.extra + self.outer + 2;
+    unsafe fn br_exit(&mut self, kind: u32) {
+        let d = self.extra + self.outer + kind;
         self.br(d);
     }
 
     // --- registers ---
-    /// Before a read or a write of register n. A register that a loop of the page uses
-    /// lives in its local from the entry of the module to its exit. The others are read
-    /// from the registers in memory at their first use in a block and written through, so
-    /// a visit of the module that only passes through a few blocks does not load and
-    /// store every register that the page uses.
-    unsafe fn usex(&mut self, n: u32, write: bool) {
+    /// Before a read of register n. The registers live in memory: a block reads one at its
+    /// first use and writes it through, so nothing has to be loaded or stored where modules
+    /// and blocks begin and end, most visits of a module are short.
+    unsafe fn usex(&mut self, n: u32) {
         let bit = 1 << n;
-        if self.global & bit != 0 {
-            self.xmask |= bit;
-            if write {
-                self.xwritten |= bit;
-            }
-        } else if !write && self.loaded & bit == 0 {
-            self.get(L_R);
-            self.mem(0x29, 3, 8 * n);
-            self.set(L_X + n);
+        if self.loaded & bit == 0 {
+            self.xread |= bit;
+            self.xload(n);
             // inside an if, the load is not there for the code after it
             if self.extra == 0 {
                 self.loaded |= bit;
             }
         }
     }
-    /// after the local of register n was set
-    unsafe fn wrote(&mut self, n: u32) {
-        let bit = 1 << n;
-        if self.global & bit == 0 {
-            self.get(L_R);
-            self.get(L_X + n);
-            self.mem(0x37, 3, 8 * n);
-            if self.extra == 0 {
-                self.loaded |= bit;
-            }
+    unsafe fn xload(&mut self, n: u32) {
+        self.get(L_R);
+        self.mem(0x29, 3, 8 * n);
+        self.set(L_X + n);
+    }
+    /// the value on the stack goes to register n
+    unsafe fn setx(&mut self, n: u32) {
+        self.set(L_X + n);
+        self.get(L_R);
+        self.get(L_X + n);
+        self.mem(0x37, 3, 8 * n);
+        self.xwritten |= 1 << n;
+        if self.extra == 0 {
+            self.loaded |= 1 << n;
         }
     }
     /// register n or zero, of the width
@@ -388,7 +494,7 @@ impl Jit {
         if n == 31 {
             self.c(0, sf);
         } else {
-            self.usex(n, false);
+            self.usex(n);
             self.get(L_X + n);
             if !sf {
                 self.b(0xa7);
@@ -397,7 +503,7 @@ impl Jit {
     }
     /// register n or the stack pointer, 64 bits
     unsafe fn rsp(&mut self, n: u32) {
-        self.usex(n, false);
+        self.usex(n);
         self.get(L_X + n);
     }
     /// writes the value on the stack to register n; 31 is the zero register
@@ -408,82 +514,79 @@ impl Jit {
             if !sf {
                 self.b(0xad);
             }
-            self.usex(n, true);
-            self.set(L_X + n);
-            self.wrote(n);
+            self.setx(n);
         }
     }
     unsafe fn wsp(&mut self, n: u32, sf: bool) {
         if !sf {
             self.b(0xad);
         }
-        self.usex(n, true);
-        self.set(L_X + n);
-        self.wrote(n);
+        self.setx(n);
     }
+    /// V registers are like X registers.
     unsafe fn vget(&mut self, n: u32) {
-        self.vmask |= 1 << n;
+        let bit = 1 << n;
+        if self.vloaded & bit == 0 {
+            self.vread |= bit;
+            self.vload(n);
+            if self.extra == 0 {
+                self.vloaded |= bit;
+            }
+        }
         self.get(L_V + n);
     }
     unsafe fn vset(&mut self, n: u32) {
-        self.vmask |= 1 << n;
+        self.set(L_V + n);
+        self.get(L_R);
+        self.get(L_V + n);
+        self.simd(11);
+        self.u(3);
+        self.u(288 + 16 * n);
         self.vwritten |= 1 << n;
+        if self.extra == 0 {
+            self.vloaded |= 1 << n;
+        }
+    }
+    unsafe fn vload(&mut self, n: u32) {
+        self.get(L_R);
+        self.simd(0);
+        self.u(3);
+        self.u(288 + 16 * n);
         self.set(L_V + n);
     }
 
-    /// Calls the code of the interpreter for one instruction that reads the registers
-    /// `xs` and `vs` and writes `rd` (and V[rd] if `v`). The registers that live in locals
-    /// are stored before and read after it; the instruction is left to the interpreter
-    /// if the helper refuses it.
-    unsafe fn helper(&mut self, insn: u32, kind: u32, xs: &[u32], vs: &[u32], rd: u32, v: bool) {
-        for (i, &n) in xs.iter().chain(core::iter::once(&rd)).enumerate() {
-            if n != 31 && self.global & (1 << n) != 0 && !xs[..i.min(xs.len())].contains(&n) {
-                self.usex(n, false);
-                self.get(L_R);
-                self.get(L_X + n);
-                self.mem(0x37, 3, 8 * n);
-            }
-        }
-        for (i, &n) in vs.iter().enumerate() {
-            if !vs[..i].contains(&n) {
-                self.get(L_R);
-                self.vget(n);
-                self.simd(11);
-                self.u(3);
-                self.u(288 + 16 * n);
-            }
-        }
+    /// Calls the code of the interpreter for one instruction, which reads and writes the
+    /// registers in memory: X x (31: none) and V rd if `v`. They are read again at their
+    /// next use. The instruction is left to the interpreter if the helper refuses it.
+    unsafe fn helper(&mut self, insn: u32, kind: u32, x: u32, v: bool) {
+        let rd = insn & 31;
         self.get(L_R);
         self.c32(insn);
         self.c32(kind);
-        self.c32(crypto_helper as *const () as usize as u32);
-        self.b(0x11);
-        self.u(0);
-        self.u(0);
+        self.cpu_call(crypto_helper);
         self.bail_if();
         if v {
-            self.get(L_R);
-            self.simd(0);
-            self.u(3);
-            self.u(288 + 16 * rd);
-            self.vset(rd);
+            self.vwritten |= 1 << rd;
+            self.vloaded &= !(1 << rd);
+            if self.in_loop {
+                self.vload(rd);
+                self.vloaded |= 1 << rd;
+            }
         }
-        if rd != 31 {
-            self.usex(rd, true);
-            self.get(L_R);
-            self.mem(0x29, 3, 8 * rd);
-            self.set(L_X + rd);
-            if self.global & (1 << rd) == 0 && self.extra == 0 {
-                self.loaded |= 1 << rd;
+        if x != 31 {
+            self.xwritten |= 1 << x;
+            self.loaded &= !(1 << x);
+            if self.in_loop {
+                self.xload(x);
+                self.loaded |= 1 << x;
             }
         }
     }
 
     // --- leaving ---
-    /// The interpreter must run this instruction if the i32 on the stack is not zero. The
-    /// default block counts the instructions of the block before it.
+    /// The interpreter must run this instruction if the i32 on the stack is not zero.
     unsafe fn bail_if(&mut self) {
-        self.c32(self.cur as u32);
+        self.c32(self.cur as u32 | ((self.cur - self.start) as u32) << 10);
         self.set(L_IDX);
         self.b(0x0d);
         let d = self.extra + self.outer;
@@ -499,25 +602,24 @@ impl Jit {
     /// goes on at the instruction `t` of the page (may be 1024: the next page)
     unsafe fn goto(&mut self, t: usize, check: bool) {
         if t < 1024 && self.leader[t] == 2 {
+            if self.live[t] {
+                self.save_flags();
+            }
             if check {
-                // out of budget or something pending: leave
+                // out of budget: leave
                 self.get(L_LEFT);
                 self.c32(0);
                 self.b(0x4c);
-                self.c32(&raw const crate::INFO.pending as u32);
-                self.mem(0x28, 2, 0);
-                self.b(0x72);
                 self.if_();
-                self.get(PBASE);
-                self.c64(t as u64 * 4);
-                self.b(0x7c);
-                self.set(NPC);
-                self.br_exit();
+                self.page_pc(t);
+                self.br_exit(X_JUMP);
                 self.end();
             }
-            if self.bidx[t] as u32 > self.k {
+            if self.in_loop && t == self.start {
+                self.br(self.extra);
+            } else if self.bidx[t] as u32 > self.k {
                 // a later block: its label is one of the open blocks
-                let d = self.extra + self.bidx[t] as u32 - self.k - 1;
+                let d = self.extra + self.in_loop as u32 + self.bidx[t] as u32 - self.k - 1;
                 self.br(d);
             } else {
                 self.c32(t as u32);
@@ -525,92 +627,78 @@ impl Jit {
                 self.br_top();
             }
         } else {
-            self.get(PBASE);
-            self.c64(t as u64 * 4);
-            self.b(0x7c);
-            self.set(NPC);
-            if self.call {
-                self.call_exit();
-            }
-            self.predict();
-            self.br_exit();
+            self.save_flags();
+            self.page_pc(t);
+            self.leave(if self.call { X_CALL } else { X_JUMP });
         }
     }
-    /// Before an exit to another page: the cell that says where it went the last time.
+    unsafe fn page_pc(&mut self, t: usize) {
+        self.get(PBASE);
+        self.c64(t as u64 * 4);
+        self.b(0x7c);
+        self.set(NPC);
+    }
+    /// An exit to another page, with its cell: where it went the last time, the pc (with
+    /// the number of the address space, see `mmu::XGEN`) and the slot of its module.
+    ///
     /// Every module is an instance of its own, and the instance and the memory of the
     /// next module come out of the entry of the table. An index that comes out of the code
-    /// TLB makes that one chain of loads from jump to jump (~10 ns). So the index is
-    /// what the cell says, and the exit only compares it with the code TLB. The cell is
-    /// found by bytes of the page and by the instruction, and its address is a constant
-    /// of the module (an address that is computed from the pc is a part of that chain
-    /// again). So the bytes of a module do not depend on where its page is: the engine
-    /// keeps the compiled code of a module for the next module of the same bytes (the
-    /// next pod of the same image).
-    unsafe fn predict(&mut self) {
-        self.c32(self.cells + ((self.cur as u32).wrapping_mul(0x9e37_79b1) >> 24) * 4);
-        self.set(CELL);
-    }
-    /// this exit is a call of the program: the module of the target returns here
-    unsafe fn call_exit(&mut self) {
-        if self.cur + 1 < 1024 {
-            self.c32(RK_CALL);
-            self.set(RK);
-            self.c32(self.cur as u32 + 1);
-            self.set(RI);
+    /// TLB makes that one chain of loads from jump to jump (~10 ns). So the index is what
+    /// the cell says, at an address that is a constant of the exit, and the rest is only
+    /// compared. The cells of a page are found by its bytes: so the bytes of a module do
+    /// not depend on where its page is, and the engine keeps the compiled code of a module
+    /// for the next module of the same bytes (the next pod of the same image).
+    unsafe fn leave(&mut self, kind: u32) {
+        let mut site = (self.ncells % NCELLS) * 16;
+        self.ncells += 1;
+        let mut kind = kind;
+        if kind == X_CALL {
+            if self.cur + 1 < 1024 {
+                site |= (self.cur as u32 + 1) << 16;
+            } else {
+                // it returns to the next page: a jump, and its return is one
+                self.get(L_DEPTH);
+                self.c32(64);
+                self.b(0x6a);
+                self.set(L_DEPTH);
+                kind = X_JUMP;
+            }
         }
+        self.c32(site);
+        self.set(SITE);
+        self.br_exit(kind);
     }
     /// The pc is the i64 on the stack: goes on there, inside the module if it can.
     unsafe fn goto_dyn(&mut self, op: Op) {
-        self.tee(NPC);
-        self.get(PBASE);
-        self.b(0x85);
-        self.c64(!0xffc);
-        self.b(0x83);
-        self.b(0x50);
-        self.get(L_LEFT);
-        self.c32(0);
-        self.b(0x4a);
-        self.b(0x71);
-        self.c32(&raw const crate::INFO.pending as u32);
-        self.mem(0x28, 2, 0);
-        self.b(0x45);
-        self.b(0x71);
-        if CHAIN {
-            // a call and its return are a call and a return of modules, also in one page
-            match op {
-                Op::Ret => {
-                    self.get(DEPTH);
-                    self.b(0x45);
-                    self.b(0x71);
-                }
-                Op::Blr => {
-                    self.b(0x1a);
-                    self.c32(0);
-                }
-                _ => {}
-            }
+        self.set(NPC);
+        // a call and its return are a call and a return of modules, also in one page
+        if op == Op::Br || !CHAIN {
+            self.get(NPC);
+            self.get(PBASE);
+            self.b(0x85);
+            self.c64(!0xffc);
+            self.b(0x83);
+            self.b(0x50);
+            self.get(L_LEFT);
+            self.c32(0);
+            self.b(0x4a);
+            self.b(0x71);
+            self.if_();
+            self.get(NPC);
+            self.b(0xa7);
+            self.c32(2);
+            self.b(0x76);
+            self.c32(1023);
+            self.b(0x71);
+            self.set(L_IDX);
+            self.br_top();
+            self.end();
         }
-        self.if_();
-        self.get(NPC);
-        self.b(0xa7);
-        self.c32(2);
-        self.b(0x76);
-        self.c32(1023);
-        self.b(0x71);
-        self.tee(L_IDX);
-        self.set(BS);
-        self.br_top();
-        self.end();
-        match op {
-            Op::Ret => {
-                self.c32(RK_RET);
-                self.set(RK);
-            }
-            Op::Blr => self.call_exit(),
-            _ => {}
-        }
-        self.predict();
-        self.br_exit();
+        self.leave(match op {
+            Op::Ret => X_RET,
+            Op::Blr => X_CALL,
+            _ => X_JUMP,
+        });
     }
     /// the address of the current instruction plus an offset
     unsafe fn pcrel(&mut self, off: i64) {
@@ -624,14 +712,20 @@ impl Jit {
         if (0..1024).contains(&t) && !(self.call && CHAIN) {
             self.goto(t as usize, t as usize <= self.cur);
         } else {
+            self.save_flags();
             self.pcrel(off);
             self.set(NPC);
-            if self.call {
-                self.call_exit();
-            }
-            self.predict();
-            self.br_exit();
+            self.leave(if self.call { X_CALL } else { X_JUMP });
         }
+    }
+
+    /// The taken side of a conditional branch, if the i32 on the stack is not zero. The
+    /// block goes on after it.
+    unsafe fn side_exit(&mut self, off: i64) {
+        self.if_();
+        self.count();
+        self.jump(off);
+        self.end();
     }
 
     // --- memory ---
@@ -673,12 +767,8 @@ impl Jit {
     unsafe fn access_at(&mut self, a: u32, size: u32, write: bool) {
         self.get(TLB);
         self.get(a);
-        self.c64(12);
-        self.b(0x88);
         self.b(0xa7);
-        self.c32(mmu::TLB_HASH);
-        self.b(0x6c);
-        self.c32(32 - mmu::TLB_BITS - 5);
+        self.c32(12 - 5);
         self.b(0x76);
         self.c32((mmu::TLB_MASK as u32) << 5);
         self.b(0x71);
@@ -703,6 +793,13 @@ impl Jit {
     }
 
     // --- flags ---
+    /// calls a function of the CPU with the three i32 on the stack
+    unsafe fn cpu_call(&mut self, f: extern "C" fn(*mut crate::Regs, u32, i32) -> i32) {
+        self.c32(f as *const () as usize as u32);
+        self.b(0x11);
+        self.u(1);
+        self.u(1);
+    }
     /// NZCV is the one of a - b or a + b; a and b are in the locals (T1, T2) or (I0, I1).
     unsafe fn flags_addsub(&mut self, sf: bool, sub: bool) {
         let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
@@ -719,15 +816,51 @@ impl Jit {
     }
     /// NZCV is from now on what FA and FB (GA and GB) say
     unsafe fn lazy(&mut self, kind: u8, sf: bool) {
-        self.c32(kind as u32 * 2 - !sf as u32);
-        self.set(FK);
-        self.fl = Some((kind, sf));
+        self.fl = Fl { kind, sf, imm: None, saved: false };
     }
-    /// NZCV is from now on the value of NZ, which the caller sets
+    /// NZCV is from now on the value of NZ, which the caller set
     unsafe fn eager(&mut self) {
-        self.c32(0);
-        self.set(FK);
-        self.fl = None;
+        self.lazy(K_NZ, true);
+    }
+    /// The flags leave the block: writes them to FLAGS.
+    unsafe fn save_flags(&mut self) {
+        let Fl { kind, sf, imm, saved } = self.fl;
+        if saved {
+            return;
+        }
+        let at = &raw const FLAGS as u32;
+        if kind == K_NZ {
+            self.c32(at);
+            self.get(NZ);
+            self.mem(0x36, 2, 4);
+            self.c32(at);
+            self.c32(0);
+            self.mem(0x36, 2, 0);
+        } else {
+            for (i, l64, l32) in [(0, FA, GA), (1, FB, GB)] {
+                if i == 0 || kind != K_LOGIC {
+                    self.c32(at);
+                    self.get(if sf { l64 } else { l32 });
+                    self.mem(if sf { 0x37 } else { 0x36 }, 2, 8 + 8 * i);
+                }
+            }
+            if let Some(imm) = imm {
+                self.c32(at);
+                self.c32(imm);
+                self.mem(0x36, 2, 4);
+            }
+            self.c32(at);
+            self.c32(kind as u32 * 2 - !sf as u32);
+            if imm.is_some() {
+                self.c32(0);
+                self.get(CC);
+                self.b(0x1b);
+            }
+            self.mem(0x36, 2, 0);
+        }
+        if self.extra == 0 {
+            self.fl.saved = true;
+        }
     }
     /// N and Z of the i64 in MR, or'ed to the i32 on the stack, into NZ
     unsafe fn nz_of_mr(&mut self) {
@@ -779,103 +912,62 @@ impl Jit {
     /// Makes NZ the flags. A flag operation of 32 bits is the one of 64 bits with the
     /// operands shifted up by 32.
     unsafe fn need_nz(&mut self) {
-        if let Some((kind, sf)) = self.fl {
-            // known here: only that one
-            for (m, l64, l32) in [(MA, FA, GA), (MB, FB, GB)] {
-                if m == MB && kind == K_LOGIC {
-                    break;
-                }
-                if sf {
-                    self.get(l64);
-                } else {
-                    self.get(l32);
-                    self.b(0xad);
-                    self.c64(32);
-                    self.b(0x86);
-                }
-                self.set(m);
-            }
-            match kind {
-                K_LOGIC => {
-                    self.get(MA);
-                    self.set(MR);
+        let Fl { kind, sf, imm, saved } = self.fl;
+        match kind {
+            K_NZ => return,
+            K_MEM => {
+                for _ in 0..3 {
                     self.c32(0);
                 }
-                _ => {
-                    self.get(MA);
+                self.cpu_call(flags_helper);
+                self.set(NZ);
+            }
+            _ => {
+                for (m, l64, l32) in [(MA, FA, GA), (MB, FB, GB)] {
+                    if m == MB && kind == K_LOGIC {
+                        break;
+                    }
+                    if sf {
+                        self.get(l64);
+                    } else {
+                        self.get(l32);
+                        self.b(0xad);
+                        self.c64(32);
+                        self.b(0x86);
+                    }
+                    self.set(m);
+                }
+                self.get(MA);
+                if kind != K_LOGIC {
                     self.get(MB);
                     self.b(if kind == K_SUB { 0x7d } else { 0x7c });
-                    self.set(MR);
+                }
+                self.set(MR);
+                if kind == K_LOGIC {
+                    self.c32(0);
+                } else {
                     self.cv_of_mr(kind == K_SUB);
                 }
+                self.nz_of_mr();
+                if let Some(imm) = imm {
+                    self.get(NZ);
+                    self.c32(imm);
+                    self.get(CC);
+                    self.b(0x1b);
+                    self.set(NZ);
+                }
             }
-            self.nz_of_mr();
-            self.c32(0);
-            self.set(FK);
-            return;
         }
-        self.get(FK);
-        self.if_();
-        self.get(FK);
-        self.c32(1);
-        self.b(0x71);
-        self.if_();
-        for (m, l) in [(MA, GA), (MB, GB)] {
-            self.get(l);
-            self.b(0xad);
-            self.c64(32);
-            self.b(0x86);
-            self.set(m);
+        if self.extra == 0 {
+            self.fl = Fl { kind: K_NZ, sf: true, imm: None, saved };
         }
-        self.b(0x05);
-        self.get(FA);
-        self.set(MA);
-        self.get(FB);
-        self.set(MB);
-        self.end();
-        self.get(FK);
-        self.c32(K_SUB as u32 * 2);
-        self.b(0x4d);
-        self.b(0x04);
-        self.b(0x7f);
-        self.extra += 1;
-        self.get(MA);
-        self.get(MB);
-        self.b(0x7d);
-        self.set(MR);
-        self.cv_of_mr(true);
-        self.b(0x05);
-        self.get(FK);
-        self.c32(K_ADD as u32 * 2);
-        self.b(0x4d);
-        self.b(0x04);
-        self.b(0x7f);
-        self.extra += 1;
-        self.get(MA);
-        self.get(MB);
-        self.b(0x7c);
-        self.set(MR);
-        self.cv_of_mr(false);
-        self.b(0x05);
-        self.get(MA);
-        self.set(MR);
-        self.c32(0);
-        self.end();
-        self.end();
-        self.nz_of_mr();
-        self.c32(0);
-        self.set(FK);
-        self.end();
     }
-    /// pushes 1 if the condition holds, else 0
-    unsafe fn cond(&mut self, cond: u32) {
-        if cond >= 14 {
-            self.c32(1);
-            return;
-        }
-        if let Some((kind, sf)) = self.fl {
-            let (a, b) = if sf { (FA, FB) } else { (GA, GB) };
-            if kind == K_SUB && cond != 6 && cond != 7 {
+    /// Pushes 1 if the condition holds for the operands of the last flag operation, if that
+    /// is a comparison of them.
+    unsafe fn simple(&mut self, kind: u8, sf: bool, cond: u32) -> bool {
+        let (a, b) = if sf { (FA, FB) } else { (GA, GB) };
+        match kind {
+            K_SUB if cond != 6 && cond != 7 => {
                 self.get(a);
                 self.get(b);
                 let op = match cond {
@@ -900,17 +992,15 @@ impl Jit {
                     }
                 };
                 self.cmp(op, sf);
-                return;
             }
-            if kind == K_ADD && matches!(cond, 0 | 1 | 4 | 5) {
+            K_ADD if matches!(cond, 0 | 1 | 4 | 5) => {
                 self.get(a);
                 self.get(b);
                 self.ar(0x6a, sf);
                 self.c(0, sf);
                 self.cmp([0x46, 0x47, 0, 0, 0x48, 0x4e][cond as usize], sf);
-                return;
             }
-            if kind == K_LOGIC {
+            K_LOGIC => {
                 let op = match cond {
                     0 => 0x46,
                     1 => 0x47,
@@ -921,14 +1011,36 @@ impl Jit {
                     _ => {
                         // C and V are clear
                         self.c32((cond == 3 || cond == 7 || cond == 9) as u32);
-                        return;
+                        return true;
                     }
                 };
                 self.get(a);
                 self.c(0, sf);
                 self.cmp(op, sf);
-                return;
             }
+            _ => return false,
+        }
+        true
+    }
+    /// pushes 1 if the condition holds, else 0
+    unsafe fn cond(&mut self, cond: u32) {
+        if cond >= 14 {
+            self.c32(1);
+            return;
+        }
+        let Fl { kind, sf, imm, .. } = self.fl;
+        if self.simple(kind, sf, cond) {
+            if let Some(imm) = imm {
+                // the CCMP compared, or it set the flags to imm
+                self.get(CC);
+                if crate::interp::cond_holds(cond, imm) {
+                    self.b(0x45);
+                    self.b(0x72);
+                } else {
+                    self.b(0x71);
+                }
+            }
+            return;
         }
         self.need_nz();
         self.get(NZ);
@@ -1172,6 +1284,17 @@ fn fam(op: Op, first: Op, last: Op) -> Option<u32> {
     } else {
         None
     }
+}
+
+/// the instruction of the page where the direct jump at `i` goes
+fn jump_target(insn: u32, i: usize) -> Option<i64> {
+    let off = match decode(insn) {
+        Op::B | Op::Bl => (insn << 6) as i32 >> 6,
+        Op::Bcond | Op::Cbz32 | Op::Cbnz32 | Op::Cbz64 | Op::Cbnz64 => (insn << 8) as i32 >> 13,
+        Op::Tbz | Op::Tbnz => (insn << 13) as i32 >> 18,
+        _ => return None,
+    };
+    Some(i as i64 + off as i64)
 }
 
 fn imm19(insn: u32) -> i64 {
@@ -1468,7 +1591,7 @@ impl Jit {
             let sub = insn & (1 << 30) != 0;
             let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
             self.cond((insn >> 12) & 15);
-            self.if_();
+            self.set(CC);
             self.rz(rn, sf);
             self.set(a);
             if k >= 2 {
@@ -1478,12 +1601,7 @@ impl Jit {
             }
             self.set(b);
             self.flags_addsub(sf, sub);
-            self.b(0x05);
-            self.c32((insn & 15) << 28);
-            self.set(NZ);
-            self.eager();
-            self.end();
-            self.fl = None;
+            self.fl.imm = Some((insn & 15) << 28);
             return Done::Next;
         }
         if let Some(k) = fam(op, Op::Csel32, Op::Csneg64) {
@@ -1853,31 +1971,22 @@ impl Jit {
                 Done::End
             }
             Op::Bcond => {
-                self.count();
                 self.cond(insn & 15);
-                self.if_();
-                self.jump(imm19(insn));
-                self.end();
-                self.goto(self.cur + 1, false);
-                Done::End
+                self.side_exit(imm19(insn));
+                Done::Next
             }
             Op::Cbz32 | Op::Cbnz32 | Op::Cbz64 | Op::Cbnz64 => {
                 let sf = matches!(op, Op::Cbz64 | Op::Cbnz64);
-                self.count();
                 self.rz(rd, sf);
                 self.cmp(0x45, sf);
                 if matches!(op, Op::Cbnz32 | Op::Cbnz64) {
                     self.b(0x45);
                 }
-                self.if_();
-                self.jump(imm19(insn));
-                self.end();
-                self.goto(self.cur + 1, false);
-                Done::End
+                self.side_exit(imm19(insn));
+                Done::Next
             }
             Op::Tbz | Op::Tbnz => {
                 let bit = ((insn >> 31) << 5) | ((insn >> 19) & 31);
-                self.count();
                 self.rz(rd, true);
                 self.c64(1 << bit);
                 self.b(0x83);
@@ -1885,13 +1994,11 @@ impl Jit {
                 if op == Op::Tbnz {
                     self.b(0x45);
                 }
-                self.if_();
-                self.jump((((insn << 13) as i32 >> 18) as i64) << 2);
-                self.end();
-                self.goto(self.cur + 1, false);
-                Done::End
+                self.side_exit((((insn << 13) as i32 >> 18) as i64) << 2);
+                Done::Next
             }
             Op::Br | Op::Blr | Op::Ret => {
+                self.save_flags();
                 self.count();
                 self.rz(rn, true);
                 if op == Op::Blr {
@@ -2054,39 +2161,28 @@ impl Jit {
                 Done::Next
             }
             Op::Simd => {
-                let save = (self.p, self.extra, self.xmask, self.xwritten, self.loaded, self.vmask, self.vwritten, self.fl, self.fp);
+                let save = (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp);
                 let done = self.fpsimd(op, insn);
                 if done != Done::Unsupported {
                     return done;
                 }
                 // what has no code here: the function of the interpreter
-                (self.p, self.extra, self.xmask, self.xwritten, self.loaded, self.vmask, self.vwritten, self.fl, self.fp) = save;
-                // an element by index has 4 bits for Rm when the elements are of 16 bits
-                let mut vs = [rd, rn, rm, rd, rd, rd, rm & 15];
-                if insn & 0xff00_0000 == 0x1f00_0000 {
-                    vs[3] = (insn >> 10) & 31;
-                }
-                if insn & 0xbf20_8c00 == 0x0e00_0000 {
-                    // TBL and TBX read up to four registers
-                    for i in 1..4 {
-                        vs[2 + i] = (rn + i as u32) & 31;
-                    }
-                }
-                self.helper(insn, 4, &[rn], &vs, rd, true);
+                (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp) = save;
+                self.helper(insn, 4, rd, true);
                 Done::Next
             }
-            // the counter, FPCR, FPSR and the ID registers, but not NZCV: the flags are not in memory
+            // the counter, FPCR, FPSR and the ID registers, but not NZCV
             Op::Mrs if insn & 0xffff_ffe0 != 0xd53b_4200 => {
-                self.helper(insn, 5, &[], &[], rd, false);
+                self.helper(insn, 5, rd, false);
                 Done::Next
             }
             // FPSR
             Op::Msr if insn & 0xffff_ffe0 == 0xd51b_4420 => {
-                self.helper(insn, 6, &[rd], &[], 31, false);
+                self.helper(insn, 6, 31, false);
                 Done::Next
             }
             Op::Crc32 => {
-                self.helper(insn, 3, &[rn, rm], &[], rd, false);
+                self.helper(insn, 3, rd, false);
                 Done::Next
             }
             Op::Fcmp | Op::Fcsel | Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR | Op::VPairOff | Op::VPairPost | Op::VPairPre | Op::VStruct => self.fpsimd(op, insn),
@@ -2184,28 +2280,7 @@ impl Jit {
                 3
             };
             if kind < 3 {
-                for (i, n) in [rd, rn, rm].into_iter().enumerate() {
-                    if i < 2 || kind == 0 {
-                        self.get(L_R);
-                        self.vget(n);
-                        self.simd(11);
-                        self.u(3);
-                        self.u(288 + 16 * n);
-                    }
-                }
-                self.get(L_R);
-                self.c32(insn);
-                self.c32(kind);
-                self.c32(crypto_helper as *const () as usize as u32);
-                self.b(0x11);
-                self.u(0);
-                self.u(0);
-                self.bail_if();
-                self.get(L_R);
-                self.simd(0);
-                self.u(3);
-                self.u(288 + 16 * rd);
-                self.vset(rd);
+                self.helper(insn, kind, 31, true);
                 return Done::Next;
             }
         }
@@ -3128,51 +3203,21 @@ impl Jit {
         const CODE: u32 = JIT_BUF + 0x400;
         self.p = CODE as *mut u8;
         if locals {
-            self.get(L_R);
-            self.mem(0x29, 3, 256);
+            self.get(L_PC);
             self.c64(!0xfff);
             self.b(0x83);
             self.set(PBASE);
-            self.get(L_R);
-            self.mem(0x28, 2, 264);
-            self.set(NZ);
-            self.c32(&raw const mmu::TLB as u32);
-            self.mem(0x28, 2, 0);
-            self.set(TLB);
-            self.c32(CELLS);
-            self.set(CELL);
-            self.get(L_IDX);
-            self.c32(10);
+            self.get(L_PC);
+            self.b(0xa7);
+            self.c32(2);
             self.b(0x76);
-            self.set(DEPTH);
-            self.get(L_IDX);
             self.c32(1023);
             self.b(0x71);
             self.set(L_IDX);
-            if self.fp {
-                // the code of this module is for the default FPCR
-                self.get(L_R);
-                self.mem(0x28, 2, 280);
-                self.b(0x04);
-                self.b(0x40);
-                self.get(L_LEFT);
-                self.b(0x0f);
-                self.b(0x0b);
-            }
-            for n in 0..32 {
-                if self.xmask & (1 << n) != 0 {
-                    self.get(L_R);
-                    self.mem(0x29, 3, 8 * n);
-                    self.set(L_X + n);
-                }
-                if self.vmask & (1 << n) != 0 {
-                    self.get(L_R);
-                    self.b(0xfd);
-                    self.u(0);
-                    self.u(3);
-                    self.u(288 + 16 * n);
-                    self.set(L_V + n);
-                }
+            if self.lmap[TLB as usize] != 0 {
+                self.c32(&raw const mmu::TLB as u32);
+                self.mem(0x28, 2, 0);
+                self.set(TLB);
             }
         }
         let code_end = self.p as u32;
@@ -3201,11 +3246,16 @@ impl Jit {
         core::ptr::copy(JIT_BUF as *const u8, (BODY - pro) as *mut u8, pro as usize);
         let func = pro + (body_end as u32 - BODY);
         let leb = |v: u32| (32 - (v | 1).leading_zeros() + 6) / 7;
-        const HEAD: [u8; 61] = [
+        const HEAD: [u8; 89] = [
             0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // magic, version
-            1, 8, 1, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, // type (i32, i32, i32) -> i32
-            2, 29, 2, 3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0, // import env.memory
-            3, b'e', b'n', b'v', 5, b't', b'a', b'b', b'l', b'e', 1, 0x70, 0, 0, // and env.table
+            1, 16, 2, // types
+            0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f, // 0: a module, (i32, i64, i32, i32) -> i32
+            0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, // 1: a function of the CPU, (i32, i32, i32) -> i32
+            2, 49, 3, // imports
+            3, b'e', b'n', b'v', 7, b'm', b'o', b'd', b'u', b'l', b'e', b's', 1, 0x64, 0, 1, // env.modules: a table of (ref 0)
+            (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, // of a fixed size
+            3, b'e', b'n', b'v', 5, b't', b'a', b'b', b'l', b'e', 1, 0x70, 0, 0, // env.table
+            3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0, // env.memory
             3, 2, 1, 0, // function
             7, 5, 1, 1, b'f', 0, 0, // export "f"
             10, // code
@@ -3237,220 +3287,149 @@ impl Jit {
         self.b(0x6a);
         self.mem(0x36, 2, 0);
     }
-    /// At the exit, with the registers stored: what `run_modules` does between two modules.
-    /// If the next pc is the entry of a block of another module, calls it: as a tail call
-    /// for a jump, as a call for a call of the program, and a return of the program
-    /// returns to the module that called.
-    unsafe fn chain(&mut self) {
-        // a return: the module that called checks where it went
-        self.get(RK);
-        self.c32(RK_RET);
-        self.b(0x46);
-        self.get(DEPTH);
-        self.c32(0);
-        self.b(0x47);
-        self.b(0x71);
-        self.if_();
-        self.get(DEPTH);
-        self.c32(64);
-        self.b(0x49);
-        self.if_();
-        self.dbg(0);
+    /// back to `run_modules`, with the registers stored
+    unsafe fn to_cpu(&mut self) {
+        self.get(L_R);
+        self.get(NPC);
+        self.mem(0x37, 3, 256);
         self.get(L_LEFT);
         self.b(0x0f);
-        self.end();
-        self.get(DEPTH);
-        self.c32(64);
-        self.b(0x6b);
-        self.set(DEPTH);
-        self.end();
-        self.get(CELL);
-        self.mem(0x28, 2, 0);
-        self.set(PRED);
-        // budget left (a bail makes it negative), nothing pending
+    }
+    /// Puts the arguments of the next module and its index in the table on the stack.
+    /// Branches to the enclosing block if there is no budget (a bail makes it negative) or
+    /// no module for NPC.
+    unsafe fn next_module(&mut self, deeper: u32) {
         self.get(L_LEFT);
         self.c32(0);
-        self.b(0x4a);
-        self.c32(&raw const crate::INFO.pending as u32);
-        self.mem(0x28, 2, 0);
-        self.b(0x45);
+        self.b(0x4c);
+        self.b(0x0d);
+        self.u(0);
+        // is the next pc the one of the cell?
+        self.get(SITE);
+        self.c32((NCELLS - 1) * 16);
         self.b(0x71);
-        self.if_();
-        // the entry of the page in the TLB of code
-        self.c32(&raw const mmu::XTLB as u32);
-        self.mem(0x28, 2, 0);
-        self.get(NPC);
-        self.c64(12);
-        self.b(0x88);
-        self.b(0xa7);
-        self.c32(mmu::XTLB_MASK as u32);
-        self.b(0x71);
-        self.c32(5);
-        self.b(0x74);
-        self.b(0x6a);
         self.tee(E);
-        self.mem(0x29, 3, 16);
+        self.mem(0x29, 3, self.cells);
+        self.c32(&raw const mmu::XGEN as u32);
+        self.mem(0x29, 3, 0);
+        self.b(0x85);
         self.get(NPC);
-        self.c64(12);
-        self.b(0x88);
-        self.b(0x51);
-        self.get(NPC);
-        self.b(0xa7);
-        self.c32(3);
-        self.b(0x71);
-        self.b(0x45);
-        self.b(0x71);
-        self.if_();
-        // Its slot (an entry has it only while it is the slot of that page) is what the
-        // exit said: then the index of the call does not wait for these loads, they are
-        // only compared. Else the cell learns it.
-        self.get(E);
-        self.mem(0x28, 2, 28);
-        self.tee(H);
-        self.get(PRED);
-        self.b(0x47);
-        self.get(H);
-        self.b(0x45);
-        self.b(0x72);
+        self.b(0x52);
         self.if_();
         self.dbg(5);
-        self.get(H);
-        self.b(0x45);
-        self.if_();
-        self.get(L_LEFT);
-        self.b(0x0f);
-        self.end();
-        self.get(CELL);
-        self.get(H);
-        self.mem(0x36, 2, 0);
-        self.get(H);
-        self.set(PRED);
-        self.end();
-        // a block starts there (a module that needs the default FPCR looks at it itself)
-        self.get(NPC);
-        self.b(0xa7);
-        self.c32(0xffc);
-        self.b(0x71);
-        self.c32(1);
-        self.b(0x76);
-        self.get(PRED);
-        self.c32(11);
-        self.b(0x74);
-        self.b(0x6a);
-        self.mem(0x2f, 1, PAGE_OPS - 2048);
-        self.c32(Op::Jit as u32);
-        self.b(0x46);
-        self.if_();
-        self.get(RK);
-        self.c32(RK_CALL);
-        self.b(0x46);
-        self.get(DEPTH);
-        self.c32(MAX_DEPTH);
-        self.b(0x49);
-        self.b(0x71);
-        self.if_();
-        self.dbg(1);
         self.get(L_R);
         self.get(NPC);
-        self.b(0xa7);
-        self.c32(0xffc);
-        self.b(0x71);
-        self.c32(2);
-        self.b(0x76);
-        self.get(DEPTH);
-        self.c32(1);
+        self.mem(0x37, 3, 256);
+        self.get(L_R);
+        self.get(E);
+        self.c32(self.cells);
         self.b(0x6a);
-        self.c32(10);
-        self.b(0x74);
-        self.b(0x72);
-        self.get(L_LEFT);
-        self.get(PRED);
-        self.c32(SLOT_BASE - 1);
-        self.b(0x6a);
-        self.b(0x11);
-        self.u(0);
-        self.u(0);
-        self.set(L_LEFT);
-        // back from the call: go on behind it if that is where the program returned to
-        self.get(L_LEFT);
         self.c32(0);
-        self.b(0x4a);
-        self.c32(&raw const crate::INFO.pending as u32);
-        self.mem(0x28, 2, 0);
+        self.cpu_call(find_helper);
         self.b(0x45);
-        self.b(0x71);
+        self.b(0x0d);
+        self.u(1);
+        self.end();
         self.get(L_R);
-        self.mem(0x29, 3, 256);
-        self.get(PBASE);
-        self.get(RI);
-        self.c32(2);
-        self.b(0x74);
-        self.b(0xad);
-        self.b(0x7c);
-        self.b(0x51);
-        self.b(0x71);
-        self.if_();
-        for n in 0..32 {
-            if self.xmask & (1 << n) != 0 {
-                self.get(L_R);
-                self.mem(0x29, 3, 8 * n);
-                self.set(L_X + n);
-            }
-            if self.vmask & (1 << n) != 0 {
-                self.get(L_R);
-                self.simd(0);
-                self.u(3);
-                self.u(288 + 16 * n);
-                self.set(L_V + n);
-            }
+        self.get(NPC);
+        self.get(L_LEFT);
+        self.get(L_DEPTH);
+        if deeper != 0 {
+            self.c32(deeper);
+            self.b(0x6a);
         }
-        self.get(L_R);
-        self.mem(0x28, 2, 264);
-        self.set(NZ);
-        self.c32(0);
-        self.set(FK);
-        self.c32(0);
-        self.set(RK);
-        self.get(RI);
-        self.tee(L_IDX);
-        self.set(BS);
-        self.dbg(2);
-        let d = self.extra;
-        self.br(d);
-        self.end();
-        self.dbg(3);
-        self.get(L_LEFT);
-        self.b(0x0f);
-        self.end();
-        self.dbg(4);
-        self.get(L_R);
-        self.get(NPC);
-        self.b(0xa7);
-        self.c32(0xffc);
-        self.b(0x71);
-        self.c32(2);
-        self.b(0x76);
-        self.get(DEPTH);
-        self.c32(64);
-        self.c32(0);
-        self.get(RK);
-        self.c32(RK_CALL);
-        self.b(0x46);
-        self.b(0x1b);
-        self.b(0x6a);
-        self.c32(10);
-        self.b(0x74);
-        self.b(0x72);
-        self.get(L_LEFT);
-        self.get(PRED);
-        self.c32(SLOT_BASE - 1);
-        self.b(0x6a);
-        self.b(0x13);
-        self.u(0);
-        self.u(0);
-        self.end();
-        self.end();
-        self.end();
+        self.get(E);
+        self.mem(0x28, 2, self.cells + 8);
+    }
+    /// The code behind the exits: what `run_modules` does between two modules. A jump of
+    /// the program calls the module of its target as a tail call, a call calls it, and a
+    /// return returns to the module that called. The label numbers are X_*.
+    unsafe fn exits(&mut self) {
+        // a call
+        self.b(0x0b);
+        if CHAIN {
+            self.get(L_DEPTH);
+            self.c32(MAX_DEPTH);
+            self.b(0x49);
+            self.if_();
+            self.dbg(1);
+            self.b(0x02);
+            self.b(0x40);
+            self.next_module(1);
+            self.b(0x11);
+            self.u(0);
+            self.u(0);
+            // back from the call: go on behind it if that is where the program returned to
+            self.tee(L_LEFT);
+            self.c32(0);
+            self.b(0x4c);
+            self.if_();
+            self.get(L_LEFT);
+            self.b(0x0f);
+            self.end();
+            self.get(L_R);
+            self.mem(0x29, 3, 256);
+            self.get(PBASE);
+            self.get(SITE);
+            self.c32(16);
+            self.b(0x76);
+            self.tee(L_IDX);
+            self.c32(2);
+            self.b(0x74);
+            self.b(0xad);
+            self.b(0x84);
+            self.b(0x52);
+            self.if_();
+            self.dbg(3);
+            self.get(L_LEFT);
+            self.b(0x0f);
+            self.end();
+            self.dbg(2);
+            // the dispatch: out of the block, the if, the labels of a return and a jump
+            self.br(4);
+            self.b(0x0b);
+            self.to_cpu();
+            self.end();
+            self.get(L_DEPTH);
+            self.c32(64);
+            self.b(0x6a);
+            self.set(L_DEPTH);
+        }
+        self.br(1);
+        // a return: the module that called checks where it went
+        self.b(0x0b);
+        if CHAIN {
+            self.get(L_DEPTH);
+            self.c32(1);
+            self.b(0x6b);
+            self.c32(63);
+            self.b(0x49);
+            self.if_();
+            self.dbg(0);
+            self.to_cpu();
+            self.end();
+            self.get(L_DEPTH);
+            self.if_();
+            self.get(L_DEPTH);
+            self.c32(64);
+            self.b(0x6b);
+            self.set(L_DEPTH);
+            self.end();
+        }
+        // a jump
+        self.b(0x0b);
+        if CHAIN {
+            self.dbg(4);
+            self.b(0x02);
+            self.b(0x40);
+            self.next_module(0);
+            self.b(0x13);
+            self.u(0);
+            self.u(0);
+            self.b(0x0b);
+        }
+        self.dbg(6);
+        self.to_cpu();
     }
     /// Finds the groups of accesses in the block that starts at `l`. `xw` has the registers
     /// that an instruction writes, `next` if the block goes on after it.
@@ -3537,6 +3516,45 @@ impl Jit {
     }
 }
 
+/// Finds the module for the pc of the registers and puts it into a cell; 0 if there is none.
+extern "C" fn find_helper(r: *mut crate::Regs, cell: u32, _: i32) -> i32 {
+    unsafe {
+        let pc = (*r).pc;
+        match find(r, pc) {
+            Some(slot) => {
+                *(cell as *mut u64) = mmu::cell_for(pc);
+                *((cell + 8) as *mut u32) = slot as u32;
+                1
+            }
+            None => 0,
+        }
+    }
+}
+
+/// the slot of the module that has a block at the pc
+unsafe fn find(r: *mut crate::Regs, pc: u64) -> Option<usize> {
+    let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
+    if (*e).x != pc >> 12 || pc & 3 != 0 {
+        return None;
+    }
+    let host = (pc as u32 & !0xfff).wrapping_add((*e).addend);
+    let mut s = (*e).pad as usize;
+    if s == 0 || (*pages::meta(s - 1)).key != host + 1 {
+        s = pages::get(host) + 1;
+        (*e).pad = s as u32;
+    }
+    let slot = s - 1;
+    // a module that needs the default FPCR is not entered with another one (a change of
+    // FPCR makes the cells invalid)
+    let fits = *pages::ops(slot).add((pc as usize & 0xffc) >> 2) == Op::Jit as u16 && ((*pages::meta(slot)).flags & PAGE_FP == 0 || (*r).fpcr == 0);
+    fits.then_some(slot)
+}
+
+/// NZCV of FLAGS
+extern "C" fn flags_helper(_: *mut crate::Regs, _: u32, _: i32) -> i32 {
+    unsafe { flags() as i32 }
+}
+
 /// What a module leaves to the code of the interpreter (AES, SHA, CRC32, the rest of FP
 /// and AdvSIMD): 0, or 1 for an instruction that the interpreter must refuse.
 extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
@@ -3567,7 +3585,7 @@ extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
 
 /// Asks the host: is there a fused multiply-add in wasm (relaxed SIMD), are there tail calls?
 pub unsafe fn init() {
-    let mut j = Jit { p: BODY as *mut u8, page: 0, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0, gl: [0; 1024], gd: [0; 1024], gh: [0; 1024], led: [0; 2], call: false, cells: CELLS, lmap: [0; N_LOCALS], ltype: [0; N_LOCALS], nloc: L_X as u8 };
+    let mut j = Jit::new(0);
     let x = (1.0f64 + 1.0 / (1u64 << 30) as f64).to_le_bytes();
     let y = (-(1.0f64 + 1.0 / (1u64 << 29) as f64)).to_le_bytes();
     let mut v = [0u8; 16];
@@ -3589,17 +3607,16 @@ pub unsafe fn init() {
     j.b(0x0b);
     let (start, len) = j.assemble(false);
     FUSED = 0;
-    if crate::jit(start, len, PROBE_SLOT) != 0 {
-        let f: extern "C" fn(u32, u32, i32) -> i32 = core::mem::transmute(PROBE_SLOT as usize);
-        FUSED = f(0, 0, 0) as u32;
+    if crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0 {
+        FUSED = module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) as u32;
     }
     // tail calls: a module with one that never runs must compile and run
     j.p = BODY as *mut u8;
     j.c32(0);
     j.if_();
-    j.get(0);
-    j.get(1);
-    j.get(2);
+    for l in 0..4 {
+        j.get(l);
+    }
     j.c32(PROBE_SLOT);
     j.b(0x13);
     j.u(0);
@@ -3609,9 +3626,8 @@ pub unsafe fn init() {
     j.b(0x0b);
     let (start, len) = j.assemble(false);
     CHAIN = false;
-    if crate::jit(start, len, PROBE_SLOT) != 0 {
-        let f: extern "C" fn(u32, u32, i32) -> i32 = core::mem::transmute(PROBE_SLOT as usize);
-        CHAIN = f(0, 0, 0) == 1;
+    if crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0 {
+        CHAIN = module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) == 1;
     }
 }
 
@@ -3620,18 +3636,19 @@ pub unsafe fn compile(slot: usize) {
     let pm = pages::meta(slot);
     let ops = pages::ops(slot);
     let ent = pages::entries(slot);
-    let mut j = Jit { p: BODY as *mut u8, page: (*pm).key - 1, extra: 0, outer: 0, xmask: 0, xwritten: 0, global: !0, loaded: 0, vmask: 0, vwritten: 0, start: 0, cur: 0, fl: None, fp: false, leader: [0; 1024], bidx: [0; 1024], k: 0, gl: [0; 1024], gd: [0; 1024], gh: [0; 1024], led: [0; 2], call: false, cells: CELLS, lmap: [0; N_LOCALS], ltype: [0; N_LOCALS], nloc: L_X as u8 };
-    // 1024 groups of cells, found by 64 words of the page
+    let mut j = Jit::new((*pm).key - 1);
+    // the group of cells, found by 64 words of the page
     let mut h = 0x811c_9dc5u32;
     for i in 0..64 {
         h = (h ^ j.word(i * 16 + (i & 15))).wrapping_mul(0x0100_0193);
         h ^= h >> 15;
     }
-    j.cells = CELLS + ((h >> 10) & 1023) * 1024;
+    j.cells = CELLS + (h >> 10) % CELL_GROUPS * NCELLS * 16;
     let mut dec = [false; 1024];
     let mut unsup = [false; 1024];
-    let mut xm = [0u32; 1024];
+    let mut xr = [0u32; 1024];
     let mut xw = [0u32; 1024];
+    let mut vr = [0u32; 1024];
     let mut next = [false; 1024];
     let mut ok = [false; 1024];
     (*pm).hot = 0;
@@ -3650,14 +3667,7 @@ pub unsafe fn compile(slot: usize) {
         }
         let insn = j.word(i);
         let op = decode(insn);
-        let target = match op {
-            Op::B | Op::Bl => Some((((insn << 6) as i32 >> 6) as i64) << 2),
-            Op::Bcond | Op::Cbz32 | Op::Cbnz32 | Op::Cbz64 | Op::Cbnz64 => Some(imm19(insn)),
-            Op::Tbz | Op::Tbnz => Some((((insn << 13) as i32 >> 18) as i64) << 2),
-            _ => None,
-        };
-        if let Some(off) = target {
-            let t = i as i64 + off / 4;
+        if let Some(t) = jump_target(insn, i) {
             if (0..1024).contains(&t) && dec[t as usize] {
                 j.leader[t as usize] = 1;
             }
@@ -3666,18 +3676,20 @@ pub unsafe fn compile(slot: usize) {
         j.cur = i;
         j.p = BODY as *mut u8;
         j.extra = 0;
-        j.xmask = 0;
+        j.xread = 0;
         j.xwritten = 0;
+        j.loaded = 0;
+        j.vread = 0;
+        j.vwritten = 0;
+        j.vloaded = 0;
         let end = match op {
             Op::Udf => Done::Unsupported,
             _ => j.insn(insn),
         };
-        xm[i] = j.xmask;
+        xr[i] = j.xread;
         xw[i] = j.xwritten;
+        vr[i] = j.vread;
         next[i] = end == Done::Next;
-        if j.cur > i {
-            xm[j.cur] = j.xmask;
-        }
         if end == Done::Unsupported {
             unsup[i] = true;
             if !FORCE && !UNSUP.contains(&insn) {
@@ -3712,42 +3724,40 @@ pub unsafe fn compile(slot: usize) {
         (*pm).limit = u32::MAX;
         return;
     }
-    // the registers of short loops: of the instructions from the target of a jump back to
-    // it. They are read at every entry of the module and written at every exit, also when
-    // the loop does not run, and most visits of a page are short.
-    j.global = 0;
-    for i in 0..1024 {
-        if !dec[i] || unsup[i] {
-            continue;
-        }
-        let insn = j.word(i);
-        let off = match decode(insn) {
-            Op::B => (((insn << 6) as i32 >> 6) as i64) << 2,
-            Op::Bcond | Op::Cbz32 | Op::Cbnz32 | Op::Cbz64 | Op::Cbnz64 => imm19(insn),
-            Op::Tbz | Op::Tbnz => (((insn << 13) as i32 >> 18) as i64) << 2,
-            _ => continue,
-        };
-        let t = i as i64 + off / 4;
-        if t >= 0 && t <= i as i64 && i as i64 - t <= LOOP_SPAN && j.leader[t as usize] == 2 {
-            for k in t as usize..=i {
-                if dec[k] && !unsup[k] {
-                    j.global |= xm[k];
-                }
+    // may the flags be read after they are here, before an instruction writes them? What is
+    // not in this module may read them.
+    loop {
+        let mut changed = false;
+        for i in (0..1024usize).rev() {
+            if !ok[i] || j.live[i] {
+                continue;
             }
+            let at = |t: i64| !(0..1024).contains(&t) || !ok[t as usize] || j.live[t as usize];
+            let insn = j.word(i);
+            let op = decode(insn);
+            let (reads, writes) = flag_use(op);
+            j.live[i] = reads
+                || !writes
+                    && match op {
+                        Op::Bl | Op::Blr | Op::Br | Op::Ret => true,
+                        Op::B => jump_target(insn, i).is_some_and(at),
+                        _ => jump_target(insn, i).is_some_and(at) || at(i as i64 + 1),
+                    };
+            changed |= j.live[i];
+        }
+        if !changed {
+            break;
         }
     }
-    j.xmask = 0;
-    j.xwritten = 0;
-    j.vmask = 0;
-    j.vwritten = 0;
+    j.ncells = 0;
     j.fp = false;
     j.lmap = [0; N_LOCALS];
     j.nloc = L_X as u8;
     j.p = BODY as *mut u8;
     j.extra = 0;
-    // loop again (after a call), block exit, loop top, block default, one block per
-    // basic block, the dispatch
-    for o in [0x03u8, 0x02, 0x03, 0x02] {
+    // the loop around the dispatch, the blocks of the exits (a jump, a return, a call), the
+    // default block, one block per basic block, the dispatch
+    for o in [0x03u8, 0x02, 0x02, 0x02, 0x02] {
         j.b(o);
         j.b(0x40);
     }
@@ -3784,28 +3794,72 @@ pub unsafe fn compile(slot: usize) {
         j.b(0x0b);
         j.outer = (n - 1 - k) as u32;
         j.k = k as u32;
-        j.fl = None;
+        j.fl = FL_MEM;
         j.loaded = 0;
+        j.vloaded = 0;
         j.start = l;
         j.led = [0; 2];
         j.plan(l, &ok, &xw, &next);
-        j.c32(l as u32);
-        j.set(BS);
+        // A block that jumps to its own start is a loop: what it reads is loaded before it.
+        let (mut i, mut end) = (l, None);
+        loop {
+            if decode(j.word(i)) != Op::Bl && jump_target(j.word(i), i) == Some(l as i64) {
+                end = Some(i);
+            }
+            i += 1;
+            if !next[i - 1] || i >= 1024 || !ok[i] || j.leader[i] != 0 {
+                break;
+            }
+        }
+        j.in_loop = end.is_some();
+        if let Some(end) = end {
+            let (mut x, mut v) = (0, 0);
+            for i in l..=end {
+                x |= xr[i];
+                v |= vr[i];
+            }
+            for n in 0..32 {
+                if x & (1 << n) != 0 {
+                    j.xload(n);
+                }
+                if v & (1 << n) != 0 {
+                    j.vload(n);
+                }
+            }
+            j.loaded = x;
+            j.vloaded = v;
+            j.b(0x03);
+            j.b(0x40);
+            j.outer += 1;
+        }
         let mut i = l;
         loop {
             if i >= 1024 || !dec[i] || unsup[i] || (i != l && j.leader[i] != 0) {
                 j.cur = i - 1;
                 j.count();
-                if !(i < 1024 && j.leader[i] == 2) {
+                if i < 1024 && j.leader[i] == 2 {
+                    if j.live[i] {
+                        j.save_flags();
+                    }
+                } else {
                     j.goto(i, false);
                 }
                 break;
             }
             j.cur = i;
-            match j.insn(j.word(i)) {
+            let insn = j.word(i);
+            let op = decode(insn);
+            if j.live[i] && !stays(op) && !matches!(op, Op::B | Op::Bcond | Op::Cbz32 | Op::Cbnz32 | Op::Cbz64 | Op::Cbnz64 | Op::Tbz | Op::Tbnz) {
+                // the interpreter may go on here
+                j.save_flags();
+            }
+            match j.insn(insn) {
                 Done::Next => i = j.cur + 1,
                 _ => break,
             }
+        }
+        if j.in_loop {
+            j.b(0x0b);
         }
         k += 1;
         if j.p as u32 > BODY_LIMIT {
@@ -3815,56 +3869,27 @@ pub unsafe fn compile(slot: usize) {
     }
     // the default: the interpreter runs the instruction at idx
     j.b(0x0b);
+    j.extra = 0;
     j.get(L_LEFT);
     j.get(L_IDX);
-    j.get(BS);
-    j.b(0x6b);
-    j.b(0x6b);
+    j.c32(10);
+    j.b(0x76);
     j.c32(BAILED);
+    j.b(0x6a);
     j.b(0x6b);
     j.set(L_LEFT);
     j.get(PBASE);
     j.get(L_IDX);
+    j.c32(1023);
+    j.b(0x71);
+    j.c32(2);
+    j.b(0x74);
     j.b(0xad);
-    j.c64(2);
-    j.b(0x86);
-    j.b(0x7c);
+    j.b(0x84);
     j.set(NPC);
-    j.br(1);
-    j.b(0x0b);
-    j.b(0x0b);
-    // the exit
-    for r in 0..32 {
-        if j.xwritten & (1 << r) != 0 {
-            j.get(L_R);
-            j.get(L_X + r);
-            j.mem(0x37, 3, 8 * r);
-        }
-        if j.vwritten & (1 << r) != 0 {
-            j.get(L_R);
-            j.get(L_V + r);
-            j.b(0xfd);
-            j.u(11);
-            j.u(3);
-            j.u(288 + 16 * r);
-        }
-    }
-    j.fl = None;
-    j.extra = 0;
-    j.need_nz();
-    j.get(L_R);
-    j.get(NZ);
-    j.b(0xad);
-    j.mem(0x37, 3, 264);
-    j.get(L_R);
-    j.get(NPC);
-    j.mem(0x37, 3, 256);
-    if CHAIN {
-        j.chain();
-    }
-    j.dbg(6);
-    j.get(L_LEFT);
-    j.b(0x0f);
+    j.to_cpu();
+    j.exits();
+    // the end of the loop and of the function
     j.b(0x0b);
     j.b(0x00);
     j.b(0x0b);
@@ -3881,6 +3906,10 @@ pub unsafe fn compile(slot: usize) {
     }
     MODULES += 1;
     MODULE_BYTES += len;
+    if j.fp && (*pm).flags & (PAGE_FP | pages::PAGE_JIT) == pages::PAGE_JIT {
+        // the cells that lead here did not look at FPCR
+        mmu::renew();
+    }
     (*pm).flags = (*pm).flags & !PAGE_FP | pages::PAGE_JIT | if j.fp { PAGE_FP } else { 0 };
     for i in 0..1024 {
         if j.leader[i] == 2 {
@@ -3893,38 +3922,29 @@ pub unsafe fn compile(slot: usize) {
 /// leave to, as long as that is the entry of a block and nothing else is to do.
 #[inline(never)]
 pub unsafe fn run_modules(r: *mut crate::Regs, mut slot: usize, mut left: i32) -> i32 {
-    let tlb = mmu::XTLB;
-    let mut pc = (*r).pc;
+    if (*r).fpcr != FPCR {
+        FPCR = (*r).fpcr;
+        mmu::renew();
+    }
+    FLAGS.kind = 0;
+    FLAGS.nz = (*r).pstate as u32;
     loop {
-        let f: extern "C" fn(*mut crate::Regs, u32, i32) -> i32 = core::mem::transmute(SLOT_BASE as usize + slot);
         let before = left;
-        left = f(r, (pc as u32 & 0xffc) >> 2, left);
+        left = module(slot)(r, (*r).pc, left, 0);
         if left < -(BAILED as i32 / 2) {
             left += BAILED as i32;
             BAIL = 1;
         }
         STAT[0] += 1;
         STAT[2] += (before - left) as u64;
-        if BAIL != 0 || left <= 0 || crate::INFO.pending != 0 {
-            return left;
+        if BAIL != 0 || left <= 0 {
+            break;
         }
-        pc = (*r).pc;
-        let e = tlb.add((pc >> 12) as usize & mmu::XTLB_MASK);
-        if (*e).x != pc >> 12 || pc & 3 != 0 {
-            return left;
-        }
-        let host = (pc as u32 & !0xfff).wrapping_add((*e).addend);
-        let mut s = (*e).pad as usize;
-        if s == 0 || (*pages::meta(s - 1)).key != host + 1 {
-            s = pages::get(host) + 1;
-            (*e).pad = s as u32;
-        }
-        slot = s - 1;
-        if *pages::ops(slot).add((pc as usize & 0xffc) >> 2) != Op::Jit as u16 {
-            return left;
-        }
-        if (*pages::meta(slot)).flags & PAGE_FP != 0 && (*r).fpcr != 0 {
-            return left;
+        match find(r, (*r).pc) {
+            Some(s) => slot = s,
+            None => break,
         }
     }
+    (*r).pstate = flags() as u64;
+    left
 }

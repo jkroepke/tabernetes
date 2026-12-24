@@ -3,6 +3,8 @@
 // CPU module, keeps page tables in the format of a64_cpu.h, pages programs in
 // on demand and answers the system calls that a static busybox needs. It is
 // what the wasm kernel does with the CPU, as small as possible. No fork.
+import { jitHost } from "../../host/jit.mjs";
+
 const latin1 = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255);
 const fromLatin1 = (b) => { let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return s; };
 
@@ -18,37 +20,25 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   const memory = new WebAssembly.Memory({ initial: memBytes >>> 16, maximum: memBytes >>> 16 });
   // wasmPath: a file name (Node.js) or the bytes
   const module = await WebAssembly.compile(typeof wasmPath === "string" ? (await import("node:fs")).readFileSync(wasmPath) : wasmPath);
-  const cpu = { memory, modules: 0, moduleBytes: 0 };
+  // the probes at a64_init may fail
+  const jit = jitHost(memory, opts.jitError ?? ((e) => { if (cpu.x) console.error("jit:", e.message); }));
+  const cpu = { memory, get modules() { return jit.modules; }, get moduleBytes() { return jit.bytes; } };
   const imports = {
     env: { memory },
     cpu: {
       now: opts.now || (() => performance.now()),
-      jit: (code, len, slot) => {
-        try {
-          const bytes = new Uint8Array(memory.buffer, code, len);
-          const m = new WebAssembly.Module(bytes);
-          const table = cpu.x.__indirect_function_table;
-          const i = new WebAssembly.Instance(m, { env: { memory, table } });
-          if (table.length <= slot) table.grow(slot + 1 - table.length);
-          table.set(slot, i.exports.f);
-          cpu.modules++; cpu.moduleBytes += len;
-          return 1;
-        } catch (e) {
-          if (opts.jitError) opts.jitError(e, new Uint8Array(memory.buffer, code, len).slice());
-          else if (cpu.x) console.error("jit:", e.message);   // the probe at a64_init may fail
-          return 0;
-        }
-      },
+      jit: jit.jit,
     },
   };
   const instance = await WebAssembly.instantiate(module, imports);
-  cpu.x = instance.exports;
+  jit.table = instance.exports.__indirect_function_table;
   cpu.u8 = new Uint8Array(memory.buffer);
   cpu.u32 = new Uint32Array(memory.buffer);
   cpu.dv = new DataView(memory.buffer);
   cpu.size = memBytes;
-  if (cpu.x.a64_init() !== 1) throw new Error("a64_init: wrong ABI");
-  cpu.modules = 0; cpu.moduleBytes = 0;
+  if (instance.exports.a64_init() !== 1) throw new Error("a64_init: wrong ABI");
+  jit.modules = 0; jit.bytes = 0;
+  cpu.x = instance.exports;
   if (opts.jit === false) cpu.x.a64_jit_config(0, 0);
   if (opts.threshold !== undefined) cpu.x.a64_jit_config(1, opts.threshold);
   if (opts.forceJit) cpu.x.a64_jit_config(2, 1);

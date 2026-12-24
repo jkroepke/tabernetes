@@ -26,11 +26,12 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   [64 KiB, 1 MiB), its tables at fixed addresses up to 16 MiB (`src/layout.rs`); it never
   grows the memory.
 - **Registers stay with the kernel**: the interpreter reads and writes them through the
-  pointer that `a64_run()` gets; a JIT module keeps the ones of its loops in Wasm locals.
+  pointer that `a64_run()` gets; a JIT module reads one at its first use in a block and
+  writes it through.
 - **TLB** (`src/mmu.rs`): 4 address spaces keep their TLB over a switch. The data TLB has
-  16384 entries of 32 bytes, indexed by a multiplicative hash of the page number (stack,
-  heap and mmap of a process are often a multiple of the table size apart: a direct index
-  made the stack and an mmap area evict each other all the time). One tag per kind of
+  16384 entries of 32 bytes, indexed by the low bits of the page number (a hash of it was
+  a multiplication at every access of a module; the kernel puts stack, heap and mappings
+  at random pages, so they rarely share entries). One tag per kind of
   access; the check is one compare, `tag == (va + size - 1) >> 12`, which also fails for
   an access that crosses a page, a tagged address and the first write to a clean page.
   Code has a TLB of its own (1024 entries), which also holds the slot of the page.
@@ -62,40 +63,46 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   page. Only blocks that start at an instruction the interpreter entered, or that a
   direct branch from one reaches, are compiled. After half of the jumps the page forgets
   what ran in it, so the module has what ran in the second half: code that ran once (the
-  start of a program) is not in it. Registers that are used in a short loop of
-  the page (a jump back over up to 5 instructions) live in Wasm locals for the whole
-  call; the others are loaded at their first use in a block and written through. NZCV is not computed: the instruction that sets the
-  flags leaves its operands and its kind in locals and the condition is compiled from
-  them (`b.lt` after `cmp` is one signed compare); the four bits are built where an
-  instruction needs them and the block does not know what set them, and at the exit of
-  the module. A jump to a later block of the page is a `br`, only a jump back goes
-  through the `br_table`. A memory access is the one compare of the TLB and a load; the loads and stores
-  of a block through one base register with constant offsets (the register pairs of a
-  function entry) are checked once, as one access of all their bytes (up to 256 bytes
-  from the stack pointer, 48 from another register, because such a group leaves the
-  module when it crosses a page and its parts would not). A miss, and anything
-  the JIT does not compile, is a bail: the module stores its registers, returns, and the
-  interpreter runs that one instruction. No slow-path calls; a module imports the memory
-  and the table. Jumps back and indirect jumps check the budget and `pending`. At the
-  exit of a page the module does what `run_modules` does between two modules (budget
-  left, nothing pending, the page in the code TLB, its slot, a compiled block there) and
-  calls the module of the next page itself: a jump is a tail call
+  start of a program) is not in it. A conditional branch does not end a block: its taken
+  side is an `if` in the block, so a block has one entry and many exits. A register is
+  read from memory at its first use in a block and written through, so nothing is loaded
+  or stored where modules and blocks begin and end: most visits of a module are ~30
+  instructions. A block that jumps to its own start is a Wasm loop with its registers
+  loaded before it. NZCV is not computed: the instruction that sets the flags leaves its
+  operands and its kind in locals and the condition is compiled from them (`b.lt` after
+  `cmp` is one signed compare). Where a block ends and something may still read the flags
+  (known from the code of the page), the kind and the operands go to `FLAGS` in memory,
+  and whoever needs the four bits builds them. A jump to a later block of the page is a
+  `br`, only a jump back goes through the `br_table`. A memory access is the one compare
+  of the TLB and a load; the loads and stores of a block through one base register with
+  constant offsets (the register pairs of a function entry) are checked once, as one
+  access of all their bytes (up to 256 bytes from the stack pointer, 48 from another
+  register, because such a group leaves the module when it crosses a page and its parts
+  would not). A miss, and anything the JIT does not compile, is a bail: the module
+  returns, and the interpreter runs that one instruction. Jumps back check the budget.
+- **Calls between modules**: a module calls the module of the next page itself, with the
+  pc, the budget and the depth as parameters. A jump is a tail call
   (`return_call_indirect`), a call of the program (BL, BLR, also inside the page) is a
   call of the module of its target up to 32 deep, and RET returns from the module; the
   caller goes on if the pc is the instruction after its call, else it returns too.
-  Deeper calls are jumps and are counted, so that their returns are jumps as well. The
-  index of the call is what a cell of the exit says (where it went the last time) and
-  is only compared with the code TLB, see "Calls between modules". A bail takes 2^30
-  off the budget that the module returns, so no module reads a flag for it; a module
-  that needs the default FPCR checks it at its entry. When a check fails, or on a host
-  without tail calls (a probe at `a64_init()`), the module returns to `run_modules`. A
-  module declares only the locals it uses. AES, SHA, CRC32, MRS (not of NZCV), MSR of FPSR and every FP and
-  AdvSIMD instruction without code in the JIT call the function of the interpreter
-  through the table, with the registers they read stored first and the ones they write
-  read after it (`helper`). FP in a module is the arithmetic of Wasm with a check
-  that the result is finite (else bail: NaNs, infinities and flags are the work of the
-  soft float), and only while FPCR is 0. FMADD and FMLA use relaxed SIMD `madd` if a
-  probe at `a64_init()` shows that it is fused, else they bail.
+  Deeper calls are jumps and are counted, so that their returns are jumps as well. Which
+  module that is says a cell of the exit: the address where it went the last time and the
+  slot of its module. The address is stored xor the number of the state of the address
+  space (`mmu::XGEN`); a flush of a page with cells, a change of a page with a module and
+  a change of FPCR give the state a new number, so one compare is the check of all of
+  it. A cell that does not fit calls `find_helper`, which looks into the code TLB. The
+  modules are in a table of their own with a fixed size whose entries are typed function
+  references that are never null (`../host/jit.mjs`), so the engine checks neither the
+  type nor the bounds. A module has the code of its exits once, not at every exit. A
+  bail takes 2^30 off the budget that the module returns, so no module reads a flag for
+  it. When there is no module, or on a host without tail calls (a probe at
+  `a64_init()`), the module returns to `run_modules`.
+- **What the JIT leaves to the interpreter's code**: AES, SHA, CRC32, MRS (not of NZCV),
+  MSR of FPSR and every FP and AdvSIMD instruction without code in the JIT call the
+  function of the interpreter through the table (`helper`). FP in a module is the
+  arithmetic of Wasm with a check that the result is finite (else bail: NaNs, infinities
+  and flags are the work of the soft float), and only while FPCR is 0. FMADD and FMLA use
+  relaxed SIMD `madd` if a probe at `a64_init()` shows that it is fused, else they bail.
 - **Floating point** (`src/fp.rs`): a soft float for half, single and double precision
   with the semantics of Arm (NaN propagation, default NaN, flush to zero, the rounding
   modes, FPSR). Fast paths on the arithmetic of Wasm for round to nearest with a finite
@@ -124,8 +131,8 @@ Not there or different:
   `ldr h`, `uqsub h` and `str h`, the string functions of glibc around LD1, CMEQ with
   zero, SHRN, UMAXP and BIT. `JITSTAT=2` of `../test/pod-bench.mjs`
   (`a64_jit_stat(1000..)`) lists the instructions that a run did not compile.
-- One module per page: a call of a function in another page is a tail call through the
-  table after the checks of `run_modules`. busybox runs 18-40 instructions per call.
+- One module per page: a call of a function in another page is a call through the table of
+  the modules. busybox runs 18-40 instructions per call.
 - SVE, SME, PAC and BTI (NOPs), MTE, the crypto of ARMv8.2 (SHA3, SHA512, SM3/4): no.
 
 ## Tests
@@ -408,7 +415,7 @@ later ms):
   returns to a caller, calls, calls that came back, that did not, jumps, exits that
   the cell did not predict, returns to `run_modules`).
 
-Not solved:
+Not solved in that session (the next section is about it):
 
 - The later pods of the small images are 4 % slower (nginx 124 -> 129, alpine 108 ->
   113, warm 137 -> 143 ms) and the modules are 8 % larger (nginx 280 -> 302 KB, npm
@@ -423,6 +430,49 @@ Not solved:
 - A python loop interprets 250M of its 4.9G instructions with few bails. It is not the
   start of python (74M instructions) and not the indirect jumps inside a page; the
   interpreter is 5 % of the profile of that loop, the modules are the rest.
+
+## Less code per exit (2026-12-24, sixth session)
+
+A module of a large program is visited for ~30 instructions (python: 45M visits, 32M of
+them calls), and V8 made ~70 bytes of x86 per instruction of the program, most of it at
+the exits, the entries and the memory accesses. The time of such code follows its size.
+Each step made it smaller:
+
+- flags leave a block as the operands of what set them, and only if they may be read;
+- one check of a cell (`mmu::XGEN`) instead of the page in the code TLB, its slot, its
+  key, FPCR and `pending`; `pending` is looked at when the budget is used up;
+- a typed table of a fixed size for the modules, which takes the checks of the signature
+  and the bounds out of a call;
+- the code of the exits once per module, conditional branches as side exits;
+- the pc as a parameter, no hash in the index of the TLB;
+- no registers in locals for the whole call: their loads and stores were at every entry
+  and exit, and only loops gained from them. Those are Wasm loops now.
+
+Node.js 24 on the cloud machine, before / after, alternating runs (it is a noisy
+machine: the minimum for the short ones, medians for the pods and programs):
+
+| | before | after |
+| --- | --- | --- |
+| `micro.S` 1: direct jump to another page and back, ms | 1864 | 898 |
+| 2: indirect jump to another page | 1973 | 1316 |
+| 4: call and return across pages | 1575 | 724 |
+| 5: dispatch through a table to 8 pages | 2165 | 2213 |
+| 6: the same in one page | 946 | 385 |
+| python: `compile()` of a module, ms | 46.6 | 35.2 |
+| python: objects, lists, dictionaries, ms | 103.7 | 65.8 |
+| first pod: glibc text tools, ms (process CPU) | 2460 (3496) | 1716 (2430) |
+| first pod: CPU | 3709 (4465) | 2523 (3047) |
+| first pod: nginx | 432 (1108) | 429 (934) |
+| MongoDB until it listens, s | 1.75 (3.56) | 1.55 (3.10) |
+| PostgreSQL, first start, s | 16.5 (27.3) | 11.4 (18.3) |
+
+What did not matter: the size of the data TLB (10, 12 or 14 bits), and whether the
+registers of loops live in locals for the call or for the loop (noise; the second is less
+code in the JIT).
+
+What is left in a profile of python: modules 50 %, the interpreter 20 % (code below the
+threshold and what follows a bail), `find_helper` and `run_modules` 5 %. In the modules
+the time is flat: the TLB check and the two memory accesses of a guest load.
 
 ## Regions: several pages in one function (2026-12-24, not kept)
 
