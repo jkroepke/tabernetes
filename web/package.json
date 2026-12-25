@@ -20,7 +20,7 @@
     "fzstd": "0.1.1",
     "globals": "17.15.1",
     "typescript": "7.1.2",
-    "v86": "github:jkroepke/v86#6a52f79bacff186ed225f1572ee89e218cfc1531",
+    "v86": "github:jkroepke/v86#bb5b5fe549ae1c7602e85741f676827db1e045a6",
     "zstddec": "0.3.4"
   }
 }
