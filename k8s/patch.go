@@ -407,6 +407,35 @@ var OnForward = func(namespace, pod string, ports []portforward.ForwardedPort) f
 		fail("%v", err)
 	}
 	copyTree("tabernetes", "cmd/tabernetes")
+
+	dropMethodsByName()
+}
+
+// dropMethodsByName takes the call of a method by its name out of
+// text/template. It is the only one in the binary, and while there is one, the
+// linker must keep every exported method of every type (a quarter of the
+// memory of the binary). No template needs it: kubectl gives its templates
+// functions, and "-o go-template" gets plain maps. The standard library is
+// not in the checkout, so build.sh passes the changed file with -overlay. It
+// fails when another such call comes in.
+func dropMethodsByName() {
+	out, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		fail("go env GOROOT: %v", err)
+	}
+	src := filepath.Join(strings.TrimSpace(string(out)), "src/text/template/exec.go")
+	dir, err := filepath.Abs(".tabernetes")
+	must(err)
+	must(os.MkdirAll(dir, 0o755))
+	dst := filepath.Join(dir, "exec.go")
+	write(dst, read(src))
+	edit(dst, `	if method := ptr.MethodByName(fieldName); method.IsValid() {
+		return s.evalCall(dot, method, false, node, fieldName, args, final)
+	}
+`, "")
+	overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{src: dst}})
+	must(err)
+	write(filepath.Join(dir, "overlay.json"), string(overlay))
 }
 
 // vendorModule adds packages of a module that Kubernetes does not use to the
