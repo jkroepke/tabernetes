@@ -20,6 +20,7 @@ import { podline } from "../host/podline.mjs";
 import { filesIndex, modes, tabfs } from "../host/tabfs.mjs";
 import { WebtuxError } from "./errors.mjs";
 import { openSession } from "./session.mjs";
+import { openVolume } from "./volume.mjs";
 
 // The console is /dev/hvc0. The clock of the kernel is performance.now().
 const CMDLINE = "console=hvc0 quiet loglevel=3";
@@ -155,10 +156,9 @@ export class Machine {
     // The file systems of the machine. A mount is a list of layers, the top one first; init
     // mounts them by number. Mount 0 is the root.
     this.mounts = [];
-    this.trees = new Map(); // mount -> its files at the last sync, of a mount with the option export
-    this.exports = 0;
-    this.tabfs = tabfs({ mounts: this.mounts, onExport: (id, entries) => { this.trees.set(id, entries); this.exports++; } });
-    this.stores = new Map(); // mount -> {store, volume}
+    this.stores = new Map(); // mount -> the volume that has a store
+    this.pageStores = []; // by mount: where the kernel writes the pages of such a volume back
+    this.tabfs = tabfs({ mounts: this.mounts, stores: this.pageStores, onExport: (id, entries) => this.#exported(id, entries) });
     const card = net({ ip: "192.168.86.100", gateway: "192.168.86.1" });
     /** the other end of the network card (../host/tcpip.mjs), with hooks for connections and DNS */
     this.network = card.network;
@@ -216,7 +216,7 @@ export class Machine {
    * @param {object} [o.files] path -> FileSpec, for the root of every container; /etc/hosts and
    *   /etc/resolv.conf are made when they are not in it
    * @param {Object<string, object>} [o.volumes] name -> VolumeSpec (index.d.mts); a volume with a
-   *   store has it as an object here: {open(name), save(volume, entries)}
+   *   store has it as an object here: {open(name)}, which resolves with the files of the volume (volume.mjs)
    * @param {boolean} [o.sharePID] the containers see the processes of each other, and PID 1 is the
    *   init of the machine; without it, each has a PID namespace of its own
    * @param {number} [o.storage] bytes that df shows as the size of the root file system
@@ -322,25 +322,20 @@ export class Machine {
   }
 
   // Puts the volumes into .tabernetes/v/<name>, from where init binds them into the containers.
-  // One with a store is a mount of its own with the option export: the kernel hands its tree over
-  // at every sync.
+  // One with a store (volume.mjs) is a mount of its own with the option export: the kernel reads
+  // its files from the store, writes its pages back to it, and hands its tree over at every sync.
   #volumes(files, conf) {
     for (const [name, v] of this.volumes) {
       const path = `${VOLUMES}/${name}`;
       if (v.opened) {
-        const tree = new Map();
-        for (const [p, f] of v.opened.files) {
-          const e = { uid: f.uid, gid: f.gid, mtime: f.mtime };
-          if (f.type === "dir" || !p) tree.set(p, { ...e, mode: modes.S_IFDIR | (f.mode & 0o7777) });
-          else if (f.type === "link") tree.set(p, { ...e, mode: modes.S_IFLNK | 0o777, target: f.target });
-          else if (f.type === "file") tree.set(p, { ...e, mode: modes.S_IFREG | (f.mode & 0o7777), data: f.data });
-        }
-        if (!tree.has("")) tree.set("", dir(0o777));
-        // the kernel has the files now (the blob of the index), not this map
+        if (!this.vm.imports.has("tabfs_put")) throw new Error("this kernel cannot keep a volume in a store (it needs v7.4.0-tabernetes-wasm.5)");
+        const id = this.mounts.length;
+        this.stores.set(id, v);
+        this.pageStores[id] = v.opened.store;
+        conf.fs.push({ path: "/" + path, options: `index=${id},export` });
+        this.mounts.push([{ index: filesIndex(v.opened.files, this.settings.storage).index, blob: v.opened.blob }]);
+        // the kernel has the tree now, not this map
         v.opened.files = null;
-        this.stores.set(this.mounts.length, v);
-        conf.fs.push({ path: "/" + path, options: `index=${this.mounts.length},export` });
-        this.mounts.push([filesIndex(tree, this.settings.storage)]);
         files.set(path, dir(0o755));
         continue;
       }
@@ -352,10 +347,16 @@ export class Machine {
 
   /**
    * Opens the volumes with a store. The caller does it before the first start, while it waits for
-   * other things: the store reads files.
+   * other things: the store opens files.
    */
   async openVolumes() {
-    await Promise.all([...this.volumes].map(async ([name, v]) => { if (v.store && !v.opened) v.opened = await v.store.open(v.name ?? name); }));
+    await Promise.all([...this.volumes].map(async ([name, v]) => {
+      if (!v.store || v.opening) return;
+      v.opening = true;
+      const handles = await v.store.open(v.name ?? name);
+      if (this.state === "closed") { for (const h of [handles.data, ...handles.index]) h.close(); return; }
+      v.opened = openVolume(handles, { onWarn: (m) => console.warn(`volume ${name}: ${m}`) });
+    }));
   }
 
   // A container that comes when the machine runs: two more mounts, its root and its JSON for init.
@@ -431,36 +432,26 @@ export class Machine {
     return this.writing;
   }
 
-  // Writes the volumes back from what the kernel hands over at the sync: the tree of each volume,
-  // and the data of a file from the layer it came with and the pages that the kernel wrote back
-  // since. A kernel that does not answer (it died, or it is too busy) hands over nothing: what the
-  // last write-back kept stays, at most a few seconds old.
+  // The volumes go back when the kernel hands over their trees at a sync (#exported). A kernel
+  // that does not answer (it died, or it is too busy) hands over nothing: what the last sync kept
+  // stays, at most a few seconds old.
   async #writeBackNow() {
     if (!this.stores.size || !this.vm) return;
-    const t = this.tabfs, before = this.exports;
+    this.failure = null;
     await Promise.race([this.#sync(), new Promise((r) => setTimeout(r, SYNC_WAIT_MS))]);
-    if (this.exports === before) return;
-    const { changed } = t;
-    t.changed = new Set();
-    for (const [id, v] of this.stores) {
-      const list = this.trees.get(id);
-      if (!list) continue;
-      const entries = new Map();
-      for (const f of list) {
-        const kind = f.mode & modes.S_IFMT;
-        const e = { mode: f.mode & 0o7777, uid: f.uid, gid: f.gid, mtime: f.mtime };
-        if (kind === modes.S_IFDIR) entries.set(f.path, { ...e, type: "dir" });
-        else if (kind === modes.S_IFLNK) entries.set(f.path, { ...e, type: "link", target: f.target });
-        else if (kind === modes.S_IFREG) {
-          entries.set(f.path, { ...e, type: "file", size: f.size, sig: `${f.mtime}:${f.size}`, dirty: changed.has(f.ino), read: () => t.file(f) });
-        }
-      }
-      try {
-        await v.store.save(v.opened, entries);
-      } catch (e) {
-        for (const f of changed) t.changed.add(f); // again next time
-        throw e;
-      }
+    const e = this.failure;
+    if (e) { this.failure = null; throw e; }
+  }
+
+  // The tree of a mount with the option export, inside a sync of the kernel: the pages that it
+  // wrote back are in the store of the volume, and the volume writes its index for this tree.
+  #exported(id, entries) {
+    const v = this.stores.get(id);
+    if (!v) return;
+    try {
+      v.opened.commit(entries);
+    } catch (e) {
+      this.failure = e;
     }
   }
 
@@ -481,6 +472,7 @@ export class Machine {
     if (this.state === "closed") return;
     this.state = "closed";
     clearTimeout(this.writeBackTimer);
+    for (const v of this.volumes.values()) { v.opened?.close(); v.opened = null; }
     this.onConsole = () => {};
     this.booted?.(closed());
     this.vm?.halt();

@@ -32,10 +32,11 @@ cc -pthread -static -o "$out/bin/ktest-static" "$here/user/ktest.c"
 cc -static -o "$out/bin/snap" "$here/user/snap.c"
 cc -static -o "$out/bin/fstest" "$here/user/fstest.c"
 cc -static -o "$out/bin/udptest" "$here/user/udptest.c"
+cc -static -o "$out/bin/iobench" "$here/user/iobench.c"
 (cd "$here/user/gotest" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$out/bin/gotest" .)
 BUSYBOX="$out/bin/busybox" "$here/../cpu/test/build.sh" >/dev/null
 
 cat >"$out/env.sh" <<EOF
 export BUSYBOX='$out/bin/busybox' ALPINE_ROOT='$(layer alpine)' DEBIAN_ROOT='$(layer debian)' IMAGES='$out/images'
-export KTEST='$out/bin/ktest' KTEST_STATIC='$out/bin/ktest-static' SNAP='$out/bin/snap' FSTEST='$out/bin/fstest' UDPTEST='$out/bin/udptest' GOTEST='$out/bin/gotest'
+export KTEST='$out/bin/ktest' KTEST_STATIC='$out/bin/ktest-static' SNAP='$out/bin/snap' FSTEST='$out/bin/fstest' UDPTEST='$out/bin/udptest' GOTEST='$out/bin/gotest' BIN='$out/bin'
 EOF

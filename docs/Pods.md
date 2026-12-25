@@ -189,8 +189,8 @@ flowchart LR
   pvc["PVC (standard)"] -- "first pod has a node<br/>(WaitForFirstConsumer)" --> prov["Provisioner<br/>in the control plane"]
   prov --> pv["PV type local<br/>kubernetes.io/os=browser"]
   pv --> pod["Pod worker"]
-  pod -- "load at start" --> files[("OPFS volume")]
-  pod -- "every 3 s and at stop:<br/>sync, then write back" --> files
+  files[("OPFS volume")] -- "pages, when the pod reads them" --> pod
+  pod -- "every 3 s and at stop:<br/>changed pages, then the index" --> files
 ```
 
 Like the local-path provisioner of kind, the volume is made when the first pod
@@ -200,10 +200,14 @@ controller binds it. All tabs of the browser share the storage, so the data
 survives a pod that is deleted, a closed tab and a reload: a StatefulSet finds
 its files again on a new tab node.
 
-The worker of the pod loads the files at the start, and every 3 seconds and
-when the pod stops, init writes the page cache back (`sync`) and the worker
-saves what changed. So a tab that closes loses up to the last 3 seconds of
-writes.
+The volume is a file of pages and an index. The kernel of the pod reads a
+page when the pod first needs it, so a large volume does not slow the start
+of a pod and is not held in the memory of the tab. Every 3 seconds and when
+the pod stops, init syncs the volume: the kernel writes the changed pages,
+then the worker writes a new index, and only then the volume shows the new
+state. So a tab that closes loses up to the last 3 seconds of writes, and
+never has half of a sync. A volume that an older release wrote is taken over
+at its first use.
 
 - One pod at a time uses a volume (a second one waits with
   `Multi-Attach error`).

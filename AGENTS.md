@@ -162,9 +162,20 @@ that name.
   deletes data without a PV at its start: without one, every tab is a
   cluster of its own on the same OPFS. A pod that cannot get all of
   its volumes lets go of the ones it got, else two pods that wait for
-  each other would wait forever. Files are blobs that are new for every write, and
-  the index has two slots (`index-0.json`, `index-1.json`), so a write
-  that breaks off keeps the last one. Go allows one pod per volume at a
+  each other would wait forever. Since 2026-12-25 a volume is a file of
+  pages (`data`) and two index files that are written in turn
+  (`wasmkernel/api/volume.mjs`): the kernel reads a page when the pod needs
+  it and writes changed pages at the sync, to slots that the index on disk
+  does not name, and the new index comes last, so a sync that breaks off
+  keeps the one before. Before, the worker read the whole volume into memory
+  at the start of a pod and wrote a changed file back whole. Headless
+  Chromium, a file of 400 MiB: memory of the browser +1055 -> +250 MiB,
+  longest pause of the pod 260 -> 30 ms, start of the next pod 2.7 -> 0.2 s.
+  A volume of the old format (`index-N.json`, a file per file) is taken over
+  at its first use: test that with a volume that the release before wrote,
+  the first version deleted the old files after a failed conversion. The
+  sync access handles are exclusive, a second pod or tab gets "the volume is
+  in use". Go allows one pod per volume at a
   time (`volumeUsers`) and keeps it until the worker wrote back, so a
   StatefulSet pod that comes back reads the newest data. The provisioner
   starts 8 s after the controllers, and the cluster network informers
@@ -206,7 +217,7 @@ that name.
   once per tab and post it to the workers.
 - **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
   branch `tabernetes/<series>-wasm` (`tabernetes/7.4-wasm`), releases
-  `v7.4.0-tabernetes-wasm.4` with `kernel.tar.gz` (`vmlinux.wasm` and its
+  `v7.4.0-tabernetes-wasm.5` with `kernel.tar.gz` (`vmlinux.wasm` and its
   license), which `wasmkernel/Dockerfile` pins by checksum.
   Why: the tag of a release is the complete source of its binary (GPL-2.0;
   never delete one, also not those of the x86 kernel), and the changes are

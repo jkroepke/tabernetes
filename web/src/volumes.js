@@ -1,14 +1,16 @@
 // Persistent volumes of the tab pods (k8s/tabernetes/provision.go) in the
-// origin private file system: tabernetes/volumes/<PV name>/. A volume has
-// an index of its files (path, type, mode, owner, time, size, the blob with
-// the data or the target of a link) and one blob per file. The index has
-// two slots, index-0.json and index-1.json, written in turn with a growing
-// generation: a write that breaks off (a tab that closes) leaves the other
-// one. Blobs are new for every write of a file, so an index never points to
-// a blob that a later write changed; blobs that no index points to go.
+// origin private file system: tabernetes/volumes/<PV name>/ with the three
+// files of a volume of the runtime (wasmkernel/api/volume.mjs): `data` has
+// the pages of the files, `index-0` and `index-1` the tree, written in
+// turn. The worker of a pod (vmworker.js) holds them open while the pod
+// runs: the kernel reads a page from `data` when a program does, and writes
+// the pages that changed back to it.
 //
-// The pod worker (vmworker.js) loads a volume at the start of a pod and
-// writes back what changed every few seconds and when the pod stops.
+// Until v2.2 a volume was index-0.json, index-1.json and a file b<N> per
+// file, read whole at the start of a pod and written back file by file.
+// openVolume turns such a volume into the new files.
+
+import { openVolume as open } from "../../wasmkernel/api/volume.mjs";
 
 async function volumesDir(create) {
   const root = await navigator.storage.getDirectory();
@@ -25,9 +27,23 @@ export async function removeVolume(name) {
   } catch {
     return; // nothing kept
   }
-  await dir.removeEntry(name, { recursive: true }).catch((e) => {
-    if (e?.name !== "NotFoundError") throw e;
-  });
+  await remove(dir, name);
+}
+
+// The files of a volume are open while its pod runs, and a moment longer:
+// the worker of the pod ends after it wrote back.
+async function remove(dir, name, wait = 5000) {
+  const end = Date.now() + wait;
+  for (;;) {
+    try {
+      await dir.removeEntry(name, { recursive: true });
+      return;
+    } catch (e) {
+      if (e?.name === "NotFoundError") return;
+      if (e?.name !== "NoModificationAllowedError" || Date.now() > end) throw e;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
 }
 
 // volumeNames lists the volumes that have data.
@@ -43,88 +59,102 @@ export async function volumeNames() {
 export async function forgetVolumes() {
   const root = await navigator.storage.getDirectory();
   const t = await root.getDirectoryHandle("tabernetes").catch(() => null);
-  await t?.removeEntry("volumes", { recursive: true }).catch(() => {});
+  if (t) await remove(t, "volumes").catch(() => {});
 }
 
-async function readFile(dir, name) {
-  const f = await (await dir.getFileHandle(name)).getFile();
-  return new Uint8Array(await f.arrayBuffer());
-}
-
-// writeFile writes a file with a sync access handle (in a worker: all
-// browsers have it there).
-async function writeFile(dir, name, data) {
-  const h = await (await dir.getFileHandle(name, { create: true })).createSyncAccessHandle();
-  try {
-    h.truncate(0);
-    let off = 0;
-    while (off < data.length) off += h.write(data.subarray(off), { at: off });
-    h.flush();
-  } finally {
-    h.close();
+// A sync access handle of a file of the volume. The pod that had the volume
+// before may still be there for a moment (Go starts the next one when the
+// first wrote back, the worker ends after that), so a handle that is taken
+// is asked for again for a while.
+async function handle(dir, name, wait = 8000) {
+  const file = await dir.getFileHandle(name, { create: true }), end = Date.now() + wait;
+  for (;;) {
+    try {
+      return await file.createSyncAccessHandle();
+    } catch (e) {
+      if (e?.name !== "NoModificationAllowedError" || Date.now() > end) {
+        throw e?.name === "NoModificationAllowedError" ? new Error("the volume is in use by another pod or tab") : e;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
   }
 }
 
-// openVolume loads a volume: {files: Map path -> entry with data}, and a
-// writer for later saves.
-export async function openVolume(name) {
-  const dir = await (await volumesDir(true)).getDirectoryHandle(name, { create: true });
-  let index = { gen: 0, next: 0, files: {} };
+const OLD_FILE = /^(index-[01]\.json|b\d+)$/;
+
+// The files of a volume in the format of before: path -> entry, or null.
+async function oldVolume(dir) {
+  let index = null;
   for (const slot of ["index-0.json", "index-1.json"]) {
     try {
-      const i = JSON.parse(new TextDecoder().decode(await readFile(dir, slot)));
-      if (i.gen >= index.gen && i.files) index = i;
+      const i = JSON.parse(await (await (await dir.getFileHandle(slot)).getFile()).text());
+      if (i.files && !(index?.gen > i.gen)) index = i;
     } catch { /* no such slot, or a broken one */ }
   }
-  const files = new Map();
-  for (const [path, e] of Object.entries(index.files)) {
-    const f = { ...e };
-    if (e.blob) {
-      try {
-        f.data = await readFile(dir, e.blob);
-      } catch (err) {
-        console.warn(`tabernetes: volume ${name}: the data of ${path} is gone:`, err);
-        f.data = new Uint8Array(0);
-      }
-    }
-    files.set(path, f);
-  }
-  return { name, dir, index, files };
+  return index?.files ?? null;
 }
 
-// saveVolume writes the entries of vol that changed. entries: Map path ->
-// {type: "file"|"dir"|"link", mode, uid, gid, mtime, size, target,
-// sig (what tells a change), read() for the data}.
-export async function saveVolume(vol, entries) {
-  const old = vol.index.files;
-  const files = {};
-  let changed = false;
-  for (const [path, e] of entries) {
-    const o = old[path];
-    const meta = { type: e.type, mode: e.mode, uid: e.uid, gid: e.gid, mtime: e.mtime };
-    if (e.type === "link") meta.target = e.target;
-    if (e.type === "file") {
-      meta.size = e.size;
-      meta.sig = e.sig;
-      if (o && o.type === "file" && o.blob && o.sig === e.sig && !e.dirty) {
-        meta.blob = o.blob;
-      } else {
-        const blob = `b${vol.index.next++}`;
-        await writeFile(vol.dir, blob, await e.read());
-        meta.blob = blob;
+// Copies a volume of the format of before into the new files, as a kernel
+// would write it: page by page, then the tree.
+async function convert(dir, files, vol) {
+  const PAGE = 4096, BATCH = 256, entries = [];
+  const addrs = new Array(BATCH), pgoffs = new Array(BATCH);
+  let ino = 1;
+  if (!files[""]) entries.push({ path: "", ino: ino++, mode: 0o040777, uid: 0, gid: 0, mtime: 0, size: 0 });
+  // a directory comes before what is in it
+  for (const [path, f] of Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const e = { path, ino: ino++, uid: f.uid ?? 0, gid: f.gid ?? 0, mtime: f.mtime ?? 0, size: 0 };
+    if (f.type === "dir" || !path) e.mode = 0o040000 | (f.mode & 0o7777);
+    else if (f.type === "link") { e.mode = 0o120777; e.target = f.target; }
+    else if (f.type === "file") {
+      e.mode = 0o100000 | (f.mode & 0o7777);
+      const blob = f.blob ? await (await dir.getFileHandle(f.blob)).getFile().catch(() => null) : null;
+      e.size = blob ? blob.size : 0;
+      for (let at = 0; at < e.size; at += BATCH * PAGE) {
+        const part = new Uint8Array(await blob.slice(at, at + BATCH * PAGE).arrayBuffer()), n = Math.ceil(part.length / PAGE);
+        const pages = new Uint8Array(n * PAGE), words = new Uint32Array(pages.buffer);
+        pages.set(part);
+        // a page of zeroes stays a hole of the file
+        let m = 0;
+        for (let i = 0; i < n; i++) {
+          if (words.subarray(i * PAGE / 4, (i + 1) * PAGE / 4).every((w) => !w)) continue;
+          addrs[m] = i * PAGE;
+          pgoffs[m++] = at / PAGE + i;
+        }
+        if (m) vol.store.puts(e.ino, pages, addrs, pgoffs, m);
       }
+    } else continue;
+    entries.push(e);
+  }
+  if (!vol.commit(entries)) throw new Error("the storage of the browser has no room to convert the volume");
+}
+
+// openVolume opens the files of a volume for the machine of a pod (the
+// store of a volume of wasmkernel/api: {data, index}), and makes them first
+// when the volume is new or of the format of before.
+export async function openVolume(name) {
+  const dir = await (await volumesDir(true)).getDirectoryHandle(name, { create: true });
+  const handles = { data: await handle(dir, "data"), index: [] };
+  try {
+    for (const slot of ["index-0", "index-1"]) handles.index.push(await handle(dir, slot));
+    const names = [];
+    for await (const n of dir.keys()) if (OLD_FILE.test(n)) names.push(n);
+    if (names.length) {
+      // The files of before go only when the new ones have the volume: a tab that closes in
+      // between starts again from them.
+      let done = handles.index.some((h) => h.getSize());
+      if (!done) {
+        const old = await oldVolume(dir);
+        if (old) await convert(dir, old, open(handles));
+        // files without an index are a first write-back that broke off: the volume was empty
+        else if (names.some((n) => n.startsWith("index-"))) throw new Error("the volume has no index that can be read");
+        done = true;
+      }
+      if (done) for (const n of names) await dir.removeEntry(n).catch(() => {});
     }
-    if (!o || JSON.stringify(o) !== JSON.stringify(meta)) changed = true;
-    files[path] = meta;
+  } catch (e) {
+    for (const h of [handles.data, ...handles.index]) h.close();
+    throw e;
   }
-  if (!changed && Object.keys(old).length === entries.size) return false;
-  const index = { gen: vol.index.gen + 1, next: vol.index.next, files };
-  await writeFile(vol.dir, `index-${index.gen % 2}.json`, new TextEncoder().encode(JSON.stringify(index)));
-  // blobs of neither slot go
-  const keep = new Set([...Object.values(files), ...Object.values(old)].map((f) => f.blob).filter(Boolean));
-  vol.index = index;
-  for await (const name of vol.dir.keys()) {
-    if (/^b\d+$/.test(name) && !keep.has(name)) await vol.dir.removeEntry(name).catch(() => {});
-  }
-  return true;
+  return handles;
 }

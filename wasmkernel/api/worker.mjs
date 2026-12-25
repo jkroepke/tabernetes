@@ -54,8 +54,9 @@ async function join(conn, port) {
 /**
  * Answers the calls of index.mjs at the other end.
  * @param {object} [options]
- * @param {Record<string, {open(name: string): Promise<object>, save(volume: object, entries: Map<string, object>): Promise<unknown>}>} [options.volumes]
- *   stores for volumes, by the name in `store` of a volume
+ * @param {Record<string, {open(name: string): Promise<{data: object, index: object[]}>}>} [options.volumes]
+ *   stores for volumes, by the name in `store` of a volume: open() resolves with the three files
+ *   of the volume (volume.mjs)
  * @param {(to: {ip: string, port: number}) => ((conn: import("../host/tcpip.mjs").TCPConnection) => void) | "refuse" | "drop" | undefined} [options.onConnect]
  *   takes TCP connections of the machine here, before the routes of the page do. The function that
  *   it returns gets the connection and calls its accept() or reset()
