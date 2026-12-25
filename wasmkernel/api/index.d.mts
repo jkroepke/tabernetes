@@ -224,10 +224,13 @@ export interface ImageStoreOptions {
   /** Starts a worker for the pulls, and one per layer that is unpacked at the same time. */
   worker: () => Worker;
   /**
-   * Where to pull from. The large registries send no CORS headers, so a page needs a mirror that
-   * does, and there is no default. A string is the URL of a mirror of Docker Hub.
+   * The mirror of each registry, by its name in an image: `{ "docker.io": "https://...", "ghcr.io":
+   * "https://..." }`. A string is the mirror of docker.io. The large registries send no CORS headers,
+   * so a page needs mirrors that do, and there is no default. An image of a registry without a
+   * mirror comes from there directly, which needs CORS headers and no login. A function returns the
+   * mirror of one image, or undefined.
    */
-  registry?: string | ((image: ImageRef) => RegistryEndpoint | string | Promise<RegistryEndpoint | string>);
+  registry?: string | Record<string, string | RegistryEndpoint> | ((image: ImageRef) => RegistryEndpoint | string | undefined | Promise<RegistryEndpoint | string | undefined>);
   /** In OPFS. Default: "webtux". */
   directory?: string;
   /** Layers at once. Default: 3. */

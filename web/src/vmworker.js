@@ -15,7 +15,7 @@
 // on machine", in every tab and after a reload.
 import { Decompress } from "fzstd";
 import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
-import { openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
+import { mirrorOf, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
 import { imageFSCapacity } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
 import { openVolume, saveVolume } from "./volumes.js";
@@ -33,22 +33,12 @@ const memoryOf = (m) => Math.min(MAX_MEMORY, Math.max(MIN_MEMORY, m.memory ? Mat
 
 // ---- images ----
 
-let registry = ""; // the mirror, from the start message
+let registry; // the mirrors, from the start message
 const storage = { directory: "tabernetes", zstd: Decompress };
 const images = openImages({
   ...storage,
   cache: "tabernetes-images-arm64", // the configs of the images, small JSON blobs
-  registry(ref) {
-    if (ref.domain !== "docker.io") {
-      throw new WebtuxError("registry-denied", `failed to resolve reference "${ref.name}": the tab node pulls from Docker Hub only (through the registry mirror of this page)`);
-    }
-    // no mirror (the option registry of the npm package): only images that
-    // are present start
-    if (!registry) {
-      throw new WebtuxError("registry-unreachable", `failed to resolve reference "${ref.name}": no registry mirror: the page sets none for the tab nodes (Docker Hub sends no CORS headers)`);
-    }
-    return registry;
-  },
+  registry: ({ domain }) => mirrorOf(registry, domain),
   spawnUnpacker: layerWorker,
 });
 

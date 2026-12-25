@@ -128,7 +128,7 @@ export function serve(options = {}) {
     // ---- images: the page has a worker of its own for them (openImageStore) ----
     images({ directory, registry, parallel }) {
       images = openImages({ ...options.images, directory, parallel, spawnUnpacker: layerWorker,
-        registry: registry ? (ref) => ask({ event: "registry", ref }).then((a) => { if (a?.error) throw new WebtuxError("registry-denied", a.error); return a; }) : undefined });
+        registry: registry === true ? (ref) => ask({ event: "registry", ref }).then((a) => { if (a?.error) throw new WebtuxError("registry-denied", a.error); return a; }) : registry });
       return images.open().then(() => {});
     },
     get: async ({ image }) => handles(await images.get(image)),

@@ -35,7 +35,7 @@ const setup = async (url) => {
   const modules = await webtux.load({ kernel: "/dist/vmlinux.wasm", cpu: "/dist/a64-cpu.wasm", init: "/dist/init" });
   const images = await webtux.openImageStore({ worker, registry: url });
   globalThis.t = {
-    modules, images, busybox: await images.pull("busybox:1.37-musl"),
+    modules, images, registry: url, busybox: await images.pull("busybox:1.37-musl"),
     boot: (o) => webtux.boot({ modules, worker, ...o }),
     ok(value, what) { if (!value) throw new Error(what); },
     sh: (machine, script, o) => machine.run({ image: t.busybox, args: ["sh", "-c", script], ...o }),
@@ -64,6 +64,27 @@ const checks = {
     t.ok((await t.images.get("busybox:1.37-musl")).present, "present");
     t.ok(await t.images.get("nothing-like-this") === null, "null");
     t.ok(await t.code(t.images.pull("jkroepke/nothing-like-this")) !== "no error", "pull of a missing image");
+  },
+  async "a mirror per registry, a registry without one"() {
+    const url = t.registry, open = (registry) => webtux.openImageStore({ worker, registry, directory: "mirrors" });
+    const pull = async (registry, image) => {
+      const s = await open(registry);
+      return s.pull(image).then((i) => i.name, (e) => `${e.code}: ${e.message}`).finally(() => s.close());
+    };
+    const map = { "docker.io": "http://127.0.0.1:1", "ghcr.io": { url: `${url}/ghcr.io` } }, name = "library/busybox:1.37-musl";
+    t.ok(await pull(map, `ghcr.io/${name}`) === `ghcr.io/${name}`, "the mirror of ghcr.io");
+    const down = await pull(map, "busybox");
+    t.ok(/^registry-unreachable.*registry mirror unreachable/.test(down), down);
+    // this one needs no mirror: it sends CORS headers
+    const host = new URL(url).host;
+    t.ok(await pull(map, `${host}/${name}`) === `${host}/${name}`, "from the registry itself");
+    t.ok(await pull(({ domain }) => (domain === "quay.io" ? url : undefined), `quay.io/${name}`) === `quay.io/${name}`, "a function");
+    for (const r of [undefined, { "ghcr.io": url }]) {
+      const none = await pull(r, "busybox");
+      t.ok(none.includes("no registry mirror for docker.io"), none);
+    }
+    const none = await pull(url, "registry.invalid/a/b:1");
+    t.ok(none.includes("no registry mirror for registry.invalid"), none);
   },
   async "stdin, a signal, a program that is not there"() {
     const m = await t.boot(), c = await t.sh(m, "sleep 1000");

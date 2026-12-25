@@ -25,7 +25,7 @@ The page passes their URLs to the terminal as `data-*` attributes of
 | `data-wasm`, `data-size` | `tabernetes.wasm.zst` and the size of the unpacked binary (for the progress) |
 | `data-worker`, `data-cluster`, `data-gpu-worker`, `data-vm-worker` | the workers |
 | `data-vm-kernel`, `data-vm-cpu`, `data-vm-init` | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm` and `vm/init` |
-| `data-registry` | the pull-through mirror of Docker Hub with CORS headers |
+| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. The `connect-src` of the CSP must allow them |
 | `data-image` | the node image that `join` prints |
 | `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
 | `data-hostname` | the hostname in the prompt |
@@ -70,5 +70,7 @@ like the fingerprints of the blog.
 
 There is no default registry mirror: the mirror of the blog sends CORS
 headers only to the blog. Bring your own pull-through mirror of Docker Hub
-with CORS headers (see [Pods in the tab](Pods#images)). It must have the
+with CORS headers (see [Pods in the tab](Pods#images)). For more registries,
+`registry` takes a map from the name of the registry to its mirror
+(`{ "docker.io": "https://...", "ghcr.io": "https://..." }`). A mirror must have the
 `linux/arm64` variants of the images.

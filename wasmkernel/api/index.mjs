@@ -209,7 +209,7 @@ export async function openImageStore({ worker, registry, directory = "webtux", p
   const remote = new Remote(worker(), {
     registry: async ({ ref }) => {
       try {
-        return typeof registry === "function" ? await registry(ref) : registry;
+        return await registry(ref);
       } catch (e) {
         return { error: String(e?.message ?? e) };
       }
@@ -227,7 +227,7 @@ export async function openImageStore({ worker, registry, directory = "webtux", p
     },
     unpackerEnd: ({ unpacker }) => { unpackers.get(unpacker)?.terminate(); unpackers.delete(unpacker); },
   });
-  await remote.call("images", { directory, parallel, registry: !!registry });
+  await remote.call("images", { directory, parallel, registry: typeof registry === "function" ? true : registry });
   return {
     get: (image) => remote.call("get", { image }),
     pull: (image) => remote.call("pull", { image }),

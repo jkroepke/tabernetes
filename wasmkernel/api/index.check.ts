@@ -35,6 +35,8 @@ export async function count(port: MessagePort): Promise<number> {
   return n;
 }
 
+export const mirrors = () => openImageStore({ worker, registry: { "docker.io": "https://hub.example.com", "ghcr.io": { url: "https://ghcr.example.com", headers: { A: "b" } } } });
+
 export const refused = (e: unknown) => e instanceof WebtuxError && e.code === "connection-refused";
 
 // @ts-expect-error: a worker is needed

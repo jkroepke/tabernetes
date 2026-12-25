@@ -36,7 +36,7 @@ const page = (old) => `<!doctype html>
   data-wasm="tabernetes.wasm.zst" data-size="${wasmSize()}"
   data-worker="unzstd.js" data-cluster="cluster.js" data-gpu-worker="gpuworker.js" data-vm-worker="vmworker.js"
   data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init"
-  data-registry="/" data-hostname="test"></div>
+  data-registry='{"docker.io": "/", "ghcr.io": "/ghcr.io"}' data-hostname="test"></div>
 <div id="tabernetes-status"></div>
 <link rel="stylesheet" href="xterm.css">
 ${old ? "<script>delete WebAssembly.Suspending</script>" : ""}
@@ -122,7 +122,8 @@ const server = http.createServer((q, s) => {
     s.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" });
     return s.end(q.method === "OPTIONS" ? "" : "outside-ok\n");
   }
-  if (u.startsWith("/v2/")) { registry(q, s, u).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
+  // the mirror of ghcr.io: other paths, to see that a pull goes there, and the images of Docker Hub
+  if (/^(\/ghcr\.io)?\/v2\//.test(u)) { registry(q, s, u.replace("/ghcr.io/", "/")).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
   if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams.has("old"))); }
   // the service worker of "proxy <port>", where the page of the blog has it
   const p = path.join(dist, u === "/tabernetes-proxy/sw.js" ? "proxy-sw.js" : u);

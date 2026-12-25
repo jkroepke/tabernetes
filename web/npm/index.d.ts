@@ -44,12 +44,16 @@ export interface ClusterOptions {
   /** Other URLs for single assets; `false` leaves an optional one out (css, proxyWorker). */
   files?: Partial<Record<AssetName, string | URL | false>>;
   /**
-   * A pull-through mirror of Docker Hub that sends CORS headers, such as
+   * The pull-through mirror of each registry, by its name in an image:
+   * `{ "docker.io": "https://...", "ghcr.io": "https://..." }`. A string is
+   * the mirror of docker.io. A mirror sends CORS headers, such as
    * `registry:3` behind a proxy that adds them. Docker Hub sends none, so
-   * without a mirror pods on the tab nodes start only images that are
-   * present; Docker nodes (`join`) pull as usual.
+   * without a mirror pods on the tab nodes start only images of it that are
+   * present. An image of another registry without a mirror comes from there
+   * directly, which works only if it sends CORS headers and needs no login.
+   * Docker nodes (`join`) pull as usual.
    */
-  registry?: string;
+  registry?: string | Record<string, string>;
   /** An element for the status line: the nodes and the forwarded ports. */
   status?: HTMLElement;
   /** The host name of the prompt. Default: tabernetes. */

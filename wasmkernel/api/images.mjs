@@ -4,7 +4,7 @@
 // there already.
 //
 // No registry of the big ones sends CORS headers, so there is no default: the embedder names a
-// mirror that does. The messages of the errors are the ones of containerd.
+// mirror per registry that does. The messages of the errors are the ones of containerd.
 //
 // No Node.js API in here.
 import { WebtuxError, packError, unpackError } from "./errors.mjs";
@@ -51,6 +51,28 @@ export function parseRef(image) {
   return { domain, repository: rest, reference: digest || tag, name };
 }
 
+/**
+ * The mirror of a registry.
+ * @param {string | Record<string, string | {url: string, headers?: object}>} [registry] a mirror per
+ *   registry (docker.io, ghcr.io, ...); a string is the one of docker.io
+ * @param {string} domain
+ */
+export function mirrorOf(registry, domain) {
+  const mirrors = typeof registry === "string" ? { "docker.io": registry } : registry ?? {};
+  return Object.hasOwn(mirrors, domain) ? mirrors[domain] : undefined;
+}
+
+// Where to pull an image from: the mirror, or the registry itself (direct) when it has none.
+function endpointOf(mirror, { domain, name }) {
+  if (mirror) return typeof mirror === "string" ? { url: mirror } : mirror;
+  // Docker Hub is known to send no CORS headers: the request would only fail with less to say
+  if (domain === "docker.io") {
+    throw new WebtuxError("registry-unreachable", `failed to resolve reference "${name}": the page has no registry mirror for docker.io, which sends no CORS headers`);
+  }
+  // as containerd: a registry on this machine has no TLS
+  return { url: `${/^(localhost|127\.0\.0\.1)(:|$)/.test(domain) ? "http" : "https"}://${domain}`, direct: true };
+}
+
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 async function sha256(bytes) {
@@ -76,6 +98,11 @@ class Pull {
   // The name in a message, as containerd writes it.
   notFound(what) { return new WebtuxError("image-not-found", `failed to resolve reference "${this.ref.name}": ${what}`); }
 
+  // Why a request got no answer. The browser does not tell a page if it was the network or CORS.
+  get unreachable() {
+    return this.endpoint.direct ? `the page has no registry mirror for ${this.ref.domain}, and it is unreachable or sends no CORS headers` : "registry mirror unreachable";
+  }
+
   refused(r, what) {
     const code = r.status === 401 || r.status === 403 ? "registry-denied" : "registry-unreachable";
     return new WebtuxError(code, `${what} ${r.url}: ${r.status} ${r.statusText}`);
@@ -83,7 +110,7 @@ class Pull {
 
   async manifest(reference, types) {
     const r = await this.get(`manifests/${reference}`, { Accept: types.join(",") }).catch((e) => {
-      throw new WebtuxError("registry-unreachable", `failed to resolve reference "${this.ref.name}": ${e.message} (registry mirror unreachable)`);
+      throw new WebtuxError("registry-unreachable", `failed to resolve reference "${this.ref.name}": ${e.message} (${this.unreachable})`);
     });
     if (r.status === 404) throw this.notFound(`${this.ref.name}: not found`);
     if (!r.ok) throw this.refused(r, `failed to resolve reference "${this.ref.name}": unexpected status from GET request to`);
@@ -133,7 +160,7 @@ class Pull {
     let got = "";
     const fetchLayer = async () => {
       const r = await this.get(`blobs/${digest}`).catch((e) => {
-        throw new WebtuxError("registry-unreachable", `failed to copy: httpReadSeeker: failed open: ${e.message} (registry mirror unreachable)`);
+        throw new WebtuxError("registry-unreachable", `failed to copy: httpReadSeeker: failed open: ${e.message} (${this.unreachable})`);
       });
       if (!r.ok) throw this.refused(r, "failed to copy: httpReadSeeker: failed open: unexpected status code");
       // A broken connection fails the stream with a WebtuxError, so that the
@@ -225,9 +252,7 @@ export class Images {
   async pull(image, { onDownload = () => {} } = {}) {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     const { registry } = this.options;
-    const endpoint = typeof registry === "function" ? await registry(ref) : registry;
-    if (!endpoint) throw new WebtuxError("registry-unreachable", `failed to resolve reference "${ref.name}": no registry is set (the big registries send no CORS headers, so the page needs a mirror)`);
-    p.endpoint = typeof endpoint === "string" ? { url: endpoint } : endpoint;
+    p.endpoint = endpointOf(typeof registry === "function" ? await registry(ref) : mirrorOf(registry, ref.domain), ref);
     await this.open();
     return this.#fromRegistry(p, ref, onDownload);
   }
@@ -331,8 +356,9 @@ export class Images {
 /**
  * The images of this browser.
  * @param {object} options
- * @param {string | ((ref: object) => string | {url: string, headers?: object} | Promise)} [options.registry]
- *   where to pull from, for each image; a function may throw. Without it, only stored images are there
+ * @param {string | Record<string, string | {url: string, headers?: object}> | ((ref: object) => string | {url: string, headers?: object} | undefined | Promise)} [options.registry]
+ *   the mirrors (mirrorOf), or a function that returns the one of an image and may throw. An
+ *   image of a registry without a mirror comes from there directly
  * @param {string} [options.directory] of the layers in OPFS (default "webtux")
  * @param {string} [options.cache] of the configs in the Cache Storage
  * @param {number} [options.parallel] layers that download at once (default 3)
