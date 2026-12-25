@@ -87,7 +87,7 @@ export const steps = [
 const more = [
   `${B("More to try")}`,
   `  ${C("kubectl port-forward deploy/<name> 8080:80 &")} then ${C("proxy 8080")}  opens a port of a pod in a new tab`,
-  `  ${C("kubectl apply -f https://...")}  many add-ons run as they are, for example ingress-nginx and CloudNativePG`,
+  `  ${C("kubectl apply -f https://...")}  many add-ons run as they are, for example Traefik and CloudNativePG`,
   `  ${C("llm")}   a language model on the GPU of this tab (WebGPU), as a Deployment`,
   `  ${C("doom")}  KubeDoom: shoot the pods of the default namespace`,
   `  ${C("help")}  all commands`,

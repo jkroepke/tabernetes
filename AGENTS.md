@@ -113,10 +113,10 @@ that name.
 - **The kubelet of a tab is like a Virtual Kubelet**: a node for the control
   plane, but no container runtime. Limit of 8 pods per tab (kept on purpose).
 - **A tab is a Linux node** (`kubernetes.io/os=linux`, 2026-12-25; it was
-  `browser` before): the manifests of metrics-server, ingress-nginx,
-  cert-manager and many more select it, and their pods stayed Pending. What
-  must not run in a tab (kube-proxy, flannel, CoreDNS, KubeDoom) has a node
-  affinity against `node-role.kubernetes.io/browser` instead. A PV of an older
+  `browser` before): the manifests of metrics-server, cert-manager and
+  many more select it, and their pods stayed Pending. What must not run in a
+  tab (kube-proxy, flannel, CoreDNS, KubeDoom) has a node affinity against
+  `node-role.kubernetes.io/browser` instead. A PV of an older
   build selects `os=browser`, and the API does not let that change:
   `currentAffinity` rewrites it in the etcd snapshot of a saved cluster.
 - **The API server reaches pods** (2026-12-25): Go in the browser sends HTTP

@@ -6,8 +6,8 @@ These have been tried with their official manifests, unchanged:
 
 | Add-on | What was tried | Images from |
 | --- | --- | --- |
-| [ingress-nginx](https://github.com/kubernetes/ingress-nginx) 1.15 | Ingress with HTTP and HTTPS, its admission webhook | `registry.k8s.io` |
-| [cert-manager](https://github.com/cert-manager/cert-manager) 1.22 | Certificate of a self-signed ClusterIssuer, used by an Ingress | `quay.io` |
+| [Traefik](https://github.com/traefik/traefik) 3.8 | Ingress and Gateway API with HTTP | Docker Hub |
+| [cert-manager](https://github.com/cert-manager/cert-manager) 1.22 | Certificate of a self-signed ClusterIssuer | `quay.io` |
 | [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.31 | PostgreSQL cluster with one instance on a PersistentVolumeClaim | `ghcr.io` |
 | [Prometheus operator](https://github.com/prometheus-operator/prometheus-operator) 0.96 | Prometheus with a PodMonitor and a ServiceMonitor | `quay.io` |
 | [metrics-server](https://github.com/kubernetes-sigs/metrics-server) | `kubectl top` and the HorizontalPodAutoscaler, see [Pods](Pods#kubectl-top-and-autoscaling) | Docker Hub |
@@ -35,17 +35,51 @@ cert-manager, put a copy where CORS is allowed: a
 ## An Ingress controller
 
 ```sh
-kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/cloud/deploy.yaml
-kubectl -n ingress-nginx rollout status deployment/ingress-nginx-controller
+kubectl apply -f https://raw.githubusercontent.com/traefik/traefik/v3.8/docs/content/reference/dynamic-configuration/kubernetes-crd-rbac.yml
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: traefik-ingress-controller}
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata: {name: traefik}
+spec: {controller: traefik.io/ingress-controller}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: traefik}
+spec:
+  type: LoadBalancer
+  selector: {app: traefik}
+  ports: [{port: 80}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: traefik}
+spec:
+  selector: {matchLabels: {app: traefik}}
+  template:
+    metadata: {labels: {app: traefik}}
+    spec:
+      serviceAccountName: traefik-ingress-controller
+      containers:
+      - name: traefik
+        image: traefik:v3.8
+        args:
+        - --entryPoints.web.address=:80
+        - --providers.kubernetesingress
+        - --providers.kubernetesingress.ingressendpoint.publishedservice=default/traefik
+EOF
 kubectl create deployment web --image=nginx:alpine
 kubectl expose deployment web --port=80
-kubectl create ingress web --class=nginx --rule="web.example.com/*=web:80"
+kubectl create ingress web --class=traefik --rule="web.example.com/*=web:80"
 kubectl get ingress --watch
 ```
 
 The Service of the controller is a
 [LoadBalancer](Pod%20Network#loadbalancer-services-and-nodeports), and the
-Ingress shows its address after up to a minute. Then:
+Ingress shows its address after a few seconds. Then:
 
 ```sh
 curl -H "Host: web.example.com" 10.0.2.1
