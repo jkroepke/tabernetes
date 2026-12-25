@@ -407,7 +407,11 @@ const conns = new Map();
 
 const enc = new TextEncoder();
 const now = () => Math.floor(Date.now() / 1000);
-const fetchBytes = async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer());
+const fetchBytes = async (url) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
+  return new Uint8Array(await r.arrayBuffer());
+};
 const memoryOf = (m) => Math.min(m.node ? NODE_MAX_MEMORY : MAX_MEMORY, Math.max(MIN_MEMORY, m.memory ? Math.ceil(m.memory / 2 ** 20) : DEFAULT_MEMORY)) * 2 ** 20;
 
 let initFile = null; // the program, fetched once per worker

@@ -49,6 +49,53 @@ A node of `join` leaves the cluster with its pods when its agent stops
 (Ctrl-C, `docker stop`): before it ends, it opens a data channel `bye` to
 every tab, and the tab drops the node.
 
+## A node in the tab
+
+`join --here` needs no other machine: the same node image runs in a Linux VM
+in the tab. The kubelet, containerd, runc, kube-proxy and flannel are the
+unmodified `linux/arm64` programs. Only the kernel is ours (Linux compiled to
+WebAssembly, as for the [pods of a tab](Pods), with cgroups, overlayfs,
+VXLAN and netfilter in addition), and the programs run on an emulated CPU.
+
+It is there to look at how a real node works, and it is much slower than the
+kubelet of a tab: the node is Ready about half a minute after the image is
+there, and CoreDNS half a minute later. It takes about 1.5 GB of memory, up
+to 3 GB. `unjoin <node>` or closing the tab ends it.
+
+```mermaid
+flowchart LR
+  subgraph w["Shared worker"]
+    api["kube-apiserver"]
+  end
+  subgraph t1["Tab 1: worker with a VM"]
+    n1["node-1<br/>kubelet, containerd,<br/>kube-proxy, flannel"]
+  end
+  subgraph t2["Tab 2: worker with a VM"]
+    n2["node-2"]
+  end
+  n1 -- "10.0.0.1:6443" --> api
+  api -- "kubelet :10250" --> n1
+  n2 --> api
+  n1 <-- "IP packets (VXLAN)<br/>BroadcastChannel" --> n2
+```
+
+- There is no WebRTC. The worker of the VM ends its TCP connections
+  (`wasmkernel/host/tcpip.mjs`): one to `10.0.0.1:6443` goes to the
+  kube-apiserver, and the kube-apiserver reaches the kubelet on port 10250.
+- Nodes in several tabs form one network: packets to another node go from
+  worker to worker, so flannel builds its VXLAN between them. Nodes with Docker
+  and the pods of `tab-N` are not in that network.
+- The images come from Docker Hub through the mirror of the page, like those
+  of tab pods. Images of other registries do not pull, except the ones that
+  the node image brings.
+- What containerd unpacks is in the memory of the VM.
+
+To see a pod on it, pin the pod to the node:
+
+```bash
+kubectl run web --image nginx:alpine --overrides '{"spec":{"nodeName":"node-1"}}'
+```
+
 ## Paired nodes
 
 `join --keep` pairs the node instead (`k8s/tabernetes/paired.go`,

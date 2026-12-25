@@ -6,7 +6,8 @@
   (except the nodes of `join --keep`), and not what a pod wrote outside a
   PersistentVolumeClaim. Another tab sees a new file in `~` after its next
   reload.
-- The kubelet of a tab is not the real one. It runs at most 8 pods per tab.
+- The kubelet of a tab is not the real one ([`join --here`](Joining%20Nodes#a-node-in-the-tab)
+  runs the real one, slowly). It runs at most 8 pods per tab.
   Of the resources only the limits count: the memory and ephemeral storage of
   the VM. Its volumes are ConfigMap, Secret, downwardAPI, projected, emptyDir
   and PersistentVolumeClaim (of the StorageClass `standard`); the files of the

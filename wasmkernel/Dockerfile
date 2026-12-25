@@ -3,8 +3,9 @@
 #
 #   docker build --output type=local,dest=out wasmkernel
 #
-# writes vmlinux.wasm, a64-cpu.wasm, init and licenses/ to out/ (mise run
-# wasmkernel: to wasmkernel/dist/).
+# writes vmlinux.wasm, node/vmlinux.wasm (the kernel of join --here),
+# a64-cpu.wasm, init and licenses/ to out/ (mise run wasmkernel: to
+# wasmkernel/dist/).
 ARG PYTHON_IMAGE=mirror.gcr.io/library/python:3.15-alpine
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.97-slim
 
@@ -40,7 +41,6 @@ RUN mkdir /out \
   && python -m ziglang cc -target aarch64-linux-musl -static -Os -s -Wall -Wextra -Werror -o /out/init /src/init.c
 
 FROM scratch
-COPY --from=kernel /vmlinux.wasm /vmlinux.wasm
-COPY --from=kernel /licenses/ /licenses/
+COPY --from=kernel / /
 COPY --from=cpu /out/a64-cpu.wasm /a64-cpu.wasm
 COPY --from=init-build /out/init /init

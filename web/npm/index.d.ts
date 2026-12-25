@@ -80,7 +80,7 @@ export interface ClusterOptions {
   nodeImage?: string;
   /**
    * A registry that serves `nodeImage` with CORS headers, for `join --here`
-   * (a real node in the tab). Without it, `join --here` does not work.
+   * (a real node in the tab). Default: `registry`.
    */
   nodeRegistry?: string;
   /** The STUN server of `join`; an empty string for none. */

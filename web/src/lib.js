@@ -118,7 +118,7 @@ export function start(element, options, url, size = 0) {
       // join --here: a node in this tab
       vm: pods.vm && { ...pods.vm, kernelURL: url("vmNodeKernel") },
       registry: options.registry || undefined,
-      nodeRegistry: options.nodeRegistry || undefined,
+      nodeRegistry: options.nodeRegistry || options.registry || undefined,
     });
     const t = await startTerminal(element, {
       cluster,

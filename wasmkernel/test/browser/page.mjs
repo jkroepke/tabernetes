@@ -48,11 +48,14 @@ const wasmSize = () => 0;
 
 // --- the registry: one curl per blob or manifest that is not in the cache ---
 const hub = env.REGISTRY ?? "https://registry-1.docker.io";
+// the node image of join --here is on ghcr.io
+const GHCR = "jkroepke/tabernetes";
+const base = (repo) => (repo === GHCR ? "https://ghcr.io" : hub);
 const tokens = new Map(); // repo -> {token, until}
 function token(repo) {
   const t = tokens.get(repo);
   if (t && t.until > Date.now()) return t.token;
-  const out = execFileSync("curl", ["-fsS", "-m", "30", `https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repo}:pull`]);
+  const out = execFileSync("curl", ["-fsS", "-m", "30", repo === GHCR ? `https://ghcr.io/token?scope=repository:${repo}:pull` : `https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repo}:pull`]);
   const tok = JSON.parse(out).token;
   tokens.set(repo, { token: tok, until: Date.now() + 240000 });
   return tok;
@@ -62,8 +65,8 @@ function upstream(repo, kind, ref, file) {
   if (!fetching.has(file)) {
     fetching.set(file, new Promise((resolve) => {
       const part = `${file}.${process.pid}.part`;
-      const c = spawn("curl", ["-sSL", "-m", "600", "-o", part, "-D", part + ".h", "-w", "%{http_code}", ...(env.REGISTRY ? [] : ["-H", `Authorization: Bearer ${token(repo)}`]), "-H", `Accept: ${ACCEPT}`,
-        `${hub}/v2/${repo}/${kind}/${ref}`]);
+      const c = spawn("curl", ["-sSL", "-m", "600", "-o", part, "-D", part + ".h", "-w", "%{http_code}", ...(env.REGISTRY && repo !== GHCR ? [] : ["-H", `Authorization: Bearer ${token(repo)}`]), "-H", `Accept: ${ACCEPT}`,
+        `${base(repo)}/v2/${repo}/${kind}/${ref}`]);
       let code = "";
       c.stdout.on("data", (d) => (code += d));
       c.on("close", () => {
