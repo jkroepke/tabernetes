@@ -337,7 +337,7 @@ cross as 64-bit fields of a segment list (`{__le64 addr; __le32 len; __le32 pad}
 | driver | host module | what |
 | --- | --- | --- |
 | `fs/tabfs` | `host/tabfs.mjs` | all file systems of a pod: the metadata is in the kernel, file data goes straight into the pages of the page cache (its own section below) |
-| `drivers/net/wasm_net.c` (`eth0`) | `host/net.mjs` | transmit is one call with the fragments of the skb, checksum offload and TSO; receive through IRQ 3 and NAPI |
+| `drivers/net/wasm_net.c` (`eth0`) | `host/net.mjs` | transmit is one call with the fragments of the skb, checksum offload and TSO; receive through IRQ 3 and NAPI, a segment of TCP of up to 64 KiB in one packet, whatever the MTU is |
 | `drivers/tty/hvc/hvc_wasm_pod.c` (`/dev/hvc1`) | `host/podline.mjs` | the control line of `init/init.c` |
 
 The other end of the network card is `host/tcpip.mjs`: ARP, DNS, ICMP and TCP for one pod in
@@ -359,6 +359,13 @@ the page. TCP brings its own flow control: what is on the way is the receive win
 none, so a pod that does not read loses datagrams after 1000 frames (`netdev_max_backlog`).
 The kernel cuts a datagram that is larger than the MTU into fragments; `tcpip.mjs` puts them
 together, and the other kernel takes the whole one.
+
+The MTU stays 1500, as `ip addr` shows it with a real network plugin, although both
+directions carry up to 64 KiB per packet. Host to pod in Node.js (256 MiB, a program that
+reads 64 KiB at a time, 2 x 5 alternating runs): 250 MB/s with packets of the MTU, 773-809
+MB/s with 44 segments in one (`segment` in `tcpip.mjs`), 653-909 MB/s with an MTU of 65000.
+The kernel takes such a packet without a gso_size, and says once in its log that the driver
+has a "suspect GRO implementation".
 
     test/pull.sh nginx $IMAGES/nginx                # layers from Docker Hub, no Docker
     IMAGES=... INIT=dist/init node test/pod-bench.mjs nginx 4

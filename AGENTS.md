@@ -386,6 +386,11 @@ that name.
   upload with `kubectl exec -i ... < file` 0.6 / 0.6 / 4.5-5.3 MB/s. The
   first pod (`kubectl run` -> Ready) unchanged. Not measured: nodes over
   WebRTC (`tunnel.go`).
+- **Large segments, but an MTU of 1500** (2026-12-25): the kernel takes a TCP
+  packet of 64 KiB on `eth0` with any MTU, so `tcpip.mjs` puts 44 segments
+  into one packet, like GRO. Host to pod in Node.js 250 -> 800 MB/s, as fast
+  as an MTU of 65000, and `ip addr` shows what a real network plugin has.
+  Numbers in `wasmkernel/README.md`.
 - **Pod to pod, Services, cluster DNS** (`clusternet.go`, 2026-11-15; from
   worker to worker and with UDP since 2026-12-25): Go plays kube-proxy and
   CoreDNS for the tab pods. The worker of a pod holds the first packet of a

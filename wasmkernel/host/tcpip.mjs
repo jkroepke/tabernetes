@@ -283,7 +283,7 @@ export class TCPConnection {
     if (this.state === CLOSED || this.state === SYN_SENT || this.state === SYN_RECEIVED) return;
     const limit = Math.min(this.out.length, this.podWindow);
     while (this.inFlight < limit) {
-      const size = Math.min(this.net.mss, limit - this.inFlight);
+      const size = Math.min(this.net.segment, limit - this.inFlight);
       this.#send(this.inFlight + size === this.out.length ? ACK | PSH : ACK, { size, copy: (dest) => this.out.peek(dest, this.inFlight) });
       this.inFlight += size;
     }
@@ -308,6 +308,9 @@ export class Network {
     this.mac = Uint8Array.of(0x52, 0x54, 0, 1, 2, 3);
     this.podMAC = new Uint8Array(6);
     this.mss = mtu - IP_HEADER - TCP_HEADER;
+    // What goes to the pod in one packet: as many segments as an IP packet can hold, as the GRO
+    // of a real network card hands them to the kernel.
+    this.segment = this.mss * Math.floor((65535 - IP_HEADER - TCP_HEADER) / this.mss);
     this.deliver = deliver;
     this.connections = new Map(); // "<pod port> <ip>:<port>" -> TCPConnection
     /** the packets to and from other pods */
