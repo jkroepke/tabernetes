@@ -564,13 +564,11 @@ TCP connections and an image store. tabernetes is its only user so far, and it i
 it may change with every release. The types and their comments are in `api/index.d.mts` (a page) and
 `api/worker.d.mts` (code beside the kernel); `api/index.check.ts` is an example.
 
-```js
-const modules = await load({ kernel: "vm/vmlinux.wasm", cpu: "vm/a64-cpu.wasm", init: "vm/init" });
-const images = await openImageStore({ worker, registry: "https://mirror.example.com" });
-const machine = await boot({ modules, worker });
-const { process } = await machine.run({ image: await images.pull("busybox"), args: ["echo", "hi"] });
-console.log(await process.stdout.text(), await process.exited);
-```
+    const modules = await load({ kernel: "vm/vmlinux.wasm", cpu: "vm/a64-cpu.wasm", init: "vm/init" });
+    const images = await openImageStore({ worker, registry: "https://mirror.example.com" });
+    const machine = await boot({ modules, worker });
+    const { process } = await machine.run({ image: await images.pull("busybox"), args: ["echo", "hi"] });
+    console.log(await process.stdout.text(), await process.exited);
 
 - **Two ways in.** `machine.mjs` is the machine as function calls in the worker of the kernel:
   tabernetes uses it, so the API adds no message to a pod. `index.mjs` is the same for a page,

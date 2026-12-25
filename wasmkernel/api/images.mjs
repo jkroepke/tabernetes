@@ -338,7 +338,7 @@ export class Images {
  * @param {number} [options.parallel] layers that download at once (default 3)
  * @param {Function} [options.zstd] decoder for layers with zstd (layers.mjs)
  * @param {() => object | null} [options.spawnUnpacker] makes a worker (or a port with
- *   onmessage, onerror, postMessage and terminate) that calls unpackIn for each message. Without
+ *   onmessage, onerror, postMessage and terminate) that calls unpackLayerFor for each message. Without
  *   it, the layers unpack in this thread one after the other: the browser unpacks gzip on the
  *   thread that reads the stream, and hashing, writing to OPFS and the index of the tar run there
  *   too. A pull of nginx from a local mirror takes ~1.1 s of that thread.
@@ -365,7 +365,7 @@ async function unpackLayer(store, p, l) {
  * @param {object} m
  * @param {object} options directory and zstd, as for openImages
  */
-export async function unpackIn(port, m, options) {
+export async function unpackLayerFor(port, m, options) {
   try {
     const p = new Pull("", parseRef(m.image));
     p.endpoint = m.endpoint;

@@ -53,7 +53,7 @@ export class Process {
       const n = Math.min(this.left, d.length - i), part = d.subarray(i, i + n), type = this.head[0];
       i += n;
       this.left -= n;
-      if (type === OUT_STDOUT || type === OUT_STDERR) { 
+      if (type === OUT_STDOUT || type === OUT_STDERR) {
         if (this.listener) this.listener(type, part);
         else this.early.push([type, part.slice()]);
         continue;

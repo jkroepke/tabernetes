@@ -8,7 +8,7 @@
 // No Node.js API in here.
 import { openConnection, serveConnection, serveProcess } from "./channel.mjs";
 import { packError, WebtuxError } from "./errors.mjs";
-import { openImages, unpackIn } from "./images.mjs";
+import { openImages, unpackLayerFor } from "./images.mjs";
 import { openData, openIndex, useLock } from "./layers.mjs";
 import { Machine, exercise } from "./machine.mjs";
 
@@ -168,7 +168,7 @@ export function serve(options = {}) {
       return;
     }
     if (m.unpack) {
-      m.unpack.onmessage = ({ data }) => unpackIn(m.unpack, data, { ...options.images, directory: m.directory });
+      m.unpack.onmessage = ({ data }) => unpackLayerFor(m.unpack, data, { ...options.images, directory: m.directory });
       return;
     }
     if (m.unpackerFailed) {

@@ -15,7 +15,7 @@
 // on machine", in every tab and after a reload.
 import { Decompress } from "fzstd";
 import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
-import { openImages, unpackIn } from "../../wasmkernel/api/images.mjs";
+import { openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
 import { imageFSCapacity } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
 import { openVolume, saveVolume } from "./volumes.js";
@@ -435,7 +435,7 @@ function qname(q) {
 self.onmessage = ({ data: m }) => {
   switch (m.type) {
     case "warm": warmUp(m); break;
-    case "layers": m.port.onmessage = ({ data }) => unpackIn(m.port, data, storage); break;
+    case "layers": m.port.onmessage = ({ data }) => unpackLayerFor(m.port, data, storage); break;
     case "layerFailed": layerFailed(m.id); break;
     case "start": start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;
     case "config": gotConfig(m.config); break;
