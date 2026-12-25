@@ -10,6 +10,7 @@
 | `tabernetes.js` | the terminal, an ES module |
 | `unzstd.js`, `cluster.js`, `gpuworker.js`, `vmworker.js` | the workers |
 | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm`, `vm/init` | the kernel of the pods, their CPU and PID 1 |
+| `vm/node/vmlinux.wasm` | the larger kernel of `join --here`, loaded only by it |
 | `xterm.css` | the style of the terminal |
 | `proxy-sw.js` | the service worker of `proxy <port>`, served as `/tabernetes-proxy/sw.js` |
 | `THIRD-PARTY.md`, `THIRD-PARTY-LICENSES.txt`, `vm/licenses/` | what of others the files hold, their licenses and where their source is (the pod kernel is GPL-2.0); keep them with the files |
@@ -25,7 +26,8 @@ The page passes their URLs to the terminal as `data-*` attributes of
 | `data-wasm`, `data-size` | `tabernetes.wasm.zst` and the size of the unpacked binary (for the progress) |
 | `data-worker`, `data-cluster`, `data-gpu-worker`, `data-vm-worker` | the workers |
 | `data-vm-kernel`, `data-vm-cpu`, `data-vm-init` | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm` and `vm/init` |
-| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. The `connect-src` of the CSP must allow them |
+| `data-vm-node-kernel` | `vm/node/vmlinux.wasm`, the kernel of `join --here` |
+| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
 | `data-image` | the node image that `join` prints |
 | `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
 | `data-hostname` | the hostname in the prompt |

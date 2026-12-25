@@ -23,6 +23,7 @@ export const assetFiles = Object.freeze({
   vmKernel: "vm/vmlinux.wasm",
   vmCPU: "vm/a64-cpu.wasm",
   vmInit: "vm/init",
+  vmNodeKernel: "vm/node/vmlinux.wasm",
   css: "xterm.css",
   proxyWorker: "proxy-sw.js",
 });
@@ -114,6 +115,9 @@ export function start(element, options, url, size = 0) {
       relay: options.relay || undefined,
       status: status && nodes,
       cluster,
+      // join --here: a node in this tab
+      vm: pods.vm && { ...pods.vm, kernelURL: url("vmNodeKernel") },
+      registry: options.registry || undefined,
     });
     const t = await startTerminal(element, {
       cluster,

@@ -15,6 +15,7 @@ const attrs = {
   vmKernel: d.vmKernel,
   vmCPU: d.vmCpu,
   vmInit: d.vmInit,
+  vmNodeKernel: d.vmNodeKernel,
 };
 const url = (name) => attrs[name] && new URL(attrs[name], location.href).href;
 start(el, {

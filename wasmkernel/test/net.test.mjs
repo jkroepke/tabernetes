@@ -40,16 +40,17 @@ class Pod {
     this.net.receive(f);
   }
 
-  tcp(to, podPort, port, { seq, ack = 0, flags, data = [], window = 64240 }) {
-    const p = new Uint8Array(20 + data.length), v = new DataView(p.buffer);
+  tcp(to, podPort, port, { seq, ack = 0, flags, data = [], window = 64240, options = [] }) {
+    const p = new Uint8Array(20 + options.length + data.length), v = new DataView(p.buffer);
     v.setUint16(0, podPort);
     v.setUint16(2, port);
     v.setUint32(4, seq);
     v.setUint32(8, ack);
-    p[12] = 0x50;
+    p[12] = (20 + options.length) << 2;
     p[13] = flags;
     v.setUint16(14, window);
-    p.set(data, 20);
+    p.set(options, 20);
+    p.set(data, 20 + options.length);
     this.ip(to, 6, p);
   }
 
@@ -176,6 +177,32 @@ test("data waits for the window of the pod, and the FIN for the data", () => {
   assert.deepEqual([last().ack, last().seq, last().flags], [103, ack, ACK]);
   assert.ok(shutdown);
   assert.equal(pod.net.connections.size, 0);
+});
+
+test("segments are not larger than the MSS of the other side", () => {
+  // no-op, SACK permitted, no-op, no-op, MSS 1410: a pod behind the bridge of flannel
+  const options = [1, 4, 2, 1, 2, 4, 1410 >> 8, 1410 & 255];
+  let c;
+  const pod = new Pod((s, p) => { if (s.flags & SYN && !(s.flags & ACK)) p.tcp(s.from, s.podPort, s.port, { seq: 5000, ack: s.seq + 1, flags: SYN | ACK, options }); });
+  const sizes = () => { pod.run(); return pod.segments.splice(0).map((s) => s.data.length).filter(Boolean); };
+  pod.net.claimTCP = (x) => { c = x; return true; };
+  pod.tcp("10.0.0.1", 40000, 6443, { seq: 7, flags: SYN, options });
+  c.accept();
+  c.write(new Uint8Array(3000));
+  assert.deepEqual(sizes(), [1410, 1410, 180]);
+  pod.net.connect(80).write(new Uint8Array(3000));
+  assert.deepEqual(sizes(), [1410, 1410, 180]);
+});
+
+test("IP packets for another kernel", () => {
+  const a = new Pod(), b = new Pod();
+  a.net.claimIP = (packet, to) => to[3] === 9 && (b.net.inject(packet.slice()), true);
+  a.udp("10.0.0.9", 1234, 8472, [1, 2, 3]);
+  b.run();
+  assert.deepEqual(b.segments.map((s) => [s.from, s.port, s.podPort, [...s.data]]), [[POD.join("."), 1234, 8472, [1, 2, 3]]]);
+  a.udp(GATEWAY.join("."), 1234, 8, [4]); // an echo of the gateway: never for claimIP
+  a.run();
+  assert.deepEqual([...a.segments[0].data], [4]);
 });
 
 test("the pod closes first, while data still waits", () => {

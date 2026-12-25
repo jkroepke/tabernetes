@@ -55,7 +55,7 @@ export async function startPod(o) {
       await new Promise((resolve) => { waiting.push(resolve); setTimeout(resolve, Math.min(left, 1000)); });
     }
   };
-  const card = net({ ip: IP, gateway: GATEWAY, mtu: o.mtu, stats: stats.net }), { network } = card;
+  const card = net({ ip: o.ip ?? IP, gateway: o.gateway ?? GATEWAY, mtu: o.mtu, stats: stats.net }), { network } = card;
   const dec = new TextDecoder();
   const files = tabfs({ ...o.tabfs, stats: stats.tabfs });
   const t0 = performance.now();

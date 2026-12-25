@@ -2,8 +2,12 @@
 // using WebRTC data channels. Signaling is copy & paste, no server involved.
 // "join --keep" pairs the node instead: it stays in the cluster, and the tabs
 // reach it again after a reload through a relay (relay.js). "unjoin" ends
-// the pairing. The npm package has the same as calls (api, lib.js).
+// the pairing. "join --here" starts the node in this tab, in a VM
+// (vmnode.js). The npm package has the same as calls (api, lib.js).
+import { mirrorOf } from "../../wasmkernel/api/images.mjs";
 import { DEFAULT_RELAY, exchange, sayGone } from "./relay.js";
+import { nodeVM } from "./vmnode.js";
+import { unsupported } from "./vm.js";
 
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
@@ -57,7 +61,10 @@ function dockerRun({ image, info, port, token, keep, remote, advertise }) {
 // joinNodes connects docker nodes. It returns the commands join, unjoin and
 // accept (builtins), and the same for the page (api). status is an element
 // that shows every node and the state of its WebRTC connection.
-export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay = DEFAULT_RELAY, status, cluster }) {
+// vm: the files of the VM of a node in this tab (join --here), with the kernel
+// for nodes; registry: the mirrors of the registries (mirrorOf in
+// wasmkernel/api/images.mjs), the node image comes through the one of its own.
+export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay = DEFAULT_RELAY, status, cluster, vm, registry }) {
   const nodes = [];
   let pending = null;
   let seq = 0;
@@ -404,9 +411,66 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     }
   };
 
+  // here starts a node in this tab. log(text) gets the output of its agent.
+  const here = async (log, pulled) => {
+    if (unsupported) throw new Error(unsupported);
+    if (!vm?.kernelURL) throw new Error("this page has no kernel for a node in the browser");
+    const hub = mirrorOf(registry, "docker.io"); // for the containerd of the node
+    let node = null;
+    const open = (label) => (node ? node.open(label) : Promise.reject(new Error("the node starts")));
+    const info = cluster ? await cluster.rpc("prepareJoin") : await globalThis.tabernetes.prepareJoin(open);
+    const token = await encodeToken({
+      v: 1, kind: "vm", n: info.name, ip: info.ip, t: info.token, ca: info.ca,
+      ...(hub ? { m: new URL(hub, location.href).href } : {}),
+    });
+    node = nodeVM({
+      vm, image, registry, info, token, log, pulled,
+      onChannel: (ch) => (cluster ? cluster.bridge(ch) : globalThis.tabernetes.attachChannel(ch)),
+    });
+    if (cluster) cluster.dataChannels.set(info.name, open);
+    node.onconnectionstatechange = () => {
+      if (["failed", "closed"].includes(node.connectionState)) {
+        if (cluster) {
+          cluster.dataChannels.delete(info.name);
+          cluster.rpc("nodeLeft", info.name).catch(() => {}); // or the cluster is gone
+        } else globalThis.tabernetes.dropNode(info.name);
+      }
+      render();
+    };
+    nodes.push({ pc: node, info, here: true });
+    render();
+    return { info, node };
+  };
+
+  // joinHere is join --here: it shows the log of the agent until the
+  // node runs, or Ctrl-C.
+  const joinHere = async ({ term, active }) => {
+    let quiet = false;
+    const show = (text) => { if (!quiet) term.write(text.replace(/\r?\n/g, "\r\n")); };
+    const { info, node } = await here(show, (m) => {
+      if (!quiet) term.writeln(m.present ? "The node image is in the browser already." : `Pulled the node image (${Math.round(m.size / 1e6)} MB) in ${Math.round(m.ms / 1000)} s.`);
+    });
+    term.writeln(`${info.name} starts in this tab: a Linux VM with containerd and the real kubelet.`);
+    term.writeln(DIM(`It needs up to 3 GB of memory and ends with this tab, or with ${`unjoin ${info.name}`}.`));
+    const t0 = Date.now();
+    while (active()) {
+      if (!alive(node)) {
+        quiet = true;
+        term.writeln(`${info.name} ended: ${node.error || "it was removed"}`);
+        return 1;
+      }
+      if (node.ready) {
+        term.writeln(`${info.name} is Ready after ${Math.round((Date.now() - t0) / 1000)} s. ${B("kubectl get nodes")} shows it.`);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    quiet = true;
+  };
+
   const help = (term) => {
     for (const l of [
-      `usage: join [--keep | --kubectl] [--relay <ntfy URL>]`,
+      `usage: join [--here | --keep | --kubectl] [--relay <ntfy URL>]`,
       "",
       `${B("join")}            connect a docker node for this visit. Copy and paste: the`,
       `                docker run carries the offer, and join asks for the ${B("accept ...")} line`,
@@ -415,6 +479,9 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       `                container restarts, and nothing is pasted back. The tabs find it`,
       `                through a relay (ntfy), end to end encrypted. A server needs no`,
       `                open port. ${B("unjoin <node>")} removes it.`,
+      `${B("join --here")}     a node in this tab, without docker: the real kubelet, containerd,`,
+      `                kube-proxy and flannel in a Linux VM. Slow, and it needs 3 GB of`,
+      `                memory. ${B("unjoin <node>")} ends it.`,
       `${B("join --kubectl")}  run kubectl outside the browser: the same node image forwards`,
       `                127.0.0.1:6443 to the cluster and prints a kubeconfig.`,
       `                ${B("unjoin kubectl-<n>")} takes the access back.`,
@@ -533,16 +600,23 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
 
   const builtins = {
     async join(args, { term, ask, active }) {
-      let keepIt = false, kubectl = false, via = relay;
+      let keepIt = false, kubectl = false, inTab = false, via = relay;
       for (let i = 0; i < args.length; i++) {
         if (args[i] === "--help" || args[i] === "-h") { help(term); return; }
         if (args[i] === "--keep") keepIt = true;
         else if (args[i] === "--kubectl") kubectl = true;
+        else if (args[i] === "--here") inTab = true;
         else if (args[i] === "--relay" && args[i + 1]) { keepIt = true; via = args[++i]; }
         else if (args[i].startsWith("--relay=")) { keepIt = true; via = args[i].slice(8); }
         else {
-          term.writeln(`usage: join [--keep | --kubectl] [--relay <ntfy URL>], or join --help`);
+          term.writeln(`usage: join [--here | --keep | --kubectl] [--relay <ntfy URL>], or join --help`);
           return;
+        }
+      }
+      if (inTab) {
+        try { return await joinHere({ term, active }); } catch (e) {
+          term.writeln(`join: ${e.message}`);
+          return 1;
         }
       }
       if (kubectl) return joinPaired(via, { term, active }, true);
@@ -597,6 +671,11 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       }
       const name = args[0];
       if (!name) { term.writeln(`usage: unjoin <node>`); return; }
+      if (nodes.some((n) => n.here && n.info.name === name)) {
+        await api.unjoin(name);
+        term.writeln(`${name} is gone.`);
+        return;
+      }
       let told;
       try { told = await unpair(name); } catch (e) {
         term.writeln(e.message);

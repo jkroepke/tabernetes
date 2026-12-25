@@ -29,7 +29,8 @@ for (const name of ["tabernetes-images", "tabernetes-configs"]) caches.delete(na
 // to tmpfs, plus the page cache. Every pod has a worker and a wasm memory of
 // its own, which the browser backs with RAM only where the pod wrote.
 const MIN_MEMORY = 128, DEFAULT_MEMORY = 256, MAX_MEMORY = 2048;
-const memoryOf = (m) => Math.min(MAX_MEMORY, Math.max(MIN_MEMORY, m.memory ? Math.ceil(m.memory / 2 ** 20) : DEFAULT_MEMORY)) * 2 ** 20;
+const NODE_MAX_MEMORY = 3584; // of a node (vmnode.js); a wasm memory ends at 4096
+const memoryOf = (m) => Math.min(m.node ? NODE_MAX_MEMORY : MAX_MEMORY, Math.max(MIN_MEMORY, m.memory ? Math.ceil(m.memory / 2 ** 20) : DEFAULT_MEMORY)) * 2 ** 20;
 
 // ---- images ----
 
@@ -98,7 +99,11 @@ function layerFailed(id) {
 
 // ---- the machine ----
 
-const fetchBytes = async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer());
+const fetchBytes = async (url) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
+  return new Uint8Array(await r.arrayBuffer());
+};
 let initFile = null; // the program, fetched once per worker
 
 // The tab compiled the kernel and the CPU (postStart in vm.js); without its
@@ -281,7 +286,8 @@ async function start(m) {
   for (const c of containers) Object.assign(c, cfg.containers?.[c.name]);
 
   const v = await booted;
-  clusterNetwork(v.network, m);
+  if (m.node) nodeNetwork(v.network, m);
+  else clusterNetwork(v.network, m);
   const files = { "etc/hosts": hostsFile(m) };
   if (m.resolvConf) files["etc/resolv.conf"] = m.resolvConf;
   v.configure({
@@ -405,6 +411,40 @@ function clusterNetwork(net, m) {
       setTimeout(() => { if (dnsWaits.delete(id)) resolve(null); }, 5000);
     });
   };
+}
+
+// nodeNetwork is the network of a node (vmnode.js): the kube-apiserver is
+// 10.0.0.1:6443, which the page connects, and the other addresses of
+// 10.0.0.0/24 are the nodes in this and other tabs. Their IP packets go from
+// worker to worker, as on a switch.
+function nodeNetwork(net, m) {
+  net.claimTCP = (c) => {
+    if (c.port !== 6443 || c.ip.join(".") !== m.gateway) return false;
+    const id = --outbound;
+    wire(id, c);
+    post({ type: "dial", id, ip: m.gateway, port: c.port });
+    return true;
+  };
+  // The mirror of Docker Hub allows a page these headers only, and containerd
+  // sends more (User-Agent).
+  const mirror = m.mirror && new URL(m.mirror, self.location.href);
+  net.fetch = (url, options) => {
+    if (mirror && new URL(url).host === mirror.host) {
+      const headers = new Headers();
+      for (const h of ["accept", "range"]) if (options.headers.has(h)) headers.set(h, options.headers.get(h));
+      options = { ...options, headers };
+    }
+    return fetch(url, options);
+  };
+  const nodes = new BroadcastChannel(`tabernetes-nodes-${m.cluster}`);
+  const me = ip4u(ip4(m.ip));
+  net.claimIP = (packet, to) => {
+    const u = ip4u(to);
+    if (u >>> 8 !== me >>> 8 || u === me) return false;
+    nodes.postMessage({ to: u, packet: packet.slice() });
+    return true;
+  };
+  nodes.onmessage = ({ data }) => { if (data.to === me) net.inject(data.packet); };
 }
 
 const ip4u = (a) => ((a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3]) >>> 0;

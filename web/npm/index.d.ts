@@ -11,6 +11,7 @@ export declare const assetFiles: Readonly<{
   vmKernel: string;
   vmCPU: string;
   vmInit: string;
+  vmNodeKernel: string;
   css: string;
   proxyWorker: string;
 }>;
@@ -51,7 +52,8 @@ export interface ClusterOptions {
    * without a mirror pods on the tab nodes start only images of it that are
    * present. An image of another registry without a mirror comes from there
    * directly, which works only if it sends CORS headers and needs no login.
-   * Docker nodes (`join`) pull as usual.
+   * Docker nodes (`join`) pull as usual; `join --here` (a real node in the tab)
+   * needs a mirror for the registry of `nodeImage`, which is `ghcr.io`.
    */
   registry?: string | Record<string, string>;
   /** An element for the status line: the nodes and the forwarded ports. */

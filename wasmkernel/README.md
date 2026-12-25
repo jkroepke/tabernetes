@@ -653,6 +653,33 @@ its exit status, `env` and `user` of an exec, progress of a pull, networks with 
   alone takes ~45 s and which `MYSQL_INITDB_SKIP_TZINFO` skips; 16.5G instructions, 89 % of
   the time in user mode).
 
+### A real node (2026-12-25)
+
+`join --here` runs the node image (Debian, kubelet 1.38, containerd 2.4, runc 1.6, the CNI
+plugins, kube-proxy, flannel, CoreDNS, all unmodified) on a kernel with
+`arch/wasm/configs/node.config` on top of `pod.config`. `test/browser/node.cjs` checks it with a
+node in each of two tabs.
+
+What fits: cgroup v2 with the controllers `cpu`, `memory`, `pids` and `cpuset`, the device cgroup
+(BPF), namespaces, overlayfs on tmpfs, veth, bridge, VXLAN, conntrack and NAT, nftables and
+the legacy iptables. `CPUSETS` needed a change to build without SMP.
+
+What does not, or what it needs:
+
+- tabfs has no extended attributes and no device nodes, and overlayfs needs both for its upper
+  directories. `/var/lib/containerd` is a tmpfs, so every unpacked image is in the memory of the
+  VM (3000 MiB). `initrd` was placed wrong above 2 GiB of memory.
+- The MTU behind flannel is 1450: `host/tcpip.mjs` has no retransmission and must honour the MSS
+  of the other side. Before, CoreDNS never got its first large answer of the kube-apiserver.
+- One CPU, emulated: the kubelet and containerd are large Go programs and share it with the pods.
+
+Headless Chromium, cloud machine with 4 cores, registry on the same machine, one or two runs
+each: node Ready 30-34 s after the command (the image: 177 MB, pulled and
+unpacked in 4 s), CoreDNS Ready after ~60 s, 51 s of CPU until the node is Ready. A pod with a
+present image is Ready after 1.6 s, `nginx:alpine` with its pull after ~10 s. Memory of the browser
+1188 -> 2633 MiB, an idle node with CoreDNS costs ~190 ms of CPU per second (a tab pod: ~0).
+Ping between two nodes through VXLAN 2.3-2.5 ms, 8 MiB over HTTP in 0.39 s.
+
 ### Popular images (2026-12-25)
 
 About 65 popular images of Docker Hub, unmodified arm64 images with `test/pull.sh` and
