@@ -64,8 +64,11 @@ with it.
   last check of an instruction.
 - **JIT** (`src/jit.rs`): after 30000 jumps into a page (4 times more after every compile)
   the page becomes one Wasm module with one function `f(regs, index, left) -> left`: a
-  `br_table` over the instructions that are entries, then blocks in the order of the
-  page. Only blocks that start at an instruction the interpreter entered, or that a
+  `br_table` over its blocks, then the blocks in the order of the page. The number of the
+  block that an instruction starts comes out of a map in memory, a byte per instruction
+  (`BLOCK_MAPS`, 1024 maps; modules with the same blocks share one, and a module with more
+  than 255 blocks or without a free map has a table over all instructions between its first
+  and its last block, as every module had until the tenth session; `a64_jit_config(5, 0)`). Only blocks that start at an instruction the interpreter entered, or that a
   direct branch from one reaches, are compiled. After half of the jumps the page forgets
   what ran in it, so the module has what ran in the second half: code that ran once (the
   start of a program) is not in it. A conditional branch does not end a block: its taken
@@ -129,7 +132,9 @@ with it.
 ## What is there
 
 ARMv8.0-A at EL0 with AdvSIMD, and CRC32, AES, PMULL, SHA1, SHA2, LSE atomics, RDM,
-DotProd, FP16, LRCPC (and LDAPUR), JSCVT, FCMA. The hwcaps say exactly that.
+DotProd, FP16, LRCPC (and LDAPUR), JSCVT, FCMA. The hwcaps and the ID registers say exactly
+that, but for SHA1 and SHA2: programs are faster with their code for a CPU without them
+(tenth session).
 
 Not there or different:
 
@@ -871,8 +876,9 @@ host. None of them is one step.
 ## What an instruction costs, and ideas from outside (2026-12-25, tenth session)
 
 Two research sessions collected ideas (other Arm64 emulators and papers; fast Rust and Wasm
-code, V8), and this one measured them. Again no change of the CPU came out of it. What stays
-is a tool: `JIT_CONFIG=20=1` makes the modules count what they do, and `JITSTAT=1` of
+code, V8), and this one measured them. Two changes of the CPU came out of it: it does not
+report SHA1 and SHA2 any more, and the table at the top of a module has an entry per block
+instead of one per instruction (both below). What also stays is a tool: `JIT_CONFIG=20=1` makes the modules count what they do, and `JITSTAT=1` of
 `../test/app.mjs` prints the counts and the bytes of Wasm by what they are for. Times are
 from Node.js 24 on a Ryzen 9 5900X (a VM with 4 cores on a PC that was in use: medians of
 alternating runs of new processes; under ~3 %, and ~5 % for an nginx pod, is noise).
@@ -947,10 +953,112 @@ The interpreter:
   to the next handler has its target sooner: V8 keeps both on the stack. Python with `JIT=0`
   8470 -> 8930 ms, later nginx pods 219 -> 233 ms. Not kept.
 
-Not measured, from the research: wide arithmetic (`i64.mul_wide` for UMULH: not on by
-default in Chrome), relaxed SIMD (only for the vector code of crypto), a profile-guided build
-of the CPU, a hot and a cold function per page (it is about the CPU time of the compiler
-threads; the parts of the ninth session lost on the main thread).
+In headless Chromium 159 (the cloud machine, `../test/browser/run.cjs`, every run in a new
+browser; `&cpu=name` of the page takes another build):
+
+- Operands decoded ahead, nginx, 16 runs: first pod 462 -> 476 ms, later pods 423 -> 424 ms,
+  CPU of all processes 5.36 -> 5.28 s. The next kinds read ahead, 12 runs: 406 -> 410 ms and
+  374 -> 386 ms. No gain there either.
+- Several functions per page (the build of the ninth session, 1 / 4 / 16 functions), the
+  Python start, 6 runs: first pod 5060 / 5065 / 5163 ms, later pods 4313 / 4301 / 4448 ms, CPU
+  of all processes 15.5 / 15.7 / 15.5 s. Chromium does not save the 5-10 % of compiler time
+  that Node.js 24 saved, so a loop that makes V8 optimise a function at once (a hot and a cold
+  function per page) has nothing to win.
+
+**SHA1 and SHA2 are not reported any more**, the one change of the CPU. An instruction of
+them does the work of four rounds in a helper, so it cannot be faster than the code that a
+program has for a CPU without them, and the call comes on top. `openssl speed` with 8 KiB in
+MB/s (Ryzen, Node.js 24), and a Go program (`crypto/*` of Go 1.27):
+
+| reported | SHA-1 | SHA-256 | AES-128-GCM | AES-128-CTR | AES-128-CBC | Go SHA-1 | Go SHA-256 | Go AES-GCM |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| all (before) | 90-97 | 66-71 | 46-48 | 81 | 84 | 81-88 | 69-75 | 51 |
+| not SHA1, SHA2 (now) | 210 | 123 | 46 | 83 | 83 | 87 | 64-66 | 53 |
+| not AES | 99 | 68 | 69 | 182 | 140 | 87 | 73 | 12 |
+| not AES, PMULL | 94 | 68 | 55 | 172 | 127 | | | |
+| none of the four | 204 | 124 | 54 | 178 | 110 | | | |
+
+OpenSSL (Python, Node.js, nginx, PostgreSQL, cURL, the `sha*sum` of Debian) has assembly and
+NEON code for both ways. Go has only table code for AES, so AES and PMULL stay reported.
+Headless Chromium 159, 128 MiB through `hashlib` of Python, 6 runs: SHA-1 first pod 2733 ->
+1701 ms, later pods 2412 -> 1429 ms, CPU of all processes 8.3 -> 6.2 s; SHA-256 3159 -> 2396
+ms, 2838 -> 1957 ms and 9.8 -> 8.0 s. The instructions still run for a program that does not
+ask.
+
+Not built, from the research: wide arithmetic (`i64.mul_wide` for UMULH: not on by default
+in Chrome), relaxed SIMD (only for the vector code of crypto), and a profile-guided build of
+the CPU: it moves blocks and decides about inlining in the interpreter and the helpers, V8
+lays the code out again, and the first pod neither got faster with 3 host instructions less
+per instruction nor slower with 6 more.
+
+### The second round of the research: other designs
+
+**The table at the top of a module has an entry per block**, the second change. The
+`br_table` covered every instruction from the first block of a module to its last: 645
+entries for 34 blocks in the modules of an nginx start, 847 for 65 in Python. The baseline
+compiler of V8 has no jump table: it makes a tree of compares with a jump per entry (~14
+bytes of machine code each), and the optimising compiler makes a block per entry. A test
+that made every table 1024 entries long showed that this costs: nginx pods in headless
+Chromium +5 % and the CPU of all processes +7 %. Now a map in memory gives the number of the
+block (see Design): one load more per dispatch, and a table of 34 entries. The modules are
+4-5 % smaller. Same build, old table (`jit=5=0`) -> new, first pod / later pods / CPU of all
+processes:
+
+| headless Chromium 159, cloud machine | first pod, ms | later pods, ms | CPU of all processes, s |
+| --- | --- | --- | --- |
+| nginx (16 runs of 3 pods) | 494 -> 475 | 480 -> 457 | 5.30 -> 4.92 |
+| glibc text tools (8) | 1597 -> 1469 | 1509 -> 1419 | 9.50 -> 8.48 |
+| Python start (6) | 4827 -> 4499 | 4682 -> 4375 | 27.2 -> 23.5 |
+
+The prototype before it (maps in statics) gave the same in two more series of nginx (535
+-> 500 and 509 -> 492 ms, CPU 5.56 -> 5.08 and 5.28 -> 4.98 s) and one of Python (4619 ->
+4330 ms, 26.7 -> 22.7 s). Node.js 24 on the Ryzen: nginx first pod 365 -> 354 ms, later pods
+144 -> 143 ms, CPU of the process for the first pod 776 -> 682 ms (10 runs); Python 3090 ->
+3040 ms, main thread 3070 -> 3030 ms, process 5610 -> 4590 ms (5 runs). So the gain is what
+V8 does not have to compile: the main thread of a machine with free cores hardly changes,
+and the 4 shared cores of the cloud machine give the time back. A map is freed when no
+module of a page uses it any more, at the next compile that finds none free: pages are
+compiled by the interpreter, when no module runs. A build with 12 maps (frees and the old
+table all the time) ran Python and PostgreSQL.
+
+What the research asked to count first, and what came out:
+
+- **A direct segment instead of the TLB check** (the private memory of a process in one
+  block of host memory, so that an access is a subtract, a compare and an add; the kernel
+  would copy at fork instead of sharing). The modules count where their checks go
+  (`JIT_CONFIG=20=1`): Python 354M checks, 25 % stores and 68 % loads from pages that the
+  program has written, 15 % through SP, 22 % below the area of mmap (the data of the program
+  and brk); PostgreSQL 497M: 27 %, 57 %, 17 %, 59 %; a shell loop of busybox 1120M: 25 %,
+  54 %, 18 %, 1 %. So 79-93 % of the accesses go to private pages (for PostgreSQL the shared
+  buffers count too), more than the 70 % that the idea needs, but they are in three areas of
+  the address space (brk, mmap between the libraries, stacks), and the libraries would have
+  to be copied into the block of every process. The bound is what the junk test says: 6 of
+  11 instructions for ~85 % of 26 checks per 100 instructions, ~10 % of the main thread of
+  Python, nothing for a first pod. Not started: it is another memory management in the
+  kernel for that.
+- **Copies of small functions in the module of their caller** (a direct call instead of a
+  call between modules). A build with `--features prof` sorts the calls between modules by
+  the function that they call (how many instructions can run in it, and whether it calls;
+  `callees` of `../test/app.mjs` with `JITSTAT=1`): at most 64 instructions for 30 % of the 22M calls of Python
+  (14 % without a call in them), 56 % of the 37M of PostgreSQL (38 %) and 78 % of the 98M
+  of a shell loop (28 %). By instructions that ran until the return, 67 %, 75 % and 63 % of
+  the calls come back within 62. With ~12 of the 18 ns of a call and return saved, that is
+  2-4 % of Python and PostgreSQL on the Ryzen and nothing on an Apple CPU (1.6 ns per call
+  and return); a shell loop could gain more. Not built: the copies are more code for V8,
+  which is what the dense table just saved.
+- **Chained calls from young modules** (in Chromium the baseline code calls a built-in function at
+  every `call_indirect`): nginx in headless Chromium with and without chaining
+  (`jit=3=0`), 16 runs: first pod 500 and 526 ms, later pods 475 and 477 ms. Chaining does
+  not cost the first pod.
+- Read in the source of V8 by the research, not measured here: Chrome 159 has the tier-up
+  rule of Node.js 24 (a return charges the offset of its machine code), Chrome 160 and 161
+  charge less for small functions, and V8 16.2 makes a module of 21 KB wait 2-4 times
+  longer for the optimising compiler: measure the thresholds and several functions per page
+  again then. The load that V8 repeats after it folded the tag of a TLB check into the
+  compare (1 of 11 instructions, x64 only) is not removed for integer compares in any
+  version; no shape of the Wasm code avoids it. A call between modules has no check left
+  that we could drop (~15 of its ~110 instructions are V8's). V8 inlines no function of
+  ours (the limit is ~11 instructions of the program, which `leaf` does itself).
 
 ## Numbers
 

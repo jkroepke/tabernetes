@@ -28,8 +28,10 @@ pub const PAGE_HT: u32 = BASE + 0x00b9_0000;
 pub const XTLB_BASE: u32 = BASE + 0x00ba_0000;
 /// 1024 x 128 cells of 16 bytes of the JIT: where an exit of a module went the last time
 pub const CELLS: u32 = BASE + 0x00c2_0000;
+/// 1024 maps of 1024 bytes of the JIT: the block of a module that an instruction starts
+pub const BLOCK_MAPS: u32 = BASE + 0x00e2_0000;
 /// where the JIT writes a module
-pub const JIT_BUF: u32 = BASE + 0x00e2_0000;
+pub const JIT_BUF: u32 = BASE + 0x00f2_0000;
 #[cfg(not(feature = "smp"))]
 pub const JIT_BUF_END: u32 = BASE + 0x0100_0000;
 #[cfg(feature = "smp")]
