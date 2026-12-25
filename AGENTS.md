@@ -258,7 +258,7 @@ that name.
   the instructions of an nginx start were the emulated kernel, only half of
   the popular images have a 386 variant, and Java dropped the port. Headless
   Chromium, first nginx pod of a fresh visitor 4313 -> 1990 ms, of a return
-  visit 2138 -> 1147 ms (v86 -> Wasm kernel, 6 alternating rounds); M4,
+  visit 2138 -> 1147 ms (v86 -> Wasm kernel, 6 alternating rounds); M1,
   Node.js, first pod: glibc text tools 2174 -> 1056 ms, a CPU-bound job 4184
   -> 1950 ms; ~61 -> ~41 MiB per further nginx pod; an idle pod ~6 ms of CPU
   per second -> none. The history of this file, up to v1.29, has what we
@@ -806,6 +806,13 @@ that name.
     as many. With GOGC 100, two of the series gave 9 and 13 % instead of 19
     and 20 %. The old collector (`GOEXPERIMENT=nogreenteagc`) was not faster
     than Green Tea.
+    The first one after the boot came after 10-30 MiB of commands, in some
+    builds in the middle of the first `kubectl run`. Now it runs once the
+    controllers have started and the worker is idle (`collectWhenIdle`), if
+    there is no pod yet: first nginx pod (`kubectl run` 3 s after the prompt
+    until HTTP, headless Chromium on an M1, 6 rounds in turns, medians) 780
+    -> 693 ms, and 692 ms in a build where it came later. A command typed in
+    that moment (~1.4 s after the prompt) waits ~80 ms.
   - `registerResourceHandlers` was one function of 130 KB of Wasm that only
     runs at the start. V8 took it for hot and spent 0.3-0.7 s of CPU on it.
     patch.go makes a function per verb of it (`splitVerbs`).
