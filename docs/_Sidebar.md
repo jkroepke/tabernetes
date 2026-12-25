@@ -17,6 +17,7 @@
 
 - [Pods in the tab](Pods)
 - [Pod network](Pod%20Network)
+- [Registry mirrors](Registry%20Mirrors)
 - [Language models](Language%20Models)
 
 **Real nodes**
