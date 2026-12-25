@@ -31,7 +31,8 @@
 // init answers:
 //   started <n>        the entrypoint of container n runs
 //   error <n> <msg>    it did not start (before "exit <n> 128")
-//   exit <n> <code>    it ended
+//   exit <n> <code> [<base64>]
+//                      it ended; what it wrote into its termination log
 //   log <n> <base64>   output of a container that is not on the console
 //   fail <msg>         the pod cannot run
 // The console (/dev/hvc0) is stdout and stderr of the container with "console"
@@ -101,12 +102,14 @@ enum { OUT_STDOUT = 1, OUT_STDERR = 2, OUT_EXIT = 3, OUT_ERROR = 4, OUT_STDIN_AC
 // container. An exec stops reading the output of its command instead.
 #define ATTACH_MAX_BUFFER (8 << 20)
 #define EXEC_HIGH_WATER (256 << 10)
+// what the kubelet keeps of a termination message
+#define TERM_LOG_MAX 4096
 
 static int control = -1; // CONTROL
 
 static void report(const char *fmt, ...) {
   if (control < 0) return;
-  char buf[4096];
+  char buf[8192];
   va_list ap;
   va_start(ap, fmt);
   int n = vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
@@ -448,12 +451,13 @@ static char *look_path(const char *name, const char *path) {
 
 // The user of the container: uid, uid:gid, name or name:group, as runc
 // resolves them with /etc/passwd and /etc/group of the image.
+#define MAX_GROUPS 64
 typedef struct {
   int set;
   uid_t uid;
   gid_t gid;
   char *home;
-  gid_t groups[32]; // of /etc/group, as containerd adds them
+  gid_t groups[MAX_GROUPS]; // of /etc/group and the own one, as containerd adds them
   int ngroups;
 } cred_t;
 
@@ -483,6 +487,12 @@ static int db_find(const char *path, const char *key, int by_name_only, char *fi
   return 0;
 }
 
+static void add_group(cred_t *cred, gid_t gid) {
+  for (int i = 0; i < cred->ngroups; i++)
+    if (cred->groups[i] == gid) return;
+  if (cred->ngroups < MAX_GROUPS) cred->groups[cred->ngroups++] = gid;
+}
+
 // find_groups adds the groups of /etc/group that have the user as a member.
 static void find_groups(cred_t *cred, const char *user) {
   char *data = read_file("/etc/group", NULL), *save;
@@ -490,11 +500,11 @@ static void find_groups(cred_t *cred, const char *user) {
     char *id = strchr(line, ':');
     id = id ? strchr(id + 1, ':') : NULL;
     char *members = id ? strchr(id + 1, ':') : NULL, *m;
-    if (!members || cred->ngroups == 32) continue;
+    if (!members) continue;
     *members++ = 0;
     while ((m = strsep(&members, ",")))
       if (!strcmp(m, user)) {
-        cred->groups[cred->ngroups++] = atol(id + 1);
+        add_group(cred, atol(id + 1));
         break;
       }
   }
@@ -512,7 +522,9 @@ static int lookup_user(const char *spec, cred_t *cred) {
   memset(cred, 0, sizeof(*cred));
   if (!spec || !*spec) {
     cred->home = "/root";
-    return 0;
+    // the tests on the host have no rights to change the user
+    if (test_config) return 0;
+    spec = "0";
   }
   char *u = xstrdup(spec), *g = strchr(u, ':');
   if (g) *g++ = 0;
@@ -538,7 +550,15 @@ static int lookup_user(const char *spec, cred_t *cred) {
   cred->uid = uid;
   cred->gid = gid;
   cred->home = home;
+  add_group(cred, gid);
   return 0;
+}
+
+// restrict_caps drops what the container may not have, as runc does. After
+// it, no program gets the capability back, as root or by its file.
+static void restrict_caps(long caps) {
+  for (int i = 0; caps != -1 && i < 63; i++)
+    if (!(caps >> i & 1) && prctl(PR_CAPBSET_DROP, i, 0, 0, 0) < 0) break; // the kernel has no more
 }
 
 // own_stdio gives the user of the container its stdin, stdout and stderr, as
@@ -628,6 +648,10 @@ typedef struct {
   mount_t *mounts;
   int nmounts;
   int target; // kubectl debug --target: use the processes of this container, or -1
+  strv_t groups; // more groups of its processes, by number
+  long caps; // the capabilities that they can have at most, a bit each; -1: all
+  int no_new_privs, read_only; // read_only: the root file system
+  char *termination_log; // a file in the container, whose content comes with the exit
   // while it runs
   int prepared; // its mounts are there
   int pidns, mntns; // its namespaces, or -1: the ones of init
@@ -653,6 +677,7 @@ typedef struct {
 typedef struct {
   char *hostname, *ip, *gateway;
   strv_t start; // the containers that start at once, by index
+  strv_t sysctls; // name=value
   tmpfs_t *tmpfs; // emptyDir volumes in memory
   int ntmpfs;
   fs_t *fs;
@@ -709,6 +734,11 @@ static void ctr_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "console")) c->console = js_bool(j);
   else if (!strcmp(k, "target")) c->target = js_number(j);
   else if (!strcmp(k, "stream")) c->stream = js_bool(j);
+  else if (!strcmp(k, "groups")) js_strings(j, &c->groups);
+  else if (!strcmp(k, "caps")) c->caps = js_number(j);
+  else if (!strcmp(k, "noNewPrivs")) c->no_new_privs = js_bool(j);
+  else if (!strcmp(k, "readOnly")) c->read_only = js_bool(j);
+  else if (!strcmp(k, "terminationLog")) c->termination_log = js_string(j);
   else if (!strcmp(k, "mounts")) js_array(j, mount_item, c);
   else js_skip(j);
 }
@@ -717,6 +747,7 @@ static ctr_t *ctr_new(void) {
   ctr_t *c = xmalloc(sizeof(*c));
   memset(c, 0, sizeof(*c));
   c->target = c->pidns = c->mntns = -1;
+  c->caps = -1;
   c->proc.stdin_fd = c->proc.pty = c->proc.out[0] = c->proc.out[1] = -1;
   return c;
 }
@@ -771,6 +802,7 @@ static void pod_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "gateway")) p->gateway = js_string(j);
   else if (!strcmp(k, "containers")) js_array(j, ctr_item, NULL);
   else if (!strcmp(k, "start")) js_strings(j, &p->start);
+  else if (!strcmp(k, "sysctls")) js_strings(j, &p->sysctls);
   else if (!strcmp(k, "tmpfs")) js_array(j, tmpfs_item, p);
   else if (!strcmp(k, "fs")) js_array(j, fs_item, p);
   else if (!strcmp(k, "sharePID")) p->share_pid = js_bool(j);
@@ -848,11 +880,13 @@ static void ctr_kill(ctr_t *c, int sig) {
 // namespace from the one of init, with the root of the container as / and a
 // /proc of its PID namespace; kubectl exec joins that one. Returns an errno.
 static int mntns_enter(ctr_t *c, int exec) {
-  if (!isolated()) return !is_root(c) && (chroot(c->root) < 0 || chdir("/") < 0) ? errno : 0;
+  if (test_config) return !is_root(c) && (chroot(c->root) < 0 || chdir("/") < 0) ? errno : 0;
   if (exec) return setns(c->mntns, CLONE_NEWNS) < 0 || chdir("/") < 0 ? errno : 0;
   if (unshare(CLONE_NEWNS) < 0) return errno;
   if (!is_root(c) && (chdir(c->root) < 0 || mount(".", "/", NULL, MS_MOVE, NULL) < 0 || chroot(".") < 0 || chdir("/") < 0)) return errno;
-  if (umount2("/proc", MNT_DETACH) < 0 || mount("proc", "/proc", "proc", 0, NULL) < 0) return errno;
+  if (isolated() && (umount2("/proc", MNT_DETACH) < 0 || mount("proc", "/proc", "proc", 0, NULL) < 0)) return errno;
+  // only here: init still makes mount points for other containers
+  if (c->read_only && mount(NULL, "/", NULL, MS_REMOUNT | MS_BIND | MS_RDONLY, NULL) < 0) return errno;
   return 0;
 }
 
@@ -952,6 +986,9 @@ static int proc_start(proc_t *p, ctr_t *c, char **argv, int exec, int tty, int w
     if (path) {
       const char *dir = c->cwd && *c->cwd ? c->cwd : "/";
       if (cred.set) own_stdio(cred.uid);
+      for (int i = 0; i < c->groups.n; i++) add_group(&cred, atol(c->groups.v[i]));
+      restrict_caps(c->caps);
+      if (c->no_new_privs) prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
       if (cred.set && (setgroups(cred.ngroups, cred.groups) < 0 || setgid(cred.gid) < 0 || setuid(cred.uid) < 0)) {
         fail("%s", errtext(errno));
       } else if (chdir(dir) < 0) {
@@ -983,7 +1020,7 @@ static int proc_start(proc_t *p, ctr_t *c, char **argv, int exec, int tty, int w
     return -1;
   }
   p->pid = pid;
-  if (!exec && isolated()) ns_open(c, pid);
+  if (!exec && !test_config) ns_open(c, pid);
   if (p->stdin_fd >= 0) nonblock(p->stdin_fd);
   for (int i = 0; i < p->nout; i++) nonblock(p->out[i]);
   return 0;
@@ -1014,6 +1051,31 @@ static void mkdir_p(const char *dir) {
   mkdir(p, 0755);
 }
 
+// open_source opens what a mount shows. As with the kubelet, a subPath that
+// is not in its volume becomes a directory with the mode of the volume.
+static int open_source(const char *src) {
+  static const char volumes[] = "/.tabernetes/v/";
+  int fd = open(src, O_PATH | O_CLOEXEC);
+  if (fd >= 0 || errno != ENOENT || strncmp(src, volumes, sizeof(volumes) - 1)) return fd;
+  char p[4096];
+  struct stat vol;
+  snprintf(p, sizeof(p), "%s", src);
+  char *s = strchr(p + sizeof(volumes) - 1, '/');
+  if (!s) return -1;
+  *s = 0;
+  if (stat(p, &vol) < 0) return -1;
+  *s = '/';
+  do {
+    if ((s = strchr(s + 1, '/'))) *s = 0;
+    if (mkdir(p, 0700) == 0) {
+      (void)!chown(p, -1, vol.st_gid);
+      chmod(p, vol.st_mode & 07777);
+    }
+    if (s) *s = '/';
+  } while (s);
+  return open(src, O_PATH | O_CLOEXEC);
+}
+
 // prepare_child mounts what the container c sees, in a child of init that
 // went into the root of the container: a mount path may cross a symlink of
 // the image. The mounts are in the namespace of init and stay after the
@@ -1023,7 +1085,7 @@ static void mkdir_p(const char *dir) {
 static int prepare_child(ctr_t *c) {
   int dev = -1, *src = xmalloc((c->nmounts + 1) * sizeof(int));
   for (int i = 0; i < c->nmounts; i++) {
-    src[i] = open(c->mounts[i].src, O_PATH | O_CLOEXEC);
+    src[i] = open_source(c->mounts[i].src);
     if (src[i] < 0) return fail("open %s: %s", c->mounts[i].src, errtext(errno));
   }
   char via[64];
@@ -1064,6 +1126,38 @@ static int prepare_child(ctr_t *c) {
     if (m->ro && mount(NULL, m->dst, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY, NULL) < 0) return fail("mount %s read-only: %s", m->dst, errtext(errno));
   }
   return 0;
+}
+
+// The termination log is a file of the pod that init binds into the
+// container, a new one for each run.
+static void term_log_path(int i, char *path, size_t n) { snprintf(path, n, "/.tabernetes/t/%d", i); }
+
+static int term_log_new(ctr_t *c, int i) {
+  if (!c->termination_log || !*c->termination_log || test_config) return 0;
+  char path[64];
+  term_log_path(i, path, sizeof(path));
+  if (!c->prepared) {
+    mkdir_p("/.tabernetes/t");
+    c->mounts = xrealloc(c->mounts, (c->nmounts + 1) * sizeof(mount_t));
+    c->mounts[c->nmounts++] = (mount_t){.src = xstrdup(path), .dst = c->termination_log};
+  }
+  int f = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0666);
+  if (f < 0) return fail("open %s: %s", path, errtext(errno));
+  fchmod(f, 0666);
+  close(f);
+  return 0;
+}
+
+// term_log_read reads what the kubelet reads of it: the first 4 KiB.
+static size_t term_log_read(const ctr_t *c, int i, unsigned char *b, size_t n) {
+  if (!c->termination_log || !*c->termination_log || test_config) return 0;
+  char path[64];
+  term_log_path(i, path, sizeof(path));
+  int f = open(path, O_RDONLY | O_CLOEXEC);
+  if (f < 0) return 0;
+  ssize_t r = read(f, b, n);
+  close(f);
+  return r > 0 ? r : 0;
 }
 
 // ctr_prepare mounts the volumes and the system file systems of c, once.
@@ -1381,20 +1475,25 @@ static ssize_t read_output(proc_t *p, int i, char *b, size_t n) {
 
 static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+static void base64(char *line, const unsigned char *b, size_t n) {
+  size_t o = 0;
+  for (size_t i = 0; i < n; i += 3) {
+    uint32_t v = b[i] << 16 | (i + 1 < n ? b[i + 1] << 8 : 0) | (i + 2 < n ? b[i + 2] : 0);
+    line[o++] = b64[v >> 18 & 63];
+    line[o++] = b64[v >> 12 & 63];
+    line[o++] = i + 1 < n ? b64[v >> 6 & 63] : '=';
+    line[o++] = i + 2 < n ? b64[v & 63] : '=';
+  }
+  line[o] = 0;
+}
+
 // log_lines sends the output of container i as "log <i> <base64>" lines
 // to the page: the console is the log of one container only.
 static void log_lines(int idx, const unsigned char *b, size_t n) {
   static char line[4096];
   while (n > 0) {
-    size_t k = n < 2048 ? n : 2048, o = 0;
-    for (size_t i = 0; i < k; i += 3) {
-      uint32_t v = b[i] << 16 | (i + 1 < k ? b[i + 1] << 8 : 0) | (i + 2 < k ? b[i + 2] : 0);
-      line[o++] = b64[v >> 18 & 63];
-      line[o++] = b64[v >> 12 & 63];
-      line[o++] = i + 1 < k ? b64[v >> 6 & 63] : '=';
-      line[o++] = i + 2 < k ? b64[v & 63] : '=';
-    }
-    line[o] = 0;
+    size_t k = n < 2048 ? n : 2048;
+    base64(line, b, k);
     report("log %d %s", idx, line);
     b += k;
     n -= k;
@@ -1560,7 +1659,7 @@ static void ctr_start(int i) {
   c->started = c->exited = c->reported = c->stdin_closed = 0;
   int rows = c->tty ? 24 : 0, cols = c->tty ? 80 : 0;
   if (!c->args.n) fail("no command specified");
-  if (!c->args.n || ctr_prepare(c) < 0 || proc_start(&c->proc, c, c->args.v, 0, c->tty, c->stdin_, rows, cols) < 0) {
+  if (!c->args.n || term_log_new(c, i) < 0 || ctr_prepare(c) < 0 || proc_start(&c->proc, c, c->args.v, 0, c->tty, c->stdin_, rows, cols) < 0) {
     report("error %d %s", i, err_msg);
     report("exit %d 128", i);
     return;
@@ -1662,7 +1761,11 @@ static void loop(void) {
       ctr_t *c = ctrs[i];
       if (c->exited && !c->reported && (!attaches_left(c) || now - c->exit_at >= 500)) {
         // let kubectl attach see the end before the page stops the VM
-        report("exit %d %d", i, c->code);
+        static unsigned char message[TERM_LOG_MAX];
+        static char line[TERM_LOG_MAX / 3 * 4 + 8];
+        size_t len = term_log_read(c, i, message, sizeof(message));
+        base64(line, message, len);
+        report("exit %d %d%s%s", i, c->code, len ? " " : "", line);
         c->reported = 1;
       }
     }
@@ -2082,6 +2185,23 @@ static int stage0(void) {
 
 // ---- the pod ----
 
+// set_sysctl sets "name=value". Like runc, it takes the name with dots; a
+// slash in it stands for a dot in the name of a file.
+static int set_sysctl(const char *s) {
+  char path[256];
+  const char *value = strchr(s, '=');
+  if (!value) return fail("sysctl %s has no value", s);
+  snprintf(path, sizeof(path), "/proc/sys/%.*s", (int)(value - s), s);
+  for (char *p = path + strlen("/proc/sys/"); *p; p++) *p = *p == '.' ? '/' : *p == '/' ? '.' : *p;
+  int f = open(path, O_WRONLY | O_CLOEXEC);
+  if (f < 0) return fail("open %s: %s", path, errtext(errno));
+  value++;
+  ssize_t n = write(f, value, strlen(value));
+  int e = errno;
+  close(f);
+  return n < 0 ? fail("write %s: %s", path, errtext(e)) : 0;
+}
+
 static int setup_pod(void) {
   if (test_config) return load_config(test_config);
   if (!staged && mount_dev_proc_sys() < 0) return -1;
@@ -2094,6 +2214,8 @@ static int setup_pod(void) {
   // what the kubelet does for every pod; /etc/hosts and /etc/resolv.conf
   // come from the page (web/src/vmworker.js)
   if (pod.hostname && *pod.hostname) (void)!sethostname(pod.hostname, strlen(pod.hostname));
+  for (int i = 0; i < pod.sysctls.n; i++)
+    if (set_sysctl(pod.sysctls.v[i]) < 0) return -1;
   if (pod.gateway && *pod.gateway) {
     // The network of the page learns the MAC of eth0 from the first packet:
     // send one, so that port-forward finds the pod.

@@ -164,13 +164,15 @@ function volumeSpecs(volumes) {
   const stamp = `..${new Date().toISOString().replace(/[-:]/g, "_").replace("T", "_").replace("Z", "")}`;
   const specs = {};
   for (const [name, v] of Object.entries(volumes || {})) {
-    if (v.pv) { specs[name] = { store: volumeStore, name: v.pv }; continue; }
-    const spec = specs[name] = {};
+    if (v.pv) { specs[name] = { store: volumeStore, name: v.pv, group: v.fsGroup }; continue; }
+    const spec = specs[name] = { group: v.fsGroup };
     if (v.medium === "Memory") Object.assign(spec, { tmpfs: true, size: v.sizeLimit });
     if (!v.files) continue;
-    spec.files = { [stamp]: { directory: true }, "..data": { symlink: stamp } };
+    // with an fsGroup, the kubelet lets the group read them
+    const read = v.fsGroup === undefined ? 0 : 0o440;
+    spec.files = { [stamp]: { directory: true, gid: v.fsGroup }, "..data": { symlink: stamp } };
     for (const f of v.files) {
-      spec.files[`${stamp}/${f.path}`] = { data: f.data, mode: f.mode, gid: v.fsGroup };
+      spec.files[`${stamp}/${f.path}`] = { data: f.data, mode: f.mode | read, gid: v.fsGroup };
       const top = f.path.split("/")[0];
       spec.files[top] = { symlink: `..data/${top}` };
     }
@@ -208,10 +210,11 @@ function create(image, c, i) {
   return vm.create({
     image, index: i, target: c.target, name: c.name, entrypoint: c.command, args: c.args, env: c.env, cwd: c.workingDir, user: c.user,
     stdin: c.stdin, stdinOnce: c.stdinOnce, tty: c.tty, console: c.console, mounts: (c.mounts || []).map(mountOf),
+    groups: c.groups, capabilities: c.capabilities, noNewPrivileges: c.noNewPrivileges, readOnly: c.readOnly, terminationLog: c.terminationLog,
     onStart: () => post({ type: "started", i, memory: vm.stats().memory }),
-    onExit(code, message) {
+    onExit(code, message, log) {
       if (c.console) flushConsole();
-      post({ type: "exit", i, code, message });
+      post({ type: "exit", i, code, message, log });
     },
     onOutput(bytes) {
       const data = text.decode(bytes, { stream: true });
@@ -226,7 +229,7 @@ async function pullAll(containers, later) {
     const t0 = Date.now();
     try {
       const img = await pullImage(c.image, c.pullPolicy, () => post({ type: "pulling", i: c.index ?? i }), later);
-      post({ type: "pulled", i: c.index ?? i, present: img.present, size: img.size, imageID: img.digest, stopSignal: img.config.StopSignal, ms: Date.now() - t0 });
+      post({ type: "pulled", i: c.index ?? i, present: img.present, size: img.size, imageID: img.digest, stopSignal: img.config.StopSignal, user: img.config.User, ms: Date.now() - t0 });
       return img;
     } catch (e) {
       e.container = c.index ?? i;
@@ -299,7 +302,7 @@ async function start(m) {
   const files = { "etc/hosts": hostsFile(m) };
   if (m.resolvConf) files["etc/resolv.conf"] = m.resolvConf;
   v.configure({
-    hostname: m.hostname, ip: m.ip, gateway: m.gateway, sharePID: m.sharePID, files, volumes: volumeSpecs(cfg.volumes),
+    hostname: m.hostname, ip: m.ip, gateway: m.gateway, sharePID: m.sharePID, sysctls: m.sysctls, files, volumes: volumeSpecs(cfg.volumes),
     // the size of the root file system for df
     storage: m.ephemeralStorage || (await imageFSCapacity()),
   });

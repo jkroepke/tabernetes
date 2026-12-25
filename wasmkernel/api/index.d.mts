@@ -66,6 +66,8 @@ export interface MachineOptions {
   storage?: number;
   /** The containers see the processes of each other. Without it, the program of each is PID 1. */
   sharePID?: boolean;
+  /** Kernel parameters, as sysctl(8) names them: { "net.ipv4.ip_unprivileged_port_start": "0" } */
+  sysctls?: Record<string, string>;
 }
 
 export type FileSpec =
@@ -73,15 +75,16 @@ export type FileSpec =
   | Uint8Array
   | { data: string | Uint8Array; mode?: number; uid?: number; gid?: number }
   | { symlink: string }
-  | { directory: true; mode?: number };
+  | { directory: true; mode?: number; uid?: number; gid?: number };
 
-export type VolumeSpec =
+/** group: a volume whose files belong to this group, which may write them. */
+export type VolumeSpec = { group?: number } & (
   /** An empty directory, or one with these files. It ends with the machine. */
   | { files?: Record<string, FileSpec> }
   /** size: bytes */
   | { tmpfs: true; size?: number }
   /** Kept by a store of the worker (ServeOptions.volumes); name: its name there. */
-  | { store: string; name?: string };
+  | { store: string; name?: string });
 
 // ---- containers and processes ---------------------------------------------------------------
 
@@ -96,6 +99,14 @@ export interface ContainerOptions {
   cwd?: string;
   /** user[:group], names or numbers */
   user?: string;
+  /** More groups of its processes, beside those of /etc/group in the image. */
+  groups?: number[];
+  /** What root may do in it ("NET_ADMIN", "CAP_CHOWN"). Without it: everything. */
+  capabilities?: string[];
+  /** No program gets more rights than the one that starts it (setuid, sudo). */
+  noNewPrivileges?: boolean;
+  /** The root file system is read-only. The volumes, /dev and /proc are not. */
+  readOnly?: boolean;
   /** A terminal; stdout and stderr are one stream then. */
   tty?: boolean | TerminalSize;
   /** Without it, stdin is /dev/null. */

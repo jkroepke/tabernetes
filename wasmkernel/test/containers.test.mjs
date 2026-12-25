@@ -144,3 +144,49 @@ test("shareProcessNamespace", { skip, timeout: 60000 }, async (t) => {
   pod.line.send("kill 0 15");
   await pod.wait("exit", (l) => l === "exit 0 143");
 });
+
+test("groups, capabilities, no new privileges, a read-only root", { skip, timeout: 60000 }, async (t) => {
+  // CHOWN and NET_RAW
+  const pod = await start(t, [{ args: SLEEP, user: "1000:3000", groups: ["2000", "4000"], readOnly: true, noNewPrivs: true }, { args: SLEEP, caps: 2 ** 0 + 2 ** 13 }, { args: SLEEP }]);
+  const status = async (i) => Object.fromEntries((await exec(pod, i, "cat", "/proc/1/status")).out.split("\n").map((l) => l.split(/:\s*/)));
+  const a = await status(0), b = await status(1), c = await status(2);
+  assert.deepEqual([a.Groups.trim(), a.CapEff, a.NoNewPrivs], ["2000 3000 4000", "0000000000000000", "1"]);
+  assert.deepEqual([b.CapBnd, b.CapEff, b.NoNewPrivs], ["0000000000002001", "0000000000002001", "0"]);
+  assert.equal(c.CapEff, "000001ffffffffff");
+  // root is in the groups of /etc/group
+  assert.match((await exec(pod, 2, "id")).out, /^uid=0\(root\) gid=0\(root\) groups=0\(root\),10\(wheel\)$/m);
+  assert.equal((await exec(pod, 0, "id")).out.trim(), "uid=1000 gid=3000 groups=2000,3000,4000");
+  // kubectl exec has the same
+  assert.match((await exec(pod, 1, "grep", "CapEff", "/proc/self/status")).out, /0000000000002001/);
+  assert.match((await exec(pod, 1, "hostname", "x")).out, /not permitted/);
+  assert.match((await exec(pod, 0, "touch", "/tmp/x")).out, /Read-only file system/);
+  assert.equal((await exec(pod, 0, "sh", "-c", "echo x > /dev/shm/x && cat /dev/shm/x")).out, "x\n");
+  assert.equal((await exec(pod, 1, "touch", "/tmp/x")).code, 0);
+  // again after a restart
+  pod.line.send("kill 0 9");
+  await pod.wait("exit", (l) => l === "exit 0 137");
+  pod.control.length = 0;
+  pod.line.send("start 0");
+  await pod.wait("started again", (l) => l === "started 0");
+  assert.match((await exec(pod, 0, "touch", "/tmp/x")).out, /Read-only file system/);
+});
+
+test("the termination log comes with the exit, one for each container and run", { skip, timeout: 60000 }, async (t) => {
+  const terminationLog = "/dev/termination-log";
+  const args = (text) => ["sh", "-c", `cat ${terminationLog}; ls -l ${terminationLog}; [ -e /again ] || printf '${text}' > ${terminationLog}; touch /again; exit 4`];
+  const pod = await start(t, [{ args: args("one\\nmore"), terminationLog }, { args: args("two"), terminationLog, user: "1000" }, { args: SLEEP, terminationLog }]);
+  const message = async (i) => Buffer.from((await pod.wait(`exit ${i}`, (l) => l.startsWith(`exit ${i} `))).split(" ")[3] ?? "", "base64").toString();
+  assert.deepEqual([await message(0), await message(1)], ["one\nmore", "two"]);
+  assert.match(pod.console(), /^-rw-rw-rw-/m);
+  pod.control.length = 0;
+  pod.line.send("start 0");
+  assert.equal(await message(0), "");
+  assert.ok(pod.control.includes("exit 0 4"), pod.control.join("|"));
+  assert.equal((await exec(pod, 2, "sh", "-c", `echo x > ${terminationLog}; cat ${terminationLog}`)).out, "x\n");
+});
+
+test("sysctls", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP, user: "1000" }], { sysctls: ["net.ipv4.ip_unprivileged_port_start=0", "net.ipv4.ping_group_range=0 2147483647", "net.ipv4.conf.lo.forwarding=1"] });
+  assert.equal((await exec(pod, 0, "sh", "-c", "cd /proc/sys/net/ipv4; cat ip_unprivileged_port_start conf/lo/forwarding ping_group_range")).out, "0\n1\n0\t2147483647\n");
+  assert.equal((await exec(pod, 0, "timeout", "0.2", "nc", "-l", "-p", "80")).code, 143);
+});

@@ -444,9 +444,12 @@ func (n *tabNode) sync(pod *corev1.Pod) {
 		tp = n.newPod(pod)
 		n.pods[pod.UID] = tp
 		go tp.run()
-	} else if tp != nil && len(pod.Spec.EphemeralContainers) > 0 {
-		// kubectl debug adds ephemeral containers to a running pod
-		go tp.debug(pod)
+	} else if tp != nil {
+		if len(pod.Spec.EphemeralContainers) > 0 {
+			// kubectl debug adds ephemeral containers to a running pod
+			go tp.debug(pod)
+		}
+		tp.deadline(pod)
 	}
 	n.mu.Unlock()
 	if pod.DeletionTimestamp != nil {
@@ -594,6 +597,19 @@ func (b *logBuffer) since(i int) ([]logLine, int, <-chan struct{}) {
 	defer b.mu.Unlock()
 	j := min(max(i-b.dropped, 0), len(b.lines))
 	return append([]logLine(nil), b.lines[j:]...), b.dropped + len(b.lines), b.wake
+}
+
+// tail returns the last lines, at most n of them and size bytes.
+func (b *logBuffer) tail(n, size int) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var s strings.Builder
+	for _, l := range b.lines[max(0, len(b.lines)-n):] {
+		s.WriteString(l.text + "\n")
+	}
+	s.Write(b.part)
+	out := s.String()
+	return out[max(0, len(out)-size):]
 }
 
 var _ io.Writer = (*logBuffer)(nil)

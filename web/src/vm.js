@@ -182,7 +182,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
           case "started": on.started(m.i, m); warmSoon(); break;
           case "console": on.console(m.data); break;
           case "log": on.log(m.i, m.data); break;
-          case "exit": on.exit(m.i, m.code, m.message || ""); break;
+          case "exit": on.exit(m.i, m.code, m.message || "", m.log || ""); break;
           // without i: the pod (the VM) failed
           case "error": on.error(m.message, !!m.pull, !!m.never, m.i ?? -1); break;
           case "conn": {

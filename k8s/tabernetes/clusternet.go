@@ -146,6 +146,16 @@ func clusterNet(ctx context.Context) (*clusterCache, error) {
 	}
 }
 
+// clusterNetReady tells whether clusterNet returns at once.
+func clusterNetReady() bool {
+	select {
+	case <-clusterCacheDone:
+		return clusterCacheErr == nil
+	default:
+		return false
+	}
+}
+
 func (c *clusterCache) service(ns, name string) *corev1.Service {
 	o, ok, _ := c.svcs.GetByKey(ns + "/" + name)
 	if !ok {

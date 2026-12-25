@@ -136,7 +136,9 @@ The VM is the sandbox of the pod. PID 1 (`wasmkernel/init/init.c`, a static C
 program with musl) does what containerd and runc do: it mounts `/proc`, `/sys` and
 `/dev`, sets the hostname, and starts and stops the containers when the
 kubelet asks (`start <n>`, `kill <n> <signal>`). Each container gets the
-environment, working directory and user of its image and the pod.
+environment, working directory and user of its image and the pod, and the
+variables of the Services (`KUBERNETES_SERVICE_HOST` and so on), so a program
+that talks to the API server finds it.
 
 A pod with one container has its image as `/`. With more (init containers,
 sidecars, `kubectl debug`), each image is a root of its own under
@@ -160,6 +162,24 @@ The kubelet side (`k8s/tabernetes/vm.go`) runs the init containers in order,
 then the containers, and the probes (`k8s/tabernetes/probes.go`: startup,
 liveness, readiness with exec, httpGet, tcpSocket and gRPC).
 
+### securityContext
+
+init applies the security context like containerd and runc:
+
+- `runAsUser`, `runAsGroup`, `supplementalGroups` and `fsGroup`. The emptyDir
+  volumes belong to the `fsGroup`, and it can read ConfigMaps and Secrets.
+- `runAsNonRoot`: a container that would run as root does not start
+  (`CreateContainerConfigError`), with the message of the kubelet.
+- `capabilities`: a container gets the default set of containerd, changed by
+  `add` and `drop`. With `privileged: true` it gets all of them.
+- `readOnlyRootFilesystem` and `allowPrivilegeEscalation: false`.
+- `sysctls`, the ones that the kubelet calls safe. A pod with another one fails
+  with `SysctlForbidden`. As with containerd, a program needs no root to listen
+  on a port below 1024.
+
+`seccompProfile`, `appArmorProfile` and `seLinuxOptions` have no effect. A pod
+has a kernel of its own, so its programs share none with other pods.
+
 ## The end of a pod
 
 A deleted pod stops as on a node (`k8s/tabernetes/lifecycle.go`):
@@ -180,6 +200,12 @@ the pod is stopping already, and `--grace-period=0 --force` none.
 A container with a `postStart` hook counts as running once the hook is done, and
 the containers behind it in the pod start only then. A hook that fails ends the
 container (`FailedPostStartHook`), and its restart policy starts it again.
+
+What a container writes to `/dev/termination-log` (`terminationMessagePath`) is
+the message in its status, and with
+`terminationMessagePolicy: FallbackToLogsOnError` the end of its log is. A pod
+that runs longer than its `activeDeadlineSeconds` fails with
+`DeadlineExceeded`.
 
 ## exec, attach and port-forward
 

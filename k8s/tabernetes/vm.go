@@ -13,6 +13,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/kubernetes/pkg/securitycontext"
 	"k8s.io/utils/ptr"
 )
 
@@ -100,8 +101,10 @@ type podEvent struct {
 	run     int     // the run of ctr, for probes
 	code    int
 	msg     string
+	log     string // the termination message, for exit
 	size    int64
 	imageID string
+	user    string
 	pull    bool
 	never   bool
 	ok      bool
@@ -171,13 +174,29 @@ func (tp *tabPod) vmContainer(c *tabCtr, env []string) map[string]any {
 		"tty":        c.spec.TTY,
 		"console":    c == tp.main(),
 		"user":       tp.user(c),
-		"mounts":     tp.vmMounts(c),
+		"mounts":     tp.vmMounts(c, env),
+		// what the program may do (security.go)
+		"groups":          toAny(tp.groups()),
+		"noNewPrivileges": securitycontext.AddNoNewPrivileges(c.security()),
+		"readOnly":        ptr.Deref(c.security().ReadOnlyRootFilesystem, false),
+		"terminationLog":  c.spec.TerminationMessagePath,
+	}
+	if caps, ok := c.capabilities(); ok {
+		m["capabilities"] = strs(caps)
 	}
 	// kubectl debug --target: the debug container sees the processes of that one
 	if t := tp.container(c.target); c.target != "" && t != nil {
 		m["target"] = t.index
 	}
 	return m
+}
+
+func toAny(l []int64) []any {
+	out := make([]any, len(l))
+	for i, v := range l {
+		out[i] = v
+	}
+	return out
 }
 
 // startVM starts the VM of the pod with all of its init containers and
@@ -206,12 +225,18 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		containers = append(containers, tp.vmContainer(c, env))
 	}
 	// the first init container, or else the containers, up to the first one
-	// with a postStart hook (startFrom)
+	// with a postStart hook (startFrom). One with runAsNonRoot may wait for
+	// the user of its image, or not start at all (startCtr).
 	for _, c := range tp.ctrs {
 		if c.kind == ctrInit || c.kind == ctrRegular && len(tp.spec.InitContainers) == 0 {
-			start = append(start, c.index)
-			tp.newRun(c)
-			c.gen, c.pending = gen, true
+			c.gen = gen
+			if c.verifyNonRoot("") != nil {
+				c.held, c.imageUser = true, nil
+			} else {
+				start = append(start, c.index)
+				tp.newRun(c)
+				c.pending = true
+			}
 			if c.kind == ctrInit || c.hasPostStart() {
 				break
 			}
@@ -219,7 +244,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	}
 	tp.mu.Unlock()
 	opts := map[string]any{
-		"hostname": tp.hostname,
+		"hostname": tp.sandboxHostname(),
 		"ip":       tp.ip,
 		"gateway":  tp.n.gateway(),
 		"hosts":    tp.hostsFile(),
@@ -234,6 +259,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		"start":            start,
 		// the containers see the processes of each other
 		"sharePID": ptr.Deref(tp.spec.ShareProcessNamespace, false) || tp.spec.HostPID,
+		"sysctls":  tp.sysctls(),
 	}
 	if !pending {
 		opts["config"] = tp.configJS(cfg)
@@ -278,6 +304,14 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 	}
 }
 
+// jsText is v as a string, "" for undefined.
+func jsText(v js.Value) string {
+	if v.Type() != js.TypeString {
+		return ""
+	}
+	return v.String()
+}
+
 func (v *vmPod) callbacks() map[string]any {
 	tp := v.tp
 	post := func(e podEvent) {
@@ -303,7 +337,7 @@ func (v *vmPod) callbacks() map[string]any {
 	return map[string]any{
 		"pulling": fn(func(a []js.Value) { post(podEvent{kind: "pulling", i: a[0].Int()}) }),
 		"pulled": fn(func(a []js.Value) {
-			post(podEvent{kind: "pulled", i: a[0].Int(), imageID: a[1].Get("imageID").String(), size: int64(a[1].Get("size").Float()), msg: a[1].Get("stopSignal").String()})
+			post(podEvent{kind: "pulled", i: a[0].Int(), imageID: a[1].Get("imageID").String(), size: int64(a[1].Get("size").Float()), msg: a[1].Get("stopSignal").String(), user: jsText(a[1].Get("user"))})
 		}),
 		"started": fn(func(a []js.Value) {
 			post(podEvent{kind: "started", i: a[0].Int()})
@@ -321,7 +355,7 @@ func (v *vmPod) callbacks() map[string]any {
 			}
 		}),
 		"exit": fn(func(a []js.Value) {
-			post(podEvent{kind: "exit", i: a[0].Int(), code: a[1].Int(), msg: a[2].String()})
+			post(podEvent{kind: "exit", i: a[0].Int(), code: a[1].Int(), msg: a[2].String(), log: a[3].String()})
 		}),
 		// the pod opens a connection into the cluster network
 		"dial": fn(func(a []js.Value) {
@@ -493,9 +527,14 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				if c != nil && c.pull != nil {
 					v.ids[e.i] = e.imageID
 					tp.mu.Lock()
-					c.imageStop = parseSignal(e.msg)
+					c.imageStop, c.imageUser = parseSignal(e.msg), &e.user
+					held := c.held
+					c.held = false
 					tp.mu.Unlock()
-					c.pull.done(e.size)
+					c.pull.finish(e.size, c.verifyNonRoot(e.user) == nil)
+					if held {
+						tp.startCtr(v, c)
+					}
 				}
 			case "started":
 				if c == nil {
@@ -543,7 +582,11 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				tp.mu.Lock()
 				c.pending = false
 				ran := time.Since(c.runAt)
+				logs := c.logs
 				tp.mu.Unlock()
+				if e.msg == "" {
+					msg = c.terminationMessage(e.code, e.log, logs)
+				}
 				tp.setTerminated(c, e.code, reason, msg, restart)
 				tp.mu.Lock()
 				down, done := tp.down != nil, tp.settle()
@@ -595,7 +638,11 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				tp.newRun(c)
 				c.pending = true
 				tp.mu.Unlock()
-				env, err := tp.containerEnv(tp.ctx, c)
+				links, err := tp.serviceEnv(tp.ctx)
+				var env []string
+				if err == nil {
+					env, err = tp.containerEnv(tp.ctx, c, links)
+				}
 				if err != nil {
 					c.event(corev1.EventTypeWarning, "Failed", "Error: "+err.Error())
 					tp.setWaiting(c, "CreateContainerConfigError", err.Error())
@@ -674,6 +721,20 @@ func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 		return
 	}
 	c.gen = v.gen
+	if c.needsImageUser() && c.imageUser == nil {
+		c.held = true
+		tp.mu.Unlock()
+		return
+	}
+	if err := c.verifyNonRoot(ptr.Deref(c.imageUser, "")); err != nil {
+		tp.mu.Unlock()
+		c.event(corev1.EventTypeWarning, "Failed", "Error: "+err.Error())
+		tp.setWaiting(c, "CreateContainerConfigError", err.Error())
+		if c.kind == ctrRegular && c.hasPostStart() {
+			tp.startFrom(v, c)
+		}
+		return
+	}
 	tp.newRun(c)
 	c.pending = true
 	tp.mu.Unlock()

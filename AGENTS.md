@@ -132,8 +132,19 @@ that name.
   Secrets and the token are read once while the images pull (`resolveConfig`,
   the worker waits for the `config` message); a change does not reach a
   running pod. kubectl debug adds two mounts to the running kernel
-  (`add` in `vmworker.js`). Not there: `subPathExpr`, volume updates,
-  hostPath.
+  (`add` in `vmworker.js`). Not there: volume updates, hostPath.
+- **The fields of a pod that a container feels** (`security.go`,
+  2026-12-25): the tab left many out without a word: a pod with
+  `runAsNonRoot` ran as root, and a client in the cluster found no
+  `KUBERNETES_SERVICE_HOST`. Now Go works out what the kubelet and containerd
+  hand to runc (user, groups, the capabilities of containerd, no new
+  privileges, read-only root, sysctls), and init applies it in the child
+  before the exec. runAsNonRoot of an image without a `runAsUser` needs the
+  user in the config of the image: only then the start of the container waits
+  for its pull. The variables of the Services need a list of the Services, a
+  request that runs while the kernel boots and the image comes; the informer
+  answers it once the cluster network runs. Still without effect: seccomp,
+  AppArmor, SELinux, `imagePullSecrets`, hostPath.
 - **A PID namespace per container** (2026-12-25): init unshares it before the
   fork of the entrypoint and goes back to its own, and the entrypoint makes a
   mount namespace with its root as `/` and a new `/proc`. exec joins both

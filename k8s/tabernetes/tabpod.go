@@ -68,6 +68,12 @@ const (
 	backoffMax   = 5 * time.Minute
 )
 
+// unsupportedPod is the reason of a pod that the tab cannot run at all.
+const unsupportedPod = "UnsupportedPod"
+
+// sysctlForbidden is the reason of a pod with a sysctl that the kubelet refuses.
+const sysctlForbidden = "SysctlForbidden"
+
 type ctrKind int
 
 const (
@@ -104,6 +110,8 @@ type tabCtr struct {
 	up        bool          // its process runs in the VM
 	ended     chan struct{} // closed once the last run that was up ended
 	imageStop int           // the stop signal of the image, 0 for none
+	imageUser *string       // the user of the image, once it is there
+	held      bool          // it starts once imageUser is known
 }
 
 // tabPod is a pod on the tab node.
@@ -128,10 +136,12 @@ type tabPod struct {
 	reason  string // of the pod, when the tab cannot run it at all
 	message string
 	started metav1.Time
-	vmGen   int        // the run of the sandbox that starts now (claimVolume)
-	push    sync.Mutex // one status update at a time
-	down    *shutdown  // the containers end for good (lifecycle.go)
-	deleted bool       // the API object is about to go (terminate)
+	vmGen   int         // the run of the sandbox that starts now (claimVolume)
+	push    sync.Mutex  // one status update at a time
+	down    *shutdown   // the containers end for good (lifecycle.go)
+	deleted bool        // the API object is about to go (terminate)
+	expiry  *time.Timer // activeDeadlineSeconds (lifecycle.go)
+	expires *int64
 
 	// events of the VM and the probes for the loop of the pod (runVM)
 	evMu   sync.Mutex
@@ -181,7 +191,10 @@ func (n *tabNode) newPod(pod *corev1.Pod) *tabPod {
 		}
 	}
 	if webllm && (len(pod.Spec.Containers) != 1 || len(tp.ctrs) != 1) {
-		tp.phase, tp.reason, tp.message = corev1.PodFailed, "UnsupportedPod", "a pod with the language model of "+webllmRepo+" has exactly one container"
+		tp.phase, tp.reason, tp.message = corev1.PodFailed, unsupportedPod, "a pod with the language model of "+webllmRepo+" has exactly one container"
+	}
+	if err := verifySysctls(pod); err != nil {
+		tp.phase, tp.reason, tp.message = corev1.PodFailed, sysctlForbidden, "forbidden sysctl: "+err.Error()
 	}
 	tp.ignored = unsupportedVolumes(pod)
 	return tp
@@ -246,6 +259,7 @@ func (tp *tabPod) run() {
 	// the API server. Every update writes the state of the moment, so a
 	// late one does not undo a newer one (push orders them).
 	go tp.update()
+	tp.deadline(tp.pod)
 	if len(tp.ignored) > 0 {
 		tp.event(corev1.EventTypeWarning, "Unsupported", "the tab node has no "+strings.Join(tp.ignored, ", ")+"; the containers start without")
 	}
@@ -451,7 +465,10 @@ func (p *imagePull) fetching() {
 
 // done says that the download is complete, with its size if known. Without
 // a download, the image was already there.
-func (p *imagePull) done(size int64) {
+func (p *imagePull) done(size int64) { p.finish(size, true) }
+
+// finish is done; created tells whether the container was created from it.
+func (p *imagePull) finish(size int64, created bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.pulled {
@@ -465,7 +482,9 @@ func (p *imagePull) done(size int64) {
 	} else {
 		p.c.event(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Container image %q already present on machine and can be accessed by the pod", image))
 	}
-	p.c.event(corev1.EventTypeNormal, "Created", "Created container: "+p.c.spec.Name)
+	if created {
+		p.c.event(corev1.EventTypeNormal, "Created", "Created container: "+p.c.spec.Name)
+	}
 }
 
 // wasPulled reports whether the download was done.
@@ -568,6 +587,9 @@ func (tp *tabPod) settle() bool {
 		t := c.status.State.Terminated
 		failed = failed || t != nil && t.ExitCode != 0
 	}
+	if tp.reason != "" {
+		return true // the pod failed as a whole
+	}
 	tp.phase = corev1.PodSucceeded
 	if failed {
 		tp.phase = corev1.PodFailed
@@ -617,7 +639,7 @@ func (tp *tabPod) update() {
 		tp.mu.Lock()
 		phase, reason, message := tp.phase, tp.reason, tp.message
 		if (phase == corev1.PodSucceeded || phase == corev1.PodFailed) && slices.ContainsFunc(tp.ctrs, func(c *tabCtr) bool { return c.up && c.kind != ctrEphemeral }) {
-			phase = corev1.PodRunning // the sidecars still stop
+			phase, reason, message = corev1.PodRunning, "", "" // the containers still stop
 		}
 		var inits, regular, ephemeral []corev1.ContainerStatus
 		initialized, ready := true, true
@@ -648,7 +670,7 @@ func (tp *tabPod) update() {
 		s.HostIP, s.HostIPs = tp.n.ip, []corev1.HostIP{{IP: tp.n.ip}}
 		s.PodIP, s.PodIPs = tp.ip, []corev1.PodIP{{IP: tp.ip}}
 		s.StartTime = &tp.started
-		if phase != corev1.PodFailed || reason == "" {
+		if reason != unsupportedPod && reason != sysctlForbidden {
 			s.InitContainerStatuses, s.ContainerStatuses, s.EphemeralContainerStatuses = inits, regular, ephemeral
 		}
 		cond := func(b bool) corev1.ConditionStatus {
