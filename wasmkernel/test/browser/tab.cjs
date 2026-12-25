@@ -20,13 +20,13 @@ async function launch(profile) {
 /**
  * @param {object} o
  * @param {string} [o.url] of page.mjs
- * @param {"v86"|"wasm"} [o.runtime]
+ * @param {string} [o.query] of the URL ("old": page.mjs)
  * @param {string} [o.profile] a directory for a profile on disk (OPFS of an incognito context is in memory)
  * @param {(text: string) => void} [o.log] console of the page and its workers
  * @returns {Promise<object>} the tab: {page, sh(command), until(command, test), close()}; prompt: ms to the prompt
  */
 async function openTab(o = {}) {
-  const url = `${o.url ?? "http://127.0.0.1:8079"}/?runtime=${o.runtime ?? "v86"}`;
+  const url = `${o.url ?? "http://127.0.0.1:8079"}/${o.query ? "?" + o.query : ""}`;
   const { page, context, close } = await launch(o.profile);
   page.on("console", (m) => o.log?.(`[${m.type()}] ${m.text()}`));
   page.on("pageerror", (e) => o.log?.(`[pageerror] ${e.message}`));

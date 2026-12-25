@@ -1,7 +1,6 @@
-// The line between the host and the init of a pod (vm/init/init.c): /dev/hvc1 of the wasm
-// kernel (drivers/tty/hvc/hvc_wasm_pod.c), what ttyS1 is in the pod VM of v86. The host
-// sends lines ("go ...", "start 0", "kill 0 15") and gets lines ("ready", "started 0",
-// "exit 0 0", "log 1 <base64>", "fail ...").
+// The line between the host and the init of a pod (../init/init.c): /dev/hvc1 of the kernel
+// (drivers/tty/hvc/hvc_wasm_pod.c). The host sends lines ("go ...", "start 0", "kill 0 15")
+// and gets lines ("ready", "started 0", "exit 0 0", "log 1 <base64>", "fail ...").
 //
 // No Node.js API in here.
 

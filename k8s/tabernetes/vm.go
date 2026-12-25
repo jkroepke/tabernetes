@@ -13,19 +13,24 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// A container image on the tab node runs in v86 (https://github.com/copy/v86),
-// an x86 emulator that compiles x86 code to WebAssembly. The page pulls the
-// linux/386 variant of the image from a pull-through mirror of Docker Hub
-// (Docker Hub sends no CORS headers), unpacks the layers into the image store
-// of the browser and boots a small Linux kernel with them as its root file
-// system over 9p (web/src/vm.js, vmworker.js, layers.js, rootfs.js). The VM
-// is the sandbox of the pod: PID 1 of the VM (vm/init) starts and stops its
-// containers as runc would, on the command of the kubelet here. The console
-// of the VM is the log of the first container, port-forward reaches the
-// ports of the pod through the network card of the VM.
+// A container image on the tab node runs on a Linux kernel that is compiled
+// to WebAssembly (wasmkernel/), one per pod. The programs of the image,
+// linux/arm64, run on an emulated CPU; the kernel does not. The page pulls
+// the image from a pull-through mirror of Docker Hub (Docker Hub sends no CORS
+// headers), unpacks the layers into the image store of the browser and boots
+// the kernel with them as its root file system (web/src/vm.js, vmworker.js,
+// layers.js, podvm.js). This VM is the sandbox of the pod: its PID 1
+// (wasmkernel/init) starts and stops its containers as runc would, on the
+// command of the kubelet here. The console of the VM is the log of the first
+// container, port-forward reaches the ports of the pod through the network
+// card of the VM.
 
-// v86Pod is the VM of a pod.
-type v86Pod struct {
+// vmName is the container runtime of the images, in the runtime version of
+// the node and the container IDs.
+const vmName = "wasmkernel"
+
+// vmPod is the VM of a pod.
+type vmPod struct {
 	tp    *tabPod
 	gen   int      // the run of the sandbox; events of an old one are dropped
 	h     js.Value // the handle of vm.js start()
@@ -41,25 +46,19 @@ func (n *tabNode) hasVM() bool {
 	return n.host.Get("vm").Type() == js.TypeObject
 }
 
-// vmOption is a string of the options of host.vm (web/src/vm.js), or "".
-func (n *tabNode) vmOption(name string) string {
-	if !n.hasVM() {
-		return ""
-	}
-	if v := n.host.Get("vm").Get(name); v.Type() == js.TypeString {
-		return v.String()
-	}
-	return ""
+// vmUnsupported is why the browser runs no container images although the page
+// has the files: it lacks a feature that the kernel needs (web/src/vm.js).
+func (n *tabNode) vmUnsupported() string {
+	return n.host.Get("vm").Get("unsupported").String()
 }
 
-// vmName is the runtime of the container images of the tab: "v86", or
-// "wasmkernel" when the page chose the kernel compiled to WebAssembly
-// (wasmkernel/, web/src/wasmvm.js). The pods are the same for both.
-func (n *tabNode) vmName() string {
-	if r := n.vmOption("runtime"); r != "" {
-		return r
+// vmKernel is the version of the kernel of the pods, or "-" if the tab runs
+// no container images.
+func (n *tabNode) vmKernel() string {
+	if !n.hasVM() {
+		return "-"
 	}
-	return "v86"
+	return n.host.Get("vm").Get("version").String()
 }
 
 // vmRuntime is the container runtime of the node, as kubectl get nodes -o
@@ -68,29 +67,17 @@ func (n *tabNode) vmRuntime() string {
 	if !n.hasVM() {
 		return ""
 	}
-	return n.vmName() + "://" + n.host.Get("vm").Get("version").String()
+	return vmName + "://" + n.vmKernel()
 }
 
-// vmArch is the architecture of the node: the one of the images that its
-// runtime takes, if the runtime runs the kernel of the pods as WebAssembly
-// (linux/arm64). With v86 it stays "wasm": the node itself is the browser.
+// vmArch is the architecture of the node: the one of the images that it runs.
+// Without container images it is "wasm": the node itself is the browser.
 func (n *tabNode) vmArch() string {
-	if a := n.vmOption("arch"); a != "" {
-		return a
+	if !n.hasVM() {
+		return "wasm"
 	}
-	return "wasm"
+	return "arm64"
 }
-
-// vmKernel is the kernel of the pods where every pod has the same one that
-// runs as WebAssembly, else "-".
-func (n *tabNode) vmKernel() string {
-	if k := n.vmOption("kernelVersion"); k != "" {
-		return k
-	}
-	return "-"
-}
-
-func (v *v86Pod) runtime() string { return v.tp.n.vmName() }
 
 // gateway is the first address of the pod CIDR of the node, as a bridge
 // would have it.
@@ -187,11 +174,11 @@ func (tp *tabPod) vmContainer(c *tabCtr, env []string) map[string]any {
 
 // startVM starts the VM of the pod with all of its init containers and
 // containers; the first ones start at once.
-func (tp *tabPod) startVM(gen int) *v86Pod {
+func (tp *tabPod) startVM(gen int) *vmPod {
 	tp.mu.Lock()
 	tp.vmGen = gen
 	tp.mu.Unlock()
-	v := &v86Pod{tp: tp, gen: gen, ids: map[int]string{}}
+	v := &vmPod{tp: tp, gen: gen, ids: map[int]string{}}
 	host := tp.n.host.Get("vm")
 	cfg, pending := tp.localConfig()
 	var containers, start []any
@@ -255,7 +242,7 @@ func (tp *tabPod) startVM(gen int) *v86Pod {
 // resolveConfig reads the ConfigMaps and Secrets of the pod and asks for
 // its token while the images come, and hands them to the VM. It tries again
 // while one is missing, as the kubelet does.
-func (tp *tabPod) resolveConfig(v *v86Pod) {
+func (tp *tabPod) resolveConfig(v *vmPod) {
 	var last string
 	for tp.ctx.Err() == nil {
 		cfg, err := tp.apiConfig(tp.ctx)
@@ -279,7 +266,7 @@ func (tp *tabPod) resolveConfig(v *v86Pod) {
 	}
 }
 
-func (v *v86Pod) callbacks() map[string]any {
+func (v *vmPod) callbacks() map[string]any {
 	tp := v.tp
 	fn := func(f func(a []js.Value)) js.Func {
 		jf := js.FuncOf(func(_ js.Value, a []js.Value) any { f(a); return nil })
@@ -347,18 +334,18 @@ func (tp *tabPod) ctrAt(i int) *tabCtr {
 	return nil
 }
 
-func (v *v86Pod) command(line string) {
+func (v *vmPod) command(line string) {
 	if v.h.Type() == js.TypeObject {
 		v.h.Call("command", line)
 	}
 }
 
 // kill signals the processes of a container.
-func (v *v86Pod) kill(c *tabCtr, sig int) {
+func (v *vmPod) kill(c *tabCtr, sig int) {
 	v.command(fmt.Sprintf("kill %d %d", c.index, sig))
 }
 
-func (v *v86Pod) stop() {
+func (v *vmPod) stop() {
 	if v.stopped {
 		return
 	}
@@ -421,7 +408,7 @@ func (tp *tabPod) runVM() {
 
 // drive runs the containers of the pod in the VM v until the pod ends or
 // the VM fails.
-func (tp *tabPod) drive(v *v86Pod) (driveResult, *tabCtr, error) {
+func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 	var inits []*tabCtr
 	for _, c := range tp.ctrs {
 		if c.kind == ctrInit {
@@ -507,7 +494,7 @@ func (tp *tabPod) drive(v *v86Pod) (driveResult, *tabCtr, error) {
 				run := c.run
 				tp.mu.Unlock()
 				c.event(corev1.EventTypeNormal, "Started", "Started container "+c.spec.Name)
-				tp.setRunning(c, v.ids[c.index], v.runtime())
+				tp.setRunning(c, v.ids[c.index], vmName)
 				tp.startProbes(v, c, run)
 				if c.sidecar && c.spec.StartupProbe == nil {
 					advance(c)
@@ -617,7 +604,7 @@ func (tp *tabPod) drive(v *v86Pod) (driveResult, *tabCtr, error) {
 }
 
 // startCtr starts c in the VM.
-func (tp *tabPod) startCtr(v *v86Pod, c *tabCtr) {
+func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 	tp.mu.Lock()
 	tp.newRun(c)
 	c.pending = true
@@ -631,7 +618,7 @@ func (tp *tabPod) startCtr(v *v86Pod, c *tabCtr) {
 }
 
 // restartLater starts c again after its back-off, as CrashLoopBackOff.
-func (tp *tabPod) restartLater(v *v86Pod, c *tabCtr, ran time.Duration) {
+func (tp *tabPod) restartLater(v *vmPod, c *tabCtr, ran time.Duration) {
 	tp.mu.Lock()
 	// the kubelet forgets the back-off of a container that ran for 10 minutes
 	if c.backoff == 0 || ran > 10*time.Minute {
@@ -645,7 +632,7 @@ func (tp *tabPod) restartLater(v *v86Pod, c *tabCtr, ran time.Duration) {
 }
 
 // stopSidecars ends the sidecars once the containers are done.
-func (tp *tabPod) stopSidecars(v *v86Pod) {
+func (tp *tabPod) stopSidecars(v *vmPod) {
 	for _, c := range tp.ctrs {
 		tp.mu.Lock()
 		running := c.sidecar && c.status.State.Running != nil
@@ -679,11 +666,11 @@ func (tp *tabPod) debug(pod *corev1.Pod) {
 
 // dial opens a TCP connection to port of the pod, through the network card
 // of the VM.
-func (v *v86Pod) dial(port int32) (net.Conn, error) { return v.dialFrom(port, "") }
+func (v *vmPod) dial(port int32) (net.Conn, error) { return v.dialFrom(port, "") }
 
 // dialFrom is dial with a source address: another pod, or "" for the
 // gateway of the pod.
-func (v *v86Pod) dialFrom(port int32, src string) (net.Conn, error) {
+func (v *vmPod) dialFrom(port int32, src string) (net.Conn, error) {
 	if v.h.Type() != js.TypeObject {
 		return nil, errors.New("the container is not running")
 	}
@@ -711,7 +698,7 @@ func (v *v86Pod) dialFrom(port int32, src string) (net.Conn, error) {
 // cluster network (vmworker.js holds the SYN): it reaches the destination
 // first and then accepts it, else the pod gets a reset, as from a host
 // where nothing listens.
-func (v *v86Pod) outbound(id int, ip string, port int) {
+func (v *vmPod) outbound(id int, ip string, port int) {
 	ctx, cancel := context.WithTimeout(v.tp.ctx, 10*time.Second)
 	defer cancel()
 	dst, err := dialFromPod(ctx, v.tp.ip, ip, port)
@@ -732,7 +719,7 @@ func (v *v86Pod) outbound(id int, ip string, port int) {
 }
 
 // resolve answers a DNS query of the pod (clusternet.go).
-func (v *v86Pod) resolve(query []byte, reply js.Value) {
+func (v *vmPod) resolve(query []byte, reply js.Value) {
 	ctx, cancel := context.WithTimeout(v.tp.ctx, 5*time.Second)
 	defer cancel()
 	if !dnsAllowed(ctx, v.tp.ip) {

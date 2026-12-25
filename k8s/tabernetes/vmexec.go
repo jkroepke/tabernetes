@@ -17,8 +17,8 @@ import (
 	utilexec "k8s.io/utils/exec"
 )
 
-// kubectl exec and attach for a pod in v86. Init of the VM listens on
-// vmExecPort (vm/init/init.c), and the kubelet connects to it through the
+// kubectl exec and attach for a pod in a VM. Its init listens on
+// vmExecPort (wasmkernel/init/init.c), and the kubelet connects to it through the
 // network card of the VM, as port-forward does. The kubelet sends one line of
 // JSON, then both sides send frames: one byte type, four bytes big-endian
 // length, the payload.
@@ -42,12 +42,12 @@ const (
 )
 
 // exec runs cmd in the container c (probes).
-func (v *v86Pod) exec(ctx context.Context, c *tabCtr, cmd []string, in io.Reader, out, errOut io.Writer) error {
+func (v *vmPod) exec(ctx context.Context, c *tabCtr, cmd []string, in io.Reader, out, errOut io.Writer) error {
 	return v.stream(ctx, c, false, cmd, in, out, errOut, false, nil)
 }
 
 // stream runs cmd in the container c, or attaches to its main process.
-func (v *v86Pod) stream(ctx context.Context, c *tabCtr, attach bool, cmd []string, in io.Reader, out, errOut io.Writer, tty bool, resize <-chan remotecommand.TerminalSize) error {
+func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach bool, cmd []string, in io.Reader, out, errOut io.Writer, tty bool, resize <-chan remotecommand.TerminalSize) error {
 	conn, err := v.dial(vmExecPort)
 	if err != nil {
 		return fmt.Errorf("failed to connect to the container: %w", err)

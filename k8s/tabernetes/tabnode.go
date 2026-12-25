@@ -37,9 +37,9 @@ import (
 // tabkubelet.go) runs in the same Go as the control plane, in the shared
 // worker or in the tab. It runs huggingface.co/mlc-ai/<model> as a language
 // model on the GPU with WebGPU (webllm.go; the tab provides host.gpu,
-// web/src/gpu.js), and every other image as a container: the linux/386
-// variant of the image boots in v86, an x86 emulator (v86.go; the tab
-// provides host.vm, web/src/vm.js).
+// web/src/gpu.js), and every other image as a container: its linux/arm64
+// variant runs on a Linux kernel in WebAssembly (vm.go; the tab provides
+// host.vm, web/src/vm.js).
 //
 // The node has the taint tabernetes.dev/tab with PreferNoSchedule: a pod
 // goes to a node from join if there is one, and to the tab if not. Its label

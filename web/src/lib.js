@@ -11,7 +11,7 @@ import { joinNodes } from "./join.js";
 import { proxyBuiltins } from "./proxy.js";
 import { vncBuiltins } from "./vnc.js";
 import { connectCluster } from "./tabs.js";
-import { preload } from "./vm.js";
+import { preload, unsupported } from "./vm.js";
 
 // The files of the assets directory, by the names of the options.
 export const assetFiles = Object.freeze({
@@ -76,6 +76,7 @@ export function start(element, options, url, size = 0) {
     gpu: url("gpuWorker"),
     vm: vm ? {
       version: KERNEL_VERSION,
+      unsupported,
       workerURL: vm,
       kernelURL: url("vmKernel"),
       cpuURL: url("vmCPU"),

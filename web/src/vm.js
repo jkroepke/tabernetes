@@ -120,7 +120,7 @@ export function takeWorker(url) {
 
 // spawn starts the worker. In the shared worker it is a worker of the tab
 // (bridge.js), since a shared worker cannot start workers.
-export function vmAPI({ version, workerURL, kernelURL, cpuURL, initURL, registry, spawn }) {
+export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, initURL, registry, spawn }) {
   const abs = (u) => new URL(u, location.href).href;
   const files = { kernelURL: abs(kernelURL), cpuURL: abs(cpuURL), initURL: abs(initURL) };
   const newWorker = () => (spawn || takeWorker)(abs(workerURL));

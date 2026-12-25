@@ -3,3 +3,4 @@
 !cpu/Cargo.lock
 !cpu/.cargo
 !cpu/src
+!init

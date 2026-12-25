@@ -1,15 +1,14 @@
-// init is PID 1 of a pod that runs in v86 on a tab node
-// (k8s/tabernetes/v86.go). It is plain C with one poll loop and no threads:
-// the Go version was 40 times bigger, used 3.7 MiB of the RAM of the pod and
-// made every saved VM state 6 MB larger.
+// init is PID 1 of a pod on a tab node (k8s/tabernetes/vm.go). It is plain C
+// with one poll loop and no threads: a Go version was 40 times bigger and
+// used 3.7 MiB of the RAM of the pod.
 //
 // The kernel starts it as /init of an initramfs, where it waits for the pod
-// (stage0): the page may save the VM at that point and restore it for later
-// pods (web/src/vmworker.js). The page then sends "go <unix time in ms>
-// <random bytes in hex>" on ttyS1. A restored VM has the clock and the random
-// numbers of the saved one, so init sets both first. Then it mounts the root
-// file system of the pod (9p in v86, tabfs on the wasm kernel), with the pod
-// as /.tabernetes/config.json, sets up eth0 and makes it the root.
+// (stage0): the page boots the VM of the next pod ahead of time
+// (web/src/vmworker.js). The page then sends "go <unix time in ms> <random
+// bytes in hex>" on the control line, /dev/hvc1. init sets the clock and
+// mixes the bytes into the random numbers. Then it mounts the root file
+// system of the pod (tabfs), with the pod as /.tabernetes/config.json, sets
+// up eth0 and makes it the root.
 //
 // The VM is the sandbox of the pod, and init is what containerd and runc are
 // for its containers. A pod with one container has the image as its root; a
@@ -21,21 +20,21 @@
 // The page puts /etc/hosts and /etc/resolv.conf into each root, as the
 // kubelet does.
 //
-// The page starts and stops the containers with lines on ttyS1:
+// The page starts and stops the containers with lines on the control line:
 //   start <n>          start container n (again, after it exited)
 //   kill <n> <signal>  signal the processes of container n
 //   add <path>         add a container from a JSON file (kubectl debug)
-// init answers on ttyS1:
+// init answers:
 //   started <n>        the entrypoint of container n runs
 //   error <n> <msg>    it did not start (before "exit <n> 128")
 //   exit <n> <code>    it ended
 //   log <n> <base64>   output of a container that is not on the console
 //   fail <msg>         the pod cannot run
-// The console (ttyS0) is stdout and stderr of the container with "console"
+// The console (/dev/hvc0) is stdout and stderr of the container with "console"
 // (the first one), and the messages of the kernel.
 //
 // kubectl exec and attach come in over the network: the kubelet connects to
-// port 60250 and sends one line of JSON (k8s/tabernetes/v86exec.go). After
+// port 60250 and sends one line of JSON (k8s/tabernetes/vmexec.go). After
 // that, both sides send frames: one byte type, four bytes big-endian length,
 // the payload.
 
@@ -73,15 +72,16 @@
 #define EXEC_PORT 60250
 
 // Set by TABERNETES_INIT_TEST: run as a normal process on the host, for the
-// tests in vm/test. Then init does not mount anything, reads the config from
+// tests in ../test/init.test.mjs. Then init does not mount anything, reads the config from
 // the path in that variable and reports on stdout.
 static const char *test_config;
 static int exec_port = EXEC_PORT;
 #define NEW_ROOT "/newroot"
-// The tag of the 9p device with the root file system. The page names it
-// (MOUNT_TAG in web/src/kernelboot.js), so that / shows up as "overlay" in
-// df and /proc/mounts, like in a container of containerd or Docker.
+// The source of the root file system: / shows up as "overlay" in df and
+// /proc/mounts, like in a container of containerd or Docker.
 #define ROOT_TAG "overlay"
+// The line to the page: the second terminal of the host (wasmkernel/host/podline.mjs)
+#define CONTROL "/dev/hvc1"
 #define DEFAULT_PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // frames to the VM
@@ -95,21 +95,7 @@ enum { OUT_STDOUT = 1, OUT_STDERR = 2, OUT_EXIT = 3, OUT_ERROR = 4, OUT_STDIN_AC
 #define ATTACH_MAX_BUFFER (8 << 20)
 #define EXEC_HIGH_WATER (256 << 10)
 
-static int control = -1; // ttyS1
-
-// The kernel of the pod is the i386 kernel in v86 (the line to the page is
-// the second serial port, the root file system comes over virtio), or Linux
-// compiled to WebAssembly (wasmkernel/: a second terminal of the host, and
-// tabfs, a file system of that kernel).
-static int wasm_kernel(void) {
-  static int is = -1;
-  if (is < 0) is = access("/dev/ttyS1", F_OK) < 0 && access("/dev/hvc1", F_OK) == 0;
-  return is;
-}
-
-static int open_control(void) {
-  return open(wasm_kernel() ? "/dev/hvc1" : "/dev/ttyS1", O_RDWR | O_CLOEXEC);
-}
+static int control = -1; // CONTROL
 
 static void report(const char *fmt, ...) {
   if (control < 0) return;
@@ -630,7 +616,7 @@ typedef struct {
   strv_t args, env;
   char *cwd, *user;
   int stdin_, stdin_once, tty;
-  int console; // its output is the console (ttyS0), else "log" lines on ttyS1
+  int console; // its output is the console, else "log" lines on CONTROL
   mount_t *mounts;
   int nmounts;
   // while it runs
@@ -1292,8 +1278,8 @@ static ssize_t read_output(proc_t *p, int i, char *b, size_t n) {
 
 static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-// log_lines sends the output of container i as "log <i> <base64>" lines on
-// ttyS1: the console (ttyS0) is the log of one container only.
+// log_lines sends the output of container i as "log <i> <base64>" lines
+// to the page: the console is the log of one container only.
 static void log_lines(int idx, const unsigned char *b, size_t n) {
   static char line[4096];
   while (n > 0) {
@@ -1468,19 +1454,17 @@ static void ctr_start(int i) {
   report("started %d", i);
 }
 
-// mount_host mounts a file system of the host (tabfs of the wasm kernel).
+// mount_host mounts a file system of the host (wasmkernel/host/tabfs.mjs).
 static int mount_host(const char *path, const char *options) {
   mkdir_p(path);
   if (mount(ROOT_TAG, path, "tabfs", 0, options) < 0) return fail("mount %s (%s): %s", path, options, errtext(errno));
   return 0;
 }
 
-// command runs a line of the page on ttyS1: "start <i>", "kill <i>
-// <signal>", "add <path>" (kubectl debug: a container in a file), "mount
-// <options> <path>" (the wasm kernel: the image of that container), "sync"
-// (the page writes the persistent volumes back and needs the data that the
-// page cache still holds: 9p with cache=loose writes back after ~30 s, and
-// tabfs hands the tree of a volume to the host at a sync).
+// command runs a line of the page: "start <i>", "kill <i> <signal>", "add
+// <path>" (kubectl debug: a container in a file), "mount <options> <path>"
+// (the image of that container), "sync" (the page writes the persistent
+// volumes back: tabfs hands the tree of a volume to the host at a sync).
 static void command(char *line) {
   int i, sig;
   char path[512], options[128];
@@ -1630,12 +1614,11 @@ static void loop(void) {
 // ---- warm ----
 
 // The page sends "warm" instead of "go" to a VM that it throws away
-// afterwards (web/src/vmworker.js). A restored VM has run nothing when its
-// pod starts, and the browser optimises the code of the emulator only after
-// it ran for a while. That code is shared by all pods of a tab: the first
-// pod of a tab ran on slow code. The work here is what the start of a
-// program does: fork, exec, page faults, files, pipes, TCP over loopback
-// and a loop that the JIT of the emulator compiles.
+// afterwards (web/src/vmworker.js). The browser optimises the code of the
+// kernel and the CPU only after it ran for a while, and that code is shared
+// by all pods of a tab: the first pod of a tab ran on slow code. The work
+// here is what the start of a program does: fork, exec, page faults, files,
+// pipes, TCP over loopback and a loop that the JIT of the CPU compiles.
 
 #ifndef WARM_CHILDREN
 #define WARM_CHILDREN 2
@@ -1809,15 +1792,14 @@ static int add_entropy(const char *hex) {
   if (n > sizeof(info.buf)) n = sizeof(info.buf);
   for (size_t i = 0; i < n; i++) {
     unsigned v;
-    if (sscanf(hex + 2 * i, "%2x", &v) != 1) return fail("ttyS1: seed: invalid hex");
+    if (sscanf(hex + 2 * i, "%2x", &v) != 1) return fail(CONTROL ": seed: invalid hex");
     info.buf[i] = v;
   }
   info.entropy_count = n * 8;
   info.buf_size = n;
   int fd = open("/dev/urandom", O_WRONLY | O_CLOEXEC);
   if (fd < 0) return fail("open /dev/urandom: %s", errtext(errno));
-  // mix the seed of the page in and reseed, so that two pods from the same
-  // state differ
+  // mix the seed of the page in and reseed: the kernel has no other source
   int rc = ioctl(fd, RNDADDENTROPY, &info);
   if (rc == 0) rc = ioctl(fd, RNDRESEEDCRNG, 0);
   int e = errno;
@@ -1892,30 +1874,27 @@ out:
 
 static int stage0(void) {
   if (mount_dev_proc_sys() < 0) return -1;
-  int tty = open_control();
-  if (tty < 0) return fail("open /dev/ttyS1: %s", errtext(errno));
+  int tty = open(CONTROL, O_RDWR | O_CLOEXEC);
+  if (tty < 0) return fail("open " CONTROL ": %s", errtext(errno));
   struct termios t;
   if (tcgetattr(tty, &t) == 0) {
     t.c_lflag &= ~(ECHO | ECHONL);
     tcsetattr(tty, TCSANOW, &t);
   }
   control = tty;
-  // eth0 fills its receive queue (1024 buffers) when it comes up: 0.8
-  // million instructions, a third of the start of a pod after "go". Done
-  // here, it is in the saved VM. The address comes with the pod.
+  // The devices come up here, before "go": the address comes with the pod.
   int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
   if (s < 0) return fail("socket: %s", errtext(errno));
   int up = if_up(s, "lo") < 0 || if_up(s, "eth0") < 0 ? -1 : 0;
   close(s);
   if (up < 0) return -1;
   report("ready");
-  // The page saves the VM here, while init waits for the line.
   char line[1024];
   size_t n = 0;
   for (;;) {
     ssize_t r = read(tty, line + n, sizeof(line) - 1 - n);
     if (r < 0 && errno == EINTR) continue;
-    if (r <= 0) return fail("read ttyS1: %s", r < 0 ? errtext(errno) : "EOF");
+    if (r <= 0) return fail("read " CONTROL ": %s", r < 0 ? errtext(errno) : "EOF");
     n += r;
     if (n >= 5 && !memcmp(line, "warm\n", 5)) {
       // a VM that the page throws away: see warm
@@ -1928,24 +1907,15 @@ static int stage0(void) {
   line[n] = 0;
   long long ms;
   char seed[600];
-  if (sscanf(line, "go %lld %599s", &ms, seed) != 2) return fail("ttyS1: unexpected \"%s\"", line);
+  if (sscanf(line, "go %lld %599s", &ms, seed) != 2) return fail(CONTROL ": unexpected \"%s\"", line);
   struct timeval tv = {.tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000};
   if (settimeofday(&tv, NULL) < 0) return fail("settimeofday: %s", errtext(errno));
   if (add_entropy(seed) < 0) return -1;
 
   mkdir(NEW_ROOT, 0755);
-  if (wasm_kernel()) {
-    // tabfs: the metadata of the image is in the kernel, only file data
-    // comes from the host
-    if (mount(ROOT_TAG, NEW_ROOT, "tabfs", 0, "index=0") < 0) return fail("mount tabfs: %s", errtext(errno));
-  } else {
-    // cache=loose: only the guest changes the files, it may keep them.
-    // ignoreqv: v86 sends version 0 in the qid of every file, and Linux reads
-    // and writes such files without the page cache, one 9p request per read
-    // call. With the page cache, a file is read once and with readahead.
-    const char *opts = "trans=virtio,version=9p2000.L,cache=loose,ignoreqv,msize=262144";
-    if (mount(ROOT_TAG, NEW_ROOT, "9p", 0, opts) < 0) return fail("mount 9p: %s", errtext(errno));
-  }
+  // tabfs: the metadata of the image is in the kernel, only file data comes
+  // from the host
+  if (mount(ROOT_TAG, NEW_ROOT, "tabfs", 0, "index=0") < 0) return fail("mount tabfs: %s", errtext(errno));
   if (load_config(NEW_ROOT "/.tabernetes/config.json") < 0) return -1;
   if (setup_network(pod.ip, pod.gateway) < 0) return -1;
   // /dev (with /dev/pts and /dev/shm), /proc and /sys move into the root of
@@ -2035,7 +2005,7 @@ int main(int argc, char **argv) {
   } else if (argv[0] && !strcmp(argv[0], "warm")) return warm_child();
   else if (getpid() == 1 && !strcmp(argv[0], "/init")) ok = stage0() == 0;
   else {
-    control = open_control();
+    control = open(CONTROL, O_RDWR | O_CLOEXEC);
     ok = 1;
   }
   if (control_in < 0) control_in = control;
@@ -2051,8 +2021,7 @@ int main(int argc, char **argv) {
     start_exec_server();
     for (int i = 0; i < pod.start.n; i++) ctr_start(atoi(pod.start.v[i]));
   }
-  // The page ends the VM. PID 1 must not exit (the kernel panics), and the
-  // kernel cannot power off without ACPI: it would say so in the log.
+  // The page ends the VM. PID 1 must not exit: the kernel panics.
   loop();
   return 0;
 }

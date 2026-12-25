@@ -166,7 +166,7 @@ func (e executor) ExecInContainer(ctx context.Context, _, _, name string, cmd []
 	}
 	ctx, cancel := e.podContext(ctx)
 	defer cancel()
-	if v, ok := w.(*v86Pod); ok {
+	if v, ok := w.(*vmPod); ok {
 		return v.stream(ctx, c, false, cmd, in, out, errOut, tty, resize)
 	}
 	wl, ok := w.(workload)
@@ -288,13 +288,13 @@ func (e executor) podContext(ctx context.Context) (context.Context, context.Canc
 }
 
 // AttachContainer connects kubectl attach to the main process of a container
-// image (v86). The other workloads have none.
+// image. The other workloads have none.
 func (e executor) AttachContainer(ctx context.Context, _, _, name string, in io.Reader, out, errOut io.WriteCloser, tty bool, resize <-chan remotecommand.TerminalSize) error {
 	w, c, err := e.target(name)
 	if err != nil {
 		return err
 	}
-	s, ok := w.(*v86Pod)
+	s, ok := w.(*vmPod)
 	if !ok {
 		return errors.New("this workload has no process to attach to: use kubectl exec or kubectl logs")
 	}

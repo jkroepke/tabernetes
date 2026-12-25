@@ -1,4 +1,4 @@
-// Small loops that measure the kernel, the same source for linux/arm64 and linux/386
+// Small loops that measure the kernel, for linux/arm64
 // (static, musl): kbench <what> <n>
 #define _GNU_SOURCE
 #include <stdint.h>
@@ -23,9 +23,6 @@ int main(int argc, char **argv)
       register long x8 __asm__("x8") = SYS_getpid;
       register long x0 __asm__("x0");
       __asm__ volatile("svc 0" : "=r"(x0) : "r"(x8) : "memory");
-#elif defined(__i386__)
-      long r;
-      __asm__ volatile("int $0x80" : "=a"(r) : "a"(SYS_getpid) : "memory");
 #else
       syscall(SYS_getpid);
 #endif

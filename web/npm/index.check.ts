@@ -4,7 +4,7 @@ import { assetFiles, createCluster, type ClusterOptions, type ExecResult, type J
 const options: ClusterOptions = {
   assets: new URL("/tabernetes/", location.href),
   registry: "https://registry.example.com",
-  files: { vmJit: false },
+  files: { css: false },
   builtins: { hi: (args, { write }) => { write(args.join(" ")); return 0; } },
 };
 const cluster = createCluster(document.body, options);

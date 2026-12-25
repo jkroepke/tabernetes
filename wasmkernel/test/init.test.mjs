@@ -1,9 +1,9 @@
-// Tests of vm/init on the host (Linux only): init runs as a normal process
+// Tests of ../init on the host (Linux only): init runs as a normal process
 // with TABERNETES_INIT_TEST, so it mounts nothing and takes the config from
 // a file. The tests talk the exec protocol of the kubelet
-// (k8s/tabernetes/v86exec.go) to it over TCP.
+// (k8s/tabernetes/vmexec.go) to it over TCP.
 //
-//   node --test vm/test
+//   node --test wasmkernel/test/init.test.mjs
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";

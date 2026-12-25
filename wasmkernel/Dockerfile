@@ -1,7 +1,7 @@
-# What a pod of the runtime "wasm" is made of (README.md): the kernel, the CPU
-# of its programs and PID 1.
+# What the VM of a pod is made of (README.md): the kernel, the CPU of its
+# programs and PID 1.
 #
-#   docker build --build-context init=vm/init --output type=local,dest=out wasmkernel
+#   docker build --output type=local,dest=out wasmkernel
 #
 # writes vmlinux.wasm, a64-cpu.wasm, init and licenses/ to out/ (mise run
 # wasmkernel: to wasmkernel/dist/).
@@ -30,12 +30,12 @@ RUN cargo build --release --locked \
   && mkdir /out \
   && cp target/wasm32-unknown-unknown/release/a64_cpu.wasm /out/a64-cpu.wasm
 
-# PID 1, the same source as in v86 (vm/Dockerfile)
+# PID 1 (init/)
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS init-build
 # renovate: pypi=ziglang
 ARG ZIG_VERSION=0.17.1
 RUN pip install --no-cache-dir "ziglang==${ZIG_VERSION}"
-COPY --from=init init.c /src/init.c
+COPY init/init.c /src/init.c
 RUN mkdir /out \
   && python -m ziglang cc -target aarch64-linux-musl -static -Os -s -Wall -Wextra -Werror -o /out/init /src/init.c
 

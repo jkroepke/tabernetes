@@ -51,7 +51,7 @@ spec:
     metadata:
       labels: {app: kubedoom}
     spec:
-      # the tab nodes run images only for linux/386, and slowly
+      # not on a tab node: too slow there for a game
       nodeSelector: {kubernetes.io/os: linux}
       serviceAccountName: kubedoom
       containers:

@@ -1,20 +1,16 @@
 #!/usr/bin/env node
-// The wasm kernel (64-bit, linux/arm64 user programs on a64-cpu.wasm) against the pod VM of
-// today (the i386 kernel of tabernetes in full-system v86), with
-// the same initramfs: a static busybox and
+// The kernel and the CPU in small steps, with an initramfs of a static busybox and
 // user/kbench.c. Node.js 24+.
 //
-//   bench.mjs [rounds]              alternating rounds in new processes, prints medians
-//   bench.mjs one a64|v86      one run, prints JSON
+//   bench.mjs [rounds] [dist ...]   alternating rounds in new processes, prints medians
+//   bench.mjs one <dist>            one run, prints JSON
+//
+// dist: a directory with vmlinux.wasm and a64-cpu.wasm (default WASMKERNEL_DIST or ../dist);
+// several are compared.
 //
 // BUSYBOX          static linux/arm64 busybox
-// BUSYBOX_386      static linux/386 busybox (side v86)
-// WASMKERNEL_DIST  directory with vmlinux.wasm and a64-cpu.wasm (default ../dist)
-// V86_DIR          checkout of jkroepke/v86 with build/v86.wasm, build/libv86.mjs
-// VMLINUX          vmlinux of a tabernetes release (vm/vmlinux of tabernetes.tar.gz; side v86)
 // ZIG              the cross compiler of kbench.c (default "python3 -m ziglang")
-// BENCH_KERNEL=1  only the steps that measure the kernel (one side: print JSON and compare by hand)
-// A side without its files is left out.
+// BENCH_KERNEL=1  only the steps that measure the kernel
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,8 +19,6 @@ import { cpio } from "../host/cpio.mjs";
 
 const here = import.meta.dirname;
 const env = process.env;
-const dist = env.WASMKERNEL_DIST ?? path.join(here, "../dist");
-const v86dir = env.V86_DIR;
 const MEMORY = 256 << 20;
 const N = { getpid: 1_000_000, fork: 300, fault: 102_400, pipe: 20_000, mmap: 100_000, work: 30_000_000 };
 
@@ -53,16 +47,16 @@ echo @gzip
 echo @end
 `;
 
-function initramfs(arch) {
+function initramfs() {
   const prog = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wkbench-")), "kbench");
   const [zig, ...args] = (env.ZIG || "python3 -m ziglang").split(" ");
-  execFileSync(zig, [...args, "cc", "-target", arch === "arm64" ? "aarch64-linux-musl" : "x86-linux-musl", "-O2", "-static", "-s",
+  execFileSync(zig, [...args, "cc", "-target", "aarch64-linux-musl", "-O2", "-static", "-s",
     "-o", prog, path.join(here, "user/kbench.c")], { stdio: ["ignore", "ignore", "inherit"] });
   return cpio([
     ...["bin", "dev", "proc", "sys", "tmp"].map((name) => ({ name, dir: true })),
     { name: "dev/console", dev: [5, 1] },
     { name: "dev/null", dev: [1, 3], mode: 0o666 },
-    { name: "bin/busybox", mode: 0o755, data: fs.readFileSync(arch === "arm64" ? env.BUSYBOX : env.BUSYBOX_386) },
+    { name: "bin/busybox", mode: 0o755, data: fs.readFileSync(env.BUSYBOX) },
     ...["sh", "true", "head", "sha256sum", "gzip", "wc", "echo"].map((a) => ({ name: "bin/" + a, link: "busybox" })),
     { name: "bin/kbench", mode: 0o755, data: fs.readFileSync(prog) },
     { name: "init", mode: 0o755, data: INIT },
@@ -88,55 +82,26 @@ function marks(t0) {
   return { times, out, byte, done };
 }
 
-async function kernel(o, m) {
-  const vm = await o.boot({ ...o.files, initrd: o.initrd, memory: MEMORY, cmdline: "console=hvc0 quiet", write: (bytes) => bytes.forEach(m.byte) });
+async function run(dist) {
+  const { boot } = await import("../host/kernel.mjs");
+  const read = (f) => fs.readFileSync(path.join(dist, f));
+  const initrd = initramfs(), files = { cpu: read("a64-cpu.wasm"), vmlinux: read("vmlinux.wasm") };
+  const m = marks(performance.now());
+  const vm = await boot({ ...files, initrd, memory: MEMORY, cmdline: "console=hvc0 quiet", write: (bytes) => bytes.forEach(m.byte) });
   await Promise.race([m.done, vm.done.then((how) => { throw new Error("the kernel ended: " + how + "\n" + m.out.join("\n")); })]);
   return { times: m.times, out: m.out, stats: vm.stats };
 }
 
-const sides = {
-  a64: {
-    name: "wasm kernel, arm64", have: () => env.BUSYBOX && fs.existsSync(path.join(dist, "a64-cpu.wasm")),
-    async run() {
-      const { boot } = await import("../host/kernel.mjs");
-      const files = { cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")) };
-      const initrd = initramfs("arm64");
-      return kernel({ boot, files, initrd }, marks(performance.now()));
-    },
-  },
-  v86: {
-    name: "pod VM (v86, i386 kernel)", have: () => env.BUSYBOX_386 && env.VMLINUX && v86dir,
-    async run() {
-      const { V86 } = await import(path.join(v86dir, "build/libv86.mjs"));
-      const { bootKernel } = await import("../../web/src/kernelboot.js");
-      const kernel = new Uint8Array(fs.readFileSync(env.VMLINUX));
-      const initrd = initramfs("386");
-      const m = marks(performance.now());
-      const e = new V86({
-        wasm_path: path.join(v86dir, "build/v86.wasm"), memory_size: MEMORY, autostart: false,
-        disable_keyboard: true, disable_mouse: true, disable_speaker: true, vga_memory_size: 256 << 10,
-      });
-      e.add_listener("serial0-output-byte", m.byte);
-      await new Promise((r) => e.add_listener("emulator-loaded", r));
-      bootKernel(e.v86.cpu, { kernel, initrd, cmdline: "console=ttyS0 quiet loglevel=3" });
-      e.run();
-      await m.done;
-      await e.destroy();
-      return { times: m.times, out: m.out };
-    },
-  },
-};
-
 const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
 
 if (process.argv[2] === "one") {
-  const r = await sides[process.argv[3]].run();
+  const r = await run(process.argv[3]);
   console.log(JSON.stringify({ ...r, cpu: cpu() }));
   process.exit(0);
 }
 
 const rounds = Number(process.argv[2] ?? 5);
-const use = Object.keys(sides).filter((s) => sides[s].have());
+const use = process.argv.length > 3 ? process.argv.slice(3) : [env.WASMKERNEL_DIST ?? path.join(here, "../dist")];
 const all = Object.fromEntries(use.map((s) => [s, []]));
 for (let i = 0; i < rounds; i++) {
   for (const side of use) {
@@ -151,7 +116,7 @@ const ms = (v) => v.toFixed(0) + " ms";
 const per = (n, unit, f) => (v) => (v * f / n).toFixed(unit === "ns" ? 0 : 1) + " " + unit;
 const row = (name, k, unit = ms) => console.log(`| ${name} | ${use.map((s) => unit(med(s, k))).join(" | ")} |`);
 console.log(`medians of ${rounds} alternating rounds, Node.js ${process.version}\n`);
-console.log(`| | ${use.map((s) => sides[s].name).join(" | ")} |\n|---|${use.map(() => "---|").join("")}`);
+console.log(`| | ${use.map((s) => path.basename(s)).join(" | ")} |\n|---|${use.map(() => "---|").join("")}`);
 row("start to the first line of `/init`", "boot");
 row(`\`getpid\` x ${N.getpid}, per call`, "getpid", per(N.getpid, "ns", 1e6));
 row(`fork + exec + wait of \`/bin/true\` x ${N.fork}, per round`, "fork", per(N.fork, "us", 1e3));

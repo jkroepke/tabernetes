@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Checks what a pod of a tab node does, through the real page in headless Chromium, for one
-// pod runtime: prints a line per check (pass or FAIL) and exits with 1 if one failed.
+// Checks what a pod of a tab node does, through the real page in headless Chromium: prints a
+// line per check (pass or FAIL) and exits with 1 if one failed.
 //
 //   node page.mjs &                               serves dist/ and the registry stand-in
-//   NODE_PATH=<playwright> node check.cjs <v86|wasm> [name of a check ...]
+//   NODE_PATH=<playwright> node check.cjs [name of a check ...]
 //
 // URL          of page.mjs (default http://127.0.0.1:8079)
 // OUTSIDE      a host name that the browser resolves to page.mjs on port 80, for the checks of
@@ -11,11 +11,8 @@
 // VERBOSE=1    the output of every command
 const { openTab } = require("./tab.cjs");
 
-const runtime = process.argv[2] === "wasm" ? "wasm" : "v86";
-const only = process.argv.slice(3);
+const only = process.argv.slice(2);
 const outside = process.env.OUTSIDE ?? "out.side.test.localhost";
-const machine = runtime === "wasm" ? "aarch64" : "i686";
-const arch = runtime === "wasm" ? "arm64" : "386";
 
 const checks = [];
 const check = (name, fn) => checks.push({ name, fn });
@@ -42,8 +39,7 @@ const podIP = async (pod) => (await ok(`kubectl get pod ${pod} -o jsonpath='{.st
 check("node", async () => {
   const labels = await ok("kubectl get node -o jsonpath='{.items[0].metadata.labels.kubernetes\\.io/arch} {.items[0].status.nodeInfo.architecture} {.items[0].status.nodeInfo.kernelVersion} {.items[0].status.nodeInfo.containerRuntimeVersion}'");
   const [label, a, kernel, rt] = labels.trim().split(" ");
-  if (runtime === "wasm") assert(label === "arm64" && a === "arm64" && /^\d+\.\d+/.test(kernel) && rt.startsWith("wasmkernel://"), labels);
-  else assert(label === "wasm" && a === "wasm" && rt.startsWith("v86://"), labels);
+  assert(label === "arm64" && a === "arm64" && /^\d+\.\d+/.test(kernel) && rt === `wasmkernel://${kernel}`, labels);
 });
 
 check("pull and run nginx", async () => {
@@ -59,7 +55,7 @@ check("logs", async () => {
 
 check("exec", async () => {
   const out = await ok("kubectl exec web -- uname -m");
-  assert(out.trim() === machine, `uname -m: ${out}`);
+  assert(out.trim() === "aarch64", `uname -m: ${out}`);
   const r = await sh("kubectl exec web -- sh -c 'exit 7'");
   assert(r.code === 7, `exit code ${r.code}`);
 });
@@ -430,9 +426,8 @@ spec:
 });
 
 check("df", async () => {
-  // the root is the file system of the runtime
   const mounts = await ok("kubectl exec web -- sh -c 'grep \" / \" /proc/mounts'");
-  assert(mounts.includes(runtime === "wasm" ? "overlay / tabfs" : "overlay / 9p"), mounts);
+  assert(mounts.includes("overlay / tabfs"), mounts);
   const out = await ok("kubectl exec web -- df -k /");
   const m = out.match(/^(\S+)\s+(\d+)\s+(\d+)\s+(\d+)/m);
   assert(m && m[1] === "overlay" && Number(m[2]) > 1024 * 1024 && Number(m[3]) > 50 * 1024, out);
@@ -445,7 +440,7 @@ check("df", async () => {
 check("kubectl debug", async () => {
   await ok("kubectl debug web --image=busybox -c dbg -- sh -c 'echo debug-in; ls /bin/busybox; wget -qO- http://127.0.0.1/ | grep -c nginx; sleep 3600'", 120000);
   await until("kubectl logs web -c dbg", (r) => r.out.includes("debug-in") && r.out.includes("/bin/busybox") && /^[1-9]\d*$/m.test(r.out), 120000);
-  assert((await ok("kubectl exec web -c dbg -- uname -m")).trim() === machine, "exec in the debug container");
+  assert((await ok("kubectl exec web -c dbg -- uname -m")).trim() === "aarch64", "exec in the debug container");
 });
 
 check("graceful termination", async () => {
@@ -472,10 +467,9 @@ spec:
 
 check("image of another platform", async () => {
   // an image of one platform only (page.mjs makes it)
-  const image = runtime === "wasm" ? "test/only-386" : "test/only-arm64";
-  await ok(`kubectl run foreign --image=${image} --restart=Never -- true`);
+  await ok("kubectl run foreign --image=test/only-386 --restart=Never -- true");
   const out = await until("kubectl get events --field-selector involvedObject.name=foreign -o jsonpath='{range .items[*]}{.message}{\"\\n\"}{end}'", (r) => /no match for platform/.test(r.out), 60000);
-  assert(out.includes(`linux/${arch} images`), out);
+  assert(out.includes("linux/arm64 images"), out);
   await gone("foreign");
 });
 
@@ -487,10 +481,23 @@ check("restart of a pod with the image present", async () => {
   await gone("again", "web");
 });
 
+check("a browser that is too old", async () => {
+  // the cluster runs, and a pod says what is missing
+  const other = await openTab({ url: process.env.URL, query: "old" });
+  try {
+    assert((await other.screen()).includes("Chrome 137, Firefox 153 or Safari 27"), "no hint in the terminal");
+    await other.sh("kubectl run web --image=nginx");
+    const r = await other.until("kubectl get pod web; kubectl get events --field-selector involvedObject.name=web", (x) => /CreatePodSandboxError/.test(x.out) && /FailedCreatePodSandBox.*too old/.test(x.out), 30000);
+    assert(r.ok, r.out);
+  } finally {
+    await other.close();
+  }
+});
+
 (async () => {
   const logs = [];
-  tab = await openTab({ url: process.env.URL, runtime, log: (l) => logs.push(l) });
-  console.log(`${runtime}: prompt after ${tab.prompt} ms`);
+  tab = await openTab({ url: process.env.URL, log: (l) => logs.push(l) });
+  console.log(`prompt after ${tab.prompt} ms`);
   let failed = 0;
   for (const c of checks) {
     if (only.length && !only.some((o) => c.name.includes(o)) && c.name !== "pull and run nginx") continue;
@@ -504,7 +511,7 @@ check("restart of a pod with the image present", async () => {
       if (process.env.VERBOSE) console.log(logs.splice(0).filter((l) => !l.includes("WebGL")).slice(-20).join("\n"));
     }
   }
-  console.log(`${runtime}: ${failed ? `${failed} failed` : "all passed"}`);
+  console.log(`${failed ? `${failed} failed` : "all passed"}`);
   await tab.close();
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

@@ -5,11 +5,11 @@ import globals from "globals";
 
 // esbuild puts these in (mise.toml).
 const defines = {
+  KERNEL_VERSION: "readonly",
   TABERNETES_BUILD: "readonly",
   TABERNETES_IMAGE: "readonly",
   TABERNETES_VERSION: "readonly",
   TABERNETES_WASM_SIZE: "readonly",
-  V86_VERSION: "readonly",
 };
 
 export default [

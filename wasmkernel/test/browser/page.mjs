@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Serves the real page of tabernetes for the tests of the pod runtimes (check.cjs,
+// Serves the real page of tabernetes for the tests of the pods (check.cjs,
 // firstpod.cjs): dist/ of a build, a page with the terminal, and a stand-in for the registry
 // mirror (Docker Hub with CORS headers).
 //
-//   /?runtime=wasm     the page with data-pod-runtime="wasm" (else v86)
+//   /                  the page; /?old: as in a browser without JavaScript Promise Integration
 //   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
 //                      and not asked again (REFRESH=1: tags are)
 //
@@ -28,19 +28,18 @@ fs.mkdirSync(cache, { recursive: true });
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm", ".css": "text/css", ".json": "application/json" };
 const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
 
-const page = (runtime) => `<!doctype html>
+const page = (old) => `<!doctype html>
 <meta charset="utf-8">
 <title>tabernetes</title>
 <body style="margin:0;background:#000">
 <div id="tabernetes" style="height:95vh"
   data-wasm="tabernetes.wasm.zst" data-size="${wasmSize()}"
   data-worker="unzstd.js" data-cluster="cluster.js" data-gpu-worker="gpuworker.js" data-vm-worker="vmworker.js"
-  data-vm-wasm="v86.wasm" data-vm-kernel="vm/vmlinux" data-vm-init="vm/init"
-  ${fs.existsSync(path.join(dist, "jit.bin")) ? 'data-vm-jit="jit.bin"' : ""} ${fs.existsSync(path.join(dist, "vmstate.bin")) ? 'data-vm-state="vmstate.bin"' : ""}
-  ${runtime === "wasm" ? 'data-pod-runtime="wasm" data-pod-vm="wasm/wasmvm.js" data-pod-kernel="wasm/vmlinux.wasm" data-pod-cpu="wasm/a64-cpu.wasm" data-pod-init="wasm/init"' : ""}
+  data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init"
   data-registry="/" data-hostname="test"></div>
 <div id="tabernetes-status"></div>
 <link rel="stylesheet" href="xterm.css">
+${old ? "<script>delete WebAssembly.Suspending</script>" : ""}
 <script type="module" src="tabernetes.js"></script>
 `;
 
@@ -117,13 +116,13 @@ async function registry(q, s, u) {
 const server = http.createServer((q, s) => {
   const url = new URL(q.url, "http://x");
   const u = decodeURIComponent(url.pathname);
-  // a site outside the cluster for the pods: fetch() of the network adapter needs CORS
+  // a site outside the cluster for the pods: fetch() needs CORS
   if (u === "/outside") {
     s.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" });
     return s.end(q.method === "OPTIONS" ? "" : "outside-ok\n");
   }
   if (u.startsWith("/v2/")) { registry(q, s, u).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
-  if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams.get("runtime"))); }
+  if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams.has("old"))); }
   // the service worker of "proxy <port>", where the page of the blog has it
   const p = path.join(dist, u === "/tabernetes-proxy/sw.js" ? "proxy-sw.js" : u);
   if (!p.startsWith(dist)) { s.writeHead(403); return s.end(); }
