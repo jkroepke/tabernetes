@@ -8,7 +8,7 @@
 // &mem=512                      MiB of memory of the pod (default 256)
 // &keep=1                       the last pod stays (to look at the memory of the tab)
 // &jit=key=value,...            settings of the JIT (a64_jit_config), to compare them in one build
-// &cpu=name                    another build of the CPU, /dist/<name>.wasm, to compare builds
+// &cpu=name                     another build of the CPU, /dist/<name>.wasm, to compare builds
 // &cpus=2                       a kernel with CONFIG_SMP (../smp.mjs), needs ISOLATE=1 of server.mjs
 // The result is window.result: {compile, rounds: [...], log}.
 const q = new URLSearchParams(location.search);
