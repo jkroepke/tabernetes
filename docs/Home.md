@@ -4,8 +4,9 @@ Tabernetes is a real Kubernetes control plane in a browser tab.
 kube-apiserver, kube-controller-manager, kube-scheduler and kubectl are
 compiled with `GOOS=js GOARCH=wasm` into a single binary. The page at
 [jkroepke.de/tabernetes](https://jkroepke.de/tabernetes/) boots it in a
-terminal. Every tab is a node, pods run real `linux/386` images in an x86
-emulator, and a real node can join with Docker over WebRTC.
+terminal. Every tab is a node, pods run unmodified `linux/arm64` images on a
+Linux kernel that is compiled to WebAssembly, and a real node can join with
+Docker over WebRTC.
 
 New to it? Type `tour` in the terminal: it walks through the cluster step by
 step (nodes, a Deployment from Docker Hub, a Service with cluster DNS,
@@ -19,7 +20,7 @@ node with Docker.
 | --- | --- |
 | Understand the design | [How it works](Architecture) |
 | Know what does not work | [Limits](Limits) |
-| Run images in the tab | [Pods in v86](Pods) |
+| Run images in the tab | [Pods in the tab](Pods) |
 | Add a real machine to the cluster | [Joining nodes](Joining%20Nodes) |
 | Put Tabernetes on your own page | [Embedding](Embedding) |
 | Build or change Tabernetes | [Building](Building) |
@@ -37,8 +38,8 @@ node with Docker.
 
 ## Pods
 
-- [Pods in v86](Pods): image pulls, the image store, the VM as pod sandbox,
-  volumes and probes.
+- [Pods in the tab](Pods): image pulls, the image store, the kernel, the
+  VM as pod sandbox, volumes and probes.
 - [Pod network](Pod%20Network): pod to pod, Services, cluster DNS and
   NetworkPolicies.
 - [Language models](Language%20Models): `llm` on the GPU of a tab.

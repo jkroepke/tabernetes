@@ -13,14 +13,14 @@ emulator is in it.
     node --test test/run.test.mjs test/difftest.test.mjs
     node test/difftest.mjs --n 2000 --seed 11            # against qemu-aarch64 (apt: qemu-user)
     node test/difftest.mjs --n 1000 --seed 77 --jit force
-    node test/bench.mjs --n 5 [--only sha256,gzip] [--jit 0] [--v86]
+    node test/bench.mjs --n 5 [--only sha256,gzip] [--jit 0]
     node test/bench-browser.mjs --n 5                    # headless Chromium, a dedicated worker
     cargo build --release --features prof,dbg            # the build that counts (below)
     node --import ./test/prof.mjs ../test/app.mjs <image> ...   # its report at the exit
 
 `test/a64user.mjs` is a tiny kernel in JavaScript (page tables, demand paging, the system
 calls of a static busybox); the tests run `test/prog.c` and the static busybox of Alpine
-with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BUSYBOX_386`.
+with it.
 
 ## Design
 

@@ -14,7 +14,13 @@
   does not reach a running pod. A pod that asks for another volume gets an
   `Unsupported` warning event and starts without it. `kubectl logs
   --previous` keeps the last run of each container.
-- Pods in the tab run `linux/386` images only, with at most 2 GiB of RAM.
+- Pods in the tab run `linux/arm64` images only, with one CPU and at most
+  2 GiB of RAM. The kernel runs at full speed, but the programs of the image
+  run on an emulated CPU: nginx starts in well under a second, a database in
+  half a minute, and a large Java server takes minutes.
+- Pods in the tab need Chrome 137, Firefox 153 or Safari 27, or newer
+  (JavaScript Promise Integration). In an older browser the control plane, the
+  terminal and joined nodes work, and a pod says what it needs.
 - Between pods only TCP and DNS work: no UDP, no NodePorts, no
   `sessionAffinity`. Pods reach the outside only with HTTP on port 80.
 - `kubectl exec`, `logs` and `port-forward` to a joined node go through the

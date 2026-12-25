@@ -1,17 +1,28 @@
 # wasmkernel: Linux compiled to WebAssembly as the kernel of a pod
 
-An experiment (2026-12-24). Today a pod of a tab is a whole PC in v86: an emulated i386
-CPU runs an i386 Linux kernel, and that kernel runs the programs of the image. Here the
-kernel is a WebAssembly module itself (`arch/wasm`, Linux 7.4, branch
-`tabernetes/7.4-wasm` of [`jkroepke/linux`](https://github.com/jkroepke/linux)), and an
-emulator is only the CPU of user mode: `a64-cpu.wasm` (`cpu/`) runs the arm64 programs of
-the image and returns to the kernel for system calls and page faults. Kernel code runs as
-Wasm that V8 compiled, not as emulated instructions.
+The runtime of the pods on a tab node (since 2026-12-25). The kernel is a WebAssembly module
+(`arch/wasm`, Linux 7.4, branch `tabernetes/7.4-wasm` of
+[`jkroepke/linux`](https://github.com/jkroepke/linux)), and an emulator is only the CPU of
+user mode: `a64-cpu.wasm` (`cpu/`) runs the arm64 programs of the image and returns to the
+kernel for system calls and page faults. Kernel code runs as Wasm that the browser compiled,
+not as emulated instructions.
 
-It is our own port, not a copy of another one. The other ports of Linux to Wasm run
-programs that were compiled to Wasm; this one has the user ABI of arm64, so `linux/arm64`
-images run unchanged. The first version (wasm32, the i386 ABI, v86 as the CPU of user mode)
-is only in the history of both repositories; some tables below still have its numbers.
+| | |
+| --- | --- |
+| `cpu/` | the AArch64 CPU in Rust: interpreter and JIT, see its [readme](cpu/README.md) |
+| `host/` | the page side in JavaScript: `kernel.mjs` (boot, stacks, interrupts), `tabfs.mjs` (files), `net.mjs`, `tcpip.mjs` and `http.mjs` (network), `podline.mjs` (the control line of init) |
+| `init/` | PID 1 of a pod, in C |
+| `test/` | tests and benchmarks in Node.js, `test/browser/` with the real page |
+| `Dockerfile` | puts the released kernel, the CPU and init into `dist/` |
+
+It is our own port. The other ports of Linux to Wasm run programs that were compiled to Wasm;
+this one has the user ABI of arm64, so `linux/arm64` images run unchanged.
+
+Before, a pod was a whole PC in [v86](https://github.com/jkroepke/v86): an emulated i386 CPU
+ran an i386 kernel, and that kernel ran the programs of a `linux/386` image. "v86" and "pod
+VM" in the tables below are that runtime, in tabernetes v1.28. "Wasm kernel, i386" is the
+first version of this one (wasm32, the i386 ABI, v86 as the CPU of user mode), which is only
+in the history of both repositories.
 
 ## Design
 
@@ -105,7 +116,9 @@ try another kernel or CPU, put it into `dist/`:
     BUSYBOX=<busybox> node --test wasmkernel/test/k1.test.mjs wasmkernel/test/boot.test.mjs \
         wasmkernel/test/k3.test.mjs wasmkernel/test/snapshot.test.mjs
 
-Node.js 24 or newer (JSPI). `test/mkroot.mjs` makes an initramfs from the tar of a root
+Node.js 24 or newer (JSPI). `test/init.test.mjs` runs init on the host (exec, attach, stdin,
+ttys, exit codes), `test/net.test.mjs` the TCP/IP of the page without a kernel and
+`test/host.test.mjs` what the devices do when something is short. `test/mkroot.mjs` makes an initramfs from the tar of a root
 file system (a minirootfs of Alpine, a `docker export`). `test/k3.test.mjs` says which
 files its tests need: an Alpine root (musl), a Debian root (glibc) with `test/user/ktest.c`
 (mmap, mprotect, COW, signal frames, threads, futexes, TLS, ptrace with single step) and
@@ -116,9 +129,8 @@ the network poller). All pass, with no warning of the kernel.
 
 `test/bench.mjs`: the same initramfs on all sides (busybox-static 1.37.0 of Alpine 3.22
 for aarch64 and for x86, and `test/user/kbench.c`, static with musl, built by `zig cc`),
-256 MiB. The pod VM is `vm/vmlinux` of tabernetes v1.28.2 in full-system v86 (release
-build, direct kernel boot with `kernelboot.js`, console on ttyS0). "Wasm kernel, i386" is
-the first version with v86 as the CPU of user mode. Node.js 24.24 on a 4-core sandbox
+256 MiB. The pod VM is the kernel of tabernetes v1.28.2 in full-system v86 (release
+build, direct kernel boot, console on ttyS0). Node.js 24.24 on a 4-core sandbox
 that other jobs share, medians of 5 alternating rounds, each in a new process. Times are
 wall time between marker lines that `/init` prints.
 
@@ -146,8 +158,8 @@ wall time between marker lines that `/init` prints.
   69 ms, the second and third with the same `WebAssembly.Module` 19-24 ms. So the kernel
   boots in ~20 ms, and ~50 ms are V8 compiling the functions of the boot on their first
   call (lazy compilation; `--no-wasm-lazy-compilation` gives the same total). Reading the
-  files is 3-7 ms, `WebAssembly.compile` of both 20 ms. A tab should compile the kernel
-  once and post the Module to the worker of every pod, as it does with v86.wasm.
+  files is 3-7 ms, `WebAssembly.compile` of both 20 ms. So a tab compiles the kernel
+  once and posts the Module to the worker of every pod.
   The initcalls are 21 ms with `initcall_debug` (158 calls, most of the time is the
   printing): `wasm_hvc_init` 8.1 ms (it prints the log again on the new console; ~0 with
   `quiet`), `inet_init` 2.8, `inet6_init` 2.2, `slab_late_init` 1.5, `chr_dev_init` 1.5,
@@ -164,7 +176,7 @@ wall time between marker lines that `/init` prints.
 ## A snapshot of the booted kernel
 
 A boot is ~20 ms of kernel code plus the compiles of the engine at the first call of every
-function, and the init of a pod comes on top. A snapshot (as `vmstate.bin` of today)
+function, and the init of a pod comes on top. A snapshot
 starts a pod where its init waits. The memory is easy; the stacks are not: a task that
 does not run is suspended in `host.switch_to` on a stack of the engine, which cannot be
 saved. `arch/wasm/kernel/snapshot.c` and `host/kernel.mjs` (`onSnapshot`, `snapshot`) do
@@ -205,7 +217,8 @@ it like this, and `test/snapshot.test.mjs` starts three kernels from one snapsho
   each: ~138 ms against ~110 ms (medians of 5, noisy). So the snapshot saves the boot
   (~20 ms), but not the first-call compiles of a new process; those go away with a
   `WebAssembly.Module` that the tab shares with the workers of its pods. The gain grows
-  with what init does before the snapshot (stage 0 of `vm/init`).
+  with what init does before the snapshot (stage 0 of `init/init.c`).
+  tabernetes does not use it.
 - **Not done:** a file format (the test keeps the snapshot as an object), devices (the
   state of a driver in the host, such as the pages that tabfs stored, is not in the memory: take the
   snapshot before the devices are used, or teach them to reconnect), user threads other
@@ -323,20 +336,24 @@ cross as 64-bit fields of a segment list (`{__le64 addr; __le32 len; __le32 pad}
 | --- | --- | --- |
 | `fs/tabfs` | `host/tabfs.mjs` | all file systems of a pod: the metadata is in the kernel, file data goes straight into the pages of the page cache (its own section below) |
 | `drivers/net/wasm_net.c` (`eth0`) | `host/net.mjs` | transmit is one call with the fragments of the skb, checksum offload and TSO (the adapter ends TCP in JavaScript); receive through IRQ 3 and NAPI |
-| `drivers/tty/hvc/hvc_wasm_pod.c` (`/dev/hvc1`) | `host/podline.mjs` | the control line of `vm/init` (ttyS1 of the pod VM) |
+| `drivers/tty/hvc/hvc_wasm_pod.c` (`/dev/hvc1`) | `host/podline.mjs` | the control line of `init/init.c` |
 
-`host/net.mjs` gives the frames to the fetch adapter of v86 with its hooks (`claim_tcp`,
-`dns_resolver`, `arp_subnet`, `connect(port, src_ip)`); `mise run test-wasmkernel` bundles it without its
-debug code (`dist/v86-host.mjs`). `vm/init` finds the Wasm kernel by `/dev/hvc1`.
+The other end of the network card is `host/tcpip.mjs`: ARP, DHCP, DNS, ICMP and TCP for one
+pod in JavaScript, made from the network adapter of v86. `host/http.mjs` makes a `fetch()` of
+what the pod sends to port 80 of a host outside. The page decides about the rest with hooks:
+`claimTCP` (a connection of the pod to a pod IP or a Service), `resolveDNS`, and `connect()`
+for a connection into the pod. The link loses nothing, so there is no retransmission: a frame
+that the kernel has no memory for stays in the queue of `net.mjs`, and a writer with a lot of
+data waits for `room()`.
 
     test/pull.sh nginx $IMAGES/nginx                # layers from Docker Hub, no Docker
-    IMAGES=... INIT=<vm/init for arm64> node test/pod-bench.mjs nginx 4
+    IMAGES=... INIT=dist/init node test/pod-bench.mjs nginx 4
     IMAGES=... INIT=... node test/app.mjs $IMAGES/nginx --http 80/      # any image
     IMAGES=... INIT=... node test/net-check.mjs     # the network and its hooks
     node test/browser/server.mjs &                  # then, with NODE_PATH for playwright:
     node test/browser/run.cjs nginx 5 4 "read=opfs&prewarm=1"
 
-### With the JIT, against the pod VM of today (M4)
+### With the JIT, against v86 (M4)
 
 `test/pod-bench.mjs` and `tools/pod-bench` of jkroepke/v86 (saved state, 100 warmed kernel
 JIT modules, `PREWARM=init`, `readInto`) with the same workloads, Node.js 24 in a Linux VM on
@@ -366,7 +383,7 @@ Both sides in the same session of 2026-12-24, after the work on the JIT in `cpu/
 
 ### A pod start: nginx from `go` of init to the first HTTP answer
 
-The pod VM of today is `tools/pod-bench` of jkroepke/v86 with a saved state, 100 kernel
+v86 is `tools/pod-bench` of jkroepke/v86 with a saved state, 100 kernel
 JIT modules (warmed), `PREWARM=init` and `readInto`, linux/386. The Wasm kernel has the
 arm64 interpreter (before the JIT ran in it), linux/arm64. "done" is `go` -> HTTP; "total" adds the VM
 (v86: constructor and restore; Wasm kernel: the tree of the image in JavaScript, ~40-100 ms
@@ -455,8 +472,7 @@ reads): new and changed files, a file of the image changed in place and
 cut, sparse files, hard links, symlinks, rename over an open file, unlinked open files,
 directories of the image (rmdir, rename, readdir), shared mmap, exec, O_DIRECT, inotify,
 flock and fcntl locks, sockets and FIFOs, statfs, and 96 MiB written and read back in a
-pod of 192 MiB. tabfs passes all of it and shows the same tree of the image as the merge
-of `web/src/rootfs.js` for v86 (a hash over stat, readlink and the data of 2973 entries).
+pod of 192 MiB. tabfs passes all of it.
 9p with the server of v86 failed three: `fallocate`, reading a file of the image through a descriptor
 after a rename replaced it, and an fcntl lock beside a flock.
 
@@ -485,7 +501,7 @@ postgres 15.9 -> 15.2 s, MySQL 29.9 -> 28.0 s, mongo 2.8 -> 2.3 s, node 1.9 -> 1
 runs is mostly the first read of the layer files from the disk of the sandbox. Numbers
 on a quiet machine are missing.
 
-In the page (`web/src/vmworker.js`, `podRuntime: "wasm"`):
+In the page (`web/src/vmworker.js`):
 
 - **The index of a layer is a file of the image store** (`<digest>.tabfs` beside the tar
   and its JSON index, `web/src/layers.js`): written at the pull (in the layer worker; the
@@ -511,7 +527,7 @@ In the page (`web/src/vmworker.js`, `podRuntime: "wasm"`):
 - Writeback hands over up to 64 pages per call (`tabfs_stores`; fstest: 24588 pages in 392
   calls). An inode of the image with several names is kept while it has a name. A
   directory may have any number of whiteouts.
-- `test/browser/check.cjs wasm`: all 26 checks pass (new: the root is tabfs, a volume with
+- `test/browser/check.cjs` has checks for it (the root is tabfs, a volume with
   deletes, renames, modes, owners and a file changed in place over three pods, an emptyDir
   shared by two containers with a 20 MiB file, a file of 192 MiB in a pod of 128 MiB);
   node, python, httpd, mongo, postgres and MySQL start in the page.
@@ -540,29 +556,22 @@ another address: all pass. 4 MiB from the pod 100-130 MB/s (TSO: 64 KiB
 per call), to the pod 31 MB/s (md5sum in the pod included; frames of the MTU, as
 with virtio-net in v86: no large receive).
 
-## In tabernetes (experimental, 2026-12-24)
+## In tabernetes
 
-`podRuntime: "wasm"` (`data-pod-runtime="wasm"`) makes the pods of a tab run on this
-kernel instead of v86: the tab node is `arm64` and pulls `linux/arm64` images. Off by
-default; the files are in `dist/wasm/` of a build and of a release.
-
-- `web/src/wasmvm.js` is the VM for `web/src/vmworker.js`, with the surface of v86 that
-  the worker uses: two serial lines (hvc0 the console, hvc1 the control line of init),
-  the fetch network adapter with its hooks, `destroy`; the file systems are the `mounts` of
-  tabfs. So the image pull, exec, port-forward, the cluster network and the probes are the
-  code of the v86 pods. It is a script of its own (`dist/wasm/wasmvm.js`, loaded with
-  `importScripts` for this runtime only), because the adapter comes from the sources of v86
-  (`host/bundle.mjs`); the npm package of `web/` has only the compiled emulator.
+- `web/src/podvm.js` is the VM for the worker of a pod (`web/src/vmworker.js`): it boots the
+  kernel with the console, the line of init, the network card and the `mounts` of tabfs. The
+  image pull, exec, port-forward, the cluster network and the probes are above it.
 - The tab compiles `vmlinux.wasm` and `a64-cpu.wasm` once and posts the Modules with the
   start message of every pod. A pod boots the kernel (no saved state). The worker of the
   first pod is made at the prompt and runs `warm` of init in a kernel that is thrown away
   (JIT threshold 300 for that one).
-- Without JSPI the pods run in v86, without a message.
+- Without JSPI no pod starts, and its event says which browser it needs
+  (`unsupported` in `web/src/vm.js`).
 - `vm.halt()` of `host/kernel.mjs` ends a kernel: no call of the host returns anymore.
-- `test/browser/page.mjs` serves `dist/` with a page for either runtime and a stand-in of
-  the registry mirror (with a cache on disk); `check.cjs <v86|wasm>` runs the list of pod
-  features through the real page in headless Chromium, `firstpod.cjs` measures the first
-  pod of a tab for both runtimes in turns. With `FIREFOX=<path of firefox>` both use a stock
+- `test/browser/page.mjs` serves `dist/` with a page and a stand-in of
+  the registry mirror (with a cache on disk); `check.cjs [name ...]` runs the list of pod
+  features through the real page in headless Chromium, `firstpod.cjs [rounds] [URL ...]`
+  measures the first pod of a tab, of several builds in turns. With `FIREFOX=<path of firefox>` both use a stock
   Firefox (`tab.cjs`).
 - The kernel needs `CONFIG_LRU_GEN`: with the classic LRU, a pod at its memory limit
   did not get to the OOM killer. Reclaim dropped the file pages of the image, read them
@@ -580,7 +589,7 @@ default; the files are in `dist/wasm/` of a build and of a release.
   the browser with 0, 1, 4 and 8 pods, two runs): 918 / 967 / 1073 / 1248 MiB, v86 978 /
   1073 / 1200 / 1475 MiB, so ~41 instead of ~61 MiB per further pod. An idle pod costs no
   CPU that can be measured, one in v86 ~6 ms per second.
-- Firefox 162 (headless, 2026-12-25) passes the same 26 checks. The first pod took 6.8 s
+- Firefox 162 (headless, 2026-12-25) passes the same checks. The first pod took 6.8 s
   there at first: the layers were written to OPFS in chunks of 16 KiB (`batched` in
   `web/src/layers.js`), 2.5 s since then. And some first pods never started: Firefox can
   freeze a worker that starts a worker (`podWorker` in `web/src/vm.js`), 4 of ~35 first
@@ -600,7 +609,7 @@ from the start of the container until the program is ready:
 
 | ready after | images |
 | --- | --- |
-| up to 2 s | Adminer, Bun, Caddy, CoreDNS, `curl`, Deno, Drupal, GCC, HAProxy, Memcached, Mosquitto, NATS, Node.js, PHP, Redis, Registry, Telegraf, Temurin, Valkey, the distributions |
+| up to 2 s | Adminer, Bun, Caddy, CoreDNS, `curl`, Deno, Drupal, GCC, HAProxy, Memcached, Mosquitto, NATS, Node.js, node_exporter, PHP, Redis, Registry, Telegraf, Temurin, Valkey, the distributions |
 | up to 10 s | Consul, Elixir, Haskell (compiles and runs a program), InfluxDB, Julia, Perl, Prometheus, Python, Ruby, Rust, Swift, Tomcat, Traefik, Vault |
 | up to 1 minute | CockroachDB, Dart, Gradle, Kong, MariaDB, Maven, PostgreSQL, RabbitMQ, Varnish (compiles its configuration with GCC), ZooKeeper |
 | 1 to 2 minutes | Ghost, Grafana, Jenkins, Kafka |

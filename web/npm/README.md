@@ -4,8 +4,9 @@
 
 Kubernetes in your browser tab, for your page: a real Kubernetes control
 plane (kube-apiserver, kube-controller-manager, kube-scheduler, kubectl)
-compiled to WebAssembly, with a terminal. Pods run in the tab in v86, an x86
-emulator, and Docker nodes join over WebRTC. See it on
+compiled to WebAssembly, with a terminal. Pods run unmodified `linux/arm64`
+images in the tab, on a Linux kernel that is compiled to WebAssembly, and
+Docker nodes join over WebRTC. See it on
 <https://jkroepke.de/tabernetes/> and read how it works in the
 [repository](https://github.com/jkroepke/tabernetes).
 
@@ -16,7 +17,7 @@ emulator, and Docker nodes join over WebRTC. See it on
 
 ```sh
 npm install @jkroepke/tabernetes
-# the binary (~29 MB), the workers and the VM, served by your page
+# the binary (~29 MB), the workers and the pod kernel, served by your page
 npx tabernetes-assets public/tabernetes
 ```
 
@@ -105,7 +106,10 @@ TypeScript types come with the package (`index.d.ts`), with every option.
 
 ## Container images
 
-Pods of the tab nodes pull `linux/386` images from Docker Hub. Docker Hub
+Pods of the tab nodes need Chrome 137, Firefox 153 or Safari 27, or newer. In
+an older browser everything else works.
+
+They pull `linux/arm64` images from Docker Hub. Docker Hub
 sends no CORS headers, so the browser cannot read from it: the page needs a
 pull-through mirror that adds them, given as `registry`. A `registry:3` in
 proxy mode with a proxy in front that adds `Access-Control-Allow-Origin` for
