@@ -192,7 +192,7 @@ that name.
   once per tab and post it to the workers.
 - **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
   branch `tabernetes/<series>-wasm` (`tabernetes/7.4-wasm`), releases
-  `v7.4.0-tabernetes-wasm.2` with `kernel.tar.gz` (`vmlinux.wasm` and its
+  `v7.4.0-tabernetes-wasm.3` with `kernel.tar.gz` (`vmlinux.wasm` and its
   license), which `wasmkernel/Dockerfile` pins by checksum.
   Why: the tag of a release is the complete source of its binary (GPL-2.0;
   never delete one, also not those of the x86 kernel), and the changes are
