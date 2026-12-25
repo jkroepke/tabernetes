@@ -635,6 +635,18 @@ that name.
   account per controller. Profiles of the worker over CDP overstate the
   console: with DevTools attached, `console.debug` of each log line looked
   like ~1 s; without it, no gain from dropping it (6 rounds).
+- **An idle page** (2026-12-25): the shared worker woke up 215 times per
+  second with nothing to do. Two causes: `WatchCacheStallResume`, on since
+  Kubernetes 1.38, looks at the watches of every resource 10 times per
+  second (a new watch also waits for that before its first event), and each
+  work queue updates its metrics twice per second. The feature gate is off
+  now, which is what 1.37 did (a watch that falls too far behind ends and
+  the client starts again), and the metrics come every 30 s (patch.go).
+  Headless Chromium, 12 s after the prompt, CPU per second: the shared
+  worker 81 -> 32 ms, all processes 134 -> 85 ms, 76 wake-ups. The first
+  pod (4 alternating rounds) and the prompt (9) are unchanged. What
+  is left are the timers of the watch caches for bookmarks, once per second
+  and resource: kept, watches that start with a list wait for them.
 - **kube-apiserver calls the etcd shim without gRPC**
   (`etcdshim/client.go`, `factory/inprocess.go` in `k8s/_overlay`,
   2026-11-14): the storage of kube-apiserver made one etcd client with its

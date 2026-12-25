@@ -78,6 +78,13 @@ func main() {
 		"var newETCD3Client = func(c storagebackend.TransportConfig) (*kubernetes.Client, error) {\n\tif InProcessClient != nil {\n\t\treturn InProcessClient(c)\n\t}\n",
 	)
 
+	// Each of the ~150 work queues of the controllers updates its metrics twice
+	// per second, also when it is empty.
+	edit("staging/src/k8s.io/client-go/util/workqueue/queue.go",
+		"const defaultUnfinishedWorkUpdatePeriod = 500 * time.Millisecond",
+		"const defaultUnfinishedWorkUpdatePeriod = 30 * time.Second",
+	)
+
 	// mount-utils: move the unix syscalls into mount_helper_sys_{unix,js}.go.
 	edit("staging/src/k8s.io/mount-utils/mount_helper_unix.go",
 		"\t\terr = syscall.Access(path, syscall.F_OK)\n\t\tif err == nil {",
