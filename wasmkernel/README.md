@@ -36,9 +36,10 @@ in the history of both repositories.
   `i32.wrap_i64` (free on a 64-bit host) at each access: `strlen` is an i64 add, a wrap
   and an `i32.load8_u` per byte. Imports take pointers as `u32` (`wasm_ptr_t`); the three
   exports take i64 (a BigInt in JavaScript, three calls per boot plus one per new task).
-  `wasm-opt -O2` and `-O3` on top make the module 16 % smaller, take 75-110 s and are not
-  faster (boot, getpid, fork, faults, pipes, mmap: within the noise or slower, 7
-  alternating rounds): not used.
+  `wasm-opt -O2` and `-O3` on top make the module 16-18 % smaller, take 75-110 s and are
+  not faster (boot, getpid, fork, faults, pipes, mmap: within the noise or slower, 7
+  alternating rounds in Node.js; the first pods in Chromium: see "Tried and dropped"
+  below): not used.
 - **One CPU, stock tools.** wasm-ld has no linker scripts: the start and stop symbols of
   the sections that the kernel walks (initcalls, `__setup`, parameters, scheduling
   classes) come from two objects that are linked first and last
@@ -290,6 +291,31 @@ Tried and dropped:
 - **Files of `/sys/kernel/mm/transparent_hugepage`** for mongod: it logs that it cannot
   read them, as on every kernel without THP. Files that claim THP would be a lie, and
   mongod 8 warns about "never" as well.
+- **Other builds of the same kernel** (2026-12-25, headless Chromium on the cloud
+  sandbox). First the ceiling: the kernel is 12 % of the CPU time of an nginx start, 18 %
+  of a shell script that starts many programs and 31 % of reading all files of an image,
+  and it is flat. The builds: `wasm-opt -O3` after the link; clang `-O3` (`-O2` today); a
+  profile of clang (`-fprofile-generate`, recorded from nginx, the shell script, the glibc
+  text tools and the file reader, the counters read from the linear memory); the same
+  profile with `-mllvm -hot-cold-split`. Time in the kernel (CPU profiles, medians of 5
+  alternating rounds with 2 pods each, a new browser per round):
+
+  | workload | `-O2` | clang `-O3` | profile | profile and split |
+  | --- | --- | --- | --- | --- |
+  | nginx | 198 ms | 180 ms | 198 ms | 189 ms |
+  | shell script | 232 ms | 244 ms | 230 ms | 223 ms |
+  | file reader | 834 ms | 889 ms | 834 ms | 778 ms |
+  | glibc text tools | 376 ms | 383 ms | 351 ms | 331 ms |
+
+  The best of them saves 4-12 % of the kernel, but a pod does not get it (without the
+  profiler, medians of 8-10 rounds, `-O2` -> profile and split): first pod nginx 533 -> 539
+  ms, script 453 -> 472 ms, file reader 821 -> 858 ms; CPU of all processes 8.65 -> 8.87,
+  5.05 -> 5.24 and 9.14 -> 9.21 s. The module grows from 4.74 to 5.26 MB. `wasm-opt -O3`:
+  nginx 442 -> 449 ms, script 391 -> 482 ms and 4.17 -> 4.89 s of CPU. A profile would also
+  have to be recorded again for every kernel.
+- Faster copies of a few bytes (`get_user`, `put_user`) and names compared a word at a time
+  (`DCACHE_WORD_ACCESS`) were not built: all of these functions together are < 0.3 % of an
+  nginx start and ~1 % of the shell script and of the file reader (same profiles).
 - Not built, because the profiles above leave nothing for them to win: mapping several
   anonymous pages per fault (all page faults are 1-3 % of a start, half of them file
   pages), cheaper context switches (mysqld `--initialize` does 166000 in 28 s at ~2 us
