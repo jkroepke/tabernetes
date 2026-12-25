@@ -556,6 +556,13 @@ impl Jit {
         self.u(align);
         self.u(off);
     }
+    /// an atomic access of 1 << size bytes
+    unsafe fn amem(&mut self, op: u8, size: u32) {
+        self.b(0xfe);
+        self.b(op);
+        self.u(size);
+        self.u(0);
+    }
     unsafe fn simd(&mut self, op: u32) {
         self.b(0xfd);
         self.u(op);
@@ -2199,7 +2206,14 @@ impl Jit {
             return Done::Next;
         }
         match op {
-            Op::Nop => Done::Next,
+            Op::Nop => {
+                if cfg!(feature = "smp") && crate::interp::is_barrier(insn) {
+                    self.b(0xfe);
+                    self.b(3);
+                    self.b(0);
+                }
+                Done::Next
+            }
             Op::Adr => {
                 let imm = (((insn << 8) as i32 >> 11) & !3) as i64 | ((insn >> 29) & 3) as i64;
                 self.pcrel(imm);
@@ -2368,6 +2382,29 @@ impl Jit {
                     self.bail_if();
                 }
                 self.access(1 << size, true);
+                if cfg!(feature = "smp") {
+                    // the access is aligned: one atomic operation
+                    self.get(H);
+                    self.rz(rm, true);
+                    if op == Op::Atomic && o == 1 {
+                        self.c64(!0);
+                        self.b(0x85);
+                    }
+                    if size != 3 {
+                        self.c64(mask);
+                        self.b(0x83);
+                    }
+                    let base = if op == Op::Cas {
+                        self.rz(rd, true);
+                        0x49
+                    } else {
+                        [0x1f, 0x2d, 0x3b, 0x34][(o & 3) as usize]
+                    };
+                    let base = if op == Op::Atomic && o == 8 { 0x42 } else { base };
+                    self.amem(if size == 3 { base } else { base + 3 + size as u8 }, size);
+                    self.wz(if op == Op::Cas { rm } else { rd }, true);
+                    return Done::Next;
+                }
                 self.get(H);
                 self.mem([0x31, 0x33, 0x35, 0x29][size as usize], 0, 0);
                 self.set(T1);
@@ -2429,6 +2466,29 @@ impl Jit {
                         self.get(T0);
                         self.mem(0x37, 3, 0);
                     }
+                    if cfg!(feature = "smp") {
+                        if !excl && size != 0 {
+                            // LDAR that is not aligned: the interpreter
+                            self.get(T0);
+                            self.c64((1 << size) - 1);
+                            self.b(0x83);
+                            self.b(0x50);
+                            self.b(0x45);
+                            self.bail_if();
+                        }
+                        self.access(1 << size, false);
+                        self.get(H);
+                        self.amem([0x14, 0x15, 0x16, 0x11][size as usize], size);
+                        self.set(T1);
+                        if excl {
+                            self.c32(&raw const crate::interp::EXCL_VAL as u32);
+                            self.get(T1);
+                            self.mem(0x37, 3, 0);
+                        }
+                        self.get(T1);
+                        self.wz(rd, true);
+                        return Done::Next;
+                    }
                     self.access(1 << size, false);
                     self.get(H);
                     self.mem([0x31, 0x33, 0x35, 0x29][size as usize], 0, 0);
@@ -2442,12 +2502,37 @@ impl Jit {
                     self.b(0x51);
                     self.if_();
                 }
+                if cfg!(feature = "smp") && !excl && size != 0 {
+                    self.get(T0);
+                    self.c64((1 << size) - 1);
+                    self.b(0x83);
+                    self.b(0x50);
+                    self.b(0x45);
+                    self.bail_if();
+                }
                 self.access(1 << size, true);
                 self.get(H);
-                self.rz(rd, true);
-                self.mem([0x3c, 0x3d, 0x3e, 0x37][size as usize], 0, 0);
+                if cfg!(feature = "smp") && excl {
+                    let val = &raw const crate::interp::EXCL_VAL as u32;
+                    self.c32(val);
+                    self.mem(0x29, 3, 0);
+                    self.rz(rd, true);
+                    self.amem([0x4c, 0x4d, 0x4e, 0x49][size as usize], size);
+                    self.c32(val);
+                    self.mem(0x29, 3, 0);
+                    self.b(0x52);
+                } else {
+                    self.rz(rd, true);
+                    if cfg!(feature = "smp") {
+                        self.amem([0x1b, 0x1c, 0x1d, 0x18][size as usize], size);
+                    } else {
+                        self.mem([0x3c, 0x3d, 0x3e, 0x37][size as usize], 0, 0);
+                    }
+                }
                 if excl {
-                    self.c32(0);
+                    if !cfg!(feature = "smp") {
+                        self.c32(0);
+                    }
                     self.set(I0);
                     self.b(0x05);
                     self.c32(1);
@@ -3563,7 +3648,7 @@ impl Jit {
             7, 9, 2, 1, b'f', 0, 0, 1, b'p', 2, 1, // export "f" and the memory as "p"
             10,
         ];
-        #[cfg(not(feature = "prof"))]
+        #[cfg(not(any(feature = "smp", feature = "prof")))]
         const HEAD: [u8; 89] = [
             0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // magic, version
             1, 16, 2, // types
@@ -3574,6 +3659,21 @@ impl Jit {
             (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, // of a fixed size
             3, b'e', b'n', b'v', 5, b't', b'a', b'b', b'l', b'e', 1, 0x70, 0, 0, // env.table
             3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0, // env.memory
+            3, 2, 1, 0, // function
+            7, 5, 1, 1, b'f', 0, 0, // export "f"
+            10, // code
+        ];
+        #[cfg(all(feature = "smp", not(feature = "prof")))]
+        const HEAD: [u8; 92] = [
+            0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // magic, version
+            1, 16, 2, // types
+            0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f, // 0: a module, (i32, i64, i32, i32) -> i32
+            0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, // 1: a function of the CPU, (i32, i32, i32) -> i32
+            2, 52, 3, // imports
+            3, b'e', b'n', b'v', 7, b'm', b'o', b'd', b'u', b'l', b'e', b's', 1, 0x64, 0, 1, // env.modules: a table of (ref 0)
+            (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, // of a fixed size
+            3, b'e', b'n', b'v', 5, b't', b'a', b'b', b'l', b'e', 1, 0x70, 0, 0, // env.table
+            3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 3, 0, 0x80, 0x80, 4, // env.memory, shared
             3, 2, 1, 0, // function
             7, 5, 1, 1, b'f', 0, 0, // export "f"
             10, // code

@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { loadImage, tabfsRoot } from "./image.mjs";
+import { smpKernel } from "./smp.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 
 const env = process.env, here = import.meta.dirname;
@@ -24,7 +25,7 @@ const wl = {
   args: args.length ? args : [...(conf.Entrypoint ?? []), ...(conf.Cmd ?? [])],
   env: [...(conf.Env ?? [PATH]), ...o.env], cwd: conf.WorkingDir || "/", user: o.user ?? conf.User,
 };
-const kernel = {
+const kernel = env.CPUS ? { ...await smpKernel(dist, Number(env.CPUS), Number(env.SPIN ?? 0)), jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0) } : {
   cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))),
   vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))),
   jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0),
@@ -56,6 +57,7 @@ const end = async (why) => {
   try { main = Number(fs.readFileSync(`/proc/self/task/${process.pid}/schedstat`, "utf8").split(" ")[0]) / 1e9 - main0; } catch {}
   const pu = process.cpuUsage();
   console.log(`\n== ${why} after ${((performance.now() - t0) / 1000).toFixed(2)} s (CPU: main thread ${main.toFixed(2)} s, process ${((pu.user + pu.system) / 1e6).toFixed(2)} s), ${(pod.vm.icount / 1e6).toFixed(0)}M user instructions, ${s.modules} modules, ${s.switches} switches, tabfs ${pod.stats.tabfs.reads ?? 0} reads ${pod.stats.tabfs.stores ?? 0} stores ${pod.stats.tabfs.loads ?? 0} loads in ${(pod.stats.tabfs.ms ?? 0).toFixed(0)} ms`);
+  if (env.CPUS) for (const c of pod.vm.cpuStats()) console.log(`cpu ${c.cpu}: ${c.jobs} jobs, ${c.ms} ms, ${c.minstr}M instructions, waited for others ${c.waits} times (${c.spins} spins)`);
   if (env.JITSTAT) {
     const st = (k) => pod.vm.cpu.a64_jit_stat(k) >>> 0;
     console.log(`jit: ${st(0)} modules, ${st(1)} bytes, ${st(3)} calls, ${st(4)} bails, ${(st(5) / 1024).toFixed(1)}M instr in modules, all pages dropped ${st(6)} times, cold pages ${st(7)} times, code changed in ${st(8)} pages, ${st(9)} dropped`);
