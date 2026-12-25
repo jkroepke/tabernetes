@@ -52,9 +52,9 @@ type offerToken struct {
 	// kube-apiserver for a kubectl outside the browser (join --kubectl).
 	// Kind "vm": a node in a VM of the browser, without WebRTC (vm.go).
 	Kind string `json:"kind,omitempty"`
-	// Mirror is the mirror of Docker Hub that the page pulls from, for a
-	// node of the kind "vm": it has no other way to a registry.
-	Mirror string `json:"m,omitempty"`
+	// Mirrors are the registries that the page has a mirror for (docker.io,
+	// ghcr.io), for a node of the kind "vm": it has no other way to a registry.
+	Mirrors []string `json:"m,omitempty"`
 }
 
 // paired: the node stays when its tabs are gone and waits for new offers.
@@ -831,8 +831,8 @@ failCgroupV1: false
 		"  image_pull_progress_timeout = '20s'\n" +
 		"  use_local_image_pull = true\n"
 	if mirror := startImageMirror(); mirror != "" {
-		if tok.Kind == "vm" && tok.Mirror != "" {
-			if err := writeHubMirror(mirror, tok.Mirror); err != nil {
+		if tok.Kind == "vm" {
+			if err := writeMirrors(registryConfigDir, mirror, tok.Mirrors); err != nil {
 				return err
 			}
 		}

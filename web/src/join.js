@@ -4,7 +4,7 @@
 // reach it again after a reload through a relay (relay.js). "unjoin" ends
 // the pairing. "join --here" starts the node in this tab, in a VM
 // (vmnode.js). The npm package has the same as calls (api, lib.js).
-import { mirrorEndpoint, mirrorOf } from "../../wasmkernel/api/images.mjs";
+import { mirrorsOf } from "../../wasmkernel/api/images.mjs";
 import { DEFAULT_RELAY, exchange, sayGone } from "./relay.js";
 import { nodeVM } from "./vmnode.js";
 import { unsupported } from "./vm.js";
@@ -415,13 +415,12 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   const here = async (log, pulled) => {
     if (unsupported) throw new Error(unsupported);
     if (!vm?.kernelURL) throw new Error("this page has no kernel for a node in the browser");
-    const hub = mirrorOf(registry, "docker.io"); // for the containerd of the node
     let node = null;
     const open = (label) => (node ? node.open(label) : Promise.reject(new Error("the node starts")));
     const info = cluster ? await cluster.rpc("prepareJoin") : await globalThis.tabernetes.prepareJoin(open);
     const token = await encodeToken({
       v: 1, kind: "vm", n: info.name, ip: info.ip, t: info.token, ca: info.ca,
-      ...(hub ? { m: new URL(mirrorEndpoint(hub).url, location.href).href } : {}),
+      m: Object.keys(mirrorsOf(registry)), // for the containerd of the node
     });
     node = nodeVM({
       vm, image, registry, info, token, log, pulled,
@@ -539,7 +538,19 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   // The calls of the page (lib.js). nodeReady(name) tells whether the node
   // is Ready in the cluster.
   const api = {
-    async join({ keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {
+    async join({ here: inTab = false, log = () => {}, keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {
+      if (inTab) {
+        if (keepIt || remote || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without keep, remote and advertise");
+        const { info, node } = await here(log);
+        const ready = (async () => {
+          while (!node.ready) {
+            if (!alive(node)) throw new Error(`${info.name} ended: ${node.error || "it was removed"}`);
+            await new Promise((r) => setTimeout(r, 250));
+          }
+        })();
+        ready.catch(() => {}); // the caller may never await it
+        return { name: info.name, ready };
+      }
       if (advertise !== undefined && !/^[\w.:-]+(,[\w.:-]+)*$/.test(advertise)) throw new TypeError("join: advertise must be an IP address");
       const href = keepIt && relayURL(via);
       if (keepIt && !href) throw new TypeError(`join: ${BAD_RELAY}`);

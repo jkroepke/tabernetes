@@ -86,6 +86,16 @@ export interface ClusterOptions {
   sharedWorker?: boolean;
   /** The node image that `join` prints. Default: the image of this release. */
   nodeImage?: string;
+  /**
+   * Start a real node in this tab at the first prompt, like `join --here`:
+   * the unmodified kubelet, containerd, kube-proxy and flannel in a Linux VM.
+   * `Cluster.node` tells when it is Ready, about half a minute after its image
+   * (~180 MB) is there. It takes about 1.5 GB of memory, up to 3 GB, and CPU time
+   * that the first pods would like to have. Every tab of the page starts one, and
+   * `reset` a new one. Needs a browser that runs pods, and a mirror for the
+   * registry of `nodeImage` in `registry`. Default: false.
+   */
+  node?: boolean;
   /** The STUN server of `join`; an empty string for none. */
   stun?: string;
   /** The ntfy server that `join --keep` signals through. Default: https://ntfy.sh */
@@ -132,6 +142,21 @@ export interface JoinOptions {
   advertise?: string;
 }
 
+/** A node in this tab instead of one with Docker, like `join --here`. */
+export interface LocalJoinOptions {
+  here: true;
+  /** Gets the output of the node while it starts and runs. */
+  log?: (text: string) => void;
+}
+
+/** A real node in this tab. It ends with the tab or with `unjoin`. */
+export interface LocalNode {
+  /** The name of the node in the cluster. */
+  readonly name: string;
+  /** Resolves once the node is Ready in the cluster. Rejects when it ends before. */
+  readonly ready: Promise<void>;
+}
+
 /** A Docker node that `join` prepared. */
 export interface JoiningNode {
   /** The name of the node in the cluster. */
@@ -174,6 +199,16 @@ export interface Cluster {
    * with one. Rejects with the message of kubectl when it fails.
    */
   get<T = any>(...args: string[]): Promise<T>;
+  /**
+   * The node of the option `node`, once it starts; undefined without the
+   * option. Rejects when it cannot start. After `reset` it is the new one.
+   */
+  readonly node: Promise<LocalNode> | undefined;
+  /**
+   * Starts a real node in this tab, like `join --here`: see the option `node`.
+   * Rejects when the browser or the page cannot run one.
+   */
+  join(options: LocalJoinOptions): Promise<LocalNode>;
   /** Prepares a Docker node, like the command `join`. */
   join(options?: JoinOptions): Promise<JoiningNode>;
   /** Removes a node of `join`, also a kept one of an earlier visit. */

@@ -52,13 +52,21 @@ export function parseRef(image) {
 }
 
 /**
+ * The mirrors by the domain of their registry; a string is the one of docker.io (mirrorOf).
+ * @returns {Record<string, string | {url: string, headers?: object}>}
+ */
+export function mirrorsOf(registry) {
+  return typeof registry === "string" ? { "docker.io": registry } : registry ?? {};
+}
+
+/**
  * The mirror of a registry.
  * @param {string | Record<string, string | {url: string, headers?: object}>} [registry] a mirror per
  *   registry (docker.io, ghcr.io, ...); a string is the one of docker.io
  * @param {string} domain
  */
 export function mirrorOf(registry, domain) {
-  const mirrors = typeof registry === "string" ? { "docker.io": registry } : registry ?? {};
+  const mirrors = mirrorsOf(registry);
   return Object.hasOwn(mirrors, domain) ? mirrors[domain] : undefined;
 }
 

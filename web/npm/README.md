@@ -88,6 +88,26 @@ await node.ready;
 await cluster.unjoin(node.name); // removes it again
 ```
 
+The node can also run in the tab itself, like with `join --here`: the real
+kubelet, containerd, kube-proxy and flannel in a Linux VM. `node: true` starts it
+with the cluster, and `cluster.join({ here: true })` later:
+
+```js
+const cluster = createCluster(element, {
+  node: true,
+  registry: {
+    "docker.io": "https://hub-mirror.example.com",
+    "ghcr.io": "https://ghcr-mirror.example.com", // has the node image
+  },
+});
+await cluster.ready; // the prompt
+const node = await cluster.node;
+await node.ready; // about half a minute after its image (~180 MB) is there
+```
+
+It takes about 1.5 GB of memory, up to 3 GB, in every tab of the page, and it
+ends with its tab.
+
 TypeScript types come with the package (`index.d.ts`), with every option.
 
 ## What the page needs

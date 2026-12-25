@@ -47,6 +47,10 @@ const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
     const sum = async (c) => (await tab.sh(c)).out.match(/^[0-9a-f]{32}/m)?.[0];
     const want = await sum("kubectl exec p2 -- md5sum /w/f"), got = await sum("kubectl exec p1 -- sh -c 'wget -T 30 -qO- http://p2/f | md5sum'");
     check("8 MiB between the nodes", want && want === got, `${want} ${got}`);
+    // page.mjs has a mirror with a login, on another port and path, for ghcr.io
+    await tab.sh(`kubectl run mirrored --image ghcr.io/library/busybox ${on(1)} -- sleep 9999`);
+    r = await tab.sh("kubectl wait --for=condition=Ready pod/mirrored --timeout=60s");
+    check("an image through the mirror of ghcr.io", !r.code, r.out + (await tab.sh("kubectl describe pod mirrored | tail -5")).out);
     r = await tab.sh("kubectl exec p1 -- wget -T 5 -qO- http://x.localhost/outside");
     check("HTTP to the outside", r.out.includes("outside-ok"), r.out);
     const start = Date.now();

@@ -65,6 +65,11 @@ line of a new node (`command`), takes the `accept ...` line of the node
 the node answers through the relay, as with `join --keep`, and
 `cluster.unjoin(name)` removes a node. See [Joining nodes](Joining-Nodes).
 
+`cluster.join({ here: true })` is `join --here`: a real node in the tab, without
+Docker, with a `name` and `ready`. The option `node: true` of `createCluster`
+starts one at the first prompt, and `cluster.node` is a promise of it. Both need
+a mirror for `ghcr.io` in `registry`, and about 1.5 GB of memory in every tab.
+
 The package holds `dist/` without `tabernetes.js` as `assets/`; the page
 serves them from its own origin (the control plane runs in a shared worker).
 The bundle knows a hash of its assets and appends it to their URLs (`?v=`),

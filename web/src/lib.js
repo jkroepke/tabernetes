@@ -141,12 +141,22 @@ export function start(element, options, url, size = 0) {
     t.nodes = nodesOf.api;
     return t;
   };
+  let node; // the one of the option node: Promise<{name, ready}>
   const run = () => {
+    node = undefined;
     current = boot().catch((e) => {
       element.textContent = "Tabernetes failed to start: " + e;
       console.error(e);
       throw e;
     });
+    if (options.node) {
+      node = current.then((t) => {
+        if (!t.capture) throw new Error("the cluster did not start");
+        return t.nodes.join({ here: true });
+      });
+      // the cluster runs without it, and the page may never ask for it
+      node.catch((e) => console.warn("tabernetes: the node in this tab:", e));
+    }
     return current;
   };
   const ready = run();
@@ -167,6 +177,7 @@ export function start(element, options, url, size = 0) {
   return {
     ready: ready.then(() => {}),
     get terminal() { return globalThis.tabernetesTerminal?.term; },
+    get node() { return node; },
     exec,
     kubectl: (...args) => exec(["kubectl", ...args.map(quote)].join(" ")),
     async apply(manifest) {
@@ -186,7 +197,8 @@ export function start(element, options, url, size = 0) {
     },
     // join prepares a docker node, like the command join: the page shows
     // command, and hands the line that the node prints to accept. With keep
-    // the node answers through the relay (join --keep).
+    // the node answers through the relay (join --keep). With here the node runs
+    // in this tab (join --here) and needs neither.
     async join(opts) {
       const t = await up();
       return t.nodes.join(opts, async (name) => {
