@@ -160,6 +160,27 @@ The kubelet side (`k8s/tabernetes/vm.go`) runs the init containers in order,
 then the containers, and the probes (`k8s/tabernetes/probes.go`: startup,
 liveness, readiness with exec, httpGet, tcpSocket and gRPC).
 
+## The end of a pod
+
+A deleted pod stops as on a node (`k8s/tabernetes/lifecycle.go`):
+
+1. Each container gets its `Killing` event, and its `preStop` hook runs (exec,
+   httpGet or sleep).
+2. Then PID 1 gets the stop signal: `lifecycle.stopSignal` of the container,
+   the `STOPSIGNAL` of the image (nginx: `SIGQUIT`), or `SIGTERM`. The sidecars
+   get theirs after the containers ended, the last one first.
+3. What still runs at the end of the grace period
+   (`terminationGracePeriodSeconds`, 30 seconds by default) gets `SIGKILL`.
+4. The VM ends once the persistent volumes are written back, and the pod is gone.
+
+So a pod whose PID 1 has no handler for `SIGTERM`, such as `sleep` or a shell,
+takes 30 seconds to go. `kubectl delete pod --now` gives it 2 seconds, also when
+the pod is stopping already, and `--grace-period=0 --force` none.
+
+A container with a `postStart` hook counts as running once the hook is done, and
+the containers behind it in the pod start only then. A hook that fails ends the
+container (`FailedPostStartHook`), and its restart policy starts it again.
+
 ## exec, attach and port-forward
 
 `kubectl port-forward` reaches the pod through the network card of the VM. So does the kubelet for `kubectl exec` and `attach`: init listens on port

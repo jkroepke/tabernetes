@@ -226,7 +226,7 @@ async function pullAll(containers, later) {
     const t0 = Date.now();
     try {
       const img = await pullImage(c.image, c.pullPolicy, () => post({ type: "pulling", i: c.index ?? i }), later);
-      post({ type: "pulled", i: c.index ?? i, present: img.present, size: img.size, imageID: img.digest, ms: Date.now() - t0 });
+      post({ type: "pulled", i: c.index ?? i, present: img.present, size: img.size, imageID: img.digest, stopSignal: img.config.StopSignal, ms: Date.now() - t0 });
       return img;
     } catch (e) {
       e.container = c.index ?? i;

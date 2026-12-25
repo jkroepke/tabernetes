@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -43,6 +44,8 @@ func (tp *tabPod) startProbes(v *vmPod, c *tabCtr, run int) {
 		c.probes()
 	}
 	c.probes = cancel
+	var live context.Context // of the startup and the liveness probe (killCtr)
+	live, c.live = context.WithCancel(ctx)
 	tp.mu.Unlock()
 	post := func(kind string, ok bool) {
 		tp.post(podEvent{kind: "probe", gen: v.gen, ctr: c, run: run, msg: kind, ok: ok})
@@ -50,7 +53,7 @@ func (tp *tabPod) startProbes(v *vmPod, c *tabCtr, run int) {
 	go func() {
 		if p := s.StartupProbe; p != nil {
 			ok := false
-			tp.probeLoop(ctx, v, c, "Startup", p, func(r bool) bool {
+			tp.probeLoop(live, v, c, "Startup", p, func(r bool) bool {
 				ok = r
 				post("startup", r)
 				return true
@@ -60,7 +63,7 @@ func (tp *tabPod) startProbes(v *vmPod, c *tabCtr, run int) {
 			}
 		}
 		if p := s.LivenessProbe; p != nil {
-			go tp.probeLoop(ctx, v, c, "Liveness", p, func(r bool) bool {
+			go tp.probeLoop(live, v, c, "Liveness", p, func(r bool) bool {
 				if !r {
 					post("liveness", false)
 				}
@@ -130,28 +133,7 @@ func (tp *tabPod) probeLoop(ctx context.Context, v *vmPod, c *tabCtr, name strin
 // probe runs p once and returns the result with the output, as the kubelet
 // tells it in the event of a failed probe.
 func (tp *tabPod) probe(ctx context.Context, v *vmPod, c *tabCtr, p *corev1.Probe, timeout time.Duration) (bool, string) {
-	dialPort := func(ctx context.Context, port int) (net.Conn, error) {
-		type res struct {
-			c   net.Conn
-			err error
-		}
-		ch := make(chan res, 1)
-		go func() {
-			conn, err := v.dial(int32(port))
-			ch <- res{conn, err}
-		}()
-		select {
-		case r := <-ch:
-			return r.c, r.err
-		case <-ctx.Done():
-			go func() {
-				if r := <-ch; r.c != nil {
-					r.c.Close()
-				}
-			}()
-			return nil, fmt.Errorf("dial tcp %s: i/o timeout", net.JoinHostPort(tp.ip, strconv.Itoa(port)))
-		}
-	}
+	dialPort := func(ctx context.Context, port int) (net.Conn, error) { return tp.dialPort(ctx, v, port) }
 	switch {
 	case p.Exec != nil:
 		var out bytes.Buffer
@@ -168,15 +150,9 @@ func (tp *tabPod) probe(ctx context.Context, v *vmPod, c *tabCtr, p *corev1.Prob
 		if err != nil {
 			return false, err.Error()
 		}
-		port, _ := strconv.Atoi(req.URL.Port())
 		client := &http.Client{
-			Timeout: timeout,
-			Transport: &http.Transport{
-				DisableKeepAlives: true,
-				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					return dialPort(ctx, port)
-				},
-			},
+			Timeout:       timeout,
+			Transport:     tp.transport(v),
 			CheckRedirect: probehttp.RedirectChecker(false),
 		}
 		res, out, err := probehttp.DoHTTPProbe(req.WithContext(ctx), client)
@@ -200,6 +176,50 @@ func (tp *tabPod) probe(ctx context.Context, v *vmPod, c *tabCtr, p *corev1.Prob
 		return tp.grpcProbe(ctx, p.GRPC, timeout, dialPort)
 	}
 	return false, "the probe has no handler"
+}
+
+// dialPort connects to a port of the pod, until ctx ends.
+func (tp *tabPod) dialPort(ctx context.Context, v *vmPod, port int) (net.Conn, error) {
+	type res struct {
+		c   net.Conn
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		conn, err := v.dial(int32(port))
+		ch <- res{conn, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.c, r.err
+	case <-ctx.Done():
+		go func() {
+			if r := <-ch; r.c != nil {
+				r.c.Close()
+			}
+		}()
+		return nil, fmt.Errorf("dial tcp %s: i/o timeout", net.JoinHostPort(tp.ip, strconv.Itoa(port)))
+	}
+}
+
+// transport is for the requests of the kubelet to the pod: every address is
+// the pod, and its certificate is not checked.
+func (tp *tabPod) transport(v *vmPod) *http.Transport {
+	return &http.Transport{
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			_, p, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			port, err := strconv.Atoi(p)
+			if err != nil {
+				return nil, err
+			}
+			return tp.dialPort(ctx, v, port)
+		},
+	}
 }
 
 // grpcProbe asks the health service of the container, with the messages of
@@ -243,7 +263,7 @@ func (tp *tabPod) grpcProbe(ctx context.Context, g *corev1.GRPCAction, timeout t
 // on with the next init container after a sidecar started.
 func (tp *tabPod) probed(v *vmPod, c *tabCtr, e podEvent, advance func(*tabCtr)) {
 	tp.mu.Lock()
-	current := e.run == c.run && c.status.State.Running != nil
+	current := e.run == c.run && c.status.State.Running != nil && (tp.down == nil || e.msg == "readiness")
 	if !current {
 		tp.mu.Unlock()
 		return
@@ -269,23 +289,12 @@ func (tp *tabPod) probed(v *vmPod, c *tabCtr, e podEvent, advance func(*tabCtr))
 	default:
 		// a failed startup or liveness probe: the container is killed
 		// and started again by its restart policy
-		c.event(corev1.EventTypeNormal, "Killing", fmt.Sprintf("Container %s failed %s probe, will be restarted", c.spec.Name, e.msg))
-		tp.killCtr(v, c, e.run, probeGrace(tp.pod, c, e.msg))
+		go func() {
+			g := newGrace(probeGrace(tp.pod, c, e.msg))
+			defer g.end()
+			tp.killCtr(g, v, c, fmt.Sprintf("Container %s failed %s probe, will be restarted", c.spec.Name, e.msg), nil)
+		}()
 	}
-}
-
-// killCtr stops c with SIGTERM, and with SIGKILL after grace if the run is
-// still there.
-func (tp *tabPod) killCtr(v *vmPod, c *tabCtr, run int, grace time.Duration) {
-	v.kill(c, 15)
-	time.AfterFunc(grace, func() {
-		tp.mu.Lock()
-		alive := c.run == run && c.status.State.Running != nil
-		tp.mu.Unlock()
-		if alive {
-			v.kill(c, 9)
-		}
-	})
 }
 
 // probeGrace is the time a container gets to stop after a failed probe: the
@@ -301,8 +310,5 @@ func probeGrace(pod *corev1.Pod, c *tabCtr, kind string) time.Duration {
 	if p != nil && p.TerminationGracePeriodSeconds != nil {
 		return time.Duration(*p.TerminationGracePeriodSeconds) * time.Second
 	}
-	if pod.Spec.TerminationGracePeriodSeconds != nil {
-		return time.Duration(*pod.Spec.TerminationGracePeriodSeconds) * time.Second
-	}
-	return 30 * time.Second
+	return podGrace(pod)
 }

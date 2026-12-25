@@ -144,6 +144,15 @@ that name.
   slower (Node.js, nginx, start to HTTP, 5 alternating runs, medians 391 ->
   365 ms, noise). The tests on the host have no rights for namespaces
   (`init.test.mjs`); `containers.test.mjs` runs init on the real kernel.
+- **The end of a pod is the one of the kubelet** (`lifecycle.go`,
+  2026-12-25): preStop, the stop signal of the pod or the image, SIGKILL after the
+  grace period, sidecars last, and the messages of
+  `kuberuntime_container.go`. Until then a deleted pod lost its VM at once: a
+  database never shut down cleanly. The price is that `kubectl delete pod` of
+  a `sleep` takes 30 s, as everywhere. A closed tab and `poweroff` still end
+  the VMs at once. The worker starts the first containers itself (`start` of
+  the start message), up to the first one with a postStart hook; Go starts the
+  ones behind it (`startFrom`).
 - **The runtime API** (`wasmkernel/api`, 2026-12-25): machines, containers, processes, volumes, TCP and
   the image store, without Kubernetes; it is meant to become the library webtux, whose repository is on
   hold (Joe). The worker of a pod uses it by function calls (`machine.mjs`); a page has the same over
