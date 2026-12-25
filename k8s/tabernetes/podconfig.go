@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
 	resourcehelper "k8s.io/kubernetes/pkg/api/v1/resource"
 	v1helper "k8s.io/kubernetes/pkg/apis/core/v1/helper"
 	"k8s.io/kubernetes/pkg/fieldpath"
@@ -61,6 +62,7 @@ type podConfig struct {
 
 type vmVolume struct {
 	files     []vmFile // nil for an emptyDir
+	dirs      []string // where other volumes are mounted in files (nestedDirs)
 	pv        string   // a PersistentVolume of the browser (provision.go)
 	medium    string
 	sizeLimit int64
@@ -187,6 +189,9 @@ func (tp *tabPod) apiConfig(ctx context.Context) (*podConfig, error) {
 			tp.mu.Unlock()
 			tp.releaseVolumes(gen)
 			return nil, fmt.Errorf("MountVolume.SetUp failed for volume %q : %w", v.Name, err)
+		}
+		if vol.files != nil {
+			vol.dirs = nestedDirs(&tp.pod.Spec, v.Name)
 		}
 		cfg.volumes[v.Name] = vol
 	}
@@ -451,14 +456,82 @@ func (tp *tabPod) user(c *tabCtr) string {
 	return strconv.FormatInt(*uid, 10) + ":" + strconv.FormatInt(*gid, 10)
 }
 
+// nestedDirs are the directories that the read-only volume name needs, because
+// a container mounts another volume below it: nobody can make them later
+// (getNestedMountpoints of the kubelet).
+func nestedDirs(spec *corev1.PodSpec, name string) []string {
+	var out []string
+	podutil.VisitContainers(spec, podutil.AllFeatureEnabledContainers(), func(c *corev1.Container, _ podutil.ContainerType) bool {
+		mounts := orderedMounts(c.VolumeMounts)
+		for _, m := range mounts {
+			if m.Name != name {
+				continue
+			}
+			var dirs []string
+			for _, nested := range mounts {
+				dir, ok := strings.CutPrefix(path.Clean(nested.MountPath), path.Clean(m.MountPath)+"/")
+				// one in another nested volume is a directory of that volume
+				if ok && !slices.ContainsFunc(dirs, func(d string) bool { return strings.HasPrefix(dir, d+"/") }) {
+					dirs = append(dirs, dir)
+				}
+			}
+			out = append(out, dirs...)
+		}
+		return true
+	})
+	return out
+}
+
+// orderedMounts sorts mounts like containerd: /a before /a/b, because a mount
+// hides the ones below it.
+func orderedMounts(mounts []corev1.VolumeMount) []corev1.VolumeMount {
+	depth := func(m corev1.VolumeMount) int { return strings.Count(path.Clean(m.MountPath), "/") }
+	return slices.SortedStableFunc(slices.Values(mounts), func(a, b corev1.VolumeMount) int { return depth(a) - depth(b) })
+}
+
+// nodeVolume has the files that a node mounts into every container. It is no
+// name for a volume of a pod.
+const nodeVolume = ".node"
+
+type nodeFile struct{ mountPath, file, text string }
+
+// nodeFiles are the files of nodeVolume, the same for all containers of the
+// pod. Their paths end like the ones of the kubelet and containerd, because
+// programs look into /proc/self/mountinfo for the ID of their sandbox and of
+// their pod.
+func (tp *tabPod) nodeFiles() []nodeFile {
+	sandbox := "sandboxes/" + containerID(tp.uid, "", tp.vmGen) + "/"
+	return []nodeFile{
+		{"/etc/hosts", "pods/" + string(tp.uid) + "/etc-hosts", tp.hostsFile()},
+		{"/etc/hostname", sandbox + "hostname", tp.sandboxHostname() + "\n"},
+		{"/etc/resolv.conf", sandbox + "resolv.conf", tp.resolvConf()},
+	}
+}
+
+func (tp *tabPod) nodeFilesJS() map[string]any {
+	m := map[string]any{}
+	for _, f := range tp.nodeFiles() {
+		m[f.file] = f.text
+	}
+	return m
+}
+
 // vmMounts are the volume mounts of c for init; env expands a subPathExpr.
 func (tp *tabPod) vmMounts(c *tabCtr, env []string) []any {
-	vols := map[string]corev1.Volume{}
+	vols := map[string]corev1.Volume{nodeVolume: {VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	for _, v := range tp.pod.Spec.Volumes {
 		vols[v.Name] = v
 	}
+	mounts := slices.Clone(c.spec.VolumeMounts)
+	for _, f := range tp.nodeFiles() {
+		if !slices.ContainsFunc(mounts, func(m corev1.VolumeMount) bool { return path.Clean(m.MountPath) == f.mountPath }) {
+			// with a read-only root, only /etc/hosts stays writable
+			ro := ptr.Deref(c.security().ReadOnlyRootFilesystem, false) && f.mountPath != "/etc/hosts"
+			mounts = append(mounts, corev1.VolumeMount{Name: nodeVolume, MountPath: f.mountPath, SubPath: f.file, ReadOnly: ro})
+		}
+	}
 	var out []any
-	for _, m := range c.spec.VolumeMounts {
+	for _, m := range orderedMounts(mounts) {
 		v, ok := vols[m.Name]
 		if !ok || !supportedVolume(v) {
 			continue

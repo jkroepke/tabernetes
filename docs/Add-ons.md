@@ -7,6 +7,7 @@ These have been tried with their official manifests, unchanged:
 | Add-on | What was tried | Images from |
 | --- | --- | --- |
 | [Traefik](https://github.com/traefik/traefik) 3.8 | Ingress and Gateway API with HTTP | Docker Hub |
+| [NGINX Gateway Fabric](https://github.com/nginx/nginx-gateway-fabric) 2.9 | Gateway API with HTTP | `ghcr.io` |
 | [cert-manager](https://github.com/cert-manager/cert-manager) 1.22 | Certificate of a self-signed ClusterIssuer | `quay.io` |
 | [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.31 | PostgreSQL cluster with one instance on a PersistentVolumeClaim | `ghcr.io` |
 | [Prometheus operator](https://github.com/prometheus-operator/prometheus-operator) 0.96 | Prometheus with a PodMonitor and a ServiceMonitor | `quay.io` |
@@ -91,6 +92,48 @@ proxy http://web.example.com
 ```
 
 `proxy` opens the host of the Ingress in a new browser tab, without a DNS name.
+
+## The Gateway API
+
+[NGINX Gateway Fabric](https://docs.nginx.com/nginx-gateway-fabric/) with its
+official manifests:
+
+```sh
+CRDS=https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/v1.7.1/config/crd/standard/gateway.networking.k8s.io
+for crd in gatewayclasses gateways listenersets httproutes grpcroutes tcproutes tlsroutes referencegrants backendtlspolicies; do
+  kubectl apply --server-side -f ${CRDS}_$crd.yaml
+done
+NGF=https://raw.githubusercontent.com/nginx/nginx-gateway-fabric/v2.9.2/deploy
+kubectl apply --server-side -f $NGF/crds.yaml
+kubectl apply -f $NGF/default/deploy.yaml
+```
+
+A Gateway and a route to the Service `web`:
+
+```sh
+kubectl create deployment web --image=nginx:alpine
+kubectl expose deployment web --port=80
+kubectl apply -f - <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: demo}
+spec:
+  gatewayClassName: nginx
+  listeners: [{name: http, port: 80, protocol: HTTP}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: web}
+spec:
+  parentRefs: [{name: demo}]
+  hostnames: [web.example.com]
+  rules: [{backendRefs: [{name: web, port: 80}]}]
+EOF
+kubectl get gateway,pods --watch
+```
+
+The controller starts a Pod and a LoadBalancer Service for the Gateway. When
+the Pod is ready, `proxy http://web.example.com` opens the route.
 
 ## A database
 

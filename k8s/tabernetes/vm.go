@@ -246,12 +246,11 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	}
 	tp.mu.Unlock()
 	opts := map[string]any{
-		"hostname": tp.sandboxHostname(),
-		"ip":       tp.ip,
-		"gateway":  tp.n.gateway(),
-		"hosts":    tp.hostsFile(),
+		"hostname":  tp.sandboxHostname(),
+		"ip":        tp.ip,
+		"gateway":   tp.n.gateway(),
+		"nodeFiles": tp.nodeFilesJS(),
 		// what the network card hands to the cluster network (clusternet.go)
-		"resolvConf":   tp.resolvConf(),
 		"clusterCIDRs": []any{clusterCIDR, serviceCIDR, nodeCIDR, lbCIDR},
 		"clusterDNS":   clusterDNSIP,
 		"memory":       tp.vmSize(corev1.ResourceMemory),
@@ -588,7 +587,10 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				restart := tp.restarts(c, e.code)
 				tp.mu.Lock()
 				c.pending = false
-				ran := time.Since(c.runAt)
+				ran := time.Duration(0)
+				if e.msg == "" { // else it did not start, and runAt is of an earlier run
+					ran = time.Since(c.runAt)
+				}
 				logs := c.logs
 				tp.mu.Unlock()
 				if e.msg == "" {

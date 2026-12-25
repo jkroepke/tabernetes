@@ -63,9 +63,10 @@ One file can have up to 256 MB, because the file system is in memory
 
 - `proxy 8080`: `localhost:8080` of the Wasm, for `kubectl port-forward`
 - `proxy 10.0.2.1` or `proxy 10.96.12.34:8080`: a Service, a pod or a node port
-- `proxy https://web.example.com/login`: the host of an Ingress. The request
-  goes to the address in the status of the Ingress with that `Host` header, so
-  no DNS name is needed. Certificates are not checked.
+- `proxy https://web.example.com/login`: the host of an Ingress or of an
+  HTTPRoute (Gateway API). The request goes to the address in the status of the
+  Ingress or the Gateway with that `Host` header, so no DNS name is needed.
+  Certificates are not checked.
 
 ```mermaid
 sequenceDiagram
