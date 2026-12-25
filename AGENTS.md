@@ -315,6 +315,17 @@ that name.
   `crypto/rand` does not. The sleep must be long (100 ms): with 1 ms, work
   left over from init lets the timer expire and Go never pauses. In-process
   reloads gain less, Chrome reuses the compiled code of the same bytes.
+- **Go 1.28** (2026-12-25, a release candidate until February 2027): Go up
+  to 1.27 compiles every jump inside a function to a branch back to the
+  loop at its top, and V8 charges its tier-up budget at loop back edges: a
+  function that ran a few times looked hot, and TurboFan compiled it on
+  other threads. 1.28 branches forward where the code does. Headless
+  Chromium, 5 alternating rounds, medians, 1.27.5 -> 1.28rc1: prompt of a
+  first visit 7075 -> 5705 ms, of a return visit 7404 -> 5250 ms; first
+  pod 2415 -> 1966 ms and 1052 -> 962 ms, second pod of a first visit 679
+  -> 489 ms (its CPU time 1660 -> 1020 ms). Renderer CPU to the prompt 12.9
+  -> 9.3 s, `tabernetes.wasm.zst` 37.1 -> 34.4 MB. Heap snapshot, seed and
+  hibernation work as before.
 - **Hibernation** (`web/src/hibernate.js`, `cluster.js`): when the last tab
   closes, the worker copies memory, Wasm globals (the build exports them as
   `g<i>`), the fs and `go._values` in one JavaScript task, gzips the memory
