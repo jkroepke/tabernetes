@@ -23,6 +23,7 @@ node with Docker.
 | Run images in the tab | [Pods in the tab](Pods) |
 | Add a real machine to the cluster | [Joining nodes](Joining%20Nodes) |
 | Put Tabernetes on your own page | [Embedding](Embedding) |
+| Let pods pull images on your own page | [Registry mirrors](Registry%20Mirrors) |
 | Build or change Tabernetes | [Building](Building) |
 
 ## In the tab
@@ -42,6 +43,8 @@ node with Docker.
   VM as pod sandbox, volumes and probes.
 - [Pod network](Pod%20Network): pod to pod, Services, cluster DNS and
   NetworkPolicies.
+- [Registry mirrors](Registry%20Mirrors): caches of Docker Hub and ghcr.io with
+  CORS headers, with a Compose file.
 - [Language models](Language%20Models): `llm` on the GPU of a tab.
 
 ## Real nodes
