@@ -77,7 +77,7 @@ like the fingerprints of the blog.
 
 There is no default registry mirror: the mirror of the blog sends CORS
 headers only to the blog. Bring your own pull-through mirror of Docker Hub
-with CORS headers (see [Pods in the tab](Pods#images)). For more registries,
+with CORS headers: [Registry mirrors](Registry%20Mirrors) has a Compose file. For more registries,
 `registry` takes a map from the name of the registry to its mirror
 (`{ "docker.io": "https://...", "ghcr.io": "https://..." }`). A mirror must have the
 `linux/arm64` variants of the images.
