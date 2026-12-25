@@ -9,7 +9,8 @@ WebAssembly from the hot code. Images run unmodified, in their `linux/arm64`
 variant.
 
 Each pod gets a worker (`web/src/vm.js`, `web/src/vmworker.js`) and a VM
-(`web/src/podvm.js`). The kernel, the CPU and the devices are in
+(`wasmkernel/api/machine.mjs`). The kernel, the CPU, the devices and the
+runtime API are in
 [`wasmkernel/`](https://github.com/jkroepke/tabernetes/tree/main/wasmkernel);
 its readme has the design and the measurements.
 
@@ -57,7 +58,7 @@ without the image is `ErrImageNeverPull`.
 ## The image store
 
 The image store is the origin private file system (OPFS) of the browser
-(`web/src/layers.js`): each layer is unpacked once, as the uncompressed tar
+(`wasmkernel/api/layers.mjs`): each layer is unpacked once, as the uncompressed tar
 plus an index with the path, metadata and offset of every entry. All pods and
 tabs share it, and it survives a reload. Without OPFS the layers stay in the
 memory of the worker.

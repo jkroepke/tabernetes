@@ -6,7 +6,7 @@
 //                  plane (hibernate.js, ~40 MB)
 //   /root          IndexedDB "tabernetes", store "home": a record per file of
 //                  the terminal (fs.js)
-//   the images     OPFS tabernetes/layers (layers.js), their configs in the
+//   the images     OPFS tabernetes/layers (wasmkernel/api/layers.mjs), their configs in the
 //                  cache "tabernetes-images-arm64" (vmworker.js), and the
 //                  models of llm pods in the caches of WebLLM
 //
@@ -14,6 +14,7 @@
 // free disk. localStorage would hold a few MB of strings only. forget deletes
 // all of it.
 
+import { removeLayer } from "../../wasmkernel/api/layers.mjs";
 import { forgetVolumes, removeVolume, volumeNames } from "./volumes.js";
 
 // for the provisioner of the persistent volumes (k8s/tabernetes/provision.go),
@@ -173,25 +174,6 @@ export async function keepStorage() {
   } catch { /* no Storage API */ }
 }
 
-// The Web Locks of a layer (layers.js): a pod holds the first one, shared,
-// for as long as it runs with the layer. A pull holds the second one while it
-// unpacks the layer.
-export const useLock = (digest) => `tabernetes-image-${digest}`;
-export const unpackLock = (digest) => `tabernetes-layer-${digest}`;
-
-// removeLayer deletes the files of a layer (layers.js), unless a pod in any
-// tab runs with it or a pull unpacks it. It reports whether the layer is gone.
-export async function removeLayer(dir, name) {
-  const rm = async () => {
-    for (const ext of ["json", "tar", "used", "forgotten", "tabfs"]) await dir.removeEntry(`${name}.${ext}`).catch(() => {});
-    return true;
-  };
-  if (!navigator.locks) return rm();
-  const digest = name.replace("-", ":");
-  return !!(await navigator.locks.request(useLock(digest), { ifAvailable: true }, (free) => free &&
-    navigator.locks.request(unpackLock(digest), { ifAvailable: true }, (idle) => idle && rm())));
-}
-
 async function layersDir() {
   try {
     const root = await navigator.storage.getDirectory();
@@ -218,7 +200,7 @@ async function forgetLayers() {
   if (!dir) return 0;
   let kept = 0;
   for (const name of await layerNames(dir)) {
-    if (await removeLayer(dir, name).catch(() => false)) continue;
+    if (await removeLayer("tabernetes", dir, name).catch(() => false)) continue;
     kept++;
     await dir.getFileHandle(`${name}.forgotten`, { create: true }).catch(() => {});
   }
@@ -239,7 +221,7 @@ export async function sweepLayers() {
     .then((dir) => dir.removeEntry("vm", { recursive: true })).catch(() => {});
   const dir = await layersDir();
   if (!dir) return;
-  for (const name of await layerNames(dir, "forgotten")) await removeLayer(dir, name).catch(() => {});
+  for (const name of await layerNames(dir, "forgotten")) await removeLayer("tabernetes", dir, name).catch(() => {});
 }
 
 // forget deletes what this browser keeps: the cluster, the files, the images

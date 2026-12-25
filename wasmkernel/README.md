@@ -11,6 +11,7 @@ not as emulated instructions.
 | --- | --- |
 | `cpu/` | the AArch64 CPU in Rust: interpreter and JIT, see its [readme](cpu/README.md) |
 | `host/` | the page side in JavaScript: `kernel.mjs` (boot, stacks, interrupts), `tabfs.mjs` (files), `net.mjs`, `tcpip.mjs` and `http.mjs` (network), `podline.mjs` (the control line of init) |
+| `api/` | the [runtime API](#the-runtime-api): machines, containers, images |
 | `init/` | PID 1 of a pod, in C |
 | `test/` | tests and benchmarks in Node.js, `test/browser/` with the real page |
 | `Dockerfile` | puts the released kernel, the CPU and init into `dist/` |
@@ -504,7 +505,7 @@ on a quiet machine are missing.
 In the page (`web/src/vmworker.js`):
 
 - **The index of a layer is a file of the image store** (`<digest>.tabfs` beside the tar
-  and its JSON index, `web/src/layers.js`): written at the pull (in the layer worker; the
+  and its JSON index, `api/layers.mjs`): written at the pull (in the layer worker; the
   entries of the tar index do not go to the worker of the pod anymore), or at the first use
   of a layer that has none. The kernel reads it through a read-only sync access handle
   straight into its memory (`{size, into}` instead of `index` in a layer of `mounts`), so
@@ -556,11 +557,64 @@ another address: all pass. 4 MiB from the pod 100-130 MB/s (TSO: 64 KiB
 per call), to the pod 31 MB/s (md5sum in the pod included; frames of the MTU, as
 with virtio-net in v86: no large receive).
 
+## The runtime API
+
+`api/` runs containers without knowing Kubernetes: machines, containers, processes, volumes,
+TCP connections and an image store. tabernetes is its only user so far, and it is experimental:
+it may change with every release. The types and their comments are in `api/index.d.mts` (a page) and
+`api/worker.d.mts` (code beside the kernel); `api/index.check.ts` is an example.
+
+```js
+const modules = await load({ kernel: "vm/vmlinux.wasm", cpu: "vm/a64-cpu.wasm", init: "vm/init" });
+const images = await openImageStore({ worker, registry: "https://mirror.example.com" });
+const machine = await boot({ modules, worker });
+const { process } = await machine.run({ image: await images.pull("busybox"), args: ["echo", "hi"] });
+console.log(await process.stdout.text(), await process.exited);
+```
+
+- **Two ways in.** `machine.mjs` is the machine as function calls in the worker of the kernel:
+  tabernetes uses it, so the API adds no message to a pod. `index.mjs` is the same for a page,
+  over messages to `worker.mjs`.
+- **Who copies what.** File data goes from OPFS into the memory of the kernel, whoever pulled the
+  image: the page only passes file handles. The output of a process and the data of a
+  connection are views of the memory of the kernel (or of a frame) in the worker, and are copied
+  once into a buffer that is transferred to the reader. Never post such a view: a structured clone
+  copies the whole memory of the machine. The buffers have their own MessagePort per process or
+  connection, so another worker, or another machine, can take them past the page.
+- **Slow readers.** At most 1 MiB per port is under way. Then the worker closes the TCP window,
+  and the program in the container waits. Only the log of a container of a pod does not wait: it
+  comes over the console, as before (`onOutput`).
+- **Buffers** have 64 KiB. Collecting up to 256 KiB while the reader is busy made no difference in
+  alternating runs (output to the page 152-174 against 167-169 MiB/s, 8.3 against 8.0-8.9 ms of CPU
+  per MiB), windows of 4 and 16 MiB neither.
+- **The main process** of a container starts with an attach (`start` in the request, `stream` in the
+  config of init), so that the reader gets its output from the first byte.
+
+Costs in headless Chromium (`test/browser/api.cjs bench`, 4 noisy cores, the medians of several runs of 4-6
+rounds; the CPU time is that of all processes of the browser with the boot of the machine):
+
+| | in the worker | to or from the page |
+| --- | --- | --- |
+| 256 MiB of output | 172-206 MiB/s, 6.8-7.4 ms of CPU per MiB | 139-169 MiB/s, 8.0-10.3 ms |
+| 128 MiB to stdin | 63-86 MiB/s, 14-21 ms of CPU per MiB | 60-76 MiB/s, 19-21 ms |
+| boot / first container to its first output | | 47 / 21 ms |
+| exec of `true` / connect and echo of a byte | | 2.5 / 2.9 ms |
+
+The pods of tabernetes did not change (`firstpod.cjs`, headless Chromium, 10 alternating rounds, v1.30.0 ->
+the API, medians, wall / CPU time): fresh visitor, first pod 1151 / 3060 -> 1194 / 3060 ms, second
+390 / 930 -> 393 / 920 ms; return visit 662 / 1560 -> 648 / 1470 and 528 / 1000 -> 480 / 910 ms. 16 more
+rounds of the first pod of a fresh visitor alone: ~1145 -> ~1140 ms.
+
+`test/browser/api.cjs` checks the API of the page, `check.cjs` the pods on top of it.
+
+Not there: a PID namespace per container, the signal that ended a process and an OOM kill in
+its exit status, `env` and `user` of an exec, progress of a pull, networks with names.
+
 ## In tabernetes
 
-- `web/src/podvm.js` is the VM for the worker of a pod (`web/src/vmworker.js`): it boots the
-  kernel with the console, the line of init, the network card and the `mounts` of tabfs. The
-  image pull, exec, port-forward, the cluster network and the probes are above it.
+- The worker of a pod (`web/src/vmworker.js`) uses the [runtime API](#the-runtime-api) by
+  function calls. Pull policies, the layout of ConfigMap volumes, exec and port-forward for
+  the kubelet, the cluster network and the probes are above it.
 - The tab compiles `vmlinux.wasm` and `a64-cpu.wasm` once and posts the Modules with the
   start message of every pod. A pod boots the kernel (no saved state). The worker of the
   first pod is made at the prompt and runs `warm` of init in a kernel that is thrown away
@@ -591,7 +645,7 @@ with virtio-net in v86: no large receive).
   CPU that can be measured, one in v86 ~6 ms per second.
 - Firefox 162 (headless, 2026-12-25) passes the same checks. The first pod took 6.8 s
   there at first: the layers were written to OPFS in chunks of 16 KiB (`batched` in
-  `web/src/layers.js`), 2.5 s since then. And some first pods never started: Firefox can
+  `api/layers.mjs`), 2.5 s since then. And some first pods never started: Firefox can
   freeze a worker that starts a worker (`podWorker` in `web/src/vm.js`), 4 of ~35 first
   visits before, none of 50 since the tab starts them.
 - Large images (`test/pull.sh`, `test/app.mjs`, Node.js in a noisy sandbox, unmodified arm64

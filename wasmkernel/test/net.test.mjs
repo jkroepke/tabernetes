@@ -21,7 +21,7 @@ class Pod {
       assert.equal(v.getUint16(12), 0x800);
       assert.equal(v.getUint16(16), f.length - 14);
       const s = { from: [...f.subarray(26, 30)].join("."), proto: f[23] };
-      if (s.proto === 6) Object.assign(s, { port: v.getUint16(34), podPort: v.getUint16(36), seq: v.getUint32(38), ack: v.getUint32(42), flags: f[47], data: f.slice(34 + (f[46] >> 4) * 4) });
+      if (s.proto === 6) Object.assign(s, { port: v.getUint16(34), podPort: v.getUint16(36), seq: v.getUint32(38), ack: v.getUint32(42), flags: f[47], window: v.getUint16(48), data: f.slice(34 + (f[46] >> 4) * 4) });
       else if (s.proto === 17) Object.assign(s, { port: v.getUint16(34), podPort: v.getUint16(36), data: f.slice(42) });
       this.segments.push(s);
       this.answer?.(s, this);
@@ -291,4 +291,22 @@ test("a writer waits while the pod does not read", async () => {
   const gone = c.room();
   c.reset();
   await gone; // nobody waits for a connection that is gone
+});
+
+test("pause closes the window of the pod, resume opens it", () => {
+  const { pod, c, send } = claimed(100, 64000);
+  c.accept();
+  pod.run();
+  send({ seq: 101, ack: 1338, flags: ACK });
+  pod.segments.length = 0;
+  let got = 0;
+  c.on("data", (d) => { got += d.length; });
+  c.pause();
+  send({ seq: 101, ack: 1338, flags: ACK, data: [1, 2, 3] });
+  pod.run();
+  assert.equal(got, 3); // what was on its way still comes
+  assert.equal(pod.segments.splice(0).at(-1).window, 0);
+  c.resume();
+  pod.run();
+  assert.ok(pod.segments.at(-1).window > 0);
 });

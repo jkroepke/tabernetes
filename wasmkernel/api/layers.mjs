@@ -1,9 +1,9 @@
-// layers is the image store of the tab node, what /var/lib/containerd is on
+// The store of the image layers in the browser, what /var/lib/containerd is on
 // a real node. Every layer of an image is unpacked once into the origin
 // private file system (OPFS) of the browser: the uncompressed tar as it is,
 // plus an index with the path, metadata and offset of every entry, in the
 // format of tabfs, the file system of the kernel of the pods
-// (wasmkernel/host/tabfs.mjs). The kernel gets the bytes of the index as
+// (../host/tabfs.mjs). The kernel gets the bytes of the index as
 // they are, so a pod parses nothing of an image, and it reads the files
 // straight from the tar. A layer is shared by all pods and all tabs, and it
 // is still there after a reload.
@@ -11,11 +11,11 @@
 // Without OPFS (a private window in some browsers) the layers stay in the
 // memory of the worker and go with the pod.
 //
-// OPFS: tabernetes/layers/<digest>.tar and <digest>.tabfs. The index is
+// OPFS: <directory>/layers/<digest>.tar and <digest>.tabfs. The index is
 // written last: a layer without one was not unpacked to the end.
 // <digest>.used is touched whenever a pod starts with the layer.
-// <digest>.forgotten marks a layer that forget could not delete, because a
-// pod still ran with it (state.js).
+// <digest>.forgotten marks a layer that the embedder wanted to delete while a
+// pod still ran with it.
 //
 // Image garbage collection works like the one of the kubelet: when the
 // layers take more than 85 % of the image file system (IMAGE_FS, or half of
@@ -23,13 +23,17 @@
 // go until 80 % are left. A layer that a pod in any tab runs with is never
 // collected (a shared Web Lock per layer, held by the worker of the pod), and
 // neither is one used in the last 2 minutes (imageMinimumGCAge).
+//
+// No Node.js API in here.
+import { layerIndex } from "../host/tabfs.mjs";
+
 // Not 4 << 30: JavaScript shifts in 32 bits, and that is 0.
 const IMAGE_FS = 4 * 2 ** 30;
 const HIGH = 0.85, LOW = 0.8, MIN_AGE = 2 * 60 * 1000;
 
 // imageFSCapacity returns the size of the image file system in bytes:
 // IMAGE_FS, or half of the quota of the origin if that is less. The root
-// file system of a pod shows it as its size (vmworker.js), like the disk of
+// file system of a pod can show it as its size, like the disk of
 // /var/lib/containerd in a container on a real node.
 export async function imageFSCapacity() {
   let capacity = IMAGE_FS;
@@ -40,9 +44,25 @@ export async function imageFSCapacity() {
   return capacity;
 }
 
-import { Decompress } from "fzstd";
-import { useLock, unpackLock, removeLayer } from "./state.js";
-import { layerIndex } from "../../wasmkernel/host/tabfs.mjs";
+// The Web Locks of a layer. name is the directory of the store: a pod holds the
+// first one, shared, for as long as it runs with the layer. A pull holds the
+// second one while it unpacks the layer.
+export const useLock = (name, digest) => `${name}-image-${digest}`;
+export const unpackLock = (name, digest) => `${name}-layer-${digest}`;
+
+// removeLayer deletes the files of a layer, unless a pod in any tab runs with
+// it or a pull unpacks it. It reports whether the layer is gone. dir is
+// <store>/layers, file the name of the files without extension.
+export async function removeLayer(store, dir, file) {
+  const rm = async () => {
+    for (const ext of ["json", "tar", "used", "forgotten", "tabfs"]) await dir.removeEntry(`${file}.${ext}`).catch(() => {});
+    return true;
+  };
+  if (!navigator.locks) return rm();
+  const digest = file.replace("-", ":");
+  return !!(await navigator.locks.request(useLock(store, digest), { ifAvailable: true }, (free) => free &&
+    navigator.locks.request(unpackLock(store, digest), { ifAvailable: true }, (idle) => idle && rm())));
+}
 
 // The file of the index has a head of 16 bytes: the magic, the version of the
 // format, and the size of the tar it belongs to.
@@ -63,6 +83,63 @@ const valid = (head, tarSize) => head.byteLength === HEAD && head.getUint32(0, t
 
 // in memory: for a browser that cannot read the file straight into the kernel
 const indexBytes = (b) => ({ size: b.length - HEAD, into: (dest) => dest.set(b.subarray(HEAD, HEAD + dest.length)) });
+
+const syncHandles = () => typeof FileSystemFileHandle !== "undefined" && "createSyncAccessHandle" in FileSystemFileHandle.prototype;
+
+/**
+ * Opens the unpacked tar of a layer for the kernel in this worker: a blob for a mount of tabfs.
+ * @param {FileSystemFileHandle | Blob | Uint8Array} source
+ * @returns {Promise<object>} {data} or {read(offset, length), readInto?(offset, dest)}
+ */
+export async function openData(source) {
+  if (source instanceof Uint8Array) return { data: source };
+  const file = source instanceof Blob ? source : await source.getFile();
+  const blob = { read: async (offset, length) => new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()) };
+  if (file === source) return blob;
+  // In the worker of a pod, a sync access handle reads straight into the
+  // pages of the kernel (readInto gets a view of its memory), and the read
+  // is done when the call returns. Pods share layers, so only the
+  // "read-only" mode works (Chrome 121+, Firefox 133+). A browser that
+  // does not know the mode takes an exclusive lock: a second handle shows
+  // whether the mode works. Else the Blob reads stay. The handle closes
+  // with the worker of the pod.
+  try {
+    const h = await source.createSyncAccessHandle({ mode: "read-only" });
+    try {
+      (await source.createSyncAccessHandle({ mode: "read-only" })).close();
+    } catch {
+      h.close();
+      return blob;
+    }
+    blob.readInto = (offset, dest) => h.read(dest, { at: offset });
+  } catch {
+    // no sync access handles here (not a dedicated worker, old browser)
+  }
+  return blob;
+}
+
+/**
+ * Opens the index of a layer (indexFile): {size, into(dest)}, or null when it is not one, or not
+ * the one of a tar of tarSize bytes. into reads the file straight into dest (the memory of the
+ * kernel) through a read-only sync access handle, which closes with the worker; without such
+ * handles the bytes are read once and kept.
+ * @param {FileSystemFileHandle | Blob | Uint8Array} source
+ * @param {number} tarSize
+ */
+export async function openIndex(source, tarSize) {
+  if (source instanceof Uint8Array) {
+    return source.length >= HEAD && valid(new DataView(source.buffer, source.byteOffset, HEAD), tarSize) ? indexBytes(source) : null;
+  }
+  const file = source instanceof Blob ? source : await source.getFile();
+  if (!valid(new DataView(await file.slice(0, HEAD).arrayBuffer()), tarSize)) return null;
+  if (file !== source) {
+    try {
+      const h = await source.createSyncAccessHandle({ mode: "read-only" });
+      return { size: file.size - HEAD, into: (dest) => h.read(dest, { at: HEAD }) };
+    } catch { /* read it below */ }
+  }
+  return indexBytes(new Uint8Array(await file.arrayBuffer()));
+}
 
 const dec = new TextDecoder();
 
@@ -190,7 +267,7 @@ export class TarIndex {
 // write(chunk, at) and returns its index and size. The compressed layer is
 // never in memory as a whole: for the 230 MB layer of python that halved the
 // peak memory of the pull (~1 GB before).
-async function unpack(stream, mediaType, write) {
+async function unpack(stream, mediaType, write, zstdDecoder) {
   const idx = new TarIndex();
   let at = 0;
   const put = (chunk) => {
@@ -206,7 +283,8 @@ async function unpack(stream, mediaType, write) {
   if (zstd) {
     // fzstd needs to know which chunk is the last one, so each chunk waits
     // for the next.
-    const d = new Decompress((chunk) => put(chunk));
+    if (!zstdDecoder) throw new Error("the layer is compressed with zstd, and the store has no decoder for it (the option zstd)");
+    const d = new zstdDecoder((chunk) => put(chunk));
     let prev = first;
     while (!done) {
       const { done: end, value } = await r.read();
@@ -274,43 +352,47 @@ function write(handle, bytes, at) {
   if (handle.write(bytes, { at }) !== bytes.length) throw new DOMException("short write", "QuotaExceededError");
 }
 
-// openStore returns the image store: in OPFS if the browser has it, else in
-// memory.
-export async function openStore() {
+/**
+ * The image store: in OPFS if the browser has it, else in memory.
+ * @param {object} [o]
+ * @param {string} [o.directory] in OPFS; also the prefix of the Web Locks
+ * @param {Function} [o.zstd] a streaming decoder with the interface of Decompress of fzstd, for
+ *   layers that are compressed with zstd (no browser has one)
+ */
+export async function openStore({ directory = "webtux", zstd } = {}) {
   try {
     const root = await navigator.storage.getDirectory();
-    const dir = await (await root.getDirectoryHandle("tabernetes", { create: true })).getDirectoryHandle("layers", { create: true });
+    const dir = await (await root.getDirectoryHandle(directory, { create: true })).getDirectoryHandle("layers", { create: true });
     // writing needs a sync access handle (dedicated workers only)
-    if (typeof FileSystemFileHandle !== "undefined" && "createSyncAccessHandle" in FileSystemFileHandle.prototype) return new OPFSStore(dir);
+    if (syncHandles()) return new OPFSStore(dir, directory, zstd);
   } catch { /* no OPFS */ }
-  return new MemoryStore();
+  return new MemoryStore(zstd);
 }
 
 class OPFSStore {
-  constructor(dir) {
+  constructor(dir, name, zstd) {
     this.dir = dir;
+    this.name = name;
+    this.zstd = zstd;
     this.persistent = true;
   }
 
-  // index returns the index of an unpacked layer: {size, into(dest)}, or null
-  // when the layer is not there. into reads the file straight into dest (the
-  // memory of the kernel) through a read-only sync access handle, which
-  // closes with the worker; without such handles the bytes are read once and
-  // kept. The tar must have the size that the index names: add does not
-  // flush the files to disk (see there), so after a crash of the system the
-  // index may be there without all of the tar.
-  async index(digest) {
+  // files returns the files of a layer as handles, which other threads can open
+  // (openData, openIndex).
+  async files(digest) {
     const name = fileName(digest);
+    const [index, data] = await Promise.all([this.dir.getFileHandle(name + ".tabfs"), this.dir.getFileHandle(name + ".tar")]);
+    return { data, index };
+  }
+
+  // index returns the index of an unpacked layer (openIndex), or null when the
+  // layer is not there. The tar must have the size that the index names: add
+  // does not flush the files to disk (see there), so after a crash of the
+  // system the index may be there without all of the tar.
+  async index(digest) {
     try {
-      const [handle, tar] = await Promise.all([this.dir.getFileHandle(name + ".tabfs"), this.dir.getFileHandle(name + ".tar").then((h) => h.getFile())]);
-      const file = await handle.getFile();
-      if (!valid(new DataView(await file.slice(0, HEAD).arrayBuffer()), tar.size)) return null;
-      try {
-        const h = await handle.createSyncAccessHandle({ mode: "read-only" });
-        return { size: file.size - HEAD, into: (dest) => h.read(dest, { at: HEAD }) };
-      } catch {
-        return indexBytes(new Uint8Array(await file.arrayBuffer()));
-      }
+      const { data, index } = await this.files(digest);
+      return await openIndex(index, (await data.getFile()).size);
     } catch {
       return null;
     }
@@ -335,7 +417,7 @@ class OPFSStore {
         h.truncate(0);
         try {
           const out = batched((bytes, at) => write(h, bytes, at));
-          index = await unpack(await fetch(), mediaType, out.push);
+          index = await unpack(await fetch(), mediaType, out.push, this.zstd);
           out.flush();
           verify();
         } catch (e) {
@@ -353,7 +435,7 @@ class OPFSStore {
         t.close();
       }
     };
-    return navigator.locks ? navigator.locks.request(unpackLock(digest), run) : run();
+    return navigator.locks ? navigator.locks.request(unpackLock(this.name, digest), run) : run();
   }
 
   // use marks a layer as used by this worker until it ends, before the
@@ -361,7 +443,7 @@ class OPFSStore {
   // waits for the garbage collection and unpacks the layer again.
   async use(digest) {
     if (navigator.locks) {
-      await new Promise((granted) => navigator.locks.request(useLock(digest), { mode: "shared" }, () => {
+      await new Promise((granted) => navigator.locks.request(useLock(this.name, digest), { mode: "shared" }, () => {
         granted();
         return new Promise(() => {}); // until the worker ends
       }));
@@ -380,7 +462,7 @@ class OPFSStore {
   async gc() {
     if (!navigator.locks) return 0;
     // one tab at a time
-    return navigator.locks.request("tabernetes-image-gc", { ifAvailable: true }, async (lock) => {
+    return navigator.locks.request(`${this.name}-image-gc`, { ifAvailable: true }, async (lock) => {
       if (!lock) return 0;
       const layers = new Map(); // file name -> {size, used, forgotten, index}
       const get = (n) => layers.get(n) || layers.set(n, { size: 0, used: 0, forgotten: false, index: false }).get(n);
@@ -398,64 +480,47 @@ class OPFSStore {
       // without an index: a pull that broke off, or a layer of a linux/386
       // image that a version of 2026 pulled (it has a .json).
       for (const [name, l] of layers) {
-        if ((l.forgotten || !l.index) && await removeLayer(this.dir, name)) layers.delete(name);
+        if ((l.forgotten || !l.index) && await removeLayer(this.name, this.dir, name)) layers.delete(name);
       }
       let total = 0;
       for (const l of layers.values()) total += l.size;
       const capacity = await imageFSCapacity();
       if (total <= capacity * HIGH) return 0;
       const goal = total - capacity * LOW;
-      console.info(`tabernetes: image garbage collection: the image file system is at ${Math.round((total / capacity) * 100)} %, which is over the high threshold (${HIGH * 100} %). Trying to free ${goal} bytes down to the low threshold (${LOW * 100} %).`);
+      console.info(`${this.name}: image garbage collection: the image file system is at ${Math.round((total / capacity) * 100)} %, which is over the high threshold (${HIGH * 100} %). Trying to free ${goal} bytes down to the low threshold (${LOW * 100} %).`);
       let freed = 0;
       const now = Date.now();
       for (const [name, l] of [...layers].sort((a, b) => a[1].used - b[1].used)) {
         if (freed >= goal) break;
         if (now - l.used < MIN_AGE) continue;
         // not while a pod runs with it, and not while a pull unpacks it
-        if (await removeLayer(this.dir, name)) freed += l.size;
+        if (await removeLayer(this.name, this.dir, name)) freed += l.size;
       }
-      if (freed < goal) console.warn(`tabernetes: image garbage collection freed ${freed} bytes, wanted ${goal}: the other layers are in use`);
+      if (freed < goal) console.warn(`${this.name}: image garbage collection freed ${freed} bytes, wanted ${goal}: the other layers are in use`);
       return freed;
     });
   }
 
-  // layer is the reader of the tar of an unpacked layer.
+  // layer opens the tar of an unpacked layer (openData).
   async layer(digest) {
-    const handle = await this.dir.getFileHandle(fileName(digest) + ".tar");
-    const file = await handle.getFile();
-    const layer = { read: async (offset, length) => new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()) };
-    // In the worker of a pod, a sync access handle reads straight into the
-    // pages of the kernel (readInto gets a view of its memory), and the read
-    // is done when the call returns. Pods share layers, so only the
-    // "read-only" mode works (Chrome 121+, Firefox 133+). A browser that
-    // does not know the mode takes an exclusive lock: a second handle shows
-    // whether the mode works. Else the Blob reads stay. The handle closes
-    // with the worker of the pod.
-    try {
-      const h = await handle.createSyncAccessHandle({ mode: "read-only" });
-      try {
-        (await handle.createSyncAccessHandle({ mode: "read-only" })).close();
-      } catch {
-        h.close();
-        return layer;
-      }
-      layer.readInto = (offset, dest) => h.read(dest, { at: offset });
-    } catch {
-      // no sync access handles here (not a dedicated worker, old browser)
-    }
-    return layer;
+    return openData((await this.files(digest)).data);
   }
 }
 
 class MemoryStore {
-  constructor() {
+  constructor(zstd) {
+    this.zstd = zstd;
     this.tars = new Map();
     this.indexes = new Map();
     this.persistent = false;
   }
 
+  async files(digest) {
+    return { data: new Blob([this.tars.get(digest)]), index: this.indexes.get(digest) };
+  }
+
   async index(digest) {
-    return this.indexes.get(digest) || null;
+    return this.indexes.has(digest) ? indexBytes(this.indexes.get(digest)) : null;
   }
 
   // The layers go with the worker: nothing to collect.
@@ -464,17 +529,16 @@ class MemoryStore {
 
   async add(digest, fetch, verify, mediaType) {
     const chunks = [];
-    const index = await unpack(await fetch(), mediaType, (chunk) => chunks.push(chunk.slice()));
+    const index = await unpack(await fetch(), mediaType, (chunk) => chunks.push(chunk.slice()), this.zstd);
     verify();
     const tar = new Uint8Array(index.size);
     let off = 0;
     for (const c of chunks) { tar.set(c, off); off += c.length; }
     this.tars.set(digest, tar);
-    this.indexes.set(digest, indexBytes(indexFile(index)));
+    this.indexes.set(digest, indexFile(index));
   }
 
   async layer(digest) {
-    const tar = this.tars.get(digest);
-    return { read: async (offset, length) => tar.subarray(offset, offset + length) };
+    return { data: this.tars.get(digest) };
   }
 }

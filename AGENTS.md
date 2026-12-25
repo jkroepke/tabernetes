@@ -134,6 +134,11 @@ that name.
   (`add` in `vmworker.js`). Not there:
   `--target` process namespaces (all containers share one PID namespace
   anyway), `subPathExpr`, volume updates, hostPath.
+- **The runtime API** (`wasmkernel/api`, 2026-12-25): machines, containers, processes, volumes, TCP and
+  the image store, without Kubernetes; it is meant to become the library webtux, whose repository is on
+  hold (Joe). The worker of a pod uses it by function calls (`machine.mjs`); a page has the same over
+  messages (`index.mjs`). What is Kubernetes (pull policies, the AtomicWriter layout, probes, Services)
+  stays in `web/src` and `k8s/`. Rules and costs: "The runtime API" in `wasmkernel/README.md`.
 - **PersistentVolumes in OPFS** (`provision.go`, `web/src/volumes.js`,
   2026-11-27): the StorageClass `standard` (addons/storage.yaml, default,
   `WaitForFirstConsumer`) belongs to a provisioner in the control plane,
@@ -243,7 +248,7 @@ that name.
   agent prints the kubeconfig on stdout and logs on stderr, on Joe's wish.
   Tested with a real kubectl v1.37.2 (get, create, auth whoami, after a
   reload).
-- **Persistence**: image layers in OPFS (`web/src/layers.js`: tar, index and
+- **Persistence**: image layers in OPFS (`wasmkernel/api/layers.mjs`: tar, index and
   the index for tabfs), cluster as an etcd snapshot in IndexedDB (`state.go`,
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB. `forget` deletes all
   of it.
@@ -333,7 +338,7 @@ that name.
   of a `:latest` image asks the registry on every start); a manifest that an index chose for linux/arm64 downloads
   its layers while the config comes. The layers are not flushed (`flush()` is an fsync, ~80 ms per
   83 MB); `index()` checks the size of the tar instead. Without OPFS the layers unpack in the worker of the pod as before. They
-  are written in blocks of 1 MiB (`batched` in `layers.js`): the chunks of
+  are written in blocks of 1 MiB (`batched` in `layers.mjs`): the chunks of
   gunzip are 16 KiB in Firefox, where a write to OPFS costs ~0.5 ms whatever
   its size (the largest layer of nginx: 2343 -> 98 ms). Measured 2026-11-14 in headless Chromium (nginx, fresh profile,
   `kubectl run` 3 s after the prompt, 8 alternating rounds, medians), start
@@ -616,7 +621,7 @@ that name.
   `Content-Length` is useless for progress; the page gets the exact size from
   the shortcode). Hence the binary is shipped as 32 MiB zstd frames and
   decoded in workers with zstddec (zstd in Wasm, 2.5x faster than fzstd,
-  which `layers.js` still uses for streamed layers); Chromium's
+  which `layers.mjs` still uses for streamed layers); Chromium's
   `DecompressionStream` has no zstd. ghcr.io answers the CORS preflight with 405, so OCI artifacts are no
   option for the binary either.
 - The blog's CSP adds `'wasm-unsafe-eval'` only on pages with the shortcode.

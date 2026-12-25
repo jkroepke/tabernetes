@@ -83,7 +83,8 @@ function upstream(repo, kind, ref, file) {
 }
 
 async function registry(q, s, u) {
-  const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "Docker-Content-Digest" };
+  const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "Docker-Content-Digest", "access-control-allow-headers": "*" };
+  if (q.method === "OPTIONS") { s.writeHead(204, cors); return s.end(); } // the Accept of a pull is too long for a request without a preflight
   const m = u.match(/^\/v2\/(.+)\/(manifests|blobs)\/([^/]+)$/);
   if (!m) { s.writeHead(404, cors); return s.end(); }
   const [, repo, kind, ref] = m;

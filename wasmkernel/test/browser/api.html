@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The runtime API</title>
+<script type="module">
+// api.cjs calls this: the API as a page uses it, from the sources of the checkout
+import * as webtux from "/wasmkernel/api/index.mjs";
+globalThis.webtux = webtux;
+globalThis.worker = () => new Worker("/wasmkernel/api/worker-main.mjs", { type: "module" });
+</script>
