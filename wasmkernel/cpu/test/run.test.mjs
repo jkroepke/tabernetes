@@ -91,6 +91,17 @@ test("accesses that the JIT checks as a group, across the end of a page", async 
   assert.equal(out[1], out[0]); assert.equal(out[2], out[0]);
 });
 
+test("small functions that are compiled in the place of their call", async () => {
+  const out = [];
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k, cpu } = await boot(opts);
+    out.push(runProgram(k, elf, ["prog", "leaf"]).out);
+    if (opts.threshold) assert(cpu.x.a64_jit_stat(10) >= 8, `${cpu.x.a64_jit_stat(10)} calls compiled as their target`);
+  }
+  assert.match(out[0], /^leaf=[0-9a-f]{16}\n$/);
+  assert.equal(out[1], out[0]); assert.equal(out[2], out[0]);
+});
+
 test("floating point basics", async () => {
   const { k } = await boot();
   const r = runProgram(k, elf, ["prog", "fp"]);

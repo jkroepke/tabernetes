@@ -11,6 +11,8 @@ pub mod jit;
 pub mod layout;
 pub mod mmu;
 pub mod pages;
+#[cfg(feature = "prof")]
+pub mod prof;
 pub mod simd;
 pub mod sys;
 
@@ -128,6 +130,7 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
             jit::THRESHOLD = if value != 0 { 1 } else { jit::DEFAULT_THRESHOLD };
         }
         3 => jit::CHAIN &= value != 0,
+        4 => jit::INLINE = value.min(31),
         _ => {}
     }
     pages::flush();
@@ -148,7 +151,8 @@ pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
         7 => pages::EVICTIONS,
         8 => pages::CHANGES[0],
         9 => pages::CHANGES[1],
-        20..=27 => jit::DBG[key as usize - 20],
+        20..=29 => jit::DBG[key as usize - 20],
+        10 => jit::INLINED,
         _ => (jit::STAT[2] >> 10) as u32,
     }
 }

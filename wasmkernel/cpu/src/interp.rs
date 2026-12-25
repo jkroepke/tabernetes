@@ -1015,8 +1015,8 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                         let ops = pages::ops(s - 1);
                         let i = (t as usize & 0xffc) >> 2;
                         if *ops.add(i) != k::Jit && !((*pm).hot.wrapping_add(1) >= (*pm).limit && USE_JIT) {
-                            *pages::entries(s - 1).add(i >> 3) |= 1 << (i & 7);
                             (*pm).hot = (*pm).hot.wrapping_add(1);
+                            *pages::entries(s - 1).add(i >> 3) |= 1 << (i & 7);
                             PCD = (t & !0xfff).wrapping_sub(host as u64);
                             let nd = (ops as u32).wrapping_sub(host >> 1);
                             CUR_D = nd;
@@ -1122,8 +1122,8 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let i = (nip as usize & 0xffc) >> 2;
                 let slot = (d.wrapping_add(nip >> 1).wrapping_sub(PAGE_OPS) >> 11) as usize;
                 let pm = pages::meta(slot);
-                *pages::entries(slot).add(i >> 3) |= 1 << (i & 7);
                 (*pm).hot += 1;
+                *pages::entries(slot).add(i >> 3) |= 1 << (i & 7);
                 if (*pm).hot == (*pm).limit {
                     (*pm).hot -= 1;
                     leave_to!(t, left);
@@ -1146,8 +1146,8 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let i = (nip as usize & 0xffc) >> 2;
                 let slot = (d.wrapping_add(nip >> 1).wrapping_sub(PAGE_OPS) >> 11) as usize;
                 let pm = pages::meta(slot);
-                *pages::entries(slot).add(i >> 3) |= 1 << (i & 7);
                 (*pm).hot += 1;
+                *pages::entries(slot).add(i >> 3) |= 1 << (i & 7);
                 if (*pm).hot == (*pm).limit {
                     (*pm).hot -= 1;
                     leave_to!(t, left);
@@ -1479,6 +1479,10 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                         }
                     }
                     SKIP_JIT = false;
+                    #[cfg(feature = "prof")]
+                    {
+                        crate::prof::P.interp[4][decode(insn) as usize] += 1;
+                    }
                     break 'x (decode(insn) as u16, ip, acc, nzcv, d);
                 }
                 break 'x (k::Leave, ip, acc, nzcv, R_MODULES);
@@ -1586,6 +1590,8 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
             k::Blr => {
                 let t = rz(xp, rn!());
                 *xp.add(30) = pc.wrapping_add(4);
+                // for the JIT: a call of a small function becomes its instructions
+                jit::CALLS[(ip >> 2) as usize & (jit::NCALLS - 1)] = (ip, t);
                 jump_reg!(t)
             }
             k::Svc => break 'x (k::Leave, ip.wrapping_add(4), acc, nzcv, EV_SYSCALL),
@@ -2312,6 +2318,20 @@ macro_rules! pair_kinds {
 }
 with_pairs!(pair_kinds);
 
+/// the `Op` of the one or two instructions of a kind (0xffff: none)
+#[cfg(feature = "prof")]
+pub fn kind_parts(kind: u16) -> (u16, u16) {
+    macro_rules! parts {
+        ([] $($n:ident: $a:ident $b:ident,)*) => {{
+            #[allow(unused_imports)]
+            use {k::*, s::*};
+            $(if kind == p::$n { return (base($a).0, base($b).0); })*
+        }};
+    }
+    with_pairs!(parts);
+    (base(kind).0, 0xffff)
+}
+
 /// The instruction at ip runs for the first time: notes its kind at op, and the pairs that it
 /// makes with its neighbours in the page if those ran.
 unsafe fn first_run(op: *mut u16, ip: u32) {
@@ -2337,6 +2357,18 @@ unsafe fn first_run(op: *mut u16, ip: u32) {
 /// dozen of them per instruction.)
 unsafe extern "C" fn hot(xp: *mut u64, mut ip: u32, mut acc: u32, mut nzcv: u32, mut d: u32) -> u32 {
     let mut op = *(d.wrapping_add(ip >> 1) as *const u16);
+    macro_rules! prof {
+        () => {
+            #[cfg(feature = "prof")]
+            {
+                let slot = (d.wrapping_add(ip >> 1).wrapping_sub(PAGE_OPS) >> 11) as usize & (pages::SLOTS - 1);
+                let st = ((*pages::meta(slot)).flags >> 1) as usize & 3;
+                crate::prof::P.interp[st][op as usize & (crate::prof::KINDS - 1)] += 1;
+                crate::prof::P.slot[slot] += 1;
+            }
+        };
+    }
+    prof!();
     macro_rules! arms {
         ([$($k:ident)*] $($n:ident: $a:ident $b:ident,)*) => {
             match op {
@@ -2393,6 +2425,7 @@ unsafe extern "C" fn hot(xp: *mut u64, mut ip: u32, mut acc: u32, mut nzcv: u32,
         nzcv = n.3;
         d = n.4;
         op = *(d.wrapping_add(ip >> 1) as *const u16);
+        prof!();
     };
     ST_IP = next.1;
     ST_ACC = next.2;
@@ -2444,9 +2477,9 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
         let i = (pc as usize & 0xffc) >> 2;
         {
             // a jump came here: an entry for the JIT, and the page gets hotter
-            *ent.add(i >> 3) |= 1 << (i & 7);
             if *ops.add(i) != k::Jit {
                 (*pm).hot += 1;
+                *ent.add(i >> 3) |= 1 << (i & 7);
                 if (*pm).hot >= (*pm).limit && use_jit {
                     if (*pm).flags & pages::PAGE_SEEN == 0 && !jit::FORCE {
                         // half way to its module: forget what ran in the page so far, so
@@ -2457,6 +2490,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                         core::ptr::write_bytes(ent, 0, 128);
                         *ent.add(i >> 3) |= 1 << (i & 7);
                     } else {
+                        jit::COMPILE_VA = page_va;
                         jit::compile(slot);
                     }
                 }
@@ -2497,6 +2531,10 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                 (*pm).hot += 1;
             }
             SKIP_JIT = false;
+            #[cfg(feature = "prof")]
+            {
+                crate::prof::P.interp[4][decode(*(ip as *const u32)) as usize] += 1;
+            }
             handler(decode(*(ip as *const u32)) as u16)(xp, ip, acc, nzcv, d)
         } else {
             hot(xp, ip, acc, nzcv, d)

@@ -19,6 +19,15 @@ use crate::pages::{self, PAGE_FP};
 /// Liftoff) and ~40 ms of TurboFan on other threads, so it pays after a few 100k instructions.
 pub const DEFAULT_THRESHOLD: u32 = 30000;
 pub static mut THRESHOLD: u32 = DEFAULT_THRESHOLD;
+/// A call of a function of at most this many instructions without a jump (with its RET)
+/// is compiled as these instructions, 0: never
+pub static mut INLINE: u32 = 8;
+/// the address of the page that `compile` compiles, 0 if it is not known
+pub static mut COMPILE_VA: u64 = 0;
+/// Where the calls through a register (BLR) went that the interpreter ran: the host
+/// address of the instruction and the address of its target.
+pub static mut CALLS: [(u32, u64); NCALLS] = [(0, 0); NCALLS];
+pub const NCALLS: usize = 1024;
 pub static mut ENABLED: bool = true;
 /// compile a page at its first entry, all of it (for tests)
 pub static mut FORCE: bool = false;
@@ -40,7 +49,9 @@ static mut UNSUP_N: usize = 0;
 /// the FPCR of the modules that ran last
 static mut FPCR: u32 = 0;
 pub static mut MODULE_BYTES: u32 = 0;
-pub static mut DBG: [u32; 8] = [0; 8];
+pub static mut DBG: [u32; 10] = [0; 10];
+/// calls that were compiled as the instructions of their target
+pub static mut INLINED: u32 = 0;
 
 /// first slot of the modules in the table of the CPU
 pub const SLOT_BASE: u32 = 4096;
@@ -119,6 +130,10 @@ const N_LOCALS: usize = (VT0 + 2) as usize;
 /// instance and its memory at hand again. Deeper calls are jumps, and they are counted, so
 /// that their returns are jumps too.
 const MAX_DEPTH: u32 = 32;
+/// did a call that has the code of its target in its place go somewhere else
+const INL: u32 = 61;
+/// so often in a row, and such a call is a call
+const INLINE_MISSES: u32 = 64;
 
 /// Accesses of a block through the same base register are checked once, as one access of
 /// all their bytes, if those are not more than this (the stack pointer, another register).
@@ -207,6 +222,106 @@ fn flag_use(op: Op) -> (bool, bool) {
     (false, matches!(op, Op::Fcmp))
 }
 
+/// What an instruction of a function that is compiled in the place of its call reads and
+/// writes (bit 31: SP, bit 32: NZCV), whether it can bail and whether it is a store. None:
+/// not such an instruction.
+fn leaf_use(op: Op, insn: u32) -> Option<(u64, u64, bool, bool)> {
+    let (rd, rn, rm, ra) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31, (insn >> 10) & 31);
+    let b = |r: u32| 1u64 << r;
+    let z = |r: u32| if r == 31 { 0 } else { 1u64 << r };
+    let (fr, fw) = flag_use(op);
+    let (fr, fw) = ((fr as u64) << 32, (fw as u64) << 32);
+    let some = |r: u64, w: u64| Some((r | fr, w | fw, false, false));
+    if op == Op::Nop {
+        return some(0, 0);
+    }
+    if matches!(op, Op::Adr | Op::Adrp) {
+        return some(0, z(rd));
+    }
+    if let Some(k) = fam(op, Op::AddI32, Op::SubsI64) {
+        return some(b(rn), if k & 1 != 0 { z(rd) } else { b(rd) });
+    }
+    if let Some(k) = fam(op, Op::AndI32, Op::AndsI64) {
+        return some(z(rn), if k & 3 == 3 { z(rd) } else { b(rd) });
+    }
+    if let Some(k) = fam(op, Op::Movn32, Op::Movk64) {
+        return some(if k % 3 == 2 { z(rd) } else { 0 }, z(rd));
+    }
+    if let Some(k) = fam(op, Op::Sbfm32, Op::Ubfm64) {
+        return some(z(rn) | if k % 3 == 1 { z(rd) } else { 0 }, z(rd));
+    }
+    if let Some(k) = fam(op, Op::AddX32, Op::SubsX64) {
+        return some(b(rn) | z(rm), if k & 1 != 0 { z(rd) } else { b(rd) });
+    }
+    if matches!(op, Op::Extr32 | Op::Extr64)
+        || fam(op, Op::And32, Op::SubsR64).is_some()
+        || fam(op, Op::Adc32, Op::Sbcs64).is_some()
+        || fam(op, Op::Csel32, Op::Csneg64).is_some()
+        || fam(op, Op::Udiv32, Op::Rorv64).is_some()
+    {
+        return some(z(rn) | z(rm), z(rd));
+    }
+    if fam(op, Op::CcmR32, Op::CcmI64).is_some() {
+        return some(z(rn) | z(rm), 0);
+    }
+    if let Some(k) = fam(op, Op::Rbit32, Op::Cls64) {
+        // not RBIT: its code looks at the next instruction of the page
+        return if k % 5 == 0 { None } else { some(z(rn), z(rd)) };
+    }
+    if fam(op, Op::Madd32, Op::Umulh).is_some() {
+        return some(z(rn) | z(rm) | z(ra), z(rd));
+    }
+    if let Some((base, _, _, write, wb, loads)) = mem_form(op, insn) {
+        let pair = fam(op, Op::Stp32Off, Op::LdpswPre).is_some();
+        let mut r = b(base);
+        if write {
+            r |= z(rd) | if pair { z(ra) } else { 0 };
+        }
+        let w = loads as u64 | if wb != 0 { b(base) } else { 0 };
+        return Some((r, w, true, write));
+    }
+    if let Some(k) = fam(op, Op::St8R, Op::Ls16wR) {
+        let write = k < 4;
+        return Some((b(rn) | z(rm) | if write { z(rd) } else { 0 }, if write { 0 } else { z(rd) }, true, write));
+    }
+    None
+}
+
+/// A number for the instructions of a function that is compiled in the place of its call;
+/// how many they are is in its low bits.
+unsafe fn leaf_hash(words: *const u32, n: u32) -> u32 {
+    let mut h = 0x811c_9dc5u32;
+    for k in 0..n as usize {
+        h = (h ^ *words.add(k)).wrapping_mul(0x0100_0193);
+        h ^= h >> 15;
+    }
+    h << 5 | n
+}
+
+/// Are the instructions at the pc of the registers the ones that a module has in the place
+/// of a call (`h` is their number)? Then the cell gets the address. If not, the cell counts
+/// it: after INLINE_MISSES times the module does not ask any more.
+extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, h: i32) -> i32 {
+    unsafe {
+        let pc = (*r).pc;
+        let n = h as u32 & 31;
+        let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
+        if (*e).x == pc >> 12 && pc & 3 == 0 {
+            let host = (pc as u32).wrapping_add((*e).addend);
+            if (host & 0xfff) + n * 4 <= 4096 && leaf_hash(host as *const u32, n) == h as u32 {
+                // a change of that page makes the cells invalid
+                let s = pages::get(host & !0xfff);
+                (*pages::meta(s)).flags |= pages::PAGE_INL;
+                *(cell as *mut u64) = mmu::cell_for(pc) ^ ((h as u32 as u64) << 1 | 1);
+                *((cell + 12) as *mut u32) = 0;
+                return 1;
+            }
+        }
+        *((cell + 12) as *mut u32) += 1;
+        0
+    }
+}
+
 /// An instruction that cannot bail and is no jump
 fn stays(op: Op) -> bool {
     matches!(op, Op::Nop | Op::Adr | Op::Adrp | Op::Extr32 | Op::Extr64)
@@ -219,6 +334,13 @@ struct Jit {
     p: *mut u8,
     /// host address of the page
     page: u32,
+    /// the instructions of the page that ran (null: not known)
+    ops: *const u16,
+    /// what `pcrel` adds: the distance of the instruction that is compiled in the place of
+    /// the current one
+    pcadj: i64,
+    /// calls that are not compiled as the code of their target
+    noinl: [bool; 1024],
     /// open blocks inside the code of a basic block
     extra: u32,
     /// labels between the code of this block and the label of the default block
@@ -261,6 +383,9 @@ struct Jit {
     lmap: [u8; N_LOCALS],
     ltype: [u8; N_LOCALS],
     nloc: u8,
+    /// the instruction that is compiled now calls a function of the CPU (2), the function
+    /// of the interpreter for it (1)
+    helped: u8,
 }
 
 struct Group {
@@ -560,6 +685,7 @@ impl Jit {
     /// next use. The instruction is left to the interpreter if the helper refuses it.
     unsafe fn helper(&mut self, insn: u32, kind: u32, x: u32, v: bool) {
         let rd = insn & 31;
+        self.helped |= 1;
         self.get(L_R);
         self.c32(insn);
         self.c32(kind);
@@ -703,8 +829,158 @@ impl Jit {
     /// the address of the current instruction plus an offset
     unsafe fn pcrel(&mut self, off: i64) {
         self.get(PBASE);
-        self.c64((self.cur as i64 * 4 + off) as u64);
+        self.c64((self.cur as i64 * 4 + self.pcadj + off) as u64);
         self.b(0x7c);
+    }
+    /// Is the target of the call a function that can be compiled in the place of the
+    /// call: a few instructions without a jump and a RET? `to` is the distance of a BL or
+    /// the address where the interpreter saw a BLR go. Its instructions, how many, and
+    /// whether it is in another page. A bail in the middle of them makes the interpreter
+    /// run the call and all of them again, so nothing that they read may be written before
+    /// an instruction that can bail, and no store may come before one.
+    unsafe fn leaf(&self, to: Result<i64, u64>, rn: u32) -> Option<(*const u32, u32, bool)> {
+        if INLINE == 0 || self.cur >= 1023 || self.noinl[self.cur] || (to.is_err() && rn >= 30) {
+            return None;
+        }
+        let t = match to {
+            Ok(off) => self.cur as i64 + off / 4,
+            _ => -1,
+        };
+        let (words, room, cross) = if (0..1024).contains(&t) {
+            ((self.page as usize + t as usize * 4) as *const u32, 1024 - t as usize, false)
+        } else {
+            let va = match to {
+                Ok(_) if COMPILE_VA == 0 => return None,
+                Ok(off) => COMPILE_VA.wrapping_add((self.cur as i64 * 4 + off) as u64),
+                Err(va) => va,
+            };
+            let e = mmu::XTLB.add((va >> 12) as usize & mmu::XTLB_MASK);
+            if (*e).x != va >> 12 || va & 3 != 0 {
+                return None;
+            }
+            let host = (va as u32).wrapping_add((*e).addend);
+            (host as *const u32, (4096 - (host as usize & 0xfff)) / 4, true)
+        };
+        // the interpreter reads the register of a BLR again, too
+        let (mut written, mut livein, mut stored) = (0u64, if to.is_err() { 1u64 << rn } else { 0 }, false);
+        for k in 0..room.min(INLINE as usize) {
+            let insn = *words.add(k);
+            let op = decode(insn);
+            if op == Op::Ret {
+                if (insn >> 5) & 31 != 30 {
+                    return None;
+                }
+                if !cross && !FORCE {
+                    // the page drops its module when code changes that ran in it
+                    if self.ops.is_null() || (0..=k).any(|q| *self.ops.add(t as usize + q) == 0) {
+                        return None;
+                    }
+                }
+                return Some((words, k as u32 + 1, cross));
+            }
+            if to.is_err() && matches!(op, Op::Adr | Op::Adrp) {
+                return None;
+            }
+            let (r, w, bails, store) = leaf_use(op, insn)?;
+            if (r | w) & (1 << 30) != 0 {
+                return None;
+            }
+            livein |= r & !written;
+            if bails && (written & livein != 0 || stored) {
+                return None;
+            }
+            stored |= store;
+            written |= w;
+        }
+        None
+    }
+    /// The code of a call whose target is the function `words`: its instructions in the
+    /// place of the call (X30 is written; the target of a BLR is in NPC). For another page
+    /// a cell says that the address has these instructions (`inline_helper`); if not, the
+    /// call is a call.
+    unsafe fn inline(&mut self, to: Result<i64, u64>, words: *const u32, n: u32, cross: bool) -> bool {
+        let (p0, extra0, cells0) = (self.p, self.extra, self.ncells);
+        if cross {
+            let h = leaf_hash(words, n);
+            let site = (self.ncells % NCELLS) * 16;
+            self.ncells += 1;
+            if let Ok(off) = to {
+                self.pcrel(off);
+                self.set(NPC);
+            }
+            self.c32(site);
+            self.mem(0x29, 3, self.cells);
+            self.c32(&raw const mmu::XGEN as u32);
+            self.mem(0x29, 3, 0);
+            self.b(0x85);
+            self.get(NPC);
+            self.b(0x85);
+            self.c64((h as u64) << 1 | 1);
+            self.b(0x52);
+            self.if_();
+            // not the address of the last time: ask, unless this call goes to other
+            // functions all the time
+            self.c32(1);
+            self.set(INL);
+            self.c32(site);
+            self.mem(0x28, 2, self.cells + 12);
+            self.c32(INLINE_MISSES);
+            self.b(0x49);
+            self.if_();
+            self.get(L_R);
+            self.get(NPC);
+            self.mem(0x37, 3, 256);
+            self.get(L_R);
+            self.c32(self.cells + site);
+            self.c32(h);
+            self.cpu_call(inline_helper);
+            self.b(0x45);
+            self.set(INL);
+            self.end();
+            self.get(INL);
+            self.if_();
+            self.dbg(8);
+            match to {
+                Ok(off) => {
+                    self.count();
+                    self.call = true;
+                    self.jump(off);
+                    self.call = false;
+                }
+                _ => {
+                    self.save_flags();
+                    self.count();
+                    self.get(NPC);
+                    self.goto_dyn(Op::Blr);
+                }
+            }
+            self.end();
+            self.end();
+        }
+        self.dbg(7);
+        for k in 0..n - 1 {
+            let w = *words.add(k as usize);
+            self.pcadj = to.unwrap_or(0) + 4 * k as i64;
+            let done = self.insn(w);
+            self.pcadj = 0;
+            if done != Done::Next {
+                self.p = p0;
+                self.extra = extra0;
+                self.ncells = cells0;
+                self.noinl[self.cur] = true;
+                return false;
+            }
+        }
+        INLINED += 1;
+        self.get(L_LEFT);
+        self.c32(n);
+        self.b(0x6b);
+        self.set(L_LEFT);
+        #[cfg(feature = "prof")]
+        for _ in 0..n {
+            self.prof_add(Some(self.cur as u32 * 8), 0);
+        }
+        true
     }
     /// a direct jump to pc + off
     unsafe fn jump(&mut self, off: i64) {
@@ -795,6 +1071,7 @@ impl Jit {
     // --- flags ---
     /// calls a function of the CPU with the three i32 on the stack
     unsafe fn cpu_call(&mut self, f: extern "C" fn(*mut crate::Regs, u32, i32) -> i32) {
+        self.helped |= 2;
         self.c32(f as *const () as usize as u32);
         self.b(0x11);
         self.u(1);
@@ -1932,7 +2209,7 @@ impl Jit {
             Op::Adrp => {
                 let imm = ((((insn << 8) as i32 >> 11) & !3) as i64 | ((insn >> 29) & 3) as i64) << 12;
                 self.get(PBASE);
-                self.c64(imm as u64);
+                self.c64((imm + ((self.cur as i64 * 4 + self.pcadj) & !0xfff)) as u64);
                 self.b(0x7c);
                 self.wz(rd, true);
                 Done::Next
@@ -1960,13 +2237,19 @@ impl Jit {
                 Done::Next
             }
             Op::B | Op::Bl => {
+                let off = (((insn << 6) as i32 >> 6) as i64) << 2;
                 if op == Op::Bl {
                     self.pcrel(4);
                     self.wz(30, true);
+                    if let Some((words, n, cross)) = self.leaf(Ok(off), 0) {
+                        if self.inline(Ok(off), words, n, cross) {
+                            return Done::Next;
+                        }
+                    }
                 }
                 self.count();
                 self.call = op == Op::Bl;
-                self.jump((((insn << 6) as i32 >> 6) as i64) << 2);
+                self.jump(off);
                 self.call = false;
                 Done::End
             }
@@ -1998,6 +2281,24 @@ impl Jit {
                 Done::Next
             }
             Op::Br | Op::Blr | Op::Ret => {
+                if op == Op::Blr {
+                    // where the interpreter saw this call go
+                    let ip = self.page + self.cur as u32 * 4;
+                    let seen = CALLS[(ip >> 2) as usize & (NCALLS - 1)];
+                    if seen.0 == ip {
+                        if let Some((words, n, _)) = self.leaf(Err(seen.1), rn) {
+                            let p0 = self.p;
+                            self.rz(rn, true);
+                            self.set(NPC);
+                            self.pcrel(4);
+                            self.wz(30, true);
+                            if self.inline(Err(seen.1), words, n, true) {
+                                return Done::Next;
+                            }
+                            self.p = p0;
+                        }
+                    }
+                }
                 self.save_flags();
                 self.count();
                 self.rz(rn, true);
@@ -3246,6 +3547,23 @@ impl Jit {
         core::ptr::copy(JIT_BUF as *const u8, (BODY - pro) as *mut u8, pro as usize);
         let func = pro + (body_end as u32 - BODY);
         let leb = |v: u32| (32 - (v | 1).leading_zeros() + 6) / 7;
+        #[cfg(feature = "prof")]
+        const HEAD: [u8; 98] = [
+            0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+            1, 16, 2,
+            0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f,
+            0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f,
+            2, 49, 3,
+            3, b'e', b'n', b'v', 7, b'm', b'o', b'd', b'u', b'l', b'e', b's', 1, 0x64, 0, 1,
+            (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8,
+            3, b'e', b'n', b'v', 5, b't', b'a', b'b', b'l', b'e', 1, 0x70, 0, 0,
+            3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0,
+            3, 2, 1, 0,
+            5, 3, 1, 0, 1, // a memory of one page for the counters
+            7, 9, 2, 1, b'f', 0, 0, 1, b'p', 2, 1, // export "f" and the memory as "p"
+            10,
+        ];
+        #[cfg(not(feature = "prof"))]
         const HEAD: [u8; 89] = [
             0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // magic, version
             1, 16, 2, // types
@@ -3270,11 +3588,56 @@ impl Jit {
         self.b(1);
         self.u(func);
         self.p = body_end;
-        (start, body_end as u32 - start)
+        #[cfg(feature = "prof")]
+        {
+            // the list of the instructions as data of the memory of the counters
+            let n = crate::prof::list_len() as u32;
+            self.b(11);
+            self.u(1 + 1 + 1 + 1 + leb(crate::prof::LIST_AT) + 1 + leb(n) + n);
+            self.b(1);
+            self.b(2);
+            self.b(1);
+            self.b(0x41);
+            self.s(crate::prof::LIST_AT as i64);
+            self.b(0x0b);
+            self.u(n);
+            for i in 0..n as usize {
+                self.b(crate::prof::LIST[i]);
+            }
+        }
+        (start, self.p as u32 - start)
     }
 }
 
 impl Jit {
+    /// (feature prof) adds one to the 64-bit counter at the address on the stack plus `off`,
+    /// in the memory of the module
+    #[cfg(feature = "prof")]
+    unsafe fn prof_add(&mut self, addr: Option<u32>, off: u32) {
+        for _ in 0..2 {
+            match addr {
+                Some(a) => self.c32(a),
+                None => {
+                    // the instruction that the interpreter must run
+                    self.get(L_IDX);
+                    self.c32(1023);
+                    self.b(0x71);
+                    self.c32(3);
+                    self.b(0x74);
+                }
+            }
+        }
+        self.b(0x29);
+        self.u(3 | 0x40);
+        self.u(1);
+        self.u(off);
+        self.c64(1);
+        self.b(0x7c);
+        self.b(0x37);
+        self.u(3 | 0x40);
+        self.u(1);
+        self.u(off);
+    }
     unsafe fn dbg(&mut self, i: usize) {
         if !cfg!(feature = "dbg") {
             return;
@@ -3355,6 +3718,11 @@ impl Jit {
             self.dbg(1);
             self.b(0x02);
             self.b(0x40);
+            #[cfg(feature = "prof")]
+            {
+                self.get(L_LEFT);
+                self.set(INL);
+            }
             self.next_module(1);
             self.b(0x11);
             self.u(0);
@@ -3385,6 +3753,28 @@ impl Jit {
             self.b(0x0f);
             self.end();
             self.dbg(2);
+            #[cfg(feature = "prof")]
+            {
+                // how many instructions the call took
+                for _ in 0..2 {
+                    self.get(INL);
+                    self.get(L_LEFT);
+                    self.b(0x6b);
+                    self.tee(I0);
+                    self.c32(63);
+                    self.get(I0);
+                    self.c32(63);
+                    self.b(0x49);
+                    self.b(0x1b);
+                    self.c32(3);
+                    self.b(0x74);
+                }
+                let a = &raw const crate::prof::P.calls as u32;
+                self.mem(0x29, 3, a);
+                self.c64(1);
+                self.b(0x7c);
+                self.mem(0x37, 3, a);
+            }
             // the dispatch: out of the block, the if, the labels of a return and a jump
             self.br(4);
             self.b(0x0b);
@@ -3585,6 +3975,8 @@ extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
 
 /// Asks the host: is there a fused multiply-add in wasm (relaxed SIMD), are there tail calls?
 pub unsafe fn init() {
+    #[cfg(feature = "prof")]
+    crate::prof::begin(0);
     let mut j = Jit::new(0);
     let x = (1.0f64 + 1.0 / (1u64 << 30) as f64).to_le_bytes();
     let y = (-(1.0f64 + 1.0 / (1u64 << 29) as f64)).to_le_bytes();
@@ -3637,6 +4029,7 @@ pub unsafe fn compile(slot: usize) {
     let ops = pages::ops(slot);
     let ent = pages::entries(slot);
     let mut j = Jit::new((*pm).key - 1);
+    j.ops = ops;
     // the group of cells, found by 64 words of the page
     let mut h = 0x811c_9dc5u32;
     for i in 0..64 {
@@ -3697,7 +4090,7 @@ pub unsafe fn compile(slot: usize) {
                 UNSUP_N += 1;
             }
         }
-        if end != Done::Next && i + 1 < 1024 && dec[i + 1] {
+        if (end != Done::Next || matches!(op, Op::Bl | Op::Blr)) && i + 1 < 1024 && dec[i + 1] {
             j.leader[i + 1] = 1;
         }
     }
@@ -3749,6 +4142,8 @@ pub unsafe fn compile(slot: usize) {
             break;
         }
     }
+    #[cfg(feature = "prof")]
+    crate::prof::begin(j.page);
     j.ncells = 0;
     j.fp = false;
     j.lmap = [0; N_LOCALS];
@@ -3834,7 +4229,7 @@ pub unsafe fn compile(slot: usize) {
         }
         let mut i = l;
         loop {
-            if i >= 1024 || !dec[i] || unsup[i] || (i != l && j.leader[i] != 0) {
+            if i >= 1024 || !ok[i] || (i != l && j.leader[i] != 0) {
                 j.cur = i - 1;
                 j.count();
                 if i < 1024 && j.leader[i] == 2 {
@@ -3853,7 +4248,20 @@ pub unsafe fn compile(slot: usize) {
                 // the interpreter may go on here
                 j.save_flags();
             }
-            match j.insn(insn) {
+            #[cfg(feature = "prof")]
+            j.prof_add(Some(i as u32 * 8), 0);
+            j.helped = 0;
+            let _from = j.p as usize;
+            let done = j.insn(insn);
+            #[cfg(feature = "prof")]
+            {
+                let fl = (i == l) as u8 | (j.in_loop as u8) << 2;
+                crate::prof::entry(i, op as u16, j.helped, fl, j.p as usize - _from, insn);
+                for f in i + 1..=j.cur {
+                    crate::prof::entry(f, decode(j.word(f)) as u16, j.helped, 2 | (j.in_loop as u8) << 2, 0, j.word(f));
+                }
+            }
+            match done {
                 Done::Next => i = j.cur + 1,
                 _ => break,
             }
@@ -3870,6 +4278,8 @@ pub unsafe fn compile(slot: usize) {
     // the default: the interpreter runs the instruction at idx
     j.b(0x0b);
     j.extra = 0;
+    #[cfg(feature = "prof")]
+    j.prof_add(None, 8192);
     j.get(L_LEFT);
     j.get(L_IDX);
     j.c32(10);
@@ -3942,7 +4352,33 @@ pub unsafe fn run_modules(r: *mut crate::Regs, mut slot: usize, mut left: i32) -
         STAT[0] += 1;
         STAT[2] += (before - left) as u64;
         if BAIL != 0 || left <= 0 {
+            #[cfg(feature = "prof")]
+            {
+                crate::prof::P.why[(BAIL == 0) as usize] += 1;
+            }
             break;
+        }
+        #[cfg(feature = "prof")]
+        {
+            let pc = (*r).pc;
+            let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
+            let why = if (*e).x != pc >> 12 || pc & 3 != 0 {
+                2
+            } else {
+                let host = (pc as u32 & !0xfff).wrapping_add((*e).addend);
+                let s = pages::get(host);
+                let op = *pages::ops(s).add((pc as usize & 0xffc) >> 2);
+                if (*pages::meta(s)).flags & pages::PAGE_JIT == 0 {
+                    3
+                } else if op == Op::Jit as u16 {
+                    if find(r, pc).is_some() { 7 } else { 6 }
+                } else if op == 0 {
+                    5
+                } else {
+                    4
+                }
+            };
+            crate::prof::P.why[why] += 1;
         }
         match find(r, (*r).pc) {
             Some(s) => slot = s,

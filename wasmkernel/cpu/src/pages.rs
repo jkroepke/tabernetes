@@ -28,6 +28,9 @@ pub const PAGE_SEEN: u32 = 2;
 /// the page has a module
 pub const PAGE_JIT: u32 = 4;
 
+/// a module of another page has instructions of this page in the place of a call
+pub const PAGE_INL: u32 = 8;
+
 /// slots that were used at least once
 static mut USED: usize = 0;
 /// slots below USED that are free again
@@ -115,6 +118,9 @@ unsafe fn evict() {
         if (*m).flags & keep != 0 {
             insert((*m).key - 1, s);
         } else {
+            if (*m).flags & PAGE_INL != 0 {
+                crate::mmu::renew();
+            }
             (*m).key = 0;
             FREE[FREE_N] = s as u16;
             FREE_N += 1;
@@ -164,6 +170,8 @@ unsafe fn get_slow(page: u32) -> usize {
         USED - 1
     };
     insert(page, s);
+    #[cfg(feature = "prof")]
+    crate::prof::reuse(s, (*meta(s)).flags & PAGE_JIT != 0);
     *meta(s) = Page { key: page + 1, hot: 0, limit: (crate::jit::THRESHOLD / 2).max(1), flags: 0 };
     core::ptr::write_bytes(ops(s), 0, 1024);
     core::ptr::write_bytes(entries(s), 0, 128);
@@ -187,6 +195,12 @@ pub unsafe fn changed(start: u32, end: u32) {
         let hi = ((end.min(page.wrapping_add(4096)).wrapping_sub(page)) as usize + 3) >> 2;
         let ran = |s: usize| crate::jit::FORCE || (lo..hi.min(1024)).any(|i| *ops(s).add(i) != 0);
         CHANGES[0] += 1;
+        if let Some(s) = find(page) {
+            if (*meta(s)).flags & PAGE_INL != 0 {
+                (*meta(s)).flags &= !PAGE_INL;
+                crate::mmu::renew();
+            }
+        }
         if let Some(s) = find(page).filter(|&s| ran(s)) {
             CHANGES[1] += 1;
             if (*meta(s)).flags & PAGE_JIT != 0 {

@@ -339,6 +339,69 @@ static void helper(void)
   hex("helper", acc);
 }
 
+// Small functions without a jump: the JIT compiles their instructions in the place of the
+// call. In a page of their own, called with BL and BLR; a load or a store in them misses the
+// TLB (new pages), one writes what it read before its load (that one stays a call), one reads
+// relative to its pc, and the flags of the caller go through one that leaves them alone.
+unsigned int lf_word = 0x1234567;
+u64 lf_get(u64 *p);
+u64 lf_add(u64 a, u64 b);
+u64 lf_put(u64 *p, u64 v);
+u64 lf_lt(u64 a, u64 b);
+u64 lf_two(u64 **p, u64 i);
+u64 lf_inc(u64 *p);
+u64 lf_adr(void);
+u64 lf_flags(u64 a, u64 b);
+u64 lf_near(u64 a);
+u64 lf_reg(u64 *p);
+__asm__(".pushsection .text.leaf,\"ax\"\n.balign 4096\n"
+  ".globl lf_get\nlf_get:\n nop\n ldr x0, [x0, #8]\n ret\n"
+  ".globl lf_add\nlf_add:\n add x0, x0, x1\n ret\n"
+  ".globl lf_put\nlf_put:\n str x1, [x0]\n add x0, x1, #1\n ret\n"
+  ".globl lf_lt\nlf_lt:\n cmp x0, x1\n cset w0, lt\n ret\n"
+  ".globl lf_two\nlf_two:\n ldr x2, [x0]\n ldr x0, [x2, x1, lsl #3]\n ret\n"
+  ".globl lf_inc\nlf_inc:\n add x0, x0, #8\n ldr x0, [x0]\n ret\n"
+  ".globl lf_adr\nlf_adr:\n adrp x0, lf_word\n ldr w0, [x0, :lo12:lf_word]\n ret\n"
+  ".balign 4096\n"
+  ".globl lf_flags\nlf_flags:\n mov x9, x30\n cmp x0, x1\n bl lf_add\n csel x0, x0, x1, lt\n cinc x0, x0, hi\n ret x9\n"
+  ".globl lf_reg\nlf_reg:\n mov x9, x30\n adr x8, 2f\n blr x8\n ret x9\n2: mov x8, #5\n ldr x0, [x0, #8]\n ret\n"
+  ".globl lf_near\nlf_near:\n mov x9, x30\n bl 1f\n bl 1f\n ret x9\n1: add x0, x0, #3\n ret\n"
+  ".balign 4096\n.popsection\n");
+static void leaf(void)
+{
+  u64 acc = 0;
+  u64 *b = map(512 * 4096, 3), *c = map(512 * 4096, 3);
+  u64 *tab[1] = { c };
+  // two pages with the same entry of the TLB: an access of one makes the next of the other miss
+  volatile u64 *e = map(65 << 20, 3), *e2 = e + (64 << 20) / 8;
+  u64 *tab2[1] = { (u64 *)e };
+  u64 (*volatile f)(u64, u64) = lf_add;
+  for (u64 i = 0; i < 3000; i++) {
+    u64 *p = b + (i / 6) * 512 + (i % 6) * 8;
+    if ((i / 6) & 1) acc += lf_get(p);
+    acc += lf_put(p + 1, i * 7);
+    acc = acc * 31 + lf_get(p);
+    acc += lf_add(acc, i) ^ lf_lt(i, acc & 0xfff);
+    acc += lf_two(tab, (i / 6) * 512 + (i & 1)) + lf_inc(p) + lf_adr();
+    acc += lf_flags(i, acc & 0xffff) + lf_near(i);
+    if (i % 100 == 99) f = f == lf_add ? lf_lt : lf_add;
+    acc += f(i, acc & 0xff);
+    c[(i / 6) * 512] = i;
+    e[1] = 111 + i; e[2] = 222 + i;
+    e2[0] = i;
+    acc += lf_inc((u64 *)e);
+    e2[0] = i;
+    acc = acc * 3 + lf_get((u64 *)e);
+    e2[0] = i;
+    acc += lf_two(tab2, 2);
+    e2[0] = i;
+    acc += lf_put((u64 *)e + 3, acc) + e[3];
+    e2[0] = i;
+    acc += lf_reg((u64 *)e);
+  }
+  hex("leaf", acc);
+}
+
 int main(int argc, char **argv)
 {
   const char *m = argc > 1 ? argv[1] : "hello";
@@ -351,6 +414,7 @@ int main(int argc, char **argv)
   else if (eq(m, "code")) code();
   else if (eq(m, "group")) group();
   else if (eq(m, "helper")) helper();
+  else if (eq(m, "leaf")) leaf();
   else if (eq(m, "mix")) mix(n);
   else if (eq(m, "fp")) fp();
   else if (eq(m, "work")) hex("work", work(n));

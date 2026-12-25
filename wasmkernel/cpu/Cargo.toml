@@ -22,3 +22,4 @@ panic = "abort"
 
 [features]
 dbg = []
+prof = []

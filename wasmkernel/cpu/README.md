@@ -15,6 +15,8 @@ emulator is in it.
     node test/difftest.mjs --n 1000 --seed 77 --jit force
     node test/bench.mjs --n 5 [--only sha256,gzip] [--jit 0] [--v86]
     node test/bench-browser.mjs --n 5                    # headless Chromium, a dedicated worker
+    cargo build --release --features prof,dbg            # the build that counts (below)
+    node --import ./test/prof.mjs ../test/app.mjs <image> ...   # its report at the exit
 
 `test/a64user.mjs` is a tiny kernel in JavaScript (page tables, demand paging, the system
 calls of a static busybox); the tests run `test/prog.c` and the static busybox of Alpine
@@ -83,6 +85,18 @@ with it. `--v86` of the benchmark needs `V86_DIR` (a built jkroepke/v86) and `BU
   register, because such a group leaves the module when it crosses a page and its parts
   would not). A miss, and anything the JIT does not compile, is a bail: the module
   returns, and the interpreter runs that one instruction. Jumps back check the budget.
+- **Small functions in the place of their call**: a BL or BLR whose target is at most 8
+  instructions without a jump and a `RET x30` (the resolver of a TLS descriptor, a
+  getter) is compiled as these instructions; `a64_jit_config(4, n)` sets the 8, 0 turns it
+  off. The target of a BL is read through the TLB of code when the page is compiled; for a
+  BLR the interpreter notes where each call went the last time (`jit::CALLS`). Code of
+  another page is behind a cell of its own, which holds the address xor `XGEN` xor a
+  number made of the instructions: `inline_helper` compares the instructions at the
+  address and fills it, a change of that page (`PAGE_INL`) gives `XGEN` a new number, and
+  a call that goes to other functions 64 times is a call from then on. A bail inside makes
+  the interpreter run the call and the function again, so `leaf` takes only functions
+  where that gives the same: nothing that they (or the BLR) read is written before an
+  instruction that can bail, no store comes before one, X30 is not used.
 - **Calls between modules**: a module calls the module of the next page itself, with the
   pc, the budget and the depth as parameters. A jump is a tail call
   (`return_call_indirect`), a call of the program (BL, BLR, also inside the page) is a
@@ -142,6 +156,9 @@ Not there or different:
 
 - `test/run.test.mjs`: `prog` (integer, memory, FP, signals of faults) and busybox
   (sh, sha256sum, gzip, AWK, ...) under the JavaScript kernel, interpreter and JIT.
+  `prog leaf` calls small functions that the JIT compiles in the place of their call:
+  through BL and BLR, in the same and in another page, with loads and stores that miss
+  the TLB, and with ones that must stay calls.
 - `test/difftest.mjs`: random instructions of 87 classes with random and special
   operands; `test/difftest.c` is one static binary that runs each case and prints the
   registers, flags, FPSR and memory, under `qemu-aarch64` (8.2, `-cpu cortex-a76`, or
@@ -589,6 +606,108 @@ Why:
 
 Not tried: regions of single functions of the program (a few hot blocks of each page
 instead of whole pages), which would keep the Wasm function small.
+
+## Large programs: where the time goes (2026-12-25, eighth session)
+
+Python (`import http.server, ssl, sqlite3, json`), PostgreSQL (first start with initdb),
+`npm --version`, `mysqld --initialize` and a JVM (ZooKeeper until its web server runs)
+with `../test/app.mjs`, Node.js 24. The cloud machine has 4 shared x86 cores (times vary
+by 10-20 %), the M4 is quiet.
+
+A build with `--features prof,dbg` counts (`src/prof.rs`, report of `test/prof.mjs`):
+every instruction that runs, by kind and by how it ran (Wasm code of a module, with a
+call of a function of the CPU, through the function of the interpreter, left by a module
+to the interpreter, or in the interpreter in a page without a module, half way to one or
+with one); why `run_modules` went back to the interpreter; the pages by their dispatches;
+per module which instructions ran how often (a second memory of each module holds the
+counters and the list of its instructions); the blocks that ran most; and the calls
+between modules by the instructions that ran until they came back. The counts add up to
+the count of the CPU (python: 1466M and 1466M).
+
+| | python | npm | postgres | ZooKeeper | mysqld |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| instructions | 1465M | 364M | 2363M | 4.6-5.8G | 6.6-7.3G |
+| modules | 190 | 280 | 586 | 1043 | 505 |
+| wall time, cloud, s | 6.4 | 3.5 | 10.5-13.6 | 33-39 | 32 |
+| CPU of the process, s | 11 | 7 | 16-21 | 48-58 | 41 |
+| wall time, M4, s | 2.70 | | 4.85 | | |
+| main thread: Wasm code of modules | 61 % | 15 % | 41 % | 51 % | 56 % |
+| loop of the interpreter | 14 % | 44 % | 25 % | 23 % | 16 % |
+| `run`, handlers, `run_modules`, `find` | 8 % | 12 % | 13 % | 13 % | 9 % |
+| interpreted instructions | 98M | 168M | 281M | 600M | 370M |
+| of them: page has no module, first half | 42M | 107M | 115M | 342M | 142M |
+| page half way | 33M | 46M | 78M | 171M | 97M |
+| page has a module | 23M | 15M | 88M | 85M | 131M |
+| compiled instructions that ran < 1000 times | 50 % | 75 % | 61 % | 52 % | 47 % |
+| calls between modules that came back | 29M | 1.3M | 30M | 73M | 60M |
+| of them after <= 4 / <= 8 instructions | 34 / 35 % | 10 / 31 % | 2 / 18 % | 37 / 46 % | 3 / 49 % |
+
+- An interpreted instruction costs 10-20 ns on the cloud machine and 5.5-6.3 ns on the
+  M4, one in a module 2.7-4.9 and 1.1-1.4 ns: the 6-17 % of the instructions that are
+  interpreted (46 % for npm) are 20-55 % of the main thread.
+- Nothing in the modules is slow by its kind: helpers run <= 0.1 % of their
+  instructions, modules bail 0.5-1.8M times per program (loads and stores that miss the
+  TLB). 90 % of the instructions of modules come from 11-18 % of the compiled bytes;
+  blocks are entered for 5.5-8.5 instructions, modules for 17-19.
+- python leaves the modules for the interpreter 3.7M times: 2.2M for a page without a
+  module, 1.0M for an instruction that its module does not have as an entry, 0.5M bails.
+- V8 (perf with `--perf-prof`, python on the cloud machine): its threads (TurboFan) are
+  36 % of the samples of the process. On the main thread the modules run in TurboFan code
+  (34 % of the process; baseline code 0.5 %), the baseline compiler is 1.3-1.8 %. What the
+  engine does on the main thread per module: 100 us + 5.8 ns per byte for `Module`, 40 us
+  for the instance, 28 us + 41 ns per byte for the first call (the lazy baseline
+  compile): 228 ms of the 7 s of python, ~140 ms of 2.7 s on the M4.
+- The interpreter is flat: npm runs 168M instructions in 122M dispatches (38 % pairs)
+  with 1.0M first runs; the head of the loop is ~9 % of its samples, the rest is spread
+  over the arms.
+
+Kept: **small functions in the place of their call** (see Design). python and the JVM
+call one function 10M and 7M times: `bti c; ldr x0, [x0, #8]; ret`, the resolver of TLS
+descriptors of glibc, through BLR. python: 9.4M calls run in place, the calls between
+modules fall from 31.9M to 22.5M. Alternating runs, base -> with it, medians:
+
+| | cloud (x86) | M4 |
+| --- | --- | --- |
+| python | 6.45 -> 6.02 s (5 pairs), 6.43 -> 5.47 s (7 pairs, same build off / on) | 2.705 -> 2.69 s (12) |
+| postgres | 10.6-13.1 -> 10.2-10.5 s (2) | 4.85 -> 4.83 s (4) |
+| npm | 3.69 -> 3.47 s (5) | |
+| ZooKeeper, ns per instruction | 7.07 -> 6.85 (4, 5 runs) | |
+| first pod / later pods: nginx | | 157 / 94 -> 158 / 93 ms (5) |
+| nginx:alpine | | 170 / 88 -> 172 / 90 ms |
+| warm | | 153 / 89 -> 155 / 89 ms |
+| glibc text tools | | 802 / 712 -> 800 / 716 ms |
+| CPU | | 1488 / 1415 -> 1498 / 1424 ms |
+
+It pays on the x86 machine (python -7 to -15 %) and changes nothing on the M4: there a
+call of a module and its return cost ~1.6 ns (15 ms for 9.4M), so for that CPU the jumps
+between modules are not what a large program waits for. That also answers "regions of
+single functions" above: on the M4 there is nothing to gain from fewer jumps. In the JVM
+many of these calls go to changing targets (9.4M in place, 12M were calls after all).
+a64-cpu.wasm 379 -> 387 KB.
+
+Tried and dropped (the knobs are not in the code any more):
+
+- A lower threshold and less code per module. M4, python, medians of 3-5: threshold
+  30000 jumps 2.67-2.75 s, 15000 3.17 s, 8000 2.87 s; a module again after 2x or 1x the
+  count instead of 4x: 2.76, 2.79 s. Only the blocks behind entries that 1 of 16 jumps
+  marked, without forgetting at half time: 2.79 s with 8000 (process CPU 5.8 against
+  5.0 s), 2.93 s with 4000, 2.76 s with 30000. The modules get only 12-20 % smaller
+  (91k -> 73-80k instructions) and the exits to the interpreter for an instruction that
+  is no entry go from 1.0M to 2.7-3.4M: a program runs in phases, and which code will run
+  less than 1000 times cannot be told from the jumps before the compile. npm on the
+  cloud machine with 30000 / 15000 / 8000: 3.46 / 3.58 / 3.81 s, 282 / 467 / 688 modules,
+  process CPU 6.9 / 8.9 / 10.9 s.
+- The JVM drops 3200 pages per start with `IC IVAU` and 2500 of its pages never get a
+  module. A page without a module that kept its count of jumps when its code changed:
+  the interpreted instructions do not fall (805M, 775M -> 837M, 808M), no change of
+  the time.
+
+Not tried: functions with forward branches in the place of their call (mysqld and the
+JVM have half of their calls come back within 8 instructions, most of those with a
+branch); it could only pay where the first step did. What is left on the M4 is the code
+inside the modules (1.2 ns per instruction, ~5 cycles: registers that go through memory
+at every block of ~7 instructions) and the interpreter for code that runs a few hundred
+times; both need another design, not another step.
 
 ## Numbers
 
