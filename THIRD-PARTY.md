@@ -53,7 +53,7 @@ the npm package. It holds:
 | Part | License | Source |
 | --- | --- | --- |
 | the agent (`node/agent`) | MIT, its Go modules Apache-2.0, MIT, BSD | this repository, `node/agent/go.mod` |
-| Debian trixie-slim and its packages | various, `/usr/share/doc/*/copyright` in the image | [Debian](https://sources.debian.org/) |
+| Alpine Linux and its packages | various, `apk info --license <package>` in the image | [Alpine](https://gitlab.alpinelinux.org/alpine/aports) |
 | kubelet, containerd, runc, CNI plugins, crictl | Apache-2.0 | their releases, versions in `node/Dockerfile` |
 | [passt / pasta](https://passt.top/passt) | GPL-2.0-or-later | built from `PASST_COMMIT` of `node/Dockerfile`, unmodified |
 | preloaded images: pause, kube-proxy, flannel, CoreDNS | Apache-2.0 | the images in `k8s/tabernetes/addons/`, each with its own license files |

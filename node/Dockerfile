@@ -1,6 +1,6 @@
 # Tabernetes: a Kubernetes node that joins a control plane running in a browser.
 ARG GO_IMAGE=mirror.gcr.io/library/golang:1.27-trixie
-ARG BASE_IMAGE=mirror.gcr.io/library/debian:trixie-slim
+ARG BASE_IMAGE=mirror.gcr.io/library/alpine:3.25
 ARG KUBERNETES_VERSION=v1.37.2
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS agent
@@ -12,7 +12,6 @@ COPY agent/ ./
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /tabernetes .
 
 FROM ${BASE_IMAGE} AS download
-ARG DEBIAN_FRONTEND=noninteractive
 ARG TARGETARCH
 ARG KUBERNETES_VERSION
 ARG CONTAINERD_VERSION=2.4.2
@@ -22,7 +21,7 @@ ARG RUNC_VERSION=v1.6.1
 ARG CNI_PLUGINS_VERSION=v1.10.0
 # renovate: github-releases=kubernetes-sigs/cri-tools
 ARG CRICTL_VERSION=v1.38.0
-RUN apt-get update && apt-get install -y --no-install-recommends binutils ca-certificates curl && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache binutils curl
 WORKDIR /out
 # Every download is checked against the sha256 its release publishes. That
 # catches broken or swapped files on the way, not a compromised release.
@@ -38,7 +37,8 @@ RUN set -eux; \
     url="https://dl.k8s.io/release/${KUBERNETES_VERSION}/bin/linux/${TARGETARCH}/kubelet"; \
     get "${url}" "${url}.sha256"; \
     mv /tmp/kubelet usr/local/bin/kubelet; \
-    url="https://github.com/containerd/containerd/releases/download/v${CONTAINERD_VERSION}/containerd-${CONTAINERD_VERSION}-linux-${TARGETARCH}.tar.gz"; \
+    # the static build: the other one needs glibc
+    url="https://github.com/containerd/containerd/releases/download/v${CONTAINERD_VERSION}/containerd-static-${CONTAINERD_VERSION}-linux-${TARGETARCH}.tar.gz"; \
     get "${url}" "${url}.sha256sum"; \
     tar -xzf "/tmp/${url##*/}" -C usr/local bin/containerd bin/containerd-shim-runc-v2; \
     url="https://github.com/opencontainers/runc/releases/download/${RUNC_VERSION}"; \
@@ -58,12 +58,11 @@ RUN set -eux; \
     usr/local/bin/containerd config default | sed -n "s/^ *sandbox = [\"']\(.*\)[\"']\$/\1/p" > /pause-image; \
     grep . /pause-image
 
-# pasta from upstream: Debian trixie stays on a snapshot from May 2025. A fixed
-# commit, so the hash checks what git fetches.
+# pasta from upstream, built for the musl of Alpine. A fixed commit, so the hash
+# checks what git fetches.
 FROM ${BASE_IMAGE} AS passt
-ARG DEBIAN_FRONTEND=noninteractive
 ARG PASST_COMMIT=6aa4f88bd9846411edff3ed70460475b538addca
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates gcc git libc6-dev make && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache bash coreutils gcc git linux-headers make musl-dev
 WORKDIR /src
 RUN set -eux; \
     git clone --quiet https://passt.top/passt .; \
@@ -109,11 +108,7 @@ FROM ${BASE_IMAGE}
 # ghcr.io links the package to the repository of this label
 LABEL org.opencontainers.image.source="https://github.com/jkroepke/tabernetes" \
       org.opencontainers.image.description="Tabernetes node: joins a Tabernetes cluster in a browser tab over WebRTC"
-# only while building, not in the image
-ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates iproute2 iptables mount util-linux \
-  && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache ca-certificates-bundle iproute2-minimal iptables iptables-legacy mount umount
 COPY --from=download /out/ /
 COPY --from=passt /out/ /
 COPY --from=images /out/ /

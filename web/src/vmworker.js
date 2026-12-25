@@ -483,10 +483,14 @@ async function lateFile(m, image, path) {
 // worker to worker, as on a switch.
 function nodeNetwork(net, m, image) {
   net.claimTCP = (c) => {
-    if (c.port !== 6443 || c.ip.join(".") !== m.gateway) return false;
+    // The Service kubernetes leaves the node only until kube-proxy has its
+    // rules. Without an answer flannel, which starts first, ends and waits for
+    // its restart.
+    const to = `${c.ip.join(".")}:${c.port}`;
+    if (to !== `${m.gateway}:6443` && to !== "10.96.0.1:443") return false;
     const id = --outbound;
     wire(id, c);
-    post({ type: "dial", id, ip: m.gateway, port: c.port });
+    post({ type: "dial", id, ip: m.gateway, port: 6443 });
     return true;
   };
   // containerd asks the registries that have a mirror without TLS
