@@ -9,7 +9,8 @@ async function launch(profile) {
   if (process.env.FIREFOX) {
     const browser = await require("puppeteer-core").launch({
       browser: "firefox", executablePath: process.env.FIREFOX, headless: true, userDataDir: profile,
-      extraPrefsFirefox: JSON.parse(process.env.FIREFOX_PREFS ?? "{}"), protocolTimeout: 600000,
+      // the tabs that a command opens are no popups to block, as in headless Chromium
+      extraPrefsFirefox: { "dom.disable_open_during_load": false, ...JSON.parse(process.env.FIREFOX_PREFS ?? "{}") }, protocolTimeout: 600000,
     });
     return { page: (await browser.pages())[0] ?? await browser.newPage(), context: browser, close: () => browser.close() };
   }
@@ -79,6 +80,18 @@ async function openTab(o = {}) {
         if (test(text)) return text;
         if (Date.now() > end) throw new Error(`the terminal shows: ${text.slice(-300)}`);
         await new Promise((res) => setTimeout(res, 100));
+      }
+    },
+    /** the text of the browser tab that go() opens, once test(text) holds */
+    async opens(go, test, ms = 20000) {
+      const before = await context.pages(), end = Date.now() + ms;
+      await go();
+      for (let text = "no new tab"; ; await new Promise((res) => setTimeout(res, 100))) {
+        const other = (await context.pages()).find((p) => !before.includes(p));
+        if (other) text = await other.evaluate(() => document.body?.innerText ?? "").catch(String);
+        if (!test(text) && Date.now() < end) continue;
+        await other?.close();
+        return text;
       }
     },
     close: () => close().catch(() => {}),

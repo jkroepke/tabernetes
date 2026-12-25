@@ -21,6 +21,7 @@ node with Docker.
 | Understand the design | [How it works](Architecture) |
 | Know what does not work | [Limits](Limits) |
 | Run images in the tab | [Pods in the tab](Pods) |
+| Try an operator or an Ingress controller | [Add-ons](Add-ons) |
 | Add a real machine to the cluster | [Joining nodes](Joining%20Nodes) |
 | Put Tabernetes on your own page | [Embedding](Embedding) |
 | Let pods pull images on your own page | [Registry mirrors](Registry%20Mirrors) |
@@ -41,8 +42,9 @@ node with Docker.
 
 - [Pods in the tab](Pods): image pulls, the image store, the kernel, the
   VM as pod sandbox, volumes and probes.
-- [Pod network](Pod%20Network): pod to pod, Services, cluster DNS and
-  NetworkPolicies.
+- [Pod network](Pod%20Network): pod to pod, Services, load balancers,
+  cluster DNS and NetworkPolicies.
+- [Add-ons](Add-ons): an Ingress controller, operators and what else runs.
 - [Registry mirrors](Registry%20Mirrors): caches of Docker Hub and ghcr.io with
   CORS headers, with a Compose file.
 - [Language models](Language%20Models): `llm` on the GPU of a tab.

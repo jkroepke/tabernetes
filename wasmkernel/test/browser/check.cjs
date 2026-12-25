@@ -152,6 +152,50 @@ spec:
   await sh("kubectl delete svc web");
 });
 
+check("LoadBalancer, NodePort, Ingress host: terminal, pod, browser", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: front, labels: {app: front}}
+spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: nginx}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: front}
+spec: {type: LoadBalancer, selector: {app: front}, ports: [{port: 8000, targetPort: 80}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: front}
+spec: {rules: [{host: front.example.com, http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: front, port: {number: 8000}}}}]}}]}`);
+  await ready("front");
+  const ip = (await until("kubectl get svc front -o jsonpath='{.status.loadBalancer.ingress[0].ip}'", (r) => /^10\.0\.2\.\d+$/.test(r.out.trim()), 30000)).trim();
+  const port = (await ok("kubectl get svc front -o jsonpath='{.spec.ports[0].nodePort}'")).trim();
+  const node = (await ok("kubectl get pod front -o jsonpath='{.status.hostIP}'")).trim();
+  const nginx = (out, what) => assert(out.includes("Welcome to nginx"), `${what}: ${out.slice(0, 300)}`);
+  nginx(await ok(`curl -sf ${ip}:8000`), "the terminal, load balancer");
+  nginx(await ok(`curl -sf ${node}:${port}`), "the terminal, NodePort");
+  await ok("kubectl run visitor --image=busybox --restart=Never -- sleep 3600");
+  await phase("visitor");
+  nginx(await ok(`kubectl exec visitor -- wget -qO- -T 10 http://${ip}:8000/`), "a pod, load balancer");
+  nginx(await ok(`kubectl exec visitor -- wget -qO- -T 10 http://${node}:${port}/`), "a pod, NodePort");
+  // the link in the status line, and the commands that open the rest
+  const open = async (what, go) => nginx(await tab.opens(go, (text) => text.includes("Welcome to nginx")), what);
+  const links = () => tab.page.evaluate(() => [...document.querySelectorAll("a.tabernetes-port")].map((a) => a.textContent).join());
+  assert((await links()).includes(`${ip}:8000`), `the links: ${await links()}`);
+  await open("the link", () => tab.page.click("a.tabernetes-port"));
+  await open("proxy <node>:<port>", () => tab.type(`proxy ${node}:${port}\r`));
+  // the controller of an Ingress sets its address
+  await ok(`kubectl patch ingress front --subresource=status --type=merge -p '{"status":{"loadBalancer":{"ingress":[{"ip":"${ip}"}]}}}'`);
+  await open("proxy <host of an Ingress>", () => tab.type("proxy http://front.example.com:8000\r"));
+  // without its Service the address is gone
+  await ok("kubectl delete service,ingress front");
+  const r = await sh(`curl -s ${ip}:8000`);
+  assert(r.code === 7, `after the Service: ${r.code} ${r.out.slice(0, 200)}`);
+  assert(await links() === "", `the links after the Service: ${await links()}`);
+  await ok("kubectl delete pod front visitor --now");
+});
+
 check("UDP: pod to pod, Services, another tab, NetworkPolicy", async () => {
   // a second tab is a second node
   const tabNodes = async (n) => (await until("kubectl get nodes -o jsonpath='{.items[*].metadata.name}'", (r) => r.out.trim().split(" ").length === n, 60000)).trim().split(" ");

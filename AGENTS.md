@@ -124,6 +124,27 @@ that name.
   proxy transport of kube-apiserver one (`ProxyDialer`, `dialFromAPIServer` in
   `podnet.go`), with the way of the pods: webhooks, aggregated APIs, and the
   proxy of pods and Services. NetworkPolicies do not apply to it, as to a node.
+- **LoadBalancer Services and NodePorts** (`loadbalancer.go`, 2026-12-25): the
+  service controller of `k8s.io/cloud-provider`, unchanged, with a cloud that
+  only hands out addresses of `lbCIDR` (10.0.2.0/24, IP mode VIP). It keeps
+  nothing: the addresses in use are the ones in the status of the Services, so
+  it survives hibernation and a restart from the etcd snapshot. No own data
+  path: `route` in `clusternet.go` maps such an address or
+  `<node IP>:<node port>` to the endpoints like a ClusterIP, for the pods and
+  for Go (terminal, `proxy`, API server) alike. It starts 8 s after the
+  controllers, like the provisioner, to stay out of the first pod.
+- **`proxy <address>`** (`proxy.go`, `web/src/proxy.js`, `web/proxy-sw.js`,
+  2026-12-25): the target is part of the path
+  (`/tabernetes-proxy/<terminal>/[https:][<host>:]<port>/...`), so one service
+  worker serves all of them. The host of an Ingress goes to the address in its
+  status, which is what DNS does elsewhere. Go keeps the cookies: a browser
+  ignores `Set-Cookie` in the response of a service worker. Not every
+  application works below a path: one that compares the origin or builds URLs
+  from `location.host` does not.
+- **`curl`** (`curl.go`, 2026-12-25) is our own, on `net/http`, with the exit
+  codes and messages of cURL: most guides use it. Inside the cluster it does
+  TLS in Go, outside `fetch()` does all of it (no `-k`, no `--resolve`, only
+  servers with CORS).
 - **Metrics** (`stats.go`, 2026-12-25): `/metrics/resource` of the tab kubelet,
   written by hand with the names and texts of the upstream collector. Go asks
   init over the port of `exec` (`{"stats": true}`), only when somebody scrapes.
@@ -549,7 +570,7 @@ that name.
   wget 14.5 / 10.5 -> 10.5 / 9 ms, in two tabs 17.5 / 13 -> 13 / 10.5 ms. UDP
   round trip 0.2-0.3 ms, two tabs 0.65 ms. Firefox 134 and 129 MB/s. The first
   pod did not change (`firstpod.cjs`, 8 alternating rounds): fresh visitor
-  3032 -> 2930 ms, return visit 1306 -> 1298 ms. Not there: NodePorts,
+  3032 -> 2930 ms, return visit 1306 -> 1298 ms. Not there:
   `sessionAffinity`, UDP to pods on joined nodes, pods on joined nodes
   reaching tab pods. For both, the agent would need a TUN device for the pod
   networks of the tabs and a data channel that carries IP packets: the link

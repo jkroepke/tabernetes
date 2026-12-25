@@ -47,8 +47,11 @@ export const steps = [
   },
   {
     title: "A Service in front of the pods",
-    text: ["A ClusterIP Service balances over the ready pods of the Deployment."],
-    cmd: "kubectl expose deployment web --port=80",
+    text: [
+      "A Service balances over the ready pods of the Deployment. The page is the cloud:",
+      "the link below the terminal opens the load balancer in a new tab.",
+    ],
+    cmd: "kubectl expose deployment web --port=80 --type=LoadBalancer",
   },
   {
     title: "Cluster DNS and kubectl exec",
@@ -84,6 +87,7 @@ export const steps = [
 const more = [
   `${B("More to try")}`,
   `  ${C("kubectl port-forward deploy/<name> 8080:80 &")} then ${C("proxy 8080")}  opens a port of a pod in a new tab`,
+  `  ${C("kubectl apply -f https://...")}  many add-ons run as they are, for example ingress-nginx and CloudNativePG`,
   `  ${C("llm")}   a language model on the GPU of this tab (WebGPU), as a Deployment`,
   `  ${C("doom")}  KubeDoom: shoot the pods of the default namespace`,
   `  ${C("help")}  all commands`,
@@ -110,7 +114,7 @@ export function outro() {
     "",
     `${B("Join a real node")}`,
     DIMMED("join prints a docker run command. The container joins this cluster over WebRTC as a real"),
-    DIMMED("node with the kubelet and containerd: amd64 and arm64 images, every volume type, NodePorts."),
+    DIMMED("node with the kubelet and containerd: amd64 and arm64 images, every volume type."),
   ];
 }
 

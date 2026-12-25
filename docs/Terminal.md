@@ -27,18 +27,31 @@ works. Tab completes commands and files, and kubectl through its own
 
 ## Network from the terminal
 
-- `wget` downloads through the `fetch()` of the browser, so it only works for
-  servers that allow CORS, for example `raw.githubusercontent.com`.
+- `wget`, `curl` and `kubectl apply -f https://...` download through the
+  `fetch()` of the browser, so they only work for servers that allow CORS, for
+  example `raw.githubusercontent.com`. The files of a GitHub release do not:
+  see [Add-ons](Add-ons#manifests).
+- `curl` (`k8s/tabernetes/curl.go`) knows the common flags: `-X`, `-d`,
+  `--json`, `-H`, `-u`, `-A`, `-i`, `-I`, `-v`, `-s`, `-S`, `-f`, `-L`, `-o`,
+  `-O`, `-w`, `-m`, `-k`, `--cacert` and `--resolve`. Inside the cluster it
+  speaks TLS itself, so `-k` and `--resolve` work there. Outside, the browser
+  does all of that.
 - `localhost` and `127.0.0.1` stay in the in-process network of the Wasm, so
   `k port-forward deploy/web 8080:80 &` and `wget -qO- localhost:8080` work.
-- The terminal is not in the pod network, but `wget 10.244.0.2` still reaches
-  a pod: a pod IP or a ClusterIP goes through the port-forward of the
-  apiserver to the pod, or to a ready endpoint of the Service
-  (`k8s/tabernetes/podnet.go`).
+- The terminal stands where a node stands: `curl 10.244.0.2` reaches a pod,
+  and a ClusterIP, a node port or the address of a LoadBalancer Service reaches
+  a ready endpoint of the Service (`k8s/tabernetes/podnet.go`). It does not
+  know the names of the cluster DNS.
 
 ## `proxy` and `vnc`
 
-`proxy 8080` opens `localhost:8080` of the Wasm in a new browser tab:
+`proxy` opens something inside the cluster in a new browser tab:
+
+- `proxy 8080`: `localhost:8080` of the Wasm, for `kubectl port-forward`
+- `proxy 10.0.2.1` or `proxy 10.96.12.34:8080`: a Service, a pod or a node port
+- `proxy https://web.example.com/login`: the host of an Ingress. The request
+  goes to the address in the status of the Ingress with that `Host` header, so
+  no DNS name is needed. Certificates are not checked.
 
 ```mermaid
 sequenceDiagram
@@ -47,9 +60,9 @@ sequenceDiagram
   participant T as Terminal tab
   participant G as In-process network (Go)
 
-  B->>SW: GET /tabernetes-proxy/<terminal>/8080/...
+  B->>SW: GET /tabernetes-proxy/<terminal>/<address>/...
   SW->>T: request
-  T->>G: dial localhost:8080
+  T->>G: dial the address
   G-->>T: response
   T-->>SW: response
   SW-->>B: response
@@ -60,9 +73,14 @@ terminal tab, so the tab works as long as the terminal tab is open. With the
 control plane in a shared worker, all terminal tabs share one `localhost`
 (the one of the worker); without it, every tab has its own. The service worker
 remembers which tab answers for a port, and it unregisters when the last
-terminal tab that used it is gone. While `kubectl port-forward` runs, the
-status line under the terminal links each of its local ports the same way
-(`k8s/tabernetes/forwards.go`).
+terminal tab that used it is gone. The status line under the terminal links
+every port of a running `kubectl port-forward` and of a LoadBalancer Service
+the same way (`k8s/tabernetes/forwards.go`).
+
+The page of the application lives under a path of this site, not at `/`. The
+service worker sends links that start with `/` to the right place, but a page
+that builds absolute URLs from its hostname shows the difference. The proxy
+keeps the cookies itself, because a browser takes none from a service worker.
 
 `vnc <port>` shows a VNC server on `localhost` of the Wasm (a
 `kubectl port-forward`) on top of the terminal.

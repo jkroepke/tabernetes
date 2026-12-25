@@ -14,7 +14,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes"
@@ -24,11 +23,11 @@ import (
 	"k8s.io/client-go/transport/spdy"
 )
 
-// The terminal is not in the pod network: the shell runs in the wasm, the
-// pods run on the tab nodes and on nodes from join. wget 10.244.0.2 still
-// reaches a pod, through the port-forward of the apiserver, as kubectl
-// port-forward does, only without a local port. A ClusterIP of a Service
-// goes to one of its ready endpoints.
+// The terminal, the API server and the browser tabs of proxy are not in the pod
+// network: they run in the Wasm or in front of it, the pods run on the tab nodes
+// and on nodes from join. wget 10.244.0.2 still reaches a pod. The addresses of
+// Services and the node ports go where they go for a pod (route in
+// clusternet.go).
 
 var (
 	podNetOnce sync.Once
@@ -49,21 +48,26 @@ func podNetClient() (*rest.Config, *kubernetes.Clientset, error) {
 	return podNetCfg, podNetCS, podNetErr
 }
 
-// inClusterNet tells whether ip is a pod or a Service address of the cluster.
-func inClusterNet(host string) bool {
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	for _, cidr := range []string{clusterCIDR, serviceCIDR} {
-		if _, n, err := net.ParseCIDR(cidr); err == nil && n.Contains(ip) {
-			return true
-		}
-	}
-	return false
+// inNet tells whether ip is in cidr.
+func inNet(ip, cidr string) bool {
+	addr := net.ParseIP(ip)
+	_, n, err := net.ParseCIDR(cidr)
+	return addr != nil && err == nil && n.Contains(addr)
 }
 
-// dialCluster connects to addr, a pod IP or a ClusterIP with a port.
+// inClusterNet tells whether host is an address of a pod or a Service.
+func inClusterNet(host string) bool {
+	return inNet(host, clusterCIDR) || inNet(host, serviceCIDR) || inNet(host, lbCIDR)
+}
+
+// isNodePort tells whether port of host is one that kube-apiserver gives to
+// Services of the type NodePort, on a node.
+func isNodePort(host string, port int) bool {
+	return port >= 30000 && port <= 32767 && inNet(host, nodeCIDR)
+}
+
+// dialCluster connects to addr, an address of a pod, a Service or a node. It
+// comes from the gateway of the pod, like from the node.
 func dialCluster(ctx context.Context, _ string, addr string) (net.Conn, error) {
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -73,44 +77,24 @@ func dialCluster(ctx context.Context, _ string, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A pod on the node of a tab: its VM is in this process.
-	if wl := tabWorkloadByIP(host); wl != nil {
-		return wl.dial(int32(port))
-	}
-	cfg, cs, err := podNetClient()
+	h, err := route(ctx, corev1.ProtocolTCP, "", host, port, "")
 	if err != nil {
 		return nil, err
 	}
-	pod, port, err := findPod(ctx, cs, host, port)
-	if err != nil {
-		return nil, fmt.Errorf("dial tcp %s: %w", addr, err)
+	if h.vm != nil {
+		return h.vm.dial(int32(h.port))
 	}
-	if wl := tabWorkload(pod); wl != nil {
-		return wl.dial(int32(port))
-	}
-	return dialPod(cfg, pod, port)
+	return h.conn, nil
 }
 
 // dialFromAPIServer connects kube-apiserver to a pod or a Service: a webhook,
 // an aggregated API like the one of metrics-server, kubectl get --raw with
-// /proxy/. It comes from the gateway of the pod, like from the node.
+// /proxy/.
 func dialFromAPIServer(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, portStr, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, err
+	if host, _, err := net.SplitHostPort(addr); err == nil && inClusterNet(host) {
+		return dialCluster(ctx, network, addr)
 	}
-	if !inClusterNet(host) {
-		return (&net.Dialer{}).DialContext(ctx, network, addr)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		return nil, err
-	}
-	h, err := route(ctx, corev1.ProtocolTCP, "", host, port, "")
-	if h.vm != nil {
-		return h.vm.dial(int32(h.port))
-	}
-	return h.conn, err
+	return (&net.Dialer{}).DialContext(ctx, network, addr)
 }
 
 // The pods of the tab nodes run in this process (the shared worker, or the
@@ -170,78 +154,18 @@ func tabPodOf(pod *corev1.Pod) *tabPod {
 	return nil
 }
 
-// tabWorkloadByIP and tabWorkload return what runs that pod, or nil: it is
-// not there, or no container of it has started.
-func tabWorkloadByIP(ip string) dialer {
-	if tp := tabPodByIP(ip); tp != nil {
-		return tp.running()
-	}
-	return nil
-}
-
-func tabWorkload(pod *corev1.Pod) dialer {
-	if tp := tabPodOf(pod); tp != nil {
-		return tp.running()
-	}
-	return nil
-}
-
-// findPod finds the pod behind ip: the pod itself, or a ready endpoint of the
-// Service with that ClusterIP, with the target port of the Service port.
-func findPod(ctx context.Context, cs *kubernetes.Clientset, ip string, port int) (*corev1.Pod, int, error) {
-	if _, n, _ := net.ParseCIDR(serviceCIDR); n.Contains(net.ParseIP(ip)) {
-		svcs, err := cs.CoreV1().Services("").List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return nil, 0, err
-		}
-		for _, svc := range svcs.Items {
-			if svc.Spec.ClusterIP != ip {
-				continue
-			}
-			var sp *corev1.ServicePort
-			for i := range svc.Spec.Ports {
-				if int(svc.Spec.Ports[i].Port) == port {
-					sp = &svc.Spec.Ports[i]
-				}
-			}
-			if sp == nil {
-				return nil, 0, errors.New("connect: connection refused (the Service has no such port)")
-			}
-			eps, err := cs.DiscoveryV1().EndpointSlices(svc.Namespace).List(ctx, metav1.ListOptions{LabelSelector: discoveryv1.LabelServiceName + "=" + svc.Name})
-			if err != nil {
-				return nil, 0, err
-			}
-			for _, s := range eps.Items {
-				target := 0
-				for _, p := range s.Ports {
-					if p.Port != nil && ptrOr(p.Name, "") == sp.Name {
-						target = int(*p.Port)
-					}
-				}
-				for _, e := range s.Endpoints {
-					if target == 0 || e.TargetRef == nil || e.TargetRef.Kind != "Pod" || !ptrOr(e.Conditions.Ready, true) {
-						continue
-					}
-					pod, err := cs.CoreV1().Pods(e.TargetRef.Namespace).Get(ctx, e.TargetRef.Name, metav1.GetOptions{})
-					if err == nil {
-						return pod, target, nil
-					}
-				}
-			}
-			return nil, 0, errors.New("connect: connection refused (the Service has no ready pod)")
-		}
-		return nil, 0, errors.New("connect: no route to host (no Service has this ClusterIP)")
-	}
+// findPod finds the running pod with the pod IP ip.
+func findPod(ctx context.Context, cs *kubernetes.Clientset, ip string) (*corev1.Pod, error) {
 	pods, err := cs.CoreV1().Pods("").List(ctx, metav1.ListOptions{FieldSelector: "status.podIP=" + ip})
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	for i := range pods.Items {
 		if p := &pods.Items[i]; p.Status.Phase == corev1.PodRunning && !p.Spec.HostNetwork {
-			return p, port, nil
+			return p, nil
 		}
 	}
-	return nil, 0, fmt.Errorf("connect: %w (no running pod has this IP)", errNoRoute)
+	return nil, fmt.Errorf("dial tcp %s: connect: %w (no running pod has this IP)", ip, errNoRoute)
 }
 
 func ptrOr[T any](p *T, def T) T {

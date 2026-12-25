@@ -217,6 +217,7 @@ export async function startTerminal(el, opts) {
         "  join --kubectl           use kubectl outside the browser (join --help)",
         "  unjoin <node>            remove a node from join --keep",
         "  proxy <port>             open localhost:<port> (kubectl port-forward) in a new tab",
+        "  proxy <address>[:port]   the same for a Service, a node port or the host of an Ingress",
         "  vnc <port> [password]    show the VNC server on localhost:<port> on top of the terminal",
         "  doom                     KubeDoom on the node: shoot the pods of the default namespace",
         "  llm [model]              deploys a language model to the GPU of a tab (WebGPU)",

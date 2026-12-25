@@ -40,6 +40,7 @@ const (
 	serviceCIDR  = "10.96.0.0/16"
 	clusterCIDR  = "10.244.0.0/16"
 	nodeCIDR     = "10.0.0.0/23" // the control plane, joined nodes, and tabs from 10.0.1.1
+	lbCIDR       = "10.0.2.0/24" // Services of the type LoadBalancer (loadbalancer.go)
 	kubernetesIP = "10.96.0.1"
 )
 
@@ -296,6 +297,12 @@ func runControllers() {
 	time.AfterFunc(8*time.Second, func() {
 		if err := runProvisioner(context.Background()); err != nil {
 			fmt.Fprintln(os.Stderr, "tabernetes: provisioner:", err)
+		}
+	})
+	// the same goes for the addresses of the load balancers (loadbalancer.go)
+	time.AfterFunc(8*time.Second, func() {
+		if err := runServiceController(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, "tabernetes: service controller:", err)
 		}
 	})
 	run("kube-controller-manager", cmapp.NewControllerManagerCommand(), []string{

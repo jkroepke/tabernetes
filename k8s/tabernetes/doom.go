@@ -62,7 +62,7 @@ func waitForward(ctx context.Context, port uint16, timeout time.Duration) bool {
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		forwards.Lock()
 		for _, f := range forwards.list {
-			if f.port == port {
+			if f.ip == "" && f.port == port {
 				forwards.Unlock()
 				return true
 			}
