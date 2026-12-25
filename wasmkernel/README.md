@@ -516,6 +516,65 @@ takes the one handle of its file and later pods read Blobs (`openData` in
 fresh visitor 1215 -> 1113 ms (CPU 2730 -> 2510 ms), of a return visit 518 -> 499 ms (910
 -> 850 ms). `FileReaderSync` is no way out: 1.7 ms per read there.
 
+### Traces of a first pod (2026-12-25)
+
+Charts over time instead of totals: `test/browser/trace.cjs <workload> <dir>` records one first pod
+(after `warm`) in headless Chromium with a profile on disk: the CPU time of every thread of the
+browser (`/proc`), a CPU profile of the worker of the pod (a sample every 0.2 ms) and the trace events
+of V8 for every function that it compiles. `test/heat-pod.mjs` runs the same pod in Node.js with the
+counting build of the CPU (`--features prof,dbg`) and writes which pages of guest code ran when, in
+the interpreter or in a JIT module (`test/heat.mjs`). `test/browser/charts.mjs` joins the two into the
+data of the charts and names each page by the file of the image and the symbol that its bytes are in.
+Workloads beside the old ones: `busybox`, `node`, `java` (`test/user/Hello.java`), `postgres`, `mysql`.
+
+Headless Chromium 159 on a cloud machine with 4 cores, one run each; the time is from `go` to the end
+of the workload, the shares are of the time of the thread of the pod:
+
+| workload | first pod | JIT modules | interpreter | interpreted instructions | V8 compiles on the thread of the pod | CPU of all threads | of it TurboFan |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| nginx start | 300 ms | 10 % | 47 % | 52 % | 14 % | 0.56 s | 45 % |
+| busybox shell loop | 4.2 s | 91 % | 3.5 % | 0.5 % | 1 % | 4.6 s | 6 % |
+| Python, imports of a web server | 4.7 s | 56 % | 24 % | 6 % | 6 % | 7.3 s | 34 % |
+| Node.js, a server and a request | 1.3 s | 12 % | 60 % | 47 % | 8 % | 2.1 s | 35 % |
+| Java, a small program | 5.2 s | 25 % | 46 % | 28 % | 9 % | 9.1 s | 40 % |
+| PostgreSQL, first start | 9.9 s | 43 % | 31 % | 10 % | 5 % | 14.1 s | 27 % |
+| MySQL, first start | 55 s | 60 % | 15 % | 4 % | 2 % | 64 s | 13 % |
+
+- The interpreter is small in instructions and large in time: an instruction costs 9-12 ns there and
+  about 2 ns in a module. Most of them are in pages on their way to the threshold of the JIT, not in
+  pages that never get hot (nginx: 27 % of all instructions in pages that never get a module, 22 %
+  before the module of their page; Python 0.8 and 3.8 %; Java 7 and 13 %). Another threshold does not
+  help: first pods with 3000, 10000, 60000 and 120000 instead of 30000 (6 browsers each in turns):
+  nginx 412 / 319 / 274 / 246 ms against 310 and 262 ms, Node.js 1442 / 1256 / 1025 / 1306 ms against
+  1194 and 1092 ms, Python 4429 (10000) / 4072 / 4490 ms against 4045 ms, and the lower ones take
+  8-40 % more CPU.
+- V8 compiles on the thread of the pod: a JIT module costs ~0.35 ms when it is made (validation) and
+  ~1 ms at its first call (Liftoff, the baseline compiler: V8 compiles every Wasm function at its
+  first call). A page cannot move that to another thread: compilation hints are behind a flag, and a
+  module that a helper worker compiled would come back through the event loop.
+- TurboFan, the optimising compiler, then compiles nearly every module again on other threads: a
+  third of the CPU of a start. It does not slow the pod while cores are free.
+- A start is a few libraries: the dynamic linker is a third of the instructions of an nginx start and
+  OpenSSL a fifth; half of the Java start is code that the JVM made itself, 12 % of the MySQL start is
+  OpenSSL making keys.
+- The first pod of a tab also compiled 580 functions of the kernel and the CPU that `warm` of init
+  had never called: 22 of the 300 ms of nginx. They were the start of a pod itself (the mount of
+  tabfs and its reads, the moves of `/dev`, `/proc` and `/sys`, the new root, the namespaces, the
+  first packet and its ARP) and the system calls of a server (epoll, UNIX sockets, sendfile, writev,
+  poll, signals, threads, rename). `warm` now starts a pod of its own in a child (`warm_pod` in
+  `init.c`; `exercise` gives its machine a root with init as the program) and its program makes those
+  calls (`warm_calls`). The first nginx pod then compiles 68 functions of the kernel instead of 533
+  (3.7 instead of 24 ms). 16 browsers each in turns: `go` to the end 231 -> 215 ms, with the boot 269
+  -> 251 ms; the CPU of the browser is the same (1.95 and 1.97 s), `warm` takes 310 instead of 290 ms.
+  A Node.js pod (1 s) does not show it (937 and 965 ms, 8 each). What is left needs a program with a
+  dynamic linker or a connection from outside. To see what a pod still compiles: the events
+  `wasm.CompileLazy` of a trace have the index of the function, the name section has its name.
+
+Pitfalls: the CPU profiler of V8 does not walk the stacks of JSPI, so the profile is flat (functions,
+no callers). Chromium allows about 125 Wasm memories per process, and the counting build of the CPU
+has one per JIT module: it stops compiling there, so the page counters come from Node.js. The times of
+a trace, of a CPU profile and `process.hrtime` are one clock.
+
 ### Why not 9p or a block device
 
 The first versions had the 9p server of v86 behind a transport of this kernel (one host
@@ -852,7 +911,8 @@ reuse of ASIDs while other CPUs run.
 - The tab compiles `vmlinux.wasm` and `a64-cpu.wasm` once and posts the Modules with the
   start message of every pod. A pod boots the kernel (no saved state). The worker of the
   first pod is made at the prompt and runs `warm` of init in a kernel that is thrown away
-  (JIT threshold 300 for that one).
+  (JIT threshold 300 for that one). `warm` runs a program and starts a pod of its own, so that the
+  first pod finds the code of both compiled ("Traces of a first pod").
 - Without JSPI no pod starts, and its event says which browser it needs
   (`unsupported` in `web/src/vm.js`).
 - `vm.halt()` of `host/kernel.mjs` ends a kernel: no call of the host returns anymore.

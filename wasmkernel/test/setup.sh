@@ -35,6 +35,8 @@ cc -static -o "$out/bin/udptest" "$here/user/udptest.c"
 cc -static -o "$out/bin/iobench" "$here/user/iobench.c"
 (cd "$here/user/gotest" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$out/bin/gotest" .)
 BUSYBOX="$out/bin/busybox" "$here/../cpu/test/build.sh" >/dev/null
+# the program of the workload "java" (workloads.mjs): only where there is a JDK
+if command -v javac >/dev/null; then javac --release 21 -d "$out/bin" "$here/user/Hello.java"; fi
 
 cat >"$out/env.sh" <<EOF
 export BUSYBOX='$out/bin/busybox' ALPINE_ROOT='$(layer alpine)' DEBIAN_ROOT='$(layer debian)' IMAGES='$out/images'

@@ -8,11 +8,13 @@
 // &mem=512                      MiB of memory of the pod (default 256)
 // &keep=1                       the last pod stays (to look at the memory of the tab)
 // &jit=key=value,...            settings of the JIT (a64_jit_config), to compare them in one build
+// &heat=1                       the result has what the CPU did over time (../heat.mjs)
 // &cpu=name                     another build of the CPU, /dist/<name>.wasm, to compare builds
+// &init=name                    another build of init, /dist/<name>
 // &cpus=2                       a kernel with CONFIG_SMP (../smp.mjs), needs ISOLATE=1 of server.mjs
 // The result is window.result: {compile, rounds: [...], log}.
 const q = new URLSearchParams(location.search);
-const opts = { wl: q.get("wl") || "nginx", rounds: Number(q.get("rounds") || 3), read: q.get("read") || "opfs", prewarm: q.get("prewarm") === "1", keep: q.get("keep") === "1", jitConfig: (q.get("jit") ?? "").split(",").filter(Boolean).map((x) => x.split("=").map(Number)), memory: q.get("mem") ? Number(q.get("mem")) << 20 : undefined };
+const opts = { wl: q.get("wl") || "nginx", rounds: Number(q.get("rounds") || 3), read: q.get("read") || "opfs", prewarm: q.get("prewarm") === "1", keep: q.get("keep") === "1", jitConfig: (q.get("jit") ?? "").split(",").filter(Boolean).map((x) => x.split("=").map(Number)), memory: q.get("mem") ? Number(q.get("mem")) << 20 : undefined, heat: q.get("heat") === "1" };
 const log = [];
 const say = (s) => { log.push(s); console.log(s); };
 try {
@@ -21,7 +23,7 @@ try {
   const smp = cpus ? { kernel: await get("vmlinux-nodata"), cpus: await Promise.all(Array.from({ length: cpus - 1 }, (_, i) => get(`a64-cpu-smp${i + 1}`))) } : undefined;
   const [cpu, vmlinux, init] = await Promise.all([
     get(cpus ? "a64-cpu-smp0" : q.get("cpu") || "a64-cpu"), WebAssembly.compileStreaming(fetch("/dist/vmlinux.wasm")),
-    fetch("/init").then((r) => r.arrayBuffer()),
+    fetch(q.get("init") ? `/dist/${q.get("init")}` : "/init").then((r) => r.arrayBuffer()),
   ]);
   const compile = performance.now() - t0;
   say(`modules compiled in ${compile.toFixed(0)} ms`);

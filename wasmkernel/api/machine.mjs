@@ -485,6 +485,14 @@ export class Machine {
   }
 }
 
+/**
+ * The root file system of a machine that runs "warm": init starts a pod in it as "go" does, with
+ * itself as the program, so the kernel runs the code of a pod start before the first pod needs it.
+ * @param {Uint8Array} init
+ * @returns {Array} a mount for ../host/tabfs.mjs
+ */
+export const warmRoot = (init) => [filesIndex(new Map([["warm", file(init, 0o755)], ["warm.json", file("{}")]]))];
+
 // The CPU of the machine of exercise compiles a page after 300 jumps into it instead of 30000, so
 // its compiler and the code that it calls get warm too.
 const WARM_JIT_THRESHOLD = 300;
@@ -500,6 +508,7 @@ const WARM_JIT_THRESHOLD = 300;
  */
 export function exercise(modules, memory) {
   const m = new Machine({ modules, memory, jitThreshold: WARM_JIT_THRESHOLD });
+  m.mounts[0] = warmRoot(modules.init);
   let timer;
   const done = (async () => {
     try {

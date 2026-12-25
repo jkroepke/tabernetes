@@ -1010,6 +1010,13 @@ processes:
 | glibc text tools (8) | 1597 -> 1469 | 1509 -> 1419 | 9.50 -> 8.48 |
 | Python start (6) | 4827 -> 4499 | 4682 -> 4375 | 27.2 -> 23.5 |
 
+These browsers had the incognito context of Playwright, whose OPFS is in memory: every read
+of a layer took ~1 ms, a constant in all of these times. With a profile on disk
+(`PROFILE=1`, as a real tab), 6 browsers each in turns, old table -> new: first nginx pod
+329 -> 310 ms, a Node.js server 1295 -> 1194 ms; CPU of all processes 2.58 -> 2.44 and 4.66
+-> 4.21 s. Where the time of seven first pods goes, as charts over time: "Traces of a first
+pod" in `../README.md`.
+
 The prototype before it (maps in statics) gave the same in two more series of nginx (535
 -> 500 and 509 -> 492 ms, CPU 5.56 -> 5.08 and 5.28 -> 4.98 s) and one of Python (4619 ->
 4330 ms, 26.7 -> 22.7 s). Node.js 24 on the Ryzen: nginx first pod 365 -> 354 ms, later pods

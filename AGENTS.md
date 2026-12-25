@@ -243,7 +243,13 @@ that name.
   boots the VM, then a second VM gets the line `warm` instead of `go`, and
   init runs what a program start does (fork, exec, page faults, files, a
   pipe, TCP over loopback, a loop that the JIT compiles), then that VM is
-  thrown away. A pod that starts meanwhile ends the warm-up. The tab makes
+  thrown away. Since 2026-12-25 it also starts a pod of its own in a child
+  (`warm_pod`: the mount of tabfs, the namespaces, the first packet) and makes
+  the system calls of servers: V8 compiles a Wasm function at its first call
+  on the thread of the pod, and the first pod compiled 533 functions of the
+  kernel itself (24 of ~300 ms of an nginx start in the bench page, now 68
+  and 3.7 ms; `go` to the end 231 -> 215 ms, headless Chromium, 16 browsers
+  each in turns). A pod that starts meanwhile ends the warm-up. The tab makes
   the worker itself, not through the shared worker: that one is busy after
   the prompt, and its answer came 1-3 s late. Later spare workers do not
   warm up (the code is shared by the tab). When: at the prompt. Started at
