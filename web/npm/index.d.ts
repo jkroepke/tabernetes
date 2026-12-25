@@ -45,12 +45,20 @@ export interface ClusterOptions {
   /** Other URLs for single assets; `false` leaves an optional one out (css, proxyWorker). */
   files?: Partial<Record<AssetName, string | URL | false>>;
   /**
-   * A pull-through mirror of Docker Hub that sends CORS headers, such as
+   * The pull-through mirror of each registry, by its name in an image:
+   * `{ "docker.io": "https://...", "ghcr.io": "https://..." }`. A string is
+   * the mirror of docker.io. A mirror sends CORS headers, such as
    * `registry:3` behind a proxy that adds them. Docker Hub sends none, so
-   * without a mirror pods on the tab nodes start only images that are
-   * present; Docker nodes (`join`) pull as usual.
+   * without a mirror pods on the tab nodes start only images of it that are
+   * present. An image of another registry without a mirror comes from there
+   * directly, which works only if it sends CORS headers and needs no login.
+   * A mirror may have a login, `https://user:password@host` (Basic auth). It
+   * is no secret: everyone who can open the page can read it. The mirror must
+   * then allow the header `Authorization` by name, `*` does not cover it.
+   * Docker nodes (`join`) pull as usual; `join --here` (a real node in the tab)
+   * needs a mirror for the registry of `nodeImage`, which is `ghcr.io`.
    */
-  registry?: string;
+  registry?: string | Record<string, string>;
   /** An element for the status line: the nodes and the forwarded ports. */
   status?: HTMLElement;
   /** The host name of the prompt. Default: tabernetes. */
@@ -78,11 +86,6 @@ export interface ClusterOptions {
   sharedWorker?: boolean;
   /** The node image that `join` prints. Default: the image of this release. */
   nodeImage?: string;
-  /**
-   * A registry that serves `nodeImage` with CORS headers, for `join --here`
-   * (a real node in the tab). Default: `registry`.
-   */
-  nodeRegistry?: string;
   /** The STUN server of `join`; an empty string for none. */
   stun?: string;
   /** The ntfy server that `join --keep` signals through. Default: https://ntfy.sh */

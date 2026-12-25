@@ -4,6 +4,7 @@
 // reach it again after a reload through a relay (relay.js). "unjoin" ends
 // the pairing. "join --here" starts the node in this tab, in a VM
 // (vmnode.js). The npm package has the same as calls (api, lib.js).
+import { mirrorEndpoint, mirrorOf } from "../../wasmkernel/api/images.mjs";
 import { DEFAULT_RELAY, exchange, sayGone } from "./relay.js";
 import { nodeVM } from "./vmnode.js";
 import { unsupported } from "./vm.js";
@@ -61,9 +62,9 @@ function dockerRun({ image, info, port, token, keep, remote, advertise }) {
 // accept (builtins), and the same for the page (api). status is an element
 // that shows every node and the state of its WebRTC connection.
 // vm: the files of the VM of a node in this tab (join --here), with the kernel
-// for nodes; registry is the mirror of Docker Hub, nodeRegistry the registry
-// that has the node image for this page (with CORS headers).
-export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay = DEFAULT_RELAY, status, cluster, vm, registry, nodeRegistry }) {
+// for nodes; registry: the mirrors of the registries (mirrorOf in
+// wasmkernel/api/images.mjs), the node image comes through the one of its own.
+export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay = DEFAULT_RELAY, status, cluster, vm, registry }) {
   const nodes = [];
   let pending = null;
   let seq = 0;
@@ -413,16 +414,17 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   // here starts a node in this tab. log(text) gets the output of its agent.
   const here = async (log, pulled) => {
     if (unsupported) throw new Error(unsupported);
-    if (!vm?.kernelURL || !nodeRegistry) throw new Error("this page has no kernel or no registry for a node in the browser");
+    if (!vm?.kernelURL) throw new Error("this page has no kernel for a node in the browser");
+    const hub = mirrorOf(registry, "docker.io"); // for the containerd of the node
     let node = null;
     const open = (label) => (node ? node.open(label) : Promise.reject(new Error("the node starts")));
     const info = cluster ? await cluster.rpc("prepareJoin") : await globalThis.tabernetes.prepareJoin(open);
     const token = await encodeToken({
       v: 1, kind: "vm", n: info.name, ip: info.ip, t: info.token, ca: info.ca,
-      ...(registry ? { m: new URL(registry, location.href).href } : {}),
+      ...(hub ? { m: new URL(mirrorEndpoint(hub).url, location.href).href } : {}),
     });
     node = nodeVM({
-      vm, image, registry, nodeRegistry, info, token, log, pulled,
+      vm, image, registry, info, token, log, pulled,
       onChannel: (ch) => (cluster ? cluster.bridge(ch) : globalThis.tabernetes.attachChannel(ch)),
     });
     if (cluster) cluster.dataChannels.set(info.name, open);

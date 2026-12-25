@@ -27,9 +27,8 @@ The page passes their URLs to the terminal as `data-*` attributes of
 | `data-worker`, `data-cluster`, `data-gpu-worker`, `data-vm-worker` | the workers |
 | `data-vm-kernel`, `data-vm-cpu`, `data-vm-init` | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm` and `vm/init` |
 | `data-vm-node-kernel` | `vm/node/vmlinux.wasm`, the kernel of `join --here` |
-| `data-registry` | the pull-through mirror of Docker Hub with CORS headers |
+| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
 | `data-image` | the node image that `join` prints |
-| `data-node-registry` | a registry with CORS headers that has the node image, for `join --here` (default: `data-registry`) |
 | `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
 | `data-hostname` | the hostname in the prompt |
 
@@ -73,5 +72,23 @@ like the fingerprints of the blog.
 
 There is no default registry mirror: the mirror of the blog sends CORS
 headers only to the blog. Bring your own pull-through mirror of Docker Hub
-with CORS headers (see [Pods in the tab](Pods#images)). It must have the
+with CORS headers (see [Pods in the tab](Pods#images)). For more registries,
+`registry` takes a map from the name of the registry to its mirror
+(`{ "docker.io": "https://...", "ghcr.io": "https://..." }`). A mirror must have the
 `linux/arm64` variants of the images.
+
+A mirror may have a login (Basic auth): `https://user:password@mirror.example.com`,
+in the map or as the only mirror. It keeps bots away, but it is no secret:
+everyone who can open the page can read it. The page sends it to that mirror
+only, as the header `Authorization`. So the browser asks the mirror with
+`OPTIONS` before every request that is new to it. The mirror must answer that
+without the login, with these headers:
+
+```text
+Access-Control-Allow-Origin: https://your-page.example.com
+Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+Access-Control-Allow-Headers: Authorization, Accept, Range
+Access-Control-Max-Age: 86400
+```
+
+`*` as the allowed headers does not cover `Authorization`.

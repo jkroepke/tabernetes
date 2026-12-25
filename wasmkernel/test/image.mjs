@@ -1,5 +1,5 @@
 // An image that test/pull.sh fetched, as the tests need it: the layers as indexed tar files
-// (like the store of web/src/layers.js).
+// (like the store of wasmkernel/api/layers.mjs).
 // Node.js only.
 import fs from "node:fs";
 import path from "node:path";
@@ -8,7 +8,7 @@ const dec = new TextDecoder();
 const str = (b, off, len) => { let end = off; while (end < off + len && b[end]) end++; return dec.decode(b.subarray(off, end)); };
 const oct = (b, off, len) => parseInt(str(b, off, len).trim() || "0", 8);
 
-// the entries of a tar, as TarIndex of layers.js lists them
+// the entries of a tar, as TarIndex of layers.mjs lists them
 export function tarIndex(fd, size) {
   const entries = [], h = Buffer.alloc(512);
   let pos = 0, longName = null, longLink = null, ext = {};

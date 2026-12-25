@@ -36,7 +36,7 @@ const page = (old) => `<!doctype html>
   data-wasm="tabernetes.wasm.zst" data-size="${wasmSize()}"
   data-worker="unzstd.js" data-cluster="cluster.js" data-gpu-worker="gpuworker.js" data-vm-worker="vmworker.js"
   data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init" data-vm-node-kernel="vm/node/vmlinux.wasm"
-  data-registry="${env.OUTSIDE_PORT === "80" ? "http://hub.localhost/" : "/"}" data-node-registry="/" data-hostname="test"></div>
+  data-registry='{"docker.io": "${env.OUTSIDE_PORT === "80" ? "http://hub.localhost/" : "/"}", "ghcr.io": "http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io"}' data-hostname="test"></div>
 <div id="tabernetes-status"></div>
 <link rel="stylesheet" href="xterm.css">
 ${old ? "<script>delete WebAssembly.Suspending</script>" : ""}
@@ -86,7 +86,8 @@ function upstream(repo, kind, ref, file) {
 }
 
 async function registry(q, s, u) {
-  const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "Docker-Content-Digest" };
+  const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "Docker-Content-Digest", "access-control-allow-headers": "Authorization, Accept, Range" };
+  if (q.method === "OPTIONS") { s.writeHead(204, cors); return s.end(); } // the Accept of a pull is too long for a request without a preflight
   const m = u.match(/^\/v2\/(.+)\/(manifests|blobs)\/([^/]+)$/);
   if (!m) { s.writeHead(404, cors); return s.end(); }
   const [, repo, kind, ref] = m;
@@ -124,13 +125,14 @@ const server = http.createServer((q, s) => {
     s.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" });
     return s.end(q.method === "OPTIONS" ? "" : "outside-ok\n");
   }
-  // containerd of join --here asks for more than a simple request
-  if (u.startsWith("/v2/") && q.method === "OPTIONS") {
-    s.writeHead(200, { "access-control-allow-origin": "*", "access-control-allow-headers": "Accept,Range", "access-control-allow-methods": "GET,HEAD,OPTIONS" });
+  if (u === "/v2/") { s.writeHead(200, { "access-control-allow-origin": "*" }); return s.end(); } // containerd of join --here asks
+  // the mirror of ghcr.io: other paths, to see that a pull goes there, and the images of Docker Hub.
+  // It has a login and another origin.
+  if (u.startsWith("/ghcr.io/") && q.method !== "OPTIONS" && q.headers.authorization !== `Basic ${btoa("tabernetes:p@ss")}`) {
+    s.writeHead(401, { "access-control-allow-origin": "*", "www-authenticate": "Basic" });
     return s.end();
   }
-  if (u === "/v2/") { s.writeHead(200, { "access-control-allow-origin": "*" }); return s.end(); }
-  if (u.startsWith("/v2/")) { registry(q, s, u).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
+  if (/^(\/ghcr\.io)?\/v2\//.test(u)) { registry(q, s, u.replace("/ghcr.io/", "/")).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
   if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams.has("old"))); }
   // the service worker of "proxy <port>", where the page of the blog has it
   const p = path.join(dist, u === "/tabernetes-proxy/sw.js" ? "proxy-sw.js" : u);

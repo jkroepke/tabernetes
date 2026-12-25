@@ -134,6 +134,7 @@ export class TCPConnection {
     this.closing = false; // close() was called
     this.finState = ""; // the state after the FIN, which waits until everything is acknowledged
     this.waiting = null; // room() that is not there yet
+    this.paused = false; // pause(): the window is closed
   }
 
   on(event, fn) { this.listeners[event] = fn; }
@@ -142,7 +143,7 @@ export class TCPConnection {
   // our FIN is out: it has the sequence number after the last byte
   get #finSent() { return this.closing && !this.finState; }
 
-  #send(flags, { seq = this.seq + this.inFlight + (this.#finSent ? 1 : 0), ack = this.ack, window = WINDOW, size, copy } = {}) {
+  #send(flags, { seq = this.seq + this.inFlight + (this.#finSent ? 1 : 0), ack = this.ack, window = this.paused ? 0 : WINDOW, size, copy } = {}) {
     this.net.sendTCP(this.ip, this.port, this.podPort, { flags, seq, ack, window, size, copy });
   }
 
@@ -181,6 +182,16 @@ export class TCPConnection {
   room() {
     if (this.state === CLOSED || this.out.length < HIGH_WATER) return Promise.resolve();
     return new Promise((resolve) => { this.waiting = resolve; });
+  }
+
+  /** Closes the window: the pod stops to send. What is on its way still comes (up to WINDOW). */
+  pause() { this.paused = true; }
+
+  /** Opens the window again. */
+  resume() {
+    if (!this.paused) return;
+    this.paused = false;
+    if (this.state === ESTABLISHED || this.state === FIN_WAIT_1 || this.state === FIN_WAIT_2) this.#send(ACK);
   }
 
   #drained() {

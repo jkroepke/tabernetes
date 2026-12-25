@@ -69,9 +69,9 @@ export function start(element, options, url, size = 0) {
   }
   // What the node of this tab runs. llm: language models with WebGPU
   // (k8s/tabernetes/webllm.go). Every other image runs as a container on a
-  // Linux kernel in WebAssembly (podvm.js, k8s/tabernetes/vm.go), with the
-  // image from a mirror of Docker Hub that sends CORS headers. Without a
-  // mirror, a pod on a tab node fails to pull its image (vmworker.js).
+  // Linux kernel in WebAssembly (vmworker.js, k8s/tabernetes/vm.go), with the
+  // image from a mirror of its registry that sends CORS headers. Without a
+  // mirror, a pod on a tab node fails to pull an image of Docker Hub.
   const vm = options.pods !== false && url("vmWorker");
   const pods = {
     gpu: url("gpuWorker"),
@@ -118,7 +118,6 @@ export function start(element, options, url, size = 0) {
       // join --here: a node in this tab
       vm: pods.vm && { ...pods.vm, kernelURL: url("vmNodeKernel") },
       registry: options.registry || undefined,
-      nodeRegistry: options.nodeRegistry || options.registry || undefined,
     });
     const t = await startTerminal(element, {
       cluster,

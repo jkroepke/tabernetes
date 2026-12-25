@@ -26,6 +26,8 @@ export async function join(line: string): Promise<void> {
   await cluster.unjoin(node.name);
 }
 
+createCluster(document.body, { registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
+
 // @ts-expect-error: assets, not asset
 createCluster(document.body, { asset: "/tabernetes/" });
 // @ts-expect-error: keep, not kept

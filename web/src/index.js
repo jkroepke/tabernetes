@@ -19,13 +19,13 @@ const attrs = {
 };
 const url = (name) => attrs[name] && new URL(attrs[name], location.href).href;
 start(el, {
-  registry: d.registry,
+  // a URL (docker.io), or JSON: {"docker.io": URL, "ghcr.io": URL}
+  registry: d.registry?.trim().startsWith("{") ? JSON.parse(d.registry) : d.registry,
   status: document.getElementById("tabernetes-status") ?? undefined,
   // the service worker of proxy: /tabernetes-proxy/sw.js (proxy.js)
   proxy: {},
   hostname: d.hostname || "jkroepke.de",
   nodeImage: d.image,
-  nodeRegistry: d.nodeRegistry,
   stun: d.stun,
   relay: d.relay,
 }, url, Number(d.size) || 0);

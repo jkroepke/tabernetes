@@ -1,4 +1,4 @@
-// The tree that the layers of an image make: indexed tar files (web/src/layers.js), applied in
+// The tree that the layers of an image make: indexed tar files (wasmkernel/api/layers.mjs), applied in
 // order with the whiteouts of the OCI image spec (.wh.<name> deletes, .wh..wh..opq empties a
 // directory). tabfs merges the layers in the kernel; fs.test.mjs compares its result with this one.
 
@@ -44,7 +44,7 @@ export class Tree {
     this.files.set(path, { ...entry, layer: this.layer });
   }
 
-  // addLayer applies one layer: the entries of its index (layers.js), the
+  // addLayer applies one layer: the entries of its index (layers.mjs), the
   // data of a file is at offset in the layer with the id.
   addLayer(id, entries) {
     const opaque = [];
