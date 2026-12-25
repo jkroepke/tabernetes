@@ -41,6 +41,16 @@ const u32 = (b) => (b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]) >>> 0;
 // sequence numbers wrap around at 2^32: the distance from b to a
 const ahead = (a, b) => (a - b) | 0;
 
+// the MSS in the options of a SYN, 0 without one
+function mssOption(b, at, end) {
+  while (at < end && b[at]) {
+    if (b[at] === 1) { at++; continue; } // padding
+    if (b[at] === 2) return b[at + 2] << 8 | b[at + 3];
+    at += b[at + 1] || end;
+  }
+  return 0;
+}
+
 // Bytes that wait for room in the receive window of the pod.
 class SendBuffer {
   constructor() {
@@ -111,10 +121,12 @@ export class TCPConnection {
     this.seq = ISS + 1;
     this.ack = 0; // what we expect next of the pod
     this.podWindow = 0; // no window scaling is negotiated
+    this.segment = net.segment; // what goes in one packet
     this.synAgain = false;
     this.closing = false; // close() was called
     this.finState = ""; // the state after the FIN, which waits until everything is acknowledged
     this.waiting = null; // room() that is not there yet
+    this.paused = false; // pause(): the window is closed
   }
 
   on(event, fn) { this.listeners[event] = fn; }
@@ -123,7 +135,7 @@ export class TCPConnection {
   // our FIN is out: it has the sequence number after the last byte
   get #finSent() { return this.closing && !this.finState; }
 
-  #send(flags, { seq = this.seq + this.inFlight + (this.#finSent ? 1 : 0), ack = this.ack, window = WINDOW, size, copy } = {}) {
+  #send(flags, { seq = this.seq + this.inFlight + (this.#finSent ? 1 : 0), ack = this.ack, window = this.paused ? 0 : WINDOW, size, copy } = {}) {
     this.net.sendTCP(this.ip, this.port, this.podPort, { flags, seq, ack, window, size, copy });
   }
 
@@ -181,6 +193,16 @@ export class TCPConnection {
     return new Promise((resolve) => { this.waiting = resolve; });
   }
 
+  /** Closes the window: the pod stops to send. What is on its way still comes (up to WINDOW). */
+  pause() { this.paused = true; }
+
+  /** Opens the window again. */
+  resume() {
+    if (!this.paused) return;
+    this.paused = false;
+    if (this.state === ESTABLISHED || this.state === FIN_WAIT_1 || this.state === FIN_WAIT_2) this.#send(ACK);
+  }
+
   #drained() {
     this.waiting?.();
     this.waiting = null;
@@ -192,6 +214,14 @@ export class TCPConnection {
     this.state = SYN_RECEIVED;
     this.ack = (t.seq + 1) >>> 0;
     this.podWindow = t.window;
+    this.#limit(t);
+  }
+
+  // The other side may sit behind a link with a smaller MTU than eth0 (a pod of a node with
+  // flannel), and nobody fragments or sends again on the way: then it gets single segments of
+  // the MSS that it announced.
+  #limit(t) {
+    if (t.mss && t.mss < this.net.mss) this.segment = t.mss;
   }
 
   /** a segment of the pod */
@@ -205,6 +235,7 @@ export class TCPConnection {
     if (this.state === SYN_SENT) {
       if ((t.flags & (SYN | ACK)) === (SYN | ACK)) {
         this.ack = (t.seq + 1) >>> 0;
+        this.#limit(t);
         this.state = ESTABLISHED;
         this.#send(ACK);
         this.#emit("connect");
@@ -283,7 +314,7 @@ export class TCPConnection {
     if (this.state === CLOSED || this.state === SYN_SENT || this.state === SYN_RECEIVED) return;
     const limit = Math.min(this.out.length, this.podWindow);
     while (this.inFlight < limit) {
-      const size = Math.min(this.net.segment, limit - this.inFlight);
+      const size = Math.min(this.segment, limit - this.inFlight);
       this.#send(this.inFlight + size === this.out.length ? ACK | PSH : ACK, { size, copy: (dest) => this.out.peek(dest, this.inFlight) });
       this.inFlight += size;
     }
@@ -336,6 +367,14 @@ export class Network {
      * @type {((query: Uint8Array) => Promise<Uint8Array | null> | undefined) | null}
      */
     this.resolveDNS = null;
+    /**
+     * An IP packet to another address than the gateway, before anything here looks at it. True:
+     * the caller took it (a copy: the packet is a view of the frame) and brings it to another
+     * kernel, with inject() there. For nodes that are neighbours; its checksums are missing and it is as
+     * large as the kernel made it.
+     * @type {((packet: Uint8Array, to: Uint8Array) => boolean) | null}
+     */
+    this.claimIP = null;
     /** @type {typeof fetch} */
     this.fetch = (...args) => fetch(...args);
     this.setAddress(ip, gateway);
@@ -376,6 +415,7 @@ export class Network {
     if (type === ETH_ARP) { this.#arp(f, v); return; }
     // nobody listens to broadcasts and multicasts
     if (type !== ETH_IPV4 || f[14] >> 4 !== 4 || f[0] & 1) return;
+    if (this.claimIP && v.getUint32(30) !== u32(this.gateway) && this.claimIP(f.subarray(ETH_HEADER, ETH_HEADER + v.getUint16(16)), f.subarray(30, 34))) return;
     if (v.getUint16(20) & 0x3fff) {
       f = this.#reassemble(f, v);
       if (!f) return;
@@ -438,6 +478,16 @@ export class Network {
     b.set(f.subarray(38, 42), 28);
     b.set(f.subarray(22, 28), 32);
     b.set(f.subarray(28, 32), 38);
+    this.deliver(b);
+  }
+
+  /** An IP packet from another kernel (claimIP) for this one. */
+  inject(packet) {
+    const b = new Uint8Array(ETH_HEADER + packet.length);
+    b.set(this.podMAC, 0);
+    b.set(this.mac, 6);
+    b[12] = ETH_IPV4 >> 8;
+    b.set(packet, ETH_HEADER);
     this.deliver(b);
   }
 
@@ -532,7 +582,7 @@ export class Network {
       if (!flow.closed || (f[at + 13] & (SYN | ACK)) !== SYN) { flow.send(f); return; }
       this.flows.forget(flow); // a new connection on the ports of one that ended
     }
-    const t = { seq: v.getUint32(at + 4), ack: v.getUint32(at + 8), flags: f[at + 13], window: v.getUint16(at + 14), data: f.subarray(at + (f[at + 12] >> 4) * 4, end) };
+    const t = { seq: v.getUint32(at + 4), ack: v.getUint32(at + 8), flags: f[at + 13], window: v.getUint16(at + 14), mss: f[at + 13] & SYN ? mssOption(f, at + TCP_HEADER, at + (f[at + 12] >> 4) * 4) : 0, data: f.subarray(at + (f[at + 12] >> 4) * 4, end) };
     const key = `${podPort} ${to.join(".")}:${port}`;
     let c = this.connections.get(key);
     if ((t.flags & (SYN | ACK)) === SYN) {

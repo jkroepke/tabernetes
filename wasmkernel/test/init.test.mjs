@@ -25,12 +25,14 @@ before(() => {
 });
 after(() => linux && fs.rmSync(dir, { recursive: true, force: true }));
 
-let ports = 40000 + (process.pid % 10000);
+// below 32768: Linux takes the ports of outgoing connections from there on, also those of the
+// tests that run beside this one
+let ports = 20000 + (process.pid % 10000);
 
 const ENV = ["PATH=/usr/local/bin:/usr/bin:/bin"];
 
 // start runs init with the container config c (or a pod with containers)
-// and waits for its first line.
+// and waits for its first line, or for its port when no container starts.
 async function start(c) {
   const port = ports++;
   const conf = path.join(dir, `config-${port}.json`);
@@ -50,7 +52,8 @@ async function start(c) {
   });
   // send writes a command line of the page (start, kill, add)
   const vm = { p, port, lines, stop: () => p.kill("SIGKILL"), send: (l) => p.stdin.write(l + "\n") };
-  await until(() => lines.length > 0);
+  if (pod.start.length) await until(() => lines.length > 0);
+  else for (let up = false; !up;) up = await new Promise((r) => { const c = net.connect(port, "127.0.0.1", () => { c.destroy(); r(true); }).on("error", () => setTimeout(r, 10, false)); });
   return vm;
 }
 
@@ -105,6 +108,7 @@ function session(vm, req) {
         else if (t === 3) s.exit = p.readInt32BE(0);
         else if (t === 4) s.error = td.decode(p);
         else if (t === 5) s.acks++;
+        else if (t === 6) s.started = true;
       }
     });
     c.on("close", () => (s.closed = true));
@@ -264,6 +268,54 @@ test("attach", { skip: !linux }, async (t) => {
     await a.done();
     assert.deepEqual([a.out, a.exit], ["got:hello\nbye\n", 4]);
     await until(() => vm.lines.includes("exit 0 4"));
+  });
+});
+
+test("a container with stream", { skip: !linux }, async (t) => {
+  // more on stdout than the sockets of the host hold, then a line on stderr
+  const size = 32 << 20;
+  const pod = { containers: [{ name: "main", env: ENV, stream: true, args: ["sh", "-c", `head -c ${size} /dev/zero; echo end >&2; exit 5`] }], start: [] };
+  const attach = { attach: true, start: true, started: true };
+
+  await t.test("the session that starts it gets all of its output", async (t) => {
+    const vm = await start({ ...pod, containers: [...pod.containers, { name: "bad", env: ENV, stream: true, args: ["no-such-program"] }] });
+    t.after(vm.stop);
+    for (let i = 0; i < 2; i++) {
+      const s = await run(vm, attach);
+      assert.deepEqual([s.out.length, s.err, s.exit, s.started], [size, "end\n", 5, true]);
+    }
+    assert.ok(!vm.lines.some((l) => l.startsWith("log ")), "nothing goes to the log");
+    const bad = await run(vm, { ...attach, container: 1 });
+    assert.match(bad.error, /executable file not found/);
+    assert.ok(!bad.started);
+  });
+
+  await t.test("a slow reader holds it up", async (t) => {
+    const vm = await start(pod);
+    t.after(vm.stop);
+    const s = await session(vm, attach);
+    s.c.pause();
+    await sleep(1500); // longer than the time to drain the output of a process that has exited
+    assert.ok(!vm.lines.some((l) => l.startsWith("exit ")));
+    s.c.resume();
+    await s.done();
+    assert.deepEqual([s.out.length, s.err, s.exit], [size, "end\n", 5]);
+  });
+
+  await t.test("a signal ends the process of the session", async (t) => {
+    const vm = await start({ containers: [{ name: "main", env: ENV, stream: true, args: ["sleep", "1000"] }], start: [] });
+    t.after(vm.stop);
+    const main = await session(vm, attach);
+    await main.wait((s) => s.started);
+    const s = await run(vm, { cmd: ["sleep", "1000"], started: true }, async (s) => {
+      await s.wait((s) => s.started);
+      s.send(3, Uint8Array.of(9));
+    });
+    assert.equal(s.exit, 137);
+    assert.equal(main.exit, null);
+    main.send(3, Uint8Array.of(15));
+    await main.done();
+    assert.equal(main.exit, 143);
   });
 });
 

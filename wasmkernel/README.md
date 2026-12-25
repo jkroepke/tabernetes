@@ -11,6 +11,7 @@ not as emulated instructions.
 | --- | --- |
 | `cpu/` | the AArch64 CPU in Rust: interpreter and JIT, see its [readme](cpu/README.md) |
 | `host/` | the page side in JavaScript: `kernel.mjs` (boot, stacks, interrupts), `tabfs.mjs` (files), `net.mjs`, `tcpip.mjs`, `flows.mjs` (pod to pod) and `http.mjs` (network), `podline.mjs` (the control line of init) |
+| `api/` | the [runtime API](#the-runtime-api): machines, containers, images |
 | `init/` | PID 1 of a pod, in C |
 | `test/` | tests and benchmarks in Node.js, `test/browser/` with the real page |
 | `Dockerfile` | puts the released kernel, the CPU and init into `dist/` |
@@ -361,11 +362,10 @@ The kernel cuts a datagram that is larger than the MTU into fragments; `tcpip.mj
 together, and the other kernel takes the whole one.
 
 The MTU stays 1500, as `ip addr` shows it with a real network plugin, although both
-directions carry up to 64 KiB per packet. Host to pod in Node.js (256 MiB, a program that
-reads 64 KiB at a time, 2 x 5 alternating runs): 250 MB/s with packets of the MTU, 773-809
-MB/s with 44 segments in one (`segment` in `tcpip.mjs`), 653-909 MB/s with an MTU of 65000.
-The kernel takes such a packet without a gso_size, and says once in its log that the driver
-has a "suspect GRO implementation".
+directions carry up to 64 KiB per packet. Host to pod in headless Chromium (256 MiB, a program
+that reads 64 KiB at a time, 5 alternating rounds): 328 MB/s with packets of the MTU, 619 MB/s
+with 44 segments in one (`segment` in `tcpip.mjs`), 650 MB/s with an MTU of 65000. Pod to host:
+831, 765 and 767 MB/s, one packet of 64 KiB in all three.
 
     test/pull.sh nginx $IMAGES/nginx                # layers from Docker Hub, no Docker
     IMAGES=... INIT=dist/init node test/pod-bench.mjs nginx 4
@@ -525,7 +525,7 @@ on a quiet machine are missing.
 In the page (`web/src/vmworker.js`):
 
 - **The index of a layer is a file of the image store** (`<digest>.tabfs` beside the tar
-  and its JSON index, `web/src/layers.js`): written at the pull (in the layer worker; the
+  and its JSON index, `api/layers.mjs`): written at the pull (in the layer worker; the
   entries of the tar index do not go to the worker of the pod anymore), or at the first use
   of a layer that has none. The kernel reads it through a read-only sync access handle
   straight into its memory (`{size, into}` instead of `index` in a layer of `mounts`), so
@@ -583,11 +583,63 @@ ways, and a pod that reaches itself through its Service. A round trip of a datag
 160-210 us there with both kernels in one thread, 0.2-0.3 ms in Chromium between two pods of
 a tab, 0.65 ms between two tabs.
 
+## The runtime API
+
+`api/` runs containers without knowing Kubernetes: machines, containers, processes, volumes,
+TCP connections and an image store. tabernetes is its only user so far, and it is experimental:
+it may change with every release. The types and their comments are in `api/index.d.mts` (a page) and
+`api/worker.d.mts` (code beside the kernel); `api/index.check.ts` is an example.
+
+    const modules = await load({ kernel: "vm/vmlinux.wasm", cpu: "vm/a64-cpu.wasm", init: "vm/init" });
+    const images = await openImageStore({ worker, registry: "https://mirror.example.com" });
+    const machine = await boot({ modules, worker });
+    const { process } = await machine.run({ image: await images.pull("busybox"), args: ["echo", "hi"] });
+    console.log(await process.stdout.text(), await process.exited);
+
+- **Two ways in.** `machine.mjs` is the machine as function calls in the worker of the kernel:
+  tabernetes uses it, so the API adds no message to a pod. `index.mjs` is the same for a page,
+  over messages to `worker.mjs`.
+- **Who copies what.** File data goes from OPFS into the memory of the kernel, whoever pulled the
+  image: the page only passes file handles. The output of a process and the data of a
+  connection are views of the memory of the kernel (or of a frame) in the worker, and are copied
+  once into a buffer that is transferred to the reader. Never post such a view: a structured clone
+  copies the whole memory of the machine. The buffers have their own MessagePort per process or
+  connection, so another worker, or another machine, can take them past the page.
+- **Slow readers.** At most 1 MiB per port is under way. Then the worker closes the TCP window,
+  and the program in the container waits. Only the log of a container of a pod does not wait: it
+  comes over the console, as before (`onOutput`).
+- **Buffers** have 64 KiB. Collecting up to 256 KiB while the reader is busy made no difference in
+  alternating runs (output to the page 152-174 against 167-169 MiB/s, 8.3 against 8.0-8.9 ms of CPU
+  per MiB), windows of 4 and 16 MiB neither.
+- **The main process** of a container starts with an attach (`start` in the request, `stream` in the
+  config of init), so that the reader gets its output from the first byte.
+
+Costs in headless Chromium (`test/browser/api.cjs bench`, 4 noisy cores, the medians of several runs of 4-6
+rounds; the CPU time is that of all processes of the browser with the boot of the machine):
+
+| | in the worker | to or from the page |
+| --- | --- | --- |
+| 256 MiB of output | 172-206 MiB/s, 6.8-7.4 ms of CPU per MiB | 139-169 MiB/s, 8.0-10.3 ms |
+| 128 MiB to stdin | 63-86 MiB/s, 14-21 ms of CPU per MiB | 60-76 MiB/s, 19-21 ms |
+| boot / first container to its first output | | 47 / 21 ms |
+| exec of `true` / connect and echo of a byte | | 2.5 / 2.9 ms |
+
+The pods of tabernetes did not change (`firstpod.cjs`, headless Chromium, 10 alternating rounds, v1.30.0 ->
+the API, medians, wall / CPU time): fresh visitor, first pod 1151 / 3060 -> 1194 / 3060 ms, second
+390 / 930 -> 393 / 920 ms; return visit 662 / 1560 -> 648 / 1470 and 528 / 1000 -> 480 / 910 ms. 16 more
+rounds of the first pod of a fresh visitor alone: ~1145 -> ~1140 ms.
+
+`test/browser/api.cjs` checks the API of the page, `check.cjs` the pods on top of it.
+
+Not there: containers that see the processes of one other container (`target` of
+`Machine.create`; `sharePID` of `configure` is for all of them), the signal that ended a process and an OOM kill in
+its exit status, `env` and `user` of an exec, progress of a pull, networks with names.
+
 ## In tabernetes
 
-- `web/src/podvm.js` is the VM for the worker of a pod (`web/src/vmworker.js`): it boots the
-  kernel with the console, the line of init, the network card and the `mounts` of tabfs. The
-  image pull, exec, port-forward, the cluster network and the probes are above it.
+- The worker of a pod (`web/src/vmworker.js`) uses the [runtime API](#the-runtime-api) by
+  function calls. Pull policies, the layout of ConfigMap volumes, exec and port-forward for
+  the kubelet, the cluster network and the probes are above it.
 - The tab compiles `vmlinux.wasm` and `a64-cpu.wasm` once and posts the Modules with the
   start message of every pod. A pod boots the kernel (no saved state). The worker of the
   first pod is made at the prompt and runs `warm` of init in a kernel that is thrown away
@@ -618,7 +670,7 @@ a tab, 0.65 ms between two tabs.
   CPU that can be measured, one in v86 ~6 ms per second.
 - Firefox 162 (headless, 2026-12-25) passes the same checks. The first pod took 6.8 s
   there at first: the layers were written to OPFS in chunks of 16 KiB (`batched` in
-  `web/src/layers.js`), 2.5 s since then. And some first pods never started: Firefox can
+  `api/layers.mjs`), 2.5 s since then. And some first pods never started: Firefox can
   freeze a worker that starts a worker (`podWorker` in `web/src/vm.js`), 4 of ~35 first
   visits before, none of 50 since the tab starts them.
 - Large images (`test/pull.sh`, `test/app.mjs`, Node.js in a noisy sandbox, unmodified arm64
@@ -627,6 +679,33 @@ a tab, 0.65 ms between two tabs.
   start makes the data directory, starts a temporary server and loads the time zones, which
   alone takes ~45 s and which `MYSQL_INITDB_SKIP_TZINFO` skips; 16.5G instructions, 89 % of
   the time in user mode).
+
+### A real node (2026-12-25)
+
+`join --here` runs the node image (Debian, kubelet 1.38, containerd 2.4, runc 1.6, the CNI
+plugins, kube-proxy, flannel, CoreDNS, all unmodified) on a kernel with
+`arch/wasm/configs/node.config` on top of `pod.config`. `test/browser/node.cjs` checks it with a
+node in each of two tabs.
+
+What fits: cgroup v2 with the controllers `cpu`, `memory`, `pids` and `cpuset`, the device cgroup
+(BPF), namespaces, overlayfs on tmpfs, veth, bridge, VXLAN, conntrack and NAT, nftables and
+the legacy iptables. `CPUSETS` needed a change to build without SMP.
+
+What does not, or what it needs:
+
+- tabfs has no extended attributes and no device nodes, and overlayfs needs both for its upper
+  directories. `/var/lib/containerd` is a tmpfs, so every unpacked image is in the memory of the
+  VM (3000 MiB). `initrd` was placed wrong above 2 GiB of memory.
+- The MTU behind flannel is 1450: `host/tcpip.mjs` has no retransmission and must honour the MSS
+  of the other side. Before, CoreDNS never got its first large answer of the kube-apiserver.
+- One CPU, emulated: the kubelet and containerd are large Go programs and share it with the pods.
+
+Headless Chromium, cloud machine with 4 cores, registry on the same machine, one or two runs
+each: node Ready 30-34 s after the command (the image: 177 MB, pulled and
+unpacked in 4 s), CoreDNS Ready after ~60 s, 51 s of CPU until the node is Ready. A pod with a
+present image is Ready after 1.6 s, `nginx:alpine` with its pull after ~10 s. Memory of the browser
+1188 -> 2633 MiB, an idle node with CoreDNS costs ~190 ms of CPU per second (a tab pod: ~0).
+Ping between two nodes through VXLAN 2.3-2.5 ms, 8 MiB over HTTP in 0.39 s.
 
 ### Popular images (2026-12-25)
 

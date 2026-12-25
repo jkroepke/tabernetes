@@ -143,6 +143,11 @@ that name.
   slower (Node.js, nginx, start to HTTP, 5 alternating runs, medians 391 ->
   365 ms, noise). The tests on the host have no rights for namespaces
   (`init.test.mjs`); `containers.test.mjs` runs init on the real kernel.
+- **The runtime API** (`wasmkernel/api`, 2026-12-25): machines, containers, processes, volumes, TCP and
+  the image store, without Kubernetes; it is meant to become the library webtux, whose repository is on
+  hold (Joe). The worker of a pod uses it by function calls (`machine.mjs`); a page has the same over
+  messages (`index.mjs`). What is Kubernetes (pull policies, the AtomicWriter layout, probes, Services)
+  stays in `web/src` and `k8s/`. Rules and costs: "The runtime API" in `wasmkernel/README.md`.
 - **PersistentVolumes in OPFS** (`provision.go`, `web/src/volumes.js`,
   2026-11-27): the StorageClass `standard` (addons/storage.yaml, default,
   `WaitForFirstConsumer`) belongs to a provisioner in the control plane,
@@ -201,7 +206,7 @@ that name.
   once per tab and post it to the workers.
 - **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
   branch `tabernetes/<series>-wasm` (`tabernetes/7.4-wasm`), releases
-  `v7.4.0-tabernetes-wasm.2` with `kernel.tar.gz` (`vmlinux.wasm` and its
+  `v7.4.0-tabernetes-wasm.3` with `kernel.tar.gz` (`vmlinux.wasm` and its
   license), which `wasmkernel/Dockerfile` pins by checksum.
   Why: the tag of a release is the complete source of its binary (GPL-2.0;
   never delete one, also not those of the x86 kernel), and the changes are
@@ -238,6 +243,20 @@ that name.
   commit `6aa4f88`, no Renovate on purpose) for the network,
   `KubeletInUserNamespace`. Keep `VOLUME /var/lib/containerd`.
   A `--tmpfs` variant for containerd was discussed and not wanted.
+- **A real node in the tab** (`join --here`, `vmnode.js`, `nodeNetwork` in
+  `vmworker.js`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
+  a browser for educational purposes, slow is fine. The unmodified node image
+  runs like a pod (same worker, init and host code) on a second, larger
+  kernel (`arch/wasm/configs/node.config` in `jkroepke/linux`, 7.2 instead of
+  4.7 MB), so that the first pod does not pay for it. No WebRTC: the worker
+  claims 10.0.0.1:6443, connects to port 10250, and IP packets between nodes
+  go over a BroadcastChannel per cluster. Numbers and what does not fit:
+  `wasmkernel/README.md`, "A real node". Test:
+  `wasmkernel/test/browser/node.cjs`. The page cannot pull from ghcr.io (no
+  CORS), so the node image needs a mirror (the entry `ghcr.io` of `data-registry`). A
+  built-in of the terminal cannot run a command line with `exec` while it runs
+  in the shell of the shared worker (it waits forever), so the agent logs
+  "is Ready" and `join --here` waits for that.
 - **Paired nodes** (`join --keep`, 2026-11-12): signaling through an ntfy
   relay (`https://ntfy.sh` by default, it sends CORS), sealed with AES-GCM
   and a key per node, so a node on a server needs no open port and comes
@@ -252,7 +271,7 @@ that name.
   agent prints the kubeconfig on stdout and logs on stderr, on Joe's wish.
   Tested with a real kubectl v1.37.2 (get, create, auth whoami, after a
   reload).
-- **Persistence**: image layers in OPFS (`web/src/layers.js`: tar, index and
+- **Persistence**: image layers in OPFS (`wasmkernel/api/layers.mjs`: tar, index and
   the index for tabfs), cluster as an etcd snapshot in IndexedDB (`state.go`,
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB. `forget` deletes all
   of it.
@@ -342,7 +361,7 @@ that name.
   of a `:latest` image asks the registry on every start); a manifest that an index chose for linux/arm64 downloads
   its layers while the config comes. The layers are not flushed (`flush()` is an fsync, ~80 ms per
   83 MB); `index()` checks the size of the tar instead. Without OPFS the layers unpack in the worker of the pod as before. They
-  are written in blocks of 1 MiB (`batched` in `layers.js`): the chunks of
+  are written in blocks of 1 MiB (`batched` in `layers.mjs`): the chunks of
   gunzip are 16 KiB in Firefox, where a write to OPFS costs ~0.5 ms whatever
   its size (the largest layer of nginx: 2343 -> 98 ms). Measured 2026-11-14 in headless Chromium (nginx, fresh profile,
   `kubectl run` 3 s after the prompt, 8 alternating rounds, medians), start
@@ -395,8 +414,9 @@ that name.
   WebSocket, SPDY and the garbage collector are the rest.
 - **Large segments, but an MTU of 1500** (2026-12-25): the kernel takes a TCP
   packet of 64 KiB on `eth0` with any MTU, so `tcpip.mjs` puts 44 segments
-  into one packet, like GRO. Host to pod in Node.js 250 -> 800 MB/s, as fast
-  as an MTU of 65000, and `ip addr` shows what a real network plugin has.
+  into one packet, like GRO. Host to pod in headless Chromium 328 -> 619
+  MB/s, an MTU of 65000 gives 650 MB/s. Joe decided for the MTU of 1500: `ip
+  addr` shows what a real network plugin has.
   Numbers in `wasmkernel/README.md`.
 - **Pod to pod, Services, cluster DNS** (`clusternet.go`, 2026-11-15; from
   worker to worker and with UDP since 2026-12-25): Go plays kube-proxy and
@@ -666,7 +686,7 @@ that name.
   `Content-Length` is useless for progress; the page gets the exact size from
   the shortcode). Hence the binary is shipped as 32 MiB zstd frames and
   decoded in workers with zstddec (zstd in Wasm, 2.5x faster than fzstd,
-  which `layers.js` still uses for streamed layers); Chromium's
+  which `layers.mjs` still uses for streamed layers); Chromium's
   `DecompressionStream` has no zstd. ghcr.io answers the CORS preflight with 405, so OCI artifacts are no
   option for the binary either.
 - The blog's CSP adds `'wasm-unsafe-eval'` only on pages with the shortcode.

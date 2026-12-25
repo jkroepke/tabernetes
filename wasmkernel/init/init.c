@@ -40,7 +40,9 @@
 // kubectl exec and attach come in over the network: the kubelet connects to
 // port 60250 and sends one line of JSON (k8s/tabernetes/vmexec.go). After
 // that, both sides send frames: one byte type, four bytes big-endian length,
-// the payload.
+// the payload. The runtime API (wasmkernel/api/session.mjs) uses the same port,
+// also for the main process of a container with "stream": an attach with
+// "start" starts it, gets all of its output and holds it up when it is slow.
 
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -90,9 +92,9 @@ static int exec_port = EXEC_PORT;
 #define DEFAULT_PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // frames to the VM
-enum { IN_DATA = 0, IN_CLOSE = 1, IN_RESIZE = 2 };
+enum { IN_DATA = 0, IN_CLOSE = 1, IN_RESIZE = 2, IN_SIGNAL = 3 };
 // frames from the VM
-enum { OUT_STDOUT = 1, OUT_STDERR = 2, OUT_EXIT = 3, OUT_ERROR = 4, OUT_STDIN_ACK = 5 };
+enum { OUT_STDOUT = 1, OUT_STDERR = 2, OUT_EXIT = 3, OUT_ERROR = 4, OUT_STDIN_ACK = 5, OUT_STARTED = 6 };
 
 #define MAX_FRAME (1 << 20)
 // An attach that does not read its output is dropped rather than hold up the
@@ -622,6 +624,7 @@ typedef struct {
   char *cwd, *user;
   int stdin_, stdin_once, tty;
   int console; // its output is the console, else "log" lines on CONTROL
+  int stream; // its output goes only to the session that started it, which it waits for
   mount_t *mounts;
   int nmounts;
   int target; // kubectl debug --target: use the processes of this container, or -1
@@ -705,6 +708,7 @@ static void ctr_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "tty")) c->tty = js_bool(j);
   else if (!strcmp(k, "console")) c->console = js_bool(j);
   else if (!strcmp(k, "target")) c->target = js_number(j);
+  else if (!strcmp(k, "stream")) c->stream = js_bool(j);
   else if (!strcmp(k, "mounts")) js_array(j, mount_item, c);
   else js_skip(j);
 }
@@ -831,6 +835,13 @@ static int pidns_enter(ctr_t *c, int exec) {
 
 static void pidns_leave(void) {
   if (isolated()) (void)setns(own_pidns, CLONE_NEWPID);
+}
+
+// ctr_kill signals the container c as containerd does: its entrypoint gets the
+// signal, and as PID 1 it ignores what it has no handler for. SIGKILL ends the
+// PID namespace with it. Without one, the signal goes to its process group.
+static void ctr_kill(ctr_t *c, int sig) {
+  if (ctr_running(c)) kill(isolated() && c->target < 0 ? c->proc.pid : -c->proc.pid, sig);
 }
 
 // mntns_enter puts the child into the root of c. The entrypoint makes a mount
@@ -1221,6 +1232,11 @@ static void session_frame(session_t *s, int type, const char *b, uint32_t n) {
     if (s->pending.len) s->close_next = 1;
     else end_stdin(s);
     break;
+  case IN_SIGNAL:
+    if (n != 1) break;
+    if (s->kind == S_ATTACH) ctr_kill(s->ctr, (unsigned char)b[0]);
+    else if (s->has_proc && !s->proc.done) kill(-s->proc.pid, (unsigned char)b[0]);
+    break;
   case IN_RESIZE:
     if (n == 4) {
       int pty = s->kind == S_EXEC ? s->proc.pty : s->ctr->proc.pty;
@@ -1233,6 +1249,8 @@ static void session_frame(session_t *s, int type, const char *b, uint32_t n) {
 typedef struct {
   strv_t cmd;
   int tty, stdin_, attach, rows, cols, container;
+  int start;   // with attach: start the container, so that the session gets all of its output
+  int started; // tell when the process runs (OUT_STARTED)
 } request_t;
 
 static void request_field(json_t *j, const char *k, void *arg) {
@@ -1241,11 +1259,15 @@ static void request_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "tty")) r->tty = js_bool(j);
   else if (!strcmp(k, "stdin")) r->stdin_ = js_bool(j);
   else if (!strcmp(k, "attach")) r->attach = js_bool(j);
+  else if (!strcmp(k, "start")) r->start = js_bool(j);
+  else if (!strcmp(k, "started")) r->started = js_bool(j);
   else if (!strcmp(k, "rows")) r->rows = js_number(j);
   else if (!strcmp(k, "cols")) r->cols = js_number(j);
   else if (!strcmp(k, "container")) r->container = js_number(j);
   else js_skip(j);
 }
+
+static void ctr_start(int i);
 
 static void session_request(session_t *s, const char *line, size_t n) {
   request_t r = {0};
@@ -1261,12 +1283,15 @@ static void session_request(session_t *s, const char *line, size_t n) {
   }
   ctr_t *c = s->ctr = ctrs[r.container];
   if (r.attach) {
+    err_msg[0] = 0;
+    if (r.start) ctr_start(r.container);
     if (!c->started || c->exited) {
-      frame_error(s, "container not running");
+      frame_error(s, err_msg[0] ? err_msg : "container not running");
       goto out;
     }
     s->stdin_on = r.stdin_ && c->proc.stdin_fd >= 0;
     if (c->proc.pty >= 0 && r.rows > 0) set_size(c->proc.pty, r.rows, r.cols);
+    if (r.started) frame(s, OUT_STARTED, NULL, 0);
     goto out;
   }
   if (!r.cmd.n) {
@@ -1283,6 +1308,7 @@ static void session_request(session_t *s, const char *line, size_t n) {
   }
   s->has_proc = 1;
   s->stdin_on = r.stdin_;
+  if (r.started) frame(s, OUT_STARTED, NULL, 0);
 out:
   for (int i = 0; i < r.cmd.n; i++) free(r.cmd.v[i]);
   free(r.cmd.v);
@@ -1385,7 +1411,9 @@ static void ctr_output(ctr_t *c, int i) {
   static char b[32 << 10];
   ssize_t n = read_output(&c->proc, i, b, sizeof(b));
   if (n <= 0) return;
-  if (c->console) {
+  if (c->stream) {
+    // the session below has it
+  } else if (c->console) {
     if (console >= 0) write_all(console, b, n);
   } else {
     log_lines(ctr_index(c), (unsigned char *)b, n);
@@ -1399,6 +1427,15 @@ static void ctr_output(ctr_t *c, int i) {
       s->gone = 1;
     }
   }
+}
+
+// stream_full: the session that reads the container c has enough to send, so
+// the container waits.
+static int stream_full(ctr_t *c) {
+  if (!c->stream) return 0;
+  for (session_t *s = sessions; s; s = s->next)
+    if (s->kind == S_ATTACH && s->ctr == c && !s->gone && s->out.len >= EXEC_HIGH_WATER) return 1;
+  return 0;
 }
 
 static void exec_output(session_t *s, int i) {
@@ -1539,13 +1576,6 @@ static int mount_host(const char *path, const char *options) {
   return 0;
 }
 
-// ctr_kill signals the container c as containerd does: its entrypoint gets the
-// signal, and as PID 1 it ignores what it has no handler for. SIGKILL ends the
-// PID namespace with it. Without one, the signal goes to its process group.
-static void ctr_kill(ctr_t *c, int sig) {
-  if (ctr_running(c)) kill(isolated() && c->target < 0 ? c->proc.pid : -c->proc.pid, sig);
-}
-
 // command runs a line of the page: "start <i>", "kill <i> <signal>", "add <i>
 // <path>" (kubectl debug: a container in a file), "mount <options> <path>"
 // (the image of that container), "sync" (the page writes the persistent
@@ -1597,6 +1627,12 @@ static void loop(void) {
   int cap = 0;
   for (;;) {
     int64_t now = now_ms();
+    // While the reader holds up the output of a process that has exited, the
+    // time to drain it does not run.
+    for (int i = 0; i < nctrs; i++)
+      if (ctrs[i]->proc.done && stream_full(ctrs[i])) ctrs[i]->proc.drain_until = now + 1000;
+    for (session_t *s = sessions; s; s = s->next)
+      if (s->has_proc && s->proc.done && s->out.len >= EXEC_HIGH_WATER) s->proc.drain_until = now + 1000;
     for (int i = 0; i < nctrs; i++) ctr_step(ctrs[i], now);
     for (session_t **pp = &sessions; *pp;) {
       session_t *s = *pp;
@@ -1637,7 +1673,7 @@ static void loop(void) {
       ctr_t *c = ctrs[k];
       if (c->started && !c->exited) {
         for (int i = 0; i < c->proc.nout; i++)
-          if (c->proc.out[i] >= 0) ADD(c->proc.out[i], POLLIN, c, 2 + i);
+          if (c->proc.out[i] >= 0 && !stream_full(c)) ADD(c->proc.out[i], POLLIN, c, 2 + i);
         if (c->proc.done && (deadline < 0 || c->proc.drain_until < deadline)) deadline = c->proc.drain_until;
       }
       if (c->exited && !c->reported) {

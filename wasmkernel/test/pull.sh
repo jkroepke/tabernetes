@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fetches an image from Docker Hub without Docker, for the tests: the manifest, the config and
-# the layers (unpacked to tar, as layers.js keeps them in OPFS).
+# the layers (unpacked to tar, as api/layers.mjs keeps them in OPFS).
 #
 #   pull.sh <repository>[:tag] <directory> [architecture, default arm64]
 #

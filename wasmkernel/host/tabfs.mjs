@@ -113,7 +113,7 @@ function encode(root, size = 0) {
 /**
  * The index of one layer of an image, made once (when the layer is pulled) and kept beside it.
  * The kernel merges the layers of a pod itself, with their whiteouts and opaque directories.
- * @param {Array} entries of the tar index of the layer (web/src/layers.js):
+ * @param {Array} entries of the tar index of the layer (wasmkernel/api/layers.mjs):
  *   [name, type, perm, uid, gid, mtime, size, offset, link]
  * @returns {Uint8Array}
  */

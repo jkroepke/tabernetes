@@ -113,10 +113,12 @@ if [ -n "${TABERNETES_VERSION:-}" ]; then image="$NODE_IMAGE:${TABERNETES_VERSIO
 # caches it), so the bundle hands the version to it (k8s/tabernetes/uname.go).
 version="${TABERNETES_VERSION:-dev}"
 # The kernel, the CPU and init of the pods, and the version of the kernel for
-# kubectl get nodes (7.4.0 of the release 7.4.0-tabernetes-wasm.2).
+# kubectl get nodes (7.4.0 of the release 7.4.0-tabernetes-wasm.3).
 rm -rf "$out/vm"
 mkdir -p "$out/vm"
-(cd wasmkernel/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/vm/")
+(cd wasmkernel/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/vm/"
+  # the kernel of join --here, in the kernel releases from wasm.3 on
+  if [ -d node ]; then cp -R node "$out/vm/"; fi)
 kernel="$(cut -d- -f1 "$out/vm/licenses/linux-version.txt")"
 mise run wasm-exec
 cd web

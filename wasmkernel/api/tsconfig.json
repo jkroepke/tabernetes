@@ -1,0 +1,5 @@
+{
+  "extends": "../../web/npm/tsconfig.json",
+  "compilerOptions": { "lib": ["esnext", "dom"], "target": "esnext" },
+  "files": ["index.d.mts", "index.check.ts", "worker.d.mts"]
+}

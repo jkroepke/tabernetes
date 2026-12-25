@@ -109,12 +109,27 @@ TypeScript types come with the package (`index.d.ts`), with every option.
 Pods of the tab nodes need Chrome 137, Firefox 153 or Safari 27, or newer. In
 an older browser everything else works.
 
-They pull `linux/arm64` images from Docker Hub. Docker Hub
-sends no CORS headers, so the browser cannot read from it: the page needs a
-pull-through mirror that adds them, given as `registry`. A `registry:3` in
+They pull `linux/arm64` images. Docker Hub and the other large registries
+send no CORS headers, so the browser cannot read from them: the page needs a
+pull-through mirror that adds them, given as `registry`. A string is the
+mirror of Docker Hub; for more registries, give a map:
+
+```js
+registry: {
+  "docker.io": "https://hub-mirror.example.com",
+  "ghcr.io": "https://ghcr-mirror.example.com",
+},
+```
+
+An image of another registry without a mirror comes from there directly,
+which works only if it sends CORS headers and needs no login. A mirror may
+have a login, `https://user:password@hub-mirror.example.com` (Basic auth). It
+keeps bots away but is no secret, because everyone who can open the page can
+read it. The mirror must answer the `OPTIONS` requests without the login, and
+allow the header `Authorization` by name (`*` does not cover it). A `registry:3` in
 proxy mode with a proxy in front that adds `Access-Control-Allow-Origin` for
 GET and HEAD does it. There is no default: without a mirror, a pod on a tab
-node fails with `ErrImagePull` and the rest of the cluster works. Docker
+node with an image of Docker Hub fails with `ErrImagePull` and the rest of the cluster works. Docker
 nodes (`join`) pull as usual.
 
 ## License

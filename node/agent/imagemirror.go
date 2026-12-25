@@ -145,32 +145,36 @@ func (m *imageMirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // startImageMirror serves the image layout of the node image on 127.0.0.1 and
-// writes the hosts.toml that points containerd to it. It returns false when the
-// image has no layout.
-func startImageMirror() bool {
+// writes the hosts.toml that points containerd to it. It returns the URL, or ""
+// when the image has no layout.
+func startImageMirror() string {
 	m, err := loadImageMirror(imageLayoutDir)
 	if err != nil {
 		log.Printf("no preloaded images, every image comes from its registry: %v", err)
-		return false
+		return ""
 	}
 	// containerd runs in this network namespace, so loopback reaches it.
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		log.Printf("image mirror: %v", err)
-		return false
+		return ""
 	}
 	go func() {
 		err := (&http.Server{Handler: m, ReadHeaderTimeout: 10 * time.Second}).Serve(l)
 		log.Printf("image mirror: %v", err)
 	}()
-	hosts := fmt.Sprintf("# The images of the node image, served by the agent (imagemirror.go).\n"+
-		"# Everything else falls through to the registry itself.\n"+
-		"[host.\"http://%s\"]\n"+
-		"  capabilities = [\"pull\", \"resolve\"]\n", l.Addr())
+	url := "http://" + l.Addr().String()
+	hosts := "# The images of the node image, served by the agent (imagemirror.go).\n" +
+		"# Everything else falls through to the registry itself.\n" +
+		hostsEntry(url)
 	if err := writeFile(filepath.Join(registryConfigDir, "_default", "hosts.toml"), hosts, 0o644); err != nil {
 		log.Printf("image mirror: %v", err)
 		l.Close()
-		return false
+		return ""
 	}
-	return true
+	return url
+}
+
+func hostsEntry(url string) string {
+	return fmt.Sprintf("[host.%q]\n  capabilities = [\"pull\", \"resolve\"]\n", url)
 }

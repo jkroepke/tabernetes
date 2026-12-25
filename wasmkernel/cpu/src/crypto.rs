@@ -8,16 +8,22 @@ pub unsafe fn init() {
 }
 
 pub fn pmull64(a: u64, b: u64) -> [u64; 2] {
-    let (mut lo, mut hi) = (0u64, 0u64);
-    for k in 0..64 {
-        if (b >> k) & 1 != 0 {
-            lo ^= a << k;
-            if k != 0 {
-                hi ^= a >> (64 - k);
-            }
-        }
+    // four bits of b at a time, with the 16 multiples of a
+    let mut t = [0u128; 16];
+    t[1] = a as u128;
+    let mut i = 2;
+    while i < 16 {
+        t[i] = t[i / 2] << 1;
+        t[i + 1] = t[i] ^ t[1];
+        i += 2;
     }
-    [lo, hi]
+    let mut r = 0u128;
+    let mut k = 64;
+    while k != 0 {
+        k -= 4;
+        r = r << 4 ^ t[(b >> k & 15) as usize];
+    }
+    [r as u64, (r >> 64) as u64]
 }
 
 const fn xtime(x: u8) -> u8 {
@@ -72,6 +78,23 @@ fn words(b: [u8; 16]) -> [u64; 2] {
     [u64::from_le_bytes(lo), u64::from_le_bytes(hi)]
 }
 
+/// `xtime` of eight bytes
+fn xtime8(x: u64) -> u64 {
+    (x & 0x7f7f_7f7f_7f7f_7f7f) << 1 ^ (x >> 7 & 0x0101_0101_0101_0101) * 0x1b
+}
+
+/// both words of 32 bits rotated right by 8, 16 or 24 bits
+fn ror32(x: u64, n: u32) -> u64 {
+    let low = (0xffff_ffffu64 >> n) * 0x1_0000_0001;
+    x >> n & low | x << (32 - n) & !low
+}
+
+/// MixColumns of two columns
+fn mix(a: u64) -> u64 {
+    let b = ror32(a, 8);
+    xtime8(a ^ b) ^ b ^ ror32(a, 16) ^ ror32(a, 24)
+}
+
 /// AESE, AESD, AESMC, AESIMC
 pub unsafe fn aes(r: *mut Regs, insn: u32) -> bool {
     let (rd, rn) = ((insn & 31) as usize, ((insn >> 5) & 31) as usize);
@@ -92,21 +115,16 @@ pub unsafe fn aes(r: *mut Regs, insn: u32) -> bool {
             }
         }
         6 => {
-            for c in 0..4 {
-                let a = [n[4 * c], n[4 * c + 1], n[4 * c + 2], n[4 * c + 3]];
-                let all = a[0] ^ a[1] ^ a[2] ^ a[3];
-                for k in 0..4 {
-                    out[4 * c + k] = a[k] ^ all ^ xtime(a[k] ^ a[(k + 1) & 3]);
-                }
-            }
+            let v = (*r).v[rn];
+            (*r).v[rd] = [mix(v[0]), mix(v[1])];
+            return true;
         }
         7 => {
-            for c in 0..4 {
-                let a = [n[4 * c], n[4 * c + 1], n[4 * c + 2], n[4 * c + 3]];
-                for k in 0..4 {
-                    out[4 * c + k] = gmul(a[k], 14) ^ gmul(a[(k + 1) & 3], 11) ^ gmul(a[(k + 2) & 3], 13) ^ gmul(a[(k + 3) & 3], 9);
-                }
-            }
+            // the inverse is the same step after a ^= 4 * (a ^ a rotated by two bytes)
+            let v = (*r).v[rn];
+            let pre = |a: u64| mix(a ^ xtime8(xtime8(a ^ ror32(a, 16))));
+            (*r).v[rd] = [pre(v[0]), pre(v[1])];
+            return true;
         }
         _ => return false,
     }

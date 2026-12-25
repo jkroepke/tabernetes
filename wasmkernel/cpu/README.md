@@ -140,9 +140,8 @@ Not there or different:
 - The JIT does not compile: SVC, MSR (but FPSR), MRS of NZCV, exclusive pairs, CASP and
   the signed and unsigned maximum and minimum of the LSE atomics, FCCMP, and structure
   loads of AdvSIMD other than LD1 and ST1 of whole registers. FP16 arithmetic, FRINT*,
-  TBL/TBX, CNT, ADDV, EXT, PMULL and the other FP and AdvSIMD instructions without code
-  are a call of the interpreter's function (20-50 ns), which is fine for one of them in a
-  function but not for a loop of them. A block ends before an instruction that is not compiled and the interpreter
+  PMULL, the saturating and the other FP and AdvSIMD instructions without code are a call
+  of the interpreter's function (20-50 ns), which is fine for one of them in a function but not for a loop of them. A block ends before an instruction that is not compiled and the interpreter
   runs it and what follows up to the next entry of a block, so one of them in a loop
   costs far more than itself: the busybox gzip of Alpine spent a tenth of its time around
   `ldr h`, `uqsub h` and `str h`, the string functions of glibc around LD1, CMEQ with
@@ -150,7 +149,8 @@ Not there or different:
   (`a64_jit_stat(1000..)`) lists the instructions that a run did not compile.
 - One module per page: a call of a function in another page is a call through the table of
   the modules. busybox runs 18-40 instructions per call.
-- SVE, SME, PAC and BTI (NOPs), MTE, the crypto of ARMv8.2 (SHA3, SHA512, SM3/4): no.
+- SVE, SME, PAC and BTI (NOPs), MTE, MOPS, the crypto of ARMv8.2 (SHA3, SHA512, SM3/4): no.
+  Newer extensions bring nothing for the images, see "Newer extensions of Arm".
 
 ## Tests
 
@@ -162,7 +162,7 @@ Not there or different:
 - `test/difftest.mjs`: random instructions of 87 classes with random and special
   operands; `test/difftest.c` is one static binary that runs each case and prints the
   registers, flags, FPSR and memory, under `qemu-aarch64` (8.2, `-cpu cortex-a76`, or
-  neoverse-v1 for JSCVT and FCMA) or on real hardware (`--emit`, `--ref`). Last full
+  neoverse-v1 for JSCVT, FCMA and LDAPUR) or on real hardware (`--emit`, `--ref`). Last full
   runs: interpreter 174000 cases (2000 per class, seed 11), forced JIT 60900 (700 per
   class, seed 101), FMADD 20000: no difference. `test/difftest.ref` has 30 cases per
   class for `node --test`, with the interpreter and with every case forced through the
@@ -708,6 +708,55 @@ branch); it could only pay where the first step did. What is left on the M4 is t
 inside the modules (1.2 ns per instruction, ~5 cycles: registers that go through memory
 at every block of ~7 instructions) and the interpreter for code that runs a few hundred
 times; both need another design, not another step.
+
+## Newer extensions of Arm (2026-12-25)
+
+Would ARMv8.1 to v9.2 make the pods faster? No. An extension helps a real CPU because the
+hardware does more per instruction; here it only helps if the programs use it and one Wasm
+operation does its work. Node.js 26 on a 4-core cloud machine that others use (noise ~15 %).
+
+What the programs and libraries of 14 images use (nginx with glibc and musl, Python, PostgreSQL,
+Node.js, Debian, Redis, httpd, MariaDB, Temurin, Go, Ubuntu, Alpine, busybox; disassembled):
+
+| extension | used by | here |
+| --- | --- | --- |
+| FlagM, FlagM2, FRINTTS, WFxT | nothing | no |
+| CSSC, LRCPC3, RNG | libcrypto (and the BoringCrypto of Go) | no |
+| I8MM, BF16, FHM | codecs, the search module of Redis | no |
+| SVE, SVE2 | codecs, libmvec, the search module of Redis, libcrypto | no: the vectors of Wasm have 128 bits, like AdvSIMD (not measured) |
+| PAC, BTI | every distribution | NOPs, there is nothing to gain |
+| SHA512, SHA3 | libcrypto, Go, Node.js, GnuTLS, libgcrypt | tried: SHA512 is slower, SHA3 changes nothing |
+| MOPS | memcpy, memmove and memset of glibc 2.39 and newer, libcrypto | tried, below the noise |
+
+- SHA512 and SHA3 (EOR3, RAX1, XAR and BCAX as code of the JIT, SHA512* through the helper):
+  `openssl speed` with 8 KiB, SHA-512 72 -> 37 MB/s, because the scalar code is good code for the
+  JIT and the instructions are a call each. SHA3-256 76 -> 82 MB/s (noise: OpenSSL does not use
+  them there). Not reported, not kept. SHA1 has the same problem: OpenSSL without the
+  extension does 90-134 MB/s, with it 39-65. SHA-256 is about the same both ways.
+- MOPS (CPYF*, CPY* and SET* with `memory.copy` and `memory.fill`): a memcpy of up to 32 bytes
+  takes the same time, 64-256 bytes half, 4 KiB 465 -> 83 ns, 1 MiB 160 -> 52 us. But the copies
+  of real programs are small: ~1 % fewer instructions (Python 1497M -> 1485M, PostgreSQL
+  2638M -> 2607M, nginx 29.9M -> 29.6M), and no time beyond the noise. It also needs a wider
+  `hwcap2` in the interface with the kernel (HWCAP2_MOPS is bit 43). Not kept.
+
+What the search did find: plain ARMv8.0 vector instructions that had no code in the JIT.
+Now EXT, TBL/TBX, UZP/TRN/ZIP, INS and DUP of elements, the shifts, the long, wide and
+by-element arithmetic, CMTST, CNT, ADDV and the pairwise long sums have some. An
+interpreted vector instruction counts as 4 jumps for the compile of its page
+(`SIMD_HEAT`), because vector code has long blocks and few jumps: without it, ChaCha20
+runs at ~20 MB/s for the first second. PMULL takes 4 bits at a time, and AESMC and AESIMC
+work on whole words. Before -> after:
+
+- `openssl speed` with 8 KiB: ChaCha20-Poly1305 4 -> 90-160 MB/s, AES-128-GCM 15 -> 22-42,
+  AES-256-CBC 23-27 -> 29-45, SHA-1, SHA-256 and SHA-512 the same.
+- Glibc text tools 1624 -> 1275 ms (first pod) and 1200 -> 960 ms (later pods), 3 rounds. The
+  standard library of Python (imports of `http.server`, `ssl` and `sqlite3`) 4.3 -> 3.7 s, 6 rounds with
+  the order swapped. JSON and string work in Python 3.6 -> 3.1 s, 3 rounds. nginx (370 -> 365 ms) and
+  `npm --version` (3.2 -> 3.2 s) are the same.
+
+LDAPUR and STLUR were reported (ILRCPC) but decoded as undefined: programs that use them died
+of SIGILL. difftest missed it, because the Cortex-A76 of QEMU does not have them either; the
+class runs as a Neoverse V1 now.
 
 ## Numbers
 

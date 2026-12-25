@@ -548,16 +548,6 @@ fn dec_ldst(insn: u32) -> Op {
                 // AdvSIMD load/store of structures
                 return if insn >> 31 == 0 { Op::VStruct } else { Op::Udf };
             }
-            if insn & (1 << 24) != 0 {
-                // LDAPUR, STLUR (RCPC2): size 011001 opc 0 imm9 00 Rn Rt
-                if insn & 0x0020_0c00 != 0 {
-                    return Op::Udf;
-                }
-                return match ldst_kind(size, opc) {
-                    Some(k) => op_at(Op::St8N, k),
-                    None => Op::Udf,
-                };
-            }
             let o2 = (insn >> 23) & 1;
             let l = (insn >> 22) & 1;
             let o1 = (insn >> 21) & 1;
@@ -607,7 +597,14 @@ fn dec_ldst(insn: u32) -> Op {
         }
         1 => {
             if insn & (1 << 24) != 0 {
-                return Op::Udf;
+                // LDAPUR, STLUR (RCPC2): size 011001 opc 0 imm9 00 Rn Rt
+                if v == 1 || insn & 0x0020_0c00 != 0 {
+                    return Op::Udf;
+                }
+                return match ldst_kind(size, opc) {
+                    Some(k) => op_at(Op::St8N, k),
+                    None => Op::Udf,
+                };
             }
             if v == 1 {
                 return if size == 3 { Op::Udf } else { Op::VLit };
@@ -959,6 +956,9 @@ static mut SKIP_JIT: bool = false;
 /// the kinds of a page in a single step: all Stop but the instruction of the step
 static mut STEP_OPS: [u16; 1024] = [k::Stop; 1024];
 
+/// How many jumps into its page an instruction of `simd` counts
+const SIMD_HEAT: u32 = 4;
+
 #[inline(always)]
 unsafe fn handler(op: u16) -> Handler {
     *(&raw const HANDLERS as *const Handler).add(op as usize)
@@ -1124,7 +1124,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let pm = pages::meta(slot);
                 (*pm).hot += 1;
                 *pages::entries(slot).add(i >> 3) |= 1 << (i & 7);
-                if (*pm).hot == (*pm).limit {
+                if (*pm).hot >= (*pm).limit {
                     (*pm).hot -= 1;
                     leave_to!(t, left);
                 }
@@ -1148,7 +1148,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let pm = pages::meta(slot);
                 (*pm).hot += 1;
                 *pages::entries(slot).add(i >> 3) |= 1 << (i & 7);
-                if (*pm).hot == (*pm).limit {
+                if (*pm).hot >= (*pm).limit {
                     (*pm).hot -= 1;
                     leave_to!(t, left);
                 }
@@ -2179,6 +2179,13 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
             k::Simd => {
                 if !simd::exec(r, insn) {
                     undef!()
+                }
+                // Vector code has long blocks and few jumps, and it costs ten times as much
+                // here as in a module: each instruction counts for the compile of the page.
+                let ops = d.wrapping_add(ip >> 1).wrapping_sub(PAGE_OPS);
+                if ops < (pages::SLOTS as u32) << 11 {
+                    let pm = pages::meta((ops >> 11) as usize);
+                    (*pm).hot = (*pm).hot.wrapping_add(SIMD_HEAT);
                 }
             }
                 _ => undef!(),

@@ -222,7 +222,8 @@ export async function boot(o) {
   const enc = new TextEncoder().encode(o.cmdline + "\0");
   let top = ramPages * PAGE;
   const initrd = o.initrd ?? new Uint8Array(0);
-  top = (top - initrd.length) & ~4095;
+  top -= initrd.length;
+  top -= top % 4096; // not with & ~4095: the memory may be larger than 2 GiB
   const initrdAt = top;
   u8.set(initrd, initrdAt);
   top -= 4096;

@@ -592,6 +592,14 @@ check("image of another platform", async () => {
   await gone("foreign");
 });
 
+check("images of other registries: a mirror, none", async () => {
+  await ok("kubectl run other --image=ghcr.io/library/busybox:1.37-musl --restart=Never -- echo from ghcr.io");
+  await until("kubectl logs other", (r) => r.out.includes("from ghcr.io"));
+  await ok("kubectl run none --image=registry.invalid/a/b:1 --restart=Never");
+  await until("kubectl describe pod none", (r) => r.out.includes("the page has no registry mirror for registry.invalid"));
+  await ok("kubectl delete pod other none --now");
+});
+
 check("restart of a pod with the image present", async () => {
   await ok("kubectl run again --image=nginx --image-pull-policy=IfNotPresent");
   await ready("again", 60000);

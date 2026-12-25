@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+// join --here on the real page (page.mjs with OUTSIDE_PORT=80), as check.cjs does it for the
+// pods: two tabs with a real node each, pods on both, Services, cluster DNS and the VXLAN of
+// flannel between them. Takes about two minutes and 6 GB of memory. Needs playwright (NODE_PATH).
+//
+//   node node.cjs [URL of page.mjs]
+//
+// The node image must have the agent of this tree (node/agent/vm.go).
+const { openTab } = require("./tab.cjs");
+
+const url = process.argv[2] ?? "http://127.0.0.1:8079";
+const t0 = Date.now();
+let failed = 0;
+function check(name, ok, detail = "") {
+  if (!ok) failed++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${((Date.now() - t0) / 1000).toFixed(0).padStart(4)} s  ${name}${ok ? "" : `: ${String(detail).trim().slice(-600)}`}`);
+}
+const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
+
+(async () => {
+  const tab = await openTab({ url });
+  try {
+    const second = await tab.context.newPage();
+    await second.goto(url);
+    await second.waitForFunction(() => typeof globalThis.tabernetesTerminal?.capture === "function", null, { timeout: 60000 });
+    await tab.type("join --here\r");
+    const shown = await tab.shows((t) => /is Ready after|ended:|join: /.test(t), 120000).catch((e) => e.message);
+    check("join --here", /is Ready after/.test(shown), shown);
+    await second.evaluate(() => globalThis.tabernetesTerminal.term.paste("join --here\r"));
+    let r = await tab.until("kubectl wait --for=condition=Ready node/node-1 node/node-2 --timeout=1s", (x) => !x.code, 120000);
+    check("a second node in another tab", r.ok, r.out);
+
+    for (const n of [1, 2]) {
+      await tab.sh(`kubectl run p${n} --image busybox ${on(n)} -- sh -c 'mkdir /w; echo hello-${n} > /w/index.html; dd if=/dev/urandom of=/w/f bs=1M count=8; httpd -f -p 80 -h /w'`);
+      await tab.sh(`kubectl expose pod p${n} --port 80`);
+    }
+    r = await tab.sh("kubectl wait --for=condition=Ready pod/p1 pod/p2 --timeout=90s");
+    check("a pod of Docker Hub on each", !r.code, r.out);
+    r = await tab.until("kubectl get pods -n kube-system", (x) => /coredns\S*\s+1\/1/.test(x.out), 60000);
+    check("CoreDNS runs on a node", r.ok, r.out);
+    r = await tab.until("kubectl exec p1 -- wget -T 5 -qO- http://p2", (x) => x.out.includes("hello-2"), 20000);
+    check("Service on the other node, by name", r.ok, r.out);
+    r = await tab.sh("kubectl exec p2 -- wget -T 5 -qO- http://p1");
+    check("and back", r.out.includes("hello-1"), r.out);
+    r = await tab.sh("kubectl exec p1 -- ping -c 2 $(kubectl get pod p2 -o jsonpath='{.status.podIP}')");
+    check("ping between the nodes (VXLAN)", / 0% packet loss/.test(r.out), r.out);
+    const sum = async (c) => (await tab.sh(c)).out.match(/^[0-9a-f]{32}/m)?.[0];
+    const want = await sum("kubectl exec p2 -- md5sum /w/f"), got = await sum("kubectl exec p1 -- sh -c 'wget -T 30 -qO- http://p2/f | md5sum'");
+    check("8 MiB between the nodes", want && want === got, `${want} ${got}`);
+    r = await tab.sh("kubectl exec p1 -- wget -T 5 -qO- http://x.localhost/outside");
+    check("HTTP to the outside", r.out.includes("outside-ok"), r.out);
+    const start = Date.now();
+    await tab.sh(`kubectl run again --image busybox ${on(1)} --image-pull-policy IfNotPresent -- sleep 9999`);
+    r = await tab.sh("kubectl wait --for=condition=Ready pod/again --timeout=60s");
+    check(`a pod with a present image: ${Date.now() - start} ms`, !r.code, r.out);
+
+    await tab.type("unjoin node-1\r");
+    r = await tab.until("kubectl get nodes", (x) => !/node-1/.test(x.out), 15000);
+    check("unjoin", r.ok && /node-2/.test(r.out), r.out);
+    await second.close();
+    r = await tab.until("kubectl get nodes", (x) => !/node-2/.test(x.out), 15000);
+    check("the node of a closed tab goes", r.ok, r.out);
+  } finally {
+    await tab.close();
+  }
+  console.log(failed ? `${failed} failed` : "all passed");
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

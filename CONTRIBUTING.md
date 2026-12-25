@@ -66,7 +66,7 @@ See `git help commit`:
   etcd shim) and the patches of the Kubernetes tree (`patch.go`, `_overlay`).
 * `web/`: the terminal, the workers and the page side of Tabernetes.
 * `wasmkernel/`: what runs a pod: the build of the kernel, the AArch64 CPU,
-  the devices in JavaScript, `init` and their tests.
+  the devices in JavaScript, `init`, the runtime API and their tests.
 * `node/`: the Docker node image and its agent.
 * `examples/`: example manifests.
 * `docs/`: the pages of the [wiki](https://github.com/jkroepke/tabernetes/wiki),
