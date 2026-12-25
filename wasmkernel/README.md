@@ -489,7 +489,7 @@ memory of the kernel at mount (48 bytes per entry and the names; nginx 334 KiB, 
   come back with `tabfs_get`, a whole readahead window per call. `tabfs_cut` drops the pages
   of a file from a page on (truncate, the last close of a deleted file). The store of a
   mount is the memory of the worker (`memoryStore`, chunks of 64 KiB by inode and page)
-  unless the host names another one (`stores` of `tabfs()`: a persistent volume, below).
+  unless the host gives it another one (`stores` of `tabfs()`: a persistent volume, below).
   fsync does nothing: the store lives as long as the kernel. O_DIRECT is taken and goes
   through the page cache. `fallocate` only sets the size. A host without the three calls
   (they came with `v7.4.0-tabernetes-wasm.5`) gets the calls of before, one store for all
