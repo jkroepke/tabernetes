@@ -16,5 +16,7 @@ export const workloads = {
   parallel: ["alpine", sh("nproc; for i in 1 2 3 4; do (j=0; while [ $j -lt 100000 ]; do j=$((j+1)); done) & done; wait; echo done")],
   // disk I/O (test/user/iobench.c): a large file of the image, then files that the pod writes
   io: ["postgres", { args: ["/bin/iobench", "/tmp", globalThis.process?.env?.IO_MIB ?? "128", "/usr/lib/aarch64-linux-gnu/libLLVM.so.19.1"], env: [PATH], files: { "bin/iobench": "iobench" } }],
+  // the start of a large program: the imports of a Python web server
+  python: ["python-3.14-slim", { args: ["python3", "-c", "import http.server, ssl, sqlite3, json; print('done')"], env: [PATH] }],
   warm: ["alpine", sh(WARM_SCRIPT)], cpu: ["alpine", sh(globalThis.process?.env?.SCRIPT ?? CPU_SCRIPT)], tiny: ["alpine", sh("echo done")],
 };

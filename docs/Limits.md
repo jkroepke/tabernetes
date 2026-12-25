@@ -28,5 +28,8 @@
 - `kubectl exec`, `logs` and `port-forward` to a joined node go through the
   WebRTC tunnel to its kubelet. The apiserver cannot reach pod or service IPs,
   so service proxy URLs do not work.
+- Pods on joined nodes reach each other only when the nodes are on the same
+  Docker network. flannel sends their packets from container to container,
+  not through the browser.
 - WebRTC needs a port forward or TURN when both sides sit behind NAT, and
   there is no TURN server. See [Joining nodes](Joining%20Nodes#where-the-node-runs).

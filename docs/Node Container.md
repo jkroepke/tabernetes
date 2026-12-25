@@ -31,7 +31,7 @@ flowchart TB
     end
   end
   agent0 -- "re-exec" --> agent
-  pasta -- "tap device, NAT,<br/>WebRTC UDP port" --> ns
+  pasta -- "tap device, NAT,<br/>WebRTC and VXLAN UDP port" --> ns
   agent --> kubelet --> ctrd --> runc
 ```
 
@@ -39,6 +39,11 @@ flowchart TB
 - pasta copies the container's address into the new network namespace, NATs
   outgoing traffic and forwards the WebRTC UDP port. WebRTC, flannel and
   kube-proxy work as before.
+- pasta also forwards UDP 8472, the VXLAN port of flannel, so the pods of nodes
+  on the same Docker network reach each other. VXLAN has no authentication:
+  `docker run` does not publish the port, and the agent leaves it closed with
+  `--network host` and on macvlan and ipvlan networks. Do not publish it
+  yourself.
 - A new `cgroup2` mount gives the kubelet a writable cgroup tree.
 - The kubelet runs with the feature gate `KubeletInUserNamespace`.
   containerd runs with `restrict_oom_score_adj` and without AppArmor.

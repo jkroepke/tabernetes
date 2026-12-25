@@ -4,18 +4,21 @@ package main
 // --cap-add SYS_ADMIN), the agent runs itself again in new user, mount,
 // network, cgroup, UTS and IPC namespaces. In there it is root with all capabilities,
 // but only over its own namespaces. pasta connects the new network namespace
-// to the container's network and forwards the WebRTC UDP port.
+// to the container's network and forwards the WebRTC and VXLAN UDP ports.
 
 import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const usernsEnv = "TABERNETES_USERNS"
@@ -67,12 +70,13 @@ func runInUserNS(udpPort int) int {
 	}
 	r.Close()
 
-	udp := "none"
-	if udpPort > 0 {
-		udp = strconv.Itoa(udpPort)
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		log.Printf("interfaces: %v", err)
 	}
+	udp := udpForwards(udpPort, onContainerNetwork(interfaces, interfaceDriver))
 	// pasta copies the container's address and routes into the namespace,
-	// NATs outgoing traffic and forwards the WebRTC port. It ends when the
+	// NATs outgoing traffic and forwards the UDP ports. It ends when the
 	// namespace is gone.
 	pasta := exec.Command("pasta", "--runas", "0", "--config-net", "--quiet",
 		"-u", udp, "-t", "none", "-T", "none", "-U", "none",
@@ -100,6 +104,58 @@ func runInUserNS(udpPort int) int {
 		return 1
 	}
 	return 0
+}
+
+// vxlanPort is where flannel takes the packets of the pods on other nodes.
+const vxlanPort = 8472
+
+// udpForwards is the -u of pasta: the WebRTC port and, for other nodes on the
+// same Docker network, the one of flannel. VXLAN has no authentication, so
+// only the container network may reach it: docker run does not publish it, and
+// with the network of the host pasta would open it there.
+func udpForwards(webRTC int, containerNetwork bool) string {
+	var ports []string
+	if webRTC > 0 {
+		ports = append(ports, strconv.Itoa(webRTC))
+	}
+	if containerNetwork {
+		ports = append(ports, strconv.Itoa(vxlanPort))
+	}
+	if len(ports) == 0 {
+		return "none"
+	}
+	return strings.Join(ports, ",")
+}
+
+// onContainerNetwork tells the bridge network of a container from the network
+// of the host and from macvlan and ipvlan, which put a container on the LAN:
+// every interface that is up is one end of a pair (veth).
+func onContainerNetwork(interfaces []net.Interface, driver func(name string) string) bool {
+	found := false
+	for _, i := range interfaces {
+		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if driver(i.Name) != "veth" {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// interfaceDriver is the driver of a network interface, as ethtool -i shows it.
+func interfaceDriver(name string) string {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return ""
+	}
+	defer unix.Close(fd)
+	info, err := unix.IoctlGetEthtoolDrvinfo(fd, name)
+	if err != nil {
+		return ""
+	}
+	return unix.ByteSliceToString(info.Driver[:])
 }
 
 // setupUserNS runs first in the agent in the new namespaces: it waits for

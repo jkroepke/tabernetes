@@ -49,7 +49,7 @@ onmessage = async ({ data: d }) => {
     const conf = podConfig(wl), init = new Uint8Array(d.init);
     const extra = { ...podFiles(conf) };
     for (const [p, name] of Object.entries(wl.files ?? {})) extra[p] = new Uint8Array(await (await fetch(`/bin/${name}`)).arrayBuffer());
-    const kernel = { cpu: d.cpu, vmlinux: d.vmlinux };
+    const kernel = { cpu: d.cpu, vmlinux: d.vmlinux, jitConfig: d.jitConfig };
     if (d.smp) kernel.smp = { cpus: d.smp.cpus, kernel: d.smp.kernel, worker: () => new Worker(new URL("../../host/kernelworker.mjs", import.meta.url), { type: "module" }) };
     const make = () => startPod({ kernel, init, tabfs: tabfsRoot(image, extra), memory: d.memory });
     let prewarm;
