@@ -78,6 +78,18 @@ func main() {
 		"var newETCD3Client = func(c storagebackend.TransportConfig) (*kubernetes.Client, error) {\n\tif InProcessClient != nil {\n\t\treturn InProcessClient(c)\n\t}\n",
 	)
 
+	// The clients of the process call the handler of kube-apiserver, without
+	// TLS and HTTP/2 (transport/inprocess.go in _overlay/).
+	edit("staging/src/k8s.io/client-go/transport/cache.go",
+		"\tif !canCache && cancel == nil {\n",
+		"\ttransport = newInProcessTransport(config, transport)\n\n\tif !canCache && cancel == nil {\n",
+	)
+	addImport("staging/src/k8s.io/apiserver/pkg/server/secure_serving.go", "k8s.io/client-go/transport")
+	edit("staging/src/k8s.io/apiserver/pkg/server/secure_serving.go",
+		"\treturn RunServer(secureServer, s.Listener, shutdownTimeout, stopCh)\n",
+		"\ttransport.ServeInProcess(secureServer.Addr, handler, stopCh)\n\treturn RunServer(secureServer, s.Listener, shutdownTimeout, stopCh)\n",
+	)
+
 	// Each of the ~150 work queues of the controllers updates its metrics twice
 	// per second, also when it is empty.
 	edit("staging/src/k8s.io/client-go/util/workqueue/queue.go",
@@ -195,6 +207,26 @@ func main() {
 		openAPITable(f)
 	}
 
+	// registerResourceHandlers is 130 KB of Wasm that only runs at the start,
+	// once per resource. V8 counts the bytes that a function runs through, so
+	// it took this one for hot and optimised it, often twice (0.35 s of CPU
+	// each). With a function per verb none of them gets there.
+	splitVerbs("staging/src/k8s.io/apiserver/pkg/endpoints/installer.go")
+
+	// The schemas of all types, which the controller-manager needs for the
+	// type check of a ValidatingAdmissionPolicy: 7 MiB of the 64 MiB that the
+	// control plane holds. Build them when there is one.
+	const resolver = "staging/src/k8s.io/apiserver/pkg/cel/openapi/resolver/definitions.go"
+	addImport(resolver, "sync")
+	edit(resolver, "\tgvkToRef map[schema.GroupVersionKind]string\n}\n",
+		"\tgvkToRef map[schema.GroupVersionKind]string\n\tbuild    func()\n}\n")
+	edit(resolver, "\tgvkToRef := make(map[schema.GroupVersionKind]string)\n",
+		"\td := &DefinitionsSchemaResolver{}\n\td.build = sync.OnceFunc(func() { d.gvkToRef, d.defs = readDefinitions(getDefinitions, schemes) })\n\treturn d\n}\n\n"+
+			"func readDefinitions(getDefinitions common.GetOpenAPIDefinitions, schemes []*runtime.Scheme) (map[schema.GroupVersionKind]string, map[string]common.OpenAPIDefinition) {\n"+
+			"\tgvkToRef := make(map[schema.GroupVersionKind]string)\n")
+	edit(resolver, "\treturn &DefinitionsSchemaResolver{\n\t\tgvkToRef: gvkToRef,\n\t\tdefs:     defs,\n\t}\n", "\treturn gvkToRef, defs\n")
+	edit(resolver, "\tref, ok := d.gvkToRef[gvk]\n", "\td.build()\n\tref, ok := d.gvkToRef[gvk]\n")
+
 	// OpenAPI: kube-apiserver built its OpenAPI v2 spec and the v3 spec of
 	// every group version before it served, and the aggregator marshalled
 	// all v3 specs to hash them for /openapi/v3 (~1.3 s of the boot). Only
@@ -203,6 +235,7 @@ func main() {
 	// same. Since 1.38 upstream builds the v2 specs on the first request
 	// (feature gate OpenAPIV2LazyBuild, on by default); the v3 specs are
 	// still built at boot.
+	addImport("staging/src/k8s.io/apiserver/pkg/server/routes/openapi.go", "sync")
 	edit("staging/src/k8s.io/apiserver/pkg/server/routes/openapi.go",
 		`	for gv, ws := range grouped {
 		spec, err := builder3.BuildOpenAPISpecFromRoutes(restfuladapter.AdaptWebServices(ws), oa.V3Config)
@@ -217,8 +250,12 @@ func main() {
 	}
 `,
 		`	// tabernetes: each spec is built on the first request (k8s/patch.go).
+	// The specs share maps, and /openapi/v3 asks for all of them at once.
+	var building sync.Mutex
 	for gv, ws := range grouped {
 		openAPIVersionedService.UpdateGroupVersionLazy(gv, cached.Once(cached.Func(func() (*spec3.OpenAPI, string, error) {
+			building.Lock()
+			defer building.Unlock()
 			spec, err := builder3.BuildOpenAPISpecFromRoutes(restfuladapter.AdaptWebServices(ws), oa.V3Config)
 			if err != nil {
 				klog.Errorf("Failed to build OpenAPI v3 for group %s, %q", gv, err)
@@ -551,6 +588,27 @@ func openAPITable(path string) {
 		"\tm := make(map[string]common.OpenAPIDefinition, len(openAPIFuncs))\n" +
 		"\tfor i, f := range openAPIFuncs {\n\t\tm[openAPINames[i]] = f(ref)\n\t}\n\treturn m\n}\n"
 	write(path, s[:i]+repl+body[j+len(tail):])
+}
+
+// splitVerbs makes a function of each case of the switch in
+// registerResourceHandlers that adds the routes of a verb.
+func splitVerbs(path string) {
+	const head = "\t\tswitch action.Verb {\n\t\tcase request.MethodGet: "
+	const tail = "\t\tdefault:\n\t\t\treturn nil, nil, fmt.Errorf(\"unrecognized action verb"
+	s := read(path)
+	i, j := strings.Index(s, head), strings.Index(s, tail)
+	if i < 0 || j < i {
+		fail("%s: switch action.Verb not found", path)
+	}
+	const end = "\t\t\treturn nil\n\t\t\t}(); err != nil {\n\t\t\t\treturn nil, nil, err\n\t\t\t}\n"
+	body := strings.ReplaceAll(s[i:j], "return nil, nil, err\n", "return err\n")
+	verb := regexp.MustCompile(`(?m)^\t\tcase request\.Method.*\n`)
+	if n := len(verb.FindAllString(body, -1)); n < 8 || strings.Contains(body, "return nil,") {
+		fail("%s: the switch of the verbs has changed (%d cases)", path, n)
+	}
+	body = verb.ReplaceAllString(body, end+"${0}\t\t\tif err := func() error {\n")
+	body = strings.Replace(body, end, "", 1) // the first case has none before it
+	write(path, s[:i]+body+end+s[j:])
 }
 
 func must(err error) {
