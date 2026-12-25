@@ -68,7 +68,6 @@ const demangle = (n) => {
   return parts.filter((p) => /^[A-Za-z][A-Za-z0-9_]*$/.test(p) && p !== "a64_cpu").join("::") || n;
 };
 const CATS = ["module", "interp", "cpu", "kernel", MODULE, LAZY, "host", "native", "idle"];
-const nodes = new Map(profile.nodes.map((n) => [n.id, n]));
 const parent = new Map();
 for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
 const describe = (n) => {
@@ -260,7 +259,7 @@ if (profDir && profDir !== "-") {
   const hBucket = Math.max(podBucket, nice((w1 - w0) / 130)), hN = Math.ceil((w1 - w0) / hBucket);
   const per = ph.perDispatch;
   const byFile = new Map(), byPage = new Map();
-  const cell = (map, key, n) => { let r = map.get(key); if (!r) map.set(key, r = [new Float64Array(hN), new Float64Array(hN), 0, Infinity]); return r; };
+  const cell = (map, key) => { let r = map.get(key); if (!r) map.set(key, r = [new Float64Array(hN), new Float64Array(hN), 0, Infinity]); return r; };
   const put = (row, how, a, b, n) => {
     row[2] += n;
     if (a < row[3]) row[3] = a;
