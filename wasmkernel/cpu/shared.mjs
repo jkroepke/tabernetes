@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Makes the memory that a module imports a shared one: shared.mjs <in.wasm> <out.wasm>.
+// Makes the memory that a module imports a shared one: shared.mjs <in.wasm> <out.wasm> [nodata].
 // wasm-ld does that only when every object, the core library too, was built with atomics.
 import fs from "node:fs";
 const b = fs.readFileSync(process.argv[2]);
@@ -9,6 +9,8 @@ const leb = (v) => { const o = []; do { const x = v % 128; v = Math.floor(v / 12
 const out = [b.subarray(0, 8)];
 while (at < b.length) {
   const start = at, id = b[at++], len = u(), body = at;
+  // the module of another CPU of the same kernel: the first one has written the data
+  if (process.argv[4] === "nodata" && (id === 11 || id === 12)) { at = body + len; continue; }
   if (id !== 2) { at = body + len; out.push(b.subarray(start, at)); continue; }
   const parts = [];
   for (let n = u(), from = body; ; n--) {

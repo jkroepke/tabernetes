@@ -48,6 +48,7 @@ onmessage = async ({ data: d }) => {
     postMessage({ progress: `image ${imageName}: ${image.indexes.length} layers ready in ${(performance.now() - t).toFixed(0)} ms (${(image.stats.fetched / 1048576).toFixed(0)} MiB fetched)` });
     const conf = podConfig(wl), init = new Uint8Array(d.init);
     const kernel = { cpu: d.cpu, vmlinux: d.vmlinux };
+    if (d.smp) kernel.smp = { cpus: d.smp.cpus, kernel: d.smp.kernel, worker: () => new Worker(new URL("../../host/kernelworker.mjs", import.meta.url), { type: "module" }) };
     const make = () => startPod({ kernel, init, tabfs: tabfsRoot(image, podFiles(conf)) });
     let prewarm;
     if (d.prewarm) {

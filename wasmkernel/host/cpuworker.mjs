@@ -41,5 +41,5 @@ if (typeof process !== "undefined" && process.versions?.node) {
   parentPort.once("message", (d) => run(d, (m) => parentPort.postMessage(m)).catch((e) => parentPort.postMessage({ error: String(e?.stack ?? e) })));
 }
 else {
-  self.onmessage = (e) => run(e.data, (m) => self.postMessage(m)).catch((x) => self.postMessage({ error: String(x?.stack ?? x) }));
+  globalThis.onmessage = (e) => run(e.data, (m) => globalThis.postMessage(m)).catch((x) => globalThis.postMessage({ error: String(x?.stack ?? x) }));
 }
