@@ -1608,6 +1608,9 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 break 'x (k::Leave, ip, acc, nzcv, EV_BRK);
             }
             k::Nop => {
+                if crate::jit::COUNT && (insn == 0xd503_203f || insn == 0xd503_3fdf) {
+                    crate::jit::CNT[13] += 1;
+                }
                 if cfg!(feature = "smp") && is_barrier(insn) {
                     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
                 }

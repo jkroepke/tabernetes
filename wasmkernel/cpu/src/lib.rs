@@ -173,6 +173,7 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
         }
         3 => jit::CHAIN &= value != 0,
         4 => jit::INLINE = value.min(31),
+        20 => jit::COUNT = value != 0,
         _ => {}
     }
     pages::flush();
@@ -195,6 +196,8 @@ pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
         9 => pages::CHANGES[1],
         20..=29 => jit::DBG[key as usize - 20],
         10 => jit::INLINED,
+        40..=55 => (jit::CNT[key as usize - 40] >> 10) as u32,
+        60..=70 => jit::SIZE[key as usize - 60],
         _ => (jit::STAT[2] >> 10) as u32,
     }
 }
