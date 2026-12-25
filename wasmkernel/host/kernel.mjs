@@ -27,6 +27,7 @@ const DEAD = { dead: true };
  * @param {(bytes: Uint8Array, fd: number) => void} o.write console output
  * @param {boolean} [o.jit]
  * @param {number} [o.jitThreshold] jumps into a page until it is compiled
+ * @param {[number, number][]} [o.jitConfig] calls of a64_jit_config (to measure)
  * @param {(snapshot: object) => void} [o.onSnapshot] gets the memory when PID 1 asks for a snapshot
  *   (system call 244); that kernel ends then (done resolves with "snapshot")
  * @param {object} [o.snapshot] start from it instead of a boot: the system call returns 1.
@@ -83,6 +84,7 @@ export async function boot(o) {
   }
   if (o.jit === false) cpu.a64_jit_config?.(0, 0);
   if (o.jitThreshold) cpu.a64_jit_config?.(1, o.jitThreshold);
+  for (const [key, value] of o.jitConfig ?? []) cpu.a64_jit_config?.(key, value);
 
   // --- the other CPUs: each in a worker, waiting for jobs of the kernel ---
   const cpuWorkers = [];

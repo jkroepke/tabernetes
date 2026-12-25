@@ -6,6 +6,7 @@ require (
 	github.com/pion/ice/v4 v4.4.10
 	github.com/pion/webrtc/v4 v4.2.30
 	github.com/vishvananda/netlink v1.3.1
+	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -28,6 +29,5 @@ require (
 	github.com/wlynxg/anet v0.0.5 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 )

@@ -14,5 +14,7 @@ export const workloads = {
   glibc: ["nginx", sh(globalThis.process?.env?.SCRIPT ?? GLIBC_SCRIPT)], files: ["nginx", sh(FILES_SCRIPT)],
   // four busy shells at once, for a kernel with more CPUs
   parallel: ["alpine", sh("nproc; for i in 1 2 3 4; do (j=0; while [ $j -lt 100000 ]; do j=$((j+1)); done) & done; wait; echo done")],
+  // the start of a large program: the imports of a Python web server
+  python: ["python-3.14-slim", { args: ["python3", "-c", "import http.server, ssl, sqlite3, json; print('done')"], env: [PATH] }],
   warm: ["alpine", sh(WARM_SCRIPT)], cpu: ["alpine", sh(globalThis.process?.env?.SCRIPT ?? CPU_SCRIPT)], tiny: ["alpine", sh("echo done")],
 };
