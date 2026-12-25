@@ -4,7 +4,7 @@
 // reach it again after a reload through a relay (relay.js). "unjoin" ends
 // the pairing. "join --here" starts the node in this tab, in a VM
 // (vmnode.js). The npm package has the same as calls (api, lib.js).
-import { mirrorEndpoint, mirrorOf } from "../../wasmkernel/api/images.mjs";
+import { mirrorsOf } from "../../wasmkernel/api/images.mjs";
 import { DEFAULT_RELAY, exchange, sayGone } from "./relay.js";
 import { nodeVM } from "./vmnode.js";
 import { unsupported } from "./vm.js";
@@ -415,13 +415,12 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   const here = async (log, pulled) => {
     if (unsupported) throw new Error(unsupported);
     if (!vm?.kernelURL) throw new Error("this page has no kernel for a node in the browser");
-    const hub = mirrorOf(registry, "docker.io"); // for the containerd of the node
     let node = null;
     const open = (label) => (node ? node.open(label) : Promise.reject(new Error("the node starts")));
     const info = cluster ? await cluster.rpc("prepareJoin") : await globalThis.tabernetes.prepareJoin(open);
     const token = await encodeToken({
       v: 1, kind: "vm", n: info.name, ip: info.ip, t: info.token, ca: info.ca,
-      ...(hub ? { m: new URL(mirrorEndpoint(hub).url, location.href).href } : {}),
+      m: Object.keys(mirrorsOf(registry)), // for the containerd of the node
     });
     node = nodeVM({
       vm, image, registry, info, token, log, pulled,

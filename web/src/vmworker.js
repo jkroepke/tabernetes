@@ -425,12 +425,16 @@ function nodeNetwork(net, m) {
     post({ type: "dial", id, ip: m.gateway, port: c.port });
     return true;
   };
-  // The mirror of Docker Hub allows a page these headers only, and containerd
-  // sends more (User-Agent). The login of the mirror stays out of the node.
-  const mirror = m.mirror && new URL(m.mirror.url, self.location.href);
+  // containerd asks the registries that have a mirror without TLS
+  // (writeMirrors in node/agent/vm.go), and the request goes to the mirror.
+  // So the node sees neither its address nor its login. A mirror allows a
+  // page these headers only, and containerd sends more (User-Agent).
   net.fetch = (url, options) => {
-    if (mirror && new URL(url).host === mirror.host) {
-      const headers = new Headers(m.mirror.headers);
+    const { host, pathname, search } = new URL(url);
+    if (pathname.startsWith("/v2/") && Object.hasOwn(m.mirrors, host)) {
+      const mirror = m.mirrors[host];
+      url = new URL(mirror.url.replace(/\/+$/, "") + pathname + search, self.location.href).href;
+      const headers = new Headers(mirror.headers);
       for (const h of ["accept", "range"]) if (options.headers.has(h)) headers.set(h, options.headers.get(h));
       options = { ...options, headers };
     }

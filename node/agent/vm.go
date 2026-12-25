@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -110,14 +110,20 @@ func vmMounts() error {
 	return nil
 }
 
-// writeHubMirror sends containerd to the mirror of the page for the images of
-// Docker Hub. The page makes a fetch() of every request on port 80 (host/http.mjs),
-// with HTTPS where the page has it, so the VM asks without TLS.
-func writeHubMirror(preloaded, mirror string) error {
-	u, err := url.Parse(mirror)
-	if err != nil || u.Host == "" {
-		return fmt.Errorf("mirror %q is not a URL", mirror)
+// writeMirrors sends containerd to the page for the images of the registries
+// that have a mirror there. The page makes a fetch() of every request on port
+// 80 (host/http.mjs), and one to such a registry goes to its mirror
+// (nodeNetwork in web/src/vmworker.js). So containerd asks the registry itself,
+// without TLS.
+func writeMirrors(dir, preloaded string, registries []string) error {
+	for _, r := range registries {
+		if r == "" || strings.HasPrefix(r, ".") || strings.ContainsAny(r, "/\\") {
+			return fmt.Errorf("%q is not the name of a registry", r)
+		}
+		if err := writeFile(filepath.Join(dir, r, "hosts.toml"),
+			hostsEntry(preloaded)+hostsEntry("http://"+r), 0o644); err != nil {
+			return err
+		}
 	}
-	return writeFile(filepath.Join(registryConfigDir, "docker.io", "hosts.toml"),
-		hostsEntry(preloaded)+hostsEntry("http://"+u.Host), 0o644)
+	return nil
 }
