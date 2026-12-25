@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! AArch64 at EL0 for the wasm kernel of tabernetes: see ../include/a64_cpu.h
-//! for the contract and ../README.md for the design.
+//! for the contract and ../AGENTS.md for the design.
 #![no_std]
 #![allow(clippy::missing_safety_doc, static_mut_refs)]
 

@@ -25,7 +25,7 @@ import { openVolume } from "./volume.mjs";
 // The console is /dev/hvc0. The clock of the kernel is performance.now().
 // The kernel sizes the largest buffer of a TCP socket by its memory, as if a machine of 256 MiB
 // were a node. A pod has the limits of a node with a few GiB: between two pods, sender and
-// receiver wait for each other less (wasmkernel/README.md, "Network: large transfers").
+// receiver wait for each other less (wasmkernel/AGENTS.md, "Network: large transfers").
 const CMDLINE = "console=hvc0 quiet loglevel=3"
   + ' sysctl.net.ipv4.tcp_rmem="4096 131072 6291456" sysctl.net.ipv4.tcp_wmem="4096 16384 4194304"';
 const DEFAULT_MEMORY = 256 * 2 ** 20;

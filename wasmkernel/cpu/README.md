@@ -1015,7 +1015,7 @@ of a layer took ~1 ms, a constant in all of these times. With a profile on disk
 (`PROFILE=1`, as a real tab), 6 browsers each in turns, old table -> new: first nginx pod
 329 -> 310 ms, a Node.js server 1295 -> 1194 ms; CPU of all processes 2.58 -> 2.44 and 4.66
 -> 4.21 s. Where the time of seven first pods goes, as charts over time: "Traces of a first
-pod" in `../README.md`.
+pod" in `../AGENTS.md`.
 
 The prototype before it (maps in statics) gave the same in two more series of nginx (535
 -> 500 and 509 -> 492 ms, CPU 5.56 -> 5.08 and 5.28 -> 4.98 s) and one of Python (4619 ->
@@ -1098,4 +1098,4 @@ against decoding every time: sha256sum 59 -> 101, gzip 72 -> 99, int 62 -> 89 M/
 code TLB and the hashed data TLB: bails of shloop 1.1M -> 10k. Only the registers of
 loops in locals instead of all 32 at every call: int 322 -> 246 ms, seq 2384 -> 2085,
 AWK 1683 -> 1559 ms. JIT threshold 50 / 300 / 1500 / 6000 jumps: the same within the
-noise here, but not for a pod start (30000 now, `../README.md`). FMADD of doubles without the soft float (interpreter): fp 24 -> 30 M/s.
+noise here, but not for a pod start (30000 now, `../AGENTS.md`). FMADD of doubles without the soft float (interpreter): fp 24 -> 30 M/s.
