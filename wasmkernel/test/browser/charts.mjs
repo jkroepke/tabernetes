@@ -127,14 +127,14 @@ const floor = tree.total * 0.002;
 const pack = (n) => [n.name, n.cat, r1(n.self), [...n.kids.values()].filter((k) => k.total >= floor).sort((a, b) => b.total - a.total).map(pack)];
 
 // --- the threads of the browser ---
-const thBucket = Math.max(20, nice((w1 - w0) / 160)), thN = Math.ceil((w1 - w0) / thBucket);
+const thBucket = Math.max(20, nice((w1 - w0) / 160)), threadBuckets = Math.ceil((w1 - w0) / thBucket);
 const TH = ["pod", "turbofan", "pool", "tab", "browser", "recorder"];
-const threads = TH.map(() => new Float32Array(thN));
+const threads = TH.map(() => new Float32Array(threadBuckets));
 const spread = (series, a, b, ms) => {
   // ms of CPU between a and b, by bucket
   if (b <= w0 || a >= w1 || ms <= 0) return;
   const len = Math.max(b - a, 1e-6);
-  for (let i = Math.max(0, Math.floor((a - w0) / thBucket)); i < thN && w0 + i * thBucket < b; i++) {
+  for (let i = Math.max(0, Math.floor((a - w0) / thBucket)); i < threadBuckets && w0 + i * thBucket < b; i++) {
     const lo = Math.max(a, w0 + i * thBucket), hi = Math.min(b, w0 + (i + 1) * thBucket);
     if (hi > lo) series[i] += ms * (hi - lo) / len;
   }
@@ -148,18 +148,18 @@ for (const t of th.threads) {
 }
 // TurboFan runs on threads of the pool: its events give the CPU time
 let turbofan = 0, turbofanUnits = 0;
-const fan = new Float32Array(thN);
+const fan = new Float32Array(threadBuckets);
 for (const e of trace) {
   if (e.ph !== "X" || e.name !== "wasm.TopTierCompilation" || e.pid !== podPid) continue;
   spread(fan, e.ts / 1000 - go, (e.ts + e.dur) / 1000 - go, (e.tdur ?? e.dur) / 1000);
   if (e.ts / 1000 - go >= 0 && e.ts / 1000 <= at.done) { turbofan += (e.tdur ?? e.dur) / 1000; turbofanUnits++; }
 }
-for (let i = 0; i < thN; i++) {
+for (let i = 0; i < threadBuckets; i++) {
   const f = Math.min(fan[i], threads[TH.indexOf("pool")][i]);
   threads[TH.indexOf("turbofan")][i] = f;
   threads[TH.indexOf("pool")][i] -= f;
 }
-const windowCpu = (series) => { let s = 0; for (let i = 0; i < thN; i++) { const a = w0 + i * thBucket; if (a + thBucket > 0 && a < at.done - go) s += series[i]; } return s; };
+const windowCpu = (series) => { let s = 0; for (let i = 0; i < threadBuckets; i++) { const a = w0 + i * thBucket; if (a + thBucket > 0 && a < at.done - go) s += series[i]; } return s; };
 
 // --- what V8 compiled on the thread of the pod ---
 const compiled = { lazy: { functions: 0, ms: 0, bytes: 0 }, modules: { count: 0, ms: 0, bytes: 0 } };
@@ -227,11 +227,11 @@ if (profDir && profDir !== "-") {
       const off = n64(o + 24), size = n64(o + 32), link = d.getUint32(o + 40, true), str = n64(shoff + link * shentsize + 24);
       for (let s = off; s + 24 <= off + size && s + 24 <= u8.length; s += 24) {
         if ((u8[s + 4] & 15) !== 2) continue;
-        const value = n64(s + 8), fo = offsetOf(value);
-        if (fo < 0) continue;
+        const value = n64(s + 8), fileOffset = offsetOf(value);
+        if (fileOffset < 0) continue;
         let e = str + d.getUint32(s, true), name = "";
         while (u8[e] && name.length < 80) name += String.fromCharCode(u8[e++]);
-        syms.push([fo, n64(s + 16), name]);
+        syms.push([fileOffset, n64(s + 16), name]);
       }
     }
     syms.sort((a, b) => a[0] - b[0]);

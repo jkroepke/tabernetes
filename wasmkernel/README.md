@@ -560,7 +560,7 @@ of the workload, the shares are of the time of the thread of the pod:
 - The first pod of a tab also compiled 580 functions of the kernel and the CPU that `warm` of init
   had never called: 22 of the 300 ms of nginx. They were the start of a pod itself (the mount of
   tabfs and its reads, the moves of `/dev`, `/proc` and `/sys`, the new root, the namespaces, the
-  first packet and its ARP) and the system calls of a server (epoll, UNIX sockets, sendfile, writev,
+  first packet and its ARP) and the system calls of a server (epoll, Unix sockets, sendfile, writev,
   poll, signals, threads, rename). `warm` now starts a pod of its own in a child (`warm_pod` in
   `init.c`; `exercise` gives its machine a root with init as the program) and its program makes those
   calls (`warm_calls`). The first nginx pod then compiles 68 functions of the kernel instead of 533
