@@ -9,15 +9,16 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const usernsEnv = "TABERNETES_USERNS"
@@ -69,7 +70,11 @@ func runInUserNS(udpPort int) int {
 	}
 	r.Close()
 
-	udp := udpForwards(udpPort, onContainerNetwork("/sys/class/net"))
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		log.Printf("interfaces: %v", err)
+	}
+	udp := udpForwards(udpPort, onContainerNetwork(interfaces, interfaceDriver))
 	// pasta copies the container's address and routes into the namespace,
 	// NATs outgoing traffic and forwards the UDP ports. It ends when the
 	// namespace is gone.
@@ -122,34 +127,35 @@ func udpForwards(webRTC int, containerNetwork bool) string {
 	return strings.Join(ports, ",")
 }
 
-// onContainerNetwork tells a container network from the network of the host:
-// every interface in dir (/sys/class/net) but lo is one end of a pair (veth),
-// so its iflink is the index of another interface.
-func onContainerNetwork(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
+// onContainerNetwork tells the bridge network of a container from the network
+// of the host and from macvlan and ipvlan, which put a container on the LAN:
+// every interface that is up is one end of a pair (veth).
+func onContainerNetwork(interfaces []net.Interface, driver func(name string) string) bool {
 	found := false
-	for _, e := range entries {
-		if e.Name() == "lo" {
+	for _, i := range interfaces {
+		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		index, err1 := os.ReadFile(filepath.Join(dir, e.Name(), "ifindex"))
-		link, err2 := os.ReadFile(filepath.Join(dir, e.Name(), "iflink"))
-		if errors.Is(err1, fs.ErrNotExist) || errors.Is(err1, syscall.ENOTDIR) {
-			continue // no interface (bonding_masters)
-		}
-		// The tunnel devices that some kernels add to every namespace (tunl0,
-		// sit0) have an iflink of 0.
-		if l := strings.TrimSpace(string(link)); err2 == nil && l == "0" {
-			continue
-		} else if err1 != nil || err2 != nil || l == strings.TrimSpace(string(index)) {
+		if driver(i.Name) != "veth" {
 			return false
 		}
 		found = true
 	}
 	return found
+}
+
+// interfaceDriver is the driver of a network interface, as ethtool -i shows it.
+func interfaceDriver(name string) string {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return ""
+	}
+	defer unix.Close(fd)
+	info, err := unix.IoctlGetEthtoolDrvinfo(fd, name)
+	if err != nil {
+		return ""
+	}
+	return unix.ByteSliceToString(info.Driver[:])
 }
 
 // setupUserNS runs first in the agent in the new namespaces: it waits for

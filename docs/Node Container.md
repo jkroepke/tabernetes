@@ -41,8 +41,9 @@ flowchart TB
   kube-proxy work as before.
 - pasta also forwards UDP 8472, the VXLAN port of flannel, so the pods of nodes
   on the same Docker network reach each other. VXLAN has no authentication:
-  `docker run` does not publish the port, and with `--network host` the agent
-  leaves it closed. Do not publish it yourself.
+  `docker run` does not publish the port, and the agent leaves it closed with
+  `--network host` and on macvlan and ipvlan networks. Do not publish it
+  yourself.
 - A new `cgroup2` mount gives the kubelet a writable cgroup tree.
 - The kubelet runs with the feature gate `KubeletInUserNamespace`.
   containerd runs with `restrict_oom_score_adj` and without AppArmor.

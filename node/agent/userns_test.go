@@ -1,8 +1,7 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
+	"net"
 	"testing"
 )
 
@@ -24,33 +23,24 @@ func TestUDPForwards(t *testing.T) {
 }
 
 func TestOnContainerNetwork(t *testing.T) {
+	const up = net.FlagUp
+	lo := net.Interface{Name: "lo", Flags: up | net.FlagLoopback}
+	drivers := map[string]string{"eth0": "veth", "eth1": "veth", "veth12": "veth", "ens3": "virtio_net", "docker0": "bridge", "lan0": "macvlan", "ip0": "ipvlan"}
 	for _, c := range []struct {
-		name string
-		// name of the interface: ifindex, iflink
-		interfaces map[string][2]string
+		name       string
+		interfaces []net.Interface
 		want       bool
 	}{
-		{"docker", map[string][2]string{"lo": {"1", "1"}, "eth0": {"2", "15"}}, true},
-		{"docker with tunnel devices", map[string][2]string{"lo": {"1", "1"}, "tunl0": {"2", "0"}, "eth0": {"3", "15"}}, true},
-		{"two networks", map[string][2]string{"lo": {"1", "1"}, "eth0": {"2", "15"}, "eth1": {"3", "17"}}, true},
-		{"host", map[string][2]string{"lo": {"1", "1"}, "ens3": {"2", "2"}, "docker0": {"3", "3"}, "veth12": {"15", "2"}}, false},
-		{"none", map[string][2]string{"lo": {"1", "1"}}, false},
+		{"bridge", []net.Interface{lo, {Name: "eth0", Flags: up}}, true},
+		{"tunnel device of the kernel", []net.Interface{lo, {Name: "tunl0"}, {Name: "eth0", Flags: up}}, true},
+		{"two bridges", []net.Interface{lo, {Name: "eth0", Flags: up}, {Name: "eth1", Flags: up}}, true},
+		{"host", []net.Interface{lo, {Name: "ens3", Flags: up}, {Name: "docker0", Flags: up}, {Name: "veth12", Flags: up}}, false},
+		{"macvlan", []net.Interface{lo, {Name: "lan0", Flags: up}}, false},
+		{"ipvlan", []net.Interface{lo, {Name: "ip0", Flags: up}}, false},
+		{"bridge and macvlan", []net.Interface{lo, {Name: "eth0", Flags: up}, {Name: "lan0", Flags: up}}, false},
+		{"none", []net.Interface{lo}, false},
 	} {
-		dir := t.TempDir()
-		for name, v := range c.interfaces {
-			if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for i, file := range []string{"ifindex", "iflink"} {
-				if err := os.WriteFile(filepath.Join(dir, name, file), []byte(v[i]+"\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		if err := os.WriteFile(filepath.Join(dir, "bonding_masters"), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if got := onContainerNetwork(dir); got != c.want {
+		if got := onContainerNetwork(c.interfaces, func(name string) string { return drivers[name] }); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
