@@ -47,6 +47,27 @@ The worker of the client does what conntrack does on a node
 A TCP connection to a pod on a joined node goes through Go and the
 port-forward of the apiserver instead. UDP does not get there.
 
+## Speed
+
+`eth0` of a pod has an MTU of 1500, but a TCP packet between two pods carries
+up to 64 KiB, as with segmentation offload on a real network card, and the
+packets of a large transfer travel in batches from worker to worker. In
+headless Chromium on four cores:
+
+| Path | Speed |
+| --- | --- |
+| Pod to pod, large transfer | about 1 GB/s (350 MB/s between two tabs) |
+| Pod to pod, request on an open connection | about 1 ms |
+| Pod to pod, new connection with a DNS lookup | 3 to 4 ms |
+| `wget <pod IP>` in the terminal | about 400 MB/s |
+| `kubectl port-forward` | about 27 MB/s |
+| `kubectl exec`, output and input | about 24 and 5 MB/s |
+
+`kubectl port-forward` and `kubectl exec` go through the apiserver and the
+kubelet of the tab, as in every cluster, and both connections are encrypted
+in Go. A pod that writes faster than its reader takes the data waits, as
+with every TCP connection.
+
 ## DNS
 
 Go also answers the DNS queries that the pods send to the cluster DNS

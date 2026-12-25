@@ -12,7 +12,9 @@
 // language models (gpuworker.js) of the pods of a tab run in workers of the
 // tab. The worker asks the tab to start one ("spawn") and talks to it
 // through a MessagePort that the tab relays. vm.js and gpu.js run in the
-// shared worker unchanged, with spawn in place of new Worker.
+// shared worker unchanged, with spawn in place of new Worker. The worker
+// of a pod gets a second MessagePort, which the tab hands to it: what the
+// two say to each other does not pass through the tab then.
 
 import { vmAPI, postStart, takeWorker, workerError } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
@@ -31,7 +33,7 @@ export async function serveTab(port, cfg) {
     calls.set(++seq, { resolve, reject });
     port.postMessage({ t: "hcall", seq, m, a });
   });
-  const spawn = (url) => remoteWorker(port, url);
+  const spawn = (url, direct) => remoteWorker(port, url, direct);
   const host = { status: (s) => port.postMessage({ t: "status", s }) };
   if (cfg?.vm) host.vm = vmAPI({ ...cfg.vm, spawn });
   if (cfg?.gpu) host.gpu = gpuAPI(cfg.gpu, { spawn, adapter: () => call("gpuAdapter") });
@@ -114,20 +116,36 @@ export async function serveTab(port, cfg) {
 
 // remoteWorker is a Worker of the tab, as far as vm.js and gpu.js use one:
 // postMessage, onmessage, onerror and terminate.
-function remoteWorker(port, url) {
-  const ch = new MessageChannel();
-  port.postMessage({ t: "spawn", url, p: ch.port2 }, [ch.port2]);
-  const p = ch.port1;
+//
+// direct: the worker takes a port of its own (vmworker.js "port"), and
+// only the messages that the tab has to add something to go through the
+// tab (relay): start and warm, which get the Modules there. Through the tab
+// a message took two hops and a task of the main thread, which is busy when
+// the terminal prints. A message of the tab path has a number, and the
+// direct port says after which number its next messages come ("after"), so
+// that none of them overtakes a start.
+function remoteWorker(port, url, direct) {
+  const ch = new MessageChannel(), own = direct ? new MessageChannel() : null;
+  port.postMessage({ t: "spawn", url, p: ch.port2, d: own?.port2 }, own ? [ch.port2, own.port2] : [ch.port2]);
+  const p = ch.port1, d = own?.port1;
+  let seq = 0;
   const w = {
     onmessage: null,
     onerror: null,
-    postMessage(m, transfer = []) { p.postMessage({ m, x: transfer }, transfer); },
-    terminate() { p.postMessage({ end: true }); p.close(); },
+    postMessage(m, transfer = []) {
+      if (!d) p.postMessage({ m, x: transfer }, transfer);
+      else if (m.type === "start" || m.type === "warm") {
+        p.postMessage({ m: { ...m, seq: ++seq }, x: transfer }, transfer);
+        d.postMessage({ after: seq });
+      } else d.postMessage({ m }, transfer);
+    },
+    terminate() { p.postMessage({ end: true }); p.close(); d?.close(); },
   };
   p.onmessage = ({ data }) => {
     if ("error" in data) w.onerror?.({ message: data.error, preventDefault() {} });
     else w.onmessage?.({ data: data.m });
   };
+  if (d) d.onmessage = ({ data }) => w.onmessage?.({ data: data.m });
   return w;
 }
 
@@ -173,7 +191,7 @@ export function tabSession(port, { status }) {
         if (d.m === "gpuAdapter") answer(d.seq, gpuAdapter());
         else answer(d.seq, Promise.reject(new Error(`unknown call ${d.m}`)));
         break;
-      case "spawn": relay(d.url, d.p, workers); break;
+      case "spawn": relay(d.url, d.p, d.d, workers); break;
     }
   };
   const method = (m) => (...a) => call(m, a);
@@ -231,10 +249,12 @@ function gpuAdapter() {
 
 // relay starts a worker for the shared worker and passes the messages on.
 // workers holds it while it runs.
-function relay(url, p, workers) {
+function relay(url, p, direct, workers) {
   // the worker that the tab made at the prompt, for its first pod (vm.js)
   const w = takeWorker(url);
   workers.add(w);
+  // from here on the worker of a pod talks to the shared worker itself
+  if (direct) w.postMessage({ type: "port", port: direct }, [direct]);
   w.onmessage = ({ data }) => p.postMessage({ m: data }, buffers(data));
   w.onerror = (e) => { e.preventDefault(); p.postMessage({ error: workerError(e) }); };
   // The start message of a pod gets the Modules of the kernel and the CPU

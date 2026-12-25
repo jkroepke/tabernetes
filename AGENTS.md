@@ -101,7 +101,8 @@ that name.
   every tab are a session in the worker; the tab keeps xterm, the line
   editing, the built-ins in JS, WebRTC and the workers of its pods (a shared
   worker cannot start workers, so the worker asks the tab to `spawn` one and
-  the tab relays its messages). Measured 2026-11-12 against v1.1.0
+  the tab relays its messages; the worker of a pod has a port of its own to
+  the shared worker since 2026-12-25). Measured 2026-11-12 against v1.1.0
   (headless Chromium): reload with a running worker 1.4-1.6 s -> 0.2 s to
   the prompt, a further tab 1.5-1.9 s -> 0.2-0.3 s, and each further tab
   ~730 MiB -> ~110 MiB of renderer RSS. Things that are process wide in Go
@@ -485,6 +486,53 @@ that name.
   networks of the tabs and a data channel that carries IP packets: the link
   of a pod worker to a node. The tunnel of today is one byte stream per
   connection, for the API and the kubelet (`tunnel.go`).
+- **Large transfers, and the way to Go** (2026-12-25, measured with
+  `wasmkernel/test/browser/netbench.cjs`: headless Chromium on 4 cores,
+  nginx:alpine and `curl`, new browsers in 4 alternating rounds, medians,
+  before -> after). Details and dead ends of the first three points:
+  `wasmkernel/README.md`, "Network: large transfers".
+  - Pod to pod: the packets of one run of a kernel go to the other worker
+    as one message, but only while a large transfer runs (`link` in
+    `vmworker.js`); the buffer of a large frame is used again and comes back
+    over the link; and a pod has the TCP buffer limits of a node with a few
+    GiB. Through a Service 529 -> 1034 MB/s, to the pod IP 676 -> 1226
+    MB/s, at the same ~1.9 cores; a request on an open connection 1.1 ->
+    1.0 ms. Two tabs gain little (308 -> 377 MB/s, as much as the rounds
+    differ): two renderer processes, and the browser copies the bytes
+    between them.
+  - Terminal to pod (`wget <pod IP>`, `vmconn.go`): what the pod sent was
+    one new slice per message, garbage of the size of the transfer, and the
+    collector took 40 % of the time. Now one buffer per connection is used
+    again, Go writes take the bytes without a copy in `vm.js`, and the
+    reader says how much it has read (`read`): with 2 MiB on their way the
+    worker closes the TCP window of the pod until 1 MiB is left (`wire` in
+    `vmworker.js`). Before, what kubectl had not taken yet waited in the
+    memory of Go without a limit. 136 -> 385 MB/s at the same 1.6 cores.
+  - The worker of a pod talks to the shared worker through a port of its
+    own (`remoteWorker` in `bridge.js`, `port` in `vmworker.js`). Before,
+    the tab passed on every message: two hops and a task of the main
+    thread, 0.3 ms each way for the question about a new connection, of
+    which Go takes 0.2 ms. Only `start` and `warm` still go through the
+    tab, which adds the Modules; a number keeps the order of the two paths.
+    The connect of a pod to a Service 1.2 -> 0.9 ms, a DNS lookup 2.0 ->
+    1.6 ms, a small file with `wget <pod IP>` 2.5 -> 1.8 ms and through a
+    port-forward 4.7 -> 3.7 ms.
+  - `wc` of the terminal kept its whole input in memory: 1 GiB through
+    `kubectl exec ... | wc -c` grew the Go heap to 3.8 GiB for good (Wasm
+    memory does not shrink). It counts piece by piece now.
+  - Unchanged, because Go limits them (two TLS connections, SPDY,
+    WebSocket): port-forward 28-29 MB/s, exec stdout 24 MB/s (measure it
+    with `cat` of a file: `head -c` of busybox makes 8 MB/s by itself),
+    stdin 5.5 MB/s, `kubectl exec ... true` 45 ms. A new connection from a
+    pod with a name is now ~3.6 ms: 1.6 ms DNS (two queries, A and AAAA,
+    each one a round trip to Go), 0.9 ms connect, 1.1 ms request.
+  - Not done: a DNS cache in the worker of the pod for the TTL of 5 s
+    would save ~1 ms of a repeated lookup, but a name would stay for 5 s
+    after its Service is gone and a new NetworkPolicy would not see the
+    queries; CoreDNS caches the same way, so it is a choice, not a bug.
+  - First pod unchanged (`firstpod.cjs`, 8 alternating rounds): fresh
+    visitor 1306 -> 1208 ms, return visit 604 -> 607 ms, second pods 321 ->
+    344 and 377 -> 350 ms.
 - **NetworkPolicy** (`netpol.go`, 2026-11-27): Go decides about every TCP
   connection, UDP flow and ping of a tab pod and sees its DNS queries, so it
   checks the policies there, at the dial
@@ -814,6 +862,13 @@ that name.
   (`FIREFOX=<path>`).
 - Measure performance in several rounds: run-to-run variance is about one
   second.
+- Two builds of the same source are not the same binary: the heap snapshot
+  freezes the random state of its build (map order, jitter of timers). The
+  second pod of a return visit took 810 ms of CPU with one build of an
+  unchanged tree and 910 ms with the next (8 alternating rounds, 2026-12-25),
+  and a change of Go code looked 100 ms slower until its second build was
+  the fastest of all. Before a small difference counts against a change in
+  Go, build both sides twice.
 - Crash the control plane on purpose: CDP `Runtime.evaluate` of
   `globalThis.tabernetes.attachPort(null,'api')` in the SharedWorker. Test
   image GC with a vmworker bundle built with a small `IMAGE_FS` budget.

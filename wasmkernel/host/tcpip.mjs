@@ -19,6 +19,12 @@ import { serveHTTP } from "./http.mjs";
 
 const ETH_IPV4 = 0x0800, ETH_ARP = 0x0806;
 const ETH_HEADER = 14, IP_HEADER = 20, UDP_HEADER = 8, TCP_HEADER = 20;
+// A frame above LARGE bytes lives in a buffer of SPARE bytes (the largest frame and a bit), and
+// the kernel that has read it hands the buffer back (Network.frame, recycle). New memory is what
+// a frame costs: the engine clears it, and the first write to each of its pages is a page fault.
+// Up to SPARES of them wait for the next frame.
+export const SPARE = 65600;
+const LARGE = 16384, SPARES = 64;
 const FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16;
 
 // RFC 6335, 6: the dynamic ports, for connections to the pod
@@ -347,6 +353,8 @@ export class Network {
     /** the packets to and from other pods */
     this.flows = new Flows(this);
     this.fragments = new Map(); // datagrams that are not complete
+    /** @type {ArrayBuffer[]} buffers of SPARE bytes that nobody uses */
+    this.spares = [];
     this.nextPort = Math.random() * PORTS | 0;
     // ---- hooks of the page ----
     /**
@@ -377,6 +385,12 @@ export class Network {
     this.claimIP = null;
     /** @type {typeof fetch} */
     this.fetch = (...args) => fetch(...args);
+    /**
+     * Calls fn once the kernel of the pod gives its thread away, or a moment later while it stays
+     * busy (boot() of kernel.mjs): what the pod sends in one run can go on in one piece.
+     * @type {(fn: () => void) => void}
+     */
+    this.defer = (fn) => queueMicrotask(fn);
     this.setAddress(ip, gateway);
   }
 
@@ -481,6 +495,23 @@ export class Network {
     this.deliver(b);
   }
 
+  /**
+   * A frame of n bytes; a large one is in a buffer that was used before, and is not cleared.
+   * @param {number} n
+   */
+  frame(n) {
+    if (n <= LARGE || n > SPARE) return new Uint8Array(n);
+    return new Uint8Array(this.spares.pop() ?? new ArrayBuffer(SPARE), 0, n);
+  }
+
+  /**
+   * Nobody reads the frame anymore: the next large frame may use its buffer.
+   * @param {Uint8Array} frame
+   */
+  recycle(frame) {
+    if (frame.buffer.byteLength === SPARE && this.spares.length < SPARES) this.spares.push(frame.buffer);
+  }
+
   /** An IP packet from another kernel (claimIP) for this one. */
   inject(packet) {
     const b = new Uint8Array(ETH_HEADER + packet.length);
@@ -493,7 +524,9 @@ export class Network {
 
   // Sends an IP packet to the pod: fill(frame, offset) writes its size bytes of payload.
   #ip(proto, from, size, fill) {
-    const b = new Uint8Array(ETH_HEADER + IP_HEADER + size), v = new DataView(b.buffer);
+    const b = this.frame(ETH_HEADER + IP_HEADER + size), v = new DataView(b.buffer);
+    // the headers count on zeroes where they write nothing
+    if (b.buffer.byteLength === SPARE) b.fill(0, 0, ETH_HEADER + IP_HEADER + TCP_HEADER + 4);
     b.set(this.podMAC, 0);
     b.set(this.mac, 6);
     v.setUint16(12, ETH_IPV4);

@@ -695,7 +695,7 @@ func (v *vmPod) dial(port int32) (net.Conn, error) {
 	}
 	c := newVMConn(&net.TCPAddr{IP: net.ParseIP(v.tp.n.gateway())}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip), Port: int(port)})
 	onConnect, onData, onEnd, onClose := c.callbacks()
-	c.h = v.h.Call("connect", int(port), onConnect, onData, onEnd, onClose)
+	c.h = v.h.Call("connect", int(port), onConnect, onData, onEnd, onClose, true)
 	select {
 	case ok := <-c.connected:
 		if !ok {
@@ -736,7 +736,7 @@ func (v *vmPod) outbound(id int, proto corev1.Protocol, ip string, port int, via
 	default:
 		c := newVMConn(&net.TCPAddr{IP: net.ParseIP(ip), Port: port}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip)})
 		_, onData, onEnd, onClose := c.callbacks()
-		c.h = v.h.Call("accept", id, onData, onEnd, onClose)
+		c.h = v.h.Call("accept", id, onData, onEnd, onClose, true)
 		pipeTCP(c, to.conn)
 	}
 }

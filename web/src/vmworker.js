@@ -20,8 +20,15 @@ import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
 import { openVolume, saveVolume } from "./volumes.js";
 import { HOST, PORT, UDP } from "../../wasmkernel/host/flows.mjs";
+import { SPARE } from "../../wasmkernel/host/tcpip.mjs";
 
-const post = (m, transfer) => self.postMessage(m, transfer || []);
+// What this worker says goes to the one that runs vm.js: the tab, or the
+// shared worker of the control plane through a port of its own ("port"
+// below), which the tab would only pass on. The tab still starts the layer
+// workers (toTab).
+let direct = null;
+const toTab = (m, transfer) => self.postMessage(m, transfer || []);
+const post = (m, transfer) => (direct ? direct.postMessage({ m }, transfer || []) : toTab(m, transfer));
 // The images of older versions: linux/386, for an x86 emulator.
 for (const name of ["tabernetes-images", "tabernetes-configs"]) caches.delete(name).catch(() => {});
 
@@ -81,12 +88,12 @@ function layerWorker() {
     terminate() {
       layerWorkers.delete(id);
       port1.close();
-      post({ type: "layerEnd", id });
+      toTab({ type: "layerEnd", id });
     },
   };
   port1.onmessage = (e) => w.onmessage?.(e);
   layerWorkers.set(id, w);
-  post({ type: "layerWorker", id, port: port2 }, [port2]);
+  toTab({ type: "layerWorker", id, port: port2 }, [port2]);
   return w;
 }
 
@@ -335,13 +342,23 @@ async function add(c) {
 
 // wire passes the events of a TCP connection of the network to the
 // page: connect, data, eof (the pod sent a FIN) and close (it is gone).
-function wire(id, c) {
+// A reader that says how much it has read (the message "read"; Go does,
+// vmconn.go) holds the pod back: with CONN_HIGH bytes on their way, the
+// window of the pod is closed until CONN_LOW are left. A pod writes a
+// hundred times faster than kubectl takes it through its two TLS
+// connections, and what waits would fill the memory of Go.
+const CONN_HIGH = 2 << 20, CONN_LOW = 1 << 20;
+const readers = new Map(); // id of a connection -> {flow, unread, held}
+function wire(id, c, flow = false) {
   conns.set(id, c);
+  const r = { flow, unread: 0, held: false };
+  readers.set(id, r);
   // The network hands over one TCP segment (up to 64 KiB) at a time. Each message costs the tab, the shared worker and Go a wake-up,
   // so the segments of one run of the kernel go out as one message.
   let parts = [], size = 0;
   const flush = () => {
     if (!size) return;
+    // one segment: its frame goes on as it is, nobody else has it (tcpip.mjs)
     const data = parts.length === 1 ? parts[0] : new Uint8Array(size);
     if (parts.length > 1) { let o = 0; for (const p of parts) { data.set(p, o); o += p.length; } }
     parts = []; size = 0;
@@ -350,18 +367,32 @@ function wire(id, c) {
   c.on("connect", () => post({ type: "conn", id, event: "connect" }));
   c.on("data", (d) => {
     if (!size) queueMicrotask(flush);
-    parts.push(d.slice());
+    parts.push(d);
     size += d.length;
+    if (!r.flow) return;
+    r.unread += d.length;
+    if (!r.held && r.unread > CONN_HIGH) { r.held = true; c.pause(); }
   });
   // the pod closed its side
   c.on("shutdown", () => { flush(); post({ type: "conn", id, event: "eof" }); });
   // the pod reset the connection
-  c.on("close", () => { flush(); conns.delete(id); post({ type: "conn", id, event: "close" }); });
+  c.on("close", () => { flush(); unwire(id); post({ type: "conn", id, event: "close" }); });
+}
+function unwire(id) {
+  conns.delete(id);
+  readers.delete(id);
+}
+// the reader of a connection has read n bytes
+function took(id, n) {
+  const r = readers.get(id);
+  if (!r) return;
+  r.unread -= n;
+  if (r.held && r.unread < CONN_LOW) { r.held = false; conns.get(id)?.resume(); }
 }
 
-function connect(id, port) {
+function connect(id, port, flow) {
   if (!vm) { post({ type: "conn", id, event: "close" }); return; }
-  wire(id, vm.connect(port));
+  wire(id, vm.connect(port), flow);
 }
 
 const ip4 = (s) => new Uint8Array(s.split(".").map(Number));
@@ -428,10 +459,61 @@ function clusterNetwork(net, m) {
 // link opens the way to the worker of another pod: the port carries IP
 // packets of the two kernels (wasmkernel/host/flows.mjs), and vm.js has given
 // its other end to that worker.
+//
+// A message costs both threads some 40 us, more than the kernel needs for a
+// packet of 64 KiB. So a kernel in a large transfer sends the packets of a
+// run (until it gives the thread away: defer) in one message, or every
+// LINK_BATCH bytes. A large transfer: the run before sent and got more than
+// LINK_BULK bytes, and it goes on while a run moves more than LINK_SMALL.
+// Every other packet goes at once: a request or its answer that waits for
+// the end of the run costs 10 % of the time of a small request, because
+// the two kernels then work one after the other.
+// A message is {f: buffers of the frames, n: their lengths, s: spare
+// buffers}: the buffer of a large frame is used again (tcpip.mjs, frame),
+// so the side that got more of them than it sent hands them back.
+const LINK_BATCH = 256 << 10, LINK_SPARES = 64, LINK_BULK = 96 << 10, LINK_SMALL = 16 << 10;
 const links = new Map(); // number (vm.js) -> {port, send}
 function link(n, port) {
-  const send = (frame) => port.postMessage(frame.buffer, [frame.buffer]);
-  port.onmessage = ({ data }) => vm?.network.flows.receive(new Uint8Array(data), send);
+  let f = [], sizes = [], size = 0, owed = 0;
+  // The bytes that this run of the kernel sent and got, whether its end is asked for, and
+  // whether the run before was part of a large transfer.
+  let run = 0, got = 0, asked = false, busy = false;
+  const flush = () => {
+    if (!f.length) return;
+    const net = vm.network, s = owed > 0 ? net.spares.splice(-owed) : [];
+    owed -= s.length;
+    const m = { f, n: sizes, s };
+    f = [];
+    sizes = [];
+    size = 0;
+    port.postMessage(m, s.length ? m.f.concat(s) : m.f);
+  };
+  const endRun = () => {
+    busy = run + got > (busy ? LINK_SMALL : LINK_BULK);
+    run = got = 0;
+    asked = false;
+    flush();
+  };
+  const send = (frame) => {
+    if (!asked) { asked = true; vm.network.defer(endRun); }
+    if (frame.buffer.byteLength === SPARE && owed > -LINK_SPARES) owed--;
+    f.push(frame.buffer);
+    sizes.push(frame.length);
+    size += frame.length;
+    run += frame.length;
+    if (!busy || size >= LINK_BATCH) flush();
+  };
+  port.onmessage = ({ data: m }) => {
+    if (!vm) return;
+    const net = vm.network;
+    owed = Math.min(owed + m.s.length, LINK_SPARES);
+    for (const b of m.s) net.recycle(new Uint8Array(b));
+    for (let i = 0; i < m.f.length; i++) {
+      if (m.f[i].byteLength === SPARE && owed < LINK_SPARES) owed++;
+      got += m.n[i];
+      net.flows.receive(new Uint8Array(m.f[i], 0, m.n[i]), send);
+    }
+  };
   links.set(n, { port, send });
 }
 
@@ -535,7 +617,33 @@ function qname(q) {
   return name.join(".").toLowerCase();
 }
 
+// The messages of the direct port, in the order in which they were sent:
+// "after" names the message of the tab path (start or warm, with seq) that
+// was sent before the ones that follow, and they wait for it.
+let seen = 0;
+const held = [];
+function drain() {
+  while (held.length) {
+    const d = held[0];
+    if (d.after > seen) return;
+    held.shift();
+    if (d.m) receive(d.m);
+  }
+}
 self.onmessage = ({ data: m }) => {
+  if (m.type === "port") {
+    direct = m.port;
+    direct.onmessage = ({ data }) => {
+      if (held.length || data.after) { held.push(data); drain(); } else receive(data.m);
+    };
+    return;
+  }
+  if (m.seq) seen = m.seq;
+  receive(m);
+  drain();
+};
+
+function receive(m) {
   switch (m.type) {
     case "warm": warmUp(m); break;
     case "layers": m.port.onmessage = ({ data }) => unpackLayerFor(m.port, data, storage); break;
@@ -544,9 +652,9 @@ self.onmessage = ({ data: m }) => {
     case "config": gotConfig(m.config); break;
     case "command": command(m.line); break;
     case "add": add(m.container).catch((e) => post({ type: "error", i: m.container.index, message: String(e?.message || e) })); break;
-    case "connect": connect(m.id, m.port); break;
+    case "connect": connect(m.id, m.port, m.flow); break;
     // the answers to dial (clusterNetwork)
-    case "accept": conns.get(m.id)?.accept(); break;
+    case "accept": { const r = readers.get(m.id); if (r) r.flow = !!m.flow; conns.get(m.id)?.accept(); break; }
     case "answer": answered(m.id)?.accept(); break;
     case "refuse": answered(m.id)?.reset(m.noHost ? HOST : PORT); break;
     case "drop": answered(m.id)?.drop(); break;
@@ -558,10 +666,11 @@ self.onmessage = ({ data: m }) => {
     // the pod stops: the persistent volumes go back first
     case "flush": (vm ? vm.sync() : Promise.resolve()).catch((e) => console.warn("tabernetes: writing back the volumes:", e)).finally(() => post({ type: "flushed" })); break;
     case "egress": setEgress(m.allowed); break;
-    case "write": conns.get(m.id)?.write(new Uint8Array(m.data)); break;
+    case "write": conns.get(m.id)?.write(m.data); break;
+    case "read": took(m.id, m.n); break;
     // a FIN to the pod; it may still send
     case "end": conns.get(m.id)?.close(); break;
-    case "close": conns.get(m.id)?.close(); conns.delete(m.id); break;
+    case "close": conns.get(m.id)?.close(); unwire(m.id); break;
     case "dns": { const r = dnsWaits.get(m.id); if (r) { dnsWaits.delete(m.id); r(m.answer ? new Uint8Array(m.answer) : null); } break; }
   }
-};
+}

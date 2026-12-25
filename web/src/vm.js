@@ -132,7 +132,7 @@ export function takeWorker(url) {
 export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, initURL, registry, spawn, node }) {
   const abs = (u) => new URL(u, location.href).href;
   const files = { kernelURL: abs(kernelURL), cpuURL: abs(cpuURL), initURL: abs(initURL) };
-  const newWorker = () => (spawn || (node ? podWorker : takeWorker))(abs(workerURL));
+  const newWorker = () => (spawn ? spawn(abs(workerURL), true) : (node ? podWorker : takeWorker)(abs(workerURL)));
   // A spare worker boots the VM of the next pod ahead of time (vmworker.js
   // "warm"): it is made 2 s after a pod of this tab has started, and the
   // next pod takes it. That saves the start of the worker and the boot of
@@ -210,15 +210,32 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
       // Without, this is the tab: what follows waits for the start message.
       let order = spawn ? Promise.resolve(worker.postMessage(start)) : postStart(worker, start);
       const send = (m, transfer = []) => { order = order.then(() => worker.postMessage(m, transfer)); };
-      // A TCP connection: write(data), end() sends a FIN, close() ends it.
-      const conn = (id) => ({
-        write(data) {
-          const b = data.slice();
+      // A TCP connection: write(data), end() sends a FIN, close() ends it,
+      // read(n) tells that n bytes of onData are read (for a connection with
+      // flow: the pod waits for a reader that falls behind). What Go writes
+      // in one run goes to the worker as one message: each one costs the
+      // worker a wake-up. owned: the caller does not use data again.
+      const conn = (id) => {
+        let parts = [], size = 0;
+        const flush = () => {
+          if (!size) return;
+          const b = parts.length === 1 ? parts[0] : new Uint8Array(size);
+          if (parts.length > 1) { let o = 0; for (const p of parts) { b.set(p, o); o += p.length; } }
+          parts = []; size = 0;
           send({ type: "write", id, data: b }, [b.buffer]);
-        },
-        end() { if (conns.has(id)) send({ type: "end", id }); },
-        close() { if (conns.delete(id)) send({ type: "close", id }); },
-      });
+        };
+        return {
+          write(data, owned) {
+            if (!data.length) return;
+            if (!size) queueMicrotask(flush);
+            parts.push(owned ? data : data.slice());
+            size += data.length;
+          },
+          read(n) { if (conns.has(id)) send({ type: "read", id, n }); },
+          end() { flush(); if (conns.has(id)) send({ type: "end", id }); },
+          close() { flush(); if (conns.delete(id)) send({ type: "close", id }); },
+        };
+      };
       // The ways to other pods: a MessageChannel from worker to worker, made
       // when the first packet goes there. A pod ends its links with it.
       const links = new Map(); // the handle of the other pod -> number of the link
@@ -251,16 +268,17 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
         answer(id) { send({ type: "answer", id }); },
         // connect opens a TCP connection to port of the pod, from the
         // gateway. onEnd: the pod sent a FIN, onClose: the connection is gone.
-        connect(port, onConnect, onData, onEnd, onClose) {
+        // flow: the reader calls read() of the connection.
+        connect(port, onConnect, onData, onEnd, onClose, flow = false) {
           const id = next++;
           conns.set(id, { onConnect, onData, onEnd, onClose });
-          send({ type: "connect", id, port });
+          send({ type: "connect", id, port, flow });
           return conn(id);
         },
         // accept completes a connection that the pod opened (on.dial).
-        accept(id, onData, onEnd, onClose) {
+        accept(id, onData, onEnd, onClose, flow = false) {
           conns.set(id, { onConnect() {}, onData, onEnd, onClose });
-          send({ type: "accept", id });
+          send({ type: "accept", id, flow });
           return conn(id);
         },
         // refuse resets it, as a host where nothing listens (an ICMP error for
