@@ -30,7 +30,7 @@ const CMDLINE = "console=hvc0 quiet loglevel=3"
   + ' sysctl.net.ipv4.tcp_rmem="4096 131072 6291456" sysctl.net.ipv4.tcp_wmem="4096 16384 4194304"';
 const DEFAULT_MEMORY = 256 * 2 ** 20;
 // where init expects things in the root of the machine
-const CONFIG = ".tabernetes/config.json", CONTAINERS = ".tabernetes/c", VOLUMES = ".tabernetes/v", ADD = ".tabernetes/add";
+const CONFIG = ".tabernetes/config.json", CONTAINERS = ".tabernetes/c", VOLUMES = ".tabernetes/v", ADD = ".tabernetes/add", UPDATE = ".tabernetes/update";
 
 // init runs programs for connections to this port (session.mjs)
 const EXEC_PORT = 60250;
@@ -412,6 +412,22 @@ export class Machine {
     this.command(`add ${c.index} /${ADD}/${c.index}/ctr.json`);
   }
 
+  /**
+   * Replaces the files of a volume with files while the containers run. The top level of files has
+   * directories whose names start with ".." and links into them: init adds the directories, then
+   * points the links to them, one rename each, and removes what the volume has of both and files
+   * does not. So a program sees the old files or the new ones.
+   * @param {string} name
+   * @param {Object<string, object>} files path -> FileSpec
+   */
+  updateVolume(name, files) {
+    if (!this.volumes.has(name)) throw new Error(`the machine has no volume ${name}`);
+    const at = this.mounts.length;
+    this.mounts.push([filesIndex(new Map(Object.entries(files).map(([p, f]) => [p, fileEntry(f)])))]);
+    this.command(`mount index=${at} /${UPDATE}/${at}`);
+    this.command(`update ${at} /${UPDATE}/${at} /${VOLUMES}/${name}`);
+  }
+
   // ---- the line to init ----
 
   command(line) {
@@ -437,6 +453,7 @@ export class Machine {
         break;
       }
       case "log": c.options.onOutput?.(bytesOf(arg)); break;
+      case "updated": this.mounts[rest] = null; break; // init has unmounted it
       case "synced": for (const r of this.syncs.splice(0)) r(); break;
       case "warmed": this.warmed?.(); break;
       case "fail": this.onFail(rest); break;

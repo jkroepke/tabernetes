@@ -161,23 +161,27 @@ const hostsFile = (m) => m.hosts || `# Kubernetes-managed hosts file.\n127.0.0.1
 // storage of the browser (volumes.js).
 const volumeStore = { open: openVolume };
 function volumeSpecs(volumes) {
-  const stamp = `..${new Date().toISOString().replace(/[-:]/g, "_").replace("T", "_").replace("Z", "")}`;
   const specs = {};
   for (const [name, v] of Object.entries(volumes || {})) {
     if (v.pv) { specs[name] = { store: volumeStore, name: v.pv, group: v.fsGroup }; continue; }
     const spec = specs[name] = { group: v.fsGroup };
     if (v.medium === "Memory") Object.assign(spec, { tmpfs: true, size: v.sizeLimit });
-    if (!v.files) continue;
-    // with an fsGroup, the kubelet lets the group read them
-    const read = v.fsGroup === undefined ? 0 : 0o440;
-    spec.files = { [stamp]: { directory: true, gid: v.fsGroup }, "..data": { symlink: stamp } };
-    for (const f of v.files) {
-      spec.files[`${stamp}/${f.path}`] = { data: f.data, mode: f.mode | read, gid: v.fsGroup };
-      const top = f.path.split("/")[0];
-      spec.files[top] = { symlink: `..data/${top}` };
-    }
+    if (v.files) spec.files = atomicFiles(v);
   }
   return specs;
+}
+
+function atomicFiles({ files, fsGroup: gid }) {
+  const stamp = `..${new Date().toISOString().replace(/[-:]/g, "_").replace("T", "_").replace("Z", "")}`;
+  const out = { [stamp]: { directory: true, gid }, "..data": { symlink: stamp } };
+  // with an fsGroup, the kubelet lets the group read them
+  const read = gid === undefined ? 0 : 0o440;
+  for (const f of files) {
+    out[`${stamp}/${f.path}`] = { data: f.data, mode: f.mode | read, gid };
+    const top = f.path.split("/")[0];
+    out[top] = { symlink: `..data/${top}` };
+  }
+  return out;
 }
 
 // Go names a volume by its directory in the VM (volDir in podconfig.go).
@@ -654,6 +658,8 @@ function receive(m) {
     case "start": start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;
     case "config": gotConfig(m.config); break;
     case "command": command(m.line); break;
+    // a ConfigMap changed (k8s/tabernetes/volumes.go)
+    case "update": started.then(() => vm.updateVolume(m.name, atomicFiles(m.volume))); break;
     case "add": add(m.container).catch((e) => post({ type: "error", i: m.container.index, message: String(e?.message || e) })); break;
     case "connect": connect(m.id, m.port, m.flow); break;
     // the answers to dial (clusterNetwork)

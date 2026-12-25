@@ -28,12 +28,15 @@
 //   kill <n> <signal>  signal the entrypoint of container n (SIGKILL ends
 //                      all of its processes)
 //   add <n> <path>     add container n from a JSON file (kubectl debug)
+//   update <n> <from> <volume>
+//                      put the files of the mount <from> into a volume
 // init answers:
 //   started <n>        the entrypoint of container n runs
 //   error <n> <msg>    it did not start (before "exit <n> 128")
 //   exit <n> <code> [<base64>]
 //                      it ended; what it wrote into its termination log
 //   log <n> <base64>   output of a container that is not on the console
+//   updated <n>        the volume has them, and <from> is unmounted
 //   fail <msg>         the pod cannot run
 // The console (/dev/hvc0) is stdout and stderr of the container with "console"
 // (the first one), and the messages of the kernel.
@@ -1704,13 +1707,113 @@ static void sync_volumes(void) {
   }
 }
 
+// each_entry calls f for the entries of the directory at until it fails.
+static int each_entry(int at, int (*f)(int at, const char *name, void *arg), void *arg) {
+  int fd = openat(at, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC), rc = 0;
+  DIR *d = fd < 0 ? NULL : fdopendir(fd);
+  if (!d) {
+    if (fd >= 0) close(fd);
+    return -1;
+  }
+  for (struct dirent *e; !rc && (e = readdir(d));)
+    if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) rc = f(at, e->d_name, arg);
+  closedir(d);
+  return rc;
+}
+
+static int open_dir(int at, const char *name) { return openat(at, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); }
+
+static int remove_entry(int at, const char *name, void *arg) {
+  if (unlinkat(at, name, 0) == 0) return 0;
+  int d = open_dir(at, name);
+  if (d < 0) return -1;
+  each_entry(d, remove_entry, arg);
+  close(d);
+  return unlinkat(at, name, AT_REMOVEDIR);
+}
+
+// copy_entry copies the file or directory name to the directory *to, with its
+// mode and its owner.
+static int copy_entry(int at, const char *name, void *to) {
+  int dir = *(int *)to, in, out, rc = 0;
+  struct stat st;
+  if (fstatat(at, name, &st, AT_SYMLINK_NOFOLLOW) < 0) return -1;
+  if (S_ISDIR(st.st_mode)) {
+    if (mkdirat(dir, name, 0700) < 0) return -1;
+    in = open_dir(at, name);
+    out = open_dir(dir, name);
+    if (in < 0 || out < 0 || each_entry(in, copy_entry, &out) < 0) rc = -1;
+  } else {
+    char b[4096];
+    ssize_t n = -1;
+    in = openat(at, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    out = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    while (in >= 0 && out >= 0 && (n = read(in, b, sizeof(b))) > 0)
+      if (write(out, b, n) != n) break;
+    if (n != 0) rc = -1;
+  }
+  if (!rc && (fchown(out, st.st_uid, st.st_gid) < 0 || fchmod(out, st.st_mode & 07777) < 0)) rc = -1;
+  int e = errno;
+  if (in >= 0) close(in);
+  if (out >= 0) close(out);
+  errno = e;
+  return rc;
+}
+
+static int copy_dir(int at, const char *name, void *to) {
+  struct stat st;
+  if (fstatat(at, name, &st, AT_SYMLINK_NOFOLLOW) < 0) return -1;
+  return S_ISDIR(st.st_mode) ? copy_entry(at, name, to) : 0;
+}
+
+// copy_link points the link name in the directory *to where the one here points.
+static int copy_link(int at, const char *name, void *to) {
+  static const char tmp[] = "..data_tmp";
+  int dir = *(int *)to;
+  char want[4096], has[4096];
+  ssize_t n = readlinkat(at, name, want, sizeof(want) - 1);
+  if (n < 0) return errno == EINVAL ? 0 : -1; // no link
+  want[n] = 0;
+  if (readlinkat(dir, name, has, sizeof(has)) == n && !memcmp(want, has, n)) return 0;
+  unlinkat(dir, tmp, 0);
+  return symlinkat(want, dir, tmp) < 0 ? -1 : renameat(dir, tmp, dir, name);
+}
+
+// drop_old removes the link or the ..<stamp> directory name that the directory
+// *from does not have.
+static int drop_old(int at, const char *name, void *from) {
+  struct stat st;
+  if (fstatat(at, name, &st, AT_SYMLINK_NOFOLLOW) < 0) return -1;
+  if (!S_ISLNK(st.st_mode) && strncmp(name, "..", 2)) return 0;
+  if (faccessat(*(int *)from, name, F_OK, AT_SYMLINK_NOFOLLOW) < 0) remove_entry(at, name, NULL);
+  return 0;
+}
+
+// update_volume brings the files of a ConfigMap up to date as the AtomicWriter
+// of the kubelet does it. The volume has a directory ..<stamp> with the files,
+// the link ..data to it, and a link through ..data for each file. from has a
+// new ..<stamp>: it is copied, then the rename of ..data switches all files at
+// once, then the links and directories that are not needed anymore go.
+static int update_volume(const char *from, const char *volume) {
+  int f = open(from, O_RDONLY | O_DIRECTORY | O_CLOEXEC), v = open(volume, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  int rc = f < 0 || v < 0 || each_entry(f, copy_dir, &v) < 0 || copy_link(f, "..data", &v) < 0 || each_entry(f, copy_link, &v) < 0 ? -1 : 0;
+  if (rc < 0) fail("update %s: %s", volume, errtext(errno));
+  else each_entry(v, drop_old, &f);
+  if (f >= 0) close(f);
+  if (v >= 0) close(v);
+  umount2(from, MNT_DETACH);
+  rmdir(from);
+  return rc;
+}
+
 // command runs a line of the page: "start <i>", "kill <i> <signal>", "add <i>
 // <path>" (kubectl debug: a container in a file), "mount <options> <path>"
-// (the image of that container), "sync" (the page writes the persistent
-// volumes back: tabfs hands the tree of a volume to the host at a sync).
+// (the image of that container), "update <i> <path> <volume>" (new files for a
+// ConfigMap), "sync" (the page writes the persistent volumes back: tabfs hands
+// the tree of a volume to the host at a sync).
 static void command(char *line) {
   int i, sig;
-  char path[512], options[128];
+  char path[512], volume[512], options[128];
   if (!strcmp(line, "sync")) {
     sync_volumes();
     report("synced");
@@ -1720,6 +1823,10 @@ static void command(char *line) {
     if (i >= 0 && i < nctrs) ctr_kill(ctrs[i], sig);
   } else if (sscanf(line, "mount %127s %511s", options, path) == 2) {
     if (mount_host(path, options) < 0) report("fail %s", err_msg);
+  } else if (sscanf(line, "update %d %511s %511s", &i, path, volume) == 3) {
+    // the containers go on with the old files
+    if (update_volume(path, volume) < 0) dprintf(console, "%s\n", err_msg);
+    report("updated %d", i);
   } else if (sscanf(line, "add %d %511s", &i, path) == 2 && i >= 0) {
     if (load_container(i, path) < 0) report("fail %s", err_msg);
   }

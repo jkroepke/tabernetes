@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall/js"
+	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -30,8 +31,7 @@ import (
 // secret, downwardAPI, projected (with the token of the service account)
 // and emptyDir. The page puts the files of the volumes into the root file
 // system of the VM (vmworker.js), and init binds them into the containers
-// (wasmkernel/init/init.c). The files are read once at the start of the pod: a
-// change of a ConfigMap does not reach a running pod.
+// (wasmkernel/init/init.c). volumes.go keeps the files up to date.
 
 // volDir is where the page puts the volume name in the VM.
 func volDir(name string) string { return "/.tabernetes/v/" + name }
@@ -99,29 +99,16 @@ func (tp *tabPod) configJS(cfg *podConfig) js.Value {
 		}
 	}
 	tp.mu.Unlock()
-	vols := map[string]any{}
+	vols, files := map[string]any{}, map[string][]vmFile{}
 	for name, v := range cfg.volumes {
-		m := map[string]any{"medium": v.medium}
-		if v.pv != "" {
-			m["pv"] = v.pv
-		}
-		if v.sizeLimit > 0 {
-			m["sizeLimit"] = v.sizeLimit
-		}
-		if v.fsGroup != nil {
-			m["fsGroup"] = int(*v.fsGroup)
-		}
+		vols[name] = v.js()
 		if v.files != nil {
-			files := make([]any, len(v.files))
-			for i, f := range v.files {
-				data := js.Global().Get("Uint8Array").New(len(f.data))
-				js.CopyBytesToJS(data, f.data)
-				files[i] = map[string]any{"path": f.path, "mode": int(f.mode), "data": data}
-			}
-			m["files"] = files
+			files[name] = v.files
 		}
-		vols[name] = m
 	}
+	tp.mu.Lock()
+	tp.files = files
+	tp.mu.Unlock()
 	return js.ValueOf(map[string]any{"containers": ctrs, "volumes": vols})
 }
 
@@ -544,8 +531,8 @@ func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error)
 }
 
 // keyFiles maps the keys of a ConfigMap or Secret to files: all of them,
-// or the items.
-func keyFiles(kind, name string, data map[string][]byte, items []corev1.KeyToPath, mode int32, optional bool) ([]vmFile, error) {
+// or the items. missing is the error of the kubelet for a key that is not there.
+func keyFiles(missing string, data map[string][]byte, items []corev1.KeyToPath, mode int32, optional bool) ([]vmFile, error) {
 	files := []vmFile{}
 	if len(items) == 0 {
 		keys := make([]string, 0, len(data))
@@ -564,12 +551,10 @@ func keyFiles(kind, name string, data map[string][]byte, items []corev1.KeyToPat
 			if optional {
 				continue
 			}
-			return nil, fmt.Errorf("configmap references non-existent config key: %s", it.Key)
+			return nil, fmt.Errorf("%s: %s", missing, it.Key)
 		}
 		files = append(files, vmFile{path: path.Clean(it.Path), mode: ptr.Deref(it.Mode, mode), data: d})
 	}
-	_ = kind
-	_ = name
 	return files, nil
 }
 
@@ -588,7 +573,7 @@ func (tp *tabPod) configMapFiles(ctx context.Context, name string, items []corev
 	for k, v := range cm.BinaryData {
 		data[k] = v
 	}
-	return keyFiles("configmap", name, data, items, mode, ptr.Deref(optional, false))
+	return keyFiles("configmap references non-existent config key", data, items, mode, ptr.Deref(optional, false))
 }
 
 func (tp *tabPod) secretFiles(ctx context.Context, name string, items []corev1.KeyToPath, optional *bool, mode int32) ([]vmFile, error) {
@@ -599,7 +584,7 @@ func (tp *tabPod) secretFiles(ctx context.Context, name string, items []corev1.K
 		}
 		return nil, notFound("secret", name, err)
 	}
-	return keyFiles("secret", name, s.Data, items, mode, ptr.Deref(optional, false))
+	return keyFiles("references non-existent secret key", s.Data, items, mode, ptr.Deref(optional, false))
 }
 
 func (tp *tabPod) downwardFiles(items []corev1.DownwardAPIVolumeFile, mode int32) ([]vmFile, error) {
@@ -638,11 +623,17 @@ func (tp *tabPod) tokenFile(ctx context.Context, p *corev1.ServiceAccountTokenPr
 	if p.Audience != "" {
 		req.Spec.Audiences = []string{p.Audience}
 	}
-	tr, err := tp.n.cs.CoreV1().ServiceAccounts(tp.namespace).CreateToken(ctx, sa, req, metav1.CreateOptions{})
+	token, err := tp.token(ctx, fmt.Sprint(p.Audience, " ", ptr.Deref(p.ExpirationSeconds, 0)), func(ctx context.Context) (string, time.Time, error) {
+		tr, err := tp.n.cs.CoreV1().ServiceAccounts(tp.namespace).CreateToken(ctx, sa, req, metav1.CreateOptions{})
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("failed to fetch token: %w", err)
+		}
+		return tr.Status.Token, tr.Status.ExpirationTimestamp.Time, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch token: %w", err)
+		return nil, err
 	}
 	// the kubelet writes the token readable by the owner only, unless the
 	// pod has an fsGroup
-	return []vmFile{{path: path.Clean(p.Path), mode: mode, data: []byte(tr.Status.Token)}}, nil
+	return []vmFile{{path: path.Clean(p.Path), mode: mode, data: []byte(token)}}, nil
 }

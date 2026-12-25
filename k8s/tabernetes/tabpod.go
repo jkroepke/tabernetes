@@ -142,6 +142,9 @@ type tabPod struct {
 	deleted bool        // the API object is about to go (terminate)
 	expiry  *time.Timer // activeDeadlineSeconds (lifecycle.go)
 	expires *int64
+	files   map[string][]vmFile // the volumes with files in the VM, by name (volumes.go)
+	tokens  map[string]podToken
+	refresh chan struct{}
 
 	// events of the VM and the probes for the loop of the pod (runVM)
 	evMu   sync.Mutex
@@ -167,6 +170,7 @@ func (n *tabNode) newPod(pod *corev1.Pod) *tabPod {
 		phase:         corev1.PodPending,
 		started:       metav1.Now(),
 		notify:        make(chan struct{}, 1),
+		refresh:       make(chan struct{}, 1),
 	}
 	if pod.Spec.HostNetwork {
 		tp.ip = n.ip

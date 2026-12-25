@@ -220,10 +220,20 @@ connects to it.
 The volumes (ConfigMap, Secret, downward API, projected with the token of the
 service account, emptyDir, PersistentVolumeClaim) are files in
 `/.tabernetes/v/<name>`, laid out like the kubelet writes them, and init binds
-them into the containers. The files of the first ones are read once when the
-pod starts, so a change of a ConfigMap does not reach a running pod. A pod
-that asks for another volume gets an `Unsupported` warning event and starts
-without it.
+them into the containers. A pod that asks for another volume gets an
+`Unsupported` warning event and starts without it.
+
+A changed ConfigMap or Secret reaches a running pod, and so do new labels and
+annotations (downward API) and a new token before the old one ends
+(`k8s/tabernetes/volumes.go`). As on a node, all files of a volume change at
+once, and environment variables and mounts with a `subPath` keep the old
+values. It takes well under a second, not up to a minute or two as with the
+kubelet:
+
+```sh
+kubectl create configmap demo --from-literal=greeting=hello
+kubectl patch configmap demo -p '{"data":{"greeting":"hi"}}'
+```
 
 ### PersistentVolumeClaims
 

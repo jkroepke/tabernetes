@@ -3,6 +3,7 @@
 //   INIT     the init of tabernetes
 //   IMAGES   directory with the images of test/pull.sh (busybox)
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -39,16 +40,16 @@ function exec(pod, container, ...cmd) {
 
 const SLEEP = ["sh", "-c", "echo pid $$; exec sleep 1000"];
 
-// a pod with the containers cs (args, and more fields of init's config), all of the busybox image;
-// before(pod) runs before "go"
-async function start(t, cs, conf = {}, before) {
+// a pod with the containers cs (args, and more fields of init's config), all of the busybox image,
+// and more files; before(pod) runs before "go"
+async function start(t, cs, conf = {}, { files = {}, before } = {}) {
   const kernel = { cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")) };
   const image = loadImage(path.join(env.IMAGES, "busybox"));
   const one = podConfig({ args: [] }), dir = (i) => `/.tabernetes/c/${i}`;
   const container = (c, i, root) => ({ name: `c${i}`, root, env: [PATH], cwd: "/", user: "", console: i === 0, ...c });
   let mounts;
   if (cs.length === 1) {
-    mounts = tabfsRoot(image, podFiles({ ...one, containers: [container(cs[0], 0, "/")], ...conf })).mounts;
+    mounts = tabfsRoot(image, { ...podFiles({ ...one, containers: [container(cs[0], 0, "/")], ...conf }), ...files }).mounts;
   } else {
     const all = { ...one, containers: cs.map((c, i) => container(c, i, dir(i))), fs: cs.map((_, i) => ({ path: dir(i), options: `index=${i + 1}` })), start: cs.map((_, i) => String(i)), ...conf };
     mounts = [[filesIndex(Object.fromEntries(Object.entries(podFiles(all)).map(([p, data]) => [p, { mode: modes.S_IFREG | 0o644, mtime: 0, data }])))],
@@ -66,6 +67,14 @@ async function start(t, cs, conf = {}, before) {
     mounts.push(tabfsRoot(image).mounts[0], [filesIndex({ "ctr.json": { mode: modes.S_IFREG | 0o644, mtime: 0, data: json } })]);
     for (const l of [`mount index=${at} ${dir(i)}`, `mount index=${at + 1} /.tabernetes/add/${i}`, `add ${i} /.tabernetes/add/${i}/ctr.json`, `start ${i}`]) pod.line.send(l);
     return pod.wait(`start of ${i}`, (l) => l === `started ${i}` || l.startsWith(`error ${i} `));
+  };
+  // new files for a volume, as updateVolume of ../api/machine.mjs sends them: a string is a file, {to} a link
+  pod.update = async (volume, files) => {
+    const at = mounts.length, entry = (f) => f === null ? { mode: modes.S_IFDIR | 0o755 }
+      : f.to ? { mode: modes.S_IFLNK | 0o777, target: f.to } : { mode: modes.S_IFREG | 0o440, uid: 5, gid: 6, data: f };
+    mounts.push([filesIndex(Object.fromEntries(Object.entries(files).map(([p, f]) => [p, { mtime: 0, ...entry(f) }])))]);
+    for (const l of [`mount index=${at} /.tabernetes/update/${at}`, `update ${at} /.tabernetes/update/${at} ${volume}`]) pod.line.send(l);
+    await pod.wait(`update ${at}`, (l) => l === `updated ${at}`);
   };
   return pod;
 }
@@ -99,7 +108,7 @@ test("warm starts a pod of its own and leaves the machine as it was", { skip, ti
   assert.ok(spare.stats.tabfs.reads > 0, "the program of the pod of warm comes from tabfs");
   // A machine with an image has no such program: warm runs it in init, and the pod starts after it
   // with its own address, route and mounts.
-  const pod = await start(t, [{ args: SLEEP }], {}, warm);
+  const pod = await start(t, [{ args: SLEEP }], {}, { before: warm });
   const r = await exec(pod, 0, "sh", "-c", "ip -4 addr show eth0 | grep -c inet; ip route | grep -c default; grep -c newroot /proc/mounts; ls -d /warm.d /warm 2>/dev/null | wc -l; echo pid $$");
   assert.equal(r.code, 0, JSON.stringify(r));
   assert.match(r.out, /^1\n1\n0\n0\npid \d+\n$/);
@@ -211,4 +220,20 @@ test("sysctls", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP, user: "1000" }], { sysctls: ["net.ipv4.ip_unprivileged_port_start=0", "net.ipv4.ping_group_range=0 2147483647", "net.ipv4.conf.lo.forwarding=1"] });
   assert.equal((await exec(pod, 0, "sh", "-c", "cd /proc/sys/net/ipv4; cat ip_unprivileged_port_start conf/lo/forwarding ping_group_range")).out, "0\n1\n0\t2147483647\n");
   assert.equal((await exec(pod, 0, "timeout", "0.2", "nc", "-l", "-p", "80")).code, 143);
+});
+
+test("the files of a volume change while the container runs", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP, mounts: [{ src: "/.tabernetes/v/conf", dst: "/conf", ro: true }] }], {}, { files: { ".tabernetes/v/conf/..0/a": "old" } });
+  const sh = async (c) => (await exec(pod, 0, "sh", "-c", c)).out;
+  const big = "0123456789abcde\n".repeat(1000);
+  await pod.update("/.tabernetes/v/conf", { "..1": null, "..data": { to: "..1" }, "..1/a": "one", "..1/dir/b": "two", a: { to: "..data/a" }, dir: { to: "..data/dir" } });
+  assert.equal(await sh("cd /conf; ls -A | xargs; cat a dir/b; stat -L -c ' %a %u %g' a"), "..1 ..data a dir\nonetwo 440 5 6\n");
+  // a program that has the old file open reads it to its end
+  const reader = exec(pod, 0, "sh", "-c", "exec 3< /conf/a; touch /tmp/open; while [ ! -e /tmp/go ]; do sleep 0.1; done; cat <&3; cat /conf/a");
+  await sh("while [ ! -e /tmp/open ]; do sleep 0.1; done");
+  await pod.update("/.tabernetes/v/conf", { "..2": null, "..data": { to: "..2" }, "..2/a": "new", "..2/c": big, a: { to: "..data/a" }, c: { to: "..data/c" } });
+  assert.equal(await sh("cd /conf; ls -A | xargs; readlink ..data; cat a; md5sum < c; ls /.tabernetes/update; grep -c tabernetes/update /proc/mounts"),
+    `..2 ..data a c\n..2\nnew${createHash("md5").update(big).digest("hex")}  -\n0\n`);
+  await sh("touch /tmp/go");
+  assert.equal((await reader).out, "onenew");
 });
