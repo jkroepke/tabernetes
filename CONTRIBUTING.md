@@ -68,7 +68,6 @@ See `git help commit`:
 * `wasmkernel/`: what runs a pod: the build of the kernel, the AArch64 CPU,
   the devices in JavaScript, `init`, the runtime API and their tests.
 * `node/`: the Docker node image and its agent.
-* `examples/`: example manifests.
 * `docs/`: the pages of the [wiki](https://github.com/jkroepke/tabernetes/wiki),
   published on every push to `main`.
 
