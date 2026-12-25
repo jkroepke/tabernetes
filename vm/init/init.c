@@ -44,6 +44,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <net/if.h>
 #include <net/route.h>
 #include <netinet/in.h>
@@ -58,9 +59,11 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -457,6 +460,8 @@ typedef struct {
   uid_t uid;
   gid_t gid;
   char *home;
+  gid_t groups[32]; // of /etc/group, as containerd adds them
+  int ngroups;
 } cred_t;
 
 // db_find returns the fields of the first line of a passwd or group file
@@ -485,6 +490,24 @@ static int db_find(const char *path, const char *key, int by_name_only, char *fi
   return 0;
 }
 
+// find_groups adds the groups of /etc/group that have the user as a member.
+static void find_groups(cred_t *cred, const char *user) {
+  char *data = read_file("/etc/group", NULL), *save;
+  for (char *line = data ? strtok_r(data, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+    char *id = strchr(line, ':');
+    id = id ? strchr(id + 1, ':') : NULL;
+    char *members = id ? strchr(id + 1, ':') : NULL, *m;
+    if (!members || cred->ngroups == 32) continue;
+    *members++ = 0;
+    while ((m = strsep(&members, ",")))
+      if (!strcmp(m, user)) {
+        cred->groups[cred->ngroups++] = atol(id + 1);
+        break;
+      }
+  }
+  free(data);
+}
+
 static int is_number(const char *s) {
   if (!*s) return 0;
   for (; *s; s++)
@@ -508,6 +531,7 @@ static int lookup_user(const char *spec, cred_t *cred) {
     uid = atol(f[2]);
     gid = atol(f[3]);
     home = xstrdup(f[5]);
+    find_groups(cred, xstrdup(f[0]));
   }
   if (uid < 0) return fail("unable to find user %s: no matching entries in passwd file", u);
   if (g) {
@@ -522,6 +546,16 @@ static int lookup_user(const char *spec, cred_t *cred) {
   cred->gid = gid;
   cred->home = home;
   return 0;
+}
+
+// own_stdio gives the user of the container its stdin, stdout and stderr, as
+// runc does: images link their log files to /dev/stderr, and a program that is
+// not root may open it again only if it owns it.
+static void own_stdio(uid_t uid) {
+  for (int i = 0; i < 3; i++) {
+    struct stat st;
+    if (fstat(i, &st) == 0 && st.st_uid != uid && !(S_ISCHR(st.st_mode) && st.st_rdev == makedev(1, 3))) (void)!fchown(i, uid, st.st_gid);
+  }
 }
 
 // ---- processes ----
@@ -844,7 +878,8 @@ static int proc_start(proc_t *p, ctr_t *c, char **argv, int tty, int with_stdin,
     }
     if (path) {
       const char *dir = c->cwd && *c->cwd ? c->cwd : "/";
-      if (cred.set && (setgid(cred.gid) < 0 || setuid(cred.uid) < 0)) {
+      if (cred.set) own_stdio(cred.uid);
+      if (cred.set && (setgroups(cred.ngroups, cred.groups) < 0 || setgid(cred.gid) < 0 || setuid(cred.uid) < 0)) {
         fail("%s", errtext(errno));
       } else if (chdir(dir) < 0) {
         fail("chdir to cwd (\"%s\") set in config.json failed: %s", dir, errtext(errno));
@@ -1716,6 +1751,28 @@ static const struct {
     {"tmpfs", "/dev/shm", "mode=1777"},
 };
 
+// What a node of a cluster has beside the mounts: containerd lets every user
+// bind the ports below 1024 and ping, the kubelet allows overcommit, and
+// elasticsearch wants more maps than the default of the kernel.
+static const char *const sysctls[][2] = {
+    {"/proc/sys/net/ipv4/ip_unprivileged_port_start", "0"},
+    {"/proc/sys/net/ipv4/ping_group_range", "0 2147483647"},
+    {"/proc/sys/vm/overcommit_memory", "1"},
+    {"/proc/sys/vm/max_map_count", "1048576"},
+};
+
+static void set_limits(void) {
+  for (size_t i = 0; i < sizeof(sysctls) / sizeof(sysctls[0]); i++) {
+    int fd = open(sysctls[i][0], O_WRONLY | O_CLOEXEC);
+    if (fd < 0) continue;
+    (void)!write(fd, sysctls[i][1], strlen(sysctls[i][1]));
+    close(fd);
+  }
+  // the kernel derives the limit of processes from the memory
+  setrlimit(RLIMIT_NOFILE, &(struct rlimit){1024, 524288});
+  setrlimit(RLIMIT_NPROC, &(struct rlimit){RLIM_INFINITY, RLIM_INFINITY});
+}
+
 static int mount_dev_proc_sys(void) {
   for (size_t i = 0; i < sizeof(mounts) / sizeof(mounts[0]); i++) {
     mkdir(mounts[i].dir, 0755);
@@ -1733,6 +1790,7 @@ static int mount_dev_proc_sys(void) {
   (void)!symlink("/proc/self/fd/1", "/dev/stdout");
   (void)!symlink("/proc/self/fd/2", "/dev/stderr");
   chmod("/dev/console", 0666);
+  set_limits();
   return 0;
 }
 

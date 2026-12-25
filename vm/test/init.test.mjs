@@ -225,6 +225,16 @@ test("exec", { skip: !linux }, async (t) => {
   });
 });
 
+test("a user that is not root", { skip: !linux || process.getuid() !== 0 }, async (t) => {
+  // images link their log files to /dev/stderr and /dev/stdout
+  const vm = await start({ args: ["sh", "-c", "echo out >/dev/stdout; echo err >/dev/stderr; id -u"], user: "65534", console: false });
+  t.after(vm.stop);
+  await until(() => vm.lines.some((l) => l.startsWith("exit ")));
+  assert.ok(vm.lines.includes("exit 0 0"), vm.lines.join("\n"));
+  const out = vm.lines.filter((l) => l.startsWith("log 0 ")).map((l) => Buffer.from(l.split(" ")[2], "base64").toString());
+  assert.deepEqual(out.join("").trim().split("\n").toSorted(), ["65534", "err", "out"]);
+});
+
 test("attach", { skip: !linux }, async (t) => {
   const main = ["sh", "-c", "while read l; do echo got:$l; done; echo bye; exit 4"];
 

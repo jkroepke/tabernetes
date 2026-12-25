@@ -204,6 +204,22 @@ spec:
   await gone("multi");
 });
 
+check("a user that is not root", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: user}
+spec:
+  containers:
+  - name: main
+    image: busybox
+    securityContext: {runAsUser: 1000}
+    command: [sh, -c, "id -u; echo to-stdout >/dev/stdout; echo to-stderr >/dev/stderr; httpd -p 80 && echo port-80; sleep 3600"]
+`);
+  await until("kubectl logs user", (r) => /1000\s+to-stdout\s+to-stderr\s+port-80/.test(r.out), 30000);
+  await gone("user");
+});
+
 check("ConfigMap, Secret, env", async () => {
   await apply(`
 apiVersion: v1
