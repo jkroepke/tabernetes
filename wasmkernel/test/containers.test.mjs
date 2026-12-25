@@ -9,6 +9,7 @@ import test from "node:test";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { filesIndex, modes } from "../host/tabfs.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
+import { warmRoot } from "../api/machine.mjs";
 
 const env = process.env;
 const dist = env.WASMKERNEL_DIST ?? path.join(import.meta.dirname, "../dist");
@@ -38,8 +39,9 @@ function exec(pod, container, ...cmd) {
 
 const SLEEP = ["sh", "-c", "echo pid $$; exec sleep 1000"];
 
-// a pod with the containers cs (args, and more fields of init's config), all of the busybox image
-async function start(t, cs, conf = {}) {
+// a pod with the containers cs (args, and more fields of init's config), all of the busybox image;
+// before(pod) runs before "go"
+async function start(t, cs, conf = {}, before) {
   const kernel = { cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")) };
   const image = loadImage(path.join(env.IMAGES, "busybox"));
   const one = podConfig({ args: [] }), dir = (i) => `/.tabernetes/c/${i}`;
@@ -54,6 +56,7 @@ async function start(t, cs, conf = {}) {
   }
   const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), memory: 128 << 20, tabfs: { mounts } });
   t.after(() => pod.vm.halt());
+  if (before) await before(pod);
   await pod.go();
   for (let i = 0; i < cs.length; i++) await pod.wait(`started ${i}`, (l) => l === `started ${i}`);
   let next = cs.length;
@@ -82,6 +85,25 @@ async function ps(pod, i) {
     if (!all.some((l) => /; exec | \{sh\} /.test(l))) return all;
   }
 }
+
+// "warm" goes to a machine that the page throws away (exercise of ../api/machine.mjs): init starts a pod
+// of its own there, in a child, so that the kernel has run the code of a pod start before the first pod.
+test("warm starts a pod of its own and leaves the machine as it was", { skip, timeout: 60000 }, async (t) => {
+  const warm = async (pod) => { pod.line.send("warm"); await pod.wait("warmed", (l) => l === "warmed"); };
+  // the root that exercise gives the machine: the program of the pod is init itself, read from tabfs
+  const kernel = { cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")) };
+  const init = fs.readFileSync(env.INIT);
+  const spare = await startPod({ kernel, init, memory: 128 << 20, tabfs: { mounts: [warmRoot(init)] } });
+  t.after(() => spare.vm.halt());
+  await warm(spare);
+  assert.ok(spare.stats.tabfs.reads > 0, "the program of the pod of warm comes from tabfs");
+  // A machine with an image has no such program: warm runs it in init, and the pod starts after it
+  // with its own address, route and mounts.
+  const pod = await start(t, [{ args: SLEEP }], {}, warm);
+  const r = await exec(pod, 0, "sh", "-c", "ip -4 addr show eth0 | grep -c inet; ip route | grep -c default; grep -c newroot /proc/mounts; ls -d /warm.d /warm 2>/dev/null | wc -l; echo pid $$");
+  assert.equal(r.code, 0, JSON.stringify(r));
+  assert.match(r.out, /^1\n1\n0\n0\npid \d+\n$/);
+});
 
 test("a container has a PID namespace of its own", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: ["sh", "-c", "echo pid $$; trap 'echo term; exit 3' TERM; while :; do sleep 0.1; done"] }]);

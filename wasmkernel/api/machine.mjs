@@ -25,7 +25,7 @@ import { openVolume } from "./volume.mjs";
 // The console is /dev/hvc0. The clock of the kernel is performance.now().
 // The kernel sizes the largest buffer of a TCP socket by its memory, as if a machine of 256 MiB
 // were a node. A pod has the limits of a node with a few GiB: between two pods, sender and
-// receiver wait for each other less (wasmkernel/README.md, "Network: large transfers").
+// receiver wait for each other less (wasmkernel/AGENTS.md, "Network: large transfers").
 const CMDLINE = "console=hvc0 quiet loglevel=3"
   + ' sysctl.net.ipv4.tcp_rmem="4096 131072 6291456" sysctl.net.ipv4.tcp_wmem="4096 16384 4194304"';
 const DEFAULT_MEMORY = 256 * 2 ** 20;
@@ -524,6 +524,14 @@ export class Machine {
   }
 }
 
+/**
+ * The root file system of a machine that runs "warm": init starts a pod in it as "go" does, with
+ * itself as the program, so the kernel runs the code of a pod start before the first pod needs it.
+ * @param {Uint8Array} init
+ * @returns {Array} a mount for ../host/tabfs.mjs
+ */
+export const warmRoot = (init) => [filesIndex(new Map([["warm", file(init, 0o755)], ["warm.json", file("{}")]]))];
+
 // The CPU of the machine of exercise compiles a page after 300 jumps into it instead of 30000, so
 // its compiler and the code that it calls get warm too.
 const WARM_JIT_THRESHOLD = 300;
@@ -539,6 +547,7 @@ const WARM_JIT_THRESHOLD = 300;
  */
 export function exercise(modules, memory) {
   const m = new Machine({ modules, memory, jitThreshold: WARM_JIT_THRESHOLD });
+  m.mounts[0] = warmRoot(modules.init);
   let timer;
   const done = (async () => {
     try {

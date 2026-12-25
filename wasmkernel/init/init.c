@@ -48,13 +48,16 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <net/if.h>
 #include <net/route.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -62,17 +65,28 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/random.h>
 #include <sys/resource.h>
+#include <sys/sendfile.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/syscall.h>
+#include <sys/sysinfo.h>
 #include <sys/sysmacros.h>
 #include <sys/time.h>
+#include <sys/uio.h>
+#include <sys/un.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -1858,6 +1872,12 @@ static void loop(void) {
 // by all pods of a tab: the first pod of a tab ran on slow code. The work
 // here is what the start of a program does: fork, exec, page faults, files,
 // pipes, TCP over loopback and a loop that the JIT of the CPU compiles.
+//
+// The browser also compiles a function of the kernel only when it is first
+// called, on the thread of the pod: what no VM of the tab ran before, the
+// first pod pays for (22 of the 300 ms of a first nginx pod, 580 functions).
+// So warm also starts a pod (warm_pod), and its program makes the system
+// calls of shells and servers (warm_calls).
 
 #ifndef WARM_CHILDREN
 #define WARM_CHILDREN 2
@@ -1881,6 +1901,196 @@ static int cmp_u32(const void *a, const void *b) {
   return x < y ? -1 : x > y;
 }
 
+#define WARM_DIR "/warm.d"
+// a script that this program runs: main ends at once when it is its interpreter
+#define WARM_SCRIPT WARM_DIR "/x"
+
+static void warm_handler(int sig) { (void)sig; }
+
+static void *warm_thread(void *arg) {
+  syscall(SYS_futex, arg, 1 /* FUTEX_WAKE */, 1, NULL, NULL, 0);
+  return arg;
+}
+
+// warm_calls makes the system calls that a shell and a server make and the
+// rest of warm_child does not: each one is code of the kernel that the
+// browser compiles at its first call. buf has 64 KiB.
+static uint32_t warm_calls(char *buf) {
+  uint32_t sum = 0;
+  int one = 1;
+  char name[256];
+  struct utsname un;
+  struct sysinfo si;
+  struct statfs sf;
+  struct stat st;
+  uname(&un);
+  sysinfo(&si);
+  statfs("/", &sf);
+  sum += getuid() + geteuid() + getgid() + getegid() + getppid() + gettid();
+  if (getcwd(name, sizeof(name))) sum += name[0];
+  if (getrandom(name, 16, 0) > 0) sum += name[0];
+  umask(umask(022));
+  prctl(PR_SET_NAME, "warm");
+  syscall(SYS_brk, 0);
+  sum += access("/proc/self/exe", X_OK) + faccessat(AT_FDCWD, "/", R_OK, AT_EACCESS);
+  sum += readlink("/proc/self/fd/1", name, sizeof(name));
+  int root = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC), null = open("/dev/null", O_RDWR | O_CLOEXEC);
+  if (root >= 0) {
+    int copy = fcntl(root, F_DUPFD_CLOEXEC, 10);
+    sum += fchdir(root);
+    if (copy >= 0) close(copy);
+    close(root);
+  }
+  if (null >= 0) {
+    sum += write(null, buf, 1) + read(null, buf, 1) + lseek(null, 0, SEEK_CUR);
+    close(null);
+  }
+  // memory that processes share
+  char *shared = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (shared != MAP_FAILED) {
+    shared[0] = shared[4096] = 1;
+    munmap(shared, 8192);
+  }
+  DIR *d = opendir("/");
+  if (d) {
+    while (readdir(d)) sum++;
+    closedir(d);
+  }
+  // a file: written in pieces, read at a place, mapped, renamed, with new attributes
+  mkdir(WARM_DIR, 0700);
+  int fd = open(WARM_DIR "/a", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (fd >= 0) {
+    struct iovec iov[2] = {{buf, 4096}, {buf + 4096, 4096}};
+    sum += writev(fd, iov, 2) + pwrite(fd, buf, 4096, 8192) + pread(fd, buf, 4096, 4096);
+    fchmod(fd, 0644);
+    sum += fchown(fd, 0, 0);
+    futimens(fd, NULL);
+    fsetxattr(fd, "user.warm", "1", 1, 0);
+    fgetxattr(fd, "user.warm", name, sizeof(name));
+    posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+    fstat(fd, &st);
+    sum += chown(WARM_DIR "/a", 0, 0);
+    char *map = mmap(NULL, 12288, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (map != MAP_FAILED) {
+      for (int i = 0; i < 12288; i += 512) sum += map[i];
+      if (mprotect(map, 4096, PROT_READ | PROT_WRITE) == 0) map[0] = 1;
+      munmap(map, 12288);
+    }
+    rename(WARM_DIR "/a", WARM_DIR "/b");
+  }
+  // a signal with a handler
+  struct sigaction sa = {.sa_handler = warm_handler};
+  stack_t ss = {.ss_sp = buf + 32768, .ss_size = 32768}, off = {.ss_flags = SS_DISABLE};
+  sigaltstack(&ss, NULL);
+  sigaction(SIGUSR1, &sa, NULL);
+  kill(getpid(), SIGUSR1);
+  sigaltstack(&off, NULL);
+  signal(SIGUSR1, SIG_DFL);
+  // what a server waits with: poll, epoll, an eventfd, UNIX sockets
+  int ev = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK), ep = epoll_create1(EPOLL_CLOEXEC), sp[2], pp[2];
+  if (pipe2(pp, O_CLOEXEC) == 0) {
+    struct pollfd pf[2] = {{.fd = pp[0], .events = POLLIN}, {.fd = 1, .events = POLLOUT}};
+    sum += write(pp[1], buf, 1) + poll(pf, 2, 0);
+    ioctl(pp[0], FIONREAD, &one);
+    close(pp[0]);
+    close(pp[1]);
+    one = 1;
+  }
+  if (ev >= 0 && ep >= 0 && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sp) == 0) {
+    struct epoll_event e = {.events = EPOLLIN, .data.fd = sp[0]}, got[4];
+    epoll_ctl(ep, EPOLL_CTL_ADD, sp[0], &e);
+    e.data.fd = ev;
+    epoll_ctl(ep, EPOLL_CTL_ADD, ev, &e);
+    sum += write(sp[1], buf, 100) + eventfd_write(ev, 1);
+    sum += epoll_wait(ep, got, 4, 0);
+    struct pollfd pf[2] = {{.fd = sp[0], .events = POLLIN}, {.fd = ev, .events = POLLIN}};
+    sum += poll(pf, 2, 0);
+    sum += recv(sp[0], buf, 100, 0);
+    epoll_ctl(ep, EPOLL_CTL_DEL, sp[0], NULL);
+    close(sp[0]);
+    close(sp[1]);
+  }
+  if (ev >= 0) close(ev);
+  if (ep >= 0) close(ep);
+  struct sockaddr_un ua = {.sun_family = AF_UNIX, .sun_path = WARM_DIR "/s"};
+  int ul = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0), uc = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (ul >= 0 && uc >= 0 && bind(ul, (struct sockaddr *)&ua, sizeof(ua)) == 0 && listen(ul, 1) == 0 && connect(uc, (struct sockaddr *)&ua, sizeof(ua)) == 0) {
+    int us = accept4(ul, NULL, NULL, SOCK_CLOEXEC);
+    if (us >= 0) close(us);
+  }
+  if (ul >= 0) close(ul);
+  if (uc >= 0) close(uc);
+  // TCP as a server has it: options, a file sent with sendfile, a socket for IPv6; and UDP
+  int l = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  socklen_t alen = sizeof(a);
+  if (l >= 0) setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+  if (l >= 0 && bind(l, (struct sockaddr *)&a, sizeof(a)) == 0 && listen(l, 1) == 0 && getsockname(l, (struct sockaddr *)&a, &alen) == 0) {
+    int c = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (c >= 0 && connect(c, (struct sockaddr *)&a, sizeof(a)) == 0) {
+      struct pollfd pl = {.fd = l, .events = POLLIN};
+      sum += poll(&pl, 1, 0);
+      int s = accept4(l, NULL, NULL, SOCK_CLOEXEC);
+      if (s >= 0) {
+        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+        off_t at = 0;
+        struct iovec iov[2] = {{buf, 100}, {buf + 100, 100}};
+        if (fd >= 0) sum += sendfile(s, fd, &at, 8192);
+        sum += writev(s, iov, 2);
+        shutdown(s, SHUT_WR);
+        while (recv(c, buf, 4096, 0) > 0) sum++;
+        close(s);
+      }
+    }
+    if (c >= 0) close(c);
+  }
+  if (l >= 0) close(l);
+  int s6 = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (s6 >= 0) {
+    struct sockaddr_in6 a6 = {.sin6_family = AF_INET6};
+    setsockopt(s6, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one));
+    if (bind(s6, (struct sockaddr *)&a6, sizeof(a6)) == 0) listen(s6, 1);
+    close(s6);
+  }
+  int u = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (u >= 0) {
+    a.sin_port = htons(9);
+    sum += sendto(u, "", 1, 0, (struct sockaddr *)&a, sizeof(a));
+    close(u);
+  }
+  // a thread
+  pthread_t t;
+  uint32_t word = 0;
+  if (pthread_create(&t, NULL, warm_thread, &word) == 0) pthread_join(t, NULL);
+  // a process that gives up root, as most servers do
+  pid_t user = fork();
+  if (user == 0) {
+    gid_t gid = 65534;
+    _exit(setgroups(1, &gid) < 0 || setgid(gid) < 0 || setuid(65534) < 0);
+  }
+  if (user > 0) waitpid(user, NULL, 0);
+  // a script: the kernel starts its interpreter
+  int x = open(WARM_SCRIPT, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0700);
+  if (x >= 0) {
+    sum += write(x, "#!/proc/self/exe\n", 17);
+    close(x);
+    pid_t pid = fork();
+    if (pid == 0) {
+      char *argv[] = {"x", NULL}, *envp[] = {NULL};
+      execve(WARM_SCRIPT, argv, envp);
+      _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+  }
+  if (fd >= 0) close(fd);
+  unlink(WARM_SCRIPT);
+  unlink(WARM_DIR "/s");
+  unlink(WARM_DIR "/b");
+  rmdir(WARM_DIR);
+  return sum;
+}
+
 // warm_child is the program that warm starts, as /init with the name "warm".
 static int warm_child(void) {
   // memory: page faults, then loops over it
@@ -1902,8 +2112,20 @@ static int warm_child(void) {
     int l = snprintf(line, sizeof(line), "%d %s %08x %lld\n", i, "warm", sum + i, (long long)i * 1000003);
     sum += strlen(line) + (memchr(line, '\n', l) != NULL) + strtol(line, NULL, 10);
   }
+  // numbers with a point: the CPU has code of its own for them
+  volatile double f = 1.5;
+  volatile float g = 0.25f;
+  for (int i = 1; i < 2000; i++) {
+    f = f * 1.0001 + (double)i / 3.0 - g;
+    g = (float)f * 0.5f + (float)(i & 7);
+    if (f > 1e6) f = (double)(long)(f / 1024.0);
+    sum += (uint32_t)f + (uint32_t)(int)g;
+  }
+  snprintf(line, sizeof(line), "%.3f %g", f, (double)g);
+  sum += (uint32_t)strtod(line, NULL);
   // files of the kernel and of the initramfs
-  static const char *const files[] = {"/proc/self/status", "/proc/self/maps", "/proc/meminfo", "/proc/stat", "/proc/mounts", "/init"};
+  static const char *const files[] = {"/proc/self/status", "/proc/self/maps", "/proc/meminfo", "/proc/stat", "/proc/mounts", "/proc/filesystems",
+                                      "/proc/sys/kernel/osrelease", "/sys/devices/system/cpu/online", "/init"};
   for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
     size_t len;
     char *b = read_file(files[i], &len);
@@ -1941,21 +2163,9 @@ static int warm_child(void) {
     if (c >= 0) close(c);
   }
   if (l >= 0) close(l);
+  sum += warm_calls(buf);
   munmap(m, n);
   return sum == 0;
-}
-
-static void warm(void) {
-  for (int i = 0; i < WARM_CHILDREN; i++) {
-    pid_t pid = fork();
-    if (pid == 0) {
-      char *argv[] = {"warm", NULL}, *envp[] = {NULL};
-      execve("/init", argv, envp);
-      _exit(127);
-    }
-    if (pid > 0) waitpid(pid, NULL, 0);
-  }
-  report("warmed");
 }
 
 // ---- stage 0 ----
@@ -2119,6 +2329,91 @@ out:
   return rc;
 }
 
+// What the network of the page has by default: an address for the first packet of warm_pod.
+#define WARM_IP "192.168.86.100"
+#define WARM_GATEWAY "192.168.86.1"
+
+// warm_root is the child of warm_pod: it does what stage0, setup_pod and the
+// child of proc_start do for a pod with one container, with mounts of its own,
+// and ends as the program of warm_child.
+static void warm_root(void) {
+  if (unshare(CLONE_NEWNS) < 0) _exit(1);
+  // The root is tabfs when the page gave this machine one (the program "warm"
+  // is in it then), else a tmpfs.
+  if (mount(ROOT_TAG, NEW_ROOT, "tabfs", 0, "index=0") < 0 && mount("tmpfs", NEW_ROOT, "tmpfs", 0, NULL) < 0) _exit(1);
+  free(read_file(NEW_ROOT "/warm.json", NULL));
+  // the address, the first packet and its answer; then the machine has no address again
+  err_msg[0] = 0;
+  int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (setup_network(WARM_IP, WARM_GATEWAY) == 0 && s >= 0) {
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(9)};
+    struct pollfd pf = {.fd = s, .events = POLLIN};
+    char hostname[65];
+    inet_aton(WARM_GATEWAY, &to.sin_addr);
+    if (connect(s, (struct sockaddr *)&to, sizeof(to)) == 0 && send(s, "", 1, 0) == 1) poll(&pf, 1, 50);
+    struct rtentry rt = {0};
+    sockaddr_in_set(&rt.rt_dst, INADDR_ANY);
+    sockaddr_in_set(&rt.rt_gateway, to.sin_addr.s_addr);
+    sockaddr_in_set(&rt.rt_genmask, INADDR_ANY);
+    rt.rt_flags = RTF_UP | RTF_GATEWAY;
+    ioctl(s, SIOCDELRT, &rt);
+    if_addr(s, "eth0", SIOCSIFADDR, INADDR_ANY);
+    if (gethostname(hostname, sizeof(hostname)) == 0 && sethostname("warm", 4) == 0) (void)!sethostname(hostname, strlen(hostname));
+  }
+  if (s >= 0) close(s);
+  err_msg[0] = 0;
+  static const char *const moves[] = {"/dev", "/proc", "/sys"};
+  for (size_t i = 0; i < sizeof(moves) / sizeof(moves[0]); i++) {
+    char dir[64];
+    snprintf(dir, sizeof(dir), NEW_ROOT "%s", moves[i]);
+    mkdir(dir, 0755);
+    if (mount(moves[i], dir, NULL, MS_MOVE, NULL) < 0) _exit(1);
+  }
+  if (chdir(NEW_ROOT) < 0 || mount(".", "/", NULL, MS_MOVE, NULL) < 0 || chroot(".") < 0 || chdir("/") < 0) _exit(1);
+  // as mntns_enter: the /proc of the PID namespace
+  if (umount2("/proc", MNT_DETACH) < 0 || mount("proc", "/proc", "proc", 0, NULL) < 0) _exit(1);
+  int out = open("/dev/console", O_WRONLY | O_CLOEXEC), null = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  setsid();
+  if (null >= 0) dup2(null, 0);
+  if (out >= 0) dup2(out, 1), dup2(out, 2);
+  char *argv[] = {"warm", NULL}, *envp[] = {NULL};
+  execve("/warm", argv, envp);
+  _exit(warm_child());
+}
+
+// warm_pod starts a pod as "go" does, in a child: init stays as it is.
+static void warm_pod(void) {
+  // as pidns_enter and pidns_leave
+  int own = open("/proc/self/ns/pid", O_RDONLY | O_CLOEXEC);
+  if (own < 0) return;
+  int isolated = unshare(CLONE_NEWPID) == 0;
+  pid_t pid = fork();
+  if (pid == 0) warm_root();
+  if (isolated) (void)setns(own, CLONE_NEWPID);
+  close(own);
+  if (pid <= 0) return;
+  // as ns_open, for kubectl exec
+  char path[64];
+  snprintf(path, sizeof(path), "/proc/%d/ns/mnt", pid);
+  int ns = open(path, O_RDONLY | O_CLOEXEC);
+  if (ns >= 0) close(ns);
+  waitpid(pid, NULL, 0);
+}
+
+static void warm(void) {
+  for (int i = 0; i < WARM_CHILDREN; i++) {
+    pid_t pid = fork();
+    if (pid == 0) {
+      char *argv[] = {"warm", NULL}, *envp[] = {NULL};
+      execve("/init", argv, envp);
+      _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+  }
+  warm_pod();
+  report("warmed");
+}
+
 static int stage0(void) {
   if (mount_dev_proc_sys() < 0) return -1;
   int tty = open(CONTROL, O_RDWR | O_CLOEXEC);
@@ -2251,7 +2546,6 @@ static int start_exec_server(void) {
 }
 
 int main(int argc, char **argv) {
-  (void)argc;
   // SIGCHLD comes through a signalfd, the others are not for PID 1
   sigset_t set;
   sigemptyset(&set);
@@ -2269,6 +2563,7 @@ int main(int argc, char **argv) {
     control_in = 0; // the tests send the commands on stdin
     ok = 1;
   } else if (argv[0] && !strcmp(argv[0], "warm")) return warm_child();
+  else if (argc > 1 && !strcmp(argv[1], WARM_SCRIPT)) return 0;
   else if (getpid() == 1 && !strcmp(argv[0], "/init")) ok = stage0() == 0;
   else {
     control = open(CONTROL, O_RDWR | O_CLOEXEC);

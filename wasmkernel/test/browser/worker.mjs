@@ -1,6 +1,7 @@
 // The worker of the pods of the page (index.html): it has the image layers (OPFS, as tabernetes
 // keeps them) and runs the pods one after the other on the wasm kernel.
 import { startPod, podConfig, podFiles, tabfsRoot } from "../pod.mjs";
+import { warmRoot } from "../../api/machine.mjs";
 import { workloads } from "../workloads.mjs";
 
 // the layers of an image: fetched once into OPFS, then read like api/layers.mjs does
@@ -13,7 +14,7 @@ async function loadImage(name, read) {
     const id = l.digest.replace("sha256:", "");
     const entries = await (await fetch(`${base}${id}.tar.index.json`)).json();
     let layer;
-    const counted = (f) => (offset, dest) => { const t = performance.now(), n = f(offset, dest); stats.reads++; stats.bytes += n; stats.ms += performance.now() - t; return n; };
+    const counted = (f) => (offset, dest) => { const t = performance.now(), n = f(offset, dest), ms = performance.now() - t; stats.reads++; stats.bytes += n; stats.ms += ms; stats.log?.push(Math.round((performance.timeOrigin + t) * 10) / 10, Math.round(ms * 100) / 100); return n; };
     if (read === "memory") {
       const tar = new Uint8Array(await (await fetch(`${base}${id}.tar`)).arrayBuffer());
       layer = { read: async (offset, length) => tar.subarray(offset, offset + length), readInto: counted((offset, dest) => { dest.set(tar.subarray(offset, offset + dest.length)); return dest.length; }) };
@@ -52,10 +53,13 @@ onmessage = async ({ data: d }) => {
     const kernel = { cpu: d.cpu, vmlinux: d.vmlinux, jitConfig: d.jitConfig };
     if (d.smp) kernel.smp = { cpus: d.smp.cpus, kernel: d.smp.kernel, worker: () => new Worker(new URL("../../host/kernelworker.mjs", import.meta.url), { type: "module" }) };
     const make = () => startPod({ kernel, init, tabfs: tabfsRoot(image, extra), memory: d.memory });
+    // &heat=1: what the CPU does over time (../heat.mjs), of the last pod
+    const heat = d.heat ? (await import("../heat.mjs")).install() : null;
     let prewarm;
     if (d.prewarm) {
       const t = performance.now();
-      const pod = await make();
+      // as exercise of ../../api/machine.mjs: the root that the pod of "warm" starts in
+      const pod = await startPod({ kernel, init, tabfs: { mounts: [warmRoot(init)] }, memory: d.memory });
       pod.line.send("warm");
       await pod.wait("warmed", (l) => l === "warmed");
       prewarm = performance.now() - t;
@@ -65,16 +69,28 @@ onmessage = async ({ data: d }) => {
     const rounds = [];
     for (let i = 0; i < d.rounds; i++) {
       image.stats.reads = image.stats.bytes = image.stats.ms = 0;
+      // with &heat=1: when every read of a layer began and how long it took
+      if (heat) image.stats.log = [];
       const t0 = performance.now();
       const pod = await make();
       await pod.go();
       const r = { ready: pod.times.ready, started: pod.times.started };
       if (wl.http) await pod.http(wl.http);
+      else if (wl.until) {
+        const until = new RegExp(wl.until);
+        while (!until.test(pod.console())) {
+          if (pod.control.some((l) => l.startsWith("exit ") || l.startsWith("halt ")) || performance.now() - t0 > 900000) throw new Error(`${d.wl} failed: ${pod.control.at(-1)}\n${pod.console().slice(-2000)}`);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      }
       else {
         const exit = await pod.wait("exit", (l) => l.startsWith("exit 0 ") || l.startsWith("halt "), 600000);
         if (exit !== "exit 0 0" || !pod.console().includes("done")) throw new Error(`${d.wl} failed: ${exit}\n${pod.console().slice(-2000)}`);
       }
       r.done = performance.now() - pod.times.go;
+      // on the clock of the computer, for a recorder outside of the page
+      r.at = { boot: performance.timeOrigin + t0, go: performance.timeOrigin + pod.times.go, done: performance.timeOrigin + performance.now() };
+      if (heat) { r.heat = heat.finish(); r.heat.reads = image.stats.log; }
       if (!wl.http) r.console = pod.console();
       r.stores = pod.stats.tabfs.stores; r.loads = pod.stats.tabfs.loads;
       r.total = performance.now() - t0;

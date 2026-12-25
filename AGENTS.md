@@ -168,7 +168,7 @@ that name.
   the image store, without Kubernetes; it is meant to become the library webtux, whose repository is on
   hold (Joe). The worker of a pod uses it by function calls (`machine.mjs`); a page has the same over
   messages (`index.mjs`). What is Kubernetes (pull policies, the AtomicWriter layout, probes, Services)
-  stays in `web/src` and `k8s/`. Rules and costs: "The runtime API" in `wasmkernel/README.md`.
+  stays in `web/src` and `k8s/`. Rules and costs: "The runtime API" in `wasmkernel/AGENTS.md`.
 - **PersistentVolumes in OPFS** (`provision.go`, `web/src/volumes.js`,
   2026-11-27): the StorageClass `standard` (addons/storage.yaml, default,
   `WaitForFirstConsumer`) belongs to a provisioner in the control plane,
@@ -212,8 +212,8 @@ that name.
   JIT to Wasm). Joe's goals: our own kernel, shaped for pods, no copy of
   another port and no PC (no PCI, no virtio; tabfs instead of 9p or a disk).
   Images stay unmodified, and functionality comes before speed. Design,
-  numbers and dead ends are in `wasmkernel/README.md` and
-  `wasmkernel/cpu/README.md`: read them before you change or measure
+  numbers and dead ends are in `wasmkernel/AGENTS.md` and
+  `wasmkernel/cpu/AGENTS.md`: read them before you change or measure
   something there. After a change of `wasmkernel/`, `vmworker.js` or `vm.go`,
   run `wasmkernel/test/browser/check.cjs` in Chromium and Firefox (not in CI:
   it needs a registry).
@@ -263,7 +263,15 @@ that name.
   boots the VM, then a second VM gets the line `warm` instead of `go`, and
   init runs what a program start does (fork, exec, page faults, files, a
   pipe, TCP over loopback, a loop that the JIT compiles), then that VM is
-  thrown away. A pod that starts meanwhile ends the warm-up. The tab makes
+  thrown away. Since 2026-12-25 it also starts a pod of its own in a child
+  (`warm_pod`: the mount of tabfs, the namespaces, the first packet) and makes
+  the system calls of servers: V8 compiles a Wasm function at its first call
+  on the thread of the pod, and the first pod compiled 533 functions of the
+  kernel itself (24 of ~300 ms of an nginx start in the bench page, now 68
+  and 3.7 ms; `go` to the end 231 -> 215 ms, headless Chromium, 16 browsers
+  each in turns; the real page varies by more than that, and its later pods
+  are the same: "Traces of a first pod" in `wasmkernel/AGENTS.md`). A pod
+  that starts meanwhile ends the warm-up. The tab makes
   the worker itself, not through the shared worker: that one is busy after
   the prompt, and its answer came 1-3 s late. Later spare workers do not
   warm up (the code is shared by the tab). When: at the prompt. Started at
@@ -283,7 +291,7 @@ that name.
   4.7 MB), so that the first pod does not pay for it. No WebRTC: the worker
   claims 10.0.0.1:6443, connects to port 10250, and IP packets between nodes
   go over a BroadcastChannel per cluster. Numbers and what does not fit:
-  `wasmkernel/README.md`, "A real node". Test:
+  `wasmkernel/AGENTS.md`, "A real node". Test:
   `wasmkernel/test/browser/node.cjs`. The page cannot pull from ghcr.io (no
   CORS), so the node image needs a mirror (the entry `ghcr.io` of `data-registry`). A
   built-in of the terminal cannot run a command line with `exec` while it runs
@@ -462,7 +470,7 @@ that name.
   into one packet, like GRO. Host to pod in headless Chromium 328 -> 619
   MB/s, an MTU of 65000 gives 650 MB/s. Joe decided for the MTU of 1500: `ip
   addr` shows what a real network plugin has.
-  Numbers in `wasmkernel/README.md`.
+  Numbers in `wasmkernel/AGENTS.md`.
 - **Pod to pod, Services, cluster DNS** (`clusternet.go`, 2026-11-15; from
   worker to worker and with UDP since 2026-12-25): Go plays kube-proxy and
   CoreDNS for the tab pods. The worker of a pod holds the first packet of a
@@ -521,7 +529,7 @@ that name.
   `wasmkernel/test/browser/netbench.cjs`: headless Chromium on 4 cores,
   nginx:alpine and `curl`, new browsers in 4 alternating rounds, medians,
   before -> after). Details and dead ends of the first three points:
-  `wasmkernel/README.md`, "Network: large transfers".
+  `wasmkernel/AGENTS.md`, "Network: large transfers".
   - Pod to pod: the packets of one run of a kernel go to the other worker
     as one message, but only while a large transfer runs (`link` in
     `vmworker.js`); the buffer of a large frame is used again and comes back
@@ -973,8 +981,8 @@ that name.
 
 ## Parked ideas (do not reopen without new numbers)
 
-- **The pod kernel and its CPU**: the dead ends are in `wasmkernel/README.md`
-  ("Tried and dropped") and `wasmkernel/cpu/README.md`.
+- **The pod kernel and its CPU**: the dead ends are in `wasmkernel/AGENTS.md`
+  ("Tried and dropped") and `wasmkernel/cpu/AGENTS.md`.
 - **Splitting the control plane into more workers** (apiserver / controllers /
   kubelet roles of one binary): measured on 2026-11-11, no gain beyond noise,
   +150 MiB per tab. Parked.
