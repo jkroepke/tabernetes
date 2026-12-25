@@ -5,7 +5,7 @@
 //   app.mjs <directory of pull.sh> [--mem MiB] [--http port[/path]] [--until regex] [--env K=V] [--user u]
 //           [--file path=host file] [--time s] [command args ...]     (default: entrypoint and cmd)
 //
-// WASMKERNEL_DIST, INIT as in pod-bench.mjs; JIT=0, JIT_THRESHOLD, JIT_CONFIG=key=value,... (a64_jit_config); PROF=x.cpuprofile
+// WASMKERNEL_DIST, INIT as in pod-bench.mjs; JIT=0, JIT_THRESHOLD, JIT_CONFIG=key=value,... (a64_jit_config; 20=1 with JITSTAT=1: the modules count what they do); PROF=x.cpuprofile
 import fs from "node:fs";
 import path from "node:path";
 import { loadImage, tabfsRoot } from "./image.mjs";
@@ -63,6 +63,8 @@ const end = async (why) => {
     const st = (k) => pod.vm.cpu.a64_jit_stat(k) >>> 0;
     console.log(`jit: ${st(0)} modules, ${st(1)} bytes, ${st(3)} calls, ${st(4)} bails, ${(st(5) / 1024).toFixed(1)}M instr in modules, all pages dropped ${st(6)} times, cold pages ${st(7)} times, code changed in ${st(8)} pages, ${st(9)} dropped`);
     // a build with the feature "dbg" counts the exits of the modules
+    if (st(68)) console.log(`bytes of Wasm: ${["register loads", "register stores", "TLB checks", "exits", "flags saved", "shared exit code", "pc of an exit", "budget"].map((k, i) => `${st(60 + i)} ${k}`).join(", ")}, of ${st(68)} for ${st(69)} instructions in ${st(70)} blocks`);
+    if (st(42)) console.log(`counts in modules (M): ${["register loads", "register stores", "TLB checks", "accesses without a check", "blocks", "dispatches", "flags saved", "V loads", "V stores", "exits to another page", "of them calls", "returns", "jumps", "YIELD and ISB", "reads of the clock (K)", "BR x16 or x17"].map((k, i) => `${(st(40 + i) / 1024).toFixed(1)} ${k}`).join(", ")}`);
     if (st(24)) console.log(`exits: ${["returns to a caller", "calls", "that came back", "that did not", "jumps", "not predicted by the cell", "to run_modules"].map((k, i) => `${(st(20 + i) / 1e6).toFixed(1)}M ${k}`).join(", ")}`);
     if (env.JITSTAT === "2") { const u = []; for (let k = 1000; k < 1064; k++) if (st(k)) u.push(st(k).toString(16).padStart(8, "0")); console.log("not compiled: " + u.join(" ")); }
   }

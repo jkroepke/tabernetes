@@ -868,6 +868,90 @@ the modules (the TLB check ~15 %, registers through memory), the calls between t
 of which the place of the call gets 2-3 %) and the interpreter for code that is new to the
 host. None of them is one step.
 
+## What an instruction costs, and ideas from outside (2026-12-25, tenth session)
+
+Two research sessions collected ideas (other Arm64 emulators and papers; fast Rust and Wasm
+code, V8), and this one measured them. Again no change of the CPU came out of it. What stays
+is a tool: `JIT_CONFIG=20=1` makes the modules count what they do, and `JITSTAT=1` of
+`../test/app.mjs` prints the counts and the bytes of Wasm by what they are for. Times are
+from Node.js 24 on a Ryzen 9 5900X (a VM with 4 cores on a PC that was in use: medians of
+alternating runs of new processes; under ~3 %, and ~5 % for an nginx pod, is noise).
+
+What the modules of a Python start do (`import http.server, ssl, sqlite3, json`: 1341M
+instructions in 192 modules, 3.3 s of main thread), per 100 instructions: 38 loads and 65
+stores of registers, 26 TLB checks and 10 accesses that share one, 12 blocks, 5.4 dispatches
+at the top of a module, 4.7 saves of the flags, 3.8 exits to another page (1.65 calls, 1.7
+returns, 0.5 jumps). The first start of PostgreSQL (2486M) and `mysqld --initialize` (6991M)
+have 20 and 19 TLB checks, 55 and 77 stores, 39 and 33 loads, 14 and 9 blocks per 100. Of the
+4.14 MB of Wasm of Python (45.6 bytes per instruction, 7.4 instructions per block) the TLB
+checks are 26 %, the stores of registers 14 %, their loads 7 %, the flags 6 %, the exits with
+their pc and the shared code 6 %, the budget 4.5 %.
+
+- **An instruction more costs 0.15-0.2 ns, wherever it is.** Junk at every TLB check (354M
+  per start), main thread: nothing 3295 ms; a chain of 1, 2 and 4 loads with a rotate whose
+  result goes into the host address 3460, 3505 and 3830 ms; the same chain beside the
+  address 3335, 3510 and 3945 ms; 4 stores 3495 ms. (Junk that only computes is removed by
+  TurboFan.) So the modules are bound by the number of host instructions, about 9 per
+  instruction of the program. By the counts and V8's machine code: the TLB checks are ~32 %
+  of them, the ways between modules ~23 %, loads and stores of registers ~11 %, the work of
+  the instructions ~20 %.
+- **The TLB check is 11 x86 instructions** and 10 are needed: copy, shift, mask and add for
+  the entry, add and shift for the page of the last byte, compare with the tag in memory,
+  branch, load of the addend, add. The eleventh is a load of the tag that nothing uses: V8
+  folds the load into the compare and emits it once more (a Wasm load can trap). A load into
+  a local that is compared then is the same count.
+- **A call of a module and its return are ~110 x86 instructions** (the 18 ns of the ninth
+  session): ~45 before the call (the cell and its compare, the bounds of the table, two loads
+  of the entry, five arguments, and three spills and five reloads around the call of
+  `find_helper` that does not run), ~27 in the callee (frame, two stack checks, dispatch), ~15
+  for the return, ~24 after it (compare of the pc, dispatch).
+
+What the ideas can give, by these counts:
+
+- One TLB check for several blocks: 13 % of the checks of Python go through a base register
+  that had a check with the same value in the same visit of the module (PostgreSQL 8 %,
+  MySQL 19 %). That is the upper bound, 3-6 % of the time in modules, before the cost of the
+  bookkeeping. Not built.
+- PLT stubs compiled at the call: 2.5M of the 51.7M exits of Python are a `BR x16` or
+  `BR x17`. Under 1 %.
+- Loops of several blocks as Wasm loops, and registers that stay in locals from block to
+  block: 16M of the 73M dispatches are jumps back inside a page, and a block loads ~3
+  registers. ~1 % each.
+- Branch hints (`metadata.code.branch_hint`, Chrome 137): the rare paths with a call cost
+  the 8 spills and reloads of a call above, under 1 %; v86 found none either.
+- Spin-wait hints that end the time slice, and a clock from the count of instructions:
+  Python and PostgreSQL run no YIELD or ISB and read the clock 500 and 3400 times.
+  `mysqld --initialize` runs 34M hints in 7.7G instructions (under 2 %, and the kernel would
+  have to yield) and reads the clock 384k times.
+- The build: an interpreted nginx pod (`JIT=0`, first / later pods, ms) with Rust 1.100
+  204 / 184, Rust 1.97 (the one of the release) 210 / 187, nightly 219 / 185, LLVM's hot-cold
+  splitting 223 / 188, `wasm-opt -O3` 208 / 184; partial inlining, and `wasm-opt` with
+  `--low-memory-unused -tnh --converge` or `--flatten --rereloop`, were no faster either. All
+  noise.
+
+The interpreter:
+
+- Junk in the loop, 6, 10 and 18 host instructions more per instruction: nginx with `JIT=0`,
+  later pods 183 -> 202, 215 and 224 ms, first pod 219 -> 221, 224 and 253 ms; with the JIT,
+  first pod 233 -> 228 and 227 ms (6 and 10 more). Python with `JIT=0` 8700 -> 9375 and
+  9605 ms: 0.07 ns per instruction more. The first pod does not wait for the instructions of
+  the interpreter.
+- Operands decoded ahead (built): a decoded instruction of 8 bytes (kind, rd, rn and the
+  word) instead of 2, so that a handler reads rd and rn as bytes and never the code of the
+  program. V8's code of `ADD Xd, Xn, #imm` goes from 14 to 11 instructions and the head of
+  the loop from 13 to 11. Python with `JIT=0` 8110 -> 7920 and 8700 -> 8845 ms (two series),
+  nginx with `JIT=0` first pod 219 -> 221, later pods 198 -> 205 ms; with the JIT 224 -> 238
+  and 173 -> 160 ms. Noise, for four times the memory per page of code (the test had 1024
+  pages; 4096 would need more than the 16 MiB of the CPU). Not kept.
+- The kinds of the next two instructions read before the current one runs, so that the jump
+  to the next handler has its target sooner: V8 keeps both on the stack. Python with `JIT=0`
+  8470 -> 8930 ms, later nginx pods 219 -> 233 ms. Not kept.
+
+Not measured, from the research: wide arithmetic (`i64.mul_wide` for UMULH: not on by
+default in Chrome), relaxed SIMD (only for the vector code of crypto), a profile-guided build
+of the CPU, a hot and a cold function per page (it is about the CPU time of the compiler
+threads; the parts of the ninth session lost on the main thread).
+
 ## Numbers
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M4; this

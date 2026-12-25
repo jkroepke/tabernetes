@@ -50,6 +50,19 @@ static mut UNSUP_N: usize = 0;
 static mut FPCR: u32 = 0;
 pub static mut MODULE_BYTES: u32 = 0;
 pub static mut DBG: [u32; 10] = [0; 10];
+/// what the modules do, counted (to measure): see `cnt`
+pub static mut CNT: [u64; 16] = [0; 16];
+pub static mut COUNT: bool = false;
+/// bytes of Wasm by what they are for (to measure, `a64_jit_stat(60 + i)`): 0 loads and 1
+/// stores of registers, 2 TLB checks, 3 exits, 4 saves of the flags, 5 the shared exit code,
+/// 6 the pc of an exit, 7 the budget, 8 all bytes, 9 instructions, 10 blocks
+pub static mut SIZE: [u32; 12] = [0; 12];
+static mut FINAL: bool = false;
+unsafe fn sized(cat: usize, from: *mut u8, to: *mut u8) {
+    if FINAL {
+        SIZE[cat] += to as u32 - from as u32;
+    }
+}
 /// calls that were compiled as the instructions of their target
 pub static mut INLINED: u32 = 0;
 
@@ -606,16 +619,22 @@ impl Jit {
         }
     }
     unsafe fn xload(&mut self, n: u32) {
+        self.cnt(0);
+        let p0 = self.p;
         self.get(L_R);
         self.mem(0x29, 3, 8 * n);
         self.set(L_X + n);
+        sized(0, p0, self.p);
     }
     /// the value on the stack goes to register n
     unsafe fn setx(&mut self, n: u32) {
         self.set(L_X + n);
+        self.cnt(1);
+        let p0 = self.p;
         self.get(L_R);
         self.get(L_X + n);
         self.mem(0x37, 3, 8 * n);
+        sized(1, p0.wrapping_sub(2), self.p);
         self.xwritten |= 1 << n;
         if self.extra == 0 {
             self.loaded |= 1 << n;
@@ -669,6 +688,7 @@ impl Jit {
     }
     unsafe fn vset(&mut self, n: u32) {
         self.set(L_V + n);
+        self.cnt(8);
         self.get(L_R);
         self.get(L_V + n);
         self.simd(11);
@@ -680,6 +700,7 @@ impl Jit {
         }
     }
     unsafe fn vload(&mut self, n: u32) {
+        self.cnt(7);
         self.get(L_R);
         self.simd(0);
         self.u(3);
@@ -732,10 +753,12 @@ impl Jit {
     }
     /// counts the instructions of the block up to and with the current one
     unsafe fn count(&mut self) {
+        let p0 = self.p;
         self.get(L_LEFT);
         self.c32((self.cur + 1 - self.start) as u32);
         self.b(0x6b);
         self.set(L_LEFT);
+        sized(7, p0, self.p);
     }
     /// goes on at the instruction `t` of the page (may be 1024: the next page)
     unsafe fn goto(&mut self, t: usize, check: bool) {
@@ -771,10 +794,12 @@ impl Jit {
         }
     }
     unsafe fn page_pc(&mut self, t: usize) {
+        let p0 = self.p;
         self.get(PBASE);
         self.c64(t as u64 * 4);
         self.b(0x7c);
         self.set(NPC);
+        sized(6, p0, self.p);
     }
     /// An exit to another page, with its cell: where it went the last time, the pc (with
     /// the number of the address space, see `mmu::XGEN`) and the slot of its module.
@@ -787,6 +812,9 @@ impl Jit {
     /// not depend on where its page is, and the engine keeps the compiled code of a module
     /// for the next module of the same bytes (the next pod of the same image).
     unsafe fn leave(&mut self, kind: u32) {
+        self.cnt(9);
+        self.cnt(9 + kind as usize);
+        let p0 = self.p;
         let mut site = (self.ncells % NCELLS) * 16;
         self.ncells += 1;
         let mut kind = kind;
@@ -805,6 +833,7 @@ impl Jit {
         self.c32(site);
         self.set(SITE);
         self.br_exit(kind);
+        sized(3, p0, self.p);
     }
     /// The pc is the i64 on the stack: goes on there, inside the module if it can.
     unsafe fn goto_dyn(&mut self, op: Op) {
@@ -1035,6 +1064,7 @@ impl Jit {
             self.set(HG + write as u32);
             self.led[write as usize] = g as u16;
         } else if g != 0 && self.led[write as usize] == g as u16 {
+            self.cnt(3);
             self.get(HG + write as u32);
             self.set(H);
         } else {
@@ -1053,6 +1083,8 @@ impl Jit {
         self.access_at(T0, size, write)
     }
     unsafe fn access_at(&mut self, a: u32, size: u32, write: bool) {
+        self.cnt(2);
+        let p0 = self.p;
         self.get(TLB);
         self.get(a);
         self.b(0xa7);
@@ -1078,6 +1110,7 @@ impl Jit {
         self.mem(0x28, 2, 24);
         self.b(0x6a);
         self.set(H);
+        sized(2, p0, self.p);
     }
 
     // --- flags ---
@@ -1118,6 +1151,8 @@ impl Jit {
             return;
         }
         let at = &raw const FLAGS as u32;
+        self.cnt(6);
+        let p0 = self.p;
         if kind == K_NZ {
             self.c32(at);
             self.get(NZ);
@@ -1147,6 +1182,7 @@ impl Jit {
             }
             self.mem(0x36, 2, 0);
         }
+        sized(4, p0, self.p);
         if self.extra == 0 {
             self.fl.saved = true;
         }
@@ -2212,6 +2248,9 @@ impl Jit {
         }
         match op {
             Op::Nop => {
+                if insn == 0xd503_203f || insn == 0xd503_3fdf {
+                    self.cnt(13);
+                }
                 if cfg!(feature = "smp") && crate::interp::is_barrier(insn) {
                     self.b(0xfe);
                     self.b(3);
@@ -2326,6 +2365,9 @@ impl Jit {
                     self.pcrel(4);
                     self.wz(30, true);
                     self.get(T0);
+                }
+                if op == Op::Br && (rn == 16 || rn == 17) {
+                    self.cnt(15);
                 }
                 self.goto_dyn(op);
                 Done::End
@@ -4156,6 +4198,23 @@ impl Jit {
         self.u(1);
         self.u(off);
     }
+    /// With `a64_jit_config(20, 1)` the modules count what they do (`a64_jit_stat(40 + i)`,
+    /// in units of 1024): 0 loads and 1 stores of registers, 2 TLB checks, 3 accesses that
+    /// share one, 4 blocks, 5 dispatches, 6 saves of the flags, 7 loads and 8 stores of V
+    /// registers, 9 exits to another page (10 calls, 11 returns, 12 jumps), 13 YIELD and ISB,
+    /// 14 reads of the clock (not in units of 1024), 15 BR x16 or x17.
+    unsafe fn cnt(&mut self, i: usize) {
+        if !COUNT {
+            return;
+        }
+        let a = &raw const CNT[i] as u32;
+        self.c32(a);
+        self.c32(a);
+        self.mem(0x29, 3, 0);
+        self.c64(1);
+        self.b(0x7c);
+        self.mem(0x37, 3, 0);
+    }
     unsafe fn dbg(&mut self, i: usize) {
         if !cfg!(feature = "dbg") {
             return;
@@ -4642,6 +4701,7 @@ pub unsafe fn compile(slot: usize) {
         (*pm).limit = u32::MAX;
         return;
     }
+    FINAL = false;
     // may the flags be read after they are here, before an instruction writes them? What is
     // not in this module may read them.
     loop {
@@ -4669,6 +4729,7 @@ pub unsafe fn compile(slot: usize) {
     }
     #[cfg(feature = "prof")]
     crate::prof::begin(j.page);
+    FINAL = true;
     j.ncells = 0;
     j.fp = false;
     j.lmap = [0; N_LOCALS];
@@ -4688,6 +4749,7 @@ pub unsafe fn compile(slot: usize) {
     // the table covers the instructions from the first block to the last
     let lo = (0..1024).find(|&i| j.leader[i] == 2).unwrap_or(0);
     let hi = (0..1024).rfind(|&i| j.leader[i] == 2).unwrap_or(0);
+    j.cnt(5);
     j.get(L_IDX);
     if lo != 0 {
         j.c32(lo as u32);
@@ -4712,6 +4774,7 @@ pub unsafe fn compile(slot: usize) {
             continue;
         }
         j.b(0x0b);
+        j.cnt(4);
         j.outer = (n - 1 - k) as u32;
         j.k = k as u32;
         j.fl = FL_MEM;
@@ -4803,6 +4866,7 @@ pub unsafe fn compile(slot: usize) {
     // the default: the interpreter runs the instruction at idx
     j.b(0x0b);
     j.extra = 0;
+    let p0 = j.p;
     #[cfg(feature = "prof")]
     j.prof_add(None, 8192);
     j.get(L_LEFT);
@@ -4824,11 +4888,16 @@ pub unsafe fn compile(slot: usize) {
     j.set(NPC);
     j.to_cpu();
     j.exits();
+    sized(5, p0, j.p);
     // the end of the loop and of the function
     j.b(0x0b);
     j.b(0x00);
     j.b(0x0b);
     let (start, len) = j.assemble(true);
+    FINAL = false;
+    SIZE[8] += len;
+    SIZE[9] += (0..1024).filter(|&i| ok[i]).count() as u32;
+    SIZE[10] += n as u32;
     // the old entries are gone, the new ones lead into the module
     for i in 0..1024 {
         if *ops.add(i) == Op::Jit as u16 {
