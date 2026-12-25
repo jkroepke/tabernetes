@@ -18,7 +18,7 @@ import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
 import { mirrorOf, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
 import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
-import { openVolume, saveVolume } from "./volumes.js";
+import { openVolume } from "./volumes.js";
 import { HOST, PORT, UDP } from "../../wasmkernel/host/flows.mjs";
 
 const post = (m, transfer) => self.postMessage(m, transfer || []);
@@ -152,7 +152,7 @@ const hostsFile = (m) => m.hosts || `# Kubernetes-managed hosts file.\n127.0.0.1
 // and each entry is a link through ..data. An emptyDir is an empty directory,
 // or a tmpfs (medium Memory). A persistent volume keeps its files in the
 // storage of the browser (volumes.js).
-const volumeStore = { open: openVolume, save: saveVolume };
+const volumeStore = { open: openVolume };
 function volumeSpecs(volumes) {
   const stamp = `..${new Date().toISOString().replace(/[-:]/g, "_").replace("T", "_").replace("Z", "")}`;
   const specs = {};

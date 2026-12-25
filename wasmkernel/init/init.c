@@ -1576,6 +1576,21 @@ static int mount_host(const char *path, const char *options) {
   return 0;
 }
 
+// The persistent volumes are the mounts with the option export: tabfs hands
+// the tree of such a mount to the host at a sync. Only they are synced: what a
+// container wrote elsewhere would only go from the page cache to the memory
+// of the page.
+static void sync_volumes(void) {
+  for (int i = 0; i < pod.nfs; i++) {
+    const char *o = strstr(pod.fs[i].options, "export");
+    if (!o || (o != pod.fs[i].options && o[-1] != ',') || (o[6] && o[6] != ',')) continue;
+    int fd = open(pod.fs[i].path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) continue;
+    syncfs(fd);
+    close(fd);
+  }
+}
+
 // command runs a line of the page: "start <i>", "kill <i> <signal>", "add <i>
 // <path>" (kubectl debug: a container in a file), "mount <options> <path>"
 // (the image of that container), "sync" (the page writes the persistent
@@ -1584,7 +1599,7 @@ static void command(char *line) {
   int i, sig;
   char path[512], options[128];
   if (!strcmp(line, "sync")) {
-    sync();
+    sync_volumes();
     report("synced");
   } else if (sscanf(line, "start %d", &i) == 1) {
     ctr_start(i);
@@ -1863,6 +1878,14 @@ static const char *const sysctls[][2] = {
     {"/proc/sys/net/ipv4/ping_group_range", "0 2147483647"},
     {"/proc/sys/vm/overcommit_memory", "1"},
     {"/proc/sys/vm/max_map_count", "1048576"},
+    // The disk behind the page cache is the memory of the page (tabfs: the
+    // pages that the kernel writes back go to a store of the host), so a
+    // page that is written back early is in memory twice for nothing. The
+    // kernel writes back when it needs the memory, not by the clock; the
+    // persistent volumes are synced by the page (sync_volumes).
+    {"/proc/sys/vm/dirty_writeback_centisecs", "0"},
+    {"/proc/sys/vm/dirty_background_ratio", "50"},
+    {"/proc/sys/vm/dirty_ratio", "70"},
 };
 
 static void set_limits(void) {

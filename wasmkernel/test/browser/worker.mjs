@@ -47,9 +47,11 @@ onmessage = async ({ data: d }) => {
     const image = await loadImage(imageName, d.read);
     postMessage({ progress: `image ${imageName}: ${image.indexes.length} layers ready in ${(performance.now() - t).toFixed(0)} ms (${(image.stats.fetched / 1048576).toFixed(0)} MiB fetched)` });
     const conf = podConfig(wl), init = new Uint8Array(d.init);
+    const extra = { ...podFiles(conf) };
+    for (const [p, name] of Object.entries(wl.files ?? {})) extra[p] = new Uint8Array(await (await fetch(`/bin/${name}`)).arrayBuffer());
     const kernel = { cpu: d.cpu, vmlinux: d.vmlinux };
     if (d.smp) kernel.smp = { cpus: d.smp.cpus, kernel: d.smp.kernel, worker: () => new Worker(new URL("../../host/kernelworker.mjs", import.meta.url), { type: "module" }) };
-    const make = () => startPod({ kernel, init, tabfs: tabfsRoot(image, podFiles(conf)) });
+    const make = () => startPod({ kernel, init, tabfs: tabfsRoot(image, extra), memory: d.memory });
     let prewarm;
     if (d.prewarm) {
       const t = performance.now();
@@ -73,6 +75,8 @@ onmessage = async ({ data: d }) => {
         if (exit !== "exit 0 0" || !pod.console().includes("done")) throw new Error(`${d.wl} failed: ${exit}\n${pod.console().slice(-2000)}`);
       }
       r.done = performance.now() - pod.times.go;
+      if (!wl.http) r.console = pod.console();
+      r.stores = pod.stats.tabfs.stores; r.loads = pod.stats.tabfs.loads;
       r.total = performance.now() - t0;
       r.tab = pod.stats.tabfs.reads; r.tabms = pod.stats.tabfs.ms; r.tablater = pod.stats.tabfs.later;
       r.reads = image.stats.reads; r.readMB = image.stats.bytes / 1048576; r.readms = image.stats.ms;

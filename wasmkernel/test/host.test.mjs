@@ -39,14 +39,15 @@ test("a layer that is shorter than its index says is an I/O error", async () => 
   ];
   const irqs = [];
   const io = tabfs({ mounts: [layers.map((blob) => ({ index: index(), blob }))] })({ memory, raise: (irq) => irqs.push(irq) });
-  layers.forEach((_, i) => io.tabfs_index(0, i, 1024, 64));
+  // the number that the kernel knows a blob by is in its index
+  const blobs = layers.map((_, i) => { io.tabfs_index(0, i, 1024, 64); return new DataView(memory.buffer).getUint32(1024 + 32, true); });
   const status = () => { const token = io.tabfs_done(32); return [token, new DataView(memory.buffer).getInt32(32, true)]; };
   const errors = console.error;
   console.error = () => {};
   try {
     for (const [i, later] of [[0, false], [1, true], [2, false]]) {
       for (const [list, n] of [[at, 1], [two, 2]]) {
-        const r = io.tabfs_read(i, 900, 0, list, n, 5), short = io.tabfs_read(i, 950, 0, list, n, 6);
+        const r = io.tabfs_read(blobs[i], 900, 0, list, n, 5), short = io.tabfs_read(blobs[i], 950, 0, list, n, 6);
         if (!later) { assert.ok(r > 0 && short < 0, `layer ${i}: ${r} ${short}`); continue; }
         assert.deepEqual([r, short], [0, 0]);
         await new Promise(setImmediate);

@@ -440,9 +440,13 @@ nothing else: no cross-origin isolation, no SharedArrayBuffer.
 Differences from Node.js: OPFS of an incognito context (what Playwright opens by default)
 is in memory and a read with a sync access handle takes ~1 ms (200 reads of an nginx
 start: 220-350 ms instead of 10 ms): measure with a profile on disk (`PROFILE=1`), then
-OPFS reads cost what memory costs. Without `readInto` (Blobs, the way of Firefox and
-Safari) every read completes through the interrupt: nginx 374 -> 643 ms, the pod is idle
-~320 times for a turn of the event loop.
+OPFS reads cost what memory costs. Without `readInto` (Blobs) every read completes
+through the interrupt: nginx 374 -> 643 ms, the pod is idle ~320 times for a turn of the
+event loop. Firefox (162) has no shared sync access handles, so the first pod with a layer
+takes the one handle of its file and later pods read Blobs (`openData` in
+`api/layers.mjs`). The real page in Firefox, nginx, 5 alternating rounds: first pod of a
+fresh visitor 1215 -> 1113 ms (CPU 2730 -> 2510 ms), of a return visit 518 -> 499 ms (910
+-> 850 ms). `FileReaderSync` is no way out: 1.7 ms per read there.
 
 ### Why not 9p or a block device
 
@@ -480,10 +484,22 @@ memory of the kernel at mount (48 bytes per entry and the names; nginx 334 KiB, 
 - **Only file data crosses.** `tabfs_read(blob, offset, segments)` fills up to 64 pages of
   the page cache in one call (readahead 256 KiB; one read of the layer per call, then the
   pages). A layer that can only answer with a promise (Blobs) completes through IRQ 6.
-- **Written pages can be reclaimed.** Writeback hands a dirty page to the host
-  (`tabfs_store`, kept by inode and page in chunks of 64 KiB in the memory of the worker), and a page that is not in the page cache comes back with `tabfs_load`. A truncate
-  drops them. fsync does nothing: the store lives as long as the kernel. O_DIRECT is
-  taken and goes through the page cache. `fallocate` only sets the size.
+- **Written pages can be reclaimed.** Writeback hands dirty pages to the store of the
+  mount (`tabfs_put`, up to 64 pages per call), and pages that are not in the page cache
+  come back with `tabfs_get`, a whole readahead window per call. `tabfs_cut` drops the pages
+  of a file from a page on (truncate, the last close of a deleted file). The store of a
+  mount is the memory of the worker (`memoryStore`, chunks of 64 KiB by inode and page)
+  unless the host names another one (`stores` of `tabfs()`: a persistent volume, below).
+  fsync does nothing: the store lives as long as the kernel. O_DIRECT is taken and goes
+  through the page cache. `fallocate` only sets the size. A host without the three calls
+  (they came with `v7.4.0-tabernetes-wasm.5`) gets the calls of before, one store for all
+  mounts in memory.
+- **Writeback only when memory is short.** A written page that goes to the store in the
+  memory of the worker is a copy that nobody needs while the kernel has room, and fsync
+  does nothing anyway. init turns the periodic writeback off and lets it start at half of
+  the memory (`vm.dirty_writeback_centisecs=0`, `dirty_background_ratio=50`,
+  `dirty_ratio=70`; a pod spec may set others). A volume does not wait for that: init
+  syncs its mounts every 3 s.
 - `df`: the size comes with the index (`filesIndex(files, size)`, else the memory), used is
   the sum of the file sizes of all layers plus what the pod wrote. Nothing enforces it,
   as before.
@@ -536,18 +552,14 @@ In the page (`web/src/vmworker.js`):
   its own at `/.tabernetes/c/<n>` (`fs` in the config of init: path and options), and
   `kubectl debug` pushes two more while the kernel runs (the image, and the JSON of the
   container; `mount <options> <path>` on the line of init).
-- **A persistent volume** is a mount with the option `export`: at every `sync` of the guest
-  (init does one every 3 s for the write-back, and at the stop of the pod) the kernel has
-  written the dirty pages to the store and then hands over the tree of the mount
-  (`tabfs_export`: path, mode, owner, time, size, inode and where the bytes are). The
-  worker writes changed files to OPFS from the blob of the volume and the stored pages
-  (`file()` of the device); `changed` of the device names the inodes that were written. A
-  kernel that dies hands over nothing more: the volume keeps what the last write-back
-  saw, as with 9p. Two names of one file come back as two files (the format of
-  `volumes.js`, as before).
-- Writeback hands over up to 64 pages per call (`tabfs_stores`; fstest: 24588 pages in 392
-  calls). An inode of the image with several names is kept while it has a name. A
-  directory may have any number of whiteouts.
+- **A persistent volume** is a mount with the option `export` whose store is a file
+  (`api/volume.mjs`, next section): at every `syncfs` of the mount (init does one every 3 s
+  and at the stop of the pod) the kernel has written the dirty pages to the store and then
+  hands over the tree of the mount (`tabfs_export`: path, mode, owner, time, size, inode
+  and where the bytes are), which becomes the next index of the volume. A kernel that dies
+  hands over nothing more: the volume keeps what the last sync saw.
+- An inode of the image with several names is kept while it has a name. A directory may
+  have any number of whiteouts.
 - `test/browser/check.cjs` has checks for it (the root is tabfs, a volume with
   deletes, renames, modes, owners and a file changed in place over three pods, an emptyDir
   shared by two containers with a 20 MiB file, a file of 192 MiB in a pod of 128 MiB);
@@ -555,9 +567,6 @@ In the page (`web/src/vmworker.js`):
 
 Not done, and what to watch:
 
-- A file of a volume that is deleted or cut between the sync and its write to OPFS is read
-  without its pages (they go with the inode); the next write-back, 3 s later, is right
-  again. The initial files of a volume are one blob in the memory of the worker, as with 9p.
 - No xattrs and ACLs (the tar index of the page has none either). No device nodes from
   the image (as before).
 - An inode with several names from the image whose known names are all deleted while
@@ -566,8 +575,68 @@ Not done, and what to watch:
 - The dentries and inodes of a directory that was looked into stay in memory (~0.9 KiB
   per entry), like in ramfs; `find /` of the Debian image is ~5 MiB.
 - More than 256 whiteouts in one directory of one pod: the rest is ignored.
-- A page is stored with one call each (MySQL: 55807 calls, ~0.1 s); batch them if a
-  workload shows it.
+- The link count of a directory is wrong when it was looked up before its parent was
+  listed (seen at the root of a volume).
+
+### Volumes and written pages (2026-12-25)
+
+What a pod reads and writes on tabfs runs at the speed of memory (`test/user/iobench.c`,
+workload `io`; headless Chromium with a profile on disk, a pod of 512 MiB): 128 MiB
+written in blocks of 1 MiB in 81 ms and read back in 48 ms, 20000 random writes of 8 KiB
+in 100 ms, 5000 small files made in 47 ms. A file of 117 MiB of an image: 80 ms with the
+sync access handle, 520 ms with Blobs. OPFS itself is not a cost in Chromium (400 MiB in
+pieces of 256 KiB: 83 ms; a write of 4 KiB: 9 us; a flush: ~30 ms). Two things were:
+
+- **A persistent volume was a copy in memory.** The worker read every file of the volume
+  into one blob at the start of the pod, written pages lived in the store in memory, and
+  a changed file went to OPFS whole, every 3 s. Now a volume is three files of OPFS
+  (`api/volume.mjs`, opened by `web/src/volumes.js`): `data` is slots of one page, and
+  `index-0` and `index-1` are written in turn (a header with a generation and a checksum,
+  the tree as JSON, and per file the runs of its pages: page, slot, count). The kernel
+  mounts the tree with a blob whose reads go to the slots, so a file is read when the pod
+  reads it, and the store of the mount writes each page of the writeback to a slot. A
+  slot that the index on disk names is never written again (the page gets a new slot); a
+  slot that only this session wrote is. The commit runs inside the `tabfs_export` call:
+  flush `data`, write the other index, flush. So the index on disk always names pages
+  that are on disk, and a pod that dies keeps the last sync. A file that leaves the tree
+  gives its slots back at the commit after the kernel dropped the inode (`tabfs_cut` with
+  the place where the file had its data); the free tail of `data` is cut off. A write
+  that OPFS refuses (the quota) keeps the pages in memory and stops the commits, with one
+  warning in the log of the pod. Two names of one file stay one file. A volume in the
+  format of before (`index-N.json` and one file per file) is taken over at its first use.
+  The handles are exclusive: a volume has one pod at a time (Kubernetes side:
+  `volumeUsers`), and a second one gets "the volume is in use by another pod or tab".
+- **Written pages were kept twice.** With the writeback of Linux (every 5 s, pages older
+  than 30 s, or 10 % of the memory dirty) most pages of a large write went to the store in
+  the memory of the worker while the page cache still had them. See "Writeback only when
+  memory is short" above.
+
+Headless Chromium, a PersistentVolumeClaim through the page, a file of 400 MiB written
+by one pod and read (md5sum) by the next, 3 alternating rounds, before -> after:
+
+| | before | after |
+| --- | --- | --- |
+| memory of the browser after the write | +1055 MiB | +250-330 MiB |
+| longest pause of a loop of small writes beside it | 260 ms | 10-30 ms |
+| small writes in 5 s | 1318-1397 | 1432-1743 |
+| the write itself | 3401, 3412, 3879 ms | 3294, 3065, 3550 ms |
+| start of the next pod with the volume | 2694, 2674, 721 ms | 211, 203, 210 ms |
+| md5sum of the file in that pod | 1848, 1860, 1833 ms | 2711, 1833, 1935 ms (2588 was seen before, too) |
+
+With 100 MiB: memory +322 -> +121 MiB, the next pod 2216 -> 181 ms. The writeback
+settings, same browser, `io` in a pod of 512 MiB with a file of 128 MiB, 3 alternating
+rounds: pages copied to the host 91707 -> 32768, 1 MiB writes 98 -> 63 ms, 4 KiB writes
+114 -> 77 ms, random 8 KiB writes 112 -> 84 ms, the `sync` at the end 8 -> 60 ms; in a
+pod of 192 MiB 152 -> 100 ms and 170 -> 118 ms, 111k -> 66k pages. The first pod did not
+change (`firstpod.cjs`, 6 alternating rounds: fresh visitor 985 -> 999 ms and 2510 ->
+2420 ms of CPU, return visit 539 -> 548 ms and 1240 -> 1240 ms).
+
+`test/volume.test.mjs`: the format against a model of the kernel (also random, with a
+"crash" after every sync), and three pods on the real kernel.
+
+Not done: a store in OPFS for the written pages of other mounts (the root of a pod, an
+emptyDir), which would take a write-heavy pod out of the memory of the tab;
+`sync_file_range` (PostgreSQL) still starts a writeback into the store in memory.
 
 ### Network (`test/net-check.mjs`, Node.js)
 

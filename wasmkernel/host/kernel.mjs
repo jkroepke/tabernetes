@@ -279,6 +279,8 @@ export async function boot(o) {
   });
   const vm = {
     done, stats, memory, cpu, kernel: k,
+    /** the calls of the host that this kernel knows */
+    imports: new Set(importNames),
     /**
      * Stops the kernel for good, between two instructions of nobody: every task stays where it
      * waits or gives the CPU away next (at the latest after 5 ms of user code), and the memory
