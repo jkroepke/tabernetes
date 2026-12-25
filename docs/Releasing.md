@@ -9,7 +9,7 @@ flowchart LR
   pr["PR merged to main<br/>(squash, title = commit)"] --> sr["semantic-release<br/>creates the tag"]
   sr -- "workflow_dispatch" --> ci["CI on the tag"]
   ci --> dist["dist/ as tabernetes.tar.gz<br/>+ build provenance attestation"]
-  ci --> img["ghcr.io/jkroepke/tabernetes:<version>, :latest<br/>(and Docker Hub)"]
+  ci --> img["ghcr.io/jkroepke/tabernetes:<version>, :latest"]
   ci --> npm["npm @jkroepke/tabernetes<br/>(if NPM_PUBLISH)"]
   dist --> rel["GitHub release"]
   rel --> blog["Blog pins the release<br/>(Renovate)"]
@@ -23,12 +23,6 @@ does). The tag run builds `dist/`, pushes the node image as
 GitHub release with `tabernetes.tar.gz` and a build provenance attestation.
 The bundle of a release prints `docker run` with the node image of the same
 version. `Create Tag` (`.github/workflows/tag.yaml`) tags by hand.
-
-`join --here` pulls the node image in the browser, and ghcr.io sends no CORS
-headers. So the tag run also pushes it to Docker Hub as `jkroepke/tabernetes`,
-where the registry mirror of the page finds it. This needs the repository
-variable `DOCKERHUB_USERNAME` and the secret `DOCKERHUB_TOKEN`, an access token
-that can read and write. Without the variable, only ghcr.io gets the image.
 
 The repository variable `RELEASES_ENABLED` (Settings, Secrets and variables,
 Actions, Variables) switches the automatic releases on. Only the value `true`
