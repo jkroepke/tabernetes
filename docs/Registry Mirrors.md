@@ -16,7 +16,7 @@ flowchart LR
 ```
 
 One `registry:3` is a mirror of exactly one registry, so every registry needs
-a container, a volume and a host name of its own.
+a container, a volume and a hostname of its own.
 
 ## Set it up
 
@@ -135,7 +135,7 @@ Then start it with `docker compose up -d`. Caddy gets the certificates from
 Let's Encrypt.
 
 For another registry, add a service with its `REGISTRY_PROXY_REMOTEURL`, a
-volume, and a block with a host name in the `Caddyfile`.
+volume, and a block with a hostname in the `Caddyfile`.
 
 ## Check it
 
