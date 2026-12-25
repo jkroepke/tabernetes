@@ -193,7 +193,7 @@ that name.
   another port and no PC (no PCI, no virtio; tabfs instead of 9p or a disk).
   Images stay unmodified, and functionality comes before speed. Design,
   numbers and dead ends are in `wasmkernel/AGENTS.md` and
-  `wasmkernel/cpu/README.md`: read them before you change or measure
+  `wasmkernel/cpu/AGENTS.md`: read them before you change or measure
   something there. After a change of `wasmkernel/`, `vmworker.js` or `vm.go`,
   run `wasmkernel/test/browser/check.cjs` in Chromium and Firefox (not in CI:
   it needs a registry).
@@ -941,7 +941,7 @@ that name.
 ## Parked ideas (do not reopen without new numbers)
 
 - **The pod kernel and its CPU**: the dead ends are in `wasmkernel/AGENTS.md`
-  ("Tried and dropped") and `wasmkernel/cpu/README.md`.
+  ("Tried and dropped") and `wasmkernel/cpu/AGENTS.md`.
 - **Splitting the control plane into more workers** (apiserver / controllers /
   kubelet roles of one binary): measured on 2026-11-11, no gain beyond noise,
   +150 MiB per tab. Parked.

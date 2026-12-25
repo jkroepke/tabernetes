@@ -417,7 +417,7 @@ the process with the threads of V8.
 | glibc text tools (5) | 2174 (3430) | 1056 (1542) | 2114 (3010) | 963 (1109) |
 | CPU: shell loop, gzip, sha256 (5) | 4184 (4960) | 1950 (2269) | | |
 
-Both sides in the same session of 2026-12-24, after the work on the JIT in `cpu/README.md`
+Both sides in the same session of 2026-12-24, after the work on the JIT in `cpu/AGENTS.md`
 ("Steps of the JIT"). Before that work the first pods of the Wasm kernel took 228, 287, 261,
 1640 and 2940 ms.
 

@@ -144,6 +144,7 @@ its exit status, `env` and `user` of an exec, progress of a pull, networks with 
 
 - [AGENTS.md](AGENTS.md): the design in detail, what was measured, what was tried and dropped, and
   the pitfalls. Read it before you change or measure something here.
-- [cpu/README.md](cpu/README.md): the CPU, its interpreter and its JIT.
+- [cpu/README.md](cpu/README.md): the CPU, its interpreter and its JIT, with notes of its own in
+  [cpu/AGENTS.md](cpu/AGENTS.md).
 - [Pods](../docs/Pods.md) and [Pod Network](../docs/Pod%20Network.md) of the wiki: how
   tabernetes uses all of this for its pods.
