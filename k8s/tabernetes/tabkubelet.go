@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/client-go/transport"
 	"k8s.io/cri-streaming/pkg/streaming/portforward"
 	"k8s.io/cri-streaming/pkg/streaming/remotecommand"
 )
@@ -49,9 +50,17 @@ func (n *tabNode) serveKubelet() (func(), error) {
 	mux.HandleFunc("/portForward/{ns}/{pod}/{uid}", n.servePortForward)
 	mux.HandleFunc("/attach/{ns}/{pod}/{container}", n.serveAttach)
 	mux.HandleFunc("/attach/{ns}/{pod}/{uid}/{container}", n.serveAttach)
+	// It listens for the address and its certificate, but the apiserver calls it
+	// without TLS (transport/inprocess.go in _overlay).
+	stop := make(chan struct{})
+	if err := transport.ServeInProcess(l.Addr().String(), mux, false, stop); err != nil {
+		l.Close()
+		return nil, err
+	}
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{cert}}))
 	return func() {
+		close(stop)
 		srv.Close()
 		l.Close()
 	}, nil
