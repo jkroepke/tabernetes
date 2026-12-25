@@ -379,7 +379,7 @@ func awaitPromise(ctx context.Context, p js.Value) (js.Value, error) {
 		return nil
 	})
 	catch = js.FuncOf(func(_ js.Value, a []js.Value) any {
-		ch <- result{err: errors.New(a[0].Call("toString").String())}
+		ch <- result{err: jsError(a)}
 		then.Release()
 		catch.Release()
 		return nil

@@ -491,6 +491,28 @@ check("exit codes and restarts", async () => {
   await gone("once", "crash", "nocmd");
 });
 
+check("an uncaught error in the worker of a pod", async () => {
+  // it ends the VM of this pod, not the cluster: the pod starts again
+  await tab.page.evaluate(() => {
+    const { postMessage } = Worker.prototype;
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m?.type === "start" && m.hostname === "failing") {
+        Worker.prototype.postMessage = postMessage;
+        globalThis.failingWorker = this;
+      }
+      return postMessage.call(this, m, ...rest);
+    };
+  });
+  const fail = (init) => tab.page.evaluate((o) => { globalThis.failingWorker.dispatchEvent(new ErrorEvent("error", { cancelable: true, ...o })); }, init);
+  await ok("kubectl run failing --image=busybox -- sleep 1000");
+  await ready("failing");
+  await fail({ message: "Uncaught Error: boom", filename: "https://example.com/vmworker.js", lineno: 1, colno: 2 });
+  await until("kubectl get pod failing -o jsonpath='{.status.containerStatuses[0].restartCount} {.status.containerStatuses[0].lastState.terminated.message}'",
+    (r) => r.out.trim() === "1 Uncaught Error: boom (vmworker.js:1:2)", 30000);
+  await ready("failing");
+  await gone("failing");
+});
+
 check("memory limit, OOM", async () => {
   await apply(`
 apiVersion: v1

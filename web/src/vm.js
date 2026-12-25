@@ -52,6 +52,13 @@ export async function postStart(worker, m, transfer = []) {
   }
 }
 
+// workerError describes the error event of a worker: an exception that nothing caught, and where
+// it was thrown, or a script that did not load (without a message).
+export function workerError(e) {
+  if (!e.message) return "the script of the VM worker did not load";
+  return e.filename ? `${e.message} (${e.filename.split("/").pop()}:${e.lineno}:${e.colno})` : e.message;
+}
+
 // podWorker makes the worker of a pod. It answers its messages about layer
 // workers (layerWorker in vmworker.js), and nobody else sees them: the
 // workers that unpack the layers of the image are workers of the tab too,
@@ -192,7 +199,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
           case "dns": on.dns?.(m.query, (answer) => send({ type: "dns", id: m.id, answer })); break;
         }
       };
-      worker.onerror = (e) => { e.preventDefault(); on.error(e.message || "the VM worker failed", false); };
+      worker.onerror = (e) => { e.preventDefault(); on.error(workerError(e), false, false, -1); };
       const start = {
         type: "start",
         ...opts,
