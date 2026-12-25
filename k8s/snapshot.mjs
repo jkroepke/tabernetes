@@ -164,7 +164,7 @@ const lookup = (v) => {
 };
 for (let id = 7; id < go._values.length; id++) {
   const v = go._values[id];
-  if (v === undefined && go._idPool.includes(id)) { values.push(null); continue; }
+  if (go._idPool.includes(id)) { values.push(null); continue; } // Go let go of it, the slot is free
   const path = lookup(v);
   if (!path) throw new Error(`Go holds a JavaScript value that the page cannot find by name: ${typeof v} ${Object.prototype.toString.call(v)}`);
   if (v && (typeof v === "object" || typeof v === "function")) found.push([path, v]);

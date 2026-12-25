@@ -16,7 +16,7 @@ ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.97-slim
 #
 #   docker build --build-context kernel=<jkroepke/linux>/out/kernel ... wasmkernel
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS kernel-release
-ADD --checksum=sha256:5ba62dbc96b5ae1c9087fd384fe5f09c0cc544e4b96fb748ed6850feeb3d0870 https://github.com/jkroepke/linux/releases/download/v7.4.0-tabernetes-wasm.3/kernel.tar.gz /kernel.tar.gz
+ADD --checksum=sha256:a2c895458c0995342b445c9b6aa40c1b7efd80c91b99a56d0c452df843d62f1a https://github.com/jkroepke/linux/releases/download/v7.4.0-tabernetes-wasm.4/kernel.tar.gz /kernel.tar.gz
 RUN mkdir /out && tar -xzf /kernel.tar.gz -C /out
 
 FROM scratch AS kernel

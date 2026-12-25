@@ -15,7 +15,17 @@ LD="-s -w"
 for pkg in k8s.io/component-base/version k8s.io/client-go/pkg/version; do
   LD="$LD -X $pkg.gitVersion=$V -X $pkg.gitMajor=$MAJOR -X $pkg.gitMinor=$MINOR -X $pkg.gitCommit=$COMMIT -X $pkg.gitTreeState=clean -X $pkg.buildDate=$DATE"
 done
-GOOS=js GOARCH=wasm go build -trimpath -ldflags="$LD" -o "$OUT" ./cmd/tabernetes
+# The overlay is from patch.go (dropMethodsByName). -dumpdep lists on stderr
+# what the linker keeps, and marks the functions that call methods by name.
+if ! GOOS=js GOARCH=wasm go build -trimpath -overlay=.tabernetes/overlay.json -ldflags="$LD -dumpdep" -o "$OUT" ./cmd/tabernetes 2>"$OUT.deps"; then
+  grep -v " -> " "$OUT.deps" >&2 || true
+  exit 1
+fi
+if grep -m 1 "<ReflectMethod> -> " "$OUT.deps" >&2; then
+  echo "build.sh: this function calls methods by name, so the linker keeps every method (dropMethodsByName in patch.go)" >&2
+  exit 1
+fi
+rm "$OUT.deps"
 # Save the heap after package init into the binary (snapshot.mjs): the page
 # skips ~0.9 s of init in every tab and in the shared worker.
 node "$HERE/snapshot.mjs" "$OUT" "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$HERE/../web/src/fs.js"

@@ -206,7 +206,7 @@ that name.
   once per tab and post it to the workers.
 - **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
   branch `tabernetes/<series>-wasm` (`tabernetes/7.4-wasm`), releases
-  `v7.4.0-tabernetes-wasm.3` with `kernel.tar.gz` (`vmlinux.wasm` and its
+  `v7.4.0-tabernetes-wasm.4` with `kernel.tar.gz` (`vmlinux.wasm` and its
   license), which `wasmkernel/Dockerfile` pins by checksum.
   Why: the tag of a release is the complete source of its binary (GPL-2.0;
   never delete one, also not those of the x86 kernel), and the changes are
@@ -326,7 +326,7 @@ that name.
   first visit 7075 -> 5705 ms, of a return visit 7404 -> 5250 ms; first
   pod 2415 -> 1966 ms and 1052 -> 962 ms, second pod of a first visit 679
   -> 489 ms (its CPU time 1660 -> 1020 ms). Renderer CPU to the prompt 12.9
-  -> 9.3 s, `tabernetes.wasm.zst` 37.1 -> 34.4 MB. Heap snapshot, seed and
+  -> 9.3 s, `tabernetes.wasm.zst` 30.2 -> 28.2 MB. Heap snapshot, seed and
   hibernation work as before.
 - **Hibernation** (`web/src/hibernate.js`, `cluster.js`): when the last tab
   closes, the worker copies memory, Wasm globals (the build exports them as
@@ -660,6 +660,20 @@ that name.
   pod (4 alternating rounds) and the prompt (9) are unchanged. What
   is left are the timers of the watch caches for bookmarks, once per second
   and resource: kept, watches that start with a list wait for them.
+- **No method is called by its name** (2026-12-25): while one reachable
+  function does that, the linker keeps every exported method of every type.
+  The only one was in text/template (`{{.Method}}`), which none of our
+  templates uses: kubectl gives its templates functions, and
+  `-o go-template` gets plain maps. `dropMethodsByName` in patch.go takes
+  the call out with a build overlay of the standard library, and build.sh
+  fails when a new one comes in (`-dumpdep` marks it `<ReflectMethod>`).
+  With Go 1.28rc1 the binary is 278 -> 228 MB before the heap snapshot, and
+  `tabernetes.wasm.zst` 28.2 -> 25.2 MB. Headless Chromium, files from the
+  same machine, 6-7 alternating rounds: prompt, pods and CPU time do not
+  change beyond the noise (first visit 5.6 s, return visit 4.7 s), so the
+  gain is the download.
+  The output of `--help` of all kubectl commands, `explain`, `describe` and
+  the templates was the same before and after.
 - **kube-apiserver calls the etcd shim without gRPC**
   (`etcdshim/client.go`, `factory/inprocess.go` in `k8s/_overlay`,
   2026-11-14): the storage of kube-apiserver made one etcd client with its
