@@ -538,7 +538,19 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   // The calls of the page (lib.js). nodeReady(name) tells whether the node
   // is Ready in the cluster.
   const api = {
-    async join({ keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {
+    async join({ here: inTab = false, log = () => {}, keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {
+      if (inTab) {
+        if (keepIt || remote || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without keep, remote and advertise");
+        const { info, node } = await here(log);
+        const ready = (async () => {
+          while (!node.ready) {
+            if (!alive(node)) throw new Error(`${info.name} ended: ${node.error || "it was removed"}`);
+            await new Promise((r) => setTimeout(r, 250));
+          }
+        })();
+        ready.catch(() => {}); // the caller may never await it
+        return { name: info.name, ready };
+      }
       if (advertise !== undefined && !/^[\w.:-]+(,[\w.:-]+)*$/.test(advertise)) throw new TypeError("join: advertise must be an IP address");
       const href = keepIt && relayURL(via);
       if (keepIt && !href) throw new TypeError(`join: ${BAD_RELAY}`);
