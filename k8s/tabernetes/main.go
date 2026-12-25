@@ -258,6 +258,11 @@ func apiserverArgs() []string {
 		// clients. The browser has one user; without it the boot is about a
 		// second faster.
 		"--enable-priority-and-fairness=false",
+		// On since Kubernetes 1.38: the watch cache of every resource looks
+		// ten times per second for watches that fell behind, and a new watch
+		// waits for that before its first event. That was most of the CPU
+		// time of an idle page.
+		"--feature-gates=WatchCacheStallResume=false",
 		"--service-cluster-ip-range=" + serviceCIDR,
 		"--profiling=false",
 		"--v=1",

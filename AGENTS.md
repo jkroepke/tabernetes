@@ -317,6 +317,17 @@ that name.
   `crypto/rand` does not. The sleep must be long (100 ms): with 1 ms, work
   left over from init lets the timer expire and Go never pauses. In-process
   reloads gain less, Chrome reuses the compiled code of the same bytes.
+- **Go 1.28** (2026-12-25, a release candidate until February 2027): Go up
+  to 1.27 compiles every jump inside a function to a branch back to the
+  loop at its top, and V8 charges its tier-up budget at loop back edges: a
+  function that ran a few times looked hot, and TurboFan compiled it on
+  other threads. 1.28 branches forward where the code does. Headless
+  Chromium, 5 alternating rounds, medians, 1.27.5 -> 1.28rc1: prompt of a
+  first visit 7075 -> 5705 ms, of a return visit 7404 -> 5250 ms; first
+  pod 2415 -> 1966 ms and 1052 -> 962 ms, second pod of a first visit 679
+  -> 489 ms (its CPU time 1660 -> 1020 ms). Renderer CPU to the prompt 12.9
+  -> 9.3 s, `tabernetes.wasm.zst` 37.1 -> 34.4 MB. Heap snapshot, seed and
+  hibernation work as before.
 - **Hibernation** (`web/src/hibernate.js`, `cluster.js`): when the last tab
   closes, the worker copies memory, Wasm globals (the build exports them as
   `g<i>`), the fs and `go._values` in one JavaScript task, gzips the memory
@@ -637,6 +648,18 @@ that name.
   account per controller. Profiles of the worker over CDP overstate the
   console: with DevTools attached, `console.debug` of each log line looked
   like ~1 s; without it, no gain from dropping it (6 rounds).
+- **An idle page** (2026-12-25): the shared worker woke up 215 times per
+  second with nothing to do. Two causes: `WatchCacheStallResume`, on since
+  Kubernetes 1.38, looks at the watches of every resource 10 times per
+  second (a new watch also waits for that before its first event), and each
+  work queue updates its metrics twice per second. The feature gate is off
+  now, which is what 1.37 did (a watch that falls too far behind ends and
+  the client starts again), and the metrics come every 30 s (patch.go).
+  Headless Chromium, 12 s after the prompt, CPU per second: the shared
+  worker 81 -> 32 ms, all processes 134 -> 85 ms, 76 wake-ups. The first
+  pod (4 alternating rounds) and the prompt (9) are unchanged. What
+  is left are the timers of the watch caches for bookmarks, once per second
+  and resource: kept, watches that start with a list wait for them.
 - **kube-apiserver calls the etcd shim without gRPC**
   (`etcdshim/client.go`, `factory/inprocess.go` in `k8s/_overlay`,
   2026-11-14): the storage of kube-apiserver made one etcd client with its

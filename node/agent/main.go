@@ -932,6 +932,11 @@ func supervise(ctx context.Context, name, bin string, args ...string) {
 				log.Printf("%s: %s", name, line)
 			}
 		}
+		if err := sc.Err(); err != nil {
+			// a line over 1 MiB: read on, else the process blocks on a full pipe
+			log.Printf("%s: %v, no more of its output until it restarts", name, err)
+			_, _ = io.Copy(io.Discard, out)
+		}
 		err := cmd.Wait()
 		if logFile != nil {
 			logFile.Close()

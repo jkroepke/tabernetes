@@ -16,7 +16,8 @@
 # and fixing whatever k8s/patch.go complains about.
 
 [tools]
-go = "1.27.5"
+# A release candidate on purpose (AGENTS.md, "Go 1.28")
+go = "1.28rc1"
 node = "26.15.1"
 
 [env]
