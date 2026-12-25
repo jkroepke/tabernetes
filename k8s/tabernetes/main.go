@@ -454,8 +454,12 @@ func main() {
 		// The boot allocates a lot of short-lived garbage. Collect less
 		// often while it runs: the prompt comes ~0.1-0.25 s sooner, and the
 		// memory of the control plane grows ~35 MiB (260 -> 295 MiB).
-		gc := debug.SetGCPercent(400)
-		defer debug.SetGCPercent(gc)
+		//
+		// Later a collection of the 70 MiB of a small cluster is still ~0.3 s
+		// of CPU, and nothing else runs meanwhile. So half as many as Go
+		// does by default, for up to 70 MiB more.
+		debug.SetGCPercent(400)
+		defer debug.SetGCPercent(200)
 		_, err := boot()
 		return nil, err
 	})

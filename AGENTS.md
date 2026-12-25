@@ -719,6 +719,42 @@ that name.
   pod (4 alternating rounds) and the prompt (9) are unchanged. What
   is left are the timers of the watch caches for bookmarks, once per second
   and resource: kept, watches that start with a list wait for them.
+- **Less CPU for kubectl and the controllers** (2026-12-25): sustained work
+  (apply, get, describe and delete of 200 ConfigMaps, a shell loop) in
+  headless Chromium costs 15-24 % less CPU and wall time than before (4
+  series), and the browser has ~965 instead of 1020-1110 MiB after it. The
+  parts:
+  - The clients in the process call the handler of kube-apiserver without
+    TLS and HTTP/2 (`transport/inprocess.go` in `k8s/_overlay`): these were
+    20 % of the CPU of a boot and 11 % of the work (profile of a Linux
+    build), now 1 %. The first request of a transport still goes over the
+    network, which checks the certificate. Upgrades and clients with a
+    certificate stay there.
+  - Every kubectl left ~0.7 MiB behind: cobra keeps the completion functions
+    of the flags in a global map, and they point to the whole command
+    (`ForgetCompletions`, tested by `TestKubectlLeavesNoMemory`). 40 kubectl
+    left 29 MiB, now 1 MiB, and each collection had to scan them.
+  - One garbage collection costs 0.3-0.5 s of CPU, and nothing else runs
+    meanwhile. GOGC is 200 after the boot (400 during it), so there are half
+    as many. With GOGC 100, two of the series gave 9 and 13 % instead of 19
+    and 20 %. The old collector (`GOEXPERIMENT=nogreenteagc`) was not faster
+    than Green Tea.
+  - `registerResourceHandlers` was one function of 130 KB of Wasm that only
+    runs at the start. V8 took it for hot and spent 0.3-0.7 s of CPU on it.
+    patch.go makes a function per verb of it (`splitVerbs`).
+  - The schemas of all types for the type check of a
+    ValidatingAdmissionPolicy are built when there is one (7 MiB).
+  - Not kept: no inlining (`-gcflags=all=-l`, 2 MB less to download, but
+    `get -o yaml` 27-33 % slower), and PGO with a CPU profile of a Linux
+    build (there is no profiler for Go in Wasm). With the default budget the
+    prompt came 0.3 s later (larger functions, 1.1 s more of TurboFan); with
+    `-d=pgoinlinecdfthreshold=80` it did not, but three series of kubectl
+    work gave +7, -9 and +1 % CPU.
+
+  How to measure this: rounds one after the other vary by 15 % and more. Open
+  one tab per build and send each job round the tabs, so that a slow minute
+  hits all of them, and repeat with other tabs: a tab with a collection in the
+  job shows twice the time.
 - **No method is called by its name** (2026-12-25): while one reachable
   function does that, the linker keeps every exported method of every type.
   The only one was in text/template (`{{.Method}}`), which none of our

@@ -52,6 +52,10 @@ same on macOS and Linux:
   command line.
 - `kubectl port-forward` and `kubectl proxy` stop with their command context.
   Otherwise their listeners would stay until the tab closes.
+- The clients in the page call the handler of kube-apiserver directly. TLS and
+  HTTP/2 inside one process only cost CPU. The first request of each client
+  still goes over TLS, so a wrong CA in a kubeconfig fails as usual, and
+  `exec` and `port-forward` always do.
 
 Every content patch fails when its target is gone. A Kubernetes update shows
 exactly what needs attention.
