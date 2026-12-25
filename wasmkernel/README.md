@@ -608,7 +608,7 @@ plugins, kube-proxy, flannel, CoreDNS, all unmodified) on a kernel with
 `arch/wasm/configs/node.config` on top of `pod.config`. `test/browser/node.cjs` checks it with a
 node in each of two tabs.
 
-What fits: cgroup v2 with the controllers cpu, memory, pids and cpuset, the device cgroup
+What fits: cgroup v2 with the controllers `cpu`, `memory`, `pids` and `cpuset`, the device cgroup
 (BPF), namespaces, overlayfs on tmpfs, veth, bridge, VXLAN, conntrack and NAT, nftables and
 the legacy iptables. `CPUSETS` needed a change to build without SMP.
 

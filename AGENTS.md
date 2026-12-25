@@ -240,7 +240,7 @@ that name.
   `wasmkernel/README.md`, "A real node". Test:
   `wasmkernel/test/browser/node.cjs`. The page cannot pull from ghcr.io (no
   CORS), so the node image must be on the mirror (`data-node-registry`). A
-  builtin of the terminal cannot run a command line with `exec` while it runs
+  built-in of the terminal cannot run a command line with `exec` while it runs
   in the shell of the shared worker (it waits forever), so the agent logs
   "is Ready" and `join --here` waits for that.
 - **Paired nodes** (`join --keep`, 2026-11-12): signaling through an ntfy
