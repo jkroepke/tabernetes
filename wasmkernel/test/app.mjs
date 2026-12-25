@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Runs one container of an image on the wasm kernel and prints its console, to try images.
 //
-//   app.mjs <directory of pull.sh> [--mem MiB] [--http port[/path]] [--until regex] [--env K=V]
+//   app.mjs <directory of pull.sh> [--mem MiB] [--http port[/path]] [--until regex] [--env K=V] [--user u]
 //           [--file path=host file] [--time s] [command args ...]     (default: entrypoint and cmd)
 //
 // WASMKERNEL_DIST, INIT, V86_DIR as in pod-bench.mjs; JIT=0, JIT_THRESHOLD; PROF=x.cpuprofile
@@ -23,7 +23,7 @@ while (args[0]?.startsWith("--")) {
 const conf = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8")).config;
 const wl = {
   args: args.length ? args : [...(conf.Entrypoint ?? []), ...(conf.Cmd ?? [])],
-  env: [...(conf.Env ?? [PATH]), ...o.env], cwd: conf.WorkingDir || "/",
+  env: [...(conf.Env ?? [PATH]), ...o.env], cwd: conf.WorkingDir || "/", user: o.user ?? conf.User,
 };
 const bundle = path.join(dist, "v86-host.mjs");
 const lib = fs.existsSync(bundle) ? await import(bundle) : await v86lib(env.V86_DIR);
@@ -34,7 +34,7 @@ const kernel = {
 };
 const pc = podConfig(wl);
 const extra = { ...podFiles(pc), ...Object.fromEntries(o.file.map((f) => { const i = f.indexOf("="); return [f.slice(0, i), fs.readFileSync(f.slice(i + 1))]; })) };
-const root = tabfsRoot(loadImage(dir, {}), extra);
+const root = tabfsRoot(loadImage(dir, {}), extra, 10 * 2 ** 30);
 let profiler;
 if (env.PROF) {
   const insp = await import("node:inspector/promises");
@@ -62,6 +62,8 @@ const end = async (why) => {
   if (env.JITSTAT) {
     const st = (k) => pod.vm.cpu.a64_jit_stat(k) >>> 0;
     console.log(`jit: ${st(0)} modules, ${st(1)} bytes, ${st(3)} calls, ${st(4)} bails, ${(st(5) / 1024).toFixed(1)}M instr in modules, all pages dropped ${st(6)} times, cold pages ${st(7)} times, code changed in ${st(8)} pages, ${st(9)} dropped`);
+    // a build with the feature "dbg" counts the exits of the modules
+    if (st(24)) console.log(`exits: ${["returns to a caller", "calls", "that came back", "that did not", "jumps", "not predicted by the cell", "to run_modules"].map((k, i) => `${(st(20 + i) / 1e6).toFixed(1)}M ${k}`).join(", ")}`);
     if (env.JITSTAT === "2") { const u = []; for (let k = 1000; k < 1064; k++) if (st(k)) u.push(st(k).toString(16).padStart(8, "0")); console.log("not compiled: " + u.join(" ")); }
   }
   if (profiler) fs.writeFileSync(env.PROF, JSON.stringify((await profiler.post("Profiler.stop")).profile));
@@ -69,16 +71,19 @@ const end = async (why) => {
 };
 setTimeout(() => end("timeout"), o.time * 1000);
 await pod.go();
+const ended = (l) => /^(?:exit 0|error 0|halt) /.test(l);
 if (o.until) {
   const re = new RegExp(o.until);
-  while (!re.test(pod.console())) await new Promise((r) => setTimeout(r, 20));
+  while (!re.test(pod.console()) && !pod.control.some(ended)) await new Promise((r) => setTimeout(r, 20));
+  if (!re.test(pod.console())) await end(pod.control.find(ended));
   console.log(`\n== "${o.until}" after ${((performance.now() - t0) / 1000).toFixed(2)} s`);
 }
 if (o.http) {
   const [port, ...p] = o.http.split("/");
-  await pod.http(Number(port), o.time * 1000);
+  const gone = pod.wait("exit", ended, 1e9);
+  if (await Promise.race([gone, pod.http(Number(port), 1e9).then(() => "")])) await end(await gone);
   const r = await pod.get(Number(port), "/" + p.join("/"), true);
   await end(`HTTP answer (${JSON.stringify(r?.slice(0, 300))})`);
 }
-if (!o.until || o.wait) await end(await pod.wait("exit", (l) => l.startsWith("exit 0 ") || l.startsWith("halt "), o.time * 1000));
+if (!o.until || o.wait) await end(await pod.wait("exit", ended, 1e9));
 await end("done");

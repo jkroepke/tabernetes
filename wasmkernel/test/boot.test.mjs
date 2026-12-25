@@ -34,10 +34,14 @@ async function run(script, { memory = 128 << 20 } = {}) {
 }
 
 test("boots to a shell: fork, exec, wait, pipes, /proc", { skip: !busybox && "BUSYBOX is not set" }, async () => {
-  const { out, how } = await run("echo hello; ls /; cat /proc/self/status; seq 1 1000 | wc -l; true; echo rc=$?; uname -m; cat /proc/self/maps");
+  const { out, how } = await run("echo hello; ls /; cat /proc/self/status; seq 1 1000 | wc -l; true; echo rc=$?; uname -m; cat /proc/self/maps; cat /proc/self/cgroup; grep -m1 ^Private_Dirty: /proc/self/smaps; cat /proc/self/coredump_filter");
   assert.equal(how, 0, out);
   assert.match(out, /^aarch64\r?$/m);
   assert.match(out, /\[sigpage\]/);
+  // the entrypoint of mariadb reads the first, redis exits without the second, elasticsearch without the third
+  assert.match(out, /^0::\/\r?$/m);
+  assert.match(out, /^Private_Dirty: +\d+ kB\r?$/m);
+  assert.match(out, /^00000023\r?$/m);
   assert.match(out, /^hello\r?$/m);
   assert.match(out, /Name:\tcat/);
   assert.match(out, /^1000\r?$/m);

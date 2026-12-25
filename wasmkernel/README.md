@@ -511,7 +511,7 @@ In the page (`web/src/vmworker.js`, `podRuntime: "wasm"`):
 - Writeback hands over up to 64 pages per call (`tabfs_stores`; fstest: 24588 pages in 392
   calls). An inode of the image with several names is kept while it has a name. A
   directory may have any number of whiteouts.
-- `test/browser/check.cjs wasm`: all 25 checks pass (new: the root is tabfs, a volume with
+- `test/browser/check.cjs wasm`: all 26 checks pass (new: the root is tabfs, a volume with
   deletes, renames, modes, owners and a file changed in place over three pods, an emptyDir
   shared by two containers with a 20 MiB file, a file of 192 MiB in a pod of 128 MiB);
   node, python, httpd, mongo, postgres and MySQL start in the page.
@@ -581,3 +581,34 @@ default; the files are in `dist/wasm/` of a build and of a release.
   start makes the data directory, starts a temporary server and loads the time zones, which
   alone takes ~45 s and which `MYSQL_INITDB_SKIP_TZINFO` skips; 16.5G instructions, 89 % of
   the time in user mode).
+
+### Popular images (2026-12-25)
+
+About 65 popular images of Docker Hub, unmodified arm64 images with `test/pull.sh` and
+`test/app.mjs` in Node.js (a cloud machine, often three at a time, one run each). The time is
+from the start of the container until the program is ready:
+
+| ready after | images |
+| --- | --- |
+| up to 2 s | Adminer, Bun, Caddy, CoreDNS, `curl`, Deno, Drupal, GCC, HAProxy, Memcached, Mosquitto, NATS, Node.js, PHP, Redis, Registry, Telegraf, Temurin, Valkey, the distributions |
+| up to 10 s | Consul, Elixir, Haskell (compiles and runs a program), InfluxDB, Julia, Perl, Prometheus, Python, Ruby, Rust, Swift, Tomcat, Traefik, Vault |
+| up to 1 minute | CockroachDB, Dart, Gradle, Kong, MariaDB, Maven, PostgreSQL, RabbitMQ, Varnish (compiles its configuration with GCC), ZooKeeper |
+| 1 to 2 minutes | Grafana, Kafka |
+| not ready after 2.5 minutes, but without an error | Cassandra, Elasticsearch, Ghost, Jenkins, Neo4j, Solr, `go build` of a small program |
+
+The programs of the last two rows need 5 to more than 40 billion instructions, nearly all of
+them in user mode: the JVM servers and the Go compiler run at ~130-170 million instructions
+per second (code that changes the page every ~19 instructions).
+
+What did not work at first, and why:
+
+- An image with a `USER` that is not root (`nginx-unprivileged`, Kong): `/dev/stderr` was not
+  its file. init gives the user of a container its stdin, stdout and stderr, like runc, and
+  the groups of `/etc/group`, like containerd. This was wrong in the pods of v86 too.
+- Varnish: port 80 without root. containerd sets `ip_unprivileged_port_start=0`, the kubelet
+  `vm.overcommit_memory=1`; init does both now, and the limits of a node (`set_limits`).
+- Redis needs `/proc/self/smaps`, the entrypoint of MariaDB `/proc/self/cgroup`,
+  Elasticsearch `/proc/self/coredump_filter`, CockroachDB a `/proc/diskstats` with a line in it.
+- Ghost: the index of a layer was larger than the largest block of the kernel (4 MiB, now 32).
+- Haskell: file data behind the first 2 GiB of a layer. The offset comes to JavaScript as two
+  i32, and the low one is negative there.

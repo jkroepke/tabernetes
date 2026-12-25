@@ -498,6 +498,18 @@ with nearly all pairs and compares with single steps, which know neither forms n
 The threshold of the JIT does not matter for this pod (30000, 12000, 6000 and 3000 jumps:
 the same time, process CPU 878, 1078, 1295 and 1543 ms).
 
+Not kept (2026-12-25): a threshold of 60000 or 120000 jumps saves CPU of other threads
+(process CPU of the first nginx pod 859 -> 578 -> 524 ms, wall time the same), but the glibc
+text tools take 17 % and 56 % longer. A higher threshold only while the pod is young: the
+same trade. PostgreSQL with 12000 and ZooKeeper with 6000 instead of 30000: no change (38.1
+and 38.6 s, process CPU 63 and 56 s).
+
+Where the time of a JVM goes (ZooKeeper until its web server runs, 4.6-5.2G instructions,
+38 s): JIT modules 52 % (5.8 ns per instruction, twice as much as MariaDB), the hot loop of
+the interpreter 22 %, the rest of the CPU 13 %, the kernel and the host 10 %. ~19
+instructions per jump between modules, 17 % of these jumps are not the predicted ones. It is
+not code that the JVM writes (56 of 1017 modules dropped).
+
 ## Regions: several pages in one function (2026-12-24, not kept)
 
 The idea: hot code that spans several pages becomes one Wasm function, so that the jumps,
