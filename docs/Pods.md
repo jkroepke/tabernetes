@@ -46,8 +46,8 @@ flowchart TB
 The worker pulls the `linux/arm64` variant of the image and verifies the blobs.
 Docker Hub and the other large registries send no CORS headers, so the page
 pulls through a pull-through mirror that does, one per registry
-(`data-registry`, see [Embedding](Embedding); a `registry:3` with
-`REGISTRY_PROXY_REMOTEURL` and a CORS middleware in front). An image of a
+(`data-registry`, see [Embedding](Embedding) and
+[Registry mirrors](Registry%20Mirrors)). An image of a
 registry without a mirror comes from there directly, which works only if it
 sends CORS headers and needs no login.
 Up to 3 layers download and unpack at once, each in a worker of its own. An
