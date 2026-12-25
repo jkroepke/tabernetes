@@ -385,7 +385,14 @@ that name.
   kubectl and apiserver in Go is now the cost), a small file 5-8 ms; an
   upload with `kubectl exec -i ... < file` 0.6 / 0.6 / 4.5-5.3 MB/s. The
   first pod (`kubectl run` -> Ready) unchanged. Not measured: nodes over
-  WebRTC (`tunnel.go`).
+  WebRTC (`tunnel.go`). Since 2026-12-25 the kubelet side collects stdin
+  while init works on the frame before (`stdinPipe` in `vmexec.go`): one
+  frame of 32 KiB per round trip of ~2.4 ms left the shared worker idle for a
+  third of the time; 4.9 / 7.2 -> 8.6 / 11.1 MB/s (two alternating pairs of
+  pages). Now exec, attach and port-forward (10-17 MB/s) are limited by Go
+  in the shared worker: ChaCha20-Poly1305 of the two TLS connections (kubectl
+  to the apiserver, the apiserver to the kubelet of the tab) is ~40 % of it,
+  WebSocket, SPDY and the garbage collector are the rest.
 - **Large segments, but an MTU of 1500** (2026-12-25): the kernel takes a TCP
   packet of 64 KiB on `eth0` with any MTU, so `tcpip.mjs` puts 44 segments
   into one packet, like GRO. Host to pod in Node.js 250 -> 800 MB/s, as fast
