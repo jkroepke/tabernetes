@@ -121,8 +121,9 @@ TypeScript types come with the package (`index.d.ts`), with every option.
 - **Storage.** The browser keeps the cluster, the files in `~` and the
   images for the next visit (IndexedDB, OPFS, Cache Storage). The command
   `forget` deletes them.
-- **Optional:** `proxy <port>` opens a forwarded port in a new tab through
-  a service worker (`proxy-sw.js` of the assets, scope `<assets>/proxy/`).
+- **Optional:** `proxy <port>` and the links of the status line open a
+  forwarded port or a LoadBalancer Service in a new tab through a service
+  worker (`proxy-sw.js` of the assets, scope `<assets>/proxy/`).
 
 ## Container images
 

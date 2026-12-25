@@ -23,12 +23,13 @@ import (
 
 // The cluster network of the pods on the tab nodes. A pod VM has a network
 // card and no network behind it. vmworker.js asks Go about the first packet
-// of each TCP connection, UDP flow or ping of a pod to a pod IP or a
-// ClusterIP (vmPod.outbound), and hands it the DNS queries (vmPod.resolve).
+// of each TCP connection, UDP flow or ping of a pod to an address of the
+// cluster (vmPod.outbound), and hands it the DNS queries (vmPod.resolve).
 // Go plays kube-proxy and CoreDNS for them:
 //
-//   - a ClusterIP goes to a ready endpoint of the Service, at random, as
-//     kube-proxy in iptables mode does;
+//   - a ClusterIP, the address of a load balancer (loadbalancer.go) and a
+//     NodePort of any node go to a ready endpoint of the Service, at random,
+//     as kube-proxy in iptables mode does;
 //   - a pod on a tab node gets the packets straight from the VM of the
 //     client (web/src/vmworker.js, wasmkernel/host/flows.mjs): Go is out of
 //     the way after its answer, and the flow keeps its endpoint;
@@ -65,10 +66,42 @@ var (
 )
 
 const (
-	byClusterIP = "clusterIP"
+	byServiceIP = "serviceIP"
+	byNodePort  = "nodePort"
 	byService   = "service"
 	byPodIP     = "podIP"
 )
+
+// serviceIndexers find a Service by one of its addresses (the ClusterIPs and
+// those of its load balancer) and by its node ports ("TCP/30080").
+var serviceIndexers = cache.Indexers{
+	byServiceIP: func(o any) ([]string, error) {
+		svc := o.(*corev1.Service)
+		var ips []string
+		for _, ip := range svc.Spec.ClusterIPs {
+			if ip != "" && ip != corev1.ClusterIPNone {
+				ips = append(ips, ip)
+			}
+		}
+		for _, in := range svc.Status.LoadBalancer.Ingress {
+			if in.IP != "" {
+				ips = append(ips, in.IP)
+			}
+		}
+		return ips, nil
+	},
+	byNodePort: func(o any) ([]string, error) {
+		var ports []string
+		for _, p := range o.(*corev1.Service).Spec.Ports {
+			if p.NodePort != 0 {
+				ports = append(ports, nodePortKey(orTCP(p.Protocol), int(p.NodePort)))
+			}
+		}
+		return ports, nil
+	},
+}
+
+func nodePortKey(proto corev1.Protocol, port int) string { return fmt.Sprintf("%s/%d", proto, port) }
 
 // clusterNet returns the cache of Services and EndpointSlices once it is
 // in sync. The first call starts the informers.
@@ -83,15 +116,7 @@ func clusterNet(ctx context.Context) (*clusterCache, error) {
 			}
 			f := informers.NewSharedInformerFactory(cs, 0)
 			si := f.Core().V1().Services().Informer()
-			si.AddIndexers(cache.Indexers{byClusterIP: func(o any) ([]string, error) {
-				var ips []string
-				for _, ip := range o.(*corev1.Service).Spec.ClusterIPs {
-					if ip != "" && ip != corev1.ClusterIPNone {
-						ips = append(ips, ip)
-					}
-				}
-				return ips, nil
-			}})
+			si.AddIndexers(serviceIndexers)
 			ei := f.Discovery().V1().EndpointSlices().Informer()
 			ei.AddIndexers(cache.Indexers{byService: func(o any) ([]string, error) {
 				s := o.(*discoveryv1.EndpointSlice)
@@ -165,7 +190,7 @@ func (c *clusterCache) service(ns, name string) *corev1.Service {
 }
 
 func (c *clusterCache) serviceByIP(ip string) *corev1.Service {
-	l, _ := c.svcs.ByIndex(byClusterIP, ip)
+	l, _ := c.svcs.ByIndex(byServiceIP, ip)
 	if len(l) == 0 {
 		return nil
 	}
@@ -228,28 +253,47 @@ type backend struct {
 	port int
 }
 
-// backends returns where traffic to port of the ClusterIP ip may go, in the
-// order to try: the ready endpoints at random, as kube-proxy in iptables mode.
-// Without a ready one, those that still answer while they end. via is the
-// "ip:port" where a UDP flow went until now: it stays there as long as that
-// endpoint serves, like the conntrack entry that kube-proxy does not delete.
-func (c *clusterCache) backends(proto corev1.Protocol, ip string, port int, via string) ([]backend, error) {
+// servicePort returns the Service behind port of ip, an address of a Service
+// or of a node, and its port.
+func (c *clusterCache) servicePort(proto corev1.Protocol, ip string, port int) (*corev1.Service, *corev1.ServicePort, error) {
+	if isNodePort(ip, port) {
+		l, _ := c.svcs.ByIndex(byNodePort, nodePortKey(proto, port))
+		for _, o := range l {
+			svc := o.(*corev1.Service)
+			for i := range svc.Spec.Ports {
+				if p := &svc.Spec.Ports[i]; int(p.NodePort) == port && orTCP(p.Protocol) == proto {
+					return svc, p, nil
+				}
+			}
+		}
+		return nil, nil, fmt.Errorf("dial %s:%d: connect: connection refused (no Service has this NodePort)", ip, port)
+	}
 	svc := c.serviceByIP(ip)
 	if svc == nil {
 		if proto != corev1.ProtocolTCP {
 			// kube-proxy has no rule for the address, and nobody else answers
-			return nil, errDropped
+			return nil, nil, errDropped
 		}
-		return nil, fmt.Errorf("dial tcp %s:%d: no Service has this ClusterIP", ip, port)
+		return nil, nil, fmt.Errorf("dial tcp %s:%d: no Service has this IP", ip, port)
 	}
-	var sp *corev1.ServicePort
 	for i := range svc.Spec.Ports {
 		if p := &svc.Spec.Ports[i]; int(p.Port) == port && orTCP(p.Protocol) == proto {
-			sp = p
+			return svc, p, nil
 		}
 	}
-	if sp == nil {
-		return nil, fmt.Errorf("dial %s:%d: the Service %s/%s has no such port", ip, port, svc.Namespace, svc.Name)
+	return nil, nil, fmt.Errorf("dial %s:%d: the Service %s/%s has no such port", ip, port, svc.Namespace, svc.Name)
+}
+
+// backends returns where traffic to port of ip, an address of a Service or a
+// node, may go, in the order to try: the ready endpoints at random, as
+// kube-proxy in iptables mode. Without a ready one, those that still answer
+// while they end. via is the "ip:port" where a UDP flow went until now: it
+// stays there as long as that endpoint serves, like the conntrack entry that
+// kube-proxy does not delete.
+func (c *clusterCache) backends(proto corev1.Protocol, ip string, port int, via string) ([]backend, error) {
+	svc, sp, err := c.servicePort(proto, ip, port)
+	if err != nil {
+		return nil, err
 	}
 	var ready, ending []backend
 	for _, e := range c.endpoints(svc) {
@@ -286,10 +330,11 @@ type hop struct {
 }
 
 // route decides about a TCP connection, a UDP flow or a ping of a pod (src,
-// its IP) to ip:port, a pod IP or a ClusterIP.
+// its IP, or "" for the node: the API server, the terminal and the browser) to
+// ip:port, an address of a pod, a Service or a node.
 func route(ctx context.Context, proto corev1.Protocol, src, ip string, port int, via string) (h hop, err error) {
 	to := []backend{{endpoint{ip: ip}, port}}
-	if _, n, _ := net.ParseCIDR(serviceCIDR); n.Contains(net.ParseIP(ip)) {
+	if inNet(ip, serviceCIDR) || inNet(ip, lbCIDR) || isNodePort(ip, port) {
 		if proto == protocolICMP {
 			return h, errDropped // kube-proxy has no rule for it
 		}
@@ -313,10 +358,12 @@ func route(ctx context.Context, proto corev1.Protocol, src, ip string, port int,
 
 // reach finds the way from the pod src to b.
 func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (hop, error) {
-	if err := checkPolicy(ctx, proto, src, b.ip, b.port); err != nil {
-		return hop{}, err
+	if src != "" { // the policies let a node reach its pods
+		if err := checkPolicy(ctx, proto, src, b.ip, b.port); err != nil {
+			return hop{}, err
+		}
 	}
-	if _, n, _ := net.ParseCIDR(nodeCIDR); n.Contains(net.ParseIP(b.ip)) {
+	if inNet(b.ip, nodeCIDR) {
 		return b.reachNode(ctx, proto)
 	}
 	tp := tabPodByIP(b.ip)
@@ -329,7 +376,7 @@ func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (
 		if b.pod != nil && b.pod.Kind == "Pod" {
 			pod, err = cs.CoreV1().Pods(b.pod.Namespace).Get(ctx, b.pod.Name, metav1.GetOptions{})
 		} else {
-			pod, _, err = findPod(ctx, cs, b.ip, b.port)
+			pod, err = findPod(ctx, cs, b.ip)
 		}
 		if err != nil {
 			return hop{}, err
@@ -765,7 +812,7 @@ func (c *clusterCache) lookupPTR(q dnsmessage.Question, fqdn, rev string) (dnsme
 		return dnsmessage.RCodeNameError, nil, nil
 	}
 	var target string
-	if svc := c.serviceByIP(ip.String()); svc != nil {
+	if svc := c.serviceByIP(ip.String()); svc != nil && slices.Contains(svc.Spec.ClusterIPs, ip.String()) {
 		target = svc.Name + "." + svc.Namespace + ".svc." + clusterDomain + "."
 	} else {
 		for _, o := range c.svcs.List() {

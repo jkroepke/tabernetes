@@ -20,9 +20,13 @@
 - Pods in the tab need Chrome 137, Firefox 153 or Safari 27, or newer
   (JavaScript Promise Integration). In an older browser the control plane, the
   terminal and joined nodes work, and a pod says what it needs.
-- NodePorts and `sessionAffinity` are not there, and UDP works between the
-  pods of the tabs, not between them and the pods of joined nodes. Pods reach
-  the outside only with HTTP on port 80.
+- `sessionAffinity`, `externalTrafficPolicy: Local` and
+  `loadBalancerSourceRanges` have no effect, and UDP works between the pods of
+  the tabs, not between them and the pods of joined nodes. Pods reach the
+  outside only with HTTP on port 80.
+- The address of a LoadBalancer Service and the node ports exist inside the
+  cluster only, not in the network of your computer. The browser gets there
+  with the link in the status line or [`proxy`](Terminal#proxy-and-vnc).
 - `kubectl exec`, `logs` and `port-forward` to a joined node go through the
   WebRTC tunnel to its kubelet.
 - A pod on a joined node does not reach the kubelets of the tabs, so

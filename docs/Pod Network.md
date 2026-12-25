@@ -4,8 +4,8 @@ Pods reach each other, Services and the cluster DNS with TCP and UDP, like in
 a cluster with kube-proxy and CoreDNS (`k8s/tabernetes/clusternet.go`). A pod
 has a network card, `eth0` with an MTU of 1500, and its worker is the other
 end of it. The worker asks Go about the first packet of each TCP connection
-and UDP flow to a pod IP or a ClusterIP. Go picks a ready endpoint of the
-Service at random and checks the NetworkPolicies. From then on the packets go
+and UDP flow to a pod IP or the address of a Service. Go picks a ready endpoint
+of the Service at random and checks the NetworkPolicies. From then on the packets go
 straight from the worker of one pod to the worker of the other, in the same
 tab or in another one, and the kernels of the two pods talk to each other.
 
@@ -47,6 +47,29 @@ The worker of the client does what conntrack does on a node
 A TCP connection to a pod on a joined node goes through Go and the
 port-forward of the apiserver instead. UDP does not get there.
 
+## LoadBalancer Services and NodePorts
+
+The page plays the cloud provider: the service controller of the upstream
+cloud-controller-manager gives every Service of the type `LoadBalancer` an
+address of `10.0.2.0/24` (`k8s/tabernetes/loadbalancer.go`), or the one in
+`spec.loadBalancerIP`.
+
+```console
+$ kubectl expose deployment web --port=80 --type=LoadBalancer
+service/web exposed
+$ kubectl get service web
+NAME   TYPE           CLUSTER-IP     EXTERNAL-IP   PORT(S)        AGE
+web    LoadBalancer   10.96.143.12   10.0.2.1      80:31342/TCP   2s
+```
+
+- The status line under the terminal links the address. The link opens the
+  Service in a new browser tab ([`proxy`](Terminal#proxy-and-vnc)).
+- The terminal and the pods reach the address, and so do the pods of a joined
+  node, whose kube-proxy knows it.
+- A Service with a `loadBalancerClass` is left to the controller of that class.
+- A node port answers on the IP of every tab node (`10.0.1.<n>`), from the
+  terminal and from the pods. On a joined node its kube-proxy opens it.
+
 ## The API server and the nodes
 
 The API server reaches pods and Services, so admission webhooks, conversion
@@ -56,8 +79,8 @@ webhooks, aggregated APIs (`APIService`) and
 A pod reaches the kubelet of every node on port 10250 of the node IP. The
 kubelet of a tab asks for a token there and checks that its user may read
 `nodes/metrics` or `nodes/proxy`, as a kubelet does. That is how
-metrics-server and Prometheus get their numbers. No other port of a node is
-open.
+metrics-server and Prometheus get their numbers. Besides that, only the node
+ports of the Services are open.
 
 ## Speed
 
@@ -100,8 +123,8 @@ Go also answers the DNS queries that the pods send to the cluster DNS
 Other names resolve to an address that goes out through `fetch()`, HTTP on
 port 80 only.
 
-NodePorts, `sessionAffinity` and UDP between a pod in the tab and a pod on a
-joined node are not there.
+`sessionAffinity` and UDP between a pod in the tab and a pod on a joined node
+are not there.
 
 ## NetworkPolicies
 
@@ -118,6 +141,6 @@ that is open stays open when a policy changes.
 - A name outside the cluster stands for the internet, because the page does
   not know its address: only an ipBlock of `0.0.0.0/0` (with or without
   `except`) allows it.
-- Traffic from the node (probes, `exec`, `port-forward`, `wget` in the
-  terminal) is not checked, and the pods of a node from `join` are not either
-  (flannel has no policies).
+- Traffic from the node is not checked: probes, `exec`, `port-forward`, the
+  terminal, `proxy`, and the API server that calls a webhook. The pods of a
+  node from `join` are not checked either (flannel has no policies).

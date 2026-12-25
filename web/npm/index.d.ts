@@ -59,7 +59,7 @@ export interface ClusterOptions {
    * needs a mirror for the registry of `nodeImage`, which is `ghcr.io`.
    */
   registry?: string | Record<string, string>;
-  /** An element for the status line: the nodes and the forwarded ports. */
+  /** An element for the status line: the nodes, the forwarded ports and the load balancers. */
   status?: HTMLElement;
   /** The host name of the prompt. Default: tabernetes. */
   hostname?: string;
@@ -74,7 +74,8 @@ export interface ClusterOptions {
    */
   pods?: boolean;
   /**
-   * The service worker of `proxy <port>` and its scope. Default: the
+   * The service worker of `proxy` and of the links in the status line that
+   * open a forwarded port or a load balancer, and its scope. Default: the
    * proxy-sw.js of the assets, scope `<assets>/proxy/`. `false`: no proxy.
    */
   proxy?: { worker?: string; scope?: string } | false;

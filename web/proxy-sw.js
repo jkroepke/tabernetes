@@ -1,10 +1,11 @@
-// Service worker behind the "proxy <port>" command of the Tabernetes terminal.
+// Service worker behind the "proxy" command of the Tabernetes terminal.
 //
-// A tab on /tabernetes-proxy/<terminal>/<port>/... shows localhost:<port>
-// inside the WebAssembly of the terminal tab, typically kubectl
-// port-forward. A web page cannot open a TCP port, so this worker hands each
-// request to the terminal tab, which runs it against its in-process network
-// and posts the response back.
+// A tab on /tabernetes-proxy/<terminal>/<target>/... shows an address inside
+// the WebAssembly of the terminal tab: localhost:<port>, typically kubectl
+// port-forward (the target is the port), or <host>:<port> of the cluster, with
+// "https:" in front of it for TLS. A web page cannot open a TCP port, so this
+// worker hands each request to the terminal tab, which runs it against its
+// in-process network and posts the response back.
 const scope = new URL(self.registration.scope).pathname; // "/tabernetes-proxy/"
 // A model in a tab may need minutes for an answer on the chat page of llm.
 // The terminal tab gives up a little earlier (k8s/tabernetes/proxy.go).
@@ -29,12 +30,13 @@ self.addEventListener("message", (e) => {
   }
 });
 
-// routeOf returns the terminal, port and remaining path below the scope.
+// routeOf returns the terminal, the target (with its parts) and the remaining
+// path below the scope.
 const routeOf = (pathname) => {
-  const m = pathname.startsWith(scope) && pathname.slice(scope.length).match(/^([^/]+)\/(\d{1,5})(?=\/|$)/);
-  if (!m || Number(m[2]) < 1 || Number(m[2]) > 65535) return null;
+  const m = pathname.startsWith(scope) && pathname.slice(scope.length).match(/^([^/]+)\/((https:)?(?:([a-z\d.-]+):)?(\d{1,5}))(?=\/|$)/);
+  if (!m || Number(m[5]) < 1 || Number(m[5]) > 65535) return null;
   try {
-    return { host: decodeURIComponent(m[1]), port: Number(m[2]), rest: pathname.slice(scope.length + m[0].length) };
+    return { host: decodeURIComponent(m[1]), target: m[2], origin: `${m[3] ?? "http:"}//${m[4] ?? "localhost"}:${m[5]}`, port: Number(m[5]), rest: pathname.slice(scope.length + m[0].length) };
   } catch { return null; }
 };
 
@@ -47,7 +49,7 @@ self.addEventListener("fetch", (e) => {
     if (!route.rest) return e.respondWith(Response.redirect(new URL(`${url.pathname}/${url.search}`, url).href, 302));
     return e.respondWith(forward(e.request, route, route.rest + url.search));
   }
-  // An absolute path ("/style.css") on a proxied page belongs to its port.
+  // An absolute path ("/style.css") on a proxied page belongs to its target.
   if (e.clientId) {
     e.respondWith((async () => {
       const client = await self.clients.get(e.clientId);
@@ -57,23 +59,26 @@ self.addEventListener("fetch", (e) => {
   }
 });
 
-async function forward(req, { host, port }, path) {
+async function forward(req, { host, target, origin, port }, path) {
   const body = req.method === "GET" || req.method === "HEAD" ? null : await req.arrayBuffer();
-  const msg = { type: "tabernetes-proxy", port, method: req.method, path, headers: [...req.headers], body };
+  const msg = { type: "tabernetes-proxy", port, target, method: req.method, path, headers: [...req.headers], body };
   let r;
   try {
     r = await ask(host, msg);
   } catch (err) {
-    return text(502, `proxy ${port}: ${err.message}`);
+    return text(502, `proxy ${target}: ${err.message}`);
   }
-  if (r.error) return text(502, `proxy ${port}: ${r.error}`);
+  if (r.error) return text(502, `proxy ${target}: ${r.error}`);
   const headers = new Headers(r.headers);
   const loc = headers.get("location");
   if (loc) {
-    // Redirects to localhost stay in the proxy.
-    const u = new URL(loc, `http://localhost:${port}${path}`);
-    if (["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)) {
-      headers.set("location", `${scope}${encodeURIComponent(host)}/${u.port || 80}${u.pathname}${u.search}${u.hash}`);
+    // Redirects to the same host stay in the proxy, also from HTTP to HTTPS.
+    const u = new URL(loc, `${origin}${path}`), here = new URL(origin).hostname;
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+    if (local ? here === "localhost" : u.hostname === here) {
+      const tls = u.protocol === "https:";
+      const to = `${tls ? "https:" : ""}${local ? "" : `${here}:`}${u.port || (tls ? 443 : 80)}`;
+      headers.set("location", `${scope}${encodeURIComponent(host)}/${to}${u.pathname}${u.search}${u.hash}`);
     }
   }
   const nullBody = [101, 204, 205, 304].includes(r.status);

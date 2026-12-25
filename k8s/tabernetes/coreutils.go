@@ -34,7 +34,7 @@ var coreutils map[string]util
 
 func init() {
 	coreutils = map[string]util{
-		"base64": base64Cmd, "cat": cat, "cut": cut, "env": env, "free": free, "grep": grep,
+		"base64": base64Cmd, "cat": cat, "curl": curl, "cut": cut, "env": env, "free": free, "grep": grep,
 		"head": head, "ls": ls, "mkdir": mkdir, "rm": rm, "seq": seq, "sleep": sleepCmd,
 		"sort": sortCmd, "tail": tail, "tee": tee, "touch": touch, "tr": tr,
 		"uname": uname, "uniq": uniq, "vi": viCmd, "vim": viCmd, "wc": wc, "wget": wget, "xargs": xargs,
@@ -415,19 +415,59 @@ func uniq(_ context.Context, hc interp.HandlerContext, args []string, _ interp.E
 }
 
 func cut(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	o, args, err := opts("cut", args, "d:f:", map[string]string{"delimiter": "d", "fields": "f"})
+	o, args, err := opts("cut", args, "d:f:c:b:s", map[string]string{"delimiter": "d", "fields": "f", "characters": "c", "bytes": "b", "only-delimited": "s"})
 	if err != nil {
 		return fail(hc, 2, "%v", err)
 	}
-	if !has(o, "f") {
-		return fail(hc, 2, "usage: cut -f list [-d delim] [file...]")
+	var list string
+	n := 0
+	for _, k := range []string{"f", "c", "b"} {
+		if v, ok := o[k]; ok {
+			list = v
+			n++
+		}
+	}
+	if n != 1 {
+		return fail(hc, 2, "usage: cut -f list [-d delim] [-s] [file...], cut -c list [file...]")
 	}
 	d := "\t"
 	if v, ok := o["d"]; ok {
 		d = v
 	}
-	var fields [][2]int
-	for _, part := range strings.Split(o["f"], ",") {
+	ranges, err := cutList(list)
+	if err != nil {
+		return fail(hc, 2, "cut: %v", err)
+	}
+	return inputs(hc, "cut", args, func(_ string, r io.Reader) error {
+		for _, l := range lines(r) {
+			f, sep := strings.Split(l, ""), "" // characters, as Unicode
+			if has(o, "f") {
+				if f, sep = strings.Split(l, d), d; len(f) == 1 {
+					if !has(o, "s") {
+						fmt.Fprintln(hc.Stdout, l)
+					}
+					continue
+				}
+			}
+			var out []string
+			for i := range f {
+				for _, rg := range ranges {
+					if i+1 >= rg[0] && i+1 <= rg[1] {
+						out = append(out, f[i])
+						break
+					}
+				}
+			}
+			fmt.Fprintln(hc.Stdout, strings.Join(out, sep))
+		}
+		return nil
+	})
+}
+
+// cutList reads the list of cut: "1,3-5,7-".
+func cutList(list string) ([][2]int, error) {
+	var out [][2]int
+	for _, part := range strings.Split(list, ",") {
 		lo, hi, isRange := strings.Cut(part, "-")
 		a, _ := strconv.Atoi(lo)
 		b := a
@@ -441,30 +481,11 @@ func cut(_ context.Context, hc interp.HandlerContext, args []string, _ interp.Ex
 			}
 		}
 		if a < 1 || b < a {
-			return fail(hc, 2, "cut: invalid field list %q", o["f"])
+			return nil, fmt.Errorf("invalid list %q", list)
 		}
-		fields = append(fields, [2]int{a, b})
+		out = append(out, [2]int{a, b})
 	}
-	return inputs(hc, "cut", args, func(_ string, r io.Reader) error {
-		for _, l := range lines(r) {
-			f := strings.Split(l, d)
-			if len(f) == 1 {
-				fmt.Fprintln(hc.Stdout, l)
-				continue
-			}
-			var out []string
-			for i := range f {
-				for _, rg := range fields {
-					if i+1 >= rg[0] && i+1 <= rg[1] {
-						out = append(out, f[i])
-						break
-					}
-				}
-			}
-			fmt.Fprintln(hc.Stdout, strings.Join(out, d))
-		}
-		return nil
-	})
+	return out, nil
 }
 
 func tr(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
@@ -794,8 +815,8 @@ func xargs(ctx context.Context, hc interp.HandlerContext, args []string, exec in
 // wget downloads with the fetch() of the browser (net/http on js/wasm), so
 // only servers that send CORS headers work, raw.githubusercontent.com does.
 // localhost stays in the wasm: kubectl port-forward 8080:80 & then
-// wget -qO- localhost:8080 reaches the pod. A pod IP or a ClusterIP goes
-// through the port-forward of the apiserver (podnet.go): wget 10.244.0.2.
+// wget -qO- localhost:8080 reaches the pod. So do the addresses of the
+// cluster (podnet.go): wget 10.244.0.2.
 func wget(ctx context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
 	flags, urls := splitWgetArgs(args)
 	o, _, err := opts("wget", flags, "qvO:", map[string]string{"quiet": "q", "verbose": "v", "output-document": "O"})
@@ -873,12 +894,24 @@ func wgetURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// No keep-alive: a pooled connection would keep answering for a server that
-// has stopped since.
-var localClient = &http.Client{Transport: &http.Transport{DialContext: dialLocal, DisableKeepAlives: true}}
+// wasmClient reaches localhost and the cluster. A Transport with a dialer
+// skips fetch(). No keep-alive: a pooled connection would keep answering for a
+// server that has stopped since.
+var wasmClient = &http.Client{Transport: &http.Transport{DialContext: dialWasm, DisableKeepAlives: true}}
 
-// clusterClient reaches pods and Services through the apiserver (podnet.go).
-var clusterClient = &http.Client{Transport: &http.Transport{DialContext: dialCluster, DisableKeepAlives: true}}
+// inWasm tells whether host is in the in-process network of the Wasm:
+// localhost, where kubectl port-forward listens, or an address of a pod, a
+// Service or a node (podnet.go).
+func inWasm(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1" || inClusterNet(host) || inNet(host, nodeCIDR)
+}
+
+func dialWasm(ctx context.Context, network, addr string) (net.Conn, error) {
+	if host, _, err := net.SplitHostPort(addr); err == nil && (inClusterNet(host) || inNet(host, nodeCIDR)) {
+		return dialCluster(ctx, network, addr)
+	}
+	return dialLocal(ctx, network, addr)
+}
 
 // dialLocal dials in the in-process network of the wasm. It has no resolver,
 // so localhost becomes 127.0.0.1.
@@ -895,12 +928,8 @@ func download(ctx context.Context, hc interp.HandlerContext, u, name string, qui
 		return fail(hc, 1, "wget: %v", err)
 	}
 	client := http.DefaultClient
-	if h := req.URL.Hostname(); h == "localhost" || h == "127.0.0.1" || h == "::1" {
-		// localhost is the in-process network of the wasm, where kubectl
-		// port-forward listens. A Transport with a dialer skips fetch().
-		client = localClient
-	} else if inClusterNet(h) {
-		client = clusterClient
+	if inWasm(req.URL.Hostname()) {
+		client = wasmClient
 	}
 	resp, err := client.Do(req)
 	if err != nil && client != http.DefaultClient {

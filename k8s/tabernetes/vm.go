@@ -252,7 +252,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		"hosts":    tp.hostsFile(),
 		// what the network card hands to the cluster network (clusternet.go)
 		"resolvConf":   tp.resolvConf(),
-		"clusterCIDRs": []any{clusterCIDR, serviceCIDR, nodeCIDR},
+		"clusterCIDRs": []any{clusterCIDR, serviceCIDR, nodeCIDR, lbCIDR},
 		"clusterDNS":   clusterDNSIP,
 		"memory":       tp.vmSize(corev1.ResourceMemory),
 		// df shows it as the size of the root file system (web/src/vmworker.js)

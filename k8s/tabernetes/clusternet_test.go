@@ -19,9 +19,7 @@ import (
 )
 
 func testClusterCache(t *testing.T) *clusterCache {
-	svcs := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{byClusterIP: func(o any) ([]string, error) {
-		return o.(*corev1.Service).Spec.ClusterIPs, nil
-	}})
+	svcs := cache.NewIndexer(cache.MetaNamespaceKeyFunc, serviceIndexers)
 	eps := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{byService: func(o any) ([]string, error) {
 		s := o.(*discoveryv1.EndpointSlice)
 		return []string{s.Namespace + "/" + s.Labels[discoveryv1.LabelServiceName]}, nil
@@ -166,6 +164,14 @@ func TestBackends(t *testing.T) {
 	service("ending", "10.96.0.31", corev1.ServicePort{Name: "dns", Port: 53, Protocol: udp})
 	slice("ending", ep("10.244.1.7", false, true, true), ep("10.244.1.8", false, false, true))
 	service("none", "10.96.0.32", corev1.ServicePort{Name: "dns", Port: 53, Protocol: udp})
+	// a load balancer and node ports
+	c.svcs.Add(&corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "lb"},
+		Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, ClusterIP: "10.96.0.33", ClusterIPs: []string{"10.96.0.33"}, Ports: []corev1.ServicePort{
+			{Name: "dns", Port: 53, Protocol: udp, NodePort: 30053}, {Name: "dns-tcp", Port: 53, Protocol: tcp, NodePort: 30054}}},
+		Status: corev1.ServiceStatus{LoadBalancer: *lbStatus("10.0.2.1")},
+	})
+	slice("lb", ep("10.244.1.9", true, true, false))
 
 	for _, tc := range []struct {
 		proto corev1.Protocol
@@ -187,6 +193,14 @@ func TestBackends(t *testing.T) {
 		{udp, "10.96.0.20", 8080, "", "refused"}, // TCP only
 		{udp, "10.96.0.99", 53, "", "dropped"},
 		{tcp, "10.96.0.99", 53, "", "refused"},
+		{udp, "10.0.2.1", 53, "", "10.244.1.9:5353"},
+		{tcp, "10.0.2.1", 53, "", "10.244.1.9:5354"},
+		{tcp, "10.0.2.1", 54, "", "refused"},
+		{tcp, "10.0.2.2", 53, "", "refused"},
+		{tcp, "10.0.1.1", 30054, "", "10.244.1.9:5354"},
+		{udp, "10.0.0.2", 30053, "", "10.244.1.9:5353"},
+		{tcp, "10.0.1.1", 30053, "", "refused"}, // UDP only
+		{udp, "10.0.1.1", 30055, "", "refused"},
 	} {
 		l, err := c.backends(tc.proto, tc.ip, tc.port, tc.via)
 		var got string
