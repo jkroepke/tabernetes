@@ -269,7 +269,7 @@ export function tabfs({ mounts, stats, onExport }) {
         const b = blobs[blob];
         if (!b) return -EIO;
         const t0 = stats ? performance.now() : 0;
-        const offset = lo + hi * 0x100000000;
+        const offset = (lo >>> 0) + hi * 0x100000000;
         const v = new DataView(memory.buffer, segs, n * 16);
         let total = 0;
         for (let i = 0; i < n; i++) total += v.getUint32(i * 16 + 8, true);

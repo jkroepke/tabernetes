@@ -96,7 +96,12 @@ test("tabfs: whiteouts, hard links, the tree of a volume", { skip, timeout: 1200
     lower.push([`wh/f${i}`, "0", 0o644, 0, 0, 1, data.length, 0, ""]);
     if (i !== 333) upper.push([`wh/.wh.f${i}`, "0", 0o644, 0, 0, 1, 0, 0, ""]);
   }
+  // a layer over 4 GiB: offsets that are negative as i32, and ones that need the high word
+  const far = [3 * 2 ** 30, 5 * 2 ** 30].map((offset, i) => ({ offset, text: `far ${i}\n` }));
+  const huge = far.map(({ offset, text }, i) => [`far${i}`, "0", 0o644, 0, 0, 1, text.length, offset, ""]);
+  const hugeBlob = { readInto(offset, dest) { dest.set(new TextEncoder().encode(far.find((f) => f.offset === offset).text)); return dest.length; } };
   const script = [
+    "cat /far0 /far1",
     "echo wh=$(ls /wh | tr '\\n' ' ')",
     // changed through one name, which is gone before the other is looked at
     "echo changed > /hl1/a; chmod 600 /hl1/a; rm /hl1/a; echo hl=$(cat /hl2/b) $(stat -c %a:%h /hl2/b)",
@@ -106,7 +111,7 @@ test("tabfs: whiteouts, hard links, the tree of a volume", { skip, timeout: 1200
   const conf = podConfig({ args: ["/bin/sh", "-c", script], env: [PATH] });
   conf.fs = [{ path: "/vol", options: "index=1,export" }];
   const root = tabfsRoot(image, podFiles(conf));
-  root.mounts[0].splice(1, 0, { index: layerIndex(upper), blob: { data } }, { index: layerIndex(lower), blob: { data } });
+  root.mounts[0].splice(1, 0, { index: layerIndex(upper), blob: { data } }, { index: layerIndex(lower), blob: { data } }, { index: layerIndex(huge), blob: hugeBlob });
   const keep = new Uint8Array(10000).fill(113);
   root.mounts.push([filesIndex({ "": { mode: 0o040770, uid: 5, gid: 6 }, old: { mode: 0o100644, data: "o" }, x: { mode: 0o100600, uid: 3, data: "xx" }, keep: { mode: 0o100644, data: keep } })]);
   const exported = [];
@@ -117,6 +122,7 @@ test("tabfs: whiteouts, hard links, the tree of a volume", { skip, timeout: 1200
   await pod.wait("exit", (l) => l.startsWith("exit 0 ") || l.startsWith("halt "), 110000);
   const out = pod.console();
   assert.match(out, /^wh=f333\r?$/m, out.slice(-2000));
+  assert.match(out, /^far 0\r?\nfar 1\r?$/m, out.slice(-2000));
   assert.match(out, /^hl=changed 600:1\r?$/m, out.slice(-2000));
   assert.match(out, /overlay \/vol tabfs rw,relatime,index=1,export/, out.slice(-2000));
   assert.match(out, /^again\r?$/m, out.slice(-2000));
