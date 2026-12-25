@@ -85,8 +85,8 @@ flowchart LR
 - Nodes in several tabs form one network: packets to another node go from
   worker to worker, so flannel builds its VXLAN between them. Nodes with Docker
   and the pods of `tab-N` are not in that network.
-- The images come from Docker Hub through the mirror of the page, like those
-  of tab pods. Images of other registries do not pull, except the ones that
+- The images come through the registry mirrors of the page, like those of tab
+  pods. Images of a registry without a mirror do not pull, except the ones that
   the node image brings.
 - What containerd unpacks is in the memory of the VM.
 
