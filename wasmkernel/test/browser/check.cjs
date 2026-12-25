@@ -95,6 +95,20 @@ check("wget <pod IP>", async () => {
   assert(out.includes("Welcome to nginx"), out.slice(0, 200));
 });
 
+check("node_exporter: a Go program reads /proc and /sys as nobody", async () => {
+  await ok("kubectl run metrics --image=prom/node-exporter --restart=Never");
+  await ready("metrics");
+  const out = await until(`wget -qO- ${await podIP("metrics")}:9100/metrics`, (r) => /^node_uname_info/m.test(r.out), 20000);
+  for (const c of ["cpu", "diskstats", "filefd", "filesystem", "loadavg", "meminfo", "netclass", "netdev", "netstat", "sockstat", "stat", "time", "uname", "vmstat"]) {
+    assert(out.includes(`\nnode_scrape_collector_success{collector="${c}"} 1\n`), `collector ${c}`);
+  }
+  const value = (name) => Number(out.match(new RegExp(`^${name} (.*)$`, "m"))?.[1]);
+  assert(value("node_memory_MemTotal_bytes") > 200e6, `MemTotal ${value("node_memory_MemTotal_bytes")}`);
+  assert(Math.abs(value("node_time_seconds") - Date.now() / 1000) < 30, `time ${value("node_time_seconds")}`);
+  assert(/^node_uname_info\{.*machine="aarch64",nodename="metrics"/m.test(out), "uname");
+  await gone("metrics");
+});
+
 check("pod to pod, Service, cluster DNS", async () => {
   await ok("kubectl expose pod web --port=80 --name=web");
   await ok("kubectl run client --image=busybox --labels=app=client --restart=Never -- sleep 3600");
