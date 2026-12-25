@@ -367,6 +367,48 @@ that reads 64 KiB at a time, 5 alternating rounds): 328 MB/s with packets of the
 with 44 segments in one (`segment` in `tcpip.mjs`), 650 MB/s with an MTU of 65000. Pod to host:
 831, 765 and 767 MB/s, one packet of 64 KiB in all three.
 
+### Network: large transfers (2026-12-25)
+
+What a large transfer between two pods cost was not the kernels but what is around a packet
+(CPU profiles of both workers, headless Chromium, 1 GiB from the page cache of nginx to `curl`):
+
+- **A message per packet.** Each one costs both threads ~40 us, more than a kernel needs for a
+  packet of 64 KiB, and sender and receiver took turns: a packet, its acknowledgement, the
+  next packet. A device now gets `defer(fn)` from `boot()`: fn runs when the kernel gives its
+  thread away (`idle`, `yield`), or 0.2 ms later while it stays busy (the kernel reads the
+  clock all the time, and that looks at it). The page uses it to send the packets of one run
+  as one message (`link` in `web/src/vmworker.js` of tabernetes), but only in a large
+  transfer: a request or an answer that waits for the end of the run made small requests
+  10 % slower, because the two kernels then work one after the other.
+- **New memory per packet.** A frame was a new `Uint8Array`: the engine clears it, and the
+  first write to each of its pages is a page fault. Per GiB in 64 KiB frames, a micro
+  benchmark in Chromium: 688 ms for new buffers, 120 ms into one that is used again; from
+  worker to worker 1900 MB/s with new buffers and 3650 MB/s with buffers that come back. So a
+  frame above 16 KiB lives in a buffer of a fixed size (`Network.frame`), `net_rx` hands it
+  back after the copy into the kernel (`recycle`), and a link returns the buffers that it got
+  more of than it sent. The "(program)" time of the sender in the profile: 868 -> 304 ms per
+  GiB.
+- **The buffers of a TCP socket.** Linux sizes `tcp_rmem` and `tcp_wmem` by the memory of the
+  machine, 1.9 MB at most for 256 MiB, and the receive window was full all the time. A pod
+  has the limits of a node with a few GiB (6 MB and 4 MB, `sysctl.` arguments in the command
+  line of `api/machine.mjs`): they are limits, a socket takes the memory only while data
+  waits. In one session ~780 -> ~900 MB/s; the limit of the receiver is what counts.
+
+Headless Chromium on 4 cores, nginx:alpine and `curl`, 512 MiB from the page cache in pieces of
+64 MiB on one connection, 4 alternating rounds in new browsers (`test/browser/netbench.cjs`),
+medians, before -> after: through a Service 529 -> 1034 MB/s, to the pod IP 676 -> 1226 MB/s,
+both at ~1.9 cores as before; a `fetch()` of the pod from outside 336 -> 393 MB/s. A small
+request on an open connection is 1.1 -> 1.0 ms. A transfer between the pods of two tabs gains
+little (308 -> 377 MB/s, as much as the rounds differ): they are two renderer processes, and
+the browser copies the bytes between them. Now the receiver is the limit: its worker is busy
+all the time.
+
+Tried and dropped: every packet waits for the end of the run (small requests +10 %); only a
+lone first packet of a run goes at once (the same); one timer for the idle task that stays
+instead of one per wait (no difference); reno instead of cubic (none). A `SharedArrayBuffer`
+between the workers needs a cross-origin isolated page, which GitHub Pages cannot be. BIG TCP
+(packets above 64 KiB) is out with the decision for 64 KiB.
+
     test/pull.sh nginx $IMAGES/nginx                # layers from Docker Hub, no Docker
     IMAGES=... INIT=dist/init node test/pod-bench.mjs nginx 4
     IMAGES=... INIT=... node test/app.mjs $IMAGES/nginx --http 80/      # any image
@@ -792,7 +834,9 @@ reuse of ASIDs while other CPUs run.
   the registry mirror (with a cache on disk); `check.cjs [name ...]` runs the list of pod
   features through the real page in headless Chromium, `firstpod.cjs [rounds] [URL ...]`
   measures the first pod of a tab, of several builds in turns. With `FIREFOX=<path of firefox>` both use a stock
-  Firefox (`tab.cjs`).
+  Firefox (`tab.cjs`). `netbench.cjs [rounds] [URL ...]` measures the network the same way:
+  between pods (large transfers, small requests, new connections, two tabs), from outside,
+  and from the terminal (`wget`, port-forward, exec).
 - The kernel needs `CONFIG_LRU_GEN`: with the classic LRU, a pod at its memory limit
   did not get to the OOM killer. Reclaim dropped the file pages of the image, read them
   again and never gave up (`super_cache_count`, `shrink_slab` and `shrink_node`

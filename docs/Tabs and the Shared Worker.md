@@ -58,7 +58,9 @@ jobs and the history are per tab.
 
 A shared worker cannot start workers, so the VMs and the language models of
 the pods of a tab run in workers of that tab: the worker asks the tab to start
-one and talks to it through the tab.
+one. The tab hands the worker of a pod a MessagePort, and from then on the two
+talk to each other without the tab; the worker of a language model talks
+through the tab.
 
 ## Closing a tab
 

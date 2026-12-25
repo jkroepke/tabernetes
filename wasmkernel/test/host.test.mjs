@@ -29,6 +29,25 @@ test("a frame that the kernel has no memory for comes again", async () => {
   assert.equal(io.net_rx_len(), 1);
 });
 
+test("the buffer of a large frame is used again once the kernel has read it", () => {
+  const memory = new WebAssembly.Memory({ initial: 3 });
+  const card = net({ ip: "10.0.0.2", gateway: "10.0.0.1" });
+  const io = card({ memory, raise() {} });
+  const first = card.network.frame(40000).fill(7);
+  card.network.deliver(first);
+  // a frame that is on its way keeps its buffer
+  assert.notEqual(card.network.frame(40000).buffer, first.buffer);
+  assert.equal(io.net_rx(segs(memory, 64, [[65536, 40000]]), 1), 40000);
+  assert.ok(new Uint8Array(memory.buffer, 65536, 40000).every((b) => b === 7));
+  const second = card.network.frame(20000);
+  assert.equal(second.buffer, first.buffer);
+  assert.equal(second.length, 20000);
+  // a small frame has a buffer of its own, with zeroes
+  const small = card.network.frame(100);
+  assert.equal(small.buffer.byteLength, 100);
+  assert.ok(small.every((b) => b === 0));
+});
+
 test("a layer that is shorter than its index says is an I/O error", async () => {
   const memory = new WebAssembly.Memory({ initial: 1 }), at = segs(memory, 64, [[4096, 100]]), two = segs(memory, 128, [[4096, 60], [8192, 40]]);
   const data = new Uint8Array(1000).fill(9), index = () => new Uint8Array(64);
