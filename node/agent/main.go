@@ -50,7 +50,11 @@ type offerToken struct {
 	Key   string `json:"k,omitempty"`
 	// Kind "kubectl": no node, the agent forwards a port to the
 	// kube-apiserver for a kubectl outside the browser (join --kubectl).
+	// Kind "vm": a node in a VM of the browser, without WebRTC (vm.go).
 	Kind string `json:"kind,omitempty"`
+	// Mirror is the mirror of Docker Hub that the page pulls from, for a
+	// node of the kind "vm": it has no other way to a registry.
+	Mirror string `json:"m,omitempty"`
 }
 
 // paired: the node stays when its tabs are gone and waits for new offers.
@@ -126,6 +130,16 @@ func main() {
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer cancel()
 		runKubectl(ctx, cancel, tok, *stun, *advertise, *listen)
+		return
+	}
+
+	if tok.Kind == "vm" {
+		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer cancel()
+		if err := runVM(ctx, tok); err != nil {
+			log.Fatal(err)
+		}
+		<-ctx.Done()
 		return
 	}
 
@@ -816,7 +830,12 @@ failCgroupV1: false
 		"[plugins.'io.containerd.cri.v1.images']\n" +
 		"  image_pull_progress_timeout = '20s'\n" +
 		"  use_local_image_pull = true\n"
-	if startImageMirror() {
+	if mirror := startImageMirror(); mirror != "" {
+		if tok.Kind == "vm" && tok.Mirror != "" {
+			if err := writeHubMirror(mirror, tok.Mirror); err != nil {
+				return err
+			}
+		}
 		containerdConfig += "[plugins.'io.containerd.cri.v1.images'.registry]\n" +
 			"  config_path = '" + registryConfigDir + "'\n"
 	}

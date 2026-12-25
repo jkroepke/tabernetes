@@ -229,6 +229,20 @@ that name.
   commit `6aa4f88`, no Renovate on purpose) for the network,
   `KubeletInUserNamespace`. Keep `VOLUME /var/lib/containerd`.
   A `--tmpfs` variant for containerd was discussed and not wanted.
+- **A real node in the tab** (`join --here`, `vmnode.js`, `nodeNetwork` in
+  `vmworker.js`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
+  a browser for educational purposes, slow is fine. The unmodified node image
+  runs like a pod (same worker, init and host code) on a second, larger
+  kernel (`arch/wasm/configs/node.config` in `jkroepke/linux`, 7.2 instead of
+  4.7 MB), so that the first pod does not pay for it. No WebRTC: the worker
+  claims 10.0.0.1:6443, connects to port 10250, and IP packets between nodes
+  go over a BroadcastChannel per cluster. Numbers and what does not fit:
+  `wasmkernel/README.md`, "A real node". Test:
+  `wasmkernel/test/browser/node.cjs`. The page cannot pull from ghcr.io (no
+  CORS), so the node image must be on the mirror (`data-node-registry`). A
+  built-in of the terminal cannot run a command line with `exec` while it runs
+  in the shell of the shared worker (it waits forever), so the agent logs
+  "is Ready" and `join --here` waits for that.
 - **Paired nodes** (`join --keep`, 2026-11-12): signaling through an ntfy
   relay (`https://ntfy.sh` by default, it sends CORS), sealed with AES-GCM
   and a key per node, so a node on a server needs no open port and comes

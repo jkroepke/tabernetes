@@ -116,7 +116,9 @@ version="${TABERNETES_VERSION:-dev}"
 # kubectl get nodes (7.4.0 of the release 7.4.0-tabernetes-wasm.2).
 rm -rf "$out/vm"
 mkdir -p "$out/vm"
-(cd wasmkernel/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/vm/")
+(cd wasmkernel/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/vm/"
+  # the kernel of join --here, in the kernel releases from wasm.3 on
+  if [ -d node ]; then cp -R node "$out/vm/"; fi)
 kernel="$(cut -d- -f1 "$out/vm/licenses/linux-version.txt")"
 mise run wasm-exec
 cd web

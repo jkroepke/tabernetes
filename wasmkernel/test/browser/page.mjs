@@ -35,8 +35,8 @@ const page = (old) => `<!doctype html>
 <div id="tabernetes" style="height:95vh"
   data-wasm="tabernetes.wasm.zst" data-size="${wasmSize()}"
   data-worker="unzstd.js" data-cluster="cluster.js" data-gpu-worker="gpuworker.js" data-vm-worker="vmworker.js"
-  data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init"
-  data-registry="/" data-hostname="test"></div>
+  data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init" data-vm-node-kernel="vm/node/vmlinux.wasm"
+  data-registry="${env.OUTSIDE_PORT === "80" ? "http://hub.localhost/" : "/"}" data-node-registry="/" data-hostname="test"></div>
 <div id="tabernetes-status"></div>
 <link rel="stylesheet" href="xterm.css">
 ${old ? "<script>delete WebAssembly.Suspending</script>" : ""}
@@ -48,11 +48,14 @@ const wasmSize = () => 0;
 
 // --- the registry: one curl per blob or manifest that is not in the cache ---
 const hub = env.REGISTRY ?? "https://registry-1.docker.io";
+// the node image of join --here is on ghcr.io
+const GHCR = "jkroepke/tabernetes";
+const base = (repo) => (repo === GHCR ? "https://ghcr.io" : hub);
 const tokens = new Map(); // repo -> {token, until}
 function token(repo) {
   const t = tokens.get(repo);
   if (t && t.until > Date.now()) return t.token;
-  const out = execFileSync("curl", ["-fsS", "-m", "30", `https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repo}:pull`]);
+  const out = execFileSync("curl", ["-fsS", "-m", "30", repo === GHCR ? `https://ghcr.io/token?scope=repository:${repo}:pull` : `https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repo}:pull`]);
   const tok = JSON.parse(out).token;
   tokens.set(repo, { token: tok, until: Date.now() + 240000 });
   return tok;
@@ -62,8 +65,8 @@ function upstream(repo, kind, ref, file) {
   if (!fetching.has(file)) {
     fetching.set(file, new Promise((resolve) => {
       const part = `${file}.${process.pid}.part`;
-      const c = spawn("curl", ["-sSL", "-m", "600", "-o", part, "-D", part + ".h", "-w", "%{http_code}", ...(env.REGISTRY ? [] : ["-H", `Authorization: Bearer ${token(repo)}`]), "-H", `Accept: ${ACCEPT}`,
-        `${hub}/v2/${repo}/${kind}/${ref}`]);
+      const c = spawn("curl", ["-sSL", "-m", "600", "-o", part, "-D", part + ".h", "-w", "%{http_code}", ...(env.REGISTRY && repo !== GHCR ? [] : ["-H", `Authorization: Bearer ${token(repo)}`]), "-H", `Accept: ${ACCEPT}`,
+        `${base(repo)}/v2/${repo}/${kind}/${ref}`]);
       let code = "";
       c.stdout.on("data", (d) => (code += d));
       c.on("close", () => {
@@ -121,6 +124,12 @@ const server = http.createServer((q, s) => {
     s.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" });
     return s.end(q.method === "OPTIONS" ? "" : "outside-ok\n");
   }
+  // containerd of join --here asks for more than a simple request
+  if (u.startsWith("/v2/") && q.method === "OPTIONS") {
+    s.writeHead(200, { "access-control-allow-origin": "*", "access-control-allow-headers": "Accept,Range", "access-control-allow-methods": "GET,HEAD,OPTIONS" });
+    return s.end();
+  }
+  if (u === "/v2/") { s.writeHead(200, { "access-control-allow-origin": "*" }); return s.end(); }
   if (u.startsWith("/v2/")) { registry(q, s, u).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
   if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams.has("old"))); }
   // the service worker of "proxy <port>", where the page of the blog has it

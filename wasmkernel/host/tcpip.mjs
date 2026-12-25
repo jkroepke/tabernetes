@@ -50,6 +50,16 @@ function checksum(b, from, to) {
   return ~sum & 0xffff;
 }
 
+// the MSS in the options of a SYN, 0 without one
+function mssOption(b, at, end) {
+  while (at < end && b[at]) {
+    if (b[at] === 1) { at++; continue; } // padding
+    if (b[at] === 2) return b[at + 2] << 8 | b[at + 3];
+    at += b[at + 1] || end;
+  }
+  return 0;
+}
+
 // Bytes that wait for room in the receive window of the pod.
 class SendBuffer {
   constructor() {
@@ -119,6 +129,7 @@ export class TCPConnection {
     this.seq = ISS + 1;
     this.ack = 0; // what we expect next of the pod
     this.podWindow = 0; // no window scaling is negotiated
+    this.mss = net.mss; // of what we send
     this.synAgain = false;
     this.closing = false; // close() was called
     this.finState = ""; // the state after the FIN, which waits until everything is acknowledged
@@ -182,6 +193,13 @@ export class TCPConnection {
     this.state = SYN_RECEIVED;
     this.ack = (t.seq + 1) >>> 0;
     this.podWindow = t.window;
+    this.#limit(t);
+  }
+
+  // The MSS that the other side announced: it may sit behind a link with a smaller MTU than
+  // eth0 (a pod of a node with flannel), and nobody fragments or sends again on the way.
+  #limit(t) {
+    if (t.mss) this.mss = Math.min(this.mss, t.mss);
   }
 
   /** a segment of the pod */
@@ -195,6 +213,7 @@ export class TCPConnection {
     if (this.state === SYN_SENT) {
       if ((t.flags & (SYN | ACK)) === (SYN | ACK)) {
         this.ack = (t.seq + 1) >>> 0;
+        this.#limit(t);
         this.state = ESTABLISHED;
         this.#send(ACK);
         this.#emit("connect");
@@ -273,7 +292,7 @@ export class TCPConnection {
     if (this.state === CLOSED || this.state === SYN_SENT || this.state === SYN_RECEIVED) return;
     const limit = Math.min(this.out.length, this.podWindow);
     while (this.inFlight < limit) {
-      const size = Math.min(this.net.mss, limit - this.inFlight);
+      const size = Math.min(this.mss, limit - this.inFlight);
       this.#send(this.inFlight + size === this.out.length ? ACK | PSH : ACK, { size, copy: (dest) => this.out.peek(dest, this.inFlight) });
       this.inFlight += size;
     }
@@ -315,6 +334,14 @@ export class Network {
      * @type {((query: Uint8Array) => Promise<Uint8Array | null> | undefined) | null}
      */
     this.resolveDNS = null;
+    /**
+     * An IP packet to another address than the gateway, before anything here looks at it. True:
+     * the caller took it (a copy: the packet is a view of the frame) and brings it to another
+     * kernel, with inject() there. For nodes that are neighbours; its checksums are missing and it is as
+     * large as the kernel made it.
+     * @type {((packet: Uint8Array, to: Uint8Array) => boolean) | null}
+     */
+    this.claimIP = null;
     /** @type {typeof fetch} */
     this.fetch = (...args) => fetch(...args);
   }
@@ -360,6 +387,7 @@ export class Network {
     if (type !== ETH_IPV4 || f[14] >> 4 !== 4) return;
     const at = ETH_HEADER + (f[14] & 15) * 4, end = Math.min(ETH_HEADER + v.getUint16(16), f.length);
     const to = f.subarray(30, 34);
+    if (this.claimIP && u32(to) !== u32(this.gateway) && this.claimIP(f.subarray(ETH_HEADER, ETH_HEADER + v.getUint16(16)), to)) return;
     switch (f[23]) {
       case TCP: this.#tcp(f, v, at, end, to); break;
       case UDP: this.#udp(f, v, at, end, to); break;
@@ -391,6 +419,16 @@ export class Network {
     b.set(f.subarray(38, 42), 28);
     b.set(f.subarray(22, 28), 32);
     b.set(f.subarray(28, 32), 38);
+    this.deliver(b);
+  }
+
+  /** An IP packet from another kernel (claimIP) for this one. */
+  inject(packet) {
+    const b = new Uint8Array(ETH_HEADER + packet.length);
+    b.set(this.podMAC, 0);
+    b.set(this.mac, 6);
+    b[12] = ETH_IPV4 >> 8;
+    b.set(packet, ETH_HEADER);
     this.deliver(b);
   }
 
@@ -430,7 +468,7 @@ export class Network {
   #tcp(f, v, at, end, to) {
     if (end - at < TCP_HEADER) return;
     const podPort = v.getUint16(at), port = v.getUint16(at + 2);
-    const t = { seq: v.getUint32(at + 4), ack: v.getUint32(at + 8), flags: f[at + 13], window: v.getUint16(at + 14), data: f.subarray(at + (f[at + 12] >> 4) * 4, end) };
+    const t = { seq: v.getUint32(at + 4), ack: v.getUint32(at + 8), flags: f[at + 13], window: v.getUint16(at + 14), mss: f[at + 13] & SYN ? mssOption(f, at + TCP_HEADER, at + (f[at + 12] >> 4) * 4) : 0, data: f.subarray(at + (f[at + 12] >> 4) * 4, end) };
     const key = `${podPort} ${to.join(".")}:${port}`;
     let c = this.connections.get(key);
     if ((t.flags & (SYN | ACK)) === SYN) {

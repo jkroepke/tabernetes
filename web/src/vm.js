@@ -120,10 +120,12 @@ export function takeWorker(url) {
 
 // spawn starts the worker. In the shared worker it is a worker of the tab
 // (bridge.js), since a shared worker cannot start workers.
-export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, initURL, registry, spawn }) {
+// node: the VM of a node (vmnode.js), with a kernel of its own: neither the
+// prepared worker of the first pod nor a spare one is for it.
+export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, initURL, registry, spawn, node }) {
   const abs = (u) => new URL(u, location.href).href;
   const files = { kernelURL: abs(kernelURL), cpuURL: abs(cpuURL), initURL: abs(initURL) };
-  const newWorker = () => (spawn || takeWorker)(abs(workerURL));
+  const newWorker = () => (spawn || (node ? podWorker : takeWorker))(abs(workerURL));
   // A spare worker boots the VM of the next pod ahead of time (vmworker.js
   // "warm"): it is made 2 s after a pod of this tab has started, and the
   // next pod takes it. That saves the start of the worker and the boot of
@@ -140,7 +142,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
   // Not while the pod that just started needs the CPU most.
   let timer = 0;
   const warmSoon = () => {
-    if (spare || timer) return;
+    if (spare || timer || node) return;
     timer = setTimeout(() => { timer = 0; if (!spare) warmUp(); }, 2000);
   };
   return {

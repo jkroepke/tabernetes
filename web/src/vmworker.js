@@ -39,6 +39,7 @@ const SUBTLE_HASH_MAX = 64 * 2 ** 20;
 // to tmpfs, plus the page cache. Every pod has a worker and a wasm memory of
 // its own, which the browser backs with RAM only where the pod wrote.
 const MIN_MEMORY = 128, DEFAULT_MEMORY = 256, MAX_MEMORY = 2048;
+const NODE_MAX_MEMORY = 3584; // of a node (vmnode.js); a wasm memory ends at 4096
 
 class PullError extends Error {}
 // The image is not there and the pull policy is Never.
@@ -198,9 +199,10 @@ let store; // the image store (layers.js), once per worker
 // that a pull of the same reference left complete is used without asking
 // the registry, as the kubelet does.
 // fetching() is called when something of the image is missing.
-async function pullImage(registry, image, policy, fetching) {
+// anyDomain: the registry serves this image whatever its domain is (vmnode.js).
+async function pullImage(registry, image, policy, fetching, anyDomain = false) {
   const ref = parseRef(image);
-  if (ref.domain !== "docker.io") {
+  if (ref.domain !== "docker.io" && !anyDomain) {
     throw new PullError(`failed to resolve reference "${ref.name}": the tab node pulls from Docker Hub only (through the registry mirror of this page)`);
   }
   const p = new Pull(registry, ref);
@@ -405,8 +407,12 @@ const conns = new Map();
 
 const enc = new TextEncoder();
 const now = () => Math.floor(Date.now() / 1000);
-const fetchBytes = async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer());
-const memoryOf = (m) => Math.min(MAX_MEMORY, Math.max(MIN_MEMORY, m.memory ? Math.ceil(m.memory / 2 ** 20) : DEFAULT_MEMORY)) * 2 ** 20;
+const fetchBytes = async (url) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
+  return new Uint8Array(await r.arrayBuffer());
+};
+const memoryOf = (m) => Math.min(m.node ? NODE_MAX_MEMORY : MAX_MEMORY, Math.max(MIN_MEMORY, m.memory ? Math.ceil(m.memory / 2 ** 20) : DEFAULT_MEMORY)) * 2 ** 20;
 
 let initFile = null; // the program, fetched once per worker
 
@@ -615,7 +621,7 @@ async function pullAll(m, containers) {
   return Promise.all(containers.map(async (c, i) => {
     const t0 = Date.now();
     try {
-      const img = await pullImage(m.registry, c.image, c.pullPolicy, () => post({ type: "pulling", i: c.index ?? i }));
+      const img = await pullImage(m.registry, c.image, c.pullPolicy, () => post({ type: "pulling", i: c.index ?? i }), m.node);
       post({ type: "pulled", i: c.index ?? i, present: img.present, size: img.size, imageID: img.imageID, ms: Date.now() - t0 });
       return img;
     } catch (e) {
@@ -688,7 +694,8 @@ async function start(m) {
   vm = await booted;
   // the VM of a spare worker booted without a pod
   if (m.ip && m.gateway) vm.network.setAddress(m.ip, m.gateway);
-  clusterNetwork(vm.network, m);
+  if (m.node) nodeNetwork(vm.network, m);
+  else clusterNetwork(vm.network, m);
   pod = { m, layers, pvs, pvMounts: new Map(), size: m.ephemeralStorage || (await imageFSCapacity()) };
   podMounts(m, imgs, containers, cfg, conf, pvs, vm.tabfs.mounts, pod.size);
 
@@ -910,6 +917,40 @@ function clusterNetwork(net, m) {
       setTimeout(() => { if (dnsWaits.delete(id)) resolve(null); }, 5000);
     });
   };
+}
+
+// nodeNetwork is the network of a node (vmnode.js): the kube-apiserver is
+// 10.0.0.1:6443, which the page connects, and the other addresses of
+// 10.0.0.0/24 are the nodes in this and other tabs. Their IP packets go from
+// worker to worker, as on a switch.
+function nodeNetwork(net, m) {
+  net.claimTCP = (c) => {
+    if (c.port !== 6443 || c.ip.join(".") !== m.gateway) return false;
+    const id = --outbound;
+    wire(id, c);
+    post({ type: "dial", id, ip: m.gateway, port: c.port });
+    return true;
+  };
+  // The mirror of Docker Hub allows a page these headers only, and containerd
+  // sends more (User-Agent).
+  const mirror = m.mirror && new URL(m.mirror, self.location.href);
+  net.fetch = (url, options) => {
+    if (mirror && new URL(url).host === mirror.host) {
+      const headers = new Headers();
+      for (const h of ["accept", "range"]) if (options.headers.has(h)) headers.set(h, options.headers.get(h));
+      options = { ...options, headers };
+    }
+    return fetch(url, options);
+  };
+  const nodes = new BroadcastChannel(`tabernetes-nodes-${m.cluster}`);
+  const me = ip4u(ip4(m.ip));
+  net.claimIP = (packet, to) => {
+    const u = ip4u(to);
+    if (u >>> 8 !== me >>> 8 || u === me) return false;
+    nodes.postMessage({ to: u, packet: packet.slice() });
+    return true;
+  };
+  nodes.onmessage = ({ data }) => { if (data.to === me) net.inject(data.packet); };
 }
 
 const ip4u = (a) => ((a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3]) >>> 0;
