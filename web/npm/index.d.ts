@@ -52,6 +52,9 @@ export interface ClusterOptions {
    * without a mirror pods on the tab nodes start only images of it that are
    * present. An image of another registry without a mirror comes from there
    * directly, which works only if it sends CORS headers and needs no login.
+   * A mirror may have a login, `https://user:password@host` (Basic auth). It
+   * is no secret: everyone who can open the page can read it. The mirror must
+   * then allow the header `Authorization` by name, `*` does not cover it.
    * Docker nodes (`join`) pull as usual; `join --here` (a real node in the tab)
    * needs a mirror for the registry of `nodeImage`, which is `ghcr.io`.
    */

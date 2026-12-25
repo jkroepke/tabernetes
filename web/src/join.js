@@ -4,7 +4,7 @@
 // reach it again after a reload through a relay (relay.js). "unjoin" ends
 // the pairing. "join --here" starts the node in this tab, in a VM
 // (vmnode.js). The npm package has the same as calls (api, lib.js).
-import { mirrorOf } from "../../wasmkernel/api/images.mjs";
+import { mirrorEndpoint, mirrorOf } from "../../wasmkernel/api/images.mjs";
 import { DEFAULT_RELAY, exchange, sayGone } from "./relay.js";
 import { nodeVM } from "./vmnode.js";
 import { unsupported } from "./vm.js";
@@ -421,7 +421,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     const info = cluster ? await cluster.rpc("prepareJoin") : await globalThis.tabernetes.prepareJoin(open);
     const token = await encodeToken({
       v: 1, kind: "vm", n: info.name, ip: info.ip, t: info.token, ca: info.ca,
-      ...(hub ? { m: new URL(hub, location.href).href } : {}),
+      ...(hub ? { m: new URL(mirrorEndpoint(hub).url, location.href).href } : {}),
     });
     node = nodeVM({
       vm, image, registry, info, token, log, pulled,

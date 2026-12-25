@@ -8,7 +8,7 @@
 // reaches the kubelet on port 10250, and what a node sends to another node
 // (VXLAN of flannel, for example) goes from worker to worker over a
 // BroadcastChannel, also between tabs (nodeNetwork in vmworker.js).
-import { mirrorOf } from "../../wasmkernel/api/images.mjs";
+import { mirrorEndpoint, mirrorOf } from "../../wasmkernel/api/images.mjs";
 import { vmAPI } from "./vm.js";
 
 // The files that containerd unpacks are in the memory of the VM (overlayfs
@@ -24,6 +24,7 @@ const KUBELET = 10250;
 // onChannel(channel) gets the connections of the node to the kube-apiserver,
 // log(text) the output of the agent.
 export function nodeVM({ vm, image, registry, info, token, onChannel, log, pulled }) {
+  const hub = mirrorOf(registry, "docker.io");
   const node = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close };
   let tail = "";
   const state = (s) => {
@@ -54,7 +55,7 @@ export function nodeVM({ vm, image, registry, info, token, onChannel, log, pulle
   }
 
   const handle = vmAPI({ ...vm, registry, node: true }).start({
-    node: true, cluster: info.caHash, mirror: mirrorOf(registry, "docker.io"),
+    node: true, cluster: info.caHash, mirror: hub && mirrorEndpoint(hub),
     hostname: info.name, ip: info.ip, gateway: "10.0.0.1", memory: MEMORY,
     resolvConf: "nameserver 10.0.0.1\n",
     hosts: `127.0.0.1\tlocalhost\n${info.ip}\t${info.name}\n`,

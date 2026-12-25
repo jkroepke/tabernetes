@@ -227,7 +227,9 @@ export interface ImageStoreOptions {
    * The mirror of each registry, by its name in an image: `{ "docker.io": "https://...", "ghcr.io":
    * "https://..." }`. A string is the mirror of docker.io. The large registries send no CORS headers,
    * so a page needs mirrors that do, and there is no default. An image of a registry without a
-   * mirror comes from there directly, which needs CORS headers and no login. A function returns the
+   * mirror comes from there directly, which needs CORS headers and no login. A mirror
+   * may have a login (`https://user:password@host`, Basic auth): everyone who can read the page can
+   * read it, and the mirror must allow the header `Authorization` by name. A function returns the
    * mirror of one image, or undefined.
    */
   registry?: string | Record<string, string | RegistryEndpoint> | ((image: ImageRef) => RegistryEndpoint | string | undefined | Promise<RegistryEndpoint | string | undefined>);

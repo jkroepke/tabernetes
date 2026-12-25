@@ -71,8 +71,10 @@ const checks = {
       const s = await open(registry);
       return s.pull(image).then((i) => i.name, (e) => `${e.code}: ${e.message}`).finally(() => s.close());
     };
-    const map = { "docker.io": "http://127.0.0.1:1", "ghcr.io": { url: `${url}/ghcr.io` } }, name = "library/busybox:1.37-musl";
-    t.ok(await pull(map, `ghcr.io/${name}`) === `ghcr.io/${name}`, "the mirror of ghcr.io");
+    const map = { "docker.io": "http://127.0.0.1:1", "ghcr.io": `${url.replace("//", "//tabernetes:p%40ss@")}/ghcr.io` }, name = "library/busybox:1.37-musl";
+    t.ok(await pull(map, `ghcr.io/${name}`) === `ghcr.io/${name}`, "the mirror of ghcr.io, with a login");
+    const wrong = await pull({ "ghcr.io": `${url.replace("//", "//tabernetes:wrong@")}/ghcr.io` }, `ghcr.io/${name}-2`);
+    t.ok(/^registry-denied.*401/.test(wrong) && !wrong.includes("wrong"), wrong);
     const down = await pull(map, "busybox");
     t.ok(/^registry-unreachable.*registry mirror unreachable/.test(down), down);
     // this one needs no mirror: it sends CORS headers

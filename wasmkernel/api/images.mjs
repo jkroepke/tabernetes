@@ -62,9 +62,25 @@ export function mirrorOf(registry, domain) {
   return Object.hasOwn(mirrors, domain) ? mirrors[domain] : undefined;
 }
 
+/**
+ * The URL and the headers for the requests to a mirror. fetch() refuses a URL with a login
+ * (https://user:password@host), so the login becomes a header. The browser drops that header when
+ * a redirect leads to another origin.
+ * @param {string | {url: string, headers?: object}} mirror
+ * @returns {{url: string, headers?: object}}
+ */
+export function mirrorEndpoint(mirror) {
+  const { url, headers } = typeof mirror === "string" ? { url: mirror } : mirror;
+  const m = url.match(/^(https?:\/\/)([^/?#]*)@(.*)$/i);
+  if (!m) return { url, headers };
+  const [user, ...password] = m[2].split(":");
+  const login = new TextEncoder().encode(`${decodeURIComponent(user)}:${decodeURIComponent(password.join(":"))}`);
+  return { url: m[1] + m[3], headers: { Authorization: `Basic ${btoa(String.fromCharCode(...login))}`, ...headers } };
+}
+
 // Where to pull an image from: the mirror, or the registry itself (direct) when it has none.
 function endpointOf(mirror, { domain, name }) {
-  if (mirror) return typeof mirror === "string" ? { url: mirror } : mirror;
+  if (mirror) return mirrorEndpoint(mirror);
   // Docker Hub is known to send no CORS headers: the request would only fail with less to say
   if (domain === "docker.io") {
     throw new WebtuxError("registry-unreachable", `failed to resolve reference "${name}": the page has no registry mirror for docker.io, which sends no CORS headers`);

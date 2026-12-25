@@ -76,3 +76,19 @@ with CORS headers (see [Pods in the tab](Pods#images)). For more registries,
 `registry` takes a map from the name of the registry to its mirror
 (`{ "docker.io": "https://...", "ghcr.io": "https://..." }`). A mirror must have the
 `linux/arm64` variants of the images.
+
+A mirror may have a login (Basic auth): `https://user:password@mirror.example.com`,
+in the map or as the only mirror. It keeps bots away, but it is no secret:
+everyone who can open the page can read it. The page sends it to that mirror
+only, as the header `Authorization`. So the browser asks the mirror with
+`OPTIONS` before every request that is new to it. The mirror must answer that
+without the login, with these headers:
+
+```text
+Access-Control-Allow-Origin: https://your-page.example.com
+Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+Access-Control-Allow-Headers: Authorization, Accept, Range
+Access-Control-Max-Age: 86400
+```
+
+`*` as the allowed headers does not cover `Authorization`.

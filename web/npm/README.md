@@ -122,7 +122,11 @@ registry: {
 ```
 
 An image of another registry without a mirror comes from there directly,
-which works only if it sends CORS headers and needs no login. A `registry:3` in
+which works only if it sends CORS headers and needs no login. A mirror may
+have a login, `https://user:password@hub-mirror.example.com` (Basic auth). It
+keeps bots away but is no secret, because everyone who can open the page can
+read it. The mirror must answer the `OPTIONS` requests without the login, and
+allow the header `Authorization` by name (`*` does not cover it). A `registry:3` in
 proxy mode with a proxy in front that adds `Access-Control-Allow-Origin` for
 GET and HEAD does it. There is no default: without a mirror, a pod on a tab
 node with an image of Docker Hub fails with `ErrImagePull` and the rest of the cluster works. Docker
