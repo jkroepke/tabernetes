@@ -785,7 +785,9 @@ images that the node image brings are 87 of its 161 MB. Their blobs are the last
 starts when the others are there, and the image mirror of the agent asks the page for a blob
 that is not on its disk yet (`http://node-image.tabernetes`, `lateFile` in `vmworker.js`). The
 agent pulls the images of flannel as soon as containerd runs: the kubelet asks for the second one
-only when the first container is done. Headless Chromium, 5 MB/s, fresh profile, two alternating rounds,
+only when the first container is done. flannel then starts before kube-proxy, so the page
+answers for the Service kubernetes (`10.96.0.1:443`) until the rules are there: without that,
+flannel ended and waited for its restart. Headless Chromium, 5 MB/s, fresh profile, two alternating rounds,
 v2.0.0 -> this: node Ready 60.5 / 62.9 -> 41.5 / 41.9 s after the command, CoreDNS Ready 89 / 95
 -> 83 / 80 s, CPU unchanged. A second `join --here` in the same tab, image present: 22 s.
 Shipping these images unpacked in the layer, so that containerd need not gunzip them, made the

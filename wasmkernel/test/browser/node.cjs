@@ -38,6 +38,8 @@ const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
     check("a pod of Docker Hub on each", !r.code, r.out);
     r = await tab.until("kubectl get pods -n kube-system", (x) => /coredns\S*\s+1\/1/.test(x.out), 60000);
     check("CoreDNS runs on a node", r.ok, r.out);
+    r = await tab.sh("kubectl get pods -A -o jsonpath='{range .items[*]}{.metadata.name}={.status.containerStatuses[0].restartCount} {end}'");
+    check("no container restarted", r.out.includes("flannel") && !/=[1-9]/.test(r.out), r.out);
     r = await tab.until("kubectl exec p1 -- wget -T 5 -qO- http://p2", (x) => x.out.includes("hello-2"), 20000);
     check("Service on the other node, by name", r.ok, r.out);
     r = await tab.sh("kubectl exec p2 -- wget -T 5 -qO- http://p1");
