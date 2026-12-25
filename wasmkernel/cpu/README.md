@@ -109,8 +109,8 @@ with it.
   a change of FPCR give the state a new number, so one compare is the check of all of
   it. A cell that does not fit calls `find_helper`, which looks into the code TLB. The
   modules are in a table of their own with a fixed size whose entries are typed function
-  references that are never null (`../host/jit.mjs`), so the engine checks neither the
-  type nor the bounds. A module has the code of its exits once, not at every exit. A
+  references that are never null (`../host/jit.mjs`), so the engine does not check the
+  type (V8 still compares the bounds). A module has the code of its exits once, not at every exit. A
   bail takes 2^30 off the budget that the module returns, so no module reads a flag for
   it. When there is no module, or on a host without tail calls (a probe at
   `a64_init()`), the module returns to `run_modules`.
@@ -757,6 +757,116 @@ work on whole words. Before -> after:
 LDAPUR and STLUR were reported (ILRCPC) but decoded as undefined: programs that use them died
 of SIGILL. difftest missed it, because the Cortex-A76 of QEMU does not have them either; the
 class runs as a Neoverse V1 now.
+
+## What the modules wait for (2026-12-25, ninth session)
+
+No change of the CPU came out of this session, only numbers and tools: `JIT_CONFIG=key=value,...`
+of `../test/app.mjs` and `../test/pod-bench.mjs` and `&jit=` of the browser page call
+`a64_jit_config`, so one build compares its own settings; `pod-bench.mjs` has the workload
+`python`; `../test/browser/run.cjs` runs its queries in the other order every second time and
+prints the CPU time of all processes of the browser.
+
+Machines: a Ryzen 9 5900X (a Linux VM with 4 cores on a PC that does nothing else, Node.js
+24: medians and minima of alternating runs agree within 1-2 %) and the cloud machine (4
+shared Xeon cores) for headless Chromium 159 and Firefox 162. The workload is the Python
+start of the session before: 1497M instructions, 1340M of them in 192 modules (4.14 MB of
+Wasm) and 156M interpreted; on the Ryzen 3.1-3.2 s on the main thread and 5.8-6.0 s of CPU
+of the process.
+
+Where the time goes:
+
+- **The modules are bound by the amount of host code, not by what an address waits for.**
+  Extra work at each of the 372M TLB checks (rounds of two loads and two rotations: 1, 2
+  and 4 rounds) costs +300 / +650 / +1130 ms when its result goes into the address of the
+  access, and +280 / +670 / +1070 ms when the result is thrown away. So the host does not
+  wait for the address: a check that gives it sooner (a linear map of a part of the
+  address space, a page that is predicted) can only pay by being less code. One x86
+  instruction at every check is ~43 ms (1.3 % of the main thread), the whole check (~11
+  instructions) ~15 %.
+- The checks by their base register, loads + stores: sp 28M + 29M, x29 3M + 3M, x19-x28
+  74M + 35M, the other registers 122M + 18M, no register with a displacement 50M + 9M. A
+  page per register that is compared first would save at most 6 of the 11 instructions,
+  for sp and x29 ~1.3 % of the main thread, and one compare has no value for "no page yet"
+  that an address cannot have (a load at `0 - 8` must be a SIGSEGV). Not built.
+- A call of a module and its return are 18 ns on the Ryzen (without the small functions in
+  the place of their call, `JIT_CONFIG=4=0`: 9.4M more of them, +170 ms), between the
+  1.6 ns of the M4 and the ~100 ns of the cloud machine. The 20M that are left are ~11 % of
+  the main thread there.
+- `run`, `find`, `run_modules` and `find_helper`, the way between the interpreter and the
+  modules, are 6.3 % of the main thread (8.4 % for the glibc text tools): ~55 ns for each
+  of the 3.5M entries of a module from the interpreter. It is not their instructions, the
+  profile is spread over loads that miss the caches of the host.
+- The interpreter runs these programs at 4.6 ns per instruction (Python with `JIT=0`: 7.5 s;
+  the shell loops of `cpu`: 3.8 ns), and its machine code is short: 13 x86 instructions for
+  the head of the loop, ~28 for a pair. What costs is the dispatch that the host does not
+  predict. One mix of ten simple kinds as a loop of L instructions without a jump inside
+  (120M instructions, `JIT=0`, cloud machine): L = 50 and 500 run at 3.2 and 2.8 ns per
+  instruction, L = 5000 and 50000 at 11.3 and 12.3 ns: ~8 ns for a dispatch that is new to
+  the host. Real code is in between: a table with the kind that followed the last two
+  kinds knows the next one in 78 % (Python), 85 % (nginx) and 88 % (nginx with `JIT=0`) of
+  the dispatches, and the host knows more than that. Fewer dispatches were the last step
+  (pairs); the rest is code that runs for the first few times, and for that the host has
+  no history.
+
+What V8 does (Node.js 24, x64, `--print-wasm-code`):
+
+- 190 of the 192 modules of Python are compiled again by TurboFan: 2.7 s on other threads,
+  ~0.65 us per byte of Wasm, and more per byte for a larger function. The baseline code
+  counts down a budget (13M) by the size of the code that ran, at returns and at jumps back
+  in a loop: a function of 21 KB is optimised after ~620 visits, a small one later. Baseline
+  code is ~2.3 times slower (`--liftoff-only`: 7.1 against 3.1 s).
+- A module starts with ~24 x86 instructions (two stack checks and the `br_table` of its
+  entries). `call_indirect` and `return_call_indirect` through the typed table of a fixed
+  size still compare the bounds and multiply the index by the size of an entry, then load
+  the instance and jump through the table of code pointers; only the check of the type is
+  gone.
+- A load that is folded into a compare, XOR or SUB is emitted twice (the second one dead).
+- A typed table of 65537 entries costs ~7 ms per pod at the start, one of 4097 under 1 ms.
+
+Tried and dropped (not in the code):
+
+- **Several functions per page**, one per run of blocks (2 to 16 per page, 16 slots of the
+  table per page), so that TurboFan compiles less and smaller functions. Ryzen, Python,
+  main thread / process CPU in ms: one function 3170 / 5960, 8 functions 3190 / 5395, 16
+  functions 3490 / 5700; in a later series 4 functions 3380 / 5660 against 3100 / 5760.
+  The process saves 5-10 % and the main thread pays for it: small functions stay in
+  baseline code for longer (with a budget of a tenth, 16 functions are as fast as one:
+  3230 and 3260 ms). Pods, first / later ms (process CPU of the first): nginx 218 / 144
+  (461) -> 210 / 158 (381), glibc text tools 821 / 718 (1154) -> 843 / 768 (1122). Even
+  with one function per page that build was slower for pods (nginx later pods 145 -> 157
+  ms) by the larger table and the slot of an entry that has to be looked up.
+- **Calls of modules at the place of the call.** A BL whose cell fits calls the module
+  there (`call_indirect`), checks that the pc came back and branches to the block behind
+  the call; everything else falls to the code of the exits as before. That spares the way
+  through the shared code and gives the host one indirect call per place. +75 bytes of
+  Wasm per call, modules of Python 4.14 -> 4.51 MB. Same build off / on, Ryzen, Node.js,
+  main thread / process CPU in ms, three series of alternating runs: Python 3070 /
+  5800 -> 2975 / 6005, 3040 / 5845 -> 2990 / 5975, 3055 / 5785 -> 2980 / 5955; pods first /
+  later: `cpu` 1415 / 1399 -> 1390 / 1354, glibc text tools 785 / 708 -> 778 / 695, nginx
+  194 / 138 -> 199 / 139 (process CPU of the first pod 406 -> 426). Cloud machine, Node.js:
+  Python 3355 -> 3250 ms (8 runs, process 6070 -> 6345), first start of PostgreSQL 5.93 ->
+  5.84 s (3 runs). Headless Chromium 159 on the cloud machine: Python 4460 -> 4420 ms, CPU
+  of all processes 9.47 -> 9.84 s; nginx with the warm-up, first / later pods 440 / 399 ->
+  447 / 415 ms, CPU 3.83 -> 4.07 s; Firefox 162: Python 4.87 -> 4.89 s. So 2-3 % of the
+  main thread for programs with many calls, where a quiet machine can show it, for 3-4 %
+  more CPU of the process, and nothing for the first pod. Not kept. The tests of the CPU
+  and `../test/browser/check.cjs` in Chromium and Firefox passed with it.
+- **The same for jumps** (B and BR to another page as a `return_call_indirect` at the
+  place): Python on the Ryzen 3040 ms without, 2990 with the calls, 3125 with the calls
+  and the jumps through a register, 3065 with all jumps; modules 4.14 / 4.51 / 4.53 / 4.96
+  MB. The loop of the Python interpreter jumps to another target each time, so the cell
+  does not fit.
+- **The threshold again, on x86**: 15000 jumps instead of 30000, Python on the Ryzen
+  3130 / 6190 against 3100 / 5760 ms.
+
+A pitfall of the measurement: `run.cjs` ran its queries in a fixed order, and the second
+browser of a pair was faster. Python looked 6 % faster with the calls at the place (6 of 6
+pairs); with the order swapped every second time it is 1 %.
+
+What is left is what the session before said, now with numbers for x86: the code inside
+the modules (the TLB check ~15 %, registers through memory), the calls between them (~11 %,
+of which the place of the call gets 2-3 %) and the interpreter for code that is new to the
+host. None of them is one step.
 
 ## Numbers
 

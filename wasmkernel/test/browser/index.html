@@ -6,10 +6,11 @@
 //                               keeps them), in memory, or OPFS files read as Blobs (promises)
 // &prewarm=1                    a VM that runs "warm" of init and is thrown away before round 0
 // &keep=1                       the last pod stays (to look at the memory of the tab)
+// &jit=key=value,...            settings of the JIT (a64_jit_config), to compare them in one build
 // &cpus=2                       a kernel with CONFIG_SMP (../smp.mjs), needs ISOLATE=1 of server.mjs
 // The result is window.result: {compile, rounds: [...], log}.
 const q = new URLSearchParams(location.search);
-const opts = { wl: q.get("wl") || "nginx", rounds: Number(q.get("rounds") || 3), read: q.get("read") || "opfs", prewarm: q.get("prewarm") === "1", keep: q.get("keep") === "1" };
+const opts = { wl: q.get("wl") || "nginx", rounds: Number(q.get("rounds") || 3), read: q.get("read") || "opfs", prewarm: q.get("prewarm") === "1", keep: q.get("keep") === "1", jitConfig: (q.get("jit") ?? "").split(",").filter(Boolean).map((x) => x.split("=").map(Number)) };
 const log = [];
 const say = (s) => { log.push(s); console.log(s); };
 try {
