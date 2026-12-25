@@ -106,14 +106,14 @@ kubectl run web --image nginx:alpine --overrides '{"spec":{"nodeName":"node-1"}}
 
 ```bash
 kubectl debug node/node-1 -it --image=busybox --profile=sysadmin
-ps              # all processes of the node; the node image has no ps
-chroot /host    # now the shell is on the node
+chroot /host    # now the shell is on the node, an Alpine Linux
 ```
 
 Some commands to look around there:
 
 | Command | Shows |
 | --- | --- |
+| `ps` | all processes of the node |
 | `crictl ps`, `crictl images` | the containers and images of containerd |
 | `tail /var/log/kubelet.log` | the log of the kubelet; `containerd.log` is beside it |
 | `ip -br addr` | `eth0`, `flannel.1` (VXLAN), the bridge `cni0` and a veth per pod |

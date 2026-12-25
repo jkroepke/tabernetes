@@ -754,7 +754,7 @@ reuse of ASIDs while other CPUs run.
 
 ### A real node (2026-12-25)
 
-`join --here` runs the node image (Debian, kubelet 1.38, containerd 2.4, runc 1.6, the CNI
+`join --here` runs the node image (Alpine, kubelet 1.38, containerd 2.4, runc 1.6, the CNI
 plugins, kube-proxy, flannel, CoreDNS, all unmodified) on a kernel with
 `arch/wasm/configs/node.config` on top of `pod.config`. `test/browser/node.cjs` checks it with a
 node in each of two tabs.
@@ -790,6 +790,11 @@ v2.0.0 -> this: node Ready 60.5 / 62.9 -> 41.5 / 41.9 s after the command, CoreD
 -> 83 / 80 s, CPU unchanged. A second `join --here` in the same tab, image present: 22 s.
 Shipping these images unpacked in the layer, so that containerd need not gunzip them, made the
 node Ready ~2 s sooner and CoreDNS ~10 s later, for ~190 MB more on tabfs. Not kept.
+
+**Alpine instead of Debian** (2026-12-25): the system part of the image is ~6 instead of 26 MB, so the
+node starts after 55 instead of 75 MB. containerd is its static build, everything else that we
+download is static anyway, and pasta builds with musl. Same setup, two alternating rounds: node
+Ready 42.1 / 38.2 -> 35.9 / 33.7 s.
 
 ### Popular images (2026-12-25)
 
