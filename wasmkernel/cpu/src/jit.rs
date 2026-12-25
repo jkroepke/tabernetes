@@ -51,11 +51,74 @@ static mut FPCR: u32 = 0;
 pub static mut MODULE_BYTES: u32 = 0;
 pub static mut DBG: [u32; 10] = [0; 10];
 /// what the modules do, counted (to measure): see `cnt`
-pub static mut CNT: [u64; 16] = [0; 16];
+pub static mut CNT: [u64; 20] = [0; 20];
 pub static mut COUNT: bool = false;
+/// `a64_jit_config(5, 0)`: the dispatch of a module is a table over all instructions
+/// between its first and its last block again, without a map
+pub static mut DENSE: bool = true;
+const MAPS: usize = ((JIT_BUF - BLOCK_MAPS) / 1024) as usize;
+/// the hash of a map of BLOCK_MAPS (0: free), and the map of the module of each page + 1
+static mut MAP_KEY: [u32; MAPS] = [0; MAPS];
+static mut MAP_OF: [u16; pages::SLOTS] = [0; pages::SLOTS];
+/// The map of a module with `n` blocks: for each instruction of the page the number of
+/// the block that it starts, or `n`. Modules with the same blocks share a map, and a map
+/// is found by what is in it, so the bytes of a module do not depend on which modules
+/// came before it (as far as the maps have room). A page is compiled by the interpreter,
+/// when no module runs: a map that no module of a page uses any more is free then.
+/// None: no room, or more than 255 blocks.
+unsafe fn block_map(leader: &[u8; 1024], n: usize) -> Option<usize> {
+    if !DENSE || n > 255 {
+        return None;
+    }
+    let mut m = [n as u8; 1024];
+    let (mut k, mut h) = (0u8, 0x811c_9dc5u32);
+    for i in 0..1024 {
+        if leader[i] == 2 {
+            m[i] = k;
+            k = k.wrapping_add(1);
+        }
+        h = (h ^ m[i] as u32).wrapping_mul(0x0100_0193);
+    }
+    h |= 1;
+    let at = |s: usize| (BLOCK_MAPS as usize + s * 1024) as *mut [u8; 1024];
+    for pass in 0..2 {
+        let mut free = None;
+        for t in 0..8 {
+            let s = (h as usize).wrapping_add(t * 61) % MAPS;
+            if MAP_KEY[s] == h && *at(s) == m {
+                return Some(s);
+            }
+            if MAP_KEY[s] == 0 && free.is_none() {
+                free = Some(s);
+            }
+        }
+        if let Some(s) = free {
+            MAP_KEY[s] = h;
+            *at(s) = m;
+            return Some(s);
+        }
+        if pass == 0 {
+            // frees the maps of the modules that are gone
+            let mut used = [false; MAPS];
+            for s in 0..pages::SLOTS {
+                let pm = pages::meta(s);
+                if (*pm).key != 0 && (*pm).flags & pages::PAGE_JIT != 0 && MAP_OF[s] != 0 {
+                    used[MAP_OF[s] as usize - 1] = true;
+                }
+            }
+            for s in 0..MAPS {
+                if !used[s] {
+                    MAP_KEY[s] = 0;
+                }
+            }
+        }
+    }
+    None
+}
 /// bytes of Wasm by what they are for (to measure, `a64_jit_stat(60 + i)`): 0 loads and 1
 /// stores of registers, 2 TLB checks, 3 exits, 4 saves of the flags, 5 the shared exit code,
-/// 6 the pc of an exit, 7 the budget, 8 all bytes, 9 instructions, 10 blocks
+/// 6 the pc of an exit, 7 the budget, 8 all bytes, 9 instructions, 10 blocks, 11 entries of
+/// the tables at the top of the modules
 pub static mut SIZE: [u32; 12] = [0; 12];
 static mut FINAL: bool = false;
 unsafe fn sized(cat: usize, from: *mut u8, to: *mut u8) {
@@ -81,7 +144,7 @@ unsafe fn module(slot: usize) -> Module {
 const MAX_BLOCK: usize = 48;
 /// cells of a page
 const NCELLS: u32 = 128;
-const CELL_GROUPS: u32 = (JIT_BUF - CELLS) / (NCELLS * 16);
+const CELL_GROUPS: u32 = (BLOCK_MAPS - CELLS) / (NCELLS * 16);
 /// the exits of a module, as labels around the default block
 const X_CALL: u32 = 1;
 const X_RET: u32 = 2;
@@ -1104,6 +1167,42 @@ impl Jit {
         self.b(0x88);
         self.b(0x52);
         self.bail_if();
+        if COUNT {
+            let w = self.word(self.cur);
+            if (w >> 5) & 31 == 31 && w & 0x3b00_0000 != 0x1800_0000 {
+                self.cnt(18);
+            }
+            // an address below the area of mmap and the stacks: the program, its data and brk
+            let c = &raw const CNT[19] as u32;
+            self.c32(c);
+            self.c32(c);
+            self.mem(0x29, 3, 0);
+            self.get(a);
+            self.c64(44);
+            self.b(0x88);
+            self.c64(15);
+            self.b(0x52);
+            self.b(0xad);
+            self.b(0x7c);
+            self.mem(0x37, 3, 0);
+            if write {
+                self.cnt(16);
+            } else {
+                // a load from a page that the program may write and has written
+                let c = &raw const CNT[17] as u32;
+                self.c32(c);
+                self.c32(c);
+                self.mem(0x29, 3, 0);
+                self.get(E);
+                self.mem(0x29, 3, 0);
+                self.get(E);
+                self.mem(0x29, 3, 8);
+                self.b(0x51);
+                self.b(0xad);
+                self.b(0x7c);
+                self.mem(0x37, 3, 0);
+            }
+        }
         self.get(a);
         self.b(0xa7);
         self.get(E);
@@ -4202,7 +4301,9 @@ impl Jit {
     /// in units of 1024): 0 loads and 1 stores of registers, 2 TLB checks, 3 accesses that
     /// share one, 4 blocks, 5 dispatches, 6 saves of the flags, 7 loads and 8 stores of V
     /// registers, 9 exits to another page (10 calls, 11 returns, 12 jumps), 13 YIELD and ISB,
-    /// 14 reads of the clock (not in units of 1024), 15 BR x16 or x17.
+    /// 14 reads of the clock (not in units of 1024), 15 BR x16 or x17; of the TLB checks:
+    /// 16 of stores, 17 of loads from pages that the program has written, 18 through SP, 19
+    /// to addresses below the area of mmap and the stacks.
     unsafe fn cnt(&mut self, i: usize) {
         if !COUNT {
             return;
@@ -4299,6 +4400,14 @@ impl Jit {
             {
                 self.get(L_LEFT);
                 self.set(INL);
+                self.get(L_R);
+                self.get(NPC);
+                self.mem(0x37, 3, 256);
+                self.get(L_R);
+                self.c32(0);
+                self.c32(0);
+                self.cpu_call(callee_helper);
+                self.b(0x1a);
             }
             self.next_module(1);
             self.b(0x11);
@@ -4746,25 +4855,43 @@ pub unsafe fn compile(slot: usize) {
         j.b(0x02);
         j.b(0x40);
     }
-    // the table covers the instructions from the first block to the last
     let lo = (0..1024).find(|&i| j.leader[i] == 2).unwrap_or(0);
     let hi = (0..1024).rfind(|&i| j.leader[i] == 2).unwrap_or(0);
     j.cnt(5);
     j.get(L_IDX);
-    if lo != 0 {
-        j.c32(lo as u32);
-        j.b(0x6b);
-    }
-    j.b(0x0e);
-    j.u((hi - lo + 1) as u32);
-    let mut k = 0;
-    for i in lo..=hi {
-        if j.leader[i] == 2 {
-            j.bidx[i] = k as u16;
-            j.u(k);
-            k += 1;
-        } else {
-            j.u(n as u32);
+    let map = block_map(&j.leader, n);
+    if let Some(m) = map {
+        // the number of the block comes out of the map: a table of n entries
+        SIZE[11] += n as u32;
+        j.mem(0x2d, 0, BLOCK_MAPS + m as u32 * 1024);
+        j.b(0x0e);
+        j.u(n as u32);
+        let mut k = 0;
+        for i in lo..=hi {
+            if j.leader[i] == 2 {
+                j.bidx[i] = k as u16;
+                j.u(k);
+                k += 1;
+            }
+        }
+    } else {
+        // the table covers the instructions from the first block to the last
+        if lo != 0 {
+            j.c32(lo as u32);
+            j.b(0x6b);
+        }
+        SIZE[11] += (hi - lo + 1) as u32;
+        j.b(0x0e);
+        j.u((hi - lo + 1) as u32);
+        let mut k = 0;
+        for i in lo..=hi {
+            if j.leader[i] == 2 {
+                j.bidx[i] = k as u16;
+                j.u(k);
+                k += 1;
+            } else {
+                j.u(n as u32);
+            }
         }
     }
     j.u(n as u32);
@@ -4910,6 +5037,7 @@ pub unsafe fn compile(slot: usize) {
     }
     MODULES += 1;
     MODULE_BYTES += len;
+    MAP_OF[slot] = map.map_or(0, |m| m as u16 + 1);
     if j.fp && (*pm).flags & (PAGE_FP | pages::PAGE_JIT) == pages::PAGE_JIT {
         // the cells that lead here did not look at FPCR
         mmu::renew();
@@ -4981,4 +5109,76 @@ pub unsafe fn run_modules(r: *mut crate::Regs, mut slot: usize, mut left: i32) -
     }
     (*r).pstate = flags() as u64;
     left
+}
+
+/// (feature prof) calls between modules by the function that they call: how many
+/// instructions can run in it (16, 32, 64, 128, more), and whether it calls: index
+/// 2 * size + calls; 10: its page is not in the TLB of code
+#[cfg(feature = "prof")]
+pub static mut CALLEE: [u64; 12] = [0; 12];
+#[cfg(feature = "prof")]
+static mut CALLEE_T: [(u64, u8); 8192] = [(0, 0); 8192];
+#[cfg(feature = "prof")]
+extern "C" fn callee_helper(r: *mut crate::Regs, _a: u32, _b: i32) -> i32 {
+    unsafe {
+        let pc = (*r).pc;
+        let t = &mut *(&raw mut CALLEE_T[(pc >> 2) as usize & 8191]);
+        if t.0 != pc {
+            *t = (pc, callee_class(pc));
+        }
+        CALLEE[t.1 as usize] += 1;
+    }
+    0
+}
+#[cfg(feature = "prof")]
+unsafe fn callee_class(pc: u64) -> u8 {
+    let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
+    if (*e).x != pc >> 12 {
+        return 10;
+    }
+    let words = ((pc as u32 & !0xfff).wrapping_add((*e).addend)) as *const u32;
+    let i0 = (pc as usize & 0xfff) / 4;
+    let mut seen = [false; 1024];
+    let mut todo = [0u16; 256];
+    let (mut nt, mut n, mut calls) = (1usize, 0u32, false);
+    todo[0] = i0 as u16;
+    while nt > 0 {
+        nt -= 1;
+        let mut i = todo[nt] as usize;
+        loop {
+            if i >= 1024 || n > 128 {
+                return 8 + calls as u8;
+            }
+            if seen[i] {
+                break;
+            }
+            seen[i] = true;
+            n += 1;
+            let insn = *words.add(i);
+            let op = decode(insn);
+            match op {
+                Op::Ret | Op::Br => break,
+                Op::Bl | Op::Blr => calls = true,
+                Op::B => {
+                    let t = jump_target(insn, i).unwrap();
+                    if t < i0 as i64 || t >= i0 as i64 + 256 {
+                        break;
+                    }
+                    i = t as usize;
+                    continue;
+                }
+                _ => {
+                    if let Some(t) = jump_target(insn, i) {
+                        if t >= i0 as i64 && t < i0 as i64 + 256 && nt < 256 {
+                            todo[nt] = t as u16;
+                            nt += 1;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    let b = if n <= 16 { 0 } else if n <= 32 { 1 } else if n <= 64 { 2 } else { 3 };
+    b * 2 + calls as u8
 }

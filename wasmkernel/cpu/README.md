@@ -64,8 +64,11 @@ with it.
   last check of an instruction.
 - **JIT** (`src/jit.rs`): after 30000 jumps into a page (4 times more after every compile)
   the page becomes one Wasm module with one function `f(regs, index, left) -> left`: a
-  `br_table` over the instructions that are entries, then blocks in the order of the
-  page. Only blocks that start at an instruction the interpreter entered, or that a
+  `br_table` over its blocks, then the blocks in the order of the page. The number of the
+  block that an instruction starts comes out of a map in memory, a byte per instruction
+  (`BLOCK_MAPS`, 1024 maps; modules with the same blocks share one, and a module with more
+  than 255 blocks or without a free map has a table over all instructions between its first
+  and its last block, as every module had until the tenth session; `a64_jit_config(5, 0)`). Only blocks that start at an instruction the interpreter entered, or that a
   direct branch from one reaches, are compiled. After half of the jumps the page forgets
   what ran in it, so the module has what ran in the second half: code that ran once (the
   start of a program) is not in it. A conditional branch does not end a block: its taken
@@ -873,8 +876,9 @@ host. None of them is one step.
 ## What an instruction costs, and ideas from outside (2026-12-25, tenth session)
 
 Two research sessions collected ideas (other Arm64 emulators and papers; fast Rust and Wasm
-code, V8), and this one measured them. One change of the CPU came out of it: it does not
-report SHA1 and SHA2 any more (below). What also stays is a tool: `JIT_CONFIG=20=1` makes the modules count what they do, and `JITSTAT=1` of
+code, V8), and this one measured them. Two changes of the CPU came out of it: it does not
+report SHA1 and SHA2 any more, and the table at the top of a module has an entry per block
+instead of one per instruction (both below). What also stays is a tool: `JIT_CONFIG=20=1` makes the modules count what they do, and `JITSTAT=1` of
 `../test/app.mjs` prints the counts and the bytes of Wasm by what they are for. Times are
 from Node.js 24 on a Ryzen 9 5900X (a VM with 4 cores on a PC that was in use: medians of
 alternating runs of new processes; under ~3 %, and ~5 % for an nginx pod, is noise).
@@ -986,6 +990,75 @@ in Chrome), relaxed SIMD (only for the vector code of crypto), and a profile-gui
 the CPU: it moves blocks and decides about inlining in the interpreter and the helpers, V8
 lays the code out again, and the first pod neither got faster with 3 host instructions less
 per instruction nor slower with 6 more.
+
+### The second round of the research: other designs
+
+**The table at the top of a module has an entry per block**, the second change. The
+`br_table` covered every instruction from the first block of a module to its last: 645
+entries for 34 blocks in the modules of an nginx start, 847 for 65 in Python. The baseline
+compiler of V8 has no jump table: it makes a tree of compares with a jump per entry (~14
+bytes of machine code each), and the optimising compiler makes a block per entry. A test
+that made every table 1024 entries long showed that this costs: nginx pods in headless
+Chromium +5 % and the CPU of all processes +7 %. Now a map in memory gives the number of the
+block (see Design): one load more per dispatch, and a table of 34 entries. The modules are
+4-5 % smaller. Same build, old table (`jit=5=0`) -> new, first pod / later pods / CPU of all
+processes:
+
+| headless Chromium 159, cloud machine | first pod, ms | later pods, ms | CPU of all processes, s |
+|---|---|---|---|
+| nginx (16 runs of 3 pods) | 494 -> 475 | 480 -> 457 | 5.30 -> 4.92 |
+| glibc text tools (8) | 1597 -> 1469 | 1509 -> 1419 | 9.50 -> 8.48 |
+| Python start (6) | 4827 -> 4499 | 4682 -> 4375 | 27.2 -> 23.5 |
+
+The prototype before it (maps in statics) gave the same in two more series of nginx (535
+-> 500 and 509 -> 492 ms, CPU 5.56 -> 5.08 and 5.28 -> 4.98 s) and one of Python (4619 ->
+4330 ms, 26.7 -> 22.7 s). Node.js 24 on the Ryzen: nginx first pod 365 -> 354 ms, later pods
+144 -> 143 ms, CPU of the process for the first pod 776 -> 682 ms (10 runs); Python 3090 ->
+3040 ms, main thread 3070 -> 3030 ms, process 5610 -> 4590 ms (5 runs). So the gain is what
+V8 does not have to compile: the main thread of a machine with free cores hardly changes,
+and the 4 shared cores of the cloud machine give the time back. A map is freed when no
+module of a page uses it any more, at the next compile that finds none free: pages are
+compiled by the interpreter, when no module runs. A build with 12 maps (frees and the old
+table all the time) ran Python and PostgreSQL.
+
+What the research asked to count first, and what came out:
+
+- **A direct segment instead of the TLB check** (the private memory of a process in one
+  block of host memory, so that an access is a subtract, a compare and an add; the kernel
+  would copy at fork instead of sharing). The modules count where their checks go
+  (`JIT_CONFIG=20=1`): Python 354M checks, 25 % stores and 68 % loads from pages that the
+  program has written, 15 % through SP, 22 % below the area of mmap (the data of the program
+  and brk); PostgreSQL 497M: 27 %, 57 %, 17 %, 59 %; a shell loop of busybox 1120M: 25 %,
+  54 %, 18 %, 1 %. So 79-93 % of the accesses go to private pages (for PostgreSQL the shared
+  buffers count too), more than the 70 % that the idea needs, but they are in three areas of
+  the address space (brk, mmap between the libraries, stacks), and the libraries would have
+  to be copied into the block of every process. The bound is what the junk test says: 6 of
+  11 instructions for ~85 % of 26 checks per 100 instructions, ~10 % of the main thread of
+  Python, nothing for a first pod. Not started: it is another memory management in the
+  kernel for that.
+- **Copies of small functions in the module of their caller** (a direct call instead of a
+  call between modules). A build with `--features prof` sorts the calls between modules by
+  the function that they call (how many instructions can run in it, and whether it calls;
+  `callees` of `../test/app.mjs` with `JITSTAT=1`): at most 64 instructions for 30 % of the 22M calls of Python
+  (14 % without a call in them), 56 % of the 37M of PostgreSQL (38 %) and 78 % of the 98M
+  of a shell loop (28 %). By instructions that ran until the return, 67 %, 75 % and 63 % of
+  the calls come back within 62. With ~12 of the 18 ns of a call and return saved, that is
+  2-4 % of Python and PostgreSQL on the Ryzen and nothing on an Apple CPU (1.6 ns per call
+  and return); a shell loop could gain more. Not built: the copies are more code for V8,
+  which is what the dense table just saved.
+- **Chained calls from young modules** (in Chromium the baseline code calls a builtin at
+  every `call_indirect`): nginx in headless Chromium with and without chaining
+  (`jit=3=0`), 16 runs: first pod 500 and 526 ms, later pods 475 and 477 ms. Chaining does
+  not cost the first pod.
+- Read in the source of V8 by the research, not measured here: Chrome 159 has the tier-up
+  rule of Node.js 24 (a return charges the offset of its machine code), Chrome 160 and 161
+  charge less for small functions, and V8 16.2 makes a module of 21 KB wait 2-4 times
+  longer for the optimising compiler: measure the thresholds and several functions per page
+  again then. The load that V8 repeats after it folded the tag of a TLB check into the
+  compare (1 of 11 instructions, x64 only) is not removed for integer compares in any
+  version; no shape of the Wasm code avoids it. A call between modules has no check left
+  that we could drop (~15 of its ~110 instructions are V8's). V8 inlines no function of
+  ours (the limit is ~11 instructions of the program, which `leaf` does itself).
 
 ## Numbers
 
