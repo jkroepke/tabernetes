@@ -750,7 +750,7 @@ work on whole words. Before -> after:
 - `openssl speed` with 8 KiB: ChaCha20-Poly1305 4 -> 90-160 MB/s, AES-128-GCM 15 -> 22-42,
   AES-256-CBC 23-27 -> 29-45, SHA-1, SHA-256 and SHA-512 the same.
 - Glibc text tools 1624 -> 1275 ms (first pod) and 1200 -> 960 ms (later pods), 3 rounds. The
-  standard library of Python (imports of http.server, ssl, sqlite3) 4.3 -> 3.7 s, 6 rounds with
+  standard library of Python (imports of `http.server`, `ssl` and `sqlite3`) 4.3 -> 3.7 s, 6 rounds with
   the order swapped. JSON and string work in Python 3.6 -> 3.1 s, 3 rounds. nginx (370 -> 365 ms) and
   `npm --version` (3.2 -> 3.2 s) are the same.
 
