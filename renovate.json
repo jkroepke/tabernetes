@@ -20,7 +20,7 @@
       "enabled": false
     },
     {
-      "description": "A new series of the pod kernel (jkroepke/linux) needs a look at the function order, so it gets a pull request of its own. Patch releases merge when the boot test (vm/test/boot.test.mjs) passes.",
+      "description": "A new series of the pod kernel (jkroepke/linux) needs a look (arch/wasm), so it gets a pull request of its own. Patch releases merge when its tests (mise run test-wasmkernel) pass.",
       "matchPackageNames": [
         "jkroepke/linux"
       ],
@@ -34,15 +34,15 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "The pod kernel in vm/Dockerfile: a release of jkroepke/linux (v7.4.1-tabernetes-x86.1) and the sha256 of its kernel.tar.gz. Releases of other architectures do not match the versioning.",
+      "description": "The pod kernel in wasmkernel/Dockerfile: a release of jkroepke/linux (v7.4.1-tabernetes-wasm.1) and the sha256 of its kernel.tar.gz. Releases of other architectures do not match the versioning.",
       "managerFilePatterns": [
-        "/(^|/)vm/Dockerfile$/"
+        "/(^|/)wasmkernel/Dockerfile$/"
       ],
       "matchStrings": [
         "ADD --checksum=sha256:(?<currentDigest>[a-f0-9]{64}) https://github\\.com/(?<depName>jkroepke/linux)/releases/download/(?<currentValue>v[^/]+)/"
       ],
       "datasourceTemplate": "github-release-attachments",
-      "versioningTemplate": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-tabernetes-x86\\.(?<build>\\d+)$"
+      "versioningTemplate": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-tabernetes-wasm\\.(?<build>\\d+)$"
     }
   ]
 }

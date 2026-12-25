@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT
+// The import `jit` of the CPU (cpu/include/a64_cpu.h): makes the modules of the JIT.
+
+// (module
+//   (type $module (func (param i32 i64 i32 i32) (result i32)))
+//   (table (export "modules") 4097 4097 (ref $module) (ref.func $none))
+//   (func $none (type $module) unreachable))
+// A module of the JIT calls the next one through this table. All of its entries are
+// functions of that type and its size is fixed, so the engine checks neither at a call.
+// JavaScript cannot make such a table itself.
+const TABLE = new Uint8Array([
+  0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+  1, 9, 1, 0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f,
+  3, 2, 1, 0,
+  4, 13, 1, 0x40, 0, 0x64, 0, 1, 0x81, 0x20, 0x81, 0x20, 0xd2, 0, 0x0b,
+  7, 11, 1, 7, 0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65, 0x73, 1, 0,
+  10, 5, 1, 3, 0, 0, 0x0b,
+]);
+const SLOT_BASE = 4096;
+
+// Without modules every program still runs, 10 times slower: say it once.
+let warned = false;
+function warn(e) {
+  if (!warned) console.warn("wasmkernel: a module of the JIT failed:", e);
+  warned = true;
+}
+
+/**
+ * @param {WebAssembly.Memory} memory
+ * @param {(error: Error, code: Uint8Array) => void} [onError] a module that could not be made
+ */
+export function jitHost(memory, onError = warn) {
+  const u8 = new Uint8Array(memory.buffer);
+  const host = {
+    modules: 0, bytes: 0,
+    /** @type {WebAssembly.Table} the table of the CPU, set before a64_init() */
+    table: undefined,
+    /** @type {(code: number, len: number, slot: number) => number} */
+    jit: (code, len, slot) => {
+      try {
+        const { exports: { f } } = new WebAssembly.Instance(new WebAssembly.Module(u8.subarray(code, code + len)), { env });
+        if (slot >= host.table.length) host.table.grow(slot + 1024 - host.table.length);
+        host.table.set(slot, f);
+        env.modules.set(slot - SLOT_BASE, f);
+        host.modules++; host.bytes += len;
+        return 1;
+      }
+      catch (e) {
+        onError(e, u8.slice(code, code + len));
+        return 0;
+      }
+    },
+  };
+  const env = {
+    memory,
+    get table() { return host.table; },
+    modules: new WebAssembly.Instance(new WebAssembly.Module(TABLE)).exports.modules,
+  };
+  return host;
+}

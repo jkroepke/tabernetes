@@ -1,0 +1,4390 @@
+// SPDX-License-Identifier: MIT
+//! The JIT: one wasm module per physical page of code, made of the basic blocks that the
+//! interpreter saw run. A block reads a guest register from memory at its first use and
+//! writes it through, a memory access checks the TLB inline with one compare, and whatever
+//! is not the fast path leaves the module ("bail"): the interpreter runs that instruction.
+//!
+//!   f(regs, pc, budget, depth) -> budget left
+//!
+//! A module calls the module of the next page itself. The pc is a parameter there and is
+//! only stored where `run_modules` or a caller needs it, and the flags are left in FLAGS
+//! as the operands of the last operation that set them.
+
+use crate::interp::{decode, Op, FORMS};
+use crate::layout::*;
+use crate::mmu;
+use crate::pages::{self, PAGE_FP};
+
+/// Jumps into a page until it is compiled. A module costs ~1.5 ms of the main thread (check,
+/// Liftoff) and ~40 ms of TurboFan on other threads, so it pays after a few 100k instructions.
+pub const DEFAULT_THRESHOLD: u32 = 30000;
+pub static mut THRESHOLD: u32 = DEFAULT_THRESHOLD;
+/// A call of a function of at most this many instructions without a jump (with its RET)
+/// is compiled as these instructions, 0: never
+pub static mut INLINE: u32 = 8;
+/// the address of the page that `compile` compiles, 0 if it is not known
+pub static mut COMPILE_VA: u64 = 0;
+/// Where the calls through a register (BLR) went that the interpreter ran: the host
+/// address of the instruction and the address of its target.
+pub static mut CALLS: [(u32, u64); NCALLS] = [(0, 0); NCALLS];
+pub const NCALLS: usize = 1024;
+pub static mut ENABLED: bool = true;
+/// compile a page at its first entry, all of it (for tests)
+pub static mut FORCE: bool = false;
+/// 1: f64x2.relaxed_madd exists and is fused
+pub static mut FUSED: u32 = 0;
+/// set by a module that left at an instruction that the interpreter must run
+pub static mut BAIL: u32 = 0;
+/// A module that bails takes this off the budget that it returns: no module goes on
+/// then, and none has to look at BAIL.
+const BAILED: u32 = 0x4000_0000;
+/// calls of modules, bails, instructions that ran in modules
+pub static mut STAT: [u64; 3] = [0; 3];
+pub static mut MODULES: u32 = 0;
+/// a module calls the module of the next page itself (a tail call)
+pub static mut CHAIN: bool = false;
+/// the last instructions that were not compiled (to see what is missing)
+pub static mut UNSUP: [u32; 64] = [0; 64];
+static mut UNSUP_N: usize = 0;
+/// the FPCR of the modules that ran last
+static mut FPCR: u32 = 0;
+pub static mut MODULE_BYTES: u32 = 0;
+pub static mut DBG: [u32; 10] = [0; 10];
+/// calls that were compiled as the instructions of their target
+pub static mut INLINED: u32 = 0;
+
+/// first slot of the modules in the table of the CPU
+pub const SLOT_BASE: u32 = 4096;
+/// slot of the modules of `init`
+const PROBE_SLOT: u32 = pages::SLOTS as u32;
+/// size of the table of the modules: the slots and that one
+const TABLE: u32 = pages::SLOTS as u32 + 1;
+
+type Module = extern "C" fn(*mut crate::Regs, u64, i32, u32) -> i32;
+#[inline(always)]
+unsafe fn module(slot: usize) -> Module {
+    core::mem::transmute(SLOT_BASE as usize + slot)
+}
+const MAX_BLOCK: usize = 48;
+/// cells of a page
+const NCELLS: u32 = 128;
+const CELL_GROUPS: u32 = (JIT_BUF - CELLS) / (NCELLS * 16);
+/// the exits of a module, as labels around the default block
+const X_CALL: u32 = 1;
+const X_RET: u32 = 2;
+const X_JUMP: u32 = 3;
+const BODY: u32 = JIT_BUF + 0x2000;
+const BODY_LIMIT: u32 = JIT_BUF_END - 0x1_0000;
+
+// locals: the four parameters, then what a module uses
+const L_R: u32 = 0;
+/// the address where the module starts
+const L_PC: u32 = 1;
+const L_LEFT: u32 = 2;
+/// modules below this one that wait for a return of the program, and from bit 6 the calls
+/// of the program above them that were jumps
+const L_DEPTH: u32 = 3;
+const L_X: u32 = 4;
+const T0: u32 = 36;
+const T1: u32 = 37;
+const T2: u32 = 38;
+const T3: u32 = 39;
+/// operands of the last flag operation of the block, 64 bits
+const FA: u32 = 40;
+const FB: u32 = 41;
+const NPC: u32 = 42;
+const PBASE: u32 = 43;
+const MA: u32 = 44;
+const MB: u32 = 45;
+const MR: u32 = 46;
+/// NZCV if the flags are K_NZ
+const NZ: u32 = 47;
+const TLB: u32 = 48;
+const E: u32 = 49;
+const H: u32 = 50;
+const I0: u32 = 51;
+const I1: u32 = 52;
+const I2: u32 = 53;
+/// operands of the last flag operation of the block, 32 bits
+const GA: u32 = 54;
+const GB: u32 = 55;
+/// did the condition of the last CCMP hold
+const CC: u32 = 56;
+/// host address of the lowest byte of a group of reads, of writes
+const HG: u32 = 57;
+/// An exit to another module: its cell * 16, and for a call the index of the instruction
+/// after it from bit 16.
+const SITE: u32 = 59;
+/// the instruction where the dispatch goes; at a bail the instruction to interpret, with
+/// the number of instructions of the block before it from bit 10
+const L_IDX: u32 = 60;
+const F0: u32 = 64;
+const F1: u32 = 65;
+const S0: u32 = 67;
+const S1: u32 = 68;
+const L_V: u32 = 70;
+const VT0: u32 = 102;
+const N_LOCALS: usize = (VT0 + 2) as usize;
+/// A call of the program is a call of the module of its target up to this depth, so that
+/// the return is a return: the engine and the CPU predict it, and the caller has its
+/// instance and its memory at hand again. Deeper calls are jumps, and they are counted, so
+/// that their returns are jumps too.
+const MAX_DEPTH: u32 = 32;
+/// did a call that has the code of its target in its place go somewhere else
+const INL: u32 = 61;
+/// so often in a row, and such a call is a call
+const INLINE_MISSES: u32 = 64;
+
+/// Accesses of a block through the same base register are checked once, as one access of
+/// all their bytes, if those are not more than this (the stack pointer, another register).
+/// A group that crosses a page leaves the module where its parts would not: the more
+/// bytes, the more often.
+const GROUP_SP: i32 = 256;
+const GROUP: i32 = 48;
+
+/// What the flags are in the block that is compiled: not known (they are in FLAGS), NZCV
+/// of a - b, of a + b, of a (the result of a logical operation), or the value of NZ
+const K_MEM: u8 = 0;
+const K_SUB: u8 = 1;
+const K_ADD: u8 = 2;
+const K_LOGIC: u8 = 3;
+const K_NZ: u8 = 4;
+
+#[derive(Clone, Copy)]
+struct Fl {
+    kind: u8,
+    sf: bool,
+    /// after a CCMP: NZCV if its condition did not hold (CC is 0)
+    imm: Option<u32>,
+    /// they are in FLAGS too
+    saved: bool,
+}
+const FL_MEM: Fl = Fl { kind: K_MEM, sf: false, imm: None, saved: true };
+
+/// The flags between two blocks: a block writes what it computed them from, if anything
+/// may read them, and whoever reads them does the rest. `kind` is 0 for the value in nz, or
+/// K_* * 2 - 1 (operands of 32 bits) or K_* * 2.
+#[repr(C)]
+pub struct Flags {
+    kind: u32,
+    nz: u32,
+    a: u64,
+    b: u64,
+}
+pub static mut FLAGS: Flags = Flags { kind: 0, nz: 0, a: 0, b: 0 };
+
+/// NZCV
+pub unsafe fn flags() -> u32 {
+    let kind = FLAGS.kind;
+    if kind == 0 {
+        return FLAGS.nz;
+    }
+    // of 32 bits: the operation of 64 bits with the operands shifted up
+    let up = (kind & 1) * 32;
+    let (a, b) = (FLAGS.a << up, FLAGS.b << up);
+    let (r, cv) = match (kind as u8).div_ceil(2) {
+        K_SUB => {
+            let r = a.wrapping_sub(b);
+            (r, ((a >= b) as u32) << 29 | (((a ^ b) & (a ^ r)) >> 63 << 28) as u32)
+        }
+        K_ADD => {
+            let r = a.wrapping_add(b);
+            (r, ((r < a) as u32) << 29 | ((!(a ^ b) & (a ^ r)) >> 63 << 28) as u32)
+        }
+        _ => (a, 0),
+    };
+    FLAGS.nz = (r >> 32) as u32 & 0x8000_0000 | ((r == 0) as u32) << 30 | cv;
+    FLAGS.kind = 0;
+    FLAGS.nz
+}
+
+/// Which flags an instruction reads and writes: (reads, writes)
+fn flag_use(op: Op) -> (bool, bool) {
+    if let Some(k) = fam(op, Op::AddI32, Op::SubsI64).or(fam(op, Op::AddR32, Op::SubsX64)) {
+        return (false, k & 1 != 0);
+    }
+    if let Some(k) = fam(op, Op::AndI32, Op::AndsI64) {
+        return (false, k & 3 == 3);
+    }
+    if let Some(k) = fam(op, Op::And32, Op::Bics64) {
+        return (false, k & 7 >= 6);
+    }
+    if let Some(k) = fam(op, Op::Adc32, Op::Sbcs64) {
+        return (true, k & 1 != 0);
+    }
+    if fam(op, Op::CcmR32, Op::CcmI64).is_some() {
+        return (true, true);
+    }
+    if fam(op, Op::Csel32, Op::Csneg64).is_some() || matches!(op, Op::Bcond | Op::Fcsel) {
+        return (true, false);
+    }
+    // MRS and MSR of NZCV are not compiled
+    (false, matches!(op, Op::Fcmp))
+}
+
+/// What an instruction of a function that is compiled in the place of its call reads and
+/// writes (bit 31: SP, bit 32: NZCV), whether it can bail and whether it is a store. None:
+/// not such an instruction.
+fn leaf_use(op: Op, insn: u32) -> Option<(u64, u64, bool, bool)> {
+    let (rd, rn, rm, ra) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31, (insn >> 10) & 31);
+    let b = |r: u32| 1u64 << r;
+    let z = |r: u32| if r == 31 { 0 } else { 1u64 << r };
+    let (fr, fw) = flag_use(op);
+    let (fr, fw) = ((fr as u64) << 32, (fw as u64) << 32);
+    let some = |r: u64, w: u64| Some((r | fr, w | fw, false, false));
+    if op == Op::Nop {
+        return some(0, 0);
+    }
+    if matches!(op, Op::Adr | Op::Adrp) {
+        return some(0, z(rd));
+    }
+    if let Some(k) = fam(op, Op::AddI32, Op::SubsI64) {
+        return some(b(rn), if k & 1 != 0 { z(rd) } else { b(rd) });
+    }
+    if let Some(k) = fam(op, Op::AndI32, Op::AndsI64) {
+        return some(z(rn), if k & 3 == 3 { z(rd) } else { b(rd) });
+    }
+    if let Some(k) = fam(op, Op::Movn32, Op::Movk64) {
+        return some(if k % 3 == 2 { z(rd) } else { 0 }, z(rd));
+    }
+    if let Some(k) = fam(op, Op::Sbfm32, Op::Ubfm64) {
+        return some(z(rn) | if k % 3 == 1 { z(rd) } else { 0 }, z(rd));
+    }
+    if let Some(k) = fam(op, Op::AddX32, Op::SubsX64) {
+        return some(b(rn) | z(rm), if k & 1 != 0 { z(rd) } else { b(rd) });
+    }
+    if matches!(op, Op::Extr32 | Op::Extr64)
+        || fam(op, Op::And32, Op::SubsR64).is_some()
+        || fam(op, Op::Adc32, Op::Sbcs64).is_some()
+        || fam(op, Op::Csel32, Op::Csneg64).is_some()
+        || fam(op, Op::Udiv32, Op::Rorv64).is_some()
+    {
+        return some(z(rn) | z(rm), z(rd));
+    }
+    if fam(op, Op::CcmR32, Op::CcmI64).is_some() {
+        return some(z(rn) | z(rm), 0);
+    }
+    if let Some(k) = fam(op, Op::Rbit32, Op::Cls64) {
+        // not RBIT: its code looks at the next instruction of the page
+        return if k % 5 == 0 { None } else { some(z(rn), z(rd)) };
+    }
+    if fam(op, Op::Madd32, Op::Umulh).is_some() {
+        return some(z(rn) | z(rm) | z(ra), z(rd));
+    }
+    if let Some((base, _, _, write, wb, loads)) = mem_form(op, insn) {
+        let pair = fam(op, Op::Stp32Off, Op::LdpswPre).is_some();
+        let mut r = b(base);
+        if write {
+            r |= z(rd) | if pair { z(ra) } else { 0 };
+        }
+        let w = loads as u64 | if wb != 0 { b(base) } else { 0 };
+        return Some((r, w, true, write));
+    }
+    if let Some(k) = fam(op, Op::St8R, Op::Ls16wR) {
+        let write = k < 4;
+        return Some((b(rn) | z(rm) | if write { z(rd) } else { 0 }, if write { 0 } else { z(rd) }, true, write));
+    }
+    None
+}
+
+/// A number for the instructions of a function that is compiled in the place of its call;
+/// how many they are is in its low bits.
+unsafe fn leaf_hash(words: *const u32, n: u32) -> u32 {
+    let mut h = 0x811c_9dc5u32;
+    for k in 0..n as usize {
+        h = (h ^ *words.add(k)).wrapping_mul(0x0100_0193);
+        h ^= h >> 15;
+    }
+    h << 5 | n
+}
+
+/// Are the instructions at the pc of the registers the ones that a module has in the place
+/// of a call (`h` is their number)? Then the cell gets the address. If not, the cell counts
+/// it: after INLINE_MISSES times the module does not ask any more.
+extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, h: i32) -> i32 {
+    unsafe {
+        let pc = (*r).pc;
+        let n = h as u32 & 31;
+        let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
+        if (*e).x == pc >> 12 && pc & 3 == 0 {
+            let host = (pc as u32).wrapping_add((*e).addend);
+            if (host & 0xfff) + n * 4 <= 4096 && leaf_hash(host as *const u32, n) == h as u32 {
+                // a change of that page makes the cells invalid
+                let s = pages::get(host & !0xfff);
+                (*pages::meta(s)).flags |= pages::PAGE_INL;
+                *(cell as *mut u64) = mmu::cell_for(pc) ^ ((h as u32 as u64) << 1 | 1);
+                *((cell + 12) as *mut u32) = 0;
+                return 1;
+            }
+        }
+        *((cell + 12) as *mut u32) += 1;
+        0
+    }
+}
+
+/// An instruction that cannot bail and is no jump
+fn stays(op: Op) -> bool {
+    matches!(op, Op::Nop | Op::Adr | Op::Adrp | Op::Extr32 | Op::Extr64)
+        || [(Op::AddI32, Op::SubsI64), (Op::AndI32, Op::AndsI64), (Op::Movn32, Op::Movk64), (Op::Sbfm32, Op::Ubfm64), (Op::And32, Op::Bics64), (Op::AddR32, Op::SubsX64), (Op::Adc32, Op::Sbcs64), (Op::CcmR32, Op::CcmI64), (Op::Csel32, Op::Csneg64), (Op::Udiv32, Op::Rorv64), (Op::Rbit32, Op::Cls64), (Op::Madd32, Op::Umulh)]
+            .into_iter()
+            .any(|(a, b)| fam(op, a, b).is_some())
+}
+
+struct Jit {
+    p: *mut u8,
+    /// host address of the page
+    page: u32,
+    /// the instructions of the page that ran (null: not known)
+    ops: *const u16,
+    /// what `pcrel` adds: the distance of the instruction that is compiled in the place of
+    /// the current one
+    pcadj: i64,
+    /// calls that are not compiled as the code of their target
+    noinl: [bool; 1024],
+    /// open blocks inside the code of a basic block
+    extra: u32,
+    /// labels between the code of this block and the label of the default block
+    outer: u32,
+    /// X and V registers that were read, that were written (to look at an instruction)
+    xread: u32,
+    xwritten: u32,
+    vread: u32,
+    vwritten: u32,
+    /// registers that are in their locals here
+    loaded: u32,
+    vloaded: u32,
+    /// the block is a loop: a jump to its start is a jump to the label around it
+    in_loop: bool,
+    /// first instruction of the block and the instruction that is compiled now
+    start: usize,
+    cur: usize,
+    fl: Fl,
+    /// may the flags be read before they are written, from an instruction on
+    live: [bool; 1024],
+    fp: bool,
+    leader: [u8; 1024],
+    /// the number of the block that starts at an instruction, and of the one compiled now
+    bidx: [u16; 1024],
+    k: u32,
+    /// groups of accesses: the instruction with the check of the group + 1 (0: none), the
+    /// offset of the access from the lowest byte of the group, the bytes of the group
+    gl: [u16; 1024],
+    gd: [i16; 1024],
+    gh: [u16; 1024],
+    /// the last group whose check was compiled in this block, for reads and for writes
+    led: [u16; 2],
+    /// the jump that is compiled now is a call
+    call: bool,
+    /// the 128 cells of the page, and how many exits have one
+    cells: u32,
+    ncells: u32,
+    /// the local of the module for each local of the JIT (0: not used yet), the types of
+    /// the locals of the module and their number with the parameters
+    lmap: [u8; N_LOCALS],
+    ltype: [u8; N_LOCALS],
+    nloc: u8,
+    /// the instruction that is compiled now calls a function of the CPU (2), the function
+    /// of the interpreter for it (1)
+    helped: u8,
+}
+
+struct Group {
+    reg: u32,
+    write: bool,
+    leader: usize,
+    /// what was added to the register since the check
+    adj: i32,
+    min: i32,
+    max: i32,
+    n: u32,
+}
+
+/// A load or store of X registers with a base register and a constant offset: the base,
+/// the offset, the bytes, is it a store, what is added to the base after it, and the
+/// registers that it loads.
+fn mem_form(op: Op, insn: u32) -> Option<(u32, i32, i32, bool, i32, u32)> {
+    let rn = (insn >> 5) & 31;
+    let rd = insn & 31;
+    if let Some(k) = fam(op, Op::St8U, Op::Ls16wPr) {
+        let (mode, k) = (k / 13, k % 13);
+        let size = match k {
+            0..=3 => k,
+            4..=7 => k - 4,
+            8..=10 => k - 8,
+            _ => k - 11,
+        };
+        let imm9 = (insn << 11) as i32 >> 23;
+        let (off, wb) = match mode {
+            0 => ((((insn >> 10) & 0xfff) << size) as i32, 0),
+            1 => (imm9, 0),
+            2 if insn & (1 << 21) == 0 => (0, imm9),
+            3 => (imm9, imm9),
+            _ => return None,
+        };
+        let loads = if k >= 4 && rd != 31 { 1 << rd } else { 0 };
+        return Some((rn, off, 1 << size, k < 4, wb, loads));
+    }
+    if let Some(k) = fam(op, Op::Stp32Off, Op::LdpswPre) {
+        let (kind, mode) = (k / 3, k % 3);
+        let size: i32 = if kind == 2 || kind == 3 { 8 } else { 4 };
+        let imm = ((insn << 10) as i32 >> 25) * size;
+        let store = kind == 0 || kind == 2;
+        let rt2 = (insn >> 10) & 31;
+        let (off, wb) = match mode {
+            0 => (imm, 0),
+            1 => (0, imm),
+            _ => (imm, imm),
+        };
+        let mut loads = 0;
+        if !store {
+            for r in [rd, rt2] {
+                if r != 31 {
+                    loads |= 1 << r;
+                }
+            }
+        }
+        return Some((rn, off, 2 * size, store, wb, loads));
+    }
+    None
+}
+
+impl Jit {
+    fn new(page: u32) -> Jit {
+        // SAFETY: a value of zeroes is one of every field
+        let mut j: Jit = unsafe { core::mem::zeroed() };
+        j.p = BODY as *mut u8;
+        j.page = page;
+        j.fl = FL_MEM;
+        j.cells = CELLS;
+        j.nloc = L_X as u8;
+        j
+    }
+    #[inline(always)]
+    unsafe fn b(&mut self, v: u8) {
+        *self.p = v;
+        self.p = self.p.add(1);
+    }
+    unsafe fn u(&mut self, mut v: u32) {
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                self.b(b);
+                break;
+            }
+            self.b(b | 0x80);
+        }
+    }
+    unsafe fn s(&mut self, mut v: i64) {
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if (v == 0 && b & 0x40 == 0) || (v == -1 && b & 0x40 != 0) {
+                self.b(b);
+                break;
+            }
+            self.b(b | 0x80);
+        }
+    }
+    /// The local of the module for one of the locals above: a module declares only the
+    /// ones it uses, in the order of their first use. The baseline compiler of the engine
+    /// makes code for every local at the entry of a function, at calls and where paths
+    /// meet, and a module runs in that code first.
+    #[inline(never)]
+    unsafe fn local(&mut self, l: u32) -> u32 {
+        if l < L_X {
+            return l;
+        }
+        if self.lmap[l as usize] == 0 {
+            self.lmap[l as usize] = self.nloc;
+            self.ltype[self.nloc as usize] = if l < NZ {
+                0x7e
+            } else if l < F0 {
+                0x7f
+            } else if l < S0 {
+                0x7c
+            } else if l < L_V {
+                0x7d
+            } else {
+                0x7b
+            };
+            self.nloc += 1;
+        }
+        self.lmap[l as usize] as u32
+    }
+    unsafe fn get(&mut self, l: u32) {
+        self.b(0x20);
+        let l = self.local(l);
+        self.u(l);
+    }
+    unsafe fn set(&mut self, l: u32) {
+        self.b(0x21);
+        let l = self.local(l);
+        self.u(l);
+    }
+    unsafe fn tee(&mut self, l: u32) {
+        self.b(0x22);
+        let l = self.local(l);
+        self.u(l);
+    }
+    unsafe fn c32(&mut self, v: u32) {
+        self.b(0x41);
+        self.s(v as i32 as i64);
+    }
+    unsafe fn c64(&mut self, v: u64) {
+        self.b(0x42);
+        self.s(v as i64);
+    }
+    /// a constant of the width
+    unsafe fn c(&mut self, v: u64, sf: bool) {
+        if sf {
+            self.c64(v)
+        } else {
+            self.c32(v as u32)
+        }
+    }
+    /// an i32 arithmetic opcode, or the i64 one
+    unsafe fn ar(&mut self, op: u8, sf: bool) {
+        self.b(if sf { op + 0x12 } else { op });
+    }
+    /// an i32 comparison opcode, or the i64 one
+    unsafe fn cmp(&mut self, op: u8, sf: bool) {
+        self.b(if sf { op + 0x0b } else { op });
+    }
+    unsafe fn mem(&mut self, op: u8, align: u32, off: u32) {
+        self.b(op);
+        self.u(align);
+        self.u(off);
+    }
+    unsafe fn simd(&mut self, op: u32) {
+        self.b(0xfd);
+        self.u(op);
+    }
+    unsafe fn if_(&mut self) {
+        self.b(0x04);
+        self.b(0x40);
+        self.extra += 1;
+    }
+    unsafe fn end(&mut self) {
+        self.b(0x0b);
+        self.extra -= 1;
+    }
+    unsafe fn br(&mut self, depth: u32) {
+        self.b(0x0c);
+        self.u(depth);
+    }
+    /// to the dispatch
+    unsafe fn br_top(&mut self) {
+        let d = self.extra + self.outer + 4;
+        self.br(d);
+    }
+    unsafe fn br_exit(&mut self, kind: u32) {
+        let d = self.extra + self.outer + kind;
+        self.br(d);
+    }
+
+    // --- registers ---
+    /// Before a read of register n. The registers live in memory: a block reads one at its
+    /// first use and writes it through, so nothing has to be loaded or stored where modules
+    /// and blocks begin and end, most visits of a module are short.
+    unsafe fn usex(&mut self, n: u32) {
+        let bit = 1 << n;
+        if self.loaded & bit == 0 {
+            self.xread |= bit;
+            self.xload(n);
+            // inside an if, the load is not there for the code after it
+            if self.extra == 0 {
+                self.loaded |= bit;
+            }
+        }
+    }
+    unsafe fn xload(&mut self, n: u32) {
+        self.get(L_R);
+        self.mem(0x29, 3, 8 * n);
+        self.set(L_X + n);
+    }
+    /// the value on the stack goes to register n
+    unsafe fn setx(&mut self, n: u32) {
+        self.set(L_X + n);
+        self.get(L_R);
+        self.get(L_X + n);
+        self.mem(0x37, 3, 8 * n);
+        self.xwritten |= 1 << n;
+        if self.extra == 0 {
+            self.loaded |= 1 << n;
+        }
+    }
+    /// register n or zero, of the width
+    unsafe fn rz(&mut self, n: u32, sf: bool) {
+        if n == 31 {
+            self.c(0, sf);
+        } else {
+            self.usex(n);
+            self.get(L_X + n);
+            if !sf {
+                self.b(0xa7);
+            }
+        }
+    }
+    /// register n or the stack pointer, 64 bits
+    unsafe fn rsp(&mut self, n: u32) {
+        self.usex(n);
+        self.get(L_X + n);
+    }
+    /// writes the value on the stack to register n; 31 is the zero register
+    unsafe fn wz(&mut self, n: u32, sf: bool) {
+        if n == 31 {
+            self.b(0x1a);
+        } else {
+            if !sf {
+                self.b(0xad);
+            }
+            self.setx(n);
+        }
+    }
+    unsafe fn wsp(&mut self, n: u32, sf: bool) {
+        if !sf {
+            self.b(0xad);
+        }
+        self.setx(n);
+    }
+    /// V registers are like X registers.
+    unsafe fn vget(&mut self, n: u32) {
+        let bit = 1 << n;
+        if self.vloaded & bit == 0 {
+            self.vread |= bit;
+            self.vload(n);
+            if self.extra == 0 {
+                self.vloaded |= bit;
+            }
+        }
+        self.get(L_V + n);
+    }
+    unsafe fn vset(&mut self, n: u32) {
+        self.set(L_V + n);
+        self.get(L_R);
+        self.get(L_V + n);
+        self.simd(11);
+        self.u(3);
+        self.u(288 + 16 * n);
+        self.vwritten |= 1 << n;
+        if self.extra == 0 {
+            self.vloaded |= 1 << n;
+        }
+    }
+    unsafe fn vload(&mut self, n: u32) {
+        self.get(L_R);
+        self.simd(0);
+        self.u(3);
+        self.u(288 + 16 * n);
+        self.set(L_V + n);
+    }
+
+    /// Calls the code of the interpreter for one instruction, which reads and writes the
+    /// registers in memory: X x (31: none) and V rd if `v`. They are read again at their
+    /// next use. The instruction is left to the interpreter if the helper refuses it.
+    unsafe fn helper(&mut self, insn: u32, kind: u32, x: u32, v: bool) {
+        let rd = insn & 31;
+        self.helped |= 1;
+        self.get(L_R);
+        self.c32(insn);
+        self.c32(kind);
+        self.cpu_call(crypto_helper);
+        self.bail_if();
+        if v {
+            self.vwritten |= 1 << rd;
+            self.vloaded &= !(1 << rd);
+            if self.in_loop {
+                self.vload(rd);
+                self.vloaded |= 1 << rd;
+            }
+        }
+        if x != 31 {
+            self.xwritten |= 1 << x;
+            self.loaded &= !(1 << x);
+            if self.in_loop {
+                self.xload(x);
+                self.loaded |= 1 << x;
+            }
+        }
+    }
+
+    // --- leaving ---
+    /// The interpreter must run this instruction if the i32 on the stack is not zero.
+    unsafe fn bail_if(&mut self) {
+        self.c32(self.cur as u32 | ((self.cur - self.start) as u32) << 10);
+        self.set(L_IDX);
+        self.b(0x0d);
+        let d = self.extra + self.outer;
+        self.u(d);
+    }
+    /// counts the instructions of the block up to and with the current one
+    unsafe fn count(&mut self) {
+        self.get(L_LEFT);
+        self.c32((self.cur + 1 - self.start) as u32);
+        self.b(0x6b);
+        self.set(L_LEFT);
+    }
+    /// goes on at the instruction `t` of the page (may be 1024: the next page)
+    unsafe fn goto(&mut self, t: usize, check: bool) {
+        if t < 1024 && self.leader[t] == 2 {
+            if self.live[t] {
+                self.save_flags();
+            }
+            if check {
+                // out of budget: leave
+                self.get(L_LEFT);
+                self.c32(0);
+                self.b(0x4c);
+                self.if_();
+                self.page_pc(t);
+                self.br_exit(X_JUMP);
+                self.end();
+            }
+            if self.in_loop && t == self.start {
+                self.br(self.extra);
+            } else if self.bidx[t] as u32 > self.k {
+                // a later block: its label is one of the open blocks
+                let d = self.extra + self.in_loop as u32 + self.bidx[t] as u32 - self.k - 1;
+                self.br(d);
+            } else {
+                self.c32(t as u32);
+                self.set(L_IDX);
+                self.br_top();
+            }
+        } else {
+            self.save_flags();
+            self.page_pc(t);
+            self.leave(if self.call { X_CALL } else { X_JUMP });
+        }
+    }
+    unsafe fn page_pc(&mut self, t: usize) {
+        self.get(PBASE);
+        self.c64(t as u64 * 4);
+        self.b(0x7c);
+        self.set(NPC);
+    }
+    /// An exit to another page, with its cell: where it went the last time, the pc (with
+    /// the number of the address space, see `mmu::XGEN`) and the slot of its module.
+    ///
+    /// Every module is an instance of its own, and the instance and the memory of the
+    /// next module come out of the entry of the table. An index that comes out of the code
+    /// TLB makes that one chain of loads from jump to jump (~10 ns). So the index is what
+    /// the cell says, at an address that is a constant of the exit, and the rest is only
+    /// compared. The cells of a page are found by its bytes: so the bytes of a module do
+    /// not depend on where its page is, and the engine keeps the compiled code of a module
+    /// for the next module of the same bytes (the next pod of the same image).
+    unsafe fn leave(&mut self, kind: u32) {
+        let mut site = (self.ncells % NCELLS) * 16;
+        self.ncells += 1;
+        let mut kind = kind;
+        if kind == X_CALL {
+            if self.cur + 1 < 1024 {
+                site |= (self.cur as u32 + 1) << 16;
+            } else {
+                // it returns to the next page: a jump, and its return is one
+                self.get(L_DEPTH);
+                self.c32(64);
+                self.b(0x6a);
+                self.set(L_DEPTH);
+                kind = X_JUMP;
+            }
+        }
+        self.c32(site);
+        self.set(SITE);
+        self.br_exit(kind);
+    }
+    /// The pc is the i64 on the stack: goes on there, inside the module if it can.
+    unsafe fn goto_dyn(&mut self, op: Op) {
+        self.set(NPC);
+        // a call and its return are a call and a return of modules, also in one page
+        if op == Op::Br || !CHAIN {
+            self.get(NPC);
+            self.get(PBASE);
+            self.b(0x85);
+            self.c64(!0xffc);
+            self.b(0x83);
+            self.b(0x50);
+            self.get(L_LEFT);
+            self.c32(0);
+            self.b(0x4a);
+            self.b(0x71);
+            self.if_();
+            self.get(NPC);
+            self.b(0xa7);
+            self.c32(2);
+            self.b(0x76);
+            self.c32(1023);
+            self.b(0x71);
+            self.set(L_IDX);
+            self.br_top();
+            self.end();
+        }
+        self.leave(match op {
+            Op::Ret => X_RET,
+            Op::Blr => X_CALL,
+            _ => X_JUMP,
+        });
+    }
+    /// the address of the current instruction plus an offset
+    unsafe fn pcrel(&mut self, off: i64) {
+        self.get(PBASE);
+        self.c64((self.cur as i64 * 4 + self.pcadj + off) as u64);
+        self.b(0x7c);
+    }
+    /// Is the target of the call a function that can be compiled in the place of the
+    /// call: a few instructions without a jump and a RET? `to` is the distance of a BL or
+    /// the address where the interpreter saw a BLR go. Its instructions, how many, and
+    /// whether it is in another page. A bail in the middle of them makes the interpreter
+    /// run the call and all of them again, so nothing that they read may be written before
+    /// an instruction that can bail, and no store may come before one.
+    unsafe fn leaf(&self, to: Result<i64, u64>, rn: u32) -> Option<(*const u32, u32, bool)> {
+        if INLINE == 0 || self.cur >= 1023 || self.noinl[self.cur] || (to.is_err() && rn >= 30) {
+            return None;
+        }
+        let t = match to {
+            Ok(off) => self.cur as i64 + off / 4,
+            _ => -1,
+        };
+        let (words, room, cross) = if (0..1024).contains(&t) {
+            ((self.page as usize + t as usize * 4) as *const u32, 1024 - t as usize, false)
+        } else {
+            let va = match to {
+                Ok(_) if COMPILE_VA == 0 => return None,
+                Ok(off) => COMPILE_VA.wrapping_add((self.cur as i64 * 4 + off) as u64),
+                Err(va) => va,
+            };
+            let e = mmu::XTLB.add((va >> 12) as usize & mmu::XTLB_MASK);
+            if (*e).x != va >> 12 || va & 3 != 0 {
+                return None;
+            }
+            let host = (va as u32).wrapping_add((*e).addend);
+            (host as *const u32, (4096 - (host as usize & 0xfff)) / 4, true)
+        };
+        // the interpreter reads the register of a BLR again, too
+        let (mut written, mut livein, mut stored) = (0u64, if to.is_err() { 1u64 << rn } else { 0 }, false);
+        for k in 0..room.min(INLINE as usize) {
+            let insn = *words.add(k);
+            let op = decode(insn);
+            if op == Op::Ret {
+                if (insn >> 5) & 31 != 30 {
+                    return None;
+                }
+                if !cross && !FORCE {
+                    // the page drops its module when code changes that ran in it
+                    if self.ops.is_null() || (0..=k).any(|q| *self.ops.add(t as usize + q) == 0) {
+                        return None;
+                    }
+                }
+                return Some((words, k as u32 + 1, cross));
+            }
+            if to.is_err() && matches!(op, Op::Adr | Op::Adrp) {
+                return None;
+            }
+            let (r, w, bails, store) = leaf_use(op, insn)?;
+            if (r | w) & (1 << 30) != 0 {
+                return None;
+            }
+            livein |= r & !written;
+            if bails && (written & livein != 0 || stored) {
+                return None;
+            }
+            stored |= store;
+            written |= w;
+        }
+        None
+    }
+    /// The code of a call whose target is the function `words`: its instructions in the
+    /// place of the call (X30 is written; the target of a BLR is in NPC). For another page
+    /// a cell says that the address has these instructions (`inline_helper`); if not, the
+    /// call is a call.
+    unsafe fn inline(&mut self, to: Result<i64, u64>, words: *const u32, n: u32, cross: bool) -> bool {
+        let (p0, extra0, cells0) = (self.p, self.extra, self.ncells);
+        if cross {
+            let h = leaf_hash(words, n);
+            let site = (self.ncells % NCELLS) * 16;
+            self.ncells += 1;
+            if let Ok(off) = to {
+                self.pcrel(off);
+                self.set(NPC);
+            }
+            self.c32(site);
+            self.mem(0x29, 3, self.cells);
+            self.c32(&raw const mmu::XGEN as u32);
+            self.mem(0x29, 3, 0);
+            self.b(0x85);
+            self.get(NPC);
+            self.b(0x85);
+            self.c64((h as u64) << 1 | 1);
+            self.b(0x52);
+            self.if_();
+            // not the address of the last time: ask, unless this call goes to other
+            // functions all the time
+            self.c32(1);
+            self.set(INL);
+            self.c32(site);
+            self.mem(0x28, 2, self.cells + 12);
+            self.c32(INLINE_MISSES);
+            self.b(0x49);
+            self.if_();
+            self.get(L_R);
+            self.get(NPC);
+            self.mem(0x37, 3, 256);
+            self.get(L_R);
+            self.c32(self.cells + site);
+            self.c32(h);
+            self.cpu_call(inline_helper);
+            self.b(0x45);
+            self.set(INL);
+            self.end();
+            self.get(INL);
+            self.if_();
+            self.dbg(8);
+            match to {
+                Ok(off) => {
+                    self.count();
+                    self.call = true;
+                    self.jump(off);
+                    self.call = false;
+                }
+                _ => {
+                    self.save_flags();
+                    self.count();
+                    self.get(NPC);
+                    self.goto_dyn(Op::Blr);
+                }
+            }
+            self.end();
+            self.end();
+        }
+        self.dbg(7);
+        for k in 0..n - 1 {
+            let w = *words.add(k as usize);
+            self.pcadj = to.unwrap_or(0) + 4 * k as i64;
+            let done = self.insn(w);
+            self.pcadj = 0;
+            if done != Done::Next {
+                self.p = p0;
+                self.extra = extra0;
+                self.ncells = cells0;
+                self.noinl[self.cur] = true;
+                return false;
+            }
+        }
+        INLINED += 1;
+        self.get(L_LEFT);
+        self.c32(n);
+        self.b(0x6b);
+        self.set(L_LEFT);
+        #[cfg(feature = "prof")]
+        for _ in 0..n {
+            self.prof_add(Some(self.cur as u32 * 8), 0);
+        }
+        true
+    }
+    /// a direct jump to pc + off
+    unsafe fn jump(&mut self, off: i64) {
+        let t = self.cur as i64 + off / 4;
+        if (0..1024).contains(&t) && !(self.call && CHAIN) {
+            self.goto(t as usize, t as usize <= self.cur);
+        } else {
+            self.save_flags();
+            self.pcrel(off);
+            self.set(NPC);
+            self.leave(if self.call { X_CALL } else { X_JUMP });
+        }
+    }
+
+    /// The taken side of a conditional branch, if the i32 on the stack is not zero. The
+    /// block goes on after it.
+    unsafe fn side_exit(&mut self, off: i64) {
+        self.if_();
+        self.count();
+        self.jump(off);
+        self.end();
+    }
+
+    // --- memory ---
+    /// An access that may be part of a group: the check of the group covers all of its
+    /// bytes, the others only add their offset.
+    unsafe fn access_g(&mut self, size: u32, write: bool) {
+        let i = self.cur;
+        let g = self.gl[i] as usize;
+        let d = self.gd[i] as u32;
+        if g == i + 1 {
+            self.get(T0);
+            if d != 0 {
+                self.c64(d as u64);
+                self.b(0x7d);
+            }
+            self.set(T3);
+            self.access_at(T3, self.gh[i] as u32, write);
+            self.get(H);
+            self.set(HG + write as u32);
+            self.led[write as usize] = g as u16;
+        } else if g != 0 && self.led[write as usize] == g as u16 {
+            self.get(HG + write as u32);
+            self.set(H);
+        } else {
+            self.access(size, write);
+            return;
+        }
+        if d != 0 {
+            self.get(H);
+            self.c32(d);
+            self.b(0x6a);
+            self.set(H);
+        }
+    }
+    /// The address is in T0: checks the TLB and puts the host address into H.
+    unsafe fn access(&mut self, size: u32, write: bool) {
+        self.access_at(T0, size, write)
+    }
+    unsafe fn access_at(&mut self, a: u32, size: u32, write: bool) {
+        self.get(TLB);
+        self.get(a);
+        self.b(0xa7);
+        self.c32(12 - 5);
+        self.b(0x76);
+        self.c32((mmu::TLB_MASK as u32) << 5);
+        self.b(0x71);
+        self.b(0x6a);
+        self.tee(E);
+        self.mem(0x29, 3, if write { 8 } else { 0 });
+        self.get(a);
+        if size > 1 {
+            self.c64(size as u64 - 1);
+            self.b(0x7c);
+        }
+        self.c64(12);
+        self.b(0x88);
+        self.b(0x52);
+        self.bail_if();
+        self.get(a);
+        self.b(0xa7);
+        self.get(E);
+        self.mem(0x28, 2, 24);
+        self.b(0x6a);
+        self.set(H);
+    }
+
+    // --- flags ---
+    /// calls a function of the CPU with the three i32 on the stack
+    unsafe fn cpu_call(&mut self, f: extern "C" fn(*mut crate::Regs, u32, i32) -> i32) {
+        self.helped |= 2;
+        self.c32(f as *const () as usize as u32);
+        self.b(0x11);
+        self.u(1);
+        self.u(1);
+    }
+    /// NZCV is the one of a - b or a + b; a and b are in the locals (T1, T2) or (I0, I1).
+    unsafe fn flags_addsub(&mut self, sf: bool, sub: bool) {
+        let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
+        self.get(a);
+        self.set(if sf { FA } else { GA });
+        self.get(b);
+        self.set(if sf { FB } else { GB });
+        self.lazy(if sub { K_SUB } else { K_ADD }, sf);
+    }
+    /// NZCV of the result of a logical operation, on the stack; leaves it there
+    unsafe fn flags_logic(&mut self, sf: bool) {
+        self.tee(if sf { FA } else { GA });
+        self.lazy(K_LOGIC, sf);
+    }
+    /// NZCV is from now on what FA and FB (GA and GB) say
+    unsafe fn lazy(&mut self, kind: u8, sf: bool) {
+        self.fl = Fl { kind, sf, imm: None, saved: false };
+    }
+    /// NZCV is from now on the value of NZ, which the caller set
+    unsafe fn eager(&mut self) {
+        self.lazy(K_NZ, true);
+    }
+    /// The flags leave the block: writes them to FLAGS.
+    unsafe fn save_flags(&mut self) {
+        let Fl { kind, sf, imm, saved } = self.fl;
+        if saved {
+            return;
+        }
+        let at = &raw const FLAGS as u32;
+        if kind == K_NZ {
+            self.c32(at);
+            self.get(NZ);
+            self.mem(0x36, 2, 4);
+            self.c32(at);
+            self.c32(0);
+            self.mem(0x36, 2, 0);
+        } else {
+            for (i, l64, l32) in [(0, FA, GA), (1, FB, GB)] {
+                if i == 0 || kind != K_LOGIC {
+                    self.c32(at);
+                    self.get(if sf { l64 } else { l32 });
+                    self.mem(if sf { 0x37 } else { 0x36 }, 2, 8 + 8 * i);
+                }
+            }
+            if let Some(imm) = imm {
+                self.c32(at);
+                self.c32(imm);
+                self.mem(0x36, 2, 4);
+            }
+            self.c32(at);
+            self.c32(kind as u32 * 2 - !sf as u32);
+            if imm.is_some() {
+                self.c32(0);
+                self.get(CC);
+                self.b(0x1b);
+            }
+            self.mem(0x36, 2, 0);
+        }
+        if self.extra == 0 {
+            self.fl.saved = true;
+        }
+    }
+    /// N and Z of the i64 in MR, or'ed to the i32 on the stack, into NZ
+    unsafe fn nz_of_mr(&mut self) {
+        self.get(MR);
+        self.c64(32);
+        self.b(0x88);
+        self.b(0xa7);
+        self.c32(0x8000_0000);
+        self.b(0x71);
+        self.b(0x72);
+        self.get(MR);
+        self.b(0x50);
+        self.c32(30);
+        self.b(0x74);
+        self.b(0x72);
+        self.set(NZ);
+    }
+    /// C and V of MA - MB = MR (or MA + MB) as bits 29 and 28, on the stack
+    unsafe fn cv_of_mr(&mut self, sub: bool) {
+        if sub {
+            self.get(MA);
+            self.get(MB);
+            self.b(0x5a);
+        } else {
+            self.get(MR);
+            self.get(MA);
+            self.b(0x54);
+        }
+        self.c32(29);
+        self.b(0x74);
+        self.get(MA);
+        self.get(MB);
+        self.b(0x85);
+        if !sub {
+            self.c64(!0);
+            self.b(0x85);
+        }
+        self.get(MA);
+        self.get(MR);
+        self.b(0x85);
+        self.b(0x83);
+        self.c64(63);
+        self.b(0x88);
+        self.b(0xa7);
+        self.c32(28);
+        self.b(0x74);
+        self.b(0x72);
+    }
+    /// Makes NZ the flags. A flag operation of 32 bits is the one of 64 bits with the
+    /// operands shifted up by 32.
+    unsafe fn need_nz(&mut self) {
+        let Fl { kind, sf, imm, saved } = self.fl;
+        match kind {
+            K_NZ => return,
+            K_MEM => {
+                for _ in 0..3 {
+                    self.c32(0);
+                }
+                self.cpu_call(flags_helper);
+                self.set(NZ);
+            }
+            _ => {
+                for (m, l64, l32) in [(MA, FA, GA), (MB, FB, GB)] {
+                    if m == MB && kind == K_LOGIC {
+                        break;
+                    }
+                    if sf {
+                        self.get(l64);
+                    } else {
+                        self.get(l32);
+                        self.b(0xad);
+                        self.c64(32);
+                        self.b(0x86);
+                    }
+                    self.set(m);
+                }
+                self.get(MA);
+                if kind != K_LOGIC {
+                    self.get(MB);
+                    self.b(if kind == K_SUB { 0x7d } else { 0x7c });
+                }
+                self.set(MR);
+                if kind == K_LOGIC {
+                    self.c32(0);
+                } else {
+                    self.cv_of_mr(kind == K_SUB);
+                }
+                self.nz_of_mr();
+                if let Some(imm) = imm {
+                    self.get(NZ);
+                    self.c32(imm);
+                    self.get(CC);
+                    self.b(0x1b);
+                    self.set(NZ);
+                }
+            }
+        }
+        if self.extra == 0 {
+            self.fl = Fl { kind: K_NZ, sf: true, imm: None, saved };
+        }
+    }
+    /// Pushes 1 if the condition holds for the operands of the last flag operation, if that
+    /// is a comparison of them.
+    unsafe fn simple(&mut self, kind: u8, sf: bool, cond: u32) -> bool {
+        let (a, b) = if sf { (FA, FB) } else { (GA, GB) };
+        match kind {
+            K_SUB if cond != 6 && cond != 7 => {
+                self.get(a);
+                self.get(b);
+                let op = match cond {
+                    0 => 0x46,
+                    1 => 0x47,
+                    2 => 0x4f,
+                    3 => 0x49,
+                    8 => 0x4b,
+                    9 => 0x4d,
+                    10 => 0x4e,
+                    11 => 0x48,
+                    12 => 0x4a,
+                    13 => 0x4c,
+                    _ => {
+                        self.ar(0x6b, sf);
+                        self.c(0, sf);
+                        if cond == 4 {
+                            0x48
+                        } else {
+                            0x4e
+                        }
+                    }
+                };
+                self.cmp(op, sf);
+            }
+            K_ADD if matches!(cond, 0 | 1 | 4 | 5) => {
+                self.get(a);
+                self.get(b);
+                self.ar(0x6a, sf);
+                self.c(0, sf);
+                self.cmp([0x46, 0x47, 0, 0, 0x48, 0x4e][cond as usize], sf);
+            }
+            K_LOGIC => {
+                let op = match cond {
+                    0 => 0x46,
+                    1 => 0x47,
+                    4 | 11 => 0x48,
+                    5 | 10 => 0x4e,
+                    12 => 0x4a,
+                    13 => 0x4c,
+                    _ => {
+                        // C and V are clear
+                        self.c32((cond == 3 || cond == 7 || cond == 9) as u32);
+                        return true;
+                    }
+                };
+                self.get(a);
+                self.c(0, sf);
+                self.cmp(op, sf);
+            }
+            _ => return false,
+        }
+        true
+    }
+    /// pushes 1 if the condition holds, else 0
+    unsafe fn cond(&mut self, cond: u32) {
+        if cond >= 14 {
+            self.c32(1);
+            return;
+        }
+        let Fl { kind, sf, imm, .. } = self.fl;
+        if self.simple(kind, sf, cond) {
+            if let Some(imm) = imm {
+                // the CCMP compared, or it set the flags to imm
+                self.get(CC);
+                if crate::interp::cond_holds(cond, imm) {
+                    self.b(0x45);
+                    self.b(0x72);
+                } else {
+                    self.b(0x71);
+                }
+            }
+            return;
+        }
+        self.need_nz();
+        self.get(NZ);
+        match cond >> 1 {
+            0 => {
+                self.c32(0x4000_0000);
+                self.b(0x71);
+                self.c32(0);
+                self.b(0x47);
+            }
+            1 => {
+                self.c32(0x2000_0000);
+                self.b(0x71);
+                self.c32(0);
+                self.b(0x47);
+            }
+            2 => {
+                self.c32(0);
+                self.b(0x48);
+            }
+            3 => {
+                self.c32(0x1000_0000);
+                self.b(0x71);
+                self.c32(0);
+                self.b(0x47);
+            }
+            4 => {
+                self.c32(0x6000_0000);
+                self.b(0x71);
+                self.c32(0x2000_0000);
+                self.b(0x46);
+            }
+            5 => {
+                // N == V
+                self.get(NZ);
+                self.c32(3);
+                self.b(0x74);
+                self.b(0x73);
+                self.c32(0);
+                self.b(0x4e);
+            }
+            _ => {
+                // Z == 0 and N == V
+                self.get(NZ);
+                self.c32(3);
+                self.b(0x74);
+                self.b(0x73);
+                self.get(NZ);
+                self.c32(1);
+                self.b(0x74);
+                self.b(0x72);
+                self.c32(0);
+                self.b(0x4e);
+            }
+        }
+        if cond & 1 != 0 {
+            self.b(0x45);
+        }
+    }
+
+    /// rm shifted by the immediate of a shifted-register operand
+    unsafe fn shifted(&mut self, insn: u32, sf: bool) {
+        let amount = (insn >> 10) & 63;
+        self.rz((insn >> 16) & 31, sf);
+        if amount != 0 {
+            self.c(amount as u64, sf);
+            self.ar([0x74, 0x76, 0x75, 0x78][((insn >> 22) & 3) as usize], sf);
+        }
+    }
+    /// rm of an extended-register operand, 64 bits wide on the stack or 32
+    unsafe fn extended(&mut self, insn: u32, sf: bool) {
+        let rm = (insn >> 16) & 31;
+        let option = (insn >> 13) & 7;
+        let shift = (insn >> 10) & 7;
+        self.rz(rm, true);
+        match option {
+            0 => {
+                self.c64(0xff);
+                self.b(0x83);
+            }
+            1 => {
+                self.c64(0xffff);
+                self.b(0x83);
+            }
+            2 => {
+                self.c64(0xffff_ffff);
+                self.b(0x83);
+            }
+            4 => self.b(0xc2),
+            5 => self.b(0xc3),
+            6 => self.b(0xc4),
+            _ => {}
+        }
+        if shift != 0 {
+            self.c64(shift as u64);
+            self.b(0x86);
+        }
+        if !sf {
+            self.b(0xa7);
+        }
+    }
+    /// a - b or a + b from the locals into rd, with the flags if asked
+    unsafe fn addsub(&mut self, insn: u32, sf: bool, sub: bool, flags: bool, rd_sp: bool) {
+        let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
+        self.get(a);
+        self.get(b);
+        self.ar(if sub { 0x6b } else { 0x6a }, sf);
+        if flags {
+            self.flags_addsub(sf, sub);
+        }
+        if rd_sp {
+            self.wsp(insn & 31, sf)
+        } else {
+            self.wz(insn & 31, sf)
+        }
+    }
+    /// byte swap of the value in the local (T1 or I0) in groups of `bytes`
+    unsafe fn rev(&mut self, sf: bool, bytes: u32) {
+        let l = if sf { T1 } else { I0 };
+        let m8: u64 = 0x00ff_00ff_00ff_00ff;
+        let m16: u64 = 0x0000_ffff_0000_ffff;
+        // swap the bytes of every 16 bits
+        self.get(l);
+        self.c(m8, sf);
+        self.ar(0x71, sf);
+        self.c(8, sf);
+        self.ar(0x74, sf);
+        self.get(l);
+        self.c(8, sf);
+        self.ar(0x76, sf);
+        self.c(m8, sf);
+        self.ar(0x71, sf);
+        self.ar(0x72, sf);
+        if bytes >= 4 {
+            if sf {
+                self.set(l);
+                self.get(l);
+                self.c64(m16);
+                self.b(0x83);
+                self.c64(16);
+                self.b(0x86);
+                self.get(l);
+                self.c64(16);
+                self.b(0x88);
+                self.c64(m16);
+                self.b(0x83);
+                self.b(0x84);
+            } else {
+                self.c32(16);
+                self.b(0x77);
+            }
+        }
+        if bytes == 8 {
+            self.c64(32);
+            self.b(0x89);
+        }
+    }
+    /// reverses the bits of every byte of the value in the local
+    unsafe fn rbit_bytes(&mut self, sf: bool) {
+        let l = if sf { T1 } else { I0 };
+        for (m, sh) in [(0x5555_5555_5555_5555u64, 1u64), (0x3333_3333_3333_3333, 2), (0x0f0f_0f0f_0f0f_0f0f, 4)] {
+            self.get(l);
+            self.c(m, sf);
+            self.ar(0x71, sf);
+            self.c(sh, sf);
+            self.ar(0x74, sf);
+            self.get(l);
+            self.c(sh, sf);
+            self.ar(0x76, sf);
+            self.c(m, sf);
+            self.ar(0x71, sf);
+            self.ar(0x72, sf);
+            self.set(l);
+        }
+    }
+    /// the high 64 bits of T1 * T2 (unsigned) on the stack
+    unsafe fn umulh(&mut self) {
+        let m: u64 = 0xffff_ffff;
+        // T3 = a_hi * b_lo + (a_lo * b_lo >> 32)
+        self.get(T1);
+        self.c64(32);
+        self.b(0x88);
+        self.get(T2);
+        self.c64(m);
+        self.b(0x83);
+        self.b(0x7e);
+        self.get(T1);
+        self.c64(m);
+        self.b(0x83);
+        self.get(T2);
+        self.c64(m);
+        self.b(0x83);
+        self.b(0x7e);
+        self.c64(32);
+        self.b(0x88);
+        self.b(0x7c);
+        self.set(T3);
+        // a_hi * b_hi + (T3 >> 32) + ((a_lo * b_hi + (T3 & m)) >> 32)
+        self.get(T1);
+        self.c64(32);
+        self.b(0x88);
+        self.get(T2);
+        self.c64(32);
+        self.b(0x88);
+        self.b(0x7e);
+        self.get(T3);
+        self.c64(32);
+        self.b(0x88);
+        self.b(0x7c);
+        self.get(T1);
+        self.c64(m);
+        self.b(0x83);
+        self.get(T2);
+        self.c64(32);
+        self.b(0x88);
+        self.b(0x7e);
+        self.get(T3);
+        self.c64(m);
+        self.b(0x83);
+        self.b(0x7c);
+        self.c64(32);
+        self.b(0x88);
+        self.b(0x7c);
+    }
+}
+
+#[derive(PartialEq)]
+enum Done {
+    /// goes on with the next instruction
+    Next,
+    /// the block ended with a jump
+    End,
+    Unsupported,
+}
+
+#[inline(always)]
+fn fam(op: Op, first: Op, last: Op) -> Option<u32> {
+    let (o, a, b) = (op as u16, first as u16, last as u16);
+    if o >= a && o <= b {
+        Some((o - a) as u32)
+    } else {
+        None
+    }
+}
+
+/// the instruction of the page where the direct jump at `i` goes
+fn jump_target(insn: u32, i: usize) -> Option<i64> {
+    let off = match decode(insn) {
+        Op::B | Op::Bl => (insn << 6) as i32 >> 6,
+        Op::Bcond | Op::Cbz32 | Op::Cbnz32 | Op::Cbz64 | Op::Cbnz64 => (insn << 8) as i32 >> 13,
+        Op::Tbz | Op::Tbnz => (insn << 13) as i32 >> 18,
+        _ => return None,
+    };
+    Some(i as i64 + off as i64)
+}
+
+fn imm19(insn: u32) -> i64 {
+    (((insn << 8) as i32 >> 13) as i64) << 2
+}
+
+impl Jit {
+    unsafe fn word(&self, j: usize) -> u32 {
+        *((self.page as usize + j * 4) as *const u32)
+    }
+
+    unsafe fn insn(&mut self, insn: u32) -> Done {
+        let op = decode(insn);
+        let (rd, rn, rm) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31);
+        if let Some(k) = fam(op, Op::AddI32, Op::SubsI64) {
+            let (sf, sub, flags) = (k >= 4, k & 2 != 0, k & 1 != 0);
+            let imm = (((insn >> 10) & 0xfff) as u64) << (if insn & (1 << 22) != 0 { 12 } else { 0 });
+            if !flags {
+                self.rsp(rn);
+                if !sf {
+                    self.b(0xa7);
+                }
+                if imm != 0 {
+                    self.c(imm, sf);
+                    self.ar(if sub { 0x6b } else { 0x6a }, sf);
+                }
+                self.wsp(rd, sf);
+            } else {
+                let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
+                self.rsp(rn);
+                if !sf {
+                    self.b(0xa7);
+                }
+                self.set(a);
+                self.c(imm, sf);
+                self.set(b);
+                self.addsub(insn, sf, sub, true, false);
+            }
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::AndI32, Op::AndsI64) {
+            let sf = k >= 4;
+            let imm = crate::sys::BITMASK[((insn >> 10) & 0x1fff) as usize];
+            self.rz(rn, sf);
+            self.c(imm, sf);
+            self.ar([0x71, 0x72, 0x73, 0x71][(k & 3) as usize], sf);
+            if k & 3 == 3 {
+                self.flags_logic(sf);
+                self.wz(rd, sf);
+            } else {
+                self.wsp(rd, sf);
+            }
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::Movn32, Op::Movk64) {
+            let sf = k >= 3;
+            let sh = ((insn >> 21) & 3) * 16;
+            let imm = (((insn >> 5) & 0xffff) as u64) << sh;
+            match k % 3 {
+                0 => self.c64(if sf { !imm } else { !imm & 0xffff_ffff }),
+                1 => self.c64(imm),
+                _ => {
+                    self.rz(rd, true);
+                    self.c64(!(0xffffu64 << sh) & if sf { !0 } else { 0xffff_ffff });
+                    self.b(0x83);
+                    self.c64(imm);
+                    self.b(0x84);
+                }
+            }
+            self.wz(rd, true);
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::Sbfm32, Op::Ubfm64) {
+            let sf = k >= 3;
+            let w = if sf { 64 } else { 32 };
+            let (immr, imms) = ((insn >> 16) & 63, (insn >> 10) & 63);
+            let kind = k % 3; // 0 signed, 1 insert, 2 unsigned
+            let ones = |n: u32| if n >= 64 { !0u64 } else { (1u64 << n) - 1 };
+            if imms >= immr {
+                let width = imms - immr + 1;
+                match kind {
+                    0 => {
+                        self.rz(rn, sf);
+                        self.c((w - 1 - imms) as u64, sf);
+                        self.ar(0x74, sf);
+                        self.c((w - 1 - imms + immr) as u64, sf);
+                        self.ar(0x75, sf);
+                    }
+                    2 => {
+                        self.rz(rn, sf);
+                        if immr != 0 {
+                            self.c(immr as u64, sf);
+                            self.ar(0x76, sf);
+                        }
+                        if width < w {
+                            self.c(ones(width), sf);
+                            self.ar(0x71, sf);
+                        }
+                    }
+                    _ => {
+                        self.rz(rd, sf);
+                        self.c(!ones(width), sf);
+                        self.ar(0x71, sf);
+                        self.rz(rn, sf);
+                        self.c(immr as u64, sf);
+                        self.ar(0x76, sf);
+                        self.c(ones(width), sf);
+                        self.ar(0x71, sf);
+                        self.ar(0x72, sf);
+                    }
+                }
+            } else {
+                let width = imms + 1;
+                let shift = w - immr;
+                match kind {
+                    0 => {
+                        self.rz(rn, sf);
+                        self.c((w - width) as u64, sf);
+                        self.ar(0x74, sf);
+                        self.c((w - width - shift) as u64, sf);
+                        self.ar(0x75, sf);
+                    }
+                    2 => {
+                        self.rz(rn, sf);
+                        self.c(ones(width), sf);
+                        self.ar(0x71, sf);
+                        self.c(shift as u64, sf);
+                        self.ar(0x74, sf);
+                    }
+                    _ => {
+                        let mask = ones(width) << shift;
+                        self.rz(rd, sf);
+                        self.c(!mask, sf);
+                        self.ar(0x71, sf);
+                        self.rz(rn, sf);
+                        self.c(shift as u64, sf);
+                        self.ar(0x74, sf);
+                        self.c(mask, sf);
+                        self.ar(0x71, sf);
+                        self.ar(0x72, sf);
+                    }
+                }
+            }
+            self.wz(rd, sf);
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::And32, Op::Bics64) {
+            let sf = k >= 8;
+            let k = k & 7;
+            if k == 2 && rn == 31 && (insn >> 10) & 63 == 0 {
+                // MOV
+                self.rz(rm, sf);
+                self.wz(rd, sf);
+                return Done::Next;
+            }
+            self.rz(rn, sf);
+            self.shifted(insn, sf);
+            if k & 1 != 0 {
+                self.c(!0, sf);
+                self.ar(0x73, sf);
+            }
+            self.ar([0x71, 0x72, 0x73, 0x71][(k >> 1) as usize], sf);
+            if k >= 6 {
+                self.flags_logic(sf);
+            }
+            self.wz(rd, sf);
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::AddR32, Op::SubsX64) {
+            let ext = k >= 8;
+            let k = k & 7;
+            let (sf, sub, flags) = (k >= 4, k & 2 != 0, k & 1 != 0);
+            let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
+            if ext {
+                self.rsp(rn);
+                if !sf {
+                    self.b(0xa7);
+                }
+            } else {
+                self.rz(rn, sf);
+            }
+            if flags {
+                self.set(a);
+            }
+            if ext {
+                self.extended(insn, sf);
+            } else {
+                self.shifted(insn, sf);
+            }
+            if flags {
+                self.set(b);
+                self.addsub(insn, sf, sub, true, false);
+            } else {
+                self.ar(if sub { 0x6b } else { 0x6a }, sf);
+                if ext {
+                    self.wsp(rd, sf)
+                } else {
+                    self.wz(rd, sf)
+                }
+            }
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::Adc32, Op::Sbcs64) {
+            let (sf, sub, flags) = (k >= 4, k & 2 != 0, k & 1 != 0);
+            let (a, b, r) = if sf { (T1, T2, T3) } else { (I0, I1, I2) };
+            // a + b + C, with b inverted for SBC
+            self.rz(rn, sf);
+            self.set(a);
+            self.rz(rm, sf);
+            if sub {
+                self.c(!0, sf);
+                self.ar(0x73, sf);
+            }
+            self.set(b);
+            self.need_nz();
+            self.get(a);
+            self.get(b);
+            self.ar(0x6a, sf);
+            self.get(NZ);
+            self.c32(29);
+            self.b(0x76);
+            self.c32(1);
+            self.b(0x71);
+            if sf {
+                self.b(0xad);
+            }
+            self.ar(0x6a, sf);
+            self.set(r);
+            if flags {
+                // carry: the sum is below a, or equal with a carry in
+                let cin = if sf { T0 } else { H };
+                self.get(NZ);
+                self.c32(29);
+                self.b(0x76);
+                self.c32(1);
+                self.b(0x71);
+                if sf {
+                    self.b(0xad);
+                }
+                self.set(cin);
+                self.get(r);
+                if sf {
+                    self.c64(32);
+                    self.b(0x88);
+                    self.b(0xa7);
+                }
+                self.c32(0x8000_0000);
+                self.b(0x71);
+                self.get(r);
+                self.cmp(0x45, sf);
+                self.c32(30);
+                self.b(0x74);
+                self.b(0x72);
+                self.get(r);
+                self.get(a);
+                self.cmp(0x49, sf);
+                self.get(r);
+                self.get(a);
+                self.cmp(0x46, sf);
+                self.get(cin);
+                self.cmp(0x45, sf);
+                self.b(0x45);
+                self.b(0x71);
+                self.b(0x72);
+                self.c32(29);
+                self.b(0x74);
+                self.b(0x72);
+                self.get(a);
+                self.get(b);
+                self.ar(0x73, sf);
+                self.c(!0, sf);
+                self.ar(0x73, sf);
+                self.get(a);
+                self.get(r);
+                self.ar(0x73, sf);
+                self.ar(0x71, sf);
+                self.c(if sf { 63 } else { 31 }, sf);
+                self.ar(0x76, sf);
+                if sf {
+                    self.b(0xa7);
+                }
+                self.c32(28);
+                self.b(0x74);
+                self.b(0x72);
+                self.set(NZ);
+                self.eager();
+            }
+            self.get(r);
+            self.wz(rd, sf);
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::CcmR32, Op::CcmI64) {
+            let sf = k & 1 != 0;
+            let sub = insn & (1 << 30) != 0;
+            let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
+            self.cond((insn >> 12) & 15);
+            self.set(CC);
+            self.rz(rn, sf);
+            self.set(a);
+            if k >= 2 {
+                self.c(rm as u64, sf);
+            } else {
+                self.rz(rm, sf);
+            }
+            self.set(b);
+            self.flags_addsub(sf, sub);
+            self.fl.imm = Some((insn & 15) << 28);
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::Csel32, Op::Csneg64) {
+            let sf = k >= 4;
+            self.rz(rn, sf);
+            self.rz(rm, sf);
+            match k & 3 {
+                1 => {
+                    self.c(1, sf);
+                    self.ar(0x6a, sf);
+                }
+                2 => {
+                    self.c(!0, sf);
+                    self.ar(0x73, sf);
+                }
+                3 => {
+                    self.set(if sf { T1 } else { I0 });
+                    self.c(0, sf);
+                    self.get(if sf { T1 } else { I0 });
+                    self.ar(0x6b, sf);
+                }
+                _ => {}
+            }
+            self.cond((insn >> 12) & 15);
+            self.b(0x1b);
+            self.wz(rd, sf);
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::Udiv32, Op::Rorv64) {
+            let sf = k >= 6;
+            let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
+            let ty = if sf { 0x7e } else { 0x7f };
+            match k % 6 {
+                0 | 1 => {
+                    self.rz(rn, sf);
+                    self.set(a);
+                    self.rz(rm, sf);
+                    self.tee(b);
+                    self.cmp(0x45, sf);
+                    self.b(0x04);
+                    self.b(ty);
+                    self.extra += 1;
+                    self.c(0, sf);
+                    self.b(0x05);
+                    if k % 6 == 1 {
+                        self.get(b);
+                        self.c(!0, sf);
+                        self.cmp(0x46, sf);
+                        self.b(0x04);
+                        self.b(ty);
+                        self.c(0, sf);
+                        self.get(a);
+                        self.ar(0x6b, sf);
+                        self.b(0x05);
+                        self.get(a);
+                        self.get(b);
+                        self.ar(0x6d, sf);
+                        self.b(0x0b);
+                    } else {
+                        self.get(a);
+                        self.get(b);
+                        self.ar(0x6e, sf);
+                    }
+                    self.end();
+                }
+                s => {
+                    self.rz(rn, sf);
+                    self.rz(rm, sf);
+                    self.ar([0x74, 0x76, 0x75, 0x78][s as usize - 2], sf);
+                }
+            }
+            self.wz(rd, sf);
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::Rbit32, Op::Cls64) {
+            let sf = k >= 5;
+            let l = if sf { T1 } else { I0 };
+            let kind = if sf { k - 5 } else { k }; // 64: rbit rev16 rev32 rev64 clz cls
+            match (sf, kind) {
+                (_, 0) => {
+                    // RBIT; with CLZ of the result after it, it counts trailing zeros
+                    let next = if self.cur + 1 < 1024 { self.word(self.cur + 1) } else { 0 };
+                    let clz = if sf { 0xdac0_1000 } else { 0x5ac0_1000 };
+                    if next & 0xffff_fc00 == clz && (next >> 5) & 31 == rd && next & 31 == rd && self.leader[self.cur + 1] == 0 && rd != 31 {
+                        self.rz(rn, sf);
+                        self.ar(0x68, sf);
+                        self.wz(rd, sf);
+                        self.cur += 1;
+                        return Done::Next;
+                    }
+                    self.rz(rn, sf);
+                    self.set(l);
+                    self.rbit_bytes(sf);
+                    self.rev(sf, if sf { 8 } else { 4 });
+                }
+                (_, 1) => {
+                    self.rz(rn, sf);
+                    self.set(l);
+                    self.rev(sf, 2);
+                }
+                (false, 2) | (true, 3) => {
+                    self.rz(rn, sf);
+                    self.set(l);
+                    self.rev(sf, if sf { 8 } else { 4 });
+                }
+                (true, 2) => {
+                    self.rz(rn, sf);
+                    self.set(l);
+                    self.rev(sf, 4);
+                }
+                (false, 3) | (true, 4) => {
+                    self.rz(rn, sf);
+                    self.ar(0x67, sf);
+                }
+                _ => {
+                    self.rz(rn, sf);
+                    self.tee(l);
+                    self.get(l);
+                    self.c(1, sf);
+                    self.ar(0x75, sf);
+                    self.ar(0x73, sf);
+                    self.ar(0x67, sf);
+                    self.c(1, sf);
+                    self.ar(0x6b, sf);
+                }
+            }
+            self.wz(rd, sf);
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::Madd32, Op::Umulh) {
+            let ra = (insn >> 10) & 31;
+            match k {
+                0..=3 => {
+                    let sf = k >= 2;
+                    if ra != 31 {
+                        self.rz(ra, sf);
+                    }
+                    self.rz(rn, sf);
+                    self.rz(rm, sf);
+                    self.ar(0x6c, sf);
+                    if ra != 31 {
+                        self.ar(if k & 1 != 0 { 0x6b } else { 0x6a }, sf);
+                    } else if k & 1 != 0 {
+                        self.set(if sf { T1 } else { I0 });
+                        self.c(0, sf);
+                        self.get(if sf { T1 } else { I0 });
+                        self.ar(0x6b, sf);
+                    }
+                    self.wz(rd, sf);
+                }
+                4 | 5 | 7 | 8 => {
+                    let ext = if k < 6 { 0xac } else { 0xad };
+                    self.rz(ra, true);
+                    self.rz(rn, false);
+                    self.b(ext);
+                    self.rz(rm, false);
+                    self.b(ext);
+                    self.b(0x7e);
+                    self.b(if k == 5 || k == 8 { 0x7d } else { 0x7c });
+                    self.wz(rd, true);
+                }
+                _ => {
+                    self.rz(rn, true);
+                    self.set(T1);
+                    self.rz(rm, true);
+                    self.set(T2);
+                    self.umulh();
+                    if k == 6 {
+                        // signed: minus b if a < 0, minus a if b < 0
+                        self.get(T1);
+                        self.c64(63);
+                        self.b(0x87);
+                        self.get(T2);
+                        self.b(0x83);
+                        self.b(0x7d);
+                        self.get(T2);
+                        self.c64(63);
+                        self.b(0x87);
+                        self.get(T1);
+                        self.b(0x83);
+                        self.b(0x7d);
+                    }
+                    self.wz(rd, true);
+                }
+            }
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::St8U, Op::Ls16wR) {
+            let (mode, k) = (k / 13, k % 13);
+            let size = match k {
+                0..=3 => k,
+                4..=7 => k - 4,
+                8..=10 => k - 8,
+                _ => k - 11,
+            };
+            let imm9 = ((insn << 11) as i32 >> 23) as i64 as u64;
+            self.rsp(rn);
+            match mode {
+                0 => {
+                    let off = (((insn >> 10) & 0xfff) as u64) << size;
+                    if off != 0 {
+                        self.c64(off);
+                        self.b(0x7c);
+                    }
+                }
+                1 | 3 => {
+                    self.c64(imm9);
+                    self.b(0x7c);
+                }
+                2 => {}
+                _ => {
+                    self.rz(rm, true);
+                    match (insn >> 13) & 7 {
+                        2 => {
+                            self.c64(0xffff_ffff);
+                            self.b(0x83);
+                        }
+                        6 => self.b(0xc4),
+                        _ => {}
+                    }
+                    if insn & 0x1000 != 0 && size != 0 {
+                        self.c64(size as u64);
+                        self.b(0x86);
+                    }
+                    self.b(0x7c);
+                }
+            }
+            self.set(T0);
+            if mode < 4 {
+                self.access_g(1 << size, k < 4);
+            } else {
+                self.access(1 << size, k < 4);
+            }
+            if k < 4 {
+                self.get(H);
+                self.rz(rd, true);
+                self.mem([0x3c, 0x3d, 0x3e, 0x37][size as usize], 0, 0);
+            } else {
+                self.get(H);
+                match k {
+                    4..=7 => self.mem([0x31, 0x33, 0x35, 0x29][size as usize], 0, 0),
+                    8..=10 => self.mem([0x30, 0x32, 0x34][size as usize], 0, 0),
+                    _ => {
+                        self.mem([0x2c, 0x2e][size as usize], 0, 0);
+                        self.b(0xad);
+                    }
+                }
+                self.set(T1);
+            }
+            if mode == 3 || (mode == 2 && insn & (1 << 21) == 0) {
+                self.get(T0);
+                if mode == 2 {
+                    self.c64(imm9);
+                    self.b(0x7c);
+                }
+                self.wsp(rn, true);
+            }
+            if k >= 4 {
+                self.get(T1);
+                self.wz(rd, true);
+            }
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::LdLit32, Op::LdLitSw) {
+            self.pcrel(imm19(insn));
+            self.set(T0);
+            self.access(if k == 1 { 8 } else { 4 }, false);
+            self.get(H);
+            self.mem([0x35, 0x29, 0x34][k as usize], 0, 0);
+            self.wz(rd, true);
+            return Done::Next;
+        }
+        if let Some(k) = fam(op, Op::Stp32Off, Op::LdpswPre) {
+            // (store 32, load 32, store 64, load 64, load 32 signed) x (offset, post, pre)
+            let (kind, mode) = (k / 3, k % 3);
+            let size: u32 = if kind == 2 || kind == 3 { 8 } else { 4 };
+            let imm = ((((insn << 10) as i32 >> 25) as i64) * size as i64) as u64;
+            let rt2 = (insn >> 10) & 31;
+            self.rsp(rn);
+            if mode != 1 {
+                self.c64(imm);
+                self.b(0x7c);
+            }
+            self.set(T0);
+            let store = kind == 0 || kind == 2;
+            self.access_g(2 * size, store);
+            if store {
+                let st = if size == 8 { 0x37 } else { 0x3e };
+                self.get(H);
+                self.rz(rd, true);
+                self.mem(st, 0, 0);
+                self.get(H);
+                self.rz(rt2, true);
+                self.mem(st, 0, size);
+            } else {
+                let ld = [0, 0x35, 0, 0x29, 0x34][kind as usize];
+                self.get(H);
+                self.mem(ld, 0, 0);
+                self.set(T1);
+                self.get(H);
+                self.mem(ld, 0, size);
+                self.set(T2);
+            }
+            if mode != 0 {
+                self.get(T0);
+                if mode == 1 {
+                    self.c64(imm);
+                    self.b(0x7c);
+                }
+                self.wsp(rn, true);
+            }
+            if !store {
+                self.get(T1);
+                self.wz(rd, true);
+                self.get(T2);
+                self.wz(rt2, true);
+            }
+            return Done::Next;
+        }
+        match op {
+            Op::Nop => Done::Next,
+            Op::Adr => {
+                let imm = (((insn << 8) as i32 >> 11) & !3) as i64 | ((insn >> 29) & 3) as i64;
+                self.pcrel(imm);
+                self.wz(rd, true);
+                Done::Next
+            }
+            Op::Adrp => {
+                let imm = ((((insn << 8) as i32 >> 11) & !3) as i64 | ((insn >> 29) & 3) as i64) << 12;
+                self.get(PBASE);
+                self.c64((imm + ((self.cur as i64 * 4 + self.pcadj) & !0xfff)) as u64);
+                self.b(0x7c);
+                self.wz(rd, true);
+                Done::Next
+            }
+            Op::Extr32 | Op::Extr64 => {
+                let sf = op == Op::Extr64;
+                let lsb = (insn >> 10) & 63;
+                let w = if sf { 64 } else { 32 };
+                if lsb == 0 {
+                    self.rz(rm, sf);
+                } else if rn == rm {
+                    self.rz(rm, sf);
+                    self.c(lsb as u64, sf);
+                    self.ar(0x78, sf);
+                } else {
+                    self.rz(rm, sf);
+                    self.c(lsb as u64, sf);
+                    self.ar(0x76, sf);
+                    self.rz(rn, sf);
+                    self.c((w - lsb) as u64, sf);
+                    self.ar(0x74, sf);
+                    self.ar(0x72, sf);
+                }
+                self.wz(rd, sf);
+                Done::Next
+            }
+            Op::B | Op::Bl => {
+                let off = (((insn << 6) as i32 >> 6) as i64) << 2;
+                if op == Op::Bl {
+                    self.pcrel(4);
+                    self.wz(30, true);
+                    if let Some((words, n, cross)) = self.leaf(Ok(off), 0) {
+                        if self.inline(Ok(off), words, n, cross) {
+                            return Done::Next;
+                        }
+                    }
+                }
+                self.count();
+                self.call = op == Op::Bl;
+                self.jump(off);
+                self.call = false;
+                Done::End
+            }
+            Op::Bcond => {
+                self.cond(insn & 15);
+                self.side_exit(imm19(insn));
+                Done::Next
+            }
+            Op::Cbz32 | Op::Cbnz32 | Op::Cbz64 | Op::Cbnz64 => {
+                let sf = matches!(op, Op::Cbz64 | Op::Cbnz64);
+                self.rz(rd, sf);
+                self.cmp(0x45, sf);
+                if matches!(op, Op::Cbnz32 | Op::Cbnz64) {
+                    self.b(0x45);
+                }
+                self.side_exit(imm19(insn));
+                Done::Next
+            }
+            Op::Tbz | Op::Tbnz => {
+                let bit = ((insn >> 31) << 5) | ((insn >> 19) & 31);
+                self.rz(rd, true);
+                self.c64(1 << bit);
+                self.b(0x83);
+                self.b(0x50);
+                if op == Op::Tbnz {
+                    self.b(0x45);
+                }
+                self.side_exit((((insn << 13) as i32 >> 18) as i64) << 2);
+                Done::Next
+            }
+            Op::Br | Op::Blr | Op::Ret => {
+                if op == Op::Blr {
+                    // where the interpreter saw this call go
+                    let ip = self.page + self.cur as u32 * 4;
+                    let seen = CALLS[(ip >> 2) as usize & (NCALLS - 1)];
+                    if seen.0 == ip {
+                        if let Some((words, n, _)) = self.leaf(Err(seen.1), rn) {
+                            let p0 = self.p;
+                            self.rz(rn, true);
+                            self.set(NPC);
+                            self.pcrel(4);
+                            self.wz(30, true);
+                            if self.inline(Err(seen.1), words, n, true) {
+                                return Done::Next;
+                            }
+                            self.p = p0;
+                        }
+                    }
+                }
+                self.save_flags();
+                self.count();
+                self.rz(rn, true);
+                if op == Op::Blr {
+                    self.set(T0);
+                    self.pcrel(4);
+                    self.wz(30, true);
+                    self.get(T0);
+                }
+                self.goto_dyn(op);
+                Done::End
+            }
+            Op::Mrs if insn & 0xffff_ffe0 == 0xd53b_00e0 || insn & 0xffff_ffe0 == 0xd53b_0020 => {
+                // DCZID_EL0, CTR_EL0
+                self.c64(if insn & 0x80 != 0 { crate::sys::DCZID_EL0 } else { crate::sys::CTR_EL0 });
+                self.wz(rd, true);
+                Done::Next
+            }
+            Op::Msr if insn & 0xffff_ffe0 == 0xd51b_d040 => {
+                // TPIDR_EL0
+                self.get(L_R);
+                self.rz(rd, true);
+                self.mem(0x37, 3, 272);
+                Done::Next
+            }
+            Op::SysOp if insn & 0xffff_ffe0 == 0xd50b_7420 => {
+                // DC ZVA: 64 bytes of zeroes
+                self.rz(rd, true);
+                self.c64(!63);
+                self.b(0x83);
+                self.set(T0);
+                self.access(64, true);
+                for k in 0..4 {
+                    self.get(H);
+                    self.vconst(&[0; 16]);
+                    self.b(0xfd);
+                    self.u(11);
+                    self.u(0);
+                    self.u(16 * k);
+                }
+                Done::Next
+            }
+            Op::Mrs if insn & 0xffff_ffe0 == 0xd53b_d040 => {
+                // TPIDR_EL0
+                self.get(L_R);
+                self.mem(0x29, 3, 272);
+                self.wz(rd, true);
+                Done::Next
+            }
+            Op::Atomic | Op::Cas => {
+                // one CPU and nothing between the instructions of a module: a load and a store
+                let size = insn >> 30;
+                let o = (insn >> 12) & 15;
+                if op == Op::Atomic && !matches!(o, 0..=3 | 8) {
+                    return Done::Unsupported;
+                }
+                let mask = if size == 3 { !0u64 } else { (1u64 << (8 << size)) - 1 };
+                self.rsp(rn);
+                self.set(T0);
+                if size != 0 {
+                    // not aligned: a fault of the interpreter
+                    self.get(T0);
+                    self.c64((1 << size) - 1);
+                    self.b(0x83);
+                    self.b(0x50);
+                    self.b(0x45);
+                    self.bail_if();
+                }
+                self.access(1 << size, true);
+                self.get(H);
+                self.mem([0x31, 0x33, 0x35, 0x29][size as usize], 0, 0);
+                self.set(T1);
+                self.rz(rm, true);
+                if size != 3 {
+                    self.c64(mask);
+                    self.b(0x83);
+                }
+                self.set(T2);
+                let st = [0x3c, 0x3d, 0x3e, 0x37][size as usize];
+                if op == Op::Cas {
+                    self.rz(rd, true);
+                    self.set(T3);
+                    self.get(T1);
+                    self.get(T2);
+                    self.b(0x51);
+                    self.if_();
+                    self.get(H);
+                    self.get(T3);
+                    self.mem(st, 0, 0);
+                    self.end();
+                    self.get(T1);
+                    self.wz(rm, true);
+                } else {
+                    // LDADD, LDCLR, LDEOR, LDSET, SWP
+                    self.get(H);
+                    self.get(T2);
+                    if o == 1 {
+                        self.c64(!0);
+                        self.b(0x85);
+                    }
+                    if o != 8 {
+                        self.get(T1);
+                        self.b([0x7c, 0x83, 0x85, 0x84][o as usize]);
+                    }
+                    self.mem(st, 0, 0);
+                    self.get(T1);
+                    self.wz(rd, true);
+                }
+                Done::Next
+            }
+            Op::Ldxr | Op::Ldar | Op::Stxr | Op::Stlr => {
+                let size = insn >> 30;
+                let excl = insn & (1 << 23) == 0;
+                let excl_at = &raw const crate::interp::EXCL as u32;
+                self.rsp(rn);
+                self.set(T0);
+                if op == Op::Ldxr || op == Op::Ldar {
+                    if excl {
+                        if size != 0 {
+                            self.get(T0);
+                            self.c64((1 << size) - 1);
+                            self.b(0x83);
+                            self.b(0x50);
+                            self.b(0x45);
+                            self.bail_if();
+                        }
+                        self.c32(excl_at);
+                        self.get(T0);
+                        self.mem(0x37, 3, 0);
+                    }
+                    self.access(1 << size, false);
+                    self.get(H);
+                    self.mem([0x31, 0x33, 0x35, 0x29][size as usize], 0, 0);
+                    self.wz(rd, true);
+                    return Done::Next;
+                }
+                if excl {
+                    self.c32(excl_at);
+                    self.mem(0x29, 3, 0);
+                    self.get(T0);
+                    self.b(0x51);
+                    self.if_();
+                }
+                self.access(1 << size, true);
+                self.get(H);
+                self.rz(rd, true);
+                self.mem([0x3c, 0x3d, 0x3e, 0x37][size as usize], 0, 0);
+                if excl {
+                    self.c32(0);
+                    self.set(I0);
+                    self.b(0x05);
+                    self.c32(1);
+                    self.set(I0);
+                    self.end();
+                    self.c32(excl_at);
+                    self.c64(!0);
+                    self.mem(0x37, 3, 0);
+                    self.get(I0);
+                    self.wz(rm, false);
+                }
+                Done::Next
+            }
+            Op::Simd => {
+                let save = (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp);
+                let done = self.fpsimd(op, insn);
+                if done != Done::Unsupported {
+                    return done;
+                }
+                // what has no code here: the function of the interpreter
+                (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp) = save;
+                self.helper(insn, 4, rd, true);
+                Done::Next
+            }
+            // the counter, FPCR, FPSR and the ID registers, but not NZCV
+            Op::Mrs if insn & 0xffff_ffe0 != 0xd53b_4200 => {
+                self.helper(insn, 5, rd, false);
+                Done::Next
+            }
+            // FPSR
+            Op::Msr if insn & 0xffff_ffe0 == 0xd51b_4420 => {
+                self.helper(insn, 6, 31, false);
+                Done::Next
+            }
+            Op::Crc32 => {
+                self.helper(insn, 3, rd, false);
+                Done::Next
+            }
+            Op::Fcmp | Op::Fcsel | Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR | Op::VPairOff | Op::VPairPost | Op::VPairPre | Op::VStruct => self.fpsimd(op, insn),
+            _ => Done::Unsupported,
+        }
+    }
+}
+
+const LOW64: [u8; 16] = [255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+const LOW32: [u8; 16] = [255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const LOW16: [u8; 16] = [255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const LOW8: [u8; 16] = [255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// add, sub, eq, gt_s, gt_u, ge_s, ge_u, min_s, min_u, max_s, max_u, mul, abs, neg, ne of
+/// i8x16, i16x8, i32x4, i64x2 (0: wasm has none)
+const LANES: [[u32; 15]; 4] = [
+    [110, 113, 35, 39, 40, 43, 44, 118, 119, 120, 121, 0, 96, 97, 36],
+    [142, 145, 45, 49, 50, 53, 54, 150, 151, 152, 153, 149, 128, 129, 46],
+    [174, 177, 55, 59, 60, 63, 64, 182, 183, 184, 185, 181, 160, 161, 56],
+    [206, 209, 214, 217, 0, 219, 0, 0, 0, 0, 0, 0, 192, 193, 215],
+];
+
+impl Jit {
+    /// The low halves of the lanes of the vector on the stack, as lanes of `bytes` bytes in
+    /// the low half of a vector.
+    unsafe fn narrow(&mut self, bytes: usize) {
+        self.vconst(&[0; 16]);
+        let mut m = [16u8; 16];
+        for i in 0..8 {
+            m[i] = (i / bytes * 2 * bytes + i % bytes) as u8;
+        }
+        self.shuffle(&m);
+    }
+    /// i8x16.shuffle of the two vectors on the stack
+    unsafe fn shuffle(&mut self, m: &[u8; 16]) {
+        self.simd(13);
+        for &x in m {
+            self.b(x);
+        }
+    }
+    unsafe fn vconst(&mut self, v: &[u8; 16]) {
+        self.simd(12);
+        for &x in v {
+            self.b(x);
+        }
+    }
+    /// the scalar in the low bits of V n
+    unsafe fn fget(&mut self, n: u32, dbl: bool) {
+        self.vget(n);
+        self.simd(if dbl { 33 } else { 31 });
+        self.b(0);
+    }
+    /// bails unless the value in F0 or S0 is finite (a NaN or an infinity may need flags
+    /// or the NaN rules of Arm), then writes it to V rd
+    unsafe fn fput(&mut self, rd: u32, dbl: bool, check: bool) {
+        let l = if dbl { F0 } else { S0 };
+        if check {
+            self.fp = true;
+            self.get(l);
+            if dbl {
+                self.b(0x99);
+                self.b(0x44);
+                for x in f64::INFINITY.to_le_bytes() {
+                    self.b(x);
+                }
+                self.b(0x63);
+            } else {
+                self.b(0x8b);
+                self.b(0x43);
+                for x in f32::INFINITY.to_le_bytes() {
+                    self.b(x);
+                }
+                self.b(0x5d);
+            }
+            self.b(0x45);
+            self.bail_if();
+        }
+        self.vconst(&[0; 16]);
+        self.get(l);
+        self.simd(if dbl { 34 } else { 32 });
+        self.b(0);
+        self.vset(rd);
+    }
+
+    unsafe fn fpsimd(&mut self, op: Op, insn: u32) -> Done {
+        let (rd, rn, rm) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31);
+        if matches!(op, Op::Simd) {
+            // AES and SHA: the code of the interpreter, with the registers it reads in memory
+            let kind = if insn & 0xff20_8c00 == 0x5e00_0000 {
+                0
+            } else if insn & 0xffff_cc00 == 0x5e28_0800 {
+                1
+            } else if insn & 0xffff_cc00 == 0x4e28_4800 {
+                2
+            } else {
+                3
+            };
+            if kind < 3 {
+                self.helper(insn, kind, 31, true);
+                return Done::Next;
+            }
+        }
+        match op {
+            Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR => {
+                let opc = (insn >> 22) & 3;
+                let scale = if opc & 2 != 0 { 4 } else { insn >> 30 };
+                let imm9 = ((insn << 11) as i32 >> 23) as i64 as u64;
+                self.rsp(rn);
+                match op {
+                    Op::VU => {
+                        self.c64((((insn >> 10) & 0xfff) as u64) << scale);
+                        self.b(0x7c);
+                    }
+                    Op::VN | Op::VPr => {
+                        self.c64(imm9);
+                        self.b(0x7c);
+                    }
+                    Op::VPo => {}
+                    _ => {
+                        self.rz(rm, true);
+                        match (insn >> 13) & 7 {
+                            2 => {
+                                self.c64(0xffff_ffff);
+                                self.b(0x83);
+                            }
+                            6 => self.b(0xc4),
+                            _ => {}
+                        }
+                        if insn & 0x1000 != 0 {
+                            self.c64(scale as u64);
+                            self.b(0x86);
+                        }
+                        self.b(0x7c);
+                    }
+                }
+                self.set(T0);
+                self.access(1 << scale, opc & 1 == 0);
+                self.get(H);
+                self.vmem(rd, scale, opc & 1 != 0, 0);
+                if op == Op::VPr || op == Op::VPo {
+                    self.get(T0);
+                    if op == Op::VPo {
+                        self.c64(imm9);
+                        self.b(0x7c);
+                    }
+                    self.wsp(rn, true);
+                }
+                Done::Next
+            }
+            Op::VStruct => {
+                // LD1 and ST1 of whole registers
+                let n = match (insn >> 12) & 15 {
+                    7 => 1,
+                    10 => 2,
+                    6 => 3,
+                    2 => 4,
+                    _ => return Done::Unsupported,
+                };
+                let post = insn & (1 << 23) != 0;
+                if insn & (1 << 24 | 1 << 21) != 0 || (!post && rm != 0) {
+                    return Done::Unsupported;
+                }
+                let q = (insn >> 30) & 1;
+                let load = insn & (1 << 22) != 0;
+                let each = 8 << q;
+                self.rsp(rn);
+                self.set(T0);
+                self.access(n * each, !load);
+                for k in 0..n {
+                    self.get(H);
+                    self.vmem((rd + k) & 31, 3 + q, load, k * each);
+                }
+                if post {
+                    self.get(T0);
+                    if rm == 31 {
+                        self.c64((n * each) as u64);
+                    } else {
+                        self.rz(rm, true);
+                    }
+                    self.b(0x7c);
+                    self.wsp(rn, true);
+                }
+                Done::Next
+            }
+            Op::VPairOff | Op::VPairPost | Op::VPairPre => {
+                let scale = 2 + (insn >> 30);
+                let load = insn & (1 << 22) != 0;
+                let imm = ((((insn << 10) as i32 >> 25) as i64) << scale) as u64;
+                let rt2 = (insn >> 10) & 31;
+                self.rsp(rn);
+                if op != Op::VPairPost {
+                    self.c64(imm);
+                    self.b(0x7c);
+                }
+                self.set(T0);
+                self.access(2 << scale, !load);
+                self.get(H);
+                self.vmem(rd, scale, load, 0);
+                self.get(H);
+                self.vmem(rt2, scale, load, 1 << scale);
+                if op != Op::VPairOff {
+                    self.get(T0);
+                    if op == Op::VPairPost {
+                        self.c64(imm);
+                        self.b(0x7c);
+                    }
+                    self.wsp(rn, true);
+                }
+                Done::Next
+            }
+            Op::Fcmp => {
+                let dbl = match (insn >> 22) & 3 {
+                    0 => false,
+                    1 => true,
+                    _ => return Done::Unsupported,
+                };
+                let (a, b) = if dbl { (F0, F1) } else { (S0, S1) };
+                let (eq, lt, ne) = if dbl { (0x61, 0x63, 0x62) } else { (0x5b, 0x5d, 0x5c) };
+                self.fp = true;
+                self.fget(rn, dbl);
+                self.set(a);
+                if insn & 8 != 0 {
+                    if dbl {
+                        self.b(0x44);
+                        for _ in 0..8 {
+                            self.b(0);
+                        }
+                    } else {
+                        self.b(0x43);
+                        for _ in 0..4 {
+                            self.b(0);
+                        }
+                    }
+                } else {
+                    self.fget(rm, dbl);
+                }
+                self.set(b);
+                self.get(a);
+                self.get(a);
+                self.b(ne);
+                self.get(b);
+                self.get(b);
+                self.b(ne);
+                self.b(0x72);
+                self.bail_if();
+                self.c32(0x8000_0000);
+                self.c32(0x6000_0000);
+                self.c32(0x2000_0000);
+                self.get(a);
+                self.get(b);
+                self.b(eq);
+                self.b(0x1b);
+                self.get(a);
+                self.get(b);
+                self.b(lt);
+                self.b(0x1b);
+                self.set(NZ);
+                self.eager();
+                Done::Next
+            }
+            Op::Fcsel => {
+                let dbl = match (insn >> 22) & 3 {
+                    0 => false,
+                    1 => true,
+                    _ => return Done::Unsupported,
+                };
+                self.vget(rn);
+                self.vget(rm);
+                self.cond((insn >> 12) & 15);
+                self.b(0x1c);
+                self.b(1);
+                self.b(0x7b);
+                self.vconst(if dbl { &LOW64 } else { &LOW32 });
+                self.simd(78);
+                self.vset(rd);
+                Done::Next
+            }
+            _ => self.simd_op(insn),
+        }
+    }
+
+    /// loads or stores V n at the host address on the stack plus an offset
+    unsafe fn vmem(&mut self, n: u32, scale: u32, load: bool, off: u32) {
+        if scale < 2 {
+            // 8 and 16 bits: wasm has no load of them that clears the rest
+            if load {
+                self.mem(if scale == 0 { 0x2d } else { 0x2f }, 0, off);
+                self.set(I2);
+                self.vconst(&[0; 16]);
+                self.get(I2);
+                self.simd(if scale == 0 { 23 } else { 26 });
+                self.b(0);
+                self.vset(n);
+            } else {
+                self.vget(n);
+                self.simd(if scale == 0 { 22 } else { 25 });
+                self.b(0);
+                self.mem(if scale == 0 { 0x3a } else { 0x3b }, 0, off);
+            }
+            return;
+        }
+        if load {
+            self.b(0xfd);
+            self.u(match scale {
+                2 => 92,
+                3 => 93,
+                _ => 0,
+            });
+            self.u(0);
+            self.u(off);
+            self.vset(n);
+        } else {
+            self.vget(n);
+            match scale {
+                2 => {
+                    self.simd(27);
+                    self.b(0);
+                    self.mem(0x36, 0, off);
+                }
+                3 => {
+                    self.simd(29);
+                    self.b(0);
+                    self.mem(0x37, 0, off);
+                }
+                _ => {
+                    self.b(0xfd);
+                    self.u(11);
+                    self.u(0);
+                    self.u(off);
+                }
+            }
+        }
+    }
+
+    unsafe fn simd_op(&mut self, insn: u32) -> Done {
+        let (rd, rn, rm) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31);
+        let ftype = (insn >> 22) & 3;
+        let dbl = ftype == 1;
+        let (f0, f1) = if dbl { (F0, F1) } else { (S0, S1) };
+        let _ = f1;
+        // scalar FP, single and double
+        if insn & 0x5f20_0000 == 0x1e20_0000 && ftype < 2 {
+            if insn & 0xff20_0c00 == 0x1e20_0800 {
+                // two sources
+                let opcode = (insn >> 12) & 15;
+                let o = match opcode {
+                    0 | 8 => 0xa2,
+                    1 => 0xa3,
+                    2 => 0xa0,
+                    3 => 0xa1,
+                    4 => 0xa5,
+                    5 => 0xa4,
+                    _ => return Done::Unsupported,
+                };
+                self.fget(rn, dbl);
+                self.fget(rm, dbl);
+                self.b(if dbl { o } else { o - 14 });
+                self.set(f0);
+                if opcode == 8 {
+                    self.fput(rd, dbl, true);
+                    self.fget(rd, dbl);
+                    self.b(if dbl { 0x9a } else { 0x8c });
+                    self.set(f0);
+                    self.fput(rd, dbl, false);
+                } else {
+                    self.fput(rd, dbl, true);
+                }
+                return Done::Next;
+            }
+            if insn & 0xff20_7c00 == 0x1e20_4000 {
+                // one source
+                match (insn >> 15) & 63 {
+                    0 => {
+                        self.vget(rn);
+                        self.vconst(if dbl { &LOW64 } else { &LOW32 });
+                        self.simd(78);
+                        self.vset(rd);
+                    }
+                    k @ 1..=3 => {
+                        self.fget(rn, dbl);
+                        self.b([0x99, 0x9a, 0x9f][k as usize - 1] - if dbl { 0 } else { 14 });
+                        self.set(f0);
+                        self.fput(rd, dbl, k == 3);
+                    }
+                    4 if dbl => {
+                        self.fget(rn, true);
+                        self.b(0xb6);
+                        self.set(S0);
+                        self.fput(rd, false, true);
+                    }
+                    5 if !dbl => {
+                        self.fget(rn, false);
+                        self.b(0xbb);
+                        self.set(F0);
+                        self.fput(rd, true, true);
+                    }
+                    _ => return Done::Unsupported,
+                }
+                return Done::Next;
+            }
+            if insn & 0xff20_1fe0 == 0x1e20_1000 {
+                // FMOV of an immediate
+                let imm = ((insn >> 13) & 0xff) as u64;
+                let (sign, b6, low) = (imm >> 7, (imm >> 6) & 1, imm & 0x3f);
+                let mut v = [0u8; 16];
+                if dbl {
+                    let bits = sign << 63 | (if b6 != 0 { 0x3fc } else { 0x400 } | (low >> 4)) << 52 | (low & 15) << 48;
+                    v[..8].copy_from_slice(&bits.to_le_bytes());
+                } else {
+                    let bits = (sign << 31 | (if b6 != 0 { 0x7c } else { 0x80 } | (low >> 4)) << 23 | (low & 15) << 19) as u32;
+                    v[..4].copy_from_slice(&bits.to_le_bytes());
+                }
+                self.vconst(&v);
+                self.vset(rd);
+                return Done::Next;
+            }
+            if insn & 0x7f20_fc00 == 0x1e20_0000 {
+                // to and from integers
+                let sf = insn >> 31 != 0;
+                match (insn >> 16) & 31 {
+                    k @ (2 | 3) => {
+                        self.fp = true;
+                        self.rz(rn, sf);
+                        self.b(match (dbl, sf) {
+                            (true, true) => 0xb9,
+                            (true, false) => 0xb7,
+                            (false, false) => 0xb2,
+                            (false, true) => 0xb4,
+                        } + (k - 2) as u8);
+                        self.set(f0);
+                        self.fput(rd, dbl, false);
+                    }
+                    k @ (0x18 | 0x19) => {
+                        // FCVTZS, FCVTZU; out of range and NaN: the interpreter
+                        self.fp = true;
+                        self.fget(rn, dbl);
+                        self.set(f0);
+                        let limit = if sf { 9223372036854775808.0f64 } else { 2147483648.0 };
+                        let konst = |j: &mut Jit, x: f64| {
+                            if dbl {
+                                j.b(0x44);
+                                for b in x.to_le_bytes() {
+                                    j.b(b);
+                                }
+                            } else {
+                                j.b(0x43);
+                                for b in (x as f32).to_le_bytes() {
+                                    j.b(b);
+                                }
+                            }
+                        };
+                        self.get(f0);
+                        if k == 0x18 {
+                            self.b(if dbl { 0x99 } else { 0x8b });
+                        }
+                        konst(self, limit);
+                        self.b(if dbl { 0x63 } else { 0x5d });
+                        if k == 0x19 {
+                            self.get(f0);
+                            konst(self, -1.0);
+                            self.b(if dbl { 0x64 } else { 0x5e });
+                            self.b(0x71);
+                        }
+                        self.b(0x45);
+                        self.bail_if();
+                        self.get(f0);
+                        self.b(0xfc);
+                        self.b((sf as u8) << 2 | (dbl as u8) << 1 | (k & 1) as u8);
+                        self.wz(rd, sf);
+                    }
+                    6 if sf == dbl => {
+                        self.vget(rn);
+                        self.simd(if sf { 29 } else { 27 });
+                        self.b(0);
+                        self.wz(rd, sf);
+                    }
+                    7 if sf == dbl => {
+                        self.vconst(&[0; 16]);
+                        self.rz(rn, sf);
+                        self.simd(if sf { 30 } else { 28 });
+                        self.b(0);
+                        self.vset(rd);
+                    }
+                    _ => return Done::Unsupported,
+                }
+                return Done::Next;
+            }
+            return Done::Unsupported;
+        }
+        if insn & 0xff00_0000 == 0x1f00_0000 && ftype < 2 {
+            // FMADD, FMSUB, FNMADD, FNMSUB: only with a fused multiply-add of the host
+            if FUSED == 0 {
+                return Done::Unsupported;
+            }
+            let ra = (insn >> 10) & 31;
+            let (o1, o0) = (insn & (1 << 21) != 0, insn & 0x8000 != 0);
+            self.vget(rn);
+            self.vget(rm);
+            self.vget(ra);
+            self.simd(if dbl { 0x107 } else { 0x105 } + o0 as u32);
+            self.simd(if dbl { 33 } else { 31 });
+            self.b(0);
+            if o1 {
+                self.b(if dbl { 0x9a } else { 0x8c });
+            }
+            self.set(f0);
+            self.fput(rd, dbl, true);
+            return Done::Next;
+        }
+        // SCVTF, UCVTF, FCVTZS, FCVTZU of a scalar in a vector register
+        if insn & 0xdfbf_fc00 == 0x5e21_d800 || insn & 0xdfbf_fc00 == 0x5ea1_b800 {
+            let dbl = insn & (1 << 22) != 0;
+            let u = insn & (1 << 29) != 0;
+            let f0 = if dbl { F0 } else { S0 };
+            self.fp = true;
+            if insn & 0x0080_0000 == 0 {
+                self.vget(rn);
+                self.simd(if dbl { 29 } else { 27 });
+                self.b(0);
+                self.b(if dbl { 0xb9 } else { 0xb2 } + u as u8);
+                self.set(f0);
+                self.fput(rd, dbl, false);
+            } else {
+                if u {
+                    return Done::Unsupported;
+                }
+                self.fget(rn, dbl);
+                self.tee(f0);
+                self.b(if dbl { 0x99 } else { 0x8b });
+                if dbl {
+                    self.b(0x44);
+                    for b in 9223372036854775808.0f64.to_le_bytes() {
+                        self.b(b);
+                    }
+                    self.b(0x63);
+                } else {
+                    self.b(0x43);
+                    for b in 2147483648.0f32.to_le_bytes() {
+                        self.b(b);
+                    }
+                    self.b(0x5d);
+                }
+                self.b(0x45);
+                self.bail_if();
+                self.vconst(&[0; 16]);
+                self.get(f0);
+                self.b(0xfc);
+                self.b(if dbl { 6 } else { 0 });
+                self.simd(if dbl { 30 } else { 28 });
+                self.b(0);
+                self.vset(rd);
+            }
+            return Done::Next;
+        }
+        // FABD of scalars
+        if insn & 0xffa0_fc00 == 0x7ea0_d400 {
+            let dbl = insn & (1 << 22) != 0;
+            let f0 = if dbl { F0 } else { S0 };
+            self.fget(rn, dbl);
+            self.fget(rm, dbl);
+            self.b(if dbl { 0xa1 } else { 0x93 });
+            self.b(if dbl { 0x99 } else { 0x8b });
+            self.set(f0);
+            self.fput(rd, dbl, true);
+            return Done::Next;
+        }
+        // ADDHN, SUBHN: the high halves of the lanes of a sum or a difference
+        if insn & 0xff20_dc00 == 0x0e20_4000 && ftype < 3 {
+            self.vget(rn);
+            self.vget(rm);
+            self.simd(LANES[ftype as usize + 1][(insn >> 13 & 1) as usize]);
+            self.c32(8 << ftype);
+            self.simd([139, 171, 203][ftype as usize] + 2);
+            self.narrow(1 << ftype);
+            self.vset(rd);
+            return Done::Next;
+        }
+        // SHRN: the low halves of the lanes shifted right
+        if insn & 0xff80_fc00 == 0x0f00_8400 && matches!((insn >> 19) & 15, 1..=7) {
+            let size = 31 - ((insn >> 19) & 15).leading_zeros();
+            let bytes = 1usize << size;
+            self.vget(rn);
+            self.c32((16 << size) - ((insn >> 16) & 127));
+            self.simd([139, 171, 203][size as usize] + 2);
+            self.narrow(bytes);
+            self.vset(rd);
+            return Done::Next;
+        }
+        // AdvSIMD two-register miscellaneous, integer: compares with zero, ABS, NEG, NOT, REV
+        if insn & 0x9f3e_0c00 == 0x0e20_0800 {
+            let q = insn & (1 << 30) != 0;
+            let u = insn & (1 << 29) != 0;
+            let size = ftype as usize;
+            let t = &LANES[size];
+            let mut ok = true;
+            match ((insn >> 12) & 31, u) {
+                _ if size == 3 && !q => ok = false,
+                (0x08, _) | (0x09, false) => {
+                    self.vget(rn);
+                    self.vconst(&[0; 16]);
+                    self.simd(if insn & (1 << 12) != 0 { t[2] } else if u { t[5] } else { t[3] });
+                }
+                (0x09, true) | (0x0a, false) => {
+                    self.vconst(&[0; 16]);
+                    self.vget(rn);
+                    self.simd(if u { t[5] } else { t[3] });
+                }
+                (0x0b, _) => {
+                    self.vget(rn);
+                    self.simd(t[12 + u as usize]);
+                }
+                (0x05, true) if size == 0 => {
+                    self.vget(rn);
+                    self.simd(77);
+                }
+                (0x00, _) | (0x01, false) if size + (if insn & (1 << 12) != 0 { 2 } else { u as usize }) < 3 => {
+                    // REV64, REV32, REV16: the lanes of every 8, 4 or 2 bytes in reverse
+                    let group = 8usize >> if insn & (1 << 12) != 0 { 2 } else { u as usize };
+                    let bytes = 1usize << size;
+                    let mut m = [0u8; 16];
+                    for i in 0..16 {
+                        let j = i % group;
+                        m[i] = (i - j + (group / bytes - 1 - j / bytes) * bytes + j % bytes) as u8;
+                    }
+                    self.vget(rn);
+                    self.vget(rn);
+                    self.shuffle(&m);
+                }
+                _ => ok = false,
+            }
+            if ok {
+                if !q {
+                    self.vconst(&LOW64);
+                    self.simd(78);
+                }
+                self.vset(rd);
+                return Done::Next;
+            }
+        }
+        // SSHR, USHR, SHL of a vector by an immediate
+        if insn & 0x9f80_0400 == 0x0f00_0400 && (insn >> 19) & 15 != 0 {
+            let q = insn & (1 << 30) != 0;
+            let u = insn & (1 << 29) != 0;
+            let immhb = (insn >> 16) & 127;
+            let size = 31 - ((insn >> 19) & 15).leading_zeros();
+            let esize = 8u32 << size;
+            let opcode = (insn >> 11) & 31;
+            if (size == 3 && !q) || !(opcode == 0 || (opcode == 0x0a && !u)) {
+                return Done::Unsupported;
+            }
+            let base = [107, 139, 171, 203][size as usize];
+            if opcode == 0 {
+                let sh = 2 * esize - immhb;
+                if u && sh == esize {
+                    self.vconst(&[0; 16]);
+                    self.vset(rd);
+                    return Done::Next;
+                }
+                self.vget(rn);
+                self.c32(sh.min(esize - 1));
+                self.simd(base + if u { 2 } else { 1 });
+            } else {
+                self.vget(rn);
+                self.c32(immhb - esize);
+                self.simd(base);
+            }
+            if !q {
+                self.vconst(&LOW64);
+                self.simd(78);
+            }
+            self.vset(rd);
+            return Done::Next;
+        }
+        // SADDLP, UADDLP, SADALP, UADALP, and SCVTF, UCVTF of 32-bit lanes
+        if insn & 0x9f3e_0c00 == 0x0e20_0800 {
+            let q = insn & (1 << 30) != 0;
+            let u = insn & (1 << 29) != 0;
+            let size = ftype;
+            match (insn >> 12) & 31 {
+                o @ (2 | 6) if size < 2 => {
+                    self.vget(rn);
+                    self.simd(if size == 0 { 124 } else { 126 } + u as u32);
+                    if o == 6 {
+                        self.vget(rd);
+                        self.simd(if size == 0 { 142 } else { 174 });
+                    }
+                }
+                0x1d if size == 0 => {
+                    self.fp = true;
+                    self.vget(rn);
+                    self.simd(250 + u as u32);
+                }
+                _ => return Done::Unsupported,
+            }
+            if !q {
+                self.vconst(&LOW64);
+                self.simd(78);
+            }
+            self.vset(rd);
+            return Done::Next;
+        }
+        // MOVI, MVNI, FMOV of an immediate to a vector
+        if insn & 0x9ff8_0c00 == 0x0f00_0400 {
+            let q = insn & (1 << 30) != 0;
+            let op = insn & (1 << 29) != 0;
+            let cmode = (insn >> 12) & 15;
+            let imm8 = (((insn >> 16) & 7) << 5 | ((insn >> 5) & 31)) as u64;
+            let rep = |v: u64, bits: u32| {
+                let mut x = 0u64;
+                let mut i = 0;
+                while i < 64 {
+                    x |= v << i;
+                    i += bits;
+                }
+                x
+            };
+            let mut imm = match cmode {
+                0 | 2 | 4 | 6 => rep(imm8 << (8 * (cmode >> 1)), 32),
+                8 | 10 => rep(imm8 << (8 * ((cmode >> 1) & 1)), 16),
+                12 => rep(imm8 << 8 | 0xff, 32),
+                13 => rep(imm8 << 16 | 0xffff, 32),
+                14 if !op => rep(imm8, 8),
+                14 => {
+                    let mut x = 0u64;
+                    for i in 0..8 {
+                        if imm8 & (1 << i) != 0 {
+                            x |= 0xffu64 << (8 * i);
+                        }
+                    }
+                    x
+                }
+                15 if !op => {
+                    let (sign, b6, low) = (imm8 >> 7, (imm8 >> 6) & 1, imm8 & 0x3f);
+                    rep(sign << 31 | (if b6 != 0 { 0x7c } else { 0x80 } | (low >> 4)) << 23 | (low & 15) << 19, 32)
+                }
+                15 if q => {
+                    let (sign, b6, low) = (imm8 >> 7, (imm8 >> 6) & 1, imm8 & 0x3f);
+                    sign << 63 | (if b6 != 0 { 0x3fc } else { 0x400 } | (low >> 4)) << 52 | (low & 15) << 48
+                }
+                _ => return Done::Unsupported,
+            };
+            if op && cmode < 14 {
+                imm = !imm;
+            }
+            let mut v = [0u8; 16];
+            v[..8].copy_from_slice(&imm.to_le_bytes());
+            if q {
+                v[8..].copy_from_slice(&imm.to_le_bytes());
+            }
+            self.vconst(&v);
+            self.vset(rd);
+            return Done::Next;
+        }
+        // DUP, UMOV, INS with a general register, DUP of an element
+        if insn & 0x9fe0_8400 == 0x0e00_0400 {
+            let q = insn & (1 << 30) != 0;
+            let imm5 = (insn >> 16) & 31;
+            let size = imm5.trailing_zeros();
+            if size > 3 {
+                return Done::Unsupported;
+            }
+            let idx = (imm5 >> (size + 1)) as u8;
+            if size == 3 && !q {
+                return Done::Unsupported;
+            }
+            match (insn >> 11) & 15 {
+                1 if insn & (1 << 29) == 0 => {
+                    self.rz(rn, size == 3);
+                    self.simd(15 + size);
+                }
+                0 if insn & (1 << 29) == 0 => {
+                    self.vget(rn);
+                    self.simd([22, 25, 27, 29][size as usize]);
+                    self.b(idx);
+                    self.simd(15 + size);
+                }
+                7 if insn & (1 << 29) == 0 && (q || size < 3) && (!q || size == 3) => {
+                    self.vget(rn);
+                    self.simd([22, 25, 27, 29][size as usize]);
+                    self.b(idx);
+                    self.wz(rd, q);
+                    return Done::Next;
+                }
+                3 if insn & (1 << 29) == 0 && q => {
+                    self.vget(rd);
+                    self.rz(rn, size == 3);
+                    self.simd([23, 26, 28, 30][size as usize]);
+                    self.b(idx);
+                    self.vset(rd);
+                    return Done::Next;
+                }
+                _ => return Done::Unsupported,
+            }
+            if !q {
+                self.vconst(&LOW64);
+                self.simd(78);
+            }
+            self.vset(rd);
+            return Done::Next;
+        }
+        // AdvSIMD three same, FP: add, sub, mul, div, max, min and the fused FMLA, FMLS
+        if insn & 0x9f20_c400 == 0x0e20_c400 {
+            let q = insn & (1 << 30) != 0;
+            let u = insn & (1 << 29) != 0;
+            let dbl = insn & (1 << 22) != 0;
+            let a = insn & (1 << 23) != 0;
+            if dbl && !q {
+                return Done::Unsupported;
+            }
+            let base = if dbl { 240 } else { 228 };
+            let o = match ((insn >> 11) & 31, u, a) {
+                (0x1a, false, false) => base,
+                (0x1a, false, true) => base + 1,
+                (0x1b, true, false) => base + 2,
+                (0x1f, true, false) => base + 3,
+                (0x1e, false, true) => base + 4,
+                (0x1e, false, false) => base + 5,
+                (0x19, false, _) if FUSED != 0 => 0,
+                _ => return Done::Unsupported,
+            };
+            self.fp = true;
+            self.vget(rn);
+            self.vget(rm);
+            if o == 0 {
+                self.vget(rd);
+                self.simd(if dbl { 0x107 } else { 0x105 } + a as u32);
+            } else {
+                self.simd(o);
+            }
+            if !q {
+                self.vconst(&LOW64);
+                self.simd(78);
+            }
+            self.tee(VT0);
+            self.simd(if dbl { 236 } else { 224 });
+            let mut inf = [0u8; 16];
+            if dbl {
+                inf[..8].copy_from_slice(&f64::INFINITY.to_le_bytes());
+                inf[8..].copy_from_slice(&f64::INFINITY.to_le_bytes());
+            } else {
+                for i in 0..4 {
+                    inf[4 * i..4 * i + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+                }
+            }
+            self.vconst(&inf);
+            self.simd(if dbl { 73 } else { 67 });
+            self.simd(if dbl { 195 } else { 163 });
+            self.b(0x45);
+            self.bail_if();
+            self.get(VT0);
+            self.vset(rd);
+            return Done::Next;
+        }
+        // SQADD, UQADD, SQSUB, UQSUB of vectors and of scalars, 8 and 16 bits
+        if (insn & 0x9f20_0400 == 0x0e20_0400 || insn & 0xdf20_0400 == 0x5e20_0400) && ftype < 2 && matches!((insn >> 11) & 31, 1 | 5) {
+            let scalar = insn & (1 << 28) != 0;
+            let u = insn & (1 << 29) != 0;
+            let sub = insn & (1 << 13) != 0;
+            let mask = match (scalar, ftype, insn & (1 << 30) != 0) {
+                (true, 0, _) => Some(&LOW8),
+                (true, _, _) => Some(&LOW16),
+                (false, _, false) => Some(&LOW64),
+                _ => None,
+            };
+            let t = &LANES[ftype as usize];
+            self.vget(rn);
+            self.vget(rm);
+            self.simd(t[sub as usize] + 1 + u as u32);
+            self.set(VT0);
+            // QC: a lane is not what the operation without the limits gives
+            self.vget(rn);
+            self.vget(rm);
+            self.simd(t[sub as usize]);
+            self.get(VT0);
+            self.simd(t[14]);
+            if let Some(m) = mask {
+                self.vconst(m);
+                self.simd(78);
+            }
+            self.simd(83);
+            self.if_();
+            self.get(L_R);
+            self.get(L_R);
+            self.mem(0x28, 2, 284);
+            self.c32(1 << 27);
+            self.b(0x72);
+            self.mem(0x36, 2, 284);
+            self.end();
+            self.get(VT0);
+            if let Some(m) = mask {
+                self.vconst(m);
+                self.simd(78);
+            }
+            self.vset(rd);
+            return Done::Next;
+        }
+        // AdvSIMD three same, integer
+        if insn & 0x9f20_0400 == 0x0e20_0400 {
+            let q = insn & (1 << 30) != 0;
+            let u = insn & (1 << 29) != 0;
+            let size = ftype;
+            let opcode = (insn >> 11) & 31;
+            if opcode == 3 && u && size != 0 {
+                // BSL, BIT, BIF: bits of two registers, chosen by the third
+                let (a, b, c) = [(rn, rm, rd), (rn, rd, rm), (rd, rn, rm)][size as usize - 1];
+                self.vget(a);
+                self.vget(b);
+                self.vget(c);
+                self.simd(82);
+                if !q {
+                    self.vconst(&LOW64);
+                    self.simd(78);
+                }
+                self.vset(rd);
+                return Done::Next;
+            }
+            if matches!(opcode, 0x14 | 0x15 | 0x17) && size < 3 && !(opcode == 0x17 && u) {
+                // SMAXP, UMAXP, SMINP, UMINP, ADDP: of the pairs of lanes of rn, then of rm
+                let bytes = 1usize << size;
+                let lanes = (if q { 16 } else { 8 }) / bytes;
+                for odd in 0..2 {
+                    let mut m = [0u8; 16];
+                    for i in 0..lanes * bytes {
+                        let p = 2 * (i / bytes) + odd;
+                        m[i] = (if p < lanes { p * bytes } else { 16 + (p - lanes) * bytes } + i % bytes) as u8;
+                    }
+                    self.vget(rn);
+                    self.vget(rm);
+                    self.shuffle(&m);
+                }
+                self.simd(LANES[size as usize][match (opcode, u) {
+                    (0x14, false) => 9,
+                    (0x14, true) => 10,
+                    (0x15, false) => 7,
+                    (0x15, true) => 8,
+                    _ => 0,
+                }]);
+                if !q {
+                    self.vconst(&LOW64);
+                    self.simd(78);
+                }
+                self.vset(rd);
+                return Done::Next;
+            }
+            self.vget(rn);
+            self.vget(rm);
+            if opcode == 3 {
+                // AND, BIC, ORR, ORN, EOR; the selects are not done
+                match (u, size) {
+                    (false, 0) => self.simd(78),
+                    (false, 1) => self.simd(79),
+                    (false, 2) => self.simd(80),
+                    (false, 3) => {
+                        self.simd(77);
+                        self.simd(80);
+                    }
+                    (true, 0) => self.simd(81),
+                    _ => return Done::Unsupported,
+                }
+            } else {
+                // per size: add, sub, eq, gt_s, gt_u, ge_s, ge_u, min_s, min_u, max_s, max_u, mul
+                const T: [[u32; 12]; 4] = [
+                    [110, 113, 35, 39, 40, 43, 44, 118, 119, 120, 121, 0],
+                    [142, 145, 45, 49, 50, 53, 54, 150, 151, 152, 153, 149],
+                    [174, 177, 55, 59, 60, 63, 64, 182, 183, 184, 185, 181],
+                    [206, 209, 214, 217, 0, 219, 0, 0, 0, 0, 0, 0],
+                ];
+                let k = match (opcode, u) {
+                    (0x10, false) => 0,
+                    (0x10, true) => 1,
+                    (0x11, true) => 2,
+                    (0x06, false) => 3,
+                    (0x06, true) => 4,
+                    (0x07, false) => 5,
+                    (0x07, true) => 6,
+                    (0x0d, false) => 7,
+                    (0x0d, true) => 8,
+                    (0x0c, false) => 9,
+                    (0x0c, true) => 10,
+                    (0x13, false) => 11,
+                    (0x0e, _) if size < 3 => {
+                        // SABD, UABD: the maximum minus the minimum
+                        let t = &T[size as usize];
+                        self.simd(t[9 + u as usize]);
+                        self.vget(rn);
+                        self.vget(rm);
+                        self.simd(t[7 + u as usize]);
+                        self.simd(t[1]);
+                        if !q {
+                            self.vconst(&LOW64);
+                            self.simd(78);
+                        }
+                        self.vset(rd);
+                        return Done::Next;
+                    }
+                    _ => return Done::Unsupported,
+                };
+                let o = T[size as usize][k];
+                if o == 0 || (size == 3 && !q) {
+                    return Done::Unsupported;
+                }
+                self.simd(o);
+            }
+            if !q {
+                self.vconst(&LOW64);
+                self.simd(78);
+            }
+            self.vset(rd);
+            return Done::Next;
+        }
+        Done::Unsupported
+    }
+
+    /// Header, locals and the loads of the registers in front of the body that ends at
+    /// self.p: (start, length) of the module.
+    unsafe fn assemble(&mut self, locals: bool) -> (u32, u32) {
+        let body_end = self.p;
+        // the code first: it may use more locals
+        const CODE: u32 = JIT_BUF + 0x400;
+        self.p = CODE as *mut u8;
+        if locals {
+            self.get(L_PC);
+            self.c64(!0xfff);
+            self.b(0x83);
+            self.set(PBASE);
+            self.get(L_PC);
+            self.b(0xa7);
+            self.c32(2);
+            self.b(0x76);
+            self.c32(1023);
+            self.b(0x71);
+            self.set(L_IDX);
+            if self.lmap[TLB as usize] != 0 {
+                self.c32(&raw const mmu::TLB as u32);
+                self.mem(0x28, 2, 0);
+                self.set(TLB);
+            }
+        }
+        let code_end = self.p as u32;
+        self.p = JIT_BUF as *mut u8;
+        let (mut groups, mut i) = (0, L_X as usize);
+        while i < self.nloc as usize {
+            groups += 1;
+            let t = self.ltype[i];
+            while i < self.nloc as usize && self.ltype[i] == t {
+                i += 1;
+            }
+        }
+        self.u(groups);
+        i = L_X as usize;
+        while i < self.nloc as usize {
+            let (t, from) = (self.ltype[i], i);
+            while i < self.nloc as usize && self.ltype[i] == t {
+                i += 1;
+            }
+            self.u((i - from) as u32);
+            self.b(t);
+        }
+        core::ptr::copy(CODE as *const u8, self.p, (code_end - CODE) as usize);
+        self.p = self.p.add((code_end - CODE) as usize);
+        let pro = self.p as u32 - JIT_BUF;
+        core::ptr::copy(JIT_BUF as *const u8, (BODY - pro) as *mut u8, pro as usize);
+        let func = pro + (body_end as u32 - BODY);
+        let leb = |v: u32| (32 - (v | 1).leading_zeros() + 6) / 7;
+        #[cfg(feature = "prof")]
+        const HEAD: [u8; 98] = [
+            0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+            1, 16, 2,
+            0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f,
+            0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f,
+            2, 49, 3,
+            3, b'e', b'n', b'v', 7, b'm', b'o', b'd', b'u', b'l', b'e', b's', 1, 0x64, 0, 1,
+            (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8,
+            3, b'e', b'n', b'v', 5, b't', b'a', b'b', b'l', b'e', 1, 0x70, 0, 0,
+            3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0,
+            3, 2, 1, 0,
+            5, 3, 1, 0, 1, // a memory of one page for the counters
+            7, 9, 2, 1, b'f', 0, 0, 1, b'p', 2, 1, // export "f" and the memory as "p"
+            10,
+        ];
+        #[cfg(not(feature = "prof"))]
+        const HEAD: [u8; 89] = [
+            0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // magic, version
+            1, 16, 2, // types
+            0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f, // 0: a module, (i32, i64, i32, i32) -> i32
+            0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, // 1: a function of the CPU, (i32, i32, i32) -> i32
+            2, 49, 3, // imports
+            3, b'e', b'n', b'v', 7, b'm', b'o', b'd', b'u', b'l', b'e', b's', 1, 0x64, 0, 1, // env.modules: a table of (ref 0)
+            (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, // of a fixed size
+            3, b'e', b'n', b'v', 5, b't', b'a', b'b', b'l', b'e', 1, 0x70, 0, 0, // env.table
+            3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0, // env.memory
+            3, 2, 1, 0, // function
+            7, 5, 1, 1, b'f', 0, 0, // export "f"
+            10, // code
+        ];
+        let hlen = HEAD.len() as u32 + leb(1 + leb(func) + func) + 1 + leb(func);
+        let start = BODY - pro - hlen;
+        self.p = start as *mut u8;
+        for x in HEAD {
+            self.b(x);
+        }
+        self.u(1 + leb(func) + func);
+        self.b(1);
+        self.u(func);
+        self.p = body_end;
+        #[cfg(feature = "prof")]
+        {
+            // the list of the instructions as data of the memory of the counters
+            let n = crate::prof::list_len() as u32;
+            self.b(11);
+            self.u(1 + 1 + 1 + 1 + leb(crate::prof::LIST_AT) + 1 + leb(n) + n);
+            self.b(1);
+            self.b(2);
+            self.b(1);
+            self.b(0x41);
+            self.s(crate::prof::LIST_AT as i64);
+            self.b(0x0b);
+            self.u(n);
+            for i in 0..n as usize {
+                self.b(crate::prof::LIST[i]);
+            }
+        }
+        (start, self.p as u32 - start)
+    }
+}
+
+impl Jit {
+    /// (feature prof) adds one to the 64-bit counter at the address on the stack plus `off`,
+    /// in the memory of the module
+    #[cfg(feature = "prof")]
+    unsafe fn prof_add(&mut self, addr: Option<u32>, off: u32) {
+        for _ in 0..2 {
+            match addr {
+                Some(a) => self.c32(a),
+                None => {
+                    // the instruction that the interpreter must run
+                    self.get(L_IDX);
+                    self.c32(1023);
+                    self.b(0x71);
+                    self.c32(3);
+                    self.b(0x74);
+                }
+            }
+        }
+        self.b(0x29);
+        self.u(3 | 0x40);
+        self.u(1);
+        self.u(off);
+        self.c64(1);
+        self.b(0x7c);
+        self.b(0x37);
+        self.u(3 | 0x40);
+        self.u(1);
+        self.u(off);
+    }
+    unsafe fn dbg(&mut self, i: usize) {
+        if !cfg!(feature = "dbg") {
+            return;
+        }
+        let a = &raw const DBG[i] as u32;
+        self.c32(a);
+        self.c32(a);
+        self.mem(0x28, 2, 0);
+        self.c32(1);
+        self.b(0x6a);
+        self.mem(0x36, 2, 0);
+    }
+    /// back to `run_modules`, with the registers stored
+    unsafe fn to_cpu(&mut self) {
+        self.get(L_R);
+        self.get(NPC);
+        self.mem(0x37, 3, 256);
+        self.get(L_LEFT);
+        self.b(0x0f);
+    }
+    /// Puts the arguments of the next module and its index in the table on the stack.
+    /// Branches to the enclosing block if there is no budget (a bail makes it negative) or
+    /// no module for NPC.
+    unsafe fn next_module(&mut self, deeper: u32) {
+        self.get(L_LEFT);
+        self.c32(0);
+        self.b(0x4c);
+        self.b(0x0d);
+        self.u(0);
+        // is the next pc the one of the cell?
+        self.get(SITE);
+        self.c32((NCELLS - 1) * 16);
+        self.b(0x71);
+        self.tee(E);
+        self.mem(0x29, 3, self.cells);
+        self.c32(&raw const mmu::XGEN as u32);
+        self.mem(0x29, 3, 0);
+        self.b(0x85);
+        self.get(NPC);
+        self.b(0x52);
+        self.if_();
+        self.dbg(5);
+        self.get(L_R);
+        self.get(NPC);
+        self.mem(0x37, 3, 256);
+        self.get(L_R);
+        self.get(E);
+        self.c32(self.cells);
+        self.b(0x6a);
+        self.c32(0);
+        self.cpu_call(find_helper);
+        self.b(0x45);
+        self.b(0x0d);
+        self.u(1);
+        self.end();
+        self.get(L_R);
+        self.get(NPC);
+        self.get(L_LEFT);
+        self.get(L_DEPTH);
+        if deeper != 0 {
+            self.c32(deeper);
+            self.b(0x6a);
+        }
+        self.get(E);
+        self.mem(0x28, 2, self.cells + 8);
+    }
+    /// The code behind the exits: what `run_modules` does between two modules. A jump of
+    /// the program calls the module of its target as a tail call, a call calls it, and a
+    /// return returns to the module that called. The label numbers are X_*.
+    unsafe fn exits(&mut self) {
+        // a call
+        self.b(0x0b);
+        if CHAIN {
+            self.get(L_DEPTH);
+            self.c32(MAX_DEPTH);
+            self.b(0x49);
+            self.if_();
+            self.dbg(1);
+            self.b(0x02);
+            self.b(0x40);
+            #[cfg(feature = "prof")]
+            {
+                self.get(L_LEFT);
+                self.set(INL);
+            }
+            self.next_module(1);
+            self.b(0x11);
+            self.u(0);
+            self.u(0);
+            // back from the call: go on behind it if that is where the program returned to
+            self.tee(L_LEFT);
+            self.c32(0);
+            self.b(0x4c);
+            self.if_();
+            self.get(L_LEFT);
+            self.b(0x0f);
+            self.end();
+            self.get(L_R);
+            self.mem(0x29, 3, 256);
+            self.get(PBASE);
+            self.get(SITE);
+            self.c32(16);
+            self.b(0x76);
+            self.tee(L_IDX);
+            self.c32(2);
+            self.b(0x74);
+            self.b(0xad);
+            self.b(0x84);
+            self.b(0x52);
+            self.if_();
+            self.dbg(3);
+            self.get(L_LEFT);
+            self.b(0x0f);
+            self.end();
+            self.dbg(2);
+            #[cfg(feature = "prof")]
+            {
+                // how many instructions the call took
+                for _ in 0..2 {
+                    self.get(INL);
+                    self.get(L_LEFT);
+                    self.b(0x6b);
+                    self.tee(I0);
+                    self.c32(63);
+                    self.get(I0);
+                    self.c32(63);
+                    self.b(0x49);
+                    self.b(0x1b);
+                    self.c32(3);
+                    self.b(0x74);
+                }
+                let a = &raw const crate::prof::P.calls as u32;
+                self.mem(0x29, 3, a);
+                self.c64(1);
+                self.b(0x7c);
+                self.mem(0x37, 3, a);
+            }
+            // the dispatch: out of the block, the if, the labels of a return and a jump
+            self.br(4);
+            self.b(0x0b);
+            self.to_cpu();
+            self.end();
+            self.get(L_DEPTH);
+            self.c32(64);
+            self.b(0x6a);
+            self.set(L_DEPTH);
+        }
+        self.br(1);
+        // a return: the module that called checks where it went
+        self.b(0x0b);
+        if CHAIN {
+            self.get(L_DEPTH);
+            self.c32(1);
+            self.b(0x6b);
+            self.c32(63);
+            self.b(0x49);
+            self.if_();
+            self.dbg(0);
+            self.to_cpu();
+            self.end();
+            self.get(L_DEPTH);
+            self.if_();
+            self.get(L_DEPTH);
+            self.c32(64);
+            self.b(0x6b);
+            self.set(L_DEPTH);
+            self.end();
+        }
+        // a jump
+        self.b(0x0b);
+        if CHAIN {
+            self.dbg(4);
+            self.b(0x02);
+            self.b(0x40);
+            self.next_module(0);
+            self.b(0x13);
+            self.u(0);
+            self.u(0);
+            self.b(0x0b);
+        }
+        self.dbg(6);
+        self.to_cpu();
+    }
+    /// Finds the groups of accesses in the block that starts at `l`. `xw` has the registers
+    /// that an instruction writes, `next` if the block goes on after it.
+    unsafe fn plan(&mut self, l: usize, ok: &[bool; 1024], xw: &[u32; 1024], next: &[bool; 1024]) {
+        const NONE: Group = Group { reg: 0, write: false, leader: 0, adj: 0, min: 0, max: 0, n: 0 };
+        let mut gs = [NONE; 4];
+        let mut i = l;
+        loop {
+            self.gl[i] = 0;
+            let insn = self.word(i);
+            if let Some((rn, off, size, write, wb, loads)) = mem_form(decode(insn), insn) {
+                let limit = if rn == 31 { GROUP_SP } else { GROUP };
+                let mut joined = false;
+                if let Some(k) = gs.iter().position(|g| g.n != 0 && g.reg == rn && g.write == write) {
+                    let rel = gs[k].adj + off;
+                    let (min, max) = (gs[k].min.min(rel), gs[k].max.max(rel + size));
+                    if max - min <= limit {
+                        gs[k].min = min;
+                        gs[k].max = max;
+                        gs[k].n += 1;
+                        self.gl[i] = gs[k].leader as u16 + 1;
+                        self.gd[i] = rel as i16;
+                        joined = true;
+                    } else {
+                        self.close(&gs[k], i);
+                        gs[k].n = 0;
+                    }
+                }
+                if !joined && size <= limit {
+                    // a new group, in a free place or in the place of the oldest
+                    let mut k = 0;
+                    for q in 1..4 {
+                        if gs[k].n != 0 && (gs[q].n == 0 || gs[q].leader < gs[k].leader) {
+                            k = q;
+                        }
+                    }
+                    if gs[k].n != 0 {
+                        self.close(&gs[k], i);
+                    }
+                    gs[k] = Group { reg: rn, write, leader: i, adj: 0, min: off, max: off + size, n: 1 };
+                    self.gl[i] = i as u16 + 1;
+                    self.gd[i] = off as i16;
+                }
+                for g in gs.iter_mut() {
+                    if g.n != 0 && loads & (1 << g.reg) != 0 {
+                        self.close(g, i + 1);
+                        g.n = 0;
+                    } else if g.n != 0 && g.reg == rn {
+                        g.adj += wb;
+                    }
+                }
+            } else {
+                for g in gs.iter_mut() {
+                    if g.n != 0 && xw[i] & (1 << g.reg) != 0 {
+                        self.close(g, i + 1);
+                        g.n = 0;
+                    }
+                }
+            }
+            i += 1;
+            if !next[i - 1] || i >= 1024 || !ok[i] || self.leader[i] != 0 {
+                break;
+            }
+        }
+        for g in gs.iter() {
+            if g.n != 0 {
+                self.close(g, i);
+            }
+        }
+    }
+    /// The group is complete: its accesses are before `end`.
+    unsafe fn close(&mut self, g: &Group, end: usize) {
+        let tag = g.leader as u16 + 1;
+        for i in g.leader..end {
+            if self.gl[i] == tag {
+                if g.n < 2 {
+                    self.gl[i] = 0;
+                } else {
+                    self.gd[i] = (self.gd[i] as i32 - g.min) as i16;
+                }
+            }
+        }
+        self.gh[g.leader] = (g.max - g.min) as u16;
+    }
+}
+
+/// Finds the module for the pc of the registers and puts it into a cell; 0 if there is none.
+extern "C" fn find_helper(r: *mut crate::Regs, cell: u32, _: i32) -> i32 {
+    unsafe {
+        let pc = (*r).pc;
+        match find(r, pc) {
+            Some(slot) => {
+                *(cell as *mut u64) = mmu::cell_for(pc);
+                *((cell + 8) as *mut u32) = slot as u32;
+                1
+            }
+            None => 0,
+        }
+    }
+}
+
+/// the slot of the module that has a block at the pc
+unsafe fn find(r: *mut crate::Regs, pc: u64) -> Option<usize> {
+    let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
+    if (*e).x != pc >> 12 || pc & 3 != 0 {
+        return None;
+    }
+    let host = (pc as u32 & !0xfff).wrapping_add((*e).addend);
+    let mut s = (*e).pad as usize;
+    if s == 0 || (*pages::meta(s - 1)).key != host + 1 {
+        s = pages::get(host) + 1;
+        (*e).pad = s as u32;
+    }
+    let slot = s - 1;
+    // a module that needs the default FPCR is not entered with another one (a change of
+    // FPCR makes the cells invalid)
+    let fits = *pages::ops(slot).add((pc as usize & 0xffc) >> 2) == Op::Jit as u16 && ((*pages::meta(slot)).flags & PAGE_FP == 0 || (*r).fpcr == 0);
+    fits.then_some(slot)
+}
+
+/// NZCV of FLAGS
+extern "C" fn flags_helper(_: *mut crate::Regs, _: u32, _: i32) -> i32 {
+    unsafe { flags() as i32 }
+}
+
+/// What a module leaves to the code of the interpreter (AES, SHA, CRC32, the rest of FP
+/// and AdvSIMD): 0, or 1 for an instruction that the interpreter must refuse.
+extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
+    unsafe {
+        let ok = match kind {
+            0 => crate::crypto::sha3(r, insn),
+            1 => crate::crypto::sha2(r, insn),
+            2 => crate::crypto::aes(r, insn),
+            3 => crate::interp::crc32_regs(r, insn),
+            5 => match crate::sys::mrs(r, insn, 0) {
+                Some(v) => {
+                    if insn & 31 != 31 {
+                        (*r).x[(insn & 31) as usize] = v;
+                    }
+                    true
+                }
+                None => false,
+            },
+            6 => {
+                let v = if insn & 31 == 31 { 0 } else { (*r).x[(insn & 31) as usize] };
+                crate::sys::msr(r, insn, v, &mut 0)
+            }
+            _ => crate::simd::exec(r, insn),
+        };
+        !ok as i32
+    }
+}
+
+/// Asks the host: is there a fused multiply-add in wasm (relaxed SIMD), are there tail calls?
+pub unsafe fn init() {
+    #[cfg(feature = "prof")]
+    crate::prof::begin(0);
+    let mut j = Jit::new(0);
+    let x = (1.0f64 + 1.0 / (1u64 << 30) as f64).to_le_bytes();
+    let y = (-(1.0f64 + 1.0 / (1u64 << 29) as f64)).to_le_bytes();
+    let mut v = [0u8; 16];
+    v[..8].copy_from_slice(&x);
+    v[8..].copy_from_slice(&x);
+    j.vconst(&v);
+    j.vconst(&v);
+    v[..8].copy_from_slice(&y);
+    v[8..].copy_from_slice(&y);
+    j.vconst(&v);
+    j.simd(0x107);
+    j.simd(33);
+    j.b(0);
+    j.b(0x44);
+    for _ in 0..8 {
+        j.b(0);
+    }
+    j.b(0x62);
+    j.b(0x0b);
+    let (start, len) = j.assemble(false);
+    FUSED = 0;
+    if crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0 {
+        FUSED = module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) as u32;
+    }
+    // tail calls: a module with one that never runs must compile and run
+    j.p = BODY as *mut u8;
+    j.c32(0);
+    j.if_();
+    for l in 0..4 {
+        j.get(l);
+    }
+    j.c32(PROBE_SLOT);
+    j.b(0x13);
+    j.u(0);
+    j.u(0);
+    j.b(0x0b);
+    j.c32(1);
+    j.b(0x0b);
+    let (start, len) = j.assemble(false);
+    CHAIN = false;
+    if crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0 {
+        CHAIN = module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) == 1;
+    }
+}
+
+/// Compiles the page of a slot: the blocks of instructions that ran.
+pub unsafe fn compile(slot: usize) {
+    let pm = pages::meta(slot);
+    let ops = pages::ops(slot);
+    let ent = pages::entries(slot);
+    let mut j = Jit::new((*pm).key - 1);
+    j.ops = ops;
+    // the group of cells, found by 64 words of the page
+    let mut h = 0x811c_9dc5u32;
+    for i in 0..64 {
+        h = (h ^ j.word(i * 16 + (i & 15))).wrapping_mul(0x0100_0193);
+        h ^= h >> 15;
+    }
+    j.cells = CELLS + (h >> 10) % CELL_GROUPS * NCELLS * 16;
+    let mut dec = [false; 1024];
+    let mut unsup = [false; 1024];
+    let mut xr = [0u32; 1024];
+    let mut xw = [0u32; 1024];
+    let mut vr = [0u32; 1024];
+    let mut next = [false; 1024];
+    let mut ok = [false; 1024];
+    (*pm).hot = 0;
+    (*pm).limit = (*pm).limit.saturating_mul(4);
+    for i in 0..1024 {
+        dec[i] = FORCE || *ops.add(i) != 0;
+    }
+    // leaders: where a jump went, the targets of jumps, what comes after a jump or after
+    // an instruction that is not compiled
+    for i in 0..1024 {
+        if !dec[i] {
+            continue;
+        }
+        if *ent.add(i >> 3) & (1 << (i & 7)) != 0 {
+            j.leader[i] = 1;
+        }
+        let insn = j.word(i);
+        let op = decode(insn);
+        if let Some(t) = jump_target(insn, i) {
+            if (0..1024).contains(&t) && dec[t as usize] {
+                j.leader[t as usize] = 1;
+            }
+        }
+        j.start = i;
+        j.cur = i;
+        j.p = BODY as *mut u8;
+        j.extra = 0;
+        j.xread = 0;
+        j.xwritten = 0;
+        j.loaded = 0;
+        j.vread = 0;
+        j.vwritten = 0;
+        j.vloaded = 0;
+        let end = match op {
+            Op::Udf => Done::Unsupported,
+            _ => j.insn(insn),
+        };
+        xr[i] = j.xread;
+        xw[i] = j.xwritten;
+        vr[i] = j.vread;
+        next[i] = end == Done::Next;
+        if end == Done::Unsupported {
+            unsup[i] = true;
+            if !FORCE && !UNSUP.contains(&insn) {
+                UNSUP[UNSUP_N & 63] = insn;
+                UNSUP_N += 1;
+            }
+        }
+        if (end != Done::Next || matches!(op, Op::Bl | Op::Blr)) && i + 1 < 1024 && dec[i + 1] {
+            j.leader[i + 1] = 1;
+        }
+    }
+    // no block is longer than MAX_BLOCK: the budget is counted per block
+    let (mut n, mut run) = (0usize, 0usize);
+    for i in 0..1024 {
+        if !dec[i] || unsup[i] {
+            j.leader[i] = 0;
+            run = 0;
+            continue;
+        }
+        ok[i] = true;
+        if run == 0 || run >= MAX_BLOCK {
+            j.leader[i] = 1;
+        }
+        if j.leader[i] != 0 {
+            j.leader[i] = 2;
+            n += 1;
+            run = 0;
+        }
+        run += 1;
+    }
+    if n == 0 {
+        (*pm).limit = u32::MAX;
+        return;
+    }
+    // may the flags be read after they are here, before an instruction writes them? What is
+    // not in this module may read them.
+    loop {
+        let mut changed = false;
+        for i in (0..1024usize).rev() {
+            if !ok[i] || j.live[i] {
+                continue;
+            }
+            let at = |t: i64| !(0..1024).contains(&t) || !ok[t as usize] || j.live[t as usize];
+            let insn = j.word(i);
+            let op = decode(insn);
+            let (reads, writes) = flag_use(op);
+            j.live[i] = reads
+                || !writes
+                    && match op {
+                        Op::Bl | Op::Blr | Op::Br | Op::Ret => true,
+                        Op::B => jump_target(insn, i).is_some_and(at),
+                        _ => jump_target(insn, i).is_some_and(at) || at(i as i64 + 1),
+                    };
+            changed |= j.live[i];
+        }
+        if !changed {
+            break;
+        }
+    }
+    #[cfg(feature = "prof")]
+    crate::prof::begin(j.page);
+    j.ncells = 0;
+    j.fp = false;
+    j.lmap = [0; N_LOCALS];
+    j.nloc = L_X as u8;
+    j.p = BODY as *mut u8;
+    j.extra = 0;
+    // the loop around the dispatch, the blocks of the exits (a jump, a return, a call), the
+    // default block, one block per basic block, the dispatch
+    for o in [0x03u8, 0x02, 0x02, 0x02, 0x02] {
+        j.b(o);
+        j.b(0x40);
+    }
+    for _ in 0..n {
+        j.b(0x02);
+        j.b(0x40);
+    }
+    // the table covers the instructions from the first block to the last
+    let lo = (0..1024).find(|&i| j.leader[i] == 2).unwrap_or(0);
+    let hi = (0..1024).rfind(|&i| j.leader[i] == 2).unwrap_or(0);
+    j.get(L_IDX);
+    if lo != 0 {
+        j.c32(lo as u32);
+        j.b(0x6b);
+    }
+    j.b(0x0e);
+    j.u((hi - lo + 1) as u32);
+    let mut k = 0;
+    for i in lo..=hi {
+        if j.leader[i] == 2 {
+            j.bidx[i] = k as u16;
+            j.u(k);
+            k += 1;
+        } else {
+            j.u(n as u32);
+        }
+    }
+    j.u(n as u32);
+    let mut k = 0;
+    for l in 0..1024 {
+        if j.leader[l] != 2 {
+            continue;
+        }
+        j.b(0x0b);
+        j.outer = (n - 1 - k) as u32;
+        j.k = k as u32;
+        j.fl = FL_MEM;
+        j.loaded = 0;
+        j.vloaded = 0;
+        j.start = l;
+        j.led = [0; 2];
+        j.plan(l, &ok, &xw, &next);
+        // A block that jumps to its own start is a loop: what it reads is loaded before it.
+        let (mut i, mut end) = (l, None);
+        loop {
+            if decode(j.word(i)) != Op::Bl && jump_target(j.word(i), i) == Some(l as i64) {
+                end = Some(i);
+            }
+            i += 1;
+            if !next[i - 1] || i >= 1024 || !ok[i] || j.leader[i] != 0 {
+                break;
+            }
+        }
+        j.in_loop = end.is_some();
+        if let Some(end) = end {
+            let (mut x, mut v) = (0, 0);
+            for i in l..=end {
+                x |= xr[i];
+                v |= vr[i];
+            }
+            for n in 0..32 {
+                if x & (1 << n) != 0 {
+                    j.xload(n);
+                }
+                if v & (1 << n) != 0 {
+                    j.vload(n);
+                }
+            }
+            j.loaded = x;
+            j.vloaded = v;
+            j.b(0x03);
+            j.b(0x40);
+            j.outer += 1;
+        }
+        let mut i = l;
+        loop {
+            if i >= 1024 || !ok[i] || (i != l && j.leader[i] != 0) {
+                j.cur = i - 1;
+                j.count();
+                if i < 1024 && j.leader[i] == 2 {
+                    if j.live[i] {
+                        j.save_flags();
+                    }
+                } else {
+                    j.goto(i, false);
+                }
+                break;
+            }
+            j.cur = i;
+            let insn = j.word(i);
+            let op = decode(insn);
+            if j.live[i] && !stays(op) && !matches!(op, Op::B | Op::Bcond | Op::Cbz32 | Op::Cbnz32 | Op::Cbz64 | Op::Cbnz64 | Op::Tbz | Op::Tbnz) {
+                // the interpreter may go on here
+                j.save_flags();
+            }
+            #[cfg(feature = "prof")]
+            j.prof_add(Some(i as u32 * 8), 0);
+            j.helped = 0;
+            let _from = j.p as usize;
+            let done = j.insn(insn);
+            #[cfg(feature = "prof")]
+            {
+                let fl = (i == l) as u8 | (j.in_loop as u8) << 2;
+                crate::prof::entry(i, op as u16, j.helped, fl, j.p as usize - _from, insn);
+                for f in i + 1..=j.cur {
+                    crate::prof::entry(f, decode(j.word(f)) as u16, j.helped, 2 | (j.in_loop as u8) << 2, 0, j.word(f));
+                }
+            }
+            match done {
+                Done::Next => i = j.cur + 1,
+                _ => break,
+            }
+        }
+        if j.in_loop {
+            j.b(0x0b);
+        }
+        k += 1;
+        if j.p as u32 > BODY_LIMIT {
+            (*pm).limit = u32::MAX;
+            return;
+        }
+    }
+    // the default: the interpreter runs the instruction at idx
+    j.b(0x0b);
+    j.extra = 0;
+    #[cfg(feature = "prof")]
+    j.prof_add(None, 8192);
+    j.get(L_LEFT);
+    j.get(L_IDX);
+    j.c32(10);
+    j.b(0x76);
+    j.c32(BAILED);
+    j.b(0x6a);
+    j.b(0x6b);
+    j.set(L_LEFT);
+    j.get(PBASE);
+    j.get(L_IDX);
+    j.c32(1023);
+    j.b(0x71);
+    j.c32(2);
+    j.b(0x74);
+    j.b(0xad);
+    j.b(0x84);
+    j.set(NPC);
+    j.to_cpu();
+    j.exits();
+    // the end of the loop and of the function
+    j.b(0x0b);
+    j.b(0x00);
+    j.b(0x0b);
+    let (start, len) = j.assemble(true);
+    // the old entries are gone, the new ones lead into the module
+    for i in 0..1024 {
+        if *ops.add(i) == Op::Jit as u16 {
+            *ops.add(i) = decode(j.word(i)) as u16;
+        }
+    }
+    if crate::jit(start, len, SLOT_BASE + slot as u32) == 0 {
+        (*pm).limit = u32::MAX;
+        return;
+    }
+    MODULES += 1;
+    MODULE_BYTES += len;
+    if j.fp && (*pm).flags & (PAGE_FP | pages::PAGE_JIT) == pages::PAGE_JIT {
+        // the cells that lead here did not look at FPCR
+        mmu::renew();
+    }
+    (*pm).flags = (*pm).flags & !PAGE_FP | pages::PAGE_JIT | if j.fp { PAGE_FP } else { 0 };
+    for i in 0..1024 {
+        if j.leader[i] == 2 {
+            *ops.add(i) = Op::Jit as u16;
+            if i != 0 && *ops.add(i - 1) >= FORMS {
+                // the interpreter must come to this instruction
+                *ops.add(i - 1) = decode(j.word(i - 1)) as u16;
+            }
+        }
+    }
+}
+
+/// Runs the module of a page at the pc, and then the modules of the pages where they
+/// leave to, as long as that is the entry of a block and nothing else is to do.
+#[inline(never)]
+pub unsafe fn run_modules(r: *mut crate::Regs, mut slot: usize, mut left: i32) -> i32 {
+    if (*r).fpcr != FPCR {
+        FPCR = (*r).fpcr;
+        mmu::renew();
+    }
+    FLAGS.kind = 0;
+    FLAGS.nz = (*r).pstate as u32;
+    loop {
+        let before = left;
+        left = module(slot)(r, (*r).pc, left, 0);
+        if left < -(BAILED as i32 / 2) {
+            left += BAILED as i32;
+            BAIL = 1;
+        }
+        STAT[0] += 1;
+        STAT[2] += (before - left) as u64;
+        if BAIL != 0 || left <= 0 {
+            #[cfg(feature = "prof")]
+            {
+                crate::prof::P.why[(BAIL == 0) as usize] += 1;
+            }
+            break;
+        }
+        #[cfg(feature = "prof")]
+        {
+            let pc = (*r).pc;
+            let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
+            let why = if (*e).x != pc >> 12 || pc & 3 != 0 {
+                2
+            } else {
+                let host = (pc as u32 & !0xfff).wrapping_add((*e).addend);
+                let s = pages::get(host);
+                let op = *pages::ops(s).add((pc as usize & 0xffc) >> 2);
+                if (*pages::meta(s)).flags & pages::PAGE_JIT == 0 {
+                    3
+                } else if op == Op::Jit as u16 {
+                    if find(r, pc).is_some() { 7 } else { 6 }
+                } else if op == 0 {
+                    5
+                } else {
+                    4
+                }
+            };
+            crate::prof::P.why[why] += 1;
+        }
+        match find(r, (*r).pc) {
+            Some(s) => slot = s,
+            None => break,
+        }
+    }
+    (*r).pstate = flags() as u64;
+    left
+}

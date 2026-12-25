@@ -9,7 +9,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { installFS } from "./fs.js";
 import { clusterState, loadHome, saveHome, forget, sweepLayers, keepStorage } from "./state.js";
 import { zstdFrames, instantiate, runGo } from "./wasm.js";
-import { vmAPI, prefetchJIT, prepareWorker } from "./vm.js";
+import { vmAPI, prepareWorker, unsupported } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
 import { sayAllGone } from "./relay.js";
 import * as tourSteps from "./tour.js";
@@ -82,6 +82,7 @@ export async function startTerminal(el, opts) {
   term.writeln(DIM("kube-apiserver, kube-controller-manager, kube-scheduler and kubectl are the upstream"));
   term.writeln(DIM("components. etcd is replaced by a tiny in-memory implementation. All of it runs in this browser, not on a server."));
   term.writeln(DIM("The browser keeps the cluster and your files in ~ for the next visit; forget deletes them."));
+  if (opts.pods?.vm && unsupported) term.writeln(`\x1b[33mPods will not start: ${unsupported}.\x1b[0m`);
   term.writeln("");
 
   const t0 = performance.now();
@@ -118,12 +119,10 @@ export async function startTerminal(el, opts) {
   // bytes of output from Go so far, and up to where xterm.js was asked to ack
   let shown = 0, acked = 0;
   globalThis.tabernetesNode = joined.name;
-  // The JIT modules of the kernel of the pods (jit.js) load, compile and get
-  // optimised now, not in the first pod. Not earlier: while the control
-  // plane boots, the work made the prompt of a reload ~0.35 s later.
-  if (opts.pods?.vm?.jitURL) prefetchJIT(opts.pods.vm.jitURL);
-  // The worker of the first pod, with its VM and warm code of the emulator.
-  if (opts.pods?.vm) setTimeout(() => prepareWorker(opts.pods.vm), 0);
+  // The worker of the first pod, with its VM and warm code. Not earlier:
+  // while the control plane boots, the work made the prompt later.
+  const { pods } = opts;
+  if (pods?.vm) setTimeout(() => prepareWorker(pods.vm), 0);
   // The WebGL renderer draws a lot of output faster than the DOM renderer.
   // It starts at the prompt, so the boot does not wait for it.
   setTimeout(() => useWebGL(term), 0);
@@ -435,11 +434,17 @@ export async function startTerminal(el, opts) {
   }
 
   redraw();
+  let typed = false;
   term.onData((data) => {
     // poweroff or reboot: the control plane is gone, Enter boots a new one.
     if (cluster?.ended?.off) {
       if (/[\r\n]/.test(data)) restart();
       return;
+    }
+    // The first key: Go warms up while the command is typed (warm.go).
+    if (!typed) {
+      typed = true;
+      session.typing();
     }
     // A builtin that asks for a line (join) gets the keys first.
     if (reader) return readerFeed(data);

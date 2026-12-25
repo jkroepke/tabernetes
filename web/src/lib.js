@@ -11,6 +11,7 @@ import { joinNodes } from "./join.js";
 import { proxyBuiltins } from "./proxy.js";
 import { vncBuiltins } from "./vnc.js";
 import { connectCluster } from "./tabs.js";
+import { preload, unsupported } from "./vm.js";
 
 // The files of the assets directory, by the names of the options.
 export const assetFiles = Object.freeze({
@@ -19,11 +20,9 @@ export const assetFiles = Object.freeze({
   gpuWorker: "gpuworker.js",
   cluster: "cluster.js",
   vmWorker: "vmworker.js",
-  vmWasm: "v86.wasm",
-  vmKernel: "vm/vmlinux",
+  vmKernel: "vm/vmlinux.wasm",
+  vmCPU: "vm/a64-cpu.wasm",
   vmInit: "vm/init",
-  vmJit: "jit.bin",
-  vmState: "vmstate.bin",
   css: "xterm.css",
   proxyWorker: "proxy-sw.js",
 });
@@ -68,26 +67,24 @@ export function start(element, options, url, size = 0) {
     document.head.append(link);
   }
   // What the node of this tab runs. llm: language models with WebGPU
-  // (k8s/tabernetes/webllm.go). Every other image runs as a container in
-  // v86, an x86 emulator (k8s/tabernetes/v86.go), with the image from a
-  // mirror of Docker Hub that sends CORS headers. Without a mirror, a pod
-  // on a tab node fails to pull its image (vmworker.js).
+  // (k8s/tabernetes/webllm.go). Every other image runs as a container on a
+  // Linux kernel in WebAssembly (podvm.js, k8s/tabernetes/vm.go), with the
+  // image from a mirror of Docker Hub that sends CORS headers. Without a
+  // mirror, a pod on a tab node fails to pull its image (vmworker.js).
   const vm = options.pods !== false && url("vmWorker");
   const pods = {
     gpu: url("gpuWorker"),
     vm: vm ? {
-      version: V86_VERSION,
+      version: KERNEL_VERSION,
+      unsupported,
       workerURL: vm,
-      wasmURL: url("vmWasm"),
       kernelURL: url("vmKernel"),
+      cpuURL: url("vmCPU"),
       initURL: url("vmInit"),
-      // optional: the JIT modules of the kernel (web/jit.mjs, vm.js)
-      jitURL: url("vmJit"),
-      // optional: the state of a booted pod VM (web/jit.mjs, vmstate.js)
-      stateURL: url("vmState"),
       registry: options.registry || undefined,
     } : undefined,
   };
+  if (pods.vm) preload(pods.vm);
   // The status line: the nodes, then the forwarded ports.
   const status = options.status;
   const nodes = document.createElement("span");

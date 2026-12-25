@@ -1,0 +1,398 @@
+// The host of tabfs (fs/tabfs of the kernel): the root file system of a pod without a
+// protocol. The kernel gets the metadata at mount: an index per layer of the image
+// (layerIndex, made once per layer) and one of the files of the pod (filesIndex), copied into
+// its memory. It merges them itself, a directory at a time when it is first looked into,
+// and does every operation on names and attributes itself.
+// Only file data crosses: reads of the layers go straight into the pages of the page cache
+// (a readahead window per call), and pages that the pod wrote are kept here by inode and
+// page when the kernel writes them back, so that it can reclaim them.
+//
+// No Node.js API in here.
+
+const IRQ_TABFS = 6;
+const ENOENT = 2, EIO = 5;
+const S_IFMT = 0o170000, S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000;
+export const modes = { S_IFMT, S_IFDIR, S_IFREG, S_IFLNK };
+const HDR = 40, ENT = 48, MAGIC = 0x54414246, VERSION = 2;
+const PAGE = 4096, CHUNK_PAGES = 16;
+
+const WHITEOUT = ".wh.", OPAQUE = ".wh..wh..opq";
+const OPAQUE_FLAG = 1, IMPLICIT_FLAG = 2;
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+const dir = (name, e, implicit) => ({ name, e, kids: new Map(), flags: implicit ? IMPLICIT_FLAG : 0 });
+
+// the directory of a path in the tree of nodes, made on the way (as "implicit": no entry of its own)
+function parentOf(root, path) {
+  let d = root, from = 0;
+  for (;;) {
+    const slash = path.indexOf("/", from);
+    if (slash < 0) return [d, path.slice(from)];
+    const name = path.slice(from, slash);
+    from = slash + 1;
+    if (!name || name === ".") continue;
+    let k = d.kids.get(name);
+    if (!k || !k.kids) d.kids.set(name, k = dir(name, { mode: S_IFDIR | 0o755, uid: 0, gid: 0, mtime: 0 }, true));
+    d = k;
+  }
+}
+
+// The index of a tree of nodes {name, e: {mode, uid, gid, mtime, size, offset, target}, kids, flags, link}:
+// breadth first, so that the children of a directory are a range of entries.
+function encode(root, size = 0) {
+  let count = 0, nameBytes = 1;
+  const queue = [root];
+  for (let q = 0; q < queue.length; q++) {
+    const d = queue[q];
+    for (const k of d.kids.values()) {
+      nameBytes += k.name.length * 3 + 1 + (k.e.target ? k.e.target.length * 3 + 1 : 0);
+      if (k.kids) queue.push(k);
+    }
+    count += d.kids.size;
+  }
+  count++;
+  const names = HDR + count * ENT;
+  const buf = new Uint8Array(names + nameBytes), v = new DataView(buf.buffer);
+  let at = names + 1, next = 1, bytes = 0; // string 0 is empty
+  const str = (s) => {
+    const off = at - names;
+    at += enc.encodeInto(s, buf.subarray(at)).written + 1;
+    return off;
+  };
+  const put = (i, node) => {
+    const o = HDR + i * ENT, e = node.e, fmt = e.mode & S_IFMT;
+    node.at = o;
+    if (node.name) {
+      const start = at;
+      v.setUint32(o, str(node.name), true);
+      v.setUint16(o + 4, at - start - 1, true);
+    }
+    v.setUint16(o + 6, e.mode, true);
+    v.setUint32(o + 8, e.uid, true);
+    v.setUint32(o + 12, e.gid, true);
+    v.setUint32(o + 16, e.mtime, true);
+    if (fmt === S_IFDIR) {
+      v.setUint32(o + 20, node.flags, true);
+      v.setUint32(o + 28, node.kids.size, true); // the first child: when its children are written
+    } else if (fmt === S_IFREG) {
+      const first = node.link?.[0];
+      if (first && first !== node) {
+        // one more name of a file
+        v.setUint32(o + 44, (first.at - HDR) / ENT + 1, true);
+        v.setUint32(first.at + 44, (first.at - HDR) / ENT + 1, true);
+        e.offset = first.e.offset; e.size = first.e.size;
+      } else bytes += e.size;
+      v.setUint32(o + 20, node.link ? node.link.length : 1, true);
+      v.setUint32(o + 28, e.offset % 0x100000000, true);
+      v.setUint32(o + 32, Math.floor(e.offset / 0x100000000), true);
+      v.setUint32(o + 36, e.size % 0x100000000, true);
+      v.setUint32(o + 40, Math.floor(e.size / 0x100000000), true);
+    } else if (fmt === S_IFLNK) {
+      const s = at;
+      v.setUint32(o + 24, str(e.target), true);
+      v.setUint32(o + 36, at - s - 1, true);
+    }
+  };
+  put(0, root);
+  for (let q = 0; q < queue.length; q++) {
+    const d = queue[q];
+    v.setUint32(d.at + 24, next, true);
+    for (const k of d.kids.values()) put(next++, k);
+  }
+  v.setUint32(0, MAGIC, true);
+  v.setUint32(4, VERSION, true);
+  v.setUint32(8, count, true);
+  v.setUint32(12, names, true);
+  v.setUint32(16, at, true);
+  v.setUint32(20, bytes % 0x100000000, true);
+  v.setUint32(24, Math.floor(bytes / 0x100000000), true);
+  v.setUint32(28, Math.floor(size / 1024), true);
+  return buf.slice(0, at);
+}
+
+/**
+ * The index of one layer of an image, made once (when the layer is pulled) and kept beside it.
+ * The kernel merges the layers of a pod itself, with their whiteouts and opaque directories.
+ * @param {Array} entries of the tar index of the layer (web/src/layers.js):
+ *   [name, type, perm, uid, gid, mtime, size, offset, link]
+ * @returns {Uint8Array}
+ */
+export function layerIndex(entries) {
+  const root = dir("", { mode: S_IFDIR | 0o755, uid: 0, gid: 0, mtime: 0 }, true);
+  const find = (path) => {
+    let d = root;
+    for (const name of path.split("/")) {
+      if (!name || name === ".") continue;
+      d = d?.kids?.get(name);
+    }
+    return d;
+  };
+  for (const [path, type, perm, uid, gid, mtime, size, offset, link] of entries) {
+    const [parent, name] = parentOf(root, path.endsWith("/") ? path.slice(0, -1) : path);
+    if (!name || name === ".") {
+      if (type === "5" && parent === root) { root.e = { mode: S_IFDIR | perm, uid, gid, mtime }; root.flags &= ~IMPLICIT_FLAG; }
+      continue;
+    }
+    if (name === OPAQUE) { parent.flags |= OPAQUE_FLAG; continue; }
+    if (name.startsWith(WHITEOUT)) {
+      const gone = name.slice(WHITEOUT.length);
+      if (!parent.kids.has(gone)) parent.kids.set(gone, { name: gone, e: { mode: 0, uid: 0, gid: 0, mtime: 0 } });
+      continue;
+    }
+    const meta = { uid, gid, mtime };
+    switch (type) {
+      case "0": case "\0": case "7":
+        parent.kids.set(name, { name, e: { ...meta, mode: S_IFREG | perm, size, offset } });
+        break;
+      case "1": { // one more name of a file of this layer
+        const target = find(link);
+        if (!target || target.kids || (target.e.mode & S_IFMT) !== S_IFREG) break;
+        const node = { name, e: { ...target.e }, link: target.link ??= [target] };
+        target.link.push(node);
+        parent.kids.set(name, node);
+        break;
+      }
+      case "2":
+        parent.kids.set(name, { name, e: { ...meta, mode: S_IFLNK | 0o777, target: link } });
+        break;
+      case "5": {
+        const old = parent.kids.get(name);
+        if (old?.kids) { old.e = { ...meta, mode: S_IFDIR | perm }; old.flags &= ~IMPLICIT_FLAG; }
+        else parent.kids.set(name, dir(name, { ...meta, mode: S_IFDIR | perm }));
+        break;
+      }
+      case "6":
+        parent.kids.set(name, { name, e: { ...meta, mode: 0o010000 | perm } });
+        break;
+      // character and block devices: devtmpfs provides /dev
+    }
+  }
+  return encode(root);
+}
+
+/**
+ * The index and the blob of files that are in memory: what the page puts into the root of a pod
+ * beside the image (the pod as JSON, /etc/hosts, the volumes). It is the top layer of the mount.
+ * @param {Map<string, object>|object} files path -> {mode, uid, gid, mtime, data?: Uint8Array|string, target?};
+ *   a directory that has no entry, or one with implicit: true, has the attributes of the layers below
+ * @param {number} [size] bytes that statfs reports as the size of the file system (0: the memory)
+ * @returns {{index: Uint8Array, blob: {data: Uint8Array}}}
+ */
+export function filesIndex(files, size = 0) {
+  const root = dir("", { mode: S_IFDIR | 0o755, uid: 0, gid: 0, mtime: 0 }, true);
+  const parts = [];
+  let total = 0;
+  for (const [path, f] of files instanceof Map ? files : Object.entries(files)) {
+    const [parent, name] = parentOf(root, path);
+    const e = { mode: f.mode, uid: f.uid ?? 0, gid: f.gid ?? 0, mtime: f.mtime ?? 0, target: f.target };
+    const fmt = f.mode & S_IFMT;
+    if (!name) {
+      // "": the root itself
+      if (fmt === S_IFDIR) { root.e = e; root.flags = f.opaque ? OPAQUE_FLAG : 0; }
+      continue;
+    }
+    if (fmt === S_IFDIR) {
+      const old = parent.kids.get(name);
+      if (old?.kids) { old.e = e; old.flags = f.opaque ? OPAQUE_FLAG : 0; }
+      else { const d = dir(name, e, f.implicit); if (f.opaque) d.flags |= OPAQUE_FLAG; parent.kids.set(name, d); }
+      continue;
+    }
+    if (fmt === S_IFREG) {
+      const data = typeof f.data === "string" ? enc.encode(f.data) : f.data ?? new Uint8Array(0);
+      e.offset = total; e.size = data.length;
+      parts.push(data);
+      total += data.length;
+    }
+    parent.kids.set(name, { name, e });
+  }
+  const data = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) { data.set(p, at); at += p.length; }
+  return { index: encode(root, size), blob: { data } };
+}
+
+/**
+ * @param {object} o
+ * @param {Array<Array<{index: Uint8Array, blob: object}>>} o.mounts what `index=<n>` of a mount names: the
+ *   layers, the top one first; more can be pushed while the kernel runs. A blob is {data: Uint8Array} or
+ *   {readInto?(offset, dest): number, read(offset, length): Promise<Uint8Array>} (a layer of the image store).
+ *   Instead of `index`, a layer may have {size, into(dest)}: the index is then read straight into the
+ *   memory of the kernel (a file of the image store) and is never in the memory of the host.
+ * @param {object} [o.stats] filled with {reads, later, bytes, stores, loads, drops, ms}
+ * @param {(id: number, entries: Array) => void} [o.onExport] a mount with the option `export` hands over its
+ *   tree at every sync of the guest (a persistent volume): entries of {path, ino, mode, uid, gid, mtime,
+ *   size, target} in the order of a walk, the root ("") first; `file(entry)` of the device reads one
+ * @returns the device for `devices` of boot() (kernel.mjs); its property `store` has the written pages,
+ *   `changed` the inodes that were written or cut since the embedder last replaced the set
+ */
+export function tabfs({ mounts, stats, onExport }) {
+  if (stats) Object.assign(stats, { reads: 0, later: 0, bytes: 0, stores: 0, loads: 0, drops: 0, ms: 0 });
+  const blobs = [], ids = new Map(); // the blobs by the number that the kernel knows
+  const store = new Map(); // inode -> Map(chunk -> {data, have})
+  let scratch = new Uint8Array(64 * PAGE);
+  const put = (ino, pgoff, page) => {
+    let f = store.get(ino);
+    if (!f) store.set(ino, f = new Map());
+    const c = Math.floor(pgoff / CHUNK_PAGES), i = pgoff % CHUNK_PAGES;
+    let chunk = f.get(c);
+    if (!chunk) f.set(c, chunk = { data: new Uint8Array(CHUNK_PAGES * PAGE), have: 0 });
+    chunk.data.set(page, i * PAGE);
+    chunk.have |= 1 << i;
+  };
+  const device = ({ memory, raise }) => {
+    const done = []; // [token, errno]
+    const finish = (token, errno) => { done.push([token, errno]); raise(IRQ_TABFS); };
+    // The kernel asks only for bytes that the file has: with less, the pages would show what was
+    // in them before.
+    const full = (got, want) => { if (got !== want) throw new Error(`a layer is too short: read ${got} of ${want} bytes`); };
+    // the data goes to the segments; with one segment or a blob in memory without a copy between
+    const scatter = (src, total, segs, n) => {
+      full(Math.min(src.length, total), total);
+      const v = new DataView(memory.buffer, segs, n * 16), u8 = new Uint8Array(memory.buffer);
+      let at = 0;
+      for (let i = 0; i < n; i++) {
+        const len = v.getUint32(i * 16 + 8, true);
+        u8.set(src.subarray(at, at + len), v.getUint32(i * 16, true));
+        at += len;
+      }
+    };
+    return {
+      tabfs_index(id, layer, buf, len) {
+        const l = mounts[id]?.[layer];
+        if (!l) return -ENOENT;
+        if (!len) return l.index ? l.index.length : l.size;
+        const dest = new Uint8Array(memory.buffer, buf, len);
+        if (l.index) dest.set(l.index.subarray(0, len));
+        else l.into(dest);
+        // the index is the same for every pod; the number of its blob is of this kernel
+        let blob = ids.get(l.blob);
+        if (blob === undefined) { blob = blobs.length; blobs.push(l.blob); ids.set(l.blob, blob); }
+        new DataView(memory.buffer, buf, len).setUint32(32, blob, true);
+        return 0;
+      },
+      tabfs_read(blob, lo, hi, segs, n, token) {
+        const b = blobs[blob];
+        if (!b) return -EIO;
+        const t0 = stats ? performance.now() : 0;
+        const offset = (lo >>> 0) + hi * 0x100000000;
+        const v = new DataView(memory.buffer, segs, n * 16);
+        let total = 0;
+        for (let i = 0; i < n; i++) total += v.getUint32(i * 16 + 8, true);
+        let r = 1;
+        try {
+          if (b.data) scatter(b.data.subarray(offset, offset + total), total, segs, n);
+          else if (b.readInto) {
+            if (n === 1) full(b.readInto(offset, new Uint8Array(memory.buffer, v.getUint32(0, true), total)), total);
+            else {
+              // one read of the layer for the window, not one per page
+              if (scratch.length < total) scratch = new Uint8Array(total);
+              const part = scratch.subarray(0, total);
+              full(b.readInto(offset, part), total);
+              scatter(part, total, segs, n);
+            }
+          } else {
+            r = 0;
+            b.read(offset, total).then((data) => scatter(data, total, segs, n)).then(() => finish(token, 0),
+              (e) => { console.error("tabfs:", e); finish(token, EIO); });
+          }
+        } catch (e) {
+          console.error("tabfs:", e);
+          r = -EIO;
+        }
+        if (stats) { stats.reads++; stats.bytes += total; if (!r) stats.later++; stats.ms += performance.now() - t0; }
+        return r;
+      },
+      tabfs_done(statusPtr) {
+        const d = done.shift();
+        if (!d) return -1;
+        new DataView(memory.buffer).setInt32(statusPtr, d[1], true);
+        return d[0];
+      },
+      tabfs_store(ino, pgoff, page) {
+        put(ino, pgoff, new Uint8Array(memory.buffer, page, PAGE));
+        device.changed.add(ino);
+        if (stats) stats.stores++;
+      },
+      // the pages of one writeback of an inode at once: [address u64, page u32, pad]
+      tabfs_stores(ino, pages, n) {
+        const v = new DataView(memory.buffer, pages, n * 16), u8 = new Uint8Array(memory.buffer);
+        for (let i = 0; i < n; i++) {
+          const addr = v.getUint32(i * 16, true) + v.getUint32(i * 16 + 4, true) * 0x100000000;
+          put(ino, v.getUint32(i * 16 + 8, true), u8.subarray(addr, addr + PAGE));
+        }
+        device.changed.add(ino);
+        if (stats) { stats.stores += n; stats.storeCalls = (stats.storeCalls || 0) + 1; }
+        return 0;
+      },
+      // the tree of a mount with the option export, at a sync of the guest
+      tabfs_export(id, buf, len, n) {
+        const v = new DataView(memory.buffer, buf, len), u8 = new Uint8Array(memory.buffer, buf, len);
+        const u64 = (at) => v.getUint32(at, true) + v.getUint32(at + 4, true) * 0x100000000;
+        const entries = [];
+        for (let i = 0, at = 0; i < n; i++) {
+          const parent = v.getUint32(at, true), nl = v.getUint32(at + 56, true), namelen = nl & 0xffff, linklen = v.getUint32(at + 60, true);
+          const name = dec.decode(u8.subarray(at + 64, at + 64 + namelen));
+          const e = {
+            path: parent === 0xffffffff ? "" : entries[parent].path ? `${entries[parent].path}/${name}` : name,
+            ino: v.getUint32(at + 4, true), mode: v.getUint32(at + 8, true), uid: v.getUint32(at + 12, true), gid: v.getUint32(at + 16, true),
+            mtime: u64(at + 20), blob: v.getUint32(at + 28, true), offset: u64(at + 32), backed: u64(at + 40), size: u64(at + 48),
+          };
+          if (linklen) e.target = dec.decode(u8.subarray(at + 64 + namelen, at + 64 + namelen + linklen));
+          entries.push(e);
+          at += 64 + ((namelen + linklen + 3) & ~3);
+        }
+        if (stats) stats.exports = (stats.exports || 0) + 1;
+        onExport?.(id, entries);
+        return 0;
+      },
+      tabfs_load(ino, pgoff, page) {
+        const chunk = store.get(ino)?.get(Math.floor(pgoff / CHUNK_PAGES)), i = pgoff % CHUNK_PAGES;
+        if (!chunk || !(chunk.have & (1 << i))) return 0;
+        new Uint8Array(memory.buffer, page, PAGE).set(chunk.data.subarray(i * PAGE, (i + 1) * PAGE));
+        if (stats) stats.loads++;
+        return 1;
+      },
+      tabfs_drop(ino, from) {
+        device.changed.add(ino);
+        if (stats) stats.drops++;
+        if (!from) { store.delete(ino); return; }
+        const f = store.get(ino);
+        if (!f) return;
+        for (const [c, chunk] of f) {
+          if (c * CHUNK_PAGES >= from) f.delete(c);
+          else if ((c + 1) * CHUNK_PAGES > from) chunk.have &= (1 << (from - c * CHUNK_PAGES)) - 1;
+        }
+      },
+    };
+  };
+  device.store = store;
+  device.changed = new Set();
+  /**
+   * The data of a file of an exported tree, as it was at the last sync of the guest: what its layer
+   * has of it, and over that the pages that the guest wrote.
+   * @param {{ino: number, blob: number, offset: number, backed: number, size: number}} e
+   * @returns {Promise<Uint8Array>}
+   */
+  device.file = async (e) => {
+    const out = new Uint8Array(e.size), n = Math.min(e.backed, e.size), b = blobs[e.blob];
+    if (n && b) {
+      let got = n;
+      if (b.data) out.set(b.data.subarray(e.offset, e.offset + n));
+      else if (b.readInto) got = b.readInto(e.offset, out.subarray(0, n));
+      else {
+        const data = await b.read(e.offset, n);
+        got = data.length;
+        out.set(data);
+      }
+      if (got !== n) throw new Error(`a layer is too short: read ${got} of ${n} bytes`);
+    }
+    for (const [c, chunk] of store.get(e.ino) ?? []) {
+      for (let i = 0; i < CHUNK_PAGES; i++) {
+        const at = (c * CHUNK_PAGES + i) * PAGE;
+        if (chunk.have & (1 << i) && at < e.size) out.set(chunk.data.subarray(i * PAGE, i * PAGE + Math.min(PAGE, e.size - at)), at);
+      }
+    }
+    return out;
+  };
+  return device;
+}

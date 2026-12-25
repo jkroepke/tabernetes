@@ -1,0 +1,534 @@
+// What a kernel must get right for arm64 programs, each check one line of output:
+// "ok <name>" or "FAIL <name> ...". Build static or dynamic, with -pthread:
+//   aarch64-linux-gnu-gcc -O2 -pthread -o ktest ktest.c
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/auxv.h>
+#include <sys/mman.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <ucontext.h>
+#include <unistd.h>
+#include <elf.h>
+#include <linux/futex.h>
+
+static int failed;
+#define CHECK(name, cond, ...) do { \
+  if (cond) printf("ok %s\n", name); \
+  else { failed++; printf("FAIL %s: ", name); printf(__VA_ARGS__); printf("\n"); } \
+  fflush(stdout); } while (0)
+
+#define PG 4096UL
+
+/* --- faults --- */
+static sigjmp_buf jb;
+static volatile siginfo_t last_info;
+static volatile uint64_t last_far, last_esr, last_pc;
+
+static void on_fault(int sig, siginfo_t *si, void *ctx)
+{
+  ucontext_t *uc = ctx;
+  struct _aarch64_ctx *head = (void *)uc->uc_mcontext.__reserved;
+
+  last_info = *si;
+  last_far = uc->uc_mcontext.fault_address;
+  last_pc = uc->uc_mcontext.pc;
+  last_esr = 0;
+  while (head->magic) {
+    if (head->magic == ESR_MAGIC)
+      last_esr = ((struct esr_context *)head)->esr;
+    head = (void *)((char *)head + head->size);
+  }
+  siglongjmp(jb, 1);
+}
+
+static int faults(void (*fn)(volatile char *), volatile char *p)
+{
+  if (sigsetjmp(jb, 1))
+    return 1;
+  fn(p);
+  return 0;
+}
+static void do_read(volatile char *p) { (void)*p; }
+static void do_write(volatile char *p) { *p = 1; }
+static void do_exec(volatile char *p) { ((void (*)(void))p)(); }
+
+static void test_mm(void)
+{
+  struct sigaction sa = { .sa_sigaction = on_fault, .sa_flags = SA_SIGINFO | SA_NODEFER };
+  char *p, *q;
+  int pfd[2], st;
+  pid_t pid;
+
+  sigaction(SIGSEGV, &sa, NULL);
+  sigaction(SIGBUS, &sa, NULL);
+
+  p = mmap(NULL, 4 * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  CHECK("mmap anon", p != MAP_FAILED && p[0] == 0 && p[4 * PG - 1] == 0, "%p", p);
+  CHECK("mmap high", (uintptr_t)p > (1UL << 39), "%p is below 2^39", p);
+  p[0] = 1; p[PG] = 2;
+  mprotect(p, PG, PROT_READ);
+  CHECK("mprotect ro read", !faults(do_read, p) && p[0] == 1, "");
+  CHECK("mprotect ro write faults", faults(do_write, p), "");
+  CHECK("fault si_addr", last_info.si_signo == SIGSEGV && last_info.si_addr == p && last_info.si_code == SEGV_ACCERR,
+        "sig %d addr %p code %d", last_info.si_signo, last_info.si_addr, last_info.si_code);
+  CHECK("fault_address", last_far == (uintptr_t)p, "%llx", (unsigned long long)last_far);
+  CHECK("esr write", (last_esr >> 26) == 0x24 && (last_esr & 0x40), "%llx", (unsigned long long)last_esr);
+  mprotect(p, PG, PROT_NONE);
+  CHECK("prot none read faults", faults(do_read, p), "");
+  mprotect(p, PG, PROT_READ | PROT_WRITE);
+  CHECK("mprotect back", !faults(do_write, p) && p[0] == 1, "");
+  CHECK("exec of data faults", faults(do_exec, p + 2 * PG), "");
+  CHECK("exec fault pc", last_pc == (uintptr_t)p + 2 * PG && (last_esr >> 26) == 0x20, "pc %llx esr %llx",
+        (unsigned long long)last_pc, (unsigned long long)last_esr);
+  munmap(p + PG, PG);
+  CHECK("munmap faults", faults(do_read, p + PG), "");
+  CHECK("fault maperr", last_info.si_code == SEGV_MAPERR, "%d", last_info.si_code);
+  CHECK("null faults", faults(do_read, (char *)8), "");
+  CHECK("kernel address faults", faults(do_read, (char *)0xffff000000001000UL), "");
+  CHECK("non canonical faults", faults(do_read, (char *)0x0001000000000000UL), "");
+  madvise(p, PG, MADV_DONTNEED);
+  CHECK("madvise dontneed", p[0] == 0, "%d", p[0]);
+
+  /* copy on write */
+  p[0] = 5; p[2 * PG] = 6;
+  pipe(pfd);
+  pid = fork();
+  if (!pid) {
+    char ok = p[0] == 5 && p[2 * PG] == 6;
+    p[0] = 50; p[2 * PG] = 60;
+    write(pfd[1], &ok, 1);
+    _exit(p[0] == 50 ? 3 : 4);
+  }
+  p[2 * PG] = 7;
+  { char ok = 0; read(pfd[0], &ok, 1); waitpid(pid, &st, 0);
+    CHECK("cow", ok && WEXITSTATUS(st) == 3 && p[0] == 5 && p[2 * PG] == 7, "ok %d st %x p %d %d", ok, st, p[0], p[2 * PG]); }
+
+  /* shared memory */
+  q = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  pid = fork();
+  if (!pid) { q[0] = 42; _exit(0); }
+  waitpid(pid, &st, 0);
+  CHECK("shared anon", q[0] == 42, "%d", q[0]);
+
+  /* a file mapping, private and shared */
+  {
+    int fd = open("/tmp/ktest.map", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    char buf[8] = "";
+    char *s, *t;
+
+    ftruncate(fd, 2 * PG);
+    pwrite(fd, "abc", 3, PG);
+    s = mmap(NULL, 2 * PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    t = mmap(NULL, 2 * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    CHECK("file map", s != MAP_FAILED && s[PG] == 'a' && t[PG + 2] == 'c', "");
+    s[PG] = 'x';
+    pread(fd, buf, 3, PG);
+    CHECK("file map shared write", !memcmp(buf, "xbc", 3) && t[PG] == 'x', "%s", buf);
+    t[PG + 1] = 'y';
+    pread(fd, buf, 3, PG);
+    CHECK("file map private write", !memcmp(buf, "xbc", 3) && t[PG + 1] == 'y' && s[PG + 1] == 'b', "%s", buf);
+    ftruncate(fd, PG);
+    CHECK("sigbus past eof", faults(do_read, s + PG) && last_info.si_signo == SIGBUS, "sig %d", last_info.si_signo);
+    munmap(s, 2 * PG); munmap(t, 2 * PG); close(fd); unlink("/tmp/ktest.map");
+  }
+
+  /* code that changes: a function that returns a constant */
+  {
+    uint32_t *code = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int (*fn)(void) = (int (*)(void))code;
+    int a, b, c;
+
+    code[0] = 0x52800540;	/* mov w0, #42 */
+    code[1] = 0xd65f03c0;	/* ret */
+    mprotect(code, PG, PROT_READ | PROT_EXEC);
+    a = fn();
+    mprotect(code, PG, PROT_READ | PROT_WRITE);
+    code[0] = 0x52800560;	/* mov w0, #43 */
+    mprotect(code, PG, PROT_READ | PROT_EXEC);
+    __builtin___clear_cache((char *)code, (char *)code + 8);
+    b = fn();
+    mprotect(code, PG, PROT_READ | PROT_WRITE | PROT_EXEC);
+    code[0] = 0x52800580;	/* mov w0, #44 */
+    __builtin___clear_cache((char *)code, (char *)code + 8);
+    c = fn();
+    CHECK("code changes", a == 42 && b == 43 && c == 44, "%d %d %d", a, b, c);
+    /* a new page at the same address after munmap */
+    munmap(code, PG);
+    code = mmap(code, PG, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    code[0] = 0x528005a0;	/* mov w0, #45 */
+    code[1] = 0xd65f03c0;
+    __builtin___clear_cache((char *)code, (char *)code + 8);
+    CHECK("code in a new page", fn() == 45, "");
+    munmap(code, PG);
+  }
+
+  /* mremap and a big sparse mapping */
+  {
+    char *m = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    char *big;
+
+    m[5] = 9;
+    m = mremap(m, PG, 64 * PG, MREMAP_MAYMOVE);
+    CHECK("mremap", m != MAP_FAILED && m[5] == 9 && m[63 * PG] == 0, "");
+    big = mmap(NULL, 1UL << 36, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (big != MAP_FAILED) { big[0] = 1; big[(1UL << 36) - 1] = 2; big[1UL << 35] = 3; }
+    CHECK("64 GiB sparse", big != MAP_FAILED && big[(1UL << 36) - 1] == 2, "%p", big);
+    if (big != MAP_FAILED) munmap(big, 1UL << 36);
+    munmap(m, 64 * PG);
+  }
+  signal(SIGSEGV, SIG_DFL);
+  signal(SIGBUS, SIG_DFL);
+}
+
+/* --- signals --- */
+static volatile int got_alrm, got_usr1, usr1_on_altstack, handler_depth, max_depth;
+static char altstack[65536];
+
+static void on_alrm(int sig) { got_alrm++; }
+
+static void on_usr1(int sig, siginfo_t *si, void *ctx)
+{
+  char probe;
+  double d = 1.5;
+
+  usr1_on_altstack = &probe >= altstack && &probe < altstack + sizeof(altstack);
+  /* use the FP registers: the interrupted code must not see it */
+  for (int i = 0; i < 100; i++) d = d * 1.0001 + i;
+  got_usr1 += d > 0;
+}
+
+static void on_usr2(int sig)
+{
+  if (++handler_depth > max_depth) max_depth = handler_depth;
+  if (handler_depth < 3) raise(SIGUSR2);
+  handler_depth--;
+}
+
+static void test_signals(void)
+{
+  struct sigaction sa = { 0 };
+  struct itimerval it = { { 0, 2000 }, { 0, 2000 } };
+  stack_t ss = { .ss_sp = altstack, .ss_size = sizeof(altstack) };
+  volatile double x = 0;
+  volatile unsigned long n = 0;
+  sigset_t set, old;
+  int pfd[2];
+  char c;
+  struct timespec t0, t1;
+
+  /* a timer that interrupts a loop of user code */
+  sa.sa_handler = on_alrm;
+  sigaction(SIGALRM, &sa, NULL);
+  setitimer(ITIMER_REAL, &it, NULL);
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  while (got_alrm < 20 && n < 4000000000UL) { n++; x += 0.5; }
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  memset(&it, 0, sizeof(it));
+  setitimer(ITIMER_REAL, &it, NULL);
+  CHECK("itimer in a busy loop", got_alrm >= 20, "%d signals after %lu rounds", got_alrm, n);
+  CHECK("fp state over signals", x == n * 0.5, "%f %lu", x, n);
+  { long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    CHECK("itimer period", ms >= 38 && ms < 2000, "20 x 2 ms took %ld ms", ms); }
+
+  /* sigaltstack and SA_SIGINFO, without a restorer of our own */
+  sigaltstack(&ss, NULL);
+  sa.sa_sigaction = on_usr1;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigaction(SIGUSR1, &sa, NULL);
+  raise(SIGUSR1);
+  CHECK("sigaltstack", got_usr1 == 1 && usr1_on_altstack, "%d %d", got_usr1, usr1_on_altstack);
+
+  /* nested handlers */
+  sa.sa_handler = on_usr2;
+  sa.sa_flags = SA_NODEFER;
+  sigaction(SIGUSR2, &sa, NULL);
+  raise(SIGUSR2);
+  CHECK("nested handlers", max_depth == 3 && handler_depth == 0, "%d", max_depth);
+
+  /* blocked, pending, delivered at unblock */
+  sigemptyset(&set); sigaddset(&set, SIGUSR1);
+  sigprocmask(SIG_BLOCK, &set, &old);
+  raise(SIGUSR1);
+  { sigset_t pend; sigpending(&pend);
+    CHECK("pending while blocked", got_usr1 == 1 && sigismember(&pend, SIGUSR1), "%d", got_usr1); }
+  sigprocmask(SIG_SETMASK, &old, NULL);
+  CHECK("delivered at unblock", got_usr1 == 2, "%d", got_usr1);
+
+  /* a read that a signal interrupts: EINTR without SA_RESTART, restart with it */
+  pipe(pfd);
+  sa.sa_handler = on_alrm; sa.sa_flags = 0;
+  sigaction(SIGALRM, &sa, NULL);
+  it.it_value.tv_usec = 20000;
+  setitimer(ITIMER_REAL, &it, NULL);
+  errno = 0;
+  CHECK("EINTR", read(pfd[0], &c, 1) == -1 && errno == EINTR, "errno %d", errno);
+  sa.sa_flags = SA_RESTART;
+  sigaction(SIGALRM, &sa, NULL);
+  if (!fork()) { usleep(60000); write(pfd[1], "r", 1); _exit(0); }
+  setitimer(ITIMER_REAL, &it, NULL);
+  got_alrm = 0;
+  CHECK("SA_RESTART", read(pfd[0], &c, 1) == 1 && c == 'r' && got_alrm == 1, "errno %d alrm %d", errno, got_alrm);
+  wait(NULL);
+  /* nanosleep goes on after a signal (restart_syscall) */
+  it.it_value.tv_usec = 10000;
+  setitimer(ITIMER_REAL, &it, NULL);
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  { struct timespec ts = { 0, 50000000 }; while (nanosleep(&ts, &ts) == -1 && errno == EINTR); }
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  { long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    CHECK("sleep over a signal", ms >= 50 && ms < 1000, "%ld ms", ms); }
+}
+
+/* --- threads --- */
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+static long counter, turn;
+static __thread long tls_var = 7;
+static volatile int spin_stop;
+
+static void *worker(void *arg)
+{
+  long id = (long)arg;
+
+  tls_var += id;
+  for (int i = 0; i < 2000; i++) {
+    pthread_mutex_lock(&mu);
+    counter++;
+    pthread_mutex_unlock(&mu);
+    if (i % 500 == 0) sched_yield();
+  }
+  return (void *)(tls_var == 7 + id ? id : -1);
+}
+
+static void *ping(void *arg)
+{
+  long me = (long)arg;
+
+  for (int i = 0; i < 200; i++) {
+    pthread_mutex_lock(&mu);
+    while (turn != me) pthread_cond_wait(&cv, &mu);
+    turn = !me;
+    pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&mu);
+  }
+  return NULL;
+}
+
+static void *spinner(void *arg)
+{
+  volatile unsigned long n = 0;
+
+  while (!spin_stop) n++;
+  return (void *)n;
+}
+
+static void test_threads(void)
+{
+  pthread_t t[8], s;
+  long ok = 1;
+  void *r;
+  struct timespec ts = { 0, 30000000 };
+
+  for (long i = 0; i < 8; i++) pthread_create(&t[i], NULL, worker, (void *)i);
+  for (long i = 0; i < 8; i++) { pthread_join(t[i], &r); ok &= (long)r == i; }
+  CHECK("threads mutex", counter == 16000, "%ld", counter);
+  CHECK("threads tls", ok && tls_var == 7, "");
+  pthread_create(&t[0], NULL, ping, (void *)0);
+  pthread_create(&t[1], NULL, ping, (void *)1);
+  pthread_join(t[0], NULL); pthread_join(t[1], NULL);
+  CHECK("condvar ping pong", 1, "");
+  /* a thread that never enters the kernel must not starve the others */
+  pthread_create(&s, NULL, spinner, NULL);
+  nanosleep(&ts, NULL);
+  spin_stop = 1;
+  pthread_join(s, &r);
+  CHECK("preempt a spinning thread", (unsigned long)r > 0, "");
+  /* the argument order of clone(): tls is the fourth, child_tid the fifth (musl, node) */
+  { static int ptid, ctid; static long tls[2]; int st = -1;
+    long pid = syscall(SYS_clone, CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | SIGCHLD,
+            0, &ptid, tls, &ctid);
+    if (!pid) {
+    void *tp;
+    __asm__("mrs %0, tpidr_el0" : "=r" (tp));
+    syscall(SYS_exit_group, (tp == tls) | (ctid == syscall(SYS_getpid)) << 1);
+    }
+    waitpid(pid, &st, 0);
+    CHECK("clone tls and tids", WIFEXITED(st) && WEXITSTATUS(st) == 3 && ptid == pid, "%x", st); }
+  /* a futex with a timeout */
+  { int word = 0; struct timespec to = { 0, 5000000 };
+    long e = syscall(SYS_futex, &word, FUTEX_WAIT, 0, &to, NULL, 0);
+    CHECK("futex timeout", e == -1 && errno == ETIMEDOUT, "%ld errno %d", e, errno); }
+}
+
+/* --- ptrace --- */
+static void test_ptrace(void)
+{
+  struct user_regs_struct regs, regs2;
+  struct iovec iov = { &regs, sizeof(regs) };
+  int st, steps = 0, moved = 0, sys = 0;
+  uint64_t tls = 0;
+  pid_t pid;
+
+  pid = fork();
+  if (!pid) {
+    ptrace(PTRACE_TRACEME, 0, 0, 0);
+    raise(SIGSTOP);
+    for (volatile int i = 0; i < 1000; i++);
+    syscall(SYS_getppid);
+    _exit(23);
+  }
+  waitpid(pid, &st, 0);
+  CHECK("ptrace stop", WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP, "%x", st);
+  CHECK("ptrace getregset", ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov) == 0 && iov.iov_len == sizeof(regs) && regs.pc != 0 && regs.sp != 0,
+        "errno %d len %zu", errno, iov.iov_len);
+  iov.iov_base = &tls; iov.iov_len = sizeof(tls);
+  CHECK("ptrace tls", ptrace(PTRACE_GETREGSET, pid, NT_ARM_TLS, &iov) == 0 && tls != 0, "errno %d", errno);
+  for (int i = 0; i < 50; i++) {
+    if (ptrace(PTRACE_SINGLESTEP, pid, 0, 0)) break;
+    waitpid(pid, &st, 0);
+    if (!WIFSTOPPED(st) || WSTOPSIG(st) != SIGTRAP) break;
+    iov.iov_base = &regs2; iov.iov_len = sizeof(regs2);
+    ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov);
+    steps++;
+    moved += regs2.pc != regs.pc;
+    regs = regs2;
+  }
+  CHECK("ptrace single step", steps == 50 && moved >= 45, "%d steps, %d moved, status %x", steps, moved, st);
+  /* peek and poke */
+  { long w = ptrace(PTRACE_PEEKDATA, pid, (void *)&counter, 0);
+    CHECK("ptrace peek", w == counter, "%lx", w); }
+  /* system call stops */
+  ptrace(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACESYSGOOD);
+  for (int i = 0; i < 8; i++) {
+    ptrace(PTRACE_SYSCALL, pid, 0, 0);
+    waitpid(pid, &st, 0);
+    if (WIFEXITED(st)) break;
+    if (WIFSTOPPED(st) && WSTOPSIG(st) == (SIGTRAP | 0x80)) {
+      iov.iov_base = &regs; iov.iov_len = sizeof(regs);
+      ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov);
+      if (regs.regs[8] == SYS_getppid) sys++;
+    }
+  }
+  CHECK("ptrace syscall stops", sys == 2, "%d", sys);
+  if (!WIFEXITED(st)) { ptrace(PTRACE_CONT, pid, 0, 0); waitpid(pid, &st, 0); }
+  CHECK("ptrace exit", WIFEXITED(st) && WEXITSTATUS(st) == 23, "%x", st);
+}
+
+/* --- the vdso: the clock without a system call --- */
+static long long ts_ns(const struct timespec *t) { return t->tv_sec * 1000000000LL + t->tv_nsec; }
+
+static void *clock_thread(void *arg)
+{
+  struct timespec a, b, s;
+  long bad = 0;
+
+  clock_gettime(CLOCK_MONOTONIC, &a);
+  for (int i = 0; i < 20000; i++) {
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    if (ts_ns(&b) < ts_ns(&a) || b.tv_nsec < 0 || b.tv_nsec >= 1000000000) bad++;
+    a = b;
+    if (i % 1000 == 0) {
+      /* the system call is taken after the vdso and before the next read */
+      syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &s);
+      clock_gettime(CLOCK_MONOTONIC, &b);
+      if (ts_ns(&s) < ts_ns(&a) || ts_ns(&b) < ts_ns(&s)) bad++;
+      a = b;
+      sched_yield();
+    }
+  }
+  return (void *)bad;
+}
+
+static void test_vdso(void)
+{
+  static const int ids[] = { CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_MONOTONIC_RAW, CLOCK_REALTIME_COARSE,
+            CLOCK_MONOTONIC_COARSE, CLOCK_BOOTTIME, CLOCK_TAI, CLOCK_PROCESS_CPUTIME_ID };
+  unsigned long base = getauxval(AT_SYSINFO_EHDR);
+  struct timespec a, s, b, r, rs;
+  struct timeval tv;
+  pthread_t t[3];
+  long bad = 0;
+  char name[48];
+
+  CHECK("vdso mapped", base && !memcmp((void *)base, ELFMAG, 4) && ((Elf64_Ehdr *)base)->e_machine == EM_AARCH64,
+        "%lx", base);
+  for (unsigned i = 0; i < sizeof(ids) / sizeof(*ids); i++) {
+    /* coarse clocks move with the tick: vdso and system call see the same value or the next */
+    int coarse = ids[i] == CLOCK_REALTIME_COARSE || ids[i] == CLOCK_MONOTONIC_COARSE;
+    int ra = clock_gettime(ids[i], &a);
+    int rsys = syscall(SYS_clock_gettime, ids[i], &s);
+    int rb = clock_gettime(ids[i], &b);
+
+    snprintf(name, sizeof(name), "vdso clock %d", ids[i]);
+    CHECK(name, !ra && !rsys && !rb && ts_ns(&a) <= ts_ns(&s) && ts_ns(&s) <= ts_ns(&b) &&
+          ts_ns(&b) - ts_ns(&a) < (coarse ? 100000000 : 50000000),
+          "%lld %lld %lld", ts_ns(&a), ts_ns(&s), ts_ns(&b));
+    snprintf(name, sizeof(name), "vdso getres %d", ids[i]);
+    CHECK(name, !clock_getres(ids[i], &r) && !syscall(SYS_clock_getres, ids[i], &rs) && ts_ns(&r) == ts_ns(&rs),
+          "%lld %lld", ts_ns(&r), ts_ns(&rs));
+  }
+  clock_gettime(CLOCK_REALTIME, &a);
+  gettimeofday(&tv, NULL);
+  clock_gettime(CLOCK_REALTIME, &b);
+  { long long us = tv.tv_sec * 1000000LL + tv.tv_usec;
+    CHECK("vdso gettimeofday", ts_ns(&a) / 1000 <= us && us <= ts_ns(&b) / 1000, "%lld %lld %lld", ts_ns(&a), us, ts_ns(&b)); }
+  CHECK("vdso bad clock", clock_gettime(12345, &a) == -1 && errno == EINVAL, "%d", errno);
+  for (int i = 0; i < 3; i++) pthread_create(&t[i], NULL, clock_thread, NULL);
+  for (int i = 0; i < 3; i++) { void *v; pthread_join(t[i], &v); bad += (long)v; }
+  CHECK("vdso monotonic in threads", !bad, "%ld", bad);
+  /* a child has the same pages */
+  { pid_t pid = fork(); int st = 0;
+    if (!pid) { clock_gettime(CLOCK_MONOTONIC, &b); clock_gettime(CLOCK_MONOTONIC, &a); _exit(ts_ns(&a) >= ts_ns(&b) ? 0 : 1); }
+    waitpid(pid, &st, 0);
+    CHECK("vdso after fork", WIFEXITED(st) && !WEXITSTATUS(st), "%x", st); }
+}
+
+static void test_misc(void)
+{
+  struct timespec a, b;
+  char buf[64];
+  int fd;
+
+  CHECK("hwcap", (getauxval(AT_HWCAP) & 3) == 3, "%lx", getauxval(AT_HWCAP));
+  CHECK("pagesz", getauxval(AT_PAGESZ) == 4096, "%lu", getauxval(AT_PAGESZ));
+  CHECK("minsigstksz", getauxval(AT_MINSIGSTKSZ) >= 4720, "%lu", getauxval(AT_MINSIGSTKSZ));
+  clock_gettime(CLOCK_MONOTONIC, &a);
+  usleep(20000);
+  clock_gettime(CLOCK_MONOTONIC, &b);
+  { long us = (b.tv_sec - a.tv_sec) * 1000000 + (b.tv_nsec - a.tv_nsec) / 1000;
+    CHECK("usleep", us >= 20000 && us < 500000, "%ld us", us); }
+  fd = open("/proc/self/stat", O_RDONLY);
+  CHECK("proc stat", fd >= 0 && read(fd, buf, sizeof(buf)) > 0, "");
+  close(fd);
+  { long r = syscall(SYS_getrandom, buf, 16, 0); CHECK("getrandom", r == 16, "%ld", r); }
+  { long r = syscall(500, 0); CHECK("ENOSYS", r == -1 && errno == ENOSYS, "%ld %d", r, errno); }
+}
+
+int main(int argc, char **argv)
+{
+  const char *which = argc > 1 ? argv[1] : "all";
+  int all = !strcmp(which, "all");
+
+  if (all || !strcmp(which, "misc")) test_misc();
+  if (all || !strcmp(which, "vdso")) test_vdso();
+  if (all || !strcmp(which, "mm")) test_mm();
+  if (all || !strcmp(which, "signals")) test_signals();
+  if (all || !strcmp(which, "threads")) test_threads();
+  if (all || !strcmp(which, "ptrace")) test_ptrace();
+  printf(failed ? "ktest: %d FAILED\n" : "ktest: all ok\n", failed);
+  return failed != 0;
+}

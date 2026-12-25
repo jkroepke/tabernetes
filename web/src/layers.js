@@ -1,14 +1,17 @@
 // layers is the image store of the tab node, what /var/lib/containerd is on
 // a real node. Every layer of an image is unpacked once into the origin
 // private file system (OPFS) of the browser: the uncompressed tar as it is,
-// plus an index with the path, metadata and offset of every entry. The pods
-// read their files straight from the tar (rootfs.js), so a layer is shared
-// by all pods and all tabs, and it is still there after a reload.
+// plus an index with the path, metadata and offset of every entry, in the
+// format of tabfs, the file system of the kernel of the pods
+// (wasmkernel/host/tabfs.mjs). The kernel gets the bytes of the index as
+// they are, so a pod parses nothing of an image, and it reads the files
+// straight from the tar. A layer is shared by all pods and all tabs, and it
+// is still there after a reload.
 //
 // Without OPFS (a private window in some browsers) the layers stay in the
 // memory of the worker and go with the pod.
 //
-// OPFS: tabernetes/layers/<digest>.tar and <digest>.json. The index is
+// OPFS: tabernetes/layers/<digest>.tar and <digest>.tabfs. The index is
 // written last: a layer without one was not unpacked to the end.
 // <digest>.used is touched whenever a pod starts with the layer.
 // <digest>.forgotten marks a layer that forget could not delete, because a
@@ -39,9 +42,29 @@ export async function imageFSCapacity() {
 
 import { Decompress } from "fzstd";
 import { useLock, unpackLock, removeLayer } from "./state.js";
+import { layerIndex } from "../../wasmkernel/host/tabfs.mjs";
+
+// The file of the index has a head of 16 bytes: the magic, the version of the
+// format, and the size of the tar it belongs to.
+const MAGIC = 0x31584254, VERSION = 2, HEAD = 16; // "TBX1"
+
+function indexFile({ entries, size }) {
+  const index = layerIndex(entries);
+  const b = new Uint8Array(HEAD + index.length), v = new DataView(b.buffer);
+  v.setUint32(0, MAGIC, true);
+  v.setUint32(4, VERSION, true);
+  v.setFloat64(8, size, true);
+  b.set(index, HEAD);
+  return b;
+}
+
+const valid = (head, tarSize) => head.byteLength === HEAD && head.getUint32(0, true) === MAGIC &&
+  head.getUint32(4, true) === VERSION && head.getFloat64(8, true) === tarSize;
+
+// in memory: for a browser that cannot read the file straight into the kernel
+const indexBytes = (b) => ({ size: b.length - HEAD, into: (dest) => dest.set(b.subarray(HEAD, HEAD + dest.length)) });
 
 const dec = new TextDecoder();
-const VERSION = 1; // of the index
 
 function str(b, off, len) {
   let end = off;
@@ -221,7 +244,35 @@ async function unpack(stream, mediaType, write) {
   return { entries: idx.entries, size: at };
 }
 
+// batched collects chunks and hands them to write(bytes, at) a mebibyte at a
+// time: a write to a file of OPFS takes Firefox ~0.5 ms however small it is,
+// and a layer comes in thousands of chunks (82 MB of nginx: 2.3 s, now 0.1 s).
+export function batched(write, size = 1 << 20) {
+  const buf = new Uint8Array(size);
+  let n = 0;
+  let at = 0;
+  const flush = () => {
+    if (n) write(buf.subarray(0, n), at);
+    at += n;
+    n = 0;
+  };
+  const push = (chunk) => {
+    for (let i = 0; i < chunk.length;) {
+      const k = Math.min(size - n, chunk.length - i);
+      buf.set(chunk.subarray(i, i + k), n);
+      n += k;
+      i += k;
+      if (n === size) flush();
+    }
+  };
+  return { push, flush };
+}
+
 const fileName = (digest) => digest.replace(":", "-");
+
+function write(handle, bytes, at) {
+  if (handle.write(bytes, { at }) !== bytes.length) throw new DOMException("short write", "QuotaExceededError");
+}
 
 // openStore returns the image store: in OPFS if the browser has it, else in
 // memory.
@@ -241,16 +292,25 @@ class OPFSStore {
     this.persistent = true;
   }
 
-  // index returns the index of an unpacked layer, or null. The tar must
-  // have the size that the index names: add does not flush the files to
-  // disk (see there), so after a crash of the system the index may be there
-  // without all of the tar.
+  // index returns the index of an unpacked layer: {size, into(dest)}, or null
+  // when the layer is not there. into reads the file straight into dest (the
+  // memory of the kernel) through a read-only sync access handle, which
+  // closes with the worker; without such handles the bytes are read once and
+  // kept. The tar must have the size that the index names: add does not
+  // flush the files to disk (see there), so after a crash of the system the
+  // index may be there without all of the tar.
   async index(digest) {
+    const name = fileName(digest);
     try {
-      const name = fileName(digest);
-      const [f, tar] = await Promise.all([this.dir.getFileHandle(name + ".json").then((h) => h.getFile()), this.dir.getFileHandle(name + ".tar").then((h) => h.getFile())]);
-      const idx = JSON.parse(await f.text());
-      return idx.version === VERSION && idx.size === tar.size ? idx : null;
+      const [handle, tar] = await Promise.all([this.dir.getFileHandle(name + ".tabfs"), this.dir.getFileHandle(name + ".tar").then((h) => h.getFile())]);
+      const file = await handle.getFile();
+      if (!valid(new DataView(await file.slice(0, HEAD).arrayBuffer()), tar.size)) return null;
+      try {
+        const h = await handle.createSyncAccessHandle({ mode: "read-only" });
+        return { size: file.size - HEAD, into: (dest) => h.read(dest, { at: HEAD }) };
+      } catch {
+        return indexBytes(new Uint8Array(await file.arrayBuffer()));
+      }
     } catch {
       return null;
     }
@@ -267,19 +327,17 @@ class OPFSStore {
   // pulled again.
   async add(digest, fetch, verify, mediaType) {
     const run = async () => {
-      const have = await this.index(digest);
-      if (have) return have;
+      if (await this.index(digest)) return;
       const name = fileName(digest);
       const h = await (await this.dir.getFileHandle(name + ".tar", { create: true })).createSyncAccessHandle();
-      let idx;
+      let index;
       try {
         h.truncate(0);
         try {
-          const { entries, size } = await unpack(await fetch(), mediaType, (chunk, at) => {
-            if (h.write(chunk, { at }) !== chunk.length) throw new DOMException("short write", "QuotaExceededError");
-          });
+          const out = batched((bytes, at) => write(h, bytes, at));
+          index = await unpack(await fetch(), mediaType, out.push);
+          out.flush();
           verify();
-          idx = { version: VERSION, size, entries };
         } catch (e) {
           h.truncate(0); // give the room back, the layer has no index anyway
           throw e;
@@ -287,15 +345,13 @@ class OPFSStore {
       } finally {
         h.close();
       }
-      const j = await (await this.dir.getFileHandle(name + ".json", { create: true })).createSyncAccessHandle();
+      const t = await (await this.dir.getFileHandle(name + ".tabfs", { create: true })).createSyncAccessHandle();
       try {
-        const b = new TextEncoder().encode(JSON.stringify(idx));
-        j.truncate(0);
-        j.write(b, { at: 0 });
+        t.truncate(0);
+        write(t, indexFile(index), 0);
       } finally {
-        j.close();
+        t.close();
       }
-      return idx;
     };
     return navigator.locks ? navigator.locks.request(unpackLock(digest), run) : run();
   }
@@ -326,20 +382,23 @@ class OPFSStore {
     // one tab at a time
     return navigator.locks.request("tabernetes-image-gc", { ifAvailable: true }, async (lock) => {
       if (!lock) return 0;
-      const layers = new Map(); // file name -> {size, used, forgotten}
-      const get = (n) => layers.get(n) || layers.set(n, { size: 0, used: 0, forgotten: false }).get(n);
+      const layers = new Map(); // file name -> {size, used, forgotten, index}
+      const get = (n) => layers.get(n) || layers.set(n, { size: 0, used: 0, forgotten: false, index: false }).get(n);
       for await (const [name, h] of this.dir.entries()) {
-        const m = name.match(/^(.+)\.(tar|json|used|forgotten)$/);
+        const m = name.match(/^(.+)\.(tar|tabfs|json|used|forgotten)$/);
         if (!m || h.kind !== "file") continue;
         const f = await h.getFile();
         const l = get(m[1]);
         if (m[2] === "tar") l.size = f.size;
+        if (m[2] === "tabfs") l.index = true;
         if (m[2] === "forgotten") l.forgotten = true;
         else l.used = Math.max(l.used, f.lastModified);
       }
-      // forget left these to the pods that ran with them
+      // Layers that forget left to the pods that ran with them, and ones
+      // without an index: a pull that broke off, or a layer of a linux/386
+      // image that a version of 2026 pulled (it has a .json).
       for (const [name, l] of layers) {
-        if (l.forgotten && await removeLayer(this.dir, name)) layers.delete(name);
+        if ((l.forgotten || !l.index) && await removeLayer(this.dir, name)) layers.delete(name);
       }
       let total = 0;
       for (const l of layers.values()) total += l.size;
@@ -366,8 +425,8 @@ class OPFSStore {
     const file = await handle.getFile();
     const layer = { read: async (offset, length) => new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()) };
     // In the worker of a pod, a sync access handle reads straight into the
-    // memory of the guest (v86 calls readInto with a view of it), and v86
-    // answers the read of the guest at once. Pods share layers, so only the
+    // pages of the kernel (readInto gets a view of its memory), and the read
+    // is done when the call returns. Pods share layers, so only the
     // "read-only" mode works (Chrome 121+, Firefox 133+). A browser that
     // does not know the mode takes an exclusive lock: a second handle shows
     // whether the mode works. Else the Blob reads stay. The handle closes
@@ -405,15 +464,13 @@ class MemoryStore {
 
   async add(digest, fetch, verify, mediaType) {
     const chunks = [];
-    const { entries, size } = await unpack(await fetch(), mediaType, (chunk) => chunks.push(chunk.slice()));
+    const index = await unpack(await fetch(), mediaType, (chunk) => chunks.push(chunk.slice()));
     verify();
-    const tar = new Uint8Array(size);
+    const tar = new Uint8Array(index.size);
     let off = 0;
     for (const c of chunks) { tar.set(c, off); off += c.length; }
-    const idx = { version: VERSION, size, entries };
     this.tars.set(digest, tar);
-    this.indexes.set(digest, idx);
-    return idx;
+    this.indexes.set(digest, indexBytes(indexFile(index)));
   }
 
   async layer(digest) {

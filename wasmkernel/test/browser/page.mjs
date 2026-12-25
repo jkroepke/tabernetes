@@ -1,0 +1,139 @@
+#!/usr/bin/env node
+// Serves the real page of tabernetes for the tests of the pods (check.cjs,
+// firstpod.cjs): dist/ of a build, a page with the terminal, and a stand-in for the registry
+// mirror (Docker Hub with CORS headers).
+//
+//   /                  the page; /?old: as in a browser without JavaScript Promise Integration
+//   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
+//                      and not asked again (REFRESH=1: tags are)
+//
+// DIST    dist/ of `mise run build` (default: ../../../dist)
+// CACHE   directory for manifests and blobs (default: $TMPDIR/tabernetes-registry)
+// PORT    default 8079
+// OUTSIDE_PORT  80: the same server there too, for pods that fetch http://<x>.localhost/outside
+// REGISTRY  a pull-through mirror that needs no token (default: Docker Hub)
+// DELAY   ms that every request of the registry waits (a slow link)
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawn, execFileSync } from "node:child_process";
+
+const env = process.env;
+const dist = path.resolve(env.DIST ?? path.join(import.meta.dirname, "../../../dist"));
+const cache = path.resolve(env.CACHE ?? path.join(os.tmpdir(), "tabernetes-registry"));
+const delay = Number(env.DELAY ?? 0);
+fs.mkdirSync(cache, { recursive: true });
+const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm", ".css": "text/css", ".json": "application/json" };
+const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
+
+const page = (old) => `<!doctype html>
+<meta charset="utf-8">
+<title>tabernetes</title>
+<body style="margin:0;background:#000">
+<div id="tabernetes" style="height:95vh"
+  data-wasm="tabernetes.wasm.zst" data-size="${wasmSize()}"
+  data-worker="unzstd.js" data-cluster="cluster.js" data-gpu-worker="gpuworker.js" data-vm-worker="vmworker.js"
+  data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init"
+  data-registry="/" data-hostname="test"></div>
+<div id="tabernetes-status"></div>
+<link rel="stylesheet" href="xterm.css">
+${old ? "<script>delete WebAssembly.Suspending</script>" : ""}
+<script type="module" src="tabernetes.js"></script>
+`;
+
+// the size of the unpacked binary, for the progress: unknown is fine
+const wasmSize = () => 0;
+
+// --- the registry: one curl per blob or manifest that is not in the cache ---
+const hub = env.REGISTRY ?? "https://registry-1.docker.io";
+const tokens = new Map(); // repo -> {token, until}
+function token(repo) {
+  const t = tokens.get(repo);
+  if (t && t.until > Date.now()) return t.token;
+  const out = execFileSync("curl", ["-fsS", "-m", "30", `https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repo}:pull`]);
+  const tok = JSON.parse(out).token;
+  tokens.set(repo, { token: tok, until: Date.now() + 240000 });
+  return tok;
+}
+const fetching = new Map(); // cache file -> promise
+function upstream(repo, kind, ref, file) {
+  if (!fetching.has(file)) {
+    fetching.set(file, new Promise((resolve) => {
+      const part = `${file}.${process.pid}.part`;
+      const c = spawn("curl", ["-sSL", "-m", "600", "-o", part, "-D", part + ".h", "-w", "%{http_code}", ...(env.REGISTRY ? [] : ["-H", `Authorization: Bearer ${token(repo)}`]), "-H", `Accept: ${ACCEPT}`,
+        `${hub}/v2/${repo}/${kind}/${ref}`]);
+      let code = "";
+      c.stdout.on("data", (d) => (code += d));
+      c.on("close", () => {
+        const headers = fs.existsSync(part + ".h") ? fs.readFileSync(part + ".h", "utf8") : "";
+        fs.rmSync(part + ".h", { force: true });
+        if (code.trim() !== "200") { fs.rmSync(part, { force: true }); resolve({ status: Number(code) || 502 }); return; }
+        // the headers of the last answer (after redirects)
+        const last = headers.split(/\r?\n\r?\n/).filter(Boolean).pop() ?? "";
+        const h = (n) => last.match(new RegExp(`^${n}:\\s*(.*)$`, "im"))?.[1].trim();
+        fs.writeFileSync(file + ".json", JSON.stringify({ type: h("content-type"), digest: h("docker-content-digest") }));
+        fs.renameSync(part, file);
+        resolve({ status: 200 });
+      });
+    }).finally(() => fetching.delete(file)));
+  }
+  return fetching.get(file);
+}
+
+async function registry(q, s, u) {
+  const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "Docker-Content-Digest" };
+  const m = u.match(/^\/v2\/(.+)\/(manifests|blobs)\/([^/]+)$/);
+  if (!m) { s.writeHead(404, cors); return s.end(); }
+  const [, repo, kind, ref] = m;
+  // test/only-<architecture>: an image of one platform, made here (it has no layers)
+  const one = repo.match(/^test\/only-(\w+)$/);
+  if (one) {
+    const config = JSON.stringify({ architecture: one[1], os: "linux", config: { Cmd: ["/true"] }, rootfs: { type: "layers", diff_ids: [] } });
+    const digest = (text) => "sha256:" + crypto.createHash("sha256").update(text).digest("hex");
+    const manifest = JSON.stringify({ schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json",
+      config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: digest(config), size: config.length }, layers: [] });
+    const body = kind === "manifests" ? manifest : config;
+    s.writeHead(200, { ...cors, "content-type": kind === "manifests" ? "application/vnd.oci.image.manifest.v1+json" : "application/octet-stream", "content-length": body.length, "docker-content-digest": digest(body) });
+    return s.end(q.method === "HEAD" ? undefined : body);
+  }
+  if (delay) await new Promise((r) => setTimeout(r, delay));
+  // A digest never changes. A tag is asked once too (REFRESH=1: every time): Docker Hub
+  // limits the requests of a machine without an account.
+  const file = path.join(cache, encodeURIComponent(`${repo}:${kind}:${ref}`));
+  if (!fs.existsSync(file) || (env.REFRESH && !ref.startsWith("sha256:"))) {
+    const r = await upstream(repo, kind, ref, file).catch((e) => ({ status: 502, error: e }));
+    if (r.error) console.error(`registry: ${repo} ${ref}: ${String(r.error.stderr || r.error.message).trim()}`);
+    if (r.status !== 200 && !fs.existsSync(file)) { s.writeHead(r.status, cors); return s.end(); }
+  }
+  const meta = JSON.parse(fs.readFileSync(file + ".json", "utf8"));
+  s.writeHead(200, { ...cors, "content-type": meta.type || "application/octet-stream", "content-length": fs.statSync(file).size, ...(meta.digest ? { "docker-content-digest": meta.digest } : {}) });
+  if (q.method === "HEAD") return s.end();
+  fs.createReadStream(file).pipe(s);
+}
+
+const server = http.createServer((q, s) => {
+  const url = new URL(q.url, "http://x");
+  const u = decodeURIComponent(url.pathname);
+  // a site outside the cluster for the pods: fetch() needs CORS
+  if (u === "/outside") {
+    s.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" });
+    return s.end(q.method === "OPTIONS" ? "" : "outside-ok\n");
+  }
+  if (u.startsWith("/v2/")) { registry(q, s, u).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
+  if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams.has("old"))); }
+  // the service worker of "proxy <port>", where the page of the blog has it
+  const p = path.join(dist, u === "/tabernetes-proxy/sw.js" ? "proxy-sw.js" : u);
+  if (!p.startsWith(dist)) { s.writeHead(403); return s.end(); }
+  fs.stat(p, (e, st) => {
+    if (e || !st.isFile()) { s.writeHead(404); return s.end(); }
+    s.writeHead(200, { "content-type": types[path.extname(p)] || "application/octet-stream", "content-length": st.size });
+    fs.createReadStream(p).pipe(s);
+  });
+});
+server.listen(Number(env.PORT || 8079), "127.0.0.1", () => console.log("listening"));
+// The pods reach the outside as HTTP on port 80 only; *.localhost is this machine for Chromium.
+if (env.OUTSIDE_PORT) {
+  http.createServer((q, s) => server.emit("request", q, s)).on("error", (e) => console.error("outside:", e.message)).listen(Number(env.OUTSIDE_PORT), "127.0.0.1");
+}

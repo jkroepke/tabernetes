@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// vmConn is a TCP connection of the network card of a pod VM (the network
-// adapter of v86 ends TCP in JavaScript, web/src/vmworker.js), as a
+// vmConn is a TCP connection of the network card of a pod VM (which ends
+// TCP in JavaScript, web/src/vmworker.js), as a
 // net.Conn. It is a connection into the pod (port-forward, exec, a
 // connection from another pod) or one that the pod opened (podnet.go).
 // It closes each direction on its own: CloseWrite sends a FIN to the pod,

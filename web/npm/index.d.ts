@@ -8,11 +8,9 @@ export declare const assetFiles: Readonly<{
   gpuWorker: string;
   cluster: string;
   vmWorker: string;
-  vmWasm: string;
   vmKernel: string;
+  vmCPU: string;
   vmInit: string;
-  vmJit: string;
-  vmState: string;
   css: string;
   proxyWorker: string;
 }>;
@@ -43,7 +41,7 @@ export interface ClusterOptions {
    * origin of the page: the control plane runs in a SharedWorker.
    */
   assets?: string | URL;
-  /** Other URLs for single assets; `false` leaves an optional one out (vmJit, vmState, css, proxyWorker). */
+  /** Other URLs for single assets; `false` leaves an optional one out (css, proxyWorker). */
   files?: Partial<Record<AssetName, string | URL | false>>;
   /**
    * A pull-through mirror of Docker Hub that sends CORS headers, such as
@@ -58,7 +56,13 @@ export interface ClusterOptions {
   hostname?: string;
   /** Adds a link to the stylesheet of the terminal (assets/xterm.css) to the page. Default: true. */
   css?: boolean;
-  /** Pods on the tab nodes (v86). `false`: no pods run in the tab. Default: true. */
+  /**
+   * Pods on the tab nodes: `linux/arm64` images on a Linux kernel that is
+   * compiled to WebAssembly. They need a browser with JavaScript Promise
+   * Integration (Chrome 137, Firefox 153, Safari 27); in an older one the
+   * cluster runs, but its pods do not start. `false`: no pods run in the
+   * tab. Default: true.
+   */
   pods?: boolean;
   /**
    * The service worker of `proxy <port>` and its scope. Default: the

@@ -24,29 +24,26 @@ license files of what it bundles, so it follows every version bump.
 | `gpuworker.js` | [WebLLM](https://github.com/mlc-ai/web-llm) with the TVM runtime, tokenizers and XGrammar that its package bundles | Apache-2.0 | npm package `@mlc-ai/web-llm` |
 | | [loglevel](https://github.com/pimterry/loglevel), bundled in WebLLM | MIT | |
 | `unzstd.js` | [zstddec](https://github.com/donmccurdy/zstddec) | MIT AND BSD-3-Clause | npm |
-| `vmworker.js`, `v86.wasm` | [v86](https://github.com/copy/v86), the fork [jkroepke/v86](https://github.com/jkroepke/v86) | BSD-2-Clause | the commit of branch `dist` in `web/package.json`; the source is on `master` of the fork |
-| | Berkeley SoftFloat 3e and the Zstandard decoder, inside `v86.wasm` | BSD-3-Clause | `lib/` of v86 |
-| | [fzstd](https://github.com/101arrowz/fzstd) | MIT | npm |
-| `vm/vmlinux` | Linux, the kernel of the pods | GPL-2.0 WITH Linux-syscall-note | [below](#linux-kernel-source) |
-| `vmstate.bin` | the memory of the pod VM, booted: Linux and `vm/init` | GPL-2.0 (Linux), MIT (init) | [below](#linux-kernel-source) |
-| `jit.bin` | WebAssembly that v86 compiled from the code of that Linux kernel | GPL-2.0 WITH Linux-syscall-note | [below](#linux-kernel-source); made by `web/jit.mjs` |
-| `vm/init` | PID 1 of the pod VM (`vm/init/init.c`), statically linked with musl and compiler-rt of Zig | MIT | this repository; musl and compiler-rt come with the Zig version of `vm/Dockerfile` |
+| `vmworker.js` | [fzstd](https://github.com/101arrowz/fzstd) | MIT | npm |
+| | TCP/IP and HTTP of the pod network (`wasmkernel/host/tcpip.mjs`, `http.mjs`), made from the network adapter of [v86](https://github.com/copy/v86) | BSD-2-Clause | this repository |
+| `vm/vmlinux.wasm` | Linux compiled to WebAssembly, the kernel of the pods | GPL-2.0 WITH Linux-syscall-note | [below](#linux-kernel-source) |
+| `vm/a64-cpu.wasm` | the CPU of the pods (`wasmkernel/cpu`) with `core` and `compiler_builtins` of Rust | MIT | this repository; [rust-lang/rust](https://github.com/rust-lang/rust), the version of `wasmkernel/Dockerfile` |
+| `vm/init` | PID 1 of the pod VM (`wasmkernel/init/init.c`), statically linked with musl and compiler-rt of Zig | MIT | this repository; musl and compiler-rt come with the Zig version of `wasmkernel/Dockerfile` |
 
 `vm/licenses/` holds the license of the kernel (`linux.txt`) and its version
 (`linux-version.txt`).
 
 ## Linux kernel source
 
-`vm/vmlinux`, the kernel in `vmstate.bin` and `jit.bin` are Linux with the
-changes of Tabernetes, built and released by
-[`jkroepke/linux`](https://github.com/jkroepke/linux). The complete source is
-the tag of that release, which `vm/licenses/linux-version.txt` names
-(without the `v`) and `vm/Dockerfile` pins:
+`vm/vmlinux.wasm` is Linux with the changes of Tabernetes, built and
+released by [`jkroepke/linux`](https://github.com/jkroepke/linux). The
+complete source is the tag of the release, which `vm/licenses/linux-version.txt`
+names (without the `v`) and `wasmkernel/Dockerfile` pins:
 
 - `https://github.com/jkroepke/linux/tree/<tag>`, or as an archive
   `https://github.com/jkroepke/linux/archive/refs/tags/<tag>.tar.gz`;
 - it holds upstream Linux, the changes as commits, and in `tabernetes/` the
-  configuration, the function order and the `Dockerfile` that builds it.
+  configuration and the `Dockerfile` that builds it.
 
 ## Node image
 

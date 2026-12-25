@@ -20,7 +20,7 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-// A pod on the tab node. A container image runs in v86 (v86.go): the VM is
+// A pod on the tab node. A container image runs in a VM (vm.go): it is
 // the sandbox of the pod, and its init starts the containers on command, as
 // the kubelet asks containerd: the init containers one after the other (a
 // sidecar, an init container with restartPolicy Always, keeps running), then
@@ -242,6 +242,15 @@ func (tp *tabPod) run() {
 		msg := fmt.Sprintf("the tab node runs no containers, only images that run in the browser: "+webllmRepo+"<model> (not %q)", c.spec.Image)
 		c.event(corev1.EventTypeWarning, "Failed", msg)
 		tp.setWaiting(c, "ErrImagePull", msg)
+		return
+	}
+	if why := tp.n.vmUnsupported(); why != "" {
+		// as the kubelet reports a container runtime that starts no sandbox
+		msg := "Failed to create pod sandbox: " + why
+		tp.event(corev1.EventTypeWarning, "FailedCreatePodSandBox", msg)
+		for _, c := range tp.ctrs {
+			tp.setWaiting(c, "CreatePodSandboxError", msg)
+		}
 		return
 	}
 	tp.runVM()

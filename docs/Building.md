@@ -1,11 +1,13 @@
 # Building
 
-The tasks live in `mise.toml`. mise installs Go and Node.js. The VM for
-container images needs Docker.
+The tasks live in `mise.toml`. mise installs Go and Node.js. The kernel and
+the CPU of the pods need Docker.
 
 ```bash
 mise run build       # everything into dist/
-mise run test        # etcd shim tests, shell tests, VM init tests, go vet of the agent
+mise run test        # etcd shim tests, shell tests, go vet of the agent
+mise run wasmkernel  # the kernel, the CPU and init of the pods (Docker)
+mise run test-wasmkernel  # their tests in Node.js
 mise run lint        # ESLint, and tsc for the types of the npm package
 mise run dist        # dist/ packed into .build/tabernetes.tar.gz, the asset of a release
 mise run npm         # the npm package with dist/ as its assets, .build/jkroepke-tabernetes-<version>.tgz
@@ -22,13 +24,13 @@ flowchart LR
   patch --> go["go build GOOS=js GOARCH=wasm"]
   go --> snap["k8s/snapshot.mjs:<br/>heap snapshot + seed"]
   snap --> zst["tabernetes.wasm.zst"]
-  vmd["vm/Dockerfile"] --> vm["vmlinux, init"]
   web["web/ (esbuild)"] --> js["tabernetes.js, workers"]
-  vm --> jit["web/jit.mjs:<br/>vmstate.bin, jit.bin"]
+  linux["jkroepke/linux:<br/>release of the kernel"] --> wkd
+  cpu["wasmkernel/cpu (Rust),<br/>wasmkernel/init (C)"] --> wkd["wasmkernel/Dockerfile"]
+  wkd --> wk["vm/: vmlinux.wasm,<br/>a64-cpu.wasm, init"]
   zst --> dist[("dist/")]
   js --> dist
-  vm --> dist
-  jit --> dist
+  wk --> dist
 ```
 
 ## Patches

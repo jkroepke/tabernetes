@@ -4,7 +4,7 @@
 flowchart LR
   subgraph tab["Browser tab"]
     term["Terminal (xterm.js)"]
-    pods["Pod workers (v86)"]
+    pods["Pod workers<br/>(Linux in Wasm)"]
     rtc["WebRTC"]
   end
 
@@ -62,8 +62,8 @@ connections to real nodes.
   POSIX shell interpreter in Go, compiled into the same binary. See
   [Terminal](Terminal).
 - **Tab nodes.** Every tab is a node with a small kubelet in the Wasm, like a
-  [Virtual Kubelet](https://virtual-kubelet.io/). Pods run in
-  [v86](https://github.com/copy/v86) (see [Pods in v86](Pods)) or, for
+  [Virtual Kubelet](https://virtual-kubelet.io/). Pods run on a Linux kernel
+  that is compiled to WebAssembly (see [Pods in the tab](Pods)) or, for
   language models, on WebGPU (see [Language models](Language%20Models)).
 - **Real nodes.** A Docker container with kubelet, containerd and kube-proxy
   joins over WebRTC (see [Joining nodes](Joining%20Nodes)).
@@ -76,16 +76,16 @@ connections to real nodes.
 sequenceDiagram
   participant T as Tab
   participant W as Shared worker (Go)
-  participant P as Pod worker (v86)
+  participant P as Pod worker (Linux)
   participant R as Registry mirror
 
   T->>W: command line
   W->>W: kubectl creates the pod, scheduler binds it to tab-N
   W->>T: start a pod worker
-  T->>P: start message (v86.wasm module, kernel JIT modules)
-  P->>P: restore the saved VM state
-  P->>R: pull the linux/386 image (layers to OPFS)
-  P->>P: init mounts the image over 9p
+  T->>P: start message (kernel and CPU as compiled modules)
+  P->>P: boot the kernel (the first pod: it waits already)
+  P->>R: pull the linux/arm64 image (layers to OPFS)
+  P->>P: init mounts the image (tabfs)
   W->>P: start 0 (through the tab)
   P-->>W: started 0
   W->>W: pod status Running

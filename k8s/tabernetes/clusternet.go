@@ -22,9 +22,9 @@ import (
 )
 
 // The cluster network of the pods on the tab nodes. A pod VM has no
-// network of its own: the network adapter of v86 ends TCP in JavaScript.
+// network of its own: its network card ends TCP in JavaScript.
 // vmworker.js hands the connections that a pod opens to a pod IP or a
-// ClusterIP to Go (v86Pod.outbound), and its DNS queries (v86Pod.resolve).
+// ClusterIP to Go (vmPod.outbound), and its DNS queries (vmPod.resolve).
 // Go plays kube-proxy and CoreDNS for them:
 //
 //   - a ClusterIP goes to a ready endpoint of the Service, at random, as
@@ -251,7 +251,7 @@ func dialEndpoint(ctx context.Context, src string, e endpoint, port int) (net.Co
 		src = ""
 	}
 	if wl := tabWorkloadByIP(e.ip); wl != nil {
-		if v, ok := wl.(*v86Pod); ok {
+		if v, ok := wl.(*vmPod); ok {
 			return v.dialFrom(int32(port), src)
 		}
 		return wl.dial(int32(port))
@@ -298,7 +298,7 @@ func (tp *tabPod) hostsFile() string {
 }
 
 // resolvConf is /etc/resolv.conf of the pod, as the kubelet writes it for its
-// DNS policy. Default is the name server of the network adapter of v86 (the
+// DNS policy. Default is the name server of the network card of the VM (the
 // gateway), which answers every name with the address that fetch() takes.
 func (tp *tabPod) resolvConf() string {
 	var servers, searches, options []string
@@ -505,8 +505,8 @@ func (c *clusterCache) lookup(q dnsmessage.Question) (dnsmessage.RCode, []dnsmes
 			if q.Type == dnsmessage.TypeA {
 				// The stub resolvers of glibc and musl do not ask again for
 				// the target. A Service is answered here (one step, so a
-				// loop of ExternalNames ends), any other name as the
-				// network adapter of v86 does.
+				// loop of ExternalNames ends), any other name as
+				// lookupExternal does.
 				if !strings.HasSuffix(target, zone+".") {
 					ans = append(ans, rrA(target, fetchAdapterIP))
 				} else if t := strings.Split(strings.TrimSuffix(target, zone+"."), "."); len(t) == 3 && t[2] == "svc" {
@@ -563,13 +563,12 @@ func (c *clusterCache) lookup(q dnsmessage.Question) (dnsmessage.RCode, []dnsmes
 }
 
 // lookupExternal answers a name outside the cluster domain. There is no
-// upstream name server: like the network adapter of v86, an A record of
-// fetchAdapterIP stands for every name, and HTTP to it goes out through
-// fetch() with the name in the Host header. But a name that a pod meant
-// relative to its search domains (db-0.db, web.default, kubernetes.default,
-// a single label) does not exist, as with a real upstream: the resolver then
-// tries the search domains, as busybox nslookup and resolvers with a small
-// ndots do.
+// upstream name server: an A record of fetchAdapterIP stands for every name,
+// and HTTP to it goes out through fetch() with the name in the Host header.
+// But a name that a pod meant relative to its search domains (db-0.db,
+// web.default, kubernetes.default, a single label) does not exist, as with a
+// real upstream: the resolver then tries the search domains, as busybox
+// nslookup and resolvers with a small ndots do.
 func (c *clusterCache) lookupExternal(q dnsmessage.Question, fqdn, name string) (dnsmessage.RCode, []dnsmessage.Resource, []dnsmessage.Resource) {
 	labels := strings.Split(name, ".")
 	last := labels[len(labels)-1]
@@ -657,6 +656,6 @@ func (c *clusterCache) lookupPTR(q dnsmessage.Question, fqdn, rev string) (dnsme
 	return dnsmessage.RCodeSuccess, []dnsmessage.Resource{rrName(fqdn, dnsmessage.TypePTR, target)}, nil
 }
 
-// fetchAdapterIP is what the network adapter of v86 answers for every name
-// (dns_method "static"): HTTP to it goes out through fetch().
+// fetchAdapterIP is the address of every name outside the cluster: HTTP to it
+// goes out through fetch() (wasmkernel/host/http.mjs).
 const fetchAdapterIP = "192.168.87.1"

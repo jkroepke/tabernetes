@@ -12,11 +12,9 @@ const attrs = {
   gpuWorker: d.gpuWorker,
   cluster: d.cluster,
   vmWorker: d.vmWorker,
-  vmWasm: d.vmWasm,
   vmKernel: d.vmKernel,
+  vmCPU: d.vmCpu,
   vmInit: d.vmInit,
-  vmJit: d.vmJit,
-  vmState: d.vmState,
 };
 const url = (name) => attrs[name] && new URL(attrs[name], location.href).href;
 start(el, {

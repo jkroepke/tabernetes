@@ -1,18 +1,18 @@
 ---
 name: tabernetes-maintenance
-description: "Run the maintenance routine of Tabernetes: Renovate PRs, Kubernetes and kernel bumps, rebase of the v86 fork, tests, measurements, PRs and merges."
+description: "Run the maintenance routine of Tabernetes: Renovate PRs, Kubernetes and pod kernel bumps, tests, measurements, PRs and merges."
 ---
 
 # Tabernetes maintenance
 
-Repositories: `jkroepke/tabernetes` (product), `jkroepke/v86` (emulator fork) and `jkroepke/linux` (kernel fork). Tabernetes pins a build of both forks. Read `AGENTS.md` and `CONTRIBUTING.md` of `tabernetes` and `v86` and `tabernetes/README.md` of the kernel branch first.
+Repositories: `jkroepke/tabernetes` (product) and `jkroepke/linux` (the kernel of the pods, a fork; Tabernetes pins a release of it). Read `AGENTS.md`, `CONTRIBUTING.md` and `wasmkernel/README.md` of `tabernetes` and `tabernetes/README.md` of the kernel branch first.
 
 ## Rules
 
 - Set the Git user to the maintainer before the first commit and use `git commit -s`. No AI trailers or agent names in commit messages.
 - PR titles start with `feat`, `fix`, `chore` or `docs`. The PR description discloses AI use in one sentence.
 - The maintainer decides who merges. Merge only when CI is green. Ask before a force push.
-- Make one change at a time, in this order: dependencies, kernel, v86. Measure each against the state before it.
+- Make one change at a time, in this order: dependencies, kernel, CPU. Measure each against the state before it.
 
 ## 1. Take stock
 
@@ -31,26 +31,20 @@ Repositories: `jkroepke/tabernetes` (product), `jkroepke/v86` (emulator fork) an
 
 ## 3. Pod kernel
 
-The kernel is built and released in `jkroepke/linux`, branch `tabernetes/<series>-x86`. That repository has no scheduled job on purpose: this routine merges the stable releases.
+The kernel is Linux compiled to WebAssembly (`arch/wasm`), built and released in `jkroepke/linux`, branch `tabernetes/<series>-wasm`. That repository has no scheduled job on purpose: this routine merges the stable releases. The branches with `-x86` are the kernels of older releases of Tabernetes: leave them and their tags as they are.
 
-1. Clone the branch (`git clone --depth 1 -b tabernetes/7.4-x86 https://github.com/jkroepke/linux`), set the Git user and run `tabernetes/merge-stable.sh`. It merges the newest stable release of the series, or says that the branch has it. If it reports conflicts, merge by hand.
-2. Push the branch. The push builds the kernel and releases it as `v<version>-tabernetes-x86.<n>` in about 7 minutes. The build fails when the function order is stale. Never delete or move a tag there: it is the GPL source of a kernel that we shipped.
-3. Put the version and the sha256 of the new `kernel.tar.gz` (`SHA256SUMS` of the release) into `vm/Dockerfile`, or take the PR of Renovate if there is one. CI runs the boot test.
-4. For a new minor (7.5), make a new branch as `tabernetes/README.md` there describes, and renew the function order (`tabernetes/kernel-order.md` there). Then update the version in `docs/` and `AGENTS.md`.
-5. Compare the old and the new kernel with `tools/pod-bench` of `v86` (nginx, goapp, glibc).
-6. To build a kernel in a sandbox, start dockerd by hand; it takes about 10 minutes on 4 cores.
+1. Clone the branch (`git clone --depth 1 -b tabernetes/7.4-wasm https://github.com/jkroepke/linux`), set the Git user and run `tabernetes/merge-stable.sh`: it merges the newest stable release of the series. A merge that touches what `arch/wasm`, `fs/tabfs` or the few changed files outside of them replace needs work by hand: `git diff v7.4..HEAD --stat` lists them.
+2. Build it before the push (`tabernetes/README.md` there), put `vmlinux.wasm` into `wasmkernel/dist/` and run the tests of `mise run test-wasmkernel`.
+3. Push the branch. Every push of a changed kernel makes a release, `v<version>-tabernetes-wasm.<n>`, so collect the changes first. Never delete or move a tag there: it is the GPL source of a kernel that we shipped.
+4. Put the version and the sha256 of the new `kernel.tar.gz` (`SHA256SUMS` of the release) into `wasmkernel/Dockerfile`, or take the PR of Renovate if there is one.
+5. For a new minor (7.5), make a new branch from its tag and take our commits over. Then update the version in `docs/` and `AGENTS.md`.
+6. Run the checks of the real page in Chromium and Firefox (`wasmkernel/test/browser/check.cjs`), and compare the first pod of the old and the new build with `firstpod.cjs`, several rounds in turns.
 
-## 4. Rebase the v86 fork on copy/v86
+## 4. CPU of the pods
 
-1. Run `git fetch --unshallow origin` if the clone is shallow, otherwise there is no merge base. Fetch `master` of `https://github.com/copy/v86`.
-2. Build a release of the current `master` first and copy `build/v86.wasm` and `build/libv86.mjs` aside: this is the baseline. A worktree of the old `master` tells old failures from new ones.
-3. Rebase on a work branch, not on `master`. Check the result with `git range-diff`: only commits with conflicts should differ.
-4. Install `rustup target add wasm32-unknown-unknown`, `nasm`, `gdb`, `gcc-multilib` and `wabt`. The tests need disk images in `images/`; do not commit them.
-5. Run `nasmtests`, `nasmtests-force-jit`, `rust-test`, `kvm-unit-test`, `jitpagingtests`, `expect-tests`, `tests/api` and `tests/devices`.
-6. Run every failure on the old `master` as well. Known without a rebase (2026-12-24): `expect-tests` with SIMD (old libwabt), `while-do` and `xor8`, `tests/api/floppy.js` (`RegExp.escape` is missing in Node.js 22). If upstream changed the code generator on purpose, accept the new expected files (`--accept-all`) in a commit of their own.
-7. Compare old and new with pod-bench: at least 8 rounds of nginx, with the order flipped every round. A fixed order once showed a 15 % slowdown that did not exist. Check `IDLE_MS` too.
-8. Moving `master` to the rebased branch is a force push: ask first, push the old `master` to `backup/master-<date>`, and use `--force-with-lease`.
-9. From a clean checkout of the new `master`, run `tools/dist.sh --push`. Then set the new commit of `dist` in `web/package.json`, run `npm install` in `web/` and open a PR. The saved VM states are keyed by the v86 version, so nothing else has to change.
+1. Bump Rust in `wasmkernel/Dockerfile`. The JIT is sensitive to the compiler: compare `wasmkernel/cpu/test/bench.mjs` and `test/pod-bench.mjs` before and after.
+2. Run `node wasmkernel/cpu/test/difftest.mjs` against `qemu-aarch64` with a new seed, also with `--jit force`.
+3. A new version of V8 or SpiderMonkey can change the numbers behind the thresholds of the JIT (`DEFAULT_THRESHOLD` in `cpu/src/jit.rs`). Measure in a new browser per run: V8 shares compiled code inside a process.
 
 ## 5. Finish
 

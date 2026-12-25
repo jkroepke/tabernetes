@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: MIT
+// Tests of the AArch64 CPU with a tiny kernel in JavaScript: node --test test/
+// Needs ../dist/a64-cpu.wasm (../build.sh) and test/bin (test/build.sh).
+import fs from "node:fs";
+import path from "node:path";
+import assert from "node:assert";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import { loadCPU, Kernel, runProgram, EV } from "./a64user.mjs";
+
+const dir = import.meta.dirname;
+const wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm");
+const elf = new Uint8Array(fs.readFileSync(path.join(dir, "bin/prog")));
+const busybox = new Uint8Array(fs.readFileSync(process.env.BUSYBOX || path.join(dir, "bin/busybox")));
+const boot = async (opts) => { const cpu = await loadCPU(wasm, 128 << 20, opts); return { cpu, k: new Kernel(cpu) }; };
+const h = (v) => BigInt.asUintN(64, BigInt(v)).toString(16).padStart(16, "0");
+
+test("system calls, demand paging, brk", async () => {
+  const { k } = await boot();
+  const r = runProgram(k, elf, ["prog", "hello"]);
+  assert.equal(r.r, "exit"); assert.equal(r.status, 0);
+  assert.equal(r.out, `hello from user mode\npid=${h(100)}\nbrk=${h(1)}\nsum=${h(0x7f80)}\n`);
+  assert(k.stats.faults >= 256);
+});
+
+test("precise faults, undefined instructions, alignment", async () => {
+  const { k, cpu } = await boot();
+  const seen = [];
+  const task = k.exec(elf, ["prog", "fault"]);
+  const x = (n) => k.reg(task, n);
+  k.out = "";
+  k.onSignal = (t, sig, addr) => {
+    seen.push({ sig, addr, pc: k.pc(t), access: cpu.dv.getUint32(cpu.info + 4, true), insn: cpu.dv.getUint32(cpu.info + 16, true),
+      x1: x(1), x2: x(2), x3: x(3), x30: x(30), lo: x(9), hi: x(10), ro: x(11), cross: k.copyIn(t.space, Number(x(10)) - 8, 8).join() });
+    k.setPc(t, x(19));
+    return true;
+  };
+  assert.equal(k.run(task), "exit");
+  assert.equal(k.out, `ran=${h(0)}\nlo=${h(1)}\nfaults done\n`);
+  const { lo, hi, ro } = seen[0];
+  const want = [
+    { sig: 11, addr: 0x10, access: 0 },
+    { sig: 11, addr: Number(ro) + 8, access: 1 },
+    { sig: 11, addr: Number(hi), access: 0, x1: hi - 8n, x2: 2n, x3: 3n },
+    { sig: 11, addr: Number(lo) - 8, access: 1, x1: lo, x2: 5n },
+    { sig: 11, addr: Number(hi), access: 1, cross: "0,0,0,0,0,0,0,0" },
+    { sig: 4, insn: 0 },
+    { sig: 5, insn: 0xd42000a0 },
+    { sig: 7, addr: Number(lo) + 1 },
+    { sig: 11, addr: 0x4000, access: 2, pc: 0x4000 },
+    { sig: 7 },
+    { sig: 11, addr: Number(hi), access: 0, x1: hi - 16n },
+    { sig: 11, addr: Number(ro), access: 1 },
+    { sig: 4 }, { sig: 4 },
+    { sig: 11, addr: Number(hi), access: 1 },
+  ];
+  assert.equal(seen.length, want.length);
+  want.forEach((w, i) => { for (const key in w) assert.equal(seen[i][key], w[key], `fault ${i}: ${key}`); });
+  assert.equal(seen[9].addr, seen[9].pc); assert.equal(seen[9].pc & 3, 2);
+});
+
+test("exclusives and atomics", async () => {
+  const { k } = await boot();
+  const r = runProgram(k, elf, ["prog", "atomic"]);
+  assert.equal(r.out, `ldxr=${h(0xbbd)}\nretries=${h(0)}\nstxr=${h(1)}\nclrex=${h(1)}\nldadd=${h(0xb31cb4fe)}\ncas=${h(0x2dde7d)}\ncasfail=${h(0x12d15)}\nsmax=${h(0x12d15)}\ncasp=${h(0x3fc)}\n`);
+});
+
+test("code that changes: IC IVAU and a new mapping", async () => {
+  const { k } = await boot();
+  const r = runProgram(k, elf, ["prog", "code"]);
+  assert.equal(r.out, [1, 2, 3, 4].map((n, i) => `${"abcd"[i]}=${h(n * 300000)}\n`).join(""));
+});
+
+test("CRC32 and AdvSIMD that a module leaves to the code of the interpreter", async () => {
+  const out = [];
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k } = await boot(opts);
+    out.push(runProgram(k, elf, ["prog", "helper"]).out);
+  }
+  assert.match(out[0], /^bad=0{16}\nhelper=[0-9a-f]{16}\n$/);
+  assert.equal(out[1], out[0]); assert.equal(out[2], out[0]);
+});
+
+test("accesses that the JIT checks as a group, across the end of a page", async () => {
+  const out = [];
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k } = await boot(opts);
+    out.push(runProgram(k, elf, ["prog", "group"]).out);
+  }
+  assert.match(out[0], /^bad=0{16}\ngroup=[0-9a-f]{16}\n$/);
+  assert.equal(out[1], out[0]); assert.equal(out[2], out[0]);
+});
+
+test("small functions that are compiled in the place of their call", async () => {
+  const out = [];
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k, cpu } = await boot(opts);
+    out.push(runProgram(k, elf, ["prog", "leaf"]).out);
+    if (opts.threshold) assert(cpu.x.a64_jit_stat(10) >= 8, `${cpu.x.a64_jit_stat(10)} calls compiled as their target`);
+  }
+  assert.match(out[0], /^leaf=[0-9a-f]{16}\n$/);
+  assert.equal(out[1], out[0]); assert.equal(out[2], out[0]);
+});
+
+test("floating point basics", async () => {
+  const { k } = await boot();
+  const r = runProgram(k, elf, ["prog", "fp"]);
+  assert.equal(r.out, `add=0005af3107a40000\ndiv=00354a6ba7a18000\nfma=00000c9f2c9cd046\nsqrt=000459e622fff165\ncvt=0000000000000000\nnan=7ff8000000000000\ncmp=0000000000000005\n`);
+});
+
+test("results as on qemu-aarch64", async () => {
+  const { k } = await boot();
+  assert.equal(runProgram(k, elf, ["prog", "mix", "20000", "7"]).out, "mix=8daeb883672882c4\n");
+  assert.equal(runProgram(k, elf, ["prog", "work", "100000", "7"]).out, "work=01cba3a5c276d96d\n");
+});
+
+test("two tasks that take turns give the results of one task alone", async () => {
+  const { k } = await boot();
+  const alone = [runProgram(k, elf, ["prog", "mix", "20000", "5"]).out, runProgram(k, elf, ["prog", "mix", "30000", "9"]).out];
+  const a = k.exec(elf, ["prog", "mix", "20000", "5"]), b = k.exec(elf, ["prog", "mix", "30000", "9"]);
+  const outs = ["", ""]; let live = [a, b], switches = 0;
+  while (live.length) {
+    for (const t of live.slice()) {
+      k.out = "";
+      const r = k.run(t, 20_000, 1);
+      outs[t === a ? 0 : 1] += k.out;
+      if (r === "exit") live = live.filter((x) => x !== t);
+      else { assert.equal(r, "budget"); switches++; }
+    }
+  }
+  assert.deepEqual(outs, alone);
+  assert(switches > 50);
+});
+
+test("pending ends a run, a budget is kept, single step", async () => {
+  const { k, cpu } = await boot();
+  const t = k.exec(elf, ["prog", "work", "1000000", "1"]);
+  cpu.x.a64_set_space(t.space.pgd, t.space.asid); k.current = t;
+  // into the loop
+  assert.equal(k.run(t, 50_000, 1), "budget");
+  cpu.u32[cpu.info >> 2] = 1;
+  assert.equal(cpu.x.a64_run(t.regs, 100_000, 0), EV.PENDING);
+  cpu.u32[cpu.info >> 2] = 0;
+  const i0 = cpu.icount;
+  assert.equal(cpu.x.a64_run(t.regs, 10_000, 0), EV.BUDGET);
+  const ran = cpu.icount - i0;
+  assert(ran >= 10_000 && ran < 10_100, `ran ${ran}`);
+  for (let i = 0; i < 200; i++) {
+    const pc = k.pc(t), i1 = cpu.icount;
+    assert.equal(cpu.x.a64_run(t.regs, 10_000, 1), EV.STEP);
+    assert.equal(cpu.icount - i1, 1);
+    assert.notEqual(k.pc(t), pc);
+  }
+  k.out = "";
+  assert.equal(k.run(t), "exit");
+  assert.equal(k.out, runProgram(k, elf, ["prog", "work", "1000000", "1"]).out);
+});
+
+test("calls and returns of modules: deep, to another place, through a jump", async () => {
+  const calls = new Uint8Array(fs.readFileSync(path.join(dir, "bin/calls")));
+  const res = [];
+  for (const [jit, threshold] of [[false, 0], [true, 0], [true, 20], [true, 1000]]) {
+    const { k, cpu } = await boot({ jit });
+    if (threshold) cpu.x.a64_jit_config(1, threshold);
+    const r = runProgram(k, calls, ["calls"]);
+    assert.equal(r.r, "exit"); assert.equal(r.status, 15174000 % 128);
+    res.push(r.instructions);
+    if (jit) assert(cpu.modules >= (threshold ? 3 : 1), `${cpu.modules} modules`);
+  }
+  assert.deepEqual(res, [res[0], res[0], res[0], res[0]]);
+});
+
+test("busybox (Alpine, static, musl)", async () => {
+  const { k } = await boot();
+  k.files.set("/bin/busybox", busybox);
+  k.files.set("/data", new Uint8Array(100000).map((_, i) => (i * 7 + (i >> 8)) & 255));
+  const bb = (...argv) => { const r = runProgram(k, busybox, argv); assert.equal(r.r, "exit", r.killed); return r.out; };
+  assert.equal(bb("echo", "hello", "world"), "hello world\n");
+  assert.equal(bb("sh", "-c", "i=0; while [ $i -lt 2000 ]; do i=$((i+1)); done; echo $i"), "2000\n");
+  assert.equal(bb("sha256sum", "/data"), "eb7ef7dfed5b0b4c4b3e6f9d1b89b5b9d7e3d0a5c2ba1f0ef1bd9f8e7a4c0c10  /data\n".replace(/^\S+/, createHash("sha256").update(k.files.get("/data")).digest("hex")));
+  assert.equal(bb("md5sum", "/data"), createHash("md5").update(k.files.get("/data")).digest("hex") + "  /data\n");
+  assert.equal(bb("awk", 'BEGIN { x=0; for (i=1;i<=1000;i++) x+=sqrt(i)/3.7; printf "%.6f %e %d\\n", x, x*1e10, x }'), "5702.015105 5.702015e+13 5702\n");
+  assert.equal(bb("printf", "%f %5.2f %s\\n", "3.14159", "2.5", "hi"), "3.141590  2.50 hi\n");
+  assert.equal(bb("sh", "-c", "echo $((12345678 * 87654321 / 1234 % 100000)) $((1 << 40))"), "33528 1099511627776\n");
+  const gz = (() => { const r = runProgram(k, busybox, ["gzip", "-c", "/data"]); return Buffer.concat(r.task ? k.outBytes : []); })();
+  assert.deepEqual(new Uint8Array((await import("node:zlib")).gunzipSync(gz)), k.files.get("/data"));
+});
+
+// The interpreter has kinds of its own for the usual forms of frequent instructions and for
+// pairs of them. A single step has none of that, and difftest checks its instructions.
+test("random code gives the state of a single step", async () => {
+  let seed = 11;
+  const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return Math.floor((seed >>> 8) / 2 ** 24 * n); };
+  const pick = (a) => a[rnd(a.length)];
+  const r = () => rnd(12) ? rnd(16) : 31;                      // x0-x15, and XZR or SP
+  const base = () => 20 + rnd(4), sf = () => (rnd(3) ? 1 : 0) * 2 ** 31, lsl = () => rnd(3) ? 0 : rnd(3) << 22 | rnd(32) << 10;
+  const three = (op) => sf() + (op | r() << 16 | r() << 5 | r());
+  // a jump over one to three of the steps below
+  const jump = (bit, op) => ({ op, bit, over: 1 + rnd(3) });
+  const make = [
+    () => sf() + (0x2a0003e0 | r() << 16 | r()), () => sf() + (0x2a0003e0 | r() << 16 | r()),            // mov
+    () => three(pick([0x0b000000, 0x2b000000, 0x4b000000, 0x6b000000]) | lsl()),                         // add, adds, sub, subs
+    () => sf() + (0x6b00001f | lsl() | r() << 16 | r() << 5),                                            // cmp
+    () => sf() + (0x7100001f | rnd(4096) << 10 | (rnd(9) ? 0 : 1 << 22) | r() << 5),                     // cmp with an immediate value
+    () => sf() + (pick([0x11000000, 0x31000000, 0x51000000, 0x71000000]) | rnd(4096) << 10 | (rnd(5) ? 0 : 1 << 22) | r() << 5 | r()),
+    () => three(pick([0x0a000000, 0x0a200000, 0x2a000000, 0x4a000000, 0x6a000000, 0x6a200000]) | lsl()),
+    () => pick([0x12000000, 0x32000000, 0x72000000]) + (rnd(32) << 16 | rnd(31) << 10 | r() << 5 | r()),
+    () => pick([0x92400000, 0xb2400000, 0xf2400000]) + (rnd(64) << 16 | rnd(63) << 10 | r() << 5 | r()),
+    () => sf() + (0x52800000 | rnd(2) << 21 | rnd(65536) << 5 | r()),
+    () => 0xd3400000 + (rnd(64) << 16 | rnd(64) << 10 | r() << 5 | r()),
+    () => pick([0xd503201f, 0xdac00c00 + (r() << 5 | r()), 0x90000000 + (rnd(4) << 5 | r())]),            // nop, rev, adrp
+    () => sf() + (pick([0x7a400000, 0x7a400800]) | r() << 16 | rnd(16) << 12 | r() << 5 | rnd(16)),
+    () => pick([0xf9400000, 0xf9000000, 0xb9400000, 0xb9000000, 0x79400000, 0x39400000]) + (rnd(64) << 10 | base() << 5 | r()),
+    () => pick([0xf8400000, 0xad400000, 0xad000000]) + (rnd(8) << 15 | rnd(8) << 10 & 0x7000 | base() << 5 | rnd(16)), // ldur, ldp and stp of q
+    () => pick([0xf9400000, 0xb9400000]) + (rnd(64) << 10 | base() << 5 | r()),
+    () => pick([0xf8606800, 0x38606800]) + (24 << 16 | base() << 5 | r()),                                // with a register offset
+    () => { const a = rnd(16); return pick([0xa9400000, 0xa9000000, 0xa8c00000, 0xa9800000]) + (rnd(8) << 15 | (a + 1) % 16 << 10 | base() << 5 | a); },
+    () => jump(5, 0x54000000 + rnd(16)), () => jump(5, 0x54000000 + rnd(2)),
+    () => jump(5, sf() + (pick([0x34000000, 0x35000000]) | r())),
+    () => jump(5, pick([0x36000000, 0x37000000]) + (rnd(32) << 19 | r())),
+    () => jump(0, pick([0x14000000, 0x94000000])),
+    () => [0x1000005e, pick([0xd65f03c0, 0xd61f03c0, 0xd63f03c0])],                       // adr x30; ret, br, blr
+  ];
+  const steps = Array.from({ length: 60000 }, () => [pick(make)()].flat()), at = [0];
+  for (const w of steps) at.push(at.at(-1) + w.length);
+  steps.forEach((w, j) => { if (w[0].op) w[0] = w[0].op + ((at[Math.min(j + 1 + w[0].over, steps.length)] - at[j]) << w[0].bit); });
+  const n = at.at(-1), code = new Uint32Array(n + 3), data = Uint8Array.from({ length: 1 << 18 }, () => rnd(256)), regs = Array.from({ length: 16 }, () => BigInt(rnd(2 ** 24)) << BigInt(rnd(40)));
+  // three rounds: subs x25, x25, 1; b.ne; svc
+  code.set([...steps.flat(), 0xf1000739, 0x54000001 | ((-(n + 1) & 0x7ffff) << 5), 0xd4000001]);
+  const states = [];
+  for (const step of [0, 1]) {
+    const { k, cpu } = await boot({ jit: false });
+    const t = k.exec(elf, ["prog", "hello"]);
+    t.space.map(0x100000, code.byteLength, 7, new Uint8Array(code.buffer));
+    t.space.map(0x800000, data.length, 3, data);
+    regs.forEach((v, j) => k.setReg(t, j, v));
+    for (let j = 0; j < 4; j++) k.setReg(t, 20 + j, BigInt(0x810000 + j * 0x8000));
+    k.setReg(t, 24, 0x120n); k.setReg(t, 25, 3n); k.setPc(t, 0x100000);
+    cpu.x.a64_set_space(t.space.pgd, t.space.asid);
+    let ev; const i0 = cpu.icount;
+    do {
+      ev = cpu.x.a64_run(t.regs, 1e6, step);
+      if (ev === EV.FAULT) assert(t.space.fault(Number(cpu.dv.getBigUint64(cpu.info + 8, true)), cpu.dv.getUint32(cpu.info + 4, true)));
+    } while (ev === EV.STEP || ev === EV.FAULT || ev === EV.BUDGET);
+    assert.equal(ev, EV.SYSCALL);
+    states.push({ pc: k.pc(t), n: cpu.icount - i0, pstate: cpu.dv.getUint32(t.regs + 264, true), regs: Array.from({ length: 32 }, (_, j) => h(k.reg(t, j))), data: createHash("sha256").update(k.copyIn(t.space, 0x800000, data.length)).digest("hex") });
+  }
+  assert(states[0].n > 100000);
+  assert.deepEqual(states[0], states[1]);
+});

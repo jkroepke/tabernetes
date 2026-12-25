@@ -1,0 +1,87 @@
+// The real page of tabernetes in headless Chromium, for check.cjs and firstpod.cjs:
+// page.mjs serves it. Needs playwright (NODE_PATH). FIREFOX=<path of firefox> takes a stock
+// Firefox instead, over WebDriver BiDi: needs puppeteer-core.
+
+/** a context with the calls that this file needs: those that playwright and puppeteer share */
+async function launch(profile) {
+  if (process.env.FIREFOX) {
+    const browser = await require("puppeteer-core").launch({
+      browser: "firefox", executablePath: process.env.FIREFOX, headless: true, userDataDir: profile,
+      extraPrefsFirefox: JSON.parse(process.env.FIREFOX_PREFS ?? "{}"), protocolTimeout: 600000,
+    });
+    return { page: (await browser.pages())[0] ?? await browser.newPage(), context: browser, close: () => browser.close() };
+  }
+  const { chromium } = require("playwright");
+  const browser = profile ? null : await chromium.launch();
+  const context = browser ? await browser.newContext() : await chromium.launchPersistentContext(profile, {});
+  return { page: context.pages()[0] ?? await context.newPage(), context, async close() { await context.close().catch(() => {}); await browser?.close(); } };
+}
+
+/**
+ * @param {object} o
+ * @param {string} [o.url] of page.mjs
+ * @param {string} [o.query] of the URL ("old": page.mjs)
+ * @param {string} [o.profile] a directory for a profile on disk (OPFS of an incognito context is in memory)
+ * @param {(text: string) => void} [o.log] console of the page and its workers
+ * @returns {Promise<object>} the tab: {page, sh(command), until(command, test), close()}; prompt: ms to the prompt
+ */
+async function openTab(o = {}) {
+  const url = `${o.url ?? "http://127.0.0.1:8079"}/${o.query ? "?" + o.query : ""}`;
+  const { page, context, close } = await launch(o.profile);
+  page.on("console", (m) => o.log?.(`[${m.type()}] ${m.text()}`));
+  page.on("pageerror", (e) => o.log?.(`[pageerror] ${e.message}`));
+  page.on("worker", (w) => w.on("console", (m) => o.log?.(`[worker ${m.type()}] ${m.text()}`)));
+  const t0 = Date.now();
+  await page.goto(url);
+  const ready = () => typeof globalThis.tabernetesTerminal?.capture === "function";
+  while (!await page.evaluate(ready)) {
+    if (Date.now() - t0 > 180000) throw new Error("no prompt after 3 minutes");
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  const tab = {
+    page, context, prompt: Date.now() - t0,
+    /** runs a command line in the shell of the terminal: {out, code} */
+    sh(command, timeout = 120000) {
+      let timer;
+      return Promise.race([
+        page.evaluate(async (c) => { let out = ""; const code = await globalThis.tabernetesTerminal.capture(c, (s) => { out += s; }); return { out, code }; }, command),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timeout: ${command}`)), timeout); }),
+      ]).finally(() => clearTimeout(timer));
+    },
+    /** repeats a command until test(result) holds; returns the last result (ok: it held) */
+    async until(command, test, ms = 90000, every = 500) {
+      const end = Date.now() + ms;
+      let r;
+      for (;;) {
+        r = await tab.sh(command).catch((e) => ({ out: String(e), code: -1 }));
+        if (test(r)) return { ...r, ok: true };
+        if (Date.now() > end) return { ...r, ok: false };
+        await new Promise((res) => setTimeout(res, every));
+      }
+    },
+    /** types into the terminal, as a person does */
+    type(text) { return page.evaluate((t) => globalThis.tabernetesTerminal.term.paste(t), text); },
+    /** the text of the terminal */
+    screen() {
+      return page.evaluate(() => {
+        const b = globalThis.tabernetesTerminal.term.buffer.active, lines = [];
+        for (let i = 0; i < b.length; i++) lines.push(b.getLine(i).translateToString(true));
+        return lines.join("\n").trimEnd();
+      });
+    },
+    /** waits until the terminal shows what test wants; returns its text */
+    async shows(test, ms = 30000) {
+      const end = Date.now() + ms;
+      for (;;) {
+        const text = await tab.screen();
+        if (test(text)) return text;
+        if (Date.now() > end) throw new Error(`the terminal shows: ${text.slice(-300)}`);
+        await new Promise((res) => setTimeout(res, 100));
+      }
+    },
+    close: () => close().catch(() => {}),
+  };
+  return tab;
+}
+
+module.exports = { openTab };

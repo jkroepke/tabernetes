@@ -6,7 +6,7 @@ The cluster survives a reload (`k8s/tabernetes/state.go`, `web/src/state.js`).
 flowchart LR
   cp["Control plane"] -- "snapshot of the etcd shim,<br/>PKI, tokens, kubeconfigs" --> idb[("IndexedDB")]
   root["/root of the terminal"] -- "one record per file" --> idb
-  pods["Pod workers"] -- "image layers, VM states,<br/>PersistentVolumes" --> opfs[("OPFS")]
+  pods["Pod workers"] -- "image layers,<br/>PersistentVolumes" --> opfs[("OPFS")]
   llm["llm pods"] -- "model weights" --> cache[("Cache Storage")]
 ```
 

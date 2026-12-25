@@ -47,13 +47,14 @@ jobs:
             .build/tabernetes.wasm.licenses
           key: wasm-${{ hashFiles('mise.toml', 'k8s/**') }}
 
-      # The kernel (a release of jkroepke/linux) and init for pods. The vm
-      # task rebuilds them (with docker) only when vm/ changed.
-      - name: Cache VM
+      # The kernel (a release of jkroepke/linux), the CPU and init of the pods.
+      # The wasmkernel task rebuilds them (with docker) only when their
+      # sources changed.
+      - name: Cache wasmkernel
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: dist/vm
-          key: vm-${{ hashFiles('vm/**') }}
+          path: wasmkernel/dist
+          key: wasmkernel-${{ hashFiles('wasmkernel/Dockerfile', 'wasmkernel/.dockerignore', 'wasmkernel/cpu/**', 'wasmkernel/init/**') }}
 
       - name: Build
         run: mise run "${TARGET}"
@@ -62,7 +63,7 @@ jobs:
           TARGET: ${{ steps.cache-wasm.outputs.cache-hit == 'true' && 'web' || 'build' }}
 
       # The control plane tests need the Kubernetes checkout, which is
-      # prepared when wasm is rebuilt. Web and VM tests also run on cache hits.
+      # prepared when wasm is rebuilt. The other tests also run on cache hits.
       - name: Test
         if: steps.cache-wasm.outputs.cache-hit != 'true'
         run: mise run test
@@ -70,9 +71,9 @@ jobs:
       - name: Web tests
         run: npm --prefix web test
 
-      - name: VM tests
-        if: steps.cache-wasm.outputs.cache-hit == 'true'
-        run: node --test vm/test/*.test.mjs
+      # On this arm64 runner the test programs come from its own gcc.
+      - name: Tests of the pod kernel
+        run: mise run test-wasmkernel
 
       - name: Pack
         run: mise run dist

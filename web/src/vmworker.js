@@ -1,33 +1,28 @@
 // The worker of a pod on a tab node that runs a container image (vm.js,
-// k8s/tabernetes/v86.go). It pulls the linux/386 variant of the image from
+// k8s/tabernetes/vm.go). It pulls the linux/arm64 variant of the image from
 // the registry mirror, unpacks the layers into the image store of the
-// browser (layers.js) and boots v86, an x86 emulator that compiles x86 code
-// to WebAssembly, with the merged layers as its root file system over 9p
-// (rootfs.js). The files stay outside the memory of the VM.
+// browser (layers.js) and boots the kernel of the pod (podvm.js) with the
+// merged layers as its root file system. The files stay outside the memory
+// of the VM.
 //
-// The VM boots while the image is pulled. init waits in an initramfs for the
-// pod (vm/init/init.c): the first VM of each memory size saves its state
-// there, and later ones restore it instead of booting (vmstate.js).
+// The VM boots while the image is pulled (~30 ms). init waits in an
+// initramfs for the pod (wasmkernel/init/init.c).
 //
 // Docker Hub sends no CORS headers, so the page cannot pull from it. The
 // mirror is a pull-through cache of Docker Hub that does. The unpacked
 // layers stay in the browser: a second pull finds the image "already present
 // on machine", in every tab and after a reload.
-import { V86 } from "v86";
-import { Tree, LayerStorage, modes, statRoot } from "./rootfs.js";
+import { PodVM } from "./podvm.js";
 import { openStore, imageFSCapacity } from "./layers.js";
 import { SHA256 } from "./sha256.js";
-import { initramfs } from "./initramfs.js";
-import { bootKernel } from "./kernelboot.js";
-import { buildID, loadState, saveState, dropState, parseState } from "./vmstate.js";
-import { importJIT } from "./jit.js";
 import { openVolume, saveVolume } from "./volumes.js";
+import { filesIndex, modes } from "../../wasmkernel/host/tabfs.mjs";
 
 const post = (m, transfer) => self.postMessage(m, transfer || []);
-const CACHE = "tabernetes-configs"; // the configs of the images, small JSON blobs
-// The layers were here before they moved to the image store.
-caches.delete("tabernetes-images").catch(() => {});
-const PLATFORM = { os: "linux", architecture: "386" };
+const CACHE = "tabernetes-images-arm64"; // the configs of the images, small JSON blobs
+// The images of older versions: linux/386, for an x86 emulator.
+for (const name of ["tabernetes-images", "tabernetes-configs"]) caches.delete(name).catch(() => {});
+const PLATFORM = { os: "linux", architecture: "arm64" };
 const INDEX_TYPES = ["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"];
 const MANIFEST_TYPES = ["application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"];
 // Layers that download at once, the default of containerd.
@@ -42,8 +37,7 @@ const SUBTLE_HASH_MAX = 64 * 2 ** 20;
 // MiB, of the VM of a pod: its memory limit, or 256 MiB without one. The
 // files of the image are not in it, only what the container runs and writes
 // to tmpfs, plus the page cache. Every pod has a worker and a wasm memory of
-// its own, but v86 gives a VM at most 2 GiB (less 128 KiB). The kernel uses
-// all of it (highmem, x86.config of jkroepke/linux), not only the first 896 MiB.
+// its own, which the browser backs with RAM only where the pod wrote.
 const MIN_MEMORY = 128, DEFAULT_MEMORY = 256, MAX_MEMORY = 2048;
 
 class PullError extends Error {}
@@ -110,7 +104,7 @@ class Pull {
   }
 
   // resolved returns what the last pull of this reference resolved it to:
-  // the image ID and the manifest of the linux/386 variant, or null.
+  // the image ID and the manifest of the linux/arm64 variant, or null.
   async resolved() {
     const c = await this.cache;
     const hit = c && (await c.match(this.refURL()).catch(() => null));
@@ -203,10 +197,8 @@ let store; // the image store (layers.js), once per worker
 // imagePullPolicy of the container: with IfNotPresent and Never, an image
 // that a pull of the same reference left complete is used without asking
 // the registry, as the kubelet does.
-// on.fetching() is called when something of the image is missing, and
-// on.layers() once the layers download (or when there is nothing to
-// download).
-async function pullImage(registry, image, policy, on) {
+// fetching() is called when something of the image is missing.
+async function pullImage(registry, image, policy, fetching) {
   const ref = parseRef(image);
   if (ref.domain !== "docker.io") {
     throw new PullError(`failed to resolve reference "${ref.name}": the tab node pulls from Docker Hub only (through the registry mirror of this page)`);
@@ -224,26 +216,26 @@ async function pullImage(registry, image, policy, on) {
   if (!registry) {
     throw new PullError(`failed to resolve reference "${ref.name}": no registry mirror: the page sets none for the tab nodes (Docker Hub sends no CORS headers)`);
   }
-  return pullFromRegistry(p, ref, on);
+  return pullFromRegistry(p, ref, fetching);
 }
 
 // pullFromRegistry resolves the reference at the registry and pulls what is
 // missing of the image.
-async function pullFromRegistry(p, ref, on) {
+async function pullFromRegistry(p, ref, fetching) {
   let { digest, json: m } = await p.manifest(ref.reference, [...INDEX_TYPES, ...MANIFEST_TYPES]);
   const imageID = `${ref.domain}/${ref.repo}@${digest}`;
-  let matched = false; // the manifest of linux/386 in an index
+  let matched = false; // the manifest of linux/arm64 in an index
   if (m.manifests) {
     const d = m.manifests.find((x) => x.platform?.os === PLATFORM.os && x.platform?.architecture === PLATFORM.architecture);
-    if (!d) throw new PullError(`failed to pull and unpack image "${ref.name}": no match for platform in manifest: not found (the tab node runs linux/386 images, ${ref.name} has ${[...new Set(m.manifests.map((x) => x.platform && `${x.platform.os}/${x.platform.architecture}`).filter((x) => x && !x.startsWith("unknown")))].join(", ")})`);
+    if (!d) throw new PullError(`failed to pull and unpack image "${ref.name}": no match for platform in manifest: not found (the tab node runs ${PLATFORM.os}/${PLATFORM.architecture} images, ${ref.name} has ${[...new Set(m.manifests.map((x) => x.platform && `${x.platform.os}/${x.platform.architecture}`).filter((x) => x && !x.startsWith("unknown")))].join(", ")})`);
     m = (await p.manifest(d.digest, MANIFEST_TYPES)).json;
     matched = true;
   } else if (m.config) {
-    // a single-platform image: it must be linux/386 itself
+    // a single-platform image: it must be linux/arm64 itself
   } else {
     throw new PullError(`failed to pull and unpack image "${ref.name}": unsupported manifest`);
   }
-  const img = await unpackImage(p, ref, imageID, m, { ...on, matched });
+  const img = await unpackImage(p, ref, imageID, m, { fetching, matched });
   await p.remember(imageID, m);
   return img;
 }
@@ -252,9 +244,9 @@ async function pullFromRegistry(p, ref, on) {
 const presentImage = (p, ref, imageID, m) => unpackImage(p, ref, imageID, m);
 
 // unpackImage fetches and unpacks what is missing of the image with the
-// manifest m. Without on.fetching, it returns null if something is missing.
-// matched tells that an index chose m for linux/386.
-async function unpackImage(p, ref, imageID, m, { fetching, layers: onLayers, matched = false } = {}) {
+// manifest m. Without fetching, it returns null if something is missing.
+// matched tells that an index chose m for linux/arm64.
+async function unpackImage(p, ref, imageID, m, { fetching, matched = false } = {}) {
   const size = m.layers.reduce((n, l) => n + (l.size || 0), 0) + (m.config.size || 0);
   await Promise.all(m.layers.map((l) => store.use(l.digest)));
   const indexes = await Promise.all(m.layers.map((l) => store.index(l.digest)));
@@ -271,12 +263,12 @@ async function unpackImage(p, ref, imageID, m, { fetching, layers: onLayers, mat
   const config = p.blob(m.config.digest).then((b) => {
     const c = JSON.parse(new TextDecoder().decode(b));
     if (c.architecture && c.architecture !== PLATFORM.architecture) {
-      throw new PullError(`failed to pull and unpack image "${ref.name}": no match for platform in manifest: not found (the tab node runs linux/386 images, this one is ${c.os}/${c.architecture})`);
+      throw new PullError(`failed to pull and unpack image "${ref.name}": no match for platform in manifest: not found (the tab node runs ${PLATFORM.os}/${PLATFORM.architecture} images, this one is ${c.os}/${c.architecture})`);
     }
     return c;
   });
   config.catch(() => {});
-  // A manifest that an index chose for linux/386 has its layers for it:
+  // A manifest that an index chose for linux/arm64 has its layers for it:
   // they download while the config comes, a round trip to the mirror less.
   // Else the config must tell first.
   if (!matched) await config;
@@ -291,23 +283,23 @@ async function unpackImage(p, ref, imageID, m, { fetching, layers: onLayers, mat
   // Each of them unpacks in a layer worker of its own (see layerWorker).
   let next = 0, failed = false;
   try {
-    const all = Promise.all([config.catch((e) => { failed = true; throw e; }), ...workers.map(async (w) => {
+    await Promise.all([config.catch((e) => { failed = true; throw e; }), ...workers.map(async (w) => {
       while (!failed && next < missing.length) {
         const i = missing[next++];
         try {
-          indexes[i] = await (w && !w.broken ? inWorker(w, p, m.layers[i]) : unpackLayer(p, m.layers[i]));
+          await (w && !w.broken ? inWorker(w, p, m.layers[i]) : unpackLayer(p, m.layers[i]));
+          indexes[i] = await store.index(m.layers[i].digest);
+          if (!indexes[i]) throw new Error(`layer ${m.layers[i].digest} is gone`);
         } catch (e) {
           failed = true; // start no more layers, the pull fails anyway
           throw e;
         }
       }
     })]);
-    onLayers?.();
-    await all;
   } finally {
     for (const w of workers) w?.terminate();
   }
-  const layers = m.layers.map((l, i) => ({ id: l.digest, entries: indexes[i].entries }));
+  const layers = m.layers.map((l, i) => ({ id: l.digest, index: indexes[i] }));
   return { present, size, imageID, config: (await config).config || {}, layers };
 }
 
@@ -316,7 +308,7 @@ async function unpackImage(p, ref, imageID, m, { fetching, layers: onLayers, mat
 async function unpackLayer(p, l) {
   const { fetch, verify } = p.layer(l.digest, l.size);
   try {
-    return await store.add(l.digest, fetch, verify, l.mediaType);
+    await store.add(l.digest, fetch, verify, l.mediaType);
   } catch (e) {
     if (e instanceof PullError) throw e;
     const why = e?.name === "QuotaExceededError" ? "no space left on device" : e?.message || String(e);
@@ -324,45 +316,73 @@ async function unpackLayer(p, l) {
   }
 }
 
-// A layer worker is a worker of the worker of the pod (this script again)
-// that unpacks layers into the image store. The browser unpacks gzip on the
+// A layer worker is a worker of its own (this script again) that unpacks
+// layers into the image store. The browser unpacks gzip on the
 // thread that reads the stream, and hashing (crypto.subtle), writing to OPFS
 // and the tar index run there too: with all layers in the worker of the pod,
 // the two large layers of nginx shared one thread, and the VM of the pod
 // waited for it. A pull of nginx from a local mirror took ~1.1 s of that
-// thread. Without workers in workers, or without OPFS (the layers must stay
-// in the memory of this worker), the layers unpack here as before.
+// thread. Without OPFS (the layers must stay in the memory of this worker),
+// or when a layer worker fails, the layers unpack here as before.
+//
+// The tab makes them (podWorker in vm.js) and gives them the other end of a
+// MessageChannel. This worker could make them itself, but in Firefox (seen in
+// 162) that froze it for good in some first pods: new Worker() in a worker
+// waits until the main thread has registered the debugger of the
+// new worker, on the condition variable on which the new worker waits for
+// its events, and the wake-up can go to the wrong one.
+const layerWorkers = new Map(); // id -> what layerWorker returned
+let layerSeq = 0;
 function layerWorker() {
-  if (!store.persistent || typeof Worker !== "function") return null;
-  try {
-    return new Worker(self.location.href, { name: "layer" });
-  } catch {
-    return null;
-  }
+  if (!store.persistent) return null;
+  const { port1, port2 } = new MessageChannel();
+  const id = ++layerSeq;
+  const w = {
+    onmessage: null,
+    onerror: null,
+    broken: false,
+    postMessage: (m) => port1.postMessage(m),
+    terminate() {
+      layerWorkers.delete(id);
+      port1.close();
+      post({ type: "layerEnd", id });
+    },
+  };
+  port1.onmessage = (e) => w.onmessage?.(e);
+  layerWorkers.set(id, w);
+  post({ type: "layerWorker", id, port: port2 }, [port2]);
+  return w;
+}
+
+// layerFailed: the tab could not start the layer worker id, or it crashed.
+function layerFailed(id) {
+  const w = layerWorkers.get(id);
+  if (!w) return;
+  w.broken = true;
+  w.onerror?.();
 }
 
 // inWorker unpacks the layer l in the layer worker w, or here if w fails
 // (a browser that does not start it, for example).
 function inWorker(w, p, l) {
   return new Promise((resolve, reject) => {
-    w.onmessage = ({ data }) => (data.error != null ? reject(new PullError(data.error)) : resolve(data.index));
-    w.onerror = (e) => {
-      e.preventDefault?.();
+    w.onmessage = ({ data }) => (data.error != null ? reject(new PullError(data.error)) : resolve());
+    w.onerror = () => {
       w.onerror = w.onmessage = null;
-      w.broken = true;
       unpackLayer(p, l).then(resolve, reject);
     };
-    w.postMessage({ type: "layer", registry: p.registry, image: p.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType } });
+    w.postMessage({ registry: p.registry, image: p.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType } });
   });
 }
 
 // layerJob is the side of the layer worker.
-async function layerJob(m) {
+async function layerJob(port, m) {
   try {
     store ??= await openStore();
-    post({ type: "layer", index: await unpackLayer(new Pull(m.registry, parseRef(m.image)), m.layer) });
+    await unpackLayer(new Pull(m.registry, parseRef(m.image)), m.layer);
+    port.postMessage({});
   } catch (e) {
-    post({ type: "layer", error: e instanceof PullError ? e.message : `failed to pull and unpack image "${m.image}": ${e?.message || e}` });
+    port.postMessage({ error: e instanceof PullError ? e.message : `failed to pull and unpack image "${m.image}": ${e?.message || e}` });
   }
 }
 
@@ -380,302 +400,203 @@ function containerSpec(img, c) {
   return { args: [...entrypoint, ...cmd], env, cwd: c.workingDir || img.WorkingDir || "/", user: img.User || "" };
 }
 
-let emulator;
+let vm = null; // the VM of the pod that runs
 const conns = new Map();
 
-// The lines that init writes to the second serial port (vm/init).
-let onControl = () => {};
-
+const enc = new TextEncoder();
+const now = () => Math.floor(Date.now() / 1000);
 const fetchBytes = async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer());
+const memoryOf = (m) => Math.min(MAX_MEMORY, Math.max(MIN_MEMORY, m.memory ? Math.ceil(m.memory / 2 ** 20) : DEFAULT_MEMORY)) * 2 ** 20;
 
-// tsc=reliable: v86 has no second clock to check the TSC against, and
-// without the check the kernel never stops its tick in an idle pod
-// (x86.config of jkroepke/linux). highres=off: timers keep the resolution of the tick
-// (10 ms). With high resolution timers the short sleeps of the Go runtime
-// are real: a Go program ran 10 % more instructions (measured with
-// access-log-exporter, start and 50 scrapes).
-const KERNEL_CMDLINE = "console=ttyS0 quiet loglevel=3 tsc=reliable highres=off";
+let initFile = null; // the program, fetched once per worker
 
-// shippedState fetches the state that the build ships (vmstate.js), or
-// returns null: none, another memory size or another build.
-async function shippedState(m, memory, build) {
-  if (!m.stateURL) return null;
-  try {
-    const res = await fetch(m.stateURL);
-    const s = res.ok ? parseState(await res.arrayBuffer()) : null;
-    return s && s.memory === memory && (!build || s.build === build) ? s : null;
-  } catch {
-    return null;
-  }
+// newVM makes the VM. The tab compiled the kernel and the CPU (postStart in
+// vm.js); without its Modules the worker loads the files.
+async function newVM(m, memory, jitThreshold = 0) {
+  initFile ??= fetchBytes(m.initURL);
+  const [init, kernel, cpu] = await Promise.all([initFile, m.kernelModule || fetchBytes(m.kernelURL), m.cpuModule || fetchBytes(m.cpuURL)]);
+  return new PodVM({ kernel, cpu, init, memory, jitThreshold, ip: m.ip, gateway: m.gateway });
 }
 
-// vmOptions are the options of v86 for the VM of a pod.
-function vmOptions(m, memory) {
-  return {
-    wasm_path: m.wasmURL,
-    // the tab compiled v86.wasm already (postStart in vm.js)
-    ...(m.wasmModule ? { wasm_fn: (env) => WebAssembly.instantiate(m.wasmModule, env).then((i) => i.exports) } : {}),
-    // No BIOS: the page starts the kernel itself (kernelboot.js).
-    // an empty 9p file system; the tree of the pod comes in before "go"
-    filesystem: {},
-    memory_size: memory,
-    uart1: true,
-    autostart: false,
-    disable_keyboard: true,
-    disable_mouse: true,
-    disable_speaker: true,
-    // The local APIC: its timer lets an idle kernel sleep for seconds. The
-    // kernel has no ACPI; it finds the APIC by CPUID (x86.config of jkroepke/linux).
-    acpi: true,
-    // The pod has no screen. v86 saves all VGA memory in the state: the
-    // smallest size (256 KiB) instead of the default 8 MiB halves every
-    // saved state (15.8 -> 7.6 MiB with 256 MiB of RAM).
-    vga_memory_size: 256 << 10,
-    // the network adapter must learn the MAC of a restored VM
-    preserve_mac_from_state_image: true,
-    net_device: { type: "virtio", relay_url: "fetch", vm_ip: m.ip, router_ip: m.gateway },
-  };
-}
-
-// bootVM starts the VM of the pod, without its file system: from a saved
-// state, from the state of the build, or by booting the kernel. It resolves
-// once init waits for the pod. A restore waits for the promise gate.
-async function bootVM(m, memory, gate = null) {
-  const base = vmOptions(m, memory);
-  // Most pods restore a state: v86 compiles its wasm while the state loads.
-  const loaded = (v) => new Promise((r) => v.add_listener("emulator-loaded", r));
-  let e = new V86(base);
-  let ok = loaded(e);
-  // The kernel and init are needed for a boot, and for the ID of the saved
-  // states, which vm.js keeps once a pod reported it: a pod that restores a
-  // state then fetches and hashes neither (4.7 MB).
-  let files;
-  const fetchFiles = () => (files ??= Promise.all([fetchBytes(m.kernelURL), fetchBytes(m.initURL)]));
-  const idOf = async () => {
-    const [kernel, init] = await fetchFiles();
-    const id = await buildID(m.version || "", kernel, init).catch(() => "");
-    if (id) post({ type: "build", build: id });
-    return id;
-  };
-  // Without the ID, jit.bin or the state of the build names it: a pod then
-  // fetches neither the kernel nor init (4.7 MB) to hash them.
-  let shipped = m.build || m.jit?.build ? null : await shippedState(m, memory, "");
-  const build = m.build || m.jit?.build || shipped?.build || (await idOf());
-  if (!m.build && build) post({ type: "build", build });
-  let state = build && (await loadState(build, memory));
-  if (!state) {
-    shipped ??= await shippedState(m, memory, build);
-    state = shipped?.state;
-  }
-  if (state) {
-    await ok;
-    await gate;
-    try {
-      // The state of the build stays compressed: v86 unpacks it at every
-      // restore (~30 ms in Node.js). A spare worker that saved it unpacked
-      // to OPFS made the next pod 50-70 ms slower (headless Chromium).
-      await e.restore_state(state);
-      // the JIT modules of the kernel that the tab compiled (jit.js)
-      importJIT(e, m.jit, build);
-      return { emulator: e, restored: { state, build } };
-    } catch (err) {
-      console.warn("tabernetes: the saved state of the VM does not restore, booting:", err);
-      if (!shipped) dropState(build, memory).catch(() => {});
-      e.destroy();
-      e = new V86(base);
-      ok = loaded(e);
-    }
-  }
-  // No state: the kernel starts in this VM, which has run nothing yet. The
-  // ID that vm.js knew, or that the state of the build named, may be of
-  // another kernel (a new release, a state that did not restore).
-  const [kernel, init] = await fetchFiles();
-  const saveAs = m.build || shipped ? await idOf() : build;
-  emulator = e;
-  await ok;
-  bootKernel(e.v86.cpu, { kernel, initrd: initramfs(init), cmdline: KERNEL_CMDLINE });
+// bootVM boots the kernel of the pod (~30 ms), without the files of the pod.
+// It resolves once init waits for them.
+async function bootVM(m, memory) {
+  const v = await newVM(m, memory);
   const ready = new Promise((resolve, reject) => {
-    onControl = (l) => {
+    v.onLine = (l) => {
       if (l === "ready") resolve();
       else if (l.startsWith("fail ")) reject(new Error(`the VM did not boot: ${l.slice(5)}`));
     };
+    v.done.then((how) => reject(new Error(`the kernel stopped: ${how}`)), reject);
   });
-  e.add_listener("serial1-output-byte", control);
-  e.run();
+  await v.boot();
   await ready;
-  if (saveAs && (await opfs())) {
-    // init waits for the line, nothing else runs: save the VM for the next pods
-    await e.stop();
-    const saved = await e.save_state().catch(() => null);
-    e.run();
-    if (saved) saveState(saveAs, memory, saved).catch((err) => console.warn("tabernetes: save the state of the VM:", err));
-  }
-  // the kernel has its code in place now (the saved state has no JIT code)
-  importJIT(e, m.jit, saveAs);
-  return { emulator: e };
+  // the kernel stops only when it fails: init never ends
+  v.done.then((how) => `the kernel stopped: ${how}`, (err) => `the kernel failed: ${err?.message || err}`)
+    .then((message) => { if (v.running) post({ type: "error", message }); });
+  return v;
 }
 
-const opfs = () => navigator.storage?.getDirectory?.().then(() => true, () => false) ?? Promise.resolve(false);
-
-let line = "";
-function control(b) {
-  if (b === 13) return; // the tty sends \r\n
-  if (b !== 10) { line += String.fromCharCode(b); return; }
-  const l = line;
-  line = "";
-  onControl(l);
-}
-
-const memoryOf = (m) => Math.min(MAX_MEMORY, Math.max(MIN_MEMORY, m.memory ? Math.ceil(m.memory / 2 ** 20) : DEFAULT_MEMORY)) * 2 ** 20;
-
-// exercise runs the "warm" command of init (vm/init/init.c) in a second VM
-// from the same state, which is thrown away. A VM that restores a state has
-// run nothing when its pod starts, and V8 optimises the hot functions of
-// v86.wasm (the interpreter) only after they ran for a while. The code of
-// v86.wasm is shared by all workers of the tab (vm.js), so the first pod of
-// a tab ran on baseline code. A pod that comes meanwhile ends the exercise.
+// exercise boots a second VM, which runs the "warm" command of init
+// (wasmkernel/init/init.c) and is thrown away. V8 optimises the hot
+// functions of the kernel and the CPU only after they ran for a while. Their
+// code is shared by all workers of the tab (vm.js), so the first pod of a
+// tab ran on baseline code. The CPU of this VM compiles a page after 300
+// jumps into it instead of 30000, so the compiler of the CPU and the code
+// that it calls get warm too. A pod that comes meanwhile ends the exercise.
+const WARM_JIT_THRESHOLD = 300;
 let exercising = null;
-async function exercise(m, memory, { state, build }) {
-  let e, timer;
+let podCame = false; // no exercise starts anymore
+async function exercise(m, memory) {
+  let v, timer;
   try {
-    e = new V86(vmOptions(m, memory));
-    exercising = e;
-    await new Promise((r) => e.add_listener("emulator-loaded", r));
-    if (exercising !== e) return;
-    await e.restore_state(state);
-    if (exercising !== e) return;
-    importJIT(e, m.jit, build);
-    let l = "";
+    v = await newVM(m, memory, WARM_JIT_THRESHOLD);
+    if (podCame) return;
+    exercising = v;
     const warmed = new Promise((resolve) => {
-      e.add_listener("serial1-output-byte", (b) => {
-        if (b === 10) { if (l.trim() === "warmed" || l.startsWith("fail ")) resolve(); l = ""; } else l += String.fromCharCode(b);
-      });
+      v.onLine = (l) => {
+        if (l === "ready") v.send("warm");
+        else if (l === "warmed" || l.startsWith("fail ")) resolve();
+      };
+      v.done.then(resolve, resolve);
       timer = setTimeout(resolve, 10000);
     });
-    e.run();
-    e.serial_send_bytes(1, new TextEncoder().encode("warm\n"));
-    await warmed;
+    await v.boot();
+    if (exercising === v) await warmed;
   } catch (err) {
     console.warn("tabernetes: warm:", err);
   } finally {
     clearTimeout(timer);
-    if (exercising === e) { exercising = null; e?.destroy(); }
+    if (exercising === v) exercising = null;
+    v?.destroy();
   }
 }
 function stopExercise() {
-  const e = exercising;
+  podCame = true;
+  const v = exercising;
   exercising = null;
-  try { e?.destroy(); } catch {}
+  try { v?.destroy(); } catch {}
 }
 
-// A spare worker (vm.js) gets "warm" before there is a pod for it: it
-// restores (or boots) the VM with the default memory, which then waits for
-// the address and the root file system of the next pod, and opens the image
-// store.
+// A spare worker (vm.js) gets "warm" before there is a pod for it: it boots
+// a VM with the default memory, which then waits for the address and the
+// root file system of the next pod, and opens the image store.
 let warm = null; // {memory, vm}
 function warmUp(m) {
   const memory = memoryOf(m);
   warm = { memory, vm: bootVM(m, memory) };
-  warm.vm.then((v) => { if (m.exercise && v.restored && warm) exercise(m, memory, v.restored); }, () => {});
+  warm.vm.then(() => { if (m.exercise && warm) exercise(m, memory); }, () => {});
   openStore().then((s) => { store ??= s; }, () => {});
-}
-
-// address gives a VM that booted without a pod the address of the pod and
-// its gateway: the network adapter of v86 answers ARP and TCP with them.
-function address(e, m) {
-  const net = e.network_adapter;
-  if (net && m.ip) net.vm_ip = ip4(m.ip);
-  if (net && m.gateway) net.router_ip = ip4(m.gateway);
 }
 
 // The root file systems of the containers of a pod. A pod with one
 // container has its image as the root of the VM (the start of most pods
 // does not change); with more, each container has its image in
-// .tabernetes/c/<n>, and init runs it there (vm/init/init.c).
+// .tabernetes/c/<n>, and init runs it there.
 const CTR_DIR = ".tabernetes/c";
 const VOL_DIR = ".tabernetes/v";
 
-// The state of the pod in this worker: the tree of the VM and the storage
-// of its files, for a container that comes later (kubectl debug).
-let pod = null; // {m, storage, mem, nested}
+// The state of the pod in this worker, for a container that comes later
+// (kubectl debug) and for the persistent volumes.
+let pod = null; // {m, layers, pvs, pvMounts, size}
 let running = false; // init got "go": commands go to it
 const queued = []; // commands before that
 
 function command(line) {
-  if (running) emulator.serial_send_bytes(1, new TextEncoder().encode(line + "\n"));
+  if (running) vm.send(line);
   else queued.push(line);
 }
 
-const now = () => Math.floor(Date.now() / 1000);
-const enc = new TextEncoder();
+const hostsFile = (m) => m.hosts || `# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n${m.ip ? `${m.ip}\t${m.hostname || ""}\n` : ""}`;
+const resolvFile = (m) => m.resolvConf || (m.gateway ? `nameserver ${m.gateway}\n` : "");
 
-// memFile puts data into the tree at path, served from memory.
-function memFile(tree, mem, path, data, mode = 0o644, uid = 0, gid = 0) {
-  const key = `mem:${mem.size}`;
-  mem.set(key, data);
-  tree.set(path, { uid, gid, mtime: now(), mode: modes.S_IFREG | mode, size: data.length, key });
+// The file systems of a pod are tabfs, the file system of our kernel for
+// this. A mount is a list of layers, the top one first (`mounts` of
+// wasmkernel/host/tabfs.mjs; init mounts them by number). The root of the
+// pod is mount 0: the files of the pod (its JSON for init, the volumes) and,
+// in a pod with one container, the layers of its image below. With more
+// containers each has a mount of its own in .tabernetes/c/<n>: what the
+// kubelet puts into every container over the layers of its image. A
+// persistent volume is a mount too, with the option export: the kernel hands
+// its tree to this worker at every sync.
+
+const tfile = (data, mode = 0o644, uid = 0, gid = 0, mtime = now()) => ({ mode: modes.S_IFREG | mode, uid, gid, mtime, data });
+const tdir = (mode, extra) => ({ mode: modes.S_IFDIR | mode, mtime: now(), ...extra });
+
+// containerLayers is the mount of the root of one container.
+function containerLayers(m, img, size, files = new Map()) {
+  files.set("etc/hosts", tfile(enc.encode(hostsFile(m))));
+  const resolv = resolvFile(m);
+  if (resolv) files.set("etc/resolv.conf", tfile(enc.encode(resolv)));
+  // made when the image has none; else the image says what they are
+  for (const d of ["dev", "proc", "sys", "tmp"]) if (!files.has(d)) files.set(d, tdir(d === "tmp" ? 0o1777 : 0o755, { implicit: true }));
+  const layers = img.layers.map((l) => ({ size: l.index.size, into: l.index.into, blob: pod.layers.get(l.id) }));
+  return [filesIndex(files, size), ...layers.reverse()];
 }
 
-// containerTree is the root file system of one container: the layers of
-// its image, and what the kubelet puts into every container.
-function containerTree(m, img, mem) {
-  const tree = new Tree();
-  img.layers.forEach((l, i) => {
-    tree.layer = i;
-    tree.addLayer(l.id, l.entries);
-  });
-  tree.layer = img.layers.length;
-  // what the kubelet mounts into every container. init wrote them over
-  // 9p, which took 0.3 million instructions of every start.
-  const hosts = m.hosts || `# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n${m.ip ? `${m.ip}\t${m.hostname || ""}\n` : ""}`;
-  memFile(tree, mem, "etc/hosts", enc.encode(hosts));
-  const resolv = m.resolvConf || (m.gateway ? `nameserver ${m.gateway}\n` : "");
-  if (resolv) memFile(tree, mem, "etc/resolv.conf", enc.encode(resolv));
-  for (const d of ["dev", "proc", "sys", "tmp"]) {
-    if (!tree.files.has(d)) tree.set(d, { uid: 0, gid: 0, mtime: now(), mode: modes.S_IFDIR | (d === "tmp" ? 0o1777 : 0o755) });
-  }
-  return tree;
-}
-
-// volumeTree puts the volumes of the pod into .tabernetes/v/<name>. Files
+// volumeFiles puts the volumes of the pod into .tabernetes/v/<name>. Files
 // of a ConfigMap, Secret, downward API or projected volume are laid out
 // like the atomic writer of the kubelet does: the data in a directory with
 // a time stamp, ..data links to it, and each entry is a link through
-// ..data. An emptyDir is an empty directory, or a tmpfs (medium Memory).
-function volumeTree(tree, mem, volumes, conf, pvs) {
+// ..data. An emptyDir is an empty directory, or a tmpfs (medium Memory). A
+// persistent volume is a mount with the files of its last run (volumes.js).
+function volumeFiles(files, volumes, conf, pvs, mounts, size) {
   const stamp = new Date().toISOString().replace(/[-:]/g, "_").replace("T", "_").replace("Z", "");
   for (const [name, v] of Object.entries(volumes || {})) {
     const dir = `${VOL_DIR}/${name}`;
     const pv = pvs.get(name);
     if (pv) {
-      // a persistent volume: the files of its last run (volumes.js)
-      const root = pv.files.get("") || { mode: 0o777, uid: 0, gid: 0, mtime: now() };
-      tree.set(dir, { uid: root.uid, gid: root.gid, mtime: root.mtime, mode: modes.S_IFDIR | root.mode });
+      const vol = new Map();
       for (const [path, f] of pv.files) {
-        if (!path) continue;
-        const p = `${dir}/${path}`;
-        if (f.type === "dir") tree.set(p, { uid: f.uid, gid: f.gid, mtime: f.mtime, mode: modes.S_IFDIR | f.mode });
-        else if (f.type === "link") tree.set(p, { uid: f.uid, gid: f.gid, mtime: f.mtime, mode: modes.S_IFLNK | 0o777, target: f.target });
-        else if (f.type === "file") {
-          memFile(tree, mem, p, f.data, f.mode, f.uid, f.gid);
-          tree.files.get(p).mtime = f.mtime;
-        }
+        const e = { uid: f.uid, gid: f.gid, mtime: f.mtime };
+        if (f.type === "dir" || !path) vol.set(path, { ...e, mode: modes.S_IFDIR | (f.mode & 0o7777) });
+        else if (f.type === "link") vol.set(path, { ...e, mode: modes.S_IFLNK | 0o777, target: f.target });
+        else if (f.type === "file") vol.set(path, { ...e, mode: modes.S_IFREG | (f.mode & 0o7777), data: f.data });
       }
+      if (!vol.has("")) vol.set("", tdir(0o777));
+      // the kernel has the files now (the blob of the index), not this map
+      pv.files = null;
+      pod.pvMounts.set(mounts.length, pv);
+      conf.fs.push({ path: "/" + dir, options: `index=${mounts.length},export` });
+      mounts.push([filesIndex(vol, size)]);
+      files.set(dir, tdir(0o755));
       continue;
     }
-    tree.set(dir, { uid: 0, gid: 0, mtime: now(), mode: modes.S_IFDIR | (v.files ? 0o1777 : 0o777) });
+    files.set(dir, tdir(v.files ? 0o1777 : 0o777));
     if (v.medium === "Memory") conf.tmpfs.push({ path: "/" + dir, options: v.sizeLimit ? `size=${v.sizeLimit}` : "" });
     if (!v.files) continue;
     const data = `..${stamp}`;
-    tree.set(`${dir}/${data}`, { uid: 0, gid: 0, mtime: now(), mode: modes.S_IFDIR | 0o755 });
-    tree.set(`${dir}/..data`, { uid: 0, gid: 0, mtime: now(), mode: modes.S_IFLNK | 0o777, target: data });
+    files.set(`${dir}/${data}`, tdir(0o755));
+    files.set(`${dir}/..data`, { mode: modes.S_IFLNK | 0o777, mtime: now(), target: data });
     const top = new Set();
     for (const f of v.files) {
-      memFile(tree, mem, `${dir}/${data}/${f.path}`, f.data instanceof Uint8Array ? f.data : enc.encode(f.data ?? ""), f.mode ?? 0o644, 0, v.fsGroup ?? 0);
+      files.set(`${dir}/${data}/${f.path}`, tfile(f.data instanceof Uint8Array ? f.data : enc.encode(f.data ?? ""), f.mode ?? 0o644, 0, v.fsGroup ?? 0));
       top.add(f.path.split("/")[0]);
     }
-    for (const t of top) tree.set(`${dir}/${t}`, { uid: 0, gid: 0, mtime: now(), mode: modes.S_IFLNK | 0o777, target: `..data/${t}` });
+    for (const t of top) files.set(`${dir}/${t}`, { mode: modes.S_IFLNK | 0o777, mtime: now(), target: `..data/${t}` });
   }
+}
+
+// podMounts fills the mounts of the VM for the pod and conf for init.
+function podMounts(m, imgs, containers, cfg, conf, pvs, mounts, size) {
+  const files = new Map();
+  conf.fs = [];
+  mounts.length = 1;
+  if (containers.length === 1) {
+    conf.containers.push(ctrConfig(imgs[0], containers[0], "/"));
+  } else {
+    imgs.forEach((img, i) => {
+      const root = `${CTR_DIR}/${i}`;
+      files.set(root, tdir(0o755));
+      conf.fs.push({ path: "/" + root, options: `index=${mounts.length}` });
+      mounts.push(containerLayers(m, img, size));
+      conf.containers.push(ctrConfig(img, containers[i], "/" + root));
+    });
+    for (const d of ["dev", "proc", "sys", "tmp"]) files.set(d, tdir(d === "tmp" ? 0o1777 : 0o755));
+  }
+  volumeFiles(files, cfg.volumes, conf, pvs, mounts, size);
+  files.set(".tabernetes/config.json", tfile(enc.encode(JSON.stringify(conf))));
+  mounts[0] = containers.length === 1 ? containerLayers(m, imgs[0], size, files) : [filesIndex(files, size)];
 }
 
 // ctrConfig is a container for init: its command after the image config,
@@ -690,11 +611,11 @@ function ctrConfig(img, c, root) {
 }
 
 // pullAll pulls the images of the containers, all at once.
-async function pullAll(m, containers, onLayers) {
+async function pullAll(m, containers) {
   return Promise.all(containers.map(async (c, i) => {
     const t0 = Date.now();
     try {
-      const img = await pullImage(m.registry, c.image, c.pullPolicy, { fetching: () => post({ type: "pulling", i: c.index ?? i }), layers: onLayers });
+      const img = await pullImage(m.registry, c.image, c.pullPolicy, () => post({ type: "pulling", i: c.index ?? i }));
       post({ type: "pulled", i: c.index ?? i, present: img.present, size: img.size, imageID: img.imageID, ms: Date.now() - t0 });
       return img;
     } catch (e) {
@@ -721,100 +642,76 @@ async function start(m) {
   stopExercise();
   const memory = memoryOf(m);
   configReady = m.config !== undefined ? Promise.resolve(m.config) : new Promise((r) => (gotConfig = r));
-  let go;
-  const layersDownload = new Promise((resolve) => (go = resolve));
   // The VM of a spare worker, or one that boots while the image is pulled.
-  let vm;
+  let booted;
   if (warm?.memory === memory) {
-    vm = warm.vm.then((v) => (address(v.emulator, m), v), () => bootVM(m, memory));
+    booted = warm.vm.catch(() => bootVM(m, memory));
   } else {
-    warm?.vm.then((v) => v.emulator.destroy(), () => {});
-    // Restoring the VM takes the thread for ~60 ms: not before the layers
-    // download, else the manifests of a pull wait for it.
-    vm = bootVM(m, memory, layersDownload);
+    warm?.vm.then((v) => v.destroy(), () => {});
+    booted = bootVM(m, memory);
   }
   warm = null;
-  vm.catch(() => {});
-  let downloads = 0;
+  const drop = () => booted.then((v) => v.destroy(), () => {});
+  booted.catch(() => {});
   const containers = m.containers;
   let imgs;
   try {
-    imgs = await pullAll(m, containers, () => { if (++downloads === containers.length) go(); });
+    imgs = await pullAll(m, containers);
   } catch (e) {
-    vm.then((v) => v.emulator.destroy(), () => {});
-    go();
+    drop();
     post(pullError(e, containers[e.container]?.image));
     return;
   }
-  go();
   // The layers of this pod are in use now; a new image may need room.
   if (imgs.some((i) => !i.present)) store.gc().catch((e) => console.warn("tabernetes: image garbage collection:", e));
 
-  // The readers of the layers open while the tree is built: each takes
+  // The readers of the layers open while the config comes: each takes
   // a few file system calls (OPFS).
   const ids = new Set(imgs.flatMap((img) => img.layers.map((l) => l.id)));
   const opened = Promise.all([...ids].map(async (id) => [id, await store.layer(id)]));
 
-  // The root file system: the layers, and the config of the pod on top.
   const nested = containers.length > 1;
   const cfg = await configReady;
   for (const c of containers) Object.assign(c, cfg.containers?.[c.name]);
-  const mem = new Map();
   const conf = { hostname: m.hostname, ip: m.ip, gateway: m.gateway, start: (m.start || []).map(String), tmpfs: [], containers: [] };
-  let tree;
-  if (!nested) {
-    tree = containerTree(m, imgs[0], mem);
-    conf.containers.push(ctrConfig(imgs[0], containers[0], "/"));
-  } else {
-    tree = new Tree();
-    imgs.forEach((img, i) => {
-      const t = containerTree(m, img, mem), prefix = `${CTR_DIR}/${i}`;
-      tree.set(prefix, { uid: 0, gid: 0, mtime: now(), mode: modes.S_IFDIR | 0o755 });
-      for (const [k, v] of t.files) tree.files.set(`${prefix}/${k}`, v);
-      conf.containers.push(ctrConfig(img, containers[i], "/" + prefix));
-    });
-    for (const d of ["dev", "proc", "sys", "tmp"]) tree.set(d, { uid: 0, gid: 0, mtime: now(), mode: modes.S_IFDIR | (d === "tmp" ? 0o1777 : 0o755) });
-  }
-  imgs.forEach((img) => (img.layers = null));
   // the persistent volumes, from the storage of the browser
   const pvs = new Map();
   try {
     for (const [name, v] of Object.entries(cfg.volumes || {})) if (v.pv) pvs.set(name, await openVolume(v.pv));
   } catch (e) {
-    vm.then((v) => v.emulator.destroy(), () => {});
+    drop();
     post({ type: "error", message: `MountVolume.SetUp failed: the storage of the browser: ${e?.message || e}` });
     return;
   }
-  volumeTree(tree, mem, cfg.volumes, conf, pvs);
-  memFile(tree, mem, ".tabernetes/config.json", enc.encode(JSON.stringify(conf)));
   const layers = new Map(await opened);
-  const fsJSON = tree.v86();
 
-  ({ emulator } = await vm);
-  clusterNetwork(emulator.network_adapter, m);
-  pod = { m, mem, nested, layers, storage: null, pvs };
+  vm = await booted;
+  // the VM of a spare worker booted without a pod
+  if (m.ip && m.gateway) vm.network.setAddress(m.ip, m.gateway);
+  clusterNetwork(vm.network, m);
+  pod = { m, layers, pvs, pvMounts: new Map(), size: m.ephemeralStorage || (await imageFSCapacity()) };
+  podMounts(m, imgs, containers, cfg, conf, pvs, vm.tabfs.mounts, pod.size);
 
   // The console is stdout and stderr of the container. Batch the bytes.
   // A character of several bytes may be split between two batches.
   const utf8 = new TextDecoder();
-  let out = [], timer = 0;
+  let out = "", timer = 0;
   const flush = () => {
     clearTimeout(timer);
     timer = 0;
-    const data = utf8.decode(new Uint8Array(out), { stream: true });
-    out = [];
-    if (data) post({ type: "console", data });
+    if (out) post({ type: "console", data: out });
+    out = "";
   };
-  emulator.add_listener("serial0-output-byte", (b) => {
-    out.push(b);
+  vm.onConsole = (bytes) => {
+    out += utf8.decode(bytes, { stream: true });
     if (out.length >= 4096) flush();
     else if (!timer) timer = setTimeout(flush, 20);
-  });
+  };
 
-  // The init of the pod (vm/init) reports on the second serial port.
+  // init reports what happens to the containers.
   const errors = new Map();
   const logs = new Map(); // container -> TextDecoder of its "log" lines
-  onControl = (l) => {
+  vm.onLine = (l) => {
     const sp = l.indexOf(" "), word = sp < 0 ? l : l.slice(0, sp), rest = sp < 0 ? "" : l.slice(sp + 1);
     const sp2 = rest.indexOf(" "), i = Number(sp2 < 0 ? rest : rest.slice(0, sp2)), arg = sp2 < 0 ? "" : rest.slice(sp2 + 1);
     switch (word) {
@@ -835,18 +732,9 @@ async function start(m) {
       case "fail": flush(); post({ type: "error", message: rest }); break;
     }
   };
-  if (!emulator.is_running()) {
-    // restored: it waits for the pod already
-    emulator.add_listener("serial1-output-byte", control);
-  }
-  emulator.fs9p.storage = pod.storage = new LayerStorage(layers, mem);
-  emulator.fs9p.load_from_json(fsJSON);
-  statRoot(emulator.fs9p, m.ephemeralStorage || (await imageFSCapacity()));
-  if (pod.pvs.size) watchWrites(emulator.fs9p);
-  emulator.run();
-  // A restored VM has the clock and the random numbers of the saved one.
+  // the clock and random numbers for the pool of the kernel
   const seed = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
-  emulator.serial_send_bytes(1, enc.encode(`go ${Date.now()} ${seed}\n`));
+  vm.send(`go ${Date.now()} ${seed}`);
   running = true;
   for (const l of queued.splice(0)) command(l);
   post({ type: "booted", ms: Date.now() - t0 });
@@ -854,24 +742,13 @@ async function start(m) {
 
 // The persistent volumes go back to the storage of the browser every few
 // seconds while the pod runs, and when it stops (flush). init first writes
-// the page cache of the guest back (sync), else the newest data would still
-// be in the VM (9p with cache=loose).
+// the page cache of the pod back (sync), else the newest data would still
+// be in the VM.
 const WRITE_BACK_MS = 3000;
 const SYNC_WAIT_MS = 3000; // vm.js waits longer for the flush
 const syncWaits = [];
 let writeBackTimer = 0, writing = null, again = null;
 
-// The files that the guest wrote. A write over 9p changes neither mtime nor
-// ctime in v86, and Linux sends no setattr for it, so a write in place that
-// keeps the size (a database page) would not show otherwise.
-let written = new Set();
-function watchWrites(fs) {
-  const write = fs.Write;
-  fs.Write = function (id, ...rest) {
-    written.add(id);
-    return write.call(this, id, ...rest);
-  };
-}
 function writeBackSoon() {
   if (!pod?.pvs.size || writeBackTimer) return;
   writeBackTimer = setTimeout(async () => {
@@ -881,7 +758,7 @@ function writeBackSoon() {
   }, WRITE_BACK_MS);
 }
 
-// writeBack writes the volumes back. fresh: the guest may have written
+// writeBack writes the volumes back. fresh: the pod may have written
 // after the write-back that runs now began, so one more follows it (the
 // stop of the pod).
 function writeBack(fresh) {
@@ -893,45 +770,38 @@ function writeBack(fresh) {
   return writing;
 }
 
+// writeBackNow writes the volumes back from what the kernel hands over at
+// the sync (tabfs with the option export): the tree of each volume, and
+// the data of a file from the layer it came with and the pages that the
+// kernel wrote back since. A kernel that does not answer (it died, or the
+// pod is too busy) hands over nothing: what the last write-back kept
+// stays, at most a few seconds old.
 async function writeBackNow() {
-  if (!pod?.pvs.size || !emulator) return;
+  if (!pod?.pvs.size || !vm) return;
+  const t = vm.tabfs, before = t.exports;
   const synced = new Promise((r) => syncWaits.push(r));
   command("sync");
   await Promise.race([synced, new Promise((r) => setTimeout(r, SYNC_WAIT_MS))]);
-  const fs = emulator.fs9p;
-  const changed = written;
-  written = new Set();
-  for (const [name, vol] of pod.pvs) {
-    let id = 0;
-    for (const part of `${VOL_DIR}/${name}`.split("/")) {
-      id = fs.Search(id, part);
-      if (id < 0) break;
-    }
-    if (id < 0) continue;
+  if (t.exports === before) return;
+  const changed = t.device.changed;
+  t.device.changed = new Set();
+  for (const [id, vol] of pod.pvMounts) {
+    const list = t.exported.get(id);
+    if (!list) continue;
     const entries = new Map();
-    const walk = (dir, prefix) => {
-      const ino = fs.inodes[dir];
-      const kind = ino.mode & modes.S_IFMT;
-      const e = { mode: ino.mode & 0o7777, uid: ino.uid, gid: ino.gid, mtime: ino.mtime };
-      if (kind === modes.S_IFDIR) {
-        entries.set(prefix, { ...e, type: "dir" });
-        for (const [n, child] of ino.direntries) {
-          if (n !== "." && n !== "..") walk(child, prefix ? `${prefix}/${n}` : n);
-        }
-      } else if (kind === modes.S_IFLNK) {
-        entries.set(prefix, { ...e, type: "link", target: ino.symlink });
-      } else if (kind === modes.S_IFREG) {
-        const size = ino.size;
-        // not ctime: v86 sets it to mtime when it loads a file
-        entries.set(prefix, { ...e, type: "file", size, sig: `${ino.mtime}:${size}`, dirty: changed.has(dir),
-          read: async () => (size ? (await fs.Read(dir, 0, size)).slice() : new Uint8Array(0)) });
+    for (const f of list) {
+      const kind = f.mode & modes.S_IFMT;
+      const e = { mode: f.mode & 0o7777, uid: f.uid, gid: f.gid, mtime: f.mtime };
+      if (kind === modes.S_IFDIR) entries.set(f.path, { ...e, type: "dir" });
+      else if (kind === modes.S_IFLNK) entries.set(f.path, { ...e, type: "link", target: f.target });
+      else if (kind === modes.S_IFREG) {
+        entries.set(f.path, { ...e, type: "file", size: f.size, sig: `${f.mtime}:${f.size}`, dirty: changed.has(f.ino), read: () => t.device.file(f) });
       }
-    };
-    walk(id, "");
+    }
     try {
       await saveVolume(vol, entries);
     } catch (e) {
-      for (const f of changed) written.add(f); // again next time
+      for (const f of changed) t.device.changed.add(f); // again next time
       throw e;
     }
   }
@@ -944,37 +814,29 @@ async function add(c) {
   const i = c.index;
   let img;
   try {
-    [img] = await pullAll(pod.m, [c], () => {});
+    [img] = await pullAll(pod.m, [c]);
   } catch (e) {
     post(pullError(e, c.image));
     return;
   }
-  const fs = emulator.fs9p;
   const ids = img.layers.map((l) => l.id);
   for (const id of ids) if (!pod.layers.has(id)) pod.layers.set(id, await store.layer(id));
-  const t = containerTree(pod.m, img, pod.mem);
-  const root = `${CTR_DIR}/${i}`;
-  // the directories down to .tabernetes/c
-  let parent = 0;
-  for (const name of root.split("/").slice(0, -1)) {
-    const id = fs.Search(parent, name);
-    parent = id >= 0 ? id : fs.CreateDirectory(name, parent);
-  }
-  const dir = fs.CreateDirectory(String(i), parent);
-  for (const e of t.v86().fsroot) fs.LoadRecursive(e, dir);
-  const conf = enc.encode(JSON.stringify(ctrConfig(img, c, "/" + root)));
-  await fs.CreateBinaryFile(`ctr-${i}.json`, fs.Search(0, ".tabernetes"), conf);
-  command(`add /.tabernetes/ctr-${i}.json`);
+  // two more mounts: the root of the container, and its JSON for init
+  const mounts = vm.tabfs.mounts, at = mounts.length;
+  mounts.push(containerLayers(pod.m, img, pod.size));
+  mounts.push([filesIndex(new Map([["ctr.json", tfile(enc.encode(JSON.stringify(ctrConfig(img, c, `/${CTR_DIR}/${i}`))))]]))]);
+  command(`mount index=${at} /${CTR_DIR}/${i}`);
+  command(`mount index=${at + 1} /.tabernetes/add/${i}`);
+  command(`add /.tabernetes/add/${i}/ctr.json`);
   command(`start ${i}`);
 }
 
-// wire passes the events of a TCP connection of the network adapter to the
+// wire passes the events of a TCP connection of the network to the
 // page: connect, data, eof (the pod sent a FIN) and close (it is gone).
 function wire(id, c) {
   conns.set(id, c);
-  // The network adapter hands over one TCP segment (up to 1460 bytes) at a
-  // time. Each message costs the tab, the shared worker and Go a wake-up,
-  // so the segments of one run of the emulator go out as one message.
+  // The network hands over one TCP segment (up to 64 KiB) at a time. Each message costs the tab, the shared worker and Go a wake-up,
+  // so the segments of one run of the kernel go out as one message.
   let parts = [], size = 0;
   const flush = () => {
     if (!size) return;
@@ -996,61 +858,50 @@ function wire(id, c) {
 }
 
 function connect(id, port, src) {
-  const net = emulator?.network_adapter;
-  if (!net?.connect) { post({ type: "conn", id, event: "close" }); return; }
-  wire(id, net.connect(port, src ? ip4(src) : undefined));
+  if (!vm) { post({ type: "conn", id, event: "close" }); return; }
+  wire(id, vm.network.connect(port, src ? ip4(src) : undefined));
 }
 
 const ip4 = (s) => new Uint8Array(s.split(".").map(Number));
 
 // clusterNetwork hands what the pod sends into the cluster network to the
 // page (Go, clusternet.go): TCP connections to pod IPs and ClusterIPs, and
-// the DNS queries. The rest stays with the network adapter of v86 (HTTP
-// through fetch()).
+// the DNS queries. The rest stays with the network (HTTP through fetch(),
+// wasmkernel/host/http.mjs).
 let outbound = 0; // ids of connections that the pod opens: negative
 // may the pod reach names outside the cluster (a NetworkPolicy)? Go tells
 // it once the policies are known; until then it may.
 let egress = true;
-let tcpConns = null; // the connections of the network adapter, by tuple
-// forget drops a claimed connection that got no answer, so that the next
-// SYN of the pod is new to the network adapter.
-function forget(c) {
-  if (tcpConns && tcpConns[c.tuple] === c) delete tcpConns[c.tuple];
-}
 function setEgress(allowed) { egress = !!allowed; egressSet = true; }
 let egressSet = false;
 const dnsWaits = new Map();
 let dnsNext = 0;
 function clusterNetwork(net, m) {
-  if (!net || !m.clusterCIDRs?.length) return;
+  if (!m.clusterCIDRs?.length) return;
   const nets = m.clusterCIDRs.map((c) => {
     const [ip, bits] = c.split("/");
     const mask = bits === "0" ? 0 : (~0 << (32 - Number(bits))) >>> 0;
     return [(ip4u(ip4(ip)) & mask) >>> 0, mask];
   });
   const inCluster = (a) => { const u = ip4u(a); return nets.some(([n, mask]) => ((u & mask) >>> 0) === n); };
-  // other pods of the node share its /24: the gateway answers ARP for them
-  net.arp_subnet = true;
-  tcpConns = net.tcp_conn;
   // an egress message may have come before the network
   if (!egressSet && m.egress != null) egress = !!m.egress;
-  net.claim_tcp = (c) => {
-    if (!inCluster(c.psrc)) {
+  net.claimTCP = (c) => {
+    if (!inCluster(c.ip)) {
       // HTTP through fetch(), unless a NetworkPolicy denies it: then the SYN
       // gets no answer, and a retransmission is checked again.
       if (egress) return false;
-      queueMicrotask(() => forget(c));
+      queueMicrotask(() => net.forget(c));
       return true;
     }
     const id = --outbound;
     wire(id, c);
-    // c.sport: the port the pod connects to
-    post({ type: "dial", id, ip: c.psrc.join("."), port: c.sport });
+    post({ type: "dial", id, ip: c.ip.join("."), port: c.port });
     return true;
   };
   // Go answers all names: the cluster domain, and which other names stand
   // for fetch() (clusternet.go)
-  net.dns_resolver = (q) => {
+  net.resolveDNS = (q) => {
     if (qname(q) == null) return undefined;
     return new Promise((resolve) => {
       const id = ++dnsNext;
@@ -1079,7 +930,8 @@ function qname(q) {
 self.onmessage = ({ data: m }) => {
   switch (m.type) {
     case "warm": warmUp(m); break;
-    case "layer": layerJob(m); break;
+    case "layers": m.port.onmessage = ({ data }) => layerJob(m.port, data); break;
+    case "layerFailed": layerFailed(m.id); break;
     case "start": start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;
     case "config": gotConfig(m.config); break;
     case "command": command(m.line); break;
@@ -1087,19 +939,14 @@ self.onmessage = ({ data: m }) => {
     case "connect": connect(m.id, m.port, m.src); break;
     case "accept": conns.get(m.id)?.accept(); break;
     case "refuse": conns.get(m.id)?.reset(); conns.delete(m.id); break;
-    case "drop": { const c = conns.get(m.id); conns.delete(m.id); if (c) forget(c); break; }
+    case "drop": { const c = conns.get(m.id); conns.delete(m.id); if (c) vm.network.forget(c); break; }
     // the pod stops: the persistent volumes go back first
     case "flush": writeBack(true).catch((e) => console.warn("tabernetes: writing back the volumes:", e)).finally(() => post({ type: "flushed" })); break;
     case "egress": setEgress(m.allowed); break;
     case "write": conns.get(m.id)?.write(new Uint8Array(m.data)); break;
     // a FIN to the pod; it may still send
     case "end": conns.get(m.id)?.close(); break;
-    case "close": {
-      const c = conns.get(m.id);
-      if (c && !c.in_active_close) c.close();
-      conns.delete(m.id);
-      break;
-    }
+    case "close": conns.get(m.id)?.close(); conns.delete(m.id); break;
     case "dns": { const r = dnsWaits.get(m.id); if (r) { dnsWaits.delete(m.id); r(m.answer ? new Uint8Array(m.answer) : null); } break; }
   }
 };

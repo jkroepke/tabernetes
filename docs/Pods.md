@@ -1,45 +1,53 @@
-# Pods in v86
+# Pods in the tab
 
 Every image except a language model (see [Language models](Language%20Models))
-runs as a container on the tab node, in [v86](https://github.com/copy/v86),
-an x86 emulator that compiles x86 code to WebAssembly
-(`k8s/tabernetes/v86.go`). Tabernetes uses the fork
-[jkroepke/v86](https://github.com/jkroepke/v86), which is tuned for pods.
-Each pod gets a worker (`web/src/vm.js`, `web/src/vmworker.js`) and a VM of
-its own.
+runs as a container on the tab node, in a virtual machine of its own
+(`k8s/tabernetes/vm.go`). It is not an emulated PC: the kernel of the pod is
+Linux, compiled to WebAssembly, and runs at full speed. Only the programs of
+the image are emulated, by an AArch64 CPU with a JIT compiler that makes
+WebAssembly from the hot code. Images run unmodified, in their `linux/arm64`
+variant.
+
+Each pod gets a worker (`web/src/vm.js`, `web/src/vmworker.js`) and a VM
+(`web/src/podvm.js`). The kernel, the CPU and the devices are in
+[`wasmkernel/`](https://github.com/jkroepke/tabernetes/tree/main/wasmkernel);
+its readme has the design and the measurements.
 
 ```mermaid
 flowchart TB
   subgraph tab["Tab"]
+    pull["Image pull<br/>(layer workers)"]
     subgraph pw["Pod worker"]
-      pull["Image pull<br/>(layer workers)"]
-      rootfs["rootfs.js: merged layer index"]
-      subgraph vm["v86 VM"]
-        kernel["Linux (i386)"]
-        init["init (PID 1)"]
-        c0["container 0"]
-        c1["container 1"]
+      host["Devices in JavaScript<br/>(files, network, console)"]
+      subgraph vm["VM"]
+        kernel["Linux in Wasm<br/>(vmlinux.wasm)"]
+        subgraph cpu["AArch64 CPU (a64-cpu.wasm)"]
+          init["init (PID 1)"]
+          c0["container 0"]
+          c1["container 1"]
+        end
       end
-      p9["9p server"]
     end
   end
   reg["Registry mirror (CORS)"] --> pull
   pull --> opfs[("OPFS: layers as tar + index")]
-  opfs --> rootfs --> p9
-  p9 -- "virtio 9p" --> init
+  opfs -- "names at the start,<br/>data on demand" --> host
+  host <-- "function calls" --> kernel
+  kernel <-- "system calls" --> cpu
   init --> c0
   init --> c1
-  kubelet["Tab kubelet (Go)"] -- "ttyS1: start, kill, add" --> init
-  init -- "ttyS1: started, exit, log" --> kubelet
+  kubelet["Tab kubelet (Go)"] -- "start, kill, add" --> init
+  init -- "started, exit, log" --> kubelet
 ```
 
 ## Images
 
-The worker pulls the `linux/386` variant of the image and verifies the blobs.
+The worker pulls the `linux/arm64` variant of the image and verifies the blobs.
 Docker Hub sends no CORS headers, so the page pulls through a pull-through
 mirror of Docker Hub that does (`data-registry` in the shortcode; a
 `registry:3` with `REGISTRY_PROXY_REMOTEURL` and a CORS middleware in front).
-Up to 3 layers download and unpack at once, each in a worker of its own.
+Up to 3 layers download and unpack at once, each in a worker of its own. An
+image without a `linux/arm64` variant fails with `ErrImagePull`.
 
 Like the kubelet, the worker follows `imagePullPolicy`: with `IfNotPresent`
 (the default for a tag other than `latest`) and `Never`, an image that is
@@ -59,38 +67,40 @@ Its garbage collection works like the one of the kubelet: above 85 % of 4 GiB
 80 % are left. Layers of a running pod in any tab (a shared Web Lock per
 layer) and layers used in the last two minutes stay.
 
-The worker merges the indices of the layers with their whiteouts into the
-file system JSON of v86 (`web/src/rootfs.js`), with the container as
-`/.tabernetes/config.json` on top. v86 serves it over virtio 9p and reads a
-file from the tar only when the guest reads it; what the container writes
-stays in the memory of the worker. init mounts it as root, so the image is not
-in the RAM of the VM.
+The files of the image come from `tabfs`, a file system of this kernel. It
+gets the index of each layer once and merges them with their whiteouts, so all
+names and metadata are in the kernel and a path lookup never leaves it. Only
+file data comes from the image store, when a program reads it. What the
+container writes stays in the memory of the worker, outside the RAM of the
+VM.
 
 ## The VM
 
-The VM has 256 MiB of RAM, or the memory limit of the pod, at most 2 GiB (more
-is not possible in v86).
+The VM has 256 MiB of RAM, or the memory limit of the pod, at most 2 GiB, and
+one CPU. The RAM is only what the pod uses: an nginx pod costs the tab about
+40 MiB.
 
-The kernel is an upstream stable Linux (7.4) for i386 with a few changes for
-pods: large folios and cheaper requests for the 9p file system, fewer context
-switches, and the hot functions side by side. It has the options that a
-container needs and little else (serial console, virtio-net, virtio-9p,
-highmem, so that it uses more than 896 MiB).
+The kernel is an upstream stable Linux (7.4) with an architecture of its own,
+`arch/wasm`. It has no PCI bus, no interrupt controller and no virtio: it calls
+functions of the page for the console, the network and the files. Its options
+are what a container needs and little else.
 [`jkroepke/linux`](https://github.com/jkroepke/linux) builds and releases it:
-its branch `tabernetes/7.4-x86` holds the changes and the configuration, and
-`vm/Dockerfile` pins one release by its checksum (`mise run vm`, needs
-Docker).
+its branch `tabernetes/7.4-wasm` holds the changes and the configuration, and
+`wasmkernel/Dockerfile` pins one release by its checksum.
 
-There is no BIOS: like Firecracker, the worker puts the unpacked kernel
-(`vmlinux`), the initramfs and the boot parameters into the memory of the VM
-and starts the kernel in protected mode (`web/src/kernelboot.js`).
+A system call can wait for the page in the middle of the kernel. That needs
+JavaScript Promise Integration (JSPI): Chrome 137, Firefox 153, Safari 27. In
+an older browser the cluster works, but a pod does not start
+(`CreatePodSandboxError`): its `FailedCreatePodSandBox` event says which
+browser it needs, and so does the terminal at the start.
+
+`kubectl get node -o wide` shows the kernel and the runtime of a tab node
+(`wasmkernel://7.4.0`).
 
 ## Start of a pod
 
-The VM boots while the image is pulled. init starts in an initramfs and waits
-there for the pod. The first VM of each memory size saves its state at that
-point (`web/src/vmstate.js`, OPFS), and later pods restore it instead of
-booting the kernel. A release also ships such a state of 256 MiB.
+The kernel boots while the image is pulled (~30 ms). init starts in an
+initramfs and waits there for the pod.
 
 ```mermaid
 sequenceDiagram
@@ -101,24 +111,25 @@ sequenceDiagram
   par image pull
     W->>W: pull layers into OPFS
   and VM
-    W->>I: restore the saved state (or boot and save it)
+    W->>I: boot the kernel
+    I-->>W: ready
   end
-  K->>W: go (pod config)
+  W->>I: go (time, random bytes)
   I->>I: set the clock, seed the RNG
-  I->>I: mount the 9p root, set up eth0
+  I->>I: mount the image, set up eth0
   K->>I: start 0
   I-->>K: started 0
 ```
 
-init then sets the clock, seeds the random number generator, mounts the 9p
-root and sets up eth0 (stage 0 in `vm/init/init.c`). With the image present,
-the container of nginx:alpine starts about 0.5 s after the kubelet asks for
-it.
+The worker of the first pod is made at the prompt, before there is a pod. It
+runs a few programs in a second VM that is thrown away: the browser compiles
+the hot code of the kernel and the CPU with its optimizing compiler only after
+it ran for a while, and the first pod would run on slow code.
 
 ## init: the pod sandbox
 
-The VM is the sandbox of the pod. PID 1 (`vm/init/init.c`, a static C program
-with musl) does what containerd and runc do: it mounts `/proc`, `/sys` and
+The VM is the sandbox of the pod. PID 1 (`wasmkernel/init/init.c`, a static C
+program with musl) does what containerd and runc do: it mounts `/proc`, `/sys` and
 `/dev`, sets the hostname, and starts and stops the containers when the
 kubelet asks (`start <n>`, `kill <n> <signal>`). Each container gets the
 environment, working directory and user of its image and the pod.
@@ -127,22 +138,22 @@ A pod with one container has its image as `/`. With more (init containers,
 sidecars, `kubectl debug`), each image is a root of its own under
 `/.tabernetes/c/<n>`, and init starts the processes there with `chroot`.
 
-The first serial port is the log of the first container. The second one tells
-the kubelet `started <n>`, `exit <n> <code>`, the log lines of the other
-containers, or why a container did not start (`StartError`, exit code 128).
+The console (`/dev/hvc0`) is the log of the first container. On a second line
+(`/dev/hvc1`), init tells the kubelet `started <n>`, `exit <n> <code>`, the log
+lines of the other containers, or why a container did not start (`StartError`,
+exit code 128).
 The exit code goes through the restart policy (`Completed`, `Error`,
 `CrashLoopBackOff`).
 
-The kubelet side (`k8s/tabernetes/v86.go`) runs the init containers in order,
+The kubelet side (`k8s/tabernetes/vm.go`) runs the init containers in order,
 then the containers, and the probes (`k8s/tabernetes/probes.go`: startup,
 liveness, readiness with exec, httpGet, tcpSocket and gRPC).
 
 ## exec, attach and port-forward
 
-`kubectl port-forward` reaches the pod through the virtio network card of the
-VM. So does the kubelet for `kubectl exec` and `attach`: init listens on port
+`kubectl port-forward` reaches the pod through the network card of the VM. So does the kubelet for `kubectl exec` and `attach`: init listens on port
 60250 and starts the command in the container, with a pty for `-t`
-(`vm/init/init.c`, `k8s/tabernetes/v86exec.go`). With `stdin` and `tty` in the
+(`wasmkernel/init/init.c`, `k8s/tabernetes/vmexec.go`). With `stdin` and `tty` in the
 pod (`kubectl run -it`), the entrypoint gets a pty, too, and `kubectl attach`
 connects to it.
 

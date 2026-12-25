@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openStore } from "./layers.js";
+import { batched, openStore } from "./layers.js";
 
 async function collect(t, sizes) {
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -19,7 +19,9 @@ async function collect(t, sizes) {
     async getDirectoryHandle() { return this; },
     async *entries() {
       for (const [i, size] of sizes.entries()) {
-        yield [`sha256-layer${i}.tar`, { kind: "file", getFile: async () => ({ size, lastModified: now - 180000 - i }) }];
+        for (const ext of size.noIndex ? ["tar"] : ["tar", "tabfs"]) {
+          yield [`sha256-layer${i}.${ext}`, { kind: "file", getFile: async () => ({ size: size.noIndex ?? size, lastModified: now - 180000 - i }) }];
+        }
       }
     },
     async removeEntry(name) { removed.push(name); },
@@ -45,4 +47,22 @@ test("image GC still frees old layers above the high threshold", async (t) => {
   const result = await collect(t, [2 * 2 ** 30, 2 * 2 ** 30]);
   assert.equal(result.freed, 2 * 2 ** 30);
   assert.ok(result.removed.includes("sha256-layer1.tar"));
+});
+
+test("image GC frees layers without an index", async (t) => {
+  const result = await collect(t, [2 ** 20, { noIndex: 2 ** 20 }]);
+  assert.ok(result.removed.includes("sha256-layer1.tar"));
+  assert.ok(!result.removed.includes("sha256-layer0.tar"));
+});
+
+test("batched writes blocks of one size, whatever the chunks are", () => {
+  const data = Uint8Array.from({ length: 1000 }, (_, i) => i * 7);
+  const got = new Uint8Array(data.length);
+  const sizes = [];
+  const out = batched((bytes, at) => { got.set(bytes, at); sizes.push(bytes.length); }, 256);
+  for (let at = 0, n = 1; at < data.length; at += n, n = (n * 5) % 601) out.push(data.subarray(at, at + n));
+  out.flush();
+  out.flush();
+  assert.deepEqual(got, data);
+  assert.deepEqual(sizes, [256, 256, 256, 232]);
 });

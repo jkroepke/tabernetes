@@ -255,7 +255,7 @@ func removeVolumeData(ctx context.Context, name string) error {
 // a volume while it runs, so two pods at once would overwrite each other.
 type volumeUser struct {
 	tp  *tabPod
-	gen int // the run of the sandbox (v86Pod.gen)
+	gen int // the run of the sandbox (vmPod.gen)
 }
 
 var (

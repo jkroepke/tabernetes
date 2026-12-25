@@ -1,0 +1,531 @@
+#!/usr/bin/env node
+// Checks what a pod of a tab node does, through the real page in headless Chromium: prints a
+// line per check (pass or FAIL) and exits with 1 if one failed.
+//
+//   node page.mjs &                               serves dist/ and the registry stand-in
+//   NODE_PATH=<playwright> node check.cjs [name of a check ...]
+//
+// URL          of page.mjs (default http://127.0.0.1:8079)
+// OUTSIDE      a host name that the browser resolves to page.mjs on port 80, for the checks of
+//              HTTP to the outside (page.mjs with OUTSIDE_PORT=80; default out.side.test.localhost)
+// VERBOSE=1    the output of every command
+const { openTab } = require("./tab.cjs");
+
+const only = process.argv.slice(2);
+const outside = process.env.OUTSIDE ?? "out.side.test.localhost";
+
+const checks = [];
+const check = (name, fn) => checks.push({ name, fn });
+const assert = (ok, what) => { if (!ok) throw new Error(what); };
+let tab;
+const sh = async (c, timeout) => {
+  const r = await tab.sh(c, timeout);
+  if (process.env.VERBOSE) console.log(`$ ${c}\n${r.out.trimEnd()}\n[${r.code}]`);
+  return r;
+};
+const ok = async (c, timeout) => { const r = await sh(c, timeout); assert(r.code === 0, `${c}: exit ${r.code}: ${r.out.trim().slice(-400)}`); return r.out; };
+const apply = (yaml) => ok(`kubectl apply -f - <<'EOF'\n${yaml.trim()}\nEOF`);
+const until = async (c, test, ms = 90000) => {
+  const r = await tab.until(c, test, ms);
+  if (process.env.VERBOSE) console.log(`$ ${c}\n${r.out.trimEnd()}\n[${r.code}]`);
+  assert(r.ok, `${c}: still ${JSON.stringify(r.out.trim().slice(-400))}`);
+  return r.out;
+};
+const phase = (pod, want = "Running", ms) => until(`kubectl get pod ${pod} -o jsonpath='{.status.phase}'`, (r) => r.out.trim() === want, ms);
+const ready = (pod, ms) => until(`kubectl get pod ${pod} -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'`, (r) => r.out.trim() === "True", ms);
+const gone = (...pods) => sh(`kubectl delete pod ${pods.join(" ")} --ignore-not-found --grace-period=1 --wait=false`);
+const podIP = async (pod) => (await ok(`kubectl get pod ${pod} -o jsonpath='{.status.podIP}'`)).trim();
+
+check("node", async () => {
+  const labels = await ok("kubectl get node -o jsonpath='{.items[0].metadata.labels.kubernetes\\.io/arch} {.items[0].status.nodeInfo.architecture} {.items[0].status.nodeInfo.kernelVersion} {.items[0].status.nodeInfo.containerRuntimeVersion}'");
+  const [label, a, kernel, rt] = labels.trim().split(" ");
+  assert(label === "arm64" && a === "arm64" && /^\d+\.\d+/.test(kernel) && rt === `wasmkernel://${kernel}`, labels);
+});
+
+check("pull and run nginx", async () => {
+  await ok("kubectl run web --image=nginx --labels=app=web");
+  await ready("web", 180000);
+  const events = await ok("kubectl get events --field-selector involvedObject.name=web -o jsonpath='{range .items[*]}{.reason}{\"\\n\"}{end}'");
+  for (const reason of ["Scheduled", "Pulled", "Created", "Started"]) assert(events.includes(reason), `no event ${reason}: ${events}`);
+});
+
+check("logs", async () => {
+  await until("kubectl logs web", (r) => r.out.includes("ready for start up"), 20000);
+});
+
+check("exec", async () => {
+  const out = await ok("kubectl exec web -- uname -m");
+  assert(out.trim() === "aarch64", `uname -m: ${out}`);
+  const r = await sh("kubectl exec web -- sh -c 'exit 7'");
+  assert(r.code === 7, `exit code ${r.code}`);
+});
+
+check("exec -i", async () => {
+  const out = await ok("kubectl exec -i web -- sh -c 'cat; echo end' <<< hello");
+  assert(out.replace(/\r/g, "") === "hello\nend\n", JSON.stringify(out));
+});
+
+check("exec -it", async () => {
+  // typed into the terminal: kubectl has a terminal only there
+  await tab.type("kubectl exec -it web -- sh\r");
+  await tab.shows((t) => /[#$]$/.test(t) && !t.endsWith("-- sh"));
+  await tab.type("tty; echo M$((6*7)); stty size\r");
+  const text = await tab.shows((t) => /M42/.test(t) && /\/dev\/pts\/\d+/.test(t) && /^\d+ \d+$/m.test(t));
+  const [rows, cols] = text.match(/^(\d+) (\d+)$/m).slice(1).map(Number);
+  await tab.type("exit\r");
+  await ok("true");
+  assert(rows > 5 && cols > 20, `stty size: ${rows} ${cols}`);
+});
+
+check("attach", async () => {
+  await ok("kubectl run ticker --image=busybox --restart=Never -- sh -c 'i=0; while :; do echo tick $i; i=$((i+1)); sleep 1; done'");
+  await phase("ticker");
+  const out = await ok("kubectl attach ticker > /tmp/attach.txt 2>&1 & sleep 4; kill %1; cat /tmp/attach.txt");
+  assert(/tick \d+/.test(out), JSON.stringify(out));
+  await gone("ticker");
+});
+
+check("port-forward", async () => {
+  const out = await ok("kubectl port-forward pod/web 8081:80 > /dev/null & sleep 2; wget -qO- localhost:8081; kill %1");
+  assert(out.includes("Welcome to nginx"), out.slice(0, 200));
+});
+
+check("wget <pod IP>", async () => {
+  const out = await ok(`wget -qO- ${await podIP("web")}`);
+  assert(out.includes("Welcome to nginx"), out.slice(0, 200));
+});
+
+check("node_exporter: a Go program reads /proc and /sys as nobody", async () => {
+  await ok("kubectl run metrics --image=prom/node-exporter --restart=Never");
+  await ready("metrics");
+  const out = await until(`wget -qO- ${await podIP("metrics")}:9100/metrics`, (r) => /^node_uname_info/m.test(r.out), 20000);
+  for (const c of ["cpu", "diskstats", "filefd", "filesystem", "loadavg", "meminfo", "netclass", "netdev", "netstat", "sockstat", "stat", "time", "uname", "vmstat"]) {
+    assert(out.includes(`\nnode_scrape_collector_success{collector="${c}"} 1\n`), `collector ${c}`);
+  }
+  const value = (name) => Number(out.match(new RegExp(`^${name} (.*)$`, "m"))?.[1]);
+  assert(value("node_memory_MemTotal_bytes") > 200e6, `MemTotal ${value("node_memory_MemTotal_bytes")}`);
+  assert(Math.abs(value("node_time_seconds") - Date.now() / 1000) < 30, `time ${value("node_time_seconds")}`);
+  assert(/^node_uname_info\{.*machine="aarch64",nodename="metrics"/m.test(out), "uname");
+  await gone("metrics");
+});
+
+check("pod to pod, Service, cluster DNS", async () => {
+  await ok("kubectl expose pod web --port=80 --name=web");
+  await ok("kubectl run client --image=busybox --labels=app=client --restart=Never -- sleep 3600");
+  await phase("client");
+  const ip = await podIP("web");
+  let out = await ok(`kubectl exec client -- wget -qO- -T 10 http://${ip}/`);
+  assert(out.includes("Welcome to nginx"), `pod IP: ${out.slice(0, 200)}`);
+  // the Service by its short name (the search list), then by the full one
+  await until("kubectl exec client -- wget -qO- -T 10 http://web/", (r) => r.out.includes("Welcome to nginx"), 30000);
+  out = await ok("kubectl exec client -- nslookup web.default.svc.cluster.local");
+  const cluster = (await ok("kubectl get svc web -o jsonpath='{.spec.clusterIP}'")).trim();
+  assert(out.includes(cluster), `nslookup: ${out}`);
+  // a port where nothing listens: refused, not a timeout
+  const r = await sh(`kubectl exec client -- wget -qO- -T 10 http://${ip}:81/`);
+  assert(r.code !== 0 && /refused/i.test(r.out), `closed port: ${r.out}`);
+});
+
+check("HTTP to the outside, NetworkPolicy egress", async () => {
+  let out = await ok(`kubectl exec client -- wget -qO- -T 10 http://${outside}/outside`);
+  assert(out.includes("outside-ok"), `outside: ${out.slice(0, 200)}`);
+  await apply(`
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: deny-egress}
+spec:
+  podSelector: {matchLabels: {app: client}}
+  policyTypes: [Egress]
+  egress:
+  - to: [{podSelector: {matchLabels: {app: web}}}]
+  - ports: [{protocol: UDP, port: 53}]
+`);
+  // the policy reaches the VM a moment later
+  await until(`kubectl exec client -- wget -qO- -T 3 http://${outside}/outside`, (r) => r.code !== 0, 30000);
+  out = await ok(`kubectl exec client -- wget -qO- -T 10 http://${await podIP("web")}/`);
+  assert(out.includes("Welcome to nginx"), "the allowed pod is not reachable");
+  await ok("kubectl delete networkpolicy deny-egress");
+  await until(`kubectl exec client -- wget -qO- -T 3 http://${outside}/outside`, (r) => r.out.includes("outside-ok"), 30000);
+  await gone("client");
+  await sh("kubectl delete svc web");
+});
+
+check("probes", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: probes}
+spec:
+  containers:
+  - name: web
+    image: nginx
+    readinessProbe: {httpGet: {path: /, port: 80}, periodSeconds: 1}
+  - name: flaky
+    image: busybox
+    command: [sh, -c, "touch /tmp/ok; sleep 6; rm /tmp/ok; sleep 3600"]
+    livenessProbe: {exec: {command: [cat, /tmp/ok]}, initialDelaySeconds: 2, periodSeconds: 2, failureThreshold: 1}
+`);
+  await until("kubectl get pod probes -o jsonpath='{.status.containerStatuses[?(@.name==\"web\")].ready}'", (r) => r.out.trim() === "true");
+  await until("kubectl get pod probes -o jsonpath='{.status.containerStatuses[?(@.name==\"flaky\")].restartCount}'", (r) => Number(r.out) >= 1, 60000);
+  const events = await ok("kubectl get events --field-selector involvedObject.name=probes -o jsonpath='{range .items[*]}{.reason}{\"\\n\"}{end}'");
+  assert(events.includes("Unhealthy") && events.includes("Killing"), events);
+  await gone("probes");
+});
+
+check("init containers, sidecar, containers, emptyDir", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: multi}
+spec:
+  initContainers:
+  - name: prepare
+    image: busybox
+    command: [sh, -c, "echo from-init > /work/init.txt; echo init-done"]
+    volumeMounts: [{name: work, mountPath: /work}]
+  - name: sidecar
+    image: busybox
+    restartPolicy: Always
+    command: [sh, -c, "echo sidecar-up; while :; do date > /work/sidecar.txt; sleep 1; done"]
+    volumeMounts: [{name: work, mountPath: /work}]
+  containers:
+  - name: web
+    image: nginx
+    volumeMounts: [{name: work, mountPath: /usr/share/nginx/html}, {name: mem, mountPath: /mem}]
+  - name: shell
+    image: busybox
+    command: [sh, -c, "cat /work/init.txt; sleep 3600"]
+    volumeMounts: [{name: work, mountPath: /work}]
+  volumes:
+  - {name: work, emptyDir: {}}
+  - {name: mem, emptyDir: {medium: Memory}}
+`);
+  await ready("multi", 120000);
+  assert((await ok("kubectl logs multi -c prepare")).includes("init-done"), "log of the init container");
+  await until("kubectl logs multi -c sidecar", (r) => r.out.includes("sidecar-up"), 20000);
+  await until("kubectl logs multi -c shell", (r) => r.out.includes("from-init"), 20000);
+  await until("kubectl logs multi -c web", (r) => r.out.includes("ready for start up"), 20000);
+  // each container has its image, they share the volume and the network
+  assert((await ok("kubectl exec multi -c web -- cat /etc/os-release")).includes("Debian"), "the image of web");
+  assert((await ok("kubectl exec multi -c shell -- sh -c 'ls /bin/busybox && cat /work/sidecar.txt'")).includes("/bin/busybox"), "the image of shell");
+  // nginx listens a moment after it started; the volume in nginx, over the loopback of the pod
+  await until("kubectl exec multi -c shell -- wget -qO- http://127.0.0.1/init.txt", (r) => r.out.includes("from-init"), 20000);
+  assert(/tmpfs/.test(await ok("kubectl exec multi -c web -- sh -c 'grep \" /mem \" /proc/mounts'")), "emptyDir of memory");
+  await gone("multi");
+});
+
+check("a user that is not root", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: user}
+spec:
+  containers:
+  - name: main
+    image: busybox
+    securityContext: {runAsUser: 1000}
+    command: [sh, -c, "id -u; echo to-stdout >/dev/stdout; echo to-stderr >/dev/stderr; httpd -p 80 && echo port-80; sleep 3600"]
+`);
+  await until("kubectl logs user", (r) => /1000\s+to-stdout\s+to-stderr\s+port-80/.test(r.out), 30000);
+  await gone("user");
+});
+
+check("ConfigMap, Secret, env", async () => {
+  await apply(`
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: conf}
+data: {greeting: hello-config, "app.conf": "a=1\\n"}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: creds}
+stringData: {password: s3cret}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: vols}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "sleep 3600"]
+    env:
+    - {name: GREETING, valueFrom: {configMapKeyRef: {name: conf, key: greeting}}}
+    - {name: PASSWORD, valueFrom: {secretKeyRef: {name: creds, key: password}}}
+    volumeMounts: [{name: conf, mountPath: /conf}, {name: creds, mountPath: /creds, readOnly: true}]
+  volumes:
+  - {name: conf, configMap: {name: conf}}
+  - {name: creds, secret: {secretName: creds, defaultMode: 0400}}
+`);
+  await phase("vols");
+  const out = await ok("kubectl exec vols -- sh -c 'echo $GREETING $PASSWORD; cat /conf/greeting; echo; cat /conf/app.conf; cat /creds/password; echo; ls -la /conf/ | grep -c data; stat -L -c %a /creds/password; cat /var/run/secrets/kubernetes.io/serviceaccount/namespace'");
+  const lines = out.trim().split(/\r?\n/);
+  assert(lines[0] === "hello-config s3cret" && lines[1] === "hello-config" && lines[2] === "a=1" && lines[3] === "s3cret", out);
+  assert(Number(lines[4]) >= 1 && lines[5] === "400" && lines[6] === "default", out);
+  await gone("vols");
+  await sh("kubectl delete configmap conf; kubectl delete secret creds");
+});
+
+check("PersistentVolumeClaim", async () => {
+  const pod = (name, command) => `
+apiVersion: v1
+kind: Pod
+metadata: {name: ${name}}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "${command}"]
+    volumeMounts: [{name: data, mountPath: /data}]
+  volumes: [{name: data, persistentVolumeClaim: {claimName: data}}]
+`;
+  await apply(`
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 16Mi}}}
+---${pod("writer", "echo kept > /data/file; mkdir -p /data/dir; ln -s ../file /data/dir/link; cat /data/dir/link; echo written; sleep 3600")}`);
+  await phase("writer", "Running", 120000);
+  const written = await until("kubectl logs writer", (r) => r.out.includes("written"), 20000);
+  assert(written.trim().split(/\s+/).join(" ") === "kept written", "a new symlink: " + written);
+  await ok("kubectl delete pod writer --grace-period=2", 60000);
+  await apply(pod("reader", "cat /data/dir/link; sleep 3600"));
+  await phase("reader", "Running", 120000);
+  await until("kubectl logs reader", (r) => r.out.trim() === "kept", 20000);
+  await ok("kubectl delete pod reader --grace-period=1", 60000);
+  await sh("kubectl delete pvc data --wait=false");
+});
+
+check("PersistentVolumeClaim: deletes, renames, modes, owners, a file changed in place", async () => {
+  const pod = (name, command) => `
+apiVersion: v1
+kind: Pod
+metadata: {name: ${name}}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "${command}"]
+    volumeMounts: [{name: data, mountPath: /data}]
+  volumes: [{name: data, persistentVolumeClaim: {claimName: tree}}]
+`;
+  // what the volume has, in one line per entry: type, mode, owner, size, name, link target
+  const list = "cd /data && find . | sort | while read f; do echo $(stat -c %F:%a:%u:%g:%s $f) $f $(readlink $f); done; echo sum $(cat db a/kept dir2/inner | md5sum)";
+  await apply(`
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: tree}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 64Mi}}}
+---${pod("pv1", "sleep 3600")}`);
+  await phase("pv1", "Running", 120000);
+  await ok("kubectl exec pv1 -- sh -c 'cd /data && mkdir -p a/b dir1 && echo one > a/kept && echo two > a/b/gone && echo three > old-name && echo x > dir1/inner && head -c 3000000 /dev/zero | tr \"\\\\0\" q > db && chmod 600 a/kept && chown 1000:2000 a/kept dir1 && chmod 750 dir1 && ln -s a/kept link && ln a/kept hard && sync'");
+  // the write-back runs every 3 s; then change what it saw
+  await new Promise((r) => setTimeout(r, 5000));
+  await ok("kubectl exec pv1 -- sh -c 'cd /data && rm a/b/gone && rmdir a/b && mv old-name new-name && mv dir1 dir2 && printf CHANGED | dd of=db bs=1 seek=2000000 conv=notrunc 2>/dev/null && ln -sf new-name link && echo more >> a/kept'");
+  const want = (await ok(`kubectl exec pv1 -- sh -c '${list}'`)).trim().replace(/\r/g, "");
+  assert(/regular file:600:1000:2000:9 \.\/a\/kept/.test(want) && /directory:750:1000:2000:\d+ \.\/dir2/.test(want) && /symbolic link:\S+ \.\/link new-name/.test(want) &&
+    !want.includes("gone") && !want.includes("old-name") && want.includes("3000000 ./db"), want);
+  await ok("kubectl delete pod pv1 --grace-period=2", 60000);
+  // a pod that comes back sees the same tree and data
+  await apply(pod("pv2", "sleep 3600"));
+  await phase("pv2", "Running", 120000);
+  const got = (await ok(`kubectl exec pv2 -- sh -c '${list}'`)).trim().replace(/\r/g, "");
+  // the size of a directory is of the file system, and two names of a file come back as two files
+  const norm = (t) => t.split("\n").map((l) => l.replace(/^(directory:\d+:\d+:\d+):\d+/, "$1")).join("\n");
+  assert(norm(got) === norm(want), `the volume came back as\n${got}\nwritten was\n${want}`);
+  assert((await ok("kubectl exec pv2 -- sh -c 'dd if=/data/db bs=1 skip=1999998 count=11 2>/dev/null'")).trim() === "qqCHANGEDqq", "the file that was changed in place");
+  // and a pod that only deletes: the third finds the volume empty
+  await ok("kubectl exec pv2 -- sh -c 'rm -rf /data/* && sync'");
+  await ok("kubectl delete pod pv2 --grace-period=2", 60000);
+  await apply(pod("pv3", "ls -A /data | wc -l; sleep 3600"));
+  await phase("pv3", "Running", 120000);
+  await until("kubectl logs pv3", (r) => r.out.trim() === "0", 20000);
+  await ok("kubectl delete pod pv3 --grace-period=1", 60000);
+  await sh("kubectl delete pvc tree --wait=false");
+});
+
+check("emptyDir shared by two containers, a large file", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: share}
+spec:
+  containers:
+  - name: a
+    image: busybox
+    command: [sh, -c, "dd if=/dev/zero bs=1048576 count=20 2>/dev/null | tr '\\\\0' a > /share/big.tmp && mv /share/big.tmp /share/big && md5sum < /share/big && sleep 3600"]
+    volumeMounts: [{name: share, mountPath: /share}]
+  - name: b
+    image: busybox
+    command: [sh, -c, "until [ -f /share/big ]; do sleep 0.2; done; md5sum < /share/big; echo from-b > /share/b.txt; sleep 3600"]
+    volumeMounts: [{name: share, mountPath: /share}]
+  volumes: [{name: share, emptyDir: {}}]
+`);
+  await ready("share", 120000);
+  const a = (await until("kubectl logs share -c a", (r) => /^[0-9a-f]{32}/m.test(r.out), 60000)).trim();
+  const b = (await until("kubectl logs share -c b", (r) => /^[0-9a-f]{32}/m.test(r.out), 60000)).trim();
+  assert(a === b, `md5 of the file in a: ${a}, in b: ${b}`);
+  await until("kubectl exec share -c a -- cat /share/b.txt", (r) => r.out.trim() === "from-b", 20000);
+  // each container has a root of its own
+  assert((await sh("kubectl exec share -c a -- sh -c 'echo only-a > /tmp/x; ls /share'")).code === 0, "write in a");
+  assert((await sh("kubectl exec share -c b -- cat /tmp/x")).code !== 0, "the root of a is not the root of b");
+  await gone("share");
+});
+
+check("a file larger than the memory of the pod", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: bigfile}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "dd if=/dev/zero bs=1048576 count=192 2>/dev/null | tr '\\\\0' a > /tmp/big; ls -l /tmp/big; md5sum < /tmp/big; echo done=$?"]
+    resources: {limits: {memory: 128Mi}}
+`);
+  const out = await until("kubectl logs bigfile", (r) => /done=\d+/.test(r.out), 240000);
+  // a page that got lost would be zeroes
+  assert(out.includes("201326592") && out.includes("done=0"), out);
+  const sum = out.match(/^([0-9a-f]{32})/m)?.[1];
+  const want = require("node:crypto").createHash("md5").update(Buffer.alloc(201326592, "a")).digest("hex");
+  assert(sum === want, `md5 ${sum}, want ${want}`);
+  await gone("bigfile");
+});
+
+check("exit codes and restarts", async () => {
+  await ok("kubectl run once --image=busybox --restart=Never -- sh -c 'echo bye; exit 3'");
+  await phase("once", "Failed");
+  assert((await ok("kubectl get pod once -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}'")).trim() === "3", "exit code");
+  assert((await ok("kubectl logs once")).trim() === "bye", "log of the ended container");
+  await ok("kubectl run crash --image=busybox --restart=Always -- sh -c 'sleep 1; exit 1'");
+  await until("kubectl get pod crash -o jsonpath='{.status.containerStatuses[0].restartCount}'", (r) => Number(r.out) >= 2, 90000);
+  await ok("kubectl run nocmd --image=busybox --restart=Never -- /no/such/program");
+  await until("kubectl get pod nocmd -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode} {.status.containerStatuses[0].state.terminated.message}{.status.containerStatuses[0].state.waiting.message}'", (r) => /no such file/i.test(r.out), 60000);
+  await gone("once", "crash", "nocmd");
+});
+
+check("memory limit, OOM", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: small}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "grep MemTotal /proc/meminfo; sleep 2; tail /dev/zero; echo tail=$?"]
+    resources: {limits: {memory: 160Mi, ephemeral-storage: 1Gi}, requests: {ephemeral-storage: "0"}}
+`);
+  const out = await until("kubectl logs small", (r) => /MemTotal/.test(r.out), 60000);
+  const kb = Number(out.match(/MemTotal:\s+(\d+)/)[1]);
+  assert(kb > 100 * 1024 && kb <= 160 * 1024, `MemTotal ${kb} kB with a limit of 160Mi`);
+  // df shows the ephemeral-storage limit as the size of /
+  const df = await sh("kubectl exec small -- df -k /");
+  if (df.code === 0) assert(/\s1048576\s/.test(df.out), `df: ${df.out}`);
+  assert(df.code === 0, `df: ${df.out}`);
+  // the kernel kills the program that took all memory (SIGKILL: 128 + 9), the VM goes on
+  const t = Date.now();
+  await until("kubectl logs small", (r) => /tail=\d+/.test(r.out), 120000);
+  assert((await ok("kubectl logs small")).includes("tail=137"), "tail /dev/zero was not killed");
+  await phase("small", "Succeeded", 20000);
+  if (process.env.VERBOSE) console.log(`killed after ${((Date.now() - t) / 1000).toFixed(1)} s`);
+  await gone("small");
+});
+
+check("df", async () => {
+  const mounts = await ok("kubectl exec web -- sh -c 'grep \" / \" /proc/mounts'");
+  assert(mounts.includes("overlay / tabfs"), mounts);
+  const out = await ok("kubectl exec web -- df -k /");
+  const m = out.match(/^(\S+)\s+(\d+)\s+(\d+)\s+(\d+)/m);
+  assert(m && m[1] === "overlay" && Number(m[2]) > 1024 * 1024 && Number(m[3]) > 50 * 1024, out);
+  const before = Number(m[3]);
+  await ok("kubectl exec web -- sh -c 'head -c 8388608 /dev/zero > /tmp/big; sync'");
+  const after = Number((await ok("kubectl exec web -- df -k /")).match(/^(\S+)\s+(\d+)\s+(\d+)/m)[3]);
+  assert(after - before >= 8000 && after - before < 9000, `used ${before} -> ${after} kB after 8 MiB`);
+});
+
+check("kubectl debug", async () => {
+  await ok("kubectl debug web --image=busybox -c dbg -- sh -c 'echo debug-in; ls /bin/busybox; wget -qO- http://127.0.0.1/ | grep -c nginx; sleep 3600'", 120000);
+  await until("kubectl logs web -c dbg", (r) => r.out.includes("debug-in") && r.out.includes("/bin/busybox") && /^[1-9]\d*$/m.test(r.out), 120000);
+  assert((await ok("kubectl exec web -c dbg -- uname -m")).trim() === "aarch64", "exec in the debug container");
+});
+
+check("graceful termination", async () => {
+  // a failed liveness probe sends SIGTERM first; the container ends itself
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: grace}
+spec:
+  terminationGracePeriodSeconds: 20
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "trap 'echo got-term; exit 0' TERM; echo up; while :; do sleep 0.2; done"]
+    livenessProbe: {exec: {command: [test, -f, /tmp/alive]}, initialDelaySeconds: 2, periodSeconds: 1, failureThreshold: 1}
+`);
+  await until("kubectl logs grace --previous", (r) => r.out.includes("got-term"), 90000);
+  // the node stops a deleted pod at once, with every grace period
+  const t = Date.now();
+  await ok("kubectl delete pod grace", 60000);
+  const s = (Date.now() - t) / 1000;
+  assert(s < 10, `the delete took ${s.toFixed(1)} s`);
+});
+
+check("image of another platform", async () => {
+  // an image of one platform only (page.mjs makes it)
+  await ok("kubectl run foreign --image=test/only-386 --restart=Never -- true");
+  const out = await until("kubectl get events --field-selector involvedObject.name=foreign -o jsonpath='{range .items[*]}{.message}{\"\\n\"}{end}'", (r) => /no match for platform/.test(r.out), 60000);
+  assert(out.includes("linux/arm64 images"), out);
+  await gone("foreign");
+});
+
+check("restart of a pod with the image present", async () => {
+  await ok("kubectl run again --image=nginx --image-pull-policy=IfNotPresent");
+  await ready("again", 60000);
+  const out = await ok("kubectl get events --field-selector involvedObject.name=again -o jsonpath='{range .items[*]}{.message}{\"\\n\"}{end}'");
+  assert(out.includes("already present on machine"), out);
+  await gone("again", "web");
+});
+
+check("a browser that is too old", async () => {
+  // the cluster runs, and a pod says what is missing
+  const other = await openTab({ url: process.env.URL, query: "old" });
+  try {
+    assert((await other.screen()).includes("Chrome 137, Firefox 153 or Safari 27"), "no hint in the terminal");
+    await other.sh("kubectl run web --image=nginx");
+    const r = await other.until("kubectl get pod web; kubectl get events --field-selector involvedObject.name=web", (x) => /CreatePodSandboxError/.test(x.out) && /FailedCreatePodSandBox.*too old/.test(x.out), 30000);
+    assert(r.ok, r.out);
+  } finally {
+    await other.close();
+  }
+});
+
+(async () => {
+  const logs = [];
+  tab = await openTab({ url: process.env.URL, log: (l) => logs.push(l) });
+  console.log(`prompt after ${tab.prompt} ms`);
+  let failed = 0;
+  for (const c of checks) {
+    if (only.length && !only.some((o) => c.name.includes(o)) && c.name !== "pull and run nginx") continue;
+    const t = Date.now();
+    try {
+      await c.fn();
+      console.log(`pass  ${c.name} (${((Date.now() - t) / 1000).toFixed(1)} s)`);
+    } catch (e) {
+      failed++;
+      console.log(`FAIL  ${c.name}: ${e.message}`);
+      if (process.env.VERBOSE) console.log(logs.splice(0).filter((l) => !l.includes("WebGL")).slice(-20).join("\n"));
+    }
+  }
+  console.log(`${failed ? `${failed} failed` : "all passed"}`);
+  await tab.close();
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(2); });

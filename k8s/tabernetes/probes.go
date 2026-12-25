@@ -28,11 +28,11 @@ import (
 // timeout and thresholds. httpGet, tcpSocket and grpc connect to the pod
 // through the network card of the VM, as the kubelet does from the node;
 // exec runs in the container like kubectl exec. A probe goroutine only
-// reports a change; the loop of the pod (drive in v86.go) acts on it, in
+// reports a change; the loop of the pod (drive in vm.go) acts on it, in
 // probed.
 
 // startProbes starts the probes of c for its run run.
-func (tp *tabPod) startProbes(v *v86Pod, c *tabCtr, run int) {
+func (tp *tabPod) startProbes(v *vmPod, c *tabCtr, run int) {
 	s := c.spec
 	if c.kind == ctrEphemeral || s.StartupProbe == nil && s.LivenessProbe == nil && s.ReadinessProbe == nil {
 		return
@@ -83,7 +83,7 @@ func (tp *tabPod) startProbes(v *v86Pod, c *tabCtr, run int) {
 
 // probeLoop runs p until ctx ends or report returns true. report gets the
 // result once the success or failure threshold is reached.
-func (tp *tabPod) probeLoop(ctx context.Context, v *v86Pod, c *tabCtr, name string, p *corev1.Probe, report func(ok bool) bool) {
+func (tp *tabPod) probeLoop(ctx context.Context, v *vmPod, c *tabCtr, name string, p *corev1.Probe, report func(ok bool) bool) {
 	sec := func(s, def int32) time.Duration {
 		if s <= 0 {
 			s = def
@@ -129,7 +129,7 @@ func (tp *tabPod) probeLoop(ctx context.Context, v *v86Pod, c *tabCtr, name stri
 
 // probe runs p once and returns the result with the output, as the kubelet
 // tells it in the event of a failed probe.
-func (tp *tabPod) probe(ctx context.Context, v *v86Pod, c *tabCtr, p *corev1.Probe, timeout time.Duration) (bool, string) {
+func (tp *tabPod) probe(ctx context.Context, v *vmPod, c *tabCtr, p *corev1.Probe, timeout time.Duration) (bool, string) {
 	dialPort := func(ctx context.Context, port int) (net.Conn, error) {
 		type res struct {
 			c   net.Conn
@@ -241,7 +241,7 @@ func (tp *tabPod) grpcProbe(ctx context.Context, g *corev1.GRPCAction, timeout t
 
 // probed acts on a result of a probe in the loop of the pod. advance goes
 // on with the next init container after a sidecar started.
-func (tp *tabPod) probed(v *v86Pod, c *tabCtr, e podEvent, advance func(*tabCtr)) {
+func (tp *tabPod) probed(v *vmPod, c *tabCtr, e podEvent, advance func(*tabCtr)) {
 	tp.mu.Lock()
 	current := e.run == c.run && c.status.State.Running != nil
 	if !current {
@@ -276,7 +276,7 @@ func (tp *tabPod) probed(v *v86Pod, c *tabCtr, e podEvent, advance func(*tabCtr)
 
 // killCtr stops c with SIGTERM, and with SIGKILL after grace if the run is
 // still there.
-func (tp *tabPod) killCtr(v *v86Pod, c *tabCtr, run int, grace time.Duration) {
+func (tp *tabPod) killCtr(v *vmPod, c *tabCtr, run int, grace time.Duration) {
 	v.kill(c, 15)
 	time.AfterFunc(grace, func() {
 		tp.mu.Lock()

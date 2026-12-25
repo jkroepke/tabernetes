@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: MIT
+// Test program for the AArch64 CPU, without a libc:
+//   aarch64-linux-gnu-gcc -O2 -static -nostdlib -ffreestanding -o prog prog.c
+// prog hello | fault | atomic | code | mix <n> [seed] | work <n> [seed] | getpid <n> | fp | mem <n> | fploop <n> | neon <n>
+typedef unsigned long u64;
+typedef unsigned int u32;
+typedef unsigned char u8;
+
+static long sys(long nr, long a, long b, long c, long d, long e, long f)
+{
+  register long x8 __asm__("x8") = nr;
+  register long x0 __asm__("x0") = a;
+  register long x1 __asm__("x1") = b;
+  register long x2 __asm__("x2") = c;
+  register long x3 __asm__("x3") = d;
+  register long x4 __asm__("x4") = e;
+  register long x5 __asm__("x5") = f;
+  __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+  return x0;
+}
+#define SYS_write 64
+#define SYS_exit 93
+#define SYS_getpid 172
+#define SYS_brk 214
+#define SYS_munmap 215
+#define SYS_mmap 222
+#define SYS_mprotect 226
+
+static u64 slen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
+static void puts_(const char *s) { sys(SYS_write, 1, (long)s, slen(s), 0, 0, 0); }
+static void hex(const char *name, u64 v)
+{
+  char b[64]; int n = 0;
+  while (*name) b[n++] = *name++;
+  b[n++] = '=';
+  for (int i = 60; i >= 0; i -= 4) b[n++] = "0123456789abcdef"[(v >> i) & 15];
+  b[n++] = '\n';
+  sys(SYS_write, 1, (long)b, n, 0, 0, 0);
+}
+static u64 num(const char *s) { u64 v = 0; while (*s) v = v * 10 + (*s++ - '0'); return v; }
+static int eq(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
+static void *map(u64 len, int prot) { return (void *)sys(SYS_mmap, 0, len, prot, 0x22, -1, 0); }
+
+static void hello(void)
+{
+  puts_("hello from user mode\n");
+  hex("pid", sys(SYS_getpid, 0, 0, 0, 0, 0, 0));
+  u64 brk = sys(SYS_brk, 0, 0, 0, 0, 0, 0);
+  u8 *p = (u8 *)sys(SYS_brk, brk + (1 << 20), 0, 0, 0, 0, 0) - (1 << 20);
+  hex("brk", (u64)p == brk);
+  u64 sum = 0;
+  for (u64 i = 0; i < (1 << 20); i += 4096) p[i] = i >> 12;
+  for (u64 i = 0; i < (1 << 20); i += 4096) sum += p[i];
+  hex("sum", sum);
+}
+
+// A loop with memory accesses, calls and conditions
+static u64 __attribute__((noinline)) step(u64 *t, u64 i, u64 acc)
+{
+  t[i & 255] += acc ^ (i << 3);
+  return acc * 6364136223846793005ul + t[(i * 7) & 255];
+}
+static u64 seed;
+static u64 work(u64 n)
+{
+  static u64 t[256];
+  u64 acc = seed;
+  for (u64 i = 0; i < n; i++) {
+    acc = step(t, i, acc);
+    if (acc & 1) acc += 3; else acc ^= i;
+  }
+  return acc;
+}
+
+// Every fault is reported to the test, which looks at the registers and
+// resumes at x19. x20 counts what ran after a fault that should not have.
+#define FAULT(setup, insn) __asm__ volatile(setup "\n adr x19, 1f\n" insn "\n add x20, x20, #1\n 1:" \
+  : : "r"(lo), "r"(hi), "r"(ro) : "x0", "x1", "x2", "x3", "x4", "x19", "x20", "x30", "memory")
+static void fault(void)
+{
+  // three pages: none, read-write, none; and a read-only page
+  u8 *m = map(3 * 4096, 3);
+  sys(SYS_munmap, (long)m, 4096, 0, 0, 0, 0);
+  sys(SYS_munmap, (long)m + 2 * 4096, 4096, 0, 0, 0, 0);
+  register u8 *lo __asm__("x9") = m + 4096, *hi __asm__("x10") = m + 2 * 4096;
+  register u8 *ro __asm__("x11") = map(4096, 1);
+  __asm__ volatile("mov x20, #0" : : : "x20");
+  lo[0] = 1;
+  FAULT("mov x1, #0x10", "ldr x0, [x1]");                           // 0 read of an unmapped page
+  FAULT("mov x0, #7", "str x0, [x11, #8]");                          // 1 write to a read-only page
+  FAULT("sub x1, x10, #8\n mov x2, #2\n mov x3, #3", "ldp x2, x3, [x1], #16");  // 2 second half faults: nothing changes
+  FAULT("mov x1, x9\n mov x2, #5", "str x2, [x1, #-8]!");            // 3 pre-index: no writeback
+  FAULT("sub x1, x10, #4\n mov x2, #-1", "str x2, [x1]");            // 4 crosses into an unmapped page: nothing written
+  FAULT("", ".inst 0x00000000");                                     // 5 udf
+  FAULT("", "brk #5");                                               // 6
+  FAULT("add x1, x9, #1", "ldxr x0, [x1]");                          // 7 exclusive, not aligned
+  FAULT("mov x1, #0x4000", "blr x1");                                // 8 jump to an unmapped page
+  FAULT("adr x1, 1f\n add x1, x1, #2", "br x1");                     // 9 pc not aligned
+  FAULT("sub x1, x10, #16\n mov x2, #0\n mov x4, #64", "ld1 {v0.16b, v1.16b}, [x1], x4"); // 10 vector load over the end
+  FAULT("mov x1, x11", "ldaddal x0, x2, [x1]");                      // 11 atomic on a read-only page
+  FAULT("", "mrs x0, ttbr0_el1");                                    // 12 not for EL0
+  FAULT("", "msr daifset, #2");                                      // 13
+  FAULT("sub x1, x10, #8", "dc zva, x1\n ldr x0, [x1, #-8]\n dc zva, x10"); // 14 the second ZVA faults
+  u64 ran;
+  __asm__ volatile("mov %0, x20" : "=r"(ran));
+  hex("ran", ran);
+  hex("lo", *(u64 *)(hi - 8) | lo[0]);
+  puts_("faults done\n");
+}
+
+static void atomic(void)
+{
+  static u64 cell[2] __attribute__((aligned(16)));
+  u64 old, st, n = 0;
+  cell[0] = 5;
+  for (int i = 0; i < 1000; i++) {
+    // the usual loop with exclusives
+    do {
+      __asm__ volatile("ldxr %0, [%2]\n add %0, %0, #3\n stxr %w1, %0, [%2]" : "=&r"(old), "=&r"(st) : "r"(cell) : "memory");
+      n += st;
+    } while (st);
+  }
+  hex("ldxr", cell[0]);
+  hex("retries", n);
+  // a store exclusive without a load fails, and after CLREX too
+  __asm__ volatile("mov x1, #9\n stxr %w0, x1, [%1]" : "=&r"(st) : "r"(cell) : "x1", "memory");
+  hex("stxr", st);
+  __asm__ volatile("ldxr x1, [%1]\n clrex\n stxr %w0, x1, [%1]" : "=&r"(st) : "r"(cell) : "x1", "memory");
+  hex("clrex", st);
+  old = 1;
+  __asm__ volatile("ldaddal %0, %0, [%1]" : "+r"(old) : "r"(cell) : "memory");
+  hex("ldadd", old * 1000000 + cell[0]);
+  u64 exp = cell[0];
+  __asm__ volatile("mov x1, #77\n casal %0, x1, [%1]" : "+r"(exp) : "r"(cell) : "x1", "memory");
+  hex("cas", exp * 1000 + cell[0]);
+  exp = 1;
+  __asm__ volatile("mov x1, #88\n casal %0, x1, [%1]" : "+r"(exp) : "r"(cell) : "x1", "memory");
+  hex("casfail", exp * 1000 + cell[0]);
+  old = 200;
+  __asm__ volatile("ldsmaxal %0, %0, [%1]\n swpal %0, x1, [%1]" : "+r"(old) : "r"(cell) : "x1", "memory");
+  hex("smax", old * 1000 + cell[0]);
+  cell[0] = 1; cell[1] = 2;
+  __asm__ volatile("mov x0, #1\n mov x1, #2\n mov x2, #10\n mov x3, #20\n caspal x0, x1, x2, x3, [%0]" : : "r"(cell) : "x0", "x1", "x2", "x3", "memory");
+  hex("casp", cell[0] * 100 + cell[1]);
+}
+
+// Code that changes: written by the program (IC IVAU) and remapped
+static void code(void)
+{
+  u32 *m = map(4096, 7);
+  u64 (*f)(u64) = (u64 (*)(u64))m;
+  for (int round = 1; round <= 3; round++) {
+    m[0] = 0x91000000 | (round << 10);  // add x0, x0, #round
+    m[1] = 0xd65f03c0;                  // ret
+    __asm__ volatile("ic ivau, %0\n dsb ish\n isb" : : "r"(m));
+    u64 s = 0;
+    for (int i = 0; i < 300000; i++) s = f(s);
+    hex(round == 1 ? "a" : round == 2 ? "b" : "c", s);
+  }
+  // a new mapping at the same address with other code
+  sys(SYS_munmap, (long)m, 4096, 0, 0, 0, 0);
+  u32 *m2 = (u32 *)sys(SYS_mmap, (long)m, 4096, 7, 0x32, -1, 0);
+  m2[0] = 0x91001000;  // add x0, x0, #4
+  m2[1] = 0xd65f03c0;
+  u64 s = 0;
+  for (int i = 0; i < 300000; i++) s = f(s);
+  hex("d", s);
+}
+
+// Uses every kind of state that a task switch must keep
+static void mix(u64 n)
+{
+  double d = 1.0;
+  u64 acc = seed;
+  __asm__ volatile("msr tpidr_el0, %0" : : "r"(acc * 3));
+  for (u64 i = 1; i <= n; i++) {
+    d = d * 1.0000001 + (double)(i & 7) / 3.0;
+    acc = work(3) ^ (acc << 1) ^ (u64)d;
+    if ((acc & 0xff) == 0) {
+      u64 t;
+      __asm__ volatile("mrs %0, tpidr_el0" : "=r"(t));
+      acc += t;
+    }
+  }
+  hex("mix", acc ^ (u64)(d * 1000));
+}
+
+static void fp(void)
+{
+  volatile double a = 1.5, b = 0.1, z = 0.0;
+  volatile float f = 3.25f;
+  hex("add", (u64)((a + b) * 1e15));
+  hex("div", (u64)((a / b) * 1e15));
+  hex("fma", (u64)(__builtin_fma(a, b, -0.15) * 1e30));
+  { double s; __asm__("fsqrt %d0, %d1" : "=w"(s) : "w"(a)); hex("sqrt", (u64)(s * 1e15)); }
+  hex("cvt", (u64)(long)(-a * 4.0) + (u64)(f * 2));
+  union { double d; u64 u; } nan = { .d = z / z };
+  hex("nan", nan.u);
+  hex("cmp", (a > b) + 2 * (nan.d == nan.d) + 4 * (nan.d != nan.d));
+}
+
+#include <arm_neon.h>
+
+__attribute__((optimize("no-tree-loop-distribute-patterns"))) void *memset(void *d, int c, unsigned long n)
+{
+  unsigned char *p = d;
+  while (n--) *p++ = (unsigned char)c;
+  return d;
+}
+
+__attribute__((optimize("no-tree-loop-distribute-patterns"))) void *memcpy(void *d, const void *s, unsigned long n)
+{
+  unsigned char *p = d;
+  const unsigned char *q = s;
+  while (n--) *p++ = *q++;
+  return d;
+}
+
+// memory: fill, copy, a walk through a permutation, a byte histogram
+static u32 membuf[1 << 18], membuf2[1 << 18];
+static void mem(u64 n)
+{
+  u64 acc = 0;
+  u32 x = 1;
+  for (u64 i = 0; i < 1 << 18; i++) { x = x * 1664525 + 1013904223; membuf[i] = x; }
+  for (u64 p = 0; p < n; p++) {
+    for (u64 i = 0; i < 1 << 18; i++) membuf2[i] = membuf[i] + (u32)p;
+    u32 j = (u32)p;
+    for (u64 i = 0; i < 1 << 16; i++) { j = membuf2[j & 0x3ffff] ^ (j >> 3); acc += j; }
+    static u32 hist[256];
+    const unsigned char *b = (const unsigned char *)membuf2;
+    for (u64 i = 0; i < 1 << 18; i++) hist[b[i]]++;
+    acc ^= hist[p & 255];
+  }
+  hex("mem", acc);
+}
+
+static void fploop(u64 n)
+{
+  double acc = 0, x = 1.000001;
+  float f = 1.5f;
+  for (u64 i = 1; i <= n; i++) {
+    double t = (double)i * 0.001;
+    double poly = ((((0.1 * t + 0.25) * t - 0.5) * t + 0.75) * t - 1.0) * t + 2.0;
+    acc += poly / (1.0 + t * t) + __builtin_fabs(x - t);
+    x = x * 1.0000001 + 1e-9;
+    f = f * 0.999f + (float)t * 0.001f;
+    if ((i & 1023) == 0) acc += (double)(long)(acc * 0.5) * 1e-6;
+  }
+  union { double d; u64 u; } v = { acc + (double)f };
+  hex("fploop", v.u);
+}
+
+static float na[1 << 14], nb[1 << 14];
+static unsigned char nc[1 << 16], nd[1 << 16];
+static void neon(u64 n)
+{
+  for (int i = 0; i < 1 << 14; i++) { na[i] = (float)i * 0.5f; nb[i] = (float)(i & 255) * 0.25f; }
+  for (int i = 0; i < 1 << 16; i++) { nc[i] = (unsigned char)(i * 7); nd[i] = (unsigned char)(i * 13 >> 2); }
+  u64 acc = 0;
+  for (u64 p = 0; p < n; p++) {
+    float32x4_t k = vdupq_n_f32(0.5f + (float)p * 0.001f), s = vdupq_n_f32(0);
+    for (int i = 0; i < 1 << 14; i += 4) {
+      float32x4_t a = vld1q_f32(na + i), b = vld1q_f32(nb + i);
+      b = vfmaq_f32(b, a, k);
+      s = vaddq_f32(s, vmulq_f32(b, vdupq_n_f32(1e-6f)));
+      vst1q_f32(nb + i, vminq_f32(b, vdupq_n_f32(1e6f)));
+    }
+    uint32x4_t sum = vdupq_n_u32(0);
+    for (int i = 0; i < 1 << 16; i += 16) {
+      uint8x16_t a = vld1q_u8(nc + i), b = vld1q_u8(nd + i);
+      uint8x16_t d = vabdq_u8(a, b);
+      sum = vpadalq_u16(sum, vpaddlq_u8(d));
+      vst1q_u8(nc + i, veorq_u8(a, vshrq_n_u8(d, 1)));
+    }
+    acc += vaddvq_u32(sum) + (u64)(vaddvq_f32(s) * 1000.0f);
+  }
+  hex("neon", acc);
+}
+
+// several loads and stores through one base register, at every offset around the end of a
+// page: the JIT checks them as one access
+u64 grp(u64 *p, u64 v);
+__asm__(".globl grp\ngrp:\n"
+  " stp x1, x1, [x0]\n add x2, x1, #1\n stp x2, x1, [x0, #16]\n str x2, [x0, #32]\n"
+  " ldp x3, x4, [x0, #8]\n ldr x5, [x0, #24]\n ldr w6, [x0, #36]\n ldp x7, x8, [x0], #16\n"
+  " ldr x9, [x0, #16]\n str x9, [x0, #-8]!\n ldr x10, [x0, #-8]\n ldr x11, [x0]\n"
+  " add x3, x3, x4, lsl #1\n add x3, x3, x5, lsl #2\n add x3, x3, x6, lsl #3\n add x3, x3, x7, lsl #4\n"
+  " add x3, x3, x8, lsl #5\n add x3, x3, x9, lsl #6\n add x3, x3, x10, lsl #7\n add x0, x3, x11, lsl #8\n ret\n");
+static void group(void)
+{
+  char *b = map(3 * 4096, 3);
+  u64 bad = 0, acc = 0;
+  for (u64 round = 0; round < 3; round++)
+    for (u64 off = 4096 - 64; off < 4096 + 16; off++) {
+      u64 v = (round << 40) + (off << 33) + off * 0x9e3779b97f4a7c15ull, w = v + 1;
+      u64 r = grp((u64 *)(b + off), v);
+      bad += r != v + (w << 1) + (v << 2) + ((w >> 32) << 3) + (v << 4) + (v << 5) + (w << 6) + (v << 7) + (w << 8);
+      acc = acc * 31 + r;
+    }
+  hex("bad", bad);
+  hex("group", acc);
+}
+
+// instructions that a module leaves to the code of the interpreter, in loops so short that
+// their registers live in locals of the module
+u64 hlp(u64 *p, u64 n, u64 *out);
+__asm__(".globl hlp\nhlp:\n"
+  " mov w3, #-1\n mov x4, #0\n mov x9, x0\n mov x10, x1\n"
+  "1: ldr x5, [x0], #8\n crc32cx w3, w3, x5\n crc32b w4, w4, w5\n subs x1, x1, #1\n b.ne 1b\n"
+  " mov x0, x9\n mov x1, x10\n mov x6, #0\n"
+  "2: ldr d0, [x0], #8\n cnt v0.8b, v0.8b\n addv b0, v0.8b\n umov w7, v0.b[0]\n add x6, x6, x7\n subs x1, x1, #1\n b.ne 2b\n"
+  " mov x0, x9\n mov x1, x10\n movi v2.16b, #0\n"
+  "3: ldr q0, [x0]\n ldr x7, [x0], #8\n and x7, x7, #0x0f0f0f0f0f0f0f0f\n fmov d1, x7\n tbl v1.16b, {v0.16b}, v1.16b\n eor v2.16b, v2.16b, v1.16b\n subs x1, x1, #1\n b.ne 3b\n"
+  " fmov x7, d2\n str x4, [x2]\n str x6, [x2, #8]\n str x7, [x2, #16]\n mov w0, w3\n ret\n");
+static void helper(void)
+{
+  static u64 d[258], out[3];
+  u64 bad = 0, acc = 0;
+  for (u64 round = 0; round < 40; round++) {
+    u64 c = 0xffffffff, c8 = 0, pop = 0;
+    for (int i = 0; i < 258; i++)
+      d[i] = (round + 1) * 0x9e3779b97f4a7c15ull * (i + 1) ^ (d[i] >> 7);
+    for (int i = 0; i < 256; i++) {
+      u64 v = d[i];
+      for (int b = 0; b < 64; b++, v >>= 1) {
+        c = (c ^ (v & 1)) & 1 ? (c >> 1) ^ 0x82f63b78 : c >> 1;
+        pop += v & 1;
+      }
+      v = d[i] & 0xff;
+      for (int b = 0; b < 8; b++, v >>= 1)
+        c8 = (c8 ^ (v & 1)) & 1 ? (c8 >> 1) ^ 0xedb88320 : c8 >> 1;
+    }
+    u64 r = hlp(d, 256, out);
+    bad += (r != c) + (out[0] != c8) + (out[1] != pop);
+    acc = acc * 31 + r + out[0] + out[1] + out[2];
+  }
+  hex("bad", bad);
+  hex("helper", acc);
+}
+
+// Small functions without a jump: the JIT compiles their instructions in the place of the
+// call. In a page of their own, called with BL and BLR; a load or a store in them misses the
+// TLB (new pages), one writes what it read before its load (that one stays a call), one reads
+// relative to its pc, and the flags of the caller go through one that leaves them alone.
+unsigned int lf_word = 0x1234567;
+u64 lf_get(u64 *p);
+u64 lf_add(u64 a, u64 b);
+u64 lf_put(u64 *p, u64 v);
+u64 lf_lt(u64 a, u64 b);
+u64 lf_two(u64 **p, u64 i);
+u64 lf_inc(u64 *p);
+u64 lf_adr(void);
+u64 lf_flags(u64 a, u64 b);
+u64 lf_near(u64 a);
+u64 lf_reg(u64 *p);
+__asm__(".pushsection .text.leaf,\"ax\"\n.balign 4096\n"
+  ".globl lf_get\nlf_get:\n nop\n ldr x0, [x0, #8]\n ret\n"
+  ".globl lf_add\nlf_add:\n add x0, x0, x1\n ret\n"
+  ".globl lf_put\nlf_put:\n str x1, [x0]\n add x0, x1, #1\n ret\n"
+  ".globl lf_lt\nlf_lt:\n cmp x0, x1\n cset w0, lt\n ret\n"
+  ".globl lf_two\nlf_two:\n ldr x2, [x0]\n ldr x0, [x2, x1, lsl #3]\n ret\n"
+  ".globl lf_inc\nlf_inc:\n add x0, x0, #8\n ldr x0, [x0]\n ret\n"
+  ".globl lf_adr\nlf_adr:\n adrp x0, lf_word\n ldr w0, [x0, :lo12:lf_word]\n ret\n"
+  ".balign 4096\n"
+  ".globl lf_flags\nlf_flags:\n mov x9, x30\n cmp x0, x1\n bl lf_add\n csel x0, x0, x1, lt\n cinc x0, x0, hi\n ret x9\n"
+  ".globl lf_reg\nlf_reg:\n mov x9, x30\n adr x8, 2f\n blr x8\n ret x9\n2: mov x8, #5\n ldr x0, [x0, #8]\n ret\n"
+  ".globl lf_near\nlf_near:\n mov x9, x30\n bl 1f\n bl 1f\n ret x9\n1: add x0, x0, #3\n ret\n"
+  ".balign 4096\n.popsection\n");
+static void leaf(void)
+{
+  u64 acc = 0;
+  u64 *b = map(512 * 4096, 3), *c = map(512 * 4096, 3);
+  u64 *tab[1] = { c };
+  // two pages with the same entry of the TLB: an access of one makes the next of the other miss
+  volatile u64 *e = map(65 << 20, 3), *e2 = e + (64 << 20) / 8;
+  u64 *tab2[1] = { (u64 *)e };
+  u64 (*volatile f)(u64, u64) = lf_add;
+  for (u64 i = 0; i < 3000; i++) {
+    u64 *p = b + (i / 6) * 512 + (i % 6) * 8;
+    if ((i / 6) & 1) acc += lf_get(p);
+    acc += lf_put(p + 1, i * 7);
+    acc = acc * 31 + lf_get(p);
+    acc += lf_add(acc, i) ^ lf_lt(i, acc & 0xfff);
+    acc += lf_two(tab, (i / 6) * 512 + (i & 1)) + lf_inc(p) + lf_adr();
+    acc += lf_flags(i, acc & 0xffff) + lf_near(i);
+    if (i % 100 == 99) f = f == lf_add ? lf_lt : lf_add;
+    acc += f(i, acc & 0xff);
+    c[(i / 6) * 512] = i;
+    e[1] = 111 + i; e[2] = 222 + i;
+    e2[0] = i;
+    acc += lf_inc((u64 *)e);
+    e2[0] = i;
+    acc = acc * 3 + lf_get((u64 *)e);
+    e2[0] = i;
+    acc += lf_two(tab2, 2);
+    e2[0] = i;
+    acc += lf_put((u64 *)e + 3, acc) + e[3];
+    e2[0] = i;
+    acc += lf_reg((u64 *)e);
+  }
+  hex("leaf", acc);
+}
+
+int main(int argc, char **argv)
+{
+  const char *m = argc > 1 ? argv[1] : "hello";
+  u64 n = argc > 2 ? num(argv[2]) : 0;
+  // the seed of work and mix: the pid, or a number for a result that can be compared
+  seed = argc > 3 ? num(argv[3]) : (u64)sys(SYS_getpid, 0, 0, 0, 0, 0, 0);
+  if (eq(m, "hello")) hello();
+  else if (eq(m, "fault")) fault();
+  else if (eq(m, "atomic")) atomic();
+  else if (eq(m, "code")) code();
+  else if (eq(m, "group")) group();
+  else if (eq(m, "helper")) helper();
+  else if (eq(m, "leaf")) leaf();
+  else if (eq(m, "mix")) mix(n);
+  else if (eq(m, "fp")) fp();
+  else if (eq(m, "work")) hex("work", work(n));
+  else if (eq(m, "mem")) mem(n);
+  else if (eq(m, "fploop")) fploop(n);
+  else if (eq(m, "neon")) neon(n);
+  else if (eq(m, "getpid")) { u64 s = 0; for (u64 i = 0; i < n; i++) s += sys(SYS_getpid, 0, 0, 0, 0, 0, 0); hex("getpid", s); }
+  return 0;
+}
+
+__asm__(".globl _start\n_start:\n mov x29, #0\n mov x30, #0\n ldr x0, [sp]\n add x1, sp, #8\n bl main\n mov x8, #93\n svc #0\n");

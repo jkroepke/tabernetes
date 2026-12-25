@@ -12,9 +12,9 @@ A real Kubernetes control plane in a browser tab. kube-apiserver,
 kube-controller-manager, kube-scheduler and kubectl are compiled with
 `GOOS=js GOARCH=wasm` into a single binary. The page at
 [jkroepke.de/tabernetes](https://jkroepke.de/tabernetes/) boots it in a terminal.
-Every tab is a node, and pods run real `linux/386` images from Docker Hub in
-an x86 emulator. A real node can join with Docker. The node talks to the
-browser over WebRTC.
+Every tab is a node, and pods run unmodified `linux/arm64` images from Docker
+Hub on a Linux kernel that is compiled to WebAssembly. A real node can join
+with Docker. The node talks to the browser over WebRTC.
 
 Tabernetes started as a part of [my blog](https://github.com/jkroepke/blog)
 (the history up to `jkroepke/blog#154` comes from there). This repository
@@ -35,7 +35,7 @@ experimental.
 
 ```bash
 npm install @jkroepke/tabernetes
-npx tabernetes-assets public/tabernetes   # copy the binary, workers and VM next to your page
+npx tabernetes-assets public/tabernetes   # copy the binary, workers and pod kernel next to your page
 ```
 
 ```js
@@ -61,7 +61,7 @@ for all options, `exec`, `kubectl`, `reset` and the CSP.
 flowchart LR
   subgraph tab["Browser tab"]
     term["Terminal"]
-    pods["Pods in v86"]
+    pods["Pods: Linux in Wasm"]
   end
   subgraph worker["Shared worker: one Wasm binary"]
     kubectl["Shell and kubectl"]
@@ -90,9 +90,10 @@ flowchart LR
   with kubectl and a few coreutils as functions.
 - The control plane runs in a shared worker; every tab of the page joins it
   as a node.
-- Pods run in [v86](https://github.com/jkroepke/v86), one VM per pod, with
-  Services, cluster DNS, NetworkPolicies and volumes in the storage of the
-  browser.
+- Every pod has its own Linux 7.4, compiled to WebAssembly
+  ([`wasmkernel/`](wasmkernel)). Only the programs of the image are emulated,
+  by an AArch64 CPU with a JIT compiler. Pods have Services, cluster DNS,
+  NetworkPolicies and volumes in the storage of the browser.
 - The cluster survives a reload.
 
 ## Documentation
@@ -104,7 +105,7 @@ and its limits:
 - [Terminal](https://github.com/jkroepke/tabernetes/wiki/Terminal),
   [tabs and the shared worker](https://github.com/jkroepke/tabernetes/wiki/Tabs-and-the-Shared-Worker),
   [persistence](https://github.com/jkroepke/tabernetes/wiki/Persistence)
-- [Pods in v86](https://github.com/jkroepke/tabernetes/wiki/Pods),
+- [Pods in the tab](https://github.com/jkroepke/tabernetes/wiki/Pods),
   [pod network](https://github.com/jkroepke/tabernetes/wiki/Pod-Network),
   [language models](https://github.com/jkroepke/tabernetes/wiki/Language-Models)
 - [Joining nodes](https://github.com/jkroepke/tabernetes/wiki/Joining-Nodes),
@@ -119,12 +120,13 @@ requests like code.
 
 ## Build
 
-The tasks live in `mise.toml`. mise installs Go and Node.js. The VM for
-container images needs Docker.
+The tasks live in `mise.toml`. mise installs Go and Node.js. The kernel and
+the CPU of the pods need Docker.
 
 ```bash
 mise run build       # everything into dist/
-mise run test        # etcd shim tests, shell tests, VM init tests, go vet of the agent
+mise run test        # etcd shim tests, shell tests, go vet of the agent
+mise run test-wasmkernel  # the kernel, the CPU and init of the pods
 mise run lint        # ESLint, and tsc for the types of the npm package
 ```
 

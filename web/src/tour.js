@@ -7,7 +7,7 @@
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
 const C = (s) => `\x1b[36m${s}\x1b[0m`;
 
-// The image of the tour: small, has a linux/386 variant and busybox wget.
+// The image of the tour: small, has a linux/arm64 variant and busybox wget.
 const IMAGE = "nginx:alpine";
 
 export const steps = [
@@ -30,8 +30,8 @@ export const steps = [
   {
     title: "Run a container image from Docker Hub",
     text: [
-      `The tab pulls the linux/386 variant of ${IMAGE} and runs every pod in its own`,
-      "Linux VM (v86, an x86 emulator in WebAssembly). The image stays in the browser.",
+      `The tab pulls the linux/arm64 variant of ${IMAGE}. Every pod gets a Linux kernel of`,
+      "its own, compiled to WebAssembly. The image stays in the browser.",
     ],
     cmd: `kubectl create deployment web --image=${IMAGE} --replicas=2`,
   },

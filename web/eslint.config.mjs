@@ -5,11 +5,11 @@ import globals from "globals";
 
 // esbuild puts these in (mise.toml).
 const defines = {
+  KERNEL_VERSION: "readonly",
   TABERNETES_BUILD: "readonly",
   TABERNETES_IMAGE: "readonly",
   TABERNETES_VERSION: "readonly",
   TABERNETES_WASM_SIZE: "readonly",
-  V86_VERSION: "readonly",
 };
 
 export default [
@@ -30,6 +30,15 @@ export default [
   {
     files: ["**/*.mjs"],
     languageOptions: { globals: globals.node },
+  },
+  {
+    // scripts of the tests that drive a browser: Node.js, and functions that run in the page
+    files: ["**/*.cjs"],
+    languageOptions: { sourceType: "commonjs", globals: { ...globals.node, ...globals.browser } },
+  },
+  {
+    files: ["wasmkernel/test/browser/worker.mjs", "wasmkernel/cpu/test/bench-worker.mjs", "wasmkernel/cpu/test/bench-browser.mjs"],
+    languageOptions: { globals: globals.worker },
   },
   {
     // The page, its workers and what both share.

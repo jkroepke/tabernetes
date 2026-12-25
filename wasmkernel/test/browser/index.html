@@ -1,0 +1,42 @@
+<!doctype html><meta charset="utf-8"><title>wasmkernel pod</title><script type="module">
+// One tab: the page compiles the kernel and the CPU once and gives the modules to its workers.
+// ?wl=nginx&rounds=3            the workload (../workloads.mjs) and the number of pods
+// &workers=one|each             one worker for all pods, or a new one per pod
+// &read=opfs|memory|blob        layers in OPFS with read-only sync access handles (as tabernetes
+//                               keeps them), in memory, or OPFS files read as Blobs (promises)
+// &prewarm=1                    a VM that runs "warm" of init and is thrown away before round 0
+// &keep=1                       the last pod stays (to look at the memory of the tab)
+// The result is window.result: {compile, rounds: [...], log}.
+const q = new URLSearchParams(location.search);
+const opts = { wl: q.get("wl") || "nginx", rounds: Number(q.get("rounds") || 3), read: q.get("read") || "opfs", prewarm: q.get("prewarm") === "1", keep: q.get("keep") === "1" };
+const log = [];
+const say = (s) => { log.push(s); console.log(s); };
+try {
+  const t0 = performance.now();
+  const [cpu, vmlinux, init] = await Promise.all([
+    WebAssembly.compileStreaming(fetch("/dist/a64-cpu.wasm")), WebAssembly.compileStreaming(fetch("/dist/vmlinux.wasm")),
+    fetch("/init").then((r) => r.arrayBuffer()),
+  ]);
+  const compile = performance.now() - t0;
+  say(`modules compiled in ${compile.toFixed(0)} ms`);
+  const each = q.get("workers") === "each";
+  const run = (o) => new Promise((resolve, reject) => {
+    const w = new Worker("worker.mjs", { type: "module" });
+    w.onerror = (e) => reject(new Error(e.message));
+    w.onmessage = ({ data }) => { if (data.progress) say(data.progress); else if (data.error) reject(new Error(data.error)); else resolve({ ...data, worker: w }); };
+    w.postMessage({ cpu, vmlinux, init, ...opts, ...o });
+  });
+  let rounds = [], prewarm;
+  if (!each) ({ rounds, prewarm } = await run({}));
+  else {
+    if (opts.prewarm) { const r = await run({ rounds: 0 }); prewarm = r.prewarm; r.worker.terminate(); }
+    for (let i = 0; i < opts.rounds; i++) {
+      const last = i === opts.rounds - 1;
+      const r = await run({ rounds: 1, prewarm: false, first: i, keep: opts.keep && last });
+      rounds.push(...r.rounds);
+      if (!(opts.keep && last)) r.worker.terminate();
+    }
+  }
+  window.result = { compile, prewarm, rounds, log };
+} catch (e) { window.result = { error: String(e?.stack ?? e), log }; }
+</script>

@@ -1,8 +1,9 @@
 # Pod network
 
 Pods reach each other, Services and the cluster DNS like in a cluster with
-kube-proxy and CoreDNS (`k8s/tabernetes/clusternet.go`). The network adapter
-of v86 ends TCP in JavaScript, so there is no network between the VMs: the
+kube-proxy and CoreDNS (`k8s/tabernetes/clusternet.go`). The other end of the
+network card of a pod is a small TCP/IP stack in JavaScript
+(`wasmkernel/host/tcpip.mjs`), so there is no network between the VMs: the
 worker of the pod hands each connection to a pod IP or a ClusterIP to Go,
 which picks a ready endpoint of the Service at random and opens a connection
 into that VM, in any tab (or through the port-forward of the apiserver for a

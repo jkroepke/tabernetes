@@ -323,25 +323,25 @@ func dnsAllowed(ctx context.Context, src string) bool {
 	return false
 }
 
-// The pods reach names outside the cluster through the network adapter of
-// v86 (fetch), without Go. So Go tells each VM whether its pod may. The
-// informers start 2 s after the first pod of the session started (v86.go),
-// or at the first connection or DNS query of a pod, so that the first pod
-// does not wait for them; until they synced, the pods may.
+// The pods reach names outside the cluster through fetch() in the worker of
+// the pod (web/src/vmworker.js), without Go. So Go tells each VM whether its
+// pod may. The informers start 2 s after the first pod of the session started
+// (vm.go), or at the first connection or DNS query of a pod, so that the
+// first pod does not wait for them; until they synced, the pods may.
 var (
 	vmsMu      sync.Mutex
-	vms        = map[*v86Pod]int{} // the last state sent: 0 none, 1 allowed, 2 denied
+	vms        = map[*vmPod]int{} // the last state sent: 0 none, 1 allowed, 2 denied
 	egressTime *time.Timer
 )
 
-func addVM(v *v86Pod) {
+func addVM(v *vmPod) {
 	vmsMu.Lock()
 	vms[v] = 0
 	vmsMu.Unlock()
 	egressSoon()
 }
 
-func removeVM(v *v86Pod) {
+func removeVM(v *vmPod) {
 	vmsMu.Lock()
 	delete(vms, v)
 	vmsMu.Unlock()
@@ -370,7 +370,7 @@ func egressAllowed(ip string) (allowed, known bool) {
 func sendEgress() {
 	vmsMu.Lock()
 	egressTime = nil
-	l := make([]*v86Pod, 0, len(vms))
+	l := make([]*vmPod, 0, len(vms))
 	for v := range vms {
 		l = append(l, v)
 	}

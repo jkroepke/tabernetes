@@ -193,6 +193,7 @@ export function tabSession(port, { status }) {
     complete: method("complete"),
     cwd: method("cwd"),
     cancel: method("cancel"),
+    typing: method("typing"),
     // ack(n): the terminal has shown n bytes of output (flow control)
     ack(n) { port.postMessage({ t: "ack", n }); },
     // stop ends the workers of the pods of this tab: the control plane is
@@ -232,19 +233,18 @@ function gpuAdapter() {
 // workers holds it while it runs.
 function relay(url, p, workers) {
   // the worker that the tab made at the prompt, for its first pod (vm.js)
-  const { worker: w, build } = takeWorker(url);
+  const w = takeWorker(url);
   workers.add(w);
-  if (build) p.postMessage({ m: { type: "build", build } });
   w.onmessage = ({ data }) => p.postMessage({ m: data }, buffers(data));
   w.onerror = (e) => { e.preventDefault(); p.postMessage({ error: e.message || "the worker failed" }); };
-  // The start message of a pod gets the Module of v86.wasm of this tab
-  // (postStart in vm.js). That takes a moment the first time: the messages
+  // The start message of a pod gets the Modules of the kernel and the CPU
+  // of this tab (postStart in vm.js). That takes a moment the first time: the messages
   // keep their order.
   let order = Promise.resolve();
   p.onmessage = ({ data }) => {
     if (data.end) { w.terminate(); workers.delete(w); p.close(); return; }
     const m = data.m;
-    order = order.then(() => ((m?.type === "start" || m?.type === "warm") && m.wasmURL ? postStart(w, m, data.x || []) : w.postMessage(m, data.x || [])));
+    order = order.then(() => ((m?.type === "start" || m?.type === "warm") && m.kernelURL ? postStart(w, m, data.x || []) : w.postMessage(m, data.x || [])));
   };
 }
 

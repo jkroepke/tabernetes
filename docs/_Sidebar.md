@@ -15,7 +15,7 @@
 
 **Pods**
 
-- [Pods in v86](Pods)
+- [Pods in the tab](Pods)
 - [Pod network](Pod%20Network)
 - [Language models](Language%20Models)
 
