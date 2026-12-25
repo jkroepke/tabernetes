@@ -12,6 +12,7 @@
 const IRQ_TABFS = 6;
 const ENOENT = 2, EIO = 5;
 const S_IFMT = 0o170000, S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000;
+export const modes = { S_IFMT, S_IFDIR, S_IFREG, S_IFLNK };
 const HDR = 40, ENT = 48, MAGIC = 0x54414246, VERSION = 2;
 const PAGE = 4096, CHUNK_PAGES = 16;
 

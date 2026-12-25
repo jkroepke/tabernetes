@@ -18,11 +18,18 @@ const TABLE = new Uint8Array([
 ]);
 const SLOT_BASE = 4096;
 
+// Without modules every program still runs, 10 times slower: say it once.
+let warned = false;
+function warn(e) {
+  if (!warned) console.warn("wasmkernel: a module of the JIT failed:", e);
+  warned = true;
+}
+
 /**
  * @param {WebAssembly.Memory} memory
  * @param {(error: Error, code: Uint8Array) => void} [onError] a module that could not be made
  */
-export function jitHost(memory, onError) {
+export function jitHost(memory, onError = warn) {
   const u8 = new Uint8Array(memory.buffer);
   const host = {
     modules: 0, bytes: 0,
@@ -39,7 +46,7 @@ export function jitHost(memory, onError) {
         return 1;
       }
       catch (e) {
-        onError?.(e, u8.slice(code, code + len));
+        onError(e, u8.slice(code, code + len));
         return 0;
       }
     },

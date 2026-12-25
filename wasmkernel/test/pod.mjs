@@ -1,12 +1,11 @@
 // A pod on the wasm kernel, as the tests and the benchmarks start it: the image over tabfs, the
-// init of tabernetes (vm/init) in the initramfs, the network of fetch_network.js of v86.
+// init of tabernetes (wasmkernel/init) in the initramfs, and the network.
 // No Node.js API in here: it also runs in a worker of a browser (test/browser).
 import { boot } from "../host/kernel.mjs";
 import { net } from "../host/net.mjs";
 import { podline } from "../host/podline.mjs";
-import { tabfs, layerIndex, filesIndex } from "../host/tabfs.mjs";
+import { tabfs, layerIndex, filesIndex, modes } from "../host/tabfs.mjs";
 import { cpio } from "../host/cpio.mjs";
-import { modes } from "../../web/src/rootfs.js";
 
 export const IP = "192.168.86.100", GATEWAY = "192.168.86.1";
 export const PATH = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -30,14 +29,13 @@ export function podFiles(conf) {
  * Boots the kernel to the point where init waits for the pod ("ready"), then starts the pod.
  * @param {object} o
  * @param {object} o.kernel the modules for boot of host/kernel.mjs: {cpu, vmlinux}
- * @param {Uint8Array} o.init vm/init of tabernetes for linux/arm64
- * @param {object} o.lib FetchNetworkAdapter of v86 (host/v86.mjs)
+ * @param {Uint8Array} o.init the init of tabernetes
  * @param {object} o.tabfs the root file system: {mounts} for host/tabfs.mjs (tabfsRoot)
  * @param {number} [o.memory]
  * @param {(text: string) => void} [o.log] console output
  * @param {string} [o.cmdline]
  * @param {number} [o.mtu]
- * @returns the pod: {vm, adapter, control: lines of init, times: {ready, started}, stats, go(), wait(pred), get(port, path)}
+ * @returns the pod: {vm, network, control: lines of init, times: {ready, started}, stats, go(), wait(pred), get(port, path)}
  */
 export async function startPod(o) {
   const lines = [], waiting = [];
@@ -57,7 +55,7 @@ export async function startPod(o) {
       await new Promise((resolve) => { waiting.push(resolve); setTimeout(resolve, Math.min(left, 1000)); });
     }
   };
-  const network = net({ adapter: (bus, config) => new o.lib.FetchNetworkAdapter(bus, config), ip: IP, gateway: GATEWAY, mtu: o.mtu, stats: stats.net });
+  const card = net({ ip: IP, gateway: GATEWAY, mtu: o.mtu, stats: stats.net }), { network } = card;
   const dec = new TextDecoder();
   const files = tabfs({ ...o.tabfs, stats: stats.tabfs });
   const t0 = performance.now();
@@ -69,7 +67,7 @@ export async function startPod(o) {
       { name: "init", mode: 0o755, data: o.init }]),
     cmdline: o.cmdline ?? "console=hvc0 quiet loglevel=3",
     write: (bytes) => { const text = dec.decode(bytes); con += text; o.log?.(text); },
-    devices: [files, network, line],
+    devices: [files, card, line],
   });
   const times = { boot: performance.now() - t0 };
   vm.done.then((how) => { lines.push(`halt ${how}`); for (const w of waiting.splice(0)) w(); }, (e) => { lines.push(`halt ${e?.stack ?? e}`); for (const w of waiting.splice(0)) w(); });
@@ -78,7 +76,7 @@ export async function startPod(o) {
   check(await wait("ready", (l) => l === "ready" || failed(l)));
   times.ready = performance.now() - t0;
   const pod = {
-    vm, adapter: network.adapter, control: lines, times, stats, wait, line, tabfs: files,
+    vm, network, control: lines, times, stats, wait, line, tabfs: files,
     console: () => con,
     /** "go": init mounts the root, sets up the network and starts the containers */
     async go() {
@@ -93,7 +91,7 @@ export async function startPod(o) {
     /** one HTTP request to a port of the pod: the status line, or with body the whole answer; null if nothing listens */
     get(port = 80, path = "/", body = false, timeout = 500) {
       return new Promise((resolve) => {
-        const c = network.adapter.connect(port);
+        const c = network.connect(port);
         let got = "";
         c.on("connect", () => c.write(new TextEncoder().encode(`GET ${path} HTTP/1.0\r\nHost: x\r\n\r\n`)));
         c.on("data", (d) => { got += new TextDecoder().decode(d); if (!body && got.includes("\r\n\r\n")) { resolve(got.split("\r\n")[0]); c.close(); } });

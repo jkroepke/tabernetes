@@ -9,7 +9,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { installFS } from "./fs.js";
 import { clusterState, loadHome, saveHome, forget, sweepLayers, keepStorage } from "./state.js";
 import { zstdFrames, instantiate, runGo } from "./wasm.js";
-import { vmAPI, prefetchJIT, prepareWorker } from "./vm.js";
+import { vmAPI, prepareWorker, unsupported } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
 import { sayAllGone } from "./relay.js";
 import * as tourSteps from "./tour.js";
@@ -82,6 +82,7 @@ export async function startTerminal(el, opts) {
   term.writeln(DIM("kube-apiserver, kube-controller-manager, kube-scheduler and kubectl are the upstream"));
   term.writeln(DIM("components. etcd is replaced by a tiny in-memory implementation. All of it runs in this browser, not on a server."));
   term.writeln(DIM("The browser keeps the cluster and your files in ~ for the next visit; forget deletes them."));
+  if (opts.pods?.vm && unsupported) term.writeln(`\x1b[33mPods will not start: ${unsupported}.\x1b[0m`);
   term.writeln("");
 
   const t0 = performance.now();
@@ -118,12 +119,9 @@ export async function startTerminal(el, opts) {
   // bytes of output from Go so far, and up to where xterm.js was asked to ack
   let shown = 0, acked = 0;
   globalThis.tabernetesNode = joined.name;
-  // The JIT modules of the kernel of the pods (jit.js) load, compile and get
-  // optimised now, not in the first pod. Not earlier: while the control
-  // plane boots, the work made the prompt of a reload ~0.35 s later.
-  const pods = await opts.pods;
-  if (pods?.vm?.jitURL) prefetchJIT(pods.vm.jitURL);
-  // The worker of the first pod, with its VM and warm code of the emulator.
+  // The worker of the first pod, with its VM and warm code. Not earlier:
+  // while the control plane boots, the work made the prompt later.
+  const { pods } = opts;
   if (pods?.vm) setTimeout(() => prepareWorker(pods.vm), 0);
   // The WebGL renderer draws a lot of output faster than the DOM renderer.
   // It starts at the prompt, so the boot does not wait for it.
@@ -671,7 +669,7 @@ async function joinCluster(term, cluster, opts, crash) {
   }
   let joined;
   try {
-    joined = await cluster.openSession(await opts.pods, (s) => globalThis.tabernetesStatus(s));
+    joined = await cluster.openSession(opts.pods, (s) => globalThis.tabernetesStatus(s));
   } catch (e) {
     throw ended ? null : e;
   }
@@ -743,7 +741,7 @@ async function bootHere(term, opts, logs, crash) {
     throw null;
   }
   // The node of this tab runs its pods in workers of this tab.
-  const p = (await opts.pods) || {};
+  const p = opts.pods || {};
   const host = {
     status: (s) => globalThis.tabernetesStatus(s),
     vm: p.vm ? vmAPI(p.vm) : undefined,

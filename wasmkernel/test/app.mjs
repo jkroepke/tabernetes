@@ -5,10 +5,9 @@
 //   app.mjs <directory of pull.sh> [--mem MiB] [--http port[/path]] [--until regex] [--env K=V] [--user u]
 //           [--file path=host file] [--time s] [command args ...]     (default: entrypoint and cmd)
 //
-// WASMKERNEL_DIST, INIT, V86_DIR as in pod-bench.mjs; JIT=0, JIT_THRESHOLD; PROF=x.cpuprofile
+// WASMKERNEL_DIST, INIT as in pod-bench.mjs; JIT=0, JIT_THRESHOLD; PROF=x.cpuprofile
 import fs from "node:fs";
 import path from "node:path";
-import { v86lib } from "../host/v86.mjs";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 
@@ -25,8 +24,6 @@ const wl = {
   args: args.length ? args : [...(conf.Entrypoint ?? []), ...(conf.Cmd ?? [])],
   env: [...(conf.Env ?? [PATH]), ...o.env], cwd: conf.WorkingDir || "/", user: o.user ?? conf.User,
 };
-const bundle = path.join(dist, "v86-host.mjs");
-const lib = fs.existsSync(bundle) ? await import(bundle) : await v86lib(env.V86_DIR);
 const kernel = {
   cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))),
   vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))),
@@ -44,7 +41,7 @@ if (env.PROF) {
   await profiler.post("Profiler.setSamplingInterval", { interval: 500 });
   await profiler.post("Profiler.start");
 }
-const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), lib, tabfs: root, memory: Number(o.mem) << 20, cmdline: env.CMDLINE });
+const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), tabfs: root, memory: Number(o.mem) << 20, cmdline: env.CMDLINE });
 const t0 = performance.now();
 let main0 = 0;
 try { main0 = Number(fs.readFileSync(`/proc/self/task/${process.pid}/schedstat`, "utf8").split(" ")[0]) / 1e9; } catch {}

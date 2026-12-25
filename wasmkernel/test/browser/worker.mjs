@@ -1,6 +1,5 @@
 // The worker of the pods of the page (index.html): it has the image layers (OPFS, as tabernetes
 // keeps them) and runs the pods one after the other on the wasm kernel.
-import * as lib from "/dist/v86-host.mjs";
 import { startPod, podConfig, podFiles, tabfsRoot } from "../pod.mjs";
 import { workloads } from "../workloads.mjs";
 
@@ -49,7 +48,7 @@ onmessage = async ({ data: d }) => {
     postMessage({ progress: `image ${imageName}: ${image.indexes.length} layers ready in ${(performance.now() - t).toFixed(0)} ms (${(image.stats.fetched / 1048576).toFixed(0)} MiB fetched)` });
     const conf = podConfig(wl), init = new Uint8Array(d.init);
     const kernel = { cpu: d.cpu, vmlinux: d.vmlinux };
-    const make = () => startPod({ kernel, init, lib, tabfs: tabfsRoot(image, podFiles(conf)) });
+    const make = () => startPod({ kernel, init, tabfs: tabfsRoot(image, podFiles(conf)) });
     let prewarm;
     if (d.prewarm) {
       const t = performance.now();

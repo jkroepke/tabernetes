@@ -1,0 +1,103 @@
+// HTTP of a pod to a site outside the cluster: a request on port 80 becomes a fetch() of the
+// page, and its response goes back. So a site must allow it (CORS), and TLS is up to the
+// browser. No Transfer-Encoding in requests.
+//
+// Made from src/browser/fetch_network.js of v86 (https://github.com/copy/v86): Copyright (c)
+// 2012, The v86 contributors, BSD 2-Clause License, licenses/v86.txt.
+//
+// No Node.js API in here.
+
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+function concat(a, b) {
+  const c = new Uint8Array(a.length + b.length);
+  c.set(a);
+  c.set(b, a.length);
+  return c;
+}
+
+function headerEnd(b) {
+  for (let i = b.indexOf(13); i >= 0; i = b.indexOf(13, i + 1)) {
+    if (b[i + 1] === 10 && b[i + 2] === 13 && b[i + 3] === 10) return i;
+  }
+  return -1;
+}
+
+const head = (status, text, headers) => enc.encode([`HTTP/1.1 ${status} ${text}`, ...[...headers].map(([k, v]) => `${k}: ${v}`)].join("\r\n") + "\r\n\r\n");
+
+function answer(c, status, text, body) {
+  const b = enc.encode(body);
+  c.write(head(status, text, [["content-type", "text/plain"], ["content-length", b.length], ["connection", "close"]]));
+  c.write(b);
+  c.close();
+}
+
+/**
+ * Serves the requests of a connection that the pod opened.
+ * @param {import("./tcpip.mjs").TCPConnection} c
+ * @param {{fetch: typeof fetch}} net
+ */
+export function serveHTTP(c, net) {
+  let got = new Uint8Array(0), request = null;
+  c.on("data", (d) => {
+    got = got.length ? concat(got, d) : d.slice();
+    if (!request) {
+      const end = headerEnd(got);
+      if (end < 0) return;
+      const lines = dec.decode(got.subarray(0, end)).split("\r\n");
+      got = got.subarray(end + 4);
+      try {
+        request = parse(lines);
+      } catch (e) {
+        answer(c, 400, "Bad Request", `${e.message}\n`);
+        return;
+      }
+    }
+    if (got.length < request.length) return;
+    const { url, options } = request;
+    if (options.method === "POST" || options.method === "PUT" || options.method === "PATCH") options.body = got;
+    got = new Uint8Array(0);
+    request = null;
+    forward(c, net, url, options);
+  });
+}
+
+// parse reads the head of a request.
+function parse(lines) {
+  const [method, path] = lines[0].split(" ");
+  // an absolute URL: the pod takes us for a proxy
+  const url = new URL(/^https?:/.test(path) ? path : `http://host${path}`);
+  const headers = new Headers();
+  for (const line of lines.slice(1)) {
+    const m = line.match(/^([\w-]+):[ \t]*(.*?)[ \t]*$/);
+    if (!m) throw new Error(`invalid header in the request: ${line}`);
+    if (m[1].toLowerCase() === "host") url.host = m[2];
+    else if (m[2]) headers.append(m[1], m[2]);
+  }
+  // A page with HTTPS must not ask a site without it (mixed content).
+  if (globalThis.location?.protocol === "https:") url.protocol = "https:";
+  return { url: url.href, options: { method: method.toUpperCase(), headers }, length: Number(headers.get("content-length")) || 0 };
+}
+
+async function forward(c, net, url, options) {
+  let started = false;
+  try {
+    const r = await net.fetch(url, options);
+    const headers = new Headers(r.headers);
+    // the browser has unpacked the body, and it ends with the connection
+    for (const h of ["content-encoding", "keep-alive", "content-length", "transfer-encoding"]) headers.delete(h);
+    headers.set("connection", "close");
+    c.write(head(r.status, r.statusText, headers));
+    started = true;
+    if (r.body) for (const reader = r.body.getReader(); ;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      c.write(value);
+    }
+    c.close();
+  } catch (e) {
+    console.warn(`tabernetes: ${url}:`, e);
+    if (started) c.reset();
+    else answer(c, 502, "Bad Gateway", `fetch() of the browser failed for ${url}: ${e?.message || e}\n`);
+  }
+}

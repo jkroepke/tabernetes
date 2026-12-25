@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>wasmkernel pod</title><script type="module">
 // One tab: the page compiles the kernel and the CPU once and gives the modules to its workers.
 // ?wl=nginx&rounds=3            the workload (../workloads.mjs) and the number of pods
-// &workers=one|each             one worker for all pods (as tools/pod-bench/chromium of v86), or a new one per pod
+// &workers=one|each             one worker for all pods, or a new one per pod
 // &read=opfs|memory|blob        layers in OPFS with read-only sync access handles (as tabernetes
 //                               keeps them), in memory, or OPFS files read as Blobs (promises)
 // &prewarm=1                    a VM that runs "warm" of init and is thrown away before round 0

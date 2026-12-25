@@ -7,15 +7,13 @@
 //   /root          IndexedDB "tabernetes", store "home": a record per file of
 //                  the terminal (fs.js)
 //   the images     OPFS tabernetes/layers (layers.js), their configs in the
-//                  cache "tabernetes-configs" (vmworker.js), and the models
-//                  of llm pods in the caches of WebLLM
-//   the pod VMs    OPFS tabernetes/vm: saved states of booted VMs (vmstate.js)
+//                  cache "tabernetes-images-arm64" (vmworker.js), and the
+//                  models of llm pods in the caches of WebLLM
 //
 // IndexedDB, OPFS and the caches share the quota of the origin, a part of the
 // free disk. localStorage would hold a few MB of strings only. forget deletes
 // all of it.
 
-import { forgetStates } from "./vmstate.js";
 import { forgetVolumes, removeVolume, volumeNames } from "./volumes.js";
 
 // for the provisioner of the persistent volumes (k8s/tabernetes/provision.go),
@@ -206,7 +204,7 @@ async function layersDir() {
 async function layerNames(dir, ext) {
   const names = new Set();
   for await (const name of dir.keys()) {
-    const m = name.match(/^(.+)\.(tar|json|used|forgotten)$/);
+    const m = name.match(/^(.+)\.(tar|tabfs|json|used|forgotten)$/);
     if (m && (!ext || m[2] === ext)) names.add(m[1]);
   }
   return [...names];
@@ -233,8 +231,12 @@ async function forgetLayers() {
 
 // sweepLayers deletes the layers that forget had to keep, once their pods
 // are gone. The page runs it when it loads, and so does the image garbage
-// collection.
+// collection. It also deletes what older versions saved beside them: the
+// states of booted VMs.
 export async function sweepLayers() {
+  await navigator.storage?.getDirectory?.()
+    .then((root) => root.getDirectoryHandle("tabernetes"))
+    .then((dir) => dir.removeEntry("vm", { recursive: true })).catch(() => {});
   const dir = await layersDir();
   if (!dir) return;
   for (const name of await layerNames(dir, "forgotten")) await removeLayer(dir, name).catch(() => {});
@@ -252,10 +254,9 @@ export async function forget() {
   await done(indexedDB.deleteDatabase(DB)).catch(() => {});
   try {
     for (const name of await caches.keys()) {
-      if (name === "tabernetes-configs" || name.startsWith("webllm/")) await caches.delete(name);
+      if (name.startsWith("tabernetes-") || name.startsWith("webllm/")) await caches.delete(name);
     }
   } catch { /* no Cache Storage */ }
-  await forgetStates().catch(() => {});
   await forgetVolumes().catch(() => {});
   return forgetLayers().catch(() => 0);
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Pod starts on the wasm kernel, measured like tools/pod-bench of jkroepke/v86 measures the pod
-// VM of today (the same workloads and scripts), so that the two can be compared.
+// Pod starts in Node.js. The workloads and scripts are those of tools/pod-bench of jkroepke/v86,
+// which measured the pods before they ran on this kernel.
 //
 //   pod-bench.mjs <workload> [rounds]     prints a line per round and the medians as JSON
 //
@@ -9,7 +9,7 @@
 // find), cpu (shell loop, gzip, sha256), tiny (echo).
 //
 // IMAGES   directory with the images of test/pull.sh (nginx, nginx-alpine, alpine)
-// INIT     vm/init of tabernetes; V86_DIR, WASMKERNEL_DIST as in bench.mjs
+// INIT     the init of tabernetes; WASMKERNEL_DIST as in bench.mjs
 // READ     sync (default: pread into the pages, like an OPFS sync access handle), memory, async
 // PREWARM  1: boot a VM and run the "warm" command of init before round 0, as a tab does at
 //          its prompt; round 0 is then the first pod of a tab
@@ -18,7 +18,6 @@
 // MTU, CMDLINE, PROF=x.cpuprofile [PROFROUND=n]
 import fs from "node:fs";
 import path from "node:path";
-import { v86lib } from "../host/v86.mjs";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles } from "./pod.mjs";
 import { workloads } from "./workloads.mjs";
@@ -29,8 +28,6 @@ const [workload = "nginx", rounds = "3"] = process.argv.slice(2);
 
 const [imageName, wl] = workloads[workload];
 
-const bundle = path.join(dist, "v86-host.mjs");
-const lib = !env.V86_SRC && fs.existsSync(bundle) ? await import(bundle) : await v86lib(env.V86_DIR);
 const image = loadImage(path.join(env.IMAGES, imageName), { read: env.READ });
 const init = fs.readFileSync(env.INIT);
 const conf = podConfig(wl);
@@ -48,7 +45,7 @@ const kernel = {
 const compile = performance.now() - tc;
 
 function make(extra = {}) {
-  return startPod({ kernel, init, lib, tabfs: tabfsRoot(image, podFiles(conf)), mtu: env.MTU ? Number(env.MTU) : undefined, cmdline: env.CMDLINE, ...extra });
+  return startPod({ kernel, init, tabfs: tabfsRoot(image, podFiles(conf)), mtu: env.MTU ? Number(env.MTU) : undefined, cmdline: env.CMDLINE, ...extra });
 }
 
 let prewarm;

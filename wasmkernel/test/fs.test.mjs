@@ -1,21 +1,19 @@
 // The root file system of a pod (tabfs, host/tabfs.mjs), checked from inside by user/fstest.c.
-// Its tree of the image must be the one that web/src/rootfs.js merges from the layers for the
-// pods in v86. Skipped without its files:
+// Its tree of the image must be the one that tree.mjs merges from the layers. Skipped without its files:
 //   FSTEST   zig cc -target aarch64-linux-musl -static -O2 user/fstest.c
-//   INIT     vm/init of tabernetes for linux/arm64
+//   INIT     the init of tabernetes
 //   IMAGES   directory with the images of test/pull.sh (nginx)
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { Tree } from "../../web/src/rootfs.js";
+import { Tree } from "./tree.mjs";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 
 const env = process.env;
 const dist = env.WASMKERNEL_DIST ?? path.join(import.meta.dirname, "../dist");
 const skip = ["FSTEST", "INIT", "IMAGES"].filter((n) => !env[n]).map((n) => n + " is not set").join(", ") || false;
-const lib = skip ? null : await import(path.join(dist, "v86-host.mjs"));
 
 const DIRS = ["/etc", "/usr/lib", "/usr/sbin", "/var"];
 
@@ -24,7 +22,7 @@ async function run(read) {
   const image = loadImage(path.join(env.IMAGES, "nginx"), { read });
   const conf = podConfig({ args: ["/fstest.bin/init", ...DIRS], env: [PATH] });
   const files = podFiles(conf);
-  const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), lib, memory: 192 << 20, cmdline: "console=hvc0 loglevel=4",
+  const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), memory: 192 << 20, cmdline: "console=hvc0 loglevel=4",
     tabfs: tabfsRoot(image, { ...files, "fstest.bin/init": fs.readFileSync(env.FSTEST) }, 8 * 2 ** 30) });
   await pod.go();
   const exit = await pod.wait("exit", (l) => l.startsWith("exit 0 ") || l.startsWith("halt "), 110000);
@@ -33,7 +31,7 @@ async function run(read) {
   return { exit, out, stats: pod.stats, files, image: out.match(/^image (\w+ \d+)/m)?.[1], ok: [...out.matchAll(/^ok (\w+)/gm)].map((m) => m[1]) };
 }
 
-// what visit() of fstest.c computes, over the tree that rootfs.js makes: the sum of an FNV
+// what visit() of fstest.c computes, over the tree that tree.mjs makes: the sum of an FNV
 // hash of every entry (path, mode, owner, time, link target, data)
 async function reference(files) {
   const image = loadImage(path.join(env.IMAGES, "nginx"), {}), tree = new Tree(), enc = new TextEncoder();
@@ -75,7 +73,7 @@ for (const read of ["sync", "async"]) {
     assert.doesNotMatch(r.out, /FAIL|WARNING|BUG:|Call Trace/, r.out.slice(-3000));
     assert.deepEqual(r.ok, CHECKS);
     assert.match(r.out, /statfs: 8192 MiB/);
-    assert.equal(r.image, await reference(r.files), "the tree of the image as web/src/rootfs.js merges it");
+    assert.equal(r.image, await reference(r.files), "the tree of the image as tree.mjs merges it");
     assert.ok(r.stats.tabfs.stores > 1000 && r.stats.tabfs.loads > 1000, JSON.stringify(r.stats.tabfs));
     if (read === "async") assert.ok(r.stats.tabfs.later > 10);
     console.log(r.out.split("\n").filter((l) => /^(image|statfs|fstest)/.test(l)).join("\n"), JSON.stringify(r.stats.tabfs));
@@ -115,7 +113,7 @@ test("tabfs: whiteouts, hard links, the tree of a volume", { skip, timeout: 1200
   const keep = new Uint8Array(10000).fill(113);
   root.mounts.push([filesIndex({ "": { mode: 0o040770, uid: 5, gid: 6 }, old: { mode: 0o100644, data: "o" }, x: { mode: 0o100600, uid: 3, data: "xx" }, keep: { mode: 0o100644, data: keep } })]);
   const exported = [];
-  const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), lib, memory: 192 << 20, cmdline: "console=hvc0 loglevel=4",
+  const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), memory: 192 << 20, cmdline: "console=hvc0 loglevel=4",
     tabfs: { ...root, // the data is read at once: a file that is deleted later takes its pages along
       onExport: (id, entries) => exported.push({ id, entries, changed: new Set(pod.tabfs.changed), data: new Map(entries.filter((e) => (e.mode & 0o170000) === 0o100000).map((e) => [e.path, pod.tabfs.file(e)])) }) } });
   await pod.go();

@@ -19,7 +19,9 @@ async function collect(t, sizes) {
     async getDirectoryHandle() { return this; },
     async *entries() {
       for (const [i, size] of sizes.entries()) {
-        yield [`sha256-layer${i}.tar`, { kind: "file", getFile: async () => ({ size, lastModified: now - 180000 - i }) }];
+        for (const ext of size.noIndex ? ["tar"] : ["tar", "tabfs"]) {
+          yield [`sha256-layer${i}.${ext}`, { kind: "file", getFile: async () => ({ size: size.noIndex ?? size, lastModified: now - 180000 - i }) }];
+        }
       }
     },
     async removeEntry(name) { removed.push(name); },
@@ -45,6 +47,12 @@ test("image GC still frees old layers above the high threshold", async (t) => {
   const result = await collect(t, [2 * 2 ** 30, 2 * 2 ** 30]);
   assert.equal(result.freed, 2 * 2 ** 30);
   assert.ok(result.removed.includes("sha256-layer1.tar"));
+});
+
+test("image GC frees layers without an index", async (t) => {
+  const result = await collect(t, [2 ** 20, { noIndex: 2 ** 20 }]);
+  assert.ok(result.removed.includes("sha256-layer1.tar"));
+  assert.ok(!result.removed.includes("sha256-layer0.tar"));
 });
 
 test("batched writes blocks of one size, whatever the chunks are", () => {
