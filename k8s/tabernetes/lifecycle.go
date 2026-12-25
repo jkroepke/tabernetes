@@ -14,6 +14,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	probehttp "k8s.io/kubernetes/pkg/probe/http"
+	"k8s.io/utils/ptr"
 )
 
 // Lifecycle hooks and the end of a pod, as the kubelet does it
@@ -308,4 +309,47 @@ func (tp *tabPod) postStart(v *vmPod, c *tabCtr) {
 	g := newGrace(podGrace(tp.pod))
 	defer g.end()
 	tp.killCtr(g, v, c, "FailedPostStartHook", nil)
+}
+
+// deadline ends the pod activeDeadlineSeconds after its start. pod is the
+// newest version: the field may change while the pod runs.
+func (tp *tabPod) deadline(pod *corev1.Pod) {
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	d := pod.Spec.ActiveDeadlineSeconds
+	if ptr.Equal(d, tp.expires) {
+		return
+	}
+	tp.expires = d
+	if tp.expiry != nil {
+		tp.expiry.Stop()
+	}
+	if d != nil {
+		tp.expiry = time.AfterFunc(time.Until(tp.started.Add(time.Duration(*d)*time.Second)), tp.expired)
+	}
+}
+
+// expired fails the pod, as the kubelet does it (pkg/kubelet/active_deadline.go).
+func (tp *tabPod) expired() {
+	tp.mu.Lock()
+	if tp.down != nil || tp.ctx.Err() != nil || tp.phase == corev1.PodSucceeded || tp.phase == corev1.PodFailed {
+		tp.mu.Unlock()
+		return
+	}
+	tp.phase, tp.reason, tp.message = corev1.PodFailed, "DeadlineExceeded", "Pod was active on the node longer than the specified deadline"
+	reason, message := tp.reason, tp.message
+	tp.mu.Unlock()
+	tp.event(corev1.EventTypeNormal, reason, message)
+	tp.shutdown(podGrace(tp.pod))
+	tp.stop("", "")
+	tp.update()
+}
+
+// terminationMessage is what c tells about its end: what it wrote into the
+// file at terminationMessagePath, or the end of its log.
+func (c *tabCtr) terminationMessage(code int, file string, logs *logBuffer) string {
+	if file == "" && code != 0 && c.spec.TerminationMessagePolicy == corev1.TerminationMessageFallbackToLogsOnError {
+		return logs.tail(80, 2048)
+	}
+	return file
 }

@@ -40,6 +40,9 @@ const WRITE_BACK_MS = 3000;
 // how long a write-back waits for the kernel
 const SYNC_WAIT_MS = 3000;
 
+const utf8 = new TextDecoder();
+const bytesOf = (base64) => Uint8Array.from(atob(base64), (x) => x.charCodeAt(0));
+
 const now = () => Math.floor(Date.now() / 1000);
 
 const file = (data, mode = 0o644, uid = 0, gid = 0, mtime = now()) => ({ mode: modes.S_IFREG | mode, uid, gid, mtime, data });
@@ -50,8 +53,17 @@ const link = (target) => ({ mode: modes.S_IFLNK | 0o777, mtime: now(), target })
 function fileEntry(f) {
   if (typeof f === "string" || f instanceof Uint8Array) return file(f);
   if (f.symlink !== undefined) return link(f.symlink);
-  if (f.directory) return dir(f.mode ?? 0o755);
+  if (f.directory) return dir(f.mode ?? 0o755, { uid: f.uid, gid: f.gid });
   return file(f.data ?? "", f.mode, f.uid, f.gid);
+}
+
+// A file of a volume with a group, as the kubelet does it for fsGroup: the group may do what the
+// owner may, and what is new in a directory belongs to it too.
+function toGroup(e, gid) {
+  e.gid = gid;
+  const kind = e.mode & modes.S_IFMT;
+  if (kind === modes.S_IFDIR) e.mode |= 0o2770;
+  else if (kind === modes.S_IFREG) e.mode |= 0o660;
 }
 
 /**
@@ -60,6 +72,20 @@ function fileEntry(f) {
  */
 const initramfs = (init) => cpio([{ name: "dev", dir: true }, { name: "dev/console", dev: [5, 1] }, { name: "newroot", dir: true },
   { name: "init", mode: 0o755, data: init }]);
+
+// linux/capability.h, by number
+const CAPABILITIES = ["CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETPCAP",
+  "LINUX_IMMUTABLE", "NET_BIND_SERVICE", "NET_BROADCAST", "NET_ADMIN", "NET_RAW", "IPC_LOCK", "IPC_OWNER", "SYS_MODULE", "SYS_RAWIO",
+  "SYS_CHROOT", "SYS_PTRACE", "SYS_PACCT", "SYS_ADMIN", "SYS_BOOT", "SYS_NICE", "SYS_RESOURCE", "SYS_TIME", "SYS_TTY_CONFIG", "MKNOD",
+  "LEASE", "AUDIT_WRITE", "AUDIT_CONTROL", "SETFCAP", "MAC_OVERRIDE", "MAC_ADMIN", "SYSLOG", "WAKE_ALARM", "BLOCK_SUSPEND", "AUDIT_READ",
+  "PERFMON", "BPF", "CHECKPOINT_RESTORE"];
+
+// The capabilities as a number for init, a bit each: undefined for all of them.
+const capabilityBits = (names) => names?.reduce((bits, name) => {
+  const i = CAPABILITIES.indexOf(name.toUpperCase().replace(/^CAP_/, ""));
+  if (i < 0) throw new Error(`unknown capability ${name}`);
+  return Math.floor(bits / 2 ** i) % 2 ? bits : bits + 2 ** i;
+}, 0);
 
 const envList = (env) => (Array.isArray(env) ? env : Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`));
 
@@ -100,6 +126,8 @@ class Container {
     return {
       name: o.name, root: this.root, ...program(o.image.config, o), console: !!o.console, stream: this.streams,
       stdin: !!o.stdin, stdinOnce: this.streams || !!o.stdinOnce, tty: !!o.tty, target: o.target,
+      groups: o.groups?.map(String), caps: capabilityBits(o.capabilities), noNewPrivs: !!o.noNewPrivileges, readOnly: !!o.readOnly,
+      terminationLog: o.terminationLog,
       mounts: (o.mounts ?? []).map((m) => {
         const sub = (m.subPath ?? "").split("/").filter((p) => p && p !== ".");
         if (sub.includes("..")) throw new Error(`the subPath of ${m.path} must not have ..`);
@@ -224,6 +252,7 @@ export class Machine {
    * @param {boolean} [o.sharePID] the containers see the processes of each other, and PID 1 is the
    *   init of the machine; without it, each has a PID namespace of its own
    * @param {number} [o.storage] bytes that df shows as the size of the root file system
+   * @param {Object<string, string>} [o.sysctls] name (with dots) -> value
    */
   configure({ ip, gateway, volumes, ...rest }) {
     if (this.state === "going" || this.state === "running") throw new Error("the machine runs already: configure comes before the first start");
@@ -247,7 +276,10 @@ export class Machine {
    * @param {(bytes: Uint8Array) => void} [o.onOutput] gets its stdout and stderr, which never wait
    *   for a reader (a log). With console, the output is at onConsole of the machine
    * @param {() => void} [o.onStart]
-   * @param {(code: number, message: string) => void} [o.onExit] message: why it did not start
+   * @param {string} [o.terminationLog] a file in the container; what the program wrote into it
+   *   (the first 4 KiB) comes with its exit
+   * @param {(code: number, message: string, log: string) => void} [o.onExit] message: why it did
+   *   not start; log: of terminationLog
    */
   create(o) {
     const c = new Container(this, o.index ?? this.containers.length, o);
@@ -289,8 +321,8 @@ export class Machine {
 
   #go() {
     this.state = "going";
-    const { hostname, sharePID = false } = this.settings, ip = this.network.ip.join("."), gateway = this.network.gateway.join(".");
-    const conf = { hostname, ip, gateway, sharePID, start: this.first.map((c) => String(c.index)), tmpfs: [], fs: [], containers: [] };
+    const { hostname, sharePID = false, sysctls = {} } = this.settings, ip = this.network.ip.join("."), gateway = this.network.gateway.join(".");
+    const conf = { hostname, ip, gateway, sharePID, sysctls: Object.entries(sysctls).map((s) => s.join("=")), start: this.first.map((c) => String(c.index)), tmpfs: [], fs: [], containers: [] };
     const files = new Map(), { containers, mounts } = this, alone = containers.length === 1;
     mounts.length = 1;
     if (!alone) {
@@ -331,10 +363,12 @@ export class Machine {
   #volumes(files, conf) {
     for (const [name, v] of this.volumes) {
       const path = `${VOLUMES}/${name}`;
+      const { group } = v;
       if (v.opened) {
         if (!this.vm.imports.has("tabfs_put")) throw new Error("this kernel cannot keep a volume in a store (it needs v7.4.0-tabernetes-wasm.5)");
         const id = this.mounts.length;
         this.stores.set(id, v);
+        if (group !== undefined) for (const f of v.opened.files.values()) toGroup(f, group);
         this.pageStores[id] = v.opened.store;
         conf.fs.push({ path: "/" + path, options: `index=${id},export` });
         this.mounts.push([{ index: filesIndex(v.opened.files, this.settings.storage).index, blob: v.opened.blob }]);
@@ -343,8 +377,13 @@ export class Machine {
         files.set(path, dir(0o755));
         continue;
       }
-      files.set(path, dir(v.files ? 0o1777 : 0o777));
-      if (v.tmpfs) conf.tmpfs.push({ path: "/" + path, options: v.size ? `size=${v.size}` : "" });
+      const root = dir(v.files ? 0o1777 : 0o777);
+      if (group !== undefined) toGroup(root, group);
+      files.set(path, root);
+      if (v.tmpfs) {
+        const options = [v.size && `size=${v.size}`, group !== undefined && `gid=${group},mode=2777`];
+        conf.tmpfs.push({ path: "/" + path, options: options.filter(Boolean).join(",") });
+      }
       for (const [p, f] of Object.entries(v.files ?? {})) files.set(`${path}/${p}`, fileEntry(f));
     }
   }
@@ -392,12 +431,12 @@ export class Machine {
       case "started": c.options.onStart?.(); this.#writeBackSoon(); break;
       case "error": c.error = arg; break;
       case "exit": {
-        const { error } = c;
+        const { error } = c, [code, log = ""] = arg.split(" ");
         c.error = "";
-        c.options.onExit?.(Number(arg), error);
+        c.options.onExit?.(Number(code), error, utf8.decode(bytesOf(log)));
         break;
       }
-      case "log": c.options.onOutput?.(Uint8Array.from(atob(arg), (x) => x.charCodeAt(0))); break;
+      case "log": c.options.onOutput?.(bytesOf(arg)); break;
       case "synced": for (const r of this.syncs.splice(0)) r(); break;
       case "warmed": this.warmed?.(); break;
       case "fail": this.onFail(rest); break;

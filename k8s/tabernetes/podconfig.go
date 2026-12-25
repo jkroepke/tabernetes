@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,18 +17,20 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	resourcehelper "k8s.io/kubernetes/pkg/api/v1/resource"
+	v1helper "k8s.io/kubernetes/pkg/apis/core/v1/helper"
 	"k8s.io/kubernetes/pkg/fieldpath"
+	"k8s.io/kubernetes/pkg/kubelet/envvars"
 	"k8s.io/kubernetes/third_party/forked/golang/expansion"
 	"k8s.io/utils/ptr"
 )
 
 // The environment and the volumes of the containers of a tab pod, as the
 // kubelet makes them: env with $(VAR), valueFrom and envFrom of ConfigMaps,
-// Secrets, the downward API and the resources; the volumes configMap,
+// Secrets, the downward API and the resources, and the Services; the volumes configMap,
 // secret, downwardAPI, projected (with the token of the service account)
 // and emptyDir. The page puts the files of the volumes into the root file
 // system of the VM (vmworker.js), and init binds them into the containers
-// (vm/init/init.c). The files are read once at the start of the pod: a
+// (wasmkernel/init/init.c). The files are read once at the start of the pod: a
 // change of a ConfigMap does not reach a running pod.
 
 // volDir is where the page puts the volume name in the VM.
@@ -91,6 +94,8 @@ func (tp *tabPod) configJS(cfg *podConfig) js.Value {
 			"env":     strs(e),
 			"command": strs(expandAll(c.spec.Command, e)),
 			"args":    strs(expandAll(c.spec.Args, e)),
+			// a subPathExpr needs the env
+			"mounts": tp.vmMounts(c, e),
 		}
 	}
 	tp.mu.Unlock()
@@ -131,6 +136,9 @@ func (e *configError) Error() string { return e.err.Error() }
 
 // needsAPI tells whether the config of the pod needs the API server.
 func (tp *tabPod) needsAPI() bool {
+	if tp.serviceLinks() && !clusterNetReady() {
+		return true
+	}
 	for _, c := range tp.ctrs {
 		if len(c.spec.EnvFrom) > 0 {
 			return true
@@ -165,11 +173,15 @@ func (tp *tabPod) localConfig() (cfg *podConfig, pending bool) {
 // apiConfig makes the config of the pod.
 func (tp *tabPod) apiConfig(ctx context.Context) (*podConfig, error) {
 	cfg := &podConfig{env: map[string][]string{}, volumes: map[string]vmVolume{}}
+	links, err := tp.serviceEnv(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for _, c := range tp.ctrs {
 		if c.kind == ctrEphemeral {
 			continue
 		}
-		env, err := tp.containerEnv(ctx, c)
+		env, err := tp.containerEnv(ctx, c, links)
 		if err != nil {
 			return nil, &configError{c, err}
 		}
@@ -195,8 +207,9 @@ func (tp *tabPod) apiConfig(ctx context.Context) (*podConfig, error) {
 }
 
 // containerEnv is the environment of c, in the order of the kubelet:
-// envFrom, then env, each $(VAR) expanded by those before.
-func (tp *tabPod) containerEnv(ctx context.Context, c *tabCtr) ([]string, error) {
+// envFrom, then env, each $(VAR) expanded by those before, then the
+// variables of the Services.
+func (tp *tabPod) containerEnv(ctx context.Context, c *tabCtr, links []corev1.EnvVar) ([]string, error) {
 	vars := map[string]string{}
 	var order []string
 	set := func(k, v string) {
@@ -239,14 +252,23 @@ func (tp *tabPod) containerEnv(ctx context.Context, c *tabCtr) ([]string, error)
 			set(from.Prefix+k, data[k])
 		}
 	}
-	mapping := func() func(string) string { return expansion.MappingFuncFor(vars, tp.serviceEnv()) }
+	services := map[string]string{}
+	for _, e := range links {
+		services[e.Name] = e.Value
+	}
+	mapping := expansion.MappingFuncFor(vars, services)
 	for _, e := range c.spec.Env {
-		v, err := tp.envValue(ctx, c, e, mapping())
+		v, err := tp.envValue(ctx, c, e, mapping)
 		if err != nil {
 			return nil, err
 		}
 		if v != nil {
 			set(e.Name, *v)
+		}
+	}
+	for _, e := range links {
+		if _, ok := vars[e.Name]; !ok {
+			set(e.Name, e.Value)
 		}
 	}
 	env := make([]string, 0, len(order))
@@ -256,10 +278,59 @@ func (tp *tabPod) containerEnv(ctx context.Context, c *tabCtr) ([]string, error)
 	return env, nil
 }
 
-// serviceEnv would be the variables of the Services (enableServiceLinks).
-// The tab node leaves them out: they come from the Services of the
-// namespace when the pod starts, which takes a list for every pod.
-func (tp *tabPod) serviceEnv() map[string]string { return nil }
+// kubernetesService is what the variables say about the Service of the API
+// server, which every pod gets: programs find the API server with them.
+var kubernetesService = &corev1.Service{
+	ObjectMeta: metav1.ObjectMeta{Name: "kubernetes", Namespace: metav1.NamespaceDefault},
+	Spec:       corev1.ServiceSpec{ClusterIP: kubernetesIP, Ports: []corev1.ServicePort{{Name: "https", Port: 443, Protocol: corev1.ProtocolTCP}}},
+}
+
+func (tp *tabPod) serviceLinks() bool { return ptr.Deref(tp.pod.Spec.EnableServiceLinks, true) }
+
+// serviceEnv are the variables of the Services: of the API server, and,
+// unless enableServiceLinks is false, of the ones in the namespace of the
+// pod that have an IP (getServiceEnvVarMap of the kubelet).
+func (tp *tabPod) serviceEnv(ctx context.Context) ([]corev1.EnvVar, error) {
+	services := []*corev1.Service{kubernetesService}
+	if tp.serviceLinks() {
+		all, err := tp.servicesOf(ctx, tp.namespace)
+		if err != nil {
+			return nil, err
+		}
+		slices.SortFunc(all, func(a, b *corev1.Service) int { return strings.Compare(a.Name, b.Name) })
+		for _, s := range all {
+			if v1helper.IsServiceIPSet(s) && (s.Name != kubernetesService.Name || s.Namespace != kubernetesService.Namespace) {
+				services = append(services, s)
+			}
+		}
+	}
+	return envvars.FromServices(services), nil
+}
+
+// servicesOf returns the Services of a namespace: from the informer of the
+// cluster network, or from the API server while that does not run yet (the
+// first pod of a session).
+func (tp *tabPod) servicesOf(ctx context.Context, ns string) ([]*corev1.Service, error) {
+	var out []*corev1.Service
+	if clusterNetReady() {
+		if cc, err := clusterNet(ctx); err == nil {
+			for _, o := range cc.svcs.List() {
+				if s := o.(*corev1.Service); s.Namespace == ns {
+					out = append(out, s)
+				}
+			}
+			return out, nil
+		}
+	}
+	l, err := tp.n.cs.CoreV1().Services(ns).List(ctx, metav1.ListOptions{ResourceVersion: "0"})
+	if err != nil {
+		return nil, err
+	}
+	for i := range l.Items {
+		out = append(out, &l.Items[i])
+	}
+	return out, nil
+}
 
 func notFound(kind, name string, err error) error {
 	if apierrors.IsNotFound(err) {
@@ -393,8 +464,8 @@ func (tp *tabPod) user(c *tabCtr) string {
 	return strconv.FormatInt(*uid, 10) + ":" + strconv.FormatInt(*gid, 10)
 }
 
-// vmMounts are the volume mounts of c for init.
-func (tp *tabPod) vmMounts(c *tabCtr) []any {
+// vmMounts are the volume mounts of c for init; env expands a subPathExpr.
+func (tp *tabPod) vmMounts(c *tabCtr, env []string) []any {
 	vols := map[string]corev1.Volume{}
 	for _, v := range tp.pod.Spec.Volumes {
 		vols[v.Name] = v
@@ -408,7 +479,7 @@ func (tp *tabPod) vmMounts(c *tabCtr) []any {
 		src := volDir(m.Name)
 		sub := m.SubPath
 		if m.SubPathExpr != "" {
-			sub = m.SubPathExpr // expanded by the env: not done, rare
+			sub = expandAll([]string{m.SubPathExpr}, env)[0]
 		}
 		if sub != "" {
 			src = path.Join(src, path.Clean("/"+sub))
@@ -430,9 +501,9 @@ func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error)
 	switch {
 	case s.PersistentVolumeClaim != nil:
 		pv, err := tp.claimVolume(ctx, s.PersistentVolumeClaim.ClaimName)
-		return vmVolume{pv: pv}, err
+		return vmVolume{pv: pv, fsGroup: fsGroup}, err
 	case s.EmptyDir != nil:
-		vol := vmVolume{medium: string(s.EmptyDir.Medium)}
+		vol := vmVolume{medium: string(s.EmptyDir.Medium), fsGroup: fsGroup}
 		if s.EmptyDir.SizeLimit != nil {
 			vol.sizeLimit = s.EmptyDir.SizeLimit.Value()
 		}

@@ -103,14 +103,14 @@ export function serve(options = {}) {
       // after the boot of the machine: it is the one that somebody waits for
       if (warm) warming = exercise(modules, memory);
     },
-    async configure({ hostname, files, storage, sharePID, volumes, network: n }) {
+    async configure({ hostname, files, storage, sharePID, sysctls, volumes, network: n }) {
       const vols = {};
       for (const [name, v] of Object.entries(volumes ?? {})) {
         const store = v.store && options.volumes?.[v.store];
         if (v.store && !store) throw new Error(`the worker has no volume store ${v.store}`);
         vols[name] = store ? { ...v, store } : v;
       }
-      machine.configure({ hostname, files, storage, sharePID, volumes: vols });
+      machine.configure({ hostname, files, storage, sharePID, sysctls, volumes: vols });
       if (n) network(n);
       await machine.openVolumes();
     },

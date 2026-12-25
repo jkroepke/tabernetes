@@ -312,6 +312,129 @@ spec:
   await gone("user");
 });
 
+check("securityContext: user, groups, fsGroup, a read-only root, capabilities", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: secure}
+spec:
+  securityContext: {runAsUser: 1000, runAsGroup: 3000, fsGroup: 2000, supplementalGroups: [4000]}
+  volumes: [{name: data, emptyDir: {}}, {name: mem, emptyDir: {medium: Memory}}]
+  containers:
+  - name: a
+    image: busybox
+    command: [sleep, "3600"]
+    securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true}
+    volumeMounts: [{name: data, mountPath: /data}, {name: mem, mountPath: /mem}, {name: data, mountPath: /sub, subPath: x/y}]
+  - name: b
+    image: busybox
+    command: [sleep, "3600"]
+    securityContext: {runAsUser: 0, capabilities: {drop: [ALL], add: [NET_BIND_SERVICE]}}
+  - {name: c, image: busybox, command: [sleep, "3600"], securityContext: {privileged: true}}
+  - {name: d, image: busybox, command: [sleep, "3600"]}
+`);
+  await ready("secure");
+  const a = await ok("kubectl exec secure -c a -- sh -c 'id; echo x > /data/f; echo x > /mem/f; stat -c \"%a %g\" /data /mem /data/f /mem/f; touch /f; stat -c \"%a %g\" /sub; grep NoNewPrivs /proc/1/status; exit 0'");
+  assert(/^uid=1000 gid=3000 groups=2000,3000,4000\s+2777 2000\s+2777 2000\s+644 2000\s+644 2000\s+touch: \/f: Read-only file system\s+2777 2000\s+NoNewPrivs:\s+1\s*$/.test(a), a);
+  const caps = [];
+  for (const c of ["b", "c", "d"]) caps.push((await ok(`kubectl exec secure -c ${c} -- grep -E 'Cap(Bnd|Eff)' /proc/1/status`)).match(/[0-9a-f]{16}/g).join(" "));
+  // effective and bounding set; c and d are not root
+  assert(caps.join() === "0000000000000400 0000000000000400,0000000000000000 000001ffffffffff,0000000000000000 00000000a80425fb", caps.join());
+  await gone("secure");
+});
+
+check("runAsNonRoot", async () => {
+  // root (busybox), a number (node_exporter: nobody by name), the user of the pod
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: asroot}
+spec:
+  securityContext: {runAsNonRoot: true}
+  containers:
+  - {name: root, image: busybox, command: [sleep, "3600"]}
+  - {name: named, image: prom/node-exporter}
+  - {name: fine, image: busybox, command: [sleep, "3600"], securityContext: {runAsUser: 7}}
+`);
+  await until("kubectl get pod asroot -o jsonpath='{range .status.containerStatuses[*]}{.name}: {.state}{\"\\n\"}{end}'",
+    (r) => /named: .*CreateContainerConfigError/.test(r.out) && /root: .*image will run as root/.test(r.out) && /named: .*non-numeric user \(nobody\)/.test(r.out) && /fine: .*running/.test(r.out));
+  const out = await ok("kubectl get pod asroot");
+  assert(/CreateContainerConfigError/.test(out), out);
+  await until("kubectl describe pod asroot", (r) => /Warning\s+Failed\s.*Error: container has runAsNonRoot and image will run as root \(pod: "asroot_default\(/.test(r.out), 20000);
+  await gone("asroot");
+});
+
+check("sysctls, setHostnameAsFQDN", async () => {
+  const pod = (name, sysctls) => `
+apiVersion: v1
+kind: Pod
+metadata: {name: ${name}}
+spec:
+  hostname: h
+  subdomain: sub
+  setHostnameAsFQDN: true
+  securityContext: {runAsUser: 1000, sysctls: [${sysctls}]}
+  containers:
+  - {name: c, image: busybox, command: [sh, -c, "httpd -p 80 -h /etc; sleep 3600"]}
+  - {name: ping, image: alpine, command: [sleep, "3600"]}
+`;
+  // ping of alpine needs no capability, the one of busybox does
+  await apply(`${pod("tuned", "{name: net.ipv4.tcp_fin_timeout, value: '42'}")}---${pod("forbidden", "{name: kernel.msgmax, value: '65536'}")}`);
+  await ready("tuned");
+  const out = await ok("kubectl exec tuned -c c -- sh -c 'cat /proc/sys/net/ipv4/tcp_fin_timeout; wget -qO- 127.0.0.1/group | head -1; hostname'");
+  assert(out.trim().split(/\s+/).join() === "42,root:x:0:,h.sub.default.svc.cluster.local", out);
+  await ok("kubectl exec tuned -c ping -- ping -c 1 127.0.0.1");
+  const no = await until("kubectl get pod forbidden -o jsonpath='{.status.phase} {.status.reason} {.status.message}'", (r) => r.out.startsWith("Failed"), 20000);
+  assert(no === 'Failed SysctlForbidden forbidden sysctl: "kernel.msgmax" not allowlisted', no);
+  await gone("tuned", "forbidden");
+});
+
+check("Services in the environment, the API server from a pod", async () => {
+  await ok("kubectl create service clusterip some-app --tcp=80:8080");
+  await ok("kubectl run envs --image=busybox --restart=Never --command -- sleep 3600");
+  await ok("kubectl run noenvs --image=busybox --restart=Never --overrides='{\"spec\": {\"enableServiceLinks\": false}}' --command -- sleep 3600");
+  await ready("envs");
+  await ready("noenvs");
+  const env = await ok("kubectl exec envs -- env");
+  for (const v of ["KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443", "KUBERNETES_SERVICE_PORT_HTTPS=443", "KUBERNETES_PORT=tcp://10.96.0.1:443", "KUBERNETES_PORT_443_TCP_ADDR=10.96.0.1", "SOME_APP_SERVICE_PORT_80_8080=80"]) assert(env.replace(/\r/g, "").split("\n").includes(v), `no ${v} in ${env}`);
+  const other = await ok("kubectl exec noenvs -- env");
+  assert(other.includes("KUBERNETES_SERVICE_HOST=") && !other.includes("SOME_APP"), other);
+  // what a client in the cluster does
+  const api = await ok("kubectl exec envs -- sh -c 'wget -qO- --no-check-certificate --header \"Authorization: Bearer $(cat /var/run/secrets/kubernetes.io/serviceaccount/token)\" https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT/version'");
+  assert(api.includes("gitVersion"), api);
+  await ok("kubectl delete service some-app");
+  await gone("envs", "noenvs");
+});
+
+check("termination message, activeDeadlineSeconds", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: last}
+spec:
+  restartPolicy: Never
+  containers:
+  - {name: file, image: busybox, command: [sh, -c, "echo to-the-log; echo last words > /dev/termination-log; exit 1"]}
+  - {name: own, image: busybox, command: [sh, -c, "printf mine > /tmp/end"], terminationMessagePath: /tmp/end}
+  - {name: log, image: busybox, command: [sh, -c, "echo from the log; exit 1"], terminationMessagePolicy: FallbackToLogsOnError}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: late}
+spec:
+  activeDeadlineSeconds: 6
+  terminationGracePeriodSeconds: 1
+  containers: [{name: c, image: busybox, command: [sleep, "3600"]}]
+`);
+  await phase("last", "Failed", 60000);
+  const out = await ok("kubectl get pod last -o jsonpath='{range .status.containerStatuses[*]}{.name}={.state.terminated.message};{end}'");
+  assert(out.replace(/\s+/g, " ") === "file=last words ;own=mine;log=from the log ;", JSON.stringify(out));
+  await phase("late", "Failed", 60000);
+  const late = await ok("kubectl get pod late -o jsonpath='{.status.reason}: {.status.message}: {.status.containerStatuses[0].state.terminated.exitCode}'");
+  assert(late === "DeadlineExceeded: Pod was active on the node longer than the specified deadline: 137", late);
+  await gone("last", "late");
+});
+
 check("ConfigMap, Secret, env", async () => {
   await apply(`
 apiVersion: v1
@@ -336,16 +459,25 @@ spec:
     env:
     - {name: GREETING, valueFrom: {configMapKeyRef: {name: conf, key: greeting}}}
     - {name: PASSWORD, valueFrom: {secretKeyRef: {name: creds, key: password}}}
-    volumeMounts: [{name: conf, mountPath: /conf}, {name: creds, mountPath: /creds, readOnly: true}]
+    - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+    volumeMounts:
+    - {name: conf, mountPath: /conf}
+    - {name: creds, mountPath: /creds, readOnly: true}
+    - {name: tmp, mountPath: /a, subPath: a/b}
+    - {name: tmp, mountPath: /own, subPathExpr: logs/$(POD_NAME)}
+    - {name: tmp, mountPath: /all}
   volumes:
   - {name: conf, configMap: {name: conf}}
   - {name: creds, secret: {secretName: creds, defaultMode: 0400}}
+  - {name: tmp, emptyDir: {}}
 `);
   await phase("vols");
   const out = await ok("kubectl exec vols -- sh -c 'echo $GREETING $PASSWORD; cat /conf/greeting; echo; cat /conf/app.conf; cat /creds/password; echo; ls -la /conf/ | grep -c data; stat -L -c %a /creds/password; cat /var/run/secrets/kubernetes.io/serviceaccount/namespace'");
   const lines = out.trim().split(/\r?\n/);
   assert(lines[0] === "hello-config s3cret" && lines[1] === "hello-config" && lines[2] === "a=1" && lines[3] === "s3cret", out);
   assert(Number(lines[4]) >= 1 && lines[5] === "400" && lines[6] === "default", out);
+  const sub = await ok("kubectl exec vols -- sh -c 'echo 1 > /a/x; echo 2 > /own/y; cd /all; ls -d */* */*/*'");
+  assert(sub.trim().split(/\s+/).join() === "a/b,a/b/x,logs/vols,logs/vols/y", sub);
   await gone("vols");
   await sh("kubectl delete configmap conf; kubectl delete secret creds");
 });
