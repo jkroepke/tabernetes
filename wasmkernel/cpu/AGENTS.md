@@ -76,7 +76,9 @@ same pull request.
   access of all their bytes (up to 256 bytes from the stack pointer, 48 from another
   register, because such a group leaves the module when it crosses a page and its parts
   would not). A miss, and anything the JIT does not compile, is a bail: the module
-  returns, and the interpreter runs that one instruction. Jumps back check the budget.
+  returns, and the interpreter runs that one instruction and goes on to the next entry of
+  a module (when that instruction is an entry itself, the one behind it becomes an entry,
+  so that a module goes on there). Jumps back check the budget.
 - **Small functions in the place of their call**: a BL or BLR whose target is at most 8
   instructions without a jump and a `RET x30` (the resolver of a TLS descriptor, a
   getter) is compiled as these instructions; `a64_jit_config(4, n)` sets the 8, 0 turns it
@@ -913,7 +915,8 @@ What the ideas can give, by these counts:
   block: 16M of the 73M dispatches are jumps back inside a page, and a block loads ~3
   registers. ~1 % each.
 - Branch hints (`metadata.code.branch_hint`, Chrome 137): the rare paths with a call cost
-  the 8 spills and reloads of a call above, under 1 %; v86 found none either.
+  the 8 spills and reloads of a call above, under 1 %; v86 found none either. Built and
+  measured in the eleventh session (below): no gain.
 - Spin-wait hints that end the time slice, and a clock from the count of instructions:
   Python and PostgreSQL run no YIELD or ISB and read the clock 500 and 3400 times.
   `mysqld --initialize` runs 34M hints in 7.7G instructions (under 2 %, and the kernel would
@@ -1055,6 +1058,91 @@ What the research asked to count first, and what came out:
   version; no shape of the Wasm code avoids it. A call between modules has no check left
   that we could drop (~15 of its ~110 instructions are V8's). V8 inlines no function of
   ours (the limit is ~11 instructions of the program, which `leaf` does itself).
+
+## A review from outside, branch hints, pairs, globals (2026-12-25, eleventh session)
+
+Joe sent a review of the CPU by another model (six points) and asked for branch hints,
+multi-value and registers in mutable globals. One change came out of it, the rest is
+measured and not kept.
+
+Times in this section are from Joe's M4 (Apple M4, 4 + 6 cores, the real Chrome
+159.0.8154.113 in headless mode with a profile on disk for every visit, the bench page with
+`workers=each&prewarm=1`, first pods, the builds in turns, medians of 8 visits, 12 for
+nginx), unless a line names another machine. Joe wants benchmarks only there (2026-12-25).
+A process of macOS (`appstoreagent`) used one core during the runs; the samples of a build
+lie within 1-2 % of each other all the same. Workloads: nginx to its first answer (first
+and second pod), `node -e`, the imports of Python and the shell script of `test/workloads.mjs`
+(a loop of the shell, gzip, sha256sum).
+
+| | nginx, first / second pod | Node.js | Python | shell script |
+| --- | ---: | ---: | ---: | ---: |
+| `main` before this session | 90 / 85 ms | 338 ms | 1397 ms | 1304 ms |
+| what follows a bail (kept) | 91 / 85 | 335 | 1370 | 1213 |
+| the same build without it | 91 / 85 | 336 | 1385 | 1302 |
+| without branch hints in the modules | 86 / 85 | 333 | 1387 | 1217 |
+| single results instead of pairs | 91 / 85 | 333 | 1365 | 1214 |
+| the Rust build through the text format | 90 / 85 | 336 | 1364 | 1214 |
+| and with 2194 branch hints from a profile | 90 / 85 | 332 | 1362 | 1207 |
+
+All rows from the third on have the change of the second row. The first pod of nginx
+varies from 83 to 100 ms in every row.
+
+- **What follows a bail** (point 2 of the review, kept). A module that bails sets
+  `SKIP_JIT`, so that the interpreter runs the instruction that the module left. Only the
+  entry of a module took the flag back. When the instruction was no entry (most bails: a
+  load in the middle of a block), the flag stayed until the interpreter came to the next
+  entry, which then looked like the instruction of the bail: the interpreter ran it, made
+  the instruction behind it an entry and counted the page as hotter. So pages were compiled
+  again with entries that no jump goes to, and such an entry in a hot loop splits its block
+  (registers and flags go to memory, TLB checks start again). Now an instruction that is no
+  entry takes the flag back. The shell script 1302 -> 1213 ms (CPU of all Chrome processes
+  3.49 -> 3.37 s), Python 1385 -> 1370 ms (the samples overlap), nginx and Node.js the
+  same. Node.js on the cloud machine: the modules of the script are entered as often as
+  before (540k times, 3600 bails), three of its 49 modules are smaller; Python has 8M more
+  instructions in modules (2816.5M -> 2824.7M) and 4 % more bails (797k -> 828k). Making
+  the instruction behind the bail an entry as well was not better (Python in Node.js 4.15
+  against 4.11 s). Which loop of the script gains was not looked for.
+- **The cells start again** (point 1): a real bug, fixed before (`new_gen`, in "Design"
+  above).
+- **More groups of accesses for one TLB check** (point 3), counted, not built
+  (`JIT_CONFIG=20=1` with one more counter): an access loses the check of its group because
+  a group of another base register came between in 0.5M of the 354.5M checks of Python,
+  1.0M of 323M of the shell script, 0.1M of 10.3M of Node.js. 128M accesses of Python
+  already go without a check. A displacement as the offset of the Wasm access is under 1 %.
+- **Stores of registers that the next store makes useless** (point 4), counted with every
+  bail site, call and branch as a barrier: Python 48.8M of 874.7M stores (in 1343.6M
+  instructions in modules), the shell script 90.6M of 808.4M, Node.js 5.6M of 35.7M, nginx
+  1.2M of 9.1M. One store is one host instruction of ~9 per instruction: under 1 %. Not
+  built.
+- **Branch hints in the modules**: built (`unlikely` at every bail, at the budget and at a
+  cell that does not match, `likely` at the depth check of a call; 1915 hints in the 31
+  modules of an nginx start). V8 of Chrome 159 reads the
+  section without a flag and uses it in the optimising compiler only. No gain in any
+  workload (row 4 against row 2). Not kept.
+- **Branch hints in the Rust build**: rustc has none for Wasm, so a tool counted how each of
+  the 6309 conditional branches of `a64-cpu.wasm` went (an instrumented copy; nginx, Python,
+  Node.js and the shell script in Node.js) and wrote hints for the 2194 that go one way in
+  99 % of at least 200 runs. 64 % of all branch runs are that one-sided. No gain (row 7
+  against row 6). Not kept.
+- **Multi-value**: rustc cannot make it for Wasm (the ABI of the target has no switch:
+  `llvm_abiname is unused on wasm`, also with a target file of our own and `build-std`).
+  After LTO only four functions return a pair, at nine call sites, none through memory:
+  `Jit::assemble`, `fp::fcmp`, `jit::find` and `interp::pair`. With one result each (a
+  value that says "none") the build is 1.2 KB smaller and no faster (row 5). Not kept.
+  Registers as results of a module are another question: a module would have to return 31
+  of them.
+- **Registers in mutable globals** instead of memory, with a benchmark of its own (a module
+  that imports 8 globals that another instance exports; 4 loads and 4 stores per block; a
+  loop in one module, and a call per block to another instance, as our modules do): Chrome
+  on the M4 1.8-1.9 ns per block with memory and 2.0 ns with globals in one module, 3.15
+  against 3.3 ns with the call. Headless Chromium on the x86 cloud machine 2.2 against 3.3
+  and 3.3 against 4.5 ns; only Node.js 24 has the loop in one module faster with globals
+  (1.05 against 2.16 ns), and slower with the call too. An imported global is a pointer
+  that V8 loads first, memory has its base in a register. Not built.
+
+The second point of this list is the only one with code. The patches and the tools of the
+others (the profile for branch hints, the benchmark of the globals) are not in the
+repository.
 
 ## Numbers
 

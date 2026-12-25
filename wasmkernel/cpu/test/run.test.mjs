@@ -113,6 +113,18 @@ test("the cells of the JIT start again after 65535 states, and the modules still
   assert.equal(out[1], out[0]); assert.equal(out[2], out[0]);
 });
 
+test("a module that leaves the middle of a block to the interpreter is entered again at the next entry", async () => {
+  const out = [];
+  for (const opts of [{ jit: false }, { threshold: 20 }]) {
+    const { k, cpu } = await boot(opts);
+    out.push(runProgram(k, elf, ["prog", "bails"]).out);
+    // one call and one bail per round of the loop
+    if (opts.threshold) assert(cpu.x.a64_jit_stat(3) >= 4900 && cpu.x.a64_jit_stat(4) >= 4900, `${cpu.x.a64_jit_stat(3)} calls, ${cpu.x.a64_jit_stat(4)} bails`);
+  }
+  assert.match(out[0], /^bails=[0-9a-f]{16}\n$/);
+  assert.equal(out[1], out[0]);
+});
+
 test("floating point basics", async () => {
   const { k } = await boot();
   const r = runProgram(k, elf, ["prog", "fp"]);

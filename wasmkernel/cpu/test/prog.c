@@ -422,6 +422,21 @@ static void gens(void)
   hex("gens", acc);
 }
 
+// A module leaves an instruction in the middle of a block to the interpreter (here an
+// addition with an infinite result) in every round, and is entered again at the head of the
+// loop.
+u64 bl_loop(u64 n, double inf);
+__asm__(".pushsection .text.bails,\"ax\"\n.balign 4096\n"
+  ".globl bl_loop\nbl_loop:\n mov x2, #0\n"
+  "1: add x2, x2, #3\n eor x2, x2, x0\n fadd d1, d0, d0\n add x2, x2, x2, lsr #7\n subs x0, x0, #1\n b.ne 1b\n"
+  " fmov x1, d1\n add x0, x2, x1, lsr #52\n ret\n"
+  ".balign 4096\n.popsection\n");
+static void bails(void)
+{
+  volatile double zero = 0;
+  hex("bails", bl_loop(5000, 1 / zero));
+}
+
 int main(int argc, char **argv)
 {
   const char *m = argc > 1 ? argv[1] : "hello";
@@ -436,6 +451,7 @@ int main(int argc, char **argv)
   else if (eq(m, "helper")) helper();
   else if (eq(m, "leaf")) leaf();
   else if (eq(m, "gens")) gens();
+  else if (eq(m, "bails")) bails();
   else if (eq(m, "mix")) mix(n);
   else if (eq(m, "fp")) fp();
   else if (eq(m, "work")) hex("work", work(n));
