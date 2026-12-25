@@ -239,7 +239,9 @@ that name.
   go over a BroadcastChannel per cluster. Numbers and what does not fit:
   `wasmkernel/README.md`, "A real node". Test:
   `wasmkernel/test/browser/node.cjs`. The page cannot pull from ghcr.io (no
-  CORS), so the node image must be on the mirror (`data-node-registry`). A
+  CORS), so a release also pushes the node image to Docker Hub (Joe,
+  2026-12-25; variable `DOCKERHUB_USERNAME`, secret `DOCKERHUB_TOKEN`), where
+  the mirror finds it; `data-node-registry` names another registry. A
   built-in of the terminal cannot run a command line with `exec` while it runs
   in the shell of the shared worker (it waits forever), so the agent logs
   "is Ready" and `join --here` waits for that.
