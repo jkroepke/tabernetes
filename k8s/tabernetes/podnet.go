@@ -112,9 +112,8 @@ func tabNodes() []*tabNode {
 	return out
 }
 
-// tabWorkloadByIP returns the running workload of the tab pod with the pod
-// IP ip, or nil.
-func tabWorkloadByIP(ip string) dialer {
+// tabPodByIP returns the tab pod with the pod IP ip, or nil.
+func tabPodByIP(ip string) *tabPod {
 	for _, n := range tabNodes() {
 		n.mu.Lock()
 		var found *tabPod
@@ -127,15 +126,14 @@ func tabWorkloadByIP(ip string) dialer {
 		}
 		n.mu.Unlock()
 		if found != nil {
-			return found.running()
+			return found
 		}
 	}
 	return nil
 }
 
-// tabWorkload returns the running workload of pod when it runs on the node of
-// a tab, or nil.
-func tabWorkload(pod *corev1.Pod) dialer {
+// tabPodOf returns pod when it runs on the node of a tab, or nil.
+func tabPodOf(pod *corev1.Pod) *tabPod {
 	for _, n := range tabNodes() {
 		if n.name != pod.Spec.NodeName {
 			continue
@@ -144,8 +142,24 @@ func tabWorkload(pod *corev1.Pod) dialer {
 		tp := n.pods[pod.UID]
 		n.mu.Unlock()
 		if tp != nil {
-			return tp.running()
+			return tp
 		}
+	}
+	return nil
+}
+
+// tabWorkloadByIP and tabWorkload return what runs that pod, or nil: it is
+// not there, or no container of it has started.
+func tabWorkloadByIP(ip string) dialer {
+	if tp := tabPodByIP(ip); tp != nil {
+		return tp.running()
+	}
+	return nil
+}
+
+func tabWorkload(pod *corev1.Pod) dialer {
+	if tp := tabPodOf(pod); tp != nil {
+		return tp.running()
 	}
 	return nil
 }
@@ -205,7 +219,7 @@ func findPod(ctx context.Context, cs *kubernetes.Clientset, ip string, port int)
 			return p, port, nil
 		}
 	}
-	return nil, 0, errors.New("connect: no route to host (no running pod has this IP)")
+	return nil, 0, fmt.Errorf("connect: %w (no running pod has this IP)", errNoRoute)
 }
 
 func ptrOr[T any](p *T, def T) T {

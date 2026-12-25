@@ -5,6 +5,9 @@
 import { Network } from "./tcpip.mjs";
 
 const IRQ_NET = 3;
+// Frames that wait for the kernel before a datagram is dropped (net.core.netdev_max_backlog):
+// a pod that sends UDP faster than the other takes it. TCP is never dropped.
+const BACKLOG = 1000;
 
 const num = (x) => (typeof x === "bigint" ? Number(x) : x >>> 0);
 
@@ -15,7 +18,7 @@ const num = (x) => (typeof x === "bigint" ? Number(x) : x >>> 0);
  * @param {number} [o.mtu] of eth0 (default 1500; TCP segments of the kernel are as large as an
  *   IP packet with any MTU)
  * @param {string} [o.mac]
- * @param {object} [o.stats] filled with {tx, txBytes, rx, rxBytes}
+ * @param {object} [o.stats] filled with {tx, txBytes, rx, rxBytes, dropped}
  * @returns the device for `devices` of boot() (kernel.mjs); its `network` has the hooks and
  *   connect() for connections to the pod
  */
@@ -24,10 +27,17 @@ export function net(o) {
   const mac = o.mac ? o.mac.split(":").map((x) => parseInt(x, 16)) : [0, 0x22, 0x15, ...[0, 0, 0].map(() => Math.random() * 256 | 0)];
   const queue = []; // frames for the kernel
   let interrupt = () => {}, held = false;
-  const network = new Network({ ip: o.ip, gateway: o.gateway, mtu, deliver: (frame) => { queue.push(frame); interrupt(); } });
+  const stats = o.stats ?? {};
+  Object.assign(stats, { tx: 0, txBytes: 0, rx: 0, rxBytes: 0, dropped: 0 });
+  const network = new Network({
+    ip: o.ip, gateway: o.gateway, mtu,
+    deliver(frame, mayDrop) {
+      if (mayDrop && queue.length >= BACKLOG) { stats.dropped++; return; }
+      queue.push(frame);
+      interrupt();
+    },
+  });
   network.podMAC.set(mac);
-  const stats = o.stats;
-  if (stats) Object.assign(stats, { tx: 0, txBytes: 0, rx: 0, rxBytes: 0 });
 
   const device = ({ memory, raise }) => {
     interrupt = () => raise(IRQ_NET);
@@ -47,11 +57,12 @@ export function net(o) {
         const parts = pieces(segs, n), u8 = new Uint8Array(memory.buffer);
         let len = 0;
         for (const p of parts) len += p[1];
-        // the network keeps data of the frame: a copy
+        // the network keeps the frame: a copy, which goes on to the worker of another pod
         const frame = new Uint8Array(len);
         let at = 0;
         for (const [addr, l] of parts) { frame.set(u8.subarray(addr, addr + l), at); at += l; }
-        if (stats) { stats.tx++; stats.txBytes += len; }
+        stats.tx++;
+        stats.txBytes += len;
         network.receive(frame);
         return 0;
       },
@@ -68,7 +79,8 @@ export function net(o) {
         const u8 = new Uint8Array(memory.buffer);
         let at = 0;
         for (const [addr, l] of pieces(segs, n)) { u8.set(frame.subarray(at, at + l), addr); at += l; }
-        if (stats) { stats.rx++; stats.rxBytes += frame.length; }
+        stats.rx++;
+        stats.rxBytes += frame.length;
         return frame.length;
       },
     };

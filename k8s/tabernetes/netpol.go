@@ -15,18 +15,18 @@ import (
 	"k8s.io/client-go/tools/cache"
 )
 
-// NetworkPolicy for the pods on the tab nodes. Go sees every connection that
-// a tab pod opens into the cluster network (clusternet.go) and every DNS
-// query, so it can do what the network plugin of a cluster does with the
+// NetworkPolicy for the pods on the tab nodes. Go decides about every
+// connection and UDP flow that a tab pod opens into the cluster network
+// (clusternet.go), and sees every DNS query, so it can do what the network plugin of a cluster does with the
 // policies of networking.k8s.io/v1: a pod that a policy selects for Ingress
 // (Egress) takes (opens) only the connections that a rule of such a policy
 // allows. A connection that no rule allows is dropped, not refused: the pod
-// sees a timeout, as with Calico or Cilium. A retransmitted SYN is checked
-// again, so a new policy works on the next attempt; a connection that is
-// open stays open, as with conntrack.
+// sees a timeout, as with Calico or Cilium. A retransmitted SYN and the next
+// datagram are checked again, so a new policy works on the next attempt; a
+// connection or a UDP flow that is open stays open, as with conntrack.
 //
 // What is checked:
-//   - TCP between pods, to ClusterIPs (the policy sees the endpoint behind the
+//   - TCP, UDP and pings between pods, to ClusterIPs (the policy sees the endpoint behind the
 //     Service, as after the DNAT of kube-proxy) and to the apiserver;
 //   - DNS: a query goes to the pods of the Service kube-dns (UDP 53), so a
 //     pod with a default-deny egress policy needs a rule for it, as in a
@@ -263,19 +263,16 @@ func (c *clusterCache) podByIP(ip string) *corev1.Pod {
 	return nil
 }
 
-// checkPolicy returns errDropped when no policy allows the TCP connection
-// from the pod src to port of ip.
-func checkPolicy(ctx context.Context, src, ip string, port int) error {
-	if src == "" {
-		return nil // from the node
-	}
+// checkPolicy returns errDropped when no policy allows the pod src to open a
+// connection (proto) to port of ip.
+func checkPolicy(ctx context.Context, proto corev1.Protocol, src, ip string, port int) error {
 	c, err := clusterNet(ctx)
 	if err != nil {
 		return err
 	}
 	// a source that the informer does not know yet (a pod that just
 	// started) has no egress rules, but the ingress rules of the target apply
-	if !npAllowed(c, npPeer{ip: src, pod: c.podByIP(src)}, npPeer{ip: ip, pod: c.podByIP(ip)}, corev1.ProtocolTCP, port) {
+	if !npAllowed(c, npPeer{ip: src, pod: c.podByIP(src)}, npPeer{ip: ip, pod: c.podByIP(ip)}, proto, port) {
 		return errDropped
 	}
 	return nil

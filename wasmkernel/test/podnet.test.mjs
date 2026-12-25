@@ -1,0 +1,144 @@
+// The network between two pods (host/flows.mjs) with real kernels: UDP, TCP and ping to the
+// other pod and through a Service, as the page connects them (web/src/vmworker.js and
+// k8s/tabernetes/clusternet.go, which this file stands in for).
+// Needs IMAGES (alpine of test/pull.sh), INIT and UDPTEST (test/user/udptest.c, static, arm64).
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import test, { afterEach } from "node:test";
+import { loadImage, tabfsRoot } from "./image.mjs";
+import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
+import { HOST, UDP } from "../host/flows.mjs";
+
+const env = process.env, dist = env.WASMKERNEL_DIST ?? path.join(import.meta.dirname, "../dist");
+const skip = !env.IMAGES || !env.UDPTEST ? "IMAGES or UDPTEST is not set" : false;
+const kernel = skip ? null : { cpu: new WebAssembly.Module(fs.readFileSync(path.join(dist, "a64-cpu.wasm"))), vmlinux: new WebAssembly.Module(fs.readFileSync(path.join(dist, "vmlinux.wasm"))) };
+const image = skip ? null : loadImage(path.join(env.IMAGES, "alpine"));
+const GATEWAY = "10.244.0.1", A = "10.244.0.2", B = "10.244.0.3", SERVICE = "10.96.0.20", SELF = "10.96.0.21";
+const services = { [`${SERVICE}:53/UDP`]: [B, 7000], [`${SERVICE}:80/TCP`]: [B, 8080], [`${SELF}:53/UDP`]: [A, 7000], [`${SELF}:80/TCP`]: [A, 8080] };
+
+const running = new Set();
+afterEach(() => { for (const p of running) p.vm.halt(); running.clear(); });
+
+async function pod(ip, script) {
+  const conf = podConfig({ args: ["/bin/sh", "-c", script], env: [PATH], ip, gateway: GATEWAY });
+  const files = { ...podFiles(conf), "bin/udptest": fs.readFileSync(env.UDPTEST) };
+  const root = tabfsRoot(image, files);
+  let out = "";
+  const p = await startPod({ kernel, init: fs.readFileSync(env.INIT ?? path.join(dist, "init")), tabfs: root, ip, gateway: GATEWAY, log: (t) => { out += t; if (env.SHOW) process.stdout.write(`${ip} ${t}`); } });
+  running.add(p);
+  p.ip = ip;
+  p.out = () => out.replaceAll("\r", "");
+  p.sees = async (re, ms = 30000) => {
+    for (const end = performance.now() + ms; ; await new Promise((r) => setTimeout(r, 5))) {
+      const m = p.out().match(re);
+      if (m) return m;
+      if (performance.now() > end) throw new Error(`${ip} did not print ${re}:\n${out}`);
+    }
+  };
+  return p;
+}
+
+// connects the pods: what Go decides, a few ms later
+function cluster(...pods) {
+  const asked = [];
+  const by = new Map(pods.map((p) => [p.ip, p]));
+  // the way from a to b, as over a MessagePort: later, and in another buffer
+  const links = new Map();
+  const link = (a, b) => {
+    if (a === b) return null;
+    const id = `${a.ip} ${b.ip}`;
+    if (!links.has(id)) links.set(id, (f) => setImmediate(() => b.network.flows.receive(f, link(b, a))));
+    return links.get(id);
+  };
+  const decide = (from, flow, proto) => {
+    asked.push(`${from.ip} ${flow.ip}:${flow.port}/${proto}${flow.via ? ` via ${flow.via}` : ""}`);
+    setTimeout(() => {
+      const [ip, port] = flow.ip.startsWith("10.96.") ? services[`${flow.ip}:${flow.port}/${proto}`] ?? [] : [flow.ip, flow.port];
+      if (!ip) flow.reset();
+      else if (!by.has(ip)) flow.reset(HOST);
+      else flow.forward(ip, port, link(from, by.get(ip)));
+    }, 3);
+    return true;
+  };
+  for (const p of pods) {
+    const cluster = (ip) => /^10\.(244|96)\./.test(ip) && ip !== GATEWAY;
+    p.network.claimTCP = (c) => cluster(c.ip.join(".")) && decide(p, { ip: c.ip.join("."), port: c.port, forward: (...a) => c.forward(...a), reset: (code) => c.reset(code) }, "TCP");
+    p.network.claimFlow = (f) => cluster(f.ip) && decide(p, f, f.proto === UDP ? "UDP" : "ICMP");
+  }
+  return { asked, gone: (p) => { for (const o of pods) if (o !== p) o.network.flows.unlink(link(o, p)); } };
+}
+
+test("UDP: pod to pod and through a Service", { skip }, async () => {
+  const [a, b] = await Promise.all([pod(A, `udptest client ${B} ${SERVICE}`), pod(B, "udptest serve")]);
+  const { asked } = cluster(a, b);
+  await b.go();
+  await b.sees(/serving/);
+  await a.go();
+  await a.sees(/done|halt/);
+  const lines = a.out().trim().split("\n");
+  console.log(lines.filter((l) => l.startsWith("round trip")).join());
+  assert.deepEqual(lines.filter((l) => l.startsWith("FAIL")), []);
+  assert.equal(lines.filter((l) => l.startsWith("ok ")).length, 16);
+  await b.sees(/called: welcome/);
+  // one decision per flow, not one per packet
+  assert.ok(asked.length < 250, `${asked.length} questions`);
+});
+
+test("TCP: the kernels of two pods talk to each other", { skip }, async () => {
+  const size = 40 << 20;
+  const [a, b] = await Promise.all([
+    pod(A, `
+echo hi | nc ${B} 8080; echo "answer=$?"
+nc -w 5 ${SERVICE} 80 < /dev/null | md5sum
+head -c ${size} /dev/zero | nc ${B} 8081; echo "up=$?"
+wget -T 5 http://${B}:81/; echo "closed=$?"
+wget -T 5 http://10.244.0.99/; echo "nobody=$?"
+ping -c 2 -W 2 ${B} | tail -n 2; ping -c 1 -W 1 10.244.0.99 > /dev/null; echo "ping=$?"
+echo asleep
+nc ${B} 8082 < /dev/zero > /dev/null; echo "broken=$?"`),
+    pod(B, `
+nc -l -p 8080 -e /bin/sh -c 'read x; echo "got $x"'
+head -c ${size} /dev/zero | nc -l -p 8080
+echo served
+nc -l -p 8081 | md5sum
+nc -l -p 8082 > /dev/null`),
+  ]);
+  const { gone } = cluster(a, b);
+  await b.go();
+  await new Promise((r) => setTimeout(r, 200));
+  await a.go();
+  await a.sees(/asleep/);
+  const out = a.out();
+  assert.match(out, /got hi\nanswer=0/);
+  assert.match(out, /up=0/);
+  assert.match(out, /10\.244\.0\.3\): Connection refused/);
+  assert.match(out, /closed=1/);
+  assert.match(out, /nobody=1/);
+  assert.match(out, /10\.244\.0\.99\): (Host is unreachable|No route to host)/);
+  assert.match(out, /2 packets transmitted, 2 packets received[^]*ping=1/);
+  const sums = [out.match(/([0-9a-f]{32})/)[1], (await b.sees(/served\n([0-9a-f]{32})/))[1]];
+  const md5 = createHash("md5").update(Buffer.alloc(size)).digest("hex");
+  assert.deepEqual(sums, [md5, md5]);
+  // the other pod ends without a word: its connections break
+  await new Promise((r) => setTimeout(r, 300));
+  b.vm.halt();
+  gone(b);
+  await a.sees(/broken=1/, 5000);
+});
+
+test("a pod reaches itself through its Service", { skip }, async () => {
+  const a = await pod(A, `
+udptest serve > /dev/null &
+nc -l -p 8080 -e /bin/sh -c 'echo "tcp ok"' &
+sleep 0.2
+echo who | tr -d '\\n' | nc -u -w 1 ${SELF} 53; echo
+nc -w 2 ${SELF} 80 < /dev/null
+echo end`);
+  cluster(a);
+  await a.go();
+  await a.sees(/end/);
+  assert.match(a.out(), /10\.244\.0\.1:\d+\n/);
+  assert.match(a.out(), /tcp ok/);
+});

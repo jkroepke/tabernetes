@@ -17,6 +17,7 @@ import { openStore, imageFSCapacity } from "./layers.js";
 import { SHA256 } from "./sha256.js";
 import { openVolume, saveVolume } from "./volumes.js";
 import { filesIndex, modes } from "../../wasmkernel/host/tabfs.mjs";
+import { HOST, PORT, UDP } from "../../wasmkernel/host/flows.mjs";
 
 const post = (m, transfer) => self.postMessage(m, transfer || []);
 const CACHE = "tabernetes-images-arm64"; // the configs of the images, small JSON blobs
@@ -857,18 +858,20 @@ function wire(id, c) {
   c.on("close", () => { flush(); conns.delete(id); post({ type: "conn", id, event: "close" }); });
 }
 
-function connect(id, port, src) {
+function connect(id, port) {
   if (!vm) { post({ type: "conn", id, event: "close" }); return; }
-  wire(id, vm.network.connect(port, src ? ip4(src) : undefined));
+  wire(id, vm.network.connect(port));
 }
 
 const ip4 = (s) => new Uint8Array(s.split(".").map(Number));
 
 // clusterNetwork hands what the pod sends into the cluster network to the
-// page (Go, clusternet.go): TCP connections to pod IPs and ClusterIPs, and
-// the DNS queries. The rest stays with the network (HTTP through fetch(),
-// wasmkernel/host/http.mjs).
-let outbound = 0; // ids of connections that the pod opens: negative
+// page (Go, clusternet.go): the first packet of each TCP connection, UDP
+// flow or ping to a pod IP or a ClusterIP, and the DNS queries. Go says
+// where it goes. When that is another pod in a browser, the packets go on
+// from this worker to the one of that pod (link), without the page. The rest stays
+// with the network (HTTP through fetch(), wasmkernel/host/http.mjs).
+let outbound = 0; // ids of what the pod opens: negative
 // may the pod reach names outside the cluster (a NetworkPolicy)? Go tells
 // it once the policies are known; until then it may.
 let egress = true;
@@ -886,18 +889,27 @@ function clusterNetwork(net, m) {
   const inCluster = (a) => { const u = ip4u(a); return nets.some(([n, mask]) => ((u & mask) >>> 0) === n); };
   // an egress message may have come before the network
   if (!egressSet && m.egress != null) egress = !!m.egress;
-  net.claimTCP = (c) => {
-    if (!inCluster(c.ip)) {
-      // HTTP through fetch(), unless a NetworkPolicy denies it: then the SYN
-      // gets no answer, and a retransmission is checked again.
-      if (egress) return false;
-      queueMicrotask(() => net.forget(c));
-      return true;
-    }
-    const id = --outbound;
-    wire(id, c);
-    post({ type: "dial", id, ip: c.ip.join("."), port: c.port });
+  const ask = (o, proto, ip, via) => {
+    post({ type: "dial", id: outbound, proto, ip, port: o.port, via });
     return true;
+  };
+  // A NetworkPolicy denies names outside the cluster: no answer, and the
+  // next packet is checked again.
+  const deny = (o) => { queueMicrotask(() => o.drop()); return true; };
+  net.claimTCP = (c) => {
+    // HTTP through fetch()
+    if (!inCluster(c.ip)) return egress ? false : deny(c);
+    wire(--outbound, c);
+    return ask(c, "TCP", c.ip.join("."), "");
+  };
+  net.claimFlow = (flow) => {
+    // The gateway answers itself. DNS goes to resolveDNS below, but not the
+    // one of another name server in the cluster.
+    const dns = flow.proto === UDP && flow.port === 53, ip = ip4(flow.ip);
+    if (flow.ip === m.gateway || (dns && flow.ip === m.clusterDNS)) return false;
+    if (!inCluster(ip)) return egress || dns ? false : deny(flow);
+    conns.set(--outbound, flow);
+    return ask(flow, flow.proto === UDP ? "UDP" : "ICMP", flow.ip, flow.via);
   };
   // Go answers all names: the cluster domain, and which other names stand
   // for fetch() (clusternet.go)
@@ -910,6 +922,32 @@ function clusterNetwork(net, m) {
       setTimeout(() => { if (dnsWaits.delete(id)) resolve(null); }, 5000);
     });
   };
+}
+
+// link opens the way to the worker of another pod: the port carries IP
+// packets of the two kernels (wasmkernel/host/flows.mjs), and vm.js has given
+// its other end to that worker.
+const links = new Map(); // number (vm.js) -> {port, send}
+function link(n, port) {
+  const send = (frame) => port.postMessage(frame.buffer, [frame.buffer]);
+  port.onmessage = ({ data }) => vm?.network.flows.receive(new Uint8Array(data), send);
+  links.set(n, { port, send });
+}
+
+// unlink: the other pod is gone.
+function unlink(n) {
+  const l = links.get(n);
+  if (!l) return;
+  links.delete(n);
+  l.port.close();
+  vm?.network.flows.unlink(l.send);
+}
+
+// answered takes what the pod waits for (clusterNetwork) out of conns.
+function answered(id) {
+  const c = conns.get(id);
+  conns.delete(id);
+  return c;
 }
 
 const ip4u = (a) => ((a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3]) >>> 0;
@@ -936,10 +974,17 @@ self.onmessage = ({ data: m }) => {
     case "config": gotConfig(m.config); break;
     case "command": command(m.line); break;
     case "add": add(m.container).catch((e) => post({ type: "error", i: m.container.index, message: String(e?.message || e) })); break;
-    case "connect": connect(m.id, m.port, m.src); break;
+    case "connect": connect(m.id, m.port); break;
+    // the answers to dial (clusterNetwork)
     case "accept": conns.get(m.id)?.accept(); break;
-    case "refuse": conns.get(m.id)?.reset(); conns.delete(m.id); break;
-    case "drop": { const c = conns.get(m.id); conns.delete(m.id); if (c) vm.network.forget(c); break; }
+    case "answer": answered(m.id)?.accept(); break;
+    case "refuse": answered(m.id)?.reset(m.noHost ? HOST : PORT); break;
+    case "drop": answered(m.id)?.drop(); break;
+    case "forward": answered(m.id)?.forward(m.ip, m.port, links.get(m.link)?.send ?? null); break;
+    case "link": link(m.link, m.port); break;
+    case "unlink": unlink(m.link); break;
+    // the endpoints of a Service with UDP changed
+    case "recheck": vm?.network.flows.recheck(); break;
     // the pod stops: the persistent volumes go back first
     case "flush": writeBack(true).catch((e) => console.warn("tabernetes: writing back the volumes:", e)).finally(() => post({ type: "flushed" })); break;
     case "egress": setEgress(m.allowed); break;

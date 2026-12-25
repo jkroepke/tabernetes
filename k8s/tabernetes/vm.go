@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall/js"
 	"time"
 
@@ -40,6 +41,7 @@ type vmPod struct {
 	next  int            // the index of the next container (kubectl debug)
 
 	stopped bool
+	udp     atomic.Bool // it has sent UDP to a Service (recheckUDP)
 }
 
 // hasVM tells whether the tab can run container images (web/src/vm.js).
@@ -222,6 +224,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		// what the network card hands to the cluster network (clusternet.go)
 		"resolvConf":   tp.resolvConf(),
 		"clusterCIDRs": []any{clusterCIDR, serviceCIDR},
+		"clusterDNS":   clusterDNSIP,
 		"memory":       tp.vmSize(corev1.ResourceMemory),
 		// df shows it as the size of the root file system (web/src/vmworker.js)
 		"ephemeralStorage": tp.vmSize(corev1.ResourceEphemeralStorage),
@@ -308,7 +311,9 @@ func (v *vmPod) callbacks() map[string]any {
 			post(podEvent{kind: "exit", i: a[0].Int(), code: a[1].Int(), msg: a[2].String()})
 		}),
 		// the pod opens a connection into the cluster network
-		"dial": fn(func(a []js.Value) { go v.outbound(a[0].Int(), a[1].String(), a[2].Int()) }),
+		"dial": fn(func(a []js.Value) {
+			go v.outbound(a[0].Int(), corev1.Protocol(a[1].String()), a[2].String(), a[3].Int(), a[4].String())
+		}),
 		"dns": fn(func(a []js.Value) {
 			q := make([]byte, a[0].Length())
 			js.CopyBytesToGo(q, a[0])
@@ -672,22 +677,14 @@ func (tp *tabPod) debug(pod *corev1.Pod) {
 }
 
 // dial opens a TCP connection to port of the pod, through the network card
-// of the VM.
-func (v *vmPod) dial(port int32) (net.Conn, error) { return v.dialFrom(port, "") }
-
-// dialFrom is dial with a source address: another pod, or "" for the
-// gateway of the pod.
-func (v *vmPod) dialFrom(port int32, src string) (net.Conn, error) {
+// of the VM. It comes from the gateway of the pod.
+func (v *vmPod) dial(port int32) (net.Conn, error) {
 	if v.h.Type() != js.TypeObject {
 		return nil, errors.New("the container is not running")
 	}
-	from := src
-	if from == "" {
-		from = v.tp.n.gateway()
-	}
-	c := newVMConn(&net.TCPAddr{IP: net.ParseIP(from)}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip), Port: int(port)})
+	c := newVMConn(&net.TCPAddr{IP: net.ParseIP(v.tp.n.gateway())}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip), Port: int(port)})
 	onConnect, onData, onEnd, onClose := c.callbacks()
-	c.h = v.h.Call("connect", int(port), onConnect, onData, onEnd, onClose, src)
+	c.h = v.h.Call("connect", int(port), onConnect, onData, onEnd, onClose)
 	select {
 	case ok := <-c.connected:
 		if !ok {
@@ -701,28 +698,36 @@ func (v *vmPod) dialFrom(port int32, src string) (net.Conn, error) {
 	return c, nil
 }
 
-// outbound takes a TCP connection that the pod opened to ip:port in the
-// cluster network (vmworker.js holds the SYN): it reaches the destination
-// first and then accepts it, else the pod gets a reset, as from a host
-// where nothing listens.
-func (v *vmPod) outbound(id int, ip string, port int) {
+// outbound answers the first packet of a TCP connection, a UDP flow or a
+// ping that the pod sent to ip:port in the cluster network (vmworker.js holds
+// it). Another VM gets it and what follows straight from this one. A TCP
+// connection to anything else ends here: it reaches the destination first and
+// then accepts the SYN. Without a destination the pod gets a reset or an ICMP
+// error, as from a host where nothing listens or a router without a route.
+func (v *vmPod) outbound(id int, proto corev1.Protocol, ip string, port int, via string) {
+	if proto == corev1.ProtocolUDP {
+		v.udp.Store(true)
+	}
 	ctx, cancel := context.WithTimeout(v.tp.ctx, 10*time.Second)
 	defer cancel()
-	dst, err := dialFromPod(ctx, v.tp.ip, ip, port)
-	if errors.Is(err, errDropped) {
-		// no answer: the pod sends the SYN again, and that one is checked
+	to, err := route(ctx, proto, v.tp.ip, ip, port, via)
+	switch {
+	case errors.Is(err, errDropped):
+		// no answer: the pod sends the packet again, and that one is checked
 		// again
 		v.h.Call("drop", id)
-		return
+	case err != nil:
+		v.h.Call("refuse", id, errors.Is(err, errNoRoute))
+	case to.vm != nil:
+		v.h.Call("forward", id, to.vm.tp.ip, to.port, to.vm.h)
+	case to.answer:
+		v.h.Call("answer", id)
+	default:
+		c := newVMConn(&net.TCPAddr{IP: net.ParseIP(ip), Port: port}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip)})
+		_, onData, onEnd, onClose := c.callbacks()
+		c.h = v.h.Call("accept", id, onData, onEnd, onClose)
+		pipeTCP(c, to.conn)
 	}
-	if err != nil {
-		v.h.Call("refuse", id)
-		return
-	}
-	c := newVMConn(&net.TCPAddr{IP: net.ParseIP(ip), Port: port}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip)})
-	_, onData, onEnd, onClose := c.callbacks()
-	c.h = v.h.Call("accept", id, onData, onEnd, onClose)
-	pipeTCP(c, dst)
 }
 
 // resolve answers a DNS query of the pod (clusternet.go).

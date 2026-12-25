@@ -153,8 +153,10 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
     // (bytes, 0 for automatic). on: pulling(), pulled(info), started(info),
     // console(text), exit(code, message: why the entrypoint did not start),
     // error(message, pull, never: not present with the pull policy Never),
-    // dial(id, ip, port: the pod opens a connection into the cluster
-    // network; answer with accept, refuse or drop), dns(query, reply(answer)).
+    // dial(id, proto, ip, port, via: the pod opens a TCP connection into the
+    // cluster network, or sends the first packet of a UDP flow or a ping;
+    // answer with forward, accept, answer, refuse or drop. via: the
+    // "ip:port" where a UDP flow went until now), dns(query, reply(answer)).
     start(opts, on) {
       const worker = spare || newWorker();
       spare = null;
@@ -184,7 +186,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
             break;
           }
           case "flushed": flushed?.(); break;
-          case "dial": on.dial?.(m.id, m.ip, m.port); break;
+          case "dial": on.dial?.(m.id, m.proto, m.ip, m.port, m.via); break;
           case "dns": on.dns?.(m.query, (answer) => send({ type: "dns", id: m.id, answer })); break;
         }
       };
@@ -208,14 +210,42 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
         end() { if (conns.has(id)) send({ type: "end", id }); },
         close() { if (conns.delete(id)) send({ type: "close", id }); },
       });
-      return {
+      // The ways to other pods: a MessageChannel from worker to worker, made
+      // when the first packet goes there. A pod ends its links with it.
+      const links = new Map(); // the handle of the other pod -> number of the link
+      let lastLink = 0, ended = false;
+      const handle = {
+        link(peer, port) {
+          links.set(peer, ++lastLink);
+          send({ type: "link", link: lastLink, port }, [port]);
+        },
+        unlink(peer) {
+          const link = links.get(peer);
+          if (links.delete(peer)) send({ type: "unlink", link });
+        },
+        get ended() { return ended; },
+        // forward: what the pod opened (on.dial) goes to port of another pod
+        // of a browser, or of the pod itself (its handle, with the address ip).
+        forward(id, ip, port, peer) {
+          if (peer.ended) { handle.refuse(id); return; }
+          if (peer !== handle && !links.has(peer)) {
+            const { port1, port2 } = new MessageChannel();
+            handle.link(peer, port1);
+            peer.link(handle, port2);
+          }
+          send({ type: "forward", id, ip, port, link: links.get(peer) || 0 });
+        },
+        // recheck: the endpoints of a Service with UDP changed. The flows
+        // through Services ask again (on.dial with via).
+        recheck() { send({ type: "recheck" }); },
+        // answer: the gateway answers the ping in place of the host.
+        answer(id) { send({ type: "answer", id }); },
         // connect opens a TCP connection to port of the pod, from the
-        // address src (another pod) or the gateway. onEnd: the pod sent a
-        // FIN, onClose: the connection is gone.
-        connect(port, onConnect, onData, onEnd, onClose, src) {
+        // gateway. onEnd: the pod sent a FIN, onClose: the connection is gone.
+        connect(port, onConnect, onData, onEnd, onClose) {
           const id = next++;
           conns.set(id, { onConnect, onData, onEnd, onClose });
-          send({ type: "connect", id, port, src: src || "" });
+          send({ type: "connect", id, port });
           return conn(id);
         },
         // accept completes a connection that the pod opened (on.dial).
@@ -224,8 +254,9 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
           send({ type: "accept", id });
           return conn(id);
         },
-        // refuse resets it, as a host where nothing listens.
-        refuse(id) { send({ type: "refuse", id }); },
+        // refuse resets it, as a host where nothing listens (an ICMP error for
+        // UDP); noHost: as a router that finds no such host.
+        refuse(id, noHost) { send({ type: "refuse", id, noHost: !!noHost }); },
         // drop forgets it without an answer, as a NetworkPolicy drops the
         // packet; the pod may send the SYN again.
         drop(id) { send({ type: "drop", id }); },
@@ -242,6 +273,9 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
         // volumes are written back (at most 5 s).
         stop() {
           const end = () => {
+            ended = true;
+            for (const peer of links.keys()) peer.unlink(handle);
+            links.clear();
             worker.terminate();
             for (const c of conns.values()) c.onClose();
             conns.clear();
@@ -255,6 +289,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
           });
         },
       };
+      return handle;
     },
   };
 }

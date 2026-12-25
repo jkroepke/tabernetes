@@ -5,8 +5,10 @@
 //   dns      resolveDNS answers a name of the cluster
 //   claim    claimTCP takes a connection to a ClusterIP, the host answers on it
 //   arp      a neighbour of the subnet answers ping
+//   flow     claimFlow takes UDP to a ClusterIP, and the page refuses it (ICMP port unreachable)
 //   connect  the host connects to a port of the pod from another address
 //   down/up  4 MiB from the pod and to the pod (md5 compared), MB/s
+// The way from pod to pod is in podnet.test.mjs.
 // Environment as pod-bench.mjs (IMAGES, INIT, WASMKERNEL_DIST), image alpine.
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +16,7 @@ import crypto from "node:crypto";
 import assert from "node:assert";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
+import { UDP } from "../host/flows.mjs";
 
 const env = process.env, here = import.meta.dirname;
 const dist = env.WASMKERNEL_DIST ?? path.join(here, "../dist");
@@ -25,6 +28,7 @@ const script = `
 wget -q -O - http://outside.example/hello; echo " out=$?"
 wget -q -O - http://web.default.svc.cluster.local:8080/x; echo " claim=$?"
 ping -c 1 -W 2 192.168.86.150 > /dev/null; echo "arp=$?"
+nslookup web.default 10.96.0.21 2>&1 | grep refused; echo "flow=$?"
 nc -l -p 9000 -v 2>&1 | head -c 300; echo " connect=$?"
 head -c ${SIZE} /dev/urandom > /tmp/big; md5sum < /tmp/big
 nc -l -p 9001 < /tmp/big; echo "down=$?"
@@ -34,7 +38,7 @@ const conf = podConfig({ args: ["/bin/sh", "-c", script], env: [PATH] });
 let out = "";
 const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), tabfs: tabfsRoot(image, podFiles(conf)), mtu: env.MTU ? Number(env.MTU) : undefined, log: (t) => { out += t; if (env.SHOW) process.stdout.write(t); } });
 const a = pod.network, enc = new TextEncoder(), dec = new TextDecoder();
-const seen = { fetch: [], dns: [], claim: [] };
+const seen = { fetch: [], dns: [], claim: [], flow: [] };
 
 a.fetch = async (url) => { seen.fetch.push(String(url)); return new Response("hello from outside", { headers: { "content-type": "text/plain" } }); };
 // an A record for names of the cluster; the network answers the others
@@ -60,6 +64,12 @@ a.claimTCP = (conn) => {
   setTimeout(() => conn.accept(), 20);
   return true;
 };
+a.claimFlow = (flow) => {
+  if (flow.ip !== "10.96.0.21") return false;
+  seen.flow.push(`${flow.proto === UDP ? "UDP" : "ICMP"} ${flow.ip}:${flow.port}`);
+  setTimeout(() => flow.reset(), 20);
+  return true;
+};
 
 const saw = (re, ms = 10000) => new Promise((resolve, reject) => {
   const end = performance.now() + ms;
@@ -82,7 +92,7 @@ const dial = async (port, src, onData) => {
 };
 
 await pod.go();
-await saw(/arp=\d/);
+await saw(/flow=\d/);
 {
   const c = await dial(9000, new Uint8Array([10, 244, 0, 7]));
   c.write(enc.encode("hi\n")); c.close();
@@ -116,6 +126,8 @@ assert.deepEqual(seen.fetch, ["http://outside.example/hello"]);
 assert.match(out, /from service claim=0/);
 assert.ok(seen.dns.includes("web.default.svc.cluster.local.") && seen.claim.includes("10.96.0.20:8080"));
 assert.match(out, /arp=0/);
+assert.match(out, /Connection refused\r?\nflow=0/);
+assert.equal(seen.flow[0], "UDP 10.96.0.21:53");
 assert.match(out, /10\.244\.0\.7/);
 assert.equal(down.bytes, SIZE);
 assert.equal(down.md5, sum);

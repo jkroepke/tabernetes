@@ -1,14 +1,13 @@
 # Pod network
 
-Pods reach each other, Services and the cluster DNS like in a cluster with
-kube-proxy and CoreDNS (`k8s/tabernetes/clusternet.go`). The other end of the
-network card of a pod is a small TCP/IP stack in JavaScript
-(`wasmkernel/host/tcpip.mjs`), so there is no network between the VMs: the
-worker of the pod hands each connection to a pod IP or a ClusterIP to Go,
-which picks a ready endpoint of the Service at random and opens a connection
-into that VM, in any tab (or through the port-forward of the apiserver for a
-pod on a joined node). The pod on the other side sees the IP of the client
-pod.
+Pods reach each other, Services and the cluster DNS with TCP and UDP, like in
+a cluster with kube-proxy and CoreDNS (`k8s/tabernetes/clusternet.go`). A pod
+has a network card, `eth0` with an MTU of 1500, and its worker is the other
+end of it. The worker asks Go about the first packet of each TCP connection
+and UDP flow to a pod IP or a ClusterIP. Go picks a ready endpoint of the
+Service at random and checks the NetworkPolicies. From then on the packets go
+straight from the worker of one pod to the worker of the other, in the same
+tab or in another one, and the kernels of the two pods talk to each other.
 
 ```mermaid
 sequenceDiagram
@@ -18,24 +17,40 @@ sequenceDiagram
   participant WB as Server pod worker
   participant B as Server pod (VM)
 
-  A->>WA: SYN to a ClusterIP
-  WA->>G: dial (SYN held)
+  A->>WA: first packet to a ClusterIP (held)
+  WA->>G: dial
   G->>G: pick a ready endpoint, check NetworkPolicies
-  G->>WB: connect from the client pod IP
-  WB->>B: SYN
-  B-->>WB: SYN-ACK
-  WB-->>G: connected
-  G-->>WA: accept
-  WA-->>A: SYN-ACK
-  A->>B: data both ways through Go
+  G->>WB: link (a MessagePort, once per pair of pods)
+  G-->>WA: forward to the endpoint
+  WA->>WB: the packet, to the pod IP of the endpoint
+  WB->>B: from the IP of the client pod
+  B-->>WB: answer
+  WB-->>WA: answer
+  WA-->>A: from the ClusterIP
 ```
 
-A closed port gives "connection refused" as it should, because the SYN of the
-client is answered only after the dial.
+The worker of the client does what conntrack does on a node
+(`wasmkernel/host/flows.mjs`):
+
+- The server sees the IP and port of the client, the client sees the address
+  that it asked. A pod that reaches itself through its Service sees the
+  gateway.
+- A flow keeps its endpoint. A UDP flow ends after 30 seconds without a
+  packet, or 120 seconds when it had answers. When its endpoint goes away, the
+  next datagram goes to another one.
+- A closed port, and a Service without a ready endpoint, give "connection
+  refused": a reset for TCP, an ICMP "port unreachable" for UDP. An IP without
+  a pod gives "no route to host".
+- `ping` works between pods. A ClusterIP does not answer it, as with
+  kube-proxy.
+
+A TCP connection to a pod on a joined node goes through Go and the
+port-forward of the apiserver instead. UDP does not get there.
 
 ## DNS
 
-Go also answers the DNS queries of the pods:
+Go also answers the DNS queries that the pods send to the cluster DNS
+(`10.96.0.10`):
 
 - Services (`web`, `web.default.svc.cluster.local`)
 - the pods behind a headless Service and StatefulSet replicas (`db-0.db`)
@@ -52,17 +67,18 @@ Go also answers the DNS queries of the pods:
 Other names resolve to an address that goes out through `fetch()`, HTTP on
 port 80 only.
 
-Only TCP and DNS work between pods: UDP between pods, NodePorts and
-`sessionAffinity` are not there.
+NodePorts, `sessionAffinity` and UDP between a pod in the tab and a pod on a
+joined node are not there.
 
 ## NetworkPolicies
 
 NetworkPolicies work for the tab pods, as with a network plugin that enforces
 them (`k8s/tabernetes/netpol.go`): Go checks the egress policies of the client
-pod and the ingress policies of the server pod before it opens a connection
-(pod selectors, namespace selectors, ipBlock, ports, named ports and port
-ranges). A connection that no rule allows gets no answer, so the client sees a
-timeout, as with Calico or Cilium.
+pod and the ingress policies of the server pod for the first packet of a TCP
+connection, a UDP flow or a ping (pod selectors, namespace selectors, ipBlock,
+ports, named ports and port ranges). What no rule allows is dropped, so the
+client sees a timeout, as with Calico or Cilium. A connection or a UDP flow
+that is open stays open when a policy changes.
 
 - DNS is UDP 53 to the pods of `kube-system/kube-dns`, so a default-deny
   egress policy needs a rule for it, as in any cluster.

@@ -1,22 +1,23 @@
 // The other end of eth0 of a pod: a small TCP/IP stack in JavaScript. It answers ARP, ping,
 // DNS, NTP and UDP echo as the gateway, and ends the TCP connections of the pod here, because
-// a page has no sockets. Port 80 of every other address goes out through fetch() (http.mjs);
-// connections into the cluster and DNS are for the page (claimTCP, resolveDNS).
+// a page has no sockets. Port 80 of every other address goes out through fetch() (http.mjs).
+// What goes into the cluster and DNS are for the page (claimTCP, claimFlow, resolveDNS): the
+// packets between two pods stay as their kernels made them (flows.mjs).
 //
 // Made from src/browser/fake_network.js of v86 (https://github.com/copy/v86, with the changes
 // of https://github.com/jkroepke/v86): Copyright (c) 2012, The v86 contributors, BSD 2-Clause
 // License, licenses/v86.txt.
 //
-// The link to the kernel loses nothing and keeps the order, so there is no retransmission and
-// no reassembly. The kernel offloads checksums and TCP segmentation (net.mjs): a segment that
-// comes in has any size up to 64 KiB, and nobody looks at the checksums of TCP and UDP: what
-// goes to the kernel has none either.
+// The link to the kernel loses nothing and keeps the order, so there is no retransmission.
+// The kernel offloads checksums and TCP segmentation (net.mjs): a segment that comes in has any
+// size up to 64 KiB, and nobody looks at the checksums of TCP and UDP: what goes to the kernel
+// has none either.
 //
 // No Node.js API in here.
+import { Flows, ICMP, TCP, UDP, PORT, checksum, isError, sealIP } from "./flows.mjs";
 import { serveHTTP } from "./http.mjs";
 
 const ETH_IPV4 = 0x0800, ETH_ARP = 0x0806;
-const ICMP = 1, TCP = 6, UDP = 17;
 const ETH_HEADER = 14, IP_HEADER = 20, UDP_HEADER = 8, TCP_HEADER = 20;
 const FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16;
 
@@ -39,16 +40,6 @@ const ip4 = (s) => (typeof s === "string" ? Uint8Array.from(s.split("."), Number
 const u32 = (b) => (b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]) >>> 0;
 // sequence numbers wrap around at 2^32: the distance from b to a
 const ahead = (a, b) => (a - b) | 0;
-
-// the internet checksum (RFC 1071) of b[from..to)
-function checksum(b, from, to) {
-  let sum = 0;
-  const end = from + ((to - from) & ~1);
-  for (let i = from; i < end; i += 2) sum += b[i] << 8 | b[i + 1];
-  if (end < to) sum += b[end] << 8;
-  while (sum >>> 16) sum = (sum & 0xffff) + (sum >>> 16);
-  return ~sum & 0xffff;
-}
 
 // Bytes that wait for room in the receive window of the pod.
 class SendBuffer {
@@ -112,7 +103,8 @@ export class TCPConnection {
     this.port = port;
     this.podPort = podPort;
     this.state = CLOSED;
-    this.pending = false; // claimTCP took it: its SYN waits for accept() or reset()
+    this.pending = false; // claimTCP took it: its SYN waits for accept(), forward() or reset()
+    this.syn = null; // the frame of that SYN
     this.listeners = {};
     this.out = new SendBuffer();
     this.inFlight = 0; // bytes of out that are sent and not acknowledged: they start at seq
@@ -140,25 +132,42 @@ export class TCPConnection {
     this.#send(SYN, { seq: ISS, ack: 0 });
   }
 
+  /**
+   * The other end of a connection that the pod opened is another pod: the kernels talk to each
+   * other from the SYN on. The parameters are those of Flow.forward (flows.mjs).
+   */
+  forward(ip, port, link) {
+    this.release();
+    this.net.flows.open(TCP, this.podPort, u32(this.ip), this.port, this.syn).forward(ip, port, link);
+  }
+
   /** answers the SYN of a connection that the pod opened */
   accept() {
     this.pending = false;
+    this.syn = null;
     this.net.connections.set(this.key, this);
     this.state = ESTABLISHED;
     this.#send(SYN | ACK, { seq: ISS });
     this.#pump();
   }
 
-  /** refuses a connection that the pod opened, or aborts one */
-  reset() {
+  /**
+   * Refuses a connection that the pod opened, or aborts one.
+   * @param {number} [code] HOST (flows.mjs): there is no such host
+   */
+  reset(code = PORT) {
+    if (this.pending && code !== PORT) this.net.refuse(this.syn, code);
+    else this.#send(RST | ACK, this.state === SYN_RECEIVED ? { seq: 0 } : {});
     this.pending = false;
-    this.#send(RST | ACK, this.state === SYN_RECEIVED ? { seq: 0 } : {});
     this.release();
   }
 
+  /** forgets a connection without an answer: the next SYN of the pod is a new one */
+  drop() { this.release(); }
+
   release() {
     this.state = CLOSED;
-    this.net.forget(this);
+    if (this.net.connections.get(this.key) === this) this.net.connections.delete(this.key);
     this.#drained();
   }
 
@@ -177,8 +186,9 @@ export class TCPConnection {
     this.waiting = null;
   }
 
-  // a SYN of the pod: accept() or reset() answers it
-  opened(t) {
+  // a SYN of the pod: accept(), forward() or reset() answers it
+  opened(t, frame) {
+    this.syn = frame;
     this.state = SYN_RECEIVED;
     this.ack = (t.seq + 1) >>> 0;
     this.podWindow = t.window;
@@ -295,21 +305,29 @@ export class Network {
    * @param {(frame: Uint8Array) => void} o.deliver takes a frame for the pod
    */
   constructor({ ip, gateway, mtu = 1500, deliver }) {
-    this.ip = ip4(ip);
-    this.gateway = ip4(gateway);
     this.mac = Uint8Array.of(0x52, 0x54, 0, 1, 2, 3);
     this.podMAC = new Uint8Array(6);
     this.mss = mtu - IP_HEADER - TCP_HEADER;
     this.deliver = deliver;
     this.connections = new Map(); // "<pod port> <ip>:<port>" -> TCPConnection
+    /** the packets to and from other pods */
+    this.flows = new Flows(this);
+    this.fragments = new Map(); // datagrams that are not complete
     this.nextPort = Math.random() * PORTS | 0;
     // ---- hooks of the page ----
     /**
      * A connection that the pod opens (c.ip, c.port). True: the caller answers it later with
-     * c.accept() or c.reset(), or drops it with forget(c). Repeated SYNs are ignored meanwhile.
+     * c.accept(), c.forward(), c.reset() or c.drop(). Repeated SYNs are ignored meanwhile.
      * @type {((c: TCPConnection) => boolean) | null}
      */
     this.claimTCP = null;
+    /**
+     * The first packet of the pod to an address and port with UDP, or a ping (flow.proto;
+     * flow.ip, flow.port). True: the caller answers it later with flow.forward(), flow.reset(),
+     * flow.drop() or, a ping, flow.accept(). The packets wait meanwhile.
+     * @type {((flow: object) => boolean) | null}
+     */
+    this.claimFlow = null;
     /**
      * A DNS query. A promise of the message of the answer, or undefined: every name is OUTSIDE.
      * @type {((query: Uint8Array) => Promise<Uint8Array | null> | undefined) | null}
@@ -317,12 +335,13 @@ export class Network {
     this.resolveDNS = null;
     /** @type {typeof fetch} */
     this.fetch = (...args) => fetch(...args);
+    this.setAddress(ip, gateway);
   }
 
   /** Gives the pod another address (a kernel that booted before its pod was known). */
   setAddress(ip, gateway) {
-    if (ip) this.ip = ip4(ip);
-    if (gateway) this.gateway = ip4(gateway);
+    if (ip) this.flows.address = u32(this.ip = ip4(ip));
+    if (gateway) this.flows.gateway = u32(this.gateway = ip4(gateway));
   }
 
   /**
@@ -337,7 +356,7 @@ export class Network {
     for (let i = 0; i < PORTS; i++) {
       const port = PORT_START + this.nextPort, key = `${podPort} ${ip.join(".")}:${port}`;
       this.nextPort = (this.nextPort + 1) % PORTS;
-      if (this.connections.has(key)) continue;
+      if (this.connections.has(key) || this.flows.taken(TCP, podPort, u32(ip), port)) continue;
       const c = new TCPConnection(this, { key, ip, port, podPort });
       this.connections.set(key, c);
       c.connect();
@@ -346,32 +365,57 @@ export class Network {
     throw new Error("no port is free for a connection to the pod");
   }
 
-  /** Forgets a connection without an answer: the next SYN of the pod is a new one. */
-  forget(c) {
-    if (this.connections.get(c.key) === c) this.connections.delete(c.key);
-  }
-
-  /** A frame of the pod. The network keeps views of it. */
+  /** A frame of the pod, in a buffer of its own that the network keeps. */
   receive(f) {
-    const v = new DataView(f.buffer, f.byteOffset, f.byteLength);
+    let v = new DataView(f.buffer, f.byteOffset, f.byteLength);
     if (f.length < ETH_HEADER + IP_HEADER) return;
     const type = v.getUint16(12);
     if (type === ETH_ARP) { this.#arp(f, v); return; }
-    if (type !== ETH_IPV4 || f[14] >> 4 !== 4) return;
-    const at = ETH_HEADER + (f[14] & 15) * 4, end = Math.min(ETH_HEADER + v.getUint16(16), f.length);
-    const to = f.subarray(30, 34);
-    switch (f[23]) {
-      case TCP: this.#tcp(f, v, at, end, to); break;
-      case UDP: this.#udp(f, v, at, end, to); break;
-      case ICMP:
-        if (f[at] === 8) this.#ip(ICMP, to, end - at, (b, o) => { // ping
-          b.set(f.subarray(at + 4, end), o + 4);
-          const sum = checksum(b, o, o + end - at);
-          b[o + 2] = sum >> 8;
-          b[o + 3] = sum;
-        });
-        break;
+    // nobody listens to broadcasts and multicasts
+    if (type !== ETH_IPV4 || f[14] >> 4 !== 4 || f[0] & 1) return;
+    if (v.getUint16(20) & 0x3fff) {
+      f = this.#reassemble(f, v);
+      if (!f) return;
+      v = new DataView(f.buffer);
     }
+    const at = ETH_HEADER + (f[14] & 15) * 4, end = Math.min(ETH_HEADER + v.getUint16(16), f.length);
+    // a raw socket can send anything
+    if (at < ETH_HEADER + IP_HEADER || end - at < 8) return;
+    switch (f[23]) {
+      case TCP: if (end - at >= TCP_HEADER) this.#tcp(f, v, at, end); break;
+      case UDP: this.#udp(f, v, at, end); break;
+      case ICMP: this.#icmp(f, v, at); break;
+    }
+  }
+
+  // The kernel sends a datagram that is larger than the MTU in fragments, in their order. The
+  // whole one goes on: a kernel takes packets of any size.
+  #reassemble(f, v) {
+    const offset = (v.getUint16(20) & 0x1fff) * 8, more = v.getUint16(20) & 0x2000;
+    const at = ETH_HEADER + (f[14] & 15) * 4, end = Math.min(ETH_HEADER + v.getUint16(16), f.length);
+    const id = `${f[23]} ${v.getUint16(18)} ${v.getUint32(30)}`;
+    let d = this.fragments.get(id);
+    if (!offset) {
+      this.fragments.set(id, d = { head: f.subarray(0, at), parts: [], size: 0 });
+      // one that the kernel did not send to its end
+      if (this.fragments.size > 64) this.fragments.delete(this.fragments.keys().next().value);
+    }
+    if (!d || d.size !== offset) { this.fragments.delete(id); return null; }
+    d.parts.push(f.subarray(at, end));
+    d.size += end - at;
+    if (more) return null;
+    this.fragments.delete(id);
+    const size = d.head.length + d.size;
+    if (size - ETH_HEADER > 65535) return null;
+    const b = new Uint8Array(size);
+    b.set(d.head);
+    let to = d.head.length;
+    for (const p of d.parts) { b.set(p, to); to += p.length; }
+    const w = new DataView(b.buffer);
+    w.setUint16(16, size - ETH_HEADER);
+    w.setUint16(20, 0);
+    sealIP(w, b);
+    return b;
   }
 
   // The gateway answers for every address but the one of the pod: the other pods of the node
@@ -412,9 +456,59 @@ export class Network {
     this.deliver(b);
   }
 
-  #udp(f, v, at, end, to) {
-    if (end - at < UDP_HEADER) return;
-    const from = v.getUint16(at), port = v.getUint16(at + 2), data = f.subarray(at + UDP_HEADER, end);
+  /**
+   * Answers a packet of the pod that nobody takes: a RST on TCP, else an ICMP error.
+   * @param {Uint8Array} f
+   * @param {number} code of "destination unreachable": HOST or PORT
+   */
+  refuse(f, code) {
+    const v = new DataView(f.buffer, f.byteOffset, f.length), at = ETH_HEADER + (f[14] & 15) * 4;
+    if (f[23] === TCP && code === PORT) {
+      this.sendTCP(f.subarray(30, 34), v.getUint16(at + 2), v.getUint16(at), { flags: RST | ACK, seq: 0, ack: v.getUint32(at + 4) + 1, window: 0 });
+      return;
+    }
+    // the header of the packet and the first 8 bytes behind it
+    const about = f.subarray(ETH_HEADER, Math.min(at + 8, f.length));
+    this.#ip(ICMP, this.gateway, 8 + about.length, (b, o, r) => {
+      b[o] = 3;
+      b[o + 1] = code;
+      b.set(about, o + 8);
+      r.setUint16(o + 2, checksum(b, o, b.length));
+    });
+  }
+
+  // Hands a packet to its flow: one that is there, or a new one that the page claims.
+  #flow(proto, f, podPort, ip, port) {
+    let flow = this.flows.find(proto, podPort, ip, port);
+    if (flow && (flow.pending || !flow.stale)) { flow.send(f); return true; }
+    if (!this.claimFlow) return false;
+    if (flow) flow.renew(f);
+    else flow = this.flows.open(proto, podPort, ip, port, f);
+    if (this.claimFlow(flow)) return true;
+    this.flows.forget(flow);
+    return false;
+  }
+
+  #icmp(f, v, at) {
+    const type = f[at], id = v.getUint16(at + 4), to = v.getUint32(30);
+    if (isError(type)) { this.flows.sendError(f, v, at); return; }
+    if (type === 0) { this.flows.find(ICMP, id, to, id)?.send(f); return; }
+    if (type === 8 && !this.#flow(ICMP, f, id, to, id)) this.pong(f);
+  }
+
+  /** Answers a ping of the pod, from the address that it asked. */
+  pong(f) {
+    const v = new DataView(f.buffer, f.byteOffset, f.length), at = ETH_HEADER + (f[14] & 15) * 4, end = Math.min(ETH_HEADER + v.getUint16(16), f.length);
+    this.#ip(ICMP, f.subarray(30, 34), end - at, (b, o, r) => {
+      b.set(f.subarray(at + 4, end), o + 4);
+      r.setUint16(o + 2, checksum(b, o, o + end - at));
+    });
+  }
+
+  #udp(f, v, at, end) {
+    const from = v.getUint16(at), port = v.getUint16(at + 2), to = f.subarray(30, 34);
+    if (this.#flow(UDP, f, from, v.getUint32(30), port)) return;
+    const data = f.subarray(at + UDP_HEADER, end);
     const reply = (answer) => this.#ip(UDP, to, UDP_HEADER + answer.length, (b, o, r) => {
       r.setUint16(o, port);
       r.setUint16(o + 2, from);
@@ -425,11 +519,16 @@ export class Network {
     if (port === 53) (this.resolveDNS?.(data.slice()) ?? Promise.resolve(outsideDNS(data))).then((a) => a && reply(a), () => {});
     else if (port === 123 && data.length >= 48) reply(ntp(data));
     else if (port === 8) reply(data);
+    else this.refuse(f, PORT); // nothing listens
   }
 
-  #tcp(f, v, at, end, to) {
-    if (end - at < TCP_HEADER) return;
-    const podPort = v.getUint16(at), port = v.getUint16(at + 2);
+  #tcp(f, v, at, end) {
+    const podPort = v.getUint16(at), port = v.getUint16(at + 2), to = f.subarray(30, 34);
+    const flow = this.flows.find(TCP, podPort, v.getUint32(30), port);
+    if (flow) {
+      if (!flow.closed || (f[at + 13] & (SYN | ACK)) !== SYN) { flow.send(f); return; }
+      this.flows.forget(flow); // a new connection on the ports of one that ended
+    }
     const t = { seq: v.getUint32(at + 4), ack: v.getUint32(at + 8), flags: f[at + 13], window: v.getUint16(at + 14), data: f.subarray(at + (f[at + 12] >> 4) * 4, end) };
     const key = `${podPort} ${to.join(".")}:${port}`;
     let c = this.connections.get(key);
@@ -437,7 +536,7 @@ export class Network {
       if (c?.pending) return;
       if (c) this.connections.delete(key);
       c = new TCPConnection(this, { key, ip: to.slice(), port, podPort });
-      c.opened(t);
+      c.opened(t, f);
       if (this.claimTCP?.(c)) {
         c.pending = true;
         this.connections.set(key, c);

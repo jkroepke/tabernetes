@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"strconv"
@@ -139,5 +141,70 @@ func TestResolvConf(t *testing.T) {
 	tp.spec.DNSConfig = &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "ndots", Value: ptr.To("2")}}}
 	if got, want := tp.resolvConf(), "nameserver 10.244.1.1\noptions ndots:2\n"; got != want {
 		t.Errorf("resolv.conf (Default): %q, want %q", got, want)
+	}
+}
+
+func TestBackends(t *testing.T) {
+	c := testClusterCache(t)
+	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
+	service := func(name, ip string, ports ...corev1.ServicePort) {
+		c.svcs.Add(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name}, Spec: corev1.ServiceSpec{ClusterIP: ip, ClusterIPs: []string{ip}, Ports: ports}})
+	}
+	ep := func(ip string, ready, serving, terminating bool) discoveryv1.Endpoint {
+		return discoveryv1.Endpoint{Addresses: []string{ip}, Conditions: discoveryv1.EndpointConditions{Ready: &ready, Serving: &serving, Terminating: &terminating}}
+	}
+	slice := func(name string, eps ...discoveryv1.Endpoint) {
+		c.slices.Add(&discoveryv1.EndpointSlice{
+			ObjectMeta:  metav1.ObjectMeta{Namespace: "default", Name: name + "-x", Labels: map[string]string{discoveryv1.LabelServiceName: name}},
+			AddressType: discoveryv1.AddressTypeIPv4, Endpoints: eps,
+			Ports: []discoveryv1.EndpointPort{{Name: ptr.To("dns"), Port: ptr.To[int32](5353), Protocol: &udp}, {Name: ptr.To("dns-tcp"), Port: ptr.To[int32](5354), Protocol: &tcp}},
+		})
+	}
+	// the same port with both protocols, as kube-dns has it
+	service("dns", "10.96.0.30", corev1.ServicePort{Name: "dns", Port: 53, Protocol: udp}, corev1.ServicePort{Name: "dns-tcp", Port: 53, Protocol: tcp})
+	slice("dns", ep("10.244.1.6", true, true, false), ep("10.244.2.6", true, true, false), ep("10.244.3.6", false, true, true), ep("10.244.4.6", false, false, false))
+	service("ending", "10.96.0.31", corev1.ServicePort{Name: "dns", Port: 53, Protocol: udp})
+	slice("ending", ep("10.244.1.7", false, true, true), ep("10.244.1.8", false, false, true))
+	service("none", "10.96.0.32", corev1.ServicePort{Name: "dns", Port: 53, Protocol: udp})
+
+	for _, tc := range []struct {
+		proto corev1.Protocol
+		ip    string
+		port  int
+		via   string
+		want  string // sorted, or the error
+	}{
+		{udp, "10.96.0.30", 53, "", "10.244.1.6:5353 10.244.2.6:5353"},
+		{tcp, "10.96.0.30", 53, "", "10.244.1.6:5354 10.244.2.6:5354"},
+		// a flow stays with its endpoint while that one serves, also while it ends
+		{udp, "10.96.0.30", 53, "10.244.2.6:5353", "10.244.2.6:5353"},
+		{udp, "10.96.0.30", 53, "10.244.3.6:5353", "10.244.3.6:5353"},
+		{udp, "10.96.0.30", 53, "10.244.4.6:5353", "10.244.1.6:5353 10.244.2.6:5353"},
+		{udp, "10.96.0.30", 53, "10.244.9.9:5353", "10.244.1.6:5353 10.244.2.6:5353"},
+		{udp, "10.96.0.31", 53, "", "10.244.1.7:5353"},
+		{udp, "10.96.0.32", 53, "", "refused"},
+		{udp, "10.96.0.30", 54, "", "refused"},
+		{udp, "10.96.0.20", 8080, "", "refused"}, // TCP only
+		{udp, "10.96.0.99", 53, "", "dropped"},
+		{tcp, "10.96.0.99", 53, "", "refused"},
+	} {
+		l, err := c.backends(tc.proto, tc.ip, tc.port, tc.via)
+		var got string
+		switch {
+		case errors.Is(err, errDropped):
+			got = "dropped"
+		case err != nil:
+			got = "refused"
+		default:
+			var s []string
+			for _, b := range l {
+				s = append(s, fmt.Sprintf("%s:%d", b.ip, b.port))
+			}
+			slices.Sort(s)
+			got = strings.Join(s, " ")
+		}
+		if got != tc.want {
+			t.Errorf("%s %s:%d via %q: %s, want %s", tc.proto, tc.ip, tc.port, tc.via, got, tc.want)
+		}
 	}
 }
