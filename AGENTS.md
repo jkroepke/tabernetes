@@ -113,7 +113,7 @@ that name.
   plane, but no container runtime. Limit of 8 pods per tab (kept on purpose).
 - **The VM is the pod sandbox** (2026-11-18): one VM per pod, and init
   (`wasmkernel/init/init.c`) starts and stops its containers on command of the
-  kubelet side (`start <n>`, `kill <n> <sig>`, `add <file>` on `/dev/hvc1`; it
+  kubelet side (`start <n>`, `kill <n> <sig>`, `add <n> <file>` on `/dev/hvc1`; it
   answers `started <n>`, `error <n> <msg>`, `exit <n> <code>`, `log <n>
   <base64>`, `fail <msg>`). `k8s/tabernetes/vm.go` (`drive`) runs init
   containers in order (a sidecar, restartPolicy Always, goes on once it
@@ -131,9 +131,18 @@ that name.
   Secrets and the token are read once while the images pull (`resolveConfig`,
   the worker waits for the `config` message); a change does not reach a
   running pod. kubectl debug adds two mounts to the running kernel
-  (`add` in `vmworker.js`). Not there:
-  `--target` process namespaces (all containers share one PID namespace
-  anyway), `subPathExpr`, volume updates, hostPath.
+  (`add` in `vmworker.js`). Not there: `subPathExpr`, volume updates,
+  hostPath.
+- **A PID namespace per container** (2026-12-25): init unshares it before the
+  fork of the entrypoint and goes back to its own, and the entrypoint makes a
+  mount namespace with its root as `/` and a new `/proc`. exec joins both
+  (`setns`), `kubectl debug --target` only the PID namespace, and
+  `shareProcessNamespace` and `hostPID` keep all in the one of init, as
+  before. `kill` signals only PID 1, like containerd: SIGTERM without a
+  handler does nothing, SIGKILL ends the namespace. The first pod did not get
+  slower (Node.js, nginx, start to HTTP, 5 alternating runs, medians 391 ->
+  365 ms, noise). The tests on the host have no rights for namespaces
+  (`init.test.mjs`); `containers.test.mjs` runs init on the real kernel.
 - **PersistentVolumes in OPFS** (`provision.go`, `web/src/volumes.js`,
   2026-11-27): the StorageClass `standard` (addons/storage.yaml, default,
   `WaitForFirstConsumer`) belongs to a provisioner in the control plane,

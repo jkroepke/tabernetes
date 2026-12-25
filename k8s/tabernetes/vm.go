@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
 )
 
 // A container image on the tab node runs on a Linux kernel that is compiled
@@ -169,6 +170,10 @@ func (tp *tabPod) vmContainer(c *tabCtr, env []string) map[string]any {
 		"user":       tp.user(c),
 		"mounts":     tp.vmMounts(c),
 	}
+	// kubectl debug --target: the debug container sees the processes of that one
+	if t := tp.container(c.target); c.target != "" && t != nil {
+		m["target"] = t.index
+	}
 	return m
 }
 
@@ -222,6 +227,8 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		"ephemeralStorage": tp.vmSize(corev1.ResourceEphemeralStorage),
 		"containers":       containers,
 		"start":            start,
+		// the containers see the processes of each other
+		"sharePID": ptr.Deref(tp.spec.ShareProcessNamespace, false) || tp.spec.HostPID,
 	}
 	if !pending {
 		opts["config"] = tp.configJS(cfg)
@@ -651,7 +658,7 @@ func (tp *tabPod) debug(pod *corev1.Pod) {
 	var added []*tabCtr
 	for _, e := range pod.Spec.EphemeralContainers {
 		if tp.container(e.Name) == nil {
-			added = append(added, tp.addCtr(corev1.Container(e.EphemeralContainerCommon), ctrEphemeral))
+			added = append(added, tp.addEphemeral(e))
 		}
 	}
 	tp.pod.Spec.EphemeralContainers = pod.Spec.EphemeralContainers

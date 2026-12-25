@@ -117,7 +117,8 @@ try another kernel or CPU, put it into `dist/`:
         wasmkernel/test/k3.test.mjs wasmkernel/test/snapshot.test.mjs
 
 Node.js 24 or newer (JSPI). `test/init.test.mjs` runs init on the host (exec, attach, stdin,
-ttys, exit codes), `test/net.test.mjs` the TCP/IP of the page without a kernel and
+ttys, exit codes), `test/containers.test.mjs` the containers of a pod on the kernel (PID namespaces),
+`test/net.test.mjs` the TCP/IP of the page without a kernel and
 `test/host.test.mjs` what the devices do when something is short. `test/mkroot.mjs` makes an initramfs from the tar of a root
 file system (a minirootfs of Alpine, a `docker export`). `test/k3.test.mjs` says which
 files its tests need: an Alpine root (musl), a Debian root (glibc) with `test/user/ktest.c`

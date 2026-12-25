@@ -606,7 +606,7 @@ function ctrConfig(img, c, root) {
   if (c.user) spec.user = c.user;
   return {
     name: c.name, root, ...spec, console: !!c.console,
-    stdin: !!c.stdin, stdinOnce: !!c.stdinOnce, tty: !!c.tty, mounts: c.mounts || [],
+    stdin: !!c.stdin, stdinOnce: !!c.stdinOnce, tty: !!c.tty, mounts: c.mounts || [], target: c.target,
   };
 }
 
@@ -673,7 +673,7 @@ async function start(m) {
   const nested = containers.length > 1;
   const cfg = await configReady;
   for (const c of containers) Object.assign(c, cfg.containers?.[c.name]);
-  const conf = { hostname: m.hostname, ip: m.ip, gateway: m.gateway, start: (m.start || []).map(String), tmpfs: [], containers: [] };
+  const conf = { hostname: m.hostname, ip: m.ip, gateway: m.gateway, sharePID: !!m.sharePID, start: (m.start || []).map(String), tmpfs: [], containers: [] };
   // the persistent volumes, from the storage of the browser
   const pvs = new Map();
   try {
@@ -827,7 +827,7 @@ async function add(c) {
   mounts.push([filesIndex(new Map([["ctr.json", tfile(enc.encode(JSON.stringify(ctrConfig(img, c, `/${CTR_DIR}/${i}`))))]]))]);
   command(`mount index=${at} /${CTR_DIR}/${i}`);
   command(`mount index=${at + 1} /.tabernetes/add/${i}`);
-  command(`add /.tabernetes/add/${i}/ctr.json`);
+  command(`add ${i} /.tabernetes/add/${i}/ctr.json`);
   command(`start ${i}`);
 }
 

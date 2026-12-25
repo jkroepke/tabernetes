@@ -455,6 +455,30 @@ check("kubectl debug", async () => {
   await ok("kubectl debug web --image=busybox -c dbg -- sh -c 'echo debug-in; ls /bin/busybox; wget -qO- http://127.0.0.1/ | grep -c nginx; sleep 3600'", 120000);
   await until("kubectl logs web -c dbg", (r) => r.out.includes("debug-in") && r.out.includes("/bin/busybox") && /^[1-9]\d*$/m.test(r.out), 120000);
   assert((await ok("kubectl exec web -c dbg -- uname -m")).trim() === "aarch64", "exec in the debug container");
+  // its own processes, or those of the container of --target
+  const comm = await ok("kubectl exec web -c dbg -- cat /proc/1/comm");
+  assert(["sh", "sleep"].includes(comm.trim()), `PID 1 of the debug container: ${comm}`);
+  await ok("kubectl debug web --image=busybox -c dbg2 --target=web -- sleep 3600", 120000);
+  await until("kubectl exec web -c dbg2 -- cat /proc/1/comm", (r) => r.out.trim() === "nginx", 120000);
+  assert((await ok("kubectl exec web -c dbg2 -- ls /proc/1/root/etc/nginx")).includes("nginx.conf"), "the root of the target");
+});
+
+check("PID namespaces", async () => {
+  assert((await ok("kubectl exec web -c web -- cat /proc/1/comm")).trim() === "nginx", "PID 1 is the program of the container");
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: pids}
+spec:
+  shareProcessNamespace: true
+  containers:
+  - {name: a, image: busybox, command: [sleep, "3601"]}
+  - {name: b, image: busybox, command: [sleep, "3602"]}
+`);
+  await ok("kubectl wait --for=condition=Ready pod/pids --timeout=120s", 130000);
+  const ps = await ok("kubectl exec pids -c a -- ps");
+  assert(ps.includes("sleep 3601") && ps.includes("sleep 3602"), ps);
+  await ok("kubectl delete pod pids --now");
 });
 
 check("graceful termination", async () => {
