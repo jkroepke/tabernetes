@@ -2,12 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // A token of the kind "vm" is for a node that is not a container: a VM in a
@@ -23,7 +28,60 @@ func runVM(ctx context.Context, tok offerToken) error {
 		return err
 	}
 	log.Printf("joining as %s (%s)", tok.Name, tok.IP)
-	return runNode(ctx, tok)
+	if err := runNode(ctx, tok); err != nil {
+		return err
+	}
+	go reportReady(ctx, tok)
+	return nil
+}
+
+// reportReady logs that the node is Ready: join --here waits for that line
+// (web/src/vmnode.js). It asks with the client certificate of the kubelet.
+func reportReady(ctx context.Context, tok offerToken) {
+	for ctx.Err() == nil {
+		if ready, err := nodeReady(ctx, tok); err == nil && ready {
+			log.Printf("%s is Ready", tok.Name)
+			return
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func nodeReady(ctx context.Context, tok offerToken) (bool, error) {
+	const pem = "/var/lib/kubelet/pki/kubelet-client-current.pem"
+	cert, err := tls.LoadX509KeyPair(pem, pem)
+	if err != nil {
+		return false, err // the kubelet has no certificate yet
+	}
+	cas := x509.NewCertPool()
+	cas.AppendCertsFromPEM([]byte(tok.CA))
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{Certificates: []tls.Certificate{cert}, RootCAs: cas},
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://10.0.0.1:6443/api/v1/nodes/"+tok.Name, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	var node struct {
+		Status struct {
+			Conditions []struct{ Type, Status string }
+		}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&node); err != nil {
+		return false, err
+	}
+	for _, c := range node.Status.Conditions {
+		if c.Type == "Ready" {
+			return c.Status == "True", nil
+		}
+	}
+	return false, nil
 }
 
 func vmMounts() error {

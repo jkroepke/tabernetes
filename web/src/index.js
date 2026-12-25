@@ -15,6 +15,7 @@ const attrs = {
   vmKernel: d.vmKernel,
   vmCPU: d.vmCpu,
   vmInit: d.vmInit,
+  vmNodeKernel: d.vmNodeKernel,
 };
 const url = (name) => attrs[name] && new URL(attrs[name], location.href).href;
 start(el, {
@@ -24,6 +25,7 @@ start(el, {
   proxy: {},
   hostname: d.hostname || "jkroepke.de",
   nodeImage: d.image,
+  nodeRegistry: d.nodeRegistry,
   stun: d.stun,
   relay: d.relay,
 }, url, Number(d.size) || 0);

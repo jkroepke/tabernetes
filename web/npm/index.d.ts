@@ -11,6 +11,7 @@ export declare const assetFiles: Readonly<{
   vmKernel: string;
   vmCPU: string;
   vmInit: string;
+  vmNodeKernel: string;
   css: string;
   proxyWorker: string;
 }>;
@@ -77,6 +78,11 @@ export interface ClusterOptions {
   sharedWorker?: boolean;
   /** The node image that `join` prints. Default: the image of this release. */
   nodeImage?: string;
+  /**
+   * A registry that serves `nodeImage` with CORS headers, for `join --here`
+   * (a real node in the tab). Without it, `join --here` does not work.
+   */
+  nodeRegistry?: string;
   /** The STUN server of `join`; an empty string for none. */
   stun?: string;
   /** The ntfy server that `join --keep` signals through. Default: https://ntfy.sh */

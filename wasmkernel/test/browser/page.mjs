@@ -35,8 +35,8 @@ const page = (old) => `<!doctype html>
 <div id="tabernetes" style="height:95vh"
   data-wasm="tabernetes.wasm.zst" data-size="${wasmSize()}"
   data-worker="unzstd.js" data-cluster="cluster.js" data-gpu-worker="gpuworker.js" data-vm-worker="vmworker.js"
-  data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init"
-  data-registry="/" data-hostname="test"></div>
+  data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init" data-vm-node-kernel="vm/node/vmlinux.wasm"
+  data-registry="${env.OUTSIDE_PORT === "80" ? "http://hub.localhost/" : "/"}" data-node-registry="/" data-hostname="test"></div>
 <div id="tabernetes-status"></div>
 <link rel="stylesheet" href="xterm.css">
 ${old ? "<script>delete WebAssembly.Suspending</script>" : ""}
@@ -121,6 +121,12 @@ const server = http.createServer((q, s) => {
     s.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" });
     return s.end(q.method === "OPTIONS" ? "" : "outside-ok\n");
   }
+  // containerd of join --here asks for more than a simple request
+  if (u.startsWith("/v2/") && q.method === "OPTIONS") {
+    s.writeHead(200, { "access-control-allow-origin": "*", "access-control-allow-headers": "Accept,Range", "access-control-allow-methods": "GET,HEAD,OPTIONS" });
+    return s.end();
+  }
+  if (u === "/v2/") { s.writeHead(200, { "access-control-allow-origin": "*" }); return s.end(); }
   if (u.startsWith("/v2/")) { registry(q, s, u).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
   if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams.has("old"))); }
   // the service worker of "proxy <port>", where the page of the blog has it
