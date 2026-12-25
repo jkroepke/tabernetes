@@ -575,13 +575,13 @@ flushes of translations and code to the others (`cpu/src/smp.rs`), and both pass
 (atomics, mutexes, message passing, map/unmap, fork, mprotect, signals, code changes).
 
 Wall time / CPU time of the process in seconds, Node.js 24, cloud machine with 4 cores,
-medians (nginx, node and npm 5 rounds, postgres, python and shell 3, java 2, go 1):
+medians (nginx, node and npm 5 rounds, postgres, python and shell 3, Java 2, go 1):
 
 | workload | today | A, 2 CPUs | A, 4 CPUs | B, 1 CPU | B, 2 CPUs | B, 4 CPUs |
-|----------|-------|-----------|-----------|----------|-----------|-----------|
+| --- | --- | --- | --- | --- | --- | --- |
 | four shell loops | 5.47 / 6.1 | 3.24 / 7.3 | 2.41 / 9.5 | 5.79 / 6.5 | 3.02 / 6.9 | 1.98 / 8.1 |
 | python, Pool(4) | 9.08 / 11.9 | 7.05 / 12.8 | 5.82 / 13.3 | 9.56 / 12.5 | 6.77 / 12.6 | 5.65 / 13.1 |
-| java Main.java | 17.0 / 26.6 | 12.6 / 35.5 | 15.8 / 48.5 | 18.3 / 28.0 | 10.8 / 31.8 | 11.9 / 39.6 |
+| Java (Main.java) | 17.0 / 26.6 | 12.6 / 35.5 | 15.8 / 48.5 | 18.3 / 28.0 | 10.8 / 31.8 | 11.9 / 39.6 |
 | go run | 104 / 121 | 84 / 156 | 77 / 181 | - | 62 / 137 | 72 / 222 |
 | npm --version | 2.09 / 4.4 | - | 2.24 / 5.3 | 2.18 / 4.5 | 1.99 / 5.0 | 2.06 / 5.5 |
 | postgres, first start | 6.70 / 10.6 | - | - | 6.61 / 10.5 | 7.17 / 11.9 | 7.43 / 13.1 |
@@ -592,7 +592,7 @@ medians (nginx, node and npm 5 rounds, postgres, python and shell 3, java 2, go 
   or PostgreSQL is one thread after the other: with B it gets slower, because every CPU starts
   with cold code.
 - More CPUs cost CPU time: each compiles its own JIT modules, and V8 compiles each of them.
-  With 4 CPUs on 4 cores that takes the cores away from the pod (java, go).
+  With 4 CPUs on 4 cores that takes the cores away from the pod (Java, go).
 - B on one CPU costs -1 to +8 % against the kernel of today (atomic operations, locks).
 - B runs in headless Chromium 159 (isolated page, incognito): four shell loops 6.0 / 3.2 / 2.5 s
   with 1 / 2 / 4 CPUs, the first nginx pod 491 / 665 / 778 ms (2 runs).
