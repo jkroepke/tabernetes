@@ -300,16 +300,37 @@ func wc(_ context.Context, hc interp.HandlerContext, args []string, _ interp.Exe
 		o = map[string]string{"l": "", "w": "", "c": ""}
 	}
 	return inputs(hc, "wc", args, func(file string, r io.Reader) error {
-		b, _ := io.ReadAll(r)
+		// count piece by piece: the input may be larger than the memory
+		var lines, words, size int
+		inWord := false
+		buf := make([]byte, 64<<10)
+		for {
+			n, err := r.Read(buf)
+			size += n
+			lines += bytes.Count(buf[:n], []byte("\n"))
+			if has(o, "w") {
+				for _, c := range buf[:n] {
+					if c == ' ' || c-'\t' < 5 {
+						inWord = false
+					} else if !inWord {
+						inWord = true
+						words++
+					}
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
 		var f []string
 		if has(o, "l") {
-			f = append(f, strconv.Itoa(bytes.Count(b, []byte("\n"))))
+			f = append(f, strconv.Itoa(lines))
 		}
 		if has(o, "w") {
-			f = append(f, strconv.Itoa(len(strings.Fields(string(b)))))
+			f = append(f, strconv.Itoa(words))
 		}
 		if has(o, "c") {
-			f = append(f, strconv.Itoa(len(b)))
+			f = append(f, strconv.Itoa(size))
 		}
 		if file != "-" {
 			f = append(f, file)
