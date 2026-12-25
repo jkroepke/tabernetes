@@ -73,7 +73,8 @@ unsafe fn new_gen(i: usize) {
     if GENS == 0xffff {
         // all numbers were used: no cell may have an old one
         GENS = 0;
-        core::ptr::write_bytes(CELLS as *mut u8, 0, (JIT_BUF - CELLS) as usize);
+        // only the cells: the maps of the blocks of the modules come behind them
+        core::ptr::write_bytes(CELLS as *mut u8, 0, (BLOCK_MAPS - CELLS) as usize);
         for c in 0..NCTX {
             if c != i {
                 new_gen(c);

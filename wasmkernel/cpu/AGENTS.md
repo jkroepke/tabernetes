@@ -53,7 +53,11 @@ same pull request.
   block that an instruction starts comes out of a map in memory, a byte per instruction
   (`BLOCK_MAPS`, 1024 maps; modules with the same blocks share one, and a module with more
   than 255 blocks or without a free map has a table over all instructions between its first
-  and its last block, as every module had until the tenth session; `a64_jit_config(5, 0)`). Only blocks that start at an instruction the interpreter entered, or that a
+  and its last block, as every module had until the tenth session; `a64_jit_config(5, 0)`).
+  The maps lie between the cells and the buffer of the JIT, and they belong to the modules:
+  what clears the cells (`new_gen` after 65535 states of the cells) must stop before them.
+  It did not at first, and a program that changed FPCR 16000 times jumped to wrong blocks
+  (the test `gens` of `prog.c`). Only blocks that start at an instruction the interpreter entered, or that a
   direct branch from one reaches, are compiled. After half of the jumps the page forgets
   what ran in it, so the module has what ran in the second half: code that ran once (the
   start of a program) is not in it. A conditional branch does not end a block: its taken

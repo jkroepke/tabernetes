@@ -402,6 +402,26 @@ static void leaf(void)
   hex("leaf", acc);
 }
 
+// Many changes of FPCR use up the numbers of the cells of the JIT, and the cells start
+// again: a module must still find its blocks then. Two functions with a jump (so they stay
+// calls) in a page of their own, the second is not the first block of its module.
+u64 gn_a(u64 a);
+u64 gn_b(u64 a);
+__asm__(".pushsection .text.gens,\"ax\"\n.balign 4096\n"
+  ".globl gn_a\ngn_a:\n cbz x0, 1f\n add x0, x0, #1\n1: add x0, x0, #1\n ret\n"
+  ".globl gn_b\ngn_b:\n cbz x0, 1f\n add x0, x0, #2\n1: add x0, x0, #3\n ret\n"
+  ".balign 4096\n.popsection\n");
+static void gens(void)
+{
+  u64 acc = 0;
+  for (u64 i = 0; i < 40000; i++) {
+    __asm__ volatile("msr fpcr, %0" : : "r"((i & 1) << 22));
+    acc = acc * 5 + gn_a(i & 3) + gn_b(acc & 1);
+  }
+  __asm__ volatile("msr fpcr, xzr");
+  hex("gens", acc);
+}
+
 int main(int argc, char **argv)
 {
   const char *m = argc > 1 ? argv[1] : "hello";
@@ -415,6 +435,7 @@ int main(int argc, char **argv)
   else if (eq(m, "group")) group();
   else if (eq(m, "helper")) helper();
   else if (eq(m, "leaf")) leaf();
+  else if (eq(m, "gens")) gens();
   else if (eq(m, "mix")) mix(n);
   else if (eq(m, "fp")) fp();
   else if (eq(m, "work")) hex("work", work(n));
