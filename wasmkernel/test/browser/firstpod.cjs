@@ -7,6 +7,7 @@
 //
 //   node page.mjs &
 //   NODE_PATH=<playwright> node firstpod.cjs [rounds, default 8]
+//   FIREFOX=<path of firefox> NODE_PATH=<puppeteer-core> node firstpod.cjs   (see tab.cjs)
 //
 // URL as in check.cjs; WAIT: ms between the prompt and kubectl run (default 3000)
 const fs = require("node:fs");
@@ -70,4 +71,5 @@ const median = (a) => { const s = a.filter(Number.isFinite).sort((x, y) => x - y
         `first pod ${median(visits.map((v) => v.pods[0]))} ms, second pod ${median(visits.map((v) => v.pods[1]))} ms`);
     }
   }
+  process.exit(0); // puppeteer (Firefox) keeps the process alive
 })().catch((e) => { console.error(e); process.exit(1); });

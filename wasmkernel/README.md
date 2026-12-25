@@ -562,7 +562,8 @@ default; the files are in `dist/wasm/` of a build and of a release.
 - `test/browser/page.mjs` serves `dist/` with a page for either runtime and a stand-in of
   the registry mirror (with a cache on disk); `check.cjs <v86|wasm>` runs the list of pod
   features through the real page in headless Chromium, `firstpod.cjs` measures the first
-  pod of a tab for both runtimes in turns.
+  pod of a tab for both runtimes in turns. With `FIREFOX=<path of firefox>` both use a stock
+  Firefox (`tab.cjs`).
 - The kernel needs `CONFIG_LRU_GEN`: with the classic LRU, a pod at its memory limit
   did not get to the OOM killer. Reclaim dropped the file pages of the image, read them
   again and never gave up (`super_cache_count`, `shrink_slab` and `shrink_node`
@@ -575,6 +576,15 @@ default; the files are in `dist/wasm/` of a build and of a release.
   modules -> the Wasm kernel with tabfs): a fresh visitor (the image is pulled from a local
   stand-in) 4313 -> 1990 ms, a return visit 2138 -> 1147 ms, a second pod 993 -> 640 ms
   (fresh) and 1143 -> 698 ms (return); the prompt is the same within the noise.
+- Memory and idle CPU of nginx pods in one tab (headless Chromium, PSS of all processes of
+  the browser with 0, 1, 4 and 8 pods, two runs): 918 / 967 / 1073 / 1248 MiB, v86 978 /
+  1073 / 1200 / 1475 MiB, so ~41 instead of ~61 MiB per further pod. An idle pod costs no
+  CPU that can be measured, one in v86 ~6 ms per second.
+- Firefox 162 (headless, 2026-12-25) passes the same 26 checks. The first pod took 6.8 s
+  there at first: the layers were written to OPFS in chunks of 16 KiB (`batched` in
+  `web/src/layers.js`), 2.5 s since then. And some first pods never started: Firefox can
+  freeze a worker that starts a worker (`podWorker` in `web/src/vm.js`), 4 of ~35 first
+  visits before, none of 50 since the tab starts them.
 - Large images (`test/pull.sh`, `test/app.mjs`, Node.js in a noisy sandbox, unmodified arm64
   images, none of them has a 386 variant): `node:24-slim` answers HTTP after 1.6 s,
   `mongo:8` waits for connections after 4.2 s, `mysql:8.4` is ready after 106 s (its first

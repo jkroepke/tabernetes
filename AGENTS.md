@@ -568,9 +568,11 @@ that name.
   and a mark in its volume keeps it stopped after a restart. Without a
   SharedWorker, poweroff and reboot reload the page.
 - **Image pulls** download and unpack up to 3 layers at once, like
-  containerd's `max_concurrent_downloads`, each in a layer worker: a worker
-  of the worker of the pod (`layerWorker` in `vmworker.js`, the same
-  script). `DecompressionStream`, `crypto.subtle.digest` (it blocks the
+  containerd's `max_concurrent_downloads`, each in a layer worker of the
+  tab (`podWorker` in `vm.js`, `layerWorker` in `vmworker.js`, the same
+  script). It was a worker of the worker of the pod until 2026-12-25; do not
+  start workers in a worker: Firefox (162) can freeze the outer one for good
+  (`WaitForIsDebuggerRegistered`, seen in some first pods with gdb). `DecompressionStream`, `crypto.subtle.digest` (it blocks the
   calling thread in Chromium, ~55 ms for 32 MB) and the OPFS writes all run
   on the thread that reads the stream, so the two large layers of nginx
   shared one thread before (~1.2 s for 64 MB: gunzip ~550 ms, writes
@@ -580,9 +582,10 @@ that name.
   its layers while the config comes; the VM restores (~60-80 ms of the
   thread) only once the layers download, else the manifest replies waited
   for it. The layers are not flushed (`flush()` is an fsync, ~80 ms per
-  83 MB); `index()` checks the size of the tar instead. Without nested
-  workers or without OPFS the layers unpack in the worker of the pod as
-  before. Measured 2026-11-14 in headless Chromium (nginx, fresh profile,
+  83 MB); `index()` checks the size of the tar instead. Without OPFS the layers unpack in the worker of the pod as before. They
+  are written in blocks of 1 MiB (`batched` in `layers.js`): the chunks of
+  gunzip are 16 KiB in Firefox, where a write to OPFS costs ~0.5 ms whatever
+  its size (the largest layer of nginx: 2343 -> 98 ms). Measured 2026-11-14 in headless Chromium (nginx, fresh profile,
   `kubectl run` 3 s after the prompt, 8 alternating rounds, medians), start
   -> `started` of the first pod, layers from local disk (CPU bound):
   workers 1335 -> 1054 ms, no flush -> 921 ms (first pod 2051 -> 1896 ->

@@ -246,6 +246,30 @@ async function unpack(stream, mediaType, write) {
   return { entries: idx.entries, size: at };
 }
 
+// batched collects chunks and hands them to write(bytes, at) a mebibyte at a
+// time: a write to a file of OPFS takes Firefox ~0.5 ms however small it is,
+// and a layer comes in thousands of chunks (82 MB of nginx: 2.3 s, now 0.1 s).
+export function batched(write, size = 1 << 20) {
+  const buf = new Uint8Array(size);
+  let n = 0;
+  let at = 0;
+  const flush = () => {
+    if (n) write(buf.subarray(0, n), at);
+    at += n;
+    n = 0;
+  };
+  const push = (chunk) => {
+    for (let i = 0; i < chunk.length;) {
+      const k = Math.min(size - n, chunk.length - i);
+      buf.set(chunk.subarray(i, i + k), n);
+      n += k;
+      i += k;
+      if (n === size) flush();
+    }
+  };
+  return { push, flush };
+}
+
 const fileName = (digest) => digest.replace(":", "-");
 
 // openStore returns the image store: in OPFS if the browser has it, else in
@@ -300,9 +324,11 @@ class OPFSStore {
       try {
         h.truncate(0);
         try {
-          const { entries, size } = await unpack(await fetch(), mediaType, (chunk, at) => {
-            if (h.write(chunk, { at }) !== chunk.length) throw new DOMException("short write", "QuotaExceededError");
+          const out = batched((bytes, at) => {
+            if (h.write(bytes, { at }) !== bytes.length) throw new DOMException("short write", "QuotaExceededError");
           });
+          const { entries, size } = await unpack(await fetch(), mediaType, out.push);
+          out.flush();
           verify();
           idx = { version: VERSION, size, entries };
         } catch (e) {

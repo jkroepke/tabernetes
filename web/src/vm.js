@@ -123,6 +123,41 @@ function kernelRelease(bytes) {
   return "";
 }
 
+// podWorker makes the worker of a pod. It answers its messages about layer
+// workers (layerWorker in vmworker.js), and nobody else sees them: the
+// workers that unpack the layers of the image are workers of the tab too,
+// and end with the worker of the pod.
+function podWorker(url) {
+  const worker = new Worker(url), layers = new Map();
+  worker.addEventListener("message", (e) => {
+    const m = e.data;
+    if (m.type === "layerWorker") {
+      const failed = () => worker.postMessage({ type: "layerFailed", id: m.id });
+      try {
+        const w = new Worker(url, { name: "layer" });
+        w.onerror = (err) => { err.preventDefault(); failed(); };
+        layers.set(m.id, w);
+        w.postMessage({ type: "layers", port: m.port }, [m.port]);
+      } catch {
+        failed();
+      }
+    } else if (m.type === "layerEnd") {
+      layers.get(m.id)?.terminate();
+      layers.delete(m.id);
+    } else {
+      return;
+    }
+    e.stopImmediatePropagation();
+  });
+  const terminate = worker.terminate.bind(worker);
+  worker.terminate = () => {
+    for (const w of layers.values()) w.terminate();
+    layers.clear();
+    terminate();
+  };
+  return worker;
+}
+
 // The first pod of a tab gets a worker that is made at the prompt
 // (prepareWorker): its VM is restored (or booted) by then, like the VM of the
 // spare worker of later pods, and it has warmed the emulator (vmworker.js
@@ -136,7 +171,7 @@ export function prepareWorker({ workerURL, registry, ...files }) {
   if (prepared) return;
   try {
     const url = new URL(workerURL, location.href).href;
-    const worker = new Worker(url);
+    const worker = podWorker(url);
     const p = (prepared = { url, worker, build: "" });
     worker.onmessage = ({ data: m }) => { if (m.type === "build") p.build = m.build; };
     worker.onerror = (e) => { e.preventDefault(); if (prepared === p) prepared = null; };
@@ -151,7 +186,7 @@ export function prepareWorker({ workerURL, registry, ...files }) {
 // the ID that it reported, or ""), or a new worker.
 export function takeWorker(url) {
   const p = prepared;
-  if (!p || p.url !== url) return { worker: new Worker(url), build: "" };
+  if (!p || p.url !== url) return { worker: podWorker(url), build: "" };
   prepared = null;
   p.worker.onmessage = null;
   p.worker.onerror = null;

@@ -340,21 +340,50 @@ async function unpackLayer(p, l) {
   }
 }
 
-// A layer worker is a worker of the worker of the pod (this script again)
-// that unpacks layers into the image store. The browser unpacks gzip on the
+// A layer worker is a worker of its own (this script again) that unpacks
+// layers into the image store. The browser unpacks gzip on the
 // thread that reads the stream, and hashing (crypto.subtle), writing to OPFS
 // and the tar index run there too: with all layers in the worker of the pod,
 // the two large layers of nginx shared one thread, and the VM of the pod
 // waited for it. A pull of nginx from a local mirror took ~1.1 s of that
-// thread. Without workers in workers, or without OPFS (the layers must stay
-// in the memory of this worker), the layers unpack here as before.
+// thread. Without OPFS (the layers must stay in the memory of this worker),
+// or when a layer worker fails, the layers unpack here as before.
+//
+// The tab makes them (podWorker in vm.js) and gives them the other end of a
+// MessageChannel. This worker could make them itself, but in Firefox (seen in
+// 162) that froze it for good in some first pods: new Worker() in a worker
+// waits until the main thread has registered the debugger of the
+// new worker, on the condition variable on which the new worker waits for
+// its events, and the wake-up can go to the wrong one.
+const layerWorkers = new Map(); // id -> what layerWorker returned
+let layerSeq = 0;
 function layerWorker() {
-  if (!store.persistent || typeof Worker !== "function") return null;
-  try {
-    return new Worker(self.location.href, { name: "layer" });
-  } catch {
-    return null;
-  }
+  if (!store.persistent) return null;
+  const { port1, port2 } = new MessageChannel();
+  const id = ++layerSeq;
+  const w = {
+    onmessage: null,
+    onerror: null,
+    broken: false,
+    postMessage: (m) => port1.postMessage(m),
+    terminate() {
+      layerWorkers.delete(id);
+      port1.close();
+      post({ type: "layerEnd", id });
+    },
+  };
+  port1.onmessage = (e) => w.onmessage?.(e);
+  layerWorkers.set(id, w);
+  post({ type: "layerWorker", id, port: port2 }, [port2]);
+  return w;
+}
+
+// layerFailed: the tab could not start the layer worker id, or it crashed.
+function layerFailed(id) {
+  const w = layerWorkers.get(id);
+  if (!w) return;
+  w.broken = true;
+  w.onerror?.();
 }
 
 // inWorker unpacks the layer l in the layer worker w, or here if w fails
@@ -362,24 +391,22 @@ function layerWorker() {
 function inWorker(w, p, l) {
   return new Promise((resolve, reject) => {
     w.onmessage = ({ data }) => (data.error != null ? reject(new PullError(data.error)) : resolve(data.index));
-    w.onerror = (e) => {
-      e.preventDefault?.();
+    w.onerror = () => {
       w.onerror = w.onmessage = null;
-      w.broken = true;
       unpackLayer(p, l).then(resolve, reject);
     };
-    w.postMessage({ type: "layer", runtime: tabfs ? WASM_KERNEL : "", registry: p.registry, image: p.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType } });
+    w.postMessage({ runtime: tabfs ? WASM_KERNEL : "", registry: p.registry, image: p.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType } });
   });
 }
 
 // layerJob is the side of the layer worker.
-async function layerJob(m) {
+async function layerJob(port, m) {
   try {
     setRuntime(m);
     store ??= await openStore();
-    post({ type: "layer", index: await unpackLayer(new Pull(m.registry, parseRef(m.image)), m.layer) });
+    port.postMessage({ index: await unpackLayer(new Pull(m.registry, parseRef(m.image)), m.layer) });
   } catch (e) {
-    post({ type: "layer", error: e instanceof PullError ? e.message : `failed to pull and unpack image "${m.image}": ${e?.message || e}` });
+    port.postMessage({ error: e instanceof PullError ? e.message : `failed to pull and unpack image "${m.image}": ${e?.message || e}` });
   }
 }
 
@@ -1321,7 +1348,8 @@ function qname(q) {
 self.onmessage = ({ data: m }) => {
   switch (m.type) {
     case "warm": setRuntime(m); warmUp(m); break;
-    case "layer": layerJob(m); break;
+    case "layers": m.port.onmessage = ({ data }) => layerJob(m.port, data); break;
+    case "layerFailed": layerFailed(m.id); break;
     case "start": setRuntime(m); start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;
     case "config": gotConfig(m.config); break;
     case "command": command(m.line); break;

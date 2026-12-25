@@ -513,6 +513,11 @@ Nothing is lost in the setup of the JVM either: it uses its class archive, 32-bi
 pointers and the serial collector. Other shapes of the TLB check in the modules and
 transparent huge pages on the host for the memory of the pod did not make it faster.
 
+How much the TLB checks cost at all (2026-12-25): modules without any check, on a toy
+kernel with a linear map (an upper bound, no real kernel can do that): AWK 494 -> 519 ms, a
+shell loop 575 -> 541 ms, `gzip` 1256 -> 561 ms in the first and 898 -> 561 ms in a later
+run. Interpreters gain nothing, so the check is not what makes them slow.
+
 ## Regions: several pages in one function (2026-12-24, not kept)
 
 The idea: hot code that spans several pages becomes one Wasm function, so that the jumps,

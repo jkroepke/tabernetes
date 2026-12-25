@@ -1,6 +1,21 @@
 // The real page of tabernetes in headless Chromium, for check.cjs and firstpod.cjs:
-// page.mjs serves it. Needs playwright (NODE_PATH).
-const { chromium } = require("playwright");
+// page.mjs serves it. Needs playwright (NODE_PATH). FIREFOX=<path of firefox> takes a stock
+// Firefox instead, over WebDriver BiDi: needs puppeteer-core.
+
+/** a context with the calls that this file needs: those that playwright and puppeteer share */
+async function launch(profile) {
+  if (process.env.FIREFOX) {
+    const browser = await require("puppeteer-core").launch({
+      browser: "firefox", executablePath: process.env.FIREFOX, headless: true, userDataDir: profile,
+      extraPrefsFirefox: JSON.parse(process.env.FIREFOX_PREFS ?? "{}"), protocolTimeout: 600000,
+    });
+    return { page: (await browser.pages())[0] ?? await browser.newPage(), context: browser, close: () => browser.close() };
+  }
+  const { chromium } = require("playwright");
+  const browser = profile ? null : await chromium.launch();
+  const context = browser ? await browser.newContext() : await chromium.launchPersistentContext(profile, {});
+  return { page: context.pages()[0] ?? await context.newPage(), context, async close() { await context.close().catch(() => {}); await browser?.close(); } };
+}
 
 /**
  * @param {object} o
@@ -12,16 +27,17 @@ const { chromium } = require("playwright");
  */
 async function openTab(o = {}) {
   const url = `${o.url ?? "http://127.0.0.1:8079"}/?runtime=${o.runtime ?? "v86"}`;
-  let browser, context;
-  if (o.profile) context = await chromium.launchPersistentContext(o.profile, {});
-  else { browser = await chromium.launch(); context = await browser.newContext(); }
-  const page = context.pages()[0] ?? await context.newPage();
+  const { page, context, close } = await launch(o.profile);
   page.on("console", (m) => o.log?.(`[${m.type()}] ${m.text()}`));
   page.on("pageerror", (e) => o.log?.(`[pageerror] ${e.message}`));
   page.on("worker", (w) => w.on("console", (m) => o.log?.(`[worker ${m.type()}] ${m.text()}`)));
   const t0 = Date.now();
   await page.goto(url);
-  await page.waitForFunction(() => typeof globalThis.tabernetesTerminal?.capture === "function", null, { timeout: 180000 });
+  const ready = () => typeof globalThis.tabernetesTerminal?.capture === "function";
+  while (!await page.evaluate(ready)) {
+    if (Date.now() - t0 > 180000) throw new Error("no prompt after 3 minutes");
+    await new Promise((res) => setTimeout(res, 50));
+  }
   const tab = {
     page, context, prompt: Date.now() - t0,
     /** runs a command line in the shell of the terminal: {out, code} */
@@ -63,7 +79,7 @@ async function openTab(o = {}) {
         await new Promise((res) => setTimeout(res, 100));
       }
     },
-    async close() { await context.close().catch(() => {}); await browser?.close().catch(() => {}); },
+    close: () => close().catch(() => {}),
   };
   return tab;
 }
