@@ -272,17 +272,20 @@ export class Images {
    * @param {string} image
    * @param {object} [o]
    * @param {() => void} [o.onDownload] called when something of the image is missing
+   * @param {(config: object) => number} [o.later] how many of the last layers the caller does not
+   *   wait for. They download after the others: `late` has a promise for each, and `layers` and
+   *   `size` leave them out
    */
-  async pull(image, { onDownload = () => {} } = {}) {
+  async pull(image, { onDownload = () => {}, later } = {}) {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     const { registry } = this.options;
     p.endpoint = endpointOf(typeof registry === "function" ? await registry(ref) : mirrorOf(registry, ref.domain), ref);
     await this.open();
-    return this.#fromRegistry(p, ref, onDownload);
+    return this.#fromRegistry(p, ref, onDownload, later);
   }
 
   // Resolves the reference at the registry and pulls what is missing.
-  async #fromRegistry(p, ref, fetching) {
+  async #fromRegistry(p, ref, fetching, later) {
     let { digest, json: m } = await p.manifest(ref.reference, [...INDEX_TYPES, ...MANIFEST_TYPES]);
     const imageID = `${ref.domain}/${ref.repository}@${digest}`;
     let matched = false; // the manifest of linux/arm64 in an index
@@ -296,7 +299,7 @@ export class Images {
     } else {
       throw new WebtuxError("no-matching-platform", `failed to pull and unpack image "${ref.name}": unsupported manifest`);
     }
-    const img = await this.#unpackImage(p, ref, imageID, m, { fetching, matched });
+    const img = await this.#unpackImage(p, ref, imageID, m, { fetching, matched, later });
     await p.remember(imageID, m);
     return img;
   }
@@ -304,9 +307,8 @@ export class Images {
   // Fetches and unpacks what is missing of the image with the manifest m.
   // Without fetching, it returns null if something is missing. matched tells
   // that an index chose m for linux/arm64.
-  async #unpackImage(p, ref, imageID, m, { fetching, matched = false } = {}) {
+  async #unpackImage(p, ref, imageID, m, { fetching, matched = false, later } = {}) {
     const { store } = this, parallel = this.options.parallel ?? PULL_PARALLEL;
-    const size = m.layers.reduce((n, l) => n + (l.size || 0), 0) + (m.config.size || 0);
     await Promise.all(m.layers.map((l) => store.use(l.digest)));
     const indexes = await Promise.all(m.layers.map((l) => store.index(l.digest)));
     const present = (await p.cached(m.config.digest)) && indexes.every(Boolean);
@@ -331,7 +333,8 @@ export class Images {
     // A manifest that an index chose for linux/arm64 has its layers for it:
     // they download while the config comes, a round trip to the mirror less.
     // Else the config must tell first.
-    if (!matched) await config;
+    if (!matched || later) await config;
+    const first = m.layers.length - (later ? later((await config).config || {}) : 0); // of the late ones
     const missing = m.layers.map((l, i) => i).filter((i) => !indexes[i]);
     const n = Math.min(parallel, missing.length);
     const workers = pool ? pool.slice(0, n) : [];
@@ -342,25 +345,37 @@ export class Images {
     // layers matters only for the root file system, not for the download.
     // Each of them unpacks in a worker of its own (see spawnUnpacker).
     let next = 0, failed = false;
-    try {
-      await Promise.all([config.catch((e) => { failed = true; throw e; }), ...workers.map(async (w) => {
-        while (!failed && next < missing.length) {
-          const i = missing[next++];
-          try {
-            await (w && !w.broken ? this.#inWorker(w, p, m.layers[i]) : unpackLayer(store, p, m.layers[i]));
-            indexes[i] = await store.index(m.layers[i].digest);
-            if (!indexes[i]) throw new Error(`layer ${m.layers[i].digest} is gone`);
-          } catch (e) {
-            failed = true; // start no more layers, the pull fails anyway
-            throw e;
-          }
+    const layer = (i) => ({ id: m.layers[i].digest, index: indexes[i] });
+    const late = m.layers.slice(first).map(() => Promise.withResolvers());
+    for (const l of late) l.promise.catch(() => {});
+    // the missing layers before end, in their order
+    const take = (end, by) => Promise.all(by.map(async (w) => {
+      while (!failed && next < missing.length && missing[next] < end) {
+        const i = missing[next++];
+        try {
+          await (w && !w.broken ? this.#inWorker(w, p, m.layers[i]) : unpackLayer(store, p, m.layers[i]));
+          indexes[i] = await store.index(m.layers[i].digest);
+          if (!indexes[i]) throw new Error(`layer ${m.layers[i].digest} is gone`);
+          late[i - first]?.resolve(layer(i));
+        } catch (e) {
+          failed = true; // start no more layers, the pull fails anyway
+          throw e;
         }
-      })]);
-    } finally {
-      for (const w of workers) w?.terminate();
+      }
+    }));
+    const end = () => { for (const w of workers) w?.terminate(); };
+    try {
+      await Promise.all([config.catch((e) => { failed = true; throw e; }), take(first, workers)]);
+    } catch (e) {
+      end();
+      throw e;
     }
-    const layers = m.layers.map((l, i) => ({ id: l.digest, index: indexes[i] }));
-    return { id: m.config.digest, name: ref.name, digest: imageID, present, size, config: (await config).config || {}, layers };
+    late.forEach((l, i) => { if (indexes[first + i]) l.resolve(layer(first + i)); });
+    // one after the other: the first one is wanted first, and they share the link
+    take(m.layers.length, workers.slice(0, 1)).catch((e) => { for (const l of late) l.reject(e); }).finally(end);
+    const layers = m.layers.slice(0, first);
+    const size = layers.reduce((n, l) => n + (l.size || 0), 0) + (m.config.size || 0);
+    return { id: m.config.digest, name: ref.name, digest: imageID, present, size, config: (await config).config || {}, layers: layers.map((l, i) => layer(i)), late: late.map((l) => l.promise) };
   }
 
   // Unpacks the layer l in the worker w, or here if w fails (a browser that

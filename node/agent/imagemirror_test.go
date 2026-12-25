@@ -112,6 +112,30 @@ func TestImageMirror(t *testing.T) {
 		}
 	}
 
+	// A blob of the node image that the page still downloads, and one that is
+	// not of the node image.
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != m.blobPath(layer) {
+			t.Errorf("the page is asked for %s", r.URL.Path)
+		}
+		_, _ = io.WriteString(w, "late bytes")
+	}))
+	defer page.Close()
+	m.late = page.URL
+	if err := os.Remove(m.blobPath(layer)); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = do(http.MethodGet, "/v2/pause/blobs/"+layer+"?ns=registry.k8s.io")
+	if resp.StatusCode != http.StatusOK || body != "late bytes" {
+		t.Errorf("GET late blob: %s %q", resp.Status, body)
+	}
+	if resp, _ := do(http.MethodGet, "/v2/busybox/blobs/"+md[:len(md)-1]+"x"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET other blob: %s, want 404", resp.Status)
+	}
+	if resp, _ := do(http.MethodGet, "/v2/busybox/blobs/sha256:"+hex.EncodeToString(make([]byte, 32))); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET blob of another image: %s, want 404", resp.Status)
+	}
+
 	if resp, _ := do(http.MethodPut, "/v2/pause/manifests/3.10.2?ns=registry.k8s.io"); resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("PUT: %s", resp.Status)
 	}

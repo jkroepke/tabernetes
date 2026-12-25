@@ -12,18 +12,30 @@
 // PORT    default 8079
 // OUTSIDE_PORT  80: the same server there too, for pods that fetch http://<x>.localhost/outside
 // REGISTRY  a pull-through mirror that needs no token (default: Docker Hub)
+// RATE    MB/s of all blobs together (default: no limit)
 // DELAY   ms that every request of the registry waits (a slow link)
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { Readable } from "node:stream";
 import { spawn, execFileSync } from "node:child_process";
 
 const env = process.env;
 const dist = path.resolve(env.DIST ?? path.join(import.meta.dirname, "../../../dist"));
 const cache = path.resolve(env.CACHE ?? path.join(os.tmpdir(), "tabernetes-registry"));
 const delay = Number(env.DELAY ?? 0);
+const rate = Number(env.RATE ?? 0) * 1000; // bytes per ms
+let sent = 0; // when the link is free again
+async function* limited(stream) {
+  for await (const chunk of stream) {
+    sent = Math.max(sent, performance.now()) + chunk.length / rate;
+    const wait = sent - performance.now();
+    if (wait > 5) await new Promise((r) => setTimeout(r, wait));
+    yield chunk;
+  }
+}
 fs.mkdirSync(cache, { recursive: true });
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm", ".css": "text/css", ".json": "application/json" };
 const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
@@ -114,7 +126,8 @@ async function registry(q, s, u) {
   const meta = JSON.parse(fs.readFileSync(file + ".json", "utf8"));
   s.writeHead(200, { ...cors, "content-type": meta.type || "application/octet-stream", "content-length": fs.statSync(file).size, ...(meta.digest ? { "docker-content-digest": meta.digest } : {}) });
   if (q.method === "HEAD") return s.end();
-  fs.createReadStream(file).pipe(s);
+  const body = fs.createReadStream(file);
+  (rate ? Readable.from(limited(body)) : body).pipe(s);
 }
 
 const server = http.createServer((q, s) => {

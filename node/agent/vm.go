@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -20,6 +21,29 @@ import (
 // repository), with this image as its root file system. There is no WebRTC:
 // the network of the VM ends in the page, and the page takes the connections
 // to the kube-apiserver (10.0.0.1:6443) and opens those to the kubelet.
+
+// lateImages is the page: it starts the VM before it has the last layers of the
+// node image, and answers with their files (lateFile in web/src/vmworker.js).
+const lateImages = "http://node-image.tabernetes"
+
+// pullFlannel pulls the images of flannel before the kubelet asks for them: a
+// node is Ready once flannel runs, and the kubelet pulls the second image
+// only when the container of the first one is done.
+func pullFlannel(ctx context.Context) {
+	m, err := loadImageMirror(imageLayoutDir)
+	if err != nil {
+		return // startImageMirror has logged it
+	}
+	for ref := range m.tags {
+		if strings.Contains(ref, "/flannel") {
+			go func() {
+				if out, err := exec.CommandContext(ctx, "crictl", "pull", ref).CombinedOutput(); err != nil {
+					log.Printf("pull %s: %v: %s", ref, err, out) // the kubelet tries again
+				}
+			}()
+		}
+	}
+}
 
 // runVM is the node in a VM: root on a kernel of its own, so it needs no
 // user namespace, but nobody has mounted anything for it.
