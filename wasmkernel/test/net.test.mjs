@@ -1,6 +1,8 @@
 // host/tcpip.mjs and host/http.mjs against a stand-in for the network code of a Linux pod.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { HOST, ICMP, UDP } from "../host/flows.mjs";
+import { net } from "../host/net.mjs";
 import { Network } from "../host/tcpip.mjs";
 
 const FIN = 1, SYN = 2, RST = 4, ACK = 16;
@@ -12,7 +14,8 @@ class Pod {
     this.frames = [];
     this.segments = [];
     this.answer = answer;
-    this.net = new Network({ ip: POD.join("."), gateway: GATEWAY.join("."), deliver: (f) => this.frames.push(f), ...opts });
+    this.address = opts.ip ?? POD.join(".");
+    this.net = new Network({ ip: this.address, gateway: GATEWAY.join("."), deliver: (f) => this.frames.push(f), ...opts });
   }
 
   run() {
@@ -21,35 +24,39 @@ class Pod {
       assert.equal(v.getUint16(12), 0x800);
       assert.equal(v.getUint16(16), f.length - 14);
       const s = { from: [...f.subarray(26, 30)].join("."), proto: f[23] };
-      if (s.proto === 6) Object.assign(s, { port: v.getUint16(34), podPort: v.getUint16(36), seq: v.getUint32(38), ack: v.getUint32(42), flags: f[47], data: f.slice(34 + (f[46] >> 4) * 4) });
+      if (s.proto === 6) Object.assign(s, { port: v.getUint16(34), podPort: v.getUint16(36), seq: v.getUint32(38), ack: v.getUint32(42), flags: f[47], window: v.getUint16(48), data: f.slice(34 + (f[46] >> 4) * 4) });
       else if (s.proto === 17) Object.assign(s, { port: v.getUint16(34), podPort: v.getUint16(36), data: f.slice(42) });
+      else if (s.proto === 1) Object.assign(s, { type: f[34], code: f[35], data: f.slice(38) });
       this.segments.push(s);
       this.answer?.(s, this);
     }
   }
 
-  ip(to, proto, payload) {
+  ip(to, proto, payload, { id = 0, fragment = 0 } = {}) {
     const f = new Uint8Array(34 + payload.length), v = new DataView(f.buffer);
+    v.setUint16(18, id);
+    v.setUint16(20, fragment);
     v.setUint16(12, 0x800);
     f[14] = 0x45;
     v.setUint16(16, 20 + payload.length);
     f[23] = proto;
-    f.set(POD, 26);
+    f.set(this.address.split(".").map(Number), 26);
     f.set(to.split(".").map(Number), 30);
     f.set(payload, 34);
     this.net.receive(f);
   }
 
-  tcp(to, podPort, port, { seq, ack = 0, flags, data = [], window = 64240 }) {
-    const p = new Uint8Array(20 + data.length), v = new DataView(p.buffer);
+  tcp(to, podPort, port, { seq, ack = 0, flags, data = [], window = 64240, options = [] }) {
+    const p = new Uint8Array(20 + options.length + data.length), v = new DataView(p.buffer);
     v.setUint16(0, podPort);
     v.setUint16(2, port);
     v.setUint32(4, seq);
     v.setUint32(8, ack);
-    p[12] = 0x50;
+    p[12] = (20 + options.length) << 2;
     p[13] = flags;
     v.setUint16(14, window);
-    p.set(data, 20);
+    p.set(options, 20);
+    p.set(data, 20 + options.length);
     this.ip(to, 6, p);
   }
 
@@ -178,6 +185,32 @@ test("data waits for the window of the pod, and the FIN for the data", () => {
   assert.equal(pod.net.connections.size, 0);
 });
 
+test("segments are not larger than the MSS of the other side", () => {
+  // no-op, SACK permitted, no-op, no-op, MSS 1410: a pod behind the bridge of flannel
+  const options = [1, 4, 2, 1, 2, 4, 1410 >> 8, 1410 & 255];
+  let c;
+  const pod = new Pod((s, p) => { if (s.flags & SYN && !(s.flags & ACK)) p.tcp(s.from, s.podPort, s.port, { seq: 5000, ack: s.seq + 1, flags: SYN | ACK, options }); });
+  const sizes = () => { pod.run(); return pod.segments.splice(0).map((s) => s.data.length).filter(Boolean); };
+  pod.net.claimTCP = (x) => { c = x; return true; };
+  pod.tcp("10.0.0.1", 40000, 6443, { seq: 7, flags: SYN, options });
+  c.accept();
+  c.write(new Uint8Array(3000));
+  assert.deepEqual(sizes(), [1410, 1410, 180]);
+  pod.net.connect(80).write(new Uint8Array(3000));
+  assert.deepEqual(sizes(), [1410, 1410, 180]);
+});
+
+test("IP packets for another kernel", () => {
+  const a = new Pod(), b = new Pod();
+  a.net.claimIP = (packet, to) => to[3] === 9 && (b.net.inject(packet.slice()), true);
+  a.udp("10.0.0.9", 1234, 8472, [1, 2, 3]);
+  b.run();
+  assert.deepEqual(b.segments.map((s) => [s.from, s.port, s.podPort, [...s.data]]), [[POD.join("."), 1234, 8472, [1, 2, 3]]]);
+  a.udp(GATEWAY.join("."), 1234, 8, [4]); // an echo of the gateway: never for claimIP
+  a.run();
+  assert.deepEqual([...a.segments[0].data], [4]);
+});
+
 test("the pod closes first, while data still waits", () => {
   const { pod, c, send, last } = claimed(100, 1000);
   c.accept();
@@ -202,7 +235,7 @@ test("connections that nobody takes are reset, forgotten ones ask again", () => 
   pod.run();
   assert.deepEqual([pod.segments[1].flags, pod.segments[1].seq], [RST, 99]);
   let asked = 0;
-  pod.net.claimTCP = (c) => { asked++; queueMicrotask(() => pod.net.forget(c)); return true; };
+  pod.net.claimTCP = (c) => { asked++; queueMicrotask(() => c.drop()); return true; };
   pod.tcp("93.184.216.34", 40001, 443, { seq: 7, flags: SYN });
   pod.tcp("93.184.216.34", 40001, 443, { seq: 7, flags: SYN });
   return Promise.resolve().then(() => {
@@ -291,4 +324,247 @@ test("a writer waits while the pod does not read", async () => {
   const gone = c.room();
   c.reset();
   await gone; // nobody waits for a connection that is gone
+});
+
+test("our own sequence numbers wrap around", () => {
+  const { pod, c, send } = claimed(100, 64240);
+  c.accept();
+  c.seq = 0xffffff00; // after almost 4 GiB
+  const data = Uint8Array.from({ length: 200000 }, (_, i) => i * 7 >> 3);
+  c.write(data);
+  const got = [];
+  pod.run();
+  pod.segments.shift(); // SYN
+  for (let i = 0; got.length < data.length; i++) {
+    assert.ok(i < 10, `stuck after ${got.length} bytes`);
+    for (const s of pod.segments.splice(0)) {
+      assert.equal(s.seq, (0xffffff00 + got.length) % 2 ** 32);
+      got.push(...s.data);
+    }
+    send({ seq: 101, ack: (0xffffff00 + got.length) % 2 ** 32, flags: ACK });
+  }
+  assert.deepEqual(Uint8Array.from(got), data);
+  assert.equal(c.out.length, 0);
+});
+
+// ---- pod to pod (flows.mjs) ----
+
+const A = "10.244.0.5", B = "10.244.0.6", SERVICE = "10.96.0.20";
+
+// two pods; every new flow lands in asked, for the test to decide
+function two() {
+  const a = new Pod(null, { ip: A }), b = new Pod(null, { ip: B });
+  const asked = [];
+  for (const p of [a, b]) p.net.claimFlow = (f) => { asked.push(f); return true; };
+  const toA = (f) => a.net.flows.receive(f, toB), toB = (f) => b.net.flows.receive(f, toA);
+  const seen = (p) => { p.run(); return p.segments.splice(0); };
+  return { a, b, asked, toA, toB, seen };
+}
+
+test("UDP through a Service: the client sees the Service, the server the client", () => {
+  const { a, b, asked, toB, seen } = two();
+  a.udp(SERVICE, 4000, 53, [1]);
+  a.udp(SERVICE, 4000, 53, [2]); // waits for the same decision
+  assert.deepEqual(asked.map((f) => [f.proto, f.ip, f.port, f.via]), [[UDP, SERVICE, 53, ""]]);
+  asked[0].forward(B, 7000, toB);
+  a.udp(SERVICE, 4000, 53, [3]);
+  assert.deepEqual(seen(b).map((s) => [s.from, s.port, s.podPort, s.data[0]]), [[A, 4000, 7000, 1], [A, 4000, 7000, 2], [A, 4000, 7000, 3]]);
+  b.udp(A, 7000, 4000, [4]);
+  assert.deepEqual(seen(a).map((s) => [s.from, s.port, s.podPort, s.data[0]]), [[SERVICE, 53, 4000, 4]]);
+  // the same port of the client straight to the pod: the server must tell the two flows apart
+  a.udp(B, 4000, 7000, [5]);
+  asked[1].forward(B, 7000, toB);
+  const [s] = seen(b);
+  assert.deepEqual([s.from, s.port, s.data[0]], [A, 4001, 5]);
+  b.udp(A, 7000, 4001, [6]);
+  assert.deepEqual(seen(a).map((x) => [x.from, x.port, x.podPort, x.data[0]]), [[B, 7000, 4000, 6]]);
+  assert.equal(asked.length, 2);
+  // the server starts a conversation of its own
+  b.udp(A, 9000, 4000, [7]);
+  assert.deepEqual([asked[2].ip, asked[2].port], [A, 4000]);
+});
+
+test("a pod reaches itself through its Service, from the gateway", () => {
+  const { a, asked, seen } = two();
+  a.udp(SERVICE, 4000, 53, [1]);
+  asked[0].forward(A, 7000, null);
+  assert.deepEqual(seen(a).map((s) => [s.from, s.port, s.podPort]), [[GATEWAY.join("."), 4000, 7000]]);
+  a.udp(GATEWAY.join("."), 7000, 4000, [2]);
+  assert.deepEqual(seen(a).map((s) => [s.from, s.port, s.podPort, s.data[0]]), [[SERVICE, 53, 4000, 2]]);
+  assert.equal(asked.length, 1);
+});
+
+test("a closed port, no endpoint, no host, a policy", () => {
+  const { a, b, asked, toB, seen } = two();
+  const unreachable = (s) => { const v = new DataView(s.data.buffer, 4); return [s.type, s.code, [...s.data.slice(20, 24)].join("."), v.getUint16(20), v.getUint16(22)]; };
+  // the kernel of the other pod says that the port is closed: that is about the Service here
+  a.udp(SERVICE, 4000, 53, [1]);
+  asked[0].forward(B, 7000, toB);
+  b.run();
+  const about = new Uint8Array(8 + 28), v = new DataView(about.buffer);
+  about.set([3, 3], 0);
+  about.set([0x45, 0, 0, 29, 0, 0, 0, 0, 64, UDP, 0, 0, ...A.split(".").map(Number), ...B.split(".").map(Number)], 8);
+  v.setUint16(28, 4000);
+  v.setUint16(30, 7000);
+  b.ip(A, ICMP, about);
+  let [s] = seen(a);
+  assert.equal(s.from, SERVICE);
+  assert.deepEqual(unreachable(s), [3, 3, SERVICE, 4000, 53]);
+  // a Service without endpoints, and a host that is not there
+  for (const [code, want] of [[undefined, 3], [HOST, 1]]) {
+    a.udp(SERVICE, 4001, 53, [1]);
+    asked.at(-1).reset(code);
+    [s] = seen(a);
+    assert.equal(s.from, GATEWAY.join("."));
+    assert.deepEqual(unreachable(s), [3, want, SERVICE, 4001, 53]);
+  }
+  // dropped: nothing comes back, and the next packet asks again
+  a.udp(SERVICE, 4002, 53, [1]);
+  asked.at(-1).drop();
+  assert.equal(seen(a).length, 0);
+  const n = asked.length;
+  a.udp(SERVICE, 4002, 53, [1]);
+  assert.equal(asked.length, n + 1);
+});
+
+test("ping: another pod, and a host that the gateway answers for", () => {
+  const { a, b, asked, toB, seen } = two();
+  a.ip(B, ICMP, [8, 0, 0, 0, 0, 77, 0, 1, 42]);
+  assert.deepEqual([asked[0].proto, asked[0].ip], [ICMP, B]);
+  asked[0].forward(B, 0, toB);
+  assert.deepEqual(seen(b).map((s) => [s.from, s.type]), [[A, 8]]);
+  b.ip(A, ICMP, [0, 0, 0, 0, 0, 77, 0, 1, 42]);
+  assert.deepEqual(seen(a).map((s) => [s.from, s.type, s.data[4]]), [[B, 0, 42]]);
+  a.ip("10.244.3.9", ICMP, [8, 0, 0, 0, 0, 78, 0, 1, 43]);
+  asked[1].accept();
+  assert.deepEqual(seen(a).map((s) => [s.from, s.type, s.data[4]]), [["10.244.3.9", 0, 43]]);
+});
+
+test("a datagram over the MTU comes in fragments and goes on whole", () => {
+  const { a, b, asked, toB, seen } = two();
+  const data = Uint8Array.from({ length: 65507 }, (_, i) => i * 7 >> 3), p = new Uint8Array(65515), v = new DataView(p.buffer);
+  v.setUint16(0, 4000);
+  v.setUint16(2, 7000);
+  v.setUint16(4, p.length);
+  p.set(data, 8);
+  const send = (id, skip) => {
+    for (let at = 0; at < p.length; at += 1480) if (at !== skip) a.ip(B, UDP, p.subarray(at, at + 1480), { id, fragment: at / 8 | (at + 1480 < p.length ? 0x2000 : 0) });
+  };
+  send(1);
+  asked[0].forward(B, 7000, toB);
+  send(2, 1480); // a hole
+  send(3);
+  const got = seen(b);
+  assert.equal(got.length, 2);
+  assert.deepEqual(got[1].data, data);
+  assert.equal(a.net.fragments.size, 0);
+});
+
+test("a UDP flow ends after 30 s, one with answers after 120 s", (t) => {
+  const { a, b, asked, toB, seen } = two();
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const ask = (n) => { a.udp(SERVICE, 4000, 53, [1]); assert.equal(asked.length, n); if (asked[n - 1].pending) asked[n - 1].forward(B, 7000, toB); seen(b); };
+  ask(1);
+  now += 29000;
+  ask(1);
+  now += 31000;
+  ask(2);
+  b.udp(A, 7000, 4000, [1]);
+  now += 3000;
+  b.udp(A, 7000, 4000, [1]);
+  now += 119000;
+  ask(2);
+  now += 121000;
+  ask(3);
+  now += 200000;
+  a.udp(B, 1, 1, [1]); // the next new flow forgets the old ones
+  assert.equal(a.net.flows.flows.size, 1);
+});
+
+test("endpoints change: flows through a Service ask again, with where they went", () => {
+  const { a, b, asked, toB, seen } = two();
+  a.udp(SERVICE, 4000, 53, [1]);
+  asked[0].forward(B, 7000, toB);
+  a.udp(B, 4001, 7000, [1]);
+  asked[1].forward(B, 7000, toB);
+  assert.equal(seen(b).length, 2);
+  a.net.flows.recheck();
+  a.udp(B, 4001, 7000, [2]);
+  a.udp(SERVICE, 4000, 53, [3]);
+  a.udp(SERVICE, 4000, 53, [4]);
+  assert.deepEqual(asked.slice(2).map((f) => [f.ip, f.via]), [[SERVICE, `${B}:7000`]]);
+  assert.equal(seen(b).length, 1);
+  asked[2].forward(B, 7001, toB);
+  assert.deepEqual(seen(b).map((s) => [s.podPort, s.data[0]]), [[7001, 3], [7001, 4]]);
+  b.udp(A, 7001, 4000, [5]);
+  assert.deepEqual(seen(a).map((s) => [s.from, s.port, s.data[0]]), [[SERVICE, 53, 5]]);
+});
+
+test("TCP: a forwarded connection, and the other pod goes away", () => {
+  const { a, b, toB, seen } = two();
+  a.net.claimTCP = (c) => { setImmediate(() => 0); a.claimed = c; return true; };
+  a.tcp(SERVICE, 4000, 80, { seq: 100, flags: SYN });
+  a.tcp(SERVICE, 4000, 80, { seq: 100, flags: SYN }); // again
+  a.claimed.forward(B, 8080, toB);
+  assert.equal(a.net.connections.size, 0);
+  assert.deepEqual(seen(b).map((s) => [s.from, s.port, s.podPort, s.flags]), [[A, 4000, 8080, SYN]]);
+  b.tcp(A, 8080, 4000, { seq: 500, ack: 101, flags: SYN | ACK });
+  assert.deepEqual(seen(a).map((s) => [s.from, s.port, s.flags, s.seq]), [[SERVICE, 80, SYN | ACK, 500]]);
+  a.tcp(SERVICE, 4000, 80, { seq: 101, ack: 501, flags: ACK, data: [1, 2, 3] });
+  assert.deepEqual([...seen(b)[0].data], [1, 2, 3]);
+  a.net.flows.unlink(toB);
+  // a reset that the kernel takes: the next number of both sides
+  assert.deepEqual(seen(a).map((s) => [s.from, s.port, s.flags, s.seq, s.ack]), [[SERVICE, 80, RST | ACK, 501, 104]]);
+  assert.equal(a.net.flows.flows.size + a.net.flows.peers.size, 0);
+});
+
+test("a pod that does not read loses datagrams, not segments", () => {
+  const stats = {}, { network } = net({ ip: A, gateway: GATEWAY.join("."), stats });
+  const frame = (proto) => { const f = new Uint8Array(60); f[14] = 0x45; f[23] = proto; new DataView(f.buffer).setUint16(16, 46); return f; };
+  for (let i = 0; i < 1500; i++) network.flows.receive(frame(UDP), null);
+  for (let i = 0; i < 1500; i++) network.flows.receive(frame(6), null);
+  assert.equal(stats.dropped, 500);
+});
+
+test("packets of a raw socket: nothing breaks, here or in the other pod", () => {
+  const { a, b, toA, toB } = two();
+  a.net.claimFlow = (f) => { f.forward(B, 7000, toB); return true; };
+  a.net.claimTCP = (c) => { c.forward(B, 8080, toB); return true; };
+  b.net.claimFlow = (f) => { f.forward(A, 7000, toA); return true; };
+  a.net.resolveDNS = () => Promise.resolve(null);
+  let seed = 1;
+  const random = (n) => ((seed = Math.imul(seed, 1103515245) + 12345 >>> 0) >>> 12) % n;
+  for (let i = 0; i < 10000; i++) {
+    const f = Uint8Array.from({ length: 34 + random(random(4) ? 70 : 1500) }, () => random(256));
+    f.set([0, 0, 0, 0, 0, 0], 0);
+    f.set([8, random(20) ? 0 : 6], 12);
+    if (random(4)) f[14] = 0x40 | random(2) * 5 | random(3) * 4;
+    if (random(4)) f.set([0, f.length - 14], 16);
+    if (random(2)) f.set([0, 0], 20);
+    f[23] = [1, 6, 17, random(256)][random(4)];
+    if (random(2)) f.set(SERVICE.split(".").map(Number), 30);
+    if (random(2) && f.length > 38) f.set([0, 80, 0, random(60)], 34); // ports that come again
+    (random(2) ? a : b).net.receive(f);
+    a.frames.length = b.frames.length = 0;
+  }
+  assert.ok(a.net.fragments.size <= 64);
+});
+
+test("pause closes the window of the pod, resume opens it", () => {
+  const { pod, c, send } = claimed(100, 64000);
+  c.accept();
+  pod.run();
+  send({ seq: 101, ack: 1338, flags: ACK });
+  pod.segments.length = 0;
+  let got = 0;
+  c.on("data", (d) => { got += d.length; });
+  c.pause();
+  send({ seq: 101, ack: 1338, flags: ACK, data: [1, 2, 3] });
+  pod.run();
+  assert.equal(got, 3); // what was on its way still comes
+  assert.equal(pod.segments.splice(0).at(-1).window, 0);
+  c.resume();
+  pod.run();
+  assert.ok(pod.segments.at(-1).window > 0);
 });

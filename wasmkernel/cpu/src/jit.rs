@@ -696,7 +696,12 @@ impl Jit {
         self.get(L_R);
         self.c32(insn);
         self.c32(kind);
-        self.cpu_call(crypto_helper);
+        self.cpu_call(match kind {
+            0 => sha3_helper,
+            1 => sha2_helper,
+            2 => aes_helper,
+            _ => crypto_helper,
+        });
         self.bail_if();
         if v {
             self.vwritten |= 1 << rd;
@@ -2554,6 +2559,10 @@ impl Jit {
                 }
                 // what has no code here: the function of the interpreter
                 (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp) = save;
+                if self.simd_more(insn) {
+                    return Done::Next;
+                }
+                (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp) = save;
                 self.helper(insn, 4, rd, true);
                 Done::Next
             }
@@ -2589,6 +2598,415 @@ const LANES: [[u32; 15]; 4] = [
     [174, 177, 55, 59, 60, 63, 64, 182, 183, 184, 185, 181, 160, 161, 56],
     [206, 209, 214, 217, 0, 219, 0, 0, 0, 0, 0, 0, 192, 193, 215],
 ];
+
+impl Jit {
+    /// The vector on the stack is the result: zeroes above 64 bits if not `q`
+    unsafe fn vout(&mut self, rd: u32, q: bool) {
+        if !q {
+            self.vconst(&LOW64);
+            self.simd(78);
+        }
+        self.vset(rd);
+    }
+    /// The lanes of the low (or high) half of the vector on the stack, twice as wide
+    unsafe fn widen(&mut self, size: u32, u: bool, high: bool) {
+        self.simd([135, 167, 199][size as usize] + (u as u32) * 2 + high as u32);
+    }
+
+    /// Integer AdvSIMD that crypto, checksums and string code uses: moves of bytes, shifts,
+    /// long and wide arithmetic. None of it can bail. False: not one of them.
+    unsafe fn simd_more(&mut self, insn: u32) -> bool {
+        let (rd, rn, rm) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31);
+        let q = insn & (1 << 30) != 0;
+        let u = insn & (1 << 29) != 0;
+        let size = (insn >> 22) & 3;
+        // EXT
+        if insn & 0xbfe0_8400 == 0x2e00_0000 {
+            let imm = (insn >> 11) & 15;
+            if !q && imm > 7 {
+                return false;
+            }
+            let n = if q { 16 } else { 8 };
+            let mut m = [0u8; 16];
+            for i in 0..n {
+                let j = i + imm;
+                m[i as usize] = (if j < n { j } else { 16 + j - n }) as u8;
+            }
+            self.vget(rn);
+            self.vget(rm);
+            self.shuffle(&m);
+            self.vout(rd, q);
+            return true;
+        }
+        // TBL, TBX
+        if insn & 0xbfe0_8c00 == 0x0e00_0000 {
+            let regs = ((insn >> 13) & 3) + 1;
+            for i in 0..regs {
+                self.vget((rn + i) & 31);
+                self.vget(rm);
+                if i != 0 {
+                    // what is below the indexes of this register wraps to over 15
+                    self.vconst(&[(16 * i) as u8; 16]);
+                    self.simd(113);
+                }
+                self.simd(14);
+                if i != 0 {
+                    self.simd(80);
+                }
+            }
+            if insn & 0x1000 != 0 {
+                self.vget(rd);
+                self.vget(rm);
+                self.vconst(&[(16 * regs) as u8; 16]);
+                self.simd(38);
+                self.simd(82);
+            }
+            self.vout(rd, q);
+            return true;
+        }
+        // UZP, TRN, ZIP
+        if insn & 0xbf20_8c00 == 0x0e00_0800 {
+            let bytes = 1usize << size;
+            let n = (if q { 16 } else { 8 }) / bytes;
+            let odd = (insn >> 14 & 1) as usize;
+            if n < 2 || (insn >> 12) & 3 == 0 {
+                return false;
+            }
+            let mut m = [0u8; 16];
+            for i in 0..n {
+                // lane k of the pair (0..n is rn, n..2n is rm)
+                let k = match (insn >> 12) & 3 {
+                    1 => 2 * i + odd,
+                    2 => (i & !1) + odd + if i & 1 != 0 { n } else { 0 },
+                    _ => i / 2 + odd * n / 2 + if i & 1 != 0 { n } else { 0 },
+                };
+                for b in 0..bytes {
+                    m[i * bytes + b] = (if k < n { k * bytes } else { 16 + (k - n) * bytes } + b) as u8;
+                }
+            }
+            self.vget(rn);
+            self.vget(rm);
+            self.shuffle(&m);
+            self.vout(rd, q);
+            return true;
+        }
+        // INS of an element, DUP of an element to a scalar
+        if insn & 0xffe0_8400 == 0x6e00_0400 || insn & 0xffe0_fc00 == 0x5e00_0400 {
+            let ins = insn >> 29 == 3;
+            let imm5 = (insn >> 16) & 31;
+            let size = imm5.trailing_zeros();
+            if size > 3 {
+                return false;
+            }
+            let (to, from) = if ins { (imm5 >> (size + 1), ((insn >> 11) & 15) >> size) } else { (0, imm5 >> (size + 1)) };
+            let mut m = [0u8; 16];
+            for i in 0..16u32 {
+                m[i as usize] = (if i >> size == to { 16 + (from << size) + (i & ((1 << size) - 1)) } else { i }) as u8;
+            }
+            if ins {
+                self.vget(rd);
+            } else {
+                self.vconst(&[0; 16]);
+            }
+            self.vget(rn);
+            self.shuffle(&m);
+            self.vset(rd);
+            return true;
+        }
+        // FMOV of the upper half from and to a general register
+        if insn & 0xffff_fc00 == 0x9eae_0000 {
+            self.vget(rn);
+            self.simd(29);
+            self.b(1);
+            self.wz(rd, true);
+            return true;
+        }
+        if insn & 0xffff_fc00 == 0x9eaf_0000 {
+            self.vget(rd);
+            self.rz(rn, true);
+            self.simd(30);
+            self.b(1);
+            self.vset(rd);
+            return true;
+        }
+        // shifts by an immediate; the scalar forms are the ones of 64 bits
+        let scalar = insn & (1 << 28) != 0;
+        if (insn & 0x9f80_0400 == 0x0f00_0400 || insn & 0xdf80_0400 == 0x5f00_0400) && (insn >> 19) & 15 != 0 {
+            let immhb = (insn >> 16) & 127;
+            let size = 31 - ((insn >> 19) & 15).leading_zeros();
+            let bits = 8u32 << size;
+            let opcode = (insn >> 11) & 31;
+            let shl = [107, 139, 171, 203];
+            let right = 2 * bits - immhb;
+            let left = immhb - bits;
+            if opcode == 0x14 && !scalar && size < 3 {
+                // SSHLL, USHLL
+                self.vget(rn);
+                self.widen(size, u, q);
+                if left != 0 {
+                    self.c32(left);
+                    self.simd(shl[size as usize + 1]);
+                }
+                self.vset(rd);
+                return true;
+            }
+            if matches!(opcode, 0x10 | 0x11) && !u && !scalar && size < 3 {
+                // SHRN2, RSHRN, RSHRN2
+                let wide = size as usize + 1;
+                if q {
+                    self.vget(rd);
+                }
+                self.vget(rn);
+                if opcode == 0x11 {
+                    let mut c = [0u8; 16];
+                    let half = 1u64 << (right - 1);
+                    for i in 0..16 {
+                        c[i] = (half >> (8 * (i % (2 << size)))) as u8;
+                    }
+                    self.vconst(&c);
+                    self.simd(LANES[wide][0]);
+                }
+                self.c32(right);
+                self.simd(shl[wide] + 2);
+                self.narrow(1 << size);
+                if q {
+                    self.shuffle(&[0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]);
+                }
+                self.vset(rd);
+                return true;
+            }
+            if size == 3 && !q && !scalar || size != 3 && scalar {
+                return false;
+            }
+            let q = q && !scalar;
+            let base = shl[size as usize];
+            let lanes = |v: u64| {
+                let mut c = [0u8; 16];
+                for i in 0..16 {
+                    c[i] = (v >> (8 * (i % (1 << size)))) as u8;
+                }
+                c
+            };
+            match (opcode, u) {
+                (0 | 2 | 4 | 6, _) => {
+                    // SSHR, SSRA, SRSHR, SRSRA and the unsigned ones
+                    if u && right == bits && opcode < 4 {
+                        self.vconst(&[0; 16]);
+                    } else {
+                        if right == bits && opcode >= 4 {
+                            return false;
+                        }
+                        self.vget(rn);
+                        self.c32(right.min(bits - 1));
+                        self.simd(base + if u { 2 } else { 1 });
+                    }
+                    if opcode & 4 != 0 {
+                        self.vget(rn);
+                        self.c32(right - 1);
+                        self.simd(base + 2);
+                        self.vconst(&lanes(1));
+                        self.simd(78);
+                        self.simd(LANES[size as usize][0]);
+                    }
+                    if opcode & 2 != 0 {
+                        self.vget(rd);
+                        self.simd(LANES[size as usize][0]);
+                    }
+                }
+                (8, true) => {
+                    // SRI
+                    if right == bits {
+                        return false;
+                    }
+                    self.vget(rn);
+                    self.c32(right);
+                    self.simd(base + 2);
+                    self.vget(rd);
+                    self.vconst(&lanes(!0 >> (64 - bits) >> right));
+                    self.simd(82);
+                }
+                (10, _) => {
+                    // SHL, SLI
+                    self.vget(rn);
+                    self.c32(left);
+                    self.simd(base);
+                    if u {
+                        self.vget(rd);
+                        self.vconst(&lanes(!0 << left));
+                        self.simd(82);
+                    }
+                }
+                _ => return false,
+            }
+            self.vout(rd, q);
+            return true;
+        }
+        if scalar {
+            return false;
+        }
+        // three registers, long and wide: ADDL, ADDW, SUBL, SUBW, ABDL, ABAL, MULL, MLAL, MLSL
+        if insn & 0x9f20_0c00 == 0x0e20_0000 && size < 3 {
+            let wide = &LANES[size as usize + 1];
+            let mul = [156, 188, 220][size as usize] + (u as u32) * 2 + q as u32;
+            match (insn >> 12) & 15 {
+                o @ 0..=3 => {
+                    self.vget(rn);
+                    if o & 1 == 0 {
+                        self.widen(size, u, q);
+                    }
+                    self.vget(rm);
+                    self.widen(size, u, q);
+                    self.simd(wide[(o >> 1) as usize]);
+                }
+                o @ (5 | 7) => {
+                    let t = &LANES[size as usize];
+                    self.vget(rn);
+                    self.vget(rm);
+                    self.simd(t[9 + u as usize]);
+                    self.vget(rn);
+                    self.vget(rm);
+                    self.simd(t[7 + u as usize]);
+                    self.simd(t[1]);
+                    self.widen(size, true, q);
+                    if o == 5 {
+                        self.vget(rd);
+                        self.simd(wide[0]);
+                    }
+                }
+                o @ (8 | 10 | 12) => {
+                    if o != 12 {
+                        self.vget(rd);
+                    }
+                    self.vget(rn);
+                    self.vget(rm);
+                    self.simd(mul);
+                    if o != 12 {
+                        self.simd(wide[(o == 10) as usize]);
+                    }
+                }
+                _ => return false,
+            }
+            self.vset(rd);
+            return true;
+        }
+        // by an element: MUL, MLA, MLS, MULL, MLAL, MLSL
+        if insn & 0x9f00_0400 == 0x0f00_0000 && matches!(size, 1 | 2) {
+            let (h, l, m) = ((insn >> 11) & 1, (insn >> 21) & 1, (insn >> 20) & 1);
+            let (idx, rm) = if size == 1 { (h << 2 | l << 1 | m, (insn >> 16) & 15) } else { (h << 1 | l, (insn >> 16) & 31) };
+            let mut all = [0u8; 16];
+            for i in 0..16u32 {
+                all[i as usize] = ((idx << size) + (i & ((1 << size) - 1))) as u8;
+            }
+            let opcode = (insn >> 12) & 15;
+            let long = matches!(opcode, 2 | 6 | 10);
+            let acc = match (opcode, u) {
+                (8, false) | (10, _) => None,
+                (0, true) | (2, _) => Some(0),
+                (4, true) | (6, _) => Some(1),
+                _ => return false,
+            };
+            if acc.is_some() {
+                self.vget(rd);
+            }
+            self.vget(rn);
+            self.vget(rm);
+            self.vget(rm);
+            self.shuffle(&all);
+            self.simd(if long { [0, 188, 220][size as usize] + (u as u32) * 2 + q as u32 } else { LANES[size as usize][11] });
+            if let Some(k) = acc {
+                self.simd(LANES[size as usize + long as usize][k]);
+            }
+            self.vout(rd, q || long);
+            return true;
+        }
+        // CMTST, MLA, MLS
+        if insn & 0x9f20_0400 == 0x0e20_0400 && (size < 3 || q) {
+            let t = &LANES[size as usize];
+            match ((insn >> 11) & 31, u) {
+                (0x11, false) => {
+                    self.vget(rn);
+                    self.vget(rm);
+                    self.simd(78);
+                    self.vconst(&[0; 16]);
+                    self.simd(t[14]);
+                }
+                (0x12, _) if matches!(size, 1 | 2) => {
+                    self.vget(rd);
+                    self.vget(rn);
+                    self.vget(rm);
+                    self.simd(t[11]);
+                    self.simd(t[u as usize]);
+                }
+                _ => return false,
+            }
+            self.vout(rd, q);
+            return true;
+        }
+        // CNT
+        if insn & 0xbfff_fc00 == 0x0e20_5800 {
+            self.vget(rn);
+            self.simd(98);
+            self.vout(rd, q);
+            return true;
+        }
+        // SADDLP, UADDLP, SADALP, UADALP of 32-bit lanes
+        if insn & 0x9fff_bc00 == 0x0ea0_2800 {
+            for odd in [false, true] {
+                self.vget(rn);
+                if !odd {
+                    self.c32(32);
+                    self.simd(203);
+                }
+                self.c32(32);
+                self.simd(204 + u as u32);
+            }
+            self.simd(206);
+            if insn & 0x4000 != 0 {
+                self.vget(rd);
+                self.simd(206);
+            }
+            self.vout(rd, q);
+            return true;
+        }
+        // ADDV and UADDLV of bytes
+        if insn & 0xbfff_fc00 == 0x0e31_b800 || insn & 0xbfff_fc00 == 0x2e30_3800 {
+            self.vget(rn);
+            if !q {
+                self.vconst(&LOW64);
+                self.simd(78);
+            }
+            self.simd(125);
+            self.simd(127);
+            for m in [[8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7], [4, 5, 6, 7, 0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15]] {
+                self.tee(VT0);
+                self.get(VT0);
+                self.get(VT0);
+                self.shuffle(&m);
+                self.simd(174);
+            }
+            self.vconst(if u { &LOW16 } else { &LOW8 });
+            self.simd(78);
+            self.vset(rd);
+            return true;
+        }
+        // ORR and BIC of an immediate
+        if insn & 0x9ff8_1c00 == 0x0f00_1400 && (insn >> 12) & 15 < 12 {
+            let cmode = (insn >> 12) & 15;
+            let imm8 = ((insn >> 16) & 7) << 5 | ((insn >> 5) & 31);
+            let x = if cmode < 8 { imm8 << (8 * (cmode >> 1)) } else { (imm8 | imm8 << 16) << (8 * ((cmode >> 1) & 1)) };
+            let mut c = [0u8; 16];
+            for i in 0..16 {
+                c[i] = (x >> (8 * (i & 3))) as u8;
+            }
+            self.vget(rd);
+            self.vconst(&c);
+            self.simd(if u { 79 } else { 80 });
+            self.vout(rd, q);
+            return true;
+        }
+        false
+    }
+}
 
 impl Jit {
     /// The low halves of the lanes of the vector on the stack, as lanes of `bytes` bytes in
@@ -4045,14 +4463,21 @@ extern "C" fn flags_helper(_: *mut crate::Regs, _: u32, _: i32) -> i32 {
     unsafe { flags() as i32 }
 }
 
-/// What a module leaves to the code of the interpreter (AES, SHA, CRC32, the rest of FP
+extern "C" fn sha3_helper(r: *mut crate::Regs, insn: u32, _: i32) -> i32 {
+    unsafe { !crate::crypto::sha3(r, insn) as i32 }
+}
+extern "C" fn sha2_helper(r: *mut crate::Regs, insn: u32, _: i32) -> i32 {
+    unsafe { !crate::crypto::sha2(r, insn) as i32 }
+}
+extern "C" fn aes_helper(r: *mut crate::Regs, insn: u32, _: i32) -> i32 {
+    unsafe { !crate::crypto::aes(r, insn) as i32 }
+}
+
+/// What a module leaves to the code of the interpreter (CRC32, the rest of FP
 /// and AdvSIMD): 0, or 1 for an instruction that the interpreter must refuse.
 extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
     unsafe {
         let ok = match kind {
-            0 => crate::crypto::sha3(r, insn),
-            1 => crate::crypto::sha2(r, insn),
-            2 => crate::crypto::aes(r, insn),
             3 => crate::interp::crc32_regs(r, insn),
             5 => match crate::sys::mrs(r, insn, 0) {
                 Some(v) => {

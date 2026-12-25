@@ -84,7 +84,7 @@ export const classes = [
     } },
   { name: "atomic", pat: "size:2 111 0 00 A:1 R:1 1 rs:5 o3:1 opc:3 00 rn:5 rt:5", fix: (f) => { if (f.o3) f.opc = 0; return f.rs === f.rn || f.rt === f.rn ? null : F.base(f.rn); } },
   { name: "ldapr", pat: "size:2 111 0 00 1 0 1 11111 1 100 00 rn:5 rt:5", fix: (f) => F.base(f.rn) },
-  { name: "ldapur", pat: "size:2 011001 opc:2 0 imm9:9 00 rn:5 rt:5", fix: (f) => F.base(f.rn) },
+  { name: "ldapur", pat: "size:2 011001 opc:2 0 imm9:9 00 rn:5 rt:5", fix: (f) => { /* QEMU 8.2 does not sign-extend it, and an unaligned one may be a SIGBUS there */ f.imm9 &= 255 & -(1 << f.size); return F.base(f.rn); } },
   { name: "v_ldst_uimm", pat: "size:2 111 1 01 opc:2 imm12:12 rn:5 rt:5", fix: (f, r) => { if (f.opc & 2 && r() & 3) f.size = 0; f.imm12 = small(r, 448 >> (f.opc & 2 ? 4 : f.size)); return F.base(f.rn); } },
   { name: "v_ldst_imm9", pat: "size:2 111 1 00 opc:2 0 imm9:9 idx:2 rn:5 rt:5", fix: (f, r) => { if (f.opc & 2 && r() & 3) f.size = 0; f.idx = pick(r, [0, 1, 3]); return F.base(f.rn); } },
   { name: "v_ldst_reg", pat: "size:2 111 1 00 opc:2 1 rm:5 option:3 S:1 10 rn:5 rt:5", fix: (f, r) => { if (f.opc & 2 && r() & 3) f.size = 0; return f.rm === f.rn || f.rm === 31 ? null : F.base(f.rn) | F.index(f.rm); } },
@@ -206,7 +206,7 @@ export async function runOurs(input, args = [], wasm = process.env.A64_WASM || p
 
 // The reference: qemu-aarch64 as a Cortex-A76 (ARMv8.2-A with the extensions that this
 // CPU has), and as a Neoverse V1 for the classes of ARMv8.3-A (FJCVTZS, FCMLA, FCADD).
-const V83 = /^(fjcvtzs|v3same_extra|vfcmla_idx)$/;
+const V83 = /^(ldapur|fjcvtzs|v3same_extra|vfcmla_idx)$/;
 function runRef(cases, args = []) {
   const run = (cpu, list) => (list.length ? execFileSync(process.env.QEMU || "qemu-aarch64", ["-cpu", cpu, path.join(dir, "bin/difftest"), ...args], { input: encode(list), maxBuffer: 1 << 30, stdio: ["pipe", "pipe", "inherit"] }).toString() : "");
   if (args.length) return run(V83.test(cases[0].cls) ? "neoverse-v1" : "cortex-a76", cases);

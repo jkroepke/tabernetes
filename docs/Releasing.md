@@ -18,7 +18,10 @@ flowchart LR
 On every push to `main`, [semantic-release](https://semantic-release.gitbook.io/)
 creates the next tag from the titles and starts CI on it (a tag pushed with
 `GITHUB_TOKEN` does not start workflows by itself, a `workflow_dispatch`
-does). The tag run builds `dist/`, pushes the node image as
+does). A breaking change needs both a paragraph that starts with
+`BREAKING CHANGE:` in a commit message of the pull request, which makes a major
+version, and a `!` in the title (`feat!: ...`), which sorts it in the release
+notes. With the `!` alone there is no release at all. The tag run builds `dist/`, pushes the node image as
 `ghcr.io/jkroepke/tabernetes:<version>` and `:latest`, and publishes the
 GitHub release with `tabernetes.tar.gz` and a build provenance attestation.
 The bundle of a release prints `docker run` with the node image of the same

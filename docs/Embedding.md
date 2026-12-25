@@ -10,6 +10,7 @@
 | `tabernetes.js` | the terminal, an ES module |
 | `unzstd.js`, `cluster.js`, `gpuworker.js`, `vmworker.js` | the workers |
 | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm`, `vm/init` | the kernel of the pods, their CPU and PID 1 |
+| `vm/node/vmlinux.wasm` | the larger kernel of `join --here`, loaded only by it |
 | `xterm.css` | the style of the terminal |
 | `proxy-sw.js` | the service worker of `proxy <port>`, served as `/tabernetes-proxy/sw.js` |
 | `THIRD-PARTY.md`, `THIRD-PARTY-LICENSES.txt`, `vm/licenses/` | what of others the files hold, their licenses and where their source is (the pod kernel is GPL-2.0); keep them with the files |
@@ -25,7 +26,8 @@ The page passes their URLs to the terminal as `data-*` attributes of
 | `data-wasm`, `data-size` | `tabernetes.wasm.zst` and the size of the unpacked binary (for the progress) |
 | `data-worker`, `data-cluster`, `data-gpu-worker`, `data-vm-worker` | the workers |
 | `data-vm-kernel`, `data-vm-cpu`, `data-vm-init` | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm` and `vm/init` |
-| `data-registry` | the pull-through mirror of Docker Hub with CORS headers |
+| `data-vm-node-kernel` | `vm/node/vmlinux.wasm`, the kernel of `join --here` |
+| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
 | `data-image` | the node image that `join` prints |
 | `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
 | `data-hostname` | the hostname in the prompt |
@@ -63,6 +65,11 @@ line of a new node (`command`), takes the `accept ...` line of the node
 the node answers through the relay, as with `join --keep`, and
 `cluster.unjoin(name)` removes a node. See [Joining nodes](Joining-Nodes).
 
+`cluster.join({ here: true })` is `join --here`: a real node in the tab, without
+Docker, with a `name` and `ready`. The option `node: true` of `createCluster`
+starts one at the first prompt, and `cluster.node` is a promise of it. Both need
+a mirror for `ghcr.io` in `registry`, and about 1.5 GB of memory in every tab.
+
 The package holds `dist/` without `tabernetes.js` as `assets/`; the page
 serves them from its own origin (the control plane runs in a shared worker).
 The bundle knows a hash of its assets and appends it to their URLs (`?v=`),
@@ -70,5 +77,43 @@ like the fingerprints of the blog.
 
 There is no default registry mirror: the mirror of the blog sends CORS
 headers only to the blog. Bring your own pull-through mirror of Docker Hub
-with CORS headers (see [Pods in the tab](Pods#images)). It must have the
+with CORS headers: [Registry mirrors](Registry%20Mirrors) has a Compose file. For more registries,
+`registry` takes a map from the name of the registry to its mirror
+(`{ "docker.io": "https://...", "ghcr.io": "https://..." }`). A mirror must have the
 `linux/arm64` variants of the images.
+
+A mirror may have a login (Basic auth): `https://user:password@mirror.example.com`,
+in the map or as the only mirror. It keeps bots away, but it is no secret:
+everyone who can open the page can read it. The page sends it to that mirror
+only, as the header `Authorization`. So the browser asks the mirror with
+`OPTIONS` before every request that is new to it. The mirror must answer that
+without the login, with these headers:
+
+```text
+Access-Control-Allow-Origin: https://your-page.example.com
+Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+Access-Control-Allow-Headers: Authorization, Accept, Range
+Access-Control-Max-Age: 86400
+```
+
+`*` as the allowed headers does not cover `Authorization`.
+
+## From 1.x to 2.0
+
+The pods run on a Linux kernel of our own that is compiled to WebAssembly, no
+longer in v86. This came with v1.30.0 and should have been 2.0.0 then. If you
+come from v1.29 or earlier:
+
+- **Images**: pods run `linux/arm64` images, no longer `linux/386` ones. Your
+  mirror must have the `linux/arm64` variants. The images that a browser stored
+  before are pulled again.
+- **Browsers**: pods need Chrome 137, Firefox 153 or Safari 27, or newer. In an
+  older browser the cluster and `kubectl` work, and its pods do not start.
+- **Files**: `v86.wasm`, `vm/vmlinux`, `jit.bin` and `vmstate.bin` are gone. Serve
+  `vm/vmlinux.wasm`, `vm/a64-cpu.wasm`, `vm/init` and, for `join --here`,
+  `vm/node/vmlinux.wasm`.
+- **Attributes**: `data-vm-wasm`, `data-vm-jit` and `data-vm-state` are gone,
+  `data-vm-cpu` is new and required for pods, and `data-vm-kernel` is the URL of
+  `vm/vmlinux.wasm`.
+- **npm package**: `files` has no `vmWasm`, `vmJit` and `vmState` anymore, and
+  `vmCPU` is new. If you copy the assets with `tabernetes-assets`, run it again.

@@ -2,6 +2,8 @@
 // page.mjs serves it. Needs playwright (NODE_PATH). FIREFOX=<path of firefox> takes a stock
 // Firefox instead, over WebDriver BiDi: needs puppeteer-core.
 
+const fs = require("node:fs");
+
 /** a context with the calls that this file needs: those that playwright and puppeteer share */
 async function launch(profile) {
   if (process.env.FIREFOX) {
@@ -84,4 +86,18 @@ async function openTab(o = {}) {
   return tab;
 }
 
-module.exports = { openTab };
+// the CPU time of the browser in ms (Linux)
+function cpu() {
+  let ticks = 0;
+  if (process.platform !== "linux") return NaN;
+  for (const pid of fs.readdirSync("/proc").filter((x) => /^\d+$/.test(x))) {
+    try {
+      if (!/chrom|headless_shell|firefox/i.test(fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")[0])) continue;
+      const f = fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" ");
+      ticks += Number(f[11]) + Number(f[12]);
+    } catch { /* it has ended */ }
+  }
+  return ticks * 10;
+}
+
+module.exports = { cpu, launch, openTab };

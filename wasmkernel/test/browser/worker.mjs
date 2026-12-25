@@ -3,7 +3,7 @@
 import { startPod, podConfig, podFiles, tabfsRoot } from "../pod.mjs";
 import { workloads } from "../workloads.mjs";
 
-// the layers of an image: fetched once into OPFS, then read like layers.js of tabernetes does
+// the layers of an image: fetched once into OPFS, then read like api/layers.mjs does
 async function loadImage(name, read) {
   const base = `/images/${name}/`;
   const manifest = await (await fetch(base + "manifest.json")).json();

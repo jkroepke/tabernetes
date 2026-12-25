@@ -1,0 +1,118 @@
+// A real node in this tab (join --here): the node image of join, with the
+// unmodified kubelet, containerd, runc, kube-proxy and flannel, runs in a VM
+// like a pod (vm.js, vmworker.js), on a kernel that has what a node needs
+// (cgroups, bridge, VXLAN, netfilter, overlayfs).
+//
+// There is no WebRTC. The network card of the VM ends in its worker: a
+// connection to 10.0.0.1:6443 goes to the kube-apiserver, the kube-apiserver
+// reaches the kubelet on port 10250, and what a node sends to another node
+// (VXLAN of flannel, for example) goes from worker to worker over a
+// BroadcastChannel, also between tabs (nodeNetwork in vmworker.js).
+import { mirrorEndpoint, mirrorsOf } from "../../wasmkernel/api/images.mjs";
+import { vmAPI } from "./vm.js";
+
+// The files that containerd unpacks are in the memory of the VM (overlayfs
+// needs extended attributes, and tabfs has none), the preloaded images of
+// kube-proxy, flannel and CoreDNS among them.
+const MEMORY = 3000 * 2 ** 20;
+const KUBELET = 10250;
+
+// nodeVM starts a node. info: name and ip of prepareJoin, token: for the
+// agent (node/agent/vm.go). It returns an object that join.js uses in place of
+// an RTCPeerConnection: connectionState, onconnectionstatechange, close(),
+// ready (the kubelet has the node Ready), error (why it ended) and open(label) for the connections to the kubelet.
+// onChannel(channel) gets the connections of the node to the kube-apiserver,
+// log(text) the output of the agent.
+export function nodeVM({ vm, image, registry, info, token, onChannel, log, pulled }) {
+  const node = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close };
+  let tail = "";
+  const state = (s) => {
+    if (node.connectionState === "closed" || node.connectionState === s) return;
+    node.connectionState = s;
+    node.onconnectionstatechange?.();
+  };
+  const failed = (why) => {
+    if (node.connectionState === "closed") return;
+    node.error = why;
+    state("failed");
+    handle.stop();
+  };
+
+  // The control plane asks for a connection to the kubelet ("kubelet:10250").
+  function open() {
+    return new Promise((resolve, reject) => {
+      if (!["new", "connecting", "connected"].includes(node.connectionState)) { reject(new Error("the node is gone")); return; }
+      const ch = channel("kubelet");
+      ch.conn = handle.connect(KUBELET, () => { ch.opened(); resolve(ch); }, ch.data, ch.close,
+        () => { ch.gone(); reject(new Error("the kubelet does not answer")); });
+    });
+  }
+  function close() {
+    if (node.connectionState === "closed") return;
+    state("closed");
+    handle.stop();
+  }
+
+  const handle = vmAPI({ ...vm, registry, node: true }).start({
+    node: true, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(mirrorsOf(registry)).map(([domain, m]) => [domain, mirrorEndpoint(m)])),
+    hostname: info.name, ip: info.ip, gateway: "10.0.0.1", memory: MEMORY,
+    resolvConf: "nameserver 10.0.0.1\n",
+    hosts: `127.0.0.1\tlocalhost\n${info.ip}\t${info.name}\n`,
+    containers: [{ name: "node", image, args: [token], console: true, pullPolicy: "IfNotPresent" }],
+    start: ["0"],
+    config: {},
+  }, {
+    pulling: () => state("connecting"),
+    pulled: (i, m) => { state("connecting"); pulled?.(m); },
+    started: () => state("connected"),
+    console(text) {
+      tail = (tail + text).slice(-1000);
+      node.ready ||= tail.includes(`${info.name} is Ready`); // reportReady in vm.go
+      log(text);
+    },
+    log: () => {},
+    exit: (i, code, message) => failed(message || `the node ended with exit code ${code}`),
+    error: failed,
+    dial(id) {
+      const ch = channel("api");
+      ch.conn = handle.accept(id, ch.data, ch.close, ch.gone);
+      ch.opened();
+      onChannel(ch);
+    },
+  });
+  return node;
+}
+
+// channel is a TCP connection of the VM as far as pipe (tabs.js) and dcConn
+// (k8s/tabernetes/tunnel.go) use an RTCDataChannel. What comes before
+// onmessage is set waits.
+function channel(label) {
+  const waiting = [];
+  let onmessage = null;
+  const ch = {
+    label, binaryType: "arraybuffer", bufferedAmount: 0, bufferedAmountLowThreshold: 0,
+    readyState: "connecting", onclose: null, conn: null,
+    get onmessage() { return onmessage; },
+    set onmessage(fn) {
+      onmessage = fn;
+      while (onmessage && waiting.length) onmessage({ data: waiting.shift() });
+    },
+    send(data) { ch.conn.write(new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength)); },
+    close() {
+      if (ch.readyState === "closed") return;
+      ch.conn?.close();
+      ch.gone();
+    },
+    opened() { ch.readyState = "open"; },
+    data(bytes) {
+      if (onmessage) onmessage({ data: bytes.buffer });
+      else waiting.push(bytes.buffer);
+    },
+    gone() {
+      if (ch.readyState === "closed") return;
+      ch.readyState = "closed";
+      ch.onclose?.();
+    },
+  };
+  return ch;
+}

@@ -80,8 +80,9 @@ type tabCtr struct {
 	tp      *tabPod
 	spec    corev1.Container
 	kind    ctrKind
-	sidecar bool // an init container with restartPolicy Always
-	index   int  // in the VM (init.c), -1 before it is there
+	sidecar bool   // an init container with restartPolicy Always
+	target  string // of kubectl debug --target: a container whose processes it sees
+	index   int    // in the VM (init.c), -1 before it is there
 	ref     *corev1.ObjectReference
 
 	// under tp.mu
@@ -163,7 +164,7 @@ func (n *tabNode) newPod(pod *corev1.Pod) *tabPod {
 		tp.addCtr(c, ctrRegular)
 	}
 	for _, e := range pod.Spec.EphemeralContainers {
-		tp.addCtr(corev1.Container(e.EphemeralContainerCommon), ctrEphemeral)
+		tp.addEphemeral(e)
 	}
 	webllm := false
 	for _, c := range tp.ctrs {
@@ -195,6 +196,13 @@ func (tp *tabPod) addCtr(c corev1.Container, kind ctrKind) *tabCtr {
 	}
 	tp.ctrs = append(tp.ctrs, tc)
 	return tc
+}
+
+// addEphemeral adds a container of kubectl debug.
+func (tp *tabPod) addEphemeral(e corev1.EphemeralContainer) *tabCtr {
+	c := tp.addCtr(corev1.Container(e.EphemeralContainerCommon), ctrEphemeral)
+	c.target = e.TargetContainerName
+	return c
 }
 
 // container finds a container by name; "" is the first container.

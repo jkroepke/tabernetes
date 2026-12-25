@@ -113,7 +113,7 @@ that name.
   plane, but no container runtime. Limit of 8 pods per tab (kept on purpose).
 - **The VM is the pod sandbox** (2026-11-18): one VM per pod, and init
   (`wasmkernel/init/init.c`) starts and stops its containers on command of the
-  kubelet side (`start <n>`, `kill <n> <sig>`, `add <file>` on `/dev/hvc1`; it
+  kubelet side (`start <n>`, `kill <n> <sig>`, `add <n> <file>` on `/dev/hvc1`; it
   answers `started <n>`, `error <n> <msg>`, `exit <n> <code>`, `log <n>
   <base64>`, `fail <msg>`). `k8s/tabernetes/vm.go` (`drive`) runs init
   containers in order (a sidecar, restartPolicy Always, goes on once it
@@ -131,9 +131,23 @@ that name.
   Secrets and the token are read once while the images pull (`resolveConfig`,
   the worker waits for the `config` message); a change does not reach a
   running pod. kubectl debug adds two mounts to the running kernel
-  (`add` in `vmworker.js`). Not there:
-  `--target` process namespaces (all containers share one PID namespace
-  anyway), `subPathExpr`, volume updates, hostPath.
+  (`add` in `vmworker.js`). Not there: `subPathExpr`, volume updates,
+  hostPath.
+- **A PID namespace per container** (2026-12-25): init unshares it before the
+  fork of the entrypoint and goes back to its own, and the entrypoint makes a
+  mount namespace with its root as `/` and a new `/proc`. exec joins both
+  (`setns`), `kubectl debug --target` only the PID namespace, and
+  `shareProcessNamespace` and `hostPID` keep all in the one of init, as
+  before. `kill` signals only PID 1, like containerd: SIGTERM without a
+  handler does nothing, SIGKILL ends the namespace. The first pod did not get
+  slower (Node.js, nginx, start to HTTP, 5 alternating runs, medians 391 ->
+  365 ms, noise). The tests on the host have no rights for namespaces
+  (`init.test.mjs`); `containers.test.mjs` runs init on the real kernel.
+- **The runtime API** (`wasmkernel/api`, 2026-12-25): machines, containers, processes, volumes, TCP and
+  the image store, without Kubernetes; it is meant to become the library webtux, whose repository is on
+  hold (Joe). The worker of a pod uses it by function calls (`machine.mjs`); a page has the same over
+  messages (`index.mjs`). What is Kubernetes (pull policies, the AtomicWriter layout, probes, Services)
+  stays in `web/src` and `k8s/`. Rules and costs: "The runtime API" in `wasmkernel/README.md`.
 - **PersistentVolumes in OPFS** (`provision.go`, `web/src/volumes.js`,
   2026-11-27): the StorageClass `standard` (addons/storage.yaml, default,
   `WaitForFirstConsumer`) belongs to a provisioner in the control plane,
@@ -192,7 +206,7 @@ that name.
   once per tab and post it to the workers.
 - **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
   branch `tabernetes/<series>-wasm` (`tabernetes/7.4-wasm`), releases
-  `v7.4.0-tabernetes-wasm.2` with `kernel.tar.gz` (`vmlinux.wasm` and its
+  `v7.4.0-tabernetes-wasm.3` with `kernel.tar.gz` (`vmlinux.wasm` and its
   license), which `wasmkernel/Dockerfile` pins by checksum.
   Why: the tag of a release is the complete source of its binary (GPL-2.0;
   never delete one, also not those of the x86 kernel), and the changes are
@@ -229,6 +243,20 @@ that name.
   commit `6aa4f88`, no Renovate on purpose) for the network,
   `KubeletInUserNamespace`. Keep `VOLUME /var/lib/containerd`.
   A `--tmpfs` variant for containerd was discussed and not wanted.
+- **A real node in the tab** (`join --here`, `vmnode.js`, `nodeNetwork` in
+  `vmworker.js`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
+  a browser for educational purposes, slow is fine. The unmodified node image
+  runs like a pod (same worker, init and host code) on a second, larger
+  kernel (`arch/wasm/configs/node.config` in `jkroepke/linux`, 7.2 instead of
+  4.7 MB), so that the first pod does not pay for it. No WebRTC: the worker
+  claims 10.0.0.1:6443, connects to port 10250, and IP packets between nodes
+  go over a BroadcastChannel per cluster. Numbers and what does not fit:
+  `wasmkernel/README.md`, "A real node". Test:
+  `wasmkernel/test/browser/node.cjs`. The page cannot pull from ghcr.io (no
+  CORS), so the node image needs a mirror (the entry `ghcr.io` of `data-registry`). A
+  built-in of the terminal cannot run a command line with `exec` while it runs
+  in the shell of the shared worker (it waits forever), so the agent logs
+  "is Ready" and `join --here` waits for that.
 - **Paired nodes** (`join --keep`, 2026-11-12): signaling through an ntfy
   relay (`https://ntfy.sh` by default, it sends CORS), sealed with AES-GCM
   and a key per node, so a node on a server needs no open port and comes
@@ -243,14 +271,14 @@ that name.
   agent prints the kubeconfig on stdout and logs on stderr, on Joe's wish.
   Tested with a real kubectl v1.37.2 (get, create, auth whoami, after a
   reload).
-- **Persistence**: image layers in OPFS (`web/src/layers.js`: tar, index and
+- **Persistence**: image layers in OPFS (`wasmkernel/api/layers.mjs`: tar, index and
   the index for tabfs), cluster as an etcd snapshot in IndexedDB (`state.go`,
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB. `forget` deletes all
   of it.
 - **npm package** `@jkroepke/tabernetes` (`web/src/lib.js`, `web/npm`, 2026-12-24): `createCluster`
   with `exec`, `kubectl`, `get`, `apply`, `join`, `unjoin`, `reset` and `type`, hand-written types, the assets
   copied by the page (`tabernetes-assets`). It has the version of the
-  release (1.x), and its API is marked experimental (Joe). No default
+  release, and its API is marked experimental (Joe). No default
   registry mirror: library users bring their own (Joe). `index.js` of the
   blog calls `start` of `lib.js` with the `data-*` URLs. The globals
   (`globalThis.tabernetes*`) allow one cluster per page. `exec` runs
@@ -333,7 +361,7 @@ that name.
   of a `:latest` image asks the registry on every start); a manifest that an index chose for linux/arm64 downloads
   its layers while the config comes. The layers are not flushed (`flush()` is an fsync, ~80 ms per
   83 MB); `index()` checks the size of the tar instead. Without OPFS the layers unpack in the worker of the pod as before. They
-  are written in blocks of 1 MiB (`batched` in `layers.js`): the chunks of
+  are written in blocks of 1 MiB (`batched` in `layers.mjs`): the chunks of
   gunzip are 16 KiB in Firefox, where a write to OPFS costs ~0.5 ms whatever
   its size (the largest layer of nginx: 2343 -> 98 ms). Measured 2026-11-14 in headless Chromium (nginx, fresh profile,
   `kubectl run` 3 s after the prompt, 8 alternating rounds, medians), start
@@ -355,9 +383,9 @@ that name.
   retransmission). `kubectl
   port-forward`, `wget <pod IP>` and the kubelet (`exec`, port 60250) open
   TCP connections into the VM (`dial` in `vm.go`, `connect` in
-  `vmworker.js`). Pods reach pods, Services and the cluster DNS through Go
-  (next point); anything else goes out only as HTTP on port 80, through
-  `fetch()`. What cost:
+  `vmworker.js`). Pods reach each other directly and Services and the cluster
+  DNS with the help of Go (next point); anything else goes out only as HTTP
+  on port 80, through `fetch()`. What cost:
   the pod worker posted one message per TCP segment (1460 bytes) through
   the tab to the shared worker, and `wget <pod IP>` went through the
   port-forward of the apiserver (two TLS connections in Go, SPDY, a
@@ -376,18 +404,48 @@ that name.
   kubectl and apiserver in Go is now the cost), a small file 5-8 ms; an
   upload with `kubectl exec -i ... < file` 0.6 / 0.6 / 4.5-5.3 MB/s. The
   first pod (`kubectl run` -> Ready) unchanged. Not measured: nodes over
-  WebRTC (`tunnel.go`).
-- **Pod to pod, Services, cluster DNS** (`clusternet.go`, 2026-11-15): Go
-  plays kube-proxy and CoreDNS for the tab pods. The TCP/IP stack has hooks
-  for it (`claimTCP`, `resolveDNS`, `connect(port, from)`): the worker of the pod holds the SYN of a
-  connection to a pod IP or a ClusterIP (`clusterCIDRs` of the start
-  message) and posts `dial`; Go picks a ready endpoint at random, dials it
-  (another VM with the client pod IP as source, else the port-forward of
-  the apiserver; the endpoint `10.0.0.1` of the Service kubernetes is the
-  apiserver in the worker), and only then accepts the SYN, so a closed port
-  gives "connection refused" as it should. Both directions close on their
-  own (`vmConn.CloseWrite`, FIN), else `nc` with a request on stdin lost
-  the answer. A pod that reaches itself through its Service comes from the
+  WebRTC (`tunnel.go`). Since 2026-12-25 the kubelet side collects stdin
+  while init works on the frame before (`stdinPipe` in `vmexec.go`): one
+  frame of 32 KiB per round trip of ~2.4 ms left the shared worker idle for a
+  third of the time; 4.9 / 7.2 -> 8.6 / 11.1 MB/s (two alternating pairs of
+  pages). Now exec, attach and port-forward (10-17 MB/s) are limited by Go
+  in the shared worker: ChaCha20-Poly1305 of the two TLS connections (kubectl
+  to the apiserver, the apiserver to the kubelet of the tab) is ~40 % of it,
+  WebSocket, SPDY and the garbage collector are the rest.
+- **Large segments, but an MTU of 1500** (2026-12-25): the kernel takes a TCP
+  packet of 64 KiB on `eth0` with any MTU, so `tcpip.mjs` puts 44 segments
+  into one packet, like GRO. Host to pod in headless Chromium 328 -> 619
+  MB/s, an MTU of 65000 gives 650 MB/s. Joe decided for the MTU of 1500: `ip
+  addr` shows what a real network plugin has.
+  Numbers in `wasmkernel/README.md`.
+- **Pod to pod, Services, cluster DNS** (`clusternet.go`, 2026-11-15; from
+  worker to worker and with UDP since 2026-12-25): Go plays kube-proxy and
+  CoreDNS for the tab pods. The worker of a pod holds the first packet of a
+  TCP connection, a UDP flow or a ping to a pod IP or a ClusterIP
+  (`clusterCIDRs` of the start message; the hooks `claimTCP` and `claimFlow`
+  of the TCP/IP stack) and posts `dial`; Go picks a ready endpoint at random
+  and checks the policies (`route`). When that is another tab pod, it answers
+  `forward`: `vm.js` gives the two workers a MessagePort to each other
+  (`link`, once per pair of pods, also between two tabs), and the IP packets
+  go from kernel to kernel. `wasmkernel/host/flows.mjs` in the worker of the
+  client is the conntrack of a node: NAT of the Service address, one endpoint
+  per flow, UDP timeouts of 30 and 120 s, ICMP errors with the address that
+  the client knows. Until then Go carried the bytes of every connection: two
+  TCP connections that ended in JavaScript, four messages per piece, and all
+  of it waited while the shared worker was busy. Anything that is no tab pod
+  still goes that way, TCP only: a pod on a joined node (the port-forward of
+  the apiserver), and `10.0.0.1`, the endpoint of the Service kubernetes: the
+  apiserver in the worker. There Go dials first and accepts the SYN then, so
+  a closed port gives "connection refused" as it should, and both directions
+  close on their own (`vmConn.CloseWrite`, FIN), else `nc` with a request on
+  stdin lost the answer. As kube-proxy in iptables mode: a Service without a
+  ready endpoint is an ICMP "port unreachable", a ping of a ClusterIP gets no
+  answer; as nftables mode: so is a port that the Service does not have. When a
+  Service with UDP or its endpoints change, Go sends `recheck`, and each flow
+  asks again; it stays with an endpoint that still serves, as kube-proxy
+  deletes only the conntrack entries of the others. Several pods of the host
+  network share the IP of the node, so a flow belongs to a link, not to an IP.
+  A pod that reaches itself through its Service comes from the
   gateway (Linux drops packets from its own address, kube-proxy
   masquerades hairpin traffic). DNS: every query of a pod goes to Go, from
   informers of Services and EndpointSlices that start on the first use (a
@@ -400,16 +458,28 @@ that name.
   address that was asked (`10.96.0.10`): glibc and musl drop others.
   Busybox `nslookup kubernetes.default` fails as in every cluster (busybox
   does not use the search list for names with a dot); `wget` and other
-  programs do. Headless Chromium, nginx:alpine and busybox, 4 MiB through a
-  Service: same tab and across two tabs 0.20 s (~20 MB/s), a small request
-  ~11-15 ms including the start of wget. Not there: UDP between pods,
-  NodePorts, `sessionAffinity`, pods on joined nodes reaching tab pods.
-- **NetworkPolicy** (`netpol.go`, 2026-11-27): Go sees every TCP connection
-  and DNS query of a tab pod, so it checks the policies there, at the dial
+  programs do. A DNS query to the IP of another pod or Service is plain UDP,
+  so a CoreDNS pod works. Headless Chromium, nginx:alpine and busybox, 32 MiB
+  through a Service, two alternating pairs of pages, medians of 3 rounds,
+  through Go -> from worker to worker: same tab 49 / 66 -> 305 / 373 MB/s,
+  two tabs 58 / 82 -> 152 / 197 MB/s, a small request including the start of
+  wget 14.5 / 10.5 -> 10.5 / 9 ms, in two tabs 17.5 / 13 -> 13 / 10.5 ms. UDP
+  round trip 0.2-0.3 ms, two tabs 0.65 ms. Firefox 134 and 129 MB/s. The first
+  pod did not change (`firstpod.cjs`, 8 alternating rounds): fresh visitor
+  3032 -> 2930 ms, return visit 1306 -> 1298 ms. Not there: NodePorts,
+  `sessionAffinity`, UDP to pods on joined nodes, pods on joined nodes
+  reaching tab pods. For both, the agent would need a TUN device for the pod
+  networks of the tabs and a data channel that carries IP packets: the link
+  of a pod worker to a node. The tunnel of today is one byte stream per
+  connection, for the API and the kubelet (`tunnel.go`).
+- **NetworkPolicy** (`netpol.go`, 2026-11-27): Go decides about every TCP
+  connection, UDP flow and ping of a tab pod and sees its DNS queries, so it
+  checks the policies there, at the dial
   (after the Service picked an endpoint, like after the DNAT of kube-proxy).
-  A denied connection is dropped (`drop` in `vmworker.js` forgets the held
-  SYN, so the retransmission is checked again and a new policy works on the
-  next try), not reset: the client times out as with Calico or Cilium. DNS
+  A denied packet is dropped (`drop` in `vmworker.js` forgets the held
+  one, so the retransmission is checked again and a new policy works on the
+  next try), not refused: the client times out as with Calico or Cilium. An
+  open connection or flow stays, as with conntrack. DNS
   is checked as UDP 53 to the pods of kube-dns, or, without them (CoreDNS
   runs on joined nodes only), to a pod with the labels of the selector of
   the Service. HTTP to names outside the cluster goes through
@@ -616,7 +686,7 @@ that name.
   `Content-Length` is useless for progress; the page gets the exact size from
   the shortcode). Hence the binary is shipped as 32 MiB zstd frames and
   decoded in workers with zstddec (zstd in Wasm, 2.5x faster than fzstd,
-  which `layers.js` still uses for streamed layers); Chromium's
+  which `layers.mjs` still uses for streamed layers); Chromium's
   `DecompressionStream` has no zstd. ghcr.io answers the CORS preflight with 405, so OCI artifacts are no
   option for the binary either.
 - The blog's CSP adds `'wasm-unsafe-eval'` only on pages with the shortcode.

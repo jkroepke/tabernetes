@@ -23,6 +23,7 @@ export const assetFiles = Object.freeze({
   vmKernel: "vm/vmlinux.wasm",
   vmCPU: "vm/a64-cpu.wasm",
   vmInit: "vm/init",
+  vmNodeKernel: "vm/node/vmlinux.wasm",
   css: "xterm.css",
   proxyWorker: "proxy-sw.js",
 });
@@ -68,9 +69,9 @@ export function start(element, options, url, size = 0) {
   }
   // What the node of this tab runs. llm: language models with WebGPU
   // (k8s/tabernetes/webllm.go). Every other image runs as a container on a
-  // Linux kernel in WebAssembly (podvm.js, k8s/tabernetes/vm.go), with the
-  // image from a mirror of Docker Hub that sends CORS headers. Without a
-  // mirror, a pod on a tab node fails to pull its image (vmworker.js).
+  // Linux kernel in WebAssembly (vmworker.js, k8s/tabernetes/vm.go), with the
+  // image from a mirror of its registry that sends CORS headers. Without a
+  // mirror, a pod on a tab node fails to pull an image of Docker Hub.
   const vm = options.pods !== false && url("vmWorker");
   const pods = {
     gpu: url("gpuWorker"),
@@ -114,6 +115,9 @@ export function start(element, options, url, size = 0) {
       relay: options.relay || undefined,
       status: status && nodes,
       cluster,
+      // join --here: a node in this tab
+      vm: pods.vm && { ...pods.vm, kernelURL: url("vmNodeKernel") },
+      registry: options.registry || undefined,
     });
     const t = await startTerminal(element, {
       cluster,
@@ -137,12 +141,22 @@ export function start(element, options, url, size = 0) {
     t.nodes = nodesOf.api;
     return t;
   };
+  let node; // the one of the option node: Promise<{name, ready}>
   const run = () => {
+    node = undefined;
     current = boot().catch((e) => {
       element.textContent = "Tabernetes failed to start: " + e;
       console.error(e);
       throw e;
     });
+    if (options.node) {
+      node = current.then((t) => {
+        if (!t.capture) throw new Error("the cluster did not start");
+        return t.nodes.join({ here: true });
+      });
+      // the cluster runs without it, and the page may never ask for it
+      node.catch((e) => console.warn("tabernetes: the node in this tab:", e));
+    }
     return current;
   };
   const ready = run();
@@ -163,6 +177,7 @@ export function start(element, options, url, size = 0) {
   return {
     ready: ready.then(() => {}),
     get terminal() { return globalThis.tabernetesTerminal?.term; },
+    get node() { return node; },
     exec,
     kubectl: (...args) => exec(["kubectl", ...args.map(quote)].join(" ")),
     async apply(manifest) {
@@ -182,7 +197,8 @@ export function start(element, options, url, size = 0) {
     },
     // join prepares a docker node, like the command join: the page shows
     // command, and hands the line that the node prints to accept. With keep
-    // the node answers through the relay (join --keep).
+    // the node answers through the relay (join --keep). With here the node runs
+    // in this tab (join --here) and needs neither.
     async join(opts) {
       const t = await up();
       return t.nodes.join(opts, async (name) => {

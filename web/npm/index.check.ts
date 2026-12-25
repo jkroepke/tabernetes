@@ -26,7 +26,18 @@ export async function join(line: string): Promise<void> {
   await cluster.unjoin(node.name);
 }
 
+export async function local(): Promise<string> {
+  const node = await cluster.join({ here: true, log: (text) => console.log(text) });
+  await node.ready;
+  await (await cluster.node)?.ready;
+  return node.name;
+}
+
+createCluster(document.body, { node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
+
 // @ts-expect-error: assets, not asset
 createCluster(document.body, { asset: "/tabernetes/" });
+// @ts-expect-error: a node in the tab is not paired
+cluster.join({ here: true, keep: true });
 // @ts-expect-error: keep, not kept
 cluster.join({ kept: true });
