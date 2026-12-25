@@ -558,8 +558,8 @@ with virtio-net in v86: no large receive).
 
 ## More than one CPU (prototype, 2026-12-25)
 
-A pod has one CPU. Two ways to give it 2 or 4 were built and measured, and neither is in the
-build. Both need one shared memory for several workers.
+A pod has one CPU. Two ways to give it 2 or 4 were built and measured, and both are off: no
+pod of tabernetes uses them. Both need one shared memory for several workers.
 
 - **A: only user code runs on several CPUs** (`CONFIG_WASM_USER_CPUS`, `host/cpuworker.mjs`,
   `cpu/src/smp.rs`). Linux stays on one CPU. A task that computes for a while runs its user code
@@ -573,6 +573,23 @@ build. Both need one shared memory for several workers.
 Both use an emulator per CPU that is linked for its own 16 MiB (`cpu/build-smp.sh`) and passes
 flushes of translations and code to the others (`cpu/src/smp.rs`), and both pass a stress test
 (atomics, mutexes, message passing, map/unmap, fork, mprotect, signals, code changes).
+
+Headless Chrome 159 (`test/browser/index.html`), a new browser per run, medians of 8 (nginx) or
+4 runs: wall time / CPU time of all processes of the browser in seconds. "main" is the build
+without the prototype, "one CPU" the same kernel with the changed emulator and host.
+
+| Mac | workload | main | one CPU | B, 2 CPUs | B, 4 CPUs |
+| --- | --- | --- | --- | --- | --- |
+| M1 | nginx, first pod | 0.195 / 2.9 | 0.194 / 2.9 | 0.241 / 3.1 | 0.285 / 3.5 |
+| M1 | Python, imports | 2.51 / 10.1 | 2.51 / 10.1 | 2.48 / 10.0 | 2.52 / 10.2 |
+| M1 | four shell loops | 3.97 / 6.8 | 3.96 / 6.7 | 2.41 / 7.8 | 1.51 / 8.7 |
+| M1 | Python, Pool(4) | 7.79 / 15.4 | 8.01 / 15.9 | 5.83 / 16.8 | 4.64 / 18.1 |
+| M1 | Java (Main.java) | 9.31 / 19.0 | 9.55 / 19.3 | 7.08 / 26.0 | 7.43 / 35.8 |
+| M4 | nginx, first pod | 0.133 / 2.1 | 0.132 / 2.1 | 0.167 / 2.3 | 0.190 / 2.6 |
+| M4 | Python, imports | 1.56 / 6.6 | 1.55 / 6.6 | 1.60 / 6.7 | 1.63 / 6.8 |
+| M4 | four shell loops | 2.70 / 4.7 | 2.63 / 4.7 | 1.45 / 4.4 | 0.88 / 5.2 |
+| M4 | Python, Pool(4) | 5.29 / 10.4 | 5.29 / 10.4 | 3.59 / 10.6 | 2.87 / 11.4 |
+| M4 | Java (Main.java) | 6.27 / 12.9 | 6.28 / 12.9 | 3.81 / 14.7 | 4.12 / 20.9 |
 
 Wall time / CPU time of the process in seconds, Node.js 24, cloud machine with 4 cores,
 medians (nginx, node and npm 5 rounds, postgres, python and shell 3, Java 2, go 1):
@@ -588,14 +605,12 @@ medians (nginx, node and npm 5 rounds, postgres, python and shell 3, Java 2, go 
 | node, first answer | 0.68 / 1.5 | - | 0.73 / 2.0 | 0.70 / 1.6 | 0.76 / 1.9 | 0.83 / 2.3 |
 | nginx, first answer | 0.25 / 0.8 | - | 0.28 / 1.2 | 0.26 / 0.9 | 0.34 / 1.2 | 0.42 / 1.7 |
 
-- Programs with several busy threads or processes gain up to 2.8x. The start of nginx, Node.js
+- Programs with several busy threads or processes gain up to 3.1x. The start of nginx, Node.js
   or PostgreSQL is one thread after the other: with B it gets slower, because every CPU starts
   with cold code.
 - More CPUs cost CPU time: each compiles its own JIT modules, and V8 compiles each of them.
   With 4 CPUs on 4 cores that takes the cores away from the pod (Java, go).
 - B on one CPU costs -1 to +8 % against the kernel of today (atomic operations, locks).
-- B runs in headless Chromium 159 (isolated page, incognito): four shell loops 6.0 / 3.2 / 2.5 s
-  with 1 / 2 / 4 CPUs, the first nginx pod 491 / 665 / 778 ms (2 runs).
 
 What the page needs, tried in Chromium 159: without cross-origin isolation a shared
 `WebAssembly.Memory` can be made, but `postMessage` to a worker throws `DataCloneError`.
