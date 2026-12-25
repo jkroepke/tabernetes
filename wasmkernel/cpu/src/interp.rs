@@ -2616,6 +2616,9 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
             }
             handler(decode(*(ip as *const u32)) as u16)(xp, ip, acc, nzcv, d)
         } else {
+            // a module left this instruction, which is no entry, to the interpreter: the
+            // next entry is one for a module again, and no reason for one more entry
+            SKIP_JIT = false;
             hot(xp, ip, acc, nzcv, d)
         };
         loop {
