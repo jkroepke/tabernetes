@@ -278,7 +278,7 @@ that name.
 - **npm package** `@jkroepke/tabernetes` (`web/src/lib.js`, `web/npm`, 2026-12-24): `createCluster`
   with `exec`, `kubectl`, `get`, `apply`, `join`, `unjoin`, `reset` and `type`, hand-written types, the assets
   copied by the page (`tabernetes-assets`). It has the version of the
-  release (1.x), and its API is marked experimental (Joe). No default
+  release, and its API is marked experimental (Joe). No default
   registry mirror: library users bring their own (Joe). `index.js` of the
   blog calls `start` of `lib.js` with the `data-*` URLs. The globals
   (`globalThis.tabernetes*`) allow one cluster per page. `exec` runs
