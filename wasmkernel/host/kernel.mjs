@@ -230,7 +230,7 @@ export async function boot(o) {
   }
 
   // --- the other CPUs of a kernel with CONFIG_SMP ---
-  const calls = new SharedArrayBuffer(4096);
+  const calls = o.smp?.kernel ? new SharedArrayBuffer(4096) : undefined;
   let callFlag = 0;
   const importNames = WebAssembly.Module.imports(kernelModule).filter((i) => i.module === "host").map((i) => i.name);
   if (o.smp?.kernel) {
