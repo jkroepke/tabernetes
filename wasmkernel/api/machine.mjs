@@ -94,7 +94,7 @@ class Container {
     const o = this.options;
     return {
       name: o.name, root: this.root, ...program(o.image.config, o), console: !!o.console, stream: this.streams,
-      stdin: !!o.stdin, stdinOnce: this.streams || !!o.stdinOnce, tty: !!o.tty,
+      stdin: !!o.stdin, stdinOnce: this.streams || !!o.stdinOnce, tty: !!o.tty, target: o.target,
       mounts: (o.mounts ?? []).map((m) => {
         const sub = (m.subPath ?? "").split("/").filter((p) => p && p !== ".");
         if (sub.includes("..")) throw new Error(`the subPath of ${m.path} must not have ..`);
@@ -217,6 +217,8 @@ export class Machine {
    *   /etc/resolv.conf are made when they are not in it
    * @param {Object<string, object>} [o.volumes] name -> VolumeSpec (index.d.mts); a volume with a
    *   store has it as an object here: {open(name), save(volume, entries)}
+   * @param {boolean} [o.sharePID] the containers see the processes of each other, and PID 1 is the
+   *   init of the machine; without it, each has a PID namespace of its own
    * @param {number} [o.storage] bytes that df shows as the size of the root file system
    */
   configure({ ip, gateway, volumes, ...rest }) {
@@ -236,14 +238,16 @@ export class Machine {
    *   the lowest layer first; index and blob as openIndex and openData of layers.mjs return them
    * @param {boolean} [o.console] its output is the console of the machine, with the messages of
    *   the kernel (one container at most)
+   * @param {number} [o.index] its number, when the caller counts containers that never came here
+   * @param {number} [o.target] the number of a container whose processes it sees (kubectl debug)
    * @param {(bytes: Uint8Array) => void} [o.onOutput] gets its stdout and stderr, which never wait
    *   for a reader (a log). With console, the output is at onConsole of the machine
    * @param {() => void} [o.onStart]
    * @param {(code: number, message: string) => void} [o.onExit] message: why it did not start
    */
   create(o) {
-    const c = new Container(this, this.containers.length, o);
-    this.containers.push(c);
+    const c = new Container(this, o.index ?? this.containers.length, o);
+    this.containers[c.index] = c;
     if (this.state === "going" || this.state === "running") this.#add(c);
     return c;
   }
@@ -281,8 +285,8 @@ export class Machine {
 
   #go() {
     this.state = "going";
-    const { hostname } = this.settings, ip = this.network.ip.join("."), gateway = this.network.gateway.join(".");
-    const conf = { hostname, ip, gateway, start: this.first.map((c) => String(c.index)), tmpfs: [], fs: [], containers: [] };
+    const { hostname, sharePID = false } = this.settings, ip = this.network.ip.join("."), gateway = this.network.gateway.join(".");
+    const conf = { hostname, ip, gateway, sharePID, start: this.first.map((c) => String(c.index)), tmpfs: [], fs: [], containers: [] };
     const files = new Map(), { containers, mounts } = this, alone = containers.length === 1;
     mounts.length = 1;
     if (!alone) {
@@ -361,7 +365,7 @@ export class Machine {
     this.mounts.push(this.#layers(c), [filesIndex(new Map([["ctr.json", file(JSON.stringify(c.config()))]]))]);
     this.command(`mount index=${at} ${c.root}`);
     this.command(`mount index=${at + 1} /${ADD}/${c.index}`);
-    this.command(`add /${ADD}/${c.index}/ctr.json`);
+    this.command(`add ${c.index} /${ADD}/${c.index}/ctr.json`);
   }
 
   // ---- the line to init ----

@@ -82,7 +82,7 @@ export function serve(options = {}) {
         const how = typeof own === "function" ? own : own ?? (route < 0 ? "drop" : await ask({ event: "dial", route, to }));
         if (typeof how === "function") how(conn);
         else if (how instanceof MessagePort) join(conn, how);
-        else if (how === "drop") net.forget(conn);
+        else if (how === "drop") conn.drop();
         else conn.reset();
       });
       return true;
@@ -102,14 +102,14 @@ export function serve(options = {}) {
       // after the boot of the machine: it is the one that somebody waits for
       if (warm) warming = exercise(modules, memory);
     },
-    async configure({ hostname, files, storage, volumes, network: n }) {
+    async configure({ hostname, files, storage, sharePID, volumes, network: n }) {
       const vols = {};
       for (const [name, v] of Object.entries(volumes ?? {})) {
         const store = v.store && options.volumes?.[v.store];
         if (v.store && !store) throw new Error(`the worker has no volume store ${v.store}`);
         vols[name] = store ? { ...v, store } : v;
       }
-      machine.configure({ hostname, files, storage, volumes: vols });
+      machine.configure({ hostname, files, storage, sharePID, volumes: vols });
       if (n) network(n);
       await machine.openVolumes();
     },

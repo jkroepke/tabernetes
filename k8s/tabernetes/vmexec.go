@@ -88,22 +88,27 @@ func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach bool, cmd []string
 	}
 	stdinAck := make(chan struct{}, 1)
 	if in != nil {
+		p := newStdinPipe()
+		go p.fill(in)
 		go func() {
-			buf := make([]byte, 32<<10)
+			<-ctx.Done()
+			p.close()
+		}()
+		go func() {
+			var buf []byte
 			for {
-				n, err := in.Read(buf)
-				if n > 0 && send(vmStdin, buf[:n]) != nil {
+				b, ok := p.take(buf)
+				if !ok {
+					send(vmClose, nil)
 					return
 				}
-				if n > 0 {
-					select {
-					case <-stdinAck:
-					case <-ctx.Done():
-						return
-					}
+				if send(vmStdin, b) != nil {
+					return
 				}
-				if err != nil {
-					send(vmClose, nil)
+				buf = b
+				select {
+				case <-stdinAck:
+				case <-ctx.Done():
 					return
 				}
 			}
@@ -170,6 +175,68 @@ func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach bool, cmd []string
 			return fmt.Errorf("failed to exec in container: failed to start exec %q: OCI runtime exec failed: exec failed: unable to start container process: %s: unknown", execID(), b)
 		}
 	}
+}
+
+// stdinPipe collects stdin while the VM works on the frame before: kubectl
+// sends pieces of at most 32 KiB, and the way to the VM and back takes ~2 ms.
+type stdinPipe struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+	b    []byte
+	done bool
+}
+
+// stdinFrame is the size of a frame at most (MAX_FRAME of init is 1 MiB).
+const stdinFrame = 256 << 10
+
+func newStdinPipe() *stdinPipe {
+	p := &stdinPipe{}
+	p.cond = sync.NewCond(&p.mu)
+	return p
+}
+
+// fill reads in until it ends.
+func (p *stdinPipe) fill(in io.Reader) {
+	defer p.close()
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := in.Read(buf)
+		p.mu.Lock()
+		for len(p.b)+n > stdinFrame && !p.done {
+			p.cond.Wait()
+		}
+		p.b = append(p.b, buf[:n]...)
+		done := p.done
+		p.cond.Broadcast()
+		p.mu.Unlock()
+		if err != nil || done {
+			return
+		}
+	}
+}
+
+func (p *stdinPipe) close() {
+	p.mu.Lock()
+	p.done = true
+	p.cond.Broadcast()
+	p.mu.Unlock()
+}
+
+// take returns what is there, at least one byte, or false at the end. It
+// takes the buffer of the call before for what comes next.
+func (p *stdinPipe) take(buf []byte) ([]byte, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for len(p.b) == 0 {
+		if p.done {
+			return nil, false
+		}
+		p.cond.Wait()
+	}
+	b := p.b
+	p.b = buf[:0]
+	p.cond.Broadcast()
+	return b, true
 }
 
 func execID() string {

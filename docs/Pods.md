@@ -140,7 +140,14 @@ environment, working directory and user of its image and the pod.
 
 A pod with one container has its image as `/`. With more (init containers,
 sidecars, `kubectl debug`), each image is a root of its own under
-`/.tabernetes/c/<n>`, and init starts the processes there with `chroot`.
+`/.tabernetes/c/<n>`, and init starts the processes there.
+
+Each container has its own PID namespace, as on a node: its program is PID 1, `ps`
+shows only its own processes, and when it ends, all of them end. A signal that
+PID 1 has no handler for does nothing, except `SIGKILL`. With
+`shareProcessNamespace: true` the containers see each other, and
+`kubectl debug --target=<container>` starts in the PID namespace of that
+container.
 
 The console (`/dev/hvc0`) is the log of the first container. On a second line
 (`/dev/hvc1`), init tells the kubelet `started <n>`, `exit <n> <code>`, the log

@@ -97,3 +97,23 @@ Access-Control-Max-Age: 86400
 ```
 
 `*` as the allowed headers does not cover `Authorization`.
+
+## From 1.x to 2.0
+
+The pods run on a Linux kernel of our own that is compiled to WebAssembly, no
+longer in v86. This came with v1.30.0 and should have been 2.0.0 then. If you
+come from v1.29 or earlier:
+
+- **Images**: pods run `linux/arm64` images, no longer `linux/386` ones. Your
+  mirror must have the `linux/arm64` variants. The images that a browser stored
+  before are pulled again.
+- **Browsers**: pods need Chrome 137, Firefox 153 or Safari 27, or newer. In an
+  older browser the cluster and `kubectl` work, and its pods do not start.
+- **Files**: `v86.wasm`, `vm/vmlinux`, `jit.bin` and `vmstate.bin` are gone. Serve
+  `vm/vmlinux.wasm`, `vm/a64-cpu.wasm`, `vm/init` and, for `join --here`,
+  `vm/node/vmlinux.wasm`.
+- **Attributes**: `data-vm-wasm`, `data-vm-jit` and `data-vm-state` are gone,
+  `data-vm-cpu` is new and required for pods, and `data-vm-kernel` is the URL of
+  `vm/vmlinux.wasm`.
+- **npm package**: `files` has no `vmWasm`, `vmJit` and `vmState` anymore, and
+  `vmCPU` is new. If you copy the assets with `tabernetes-assets`, run it again.

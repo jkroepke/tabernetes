@@ -64,6 +64,8 @@ export interface MachineOptions {
   volumes?: Record<string, VolumeSpec>;
   /** The size of the root file system that df shows, in bytes. */
   storage?: number;
+  /** The containers see the processes of each other. Without it, the program of each is PID 1. */
+  sharePID?: boolean;
 }
 
 export type FileSpec =

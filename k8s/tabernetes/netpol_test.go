@@ -144,3 +144,38 @@ func TestNetworkPolicy(t *testing.T) {
 		t.Error("TCP 53 with a rule for UDP: allowed")
 	}
 }
+
+func TestNetworkPolicyProtocols(t *testing.T) {
+	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
+	syslog := testPod("default", "syslog", "10.244.0.2", map[string]string{"app": "syslog"}, corev1.ContainerPort{Name: "in", ContainerPort: 514, Protocol: udp})
+	client := testPod("default", "client", "10.244.0.3", nil)
+	ingress := func(ports ...networkingv1.NetworkPolicyPort) *networkingv1.NetworkPolicy {
+		return policy("default", "p", map[string]string{"app": "syslog"}, networkingv1.NetworkPolicySpec{Ingress: []networkingv1.NetworkPolicyIngressRule{{Ports: ports}}})
+	}
+	port := func(proto corev1.Protocol, p intstr.IntOrString) networkingv1.NetworkPolicyPort {
+		if proto == "" {
+			return networkingv1.NetworkPolicyPort{Port: &p}
+		}
+		return networkingv1.NetworkPolicyPort{Protocol: &proto, Port: &p}
+	}
+	for _, c := range []struct {
+		name  string
+		pol   *networkingv1.NetworkPolicy
+		proto corev1.Protocol
+		port  int
+		want  bool
+	}{
+		{"UDP by number", ingress(port(udp, intstr.FromInt32(514))), udp, 514, true},
+		{"UDP by name", ingress(port(udp, intstr.FromString("in"))), udp, 514, true},
+		{"another UDP port", ingress(port(udp, intstr.FromInt32(514))), udp, 515, false},
+		{"TCP on a UDP rule", ingress(port(udp, intstr.FromInt32(514))), tcp, 514, false},
+		{"UDP on a rule without a protocol, which is TCP", ingress(port("", intstr.FromInt32(514))), udp, 514, false},
+		{"all UDP ports", ingress(networkingv1.NetworkPolicyPort{Protocol: &udp}), udp, 9999, true},
+		{"a ping on a rule with ports", ingress(networkingv1.NetworkPolicyPort{Protocol: &udp}), protocolICMP, 77, false},
+		{"a ping on a rule without ports", ingress(), protocolICMP, 77, true},
+	} {
+		if got := npAllowed(testNPView{pols: []*networkingv1.NetworkPolicy{c.pol}}, client, syslog, c.proto, c.port); got != c.want {
+			t.Errorf("%s: allowed = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

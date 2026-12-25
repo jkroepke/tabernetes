@@ -13,17 +13,21 @@
 // The VM is the sandbox of the pod, and init is what containerd and runc are
 // for its containers. A pod with one container has the image as its root; a
 // pod with more (init containers, sidecars, kubectl debug) has the image of
-// each in /.tabernetes/c/<n>, and its processes run there (chroot), with
-// /proc, /sys and the /dev of the pod. They share the network, the IPC and
-// the processes of the pod, as with shareProcessNamespace. The volumes of the
-// pod are in /.tabernetes/v/<name>, and init binds them into the containers.
+// each in /.tabernetes/c/<n>, and its processes run there, with /proc, /sys
+// and the /dev of the pod. They share the network and the IPC of the pod.
+// Each container has a PID namespace of its own, where its entrypoint is
+// PID 1, and a mount namespace with the /proc for it. With
+// shareProcessNamespace they have the processes of the pod in common, and
+// init is PID 1. The volumes of the pod are in /.tabernetes/v/<name>, and
+// init binds them into the containers.
 // The page puts /etc/hosts and /etc/resolv.conf into each root, as the
 // kubelet does.
 //
 // The page starts and stops the containers with lines on the control line:
 //   start <n>          start container n (again, after it exited)
-//   kill <n> <signal>  signal the processes of container n
-//   add <path>         add a container from a JSON file (kubectl debug)
+//   kill <n> <signal>  signal the entrypoint of container n (SIGKILL ends
+//                      all of its processes)
+//   add <n> <path>     add container n from a JSON file (kubectl debug)
 // init answers:
 //   started <n>        the entrypoint of container n runs
 //   error <n> <msg>    it did not start (before "exit <n> 128")
@@ -50,6 +54,7 @@
 #include <net/route.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -622,8 +627,10 @@ typedef struct {
   int stream; // its output goes only to the session that started it, which it waits for
   mount_t *mounts;
   int nmounts;
+  int target; // kubectl debug --target: use the processes of this container, or -1
   // while it runs
   int prepared; // its mounts are there
+  int pidns, mntns; // its namespaces, or -1: the ones of init
   proc_t proc;
   int started, exited, code, stdin_closed, reported;
   int64_t exit_at;
@@ -650,6 +657,7 @@ typedef struct {
   int ntmpfs;
   fs_t *fs;
   int nfs;
+  int share_pid; // shareProcessNamespace: no PID namespaces
 } pod_t;
 
 static pod_t pod;
@@ -699,6 +707,7 @@ static void ctr_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "stdinOnce")) c->stdin_once = js_bool(j);
   else if (!strcmp(k, "tty")) c->tty = js_bool(j);
   else if (!strcmp(k, "console")) c->console = js_bool(j);
+  else if (!strcmp(k, "target")) c->target = js_number(j);
   else if (!strcmp(k, "stream")) c->stream = js_bool(j);
   else if (!strcmp(k, "mounts")) js_array(j, mount_item, c);
   else js_skip(j);
@@ -707,6 +716,7 @@ static void ctr_field(json_t *j, const char *k, void *arg) {
 static ctr_t *ctr_new(void) {
   ctr_t *c = xmalloc(sizeof(*c));
   memset(c, 0, sizeof(*c));
+  c->target = c->pidns = c->mntns = -1;
   c->proc.stdin_fd = c->proc.pty = c->proc.out[0] = c->proc.out[1] = -1;
   return c;
 }
@@ -763,6 +773,7 @@ static void pod_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "start")) js_strings(j, &p->start);
   else if (!strcmp(k, "tmpfs")) js_array(j, tmpfs_item, p);
   else if (!strcmp(k, "fs")) js_array(j, fs_item, p);
+  else if (!strcmp(k, "sharePID")) p->share_pid = js_bool(j);
   else js_skip(j);
 }
 
@@ -777,8 +788,9 @@ static int load_config(const char *path) {
   return 0;
 }
 
-// load_container adds the container in the file path (kubectl debug).
-static int load_container(const char *path) {
+// load_container adds the container i in the file path (kubectl debug). One
+// before it may still pull its image, or never get it.
+static int load_container(int i, const char *path) {
   size_t n;
   char *s = read_file(path, &n);
   if (!s) return fail("open %s: %s", path, errtext(errno));
@@ -787,17 +799,84 @@ static int load_container(const char *path) {
   int rc = js_object(&j, ctr_field, c);
   free(s);
   if (rc < 0) return fail("%s: invalid JSON", path);
-  ctr_add(c);
+  while (nctrs <= i) ctr_add(ctr_new());
+  if (!c->root || !*c->root) c->root = "/";
+  free(ctrs[i]);
+  ctrs[i] = c;
   return 0;
 }
 
 static int is_root(const ctr_t *c) { return !strcmp(c->root, "/"); }
 
-// proc_start starts argv in the container c: in its root, as its user, in its
-// working directory, in a session of its own, with a tty or with pipes. The
-// child looks up the user and the program itself, in the root of the
-// container: absolute symlinks of the image point into it there.
-static int proc_start(proc_t *p, ctr_t *c, char **argv, int tty, int with_stdin, int rows, int cols) {
+// ---- namespaces ----
+
+// The tests on the host have no rights to make namespaces.
+static int isolated(void) { return !test_config && !pod.share_pid; }
+
+static int own_pidns = -1; // of init
+
+// ctr_running: the entrypoint of c runs, so its PID namespace takes processes.
+static int ctr_running(const ctr_t *c) { return c->started && !c->exited && !c->proc.done; }
+
+// pidns_enter puts the next child of init into a PID namespace: the one of c
+// for kubectl exec, the one of the target of kubectl debug, or a new one, where
+// the child is PID 1. init itself stays where it is.
+static int pidns_enter(ctr_t *c, int exec) {
+  if (!isolated()) return 0;
+  if (own_pidns < 0 && (own_pidns = open("/proc/self/ns/pid", O_RDONLY | O_CLOEXEC)) < 0) return fail("open /proc/self/ns/pid: %s", errtext(errno));
+  int ns = c->pidns;
+  if (!exec && c->target >= 0) {
+    if (c->target >= nctrs || !ctr_running(ctrs[c->target])) return fail("target container is not running");
+    ns = ctrs[c->target]->pidns;
+  }
+  int rc = exec || c->target >= 0 ? setns(ns, CLONE_NEWPID) : unshare(CLONE_NEWPID);
+  return rc < 0 ? fail("PID namespace: %s", errtext(errno)) : 0;
+}
+
+static void pidns_leave(void) {
+  if (isolated()) (void)setns(own_pidns, CLONE_NEWPID);
+}
+
+// ctr_kill signals the container c as containerd does: its entrypoint gets the
+// signal, and as PID 1 it ignores what it has no handler for. SIGKILL ends the
+// PID namespace with it. Without one, the signal goes to its process group.
+static void ctr_kill(ctr_t *c, int sig) {
+  if (ctr_running(c)) kill(isolated() && c->target < 0 ? c->proc.pid : -c->proc.pid, sig);
+}
+
+// mntns_enter puts the child into the root of c. The entrypoint makes a mount
+// namespace from the one of init, with the root of the container as / and a
+// /proc of its PID namespace; kubectl exec joins that one. Returns an errno.
+static int mntns_enter(ctr_t *c, int exec) {
+  if (!isolated()) return !is_root(c) && (chroot(c->root) < 0 || chdir("/") < 0) ? errno : 0;
+  if (exec) return setns(c->mntns, CLONE_NEWNS) < 0 || chdir("/") < 0 ? errno : 0;
+  if (unshare(CLONE_NEWNS) < 0) return errno;
+  if (!is_root(c) && (chdir(c->root) < 0 || mount(".", "/", NULL, MS_MOVE, NULL) < 0 || chroot(".") < 0 || chdir("/") < 0)) return errno;
+  if (umount2("/proc", MNT_DETACH) < 0 || mount("proc", "/proc", "proc", 0, NULL) < 0) return errno;
+  return 0;
+}
+
+// ns_open keeps the namespaces of c, whose entrypoint is pid, for kubectl exec.
+static void ns_open(ctr_t *c, pid_t pid) {
+  char path[64];
+  snprintf(path, sizeof(path), "/proc/%d/ns/pid", pid);
+  c->pidns = open(path, O_RDONLY | O_CLOEXEC);
+  snprintf(path, sizeof(path), "/proc/%d/ns/mnt", pid);
+  c->mntns = open(path, O_RDONLY | O_CLOEXEC);
+}
+
+static void ns_close(ctr_t *c) {
+  if (c->pidns >= 0) close(c->pidns);
+  if (c->mntns >= 0) close(c->mntns);
+  c->pidns = c->mntns = -1;
+}
+
+// proc_start starts argv in the container c: as its entrypoint, or beside it
+// (exec), in its namespaces and root, as its user, in its working directory,
+// in a session of its own, with a tty or with pipes. The child looks up the
+// user and the program itself, in the root of the container: absolute symlinks
+// of the image point into it there.
+static int proc_start(proc_t *p, ctr_t *c, char **argv, int exec, int tty, int with_stdin, int rows, int cols) {
   memset(p, 0, sizeof(*p));
   p->stdin_fd = p->pty = p->out[0] = p->out[1] = -1;
   int child[3] = {-1, -1, -1};
@@ -831,10 +910,14 @@ static int proc_start(proc_t *p, ctr_t *c, char **argv, int tty, int with_stdin,
   }
   int errp[2];
   if (pipe2(errp, O_CLOEXEC) < 0) goto fail_errno;
-  pid_t pid = fork();
+  pid_t pid = pidns_enter(c, exec) < 0 ? -2 : fork();
+  int fork_errno = errno;
+  if (pid != 0) pidns_leave();
   if (pid < 0) {
     close(errp[0]);
     close(errp[1]);
+    if (pid == -2) goto fail;
+    errno = fork_errno;
     goto fail_errno;
   }
   if (pid == 0) {
@@ -854,7 +937,7 @@ static int proc_start(proc_t *p, ctr_t *c, char **argv, int tty, int with_stdin,
     for (int i = 0; i < 3; i++)
       if (dup2(fd[i], i) < 0) e = errno;
     if (!e && tty && ioctl(0, TIOCSCTTY, 1) < 0) e = errno;
-    if (!e && !is_root(c) && (chroot(c->root) < 0 || chdir("/") < 0)) e = errno;
+    if (!e) e = mntns_enter(c, exec);
     cred_t cred = {0};
     strv_t env = {0};
     char *path = NULL;
@@ -900,6 +983,7 @@ static int proc_start(proc_t *p, ctr_t *c, char **argv, int tty, int with_stdin,
     return -1;
   }
   p->pid = pid;
+  if (!exec && isolated()) ns_open(c, pid);
   if (p->stdin_fd >= 0) nonblock(p->stdin_fd);
   for (int i = 0; i < p->nout; i++) nonblock(p->out[i]);
   return 0;
@@ -1149,11 +1233,9 @@ static void session_frame(session_t *s, int type, const char *b, uint32_t n) {
     else end_stdin(s);
     break;
   case IN_SIGNAL:
-    if (n == 1) {
-      proc_t *p = s->kind == S_EXEC ? &s->proc : &s->ctr->proc;
-      int runs = s->kind == S_EXEC ? s->has_proc : s->ctr->started && !s->ctr->exited;
-      if (runs && !p->done) kill(-p->pid, (unsigned char)b[0]);
-    }
+    if (n != 1) break;
+    if (s->kind == S_ATTACH) ctr_kill(s->ctr, (unsigned char)b[0]);
+    else if (s->has_proc && !s->proc.done) kill(-s->proc.pid, (unsigned char)b[0]);
     break;
   case IN_RESIZE:
     if (n == 4) {
@@ -1216,11 +1298,11 @@ static void session_request(session_t *s, const char *line, size_t n) {
     frame_error(s, "exec: no command specified");
     goto out;
   }
-  if (!c->prepared) {
+  if (!ctr_running(c)) {
     frame_error(s, "container not running");
     goto out;
   }
-  if (proc_start(&s->proc, c, r.cmd.v, r.tty, r.stdin_, r.rows, r.cols) < 0) {
+  if (proc_start(&s->proc, c, r.cmd.v, 1, r.tty, r.stdin_, r.rows, r.cols) < 0) {
     frame_error(s, err_msg);
     goto out;
   }
@@ -1451,6 +1533,7 @@ static void ctr_step(ctr_t *c, int64_t now) {
   if (!c->started || c->exited || !c->proc.done) return;
   if (proc_outputs_open(&c->proc) && now < c->proc.drain_until) return;
   proc_close(&c->proc);
+  ns_close(c);
   c->exited = 1;
   c->code = c->proc.code;
   c->exit_at = now;
@@ -1477,7 +1560,7 @@ static void ctr_start(int i) {
   c->started = c->exited = c->reported = c->stdin_closed = 0;
   int rows = c->tty ? 24 : 0, cols = c->tty ? 80 : 0;
   if (!c->args.n) fail("no command specified");
-  if (!c->args.n || ctr_prepare(c) < 0 || proc_start(&c->proc, c, c->args.v, c->tty, c->stdin_, rows, cols) < 0) {
+  if (!c->args.n || ctr_prepare(c) < 0 || proc_start(&c->proc, c, c->args.v, 0, c->tty, c->stdin_, rows, cols) < 0) {
     report("error %d %s", i, err_msg);
     report("exit %d 128", i);
     return;
@@ -1493,7 +1576,7 @@ static int mount_host(const char *path, const char *options) {
   return 0;
 }
 
-// command runs a line of the page: "start <i>", "kill <i> <signal>", "add
+// command runs a line of the page: "start <i>", "kill <i> <signal>", "add <i>
 // <path>" (kubectl debug: a container in a file), "mount <options> <path>"
 // (the image of that container), "sync" (the page writes the persistent
 // volumes back: tabfs hands the tree of a volume to the host at a sync).
@@ -1506,11 +1589,11 @@ static void command(char *line) {
   } else if (sscanf(line, "start %d", &i) == 1) {
     ctr_start(i);
   } else if (sscanf(line, "kill %d %d", &i, &sig) == 2) {
-    if (i >= 0 && i < nctrs && ctrs[i]->started && !ctrs[i]->exited && !ctrs[i]->proc.done) kill(-ctrs[i]->proc.pid, sig);
+    if (i >= 0 && i < nctrs) ctr_kill(ctrs[i], sig);
   } else if (sscanf(line, "mount %127s %511s", options, path) == 2) {
     if (mount_host(path, options) < 0) report("fail %s", err_msg);
-  } else if (sscanf(line, "add %511s", path) == 1) {
-    if (load_container(path) < 0) report("fail %s", err_msg);
+  } else if (sscanf(line, "add %d %511s", &i, path) == 2 && i >= 0) {
+    if (load_container(i, path) < 0) report("fail %s", err_msg);
   }
 }
 

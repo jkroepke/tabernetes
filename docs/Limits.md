@@ -22,8 +22,9 @@
 - Pods in the tab need Chrome 137, Firefox 153 or Safari 27, or newer
   (JavaScript Promise Integration). In an older browser the control plane, the
   terminal and joined nodes work, and a pod says what it needs.
-- Between pods only TCP and DNS work: no UDP, no NodePorts, no
-  `sessionAffinity`. Pods reach the outside only with HTTP on port 80.
+- NodePorts and `sessionAffinity` are not there, and UDP works between the
+  pods of the tabs, not between them and the pods of joined nodes. Pods reach
+  the outside only with HTTP on port 80.
 - `kubectl exec`, `logs` and `port-forward` to a joined node go through the
   WebRTC tunnel to its kubelet. The apiserver cannot reach pod or service IPs,
   so service proxy URLs do not work.

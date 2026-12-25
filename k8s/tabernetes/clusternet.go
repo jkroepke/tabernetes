@@ -21,16 +21,19 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// The cluster network of the pods on the tab nodes. A pod VM has no
-// network of its own: its network card ends TCP in JavaScript.
-// vmworker.js hands the connections that a pod opens to a pod IP or a
-// ClusterIP to Go (vmPod.outbound), and its DNS queries (vmPod.resolve).
+// The cluster network of the pods on the tab nodes. A pod VM has a network
+// card and no network behind it. vmworker.js asks Go about the first packet
+// of each TCP connection, UDP flow or ping of a pod to a pod IP or a
+// ClusterIP (vmPod.outbound), and hands it the DNS queries (vmPod.resolve).
 // Go plays kube-proxy and CoreDNS for them:
 //
 //   - a ClusterIP goes to a ready endpoint of the Service, at random, as
 //     kube-proxy in iptables mode does;
-//   - a pod IP goes to the VM of the pod when it runs on a tab node, else
-//     through the port-forward of the apiserver (podnet.go);
+//   - a pod on a tab node gets the packets straight from the VM of the
+//     client (web/src/vmworker.js, wasmkernel/host/flows.mjs): Go is out of
+//     the way after its answer, and the flow keeps its endpoint;
+//   - a TCP connection to a pod on a joined node goes through the
+//     port-forward of the apiserver (podnet.go). There is no way for UDP;
 //   - DNS answers what the kubernetes plugin of CoreDNS answers: A records
 //     of Services, of the pods behind headless Services (hostname.subdomain
 //     of StatefulSet pods too) and of pods (1-2-3-4.ns.pod), SRV records of
@@ -97,6 +100,13 @@ func clusterNet(ctx context.Context) (*clusterCache, error) {
 				}
 				return nil, nil
 			}})
+			udpSoon := cache.ResourceEventHandlerFuncs{
+				AddFunc:    func(o any) { recheckUDP(o) },
+				UpdateFunc: func(old, o any) { recheckUDP(old, o) },
+				DeleteFunc: func(o any) { recheckUDP(o) },
+			}
+			si.AddEventHandler(udpSoon)
+			ei.AddEventHandler(udpSoon)
 			npi := f.Networking().V1().NetworkPolicies().Informer()
 			npi.AddIndexers(cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 			pi := f.Core().V1().Pods().Informer()
@@ -157,8 +167,19 @@ type endpoint struct {
 	ip       string
 	hostname string // of a pod with hostname and subdomain, for DNS
 	ready    bool
+	serving  bool // ready, or it still answers while it ends
 	pod      *corev1.ObjectReference
 	ports    []discoveryv1.EndpointPort
+}
+
+// port returns the port of the endpoint behind the port sp of the Service, or 0.
+func (e *endpoint) port(sp *corev1.ServicePort) int {
+	for _, p := range e.ports {
+		if p.Port != nil && ptrOr(p.Name, "") == sp.Name && orTCP(ptrOr(p.Protocol, "")) == orTCP(sp.Protocol) {
+			return int(*p.Port)
+		}
+	}
+	return 0
 }
 
 // endpoints returns the IPv4 endpoints of svc.
@@ -176,7 +197,8 @@ func (c *clusterCache) endpoints(svc *corev1.Service) []endpoint {
 				continue
 			}
 			seen[e.Addresses[0]] = true
-			out = append(out, endpoint{ip: e.Addresses[0], hostname: ptrOr(e.Hostname, ""), ready: ptrOr(e.Conditions.Ready, true), pod: e.TargetRef, ports: s.Ports})
+			ready := ptrOr(e.Conditions.Ready, true)
+			out = append(out, endpoint{ip: e.Addresses[0], hostname: ptrOr(e.Hostname, ""), ready: ready, serving: ptrOr(e.Conditions.Serving, ready), pod: e.TargetRef, ports: s.Ports})
 		}
 	}
 	// a stable order for DNS answers and SRV records
@@ -184,99 +206,178 @@ func (c *clusterCache) endpoints(svc *corev1.Service) []endpoint {
 	return out
 }
 
-// dialFromPod connects a pod (src, its IP) to ip:port, a pod IP or a
-// ClusterIP.
-func dialFromPod(ctx context.Context, src, ip string, port int) (net.Conn, error) {
-	if _, n, _ := net.ParseCIDR(serviceCIDR); n.Contains(net.ParseIP(ip)) {
-		c, err := clusterNet(ctx)
-		if err != nil {
-			return nil, err
-		}
-		svc := c.serviceByIP(ip)
-		if svc == nil {
-			return nil, fmt.Errorf("dial tcp %s:%d: no Service has this ClusterIP", ip, port)
-		}
-		var sp *corev1.ServicePort
-		for i := range svc.Spec.Ports {
-			if p := &svc.Spec.Ports[i]; int(p.Port) == port && (p.Protocol == "" || p.Protocol == corev1.ProtocolTCP) {
-				sp = p
-			}
-		}
-		if sp == nil {
-			return nil, fmt.Errorf("dial tcp %s:%d: the Service %s/%s has no such port", ip, port, svc.Namespace, svc.Name)
-		}
-		var ready []endpoint
-		for _, e := range c.endpoints(svc) {
-			if e.ready {
-				ready = append(ready, e)
-			}
-		}
-		// at random, as kube-proxy in iptables mode; another one if a pod
-		// does not answer
-		rand.Shuffle(len(ready), func(i, j int) { ready[i], ready[j] = ready[j], ready[i] })
-		err = fmt.Errorf("dial tcp %s:%d: the Service %s/%s has no ready endpoint", ip, port, svc.Namespace, svc.Name)
-		for _, e := range ready {
-			target := 0
-			for _, p := range e.ports {
-				if p.Port != nil && ptrOr(p.Name, "") == sp.Name && (p.Protocol == nil || *p.Protocol == corev1.ProtocolTCP) {
-					target = int(*p.Port)
-				}
-			}
-			if target == 0 {
-				continue
-			}
-			var conn net.Conn
-			if conn, err = dialEndpoint(ctx, src, e, target); err == nil {
-				return conn, nil
-			}
-			if errors.Is(err, errDropped) {
-				// kube-proxy picked this endpoint, and the packet is gone
-				return nil, err
-			}
-		}
-		return nil, err
-	}
-	return dialEndpoint(ctx, src, endpoint{ip: ip}, port)
+// protocolICMP is a ping, for the policies: they know TCP, UDP and SCTP.
+const protocolICMP corev1.Protocol = "ICMP"
+
+// errNoRoute: nothing has the address, or only TCP gets there.
+var errNoRoute = errors.New("no route to host")
+
+// backend is a port of a pod.
+type backend struct {
+	endpoint
+	port int
 }
 
-// dialEndpoint connects src to port of the pod e.
-func dialEndpoint(ctx context.Context, src string, e endpoint, port int) (net.Conn, error) {
-	if err := checkPolicy(ctx, src, e.ip, port); err != nil {
-		return nil, err
-	}
-	if src == e.ip {
-		// a pod that reaches itself through its Service: Linux drops a
-		// packet from its own address, so it comes from the gateway, as
-		// kube-proxy masquerades hairpin traffic
-		src = ""
-	}
-	if wl := tabWorkloadByIP(e.ip); wl != nil {
-		if v, ok := wl.(*vmPod); ok {
-			return v.dialFrom(int32(port), src)
+// backends returns where traffic to port of the ClusterIP ip may go, in the
+// order to try: the ready endpoints at random, as kube-proxy in iptables mode.
+// Without a ready one, those that still answer while they end. via is the
+// "ip:port" where a UDP flow went until now: it stays there as long as that
+// endpoint serves, like the conntrack entry that kube-proxy does not delete.
+func (c *clusterCache) backends(proto corev1.Protocol, ip string, port int, via string) ([]backend, error) {
+	svc := c.serviceByIP(ip)
+	if svc == nil {
+		if proto != corev1.ProtocolTCP {
+			// kube-proxy has no rule for the address, and nobody else answers
+			return nil, errDropped
 		}
-		return wl.dial(int32(port))
+		return nil, fmt.Errorf("dial tcp %s:%d: no Service has this ClusterIP", ip, port)
+	}
+	var sp *corev1.ServicePort
+	for i := range svc.Spec.Ports {
+		if p := &svc.Spec.Ports[i]; int(p.Port) == port && orTCP(p.Protocol) == proto {
+			sp = p
+		}
+	}
+	if sp == nil {
+		return nil, fmt.Errorf("dial %s:%d: the Service %s/%s has no such port", ip, port, svc.Namespace, svc.Name)
+	}
+	var ready, ending []backend
+	for _, e := range c.endpoints(svc) {
+		b := backend{e, e.port(sp)}
+		if b.port == 0 {
+			continue
+		}
+		if e.serving && via == net.JoinHostPort(b.ip, strconv.Itoa(b.port)) {
+			return []backend{b}, nil
+		}
+		if e.ready {
+			ready = append(ready, b)
+		} else if e.serving {
+			ending = append(ending, b)
+		}
+	}
+	if len(ready) == 0 {
+		ready = ending
+	}
+	if len(ready) == 0 {
+		// kube-proxy rejects it
+		return nil, fmt.Errorf("dial %s:%d: the Service %s/%s has no ready endpoint", ip, port, svc.Namespace, svc.Name)
+	}
+	rand.Shuffle(len(ready), func(i, j int) { ready[i], ready[j] = ready[j], ready[i] })
+	return ready, nil
+}
+
+// hop is where traffic of a pod goes.
+type hop struct {
+	vm     *vmPod   // a pod on a tab node: the VMs talk to each other
+	port   int      // of that pod
+	conn   net.Conn // TCP to anything else
+	answer bool     // a ping of a host that is there: the gateway answers it
+}
+
+// route decides about a TCP connection, a UDP flow or a ping of a pod (src,
+// its IP) to ip:port, a pod IP or a ClusterIP.
+func route(ctx context.Context, proto corev1.Protocol, src, ip string, port int, via string) (h hop, err error) {
+	to := []backend{{endpoint{ip: ip}, port}}
+	if _, n, _ := net.ParseCIDR(serviceCIDR); n.Contains(net.ParseIP(ip)) {
+		if proto == protocolICMP {
+			return h, errDropped // kube-proxy has no rule for it
+		}
+		c, err := clusterNet(ctx)
+		if err != nil {
+			return h, err
+		}
+		if to, err = c.backends(proto, ip, port, via); err != nil {
+			return h, err
+		}
+	}
+	for _, b := range to {
+		// the next one if a pod does not answer. Not after a policy: kube-proxy
+		// picked this endpoint, and the packet is gone
+		if h, err = b.reach(ctx, proto, src); err == nil || errors.Is(err, errDropped) {
+			break
+		}
+	}
+	return h, err
+}
+
+// reach finds the way from the pod src to b.
+func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (hop, error) {
+	if err := checkPolicy(ctx, proto, src, b.ip, b.port); err != nil {
+		return hop{}, err
 	}
 	// the endpoint of the Service kubernetes: the apiserver in this process
-	if e.ip == advertiseIP {
-		return dialLocal(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if b.ip == advertiseIP && proto == corev1.ProtocolTCP {
+		c, err := dialLocal(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(b.port)))
+		return hop{conn: c}, err
 	}
-	cfg, cs, err := podNetClient()
-	if err != nil {
-		return nil, err
-	}
+	tp := tabPodByIP(b.ip)
 	var pod *corev1.Pod
-	if e.pod != nil && e.pod.Kind == "Pod" {
-		pod, err = cs.CoreV1().Pods(e.pod.Namespace).Get(ctx, e.pod.Name, metav1.GetOptions{})
-	} else {
-		pod, _, err = findPod(ctx, cs, e.ip, port)
+	if tp == nil {
+		_, cs, err := podNetClient()
+		if err != nil {
+			return hop{}, err
+		}
+		if b.pod != nil && b.pod.Kind == "Pod" {
+			pod, err = cs.CoreV1().Pods(b.pod.Namespace).Get(ctx, b.pod.Name, metav1.GetOptions{})
+		} else {
+			pod, _, err = findPod(ctx, cs, b.ip, b.port)
+		}
+		if err != nil {
+			return hop{}, err
+		}
+		tp = tabPodOf(pod)
 	}
-	if err != nil {
-		return nil, err
+	if tp != nil {
+		switch w := tp.running().(type) {
+		case nil:
+			return hop{}, fmt.Errorf("dial %s:%d: the pod has not started", b.ip, b.port)
+		case *vmPod:
+			return hop{vm: w, port: b.port}, nil
+		default: // a language model (webllm.go): TCP only
+			if proto == corev1.ProtocolTCP {
+				c, err := w.dial(int32(b.port))
+				return hop{conn: c}, err
+			}
+		}
 	}
-	if wl := tabWorkload(pod); wl != nil {
-		return wl.dial(int32(port))
+	switch proto {
+	case corev1.ProtocolTCP:
+		c, err := dialPod(podNetCfg, pod, b.port)
+		return hop{conn: c}, err
+	case protocolICMP:
+		return hop{answer: true}, nil
 	}
-	return dialPod(cfg, pod, port)
+	return hop{}, errNoRoute
+}
+
+// recheckUDP asks the VMs to check their UDP flows through Services again
+// when a Service with a UDP port changed, or its endpoints. kube-proxy
+// deletes the conntrack entries of endpoints that are gone at that point.
+// Only VMs that have used such a Service get the message.
+func recheckUDP(objs ...any) {
+	for _, o := range objs {
+		udp := false
+		switch o := o.(type) {
+		case *corev1.Service:
+			udp = slices.ContainsFunc(o.Spec.Ports, func(p corev1.ServicePort) bool { return p.Protocol == corev1.ProtocolUDP })
+		case *discoveryv1.EndpointSlice:
+			udp = slices.ContainsFunc(o.Ports, func(p discoveryv1.EndpointPort) bool { return ptrOr(p.Protocol, "") == corev1.ProtocolUDP })
+		case cache.DeletedFinalStateUnknown:
+			udp = true
+		}
+		if !udp {
+			continue
+		}
+		vmsMu.Lock()
+		for v := range vms {
+			if v.udp.Load() {
+				v.h.Call("recheck")
+			}
+		}
+		vmsMu.Unlock()
+		return
+	}
 }
 
 // hostsFile is /etc/hosts of the pod, as the kubelet writes it.

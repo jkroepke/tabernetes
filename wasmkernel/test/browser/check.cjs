@@ -150,6 +150,87 @@ spec:
   await sh("kubectl delete svc web");
 });
 
+check("UDP: pod to pod, Services, another tab, NetworkPolicy", async () => {
+  // a second tab is a second node
+  const tabNodes = async (n) => (await until("kubectl get nodes -o jsonpath='{.items[*].metadata.name}'", (r) => r.out.trim().split(" ").length === n, 60000)).trim().split(" ");
+  const other = await tab.context.newPage();
+  try {
+    await other.goto(tab.page.url());
+    const nodes = await tabNodes(2);
+    const pod = (name, node, app, spec) => `
+apiVersion: v1
+kind: Pod
+metadata: {name: ${name}, labels: {app: ${app}}}
+spec:
+  nodeName: ${node}
+  containers:
+  - name: c
+    ${spec}
+`;
+    const service = (name, selector, more = "") => `
+apiVersion: v1
+kind: Service
+metadata: {name: ${name}}
+spec: {selector: {app: ${selector}}, ports: [{protocol: UDP, port: 5300, targetPort: 53}]${more}}
+`;
+    await apply([`
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: corefile}
+data: {Corefile: ". {\\n log\\n hosts {\\n 10.1.2.3 answer.test\\n }\\n}\\n"}
+`,
+    pod("dns", nodes[0], "dns", `image: coredns/coredns:1.12.1
+    args: [-conf, /etc/coredns/Corefile]
+    volumeMounts: [{name: conf, mountPath: /etc/coredns}]
+  volumes: [{name: conf, configMap: {name: corefile}}]`),
+    ...nodes.map((n, i) => pod(`udp${i}`, n, `udp${i}`, `image: busybox
+    command: [sh, -c, "nc -u -l -p 514 > /tmp/got & sleep 3600"]`)),
+    service("dns", "dns"), service("headless", "dns", ", clusterIP: None"), service("empty", "nothing")].join("---"));
+    for (const p of ["dns", "udp0", "udp1"]) await ready(p, 120000);
+    await until("kubectl logs dns", (r) => r.out.includes("CoreDNS-"), 30000);
+    const ip = await podIP("dns"), clusterIP = async (s) => (await ok(`kubectl get svc ${s} -o jsonpath='{.spec.clusterIP}'`)).trim();
+    const service1 = `${await clusterIP("dns")}:5300`;
+    const ask = (from, server, seconds = 5) => sh(`kubectl exec ${from} -- timeout ${seconds} nslookup -type=a answer.test ${server}`);
+    // each client asks the Service and the pod: the answer comes from the address that was asked, else nslookup drops it
+    for (const from of ["udp0", "udp1"]) for (const server of [service1, ip, "headless:53"]) {
+      const r = await ask(from, server);
+      assert(r.out.includes("10.1.2.3"), `${from} asks ${server}: ${r.out}`);
+    }
+    // the server sees who asked
+    for (const p of ["udp0", "udp1"]) {
+      const from = `[INFO] ${await podIP(p)}:`;
+      await until("kubectl logs dns", (r) => r.out.split(from).length === 4, 5000);
+    }
+    // no endpoint, a closed port: an ICMP error, not a timeout
+    for (const server of [`${await clusterIP("empty")}:5300`, `${ip}:99`]) {
+      const r = await ask("udp1", server);
+      assert(r.out.includes("Connection refused"), `${server}: ${r.out}`);
+    }
+    // datagrams of nc are larger than the MTU; tab to tab
+    const out = await ok(`kubectl exec udp1 -- sh -c 'seq 1 8000 > /tmp/sent; nc -u -w 1 ${await podIP("udp0")} 514 < /tmp/sent; md5sum < /tmp/sent'; kubectl exec udp0 -- sh -c 'md5sum < /tmp/got'`);
+    const [sent, got] = out.match(/[0-9a-f]{32}/g);
+    assert(sent === got, `sent ${sent}, got ${got}`);
+    await apply(`
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: dns}
+spec:
+  podSelector: {matchLabels: {app: dns}}
+  ingress:
+  - from: [{podSelector: {matchLabels: {app: udp0}}}]
+    ports: [{protocol: UDP, port: 53}]
+`);
+    // dropped: no answer and no error
+    await until(`kubectl exec udp1 -- timeout 2 nslookup -type=a answer.test ${service1}`, (r) => r.code !== 0 && !/refused|10\.1\.2\.3/.test(r.out), 20000);
+    assert((await ask("udp0", service1)).out.includes("10.1.2.3"), "the allowed pod gets no answer");
+    await gone("dns", "udp0", "udp1");
+    await sh("kubectl delete svc dns headless empty; kubectl delete configmap corefile; kubectl delete networkpolicy dns");
+  } finally {
+    await other.close();
+    await tabNodes(1); // else a pod of the next check goes there
+  }
+});
+
 check("probes", async () => {
   await apply(`
 apiVersion: v1
@@ -455,6 +536,30 @@ check("kubectl debug", async () => {
   await ok("kubectl debug web --image=busybox -c dbg -- sh -c 'echo debug-in; ls /bin/busybox; wget -qO- http://127.0.0.1/ | grep -c nginx; sleep 3600'", 120000);
   await until("kubectl logs web -c dbg", (r) => r.out.includes("debug-in") && r.out.includes("/bin/busybox") && /^[1-9]\d*$/m.test(r.out), 120000);
   assert((await ok("kubectl exec web -c dbg -- uname -m")).trim() === "aarch64", "exec in the debug container");
+  // its own processes, or those of the container of --target
+  const comm = await ok("kubectl exec web -c dbg -- cat /proc/1/comm");
+  assert(["sh", "sleep"].includes(comm.trim()), `PID 1 of the debug container: ${comm}`);
+  await ok("kubectl debug web --image=busybox -c dbg2 --target=web -- sleep 3600", 120000);
+  await until("kubectl exec web -c dbg2 -- cat /proc/1/comm", (r) => r.out.trim() === "nginx", 120000);
+  assert((await ok("kubectl exec web -c dbg2 -- ls /proc/1/root/etc/nginx")).includes("nginx.conf"), "the root of the target");
+});
+
+check("PID namespaces", async () => {
+  assert((await ok("kubectl exec web -c web -- cat /proc/1/comm")).trim() === "nginx", "PID 1 is the program of the container");
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: pids}
+spec:
+  shareProcessNamespace: true
+  containers:
+  - {name: a, image: busybox, command: [sleep, "3601"]}
+  - {name: b, image: busybox, command: [sleep, "3602"]}
+`);
+  await ok("kubectl wait --for=condition=Ready pod/pids --timeout=120s", 130000);
+  const ps = await ok("kubectl exec pids -c a -- ps");
+  assert(ps.includes("sleep 3601") && ps.includes("sleep 3602"), ps);
+  await ok("kubectl delete pod pids --now");
 });
 
 check("graceful termination", async () => {

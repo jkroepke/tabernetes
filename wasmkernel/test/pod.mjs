@@ -13,7 +13,7 @@ export const PATH = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbi
 /** the config of a pod with one container for init (/.tabernetes/config.json) */
 export function podConfig(c) {
   const one = { args: c.args, env: c.env ?? [PATH], cwd: c.cwd ?? "/", user: c.user ?? "", stdin: false, stdinOnce: false, tty: false };
-  return { ...one, hostname: "pod", ip: IP, gateway: GATEWAY, containers: [{ name: "c", root: "/", ...one, console: true }], start: ["0"] };
+  return { ...one, hostname: c.hostname ?? "pod", ip: c.ip ?? IP, gateway: c.gateway ?? GATEWAY, containers: [{ name: "c", root: "/", ...one, console: true }], start: ["0"] };
 }
 
 /** what the page puts into the root of a pod beside the image */
@@ -35,6 +35,8 @@ export function podFiles(conf) {
  * @param {(text: string) => void} [o.log] console output
  * @param {string} [o.cmdline]
  * @param {number} [o.mtu]
+ * @param {string} [o.ip]
+ * @param {string} [o.gateway]
  * @returns the pod: {vm, network, control: lines of init, times: {ready, started}, stats, go(), wait(pred), get(port, path)}
  */
 export async function startPod(o) {
@@ -127,7 +129,7 @@ export async function startPod(o) {
 export function tabfsRoot(image, extra = {}, size = 0) {
   image.tabfs ??= image.indexes.map(([id, entries]) => ({ index: layerIndex(entries), blob: image.layers.get(id) })).reverse();
   const now = Math.floor(Date.now() / 1000), files = {};
-  for (const [p, data] of Object.entries(extra)) files[p] = { mode: modes.S_IFREG | (p.endsWith("/init") ? 0o755 : 0o644), mtime: now, data };
+  for (const [p, data] of Object.entries(extra)) files[p] = { mode: modes.S_IFREG | (/^bin\/|\/init$/.test(p) ? 0o755 : 0o644), mtime: now, data };
   for (const d of ["dev", "proc", "sys", "tmp"]) files[d] = { mode: modes.S_IFDIR | 0o1777, mtime: now, implicit: true };
   return { mounts: [[filesIndex(files, size), ...image.tabfs]] };
 }

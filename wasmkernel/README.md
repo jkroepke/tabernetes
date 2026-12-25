@@ -10,7 +10,7 @@ not as emulated instructions.
 | | |
 | --- | --- |
 | `cpu/` | the AArch64 CPU in Rust: interpreter and JIT, see its [readme](cpu/README.md) |
-| `host/` | the page side in JavaScript: `kernel.mjs` (boot, stacks, interrupts), `tabfs.mjs` (files), `net.mjs`, `tcpip.mjs` and `http.mjs` (network), `podline.mjs` (the control line of init) |
+| `host/` | the page side in JavaScript: `kernel.mjs` (boot, stacks, interrupts), `tabfs.mjs` (files), `net.mjs`, `tcpip.mjs`, `flows.mjs` (pod to pod) and `http.mjs` (network), `podline.mjs` (the control line of init) |
 | `api/` | the [runtime API](#the-runtime-api): machines, containers, images |
 | `init/` | PID 1 of a pod, in C |
 | `test/` | tests and benchmarks in Node.js, `test/browser/` with the real page |
@@ -118,7 +118,9 @@ try another kernel or CPU, put it into `dist/`:
         wasmkernel/test/k3.test.mjs wasmkernel/test/snapshot.test.mjs
 
 Node.js 24 or newer (JSPI). `test/init.test.mjs` runs init on the host (exec, attach, stdin,
-ttys, exit codes), `test/net.test.mjs` the TCP/IP of the page without a kernel and
+ttys, exit codes), `test/containers.test.mjs` the containers of a pod on the kernel (PID namespaces),
+`test/net.test.mjs` the TCP/IP of the page without a kernel, `test/podnet.test.mjs` the network
+between two kernels and
 `test/host.test.mjs` what the devices do when something is short. `test/mkroot.mjs` makes an initramfs from the tar of a root
 file system (a minirootfs of Alpine, a `docker export`). `test/k3.test.mjs` says which
 files its tests need: an Alpine root (musl), a Debian root (glibc) with `test/user/ktest.c`
@@ -336,16 +338,34 @@ cross as 64-bit fields of a segment list (`{__le64 addr; __le32 len; __le32 pad}
 | driver | host module | what |
 | --- | --- | --- |
 | `fs/tabfs` | `host/tabfs.mjs` | all file systems of a pod: the metadata is in the kernel, file data goes straight into the pages of the page cache (its own section below) |
-| `drivers/net/wasm_net.c` (`eth0`) | `host/net.mjs` | transmit is one call with the fragments of the skb, checksum offload and TSO (the adapter ends TCP in JavaScript); receive through IRQ 3 and NAPI |
+| `drivers/net/wasm_net.c` (`eth0`) | `host/net.mjs` | transmit is one call with the fragments of the skb, checksum offload and TSO; receive through IRQ 3 and NAPI, a segment of TCP of up to 64 KiB in one packet, whatever the MTU is |
 | `drivers/tty/hvc/hvc_wasm_pod.c` (`/dev/hvc1`) | `host/podline.mjs` | the control line of `init/init.c` |
 
-The other end of the network card is `host/tcpip.mjs`: ARP, DHCP, DNS, ICMP and TCP for one
-pod in JavaScript, made from the network adapter of v86. `host/http.mjs` makes a `fetch()` of
-what the pod sends to port 80 of a host outside. The page decides about the rest with hooks:
-`claimTCP` (a connection of the pod to a pod IP or a Service), `resolveDNS`, and `connect()`
-for a connection into the pod. The link loses nothing, so there is no retransmission: a frame
-that the kernel has no memory for stays in the queue of `net.mjs`, and a writer with a lot of
-data waits for `room()`.
+The other end of the network card is `host/tcpip.mjs`: ARP, DNS, ICMP and TCP for one pod in
+JavaScript, made from the network adapter of v86. `host/http.mjs` makes a `fetch()` of what
+the pod sends to port 80 of a host outside. The page decides about the rest with hooks:
+`claimTCP` (a connection of the pod to a pod IP or a Service), `claimFlow` (the first packet of
+a UDP flow, or a ping), `resolveDNS`, and `connect()` for a connection into the pod. The link
+loses nothing, so there is no retransmission: a frame that the kernel has no memory for stays
+in the queue of `net.mjs`, and a writer with a lot of data waits for `room()`.
+
+What goes to another pod ends nowhere in JavaScript: the page answers a claim with
+`forward(ip, port, link)`, and from the first packet on the kernels of the two pods talk to
+each other. `host/flows.mjs` does what the netfilter of a node does in between: it remembers
+the flow, writes the address of the endpoint into the packets and the address of the Service
+into the answers (also into the packet that an ICMP error quotes), takes another source port
+when two flows would look the same to the server, and forgets a flow with the timeouts of
+nf_conntrack. A link is a function that takes frames, a `MessagePort` between two workers in
+the page. TCP brings its own flow control: what is on the way is the receive window. UDP has
+none, so a pod that does not read loses datagrams after 1000 frames (`netdev_max_backlog`).
+The kernel cuts a datagram that is larger than the MTU into fragments; `tcpip.mjs` puts them
+together, and the other kernel takes the whole one.
+
+The MTU stays 1500, as `ip addr` shows it with a real network plugin, although both
+directions carry up to 64 KiB per packet. Host to pod in headless Chromium (256 MiB, a program
+that reads 64 KiB at a time, 5 alternating rounds): 328 MB/s with packets of the MTU, 619 MB/s
+with 44 segments in one (`segment` in `tcpip.mjs`), 650 MB/s with an MTU of 65000. Pod to host:
+831, 765 and 767 MB/s, one packet of 64 KiB in all three.
 
     test/pull.sh nginx $IMAGES/nginx                # layers from Docker Hub, no Docker
     IMAGES=... INIT=dist/init node test/pod-bench.mjs nginx 4
@@ -551,11 +571,17 @@ Not done, and what to watch:
 
 ### Network (`test/net-check.mjs`, Node.js)
 
-HTTP to a name outside through `fetch()`, a cluster name answered by `dns_resolver`, a
-ClusterIP taken with `claim_tcp` and accepted later, `arp_subnet`, `connect()` from
-another address: all pass. 4 MiB from the pod 100-130 MB/s (TSO: 64 KiB
-per call), to the pod 31 MB/s (md5sum in the pod included; frames of the MTU, as
-with virtio-net in v86: no large receive).
+HTTP to a name outside through `fetch()`, a cluster name answered by `resolveDNS`, a
+ClusterIP taken with `claimTCP` and accepted later, a UDP flow that `claimFlow` takes and the
+page refuses, ARP for a neighbour, `connect()` from another address: all pass. 4 MiB from
+the pod 100-190 MB/s, to the pod 50-75 MB/s (the md5sum in the pod included, on a busy
+machine).
+
+`test/podnet.test.mjs` connects two kernels like two pods of the page: UDP (`test/user/udptest.c`:
+unconnected and connected sockets, 64 KiB datagrams, errors, 200 sockets at once), TCP both
+ways, and a pod that reaches itself through its Service. A round trip of a datagram takes
+160-210 us there with both kernels in one thread, 0.2-0.3 ms in Chromium between two pods of
+a tab, 0.65 ms between two tabs.
 
 ## The runtime API
 
@@ -605,7 +631,8 @@ rounds of the first pod of a fresh visitor alone: ~1145 -> ~1140 ms.
 
 `test/browser/api.cjs` checks the API of the page, `check.cjs` the pods on top of it.
 
-Not there: a PID namespace per container, the signal that ended a process and an OOM kill in
+Not there: containers that see the processes of one other container (`target` of
+`Machine.create`; `sharePID` of `configure` is for all of them), the signal that ended a process and an OOM kill in
 its exit status, `env` and `user` of an exec, progress of a pull, networks with names.
 
 ## In tabernetes

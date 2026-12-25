@@ -376,7 +376,7 @@ test("several containers", { skip: !linux }, async (t) => {
   await t.test("add takes a container from a file (kubectl debug)", async () => {
     const f = path.join(dir, `debug-${vm.port}.json`);
     fs.writeFileSync(f, JSON.stringify({ name: "debugger", env: ENV, args: ["sh", "-c", "echo debug; exit 3"] }));
-    vm.send(`add ${f}`);
+    vm.send(`add 3 ${f}`);
     vm.send("start 3");
     await until(() => vm.lines.includes("exit 3 3"));
     assert.equal(log(vm, 3), "debug\n");
@@ -385,9 +385,10 @@ test("several containers", { skip: !linux }, async (t) => {
   await t.test("a container that does not start", async () => {
     vm.send("start 9");
     fs.writeFileSync(path.join(dir, `bad-${vm.port}.json`), JSON.stringify({ name: "bad", env: ENV, args: ["no-such-program"] }));
-    vm.send(`add ${path.join(dir, `bad-${vm.port}.json`)}`);
-    vm.send("start 4");
-    await until(() => vm.lines.includes("exit 4 128"));
-    assert.ok(vm.lines.includes('error 4 exec: "no-such-program": executable file not found in $PATH'));
+    vm.send(`add 5 ${path.join(dir, `bad-${vm.port}.json`)}`);
+    vm.send("start 4"); // the page has no container 4: its image did not come
+    vm.send("start 5");
+    await until(() => vm.lines.includes("exit 4 128") && vm.lines.includes("exit 5 128"));
+    assert.ok(vm.lines.includes('error 5 exec: "no-such-program": executable file not found in $PATH'));
   });
 });
