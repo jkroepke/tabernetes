@@ -20,7 +20,7 @@ const join = (dir, path) => (path.startsWith("/") ? path : `${dir.replace(/\/$/,
 const size = (n) => (n < 1000 ? `${n} B` : n < 999_500 ? `${Math.ceil(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);
 
 // clean takes the control characters out of a name: the terminal shows it.
-const clean = (name) => name.replace(/[\x00-\x1f\x7f]/g, "_"); // eslint-disable-line no-control-regex
+const clean = (name) => name.replace(/[\x00-\x1f\x7f]/g, "_");
 
 // quote makes one word of the shell out of a path.
 export const quote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
