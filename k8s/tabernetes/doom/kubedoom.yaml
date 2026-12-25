@@ -52,7 +52,12 @@ spec:
       labels: {app: kubedoom}
     spec:
       # not on a tab node: too slow there for a game
-      nodeSelector: {kubernetes.io/os: linux}
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: node-role.kubernetes.io/browser, operator: DoesNotExist}
       serviceAccountName: kubedoom
       containers:
       - name: kubedoom
@@ -83,7 +88,12 @@ spec:
     metadata:
       labels: {app: monsters}
     spec:
-      nodeSelector: {kubernetes.io/os: linux}
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: node-role.kubernetes.io/browser, operator: DoesNotExist}
       terminationGracePeriodSeconds: 0
       containers:
       - name: monster

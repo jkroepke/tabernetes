@@ -35,7 +35,7 @@ spec:
       # A tab with WebGPU: the resource below picks one. The scheduler
       # prefers this tab, and moves the pod to another one when it closes.
       nodeSelector:
-        kubernetes.io/os: browser
+        node-role.kubernetes.io/browser: ""
       affinity:
         nodeAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:

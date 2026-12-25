@@ -31,6 +31,7 @@ import (
 	cmapp "k8s.io/kubernetes/cmd/kube-controller-manager/app"
 	schedapp "k8s.io/kubernetes/cmd/kube-scheduler/app"
 	"k8s.io/kubernetes/cmd/tabernetes/etcdshim"
+	controlplane "k8s.io/kubernetes/pkg/controlplane/apiserver"
 )
 
 const (
@@ -38,6 +39,7 @@ const (
 	advertiseIP  = "10.0.0.1"
 	serviceCIDR  = "10.96.0.0/16"
 	clusterCIDR  = "10.244.0.0/16"
+	nodeCIDR     = "10.0.0.0/23" // the control plane, joined nodes, and tabs from 10.0.1.1
 	kubernetesIP = "10.96.0.1"
 )
 
@@ -144,6 +146,8 @@ func boot() (*cluster, error) {
 	factory.InProcessClient = func(storagebackend.TransportConfig) (*etcdkube.Client, error) {
 		return shim.Client(), nil
 	}
+
+	controlplane.ProxyDialer = dialFromAPIServer
 
 	status("starting kube-apiserver")
 	apiserver := run("kube-apiserver", app.NewAPIServerCommand(), apiserverArgs())

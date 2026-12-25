@@ -31,6 +31,11 @@
       "automerge": false
     }
   ],
+  "kubernetes": {
+    "managerFilePatterns": [
+      "/^examples/.+\\.yaml$/"
+    ]
+  },
   "customManagers": [
     {
       "customType": "regex",

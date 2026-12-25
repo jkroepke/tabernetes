@@ -102,6 +102,15 @@ func main() {
 	edit(websocket, "\tswitch request.URL.Scheme {\n\tcase \"https\":\n",
 		"\tif request.URL.Scheme == \"https\" {\n\t\tdialer.NetDialTLSContext = inprocess.Dialer(request.URL.Host, rt.TLSConfig)\n\t}\n\tswitch request.URL.Scheme {\n\tcase \"https\":\n")
 
+	// kube-apiserver connects to pods and Services: admission webhooks, API
+	// services and the proxy subresources (podnet.go). Without a dialer, the
+	// HTTP client of Go sends a request with fetch() of the browser.
+	const controlplane = "pkg/controlplane/apiserver/config.go"
+	edit(controlplane,
+		"// CreateProxyTransport creates", "// ProxyDialer connects to pods and Services.\nvar ProxyDialer utilnet.DialFunc\n\n// CreateProxyTransport creates",
+		"\tvar proxyDialerFn utilnet.DialFunc\n", "\tproxyDialerFn := ProxyDialer\n",
+	)
+
 	// Each of the ~150 work queues of the controllers updates its metrics twice
 	// per second, also when it is empty.
 	edit("staging/src/k8s.io/client-go/util/workqueue/queue.go",

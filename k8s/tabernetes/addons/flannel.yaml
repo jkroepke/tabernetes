@@ -126,6 +126,9 @@ spec:
                 operator: In
                 values:
                 - linux
+              # a tab needs no overlay network
+              - key: node-role.kubernetes.io/browser
+                operator: DoesNotExist
       containers:
       - args:
         - --ip-masq

@@ -42,13 +42,14 @@ import (
 // host.vm, web/src/vm.js).
 //
 // The node has the taint tabernetes.dev/tab with PreferNoSchedule: a pod
-// goes to a node from join if there is one, and to the tab if not. Its label
-// kubernetes.io/os=browser keeps the DaemonSets (which select linux) away.
-// Its role label node-role.kubernetes.io/browser shows as ROLES browser in
-// kubectl get nodes.
+// goes to a node from join if there is one, and to the tab if not. Its role
+// label node-role.kubernetes.io/browser shows as ROLES browser in kubectl get
+// nodes, and it keeps kube-proxy, flannel and CoreDNS away. For everything else
+// it is a Linux node: many manifests select kubernetes.io/os=linux.
 
 const (
 	tabTaint       = "tabernetes.dev/tab"
+	roleBrowser    = "node-role.kubernetes.io/browser"
 	webgpuResource = "tabernetes.dev/webgpu"
 	// The lease is the heartbeat the node lifecycle controller looks at. The
 	// node status is written every 5 minutes, as the kubelet does when
@@ -105,6 +106,7 @@ type tabNode struct {
 	mu     sync.Mutex
 	pods   map[types.UID]*tabPod
 	nextIP int
+	cpu    nodeCPU // stats.go
 
 	stop     chan struct{} // closed when the tab is gone
 	shutdown func()        // the kubelet API and the event recorder
@@ -213,9 +215,9 @@ func (n *tabNode) node() *corev1.Node {
 			Name: n.name,
 			Labels: map[string]string{
 				"kubernetes.io/hostname":           n.name,
-				"node-role.kubernetes.io/browser":  "",
-				"kubernetes.io/os":                 "browser",
-				"kubernetes.io/arch":               n.vmArch(),
+				roleBrowser:                        "",
+				corev1.LabelOSStable:               "linux",
+				corev1.LabelArchStable:             n.vmArch(),
 				"node.kubernetes.io/instance-type": "browser-tab",
 				webgpuResource:                     strconv.FormatBool(n.gpu != nil),
 			},
@@ -245,7 +247,7 @@ func (n *tabNode) node() *corev1.Node {
 				OSImage:                 browserName(),
 				ContainerRuntimeVersion: runtime,
 				KubeletVersion:          version.Get().GitVersion,
-				OperatingSystem:         "browser",
+				OperatingSystem:         "linux",
 				Architecture:            n.vmArch(),
 			},
 		},
@@ -279,8 +281,9 @@ func (n *tabNode) register(ctx context.Context) error {
 		return fmt.Errorf("registering node %s: %w", n.name, err)
 	}
 	// the node of an earlier visit, whose page had another pod runtime
-	if arch := want.Labels["kubernetes.io/arch"]; got.Labels["kubernetes.io/arch"] != arch {
-		patch := fmt.Sprintf(`{"metadata":{"labels":{"kubernetes.io/arch":%q}}}`, arch)
+	system, arch := want.Labels[corev1.LabelOSStable], want.Labels[corev1.LabelArchStable]
+	if got.Labels[corev1.LabelOSStable] != system || got.Labels[corev1.LabelArchStable] != arch {
+		patch := fmt.Sprintf(`{"metadata":{"labels":{%q:%q,%q:%q}}}`, corev1.LabelOSStable, system, corev1.LabelArchStable, arch)
 		if got, err = n.cs.CoreV1().Nodes().Patch(ctx, n.name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
 			return fmt.Errorf("registering node %s: %w", n.name, err)
 		}

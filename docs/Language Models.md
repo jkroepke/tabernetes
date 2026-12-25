@@ -15,7 +15,8 @@ it. It registers the node `tab-1` with:
 - a lease and a status,
 - the taint `tabernetes.dev/tab` with `PreferNoSchedule`, so a node from
   `join` comes first,
-- the label `kubernetes.io/os=browser`, so the DaemonSets stay away,
+- the role `browser`, which keeps kube-proxy, flannel and CoreDNS away. For
+  other pods it is a node with `kubernetes.io/os=linux`,
 - the extended resource `tabernetes.dev/webgpu`.
 
 It runs the pods bound to it and serves logs, exec and port-forward on

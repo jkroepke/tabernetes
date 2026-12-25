@@ -9,6 +9,7 @@
 // OUTSIDE      a host name that the browser resolves to page.mjs on port 80, for the checks of
 //              HTTP to the outside (page.mjs with OUTSIDE_PORT=80; default out.side.test.localhost)
 // VERBOSE=1    the output of every command
+const { execFileSync } = require("node:child_process"), fs = require("node:fs"), os = require("node:os"), path = require("node:path");
 const { openTab } = require("./tab.cjs");
 
 const only = process.argv.slice(2);
@@ -334,7 +335,7 @@ spec:
   - {name: d, image: busybox, command: [sleep, "3600"]}
 `);
   await ready("secure");
-  const a = await ok("kubectl exec secure -c a -- sh -c 'id; echo x > /data/f; echo x > /mem/f; stat -c \"%a %g\" /data /mem /data/f /mem/f; touch /f; stat -c \"%a %g\" /sub; grep NoNewPrivs /proc/1/status; exit 0'");
+  const a = await ok("kubectl exec secure -c a -- sh -c 'id; echo x > /data/f; echo x > /mem/f; stat -c \"%a %g\" /data /mem /data/f /mem/f; touch /f 2>&1; stat -c \"%a %g\" /sub; grep NoNewPrivs /proc/1/status; exit 0'");
   assert(/^uid=1000 gid=3000 groups=2000,3000,4000\s+2777 2000\s+2777 2000\s+644 2000\s+644 2000\s+touch: \/f: Read-only file system\s+2777 2000\s+NoNewPrivs:\s+1\s*$/.test(a), a);
   const caps = [];
   for (const c of ["b", "c", "d"]) caps.push((await ok(`kubectl exec secure -c ${c} -- grep -E 'Cap(Bnd|Eff)' /proc/1/status`)).match(/[0-9a-f]{16}/g).join(" "));
@@ -537,6 +538,109 @@ spec:
   assert(kept.includes("greeting new.conf two"), kept);
   await gone("live");
   await sh("kubectl delete configmap later; kubectl delete secret live");
+});
+
+check("the API server reaches pods and Services: proxy, webhook, APIService", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hook-"));
+  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-subj", "/CN=hook",
+    "-addext", "subjectAltName=DNS:hook.default.svc", "-keyout", path.join(dir, "key"), "-out", path.join(dir, "crt")], { stdio: "pipe" });
+  const [key, crt] = ["key", "crt"].map((f) => fs.readFileSync(path.join(dir, f)).toString("base64"));
+  fs.rmSync(dir, { recursive: true });
+  await apply(`
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: hook}
+data:
+  nginx.conf: |
+    load_module modules/ngx_http_js_module.so;
+    events {}
+    http {
+      js_import /etc/nginx/hook.js;
+      server { listen 80; location / { return 200 "$request_uri\\n"; } }
+      server {
+        listen 443 ssl;
+        ssl_certificate /tls/tls.crt;
+        ssl_certificate_key /tls/tls.key;
+        location /review { js_content hook.review; }
+        location /apis/ { default_type application/json; return 200 '{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"demo.example.com/v1","resources":[]}'; }
+      }
+    }
+  hook.js: |
+    function review(r) {
+      const q = JSON.parse(r.requestText).request, uid = q.uid, bad = q.object.data && q.object.data.bad;
+      const patch = Buffer.from('[{"op":"add","path":"/metadata/labels","value":{"seen":"yes"}}]').toString("base64");
+      r.headersOut["Content-Type"] = "application/json";
+      r.return(200, JSON.stringify({ apiVersion: "admission.k8s.io/v1", kind: "AdmissionReview",
+        response: bad ? { uid, allowed: false, status: { message: "bad is not allowed" } } : { uid, allowed: true, patchType: "JSONPatch", patch } }));
+    }
+    export default { review };
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: hook}
+type: kubernetes.io/tls
+data: {tls.crt: ${crt}, tls.key: ${key}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: hook, labels: {app: hook}}
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+  - name: c
+    image: nginx
+    readinessProbe: {tcpSocket: {port: 443}, periodSeconds: 1}
+    volumeMounts:
+    - {name: conf, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf}
+    - {name: conf, mountPath: /etc/nginx/hook.js, subPath: hook.js}
+    - {name: tls, mountPath: /tls}
+  volumes: [{name: conf, configMap: {name: hook}}, {name: tls, secret: {secretName: hook}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: hook}
+spec: {selector: {app: hook}, ports: [{name: http, port: 80}, {name: https, port: 443}]}
+`);
+  await ok("kubectl wait --for=condition=Ready pod/hook --timeout=60s", 70000);
+  for (const what of ["pods/hook", "services/hook:http"]) {
+    const out = await ok(`kubectl get --raw /api/v1/namespaces/default/${what}/proxy/hello`);
+    assert(out.trim() === "/hello", `${what}: ${out}`);
+  }
+  await apply(`
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata: {name: hook}
+webhooks:
+- name: hook.example.com
+  admissionReviewVersions: [v1]
+  sideEffects: None
+  clientConfig: {service: {name: hook, namespace: default, path: /review}, caBundle: ${crt}}
+  rules: [{apiGroups: [""], apiVersions: [v1], operations: [CREATE], resources: [configmaps]}]
+---
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata: {name: v1.demo.example.com}
+spec:
+  group: demo.example.com
+  version: v1
+  groupPriorityMinimum: 100
+  versionPriority: 10
+  service: {name: hook, namespace: default}
+  caBundle: ${crt}
+`);
+  try {
+    // the API server knows the webhook a moment later
+    await until("kubectl create configmap good; kubectl get configmap good --show-labels; kubectl delete configmap good", (r) => r.out.includes("seen=yes"), 20000);
+    const bad = await sh("kubectl create configmap worse --from-literal=bad=1");
+    assert(bad.code !== 0 && bad.out.includes('admission webhook "hook.example.com" denied the request: bad is not allowed'), bad.out);
+    await ok("kubectl wait --for=condition=Available apiservice/v1.demo.example.com --timeout=30s", 40000);
+    const list = await ok("kubectl get --raw /apis/demo.example.com/v1");
+    assert(list.includes('"groupVersion":"demo.example.com/v1"'), list);
+  } finally {
+    await sh("kubectl delete mutatingwebhookconfiguration hook; kubectl delete apiservice v1.demo.example.com");
+  }
+  await gone("hook");
+  await sh("kubectl delete service hook; kubectl delete configmap hook; kubectl delete secret hook");
 });
 
 check("PersistentVolumeClaim", async () => {
@@ -874,6 +978,53 @@ spec:
   await until("kubectl get events --field-selector involvedObject.name=badhook -o jsonpath='{range .items[*]}{.reason}: {.message}{\"\\n\"}{end}'", (r) => r.out.includes("FailedPostStartHook: PostStartHook failed") && r.out.includes("Killing: FailedPostStartHook"));
   await phase("badhook", "Failed", 60000);
   await gone("hooks", "badhook");
+});
+
+check("kubectl top and the HorizontalPodAutoscaler, with metrics-server", async () => {
+  const yaml = fs.readFileSync(path.join(__dirname, "../../../examples/metrics-server.yaml"), "utf8");
+  await apply(`${yaml.replace(/initialDelaySeconds: 20\n +periodSeconds: 10/, "periodSeconds: 2")}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: busy}
+spec:
+  selector: {matchLabels: {app: busy}}
+  template:
+    metadata: {labels: {app: busy}}
+    spec:
+      terminationGracePeriodSeconds: 0
+      containers:
+      - {name: c, image: busybox, command: [sh, -c, "while :; do :; done"], resources: {requests: {cpu: 100m}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: busy}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: busy}
+  minReplicas: 1
+  maxReplicas: 2
+  metrics: [{type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 50}}}]
+`);
+  // a pod asks the kubelet of its node, which asks who that is
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: asks}
+spec:
+  terminationGracePeriodSeconds: 0
+  containers: [{name: c, image: busybox, command: [sleep, "3600"]}]
+`);
+  await ready("asks");
+  const ip = await ok("kubectl get pod asks -o jsonpath='{.status.hostIP}'");
+  const ask = (args) => tab.sh(`kubectl exec asks -- sh -c "wget -T 5 -S --no-check-certificate -qO- ${args} 2>&1"`);
+  assert((await ask(`https://${ip}:10250/metrics/resource`)).out.includes("401 Unauthorized"), "the kubelet answers without a token");
+  assert((await ask(`--header \\"Authorization: Bearer \\$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)\\" https://${ip}:10250/metrics/resource`)).out.includes("403 Forbidden"), "the kubelet answers everybody");
+  assert((await ask(`http://${ip}:10251/`)).out.includes("Connection refused"), "another port of the node is open");
+  await until("kubectl top pods --containers", (r) => { const cpu = /^busy-\S+ +c +(\d+)m +\d+Mi/m.exec(r.out); return cpu && +cpu[1] > 200; }, 90000);
+  assert(/^tab-1 +\d+m +\d+% +\d+Mi/m.test(await ok("kubectl top nodes")), "kubectl top nodes");
+  await until("kubectl get hpa busy", (r) => /cpu: \d{3,}%\/50% +1 +2 +2 /.test(r.out), 60000);
+  await ok("kubectl delete hpa busy; kubectl delete deployment busy; kubectl delete pod asks; kubectl delete deployment -n kube-system metrics-server; kubectl delete apiservice v1beta1.metrics.k8s.io");
+  await until("kubectl get pods -A", (r) => !/busy|metrics-server/.test(r.out), 60000);
 });
 
 check("image of another platform", async () => {

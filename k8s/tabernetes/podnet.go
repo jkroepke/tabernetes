@@ -91,6 +91,28 @@ func dialCluster(ctx context.Context, _ string, addr string) (net.Conn, error) {
 	return dialPod(cfg, pod, port)
 }
 
+// dialFromAPIServer connects kube-apiserver to a pod or a Service: a webhook,
+// an aggregated API like the one of metrics-server, kubectl get --raw with
+// /proxy/. It comes from the gateway of the pod, like from the node.
+func dialFromAPIServer(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if !inClusterNet(host) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return nil, err
+	}
+	h, err := route(ctx, corev1.ProtocolTCP, "", host, port, "")
+	if h.vm != nil {
+		return h.vm.dial(int32(h.port))
+	}
+	return h.conn, err
+}
+
 // The pods of the tab nodes run in this process (the shared worker, or the
 // tab without one). A connection to one of them goes straight to its VM,
 // not through the port-forward of the apiserver: that path costs two TLS

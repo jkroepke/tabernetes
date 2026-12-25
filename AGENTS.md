@@ -112,6 +112,27 @@ that name.
   SharedWorker the tab runs the control plane and one session itself.
 - **The kubelet of a tab is like a Virtual Kubelet**: a node for the control
   plane, but no container runtime. Limit of 8 pods per tab (kept on purpose).
+- **A tab is a Linux node** (`kubernetes.io/os=linux`, 2026-12-25; it was
+  `browser` before): the manifests of metrics-server, ingress-nginx,
+  cert-manager and many more select it, and their pods stayed Pending. What
+  must not run in a tab (kube-proxy, flannel, CoreDNS, KubeDoom) has a node
+  affinity against `node-role.kubernetes.io/browser` instead. A PV of an older
+  build selects `os=browser`, and the API does not let that change:
+  `currentAffinity` rewrites it in the etcd snapshot of a saved cluster.
+- **The API server reaches pods** (2026-12-25): Go in the browser sends HTTP
+  through `fetch()`, unless the transport has a dialer. `patch.go` gives the
+  proxy transport of kube-apiserver one (`ProxyDialer`, `dialFromAPIServer` in
+  `podnet.go`), with the way of the pods: webhooks, aggregated APIs, and the
+  proxy of pods and Services. NetworkPolicies do not apply to it, as to a node.
+- **Metrics** (`stats.go`, 2026-12-25): `/metrics/resource` of the tab kubelet,
+  written by hand with the names and texts of the upstream collector. Go asks
+  init over the port of `exec` (`{"stats": true}`), only when somebody scrapes.
+  init finds the processes of a container by their root file system and adds
+  up `/proc/<pid>/stat` and the PSS; the time of an exec that ended comes from
+  `wait4`. Pods get to a second listener of the kubelet (port 10251 in Go,
+  10250 for them): the first one trusts its callers, because only the
+  apiserver gets there. It takes a token (TokenReview, SubjectAccessReview),
+  and no client certificate.
 - **The VM is the pod sandbox** (2026-11-18): one VM per pod, and init
   (`wasmkernel/init/init.c`) starts and stops its containers on command of the
   kubelet side (`start <n>`, `kill <n> <sig>`, `add <n> <file>` on `/dev/hvc1`; it
@@ -181,8 +202,8 @@ that name.
 - **PersistentVolumes in OPFS** (`provision.go`, `web/src/volumes.js`,
   2026-11-27): the StorageClass `standard` (addons/storage.yaml, default,
   `WaitForFirstConsumer`) belongs to a provisioner in the control plane,
-  like an external provisioner: it creates a `local` PV with the node
-  affinity `kubernetes.io/os=browser` (tab nodes come and go, OPFS is the
+  like an external provisioner: it creates a `local` PV with a node
+  affinity to the role `browser` (tab nodes come and go, OPFS is the
   same for all of them), and deletes a released one with its data. A volume
   is a mount of tabfs with the option `export`: the worker writes the changes
   back every 3 s and on `flush` (vm.js `stop` waits for it, at most 9 s; a
