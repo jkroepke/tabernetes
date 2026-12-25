@@ -24,6 +24,8 @@ const FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16;
 const PORT_START = 49152, PORTS = 65536 - PORT_START;
 // what we take without an acknowledgement (no window scaling)
 const WINDOW = 64240;
+// what waits for the pod at most, when the writer asks for room()
+const HIGH_WATER = 1 << 20;
 // the first sequence number of our side: a SYN has it
 const ISS = 1337;
 
@@ -120,6 +122,7 @@ export class TCPConnection {
     this.synAgain = false;
     this.closing = false; // close() was called
     this.finState = ""; // the state after the FIN, which waits until everything is acknowledged
+    this.waiting = null; // room() that is not there yet
   }
 
   on(event, fn) { this.listeners[event] = fn; }
@@ -156,6 +159,22 @@ export class TCPConnection {
   release() {
     this.state = CLOSED;
     this.net.forget(this);
+    this.#drained();
+  }
+
+  /**
+   * Resolves when the pod has taken most of what was written, or the connection is gone: a
+   * writer with a lot of data waits for it. One writer at a time.
+   * @returns {Promise<void>}
+   */
+  room() {
+    if (this.state === CLOSED || this.out.length < HIGH_WATER) return Promise.resolve();
+    return new Promise((resolve) => { this.waiting = resolve; });
+  }
+
+  #drained() {
+    this.waiting?.();
+    this.waiting = null;
   }
 
   // a SYN of the pod: accept() or reset() answers it
@@ -198,6 +217,7 @@ export class TCPConnection {
         this.out.remove(acked);
         this.inFlight -= acked;
         this.seq = (this.seq + acked) >>> 0;
+        if (this.out.length < HIGH_WATER) this.#drained();
       }
       const finAcked = this.#finSent && ahead(t.ack, this.seq) > 0;
       if (finAcked && (this.state === CLOSING || this.state === LAST_ACK)) { this.release(); return; }

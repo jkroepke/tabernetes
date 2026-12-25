@@ -23,7 +23,7 @@ export function net(o) {
   const mtu = o.mtu ?? 1500;
   const mac = o.mac ? o.mac.split(":").map((x) => parseInt(x, 16)) : [0, 0x22, 0x15, ...[0, 0, 0].map(() => Math.random() * 256 | 0)];
   const queue = []; // frames for the kernel
-  let interrupt = () => {};
+  let interrupt = () => {}, held = false;
   const network = new Network({ ip: o.ip, gateway: o.gateway, mtu, deliver: (frame) => { queue.push(frame); interrupt(); } });
   network.podMAC.set(mac);
   const stats = o.stats;
@@ -55,10 +55,16 @@ export function net(o) {
         network.receive(frame);
         return 0;
       },
-      net_rx_len() { return queue.length ? queue[0].length : 0; },
+      net_rx_len() { return queue.length && !held ? queue[0].length : 0; },
+      // n is 0 when the kernel has no memory for the frame. Nobody sends a frame again
+      // (tcpip.mjs), so it stays in the queue, and the kernel asks again a moment later.
       net_rx(segs, n) {
+        if (!n) {
+          held = true;
+          setTimeout(() => { held = false; interrupt(); }, 10);
+          return 0;
+        }
         const frame = queue.shift();
-        if (!frame || !n) return 0;
         const u8 = new Uint8Array(memory.buffer);
         let at = 0;
         for (const [addr, l] of pieces(segs, n)) { u8.set(frame.subarray(at, at + l), addr); at += l; }

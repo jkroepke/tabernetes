@@ -242,8 +242,12 @@ export function tabfs({ mounts, stats, onExport }) {
   const device = ({ memory, raise }) => {
     const done = []; // [token, errno]
     const finish = (token, errno) => { done.push([token, errno]); raise(IRQ_TABFS); };
+    // The kernel asks only for bytes that the file has: with less, the pages would show what was
+    // in them before.
+    const full = (got, want) => { if (got !== want) throw new Error(`a layer is too short: read ${got} of ${want} bytes`); };
     // the data goes to the segments; with one segment or a blob in memory without a copy between
-    const scatter = (src, segs, n) => {
+    const scatter = (src, total, segs, n) => {
+      full(Math.min(src.length, total), total);
       const v = new DataView(memory.buffer, segs, n * 16), u8 = new Uint8Array(memory.buffer);
       let at = 0;
       for (let i = 0; i < n; i++) {
@@ -276,19 +280,19 @@ export function tabfs({ mounts, stats, onExport }) {
         for (let i = 0; i < n; i++) total += v.getUint32(i * 16 + 8, true);
         let r = 1;
         try {
-          if (b.data) scatter(b.data.subarray(offset, offset + total), segs, n);
+          if (b.data) scatter(b.data.subarray(offset, offset + total), total, segs, n);
           else if (b.readInto) {
-            if (n === 1) b.readInto(offset, new Uint8Array(memory.buffer, v.getUint32(0, true), total));
+            if (n === 1) full(b.readInto(offset, new Uint8Array(memory.buffer, v.getUint32(0, true), total)), total);
             else {
               // one read of the layer for the window, not one per page
               if (scratch.length < total) scratch = new Uint8Array(total);
               const part = scratch.subarray(0, total);
-              b.readInto(offset, part);
-              scatter(part, segs, n);
+              full(b.readInto(offset, part), total);
+              scatter(part, total, segs, n);
             }
           } else {
             r = 0;
-            b.read(offset, total).then((data) => { scatter(data, segs, n); finish(token, 0); },
+            b.read(offset, total).then((data) => scatter(data, total, segs, n)).then(() => finish(token, 0),
               (e) => { console.error("tabfs:", e); finish(token, EIO); });
           }
         } catch (e) {
@@ -372,8 +376,15 @@ export function tabfs({ mounts, stats, onExport }) {
   device.file = async (e) => {
     const out = new Uint8Array(e.size), n = Math.min(e.backed, e.size), b = blobs[e.blob];
     if (n && b) {
+      let got = n;
       if (b.data) out.set(b.data.subarray(e.offset, e.offset + n));
-      else if (!b.readInto || b.readInto(e.offset, out.subarray(0, n)) < 0) out.set((await b.read(e.offset, n)).subarray(0, n));
+      else if (b.readInto) got = b.readInto(e.offset, out.subarray(0, n));
+      else {
+        const data = await b.read(e.offset, n);
+        got = data.length;
+        out.set(data);
+      }
+      if (got !== n) throw new Error(`a layer is too short: read ${got} of ${n} bytes`);
     }
     for (const [c, chunk] of store.get(e.ino) ?? []) {
       for (let i = 0; i < CHUNK_PAGES; i++) {

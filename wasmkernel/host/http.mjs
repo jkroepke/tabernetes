@@ -38,26 +38,32 @@ function answer(c, status, text, body) {
  * @param {{fetch: typeof fetch}} net
  */
 export function serveHTTP(c, net) {
-  let got = new Uint8Array(0), request = null;
+  let got = new Uint8Array(0), request = null; // what came of the next head, or the head that came
+  let body = null, at = 0; // of request: it has the length that the head names
   c.on("data", (d) => {
-    got = got.length ? concat(got, d) : d.slice();
     if (!request) {
+      got = got.length ? concat(got, d) : d.slice();
       const end = headerEnd(got);
       if (end < 0) return;
       const lines = dec.decode(got.subarray(0, end)).split("\r\n");
-      got = got.subarray(end + 4);
+      d = got.subarray(end + 4);
+      got = new Uint8Array(0);
       try {
         request = parse(lines);
+        body = new Uint8Array(request.length);
       } catch (e) {
         answer(c, 400, "Bad Request", `${e.message}\n`);
         return;
       }
+      at = 0;
     }
-    if (got.length < request.length) return;
+    const part = d.subarray(0, body.length - at);
+    body.set(part, at);
+    at += part.length;
+    if (at < body.length) return;
     const { url, options } = request;
-    if (options.method === "POST" || options.method === "PUT" || options.method === "PATCH") options.body = got;
-    got = new Uint8Array(0);
-    request = null;
+    if (options.method === "POST" || options.method === "PUT" || options.method === "PATCH") options.body = body;
+    request = body = null;
     forward(c, net, url, options);
   });
 }
@@ -93,6 +99,7 @@ async function forward(c, net, url, options) {
       const { done, value } = await reader.read();
       if (done) break;
       c.write(value);
+      await c.room();
     }
     c.close();
   } catch (e) {

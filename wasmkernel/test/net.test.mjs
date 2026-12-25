@@ -253,3 +253,42 @@ test("HTTP to port 80 becomes a fetch()", async () => {
   assert.match(await request(4, "GET / HTTP/1.0\r\nbad header\r\n\r\n"), /^HTTP\/1\.1 400 /);
   assert.deepEqual(asked, [["http://example.com/x?y", "GET", "1", undefined], ["http://example.com:8080/p", "POST", null, "abcdef"], ["http://down/", "GET", null, undefined]]);
 });
+
+test("a large body of a request is not copied again for every segment", async () => {
+  const pod = new Pod(), size = 64 << 20;
+  let body;
+  pod.net.fetch = async (url, o) => { body = o.body; return new Response(""); };
+  pod.tcp("192.168.87.1", 1, 80, { seq: 0, flags: SYN });
+  const head = new TextEncoder().encode(`PUT / HTTP/1.1\r\nHost: x\r\nContent-Length: ${size}\r\n\r\n`);
+  const t0 = performance.now(), part = new Uint8Array(65000).fill(7);
+  pod.tcp("192.168.87.1", 1, 80, { seq: 1, ack: 1338, flags: ACK, data: head });
+  for (let at = 0; at < size; at += part.length) {
+    pod.tcp("192.168.87.1", 1, 80, { seq: 1 + head.length + at, ack: 1338, flags: ACK, data: part.subarray(0, Math.min(part.length, size - at)) });
+    pod.frames.length = 0;
+  }
+  assert.ok(performance.now() - t0 < 3000, "64 MiB took more than 3 s"); // 11 s with a copy per segment
+  assert.equal(body.length, size);
+  assert.equal(body[size - 1], 7);
+});
+
+test("a writer waits while the pod does not read", async () => {
+  const { pod, c, send } = claimed(100, 64000);
+  c.accept();
+  await c.room();
+  c.write(new Uint8Array(3 << 20));
+  let room = false;
+  c.room().then(() => { room = true; });
+  let ack = 1338;
+  for (let i = 0; !room; i++) {
+    assert.ok(i < 60);
+    pod.run();
+    for (const s of pod.segments.splice(0)) ack += s.data.length;
+    assert.ok((3 << 20) - (ack - 1338) > 900000);
+    send({ seq: 101, ack, flags: ACK });
+    await Promise.resolve();
+  }
+  c.write(new Uint8Array(3 << 20));
+  const gone = c.room();
+  c.reset();
+  await gone; // nobody waits for a connection that is gone
+});
