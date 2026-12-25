@@ -193,6 +193,7 @@ export function tabSession(port, { status }) {
     complete: method("complete"),
     cwd: method("cwd"),
     cancel: method("cancel"),
+    typing: method("typing"),
     // ack(n): the terminal has shown n bytes of output (flow control)
     ack(n) { port.postMessage({ t: "ack", n }); },
     // stop ends the workers of the pods of this tab: the control plane is

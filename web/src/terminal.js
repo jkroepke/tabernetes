@@ -436,11 +436,17 @@ export async function startTerminal(el, opts) {
   }
 
   redraw();
+  let typed = false;
   term.onData((data) => {
     // poweroff or reboot: the control plane is gone, Enter boots a new one.
     if (cluster?.ended?.off) {
       if (/[\r\n]/.test(data)) restart();
       return;
+    }
+    // The first key: Go warms up while the command is typed (warm.go).
+    if (!typed) {
+      typed = true;
+      session.typing();
     }
     // A builtin that asks for a line (join) gets the keys first.
     if (reader) return readerFeed(data);

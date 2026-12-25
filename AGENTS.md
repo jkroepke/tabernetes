@@ -704,6 +704,24 @@ that name.
   the prompt 3588 -> 3206 ms, 1.5 s after it 2102 -> 1610 ms (run -> start
   message 789 -> 396 ms), 3 s after it 1538 -> 1574 ms (noise); prompt and
   later pods unchanged.
+- **The code of the first `kubectl run` is compiled while it is typed**
+  (`warm.go`, 2026-12-25): V8 compiles a Wasm function at its first call,
+  and the first `kubectl run` of a visit took ~140 ms longer than the
+  second one (kubectl itself, validation and admission of a pod, the token
+  of the service account). At the first key of a terminal the control
+  plane runs `kubectl run` as a dry run (client, then server), asks for a
+  token that nobody gets, and runs `kubectl get pods` (0.3-0.5 s
+  together). Before each of the four it waits until Go is quiet, and it
+  stops when a command line runs. Headless Chromium with the Wasm pod
+  runtime, nginx, typed at 70 ms per key 2 s after the prompt, 8
+  alternating rounds, medians: return visit, Enter to the first HTTP
+  answer 1036 -> 916 ms (pod IP 708 -> 527 ms); first visit 2226 -> 2160
+  ms, within the noise. What did not work: the same steps without the wait
+  made a first visit slower (2341 -> 2523 ms), because the controllers
+  still start then and Go has one thread. Started by itself once Go was
+  quiet, it met the real command 4 s after the prompt (2344 -> 2430 ms).
+  V8 has compilation hints for Wasm (which functions to compile early, on
+  other threads), but Chrome 159 has them behind a flag.
 - **Time to the prompt** (2026-11-14): the shared worker is busy all the
   time from the first chunk of the binary to the prompt; nothing waits on
   the network or a timer except the one-second `wait.Poll` of two hooks.

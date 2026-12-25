@@ -593,10 +593,11 @@ from the start of the container until the program is ready:
 | up to 2 s | Adminer, Bun, Caddy, CoreDNS, `curl`, Deno, Drupal, GCC, HAProxy, Memcached, Mosquitto, NATS, Node.js, PHP, Redis, Registry, Telegraf, Temurin, Valkey, the distributions |
 | up to 10 s | Consul, Elixir, Haskell (compiles and runs a program), InfluxDB, Julia, Perl, Prometheus, Python, Ruby, Rust, Swift, Tomcat, Traefik, Vault |
 | up to 1 minute | CockroachDB, Dart, Gradle, Kong, MariaDB, Maven, PostgreSQL, RabbitMQ, Varnish (compiles its configuration with GCC), ZooKeeper |
-| 1 to 2 minutes | Grafana, Kafka |
-| not ready after 2.5 minutes, but without an error | Cassandra, Elasticsearch, Ghost, Jenkins, Neo4j, Solr, `go build` of a small program |
+| 1 to 2 minutes | Ghost, Grafana, Jenkins, Kafka |
+| about 3 to 5 minutes | Cassandra, Neo4j, Solr, `go run` of a small program |
+| 10 minutes | Elasticsearch |
 
-The programs of the last two rows need 5 to more than 40 billion instructions, nearly all of
+The programs of the last three rows need 5 to more than 40 billion instructions, nearly all of
 them in user mode: the JVM servers and the Go compiler run at ~130-170 million instructions
 per second (code that changes the page every ~19 instructions).
 

@@ -509,6 +509,9 @@ Where the time of a JVM goes (ZooKeeper until its web server runs, 4.6-5.2G inst
 the interpreter 22 %, the rest of the CPU 13 %, the kernel and the host 10 %. ~19
 instructions per jump between modules, 17 % of these jumps are not the predicted ones. It is
 not code that the JVM writes (56 of 1017 modules dropped).
+Nothing is lost in the setup of the JVM either: it uses its class archive, 32-bit compressed
+pointers and the serial collector. Other shapes of the TLB check in the modules and
+transparent huge pages on the host for the memory of the pod did not make it faster.
 
 ## Regions: several pages in one function (2026-12-24, not kept)
 
