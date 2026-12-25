@@ -971,14 +971,14 @@ program has for a CPU without them, and the call comes on top. `openssl speed` w
 MB/s (Ryzen, Node.js 24), and a Go program (`crypto/*` of Go 1.27):
 
 | reported | SHA-1 | SHA-256 | AES-128-GCM | AES-128-CTR | AES-128-CBC | Go SHA-1 | Go SHA-256 | Go AES-GCM |
-|----------|-------|---------|-------------|-------------|-------------|----------|------------|------------|
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | all (before) | 90-97 | 66-71 | 46-48 | 81 | 84 | 81-88 | 69-75 | 51 |
 | not SHA1, SHA2 (now) | 210 | 123 | 46 | 83 | 83 | 87 | 64-66 | 53 |
 | not AES | 99 | 68 | 69 | 182 | 140 | 87 | 73 | 12 |
 | not AES, PMULL | 94 | 68 | 55 | 172 | 127 | | | |
 | none of the four | 204 | 124 | 54 | 178 | 110 | | | |
 
-OpenSSL (Python, Node.js, nginx, PostgreSQL, curl, the `sha*sum` of Debian) has assembly and
+OpenSSL (Python, Node.js, nginx, PostgreSQL, cURL, the `sha*sum` of Debian) has assembly and
 NEON code for both ways. Go has only table code for AES, so AES and PMULL stay reported.
 Headless Chromium 159, 128 MiB through `hashlib` of Python, 6 runs: SHA-1 first pod 2733 ->
 1701 ms, later pods 2412 -> 1429 ms, CPU of all processes 8.3 -> 6.2 s; SHA-256 3159 -> 2396
@@ -1005,7 +1005,7 @@ block (see Design): one load more per dispatch, and a table of 34 entries. The m
 processes:
 
 | headless Chromium 159, cloud machine | first pod, ms | later pods, ms | CPU of all processes, s |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | nginx (16 runs of 3 pods) | 494 -> 475 | 480 -> 457 | 5.30 -> 4.92 |
 | glibc text tools (8) | 1597 -> 1469 | 1509 -> 1419 | 9.50 -> 8.48 |
 | Python start (6) | 4827 -> 4499 | 4682 -> 4375 | 27.2 -> 23.5 |
@@ -1046,7 +1046,7 @@ What the research asked to count first, and what came out:
   2-4 % of Python and PostgreSQL on the Ryzen and nothing on an Apple CPU (1.6 ns per call
   and return); a shell loop could gain more. Not built: the copies are more code for V8,
   which is what the dense table just saved.
-- **Chained calls from young modules** (in Chromium the baseline code calls a builtin at
+- **Chained calls from young modules** (in Chromium the baseline code calls a built-in function at
   every `call_indirect`): nginx in headless Chromium with and without chaining
   (`jit=3=0`), 16 runs: first pod 500 and 526 ms, later pods 475 and 477 ms. Chaining does
   not cost the first pod.
