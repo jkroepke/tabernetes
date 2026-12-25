@@ -20,7 +20,7 @@ spec:
           image: jkroepke/tabernetes-demo-spring-boot:latest
           ports:
             - containerPort: 8080
-          # The JVM needs about a minute in the VM before Tomcat listens.
+          # The JVM needs about half a minute before Tomcat listens.
           startupProbe:
             tcpSocket:
               port: 8080
@@ -33,7 +33,7 @@ spec:
             periodSeconds: 10
           resources:
             limits:
-              # the memory of the VM; the app needs about 100 MiB
+              # the memory of the pod, kernel included
               memory: 256Mi
 ---
 apiVersion: v1
