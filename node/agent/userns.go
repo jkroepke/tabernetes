@@ -4,15 +4,17 @@ package main
 // --cap-add SYS_ADMIN), the agent runs itself again in new user, mount,
 // network, cgroup, UTS and IPC namespaces. In there it is root with all capabilities,
 // but only over its own namespaces. pasta connects the new network namespace
-// to the container's network and forwards the WebRTC UDP port.
+// to the container's network and forwards the WebRTC and VXLAN UDP ports.
 
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -67,12 +69,9 @@ func runInUserNS(udpPort int) int {
 	}
 	r.Close()
 
-	udp := "none"
-	if udpPort > 0 {
-		udp = strconv.Itoa(udpPort)
-	}
+	udp := udpForwards(udpPort, onContainerNetwork("/sys/class/net"))
 	// pasta copies the container's address and routes into the namespace,
-	// NATs outgoing traffic and forwards the WebRTC port. It ends when the
+	// NATs outgoing traffic and forwards the UDP ports. It ends when the
 	// namespace is gone.
 	pasta := exec.Command("pasta", "--runas", "0", "--config-net", "--quiet",
 		"-u", udp, "-t", "none", "-T", "none", "-U", "none",
@@ -100,6 +99,57 @@ func runInUserNS(udpPort int) int {
 		return 1
 	}
 	return 0
+}
+
+// vxlanPort is where flannel takes the packets of the pods on other nodes.
+const vxlanPort = 8472
+
+// udpForwards is the -u of pasta: the WebRTC port and, for other nodes on the
+// same Docker network, the one of flannel. VXLAN has no authentication, so
+// only the container network may reach it: docker run does not publish it, and
+// with the network of the host pasta would open it there.
+func udpForwards(webRTC int, containerNetwork bool) string {
+	var ports []string
+	if webRTC > 0 {
+		ports = append(ports, strconv.Itoa(webRTC))
+	}
+	if containerNetwork {
+		ports = append(ports, strconv.Itoa(vxlanPort))
+	}
+	if len(ports) == 0 {
+		return "none"
+	}
+	return strings.Join(ports, ",")
+}
+
+// onContainerNetwork tells a container network from the network of the host:
+// every interface in dir (/sys/class/net) but lo is one end of a pair (veth),
+// so its iflink is the index of another interface.
+func onContainerNetwork(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	found := false
+	for _, e := range entries {
+		if e.Name() == "lo" {
+			continue
+		}
+		index, err1 := os.ReadFile(filepath.Join(dir, e.Name(), "ifindex"))
+		link, err2 := os.ReadFile(filepath.Join(dir, e.Name(), "iflink"))
+		if errors.Is(err1, fs.ErrNotExist) || errors.Is(err1, syscall.ENOTDIR) {
+			continue // no interface (bonding_masters)
+		}
+		// The tunnel devices that some kernels add to every namespace (tunl0,
+		// sit0) have an iflink of 0.
+		if l := strings.TrimSpace(string(link)); err2 == nil && l == "0" {
+			continue
+		} else if err1 != nil || err2 != nil || l == strings.TrimSpace(string(index)) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // setupUserNS runs first in the agent in the new namespaces: it waits for
