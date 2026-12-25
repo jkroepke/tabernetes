@@ -6,7 +6,8 @@
 //
 // Workloads: nginx (Debian, to the first HTTP answer), nginx-alpine, glibc (text tools over
 // many files of the Debian image), warm (busybox: httpd and wget over loopback, ls, gzip,
-// find), cpu (shell loop, gzip, sha256), tiny (echo).
+// find), cpu (shell loop, gzip, sha256), python (the imports of a web server, image
+// python-3.14-slim), tiny (echo).
 //
 // IMAGES   directory with the images of test/pull.sh (nginx, nginx-alpine, alpine)
 // INIT     the init of tabernetes; WASMKERNEL_DIST as in bench.mjs
@@ -14,7 +15,7 @@
 // PREWARM  1: boot a VM and run the "warm" command of init before round 0, as a tab does at
 //          its prompt; round 0 is then the first pod of a tab
 // JITSTAT  1: the counters of the JIT per round, 2: also instructions that were not compiled
-// CPU      another a64-cpu.wasm; JIT=0, JIT_THRESHOLD
+// CPU      another a64-cpu.wasm; JIT=0, JIT_THRESHOLD, JIT_CONFIG=key=value,... (a64_jit_config)
 // MTU, CMDLINE, PROF=x.cpuprofile [PROFROUND=n]
 import fs from "node:fs";
 import path from "node:path";
@@ -38,8 +39,9 @@ const cpu = () => { try { return Number(fs.readFileSync(schedstat, "utf8").split
 const pcpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
 
 const tc = performance.now();
+const jitConfig = (env.JIT_CONFIG ?? "").split(",").filter(Boolean).map((x) => x.split("=").map(Number));
 const kernel = {
-  cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))), jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0),
+  cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))), jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0), jitConfig,
   vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))),
 };
 const compile = performance.now() - tc;

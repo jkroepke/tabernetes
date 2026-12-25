@@ -5,7 +5,7 @@
 //   app.mjs <directory of pull.sh> [--mem MiB] [--http port[/path]] [--until regex] [--env K=V] [--user u]
 //           [--file path=host file] [--time s] [command args ...]     (default: entrypoint and cmd)
 //
-// WASMKERNEL_DIST, INIT as in pod-bench.mjs; JIT=0, JIT_THRESHOLD; PROF=x.cpuprofile
+// WASMKERNEL_DIST, INIT as in pod-bench.mjs; JIT=0, JIT_THRESHOLD, JIT_CONFIG=key=value,... (a64_jit_config); PROF=x.cpuprofile
 import fs from "node:fs";
 import path from "node:path";
 import { loadImage, tabfsRoot } from "./image.mjs";
@@ -25,10 +25,11 @@ const wl = {
   args: args.length ? args : [...(conf.Entrypoint ?? []), ...(conf.Cmd ?? [])],
   env: [...(conf.Env ?? [PATH]), ...o.env], cwd: conf.WorkingDir || "/", user: o.user ?? conf.User,
 };
-const kernel = env.CPUS ? { ...await smpKernel(dist, Number(env.CPUS), Number(env.SPIN ?? 0)), jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0) } : {
+const jitConfig = (env.JIT_CONFIG ?? "").split(",").filter(Boolean).map((x) => x.split("=").map(Number));
+const kernel = env.CPUS ? { ...await smpKernel(dist, Number(env.CPUS), Number(env.SPIN ?? 0)), jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0), jitConfig } : {
   cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))),
   vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))),
-  jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0),
+  jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0), jitConfig,
 };
 const pc = podConfig(wl);
 const extra = { ...podFiles(pc), ...Object.fromEntries(o.file.map((f) => { const i = f.indexOf("="); return [f.slice(0, i), fs.readFileSync(f.slice(i + 1))]; })) };
