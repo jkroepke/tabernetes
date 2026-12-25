@@ -93,6 +93,11 @@ func loadState() *savedState {
 		status("the saved cluster is broken, starting a new one")
 		return nil
 	}
+	if st.Addons != addonsHash() { // from another build
+		if etcd, err := etcdshim.Map(st.Etcd, currentAffinity); err == nil {
+			st.Etcd = etcd
+		}
+	}
 	return &st
 }
 

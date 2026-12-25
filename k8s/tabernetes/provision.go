@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -30,8 +31,8 @@ import (
 //
 // The data is in the origin private file system (OPFS) of the browser,
 // in tabernetes/volumes/<PV name>, so every tab of this browser has it and it
-// survives a reload. The PV has the node affinity kubernetes.io/os=browser:
-// the nodes from join cannot reach it. The pod worker loads the files at the
+// survives a reload. The PV has a node affinity to the role browser: the
+// nodes from join cannot reach it. The pod worker loads the files at the
 // start and writes back what changed every few seconds and when the pod
 // stops (web/src/vmworker.js).
 
@@ -174,11 +175,41 @@ func newVolume(pvc *corev1.PersistentVolumeClaim, sc *storagev1.StorageClass) *c
 			},
 			PersistentVolumeSource: corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: volumesPath + name}},
 			// every tab node has the OPFS of the browser, no node from join
-			NodeAffinity: &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
-				MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelOSStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"browser"}}},
-			}}}},
+			NodeAffinity: volumeAffinity(),
 		},
 	}
+}
+
+func volumeAffinity() *corev1.VolumeNodeAffinity {
+	return &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+		MatchExpressions: []corev1.NodeSelectorRequirement{{Key: roleBrowser, Operator: corev1.NodeSelectorOpExists}},
+	}}}}
+}
+
+// currentAffinity gives a stored volume of an older build the node affinity of
+// this one. Up to v2.2.0 a tab had the label kubernetes.io/os=browser and the
+// volumes selected it, and the API does not let an affinity change.
+func currentAffinity(key string, v []byte) []byte {
+	if !strings.HasPrefix(key, "/registry/persistentvolumes/") || !bytes.HasPrefix(v, protoMagic) {
+		return v
+	}
+	// runtime.Unknown: raw (2) is the object
+	out := withField(v[len(protoMagic):], 2, func(raw []byte) []byte {
+		var pv corev1.PersistentVolume
+		if pv.Unmarshal(raw) != nil || pv.Annotations[annProvisionedBy] != provisionerName {
+			return raw
+		}
+		pv.Spec.NodeAffinity = volumeAffinity()
+		b, err := pv.Marshal()
+		if err != nil {
+			return raw
+		}
+		return b
+	})
+	if out == nil {
+		return v
+	}
+	return append(append([]byte{}, protoMagic...), out...)
 }
 
 // syncVolume deletes a released volume of this provisioner with the

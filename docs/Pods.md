@@ -215,6 +215,29 @@ that runs longer than its `activeDeadlineSeconds` fails with
 pod (`kubectl run -it`), the entrypoint gets a pty, too, and `kubectl attach`
 connects to it.
 
+## kubectl top and autoscaling
+
+The kubelet of a tab has the endpoint `/metrics/resource` with the CPU time
+and the memory of each container (`k8s/tabernetes/stats.go`), so
+[metrics-server](https://github.com/kubernetes-sigs/metrics-server) works as
+in every cluster, and with it `kubectl top` and the HorizontalPodAutoscaler:
+
+```sh
+kubectl apply -f https://raw.githubusercontent.com/jkroepke/tabernetes/main/examples/metrics-server.yaml
+kubectl top pods -A
+kubectl autoscale deployment web --min=1 --max=3 --cpu=50%
+```
+
+[examples/metrics-server.yaml](https://github.com/jkroepke/tabernetes/blob/main/examples/metrics-server.yaml)
+is the manifest of the project with an image from Docker Hub, and it prefers a
+tab, from where it reaches every node. It takes about half a minute until the
+first numbers are there. The autoscaler needs a CPU request in the pods
+(`kubectl set resources deployment web --requests=cpu=100m`).
+
+A CPU second of a pod is a second of a thread of your computer, and the memory
+is what the processes of the container use, without the page cache and the VM
+around them. Nothing is measured while nobody asks.
+
 ## Volumes
 
 The volumes (ConfigMap, Secret, downward API, projected with the token of the
@@ -244,7 +267,7 @@ in the storage of the browser (OPFS, `k8s/tabernetes/provision.go`,
 ```mermaid
 flowchart LR
   pvc["PVC (standard)"] -- "first pod has a node<br/>(WaitForFirstConsumer)" --> prov["Provisioner<br/>in the control plane"]
-  prov --> pv["PV type local<br/>kubernetes.io/os=browser"]
+  prov --> pv["PV type local<br/>for the role browser"]
   pv --> pod["Pod worker"]
   files[("OPFS volume")] -- "pages, when the pod reads them" --> pod
   pod -- "every 3 s and at stop:<br/>changed pages, then the index" --> files
@@ -252,7 +275,7 @@ flowchart LR
 
 Like the local-path provisioner of kind, the volume is made when the first pod
 of the claim has a node (`WaitForFirstConsumer`), as a PersistentVolume of the
-type `local` with the node affinity `kubernetes.io/os=browser`, and the PV
+type `local` with a node affinity to the role `browser`, and the PV
 controller binds it. All tabs of the browser share the storage, so the data
 survives a pod that is deleted, a closed tab and a reload: a StatefulSet finds
 its files again on a new tab node.

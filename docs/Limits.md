@@ -24,8 +24,10 @@
   pods of the tabs, not between them and the pods of joined nodes. Pods reach
   the outside only with HTTP on port 80.
 - `kubectl exec`, `logs` and `port-forward` to a joined node go through the
-  WebRTC tunnel to its kubelet. The apiserver cannot reach pod or service IPs,
-  so service proxy URLs do not work.
+  WebRTC tunnel to its kubelet.
+- A pod on a joined node does not reach the kubelets of the tabs, so
+  metrics-server has to run in a tab to see every node
+  ([kubectl top](Pods#kubectl-top-and-autoscaling)).
 - Pods on joined nodes reach each other only when the nodes are on the same
   Docker network. flannel sends their packets from container to container,
   not through the browser.

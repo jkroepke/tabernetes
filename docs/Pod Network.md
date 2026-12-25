@@ -47,6 +47,18 @@ The worker of the client does what conntrack does on a node
 A TCP connection to a pod on a joined node goes through Go and the
 port-forward of the apiserver instead. UDP does not get there.
 
+## The API server and the nodes
+
+The API server reaches pods and Services, so admission webhooks, conversion
+webhooks, aggregated APIs (`APIService`) and
+`kubectl get --raw /api/v1/namespaces/default/services/web/proxy/` work.
+
+A pod reaches the kubelet of every node on port 10250 of the node IP. The
+kubelet of a tab asks for a token there and checks that its user may read
+`nodes/metrics` or `nodes/proxy`, as a kubelet does. That is how
+metrics-server and Prometheus get their numbers. No other port of a node is
+open.
+
 ## Speed
 
 `eth0` of a pod has an MTU of 1500, but a TCP packet between two pods carries

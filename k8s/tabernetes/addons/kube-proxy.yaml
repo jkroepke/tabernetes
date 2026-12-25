@@ -75,6 +75,13 @@ spec:
       hostNetwork: true
       nodeSelector:
         kubernetes.io/os: linux
+      # a tab is its own proxy (clusternet.go)
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: node-role.kubernetes.io/browser, operator: DoesNotExist}
       tolerations:
       - operator: Exists
       containers:

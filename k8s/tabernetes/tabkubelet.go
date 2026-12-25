@@ -23,12 +23,15 @@ import (
 // The kubelet API of the tab node, as far as kubectl uses it: logs, exec,
 // port-forward and, for container images, attach. The apiserver reaches it on
 // <node IP>:10250 in the in-process network: the kubelet runs in the same Go
-// as the control plane, in the shared worker or in the tab. It does not check the client: only the
-// apiserver gets there.
+// as the control plane, in the shared worker or in the tab. It does not check
+// the client there: only the apiserver gets to it. Pods get to podKubeletPort
+// instead (reachNode in clusternet.go), which asks who they are (stats.go).
 
 const (
 	streamIdleTimeout     = 4 * time.Hour
 	streamCreationTimeout = 30 * time.Second
+
+	podKubeletPort = "10251" // for a pod it is port 10250
 )
 
 func (n *tabNode) serveKubelet() (func(), error) {
@@ -41,8 +44,14 @@ func (n *tabNode) serveKubelet() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	pl, err := net.Listen("tcp", net.JoinHostPort(n.ip, podKubeletPort))
+	if err != nil {
+		l.Close()
+		return nil, err
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
+	mux.HandleFunc("GET /metrics/resource", n.serveResourceMetrics)
 	mux.HandleFunc("GET /containerLogs/{ns}/{pod}/{container}", n.serveLogs)
 	mux.HandleFunc("/exec/{ns}/{pod}/{container}", n.serveExec)
 	mux.HandleFunc("/exec/{ns}/{pod}/{uid}/{container}", n.serveExec)
@@ -55,14 +64,20 @@ func (n *tabNode) serveKubelet() (func(), error) {
 	stop := make(chan struct{})
 	if err := transport.ServeInProcess(l.Addr().String(), mux, false, stop); err != nil {
 		l.Close()
+		pl.Close()
 		return nil, err
 	}
+	conf := &tls.Config{Certificates: []tls.Certificate{cert}}
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go srv.Serve(tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{cert}}))
+	go srv.Serve(tls.NewListener(l, conf))
+	forPods := &http.Server{Handler: n.authorized(mux), ReadHeaderTimeout: 10 * time.Second}
+	go forPods.Serve(tls.NewListener(pl, conf))
 	return func() {
 		close(stop)
 		srv.Close()
+		forPods.Close()
 		l.Close()
+		pl.Close()
 	}, nil
 }
 

@@ -163,7 +163,7 @@ Not there or different:
   JIT. Left out of the generator, because QEMU 8.2 differs from the Arm pseudocode
   there: the scalar half precision FCVTZ with a fixed point, flags of FCMLA by element
   on half precision with Q=0, FJCVTZS of a denormal with FZ.
-- Real hardware (Linux on an M4, 2 x 174000 cases, seeds 11 and 2024): 98.3 % the same. The
+- Real hardware (Linux on an M1, 2 x 174000 cases, seeds 11 and 2024): 98.3 % the same. The
   rest is what this CPU does not have on purpose or what no compiler emits: extensions that
   HWCAP does not report (pointer authentication hints, LDAPUR/STLUR, LDLAR/STLLR, FMLAL,
   FRINT64), the alignment check of SP as a base register (SA0; here an unaligned SP just
@@ -171,7 +171,7 @@ Not there or different:
 
 ## Steps of the JIT (2026-12-24)
 
-Measured with `../test/pod-bench.mjs` on an M4 MacBook Air (Node.js 24 in a Linux VM,
+Measured with `../test/pod-bench.mjs` on an M1 MacBook Air (Node.js 24 in a Linux VM,
 `PREWARM=1`, a new process per run, alternating, medians of 3-7): first pod ms (CPU of
 the process with the threads of V8), later pods ms.
 
@@ -255,7 +255,7 @@ Tried and dropped (third session):
   npm 8.0 s instead of 4.9 s.
 
 What a jump between two modules costs (2026-12-24, fourth session; `test/micro.S` and
-`test/micro.mjs`, loops of 6-7 instructions, an M4 with Node.js 24; the cloud machine
+`test/micro.mjs`, loops of 6-7 instructions, an M1 with Node.js 24; the cloud machine
 shows the same shape at 12-15 ns):
 
 | loop | ns per instruction | ns per jump |
@@ -276,7 +276,7 @@ C++ of MySQL (35 instructions per entry) are bound by the jumps, not by the code
 V8: TurboFan makes ~130 instructions of x86 for an exit, the checks of the chain, the
 tail call and the entry (`node --print-wasm-code --print-wasm-code-function-index=0`
 prints them), but that count is not the cost. Two Wasm modules that only tail call each
-other through the table take 2.4 ns per call on the M4, as much as a direct tail call
+other through the table take 2.4 ns per call on the M1, as much as a direct tail call
 in one module: that is one store and load of the same address per round, ~10 cycles.
 What the 40 cycles of a jump most likely are: every module is an instance of its own,
 the callee loads its memory base from its instance, and the instance comes out of the
@@ -288,7 +288,7 @@ Tried and dropped (fourth session):
 
 - NZCV not built at the exit of a module: the kind and the two operands of the lazy
   flags are stored and the next module loads them, `run_modules` builds the bits after
-  the last one (~35 instructions and three branches less per jump). M4: direct jump
+  the last one (~35 instructions and three branches less per jump). M1: direct jump
   1366 -> 1335 ms, call and return 1415 -> 1369 ms, table dispatch 1243 -> 1267 ms;
   pods glibc 1016 -> 1030, CPU 1898 -> 1907, nginx 179 -> 180 ms. Noise.
 - The pc as a parameter of the module instead of a load of the stored pc (no store and
@@ -321,12 +321,12 @@ loaded and stored a dozen of them (`node --print-wasm-code
 --print-wasm-code-function-index=<n>` prints it). Now `hot` has what a taken branch and
 217 frequent kinds need and no call, so that nothing is spilled around one.
 
-`test/micro.S` with the JIT off, ns per instruction on an M4 (Node.js 24), before / after:
+`test/micro.S` with the JIT off, ns per instruction on an M1 (Node.js 24), before / after:
 a loop of 5 instructions 3.6 / 2.6, 50 instructions without a jump 3.8 / 2.5, with loads
 and stores 3.8 / 2.4, one kind only 3.2 / 1.8, a call and a return across pages 5.0 / 4.2,
 a dispatch through a table to 8 pages 4.8 / 3.9.
 
-Pods on the M4 (`../test/pod-bench.mjs`, `PREWARM=1`, a new process per run, alternating,
+Pods on the M1 (`../test/pod-bench.mjs`, `PREWARM=1`, a new process per run, alternating,
 medians of 3-4; first pod ms, later pods ms): nginx 181 / 122 -> 169 / 108, nginx:alpine
 187 / 108 -> 177 / 98, warm 201 / 131 -> 195 / 125, glibc text tools 1027 / 951 -> 1036 /
 949 (noise); with `JIT=0` nginx 185 / 160 -> 156 / 129. `app.sh python` 3.36-3.40 ->
@@ -347,7 +347,7 @@ Tried and dropped:
 
 - Threaded code, one function per kind that ends with `return_call_indirect` of the next
   (the five values as parameters): 9.5 ns per instruction against 6.5 before on the cloud
-  machine, 2.55 / 5.7 / 4.6 ns for the first, fifth and sixth loop above on the M4 with
+  machine, 2.55 / 5.7 / 4.6 ns for the first, fifth and sixth loop above on the M1 with
   `hot` in front of it. V8 loads the instance of the callee from the table entry at every
   indirect call, and the memory base from the instance: handler to handler that is a
   chain of loads (memory base, kind, table entry, instance) that nothing can overlap. The same finding as for the jumps between modules. LLVM also makes a
@@ -367,10 +367,10 @@ second instruction marked as run for the JIT. MRS of TPIDR_EL0 and the atomics i
 ## Calls between modules (2026-12-24, fifth session)
 
 `test/hop-gen.mjs` and `test/hop.mjs` are two "pages" in bare Wasm that jump to each
-other with the checks of the chain (ns per jump, Node.js 24 on the M4 / on the cloud
+other with the checks of the chain (ns per jump, Node.js 24 on the M1 / on the cloud
 machine / Chrome 159 on the cloud machine, which is busy):
 
-| how the next page is called | M4 | cloud | Chrome |
+| how the next page is called | M1 | cloud | Chrome |
 | --- | --- | --- | --- |
 | a module per page, `return_call_indirect` with the slot out of the code TLB (the JIT before) | 9.5 | 12.5 | 16.7 |
 | the same with both pages in one module (one instance) | 9.3 | 12.5 | 13.7 |
@@ -388,7 +388,7 @@ does, and a return does (the caller has its instance in its frame). With the cha
 gone, a jump is bound by its instructions: every check that was taken out of the exit
 showed (a flag for bails, the key of the slot, FPCR: m1 1047 -> 929 ms).
 
-Kept (M4, Node.js 24, medians of alternating runs; `micro.S` ms, apps s, pods first /
+Kept (M1, Node.js 24, medians of alternating runs; `micro.S` ms, apps s, pods first /
 later ms):
 
 | | before | after |
@@ -497,7 +497,7 @@ a load. Counted over nginx, node, python and the glibc text tools, the 160 most 
 pairs are 42 % of all steps (60 pairs 32 %, 300 pairs 52 %): a comparison and its B.cond,
 ADRP and LDR of the PLT, loads and moves in a row.
 
-M4, Node.js 24, nginx, alternating runs of new processes, medians of 9-14, before / 150
+M1, Node.js 24, nginx, alternating runs of new processes, medians of 9-14, before / 150
 pairs / 160 pairs with the simple forms: first pod 159 / 153 / 153 ms, later pods 98 / 94 /
 94 ms; with `JIT=0` first 153 / 143 / 141 ms, later 117 / 109 / 107 ms. Cloud machine,
 `JIT=0`, later pods 282 / 285 / 271 ms. glibc text tools 789 -> 786 ms (they run in
@@ -560,7 +560,7 @@ ends at an exit leaves its page (no cost in the hot path, ~1 sample per 100K
 instructions), and after `RLIMIT` samples of a page the pages it exchanges exits with
 become one function.
 
-Numbers (M4, Node.js, `app.sh`; base = 6ef00a1):
+Numbers (M1, Node.js, `app.sh`; base = 6ef00a1):
 
 - micro.S (best of 3, first version with a counter per exit): m1 1064 -> 298 ms, m2
   1067 -> 413, m4 831 -> 393, m5 1224 -> 397. Two small pages that call each other in a
@@ -606,7 +606,7 @@ instead of whole pages), which would keep the Wasm function small.
 Python (`import http.server, ssl, sqlite3, json`), PostgreSQL (first start with initdb),
 `npm --version`, `mysqld --initialize` and a JVM (ZooKeeper until its web server runs)
 with `../test/app.mjs`, Node.js 24. The cloud machine has 4 shared x86 cores (times vary
-by 10-20 %), the M4 is quiet.
+by 10-20 %), the M1 is quiet.
 
 A build with `--features prof,dbg` counts (`src/prof.rs`, report of `test/prof.mjs`):
 every instruction that runs, by kind and by how it ran (Wasm code of a module, with a
@@ -624,7 +624,7 @@ the count of the CPU (python: 1466M and 1466M).
 | modules | 190 | 280 | 586 | 1043 | 505 |
 | wall time, cloud, s | 6.4 | 3.5 | 10.5-13.6 | 33-39 | 32 |
 | CPU of the process, s | 11 | 7 | 16-21 | 48-58 | 41 |
-| wall time, M4, s | 2.70 | | 4.85 | | |
+| wall time, M1, s | 2.70 | | 4.85 | | |
 | main thread: Wasm code of modules | 61 % | 15 % | 41 % | 51 % | 56 % |
 | loop of the interpreter | 14 % | 44 % | 25 % | 23 % | 16 % |
 | `run`, handlers, `run_modules`, `find` | 8 % | 12 % | 13 % | 13 % | 9 % |
@@ -637,7 +637,7 @@ the count of the CPU (python: 1466M and 1466M).
 | of them after <= 4 / <= 8 instructions | 34 / 35 % | 10 / 31 % | 2 / 18 % | 37 / 46 % | 3 / 49 % |
 
 - An interpreted instruction costs 10-20 ns on the cloud machine and 5.5-6.3 ns on the
-  M4, one in a module 2.7-4.9 and 1.1-1.4 ns: the 6-17 % of the instructions that are
+  M1, one in a module 2.7-4.9 and 1.1-1.4 ns: the 6-17 % of the instructions that are
   interpreted (46 % for npm) are 20-55 % of the main thread.
 - Nothing in the modules is slow by its kind: helpers run <= 0.1 % of their
   instructions, modules bail 0.5-1.8M times per program (loads and stores that miss the
@@ -650,7 +650,7 @@ the count of the CPU (python: 1466M and 1466M).
   (34 % of the process; baseline code 0.5 %), the baseline compiler is 1.3-1.8 %. What the
   engine does on the main thread per module: 100 us + 5.8 ns per byte for `Module`, 40 us
   for the instance, 28 us + 41 ns per byte for the first call (the lazy baseline
-  compile): 228 ms of the 7 s of python, ~140 ms of 2.7 s on the M4.
+  compile): 228 ms of the 7 s of python, ~140 ms of 2.7 s on the M1.
 - The interpreter is flat: npm runs 168M instructions in 122M dispatches (38 % pairs)
   with 1.0M first runs; the head of the loop is ~9 % of its samples, the rest is spread
   over the arms.
@@ -660,7 +660,7 @@ call one function 10M and 7M times: `bti c; ldr x0, [x0, #8]; ret`, the resolver
 descriptors of glibc, through BLR. python: 9.4M calls run in place, the calls between
 modules fall from 31.9M to 22.5M. Alternating runs, base -> with it, medians:
 
-| | cloud (x86) | M4 |
+| | cloud (x86) | M1 |
 | --- | --- | --- |
 | python | 6.45 -> 6.02 s (5 pairs), 6.43 -> 5.47 s (7 pairs, same build off / on) | 2.705 -> 2.69 s (12) |
 | postgres | 10.6-13.1 -> 10.2-10.5 s (2) | 4.85 -> 4.83 s (4) |
@@ -672,16 +672,16 @@ modules fall from 31.9M to 22.5M. Alternating runs, base -> with it, medians:
 | glibc text tools | | 802 / 712 -> 800 / 716 ms |
 | CPU | | 1488 / 1415 -> 1498 / 1424 ms |
 
-It pays on the x86 machine (python -7 to -15 %) and changes nothing on the M4: there a
+It pays on the x86 machine (python -7 to -15 %) and changes nothing on the M1: there a
 call of a module and its return cost ~1.6 ns (15 ms for 9.4M), so for that CPU the jumps
 between modules are not what a large program waits for. That also answers "regions of
-single functions" above: on the M4 there is nothing to gain from fewer jumps. In the JVM
+single functions" above: on the M1 there is nothing to gain from fewer jumps. In the JVM
 many of these calls go to changing targets (9.4M in place, 12M were calls after all).
 a64-cpu.wasm 379 -> 387 KB.
 
 Tried and dropped (the knobs are not in the code any more):
 
-- A lower threshold and less code per module. M4, python, medians of 3-5: threshold
+- A lower threshold and less code per module. M1, python, medians of 3-5: threshold
   30000 jumps 2.67-2.75 s, 15000 3.17 s, 8000 2.87 s; a module again after 2x or 1x the
   count instead of 4x: 2.76, 2.79 s. Only the blocks behind entries that 1 of 16 jumps
   marked, without forgetting at half time: 2.79 s with 8000 (process CPU 5.8 against
@@ -698,7 +698,7 @@ Tried and dropped (the knobs are not in the code any more):
 
 Not tried: functions with forward branches in the place of their call (mysqld and the
 JVM have half of their calls come back within 8 instructions, most of those with a
-branch); it could only pay where the first step did. What is left on the M4 is the code
+branch); it could only pay where the first step did. What is left on the M1 is the code
 inside the modules (1.2 ns per instruction, ~5 cycles: registers that go through memory
 at every block of ~7 instructions) and the interpreter for code that runs a few hundred
 times; both need another design, not another step.
@@ -784,7 +784,7 @@ Where the time goes:
   that an address cannot have (a load at `0 - 8` must be a SIGSEGV). Not built.
 - A call of a module and its return are 18 ns on the Ryzen (without the small functions in
   the place of their call, `JIT_CONFIG=4=0`: 9.4M more of them, +170 ms), between the
-  1.6 ns of the M4 and the ~100 ns of the cloud machine. The 20M that are left are ~11 % of
+  1.6 ns of the M1 and the ~100 ns of the cloud machine. The 20M that are left are ~11 % of
   the main thread there.
 - `run`, `find`, `run_modules` and `find_helper`, the way between the interpreter and the
   modules, are 6.3 % of the main thread (8.4 % for the glibc text tools): ~55 ns for each
@@ -1058,7 +1058,7 @@ What the research asked to count first, and what came out:
 
 ## Numbers
 
-Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M4; this
+Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this
 table was not measured again): 2026-12-24, a 4-core cloud machine that other builds shared, wall time of the whole
 program (start of the process to exit, compile of the modules included), medians of 5
 alternating fresh processes. Node.js 24; v86 (jkroepke/v86 in its user mode with the

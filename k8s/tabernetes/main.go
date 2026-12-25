@@ -31,6 +31,7 @@ import (
 	cmapp "k8s.io/kubernetes/cmd/kube-controller-manager/app"
 	schedapp "k8s.io/kubernetes/cmd/kube-scheduler/app"
 	"k8s.io/kubernetes/cmd/tabernetes/etcdshim"
+	controlplane "k8s.io/kubernetes/pkg/controlplane/apiserver"
 )
 
 const (
@@ -38,6 +39,7 @@ const (
 	advertiseIP  = "10.0.0.1"
 	serviceCIDR  = "10.96.0.0/16"
 	clusterCIDR  = "10.244.0.0/16"
+	nodeCIDR     = "10.0.0.0/23" // the control plane, joined nodes, and tabs from 10.0.1.1
 	kubernetesIP = "10.96.0.1"
 )
 
@@ -144,6 +146,8 @@ func boot() (*cluster, error) {
 	factory.InProcessClient = func(storagebackend.TransportConfig) (*etcdkube.Client, error) {
 		return shim.Client(), nil
 	}
+
+	controlplane.ProxyDialer = dialFromAPIServer
 
 	status("starting kube-apiserver")
 	apiserver := run("kube-apiserver", app.NewAPIServerCommand(), apiserverArgs())
@@ -461,6 +465,9 @@ func main() {
 		debug.SetGCPercent(400)
 		defer debug.SetGCPercent(200)
 		_, err := boot()
+		if err == nil {
+			go collectWhenIdle()
+		}
 		return nil, err
 	})
 	api.Set("ready", ready)
@@ -553,4 +560,37 @@ func main() {
 	}))
 
 	select {}
+}
+
+// collectWhenIdle runs one garbage collection when the controllers have
+// started and nobody has a pod yet. Else it comes, by chance, in the middle of
+// one of the first commands of a visitor, and nothing else runs meanwhile.
+func collectWhenIdle() {
+	const tick, calm = 200 * time.Millisecond, 5
+	numGC := func() int64 {
+		var s debug.GCStats
+		debug.ReadGCStats(&s)
+		return s.NumGC
+	}
+	before := numGC()
+	for quiet, deadline := 0, time.Now().Add(15*time.Second); quiet < calm; {
+		start := time.Now()
+		time.Sleep(tick)
+		if time.Now().After(deadline) || numGC() != before {
+			return
+		}
+		for _, n := range tabNodes() {
+			n.mu.Lock()
+			pods := len(n.pods)
+			n.mu.Unlock()
+			if pods > 0 {
+				return
+			}
+		}
+		// a timer is late while something else runs
+		if quiet++; time.Since(start) > tick+20*time.Millisecond {
+			quiet = 0
+		}
+	}
+	runtime.GC()
 }

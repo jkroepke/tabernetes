@@ -38,6 +38,27 @@ function exec(pod, container, ...cmd) {
   });
 }
 
+// what the containers use (session_stats of init): {number: [ms of CPU, KiB]}
+function stats(pod) {
+  return new Promise((resolve, reject) => {
+    const c = pod.network.connect(60250);
+    let buf = Buffer.alloc(0);
+    const t = setTimeout(() => reject(new Error("timeout: stats")), 20000);
+    c.on("connect", () => c.write(enc.encode('{"stats":true}\n')));
+    c.on("data", (d) => {
+      buf = Buffer.concat([buf, d]);
+      const all = {};
+      for (let at = 0; buf.length >= at + 5 && buf.length >= at + 5 + buf.readUInt32BE(at + 1);) {
+        const type = buf[at], p = buf.subarray(at + 5, at + 5 + buf.readUInt32BE(at + 1));
+        at += 5 + p.length;
+        if (type === 3) { clearTimeout(t); c.close(); return resolve(all); }
+        const [i, cpu, kib] = dec.decode(p).split(" ").map(Number);
+        all[i] = [cpu, kib];
+      }
+    });
+  });
+}
+
 const SLEEP = ["sh", "-c", "echo pid $$; exec sleep 1000"];
 
 // a pod with the containers cs (args, and more fields of init's config), all of the busybox image,
@@ -236,4 +257,17 @@ test("the files of a volume change while the container runs", { skip, timeout: 6
     `..2 ..data a c\n..2\nnew${createHash("md5").update(big).digest("hex")}  -\n0\n`);
   await sh("touch /tmp/go");
   assert.equal((await reader).out, "onenew");
+});
+
+test("the CPU and the memory that each container uses", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }, { args: ["sh", "-c", "a=$(head -c 3000000 /dev/zero | tr '\\0' x); while :; do :; done"] }]);
+  const busy = "i=0; while [ $i -lt 60000 ]; do i=$((i+1)); done; cut -d' ' -f14,15 /proc/$$/stat";
+  const before = await stats(pod), t0 = performance.now();
+  const [user, system] = (await exec(pod, 0, "sh", "-c", busy)).out.trim().split(" ").map(Number);
+  const after = await stats(pod), ms = performance.now() - t0;
+  // the program of the exec has ended, and its time stays with the container
+  const cpu = [0, 1].map((i) => after[i][0] - before[i][0]);
+  assert.ok(user + system > 2 && Math.abs(cpu[0] - (user + system) * 10) <= 60, `container 0: ${cpu[0]} ms, the program: ${user} + ${system} ticks`);
+  assert.ok(cpu[1] > 0 && cpu[0] + cpu[1] < ms * 1.1 + 40 && cpu[0] + cpu[1] > ms * 0.6, `${cpu} ms of ${ms}`);
+  assert.ok(after[0][1] > 0 && after[0][1] < 2000 && after[1][1] > 3000, `memory: ${after[0][1]} and ${after[1][1]} KiB`);
 });

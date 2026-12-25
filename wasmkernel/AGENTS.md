@@ -199,7 +199,7 @@ v86 then, with the tree of the image in JavaScript).
 
 | workload | busy time | kernel | CPU and its modules | JavaScript | the largest parts of the kernel |
 | --- | --- | --- | --- | --- | --- |
-| nginx, a later pod (M4, with the boot) | 203 ms | 20 ms (10 %) | 103 ms | 80 ms (33 of it the profiler) | page faults 6.4 ms, boot 3.6 ms (1.9 of it `a64_init`, 1.2 the memory map), execve 2.7 ms |
+| nginx, a later pod (M1, with the boot) | 203 ms | 20 ms (10 %) | 103 ms | 80 ms (33 of it the profiler) | page faults 6.4 ms, boot 3.6 ms (1.9 of it `a64_init`, 1.2 the memory map), execve 2.7 ms |
 | python: `import http.server, ssl, sqlite3, json` | 7.5 s | 0.14 s (1.8 %) | 7.0 s | 0.36 s | page faults 36 ms, the tick 24 ms, stat and open |
 | `npm --version` | 4.3 s | 0.15 s (3.4 %) | 3.8 s | 0.36 s | page faults 65 ms |
 | mongo to "Waiting for connections" | 3.1 s | 0.61 s (19 %) | 1.4 s | 1.1 s | `pwrite` through netfs 268 ms (the journal), page faults 151 ms |
@@ -213,12 +213,12 @@ and postgres slept 9 and 150 ms in timers of the host during their starts, as as
 
 Steps:
 
-- **The vdso** (above). One million calls, Node.js 24 on the M4, a static glibc program,
+- **The vdso** (above). One million calls, Node.js 24 on the M1, a static glibc program,
   system call -> vdso: `clock_gettime(CLOCK_MONOTONIC)` 222 -> 198 ns, `gettimeofday`
   233 -> 190 ns, `CLOCK_MONOTONIC_COARSE` 96 -> 64 ns; `getppid` is 104 ns. Reading the
   clock is the cost on both ways: `MRS CNTVCT_EL0` and `ktime_get()` are a call of
   `performance.now()` in the host, ~120 ns in Node.js. A cheaper precise clock would have to
-  come from the CPU or the host. Pod starts did not change (M4, 3 alternating runs, first /
+  come from the CPU or the host. Pod starts did not change (M1, 3 alternating runs, first /
   later pod: nginx 180 / 124 -> 181 / 123 ms, busybox tools 201 / 130 -> 199 / 134 ms).
   `test/user/ktest.c` checks every clock against its system call (the vdso before and after
   it), `clock_getres`, `gettimeofday`, three threads and a child.
@@ -401,11 +401,11 @@ between the workers needs a cross-origin isolated page, which GitHub Pages canno
     node test/browser/server.mjs &                  # then, with NODE_PATH for playwright:
     node test/browser/run.cjs nginx 5 4 "read=opfs&prewarm=1"
 
-### With the JIT, against v86 (M4)
+### With the JIT, against v86 (M1)
 
 `test/pod-bench.mjs` and `tools/pod-bench` of jkroepke/v86 (saved state, 100 warmed kernel
 JIT modules, `PREWARM=init`, `readInto`) with the same workloads, Node.js 24 in a Linux VM on
-an M4 MacBook Air, which repeats within ~3 % (the cloud sandbox: 40 %). `go` of init to HTTP
+an M1 MacBook Air, which repeats within ~3 % (the cloud sandbox: 40 %). `go` of init to HTTP
 or to the exit, a new process per run, alternating, medians; ms, in brackets the CPU time of
 the process with the threads of V8.
 

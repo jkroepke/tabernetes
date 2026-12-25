@@ -316,10 +316,8 @@ func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (
 	if err := checkPolicy(ctx, proto, src, b.ip, b.port); err != nil {
 		return hop{}, err
 	}
-	// the endpoint of the Service kubernetes: the apiserver in this process
-	if b.ip == advertiseIP && proto == corev1.ProtocolTCP {
-		c, err := dialLocal(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(b.port)))
-		return hop{conn: c}, err
+	if _, n, _ := net.ParseCIDR(nodeCIDR); n.Contains(net.ParseIP(b.ip)) {
+		return b.reachNode(ctx, proto)
 	}
 	tp := tabPodByIP(b.ip)
 	var pod *corev1.Pod
@@ -359,6 +357,30 @@ func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (
 		return hop{answer: true}, nil
 	}
 	return hop{}, errNoRoute
+}
+
+// reachNode finds the way to a node: only to the kubelet, or on the address of
+// the control plane to the apiserver (the endpoint of the Service kubernetes).
+// Everything else that listens there (etcd) is not for pods.
+func (b backend) reachNode(ctx context.Context, proto corev1.Protocol) (hop, error) {
+	addr := ""
+	switch {
+	case proto != corev1.ProtocolTCP:
+		return hop{answer: proto == protocolICMP}, nil
+	case b.ip == advertiseIP && b.port == 6443:
+		addr = "127.0.0.1:6443"
+	case b.ip != advertiseIP && b.port == 10250:
+		addr = net.JoinHostPort(b.ip, "10250")
+		for _, n := range tabNodes() {
+			if n.ip == b.ip {
+				addr = net.JoinHostPort(b.ip, podKubeletPort)
+			}
+		}
+	default:
+		return hop{}, fmt.Errorf("dial tcp %s:%d: connect: connection refused", b.ip, b.port)
+	}
+	c, err := dialLocal(ctx, "tcp", addr)
+	return hop{conn: c}, err
 }
 
 // recheckUDP asks the VMs to check their UDP flows through Services again

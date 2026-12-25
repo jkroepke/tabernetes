@@ -675,6 +675,7 @@ typedef struct {
   proc_t proc;
   int started, exited, code, stdin_closed, reported;
   int64_t exit_at;
+  uint64_t cpu_ms; // of the ended programs of kubectl exec and probes in this run
 } ctr_t;
 
 static ctr_t **ctrs;
@@ -1362,6 +1363,7 @@ typedef struct {
   int tty, stdin_, attach, rows, cols, container;
   int start;   // with attach: start the container, so that the session gets all of its output
   int started; // tell when the process runs (OUT_STARTED)
+  int stats;   // no process: what the containers use (session_stats)
 } request_t;
 
 static void request_field(json_t *j, const char *k, void *arg) {
@@ -1372,6 +1374,7 @@ static void request_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "attach")) r->attach = js_bool(j);
   else if (!strcmp(k, "start")) r->start = js_bool(j);
   else if (!strcmp(k, "started")) r->started = js_bool(j);
+  else if (!strcmp(k, "stats")) r->stats = js_bool(j);
   else if (!strcmp(k, "rows")) r->rows = js_number(j);
   else if (!strcmp(k, "cols")) r->cols = js_number(j);
   else if (!strcmp(k, "container")) r->container = js_number(j);
@@ -1379,6 +1382,54 @@ static void request_field(json_t *j, const char *k, void *arg) {
 }
 
 static void ctr_start(int i);
+
+// proc_usage adds the CPU time of a process and of its children that ended,
+// and its memory: its part of the pages that it shares with others (PSS).
+static void proc_usage(const char *pid, uint64_t *cpu_ms, uint64_t *mem_kb) {
+  char path[300], *b, *p;
+  unsigned long utime, stime, cutime, cstime, pss;
+  snprintf(path, sizeof(path), "/proc/%s/stat", pid);
+  // the name in the second field may have spaces and parentheses
+  if ((b = read_file(path, NULL)) && (p = strrchr(b, ')')) &&
+      sscanf(p + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu %lu %lu", &utime, &stime, &cutime, &cstime) == 4)
+    *cpu_ms += (utime + stime + cutime + cstime) * 1000 / sysconf(_SC_CLK_TCK);
+  free(b);
+  snprintf(path, sizeof(path), "/proc/%s/smaps_rollup", pid);
+  if ((b = read_file(path, NULL)) && (p = strstr(b, "\nPss:")) && sscanf(p, " Pss: %lu", &pss) == 1) *mem_kb += pss;
+  free(b);
+}
+
+// session_stats answers with a line for each container that runs: its number,
+// ms of CPU since it started, KiB of memory. Its processes are the ones with
+// its root file system: each container has a file system of its own.
+static void session_stats(session_t *s) {
+  uint64_t *use = xmalloc((nctrs + 1) * 2 * sizeof(*use));
+  dev_t *dev = xmalloc((nctrs + 1) * sizeof(*dev));
+  struct stat st;
+  for (int i = 0; i < nctrs; i++) {
+    use[2 * i] = ctrs[i]->cpu_ms;
+    use[2 * i + 1] = 0;
+    dev[i] = ctr_running(ctrs[i]) && stat(ctrs[i]->root, &st) == 0 ? st.st_dev : 0;
+  }
+  DIR *d = opendir("/proc");
+  for (struct dirent *e; d && (e = readdir(d));) {
+    char path[300];
+    if (!isdigit((unsigned char)e->d_name[0]) || !strcmp(e->d_name, "1")) continue; // 1: init
+    snprintf(path, sizeof(path), "/proc/%s/root", e->d_name);
+    if (stat(path, &st) < 0) continue;
+    for (int i = 0; i < nctrs; i++)
+      if (dev[i] && dev[i] == st.st_dev) proc_usage(e->d_name, &use[2 * i], &use[2 * i + 1]);
+  }
+  if (d) closedir(d);
+  for (int i = 0; i < nctrs; i++) {
+    char line[80];
+    if (dev[i]) frame(s, OUT_STDOUT, line, snprintf(line, sizeof(line), "%d %llu %llu\n", i, (unsigned long long)use[2 * i], (unsigned long long)use[2 * i + 1]));
+  }
+  frame(s, OUT_EXIT, "\0\0\0", 4);
+  s->closing = 1;
+  free(use);
+  free(dev);
+}
 
 static void session_request(session_t *s, const char *line, size_t n) {
   request_t r = {0};
@@ -1388,6 +1439,10 @@ static void session_request(session_t *s, const char *line, size_t n) {
     goto out;
   }
   s->kind = r.attach ? S_ATTACH : S_EXEC;
+  if (r.stats) {
+    session_stats(s);
+    goto out;
+  }
   if (r.container < 0 || r.container >= nctrs) {
     frame_error(s, "container not found");
     goto out;
@@ -1563,12 +1618,16 @@ static void exec_output(session_t *s, int i) {
 static void reap(void) {
   int status;
   pid_t pid;
-  while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+  struct rusage ru;
+  while ((pid = wait4(-1, &status, WNOHANG, &ru)) > 0) {
     proc_t *p = NULL;
     for (int i = 0; i < nctrs && !p; i++)
       if (ctrs[i]->started && !ctrs[i]->exited && pid == ctrs[i]->proc.pid) p = &ctrs[i]->proc;
     for (session_t *s = sessions; s && !p; s = s->next)
-      if (s->has_proc && s->proc.pid == pid) p = &s->proc;
+      if (s->has_proc && s->proc.pid == pid) {
+        p = &s->proc;
+        s->ctr->cpu_ms += (ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000 + (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1000;
+      }
     if (!p || p->done) continue;
     p->done = 1;
     p->code = exit_code(status);
@@ -1674,6 +1733,7 @@ static void ctr_start(int i) {
   ctr_t *c = ctrs[i];
   if (c->started && !c->exited) return;
   c->started = c->exited = c->reported = c->stdin_closed = 0;
+  c->cpu_ms = 0;
   int rows = c->tty ? 24 : 0, cols = c->tty ? 80 : 0;
   if (!c->args.n) fail("no command specified");
   if (!c->args.n || term_log_new(c, i) < 0 || ctr_prepare(c) < 0 || proc_start(&c->proc, c, c->args.v, 0, c->tty, c->stdin_, rows, cols) < 0) {
