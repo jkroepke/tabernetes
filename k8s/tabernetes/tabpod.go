@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -91,13 +92,18 @@ type tabCtr struct {
 	prev      *logBuffer // of the run before: kubectl logs --previous
 	backoff   time.Duration
 	run       int // counts the runs; the probes of an old run are ignored
+	gen       int // the VM of the last run
 	runAt     time.Time
 	probes    context.CancelFunc
+	live      context.CancelFunc // ends the startup and the liveness probe
 	startupOK bool
 	ready     bool
 	done      bool // terminated for good
 	pull      *imagePull
-	pending   bool // a start is under way
+	pending   bool          // a start is under way
+	up        bool          // its process runs in the VM
+	ended     chan struct{} // closed once the last run that was up ended
+	imageStop int           // the stop signal of the image, 0 for none
 }
 
 // tabPod is a pod on the tab node.
@@ -124,6 +130,8 @@ type tabPod struct {
 	started metav1.Time
 	vmGen   int        // the run of the sandbox that starts now (claimVolume)
 	push    sync.Mutex // one status update at a time
+	down    *shutdown  // the containers end for good (lifecycle.go)
+	deleted bool       // the API object is about to go (terminate)
 
 	// events of the VM and the probes for the loop of the pod (runVM)
 	evMu   sync.Mutex
@@ -374,7 +382,12 @@ func (tp *tabPod) newRun(c *tabCtr) *logBuffer {
 
 // restarts tells whether c starts again after it exited with code.
 func (tp *tabPod) restarts(c *tabCtr, code int) bool {
+	tp.mu.Lock()
+	down := tp.down != nil
+	tp.mu.Unlock()
 	switch {
+	case down:
+		return false
 	case c.kind == ctrEphemeral:
 		return false
 	case c.sidecar:
@@ -529,10 +542,37 @@ func (tp *tabPod) setTerminated(c *tabCtr, code int, reason, msg string, restart
 		c.status.RestartCount++
 	} else {
 		c.done = true
+		tp.settle()
 	}
+	up, ended := c.up, c.ended
+	c.up = false
 	tp.mu.Unlock()
 	logs.finish()
 	tp.update()
+	if up {
+		close(ended)
+	}
+}
+
+// settle sets the phase of the pod once all containers are done. It returns
+// whether they are. tp.mu is held.
+func (tp *tabPod) settle() bool {
+	failed := false
+	for _, c := range tp.ctrs {
+		if c.kind != ctrRegular {
+			continue
+		}
+		if !c.done {
+			return false
+		}
+		t := c.status.State.Terminated
+		failed = failed || t != nil && t.ExitCode != 0
+	}
+	tp.phase = corev1.PodSucceeded
+	if failed {
+		tp.phase = corev1.PodFailed
+	}
+	return true
 }
 
 func (tp *tabPod) setRunning(c *tabCtr, imageID, runtime string) {
@@ -576,6 +616,9 @@ func (tp *tabPod) update() {
 		s := &pod.Status
 		tp.mu.Lock()
 		phase, reason, message := tp.phase, tp.reason, tp.message
+		if (phase == corev1.PodSucceeded || phase == corev1.PodFailed) && slices.ContainsFunc(tp.ctrs, func(c *tabCtr) bool { return c.up && c.kind != ctrEphemeral }) {
+			phase = corev1.PodRunning // the sidecars still stop
+		}
 		var inits, regular, ephemeral []corev1.ContainerStatus
 		initialized, ready := true, true
 		for _, c := range tp.ctrs {

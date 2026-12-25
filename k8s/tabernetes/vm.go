@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -204,13 +205,14 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		}
 		containers = append(containers, tp.vmContainer(c, env))
 	}
-	// the first init container, or else all containers
+	// the first init container, or else the containers, up to the first one
+	// with a postStart hook (startFrom)
 	for _, c := range tp.ctrs {
 		if c.kind == ctrInit || c.kind == ctrRegular && len(tp.spec.InitContainers) == 0 {
 			start = append(start, c.index)
 			tp.newRun(c)
-			c.pending = true
-			if c.kind == ctrInit {
+			c.gen, c.pending = gen, true
+			if c.kind == ctrInit || c.hasPostStart() {
 				break
 			}
 		}
@@ -301,7 +303,7 @@ func (v *vmPod) callbacks() map[string]any {
 	return map[string]any{
 		"pulling": fn(func(a []js.Value) { post(podEvent{kind: "pulling", i: a[0].Int()}) }),
 		"pulled": fn(func(a []js.Value) {
-			post(podEvent{kind: "pulled", i: a[0].Int(), imageID: a[1].Get("imageID").String(), size: int64(a[1].Get("size").Float())})
+			post(podEvent{kind: "pulled", i: a[0].Int(), imageID: a[1].Get("imageID").String(), size: int64(a[1].Get("size").Float()), msg: a[1].Get("stopSignal").String()})
 		}),
 		"started": fn(func(a []js.Value) {
 			post(podEvent{kind: "started", i: a[0].Int()})
@@ -451,34 +453,22 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 			return
 		}
 		tp.update()
-		for _, c := range tp.ctrs {
-			if c.kind == ctrRegular {
-				tp.startCtr(v, c)
-			}
-		}
+		tp.startFrom(v, nil)
 	}
-	// finished: every container ended for good. The sidecars stop too, and
-	// the pod is done.
-	finished := func() bool {
+	// up goes on once c runs and its postStart hook is done.
+	up := func(c *tabCtr) {
 		tp.mu.Lock()
-		defer tp.mu.Unlock()
-		code := 0
-		for _, c := range tp.ctrs {
-			if c.kind != ctrRegular {
-				continue
-			}
-			if !c.done {
-				return false
-			}
-			if t := c.status.State.Terminated; t != nil && t.ExitCode != 0 {
-				code = 1
-			}
+		c.pending = false
+		if c.kind == ctrRegular {
+			tp.phase = corev1.PodRunning
 		}
-		tp.phase = corev1.PodSucceeded
-		if code != 0 {
-			tp.phase = corev1.PodFailed
+		run := c.run
+		tp.mu.Unlock()
+		tp.setRunning(c, v.ids[c.index], vmName)
+		tp.startProbes(v, c, run)
+		if c.sidecar && c.spec.StartupProbe == nil {
+			advance(c)
 		}
-		return true
 	}
 	for {
 		select {
@@ -502,6 +492,9 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 			case "pulled":
 				if c != nil && c.pull != nil {
 					v.ids[e.i] = e.imageID
+					tp.mu.Lock()
+					c.imageStop = parseSignal(e.msg)
+					tp.mu.Unlock()
 					c.pull.done(e.size)
 				}
 			case "started":
@@ -509,18 +502,27 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					break
 				}
 				tp.mu.Lock()
-				c.pending = false
 				tp.w = v
-				if c.kind == ctrRegular {
-					tp.phase = corev1.PodRunning
-				}
-				run := c.run
+				c.up, c.ended = true, make(chan struct{})
+				c.runAt = time.Now()
 				tp.mu.Unlock()
 				c.event(corev1.EventTypeNormal, "Started", "Started container "+c.spec.Name)
-				tp.setRunning(c, v.ids[c.index], vmName)
-				tp.startProbes(v, c, run)
-				if c.sidecar && c.spec.StartupProbe == nil {
-					advance(c)
+				if !c.hasPostStart() {
+					up(c)
+					break
+				}
+				go tp.postStart(v, c)
+			case "poststart":
+				// The container counts as running only now, and the next one
+				// starts, as with the kubelet.
+				tp.mu.Lock()
+				current := e.run == c.run && c.up
+				tp.mu.Unlock()
+				if current {
+					up(c)
+					if c.kind == ctrRegular {
+						tp.startFrom(v, c)
+					}
 				}
 			case "exit":
 				if c == nil {
@@ -543,6 +545,15 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				ran := time.Since(c.runAt)
 				tp.mu.Unlock()
 				tp.setTerminated(c, e.code, reason, msg, restart)
+				tp.mu.Lock()
+				down, done := tp.down != nil, tp.settle()
+				tp.mu.Unlock()
+				if down {
+					break // shutdown ends the VM
+				}
+				if c.kind == ctrRegular && c.hasPostStart() {
+					tp.startFrom(v, c) // its hook did not get that far
+				}
 				switch {
 				case c.kind == ctrInit && !c.sidecar && e.code == 0:
 					advance(c)
@@ -556,14 +567,20 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				}
 				if restart {
 					tp.restartLater(v, c, ran)
-				} else if c.kind == ctrRegular && finished() {
-					tp.stopSidecars(v)
-					tp.update()
-					return driveDone, nil, nil
+				} else if c.kind == ctrRegular && done {
+					if !tp.sidecarsUp() {
+						return driveDone, nil, nil
+					}
+					go func() {
+						tp.shutdown(podGrace(tp.pod))
+						tp.post(podEvent{kind: "down", gen: v.gen, i: -1})
+					}()
 				}
+			case "down":
+				return driveDone, nil, nil
 			case "restart":
 				tp.mu.Lock()
-				ok := !c.done && !c.pending && c.status.State.Running == nil
+				ok := !c.done && !c.pending && !c.up && tp.down == nil
 				tp.mu.Unlock()
 				if ok {
 					tp.startCtr(v, c)
@@ -605,7 +622,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				retry := false
 				for _, c := range tp.ctrs {
 					tp.mu.Lock()
-					skip := c.done || c.kind == ctrEphemeral || c.status.State.Running == nil && !c.pending
+					skip := c.done || c.kind == ctrEphemeral || !c.up && !c.pending
 					tp.mu.Unlock()
 					if skip {
 						continue
@@ -616,8 +633,6 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					tp.setTerminated(c, 128, "Error", e.msg, restart)
 				}
 				if !retry {
-					finished()
-					tp.update()
 					return driveDone, nil, nil
 				}
 				return driveRetry, nil, nil
@@ -626,9 +641,39 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 	}
 }
 
+// startFrom starts the containers after c (all of them without c), as the
+// kubelet does: one after the other, so a container with a postStart hook
+// holds back the ones behind it.
+func (tp *tabPod) startFrom(v *vmPod, c *tabCtr) {
+	found := c == nil
+	for _, n := range tp.ctrs {
+		switch {
+		case n == c:
+			found = true
+		case !found || n.kind != ctrRegular:
+		default:
+			tp.mu.Lock()
+			started := n.gen == v.gen
+			tp.mu.Unlock()
+			if started {
+				return // it was c again, after a restart
+			}
+			tp.startCtr(v, n)
+			if n.hasPostStart() {
+				return
+			}
+		}
+	}
+}
+
 // startCtr starts c in the VM.
 func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 	tp.mu.Lock()
+	if tp.down != nil {
+		tp.mu.Unlock()
+		return
+	}
+	c.gen = v.gen
 	tp.newRun(c)
 	c.pending = true
 	tp.mu.Unlock()
@@ -654,18 +699,11 @@ func (tp *tabPod) restartLater(v *vmPod, c *tabCtr, ran time.Duration) {
 	time.AfterFunc(d, func() { tp.post(podEvent{kind: "restart", gen: v.gen, ctr: c}) })
 }
 
-// stopSidecars ends the sidecars once the containers are done.
-func (tp *tabPod) stopSidecars(v *vmPod) {
-	for _, c := range tp.ctrs {
-		tp.mu.Lock()
-		running := c.sidecar && c.status.State.Running != nil
-		tp.mu.Unlock()
-		if running {
-			c.event(corev1.EventTypeNormal, "Killing", "Stopping container "+c.spec.Name)
-			v.kill(c, 15)
-			tp.setTerminated(c, 0, "Completed", "", false)
-		}
-	}
+// sidecarsUp tells whether a sidecar runs.
+func (tp *tabPod) sidecarsUp() bool {
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	return slices.ContainsFunc(tp.ctrs, func(c *tabCtr) bool { return c.sidecar && c.up })
 }
 
 // debug adds the ephemeral containers of kubectl debug that are new in pod.

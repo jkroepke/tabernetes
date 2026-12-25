@@ -16,6 +16,7 @@ const outside = process.env.OUTSIDE ?? "out.side.test.localhost";
 
 const checks = [];
 const check = (name, fn) => checks.push({ name, fn });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const assert = (ok, what) => { if (!ok) throw new Error(what); };
 let tab;
 const sh = async (c, timeout) => {
@@ -599,11 +600,91 @@ spec:
     livenessProbe: {exec: {command: [test, -f, /tmp/alive]}, initialDelaySeconds: 2, periodSeconds: 1, failureThreshold: 1}
 `);
   await until("kubectl logs grace --previous", (r) => r.out.includes("got-term"), 90000);
-  // the node stops a deleted pod at once, with every grace period
   const t = Date.now();
   await ok("kubectl delete pod grace", 60000);
   const s = (Date.now() - t) / 1000;
   assert(s < 10, `the delete took ${s.toFixed(1)} s`);
+});
+
+check("the end of a pod: preStop, the stop signal of the image, sidecars last", async () => {
+  // the sidecar needs 4 s after its SIGTERM: time to read the logs of the others
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: end}
+spec:
+  initContainers:
+  - name: side
+    image: busybox
+    restartPolicy: Always
+    command: [sh, -c, "trap 'echo side-term; sleep 4; exit 0' TERM; while :; do sleep 0.2; done"]
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "trap 'echo got-term; exit 3' TERM; echo up; while :; do sleep 0.2; done"]
+    lifecycle: {preStop: {exec: {command: [sh, -c, "echo pre-stop > /proc/1/fd/1; sleep 1"]}}}
+  - {name: web, image: nginx}
+`);
+  await ready("end");
+  // the shell that starts nginx ignores the signal
+  await until("kubectl logs end -c web", (r) => r.out.includes("start worker process"), 20000);
+  const t = Date.now();
+  await ok("kubectl delete pod end --wait=false");
+  const logs = await until("kubectl logs end -c c", (r) => r.out.includes("got-term"), 20000);
+  assert(/up\s+pre-stop\s+got-term/.test(logs), logs);
+  await until("kubectl logs end -c web", (r) => r.out.includes("SIGQUIT"), 10000);
+  await until("kubectl logs end -c side", (r) => r.out.includes("side-term"), 10000);
+  const state = await ok("kubectl get pod end -o jsonpath='{.status.phase} {.status.containerStatuses[0].state.terminated.exitCode} {.status.containerStatuses[1].state.terminated.exitCode} {.status.initContainerStatuses[0].state.running.startedAt}'");
+  assert(/^Running 3 0 \d{4}-/.test(state), state);
+  await until("kubectl get pod end", (r) => r.code !== 0, 30000);
+  const s = (Date.now() - t) / 1000;
+  assert(s < 20, `the pod took ${s.toFixed(1)} s to stop`);
+});
+
+check("the grace period: SIGKILL at its end, and a shorter one", async () => {
+  // PID 1 ignores SIGTERM without a handler
+  await ok("kubectl run stubborn --image=busybox --restart=Never -- sleep 3600");
+  await ready("stubborn");
+  await ok("kubectl delete pod stubborn --wait=false");
+  await sleep(3000);
+  const left = await ok("kubectl get pod stubborn -o jsonpath='{.metadata.deletionTimestamp} {.status.containerStatuses[0].state.running.startedAt}'");
+  assert(/^\d{4}-\S+ \d{4}-/.test(left), `stopped before its grace period: ${left}`);
+  const t = Date.now();
+  await ok("kubectl delete pod stubborn --now", 60000);
+  const s = (Date.now() - t) / 1000;
+  assert(s < 8, `the second delete took ${s.toFixed(1)} s`);
+});
+
+check("postStart", async () => {
+  // a container starts after the hook of the one before
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: hooks}
+spec:
+  containers:
+  - name: a
+    image: nginx
+    lifecycle: {postStart: {exec: {command: [sh, -c, "sleep 2; echo from-the-hook > /usr/share/nginx/html/index.html"]}}}
+  - {name: b, image: busybox, command: [sh, -c, "wget -qO- 127.0.0.1; sleep 3600"]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: badhook}
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 3
+  containers:
+  - name: a
+    image: busybox
+    command: [sleep, "3600"]
+    lifecycle: {postStart: {exec: {command: ["false"]}}}
+`);
+  await until("kubectl logs hooks -c b", (r) => r.out.includes("from-the-hook"));
+  await ready("hooks");
+  await until("kubectl get events --field-selector involvedObject.name=badhook -o jsonpath='{range .items[*]}{.reason}: {.message}{\"\\n\"}{end}'", (r) => r.out.includes("FailedPostStartHook: PostStartHook failed") && r.out.includes("Killing: FailedPostStartHook"));
+  await phase("badhook", "Failed", 60000);
+  await gone("hooks", "badhook");
 });
 
 check("image of another platform", async () => {

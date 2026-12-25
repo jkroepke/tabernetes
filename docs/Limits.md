@@ -1,6 +1,6 @@
 # Limits
 
-- Wasm runs on one thread. The boot takes about 15 seconds. Everything shares
+- Wasm runs on one thread. The boot takes about 6 seconds. Everything shares
   one CPU core.
 - A reload keeps the cluster, but not the nodes and pods of the last visit
   (except the nodes of `join --keep`), and not what a pod wrote outside a

@@ -454,10 +454,19 @@ func (n *tabNode) sync(pod *corev1.Pod) {
 	}
 }
 
-// terminate stops the pod and removes it, as the kubelet does once the
-// containers are gone.
+// terminate stops the pod within its grace period and removes it, as the
+// kubelet does once the containers are gone. It is called for every change
+// of a deleted pod: a later call can only shorten the period.
 func (n *tabNode) terminate(pod *corev1.Pod, tp *tabPod) {
 	if tp != nil {
+		tp.mu.Lock()
+		again := tp.deleted
+		tp.deleted = true
+		tp.mu.Unlock()
+		tp.shutdown(podGrace(pod))
+		if again {
+			return
+		}
 		tp.stop("Killing", "Stopping container ")
 	}
 	err := n.cs.CoreV1().Pods(pod.Namespace).Delete(context.Background(), pod.Name, metav1.DeleteOptions{
