@@ -14,13 +14,21 @@ import (
 // connection from another pod) or one that the pod opened (podnet.go).
 // It closes each direction on its own: CloseWrite sends a FIN to the pod,
 // and Read returns io.EOF once the pod sent its FIN.
+//
+// What the pod sent waits in one buffer that is used again: a slice per
+// message was garbage of the size of the transfer, and the collector took
+// 40 % of the time of a download. Read tells the worker of the pod what it
+// took (every vmConnReport bytes), and the worker holds the pod back when
+// the reader falls behind (wire in vmworker.js), so the buffer stays small.
 type vmConn struct {
-	h     js.Value // write(data), end(), close() of vm.js
+	h     js.Value // write(data, owned), read(n), end(), close() of vm.js
 	funcs []js.Func
 
 	mu     sync.Mutex
 	cond   *sync.Cond
-	queue  [][]byte
+	buf    []byte // what the pod sent, from off on
+	off    int
+	taken  int  // read and not reported
 	eof    bool // the pod closed its side, or the connection is gone
 	closed bool
 
@@ -30,6 +38,8 @@ type vmConn struct {
 	local     net.Addr
 	remote    net.Addr
 }
+
+var uint8Array = js.Global().Get("Uint8Array")
 
 func newVMConn(local, remote net.Addr) *vmConn {
 	c := &vmConn{connected: make(chan bool, 1), local: local, remote: remote}
@@ -53,11 +63,10 @@ func (c *vmConn) callbacks() (onConnect, onData, onEnd, onClose js.Func) {
 		}
 	})
 	onData = c.fn(func(a []js.Value) {
-		b := make([]byte, a[0].Length())
-		js.CopyBytesToGo(b, a[0])
+		n := a[0].Length()
 		c.mu.Lock()
 		if !c.eof && !c.closed {
-			c.queue = append(c.queue, b)
+			js.CopyBytesToGo(c.room(n), a[0])
 			c.cond.Signal()
 		}
 		c.mu.Unlock()
@@ -73,6 +82,30 @@ func (c *vmConn) callbacks() (onConnect, onData, onEnd, onClose js.Func) {
 	return
 }
 
+// vmConnReport is how much Read takes before it tells the worker of the
+// pod. That is a message through the tab, so not for every Read: a
+// connection with less traffic never sends one.
+const vmConnReport = 256 << 10
+
+// room returns n bytes at the end of the buffer, for the caller to fill.
+func (c *vmConn) room(n int) []byte {
+	if c.off == len(c.buf) {
+		c.buf, c.off = c.buf[:0], 0
+	}
+	if len(c.buf)+n > cap(c.buf) {
+		// the rest moves to the front, of a larger buffer if it has to be
+		rest := c.buf[c.off:]
+		to := c.buf[:0]
+		if len(rest)+n > cap(c.buf) {
+			to = make([]byte, 0, max(len(rest)+n, 2*cap(c.buf), 64<<10))
+		}
+		c.buf, c.off = append(to, rest...), 0
+	}
+	at := len(c.buf)
+	c.buf = c.buf[:at+n]
+	return c.buf[at:]
+}
+
 func (c *vmConn) setEOF() {
 	c.mu.Lock()
 	c.eof = true
@@ -82,22 +115,30 @@ func (c *vmConn) setEOF() {
 
 func (c *vmConn) Read(b []byte) (int, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	for len(c.queue) == 0 && !c.eof && !c.closed {
+	for c.off == len(c.buf) && !c.eof && !c.closed {
 		c.cond.Wait()
 	}
 	if c.closed {
+		c.mu.Unlock()
 		return 0, net.ErrClosed
 	}
-	if len(c.queue) == 0 {
+	if c.off == len(c.buf) {
+		c.mu.Unlock()
 		return 0, io.EOF
 	}
-	n := copy(b, c.queue[0])
-	if n == len(c.queue[0]) {
-		c.queue[0] = nil
-		c.queue = c.queue[1:]
-	} else {
-		c.queue[0] = c.queue[0][n:]
+	n := copy(b, c.buf[c.off:])
+	c.off += n
+	// a large buffer of a burst does not stay with a connection that is idle
+	if c.off == len(c.buf) && cap(c.buf) > 1<<20 {
+		c.buf, c.off = nil, 0
+	}
+	report := 0
+	if c.taken += n; c.taken >= vmConnReport {
+		report, c.taken = c.taken, 0
+	}
+	c.mu.Unlock()
+	if report > 0 {
+		c.h.Call("read", report)
 	}
 	return n, nil
 }
@@ -109,9 +150,9 @@ func (c *vmConn) Write(b []byte) (int, error) {
 	if closed {
 		return 0, net.ErrClosed
 	}
-	arr := js.Global().Get("Uint8Array").New(len(b))
+	arr := uint8Array.New(len(b))
 	js.CopyBytesToJS(arr, b)
-	c.h.Call("write", arr)
+	c.h.Call("write", arr, true)
 	return len(b), nil
 }
 
@@ -125,7 +166,7 @@ func (c *vmConn) Close() error {
 	c.closeOnce.Do(func() {
 		c.mu.Lock()
 		c.closed = true
-		c.queue = nil
+		c.buf, c.off = nil, 0
 		c.cond.Broadcast()
 		c.mu.Unlock()
 		c.h.Call("close")

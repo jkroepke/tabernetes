@@ -39,8 +39,9 @@ export function net(o) {
   });
   network.podMAC.set(mac);
 
-  const device = ({ memory, raise }) => {
+  const device = ({ memory, raise, defer }) => {
     interrupt = () => raise(IRQ_NET);
+    if (defer) network.defer = defer;
     const pieces = (segs, n) => {
       const v = new DataView(memory.buffer, num(segs), n * 16), out = [];
       for (let i = 0; i < n; i++) out.push([v.getUint32(i * 16, true) + v.getUint32(i * 16 + 4, true) * 0x100000000, v.getUint32(i * 16 + 8, true)]);
@@ -58,7 +59,7 @@ export function net(o) {
         let len = 0;
         for (const p of parts) len += p[1];
         // the network keeps the frame: a copy, which goes on to the worker of another pod
-        const frame = new Uint8Array(len);
+        const frame = network.frame(len);
         let at = 0;
         for (const [addr, l] of parts) { frame.set(u8.subarray(addr, addr + l), at); at += l; }
         stats.tx++;
@@ -81,6 +82,7 @@ export function net(o) {
         for (const [addr, l] of pieces(segs, n)) { u8.set(frame.subarray(at, at + l), addr); at += l; }
         stats.rx++;
         stats.rxBytes += frame.length;
+        network.recycle(frame);
         return frame.length;
       },
     };

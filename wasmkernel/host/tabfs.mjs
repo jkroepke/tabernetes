@@ -4,8 +4,9 @@
 // its memory. It merges them itself, a directory at a time when it is first looked into,
 // and does every operation on names and attributes itself.
 // Only file data crosses: reads of the layers go straight into the pages of the page cache
-// (a readahead window per call), and pages that the pod wrote are kept here by inode and
-// page when the kernel writes them back, so that it can reclaim them.
+// (a readahead window per call), and pages that the pod wrote go to a store when the kernel
+// writes them back, so that it can reclaim them: memoryStore here, or the store that a mount
+// brings (a persistent volume: api/volume.mjs).
 //
 // No Node.js API in here.
 
@@ -174,7 +175,9 @@ export function layerIndex(entries) {
  * The index and the blob of files that are in memory: what the page puts into the root of a pod
  * beside the image (the pod as JSON, /etc/hosts, the volumes). It is the top layer of the mount.
  * @param {Map<string, object>|object} files path -> {mode, uid, gid, mtime, data?: Uint8Array|string, target?};
- *   a directory that has no entry, or one with implicit: true, has the attributes of the layers below
+ *   a directory that has no entry, or one with implicit: true, has the attributes of the layers below;
+ *   a file with {offset, size} instead of data is in a blob that the caller has (the one returned is empty then),
+ *   one with {link: path} is one more name of the file of that path, which comes before it
  * @param {number} [size] bytes that statfs reports as the size of the file system (0: the memory)
  * @returns {{index: Uint8Array, blob: {data: Uint8Array}}}
  */
@@ -197,7 +200,19 @@ export function filesIndex(files, size = 0) {
       else { const d = dir(name, e, f.implicit); if (f.opaque) d.flags |= OPAQUE_FLAG; parent.kids.set(name, d); }
       continue;
     }
-    if (fmt === S_IFREG) {
+    if (fmt === S_IFREG && f.link !== undefined) {
+      // one more name of a file that came before
+      const [dir1, name1] = parentOf(root, f.link), first = dir1.kids.get(name1);
+      if (first && !first.kids && (first.e.mode & S_IFMT) === S_IFREG) {
+        const node = { name, e: { ...first.e }, link: first.link ??= [first] };
+        first.link.push(node);
+        parent.kids.set(name, node);
+        continue;
+      }
+      e.offset = 0; e.size = 0;
+    } else if (fmt === S_IFREG && f.offset !== undefined) {
+      e.offset = f.offset; e.size = f.size;
+    } else if (fmt === S_IFREG) {
       const data = typeof f.data === "string" ? enc.encode(f.data) : f.data ?? new Uint8Array(0);
       e.offset = total; e.size = data.length;
       parts.push(data);
@@ -212,40 +227,85 @@ export function filesIndex(files, size = 0) {
 }
 
 /**
+ * The pages that a kernel wrote back, in the memory of the host: the store of a mount that brings
+ * none. A store has
+ *   put(ino, pgoff, page)      keeps a page (a view of the memory of the kernel: copy it)
+ *   get(ino, pgoff, dest)      fills dest with a page that it has: true, else false
+ *   cut(ino, from, blob, offset)   forgets the pages of an inode from page `from` on; blob and offset: where
+ *                              the file had its data at the mount, for a store that keeps the layer of the mount too
+ * and may have, for several pages of an inode that the kernel hands over at once (pgoffs and addrs
+ * are arrays of the store's caller that it reuses, mem is the memory of the kernel):
+ *   puts(ino, mem, addrs, pgoffs, n)
+ *   gets(ino, mem, addrs, pgoffs, n, found)    found[i] = 1 for a page that it filled
+ */
+export function memoryStore() {
+  const files = new Map(); // inode -> Map(chunk -> {data, have})
+  return {
+    files,
+    put(ino, pgoff, page) {
+      let f = files.get(ino);
+      if (!f) files.set(ino, f = new Map());
+      const c = Math.floor(pgoff / CHUNK_PAGES), i = pgoff % CHUNK_PAGES;
+      let chunk = f.get(c);
+      if (!chunk) f.set(c, chunk = { data: new Uint8Array(CHUNK_PAGES * PAGE), have: 0 });
+      chunk.data.set(page, i * PAGE);
+      chunk.have |= 1 << i;
+    },
+    get(ino, pgoff, dest) {
+      const chunk = files.get(ino)?.get(Math.floor(pgoff / CHUNK_PAGES)), i = pgoff % CHUNK_PAGES;
+      if (!chunk || !(chunk.have & (1 << i))) return false;
+      dest.set(chunk.data.subarray(i * PAGE, (i + 1) * PAGE));
+      return true;
+    },
+    cut(ino, from) {
+      if (!from) { files.delete(ino); return; }
+      const f = files.get(ino);
+      if (!f) return;
+      for (const [c, chunk] of f) {
+        if (c * CHUNK_PAGES >= from) f.delete(c);
+        else if ((c + 1) * CHUNK_PAGES > from) chunk.have &= (1 << (from - c * CHUNK_PAGES)) - 1;
+      }
+    },
+    /** the pages of an inode: calls each(pgoff, page) */
+    pages(ino, each) {
+      for (const [c, chunk] of files.get(ino) ?? []) {
+        for (let i = 0; i < CHUNK_PAGES; i++) if (chunk.have & (1 << i)) each(c * CHUNK_PAGES + i, chunk.data.subarray(i * PAGE, (i + 1) * PAGE));
+      }
+    },
+  };
+}
+
+/**
  * @param {object} o
  * @param {Array<Array<{index: Uint8Array, blob: object}>>} o.mounts what `index=<n>` of a mount names: the
  *   layers, the top one first; more can be pushed while the kernel runs. A blob is {data: Uint8Array} or
  *   {readInto?(offset, dest): number, read(offset, length): Promise<Uint8Array>} (a layer of the image store).
  *   Instead of `index`, a layer may have {size, into(dest)}: the index is then read straight into the
  *   memory of the kernel (a file of the image store) and is never in the memory of the host.
+ * @param {Array<object>} [o.stores] by the number of a mount: where its written pages go (see memoryStore)
+ *   instead of the memory of the host. Needs a kernel with tabfs_put (`device.mountStores` says so
+ *   once the kernel runs); an older one keeps all pages in memory.
  * @param {object} [o.stats] filled with {reads, later, bytes, stores, loads, drops, ms}
  * @param {(id: number, entries: Array) => void} [o.onExport] a mount with the option `export` hands over its
  *   tree at every sync of the guest (a persistent volume): entries of {path, ino, mode, uid, gid, mtime,
- *   size, target} in the order of a walk, the root ("") first; `file(entry)` of the device reads one
- * @returns the device for `devices` of boot() (kernel.mjs); its property `store` has the written pages,
- *   `changed` the inodes that were written or cut since the embedder last replaced the set
+ *   size, target} in the order of a walk, the root ("") first, and for a file that came with a layer
+ *   {from: its blob, offset, backed: the bytes that it still has of it}; `file(entry)` of the device reads one
+ * @returns the device for `devices` of boot() (kernel.mjs); its property `store` has the written pages
+ *   that are in memory, `changed` the inodes that were written or cut since the embedder last replaced the set
  */
-export function tabfs({ mounts, stats, onExport }) {
+export function tabfs({ mounts, stores = [], stats, onExport }) {
   if (stats) Object.assign(stats, { reads: 0, later: 0, bytes: 0, stores: 0, loads: 0, drops: 0, ms: 0 });
-  const blobs = [], ids = new Map(); // the blobs by the number that the kernel knows
-  const store = new Map(); // inode -> Map(chunk -> {data, have})
-  let scratch = new Uint8Array(64 * PAGE);
-  const put = (ino, pgoff, page) => {
-    let f = store.get(ino);
-    if (!f) store.set(ino, f = new Map());
-    const c = Math.floor(pgoff / CHUNK_PAGES), i = pgoff % CHUNK_PAGES;
-    let chunk = f.get(c);
-    if (!chunk) f.set(c, chunk = { data: new Uint8Array(CHUNK_PAGES * PAGE), have: 0 });
-    chunk.data.set(page, i * PAGE);
-    chunk.have |= 1 << i;
-  };
+  const blobs = [null], ids = new Map(); // the blobs by the number that the kernel knows; 0: a file that has none
+  const inMemory = memoryStore();
+  const storeOf = (id) => stores[id] ?? inMemory;
+  const addrs = new Float64Array(64), pgoffs = new Uint32Array(64), found = new Uint8Array(64);
   const device = ({ memory, raise }) => {
     const done = []; // [token, errno]
     const finish = (token, errno) => { done.push([token, errno]); raise(IRQ_TABFS); };
     // The kernel asks only for bytes that the file has: with less, the pages would show what was
     // in them before.
     const full = (got, want) => { if (got !== want) throw new Error(`a layer is too short: read ${got} of ${want} bytes`); };
-    // the data goes to the segments; with one segment or a blob in memory without a copy between
+    // the data goes to the segments
     const scatter = (src, total, segs, n) => {
       full(Math.min(src.length, total), total);
       const v = new DataView(memory.buffer, segs, n * 16), u8 = new Uint8Array(memory.buffer);
@@ -255,6 +315,41 @@ export function tabfs({ mounts, stats, onExport }) {
         u8.set(src.subarray(at, at + len), v.getUint32(i * 16, true));
         at += len;
       }
+    };
+    // The pages of a readahead window mostly follow each other in the memory of the kernel too:
+    // every such run is read straight into it, without a copy between.
+    const direct = (b, offset, v, n) => {
+      const u8 = new Uint8Array(memory.buffer);
+      for (let i = 0; i < n;) {
+        const addr = v.getUint32(i * 16, true);
+        let len = v.getUint32(i * 16 + 8, true), j = i + 1;
+        while (j < n && v.getUint32(j * 16, true) === addr + len) len += v.getUint32(j++ * 16 + 8, true);
+        full(b.readInto(offset, u8.subarray(addr, addr + len)), len);
+        offset += len;
+        i = j;
+      }
+    };
+    // the pages that the kernel names in a list of [address u64, page u32, flag u32]
+    const list = (pages, n) => {
+      const v = new DataView(memory.buffer, pages, n * 16);
+      for (let i = 0; i < n; i++) {
+        addrs[i] = v.getUint32(i * 16, true) + v.getUint32(i * 16 + 4, true) * 0x100000000;
+        pgoffs[i] = v.getUint32(i * 16 + 8, true);
+      }
+      return v;
+    };
+    const putAll = (s, ino, pages, n) => {
+      const u8 = new Uint8Array(memory.buffer);
+      list(pages, n);
+      if (s.puts) s.puts(ino, u8, addrs, pgoffs, n);
+      else for (let i = 0; i < n; i++) s.put(ino, pgoffs[i], u8.subarray(addrs[i], addrs[i] + PAGE));
+      if (s === inMemory) device.changed.add(ino);
+      if (stats) { stats.stores += n; stats.storeCalls = (stats.storeCalls || 0) + 1; }
+    };
+    const cut = (s, ino, from) => {
+      if (s === inMemory) device.changed.add(ino);
+      if (stats) stats.drops++;
+      s.cut(ino, from);
     };
     return {
       tabfs_index(id, layer, buf, len) {
@@ -281,16 +376,8 @@ export function tabfs({ mounts, stats, onExport }) {
         let r = 1;
         try {
           if (b.data) scatter(b.data.subarray(offset, offset + total), total, segs, n);
-          else if (b.readInto) {
-            if (n === 1) full(b.readInto(offset, new Uint8Array(memory.buffer, v.getUint32(0, true), total)), total);
-            else {
-              // one read of the layer for the window, not one per page
-              if (scratch.length < total) scratch = new Uint8Array(total);
-              const part = scratch.subarray(0, total);
-              full(b.readInto(offset, part), total);
-              scatter(part, total, segs, n);
-            }
-          } else {
+          else if (b.readInto) direct(b, offset, v, n);
+          else {
             r = 0;
             b.read(offset, total).then((data) => scatter(data, total, segs, n)).then(() => finish(token, 0),
               (e) => { console.error("tabfs:", e); finish(token, EIO); });
@@ -308,22 +395,47 @@ export function tabfs({ mounts, stats, onExport }) {
         new DataView(memory.buffer).setInt32(statusPtr, d[1], true);
         return d[0];
       },
+      // the pages of one writeback of an inode of a mount
+      tabfs_put(id, ino, pages, n) {
+        device.mountStores = true;
+        putAll(storeOf(id), ino, pages, n);
+        return 0;
+      },
+      // a readahead window of an inode that has pages in the store: fills those, and sets their flag
+      tabfs_get(id, ino, pages, n) {
+        const s = storeOf(id), u8 = new Uint8Array(memory.buffer), v = list(pages, n);
+        let got = 0;
+        if (s.gets) {
+          found.fill(0, 0, n);
+          s.gets(ino, u8, addrs, pgoffs, n, found);
+          for (let i = 0; i < n; i++) if (found[i]) { v.setUint32(i * 16 + 12, 1, true); got++; }
+        } else {
+          for (let i = 0; i < n; i++) if (s.get(ino, pgoffs[i], u8.subarray(addrs[i], addrs[i] + PAGE))) { v.setUint32(i * 16 + 12, 1, true); got++; }
+        }
+        if (stats) stats.loads += got;
+        return 0;
+      },
+      // blob, lo, hi: where the file of the inode had its data at the mount
+      tabfs_cut(id, ino, from, blob, lo, hi) {
+        const s = storeOf(id);
+        if (s === inMemory) device.changed.add(ino);
+        if (stats) stats.drops++;
+        s.cut(ino, from, blob ? blobs[blob] : undefined, (lo >>> 0) + (hi >>> 0) * 0x100000000);
+        return 0;
+      },
+      // a kernel of before tabfs_put: it does not say which mount an inode is of
       tabfs_store(ino, pgoff, page) {
-        put(ino, pgoff, new Uint8Array(memory.buffer, page, PAGE));
+        inMemory.put(ino, pgoff, new Uint8Array(memory.buffer, page, PAGE));
         device.changed.add(ino);
         if (stats) stats.stores++;
       },
-      // the pages of one writeback of an inode at once: [address u64, page u32, pad]
-      tabfs_stores(ino, pages, n) {
-        const v = new DataView(memory.buffer, pages, n * 16), u8 = new Uint8Array(memory.buffer);
-        for (let i = 0; i < n; i++) {
-          const addr = v.getUint32(i * 16, true) + v.getUint32(i * 16 + 4, true) * 0x100000000;
-          put(ino, v.getUint32(i * 16 + 8, true), u8.subarray(addr, addr + PAGE));
-        }
-        device.changed.add(ino);
-        if (stats) { stats.stores += n; stats.storeCalls = (stats.storeCalls || 0) + 1; }
-        return 0;
+      tabfs_stores(ino, pages, n) { putAll(inMemory, ino, pages, n); return 0; },
+      tabfs_load(ino, pgoff, page) {
+        if (!inMemory.get(ino, pgoff, new Uint8Array(memory.buffer, page, PAGE))) return 0;
+        if (stats) stats.loads++;
+        return 1;
       },
+      tabfs_drop(ino, from) { cut(inMemory, ino, from); },
       // the tree of a mount with the option export, at a sync of the guest
       tabfs_export(id, buf, len, n) {
         const v = new DataView(memory.buffer, buf, len), u8 = new Uint8Array(memory.buffer, buf, len);
@@ -338,6 +450,7 @@ export function tabfs({ mounts, stats, onExport }) {
             mtime: u64(at + 20), blob: v.getUint32(at + 28, true), offset: u64(at + 32), backed: u64(at + 40), size: u64(at + 48),
           };
           if (linklen) e.target = dec.decode(u8.subarray(at + 64 + namelen, at + 64 + namelen + linklen));
+          if (e.blob) e.from = blobs[e.blob];
           entries.push(e);
           at += 64 + ((namelen + linklen + 3) & ~3);
         }
@@ -345,31 +458,14 @@ export function tabfs({ mounts, stats, onExport }) {
         onExport?.(id, entries);
         return 0;
       },
-      tabfs_load(ino, pgoff, page) {
-        const chunk = store.get(ino)?.get(Math.floor(pgoff / CHUNK_PAGES)), i = pgoff % CHUNK_PAGES;
-        if (!chunk || !(chunk.have & (1 << i))) return 0;
-        new Uint8Array(memory.buffer, page, PAGE).set(chunk.data.subarray(i * PAGE, (i + 1) * PAGE));
-        if (stats) stats.loads++;
-        return 1;
-      },
-      tabfs_drop(ino, from) {
-        device.changed.add(ino);
-        if (stats) stats.drops++;
-        if (!from) { store.delete(ino); return; }
-        const f = store.get(ino);
-        if (!f) return;
-        for (const [c, chunk] of f) {
-          if (c * CHUNK_PAGES >= from) f.delete(c);
-          else if ((c + 1) * CHUNK_PAGES > from) chunk.have &= (1 << (from - c * CHUNK_PAGES)) - 1;
-        }
-      },
     };
   };
-  device.store = store;
+  device.store = inMemory.files;
   device.changed = new Set();
+  device.mountStores = false;
   /**
-   * The data of a file of an exported tree, as it was at the last sync of the guest: what its layer
-   * has of it, and over that the pages that the guest wrote.
+   * The data of a file of an exported tree of a mount without a store of its own, as it was at the last
+   * sync of the guest: what its layer has of it, and over that the pages that the guest wrote.
    * @param {{ino: number, blob: number, offset: number, backed: number, size: number}} e
    * @returns {Promise<Uint8Array>}
    */
@@ -386,12 +482,10 @@ export function tabfs({ mounts, stats, onExport }) {
       }
       if (got !== n) throw new Error(`a layer is too short: read ${got} of ${n} bytes`);
     }
-    for (const [c, chunk] of store.get(e.ino) ?? []) {
-      for (let i = 0; i < CHUNK_PAGES; i++) {
-        const at = (c * CHUNK_PAGES + i) * PAGE;
-        if (chunk.have & (1 << i) && at < e.size) out.set(chunk.data.subarray(i * PAGE, i * PAGE + Math.min(PAGE, e.size - at)), at);
-      }
-    }
+    inMemory.pages(e.ino, (pgoff, page) => {
+      const at = pgoff * PAGE;
+      if (at < e.size) out.set(page.subarray(0, Math.min(PAGE, e.size - at)), at);
+    });
     return out;
   };
   return device;

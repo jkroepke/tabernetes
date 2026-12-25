@@ -98,22 +98,16 @@ export async function openData(source) {
   if (file === source) return blob;
   // In the worker of a pod, a sync access handle reads straight into the
   // pages of the kernel (readInto gets a view of its memory), and the read
-  // is done when the call returns. Pods share layers, so only the
-  // "read-only" mode works (Chrome 121+, Firefox 133+). A browser that
-  // does not know the mode takes an exclusive lock: a second handle shows
-  // whether the mode works. Else the Blob reads stay. The handle closes
-  // with the worker of the pod.
+  // is done when the call returns. Pods share layers, which the "read-only"
+  // mode allows (Chrome 121+). A browser that does not know the mode
+  // (Firefox 162) gives the one handle that a file can have: the first pod
+  // with the layer keeps it, and the others read the Blob, which works
+  // beside a handle. The handle closes with the worker of the pod.
   try {
     const h = await source.createSyncAccessHandle({ mode: "read-only" });
-    try {
-      (await source.createSyncAccessHandle({ mode: "read-only" })).close();
-    } catch {
-      h.close();
-      return blob;
-    }
     blob.readInto = (offset, dest) => h.read(dest, { at: offset });
   } catch {
-    // no sync access handles here (not a dedicated worker, old browser)
+    // another pod has the handle, or there are none here (not a dedicated worker, old browser)
   }
   return blob;
 }

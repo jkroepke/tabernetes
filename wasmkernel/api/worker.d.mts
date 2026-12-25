@@ -1,32 +1,30 @@
 // The worker of a machine. worker-main.mjs is serve() and nothing else; a script of your own can
 // keep volumes and take connections beside the kernel, without a message per byte.
 
-/** The files of a volume, by path ("" is its root). */
-export interface VolumeFile {
-  type: "dir" | "file" | "link";
-  mode: number; uid: number; gid: number;
-  /** seconds */
-  mtime: number;
-  /** of a link */
-  target?: string;
+/** A file of a volume: what a FileSystemSyncAccessHandle of the origin private file system has. */
+export interface VolumeFileHandle {
+  read(buffer: Uint8Array, options: { at: number }): number;
+  write(buffer: Uint8Array, options: { at: number }): number;
+  truncate(size: number): void;
+  getSize(): number;
+  flush(): void;
+  close(): void;
 }
-export interface OpenVolume {
-  /** The machine takes them at its start and sets this to null. */
-  files: Map<string, VolumeFile & { data?: Blob | Uint8Array }> | null;
+/**
+ * The three files of a volume (volume.mjs): `data` has the pages of its files, the two of `index`
+ * its tree, written in turn. Empty files are a new volume. The machine holds them until it closes.
+ */
+export interface VolumeFiles {
+  data: VolumeFileHandle;
+  index: [VolumeFileHandle, VolumeFileHandle];
 }
-export interface SavedFile extends VolumeFile {
-  size?: number;
-  /** Changes when the file was written: compare it with the one of the last save. */
-  sig?: string;
-  /** The machine wrote the file since the last save. */
-  dirty?: boolean;
-  /** The data of a file; call it before save resolves. */
-  read?(): Promise<Uint8Array>;
-}
-export interface VolumeStore<V extends OpenVolume = OpenVolume> {
-  open(name: string): Promise<V>;
-  /** The whole tree of the volume, every few seconds while containers run and at sync(). */
-  save(volume: V, files: Map<string, SavedFile>): Promise<unknown>;
+/**
+ * Keeps volumes. The machine reads a page of a file when a program does, writes the pages that
+ * changed back as the kernel does, and the tree every few seconds while containers run and at
+ * sync(): nothing of a volume is in the memory of the worker.
+ */
+export interface VolumeStore {
+  open(name: string): Promise<VolumeFiles>;
 }
 
 /** A TCP connection of the machine in this thread (TCPConnection of ../host/tcpip.mjs). */

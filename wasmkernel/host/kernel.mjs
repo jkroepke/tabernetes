@@ -10,6 +10,8 @@ const PAGE = 65536;
 const SNAP_PAGE = 4096;
 const IRQ_CONSOLE = 1;
 const CPU_END = 0x01000000;  // A64_CPU_END of a64_cpu.h
+// ms that a busy kernel keeps what its devices put off (defer)
+const LATER = 0.2;
 
 class Exit extends Error {
   constructor(how) { super("exit " + how); this.how = how; }
@@ -38,8 +40,9 @@ const DEAD = { dead: true };
  * @param {() => Worker} o.smp.worker makes a worker that runs cpuworker.mjs
  * @param {BufferSource | WebAssembly.Module} [o.smp.kernel] vmlinux.wasm without its data: the kernel itself
  *   runs on these CPUs (CONFIG_SMP); the worker runs kernelworker.mjs then
- * @param {Array<Function>} [o.devices] each is called with {memory, raise(irq)} and returns
- *   the imports of its driver (module "host"); see tabfs.mjs, net.mjs, podline.mjs
+ * @param {Array<Function>} [o.devices] each is called with {memory, raise(irq), defer(fn)} and
+ *   returns the imports of its driver (module "host"); see tabfs.mjs, net.mjs, podline.mjs. defer:
+ *   fn runs when the kernel gives the thread away next, at the latest a moment later
  */
 export async function boot(o) {
   const ramPages = Math.ceil(o.memory / PAGE);
@@ -47,9 +50,32 @@ export async function boot(o) {
   const stats = { switches: 0, tasks: 0, idles: 0, yields: 0, modules: 0, moduleBytes: 0 };
   const u8 = new Uint8Array(memory.buffer), u32 = new Uint32Array(memory.buffer);
 
+  // What a device puts off until the kernel gives the thread away (idle, yield), so that the
+  // work of one run of the kernel is one piece: a network card sends the frames of a run in
+  // one message. A kernel that stays busy reads the clock all the time, and that does it too,
+  // LATER ms after the first one asked.
+  const later = [];
+  let laterAt = Infinity;
+  const runLater = () => {
+    laterAt = Infinity;
+    for (const fn of later.splice(0)) fn();
+  };
+  const defer = (fn) => {
+    if (!later.length) {
+      laterAt = performance.now() + LATER;
+      // the kernel waits in the event loop: what asks is a handler of the host, and it is done after it
+      if (wake || turn) queueMicrotask(() => { if (later.length) runLater(); });
+    }
+    later.push(fn);
+  };
+
   // the clock of the kernel goes on where the snapshot stopped
   const clockOffset = o.snapshot ? o.snapshot.clock - performance.now() : 0;
-  const now = () => performance.now() + clockOffset;
+  const now = () => {
+    const t = performance.now();
+    if (t >= laterAt) runLater();
+    return t + clockOffset;
+  };
 
   const compile = (m) => m instanceof WebAssembly.Module ? m : WebAssembly.compile(m);
   const [cpuModule, kernelModule] = await Promise.all([o.cpu ? compile(o.cpu) : null, compile(o.vmlinux)]);
@@ -194,6 +220,7 @@ export async function boot(o) {
     idle: new WebAssembly.Suspending((ms) => {
       stats.idles++;
       if (halted) return never();
+      if (later.length) runLater();
       if (o.smp?.kernel) {
         if (o.smp.spin) Atomics.wait(i32, irqPending >> 2, 0, Math.min(o.smp.spin, ms < 0 ? 1e9 : ms));
         host.serve();
@@ -216,11 +243,16 @@ export async function boot(o) {
         else o.idle?.();
       });
     }),
-    yield: new WebAssembly.Suspending(() => { stats.yields++; return halted ? never() : nextTurn(); }),
+    yield: new WebAssembly.Suspending(() => {
+      stats.yields++;
+      if (halted) return never();
+      if (later.length) runLater();
+      return nextTurn();
+    }),
     ...o.host,
   };
 
-  for (const device of o.devices ?? []) Object.assign(host, device({ memory, raise }));
+  for (const device of o.devices ?? []) Object.assign(host, device({ memory, raise, defer }));
   // a driver without its device: every call fails with ENODEV
   for (const i of WebAssembly.Module.imports(kernelModule)) {
     if (i.module === "host" && i.kind === "function" && !(i.name in host)) host[i.name] = () => -19;
@@ -281,6 +313,8 @@ export async function boot(o) {
   });
   const vm = {
     done, stats, memory, cpu, kernel: k,
+    /** the calls of the host that this kernel knows */
+    imports: new Set(importNames),
     /**
      * Stops the kernel for good, between two instructions of nobody: every task stays where it
      * waits or gives the CPU away next (at the latest after 5 ms of user code), and the memory
@@ -291,6 +325,8 @@ export async function boot(o) {
       halted = true;
       wake = null;
       turn = null;
+      later.length = 0;
+      laterAt = Infinity;
       parked.clear();
       channel.port1.close();
     },

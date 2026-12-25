@@ -136,7 +136,13 @@ const server = http.createServer((q, s) => {
   // a site outside the cluster for the pods: fetch() needs CORS
   if (u === "/outside") {
     s.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" });
-    return s.end(q.method === "OPTIONS" ? "" : "outside-ok\n");
+    // ?mib=<n>: that much data, for netbench.cjs
+    const mib = Number(url.searchParams.get("mib"));
+    if (!mib || q.method !== "GET") return s.end(q.method === "OPTIONS" ? "" : "outside-ok\n");
+    const chunk = Buffer.alloc(1 << 20, "x");
+    let left = mib;
+    const more = () => { while (left-- > 0) if (!s.write(chunk)) return s.once("drain", more); s.end(); };
+    return more();
   }
   if (u === "/v2/") { s.writeHead(200, { "access-control-allow-origin": "*" }); return s.end(); } // containerd of join --here asks
   // the mirror of ghcr.io: other paths, to see that a pull goes there, and the images of Docker Hub.

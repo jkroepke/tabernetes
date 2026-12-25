@@ -52,6 +52,9 @@ func TestCoreutils(t *testing.T) {
 	for _, tc := range []struct{ script, want string }{
 		{"seq 3", "1\n2\n3\n"},
 		{"seq 3 | wc -l", "3\n"},
+		{"printf 'a b  c\\nd\\te\\n\\nlast' | wc", "3 6 16\n"},
+		{"seq 100000 | wc -c", "588895\n"},
+		{"seq 100000 | wc -w", "100000\n"},
 		{"seq 10 | head -3", "1\n2\n3\n"},
 		{"seq 10 | head -n 2", "1\n2\n"},
 		{"seq 10 | tail -2", "9\n10\n"},
