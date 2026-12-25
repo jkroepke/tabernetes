@@ -643,8 +643,9 @@ that name.
   pod 1619 -> 1620 ms (first visit) and 990 -> 1028 ms (return), run ->
   start message 84 -> 82 / 152 -> 150 ms (noise). The cost moved: the
   first `kubectl apply` of a session takes ~1.15 s instead of ~0.15 s
-  (it builds the v3 specs), the first `kubectl explain` ~0.33 instead of
-  ~0.13 s. Since Kubernetes 1.38 upstream builds the v2 specs on the
+  (it builds the v3 specs; not since 2026-12-25, see "kubectl apply does
+  not read the OpenAPI documents"), the first `kubectl explain` ~0.33
+  instead of ~0.13 s. Since Kubernetes 1.38 upstream builds the v2 specs on the
   first request itself (feature gate `OpenAPIV2LazyBuild`, on by default)
   and tries the two hooks at once, so patch.go keeps only the v3 part.
   What is left: `CreateServerChain`
@@ -806,6 +807,24 @@ that name.
   return visit 4013 -> 3902 ms (8 rounds); first pod 1516 -> 1395 ms.
   Tested: `kubectl explain`, `/openapi/v2` and `/openapi/v3`, and a CRD
   that appears in `/openapi/v2` and in `kubectl explain`.
+- **kubectl apply does not read the OpenAPI documents** (2026-12-25,
+  `handler3/builtin.go` and `openapi3/shared.go` in `k8s/_overlay`):
+  `kubectl apply` and `create` ask `/openapi/v3` whether the server knows
+  field validation, and `apply` takes the merge keys from there. That
+  document names every group version by the hash of its spec, so the first
+  apply built, marshalled and hashed all 24 of them, and every kubectl then
+  parsed the ones it needed (core/v1 is 1.6 MB of JSON): all of its CPU time in
+  a native profile. The specs of the built-in types depend on the binary only,
+  so they are named by its version (`?hash=v1.38.0`, without the headers that
+  let a client cache them for good), and kubectl takes the spec from the
+  memory of kube-apiserver, one index per group version for the process.
+  Custom resources keep their hashes, and what they need is parsed once.
+  Compared for all group versions: the index and the merge keys from memory
+  and from the JSON are the same. Headless Chromium, a Deployment and a
+  Service, 3 alternating rounds, medians, before -> after: the first apply of
+  a tab 1436 -> 445 ms (CPU of all processes 2.29 -> 1.05 s), another new
+  object 554 -> 305 ms, the first apply without a change 818 -> 157 ms, the
+  next one 343 -> 69 ms. `kubectl explain` still reads the JSON.
 - **kubectl translations are off** (patch.go): loading them zipped and parsed
   the `.po` files during init (~0.1 s), and the terminal sets no `LANG`.
 - **Persistence rules**: the etcd snapshot is saved only after boot, and a
