@@ -248,6 +248,7 @@ func main() {
 	// (feature gate OpenAPIV2LazyBuild, on by default); the v3 specs are
 	// still built at boot.
 	addImport("staging/src/k8s.io/apiserver/pkg/server/routes/openapi.go", "sync")
+	addImport("staging/src/k8s.io/apiserver/pkg/server/routes/openapi.go", "k8s.io/component-base/version")
 	edit("staging/src/k8s.io/apiserver/pkg/server/routes/openapi.go",
 		`	for gv, ws := range grouped {
 		spec, err := builder3.BuildOpenAPISpecFromRoutes(restfuladapter.AdaptWebServices(ws), oa.V3Config)
@@ -262,10 +263,10 @@ func main() {
 	}
 `,
 		`	// tabernetes: each spec is built on the first request (k8s/patch.go).
-	// The specs share maps, and /openapi/v3 asks for all of them at once.
+	// The specs share maps.
 	var building sync.Mutex
 	for gv, ws := range grouped {
-		openAPIVersionedService.UpdateGroupVersionLazy(gv, cached.Once(cached.Func(func() (*spec3.OpenAPI, string, error) {
+		openAPIVersionedService.UpdateGroupVersionBuiltin(gv, version.Get().GitVersion, cached.Once(cached.Func(func() (*spec3.OpenAPI, string, error) {
 			building.Lock()
 			defer building.Unlock()
 			spec, err := builder3.BuildOpenAPISpecFromRoutes(restfuladapter.AdaptWebServices(ws), oa.V3Config)
@@ -281,8 +282,28 @@ func main() {
 	}
 `,
 	)
+	// /openapi/v3 names those specs by the version of the binary, not by
+	// their hash, and kubectl takes them from memory (handler3/builtin.go in
+	// _overlay/).
+	const handler3 = "vendor/k8s.io/kube-openapi/pkg/handler3/handler.go"
+	edit(handler3,
+		"type openAPIV3Group struct {\n",
+		"type openAPIV3Group struct {\n\tversion   string // of a built-in spec (builtin.go)\n",
+		"\t\tcaches[gvName] = group.jsonCache\n",
+		"\t\tif group.version != \"\" {\n\t\t\tcaches[gvName] = cached.Static(timedSpec{}, group.version)\n\t\t\tcontinue\n\t\t}\n\t\tcaches[gvName] = group.jsonCache\n",
+		"\tif _, ok := o.v3Schema[group]; !ok {\n",
+		"\tif g, ok := o.v3Schema[group]; !ok || g.version != \"\" {\n",
+		"\t\t\tif hash := r.URL.Query().Get(\"hash\"); hash != \"\" {\n",
+		"\t\t\tif hash := r.URL.Query().Get(\"hash\"); hash != \"\" && hash != o.versionOf(group) {\n",
+	)
+	edit("staging/src/k8s.io/client-go/openapi3/resources.go",
+		"\topenAPISchemaBytes, err := fetchGVBytes(gv, gvOpenAPI)\n",
+		"\tif entry := sharedEntry(gv, url); entry != nil {\n\t\treturn entry, nil\n\t}\n\topenAPISchemaBytes, err := fetchGVBytes(gv, gvOpenAPI)\n",
+		"\t\tr.cache[gv] = entry\n",
+		"\t\tr.cache[gv] = entry\n\t\tshareEntry(gv, entry)\n",
+	)
 	// The aggregator asks the local servers for their /openapi/v3 discovery
-	// at once, and again every second; their answer hashes every spec.
+	// at once, and again every second.
 	// Until someone asks the aggregator for /openapi/v3, skip them.
 	const v3aggregator = "staging/src/k8s.io/kube-aggregator/pkg/controllers/openapiv3/aggregator/aggregator.go"
 	edit(v3aggregator,
