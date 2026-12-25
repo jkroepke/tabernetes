@@ -239,7 +239,7 @@ func removeVolumeData(ctx context.Context, name string) error {
 	}
 	ok = js.FuncOf(func(js.Value, []js.Value) any { end(nil); return nil })
 	fail = js.FuncOf(func(_ js.Value, a []js.Value) any {
-		end(fmt.Errorf("%s", a[0].Call("toString").String()))
+		end(jsError(a))
 		return nil
 	})
 	f.Invoke(name).Call("then", ok, fail)
