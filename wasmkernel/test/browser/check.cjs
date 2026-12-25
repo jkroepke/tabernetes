@@ -196,6 +196,39 @@ spec: {rules: [{host: front.example.com, http: {paths: [{path: /, pathType: Pref
   await ok("kubectl delete pod front visitor --now");
 });
 
+check("files: dropped on the terminal, download", async () => {
+  const drop = (...file) => tab.page.evaluate(([n, t]) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([t], n));
+    for (const type of ["dragover", "drop"]) document.querySelector(".xterm").dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
+  }, file);
+  // the name goes into the command line that somebody has begun
+  await tab.type("kubectl apply -f");
+  await drop("my map.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dropped}\ndata: {key: value}\n");
+  await tab.shows((text) => text.endsWith("kubectl apply -f 'my map.yaml'"));
+  await tab.type("\r");
+  await until("kubectl get cm dropped -o jsonpath='{.data.key}'", (r) => r.out === "value", 10000);
+  // while a command runs, the file is there and the terminal says so afterwards
+  await tab.type("cd /tmp; sleep 1\r");
+  await drop("later.txt", "later\n");
+  await tab.shows((text) => /later\.txt {2}6 B, in/.test(text));
+  // download: what the link would save
+  await tab.page.evaluate(() => {
+    globalThis.saved = [];
+    const { click } = HTMLAnchorElement.prototype;
+    HTMLAnchorElement.prototype.click = async function () {
+      globalThis.saved.push(`${this.download}: ${await (await fetch(this.href)).text()}`);
+      HTMLAnchorElement.prototype.click = click;
+    };
+  });
+  await tab.type("cd; kubectl get cm dropped -o jsonpath='{.data.key}' > v.txt; download v.txt\r");
+  const end = Date.now() + 10000;
+  let saved;
+  do { saved = await tab.page.evaluate(() => globalThis.saved.join()); } while (!saved && Date.now() < end);
+  assert(saved === "v.txt: value", `download: ${saved}`);
+  await ok("kubectl delete cm dropped; rm 'my map.yaml' v.txt; ls");
+});
+
 check("UDP: pod to pod, Services, another tab, NetworkPolicy", async () => {
   // a second tab is a second node
   const tabNodes = async (n) => (await until("kubectl get nodes -o jsonpath='{.items[*].metadata.name}'", (r) => r.out.trim().split(" ").length === n, 60000)).trim().split(" ");

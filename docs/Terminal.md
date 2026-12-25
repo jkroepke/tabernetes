@@ -16,6 +16,20 @@ Files land in the in-memory file system, so `kubectl get cm x -o yaml > cm.yaml`
 works. Tab completes commands and files, and kubectl through its own
 `__complete` command, so resource types and names come from the cluster.
 
+## Files of your computer
+
+Drop files or directories on the terminal: they land in the working directory,
+and in a command line that you have begun, their names are filled in, as in
+other terminals. So type `kubectl apply -f`, drop a manifest and press Enter.
+
+- `upload [directory]` does the same with the file picker of the browser.
+- `download <file>...` saves files of the shell to your computer, for example
+  after `kubectl get deploy web -o yaml > web.yaml`.
+
+The files stay in the browser. Those in `~` are still there after a reload.
+One file can have up to 256 MB, because the file system is in memory
+(`web/src/files.js`).
+
 ## History and jobs
 
 - `history` lists the command lines of the tab, and Ctrl-R searches them
@@ -29,8 +43,8 @@ works. Tab completes commands and files, and kubectl through its own
 
 - `wget`, `curl` and `kubectl apply -f https://...` download through the
   `fetch()` of the browser, so they only work for servers that allow CORS, for
-  example `raw.githubusercontent.com`. The files of a GitHub release do not:
-  see [Add-ons](Add-ons#manifests).
+  example `raw.githubusercontent.com`. For the files of a GitHub release, see
+  [Add-ons](Add-ons#manifests).
 - `curl` (`k8s/tabernetes/curl.go`) knows the common flags: `-X`, `-d`,
   `--json`, `-H`, `-u`, `-A`, `-i`, `-I`, `-v`, `-s`, `-S`, `-f`, `-L`, `-o`,
   `-O`, `-w`, `-m`, `-k`, `--cacert` and `--resolve`. Inside the cluster it

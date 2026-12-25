@@ -12,6 +12,7 @@ import { zstdFrames, instantiate, runGo } from "./wasm.js";
 import { vmAPI, prepareWorker, unsupported } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
 import { sayAllGone } from "./relay.js";
+import { dropFiles, fileBuiltins, quote, readFile, writeFile } from "./files.js";
 import * as tourSteps from "./tour.js";
 
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
@@ -64,6 +65,7 @@ export async function startTerminal(el, opts) {
   }
   const resized = new ResizeObserver(() => fit.fit());
   resized.observe(el);
+  const drops = new AbortController(); // ends the listeners of dropFiles
   // restart boots again after poweroff or reboot: in this page when the
   // control plane runs in the shared worker (index.js), else by a reload,
   // which ends the control plane of this tab.
@@ -73,6 +75,7 @@ export async function startTerminal(el, opts) {
     restarting = true;
     if (!opts.restart) { location.reload(); return; }
     resized.disconnect();
+    drops.abort();
     term.dispose();
     el.replaceChildren();
     opts.restart();
@@ -222,13 +225,15 @@ export async function startTerminal(el, opts) {
         "  doom                     KubeDoom on the node: shoot the pods of the default namespace",
         "  llm [model]              deploys a language model to the GPU of a tab (WebGPU)",
         "  logs [n]                 the last n lines of the control plane logs",
+        "  upload [directory]       put files of your computer into ~ (or drop them on the terminal)",
+        "  download <file>...       save files of the shell to your computer",
         "  history [n] | -c         the commands of this tab (Ctrl-R searches them)",
         "  forget [-y]              delete the cluster, the files in ~ and the images this browser keeps",
         "  poweroff, shutdown       stop the control plane of all tabs and forget the cluster",
         "  reboot, shutdown -r      the same, then this tab boots a new cluster",
         "  clear                    clear the screen",
         "  tour                     a walk through what the cluster can do",
-        ...terminal.filter((n) => !["tour", "join", "accept", "unjoin", "proxy", "vnc", "logs", "history", "forget", "poweroff", "shutdown", "reboot", "clear"].includes(n)).map((n) => `  ${n}`),
+        ...terminal.filter((n) => !["tour", "join", "accept", "unjoin", "proxy", "vnc", "logs", "upload", "download", "history", "forget", "poweroff", "shutdown", "reboot", "clear"].includes(n)).map((n) => `  ${n}`),
         "",
         "Tools (small versions, the common flags)",
         ...list(tools),
@@ -293,6 +298,7 @@ export async function startTerminal(el, opts) {
       const all = cluster ? cluster.ended?.logs ?? await cluster.rpc("logs", n + 1).catch(() => "") : logs.join("");
       write(all.split("\n").slice(-n - 1).join("\n"));
     },
+    ...fileBuiltins(session),
     ...(opts.builtins || {}),
   };
   async function power(reboot) {
@@ -342,7 +348,7 @@ export async function startTerminal(el, opts) {
     }
   }
 
-  // Builtins get (args, {write, stdin}) from the shell, plus the terminal.
+  // Builtins get (args, {write, stdin, dir}) from the shell, plus the terminal.
   // Ctrl-C ends the command line, but a JS builtin runs on: active() tells it
   // whether it still belongs to the running command line, and ask() rejects
   // when it does not, so a canceled join cannot take the keys later.
@@ -350,7 +356,7 @@ export async function startTerminal(el, opts) {
   const shellBuiltins = Object.fromEntries(Object.entries(builtins).map(([name, fn]) => [name, (args, ctx) => {
     const id = run, active = () => busy && id === run;
     const askActive = (text) => (active() ? ask(text) : Promise.reject(new Error("cancelled")));
-    return fn(args, { term, exec, ask: askActive, active, write: ctx.write, stdin: ctx.stdin });
+    return fn(args, { term, exec, ask: askActive, active, write: ctx.write, stdin: ctx.stdin, dir: ctx.dir });
   }]));
 
   // exec runs a command line in the shell and resolves to its exit status.
@@ -377,7 +383,12 @@ export async function startTerminal(el, opts) {
   };
   const newline = (s = "") => { term.write(s + "\r\n"); row = 0; };
 
+  let submitting = false; // from Enter to the next prompt
   async function submit() {
+    submitting = true;
+    try { await submitLine(); } finally { submitting = false; }
+  }
+  async function submitLine() {
     const input = line;
     cursor = line.length; redraw(); // the cursor goes behind the line first
     line = ""; cursor = 0;
@@ -399,10 +410,12 @@ export async function startTerminal(el, opts) {
       try { await exec(src); } catch (e) { term.writeln(`tabernetes: ${e.message}`); }
       busy = false;
       idle.splice(0).forEach((r) => r());
+      dropped.splice(0).forEach((l) => term.writeln(l));
       // Output without a final newline: start the prompt on a new line.
       await new Promise((r) => term.write("", r));
       if (term.buffer.active.cursorX > 0) term.write("\r\n");
     }
+    dropped.splice(0).forEach((l) => term.writeln(l));
     row = 0;
     if (tour && (await tourNext())) return submit();
     redraw();
@@ -433,6 +446,25 @@ export async function startTerminal(el, opts) {
     term.writeln("\x1b[2mRun join any time later, or tour again.\x1b[0m");
     return false;
   }
+
+  // Files dropped on the terminal go into the working directory. As in other
+  // terminals, their names go into a command line that somebody has begun.
+  const dropped = []; // what to say about them after the command line that runs
+  dropFiles(el, { session, signal: drops.signal, dir: () => cwd }, (names, lines) => {
+    if (submitting || completing || reader) { dropped.push(...lines); return; }
+    const at = search ? line.length : cursor;
+    search = null;
+    cursor = line.length; redraw(); newline();
+    for (const l of lines) term.writeln(l);
+    cursor = at;
+    if (line) {
+      const text = `${/(^|\s)$/.test(line.slice(0, at)) ? "" : " "}${names.map(quote).join(" ")} `;
+      line = line.slice(0, at) + text + line.slice(at);
+      cursor += text.length;
+    }
+    redraw();
+    term.focus();
+  });
 
   redraw();
   let typed = false;
@@ -749,6 +781,7 @@ async function bootHere(term, opts, logs, crash) {
     gpu: p.gpu ? gpuAPI(p.gpu) : undefined,
   };
   const session = await globalThis.tabernetes.openTab(host);
+  Object.assign(session, { readFile: async (...a) => readFile(...a), writeFile: async (...a) => writeFile(...a) });
   return { session, name: session.name, ip: session.ip };
 }
 

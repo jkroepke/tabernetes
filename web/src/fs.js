@@ -271,7 +271,7 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
     };
   }
   fs.writeSync = (fd, buf) => ops.write(fd, buf, 0, buf.length, null);
-  fs.readFileSync = (path) => { const { node } = must(path); return node.data.slice(0, node.size); };
+  fs.readFileSync = (path) => { const { node } = must(path); if (isDir(node)) throw fsErr("EISDIR", path); return node.data.slice(0, node.size); };
   fs.writeFileSync = (path, data) => {
     const fd = ops.open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, 0o644);
     const b = typeof data === "string" ? new TextEncoder().encode(data) : data;

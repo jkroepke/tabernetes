@@ -18,6 +18,7 @@
 
 import { vmAPI, postStart, takeWorker, workerError } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
+import { readFile, writeFile } from "./files.js";
 
 // ---- the shared worker ----
 
@@ -68,7 +69,11 @@ export async function serveTab(port, cfg) {
           if (d.m === "proxy") {
             const r = await globalThis.tabernetes.proxy(...d.a);
             ret(d.seq, r, r.body ? [r.body.buffer] : []);
-          } else ret(d.seq, await session[d.m](...d.a));
+          } else if (d.m === "readFile") {
+            const b = readFile(...d.a);
+            ret(d.seq, b, [b.buffer]);
+          } else if (d.m === "writeFile") ret(d.seq, writeFile(...d.a));
+          else ret(d.seq, await session[d.m](...d.a));
         } catch (e) { fail(d.seq, e); }
         break;
       }
@@ -80,7 +85,7 @@ export async function serveTab(port, cfg) {
             const id = ++next;
             builtinCalls.set(id, { resolve, reject, write: ctx.write });
             flush(); // the output before the builtin comes first
-            port.postMessage({ t: "bi", id, name, args: [...args], stdin: ctx.stdin });
+            port.postMessage({ t: "bi", id, name, args: [...args], stdin: ctx.stdin, dir: ctx.dir });
           });
         }
         session.shell(d.src, out, builtins).then((v) => ret(d.seq, v), (e) => fail(d.seq, e));
@@ -180,7 +185,7 @@ export function tabSession(port, { status }) {
       case "status": status(d.s); break;
       case "bi": {
         const fn = builtins[d.name];
-        const ctx = { stdin: d.stdin, write: (s) => port.postMessage({ t: "biw", id: d.id, s: String(s) }) };
+        const ctx = { stdin: d.stdin, dir: d.dir, write: (s) => port.postMessage({ t: "biw", id: d.id, s: String(s) }) };
         Promise.resolve().then(() => fn(d.args, ctx)).then(
           (v) => port.postMessage({ t: "bir", id: d.id, v: typeof v === "number" ? v : undefined }),
           (e) => port.postMessage({ t: "bir", id: d.id, e: String(e?.message ?? e) }),
@@ -221,6 +226,9 @@ export function tabSession(port, { status }) {
       workers.clear();
     },
     proxy: (...a) => call("proxy", a),
+    // the files of the shell (files.js): bytes, and the directory of a relative path
+    readFile: (dir, path) => call("readFile", [dir, path]),
+    writeFile: (dir, path, data) => call("writeFile", [dir, path, data], {}, [data.buffer]),
     // dial(port, onData, onClose): Promise<{send, close}>, like dial.go
     async dial(p, onData, onClose) {
       const ch = new MessageChannel();

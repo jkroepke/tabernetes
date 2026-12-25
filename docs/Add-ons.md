@@ -29,8 +29,12 @@ the server must allow other pages to read the file (CORS).
 `raw.githubusercontent.com` does. The files of a GitHub release
 (`github.com/.../releases/download/...`) and `kubernetes.io` do not. Many
 projects have the same manifest in their repository. If not, as with
-cert-manager, put a copy where CORS is allowed: a
-[gist](https://gist.github.com) is enough, with the link of its button "Raw".
+cert-manager, download the file and
+[drop it on the terminal](Terminal#files-of-your-computer):
+
+```sh
+kubectl apply -f cert-manager.yaml
+```
 
 ## An Ingress controller
 

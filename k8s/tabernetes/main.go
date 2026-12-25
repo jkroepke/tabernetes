@@ -452,6 +452,7 @@ func main() {
 	// wasm32 ends at 4 GiB. With GOGC=100 the heap may grow to twice the live
 	// heap first; the limit makes the GC work harder before it gets there.
 	debug.SetMemoryLimit(3 << 30)
+	http.DefaultClient.Transport = viaFetch{}
 	api := js.Global().Get("Object").New()
 	js.Global().Set("tabernetes", api)
 	if cb := js.Global().Get("tabernetesStatus"); cb.Type() == js.TypeFunction {

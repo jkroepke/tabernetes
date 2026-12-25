@@ -246,7 +246,7 @@ func kubectlVerb(args []string) string {
 	return ""
 }
 
-// callJS runs a builtin of the terminal: fn(args, {write, stdin}) -> Promise.
+// callJS runs a builtin of the terminal: fn(args, {write, stdin, dir}) -> Promise.
 func (s *shell) callJS(ctx context.Context, hc interp.HandlerContext, name string, args []string) error {
 	stdin := ""
 	if hc.Stdin != nil {
@@ -273,6 +273,7 @@ func (s *shell) callJS(ctx context.Context, hc interp.HandlerContext, name strin
 	c := js.Global().Get("Object").New()
 	c.Set("write", write)
 	c.Set("stdin", stdin)
+	c.Set("dir", hc.Dir)
 	v, err := await(ctx, s.jsBuiltins.Get(name).Invoke(js.ValueOf(jsArgs), c))
 	if !errors.Is(err, context.Canceled) {
 		write.Release() // a canceled builtin may still write
