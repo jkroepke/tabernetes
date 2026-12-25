@@ -105,8 +105,10 @@ function channel(label) {
     },
     opened() { ch.readyState = "open"; },
     data(bytes) {
-      if (onmessage) onmessage({ data: bytes.buffer });
-      else waiting.push(bytes.buffer);
+      // a segment may be a part of the buffer of its frame (wire in vmworker.js)
+      const data = bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
+      if (onmessage) onmessage({ data });
+      else waiting.push(data);
     },
     gone() {
       if (ch.readyState === "closed") return;

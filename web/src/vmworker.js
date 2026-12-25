@@ -344,9 +344,9 @@ async function add(c) {
 // page: connect, data, eof (the pod sent a FIN) and close (it is gone).
 // A reader that says how much it has read (the message "read"; Go does,
 // vmconn.go) holds the pod back: with CONN_HIGH bytes on their way, the
-// window of the pod is closed until CONN_LOW are left. A pod writes a
-// hundred times faster than kubectl takes it through its two TLS
-// connections, and what waits would fill the memory of Go.
+// window of the pod is closed until CONN_LOW are left. A pod writes many
+// times faster than kubectl takes it, and what waits would fill the memory
+// of Go.
 const CONN_HIGH = 2 << 20, CONN_LOW = 1 << 20;
 const readers = new Map(); // id of a connection -> {flow, unread, held}
 function wire(id, c, flow = false) {
