@@ -25,7 +25,9 @@ func inProcessPair(t *testing.T, handler http.HandlerFunc) (*http.Client, string
 	t.Cleanup(srv.Close)
 	stop := make(chan struct{})
 	t.Cleanup(func() { close(stop) })
-	ServeInProcess(srv.Listener.Addr().String(), handler, stop)
+	if err := ServeInProcess(srv.Listener.Addr().String(), handler, true, stop); err != nil {
+		t.Fatal(err)
+	}
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
 	rt, err := New(&Config{TLS: TLSConfig{CAData: ca}, BearerToken: "secret"})
 	if err != nil {
@@ -99,9 +101,9 @@ func TestInProcessSameAnswer(t *testing.T) {
 		} else {
 			tr = c.Transport.(*bearerAuthRoundTripper).rt.(*inProcessTransport)
 		}
-		tr.verified.Store(false)
+		tr.verified.Clear()
 		network := ask(q.method, q.path, q.body)
-		if !tr.verified.Load() {
+		if _, ok := tr.verified.Load(strings.TrimPrefix(url, "https://")); !ok {
 			t.Fatal("not verified after a request")
 		}
 		if direct := ask(q.method, q.path, q.body); direct != network {

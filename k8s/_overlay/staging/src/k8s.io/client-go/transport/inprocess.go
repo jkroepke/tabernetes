@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"k8s.io/klog/v2"
+	"k8s.io/streaming/pkg/inprocess"
 )
 
 // The clients and the servers of tabernetes run in one process, but talked
@@ -21,35 +22,44 @@ import (
 // 11 % of the CPU of kubectl and the controllers at work. Now a client calls
 // the handler of the server.
 //
-// The first request of a transport still goes over the network, and the
-// handler is called only after it was answered: that connection checked the
-// certificate of the server, so a kubeconfig with a wrong CA fails as always.
-// Clients with a certificate and upgrades (exec, port-forward) stay on the
-// network too.
+// The first request of a transport to a server still goes over the network,
+// and the handler is called only after it was answered: that connection
+// checked the certificate of the server, so a kubeconfig with a wrong CA fails
+// as always. Upgrades (exec, port-forward) need a connection, see
+// k8s.io/streaming/pkg/inprocess.
 
-// inProcess has the handlers of the servers of this process by address.
+// inProcess has the servers of this process by address.
 var inProcess sync.Map
 
+type inProcessServer struct {
+	http.Handler
+	certs bool
+}
+
 // ServeInProcess lets the clients of this process call handler for requests
-// to addr (host:port) until stopCh is closed.
-func ServeInProcess(addr string, handler http.Handler, stopCh <-chan struct{}) {
-	inProcess.Store(addr, handler)
+// to addr (host:port) until stopCh is closed. certs says that the server knows
+// its clients by their certificates: the ones that have one stay on the
+// network.
+func ServeInProcess(addr string, handler http.Handler, certs bool, stopCh <-chan struct{}) error {
+	inProcess.Store(addr, inProcessServer{handler, certs})
 	go func() {
 		<-stopCh
 		inProcess.Delete(addr)
 	}()
+	return inprocess.Serve(addr, handler, certs, stopCh)
 }
 
 type inProcessTransport struct {
 	http.RoundTripper
-	verified atomic.Bool
+	certs    bool     // the client has a certificate
+	verified sync.Map // the addresses that the network has answered from
 }
 
 func newInProcessTransport(config *Config, rt http.RoundTripper) http.RoundTripper {
-	if config.HasCertAuth() || config.HasCertCallback() || config.DialHolder != nil || config.Proxy != nil {
+	if config.DialHolder != nil || config.Proxy != nil {
 		return rt
 	}
-	return &inProcessTransport{RoundTripper: rt}
+	return &inProcessTransport{RoundTripper: rt, certs: config.HasCertAuth() || config.HasCertCallback()}
 }
 
 // WrappedRoundTripper is for the helpers of apimachinery that look for the
@@ -57,18 +67,22 @@ func newInProcessTransport(config *Config, rt http.RoundTripper) http.RoundTripp
 func (t *inProcessTransport) WrappedRoundTripper() http.RoundTripper { return t.RoundTripper }
 
 func (t *inProcessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	h, ok := inProcess.Load(req.URL.Host)
+	v, ok := inProcess.Load(req.URL.Host)
 	if !ok || req.URL.Scheme != "https" || req.URL.Opaque != "" || req.Header.Get("Upgrade") != "" {
 		return t.RoundTripper.RoundTrip(req)
 	}
-	if !t.verified.Load() {
+	s := v.(inProcessServer)
+	if s.certs && t.certs {
+		return t.RoundTripper.RoundTrip(req)
+	}
+	if _, ok := t.verified.Load(req.URL.Host); !ok {
 		resp, err := t.RoundTripper.RoundTrip(req)
 		if err == nil {
-			t.verified.Store(true)
+			t.verified.Store(req.URL.Host, nil)
 		}
 		return resp, err
 	}
-	return callInProcess(h.(http.Handler), req)
+	return callInProcess(s, req)
 }
 
 var inProcessTLS = &tls.ConnectionState{Version: tls.VersionTLS13, HandshakeComplete: true, NegotiatedProtocol: "h2"}

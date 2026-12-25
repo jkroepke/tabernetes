@@ -60,13 +60,13 @@ headless Chromium on four cores:
 | Pod to pod, request on an open connection | about 1 ms |
 | Pod to pod, new connection with a DNS lookup | 3 to 4 ms |
 | `wget <pod IP>` in the terminal | about 400 MB/s |
-| `kubectl port-forward` | about 27 MB/s |
-| `kubectl exec`, output and input | about 24 and 5 MB/s |
+| `kubectl port-forward` | about 120 MB/s |
+| `kubectl exec`, output and input | about 34 and 5 MB/s |
 
 `kubectl port-forward` and `kubectl exec` go through the apiserver and the
-kubelet of the tab, as in every cluster, and both connections are encrypted
-in Go. A pod that writes faster than its reader takes the data waits, as
-with every TCP connection.
+kubelet of the tab, as in every cluster. Both connections stay inside the
+page, so they are not encrypted. A pod that writes faster than its reader
+takes the data waits, as with every TCP connection.
 
 ## DNS
 

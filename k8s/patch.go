@@ -79,7 +79,9 @@ func main() {
 	)
 
 	// The clients of the process call the handler of kube-apiserver, without
-	// TLS and HTTP/2 (transport/inprocess.go in _overlay/).
+	// TLS and HTTP/2 (transport/inprocess.go in _overlay/), and connect to it
+	// and to the kubelet of the tab without TLS for exec and port-forward
+	// (streaming/pkg/inprocess).
 	edit("staging/src/k8s.io/client-go/transport/cache.go",
 		"\tif !canCache && cancel == nil {\n",
 		"\ttransport = newInProcessTransport(config, transport)\n\n\tif !canCache && cancel == nil {\n",
@@ -87,8 +89,18 @@ func main() {
 	addImport("staging/src/k8s.io/apiserver/pkg/server/secure_serving.go", "k8s.io/client-go/transport")
 	edit("staging/src/k8s.io/apiserver/pkg/server/secure_serving.go",
 		"\treturn RunServer(secureServer, s.Listener, shutdownTimeout, stopCh)\n",
-		"\ttransport.ServeInProcess(secureServer.Addr, handler, stopCh)\n\treturn RunServer(secureServer, s.Listener, shutdownTimeout, stopCh)\n",
+		"\tif err := transport.ServeInProcess(secureServer.Addr, handler, true, stopCh); err != nil {\n\t\treturn nil, nil, err\n\t}\n\treturn RunServer(secureServer, s.Listener, shutdownTimeout, stopCh)\n",
 	)
+
+	for _, dial := range []string{"staging/src/k8s.io/apimachinery/pkg/util/proxy/dial.go", "staging/src/k8s.io/streaming/pkg/httpstream/spdy/roundtripper.go"} {
+		addImport(dial, "k8s.io/streaming/pkg/inprocess")
+		edit(dial, "\n\n\t\tif dialer != nil {\n",
+			"\n\n\t\tif dial := inprocess.Dialer(dialAddr, tlsConfig); dial != nil {\n\t\t\treturn dial(ctx, \"tcp\", dialAddr)\n\t\t}\n\t\tif dialer != nil {\n")
+	}
+	const websocket = "staging/src/k8s.io/client-go/transport/websocket/roundtripper.go"
+	addImport(websocket, "k8s.io/streaming/pkg/inprocess")
+	edit(websocket, "\tswitch request.URL.Scheme {\n\tcase \"https\":\n",
+		"\tif request.URL.Scheme == \"https\" {\n\t\tdialer.NetDialTLSContext = inprocess.Dialer(request.URL.Host, rt.TLSConfig)\n\t}\n\tswitch request.URL.Scheme {\n\tcase \"https\":\n")
 
 	// Each of the ~150 work queues of the controllers updates its metrics twice
 	// per second, also when it is empty.

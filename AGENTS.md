@@ -531,8 +531,9 @@ that name.
   - `wc` of the terminal kept its whole input in memory: 1 GiB through
     `kubectl exec ... | wc -c` grew the Go heap to 3.8 GiB for good (Wasm
     memory does not shrink). It counts piece by piece now.
-  - Unchanged, because Go limits them (two TLS connections, SPDY,
-    WebSocket): port-forward 28-29 MB/s, exec stdout 24 MB/s (measure it
+  - Unchanged, because Go limits them (SPDY, WebSocket and two TLS
+    connections, which are gone since, see "exec, attach and port-forward"
+    below): port-forward 28-29 MB/s, exec stdout 24 MB/s (measure it
     with `cat` of a file: `head -c` of busybox makes 8 MB/s by itself),
     stdin 5.5 MB/s, `kubectl exec ... true` 45 ms. A new connection from a
     pod with a name is now ~3.6 ms: 1.6 ms DNS (two queries, A and AAAA,
@@ -728,8 +729,15 @@ that name.
     TLS and HTTP/2 (`transport/inprocess.go` in `k8s/_overlay`): these were
     20 % of the CPU of a boot and 11 % of the work (profile of a Linux
     build), now 1 %. The first request of a transport still goes over the
-    network, which checks the certificate. Upgrades and clients with a
-    certificate stay there.
+    network, which checks the certificate. Clients with a certificate stay
+    there when the server asks for it (the kubelet of a tab does not).
+  - exec, attach and port-forward need a connection, and had TLS twice for
+    each byte: kubectl to kube-apiserver, and that to the kubelet of the tab.
+    Both dial a listener without TLS now (`streaming/pkg/inprocess`). There is
+    no check of the certificate on that way: kubectl asked for the pod before.
+    nginx:alpine, 32 MiB, 3 alternating rounds, medians (`netbench.cjs`):
+    port-forward 18 -> 122 MB/s, the output of exec 20 -> 34 MB/s (33-69); its
+    input (~5 MB/s) and the time of a short exec (~60 ms) are something else.
   - Every kubectl left ~0.7 MiB behind: cobra keeps the completion functions
     of the flags in a global map, and they point to the whole command
     (`ForgetCompletions`, tested by `TestKubectlLeavesNoMemory`). 40 kubectl
