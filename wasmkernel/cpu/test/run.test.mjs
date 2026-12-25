@@ -102,6 +102,17 @@ test("small functions that are compiled in the place of their call", async () =>
   assert.equal(out[1], out[0]); assert.equal(out[2], out[0]);
 });
 
+test("the cells of the JIT start again after 65535 states, and the modules still find their blocks", async () => {
+  const out = [];
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k, cpu } = await boot(opts);
+    out.push(runProgram(k, elf, ["prog", "gens"]).out);
+    if (opts.threshold) assert(cpu.modules >= 2, `${cpu.modules} modules`);
+  }
+  assert.match(out[0], /^gens=[0-9a-f]{16}\n$/);
+  assert.equal(out[1], out[0]); assert.equal(out[2], out[0]);
+});
+
 test("floating point basics", async () => {
   const { k } = await boot();
   const r = runProgram(k, elf, ["prog", "fp"]);
