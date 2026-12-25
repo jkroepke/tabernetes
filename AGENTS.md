@@ -249,7 +249,9 @@ that name.
   on the thread of the pod, and the first pod compiled 533 functions of the
   kernel itself (24 of ~300 ms of an nginx start in the bench page, now 68
   and 3.7 ms; `go` to the end 231 -> 215 ms, headless Chromium, 16 browsers
-  each in turns). A pod that starts meanwhile ends the warm-up. The tab makes
+  each in turns; the real page varies by more than that, and its later pods
+  are the same: "Traces of a first pod" in `wasmkernel/AGENTS.md`). A pod
+  that starts meanwhile ends the warm-up. The tab makes
   the worker itself, not through the shared worker: that one is busy after
   the prompt, and its answer came 1-3 s late. Later spare workers do not
   warm up (the code is shared by the tab). When: at the prompt. Started at

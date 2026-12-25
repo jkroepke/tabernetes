@@ -525,7 +525,16 @@ of the workload, the shares are of the time of the thread of the pod:
   calls (`warm_calls`). The first nginx pod then compiles 68 functions of the kernel instead of 533
   (3.7 instead of 24 ms). 16 browsers each in turns: `go` to the end 231 -> 215 ms, with the boot 269
   -> 251 ms; the CPU of the browser is the same (1.95 and 1.97 s), `warm` takes 310 instead of 290 ms.
-  A Node.js pod (1 s) does not show it (937 and 965 ms, 8 each). What is left needs a program with a
+  A Node.js pod (1 s) does not show it (937 and 965 ms, 8 each). The real page does not show it
+  either, and later pods do not pay: one round of a pod there varies by ~45 ms. `kubectl run` of
+  nginx to its first HTTP answer, the same Go binary with the old and the new warm-up in turns, fresh
+  visitors, 50 rounds each in five series: first pod 1209 -> 1180, 1212 -> 1182, 1219 -> 1208, 1164
+  -> 1170 and 1151 -> 1102 ms, second pod 313 -> 368, 322 -> 362, 366 -> 374, 309 -> 315 and 318 ->
+  303 ms (means of the last three, 34 rounds: 328 -> 329, 327 -> 321 and 362 -> 361 ms, CPU 626 ->
+  608, 599 -> 584 and 638 -> 622 ms). The first two series of 8 rounds looked like a second pod that
+  is 40-55 ms slower; a trace of the second pod has the same work in both (45 compiles of TurboFan,
+  166 ms, 3 and 5 functions compiled at their first call), and 34 more rounds do not have it. Do not
+  judge a change of this size by 8 rounds of the real page. What is left needs a program with a
   dynamic linker or a connection from outside. To see what a pod still compiles: the events
   `wasm.CompileLazy` of a trace have the index of the function, the name section has its name.
 
