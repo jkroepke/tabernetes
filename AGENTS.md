@@ -129,10 +129,19 @@ that name.
   (`..<stamp>`, `..data`, one link per key); init binds them in. The
   console (`/dev/hvc0`) is the log of the first container, the others go base64
   over `/dev/hvc1`, so kernel messages stay in the first log. ConfigMaps,
-  Secrets and the token are read once while the images pull (`resolveConfig`,
-  the worker waits for the `config` message); a change does not reach a
-  running pod. kubectl debug adds two mounts to the running kernel
-  (`add` in `vmworker.js`). Not there: volume updates, hostPath.
+  Secrets and the token are read while the images pull (`resolveConfig`,
+  the worker waits for the `config` message). kubectl debug adds two mounts
+  to the running kernel (`add` in `vmworker.js`). Not there: hostPath.
+- **Files of ConfigMaps in running pods** (`volumes.go`, 2026-12-25): the
+  kubelet looks at every pod about once a minute, here an informer says when
+  something changed (its objects are dropped down to the names; it starts
+  2 s after the first pod that has files of a ConfigMap or Secret, so most
+  pods never pay for it). Go reads the volumes of the pod again and sends
+  only those with other files. The page cannot change a tabfs mount that the
+  kernel has read, so the new files come as one more mount, and init copies
+  them into the volume and swaps the link `..data` (`update_volume`), like
+  the AtomicWriter: a program that watches the directory sees the same events
+  as on a node. Tokens are renewed after 80 % of their time.
 - **The fields of a pod that a container feels** (`security.go`,
   2026-12-25): the tab left many out without a word: a pod with
   `runAsNonRoot` ran as root, and a client in the cluster found no

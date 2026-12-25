@@ -482,6 +482,63 @@ spec:
   await sh("kubectl delete configmap conf; kubectl delete secret creds");
 });
 
+check("a changed ConfigMap, Secret and label reach a running pod", async () => {
+  await apply(`
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: live}
+data: {greeting: one, old.conf: "x"}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: live}
+stringData: {password: one}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: live, labels: {tier: one}}
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+  - name: c
+    image: busybox
+    command: [sleep, "3600"]
+    env: [{name: GREETING, valueFrom: {configMapKeyRef: {name: live, key: greeting}}}]
+    volumeMounts:
+    - {name: conf, mountPath: /conf}
+    - {name: conf, mountPath: /fixed, subPath: greeting}
+    - {name: all, mountPath: /all}
+    - {name: later, mountPath: /later}
+  volumes:
+  - {name: conf, configMap: {name: live}}
+  - {name: later, configMap: {name: later, optional: true}}
+  - name: all
+    projected:
+      sources:
+      - {secret: {name: live}}
+      - {downwardAPI: {items: [{path: labels, fieldRef: {fieldPath: metadata.labels}}]}}
+`);
+  await phase("live");
+  const files = "kubectl exec live -- sh -c 'cd /conf; echo $GREETING $(ls) $(cat greeting /fixed /all/password /all/labels) $(ls /later)'";
+  const first = await ok(files);
+  assert(first.trim() === 'one greeting old.conf oneoneonetier="one"', first);
+  await ok(`kubectl patch configmap live -p '{"data":{"greeting":"two","new.conf":"y","old.conf":null}}'`);
+  await ok(`kubectl patch secret live -p '{"stringData":{"password":"two"}}'`);
+  await ok("kubectl label pod live tier=two --overwrite");
+  await ok("kubectl create configmap later --from-literal=key=1");
+  await until(files, (r) => r.out.trim() === 'one greeting new.conf twoonetwotier="two" key', 20000);
+  const failed = (await sh("kubectl get events --field-selector reason=FailedMount,involvedObject.name=live")).out;
+  assert(failed.includes("No resources"), failed);
+  // the pod keeps its files when the ConfigMap goes
+  await ok("kubectl delete configmap live");
+  const event = await until("kubectl get events --field-selector reason=FailedMount,involvedObject.name=live -o jsonpath='{.items[*].message}'", (r) => r.out.includes("live"), 20000);
+  assert(event.trim() === 'MountVolume.SetUp failed for volume "conf" : configmap "live" not found', event);
+  const kept = await ok(files);
+  assert(kept.includes("greeting new.conf two"), kept);
+  await gone("live");
+  await sh("kubectl delete configmap later; kubectl delete secret live");
+});
+
 check("PersistentVolumeClaim", async () => {
   const pod = (name, command) => `
 apiVersion: v1

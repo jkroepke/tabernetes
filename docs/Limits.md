@@ -10,11 +10,9 @@
   runs the real one, slowly). It runs at most 8 pods per tab.
   Of the resources only the limits count: the memory and ephemeral storage of
   the VM. Its volumes are ConfigMap, Secret, downwardAPI, projected, emptyDir
-  and PersistentVolumeClaim (of the StorageClass `standard`); the files of the
-  first ones are read once when the pod starts, so a change of a ConfigMap
-  does not reach a running pod. A pod that asks for another volume gets an
-  `Unsupported` warning event and starts without it. `kubectl logs
-  --previous` keeps the last run of each container.
+  and PersistentVolumeClaim (of the StorageClass `standard`). A pod that asks
+  for another volume gets an `Unsupported` warning event and starts without it.
+  `kubectl logs --previous` keeps the last run of each container.
 - Pods in the tab run `linux/arm64` images only, with one CPU and at most
   2 GiB of RAM. The kernel runs at full speed, but the programs of the image
   run on an emulated CPU: nginx starts in well under a second, a database in

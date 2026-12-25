@@ -43,7 +43,9 @@ type vmPod struct {
 	next  int            // the index of the next container (kubectl debug)
 
 	stopped bool
-	udp     atomic.Bool // it has sent UDP to a Service (recheckUDP)
+	gone    chan struct{} // closed by stop
+	kept    bool          // keepVolumes runs
+	udp     atomic.Bool   // it has sent UDP to a Service (recheckUDP)
 }
 
 // hasVM tells whether the tab can run container images (web/src/vm.js).
@@ -205,7 +207,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	tp.mu.Lock()
 	tp.vmGen = gen
 	tp.mu.Unlock()
-	v := &vmPod{tp: tp, gen: gen, ids: map[int]string{}}
+	v := &vmPod{tp: tp, gen: gen, ids: map[int]string{}, gone: make(chan struct{})}
 	host := tp.n.host.Get("vm")
 	cfg, pending := tp.localConfig()
 	var containers, start []any
@@ -409,6 +411,7 @@ func (v *vmPod) stop() {
 		return
 	}
 	v.stopped = true
+	close(v.gone)
 	removeVM(v)
 	// the worker writes the persistent volumes back first (vm.js), then the
 	// volumes are free for the next sandbox or pod
@@ -546,6 +549,10 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				c.runAt = time.Now()
 				tp.mu.Unlock()
 				c.event(corev1.EventTypeNormal, "Started", "Started container "+c.spec.Name)
+				if !v.kept {
+					v.kept = true
+					go tp.keepVolumes(v)
+				}
 				if !c.hasPostStart() {
 					up(c)
 					break

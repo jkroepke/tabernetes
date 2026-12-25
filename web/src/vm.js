@@ -292,6 +292,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
         egress(allowed) { send({ type: "egress", allowed }); },
         // config gives the env and the volumes, when the start had none
         config(c) { pv ||= hasPV(c); send({ type: "config", config: c }); },
+        // update replaces the files of a volume with files in the running pod
+        update(name, volume) { send({ type: "update", name, volume }); },
         // command sends a line to init: start <i>, kill <i> <signal>
         command(line) { send({ type: "command", line }); },
         // add starts a container in the running pod (kubectl debug)
