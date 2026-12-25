@@ -25,7 +25,9 @@ before(() => {
 });
 after(() => linux && fs.rmSync(dir, { recursive: true, force: true }));
 
-let ports = 40000 + (process.pid % 10000);
+// below 32768: Linux takes the ports of outgoing connections from there on, also those of the
+// tests that run beside this one
+let ports = 20000 + (process.pid % 10000);
 
 const ENV = ["PATH=/usr/local/bin:/usr/bin:/bin"];
 
