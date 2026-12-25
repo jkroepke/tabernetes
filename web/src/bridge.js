@@ -14,7 +14,7 @@
 // through a MessagePort that the tab relays. vm.js and gpu.js run in the
 // shared worker unchanged, with spawn in place of new Worker.
 
-import { vmAPI, postStart, takeWorker } from "./vm.js";
+import { vmAPI, postStart, takeWorker, workerError } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
 
 // ---- the shared worker ----
@@ -236,7 +236,7 @@ function relay(url, p, workers) {
   const w = takeWorker(url);
   workers.add(w);
   w.onmessage = ({ data }) => p.postMessage({ m: data }, buffers(data));
-  w.onerror = (e) => { e.preventDefault(); p.postMessage({ error: e.message || "the worker failed" }); };
+  w.onerror = (e) => { e.preventDefault(); p.postMessage({ error: workerError(e) }); };
   // The start message of a pod gets the Modules of the kernel and the CPU
   // of this tab (postStart in vm.js). That takes a moment the first time: the messages
   // keep their order.

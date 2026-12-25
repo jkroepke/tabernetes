@@ -296,6 +296,17 @@ func exitCode(code int) error {
 	return interp.ExitStatus(uint8(code))
 }
 
+// jsError is the reason of a rejected Promise, which may be any value or none.
+func jsError(a []js.Value) error {
+	if len(a) == 0 {
+		return errors.New("undefined")
+	}
+	if a[0].Type() == js.TypeObject && a[0].Get("message").Type() == js.TypeString {
+		return errors.New(a[0].Get("message").String())
+	}
+	return errors.New(js.Global().Get("String").Invoke(a[0]).String())
+}
+
 // await waits for v if it is a Promise.
 func await(ctx context.Context, v js.Value) (js.Value, error) {
 	if v.Type() != js.TypeObject || v.Get("then").Type() != js.TypeFunction {
@@ -311,11 +322,7 @@ func await(ctx context.Context, v js.Value) (js.Value, error) {
 		return nil
 	})
 	fail := js.FuncOf(func(this js.Value, a []js.Value) any {
-		msg := a[0].String()
-		if a[0].Type() == js.TypeObject && a[0].Get("message").Type() == js.TypeString {
-			msg = a[0].Get("message").String()
-		}
-		ch <- result{err: errors.New(msg)}
+		ch <- result{err: jsError(a)}
 		return nil
 	})
 	v.Call("then", ok, fail)

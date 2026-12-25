@@ -278,14 +278,25 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 
 func (v *vmPod) callbacks() map[string]any {
 	tp := v.tp
-	fn := func(f func(a []js.Value)) js.Func {
-		jf := js.FuncOf(func(_ js.Value, a []js.Value) any { f(a); return nil })
-		v.funcs = append(v.funcs, jf)
-		return jf
-	}
 	post := func(e podEvent) {
 		e.gen = v.gen
 		tp.post(e)
+	}
+	// A panic in a callback would end the whole control plane. A call that
+	// does not fit (an argument is missing, or has another type) is an error
+	// of this pod only.
+	fn := func(f func(a []js.Value)) js.Func {
+		jf := js.FuncOf(func(_ js.Value, a []js.Value) any {
+			defer func() {
+				if r := recover(); r != nil {
+					post(podEvent{kind: "error", i: -1, msg: fmt.Sprintf("a message of the VM worker: %v", r)})
+				}
+			}()
+			f(a)
+			return nil
+		})
+		v.funcs = append(v.funcs, jf)
+		return jf
 	}
 	return map[string]any{
 		"pulling": fn(func(a []js.Value) { post(podEvent{kind: "pulling", i: a[0].Int()}) }),

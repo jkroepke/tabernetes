@@ -105,8 +105,9 @@ export async function boot(o) {
     if (go) { parked.delete(next); go(); }
     else {
       stats.tasks++;
-      // on a stack of its own, after the caller is suspended
-      queueMicrotask(() => taskEntry().catch(fail));
+      // on a stack of its own, after the caller is suspended. The engine may have no memory for
+      // the stack: that throws here, and does not reject the promise of the call
+      Promise.resolve().then(taskEntry).catch(fail);
     }
   };
   // Pointers are i32 here: the kernel is wasm64 lowered to a 32-bit memory, and it casts them
