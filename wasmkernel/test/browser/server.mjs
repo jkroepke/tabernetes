@@ -3,7 +3,7 @@
 //   /dist/    WASMKERNEL_DIST (vmlinux.wasm and a64-cpu.wasm of `mise run wasmkernel`)
 //   /images/  IMAGES (test/pull.sh; the index of a layer is written beside its tar)
 //   /init     INIT (the init of tabernetes)
-// PORT (default 8078). No headers for cross-origin isolation: GitHub Pages cannot send them.
+// PORT (default 8078). No headers for cross-origin isolation: GitHub Pages cannot send them. ISOLATE=1 sends them.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -26,7 +26,7 @@ http.createServer((q, s) => {
   if (!path.resolve(p).startsWith(root) && !path.resolve(p).startsWith(dist) && !path.resolve(p).startsWith(path.resolve(env.IMAGES)) && p !== env.INIT) { s.writeHead(403); return s.end(); }
   fs.stat(p, (e, st) => {
     if (e || !st.isFile()) { s.writeHead(404); return s.end(); }
-    s.writeHead(200, { "content-type": types[path.extname(p)] || "application/octet-stream", "content-length": st.size });
+    s.writeHead(200, { ...(env.ISOLATE ? { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp" } : {}), "content-type": types[path.extname(p)] || "application/octet-stream", "content-length": st.size });
     fs.createReadStream(p).pipe(s);
   });
 }).listen(Number(env.PORT || 8078), "127.0.0.1");

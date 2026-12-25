@@ -12,5 +12,7 @@ const sh = (script) => ({ args: ["/bin/sh", "-c", script], env: [PATH] });
 export const workloads = {
   nginx: ["nginx", nginx], "nginx-alpine": ["nginx-alpine", nginx],
   glibc: ["nginx", sh(globalThis.process?.env?.SCRIPT ?? GLIBC_SCRIPT)], files: ["nginx", sh(FILES_SCRIPT)],
+  // four busy shells at once, for a kernel with more CPUs
+  parallel: ["alpine", sh("nproc; for i in 1 2 3 4; do (j=0; while [ $j -lt 100000 ]; do j=$((j+1)); done) & done; wait; echo done")],
   warm: ["alpine", sh(WARM_SCRIPT)], cpu: ["alpine", sh(globalThis.process?.env?.SCRIPT ?? CPU_SCRIPT)], tiny: ["alpine", sh("echo done")],
 };

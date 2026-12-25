@@ -3,21 +3,34 @@
 //! stack of the Rust code are in [64 KiB, 1 MiB) (build.sh checks that), the
 //! large tables have fixed addresses up to A64_CPU_END.
 
+/// 16 MiB per CPU; the first is the only one without the feature `smp`
+pub const CPU_SIZE: u32 = 0x0100_0000;
+#[cfg(not(feature = "smp"))]
+pub const BASE: u32 = 0;
+#[cfg(feature = "smp")]
+pub const BASE: u32 = CPU_SIZE * ((env!("A64_CPU").as_bytes()[0] - b'0') as u32);
+/// the last 64 KiB: what the CPUs and the kernel share (smp.rs)
+#[cfg(feature = "smp")]
+pub const SMP_AREA: u32 = BASE + 0x00ff_0000;
+
 pub const STATICS_END: u32 = 0x0010_0000;
 /// 4 TLBs of 16384 entries of 32 bytes
-pub const TLB_BASE: u32 = 0x0010_0000;
-pub const TLB_END: u32 = 0x0030_0000;
-pub const CPU_END: u32 = 0x0100_0000;
+pub const TLB_BASE: u32 = BASE + 0x0010_0000;
+pub const TLB_END: u32 = BASE + 0x0030_0000;
+pub const CPU_END: u32 = BASE + 0x0100_0000;
 /// decoded instructions: 4096 pages of 1024 x 16 bits
-pub const PAGE_OPS: u32 = 0x0030_0000;
+pub const PAGE_OPS: u32 = BASE + 0x0030_0000;
 /// jump targets: 4096 pages of 1024 bits
-pub const PAGE_ENTRIES: u32 = 0x00b0_0000;
-pub const PAGE_META: u32 = 0x00b8_0000;
-pub const PAGE_HT: u32 = 0x00b9_0000;
+pub const PAGE_ENTRIES: u32 = BASE + 0x00b0_0000;
+pub const PAGE_META: u32 = BASE + 0x00b8_0000;
+pub const PAGE_HT: u32 = BASE + 0x00b9_0000;
 /// 16 TLBs for code of 1024 entries of 32 bytes
-pub const XTLB_BASE: u32 = 0x00ba_0000;
+pub const XTLB_BASE: u32 = BASE + 0x00ba_0000;
 /// 1024 x 128 cells of 16 bytes of the JIT: where an exit of a module went the last time
-pub const CELLS: u32 = 0x00c2_0000;
+pub const CELLS: u32 = BASE + 0x00c2_0000;
 /// where the JIT writes a module
-pub const JIT_BUF: u32 = 0x00e2_0000;
-pub const JIT_BUF_END: u32 = 0x0100_0000;
+pub const JIT_BUF: u32 = BASE + 0x00e2_0000;
+#[cfg(not(feature = "smp"))]
+pub const JIT_BUF_END: u32 = BASE + 0x0100_0000;
+#[cfg(feature = "smp")]
+pub const JIT_BUF_END: u32 = SMP_AREA;

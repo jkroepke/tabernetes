@@ -14,6 +14,8 @@ pub mod pages;
 #[cfg(feature = "prof")]
 pub mod prof;
 pub mod simd;
+#[cfg(feature = "smp")]
+pub mod smp;
 pub mod sys;
 
 #[cfg(not(test))]
@@ -76,6 +78,8 @@ pub unsafe extern "C" fn a64_init() -> u32 {
     crypto::init();
     pages::init();
     jit::init();
+    #[cfg(feature = "smp")]
+    smp::init();
     INFO.hwcap = sys::HWCAP;
     INFO.hwcap2 = sys::HWCAP2;
     A64_ABI
@@ -88,6 +92,24 @@ pub unsafe extern "C" fn a64_info() -> *mut Info {
 
 #[no_mangle]
 pub unsafe extern "C" fn a64_run(regs: *mut Regs, budget: i32, flags: u32) -> u32 {
+    #[cfg(feature = "smp")]
+    {
+        use core::sync::atomic::Ordering::SeqCst;
+        let mut left = budget;
+        smp::me().running.store(1, SeqCst);
+        let ev = loop {
+            smp::serve();
+            let before = INFO.icount;
+            let ev = interp::run(regs, left.min(smp::SLICE), flags & 1 != 0);
+            left -= (INFO.icount - before) as i32;
+            if ev != EV_BUDGET || left <= 0 {
+                break ev;
+            }
+        };
+        smp::me().running.store(0, SeqCst);
+        return ev;
+    }
+    #[cfg(not(feature = "smp"))]
     interp::run(regs, budget, flags & 1 != 0)
 }
 
@@ -98,22 +120,42 @@ pub unsafe extern "C" fn a64_set_space(pgd: u32, asid: u32) {
 
 #[no_mangle]
 pub unsafe extern "C" fn a64_flush_all() {
-    mmu::flush_all()
+    mmu::flush_all();
+    #[cfg(feature = "smp")]
+    smp::broadcast(smp::FLUSH_ALL, 0, 0, 0);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn a64_flush_asid(asid: u32) {
-    mmu::flush_asid(asid)
+    mmu::flush_asid(asid);
+    #[cfg(feature = "smp")]
+    smp::broadcast(smp::FLUSH_ASID, asid, 0, 0);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn a64_flush_range(asid: u32, start: u64, end: u64) {
-    mmu::flush_range(asid, start, end)
+    mmu::flush_range(asid, start, end);
+    #[cfg(feature = "smp")]
+    smp::broadcast(smp::FLUSH_RANGE, asid, start, end);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn a64_code_changed(start: u32, end: u32) {
     interp::code_changed(start, end)
+}
+
+/// A CPU other than 0: runs the job in its control block
+#[cfg(feature = "smp")]
+#[no_mangle]
+pub unsafe extern "C" fn a64_job() {
+    smp::job()
+}
+
+/// All CPUs that run user code pass a barrier (membarrier)
+#[cfg(feature = "smp")]
+#[no_mangle]
+pub unsafe extern "C" fn a64_sync() {
+    smp::broadcast(smp::SYNC, 0, 0, 0)
 }
 
 /// Settings of the JIT, not part of the contract: 0 on/off, 1 the count of jumps in a

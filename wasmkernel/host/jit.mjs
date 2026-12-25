@@ -31,6 +31,8 @@ function warn(e) {
  */
 export function jitHost(memory, onError = warn) {
   const u8 = new Uint8Array(memory.buffer);
+  // the bytes of a module must not be shared
+  const shared = !(memory.buffer instanceof ArrayBuffer);
   const host = {
     modules: 0, bytes: 0,
     /** @type {WebAssembly.Table} the table of the CPU, set before a64_init() */
@@ -38,7 +40,7 @@ export function jitHost(memory, onError = warn) {
     /** @type {(code: number, len: number, slot: number) => number} */
     jit: (code, len, slot) => {
       try {
-        const { exports: { f } } = new WebAssembly.Instance(new WebAssembly.Module(u8.subarray(code, code + len)), { env });
+        const { exports: { f } } = new WebAssembly.Instance(new WebAssembly.Module(shared ? u8.slice(code, code + len) : u8.subarray(code, code + len)), { env });
         if (slot >= host.table.length) host.table.grow(slot + 1024 - host.table.length);
         host.table.set(slot, f);
         env.modules.set(slot - SLOT_BASE, f);

@@ -187,6 +187,11 @@ pub unsafe fn set_space(pgd: u32, asid: u32) {
     }
     if !found {
         flush_ctx(best);
+        #[cfg(feature = "smp")]
+        {
+            crate::smp::asid_gone(CTX[best].asid);
+            crate::smp::asid_loaded(asid);
+        }
         CTX[best].asid = asid;
     }
     CTX[best].age = CLOCK;
@@ -280,8 +285,16 @@ unsafe fn walk(va: u64, access: u32) -> *mut TlbEntry {
         return core::ptr::null_mut();
     }
     if pte & want != want {
+        // another CPU or the kernel may change the entry now
+        #[cfg(feature = "smp")]
+        if crate::smp::cas(pte_p as u32, 3, pte, pte | want) != pte {
+            return walk(va, access);
+        }
         pte |= want;
-        *pte_p = pte;
+        #[cfg(not(feature = "smp"))]
+        {
+            *pte_p = pte;
+        }
     }
     let vpage = va >> 12;
     CTX[CUR_CTX].used = true;

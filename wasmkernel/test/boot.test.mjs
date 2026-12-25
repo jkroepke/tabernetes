@@ -10,6 +10,9 @@ import test from "node:test";
 import { boot } from "../host/kernel.mjs";
 import { cpio } from "../host/cpio.mjs";
 
+// a page without cross-origin isolation (GitHub Pages) has none, and a pod with one CPU must run there
+delete globalThis.SharedArrayBuffer;
+
 const dist = process.env.WASMKERNEL_DIST ?? path.join(import.meta.dirname, "../dist");
 const busybox = process.env.BUSYBOX;
 

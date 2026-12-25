@@ -73,6 +73,8 @@ pub unsafe fn init() {
 pub unsafe fn flush() {
     core::ptr::write_bytes(PAGE_HT as *mut u16, 0, HT_SIZE);
     core::ptr::write_bytes(PAGE_META as *mut Page, 0, SLOTS);
+    #[cfg(feature = "smp")]
+    crate::smp::no_pages();
     USED = 0;
     FREE_N = 0;
     EPOCH = EPOCH.wrapping_add(1);
@@ -121,6 +123,8 @@ unsafe fn evict() {
             if (*m).flags & PAGE_INL != 0 {
                 crate::mmu::renew();
             }
+            #[cfg(feature = "smp")]
+            crate::smp::page_out((*m).key - 1);
             (*m).key = 0;
             FREE[FREE_N] = s as u16;
             FREE_N += 1;
@@ -175,7 +179,35 @@ unsafe fn get_slow(page: u32) -> usize {
     *meta(s) = Page { key: page + 1, hot: 0, limit: (crate::jit::THRESHOLD / 2).max(1), flags: 0 };
     core::ptr::write_bytes(ops(s), 0, 1024);
     core::ptr::write_bytes(entries(s), 0, 128);
+    #[cfg(feature = "smp")]
+    crate::smp::page_in(page);
     s
+}
+
+/// Another CPU (its memory starts at `base`) has decoded instructions of [start, end) in this
+/// page, or it cannot be told.
+#[cfg(feature = "smp")]
+pub unsafe fn ran_on(base: u32, page: u32, start: u32, end: u32) -> bool {
+    let at = |a: u32| a - BASE + base;
+    let mut h = hash(page);
+    for _ in 0..HT_SIZE {
+        let s = (at(PAGE_HT) as *const u16).add(h).read_volatile() as usize;
+        if s == 0 {
+            break;
+        }
+        let m = (at(PAGE_META) as *const Page).add(s - 1);
+        if (&raw const (*m).key).read_volatile() == page + 1 {
+            if (&raw const (*m).flags).read_volatile() & PAGE_INL != 0 {
+                return true;
+            }
+            let lo = (start.max(page) - page) as usize >> 2;
+            let hi = ((end.min(page + 4096) - page) as usize + 3) >> 2;
+            let ops = (at(PAGE_OPS) as usize + (s - 1) * 2048) as *const u16;
+            return (lo..hi).any(|i| ops.add(i).read_volatile() != 0);
+        }
+        h = (h + 1) & (HT_SIZE - 1);
+    }
+    true
 }
 
 /// The code in [start, end) of the physical memory changed.
