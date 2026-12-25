@@ -16,7 +16,7 @@
 import { Decompress } from "fzstd";
 import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
 import { mirrorOf, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
-import { imageFSCapacity } from "../../wasmkernel/api/layers.mjs";
+import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
 import { openVolume, saveVolume } from "./volumes.js";
 import { HOST, PORT, UDP } from "../../wasmkernel/host/flows.mjs";
@@ -52,13 +52,13 @@ class NeverPullError extends Error {}
 // that a pull of the same reference left complete is used without asking
 // the registry, as the kubelet does.
 // fetching() is called when something of the image is missing.
-async function pullImage(image, policy, fetching) {
+async function pullImage(image, policy, fetching, later) {
   if (policy !== "Always") {
     const img = await images.get(image);
     if (img) return img;
     if (policy === "Never") throw new NeverPullError(`Container image "${image}" is not present with pull policy of Never`);
   }
-  return images.pull(image, { onDownload: fetching });
+  return images.pull(image, { onDownload: fetching, later });
 }
 
 // The layers unpack in workers of their own (this script again). The tab
@@ -214,11 +214,11 @@ function create(image, c, i) {
 }
 
 // pullAll pulls the images of the containers, all at once.
-async function pullAll(containers) {
+async function pullAll(containers, later) {
   return Promise.all(containers.map(async (c, i) => {
     const t0 = Date.now();
     try {
-      const img = await pullImage(c.image, c.pullPolicy, () => post({ type: "pulling", i: c.index ?? i }));
+      const img = await pullImage(c.image, c.pullPolicy, () => post({ type: "pulling", i: c.index ?? i }), later);
       post({ type: "pulled", i: c.index ?? i, present: img.present, size: img.size, imageID: img.digest, ms: Date.now() - t0 });
       return img;
     } catch (e) {
@@ -271,7 +271,7 @@ async function start(m) {
   const { containers } = m;
   let imgs;
   try {
-    imgs = await pullAll(containers);
+    imgs = await pullAll(containers, m.node ? lateLayers : undefined);
   } catch (e) {
     drop();
     post(pullError(e, containers[e.container]?.image));
@@ -287,7 +287,7 @@ async function start(m) {
   for (const c of containers) Object.assign(c, cfg.containers?.[c.name]);
 
   const v = await booted;
-  if (m.node) nodeNetwork(v.network, m);
+  if (m.node) nodeNetwork(v.network, m, imgs[0]);
   else clusterNetwork(v.network, m);
   const files = { "etc/hosts": hostsFile(m) };
   if (m.resolvConf) files["etc/resolv.conf"] = m.resolvConf;
@@ -451,11 +451,37 @@ function answered(id) {
   return c;
 }
 
+// The images that the node image brings (kube-proxy, flannel, CoreDNS) are more
+// than half of it, and the kubelet starts without them. They are its last
+// layers, as many as this label says (node/Dockerfile). The VM starts once the
+// other layers are there, and the agent asks this host for the files of the
+// late ones (node/agent/imagemirror.go).
+const LATE_LAYERS = "io.tabernetes.late-layers", NODE_IMAGE = "node-image.tabernetes";
+const lateLayers = (config) => Number(config.Labels?.[LATE_LAYERS]) || 0;
+
+// lateFile answers with a file of the late layers, once its layer is there.
+async function lateFile(m, image, path) {
+  try {
+    for (const layer of image.late) {
+      const { data } = await images.store.files((await layer).id);
+      const file = await layerFile(data.getFile ? await data.getFile() : data, path);
+      if (file) return new Response(file);
+    }
+  } catch (e) {
+    // The connection broke, for example: containerd asks again, so get what
+    // is missing then.
+    const again = await images.pull(m.containers[0].image, { later: lateLayers }).catch(() => null);
+    if (again) image.late = again.late;
+    return new Response(`${e?.message || e}\n`, { status: 502 });
+  }
+  return new Response(null, { status: 404 });
+}
+
 // nodeNetwork is the network of a node (vmnode.js): the kube-apiserver is
 // 10.0.0.1:6443, which the page connects, and the other addresses of
 // 10.0.0.0/24 are the nodes in this and other tabs. Their IP packets go from
 // worker to worker, as on a switch.
-function nodeNetwork(net, m) {
+function nodeNetwork(net, m, image) {
   net.claimTCP = (c) => {
     if (c.port !== 6443 || c.ip.join(".") !== m.gateway) return false;
     const id = --outbound;
@@ -469,6 +495,7 @@ function nodeNetwork(net, m) {
   // page these headers only, and containerd sends more (User-Agent).
   net.fetch = (url, options) => {
     const { host, pathname, search } = new URL(url);
+    if (host === NODE_IMAGE) return lateFile(m, image, pathname.slice(1));
     if (pathname.startsWith("/v2/") && Object.hasOwn(m.mirrors, host)) {
       const mirror = m.mirrors[host];
       url = new URL(mirror.url.replace(/\/+$/, "") + pathname + search, self.location.href).href;

@@ -93,7 +93,17 @@ RUN set -eux; \
     while read -r image; do \
       crane pull --platform "linux/${TARGETARCH}" --format oci --annotate-ref "${image}" "${out}"; \
     done < /images; \
-    cat "${out}/index.json"
+    cat "${out}/index.json"; \
+    # The large blobs become layers of their own, the ones that a node needs first
+    # in front. join --here starts the node before it has them.
+    for name in flannel kube-proxy coredns; do \
+      late="/late/${name}/usr/share/tabernetes/images/blobs/sha256"; \
+      mkdir -p "${late}"; \
+      grep "/${name}" /images | xargs -n 1 crane manifest --platform "linux/${TARGETARCH}" | grep -o 'sha256:[0-9a-f]*' | cut -d: -f2 | while read -r blob; do \
+        if [ -n "$(find "${out}/blobs/sha256/${blob}" -size +256k 2>/dev/null)" ]; then mv "${out}/blobs/sha256/${blob}" "${late}/"; fi; \
+      done; \
+    done; \
+    find /out /late -type f -size +256k
 
 FROM ${BASE_IMAGE}
 # ghcr.io links the package to the repository of this label
@@ -111,6 +121,11 @@ COPY --from=agent /tabernetes /usr/local/bin/tabernetes
 # containerd calls runc through the agent when the node is not privileged
 RUN ln -s tabernetes /usr/local/bin/tabernetes-runc
 COPY crictl.yaml /etc/crictl.yaml
+# The last layers, as many as the label says: see the images stage
+LABEL io.tabernetes.late-layers="3"
+COPY --from=images /late/flannel/ /
+COPY --from=images /late/kube-proxy/ /
+COPY --from=images /late/coredns/ /
 # containerd needs a real file system for its overlayfs snapshots
 VOLUME ["/var/lib/containerd"]
 ENTRYPOINT ["/usr/local/bin/tabernetes"]

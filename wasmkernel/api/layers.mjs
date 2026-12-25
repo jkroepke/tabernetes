@@ -346,6 +346,23 @@ export function batched(write, size = 1 << 20) {
   return { push, flush };
 }
 
+/**
+ * A regular file of an unpacked layer.
+ * @param {Blob} tar the data of the layer (files of the store)
+ * @param {string} path as in the tar, without a slash in front
+ * @returns {Promise<Blob | null>}
+ */
+export async function layerFile(tar, path) {
+  const idx = new TarIndex();
+  while (!idx.done && idx.pos < tar.size) {
+    idx.push(new Uint8Array(await tar.slice(idx.pos, idx.pos + (idx.meta ? idx.skip : 512)).arrayBuffer()));
+    const e = idx.entries.pop();
+    if (e?.[0].replace(/^\.?\//, "") === path && e[1] === "0") return tar.slice(e[7], e[7] + e[6]);
+    if (!idx.meta) { idx.pos += idx.skip; idx.skip = 0; } // the data of another file
+  }
+  return null;
+}
+
 const fileName = (digest) => digest.replace(":", "-");
 
 function write(handle, bytes, at) {

@@ -779,6 +779,18 @@ present image is Ready after 1.6 s, `nginx:alpine` with its pull after ~10 s. Me
 1188 -> 2633 MiB, an idle node with CoreDNS costs ~190 ms of CPU per second (a tab pod: ~0).
 Ping between two nodes through VXLAN 2.3-2.5 ms, 8 MiB over HTTP in 0.39 s.
 
+**The node starts before its image is complete.** A node is Ready once flannel runs, and the
+images that the node image brings are 87 of its 161 MB. Their blobs are the last three layers
+(flannel, kube-proxy, CoreDNS; the label `io.tabernetes.late-layers` has the number), the VM
+starts when the others are there, and the image mirror of the agent asks the page for a blob
+that is not on its disk yet (`http://node-image.tabernetes`, `lateFile` in `vmworker.js`). The
+agent pulls the images of flannel as soon as containerd runs: the kubelet asks for the second one
+only when the first container is done. Headless Chromium, 5 MB/s, fresh profile, two alternating rounds,
+v2.0.0 -> this: node Ready 60.5 / 62.9 -> 41.5 / 41.9 s after the command, CoreDNS Ready 89 / 95
+-> 83 / 80 s, CPU unchanged. A second `join --here` in the same tab, image present: 22 s.
+Shipping these images unpacked in the layer, so that containerd need not gunzip them, made the
+node Ready ~2 s sooner and CoreDNS ~10 s later, for ~190 MB more on tabfs. Not kept.
+
 ### Popular images (2026-12-25)
 
 About 65 popular images of Docker Hub, unmodified arm64 images with `test/pull.sh` and

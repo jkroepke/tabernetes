@@ -256,7 +256,9 @@ that name.
   CORS), so the node image needs a mirror (the entry `ghcr.io` of `data-registry`). A
   built-in of the terminal cannot run a command line with `exec` while it runs
   in the shell of the shared worker (it waits forever), so the agent logs
-  "is Ready" and `join --here` waits for that.
+  "is Ready" and `join --here` waits for that. The images that the node image
+  brings are its last layers, and the node starts before the page has them
+  (label `io.tabernetes.late-layers`): keep them last in `node/Dockerfile`.
 - **Paired nodes** (`join --keep`, 2026-11-12): signaling through an ntfy
   relay (`https://ntfy.sh` by default, it sends CORS), sealed with AES-GCM
   and a key per node, so a node on a server needs no open port and comes

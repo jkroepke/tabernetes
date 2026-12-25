@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { batched, openStore } from "../api/layers.mjs";
+import { batched, layerFile, openStore } from "../api/layers.mjs";
 
 async function collect(t, sizes) {
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -65,4 +65,28 @@ test("batched writes blocks of one size, whatever the chunks are", () => {
   out.flush();
   assert.deepEqual(got, data);
   assert.deepEqual(sizes, [256, 256, 256, 232]);
+});
+
+test("layerFile finds a file of a tar, also one with a long name", async () => {
+  const header = (name, type, size) => {
+    const h = Buffer.alloc(512);
+    h.write(name, 0);
+    h.write("0000644\0", 100);
+    h.write(size.toString(8).padStart(11, "0") + "\0", 124);
+    h.write(type, 156);
+    h.write("ustar\0", 257);
+    return h;
+  };
+  const padded = (text) => Buffer.concat([Buffer.from(text), Buffer.alloc((512 - (text.length % 512)) % 512)]);
+  const long = `images/${"x".repeat(120)}`;
+  const tar = new Blob([
+    header("images/", "5", 0),
+    header("./images/a", "0", 700), padded("a".repeat(700)),
+    header("././@LongLink", "L", long.length + 1), padded(long + "\0"), header(long.slice(0, 99), "0", 4), padded("long"),
+    Buffer.alloc(1024),
+  ]);
+  assert.equal(await (await layerFile(tar, "images/a")).text(), "a".repeat(700));
+  assert.equal(await (await layerFile(tar, long)).text(), "long");
+  assert.equal(await layerFile(tar, "images/b"), null);
+  assert.equal(await layerFile(tar, "images/"), null);
 });

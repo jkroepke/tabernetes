@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -22,6 +23,9 @@ import (
 //
 // A mirror instead of an import before the kubelet starts: no ctr in the image,
 // nothing to wait for, and containerd unpacks only what a pod needs.
+//
+// The large blobs are the last layers of the node image (Dockerfile). In a tab
+// of the browser the node starts without them, and lateImages has them.
 const imageLayoutDir = "/usr/share/tabernetes/images"
 
 const registryConfigDir = "/etc/tabernetes/registry"
@@ -40,6 +44,10 @@ type imageMirror struct {
 	// full reference with tag, as crane --annotate-ref writes it:
 	// registry.k8s.io/pause:3.10.2
 	tags map[string]ociDescriptor
+	// late is the URL that has the files of dir that are not there, or ""
+	late string
+	// the blobs of the images above
+	blobs map[string]bool
 }
 
 func loadImageMirror(dir string) (*imageMirror, error) {
@@ -53,10 +61,24 @@ func loadImageMirror(dir string) (*imageMirror, error) {
 	if err := json.Unmarshal(b, &index); err != nil {
 		return nil, fmt.Errorf("%s/index.json: %w", dir, err)
 	}
-	m := &imageMirror{dir: dir, tags: map[string]ociDescriptor{}}
+	m := &imageMirror{dir: dir, tags: map[string]ociDescriptor{}, blobs: map[string]bool{}}
 	for _, d := range index.Manifests {
 		if ref := d.Annotations["org.opencontainers.image.ref.name"]; ref != "" && digestRe.MatchString(d.Digest) {
 			m.tags[ref] = d
+			var manifest struct {
+				Config ociDescriptor   `json:"config"`
+				Layers []ociDescriptor `json:"layers"`
+			}
+			b, err := os.ReadFile(m.blobPath(d.Digest))
+			if err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(b, &manifest); err != nil {
+				return nil, fmt.Errorf("%s: %w", ref, err)
+			}
+			for _, b := range append(manifest.Layers, manifest.Config) {
+				m.blobs[b.Digest] = true
+			}
 		}
 	}
 	return m, nil
@@ -134,6 +156,10 @@ func (m *imageMirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	f, err := os.Open(m.blobPath(desc.Digest))
 	if err != nil {
+		if m.late != "" && m.blobs[ref] {
+			m.serveLate(w, r, ref)
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}
@@ -144,15 +170,36 @@ func (m *imageMirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", time.Time{}, f)
 }
 
+// serveLate answers with a blob that is still on its way to the browser. The
+// page answers once it is there.
+func (m *imageMirror) serveLate(w http.ResponseWriter, r *http.Request, digest string) {
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, m.late+m.blobPath(digest), nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Docker-Content-Digest", digest)
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body) // containerd checks the digest
+}
+
 // startImageMirror serves the image layout of the node image on 127.0.0.1 and
 // writes the hosts.toml that points containerd to it. It returns the URL, or ""
 // when the image has no layout.
-func startImageMirror() string {
+func startImageMirror(late string) string {
 	m, err := loadImageMirror(imageLayoutDir)
 	if err != nil {
 		log.Printf("no preloaded images, every image comes from its registry: %v", err)
 		return ""
 	}
+	m.late = late
 	// containerd runs in this network namespace, so loopback reaches it.
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
