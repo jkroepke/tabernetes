@@ -9,6 +9,7 @@ const latin1 = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255);
 const fromLatin1 = (b) => { let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return s; };
 
 export const CPU_END = 16 << 20;
+const TABLES = 32 << 20;      // A64_CPU_TABLES of a64_cpu.h
 export const EV = { BUDGET: 0, PENDING: 1, SYSCALL: 2, FAULT: 3, UNDEF: 4, BRK: 5, ALIGN: 6, STEP: 7 };
 export const PTE = { P: 1, W: 2, X: 4, A: 8, D: 16 };
 export const REGS = { sp: 248, pc: 256, pstate: 264, tpidr: 272, fpcr: 280, fpsr: 284, v: 288, size: 800 };
@@ -17,7 +18,9 @@ const PROT = { R: 1, W: 2, X: 4 };
 const E = { NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, INVAL: 22, NOTTY: 25, NOSYS: 38, SPIPE: 29, AGAIN: 11, CHILD: 10, NOTDIR: 20 };
 
 export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
-  const memory = new WebAssembly.Memory({ initial: memBytes >>> 16, maximum: memBytes >>> 16 });
+  // the decoded instructions come behind the memory of the programs
+  const pages = (memBytes + TABLES) >>> 16;
+  const memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
   // wasmPath: a file name (Node.js) or the bytes
   const module = await WebAssembly.compile(typeof wasmPath === "string" ? (await import("node:fs")).readFileSync(wasmPath) : wasmPath);
   // the probes at a64_init may fail
@@ -32,6 +35,7 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   };
   const instance = await WebAssembly.instantiate(module, imports);
   jit.table = instance.exports.__indirect_function_table;
+  instance.exports.a64_tables(memBytes);
   cpu.u8 = new Uint8Array(memory.buffer);
   cpu.u32 = new Uint32Array(memory.buffer);
   cpu.dv = new DataView(memory.buffer);

@@ -9,7 +9,7 @@
 //! address (top byte set) and for a write to a page that is not dirty yet.
 //! Everything else is the slow path here.
 //!
-//! There are 16 TLBs. An address space (asid) gets one on its first use and
+//! There are 4 TLBs (`NCTX`). An address space (asid) gets one on its first use and
 //! keeps it until another asid needs it, so a switch flushes nothing.
 
 use crate::layout::*;
@@ -37,18 +37,37 @@ pub fn tlb_index(vpage: u64) -> usize {
     vpage as usize & TLB_MASK
 }
 const TLB_BYTES: usize = TLB_SIZE * 32;
-const NCTX: usize = ((TLB_END - TLB_BASE) as usize) / TLB_BYTES;
+const NCTX: usize = if TLB_BITS < 12 { 16 } else { ((TLB_END - TLB_BASE) as usize) / TLB_BYTES };
 const NO_ASID: u32 = !0;
 
+/// An access waits for `addend` and not for the compare of a tag, and on arm64 a field at 0
+/// is one instruction nearer: so `addend` is the first one.
 #[repr(C)]
 pub struct TlbEntry {
-    pub r: u64,
-    pub w: u64,
-    pub x: u64,
     /// host address of the page minus the low 32 bits of its virtual address
     pub addend: u32,
     pub pad: u32,
+    pub r: u64,
+    pub w: u64,
+    pub pad2: u64,
 }
+
+/// An entry of the TLB for code
+#[repr(C)]
+pub struct CodeEntry {
+    /// the address of the page once the interpreter knows its slot, else NO_TAG
+    pub tag: u64,
+    /// where the operations of the page are (`pages::ops`)
+    pub ops: *mut crate::hot::Uop,
+    /// the slot of the page in `pages` + 1, or 0
+    pub slot: u32,
+    pub x: u64,
+    pub addend: u32,
+    /// where the interpreter marks the targets of its jumps into the page (`pages::marks`)
+    pub marks: *mut u8,
+}
+/// no address & !0xffc
+const NO_TAG: u64 = !0;
 
 struct Ctx {
     asid: u32,
@@ -68,7 +87,7 @@ static mut CTX: [Ctx; NCTX] = [const { Ctx { asid: NO_ASID, used: true, age: 0, 
 /// until something that the code TLB said is no more true, a page of code with a module
 /// changed, or FPCR did. Each such state has a number in the bits 48 and up of XGEN, and a
 /// cell has its address xor that number.
-pub static mut XGEN: u64 = 0;
+pub const XGEN: *mut u64 = XGEN_AT as *mut u64;
 static mut GENS: u64 = 0;
 
 unsafe fn new_gen(i: usize) {
@@ -86,7 +105,7 @@ unsafe fn new_gen(i: usize) {
     GENS += 1;
     CTX[i].gen = GENS << 48;
     CTX[i].code = [0; CODE_WORDS];
-    XGEN = CTX[CUR_CTX].gen;
+    *XGEN = CTX[CUR_CTX].gen;
 }
 
 /// No cell of the JIT is valid any more.
@@ -100,7 +119,7 @@ pub unsafe fn renew() {
 pub unsafe fn cell_for(pc: u64) -> u64 {
     let (w, bit) = code_bit(pc >> 12);
     CTX[CUR_CTX].code[w] |= bit;
-    pc ^ XGEN
+    pc ^ *XGEN
 }
 
 fn code_bit(vpage: u64) -> (usize, u32) {
@@ -111,20 +130,19 @@ static mut CLOCK: u32 = 0;
 static mut CUR_CTX: usize = 0;
 static mut PGD: u32 = 0;
 /// the TLB of the current address space
-pub static mut TLB: *mut TlbEntry = TLB_BASE as *mut TlbEntry;
+pub const TLB: *mut *mut TlbEntry = TLB_AT as *mut *mut TlbEntry;
 /// crossing accesses are assembled here
 static mut BOUNCE: [u64; 8] = [0; 8];
 
-/// the TLB of the code of the current address space: only x, addend and pad (the slot of
-/// the page in `pages` + 1) are used. Code has its own so that a page of code and a page
-/// of data never fight for an entry.
-pub static mut XTLB: *mut TlbEntry = XTLB_BASE as *mut TlbEntry;
+/// the TLB of the code of the current address space. Code has its own so that a page of code
+/// and a page of data never fight for an entry.
+pub const XTLB: *mut *mut CodeEntry = XTLB_AT as *mut *mut CodeEntry;
 pub const XTLB_SIZE: usize = 1024;
 pub const XTLB_MASK: usize = XTLB_SIZE - 1;
 
 #[inline(always)]
-fn ctx_xtlb(i: usize) -> *mut TlbEntry {
-    (XTLB_BASE as usize + i * XTLB_SIZE * 32) as *mut TlbEntry
+fn ctx_xtlb(i: usize) -> *mut CodeEntry {
+    (XTLB_BASE as usize + i * XTLB_SIZE * 32) as *mut CodeEntry
 }
 
 #[inline(always)]
@@ -135,9 +153,10 @@ fn ctx_tlb(i: usize) -> *mut TlbEntry {
 /// Slots of pages of code were given up: the entries of the code TLBs forget theirs. An
 /// entry has a slot only while that is the slot of its page (JIT code relies on it).
 pub unsafe fn forget_slots() {
-    let e = XTLB_BASE as *mut TlbEntry;
+    let e = XTLB_BASE as *mut CodeEntry;
     for i in 0..NCTX * XTLB_SIZE {
-        (*e.add(i)).pad = 0;
+        (*e.add(i)).slot = 0;
+        (*e.add(i)).tag = NO_TAG;
     }
 }
 
@@ -158,9 +177,9 @@ pub unsafe fn init() {
     }
     CTX[0].asid = 0;
     CUR_CTX = 0;
-    TLB = ctx_tlb(0);
-    XTLB = ctx_xtlb(0);
-    XGEN = CTX[0].gen;
+    *TLB = ctx_tlb(0);
+    *XTLB = ctx_xtlb(0);
+    *XGEN = CTX[0].gen;
     PGD = 0;
 }
 
@@ -199,9 +218,9 @@ pub unsafe fn set_space(pgd: u32, asid: u32) {
     }
     CTX[best].age = CLOCK;
     CUR_CTX = best;
-    TLB = ctx_tlb(best);
-    XTLB = ctx_xtlb(best);
-    XGEN = CTX[best].gen;
+    *TLB = ctx_tlb(best);
+    *XTLB = ctx_xtlb(best);
+    *XGEN = CTX[best].gen;
 }
 
 pub unsafe fn flush_all() {
@@ -235,7 +254,9 @@ pub unsafe fn flush_range(asid: u32, start: u64, end: u64) {
             let e = tlb.add(tlb_index(p));
             (*e).r = !0;
             (*e).w = !0;
-            (*ctx_xtlb(i).add(p as usize & XTLB_MASK)).x = !0;
+            let e = ctx_xtlb(i).add(p as usize & XTLB_MASK);
+            (*e).x = !0;
+            (*e).tag = NO_TAG;
             let (w, bit) = code_bit(p);
             if CTX[i].code[w] & bit != 0 {
                 new_gen(i);
@@ -253,7 +274,8 @@ unsafe fn fault(va: u64, access: u32) -> u32 {
 }
 
 /// Walks the tables for the page of `va` (no tag, bits 63..48 are 0), sets
-/// ACCESSED and DIRTY, fills the TLB entry. Returns the entry or null.
+/// ACCESSED and DIRTY, fills the TLB entry. Returns the entry (of code: a CodeEntry, only to
+/// compare with null) or null.
 #[inline(never)]
 unsafe fn walk(va: u64, access: u32) -> *mut TlbEntry {
     let mut table = PGD as u64;
@@ -302,13 +324,14 @@ unsafe fn walk(va: u64, access: u32) -> *mut TlbEntry {
     let vpage = va >> 12;
     CTX[CUR_CTX].used = true;
     if access == ACC_EXEC {
-        let e = XTLB.add(vpage as usize & XTLB_MASK);
+        let e = (*XTLB).add(vpage as usize & XTLB_MASK);
         (*e).x = vpage;
         (*e).addend = page.wrapping_sub((va as u32) & !0xfff);
-        (*e).pad = 0;
-        return e;
+        (*e).slot = 0;
+        (*e).tag = NO_TAG;
+        return e as *mut TlbEntry;
     }
-    let e = TLB.add(tlb_index(vpage));
+    let e = (*TLB).add(tlb_index(vpage));
     (*e).r = vpage;
     (*e).w = if pte & (PTE_WRITE | PTE_DIRTY) == (PTE_WRITE | PTE_DIRTY) { vpage } else { !0 };
     (*e).addend = page.wrapping_sub((va as u32) & !0xfff);
@@ -319,7 +342,7 @@ unsafe fn walk(va: u64, access: u32) -> *mut TlbEntry {
 #[inline(always)]
 unsafe fn translate(va: u64, access: u32) -> u32 {
     let vpage = va >> 12;
-    let mut e = TLB.add(tlb_index(vpage));
+    let mut e = (*TLB).add(tlb_index(vpage));
     let tag = if access == ACC_READ { (*e).r } else { (*e).w };
     if tag != vpage {
         if va >> 48 != 0 {
@@ -405,7 +428,7 @@ pub fn tag_only(va: u64) -> bool {
 #[inline(always)]
 pub unsafe fn exec_page(pc: u64) -> Option<u32> {
     let vpage = pc >> 12;
-    let mut e = XTLB.add(vpage as usize & XTLB_MASK);
+    let e = (*XTLB).add(vpage as usize & XTLB_MASK);
     if (*e).x != vpage {
         if pc >> 48 != 0 {
             if !tag_only(pc) {
@@ -413,8 +436,7 @@ pub unsafe fn exec_page(pc: u64) -> Option<u32> {
             }
             return None;
         }
-        e = walk(pc, ACC_EXEC);
-        if e.is_null() {
+        if walk(pc, ACC_EXEC).is_null() {
             fault(pc, ACC_EXEC);
             return None;
         }
@@ -425,7 +447,7 @@ pub unsafe fn exec_page(pc: u64) -> Option<u32> {
 /// Fast check and slow path of a read: host address or 0.
 #[inline(always)]
 pub unsafe fn ptr_r(va: u64, size: u32) -> u32 {
-    let e = TLB.add(tlb_index(va >> 12));
+    let e = (*TLB).add(tlb_index(va >> 12));
     if (*e).r == va.wrapping_add(size as u64 - 1) >> 12 {
         (va as u32).wrapping_add((*e).addend)
     } else {
@@ -435,7 +457,7 @@ pub unsafe fn ptr_r(va: u64, size: u32) -> u32 {
 
 #[inline(always)]
 pub unsafe fn ptr_w(va: u64, size: u32) -> u32 {
-    let e = TLB.add(tlb_index(va >> 12));
+    let e = (*TLB).add(tlb_index(va >> 12));
     if (*e).w == va.wrapping_add(size as u64 - 1) >> 12 {
         (va as u32).wrapping_add((*e).addend)
     } else {

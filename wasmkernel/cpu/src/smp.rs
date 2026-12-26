@@ -203,6 +203,23 @@ pub unsafe fn broadcast(kind: u32, a: u32, b: u64, d: u64) {
     }
 }
 
+/// `interp::run` in slices, with a look at the queue before each.
+pub unsafe fn run(r: *mut crate::Regs, budget: i32, step: bool) -> u32 {
+    let mut left = budget;
+    me().running.store(1, SeqCst);
+    let ev = loop {
+        serve();
+        let before = crate::INFO.icount;
+        let ev = crate::interp::run(r, left.min(SLICE), step);
+        left -= (crate::INFO.icount - before) as i32;
+        if ev != crate::EV_BUDGET || left <= 0 {
+            break ev;
+        }
+    };
+    me().running.store(0, SeqCst);
+    ev
+}
+
 /// Runs the job of the kernel to its end.
 pub unsafe fn job() {
     let c = me();

@@ -18,6 +18,7 @@ async function run(d, post) {
   const jit = jitHost(memory);
   const cpu = (await WebAssembly.instantiate(d.cpuModule, { env: { memory }, cpu: { now, jit: jit.jit } })).exports;
   jit.table = cpu.__indirect_function_table;
+  cpu.a64_tables(d.tables);
 
   // --- calls of the devices ---
   const box = new Int32Array(d.calls, n * 256, 4), args = new Float64Array(d.calls, n * 256 + 16, 16);

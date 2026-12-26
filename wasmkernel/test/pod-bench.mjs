@@ -53,7 +53,7 @@ function make(extra = {}) {
 let prewarm;
 if (env.PREWARM === "1") {
   const t = performance.now(), c = cpu();
-  const pod = await make({ kernel: { ...kernel, jitThreshold: Number(env.PREWARM_THRESHOLD ?? 300) } });
+  const pod = await make({ kernel: { ...kernel, jitThreshold: Number(env.PREWARM_THRESHOLD ?? 10000) } });
   pod.line.send("warm");
   await pod.wait("warmed", (l) => l === "warmed");
   prewarm = { ms: performance.now() - t, cpu: cpu() - c };

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // The report of a CPU built with `--features prof,dbg` (src/prof.rs): which instructions ran,
-// by kind, and how: in a module (as Wasm code, through a function of the interpreter), left
-// by a module to the interpreter, or in the interpreter (in a page without a module, in one
-// that is half way, in one that has a module). And the blocks that ran most.
+// by kind, and how: in a module (as Wasm code, through a function of the interpreter), in the
+// loop of the interpreter (in a page without a module, in one that is half way, in one that has
+// a module), or in a handler (left by a module, or the loop does not know them). And the blocks
+// that ran most.
 //
 //   node --import ./cpu/test/prof.mjs test/app.mjs <image> ...        (WASMKERNEL_DIST: the prof build)
 //   PROF_TOP=30 lines per list, PROF_BLOCKS=20 blocks, PROF_JSON=file for all of it
@@ -25,7 +26,14 @@ WebAssembly.instantiate = async function (m, imports) {
   return r;
 };
 
+// the class of an `Op` (src/interp.rs) or of a kind of the loop (src/hot.rs)
 const cls = (n) => {
+  if (/^A[xw]$/.test(n)) return "add/move/constant";
+  if (/^(Lp|Sp|Zva|Lds)/.test(n)) return "load/store";
+  if (/^(BNear|BFar|BcFar|Bc|Be|Bn|Cz|C?Bn?z\d+Far|Tbn?zFar)$/i.test(n)) return "branch (direct)";
+  if (/^Atom$/.test(n)) return "atomic";
+  if (/^Mov[ik]/.test(n)) return "move/address";
+  if (/^C(64|32|mp)/.test(n)) return "arithmetic/logic";
   if (/^(St|Ld|Ls)\d|^Stp|^Ldp|^LdLit/.test(n)) return "load/store";
   if (/^(B|Bl|Cbz|Cbnz|Tbz|Tbnz|Bcond)(32|64)?$/.test(n)) return "branch (direct)";
   if (/^(Br|Blr|Ret)$/.test(n)) return "branch (indirect)";
@@ -42,30 +50,29 @@ function report() {
   if (!cpu) return console.log("prof: no CPU with the feature prof");
   const top = Number(process.env.PROF_TOP ?? 14), nblocks = Number(process.env.PROF_BLOCKS ?? 12);
   const buf = memory.buffer, dv = new DataView(buf), P = cpu.a64_prof();
-  const KINDS = 512, STATES = 5, SLOTS = 4096;
+  const KINDS = 512, STATES = 5, SLOTS = 4080, NAME = P + STATES * KINDS * 8 + SLOTS * 4 + 1024;
+  // the names of `Op`, and of the instructions that a kind of the loop runs
   const names = [], parts = [];
+  const text = (n) => new TextDecoder().decode(new Uint8Array(buf, NAME, n).slice());
   for (let k = 0; k < KINDS; k++) {
-    const n = cpu.a64_prof_name(k);
-    names[k] = n ? new TextDecoder().decode(new Uint8Array(buf, P + STATES * KINDS * 8 + SLOTS * 4 + 1024, n).slice()) : "";
-    const ab = cpu.a64_prof_kind(k) >>> 0;
-    parts[k] = [ab & 0xffff, ab >>> 16];
+    names[k] = text(cpu.a64_prof_name(k));
+    parts[k] = text(cpu.a64_prof_kind(k)).split(" ").filter(Boolean);
   }
   const add = (m, k, v) => m.set(k, (m.get(k) ?? 0) + v);
   // --- the interpreter ---
-  const stateName = ["interpreter: page without a module, first half", "interpreter: page half way to its module", "interpreter: page has a module", "", "interpreter: the instruction that a module left to it"];
-  const interp = [new Map(), new Map(), new Map(), null, new Map()];
-  let decodes = 0, entries = 0, dispatches = 0, pairs = 0;
+  const stateName = ["interpreter: page without a module, first half", "interpreter: page half way to its module", "interpreter: page has a module", "interpreter: by a handler", "interpreter: by a handler, an entry of a module that the module left"];
+  const interp = Array.from({ length: STATES }, () => new Map());
+  let decodes = 0, entries = 0, dispatches = 0, looped = 0;
   for (let st = 0; st < STATES; st++) for (let k = 0; k < KINDS; k++) {
     const v = Number(dv.getBigUint64(P + (st * KINDS + k) * 8, true));
     if (!v) continue;
-    const s = st === 3 ? 2 : st;
-    if (k === 0) { decodes += v; continue; }
-    if (k === 1) { entries += v; continue; }
-    if (st < 4) dispatches += v;
-    const [a, b] = parts[k];
-    if (names[a] === "" || /^(Stop|Leave|LeaveTo|Next)$/.test(names[a])) continue;
-    add(interp[s], names[a], v);
-    if (b !== 0xffff) { add(interp[s], names[b], v); pairs += v; }
+    if (st > 2) { add(interp[st], names[k], v); continue; }
+    if (k === 0) decodes += v;
+    if (k === 2) entries += v;
+    if (!parts[k].length) continue;
+    dispatches += v;
+    looped += v * parts[k].length;
+    for (const n of parts[k]) add(interp[st], n, v);
   }
   // --- the modules ---
   const inline = new Map(), helper = new Map(), call = new Map(), bail = new Map();
@@ -95,22 +102,22 @@ function report() {
   const sum = (m) => [...m.values()].reduce((a, b) => a + b, 0);
   const M = (v) => (v / 1e6).toFixed(v < 1e7 ? 2 : 0).padStart(7) + "M";
   const inl = sum(inline), hlp = sum(helper), cal = sum(call), bl = sum(bail);
-  const it = interp.map((m) => m ? sum(m) : 0);
-  const total = inl + hlp + cal + it[0] + it[1] + it[2] + it[4];
+  const it = interp.map(sum);
+  const total = inl + hlp + cal + sum(new Map(it.entries()));
   const info = cpu.a64_info(), icount = Number(dv.getBigUint64(info + 32, true));
   const pct = (v, of = total) => (v / of * 100).toFixed(1).padStart(5) + " %";
   console.log(`\nprof: ${M(total)} instructions counted (the CPU says ${M(icount)}), ${mods.length} modules`);
   const rows = [
     ["module: Wasm code", inl], ["module: Wasm code with a call of the CPU (flags)", cal], ["module: function of the interpreter (helper)", hlp],
-    [stateName[4], it[4]], [stateName[2], it[2]], [stateName[1], it[1]], [stateName[0], it[0]],
+    ...[4, 3, 2, 1, 0].map((st) => [stateName[st], it[st]]),
   ];
   for (const [n, v] of rows) console.log(`prof: ${M(v)} ${pct(v)}  ${n}`);
-  console.log(`prof: ${M(bl)} bails of modules; ${M(decodes)} first runs (decode); ${M(entries)} times the loop of the interpreter came to a module; ${M(dispatches)} dispatches, ${pct(pairs, dispatches)} of them pairs`);
+  console.log(`prof: ${M(bl)} bails of modules; ${M(decodes)} times the loop of the interpreter came to an instruction that never ran and ${M(entries)} times to a module; ${M(dispatches)} dispatches of ${(looped / Math.max(dispatches, 1)).toFixed(2)} instructions`);
   {
-    const w = [], o = P + STATES * KINDS * 8 + SLOTS * 4 + 1024 + 32;
+    const w = [], o = NAME + 64;
     for (let i = 0; i < 8; i++) w.push(Number(dv.getBigUint64(o + i * 8, true)));
     const n = ["a bail", "the budget", "page not in the TLB of code", "page without a module", "page with a module, the instruction ran but is no entry", "page with a module, the instruction never ran", "FPCR"];
-    console.log(`prof: -- run_modules went on with the next module ${M(w[7]).trim()} times and back to the interpreter after: ` + n.map((k, i) => `${k} ${M(w[i]).trim()}`).join(", "));
+    console.log(`prof: -- the modules came back and the next one went on ${M(w[7]).trim()} times, and the interpreter after: ` + n.map((k, i) => `${k} ${M(w[i]).trim()}`).join(", "));
     const c = [];
     for (let i = 0; i < 64; i++) c.push(Number(dv.getBigUint64(o + 64 + i * 8, true)));
     const all = sum(c), upto = (n) => sum(c.slice(0, n + 1));
@@ -131,10 +138,7 @@ function report() {
   list("in modules with a call of the CPU", call);
   list("in modules through the function of the interpreter", helper);
   list("bails by the instruction that bailed", bail);
-  list(stateName[4], interp[4]);
-  list(stateName[2], interp[2]);
-  list(stateName[1], interp[1]);
-  list(stateName[0], interp[0]);
+  for (const st of [4, 3, 2, 1, 0]) list(stateName[st], interp[st]);
   // --- pages by what the interpreter ran in them ---
   const META = 0x00b80000;
   const hist = [new Map(), new Map()];
@@ -156,8 +160,8 @@ function report() {
   for (let j = 0; j < 2; j++) {
     const l = [...hist[j]].sort((a, b) => a[0] - b[0]);
     const tp = l.reduce((a, [, h]) => a + h[0], 0), td = l.reduce((a, [, h]) => a + h[1], 0);
-    console.log(`prof: -- pages ${j ? "with" : "without"} a module at the end: ${tp} pages, ${M(td).trim()} dispatches of the interpreter; by dispatches of a page (pages, share of all dispatches):`);
-    console.log("prof:    " + l.map(([b, h]) => `<${b >= 20 ? (1 << (b - 20)) + "M" : b >= 10 ? (1 << (b - 10)) + "k" : 1 << b}: ${h[0]} ${pct(h[1], dispatches).trim()}`).join(", "));
+    console.log(`prof: -- pages ${j ? "with" : "without"} a module at the end: ${tp} pages, ${M(td).trim()} instructions in the interpreter; by these instructions of a page (pages, share of all of them):`);
+    console.log("prof:    " + l.map(([b, h]) => `<${b >= 20 ? (1 << (b - 20)) + "M" : b >= 10 ? (1 << (b - 10)) + "k" : 1 << b}: ${h[0]} ${pct(h[1], looped + it[3] + it[4]).trim()}`).join(", "));
   }
   // --- how much of the compiled code runs ---
   insns.sort((a, b) => b[0] - a[0]);
@@ -179,7 +183,7 @@ function report() {
   if (process.env.PROF_JSON) {
     const obj = (m) => Object.fromEntries([...m].sort((a, b) => b[1] - a[1]));
     const fs = process.getBuiltinModule("node:fs");
-    fs.writeFileSync(process.env.PROF_JSON, JSON.stringify({ total, icount, inline: obj(inline), call: obj(call), helper: obj(helper), bail: obj(bail), interp: interp.map((m) => m && obj(m)), blocks: blocks.slice(0, 2000) }));
+    fs.writeFileSync(process.env.PROF_JSON, JSON.stringify({ total, icount, inline: obj(inline), call: obj(call), helper: obj(helper), bail: obj(bail), interp: interp.map(obj), blocks: blocks.slice(0, 2000) }));
   }
 }
 process.on("exit", () => { try { report(); } catch (e) { console.log("prof: " + e.stack); } });

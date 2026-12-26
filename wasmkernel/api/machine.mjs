@@ -172,7 +172,7 @@ export class Machine {
    * @param {object} o
    * @param {{kernel: WebAssembly.Module | BufferSource, cpu: WebAssembly.Module | BufferSource, init: Uint8Array}} o.modules
    * @param {number} [o.memory] bytes (default 256 MiB)
-   * @param {number} [o.jitThreshold] jumps into a page until the CPU compiles it (0: its default)
+   * @param {number} [o.jitThreshold] how many instructions of a page the CPU interprets until it compiles it (0: its default)
    * @param {(bytes: Uint8Array) => void} [o.onConsole] what the kernel writes, and the container
    *   with `console`
    * @param {(message: string) => void} [o.onFail] the machine failed after its boot
@@ -549,9 +549,10 @@ export class Machine {
  */
 export const warmRoot = (init) => [filesIndex(new Map([["warm", file(init, 0o755)], ["warm.json", file("{}")]]))];
 
-// The CPU of the machine of exercise compiles a page after 300 jumps into it instead of 30000, so
-// its compiler and the code that it calls get warm too.
-const WARM_JIT_THRESHOLD = 300;
+// The CPU of the machine of exercise compiles a page after 10000 instructions instead of some
+// 100000, so its compiler and the code that it calls get warm too (30 pages). With 300 it compiled
+// 100, and the first pod was no faster for it.
+const WARM_JIT_THRESHOLD = 10000;
 
 /**
  * Boots a machine that runs the "warm" command of init (../init/init.c) and is thrown away. V8

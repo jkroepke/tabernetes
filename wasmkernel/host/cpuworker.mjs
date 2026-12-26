@@ -15,11 +15,13 @@ async function run(d, post) {
     cpu: { now: () => performance.now() + skew, jit: jit.jit },
   });
   jit.table = exports.__indirect_function_table;
+  exports.a64_tables(d.tables);
   exports.a64_init();
   if (d.jit === false) exports.a64_jit_config(0, 0);
   if (d.jitThreshold) exports.a64_jit_config(1, d.jitThreshold);
   const i32 = new Int32Array(memory.buffer);
-  const state = (cpu * CPU_SIZE + AREA + 4) >> 2, done = (AREA + 0xff4) >> 2, pending = i32[(AREA + 32) >> 2] >> 2;
+  // info0: the address of the a64_info of CPU 0, which the kernel makes when it boots
+  const state = (cpu * CPU_SIZE + AREA + 4) >> 2, done = (AREA + 0xff4) >> 2, info0 = (AREA + 32) >> 2;
   const stat = (cpu * CPU_SIZE + AREA + 0xf00) >> 2;
   post({ ready: true });
   for (;;) {
@@ -31,7 +33,7 @@ async function run(d, post) {
     i32[stat]++;
     i32[stat + 1] += (performance.now() - t) * 1000;
     Atomics.or(i32, done, 1 << cpu);
-    Atomics.store(i32, pending, 1);
+    Atomics.store(i32, i32[info0] >> 2, 1);
     Atomics.notify(i32, done);
   }
 }
