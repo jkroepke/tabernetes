@@ -123,6 +123,23 @@ check("a link that breaks", async (open) => {
   return `${broken} requests`;
 });
 
+check("the service learns what a start reads first", async (open) => {
+  const start = async () => {
+    const tab = await open({ fresh: true }), lists = [];
+    tab.context.on("requestfinished", async (r) => {
+      if (/\/first$/.test(r.url()) && r.method() === "GET") lists.push(await (await r.response()).text());
+    });
+    await tab.sh("kubectl run web --image=nginx");
+    await http(tab, "web");
+    return lists;
+  };
+  await start();
+  await sleep(5000); // it tells the order 3 s after the last new part
+  const lists = await start();
+  assert(lists.length && lists.every((l) => /^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(l)), JSON.stringify(lists));
+  return lists.map((l) => l.split(",").length).join(" and ") + " places";
+});
+
 check("two containers and an init container with the same layers", async (open) => {
   const tab = await open();
   await tab.sh(`kubectl apply -f - <<'EOF'
@@ -143,7 +160,7 @@ EOF`);
     if (only.length && !only.includes(name)) continue;
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "tabernetes-parts-")), log = [];
     let tab;
-    const open = async () => { await tab?.close(); return (tab = await openTab({ url, profile, log: (l) => log.push(l) })); };
+    const open = async ({ fresh = false } = {}) => { await tab?.close(); if (fresh) fs.rmSync(profile, { recursive: true, force: true }); return (tab = await openTab({ url, profile, log: (l) => log.push(l) })); };
     try {
       const said = await fn(open);
       console.log(`pass ${name}${said ? `: ${said}` : ""}`);

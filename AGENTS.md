@@ -674,6 +674,17 @@ that name.
     kept the head of an index that is gone: the 404 for the preludes makes the
     indexer make it again, and after the third one the page takes the layer from
     its start.
+  - The index service learns the parts that a start reads first
+    (`indexer/first.go`, 2026-12-26). A start reads ~25 places of nginx one after
+    the other, and each waited for a round trip. The reader tells the order once
+    its program read no new part for 3 s or ended, if that differs from the list
+    of the service, and the loader of the next visitor gets these parts at once. The
+    service keeps the last 5 reports per image, because images share their base
+    layer and read other parts of it, and nobody maintains them.
+  - Range requests need `cache: "no-store"`: the HTTP cache of Chromium does
+    one request after the other for the same URL, whatever range each has.
+  - Without a list and with answers that take over 60 ms to begin, the background
+    goes on while a reader waits, behind the parts that were asked for last.
   - A `registry:3` answers a range request with the whole layer (200) while the
     layer is not in its cache, and keeps it only if somebody reads it to the
     end: then the loader does that.
@@ -686,8 +697,17 @@ that name.
     instead of 4.2 s of CPU. On an unlimited link nginx does not start sooner
     (1034 against 1058 ms, 2 rounds), and a second pod right behind it took
     371 instead of 231 ms.
+  - With `no-store` and the learned parts, the same but 2-3 rounds, first nginx
+    whole / in parts before / without a list / with one: 50 Mbit/s and 30 ms
+    11.1 / 3.9 / 4.0 / 3.9 s, 100 ms 11.2 / 7.1 / 6.1 / 4.2 s, 250 ms 11.7 /
+    13.4 / 9.2 / 5.9 s; 200 Mbit/s and 30 ms 3.2 / 2.4 / 2.3 / 1.4 s, 100 ms 3.4
+    / 5.7 / 3.4 / 2.3 s. Before, parts were slower than the whole image for a
+    visitor far away. 100 Mbit/s and 40 ms, before -> with a list (CPU): nginx
+    3.3 -> 1.7 s (3.6 -> 3.0), httpd 2.3 -> 1.3 (2.5 -> 2.1), Node.js 6.1 -> 3.6
+    (8.4 -> 6.5), Python 7.5 -> 5.3 (15.3 -> 13.2), Java 4.3 -> 2.8 (6.4 ->
+    4.8), Redis 5.1 -> 2.7 (6.9 -> 5.0).
   - No gain beyond the noise: places every 64 or 128 KiB, none or two parts
-    ahead, a read-ahead that grows.
+    ahead, a read-ahead that grows (on a near link).
   - Test: `wasmkernel/test/browser/parts.cjs`, with the indexer.
 - **Pod network** (2026-11-15): the other end of the network card of a pod is
   a TCP/IP stack in JavaScript (`wasmkernel/host/tcpip.mjs`, made from the

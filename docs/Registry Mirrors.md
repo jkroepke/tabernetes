@@ -183,6 +183,11 @@ of the size of the layer. The service deletes an index that nobody asked for in 
 week, and makes it again at the next pull. For another time, add for example
 `"-keep", "72h"` to its `command`; `0` keeps all.
 
+The service also learns which parts a program needs to start. When the program is
+up, the page tells the service what it read, in the order of the reads. The pages
+after it get these parts at once, instead of one after the other when the program
+asks for them. This helps most on a fast connection or far away from the mirror.
+
 ```mermaid
 flowchart LR
   tab["Pod worker in the tab"] --> proxy["Traefik<br/>(TLS, CORS, checks)"]
@@ -214,7 +219,7 @@ Start with a mirror that works, see [Set it up](#set-it-up). Then change its
          traefik.enable: "true"
          traefik.http.routers.docker-io-index.rule: >-
            Host(`docker-io.${MIRROR_DOMAIN}`) && PathRegexp(`^/v2/.+/index/sha256:`) && Header(`Origin`, `${PAGE_ORIGIN}`)
-           && (Method(`OPTIONS`) || ((Method(`GET`) || Method(`HEAD`))
+           && (Method(`OPTIONS`) || ((Method(`GET`) || Method(`HEAD`) || Method(`POST`))
            && Header(`Sec-Fetch-Mode`, `cors`) && Header(`Sec-Fetch-Dest`, `empty`)))
          # Before the rule of the mirror, which matches these paths too.
          traefik.http.routers.docker-io-index.priority: "1000"
@@ -245,7 +250,7 @@ and add the volume `ghcr-io-index`.
 With another proxy than Traefik, send the paths `/v2/<image>/index/...` to port
 5001 of the service and everything else to the mirror. Both need the CORS
 headers, with `Range` in `Access-Control-Allow-Headers`, and must pass on the
-header `Range`.
+header `Range`. The service also gets `POST` requests, the mirror needs none.
 
 ### Tell the page about it
 
@@ -289,6 +294,7 @@ the page and start the same pod in Chrome. The network panel of the developer to
 | `404` for `/index/` on the first pull | Normal, the service makes the index now. |
 | `404` for `/index/` on every pull, no line in the log | The requests reach the mirror instead of the service: check the rule and its priority. |
 | `404` for `/index/` on every pull, an error in the log | The service cannot read the layer from the mirror (`-upstream`), or the layer is not a plain gzip file. Such a layer always comes as a whole. |
+| `404` for `/index/.../first` | The service or the rule is older than the page: rebuild it with `docker compose build --pull`, and allow `POST` in the rule. Pods start with parts, but the service does not learn their order. |
 | `429` | The rate limit is too low. |
 | No request to `/index/` | `parts` is missing, the image is already in the browser, or the browser is not Chrome or Edge. |
 
@@ -297,6 +303,11 @@ the page and start the same pod in Chrome. The network panel of the developer to
 The page checks the digest of a layer once all of it is there. Until then, a pod
 runs on data that only TLS protects, so use a service that you trust as much as
 the mirror.
+
+Everybody who may pull from the mirror may also tell the service which parts come
+first. The service keeps the last five lists per image and layer and uses the parts that at
+least half of them have. A wrong list can make a start slower, but it cannot
+change what a pod gets.
 
 ## What the checks are good for
 

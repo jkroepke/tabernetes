@@ -43,6 +43,12 @@ async function* limited(stream) {
     yield chunk;
   }
 }
+// The body goes to the response s, and both end when one does: a page may have enough of it.
+function pipe(body, s, slow) {
+  const from = slow ? Readable.from(limited(body)) : body;
+  s.on("close", () => { body.destroy(); from.destroy(); });
+  from.on("error", () => s.destroy()).pipe(s);
+}
 fs.mkdirSync(cache, { recursive: true });
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm", ".css": "text/css", ".json": "application/json" };
 const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
@@ -140,11 +146,11 @@ async function registry(q, s, u) {
   }
   if (env.INDEXER && /\/index\/sha256:/.test(u)) {
     if (delay) await new Promise((r) => setTimeout(r, delay));
-    const r = await fetch(env.INDEXER + u, { method: q.method, headers: q.headers.range ? { range: q.headers.range } : {} });
+    const r = await fetch(env.INDEXER + u, { method: q.method, headers: q.headers.range ? { range: q.headers.range } : {}, ...(q.method === "POST" ? { body: q, duplex: "half" } : {}) });
     s.writeHead(r.status, { ...cors, ...Object.fromEntries(["content-type", "content-length", "content-range", "cache-control"].filter((h) => r.headers.has(h)).map((h) => [h, r.headers.get(h)])) });
     if (!r.body) return s.end();
     const body = Readable.fromWeb(r.body);
-    return (rate ? Readable.from(limited(body)) : body).pipe(s);
+    return pipe(body, s, rate);
   }
   const m = u.match(/^\/v2\/(.+)\/(manifests|blobs)\/([^/]+)$/);
   if (!m) { s.writeHead(404, cors); return s.end(); }
@@ -176,8 +182,7 @@ async function registry(q, s, u) {
     ...(range ? { "content-range": `bytes ${start}-${end}/${size}` } : {}), ...(meta.digest ? { "docker-content-digest": meta.digest } : {}) });
   if (q.method === "HEAD") return s.end();
   const body = fs.createReadStream(file, { start, end });
-  s.on("close", () => body.destroy()); // a page that has enough
-  (rate ? Readable.from(limited(body)) : body).pipe(s);
+  pipe(body, s, rate);
 }
 
 const server = http.createServer((q, s) => {
@@ -217,7 +222,7 @@ function send(s, dir, u) {
     if (e || !st.isFile()) { s.writeHead(404); return s.end(); }
     s.writeHead(200, { "content-type": types[path.extname(p)] || "application/octet-stream", "content-length": st.size });
     const body = fs.createReadStream(p);
-    (rate && env.LINK ? Readable.from(limited(body)) : body).pipe(s);
+    pipe(body, s, rate && env.LINK);
   });
 }
 // what tabernetes-assets --frames writes: /ok/ for this page, /other/ for another one
