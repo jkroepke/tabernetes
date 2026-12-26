@@ -16,7 +16,7 @@ import { vmAPI } from "./vm.js";
 // extended attributes, and tabfs has none), the preloaded images of kube-proxy,
 // flannel and CoreDNS among them.
 const MEMORY = 4 * 2 ** 30;
-// Where the browser allows it (isolated.js) and the machine has them. The kernel is
+// Where the browser allows it (isolated.js) and the computer has them. The kernel is
 // built for so many.
 const CPUS = 4;
 const KUBELET = 10250;

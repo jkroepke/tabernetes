@@ -89,6 +89,7 @@ async function pullImage(image, policy, fetching, { later, anyPlatform } = {}) {
 const helpers = new Map(); // id -> what helper returned
 let helperSeq = 0;
 let alone = false; // in such a frame
+let frameKernel, gotKernel; // what the frame says about the kernel for several CPUs: {module} or {error}
 function helper(role) {
   const { port1, port2 } = new MessageChannel();
   const id = ++helperSeq;
@@ -133,31 +134,22 @@ const fetchBytes = async (url) => {
 let initFile = null; // the program, fetched once per worker
 
 // The tab compiled the kernel and the CPU (postStart in vm.js); without its
-// Modules the worker loads the files.
+// Modules the worker loads the files. In an isolated frame, the frame compiled the
+// kernel for several CPUs, which brings them; if it could not, the machine has one CPU.
 async function modulesOf(m) {
   const load = (url) => WebAssembly.compileStreaming(fetch(url)).catch(() => fetchBytes(url));
   initFile ??= fetchBytes(m.initURL);
+  const frame = await frameKernel;
+  if (frame?.module) m = { kernelModule: frame.module };
+  else if (frame) console.warn("tabernetes: one CPU, without the kernel for several:", frame.error);
   const [init, kernel, cpu] = await Promise.all([initFile, m.kernelModule || load(m.kernelURL), m.cpuModule || (m.cpuURL && load(m.cpuURL))]);
   return { init, kernel, cpu };
 }
 
-// More than one CPU needs a shared memory, which only a cross-origin isolated page can give to
-// other workers. And an Arm computer must have the atomic instructions of Armv8.1, which no browser
-// tells ("Several CPUs" in tabernetes/README.md of jkroepke/linux): every Mac has them and every
-// computer that Windows 11 runs on, but not, for example, a Raspberry Pi 4.
-async function severalCPUs() {
-  if (!self.crossOriginIsolated) return false;
-  const { userAgentData: ua, platform } = navigator;
-  // Chromium has the platform "Linux x86_64" on every Linux
-  const name = ua ? `${(await ua.getHighEntropyValues(["architecture"])).architecture} ${ua.platform}` : platform;
-  return /x86|mac|win/i.test(name);
-}
-
 // bootVM boots the kernel of the pod (~30 ms), without the files of the pod.
 async function bootVM(m, memory) {
-  const cpus = m.cpus > 1 && await severalCPUs() ? Math.min(m.cpus, navigator.hardwareConcurrency || 1) : 1;
   return new Machine({
-    modules: await modulesOf(m), memory, cpus, spawnCPU: () => helper("cpu"),
+    modules: await modulesOf(m), memory, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu"),
     onFail: (message) => { flushConsole(); post({ type: "error", message }); },
   }).boot();
 }
@@ -361,7 +353,7 @@ async function start(m) {
   const configReady = m.config !== undefined ? Promise.resolve(m.config) : new Promise((r) => (gotConfig = r));
   // The VM of a spare worker, or one that boots while the image is pulled.
   let booted;
-  if (warm && memory <= DEFAULT_MEMORY) {
+  if (warm && memory <= DEFAULT_MEMORY && !(m.cpus > 1)) {
     booted = warm.then(async (v) => { await v.setMemory(memory); return v; }).catch(() => bootVM(m, memory));
   } else {
     warm?.then((v) => v.close(), () => {});
@@ -767,19 +759,25 @@ function drain() {
     if (d.m) receive(d.m);
   }
 }
-self.onmessage = ({ data: m }) => {
+function fromTab(m) {
   if (m.type === "port") {
     direct = m.port;
-    alone = !!m.alone;
-    direct.onmessage = ({ data }) => {
-      if (held.length || data.after) { held.push(data); drain(); } else receive(data.m);
-    };
+    if (m.alone) { // the way to the tab
+      alone = true;
+      frameKernel = new Promise((r) => (gotKernel = r));
+      direct.onmessage = ({ data }) => fromTab(data.m);
+    } else {
+      direct.onmessage = ({ data }) => {
+        if (held.length || data.after) { held.push(data); drain(); } else receive(data.m);
+      };
+    }
     return;
   }
   if (m.seq) seen = m.seq;
   receive(m);
   drain();
-};
+}
+self.onmessage = ({ data: m }) => (m.type === "kernel" ? gotKernel(m) : fromTab(m));
 
 function receive(m) {
   switch (m.type) {

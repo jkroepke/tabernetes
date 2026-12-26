@@ -3,6 +3,8 @@
 // worker (vmworker.js) with a Linux kernel in it. Stopping the pod ends the
 // worker, and with it the VM.
 
+import { atomics } from "./isolated.js";
+
 // The kernel waits for the host in the middle of a system call: that needs
 // JavaScript Promise Integration. Without it the cluster runs, but no pods
 // with a container image.
@@ -43,6 +45,11 @@ export function preload({ kernelURL, cpuURL }) {
 // worker cannot post a Module (messageerror), so there the tab adds them
 // (relay in bridge.js).
 export async function postStart(worker, m, transfer = []) {
+  const several = await worker.several; // severalWorker
+  if (several) { worker.postMessage({ ...m, ...several }, transfer); return; }
+  m = { ...m, cpus: 1 };
+  // a node is one of a kind: its worker compiles its kernel itself
+  if (m.node) { worker.postMessage(m, transfer); return; }
   const [kernelModule, cpuModule] = await Promise.all([wasmModule(m.kernelURL), wasmModule(m.cpuURL)]);
   try {
     worker.postMessage({ ...m, kernelModule, cpuModule }, transfer);
@@ -125,48 +132,72 @@ export function takeWorker(url) {
   return p.worker;
 }
 
-// nodeWorker is the worker of a node (vmnode.js). Its workers must be able to
-// share memory, for more than one CPU: a page that is not isolated has them in a
-// frame that is (isolated.js). Without one, the node has one CPU. The
-// messages wait in the port until its worker is there.
-function nodeWorker(url, isolated) {
-  const { port1, port2 } = new MessageChannel();
-  let end = null, ended = false;
+// severalWorker is the worker of a machine with more than one CPU: a node
+// (vmnode.js), or a pod that may use them. kernelURL is the kernel for that, which
+// brings its CPUs. Its workers must be able to share memory: a page that is not
+// isolated has them in a frame that is (isolated.js). Where that does not work, it is the
+// worker that usual() makes, and the machine has one CPU. The messages wait until the
+// worker is there. several: a promise of what the start message needs for more
+// than one CPU, null without them.
+export function severalWorker(url, kernelURL, isolated, usual) {
+  let worker = null, ended = false;
   const w = {
     onmessage: null,
     onerror: null,
-    postMessage: (m, transfer = []) => port1.postMessage({ m }, transfer),
-    terminate() {
-      ended = true;
-      port1.close();
-      end?.();
-    },
+    postMessage(m, transfer = []) { order = order.then(() => worker.postMessage(m, transfer)); },
+    terminate() { ended = true; worker?.terminate(); },
   };
   const failed = (e) => w.onerror?.({ message: e.message, filename: e.filename, lineno: e.lineno, colno: e.colno, preventDefault() {} });
-  port1.onmessage = ({ data }) => w.onmessage?.({ data: data.m });
-  void (async () => {
-    end = crossOriginIsolated ? null : await isolated?.(url, port2, failed);
-    if (!end && !ended) {
-      const worker = podWorker(url);
-      worker.onerror = (e) => { e.preventDefault(); failed(e); };
-      worker.postMessage({ type: "port", port: port2 }, [port2]);
-      end = () => worker.terminate();
+  w.several = (async () => {
+    let several = null;
+    if (await atomics()) {
+      if (!crossOriginIsolated) {
+        worker = await frameWorker(url, kernelURL, isolated, failed);
+        if (worker) several = {}; // the frame has the kernel
+      } else {
+        const kernelModule = await wasmModule(kernelURL);
+        if (kernelModule) several = { kernelModule, cpuURL: undefined };
+      }
     }
-    if (ended) end?.();
+    worker ??= usual();
+    worker.onmessage = ({ data }) => w.onmessage?.({ data });
+    worker.onerror = (e) => { e.preventDefault(); failed(e); };
+    if (ended) worker.terminate();
+    return several;
   })();
+  let order = w.several;
+  return w;
+}
+
+// frameWorker is a worker in the isolated frame, or null without one. A
+// MessagePort carries its messages.
+async function frameWorker(url, kernelURL, isolated, failed) {
+  const { port1, port2 } = new MessageChannel();
+  const end = await isolated?.(url, kernelURL, port2, failed);
+  if (!end) return null;
+  const w = {
+    onmessage: null,
+    postMessage: (m, transfer) => port1.postMessage({ m }, transfer),
+    terminate() { port1.close(); end(); },
+  };
+  port1.onmessage = ({ data }) => w.onmessage({ data: data.m });
   return w;
 }
 
 // spawn starts the worker. In the shared worker it is a worker of the tab
 // (bridge.js), since a shared worker cannot start workers.
-// node: the VM of a node (vmnode.js), with a kernel of its own: neither the
+// severalURL: the kernel for more than one CPU, which brings its CPUs. several:
+// this browser may have them (lib.js).
+// node: the VM of a node (vmnode.js), always with that kernel: neither the
 // prepared worker of the first pod nor a spare one is for it.
 // isolated: what isolatedWorkers returned (isolated.js).
-export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, initURL, registry, spawn, node, isolated }) {
+export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, spawn, node, isolated }) {
   const abs = (u) => new URL(u, location.href).href;
-  // the kernel of a node brings its CPUs
-  const files = { kernelURL: abs(kernelURL), cpuURL: node ? undefined : abs(cpuURL), initURL: abs(initURL) };
-  const newWorker = () => (spawn ? spawn(abs(workerURL), true) : node ? nodeWorker(abs(workerURL), isolated) : takeWorker(abs(workerURL)));
+  const url = abs(workerURL), severalKernel = abs(severalURL);
+  const files = { kernelURL: node ? severalKernel : abs(kernelURL), cpuURL: node ? undefined : abs(cpuURL), initURL: abs(initURL) };
+  const newWorker = () => (spawn ? spawn(url, { direct: true }) : takeWorker(url));
+  // the worker of a machine that may use more than one CPU
+  const newSeveral = () => (spawn ? spawn(url, { direct: true, several: severalKernel }) : severalWorker(url, severalKernel, isolated, () => (node ? podWorker(url) : takeWorker(url))));
   // A spare worker boots the VM of the next pod ahead of time (vmworker.js
   // "warm"): it is made 2 s after a pod of this tab has started, and the
   // next pod takes it. That saves the start of the worker and the boot of
@@ -195,7 +226,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
     // image, pullPolicy, command, args, env as "NAME=value", workingDir, ...),
     // start (the indexes that start at once), several (the pod has more than
     // one container), early (image, pullPolicy: containers that add brings
-    // later), hostname, ip, gateway, memory (bytes, 0 for automatic). on: pulling(), pulled(info), started(info),
+    // later), hostname, ip, gateway, memory (bytes, 0 for automatic), cpus (how many it may use). on: pulling(), pulled(info), started(info),
     // console(text), exit(code, message: why the entrypoint did not start,
     // log, oom: it was killed for lack of memory), memory(bytes, message: why
     // the VM did not get the limit),
@@ -205,8 +236,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
     // answer with forward, accept, answer, refuse or drop. via: the
     // "ip:port" where a UDP flow went until now), dns(query, reply(answer)).
     start(opts, on) {
-      const worker = spare || newWorker();
-      spare = null;
+      const worker = node || opts.cpus > 1 && several ? newSeveral() : spare || newWorker();
+      if (worker === spare) spare = null;
       const conns = new Map();
       let next = 1;
       // persistent volumes: the worker writes them back before it ends
@@ -247,8 +278,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
       };
       // With spawn, the tab adds the Modules when it passes the message on.
       // Without, this is the tab: what follows waits for the start message.
-      // A node is one of a kind: its worker compiles its kernel itself.
-      let order = spawn || node ? Promise.resolve(worker.postMessage(start)) : postStart(worker, start);
+      let order = spawn ? Promise.resolve(worker.postMessage(start)) : postStart(worker, start);
       const send = (m, transfer = []) => { order = order.then(() => worker.postMessage(m, transfer)); };
       // A TCP connection: write(data), end() sends a FIN, close() ends it,
       // read(n) tells that n bytes of onData are read (for a connection with

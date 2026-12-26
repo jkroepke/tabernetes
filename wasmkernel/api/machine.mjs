@@ -30,6 +30,8 @@ const CMDLINE = "console=hvc0 quiet loglevel=3"
   + ' sysctl.net.ipv4.tcp_rmem="4096 131072 6291456" sysctl.net.ipv4.tcp_wmem="4096 16384 4194304"';
 // The kernel takes RAM only when a program needs it, and the browser backs only what was written.
 const DEFAULT_MEMORY = 2 ** 30;
+// The image of a kernel for several CPUs begins that much later in the memory: the CPUs are before it.
+const SEVERAL_CPUS = 48 << 20;
 // where init expects things in the root of the machine
 const CONFIG = ".tabernetes/config.json", CONTAINERS = ".tabernetes/c", VOLUMES = ".tabernetes/v", ADD = ".tabernetes/add", UPDATE = ".tabernetes/update";
 
@@ -207,6 +209,7 @@ export class Machine {
     this.options = o;
     this.memory = o.memory ?? DEFAULT_MEMORY;
     this.reserve = Math.max(this.memory, DEFAULT_MEMORY); // setMemory goes up to it
+    this.room = 0; // SEVERAL_CPUS with such a kernel: it comes on top of both
     this.vm = null; // of ../host/kernel.mjs
     this.state = "new"; // booting, ready, going, running, closed
     this.containers = [];
@@ -246,8 +249,10 @@ export class Machine {
     this.bootMemory = this.memory;
     const ready = new Promise((resolve, reject) => { this.booted = (failure) => (failure ? reject(failure) : resolve()); });
     ready.catch(() => {});
+    const modules = await modulesOf(o.modules, o.cpus ?? 1, o.spawnCPU);
+    this.room = modules.smp ? SEVERAL_CPUS : 0;
     const vm = await boot({
-      ...await modulesOf(o.modules, o.cpus ?? 1, o.spawnCPU), memory: this.memory, reserve: this.reserve,
+      ...modules, memory: this.memory + this.room, reserve: this.reserve + this.room,
       initrd: initramfs(o.modules.init), cmdline: CMDLINE, jitThreshold: o.jitThreshold ?? 0,
       write: (bytes) => this.onConsole(bytes),
       devices: this.devices,
@@ -361,7 +366,7 @@ export class Machine {
     // them. The others come after it.
     const gap = this.containers.findIndex((c) => !c), containers = gap < 0 ? this.containers : this.containers.slice(0, gap);
     const start = this.first.filter((c) => containers.includes(c)).map((c) => String(c.index));
-    const conf = { hostname, ip, gateway, sharePID, sysctls: Object.entries(sysctls).map((s) => s.join("=")), memory: this.memory === this.bootMemory ? 0 : this.memory, start, tmpfs: [], fs: [], containers: [] };
+    const conf = { hostname, ip, gateway, sharePID, sysctls: Object.entries(sysctls).map((s) => s.join("=")), memory: this.memory === this.bootMemory ? 0 : this.memory + this.room, start, tmpfs: [], fs: [], containers: [] };
     const files = new Map(), { mounts } = this, alone = containers.length === 1 && !several && gap < 0;
     mounts.length = 1;
     if (!alone) {
@@ -602,7 +607,7 @@ export class Machine {
     if (bytes === this.memory) return;
     if (bytes > this.reserve) throw new WebtuxError("out-of-memory", `a machine that started with ${this.reserve} bytes of memory cannot get more`);
     if (this.state !== "going" && this.state !== "running") { this.memory = bytes; return; } // go sets it
-    const failure = await new Promise((resolve) => { this.resizes.push(resolve); this.command(`memory ${bytes}`); });
+    const failure = await new Promise((resolve) => { this.resizes.push(resolve); this.command(`memory ${bytes + this.room}`); });
     if (failure) throw new WebtuxError("out-of-memory", `the programs use more than ${bytes} bytes of memory (${failure})`);
     this.memory = bytes;
   }

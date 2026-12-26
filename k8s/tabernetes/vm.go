@@ -286,6 +286,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		"serviceIPs":   otherIPsJS(),
 		"clusterDNS":   clusterDNSIP,
 		"memory":       tp.vmMemory,
+		"cpus":         podCPUs(tp.spec),
 		"containers":   containers,
 		"several":      tp.several(),
 		"early":        early,

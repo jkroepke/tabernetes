@@ -86,6 +86,7 @@ export function start(element, options, url, size = 0) {
       unsupported,
       workerURL: vm,
       kernelURL: url("vmKernel"),
+      severalURL: url("vmNodeKernel"),
       cpuURL: url("vmCPU"),
       initURL: url("vmInit"),
       registry: options.registry || undefined,
@@ -102,6 +103,10 @@ export function start(element, options, url, size = 0) {
   const proxy = options.proxy === false ? null
     : options.proxy ?? (url("proxyWorker") && { worker: url("proxyWorker"), scope: new URL("proxy/", url("proxyWorker")).pathname });
   const host = proxy && proxyHost(proxy);
+  // Where the machines with more than one CPU run. Only Chromium has such a frame, and only it has
+  // userAgentData.
+  const isolated = host && navigator.userAgentData ? isolatedWorkers(host) : undefined;
+  if (pods.vm) pods.vm.several = !!pods.vm.severalURL && (!!isolated || crossOriginIsolated);
   const open = opener({ host, frames: framesURL(options.frames) });
   pageBuiltins ??= {
     ...(proxy ? proxyBuiltins({ host, status: status && ports }) : {}),
@@ -124,12 +129,13 @@ export function start(element, options, url, size = 0) {
       status: status && nodes,
       cluster,
       // join --here: a node in this tab
-      vm: pods.vm && { ...pods.vm, kernelURL: url("vmNodeKernel"), isolated: host && isolatedWorkers(host) },
+      vm: pods.vm && { ...pods.vm, isolated },
       registry: options.registry || undefined,
     });
     const t = await startTerminal(element, {
       cluster,
       pods,
+      isolated,
       host: options.hostname,
       commands: options.commands,
       wasmURL: url("wasm"),
