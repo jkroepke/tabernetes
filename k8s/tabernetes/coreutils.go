@@ -251,17 +251,6 @@ func lines(r io.Reader) []string {
 	return strings.Split(s, "\n")
 }
 
-func count(o map[string]string, def int) (int, error) {
-	v, ok := o["n"]
-	if !ok {
-		v, ok = o["#"]
-	}
-	if !ok {
-		return def, nil
-	}
-	return strconv.Atoi(strings.TrimPrefix(v, "+"))
-}
-
 func wc(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
 	o, args, err := opts("wc", args, "lwc", map[string]string{"lines": "l", "words": "w", "bytes": "c"})
 	if err != nil {

@@ -380,7 +380,7 @@ func gitCmd(ctx context.Context, hc interp.HandlerContext, args []string, _ inte
 	default:
 		return fail(hc, 1, "git: '%s' is not a git command of the tab. See 'git help'.", args[0])
 	}
-	if _, said := interp.IsExitStatus(err); err == nil || said {
+	if _, said := errors.AsType[interp.ExitStatus](err); err == nil || said {
 		return err
 	}
 	return fail(hc, 128, "fatal: %v", err)

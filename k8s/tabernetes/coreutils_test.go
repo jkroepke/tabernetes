@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -56,7 +57,7 @@ func sh(t *testing.T, script string) (string, int) {
 	}
 	err = r.Run(context.Background(), f)
 	code := 0
-	if st, ok := interp.IsExitStatus(err); ok {
+	if st, ok := errors.AsType[interp.ExitStatus](err); ok {
 		code = int(st)
 	} else if err != nil {
 		t.Fatalf("%s: %v", script, err)
@@ -71,7 +72,7 @@ func TestSurvive(t *testing.T) {
 		defer survive(&out, "jq", &err)
 		panic("oops")
 	}
-	if st, ok := interp.IsExitStatus(run()); !ok || st != 2 || out.String() != "jq panicked: oops\n" {
+	if st, ok := errors.AsType[interp.ExitStatus](run()); !ok || st != 2 || out.String() != "jq panicked: oops\n" {
 		t.Errorf("exit status %d, output %q", st, out.String())
 	}
 }

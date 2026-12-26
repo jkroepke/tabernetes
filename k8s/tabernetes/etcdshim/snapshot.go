@@ -24,7 +24,7 @@ import (
 // marshalled mvccpb.KeyValue.
 var magic = []byte("tbs1")
 
-// Options of ServeWith.
+// Options of Start.
 type Options struct {
 	// Snapshot to start from, nil for an empty store.
 	Snapshot []byte
@@ -40,18 +40,9 @@ type Options struct {
 	Volatile []string
 }
 
-// ServeWith starts the shim like Serve, from a snapshot and saving one now
-// and then.
-func ServeWith(l net.Listener, o Options) error {
-	srv, err := Start(l, o)
-	if err != nil {
-		return err
-	}
-	return srv.serve(l)
-}
-
-// Start makes the shim like ServeWith, but returns once the store is ready
-// and does not serve: the caller serves it on l (Serve) or uses Client.
+// Start makes the shim, from a snapshot and saving one now and then. It
+// returns once the store is ready and does not serve: the caller serves it on
+// l (Serve) or uses Client.
 func Start(l net.Listener, o Options) (*Server, error) {
 	s := newStore()
 	s.volatile = o.Volatile
@@ -156,15 +147,6 @@ func (st *snapState) encode(old map[*mvccpb.KeyValue][]byte) ([]byte, map[*mvccp
 	return b, cache
 }
 
-// snapshot returns the current state of the store.
-func (s *store) snapshot() []byte {
-	s.mu.Lock()
-	st := s.snapState()
-	s.mu.Unlock()
-	b, _ := st.encode(nil)
-	return b
-}
-
 // Without returns the snapshot without the given keys.
 func Without(snapshot []byte, keys ...string) ([]byte, error) {
 	s := emptyStore()
@@ -187,7 +169,7 @@ func Without(snapshot []byte, keys ...string) ([]byte, error) {
 
 var errSnapshot = errors.New("etcdshim: broken snapshot")
 
-// Check tells whether ServeWith can start from the snapshot.
+// Check tells whether Start can start from the snapshot.
 func Check(snapshot []byte) error {
 	return emptyStore().restore(snapshot)
 }

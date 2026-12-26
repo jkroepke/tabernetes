@@ -225,7 +225,7 @@ func (s *shell) run(src string, out, builtins js.Value, stdin io.Reader) int {
 	for _, stmt := range f.Stmts { // the end of a file would run the EXIT trap
 		err = s.runner.Run(ctx, stmt)
 		code = 0
-		if st, ok := interp.IsExitStatus(err); ok {
+		if st, ok := errors.AsType[interp.ExitStatus](err); ok {
 			code = int(st)
 		} else if err != nil {
 			if ctx.Err() == nil {

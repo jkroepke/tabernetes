@@ -71,7 +71,7 @@ await cluster.exec("kubectl exec -i web -- sh", { stdin: script });
 line of a new node (`command`), takes the `accept ...` line of the node
 (`accept`) and resolves once the node is Ready (`ready`). With `{ keep: true }`
 the node answers through the relay, as with `join --keep`, and
-`cluster.unjoin(name)` removes a node. See [Joining nodes](Joining-Nodes).
+`cluster.unjoin(name)` removes a node. See [Joining nodes](Joining%20Nodes).
 
 `cluster.join({ here: true })` is `join --here`: a real node in the tab, without
 Docker, with a `name` and `ready`. The option `node: true` of `createCluster`
