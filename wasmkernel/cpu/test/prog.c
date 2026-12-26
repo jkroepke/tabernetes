@@ -142,6 +142,14 @@ static void atomic(void)
   cell[0] = 1; cell[1] = 2;
   __asm__ volatile("mov x0, #1\n mov x1, #2\n mov x2, #10\n mov x3, #20\n caspal x0, x1, x2, x3, [%0]" : : "r"(cell) : "x0", "x1", "x2", "x3", "memory");
   hex("casp", cell[0] * 100 + cell[1]);
+  // a store to another address between the two keeps the mark, also STLR, in the interpreter as in a
+  // module (the architecture allows both, but the two must agree: the same loop runs in both)
+  cell[0] = 0; n = 0;
+  for (int i = 0; i < 3000; i++) {
+    __asm__ volatile("ldxr x1, [%1]\n add x1, x1, #1\n stlr x1, [%2]\n stxr %w0, x1, [%1]" : "=&r"(st) : "r"(cell), "r"(cell + 1) : "x1", "memory");
+    n += st;
+  }
+  hex("stlr", n * 1000000 + cell[0]);
 }
 
 // Code that changes: written by the program (IC IVAU) and remapped

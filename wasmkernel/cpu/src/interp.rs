@@ -1883,7 +1883,10 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 } else {
                     wz(xp, rm!(), 1);
                 }
-                EXCL = NO_EXCL;
+                // STLR leaves the mark, like every other store and like the modules
+                if excl {
+                    EXCL = NO_EXCL;
+                }
             }
             k::Ldxp => {
                 let va = xsp!(rn!());

@@ -60,9 +60,11 @@ test("precise faults, undefined instructions, alignment", async () => {
 });
 
 test("exclusives and atomics", async () => {
-  const { k } = await boot();
-  const r = runProgram(k, elf, ["prog", "atomic"]);
-  assert.equal(r.out, `ldxr=${h(0xbbd)}\nretries=${h(0)}\nstxr=${h(1)}\nclrex=${h(1)}\nldadd=${h(0xb31cb4fe)}\ncas=${h(0x2dde7d)}\ncasfail=${h(0x12d15)}\nsmax=${h(0x12d15)}\ncasp=${h(0x3fc)}\n`);
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k } = await boot(opts);
+    const r = runProgram(k, elf, ["prog", "atomic"]);
+    assert.equal(r.out, `ldxr=${h(0xbbd)}\nretries=${h(0)}\nstxr=${h(1)}\nclrex=${h(1)}\nldadd=${h(0xb31cb4fe)}\ncas=${h(0x2dde7d)}\ncasfail=${h(0x12d15)}\nsmax=${h(0x12d15)}\ncasp=${h(0x3fc)}\nstlr=${h(3000)}\n`, JSON.stringify(opts));
+  }
 });
 
 test("code that changes: IC IVAU and a new mapping", async () => {

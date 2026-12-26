@@ -139,6 +139,9 @@ Not there or different:
 
 - FPSR: IXC (inexact), UFC and IDC are not set on the fast paths and in JIT code; IOC,
   DZC, OFC and QC are right. No trapped FP exceptions, no alternative half precision.
+- A store that is not exclusive leaves the mark of an exclusive load, also to the marked
+  address and also STLR, in the interpreter as in a module (the architecture leaves it to
+  the implementation whether such a store clears the mark of the same CPU).
 - No alignment check of SP, of LDAR/STLR and of the LSE atomics; a cache instruction for
   an address that is not mapped does nothing.
 - The JIT does not compile: SVC, MSR (but FPSR), MRS of NZCV, exclusive pairs, CASP and
@@ -1070,10 +1073,11 @@ What the research asked to count first, and what came out:
 
 ## A review from outside, branch hints, pairs, globals (2026-12-25, eleventh session)
 
-Joe sent three reviews of the CPU by another model (18 points) and asked for branch hints,
-multi-value, registers in mutable globals and `wasm-opt`. Four changes came out of it (the
+Joe sent four reviews of the CPU by another model (23 points) and asked for branch hints,
+multi-value, registers in mutable globals and `wasm-opt`. Five changes came out of it (the
 cells that start again, what follows a bail, the wait of a page before its next compile,
-more tries for a block map); the rest is counted or measured and not kept.
+more tries for a block map, STLR and the mark of an exclusive load); the rest is counted or
+measured and not kept.
 
 Times in this section are from Joe's M4 (Apple M4, 4 + 6 cores, the real Chrome
 159.0.8154.113 in headless mode with a profile on disk for every visit, the bench page with
@@ -1323,6 +1327,73 @@ What this session says about the cost model: on the M4 a call of a module that e
 bail or in a lookup that fails is too cheap to hunt (Java lost a third of its calls of
 modules and did not move); instructions on the path of every access are what counts, and V8
 compiling a page again a bit sooner pays where a program has much code (PostgreSQL).
+
+### The fourth review: rare pairs, a missing entry that gets hot, STLR
+
+Points 19 to 23, checked against the build of the release (Rust 1.97, the bytes of CI) and
+counted in pods (Node.js, a cloud machine).
+
+- **Point 20, take nine rare pairs out of the interpreter.** The claim: without them the
+  optimising compiler of V8 needs 83 instead of 150 MB for `hot`, a sharp step. The 150 MB
+  are right for our build in Node.js 24 (`--trace-wasm-compilation-times`: function 349,
+  body 124029 bytes, 93-106 ms, 150 MB at most). But without the nine pairs in the list of
+  `with_pairs!` it is still 150 MB (body 115725 bytes): the step moves with the way the
+  code is cut. Without the 41 pairs that are under 0.2 % of the dispatches of every
+  workload: 80 MB and 63 ms; without all 160: 40 MB and 37 ms. And Chromium 159 has no
+  such step at all: 24 MB and 69 ms for the same function on the cloud machine, 18 MB and
+  63 ms without the 41; the real Chrome on the M4 28 ms, 26 ms without the nine and 22 ms
+  without the 41. What the pairs do, counted with a `prof` build: 33-46 % of all dispatches
+  of the six workloads are pairs; the nine are 0.03-0.6 %, and one of them
+  (`OrrI64Bics64`) never runs.
+- **Point 19, compile a page again when one missing entry gets hot.** The claim: 17-40 % of
+  the calls of modules end at an instruction that became an entry after the compile. Built
+  as a switch: a table of 2048 counters by page and instruction, and after N arrivals at
+  the same missing entry the page is compiled again, once per page, beside the limit of
+  the page. N = 4096 / 1024, single runs: PostgreSQL 624 -> 652 / 696 modules, 6.5 -> 6.8 /
+  7.3 MB of Wasm, calls of modules 9.94M -> 8.91M / 8.82M; Python 197 -> 208 / 230 modules,
+  4.2 -> 4.5 / 5.1 MB, calls 3.26M -> 3.13M / 2.95M. That fits the counts of the review.
+- **Point 21, pairs of MOVZ and MOVK, and of two MOVK.** With `eclipse-temurin:21-jre` they
+  are 2.9 % of the dispatches of the Java hello (140.0M -> 129.0M dispatches), 0.1 % of
+  Python and less elsewhere.
+- **Point 22, the TLB check of a module as a function of the module**: 14-17 % less Wasm
+  for hundreds of millions of calls more. Parked by the review itself, not built.
+- **Point 23, STLR between LDXR and STXR.** The interpreter took the mark of the exclusive
+  load away at every STLR, a module only at an exclusive store, so the STXR failed in the
+  one and passed in the other. Both are allowed (see "What is there"), but the two must
+  agree: a loop that starts in the interpreter goes on in a module. The interpreter keeps
+  the mark now, which costs nothing. No sequence of the four workloads has it (84 compiled
+  STLR, the review). Test: the loop at the end of `atomic` in `test/prog.c`, with the
+  interpreter, with the JIT forced and with a threshold of 20.
+
+### The fourth run on the M4: the pairs stay, the early compile is a trade
+
+Eight configurations in turns, 8 visits (12 for nginx, 6 for PostgreSQL), first pod and CPU
+of all Chrome processes. All builds are the one of the first row with another list of pairs.
+The malware scan of macOS ran at the end of the run (the last two visits of PostgreSQL are
+slower in most rows).
+
+| | nginx | Node.js | Python | shell script | Java | PostgreSQL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `main` with the STLR change | 88 ms | 335 ms | 1367 ms, 4.54 s | 1215 ms, 3.39 s | 1220 ms, 5.16 s | 2785 ms, 6.79 s |
+| again after 4096 arrivals at one missing entry | 86 | 334 | 1398, 4.61 | 1214, 3.39 | 1215, 5.20 | 2738, 6.83 |
+| after 1024 arrivals | 90 | 333 | 1385, 4.69 | 1203, 3.39 | 1220, 5.22 | 2723, 6.87 |
+| without the nine pairs | 89 | 333 | 1366, 4.53 | 1212, 3.39 | 1230, 5.16 | 2785, 6.82 |
+| without the 41 rarest pairs | 90 | 334 | 1366, 4.53 | 1213, 3.38 | 1214, 5.17 | 2784, 6.82 |
+| without any pair | 91 | 358 | 1385, 4.53 | 1217, 3.36 | 1262, 5.16 | 2854, 6.85 |
+| with the two pairs of MOVZ and MOVK | 90 | 334 | 1368, 4.53 | 1213, 3.40 | 1215, 5.16 | 2778, 6.79 |
+| without the 41, with the two | 86 | 335 | 1379, 4.52 | 1215, 3.39 | 1207, 5.15 | 2781, 6.80 |
+
+- **The list of pairs stays as it is.** A smaller `hot` costs the optimising compiler less
+  (28 -> 22 ms of one thread, once per tab) and shows nowhere, not in the time of a pod and
+  not in the CPU of the browser. The pairs as a whole are worth 7 % of a Node.js start,
+  3 % of Java, 2.5 % of PostgreSQL and 1 % of Python (the row without any). The two new
+  pairs take 2.9 % of the dispatches of Java away and no time: a dispatch saved in code
+  that runs a few times is not what a first pod waits for.
+- **The early compile is not kept.** PostgreSQL is 2 % faster (2785 -> 2738 / 2723 ms, the
+  samples of 4096 overlap), the shell script 1 % with 1024, and Python is 1-2 % slower with
+  2-3 % more CPU, PostgreSQL has up to 1 % more CPU: the modules that come sooner are more
+  Wasm for V8, as with a lower threshold. The wait of a page (twice the jumps) already took what was
+  cheap here.
 
 ## Numbers
 
