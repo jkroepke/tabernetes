@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Makes modules for a machine with several CPUs, which are instances of the same modules in one
+// Makes the kernel of a machine with several CPUs, which are instances of the same module in one
 // shared memory (host/kernel.mjs):
 //
-//   smp.mjs cpu <in.wasm> <out.wasm>               the CPU of cpu/build-smp.sh
-//   smp.mjs kernel <in.wasm> <out.wasm> [CPU ...]  a vmlinux.wasm with CONFIG_SMP
+//   smp.mjs <vmlinux.wasm with CONFIG_SMP> <out.wasm> <CPU 0 of cpu/build-smp.sh> ...
 //
-// The imported memory is a shared one: wasm-ld makes it that only when every object, the core
-// library too, was built with atomics. The data segments of the kernel go into a custom section
-// "data", because every instance would write them again. The modules of the CPUs may go along as
-// "cpu0", "cpu1", ...: then one file is all that a page has to serve.
+// The memory that the modules import is a shared one: wasm-ld makes it that only when every object, the
+// core library too, was built with atomics. The data segments of the kernel go into a custom
+// section "data", because every instance would write them again. The modules of the CPUs go into
+// "cpu0", "cpu1", ...: so a page has one file to serve.
 import fs from "node:fs";
 
 // the number at b[at], and where it ends
@@ -52,6 +51,7 @@ const num = (v) => { const o = []; do { const x = v % 128; v = Math.floor(v / 12
 const section = (id, ...parts) => { const body = Buffer.concat(parts); return Buffer.concat([Uint8Array.from([id, ...num(body.length)]), body]); };
 const custom = (name, ...parts) => section(0, Uint8Array.from([name.length]), Buffer.from(name), ...parts);
 
+// the module with a shared memory; change(section) may return another section
 function share(b, change = () => undefined) {
   const { flags, end } = memoryImport(b), [min] = leb(b, flags + 1);
   const out = [b.subarray(0, 8)];
@@ -80,14 +80,11 @@ function segments(b, { body }) {
   return out;
 }
 
-const [what, from, to, ...cpus] = process.argv.slice(2);
-const b = fs.readFileSync(from);
-let out;
-if (what === "cpu") out = share(b);
-else if (what === "kernel") {
-  out = share(b, (s) => (s.id === 11 ? custom("data", ...segments(b, s)) : s.id === 12 ? Buffer.alloc(0) : undefined));
-  out = Buffer.concat([out, ...cpus.map((f, i) => custom(`cpu${i}`, fs.readFileSync(f)))]);
-}
-else throw new Error("usage: smp.mjs cpu|kernel <in.wasm> <out.wasm> [CPU ...]");
+const [from, to, ...cpus] = process.argv.slice(2);
+const kernel = fs.readFileSync(from);
+const out = Buffer.concat([
+  share(kernel, (s) => (s.id === 11 ? custom("data", ...segments(kernel, s)) : s.id === 12 ? Buffer.alloc(0) : undefined)),
+  ...cpus.map((f, i) => { const cpu = share(fs.readFileSync(f)); new WebAssembly.Module(cpu); return custom(`cpu${i}`, cpu); }),
+]);
 new WebAssembly.Module(out);
 fs.writeFileSync(to, out);

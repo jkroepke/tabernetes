@@ -18,13 +18,14 @@ const PROT = { R: 1, W: 2, X: 4 };
 const E = { NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, INVAL: 22, NOTTY: 25, NOSYS: 38, SPIPE: 29, AGAIN: 11, CHILD: 10, NOTDIR: 20 };
 
 export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
-  // the decoded instructions come behind the memory of the programs, and in the build for several
-  // CPUs (A64_SMP=1) the modules that they share
-  const smp = !!process.env.A64_SMP;
-  const pages = (memBytes + TABLES * (smp ? 2 : 1)) >>> 16;
-  const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: smp });
-  // wasmPath: a file name (Node.js) or the bytes
-  const module = await WebAssembly.compile(typeof wasmPath === "string" ? (await import("node:fs")).readFileSync(wasmPath) : wasmPath);
+  // wasmPath: a file name (Node.js) or the bytes. In the kernel of a node there is a build for each
+  // of its CPUs (smp.mjs): this is the first one
+  let module = await WebAssembly.compile(typeof wasmPath === "string" ? (await import("node:fs")).readFileSync(wasmPath) : wasmPath);
+  const [cpu0] = WebAssembly.Module.customSections(module, "cpu0");
+  if (cpu0) module = await WebAssembly.compile(cpu0);
+  // the decoded instructions come behind the memory of the programs, and then the code that CPUs share
+  const pages = (memBytes + TABLES * (cpu0 ? 2 : 1)) >>> 16;
+  const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: !!cpu0 });
   // the probes at a64_init may fail
   const jit = jitHost(memory, opts.jitError ?? ((e) => { if (cpu.x) console.error("jit:", e.message); }));
   const cpu = { memory, get modules() { return jit.modules; }, get moduleBytes() { return jit.bytes; } };

@@ -167,13 +167,6 @@ pub unsafe extern "C" fn a64_code_changed(start: u32, end: u32) {
     interp::code_changed(start, end)
 }
 
-/// All CPUs that run user code pass a barrier (membarrier)
-#[cfg(feature = "smp")]
-#[no_mangle]
-pub unsafe extern "C" fn a64_sync() {
-    smp::broadcast(smp::SYNC, 0, 0, 0)
-}
-
 /// Settings of the JIT, not part of the contract: 0 on/off, 1 how many instructions of a page
 /// the interpreter runs until it is compiled (0: the default of this host), 2 compile every page at its first entry (tests), 3
 /// with 0: modules return to `turns` instead of calling the next one (to measure), 6 with 0: the

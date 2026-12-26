@@ -9,11 +9,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { loadImage, tabfsRoot } from "./image.mjs";
-import { smpKernel } from "./smp.mjs";
+import { kernel as loadKernel } from "./smp.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 
-const env = process.env, here = import.meta.dirname;
-const dist = env.WASMKERNEL_DIST ?? path.join(here, "../dist");
+const env = process.env;
 const args = process.argv.slice(2), dir = args.shift();
 const o = { mem: 512, env: [], file: [], time: 120 };
 while (args[0]?.startsWith("--")) {
@@ -27,10 +26,7 @@ const wl = {
 };
 const jitConfig = (env.JIT_CONFIG ?? "").split(",").filter(Boolean).map((x) => x.split("=").map(Number));
 const kernel = {
-  ...env.CPUS ? await smpKernel(path.join(dist, "node/vmlinux.wasm"), Number(env.CPUS)) : {
-    cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))),
-    vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))),
-  },
+  ...await loadKernel(),
   jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0), jitConfig,
 };
 const pc = podConfig(wl);

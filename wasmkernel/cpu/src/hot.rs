@@ -482,7 +482,7 @@ pub unsafe fn prepare(insn: u32, i: u32) -> u64 {
                 return jump(uop(k::Bn, insn & 1, 0, 0), table, off19);
             }
         }
-        Op::Nop => return NOP,
+        Op::Nop if !cfg!(feature = "smp") || !crate::interp::is_barrier(insn) => return NOP,
         Op::SysOp => match (insn >> 5) & 0x3fff {
             0x1ba1 if rd != 31 => return uop(k::Zva, rd * 8, 0, 0),
             // the data cache has what the memory has

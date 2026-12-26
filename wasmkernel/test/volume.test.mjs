@@ -342,8 +342,7 @@ async function pod(h, script, { sync = true } = {}) {
   const fs = await import("node:fs"), path = await import("node:path");
   const { loadImage } = await import("./image.mjs");
   const { startPod, podConfig, podFiles, tabfsRoot, PATH } = await import("./pod.mjs");
-  const dist = env.WASMKERNEL_DIST ?? path.join(import.meta.dirname, "../dist");
-  const kernel = { cpu: await WebAssembly.compile(fs.readFileSync(path.join(dist, "a64-cpu.wasm"))), vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))) };
+  const kernel = await (await import("./smp.mjs")).kernel();
   if (!WebAssembly.Module.imports(kernel.vmlinux).some((i) => i.name === "tabfs_put")) return null;
   const vol = openVolume(h);
   const conf = podConfig({ args: ["/bin/sh", "-c", `cd /vol\n${script}\n${sync ? "sync\n" : ""}echo finished`], env: [PATH] });

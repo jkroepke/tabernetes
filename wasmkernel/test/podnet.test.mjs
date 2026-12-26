@@ -9,11 +9,12 @@ import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
+import { dist, kernel as loadKernel } from "./smp.mjs";
 import { HOST, UDP } from "../host/flows.mjs";
 
-const env = process.env, dist = env.WASMKERNEL_DIST ?? path.join(import.meta.dirname, "../dist");
+const env = process.env;
 const skip = !env.IMAGES || !env.UDPTEST ? "IMAGES or UDPTEST is not set" : false;
-const kernel = skip ? null : { cpu: new WebAssembly.Module(fs.readFileSync(path.join(dist, "a64-cpu.wasm"))), vmlinux: new WebAssembly.Module(fs.readFileSync(path.join(dist, "vmlinux.wasm"))) };
+const kernel = skip ? null : await loadKernel();
 const image = skip ? null : loadImage(path.join(env.IMAGES, "alpine"));
 const GATEWAY = "10.244.0.1", A = "10.244.0.2", B = "10.244.0.3", SERVICE = "10.96.0.20", SELF = "10.96.0.21";
 const services = { [`${SERVICE}:53/UDP`]: [B, 7000], [`${SERVICE}:80/TCP`]: [B, 8080], [`${SELF}:53/UDP`]: [A, 7000], [`${SELF}:80/TCP`]: [A, 8080] };

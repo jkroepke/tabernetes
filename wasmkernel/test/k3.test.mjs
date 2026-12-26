@@ -14,8 +14,8 @@ import test from "node:test";
 import { boot } from "../host/kernel.mjs";
 import { cpio } from "../host/cpio.mjs";
 import { tarRoot } from "./tarroot.mjs";
+import { kernel } from "./smp.mjs";
 
-const dist = process.env.WASMKERNEL_DIST ?? path.join(import.meta.dirname, "../dist");
 const env = process.env;
 const need = (...names) => names.filter((n) => !env[n]).map((n) => n + " is not set").join(", ") || false;
 const noWarnings = "dmesg | grep -E 'WARNING|BUG:|Call Trace|segfault' ; echo warnings=$?";
@@ -31,7 +31,7 @@ async function run(entries, script, { memory = 512 << 20 } = {}) {
   ]);
   let out = "";
   const vm = await boot({
-    cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")),
+    ...await kernel(),
     initrd, memory, cmdline: "console=hvc0 quiet panic=-1",
     // JIT_THRESHOLD=1: every page is compiled at its first jump
     jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0),

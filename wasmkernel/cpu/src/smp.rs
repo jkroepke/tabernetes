@@ -110,7 +110,6 @@ pub const FLUSH_ALL: u32 = 1;
 pub const FLUSH_ASID: u32 = 2;
 pub const FLUSH_RANGE: u32 = 3;
 pub const CODE: u32 = 4;
-pub const SYNC: u32 = 5;
 
 pub unsafe fn acquire(lock: &AtomicU32) {
     while lock.swap(1, SeqCst) != 0 {
@@ -182,7 +181,6 @@ pub unsafe fn broadcast(kind: u32, a: u32, b: u64, d: u64) {
         let needed = match kind {
             FLUSH_ASID | FLUSH_RANGE => has(cpu, ASIDS, a),
             CODE => decoded(cpu, b as u32, d as u32),
-            SYNC => c.running.load(SeqCst) != 0,
             _ => true,
         };
         if !needed {

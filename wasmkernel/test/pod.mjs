@@ -62,8 +62,10 @@ export async function startPod(o) {
   const dec = new TextDecoder();
   const files = tabfs({ ...o.tabfs, stats: stats.tabfs });
   const t0 = performance.now();
+  // the kernel of a node begins 48 MiB later in the memory, behind the room for four CPUs
+  const more = o.kernel.smp ? 48 << 20 : 0;
   const vm = await boot({
-    ...o.kernel, memory: o.memory ?? 256 << 20, reserve: o.reserve,
+    ...o.kernel, memory: (o.memory ?? 256 << 20) + more, reserve: o.reserve && o.reserve + more,
     // /dev/console: the wasm kernel has no built-in initramfs that brings it, and init needs
     // its standard files open before it opens anything else
     initrd: cpio([{ name: "dev", dir: true }, { name: "dev/console", dev: [5, 1] }, { name: "newroot", dir: true },

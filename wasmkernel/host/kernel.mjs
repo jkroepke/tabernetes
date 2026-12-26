@@ -163,7 +163,7 @@ export async function boot(o) {
   const watch = () => {
     if (watching) return;
     const w = Atomics.waitAsync(i32, irqPending >> 2, 0);
-    const go = () => { watching = false; host.serve(); if (wake) { const f = wake; wake = null; f(); } };
+    const go = () => { watching = false; if (halted) return; host.serve(); if (wake) { const f = wake; wake = null; f(); } };
     if (!w.async) { queueMicrotask(go); return; }
     watching = true;
     void w.value.then(go);
@@ -346,8 +346,9 @@ export async function boot(o) {
      * goes with the last reference to this object.
      */
     halt() {
-      for (const w of cpuWorkers) w.terminate();
       halted = true;
+      // CPU 0 may go on for a moment, and wait for another one: they end once it is in the event loop
+      if (several) setTimeout(() => { for (const w of cpuWorkers) w.terminate(); Atomics.notify(i32, irqPending >> 2); });
       wake = null;
       turn = null;
       later.length = 0;
