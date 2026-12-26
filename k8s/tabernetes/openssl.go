@@ -230,7 +230,7 @@ func (s *ssl) certs(name, what string) ([]*x509.Certificate, error) {
 	for _, p := range blocks(b, "CERTIFICATE", "TRUSTED CERTIFICATE", "X509 CERTIFICATE") {
 		c, err := x509.ParseCertificate(p.Bytes)
 		if err != nil {
-			return nil, fmt.Errorf("Could not read %s from %s: %v", what, sslFile(name), err)
+			return nil, fmt.Errorf("Could not find %s from %s", what, sslFile(name))
 		}
 		out = append(out, c)
 	}
