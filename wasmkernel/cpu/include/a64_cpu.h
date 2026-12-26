@@ -6,8 +6,11 @@
  * There is one CPU, so nothing here is concurrent.
  *
  * Memory: a physical address is an address of the linear memory. The CPU
- * module has its statics, tables and caches in [64 KiB, A64_CPU_END) and
- * never grows the memory. The kernel image and the RAM come after that.
+ * module has its statics, tables and caches below A64_CPU_END and never
+ * grows the memory. The kernel image and the RAM come after that, and behind
+ * them, at the end of the memory, A64_CPU_TABLES bytes for the instructions
+ * that the CPU decoded. The kernel does not see those: they are not part of
+ * the RAM that the host tells it.
  *
  * Registers: the kernel owns one struct a64_regs per task and passes its
  * address to a64_run(). The CPU keeps no register of a task anywhere else
@@ -27,6 +30,7 @@ typedef uint64_t u64;
 
 #define A64_ABI		1
 #define A64_CPU_END	0x01000000	/* 16 MiB */
+#define A64_CPU_TABLES	0x02000000	/* 32 MiB; a page of code that runs takes 8 KiB */
 
 struct a64_regs {
 	u64 x[31];		/*   0 */
@@ -90,6 +94,9 @@ struct a64_info {
  * Exports of the CPU. Pointers and physical addresses are i32, virtual
  * addresses i64.
  *
+ *   void a64_tables(i32 at)
+ *            From the host, before the kernel starts: the address of
+ *            A64_CPU_TABLES bytes of zeroes that nobody else uses.
  *   i32  a64_init(void)          A64_ABI; before anything else
  *   i32  a64_info(void)          struct a64_info *
  *   i32  a64_run(i32 regs, i32 budget, i32 flags)

@@ -7,25 +7,43 @@
 //!   f(regs, pc, budget, depth) -> budget left
 //!
 //! A module calls the module of the next page itself. The pc is a parameter there and is
-//! only stored where `run_modules` or a caller needs it, and the flags are left in FLAGS
-//! as the operands of the last operation that set them.
+//! only stored where the interpreter or a caller needs it, and the flags are left in FLAGS
+//! as the operands of the last operation that set them. The registers are always at REGS, so
+//! their addresses are constants in the code.
 
-use crate::interp::{decode, Op, FORMS};
+use core::mem::offset_of;
+
+use crate::hot::{self, Uop};
+use crate::interp::{decode, Op};
 use crate::layout::*;
 use crate::mmu;
 use crate::pages::{self, PAGE_FP};
 
-/// Jumps into a page until it is compiled. A module costs ~1.5 ms of the main thread (check,
-/// Liftoff) and ~40 ms of TurboFan on other threads, so it pays after a few 100k instructions.
-pub const DEFAULT_THRESHOLD: u32 = 30000;
-pub static mut THRESHOLD: u32 = DEFAULT_THRESHOLD;
+/// Instructions of a page that the interpreter runs until the page is compiled, 0: `threshold`
+/// decides
+pub static mut THRESHOLD: u32 = 0;
+/// A module costs the thread of the pod (check, Liftoff, code that is not optimized yet) 1.7 ms on
+/// a Ryzen and 0.5 ms on an M4, and an instruction that is still interpreted takes 2.1 and 1.7 ns
+/// longer: "Another interpreter" in ../AGENTS.md.
+pub unsafe fn threshold() -> u32 {
+    match THRESHOLD {
+        0 if arm_host() => 260_000,
+        0 => 600_000,
+        n => n,
+    }
+}
+/// 0 / 0 is a NaN with the sign bit on x86 and without it on Arm, and the engines hand it on.
+fn arm_host() -> bool {
+    let zero = core::hint::black_box(0f64);
+    (zero / zero).is_sign_positive()
+}
 /// A call of a function of at most this many instructions without a jump (with its RET)
 /// is compiled as these instructions, 0: never
 pub static mut INLINE: u32 = 8;
 /// the address of the page that `compile` compiles, 0 if it is not known
 pub static mut COMPILE_VA: u64 = 0;
-/// Where the calls through a register (BLR) went that the interpreter ran: the host
-/// address of the instruction and the address of its target.
+/// Where the calls through a register (BLR) went that the interpreter ran: where its
+/// operation is (`pages::ops`) and the address of its target.
 pub static mut CALLS: [(u32, u64); NCALLS] = [(0, 0); NCALLS];
 pub const NCALLS: usize = 1024;
 pub static mut ENABLED: bool = true;
@@ -47,7 +65,7 @@ pub static mut CHAIN: bool = false;
 pub static mut UNSUP: [u32; 64] = [0; 64];
 static mut UNSUP_N: usize = 0;
 /// the FPCR of the modules that ran last
-static mut FPCR: u32 = 0;
+pub static mut FPCR: u32 = 0;
 pub static mut MODULE_BYTES: u32 = 0;
 pub static mut DBG: [u32; 10] = [0; 10];
 /// what the modules do, counted (to measure): see `cnt`
@@ -134,9 +152,9 @@ pub static mut INLINED: u32 = 0;
 /// first slot of the modules in the table of the CPU
 pub const SLOT_BASE: u32 = 4096;
 /// slot of the modules of `init`
-const PROBE_SLOT: u32 = pages::SLOTS as u32;
+const PROBE_SLOT: u32 = 4096;
 /// size of the table of the modules: the slots and that one
-const TABLE: u32 = pages::SLOTS as u32 + 1;
+const TABLE: u32 = PROBE_SLOT + 1;
 
 type Module = extern "C" fn(*mut crate::Regs, u64, i32, u32) -> i32;
 #[inline(always)]
@@ -154,8 +172,8 @@ const X_JUMP: u32 = 3;
 const BODY: u32 = JIT_BUF + 0x2000;
 const BODY_LIMIT: u32 = JIT_BUF_END - 0x1_0000;
 
-// locals: the four parameters, then what a module uses
-const L_R: u32 = 0;
+// Locals: the four parameters (0, the address of the registers, is not used), then what a
+// module uses.
 /// the address where the module starts
 const L_PC: u32 = 1;
 const L_LEFT: u32 = 2;
@@ -241,39 +259,51 @@ const FL_MEM: Fl = Fl { kind: K_MEM, sf: false, imm: None, saved: true };
 
 /// The flags between two blocks: a block writes what it computed them from, if anything
 /// may read them, and whoever reads them does the rest. `kind` is 0 for the value in nz, or
-/// K_* * 2 - 1 (operands of 32 bits) or K_* * 2.
+/// K_* * 2 - 1 (operands of 32 bits) or K_* * 2. The interpreter leaves its flags the same way,
+/// as one of the three F_*.
 #[repr(C)]
 pub struct Flags {
-    kind: u32,
-    nz: u32,
-    a: u64,
-    b: u64,
+    pub kind: u32,
+    pub nz: u32,
+    pub a: u64,
+    pub b: u64,
 }
-pub static mut FLAGS: Flags = Flags { kind: 0, nz: 0, a: 0, b: 0 };
+pub const FLAGS: *mut Flags = FLAGS_AT as *mut Flags;
+pub const F_SUB32: u32 = K_SUB as u32 * 2 - 1;
+pub const F_SUB64: u32 = K_SUB as u32 * 2;
+/// The flags of a - b without a carry: a logical operation with the result a if b is 0. (The
+/// logical operations of a module do not write b.) Bit 2 is set in all three kinds of them.
+pub const F_LOGIC64: u32 = 12;
+pub const K_LOGIC32: u32 = K_LOGIC as u32 * 2 - 1;
+pub const K_LOGIC64: u32 = K_LOGIC as u32 * 2;
 
 /// NZCV
-pub unsafe fn flags() -> u32 {
-    let kind = FLAGS.kind;
+pub unsafe fn nzcv() -> u32 {
+    let kind = (*FLAGS).kind;
     if kind == 0 {
-        return FLAGS.nz;
+        return (*FLAGS).nz;
     }
     // of 32 bits: the operation of 64 bits with the operands shifted up
     let up = (kind & 1) * 32;
-    let (a, b) = (FLAGS.a << up, FLAGS.b << up);
-    let (r, cv) = match (kind as u8).div_ceil(2) {
-        K_SUB => {
+    let (a, b) = ((*FLAGS).a << up, (*FLAGS).b << up);
+    let (r, cv) = match kind {
+        F_SUB32 | F_SUB64 | F_LOGIC64 => {
             let r = a.wrapping_sub(b);
-            (r, ((a >= b) as u32) << 29 | (((a ^ b) & (a ^ r)) >> 63 << 28) as u32)
+            (r, ((a >= b && kind != F_LOGIC64) as u32) << 29 | (((a ^ b) & (a ^ r)) >> 63 << 28) as u32)
         }
-        K_ADD => {
+        K_LOGIC32 | K_LOGIC64 => (a, 0),
+        _ => {
             let r = a.wrapping_add(b);
             (r, ((r < a) as u32) << 29 | ((!(a ^ b) & (a ^ r)) >> 63 << 28) as u32)
         }
-        _ => (a, 0),
     };
-    FLAGS.nz = (r >> 32) as u32 & 0x8000_0000 | ((r == 0) as u32) << 30 | cv;
-    FLAGS.kind = 0;
-    FLAGS.nz
+    (r >> 32) as u32 & 0x8000_0000 | ((r == 0) as u32) << 30 | cv
+}
+
+/// NZCV is this value.
+pub unsafe fn set_nzcv(nz: u32) {
+    (*FLAGS).nz = nz;
+    (*FLAGS).kind = 0;
 }
 
 /// Which flags an instruction reads and writes: (reads, writes)
@@ -433,7 +463,7 @@ unsafe fn leaf_place(words: *const u32, n: u32) -> Option<u32> {
 extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, at: i32) -> i32 {
     unsafe {
         let pc = (*r).pc;
-        let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
+        let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
         if (*e).x == pc >> 12 && pc & 3 == 0 && (at as usize) < LEAVES_END {
             let leaf = (&raw const LEAVES as *const u32).add(at as usize);
             let (h, n) = (*leaf, *leaf & 31);
@@ -465,7 +495,7 @@ struct Jit {
     /// host address of the page
     page: u32,
     /// the instructions of the page that ran (null: not known)
-    ops: *const u16,
+    ops: *const Uop,
     /// what `pcrel` adds: the distance of the instruction that is compiled in the place of
     /// the current one
     pcadj: i64,
@@ -735,10 +765,15 @@ impl Jit {
             }
         }
     }
+    /// The address of the registers. A constant: on arm64 an access to one is one
+    /// instruction then, with an address in a local it is two.
+    unsafe fn regs(&mut self) {
+        self.c32(crate::layout::REGS);
+    }
     unsafe fn xload(&mut self, n: u32) {
         self.cnt(0);
         let p0 = self.p;
-        self.get(L_R);
+        self.regs();
         self.mem(0x29, 3, 8 * n);
         self.set(L_X + n);
         sized(0, p0, self.p);
@@ -748,7 +783,7 @@ impl Jit {
         self.set(L_X + n);
         self.cnt(1);
         let p0 = self.p;
-        self.get(L_R);
+        self.regs();
         self.get(L_X + n);
         self.mem(0x37, 3, 8 * n);
         sized(1, p0.wrapping_sub(2), self.p);
@@ -806,7 +841,7 @@ impl Jit {
     unsafe fn vset(&mut self, n: u32) {
         self.set(L_V + n);
         self.cnt(8);
-        self.get(L_R);
+        self.regs();
         self.get(L_V + n);
         self.simd(11);
         self.u(3);
@@ -818,7 +853,7 @@ impl Jit {
     }
     unsafe fn vload(&mut self, n: u32) {
         self.cnt(7);
-        self.get(L_R);
+        self.regs();
         self.simd(0);
         self.u(3);
         self.u(288 + 16 * n);
@@ -831,7 +866,7 @@ impl Jit {
     unsafe fn helper(&mut self, insn: u32, kind: u32, x: u32, v: bool) {
         let rd = insn & 31;
         self.helped |= 1;
-        self.get(L_R);
+        self.regs();
         self.c32(insn);
         self.c32(kind);
         self.cpu_call(match kind {
@@ -1012,7 +1047,7 @@ impl Jit {
                 Ok(off) => COMPILE_VA.wrapping_add((self.cur as i64 * 4 + off) as u64),
                 Err(va) => va,
             };
-            let e = mmu::XTLB.add((va >> 12) as usize & mmu::XTLB_MASK);
+            let e = (*mmu::XTLB).add((va >> 12) as usize & mmu::XTLB_MASK);
             if (*e).x != va >> 12 || va & 3 != 0 {
                 return None;
             }
@@ -1030,7 +1065,7 @@ impl Jit {
                 }
                 if !cross && !FORCE {
                     // the page drops its module when code changes that ran in it
-                    if self.ops.is_null() || (0..=k).any(|q| *self.ops.add(t as usize + q) == 0) {
+                    if self.ops.is_null() || (0..=k).any(|q| (*self.ops.add(t as usize + q)).kind == hot::k::Fresh) {
                         return None;
                     }
                 }
@@ -1071,7 +1106,7 @@ impl Jit {
             }
             self.c32(site);
             self.mem(0x29, 3, self.cells);
-            self.c32(&raw const mmu::XGEN as u32);
+            self.c32(XGEN_AT);
             self.mem(0x29, 3, 0);
             self.b(0x85);
             self.get(NPC);
@@ -1088,10 +1123,10 @@ impl Jit {
             self.c32(INLINE_MISSES);
             self.b(0x49);
             self.if_();
-            self.get(L_R);
+            self.regs();
             self.get(NPC);
             self.mem(0x37, 3, 256);
-            self.get(L_R);
+            self.regs();
             self.c32(self.cells + site);
             self.c32(at);
             self.cpu_call(inline_helper);
@@ -1214,7 +1249,7 @@ impl Jit {
         self.b(0x71);
         self.b(0x6a);
         self.tee(E);
-        self.mem(0x29, 3, if write { 8 } else { 0 });
+        self.mem(0x29, 3, if write { offset_of!(mmu::TlbEntry, w) } else { offset_of!(mmu::TlbEntry, r) } as u32);
         self.get(a);
         if size > 1 {
             self.c64(size as u64 - 1);
@@ -1251,9 +1286,9 @@ impl Jit {
                 self.c32(c);
                 self.mem(0x29, 3, 0);
                 self.get(E);
-                self.mem(0x29, 3, 0);
-                self.get(E);
                 self.mem(0x29, 3, 8);
+                self.get(E);
+                self.mem(0x29, 3, 16);
                 self.b(0x51);
                 self.b(0xad);
                 self.b(0x7c);
@@ -1263,7 +1298,7 @@ impl Jit {
         self.get(a);
         self.b(0xa7);
         self.get(E);
-        self.mem(0x28, 2, 24);
+        self.mem(0x28, 2, offset_of!(mmu::TlbEntry, addend) as u32);
         self.b(0x6a);
         self.set(H);
         sized(2, p0, self.p);
@@ -1306,7 +1341,7 @@ impl Jit {
         if saved {
             return;
         }
-        let at = &raw const FLAGS as u32;
+        let at = FLAGS_AT;
         self.cnt(6);
         let p0 = self.p;
         if kind == K_NZ {
@@ -2497,9 +2532,9 @@ impl Jit {
             Op::Br | Op::Blr | Op::Ret => {
                 if op == Op::Blr {
                     // where the interpreter saw this call go
-                    let ip = self.page + self.cur as u32 * 4;
-                    let seen = CALLS[(ip >> 2) as usize & (NCALLS - 1)];
-                    if seen.0 == ip {
+                    let at = self.ops.wrapping_add(self.cur) as u32;
+                    let seen = CALLS[at as usize >> 3 & (NCALLS - 1)];
+                    if seen.0 == at {
                         if let Some((words, n, _)) = self.leaf(Err(seen.1), rn) {
                             let p0 = self.p;
                             self.rz(rn, true);
@@ -2536,7 +2571,7 @@ impl Jit {
             }
             Op::Msr if insn & 0xffff_ffe0 == 0xd51b_d040 => {
                 // TPIDR_EL0
-                self.get(L_R);
+                self.regs();
                 self.rz(rd, true);
                 self.mem(0x37, 3, 272);
                 Done::Next
@@ -2560,7 +2595,7 @@ impl Jit {
             }
             Op::Mrs if insn & 0xffff_ffe0 == 0xd53b_d040 => {
                 // TPIDR_EL0
-                self.get(L_R);
+                self.regs();
                 self.mem(0x29, 3, 272);
                 self.wz(rd, true);
                 Done::Next
@@ -4070,8 +4105,8 @@ impl Jit {
             }
             self.simd(83);
             self.if_();
-            self.get(L_R);
-            self.get(L_R);
+            self.regs();
+            self.regs();
             self.mem(0x28, 2, 284);
             self.c32(1 << 27);
             self.b(0x72);
@@ -4222,7 +4257,7 @@ impl Jit {
             self.b(0x71);
             self.set(L_IDX);
             if self.lmap[TLB as usize] != 0 {
-                self.c32(&raw const mmu::TLB as u32);
+                self.c32(TLB_AT);
                 self.mem(0x28, 2, 0);
                 self.set(TLB);
             }
@@ -4270,16 +4305,16 @@ impl Jit {
             10,
         ];
         #[cfg(not(any(feature = "smp", feature = "prof")))]
-        const HEAD: [u8; 89] = [
+        const HEAD: [u8; 90] = [
             0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // magic, version
             1, 16, 2, // types
             0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f, // 0: a module, (i32, i64, i32, i32) -> i32
             0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, // 1: a function of the CPU, (i32, i32, i32) -> i32
-            2, 49, 3, // imports
+            2, 50, 3, // imports
             3, b'e', b'n', b'v', 7, b'm', b'o', b'd', b'u', b'l', b'e', b's', 1, 0x64, 0, 1, // env.modules: a table of (ref 0)
             (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, (TABLE & 127 | 128) as u8, (TABLE >> 7) as u8, // of a fixed size
             3, b'e', b'n', b'v', 5, b't', b'a', b'b', b'l', b'e', 1, 0x70, 0, 0, // env.table
-            3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0, // env.memory
+            3, b'e', b'n', b'v', 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0, 0x80, 2, // env.memory, at least 256 pages: accesses of the CPU's own area are in bounds
             3, 2, 1, 0, // function
             7, 5, 1, 1, b'f', 0, 0, // export "f"
             10, // code
@@ -4390,9 +4425,9 @@ impl Jit {
         self.b(0x6a);
         self.mem(0x36, 2, 0);
     }
-    /// back to `run_modules`, with the registers stored
+    /// back to the interpreter (`enter`), with the pc stored
     unsafe fn to_cpu(&mut self) {
-        self.get(L_R);
+        self.regs();
         self.get(NPC);
         self.mem(0x37, 3, 256);
         self.get(L_LEFT);
@@ -4413,17 +4448,17 @@ impl Jit {
         self.b(0x71);
         self.tee(E);
         self.mem(0x29, 3, self.cells);
-        self.c32(&raw const mmu::XGEN as u32);
+        self.c32(XGEN_AT);
         self.mem(0x29, 3, 0);
         self.b(0x85);
         self.get(NPC);
         self.b(0x52);
         self.if_();
         self.dbg(5);
-        self.get(L_R);
+        self.regs();
         self.get(NPC);
         self.mem(0x37, 3, 256);
-        self.get(L_R);
+        self.regs();
         self.get(E);
         self.c32(self.cells);
         self.b(0x6a);
@@ -4433,7 +4468,7 @@ impl Jit {
         self.b(0x0d);
         self.u(1);
         self.end();
-        self.get(L_R);
+        self.regs();
         self.get(NPC);
         self.get(L_LEFT);
         self.get(L_DEPTH);
@@ -4444,7 +4479,7 @@ impl Jit {
         self.get(E);
         self.mem(0x28, 2, self.cells + 8);
     }
-    /// The code behind the exits: what `run_modules` does between two modules. A jump of
+    /// The code behind the exits: what `turns` does between two modules. A jump of
     /// the program calls the module of its target as a tail call, a call calls it, and a
     /// return returns to the module that called. The label numbers are X_*.
     unsafe fn exits(&mut self) {
@@ -4462,10 +4497,10 @@ impl Jit {
             {
                 self.get(L_LEFT);
                 self.set(INL);
-                self.get(L_R);
+                self.regs();
                 self.get(NPC);
                 self.mem(0x37, 3, 256);
-                self.get(L_R);
+                self.regs();
                 self.c32(0);
                 self.c32(0);
                 self.cpu_call(callee_helper);
@@ -4483,7 +4518,7 @@ impl Jit {
             self.get(L_LEFT);
             self.b(0x0f);
             self.end();
-            self.get(L_R);
+            self.regs();
             self.mem(0x29, 3, 256);
             self.get(PBASE);
             self.get(SITE);
@@ -4671,26 +4706,30 @@ extern "C" fn find_helper(r: *mut crate::Regs, cell: u32, _: i32) -> i32 {
 
 /// the slot of the module that has a block at the pc
 unsafe fn find(r: *mut crate::Regs, pc: u64) -> Option<usize> {
-    let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
+    let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
     if (*e).x != pc >> 12 || pc & 3 != 0 {
         return None;
     }
     let host = (pc as u32 & !0xfff).wrapping_add((*e).addend);
-    let mut s = (*e).pad as usize;
+    let mut s = (*e).slot as usize;
     if s == 0 || (*pages::meta(s - 1)).key != host + 1 {
         s = pages::get(host) + 1;
-        (*e).pad = s as u32;
+        (*e).slot = s as u32;
     }
     let slot = s - 1;
     // a module that needs the default FPCR is not entered with another one (a change of
     // FPCR makes the cells invalid)
-    let fits = *pages::ops(slot).add((pc as usize & 0xffc) >> 2) == Op::Jit as u16 && ((*pages::meta(slot)).flags & PAGE_FP == 0 || (*r).fpcr == 0);
+    let fits = (*pages::ops(slot).add((pc as usize & 0xffc) >> 2)).kind == hot::k::Jit && ((*pages::meta(slot)).flags & PAGE_FP == 0 || (*r).fpcr == 0);
     fits.then_some(slot)
 }
 
 /// NZCV of FLAGS
 extern "C" fn flags_helper(_: *mut crate::Regs, _: u32, _: i32) -> i32 {
-    unsafe { flags() as i32 }
+    unsafe {
+        let nz = nzcv();
+        set_nzcv(nz);
+        nz as i32
+    }
 }
 
 extern "C" fn sha3_helper(r: *mut crate::Regs, insn: u32, _: i32) -> i32 {
@@ -4804,7 +4843,7 @@ pub unsafe fn compile(slot: usize) {
     // programs end at an instruction that is no entry of the module of its page yet.
     (*pm).limit = (*pm).limit.saturating_mul(2);
     for i in 0..1024 {
-        dec[i] = FORCE || *ops.add(i) != 0;
+        dec[i] = FORCE || (*ops.add(i)).kind != hot::k::Fresh;
     }
     // leaders: where a jump went, the targets of jumps, what comes after a jump or after
     // an instruction that is not compiled
@@ -4812,7 +4851,7 @@ pub unsafe fn compile(slot: usize) {
         if !dec[i] {
             continue;
         }
-        if *ent.add(i >> 3) & (1 << (i & 7)) != 0 {
+        if *ent.add(i) != 0 {
             j.leader[i] = 1;
         }
         let insn = j.word(i);
@@ -4871,7 +4910,9 @@ pub unsafe fn compile(slot: usize) {
         run += 1;
     }
     if n == 0 {
-        (*pm).limit = u32::MAX;
+        if dec.contains(&true) {
+            (*pm).limit = u32::MAX;
+        }
         return;
     }
     FINAL = false;
@@ -5091,8 +5132,8 @@ pub unsafe fn compile(slot: usize) {
     SIZE[10] += n as u32;
     // the old entries are gone, the new ones lead into the module
     for i in 0..1024 {
-        if *ops.add(i) == Op::Jit as u16 {
-            *ops.add(i) = decode(j.word(i)) as u16;
+        if (*ops.add(i)).kind == hot::k::Jit {
+            *(ops.add(i) as *mut u64) = hot::prepare(j.word(i), i as u32);
         }
     }
     if crate::jit(start, len, SLOT_BASE + slot as u32) == 0 {
@@ -5109,70 +5150,53 @@ pub unsafe fn compile(slot: usize) {
     (*pm).flags = (*pm).flags & !PAGE_FP | pages::PAGE_JIT | if j.fp { PAGE_FP } else { 0 };
     for i in 0..1024 {
         if j.leader[i] == 2 {
-            *ops.add(i) = Op::Jit as u16;
-            if i != 0 && *ops.add(i - 1) >= FORMS {
-                // the interpreter must come to this instruction
-                *ops.add(i - 1) = decode(j.word(i - 1)) as u16;
-            }
+            (*ops.add(i)).kind = hot::k::Jit;
         }
     }
+    hot::join(ops, 0, 1024);
 }
 
-/// Runs the module of a page at the pc, and then the modules of the pages where they
-/// leave to, as long as that is the entry of a block and nothing else is to do.
-#[inline(never)]
-pub unsafe fn run_modules(r: *mut crate::Regs, mut slot: usize, mut left: i32) -> i32 {
-    if (*r).fpcr != FPCR {
-        FPCR = (*r).fpcr;
-        mmu::renew();
+/// Runs the module of a page from an instruction on that is one of its entries. Modules go on in
+/// the modules of other pages by themselves. Returns what is left of the budget; BAIL is set when
+/// the instruction at the pc is one for the interpreter.
+#[inline(always)]
+pub unsafe fn enter(r: *mut crate::Regs, slot: usize, pc: u64, before: i32) -> i32 {
+    let mut left = module(slot)(r, pc, before, 0);
+    if left < -(BAILED as i32 / 2) {
+        left += BAILED as i32;
+        BAIL = 1;
     }
-    FLAGS.kind = 0;
-    FLAGS.nz = (*r).pstate as u32;
-    loop {
-        let before = left;
-        left = module(slot)(r, (*r).pc, left, 0);
-        if left < -(BAILED as i32 / 2) {
-            left += BAILED as i32;
-            BAIL = 1;
-        }
-        STAT[0] += 1;
-        STAT[2] += (before - left) as u64;
-        if BAIL != 0 || left <= 0 {
-            #[cfg(feature = "prof")]
-            {
-                crate::prof::P.why[(BAIL == 0) as usize] += 1;
-            }
-            break;
-        }
-        #[cfg(feature = "prof")]
-        {
-            let pc = (*r).pc;
-            let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
-            let why = if (*e).x != pc >> 12 || pc & 3 != 0 {
-                2
-            } else {
-                let host = (pc as u32 & !0xfff).wrapping_add((*e).addend);
-                let s = pages::get(host);
-                let op = *pages::ops(s).add((pc as usize & 0xffc) >> 2);
-                if (*pages::meta(s)).flags & pages::PAGE_JIT == 0 {
-                    3
-                } else if op == Op::Jit as u16 {
-                    if find(r, pc).is_some() { 7 } else { 6 }
-                } else if op == 0 {
-                    5
-                } else {
-                    4
-                }
-            };
-            crate::prof::P.why[why] += 1;
-        }
-        match find(r, (*r).pc) {
-            Some(s) => slot = s,
-            None => break,
-        }
-    }
-    (*r).pstate = flags() as u64;
+    STAT[0] += 1;
+    STAT[2] += (before - left) as u64;
+    #[cfg(feature = "prof")]
+    count_exit(r, left);
     left
+}
+
+/// Why the modules came back
+#[cfg(feature = "prof")]
+unsafe fn count_exit(r: *mut crate::Regs, left: i32) {
+    let pc = (*r).pc;
+    let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
+    let why = if BAIL != 0 || left <= 0 {
+        (BAIL == 0) as usize
+    } else if (*e).x != pc >> 12 || pc & 3 != 0 {
+        2
+    } else {
+        let host = (pc as u32 & !0xfff).wrapping_add((*e).addend);
+        let s = pages::get(host);
+        let op = (*pages::ops(s).add((pc as usize & 0xffc) >> 2)).kind;
+        if (*pages::meta(s)).flags & pages::PAGE_JIT == 0 {
+            3
+        } else if op == hot::k::Jit {
+            if find(r, pc).is_some() { 7 } else { 6 }
+        } else if op == hot::k::Fresh {
+            5
+        } else {
+            4
+        }
+    };
+    crate::prof::P.why[why] += 1;
 }
 
 /// (feature prof) calls between modules by the function that they call: how many
@@ -5196,7 +5220,7 @@ extern "C" fn callee_helper(r: *mut crate::Regs, _a: u32, _b: i32) -> i32 {
 }
 #[cfg(feature = "prof")]
 unsafe fn callee_class(pc: u64) -> u8 {
-    let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
+    let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
     if (*e).x != pc >> 12 {
         return 10;
     }

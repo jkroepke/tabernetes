@@ -6,6 +6,7 @@
 
 pub mod crypto;
 pub mod fp;
+pub mod hot;
 pub mod interp;
 pub mod jit;
 pub mod layout;
@@ -71,8 +72,17 @@ extern "C" {
     pub fn jit(code: u32, len: u32, slot: u32) -> u32;
 }
 
+/// The host gives TABLES_SIZE bytes of zeroes behind the memory of the kernel, before the
+/// kernel starts.
+#[no_mangle]
+pub unsafe extern "C" fn a64_tables(at: u32) {
+    pages::tables(at);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn a64_init() -> u32 {
+    // a host that does not call a64_tables
+    assert!(*pages::OPS != 0);
     mmu::init();
     sys::init();
     crypto::init();
@@ -90,27 +100,28 @@ pub unsafe extern "C" fn a64_info() -> *mut Info {
     &raw mut INFO
 }
 
+/// Copies the registers. No `memory.copy`: for this size it is a call out of the module.
+unsafe fn copy_regs(from: *const Regs, to: *mut Regs) {
+    use core::arch::wasm32::{v128, v128_load, v128_store};
+    let (from, to) = (from as *const v128, to as *mut v128);
+    macro_rules! copy {
+        ($($i:literal)*) => { $(v128_store(to.add($i), v128_load(from.add($i)));)* };
+    }
+    copy!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32
+        33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn a64_run(regs: *mut Regs, budget: i32, flags: u32) -> u32 {
-    #[cfg(feature = "smp")]
-    {
-        use core::sync::atomic::Ordering::SeqCst;
-        let mut left = budget;
-        smp::me().running.store(1, SeqCst);
-        let ev = loop {
-            smp::serve();
-            let before = INFO.icount;
-            let ev = interp::run(regs, left.min(smp::SLICE), flags & 1 != 0);
-            left -= (INFO.icount - before) as i32;
-            if ev != EV_BUDGET || left <= 0 {
-                break ev;
-            }
-        };
-        smp::me().running.store(0, SeqCst);
-        return ev;
-    }
+    // the address may be 0, which the compiler must not know
+    let r = core::hint::black_box(layout::REGS) as *mut Regs;
+    copy_regs(regs, r);
     #[cfg(not(feature = "smp"))]
-    interp::run(regs, budget, flags & 1 != 0)
+    let ev = interp::run(r, budget, flags & 1 != 0);
+    #[cfg(feature = "smp")]
+    let ev = smp::run(r, budget, flags & 1 != 0);
+    copy_regs(r, regs);
+    ev
 }
 
 #[no_mangle]
@@ -158,10 +169,11 @@ pub unsafe extern "C" fn a64_sync() {
     smp::broadcast(smp::SYNC, 0, 0, 0)
 }
 
-/// Settings of the JIT, not part of the contract: 0 on/off, 1 the count of jumps in a
-/// page that compiles it, 2 compile every page at its first entry (tests), 3 with 0:
-/// modules return to `run_modules` instead of calling the next one (to measure). Drops all
-/// decoded and compiled code.
+/// Settings of the JIT, not part of the contract: 0 on/off, 1 how many instructions of a page
+/// the interpreter runs until it is compiled (0: the default of this host), 2 compile every page at its first entry (tests), 3
+/// with 0: modules return to `turns` instead of calling the next one (to measure), 6 with 0: the
+/// interpreter runs every instruction in its handler, 7 with 0: it does not join instructions
+/// (tests). Drops all decoded and compiled code.
 #[no_mangle]
 pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
     match key {
@@ -169,14 +181,17 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
         1 => jit::THRESHOLD = value,
         2 => {
             jit::FORCE = value != 0;
-            jit::THRESHOLD = if value != 0 { 1 } else { jit::DEFAULT_THRESHOLD };
+            jit::THRESHOLD = (value != 0) as u32;
         }
         3 => jit::CHAIN &= value != 0,
         4 => jit::INLINE = value.min(31),
         5 => jit::DENSE = value != 0,
+        6 => hot::NO_HOT = value == 0,
+        7 => hot::NO_SEQ = value == 0,
         20 => jit::COUNT = value != 0,
         _ => {}
     }
+    interp::set_tick();
     pages::flush();
 }
 

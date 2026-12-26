@@ -67,7 +67,7 @@ const end = async (why) => {
     if (st(42)) console.log(`counts in modules (M): ${["register loads", "register stores", "TLB checks", "accesses without a check", "blocks", "dispatches", "flags saved", "V loads", "V stores", "exits to another page", "of them calls", "returns", "jumps", "YIELD and ISB", "reads of the clock (K)", "BR x16 or x17", "TLB checks of stores", "TLB checks of loads from written pages", "TLB checks through SP", "TLB checks below the mmap area"].map((k, i) => `${(st(40 + i) / 1024).toFixed(1)} ${k}`).join(", ")}`);
     // a build with the feature "prof": the calls between modules by the function that they call
     if (st(80) + st(82) + st(88)) console.log(`callees (K calls, without / with a call in them): ${["<= 16 instructions", "<= 32", "<= 64", "<= 128", "more"].map((k, i) => `${k} ${st(80 + 2 * i)} / ${st(81 + 2 * i)}`).join(", ")}, page not mapped ${st(90)}`);
-    if (st(24)) console.log(`exits: ${["returns to a caller", "calls", "that came back", "that did not", "jumps", "not predicted by the cell", "to run_modules"].map((k, i) => `${(st(20 + i) / 1e6).toFixed(1)}M ${k}`).join(", ")}`);
+    if (st(24)) console.log(`exits: ${["returns to a caller", "calls", "that came back", "that did not", "jumps", "not predicted by the cell", "back to turns"].map((k, i) => `${(st(20 + i) / 1e6).toFixed(1)}M ${k}`).join(", ")}`);
     if (env.JITSTAT === "2") { const u = []; for (let k = 1000; k < 1064; k++) if (st(k)) u.push(st(k).toString(16).padStart(8, "0")); console.log("not compiled: " + u.join(" ")); }
   }
   if (profiler) fs.writeFileSync(env.PROF, JSON.stringify((await profiler.post("Profiler.stop")).profile));

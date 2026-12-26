@@ -4,16 +4,18 @@
 //! All address spaces share it. Nothing tracks writes: A64 code must say when code changed
 //! (IC IVAU, a64_code_changed of the kernel).
 
+use crate::hot::{self, Uop};
 use crate::layout::*;
 
-pub const SLOTS: usize = 4096;
+/// (4096 would fit everywhere but in TABLES_SIZE)
+pub const SLOTS: usize = 4080;
 const HT_SIZE: usize = 16384;
 
 #[repr(C)]
 pub struct Page {
     /// host address of the page + 1, 0: free
     pub key: u32,
-    /// taken jumps of the interpreter in this page since the last compile
+    /// instructions of the interpreter in this page since the last compile, from samples
     pub hot: u32,
     /// the count at which the page is compiled (again)
     pub limit: u32,
@@ -48,16 +50,55 @@ pub unsafe fn meta(slot: usize) -> *mut Page {
     (PAGE_META as *mut Page).add(slot)
 }
 
-/// the decoded instructions of a page: 1024 of 16 bits, 0 is not decoded
-#[inline(always)]
-pub unsafe fn ops(slot: usize) -> *mut u16 {
-    (PAGE_OPS as usize + slot * 2048) as *mut u16
+/// Where the decoded instructions of all pages are
+pub const OPS: *mut u32 = OPS_AT as *mut u32;
+/// 1024 instructions, and behind them an operation that goes on in the next page
+const PAGE_BYTES: usize = 1025 * core::mem::size_of::<Uop>();
+const _: () = assert!(SLOTS * PAGE_BYTES <= TABLES_SIZE as usize);
+/// slots below this one may have something in their tables: new memory is 0
+static mut DIRTY: usize = 0;
+
+/// The host has TABLES_SIZE bytes of zeroes at this address.
+pub unsafe fn tables(at: u32) {
+    *OPS = at;
 }
 
-/// one bit per instruction: a jump of the interpreter went here
+/// the decoded instructions of a page, 0: not decoded
+#[inline(always)]
+pub unsafe fn ops(slot: usize) -> *mut Uop {
+    (*OPS as usize + slot * PAGE_BYTES) as *mut Uop
+}
+
+/// one byte per instruction: a jump of the interpreter went here
 #[inline(always)]
 pub unsafe fn entries(slot: usize) -> *mut u8 {
-    (PAGE_ENTRIES as usize + slot * 128) as *mut u8
+    (PAGE_ENTRIES as usize + slot * 1024) as *mut u8
+}
+
+static mut NOWHERE: [u8; 1024] = [0; 1024];
+
+/// Where the interpreter marks the targets of jumps. They count only once the page was hot
+/// (`PAGE_SEEN`): before, the marks go to a place that nothing reads, which is always in the
+/// cache of the processor.
+pub unsafe fn marks(slot: usize) -> *mut u8 {
+    if (*meta(slot)).flags & (PAGE_SEEN | PAGE_JIT) != 0 || crate::jit::FORCE {
+        entries(slot)
+    } else {
+        &raw mut NOWHERE as *mut u8
+    }
+}
+
+/// the slot of the page that an operation is in
+#[inline(always)]
+pub unsafe fn slot_of(p: *const Uop) -> usize {
+    (p as usize - *OPS as usize) / PAGE_BYTES
+}
+
+/// What ran in the page is forgotten.
+pub unsafe fn forget(slot: usize) {
+    core::ptr::write_bytes(ops(slot) as *mut u8, 0, PAGE_BYTES);
+    (*ops(slot).add(1024)).kind = hot::k::Next;
+    core::ptr::write_bytes(entries(slot), 0, 1024);
 }
 
 #[inline(always)]
@@ -177,9 +218,17 @@ unsafe fn get_slow(page: u32) -> usize {
     insert(page, s);
     #[cfg(feature = "prof")]
     crate::prof::reuse(s, (*meta(s)).flags & PAGE_JIT != 0);
-    *meta(s) = Page { key: page + 1, hot: 0, limit: (crate::jit::THRESHOLD / 2).max(1), flags: 0 };
-    core::ptr::write_bytes(ops(s), 0, 1024);
-    core::ptr::write_bytes(entries(s), 0, 128);
+    *meta(s) = Page { key: page + 1, hot: 0, limit: (crate::jit::threshold() / 2).max(1), flags: 0 };
+    if s < DIRTY {
+        forget(s);
+    } else {
+        DIRTY = s + 1;
+        // New memory: it costs a page fault when it is read, and another one when it is written
+        // after that.
+        (ops(s) as *mut u8).write_volatile(0);
+        (ops(s) as *mut u8).add(PAGE_BYTES / 2).write_volatile(0);
+        (*ops(s).add(1024)).kind = hot::k::Next;
+    }
     #[cfg(feature = "smp")]
     crate::smp::page_in(page);
     s
@@ -203,8 +252,8 @@ pub unsafe fn ran_on(base: u32, page: u32, start: u32, end: u32) -> bool {
             }
             let lo = (start.max(page) - page) as usize >> 2;
             let hi = ((end.min(page + 4096) - page) as usize + 3) >> 2;
-            let ops = (at(PAGE_OPS) as usize + (s - 1) * 2048) as *const u16;
-            return (lo..hi).any(|i| ops.add(i).read_volatile() != 0);
+            let ops = ((at(OPS_AT) as *const u32).read_volatile() as usize + (s - 1) * PAGE_BYTES) as *const Uop;
+            return (lo..hi).any(|i| (&raw const (*ops.add(i)).kind).read_volatile() != hot::k::Fresh);
         }
         h = (h + 1) & (HT_SIZE - 1);
     }
@@ -226,7 +275,7 @@ pub unsafe fn changed(start: u32, end: u32) {
         // in the program (V8) fills its pages function by function and says so each time.
         let lo = (start.max(page) - page) as usize >> 2;
         let hi = ((end.min(page.wrapping_add(4096)).wrapping_sub(page)) as usize + 3) >> 2;
-        let ran = |s: usize| crate::jit::FORCE || (lo..hi.min(1024)).any(|i| *ops(s).add(i) != 0);
+        let ran = |s: usize| crate::jit::FORCE || (lo..hi.min(1024)).any(|i| (*ops(s).add(i)).kind != hot::k::Fresh);
         CHANGES[0] += 1;
         if let Some(s) = find(page) {
             if (*meta(s)).flags & PAGE_INL != 0 {
@@ -239,10 +288,9 @@ pub unsafe fn changed(start: u32, end: u32) {
             if (*meta(s)).flags & PAGE_JIT != 0 {
                 crate::mmu::renew();
             }
-            core::ptr::write_bytes(ops(s), 0, 1024);
-            core::ptr::write_bytes(entries(s), 0, 128);
+            forget(s);
             (*meta(s)).hot = 0;
-            (*meta(s)).limit = (crate::jit::THRESHOLD / 2).max(1);
+            (*meta(s)).limit = (crate::jit::threshold() / 2).max(1);
             (*meta(s)).flags = 0;
         }
         page = page.wrapping_add(4096);

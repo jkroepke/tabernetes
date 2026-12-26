@@ -8,10 +8,11 @@ emulator is in it.
 
 ## How it works
 
-- **An interpreter first.** Every instruction is decoded and run by `src/interp.rs`. It is the
-  reference, and it runs what the JIT does not compile.
-- **A JIT for hot code.** After 30000 jumps into a page of code, `src/jit.rs` compiles the blocks
-  of that page that ran into one Wasm module. The browser compiles the module, and from then on
+- **An interpreter first.** `src/hot.rs` decodes an instruction once, into an operation of 8 bytes
+  with its operands ready to use, and runs up to four of them in one step. What is rare runs in
+  `src/interp.rs`, which has a function for every instruction and is the reference.
+- **A JIT for hot code.** Once the interpreter ran some 100,000 instructions of a page of code,
+  `src/jit.rs` compiles the blocks of that page that ran into one Wasm module. The browser compiles the module, and from then on
   the code of the page runs as Wasm. Small functions are compiled into the place of their call,
   and a module calls the module of the next page itself.
 - **Memory through a TLB.** The kernel owns the page tables, the CPU walks them and keeps what it
