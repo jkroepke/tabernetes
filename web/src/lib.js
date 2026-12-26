@@ -11,6 +11,7 @@ import { joinNodes } from "./join.js";
 import { proxyBuiltins } from "./proxy.js";
 import { proxyHost } from "./proxyhost.js";
 import { framesURL, opener } from "./open.js";
+import { isolatedWorkers } from "./isolated.js";
 import { clusterFetch } from "./fetch.js";
 import { vncBuiltins } from "./vnc.js";
 import { connectCluster } from "./tabs.js";
@@ -122,7 +123,7 @@ export function start(element, options, url, size = 0) {
       status: status && nodes,
       cluster,
       // join --here: a node in this tab
-      vm: pods.vm && { ...pods.vm, kernelURL: url("vmNodeKernel") },
+      vm: pods.vm && { ...pods.vm, kernelURL: url("vmNodeKernel"), isolated: host && isolatedWorkers(host) },
       registry: options.registry || undefined,
     });
     const t = await startTerminal(element, {

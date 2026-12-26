@@ -3,7 +3,8 @@
 // firstpod.cjs): dist/ of a build, a page with the terminal, and a stand-in for the registry
 // mirror (Docker Hub with CORS headers).
 //
-//   /                  the page; /?old: as in a browser without JavaScript Promise Integration
+//   /                  the page; /?old: as in a browser without JavaScript Promise Integration,
+//                      /?noframe: its policy forbids frames (web/src/isolated.js)
 //   /npm               the page with the npm package (open.cjs), if NPM has one
 //   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
 //                      and not asked again (REFRESH=1: tags are)
@@ -48,10 +49,11 @@ fs.mkdirSync(cache, { recursive: true });
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm", ".css": "text/css", ".json": "application/json" };
 const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
 
-// ?old: a browser without JSPI, ?phone: one whose main pointer is a finger
+// ?old: a browser without JSPI, ?phone: one whose main pointer is a finger, ?noframe: no frames
 const page = (query) => `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+${query.has("noframe") ? '<meta http-equiv="Content-Security-Policy" content="frame-src \'none\'">' : ""}
 <title>tabernetes</title>
 <body style="margin:0;background:#000">
 <div id="tabernetes" style="height:95vh"

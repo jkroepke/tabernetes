@@ -84,12 +84,15 @@ async function pullImage(image, policy, fetching, { later, anyPlatform } = {}) {
 // 162) that froze it for good in some first pods: new Worker() in a worker
 // waits until the main thread has registered the debugger of the
 // new worker, on the condition variable on which the new worker waits for
-// its events, and the wake-up can go to the wrong one.
+// its events, and the wake-up can go to the wrong one. In the isolated frame of a tab
+// (isolated.js) it does: nobody there would answer, and only Chrome has such frames.
 const helpers = new Map(); // id -> what helper returned
 let helperSeq = 0;
+let alone = false; // in such a frame
 function helper(role) {
   const { port1, port2 } = new MessageChannel();
   const id = ++helperSeq;
+  let own = null;
   const w = {
     onmessage: null,
     onerror: null,
@@ -98,12 +101,17 @@ function helper(role) {
     terminate() {
       helpers.delete(id);
       port1.close();
-      toTab({ type: "helperEnd", id });
+      if (own) own.terminate();
+      else toTab({ type: "helperEnd", id });
     },
   };
   port1.onmessage = (e) => w.onmessage?.(e);
   helpers.set(id, w);
-  toTab({ type: "helper", role, id, port: port2 }, [port2]);
+  if (alone) {
+    own = new Worker(self.location.href, { name: role });
+    own.onerror = (e) => { e.preventDefault(); helperFailed(id); };
+    own.postMessage({ type: role, port: port2 }, [port2]);
+  } else toTab({ type: "helper", role, id, port: port2 }, [port2]);
   return w;
 }
 
@@ -127,8 +135,9 @@ let initFile = null; // the program, fetched once per worker
 // The tab compiled the kernel and the CPU (postStart in vm.js); without its
 // Modules the worker loads the files.
 async function modulesOf(m) {
+  const load = (url) => WebAssembly.compileStreaming(fetch(url)).catch(() => fetchBytes(url));
   initFile ??= fetchBytes(m.initURL);
-  const [init, kernel, cpu] = await Promise.all([initFile, m.kernelModule || fetchBytes(m.kernelURL), m.cpuModule || fetchBytes(m.cpuURL)]);
+  const [init, kernel, cpu] = await Promise.all([initFile, m.kernelModule || load(m.kernelURL), m.cpuModule || (m.cpuURL && load(m.cpuURL))]);
   return { init, kernel, cpu };
 }
 
@@ -746,6 +755,7 @@ function drain() {
 self.onmessage = ({ data: m }) => {
   if (m.type === "port") {
     direct = m.port;
+    alone = !!m.alone;
     direct.onmessage = ({ data }) => {
       if (held.length || data.after) { held.push(data); drain(); } else receive(data.m);
     };

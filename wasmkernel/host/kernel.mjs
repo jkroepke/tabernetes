@@ -42,10 +42,11 @@ const DEAD = { dead: true };
  *   (system call 244); that kernel ends then (done resolves with "snapshot")
  * @param {object} [o.snapshot] start from it instead of a boot: the system call returns 1.
  *   It fits the vmlinux and the memory size that made it; cmdline and initrd are in it.
- * @param {object} [o.smp] more CPUs, for a kernel with CONFIG_SMP: the memory is a shared one, so the
- *   page (or its frame) must be cross-origin isolated
- * @param {Array<BufferSource | WebAssembly.Module>} o.smp.cpus the module of the CPU for each of them
- *   (a64-cpu-smp1.wasm and up); o.cpu is a64-cpu-smp0.wasm then
+ * @param {object} [o.smp] for a kernel with CONFIG_SMP: its memory is a shared one, and o.cpu is
+ *   a64-cpu-smp0.wasm
+ * @param {Array<BufferSource | WebAssembly.Module>} o.smp.cpus the module of the CPU for each CPU behind the
+ *   first (a64-cpu-smp1.wasm and up). With more than none, the page (or its frame) must be
+ *   cross-origin isolated
  * @param {() => Worker} o.smp.worker makes a worker that runs kernelworker.mjs
  * @param {Array<Function>} [o.devices] each is called with {memory, raise(irq), defer(fn)} and
  *   returns the imports of its driver (module "host"); see tabfs.mjs, net.mjs, podline.mjs. defer:
@@ -54,7 +55,7 @@ const DEAD = { dead: true };
 export async function boot(o) {
   // Behind the RAM of the kernel: the decoded instructions of each CPU, and the compiled code that
   // several CPUs share. Only what a CPU uses of them takes memory.
-  const cpus = 1 + (o.smp?.cpus.length ?? 0), tables = CPU_TABLES * (cpus + (o.smp ? 1 : 0));
+  const cpus = 1 + (o.smp?.cpus.length ?? 0), several = cpus > 1, tables = CPU_TABLES * (several ? cpus + 1 : 1);
   let ramPages = Math.min(Math.ceil(Math.max(o.memory, o.reserve ?? 0) / PAGE), 65536 - tables), memory;
   while (!memory) {
     try {
@@ -119,7 +120,7 @@ export async function boot(o) {
     jit.table = cpu.__indirect_function_table;
     if (!cpu.a64_tables) throw new Error("a64-cpu.wasm is of an older version than the page (from the cache of the browser?)");
     cpu.a64_tables(tablesOf(0));
-    cpu.a64_shared?.(tablesOf(cpus));
+    if (several) cpu.a64_shared(tablesOf(cpus));
   }
   else {
     // enough for a boot up to the first user program
@@ -145,7 +146,7 @@ export async function boot(o) {
   const never = () => new Promise(() => {});
   const raise = (irq) => {
     if (halted) return;
-    if (o.smp) Atomics.or(u32, irqPending >> 2, 1 << irq);
+    if (several) Atomics.or(u32, irqPending >> 2, 1 << irq);
     else u32[irqPending >> 2] |= 1 << irq;
     if (wake) { const w = wake; wake = null; w(); }
   };
@@ -226,7 +227,7 @@ export async function boot(o) {
       stats.idles++;
       if (halted) return never();
       if (later.length) runLater();
-      if (o.smp) {
+      if (several) {
         host.serve();
         if (Atomics.load(i32, irqPending >> 2)) return undefined;
         watch();
@@ -235,7 +236,7 @@ export async function boot(o) {
       }
       // short waits: one turn of the event loop, timers of the host are too coarse
       if (ms >= 0 && ms < 2) {
-        if (o.smp) Atomics.wait(i32, irqPending >> 2, 0, Math.min(ms, NAP));
+        if (several) Atomics.wait(i32, irqPending >> 2, 0, Math.min(ms, NAP));
         return nextTurn();
       }
       return new Promise((resolve) => {
@@ -270,7 +271,7 @@ export async function boot(o) {
   const cpuWorkers = [];
   const importNames = WebAssembly.Module.imports(kernelModule).filter((i) => i.module === "host").map((i) => i.name);
   let callFlag = 0, boxes;
-  if (o.smp) {
+  if (several) {
     boxes = new SharedArrayBuffer(4096);
     // The worker goes on, and first asks for the time until it knows how far its clock is off.
     host.cpu_start = (n) => {

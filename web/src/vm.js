@@ -125,14 +125,48 @@ export function takeWorker(url) {
   return p.worker;
 }
 
+// nodeWorker is the worker of a node (vmnode.js). Its workers must be able to
+// share memory, for more than one CPU: a page that is not isolated has them in a
+// frame that is (isolated.js). Without one, the node has one CPU. The
+// messages wait in the port until its worker is there.
+function nodeWorker(url, isolated) {
+  const { port1, port2 } = new MessageChannel();
+  let end = null, ended = false;
+  const w = {
+    onmessage: null,
+    onerror: null,
+    postMessage: (m, transfer = []) => port1.postMessage({ m }, transfer),
+    terminate() {
+      ended = true;
+      port1.close();
+      end?.();
+    },
+  };
+  const failed = (e) => w.onerror?.({ message: e.message, filename: e.filename, lineno: e.lineno, colno: e.colno, preventDefault() {} });
+  port1.onmessage = ({ data }) => w.onmessage?.({ data: data.m });
+  void (async () => {
+    end = crossOriginIsolated ? null : await isolated?.(url, port2, failed);
+    if (!end && !ended) {
+      const worker = podWorker(url);
+      worker.onerror = (e) => { e.preventDefault(); failed(e); };
+      worker.postMessage({ type: "port", port: port2 }, [port2]);
+      end = () => worker.terminate();
+    }
+    if (ended) end?.();
+  })();
+  return w;
+}
+
 // spawn starts the worker. In the shared worker it is a worker of the tab
 // (bridge.js), since a shared worker cannot start workers.
 // node: the VM of a node (vmnode.js), with a kernel of its own: neither the
 // prepared worker of the first pod nor a spare one is for it.
-export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, initURL, registry, spawn, node }) {
+// isolated: what isolatedWorkers returned (isolated.js).
+export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, initURL, registry, spawn, node, isolated }) {
   const abs = (u) => new URL(u, location.href).href;
-  const files = { kernelURL: abs(kernelURL), cpuURL: abs(cpuURL), initURL: abs(initURL) };
-  const newWorker = () => (spawn ? spawn(abs(workerURL), true) : (node ? podWorker : takeWorker)(abs(workerURL)));
+  // the kernel of a node brings its CPUs
+  const files = { kernelURL: abs(kernelURL), cpuURL: node ? undefined : abs(cpuURL), initURL: abs(initURL) };
+  const newWorker = () => (spawn ? spawn(abs(workerURL), true) : node ? nodeWorker(abs(workerURL), isolated) : takeWorker(abs(workerURL)));
   // A spare worker boots the VM of the next pod ahead of time (vmworker.js
   // "warm"): it is made 2 s after a pod of this tab has started, and the
   // next pod takes it. That saves the start of the worker and the boot of
@@ -213,7 +247,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
       };
       // With spawn, the tab adds the Modules when it passes the message on.
       // Without, this is the tab: what follows waits for the start message.
-      let order = spawn ? Promise.resolve(worker.postMessage(start)) : postStart(worker, start);
+      // A node is one of a kind: its worker compiles its kernel itself.
+      let order = spawn || node ? Promise.resolve(worker.postMessage(start)) : postStart(worker, start);
       const send = (m, transfer = []) => { order = order.then(() => worker.postMessage(m, transfer)); };
       // A TCP connection: write(data), end() sends a FIN, close() ends it,
       // read(n) tells that n bytes of onData are read (for a connection with

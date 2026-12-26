@@ -2,10 +2,13 @@
 // join --here on the real page (page.mjs with OUTSIDE_PORT=80), as check.cjs does it for the
 // pods: two tabs with a real node each, pods on both, Services, cluster DNS and the VXLAN of
 // flannel between them. Takes about two minutes and 6 GB of memory. Needs playwright (NODE_PATH).
+// The first node has a CPU per core of this machine, at most 4. The page of the second one
+// forbids the frame that this needs, so it has one.
 //
 //   node node.cjs [URL of page.mjs]
 //
 // The node image must have the agent of this tree (node/agent/vm.go).
+const os = require("node:os");
 const { openTab } = require("./tab.cjs");
 
 const url = process.argv[2] ?? "http://127.0.0.1:8079";
@@ -21,7 +24,7 @@ const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
   const tab = await openTab({ url });
   try {
     const second = await tab.context.newPage();
-    await second.goto(url);
+    await second.goto(`${url}/?noframe`);
     await second.waitForFunction(() => typeof globalThis.tabernetesTerminal?.capture === "function", null, { timeout: 60000 });
     await tab.type("join --here\r");
     const shown = await tab.shows((t) => /is Ready after|ended:|join: /.test(t), 120000).catch((e) => e.message);
@@ -29,6 +32,8 @@ const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
     await second.evaluate(() => globalThis.tabernetesTerminal.term.paste("join --here\r"));
     let r = await tab.until("kubectl wait --for=condition=Ready node/node-1 node/node-2 --timeout=1s", (x) => !x.code, 120000);
     check("a second node in another tab", r.ok, r.out);
+    r = await tab.sh("kubectl get nodes node-1 node-2 -o jsonpath='{.items[*].status.capacity.cpu}'");
+    check("the CPUs of both", r.out.trim() === `${process.env.FIREFOX ? 1 : Math.min(os.availableParallelism(), 4)} 1`, r.out);
 
     for (const n of [1, 2]) {
       await tab.sh(`kubectl run p${n} --image busybox ${on(n)} -- sh -c 'mkdir /w; echo hello-${n} > /w/index.html; dd if=/dev/urandom of=/w/f bs=1M count=8; httpd -f -p 80 -h /w'`);

@@ -11,10 +11,13 @@
 import { mirrorEndpoint, mirrorsOf } from "../../wasmkernel/api/images.mjs";
 import { vmAPI } from "./vm.js";
 
-// The files that containerd unpacks are in the memory of the VM (overlayfs
-// needs extended attributes, and tabfs has none), the preloaded images of
-// kube-proxy, flannel and CoreDNS among them.
-const MEMORY = 3000 * 2 ** 20;
+// As much as a WebAssembly memory can have: the kernel takes it only when the node
+// needs it. The files that containerd unpacks are in there (overlayfs needs
+// extended attributes, and tabfs has none), the preloaded images of kube-proxy,
+// flannel and CoreDNS among them.
+const MEMORY = 4 * 2 ** 30;
+// Where the browser allows it (isolated.js) and the machine has them. The kernel is
+// built for so many.
 const CPUS = 4;
 const KUBELET = 10250;
 
@@ -56,7 +59,7 @@ export function nodeVM({ vm, image, registry, info, token, onChannel, log, pulle
 
   const handle = vmAPI({ ...vm, registry, node: true }).start({
     node: true, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(mirrorsOf(registry)).map(([domain, m]) => [domain, mirrorEndpoint(m)])),
-    hostname: info.name, ip: info.ip, gateway: "10.0.0.1", memory: MEMORY, cpus: Number(globalThis.tabernetesNodeCPUs ?? CPUS),
+    hostname: info.name, ip: info.ip, gateway: "10.0.0.1", memory: MEMORY, cpus: CPUS,
     resolvConf: "nameserver 10.0.0.1\n",
     hosts: `127.0.0.1\tlocalhost\n${info.ip}\t${info.name}\n`,
     containers: [{ name: "node", image, args: [token], console: true, pullPolicy: "IfNotPresent" }],
