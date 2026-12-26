@@ -1871,6 +1871,21 @@ them stays the same. The nginx pod (two series, 6 and 14 runs each): first 209 -
 second 192 -> 221 and 200 -> 189 ms, CPU 3.04 -> 3.15 and 3.50 -> 3.48 s: noise. a64-cpu.wasm 375 ->
 443 KB, 102 -> 120 KB with gzip.
 
+The same on an M4 (Chrome 159, medians of 5 runs of each build in turns, nginx 20):
+
+| pod | time, ms | CPU of all processes, s |
+| --- | --- | --- |
+| nginx, first / second pod | 82 / 73 -> 82 / 74 | 2.20 -> 2.21 |
+| NumPy | 12994 -> 2786 | 17.07 -> 6.44 |
+| Pillow | 9013 -> 6272 | 13.24 -> 10.42 |
+| Java | 2079 -> 1597 | 6.05 -> 5.65 |
+| Node.js | 2159 -> 1879 | 5.32 -> 5.09 |
+
+Matrix product of doubles 156 -> 2.4 ms, sort of doubles 165 -> 18, WebP encode 369 -> 78, `Math.floor` over a Java
+array 490 -> 162. `import numpy` (1.67 s), PNG, and JSON and zlib of Node.js stay the same. Two loops of Java looked
+7-8 % slower (`axpy` 150 -> 161, strings 158 -> 171 ms), less than their runs differ. The loops of `ops.mjs` are 17 to 309
+times as fast (3 runs), FMLA, which had code before, is the same.
+
 - **Values that need the soft float.** A NaN, an infinity or a flag is still the work of the interpreter. Two
   ways there: `settle_finite` leaves the module (a bail), `settle` calls the interpreter's function in
   place. V8 keeps no value in a register over a call, even one that never happens: with calls everywhere, the
