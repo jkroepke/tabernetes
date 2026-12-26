@@ -825,6 +825,13 @@ Headless Chromium, 4 cloud cores, a new browser per run, medians, before -> afte
 | MySQL, first start and a load of 65,000 rows (CPU) | 5 | 48.7 s (62.0) | 47.5 s (58.5), noise |
 | nginx, first / later pods (CPU) | 30 | 282 / 258 ms (2.92 s) | 281 / 257 ms (2.91 s) |
 
+The same on an M4 (Chrome 159, 5 runs, nginx 12, PostgreSQL 6): CRC32X 410 -> 1777 MB/s, three
+streams 1047 -> 3262, CRC32B 240 -> 375, Go CRC32 / CRC32C 412 / 398 -> 1889 / 1636, gunzip / gzip
+199 / 107 -> 331 / 139, Java 373 / 395 -> 1817 / 1675 MB/s; PostgreSQL 4644 -> 4415 ms (CPU 8.87 ->
+8.65 s); nginx 84 / 75 -> 83 / 75 ms. A C loop with one table and without these instructions got
+378 -> 365 MB/s there, slower in all five runs, for no reason that we know; the one with eight
+tables stayed the same (1439 -> 1440).
+
 - Not reporting CRC32 (the way of SHA1) would have been faster than the old code, but not than the
   new one: Go 553 MB/s, Java 398 and 517 MB/s.
 - The larger tables alone, still behind the old call: Go 743 and 612 MB/s. A call that gets the
