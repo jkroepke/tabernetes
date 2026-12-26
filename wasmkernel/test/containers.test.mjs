@@ -330,7 +330,7 @@ test("the CPU and the memory that each container uses", { skip, timeout: 60000 }
 const disk = async (pod, ...volumes) => Object.fromEntries((await ask(pod, { disk: volumes })).out.trim().split("\n").map((l) => l.replace(/^vol (\d+) (.*)$/, "$2 $1").split(" ")).map(([k, n]) => [k, Number(n)]));
 
 test("what a pod wrote, for its ephemeral-storage limit", { skip, timeout: 60000 }, async (t) => {
-  const files = { ".tabernetes/v/a/.keep": "", ".tabernetes/v/b/.keep": "", ".tabernetes/v/conf/x": "0123456789" };
+  const files = { "opt/image": "x".repeat(20000), ".tabernetes/v/a/.keep": "", ".tabernetes/v/b/.keep": "", ".tabernetes/v/conf/x": "0123456789" };
   const mounts = ["a", "b"].map((v) => ({ src: `/.tabernetes/v/${v}`, dst: `/${v}` }));
   const write = "head -c 5000000 /dev/zero > /big; mkdir -p /a/d; head -c 70000 /dev/zero > /a/d/x; ln -s /big /a/link; head -c 100 /dev/zero > /b/y";
   // the size of a root file system is in pages
@@ -345,7 +345,7 @@ test("what a pod wrote, for its ephemeral-storage limit", { skip, timeout: 60000
   await exec(alone, 0, "sh", "-c", write);
   await wrote(alone, { 0: 5000000, a: 70004, b: 100 });
   // files of the image that are gone do not count
-  await exec(alone, 0, "rm", "/big", "/bin/busybox");
+  await exec(alone, 0, "rm", "/big", "/opt/image");
   assert.equal((await disk(alone, "a", "b"))[0], 0);
   // several containers, each with a root of its own
   const pod = await start(t, [{ args: SLEEP, mounts }, { args: SLEEP, mounts }], {}, { files });
