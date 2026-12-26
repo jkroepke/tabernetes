@@ -437,6 +437,30 @@ static void bails(void)
   hex("bails", bl_loop(5000, 1 / zero));
 }
 
+// The flags at a fault. A module leaves a load whose page is not there to the interpreter,
+// which reports the fault. The module keeps the flags in a local and writes them to the state
+// before such a load when a later instruction of the module, or anything outside of it, may
+// read them (fl_live: the cset). Flags that the module itself writes again first (fl_dead: the
+// subs) are not written, so the state that the kernel saves at the fault has older ones.
+// The load reads the second page while x0 >= 4096 and the first, untouched one after that.
+u64 fl_live(u64 n, u8 *p);
+u64 fl_dead(u64 n, u8 *p);
+__asm__(".pushsection .text.flags,\"ax\"\n.balign 4096\n"
+  ".globl fl_live\nfl_live:\n mov x6, #0\n"
+  "1: lsr x5, x0, #12\n lsl x5, x5, #12\n cmp x6, x6\n ldr x2, [x1, x5]\n cset x3, eq\n"
+  " add x6, x6, x2\n add x6, x6, x3\n subs x0, x0, #1\n b.ne 1b\n mov x0, x6\n ret\n"
+  ".balign 4096\n"
+  ".globl fl_dead\nfl_dead:\n mov x6, #0\n"
+  "1: lsr x5, x0, #12\n lsl x5, x5, #12\n cmp x6, x6\n ldr x2, [x1, x5]\n"
+  " add x6, x6, x2\n subs x0, x0, #1\n b.ne 1b\n mov x0, x6\n ret\n"
+  ".balign 4096\n.popsection\n");
+static void flags(int live)
+{
+  u8 *m = map(2 * 4096, 3);
+  m[4096] = 7;
+  hex("flags", live ? fl_live(4096 + 3000, m) : fl_dead(4096 + 3000, m));
+}
+
 int main(int argc, char **argv)
 {
   const char *m = argc > 1 ? argv[1] : "hello";
@@ -452,6 +476,7 @@ int main(int argc, char **argv)
   else if (eq(m, "leaf")) leaf();
   else if (eq(m, "gens")) gens();
   else if (eq(m, "bails")) bails();
+  else if (eq(m, "flags")) flags(n != 0);
   else if (eq(m, "mix")) mix(n);
   else if (eq(m, "fp")) fp();
   else if (eq(m, "work")) hex("work", work(n));

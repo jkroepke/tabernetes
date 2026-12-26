@@ -29,7 +29,9 @@ pub const TLB_MASK: usize = TLB_SIZE - 1;
 
 /// The entry of a page: the low bits of its number. The kernel puts the stack, the heap and
 /// the mappings of a process at random pages, so they rarely share entries; a hash of the
-/// number costs a multiplication at every access of a module.
+/// number costs a multiplication at every access of a module. The heaps of the threads of
+/// glibc do share entries (aligned to 64 MiB, the reach of the index), but folding the upper
+/// bits in (a shift and an xor) made pods up to 6 % slower: AGENTS.md, eleventh session.
 #[inline(always)]
 pub fn tlb_index(vpage: u64) -> usize {
     vpage as usize & TLB_MASK

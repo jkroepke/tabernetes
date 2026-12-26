@@ -6,7 +6,7 @@ import path from "node:path";
 import assert from "node:assert";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { loadCPU, Kernel, runProgram, EV } from "./a64user.mjs";
+import { loadCPU, Kernel, runProgram, EV, REGS } from "./a64user.mjs";
 
 const dir = import.meta.dirname;
 const wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm");
@@ -111,6 +111,38 @@ test("the cells of the JIT start again after 65535 states, and the modules still
   }
   assert.match(out[0], /^gens=[0-9a-f]{16}\n$/);
   assert.equal(out[1], out[0]); assert.equal(out[2], out[0]);
+});
+
+test("the flags that the kernel sees at a fault in a module", async () => {
+  const LDR = 0xf8656822;  // ldr x2, [x1, x5]
+  for (const live of [1, 0]) {
+    const runs = [];
+    for (const opts of [{ jit: false }, { threshold: 20 }]) {
+      const { k, cpu } = await boot(opts);
+      const task = k.exec(elf, ["prog", "flags", String(live)]), space = task.space, fault = space.fault.bind(space), seen = [];
+      let inside = false;
+      space.fault = (va, access) => {
+        if (!inside) {
+          inside = true;
+          const insn = k.copyIn(space, k.pc(task), 4);
+          if (insn && new DataView(insn.buffer).getUint32(0, true) === LDR) seen.push(cpu.dv.getUint32(task.regs + REGS.pstate, true) >>> 28);
+          inside = false;
+        }
+        return fault(va, access);
+      };
+      k.out = "";
+      assert.equal(k.run(task), "exit");
+      // the page was missing once, and with the JIT the module ran the loop and left it there
+      assert.equal(seen.length, 1);
+      if (opts.threshold) assert(cpu.x.a64_jit_stat(3) >= 1 && cpu.x.a64_jit_stat(4) >= 1, `${cpu.x.a64_jit_stat(3)} calls, ${cpu.x.a64_jit_stat(4)} bails`);
+      runs.push({ out: k.out, nzcv: seen[0] });
+    }
+    assert.equal(runs[0].out, `flags=${h(3001 * 7 + (live ? 7096 : 0))}\n`);
+    assert.equal(runs[1].out, runs[0].out);
+    assert.equal(runs[0].nzcv, 6);  // cmp x6, x6: Z and C
+    // flags that the module writes again before anything reads them are not stored before the load
+    if (live) assert.equal(runs[1].nzcv, 6);
+  }
 });
 
 test("a module that leaves the middle of a block to the interpreter is entered again at the next entry", async () => {
