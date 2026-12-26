@@ -169,6 +169,64 @@ createCluster(element, {
 page has a Content Security Policy, its `connect-src` needs both hosts,
 without the login.
 
+## Start a pod before its whole image is there
+
+A first visitor waits for the download of the image, and most programs read only
+a small part of it to start. With an index service next to the mirror, the pod
+starts as soon as the first parts are there, and the rest follows in the
+background. The images stay as they are: the service reads a layer of the mirror
+once and writes down where its files are and from where it can be unpacked.
+
+The first pull of a layer works as before and makes the service create the index,
+which takes a few seconds. The next visitors use it. The index has about 2 to 7 %
+of the size of the layer. The service never deletes one, so clear its volume if it
+gets too large.
+
+It works in Chrome and Edge. Firefox and Safari pull whole layers, as does every
+browser when the service has no index or does not answer.
+
+Add the service to `compose.yaml`, and the volume `docker-io-index` to `volumes`:
+
+```yaml
+  docker-io-index:
+    build: https://github.com/jkroepke/tabernetes.git#main:indexer
+    restart: unless-stopped
+    command: ["-upstream", "http://docker-io:5000"]
+    volumes:
+      - docker-io-index:/index
+    labels:
+      traefik.enable: "true"
+      # The longer rule wins over the one of the mirror.
+      traefik.http.routers.docker-io-index.rule: >-
+        Host(`docker-io.${MIRROR_DOMAIN}`) && PathRegexp(`^/v2/.+/index/sha256:`) && Header(`Origin`, `${PAGE_ORIGIN}`)
+        && (Method(`OPTIONS`) || ((Method(`GET`) || Method(`HEAD`))
+        && Header(`Sec-Fetch-Mode`, `cors`) && Header(`Sec-Fetch-Dest`, `empty`)))
+      traefik.http.routers.docker-io-index.priority: "1000"
+      traefik.http.routers.docker-io-index.entrypoints: websecure
+      traefik.http.routers.docker-io-index.tls.certresolver: letsencrypt
+      traefik.http.routers.docker-io-index.middlewares: mirror-cors,mirror-auth,mirror-ratelimit
+      traefik.http.services.docker-io-index.loadbalancer.server.port: "5001"
+```
+
+A pod then makes many small requests, more than 80 for a large image. Raise
+`mirror-ratelimit` for that, for example to an average of 200 and a burst of 400.
+The mirror must allow the header `Range`, as the example above does.
+
+In the page, the mirror becomes an object with the URL of the service as `parts`:
+
+```js
+registry: {
+  "docker.io": {
+    url: "https://tabernetes:<password>@docker-io.mirror.example.com",
+    parts: "https://docker-io.mirror.example.com",
+  },
+},
+```
+
+The service gets the same login as the mirror. The page checks the digest of a
+layer once all of it is there. Until then, a pod runs on data that only TLS
+protects, so use a service that you trust as much as the mirror.
+
 ## What the checks are good for
 
 An open mirror is a free proxy for everybody, on your traffic and your limit

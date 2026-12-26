@@ -192,6 +192,10 @@ registry: {
 },
 ```
 
+A mirror can also be an object, `{ url, headers, parts }`. `parts` is the URL of
+an index service: in Chrome, a pod then starts before its whole image is there.
+See [Registry Mirrors](https://github.com/jkroepke/tabernetes/wiki/Registry-Mirrors).
+
 An image of another registry without a mirror comes from there directly,
 which works only if it sends CORS headers and needs no login. A mirror may
 have a login, `https://user:password@hub-mirror.example.com` (Basic auth). It

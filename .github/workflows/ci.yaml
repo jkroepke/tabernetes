@@ -68,6 +68,9 @@ jobs:
         if: steps.cache-wasm.outputs.cache-hit != 'true'
         run: mise run test
 
+      - name: Tests of the indexer
+        run: mise run test-indexer
+
       - name: Web tests
         run: npm --prefix web test
 

@@ -67,6 +67,8 @@ See `git help commit`:
 * `web/`: the terminal, the workers and the page side of Tabernetes.
 * `wasmkernel/`: what runs a pod: the build of the kernel, the AArch64 CPU,
   the devices in JavaScript, `init`, the runtime API and their tests.
+* `indexer/`: the index service next to a registry mirror, for pods that start
+  before their whole image is there.
 * `node/`: the Docker node image and its agent.
 * `docs/`: the pages of the [wiki](https://github.com/jkroepke/tabernetes/wiki),
   published on every push to `main`.

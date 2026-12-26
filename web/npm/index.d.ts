@@ -35,6 +35,15 @@ export type Builtin = (
   },
 ) => void | number | Promise<void | number>;
 
+/** A pull-through mirror of a registry. */
+export interface RegistryMirror {
+  url: string;
+  /** Sent with every request to the mirror and the index service. */
+  headers?: Record<string, string>;
+  /** The URL of the index service next to the mirror (`indexer/` of the repository). */
+  parts?: string;
+}
+
 export interface ClusterOptions {
   /**
    * The URL of the directory with the assets of the package
@@ -55,10 +64,12 @@ export interface ClusterOptions {
    * A mirror may have a login, `https://user:password@host` (Basic auth). It
    * is no secret: everyone who can open the page can read it. The mirror must
    * then allow the header `Authorization` by name, `*` does not cover it.
+   * A mirror with an index service (`parts`) starts pods before their whole
+   * image is there, in Chromium.
    * Docker nodes (`join`) pull as usual; `join --here` (a real node in the tab)
    * needs a mirror for the registry of `nodeImage`, which is `ghcr.io`.
    */
-  registry?: string | Record<string, string>;
+  registry?: string | Record<string, string | RegistryMirror>;
   /** An element for the status line: the nodes, the forwarded ports and the load balancers. */
   status?: HTMLElement;
   /** The host name of the prompt. Default: tabernetes. */

@@ -604,6 +604,39 @@ that name.
   -> `started` +40-80 ms, more threads at once on 4 cores); a faster tar
   parser (not needed). A separate writer thread per layer could save
   ~150 ms more, but only on links over ~900 Mbit/s.
+- **A pod starts with parts of its image** (`indexer/`, `wasmkernel/api/parts.mjs`,
+  2026-12-26): off unless the mirror in `registry` has `parts`, the URL of an
+  index service. A first visitor waited for the download (nginx: 62 MB, 10 s at
+  50 Mbit/s), and a start reads a small part of it. Images stay unmodified, and
+  the index is made from the layer at its first pull, so nobody maintains
+  profiles.
+  - The index has the tar without the data of its files, and a place every 256
+    KiB from which the gzip file unpacks: `DecompressionStream` gets the 32 KiB
+    before the place as a small deflate stream (the prelude), the bytes of a
+    range request and an empty last block. 2-7 % of the layer.
+  - One loader worker per pod fetches what a read of tabfs waits for (the kernel
+    could already wait for a read), plus one part ahead, and the rest once
+    nobody asked for 100 ms. It ends with its pod, and the next pod with the
+    layer goes on. The pages share the file by `readwrite-unsafe` handles, which only
+    Chromium has: Firefox pulls whole layers, as without the index.
+  - The digest of the whole tar is checked at the end (`rootfs.diff_ids`), so a
+    pod runs on unchecked data until then. If it is wrong, the layer is not
+    kept, and the next pull takes the whole one.
+  - A `registry:3` answers a range request with the whole layer (200) while the
+    layer is not in its cache, and keeps it only if somebody reads it to the
+    end: then the loader does that.
+  - Headless Chromium, 4 cloud cores, 50 Mbit/s and 30 ms, first visit, 5
+    alternating rounds, medians, `kubectl run` until the program is up (CPU of
+    all processes until then): nginx 10.5 -> 3.7 s (4.2 -> 2.8), httpd 7.9 ->
+    2.7 (3.6 -> 2.2), Node.js 14.0 -> 7.3 (11.2 -> 7.1), Python 11.1 -> 8.4
+    (13.4 -> 12.9), Java 19.1 -> 4.8 (13.0 -> 4.9), Redis 10.1 -> 5.9 s (7.6 ->
+    5.4). The whole image of nginx is there after 11.3 instead of 10.5 s, for 5.4
+    instead of 4.2 s of CPU. On an unlimited link nginx does not start sooner
+    (1034 against 1058 ms, 2 rounds), and a second pod right behind it took
+    371 instead of 231 ms.
+  - No gain beyond the noise: places every 64 or 128 KiB, none or two parts
+    ahead, a read-ahead that grows.
+  - Test: `wasmkernel/test/browser/parts.cjs`, with the indexer.
 - **Pod network** (2026-11-15): the other end of the network card of a pod is
   a TCP/IP stack in JavaScript (`wasmkernel/host/tcpip.mjs`, made from the
   fetch adapter of v86; its link loses nothing, so it has no

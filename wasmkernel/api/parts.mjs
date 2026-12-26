@@ -1,0 +1,437 @@
+// Layers that a pod uses while they are still on their way: the pod starts with the names of all
+// files, gets the parts of the layer that it reads first, and the rest comes in the background.
+//
+// It needs an index of the layer next to the registry mirror (indexer/), made from the layer
+// itself: the tar without the data of its files, and places in the gzip file from which the
+// browser can unpack. Without the index, or in a browser that does not let two workers open a
+// file (all but Chromium), the pull waits for the whole layer.
+//
+// Two sides:
+//   - the loader (class Loader) runs in a worker of its own, one per pod and image. For each layer
+//     it waits for the lock of the unpacking, so one loader in all tabs works on a layer. It writes
+//     the parts into <digest>.tar, whose size is right from the start. <digest>.parts keeps the
+//     index and <digest>.have a byte per part, so the next loader goes on where this one ended.
+//   - the reader (partBlob) is the blob of the layer for tabfs, in the worker of the pod. It reads
+//     the same file, and asks for what is missing.
+// They talk over a BroadcastChannel per layer, because the reader does not know which loader has
+// the lock: {need: [first, end]} from a reader, {hello} for a new one, and from the loader
+// {state}, {have: [first, end]}, {done} and {none}: the layer has no index.
+//
+// No Node.js API in here.
+import { indexBytes, indexFile, openData, TarIndex, unpackLock } from "./layers.mjs";
+import { SHA256 } from "./sha256.mjs";
+
+/** Smaller layers come as a whole: the index would take as long. */
+export const PARTS_MIN = 1 << 20;
+// Parts behind the ones that a program reads, which come with them.
+const AHEAD = 1;
+// The background waits until nothing was asked for this long (ms), and then takes more parts at
+// once for as long as nobody asks.
+const QUIET = 100, MOST = 16;
+const VERSION = 1; // of the index
+// A tar up to this size is read into memory for its digest (#digest).
+const SUBTLE_HASH_MAX = 128 << 20;
+
+/** Whether this browser can load a layer in parts: Chromium. */
+export const partsSupported = async (dir) => {
+  if (!navigator.locks || typeof BroadcastChannel === "undefined") return false;
+  try {
+    // a browser that does not know the mode ignores it, and the second handle fails
+    const name = `test-${crypto.randomUUID()}`, f = await dir.getFileHandle(name, { create: true });
+    const a = await f.createSyncAccessHandle({ mode: "readwrite-unsafe" });
+    try {
+      (await f.createSyncAccessHandle({ mode: "readwrite-unsafe" })).close();
+      return true;
+    } finally {
+      a.close();
+      await dir.removeEntry(name);
+    }
+  } catch {
+    return false;
+  }
+};
+
+// the mirror or the way to it, not the data
+class LinkError extends Error {}
+const link = (e) => { throw new LinkError(e?.message || String(e)); };
+
+const channelOf = (store, digest) => new BroadcastChannel(`${store}-parts-${digest}`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const fileName = (digest) => digest.replace(":", "-");
+
+// the last i with outs[i] <= at
+function partAt(outs, at) {
+  let lo = 0, hi = outs.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (outs[mid] <= at) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+
+/**
+ * The reader of a layer. It resolves once a loader has the index: {index, blob} as the store
+ * returns them for a layer that is there, or null when the layer has no index or came as a whole.
+ * @param {object} store of layers.mjs, in OPFS
+ * @param {string} digest
+ */
+export async function partBlob(store, digest) {
+  const channel = channelOf(store.name, digest);
+  let outs, have = null, handle = null;
+  let waiting = [];
+  const handleOf = async () => (await store.dir.getFileHandle(fileName(digest) + ".tar"));
+  const missing = (offset, length) => {
+    const end = partAt(outs, offset + length - 1) + 1;
+    let first = partAt(outs, offset);
+    while (first < end && have[first]) first++;
+    return first < end ? [first, end] : null;
+  };
+  const blob = {
+    has: (offset, length) => handle !== null && !missing(offset, length),
+    readInto: (offset, dest) => handle.read(dest, { at: offset }),
+    async read(offset, length) {
+      while (have && missing(offset, length)) {
+        const range = missing(offset, length);
+        await new Promise((resolve) => { waiting.push({ range, resolve }); channel.postMessage({ need: range }); });
+      }
+      const dest = new Uint8Array(length);
+      if (handle) handle.read(dest, { at: offset });
+      else dest.set(await whole.read(offset, length));
+      return dest;
+    },
+  };
+  let whole = null; // the layer as openData opens it, once it is complete
+  // The file is complete. The handles that can write keep the others from a read-only one, so all
+  // pods let go of theirs, and one that is faster reads the file as a Blob for a moment.
+  const finish = async () => {
+    const file = await handleOf();
+    whole = await openData(await file.getFile());
+    handle.close();
+    handle = null;
+    have = null;
+    channel.close();
+    for (const w of waiting.splice(0)) w.resolve();
+    for (let ms = 20; ms < 20000; ms *= 3) {
+      await sleep(ms);
+      const data = await openData(file);
+      if (!data.readInto) continue;
+      blob.readInto = data.readInto;
+      blob.has = () => true;
+      return;
+    }
+  };
+  const answer = Promise.withResolvers();
+  channel.onmessage = async ({ data: m }) => {
+    if (m.none || (m.done && !have)) {
+      channel.close();
+      answer.resolve(null);
+    } else if (m.state) {
+      const first = !have;
+      ({ outs, have } = m.state);
+      if (first) {
+        try {
+          handle = await (await handleOf()).createSyncAccessHandle({ mode: "readwrite-unsafe" });
+          answer.resolve({ index: indexBytes(m.state.index), blob });
+        } catch (e) {
+          answer.reject(e);
+        }
+      }
+      // what the loader before did not bring
+      for (const w of waiting) channel.postMessage({ need: w.range });
+    } else if (m.have && have) {
+      have.fill(1, m.have[0], m.have[1]);
+      waiting = waiting.filter((w) => {
+        for (let i = w.range[0]; i < w.range[1]; i++) if (!have[i]) return true;
+        w.resolve();
+        return false;
+      });
+    } else if (m.done) {
+      finish().catch((e) => console.error("the layer cannot be opened:", e));
+    }
+  };
+  channel.postMessage({ hello: true });
+  return answer.promise;
+}
+
+/**
+ * The loader of the layers of an image.
+ */
+export class Loader {
+  /**
+   * @param {object} store of layers.mjs, in OPFS
+   * @param {(kind: "blobs" | "index", path: string, range?: string, signal?: AbortSignal) => Promise<Response>} get asks the mirror
+   */
+  constructor(store, get) {
+    this.store = store;
+    this.get = get;
+    this.layers = []; // that this loader has the lock of
+    this.asked = 0; // when a reader wanted something last
+    this.running = 0; // requests for readers
+    this.background = 0;
+    this.size = 1; // parts of the next request of the background
+    this.timer = 0;
+  }
+
+  /**
+   * Loads a layer. It resolves when all of it is there (true), or with false when there is no index.
+   * @param {string} digest of the blob
+   * @param {Promise<string>} diffID the digest of the tar, from the config of the image
+   */
+  load(digest, diffID) {
+    return navigator.locks.request(unpackLock(this.store.name, digest), async () => {
+      const channel = channelOf(this.store.name, digest);
+      const layer = { digest, channel, handle: null };
+      try {
+        if (await this.store.index(digest)) { channel.postMessage({ done: true }); return true; }
+        if (!await this.#open(layer)) { channel.postMessage({ none: true }); return false; }
+        const state = () => channel.postMessage({ state: { outs: layer.outs, have: layer.have, index: layer.index } });
+        channel.onmessage = ({ data: m }) => {
+          if (m.hello) state();
+          else if (m.need) this.#need(layer, m.need);
+        };
+        this.layers.push(layer);
+        state();
+        this.#pump();
+        await layer.complete.promise;
+        this.layers.splice(this.layers.indexOf(layer), 1);
+        await this.#finish(layer, await diffID);
+        return true;
+      } finally {
+        layer.handle?.close();
+        layer.marks?.close();
+        // the message must leave before the lock: the next loader answers for itself
+        channel.close();
+      }
+    });
+  }
+
+  async #open(layer) {
+    const { dir } = this.store, name = fileName(layer.digest);
+    const kept = await dir.getFileHandle(name + ".parts").then((f) => f.getFile()).catch(() => null);
+    if (kept?.size === 0) return false; // it was wrong (#finish)
+    let head = kept;
+    if (!head) {
+      const r = await this.get("index", layer.digest).catch(() => null);
+      if (!r?.ok) { void r?.body?.cancel(); return false; }
+      head = await r.blob();
+    }
+    const bytes = new Uint8Array(await new Response(head.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+    const line = bytes.indexOf(10), { version, size, places } = JSON.parse(new TextDecoder().decode(bytes.subarray(0, line)));
+    if (version !== VERSION) return false;
+    const names = new TarIndex({ data: false });
+    names.push(bytes.subarray(line + 1));
+    layer.index = indexFile({ entries: names.entries, size });
+    layer.size = size;
+    layer.places = places.map(([out, start, end, prelude, preludeSize, skip, tail, tailSize]) => ({ out, start, end, prelude, preludeSize, skip, tail, tailSize }));
+    layer.outs = Float64Array.from(layer.places, (p) => p.out);
+    const parts = places.length - 1;
+    layer.have = new Uint8Array(parts);
+    layer.asked = new Uint8Array(parts); // on the way
+    layer.complete = Promise.withResolvers();
+    layer.handle = await (await dir.getFileHandle(name + ".tar", { create: true })).createSyncAccessHandle({ mode: "readwrite-unsafe" });
+    layer.marks = await (await dir.getFileHandle(name + ".have", { create: true })).createSyncAccessHandle();
+    if (kept && layer.handle.getSize() === size) layer.marks.read(layer.have, { at: 0 });
+    else {
+      layer.marks.truncate(0);
+      layer.handle.truncate(size);
+      const f = await (await dir.getFileHandle(name + ".parts", { create: true })).createSyncAccessHandle();
+      f.truncate(0);
+      f.write(new Uint8Array(await head.arrayBuffer()));
+      f.close();
+    }
+    layer.left = parts - layer.have.reduce((n, x) => n + x, 0);
+    if (!layer.left) layer.complete.resolve();
+    return true;
+  }
+
+  // A reader needs the parts from first to end.
+  #need(layer, [first, end]) {
+    this.asked = performance.now();
+    this.size = 1;
+    if (layer.whole) return; // it comes
+    const last = Math.min(end + AHEAD, layer.have.length);
+    for (let a = first; a < last;) {
+      if (layer.have[a] || layer.asked[a]) { a++; continue; }
+      let b = a + 1;
+      while (b < last && !layer.have[b] && !layer.asked[b]) b++;
+      this.running++;
+      void this.#fetch(layer, a, b).finally(() => { this.running--; this.#pump(); });
+      a = b;
+    }
+  }
+
+  // The background: the missing parts in their order, one request after the other at first.
+  #pump() {
+    if (this.timer) return;
+    const quiet = this.asked + QUIET - performance.now();
+    if (quiet > 0) {
+      this.timer = setTimeout(() => { this.timer = 0; this.#pump(); }, quiet);
+      return;
+    }
+    if (this.running) return; // calls again
+    while (this.background < (this.size < MOST ? 1 : 3)) {
+      const next = this.#next();
+      if (!next) return;
+      this.background++;
+      const { size } = this;
+      void this.#fetch(...next).then(() => { if (this.size === size) this.size = Math.min(MOST, size * 2); })
+        .finally(() => { this.background--; this.#pump(); });
+    }
+  }
+
+  #next() {
+    for (const layer of this.layers) {
+      if (layer.whole) continue;
+      const free = (i) => i < layer.have.length && !layer.have[i] && !layer.asked[i];
+      for (let a = 0; a < layer.have.length; a++) {
+        if (!free(a)) continue;
+        let b = a + 1;
+        while (b - a < this.size && free(b)) b++;
+        return [layer, a, b];
+      }
+    }
+    return null;
+  }
+
+  // Gets the parts from first to end, and tries again until they are there: for a program in the
+  // pod, a broken connection is a slow disk. When a part does not unpack, the index is wrong: then
+  // the layer comes from its start, which needs none.
+  async #fetch(layer, first, end) {
+    layer.asked.fill(1, first, end);
+    let bad = 0;
+    for (let wait = 500; ; wait = Math.min(wait * 2, 15000)) {
+      try {
+        if (bad < 3) while (first < end && layer.have[first]) first++;
+        if (first < end) await this.#unpack(layer, first, end, (n) => (first = n));
+        return;
+      } catch (e) {
+        console.warn(`${layer.digest}: ${e?.message || e}, trying again`);
+        if (!(e instanceof LinkError) && ++bad === 3) { first = 0; end = layer.have.length; }
+        await sleep(wait);
+      }
+    }
+  }
+
+  async #unpack(layer, first, end, got) {
+    const { digest, places } = layer, a = places[first], b = places[end];
+    const range = async (kind, path, from, to) => {
+      const r = await this.get(kind, path, `bytes=${from}-${to - 1}`).catch(link);
+      if (r.status !== 206 && !(r.status === 200 && kind === "blobs")) { void r.body?.cancel(); throw new LinkError(`${r.url}: ${r.status} instead of a part`); }
+      return r;
+    };
+    const [prelude, blob] = await Promise.all([
+      a.preludeSize ? range("index", `${digest}/preludes`, a.prelude, a.prelude + a.preludeSize).then((r) => r.arrayBuffer().catch(link)) : null,
+      range("blobs", digest, a.start, b.end),
+    ]);
+    if (blob.status === 206) return this.#write(layer, first, end, blob.body, prelude, got);
+    // A registry:3 that does not have the layer in its cache (anymore) ignores the range, and keeps
+    // the layer only if somebody reads all of it.
+    if (layer.whole) { void blob.body.cancel(); throw new LinkError("the mirror sends the whole layer"); }
+    layer.whole = true;
+    try {
+      let skip = places[0].start, left = places.at(-1).end - skip;
+      const body = blob.body.pipeThrough(new TransformStream({
+        transform(bytes, c) {
+          const data = bytes.subarray(skip).subarray(0, left);
+          skip -= Math.min(skip, bytes.length);
+          left -= data.length;
+          if (data.length) c.enqueue(data);
+        },
+      }));
+      await this.#write(layer, 0, places.length - 1, body, null, got);
+    } finally {
+      layer.whole = false;
+    }
+  }
+
+  // Unpacks the bytes of the parts from first to end into the tar.
+  async #write(layer, first, end, stream, prelude, got) {
+    const { places, handle } = layer, a = places[first], b = places[end];
+    const ds = new DecompressionStream("deflate-raw"), w = ds.writable.getWriter(), body = stream.getReader();
+    const feed = (async () => {
+      try {
+        if (prelude) await w.write(new Uint8Array(prelude));
+        for (;;) {
+          const { done, value } = await body.read().catch(link);
+          if (done) break;
+          await w.write(value);
+        }
+        if (b.tailSize) await w.write(Uint8Array.of(b.tail & 255, b.tail >> 8 & 255, b.tail >> 16 & 255).subarray(0, b.tailSize));
+        await w.close();
+      } catch (e) {
+        void body.cancel().catch(() => {});
+        await w.abort(e).catch(() => {});
+        throw e;
+      }
+    })();
+    feed.catch(() => {});
+    let at = a.out - a.skip, part = first;
+    const out = ds.readable.getReader();
+    for (;;) {
+      const { done, value } = await out.read();
+      if (done) break;
+      const bytes = at < a.out ? value.subarray(Math.min(a.out - at, value.length)) : value;
+      at += value.length;
+      if (bytes.length && handle.write(bytes, { at: at - bytes.length }) !== bytes.length) throw new Error("no space left on device");
+      let n = part;
+      while (n < end && places[n + 1].out <= at) n++;
+      if (n > part) { this.#have(layer, part, n); got(part = n); }
+    }
+    await feed;
+    if (at !== b.out) throw new Error(`the parts ${first} to ${end} have ${at - a.out} instead of ${b.out - a.out} bytes`);
+  }
+
+  #have(layer, first, end) {
+    for (let i = first; i < end; i++) if (!layer.have[i]) { layer.have[i] = 1; layer.left--; }
+    layer.marks.write(layer.have.subarray(first, end), { at: first });
+    layer.channel.postMessage({ have: [first, end] });
+    if (!layer.left) layer.complete.resolve();
+  }
+
+  // The digest of the whole tar, one layer at a time: crypto.subtle is native and runs on another
+  // thread, but it wants all bytes at once. each gets the bytes in their order.
+  #digest({ handle, size }, each) {
+    const run = async () => {
+      if (size <= SUBTLE_HASH_MAX) {
+        const all = new Uint8Array(size);
+        handle.read(all, { at: 0 });
+        each(all);
+        return "sha256:" + [...new Uint8Array(await crypto.subtle.digest("SHA-256", all))].map((x) => x.toString(16).padStart(2, "0")).join("");
+      }
+      const hash = new SHA256(), buf = new Uint8Array(1 << 20);
+      for (let at = 0; at < size; at += buf.length) {
+        const bytes = buf.subarray(0, handle.read(buf, { at }));
+        hash.update(bytes);
+        each(bytes);
+        await sleep(0); // the other layers
+      }
+      return "sha256:" + hash.hex();
+    };
+    return (this.hashing = (this.hashing ?? Promise.resolve()).then(run));
+  }
+
+  // Checks the whole tar and makes a layer of the store of it. What stays does not depend on the
+  // index of the mirror: the names come from the tar now.
+  async #finish(layer, diffID) {
+    const { dir } = this.store, name = fileName(layer.digest), names = new TarIndex();
+    const got = await this.#digest(layer, (bytes) => names.push(bytes)), good = got === diffID;
+    if (good) {
+      const f = await (await dir.getFileHandle(name + ".tabfs", { create: true })).createSyncAccessHandle();
+      f.truncate(0);
+      f.write(indexFile({ entries: names.entries, size: layer.size }));
+      f.close();
+      await dir.removeEntry(`${name}.parts`);
+    } else {
+      // The pods that run with it go on. An empty index: the next pull takes the whole layer.
+      const f = await (await dir.getFileHandle(name + ".parts")).createSyncAccessHandle();
+      f.truncate(0);
+      f.close();
+      console.error(`the layer ${layer.digest} unpacks to ${got} instead of ${diffID}`);
+    }
+    layer.handle.close();
+    layer.marks.close();
+    layer.handle = layer.marks = null;
+    await dir.removeEntry(`${name}.have`);
+    if (good) layer.channel.postMessage({ done: true });
+  }
+}

@@ -14,6 +14,8 @@
 // OPFS: <directory>/layers/<digest>.tar and <digest>.tabfs. The index is
 // written last: a layer without one was not unpacked to the end.
 // <digest>.used is touched whenever a pod starts with the layer.
+// <digest>.parts and <digest>.have belong to a layer that is there in parts
+// (parts.mjs).
 // <digest>.forgotten marks a layer that the embedder wanted to delete while a
 // pod still ran with it.
 //
@@ -55,7 +57,7 @@ export const unpackLock = (name, digest) => `${name}-layer-${digest}`;
 // <store>/layers, file the name of the files without extension.
 export async function removeLayer(store, dir, file) {
   const rm = async () => {
-    for (const ext of ["json", "tar", "used", "forgotten", "tabfs"]) await dir.removeEntry(`${file}.${ext}`).catch(() => {});
+    for (const ext of ["json", "tar", "used", "forgotten", "parts", "have", "tabfs"]) await dir.removeEntry(`${file}.${ext}`).catch(() => {});
     return true;
   };
   if (!navigator.locks) return rm();
@@ -68,7 +70,7 @@ export async function removeLayer(store, dir, file) {
 // format, and the size of the tar it belongs to.
 const MAGIC = 0x31584254, VERSION = 2, HEAD = 16; // "TBX1"
 
-function indexFile({ entries, size }) {
+export function indexFile({ entries, size }) {
   const index = layerIndex(entries);
   const b = new Uint8Array(HEAD + index.length), v = new DataView(b.buffer);
   v.setUint32(0, MAGIC, true);
@@ -82,7 +84,7 @@ const valid = (head, tarSize) => head.byteLength === HEAD && head.getUint32(0, t
   head.getUint32(4, true) === VERSION && head.getFloat64(8, true) === tarSize;
 
 // in memory: for a browser that cannot read the file straight into the kernel
-const indexBytes = (b) => ({ size: b.length - HEAD, into: (dest) => dest.set(b.subarray(HEAD, HEAD + dest.length)) });
+export const indexBytes = (b) => ({ size: b.length - HEAD, into: (dest) => dest.set(b.subarray(HEAD, HEAD + dest.length)) });
 
 const syncHandles = () => typeof FileSystemFileHandle !== "undefined" && "createSyncAccessHandle" in FileSystemFileHandle.prototype;
 
@@ -174,7 +176,12 @@ function pax(b) {
 // TarIndex reads a tar as it streams by and lists its entries:
 // [path, type, permissions, uid, gid, mtime, size, offset of the data, link].
 export class TarIndex {
-  constructor() {
+  /**
+   * @param {object} [o]
+   * @param {boolean} [o.data] false: what comes is a tar without the data of its files
+   */
+  constructor({ data = true } = {}) {
+    this.data = data;
     this.pos = 0;
     this.hdr = new Uint8Array(512);
     this.hlen = 0;
@@ -254,6 +261,7 @@ export class TarIndex {
     const gid = a.gid ? +a.gid : oct(h, 116, 8);
     const mtime = Math.floor(a.mtime ? +a.mtime : oct(h, 136, 12));
     this.entries.push([name, type, oct(h, 100, 8) & 0o7777, uid, gid, mtime, size, this.pos, type === "1" || type === "2" ? link : ""]);
+    if (!this.data) { this.pos += this.skip; this.skip = 0; }
   }
 }
 
@@ -478,12 +486,12 @@ class OPFSStore {
       const layers = new Map(); // file name -> {size, used, forgotten, index}
       const get = (n) => layers.get(n) || layers.set(n, { size: 0, used: 0, forgotten: false, index: false }).get(n);
       for await (const [name, h] of this.dir.entries()) {
-        const m = name.match(/^(.+)\.(tar|tabfs|json|used|forgotten)$/);
+        const m = name.match(/^(.+)\.(tar|tabfs|have|json|used|forgotten)$/);
         if (!m || h.kind !== "file") continue;
         const f = await h.getFile();
         const l = get(m[1]);
         if (m[2] === "tar") l.size = f.size;
-        if (m[2] === "tabfs") l.index = true;
+        if (m[2] === "tabfs" || m[2] === "have") l.index = true;
         if (m[2] === "forgotten") l.forgotten = true;
         else l.used = Math.max(l.used, f.lastModified);
       }
