@@ -2678,6 +2678,12 @@ static int setup_pod(void) {
   if (!staged && mount_dev_proc_sys() < 0) return -1;
   console = open("/dev/console", O_WRONLY | O_CLOEXEC);
   if (console < 0) return fail("open /dev/console: %s", errtext(errno));
+  // The log has what the container wrote: a line must not end with \r\n.
+  struct termios t;
+  if (tcgetattr(console, &t) == 0) {
+    t.c_oflag &= ~OPOST;
+    tcsetattr(console, TCSANOW, &t);
+  }
   dup2(console, 1);
   dup2(console, 2);
   if (!staged && load_config("/.tabernetes/config.json") < 0) return -1;

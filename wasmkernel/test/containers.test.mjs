@@ -223,6 +223,14 @@ test("groups, capabilities, no new privileges, a read-only root", { skip, timeou
   assert.match((await exec(pod, 0, "touch", "/tmp/x")).out, /Read-only file system/);
 });
 
+test("the console has what the container wrote, a tty makes \\r\\n of \\n", { skip, timeout: 60000 }, async (t) => {
+  for (const [tty, want] of [[false, "one\n\ttwo\r\nend\n"], [true, "one\r\n\ttwo\r\r\nend\r\n"]]) {
+    const pod = await start(t, [{ args: ["sh", "-c", "printf 'one\\n\\ttwo\\r\\nend\\n'; exec sleep 1000"], tty }]);
+    await until(() => pod.console().includes("end\n") || pod.console().includes("end\r\n"), pod.console);
+    assert.equal(pod.console().replace(/^\[ .*\n/gm, ""), want); // without the messages of the kernel
+  }
+});
+
 test("the termination log comes with the exit, one for each container and run", { skip, timeout: 60000 }, async (t) => {
   const terminationLog = "/dev/termination-log";
   const args = (text) => ["sh", "-c", `cat ${terminationLog}; ls -l ${terminationLog}; [ -e /again ] || printf '${text}' > ${terminationLog}; touch /again; exit 4`];
