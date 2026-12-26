@@ -47,7 +47,7 @@ same pull request.
   and enters the loop again. A single step runs the same code with a table of kinds that
   has Stop for every other instruction. Faults are precise: nothing is written before the
   last check of an instruction.
-- **JIT** (`src/jit.rs`): after 30000 jumps into a page (4 times more after every compile)
+- **JIT** (`src/jit.rs`): after 30000 jumps into a page (twice as many after every compile)
   the page becomes one Wasm module with one function `f(regs, index, left) -> left`: a
   `br_table` over its blocks, then the blocks in the order of the page. The number of the
   block that an instruction starts comes out of a map in memory, a byte per instruction
@@ -69,7 +69,15 @@ same pull request.
   operands and its kind in locals and the condition is compiled from them (`b.lt` after
   `cmp` is one signed compare). Where a block ends and something may still read the flags
   (known from the code of the page), the kind and the operands go to `FLAGS` in memory,
-  and whoever needs the four bits builds them. A jump to a later block of the page is a
+  and whoever needs the four bits builds them. The same before an instruction that may
+  leave to the interpreter (a load, a store, a helper): the flags are stored only when
+  something may read them later, and everything outside the module counts as a reader. So
+  at a fault of a load between two instructions that set the flags (`cmp`, `ldr`, `cmp`),
+  the state that the kernel saves has the flags of an earlier instruction, with the
+  interpreter it has those of the first `cmp`. The program cannot tell after it resumes;
+  a signal handler that reads PSTATE from its context, ptrace and a core dump can. In every
+  release since v1.30.0, on purpose: storing them before every access is the cost that
+  this saves. `test/run.test.mjs` has both cases. A jump to a later block of the page is a
   `br`, only a jump back goes through the `br_table`. A memory access is the one compare
   of the TLB and a load; the loads and stores of a block through one base register with
   constant offsets (the register pairs of a function entry) are checked once, as one
@@ -211,7 +219,8 @@ Tried and dropped:
 
 - Forgetting after a quarter of the jumps instead of half: no better than half.
 - The first recompile of a page sooner (at the same count, or twice instead of 4 times
-  the count): within the noise for all five workloads.
+  the count): within the noise for all five workloads then. Twice is the rule since the
+  eleventh session: it pays for PostgreSQL on the M4.
 - The counters of `run_modules` (budget, pending) in locals of its loop: glibc 1121
   against 1128, CPU 1979 against 2044: noise, and less to gain since modules chain.
 - The threshold again with the smaller modules, 15000 / 30000 / 50000 jumps: nginx first
@@ -1061,9 +1070,10 @@ What the research asked to count first, and what came out:
 
 ## A review from outside, branch hints, pairs, globals (2026-12-25, eleventh session)
 
-Joe sent a review of the CPU by another model (six points) and asked for branch hints,
-multi-value and registers in mutable globals. One change came out of it, the rest is
-measured and not kept.
+Joe sent three reviews of the CPU by another model (18 points) and asked for branch hints,
+multi-value, registers in mutable globals and `wasm-opt`. Four changes came out of it (the
+cells that start again, what follows a bail, the wait of a page before its next compile,
+more tries for a block map); the rest is counted or measured and not kept.
 
 Times in this section are from Joe's M4 (Apple M4, 4 + 6 cores, the real Chrome
 159.0.8154.113 in headless mode with a profile on disk for every visit, the bench page with
@@ -1140,9 +1150,179 @@ varies from 83 to 100 ms in every row.
   (1.05 against 2.16 ns), and slower with the call too. An imported global is a pointer
   that V8 loads first, memory has its base in a register. Not built.
 
-The second point of this list is the only one with code. The patches and the tools of the
-others (the profile for branch hints, the benchmark of the globals) are not in the
-repository.
+The patches and the tools of the points without code (the profile for branch hints, the
+benchmark of the globals, the counters of the next two sections) are not in the repository.
+
+### The second review: counted first
+
+Six more points of the same reviewer, each shown with a constructed case. Before any of them
+was built, a build with counters ran nginx to its first answer, the shell script, the
+imports of Python, `node -e`, a Java hello, and the first start of PostgreSQL and of MySQL
+(Node.js on the cloud machine; these are counts, not times):
+
+| | nginx | script | Python | Node.js | Java | PostgreSQL | MySQL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| instructions | - | 3.0G | 1.5G | 0.15G | 0.7G | 2.7G | 19.4G |
+| modules | 28 | 46 | 189 | 104 | 401 | 593 | 947 |
+| calls of modules | 0.15M | 0.54M | 3.5M | 0.8M | 6.2M | 11.2M | 28.1M |
+| fills of the code TLB | 6.7k | 0.5k | 14k | 31k | 78k | 260k | 453k |
+| of them, the page that the entry lost last | 2.5k | 0 | 12k | 26k | 73k | 230k | 386k |
+| `find_helper` finds a module | 3k | 144k | 1.06M | 96k | 1.88M | 1.13M | 7.55M |
+| `find_helper` finds none | 143k | 507k | 2.92M | 767k | 3.63M | 9.67M | 23.0M |
+| of them, the page has no module | 139k | 297k | 2.0M | 582k | 3.0M | 5.1M | 9.7M |
+| flushes of more than 64 pages | 3 | 0 | 13 | 28 | 1 | 27 | 219 |
+| modules in the cell group of another one | 0 | 0 | 16 | 3 | 50 | 118 | 290 |
+| modules without a block map | 0 | 0 | 0 | 0 | 0 | 2 | 48 |
+| BLR sites compiled | 20 | 12 | 1116 | 62 | 2176 | 612 | 2400 |
+| of them, the call cache has another site | 0 | 0 | 124 | 0 | 652 | 14 | 656 |
+
+- **A second way for the code TLB** (point 7). Most fills are for a page that the same entry
+  held just before, so a second way would catch them, but there is one fill per 5000
+  (Node.js) to 40000 instructions. If a walk of the page tables takes 0.1 us (not measured),
+  that is 0.5 % of the main thread of PostgreSQL. Not built.
+- **Lookups that fail** (point 8). The largest number in the table: most calls of modules
+  end in a `find_helper` that finds nothing (83 % in Python, 86 % in PostgreSQL, 82 % in
+  MySQL), because the page of the target has no module yet (53 % of them in PostgreSQL, 42 %
+  in MySQL, more in the small programs) or the target is no entry of the module of its page
+  (the rest: a page waits 4 times longer for its next compile after each one). The same exit
+  fails for the same target again and again (64 to 94 % of the failures). And after each of
+  them `run_modules` looks the target up once more: with chained modules that lookup found
+  a module 0 times in all seven programs. Without that second lookup (a switch of one
+  build) nothing is faster on the M4: nginx 85 -> 89 ms, Node.js 335 -> 332 ms, Python
+  1378 -> 1364 ms, the shell script 1216 -> 1215 ms, PostgreSQL 2845 -> 2809 ms, all inside
+  what the samples vary by. Not kept. What the count did give is the wait of a page before
+  its next compile, see below.
+- **Flushes of a whole address space** (point 9): 0 to 28 per program, 219 in MySQL. Nothing.
+- **Cell groups** (point 10): modules share a group by chance (1024 groups), not because
+  their pages look alike. With a group of its own for every module, the exits that a cell
+  predicts wrong go from 1.04M to 1.00M in Python and from 1.09M to 1.00M in PostgreSQL:
+  what is left are returns and other exits with several targets. Not built.
+- **Block maps** (point 11): right, for large programs. Eight tries were not enough while a
+  third of the 1024 maps was free: 48 of 947 modules of MySQL got the table over all their
+  instructions (52 of 950 in another run). With 64 tries none of 954 does. Kept: the tries
+  cost nothing, and the large tables were what the tenth session took away.
+- **The cache of BLR targets** (point 12): the index with the page mixed in
+  (`(ip >> 2) ^ (ip >> 12)`) gives other collisions, not fewer: Python 124 -> 110 sites,
+  PostgreSQL 14 -> 18, Node.js 0 -> 4, and the calls of modules do not go down. Not built.
+
+### The second run on the M4: the wait of a page, `wasm-opt`, entry marks
+
+Same method as the first run (8 visits, 12 for nginx, 6 for PostgreSQL; PostgreSQL is its
+first start until it accepts connections), first pod and CPU of all Chrome processes:
+
+| | nginx | Node.js | Python | shell script | PostgreSQL |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `main` with the change after a bail | 86 ms, 2.22 s | 337 ms, 2.57 s | 1370 ms, 4.53 s | 1214 ms, 3.38 s | 2823 ms, 6.81 s |
+| the same with switches, as it is | 85 ms | 335 ms | 1378 ms | 1216 ms | 2845 ms |
+| a page is compiled again after 2 times the jumps, not 4 (kept) | 85 ms | 334 ms | 1375 ms | 1214 ms | 2763 ms, 6.79 s |
+| after the same number of jumps | 87 ms | 340 ms | 1381 ms, 4.59 s | 1214 ms | 2718 ms, 6.85 s |
+
+- **The wait of a page after a compile.** A page was compiled again after 4 times the
+  jumps of the compile before. Half of the lookups that fail (above) are for an instruction
+  that is no entry of the module of its page yet. With twice the count PostgreSQL is 2-3 %
+  faster and its CPU the same; the other four do not move. With the same count again
+  PostgreSQL gains 1.5 % more, but Node.js is slower in every visit and Python and
+  PostgreSQL use more CPU: pages are compiled too often. Twice is kept. On the x86 machines
+  of the sessions before, the same two settings were within the noise.
+- **`wasm-opt` on the Rust build** (Binaryen 123): `-O3`, `-O4`, `-O3 --monomorphize -O3`
+  and `-O3 --optimize-added-constants --low-memory-unused` (the first 16 MiB of the memory
+  are never used, so the option is safe here). All four are within 1-2 % of the build
+  without it in all five workloads (PostgreSQL 2813 / 2806 / 2823 / 2813 ms against 2823).
+  `--fast-math` was not tried: the CPU must give the results of the hardware bit by bit.
+  The build stays without `wasm-opt`.
+- **No entry marks for direct jumps inside a page** (point 5 of the first review): 2798 ms
+  for PostgreSQL, the others the same. Not kept.
+
+### The third review: bails, counted in pods
+
+Six more points (13 to 18), about what makes a module leave to the interpreter. The reviewer
+measured with the user-mode harness of the tests; here the same programs ran as pods (Node.js
+on the cloud machine, counts only) with a build that stores the address, the sizes and the
+instruction of the last TLB check and sorts every bail by them:
+
+| | nginx | script | Python | Node.js | Java | PostgreSQL | MySQL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| calls of modules | 145k | 541k | 3.53M | 0.82M | 5.39M | 11.1M | 28.7M |
+| bails | 2.5k | 3.6k | 595k | 54k | 1.74M | 1.47M | 5.2M |
+| only the group of the access crosses a page | 0.2k | 1.5k | 560k | 32k | 39k | 1.11M | 2.12M |
+| a pair crosses a page | 37 | 91 | 4.2k | 90 | 0.7k | 9.3k | 104k |
+| a vector access crosses a page | 35 | 5 | 15k | 0.7k | 2.6k | 114k | - |
+| another access crosses a page | 2 | 1.1k | 0.1k | 0.4k | 45 | 63k | - |
+| a load misses the TLB | 1.3k | 0.1k | 8.6k | 18.5k | 1.68M | 124k | 2.0M |
+| a store misses the TLB | 0.9k | 0.9k | 6.5k | 2.3k | 11k | 56k | 822k |
+| `svc` in a module | 2.3k | 4.7k | 2.3k | 1k | 1.9k | 87k | 1.36M |
+| compiles of the same blocks again | 0 | 0 | 0 | 0 | 7 | 0 | 1 |
+| entries refused for FPCR | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+- **The harness is not a pod.** `test/a64user.mjs` puts the stack below 0x7ffff0000000 and
+  mappings below 0x7f0000000000, both multiples of 64 MiB, the reach of the data TLB: a page
+  of the stack and the page of a mapping at the same distance from the top share an entry.
+  The 1.49M bails that the review counted for the loop of the shell are that. The kernel of
+  the pods places both at random (`randomize_va_space` 2): 3.6k bails for the whole script.
+  Count in pods (`test/app.mjs`), not in the harness.
+- **Pairs across a page in the module** (point 14), **`svc` in the module** (17), **entries
+  for FPCR** (18): rare, see the table. Loop registers that are loaded for nothing (15) and
+  exits that are never taken (16) are under 0.1 % of the time by the numbers of the review
+  itself; the code that all exits of a module share is 2.1 % of its bytes (MySQL). None built.
+- **Groups that cross a page** (point 13) are real. The accesses of a block through the same
+  register share one TLB check over their span (up to 256 bytes for SP, 48 for the others),
+  and a span that crosses a page bails at the first of them, whichever access runs. That is
+  94 % of the bails of Python and 76 % of PostgreSQL, three quarters of them through SP: a
+  stack frame that lies across a page stays there for the whole loop (Python: 1562 places in
+  155 pages, the top 10 make 157k, the top 200 483k). What the limit of the SP groups does to
+  Python, 256 / 128 / 64 / 32 / none / no groups at all: bails 596k / 609k / 556k / 498k /
+  172k / 357k, accesses without a check of their own 128M / 128M / 122M / 96M / 50M / 0;
+  PostgreSQL with 256 / 64 / none: bails 1.48M / 1.49M / 0.43M, 205M / 186M / 56M accesses
+  without a check. Without SP groups the modules are 4.5 % larger, without any group 6.5 %.
+  A check that two pages lie side by side in the memory of the host does not help: they do
+  in 58k of 559k such bails of Python and 17k of 1.11M of PostgreSQL. Two bases per group
+  (three more instructions per access), a full check at every access as the way out (more
+  bytes than no groups) and a compile without the group were weighed and not built.
+
+- **Two heaps of glibc share TLB entries.** The largest number of the table is none of the
+  six points: a third of the calls of modules of the Java start end at a load whose TLB
+  entry holds another page. The index of the data TLB is the low 14 bits of the page number,
+  a reach of 64 MiB, and glibc aligns the heap of every thread (an arena of malloc) to
+  64 MiB: the same page of two arenas has one entry (2.5M misses at the pages
+  0xffffb402a000 and 0xffffd402a000). With the bits above folded in
+  (`(page ^ (page >> 14)) & mask`, a shift and an xor more in every check of a module) the
+  bails of Java go from 1.74M to 0.09M and the calls of its modules from 5.4M to 3.5M;
+  Node.js 54k -> 36k bails, MySQL 5.0M -> 4.1M (its misses are spread over many pages), the
+  others the same, and Python gets 43k more conflicts. It is slower all the same, see the
+  next run.
+
+### The third run on the M4: what bails cost
+
+The six configurations in turns, 8 visits (12 for nginx, 6 for PostgreSQL), first pod and CPU
+of all Chrome processes. New workloads: a Java hello (`eclipse-temurin:21-jre`) and the first
+start of MySQL (4 visits, `mem=768`; its visits vary from 13.9 to 17.1 s, so it decides
+nothing: 16.6 / 16.4 / 17.1 s for the first three rows).
+
+| | nginx | Node.js | Python | shell script | Java | PostgreSQL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| as before (4 times the jumps, 8 tries for a block map) | 89 ms | 338 ms | 1376 ms, 4.50 s | 1217 ms, 3.39 s | 1227 ms, 5.14 s | 2841 ms, 6.79 s |
+| 2 times the jumps, 64 tries (kept) | 91 | 334 | 1368, 4.52 | 1213, 3.39 | 1205, 5.16 | 2771, 6.78 |
+| and the folded TLB index | 90 | 339 | 1418, 4.60 | 1286, 3.45 | 1199, 5.14 | 2828, 6.88 |
+| and SP groups of at most 32 bytes | 90 | 334 | 1383, 4.56 | 1224, 3.40 | 1235, 5.23 | 2786, 6.84 |
+| and no SP groups | 88 | 335 | 1380, 4.57 | 1237, 3.41 | 1223, 5.24 | 2798, 6.91 |
+| and no groups at all | 90 | 333 | 1381, 4.57 | 1246, 3.41 | 1220, 5.28 | 2816, 6.95 |
+
+- **The wait of a page** holds: PostgreSQL 2.5 % faster with no sample of one row inside the
+  other, nothing slower, the same CPU.
+- **The folded TLB index is slower**: the shell script by 6 %, Python by 4 %, PostgreSQL by
+  2 %, each without an overlap of the samples and with more CPU, and Java, which loses 95 %
+  of its bails, gains nothing (1205 -> 1199 ms). So a bail is cheap, and two more
+  instructions between the address and the load are not: unlike the compare of the check,
+  the index is on the way to the host address of every access. Not kept. A TLB with two
+  ways or more entries would have the same shape of cost or more.
+- **Groups that cross a page stay as they are.** Without the groups of SP there are far
+  fewer bails (numbers above), and the pods are 1-3 % slower with more CPU: the checks that
+  the groups save are worth more than the bails they cause. Point 13 is closed with that.
+
+What this session says about the cost model: on the M4 a call of a module that ends in a
+bail or in a lookup that fails is too cheap to hunt (Java lost a third of its calls of
+modules and did not move); instructions on the path of every access are what counts, and V8
+compiling a page again a bit sooner pays where a program has much code (PostgreSQL).
 
 ## Numbers
 

@@ -83,7 +83,9 @@ unsafe fn block_map(leader: &[u8; 1024], n: usize) -> Option<usize> {
     let at = |s: usize| (BLOCK_MAPS as usize + s * 1024) as *mut [u8; 1024];
     for pass in 0..2 {
         let mut free = None;
-        for t in 0..8 {
+        // 64 tries: with 8, one module of 20 of a first start of MySQL found no map while a
+        // third of the maps was free
+        for t in 0..64 {
             let s = (h as usize).wrapping_add(t * 61) % MAPS;
             if MAP_KEY[s] == h && *at(s) == m {
                 return Some(s);
@@ -4738,7 +4740,9 @@ pub unsafe fn compile(slot: usize) {
     let mut next = [false; 1024];
     let mut ok = [false; 1024];
     (*pm).hot = 0;
-    (*pm).limit = (*pm).limit.saturating_mul(4);
+    // Twice the wait before the page is compiled again: most calls of modules in large
+    // programs end at an instruction that is no entry of the module of its page yet.
+    (*pm).limit = (*pm).limit.saturating_mul(2);
     for i in 0..1024 {
         dec[i] = FORCE || *ops.add(i) != 0;
     }
