@@ -139,7 +139,9 @@ same pull request.
   `a64_init()`), the module returns to `turns`.
 - **Crypto** (`src/jit_crypto.rs`): AES, PMULL, SHA1, SHA2 and SHA512 have code of their own in a
   module, see "Code for the crypto instructions".
-- **What the JIT leaves to the interpreter's code**: MRS (not of NZCV),
+- **The rest of FP and AdvSIMD that programs use** (`src/jit_simd.rs`): see "Code for the vector
+  instructions of numeric code".
+- **What the JIT leaves to the interpreter's code**: MRS (not of NZCV, FPCR and FPSR),
   MSR of FPSR and every FP and AdvSIMD instruction without code in the JIT call the
   function of the interpreter through the table (`helper`). FP in a module is the
   arithmetic of Wasm with a check that the result is finite (else bail: NaNs, infinities
@@ -167,10 +169,10 @@ Not there or different:
 - No alignment check of SP, of LDAR/STLR and of the LSE atomics; a cache instruction for
   an address that is not mapped does nothing.
 - The JIT does not compile: SVC, MSR (but FPSR), MRS of NZCV, exclusive pairs, CASP and
-  the signed and unsigned maximum and minimum of the LSE atomics, FCCMP, and structure
-  loads of AdvSIMD other than LD1 and ST1 of whole registers. FP16 arithmetic, FRINT*,
-  PMULL of bytes, the saturating and the other FP and AdvSIMD instructions without code are a call
-  of the interpreter's function (20-50 ns), which is fine for one of them in a function but not for a loop of them. A block ends before an instruction that is not compiled and the interpreter
+  the signed and unsigned maximum and minimum of the LSE atomics. FP16 arithmetic,
+  PMULL of bytes, CLZ and CLS of vectors, SUQADD and USQADD, FRECPE and FRSQRTE, shifts by a register with a
+  count per element, and the other rare FP and AdvSIMD instructions without code are a call
+  of the interpreter's function (15-150 ns), which is fine for one of them in a function but not for a loop of them. A block ends before an instruction that is not compiled and the interpreter
   runs it and what follows up to the next entry of a block, so one of them in a loop
   costs far more than itself: the busybox gzip of Alpine spent a tenth of its time around
   `ldr h`, `uqsub h` and `str h`, the string functions of glibc around LD1, CMEQ with
@@ -210,6 +212,8 @@ Not there or different:
   registers, flags and memory and have the same faults at the same places. After a change of
   `hot.rs`, `interp.rs` or `jit.rs`: `node test/fuzz.mjs --seed 1 --count 20`. `node --test` runs
   three programs.
+- `test/ops.mjs [--n 3] [--only regex] [--browser] [build ...]`: ns per instruction for each group of vector and
+  float instructions (`test/ops.S`), one column per build. For a new group, add a line there first.
 - Real hardware (Linux on an M1, 2 x 174000 cases, seeds 11 and 2024): 98.3 % the same. The
   rest is what this CPU does not have on purpose or what no compiler emits: extensions that
   HWCAP does not report (pointer authentication hints, LDAPUR/STLUR, LDLAR/STLLR, FMLAL,
@@ -1822,6 +1826,77 @@ There too the start of nginx does not change (14 runs: first pod 87 -> 83 ms, se
 - Checks: `test/difftest.mjs --class '^(aes|sha2|sha3|sha512.*|v3diff)$'` against QEMU, and
   `crypto()` of `test/fuzz.mjs` for the pairs and what stays in locals. `a64_jit_config(8, 0)` gives the
   calls back. Speed in a browser: the workload `crypto` of `../test/browser/run.cjs`.
+
+## Code for the vector instructions of numeric code (2026-12-26)
+
+After the crypto instructions: what else is a call of the interpreter's function (15-150 ns), or the
+end of a block? Counted per instruction with a build that counts them, in whole programs:
+
+| program | instructions | calls of the interpreter's function |
+| --- | --- | --- |
+| Python standard library, OpenSSL, text tools, PostgreSQL, MySQL, Redis | | below 0.05 % |
+| Node.js (numbers, JSON, buffers, zlib) | 4.1G | 0.25 %: FRINTM and FRINTP, LD3, LD4, ST2, ST4 |
+| Java, loops over arrays that C2 vectorizes | 2.2G | 1 %: FCVTL, FRINTM, SCVTF of 64 bits, FMAX |
+| Pillow (resize, JPEG, WebP, AVIF) | 12.2G | 0.5 %, and 0.3 % LD1 and ST1 of a lane, LD3, LD4 |
+| NumPy (OpenBLAS, sort, functions) | 4.8G | 6.7 %: FMLA by element, FCMGT, FMINNM, FCVTZS |
+
+A call costs as much as 50-200 other instructions, so 0.25 % is a lot. Now these have code: FP by element,
+comparisons, minimum and maximum, FABS, FNEG, FABD, FSQRT, FADDP, FRINT*, all conversions between
+floats and integers and between float sizes, FCCMP; narrowing with and without saturation, SQDMULH,
+halving and rounding arithmetic, SSHL and USHL with the same count in all elements, SABA, the dot products,
+the sums and extremes across a vector, integers in a D register, SMOV; LD1-LD4 and ST1-ST4 in every form; MRS of
+FPCR and FPSR. After it, all six programs of the list make no more than 0.15M such calls (CLZ of Pillow).
+
+`test/ops.mjs` has a loop per group (`test/ops.S`). ns per instruction, headless Chromium 159, 4 cloud
+cores, one run, before -> after:
+
+| | | | |
+| --- | --- | --- | --- |
+| FMLA by element | 107 -> 1.7 | FMUL by element | 63 -> 0.3 |
+| FCMGT, FCMGE, FCMEQ | 42 -> 0.5 | FMAXNM, FMINNM | 49 -> 0.8 |
+| FRINTM of a double | 21 -> 0.6 | FRINTM of a vector | 84 -> 0.4 |
+| FCVTZS, FCVTNS | 58 -> 0.6 | FCVTL, FCVTN | 37 -> 0.6 |
+| FCCMP | 21 -> 1.7 | XTN | 47 -> 0.2 |
+| SQXTN, SQXTUN, UQXTN | 36 -> 0.5 | SQDMULH, SQRDMULH | 111 -> 0.4 |
+| UHADD, URHADD, SHSUB | 90 -> 0.2 | SSHL, USHL, SRSHL | 102 -> 1.0 |
+| LD1, ST1 of a lane | 35 -> 1.1 | LD2, ST2 | 66 -> 1.3 |
+| LD3, ST3 | 73 -> 5.2 | LD4, ST4 | 99 -> 3.7 |
+
+Programs, same machine and browser, one run, ms: a product of two 200x200 matrices of doubles in
+NumPy 276 -> 6.6, floats 406 -> 4.1, `linalg.solve` 392 -> 18, sort of 200,000 doubles 573 -> 40, `floor` 13.5
+-> 1.7, `sin` of floats 22.5 -> 2.2; Pillow: JPEG encode 38 -> 17 and decode 67 -> 23, WebP encode 803 -> 218,
+AVIF encode 3885 -> 2621 and decode 187 -> 64, blend 22 -> 2.6; Java: `Math.floor` over an array 1290 -> 455,
+int to double 470 -> 229; Node.js: `Math.floor` and `Math.round` 380 -> 178, buffers 1569 -> 700. What does not use
+them stays the same. The nginx pod (two series, 6 and 14 runs each): first 209 -> 205 and 203 -> 218 ms,
+second 192 -> 221 and 200 -> 189 ms, CPU 3.04 -> 3.15 and 3.50 -> 3.48 s: noise. a64-cpu.wasm 375 ->
+443 KB, 102 -> 120 KB with gzip.
+
+The same on an M4 (Chrome 159, medians of 5 runs of each build in turns, nginx 20):
+
+| pod | time, ms | CPU of all processes, s |
+| --- | --- | --- |
+| nginx, first / second pod | 82 / 73 -> 82 / 74 | 2.20 -> 2.21 |
+| NumPy | 12994 -> 2786 | 17.07 -> 6.44 |
+| Pillow | 9013 -> 6272 | 13.24 -> 10.42 |
+| Java | 2079 -> 1597 | 6.05 -> 5.65 |
+| Node.js | 2159 -> 1879 | 5.32 -> 5.09 |
+
+Matrix product of doubles 156 -> 2.4 ms, sort of doubles 165 -> 18, WebP encode 369 -> 78, `Math.floor` over a Java
+array 490 -> 162. `import numpy` (1.67 s), PNG, and JSON and zlib of Node.js stay the same. Two loops of Java looked
+7-8 % slower (`axpy` 150 -> 161, strings 158 -> 171 ms), less than their runs differ. The loops of `ops.mjs` are 17 to 309
+times as fast (3 runs), FMLA, which had code before, is the same.
+
+- **Values that need the soft float.** A NaN, an infinity or a flag is still the work of the interpreter. Two
+  ways there: `settle_finite` leaves the module (a bail), `settle` calls the interpreter's function in
+  place. V8 keeps no value in a register over a call, even one that never happens: with calls everywhere, the
+  matrix product took 20-30 % longer. With bails everywhere, comparisons over an array with NaNs took 3.0
+  instead of 1.8 ms and `nanmax` 2.9 instead of 2.3 ms (Node.js, 3 runs in turns). So arithmetic bails, and comparisons, minimum and maximum, rounding and
+  conversions call: NaNs are normal data there.
+- LD3 and ST3 need two shuffles per register, the others are pairs of `interleaved`.
+- No address of a table is in the code, so a module has the same bytes on every CPU.
+- Checks: `test/difftest.mjs --jit force` against QEMU, 48 classes of FP and AdvSIMD, 1500 cases each with two seeds: no
+  difference. `chain()` of `test/fuzz.mjs` runs them in a row on the same registers.
+  `a64_jit_config(9, 0)` gives the calls back.
 
 ## Numbers
 

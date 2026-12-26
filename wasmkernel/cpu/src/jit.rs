@@ -21,6 +21,8 @@ use crate::pages::{self, PAGE_FP};
 
 #[path = "jit_crypto.rs"]
 mod crypto_code;
+#[path = "jit_simd.rs"]
+mod simd_code;
 
 /// Instructions of a page that the interpreter runs until the page is compiled, 0: `threshold`
 /// decides
@@ -58,6 +60,8 @@ pub static mut FUSED: u32 = 0;
 static mut RELAXED: bool = false;
 /// AES, SHA and PMULL as code of the module, not as calls
 pub static mut CRYPTO: bool = true;
+/// the vector instructions of `jit_simd.rs` as code of the module, not as calls
+pub static mut VECTORS: bool = true;
 /// set by a module that left at an instruction that the interpreter must run
 pub static mut BAIL: u32 = 0;
 /// A module that bails takes this off the budget that it returns: no module goes on
@@ -334,6 +338,9 @@ fn flag_use(op: Op) -> (bool, bool) {
     }
     if fam(op, Op::Csel32, Op::Csneg64).is_some() || matches!(op, Op::Bcond | Op::Fcsel) {
         return (true, false);
+    }
+    if op == Op::Fccmp {
+        return (true, true);
     }
     // MRS and MSR of NZCV are not compiled
     (false, matches!(op, Op::Fcmp))
@@ -2867,7 +2874,18 @@ impl Jit {
                     return Done::Next;
                 }
                 (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp) = save;
+                if VECTORS && self.vectors(insn) {
+                    return Done::Next;
+                }
+                (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp) = save;
                 self.helper(insn, 4, rd, true);
+                Done::Next
+            }
+            // FPCR and FPSR, as the functions of the CPU leave them in memory
+            Op::Mrs if VECTORS && insn & 0xffff_ffc0 == 0xd53b_4400 => {
+                self.regs();
+                self.mem(0x35, 2, 280 + 4 * (insn >> 5 & 1));
+                self.wz(rd, true);
                 Done::Next
             }
             // the counter, FPCR, FPSR and the ID registers, but not NZCV
@@ -2884,6 +2902,8 @@ impl Jit {
                 self.crc32(insn);
                 Done::Next
             }
+            Op::Fccmp if VECTORS => self.fccmp(insn),
+            Op::VStruct if VECTORS => self.structures(insn),
             Op::Fcmp | Op::Fcsel | Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR | Op::VPairOff | Op::VPairPost | Op::VPairPre | Op::VStruct => self.fpsimd(op, insn),
             _ => Done::Unsupported,
         }
@@ -4181,14 +4201,7 @@ impl Jit {
                 self.simd(78);
             }
             self.simd(83);
-            self.if_();
-            self.regs();
-            self.regs();
-            self.mem(0x28, 2, 284);
-            self.c32(1 << 27);
-            self.b(0x72);
-            self.mem(0x36, 2, 284);
-            self.end();
+            self.qc_if();
             self.get(VT0);
             if let Some(m) = mask {
                 self.vconst(m);
