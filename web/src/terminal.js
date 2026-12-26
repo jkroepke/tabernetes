@@ -763,7 +763,7 @@ async function joinCluster(term, cluster, opts, crash) {
     throw ended ? null : e;
   }
   // proxy.js and vnc.js reach localhost of the Go through the session.
-  globalThis.tabernetes = { proxy: joined.session.proxy, dial: joined.session.dial };
+  globalThis.tabernetes = { proxy: joined.session.proxy, serve: joined.session.serve, dial: joined.session.dial };
   if (joined.forwards?.length) globalThis.tabernetesForwards?.(joined.forwards);
   return joined;
 }

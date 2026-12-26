@@ -195,9 +195,21 @@ every port of a running `kubectl port-forward` and of a LoadBalancer Service
 the same way (`k8s/tabernetes/forwards.go`).
 
 The page of the application lives under a path of this site, not at `/`. The
-service worker sends links that start with `/` to the right place, but a page
-that builds absolute URLs from its hostname shows the difference. The proxy
-keeps the cookies itself, because a browser takes none from a service worker.
+service worker puts a small script into each page, so that most applications do
+not notice:
+
+- Links, forms, frames and workers that start with `/` or have the hostname of
+  the application stay in the application, and it gets its own address as
+  `Origin` and `Referer`.
+- A page with scripts sees the path that it would have on its own server, and
+  the address bar shows that one. F5 loads such a page again, but the reload
+  button of the browser asks this site for it and finds nothing.
+- WebSockets to the application go through the terminal tab as well, and an
+  answer that never ends (a watch, a log, server-sent events) arrives piece by
+  piece. So the web UIs of [add-ons](Add-ons#web-uis) update by themselves.
+
+The proxy keeps the cookies itself, because a browser takes none from a service
+worker.
 
 A page that embeds the terminal has the same as an API: `cluster.fetch` and
 `cluster.open` ([Embedding](Embedding#requests-and-pages-of-the-cluster)).

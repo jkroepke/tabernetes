@@ -498,6 +498,8 @@ func main() {
 
 	// proxy(port, method, path, headers, body): Promise<{status, statusText, headers, body}>, see proxy.go
 	api.Set("proxy", js.FuncOf(func(this js.Value, a []js.Value) any { return proxyJS(a) }))
+	// serve(request, port): the same for the pages of the proxy command, and their WebSockets, see proxyport.go
+	api.Set("serve", js.FuncOf(func(this js.Value, a []js.Value) any { serveJS(a[0], a[1]); return nil }))
 	// tabernetes.dial(port, onData, onClose) for the VNC viewer, see dial.go.
 	api.Set("dial", js.FuncOf(func(this js.Value, a []js.Value) any { return dialJS(a) }))
 

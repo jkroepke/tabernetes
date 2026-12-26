@@ -212,6 +212,56 @@ spec: {rules: [{host: front.example.com, http: {paths: [{path: /, pathType: Pref
   await ok("kubectl delete pod front visitor --now");
 });
 
+check("a page behind proxy: its address, a worker, a frame, a WebSocket, an answer that never ends", async () => {
+  // a router and a link, then a script that goes on to the page that watches the ConfigMaps
+  await ok(`mkdir -p www; cat > www/app.html <<'EOF'
+<!doctype html><a href="/static/next.html">next</a><script>
+const seen = location.pathname;
+history.pushState(null, "", "/static/route");
+addEventListener("load", () => { const a = document.querySelector("a"); a.search = "?" + seen + location.pathname; a.click(); });
+</script>
+EOF
+cat > www/next.html <<'EOF'
+<script>location.href = "/static/live.html" + location.search;</script>
+EOF
+echo 'fetch("/version").then((r) => postMessage("worker " + r.status));' > www/worker.js
+echo '<script>fetch("/version").then((r) => parent.postMessage("frame " + r.status));</script>' > www/frame.html
+cat > www/live.html <<'EOF'
+<!doctype html><title>live</title><pre></pre><script>
+const say = (text) => document.querySelector("pre").append(text + "\\n");
+say(location.search);
+new Worker("worker.js").onmessage = (e) => say(e.data);
+addEventListener("message", (e) => say(e.data));
+document.body.append(Object.assign(document.createElement("iframe"), { src: "frame.html" }));
+setTimeout(() => say("later " + location.pathname), 3500);
+const url = "/api/v1/namespaces/default/configmaps?watch=1";
+const show = (from, event) => say(from + " " + JSON.parse(event).object.metadata.name);
+const ws = new WebSocket("ws://" + location.host + url);
+ws.onmessage = async ({ data }) => show("socket", typeof data === "string" ? data : await data.text());
+(async () => {
+  let text = "";
+  for await (const b of (await fetch(url)).body.pipeThrough(new TextDecoderStream())) {
+    const lines = (text += b).split("\\n");
+    text = lines.pop();
+    for (const l of lines) show("stream", l);
+  }
+})();
+</script>
+EOF`);
+  await tab.type("kubectl proxy --port=8009 --www=www &\r");
+  await tab.shows((t) => t.includes("Starting to serve on 127.0.0.1:8009"));
+  const text = await tab.opens(async () => {
+    await tab.type("proxy http://localhost:8009/static/app.html\r");
+    await tab.shows((t) => /this tab is open\.\n.*\$$/.test(t));
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await ok("kubectl create configmap live");
+  }, (t) => t.includes("later"));
+  assert(text.startsWith("?/static/app.html/static/route\n") && ["worker 200", "frame 200", "socket live", "stream live"].every((t) => text.includes(t)), text.slice(0, 500));
+  assert(/later \/tabernetes-proxy\/[^/]+\/8009\/static\/live.html/.test(text), text.slice(0, 500));
+  await ok("kubectl delete configmap live; rm -r www");
+  await tab.type("kill %1\r");
+});
+
 check("the node: hostNetwork, hostPort, hostPath, a volume of the pod's own", async () => {
   const [node, ip] = (await ok("kubectl get nodes -l node-role.kubernetes.io/browser -o jsonpath='{.items[0].metadata.name} {.items[0].status.addresses[0].address}'")).trim().split(" ");
   await apply(`
