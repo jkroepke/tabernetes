@@ -21,13 +21,13 @@ pub const HWCAP_JSCVT: u64 = 1 << 13;
 pub const HWCAP_FCMA: u64 = 1 << 14;
 pub const HWCAP_LRCPC: u64 = 1 << 15;
 pub const HWCAP_ASIMDDP: u64 = 1 << 20;
+pub const HWCAP_SHA512: u64 = 1 << 21;
 pub const HWCAP_ILRCPC: u64 = 1 << 26;
 
 /// Only what is complete.
-/// SHA1 and SHA2 are implemented but not reported: an instruction of them is a call of a
-/// helper here, and the code that a program has for a CPU without them is faster in the
-/// modules (OpenSSL: SHA-1 2.2x, SHA-256 1.8x). AES is reported: Go has only table code without it.
-pub const HWCAP: u64 = HWCAP_FP | HWCAP_ASIMD | HWCAP_AES | HWCAP_PMULL | HWCAP_CRC32 | HWCAP_ATOMICS | HWCAP_FPHP
+/// The crypto instructions pay only because the JIT has code for them (jit_crypto.rs): as a call of
+/// a helper, SHA was slower than the code that a program has for a CPU without it.
+pub const HWCAP: u64 = HWCAP_FP | HWCAP_ASIMD | HWCAP_AES | HWCAP_PMULL | HWCAP_SHA1 | HWCAP_SHA2 | HWCAP_SHA512 | HWCAP_CRC32 | HWCAP_ATOMICS | HWCAP_FPHP
     | HWCAP_ASIMDHP | HWCAP_CPUID | HWCAP_ASIMDRDM | HWCAP_JSCVT | HWCAP_FCMA | HWCAP_LRCPC | HWCAP_ASIMDDP | HWCAP_ILRCPC;
 pub const HWCAP2: u32 = 0;
 
@@ -42,7 +42,7 @@ const fn has(bit: u64) -> u64 {
 }
 const ID_AA64ISAR0: u64 = (has(HWCAP_AES) + has(HWCAP_PMULL)) << 4
     | has(HWCAP_SHA1) << 8
-    | has(HWCAP_SHA2) << 12
+    | (has(HWCAP_SHA2) + has(HWCAP_SHA512)) << 12
     | has(HWCAP_CRC32) << 16
     | (has(HWCAP_ATOMICS) * 2) << 20
     | has(HWCAP_ASIMDRDM) << 28

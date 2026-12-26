@@ -9,11 +9,13 @@ const WARM_SCRIPT = "httpd -p 127.0.0.1:8080 -h /etc; for i in 1 2 3 4 5 6 7 8; 
 const FILES_SCRIPT = "find /usr /etc /var /bin /sbin /lib -xdev -type f | xargs cat | wc -c; find / -xdev | wc -l; echo done";
 // a web server and one request to it
 const NODE_SCRIPT = "const http = require('http'); const s = http.createServer((q, r) => r.end(JSON.stringify({ a: [1, 2, 3] }))); s.listen(8080, () => http.get('http://127.0.0.1:8080', (r) => { r.resume(); r.on('end', () => { console.log('done'); s.close(); }); }));";
+// the speed of OpenSSL with blocks of 8 KiB: the console has a line +F:<n>:<name>:<bytes per second> for each
+const CRYPTO_SCRIPT = "for a in aes-128-gcm aes-256-gcm aes-128-ctr aes-128-cbc sha1 sha256 sha512; do openssl speed -elapsed -mr -seconds 1 -bytes 8192 -evp $a 2>/dev/null | grep ^+F; done; echo done";
 const nginx = { args: ["/docker-entrypoint.sh", "nginx", "-g", "daemon off;"], env: [PATH, "NGINX_VERSION=1"], http: 80 };
 const sh = (script) => ({ args: ["/bin/sh", "-c", script], env: [PATH] });
 export const workloads = {
   nginx: ["nginx", nginx], "nginx-alpine": ["nginx-alpine", nginx],
-  glibc: ["nginx", sh(globalThis.process?.env?.SCRIPT ?? GLIBC_SCRIPT)], files: ["nginx", sh(FILES_SCRIPT)],
+  glibc: ["nginx", sh(globalThis.process?.env?.SCRIPT ?? GLIBC_SCRIPT)], files: ["nginx", sh(FILES_SCRIPT)], crypto: ["nginx", sh(CRYPTO_SCRIPT)],
   // four busy shells at once, for a kernel with more CPUs
   parallel: ["alpine", sh("nproc; for i in 1 2 3 4; do (j=0; while [ $j -lt 100000 ]; do j=$((j+1)); done) & done; wait; echo done")],
   // disk I/O (test/user/iobench.c): a large file of the image, then files that the pod writes

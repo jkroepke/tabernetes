@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
-//! AES, SHA-1, SHA-256 and the polynomial multiplication of 64 bits.
+//! AES, SHA-1, SHA-2 and the polynomial multiplication of 64 bits.
 
+pub use crate::layout::TABLES_AT;
 use crate::Regs;
+use core::arch::wasm32::*;
 
 pub unsafe fn init() {
     crate::interp::init_crc();
+    *(TABLES_AT as *mut [[u8; 16]; N_TABLES]) = TABLES;
 }
 
 pub fn pmull64(a: u64, b: u64) -> [u64; 2] {
@@ -42,40 +45,146 @@ const fn gmul(mut a: u8, mut b: u8) -> u8 {
     p
 }
 
-/// the S-box of AES and its inverse
-const fn sboxes() -> ([u8; 256], [u8; 256]) {
-    let (mut s, mut inv) = ([0u8; 256], [0u8; 256]);
-    let mut x = 0;
-    while x < 256 {
-        // the inverse in GF(2^8): x^254
-        let mut y = 1u8;
-        let mut k = 0;
-        while k < 254 {
-            y = gmul(y, x as u8);
-            k += 1;
-        }
-        let v = y ^ y.rotate_left(1) ^ y.rotate_left(2) ^ y.rotate_left(3) ^ y.rotate_left(4) ^ 0x63;
-        s[x] = v;
-        inv[v as usize] = x as u8;
-        x += 1;
+// The S-box without a table of 256 entries, for processors with a byte shuffle: the idea is from
+// Mike Hamburg, "Accelerating AES with Vector Permute Instructions" (2009). A byte is k + i * z,
+// where k and i are nibbles, elements of the subfield GF(2^4), and z^2 = a * z + a. With j = i + k,
+//
+//   io = 1 / (1/i + a/k) + j,  jo = 1 / (1/j + a/k) + i
+//
+// the inverse of the byte is a sum of a function of io and one of jo. Every step is a table of 16
+// entries. 1/0 is 0x80, which selects a 0 in the next one, and that makes the cases with a 0 right.
+/// 0x0f, 0x63 and 0x1b in every byte; the four bits of a nibble in the other order
+pub const T_LOW: usize = 0;
+pub const T_63: usize = 1;
+pub const T_1B: usize = 2;
+pub const T_REV: usize = 3;
+/// 1/x and a/x
+pub const T_INV: usize = 4;
+pub const T_AK: usize = 5;
+/// For the S-box: a byte to k and i (a table for its low and one for its high nibble), then the
+/// tables of io and jo for the result (still to be xored with 0x63), and for twice the result
+pub const T_ENC: usize = 6;
+/// for the inverse S-box: the same, the result and 14, 11, 13 and 9 times the result
+pub const T_DEC: usize = 12;
+const N_TABLES: usize = T_DEC + 12;
+const TABLES: [[u8; 16]; N_TABLES] = tables();
+
+const fn tables() -> [[u8; 16]; N_TABLES] {
+    let mut t = [[0u8; 16]; N_TABLES];
+    // the elements of the subfield are 0 and the powers of 3^17
+    let (mut w, mut n) = (1u8, 0);
+    while n < 17 {
+        w = gmul(w, 3);
+        n += 1;
     }
-    (s, inv)
+    let w2 = gmul(w, w);
+    let basis = [1, w, w2, gmul(w2, w)];
+    let mut sub = [0u8; 16];
+    let mut nib = [0xffu8; 256];
+    n = 0;
+    while n < 16 {
+        let mut b = 0;
+        while b < 4 {
+            if n >> b & 1 != 0 {
+                sub[n] ^= basis[b];
+            }
+            b += 1;
+        }
+        nib[sub[n] as usize] = n as u8;
+        n += 1;
+    }
+    // the first a that has a z outside of the subfield
+    let (mut a, mut z) = (1, 0);
+    'find: while a < 16 {
+        z = 0;
+        while z < 256 {
+            if nib[z] == 0xff && gmul(z as u8, z as u8) == gmul(sub[a], z as u8) ^ sub[a] {
+                break 'find;
+            }
+            z += 1;
+        }
+        a += 1;
+    }
+    let (a, z) = (sub[a], z as u8);
+    // a byte to k | i << 4
+    let mut split = [0u8; 256];
+    n = 0;
+    while n < 256 {
+        split[(sub[n & 15] ^ gmul(sub[n >> 4], z)) as usize] = n as u8;
+        n += 1;
+    }
+    let inv = inverses();
+    let ia = inv[a as usize];
+    n = 0;
+    while n < 16 {
+        t[T_LOW][n] = 0x0f;
+        t[T_63][n] = 0x63;
+        t[T_1B][n] = 0x1b;
+        t[T_REV][n] = (n as u8).reverse_bits() >> 4;
+        let x = inv[sub[n] as usize];
+        t[T_INV][n] = if n == 0 { 0x80 } else { nib[x as usize] };
+        t[T_AK][n] = if n == 0 { 0x80 } else { nib[gmul(a, x) as usize] };
+        t[T_ENC][n] = split[n];
+        t[T_ENC + 1][n] = split[n << 4];
+        t[T_DEC][n] = split[unaffine(n as u8 ^ 0x63) as usize];
+        t[T_DEC + 1][n] = split[unaffine((n as u8) << 4) as usize];
+        // With u = 1/io, v = 1/jo and the norm N of the byte: k/N = (u + v)/a, i/N = (u + k/N)/a,
+        // and the inverse is (k + a*i)/N + z * i/N = u + z * i/N
+        let u = gmul(x, 1 ^ gmul(z, gmul(ia, 1 ^ ia)));
+        let v = gmul(x, gmul(z, gmul(ia, ia)));
+        let mut p = 0;
+        while p < 2 {
+            let y = if p == 0 { u } else { v };
+            t[T_ENC + 2 + p][n] = affine(y);
+            t[T_ENC + 4 + p][n] = gmul(affine(y), 2);
+            t[T_DEC + 2 + p][n] = y;
+            t[T_DEC + 4 + p][n] = gmul(y, 14);
+            t[T_DEC + 6 + p][n] = gmul(y, 11);
+            t[T_DEC + 8 + p][n] = gmul(y, 13);
+            t[T_DEC + 10 + p][n] = gmul(y, 9);
+            p += 1;
+        }
+        n += 1;
+    }
+    t
 }
 
-static SBOX: ([u8; 256], [u8; 256]) = sboxes();
-
-fn bytes(v: [u64; 2]) -> [u8; 16] {
-    let mut b = [0u8; 16];
-    b[..8].copy_from_slice(&v[0].to_le_bytes());
-    b[8..].copy_from_slice(&v[1].to_le_bytes());
-    b
+/// 1/x in the field of AES, 0 for 0
+const fn inverses() -> [u8; 256] {
+    let mut inv = [0u8; 256];
+    // 3 and its inverse make all elements
+    let (mut x, mut y, mut n) = (1u8, 1u8, 0);
+    while n < 255 {
+        inv[x as usize] = y;
+        x = gmul(x, 3);
+        y = gmul(y, 0xf6);
+        n += 1;
+    }
+    inv
 }
 
-fn words(b: [u8; 16]) -> [u64; 2] {
-    let (mut lo, mut hi) = ([0u8; 8], [0u8; 8]);
-    lo.copy_from_slice(&b[..8]);
-    hi.copy_from_slice(&b[8..]);
-    [u64::from_le_bytes(lo), u64::from_le_bytes(hi)]
+/// the linear part of the S-box and its inverse
+const fn affine(y: u8) -> u8 {
+    y ^ y.rotate_left(1) ^ y.rotate_left(2) ^ y.rotate_left(3) ^ y.rotate_left(4)
+}
+const fn unaffine(y: u8) -> u8 {
+    y.rotate_left(1) ^ y.rotate_left(3) ^ y.rotate_left(6)
+}
+
+/// The S-box of 16 bytes, or its inverse, with the tables above
+unsafe fn sub_bytes(x: v128, dec: bool) -> v128 {
+    let table = |n: usize| v128_load((TABLES_AT as usize + 16 * n) as *const v128);
+    let look = |n: usize, i: v128| u8x16_swizzle(table(n), i);
+    let nibbles = |x: v128| (v128_and(x, table(T_LOW)), u8x16_shr(x, 4));
+    let t = if dec { T_DEC } else { T_ENC };
+    let (lo, hi) = nibbles(x);
+    let (k, i) = nibbles(v128_xor(look(t, lo), look(t + 1, hi)));
+    let j = v128_xor(k, i);
+    let ak = look(T_AK, k);
+    let io = v128_xor(look(T_INV, v128_xor(look(T_INV, i), ak)), j);
+    let jo = v128_xor(look(T_INV, v128_xor(look(T_INV, j), ak)), i);
+    let r = v128_xor(look(t + 2, io), look(t + 3, jo));
+    if dec { r } else { v128_xor(r, table(T_63)) }
 }
 
 /// `xtime` of eight bytes
@@ -98,37 +207,28 @@ fn mix(a: u64) -> u64 {
 /// AESE, AESD, AESMC, AESIMC
 pub unsafe fn aes(r: *mut Regs, insn: u32) -> bool {
     let (rd, rn) = ((insn & 31) as usize, ((insn >> 5) & 31) as usize);
-    let n = bytes((*r).v[rn]);
-    let d = bytes((*r).v[rd]);
-    let mut out = [0u8; 16];
-    match (insn >> 12) & 31 {
-        4 => {
-            for i in 0..16 {
-                let j = (i + 4 * (i & 3)) & 15;
-                out[i] = SBOX.0[(d[j] ^ n[j]) as usize];
-            }
+    let v = (*r).v[rn];
+    let op = (insn >> 12) & 31;
+    match op {
+        4 | 5 => {
+            let d = &raw mut (*r).v[rd] as *mut v128;
+            let x = v128_xor(v128_load(d), u64x2(v[0], v[1]));
+            // ShiftRows
+            let x = if op == 4 {
+                i8x16_shuffle::<0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11>(x, x)
+            } else {
+                i8x16_shuffle::<0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3>(x, x)
+            };
+            v128_store(d, sub_bytes(x, op == 5));
         }
-        5 => {
-            for i in 0..16 {
-                let j = (i + 16 - 4 * (i & 3)) & 15;
-                out[i] = SBOX.1[(d[j] ^ n[j]) as usize];
-            }
-        }
-        6 => {
-            let v = (*r).v[rn];
-            (*r).v[rd] = [mix(v[0]), mix(v[1])];
-            return true;
-        }
+        6 => (*r).v[rd] = [mix(v[0]), mix(v[1])],
         7 => {
             // the inverse is the same step after a ^= 4 * (a ^ a rotated by two bytes)
-            let v = (*r).v[rn];
             let pre = |a: u64| mix(a ^ xtime8(xtime8(a ^ ror32(a, 16))));
             (*r).v[rd] = [pre(v[0]), pre(v[1])];
-            return true;
         }
         _ => return false,
     }
-    (*r).v[rd] = words(out);
     true
 }
 
@@ -223,5 +323,39 @@ pub unsafe fn sha2(r: *mut Regs, insn: u32) -> bool {
         _ => return false,
     };
     (*r).v[rd] = v4(out);
+    true
+}
+
+/// SHA512SU0, SHA512H, SHA512H2, SHA512SU1
+pub unsafe fn sha512(r: *mut Regs, insn: u32) -> bool {
+    let (rd, rn, rm) = ((insn & 31) as usize, ((insn >> 5) & 31) as usize, ((insn >> 16) & 31) as usize);
+    let (d, n, m) = ((*r).v[rd], (*r).v[rn], (*r).v[rm]);
+    let sum3 = |a: u64, b: u64, c: u64| a.wrapping_add(b).wrapping_add(c);
+    let choose = |x: u64, y: u64, z: u64| ((y ^ z) & x) ^ z;
+    let majority = |x: u64, y: u64, z: u64| (x & y) | ((x | y) & z);
+    let out = if insn & 0xffff_fc00 == 0xcec0_8000 {
+        let f = |e: u64| e.rotate_right(1) ^ e.rotate_right(8) ^ (e >> 7);
+        [d[0].wrapping_add(f(d[1])), d[1].wrapping_add(f(n[0]))]
+    } else {
+        match insn & 0xffe0_fc00 {
+            0xce60_8000 => {
+                let f = |e: u64| e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+                let hi = sum3(choose(m[1], n[0], n[1]), f(m[1]), d[1]);
+                let t = hi.wrapping_add(m[0]);
+                [sum3(choose(t, m[1], n[0]), f(t), d[0]), hi]
+            }
+            0xce60_8400 => {
+                let f = |e: u64| e.rotate_right(28) ^ e.rotate_right(34) ^ e.rotate_right(39);
+                let hi = sum3(majority(n[0], m[1], m[0]), f(m[0]), d[1]);
+                [sum3(majority(hi, m[0], m[1]), f(hi), d[0]), hi]
+            }
+            0xce60_8800 => {
+                let f = |e: u64| e.rotate_right(19) ^ e.rotate_right(61) ^ (e >> 6);
+                [sum3(d[0], f(n[0]), m[0]), sum3(d[1], f(n[1]), m[1])]
+            }
+            _ => return false,
+        }
+    };
+    (*r).v[rd] = out;
     true
 }
