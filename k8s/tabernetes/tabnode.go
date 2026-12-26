@@ -454,6 +454,7 @@ func (n *tabNode) sync(pod *corev1.Pod) {
 		}
 		tp.deadline(pod)
 		tp.relabel(pod)
+		tp.setImages(pod)
 	}
 	n.mu.Unlock()
 	if pod.DeletionTimestamp != nil {

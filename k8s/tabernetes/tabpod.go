@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/kubernetes/pkg/util/parsers"
 	"k8s.io/utils/ptr"
 )
 
@@ -112,6 +113,12 @@ type tabCtr struct {
 	imageStop int           // the stop signal of the image, 0 for none
 	imageUser *string       // the user of the image, once it is there
 	held      bool          // it starts once imageUser is known
+	told      bool          // the events of the pull are those of the next start
+	// the image that the VM has for c, which may be another one than the one
+	// of the pod (reimage.go)
+	vmImage     string
+	late        bool // its image came into the VM that ran already
+	pullBackoff time.Duration
 }
 
 // tabPod is a pod on the tab node.
@@ -137,6 +144,7 @@ type tabPod struct {
 	message string
 	started metav1.Time
 	vmGen   int         // the run of the sandbox that starts now (claimVolume)
+	specGen int64       // the generation of the pod that the containers follow
 	push    sync.Mutex  // one status update at a time
 	down    *shutdown   // the containers end for good (lifecycle.go)
 	deleted bool        // the API object is about to go (terminate)
@@ -145,6 +153,7 @@ type tabPod struct {
 	files   map[string][]vmFile // the volumes with files in the VM, by name (volumes.go)
 	tokens  map[string]podToken
 	refresh chan struct{}
+	changed chan struct{} // the image of a container changed (reimage.go)
 
 	// events of the VM and the probes for the loop of the pod (runVM)
 	evMu   sync.Mutex
@@ -169,8 +178,10 @@ func (n *tabNode) newPod(pod *corev1.Pod) *tabPod {
 		cancel:        cancel,
 		phase:         corev1.PodPending,
 		started:       metav1.Now(),
+		specGen:       pod.Generation,
 		notify:        make(chan struct{}, 1),
 		refresh:       make(chan struct{}, 1),
+		changed:       make(chan struct{}, 1),
 	}
 	if pod.Spec.HostNetwork {
 		tp.ip, tp.hostname = n.ip, n.name
@@ -297,6 +308,20 @@ func (tp *tabPod) run() {
 	tp.runVM()
 }
 
+// invalidImage tells whether the image of c has no valid name, as the image
+// manager of the kubelet does.
+func (tp *tabPod) invalidImage(c *tabCtr) bool {
+	_, _, _, err := parsers.ParseImageName(c.spec.Image)
+	if err == nil {
+		return false
+	}
+	msg := fmt.Sprintf("Failed to apply default image tag %q: %v", c.spec.Image, err)
+	c.event(corev1.EventTypeWarning, "InspectFailed", msg)
+	c.event(corev1.EventTypeWarning, "Failed", "Error: InvalidImageName")
+	tp.setWaiting(c, "InvalidImageName", msg)
+	return true
+}
+
 // runWorkload runs the language model and restarts it after a failure, with
 // the same back-off as the kubelet.
 func (tp *tabPod) runWorkload(model string) {
@@ -314,7 +339,7 @@ func (tp *tabPod) runWorkload(model string) {
 			logs.finish()
 			return
 		}
-		pull := &imagePull{c: c, t0: time.Now()}
+		pull := newPull(c)
 		err = w.start(ctx, logs, pull)
 		if ctx.Err() != nil {
 			w.stop()
@@ -457,6 +482,7 @@ type errNeverPull struct{ error }
 // about an image pull.
 type imagePull struct {
 	c       *tabCtr
+	image   string
 	t0      time.Time
 	mu      sync.Mutex
 	pulling bool // the download started
@@ -464,6 +490,8 @@ type imagePull struct {
 	created bool // the container was created from it
 	held    bool // its config cannot be made yet
 }
+
+func newPull(c *tabCtr) *imagePull { return &imagePull{c: c, image: c.spec.Image, t0: time.Now()} }
 
 // fetching says that the image downloads, not that the browser has it.
 func (p *imagePull) fetching() {
@@ -473,7 +501,7 @@ func (p *imagePull) fetching() {
 		return
 	}
 	p.pulling = true
-	p.c.event(corev1.EventTypeNormal, "Pulling", fmt.Sprintf("Pulling image %q", p.c.spec.Image))
+	p.c.event(corev1.EventTypeNormal, "Pulling", fmt.Sprintf("Pulling image %q", p.image))
 }
 
 // done says that the download is complete, with its size if known. Without
@@ -488,7 +516,7 @@ func (p *imagePull) finish(size int64, created bool) {
 		return
 	}
 	p.pulled = true
-	image := p.c.spec.Image
+	image := p.image
 	if p.pulling {
 		d := time.Since(p.t0).Truncate(time.Millisecond)
 		p.c.event(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Successfully pulled image %q in %v (%v including waiting). Image size: %d bytes.", image, d, d, size))
@@ -664,7 +692,7 @@ func (tp *tabPod) update() {
 		}
 		s := &pod.Status
 		tp.mu.Lock()
-		phase, reason, message := tp.phase, tp.reason, tp.message
+		phase, reason, message, specGen := tp.phase, tp.reason, tp.message, tp.specGen
 		if (phase == corev1.PodSucceeded || phase == corev1.PodFailed) && slices.ContainsFunc(tp.ctrs, func(c *tabCtr) bool { return c.up && c.kind != ctrEphemeral }) {
 			phase, reason, message = corev1.PodRunning, "", "" // the containers still stop
 		}
@@ -693,7 +721,7 @@ func (tp *tabPod) update() {
 		}
 		tp.mu.Unlock()
 
-		s.Phase, s.Reason, s.Message = phase, reason, message
+		s.Phase, s.Reason, s.Message, s.ObservedGeneration = phase, reason, message, specGen
 		s.HostIP, s.HostIPs = tp.n.ip, []corev1.HostIP{{IP: tp.n.ip}}
 		s.PodIP, s.PodIPs = tp.ip, []corev1.PodIP{{IP: tp.ip}}
 		s.StartTime = &tp.started
@@ -717,7 +745,7 @@ func (tp *tabPod) update() {
 			{corev1.PodReady, cond(ready)},
 			{corev1.PodScheduled, corev1.ConditionTrue},
 		} {
-			setPodCondition(s, c.t, c.s)
+			setPodCondition(s, c.t, c.s, specGen)
 		}
 		_, err = pods.UpdateStatus(context.Background(), pod, metav1.UpdateOptions{})
 		return err
@@ -727,9 +755,10 @@ func (tp *tabPod) update() {
 	}
 }
 
-func setPodCondition(s *corev1.PodStatus, t corev1.PodConditionType, status corev1.ConditionStatus) {
+func setPodCondition(s *corev1.PodStatus, t corev1.PodConditionType, status corev1.ConditionStatus, generation int64) {
 	for i := range s.Conditions {
 		if s.Conditions[i].Type == t {
+			s.Conditions[i].ObservedGeneration = generation
 			if s.Conditions[i].Status != status {
 				s.Conditions[i].Status = status
 				s.Conditions[i].LastTransitionTime = metav1.Now()
@@ -737,5 +766,5 @@ func setPodCondition(s *corev1.PodStatus, t corev1.PodConditionType, status core
 			return
 		}
 	}
-	s.Conditions = append(s.Conditions, corev1.PodCondition{Type: t, Status: status, LastTransitionTime: metav1.Now()})
+	s.Conditions = append(s.Conditions, corev1.PodCondition{Type: t, ObservedGeneration: generation, Status: status, LastTransitionTime: metav1.Now()})
 }

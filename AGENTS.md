@@ -137,6 +137,11 @@ that name.
   its files, under the name of the PersistentVolume: `sweep` deletes what has
   none. `/proc`, `/sys` and `/dev` are a symlink in the volume, which init
   follows before it goes into the root of the container.
+- **The image of a pod can change** (`reimage.go`, 2026-12-26): `kubectl set
+  image pod/web web=nginx` is what people do after a typo. The VM goes on and
+  gets the image as one more container, as for `kubectl debug`; only a pod that
+  still pulls its first images gets a new VM. A container is what `tabCtr`
+  is, its index in the VM changes with the image.
 - **LoadBalancer Services and NodePorts** (`loadbalancer.go`, 2026-12-25): the
   service controller of `k8s.io/cloud-provider`, unchanged, with a cloud that
   only hands out addresses of `lbCIDR` (10.0.2.0/24, IP mode VIP). It keeps

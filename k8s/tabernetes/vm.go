@@ -230,7 +230,8 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		}
 		c.index = v.next
 		v.next++
-		c.pull = &imagePull{c: c, t0: time.Now()}
+		c.pull = newPull(c)
+		c.vmImage, c.status.Image, c.late = c.spec.Image, c.spec.Image, false
 		var env []string
 		if !pending {
 			env = cfg.env[c.spec.Name]
@@ -468,13 +469,14 @@ type driveResult int
 const (
 	driveDone  driveResult = iota // the pod ended, or it is gone
 	driveRetry                    // a new sandbox after the back-off
+	driveAgain                    // a new sandbox at once, an image changed
 )
 
 // runVM runs the pod in a VM, and in a new one after the VM failed or an
 // image did not come.
 func (tp *tabPod) runVM() {
 	backoff := backoffStart
-	for gen := 1; tp.ctx.Err() == nil; gen++ {
+	for gen := 1; tp.waitForNames(); gen++ {
 		v := tp.startVM(gen)
 		res, pullCtr, pullErr := tp.drive(v)
 		v.stop()
@@ -483,8 +485,20 @@ func (tp *tabPod) runVM() {
 			tp.w = nil
 		}
 		tp.mu.Unlock()
-		if res != driveRetry || !tp.sleep(backoff) {
+		switch res {
+		case driveDone:
 			return
+		case driveAgain:
+			backoff = backoffStart
+			continue
+		}
+		select {
+		case <-tp.ctx.Done():
+			return
+		case <-tp.changed: // another image: no reason to wait
+			backoff = backoffStart
+			continue
+		case <-time.After(backoff):
 		}
 		if pullCtr != nil {
 			tp.pullBackOff(pullCtr, pullErr)
@@ -539,7 +553,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 		case <-tp.notify:
 		}
 		for _, e := range tp.drain() {
-			if e.gen != v.gen && e.kind != "add" {
+			if e.gen != v.gen && e.kind != "add" && e.kind != "image" {
 				continue
 			}
 			c := e.ctr
@@ -547,6 +561,10 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				c = tp.ctrAt(e.i)
 			}
 			switch e.kind {
+			case "image":
+				if !tp.imageChanged(v, c) {
+					return driveAgain, nil, nil
+				}
 			case "pulling":
 				if c != nil && c.pull != nil {
 					c.pull.fetching()
@@ -557,7 +575,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					tp.mu.Lock()
 					c.imageStop, c.imageUser = parseSignal(e.msg), &e.user
 					held := c.held
-					c.held = false
+					c.held, c.told, c.pullBackoff = false, held, 0
 					tp.mu.Unlock()
 					c.pull.finish(e.size, c.verifyNonRoot(e.user) == nil)
 					if held {
@@ -578,6 +596,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					v.kept = true
 					go tp.keepVolumes(v)
 				}
+				tp.replace(v, c) // its image changed while it started
 				if !c.hasPostStart() {
 					up(c)
 					break
@@ -612,6 +631,9 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				}
 				restart := tp.restarts(c, e.code)
 				tp.mu.Lock()
+				// with a new image it starts whatever the policy says
+				restart = restart || c.replaces() && tp.down == nil
+				renamed := c.renamed()
 				c.pending = false
 				ran := time.Duration(0)
 				if e.msg == "" { // else it did not start, and runAt is of an earlier run
@@ -643,7 +665,9 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					tp.update()
 					return driveDone, nil, nil
 				}
-				if restart {
+				if restart && renamed {
+					tp.startCtr(v, c)
+				} else if restart {
 					tp.restartLater(v, c, ran)
 				} else if c.kind == ctrRegular && done {
 					if !tp.sidecarsUp() {
@@ -658,7 +682,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				return driveDone, nil, nil
 			case "restart":
 				tp.mu.Lock()
-				ok := !c.done && !c.pending && !c.up && tp.down == nil
+				ok := !c.done && !c.pending && !c.held && !c.up && tp.down == nil && c.run == e.run
 				tp.mu.Unlock()
 				if ok {
 					tp.startCtr(v, c)
@@ -667,34 +691,31 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				tp.probed(v, c, e, advance)
 			case "add":
 				tp.mu.Lock()
-				c.index = v.next
+				c.index, c.vmImage = v.next, c.spec.Image
 				v.next++
-				c.pull = &imagePull{c: c, t0: time.Now()}
+				c.pull = newPull(c)
 				tp.newRun(c)
 				c.pending = true
 				tp.mu.Unlock()
-				links, err := tp.serviceEnv(tp.ctx)
-				var env []string
-				if err == nil {
-					env, err = tp.containerEnv(tp.ctx, c, links)
-				}
-				if err != nil {
-					c.event(corev1.EventTypeWarning, "Failed", "Error: "+err.Error())
-					tp.setWaiting(c, "CreateContainerConfigError", err.Error())
-					break
-				}
-				v.h.Call("add", js.ValueOf(tp.vmContainer(c, env)))
+				tp.addToVM(v, c)
 			case "error":
-				if e.pull && c != nil {
+				if e.pull && c == nil {
+					break // of an image that changed meanwhile
+				}
+				if e.pull {
 					err := errors.New(e.msg)
 					if e.never {
 						err = errNeverPull{err}
 					}
 					tp.pullFailed(c, err)
-					if c.kind == ctrEphemeral {
-						break
+					switch {
+					case c.kind == ctrEphemeral:
+					case c.late:
+						tp.addLater(v, c, err)
+					default:
+						return driveRetry, c, err
 					}
-					return driveRetry, c, err
+					break
 				}
 				if c != nil && c.kind == ctrEphemeral {
 					tp.setTerminated(c, 128, "StartError", e.msg, false)
@@ -756,6 +777,11 @@ func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 		return
 	}
 	c.gen = v.gen
+	if c.renamed() {
+		tp.mu.Unlock()
+		tp.addImage(v, c)
+		return
+	}
 	if c.needsImageUser() && c.imageUser == nil {
 		c.held = true
 		tp.mu.Unlock()
@@ -772,9 +798,11 @@ func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 	}
 	tp.newRun(c)
 	c.pending = true
+	told := c.told
+	c.told = false
 	tp.mu.Unlock()
 	// what the kubelet says when it creates a container again
-	if c.status.RestartCount > 0 {
+	if c.status.RestartCount > 0 && !told {
 		c.event(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Container image %q already present on machine and can be accessed by the pod", c.spec.Image))
 		c.event(corev1.EventTypeNormal, "Created", "Created container: "+c.spec.Name)
 	}
@@ -790,9 +818,10 @@ func (tp *tabPod) restartLater(v *vmPod, c *tabCtr, ran time.Duration) {
 	}
 	d := c.backoff
 	c.backoff = min(c.backoff*2, backoffMax)
+	run := c.run
 	tp.mu.Unlock()
 	tp.crashLoop(c, d)
-	time.AfterFunc(d, func() { tp.post(podEvent{kind: "restart", gen: v.gen, ctr: c}) })
+	time.AfterFunc(d, func() { tp.post(podEvent{kind: "restart", gen: v.gen, ctr: c, run: run, i: -1}) })
 }
 
 // sidecarsUp tells whether a sidecar runs.
@@ -814,7 +843,9 @@ func (tp *tabPod) debug(pod *corev1.Pod) {
 	tp.pod.Spec.EphemeralContainers = pod.Spec.EphemeralContainers
 	tp.mu.Unlock()
 	for _, c := range added {
-		tp.post(podEvent{kind: "add", ctr: c})
+		if !tp.invalidImage(c) {
+			tp.post(podEvent{kind: "add", ctr: c})
+		}
 	}
 	if len(added) > 0 {
 		go tp.update()

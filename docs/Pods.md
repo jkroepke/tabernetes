@@ -58,6 +58,10 @@ Like the kubelet, the worker follows `imagePullPolicy`: with `IfNotPresent`
 complete in the browser starts without a request to the mirror, and `Never`
 without the image is `ErrImageNeverPull`.
 
+The image of a pod can change while the pod exists, for example with `kubectl
+set image pod/web web=nginx` after a typo. As on every node, only the container
+with the new image starts again.
+
 ## The image store
 
 The image store is the origin private file system (OPFS) of the browser

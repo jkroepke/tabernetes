@@ -1267,6 +1267,42 @@ check("image of another platform", async () => {
   await gone("foreign");
 });
 
+check("the image of a pod changes: after a typo, while it runs", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: fix}
+spec:
+  terminationGracePeriodSeconds: 5
+  containers:
+  - {name: web, image: Nginx}
+  - {name: side, image: busybox, command: [sh, -c, "echo side; exec sleep 100000"]}
+`);
+  const get = async (path) => (await ok(`kubectl get pod fix -o jsonpath='{${path}}'`)).trim();
+  const image = (name) => ok(`kubectl set image pod/fix web=${name}`);
+  await until("kubectl get pod fix --no-headers", (r) => /InvalidImageName/.test(r.out), 20000);
+  await image("nginx");
+  await ready("fix");
+  const side = await get(".status.containerStatuses[1].containerID"), ip = await podIP("fix");
+  assert((await ok(`wget -qO- ${ip}`)).includes("Welcome to nginx"), "nginx");
+  await image("prom/node-exporter");
+  await until(`wget -qO- ${ip}:9100/metrics`, (r) => /^node_uname_info/m.test(r.out), 60000);
+  assert(!(await sh(`wget -qO- ${ip}`)).out.includes("nginx"), "nginx still runs");
+  assert((await ok("kubectl exec fix -c web -- ls /bin")).includes("node_exporter"), "exec");
+  assert((await ok("kubectl logs fix -c web")).includes("Listening on"), "logs");
+  assert((await ok("kubectl logs fix -c web --previous")).includes("nginx"), "logs --previous");
+  await image("test/missing");
+  await until("kubectl get pod fix --no-headers", (r) => /ErrImagePull|ImagePullBackOff/.test(r.out), 30000);
+  await image("nginx");
+  await ready("fix");
+  assert((await ok(`wget -qO- ${ip}`)).includes("Welcome to nginx"), "nginx again");
+  assert((await get(".status.containerStatuses[*].restartCount")) === "2 0", await get(".status.containerStatuses[*].restartCount"));
+  assert((await get(".status.containerStatuses[1].containerID")) === side, "the other container started again");
+  const events = await ok("kubectl get events --field-selector involvedObject.name=fix -o jsonpath='{range .items[*]}{.message}{\"\\n\"}{end}'");
+  assert(events.includes("Container web definition changed, will be restarted"), events);
+  await gone("fix");
+});
+
 check("images of other registries: a mirror, none", async () => {
   await ok("kubectl run other --image=ghcr.io/library/busybox:1.37-musl --restart=Never -- echo from ghcr.io");
   await until("kubectl logs other", (r) => r.out.includes("from ghcr.io"));

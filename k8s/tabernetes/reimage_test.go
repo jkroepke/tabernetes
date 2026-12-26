@@ -1,0 +1,131 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"slices"
+	"strings"
+	"syscall/js"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/utils/ptr"
+)
+
+// fakeVMs is the host of a session whose VMs run nothing: they tell what
+// a VM would, and lines has what they were told. An image called "missing"
+// does not come, and one called "slow" never does.
+const fakeVMs = `
+const lines = [];
+return { lines, vm: { unsupported: "", start(o, cb) {
+  let gone = false;
+  const later = (f) => setTimeout(() => { if (!gone) f(); });
+  const pull = (c) => {
+    if (c.image === "slow") return false;
+    if (c.image === "missing") { cb.error("not found", true, false, c.index); return false; }
+    cb.pulled(c.index, { imageID: c.image + "@sha256:1", size: 1, stopSignal: "", user: "" });
+    return true;
+  };
+  lines.push("vm " + o.containers.map((c) => c.image).join(" "));
+  later(() => { if (o.containers.map(pull).every(Boolean)) for (const i of o.start) later(() => cb.started(i)); });
+  return {
+    command(line) {
+      lines.push(line);
+      const [word, i] = line.split(" ");
+      later(() => word === "start" ? cb.started(+i) : cb.exit(+i, 143, "", ""));
+    },
+    add(c) { lines.push("add " + c.index + " " + c.image); later(() => pull(c)); },
+    stop() { gone = true; lines.push("stop"); },
+  };
+} } };`
+
+func TestImageOfAPodChanges(t *testing.T) {
+	ctx := context.Background()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "1"}}
+	pod.Spec = corev1.PodSpec{
+		RestartPolicy:                 corev1.RestartPolicyNever,
+		EnableServiceLinks:            ptr.To(false),
+		TerminationGracePeriodSeconds: ptr.To(int64(1)),
+		Containers:                    []corev1.Container{{Name: "web", Image: "Nginx"}, {Name: "side", Image: "side"}},
+	}
+	host := js.Global().Get("Function").New(fakeVMs).Invoke()
+	_, cidr, _ := net.ParseCIDR("10.244.1.0/24")
+	n := &tabNode{name: "tab-1", ip: "10.0.1.1", podCIDR: cidr, host: host, cs: fake.NewClientset(pod), events: make(chan tabEvent, 100), pods: map[types.UID]*tabPod{}}
+	n.sync(pod)
+	tp := n.pods["1"]
+	defer tp.stop("", "")
+
+	seen := 0
+	step := func(image string, side bool, state string, want ...string) {
+		t.Helper()
+		if image != "" {
+			pod = pod.DeepCopy()
+			pod.Generation++
+			pod.Spec.Containers[0].Image = image
+			n.sync(pod)
+		}
+		var got []string
+		var now string
+		for range 200 {
+			time.Sleep(10 * time.Millisecond)
+			got = nil
+			for i := seen; i < host.Get("lines").Length(); i++ {
+				got = append(got, host.Get("lines").Index(i).String())
+			}
+			p, err := n.cs.CoreV1().Pods("default").Get(ctx, "web", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			now = ""
+			for i, s := range p.Status.ContainerStatuses {
+				switch {
+				case i == 1:
+					now += fmt.Sprintf(" side=%v", s.State.Running != nil)
+				case s.State.Waiting != nil:
+					now += s.State.Waiting.Reason
+				case s.State.Running != nil:
+					now += fmt.Sprintf("%s %s restarts=%d", s.Image, s.ImageID, s.RestartCount)
+				}
+			}
+			if slices.Equal(got, want) && now == fmt.Sprintf("%s side=%v", state, side) && p.Status.ObservedGeneration == pod.Generation {
+				seen += len(got)
+				return
+			}
+		}
+		t.Fatalf("%s: %q %q, want %q %q", image, now, got, state, want)
+	}
+	step("", false, "InvalidImageName")
+	step("missing", false, "ErrImagePull", "vm missing side", "stop")
+	step("slow", false, "ErrImagePull", "vm slow side")
+	step("web:1", true, "web:1 web:1@sha256:1 restarts=0", "stop", "vm web:1 side")
+	step("web:2", true, "web:2 web:2@sha256:1 restarts=1", "kill 0 15", "add 2 web:2", "start 2")
+	step("missing", true, "ErrImagePull", "kill 2 15", "add 3 missing")
+	step("Web", true, "InvalidImageName")
+	step("slow", true, "InvalidImageName", "add 4 slow")
+	step("web:3", true, "web:3 web:3@sha256:1 restarts=2", "add 5 web:3", "start 5")
+
+	var events []string
+	for len(n.events) > 0 {
+		if e := <-n.events; e.ref.FieldPath == "spec.containers{web}" {
+			events = append(events, e.reason+" "+e.message)
+		}
+	}
+	for _, want := range []string{
+		"InspectFailed Failed to apply default image tag \"Nginx\": couldn't parse image name \"Nginx\": invalid reference format: repository name (library/Nginx) must be lowercase",
+		"Failed Error: InvalidImageName",
+		"Killing Container web definition changed, will be restarted",
+		"Pulled Container image \"web:3\" already present on machine and can be accessed by the pod",
+	} {
+		if !slices.Contains(events, want) {
+			t.Errorf("no event %q in\n%s", want, strings.Join(events, "\n"))
+		}
+	}
+	if got := len(slices.DeleteFunc(slices.Clone(events), func(s string) bool { return !strings.HasPrefix(s, "Created ") })); got != 3 {
+		t.Errorf("created %d times:\n%s", got, strings.Join(events, "\n"))
+	}
+}

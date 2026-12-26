@@ -340,13 +340,17 @@ async function start(m) {
 // command runs a line of Go: "start <i>", "kill <i> <signal>".
 async function command(line) {
   await started;
-  const [word, i, signal] = line.split(" "), c = vm.containers[i];
+  const [word, i, signal] = line.split(" ");
+  await adding.get(+i);
+  const c = vm.containers[i];
   if (word === "start") c?.start();
   else if (word === "kill") c?.kill(Number(signal));
 }
 
-// add pulls the image of a container that comes after the start (kubectl
-// debug, an ephemeral container) and starts it in the running VM.
+// add pulls the image of a container that comes after the start and adds it
+// to the running VM: an ephemeral container of kubectl debug, which starts at
+// once, or a container whose image changed.
+const adding = new Map(); // index -> promise
 async function add(c) {
   let img;
   try {
@@ -355,7 +359,10 @@ async function add(c) {
     post(pullError(e, c.image));
     return;
   }
-  create(await openLayers(img), c, c.index).start();
+  const added = openLayers(img).then((image) => create(image, c, c.index));
+  adding.set(c.index, added);
+  const container = await added;
+  if (c.start) container.start();
 }
 
 // wire passes the events of a TCP connection of the network to the
