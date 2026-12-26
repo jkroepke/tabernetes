@@ -100,6 +100,16 @@ The files stay in the browser. Those in `~` are still there after a reload.
 One file can have up to 256 MB, because the file system is in memory
 (`web/src/files.js`).
 
+## On a phone or a tablet
+
+The keyboard of a phone has no Tab, Ctrl, Esc or arrow keys, so there is a row
+of keys under the terminal: Tab completes, `^C` stops a command such as
+`kubectl logs -f`, and the arrows go through the history. Paste takes the text
+of the clipboard, the browser may ask for permission first. One finger scrolls
+the terminal, and in `vi` it moves the cursor. The font gets smaller on a
+narrow screen, so that the tables of kubectl have more room
+(`web/src/touch.js`).
+
 ## History and jobs
 
 - `history` lists the command lines of the tab, and Ctrl-R searches them

@@ -1600,6 +1600,51 @@ check("a browser that is too old", async () => {
   }
 });
 
+check("the terminal on a phone: keys, a word that is not finished, the finger", async () => {
+  const phone = await openTab({ url: process.env.URL, query: "phone" });
+  const press = (name) => phone.page.evaluate((n) => document.querySelector(`.tabernetes-keys [aria-label="${n}"]`).click(), name);
+  const last = (want) => phone.shows((t) => t.split("\n").at(-1).endsWith(want));
+  try {
+    // The keyboard of Android composes a word, and Tab finishes it.
+    await phone.page.evaluate(async () => {
+      const input = document.querySelector(".xterm-helper-textarea");
+      input.focus();
+      input.dispatchEvent(new CompositionEvent("compositionstart"));
+      input.value = "kubectl vers";
+      input.dispatchEvent(new CompositionEvent("compositionupdate", { data: input.value }));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    await press("Tab");
+    await last("$ kubectl version");
+    await press("Control C");
+    await last("$");
+    await phone.type("sleep 60\r");
+    await press("Control C"); // right after Enter: it must not get lost
+    await phone.shows((t) => /sleep 60\n\^C\n.*\$$/.test(t));
+    await phone.type("seq 1 500\r");
+    await phone.shows((t) => /\n500\n.*\$$/.test(t));
+    await press("Up");
+    await last("$ seq 1 500");
+    const scrolled = await phone.page.evaluate(() => {
+      const { term } = globalThis.tabernetesTerminal, target = document.querySelector(".xterm-screen");
+      // Firefox without a touch screen, WebKitGTK
+      try { new Touch({ identifier: 1, target }); } catch { return true; }
+      const touch = (type, y) => {
+        const touches = type === "touchend" ? [] : [new Touch({ identifier: 1, target, clientX: 50, clientY: y })];
+        target.dispatchEvent(new TouchEvent(type, { touches, bubbles: true, cancelable: true }));
+      };
+      const before = term.buffer.active.viewportY;
+      touch("touchstart", 100);
+      for (let y = 110; y <= 300; y += 10) touch("touchmove", y);
+      touch("touchend");
+      return term.buffer.active.viewportY < before;
+    });
+    assert(scrolled, "the finger did not scroll");
+  } finally {
+    await phone.close();
+  }
+});
+
 (async () => {
   const logs = [];
   tab = await openTab({ url: process.env.URL, log: (l) => logs.push(l) });

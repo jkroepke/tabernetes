@@ -100,7 +100,7 @@ export function intro(i) {
   if (i === 0) {
     lines.push(DIMMED("Tour: Enter runs the command on the prompt (edit it first if you like), Ctrl-C ends the tour."), "");
   }
-  lines.push(`${B(`[${i + 1}/${steps.length}] ${s.title}`)}`, ...s.text.map((t) => DIMMED(t)));
+  lines.push(`${B(`[${i + 1}/${steps.length}] ${s.title}`)}`, DIMMED(s.text.join(" ")));
   return lines;
 }
 
@@ -113,8 +113,8 @@ export function outro() {
     ...more,
     "",
     `${B("Join a real node")}`,
-    DIMMED("join prints a docker run command. The container joins this cluster over WebRTC as a real"),
-    DIMMED("node with the kubelet and containerd: amd64 and arm64 images, every volume type."),
+    DIMMED("join prints a docker run command. The container joins this cluster over WebRTC as a real " +
+      "node with the kubelet and containerd: amd64 and arm64 images, every volume type."),
   ];
 }
 

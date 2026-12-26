@@ -14,6 +14,8 @@ import { vmAPI, prepareWorker, unsupported } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
 import { sayAllGone } from "./relay.js";
 import { dropFiles, fileBuiltins, quote, readFile, writeFile } from "./files.js";
+import { touchKeys, touchScroll } from "./touch.js";
+import { wrap } from "./wrap.js";
 import * as tourSteps from "./tour.js";
 
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
@@ -33,18 +35,22 @@ function useWebGL(term) {
 export async function startTerminal(el, opts) {
   // the host name of the prompt and of the wall messages
   const host = opts.host || "tabernetes";
+  const ends = new AbortController(); // ends the listeners on el
+  const touch = touchKeys(el, ends.signal);
   const term = new Terminal({
     convertEol: true,
     cursorBlink: true,
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
-    fontSize: 14,
+    fontSize: touch?.fontSize() ?? 14,
     theme: { background: "#0d1117", foreground: "#c9d1d9" },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
   // URLs in the output (join, proxy, kubectl) open in a new tab on a click.
   term.loadAddon(new WebLinksAddon());
-  term.open(el);
+  term.open(touch?.box ?? el);
+  touch?.attach(term);
+  touchScroll(term, ends.signal);
   fit.fit();
   // Windows and Linux copy and paste with Ctrl, which xterm.js sends to the
   // shell as ^C and ^V. Like Windows Terminal: Ctrl-C copies while text is
@@ -64,9 +70,11 @@ export async function startTerminal(el, opts) {
       return key !== "v";
     });
   }
-  const resized = new ResizeObserver(() => fit.fit());
-  resized.observe(el);
-  const drops = new AbortController(); // ends the listeners of dropFiles
+  const resized = new ResizeObserver(() => {
+    if (touch) term.options.fontSize = touch.fontSize();
+    fit.fit();
+  });
+  resized.observe(touch?.box ?? el);
   // restart boots again after poweroff or reboot: in this page when the
   // control plane runs in the shared worker (index.js), else by a reload,
   // which ends the control plane of this tab.
@@ -76,17 +84,19 @@ export async function startTerminal(el, opts) {
     restarting = true;
     if (!opts.restart) { location.reload(); return; }
     resized.disconnect();
-    drops.abort();
+    ends.abort();
     term.dispose();
     el.replaceChildren();
     opts.restart();
   };
 
-  term.writeln("\x1b[1mTabernetes\x1b[0m: a real Kubernetes control plane, compiled to WebAssembly, running in your browser.");
-  term.writeln(DIM("kube-apiserver, kube-controller-manager, kube-scheduler and kubectl are the upstream"));
-  term.writeln(DIM("components. etcd is replaced by a tiny in-memory implementation. All of it runs in this browser, not on a server."));
-  term.writeln(DIM("The browser keeps the cluster and your files in ~ for the next visit; forget deletes them."));
-  if (opts.pods?.vm && unsupported) term.writeln(`\x1b[33mPods will not start: ${unsupported}.\x1b[0m`);
+  // say shows a text of the page itself and breaks its lines between words.
+  const say = (text) => { for (const l of wrap(text, Math.min(term.cols, 100))) term.writeln(l); };
+  say("\x1b[1mTabernetes\x1b[0m: a real Kubernetes control plane, compiled to WebAssembly, running in your browser.");
+  say(DIM("kube-apiserver, kube-controller-manager, kube-scheduler and kubectl are the upstream " +
+    "components. etcd is replaced by a tiny in-memory implementation. All of it runs in this browser, not on a server."));
+  say(DIM("The browser keeps the cluster and your files in ~ for the next visit; forget deletes them."));
+  if (opts.pods?.vm && unsupported) say(`\x1b[33mPods will not start: ${unsupported}.\x1b[0m`);
   term.writeln("");
 
   const t0 = performance.now();
@@ -159,7 +169,7 @@ export async function startTerminal(el, opts) {
   globalThis.tabernetes.shell = capture;
   globalThis.tabernetesSession = session;
   term.writeln("");
-  term.writeln(`New here? Type ${"\x1b[1m"}tour${"\x1b[0m"} for a walk through the cluster. Or try ${"\x1b[1m"}k version${"\x1b[0m"}, ${"\x1b[1m"}join${"\x1b[0m"}, ${"\x1b[1m"}doom${"\x1b[0m"}, ${"\x1b[1m"}llm${"\x1b[0m"} or ${"\x1b[1m"}help${"\x1b[0m"}.`);
+  say(`New here? Type ${"\x1b[1m"}tour${"\x1b[0m"} for a walk through the cluster. Or try ${"\x1b[1m"}k version${"\x1b[0m"}, ${"\x1b[1m"}join${"\x1b[0m"}, ${"\x1b[1m"}doom${"\x1b[0m"}, ${"\x1b[1m"}llm${"\x1b[0m"} or ${"\x1b[1m"}help${"\x1b[0m"}.`);
 
   // ---- shell ----
   // output shows what the shell writes (jsWriter, tty.go): bytes, which
@@ -386,6 +396,9 @@ export async function startTerminal(el, opts) {
   const newline = (s = "") => { term.write(s + "\r\n"); row = 0; };
 
   let submitting = false; // from Enter to the next prompt
+  // Keys typed after Enter while the shell still looks at the line (a busy
+  // cluster needs a moment for that) belong to the command, not to the line.
+  let early = "";
   async function submit() {
     submitting = true;
     try { await submitLine(); } finally { submitting = false; }
@@ -409,7 +422,11 @@ export async function startTerminal(el, opts) {
       await gate; // a command line of the API (capture)
       busy = true;
       run++;
-      try { await exec(src); } catch (e) { term.writeln(`tabernetes: ${e.message}`); }
+      try {
+        const done = exec(src);
+        if (early) keyOfCommand(takeEarly());
+        await done;
+      } catch (e) { term.writeln(`tabernetes: ${e.message}`); }
       busy = false;
       idle.splice(0).forEach((r) => r());
       dropped.splice(0).forEach((l) => term.writeln(l));
@@ -431,13 +448,13 @@ export async function startTerminal(el, opts) {
     else tour.step++;
     const i = tour.step;
     if (i < tourSteps.steps.length) {
-      for (const l of tourSteps.intro(i)) term.writeln(l);
+      for (const l of tourSteps.intro(i)) say(l);
       line = tourSteps.steps[i].cmd;
       cursor = line.length;
       return false;
     }
     tour = null;
-    for (const l of tourSteps.outro()) term.writeln(l);
+    for (const l of tourSteps.outro()) say(l);
     let answer = "";
     try { answer = await ask(tourSteps.joinQuestion); } catch { /* Ctrl-C: no */ }
     if (/^y(es)?$/i.test(answer.trim())) {
@@ -452,7 +469,7 @@ export async function startTerminal(el, opts) {
   // Files dropped on the terminal go into the working directory. As in other
   // terminals, their names go into a command line that somebody has begun.
   const dropped = []; // what to say about them after the command line that runs
-  dropFiles(el, { session, signal: drops.signal, dir: () => cwd }, (names, lines) => {
+  dropFiles(el, { session, signal: ends.signal, dir: () => cwd }, (names, lines) => {
     if (submitting || completing || reader) { dropped.push(...lines); return; }
     const at = search ? line.length : cursor;
     search = null;
@@ -485,17 +502,23 @@ export async function startTerminal(el, opts) {
     if (reader) return readerFeed(data);
     // Keys typed while a completion is running wait for it.
     if (completing) { queued += data; return; }
-    if (!busy) return feed(data);
-    // A full screen program (vi, kubectl edit) gets every key. Else Ctrl-C
-    // cancels the command line.
+    if (busy) return keyOfCommand(data);
+    if (submitting) { early += data; return; }
+    feed(data);
+  });
+  const takeEarly = () => { const data = early; early = ""; return data; };
+  // keyOfCommand handles a key while a command line runs: a full screen
+  // program (vi, kubectl edit) gets every key. Else Ctrl-C cancels the
+  // command line.
+  function keyOfCommand(data) {
     const id = run;
     void Promise.resolve(session.key(data)).then((raw) => {
-      if (raw || data !== "\x03" || !busy || id !== run) return;
+      if (raw || !data.includes("\x03") || !busy || id !== run) return;
       run++;
       session.cancel();
       term.write("^C\r\n");
     });
-  });
+  }
   // edit applies a change to the line and redraws it.
   const edit = (newLine, newCursor) => { line = newLine; cursor = newCursor; redraw(); };
   const wordStart = () => { let i = cursor; while (i > 0 && line[i - 1] === " ") i--; while (i > 0 && line[i - 1] !== " ") i--; return i; };
@@ -609,7 +632,7 @@ export async function startTerminal(el, opts) {
       if (c === "\r" || c === "\n") {
         // A paste with several lines (a here-document, a script) runs line by line.
         const rest = data.slice(i + 1).replace(/^\n/, "");
-        void submit().then(() => rest && feed(rest));
+        void submit().then(() => { const more = rest + takeEarly(); if (more) feed(more); });
         return;
       }
       if (c === "\t") {

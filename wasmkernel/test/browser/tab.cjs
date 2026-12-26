@@ -26,7 +26,7 @@ async function launch(profile) {
 /**
  * @param {object} o
  * @param {string} [o.url] of page.mjs
- * @param {string} [o.query] of the URL ("old": page.mjs)
+ * @param {string} [o.query] of the URL ("old" or "phone": page.mjs)
  * @param {string} [o.profile] a directory for a profile on disk (OPFS of an incognito context is in memory)
  * @param {(text: string) => void} [o.log] console of the page and its workers
  * @returns {Promise<object>} the tab: {page, sh(command), until(command, test), close()}; prompt: ms to the prompt
