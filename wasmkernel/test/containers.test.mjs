@@ -289,6 +289,16 @@ test("sysctls", { skip, timeout: 60000 }, async (t) => {
   assert.equal((await exec(pod, 0, "timeout", "0.2", "nc", "-l", "-p", "80")).code, 143);
 });
 
+test("programs get the same addresses at every start, the stack and the mappings apart in the TLB", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }]);
+  const maps = async () => (await exec(pod, 0, "cat", "/proc/self/maps")).out;
+  const first = await maps(), at = (name) => BigInt("0x" + first.split("\n").find((l) => l.endsWith(name)).split("-")[0]);
+  assert.equal(await maps(), first);
+  // the data TLB of the CPU has the low 14 bits of the page number as its index
+  const entry = (a) => Number((a >> 12n) & 0x3fffn);
+  assert.ok(entry(at("[stack]")) - entry(at("[vdso]")) > 0x2000, first);
+});
+
 test("the files of a volume change while the container runs", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP, mounts: [{ src: "/.tabernetes/v/conf", dst: "/conf", ro: true }] }], {}, { files: { ".tabernetes/v/conf/..0/a": "old" } });
   const sh = async (c) => (await exec(pod, 0, "sh", "-c", c)).out;
