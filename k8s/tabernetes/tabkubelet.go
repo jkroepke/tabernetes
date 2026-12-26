@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/client-go/transport"
@@ -137,6 +139,13 @@ func (n *tabNode) serveLogs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if !follow && q.Get("previous") != "true" {
+		tp.mu.Lock()
+		if c.logs == logs {
+			c.seen, c.seenAt = logs.start(next), time.Now()
+		}
+		tp.mu.Unlock()
+	}
 	w.Header().Set("Content-Type", "text/plain")
 	bw := bufio.NewWriter(w)
 	flush := func() bool {
@@ -191,7 +200,7 @@ func (e executor) ExecInContainer(ctx context.Context, _, _, name string, cmd []
 	ctx, cancel := e.podContext(ctx)
 	defer cancel()
 	if v, ok := w.(*vmPod); ok {
-		return v.stream(ctx, c, false, cmd, in, out, errOut, tty, resize)
+		return v.stream(ctx, c, nil, cmd, in, out, errOut, tty, resize)
 	}
 	wl, ok := w.(workload)
 	if !ok {
@@ -325,23 +334,93 @@ func (e executor) podContext(ctx context.Context) (context.Context, context.Canc
 // AttachContainer connects kubectl attach to the main process of a container
 // image. The other workloads have none.
 func (e executor) AttachContainer(ctx context.Context, _, _, name string, in io.Reader, out, errOut io.WriteCloser, tty bool, resize <-chan remotecommand.TerminalSize) error {
-	w, c, err := e.target(name)
-	if err != nil {
-		return err
-	}
-	s, ok := w.(*vmPod)
-	if !ok {
-		return errors.New("this workload has no process to attach to: use kubectl exec or kubectl logs")
-	}
 	if out == nil {
 		out = nopCloser{io.Discard}
 	}
 	if errOut == nil {
 		errOut = out
 	}
-	ctx, cancel := e.podContext(ctx)
+	before := e.unseen(name, true)
+	w, c, err := e.target(name)
+	if err != nil {
+		if before.rest(ctx, 0, out) {
+			return nil
+		}
+		return err
+	}
+	s, ok := w.(*vmPod)
+	if !ok {
+		return errors.New("this workload has no process to attach to: use kubectl exec or kubectl logs")
+	}
+	podCtx, cancel := e.podContext(ctx)
 	defer cancel()
-	return s.stream(ctx, c, true, nil, in, out, errOut, tty, resize)
+	var got atomic.Int64 // the output that the client has, counted from the start of the container
+	err = s.stream(podCtx, c, func(n int) {
+		got.Add(int64(n))
+		before.until(ctx, n, out)
+	}, nil, in, countingWriter{out, &got}, countingWriter{errOut, &got}, tty, resize)
+	if err != nil && ctx.Err() == nil && before.rest(ctx, int(got.Load()), out) || errors.Is(err, errAttachClosed) {
+		return nil
+	}
+	return err
+}
+
+type countingWriter struct {
+	io.Writer
+	n *atomic.Int64
+}
+
+func (w countingWriter) Write(b []byte) (int, error) {
+	w.n.Add(int64(len(b)))
+	return w.Writer.Write(b)
+}
+
+// unseen is the output of a container that its clients have not seen: kubectl
+// run -it prints the log and attaches then. Here a container starts and ends
+// within milliseconds, so what it writes between the two would be lost, and
+// the container is often gone before kubectl attaches.
+type unseen struct {
+	logs *logBuffer
+	from int
+}
+
+// unseenFor is how long after the start of a container, or after a client read
+// its log, an attach still gets what it missed.
+const unseenFor = 5 * time.Second
+
+// unseen returns what a client that attaches to the container now has missed.
+// With take, the next one does not get it again.
+func (e executor) unseen(name string, take bool) unseen {
+	tp := e.tp
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	c := tp.container(name)
+	if c == nil || time.Since(c.seenAt) > unseenFor {
+		return unseen{}
+	}
+	if take {
+		c.seenAt = time.Time{}
+	}
+	return unseen{c.logs, c.seen}
+}
+
+// until writes the output up to byte n. The log gets it a moment later than an
+// attached client.
+func (u unseen) until(ctx context.Context, n int, w io.Writer) {
+	if u.logs != nil && n > u.from {
+		u.logs.wait(ctx, n, time.Second)
+		w.Write(u.logs.between(u.from, n))
+	}
+}
+
+// rest writes the output after byte n of a container that has ended. It
+// returns false if there is nothing to tell, or if the container runs.
+func (u unseen) rest(ctx context.Context, n int, w io.Writer) bool {
+	if u.logs == nil || !u.logs.wait(ctx, math.MaxInt, time.Second) {
+		return false
+	}
+	w.Write(u.logs.between(max(n, u.from), math.MaxInt))
+	return true
 }
 
 type eofReader struct{}
@@ -379,7 +458,7 @@ func (n *tabNode) serveAttach(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if !(executor{tp}).running(w, c) {
+	if (executor{tp}).unseen(c.spec.Name, false).logs == nil && !(executor{tp}).running(w, c) {
 		return
 	}
 	remotecommand.ServeAttach(w, r, executor{tp}, tp.name, string(tp.uid), c.spec.Name, opts,

@@ -112,7 +112,7 @@ static int exec_port = EXEC_PORT;
 // frames to the VM
 enum { IN_DATA = 0, IN_CLOSE = 1, IN_RESIZE = 2, IN_SIGNAL = 3 };
 // frames from the VM
-enum { OUT_STDOUT = 1, OUT_STDERR = 2, OUT_EXIT = 3, OUT_ERROR = 4, OUT_STDIN_ACK = 5, OUT_STARTED = 6 };
+enum { OUT_STDOUT = 1, OUT_STDERR = 2, OUT_EXIT = 3, OUT_ERROR = 4, OUT_STDIN_ACK = 5, OUT_STARTED = 6, OUT_OFFSET = 7 };
 
 #define MAX_FRAME (1 << 20)
 // An attach that does not read its output is dropped rather than hold up the
@@ -670,6 +670,7 @@ typedef struct {
   int no_new_privs, read_only; // read_only: the root file system
   char *termination_log; // a file in the container, whose content comes with the exit
   // while it runs
+  uint64_t written; // bytes of output of this run
   int prepared; // its mounts are there
   int pidns, mntns; // its namespaces, or -1: the ones of init
   proc_t proc;
@@ -1363,6 +1364,7 @@ typedef struct {
   int tty, stdin_, attach, rows, cols, container;
   int start;   // with attach: start the container, so that the session gets all of its output
   int started; // tell when the process runs (OUT_STARTED)
+  int offset;  // with attach: tell how much output came before this session (OUT_OFFSET)
   int stats;   // no process: what the containers use (session_stats)
 } request_t;
 
@@ -1374,6 +1376,7 @@ static void request_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "attach")) r->attach = js_bool(j);
   else if (!strcmp(k, "start")) r->start = js_bool(j);
   else if (!strcmp(k, "started")) r->started = js_bool(j);
+  else if (!strcmp(k, "offset")) r->offset = js_bool(j);
   else if (!strcmp(k, "stats")) r->stats = js_bool(j);
   else if (!strcmp(k, "rows")) r->rows = js_number(j);
   else if (!strcmp(k, "cols")) r->cols = js_number(j);
@@ -1458,6 +1461,10 @@ static void session_request(session_t *s, const char *line, size_t n) {
     s->stdin_on = r.stdin_ && c->proc.stdin_fd >= 0;
     if (c->proc.pty >= 0 && r.rows > 0) set_size(c->proc.pty, r.rows, r.cols);
     if (r.started) frame(s, OUT_STARTED, NULL, 0);
+    if (r.offset) {
+      uint64_t at = htobe64(c->written);
+      frame(s, OUT_OFFSET, &at, sizeof(at));
+    }
     goto out;
   }
   if (!r.cmd.n) {
@@ -1582,6 +1589,7 @@ static void ctr_output(ctr_t *c, int i) {
   static char b[32 << 10];
   ssize_t n = read_output(&c->proc, i, b, sizeof(b));
   if (n <= 0) return;
+  c->written += n;
   if (c->stream) {
     // the session below has it
   } else if (c->console) {
@@ -1733,6 +1741,7 @@ static void ctr_start(int i) {
   ctr_t *c = ctrs[i];
   if (c->started && !c->exited) return;
   c->started = c->exited = c->reported = c->stdin_closed = 0;
+  c->written = 0;
   c->cpu_ms = 0;
   int rows = c->tty ? 24 : 0, cols = c->tty ? 80 : 0;
   if (!c->args.n) fail("no command specified");

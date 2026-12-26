@@ -78,7 +78,7 @@ function frame(t, b = new Uint8Array()) {
 function session(vm, req) {
   return new Promise((resolve, reject) => {
     const c = net.connect(vm.port, "127.0.0.1");
-    const s = { c, out: "", err: "", exit: null, error: null, acks: 0, closed: false };
+    const s = { c, out: "", err: "", offset: null, exit: null, error: null, acks: 0, closed: false };
     let buf = Buffer.alloc(0);
     s.send = (t, b) => c.write(frame(t, b));
     s.resize = (rows, cols) => {
@@ -109,6 +109,7 @@ function session(vm, req) {
         else if (t === 4) s.error = td.decode(p);
         else if (t === 5) s.acks++;
         else if (t === 6) s.started = true;
+        else if (t === 7) s.offset = Number(p.readBigUInt64BE(0)) + s.out.length;
       }
     });
     c.on("close", () => (s.closed = true));
@@ -256,6 +257,22 @@ test("attach", { skip: !linux }, async (t) => {
     await sleep(100);
     assert.deepEqual(vm.lines, ["started 0"]);
     b.c.destroy();
+  });
+
+  await t.test("how much output came before", async (t) => {
+    const vm = await start({ args: ["sh", "-c", "echo one; read l; echo two; read l"], stdin: true, console: false });
+    t.after(vm.stop);
+    await until(() => vm.lines.some((l) => l.startsWith("log 0 ")));
+    const a = await session(vm, { attach: true, stdin: true, offset: true });
+    await a.wait((s) => s.offset !== null);
+    assert.deepEqual([a.offset, a.out], [4, ""]);
+    a.send(0, "\n");
+    await a.wait((s) => s.out === "two\n");
+    const b = await session(vm, { attach: true, offset: true });
+    await b.wait((s) => s.offset === 8);
+    a.send(0, "\n");
+    await b.done();
+    assert.equal(b.exit, 0);
   });
 
   await t.test("stdinOnce: the end of stdin is EOF for the main process", async (t) => {

@@ -659,11 +659,16 @@ func wgetURL(raw string) (*url.URL, error) {
 		raw = scheme + raw
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, fmt.Errorf("%s: invalid url", raw)
+	}
+	if u.Hostname() == "" { // http://$IP:80 without $IP: fetch() would load a file of the page
+		return nil, fmt.Errorf("%s: %w", raw, errNoHost)
 	}
 	return u, nil
 }
+
+var errNoHost = errors.New("no host in the url")
 
 // wasmClient reaches localhost and the cluster. A Transport with a dialer
 // skips fetch(). No keep-alive: a pooled connection would keep answering for a

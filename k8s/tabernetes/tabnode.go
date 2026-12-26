@@ -551,7 +551,8 @@ func (n *tabNode) allocateIP() string {
 type logBuffer struct {
 	mu      sync.Mutex
 	lines   []logLine
-	dropped int
+	dropped int // lines
+	gone    int // their bytes
 	part    []byte
 	wake    chan struct{}
 	done    chan struct{}
@@ -561,6 +562,13 @@ type logLine struct {
 	t       time.Time
 	text    string
 	partial bool
+}
+
+func (l logLine) size() int {
+	if l.partial {
+		return len(l.text)
+	}
+	return len(l.text) + 1
 }
 
 func newLogBuffer() *logBuffer {
@@ -611,6 +619,9 @@ func (b *logBuffer) finish() {
 func (b *logBuffer) trim() {
 	if len(b.lines) > 5000 {
 		b.dropped += len(b.lines) - 4000
+		for _, l := range b.lines[:len(b.lines)-4000] {
+			b.gone += l.size()
+		}
 		b.lines = append([]logLine(nil), b.lines[len(b.lines)-4000:]...)
 	}
 }
@@ -622,6 +633,72 @@ func (b *logBuffer) since(i int) ([]logLine, int, <-chan struct{}) {
 	defer b.mu.Unlock()
 	j := min(max(i-b.dropped, 0), len(b.lines))
 	return append([]logLine(nil), b.lines[j:]...), b.dropped + len(b.lines), b.wake
+}
+
+// start returns how many bytes come before the line number i.
+func (b *logBuffer) start(i int) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.bytes(i - b.dropped)
+}
+
+// bytes counts what came before the line with the index i of b.lines.
+func (b *logBuffer) bytes(i int) int {
+	n := b.gone
+	for _, l := range b.lines[:min(max(i, 0), len(b.lines))] {
+		n += l.size()
+	}
+	return n
+}
+
+// between returns the bytes from number i to number j, as far as they are
+// still there.
+func (b *logBuffer) between(i, j int) []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []byte
+	at := b.gone
+	add := func(s string) {
+		if from, to := max(i-at, 0), min(j-at, len(s)); from < to {
+			out = append(out, s[from:to]...)
+		}
+		at += len(s)
+	}
+	for _, l := range b.lines {
+		add(l.text)
+		if !l.partial {
+			add("\n")
+		}
+	}
+	add(string(b.part))
+	return out
+}
+
+// wait returns once n bytes are there, or all of them of a container that has
+// ended. It returns false if that takes longer than d.
+func (b *logBuffer) wait(ctx context.Context, n int, d time.Duration) bool {
+	late := time.After(d)
+	for {
+		b.mu.Lock()
+		have, wake := b.bytes(len(b.lines))+len(b.part), b.wake
+		b.mu.Unlock()
+		select {
+		case <-b.done:
+			return true
+		default:
+		}
+		if have >= n {
+			return true
+		}
+		select {
+		case <-b.done:
+		case <-wake:
+		case <-late:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
 }
 
 // tail returns the last lines, at most n of them and size bytes.

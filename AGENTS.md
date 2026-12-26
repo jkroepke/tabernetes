@@ -364,6 +364,14 @@ that name.
   of `k8s/tabernetes/vmexec.go`. `wasmkernel/test/init.test.mjs` runs init on
   the host (`TABERNETES_INIT_TEST`, no mounts, Linux only) and checks exec,
   attach, stdin acks, ttys and exit codes.
+- **An attach gets the output that it missed** (`unseen` in
+  `tabkubelet.go`, 2026-12-26): `kubectl run -it` prints the log of the pod
+  and attaches then. A container starts and ends within milliseconds here, so
+  the output of a short command was lost, or came twice (attach fails, kubectl
+  falls back to the log). init answers an attach with the number of bytes that
+  the container wrote before (`OUT_OFFSET`), and the kubelet knows how much of
+  the log its last reader has: the attach starts with the bytes between the
+  two. A container that has just ended is served from its log.
 - **The worker of the first pod is made at the prompt, with warm code**
   (`prepareWorker` in `vm.js`, `exercise` in `vmworker.js`, `warm` in
   `init.c`): the browser optimises the hot functions of the kernel and the

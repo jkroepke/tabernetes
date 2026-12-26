@@ -132,6 +132,15 @@ func main() {
 		"\t\"golang.org/x/sys/unix\"\n", "",
 	)
 
+	// kubectl logs says on the stderr of the process which pod and container it
+	// chose: here the one of the kubectl that asks (errout.go in _overlay/).
+	const logsFor = "staging/src/k8s.io/kubectl/pkg/polymorphichelpers/logsforobject.go"
+	edit(logsFor,
+		"corev1client.NewForConfig(clientConfig)", "newClientWithErrOut(clientConfig)",
+		"fmt.Fprintf(os.Stderr, ", "fmt.Fprintf(errOutOf(clientset), ",
+		"\t\"os\"\n", "",
+	)
+
 	// kubectl: no SIGHUP/SIGQUIT in js, and no syscall.Exec for plugins.
 	edit("staging/src/k8s.io/kubectl/pkg/util/interrupt/interrupt.go",
 		"syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT",

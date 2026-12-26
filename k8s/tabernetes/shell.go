@@ -194,11 +194,27 @@ func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		case s.jsBuiltins.Type() == js.TypeObject && s.jsBuiltins.Get(name).Type() == js.TypeFunction:
 			return s.callJS(ctx, hc, name, args[1:])
 		}
-		fmt.Fprintf(hc.Stderr, "tabernetes: %s: command not found (try \"help\")\n", args[0])
+		hint := `try "help"`
+		if h := missing[name]; h != "" {
+			hint = h
+		}
+		fmt.Fprintf(hc.Stderr, "tabernetes: %s: command not found (%s)\n", name, hint)
 		return interp.ExitStatus(127)
 	}
 	return self
 }
+
+// missing says what to do instead of commands that guides about Kubernetes use.
+var missing = func() map[string]string {
+	const (
+		cluster = `the cluster already runs in this tab; "proxy <service>" opens a Service`
+		engine  = `there is no container engine; "kubectl run <name> --image=<image>" starts a container`
+	)
+	return map[string]string{
+		"minikube": cluster, "kind": cluster, "k3d": cluster, "kubeadm": cluster,
+		"docker": engine, "podman": engine, "nerdctl": engine, "crictl": engine,
+	}
+}()
 
 // runBuiltin runs a builtin of the shell that another command starts: "xargs
 // echo".

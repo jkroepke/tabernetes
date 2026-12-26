@@ -53,6 +53,7 @@ func TestCurl(t *testing.T) {
 		{"echo '{}' | curl -X PATCH --json @- localhost:8099/echo", "PATCH localhost:8099 application/json \"{}\\n\"\n", 0},
 		{"curl --resolve web.example.com:8099:127.0.0.1 http://web.example.com:8099/new", "new\n", 0},
 		{"curl -s localhost:8098", "", 7},
+		{"curl http://:8099/new", "curl: (3) URL rejected: No host part in the URL\n", 3},
 		{"curl -s -w '%{http_code}' localhost:8098", "000", 7},
 	} {
 		if got, code := sh(t, tc.script); got != tc.want || code != tc.code {

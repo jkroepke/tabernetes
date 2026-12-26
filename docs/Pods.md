@@ -239,7 +239,9 @@ that runs longer than its `activeDeadlineSeconds` fails with
 60250 and starts the command in the container, with a pty for `-t`
 (`wasmkernel/init/init.c`, `k8s/tabernetes/vmexec.go`). With `stdin` and `tty` in the
 pod (`kubectl run -it`), the entrypoint gets a pty, too, and `kubectl attach`
-connects to it.
+connects to it. An attach right after the start begins with the output that
+`kubectl` has not seen yet, so `kubectl run --rm -it --restart=Never web --image=busybox -- date` shows it once,
+also when the container has already ended.
 
 ## kubectl top and autoscaling
 

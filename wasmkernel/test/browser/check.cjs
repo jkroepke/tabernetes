@@ -87,6 +87,20 @@ check("attach", async () => {
   await gone("ticker");
 });
 
+check("kubectl run -it of a short command, kubectl logs of a Deployment", async () => {
+  // the output comes once, also when the container ends before kubectl attaches
+  const lines = "sh -c 'for i in 1 2 3; do echo line $i; done'";
+  for (const [name, flags, command, want] of [["one", "-it", lines, 3], ["two", "-i", lines, 3], ["three", "-it", "sh -c 'echo line 1; sleep 1; echo line 2'", 2]]) {
+    const out = await ok(`kubectl run ${name} --image=busybox --rm ${flags} --restart=Never -- ${command} 2>&1`);
+    assert(JSON.stringify(out.match(/line \d/g)) === JSON.stringify([1, 2, 3].slice(0, want).map((i) => `line ${i}`)), JSON.stringify(out));
+    assert(!/couldn't attach|warning/i.test(out), JSON.stringify(out));
+  }
+  await ok("kubectl create deployment two --image=busybox --replicas=2 -- sh -c 'echo hello; sleep 1000'; kubectl rollout status deployment/two");
+  assert(/^Found 2 pods, using pod\/two-\S+\s+hello\s*$/.test(await ok("kubectl logs deployment/two 2>&1")), "kubectl logs deployment/two");
+  assert((await ok("kubectl logs deployment/two 2> /dev/null")).trim() === "hello", "the message is on stderr");
+  await ok("kubectl delete deployment two --grace-period=0 --force");
+});
+
 check("port-forward", async () => {
   const out = await ok("kubectl port-forward pod/web 8081:80 > /dev/null & sleep 2; wget -qO- localhost:8081; kill %1");
   assert(out.includes("Welcome to nginx"), out.slice(0, 200));

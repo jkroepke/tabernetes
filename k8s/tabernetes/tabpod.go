@@ -100,6 +100,8 @@ type tabCtr struct {
 	status    corev1.ContainerStatus
 	logs      *logBuffer
 	prev      *logBuffer // of the run before: kubectl logs --previous
+	seen      int        // the bytes of logs that a client has, at seenAt (unseen)
+	seenAt    time.Time
 	backoff   time.Duration
 	run       int // counts the runs; the probes of an old run are ignored
 	gen       int // the VM of the last run
@@ -433,6 +435,7 @@ func (tp *tabPod) newRun(c *tabCtr) *logBuffer {
 	default:
 	}
 	c.run++
+	c.seen, c.seenAt = 0, time.Now()
 	c.renew, c.actual = false, c.spec.Resources
 	return c.logs
 }
