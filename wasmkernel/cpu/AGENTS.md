@@ -1920,7 +1920,8 @@ module: a pod does not pay for it.
   `Jit::own(at)`, and `off(at)` as the offset of the access. What a module names by a constant is in the part that all of
   them share (`SHARE`: the maps of blocks, `LEAVES`). A new static that compiled code reads belongs into one of
   the two, and into `signature()` if the linker places it: CPUs whose signature is another one than that
-  of CPU 0 take no modules. Nothing breaks without that, every CPU only compiles the page again.
+  of CPU 0 take no modules. Nothing breaks without that, every CPU only compiles the page again, so
+  `test/smp.test.mjs` compares the modules of the four builds.
 - **A page that changes** while another CPU compiles it or takes its module: `CHANGES` counts the changes of a
   page, and whoever made or took a module looks at the number again at the end.
 - **The order of memory.** A load or a store without an order is one of Wasm without an order. x86 keeps
