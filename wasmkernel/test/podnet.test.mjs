@@ -91,7 +91,7 @@ test("TCP: the kernels of two pods talk to each other", { skip }, async () => {
   const size = 40 << 20;
   const [a, b] = await Promise.all([
     pod(A, `
-echo hi | nc ${B} 8080; echo "answer=$?"
+echo hi | nc ${B} 8079; echo "answer=$?"
 nc -w 5 ${SERVICE} 80 < /dev/null | md5sum
 head -c ${size} /dev/zero | nc ${B} 8081; echo "up=$?"
 wget -T 5 http://${B}:81/; echo "closed=$?"
@@ -100,15 +100,17 @@ ping -c 2 -W 2 ${B} | tail -n 2; ping -c 1 -W 1 10.244.0.99 > /dev/null; echo "p
 echo asleep
 nc ${B} 8082 < /dev/zero > /dev/null; echo "broken=$?"`),
     pod(B, `
-nc -l -p 8080 -e /bin/sh -c 'read x; echo "got $x"'
-head -c ${size} /dev/zero | nc -l -p 8080
-echo served
-nc -l -p 8081 | md5sum
-nc -l -p 8082 > /dev/null`),
+nc -l -p 8079 -e /bin/sh -c 'read x; echo "got $x"' &
+{ head -c ${size} /dev/zero | nc -l -p 8080; echo served; } &
+nc -l -p 8081 | md5sum &
+nc -l -p 8082 > /dev/null &
+until [ "$(cat /proc/net/tcp* | grep -cE ':1F(8F|9[0-2]) .* 0A ')" = 4 ]; do sleep 0.01; done
+echo ready
+wait`),
   ]);
   const { gone } = cluster(a, b);
   await b.go();
-  await new Promise((r) => setTimeout(r, 200));
+  await b.sees(/ready/);
   await a.go();
   await a.sees(/asleep/);
   const out = a.out();

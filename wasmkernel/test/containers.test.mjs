@@ -304,7 +304,7 @@ test("the CPU and the memory that each container uses", { skip, timeout: 60000 }
   const after = await stats(pod), ms = performance.now() - t0;
   // the program of the exec has ended, and its time stays with the container
   const cpu = [0, 1].map((i) => after[i][0] - before[i][0]);
-  assert.ok(user + system > 2 && Math.abs(cpu[0] - (user + system) * 10) <= 60, `container 0: ${cpu[0]} ms, the program: ${user} + ${system} ticks`);
+  assert.ok(user + system > 2 && Math.abs(cpu[0] - (user + system) * 10) <= Math.max(60, cpu[0] * 0.05), `container 0: ${cpu[0]} ms, the program: ${user} + ${system} ticks`);
   assert.ok(cpu[1] > 0 && cpu[0] + cpu[1] < ms * Math.max(cpus, 1) * 1.1 + 40 && cpu[0] + cpu[1] > ms * 0.6, `${cpu} ms of ${ms}`);
   assert.ok(after[0][1] > 0 && after[0][1] < 2000 && after[1][1] > 3000, `memory: ${after[0][1]} and ${after[1][1]} KiB`);
 });

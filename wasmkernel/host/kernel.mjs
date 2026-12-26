@@ -372,6 +372,9 @@ export async function boot(o) {
     get icount() { return cpu.a64_info ? Number(new BigUint64Array(memory.buffer, cpu.a64_info() + 32, 1)[0]) : 0; },
   };
 
+  // the CPU that ended the machine may be another one, and CPU 0 would wait for its timers forever
+  if (several) done.catch(() => {}).then(() => vm.halt());
+
   if (o.snapshot) {
     const { pages, data } = o.snapshot;
     if (o.snapshot.memory !== ramEnd) throw new Error("the snapshot is of another memory size");
