@@ -1227,6 +1227,16 @@ that name.
   stand-in of the registry, `check.cjs` runs the list of pod features and
   `firstpod.cjs` measures the first pod, all with a stock Firefox too
   (`FIREFOX=<path>`).
+- The engine of Safari without a Mac (2026-12-26): WebKitGTK 2.54 has JSPI,
+  2.52 (Ubuntu) has not. In a container of `debian:sid-slim` with
+  `webkitgtk-webdriver`, `xvfb` and `dbus` run `WebKitWebDriver --port=4456`
+  under Xvfb and `dbus-run-session` (`--network host --shm-size 2g`), then
+  `WEBDRIVER=http://127.0.0.1:4456 node check.cjs`, with the MiniBrowser and
+  `--automation --javascript-can-open-windows-automatically=true` in
+  `WEBDRIVER_CAPS` (`webkitgtk:browserOptions`). It has no OPFS: off by
+  default, and with it on, `createSyncAccessHandle` always fails on Linux. So
+  the checks with a PersistentVolumeClaim fail there. `safaridriver` on a Mac
+  should work with the same `WEBDRIVER`, not tried yet.
 - `pages()` of a browser that Playwright reached over CDP has the newest tab
   first. A command in the wrong tab waits for the one that runs there, which
   looks like a hang of all terminals.
@@ -1257,6 +1267,10 @@ that name.
   A kubelet-only variant first looked faster, but the early prompt came from a
   bug (ready before the default ServiceAccount existed). Two rounds were not
   enough to see that.
+- **Giving back the buffers of the download** (`ArrayBuffer.transfer(0)` on each
+  part of the binary, 2026-12-26): RSS of the renderer 692 / 636 / 657 -> 649
+  / 672 / 647 MiB at the prompt, the same later and with pods (headless
+  Chromium, 3 alternating rounds). Noise.
 - **Trimming controllers or APIs**: rejected (-0.4 s boot only).
   The `providerless` build tag of k0s/k3s is a no-op since v1.37.
 - **wasm-opt -Oz**: -0.6 % zst, no faster boot. Rejected.
