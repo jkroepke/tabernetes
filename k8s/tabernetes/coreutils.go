@@ -39,7 +39,7 @@ func init() {
 		"env": env, "envsubst": envsubst, "expr": expr, "fgrep": grepAs("-F"),
 		"find": find, "free": free, "grep": grep, "gunzip": gzipCmd("gunzip"), "gzip": gzipCmd("gzip"), "head": head,
 		"hostname": hostname, "jq": jqCmd, "less": less, "ln": ln, "ls": ls, "md5sum": sumCmd("md5sum"), "mkdir": mkdir, "mktemp": mktemp,
-		"more": less, "mv": mv, "nl": nl, "paste": paste, "printenv": printenv, "readlink": readlink, "realpath": realpath, "rev": rev,
+		"more": less, "mv": mv, "nl": nl, "openssl": openssl, "paste": paste, "printenv": printenv, "readlink": readlink, "realpath": realpath, "rev": rev,
 		"rm": rm, "rmdir": rmdir, "sed": sedCmdline, "seq": seq, "sh": shCmd, "sha256sum": sumCmd("sha256sum"),
 		"shuf": shuf, "sleep": sleepCmd, "sort": sortCmd, "tac": tac, "tail": tail, "tee": tee, "timeout": timeout,
 		"touch": touch, "tr": tr, "uname": uname, "uniq": uniq, "vi": viCmd, "vim": viCmd, "watch": watch, "wc": wc,

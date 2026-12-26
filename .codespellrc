@@ -1,3 +1,3 @@
 [codespell]
 skip = */.gitignores,*/package-lock.json,*/go.mod,*/go.sum,*.log,.git,*/licenses/*,*/hot.txt
-ignore-words-list = passt,flate,ans,te,copyin,nd,sme,statics
+ignore-words-list = passin,passt,flate,ans,te,copyin,nd,sme,statics

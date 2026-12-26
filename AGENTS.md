@@ -454,6 +454,10 @@ that name.
   handler of the shell, and a closed pipe takes the place of SIGPIPE (exit
   141; `pipeEnd` ends kubectl then). `opts` takes options behind the operands
   like GNU; `optsFirst` is for the tools whose operands are a command.
+  `openssl` (`openssl.go`) is `crypto/x509` with the options and the output of
+  OpenSSL 3: `-text` was compared with OpenSSL 3.0.13 byte by byte (names have
+  the format of 3.2), and that OpenSSL accepted the keys, requests,
+  certificates and signatures. RSA keys come from WebCrypto (`rsaKey`).
 - **Terminal output** (2026-11-18, ideas from ttyd): Go sends bytes
   (`jsWriter`), not strings: `string(b)` through syscall/js turned a UTF-8
   character split over two writes into U+FFFD, and xterm.js keeps the

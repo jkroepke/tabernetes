@@ -26,6 +26,12 @@ GNU tools print, so the commands and scripts of most guides work as they are:
 - **JSON**: `jq` is [gojq](https://github.com/itchyny/gojq). It sorts the keys
   of objects, and big integers stay exact.
 - **`awk`** is [GoAWK](https://github.com/benhoyt/goawk).
+- **`openssl`** makes and shows the keys, requests and certificates of guides:
+  `genrsa`, `ecparam`, `req`, `x509`, `verify`, `rand`, `dgst`, `base64` and
+  `passwd -apr1`. `openssl s_client -connect 10.0.0.1:443` shows the
+  certificate of a server in the cluster. It does not ask questions, so a new
+  request needs `-subj` or a configuration file, and it does not encrypt
+  private keys, so a new key needs `-noenc`.
 - **Files**: `cp`, `find`, `ln`, `ls`, `mkdir`, `mktemp`, `mv`, `rm`, `touch`,
   `gzip`, `sha256sum`, ...
 - **Scripts**: `sh script.sh`, `sh -c '...'`, `curl ... | sh`, and
