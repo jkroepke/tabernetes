@@ -16,6 +16,7 @@
 // OUTSIDE_PORT  80: the same server there too, for pods that fetch http://<x>.localhost/outside
 // REGISTRY  a pull-through mirror that needs no token (default: Docker Hub)
 // INDEXER URL of indexer/ (its -upstream is this server): the page starts pods with parts of an image
+// REGISTRIES  more registries that need no token, for example registry.k8s.io,quay.io
 // RATE    MB/s of all blobs together, the ranges and the indexes too (default: no limit)
 // LINK    1: the files of the page have the same link as the blobs
 // DELAY   ms that every request of the registry waits (a slow link)
@@ -31,6 +32,7 @@ const env = process.env;
 const dist = path.resolve(env.DIST ?? path.join(import.meta.dirname, "../../../dist"));
 const cache = path.resolve(env.CACHE ?? path.join(os.tmpdir(), "tabernetes-registry"));
 const delay = Number(env.DELAY ?? 0);
+const registries = (env.REGISTRIES ?? "").split(",").filter(Boolean);
 const rate = Number(env.RATE ?? 0) * 1000; // bytes per ms
 let sent = 0; // when the link is free again
 async function* limited(stream) {
@@ -55,7 +57,7 @@ const page = (query) => `<!doctype html>
   data-wasm="tabernetes.wasm.zst" data-size="${wasmSize()}"
   data-worker="unzstd.js" data-cluster="cluster.js" data-gpu-worker="gpuworker.js" data-vm-worker="vmworker.js"
   data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init" data-vm-node-kernel="vm/node/vmlinux.wasm"
-  data-registry='{"docker.io": ${hubMirror()}, "ghcr.io": "http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io"}' data-hostname="test"></div>
+  data-registry='{"docker.io": ${hubMirror()}, "ghcr.io": "http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io"${registries.map((r) => `, "${r}": "http://127.0.0.1:${env.PORT || 8079}/x/${r}"`).join("")}}' data-hostname="test"></div>
 <div id="tabernetes-status"></div>
 <link rel="stylesheet" href="xterm.css">
 ${query.has("old") ? "<script>delete WebAssembly.Suspending</script>" : ""}
@@ -89,7 +91,10 @@ const wasmSize = () => 0;
 const hub = env.REGISTRY ?? "https://registry-1.docker.io";
 // the node image of join --here is on ghcr.io
 const GHCR = "jkroepke/tabernetes";
-const base = (repo) => (repo === GHCR ? "https://ghcr.io" : hub);
+// x/<registry>/<repository>: one of REGISTRIES
+const other = (repo) => registries.find((r) => repo.startsWith(`x/${r}/`));
+const base = (repo) => (repo === GHCR ? "https://ghcr.io" : other(repo) ? `https://${other(repo)}` : hub);
+const nameOf = (repo) => (other(repo) ? repo.slice(`x/${other(repo)}/`.length) : repo);
 const tokens = new Map(); // repo -> {token, until}
 function token(repo) {
   const t = tokens.get(repo);
@@ -104,8 +109,8 @@ function upstream(repo, kind, ref, file) {
   if (!fetching.has(file)) {
     fetching.set(file, new Promise((resolve) => {
       const part = `${file}.${process.pid}.part`;
-      const c = spawn("curl", ["-sSL", "-m", "600", "-o", part, "-D", part + ".h", "-w", "%{http_code}", ...(env.REGISTRY && repo !== GHCR ? [] : ["-H", `Authorization: Bearer ${token(repo)}`]), "-H", `Accept: ${ACCEPT}`,
-        `${base(repo)}/v2/${repo}/${kind}/${ref}`]);
+      const c = spawn("curl", ["-sSL", "-m", "600", "-o", part, "-D", part + ".h", "-w", "%{http_code}", ...(other(repo) || env.REGISTRY && repo !== GHCR ? [] : ["-H", `Authorization: Bearer ${token(repo)}`]), "-H", `Accept: ${ACCEPT}`,
+        `${base(repo)}/v2/${nameOf(repo)}/${kind}/${ref}`]);
       let code = "";
       c.stdout.on("data", (d) => (code += d));
       c.on("close", () => {
@@ -196,6 +201,8 @@ const server = http.createServer((q, s) => {
     s.writeHead(401, { "access-control-allow-origin": "*", "www-authenticate": "Basic" });
     return s.end();
   }
+  const x = registries.find((r) => u.startsWith(`/x/${r}/v2/`));
+  if (x) { registry(q, s, u.replace(`/x/${x}/v2/`, `/v2/x/${x}/`)).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
   if (/^(\/ghcr\.io)?\/v2\//.test(u)) { registry(q, s, u.replace("/ghcr.io/", "/")).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
   if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams)); }
   if (u === "/npm") { s.writeHead(200, { "content-type": "text/html" }); return s.end(npmPage); }

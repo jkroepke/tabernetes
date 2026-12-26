@@ -29,6 +29,7 @@ Repositories: `jkroepke/tabernetes` (product) and `jkroepke/linux` (the kernel o
 5. After a Kubernetes minor, or when the build says that too many names of `k8s/hot.txt` are gone, run `mise run train` (without mise: `TRAIN=1 k8s/build.sh ...`) and commit `k8s/hot.txt`.
 6. Run vet for `js/wasm`, the etcd shim tests and the shell tests (Wasm tests need `env -i`).
 7. Compare the browser start with the last release: the release tarball against the same tarball with the new binary, headless Chromium, alternating rounds, medians. Type `kubectl run` at the prompt, 3 s after it and 10 s after it. A prompt that comes sooner makes the 3 s case look slower, because the command then meets the start of the controller-manager.
+8. After a Kubernetes minor, run its conformance tests against the page (`wasmkernel/test/browser/conformance.cjs`), and update the count and the list of the tests that fail in `docs/Building.md`.
 
 ## 3. Pod kernel
 
