@@ -177,6 +177,8 @@ func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 			return s.callJS(ctx, hc, "help", args[1:])
 		case name == "tabernetes-history":
 			return s.callJS(ctx, hc, "history", args[1:])
+		case name == "helm":
+			return s.helm(ctx, hc, args[1:])
 		case name == "kubectl" || name == "k":
 			return s.kubectl(ctx, hc, args[1:])
 		case name == "doom":

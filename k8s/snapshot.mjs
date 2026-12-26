@@ -77,7 +77,8 @@ const nodeProcess = process;
 Object.defineProperty(globalThis, "process", { value: undefined, configurable: true, writable: true });
 vm.runInThisContext(fs.readFileSync(wasmExecPath, "utf8"), { filename: wasmExecPath });
 const { installFS } = await import(pathToFileURL(fsPath).href);
-installFS(() => {});
+let output = "";
+installFS((_, text) => { output += text; });
 // Files that init leaves open would be missing from the fs of the page.
 let open = 0;
 for (const [fn, d] of [["open", 1], ["close", -1]]) {
@@ -97,7 +98,7 @@ const { instance } = await WebAssembly.instantiate(probe, go.importObject);
 const t0 = performance.now();
 go.run(instance); // returns at the first pause, the sleep in main
 const ms = performance.now() - t0;
-if (go.exited) throw new Error("the program exited before main paused");
+if (go.exited) throw new Error(`the program exited before main paused\n${output}`);
 if (open) throw new Error(`init left ${open} files open`);
 // Nothing may run on: the snapshot is the state right now.
 for (const t of go._scheduledTimeouts.values()) clearTimeout(t);

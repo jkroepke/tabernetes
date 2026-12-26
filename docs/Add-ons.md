@@ -38,6 +38,16 @@ cert-manager and Envoy Gateway, download the file and
 kubectl apply -f cert-manager.yaml
 ```
 
+## Charts
+
+Traefik, cert-manager and podinfo have also been installed with
+[helm](Terminal#helm):
+
+```sh
+helm install traefik traefik --repo https://traefik.github.io/charts -n traefik --create-namespace --wait
+helm install cert-manager oci://quay.io/jetstack/charts/cert-manager -n cert-manager --create-namespace --set crds.enabled=true --wait
+```
+
 ## An Ingress controller
 
 ```sh

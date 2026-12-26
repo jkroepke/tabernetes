@@ -21,6 +21,9 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -416,6 +419,7 @@ func (t *typeConverterManager) fetchPaths() (done bool, err error) {
 		"internal/ast", "internal/compiler", "internal/resolver", "interp", "lexer", "parser")
 	vendorModule("github.com/itchyny/gojq", os.Getenv("GOJQ_VERSION"), "")
 	vendorModule("github.com/itchyny/timefmt-go", os.Getenv("TIMEFMT_VERSION"), "")
+	vendorHelm()
 
 	// A background job ("k port-forward ... &") runs with the context of its
 	// command line, which ends with the line. The hook lets tabernetes give each
@@ -584,14 +588,22 @@ func patchGo() {
 // dropMethodsByName takes the call of a method by its name out of
 // text/template. It is the only one in the binary, and while there is one, the
 // linker must keep every exported method of every type (a quarter of the
-// memory of the binary). No template needs it: kubectl gives its templates
-// functions, and "-o go-template" gets plain maps. build.sh fails when another
-// such call comes in.
+// memory of the binary). kubectl needs no methods in templates: it gives them
+// functions, and "-o go-template" gets plain maps. For the charts of helm,
+// template.Method knows the methods of the few types they get
+// (pkg/engine/methods.go). build.sh fails when another such call comes in.
 func dropMethodsByName(exec string) {
 	edit(exec, `	if method := ptr.MethodByName(fieldName); method.IsValid() {
 		return s.evalCall(dot, method, false, node, fieldName, args, final)
 	}
-`, "")
+`, `	if Method != nil {
+		if method := Method(ptr, fieldName); method != nil {
+			return s.evalCall(dot, reflect.ValueOf(method), false, node, fieldName, args, final)
+		}
+	}
+`, `func (s *state) evalField(`, `var Method func(receiver reflect.Value, name string) (method any)
+
+func (s *state) evalField(`)
 }
 
 // coldCode lets a goroutine wait for code that the page loads later
@@ -668,11 +680,211 @@ func coldTables(symtab, traceback string) {
 `)
 }
 
+// vendorHelm adds helm and what it needs. The stand-ins in
+// _overlay/vendor/helm.sh/helm replace what cannot work in the page or is not
+// worth its size: plugins (programs), signatures (OpenPGP) and releases in a
+// SQL database.
+func vendorHelm() {
+	version := os.Getenv("HELM_VERSION")
+	out, err := exec.Command("go", "mod", "download", "-json", "helm.sh/helm/v4@"+version).Output()
+	if err != nil {
+		fail("helm: %v", err)
+	}
+	var mod struct {
+		Dir, GoMod string
+		Origin     struct{ Hash string }
+	}
+	must(json.Unmarshal(out, &mod))
+	versions := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^\t(\S+) (v\S+)`).FindAllStringSubmatch(read(mod.GoMod), -1) {
+		versions[m[1]] = m[2]
+	}
+	for _, m := range []struct {
+		path string
+		pkgs []string
+	}{
+		{"dario.cat/mergo", []string{""}},
+		{"github.com/BurntSushi/toml", []string{"", "internal"}},
+		{"github.com/Masterminds/goutils", []string{""}},
+		{"github.com/Masterminds/sprig/v3", []string{""}},
+		{"github.com/asaskevich/govalidator", []string{""}},
+		{"github.com/evanphx/json-patch/v5", []string{"", "internal/json"}},
+		{"github.com/fatih/color", []string{""}},
+		{"github.com/fluxcd/cli-utils", []string{"pkg/kstatus/status", "pkg/object", "pkg/kstatus/polling/event", "pkg/kstatus/polling/aggregator",
+			"pkg/kstatus/polling/collector", "pkg/kstatus/polling/engine", "pkg/kstatus/polling/statusreaders", "pkg/kstatus/polling/clusterreader", "pkg/kstatus/watcher"}},
+		{"github.com/gobwas/glob", []string{"", "compiler", "match", "syntax", "syntax/ast", "syntax/lexer", "util/runes", "util/strings"}},
+		{"github.com/gofrs/flock", []string{""}},
+		{"github.com/gosuri/uitable", []string{"", "util/strutil", "util/wordwrap"}},
+		{"github.com/huandu/xstrings", []string{""}},
+		{"github.com/mattn/go-colorable", []string{""}},
+		{"github.com/mattn/go-isatty", []string{""}},
+		{"github.com/mattn/go-runewidth", []string{""}},
+		{"github.com/mitchellh/copystructure", []string{""}},
+		{"github.com/mitchellh/reflectwalk", []string{""}},
+		{"github.com/santhosh-tekuri/jsonschema/v6", []string{"", "kind"}},
+		{"github.com/shopspring/decimal", []string{""}},
+		{"github.com/spf13/cast", []string{""}},
+		{"oras.land/oras-go/v2", []string{"", "content", "content/memory", "errdef", "internal/cas", "internal/container/set", "internal/copyutil",
+			"internal/descriptor", "internal/docker", "internal/graph", "internal/httputil", "internal/interfaces", "internal/ioutil", "internal/manifestutil",
+			"internal/platform", "internal/registryutil", "internal/resolver", "internal/spec", "internal/status", "internal/syncutil", "registry", "registry/remote",
+			"registry/remote/auth", "registry/remote/credentials", "registry/remote/credentials/internal/config", "registry/remote/credentials/internal/executer",
+			"registry/remote/credentials/internal/ioutil", "registry/remote/credentials/trace", "registry/remote/errcode", "registry/remote/internal/errutil", "registry/remote/retry"}},
+		{"sigs.k8s.io/controller-runtime", []string{"pkg/cache/cacheapi", "pkg/client", "pkg/client/apiutil", "pkg/client/internal/consistencyhandler",
+			"pkg/client/internal/writebarrier", "pkg/log", "pkg/metrics"}},
+	} {
+		dir := vendorModule(m.path, versions[m.path], m.pkgs...)
+		if m.path == "github.com/santhosh-tekuri/jsonschema/v6" { // go:embed
+			must(os.CopyFS(filepath.Join("vendor", m.path, "metaschemas"), os.DirFS(filepath.Join(dir, "metaschemas"))))
+		}
+	}
+	vendorModule("helm.sh/helm/v4", version, "internal/version", "internal/chart/v3", "internal/chart/v3/loader", "internal/chart/v3/util",
+		"internal/cli/output", "internal/copystructure", "internal/fileutil", "internal/gates", "internal/logging", "internal/monocular", "internal/release/v2",
+		"internal/resolver", "internal/statusreaders", "internal/stdio", "internal/sympath", "internal/third_party/dep/fs", "internal/third_party/k8s.io/kubernetes/deployment/util",
+		"internal/tlsutil", "internal/urlutil", "pkg/action", "pkg/chart", "pkg/chart/common", "pkg/chart/common/util", "pkg/chart/loader", "pkg/chart/loader/archive",
+		"pkg/chart/v2", "pkg/chart/v2/lint", "pkg/chart/v2/lint/rules", "pkg/chart/v2/lint/support", "pkg/chart/v2/loader", "pkg/chart/v2/util", "pkg/cli",
+		"pkg/cli/output", "pkg/cli/values", "pkg/cmd", "pkg/cmd/require", "pkg/cmd/search", "pkg/downloader", "pkg/engine", "pkg/gates", "pkg/getter",
+		"pkg/helmpath", "pkg/helmpath/xdg", "pkg/ignore", "pkg/kube", "pkg/kube/fake", "pkg/kubeenv", "pkg/lazyregexp", "pkg/postrenderer", "pkg/provenance", "pkg/pusher",
+		"pkg/registry", "pkg/release", "pkg/release/common", "pkg/release/v1", "pkg/release/v1/util", "pkg/repo/v1", "pkg/storage", "pkg/storage/driver",
+		"pkg/strvals", "pkg/uploader")
+	vendorPackages("golang.org/x/crypto", "pbkdf2", "scrypt")
+	vendorPackages("golang.org/x/sync", "semaphore")
+	const helm = "vendor/helm.sh/helm/v4/"
+	// The same package under its new name.
+	edit(helm+"pkg/engine/funcs.go", "sigs.k8s.io/yaml/goyaml.v3", "go.yaml.in/yaml/v3")
+
+	// What the build of helm sets, and the version of client-go: it is not in
+	// the build info, because it is a part of this checkout.
+	edit(helm+"internal/version/version.go", `version = "v4.3"`, `version = "`+version+`"`,
+		`gitCommit = ""`, `gitCommit = "`+mod.Origin.Hash+`"`, `gitTreeState = ""`, `gitTreeState = "clean"`)
+	k8s, err := exec.Command("git", "describe", "--tags").Output()
+	must(err)
+	v := regexp.MustCompile(`^v1\.(\d+\.\d+)`).FindStringSubmatch(string(k8s))
+	if v == nil {
+		fail("helm: no Kubernetes version in %q", k8s)
+	}
+	write(helm+"internal/version/clientgo.go", "package version\n\nfunc K8sIOClientGoModVersion() (string, error) { return \"v0."+v[1]+"\", nil }\n")
+
+	for _, f := range []string{"docs.go", "load_plugins.go", "plugin.go", "plugin_install.go", "plugin_list.go", "plugin_package.go",
+		"plugin_uninstall.go", "plugin_update.go", "plugin_verify.go"} {
+		must(os.Remove(helm + "pkg/cmd/" + f))
+	}
+	edit(helm+"pkg/cmd/root.go",
+		"\t\tnewPluginCmd(out),\n", "",
+		"\n\t\t// Hidden documentation generator command: 'helm docs'\n\t\tnewDocsCmd(out),\n", "",
+		"\t// Find and add CLI plugins\n\tloadCLIPlugins(cmd, out)\n\n", "",
+		// cobra.OnInitialize is for all commands of the process: every kubectl
+		// after a helm would run it again.
+		"\tcobra.OnInitialize(func() {\n", "\tprofile := cmd.PersistentPreRun\n\tcmd.PersistentPreRun = func(c *cobra.Command, args []string) {\n\t\tprofile(c, args)\n",
+		"\t\tactionConfig.SetHookOutputFunc(hookOutputWriter)\n\t})\n", "\t\tactionConfig.SetHookOutputFunc(hookOutputWriter)\n\t}\n",
+	)
+
+	// The network is fetch() of the browser: no TLS options and no User-Agent.
+	edit(helm+"pkg/getter/httpgetter.go", "(*http.Client, error) {\n", "(*http.Client, error) {\n\tif stdio.HTTP != nil {\n\t\treturn &http.Client{Transport: stdio.HTTP, Timeout: opts.timeout}, nil\n\t}\n")
+	edit(helm+"pkg/getter/ocigetter.go", "\t\tTransport: g.transport,\n", "\t\tTransport: stdio.Registry,\n")
+	edit(helm+"pkg/registry/transport.go", "func defaultTransport() http.RoundTripper {\n", "func defaultTransport() http.RoundTripper {\n\tif stdio.Registry != nil {\n\t\treturn stdio.Registry\n\t}\n")
+	for _, f := range []string{"pkg/getter/httpgetter.go", "pkg/getter/ocigetter.go", "pkg/registry/transport.go"} {
+		addImport(helm+f, "helm.sh/helm/v4/internal/stdio")
+	}
+
+	// What the packages build at their start is in the heap snapshot, which
+	// every page loads. These build it on the first use.
+	for _, file := range []string{"github.com/asaskevich/govalidator/patterns.go", "oras.land/oras-go/v2/pack.go", "oras.land/oras-go/v2/registry/reference.go"} {
+		edit("vendor/"+file, "regexp.MustCompile(", "lazyregexp.New(", `"regexp"`, `"helm.sh/helm/v4/pkg/lazyregexp"`)
+	}
+	const schema = "vendor/github.com/santhosh-tekuri/jsonschema/v6/draft.go"
+	addImport(schema, "sync")
+	edit(schema, "func init() {\n", "var Metaschemas = sync.OnceFunc(func() {\n", "\t}\n}\n\nfunc draftFromURL", "\t}\n})\n\nfunc draftFromURL")
+	const validate = helm + "pkg/chart/common/util/jsonschema.go"
+	edit(validate, "\tcompiler := jsonschema.NewCompiler()\n", "\tjsonschema.Metaschemas()\n\tcompiler := jsonschema.NewCompiler()\n")
+	const apiutil = "vendor/sigs.k8s.io/controller-runtime/pkg/client/apiutil/apimachinery.go"
+	edit(apiutil, "func init() {\n", "var addBuiltinTypes = sync.OnceFunc(func() {\n",
+		"\t\tpanic(err)\n\t}\n}\n", "\t\tpanic(err)\n\t}\n})\n",
+		"\t\tprotobufSchemeLock.RLock()\n", "\t\taddBuiltinTypes()\n\t\tprotobufSchemeLock.RLock()\n")
+
+	must(filepath.WalkDir(helm, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_windows.go") && !strings.Contains(path, "/internal/stdio/") && filepath.Base(path) != "run.go" {
+			ownProcess(path)
+		}
+		return err
+	}))
+}
+
+// ownProcess gives a file of helm the package stdio (_overlay) in place of what
+// belongs to the process.
+func ownProcess(path string) {
+	old := read(path)
+	s := old
+	for _, r := range [][2]string{
+		{`\bos\.(Stdout|Stderr|Getenv|LookupEnv)\b`, "stdio.$1"},
+		{`\bfmt\.Print(f|ln)?\(`, "fmt.Fprint$1(stdio.Stdout, "},
+		{`\blog\.(Print(?:f|ln)?|Writer)\b`, "stdio.Log.$1"},
+		{`\blog\.Fatal\(`, "stdio.Fatal("},
+		{`\bsignal\.Notify\(`, "stdio.Notify("},
+		{`\bcontext\.Background\(\)`, "stdio.Context()"},
+		{`\bos\.Args\[0\]`, `"helm"`},
+	} {
+		s = regexp.MustCompile(r[0]).ReplaceAllString(s, r[1])
+	}
+	if !strings.HasSuffix(path, "/pkg/action/package.go") { // the passphrase of a key
+		s = regexp.MustCompile(`\bos\.Stdin\b`).ReplaceAllString(s, "stdio.Stdin")
+	}
+	if s == old {
+		return
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), path, s, 0)
+	must(err)
+	used := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil { // else a variable
+				used[id.Name] = true
+			}
+		}
+		return true
+	})
+	if !used["stdio"] && !strings.Contains(old, "os.Args[0]") { // only comments
+		return
+	}
+	for _, pkg := range []string{"context", "os", "fmt", "log", "os/signal"} {
+		if !used[pathpkg.Base(pkg)] {
+			s = strings.Replace(s, "\t\""+pkg+"\"\n", "", 1)
+		}
+	}
+	write(path, s)
+	if used["stdio"] && !strings.Contains(s, `"helm.sh/helm/v4/internal/stdio"`) {
+		addImport(path, "helm.sh/helm/v4/internal/stdio")
+	}
+}
+
+// vendorPackages adds more packages of a module that Kubernetes vendors.
+func vendorPackages(path string, pkgs ...string) {
+	modules := read("vendor/modules.txt")
+	m := regexp.MustCompile(`(?m)^# ` + regexp.QuoteMeta(path) + ` (\S+)\n(## .*\n)?`).FindStringSubmatchIndex(modules)
+	if m == nil {
+		fail("vendor %s: not in modules.txt", path)
+	}
+	cmd := exec.Command("go", "mod", "download", "-json", path+"@"+modules[m[2]:m[3]])
+	cmd.Dir = os.TempDir()
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+	out, err := cmd.Output()
+	if err != nil {
+		fail("vendor %s: go mod download: %v", path, err)
+	}
+	var mod struct{ Dir string }
+	must(json.Unmarshal(out, &mod))
+	entry := ""
+	for _, p := range pkgs {
+		entry += pathpkg.Join(path, p) + "\n"
+		vendorPackage(mod.Dir, filepath.Join("vendor", path), p)
+	}
+	write("vendor/modules.txt", modules[:m[1]]+entry+modules[m[1]:])
+}
+
 // vendorModule adds packages of a module that Kubernetes does not use to the
 // vendor directory, the way "go mod vendor" would: go.mod, go.sum,
 // vendor/modules.txt and the sources without tests. The package "" is the root
 // of the module.
-func vendorModule(path, version string, pkgs ...string) {
+func vendorModule(path, version string, pkgs ...string) (dir string) {
 	if version == "" {
 		fail("vendor %s: no version set", path)
 	}
@@ -688,16 +900,16 @@ func vendorModule(path, version string, pkgs ...string) {
 	if err := json.Unmarshal(out, &mod); err != nil {
 		fail("vendor %s: %v", path, err)
 	}
-	goVersion := regexp.MustCompile(`(?m)^go (\S+)`).FindStringSubmatch(read(mod.GoMod))
-	if goVersion == nil {
-		fail("vendor %s: no go directive in go.mod", path)
+	explicit := "## explicit"
+	if v := regexp.MustCompile(`(?m)^go (\S+)`).FindStringSubmatch(read(mod.GoMod)); v != nil {
+		explicit += "; go " + v[1]
 	}
 
 	modules := read("vendor/modules.txt")
 	if strings.Contains(modules, "\n# "+path+" ") {
 		fail("vendor %s: Kubernetes vendors it already, drop vendorModule", path)
 	}
-	entry := fmt.Sprintf("# %s %s\n## explicit; go %s\n", path, version, goVersion[1])
+	entry := fmt.Sprintf("# %s %s\n%s\n", path, version, explicit)
 	for _, p := range pkgs {
 		entry += pathpkg.Join(path, p) + "\n"
 	}
@@ -719,30 +931,44 @@ func vendorModule(path, version string, pkgs ...string) {
 
 	dst := filepath.Join("vendor", path)
 	for _, p := range pkgs {
-		entries, err := os.ReadDir(filepath.Join(mod.Dir, p))
-		if err != nil {
-			fail("vendor %s: %v", path, err)
-		}
-		must(os.MkdirAll(filepath.Join(dst, p), 0o755))
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
-				continue
-			}
-			b, err := os.ReadFile(filepath.Join(mod.Dir, p, e.Name()))
-			must(err)
-			// "go mod vendor" drops files with an ignore build tag as well.
-			if bytes.Contains(b, []byte("//go:build ignore")) {
-				continue
-			}
-			must(os.WriteFile(filepath.Join(dst, p, e.Name()), b, 0o644))
-		}
+		vendorPackage(mod.Dir, dst, p)
 	}
 	licenses, err := filepath.Glob(filepath.Join(mod.Dir, "LICENSE*"))
 	must(err)
+	if len(licenses) == 0 {
+		licenses, err = filepath.Glob(filepath.Join(mod.Dir, "COPYING*"))
+		must(err)
+	}
 	if len(licenses) != 1 {
 		fail("vendor %s: %d license files", path, len(licenses))
 	}
 	must(os.WriteFile(filepath.Join(dst, "LICENSE"), []byte(read(licenses[0])), 0o644))
+	return mod.Dir
+}
+
+// vendorPackage copies the sources of one package without its tests. A file
+// that _overlay/ brought stays.
+func vendorPackage(dir, dst, p string) {
+	entries, err := os.ReadDir(filepath.Join(dir, p))
+	if _, own := os.Stat(filepath.Join(dst, p)); err != nil && own == nil {
+		return // a package of _overlay
+	}
+	if err != nil {
+		fail("vendor %s: %v", dst, err)
+	}
+	must(os.MkdirAll(filepath.Join(dst, p), 0o755))
+	for _, e := range entries {
+		file := filepath.Join(dst, p, e.Name())
+		if _, err := os.Stat(file); err == nil || e.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, p, e.Name()))
+		must(err)
+		// "go mod vendor" drops files with an ignore build tag as well.
+		if !bytes.Contains(b, []byte("//go:build ignore")) {
+			must(os.WriteFile(file, b, 0o644))
+		}
+	}
 }
 
 // openAPITable turns the map literal of a generated GetOpenAPIDefinitions

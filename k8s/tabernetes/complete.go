@@ -14,8 +14,8 @@ import (
 	"mvdan.cc/sh/v3/interp"
 )
 
-// Tab completion for the terminal: command names, file names, and for
-// kubectl whatever its cobra "__complete" command offers (resource types,
+// Tab completion for the terminal: command names, file names, and for kubectl
+// and helm whatever their cobra "__complete" command offers (resource types,
 // names from the cluster, flags).
 
 // cobra's ShellCompDirective bits.
@@ -49,7 +49,11 @@ func (s *shell) complete(line string, builtins []string) completion {
 	case len(words) == 1 && !strings.Contains(word, "/"):
 		c.items = commandNames(word, builtins)
 	case words[0] == "kubectl" || words[0] == "k":
-		return s.completeKubectl(words[1:])
+		return s.completeCobra(words[1:], func(ctx context.Context, args []string, out io.Writer) {
+			runKubectl(ctx, args, nil, out, io.Discard)
+		})
+	case words[0] == "helm":
+		return s.completeCobra(words[1:], s.completeHelm)
 	default:
 		c.items, c.noSpace = s.completeFile(word, nil, false)
 	}
@@ -57,7 +61,7 @@ func (s *shell) complete(line string, builtins []string) completion {
 }
 
 func commandNames(prefix string, builtins []string) []string {
-	names := append([]string{"kubectl", "k", "doom", "llm"}, builtins...)
+	names := append([]string{"kubectl", "k", "helm", "doom", "llm"}, builtins...)
 	for name := range coreutils {
 		names = append(names, name)
 	}
@@ -76,15 +80,15 @@ func commandNames(prefix string, builtins []string) []string {
 	return slices.Compact(out)
 }
 
-// completeKubectl asks kubectl itself, like the bash completion of kubectl
-// does. args ends with the word under the cursor.
-func (s *shell) completeKubectl(args []string) completion {
+// completeCobra asks the command itself, like its bash completion does. args
+// ends with the word under the cursor.
+func (s *shell) completeCobra(args []string, run func(ctx context.Context, args []string, out io.Writer)) completion {
 	word := args[len(args)-1]
 	c := completion{word: word}
 	ctx, cancel := context.WithTimeout(context.Background(), completeTimeout)
 	defer cancel()
 	var out bytes.Buffer
-	runKubectl(ctx, append([]string{"__complete"}, args...), nil, &out, io.Discard)
+	run(ctx, append([]string{"__complete"}, args...), &out)
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	directive := 0

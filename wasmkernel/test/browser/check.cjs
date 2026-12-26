@@ -357,6 +357,22 @@ spec:
   const events = await ok("kubectl get events --field-selector involvedObject.name=probes -o jsonpath='{range .items[*]}{.reason}{\"\\n\"}{end}'");
   assert(events.includes("Unhealthy") && events.includes("Killing"), events);
   await gone("probes");
+  // a program that listens after the first probe is not unready for a whole period (10 s)
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: late}
+spec:
+  containers:
+  - name: late
+    image: busybox
+    command: [sh, -c, "sleep 2; httpd -f -p 8080"]
+    readinessProbe: {tcpSocket: {port: 8080}}
+`);
+  await ready("late");
+  const [start, end] = (await ok("kubectl get pod late -o jsonpath='{.status.containerStatuses[0].state.running.startedAt} {.status.conditions[?(@.type==\"Ready\")].lastTransitionTime}'")).split(" ").map(Date.parse);
+  assert(end - start < 8000, `ready after ${end - start} ms`);
+  await gone("late");
 });
 
 check("init containers, sidecar, containers, emptyDir", async () => {
@@ -1157,6 +1173,35 @@ check("images of other registries: a mirror, none", async () => {
   await ok("kubectl run none --image=registry.invalid/a/b:1 --restart=Never");
   await until("kubectl describe pod none", (r) => r.out.includes("the page has no registry mirror for registry.invalid"));
   await ok("kubectl delete pod other none --now");
+});
+
+check("helm", async () => {
+  await ok("helm create demo");
+  const image = "--set image.tag=alpine";
+  let out = await ok(`helm install demo ./demo ${image} --wait --timeout 60s`);
+  assert(/STATUS: .*deployed/.test(out) && out.includes("kubectl --namespace default port-forward"), out);
+  await until("helm test demo", (r) => /Phase: .*Succeeded/.test(r.out));
+  await ok(`echo '{replicaCount: 2, podLabels: {a: b}}' | helm upgrade demo ./demo ${image} -f - --wait`);
+  out = await ok("helm list -o json | jq -r '.[] | .name, .revision, .status'; kubectl get deploy demo -o jsonpath='{.spec.replicas}'");
+  assert(out === "demo\n2\ndeployed\n2", out);
+  out = await ok("kubectl get deploy demo -o yaml --show-managed-fields | grep manager: | sort -u");
+  assert(out.includes("manager: helm\n"), out);
+  await ok("helm rollback demo 1 --wait");
+  out = await ok("helm history demo -o json | jq -c 'map(.status)' | cat");
+  assert(out === '["superseded","superseded","deployed"]\n', out);
+  // Ctrl-C while it waits for a pod that cannot start
+  await tab.type("helm install slow ./demo --set image.repository=registry.invalid/a --wait\r");
+  await sleep(5000);
+  await tab.type("\x03");
+  await tab.shows((text) => /Release slow has been cancelled\.\n(.*\n)*.*\$ *$/.test(text.trimEnd()));
+  await ok("helm uninstall demo slow --wait --timeout 60s");
+  // a registry with a login: the newest version, and a pull into a file
+  out = await ok("helm show chart oci://ghcr.io/envoyproxy/gateway-helm");
+  assert(/^version: \d/m.test(out), out);
+  await ok("helm pull oci://ghcr.io/envoyproxy/gateway-helm --version 1.10.1 && helm template g gateway-helm-1.10.1.tgz | grep 'kind: Deployment'");
+  const r = await sh("helm install x oci://registry.invalid/a/b");
+  assert(r.code === 1 && r.out.includes("the page has no registry mirror for registry.invalid"), r.out);
+  await ok("rm -r demo gateway-helm-1.10.1.tgz");
 });
 
 check("restart of a pod with the image present", async () => {

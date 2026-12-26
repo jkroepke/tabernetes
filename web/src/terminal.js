@@ -213,6 +213,7 @@ export async function startTerminal(el, opts) {
         "Kubernetes",
         "  kubectl, k               kubectl against the in-browser cluster",
         "  kubectl edit ...         opens vi: :wq applies, :q! cancels",
+        "  helm                     Helm 4: charts from repositories, OCI registries and files",
         "",
         "Terminal",
         "  join                     connect a real node via WebRTC (needs docker)",
@@ -243,7 +244,7 @@ export async function startTerminal(el, opts) {
         ...list(shell),
         "",
         "Example: kubectl get pods -A -o name | grep dns | xargs kubectl describe",
-        "Keys: Tab completes (kubectl too), Ctrl-C cancels a running command, Ctrl-L clears,",
+        "Keys: Tab completes (kubectl and helm too), Ctrl-C cancels a running command, Ctrl-L clears,",
         "↑/↓ history, Ctrl-R searches it, Ctrl-W/Alt-⌫ delete a word, Ctrl-K/Ctrl-U delete to the end/start.",
         "",
       ].join("\n"));
