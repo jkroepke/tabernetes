@@ -84,10 +84,15 @@ async function setup(t) {
   const set = (n, value) => Object.defineProperty(globalThis, n, { configurable: true, value });
   set("navigator", { storage: { getDirectory: async () => dir }, locks: locks() });
   set("FileSystemFileHandle", FileSystemFileHandle);
+  // readers and loaders end with their worker: here an open channel would keep the process
+  const { BroadcastChannel } = globalThis, channels = [];
+  globalThis.BroadcastChannel = class extends BroadcastChannel { constructor(name) { super(name); channels.push(this); } };
   const { warn, error } = console, said = [];
   console.warn = console.error = (...a) => said.push(a.join(" "));
   t.after(() => {
     console.warn = warn; console.error = error;
+    globalThis.BroadcastChannel = BroadcastChannel;
+    for (const c of channels) c.close();
     for (const [n, d] of old) if (d) Object.defineProperty(globalThis, n, d); else delete globalThis[n];
   });
   return { dir, store: await openStore({ directory: `t${Math.random()}` }), said };
