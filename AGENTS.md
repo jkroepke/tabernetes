@@ -893,6 +893,55 @@ that name.
   gain is the download.
   The output of `--help` of all kubectl commands, `explain`, `describe` and
   the templates was the same before and after.
+- **The page starts with a third of the code** (`k8s/train.mjs`, `k8s/split.mjs`,
+  `k8s/pack.mjs`, `k8s/_runtime`, `web/src/coldparts.js`, 2026-12-26): of
+  131750 functions, 23500 run on a first visit with the usual commands. Their
+  names are in `k8s/hot.txt`, and the build moves the others into nine Wasm
+  modules at the end of `tabernetes.wasm.zst`. The page starts after 18 of 27
+  MB, and compiles 162 instead of 247 MB.
+  `mise run train` writes `hot.txt`: it runs the binary in Node.js with a
+  stand-in for the pod runtime and a byte per function. That takes 82 s in CI,
+  so it is no step of the build (Joe: 75 s of every build for 2 s of the start
+  is a bad trade). Run it after an update of Kubernetes, the build says how
+  many of the names are gone. A function that is missing in the list costs time
+  at its first use, nothing breaks.
+  How it works: Go keeps the stack of a goroutine in the linear memory, and
+  calls through one table, so a function can live in another module that
+  imports the memory, the table and the globals. A stub stands in for a
+  function that was moved. Until its module is there, the stub parks the
+  goroutine (`coldpark`), and once Go is idle, `coldCode` in `wasm.js` loads
+  the module that `want` names. An event of the page wakes the goroutines,
+  which call again.
+  Part 1 has what the second list of `train.mjs` ran (less usual commands), the
+  others have the rest in the order of the linker, 10 MB each. One module for
+  all took ~1 s and 3 s of CPU to load, and one per package would be hundreds.
+  Rules: what the runtime calls while it cannot park must be in the first
+  module (`ALWAYS` in `hot.mjs`; else "cold function called while the
+  goroutine cannot wait"). After a hibernation, a goroutine may return into
+  the middle of a function that is not loaded: its results are on the stack
+  without a map for the garbage collector, so such a stack is scanned
+  conservatively. A command that many visitors type belongs into `FIRST` of
+  `train.mjs`: the console says which function loads a part
+  (`tabernetes: function N loads part P`, debug level).
+- **The tables of Go about cold code come after the prompt** (`k8s/gotables.mjs`,
+  `coldTables` in `k8s/patch.go`, part 0 of `split.mjs`, 2026-12-26): once the
+  cold code was out of the first module, half of its 162 MB were the tables about
+  all functions: names, lines and pointer maps (38 MB) and `findfunctab` (43 MB).
+  Now it has them only for the functions in it, and for the names that the start
+  looks up (`named` in `train.mjs`: client-go and go-restful ask `FuncForPC` for
+  the names of handlers; without them the prompt waited for part 0). `wasm.js`
+  loads part 0 as soon as it is there, and before any other part, so a cold
+  function never runs without its tables. Until then its frame can only be the
+  one on top of a parked goroutine: the unwinder skips it, and the stack is
+  scanned conservatively. `FuncForPC` waits. `findfunctab` (nearly all of it
+  padding, because a PC on Wasm has the number of the function in its high bits)
+  is gone from the memory: the number is the index into `ftab`. The page starts
+  after 14.0 instead of 17.9 MB, and the first module has 111 instead of 162 MB;
+  the whole file is 27.6 MB.
+  Both changes on the M4 in Chrome 159, medians, before -> after: 10 visits on
+  a fast link, prompt 1053 -> 1033 ms, CPU to the prompt 3660 -> 3460 ms, first
+  pod to HTTP 321 -> 324 ms; 6 visits at 50 Mbit/s, prompt 6136 -> 4914 ms, CPU
+  6280 -> 6210 ms, first pod 10331 -> 10308 ms.
 - **kube-apiserver calls the etcd shim without gRPC**
   (`etcdshim/client.go`, `factory/inprocess.go` in `k8s/_overlay`,
   2026-11-14): the storage of kube-apiserver made one etcd client with its

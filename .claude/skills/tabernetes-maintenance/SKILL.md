@@ -26,8 +26,9 @@ Repositories: `jkroepke/tabernetes` (product) and `jkroepke/linux` (the kernel o
 2. A Kubernetes minor usually breaks `k8s/patch.go`. For each edit that no longer applies, look at the upstream change first: drop the edit if upstream now does the same, otherwise port it.
 3. Check the vendoring of mvdan.cc/sh (new internal packages) and name clashes with our hooks.
 4. Build without mise as described in `AGENTS.md` ("Testing without the maintainer's hosts"). The build boots the control plane in Node.js for the seed.
-5. Run vet for `js/wasm`, the etcd shim tests and the shell tests (Wasm tests need `env -i`).
-6. Compare the browser start with the last release: the release tarball against the same tarball with the new binary, headless Chromium, alternating rounds, medians. Type `kubectl run` at the prompt, 3 s after it and 10 s after it. A prompt that comes sooner makes the 3 s case look slower, because the command then meets the start of the controller-manager.
+5. After a Kubernetes minor, or when the build says that too many names of `k8s/hot.txt` are gone, run `mise run train` (without mise: `TRAIN=1 k8s/build.sh ...`) and commit `k8s/hot.txt`.
+6. Run vet for `js/wasm`, the etcd shim tests and the shell tests (Wasm tests need `env -i`).
+7. Compare the browser start with the last release: the release tarball against the same tarball with the new binary, headless Chromium, alternating rounds, medians. Type `kubectl run` at the prompt, 3 s after it and 10 s after it. A prompt that comes sooner makes the 3 s case look slower, because the command then meets the start of the controller-manager.
 
 ## 3. Pod kernel
 

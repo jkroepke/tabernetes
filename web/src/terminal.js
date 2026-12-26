@@ -9,6 +9,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { installFS } from "./fs.js";
 import { clusterState, loadHome, saveHome, forget, sweepLayers, keepStorage } from "./state.js";
 import { zstdFrames, instantiate, runGo } from "./wasm.js";
+import { coldParts } from "./coldparts.js";
 import { vmAPI, prepareWorker, unsupported } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
 import { sayAllGone } from "./relay.js";
@@ -694,7 +695,8 @@ async function joinCluster(term, cluster, opts, crash) {
   });
   if (cluster.needBinary) {
     // The worker compiles it while it arrives.
-    const { stream, cached } = await fetchBinary(term, opts);
+    const parts = cluster.sendParts(new URL(opts.wasmURL, location.href).href);
+    const { stream, cached } = await fetchBinary(term, opts, parts);
     cluster.sendBinary(stream).then(() => {
       term.writeln("");
       globalThis.tabernetesStatus(cached ? "read WebAssembly from the browser cache" : "downloaded WebAssembly");
@@ -740,10 +742,11 @@ async function bootHere(term, opts, logs, crash) {
     if (logs.length > 5000) logs.splice(0, logs.length - 5000);
   }, home);
 
-  const { stream, cached } = await fetchBinary(term, opts);
+  const parts = coldParts(opts.wasmURL, (frame) => new Response(unzstd([frame], opts.workerURL)).arrayBuffer());
+  const { stream, cached } = await fetchBinary(term, opts, parts);
   const go = new globalThis.Go();
   go.env = { HOME: "/root", USER: "root", PATH: "/usr/bin" };
-  const instance = await instantiate(stream, go);
+  const instance = await instantiate(stream, go, parts);
   term.writeln("");
   globalThis.tabernetesStatus(cached ? "compiled WebAssembly from the browser cache" : "downloaded and compiled WebAssembly");
   // The "free" command reads the size of the linear memory from here.
@@ -807,14 +810,16 @@ function takePoweroff() {
 }
 
 // fetchBinary downloads the binary, or reads it from the Cache Storage, and
-// unpacks it. The progress goes to the terminal.
-async function fetchBinary(term, opts) {
+// unpacks it. The progress goes to the terminal. stream is the binary that the
+// control plane starts with. The rest of its code goes to parts, still packed,
+// while the control plane starts (coldparts.js).
+async function fetchBinary(term, opts, parts) {
   // Download, decompression (in a worker) and compilation run at the same time.
   const dl = await download(opts.wasmURL);
   const { body, cached } = dl;
   // The page knows the exact size of the file (data-size), the header only maybe.
-  const total = opts.wasmSize || dl.total;
-  let loaded = 0;
+  const size = opts.wasmSize || dl.total;
+  let total = size, loaded = 0;
   // The line must fit into one row: once it wraps, \r only returns to the
   // start of the last row and every update adds a new line.
   const progress = (n, t) => {
@@ -829,12 +834,36 @@ async function fetchBinary(term, opts) {
   };
   const counted = body.pipeThrough(new TransformStream({
     transform(chunk, ctl) {
-      loaded += chunk.length;
-      term.write(progress(loaded, total));
+      if (!total || loaded < total) term.write(progress(Math.min(loaded += chunk.length, total || Infinity), total));
       ctl.enqueue(chunk);
     },
   }));
-  return { stream: unpack(opts.wasmURL, counted, total, opts.workerURL), cached };
+  const path = new URL(opts.wasmURL, location.href).pathname;
+  if (!path.endsWith(".zst")) {
+    parts.end(); // only the .zst file has them
+    return { stream: path.endsWith(".gz") ? counted.pipeThrough(new DecompressionStream("gzip")) : counted, cached };
+  }
+  const frames = zstdFrames(counted, size, (n) => { total = n; });
+  async function* first() {
+    for (;;) {
+      const { value, done } = await frames.next();
+      if (done) return;
+      yield value.frame;
+      if (value.last) break;
+    }
+    rest();
+  }
+  async function rest() {
+    try {
+      let n = 0;
+      for await (const { frame } of frames) parts.add(n++, frame);
+    } catch (e) {
+      console.warn("tabernetes: the download of the binary:", e);
+    } finally {
+      parts.end();
+    }
+  }
+  return { stream: unzstd(first(), opts.workerURL), cached };
 }
 
 // escape returns the escape sequence at the start of s: CSI (ESC [ params
@@ -874,14 +903,11 @@ function plainLength(resp) {
 }
 
 // GitHub Pages sends no Content-Encoding for the binary, so the page unpacks
-// it. DecompressionStream has no zstd (Chromium 153), so fzstd does it in
-// JavaScript. The file is a row of independent zstd frames of 32 MB each
-// (tabernetes/mise.toml). Workers unpack each frame as soon as it is downloaded,
-// several at once, and the unpacked bytes go on to the compiler in order.
-function unpack(url, stream, size, workerURL) {
-  const path = new URL(url, location.href).pathname;
-  if (path.endsWith(".gz")) return stream.pipeThrough(new DecompressionStream("gzip"));
-  if (!path.endsWith(".zst")) return stream;
+// it. DecompressionStream has no zstd (Chromium 153), so zstddec does it. The
+// binary is a row of independent zstd frames of 32 MiB each (k8s/pack.mjs).
+// Workers unpack each frame as soon as it is downloaded, several at once, and the
+// unpacked bytes go on to the compiler in order.
+function unzstd(frames, workerURL) {
   const workers = Array.from({ length: Math.min(4, navigator.hardwareConcurrency || 2) }, () => {
     const w = new Worker(workerURL), queue = []; // a worker answers in order
     w.onmessage = ({ data }) => { const q = queue.shift(); data.error ? q.reject(new Error(data.error)) : q.resolve(data.out); };
@@ -893,7 +919,7 @@ function unpack(url, stream, size, workerURL) {
     async start(ctl) {
       try {
         let n = 0, last = Promise.resolve();
-        for await (const frame of zstdFrames(stream, size)) {
+        for await (const frame of frames) {
           const out = workers[n++ % workers.length].unpack(frame);
           last = last.then(() => out).then((b) => ctl.enqueue(b));
         }

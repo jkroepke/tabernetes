@@ -127,6 +127,15 @@ export async function connectCluster(url, tries = 0) {
         port.postMessage({ type: "chunk", error: String(e?.message || e) });
       }
     },
+    // sendParts returns the coldParts of the worker (coldparts.js), for the code
+    // of the binary that it can start without. To call before sendBinary.
+    sendParts(url) {
+      port.postMessage({ type: "parts", url });
+      return {
+        add(n, frame) { port.postMessage({ type: "part", n, frame }, [frame.buffer]); },
+        end() { port.postMessage({ type: "partsEnd" }); },
+      };
+    },
     // openSession opens the session of this tab in the worker: its shell,
     // kubectl and its node (bridge.js). cfg says what the tab can run (the
     // VMs and models of its pods), status gets the status lines of the

@@ -1,0 +1,323 @@
+// node train.mjs <tabernetes.wasm> <wasm_exec.js> <web/src> <hot.txt>
+//
+// Finds out which functions of the binary a visitor needs first, for
+// split.mjs. It runs the binary of snapshot.mjs in Node.js like the page does,
+// with a byte per function that says whether the function ran: a first visit
+// with the usual first commands and a few pods, and a return visit up to the
+// prompt. The pods run nowhere: a stand-in for web/src/vm.js answers as if they
+// did. Then come commands that fewer visitors type (LATER), and hot.txt is
+// what all of it ran, in the lists first, later, and named: the functions whose
+// name a first visit looks up, for example in go-restful: their tables must be
+// there, even when they do not run.
+//
+// It need not find every function. What is missing works too, but whoever needs
+// it waits a moment for a part of the rest of the code.
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { pathToFileURL } from "node:url";
+import { writeHot } from "./hot.mjs";
+import { HEADER, functionNames, name, readLEB, sLEB, section, sections, uLEB } from "./wasmbin.mjs";
+
+const [wasmPath, wasmExecPath, web, outPath] = process.argv.slice(2);
+const POD = "nginx:alpine";
+const MANIFEST = `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: web}
+data: {index.html: hello}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, labels: {app: web}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+      - name: web
+        image: ${POD}
+        ports: [{containerPort: 80}]
+        env: [{name: GREETING, valueFrom: {configMapKeyRef: {name: web, key: index.html}}}]
+        resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {memory: 128Mi}}
+        volumeMounts: [{name: html, mountPath: /usr/share/nginx/html}]
+      volumes: [{name: html, configMap: {name: web}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec:
+  selector: {app: web}
+  ports: [{port: 80}]
+`;
+const FIRST = [
+  "kubectl get nodes",
+  `kubectl run nginx --image=${POD}`,
+  "kubectl get pods",
+  "kubectl get pods -o wide",
+  "kubectl get nodes -o wide",
+  "kubectl get pods -A",
+  "kubectl get all",
+  "kubectl get events",
+  "kubectl wait --for=condition=Ready pod/nginx --timeout=20s",
+  "kubectl logs nginx",
+  "kubectl describe pod nginx",
+  "for i in 1 2; do sleep 0.01; done; if [ -n \"$HOME\" ]; then echo $((1 + 2)) > /tmp/x; fi; until [ -f /tmp/x ]; do :; done; rm /tmp/x",
+  "f() { local x=${1:-b}; echo \"${x%.*} ${x#a} ${#x}\"; }; f a.b; i=0; while [ $i -lt 3 ]; do i=$((i + 1)); case $i in 1) continue;; 2|3) f $i;; *) break;; esac; done",
+  "printf 'a b\\n' > /tmp/x; while read -r a b; do echo $b $a; done < /tmp/x; [[ $(cat /tmp/x) == a* && ! -d /tmp/x ]] && echo yes; test -s /tmp/x || exit 1; rm /tmp/x",
+  "(cd /tmp && pwd) | cat; kubectl get pods > /tmp/x 2>&1 & wait",
+  "ip=$(kubectl get pod nginx -o jsonpath='{.status.podIP}')",
+  "! wget -qO- $ip 2>/dev/null", // nothing answers here
+  "! curl -s $ip",
+  "! kubectl exec nginx -- ls /",
+  "kubectl get pod nginx -o yaml",
+  "kubectl get pod nginx -o json | jq .status.phase",
+  `cat > web.yaml <<'EOF'${MANIFEST}EOF`,
+  "kubectl apply -f web.yaml",
+  "kubectl rollout status deployment/web --timeout=20s",
+  "kubectl get deployments,replicasets,services,endpointslices,configmaps",
+  "kubectl describe deployment web",
+  `kubectl create deployment demo --image=${POD}`,
+  "kubectl expose deployment demo --port=80 --type=LoadBalancer",
+  "kubectl scale deployment demo --replicas=3",
+  "kubectl rollout status deployment/demo --timeout=20s",
+  "kubectl scale deployment demo --replicas=1",
+  "kubectl set image deployment/demo nginx=nginx:latest",
+  "kubectl label pod nginx tier=web",
+  "kubectl logs deployment/web --tail=5",
+  "kubectl port-forward deployment/web 8080:80 & sleep 1; ! curl -s localhost:8080; kill %1",
+  "kubectl get pods --watch & kubectl get service demo --watch & sleep 1; kill %1 %2",
+  "kubectl delete pods -l app=web --wait=false",
+  "kubectl get pods -l app=demo --show-labels",
+  "kubectl apply -f web.yaml",
+  "kubectl apply -f https://example.com/web.yaml",
+  "kubectl delete deployment,service demo",
+  "kubectl delete pod nginx --grace-period=1",
+  "kubectl version",
+  "kubectl cluster-info",
+  "kubectl api-resources",
+  "kubectl config view",
+  "kubectl get namespaces",
+  "kubectl get storageclass",
+  "kubectl create namespace demo",
+  "kubectl create configmap demo --from-literal=a=b",
+  "kubectl create secret generic demo --from-literal=a=b",
+  "kubectl get secret demo -o yaml",
+  "kubectl config set-context --current --namespace=demo",
+  "! kubectl top nodes",
+  "kubectl config set-context --current --namespace=default",
+  "kubectl delete namespace demo",
+  "kubectl --help",
+  "ls -la; cat web.yaml | grep image | wc -l; echo $HOME; pwd; free; uname -a; date",
+];
+
+// yaml makes a manifest out of objects: JSON is YAML.
+const yaml = (...list) => `-f - <<'EOF'\n${list.map((o) => JSON.stringify(o)).join("\n---\n")}\nEOF`;
+const meta = (n) => ({ name: n });
+const pod = { containers: [{ name: "a", image: POD, livenessProbe: { exec: { command: ["true"] } }, securityContext: { runAsUser: 1000, capabilities: { drop: ["ALL"] } } }] };
+const labels = { matchLabels: { app: "x" } }, template = { metadata: { labels: { app: "x" } }, spec: pod };
+const LATER = [
+  "kubectl get namespace default -o json",
+  "kubectl explain pod.spec.containers; kubectl explain deployment --recursive | head -5",
+  "kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{\"\\n\"}{end}'; kubectl get nodes -o go-template='{{range .items}}{{.metadata.name}}{{end}}'",
+  "kubectl get pods -o custom-columns=N:.metadata.name; kubectl get pods --sort-by=.metadata.name -o name; kubectl get pods --field-selector status.phase=Running",
+  "kubectl describe node; kubectl describe service web; kubectl describe configmap web; kubectl describe replicaset",
+  "kubectl create job once --image=busybox -- date; kubectl create cronjob tick --image=busybox --schedule='* * * * *' -- date; kubectl create job now --from=cronjob/tick; kubectl get jobs,cronjobs; kubectl describe job once; kubectl delete cronjob tick",
+  `kubectl apply ${yaml(
+    { apiVersion: "apps/v1", kind: "StatefulSet", metadata: meta("db"), spec: { serviceName: "db", replicas: 2, selector: labels, template, volumeClaimTemplates: [{ metadata: meta("data"), spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: "1Gi" } } } }] } },
+    { apiVersion: "apps/v1", kind: "DaemonSet", metadata: meta("agent"), spec: { selector: labels, template: { ...template, spec: { containers: [{ name: "a", image: POD, readinessProbe: { httpGet: { port: 80 } } }] } } } },
+    { apiVersion: "policy/v1", kind: "PodDisruptionBudget", metadata: meta("db"), spec: { minAvailable: 1, selector: labels } },
+    { apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: meta("db"), spec: { podSelector: labels, ingress: [{ from: [{ podSelector: {} }], ports: [{ port: 80 }] }] } },
+    { apiVersion: "v1", kind: "Service", metadata: meta("lb"), spec: { type: "LoadBalancer", selector: { app: "x" }, ports: [{ port: 80 }] } },
+    { apiVersion: "v1", kind: "ResourceQuota", metadata: meta("q"), spec: { hard: { pods: "50" } } },
+    { apiVersion: "v1", kind: "LimitRange", metadata: meta("l"), spec: { limits: [{ type: "Container", default: { memory: "128Mi" } }] } },
+  )}`,
+  "kubectl rollout status statefulset/db --timeout=30s; kubectl get statefulsets,daemonsets,pvc,pv,pdb,networkpolicies,quota,limits; kubectl describe pvc; kubectl describe networkpolicy; kubectl scale statefulset db --replicas=1",
+  "kubectl autoscale deployment web --min=1 --max=3 --cpu=50%; kubectl get hpa; kubectl describe hpa web; kubectl delete hpa web",
+  "kubectl rollout restart deployment web; kubectl rollout status deployment web --timeout=30s; kubectl rollout history deployment web; kubectl rollout undo deployment web",
+  "kubectl patch deployment web -p '{\"spec\":{\"replicas\":1}}'; kubectl patch deployment web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/replicas\",\"value\":2}]'",
+  "kubectl annotate configmap web a=b; kubectl set env deployment/web A=b; kubectl set resources deployment web --limits=memory=100Mi",
+  "! kubectl diff -f web.yaml; kubectl replace -f web.yaml; kubectl apply --server-side --force-conflicts -f web.yaml; kubectl delete -f web.yaml",
+  "kubectl create ingress web --rule='a.example.com/*=web:80'; kubectl get ingress; kubectl describe ingress web",
+  "kubectl create serviceaccount x; kubectl create token x; kubectl create role r --verb=get --resource=pods; kubectl create rolebinding r --role=r --serviceaccount=default:x; kubectl auth can-i list pods --as=system:serviceaccount:default:x; kubectl auth can-i --list; kubectl auth whoami; kubectl describe role r; kubectl get clusterroles,roles,rolebindings",
+  "kubectl taint nodes tab-1 a=b:NoSchedule; kubectl taint nodes tab-1 a-; kubectl cordon tab-1; kubectl uncordon tab-1; kubectl drain tab-1 --ignore-daemonsets --force --delete-emptydir-data --timeout=5s; kubectl uncordon tab-1",
+  `kubectl apply ${yaml({ apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition", metadata: meta("crons.example.com"), spec: { group: "example.com", names: { kind: "Cron", plural: "crons" }, scope: "Namespaced",
+    versions: [{ name: "v1", served: true, storage: true, subresources: { status: {} }, additionalPrinterColumns: [{ name: "A", type: "string", jsonPath: ".spec.a" }],
+      schema: { openAPIV3Schema: { type: "object", properties: { spec: { type: "object", "x-kubernetes-validations": [{ rule: "self.a != 'x'" }], required: ["a"], properties: { a: { type: "string", pattern: "^[a-z]+$" }, n: { type: "integer", default: 1 } } }, status: { type: "object", "x-kubernetes-preserve-unknown-fields": true } } } } }] } })}`,
+  `kubectl wait --for=condition=Established crd/crons.example.com --timeout=20s; kubectl apply ${yaml({ apiVersion: "example.com/v1", kind: "Cron", metadata: meta("x"), spec: { a: "b" } })}`,
+  "kubectl get crons; kubectl get cron x -o yaml; kubectl patch cron x --type=merge -p '{\"spec\":{\"a\":\"c\"}}'; kubectl explain cron.spec; kubectl delete cron x; kubectl get crd",
+  `kubectl apply ${yaml(
+    { apiVersion: "admissionregistration.k8s.io/v1", kind: "ValidatingAdmissionPolicy", metadata: meta("p"), spec: { matchConstraints: { resourceRules: [{ apiGroups: [""], apiVersions: ["v1"], operations: ["CREATE"], resources: ["configmaps"] }] }, validations: [{ expression: "object.metadata.name != 'bad'" }] } },
+    { apiVersion: "admissionregistration.k8s.io/v1", kind: "ValidatingAdmissionPolicyBinding", metadata: meta("p"), spec: { policyName: "p", validationActions: ["Deny"] } },
+    { apiVersion: "admissionregistration.k8s.io/v1", kind: "ValidatingWebhookConfiguration", metadata: meta("w"), webhooks: [{ name: "w.example.com", admissionReviewVersions: ["v1"], sideEffects: "None", failurePolicy: "Ignore", timeoutSeconds: 1, clientConfig: { service: { name: "none", namespace: "default" } }, rules: [{ apiGroups: [""], apiVersions: ["v1"], operations: ["CREATE"], resources: ["configmaps"] }] }] },
+    { apiVersion: "apiregistration.k8s.io/v1", kind: "APIService", metadata: meta("v1.none.example.com"), spec: { group: "none.example.com", version: "v1", groupPriorityMinimum: 1, versionPriority: 1, insecureSkipTLSVerify: true, service: { name: "none", namespace: "default" } } },
+  )}`,
+  "sleep 1; kubectl create configmap good --from-literal=a=b; kubectl delete validatingwebhookconfiguration w; kubectl delete apiservice v1.none.example.com; kubectl delete validatingadmissionpolicybinding p; kubectl delete validatingadmissionpolicy p",
+  "mkdir -p k; mv web.yaml k; echo 'resources: [web.yaml]' > k/kustomization.yaml; kubectl kustomize k; kubectl apply -k k",
+  "! kubectl get nothing; ! kubectl create -f missing.yaml; ! kubectl run 'Bad Name' --image=x",
+  "kubectl run tmp --image=nginx --restart=Never --dry-run=client -o yaml; kubectl logs db-0 --all-containers --prefix --tail=5; kubectl debug db-0 --image=busybox --attach=false",
+  "! kubectl cp k/web.yaml db-0:/tmp/; ! kubectl attach db-0; ! timeout 1 kubectl port-forward pod/db-0 8080:80; timeout 1 kubectl get pods --watch",
+  "kubectl events; kubectl api-versions; kubectl options; kubectl completion bash | wc -l; kubectl get --raw /metrics | wc -l; kubectl get --raw /openapi/v2 | wc -c; kubectl get --raw '/readyz?verbose'",
+  "echo a b | awk '{print $2}'; echo a | sed s/a/b/; seq 3 | sort -r | tail -1; echo '{\"a\":[1,2]}' | jq '.a | map(. + 1)'; find . -name '*.yaml' | xargs wc -l; echo hi | base64 | base64 -d; echo hi | sha256sum",
+  "kubectl delete statefulset,daemonset,ingress,service,pdb,networkpolicy --all; kubectl delete pvc --all; kubectl get events --sort-by=.lastTimestamp | tail -3",
+];
+
+// ---- the binary with a second memory: byte i is 1 once function i ran, and
+// byte NAMED + i once somebody asked for its name ----
+const secs = sections(fs.readFileSync(wasmPath));
+const NAMED = 1 << 18;
+const names = functionNames(secs), funcForPC = names.indexOf("runtime.FuncForPC");
+if (funcForPC < 0) throw new Error("the binary has no runtime.FuncForPC");
+let count = 0;
+const probe = Buffer.concat([HEADER, ...secs.filter((s) => s.id !== 0 || s.name.startsWith("tabernetes.")).map((s) => {
+  let b = s.body;
+  if (s.id === 0) b = Buffer.concat([name(s.name), b]);
+  if (s.id === 5) b = Buffer.concat([uLEB(2), b.subarray(1), Buffer.from([0, 8])]); // 8 pages
+  if (s.id === 7) {
+    const [n, p] = readLEB(b, 0);
+    b = Buffer.concat([uLEB(n + 1), b.subarray(p), name("ran"), Buffer.from([2, 1])]);
+  }
+  if (s.id === 10) {
+    const [n, first] = readLEB(b, 0);
+    const parts = [uLEB(n)];
+    let p = first;
+    for (; count < n; count++) {
+      const [size, at] = readLEB(b, p);
+      p = at + size;
+      let [locals, q] = readLEB(b, at);
+      for (; locals > 0; locals--) q = readLEB(b, q)[1] + 1;
+      // i32.const 0, i32.const 1, i32.store8 of memory 1 at count
+      const mark = Buffer.concat([
+        Buffer.from([0x41, 0, 0x41, 1, 0x3a, 0x40, 1]), uLEB(count),
+        // at the start of FuncForPC (pc_b is 0): the same at NAMED + the
+        // function of the PC, which is on the stack, above the return address
+        ...(count === funcForPC ? [
+          Buffer.from([0x20, 0, 0x45, 0x04, 0x40]),
+          Buffer.from([0x23, 0, 0x29, 3, 8, 0x42, 16, 0x88, 0xa7, 0x41]), sLEB(NAMED - 1), Buffer.from([0x71]),
+          Buffer.from([0x41, 1, 0x3a, 0x40, 1]), uLEB(NAMED),
+          Buffer.from([0x0b]),
+        ] : []),
+      ]);
+      parts.push(uLEB(size + mark.length), b.subarray(at, q), mark, b.subarray(q, p));
+    }
+    b = Buffer.concat(parts);
+  }
+  return section(s.id, b);
+})]);
+if (count > NAMED) throw new Error("too many functions");
+
+// ---- the page ----
+const nodeProcess = process; // a page has none, see snapshot.mjs
+Object.defineProperty(globalThis, "process", { value: undefined, configurable: true, writable: true });
+vm.runInThisContext(fs.readFileSync(wasmExecPath, "utf8"), { filename: wasmExecPath });
+const load = (f) => import(pathToFileURL(path.resolve(web, f)).href);
+const { installFS } = await load("fs.js");
+const { instantiate, runGo } = await load("wasm.js");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const logs = [];
+const fail = (why) => {
+  console.error(logs.join("").split("\n").slice(-60).join("\n"));
+  console.error(`train: ${why}`);
+  nodeProcess.exit(1);
+};
+
+// The only file outside of the cluster.
+globalThis.fetch = async (url) => {
+  if (String(url?.url ?? url) !== "https://example.com/web.yaml") throw new TypeError("Failed to fetch");
+  return new Response(MANIFEST);
+};
+
+// What the program in a container does: it looks for the Service web and connects.
+const program = (on) => {
+  const labels = "web.default.svc.cluster.local".split(".").flatMap((l) => [l.length, ...Buffer.from(l)]);
+  const query = (type) => Uint8Array.from([0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, ...labels, 0, 0, type, 0, 1]);
+  on.dns(query(28), () => {}); // AAAA
+  on.dns(query(1), (answer) => { if (answer) on.dial(1, "TCP", answer.slice(-4).join("."), 80, ""); }); // A
+};
+
+// The container runtime of a node whose images are there and whose programs
+// start at once.
+const runtime = {
+  version: "7.4.0",
+  unsupported: "",
+  start(opts, on) {
+    let next = opts.containers.length, ready = opts.config, started = false;
+    const wait = (f, ms = 30) => setTimeout(() => { if (!handle.ended) f(); }, ms);
+    const run = (i) => wait(() => { on.started(i); on.console(`container ${i} started\n`); wait(() => program(on), 700); });
+    const go = () => { if (ready && started) for (const i of opts.start) run(i); };
+    const pull = (i) => { on.pulling(i); wait(() => on.pulled(i, { imageID: `docker.io/library/nginx@sha256:${"0".repeat(64)}`, size: 5e7, stopSignal: "SIGQUIT" }), 100); };
+    const none = () => {};
+    const handle = {
+      ended: false,
+      config() { ready = true; go(); },
+      command(line) {
+        const [cmd, i] = line.split(" ");
+        if (cmd === "start") run(+i);
+        if (cmd === "kill") wait(() => on.exit(+i, 0, "", ""));
+      },
+      add() { pull(next++); },
+      connect(port, connected, data, end, close) { wait(close); return { write: none, read: none, end: none, close: none }; },
+      stop() { handle.ended = true; return Promise.resolve(); },
+      update: none, recheck: none, egress: none, forward: none, accept: none, answer: none, refuse: none, drop: none, link: none, unlink: none,
+    };
+    wait(() => { for (let i = 0; i < next; i++) pull(i); wait(() => { started = true; go(); }, 150); }, 10);
+    return handle;
+  },
+};
+
+const ran = { first: new Uint8Array(count), later: new Uint8Array(count), named: new Uint8Array(count) };
+async function visit(state, commands, later) {
+  installFS((fd, s) => logs.push(s));
+  let last = state;
+  globalThis.tabernetesState = { load: async () => state, save: async (b) => { last = b; } };
+  globalThis.tabernetesStatus = () => {};
+  const go = new globalThis.Go();
+  go.env = { HOME: "/root", USER: "root", PATH: "/usr/bin" };
+  const instance = await instantiate(new Blob([probe]).stream(), go);
+  runGo(go, instance).then(() => { if (!go.over) fail("the control plane exited"); });
+  await globalThis.tabernetes.ready;
+  const session = await globalThis.tabernetes.openTab({ status() {}, vm: runtime });
+  session.typing();
+  await session.complete("kubectl get no", []);
+  await session.complete("kubectl describe po", []);
+  const text = new TextDecoder();
+  const take = (into, at = 0) => new Uint8Array(instance.exports.ran.buffer).subarray(at, at + count).forEach((v, i) => { into[i] |= v; });
+  const shell = async (c, must) => {
+    let out = "", over = false;
+    const code = await Promise.race([
+      session.shell(c, (b) => { if (b instanceof Uint8Array) { out += text.decode(b); session.ack(b.length); } }, {}),
+      sleep(30_000).then(() => { over = true; }),
+    ]);
+    if (over || code) (must ? fail : console.warn)(`${c.split("\n")[0]}: ${over ? "no end after 30 s" : `exit code ${code}`}\n${out}`);
+    if (nodeProcess.env.TRAIN_DEBUG) console.log(`[${Math.round(performance.now() - t0)} ms] $ ${c.split("\n")[0]}\n${out}`);
+  };
+  for (const c of commands) await shell(c, true);
+  if (commands.length) { // a second tab comes and goes
+    await globalThis.tabernetes.openTab({ status() {}, vm: runtime });
+    await shell("sleep 1; kubectl get node tab-2", true);
+    globalThis.tabernetes.dropNode("tab-2");
+  }
+  // What runs by itself after the prompt. Some of it comes every 30 s.
+  await sleep(commands.length ? 32_000 : 3000);
+  take(ran.first);
+  take(ran.named, NAMED);
+  const seen = last;
+  for (const c of later) await shell(c, false); // the build goes on without one of them
+  take(ran.later);
+  // the end of this one: no timer wakes it again
+  go.over = true;
+  for (const t of go._scheduledTimeouts.values()) clearTimeout(t);
+  go._resume = () => {};
+  return seen;
+}
+const t0 = performance.now();
+const saved = await visit(null, FIRST, LATER);
+if (!saved) fail("the control plane saved no state");
+await visit(saved, [], []);
+const list = (f) => [...ran.first.keys()].filter(f);
+const first = list((i) => ran.first[i]), named = list((i) => ran.named[i]), later = list((i) => ran.later[i] && !ran.first[i]);
+writeHot(outPath, names, { first, later, named });
+console.log(`train: ${first.length} of ${count} functions ran on a first visit, ${later.length} others later, and it looked up the names of ${named.length}, in ${Math.round((performance.now() - t0) / 1000)} s`);
+nodeProcess.exit(0);

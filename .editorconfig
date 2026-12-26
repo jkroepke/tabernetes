@@ -7,7 +7,7 @@ insert_final_newline = true
 charset = utf-8
 trim_trailing_whitespace = true
 
-[{*.go,go.mod,go.sum}]
+[{*.go,*.s,go.mod,go.sum}]
 indent_style = tab
 indent_size = tab
 
