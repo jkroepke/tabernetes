@@ -59,6 +59,29 @@ test("precise faults, undefined instructions, alignment", async () => {
   assert.equal(seen[9].addr, seen[9].pc); assert.equal(seen[9].pc & 3, 2);
 });
 
+test("words that are no instruction", async () => {
+  for (const opts of [{ jit: false }, { forceJit: true }]) {
+    const { k, cpu } = await boot(opts);
+    const seen = [];
+    const task = k.exec(elf, ["prog", "undef"]);
+    k.out = "";
+    k.onSignal = (t, sig) => { seen.push(sig + " " + cpu.dv.getUint32(cpu.info + 16, true).toString(16)); k.setPc(t, k.reg(t, 19)); return true; };
+    assert.equal(k.run(task), "exit");
+    assert.deepEqual(seen, ["4900058e", "c9749867", "95685f4", "c9653a22", "f9e05b4", "2f950755", "4fca0662", "6fc40690", "5f947480", "7f8c6717", "5fdd0675", "7fda0740",
+      "5e4b02b4", "5e8a003c", "5ed90334", "d52b7435", "d50330ff", "d50331ff", "d50334ff"].map((w) => "4 " + w), JSON.stringify(opts));
+    assert.equal(k.out, `ran=${h(1)}\n`, JSON.stringify(opts));
+  }
+});
+
+test("a tag in the top byte of a pointer: branches and exclusives", async () => {
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k } = await boot(opts);
+    const r = runProgram(k, elf, ["prog", "tag"]);
+    assert.equal(r.r, "exit", r.killed);
+    assert.equal(r.out, `tag=${h(3000 * 21)}\nfailed=${h(0)}\ncell=${h(6000)}\n`, JSON.stringify(opts));
+  }
+});
+
 test("exclusives and atomics", async () => {
   for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
     const { k } = await boot(opts);
@@ -178,7 +201,7 @@ test("floating point basics", async () => {
   for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
     const { k } = await boot(opts);
     const r = runProgram(k, elf, ["prog", "fp"]);
-    assert.equal(r.out, `add=0005af3107a40000\ndiv=00354a6ba7a18000\nfma=00000c9f2c9cd046\nsqrt=000459e622fff165\ncvt=0000000000000000\nnan=7ff8000000000000\ncmp=0000000000000005\nzero=${h(0)}\n`, JSON.stringify(opts));
+    assert.equal(r.out, `add=0005af3107a40000\ndiv=00354a6ba7a18000\nfma=00000c9f2c9cd046\nsqrt=000459e622fff165\ncvt=0000000000000000\nnan=7ff8000000000000\ncmp=0000000000000005\nzero=${h(0)}\nidc=8180808081808080\n`, JSON.stringify(opts));
   }
 });
 

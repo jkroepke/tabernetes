@@ -415,14 +415,15 @@ fn dec_branch(insn: u32) -> Op {
             if l == 0 && crn == 3 && rt == 31 && (insn >> 16) & 7 == 3 {
                 return match (insn >> 5) & 7 {
                     2 => Op::Clrex,
-                    4..=7 => Op::Nop, // DSB, DMB, ISB, SB
+                    4..=6 => Op::Nop, // DSB, DMB, ISB; no SB (ID_AA64ISAR1.SB is 0)
                     _ => Op::Udf,
                 };
             }
             return Op::Udf;
         }
         if op0 == 1 {
-            return Op::SysOp;
+            // SYSL has no instruction that a program may run
+            return if l == 0 { Op::SysOp } else { Op::Udf };
         }
         return if l == 1 { Op::Mrs } else { Op::Msr };
     }
@@ -547,6 +548,9 @@ fn dec_ldst(insn: u32) -> Op {
             if v == 1 {
                 // AdvSIMD load/store of structures
                 return if insn >> 31 == 0 { Op::VStruct } else { Op::Udf };
+            }
+            if insn & (1 << 24) != 0 {
+                return Op::Udf;
             }
             let o2 = (insn >> 23) & 1;
             let l = (insn >> 22) & 1;
@@ -869,6 +873,8 @@ unsafe fn regoff(xp: *mut u64, insn: u32, scale: u32) -> u64 {
     (*xp.add(((insn >> 5) & 31) as usize)).wrapping_add(ext << sh)
 }
 
+/// The address of the exclusive load. The stores compare it without the top byte: a
+/// pointer with a tag is the same memory.
 const NO_EXCL: u64 = !0;
 /// the address that the exclusive monitor watches
 pub static mut EXCL: u64 = NO_EXCL;
@@ -1856,7 +1862,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let size = insn >> 30;
                 let va = xsp!(rn!());
                 let excl = insn & (1 << 23) == 0;
-                if !excl || EXCL == va {
+                if !excl || (EXCL ^ va) << 8 == 0 {
                     let v = rz(xp, rd!());
                     let h = wptr!(va, 1u32 << size);
                     #[cfg(feature = "smp")]
@@ -1913,7 +1919,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let va = xsp!(rn!());
                 let size = 2 + ((insn >> 30) & 1);
                 // the monitor is only set for an aligned address
-                if EXCL == va {
+                if (EXCL ^ va) << 8 == 0 {
                     let (a, b) = (rz(xp, rd!()), rz(xp, (insn >> 10) & 31));
                     let h = wptr!(va, 2u32 << size);
                     #[cfg(feature = "smp")]
@@ -2545,6 +2551,11 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
         let addend = match mmu::exec_page(pc) {
             Some(a) => a,
             None => {
+                if mmu::tag_only(pc) {
+                    // a branch to a pointer with a tag: the pc has none (TBI0 with TBID0 = 0)
+                    pc &= (1 << 56) - 1;
+                    continue 'run;
+                }
                 ev = EV_FAULT;
                 break;
             }

@@ -193,6 +193,58 @@ static void mix(u64 n)
   hex("mix", acc ^ (u64)(d * 1000));
 }
 
+// A pointer with a tag in the top byte: BLR, BR and RET go to the function without the tag in the pc,
+// and an exclusive store finds the mark of a load through the other pointer to the same memory.
+u64 tag_seven(void);
+__asm__(".text\n .balign 4\n tag_seven:\n mov x0, #7\n ret\n");
+static void tag(void)
+{
+  static u64 cell;
+  u64 t = 0x5a00000000000000ul, sum = 0, failed = 0;
+  for (int i = 0; i < 3000; i++) {
+    u64 f = (u64)tag_seven | t, p = (u64)&cell, q = p | t, a, b;
+    __asm__ volatile("blr %2\n mov x9, x0\n adr x30, 1f\n br %2\n 1: add x9, x9, x0\n adr x30, 2f\n ret %2\n 2: add %0, x9, x0\n"
+      " ldxr x9, [%4]\n add x9, x9, #1\n stxr w10, x9, [%3]\n mov %1, x10\n ldxr x9, [%3]\n add x9, x9, #1\n stxr w10, x9, [%4]\n add %1, %1, x10"
+      : "=&r"(a), "=&r"(b) : "r"(f), "r"(p), "r"(q) : "x0", "x9", "x10", "x30", "memory");
+    sum += a; failed += b;
+  }
+  hex("tag", sum);
+  hex("failed", failed);
+  hex("cell", cell);
+}
+
+// Words that are no instruction: each one is reported to the test as SIGILL, which resumes at x19.
+static void undef(void)
+{
+  static const u32 words[] = {
+    0x4900058e, 0xc9749867, 0x095685f4, 0xc9653a22, // the group of the exclusives with bit 24
+    0x0f9e05b4, 0x2f950755, 0x4fca0662, 0x6fc40690, // AdvSIMD shifts by immediate with bit 23, vector
+    0x5f947480, 0x7f8c6717, 0x5fdd0675, 0x7fda0740, // and scalar
+    0x5e4b02b4, 0x5e8a003c, 0x5ed90334,             // SHA with three registers and a size
+    0xd52b7435,                                     // SYSL (DC ZVA with L)
+    0xd50330ff, 0xd50331ff, 0xd50334ff,             // SB, which ID_AA64ISAR1 does not have, also with a CRm
+    0x1e622820,                                     // fadd d0, d1, d2: runs
+  };
+  u32 *m = map(4096, 7);
+  u8 *buf = map(65536, 3);
+  u64 ran = 0;
+  for (u64 i = 0; i < sizeof words / sizeof words[0]; i++) {
+    m[2 * i] = words[i];
+    m[2 * i + 1] = 0xd65f03c0;
+  }
+  __asm__ volatile("ic ivau, %0\n dsb ish\n isb" : : "r"(m));
+  for (u64 i = 0; i < sizeof words / sizeof words[0]; i++) {
+    register u64 *at __asm__("x21") = (u64 *)(buf + 32768);
+    register u32 *f __asm__("x22") = m + 2 * i;
+    register u64 n __asm__("x20") = ran;
+    __asm__ volatile("mov x12, x21\n mov x3, x21\n mov x15, x21\n mov x17, x21\n adr x19, 1f\n blr x22\n add x20, x20, #1\n 1:"
+      : "+r"(n) : "r"(at), "r"(f) : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x12", "x14", "x15", "x17", "x19", "x30",
+        "v0", "v1", "v2", "v3", "v20", "v21", "v22", "v23", "v28", "memory", "cc");
+    ran = n;
+  }
+  hex("ran", ran);
+}
+
 static void fp(void)
 {
   volatile double a = 1.5, b = 0.1, z = 0.0;
@@ -222,6 +274,18 @@ static void fp(void)
     for (int j = 0; j < 4; j++) zero |= (r[j].u >> 63) << j | (u64)(q[j].u >> 31) << (4 + j) | (r[j].u << 1) | (u64)(q[j].u << 1) << 8;
   }
   hex("zero", zero);
+  // FPCR.FZ: a denormal operand is an input denormal (IDC) also beside a NaN, in FADD and in a comparison
+  u64 all = ~0ul, any = 0;
+  for (int i = 0; i < 3000; i++) {
+    u64 one = 1, dn = 0x7ff8000000000000ul, sn = 0x7fc00000, r0, r1, r2, r3;
+    __asm__ volatile("mov x9, #0x01000000\n msr fpcr, x9\n fmov d16, %4\n fmov d17, %5\n fmov s18, %w4\n fmov s19, %w6\n"
+      " msr fpsr, xzr\n fadd d20, d16, d17\n mrs %0, fpsr\n msr fpsr, xzr\n fadd s20, s18, s19\n mrs %1, fpsr\n"
+      " msr fpsr, xzr\n fcmp d17, d16\n mrs %2, fpsr\n msr fpsr, xzr\n fcmpe s18, s19\n mrs %3, fpsr\n msr fpsr, xzr\n msr fpcr, xzr"
+      : "=&r"(r0), "=&r"(r1), "=&r"(r2), "=&r"(r3) : "r"(one), "r"(dn), "r"(sn) : "x9", "v16", "v17", "v18", "v19", "v20", "cc");
+    u64 v = r0 | r1 << 8 | r2 << 16 | r3 << 24;
+    all &= v; any |= v;
+  }
+  hex("idc", (all & 0xffffffff) << 32 | any);
 }
 
 #include <arm_neon.h>
@@ -554,6 +618,8 @@ int main(int argc, char **argv)
   else if (eq(m, "bails")) bails();
   else if (eq(m, "flags")) flags(n != 0);
   else if (eq(m, "mix")) mix(n);
+  else if (eq(m, "undef")) undef();
+  else if (eq(m, "tag")) tag();
   else if (eq(m, "fp")) fp();
   else if (eq(m, "work")) hex("work", work(n));
   else if (eq(m, "mem")) mem(n);

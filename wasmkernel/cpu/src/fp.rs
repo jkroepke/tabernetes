@@ -267,8 +267,21 @@ fn invalid(f: Fmt, c: &mut Ctx) -> u64 {
     f.default_nan()
 }
 
+/// FPUnpack comes before the NaNs: with FZ, a denormal operand beside a NaN is an input denormal as well
+#[inline(always)]
+fn flushed(x: u64, f: Fmt, c: &mut Ctx) {
+    if c.fz && f.mbits != 10 && x & f.inf() == 0 && x & (f.inf() - 1) != 0 {
+        c.flags |= IDC;
+    }
+}
+
 /// FPProcessNaNs: the result if a or b is a NaN
 fn nans2(a: u64, b: u64, f: Fmt, c: &mut Ctx) -> Option<u64> {
+    if !f.is_nan(a) && !f.is_nan(b) {
+        return None;
+    }
+    flushed(a, f, c);
+    flushed(b, f, c);
     if f.is_snan(a) {
         c.flags |= IOC;
         Some(quieten(a, f, c))
@@ -645,6 +658,8 @@ pub fn round_int(x: u64, f: Fmt, c: &mut Ctx, mode: u32, exact: bool) -> u64 {
 /// NZCV of a comparison; signal: every NaN is an invalid operation
 pub fn compare(a: u64, b: u64, f: Fmt, c: &mut Ctx, signal: bool) -> u32 {
     if f.is_nan(a) || f.is_nan(b) {
+        flushed(a, f, c);
+        flushed(b, f, c);
         if signal || f.is_snan(a) || f.is_snan(b) {
             c.flags |= IOC;
         }

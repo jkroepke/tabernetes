@@ -171,6 +171,8 @@ Not there or different:
   `prog stale` replaces such a function while the module with its call runs: written with
   IC IVAU or with a new mapping, by a function with the same number in the JIT and by another,
   behind a BLR and behind a BL.
+  `prog undef` runs words that are no instruction; each one must be a SIGILL. `prog tag`
+  branches to a pointer with a tag and uses exclusives through one.
 - `test/difftest.mjs`: random instructions of 87 classes with random and special
   operands; `test/difftest.c` is one static binary that runs each case and prints the
   registers, flags, FPSR and memory, under `qemu-aarch64` (8.2, `-cpu cortex-a76`, or
@@ -1433,6 +1435,37 @@ Two calls that share a cell (modules share a group of cells by chance) could sti
 address of the other for theirs when the two addresses differ by exactly the xor of the two
 numbers: 27 bits that no program chooses. A second field in the cell would close that for
 one load and one compare more at every such call; not done.
+
+### An input denormal beside a NaN, words that are no instruction, pointers with a tag (2026-12-26)
+
+Four findings of a hunt for bugs with random words, bit flips and probes against
+`qemu-aarch64` 8.2 (`-cpu max` and `cortex-a76`), all in every release since v1.30.0. None
+gave ordinary code a wrong result:
+
+- With FPCR.FZ, a denormal operand sets FPSR.IDC, also when the other operand is a NaN:
+  the pseudocode unpacks both operands before it looks for NaNs. `nans2` and `compare` of
+  `fp.rs` returned at the NaN, before `unpack`. `flushed` sets the flag there, for single
+  and double (half precision has no IDC with FZ16). `prog fp` checks FADD and FCMP(E).
+- 19 words ran as an instruction of their neighbourhood instead of a SIGILL: the group of
+  the exclusives, LDAR and CAS with bit 24 (`4900058e`), AdvSIMD shifts by immediate with
+  bit 23, vector and scalar (`0f9e05b4`, `5f947480`), SHA with three registers and a size
+  (`5e4b02b4`; the JIT had the same mask), SYSL (`d52b7435` ran DC ZVA) and SB
+  (`d50330ff`, also with a CRm), which ID_AA64ISAR1 does not report. No compiler emits
+  them. The checks are in `decode` and in `simd::exec`, so a module gets them too.
+- BR, BLR and RET to a pointer with a tag in the top byte were a SIGSEGV. Linux has TBI0
+  for code as well (TBID0 is 0), and the pc gets no tag. `exec_page` reports such a pc
+  without a fault, and the loop of `run` takes the tag off: nothing on the way of a pc
+  that the code TLB has.
+- An exclusive store through the plain pointer after a load through the tagged one (or
+  the other way round) always failed, so a retry loop of that shape never ended. The mark
+  is compared without the top byte (`(EXCL ^ va) << 8 == 0`, in the interpreter and in a
+  module).
+
+`prog undef`, `prog tag` and the end of `prog fp` test them. Still different on purpose,
+see "Not there or different": IXC, UFC and IDC of the fast paths (FCVTZS of a denormal
+with FZ sets no IDC). Seen and left: MRS of the AArch32 ID registers (MVFR0, ID_PFR0) and
+of CNTPCT_EL0 gives a value where QEMU's user mode raises SIGILL, and STXP after LDXR
+succeeds, which the architecture allows.
 
 ## Numbers
 
