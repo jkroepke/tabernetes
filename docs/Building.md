@@ -49,7 +49,10 @@ same on macOS and Linux:
 - mvdan.cc/sh is vendored into the checkout at `MVDAN_SH_VERSION` from
   `mise.toml`. Kubernetes already vendors its only dependencies. A hook in its
   interpreter gives background jobs their own context, so they outlive their
-  command line.
+  command line. GoAWK, gojq and its timefmt-go get there the same way
+  (`GOAWK_VERSION`, `GOJQ_VERSION`, `TIMEFMT_VERSION`).
+- `kubectl diff` calls the `diff` of the terminal, because there are no
+  processes.
 - `kubectl port-forward` and `kubectl proxy` stop with their command context.
   Otherwise their listeners would stay until the tab closes.
 - The clients in the page call the handler of kube-apiserver directly. TLS and

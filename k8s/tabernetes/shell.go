@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall/js"
 
 	"mvdan.cc/sh/v3/expand"
@@ -41,7 +42,7 @@ func newShell(sess *session) *shell {
 			"HOME=/root", "USER=root", "PATH=/usr/bin:/bin", "SHELL=/bin/sh", "TERM=xterm-256color",
 			"KUBECONFIG=/root/.kube/config",
 		)...)),
-		interp.CallHandler(s.call),
+		interp.CallHandler(renameCall),
 		interp.OpenHandler(openHandler),
 		interp.ExecHandlers(s.exec),
 	)
@@ -89,7 +90,9 @@ func (s *shell) run(src string, out js.Value, builtins js.Value) int {
 	defer cancel()
 	s.cancel, s.jsBuiltins = cancel, builtins
 	s.sess.term.setOutput(w)
-	hw := holdWriter{s.sess.term}
+	// exec of the npm package passes no builtins, and its output is no
+	// terminal: ls and jq then write no colors.
+	hw := holdWriter{s.sess.term, builtins.Type() != js.TypeObject}
 	// Commands get writers bound to their own context in exec: a background
 	// job writes on after this line has ended.
 	interp.StdIO(shellStdin, hw, hw)(s.runner)
@@ -145,11 +148,11 @@ func (s *shell) stop() {
 	}
 }
 
-// call renames the bare "help" so it reaches the terminal help instead of the
+// renameCall renames the bare "help" so it reaches the terminal help instead of the
 // bash builtin. "help <builtin>" still goes to the builtin. jobs and kill are
 // builtins mvdan.cc/sh does not implement, tabernetes does (jobs.go). history is
 // one, too: the terminal keeps the command lines.
-func (s *shell) call(ctx context.Context, args []string) ([]string, error) {
+func renameCall(_ context.Context, args []string) ([]string, error) {
 	switch {
 	case len(args) == 1 && args[0] == "help":
 		return []string{"tabernetes-help"}, nil
@@ -181,17 +184,11 @@ func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		case name == "llm":
 			return llmCmd(ctx, hc, args[1:])
 		case interp.IsBuiltin(name):
-			// reached through xargs, for example "xargs echo"
-			if err := hc.Builtin(ctx, args); err != nil {
-				var code int
-				if _, scanErr := fmt.Sscanf(err.Error(), "builtin exit status %d", &code); scanErr == nil {
-					return exitCode(code)
-				}
-				return err
-			}
-			return nil
+			return runBuiltin(ctx, hc, args)
 		case coreutils[name] != nil:
 			return coreutils[name](ctx, hc, args[1:], self)
+		case strings.Contains(name, "/"):
+			return runFile(ctx, hc, args, self)
 		case s.jsBuiltins.Type() == js.TypeObject && s.jsBuiltins.Get(name).Type() == js.TypeFunction:
 			return s.callJS(ctx, hc, name, args[1:])
 		}
@@ -199,6 +196,20 @@ func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		return interp.ExitStatus(127)
 	}
 	return self
+}
+
+// runBuiltin runs a builtin of the shell that another command starts: "xargs
+// echo".
+func runBuiltin(ctx context.Context, hc interp.HandlerContext, args []string) error {
+	err := hc.Builtin(ctx, args)
+	if err == nil {
+		return nil
+	}
+	var code int
+	if _, scanErr := fmt.Sscanf(err.Error(), "builtin exit status %d", &code); scanErr == nil {
+		return exitCode(code)
+	}
+	return err
 }
 
 func (s *shell) kubectl(ctx context.Context, hc interp.HandlerContext, args []string) error {
@@ -223,15 +234,54 @@ func (s *shell) kubectl(ctx context.Context, hc interp.HandlerContext, args []st
 	if a, ok := interactiveExec(args); ok && fromTerminal(hc.Stdin) {
 		return exitCode(execLines(ctx, a))
 	}
+	cmdCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	out := &pipeEnd{w: hc.Stdout, closed: cancel}
 	done := make(chan int, 1)
-	go func() { done <- runKubectl(ctx, args, hc.Stdin, hc.Stdout, hc.Stderr) }()
+	go func() { done <- runKubectl(cmdCtx, args, hc.Stdin, out, muted{hc.Stderr, out}) }()
 	select {
 	case code := <-done:
+		if out.broken.Load() {
+			code = 141
+		}
 		return exitCode(code)
-	case <-ctx.Done():
+	case <-cmdCtx.Done():
+		if ctx.Err() == nil {
+			return interp.ExitStatus(141)
+		}
 		// kubectl notices on its next write; don't wait for that.
 		return interp.ExitStatus(130)
 	}
+}
+
+// pipeEnd is the stdout of a command that gets no SIGPIPE: when the reader is
+// gone ("kubectl logs -f web | head -3"), closed ends the command, and what it
+// then says about it is dropped.
+type pipeEnd struct {
+	w      io.Writer
+	closed func()
+	broken atomic.Bool
+}
+
+func (p *pipeEnd) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	if errors.Is(err, io.ErrClosedPipe) {
+		p.broken.Store(true)
+		p.closed()
+	}
+	return n, err
+}
+
+type muted struct {
+	io.Writer
+	out *pipeEnd
+}
+
+func (m muted) Write(b []byte) (int, error) {
+	if m.out.broken.Load() {
+		return len(b), nil
+	}
+	return m.Writer.Write(b)
 }
 
 // kubectlVerb is the first argument of kubectl that is no flag. A flag with

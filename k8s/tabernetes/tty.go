@@ -120,7 +120,10 @@ func (t *terminal) Write(b []byte) (int, error) {
 // holdWriter is the terminal for everything but the raw mode program. Its
 // output (a warning of kubectl, for example) waits while the program owns the
 // screen, so it does not end up in the middle of vi.
-type holdWriter struct{ t *terminal }
+type holdWriter struct {
+	t       *terminal
+	capture bool // the output goes to a program (exec of the npm package)
+}
 
 func (h holdWriter) Write(b []byte) (int, error) {
 	h.t.mu.Lock()

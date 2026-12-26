@@ -8,7 +8,8 @@
 //   - excludes unix-only files from js with build tags,
 //   - copies _overlay/ (js stubs and helpers) into the tree,
 //   - applies a few content patches,
-//   - vendors mvdan.cc/sh (the terminal's shell) at MVDAN_SH_VERSION and
+//   - vendors mvdan.cc/sh (the terminal's shell), its awk and its jq at the
+//     versions of mise.toml and
 //   - copies tabernetes/ (the main package) to cmd/tabernetes.
 //
 // Every patch fails when its target is gone. A Kubernetes update shows exactly
@@ -23,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -409,6 +411,11 @@ func (t *typeConverterManager) fetchPaths() (done bool, err error) {
 	// and golang.org/x/term, are vendored by Kubernetes already.
 	vendorModule("mvdan.cc/sh/v3", os.Getenv("MVDAN_SH_VERSION"),
 		"expand", "fileutil", "internal", "internal/arithm", "interp", "pattern", "syntax")
+	// awk and jq of the terminal, and the strftime of jq and date.
+	vendorModule("github.com/benhoyt/goawk", os.Getenv("GOAWK_VERSION"),
+		"internal/ast", "internal/compiler", "internal/resolver", "interp", "lexer", "parser")
+	vendorModule("github.com/itchyny/gojq", os.Getenv("GOJQ_VERSION"), "")
+	vendorModule("github.com/itchyny/timefmt-go", os.Getenv("TIMEFMT_VERSION"), "")
 
 	// A background job ("k port-forward ... &") runs with the context of its
 	// command line, which ends with the line. The hook lets tabernetes give each
@@ -430,7 +437,18 @@ import (
 var TabernetesJobContext = func(ctx context.Context, stmt *syntax.Stmt) (context.Context, func()) {
 	return ctx, func() {}
 }
+
+// TabernetesLookPath returns the path of a command that is no file, or "".
+// Added by tabernetes (k8s/patch.go).
+var TabernetesLookPath = func(name string) string { return "" }
 `)
+
+	// "command -v" and "type" ask the PATH. The commands of the terminal are
+	// functions, without files (tabernetes/script.go).
+	edit("vendor/mvdan.cc/sh/v3/interp/handler.go",
+		"func LookPathDir(cwd string, env expand.Environ, file string) (string, error) {\n",
+		"func LookPathDir(cwd string, env expand.Environ, file string) (string, error) {\n\tif p := TabernetesLookPath(file); p != \"\" {\n\t\treturn p, nil\n\t}\n",
+	)
 
 	// port-forward and proxy serve until the process ends. Here the process is
 	// the browser tab, so stop them with the command's context (Ctrl-C,
@@ -439,6 +457,22 @@ var TabernetesJobContext = func(ctx context.Context, stmt *syntax.Stmt) (context
 	edit("staging/src/k8s.io/kubectl/pkg/cmd/portforward/portforward.go",
 		"cmdutil.CheckErr(opts.RunPortForward())", "cmdutil.CheckErr(opts.RunPortForwardContext(cmd.Context()))",
 	)
+	// kubectl diff runs the program diff, and there are no processes. The diff
+	// of the terminal is a function (tabernetes/diff.go).
+	edit("staging/src/k8s.io/kubectl/pkg/cmd/diff/diff.go",
+		"\tdiff, cmd := d.getCommand(from, to)\n\tif err := cmd.Run(); err != nil {\n",
+		"\tdiff := \"diff\"\n\tif err := RunDiff([]string{\"-u\", \"-N\", from, to}, d.Out, d.ErrOut); err != nil {\n",
+	)
+	write("staging/src/k8s.io/kubectl/pkg/cmd/diff/tabernetes.go", `package diff
+
+import (
+	"errors"
+	"io"
+)
+
+// RunDiff runs diff with args. Added by tabernetes (k8s/patch.go).
+var RunDiff = func(args []string, stdout, stderr io.Writer) error { return errors.New("no diff") }
+`)
 	// The status line under the terminal links every forwarded port
 	// (tabernetes/forwards.go).
 	edit("staging/src/k8s.io/kubectl/pkg/cmd/portforward/portforward.go",
@@ -519,7 +553,8 @@ func dropMethodsByName() {
 
 // vendorModule adds packages of a module that Kubernetes does not use to the
 // vendor directory, the way "go mod vendor" would: go.mod, go.sum,
-// vendor/modules.txt and the sources without tests.
+// vendor/modules.txt and the sources without tests. The package "" is the root
+// of the module.
 func vendorModule(path, version string, pkgs ...string) {
 	if version == "" {
 		fail("vendor %s: no version set", path)
@@ -547,7 +582,7 @@ func vendorModule(path, version string, pkgs ...string) {
 	}
 	entry := fmt.Sprintf("# %s %s\n## explicit; go %s\n", path, version, goVersion[1])
 	for _, p := range pkgs {
-		entry += path + "/" + p + "\n"
+		entry += pathpkg.Join(path, p) + "\n"
 	}
 	// modules.txt is sorted by module path.
 	at := len(modules)
@@ -585,9 +620,12 @@ func vendorModule(path, version string, pkgs ...string) {
 			must(os.WriteFile(filepath.Join(dst, p, e.Name()), b, 0o644))
 		}
 	}
-	b, err := os.ReadFile(filepath.Join(mod.Dir, "LICENSE"))
+	licenses, err := filepath.Glob(filepath.Join(mod.Dir, "LICENSE*"))
 	must(err)
-	must(os.WriteFile(filepath.Join(dst, "LICENSE"), b, 0o644))
+	if len(licenses) != 1 {
+		fail("vendor %s: %d license files", path, len(licenses))
+	}
+	must(os.WriteFile(filepath.Join(dst, "LICENSE"), []byte(read(licenses[0])), 0o644))
 }
 
 // openAPITable turns the map literal of a generated GetOpenAPIDefinitions

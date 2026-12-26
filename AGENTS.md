@@ -390,7 +390,14 @@ that name.
 - **Build tooling is mise** (`mise.toml` tasks), not a Makefile.
 - **Terminal**: the shell is mvdan.cc/sh with Go built-ins (coreutils, `wget`,
   `vi`, `kubectl edit` in raw mode). busybox-wasm and vigo were tried and
-  rejected.
+  rejected. The tools (2026-12-26) print what the GNU tools print:
+  `coreutils_gnu_test.go` holds ~370 commands whose output was compared with
+  GNU coreutils, findutils, sed, grep, diffutils, mawk and jq 1.7 on a host.
+  Compare a new option the same way. There are no processes: a command that
+  runs others (`sh`, `xargs`, `watch`, `find -exec`, `awk`) gets the exec
+  handler of the shell, and a closed pipe takes the place of SIGPIPE (exit
+  141; `pipeEnd` ends kubectl then). `opts` takes options behind the operands
+  like GNU; `optsFirst` is for the tools whose operands are a command.
 - **Terminal output** (2026-11-18, ideas from ttyd): Go sends bytes
   (`jsWriter`), not strings: `string(b)` through syscall/js turned a UTF-8
   character split over two writes into U+FFFD, and xterm.js keeps the
@@ -1011,8 +1018,9 @@ that name.
 
 ## Testing without the maintainer's hosts
 
-- Build the Wasm binary without mise: export `KUBERNETES_VERSION` and
-  `MVDAN_SH_VERSION` from `mise.toml`, `go -C k8s run . $PWD/.build/kubernetes`,
+- Build the Wasm binary without mise: export `KUBERNETES_VERSION`,
+  `MVDAN_SH_VERSION`, `GOAWK_VERSION`, `GOJQ_VERSION` and `TIMEFMT_VERSION`
+  from `mise.toml`, `go -C k8s run . $PWD/.build/kubernetes`,
   then `k8s/build.sh .build/kubernetes .build/tabernetes.wasm` (~4 min).
 - Browser tests: serve `dist/` with a small static server plus a Docker Hub
   CORS stand-in (token from auth.docker.io), drive `tabernetes.shell` and
