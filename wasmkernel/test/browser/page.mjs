@@ -15,7 +15,9 @@
 // FRAMES_PORT   the other origin of its option frames (default 8078)
 // OUTSIDE_PORT  80: the same server there too, for pods that fetch http://<x>.localhost/outside
 // REGISTRY  a pull-through mirror that needs no token (default: Docker Hub)
-// RATE    MB/s of all blobs together (default: no limit)
+// INDEXER URL of indexer/ (its -upstream is this server): the page starts pods with parts of an image
+// RATE    MB/s of all blobs together, the ranges and the indexes too (default: no limit)
+// LINK    1: the files of the page have the same link as the blobs
 // DELAY   ms that every request of the registry waits (a slow link)
 import http from "node:http";
 import fs from "node:fs";
@@ -53,13 +55,18 @@ const page = (query) => `<!doctype html>
   data-wasm="tabernetes.wasm.zst" data-size="${wasmSize()}"
   data-worker="unzstd.js" data-cluster="cluster.js" data-gpu-worker="gpuworker.js" data-vm-worker="vmworker.js"
   data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init" data-vm-node-kernel="vm/node/vmlinux.wasm"
-  data-registry='{"docker.io": "${env.OUTSIDE_PORT === "80" ? "http://hub.localhost/" : "/"}", "ghcr.io": "http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io"}' data-hostname="test"></div>
+  data-registry='{"docker.io": ${hubMirror()}, "ghcr.io": "http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io"}' data-hostname="test"></div>
 <div id="tabernetes-status"></div>
 <link rel="stylesheet" href="xterm.css">
 ${query.has("old") ? "<script>delete WebAssembly.Suspending</script>" : ""}
 ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedia = (q) => media(q.replace("(pointer: coarse)", "all")); }</script>' : ""}
 <script type="module" src="tabernetes.js"></script>
 `;
+
+function hubMirror() {
+  const url = env.OUTSIDE_PORT === "80" ? "http://hub.localhost/" : "/";
+  return JSON.stringify(env.INDEXER ? { url, parts: url } : url);
+}
 
 const npm = path.resolve(env.NPM ?? path.join(import.meta.dirname, "../../../.build/npm"));
 const framesPort = Number(env.FRAMES_PORT ?? 8078);
@@ -118,13 +125,21 @@ function upstream(repo, kind, ref, file) {
 }
 
 async function registry(q, s, u) {
-  const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "Docker-Content-Digest", "access-control-allow-headers": "Authorization, Accept, Range" };
+  const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "Docker-Content-Digest", "access-control-allow-headers": "Authorization, Accept, Range", "access-control-max-age": "7200" };
   if (q.method === "OPTIONS") { s.writeHead(204, cors); return s.end(); } // the Accept of a pull is too long for a request without a preflight
   const list = u.match(/^\/v2\/(.+)\/tags\/list$/)?.[1]; // helm looks for the newest version of a chart
   if (list) {
     const tags = execFileSync("curl", ["-fsS", "-m", "30", "-H", `Authorization: Bearer ${token(list)}`, `${base(list)}/v2/${list}/tags/list`]);
     s.writeHead(200, { ...cors, "content-type": "application/json" });
     return s.end(tags);
+  }
+  if (env.INDEXER && /\/index\/sha256:/.test(u)) {
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    const r = await fetch(env.INDEXER + u, { method: q.method, headers: q.headers.range ? { range: q.headers.range } : {} });
+    s.writeHead(r.status, { ...cors, ...Object.fromEntries(["content-type", "content-length", "content-range", "cache-control"].filter((h) => r.headers.has(h)).map((h) => [h, r.headers.get(h)])) });
+    if (!r.body) return s.end();
+    const body = Readable.fromWeb(r.body);
+    return (rate ? Readable.from(limited(body)) : body).pipe(s);
   }
   const m = u.match(/^\/v2\/(.+)\/(manifests|blobs)\/([^/]+)$/);
   if (!m) { s.writeHead(404, cors); return s.end(); }
@@ -150,9 +165,13 @@ async function registry(q, s, u) {
     if (r.status !== 200 && !fs.existsSync(file)) { s.writeHead(r.status, cors); return s.end(); }
   }
   const meta = JSON.parse(fs.readFileSync(file + ".json", "utf8"));
-  s.writeHead(200, { ...cors, "content-type": meta.type || "application/octet-stream", "content-length": fs.statSync(file).size, ...(meta.digest ? { "docker-content-digest": meta.digest } : {}) });
+  const { size } = fs.statSync(file), range = q.headers.range?.match(/^bytes=(\d+)-(\d+)$/);
+  const [start, end] = range ? [Number(range[1]), Math.min(Number(range[2]), size - 1)] : [0, size - 1];
+  s.writeHead(range ? 206 : 200, { ...cors, "content-type": meta.type || "application/octet-stream", "content-length": end - start + 1,
+    ...(range ? { "content-range": `bytes ${start}-${end}/${size}` } : {}), ...(meta.digest ? { "docker-content-digest": meta.digest } : {}) });
   if (q.method === "HEAD") return s.end();
-  const body = fs.createReadStream(file);
+  const body = fs.createReadStream(file, { start, end });
+  s.on("close", () => body.destroy()); // a page that has enough
   (rate ? Readable.from(limited(body)) : body).pipe(s);
 }
 
@@ -190,7 +209,8 @@ function send(s, dir, u) {
   fs.stat(p, (e, st) => {
     if (e || !st.isFile()) { s.writeHead(404); return s.end(); }
     s.writeHead(200, { "content-type": types[path.extname(p)] || "application/octet-stream", "content-length": st.size });
-    fs.createReadStream(p).pipe(s);
+    const body = fs.createReadStream(p);
+    (rate && env.LINK ? Readable.from(limited(body)) : body).pipe(s);
   });
 }
 // what tabernetes-assets --frames writes: /ok/ for this page, /other/ for another one

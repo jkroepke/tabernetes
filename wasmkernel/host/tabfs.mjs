@@ -280,6 +280,8 @@ export function memoryStore() {
  * @param {Array<Array<{index: Uint8Array, blob: object}>>} o.mounts what `index=<n>` of a mount names: the
  *   layers, the top one first; more can be pushed while the kernel runs. A blob is {data: Uint8Array} or
  *   {readInto?(offset, dest): number, read(offset, length): Promise<Uint8Array>} (a layer of the image store).
+ *   With has(offset, length), readInto is only for the bytes that it says yes to (a layer that is still
+ *   on its way, ../api/parts.mjs).
  *   Instead of `index`, a layer may have {size, into(dest)}: the index is then read straight into the
  *   memory of the kernel (a file of the image store) and is never in the memory of the host.
  * @param {Array<object>} [o.stores] by the number of a mount: where its written pages go (see memoryStore)
@@ -376,7 +378,7 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
         let r = 1;
         try {
           if (b.data) scatter(b.data.subarray(offset, offset + total), total, segs, n);
-          else if (b.readInto) direct(b, offset, v, n);
+          else if (b.readInto && (!b.has || b.has(offset, total))) direct(b, offset, v, n);
           else {
             r = 0;
             b.read(offset, total).then((data) => scatter(data, total, segs, n)).then(() => finish(token, 0),

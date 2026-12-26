@@ -1,0 +1,214 @@
+// Layers in parts (api/parts.mjs) over a file system in memory, with a mirror that breaks.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import zlib from "node:zlib";
+import { openStore } from "../api/layers.mjs";
+import { Loader, partBlob } from "../api/parts.mjs";
+
+const sha = (b) => "sha256:" + createHash("sha256").update(b).digest("hex");
+
+// OPFS as far as the store needs it
+class Handle {
+  constructor(file) { this.file = file; }
+  getSize() { return this.file.data.length; }
+  truncate(n) { const d = new Uint8Array(n); d.set(this.file.data.subarray(0, n)); this.file.data = d; }
+  write(b, { at = 0 } = {}) {
+    if (at + b.length > this.getSize()) this.truncate(at + b.length);
+    this.file.data.set(b, at);
+    return b.length;
+  }
+  read(b, { at = 0 } = {}) { const d = this.file.data.subarray(at, at + b.length); b.set(d); return d.length; }
+  close() { this.file.open.delete(this); }
+}
+class FileSystemFileHandle {
+  constructor() { this.data = new Uint8Array(0); this.open = new Set(); }
+  async getFile() { return new Blob([this.data]); }
+  async createSyncAccessHandle({ mode = "readwrite" } = {}) {
+    if ([...this.open].some((h) => mode === "readwrite" || h.mode !== mode)) throw new DOMException("in use", "NoModificationAllowedError");
+    const h = new Handle(this);
+    h.mode = mode;
+    this.open.add(h);
+    return h;
+  }
+}
+class Directory {
+  files = new Map();
+  async getDirectoryHandle() { return this; }
+  async getFileHandle(name, { create } = {}) {
+    if (!this.files.has(name)) { if (!create) throw new DOMException(name, "NotFoundError"); this.files.set(name, new FileSystemFileHandle()); }
+    return this.files.get(name);
+  }
+  async removeEntry(name) { if (!this.files.delete(name)) throw new DOMException(name, "NotFoundError"); }
+}
+function locks() {
+  const tails = new Map();
+  return { async request(name, o, fn = o) {
+    const before = tails.get(name), { promise, resolve } = Promise.withResolvers();
+    tails.set(name, promise);
+    await before;
+    try { return await fn({}); } finally { resolve(); }
+  } };
+}
+
+// A tar of files with random data, and a gzip file of it that can be read from every full flush:
+// there the bits end with a byte and nothing refers to what was before.
+function layer(files = 24, size = 40000) {
+  const parts = [], names = [];
+  for (let i = 0; i < files; i++) {
+    const h = Buffer.alloc(512), data = Buffer.alloc(size + i);
+    for (let j = 0; j < data.length; j++) data[j] = (j * (i + 7)) >> 3;
+    h.write(`file${i}`, 0); h.write("0000644\0", 100); h.write("0000000\0", 108); h.write("0000000\0", 116);
+    h.write(data.length.toString(8).padStart(11, "0") + "\0", 124); h.write("00000000000\0", 136); h.write("0", 156);
+    names.push(h);
+    parts.push(h, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  names.push(Buffer.alloc(512));
+  parts.push(Buffer.alloc(1024));
+  const tar = Buffer.concat(parts), blobs = [Buffer.from([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3])], places = [];
+  let at = 10;
+  for (let out = 0; out < tar.length; out += 100000) {
+    places.push([out, at, at, 0, 0, 0, 3, 2]); // the tail: an empty last block
+    const b = zlib.deflateRawSync(tar.subarray(out, out + 100000), { finishFlush: zlib.constants.Z_FULL_FLUSH });
+    blobs.push(b);
+    at += b.length;
+  }
+  blobs.push(Buffer.from([3, 0]));
+  places.push([tar.length, at + 2, at + 2, 0, 0, 0, 0, 0]);
+  const blob = Buffer.concat(blobs), head = zlib.gzipSync(Buffer.concat([Buffer.from(JSON.stringify({ version: 1, size: tar.length, places }) + "\n"), ...names]));
+  return { tar, blob, head, places, digest: sha(blob), diffID: sha(tar) };
+}
+
+async function setup(t) {
+  const dir = new Directory(), old = ["navigator", "FileSystemFileHandle"].map((n) => [n, Object.getOwnPropertyDescriptor(globalThis, n)]);
+  const set = (n, value) => Object.defineProperty(globalThis, n, { configurable: true, value });
+  set("navigator", { storage: { getDirectory: async () => dir }, locks: locks() });
+  set("FileSystemFileHandle", FileSystemFileHandle);
+  // readers and loaders end with their worker: here an open channel would keep the process
+  const { BroadcastChannel } = globalThis, channels = [];
+  globalThis.BroadcastChannel = class extends BroadcastChannel { constructor(name) { super(name); channels.push(this); } };
+  const { warn, error } = console, said = [];
+  console.warn = console.error = (...a) => said.push(a.join(" "));
+  t.after(() => {
+    console.warn = warn; console.error = error;
+    globalThis.BroadcastChannel = BroadcastChannel;
+    for (const c of channels) c.close();
+    for (const [n, d] of old) if (d) Object.defineProperty(globalThis, n, d); else delete globalThis[n];
+  });
+  return { dir, store: await openStore({ directory: `t${Math.random()}` }), said };
+}
+
+// answers what the mirror has; hook may change an answer
+const mirror = (l, hook = () => undefined) => {
+  const asked = [];
+  const get = async (kind, path, range) => {
+    asked.push([kind, range]);
+    const other = await hook(kind, range, asked.length);
+    if (other) return other;
+    if (kind === "index") return new Response(l.head);
+    const [, from, to] = range.match(/^bytes=(\d+)-(\d+)$/).map(Number);
+    return new Response(l.blob.subarray(from, to + 1), { status: 206 });
+  };
+  return { get, asked };
+};
+const name = (l) => l.digest.replace(":", "-");
+const until = async (test) => { for (let i = 0; !test(); i++) { assert.ok(i < 500, "it does not happen"); await new Promise((r) => setTimeout(r, 10)); } };
+
+test("a reader gets what it asks for first, then the layer is one of the store", async (t) => {
+  const { dir, store } = await setup(t), l = layer(), m = mirror(l), reading = partBlob(store, l.digest);
+  const loaded = new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), { index, blob } = await reading;
+  assert.ok(index.size > 0);
+  assert.equal(blob.has(700000, 5000), false);
+  assert.deepEqual(Buffer.from(await blob.read(700000, 5000)), l.tar.subarray(700000, 705000));
+  assert.equal(await loaded, true);
+  await until(() => blob.has(0, l.tar.length));
+  const all = new Uint8Array(l.tar.length);
+  assert.equal(blob.readInto(0, all), all.length);
+  assert.equal(sha(all), l.diffID);
+  assert.deepEqual([...dir.files.keys()].map((n) => n.split(".")[1]).sort(), ["tabfs", "tar"]);
+  assert.ok(await store.index(l.digest));
+  assert.equal(dir.files.get(name(l) + ".tar").open.size, 1); // the read-only one of the reader
+  // the next pod has nothing to load
+  const again = partBlob(store, l.digest), n = m.asked.length;
+  await new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID));
+  assert.equal(await again, null);
+  assert.equal(m.asked.length, n);
+});
+
+test("no index: the pull takes the whole layer", async (t) => {
+  const { store } = await setup(t), l = layer(), reading = partBlob(store, l.digest);
+  const { get } = mirror(l, () => new Response("", { status: 404 }));
+  assert.equal(await new Loader(store, get).load(l.digest, Promise.resolve(l.diffID)), false);
+  assert.equal(await reading, null);
+});
+
+test("a mirror that breaks is a slow disk", async (t) => {
+  const { store, said } = await setup(t), l = layer(8), reading = partBlob(store, l.digest);
+  const { get } = mirror(l, (kind, range, n) => { if (kind === "blobs" && n < 4) { if (n === 2) throw new TypeError("Failed to fetch"); return new Response("", { status: 503 }); } });
+  const loaded = new Loader(store, get).load(l.digest, Promise.resolve(l.diffID));
+  const { blob } = await reading;
+  assert.deepEqual(Buffer.from(await blob.read(5000, 100)), l.tar.subarray(5000, 5100));
+  assert.equal(await loaded, true);
+  assert.ok(said.length >= 1);
+});
+
+test("a wrong index does not stay", async (t) => {
+  const { dir, store, said } = await setup(t), l = layer(8), reading = partBlob(store, l.digest);
+  await new Loader(store, mirror(l).get).load(l.digest, Promise.resolve(sha("other")));
+  await reading;
+  assert.match(said.join(), /unpacks to/);
+  assert.equal(await store.index(l.digest), null);
+  assert.equal(dir.files.get(name(l) + ".parts").data.length, 0);
+  // the next pull does not ask for the index
+  const m = mirror(l);
+  assert.equal(await new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), false);
+  assert.equal(m.asked.length, 0);
+});
+
+test("a place that is wrong: the layer comes from its start", async (t) => {
+  const { store } = await setup(t), l = layer(8), reading = partBlob(store, l.digest);
+  l.places[2][1] += 3; // inside of a block
+  const lines = zlib.gunzipSync(l.head);
+  l.head = zlib.gzipSync(Buffer.concat([Buffer.from(JSON.stringify({ version: 1, size: l.tar.length, places: l.places }) + "\n"), lines.subarray(lines.indexOf(10) + 1)]));
+  const loaded = new Loader(store, mirror(l).get).load(l.digest, Promise.resolve(l.diffID));
+  const { blob } = await reading;
+  void blob.read(210000, 10);
+  assert.equal(await loaded, true);
+});
+
+test("the next loader goes on where one ended", async (t) => {
+  const { dir, store } = await setup(t), l = layer(), stop = Promise.withResolvers();
+  // the first one stops forever after some parts, as a worker that was terminated
+  const first = mirror(l, async (kind, range, n) => (n > 4 ? stop.promise : undefined));
+  const lost = { ...store, name: store.name + "x", dir, index: () => null };
+  void new Loader(lost, first.get).load(l.digest, Promise.resolve(l.diffID));
+  await until(() => first.asked.length > 4);
+  for (const f of dir.files.values()) f.open.clear();
+  const m = mirror(l), reading = partBlob(store, l.digest);
+  assert.equal(await new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), true);
+  await reading;
+  assert.ok(!m.asked.some(([kind]) => kind === "index"));
+  const got = m.asked.reduce((n, [, r]) => n + (([a, b]) => b - a + 1)(r.slice(6).split("-").map(Number)), 0);
+  assert.ok(got < l.blob.length, `${got} of ${l.blob.length} bytes again`);
+});
+
+test("a mirror without the layer in its cache sends all of it", async (t) => {
+  const { store } = await setup(t), l = layer(), reading = partBlob(store, l.digest);
+  let cached = false, wholes = 0;
+  const { get } = mirror(l, (kind) => {
+    if (kind !== "blobs" || cached) return undefined;
+    wholes++;
+    // it keeps the layer when somebody read it to the end
+    let at = 0;
+    return new Response(new ReadableStream({ async pull(c) {
+      await new Promise((r) => setTimeout(r, 1));
+      if (at < l.blob.length) c.enqueue(new Uint8Array(l.blob.subarray(at, at += 1000)));
+      else { cached = true; c.close(); }
+    } }));
+  });
+  const loaded = new Loader(store, get).load(l.digest, Promise.resolve(l.diffID)), { blob } = await reading;
+  assert.deepEqual(Buffer.from(await blob.read(700000, 5000)), l.tar.subarray(700000, 705000));
+  assert.equal(await loaded, true);
+  assert.equal(cached, true);
+  assert.ok(wholes <= 3, `${wholes} times the whole layer`);
+});

@@ -10,6 +10,7 @@
 #   mise run train       find out again which code a first visit needs (k8s/hot.txt)
 #   mise run test        run the etcd shim tests
 #   mise run test-wasmkernel  run the tests of the kernel, the CPU and init of the pods
+#   mise run test-indexer  run the tests of the index service for registry mirrors
 #   mise run lint        run ESLint and Oxlint, and tsc for the types of the npm package
 #   mise run node-image  build the node image (tabernetes) for the local platform
 #
@@ -243,6 +244,14 @@ go test ./cmd/tabernetes/etcdshim/
 go test -run "InProcess|Shared" k8s.io/client-go/transport k8s.io/client-go/openapi3 k8s.io/streaming/pkg/inprocess
 GOOS=js GOARCH=wasm go test -overlay=.tabernetes/overlay.json -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./cmd/tabernetes/
 GOOS=linux go -C {{config_root}}/node/agent vet ./...
+"""
+
+[tasks.test-indexer]
+description = "Test the index service of the registry mirrors"
+dir = "{{config_root}}/indexer"
+run = """
+go vet ./...
+go test ./...
 """
 
 [tasks.test-wasmkernel]

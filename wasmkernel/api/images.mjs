@@ -9,6 +9,7 @@
 // No Node.js API in here.
 import { WebtuxError, packError, unpackError } from "./errors.mjs";
 import { openStore } from "./layers.mjs";
+import { Loader, PARTS_MIN, partBlob, partsSupported } from "./parts.mjs";
 import { SHA256 } from "./sha256.mjs";
 
 const PLATFORM = { os: "linux", architecture: "arm64" };
@@ -136,9 +137,9 @@ class Pull {
     this.cache = cacheName && globalThis.caches ? caches.open(cacheName).catch(() => null) : Promise.resolve(null);
   }
 
-  get(path, headers) {
+  get(path, headers, base) {
     const { url, headers: more, repository = this.ref.repository } = this.endpoint;
-    return fetch(`${url.replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more } });
+    return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more } });
   }
 
   // The name in a message, as containerd writes it.
@@ -301,17 +302,19 @@ export class Images {
    *   `size` leave them out
    * @param {boolean} [o.anyPlatform] only the files of the image matter, no program of it runs: an
    *   image that is not an index may be of another platform
+   * @param {boolean} [o.parts] a layer may still be on its way: it has a `blob`, for a machine in
+   *   this worker, and the store has it later. For a mirror with an index ("parts" of the endpoint)
    */
-  async pull(image, { onDownload = () => {}, later, anyPlatform } = {}) {
+  async pull(image, { onDownload = () => {}, later, anyPlatform, parts } = {}) {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     const { registry } = this.options;
     p.endpoint = endpointOf(typeof registry === "function" ? await registry(ref) : mirrorFor(registry, ref), ref);
     await this.open();
-    return this.#fromRegistry(p, ref, onDownload, later, anyPlatform);
+    return this.#fromRegistry(p, ref, onDownload, { later, anyPlatform, parts });
   }
 
   // Resolves the reference at the registry and pulls what is missing.
-  async #fromRegistry(p, ref, fetching, later, anyPlatform) {
+  async #fromRegistry(p, ref, fetching, options) {
     let { digest, json: m } = await p.manifest(ref.reference, [...INDEX_TYPES, ...MANIFEST_TYPES]);
     const imageID = `${ref.domain}/${ref.repository}@${digest}`;
     let matched = false; // the manifest of linux/arm64 in an index
@@ -325,7 +328,7 @@ export class Images {
     } else {
       throw new WebtuxError("no-matching-platform", `failed to pull and unpack image "${ref.name}": unsupported manifest`);
     }
-    const img = await this.#unpackImage(p, ref, imageID, m, { fetching, matched, later, anyPlatform });
+    const img = await this.#unpackImage(p, ref, imageID, m, { ...options, fetching, matched });
     await p.remember(imageID, m);
     return img;
   }
@@ -333,11 +336,15 @@ export class Images {
   // Fetches and unpacks what is missing of the image with the manifest m.
   // Without fetching, it returns null if something is missing. matched tells
   // that an index chose m for linux/arm64.
-  async #unpackImage(p, ref, imageID, m, { fetching, matched = false, later, anyPlatform = false } = {}) {
+  async #unpackImage(p, ref, imageID, m, { fetching, matched = false, later, anyPlatform = false, parts = false } = {}) {
     const { store } = this, parallel = this.options.parallel ?? PULL_PARALLEL;
     await Promise.all(m.layers.map((l) => store.use(l.digest)));
     const indexes = await Promise.all(m.layers.map((l) => store.index(l.digest)));
     const present = (await p.cached(m.config.digest)) && indexes.every(Boolean);
+    // Layers that the pod can use before they are there (parts.mjs). One worker loads them.
+    const spawn = store.persistent && this.options.spawnUnpacker;
+    const big = m.layers.map((l, i) => i).filter((i) => !indexes[i] && m.layers[i].size >= PARTS_MIN);
+    const inParts = !present && fetching && parts && !later && spawn && p.endpoint?.parts && big.length > 0 && await this.#canParts();
     // The layer workers start while the config comes (~50 ms each). Not
     // for an image that is present: kubectl run of a :latest image asks the
     // registry on every start, and the workers would only cost CPU.
@@ -345,8 +352,7 @@ export class Images {
     if (!present) {
       if (!fetching) return null;
       fetching();
-      const spawn = store.persistent && this.options.spawnUnpacker;
-      pool = Array.from({ length: Math.min(parallel, indexes.filter((x) => !x).length) }, () => spawn ? spawn() : null);
+      pool = Array.from({ length: Math.min(parallel, indexes.filter((x) => !x).length) }, () => spawn && !inParts ? spawn() : null);
     }
     const config = p.blob(m.config.digest).then((b) => {
       const c = JSON.parse(new TextDecoder().decode(b));
@@ -371,7 +377,9 @@ export class Images {
     // layers matters only for the root file system, not for the download.
     // Each of them unpacks in a worker of its own (see spawnUnpacker).
     let next = 0, failed = false;
-    const layer = (i) => ({ id: m.layers[i].digest, index: indexes[i] });
+    const blobs = []; // of the layers that come in parts
+    const coming = inParts ? this.#loadParts(p, big.map((i) => m.layers[i]), big.map((i) => config.then((c) => c.rootfs?.diff_ids?.[i])), spawn()) : new Map();
+    const layer = (i) => ({ id: m.layers[i].digest, index: indexes[i], blob: blobs[i] });
     const late = m.layers.slice(first).map(() => Promise.withResolvers());
     for (const l of late) l.promise.catch(() => {});
     // the missing layers before end, in their order
@@ -379,6 +387,9 @@ export class Images {
       while (!failed && next < missing.length && missing[next] < end) {
         const i = missing[next++];
         try {
+          const part = await coming.get(m.layers[i].digest);
+          if (part) { indexes[i] = part.index; blobs[i] = part.blob; continue; }
+          if (inParts && big.includes(i) && !await store.index(m.layers[i].digest)) { w ??= spawn(); workers.push(w); }
           await (w && !w.broken ? this.#inWorker(w, p, m.layers[i]) : unpackLayer(store, p, m.layers[i]));
           indexes[i] = await store.index(m.layers[i].digest);
           if (!indexes[i]) throw new Error(`layer ${m.layers[i].digest} is gone`);
@@ -402,6 +413,32 @@ export class Images {
     const layers = m.layers.slice(0, first);
     const size = layers.reduce((n, l) => n + (l.size || 0), 0) + (m.config.size || 0);
     return { id: m.config.digest, name: ref.name, digest: imageID, present, size, config: (await config).config || {}, layers: layers.map((l, i) => layer(i)), late: late.map((l) => l.promise) };
+  }
+
+  #canParts() {
+    this.parts ??= partsSupported(this.store.dir);
+    return this.parts;
+  }
+
+  // Starts a loader in the worker w (unpackLayerFor). It returns a promise per layer: its index and
+  // blob, or null when it comes as a whole.
+  #loadParts(p, layers, diffIDs, w) {
+    const active = (this.active ??= new Map()), out = new Map(), mine = [];
+    for (const [i, { digest }] of layers.entries()) {
+      // another image of the pod has the layer too
+      if (!active.has(digest)) {
+        active.set(digest, partBlob(this.store, digest));
+        mine.push(i);
+      }
+      out.set(digest, active.get(digest));
+    }
+    if (!mine.length) { w.terminate(); return out; }
+    w.onmessage = ({ data }) => { if (data.done) w.terminate(); };
+    // the worker did not start or crashed: a loader here
+    w.onerror = () => { w.onerror = null; void loadParts(this.store, p, mine.map((i) => layers[i].digest), Promise.all(mine.map((i) => diffIDs[i]))); };
+    w.postMessage({ endpoint: p.endpoint, image: p.ref.name, parts: mine.map((i) => layers[i].digest) });
+    Promise.all(mine.map((i) => diffIDs[i])).then((ids) => w.postMessage({ diffIDs: ids }), () => {});
+    return out;
   }
 
   // Unpacks the layer l in the worker w, or here if w fails (a browser that
@@ -436,6 +473,12 @@ export class Images {
  */
 export const openImages = (options = {}) => new Images(options);
 
+function loadParts(store, p, digests, diffIDs) {
+  const loader = new Loader(store, (kind, path, range) =>
+    p.get(`${kind}/${path}`, range && { Range: range }, kind === "index" ? p.endpoint.parts : undefined));
+  return Promise.all(digests.map((d, i) => loader.load(d, diffIDs.then((ids) => ids[i]))));
+}
+
 // unpackLayer fetches a layer, checks its digest and unpacks it into the
 // image store.
 async function unpackLayer(store, p, l) {
@@ -450,16 +493,26 @@ async function unpackLayer(store, p, l) {
   }
 }
 
+const diffIDsOf = new WeakMap(); // port of a loader -> takes the digests of the unpacked layers
+
 /**
- * The side of a worker of spawnUnpacker: unpacks the layer of one message and answers it.
+ * The side of a worker of spawnUnpacker: unpacks the layer of one message and answers it, or loads
+ * layers in parts (parts.mjs).
  * @param {{postMessage(m: object): void}} port
  * @param {object} m
  * @param {object} options directory and zstd, as for openImages
  */
 export async function unpackLayerFor(port, m, options) {
+  if (m.diffIDs) { diffIDsOf.get(port)(m.diffIDs); return; }
   try {
     const p = new Pull("", parseRef(m.image));
     p.endpoint = m.endpoint;
+    if (m.parts) {
+      const diffIDs = new Promise((resolve) => diffIDsOf.set(port, resolve));
+      await loadParts(await openStore(options), p, m.parts, diffIDs);
+      port.postMessage({ done: true });
+      return;
+    }
     await unpackLayer(await openStore(options), p, m.layer);
     port.postMessage({});
   } catch (e) {

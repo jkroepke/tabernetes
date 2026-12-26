@@ -73,7 +73,7 @@ async function pullImage(image, policy, fetching, { later, anyPlatform } = {}) {
     if (img) return img;
     if (policy === "Never") throw new NeverPullError(`Container image "${image}" is not present with pull policy of Never`);
   }
-  return images.pull(image, { onDownload: fetching, later, anyPlatform });
+  return images.pull(image, { onDownload: fetching, later, anyPlatform, parts: true });
 }
 
 // The layers unpack in workers of their own (this script again). The tab
@@ -291,7 +291,8 @@ const pullError = (e) => ({
 // file system calls (OPFS).
 const blobs = new Map(); // digest -> promise
 async function openLayers(img) {
-  const layers = await Promise.all(img.layers.map(async ({ id, index }) => {
+  const layers = await Promise.all(img.layers.map(async ({ id, index, blob }) => {
+    if (blob) return { index, blob }; // it is still on its way
     if (!blobs.has(id)) blobs.set(id, images.store.layer(id));
     return { index, blob: await blobs.get(id) };
   }));
