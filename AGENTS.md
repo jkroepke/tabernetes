@@ -998,11 +998,17 @@ that name.
   modules at the end of `tabernetes.wasm.zst`. The page starts after 18 of 27
   MB, and compiles 162 instead of 247 MB.
   `mise run train` writes `hot.txt`: it runs the binary in Node.js with a
-  stand-in for the pod runtime and a byte per function. That takes 82 s in CI,
-  so it is no step of the build (Joe: 75 s of every build for 2 s of the start
-  is a bad trade). Run it after an update of Kubernetes, the build says how
-  many of the names are gone. A function that is missing in the list costs time
-  at its first use, nothing breaks.
+  stand-in for the pod runtime, and asks V8 which functions it has compiled
+  (`%IsUncompiledWasmFunction`; V8 compiles a function when it first runs). That
+  takes 76 s, so it is no step of the build (Joe: 75 s of every build for 2 s of
+  the start is a bad trade). Run it after an update of Kubernetes, the build
+  says how many of the names are gone. A function that is missing in the list
+  costs time at its first use, nothing breaks.
+  Before the prompt it costs most: a part is 10 MB of code, and a slow link
+  waits for nearly the whole download. 17 commits after the first list, four
+  functions out of 34 new ones did that. So every build runs up to the first pod
+  (5 s, `QUICK` in `train.mjs`) and adds what is not in the list. It also fails
+  when the control plane cannot start a pod.
   How it works: Go keeps the stack of a goroutine in the linear memory, and
   calls through one table, so a function can live in another module that
   imports the memory, the table and the globals. A stub stands in for a

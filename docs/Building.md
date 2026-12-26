@@ -79,7 +79,8 @@ exactly what needs attention.
    adapt that patch.
 3. Run `mise run train` after a new minor version, and commit `k8s/hot.txt`. It
    lists the functions that [the page loads first](Loading%20the%20Binary#code-that-comes-later).
-   With an old list everything works, but the prompt comes later.
+   With an old list everything works, but some commands take longer at their
+   first use.
 4. Run `mise run test` (etcd shim tests), then boot the page and run `join`.
 
 CI builds the node image with the same version. A release pushes it as
