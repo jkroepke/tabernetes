@@ -877,7 +877,8 @@ The last column is the agent of today, see "The first pods wait for flannel" in 
 | Java (`Main.java`) | 1.86 | 2.50 | 1.45 | 1.47 |
 | four shell loops | 3.92 | 4.33 | 3.74 | 2.47 |
 | Node.js, four workers | 32.6 | 35.5 | 26.5 | 12.9 |
-| Python, `Pool(4)` | 5.40 | 4.51 | 5.31 | 5.08 |
+| Python, `Pool(4)`: most of it is the imports | 5.40 | 4.51 | 5.31 | 5.08 |
+| the work of such a pool alone, medians of 3 | 4.23 | 4.66 | 2.68 | 1.61 |
 | PostgreSQL, first start | 5.27 | 6.53 | 6.13 | 6.24 |
 | containerd and 8 pods | | 13.8 | 10.4 | 10.1 |
 

@@ -171,9 +171,7 @@ out=wasmkernel/dist
 sum="$(find wasmkernel/Dockerfile wasmkernel/.dockerignore wasmkernel/cpu/Cargo.* wasmkernel/cpu/.cargo wasmkernel/cpu/src wasmkernel/cpu/build-smp.sh wasmkernel/init wasmkernel/smp.mjs -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d" " -f1)"
 if [ "$(cat "$out/.sum" 2>/dev/null)" != "$sum" ]; then
   rm -rf "$out"
-  # until jkroepke/linux#5 is merged and its release pinned in wasmkernel/Dockerfile
-  docker build -f tabernetes/Dockerfile --output type=local,dest=.build/linux "https://github.com/jkroepke/linux.git#1d07b5f30b2091a4df879cba194a6b85b4651f60"
-  docker build --build-context kernel=.build/linux/kernel --output "type=local,dest=$out" wasmkernel
+  docker build --output "type=local,dest=$out" wasmkernel
   echo "$sum" > "$out/.sum"
 fi
 '''
