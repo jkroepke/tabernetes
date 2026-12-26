@@ -1231,7 +1231,8 @@ that name.
   2.52 (Ubuntu) has not. In a container of `debian:sid-slim` with
   `webkitgtk-webdriver`, `xvfb` and `dbus` run `WebKitWebDriver --port=4456`
   under Xvfb and `dbus-run-session` (`--network host --shm-size 2g`), then
-  `WEBDRIVER=http://127.0.0.1:4456 node check.cjs`, with the MiniBrowser and
+  `WEBDRIVER=http://127.0.0.1:4456 node check.cjs` (a second driver after a
+  comma for the checks that open one more browser), with the MiniBrowser and
   `--automation --javascript-can-open-windows-automatically=true` in
   `WEBDRIVER_CAPS` (`webkitgtk:browserOptions`). It has no OPFS: off by
   default, and with it on, `createSyncAccessHandle` always fails on Linux. So

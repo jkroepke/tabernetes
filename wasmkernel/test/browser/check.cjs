@@ -1591,7 +1591,7 @@ check("a browser that is too old", async () => {
   // the cluster runs, and a pod says what is missing
   const other = await openTab({ url: process.env.URL, query: "old" });
   try {
-    assert((await other.screen()).includes("Chrome 137, Firefox 153 or Safari 27"), "no hint in the terminal");
+    await other.shows((text) => text.replace(/\s+/g, " ").includes("Chrome 137, Firefox 153 or Safari 27"));
     await other.sh("kubectl run web --image=nginx");
     const r = await other.until("kubectl get pod web; kubectl get events --field-selector involvedObject.name=web", (x) => /CreatePodSandboxError/.test(x.out) && /FailedCreatePodSandBox.*too old/.test(x.out), 30000);
     assert(r.ok, r.out);

@@ -1,7 +1,8 @@
 // The real page of tabernetes in headless Chromium, for check.cjs and firstpod.cjs:
 // page.mjs serves it. Needs playwright (NODE_PATH). FIREFOX=<path of firefox> takes a stock
-// Firefox instead, over WebDriver BiDi: needs puppeteer-core. WEBDRIVER=<url of a driver> takes the
-// browser of safaridriver or WebKitWebDriver (WEBDRIVER_CAPS: JSON with its capabilities).
+// Firefox instead, over WebDriver BiDi: needs puppeteer-core. WEBDRIVER=<url>[,<url>] takes the
+// browser of safaridriver or WebKitWebDriver (WEBDRIVER_CAPS: JSON with its capabilities): the
+// second one is for the checks that open one more browser.
 
 const fs = require("node:fs");
 
