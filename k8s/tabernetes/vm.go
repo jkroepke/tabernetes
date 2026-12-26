@@ -14,6 +14,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/kubernetes/pkg/securitycontext"
+	"k8s.io/kubernetes/pkg/util/parsers"
 	"k8s.io/utils/ptr"
 )
 
@@ -119,6 +120,7 @@ type podEvent struct {
 	imageID string
 	user    string
 	oom     bool
+	took    time.Duration // of a pull
 	pull    bool
 	never   bool
 	ok      bool
@@ -194,8 +196,31 @@ func toAny(l []int64) []any {
 	return out
 }
 
-// startVM starts the VM of the pod with all of its init containers and
-// containers; the first ones start at once.
+// firstCtrs are the containers that start with a new VM: the first init
+// container, or else the containers, up to the first one with a postStart hook
+// (startFrom). The others come into the VM when it is their turn (startCtr),
+// as with the kubelet: what an init container makes, for example a Secret for
+// the env of a container, is there then. tp.mu is held.
+func (tp *tabPod) firstCtrs() []*tabCtr {
+	var first []*tabCtr
+	for _, c := range tp.ctrs {
+		if c.kind == ctrInit || c.kind == ctrRegular && len(tp.spec.InitContainers) == 0 && !c.done {
+			first = append(first, c)
+			if c.kind == ctrInit || c.hasPostStart() {
+				break
+			}
+		}
+	}
+	return first
+}
+
+// several tells whether the pod has more than one container. The VM then goes
+// on without the ones whose image or config is missing.
+func (tp *tabPod) several() bool {
+	return len(tp.spec.InitContainers)+len(tp.spec.Containers) > 1
+}
+
+// startVM starts the VM of the pod with its first containers.
 func (tp *tabPod) startVM(gen int) *vmPod {
 	tp.mu.Lock()
 	tp.vmGen = gen
@@ -203,7 +228,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	v := &vmPod{tp: tp, gen: gen, ids: map[int]string{}, gone: make(chan struct{})}
 	host := tp.n.host.Get("vm")
 	cfg, pending := tp.localConfig()
-	var containers, start []any
+	var containers, start, early []any
 	tp.mu.Lock()
 	tp.vmMemory = vmMemory(tp.spec)
 	tp.vmReserve = vmReserve(tp.vmMemory)
@@ -212,35 +237,42 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 			// kubectl debug containers do not come back with a new sandbox
 			continue
 		}
-		c.held, c.told, c.pending, c.renew = false, false, false, false
+		c.told, c.renew, c.configErr, c.pullBackoff = false, false, "", 0
 		// init containers run again, containers that are done do not
 		c.done = c.done && c.kind == ctrRegular
+		c.leaveVM()
+		c.pull, c.status.Image = nil, c.spec.Image
+	}
+	first := tp.firstCtrs()
+	var invalid []*tabCtr
+	for _, c := range first {
+		c.gen = gen
+		if _, _, _, err := parsers.ParseImageName(c.spec.Image); err != nil {
+			invalid = append(invalid, c)
+			continue
+		}
 		c.index = v.next
 		v.next++
 		c.pull = c.newPull()
-		c.vmImage, c.status.Image, c.late = c.spec.Image, c.spec.Image, false
+		c.vmImage, c.late = c.spec.Image, tp.several()
 		var env []string
 		if !pending {
 			env = cfg.env[c.spec.Name]
 		}
 		containers = append(containers, tp.vmContainer(c, env))
+		// one with runAsNonRoot may wait for the user of its image, or not
+		// start at all (startCtr)
+		if c.verifyNonRoot("") != nil {
+			c.held, c.imageUser = true, nil
+			continue
+		}
+		start = append(start, c.index)
+		tp.newRun(c)
+		c.pending = true
 	}
-	// the first init container, or else the containers, up to the first one
-	// with a postStart hook (startFrom). One with runAsNonRoot may wait for
-	// the user of its image, or not start at all (startCtr).
 	for _, c := range tp.ctrs {
-		if c.kind == ctrInit || c.kind == ctrRegular && len(tp.spec.InitContainers) == 0 && !c.done {
-			c.gen = gen
-			if c.verifyNonRoot("") != nil {
-				c.held, c.imageUser = true, nil
-			} else {
-				start = append(start, c.index)
-				tp.newRun(c)
-				c.pending = true
-			}
-			if c.kind == ctrInit || c.hasPostStart() {
-				break
-			}
+		if c.kind != ctrEphemeral && !c.done && !slices.Contains(first, c) {
+			early = append(early, map[string]any{"image": c.spec.Image, "pullPolicy": string(c.spec.ImagePullPolicy)})
 		}
 	}
 	imageVols := tp.newImageVols()
@@ -257,6 +289,8 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		// df shows it as the size of the root file system (web/src/vmworker.js)
 		"ephemeralStorage": vmSize(tp.spec, corev1.ResourceEphemeralStorage),
 		"containers":       containers,
+		"several":          tp.several(),
+		"early":            early,
 		"imageVolumes":     imageVols,
 		"start":            start,
 		// the containers see the processes of each other
@@ -276,12 +310,20 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	if pending {
 		go tp.resolveConfig(v)
 	}
+	for _, c := range invalid {
+		tp.post(podEvent{kind: "restart", gen: gen, ctr: c, run: c.run, i: -1})
+	}
 	return v
 }
 
+// configRetry is the time between two tries to read what the config of a
+// container or a volume needs.
+const configRetry = 2 * time.Second
+
 // resolveConfig reads the ConfigMaps and Secrets of the pod and asks for
 // its token while the images come, and hands them to the VM. It tries again
-// while one is missing, as the kubelet does.
+// while a volume is missing, as the kubelet does. Without a part of its env,
+// only the container waits, unless it is the only one.
 func (tp *tabPod) resolveConfig(v *vmPod) {
 	hold := func(held bool) {
 		tp.mu.Lock()
@@ -296,9 +338,19 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 	var last string
 	for tp.ctx.Err() == nil {
 		cfg, err := tp.apiConfig(tp.ctx)
+		if err == nil && len(cfg.errs) > 0 && !tp.several() {
+			err = cfg.errs[0]
+		}
 		if err == nil {
 			hold(false)
 			v.h.Call("config", tp.configJS(cfg))
+			for _, e := range cfg.errs {
+				if e.ctr.pull == nil {
+					continue // its image has no valid name, so it is not in the VM
+				}
+				e.ctr.pull.hold(waitForConfig, true)
+				tp.post(podEvent{kind: "config", gen: v.gen, ctr: e.ctr, i: -1, msg: e.Error()})
+			}
 			return
 		}
 		if msg := err.Error(); msg != last {
@@ -315,7 +367,7 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 				tp.event(corev1.EventTypeWarning, "FailedMount", err.Error())
 			}
 		}
-		if !tp.sleep(2 * time.Second) {
+		if !tp.sleep(configRetry) {
 			return
 		}
 	}
@@ -354,7 +406,11 @@ func (v *vmPod) callbacks() map[string]any {
 	return map[string]any{
 		"pulling": fn(func(a []js.Value) { post(podEvent{kind: "pulling", i: a[0].Int()}) }),
 		"pulled": fn(func(a []js.Value) {
-			post(podEvent{kind: "pulled", i: a[0].Int(), imageID: a[1].Get("imageID").String(), size: int64(a[1].Get("size").Float()), msg: a[1].Get("stopSignal").String(), user: jsText(a[1].Get("user"))})
+			e := podEvent{kind: "pulled", i: a[0].Int(), imageID: a[1].Get("imageID").String(), size: int64(a[1].Get("size").Float()), msg: a[1].Get("stopSignal").String(), user: jsText(a[1].Get("user"))}
+			if ms := a[1].Get("ms"); ms.Type() == js.TypeNumber {
+				e.took = time.Duration(ms.Float() * float64(time.Millisecond))
+			}
+			post(e)
 		}),
 		"started": fn(func(a []js.Value) {
 			post(podEvent{kind: "started", i: a[0].Int()})
@@ -608,13 +664,15 @@ func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 					held := c.held
 					c.held, c.told, c.pullBackoff = false, held, 0
 					tp.mu.Unlock()
-					c.pull.finish(e.size, c.verifyNonRoot(e.user) == nil)
+					c.pull.finish(e.size, e.took, c.verifyNonRoot(e.user) == nil)
 					if held {
 						tp.startCtr(v, c)
 					}
 				}
 			case "started":
 				if c == nil {
+					// its place was given to another image meanwhile
+					v.command(fmt.Sprintf("kill %d 9", e.i))
 					break
 				}
 				tp.mu.Lock()
@@ -768,13 +826,11 @@ func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 				}
 			case "probe":
 				tp.probed(v, c, e, advance)
+			case "config":
+				tp.configFailed(v, c, e.msg)
 			case "add":
 				tp.mu.Lock()
-				c.index, c.vmImage = v.next, c.spec.Image
-				v.next++
-				c.pull = c.newPull()
 				tp.newRun(c)
-				c.pending = true
 				tp.mu.Unlock()
 				tp.addToVM(v, c)
 			case "error":
@@ -791,13 +847,10 @@ func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 						break // of an image that changed meanwhile
 					}
 					tp.pullFailed(c, err)
-					switch {
-					case c.kind == ctrEphemeral:
-					case c.late:
-						tp.addLater(v, c, err)
-					default:
+					if !c.late {
 						return driveRetry, func() { tp.pullBackOff(c, err) }
 					}
+					tp.addLater(v, c, err)
 					break
 				}
 				if c != nil && c.kind == ctrEphemeral {
@@ -865,6 +918,14 @@ func (tp *tabPod) startFrom(v *vmPod, c *tabCtr) {
 	}
 }
 
+// pass goes on with the containers behind c, which cannot start now: the
+// kubelet does not wait for it.
+func (tp *tabPod) pass(v *vmPod, c *tabCtr) {
+	if c.kind == ctrRegular && c.hasPostStart() {
+		tp.startFrom(v, c)
+	}
+}
+
 // startCtr starts c in the VM.
 func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 	tp.mu.Lock()
@@ -873,7 +934,7 @@ func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 		return
 	}
 	c.gen = v.gen
-	if c.renamed() {
+	if c.renamed() { // or not in the VM yet
 		tp.mu.Unlock()
 		tp.addImage(v, c)
 		return
@@ -887,9 +948,7 @@ func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 		tp.mu.Unlock()
 		c.event(corev1.EventTypeWarning, "Failed", "Error: "+err.Error())
 		tp.setWaiting(c, "CreateContainerConfigError", err.Error())
-		if c.kind == ctrRegular && c.hasPostStart() {
-			tp.startFrom(v, c)
-		}
+		tp.pass(v, c)
 		return
 	}
 	tp.newRun(c)

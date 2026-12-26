@@ -258,7 +258,7 @@ export interface ImageStoreOptions {
   /** Layers at once. Default: 3. */
   parallel?: number;
 }
-export interface RegistryEndpoint { url: string; headers?: Record<string, string> }
+export interface RegistryEndpoint { url: string; headers?: Record<string, string>; /** of the image there, if it has another name */ repository?: string }
 export interface ImageRef { domain: string; repository: string; /** a tag or a digest */ reference: string; name: string }
 
 export function openImageStore(options: ImageStoreOptions): Promise<ImageStore>;

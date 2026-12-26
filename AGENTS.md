@@ -154,6 +154,20 @@ that name.
   The API server refuses to let a container leave the state Terminated when
   its restart policy would not start it again, so with a new image it counts
   as running until that starts, as with the kubelet.
+- **A container waits only for itself** (`vm.go`, `podconfig.go`, 2026-12-26):
+  the VM of a pod started when all images were there and all environments could
+  be read. The manifests of Argo CD, Argo Workflows and most webhooks have an
+  init container that makes the Secret for the next one, and one wrong image
+  kept the others from running. The machine now starts with the containers that
+  are ready, and the others come as they do for `kubectl debug` (`several` of
+  `wasmkernel/api`). A pod with one container starts as before. The images still
+  pull at the same time: that is faster than one after the other as on a node,
+  only the events come at their turn.
+- **Registries with the same images as another one** (`COPIES` in
+  `wasmkernel/api/images.mjs`, 2026-12-26): `public.ecr.aws/docker/...` (Argo
+  CD) and `mirror.gcr.io` are Docker Hub, `reg.kyverno.io` is `ghcr.io`, with
+  the same digests. They go through the mirror of the original, unless they have
+  one of their own.
 - **Restart rules and pod conditions** (`restart.go`, `apply` in `tabpod.go`,
   2026-12-26): both use the functions of the kubelet
   (`podutil.ContainerShouldRestart`, `podstatus.GeneratePodReadyCondition`,
@@ -1205,6 +1219,9 @@ that name.
   stand-in of the registry, `check.cjs` runs the list of pod features and
   `firstpod.cjs` measures the first pod, all with a stock Firefox too
   (`FIREFOX=<path>`).
+- `pages()` of a browser that Playwright reached over CDP has the newest tab
+  first. A command in the wrong tab waits for the one that runs there, which
+  looks like a hang of all terminals.
 - Measure performance in several rounds: run-to-run variance is about one
   second.
 - Two builds of the same source are not the same binary: the heap snapshot

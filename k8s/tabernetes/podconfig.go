@@ -58,7 +58,8 @@ func unsupportedVolumes(pod *corev1.Pod) []string {
 
 // podConfig is the env of each container and the files of the volumes.
 type podConfig struct {
-	env     map[string][]string
+	env     map[string][]string // of the first containers (firstCtrs)
+	errs    []*configError      // why some of them have none
 	volumes map[string]vmVolume
 }
 
@@ -115,7 +116,11 @@ func (tp *tabPod) configJS(cfg *podConfig) js.Value {
 	tp.mu.Lock()
 	tp.files = files
 	tp.mu.Unlock()
-	return js.ValueOf(map[string]any{"containers": ctrs, "volumes": vols})
+	var skip []any
+	for _, e := range cfg.errs {
+		skip = append(skip, e.ctr.spec.Name)
+	}
+	return js.ValueOf(map[string]any{"containers": ctrs, "volumes": vols, "skip": skip})
 }
 
 // configError is a container whose config cannot be made, as the kubelet
@@ -132,7 +137,10 @@ func (tp *tabPod) needsAPI() bool {
 	if tp.serviceLinks() && !clusterNetReady() {
 		return true
 	}
-	for _, c := range tp.ctrs {
+	tp.mu.Lock()
+	first := tp.firstCtrs()
+	tp.mu.Unlock()
+	for _, c := range first {
 		if len(c.spec.EnvFrom) > 0 {
 			return true
 		}
@@ -157,7 +165,7 @@ func (tp *tabPod) localConfig() (cfg *podConfig, pending bool) {
 		return nil, true
 	}
 	cfg, err := tp.apiConfig(context.Background())
-	if err != nil {
+	if err != nil || len(cfg.errs) > 0 {
 		return nil, true
 	}
 	return cfg, false
@@ -170,13 +178,14 @@ func (tp *tabPod) apiConfig(ctx context.Context) (*podConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range tp.ctrs {
-		if c.kind == ctrEphemeral {
-			continue
-		}
+	tp.mu.Lock()
+	first := tp.firstCtrs()
+	tp.mu.Unlock()
+	for _, c := range first {
 		env, err := tp.containerEnv(ctx, c, links)
 		if err != nil {
-			return nil, &configError{c, err}
+			cfg.errs = append(cfg.errs, &configError{c, err})
+			continue
 		}
 		cfg.env[c.spec.Name] = env
 	}

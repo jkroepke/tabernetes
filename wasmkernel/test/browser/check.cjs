@@ -545,6 +545,54 @@ spec:
   await gone("multi");
 });
 
+check("containers that wait: for the Secret of an init container, for an image", async () => {
+  const get = async (path) => (await ok(`kubectl get pod turns -o jsonpath='{${path}}'`)).trim();
+  const env = "env: [{name: PASSWORD, valueFrom: {secretKeyRef: {name: turns, key: password}}}]";
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: turns}
+spec:
+  terminationGracePeriodSeconds: 1
+  initContainers:
+  - {name: first, image: busybox, command: [sh, -c, "until [ -e /work/go ]; do sleep 0.2; done"], volumeMounts: [{name: work, mountPath: /work}]}
+  containers:
+  - {name: main, image: busybox, command: [sh, -c, "echo password $PASSWORD; exec sleep 100000"], ${env}}
+  - {name: broken, image: test/missing}
+  volumes: [{name: work, emptyDir: {}}]
+`);
+  await until("kubectl get pod turns --no-headers", (r) => /Init:0\/1/.test(r.out), 30000);
+  await until("kubectl exec turns -c first -- touch /work/x", (r) => r.code === 0, 30000);
+  await ok("kubectl create secret generic turns --from-literal=password=s3cret");
+  await ok("kubectl exec turns -c first -- touch /work/go");
+  await until("kubectl logs turns -c main", (r) => r.out.includes("password s3cret"), 30000);
+  await until("kubectl get pod turns --no-headers", (r) => /1\/2 +(ErrImagePull|ImagePullBackOff)/.test(r.out), 30000);
+  assert((await get(".status.phase")) === "Pending", "as upstream: a container of it never ran");
+  await ok("kubectl set image pod/turns broken=nginx");
+  await ready("turns");
+  assert((await get(".status.containerStatuses[*].restartCount")) === "0 0", "restarts");
+  await ok("kubectl delete pod/turns secret/turns --grace-period=1"); // waits for the end of the pod
+
+  // the container without its Secret waits, the other one runs
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: turns}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - {name: main, image: busybox, command: [sh, -c, "echo password $PASSWORD; exec sleep 100000"], ${env}}
+  - {name: side, image: busybox, command: [sh, -c, "echo side; exec sleep 100000"]}
+`);
+  await until("kubectl logs turns -c side", (r) => r.out.includes("side"), 30000);
+  await until("kubectl get pod turns --no-headers", (r) => /1\/2 +CreateContainerConfigError/.test(r.out), 10000);
+  await ok("kubectl create secret generic turns --from-literal=password=later");
+  await until("kubectl logs turns -c main", (r) => r.out.includes("password later"), 30000);
+  await ready("turns");
+  await gone("turns");
+  await ok("kubectl delete secret turns");
+});
+
 check("a user that is not root", async () => {
   await apply(`
 apiVersion: v1
@@ -1345,7 +1393,7 @@ spec:
   restartPolicy: Never
   terminationGracePeriodSeconds: 5
   containers:
-  - {name: web, image: Nginx}
+  - {name: web, image: Nginx, envFrom: [{configMapRef: {name: fix}}]}
   - {name: side, image: busybox, command: [sh, -c, "echo side; exec sleep 100000"]}
 `);
   const get = async (path) => (await ok(`kubectl get pod fix -o jsonpath='{${path}}'`)).trim();
@@ -1354,6 +1402,8 @@ spec:
   const exec = await sh("kubectl exec fix -- true");
   assert(exec.out.includes('unable to upgrade connection: container not found ("web")'), exec.out);
   await image("nginx");
+  await until("kubectl get pod fix --no-headers", (r) => /CreateContainerConfigError/.test(r.out), 20000);
+  await ok("kubectl create configmap fix --from-literal=A=b");
   await ready("fix");
   const side = await get(".status.containerStatuses[1].containerID"), ip = await podIP("fix");
   await until(`wget -qO- ${ip}`, (r) => r.out.includes("Welcome to nginx"), 10000);
@@ -1372,6 +1422,7 @@ spec:
   assert((await get(".status.containerStatuses[1].containerID")) === side, "the other container started again");
   const events = await ok("kubectl get events --field-selector involvedObject.name=fix -o jsonpath='{range .items[*]}{.message}{\"\\n\"}{end}'");
   assert(events.includes("Container web definition changed, will be restarted"), events);
+  await ok("kubectl delete configmap fix");
   await gone("fix");
 });
 
@@ -1474,9 +1525,13 @@ spec:
 check("images of other registries: a mirror, none", async () => {
   await ok("kubectl run other --image=ghcr.io/library/busybox:1.37-musl --restart=Never -- echo from ghcr.io");
   await until("kubectl logs other", (r) => r.out.includes("from ghcr.io"));
+  // a copy of Docker Hub, which has no mirror of its own
+  await ok("kubectl run copy --image=public.ecr.aws/docker/library/busybox:1.37-musl --restart=Never -- echo from the copy");
+  await until("kubectl logs copy", (r) => r.out.includes("from the copy"));
+  await until("kubectl get pod copy -o jsonpath='{.status.containerStatuses[0].imageID}'", (r) => r.out.includes("public.ecr.aws/docker/library/busybox@sha256:"), 5000);
   await ok("kubectl run none --image=registry.invalid/a/b:1 --restart=Never");
   await until("kubectl describe pod none", (r) => r.out.includes("the page has no registry mirror for registry.invalid"));
-  await ok("kubectl delete pod other none --now");
+  await ok("kubectl delete pod other copy none --now");
 });
 
 check("helm", async () => {

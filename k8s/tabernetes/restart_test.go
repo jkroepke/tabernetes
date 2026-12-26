@@ -107,9 +107,12 @@ func TestRestartAllContainers(t *testing.T) {
 		}
 		t.Fatalf("%q %q, want %q %q", now, got, state, want)
 	}
-	step("Pending setup:runs:0 watch:waits:0 main:waits:0 more:waits:0", "vm a b c d")
+	step("Pending setup:runs:0 watch:waits:0 main:waits:0 more:waits:0", "vm a")
+	if _, c := podutil.GetPodCondition(&get().Status, corev1.PodInitialized); c.Status != corev1.ConditionFalse {
+		t.Errorf("initialized while an init container runs: %v", c)
+	}
 	host.Call("exit", 0, 0)
-	step("Running setup:ended:0 watch:runs:0 main:runs:0 more:runs:0", "start 1", "start 2", "start 3")
+	step("Running setup:ended:0 watch:runs:0 main:runs:0 more:runs:0", "add 1 b", "start 1", "add 2 c", "add 3 d", "start 2", "start 3")
 	host.Call("exit", 2, 1)
 	step("Running setup:ended:0 watch:runs:0 main:ended:0 more:runs:0")
 	host.Call("exit", 1, 88)

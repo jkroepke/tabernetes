@@ -70,20 +70,42 @@ export function mirrorOf(registry, domain) {
   return Object.hasOwn(mirrors, domain) ? mirrors[domain] : undefined;
 }
 
+// Registries that have the same images, with the same digests, as another one:
+// the copy of Docker's official images on Amazon ECR Public, the cache of
+// Docker Hub at Google, and the name that Kyverno has for ghcr.io.
+const COPIES = {
+  "public.ecr.aws": { domain: "docker.io", prefix: "docker/" },
+  "mirror.gcr.io": { domain: "docker.io", prefix: "" },
+  "reg.kyverno.io": { domain: "ghcr.io", prefix: "" },
+};
+
+/**
+ * The mirror for an image: the one of its registry, or of another registry that has the same image.
+ * @param {string | Record<string, string | {url: string, headers?: object}>} [registry] as for mirrorOf
+ * @param {{domain: string, repository: string}} ref
+ * @returns {string | {url: string, headers?: object, repository?: string} | undefined}
+ */
+export function mirrorFor(registry, { domain, repository }) {
+  const mirror = mirrorOf(registry, domain), copy = COPIES[domain];
+  if (mirror || !copy || !repository.startsWith(copy.prefix)) return mirror;
+  const other = mirrorOf(registry, copy.domain);
+  return other && { ...(typeof other === "string" ? { url: other } : other), repository: repository.slice(copy.prefix.length) };
+}
+
 /**
  * The URL and the headers for the requests to a mirror. fetch() refuses a URL with a login
  * (https://user:password@host), so the login becomes a header. The browser drops that header when
  * a redirect leads to another origin.
- * @param {string | {url: string, headers?: object}} mirror
- * @returns {{url: string, headers?: object}}
+ * @param {string | {url: string, headers?: object, repository?: string}} mirror
+ * @returns {{url: string, headers?: object, repository?: string}}
  */
 export function mirrorEndpoint(mirror) {
-  const { url, headers } = typeof mirror === "string" ? { url: mirror } : mirror;
+  const { url, headers, ...rest } = typeof mirror === "string" ? { url: mirror } : mirror;
   const m = url.match(/^(https?:\/\/)([^/?#]*)@(.*)$/i);
-  if (!m) return { url, headers };
+  if (!m) return { url, headers, ...rest };
   const [user, ...password] = m[2].split(":");
   const login = new TextEncoder().encode(`${decodeURIComponent(user)}:${decodeURIComponent(password.join(":"))}`);
-  return { url: m[1] + m[3], headers: { Authorization: `Basic ${btoa(String.fromCharCode(...login))}`, ...headers } };
+  return { url: m[1] + m[3], headers: { Authorization: `Basic ${btoa(String.fromCharCode(...login))}`, ...headers }, ...rest };
 }
 
 // Where to pull an image from: the mirror, or the registry itself (direct) when it has none.
@@ -104,7 +126,7 @@ async function sha256(bytes) {
 }
 
 // Pull fetches the manifests and blobs of one image, the config through the
-// Cache Storage. endpoint ({url, headers}) is set before anything asks the
+// Cache Storage. endpoint ({url, headers, repository}) is set before anything asks the
 // registry.
 class Pull {
   constructor(cacheName, ref) {
@@ -115,8 +137,8 @@ class Pull {
   }
 
   get(path, headers) {
-    const { url, headers: more } = this.endpoint;
-    return fetch(`${url.replace(/\/+$/, "")}/v2/${this.ref.repository}/${path}`, { headers: { ...headers, ...more } });
+    const { url, headers: more, repository = this.ref.repository } = this.endpoint;
+    return fetch(`${url.replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more } });
   }
 
   // The name in a message, as containerd writes it.
@@ -283,7 +305,7 @@ export class Images {
   async pull(image, { onDownload = () => {}, later, anyPlatform } = {}) {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     const { registry } = this.options;
-    p.endpoint = endpointOf(typeof registry === "function" ? await registry(ref) : mirrorOf(registry, ref.domain), ref);
+    p.endpoint = endpointOf(typeof registry === "function" ? await registry(ref) : mirrorFor(registry, ref), ref);
     await this.open();
     return this.#fromRegistry(p, ref, onDownload, later, anyPlatform);
   }
@@ -400,7 +422,7 @@ export class Images {
  * The images of this browser.
  * @param {object} options
  * @param {string | Record<string, string | {url: string, headers?: object}> | ((ref: object) => string | {url: string, headers?: object} | undefined | Promise)} [options.registry]
- *   the mirrors (mirrorOf), or a function that returns the one of an image and may throw. An
+ *   the mirrors (mirrorFor), or a function that returns the one of an image and may throw. An
  *   image of a registry without a mirror comes from there directly
  * @param {string} [options.directory] of the layers in OPFS (default "webtux")
  * @param {string} [options.cache] of the configs in the Cache Storage

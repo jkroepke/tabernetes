@@ -53,6 +53,11 @@ sends CORS headers and needs no login.
 Up to 3 layers download and unpack at once, each in a worker of its own. An
 image without a `linux/arm64` variant fails with `ErrImagePull`.
 
+As on every node, a container waits only for its own image: while one cannot be
+pulled, the others of the pod run. The environment is read when a container
+starts, so an init container can make the Secret that the next one takes its
+variables from.
+
 Like the kubelet, the worker follows `imagePullPolicy`: with `IfNotPresent`
 (the default for a tag other than `latest`) and `Never`, an image that is
 complete in the browser starts without a request to the mirror, and `Never`

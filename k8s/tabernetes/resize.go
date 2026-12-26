@@ -16,6 +16,7 @@ import (
 	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
 	kubeevents "k8s.io/kubernetes/pkg/kubelet/events"
 	"k8s.io/kubernetes/pkg/kubelet/lifecycle"
+	"k8s.io/utils/ptr"
 )
 
 // The resources of a pod can change while it runs: kubectl patch pod web
@@ -266,7 +267,7 @@ func (n *tabNode) refusesResize(tp *tabPod, spec *corev1.PodSpec) (reason, why, 
 			continue
 		}
 		restart := restartsFor(&c.spec, c.spec.Resources, specOf(spec, c.spec.Name).Resources) ||
-			ofPod && restartsFor(&c.spec, corev1.ResourceRequirements{}, *spec.Resources)
+			ofPod && restartsFor(&c.spec, corev1.ResourceRequirements{}, ptr.Deref(spec.Resources, corev1.ResourceRequirements{}))
 		if !restart || c.kind == ctrInit && !c.sidecar {
 			return corev1.PodReasonDeferred, corev1.PodReasonDeferred, fmt.Sprintf("the VM of the pod cannot have more than %s of memory: a new one starts once container %s restarts", most, c.spec.Name)
 		}

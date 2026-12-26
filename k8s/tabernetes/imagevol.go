@@ -62,7 +62,7 @@ func (tp *tabPod) imageVolAt(i int) *imageVol {
 
 // imageVolPulled lets the containers go on once the last image volume is there.
 func (tp *tabPod) imageVolPulled(v *imageVol, size int64) {
-	v.pull.finish(size, false)
+	v.pull.finish(size, 0, false)
 	tp.mu.Lock()
 	defer tp.mu.Unlock()
 	for _, v := range tp.imageVols {

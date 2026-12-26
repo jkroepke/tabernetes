@@ -157,9 +157,11 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
     unsupported, // why this browser runs no containers, or ""
     registry,
 
-    // start pulls the image and boots it. opts: image, container (command,
-    // args, env as "NAME=value", workingDir), hostname, ip, gateway, memory
-    // (bytes, 0 for automatic). on: pulling(), pulled(info), started(info),
+    // start pulls the images and boots the VM. opts: containers (index, name,
+    // image, pullPolicy, command, args, env as "NAME=value", workingDir, ...),
+    // start (the indexes that start at once), several (the pod has more than
+    // one container), early (image, pullPolicy: containers that add brings
+    // later), hostname, ip, gateway, memory (bytes, 0 for automatic). on: pulling(), pulled(info), started(info),
     // console(text), exit(code, message: why the entrypoint did not start,
     // log, oom: it was killed for lack of memory), memory(bytes, message: why
     // the VM did not get the limit),
@@ -295,13 +297,15 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
         // egress tells whether the pod may reach names outside the cluster
         // (a NetworkPolicy, k8s/tabernetes/netpol.go).
         egress(allowed) { send({ type: "egress", allowed }); },
-        // config gives the env and the volumes, when the start had none
+        // config gives the env and the volumes, when the start had none. skip: the containers
+        // that do not start with them, a part of their env is missing
         config(c) { pv ||= hasPV(c); send({ type: "config", config: c }); },
         // update replaces the files of a volume with files in the running pod
         update(name, volume) { send({ type: "update", name, volume }); },
         // command sends a line to init: start <i>, kill <i> <signal>
         command(line) { send({ type: "command", line }); },
-        // add starts a container in the running pod (kubectl debug)
+        // add brings a container into the running pod: one behind the init containers when it
+        // is its turn (opts.early named its image), one with a new image, kubectl debug
         add(c) { send({ type: "add", container: c }); },
         // stop ends the VM. It returns a promise: done once the persistent
         // volumes are written back (at most 5 s).

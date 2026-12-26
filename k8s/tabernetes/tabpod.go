@@ -124,8 +124,10 @@ type tabCtr struct {
 	// the image that the VM has for c, which may be another one than the one
 	// of the pod (reimage.go)
 	vmImage     string
-	late        bool // its image came into the VM that ran already
+	late        bool // the VM goes on without it when its image does not come
 	pullBackoff time.Duration
+	configErr   string // the last error of its config that the events tell
+	tries       int    // counts the tries to bring it into the VM
 }
 
 // tabPod is a pod on the tab node.
@@ -513,10 +515,12 @@ func (p *imagePull) fetching() {
 
 // done says that the download is complete, with its size if known. Without
 // a download, the image was already there.
-func (p *imagePull) done(size int64) { p.finish(size, true) }
+func (p *imagePull) done(size int64) { p.finish(size, 0, true) }
 
-// finish is done; created tells whether the container was created from it.
-func (p *imagePull) finish(size int64, created bool) {
+// finish is done; created tells whether the container was created from it, and
+// took how long the page needed for the download, which may have begun before
+// it was the turn of the container.
+func (p *imagePull) finish(size int64, took time.Duration, created bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.pulled {
@@ -525,7 +529,7 @@ func (p *imagePull) finish(size int64, created bool) {
 	p.pulled = true
 	image := p.image
 	if p.pulling {
-		d := time.Since(p.t0).Truncate(time.Millisecond)
+		d := max(time.Since(p.t0), took).Truncate(time.Millisecond)
 		p.say(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Successfully pulled image %q in %v (%v including waiting). Image size: %d bytes.", image, d, d, size))
 	} else {
 		p.say(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Container image %q already present on machine and can be accessed by the pod", image))
@@ -738,11 +742,14 @@ func (tp *tabPod) apply(pod *corev1.Pod) {
 		cs.VolumeMounts = mountStatuses(c.spec.VolumeMounts)
 		switch c.kind {
 		case ctrInit:
-			if t := cs.State.Terminated; !c.sidecar && t != nil {
-				cs.Ready = t.ExitCode == 0
+			if t := cs.State.Terminated; !c.sidecar {
+				cs.Ready = t != nil && t.ExitCode == 0
 			}
 			inits = append(inits, cs)
 		case ctrRegular:
+			if phase == corev1.PodRunning && cs.State.Waiting != nil && cs.LastTerminationState.Terminated == nil {
+				phase = corev1.PodPending // until all of them have run
+			}
 			regular = append(regular, cs)
 		case ctrEphemeral:
 			cs.Ready, cs.Started = false, nil

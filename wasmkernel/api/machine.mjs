@@ -259,6 +259,8 @@ export class Machine {
    *   store has it as an object here: {open(name)}, which resolves with the files of the volume (volume.mjs)
    * @param {boolean} [o.sharePID] the containers see the processes of each other, and PID 1 is the
    *   init of the machine; without it, each has a PID namespace of its own
+   * @param {boolean} [o.several] more containers come after the start: also a first one that is
+   *   alone gets a root beside the one of the machine
    * @param {number} [o.storage] bytes that df shows as the size of the root file system
    * @param {Object<string, string>} [o.sysctls] name (with dots) -> value
    */
@@ -329,9 +331,13 @@ export class Machine {
 
   #go() {
     this.state = "going";
-    const { hostname, sharePID = false, sysctls = {} } = this.settings, ip = this.network.ip.join("."), gateway = this.network.gateway.join(".");
-    const conf = { hostname, ip, gateway, sharePID, sysctls: Object.entries(sysctls).map((s) => s.join("=")), memory: this.memory === this.bootMemory ? 0 : this.memory, start: this.first.map((c) => String(c.index)), tmpfs: [], fs: [], containers: [] };
-    const files = new Map(), { containers, mounts } = this, alone = containers.length === 1;
+    const { hostname, several = false, sharePID = false, sysctls = {} } = this.settings, ip = this.network.ip.join("."), gateway = this.network.gateway.join(".");
+    // The configuration has the containers up to the first number that is missing: init counts
+    // them. The others come after it.
+    const gap = this.containers.findIndex((c) => !c), containers = gap < 0 ? this.containers : this.containers.slice(0, gap);
+    const start = this.first.filter((c) => containers.includes(c)).map((c) => String(c.index));
+    const conf = { hostname, ip, gateway, sharePID, sysctls: Object.entries(sysctls).map((s) => s.join("=")), memory: this.memory === this.bootMemory ? 0 : this.memory, start, tmpfs: [], fs: [], containers: [] };
+    const files = new Map(), { mounts } = this, alone = containers.length === 1 && !several && gap < 0;
     mounts.length = 1;
     if (!alone) {
       for (const c of containers) {
@@ -350,6 +356,11 @@ export class Machine {
     const seed = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
     this.line.send(`go ${Date.now()} ${seed}`);
     this.state = "running";
+    for (const c of this.containers.slice(containers.length)) {
+      if (!c) continue;
+      this.#add(c);
+      if (this.first.includes(c)) this.start(c);
+    }
     for (const l of this.queue.splice(0)) this.line.send(l);
   }
 

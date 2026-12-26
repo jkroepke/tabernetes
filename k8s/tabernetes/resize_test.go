@@ -122,7 +122,7 @@ func TestResizeOfAPod(t *testing.T) {
 			t.Errorf("the VM has %d MiB, want %d", got, want)
 		}
 	}
-	step("start", "web 100m 200Mi of 200Mi restarts=0"+job, "vm init web job", "start 1", "start 2")
+	step("start", "web 100m 200Mi of 200Mi restarts=0"+job, "vm init", "add 1 web", "add 2 job", "start 1", "start 2")
 	memory(324)
 	resize(limits("200m", "200Mi"))
 	step("more CPU", "web 200m 200Mi of 200Mi restarts=0"+job)
@@ -143,7 +143,7 @@ func TestResizeOfAPod(t *testing.T) {
 	host.Call("exit", 2, 0)
 	time.Sleep(200 * time.Millisecond)
 	host.Call("exit", 0, 0) // the init container of the new VM
-	step("the job ended", "web 300m 1500Mi of 1500Mi restarts=3 job exit=0", "kill 1 15", "stop", "vm init web job", "start 1")
+	step("the job ended", "web 300m 1500Mi of 1500Mi restarts=3 job exit=0", "kill 1 15", "stop", "vm init", "add 1 web", "start 1")
 	memory(1624)
 	resize(limits("300m", "1500Mi"))
 	step("nothing", "web 300m 1500Mi of 1500Mi restarts=3 job exit=0")

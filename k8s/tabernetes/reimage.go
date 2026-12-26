@@ -41,8 +41,9 @@ func (tp *tabPod) setImages(pod *corev1.Pod) {
 	}
 }
 
-// waitForNames waits until every image of the pod has a valid name: a name
-// such as Nginx never works. It returns false if the pod is gone meanwhile.
+// waitForNames waits until every image that the pod cannot do without has a
+// valid name: a name such as Nginx never works. It returns false if the pod is
+// gone meanwhile.
 func (tp *tabPod) waitForNames() bool {
 	for {
 		select {
@@ -51,7 +52,7 @@ func (tp *tabPod) waitForNames() bool {
 		}
 		invalid := false
 		for _, c := range tp.ctrs {
-			invalid = c.kind != ctrEphemeral && tp.invalidImage(c) || invalid
+			invalid = c.kind != ctrEphemeral && !tp.several() && tp.invalidImage(c) || invalid
 		}
 		invalid = tp.invalidImageVol() || invalid
 		if !invalid {
@@ -65,7 +66,8 @@ func (tp *tabPod) waitForNames() bool {
 	}
 }
 
-// renamed tells whether the pod has another image for c than the VM.
+// renamed tells whether the pod has another image for c than the VM, which may
+// have none for it yet.
 // tp.mu is held.
 func (c *tabCtr) renamed() bool { return c.vmImage != c.spec.Image }
 
@@ -76,7 +78,7 @@ func (c *tabCtr) replaces() bool {
 }
 
 // imageChanged starts c with its new image. It returns false if that needs a
-// new sandbox: this one still pulls the images of the pod.
+// new sandbox: this one still pulls the image of its only container.
 func (tp *tabPod) imageChanged(v *vmPod, c *tabCtr) bool {
 	select {
 	case <-tp.changed: // that is this event
@@ -85,7 +87,8 @@ func (tp *tabPod) imageChanged(v *vmPod, c *tabCtr) bool {
 	tp.mu.Lock()
 	fresh := c.pull != nil && !c.late && !c.pull.wasPulled()
 	nothing := c.done || !c.renamed() || tp.down != nil
-	up, pending, started := c.up, c.pending, c.gen == v.gen
+	up, started := c.up, c.gen == v.gen
+	pending := c.pending && (c.pull == nil || c.pull.wasPulled())
 	tp.mu.Unlock()
 	switch {
 	case nothing:
@@ -122,10 +125,37 @@ func (tp *tabPod) renewCtr(v *vmPod, c *tabCtr, why string) {
 	tp.killCtr(g, v, c, why, nil)
 }
 
-// addImage pulls the image of c into the VM that runs. The container starts
-// once it is there (the pulled event).
+// leaveVM forgets the container that the VM has for c, or that it still pulls:
+// c needs another one to start. tp.mu is held.
+func (c *tabCtr) leaveVM() {
+	c.index, c.vmImage = -1, ""
+	c.held, c.pending = false, false
+}
+
+// addImage brings c into the VM that runs: a container behind the first ones
+// (firstCtrs) when it is its turn, or one with another image. It starts once
+// its image is there (the pulled event).
 func (tp *tabPod) addImage(v *vmPod, c *tabCtr) {
+	tp.mu.Lock()
+	c.leaveVM()
+	c.tries++
+	tp.mu.Unlock()
 	if tp.invalidImage(c) {
+		tp.pass(v, c)
+		return
+	}
+	tp.addToVM(v, c)
+}
+
+// addToVM hands c to the VM that runs, with its environment as it is now.
+func (tp *tabPod) addToVM(v *vmPod, c *tabCtr) {
+	links, err := tp.serviceEnv(tp.ctx)
+	var env []string
+	if err == nil {
+		env, err = tp.containerEnv(tp.ctx, c, links)
+	}
+	if err != nil {
+		tp.configFailed(v, c, err.Error())
 		return
 	}
 	tp.mu.Lock()
@@ -133,35 +163,56 @@ func (tp *tabPod) addImage(v *vmPod, c *tabCtr) {
 	v.next++
 	c.pull = c.newPull()
 	c.vmImage, c.status.Image = c.spec.Image, c.spec.Image
-	c.late, c.held, c.imageUser, c.backoff = true, true, nil, 0
+	c.late, c.held, c.imageUser, c.configErr = true, true, nil, ""
+	if c.kind == ctrEphemeral {
+		c.held, c.pending = false, true
+	} else {
+		c.backoff = 0
+	}
 	tp.mu.Unlock()
-	if !tp.addToVM(v, c) {
-		tp.addLater(v, c, nil)
-	}
-}
-
-// addToVM hands c to the VM that runs. It returns false if the environment of
-// c cannot be made, for example without its ConfigMap.
-func (tp *tabPod) addToVM(v *vmPod, c *tabCtr) bool {
-	links, err := tp.serviceEnv(tp.ctx)
-	var env []string
-	if err == nil {
-		env, err = tp.containerEnv(tp.ctx, c, links)
-	}
-	if err != nil {
-		c.event(corev1.EventTypeWarning, "Failed", "Error: "+err.Error())
-		tp.setWaiting(c, "CreateContainerConfigError", err.Error())
-		return false
-	}
 	m := tp.vmContainer(c, env)
 	// the others start on command, once the user of the image is known
 	m["start"] = c.kind == ctrEphemeral
 	v.h.Call("add", m)
-	return true
 }
 
-// addLater adds c again after a back-off. With pullErr, its image did not
-// come.
+// configFailed tells that a part of the environment of c is missing, for
+// example its ConfigMap, and tries again soon.
+func (tp *tabPod) configFailed(v *vmPod, c *tabCtr, msg string) {
+	tp.mu.Lock()
+	news := c.configErr != msg
+	c.configErr = msg
+	c.leaveVM()
+	tp.mu.Unlock()
+	if news {
+		c.event(corev1.EventTypeWarning, "Failed", "Error: "+msg)
+		tp.setWaiting(c, "CreateContainerConfigError", msg)
+	}
+	tp.tryLater(v, c, configRetry)
+	tp.pass(v, c)
+}
+
+// tryLater brings c into the VM after d, unless something else did it before.
+// It returns whether that is still the plan.
+func (tp *tabPod) tryLater(v *vmPod, c *tabCtr, d time.Duration) (waits func() bool) {
+	tp.mu.Lock()
+	c.tries++
+	try := c.tries
+	tp.mu.Unlock()
+	waits = func() bool {
+		tp.mu.Lock()
+		defer tp.mu.Unlock()
+		return c.tries == try && tp.vmGen == v.gen && tp.ctx.Err() == nil
+	}
+	time.AfterFunc(d, func() {
+		if waits() {
+			tp.post(podEvent{kind: "restart", gen: v.gen, ctr: c, run: c.run, i: -1})
+		}
+	})
+	return waits
+}
+
+// addLater adds c again after a back-off: its image did not come.
 func (tp *tabPod) addLater(v *vmPod, c *tabCtr, pullErr error) {
 	tp.mu.Lock()
 	if c.pullBackoff == 0 {
@@ -169,24 +220,13 @@ func (tp *tabPod) addLater(v *vmPod, c *tabCtr, pullErr error) {
 	}
 	d := c.pullBackoff
 	c.pullBackoff = min(c.pullBackoff*2, backoffMax)
-	c.vmImage, c.held = "", false // it is not in the VM
-	index := c.index
+	c.leaveVM()
 	tp.mu.Unlock()
-	waits := func() bool { // else it has another image meanwhile
-		tp.mu.Lock()
-		defer tp.mu.Unlock()
-		return c.index == index && tp.ctx.Err() == nil
-	}
-	if pullErr != nil {
-		time.AfterFunc(failedPullFor(d), func() {
-			if waits() {
-				tp.pullBackOff(c, pullErr)
-			}
-		})
-	}
-	time.AfterFunc(d, func() {
+	waits := tp.tryLater(v, c, d)
+	time.AfterFunc(failedPullFor(d), func() {
 		if waits() {
-			tp.post(podEvent{kind: "restart", gen: v.gen, ctr: c, run: c.run, i: -1})
+			tp.pullBackOff(c, pullErr)
 		}
 	})
+	tp.pass(v, c)
 }

@@ -26,11 +26,12 @@ import (
 
 // fakeVMs is the host of a session whose VMs run nothing: they tell what
 // a VM would, and lines has what they were told. An image called "missing"
-// does not come, and one called "slow" never does. used is what the programs
-// use of the memory.
+// does not come, and one called "slow" never does. early has the images that
+// a VM may pull before their containers come, envs the environment of each
+// container. used is what the programs use of the memory.
 const fakeVMs = `
-const lines = [];
-const host = { lines, vm: { unsupported: "", start(o, cb) {
+const lines = [], envs = {};
+const host = { lines, envs, vm: { unsupported: "", start(o, cb) {
   let gone = false;
   host.exit = (i, code, oom = false) => cb.exit(i, code, "", "", oom);
   const later = (f) => setTimeout(() => { if (!gone) f(); });
@@ -40,11 +41,24 @@ const host = { lines, vm: { unsupported: "", start(o, cb) {
     cb.pulled(c.index, { imageID: c.image + "@sha256:1", size: 1, stopSignal: "", user: "" });
     return true;
   };
-  const volumes = o.imageVolumes || [], all = [...volumes, ...o.containers];
-  lines.push("vm " + [...o.containers, ...volumes].map((c) => c.image).join(" "));
+  const volumes = o.imageVolumes || [];
+  lines.push(["vm", ...[...o.containers, ...volumes].map((c) => c.image)].join(" "));
   host.memory = o.memory;
-  later(() => { if (all.map(pull).every(Boolean)) for (const i of o.start) later(() => cb.started(i)); });
+  host.early = (o.early || []).map((c) => c.image).join(" ");
+  let config;
+  const configured = new Promise((r) => { config = r; });
+  if (o.config) config(o.config);
+  later(async () => {
+    if (!volumes.map(pull).every(Boolean)) return;
+    const there = o.containers.filter(pull), cfg = await configured;
+    if (!o.several && !there.length) return;
+    for (const c of there) if (!(cfg.skip || []).includes(c.name)) {
+      envs[c.name] = cfg.containers[c.name].env.join(" ");
+      if (o.start.includes(c.index)) later(() => cb.started(c.index));
+    }
+  });
   return {
+    config,
     command(line) {
       lines.push(line);
       const [word, i, signal] = line.split(" ");
@@ -56,7 +70,7 @@ const host = { lines, vm: { unsupported: "", start(o, cb) {
       if (!busy) host.memory = bytes;
       later(() => cb.memory(bytes, busy ? "busy" : ""));
     },
-    add(c) { lines.push("add " + c.index + " " + c.image); later(() => pull(c)); },
+    add(c) { lines.push("add " + c.index + " " + c.image); envs[c.name] = c.env.join(" "); later(() => pull(c)); },
     stop() { gone = true; lines.push("stop"); },
   };
 } } };
@@ -91,21 +105,72 @@ func fakeNode(t *testing.T, pod *corev1.Pod) (*tabNode, js.Value) {
 }
 
 func TestImageOfAPodChanges(t *testing.T) {
+	type step struct {
+		image, state string
+		side         bool
+		want         []string
+	}
+	// a pod waits for its only image, and needs another VM when it does not come
+	t.Run("alone", func(t *testing.T) {
+		n, change := imagePod(t, false)
+		for _, s := range []step{
+			{"", "InvalidImageName", false, nil},
+			{"missing", "ErrImagePull", false, []string{"vm missing", "stop"}},
+			{"slow", "ErrImagePull", false, []string{"vm slow"}},
+			{"web:1", "web:1 web:1@sha256:1 restarts=0", false, []string{"stop", "vm web:1"}},
+			{"web:2", "web:2 web:2@sha256:1 restarts=1", false, []string{"kill 0 15", "add 1 web:2", "start 1"}},
+		} {
+			change(s.image, s.side, s.state, s.want)
+		}
+		imageEvents(t, n, 2, "Failed Error: InvalidImageName", "Killing Container web definition changed, will be restarted")
+	})
+	// the other containers of a pod go on
+	t.Run("beside another", func(t *testing.T) {
+		n, change := imagePod(t, true)
+		for _, s := range []step{
+			{"", "InvalidImageName", true, []string{"vm side"}},
+			{"missing", "ErrImagePull", true, []string{"add 1 missing"}},
+			{"slow", "ErrImagePull", true, []string{"add 2 slow"}},
+			{"web:1", "web:1 web:1@sha256:1 restarts=0", true, []string{"add 3 web:1", "start 3"}},
+			{"web:2", "web:2 web:2@sha256:1 restarts=1", true, []string{"kill 3 15", "add 4 web:2", "start 4"}},
+			{"missing", "ErrImagePull", true, []string{"kill 4 15", "add 5 missing"}},
+			{"Web", "InvalidImageName", true, nil},
+			{"slow", "InvalidImageName", true, []string{"add 6 slow"}},
+			{"web:3", "web:3 web:3@sha256:1 restarts=2", true, []string{"add 7 web:3", "start 7"}},
+		} {
+			change(s.image, s.side, s.state, s.want)
+		}
+		imageEvents(t, n, 3,
+			"InspectFailed Failed to apply default image tag \"Nginx\": couldn't parse image name \"Nginx\": invalid reference format: repository name (library/Nginx) must be lowercase",
+			"Failed Error: InvalidImageName",
+			"Killing Container web definition changed, will be restarted",
+			"Pulled Container image \"web:3\" already present on machine and can be accessed by the pod",
+		)
+	})
+}
+
+// imagePod runs a pod with the container web, whose image has no valid name,
+// and the container side if there is one. change gives web another image, and
+// waits for its state, for side to run, and for what the VMs were told.
+func imagePod(t *testing.T, side bool) (n *tabNode, change func(image string, side bool, state string, want []string)) {
 	ctx := context.Background()
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "1"}}
 	pod.Spec = corev1.PodSpec{
 		RestartPolicy:                 corev1.RestartPolicyNever,
 		EnableServiceLinks:            ptr.To(false),
 		TerminationGracePeriodSeconds: ptr.To(int64(1)),
-		Containers:                    []corev1.Container{{Name: "web", Image: "Nginx"}, {Name: "side", Image: "side"}},
+		Containers:                    []corev1.Container{{Name: "web", Image: "Nginx"}},
+	}
+	if side {
+		pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "side", Image: "side"})
 	}
 	n, host := fakeNode(t, pod)
 	n.sync(pod)
 	tp := n.pods["1"]
-	defer tp.stop("", "")
+	t.Cleanup(func() { tp.stop("", "") })
 
 	seen := 0
-	step := func(image string, side bool, state string, want ...string) {
+	return n, func(image string, side bool, state string, want []string) {
 		t.Helper()
 		if image != "" {
 			pod = pod.DeepCopy()
@@ -126,50 +191,42 @@ func TestImageOfAPodChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			now = ""
+			runs := false
 			for i, s := range p.Status.ContainerStatuses {
 				switch {
 				case i == 1:
-					now += fmt.Sprintf(" side=%v", s.State.Running != nil)
+					runs = s.State.Running != nil
 				case s.State.Waiting != nil:
 					now += s.State.Waiting.Reason
 				case s.State.Running != nil:
 					now += fmt.Sprintf("%s %s restarts=%d", s.Image, s.ImageID, s.RestartCount)
 				}
 			}
-			if slices.Equal(got, want) && now == fmt.Sprintf("%s side=%v", state, side) && p.Status.ObservedGeneration == pod.Generation {
+			if slices.Equal(got, want) && now == state && runs == side && p.Status.ObservedGeneration == pod.Generation {
 				seen += len(got)
 				return
 			}
 		}
 		t.Fatalf("%s: %q %q, want %q %q", image, now, got, state, want)
 	}
-	step("", false, "InvalidImageName")
-	step("missing", false, "ErrImagePull", "vm missing side", "stop")
-	step("slow", false, "ErrImagePull", "vm slow side")
-	step("web:1", true, "web:1 web:1@sha256:1 restarts=0", "stop", "vm web:1 side")
-	step("web:2", true, "web:2 web:2@sha256:1 restarts=1", "kill 0 15", "add 2 web:2", "start 2")
-	step("missing", true, "ErrImagePull", "kill 2 15", "add 3 missing")
-	step("Web", true, "InvalidImageName")
-	step("slow", true, "InvalidImageName", "add 4 slow")
-	step("web:3", true, "web:3 web:3@sha256:1 restarts=2", "add 5 web:3", "start 5")
+}
 
+// imageEvents checks that n has told the events want of the container web, and
+// that it was created so many times.
+func imageEvents(t *testing.T, n *tabNode, created int, want ...string) {
+	t.Helper()
 	var events []string
 	for len(n.events) > 0 {
 		if e := <-n.events; e.ref.FieldPath == "spec.containers{web}" {
 			events = append(events, e.reason+" "+e.message)
 		}
 	}
-	for _, want := range []string{
-		"InspectFailed Failed to apply default image tag \"Nginx\": couldn't parse image name \"Nginx\": invalid reference format: repository name (library/Nginx) must be lowercase",
-		"Failed Error: InvalidImageName",
-		"Killing Container web definition changed, will be restarted",
-		"Pulled Container image \"web:3\" already present on machine and can be accessed by the pod",
-	} {
+	for _, want := range want {
 		if !slices.Contains(events, want) {
 			t.Errorf("no event %q in\n%s", want, strings.Join(events, "\n"))
 		}
 	}
-	if got := len(slices.DeleteFunc(slices.Clone(events), func(s string) bool { return !strings.HasPrefix(s, "Created ") })); got != 3 {
+	if got := len(slices.DeleteFunc(slices.Clone(events), func(s string) bool { return !strings.HasPrefix(s, "Created ") })); got != created {
 		t.Errorf("created %d times:\n%s", got, strings.Join(events, "\n"))
 	}
 }

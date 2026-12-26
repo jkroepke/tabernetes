@@ -51,8 +51,11 @@ func (tp *tabPod) restartAll(v *vmPod, source *tabCtr) *podRestart {
 			continue
 		}
 		r.counts[c] = c.status.RestartCount
-		if c.up && c != source {
+		switch {
+		case c.up && c != source:
 			up = append([]*tabCtr{c}, up...)
+		case c.held, c.pending && c.pull != nil && !c.pull.wasPulled():
+			c.leaveVM() // it did not start yet
 		}
 	}
 	tp.mu.Unlock()
@@ -81,7 +84,9 @@ func (r *podRestart) ended(tp *tabPod, v *vmPod) bool {
 		}
 	}
 	for c, n := range r.counts {
-		c.run++ // what still comes from the run before does not count
+		// what still comes from the run before does not count
+		c.run++
+		c.tries++
 		c.gen, c.done = v.gen-1, false
 		if c.status.State.Waiting != nil {
 			continue // it did not run
