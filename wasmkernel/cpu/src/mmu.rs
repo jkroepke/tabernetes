@@ -393,15 +393,24 @@ pub unsafe fn commit_w() {
     core::ptr::copy_nonoverlapping(b.add(in_page as usize), h2 as *mut u8, (size - in_page) as usize);
 }
 
+/// An address of a program with a tag in the top byte, and nothing else above bit 47
+#[inline(always)]
+pub fn tag_only(va: u64) -> bool {
+    va >> 56 != 0 && (va >> 48) as u8 == 0
+}
+
 /// The addend of the code page of `pc` (host address = low 32 bits of the
-/// virtual address + addend), or None after a fault.
+/// virtual address + addend), or None after a fault or for a pc with a tag
+/// (`tag_only`), which the caller takes off.
 #[inline(always)]
 pub unsafe fn exec_page(pc: u64) -> Option<u32> {
     let vpage = pc >> 12;
     let mut e = XTLB.add(vpage as usize & XTLB_MASK);
     if (*e).x != vpage {
         if pc >> 48 != 0 {
-            fault(pc, ACC_EXEC);
+            if !tag_only(pc) {
+                fault(pc, ACC_EXEC);
+            }
             return None;
         }
         e = walk(pc, ACC_EXEC);

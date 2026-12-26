@@ -43,7 +43,8 @@ struct a64_regs {
 /*
  * Page tables: 4 KiB pages, 4 levels of 512 entries of 8 bytes, 48-bit
  * addresses. The format is ours. An address with other bits set in 55..48
- * faults; the top byte of a data address is ignored (TBI, as on Linux).
+ * faults; the top byte of an address is ignored (TBI, as on Linux): of a data
+ * address, and of the target of BR, BLR and RET, where the pc gets none.
  *
  * Entry of an upper level: PRESENT and the address of the next table.
  * Entry of the last level: the bits below and the address of the page.

@@ -153,7 +153,7 @@ unsafe fn group_e(r: *mut Regs, insn: u32, scalar: bool) -> bool {
     if insn & (1 << 21) == 0 {
         let size = (insn >> 22) & 3;
         let u = (insn >> 29) & 1;
-        if scalar && insn & 0xff20_8c00 == 0x5e00_0000 {
+        if scalar && insn & 0xffe0_8c00 == 0x5e00_0000 {
             return crypto::sha3(r, insn);
         }
         if insn & 0x8400 == 0x8400 {
@@ -210,6 +210,9 @@ unsafe fn group_e(r: *mut Regs, insn: u32, scalar: bool) -> bool {
 unsafe fn group_f(r: *mut Regs, insn: u32, scalar: bool) -> bool {
     if insn & (1 << 10) == 0 {
         return indexed(r, insn, scalar);
+    }
+    if insn & (1 << 23) != 0 {
+        return false;
     }
     if insn & 0x0078_0000 == 0 {
         return !scalar && modimm(r, insn);

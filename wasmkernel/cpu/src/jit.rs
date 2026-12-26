@@ -2699,10 +2699,14 @@ impl Jit {
                     return Done::Next;
                 }
                 if excl {
+                    // the mark without the top byte
                     self.c32(excl_at);
                     self.mem(0x29, 3, 0);
                     self.get(T0);
-                    self.b(0x51);
+                    self.b(0x85);
+                    self.c64(8);
+                    self.b(0x86);
+                    self.b(0x50);
                     self.if_();
                 }
                 if cfg!(feature = "smp") && !excl && size != 0 {
@@ -3272,7 +3276,7 @@ impl Jit {
         let (rd, rn, rm) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31);
         if matches!(op, Op::Simd) {
             // AES and SHA: the code of the interpreter, with the registers it reads in memory
-            let kind = if insn & 0xff20_8c00 == 0x5e00_0000 {
+            let kind = if insn & 0xffe0_8c00 == 0x5e00_0000 {
                 0
             } else if insn & 0xffff_cc00 == 0x5e28_0800 {
                 1
