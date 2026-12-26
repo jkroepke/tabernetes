@@ -147,10 +147,11 @@ narrow screen, so that the tables of kubectl have more room
 - `wget` knows `-q`, `-O`, `-P`, `-S`, `-T`, `-t`, `-U`, `--header`,
   `--post-data` and `--spider`.
 - `curl` (`k8s/tabernetes/curl.go`) knows the common flags: `-X`, `-d`,
-  `--json`, `-H`, `-u`, `-A`, `-i`, `-I`, `-v`, `-s`, `-S`, `-f`, `-L`, `-o`,
-  `-O`, `-w`, `-m`, `-k`, `--cacert` and `--resolve`. Inside the cluster it
-  speaks TLS itself, so `-k` and `--resolve` work there. Outside, the browser
-  does all of that.
+  `--json`, `-F`, `-G`, `--data-urlencode`, `-H`, `-u`, `-A`, `-e`, `-b`, `-c`,
+  `-i`, `-I`, `-D`, `-v`, `-s`, `-S`, `-f`, `-L`, `-o`, `-O`, `-w`, `-m`, `-k`,
+  `--cacert`, `--resolve` and `--retry`. Inside the cluster it speaks TLS itself
+  and keeps cookies, so `-k`, `--resolve` and `-c` work there. Outside, the
+  browser does all of that.
 - `localhost` and `127.0.0.1` stay in the in-process network of the Wasm, so
   `k port-forward deploy/web 8080:80 &` and `wget -qO- localhost:8080` work.
 - The terminal stands where a node stands: `curl 10.244.0.2` reaches a pod,
