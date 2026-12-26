@@ -431,11 +431,11 @@ export class Images {
   // Starts a loader in the worker w (unpackLayerFor). It returns a promise per layer: its index and
   // blob, or null when it comes as a whole.
   #loadParts(p, layers, diffIDs, w) {
-    const active = (this.active ??= new Map()), out = new Map(), mine = [];
+    const active = (this.active ??= new Map()), pace = (this.pace ??= { last: 0, waiting: 0 }), out = new Map(), mine = [];
     for (const [i, { digest }] of layers.entries()) {
       // another image of the pod has the layer too
       if (!active.has(digest)) {
-        const part = partBlob(this.store, digest);
+        const part = partBlob(this.store, digest, pace);
         active.set(digest, part);
         part.then((l) => l && tellFirst(l.blob, (list) => p.tell(`index/${digest}/first`, list, p.endpoint.parts))).catch(() => {});
         mine.push(i);

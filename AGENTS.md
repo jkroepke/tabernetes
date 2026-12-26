@@ -677,10 +677,12 @@ that name.
   - The index service learns the parts that a start reads first
     (`indexer/first.go`, 2026-12-26). A start reads ~25 places of nginx one after
     the other, and each waited for a round trip. The reader tells the order once
-    its program read no new part for 3 s or ended, if that differs from the list
-    of the service, and the loader of the next visitor gets these parts at once. The
-    service keeps the last 5 reports per image, because images share their base
-    layer and read other parts of it, and nobody maintains them.
+    its program read no new part of any layer for 3 s or ended (a layer alone is
+    quiet while the program waits for another one, so on a slow link the list of
+    it was one part long), if that differs from the list of the service, and the
+    loader of the next visitor gets these parts at once. The service keeps the
+    last 5 reports per image, because images share their base layer and read
+    other parts of it, and nobody maintains them.
   - Range requests need `cache: "no-store"`: the HTTP cache of Chromium does
     one request after the other for the same URL, whatever range each has.
   - Without a list and with answers that take over 60 ms to begin, the background
