@@ -34,6 +34,9 @@ GNU tools print, so the commands and scripts of most guides work as they are:
   private keys, so a new key needs `-noenc`.
 - **Files**: `cp`, `find`, `ln`, `ls`, `mkdir`, `mktemp`, `mv`, `rm`, `touch`,
   `gzip`, `sha256sum`, ...
+- **`tar`** packs, lists and unpacks archives (`tar czf`, `tar tf`, `tar xzf`),
+  also with `--exclude`, `--strip-components` and `-O`. It reads `.tar.bz2`
+  too, but not `.tar.xz` and `.tar.zst`.
 - **Scripts**: `sh script.sh`, `sh -c '...'`, `curl ... | sh`, and
   `./script.sh` after `chmod +x`. `sh` and `bash` are the same shell, with the
   arrays and `[[ ]]` of Bash. Binaries do not run here, programs run in pods.
@@ -98,6 +101,8 @@ One file can have up to 256 MB, because the file system is in memory
   example `raw.githubusercontent.com`. The examples of the Kubernetes
   documentation work too: `https://k8s.io/examples/...` is the same file there.
   For the files of a GitHub release, see [Add-ons](Add-ons#manifests).
+- `wget` knows `-q`, `-O`, `-P`, `-S`, `-T`, `-t`, `-U`, `--header`,
+  `--post-data` and `--spider`.
 - `curl` (`k8s/tabernetes/curl.go`) knows the common flags: `-X`, `-d`,
   `--json`, `-H`, `-u`, `-A`, `-i`, `-I`, `-v`, `-s`, `-S`, `-f`, `-L`, `-o`,
   `-O`, `-w`, `-m`, `-k`, `--cacert` and `--resolve`. Inside the cluster it

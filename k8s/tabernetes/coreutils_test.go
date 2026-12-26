@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"maps"
+	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -183,21 +187,46 @@ func TestParseDate(t *testing.T) {
 	}
 }
 
-func TestSplitWgetArgs(t *testing.T) {
-	for _, tc := range []struct{ args, flags, urls []string }{
-		{[]string{"https://jkroepke.de", "-v"}, []string{"-v"}, []string{"https://jkroepke.de"}},
-		{[]string{"-qO-", "localhost:8080"}, []string{"-qO-"}, []string{"localhost:8080"}},
-		{[]string{"localhost:8080", "-qO-"}, []string{"-qO-"}, []string{"localhost:8080"}},
-		{[]string{"u", "-O", "-"}, []string{"-O", "-"}, []string{"u"}},
-		{[]string{"-O", "x.md", "u"}, []string{"-O", "x.md"}, []string{"u"}},
-		{[]string{"-qO", "x.md", "u"}, []string{"-qO", "x.md"}, []string{"u"}},
-		{[]string{"u", "-qO", "-"}, []string{"-qO", "-"}, []string{"u"}},
-		{[]string{"-Ox.md", "u"}, []string{"-Ox.md"}, []string{"u"}},
-		{[]string{"--", "-u"}, nil, []string{"-u"}},
+// TestWget has the options of wget in front of and behind the url.
+func TestWget(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/slow":
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		case "/missing":
+			http.NotFound(w, r)
+		default:
+			b, _ := io.ReadAll(r.Body)
+			fmt.Fprintf(w, "%s %s %s%s\n", r.Method, r.Host, r.Header.Get("X-A"), b)
+		}
+	}))
+	a := l.Addr().String()
+	for _, tc := range []struct {
+		script, want string
+		code         int
+	}{
+		{"wget -qO- " + a, "GET " + a + " \n", 0},
+		{"wget " + a + " -q -O -", "GET " + a + " \n", 0},
+		{"wget -q --header 'X-A: b' --header 'Host: c' " + a + " -O-", "GET c b\n", 0},
+		{"wget -qO- --post-data='x=1' " + a, "POST " + a + " x=1\n", 0},
+		{"wget -q -P d/e " + a + "/f && cat d/e/f", "GET " + a + " \n", 0},
+		{"wget -nv " + a + "/f 2>&1; cat f", "f saved [21 bytes]\nGET " + a + " \n", 0},
+		{"wget --spider --timeout=1 " + a + " 2>&1", "Remote file exists.\n", 0},
+		{"wget -q --spider " + a + "/missing 2>&1", "wget: http://" + a + "/missing: 404 Not Found\n", 8},
+		{"wget -qO- -T 0.2 " + a + "/slow 2>&1", "wget: download timed out\n", 4},
+		{"wget -qO- --timeout=0.2 --tries=1 " + a + "/slow 2>&1", "wget: download timed out\n", 4},
 	} {
-		flags, urls := splitWgetArgs(tc.args)
-		if !slices.Equal(flags, tc.flags) || !slices.Equal(urls, tc.urls) {
-			t.Errorf("splitWgetArgs(%q) = %q, %q; want %q, %q", tc.args, flags, urls, tc.flags, tc.urls)
+		want := strings.Replace(tc.want, "[21 bytes]", fmt.Sprintf("[%d bytes]", len("GET "+a+" \n")), 1)
+		if got, code := sh(t, tc.script); got != want || code != tc.code {
+			t.Errorf("%s\n got %q (exit %d)\nwant %q (exit %d)", tc.script, got, code, want, tc.code)
 		}
 	}
 }
