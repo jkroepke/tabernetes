@@ -33,13 +33,14 @@ const code = (() => {
 
 // what cannot stand anywhere in a program: jumps (jump() makes them), and what the state cannot compare; crypto() has the others
 const NOT = /^(exclusive|br|b|bcond|cbz|tbz|aes|sha2|sha3|sha512|sha512su0|mrs)$/;
+const VECTORS = /^(v3|s3|v2|s2|across|pairwise|vshift|sshift|vcvt|scvt|vindexed|sindexed|copy|tbl|fccmp|fcvt|fp1|fp2)/;
 const INTEGER = /^(addsub|logic|movw|bitfield|extr|adr|adc|ccmp|csel|dp|mul|ldst|ldapr|ldapur|v_ldst|hint|msr_nzcv|ld_literal)/;
 
 // The words of a program: three rounds through `count` steps of one to four instructions each.
 export function program(seed, count = 40000) {
   const next = rng(Math.imul(seed, 7919) + 13), rnd = (n) => next() % n, pick = (list) => list[rnd(list.length)];
   const all = generate(120, seed).filter((c) => !NOT.test(c.cls) && !((c.flags >>> 20) & 31));      // FPCR stays 0
-  const integer = generate(480, seed + 1).filter((c) => INTEGER.test(c.cls));
+  const integer = generate(480, seed + 1).filter((c) => INTEGER.test(c.cls)), vectors = all.filter((c) => VECTORS.test(c.cls));
 
   const reg = () => rnd(27), any = () => (rnd(12) ? reg() : 31), vec = () => rnd(32);
   const other = (...not) => { let r = reg(); while (not.includes(r)) r = reg(); return r; };
@@ -149,6 +150,16 @@ export function program(seed, count = 40000) {
     ])();
   };
 
+  // vector and float instructions in a row that go on with the results of each other
+  const chain = () => {
+    const few = Array.from({ length: 3 }, vec);
+    return Array.from({ length: 3 + rnd(4) }, () => {
+      const c = pick(vectors), w = fields(c.insn);
+      // two of them write a general register or read one, which fields() has made a free one
+      return /^(copy|fccmp|fcvt)/.test(c.cls) ? w : (w - (w & 1023) + rn(pick(few)) + pick(few)) >>> 0;
+    });
+  };
+
   // no field that may name a register names one of the two (that changes an immediate now and then)
   const free = (r) => (r === BASE || r === ROUNDS ? r - 8 : r);
   const fields = (w) => {
@@ -197,7 +208,7 @@ export function program(seed, count = 40000) {
   const steps = [];
   while (steps.length < count) {
     const what = rnd(100);
-    const step = what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 57 ? special() : what < 60 ? crypto() : what < 85 ? random(pick(what < 75 ? integer : all)) : real();
+    const step = what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 57 ? special() : what < 60 ? crypto() : what < 65 ? chain() : what < 85 ? random(pick(what < 77 ? integer : all)) : real();
     if (step.length) steps.push(step);
   }
   const start = [0];
