@@ -498,6 +498,7 @@ export class Machine {
         const { error, oom } = c, [code, log = ""] = arg.split(" ");
         c.error = "";
         c.oom = false;
+        for (const { blob } of c.options.image.layers) blob.ended?.();
         c.options.onExit?.(Number(code), error, utf8.decode(bytesOf(log)), oom);
         break;
       }

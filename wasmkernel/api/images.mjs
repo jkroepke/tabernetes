@@ -9,7 +9,7 @@
 // No Node.js API in here.
 import { WebtuxError, packError, unpackError } from "./errors.mjs";
 import { openStore } from "./layers.mjs";
-import { Loader, PARTS_MIN, partBlob, partsSupported } from "./parts.mjs";
+import { Loader, PARTS_MIN, partBlob, partsSupported, tellFirst } from "./parts.mjs";
 import { SHA256 } from "./sha256.mjs";
 
 const PLATFORM = { os: "linux", architecture: "arm64" };
@@ -139,7 +139,15 @@ class Pull {
 
   get(path, headers, base) {
     const { url, headers: more, repository = this.ref.repository } = this.endpoint;
-    return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more } });
+    // The HTTP cache of Chromium does one request after the other for the same URL, also when each
+    // asks for another range: a part would wait for the answers to all before it.
+    const cache = headers?.Range ? "no-store" : "default";
+    return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more }, cache });
+  }
+
+  tell(path, body, base) {
+    const { url, headers, repository = this.ref.repository } = this.endpoint;
+    return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { method: "POST", headers, body, keepalive: true });
   }
 
   // The name in a message, as containerd writes it.
@@ -427,7 +435,9 @@ export class Images {
     for (const [i, { digest }] of layers.entries()) {
       // another image of the pod has the layer too
       if (!active.has(digest)) {
-        active.set(digest, partBlob(this.store, digest));
+        const part = partBlob(this.store, digest);
+        active.set(digest, part);
+        part.then((l) => l && tellFirst(l.blob, (list) => p.tell(`index/${digest}/first`, list, p.endpoint.parts))).catch(() => {});
         mine.push(i);
       }
       out.set(digest, active.get(digest));

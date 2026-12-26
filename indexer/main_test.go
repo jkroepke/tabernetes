@@ -38,6 +38,8 @@ func TestSweep(t *testing.T) {
 	add(name("f")+".preludes", old)
 	add(name("0")+".head", old) // somebody asks for the preludes
 	add(name("0")+".preludes", old)
+	add(name("a")+firstFiles, fresh) // somebody told the first parts, which is no request for the index
+	add(name("b")+firstFiles, old)
 	add(name("1")+".head", old) // on its way
 	s.making[name("1")] = true
 	add("part-1", 2*partAge)
@@ -60,7 +62,7 @@ func TestSweep(t *testing.T) {
 	for _, e := range entries {
 		got = append(got, e.Name())
 	}
-	want := []string{name("0") + ".head", name("0") + ".preludes", name("1") + ".head", name("b") + ".head", name("b") + ".preludes",
+	want := []string{name("0") + ".head", name("0") + ".preludes", name("1") + ".head", name("b") + firstFiles, name("b") + ".head", name("b") + ".preludes",
 		name("d") + ".none", name("f") + ".head", name("f") + ".preludes", "part-2"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
