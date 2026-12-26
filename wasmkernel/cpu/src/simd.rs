@@ -145,7 +145,7 @@ pub unsafe fn exec(r: *mut Regs, insn: u32) -> bool {
     if insn & 0xdf00_0000 == 0x5f00_0000 {
         return group_f(r, insn, true);
     }
-    false
+    insn >> 24 == 0xce && crypto::sha512(r, insn)
 }
 
 /// 0 Q U 01110 ... and 01 U 11110 ...

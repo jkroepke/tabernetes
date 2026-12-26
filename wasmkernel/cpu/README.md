@@ -24,11 +24,10 @@ emulator is in it.
 ## What it emulates
 
 ARMv8.0-A in user mode (EL0) with floating point and AdvSIMD, and these extensions: CRC32, AES,
-PMULL, LSE atomics, RDM, DotProd, FP16, LRCPC, JSCVT and FCMA. A program sees exactly that in its
-hwcaps and in the ID registers. SHA1 and SHA2 work, but are not reported: programs are faster with
-their code for a CPU without them.
+PMULL, SHA1, SHA2, SHA512, LSE atomics, RDM, DotProd, FP16, LRCPC, JSCVT and FCMA. A program sees
+exactly that in its hwcaps and in the ID registers.
 
-Not there: SVE, SME, MTE, MOPS and the crypto of ARMv8.2 (SHA3, SHA512, SM3, SM4). Pointer
+Not there: SVE, SME, MTE, MOPS, SHA3, SM3 and SM4. Pointer
 authentication and BTI are NOPs. The inexact and underflow flags of the FPSR are not always set,
 and floating point exceptions do not trap. The full list is in [AGENTS.md](AGENTS.md#what-is-there).
 
@@ -51,7 +50,7 @@ calls of a static busybox); the tests run `test/prog.c` and the static busybox o
 with it.
 
 The tests compare the CPU with QEMU and with real hardware: `test/difftest.mjs` runs random
-instructions of 87 classes with random and special operands, in the interpreter and forced through
+instructions of 89 classes with random and special operands, in the interpreter and forced through
 the JIT, and `test/run.test.mjs` runs a test program and the busybox of Alpine.
 
 ## More to read

@@ -150,6 +150,8 @@ export const classes = [
   { name: "aes", pat: "01001110 00 10100 opcode:5 10 rn:5 rd:5", fix: (f, r) => { f.opcode = 4 + (r() & 3); return 0; } },
   { name: "sha3", pat: "01011110 00 0 rm:5 0 opcode:3 00 rn:5 rd:5", fix: (f) => (f.opcode === 7 ? null : 0) },
   { name: "sha2", pat: "01011110 00 10100 opcode:5 10 rn:5 rd:5", fix: (f, r) => { f.opcode = small(r, 2); return 0; } },
+  { name: "sha512", pat: "11001110 011 rm:5 1000 opcode:2 rn:5 rd:5", fix: (f) => (f.opcode === 3 ? null : 0) },
+  { name: "sha512su0", pat: "11001110 110 00000 100000 rn:5 rd:5" },
   // QEMU 8.2 sets Z for a denormal that is flushed to zero; FPToFixedJS clears it
   { name: "fjcvtzs", fp: true, nofz: true, pat: "0 00 11110 01 1 11 110 000000 rn:5 rd:5", fix: () => F.fill(3) },
 ];
@@ -206,7 +208,7 @@ export async function runOurs(input, args = [], wasm = process.env.A64_WASM || p
 
 // The reference: qemu-aarch64 as a Cortex-A76 (ARMv8.2-A with the extensions that this
 // CPU has), and as a Neoverse V1 for the classes of ARMv8.3-A (FJCVTZS, FCMLA, FCADD).
-const V83 = /^(ldapur|fjcvtzs|v3same_extra|vfcmla_idx)$/;
+const V83 = /^(ldapur|sha512|sha512su0|fjcvtzs|v3same_extra|vfcmla_idx)$/;
 function runRef(cases, args = []) {
   const run = (cpu, list) => (list.length ? execFileSync(process.env.QEMU || "qemu-aarch64", ["-cpu", cpu, path.join(dir, "bin/difftest"), ...args], { input: encode(list), maxBuffer: 1 << 30, stdio: ["pipe", "pipe", "inherit"] }).toString() : "");
   if (args.length) return run(V83.test(cases[0].cls) ? "neoverse-v1" : "cortex-a76", cases);

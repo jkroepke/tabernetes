@@ -137,7 +137,9 @@ same pull request.
   bail takes 2^30 off the budget that the module returns, so no module reads a flag for
   it. When there is no module, or on a host without tail calls (a probe at
   `a64_init()`), the module returns to `turns`.
-- **What the JIT leaves to the interpreter's code**: AES, SHA, MRS (not of NZCV),
+- **Crypto** (`src/jit_crypto.rs`): AES, PMULL, SHA1, SHA2 and SHA512 have code of their own in a
+  module, see "Code for the crypto instructions".
+- **What the JIT leaves to the interpreter's code**: MRS (not of NZCV),
   MSR of FPSR and every FP and AdvSIMD instruction without code in the JIT call the
   function of the interpreter through the table (`helper`). FP in a module is the
   arithmetic of Wasm with a check that the result is finite (else bail: NaNs, infinities
@@ -151,10 +153,9 @@ same pull request.
 
 ## What is there
 
-ARMv8.0-A at EL0 with AdvSIMD, and CRC32, AES, PMULL, SHA1, SHA2, LSE atomics, RDM,
+ARMv8.0-A at EL0 with AdvSIMD, and CRC32, AES, PMULL, SHA1, SHA2, SHA512, LSE atomics, RDM,
 DotProd, FP16, LRCPC (and LDAPUR), JSCVT, FCMA. The hwcaps and the ID registers say exactly
-that, but for SHA1 and SHA2: programs are faster with their code for a CPU without them
-(tenth session).
+that.
 
 Not there or different:
 
@@ -168,7 +169,7 @@ Not there or different:
 - The JIT does not compile: SVC, MSR (but FPSR), MRS of NZCV, exclusive pairs, CASP and
   the signed and unsigned maximum and minimum of the LSE atomics, FCCMP, and structure
   loads of AdvSIMD other than LD1 and ST1 of whole registers. FP16 arithmetic, FRINT*,
-  PMULL, the saturating and the other FP and AdvSIMD instructions without code are a call
+  PMULL of bytes, the saturating and the other FP and AdvSIMD instructions without code are a call
   of the interpreter's function (20-50 ns), which is fine for one of them in a function but not for a loop of them. A block ends before an instruction that is not compiled and the interpreter
   runs it and what follows up to the next entry of a block, so one of them in a loop
   costs far more than itself: the busybox gzip of Alpine spent a tenth of its time around
@@ -177,7 +178,7 @@ Not there or different:
   (`a64_jit_stat(1000..)`) lists the instructions that a run did not compile.
 - One module per page: a call of a function in another page is a call through the table of
   the modules. busybox runs 18-40 instructions per call.
-- SVE, SME, PAC and BTI (NOPs), MTE, MOPS, the crypto of ARMv8.2 (SHA3, SHA512, SM3/4): no.
+- SVE, SME, PAC and BTI (NOPs), MTE, MOPS, SHA3, SM3 and SM4: no.
   Newer extensions bring nothing for the images, see "Newer extensions of Arm".
 
 ## Tests
@@ -192,7 +193,7 @@ Not there or different:
   behind a BLR and behind a BL.
   `prog undef` runs words that are no instruction; each one must be a SIGILL. `prog tag`
   branches to a pointer with a tag and uses exclusives through one.
-- `test/difftest.mjs`: random instructions of 87 classes with random and special
+- `test/difftest.mjs`: random instructions of 89 classes with random and special
   operands; `test/difftest.c` is one static binary that runs each case and prints the
   registers, flags, FPSR and memory, under `qemu-aarch64` (8.2, `-cpu cortex-a76`, or
   neoverse-v1 for JSCVT, FCMA and LDAPUR) or on real hardware (`--emit`, `--ref`). Last full
@@ -766,7 +767,7 @@ Node.js, Debian, Redis, httpd, MariaDB, Temurin, Go, Ubuntu, Alpine, busybox; di
 | I8MM, BF16, FHM | codecs, the search module of Redis | no |
 | SVE, SVE2 | codecs, libmvec, the search module of Redis, libcrypto | no: the vectors of Wasm have 128 bits, like AdvSIMD (not measured) |
 | PAC, BTI | every distribution | NOPs, there is nothing to gain |
-| SHA512, SHA3 | libcrypto, Go, Node.js, GnuTLS, libgcrypt | tried: SHA512 is slower, SHA3 changes nothing |
+| SHA512, SHA3 | libcrypto, Go, Node.js, GnuTLS, libgcrypt | SHA512 pays since the JIT has code for it (2026-12-26), SHA3 changes nothing |
 | MOPS | memcpy, memmove and memset of glibc 2.39 and newer, libcrypto | tried, below the noise |
 
 - SHA512 and SHA3 (EOR3, RAX1, XAR and BCAX as code of the JIT, SHA512* through the helper):
@@ -832,7 +833,7 @@ streams 1047 -> 3262, CRC32B 240 -> 375, Go CRC32 / CRC32C 412 / 398 -> 1889 / 1
 378 -> 365 MB/s there, slower in all five runs, for no reason that we know; the one with eight
 tables stayed the same (1439 -> 1440).
 
-- Not reporting CRC32 (the way of SHA1) would have been faster than the old code, but not than the
+- Not reporting CRC32 (the way of SHA1 until then) would have been faster than the old code, but not than the
   new one: Go 553 MB/s, Java 398 and 517 MB/s.
 - The larger tables alone, still behind the old call: Go 743 and 612 MB/s. A call that gets the
   values and not the registers in memory: as fast as the lookups in the module for one stream,
@@ -1041,7 +1042,8 @@ browser; `&cpu=name` of the page takes another build):
   that Node.js 24 saved, so a loop that makes V8 optimise a function at once (a hot and a cold
   function per page) has nothing to win.
 
-**SHA1 and SHA2 are not reported any more**, the one change of the CPU. An instruction of
+**SHA1 and SHA2 are not reported any more**, the one change of the CPU (they are again since
+2026-12-26, see "Code for the crypto instructions"). An instruction of
 them does the work of four rounds in a helper, so it cannot be faster than the code that a
 program has for a CPU without them, and the call comes on top. `openssl speed` with 8 KiB in
 MB/s (Ryzen, Node.js 24), and a Go program (`crypto/*` of Go 1.27):
@@ -1772,6 +1774,54 @@ Base -> with it, first pods, JOK-PC:
   nginx or Node.js start.
 
 `test/fuzz.mjs` came out of this session: random programs, run in eight ways.
+
+## Code for the crypto instructions (2026-12-26)
+
+An instruction of AES, SHA or PMULL was a call of the interpreter's function, ~15 ns for the work of
+a nanosecond. Wasm has nothing like them, but the code for one fits into a module
+(`src/jit_crypto.rs`). `openssl speed` of Debian with 8 KiB in MB/s, headless Chromium 159 on the
+cloud machine (4 Xeon cores), a new browser per run, 3 runs of each build in turns, medians. Before,
+SHA was the code of OpenSSL for a CPU without the instructions:
+
+| | AES-128-GCM | AES-256-GCM | AES-128-CTR | AES-128-CBC | SHA-1 | SHA-256 | SHA-512 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| before | 57 | 45 | 101 | 88 | 237 | 148 | 175 |
+| after | 155 | 124 | 329 | 222 | 468 | 295 | 335 |
+
+Go (`crypto/*` of Go 1.27, Node.js 26, one run): AES-128-GCM 68 -> 179, SHA-1 112 -> 548, SHA-256
+87 -> 323, SHA-512 148 -> 361 MB/s. Three short commands (SHA-256, AES-256-CTR and AES-128-GCM of 5 MB,
+Chromium, 5 runs): 496 -> 340 ms, CPU of all processes 2.43 -> 2.26 s. The first nginx pod does not
+change (Chromium, two series of 14 runs each: 238 -> 237 and 271 -> 263 ms, CPU 1.95 -> 1.95 and 2.13
+-> 2.12 s). a64-cpu.wasm 344 -> 372 KB, 95 -> 101 KB with gzip.
+
+The same on an Arm host (M4, headless Chrome 159, medians of 5 runs of each build in turns, MB/s):
+
+| | AES-128-GCM | AES-256-GCM | AES-128-CTR | AES-128-CBC | SHA-1 | SHA-256 | SHA-512 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| before | 97 | 77 | 136 | 85 | 279 | 160 | 236 |
+| after | 324 | 243 | 576 | 161 | 479 | 387 | 334 |
+
+There too the start of nginx does not change (14 runs: first pod 87 -> 83 ms, second 76 -> 75 ms, CPU
+2.23 -> 2.25 s), nor do the glibc text tools (6 runs: 372 -> 356 ms, CPU 2.38 -> 2.36 s).
+
+- **AES**: the S-box is an inversion in GF(2^8), and with nibbles of a tower field that is a few
+  byte shuffles with tables of 16 bytes (`crypto::tables` computes them, the interpreter uses the same).
+  AESE and the AESMC behind it are one step, with tables that have the result already multiplied. The
+  tables are below address 4096, so a load of one is one instruction of Arm. `relaxed_swizzle` where
+  the host has it: every index is below 16 or has bit 7, where it gives the same on every CPU.
+- **PMULL**: 32 multiplications of numbers with three empty bits between any two, 16 for the
+  low half and 16 with all bits in the other order for the high one. ~15 ns on the Xeon, and more
+  than half of AES-GCM now. What could still pay on x86: tables for the operand that stays the
+  same at a place in the code (the key of GHASH), ~50 instead of ~120 instructions; not built.
+- **SHA-1 and SHA-256**: the four rounds on 32-bit locals. Two things made more of it (SHA-256 157 ->
+  252 -> 303 MB/s, Node.js): SHA256H and the SHA256H2 behind it do the same rounds, so with the move
+  between them (`vcopy`) they are compiled once; and the words of the state stay in locals from
+  one instruction to the next (`lanes`), because each round waits for the one before and the way
+  through a vector costs a few cycles.
+- **SHA-512**: the same on 64-bit locals, two rounds. It is reported now. SHA3 is not: OpenSSL does not use it here.
+- Checks: `test/difftest.mjs --class '^(aes|sha2|sha3|sha512.*|v3diff)$'` against QEMU, and
+  `crypto()` of `test/fuzz.mjs` for the pairs and what stays in locals. `a64_jit_config(8, 0)` gives the
+  calls back. Speed in a browser: the workload `crypto` of `../test/browser/run.cjs`.
 
 ## Numbers
 

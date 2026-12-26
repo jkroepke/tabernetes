@@ -188,6 +188,7 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
         5 => jit::DENSE = value != 0,
         6 => hot::NO_HOT = value == 0,
         7 => hot::NO_SEQ = value == 0,
+        8 => jit::CRYPTO = value != 0,
         20 => jit::COUNT = value != 0,
         _ => {}
     }
