@@ -176,6 +176,27 @@ test("a place that is wrong: the layer comes from its start", async (t) => {
   assert.equal(await loaded, true);
 });
 
+test("the mirror deleted the index that a page kept", async (t) => {
+  for (const again of [true, false]) await t.test(again ? "and makes it again" : "for good", async (t) => {
+    const { store } = await setup(t), l = layer(), reading = partBlob(store, l.digest);
+    const empty = Uint8Array.of(0, 0, 0, 255, 255); // a block without data, as the prelude of all places but the first
+    l.places.slice(1, -1).forEach((p) => { p[4] = empty.length; });
+    const lines = zlib.gunzipSync(l.head);
+    l.head = zlib.gzipSync(Buffer.concat([Buffer.from(JSON.stringify({ version: 1, size: l.tar.length, places: l.places }) + "\n"), lines.subarray(lines.indexOf(10) + 1)]));
+    let gone = 0, wholes = 0;
+    const m = mirror(l, (kind, range) => {
+      if (kind === "blobs") { if (range === `bytes=10-${l.blob.length - 1}`) wholes++; return undefined; }
+      if (!range) return undefined; // the head
+      return again && gone > 1 ? new Response(empty, { status: 206 }) : (gone++, new Response("", { status: 404 }));
+    });
+    const loaded = new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), { blob } = await reading;
+    const reads = await Promise.all([900000, 300000].map((at) => blob.read(at, 5000)));
+    assert.deepEqual(reads.map((b) => Buffer.from(b)), [900000, 300000].map((at) => l.tar.subarray(at, at + 5000)));
+    assert.equal(await loaded, true);
+    assert.equal(wholes, again ? 0 : 1);
+  });
+});
+
 test("the next loader goes on where one ended", async (t) => {
   const { dir, store } = await setup(t), l = layer(), stop = Promise.withResolvers();
   // the first one stops forever after some parts, as a worker that was terminated

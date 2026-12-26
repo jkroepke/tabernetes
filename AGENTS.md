@@ -631,6 +631,10 @@ that name.
   - The digest of the whole tar is checked at the end (`rootfs.diff_ids`), so a
     pod runs on unchecked data until then. If it is wrong, the layer is not
     kept, and the next pull takes the whole one.
+  - The indexer deletes what nobody asked for in a week (`-keep`). A page may have
+    kept the head of an index that is gone: the 404 for the preludes makes the
+    indexer make it again, and after the third one the page takes the layer from
+    its start.
   - A `registry:3` answers a range request with the whole layer (200) while the
     layer is not in its cache, and keeps it only if somebody reads it to the
     end: then the loader does that.
