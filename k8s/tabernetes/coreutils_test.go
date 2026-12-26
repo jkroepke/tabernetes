@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"syscall/js"
@@ -218,6 +219,31 @@ func TestWgetURL(t *testing.T) {
 	for _, raw := range []string{"ftp://example.com", "https://"} {
 		if u, err := wgetURL(raw); err == nil {
 			t.Errorf("wgetURL(%q) = %v, want an error", raw, u)
+		}
+	}
+}
+
+func TestSameFile(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://k8s.io/examples/pods/simple-pod.yaml":                              "https://raw.githubusercontent.com/kubernetes/website/main/content/en/examples/pods/simple-pod.yaml",
+		"https://kubernetes.io/examples/application/deployment.yaml":                "https://raw.githubusercontent.com/kubernetes/website/main/content/en/examples/application/deployment.yaml",
+		"https://github.com/kubernetes/website/raw/main/README.md":                  "https://raw.githubusercontent.com/kubernetes/website/main/README.md",
+		"https://github.com/kubernetes/website/raw/refs/heads/main/a/b%20c.yaml":    "https://raw.githubusercontent.com/kubernetes/website/refs/heads/main/a/b%20c.yaml",
+		"https://k8s.io/docs/home/":                                                 "",
+		"https://github.com/cert-manager/cert-manager/releases/download/v1/cm.yaml": "",
+		"https://github.com/kubernetes/raw":                                         "",
+		"https://example.com/examples/x.yaml":                                       "",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if v := sameFile(u); v != nil {
+			got = v.String()
+		}
+		if got != want {
+			t.Errorf("sameFile(%s) = %q, want %q", raw, got, want)
 		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -690,11 +691,32 @@ func dialWasm(ctx context.Context, network, addr string) (net.Conn, error) {
 type viaFetch struct{}
 
 func (viaFetch) RoundTrip(r *http.Request) (*http.Response, error) {
+	if u := sameFile(r.URL); u != nil {
+		r = r.Clone(r.Context())
+		r.URL, r.Host = u, ""
+	}
 	resp, err := http.DefaultTransport.RoundTrip(r)
 	if err != nil && r.Context().Err() == nil && !inWasm(r.URL.Hostname()) {
 		err = fmt.Errorf("%w (%s must allow CORS requests; if it does not, download the file and drop it on the terminal)", err, r.URL.Host)
 	}
 	return resp, err
+}
+
+// sameFile is where fetch() may read the file of u, or nil if u is as good.
+// The documentation of Kubernetes uses k8s.io/examples/..., a redirect to
+// kubernetes.io, and the raw files of GitHub are a redirect too. None of these
+// allow CORS, but raw.githubusercontent.com has the same files and does.
+func sameFile(u *url.URL) *url.URL {
+	p := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
+	switch host := u.Hostname(); {
+	case (host == "k8s.io" || host == "kubernetes.io") && len(p) > 1 && p[0] == "examples":
+		p = append([]string{"kubernetes", "website", "main", "content", "en"}, p...)
+	case host == "github.com" && len(p) > 4 && p[2] == "raw":
+		p = slices.Delete(p, 2, 3)
+	default:
+		return nil
+	}
+	return &url.URL{Scheme: "https", Host: "raw.githubusercontent.com", Path: "/" + strings.Join(p, "/")}
 }
 
 // dialLocal dials in the in-process network of the wasm. It has no resolver,

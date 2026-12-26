@@ -61,8 +61,9 @@ One file can have up to 256 MB, because the file system is in memory
 
 - `wget`, `curl` and `kubectl apply -f https://...` download through the
   `fetch()` of the browser, so they only work for servers that allow CORS, for
-  example `raw.githubusercontent.com`. For the files of a GitHub release, see
-  [Add-ons](Add-ons#manifests).
+  example `raw.githubusercontent.com`. The examples of the Kubernetes
+  documentation work too: `https://k8s.io/examples/...` is the same file there.
+  For the files of a GitHub release, see [Add-ons](Add-ons#manifests).
 - `curl` (`k8s/tabernetes/curl.go`) knows the common flags: `-X`, `-d`,
   `--json`, `-H`, `-u`, `-A`, `-i`, `-I`, `-v`, `-s`, `-S`, `-f`, `-L`, `-o`,
   `-O`, `-w`, `-m`, `-k`, `--cacert` and `--resolve`. Inside the cluster it

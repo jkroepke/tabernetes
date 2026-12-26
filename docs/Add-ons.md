@@ -27,8 +27,9 @@ A tab runs at most 8 pods. Open the page in a second tab for more.
 
 `kubectl apply -f https://...` downloads with the `fetch()` of the browser, so
 the server must allow other pages to read the file (CORS).
-`raw.githubusercontent.com` does. The files of a GitHub release
-(`github.com/.../releases/download/...`) and `kubernetes.io` do not. Many
+`raw.githubusercontent.com` does, and the examples of the Kubernetes
+documentation (`https://k8s.io/examples/...`) come from there too. The files of
+a GitHub release (`github.com/.../releases/download/...`) do not. Many
 projects have the same manifest in their repository. If not, as with
 cert-manager and Envoy Gateway, download the file and
 [drop it on the terminal](Terminal#files-of-your-computer):
