@@ -58,7 +58,8 @@ pub static mut BAIL: u32 = 0;
 const BAILED: u32 = 0x4000_0000;
 /// calls of modules, bails, instructions that ran in modules
 pub static mut STAT: [u64; 3] = [0; 3];
-pub static mut MODULES: u32 = 0;
+/// how many modules it made, and their bytes
+pub static mut MODULES: [u32; 2] = [0; 2];
 /// a module calls the module of the next page itself (a tail call)
 pub static mut CHAIN: bool = false;
 /// the last instructions that were not compiled (to see what is missing)
@@ -66,7 +67,6 @@ pub static mut UNSUP: [u32; 64] = [0; 64];
 static mut UNSUP_N: usize = 0;
 /// the FPCR of the modules that ran last
 pub static mut FPCR: u32 = 0;
-pub static mut MODULE_BYTES: u32 = 0;
 pub static mut DBG: [u32; 10] = [0; 10];
 /// what the modules do, counted (to measure): see `cnt`
 pub static mut CNT: [u64; 20] = [0; 20];
@@ -74,10 +74,17 @@ pub static mut COUNT: bool = false;
 /// `a64_jit_config(5, 0)`: the dispatch of a module is a table over all instructions
 /// between its first and its last block again, without a map
 pub static mut DENSE: bool = true;
+#[cfg(not(feature = "smp"))]
 const MAPS: usize = ((JIT_BUF - BLOCK_MAPS) / 1024) as usize;
 /// the hash of a map of BLOCK_MAPS (0: free), and the map of the module of each page + 1
+#[cfg(not(feature = "smp"))]
 static mut MAP_KEY: [u32; MAPS] = [0; MAPS];
+#[cfg(not(feature = "smp"))]
 static mut MAP_OF: [u16; pages::SLOTS] = [0; pages::SLOTS];
+#[cfg(feature = "smp")]
+use crate::share::BLOCK_MAPS as MAPS_AT;
+#[cfg(not(feature = "smp"))]
+use crate::layout::BLOCK_MAPS as MAPS_AT;
 /// The map of a module with `n` blocks: for each instruction of the page the number of
 /// the block that it starts, or `n`. Modules with the same blocks share a map, and a map
 /// is found by what is in it, so the bytes of a module do not depend on which modules
@@ -98,23 +105,11 @@ unsafe fn block_map(leader: &[u8; 1024], n: usize) -> Option<usize> {
         h = (h ^ m[i] as u32).wrapping_mul(0x0100_0193);
     }
     h |= 1;
-    let at = |s: usize| (BLOCK_MAPS as usize + s * 1024) as *mut [u8; 1024];
+    #[cfg(feature = "smp")]
+    return crate::share::block_map(&m, h);
+    #[cfg(not(feature = "smp"))]
     for pass in 0..2 {
-        let mut free = None;
-        // 64 tries: with 8, one module of 20 of a first start of MySQL found no map while a
-        // third of the maps was free
-        for t in 0..64 {
-            let s = (h as usize).wrapping_add(t * 61) % MAPS;
-            if MAP_KEY[s] == h && *at(s) == m {
-                return Some(s);
-            }
-            if MAP_KEY[s] == 0 && free.is_none() {
-                free = Some(s);
-            }
-        }
-        if let Some(s) = free {
-            MAP_KEY[s] = h;
-            *at(s) = m;
+        if let Some(s) = map_place(&raw mut MAP_KEY as *mut u32, MAPS, BLOCK_MAPS, &m, h) {
             return Some(s);
         }
         if pass == 0 {
@@ -133,7 +128,28 @@ unsafe fn block_map(leader: &[u8; 1024], n: usize) -> Option<usize> {
             }
         }
     }
+    #[cfg(not(feature = "smp"))]
     None
+}
+/// Where a map with the hash `h` is among the `n` ones at `maps`, or a free place that gets it.
+pub unsafe fn map_place(keys: *mut u32, n: usize, maps: u32, m: &[u8; 1024], h: u32) -> Option<usize> {
+    let at = |s: usize| (maps as usize + s * 1024) as *mut [u8; 1024];
+    let mut free = None;
+    // 64 tries: with 8, one module of 20 of a first start of MySQL found no map while a
+    // third of the maps was free
+    for t in 0..64 {
+        let s = (h as usize).wrapping_add(t * 61) % n;
+        if *keys.add(s) == h && *at(s) == *m {
+            return Some(s);
+        }
+        if *keys.add(s) == 0 && free.is_none() {
+            free = Some(s);
+        }
+    }
+    let s = free?;
+    *keys.add(s) = h;
+    *at(s) = *m;
+    Some(s)
 }
 /// bytes of Wasm by what they are for (to measure, `a64_jit_stat(60 + i)`): 0 loads and 1
 /// stores of registers, 2 TLB checks, 3 exits, 4 saves of the flags, 5 the shared exit code,
@@ -411,13 +427,27 @@ unsafe fn leaf_hash(words: *const u32, n: u32) -> u32 {
 /// list, so that `inline_helper` compares the instructions themselves: two functions can have
 /// the same number (`mov w0, #4449; ret` and `mov w0, #13378; ret` do), and a module went on
 /// with the first one after the program had written the second one to its address.
-const LEAF_WORDS: usize = 16384;
-static mut LEAVES: [u32; LEAF_WORDS] = [0; LEAF_WORDS];
-static mut LEAVES_END: usize = 0;
-/// by number: the place in `LEAVES` + 1
+#[repr(C)]
+pub struct Leaves {
+    /// words that are used
+    end: u32,
+    pub count: u32,
+    /// by number: the place in `words` + 1
+    at: [u16; LEAF_SLOTS],
+    words: [u32; LEAF_WORDS],
+}
 const LEAF_SLOTS: usize = 4096;
-static mut LEAF_AT: [u16; LEAF_SLOTS] = [0; LEAF_SLOTS];
-pub static mut LEAF_COUNT: u32 = 0;
+#[cfg(not(feature = "smp"))]
+const LEAF_WORDS: usize = 16384;
+/// one list for all CPUs, which never starts again
+#[cfg(feature = "smp")]
+const LEAF_WORDS: usize = 65535;
+#[cfg(not(feature = "smp"))]
+static mut LIST: Leaves = Leaves { end: 0, count: 0, at: [0; LEAF_SLOTS], words: [0; LEAF_WORDS] };
+#[cfg(not(feature = "smp"))]
+pub const LEAVES: *mut Leaves = &raw mut LIST;
+#[cfg(feature = "smp")]
+pub const LEAVES: *mut Leaves = crate::share::LEAVES as *mut Leaves;
 /// All pages were dropped (`pages::flush`), so no module of before is entered again: the next
 /// compile starts the list again. Not at once: a module may still run.
 pub static mut LEAVES_OLD: bool = false;
@@ -425,35 +455,39 @@ pub static mut LEAVES_OLD: bool = false;
 /// The place of a function in `LEAVES`. None when the list is full, and for a function with
 /// the number of another one in the list: the cells tell functions apart by their numbers.
 unsafe fn leaf_place(words: *const u32, n: u32) -> Option<u32> {
+    let l = &mut *LEAVES;
+    #[cfg(not(feature = "smp"))]
     if LEAVES_OLD {
         LEAVES_OLD = false;
-        LEAVES_END = 0;
-        LEAF_COUNT = 0;
-        LEAF_AT = [0; LEAF_SLOTS];
+        l.end = 0;
+        l.count = 0;
+        l.at = [0; LEAF_SLOTS];
     }
+    #[cfg(feature = "smp")]
+    let _held = crate::share::Lock::new();
     let h = leaf_hash(words, n);
     let mut i = (h >> 5) as usize & (LEAF_SLOTS - 1);
     loop {
-        let at = LEAF_AT[i] as usize;
+        let at = l.at[i] as usize;
         if at == 0 {
             break;
         }
-        if LEAVES[at - 1] == h {
-            return (0..n as usize).all(|k| LEAVES[at + k] == *words.add(k)).then_some(at as u32 - 1);
+        if l.words[at - 1] == h {
+            return (0..n as usize).all(|k| l.words[at + k] == *words.add(k)).then_some(at as u32 - 1);
         }
         i = (i + 1) & (LEAF_SLOTS - 1);
     }
-    if LEAVES_END + 1 + n as usize > LEAF_WORDS || LEAF_COUNT as usize >= LEAF_SLOTS / 4 * 3 {
+    let at = l.end as usize;
+    if at + 1 + n as usize > LEAF_WORDS || l.count as usize >= LEAF_SLOTS / 4 * 3 {
         return None;
     }
-    let at = LEAVES_END;
-    LEAVES[at] = h;
+    l.words[at] = h;
     for k in 0..n as usize {
-        LEAVES[at + 1 + k] = *words.add(k);
+        l.words[at + 1 + k] = *words.add(k);
     }
-    LEAVES_END += 1 + n as usize;
-    LEAF_COUNT += 1;
-    LEAF_AT[i] = at as u16 + 1;
+    l.end += 1 + n;
+    l.count += 1;
+    l.at[i] = at as u16 + 1;
     Some(at as u32)
 }
 
@@ -464,8 +498,8 @@ extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, at: i32) -> i32 {
     unsafe {
         let pc = (*r).pc;
         let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
-        if (*e).x == pc >> 12 && pc & 3 == 0 && (at as usize) < LEAVES_END {
-            let leaf = (&raw const LEAVES as *const u32).add(at as usize);
+        if (*e).x == pc >> 12 && pc & 3 == 0 && (at as u32) < (*LEAVES).end {
+            let leaf = (&raw const (*LEAVES).words as *const u32).add(at as usize);
             let (h, n) = (*leaf, *leaf & 31);
             let host = (pc as u32).wrapping_add((*e).addend);
             if (host & 0xfff) + n * 4 <= 4096 && (0..n as usize).all(|k| *(host as *const u32).add(k) == *leaf.add(1 + k)) {
@@ -606,6 +640,11 @@ fn mem_form(op: Op, insn: u32) -> Option<(u32, i32, i32, bool, i32, u32)> {
         return Some((rn, off, 2 * size, store, wb, loads));
     }
     None
+}
+
+/// what an access adds to the address that `Jit::own` put on the stack
+const fn off(at: u32) -> u32 {
+    if cfg!(feature = "smp") { at - BASE } else { 0 }
 }
 
 impl Jit {
@@ -766,9 +805,27 @@ impl Jit {
         }
     }
     /// The address of the registers. A constant: on arm64 an access to one is one
-    /// instruction then, with an address in a local it is two.
+    /// instruction then, with an address in a local it is two. (Several CPUs: `own`.)
     unsafe fn regs(&mut self) {
-        self.c32(crate::layout::REGS);
+        self.own(crate::layout::REGS);
+    }
+    /// An address in the memory of this CPU, for an access that adds `off` of it. With several
+    /// CPUs a module has the same bytes for all of them (share.rs): the start of that memory is
+    /// not a constant there but parameter 0.
+    unsafe fn own(&mut self, at: u32) {
+        if cfg!(feature = "smp") {
+            self.get(0);
+        } else {
+            self.c32(at);
+        }
+    }
+    /// such an address without an access
+    unsafe fn own_ptr(&mut self, at: u32) {
+        self.own(at);
+        if off(at) != 0 {
+            self.c32(off(at));
+            self.b(0x6a);
+        }
     }
     unsafe fn xload(&mut self, n: u32) {
         self.cnt(0);
@@ -1104,10 +1161,9 @@ impl Jit {
                 self.pcrel(off);
                 self.set(NPC);
             }
-            self.c32(site);
-            self.mem(0x29, 3, self.cells);
-            self.c32(XGEN_AT);
-            self.mem(0x29, 3, 0);
+            self.cell(site, 0x29, 3, 0);
+            self.own(XGEN_AT);
+            self.mem(0x29, 3, off(XGEN_AT));
             self.b(0x85);
             self.get(NPC);
             self.b(0x85);
@@ -1118,8 +1174,7 @@ impl Jit {
             // functions all the time
             self.c32(1);
             self.set(INL);
-            self.c32(site);
-            self.mem(0x28, 2, self.cells + 12);
+            self.cell(site, 0x28, 2, 12);
             self.c32(INLINE_MISSES);
             self.b(0x49);
             self.if_();
@@ -1127,7 +1182,7 @@ impl Jit {
             self.get(NPC);
             self.mem(0x37, 3, 256);
             self.regs();
-            self.c32(self.cells + site);
+            self.own_ptr(self.cells + site);
             self.c32(at);
             self.cpu_call(inline_helper);
             self.b(0x45);
@@ -1177,6 +1232,16 @@ impl Jit {
             self.prof_add(Some(self.cur as u32 * 8), 0);
         }
         true
+    }
+    /// loads a field of the cell of a site
+    unsafe fn cell(&mut self, site: u32, op: u8, align: u32, field: u32) {
+        if cfg!(feature = "smp") {
+            self.own(self.cells);
+            self.mem(op, align, off(self.cells) + site + field);
+        } else {
+            self.c32(site);
+            self.mem(op, align, self.cells + field);
+        }
     }
     /// a direct jump to pc + off
     unsafe fn jump(&mut self, off: i64) {
@@ -1266,9 +1331,9 @@ impl Jit {
             }
             // an address below the area of mmap and the stacks: the program, its data and brk
             let c = &raw const CNT[19] as u32;
-            self.c32(c);
-            self.c32(c);
-            self.mem(0x29, 3, 0);
+            self.own(c);
+            self.own(c);
+            self.mem(0x29, 3, off(c));
             self.get(a);
             self.c64(44);
             self.b(0x88);
@@ -1276,15 +1341,15 @@ impl Jit {
             self.b(0x52);
             self.b(0xad);
             self.b(0x7c);
-            self.mem(0x37, 3, 0);
+            self.mem(0x37, 3, off(c));
             if write {
                 self.cnt(16);
             } else {
                 // a load from a page that the program may write and has written
                 let c = &raw const CNT[17] as u32;
-                self.c32(c);
-                self.c32(c);
-                self.mem(0x29, 3, 0);
+                self.own(c);
+                self.own(c);
+                self.mem(0x29, 3, off(c));
                 self.get(E);
                 self.mem(0x29, 3, 8);
                 self.get(E);
@@ -1292,7 +1357,7 @@ impl Jit {
                 self.b(0x51);
                 self.b(0xad);
                 self.b(0x7c);
-                self.mem(0x37, 3, 0);
+                self.mem(0x37, 3, off(c));
             }
         }
         self.get(a);
@@ -1345,33 +1410,33 @@ impl Jit {
         self.cnt(6);
         let p0 = self.p;
         if kind == K_NZ {
-            self.c32(at);
+            self.own(at);
             self.get(NZ);
-            self.mem(0x36, 2, 4);
-            self.c32(at);
+            self.mem(0x36, 2, off(at) + 4);
+            self.own(at);
             self.c32(0);
-            self.mem(0x36, 2, 0);
+            self.mem(0x36, 2, off(at));
         } else {
             for (i, l64, l32) in [(0, FA, GA), (1, FB, GB)] {
                 if i == 0 || kind != K_LOGIC {
-                    self.c32(at);
+                    self.own(at);
                     self.get(if sf { l64 } else { l32 });
-                    self.mem(if sf { 0x37 } else { 0x36 }, 2, 8 + 8 * i);
+                    self.mem(if sf { 0x37 } else { 0x36 }, 2, off(at) + 8 + 8 * i);
                 }
             }
             if let Some(imm) = imm {
-                self.c32(at);
+                self.own(at);
                 self.c32(imm);
-                self.mem(0x36, 2, 4);
+                self.mem(0x36, 2, off(at) + 4);
             }
-            self.c32(at);
+            self.own(at);
             self.c32(kind as u32 * 2 - !sf as u32);
             if imm.is_some() {
                 self.c32(0);
                 self.get(CC);
                 self.b(0x1b);
             }
-            self.mem(0x36, 2, 0);
+            self.mem(0x36, 2, off(at));
         }
         sized(4, p0, self.p);
         if self.extra == 0 {
@@ -2700,9 +2765,9 @@ impl Jit {
                             self.b(0x45);
                             self.bail_if();
                         }
-                        self.c32(excl_at);
+                        self.own(excl_at);
                         self.get(T0);
-                        self.mem(0x37, 3, 0);
+                        self.mem(0x37, 3, off(excl_at));
                     }
                     if cfg!(feature = "smp") {
                         if !excl && size != 0 {
@@ -2719,9 +2784,10 @@ impl Jit {
                         self.amem([0x14, 0x15, 0x16, 0x11][size as usize], size);
                         self.set(T1);
                         if excl {
-                            self.c32(&raw const crate::interp::EXCL_VAL as u32);
+                            let val = &raw const crate::interp::EXCL_VAL as u32;
+                            self.own(val);
                             self.get(T1);
-                            self.mem(0x37, 3, 0);
+                            self.mem(0x37, 3, off(val));
                         }
                         self.get(T1);
                         self.wz(rd, true);
@@ -2735,8 +2801,8 @@ impl Jit {
                 }
                 if excl {
                     // the mark without the top byte
-                    self.c32(excl_at);
-                    self.mem(0x29, 3, 0);
+                    self.own(excl_at);
+                    self.mem(0x29, 3, off(excl_at));
                     self.get(T0);
                     self.b(0x85);
                     self.c64(8);
@@ -2756,12 +2822,12 @@ impl Jit {
                 self.get(H);
                 if cfg!(feature = "smp") && excl {
                     let val = &raw const crate::interp::EXCL_VAL as u32;
-                    self.c32(val);
-                    self.mem(0x29, 3, 0);
+                    self.own(val);
+                    self.mem(0x29, 3, off(val));
                     self.rz(rd, true);
                     self.amem([0x4c, 0x4d, 0x4e, 0x49][size as usize], size);
-                    self.c32(val);
-                    self.mem(0x29, 3, 0);
+                    self.own(val);
+                    self.mem(0x29, 3, off(val));
                     self.b(0x52);
                 } else {
                     self.rz(rd, true);
@@ -2780,9 +2846,9 @@ impl Jit {
                     self.c32(1);
                     self.set(I0);
                     self.end();
-                    self.c32(excl_at);
+                    self.own(excl_at);
                     self.c64(!0);
-                    self.mem(0x37, 3, 0);
+                    self.mem(0x37, 3, off(excl_at));
                     self.get(I0);
                     self.wz(rm, false);
                 }
@@ -4257,8 +4323,8 @@ impl Jit {
             self.b(0x71);
             self.set(L_IDX);
             if self.lmap[TLB as usize] != 0 {
-                self.c32(TLB_AT);
-                self.mem(0x28, 2, 0);
+                self.own(TLB_AT);
+                self.mem(0x28, 2, off(TLB_AT));
                 self.set(TLB);
             }
         }
@@ -4406,24 +4472,24 @@ impl Jit {
             return;
         }
         let a = &raw const CNT[i] as u32;
-        self.c32(a);
-        self.c32(a);
-        self.mem(0x29, 3, 0);
+        self.own(a);
+        self.own(a);
+        self.mem(0x29, 3, off(a));
         self.c64(1);
         self.b(0x7c);
-        self.mem(0x37, 3, 0);
+        self.mem(0x37, 3, off(a));
     }
     unsafe fn dbg(&mut self, i: usize) {
         if !cfg!(feature = "dbg") {
             return;
         }
         let a = &raw const DBG[i] as u32;
-        self.c32(a);
-        self.c32(a);
-        self.mem(0x28, 2, 0);
+        self.own(a);
+        self.own(a);
+        self.mem(0x28, 2, off(a));
         self.c32(1);
         self.b(0x6a);
-        self.mem(0x36, 2, 0);
+        self.mem(0x36, 2, off(a));
     }
     /// back to the interpreter (`enter`), with the pc stored
     unsafe fn to_cpu(&mut self) {
@@ -4446,10 +4512,16 @@ impl Jit {
         self.get(SITE);
         self.c32((NCELLS - 1) * 16);
         self.b(0x71);
+        let mut cells = self.cells;
+        if cfg!(feature = "smp") {
+            self.get(0);
+            self.b(0x6a);
+            cells -= BASE;
+        }
         self.tee(E);
-        self.mem(0x29, 3, self.cells);
-        self.c32(XGEN_AT);
-        self.mem(0x29, 3, 0);
+        self.mem(0x29, 3, cells);
+        self.own(XGEN_AT);
+        self.mem(0x29, 3, off(XGEN_AT));
         self.b(0x85);
         self.get(NPC);
         self.b(0x52);
@@ -4460,7 +4532,7 @@ impl Jit {
         self.mem(0x37, 3, 256);
         self.regs();
         self.get(E);
-        self.c32(self.cells);
+        self.c32(cells);
         self.b(0x6a);
         self.c32(0);
         self.cpu_call(find_helper);
@@ -4477,7 +4549,7 @@ impl Jit {
             self.b(0x6a);
         }
         self.get(E);
-        self.mem(0x28, 2, self.cells + 8);
+        self.mem(0x28, 2, cells + 8);
     }
     /// The code behind the exits: what `turns` does between two modules. A jump of
     /// the program calls the module of its target as a tail call, a call calls it, and a
@@ -4817,9 +4889,45 @@ pub unsafe fn init() {
     }
 }
 
+/// The table has a new module of the page: the entries of the one before are gone, and the ones of
+/// this one, a bit for each instruction, lead into it. `fp` is PAGE_FP or 0.
+pub unsafe fn entries(slot: usize, starts: &[u32; 32], fp: u32) {
+    let (pm, ops) = (pages::meta(slot), pages::ops(slot));
+    for i in 0..1024 {
+        if starts[i >> 5] >> (i & 31) & 1 != 0 {
+            (*ops.add(i)).kind = hot::k::Jit;
+        } else if (*ops.add(i)).kind == hot::k::Jit {
+            *(ops.add(i) as *mut u64) = hot::prepare(*(((*pm).key - 1) as *const u32).add(i), i as u32);
+        }
+    }
+    if fp != 0 && (*pm).flags & (PAGE_FP | pages::PAGE_JIT) == pages::PAGE_JIT {
+        // the cells that lead here did not look at FPCR
+        mmu::renew();
+    }
+    (*pm).flags = (*pm).flags & !PAGE_FP | pages::PAGE_SEEN | pages::PAGE_JIT | fp;
+    hot::join(ops, 0, 1024);
+}
+
+/// With several CPUs: what a module has as constants of the CPU that made it. It fits the others
+/// if this is the same number there.
+#[cfg(feature = "smp")]
+pub unsafe fn signature() -> u32 {
+    let own = [&raw const crate::interp::EXCL as u32, &raw const crate::interp::EXCL_VAL as u32, &raw const CNT as u32, &raw const DBG as u32];
+    let calls = [inline_helper, find_helper, flags_helper, sha3_helper, sha2_helper, aes_helper, crypto_helper];
+    own.into_iter()
+        .map(|a| a - BASE)
+        .chain(calls.into_iter().map(|f: extern "C" fn(*mut crate::Regs, u32, i32) -> i32| f as *const () as usize as u32))
+        .chain([FUSED, CHAIN as u32, 1])
+        .fold(0x811c_9dc5, |h, v| (h ^ v).wrapping_mul(0x0100_0193))
+}
+
 /// Compiles the page of a slot: the blocks of instructions that ran.
 pub unsafe fn compile(slot: usize) {
     let pm = pages::meta(slot);
+    #[cfg(feature = "smp")]
+    let changes = crate::share::changes_of((*pm).key - 1);
+    #[cfg(feature = "smp")]
+    crate::share::learn(slot);
     let ops = pages::ops(slot);
     let ent = pages::entries(slot);
     let mut j = Jit::new((*pm).key - 1);
@@ -4968,7 +5076,7 @@ pub unsafe fn compile(slot: usize) {
     if let Some(m) = map {
         // the number of the block comes out of the map: a table of n entries
         SIZE[11] += n as u32;
-        j.mem(0x2d, 0, BLOCK_MAPS + m as u32 * 1024);
+        j.mem(0x2d, 0, MAPS_AT + m as u32 * 1024);
         j.b(0x0e);
         j.u(n as u32);
         let mut k = 0;
@@ -5130,30 +5238,26 @@ pub unsafe fn compile(slot: usize) {
     SIZE[8] += len;
     SIZE[9] += (0..1024).filter(|&i| ok[i]).count() as u32;
     SIZE[10] += n as u32;
-    // the old entries are gone, the new ones lead into the module
-    for i in 0..1024 {
-        if (*ops.add(i)).kind == hot::k::Jit {
-            *(ops.add(i) as *mut u64) = hot::prepare(j.word(i), i as u32);
-        }
-    }
     if crate::jit(start, len, SLOT_BASE + slot as u32) == 0 {
         (*pm).limit = u32::MAX;
         return;
     }
-    MODULES += 1;
-    MODULE_BYTES += len;
-    MAP_OF[slot] = map.map_or(0, |m| m as u16 + 1);
-    if j.fp && (*pm).flags & (PAGE_FP | pages::PAGE_JIT) == pages::PAGE_JIT {
-        // the cells that lead here did not look at FPCR
-        mmu::renew();
+    MODULES[0] += 1;
+    MODULES[1] += len;
+    let bits = |f: &dyn Fn(usize) -> bool| {
+        let mut b = [0u32; 32];
+        (0..1024).filter(|&i| f(i)).for_each(|i| b[i >> 5] |= 1 << (i & 31));
+        b
+    };
+    let starts = bits(&|i| j.leader[i] == 2);
+    let fp = if j.fp { PAGE_FP } else { 0 };
+    #[cfg(not(feature = "smp"))]
+    {
+        MAP_OF[slot] = map.map_or(0, |m| m as u16 + 1);
     }
-    (*pm).flags = (*pm).flags & !PAGE_FP | pages::PAGE_JIT | if j.fp { PAGE_FP } else { 0 };
-    for i in 0..1024 {
-        if j.leader[i] == 2 {
-            (*ops.add(i)).kind = hot::k::Jit;
-        }
-    }
-    hot::join(ops, 0, 1024);
+    #[cfg(feature = "smp")]
+    crate::share::publish(slot, changes, start, len, map, fp, &starts, &bits(&|i| dec[i]));
+    entries(slot, &starts, fp);
 }
 
 /// Runs the module of a page from an instruction on that is one of its entries. Modules go on in

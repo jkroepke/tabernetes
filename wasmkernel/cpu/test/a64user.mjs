@@ -18,9 +18,11 @@ const PROT = { R: 1, W: 2, X: 4 };
 const E = { NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, INVAL: 22, NOTTY: 25, NOSYS: 38, SPIPE: 29, AGAIN: 11, CHILD: 10, NOTDIR: 20 };
 
 export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
-  // the decoded instructions come behind the memory of the programs
-  const pages = (memBytes + TABLES) >>> 16;
-  const memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
+  // the decoded instructions come behind the memory of the programs, and in the build for several
+  // CPUs (A64_SMP=1) the modules that they share
+  const smp = !!process.env.A64_SMP;
+  const pages = (memBytes + TABLES * (smp ? 2 : 1)) >>> 16;
+  const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: smp });
   // wasmPath: a file name (Node.js) or the bytes
   const module = await WebAssembly.compile(typeof wasmPath === "string" ? (await import("node:fs")).readFileSync(wasmPath) : wasmPath);
   // the probes at a64_init may fail
@@ -36,6 +38,7 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   const instance = await WebAssembly.instantiate(module, imports);
   jit.table = instance.exports.__indirect_function_table;
   instance.exports.a64_tables(memBytes);
+  instance.exports.a64_shared?.(memBytes + TABLES);
   cpu.u8 = new Uint8Array(memory.buffer);
   cpu.u32 = new Uint32Array(memory.buffer);
   cpu.dv = new DataView(memory.buffer);

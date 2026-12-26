@@ -113,7 +113,8 @@ pub unsafe fn mrs(r: *mut Regs, insn: u32, nzcv: u32) -> Option<u64> {
         (3, 3, 14, 0, 0) => 1_000_000_000,
         (3, 3, 14, 0, 1) | (3, 3, 14, 0, 2) => {
             crate::jit::CNT[14] += 1024;
-            (now() * 1e6) as u64
+            // as wasm_clock_ns() of the kernel
+            (now() * 1e6 + 0.5) as u64
         }
         (3, 3, 0, 0, 1) => CTR_EL0,
         (3, 3, 0, 0, 7) => DCZID_EL0,

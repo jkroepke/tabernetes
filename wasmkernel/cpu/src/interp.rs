@@ -905,6 +905,8 @@ pub unsafe fn crc32_regs(r: *mut Regs, insn: u32) -> bool {
 }
 
 pub unsafe fn code_changed(start: u32, end: u32) {
+    #[cfg(feature = "smp")]
+    crate::share::changed(start, end);
     pages::changed(start, end);
     #[cfg(feature = "smp")]
     crate::smp::broadcast(crate::smp::CODE, 0, start as u64, end as u64);
@@ -2148,6 +2150,17 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
 /// that the module has only what runs again.
 unsafe fn compile_hot(slot: usize, pc: u64) {
     let pm = pages::meta(slot);
+    let mark = || {
+        let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
+        if (*e).tag == pc & !0xfff {
+            (*e).marks = pages::marks(slot);
+        }
+    };
+    #[cfg(feature = "smp")]
+    if (*pm).hot >= crate::share::TAKE && (*pm).key != 0 && !jit::FORCE && crate::share::take(slot) {
+        mark();
+        return;
+    }
     // (key 0: a module needed a slot since the page ran, and `pages` took this one)
     if (*pm).hot < (*pm).limit || (*pm).key == 0 {
         return;
@@ -2157,10 +2170,7 @@ unsafe fn compile_hot(slot: usize, pc: u64) {
         (*pm).hot = (*pm).limit;
         (*pm).limit = (*pm).limit.saturating_mul(2);
         pages::forget(slot);
-        let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
-        if (*e).tag == pc & !0xfff {
-            (*e).marks = pages::marks(slot);
-        }
+        mark();
     } else {
         jit::COMPILE_VA = pc & !0xfff;
         jit::compile(slot);

@@ -12,8 +12,11 @@ const SNAP_PAGE = 4096;
 const IRQ_CONSOLE = 1;
 const CPU_END = 0x01000000;  // A64_CPU_END of a64_cpu.h
 const CPU_TABLES = 512;      // A64_CPU_TABLES of a64_cpu.h, in pages
+const CPU_CTL = 0xfd0000;    // SMP_AREA of cpu/src/layout.rs
 // ms that a busy kernel keeps what its devices put off (defer)
 const LATER = 0.2;
+// ms that CPU 0 of several sleeps between two turns of the event loop, for a timer that is due soon
+const NAP = 0.2;
 
 class Exit extends Error {
   constructor(how) { super("exit " + how); this.how = how; }
@@ -39,20 +42,19 @@ const DEAD = { dead: true };
  *   (system call 244); that kernel ends then (done resolves with "snapshot")
  * @param {object} [o.snapshot] start from it instead of a boot: the system call returns 1.
  *   It fits the vmlinux and the memory size that made it; cmdline and initrd are in it.
- * @param {object} [o.smp] user code on more CPUs: a shared memory (the page must be cross-origin
- *   isolated) and a kernel with CONFIG_WASM_USER_CPUS or CONFIG_SMP
- * @param {Array<BufferSource | WebAssembly.Module>} o.smp.cpus a64-cpu-smp1.wasm and up; o.cpu is a64-cpu-smp0.wasm
- * @param {() => Worker} o.smp.worker makes a worker that runs cpuworker.mjs
- * @param {BufferSource | WebAssembly.Module} [o.smp.kernel] vmlinux.wasm without its data: the kernel itself
- *   runs on these CPUs (CONFIG_SMP); the worker runs kernelworker.mjs then
+ * @param {object} [o.smp] more CPUs, for a kernel with CONFIG_SMP: the memory is a shared one, so the
+ *   page (or its frame) must be cross-origin isolated
+ * @param {Array<BufferSource | WebAssembly.Module>} o.smp.cpus the module of the CPU for each of them
+ *   (a64-cpu-smp1.wasm and up); o.cpu is a64-cpu-smp0.wasm then
+ * @param {() => Worker} o.smp.worker makes a worker that runs kernelworker.mjs
  * @param {Array<Function>} [o.devices] each is called with {memory, raise(irq), defer(fn)} and
  *   returns the imports of its driver (module "host"); see tabfs.mjs, net.mjs, podline.mjs. defer:
  *   fn runs when the kernel gives the thread away next, at the latest a moment later
  */
 export async function boot(o) {
-  // Behind the RAM of the kernel: the decoded instructions of each CPU. Only what a CPU uses of
-  // them takes memory.
-  const tables = CPU_TABLES * (1 + (o.smp?.cpus.length ?? 0));
+  // Behind the RAM of the kernel: the decoded instructions of each CPU, and the compiled code that
+  // several CPUs share. Only what a CPU uses of them takes memory.
+  const cpus = 1 + (o.smp?.cpus.length ?? 0), tables = CPU_TABLES * (cpus + (o.smp ? 1 : 0));
   let ramPages = Math.min(Math.ceil(Math.max(o.memory, o.reserve ?? 0) / PAGE), 65536 - tables), memory;
   while (!memory) {
     try {
@@ -60,7 +62,7 @@ export async function boot(o) {
     } catch (e) {
       // Windows counts a memory in full at once, and may not have that much left
       if (!(e instanceof RangeError) || ramPages * PAGE <= MIN_RAM) throw e;
-      ramPages = Math.ceil(ramPages / 2);
+      ramPages = Math.ceil(ramPages * 3 / 4);
     }
   }
   const ramEnd = ramPages * PAGE, tablesOf = (n) => ramEnd + n * CPU_TABLES * PAGE;
@@ -117,6 +119,7 @@ export async function boot(o) {
     jit.table = cpu.__indirect_function_table;
     if (!cpu.a64_tables) throw new Error("a64-cpu.wasm is of an older version than the page (from the cache of the browser?)");
     cpu.a64_tables(tablesOf(0));
+    cpu.a64_shared?.(tablesOf(cpus));
   }
   else {
     // enough for a boot up to the first user program
@@ -130,22 +133,6 @@ export async function boot(o) {
   if (o.jit === false) cpu.a64_jit_config?.(0, 0);
   if (o.jitThreshold) cpu.a64_jit_config?.(1, o.jitThreshold);
   for (const [key, value] of o.jitConfig ?? []) cpu.a64_jit_config?.(key, value);
-
-  // --- the other CPUs: each in a worker, waiting for jobs of the kernel ---
-  const cpuWorkers = [];
-  if (o.smp && !o.smp.kernel) {
-    await Promise.all(o.smp.cpus.map(async (m, i) => {
-      const w = o.smp.worker();
-      cpuWorkers.push(w);
-      const ready = new Promise((resolve, reject) => {
-        const on = (d) => { if (d.ready) resolve(); else reject(new Error(d.error)); };
-        if (w.on) { w.on("message", (d) => { on(d); w.unref(); }); w.on("error", reject); }
-        else { w.onmessage = (e) => on(e.data); w.onerror = reject; }
-      });
-      w.postMessage({ memory, module: await compile(m), cpu: i + 1, tables: tablesOf(i + 1), jit: o.jit, jitThreshold: o.jitThreshold, clock: performance.timeOrigin - clockOffset });
-      await ready;
-    }));
-  }
 
   // --- tasks: one stack of the engine per task ---
   const parked = new Map();  // task -> resolve of its switch_to
@@ -169,14 +156,13 @@ export async function boot(o) {
   channel.port1.unref?.();
   const nextTurn = () => new Promise((resolve) => { turn = resolve; channel.port1.ref?.(); channel.port2.postMessage(0); });
 
-  // CPU 0 waits in the event loop: a job that is done wakes it
-  const i32 = new Int32Array(memory.buffer), DONE = (CPU_END - 0x10000 + 0xff4) >> 2;
-  const busyCpus = () => cpuWorkers.some((_, i) => i32[((i + 2) * CPU_END - 0x10000 + 4) >> 2] === 1);
+  // CPU 0 waits in the event loop: another CPU wakes it with an interrupt, or with a call of a device
+  const i32 = new Int32Array(memory.buffer);
   let watching = false;
   const watch = () => {
     if (watching) return;
-    const w = Atomics.waitAsync(i32, o.smp.kernel ? irqPending >> 2 : DONE, 0);
-    const go = () => { watching = false; if (o.smp.kernel) host.serve(); if (wake) { const f = wake; wake = null; f(); } };
+    const w = Atomics.waitAsync(i32, irqPending >> 2, 0);
+    const go = () => { watching = false; host.serve(); if (wake) { const f = wake; wake = null; f(); } };
     if (!w.async) { queueMicrotask(go); return; }
     watching = true;
     void w.value.then(go);
@@ -240,21 +226,18 @@ export async function boot(o) {
       stats.idles++;
       if (halted) return never();
       if (later.length) runLater();
-      if (o.smp?.kernel) {
-        if (o.smp.spin) Atomics.wait(i32, irqPending >> 2, 0, Math.min(o.smp.spin, ms < 0 ? 1e9 : ms));
+      if (o.smp) {
         host.serve();
         if (Atomics.load(i32, irqPending >> 2)) return undefined;
         watch();
         // a call that came before the wait
         host.serve();
       }
-      else if (o.smp && busyCpus()) {
-        // a job often ends soon: a short wait is cheaper than a turn of the event loop
-        if (o.smp.spin && Atomics.wait(i32, DONE, 0, Math.min(o.smp.spin, ms < 0 ? 1e9 : ms)) !== "timed-out") return undefined;
-        watch();
-      }
       // short waits: one turn of the event loop, timers of the host are too coarse
-      if (ms >= 0 && ms < 2) return nextTurn();
+      if (ms >= 0 && ms < 2) {
+        if (o.smp) Atomics.wait(i32, irqPending >> 2, 0, Math.min(ms, NAP));
+        return nextTurn();
+      }
       return new Promise((resolve) => {
         let timer;
         wake = () => { clearTimeout(timer); resolve(); };
@@ -283,16 +266,28 @@ export async function boot(o) {
     }
   }
 
-  // --- the other CPUs of a kernel with CONFIG_SMP ---
-  const calls = o.smp?.kernel ? new SharedArrayBuffer(4096) : undefined;
-  let callFlag = 0;
+  // --- the other CPUs: each is one more instance of the kernel, in a worker (kernelworker.mjs) ---
+  const cpuWorkers = [];
   const importNames = WebAssembly.Module.imports(kernelModule).filter((i) => i.module === "host").map((i) => i.name);
-  if (o.smp?.kernel) {
-    host.cpu_start = (n) => { const box = new Int32Array(calls, n * 256, 4); Atomics.store(box, 3, 1); Atomics.notify(box, 3); };
+  let callFlag = 0, boxes;
+  if (o.smp) {
+    boxes = new SharedArrayBuffer(4096);
+    // The worker goes on, and first asks for the time until it knows how far its clock is off.
+    host.cpu_start = (n) => {
+      const box = new Int32Array(boxes, n * 256, 4), answer = new Float64Array(boxes, n * 256 + 16, 1);
+      Atomics.store(box, 3, 1);
+      Atomics.notify(box, 3);
+      for (let ask; (ask = Atomics.load(box, 3)) !== 4;) {
+        if (ask !== 2) continue;
+        answer[0] = performance.now();
+        Atomics.store(box, 3, 3);
+      }
+    };
+    // the calls of devices, for which the others wait
     host.serve = () => {
       if (!Atomics.exchange(i32, callFlag, 0)) return;
       for (let n = 1; n <= o.smp.cpus.length; n++) {
-        const box = new Int32Array(calls, n * 256, 4), args = new Float64Array(calls, n * 256 + 16, 16);
+        const box = new Int32Array(boxes, n * 256, 4), args = new Float64Array(boxes, n * 256 + 16, 16);
         if (Atomics.load(box, 0) !== 1) continue;
         stats.calls = (stats.calls ?? 0) + 1;
         const types = box[2], a = Array.from(args.subarray(0, types & 255), (v, i) => types >> (8 + i) & 1 ? BigInt(v) : v);
@@ -303,7 +298,6 @@ export async function boot(o) {
         Atomics.notify(box, 0);
       }
     };
-    const kernel = await compile(o.smp.kernel);
     await Promise.all(o.smp.cpus.map(async (m, i) => {
       const w = o.smp.worker();
       cpuWorkers.push(w);
@@ -314,17 +308,28 @@ export async function boot(o) {
           else { reject(new Error(d.error)); died?.(new Error(`CPU ${i + 1}: ${d.error}`)); }
         };
         if (w.on) { w.on("message", (d) => { on(d); w.unref(); }); w.on("error", reject); }
-        else { w.onmessage = (e) => on(e.data); w.onerror = reject; }
+        else { w.onmessage = (e) => on(e.data); w.onerror = () => reject(new Error(`the worker of CPU ${i + 1} failed`)); }
       });
-      w.postMessage({ memory, cpuModule: await compile(m), kernelModule: kernel, cpu: i + 1, tables: tablesOf(i + 1), calls, imports: importNames, info0: cpu.a64_info(), jit: o.jit, clock: performance.timeOrigin - clockOffset });
+      w.postMessage({ memory, cpuModule: await compile(m), kernelModule, cpu: i + 1, tables: tablesOf(i + 1), shared: tablesOf(cpus), boxes, imports: importNames, info0: cpu.a64_info(), jit: o.jit, clockOffset });
       await ready;
     }));
   }
 
+  // The data of a kernel with CONFIG_SMP is not in segments, which every instance would write
+  // (smp.mjs): [address u32, length u32, bytes] of each.
+  for (const data of WebAssembly.Module.customSections(kernelModule, "data")) {
+    const v = new DataView(data);
+    for (let at = 0; at < data.byteLength;) {
+      const to = v.getUint32(at, true), len = v.getUint32(at + 4, true);
+      u8.set(new Uint8Array(data, at + 8, len), to);
+      at += 8 + len;
+    }
+  }
   const k = (await WebAssembly.instantiate(kernelModule, { env: { memory }, host, cpu })).exports;
   // exported addresses are i64 globals of the wasm64 kernel
   irqPending = Number(k.wasm_irq_pending.value);
-  if (o.smp?.kernel) { callFlag = Number(k.wasm_host_calls.value) >> 2; k.wasm_cpu0(); }
+  if (k.wasm_host_calls) callFlag = Number(k.wasm_host_calls.value) >> 2;
+  k.wasm_cpu0?.();
   taskEntry = WebAssembly.promising(k.wasm_task_entry);
 
   const done = new Promise((resolve, reject) => {
@@ -351,13 +356,15 @@ export async function boot(o) {
     },
     /** console input */
     input(bytes) { input.push(bytes); raise(IRQ_CONSOLE); },
-    /** the other CPUs: jobs, ms in them, instructions; how often each CPU waited for a flush of another one */
+    /** each CPU of o.smp: millions of instructions, the ones of them in compiled code, the modules
+     * that it made and their bytes, the ones that it took from another CPU, how often it waited
+     * for a flush of another CPU, and the turns of that loop (Ctl in cpu/src/smp.rs), and how often it slept */
     cpuStats() {
-      const at = (cpu, off) => u32[(cpu * CPU_END + 0xff0000 + off) >> 2];
-      return [0, ...cpuWorkers.map((_, i) => i + 1)].map((c) => ({
-        cpu: c, jobs: at(c, 0xf00), ms: Math.round(at(c, 0xf04) / 1000),
-        minstr: Math.round(Number(new BigUint64Array(memory.buffer, at(c, 32) + 32, 1)[0]) / 1e6), waits: at(c, 56), spins: at(c, 60),
-      }));
+      return [0, ...cpuWorkers.map((_, i) => i + 1)].map((c) => {
+        const [, info, modules, ran, waits, spins, taken] = u32.subarray((c * CPU_END + CPU_CTL) >> 2);
+        const millions = (at) => Math.round(Number(new BigUint64Array(memory.buffer, at, 1)[0]) / 1e6);
+        return { cpu: c, minstr: millions(info + 32), compiled: millions(ran), modules: u32[modules >> 2], moduleBytes: u32[(modules >> 2) + 1], taken, waits, spins, idles: c ? new Int32Array(boxes, c * 256 + 144, 1)[0] : stats.idles };
+      });
     },
     /** instructions of user code that ran */
     get icount() { return cpu.a64_info ? Number(new BigUint64Array(memory.buffer, cpu.a64_info() + 32, 1)[0]) : 0; },
@@ -376,7 +383,7 @@ export async function boot(o) {
   // The initramfs goes behind the kernel image, and behind that the command line, which the kernel
   // copies: nothing is at the end of the RAM, which most machines never use.
   const ram = o.memory < ramEnd ? ` ram=${o.memory}` : "";
-  const enc = new TextEncoder().encode(o.cmdline + ram + (o.smp?.kernel ? ` wasm.cpus=${o.smp.cpus.length + 1}` : "") + "\0");
+  const enc = new TextEncoder().encode(o.cmdline + ram + (k.wasm_cpu0 ? ` wasm.cpus=${cpus}` : "") + "\0");
   const initrd = o.initrd ?? new Uint8Array(0), initrdAt = Math.ceil(Number(k.__heap_base.value) / 4096) * 4096;
   const cmdlineAt = initrdAt + Math.ceil(initrd.length / 4096) * 4096;
   u8.set(initrd, initrdAt);

@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: MIT
-// The modules of a kernel with more CPUs for user code (Node.js): CPUS=2 of app.mjs and k1/k3 tests.
+// The modules of a machine with several CPUs, in Node.js: CPUS=2 of app.mjs and of the tests.
+// This file is also the script of the workers of its CPUs.
 import fs from "node:fs";
-import path from "node:path";
-import { Worker } from "node:worker_threads";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { run } from "../host/kernelworker.mjs";
 
-export async function smpKernel(dist, cpus, spin = 0) {
-  const mod = (f) => WebAssembly.compile(fs.readFileSync(path.join(dist, f)));
-  const kernel = fs.existsSync(path.join(dist, "vmlinux-nodata.wasm")) ? await mod("vmlinux-nodata.wasm") : undefined;
-  return {
-    cpu: await mod("a64-cpu-smp0.wasm"),
-    vmlinux: await mod("vmlinux.wasm"),
-    smp: {
-      spin,
-      kernel,
-      cpus: await Promise.all(Array.from({ length: cpus - 1 }, (_, i) => mod(`a64-cpu-smp${i + 1}.wasm`))),
-      worker: () => new Worker(new URL(kernel ? "../host/kernelworker.mjs" : "../host/cpuworker.mjs", import.meta.url)),
-    },
-  };
+const SCRIPT = "a CPU of smp.mjs";
+if (!isMainThread && workerData === SCRIPT) {
+  const post = (m) => parentPort.postMessage(m);
+  parentPort.once("message", (d) => run(d, post).catch((e) => post({ error: String(e?.stack ?? e) })));
+}
+
+/** The kernel with CONFIG_SMP and its CPUs, from the file that smp.mjs of the build made. */
+export async function smpKernel(file, cpus) {
+  const vmlinux = await WebAssembly.compile(fs.readFileSync(file));
+  const all = await Promise.all(Array.from({ length: cpus }, (_, n) => WebAssembly.compile(WebAssembly.Module.customSections(vmlinux, `cpu${n}`)[0])));
+  return { vmlinux, cpu: all[0], smp: { cpus: all.slice(1), worker: () => new Worker(new URL(import.meta.url), { workerData: SCRIPT }) } };
 }

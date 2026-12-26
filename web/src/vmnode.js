@@ -15,6 +15,7 @@ import { vmAPI } from "./vm.js";
 // needs extended attributes, and tabfs has none), the preloaded images of
 // kube-proxy, flannel and CoreDNS among them.
 const MEMORY = 3000 * 2 ** 20;
+const CPUS = 4;
 const KUBELET = 10250;
 
 // nodeVM starts a node. info: name and ip of prepareJoin, token: for the
@@ -55,7 +56,7 @@ export function nodeVM({ vm, image, registry, info, token, onChannel, log, pulle
 
   const handle = vmAPI({ ...vm, registry, node: true }).start({
     node: true, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(mirrorsOf(registry)).map(([domain, m]) => [domain, mirrorEndpoint(m)])),
-    hostname: info.name, ip: info.ip, gateway: "10.0.0.1", memory: MEMORY,
+    hostname: info.name, ip: info.ip, gateway: "10.0.0.1", memory: MEMORY, cpus: Number(globalThis.tabernetesNodeCPUs ?? CPUS),
     resolvConf: "nameserver 10.0.0.1\n",
     hosts: `127.0.0.1\tlocalhost\n${info.ip}\t${info.name}\n`,
     containers: [{ name: "node", image, args: [token], console: true, pullPolicy: "IfNotPresent" }],

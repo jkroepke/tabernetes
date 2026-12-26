@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Several CPUs in one shared memory (feature `smp`): each is an instance of this module in a
-//! worker of its own, linked for its own 16 MiB (build-smp.sh). CPU 0 runs beside the kernel,
-//! the others run one job at a time for it.
+//! worker of its own, beside an instance of the kernel, and linked for its own 16 MiB
+//! (build-smp.sh).
 //!
 //! What a CPU caches (translations, decoded and compiled code) must go in all of them before
 //! the kernel or a program goes on: `broadcast` puts a request into the queue of each CPU that
@@ -25,36 +25,43 @@ pub struct Req {
     b: u64,
     c: u64,
 }
+/// What the others ask of a CPU. There are two of them, because a CPU that runs no user code does
+/// not look at them, and more requests than fit cost it all that they are about: its
+/// translations, which many of them are about, or its compiled code.
+#[repr(C)]
+pub struct Queue {
+    lock: AtomicU32,
+    head: AtomicU32,
+    tail: AtomicU32,
+    /// it ran over
+    full: AtomicU32,
+    q: [Req; QLEN as usize],
+}
 
-/// at SMP_AREA of each CPU, known to the kernel and the host (include/a64_smp.h)
+/// at SMP_AREA of each CPU, the first line known to the host (cpuStats in host/kernel.mjs)
 #[repr(C)]
 pub struct Ctl {
     pub magic: AtomicU32,   // 0: 'a64c' once the CPU is there
-    pub state: AtomicU32,   // 4: 0 idle, 1 a job, 2 done
-    pub regs: u32,          // 8
-    pub pgd: u32,           // 12
-    pub asid: u32,          // 16
-    pub budget: u32,        // 20: instructions of the job
-    pub kick: AtomicU32,    // 24: the kernel wants the task back
-    pub event: u32,         // 28
-    pub info: u32,          // 32: a64_info()
-    pub running: AtomicU32, // 36: it runs user code (its caches are in use)
-    pub lock: AtomicU32,    // 40
-    pub head: AtomicU32,    // 44
-    pub tail: AtomicU32,    // 48
-    pub full: AtomicU32,    // 52: the queue ran over: drop everything
-    pub waits: AtomicU32,   // 56: how often this CPU waited for another one
-    pub spins: AtomicU32,   // 60
-    pub q: [Req; QLEN as usize],
+    pub info: u32,          // 4: a64_info()
+    pub modules: u32,       // 8: where the number of modules is, and behind it their bytes
+    pub ran: u32,           // 12: where the instructions that ran in modules are (u64)
+    pub waits: AtomicU32,   // 16: how often this CPU waited for another one
+    pub spins: AtomicU32,   // 20
+    pub taken: u32,         // 24: modules that another CPU made
+    pub running: AtomicU32, // 28: it runs user code (its caches are in use)
+    pub map: u32,           // 32: the map of blocks (+ 1) of the module that it makes now (share.rs)
+    pub queues: [Queue; 2],
 }
+const _: () = assert!(core::mem::size_of::<Ctl>() <= 0xff0);
 
 /// one bit per asid that has a TLB here
 const ASIDS: u32 = 0x1000;
-/// one bit per physical page (1 GiB) that has a slot here
-const PAGES: u32 = 0x4000;
+/// one bit per physical page that has a slot here
+const PAGES: u32 = 0x1_0000;
+const PAGES_SIZE: u32 = 0x2_0000;
 
 #[inline(always)]
-fn area(cpu: u32) -> u32 {
+pub fn area(cpu: u32) -> u32 {
     cpu * CPU_SIZE + (SMP_AREA - BASE)
 }
 #[inline(always)]
@@ -73,8 +80,10 @@ unsafe fn has(cpu: u32, map: u32, n: u32) -> bool {
 }
 
 pub unsafe fn init() {
-    core::ptr::write_bytes(SMP_AREA as *mut u8, 0, 0xc000);
+    core::ptr::write_bytes(SMP_AREA as *mut u8, 0, (CPU_END - SMP_AREA) as usize);
     me().info = &raw mut crate::INFO as u32;
+    me().modules = &raw const crate::jit::MODULES as u32;
+    me().ran = &raw const crate::jit::STAT[2] as u32;
     me().magic.store(MAGIC, SeqCst);
 }
 pub unsafe fn asid_loaded(asid: u32) {
@@ -86,15 +95,15 @@ pub unsafe fn asid_gone(asid: u32) {
     }
 }
 pub unsafe fn page_in(page: u32) {
-    let n = page >> 12 & 0x3ffff;
+    let n = page >> 12;
     word(ME, PAGES, n).fetch_or(1 << (n & 31), SeqCst);
 }
 pub unsafe fn page_out(page: u32) {
-    let n = page >> 12 & 0x3ffff;
+    let n = page >> 12;
     word(ME, PAGES, n).fetch_and(!(1 << (n & 31)), SeqCst);
 }
 pub unsafe fn no_pages() {
-    core::ptr::write_bytes((SMP_AREA + PAGES) as *mut u8, 0, 0x8000);
+    core::ptr::write_bytes((SMP_AREA + PAGES) as *mut u8, 0, PAGES_SIZE as usize);
 }
 
 pub const FLUSH_ALL: u32 = 1;
@@ -103,22 +112,34 @@ pub const FLUSH_RANGE: u32 = 3;
 pub const CODE: u32 = 4;
 pub const SYNC: u32 = 5;
 
-unsafe fn lock(c: &Ctl) {
-    while c.lock.swap(1, SeqCst) != 0 {}
+pub unsafe fn acquire(lock: &AtomicU32) {
+    while lock.swap(1, SeqCst) != 0 {
+        while lock.load(SeqCst) != 0 {}
+    }
+}
+/// what the CPU shows, once it is there
+pub unsafe fn there(cpu: u32) -> Option<&'static Ctl> {
+    Some(ctl(cpu)).filter(|c| c.magic.load(SeqCst) == MAGIC)
 }
 
 /// Does what the others asked for.
 pub unsafe fn serve() {
-    let c = me();
-    if c.head.load(SeqCst) == c.tail.load(SeqCst) {
-        return;
+    for q in &me().queues {
+        if q.head.load(SeqCst) != q.tail.load(SeqCst) {
+            answer(q);
+        }
     }
-    lock(c);
+}
+unsafe fn answer(c: &Queue) {
+    acquire(&c.lock);
     let head = c.head.load(SeqCst);
     let mut t = c.tail.load(SeqCst);
     if c.full.swap(0, SeqCst) != 0 {
-        crate::mmu::flush_all();
-        crate::pages::flush();
+        if c.q[0].kind == CODE {
+            crate::pages::flush();
+        } else {
+            crate::mmu::flush_all();
+        }
     } else {
         while t != head {
             let r = &c.q[(t % QLEN) as usize];
@@ -141,7 +162,7 @@ pub unsafe fn serve() {
 unsafe fn decoded(cpu: u32, start: u32, end: u32) -> bool {
     let mut page = start & !0xfff;
     while page < end {
-        if has(cpu, PAGES, page >> 12 & 0x3ffff) && crate::pages::ran_on(cpu * CPU_SIZE, page, start, end) {
+        if has(cpu, PAGES, page >> 12) && crate::pages::ran_on(cpu * CPU_SIZE, page, start, end) {
             return true;
         }
         page += 4096;
@@ -167,18 +188,20 @@ pub unsafe fn broadcast(kind: u32, a: u32, b: u64, d: u64) {
         if !needed {
             continue;
         }
-        lock(c);
-        let head = c.head.load(SeqCst);
-        if head.wrapping_sub(c.tail.load(SeqCst)) >= QLEN {
-            c.full.store(1, SeqCst);
+        let n = (kind == CODE) as usize;
+        let q = &c.queues[n];
+        acquire(&q.lock);
+        let mut head = q.head.load(SeqCst);
+        if head.wrapping_sub(q.tail.load(SeqCst)) >= QLEN {
+            // the queue does not grow: what waits is done with the rest
+            q.full.store(1, SeqCst);
         } else {
-            let q = (area(cpu) + core::mem::offset_of!(Ctl, q) as u32) as *mut Req;
-            *q.add((head % QLEN) as usize) = Req { kind, a, b, c: d };
+            let at = (area(cpu) + core::mem::offset_of!(Ctl, queues) as u32) as *mut Queue;
+            (*at.add(n)).q[(head % QLEN) as usize] = Req { kind, a, b, c: d };
+            head = head.wrapping_add(1);
+            q.head.store(head, SeqCst);
         }
-        // with `full` the queue does not grow: what waits is done with the rest
-        let head = if c.full.load(SeqCst) != 0 { head } else { head.wrapping_add(1) };
-        c.head.store(head, SeqCst);
-        c.lock.store(0, SeqCst);
+        q.lock.store(0, SeqCst);
         wait[cpu as usize] = head;
         if c.running.load(SeqCst) != 0 {
             any = true;
@@ -195,7 +218,8 @@ pub unsafe fn broadcast(kind: u32, a: u32, b: u64, d: u64) {
         if head == 0 {
             continue;
         }
-        while c.running.load(SeqCst) != 0 && head.wrapping_sub(c.tail.load(SeqCst)) as i32 > 0 {
+        let q = &c.queues[(kind == CODE) as usize];
+        while c.running.load(SeqCst) != 0 && head.wrapping_sub(q.tail.load(SeqCst)) as i32 > 0 {
             // the other one may wait for this CPU
             serve();
             me().spins.fetch_add(1, SeqCst);
@@ -218,24 +242,6 @@ pub unsafe fn run(r: *mut crate::Regs, budget: i32, step: bool) -> u32 {
     };
     me().running.store(0, SeqCst);
     ev
-}
-
-/// Runs the job of the kernel to its end.
-pub unsafe fn job() {
-    let c = me();
-    crate::mmu::set_space(c.pgd, c.asid);
-    let mut left = c.budget as i32;
-    let mut ev = crate::EV_BUDGET;
-    while left > 0 && c.kick.load(SeqCst) == 0 {
-        let before = crate::INFO.icount;
-        ev = crate::a64_run(c.regs as *mut crate::Regs, SLICE * 4, 0);
-        if ev != crate::EV_BUDGET {
-            break;
-        }
-        left -= (crate::INFO.icount - before) as i32;
-    }
-    c.event = ev;
-    c.state.store(2, SeqCst);
 }
 
 #[inline(always)]

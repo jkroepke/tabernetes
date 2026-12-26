@@ -59,27 +59,27 @@ export function workerError(e) {
   return e.filename ? `${e.message} (${e.filename.split("/").pop()}:${e.lineno}:${e.colno})` : e.message;
 }
 
-// podWorker makes the worker of a pod. It answers its messages about layer
-// workers (layerWorker in vmworker.js), and nobody else sees them: the
-// workers that unpack the layers of the image are workers of the tab too,
-// and end with the worker of the pod.
+// podWorker makes the worker of a pod. It answers its messages about helpers
+// (helper in vmworker.js), and nobody else sees them: the workers that unpack
+// the layers of the image and the ones of further CPUs are workers of the tab
+// too, and end with the worker of the pod.
 function podWorker(url) {
-  const worker = new Worker(url), layers = new Map();
+  const worker = new Worker(url), helpers = new Map();
   worker.addEventListener("message", (e) => {
     const m = e.data;
-    if (m.type === "layerWorker") {
-      const failed = () => worker.postMessage({ type: "layerFailed", id: m.id });
+    if (m.type === "helper") {
+      const failed = () => worker.postMessage({ type: "helperFailed", id: m.id });
       try {
-        const w = new Worker(url, { name: "layer" });
+        const w = new Worker(url, { name: m.role });
         w.onerror = (err) => { err.preventDefault(); failed(); };
-        layers.set(m.id, w);
-        w.postMessage({ type: "layers", port: m.port }, [m.port]);
+        helpers.set(m.id, w);
+        w.postMessage({ type: m.role, port: m.port }, [m.port]);
       } catch {
         failed();
       }
-    } else if (m.type === "layerEnd") {
-      layers.get(m.id)?.terminate();
-      layers.delete(m.id);
+    } else if (m.type === "helperEnd") {
+      helpers.get(m.id)?.terminate();
+      helpers.delete(m.id);
     } else {
       return;
     }
@@ -87,8 +87,8 @@ function podWorker(url) {
   });
   const terminate = worker.terminate.bind(worker);
   worker.terminate = () => {
-    for (const w of layers.values()) w.terminate();
-    layers.clear();
+    for (const w of helpers.values()) w.terminate();
+    helpers.clear();
     terminate();
   };
   return worker;

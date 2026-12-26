@@ -9,9 +9,18 @@ pub const CPU_SIZE: u32 = 0x0100_0000;
 pub const BASE: u32 = 0;
 #[cfg(feature = "smp")]
 pub const BASE: u32 = CPU_SIZE * ((env!("A64_CPU").as_bytes()[0] - b'0') as u32);
-/// the last 64 KiB: what the CPUs and the kernel share (smp.rs)
+/// the last 192 KiB: what a CPU shows the others (smp.rs)
 #[cfg(feature = "smp")]
-pub const SMP_AREA: u32 = BASE + 0x00ff_0000;
+pub const SMP_AREA: u32 = BASE + 0x00fd_0000;
+/// 4.5 MiB that a CPU has no use for: in the memory of CPU 0 they have what all of them share of
+/// their compiled code (share.rs)
+#[cfg(feature = "smp")]
+pub const SHARE: u32 = 0x0070_0000;
+#[cfg(feature = "smp")]
+pub const SHARE_END: u32 = 0x00b8_0000;
+/// the bytes of the modules that they share: the host has them behind the tables of the CPUs
+#[cfg(feature = "smp")]
+pub const SHARED_SIZE: u32 = 0x0200_0000;
 
 /// The registers of the running program (`Regs`), below the first static: `a64_run` copies
 /// them here and back, so that they have a fixed address.

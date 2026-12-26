@@ -5,7 +5,7 @@
 //   app.mjs <directory of pull.sh> [--mem MiB] [--http port[/path]] [--until regex] [--env K=V] [--user u]
 //           [--file path=host file] [--time s] [command args ...]     (default: entrypoint and cmd)
 //
-// WASMKERNEL_DIST, INIT as in pod-bench.mjs; JIT=0, JIT_THRESHOLD, JIT_CONFIG=key=value,... (a64_jit_config; 20=1 with JITSTAT=1: the modules count what they do); PROF=x.cpuprofile
+// WASMKERNEL_DIST, INIT as in pod-bench.mjs; CPUS=<n>: the kernel of a node (node/vmlinux.wasm) with that many CPUs; JIT=0, JIT_THRESHOLD, JIT_CONFIG=key=value,... (a64_jit_config; 20=1 with JITSTAT=1: the modules count what they do); PROF=x.cpuprofile
 import fs from "node:fs";
 import path from "node:path";
 import { loadImage, tabfsRoot } from "./image.mjs";
@@ -26,9 +26,11 @@ const wl = {
   env: [...(conf.Env ?? [PATH]), ...o.env], cwd: conf.WorkingDir || "/", user: o.user ?? conf.User,
 };
 const jitConfig = (env.JIT_CONFIG ?? "").split(",").filter(Boolean).map((x) => x.split("=").map(Number));
-const kernel = env.CPUS ? { ...await smpKernel(dist, Number(env.CPUS), Number(env.SPIN ?? 0)), jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0), jitConfig } : {
-  cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))),
-  vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))),
+const kernel = {
+  ...env.CPUS ? await smpKernel(path.join(dist, "node/vmlinux.wasm"), Number(env.CPUS)) : {
+    cpu: await WebAssembly.compile(fs.readFileSync(env.CPU ?? path.join(dist, "a64-cpu.wasm"))),
+    vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))),
+  },
   jit: env.JIT !== "0", jitThreshold: Number(env.JIT_THRESHOLD ?? 0), jitConfig,
 };
 const pc = podConfig(wl);
@@ -43,7 +45,7 @@ if (env.PROF) {
   await profiler.post("Profiler.setSamplingInterval", { interval: 500 });
   await profiler.post("Profiler.start");
 }
-const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), tabfs: root, memory: Number(o.mem) << 20, cmdline: env.CMDLINE });
+const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), tabfs: root, memory: Number(o.mem) * 2 ** 20, cmdline: env.CMDLINE });
 const t0 = performance.now();
 let main0 = 0;
 try { main0 = Number(fs.readFileSync(`/proc/self/task/${process.pid}/schedstat`, "utf8").split(" ")[0]) / 1e9; } catch {}
@@ -58,7 +60,7 @@ const end = async (why) => {
   try { main = Number(fs.readFileSync(`/proc/self/task/${process.pid}/schedstat`, "utf8").split(" ")[0]) / 1e9 - main0; } catch {}
   const pu = process.cpuUsage();
   console.log(`\n== ${why} after ${((performance.now() - t0) / 1000).toFixed(2)} s (CPU: main thread ${main.toFixed(2)} s, process ${((pu.user + pu.system) / 1e6).toFixed(2)} s), ${(pod.vm.icount / 1e6).toFixed(0)}M user instructions, ${s.modules} modules, ${s.switches} switches, tabfs ${pod.stats.tabfs.reads ?? 0} reads ${pod.stats.tabfs.stores ?? 0} stores ${pod.stats.tabfs.loads ?? 0} loads in ${(pod.stats.tabfs.ms ?? 0).toFixed(0)} ms`);
-  if (env.CPUS) for (const c of pod.vm.cpuStats()) console.log(`cpu ${c.cpu}: ${c.jobs} jobs, ${c.ms} ms, ${c.minstr}M instructions, waited for others ${c.waits} times (${c.spins} spins)`);
+  if (env.CPUS) for (const c of pod.vm.cpuStats()) console.log(`cpu ${c.cpu}: ${c.minstr}M instructions, ${c.minstr - c.compiled}M of them interpreted, ${c.modules} modules of ${(c.moduleBytes / 1e6).toFixed(1)} MB, ${c.taken} of another one, waited for others ${c.waits} times (${c.spins} spins), slept ${c.idles} times`);
   if (env.JITSTAT) {
     const st = (k) => pod.vm.cpu.a64_jit_stat(k) >>> 0;
     console.log(`jit: ${st(0)} modules, ${st(1)} bytes, ${st(3)} calls, ${st(4)} bails, ${(st(5) / 1024).toFixed(1)}M instr in modules, all pages dropped ${st(6)} times, cold pages ${st(7)} times, code changed in ${st(8)} pages, ${st(9)} dropped, ${st(10)} calls compiled as their target (${st(11)} functions of other pages)`);

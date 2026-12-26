@@ -115,7 +115,10 @@ pub unsafe fn flush() {
     core::ptr::write_bytes(PAGE_HT as *mut u16, 0, HT_SIZE);
     core::ptr::write_bytes(PAGE_META as *mut Page, 0, SLOTS);
     #[cfg(feature = "smp")]
-    crate::smp::no_pages();
+    {
+        crate::smp::no_pages();
+        (0..SLOTS).for_each(|s| crate::share::dropped(s));
+    }
     USED = 0;
     FREE_N = 0;
     EPOCH = EPOCH.wrapping_add(1);
@@ -234,10 +237,10 @@ unsafe fn get_slow(page: u32) -> usize {
     s
 }
 
-/// Another CPU (its memory starts at `base`) has decoded instructions of [start, end) in this
-/// page, or it cannot be told.
+/// What another CPU (its memory starts at `base`) has of a page: the flags, the operations, the
+/// targets of jumps. It may be changing it now.
 #[cfg(feature = "smp")]
-pub unsafe fn ran_on(base: u32, page: u32, start: u32, end: u32) -> bool {
+pub unsafe fn on(base: u32, page: u32) -> Option<(u32, *const Uop, *const u8)> {
     let at = |a: u32| a - BASE + base;
     let mut h = hash(page);
     for _ in 0..HT_SIZE {
@@ -247,17 +250,35 @@ pub unsafe fn ran_on(base: u32, page: u32, start: u32, end: u32) -> bool {
         }
         let m = (at(PAGE_META) as *const Page).add(s - 1);
         if (&raw const (*m).key).read_volatile() == page + 1 {
-            if (&raw const (*m).flags).read_volatile() & PAGE_INL != 0 {
-                return true;
-            }
-            let lo = (start.max(page) - page) as usize >> 2;
-            let hi = ((end.min(page + 4096) - page) as usize + 3) >> 2;
-            let ops = ((at(OPS_AT) as *const u32).read_volatile() as usize + (s - 1) * PAGE_BYTES) as *const Uop;
-            return (lo..hi).any(|i| (&raw const (*ops.add(i)).kind).read_volatile() != hot::k::Fresh);
+            let ops = (at(OPS_AT) as *const u32).read_volatile() as usize + (s - 1) * PAGE_BYTES;
+            return Some(((&raw const (*m).flags).read_volatile(), ops as *const Uop, at(PAGE_ENTRIES + (s as u32 - 1) * 1024) as *const u8));
         }
         h = (h + 1) & (HT_SIZE - 1);
     }
-    true
+    None
+}
+/// Another CPU has decoded instructions of [start, end) in this page, or it cannot be told.
+#[cfg(feature = "smp")]
+pub unsafe fn ran_on(base: u32, page: u32, start: u32, end: u32) -> bool {
+    let Some((flags, ops, _)) = on(base, page) else {
+        return true;
+    };
+    let lo = (start.max(page) - page) as usize >> 2;
+    let hi = ((end.min(page + 4096) - page) as usize + 3) >> 2;
+    flags & PAGE_INL != 0 || (lo..hi).any(|i| (&raw const (*ops.add(i)).kind).read_volatile() != hot::k::Fresh)
+}
+
+/// Forgets all about the code of a page.
+pub unsafe fn drop_page(s: usize) {
+    if (*meta(s)).flags & PAGE_JIT != 0 {
+        crate::mmu::renew();
+    }
+    forget(s);
+    (*meta(s)).hot = 0;
+    (*meta(s)).limit = (crate::jit::threshold() / 2).max(1);
+    (*meta(s)).flags = 0;
+    #[cfg(feature = "smp")]
+    crate::share::dropped(s);
 }
 
 /// The code in [start, end) of the physical memory changed.
@@ -285,13 +306,7 @@ pub unsafe fn changed(start: u32, end: u32) {
         }
         if let Some(s) = find(page).filter(|&s| ran(s)) {
             CHANGES[1] += 1;
-            if (*meta(s)).flags & PAGE_JIT != 0 {
-                crate::mmu::renew();
-            }
-            forget(s);
-            (*meta(s)).hot = 0;
-            (*meta(s)).limit = (crate::jit::threshold() / 2).max(1);
-            (*meta(s)).flags = 0;
+            drop_page(s);
         }
         page = page.wrapping_add(4096);
         if page >= end || page == 0 {

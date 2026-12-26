@@ -19,6 +19,7 @@
 // REGISTRIES  more registries that need no token, for example registry.k8s.io,quay.io
 // RATE    MB/s of all blobs together, the ranges and the indexes too (default: no limit)
 // LINK    1: the files of the page have the same link as the blobs
+// ISOLATED 1: the page is cross-origin isolated by its own headers
 // DELAY   ms that every request of the registry waits (a slow link)
 import http from "node:http";
 import fs from "node:fs";
@@ -183,6 +184,10 @@ async function registry(q, s, u) {
 const server = http.createServer((q, s) => {
   const url = new URL(q.url, "http://x");
   const u = decodeURIComponent(url.pathname);
+  if (env.ISOLATED) {
+    s.setHeader("cross-origin-opener-policy", "same-origin");
+    s.setHeader("cross-origin-embedder-policy", "require-corp");
+  }
   // a site outside the cluster for the pods: fetch() needs CORS
   if (u === "/outside") {
     s.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" });
