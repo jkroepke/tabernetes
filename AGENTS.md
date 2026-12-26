@@ -202,10 +202,10 @@ that name.
   `/etc/resolv.conf` are bind mounts that the containers of a pod share, from
   a volume `.node` with paths that end as on a node
   (`.../pods/<uid>/etc-hosts`, `.../sandboxes/<64 hex digits>/hostname`).
-  Agents read the ID of their sandbox from `/proc/self/mountinfo` (the one of
-  NGINX Gateway Fabric never connects without it). Mounts are sorted by depth
-  like in containerd, and a read-only volume gets the directories for the
-  volumes below it up front, as the kubelet does.
+  Agents read the ID of their sandbox from `/proc/self/mountinfo`, and some
+  never connect without it. Mounts are sorted by depth like in containerd, and
+  a read-only volume gets the directories for the volumes below it up front, as
+  the kubelet does.
 - **A PID namespace per container** (2026-12-25): init unshares it before the
   fork of the entrypoint and goes back to its own, and the entrypoint makes a
   mount namespace with its root as `/` and a new `/proc`. exec joins both
