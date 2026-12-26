@@ -1561,7 +1561,7 @@ pub fn struct_size(insn: u32) -> (u32, bool) {
 }
 
 /// (scale, index, selem, replicate) of a single structure
-fn single_struct(insn: u32) -> (u32, u32, u32, bool) {
+pub fn single_struct(insn: u32) -> (u32, u32, u32, bool) {
     let q = (insn >> 30) & 1;
     let rbit = (insn >> 21) & 1;
     let opcode = (insn >> 13) & 7;

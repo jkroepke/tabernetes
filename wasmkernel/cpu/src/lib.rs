@@ -173,7 +173,8 @@ pub unsafe extern "C" fn a64_sync() {
 /// the interpreter runs until it is compiled (0: the default of this host), 2 compile every page at its first entry (tests), 3
 /// with 0: modules return to `turns` instead of calling the next one (to measure), 6 with 0: the
 /// interpreter runs every instruction in its handler, 7 with 0: it does not join instructions
-/// (tests). Drops all decoded and compiled code.
+/// (tests), 8 with 0: no code for the crypto instructions, 9 with 0: none for the ones of
+/// jit_simd.rs (both to compare). Drops all decoded and compiled code.
 #[no_mangle]
 pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
     match key {
@@ -189,6 +190,7 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
         6 => hot::NO_HOT = value == 0,
         7 => hot::NO_SEQ = value == 0,
         8 => jit::CRYPTO = value != 0,
+        9 => jit::VECTORS = value != 0,
         20 => jit::COUNT = value != 0,
         _ => {}
     }
