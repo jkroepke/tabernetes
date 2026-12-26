@@ -34,6 +34,9 @@ func sh(t *testing.T, script string) (string, int) {
 			if strings.Contains(args[0], "/") {
 				return runFile(ctx, hc, args, self)
 			}
+			if args[0] == "helm" {
+				return new(shell).helm(ctx, hc, args[1:])
+			}
 			return next(ctx, args)
 		}
 		return self

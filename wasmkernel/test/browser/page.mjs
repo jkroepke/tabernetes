@@ -117,6 +117,12 @@ function upstream(repo, kind, ref, file) {
 async function registry(q, s, u) {
   const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "Docker-Content-Digest", "access-control-allow-headers": "Authorization, Accept, Range" };
   if (q.method === "OPTIONS") { s.writeHead(204, cors); return s.end(); } // the Accept of a pull is too long for a request without a preflight
+  const list = u.match(/^\/v2\/(.+)\/tags\/list$/)?.[1]; // helm looks for the newest version of a chart
+  if (list) {
+    const tags = execFileSync("curl", ["-fsS", "-m", "30", "-H", `Authorization: Bearer ${token(list)}`, `${base(list)}/v2/${list}/tags/list`]);
+    s.writeHead(200, { ...cors, "content-type": "application/json" });
+    return s.end(tags);
+  }
   const m = u.match(/^\/v2\/(.+)\/(manifests|blobs)\/([^/]+)$/);
   if (!m) { s.writeHead(404, cors); return s.end(); }
   const [, repo, kind, ref] = m;

@@ -52,6 +52,11 @@ same on macOS and Linux:
   interpreter gives background jobs their own context, so they outlive their
   command line. GoAWK, gojq and its timefmt-go get there the same way
   (`GOAWK_VERSION`, `GOJQ_VERSION`, `TIMEFMT_VERSION`).
+- Helm (`HELM_VERSION`) and the modules that it needs are vendored too, in the
+  versions of Kubernetes where both have one. A run of `helm` is a call in the
+  process of the control plane, so its streams, its environment, its signals
+  and its exit go through a package of ours instead of `os`
+  (`internal/stdio` in `k8s/_overlay`).
 - A goroutine that calls a function of a module that is not loaded yet waits
   for it (`k8s/_runtime`, see
   [Loading the binary](Loading%20the%20Binary#code-that-comes-later)).

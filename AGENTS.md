@@ -942,6 +942,28 @@ that name.
   a fast link, prompt 1053 -> 1033 ms, CPU to the prompt 3660 -> 3460 ms, first
   pod to HTTP 321 -> 324 ms; 6 visits at 50 Mbit/s, prompt 6136 -> 4914 ms, CPU
   6280 -> 6210 ms, first pod 10331 -> 10308 ms.
+- **helm in the terminal** (`vendorHelm` in `k8s/patch.go`,
+  `k8s/tabernetes/helm.go`, 2026-12-26): the real Helm 4, vendored next to
+  kubectl, a call in the process of the control plane.
+  - `internal/stdio` (in `k8s/_overlay`) is the process that helm does not
+    have: patch.go replaces `os.Stdout`, `os.Getenv`, `log.Fatal`,
+    `signal.Notify`, `context.Background` and so on by it, in every file. One
+    helm runs at a time. Ctrl-C reaches `install` and `upgrade` as a signal and
+    cancels the requests of the other commands.
+  - Templates call methods by their name (`.Files.Get`), and one
+    `reflect.MethodByName` would keep every exported method of the binary (+3
+    MB). `engine/methods.go` lists the ones a chart can reach, and
+    `text/template` asks it. A new object in the values of a template needs its
+    methods there.
+  - Chart repositories need CORS, OCI registries go through the mirrors of the
+    page. Of 21 popular repositories (2026-12-26), the charts of 7 can be read;
+    the others keep them in GitHub releases or send no CORS headers.
+  - Everything that package init allocates is in the heap snapshot, which a
+    first visit loads. The JSON schema library compiled all metaschemas there,
+    and govalidator 57 regular expressions: they do it on the first use now.
+    The first module grew from 161.6 to 164.9 MB (+0.5 MB of the download);
+    the code of helm is in the parts that come later.
+  - Left out: plugins, signatures of charts (OpenPGP) and the SQL driver.
 - **kube-apiserver calls the etcd shim without gRPC**
   (`etcdshim/client.go`, `factory/inprocess.go` in `k8s/_overlay`,
   2026-11-14): the storage of kube-apiserver made one etcd client with its
@@ -1080,8 +1102,8 @@ that name.
 ## Testing without the maintainer's hosts
 
 - Build the Wasm binary without mise: export `KUBERNETES_VERSION`,
-  `MVDAN_SH_VERSION`, `GOAWK_VERSION`, `GOJQ_VERSION` and `TIMEFMT_VERSION`
-  from `mise.toml`, `go -C k8s run . $PWD/.build/kubernetes`,
+  `MVDAN_SH_VERSION`, `GOAWK_VERSION`, `GOJQ_VERSION`, `TIMEFMT_VERSION` and
+  `HELM_VERSION` from `mise.toml`, `go -C k8s run . $PWD/.build/kubernetes`,
   then `k8s/build.sh .build/kubernetes .build/tabernetes.wasm` (~4 min).
 - Browser tests: serve `dist/` with a small static server plus a Docker Hub
   CORS stand-in (token from auth.docker.io), drive `tabernetes.shell` and

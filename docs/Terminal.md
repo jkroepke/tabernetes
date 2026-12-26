@@ -7,13 +7,13 @@ compiled into the same binary as the control plane. Pipes, variables, loops,
 
 There are no processes, so every command is a function:
 
-- kubectl runs in-process.
+- kubectl and [helm](#helm) run in-process.
 - The usual tools (`grep`, `sed`, `awk`, `jq`, `find`, `watch`, ...) are Go
   functions of `k8s/tabernetes/`, see [Tools](#tools).
 - `join`, `logs` and `clear` are JavaScript.
 
 Files land in the in-memory file system, so `kubectl get cm x -o yaml > cm.yaml`
-works. Tab completes commands and files, and kubectl through its own
+works. Tab completes commands and files, and kubectl and helm through their own
 `__complete` command, so resource types and names come from the cluster.
 
 ## Tools
@@ -33,6 +33,34 @@ GNU tools print, so the commands and scripts of most guides work as they are:
   arrays and `[[ ]]` of Bash. Binaries do not run here, programs run in pods.
 - **Running commands**: `watch kubectl get pods`, `timeout`, `xargs`, `env`,
   `sleep`, and `envsubst < template.yaml | kubectl apply -f -`.
+
+## helm
+
+`helm` is [Helm 4](https://helm.sh), with `install`, `upgrade`, `rollback`,
+`template`, `test`, `create` and the rest:
+
+```sh
+helm repo add podinfo https://stefanprodan.github.io/podinfo
+helm install web podinfo/podinfo --wait
+helm list
+```
+
+A chart can come from three places:
+
+- **A chart repository.** The browser downloads the index and the chart, so
+  the server must allow other pages to read them (CORS). GitHub Pages does.
+  Many repositories have their index there, but their charts in GitHub
+  releases, which do not allow it.
+- **An OCI registry**, such as
+  `helm install web oci://ghcr.io/stefanprodan/charts/podinfo`. This goes
+  through the [registry mirrors](Registry%20Mirrors) of the page, like the
+  images. Most projects have their charts in a registry too.
+- **A file.** Download the chart and
+  [drop it on the terminal](#files-of-your-computer):
+  `helm install web ./podinfo-7.1.0.tgz`.
+
+The repositories and the downloaded charts are in `~`, so they are still there
+after a reload. Plugins are not supported, because there are no processes.
 
 ## Files of your computer
 
