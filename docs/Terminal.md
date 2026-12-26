@@ -86,6 +86,23 @@ A chart can come from three places:
 The repositories and the downloaded charts are in `~`, so they are still there
 after a reload. Plugins are not supported, because there are no processes.
 
+## Links with commands
+
+A link to the page can bring commands, for example in a blog post or a chat:
+
+```text
+https://jkroepke.de/tabernetes/#run=kubectl+create+deployment+web+--image=nginx&run=kubectl+get+pods
+```
+
+They only get onto the prompt, one after the other as in the `tour`. Nothing
+runs before you press Enter, and Ctrl-C drops them. So read them first, as with
+any command that somebody else gives you.
+
+`share 'kubectl get nodes' 'kubectl get pods -A'` prints such a link, and
+`share` alone one with your last command line. A link on the page of the
+terminal itself works, too, while the cluster runs
+(`web/src/tour.js`).
+
 ## Files of your computer
 
 Drop files or directories on the terminal: they land in the working directory,

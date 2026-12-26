@@ -129,6 +129,7 @@ export function start(element, options, url, size = 0) {
       cluster,
       pods,
       host: options.hostname,
+      commands: options.commands,
       wasmURL: url("wasm"),
       workerURL: url("unzstd"),
       wasmSize: size,

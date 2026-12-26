@@ -1645,6 +1645,30 @@ check("the terminal on a phone: keys, a word that is not finished, the finger", 
   }
 });
 
+check("a link to the page with commands", async () => {
+  await tab.type("share 'echo a+b & echo c' 'echo d'\r");
+  await tab.shows((t) => t.replaceAll("\n", "").includes("/#run=echo+a%2Bb+%26+echo+c&run=echo+d"));
+  const other = await openTab({ url: process.env.URL, query: "x#run=echo+1&run=echo+%E2%80%AE2%0A3" });
+  const last = (want) => other.shows((t) => t.split("\n").at(-1).endsWith(want));
+  try {
+    await last("$ echo 1"); // on the prompt, it does not run before Enter
+    assert(!(await other.page.evaluate(() => location.hash)), "the address keeps the commands");
+    await other.type("\r");
+    await last("$ echo  2 3"); // without the control characters
+    await other.type("\x03");
+    await last("$");
+    // a link on the page, while a command runs
+    await other.type("sleep 2\r");
+    await other.page.evaluate(() => { location.hash = "#run=echo+later"; });
+    const text = await last("$ echo later");
+    assert(!/^later$/m.test(text), text);
+    await other.type("\r");
+    await other.shows((t) => /\nlater\n.*\$$/.test(t));
+  } finally {
+    await other.close();
+  }
+});
+
 (async () => {
   const logs = [];
   tab = await openTab({ url: process.env.URL, log: (l) => logs.push(l) });

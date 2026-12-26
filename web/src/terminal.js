@@ -197,7 +197,9 @@ export async function startTerminal(el, opts) {
   const history = [];
   let hpos = 0, line = "", cursor = 0, pending = "";
   let search = null; // { query, at, failed, saved: [line, cursor] }
-  let tour = null; // { step } while the tour (tour.js) runs
+  // { step } while the tour (tour.js) runs, or the command lines of a link
+  // to the page: { step, commands }
+  let tour = null;
 
   const builtins = {
     async help(args, { write }) {
@@ -245,7 +247,8 @@ export async function startTerminal(el, opts) {
         "  reboot, shutdown -r      the same, then this tab boots a new cluster",
         "  clear                    clear the screen",
         "  tour                     a walk through what the cluster can do",
-        ...terminal.filter((n) => !["tour", "join", "accept", "unjoin", "proxy", "vnc", "logs", "upload", "download", "history", "forget", "poweroff", "shutdown", "reboot", "clear"].includes(n)).map((n) => `  ${n}`),
+        "  share [command]...       a link to this page with commands to try (default: the last one)",
+        ...terminal.filter((n) => !["tour", "share", "join", "accept", "unjoin", "proxy", "vnc", "logs", "upload", "download", "history", "forget", "poweroff", "shutdown", "reboot", "clear"].includes(n)).map((n) => `  ${n}`),
         "",
         "Tools (small versions, the common flags)",
         ...list(tools),
@@ -263,6 +266,15 @@ export async function startTerminal(el, opts) {
     // tour starts after this command line (tour.js): its steps run as
     // command lines of their own, not inside this one.
     tour() { tour = { step: 0, start: true }; },
+    // share prints a link to this page that brings command lines (tour.js).
+    share(args, { write }) {
+      const commands = args.length ? args : history.slice(-2, -1);
+      if (!commands.length || args[0]?.startsWith("-")) {
+        write("usage: share [command line]...\nA link to this page that puts the command lines on the prompt, without any: the last one.\n");
+        return args[0] === "--help" ? 0 : 2;
+      }
+      write(tourSteps.linkTo(location.href, commands) + "\n");
+    },
     // history lists the command lines of this tab like bash, history n the
     // last n, history -c forgets them.
     history(args, { write }) {
@@ -447,13 +459,15 @@ export async function startTerminal(el, opts) {
     if (tour.start) tour.start = false;
     else tour.step++;
     const i = tour.step;
-    if (i < tourSteps.steps.length) {
-      for (const l of tourSteps.intro(i)) say(l);
-      line = tourSteps.steps[i].cmd;
+    const { commands } = tour;
+    if (i < (commands ?? tourSteps.steps).length) {
+      for (const l of commands ? tourSteps.linkIntro(i, commands.length) : tourSteps.intro(i)) say(l);
+      line = commands ? commands[i] : tourSteps.steps[i].cmd;
       cursor = line.length;
       return false;
     }
     tour = null;
+    if (commands) return false;
     for (const l of tourSteps.outro()) say(l);
     let answer = "";
     try { answer = await ask(tourSteps.joinQuestion); } catch { /* Ctrl-C: no */ }
@@ -485,6 +499,21 @@ export async function startTerminal(el, opts) {
     term.focus();
   });
 
+  // offer puts the command lines of a link on the prompt, now or after the
+  // command line that runs.
+  const offer = async (commands) => {
+    tour = { step: 0, start: true, commands };
+    if (submitting) return;
+    search = null;
+    cursor = line.length; redraw(); newline();
+    await tourNext();
+    redraw();
+    term.focus();
+  };
+  if (opts.commands?.length) {
+    tour = { step: 0, start: true, commands: opts.commands.splice(0) };
+    await tourNext();
+  }
   redraw();
   let typed = false;
   term.onData((data) => {
@@ -652,7 +681,8 @@ export async function startTerminal(el, opts) {
         case "\x7f": case "\b": if (cursor > 0) edit(line.slice(0, cursor - 1) + line.slice(cursor), cursor - 1); break;
         case "\x03":
           cursor = line.length; redraw(); newline("^C"); line = ""; cursor = 0; pending = "";
-          if (tour) { tour = null; term.writeln("\x1b[2mThe tour ended. Type tour to start it again.\x1b[0m"); }
+          if (tour && !tour.commands) term.writeln("\x1b[2mThe tour ended. Type tour to start it again.\x1b[0m");
+          tour = null;
           redraw();
           break;
         case "\x0c": term.clear(); row = 0; redraw(); break;
@@ -676,7 +706,7 @@ export async function startTerminal(el, opts) {
   // reboot wipes the cluster and boots a new one in this page, like the
   // command reboot (the API of lib.js). Without a shared worker, reboot
   // reloads the page: the API has none then.
-  return { term, exec, capture, session, reboot: opts.restart && cluster ? () => power(true) : null };
+  return { term, exec, capture, session, offer, reboot: opts.restart && cluster ? () => power(true) : null };
 }
 
 // joinCluster joins the control plane in the shared worker: the session of
