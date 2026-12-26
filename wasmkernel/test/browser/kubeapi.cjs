@@ -134,7 +134,7 @@ const POD = { apiVersion: "v1", kind: "Pod", metadata: { name: "log" }, spec: { 
     assert(r === "line 1,line 2,line 3", r);
   });
 
-  await check("a WebSocket: exec, and why it does not open", async () => {
+  await check("a WebSocket: exec, a large stdin, and why it does not open", async () => {
     const r = await page.evaluate(async () => {
       const { api } = globalThis.cluster;
       const open = (path) => new Promise((resolve) => {
@@ -155,11 +155,24 @@ const POD = { apiVersion: "v1", kind: "Pod", metadata: { name: "log" }, spec: { 
         await new Promise((r) => setTimeout(r, 200));
       }
       const yes = await open(pod);
+      // 300 KB of stdin in one message, which Go has to split for kube-apiserver
+      const count = await new Promise((resolve) => {
+        const ws = new api.WebSocket(`${api.server}/api/v1/namespaces/default/pods/ws/exec?stdin=1&stdout=1&command=wc&command=-c`, ["v5.channel.k8s.io"]);
+        ws.binaryType = "arraybuffer";
+        let text = "";
+        ws.onopen = () => {
+          ws.send(new Uint8Array(300001)); // channel 0, then the bytes
+          ws.send(new Uint8Array([255, 0])); // the end of channel 0
+        };
+        ws.onmessage = ({ data }) => { const b = new Uint8Array(data); if (b[0] === 1) text += new TextDecoder().decode(b.subarray(1)); };
+        ws.onclose = () => resolve(text.trim());
+      });
       await api.fetch("/api/v1/namespaces/default/pods/ws", { method: "DELETE" });
-      return { no, yes };
+      return { no, yes, count };
     });
     assert(r.no.code === 1006 && r.no.error.includes('pods "no" not found'), JSON.stringify(r.no));
     assert(r.yes.channels[1] === "out\n" && r.yes.channels[2] === "err\n" && r.yes.channels[3].includes("exit code 3") && r.yes.protocol === "v5.channel.k8s.io", JSON.stringify(r.yes));
+    assert(r.count === "300000", `stdin: ${r.count}`);
   });
 
   await check("a reset ends what still runs", async () => {
