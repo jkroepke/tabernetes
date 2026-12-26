@@ -127,6 +127,23 @@ func TestClusterDNS(t *testing.T) {
 	}
 }
 
+func TestCheckHost(t *testing.T) {
+	c := testClusterCache(t)
+	for host, want := range map[string]string{
+		"web":                           "the IP of this one is 10.96.0.20)",
+		"web.default":                   "the IP of this one is 10.96.0.20)",
+		"web.default.svc.cluster.local": "the IP of this one is 10.96.0.20)",
+		"db.default.svc":                "(only pods know the names of Services)",
+		"web.other":                     "",
+		"example.com":                   "",
+	} {
+		err := c.checkHost(host)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.HasSuffix(err.Error(), want)) {
+			t.Errorf("%s: %v, want %q", host, err, want)
+		}
+	}
+}
+
 func TestResolvConf(t *testing.T) {
 	n := &tabNode{}
 	n.podCIDR = mustCIDR(t, "10.244.1.0/24")

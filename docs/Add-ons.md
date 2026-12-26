@@ -11,6 +11,10 @@ These have been tried with their official manifests, unchanged:
 | [cert-manager](https://github.com/cert-manager/cert-manager) 1.22 | Certificate of a self-signed ClusterIssuer | `quay.io` |
 | [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.31 | PostgreSQL cluster with one instance on a PersistentVolumeClaim | `ghcr.io` |
 | [Prometheus operator](https://github.com/prometheus-operator/prometheus-operator) 0.96 | Prometheus with a PodMonitor and a ServiceMonitor | `quay.io` |
+| [Argo CD](https://github.com/argoproj/argo-cd) 3.6 | [An application from a Git server in the cluster](#gitops) | `quay.io`, `ghcr.io`, Docker Hub |
+| [Flux](https://github.com/fluxcd/flux2) 2 | GitRepository and Kustomization from a Git server in the cluster | `ghcr.io` |
+| [Argo Workflows](https://github.com/argoproj/argo-workflows) 4.1 | Quick start, a workflow with two steps | `quay.io`, Docker Hub |
+| [Tekton](https://github.com/tektoncd/pipeline) 1.6 | Pipeline with two tasks and a workspace, with [two settings](#tekton) | `ghcr.io` |
 | [metrics-server](https://github.com/kubernetes-sigs/metrics-server) | `kubectl top` and the HorizontalPodAutoscaler, see [Pods](Pods#kubectl-top-and-autoscaling) | Docker Hub |
 
 Three things decide whether another one runs:
@@ -167,3 +171,55 @@ kubectl exec -it db-1 -- psql
 
 The volume is in the storage of the browser, so the data is still there after a
 reload.
+
+## GitOps
+
+Pods have no HTTPS to the outside ([Pod network](Pod%20Network)), so Argo CD
+and Flux cannot read a repository on GitHub. A Git server in the cluster works,
+here [Gitea](https://github.com/go-gitea/gitea) with the repository `joe/apps`:
+
+```sh
+kubectl create deployment gitea --image=gitea/gitea:1.24-rootless --port=3000
+kubectl set env deployment/gitea GITEA__security__INSTALL_LOCK=true GITEA__database__DB_TYPE=sqlite3 GITEA__server__ROOT_URL=http://gitea.default/ GITEA__oauth2__JWT_SIGNING_ALGORITHM=HS256
+kubectl expose deployment gitea --port=80 --target-port=3000
+API=http://$(kubectl get service gitea -o jsonpath='{.spec.clusterIP}')/api/v1
+until curl -sf $API/version; do sleep 1; done
+kubectl exec deployment/gitea -- gitea admin user create --username joe --password joe12345 --email joe@example.com --admin --must-change-password=false
+curl -s -u joe:joe12345 --json '{"name": "apps", "auto_init": true}' $API/user/repos | jq -r .clone_url
+kubectl create deployment web --image=nginx:alpine --dry-run=client -o yaml > web.yaml
+curl -s -u joe:joe12345 --json "{\"message\": \"web\", \"content\": \"$(base64 -w0 web.yaml)\"}" $API/repos/joe/apps/contents/web/web.yaml | jq -r .content.path
+```
+
+Argo CD deploys it. A tab has room for 8 pods, so this leaves out two parts of
+Argo CD that the example does not need:
+
+```sh
+kubectl create namespace argocd
+kubectl apply -n argocd --server-side -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/manifests/install.yaml
+kubectl scale -n argocd deployment argocd-dex-server argocd-notifications-controller --replicas=0
+kubectl rollout status -n argocd deployment argocd-server
+kubectl apply -f - <<EOF
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: web, namespace: argocd}
+spec:
+  project: default
+  source: {repoURL: "http://gitea.default.svc.cluster.local/joe/apps.git", path: web, targetRevision: main}
+  destination: {server: "https://kubernetes.default.svc", namespace: default}
+  syncPolicy: {automated: {prune: true, selfHeal: true}}
+EOF
+kubectl get application -n argocd --watch
+```
+
+## Tekton
+
+The pods of a pipeline share a workspace, and Tekton puts a helper pod with the
+same volume beside them. A volume in a tab belongs to
+[one pod at a time](Pods#persistentvolumeclaims), so turn that helper off. The
+image of its shell comes from a registry without a mirror here, any other shell
+does as well:
+
+```sh
+kubectl patch configmap feature-flags -n tekton-pipelines -p '{"data": {"coschedule": "disabled"}}'
+kubectl get deployment tekton-pipelines-controller -n tekton-pipelines -o yaml | sed 's|cgr.dev/chainguard/busybox@sha256:[0-9a-f]*|docker.io/library/busybox:1.37|' | kubectl replace -f -
+```

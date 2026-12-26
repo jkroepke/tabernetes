@@ -193,6 +193,30 @@ func (c *clusterCache) service(ns, name string) *corev1.Service {
 	return o.(*corev1.Service)
 }
 
+// serviceNameError is the name of a Service in a URL of the terminal, which
+// stands where a node stands: without the DNS of the cluster.
+type serviceNameError struct{ host, ip string }
+
+func (e serviceNameError) Error() string {
+	if e.ip == "" || e.ip == corev1.ClusterIPNone {
+		return fmt.Sprintf("Could not resolve host: %s (only pods know the names of Services)", e.host)
+	}
+	return fmt.Sprintf("Could not resolve host: %s (only pods know the names of Services, the IP of this one is %s)", e.host, e.ip)
+}
+
+// checkHost returns an error when host is the name of a Service.
+func (c *clusterCache) checkHost(host string) error {
+	name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(host, "."), "."+clusterDomain), ".svc")
+	name, ns, _ := strings.Cut(name, ".")
+	if ns == "" {
+		ns = "default"
+	}
+	if svc := c.service(ns, name); svc != nil {
+		return serviceNameError{host, svc.Spec.ClusterIP}
+	}
+	return nil
+}
+
 func (c *clusterCache) serviceByIP(ip string) *corev1.Service {
 	l, _ := c.svcs.ByIndex(byServiceIP, ip)
 	if len(l) == 0 {

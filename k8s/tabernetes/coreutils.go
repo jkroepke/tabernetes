@@ -717,6 +717,11 @@ func dialWasm(ctx context.Context, network, addr string) (net.Conn, error) {
 type viaFetch struct{}
 
 func (viaFetch) RoundTrip(r *http.Request) (*http.Response, error) {
+	if clusterNetReady() {
+		if err := clusterCacheV.checkHost(r.URL.Hostname()); err != nil {
+			return nil, err
+		}
+	}
 	if u := sameFile(r.URL); u != nil {
 		r = r.Clone(r.Context())
 		r.URL, r.Host = u, ""

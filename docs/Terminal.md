@@ -129,7 +129,8 @@ One file can have up to 256 MB, because the file system is in memory
 - The terminal stands where a node stands: `curl 10.244.0.2` reaches a pod,
   and a ClusterIP, a node port or the address of a LoadBalancer Service reaches
   a ready endpoint of the Service (`k8s/tabernetes/podnet.go`). It does not
-  know the names of the cluster DNS.
+  know the names of the cluster DNS: for `curl http://web.default`, the message
+  has the IP of the Service.
 
 ## `proxy` and `vnc`
 

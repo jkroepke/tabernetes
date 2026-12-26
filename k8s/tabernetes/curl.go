@@ -423,6 +423,7 @@ func curlError(ctx context.Context, u *url.URL, err error, d time.Duration) (int
 		name    x509.HostnameError
 		cert    *tls.CertificateVerificationError
 		record  tls.RecordHeaderError
+		service serviceNameError
 	)
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -431,6 +432,8 @@ func curlError(ctx context.Context, u *url.URL, err error, d time.Duration) (int
 		return 60, fmt.Errorf("SSL certificate problem: %v (-k takes it anyway)", err)
 	case errors.As(err, &record):
 		return 35, errors.New("TLS connect error: wrong version number")
+	case errors.As(err, &service):
+		return 6, service
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return 52, errors.New("Empty reply from server")
 	case !inWasm(u.Hostname()):
