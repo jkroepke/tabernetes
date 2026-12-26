@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"syscall/js"
 	"testing"
+	"time"
 
 	"k8s.io/component-base/version"
 	"mvdan.cc/sh/v3/interp"
@@ -15,22 +17,29 @@ import (
 )
 
 // sh runs script with the coreutils in a temporary directory and returns the
-// combined output and the exit status. The tests run under node
-// (go_js_wasm_exec), which lacks os.Pipe, so xargs is not covered here.
+// combined output and the exit status.
 func sh(t *testing.T, script string) (string, int) {
 	t.Helper()
 	var out bytes.Buffer
 	var self interp.ExecHandlerFunc
 	handler := func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		self = func(ctx context.Context, args []string) error {
+			hc := interp.HandlerCtx(ctx)
 			if u := coreutils[args[0]]; u != nil {
-				return u(ctx, interp.HandlerCtx(ctx), args[1:], self)
+				return u(ctx, hc, args[1:], self)
+			}
+			if interp.IsBuiltin(args[0]) { // through xargs or env
+				return runBuiltin(ctx, hc, args)
+			}
+			if strings.Contains(args[0], "/") {
+				return runFile(ctx, hc, args, self)
 			}
 			return next(ctx, args)
 		}
 		return self
 	}
-	r, err := interp.New(interp.StdIO(strings.NewReader(""), &out, &out), interp.Dir(t.TempDir()), interp.ExecHandlers(handler))
+	r, err := interp.New(interp.StdIO(strings.NewReader(""), &out, &out), interp.Dir(t.TempDir()),
+		interp.CallHandler(renameCall), interp.OpenHandler(openHandler), interp.ExecHandlers(handler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,6 +124,8 @@ func TestOpts(t *testing.T) {
 		{[]string{"--lines=7", "-"}, "n:v", map[string]string{"n": "7"}, []string{"-"}},
 		{[]string{"--lines", "7"}, "n:v", map[string]string{"n": "7"}, nil},
 		{[]string{"-5", "f"}, "n:#", map[string]string{"#": "5"}, []string{"f"}},
+		{[]string{"f", "-v", "g", "-n1"}, "n:v", map[string]string{"v": "", "n": "1"}, []string{"f", "g"}},
+		{[]string{"-n1", "-n", "2"}, "n::v", map[string]string{"n": "1\n2"}, nil},
 		{[]string{"--", "-v"}, "n:v", map[string]string{}, []string{"-v"}},
 	} {
 		o, rest, err := opts("t", tc.args, tc.spec, long)
@@ -125,6 +136,46 @@ func TestOpts(t *testing.T) {
 	for _, args := range [][]string{{"-x"}, {"--nope"}, {"-n"}, {"--lines"}} {
 		if _, _, err := opts("t", args, "n:v", long); err == nil {
 			t.Errorf("opts(%q): no error", args)
+		}
+	}
+}
+
+// What this shell does in another way than GNU, on purpose.
+func TestTools(t *testing.T) {
+	for _, tc := range []struct{ script, want string }{
+		{"echo '{\"b\":1,\"a\":2}' | jq -c .", "{\"a\":2,\"b\":1}\n"}, // gojq sorts the keys
+		{"command -v sed; type awk", "/usr/bin/sed\nawk is /usr/bin/awk\n"},
+		{"which jq sh", "/usr/bin/jq\n/usr/bin/sh\n"},
+		{"/bin/echo a | /usr/bin/tr a b", "b\n"},
+		{"whoami; hostname", "root\ntabernetes\n"},
+		{"sh nofile; echo $?", "sh: nofile: No such file or directory\n127\n"},
+		{"./nofile; echo $?", "./nofile: No such file or directory\n127\n"},
+		{"echo > f; ./f; echo $?", "./f: permission denied (chmod +x ./f, or sh ./f)\n126\n"},
+		{"yes a | head -2", "a\na\n"},
+	} {
+		t.Run(tc.script, func(t *testing.T) {
+			if got, _ := sh(t, tc.script); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseDate(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 30, 0, 0, time.UTC)
+	for s, want := range map[string]string{
+		"now": "2026-12-25T10:30:00Z", "yesterday": "2026-12-24T10:30:00Z", "-1 hour": "2026-12-25T09:30:00Z",
+		"1 hour ago": "2026-12-25T09:30:00Z", "+90 minutes": "2026-12-25T12:00:00Z", "tomorrow": "2026-12-26T10:30:00Z",
+		"@86400": "1970-01-02T00:00:00Z", "2026-01-31 + 1 day": "2026-02-01T00:00:00Z", "08:15": "2026-12-25T08:15:00Z",
+		"2026-12-25T12:00:00+02:00": "2026-12-25T10:00:00Z", "next week": "", "soon": "",
+	} {
+		got, err := parseDate(s, now)
+		if want == "" {
+			if err == nil {
+				t.Errorf("%q = %v, want an error", s, got)
+			}
+		} else if err != nil || got.UTC().Format(time.RFC3339) != want {
+			t.Errorf("%q = %v, %v, want %s", s, got, err, want)
 		}
 	}
 }
@@ -168,6 +219,31 @@ func TestWgetURL(t *testing.T) {
 	for _, raw := range []string{"ftp://example.com", "https://"} {
 		if u, err := wgetURL(raw); err == nil {
 			t.Errorf("wgetURL(%q) = %v, want an error", raw, u)
+		}
+	}
+}
+
+func TestSameFile(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://k8s.io/examples/pods/simple-pod.yaml":                              "https://raw.githubusercontent.com/kubernetes/website/main/content/en/examples/pods/simple-pod.yaml",
+		"https://kubernetes.io/examples/application/deployment.yaml":                "https://raw.githubusercontent.com/kubernetes/website/main/content/en/examples/application/deployment.yaml",
+		"https://github.com/kubernetes/website/raw/main/README.md":                  "https://raw.githubusercontent.com/kubernetes/website/main/README.md",
+		"https://github.com/kubernetes/website/raw/refs/heads/main/a/b%20c.yaml":    "https://raw.githubusercontent.com/kubernetes/website/refs/heads/main/a/b%20c.yaml",
+		"https://k8s.io/docs/home/":                                                 "",
+		"https://github.com/cert-manager/cert-manager/releases/download/v1/cm.yaml": "",
+		"https://github.com/kubernetes/raw":                                         "",
+		"https://example.com/examples/x.yaml":                                       "",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if v := sameFile(u); v != nil {
+			got = v.String()
+		}
+		if got != want {
+			t.Errorf("sameFile(%s) = %q, want %q", raw, got, want)
 		}
 	}
 }

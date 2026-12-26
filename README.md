@@ -87,7 +87,7 @@ flowchart LR
 - etcd is a small in-memory implementation of the etcd v3 API that
   kube-apiserver calls in-process.
 - The terminal is a POSIX shell in Go ([mvdan.cc/sh](https://github.com/mvdan/sh))
-  with kubectl and a few coreutils as functions.
+  with kubectl and the usual tools (`grep`, `sed`, `jq`, ...) as functions.
 - The control plane runs in a shared worker; every tab of the page joins it
   as a node.
 - Every pod has its own Linux 7.4, compiled to WebAssembly

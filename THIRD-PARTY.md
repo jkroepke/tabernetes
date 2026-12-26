@@ -17,6 +17,8 @@ license files of what it bundles, so it follows every version bump.
 | `tabernetes.wasm.zst` | Kubernetes (kube-apiserver, kube-controller-manager, kube-scheduler, kubectl) with the patches of `k8s/` | Apache-2.0 | [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) at `KUBERNETES_VERSION` of `mise.toml`, patched by `k8s/patch.go` |
 | | Go modules that Kubernetes vendors (~110 linked) | Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC | `vendor/` of that Kubernetes version |
 | | [mvdan.cc/sh](https://github.com/mvdan/sh), the shell of the terminal | BSD-3-Clause | `MVDAN_SH_VERSION` of `mise.toml` |
+| | [GoAWK](https://github.com/benhoyt/goawk), `awk` in the terminal | MIT | `GOAWK_VERSION` of `mise.toml` |
+| | [gojq](https://github.com/itchyny/gojq), `jq` in the terminal, with [timefmt-go](https://github.com/itchyny/timefmt-go) | MIT | `GOJQ_VERSION` and `TIMEFMT_VERSION` of `mise.toml` |
 | | Go runtime and standard library | BSD-3-Clause | [go.dev](https://go.dev/dl/), the Go version of `mise.toml` |
 | `tabernetes.js` (page), `index.js` (npm), `cluster.js` | `wasm_exec.js` of Go | BSD-3-Clause | Go |
 | | [xterm.js](https://github.com/xtermjs/xterm.js) and its fit, web links and WebGL addons | MIT | npm, versions in `web/package.json` |

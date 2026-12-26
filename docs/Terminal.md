@@ -8,13 +8,31 @@ compiled into the same binary as the control plane. Pipes, variables, loops,
 There are no processes, so every command is a function:
 
 - kubectl runs in-process.
-- A few coreutils (`grep`, `head`, `wc`, `xargs`, ...) live in
-  `k8s/tabernetes/coreutils.go`.
+- The usual tools (`grep`, `sed`, `awk`, `jq`, `find`, `watch`, ...) are Go
+  functions of `k8s/tabernetes/`, see [Tools](#tools).
 - `join`, `logs` and `clear` are JavaScript.
 
 Files land in the in-memory file system, so `kubectl get cm x -o yaml > cm.yaml`
 works. Tab completes commands and files, and kubectl through its own
 `__complete` command, so resource types and names come from the cluster.
+
+## Tools
+
+`help` lists all commands. The tools know the common options and print what the
+GNU tools print, so the commands and scripts of most guides work as they are:
+
+- **Text**: `cat`, `cut`, `diff`, `grep`, `head`, `less`, `sed`, `sort`, `tail`,
+  `tr`, `uniq`, `wc` and more. `kubectl diff` uses this `diff`.
+- **JSON**: `jq` is [gojq](https://github.com/itchyny/gojq). It sorts the keys
+  of objects, and big integers stay exact.
+- **`awk`** is [GoAWK](https://github.com/benhoyt/goawk).
+- **Files**: `cp`, `find`, `ln`, `ls`, `mkdir`, `mktemp`, `mv`, `rm`, `touch`,
+  `gzip`, `sha256sum`, ...
+- **Scripts**: `sh script.sh`, `sh -c '...'`, `curl ... | sh`, and
+  `./script.sh` after `chmod +x`. `sh` and `bash` are the same shell, with the
+  arrays and `[[ ]]` of Bash. Binaries do not run here, programs run in pods.
+- **Running commands**: `watch kubectl get pods`, `timeout`, `xargs`, `env`,
+  `sleep`, and `envsubst < template.yaml | kubectl apply -f -`.
 
 ## Files of your computer
 
@@ -43,8 +61,9 @@ One file can have up to 256 MB, because the file system is in memory
 
 - `wget`, `curl` and `kubectl apply -f https://...` download through the
   `fetch()` of the browser, so they only work for servers that allow CORS, for
-  example `raw.githubusercontent.com`. For the files of a GitHub release, see
-  [Add-ons](Add-ons#manifests).
+  example `raw.githubusercontent.com`. The examples of the Kubernetes
+  documentation work too: `https://k8s.io/examples/...` is the same file there.
+  For the files of a GitHub release, see [Add-ons](Add-ons#manifests).
 - `curl` (`k8s/tabernetes/curl.go`) knows the common flags: `-X`, `-d`,
   `--json`, `-H`, `-u`, `-A`, `-i`, `-I`, `-v`, `-s`, `-S`, `-f`, `-L`, `-o`,
   `-O`, `-w`, `-m`, `-k`, `--cacert` and `--resolve`. Inside the cluster it

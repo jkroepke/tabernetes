@@ -24,14 +24,25 @@ func (*terminalStdin) Read([]byte) (int, error) { return 0, io.EOF }
 var shellStdin = &terminalStdin{}
 
 // fromTerminal tells whether r is the stdin of the shell itself. The
-// interpreter wraps it in a struct of its own, which embeds the reader.
+// interpreter wraps it in a struct of its own, which embeds the reader, and
+// the one of a script wraps it again.
 func fromTerminal(r io.Reader) bool {
-	if v := reflect.ValueOf(r); v.Kind() == reflect.Struct {
-		if f := v.FieldByName("Reader"); f.IsValid() && f.CanInterface() {
-			r, _ = f.Interface().(io.Reader)
+	for {
+		if t, ok := r.(*terminalStdin); ok {
+			return t == shellStdin
+		}
+		v := reflect.ValueOf(r)
+		if v.Kind() != reflect.Struct {
+			return false
+		}
+		f := v.FieldByName("Reader")
+		if !f.IsValid() || !f.CanInterface() {
+			return false
+		}
+		if r, _ = f.Interface().(io.Reader); r == nil {
+			return false
 		}
 	}
-	return r == io.Reader(shellStdin)
 }
 
 // interactiveExec returns the arguments for kubectl exec in line mode when

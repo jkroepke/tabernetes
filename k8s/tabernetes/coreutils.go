@@ -1,10 +1,10 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,7 +14,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -25,27 +24,53 @@ import (
 	"mvdan.cc/sh/v3/interp"
 )
 
-// A small set of coreutils for the shell, enough for kubectl pipelines like
-// "kubectl get pods -A | grep -v Running | wc -l". They are deliberately
-// simple: the common flags, no locale, no options nobody types.
+// The tools of the shell: enough of coreutils, findutils and their friends for
+// kubectl pipelines ("kubectl get pods -A | grep -v Running | wc -l") and for
+// the commands and scripts of guides. They are deliberately simple: the common
+// flags with the output of GNU, no locale, no options nobody types.
 type util func(ctx context.Context, hc interp.HandlerContext, args []string, exec interp.ExecHandlerFunc) error
 
 var coreutils map[string]util
 
 func init() {
 	coreutils = map[string]util{
-		"base64": base64Cmd, "cat": cat, "curl": curl, "cut": cut, "env": env, "free": free, "grep": grep,
-		"head": head, "ls": ls, "mkdir": mkdir, "rm": rm, "seq": seq, "sleep": sleepCmd,
-		"sort": sortCmd, "tail": tail, "tee": tee, "touch": touch, "tr": tr,
-		"uname": uname, "uniq": uniq, "vi": viCmd, "vim": viCmd, "wc": wc, "wget": wget, "xargs": xargs,
+		"awk": awk, "base64": base64Cmd, "basename": basename, "bash": shCmd, "cat": cat, "chmod": chmod, "cp": cp,
+		"column": column, "curl": curl, "cut": cut, "date": date, "diff": diffCmd, "dirname": dirname, "egrep": grepAs("-E"),
+		"env": env, "envsubst": envsubst, "expr": expr, "fgrep": grepAs("-F"),
+		"find": find, "free": free, "grep": grep, "gunzip": gzipCmd("gunzip"), "gzip": gzipCmd("gzip"), "head": head,
+		"hostname": hostname, "jq": jqCmd, "less": less, "ln": ln, "ls": ls, "md5sum": sumCmd("md5sum"), "mkdir": mkdir, "mktemp": mktemp,
+		"more": less, "mv": mv, "nl": nl, "paste": paste, "printenv": printenv, "readlink": readlink, "realpath": realpath, "rev": rev,
+		"rm": rm, "rmdir": rmdir, "sed": sedCmdline, "seq": seq, "sh": shCmd, "sha256sum": sumCmd("sha256sum"),
+		"shuf": shuf, "sleep": sleepCmd, "sort": sortCmd, "tac": tac, "tail": tail, "tee": tee, "timeout": timeout,
+		"touch": touch, "tr": tr, "uname": uname, "uniq": uniq, "vi": viCmd, "vim": viCmd, "watch": watch, "wc": wc,
+		"wget": wget, "which": which, "whoami": whoami,
+		"xargs": xargs, "yes": yes, "zcat": gzipCmd("zcat"),
 	}
 }
 
-// opts parses short flags. spec lists the flags, a trailing ":" marks a flag
-// with a value: "n:v" knows -n <value> and -v. -n5, -vn5 and --long=value
-// work. A bare -<number> is stored under "#" (head -5).
+// opts parses short flags, before, between and behind the operands. spec lists
+// the flags, a trailing ":" marks a flag with a value: "n:v" knows -n <value>
+// and -v. -n5, -vn5 and --long=value work. The values of a flag with "::" add
+// up, one per line. A bare -<number> is stored under "#" (head -5).
 func opts(name string, args []string, spec string, long map[string]string) (map[string]string, []string, error) {
+	return parseOpts(name, args, spec, long, false)
+}
+
+// optsFirst takes only the flags before the first operand, for the tools that
+// run a command: the flags behind it belong to that command.
+func optsFirst(name string, args []string, spec string, long map[string]string) (map[string]string, []string, error) {
+	return parseOpts(name, args, spec, long, true)
+}
+
+func parseOpts(name string, args []string, spec string, long map[string]string, first bool) (map[string]string, []string, error) {
 	o := map[string]string{}
+	set := func(f, v string) {
+		if old, ok := o[f]; ok && strings.Contains(spec, f+"::") {
+			v = old + "\n" + v
+		}
+		o[f] = v
+	}
+	var operands []string
 	for len(args) > 0 {
 		a := args[0]
 		if a == "--" {
@@ -53,7 +78,11 @@ func opts(name string, args []string, spec string, long map[string]string) (map[
 			break
 		}
 		if a == "-" || !strings.HasPrefix(a, "-") {
-			break
+			if first {
+				break
+			}
+			operands, args = append(operands, a), args[1:]
+			continue
 		}
 		args = args[1:]
 		if strings.HasPrefix(a, "--") {
@@ -68,7 +97,7 @@ func opts(name string, args []string, spec string, long map[string]string) (map[
 				}
 				v, args = args[0], args[1:]
 			}
-			o[short] = v
+			set(short, v)
 			continue
 		}
 		if _, err := strconv.Atoi(a[1:]); err == nil && strings.Contains(spec, "#") {
@@ -78,7 +107,7 @@ func opts(name string, args []string, spec string, long map[string]string) (map[
 		for i := 1; i < len(a); i++ {
 			f := string(a[i])
 			j := strings.Index(spec, f)
-			if j < 0 || f == ":" {
+			if j < 0 || f == ":" || f == "#" {
 				return nil, nil, fmt.Errorf("%s: unknown option -%s", name, f)
 			}
 			if j+1 < len(spec) && spec[j+1] == ':' {
@@ -89,13 +118,13 @@ func opts(name string, args []string, spec string, long map[string]string) (map[
 					}
 					v, args = args[0], args[1:]
 				}
-				o[f] = v
+				set(f, v)
 				break
 			}
 			o[f] = ""
 		}
 	}
-	return o, args, nil
+	return o, append(operands, args...), nil
 }
 
 func has(o map[string]string, k string) bool { _, ok := o[k]; return ok }
@@ -105,6 +134,41 @@ func abs(hc interp.HandlerContext, p string) string {
 		return p
 	}
 	return filepath.Join(hc.Dir, p)
+}
+
+// stdinOf is the stdin of a command, never nil.
+func stdinOf(hc interp.HandlerContext) io.Reader {
+	if hc.Stdin == nil {
+		return strings.NewReader("")
+	}
+	return hc.Stdin
+}
+
+// isTerminal tells whether w is the terminal, not a pipe or a file.
+func isTerminal(w io.Writer) bool {
+	for {
+		switch t := w.(type) {
+		case ctxWriter:
+			w = t.w
+		case holdWriter:
+			return !t.capture
+		default:
+			return false
+		}
+	}
+}
+
+// exported lists the environment of a command as name=value.
+func exported(env expand.Environ) []string {
+	var out []string
+	env.Each(func(name string, vr expand.Variable) bool {
+		if vr.Exported && vr.Kind == expand.String {
+			out = append(out, name+"="+vr.Str)
+		}
+		return true
+	})
+	sort.Strings(out)
+	return out
 }
 
 func fail(hc interp.HandlerContext, code int, format string, a ...any) error {
@@ -119,10 +183,7 @@ func inputs(hc interp.HandlerContext, name string, files []string, fn func(file 
 	}
 	code := 0
 	for _, f := range files {
-		var r io.Reader = hc.Stdin
-		if r == nil {
-			r = strings.NewReader("")
-		}
+		r := stdinOf(hc)
 		if f == "/dev/null" {
 			r = strings.NewReader("")
 		} else if f != "-" {
@@ -142,9 +203,13 @@ func inputs(hc interp.HandlerContext, name string, files []string, fn func(file 
 	return exitCode(code)
 }
 
+// unwrap drops the operation and the path, which the tools print themselves.
 func unwrap(err error) error {
-	if pe, ok := err.(*fs.PathError); ok {
-		return pe.Err
+	switch e := err.(type) {
+	case *fs.PathError:
+		return e.Err
+	case *os.LinkError:
+		return e.Err
 	}
 	return err
 }
@@ -167,128 +232,6 @@ func count(o map[string]string, def int) (int, error) {
 		return def, nil
 	}
 	return strconv.Atoi(strings.TrimPrefix(v, "+"))
-}
-
-func cat(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	return inputs(hc, "cat", args, func(_ string, r io.Reader) error {
-		_, err := io.Copy(hc.Stdout, r)
-		return err
-	})
-}
-
-func grep(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	o, args, err := opts("grep", args, "ivcnEFoqwe:", map[string]string{"ignore-case": "i", "invert-match": "v", "count": "c", "regexp": "e"})
-	if err != nil {
-		return fail(hc, 2, "%v", err)
-	}
-	pat, ok := o["e"]
-	if !ok {
-		if len(args) == 0 {
-			return fail(hc, 2, "usage: grep [-ivcnoqwFE] pattern [file...]")
-		}
-		pat, args = args[0], args[1:]
-	}
-	if has(o, "F") {
-		pat = regexp.QuoteMeta(pat)
-	} else if !has(o, "E") {
-		// basic regular expressions: \| \( \) \+ are the special ones
-		pat = strings.NewReplacer(`\|`, `|`, `\(`, `(`, `\)`, `)`, `\+`, `+`, `\?`, `?`, `|`, `\|`, `(`, `\(`, `)`, `\)`, `+`, `\+`, `?`, `\?`).Replace(pat)
-	}
-	if has(o, "w") {
-		pat = `\b(?:` + pat + `)\b`
-	}
-	if has(o, "i") {
-		pat = "(?i)" + pat
-	}
-	re, err := regexp.Compile(pat)
-	if err != nil {
-		return fail(hc, 2, "grep: %v", err)
-	}
-	found := false
-	err = inputs(hc, "grep", args, func(file string, r io.Reader) error {
-		prefix := ""
-		if len(args) > 1 {
-			prefix = file + ":"
-		}
-		n := 0
-		sc := bufio.NewScanner(r)
-		sc.Buffer(nil, 16<<20)
-		for i := 1; sc.Scan(); i++ {
-			l := sc.Text()
-			if re.MatchString(l) == has(o, "v") {
-				continue
-			}
-			found, n = true, n+1
-			switch {
-			case has(o, "q"), has(o, "c"):
-			case has(o, "o") && !has(o, "v"):
-				for _, m := range re.FindAllString(l, -1) {
-					fmt.Fprintln(hc.Stdout, prefix+m)
-				}
-			case has(o, "n"):
-				fmt.Fprintf(hc.Stdout, "%s%d:%s\n", prefix, i, l)
-			default:
-				fmt.Fprintln(hc.Stdout, prefix+l)
-			}
-		}
-		if has(o, "c") {
-			fmt.Fprintf(hc.Stdout, "%s%d\n", prefix, n)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if !found {
-		return interp.ExitStatus(1)
-	}
-	return nil
-}
-
-func head(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	o, args, err := opts("head", args, "n:#", map[string]string{"lines": "n"})
-	if err != nil {
-		return fail(hc, 2, "%v", err)
-	}
-	n, err := count(o, 10)
-	if err != nil {
-		return fail(hc, 2, "head: invalid number of lines")
-	}
-	return inputs(hc, "head", args, func(_ string, r io.Reader) error {
-		sc := bufio.NewScanner(r)
-		sc.Buffer(nil, 16<<20)
-		for i := 0; i < n && sc.Scan(); i++ {
-			fmt.Fprintln(hc.Stdout, sc.Text())
-		}
-		// keep draining, so the writer of a pipe does not block forever
-		io.Copy(io.Discard, r)
-		return nil
-	})
-}
-
-func tail(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	o, args, err := opts("tail", args, "n:#", map[string]string{"lines": "n"})
-	if err != nil {
-		return fail(hc, 2, "%v", err)
-	}
-	n, err := count(o, 10)
-	if err != nil {
-		return fail(hc, 2, "tail: invalid number of lines")
-	}
-	from := strings.HasPrefix(o["n"], "+")
-	return inputs(hc, "tail", args, func(_ string, r io.Reader) error {
-		l := lines(r)
-		switch {
-		case from:
-			l = l[min(len(l), max(n-1, 0)):]
-		case len(l) > n:
-			l = l[len(l)-n:]
-		}
-		for _, s := range l {
-			fmt.Fprintln(hc.Stdout, s)
-		}
-		return nil
-	})
 }
 
 func wc(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
@@ -340,57 +283,8 @@ func wc(_ context.Context, hc interp.HandlerContext, args []string, _ interp.Exe
 	})
 }
 
-func sortCmd(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	o, args, err := opts("sort", args, "rnuk:t:", map[string]string{"reverse": "r", "numeric-sort": "n", "unique": "u", "key": "k", "field-separator": "t"})
-	if err != nil {
-		return fail(hc, 2, "%v", err)
-	}
-	key := func(s string) string { return s }
-	if k, ok := o["k"]; ok {
-		n, err := strconv.Atoi(strings.SplitN(k, ",", 2)[0])
-		if err != nil || n < 1 {
-			return fail(hc, 2, "sort: invalid key %q", k)
-		}
-		key = func(s string) string {
-			var f []string
-			if t, ok := o["t"]; ok {
-				f = strings.Split(s, t)
-			} else {
-				f = strings.Fields(s)
-			}
-			if n > len(f) {
-				return ""
-			}
-			return strings.Join(f[n-1:], " ")
-		}
-	}
-	var all []string
-	inputs(hc, "sort", args, func(_ string, r io.Reader) error { all = append(all, lines(r)...); return nil })
-	less := func(a, b string) bool { return key(a) < key(b) }
-	if has(o, "n") {
-		num := func(s string) float64 {
-			f, _ := strconv.ParseFloat(strings.Fields(key(s) + " 0")[0], 64)
-			return f
-		}
-		less = func(a, b string) bool { return num(a) < num(b) }
-	}
-	sort.SliceStable(all, func(i, j int) bool {
-		if has(o, "r") {
-			return less(all[j], all[i])
-		}
-		return less(all[i], all[j])
-	})
-	if has(o, "u") {
-		all = slices.CompactFunc(all, func(a, b string) bool { return key(a) == key(b) })
-	}
-	for _, l := range all {
-		fmt.Fprintln(hc.Stdout, l)
-	}
-	return nil
-}
-
 func uniq(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	o, args, err := opts("uniq", args, "cd", map[string]string{"count": "c", "repeated": "d"})
+	o, args, err := opts("uniq", args, "cdui", map[string]string{"count": "c", "repeated": "d", "unique": "u", "ignore-case": "i"})
 	if err != nil {
 		return fail(hc, 2, "%v", err)
 	}
@@ -398,11 +292,11 @@ func uniq(_ context.Context, hc interp.HandlerContext, args []string, _ interp.E
 		l := lines(r)
 		for i := 0; i < len(l); {
 			j := i
-			for j < len(l) && l[j] == l[i] {
+			for j < len(l) && (l[j] == l[i] || has(o, "i") && strings.EqualFold(l[j], l[i])) {
 				j++
 			}
 			switch {
-			case has(o, "d") && j-i < 2:
+			case has(o, "d") && j-i < 2, has(o, "u") && j-i > 1:
 			case has(o, "c"):
 				fmt.Fprintf(hc.Stdout, "%7d %s\n", j-i, l[i])
 			default:
@@ -488,52 +382,6 @@ func cutList(list string) ([][2]int, error) {
 	return out, nil
 }
 
-func tr(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	o, args, err := opts("tr", args, "d", nil)
-	if err != nil {
-		return fail(hc, 2, "%v", err)
-	}
-	set := func(s string) []rune {
-		var out []rune
-		r := []rune(s)
-		for i := 0; i < len(r); i++ {
-			if i+2 < len(r) && r[i+1] == '-' {
-				for c := r[i]; c <= r[i+2]; c++ {
-					out = append(out, c)
-				}
-				i += 2
-				continue
-			}
-			out = append(out, r[i])
-		}
-		return out
-	}
-	if (has(o, "d") && len(args) != 1) || (!has(o, "d") && len(args) != 2) {
-		return fail(hc, 2, "usage: tr set1 set2 | tr -d set1")
-	}
-	from := set(args[0])
-	var to []rune
-	if !has(o, "d") {
-		to = set(args[1])
-	}
-	b, _ := io.ReadAll(hc.Stdin)
-	out := strings.Map(func(c rune) rune {
-		i := slices.Index(from, c)
-		switch {
-		case i < 0:
-			return c
-		case has(o, "d") || len(to) == 0:
-			return -1
-		case i < len(to):
-			return to[i]
-		default:
-			return to[len(to)-1]
-		}
-	}, string(b))
-	io.WriteString(hc.Stdout, out)
-	return nil
-}
-
 func base64Cmd(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
 	o, args, err := opts("base64", args, "dw:", map[string]string{"decode": "d", "wrap": "w"})
 	if err != nil {
@@ -558,67 +406,17 @@ func base64Cmd(_ context.Context, hc interp.HandlerContext, args []string, _ int
 		if v, ok := o["w"]; ok {
 			w, _ = strconv.Atoi(v)
 		}
-		for w > 0 && len(s) > w {
+		if w <= 0 { // no line end either, as for "base64 -w0" into a manifest
+			_, err := io.WriteString(hc.Stdout, s)
+			return err
+		}
+		for len(s) > w {
 			fmt.Fprintln(hc.Stdout, s[:w])
 			s = s[w:]
 		}
 		fmt.Fprintln(hc.Stdout, s)
 		return nil
 	})
-}
-
-func ls(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	o, args, err := opts("ls", args, "la1Ad", nil)
-	if err != nil {
-		return fail(hc, 2, "%v", err)
-	}
-	if len(args) == 0 {
-		args = []string{"."}
-	}
-	code := 0
-	for n, a := range args {
-		fi, err := os.Lstat(abs(hc, a))
-		if err != nil {
-			fmt.Fprintf(hc.Stderr, "ls: %s: %v\n", a, unwrap(err))
-			code = 2
-			continue
-		}
-		var entries []fs.FileInfo
-		if fi.IsDir() && !has(o, "d") {
-			des, _ := os.ReadDir(abs(hc, a))
-			for _, de := range des {
-				if strings.HasPrefix(de.Name(), ".") && !has(o, "a") && !has(o, "A") {
-					continue
-				}
-				if info, err := de.Info(); err == nil {
-					entries = append(entries, info)
-				}
-			}
-			if len(args) > 1 {
-				if n > 0 {
-					fmt.Fprintln(hc.Stdout)
-				}
-				fmt.Fprintf(hc.Stdout, "%s:\n", a)
-			}
-		} else {
-			entries = []fs.FileInfo{fi}
-		}
-		for _, e := range entries {
-			name := e.Name()
-			if !fi.IsDir() || has(o, "d") {
-				name = a
-			}
-			if e.IsDir() {
-				name = "\x1b[1;34m" + name + "\x1b[0m"
-			}
-			if has(o, "l") {
-				fmt.Fprintf(hc.Stdout, "%s 1 root root %8d %s %s\n", e.Mode(), e.Size(), e.ModTime().Format("Jan _2 15:04"), name)
-			} else {
-				fmt.Fprintln(hc.Stdout, name)
-			}
-		}
-	}
-	return exitCode(code)
 }
 
 func mkdir(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
@@ -668,14 +466,44 @@ func rm(_ context.Context, hc interp.HandlerContext, args []string, _ interp.Exe
 }
 
 func touch(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	for _, a := range args {
-		f, err := os.OpenFile(abs(hc, a), os.O_CREATE|os.O_WRONLY, 0o644)
-		if err != nil {
-			return fail(hc, 1, "touch: %s: %v", a, unwrap(err))
-		}
-		f.Close()
+	o, args, err := opts("touch", args, "acmd:r:", map[string]string{"no-create": "c", "date": "d", "reference": "r"})
+	if err != nil {
+		return fail(hc, 1, "%v", err)
 	}
-	return nil
+	at := time.Now()
+	if d, ok := o["d"]; ok {
+		if at, err = parseDate(d, at); err != nil {
+			return fail(hc, 1, "touch: %v", err)
+		}
+	}
+	if r, ok := o["r"]; ok {
+		fi, err := os.Stat(abs(hc, r))
+		if err != nil {
+			return fail(hc, 1, "touch: %s: %v", r, unwrap(err))
+		}
+		at = fi.ModTime()
+	}
+	code := 0
+	for _, a := range args {
+		name := abs(hc, a)
+		if _, err := os.Stat(name); errors.Is(err, fs.ErrNotExist) {
+			if has(o, "c") {
+				continue
+			}
+			f, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY, 0o644)
+			if err != nil {
+				fmt.Fprintf(hc.Stderr, "touch: cannot touch '%s': %v\n", a, unwrap(err))
+				code = 1
+				continue
+			}
+			f.Close()
+		}
+		if err := os.Chtimes(name, at, at); err != nil {
+			fmt.Fprintf(hc.Stderr, "touch: cannot touch '%s': %v\n", a, unwrap(err))
+			code = 1
+		}
+	}
+	return exitCode(code)
 }
 
 func tee(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
@@ -701,6 +529,19 @@ func tee(_ context.Context, hc interp.HandlerContext, args []string, _ interp.Ex
 }
 
 func seq(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
+	sep, wide := "\n", false
+	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' && strings.Contains("sw", args[0][1:2]) {
+		a := args[0]
+		args = args[1:]
+		if a == "-w" {
+			wide = true
+			continue
+		}
+		if a = a[2:]; a == "" && len(args) > 0 {
+			a, args = args[0], args[1:]
+		}
+		sep = a
+	}
 	n := make([]int, len(args))
 	for i, a := range args {
 		v, err := strconv.Atoi(a)
@@ -718,95 +559,25 @@ func seq(_ context.Context, hc interp.HandlerContext, args []string, _ interp.Ex
 	case 3:
 		first, step, last = n[0], n[1], n[2]
 	default:
-		return fail(hc, 1, "usage: seq [first [step]] last")
+		return fail(hc, 1, "usage: seq [-w] [-s separator] [first [step]] last")
 	}
 	if step == 0 {
 		return fail(hc, 1, "seq: step must not be 0")
 	}
-	for i := first; (step > 0 && i <= last) || (step < 0 && i >= last); i += step {
+	width := 0
+	if wide {
+		width = max(len(strconv.Itoa(first)), len(strconv.Itoa(last)))
+	}
+	in := func(i int) bool { return step > 0 && i <= last || step < 0 && i >= last }
+	for i := first; in(i); i += step {
+		end := sep
+		if !in(i + step) {
+			end = "\n"
+		}
 		// A failed write ends seq, like SIGPIPE: Ctrl-C, or "| head" that
 		// read enough.
-		if _, err := fmt.Fprintln(hc.Stdout, i); err != nil {
-			return interp.ExitStatus(1)
-		}
-	}
-	return nil
-}
-
-func sleepCmd(ctx context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	if len(args) != 1 {
-		return fail(hc, 1, "usage: sleep seconds")
-	}
-	d, err := time.ParseDuration(args[0])
-	if err != nil {
-		f, err2 := strconv.ParseFloat(args[0], 64)
-		if err2 != nil {
-			return fail(hc, 1, "sleep: invalid time %q", args[0])
-		}
-		d = time.Duration(f * float64(time.Second))
-	}
-	select {
-	case <-time.After(d):
-		return nil
-	case <-ctx.Done():
-		return interp.ExitStatus(130)
-	}
-}
-
-func env(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	var out []string
-	hc.Env.Each(func(name string, vr expand.Variable) bool {
-		if vr.Exported && vr.Kind == expand.String {
-			out = append(out, name+"="+vr.Str)
-		}
-		return true
-	})
-	sort.Strings(out)
-	for _, l := range out {
-		fmt.Fprintln(hc.Stdout, l)
-	}
-	return nil
-}
-
-// xargs runs a command with the words of stdin as extra arguments, through
-// the shell, so "kubectl get pods -o name | xargs kubectl delete" works.
-func xargs(ctx context.Context, hc interp.HandlerContext, args []string, exec interp.ExecHandlerFunc) error {
-	o, args, err := opts("xargs", args, "n:I:", nil)
-	if err != nil {
-		return fail(hc, 2, "%v", err)
-	}
-	if len(args) == 0 {
-		args = []string{"echo"}
-	}
-	b, _ := io.ReadAll(hc.Stdin)
-	var words []string
-	if repl, ok := o["I"]; ok {
-		for _, l := range lines(bytes.NewReader(b)) {
-			cmd := make([]string, len(args))
-			for i, a := range args {
-				cmd[i] = strings.ReplaceAll(a, repl, l)
-			}
-			if err := exec(ctx, cmd); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	words = strings.Fields(string(b))
-	n := len(words)
-	if v, ok := o["n"]; ok {
-		n, _ = strconv.Atoi(v)
-	}
-	if n < 1 {
-		n = max(len(words), 1)
-	}
-	for i := 0; i < len(words) || i == 0; i += n {
-		chunk := words[i:min(i+n, len(words))]
-		if err := exec(ctx, append(slices.Clone(args), chunk...)); err != nil {
-			return err
-		}
-		if len(words) == 0 {
-			break
+		if _, err := fmt.Fprintf(hc.Stdout, "%0*d%s", width, i, end); err != nil {
+			return interp.ExitStatus(141)
 		}
 	}
 	return nil
@@ -920,11 +691,32 @@ func dialWasm(ctx context.Context, network, addr string) (net.Conn, error) {
 type viaFetch struct{}
 
 func (viaFetch) RoundTrip(r *http.Request) (*http.Response, error) {
+	if u := sameFile(r.URL); u != nil {
+		r = r.Clone(r.Context())
+		r.URL, r.Host = u, ""
+	}
 	resp, err := http.DefaultTransport.RoundTrip(r)
 	if err != nil && r.Context().Err() == nil && !inWasm(r.URL.Hostname()) {
 		err = fmt.Errorf("%w (%s must allow CORS requests; if it does not, download the file and drop it on the terminal)", err, r.URL.Host)
 	}
 	return resp, err
+}
+
+// sameFile is where fetch() may read the file of u, or nil if u is as good.
+// The documentation of Kubernetes uses k8s.io/examples/..., a redirect to
+// kubernetes.io, and the raw files of GitHub are a redirect too. None of these
+// allow CORS, but raw.githubusercontent.com has the same files and does.
+func sameFile(u *url.URL) *url.URL {
+	p := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
+	switch host := u.Hostname(); {
+	case (host == "k8s.io" || host == "kubernetes.io") && len(p) > 1 && p[0] == "examples":
+		p = append([]string{"kubernetes", "website", "main", "content", "en"}, p...)
+	case host == "github.com" && len(p) > 4 && p[2] == "raw":
+		p = slices.Delete(p, 2, 3)
+	default:
+		return nil
+	}
+	return &url.URL{Scheme: "https", Host: "raw.githubusercontent.com", Path: "/" + strings.Join(p, "/")}
 }
 
 // dialLocal dials in the in-process network of the wasm. It has no resolver,

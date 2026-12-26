@@ -54,7 +54,7 @@ func (t *jobTable) start(ctx context.Context, stmt *syntax.Stmt) (context.Contex
 	}
 	t.list = append(t.list, j)
 	t.mu.Unlock()
-	fmt.Fprintf(holdWriter{termFrom(ctx)}, "[%d] %s\n", j.id, j.cmd)
+	fmt.Fprintf(holdWriter{t: termFrom(ctx)}, "[%d] %s\n", j.id, j.cmd)
 	return ctx, func() { t.stop(j) }
 }
 

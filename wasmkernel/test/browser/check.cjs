@@ -229,6 +229,33 @@ check("files: dropped on the terminal, download", async () => {
   await ok("kubectl delete cm dropped; rm 'my map.yaml' v.txt; ls");
 });
 
+check("tools of the terminal: kubectl diff, a script, watch, less, a pipe that ends early", async () => {
+  await ok("kubectl create cm tools --from-literal=a=1 --dry-run=client -o yaml > cm.yaml; kubectl apply -f cm.yaml");
+  let r = await sh("kubectl diff -f cm.yaml");
+  assert(r.code === 0 && r.out === "", `no difference: ${r.out}`);
+  r = await sh("sed -i 's/a: .*/a: \"2\"/' cm.yaml; kubectl diff -f cm.yaml");
+  assert(r.code === 1 && r.out.includes("\n-  a: \"1\"\n+  a: \"2\"\n"), `kubectl diff: ${r.out} (${r.code})`);
+  const script = `#!/usr/bin/env bash
+set -euo pipefail
+kubectl get cm "$1" -o json | jq -r '.data | to_entries[] | "\\(.key)=\\(.value)"' | awk -F= '{print $2, $1}'`;
+  const out = await ok(`cat > tool.sh <<'EOF'\n${script}\nEOF\nchmod +x tool.sh; ./tool.sh tools`);
+  assert(out === "1 a\n", `script: ${out}`);
+  // head ends, and with it a kubectl that would go on for good
+  r = await sh("kubectl get cm -A -w | head -1", 10000);
+  assert(r.code === 0 && /^NAMESPACE +NAME.*\n$/.test(r.out), `a pipe that ends early: ${r.out} (${r.code})`);
+  await tab.type("watch -n1 kubectl get cm tools\r");
+  await tab.shows((text) => /Every 1\.0s: kubectl get cm tools .*\n\n?NAME +DATA +AGE *\ntools +1 /.test(text));
+  await tab.type("q");
+  await tab.shows((text) => /\$ *$/.test(text.trimEnd()));
+  await tab.type("kubectl explain pod.spec | less\r");
+  await tab.shows((text) => /KIND: +Pod/.test(text) && text.trimEnd().endsWith(":"));
+  await tab.type("G");
+  await tab.shows((text) => text.trimEnd().endsWith("(END)"));
+  await tab.type("q");
+  await tab.shows((text) => /\$ *$/.test(text.trimEnd()));
+  await ok("kubectl delete -f cm.yaml; rm cm.yaml tool.sh");
+});
+
 check("UDP: pod to pod, Services, another tab, NetworkPolicy", async () => {
   // a second tab is a second node
   const tabNodes = async (n) => (await until("kubectl get nodes -o jsonpath='{.items[*].metadata.name}'", (r) => r.out.trim().split(" ").length === n, 60000)).trim().split(" ");
@@ -485,6 +512,11 @@ check("Services in the environment, the API server from a pod", async () => {
   // what a client in the cluster does
   const api = await ok("kubectl exec envs -- sh -c 'wget -qO- --no-check-certificate --header \"Authorization: Bearer $(cat /var/run/secrets/kubernetes.io/serviceaccount/token)\" https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT/version'");
   assert(api.includes("gitVersion"), api);
+  // errors that end the process of kubectl upstream, here the control plane goes on
+  const no = await sh("kubectl auth can-i list pods --as=system:serviceaccount:default:default");
+  assert(no.code === 1 && no.out.trim() === "no", `can-i: ${no.code} ${no.out}`);
+  const sort = await sh("kubectl get pods --sort-by=.metadata.labels");
+  assert(sort.code === 1 && sort.out.includes("unsortable type"), `--sort-by: ${sort.code} ${sort.out}`);
   await ok("kubectl delete service some-app");
   await gone("envs", "noenvs");
 });
