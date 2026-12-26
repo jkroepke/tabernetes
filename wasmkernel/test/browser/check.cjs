@@ -1287,7 +1287,7 @@ spec:
   await image("nginx");
   await ready("fix");
   const side = await get(".status.containerStatuses[1].containerID"), ip = await podIP("fix");
-  assert((await ok(`wget -qO- ${ip}`)).includes("Welcome to nginx"), "nginx");
+  await until(`wget -qO- ${ip}`, (r) => r.out.includes("Welcome to nginx"), 10000);
   await image("prom/node-exporter");
   await until(`wget -qO- ${ip}:9100/metrics`, (r) => /^node_uname_info/m.test(r.out), 60000);
   assert(!(await sh(`wget -qO- ${ip}`)).out.includes("nginx"), "nginx still runs");
@@ -1298,12 +1298,46 @@ spec:
   await until("kubectl get pod fix --no-headers", (r) => /ErrImagePull|ImagePullBackOff/.test(r.out), 30000);
   await image("nginx");
   await ready("fix");
-  assert((await ok(`wget -qO- ${ip}`)).includes("Welcome to nginx"), "nginx again");
+  await until(`wget -qO- ${ip}`, (r) => r.out.includes("Welcome to nginx"), 10000);
   assert((await get(".status.containerStatuses[*].restartCount")) === "2 0", await get(".status.containerStatuses[*].restartCount"));
   assert((await get(".status.containerStatuses[1].containerID")) === side, "the other container started again");
   const events = await ok("kubectl get events --field-selector involvedObject.name=fix -o jsonpath='{range .items[*]}{.message}{\"\\n\"}{end}'");
   assert(events.includes("Container web definition changed, will be restarted"), events);
   await gone("fix");
+});
+
+check("resize of a running pod: CPU at once, memory with a restart", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: resize}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: main
+    image: busybox
+    command: [sleep, "100000"]
+    resizePolicy:
+    - {resourceName: cpu, restartPolicy: NotRequired}
+    - {resourceName: memory, restartPolicy: RestartContainer}
+    resources: {limits: {cpu: 100m, memory: 200Mi}}
+`);
+  await ready("resize");
+  const resize = (r) => sh(`kubectl patch pod resize --subresource resize -p '{"spec":{"containers":[{"name":"main","resources":{"requests":${r},"limits":${r}}}]}}'`);
+  const now = "kubectl get pod resize -o jsonpath='{.status.containerStatuses[0].resources.limits} {.status.containerStatuses[0].restartCount} {.status.conditions[?(@.type==\"PodResizePending\")].reason}'";
+  const total = async () => Number((await ok("kubectl exec resize -- cat /proc/meminfo")).match(/MemTotal: +(\d+)/)[1]) / 1024;
+  const before = await total();
+  assert((await resize('{"cpu":"200m"}')).code === 0, "patch");
+  await until(now, (r) => r.out.trim() === '{"cpu":"200m","memory":"200Mi"} 0', 10000);
+  assert((await resize('{"memory":"300Mi"}')).code === 0, "patch");
+  await until(now, (r) => r.out.trim() === '{"cpu":"200m","memory":"300Mi"} 1', 20000);
+  await ready("resize");
+  const after = await total();
+  assert(before < 200 && after - before > 90 && after - before < 110, `${before} -> ${after} MiB`);
+  const big = await resize('{"cpu":"1000"}');
+  assert(big.code !== 0 && /enough allocatable resources: cpu, requested: 1000000/.test(big.out), JSON.stringify(big));
+  const events = await ok("kubectl events --for pod/resize");
+  assert(/ResizeStarted/.test(events) && /ResizeCompleted/.test(events) && /Container main resize requires restart/.test(events), events);
 });
 
 check("restart rules: of a container, of a pod in place, a readiness gate", async () => {

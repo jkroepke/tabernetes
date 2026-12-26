@@ -153,6 +153,13 @@ that name.
   feature (`DeclaredFeatures`): the scheduler compares them. During such a
   restart the loop of the pod ignores probes and hooks until all containers
   ended. The conditions that others set stay.
+- **Resize of a running pod** (`resize.go`, 2026-12-26): the kernel cannot add
+  memory to a running VM, so another memory limit is a new VM (`driveAgain`),
+  and only once every container that runs restarts for it: a container without
+  `resizePolicy: RestartContainer` must not end. `tp.spec` is what the kubelet
+  calls the allocated pod; the informer has the wanted one. In a new VM the
+  init containers run again, but the API server refuses to let one that
+  ended with 0 leave the state Terminated, so its status stays.
 - **LoadBalancer Services and NodePorts** (`loadbalancer.go`, 2026-12-25): the
   service controller of `k8s.io/cloud-provider`, unchanged, with a cloud that
   only hands out addresses of `lbCIDR` (10.0.2.0/24, IP mode VIP). It keeps

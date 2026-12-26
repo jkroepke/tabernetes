@@ -98,6 +98,10 @@ func (tp *tabPod) imageChanged(v *vmPod, c *tabCtr) bool {
 	return true
 }
 
+// renewed tells whether c ends to start again, whatever the restart policy
+// says. tp.mu is held.
+func (c *tabCtr) renewed() bool { return c.renew || c.replaces() }
+
 // replace ends c, so that it starts again with its new image (the exit
 // event).
 func (tp *tabPod) replace(v *vmPod, c *tabCtr) {
@@ -107,11 +111,14 @@ func (tp *tabPod) replace(v *vmPod, c *tabCtr) {
 	if !ok {
 		return
 	}
-	go func() {
-		g := newGrace(podGrace(tp.pod))
-		defer g.end()
-		tp.killCtr(g, v, c, fmt.Sprintf("Container %s definition changed, will be restarted", c.spec.Name), nil)
-	}()
+	go tp.renewCtr(v, c, fmt.Sprintf("Container %s definition changed, will be restarted", c.spec.Name))
+}
+
+// renewCtr ends c, within its grace period, so that it starts again.
+func (tp *tabPod) renewCtr(v *vmPod, c *tabCtr, why string) {
+	g := newGrace(podGrace(tp.pod))
+	defer g.end()
+	tp.killCtr(g, v, c, why, nil)
 }
 
 // addImage pulls the image of c into the VM that runs. The container starts

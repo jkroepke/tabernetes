@@ -110,13 +110,15 @@ type tabCtr struct {
 	ready     bool
 	done      bool // terminated for good
 	pull      *imagePull
-	pending   bool          // a start is under way
-	up        bool          // its process runs in the VM
-	ended     chan struct{} // closed once the last run that was up ended
-	imageStop int           // the stop signal of the image, 0 for none
-	imageUser *string       // the user of the image, once it is there
-	held      bool          // it starts once imageUser is known
-	told      bool          // the events of the pull are those of the next start
+	pending   bool                        // a start is under way
+	up        bool                        // its process runs in the VM
+	ended     chan struct{}               // closed once the last run that was up ended
+	imageStop int                         // the stop signal of the image, 0 for none
+	imageUser *string                     // the user of the image, once it is there
+	held      bool                        // it starts once imageUser is known
+	renew     bool                        // it ends to start again with other resources (resize.go)
+	actual    corev1.ResourceRequirements // the ones that the last run has
+	told      bool                        // the events of the pull are those of the next start
 	// the image that the VM has for c, which may be another one than the one
 	// of the pod (reimage.go)
 	vmImage     string
@@ -150,6 +152,8 @@ type tabPod struct {
 	push       sync.Mutex  // one status update at a time
 	down       *shutdown   // the containers end for good (lifecycle.go)
 	restarting bool        // all containers restart (restart.go)
+	vmMemory   int64       // of the VM, in bytes
+	resizing   podResize   // resize.go
 	deleted    bool        // the API object is about to go (terminate)
 	expiry     *time.Timer // activeDeadlineSeconds (lifecycle.go)
 	expires    *int64
@@ -429,6 +433,7 @@ func (tp *tabPod) newRun(c *tabCtr) *logBuffer {
 	default:
 	}
 	c.run++
+	c.renew, c.actual = false, c.spec.Resources
 	return c.logs
 }
 
@@ -573,7 +578,7 @@ func (tp *tabPod) setWaiting(c *tabCtr, reason, msg string) {
 }
 
 // setTerminated records that c ended. Unless it restarts, it is done. With a
-// new image it still counts as running until that starts, as with the kubelet:
+// new image or other resources it still counts as running until it starts, as with the kubelet:
 // the API server refuses to let a container leave the state Terminated if its
 // restart policy would not start it again.
 func (tp *tabPod) setTerminated(c *tabCtr, code int, reason, msg string, restart bool) {
@@ -584,7 +589,7 @@ func (tp *tabPod) setTerminated(c *tabCtr, code int, reason, msg string, restart
 	if r := c.status.State.Running; r != nil {
 		t.StartedAt = r.StartedAt
 	}
-	if !restart || !c.renamed() || c.status.State.Running == nil {
+	if !restart || !c.renamed() && !c.renew || c.status.State.Running == nil {
 		c.status.State = corev1.ContainerState{Terminated: t}
 	}
 	c.status.Ready, c.status.Started = false, ptr.To(false)
@@ -637,7 +642,11 @@ func (tp *tabPod) settle() bool {
 func (tp *tabPod) setRunning(c *tabCtr, imageID, runtime string) {
 	tp.mu.Lock()
 	c.runAt = time.Now()
-	c.status.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}}
+	// The init containers run again in a new sandbox. The status shows that
+	// only if the API server allows it.
+	if t := c.status.State.Terminated; t == nil || podutil.ContainerShouldRestart(c.spec, *tp.spec, t.ExitCode) {
+		c.status.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}}
+	}
 	// without a startup probe the container counts as started at once,
 	// without a readiness probe as ready once started (probes.go)
 	c.startupOK = c.spec.StartupProbe == nil
@@ -694,6 +703,8 @@ func (tp *tabPod) apply(pod *corev1.Pod) {
 		cs := *c.status.DeepCopy()
 		cs.Ready = c.ready
 		cs.Started = ptr.To(c.startupOK && cs.State.Running != nil)
+		c.setResources(&cs)
+		cs.VolumeMounts = mountStatuses(c.spec.VolumeMounts)
 		switch c.kind {
 		case ctrInit:
 			if t := cs.State.Terminated; !c.sidecar && t != nil {
@@ -707,6 +718,8 @@ func (tp *tabPod) apply(pod *corev1.Pod) {
 			ephemeral = append(ephemeral, cs)
 		}
 	}
+	tp.setResources(s)
+	resizes := []*corev1.PodCondition{tp.resizing.pending, tp.resizing.progress}
 	tp.mu.Unlock()
 
 	s.Phase, s.Reason, s.Message, s.ObservedGeneration = phase, reason, message, specGen
@@ -735,6 +748,11 @@ func (tp *tabPod) apply(pod *corev1.Pod) {
 			c.Status, c.Reason, c.Message = corev1.ConditionTrue, podstatus.RestartAllContainersStarted, "container exited with restart policy rule"
 		}
 		own = append(own, c)
+	}
+	for _, c := range resizes {
+		if c != nil {
+			own = append(own, *c)
+		}
 	}
 	// the conditions of others, such as the ones of readiness gates, stay
 	s.Conditions = slices.DeleteFunc(s.Conditions, func(c corev1.PodCondition) bool { return kubetypes.PodConditionByKubelet(c.Type) })

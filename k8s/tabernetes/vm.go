@@ -143,25 +143,6 @@ func (tp *tabPod) drain() []podEvent {
 	return evs
 }
 
-// vmSize is the memory and the ephemeral storage of the VM: the limits of
-// the containers that run at the same time (the containers and sidecars,
-// or the largest init container), as the scheduler counts the requests of
-// a pod. 0 without any limit: the default of vmworker.js.
-func (tp *tabPod) vmSize(r corev1.ResourceName) int64 {
-	var sum, initMax int64
-	for _, c := range tp.ctrs {
-		q, ok := c.spec.Resources.Limits[r]
-		switch {
-		case !ok || c.kind == ctrEphemeral:
-		case c.kind == ctrInit && !c.sidecar:
-			initMax = max(initMax, q.Value())
-		default:
-			sum += q.Value()
-		}
-	}
-	return max(sum, initMax)
-}
-
 // vmContainer is a container for the page (vmworker.js): what the image
 // config of the image does not say.
 func (tp *tabPod) vmContainer(c *tabCtr, env []string) map[string]any {
@@ -223,11 +204,15 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	cfg, pending := tp.localConfig()
 	var containers, start []any
 	tp.mu.Lock()
+	tp.vmMemory = vmMemory(tp.spec)
 	for _, c := range tp.ctrs {
 		if c.kind == ctrEphemeral {
 			// kubectl debug containers do not come back with a new sandbox
 			continue
 		}
+		c.held, c.told, c.pending, c.renew = false, false, false, false
+		// init containers run again, containers that are done do not
+		c.done = c.done && c.kind == ctrRegular
 		c.index = v.next
 		v.next++
 		c.pull = newPull(c)
@@ -242,7 +227,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	// with a postStart hook (startFrom). One with runAsNonRoot may wait for
 	// the user of its image, or not start at all (startCtr).
 	for _, c := range tp.ctrs {
-		if c.kind == ctrInit || c.kind == ctrRegular && len(tp.spec.InitContainers) == 0 {
+		if c.kind == ctrInit || c.kind == ctrRegular && len(tp.spec.InitContainers) == 0 && !c.done {
 			c.gen = gen
 			if c.verifyNonRoot("") != nil {
 				c.held, c.imageUser = true, nil
@@ -265,9 +250,9 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		// what the network card hands to the cluster network (clusternet.go)
 		"clusterCIDRs": []any{clusterCIDR, serviceCIDR, nodeCIDR, lbCIDR},
 		"clusterDNS":   clusterDNSIP,
-		"memory":       tp.vmSize(corev1.ResourceMemory),
+		"memory":       tp.vmMemory,
 		// df shows it as the size of the root file system (web/src/vmworker.js)
-		"ephemeralStorage": tp.vmSize(corev1.ResourceEphemeralStorage),
+		"ephemeralStorage": vmSize(tp.spec, corev1.ResourceEphemeralStorage),
 		"containers":       containers,
 		"start":            start,
 		// the containers see the processes of each other
@@ -469,7 +454,7 @@ type driveResult int
 const (
 	driveDone  driveResult = iota // the pod ended, or it is gone
 	driveRetry                    // a new sandbox after the back-off
-	driveAgain                    // a new sandbox at once, an image changed
+	driveAgain                    // a new sandbox at once, an image or the memory changed
 )
 
 // runVM runs the pod in a VM, and in a new one after the VM failed or an
@@ -485,6 +470,9 @@ func (tp *tabPod) runVM() {
 			tp.w = nil
 		}
 		tp.mu.Unlock()
+		if res != driveDone {
+			tp.endDebug()
+		}
 		switch res {
 		case driveDone:
 			return
@@ -546,6 +534,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 		tp.mu.Unlock()
 		tp.setRunning(c, v.ids[c.index], vmName)
 		tp.startProbes(v, c, run)
+		tp.resized()
 		if c.sidecar && c.spec.StartupProbe == nil {
 			advance(c)
 		}
@@ -557,19 +546,23 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 		case <-tp.notify:
 		}
 		for _, e := range tp.drain() {
-			if e.gen != v.gen && e.kind != "add" && e.kind != "image" {
+			if e.gen != v.gen && !slices.Contains([]string{"add", "image", "resize"}, e.kind) {
 				continue
 			}
 			c := e.ctr
 			if c == nil && e.i >= 0 {
 				c = tp.ctrAt(e.i)
 			}
-			if again != nil && slices.Contains([]string{"image", "poststart", "probe", "restart"}, e.kind) {
+			if again != nil && slices.Contains([]string{"image", "poststart", "probe", "resize", "restart"}, e.kind) {
 				continue // the containers end and start as new
 			}
 			switch e.kind {
 			case "image":
 				if !tp.imageChanged(v, c) {
+					return driveAgain, nil, nil
+				}
+			case "resize":
+				if tp.actuate(v) {
 					return driveAgain, nil, nil
 				}
 			case "pulling":
@@ -611,6 +604,12 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					break
 				}
 				tp.replace(v, c) // its image changed while it started
+				tp.mu.Lock()
+				resized := tp.resizing.progress != nil
+				tp.mu.Unlock()
+				if resized && tp.actuate(v) {
+					return driveAgain, nil, nil
+				}
 				if !c.hasPostStart() {
 					up(c)
 					break
@@ -646,9 +645,9 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				restart := tp.restarts(c, e.code)
 				tp.mu.Lock()
 				// with a new image it starts whatever the policy says
-				restart = restart || c.replaces() && tp.down == nil
+				restart = restart || c.renewed() && tp.down == nil
 				all := again == nil && tp.down == nil && c.restartsAll(e.code)
-				renamed := c.renamed()
+				renew := c.renew || c.renamed()
 				c.pending = false
 				ran := time.Duration(0)
 				if e.msg == "" { // else it did not start, and runAt is of an earlier run
@@ -663,11 +662,17 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					again = tp.restartAll(v, c)
 				}
 				if again != nil && c.kind != ctrEphemeral {
-					restart, renamed = true, false
+					restart, renew = true, false
 				}
 				tp.setTerminated(c, e.code, reason, msg, restart)
 				tp.mu.Lock()
 				down, done := tp.down != nil, tp.settle()
+				tp.mu.Unlock()
+				tp.n.mu.Lock()
+				tp.n.retryResizes()
+				tp.n.mu.Unlock()
+				tp.mu.Lock()
+				other, idle := tp.otherMemory(), tp.idle()
 				tp.mu.Unlock()
 				if down {
 					break // shutdown ends the VM
@@ -675,6 +680,9 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				if again != nil {
 					if again.ended(tp, v) {
 						again, next = nil, 0
+						if other {
+							return driveAgain, nil, nil
+						}
 						if len(inits) > 0 {
 							tp.startCtr(v, inits[0])
 						} else {
@@ -687,17 +695,23 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					tp.startFrom(v, c) // its hook did not get that far
 				}
 				switch {
-				case c.kind == ctrInit && !c.sidecar && e.code == 0:
-					advance(c)
-				case c.kind == ctrInit && !c.sidecar && !restart:
+				case c.kind == ctrInit && !c.sidecar && e.code != 0 && !restart:
 					// the pod cannot initialize
 					tp.mu.Lock()
 					tp.phase = corev1.PodFailed
 					tp.mu.Unlock()
 					tp.update()
 					return driveDone, nil, nil
+				case other && !done:
+					// the pod goes on with its new memory
+					if idle {
+						return driveAgain, nil, nil
+					}
+					continue
+				case c.kind == ctrInit && !c.sidecar && e.code == 0:
+					advance(c)
 				}
-				if restart && renamed {
+				if restart && renew {
 					tp.startCtr(v, c)
 				} else if restart {
 					tp.restartLater(v, c, ran)
@@ -776,6 +790,19 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 	}
 }
 
+// endDebug ends the containers of kubectl debug: they do not come back with a
+// new sandbox.
+func (tp *tabPod) endDebug() {
+	for _, c := range tp.ctrs {
+		tp.mu.Lock()
+		up := c.kind == ctrEphemeral && c.up
+		tp.mu.Unlock()
+		if up {
+			tp.setTerminated(c, 137, "Error", "", false)
+		}
+	}
+}
+
 // startFrom starts the containers after c (all of them without c), as the
 // kubelet does: one after the other, so a container with a postStart hook
 // holds back the ones behind it.
@@ -785,7 +812,7 @@ func (tp *tabPod) startFrom(v *vmPod, c *tabCtr) {
 		switch {
 		case n == c:
 			found = true
-		case !found || n.kind != ctrRegular:
+		case !found || n.kind != ctrRegular || n.done:
 		default:
 			tp.mu.Lock()
 			started := n.gen == v.gen
@@ -844,9 +871,13 @@ func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 // restartLater starts c again after its back-off, as CrashLoopBackOff.
 func (tp *tabPod) restartLater(v *vmPod, c *tabCtr, ran time.Duration) {
 	tp.mu.Lock()
-	// the kubelet forgets the back-off of a container that ran for 10 minutes
+	// The first restart comes at once, as with the kubelet. It forgets the
+	// back-off of a container that ran for 10 minutes.
 	if c.backoff == 0 || ran > 10*time.Minute {
 		c.backoff = backoffStart
+		tp.mu.Unlock()
+		tp.startCtr(v, c)
+		return
 	}
 	d := c.backoff
 	c.backoff = min(c.backoff*2, backoffMax)

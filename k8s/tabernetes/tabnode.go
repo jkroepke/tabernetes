@@ -186,7 +186,8 @@ func (n *tabNode) close() {
 	}
 }
 
-func (n *tabNode) node() *corev1.Node {
+// capacity is what the pods of the tab can ask for.
+func (n *tabNode) capacity() corev1.ResourceList {
 	cpus := js.Global().Get("navigator").Get("hardwareConcurrency").Int()
 	mem := 4
 	if m := js.Global().Get("navigator").Get("deviceMemory"); m.Type() == js.TypeNumber && m.Int() > 0 {
@@ -198,12 +199,17 @@ func (n *tabNode) node() *corev1.Node {
 		corev1.ResourcePods:   *resource.NewQuantity(8, resource.DecimalSI),
 		webgpuResource:        *resource.NewQuantity(0, resource.DecimalSI),
 	}
-	runtime := n.vmRuntime()
 	if n.gpu != nil {
 		capacity[webgpuResource] = *resource.NewQuantity(1, resource.DecimalSI)
-		if runtime == "" {
-			runtime = "webgpu://" + n.gpu.String()
-		}
+	}
+	return capacity
+}
+
+func (n *tabNode) node() *corev1.Node {
+	capacity := n.capacity()
+	runtime := n.vmRuntime()
+	if n.gpu != nil && runtime == "" {
+		runtime = "webgpu://" + n.gpu.String()
 	}
 	if runtime == "" {
 		runtime = "webgpu://none"
@@ -241,8 +247,12 @@ func (n *tabNode) node() *corev1.Node {
 				{Type: corev1.NodeHostName, Address: n.name},
 			},
 			// what the scheduler wants to know of the kubelet
-			DeclaredFeatures: []string{string(features.RestartAllContainersOnContainerExits)},
-			DaemonEndpoints:  corev1.NodeDaemonEndpoints{KubeletEndpoint: corev1.DaemonEndpoint{Port: 10250}},
+			DeclaredFeatures: []string{
+				string(features.InPlacePodLevelResourcesVerticalScaling),
+				string(features.InPlacePodVerticalScalingInitContainers),
+				string(features.RestartAllContainersOnContainerExits),
+			},
+			DaemonEndpoints: corev1.NodeDaemonEndpoints{KubeletEndpoint: corev1.DaemonEndpoint{Port: 10250}},
 			NodeInfo: corev1.NodeSystemInfo{
 				MachineID:               randToken(32),
 				SystemUUID:              randToken(32),
@@ -459,10 +469,12 @@ func (n *tabNode) sync(pod *corev1.Pod) {
 		tp.deadline(pod)
 		tp.relabel(pod)
 		tp.setImages(pod)
+		n.resize(tp, pod)
 		if podstatus.NeedToReconcilePodReadiness(pod) {
 			go tp.update()
 		}
 	}
+	n.retryResizes() // pod may have ended
 	n.mu.Unlock()
 	if pod.DeletionTimestamp != nil {
 		go n.terminate(pod, tp)
@@ -497,6 +509,7 @@ func (n *tabNode) forget(uid types.UID) {
 	n.mu.Lock()
 	tp := n.pods[uid]
 	delete(n.pods, uid)
+	n.retryResizes()
 	n.mu.Unlock()
 	if tp != nil {
 		tp.stop("", "")

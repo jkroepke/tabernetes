@@ -88,6 +88,21 @@ The VM has 256 MiB of RAM, or the memory limit of the pod, at most 2 GiB, and
 one CPU. The RAM is only what the pod uses: an nginx pod costs the tab about
 40 MiB.
 
+The resources of a running pod can change, with the messages of the kubelet
+(`k8s/tabernetes/resize.go`):
+
+```sh
+kubectl patch pod web --subresource resize -p \
+  '{"spec":{"containers":[{"name":"web","resources":{"limits":{"memory":"512Mi"}}}]}}'
+```
+
+CPU changes at once, because it only counts for the scheduler: a tab does not
+throttle a container. The RAM of a VM is fixed, so another memory limit needs a
+new VM. The pod gets it when its containers restart: at once with the
+`resizePolicy` `RestartContainer`, else the resize is `Deferred` until they end
+on their own. For a pod with an `emptyDir` volume it is `Infeasible`, because a
+new VM would lose the files.
+
 The kernel is an upstream stable Linux (7.4) with an architecture of its own,
 `arch/wasm`. It has no PCI bus, no interrupt controller and no virtio: it calls
 functions of the page for the console, the network and the files. Its options
@@ -160,7 +175,8 @@ The console (`/dev/hvc0`) is the log of the first container. On a second line
 lines of the other containers, or why a container did not start (`StartError`,
 exit code 128).
 The exit code goes through the restart policy (`Completed`, `Error`,
-`CrashLoopBackOff`). A container can have a `restartPolicy` and
+`CrashLoopBackOff`). As on a node, the first restart comes at once, the next
+ones after 10 seconds, 20 seconds and so on. A container can have a `restartPolicy` and
 `restartPolicyRules` of its own, and with the action `RestartAllContainers` the
 whole pod starts again in its VM, from the first init container on. It keeps its
 address and its volumes.
