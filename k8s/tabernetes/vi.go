@@ -498,8 +498,7 @@ func (e *vi) find(forward bool) {
 	}
 	n := len(e.lines)
 	for i := 0; i <= n; i++ {
-		y := e.cy
-		var from int
+		var y, from int
 		if forward {
 			y = (e.cy + i) % n
 		} else {

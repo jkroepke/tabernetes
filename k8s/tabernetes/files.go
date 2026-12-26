@@ -967,7 +967,7 @@ func xargs(ctx context.Context, hc interp.HandlerContext, args []string, exec in
 		if ctx.Err() != nil {
 			return interp.ExitStatus(130)
 		}
-		switch st, ok := interp.IsExitStatus(err); {
+		switch st, ok := errors.AsType[interp.ExitStatus](err); {
 		case !ok:
 			return err
 		case st == 126 || st == 127:

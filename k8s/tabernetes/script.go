@@ -63,7 +63,7 @@ func (c child) run(ctx context.Context, hc interp.HandlerContext, exec interp.Ex
 
 // childStatus turns the result of child.run into an exit status.
 func childStatus(err error) (int, error) {
-	if st, ok := interp.IsExitStatus(err); ok {
+	if st, ok := errors.AsType[interp.ExitStatus](err); ok {
 		return int(st), nil
 	}
 	return 0, err

@@ -60,14 +60,6 @@ type dialer interface {
 	dial(port int32) (net.Conn, error)
 }
 
-// startError is a container that did not start, as runc reports it.
-type startError struct {
-	code int
-	msg  string
-}
-
-func (e *startError) Error() string { return e.msg }
-
 const (
 	backoffStart = 10 * time.Second
 	backoffMax   = 5 * time.Minute

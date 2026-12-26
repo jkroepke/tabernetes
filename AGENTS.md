@@ -1267,10 +1267,10 @@ that name.
 - **No registry sends CORS headers** (Docker Hub incl. auth and CDN, ghcr.io,
   quay.io, public.ecr.aws, mirror.gcr.io, registry.gitlab.com). There is no
   browser trick around it (`no-cors` is opaque). Tab pods pull through Joe's
-  Docker Hub pull-through mirror `https://tabernetes.oracle.jkroepke.de`
-  (`registry:3` + a CORS middleware, GET/HEAD only). Its deployment files are
-  private and must not be committed. Hugging Face sends CORS, so WebLLM
-  weights load directly.
+  pull-through mirrors, one per registry (`registry:3` + a CORS middleware,
+  GET/HEAD only; the shortcode of the blog has their addresses). Their
+  deployment files are private and must not be committed. Hugging Face sends
+  CORS, so WebLLM weights load directly.
 - **GitHub Pages** cannot set headers: no `Content-Encoding: zstd`, no
   COOP/COEP, only `max-age=600`, and its CDN gzips the `.zst` again (so
   `Content-Length` is useless for progress; the page gets the exact size from
@@ -1305,8 +1305,7 @@ that name.
   worker.
 - Wasm tests need `env -i` (else "command line and environment variables
   exceeds limit").
-- Pod proxy through the apiserver (`/proxy/`) fails in Wasm; port-forward
-  works. SPDY dialer gives EOF in Wasm, use the websocket dialer.
+- SPDY dialer gives EOF in Wasm, use the websocket dialer.
 - Lock pitfalls in the OPFS layer store: never delete only the `.json` index
   of a used layer (a re-unpack truncates the tar a pod reads), never queue an
   exclusive Web Lock request on a layer (it blocks new shared requests), use

@@ -33,7 +33,7 @@ func init() {
 			return err
 		}
 		hc := interp.HandlerContext{Dir: dir, Stdout: stdout, Stderr: stderr}
-		if st, ok := interp.IsExitStatus(diffCmd(context.Background(), hc, args, nil)); ok {
+		if st, ok := errors.AsType[interp.ExitStatus](diffCmd(context.Background(), hc, args, nil)); ok {
 			return utilexec.CodeExitError{Err: fmt.Errorf("exit status %d", st), Code: int(st)}
 		}
 		return nil

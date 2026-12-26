@@ -46,7 +46,7 @@ The kernel is Linux compiled to WebAssembly (`arch/wasm`), built and released in
 
 1. Bump Rust in `wasmkernel/Dockerfile`. The JIT is sensitive to the compiler: compare `wasmkernel/cpu/test/bench.mjs` and `test/pod-bench.mjs` before and after.
 2. Run `node wasmkernel/cpu/test/difftest.mjs` against `qemu-aarch64` with a new seed, also with `--jit force`.
-3. A new version of V8 or SpiderMonkey can change the numbers behind the thresholds of the JIT (`DEFAULT_THRESHOLD` in `cpu/src/jit.rs`). Measure in a new browser per run: V8 shares compiled code inside a process.
+3. A new version of V8 or SpiderMonkey can change the numbers behind the thresholds of the JIT (`threshold` in `cpu/src/jit.rs`). Measure in a new browser per run: V8 shares compiled code inside a process.
 
 ## 5. Finish
 
