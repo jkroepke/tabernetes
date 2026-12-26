@@ -845,6 +845,8 @@ failCgroupV1: false
 		containerdConfig += "[plugins.'io.containerd.cri.v1.images'.registry]\n" +
 			"  config_path = '" + registryConfigDir + "'\n"
 	}
+	containerdConfig += "[plugins.'io.containerd.cri.v1.runtime'.cni]\n" +
+		"  conf_dir = '" + cniReadyDir + "'\n" // see cni.go
 	if inUserNS {
 		// No AppArmor and no lower oom_score_adj than our own in a user namespace.
 		containerdConfig += "[plugins.'io.containerd.cri.v1.runtime']\n" +
@@ -869,6 +871,7 @@ failCgroupV1: false
 			return err
 		}
 	}
+	go syncCNI(ctx)
 	go supervise(ctx, "containerd", "containerd", "--config=/etc/tabernetes/containerd.toml")
 	if err := waitForSocket(ctx, "/run/containerd/containerd.sock", 30*time.Second); err != nil {
 		return fmt.Errorf("containerd did not start, see /var/log/containerd.log: %w", err)
