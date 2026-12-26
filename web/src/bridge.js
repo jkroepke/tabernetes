@@ -40,7 +40,7 @@ export async function serveTab(port, cfg) {
   if (cfg?.gpu) host.gpu = gpuAPI(cfg.gpu, { spawn, adapter: () => call("gpuAdapter") });
   const session = await globalThis.tabernetes.openTab(host);
 
-  // out sends the output of the shell (bytes, or true/false for the tty
+  // out sends the output of the shell (bytes, or true/false/null for the tty
   // mode, tty.go) to the tab. Go writes line by line, so it collects the
   // bytes until Go gives the event loop back (a microtask), or 64 KiB:
   // "seq 1 1000000" was one message per line, and the tab needed ~0.5 ms
@@ -99,6 +99,7 @@ export async function serveTab(port, cfg) {
         if (c) "e" in d ? c.reject(new Error(d.e)) : c.resolve(d.v);
         break;
       }
+      case "serve": globalThis.tabernetes.serve(d.r, d.p); break;
       case "dial": {
         // a TCP connection to localhost:<port> of the Go (dial.go), for vnc
         const p = d.p;
@@ -226,6 +227,8 @@ export function tabSession(port, { status }) {
       workers.clear();
     },
     proxy: (...a) => call("proxy", a),
+    // a request of the proxy command: the worker answers on p itself
+    serve(r, p) { port.postMessage({ t: "serve", r, p }, [p]); },
     // the files of the shell (files.js): bytes, and the directory of a relative path
     readFile: (dir, path) => call("readFile", [dir, path]),
     writeFile: (dir, path, data) => call("writeFile", [dir, path, data], {}, [data.buffer]),

@@ -210,9 +210,21 @@ that name.
   worker serves all of them. The host of an Ingress or an HTTPRoute goes to
   the address in the status of the Ingress or the Gateway, which is what DNS
   does elsewhere. Go keeps the cookies: a browser
-  ignores `Set-Cookie` in the response of a service worker. Not every
-  application works below a path: one that compares the origin or builds URLs
-  from `location.host` does not.
+  ignores `Set-Cookie` in the response of a service worker. Since 2026-12-26 the
+  service worker puts `inPage` into every HTML document, because it does not see
+  a WebSocket, nor a navigation out of its scope. A router in JavaScript
+  (Argo CD) shows nothing below our path, so a page with scripts gets its own
+  path by `replaceState` before its scripts run. The service worker still knows it:
+  `client.url` stays the URL that the page was loaded from. Not in a frame:
+  `showPage` compares the address of the frame and would load it again without
+  end. Workers and frames ask the service worker by their own address, not by the
+  one of the page, so `inPage` changes that as well. Origin and Referer are the
+  ones of the application: Grafana answers 403 to its own scripts with another
+  Origin once the cookie of the login is there. Answers and WebSockets go over a
+  MessagePort with a window (`proxyport.go`), so a watch arrives while it runs.
+  Tried with that: Headlamp, Argo CD, Grafana, Prometheus. What does not work: a
+  reload with the button of the browser after the application changed the
+  address (an address set in `beforeunload` comes too late).
 - **`cluster.fetch` and `cluster.open`** (`web/src/fetch.js`, `open.js`, `frame.js`,
   2026-12-26): the npm API for what `proxy` does. Tried in Chromium 159: a
   frame with an opaque origin (`sandbox` without `allow-same-origin`, or the CSP

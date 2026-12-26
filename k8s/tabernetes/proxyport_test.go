@@ -1,0 +1,155 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"syscall/js"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// askPort runs a request like the service worker. It returns what sends on the
+// port and what reads the next message.
+func askPort(t *testing.T, req map[string]any) (send func(any), next func() js.Value) {
+	t.Helper()
+	ch := js.Global().Get("MessageChannel").New()
+	port, in := ch.Get("port1"), make(chan js.Value, 100)
+	f := js.FuncOf(func(_ js.Value, a []js.Value) any { in <- a[0].Get("data"); return nil })
+	port.Set("onmessage", f)
+	t.Cleanup(func() { port.Call("close"); f.Release() })
+	serveJS(js.ValueOf(req), ch.Get("port2"))
+	return func(v any) { port.Call("postMessage", v) }, func() js.Value {
+		t.Helper()
+		select {
+		case v := <-in:
+			return v
+		case <-time.After(5 * time.Second):
+			t.Fatal("no message")
+			return js.Null()
+		}
+	}
+}
+
+func testTarget(t *testing.T, h http.HandlerFunc) string {
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+}
+
+func TestServeResponse(t *testing.T) {
+	gone := make(chan bool, 1)
+	target := testTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/big" {
+			for range 40 {
+				w.Write(make([]byte, 64<<10))
+			}
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		fmt.Fprintf(w, "%s %s %s", r.Method, r.Header.Get("X-A"), body)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done() // an endless answer
+		gone <- true
+	})
+	request := func(path string) map[string]any {
+		return map[string]any{"type": "tabernetes-proxy", "method": "POST", "target": target, "path": path,
+			"headers": []any{[]any{"x-a", "1"}}, "body": js.Global().Get("TextEncoder").New().Call("encode", "hi").Get("buffer")}
+	}
+	send, next := askPort(t, request("/"))
+	if v := next(); v.Get("status").Int() != 200 || !v.Get("stream").Bool() {
+		t.Fatal("status", v.Get("status"))
+	}
+	if got := string(bytesOf(next())); got != "POST 1 hi" {
+		t.Fatalf("the first chunk: %q", got)
+	}
+	send(nil)
+	select {
+	case <-gone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request goes on")
+	}
+
+	send, next = askPort(t, request("/big"))
+	next()
+	size, chunks := 0, 0
+	for v := next(); !v.IsNull(); v = next() {
+		size += v.Length()
+		if chunks++; chunks >= proxyWindow {
+			send("more")
+		}
+	}
+	if size != 40*64<<10 {
+		t.Fatal(size)
+	}
+
+	_, next = askPort(t, map[string]any{"type": "tabernetes-proxy", "method": "GET", "target": "1", "path": "/"})
+	if got := next().Get("error").String(); !strings.Contains(got, "nothing answers on localhost:1") {
+		t.Fatal(got)
+	}
+}
+
+func TestServeSocket(t *testing.T) {
+	up := websocket.Upgrader{Subprotocols: []string{"chat"}} // checks the origin
+	target := testTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/echo" {
+			http.NotFound(w, r)
+			return
+		}
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			kind, b, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			if string(b) == "bye" {
+				c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4001, "enough"), time.Now().Add(time.Second))
+				return
+			}
+			c.WriteMessage(kind, b)
+		}
+	})
+	dial := func(path string) (func(any), func() js.Value) {
+		return askPort(t, map[string]any{"type": "tabernetes-socket", "target": target, "path": path, "protocols": []any{"other", "chat"}})
+	}
+	closed := func(v js.Value, code int, reason string) {
+		t.Helper()
+		if !v.Get("close").Truthy() || v.Get("code").Int() != code || v.Get("reason").String() != reason {
+			t.Fatal(js.Global().Get("JSON").Call("stringify", v))
+		}
+	}
+	send, next := dial("/echo")
+	if got := next().Get("protocol").String(); got != "chat" {
+		t.Fatal(got)
+	}
+	send("ä")
+	if got := next(); got.Type() != js.TypeString || got.String() != "ä" {
+		t.Fatal(got)
+	}
+	send(js.Global().Get("Uint8Array").New(3).Get("buffer"))
+	if got := next(); got.Type() != js.TypeObject || got.Length() != 3 {
+		t.Fatal(got)
+	}
+	send(map[string]any{"close": true, "code": 3000, "reason": "done"})
+	closed(next(), 3000, "") // gorilla echoes the code only
+
+	send, next = dial("/echo")
+	next()
+	send("bye")
+	closed(next(), 4001, "enough")
+
+	_, next = dial("/other")
+	v := next()
+	closed(v, 1006, "")
+	if got := v.Get("error").String(); got != "the server answers 404 Not Found" {
+		t.Fatal(got)
+	}
+}
