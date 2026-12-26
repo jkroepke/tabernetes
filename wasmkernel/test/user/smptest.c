@@ -301,6 +301,82 @@ static void check_atomics(void)
   if (n.locked != rounds) wrong("a counter under a lock", n.locked, rounds);
 }
 
+/* Some threads only change one half of a pair, the others both at once. No count gets lost, and who
+   sees the new first half sees the second one that came with it. */
+static unsigned long both[3][2] __attribute__((aligned(64)));
+static atomic_ulong halves, pairs;
+
+static void *change_halves(void *arg)
+{
+  unsigned long k = 0;
+
+  while (!stop) {
+    unsigned long t;
+    unsigned fail;
+
+    asm volatile(".arch armv8.1-a\n ldadd %1, xzr, %0" : "+Q"(both[0][k & 1]) : "r"(1UL));
+    do {
+      asm volatile("ldxr %0, %2\n add %0, %0, #1\n stxr %w1, %0, %2" : "=&r"(t), "=&r"(fail), "+Q"(both[1][k & 1]));
+    } while (fail);
+    k++;
+  }
+  halves += k;
+  return arg;
+}
+static void *change_pairs(void *arg)
+{
+  unsigned long k = 0;
+
+  while (!stop) {
+    for (int i = 0; i < 3; i++) {
+      unsigned long t, u;
+      unsigned fail;
+
+      if (k & 1 || i == 2)
+        do {
+          register unsigned long a asm("x0") = both[i][0], b asm("x1") = both[i][1];
+          register unsigned long c asm("x2") = a + 1, d asm("x3") = b + 1;
+
+          t = a;
+          u = b;
+          asm volatile(".arch armv8.1-a\n casp %0, %1, %2, %3, %4" : "+r"(a), "+r"(b) : "r"(c), "r"(d), "Q"(both[i]) : "memory");
+          fail = a != t || b != u;
+        } while (fail);
+      else
+        do {
+          asm volatile("ldxp %0, %1, %3\n add %0, %0, #1\n add %1, %1, #1\n stxp %w2, %0, %1, %3"
+            : "=&r"(t), "=&r"(u), "=&r"(fail), "+Q"(both[i]));
+        } while (fail);
+    }
+    k++;
+  }
+  pairs += k;
+  return arg;
+}
+static void *change_one(void *arg)
+{
+  return (long)arg % 2 ? change_pairs(arg) : change_halves(arg);
+}
+static void read_pair(void)
+{
+  while (now() < end) {
+    unsigned long a = __atomic_load_n(&both[2][0], __ATOMIC_ACQUIRE), b = __atomic_load_n(&both[2][1], __ATOMIC_RELAXED);
+
+    if (b < a)
+      wrong("the second half of a pair behind its first one", b, a);
+  }
+}
+static void check_pairs(void)
+{
+  memset(both, 0, sizeof(both));
+  halves = pairs = 0;
+  with_threads(change_one, THREADS, read_pair);
+  seen = halves + pairs;
+  if (both[0][0] + both[0][1] != halves + 2 * pairs) wrong("LDADD beside pairs", both[0][0] + both[0][1], halves + 2 * pairs);
+  if (both[1][0] + both[1][1] != halves + 2 * pairs) wrong("STXR beside pairs", both[1][0] + both[1][1], halves + 2 * pairs);
+  if (both[2][0] != pairs || both[2][1] != pairs) wrong("pairs alone", both[2][0], pairs);
+}
+
 /* Messages: who sees the flag sees the data, and of two threads that write and read crosswise one sees the other */
 static struct { volatile unsigned long v __attribute__((aligned(64))); } data, flag, data2, flag2, data3, flag3, x[2], r[2], turn[2];
 
@@ -549,7 +625,7 @@ static void check_spaces(void)
 
 static const struct { const char *name; void (*f)(void); } checks[] = {
   { "remap", check_remap }, { "protect", check_protect }, { "code", check_code },
-  { "atomics", check_atomics }, { "order", check_order }, { "clock", check_clock },
+  { "atomics", check_atomics }, { "pairs", check_pairs }, { "order", check_order }, { "clock", check_clock },
   { "signals", check_signals }, { "spaces", check_spaces },
 };
 

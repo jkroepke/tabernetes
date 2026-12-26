@@ -1061,6 +1061,21 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                 }
             }};
         }
+        // to write two words of 1 << size bytes at once
+        macro_rules! pair_ptr {
+            ($va:expr, $size:expr) => {{
+                let h = wptr!($va, 2u32 << $size);
+                #[cfg(feature = "smp")]
+                let h = {
+                    let mut h = h;
+                    while $size == 3 && !crate::smp::pairs_in(h) {
+                        h = wptr!($va, 16u32);
+                    }
+                    h
+                };
+                h
+            }};
+        }
         macro_rules! wend {
             ($h:expr) => {
                 if mmu::is_bounce($h) {
@@ -1768,11 +1783,14 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                     let v = rz(xp, rd!());
                     let h = wptr!(va, 1u32 << size);
                     #[cfg(feature = "smp")]
-                    let failed = if excl {
-                        (crate::smp::cas(h, size, EXCL_VAL[0], v) != EXCL_VAL[0]) as u64
-                    } else {
-                        crate::smp::store(h, size, v);
-                        0
+                    let failed = {
+                        let _held = crate::smp::half(h);
+                        if excl {
+                            (crate::smp::cas(h, size, EXCL_VAL[0], v) != EXCL_VAL[0]) as u64
+                        } else {
+                            crate::smp::store(h, size, v);
+                            0
+                        }
                     };
                     #[cfg(not(feature = "smp"))]
                     let failed = {
@@ -1822,7 +1840,7 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                 // the monitor is only set for an aligned address
                 if (EXCL ^ va) << 8 == 0 {
                     let (a, b) = (rz(xp, rd!()), rz(xp, (insn >> 10) & 31));
-                    let h = wptr!(va, 2u32 << size);
+                    let h = pair_ptr!(va, size);
                     #[cfg(feature = "smp")]
                     let failed = {
                         let want = (EXCL_VAL[0], EXCL_VAL[1]);
@@ -1856,7 +1874,10 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                 let new = rz(xp, rd!());
                 let want = rz(xp, rm!());
                 #[cfg(feature = "smp")]
-                let old = crate::smp::cas(h, size, want, new);
+                let old = {
+                    let _held = crate::smp::half(h);
+                    crate::smp::cas(h, size, want, new)
+                };
                 #[cfg(not(feature = "smp"))]
                 let old = match size {
                     0 => {
@@ -1900,7 +1921,7 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                 if va & ((2 << size) - 1) != 0 {
                     out!(H_EVENT, align_fault(va));
                 }
-                let h = wptr!(va, 2u32 << size);
+                let h = pair_ptr!(va, size);
                 let (rs, rt) = (rm!(), rd!());
                 let (w0, w1) = (rz(xp, rs), rz(xp, rs + 1));
                 let (n0, n1) = (rz(xp, rt), rz(xp, rt + 1));
@@ -1974,6 +1995,7 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                 };
                 #[cfg(feature = "smp")]
                 let old = {
+                    let _held = crate::smp::half(h);
                     let mut old = old;
                     loop {
                         let seen = crate::smp::cas(h, size, old, op(old));

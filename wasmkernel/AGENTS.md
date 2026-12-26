@@ -814,7 +814,9 @@ the emulator does in [`cpu/AGENTS.md`](cpu/AGENTS.md#several-cpus-2026-12-26).
   tests on a busy computer crashed or stood still.
 - **One clock.** `performance.now()` of two workers has two starts, and `performance.timeOrigin` tells them
   apart by some 5 us only: a program that moves would see the time go back. Each CPU asks CPU 0 at
-  its start (`clockSkew`).
+  its start (`clockSkew`). On a busy computer both threads may have the same core: 200 questions took 4 s
+  then, and the clocks were up to 0.15 ms apart. So the threads sleep when an answer takes long, and ask until
+  the time is known to 2 us (0.5 s at most).
 - **Any CPU may end the machine.** CPU 0 then has to give up its timers and what it waits for, else
   Node.js does not exit (`halt` in `host/kernel.mjs`).
 - **The memory of a node** is all that a Wasm memory can have, 4 GiB; its kernel takes it only when it needs

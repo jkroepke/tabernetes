@@ -1040,6 +1040,20 @@ impl Jit {
         let d = self.extra + self.outer;
         self.u(d);
     }
+    /// Another CPU may change two words at H at once: then an atomic instruction for one of them
+    /// is for the interpreter (`smp::half`).
+    #[cfg(feature = "smp")]
+    unsafe fn no_pairs(&mut self) {
+        self.get(H);
+        self.c32(12);
+        self.b(0x76);
+        self.c32(crate::share::NPAIRS - 1);
+        self.b(0x71);
+        self.mem(0x2d, 0, crate::share::PAIRS);
+        self.bail_if();
+    }
+    #[cfg(not(feature = "smp"))]
+    unsafe fn no_pairs(&mut self) {}
     /// counts the instructions of the block up to and with the current one
     unsafe fn count(&mut self) {
         let p0 = self.p;
@@ -2765,6 +2779,7 @@ impl Jit {
                     self.bail_if();
                 }
                 self.access(1 << size, true);
+                self.no_pairs();
                 if cfg!(feature = "smp") {
                     // the access is aligned: one atomic operation
                     self.get(H);
@@ -2911,6 +2926,7 @@ impl Jit {
                     self.bail_if();
                 }
                 self.access(1 << size, true);
+                self.no_pairs();
                 self.get(H);
                 if cfg!(feature = "smp") && excl {
                     let val = &raw const crate::interp::EXCL_VAL as u32;

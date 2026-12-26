@@ -36,6 +36,10 @@ const CTL: *mut Ctl = SHARE as *mut Ctl;
 /// changes of code by a hash of their page
 const CHANGES: *mut AtomicU32 = (SHARE + 0x1000) as *mut AtomicU32;
 const NCHANGES: usize = 4096;
+/// a byte per page, by the last bits of its number: pairs of 16 bytes change there (smp.rs)
+pub const PAIRS: u32 = SHARE + 0x1000 + NCHANGES as u32 * 4;
+pub const NPAIRS: u32 = 4096;
+const _: () = assert!(PAIRS + NPAIRS <= SHARE + 0x8000);
 /// the hash of a map of BLOCK_MAPS (0: free)
 const MAP_KEY: *mut u32 = (SHARE + 0x8000) as *mut u32;
 pub const LEAVES: u32 = SHARE + 0x1_0000;

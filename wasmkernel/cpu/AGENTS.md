@@ -1932,17 +1932,22 @@ module: a pod does not pay for it.
 - **Exclusives.** STXR is a compare and exchange with what LDXR read. A value that changed and came back
   is not seen, which no program of the images minds.
 - **Pairs of 16 bytes** (LDXP, STXP, CASP): Wasm has no atomic access of that size. They hold a lock against each
-  other, read both halves until they fit, and write each half with a compare and exchange; when the second one
-  fails, the first is taken back. So the store of another CPU to one half is not lost. A plain load of
-  another CPU may see a new half beside an old one, as a program without LSE2 has to expect.
-  Pairs of 8 bytes are one access.
+  other, read both halves until they fit, and write the second half and then the first one, each with a compare
+  and exchange; when the first one fails, the second is taken back. An atomic instruction of another CPU for one
+  half must not come between the two writes: until it did not wait, additions to both halves in that moment made
+  the count wrong (once in 8 million on an M4). So it takes the lock too, but only in a page where pairs change:
+  the first pair there sets a byte (`PAIRS`, by the number of the page) and waits until every CPU has seen
+  it (`pairs_in`). Compiled code looks at the byte before each atomic instruction, which costs 0 to 2 ns of about
+  10, and leaves the instruction to the interpreter in such a page (~35 ns). A plain store to one half is
+  not lost, but meanwhile another CPU may see the second half of a pair that is taken back. A plain load may see
+  the new second half beside the old first one, never the other way round. Pairs of 8 bytes are one access.
 - **What the JIT leaves out**: `a64_code_changed` of another CPU ends a slice late, by up to 16384
   instructions. The CPU that changed the code waits for that.
 
 Tests: `A64_WASM=<dist/node/vmlinux.wasm>` runs all tests of this directory on CPU 0 of the build for
 several CPUs (difftest 86300 cases against QEMU 8.2 and `fuzz.mjs --count 20`: no difference). What only shows with more than
 one is in `../test/user/smptest.c`, which `../test/k3.test.mjs` runs: two threads that miss the write of
-each other (DMB did nothing in `hot` at first), pairs whose half another CPU writes, code and mappings that change.
+each other (DMB did nothing in `hot` at first), pairs whose half another CPU changes, code and mappings that change.
 
 ## Numbers
 

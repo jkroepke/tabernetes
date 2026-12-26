@@ -9,6 +9,7 @@
 //! before user code and every SLICE instructions.
 
 use crate::layout::*;
+use crate::share::{NPAIRS, PAIRS};
 use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::SeqCst};
 
 pub const MAX_CPUS: u32 = 4;
@@ -110,6 +111,8 @@ pub const FLUSH_ALL: u32 = 1;
 pub const FLUSH_ASID: u32 = 2;
 pub const FLUSH_RANGE: u32 = 3;
 pub const CODE: u32 = 4;
+/// nothing to do: the atomic accesses that the CPU had begun are over
+const NOTHING: u32 = 5;
 
 pub unsafe fn acquire(lock: &AtomicU32) {
     while lock.swap(1, SeqCst) != 0 {
@@ -298,8 +301,11 @@ pub unsafe fn cas(h: u32, size: u32, want: u64, new: u64) -> u64 {
 }
 
 // Two words of 32 bits (size 2) are one of 64 bits. Wasm has no atomic access of 16 bytes: such
-// pairs exclude each other by a lock, and a store of another CPU to one half does not get lost.
-struct Pair;
+// pairs exclude each other by a lock. An atomic instruction that changes one half must not come
+// between the two writes of a pair either, so it takes the lock too, but only in a page where
+// pairs change: the first one that does (`pairs_in`) tells the other CPUs. Compiled code looks at
+// that byte, and leaves the instruction to the interpreter.
+pub struct Pair;
 impl Pair {
     fn lock() -> Pair {
         // SAFETY: the memory of CPU 0 is always there
@@ -312,6 +318,32 @@ impl Drop for Pair {
         // SAFETY: as above
         unsafe { AtomicU32::from_ptr((area(0) + 0xff0) as *mut u32).store(0, SeqCst) };
     }
+}
+unsafe fn pairs_of(h: u32) -> &'static AtomicU8 {
+    AtomicU8::from_ptr((PAIRS + (h >> 12) % NPAIRS) as *mut u8)
+}
+/// To hold while an atomic instruction changes the memory at h.
+#[inline(always)]
+pub unsafe fn half(h: u32) -> Option<Pair> {
+    if pairs_of(h).load(SeqCst) != 0 {
+        Some(Pair::lock())
+    } else {
+        None
+    }
+}
+/// Do all CPUs know that pairs change in the page of h? If not, they do afterwards, and the
+/// translations of this CPU may have changed.
+#[inline(always)]
+pub unsafe fn pairs_in(h: u32) -> bool {
+    pairs_of(h).load(SeqCst) == 2 || first_pair(h)
+}
+#[cold]
+#[inline(never)]
+unsafe fn first_pair(h: u32) -> bool {
+    pairs_of(h).store(1, SeqCst);
+    broadcast(NOTHING, 0, 0, 0);
+    pairs_of(h).store(2, SeqCst);
+    false
 }
 fn halves(v: u64) -> (u64, u64) {
     (v & 0xffff_ffff, v >> 32)
@@ -335,10 +367,11 @@ pub unsafe fn pair_load(h: u32, size: u32) -> (u64, u64) {
     let _held = Pair::lock();
     both(h)
 }
-/// The old values; `new` was stored if they are `want`.
+/// The old values; `new` was stored if they are `want`. For two words of 64 bits `pairs_in` said yes.
 pub unsafe fn pair_cas(h: u32, size: u32, want: (u64, u64), new: (u64, u64)) -> (u64, u64) {
     if size == 2 {
         let word = |p: (u64, u64)| p.0 & 0xffff_ffff | p.1 << 32;
+        let _held = half(h);
         return halves(cas(h, 3, word(want), word(new)));
     }
     let _held = Pair::lock();
@@ -347,13 +380,14 @@ pub unsafe fn pair_cas(h: u32, size: u32, want: (u64, u64), new: (u64, u64)) -> 
         if old != want {
             return old;
         }
-        if cas(h, 3, want.0, new.0) != want.0 {
+        // the second half first: who sees the new first one finds the new second one behind it
+        if cas(h + 8, 3, want.1, new.1) != want.1 {
             continue;
         }
-        if cas(h + 8, 3, want.1, new.1) == want.1 {
+        if cas(h, 3, want.0, new.0) == want.0 {
             return want;
         }
-        // the other half changed meanwhile: as if this had not begun
-        cas(h, 3, new.0, want.0);
+        // a plain store changed the other half meanwhile: as if this had not begun
+        cas(h + 8, 3, new.1, want.1);
     }
 }

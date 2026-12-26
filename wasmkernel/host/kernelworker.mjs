@@ -14,19 +14,33 @@ const DEAD = { dead: true };
 // start, and performance.timeOrigin tells the starts apart by some 5 us only: a program that goes from one
 // CPU to the other would see the time go back. So this asks CPU 0 (cpu_start in kernel.mjs), and
 // what it answers lies between the time before and after that. In Chrome, where the clock has steps
-// of 5 us, one answer inside a step is exact.
+// of 5 us, one answer inside a step is exact. On a busy computer both threads may have the same core,
+// and the answers come late: it goes on until enough did not.
 function clockSkew(box, answer) {
   let lo = -Infinity, hi = Infinity;
-  for (let i = 0; i < 200 && hi - lo > 1e-6; i++) {
-    const before = performance.now();
-    Atomics.store(box, 3, 2);
-    while (Atomics.load(box, 3) === 2);
-    const after = performance.now();
-    lo = Math.max(lo, answer[0] - after);
-    hi = Math.min(hi, answer[0] - before);
+  const start = performance.now();
+  for (let same = 0, before = start; hi - lo > 1e-6 && (same < 500 || hi - lo > 2e-3) && before - start < 500; same++) {
+    before = performance.now();
+    say(box, 3, 2);
+    changed(box, 3, 2);
+    const least = answer[0] - performance.now(), most = answer[0] - before;
+    if (least > lo || most < hi) same = 0;
+    lo = Math.max(lo, least);
+    hi = Math.min(hi, most);
   }
-  Atomics.store(box, 3, 4);
+  say(box, 3, 4);
   return (lo + hi) / 2;
+}
+const ASLEEP = 256;
+/** Writes a number for which another thread waits with `changed`. */
+export function say(box, at, value) {
+  if (Atomics.exchange(box, at, value) & ASLEEP) Atomics.notify(box, at);
+}
+/** Waits until the number is no longer `value`, and returns it. When that takes long, it sleeps: the other thread may need the core. */
+export function changed(box, at, value) {
+  for (let i = 0; i < 2000 && Atomics.load(box, at) === value; i++);
+  if (Atomics.compareExchange(box, at, value, value | ASLEEP) === value) Atomics.wait(box, at, value | ASLEEP);
+  return Atomics.load(box, at);
 }
 
 /**

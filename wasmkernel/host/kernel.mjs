@@ -5,6 +5,7 @@
 // Runs in Node.js 24+ and in a worker of a browser; no Node.js API in here.
 
 import { jitHost } from "./jit.mjs";
+import { changed, say } from "./kernelworker.mjs";
 
 const PAGE = 65536;
 const MIN_RAM = 128 * 2 ** 20;
@@ -276,12 +277,12 @@ export async function boot(o) {
     // The worker goes on, and first asks for the time until it knows how far its clock is off.
     host.cpu_start = (n) => {
       const box = new Int32Array(boxes, n * 256, 4), answer = new Float64Array(boxes, n * 256 + 16, 1);
-      Atomics.store(box, 3, 1);
+      let said = 1;
+      Atomics.store(box, 3, said);
       Atomics.notify(box, 3);
-      for (let ask; (ask = Atomics.load(box, 3)) !== 4;) {
-        if (ask !== 2) continue;
+      while (changed(box, 3, said) !== 4) {
         answer[0] = performance.now();
-        Atomics.store(box, 3, 3);
+        say(box, 3, said = 3);
       }
     };
     // the calls of devices, for which the others wait
