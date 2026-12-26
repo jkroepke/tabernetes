@@ -13,7 +13,13 @@
 import { openVolume as open } from "../../wasmkernel/api/volume.mjs";
 
 async function volumesDir(create) {
-  const root = await navigator.storage.getDirectory();
+  // Safari has the storage, but gives a private window none
+  let root;
+  try {
+    root = await navigator.storage.getDirectory();
+  } catch (e) {
+    throw new Error("it keeps no files for this page, maybe because the window is private", { cause: e });
+  }
   const t = await root.getDirectoryHandle("tabernetes", { create });
   return t.getDirectoryHandle("volumes", { create });
 }

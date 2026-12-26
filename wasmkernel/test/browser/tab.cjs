@@ -1,11 +1,13 @@
 // The real page of tabernetes in headless Chromium, for check.cjs and firstpod.cjs:
 // page.mjs serves it. Needs playwright (NODE_PATH). FIREFOX=<path of firefox> takes a stock
-// Firefox instead, over WebDriver BiDi: needs puppeteer-core.
+// Firefox instead, over WebDriver BiDi: needs puppeteer-core. WEBDRIVER=<url of a driver> takes the
+// browser of safaridriver or WebKitWebDriver (WEBDRIVER_CAPS: JSON with its capabilities).
 
 const fs = require("node:fs");
 
 /** a context with the calls that this file needs: those that playwright and puppeteer share */
 async function launch(profile) {
+  if (process.env.WEBDRIVER) return require("./webdriver.cjs").launchWebDriver(process.env.WEBDRIVER, JSON.parse(process.env.WEBDRIVER_CAPS ?? "{}"));
   if (process.env.FIREFOX) {
     const browser = await require("puppeteer-core").launch({
       browser: "firefox", executablePath: process.env.FIREFOX, headless: true, userDataDir: profile,

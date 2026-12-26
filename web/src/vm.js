@@ -188,8 +188,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
           case "log": on.log(m.i, m.data); break;
           case "exit": on.exit(m.i, m.code, m.message || "", m.log || "", !!m.oom); break;
           case "memory": on.memory?.(m.bytes, m.message || ""); break;
-          // without i: the pod (the VM) failed
-          case "error": on.error(m.message, !!m.pull, !!m.never, m.i ?? -1); break;
+          // without i: the pod (the VM) failed, or it did not get the persistent volume
+          case "error": on.error(m.message, !!m.pull, !!m.never, m.i ?? -1, m.volume || ""); break;
           case "conn": {
             const c = conns.get(m.id);
             if (!c) break;
@@ -204,7 +204,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
           case "dns": on.dns?.(m.query, (answer) => send({ type: "dns", id: m.id, answer })); break;
         }
       };
-      worker.onerror = (e) => { e.preventDefault(); on.error(workerError(e), false, false, -1); };
+      worker.onerror = (e) => { e.preventDefault(); on.error(workerError(e), false, false, -1, ""); };
       const start = {
         type: "start",
         ...opts,

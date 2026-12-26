@@ -33,8 +33,8 @@ func TestVMCallbacksBadCalls(t *testing.T) {
 			t.Errorf("%s: %+v", name, evs)
 		}
 	}
-	cbs["error"].(js.Func).Invoke("boom", false, false, -1)
-	if evs := tp.drain(); len(evs) != 1 || evs[0].msg != "boom" || evs[0].i != -1 {
+	cbs["error"].(js.Func).Invoke("boom", false, false, -1, "")
+	if evs := tp.drain(); len(evs) != 1 || evs[0].msg != "boom" || evs[0].i != -1 || evs[0].volume != "" {
 		t.Errorf("error: %+v", evs)
 	}
 }

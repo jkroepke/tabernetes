@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
 
@@ -109,5 +110,37 @@ func TestNodeFiles(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// A pod whose persistent volume the browser does not open waits for the next try.
+func TestVolumeDoesNotOpen(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "default", UID: "1"}}
+	pod.Spec.Containers = []corev1.Container{{Name: "db", Image: "unmounted"}}
+	n, host := fakeNode(t, pod)
+	n.sync(pod)
+	defer n.pods["1"].stop("", "")
+
+	for i := 0; host.Get("lines").Length() < 2; i++ {
+		if i == 100 {
+			t.Fatal("the VM did not stop")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	p, err := n.cs.CoreV1().Pods("default").Get(context.Background(), "db", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := p.Status.ContainerStatuses[0].State; p.Status.Phase != corev1.PodPending || s.Waiting == nil || s.Waiting.Reason != "ContainerCreating" {
+		t.Errorf("%s, %+v", p.Status.Phase, s)
+	}
+	var got []string
+	for len(n.events) > 0 {
+		if e := <-n.events; e.typ == corev1.EventTypeWarning {
+			got = append(got, e.reason+" "+e.message)
+		}
+	}
+	if want := `FailedMount MountVolume.SetUp failed for volume "pv-1" : no files`; !slices.Equal(got, []string{want}) {
+		t.Errorf("events %q, want %q", got, want)
 	}
 }

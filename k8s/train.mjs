@@ -1,14 +1,20 @@
-// node train.mjs <tabernetes.wasm> <wasm_exec.js> <web/src> <hot.txt>
+// node --allow-natives-syntax train.mjs <tabernetes.wasm> <wasm_exec.js> <web/src> <hot.txt> [<out>]
 //
 // Finds out which functions of the binary a visitor needs first, for
-// split.mjs. It runs the binary of snapshot.mjs in Node.js like the page does,
-// with a byte per function that says whether the function ran: a first visit
-// with the usual first commands and a few pods, and a return visit up to the
-// prompt. The pods run nowhere: a stand-in for web/src/vm.js answers as if they
-// did. Then come commands that fewer visitors type (LATER), and hot.txt is
-// what all of it ran, in the lists first, later, and named: the functions whose
-// name a first visit looks up, for example in go-restful: their tables must be
-// there, even when they do not run.
+// split.mjs. It runs the binary of snapshot.mjs in Node.js like the page does.
+// V8 compiles a function when it runs for the first time, so what it has
+// compiled is what ran. The pods run nowhere: a stand-in for web/src/vm.js
+// answers as if they did.
+//
+// Without <out> it writes hot.txt: a first visit with the usual first commands
+// and a few pods, and a return visit up to the prompt. Then come commands that
+// fewer visitors type (LATER). The lists are first, later, and named: the
+// functions whose name a first visit looks up, for example in go-restful: their
+// tables must be there, even when they do not run.
+//
+// With <out>, as in every build, it runs only up to the first pod, and writes
+// hot.txt with what it found on top. So code that is newer than hot.txt does not
+// keep the prompt waiting.
 //
 // It need not find every function. What is missing works too, but whoever needs
 // it waits a moment for a part of the rest of the code.
@@ -16,10 +22,10 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { pathToFileURL } from "node:url";
-import { writeHot } from "./hot.mjs";
-import { HEADER, functionNames, name, readLEB, sLEB, section, sections, uLEB } from "./wasmbin.mjs";
+import { ALWAYS, readHot, writeHot } from "./hot.mjs";
+import { HEADER, custom, functionNames, name, readLEB, sLEB, section, sections, uLEB } from "./wasmbin.mjs";
 
-const [wasmPath, wasmExecPath, web, outPath] = process.argv.slice(2);
+const [wasmPath, wasmExecPath, web, hotPath, outPath] = process.argv.slice(2);
 const POD = "nginx:alpine";
 const MANIFEST = `
 apiVersion: v1
@@ -52,6 +58,12 @@ spec:
   selector: {app: web}
   ports: [{port: 80}]
 `;
+const QUICK = [
+  "kubectl get nodes",
+  `kubectl run nginx --image=${POD}`,
+  "kubectl wait --for=condition=Ready pod/nginx --timeout=20s",
+  "kubectl get pods",
+];
 const FIRST = [
   "kubectl get nodes",
   `kubectl run nginx --image=${POD}`,
@@ -164,49 +176,40 @@ const LATER = [
   "kubectl delete statefulset,daemonset,ingress,service,pdb,networkpolicy --all; kubectl delete pvc --all; kubectl get events --sort-by=.lastTimestamp | tail -3",
 ];
 
-// ---- the binary with a second memory: byte i is 1 once function i ran, and
-// byte NAMED + i once somebody asked for its name ----
+// ---- the binary, with its table as an export, and with a second memory: byte
+// i is 1 once somebody asked for the name of function i ----
 const secs = sections(fs.readFileSync(wasmPath));
-const NAMED = 1 << 18;
-const names = functionNames(secs), funcForPC = names.indexOf("runtime.FuncForPC");
+const names = functionNames(secs), funcForPC = names.indexOf("runtime.FuncForPC"), PAGES = 8;
 if (funcForPC < 0) throw new Error("the binary has no runtime.FuncForPC");
-let count = 0;
+if (names.length > PAGES * 65536) throw new Error("too many functions");
 const probe = Buffer.concat([HEADER, ...secs.filter((s) => s.id !== 0 || s.name.startsWith("tabernetes.")).map((s) => {
   let b = s.body;
   if (s.id === 0) b = Buffer.concat([name(s.name), b]);
-  if (s.id === 5) b = Buffer.concat([uLEB(2), b.subarray(1), Buffer.from([0, 8])]); // 8 pages
+  if (s.id === 5) b = Buffer.concat([uLEB(2), b.subarray(1), Buffer.from([0, PAGES])]);
   if (s.id === 7) {
     const [n, p] = readLEB(b, 0);
-    b = Buffer.concat([uLEB(n + 1), b.subarray(p), name("ran"), Buffer.from([2, 1])]);
+    b = Buffer.concat([uLEB(n + 2), b.subarray(p), name("table"), Buffer.from([1, 0]), name("named"), Buffer.from([2, 1])]);
   }
   if (s.id === 10) {
-    const [n, first] = readLEB(b, 0);
-    const parts = [uLEB(n)];
-    let p = first;
-    for (; count < n; count++) {
-      const [size, at] = readLEB(b, p);
-      p = at + size;
-      let [locals, q] = readLEB(b, at);
-      for (; locals > 0; locals--) q = readLEB(b, q)[1] + 1;
-      // i32.const 0, i32.const 1, i32.store8 of memory 1 at count
-      const mark = Buffer.concat([
-        Buffer.from([0x41, 0, 0x41, 1, 0x3a, 0x40, 1]), uLEB(count),
-        // at the start of FuncForPC (pc_b is 0): the same at NAMED + the
-        // function of the PC, which is on the stack, above the return address
-        ...(count === funcForPC ? [
-          Buffer.from([0x20, 0, 0x45, 0x04, 0x40]),
-          Buffer.from([0x23, 0, 0x29, 3, 8, 0x42, 16, 0x88, 0xa7, 0x41]), sLEB(NAMED - 1), Buffer.from([0x71]),
-          Buffer.from([0x41, 1, 0x3a, 0x40, 1]), uLEB(NAMED),
-          Buffer.from([0x0b]),
-        ] : []),
-      ]);
-      parts.push(uLEB(size + mark.length), b.subarray(at, q), mark, b.subarray(q, p));
-    }
-    b = Buffer.concat(parts);
+    let p = readLEB(b, 0)[1];
+    const next = () => { const [size, at] = readLEB(b, p); return at + size; };
+    for (let i = 0; i < funcForPC; i++) p = next();
+    const end = next(), start = readLEB(b, p)[1];
+    let [locals, q] = readLEB(b, start);
+    for (; locals > 0; locals--) q = readLEB(b, q)[1] + 1;
+    // at its start (pc_b, the parameter, is 0): 1 to the byte of the function of
+    // the PC, which is on the stack, above the return address
+    const mark = Buffer.concat([
+      Buffer.from([0x20, 0, 0x45, 0x04, 0x40]),
+      Buffer.from([0x23, 0, 0x29, 3, 8, 0x42, 16, 0x88, 0xa7, 0x41]), sLEB(PAGES * 65536 - 1), Buffer.from([0x71]),
+      Buffer.from([0x41, 1, 0x3a, 0x40, 1, 0]),
+      Buffer.from([0x0b]),
+    ]);
+    b = Buffer.concat([b.subarray(0, p), uLEB(end - start + mark.length), b.subarray(start, q), mark, b.subarray(q)]);
   }
   return section(s.id, b);
 })]);
-if (count > NAMED) throw new Error("too many functions");
+const uncompiled = vm.runInThisContext("(f) => %IsUncompiledWasmFunction(f)"); // --allow-natives-syntax
 
 // ---- the page ----
 const nodeProcess = process; // a page has none, see snapshot.mjs
@@ -267,7 +270,7 @@ const runtime = {
   },
 };
 
-const ran = { first: new Uint8Array(count), later: new Uint8Array(count), named: new Uint8Array(count) };
+const ran = { first: new Set(), later: new Set(), named: new Set() };
 async function visit(state, commands, later) {
   installFS((fd, s) => logs.push(s));
   let last = state;
@@ -275,7 +278,8 @@ async function visit(state, commands, later) {
   globalThis.tabernetesStatus = () => {};
   const go = new globalThis.Go();
   go.env = { HOME: "/root", USER: "root", PATH: "/usr/bin" };
-  const instance = await instantiate(new Blob([probe]).stream(), go);
+  // V8 shares the compiled functions of the same bytes: each visit has its own
+  const instance = await instantiate(new Blob([probe, custom(state ? "return visit" : "first visit", Buffer.alloc(0))]).stream(), go);
   runGo(go, instance).then(() => { if (!go.over) fail("the control plane exited"); });
   await globalThis.tabernetes.ready;
   const session = await globalThis.tabernetes.openTab({ status() {}, vm: runtime });
@@ -283,7 +287,8 @@ async function visit(state, commands, later) {
   await session.complete("kubectl get no", []);
   await session.complete("kubectl describe po", []);
   const text = new TextDecoder();
-  const take = (into, at = 0) => new Uint8Array(instance.exports.ran.buffer).subarray(at, at + count).forEach((v, i) => { into[i] |= v; });
+  const { table, named } = instance.exports;
+  const take = (into) => { for (let i = 0; i < names.length; i++) if (!uncompiled(table.get(i))) into.add(i); };
   const shell = async (c, must) => {
     let out = "", over = false;
     const code = await Promise.race([
@@ -294,15 +299,15 @@ async function visit(state, commands, later) {
     if (nodeProcess.env.TRAIN_DEBUG) console.log(`[${Math.round(performance.now() - t0)} ms] $ ${c.split("\n")[0]}\n${out}`);
   };
   for (const c of commands) await shell(c, true);
-  if (commands.length) { // a second tab comes and goes
+  if (!outPath && commands.length) { // a second tab comes and goes
     await globalThis.tabernetes.openTab({ status() {}, vm: runtime });
     await shell("sleep 1; kubectl get node tab-2", true);
     globalThis.tabernetes.dropNode("tab-2");
   }
   // What runs by itself after the prompt. Some of it comes every 30 s.
-  await sleep(commands.length ? 32_000 : 3000);
+  await sleep(outPath ? 500 : commands.length ? 32_000 : 3000);
   take(ran.first);
-  take(ran.named, NAMED);
+  new Uint8Array(named.buffer).forEach((v, i) => { if (v && i < names.length) ran.named.add(i); });
   const seen = last;
   for (const c of later) await shell(c, false); // the build goes on without one of them
   take(ran.later);
@@ -313,11 +318,20 @@ async function visit(state, commands, later) {
   return seen;
 }
 const t0 = performance.now();
-const saved = await visit(null, FIRST, LATER);
-if (!saved) fail("the control plane saved no state");
-await visit(saved, [], []);
-const list = (f) => [...ran.first.keys()].filter(f);
-const first = list((i) => ran.first[i]), named = list((i) => ran.named[i]), later = list((i) => ran.later[i] && !ran.first[i]);
-writeHot(outPath, names, { first, later, named });
-console.log(`train: ${first.length} of ${count} functions ran on a first visit, ${later.length} others later, and it looked up the names of ${named.length}, in ${Math.round((performance.now() - t0) / 1000)} s`);
+const seconds = () => `${Math.round((performance.now() - t0) / 1000)} s`;
+if (outPath) {
+  await visit(null, QUICK, []);
+  const hot = readHot(hotPath, names), first = new Set(hot.first);
+  const added = [...ran.first].filter((i) => !first.has(i) && !ALWAYS.test(names[i]));
+  writeHot(outPath, names, { first: [...first, ...added], later: hot.later, named: [...new Set([...hot.named, ...ran.named])] });
+  console.log(`train: ${added.length} functions of a first pod are not in ${path.basename(hotPath)}, and ${hot.gone} of its ${hot.total} names are gone, in ${seconds()}`);
+  if (hot.gone > hot.total / 20) console.log("train: too many are gone, some commands start slower: mise run train");
+} else {
+  const saved = await visit(null, FIRST, LATER);
+  if (!saved) fail("the control plane saved no state");
+  await visit(saved, [], []);
+  const later = [...ran.later].filter((i) => !ran.first.has(i));
+  writeHot(hotPath, names, { first: ran.first, later, named: ran.named });
+  console.log(`train: ${ran.first.size} of ${names.length} functions ran on a first visit, ${later.length} others later, and it looked up the names of ${ran.named.size}, in ${seconds()}`);
+}
 nodeProcess.exit(0);

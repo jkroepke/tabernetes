@@ -25,7 +25,6 @@
 // to the real one too. Before that, it calls runtime.coldcall, and the
 // goroutine waits (_runtime/cold_js.go).
 import fs from "node:fs";
-import path from "node:path";
 import { coldTables } from "./gotables.mjs";
 import { ALWAYS, readHot } from "./hot.mjs";
 import { HEADER, activeSegments, custom, dataSection, functionNames, importCount, memory, name, readLEB, readSLEB, section, sections, sLEB, uLEB } from "./wasmbin.mjs";
@@ -91,7 +90,6 @@ const globals = []; // their types
 
 // ---- hot and cold ----
 const trained = readHot(hotPath, names);
-if (trained.gone) console.log(`split: ${trained.gone} of the ${trained.total} names in ${path.basename(hotPath)} are gone${trained.gone > trained.total / 20 ? ". Too many, the prompt comes later: mise run train" : ""}`);
 const hot = new Set(trained.first), later = new Set(trained.later);
 const GO = types.indexOf(`${I32}>${I32}`); // the type of a Go function: PC_B, and whether the stack unwinds
 // What a visitor needs varies a little with the timing: small functions, and

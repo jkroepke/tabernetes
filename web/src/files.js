@@ -71,7 +71,7 @@ export function dropFiles(el, { session, signal, dir }, done) {
     // the list is empty after the first await
     const items = [...e.dataTransfer.items].filter((i) => i.kind === "file").map((i) => ({ entry: i.webkitGetAsEntry?.(), file: i.getAsFile() }));
     try {
-      const files = (await Promise.all(items.map(({ entry, file }) => (entry ? walk(entry) : [{ path: clean(file.name), file }])))).flat();
+      const files = (await Promise.all(items.map(({ entry, file }) => (entry?.isDirectory ? walk(entry) : [{ path: clean(file.name), file }])))).flat();
       const { lines } = await store(session, dir(), files);
       done(items.map(({ entry, file }) => clean((entry ?? file).name)), lines);
     } catch (err) { done([], [`drop: ${err.message}`]); }

@@ -26,7 +26,8 @@ import (
 
 // fakeVMs is the host of a session whose VMs run nothing: they tell what
 // a VM would, and lines has what they were told. An image called "missing"
-// does not come, and one called "slow" never does. early has the images that
+// does not come, one called "slow" never does, and "unmounted" stands for a pod
+// whose persistent volume pv-1 does not open. early has the images that
 // a VM may pull before their containers come, envs the environment of each
 // container. used is what the programs use of the memory.
 const fakeVMs = `
@@ -37,7 +38,8 @@ const host = { lines, envs, vm: { unsupported: "", start(o, cb) {
   const later = (f) => setTimeout(() => { if (!gone) f(); });
   const pull = (c) => {
     if (c.image === "slow") return false;
-    if (c.image === "missing") { cb.error("not found", true, false, c.index); return false; }
+    if (c.image === "missing") { cb.error("not found", true, false, c.index, ""); return false; }
+    if (c.image === "unmounted") { cb.error("no files", false, false, -1, "pv-1"); return false; }
     cb.pulled(c.index, { imageID: c.image + "@sha256:1", size: 1, stopSignal: "", user: "" });
     return true;
   };

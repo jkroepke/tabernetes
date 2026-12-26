@@ -123,6 +123,7 @@ type podEvent struct {
 	took    time.Duration // of a pull
 	pull    bool
 	never   bool
+	volume  string // that failed, for error
 	ok      bool
 }
 
@@ -444,7 +445,7 @@ func (v *vmPod) callbacks() map[string]any {
 			go v.resolve(q, reply)
 		}),
 		"error": fn(func(a []js.Value) {
-			post(podEvent{kind: "error", msg: a[0].String(), pull: a[1].Truthy(), never: a[2].Truthy(), i: a[3].Int()})
+			post(podEvent{kind: "error", msg: a[0].String(), pull: a[1].Truthy(), never: a[2].Truthy(), i: a[3].Int(), volume: a[4].String()})
 		}),
 	}
 }
@@ -852,6 +853,10 @@ func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 					}
 					tp.addLater(v, c, err)
 					break
+				}
+				if e.volume != "" {
+					tp.event(corev1.EventTypeWarning, "FailedMount", fmt.Sprintf("MountVolume.SetUp failed for volume %q : %s", e.volume, e.msg))
+					return driveRetry, nil
 				}
 				if c != nil && c.kind == ctrEphemeral {
 					tp.setTerminated(c, 128, "StartError", e.msg, false)
