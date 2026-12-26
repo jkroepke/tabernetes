@@ -194,7 +194,7 @@ function atomicFiles({ files, fsGroup: gid }) {
   // with an fsGroup, the kubelet lets the group read them
   const read = gid === undefined ? 0 : 0o440;
   for (const f of files) {
-    out[`${stamp}/${f.path}`] = { data: f.data, mode: f.mode | read, gid };
+    out[`${stamp}/${f.path}`] = { data: f.data, mode: f.mode | read, uid: f.uid, gid };
     const top = f.path.split("/")[0];
     out[top] = { symlink: `..data/${top}` };
   }

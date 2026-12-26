@@ -25,6 +25,7 @@ import (
 	v1helper "k8s.io/kubernetes/pkg/apis/core/v1/helper"
 	"k8s.io/kubernetes/pkg/fieldpath"
 	"k8s.io/kubernetes/pkg/kubelet/envvars"
+	"k8s.io/kubernetes/pkg/securitycontext"
 	"k8s.io/kubernetes/third_party/forked/golang/expansion"
 	"k8s.io/utils/ptr"
 )
@@ -78,12 +79,27 @@ type vmVolume struct {
 
 type vmFile struct {
 	path string
-	mode int32
+	fileAttr
 	data []byte
 }
 
+// fileAttr has the mode and the owner of a file of a volume.
+type fileAttr struct {
+	mode int32
+	uid  int64
+}
+
+func attrOf(defaultMode *int32, defaultUser *int64) fileAttr {
+	return fileAttr{ptr.Deref(defaultMode, 0o644), ptr.Deref(defaultUser, 0)}
+}
+
+// item is a for an item of the volume that may have a mode and an owner of its own.
+func (a fileAttr) item(mode *int32, user *int64) fileAttr {
+	return fileAttr{ptr.Deref(mode, a.mode), ptr.Deref(user, a.uid)}
+}
+
 func (f vmFile) equal(o vmFile) bool {
-	return f.path == o.path && f.mode == o.mode && bytes.Equal(f.data, o.data)
+	return f.path == o.path && f.fileAttr == o.fileAttr && bytes.Equal(f.data, o.data)
 }
 
 // configJS is cfg for the page (vmworker.js): for each container its env
@@ -645,33 +661,33 @@ func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error)
 		}
 		return vol, nil
 	case s.ConfigMap != nil:
-		files, err := tp.configMapFiles(ctx, s.ConfigMap.Name, s.ConfigMap.Items, s.ConfigMap.Optional, ptr.Deref(s.ConfigMap.DefaultMode, 0o644))
+		files, err := tp.configMapFiles(ctx, s.ConfigMap.Name, s.ConfigMap.Items, s.ConfigMap.Optional, attrOf(s.ConfigMap.DefaultMode, s.ConfigMap.DefaultUser))
 		return vmVolume{files: files, fsGroup: fsGroup}, err
 	case s.Secret != nil:
-		files, err := tp.secretFiles(ctx, s.Secret.SecretName, s.Secret.Items, s.Secret.Optional, ptr.Deref(s.Secret.DefaultMode, 0o644))
+		files, err := tp.secretFiles(ctx, s.Secret.SecretName, s.Secret.Items, s.Secret.Optional, attrOf(s.Secret.DefaultMode, s.Secret.DefaultUser))
 		return vmVolume{files: files, fsGroup: fsGroup}, err
 	case s.DownwardAPI != nil:
-		files, err := tp.downwardFiles(s.DownwardAPI.Items, ptr.Deref(s.DownwardAPI.DefaultMode, 0o644))
+		files, err := tp.downwardFiles(s.DownwardAPI.Items, attrOf(s.DownwardAPI.DefaultMode, s.DownwardAPI.DefaultUser))
 		return vmVolume{files: files, fsGroup: fsGroup}, err
 	case s.Projected != nil:
-		mode := ptr.Deref(s.Projected.DefaultMode, 0o644)
+		attr := attrOf(s.Projected.DefaultMode, s.Projected.DefaultUser)
 		files := []vmFile{}
 		for i, p := range s.Projected.Sources {
 			var more []vmFile
 			var err error
 			switch {
 			case p.ConfigMap != nil:
-				more, err = tp.configMapFiles(ctx, p.ConfigMap.Name, p.ConfigMap.Items, p.ConfigMap.Optional, mode)
+				more, err = tp.configMapFiles(ctx, p.ConfigMap.Name, p.ConfigMap.Items, p.ConfigMap.Optional, attr)
 			case p.Secret != nil:
-				more, err = tp.secretFiles(ctx, p.Secret.Name, p.Secret.Items, p.Secret.Optional, mode)
+				more, err = tp.secretFiles(ctx, p.Secret.Name, p.Secret.Items, p.Secret.Optional, attr)
 			case p.DownwardAPI != nil:
-				more, err = tp.downwardFiles(p.DownwardAPI.Items, mode)
+				more, err = tp.downwardFiles(p.DownwardAPI.Items, attr)
 			case p.ServiceAccountToken != nil:
-				more, err = tp.tokenFile(ctx, p.ServiceAccountToken, mode)
+				more, err = tp.tokenFile(ctx, p.ServiceAccountToken, tp.privateFile(attr, s.Projected.DefaultUser, p.ServiceAccountToken.User))
 			case p.ClusterTrustBundle != nil:
-				more, err = tp.bundleFile(ctx, p.ClusterTrustBundle, mode)
+				more, err = tp.bundleFile(ctx, p.ClusterTrustBundle, tp.privateFile(attr, s.Projected.DefaultUser, p.ClusterTrustBundle.User))
 			case p.PodCertificate != nil:
-				more, err = tp.certFiles(ctx, v.Name, i, p.PodCertificate, mode)
+				more, err = tp.certFiles(ctx, v.Name, i, p.PodCertificate, tp.privateFile(attr, s.Projected.DefaultUser, p.PodCertificate.User))
 			}
 			if err != nil {
 				return vmVolume{}, err
@@ -685,7 +701,7 @@ func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error)
 
 // keyFiles maps the keys of a ConfigMap or Secret to files: all of them,
 // or the items. missing is the error of the kubelet for a key that is not there.
-func keyFiles(missing string, data map[string][]byte, items []corev1.KeyToPath, mode int32, optional bool) ([]vmFile, error) {
+func keyFiles(missing string, data map[string][]byte, items []corev1.KeyToPath, attr fileAttr, optional bool) ([]vmFile, error) {
 	files := []vmFile{}
 	if len(items) == 0 {
 		keys := make([]string, 0, len(data))
@@ -694,7 +710,7 @@ func keyFiles(missing string, data map[string][]byte, items []corev1.KeyToPath, 
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			files = append(files, vmFile{path: k, mode: mode, data: data[k]})
+			files = append(files, vmFile{k, attr, data[k]})
 		}
 		return files, nil
 	}
@@ -706,12 +722,12 @@ func keyFiles(missing string, data map[string][]byte, items []corev1.KeyToPath, 
 			}
 			return nil, fmt.Errorf("%s: %s", missing, it.Key)
 		}
-		files = append(files, vmFile{path: path.Clean(it.Path), mode: ptr.Deref(it.Mode, mode), data: d})
+		files = append(files, vmFile{path.Clean(it.Path), attr.item(it.Mode, it.User), d})
 	}
 	return files, nil
 }
 
-func (tp *tabPod) configMapFiles(ctx context.Context, name string, items []corev1.KeyToPath, optional *bool, mode int32) ([]vmFile, error) {
+func (tp *tabPod) configMapFiles(ctx context.Context, name string, items []corev1.KeyToPath, optional *bool, attr fileAttr) ([]vmFile, error) {
 	cm, err := tp.n.cs.CoreV1().ConfigMaps(tp.namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) && ptr.Deref(optional, false) {
@@ -726,10 +742,10 @@ func (tp *tabPod) configMapFiles(ctx context.Context, name string, items []corev
 	for k, v := range cm.BinaryData {
 		data[k] = v
 	}
-	return keyFiles("configmap references non-existent config key", data, items, mode, ptr.Deref(optional, false))
+	return keyFiles("configmap references non-existent config key", data, items, attr, ptr.Deref(optional, false))
 }
 
-func (tp *tabPod) secretFiles(ctx context.Context, name string, items []corev1.KeyToPath, optional *bool, mode int32) ([]vmFile, error) {
+func (tp *tabPod) secretFiles(ctx context.Context, name string, items []corev1.KeyToPath, optional *bool, attr fileAttr) ([]vmFile, error) {
 	s, err := tp.n.cs.CoreV1().Secrets(tp.namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) && ptr.Deref(optional, false) {
@@ -737,10 +753,10 @@ func (tp *tabPod) secretFiles(ctx context.Context, name string, items []corev1.K
 		}
 		return nil, notFound("secret", name, err)
 	}
-	return keyFiles("references non-existent secret key", s.Data, items, mode, ptr.Deref(optional, false))
+	return keyFiles("references non-existent secret key", s.Data, items, attr, ptr.Deref(optional, false))
 }
 
-func (tp *tabPod) downwardFiles(items []corev1.DownwardAPIVolumeFile, mode int32) ([]vmFile, error) {
+func (tp *tabPod) downwardFiles(items []corev1.DownwardAPIVolumeFile, attr fileAttr) ([]vmFile, error) {
 	files := []vmFile{}
 	for _, it := range items {
 		var v string
@@ -757,14 +773,14 @@ func (tp *tabPod) downwardFiles(items []corev1.DownwardAPIVolumeFile, mode int32
 		if err != nil {
 			return nil, err
 		}
-		files = append(files, vmFile{path: path.Clean(it.Path), mode: ptr.Deref(it.Mode, mode), data: []byte(v)})
+		files = append(files, vmFile{path.Clean(it.Path), attr.item(it.Mode, it.User), []byte(v)})
 	}
 	return files, nil
 }
 
 // tokenFile asks for a token of the service account of the pod, bound to
 // the pod, as the kubelet does for kube-api-access-<id>.
-func (tp *tabPod) tokenFile(ctx context.Context, p *corev1.ServiceAccountTokenProjection, mode int32) ([]vmFile, error) {
+func (tp *tabPod) tokenFile(ctx context.Context, p *corev1.ServiceAccountTokenProjection, attr fileAttr) ([]vmFile, error) {
 	sa := tp.pod.Spec.ServiceAccountName
 	if sa == "" {
 		sa = "default"
@@ -786,7 +802,32 @@ func (tp *tabPod) tokenFile(ctx context.Context, p *corev1.ServiceAccountTokenPr
 	if err != nil {
 		return nil, err
 	}
-	// the kubelet writes the token readable by the owner only, unless the
-	// pod has an fsGroup
-	return []vmFile{{path: path.Clean(p.Path), mode: mode, data: []byte(token)}}, nil
+	return []vmFile{{path.Clean(p.Path), attr, []byte(token)}}, nil
+}
+
+// privateFile is attr for a file that only the pod may read: it belongs to the
+// user of the volume, or else to the one user that all containers have
+// (FsUserFrom of the kubelet, pkg/volume/util). With such a user or an fsGroup
+// nobody else can read it.
+func (tp *tabPod) privateFile(attr fileAttr, users ...*int64) fileAttr {
+	user := (*int64)(nil)
+	podutil.VisitContainers(&tp.pod.Spec, podutil.AllContainers, func(c *corev1.Container, _ podutil.ContainerType) bool {
+		u, ok := securitycontext.DetermineEffectiveRunAsUser(tp.pod, c)
+		if !ok || user != nil && *user != *u {
+			user = nil
+			return false
+		}
+		user = u
+		return true
+	})
+	for _, u := range users {
+		if u != nil {
+			user = u
+		}
+	}
+	if sc := tp.pod.Spec.SecurityContext; user != nil || sc != nil && sc.FSGroup != nil {
+		attr.mode = 0o600
+	}
+	attr.uid = ptr.Deref(user, 0)
+	return attr
 }

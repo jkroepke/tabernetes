@@ -43,7 +43,7 @@ func TestBundleFile(t *testing.T) {
 		{"optional without a selector", corev1.ClusterTrustBundleProjection{SignerName: ptr.To("s"), Optional: ptr.To(true)}, "", ""},
 	} {
 		tt.p.Path = "ca.pem"
-		files, err := tp.bundleFile(t.Context(), &tt.p, 0o644)
+		files, err := tp.bundleFile(t.Context(), &tt.p, fileAttr{mode: 0o644})
 		if msg := ""; err != nil {
 			if msg = err.Error(); msg != tt.err {
 				t.Errorf("%s: %v", tt.name, err)
@@ -51,7 +51,7 @@ func TestBundleFile(t *testing.T) {
 			continue
 		}
 		if tt.err != "" || len(files) != 1 || files[0].path != "ca.pem" || string(files[0].data) != tt.want {
-			t.Errorf("%s: %q, want %q, %s", tt.name, files, tt.want, tt.err)
+			t.Errorf("%s: %q, want %q, %s", tt.name, files[0].data, tt.want, tt.err)
 		}
 	}
 }
@@ -102,7 +102,7 @@ func TestCertFiles(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}()
-	files, err := tp.certFiles(t.Context(), "certs", 0, p, 0o644)
+	files, err := tp.certFiles(t.Context(), "certs", 0, p, fileAttr{mode: 0o644})
 	if err != nil {
 		t.Fatal(err)
 	}

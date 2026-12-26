@@ -211,7 +211,7 @@ func (v vmVolume) js() map[string]any {
 	if v.files != nil {
 		files := make([]any, len(v.files))
 		for i, f := range v.files {
-			files[i] = map[string]any{"path": f.path, "mode": int(f.mode), "data": bytesJS(f.data)}
+			files[i] = map[string]any{"path": f.path, "mode": int(f.mode), "uid": int(f.uid), "data": bytesJS(f.data)}
 		}
 		m["files"] = files
 		dirs := make([]any, len(v.dirs))
