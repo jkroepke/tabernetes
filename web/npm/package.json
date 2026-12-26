@@ -9,7 +9,7 @@
     "type": "git",
     "url": "git+https://github.com/jkroepke/tabernetes.git"
   },
-  "license": "MIT",
+  "license": "MIT AND GPL-2.0-only",
   "author": "Jan-Otto Kröpke",
   "type": "module",
   "exports": {

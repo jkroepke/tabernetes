@@ -239,4 +239,4 @@ nodes (`join`) pull as usual.
 
 ## License
 
-MIT. The package also ships third-party software under other licenses, the Linux kernel of the pods under GPL-2.0 among them: see `THIRD-PARTY.md` and `assets/THIRD-PARTY-LICENSES.txt`.
+`MIT AND GPL-2.0-only`: Tabernetes itself is MIT, and the Linux kernel of the pods in `assets/vm/` is GPL-2.0-only. The package also ships third-party software under other, mostly permissive licenses: see `THIRD-PARTY.md` and `assets/THIRD-PARTY-LICENSES.txt`.
