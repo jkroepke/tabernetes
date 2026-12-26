@@ -1,0 +1,8 @@
+{
+  "plugins": ["typescript"],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "typescript/no-floating-promises": ["error", { "ignoreIIFE": true }]
+  },
+  "ignorePatterns": ["web/src/wasm_exec.js", "**/*.ts"]
+}

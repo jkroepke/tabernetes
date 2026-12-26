@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Browser terminal for the Tabernetes Kubernetes control plane",
   "scripts": {
-    "lint": "cd .. && web/node_modules/.bin/eslint -c web/eslint.config.mjs . && web/node_modules/.bin/tsc -p web/npm && web/node_modules/.bin/tsc -p wasmkernel/api",
+    "lint": "cd .. && web/node_modules/.bin/eslint -c web/eslint.config.mjs . && web/node_modules/.bin/oxlint --type-aware --tsconfig web/tsconfig.lint.json -c .oxlintrc.json --deny-warnings . && web/node_modules/.bin/tsc -p web/npm && web/node_modules/.bin/tsc -p wasmkernel/api",
     "test": "node --test"
   },
   "devDependencies": {
@@ -19,6 +19,8 @@
     "eslint": "10.17.0",
     "fzstd": "0.1.1",
     "globals": "17.15.1",
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000",
     "typescript": "7.1.2",
     "zstddec": "0.3.4"
   }

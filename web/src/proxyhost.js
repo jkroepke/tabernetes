@@ -43,7 +43,7 @@ export function proxyHost({ worker = "/tabernetes-proxy/sw.js", scope = "/tabern
   const sw = navigator.serviceWorker;
   if (!sw) return null;
   sw.addEventListener("message", (e) => {
-    if (e.data?.type === "tabernetes-proxy") onRequest(e.data, e.ports[0]);
+    if (e.data?.type === "tabernetes-proxy") void onRequest(e.data, e.ports[0]);
   });
   sw.startMessages();
 

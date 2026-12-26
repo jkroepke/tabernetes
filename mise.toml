@@ -10,7 +10,7 @@
 #   mise run train       find out again which code a first visit needs (k8s/hot.txt)
 #   mise run test        run the etcd shim tests
 #   mise run test-wasmkernel  run the tests of the kernel, the CPU and init of the pods
-#   mise run lint        run ESLint, and tsc for the types of the npm package
+#   mise run lint        run ESLint and Oxlint, and tsc for the types of the npm package
 #   mise run node-image  build the node image (tabernetes) for the local platform
 #
 # Updating Kubernetes means bumping KUBERNETES_VERSION, running `mise run build`
@@ -225,9 +225,9 @@ node -e '
 '''
 
 [tasks.lint]
-description = "ESLint for all JavaScript, tsc for the types of the npm package"
+description = "ESLint and Oxlint for all JavaScript, tsc for the types of the npm package"
 run = '''
-if [ ! -x web/node_modules/.bin/eslint ]; then npm --prefix web ci --no-audit --no-fund; fi
+if [ ! -x web/node_modules/.bin/oxlint ]; then npm --prefix web ci --no-audit --no-fund; fi
 npm --prefix web run lint
 '''
 

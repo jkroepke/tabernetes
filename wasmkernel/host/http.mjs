@@ -64,7 +64,7 @@ export function serveHTTP(c, net) {
     const { url, options } = request;
     if (options.method === "POST" || options.method === "PUT" || options.method === "PATCH") options.body = body;
     request = body = null;
-    forward(c, net, url, options);
+    void forward(c, net, url, options);
   });
 }
 

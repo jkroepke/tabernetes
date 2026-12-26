@@ -35,7 +35,7 @@ export function nodeVM({ vm, image, registry, info, token, onChannel, log, pulle
     if (node.connectionState === "closed") return;
     node.error = why;
     state("failed");
-    handle.stop();
+    void handle.stop();
   };
 
   // The control plane asks for a connection to the kubelet ("kubelet:10250").
@@ -50,7 +50,7 @@ export function nodeVM({ vm, image, registry, info, token, onChannel, log, pulle
   function close() {
     if (node.connectionState === "closed") return;
     state("closed");
-    handle.stop();
+    void handle.stop();
   }
 
   const handle = vmAPI({ ...vm, registry, node: true }).start({

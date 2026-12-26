@@ -271,7 +271,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       s.delay = ok ? 5000 : Math.min(s.delay * 2, 60000);
       s.timer = setTimeout(attempt, ok ? 5000 : s.eager ? 2000 : s.delay);
     };
-    attempt();
+    void attempt();
   };
   const unkeep = (name) => {
     const s = paired.get(name);

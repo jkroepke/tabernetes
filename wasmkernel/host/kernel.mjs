@@ -160,7 +160,7 @@ export async function boot(o) {
     const go = () => { watching = false; if (o.smp.kernel) host.serve(); if (wake) { const f = wake; wake = null; f(); } };
     if (!w.async) { queueMicrotask(go); return; }
     watching = true;
-    w.value.then(go);
+    void w.value.then(go);
   };
 
   let taskEntry; // eslint-disable-line prefer-const -- set once the kernel is there

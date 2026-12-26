@@ -1,5 +1,7 @@
 // ESLint for all JavaScript of the repository (mise run lint). It looks for
-// bugs, not for style.
+// bugs, not for style. Oxlint runs beside it for one rule that needs types, a
+// promise that nobody awaits (.oxlintrc.json): typescript-eslint does not support
+// TypeScript 7.
 import js from "@eslint/js";
 import globals from "globals";
 
@@ -23,6 +25,17 @@ export default [
       "prefer-const": ["error", { destructuring: "all" }],
       "no-empty": ["error", { allowEmptyCatch: true }],
       "no-unused-vars": ["error", { ignoreRestSiblings: true }],
+      "array-callback-return": "error",
+      "no-constructor-return": "error",
+      "no-eval": "error",
+      "no-implied-eval": "error",
+      "no-new-func": "error",
+      "no-self-compare": "error",
+      "no-throw-literal": "error",
+      "no-unreachable-loop": "error",
+      "no-unused-expressions": ["error", { allowShortCircuit: true, allowTernary: true }],
+      // globals of the browser that hide a variable that was forgotten
+      "no-restricted-globals": ["error", "name", "event", "status", "length", "origin", "top", "find", "stop", "open", "close", "closed", "print", "focus", "blur", "scroll", "external"],
       // ANSI escape sequences of the terminal
       "no-control-regex": "off",
     },

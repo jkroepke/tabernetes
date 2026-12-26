@@ -135,7 +135,7 @@ export function start(element, options, url, size = 0) {
       restart: cluster && (() => {
         cluster.close();
         globalThis.tabernetesForwards?.([]); // of the cluster that is gone
-        run();
+        void run();
       }),
       builtins: {
         ...nodesOf.builtins,
