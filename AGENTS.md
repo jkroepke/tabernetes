@@ -521,9 +521,10 @@ that name.
   its archives (codeload.github.com), but for its API and its raw files. So a
   clone is the list of the files of a commit (two requests of the API, which
   allows 60 per hour and address), and the content of a file comes when
-  something opens it: `open` waits for it, `stat` knows the size. The raw
-  files have no such limit (454 files in 2 s). kustomize clones through the
-  same code (`filesys.CloneGit`, patch.go).
+  something opens it: `open` waits for it, `stat` knows the size. GitHub
+  limits the raw files too (since May 2025), without a number: 454 files in
+  2 s were fine. kustomize clones through the same code (`filesys.CloneGit`,
+  patch.go).
 - **Terminal output** (2026-11-18, ideas from ttyd): Go sends bytes
   (`jsWriter`), not strings: `string(b)` through syscall/js turned a UTF-8
   character split over two writes into U+FFFD, and xterm.js keeps the
