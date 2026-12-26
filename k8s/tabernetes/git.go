@@ -169,12 +169,9 @@ func gitGet(ctx context.Context, u string) (*http.Response, error) {
 	return http.DefaultClient.Do(req)
 }
 
-// urls are the places of a file: GitHub, and a mirror for the time when GitHub
-// has had enough requests.
-func (t *gitTree) urls(name string) []string {
-	repo := strings.TrimPrefix(t.Repo, "https://github.com/")
-	p := (&url.URL{Path: "/" + name}).EscapedPath()
-	return []string{githubRaw + "/" + repo + "/" + t.Commit + p, "https://cdn.jsdelivr.net/gh/" + repo + "@" + t.Commit + p}
+// url is the place of a file on GitHub.
+func (t *gitTree) url(name string) string {
+	return githubRaw + "/" + strings.TrimPrefix(t.Repo, "https://github.com/") + "/" + t.Commit + (&url.URL{Path: "/" + name}).EscapedPath()
 }
 
 // conflict says that files have changes that update would overwrite.
@@ -218,10 +215,10 @@ func (t *gitTree) update(ctx context.Context, dir string, old *gitTree) error {
 	}
 
 	type remote struct {
-		Path   string   `json:"path"`
-		Mode   uint32   `json:"mode"`
-		Size   int64    `json:"size"`
-		Remote []string `json:"remote"`
+		Path   string `json:"path"`
+		Mode   uint32 `json:"mode"`
+		Size   int64  `json:"size"`
+		Remote string `json:"remote"`
 	}
 	list := []remote{} // not null in JSON
 	links := map[string]string{}
@@ -232,10 +229,10 @@ func (t *gitTree) update(ctx context.Context, dir string, old *gitTree) error {
 			return fmt.Errorf("%s: mode %q", name, f.Mode)
 		}
 		if f.Mode == "120000" {
-			links[name] = t.urls(name)[0]
+			links[name] = t.url(name)
 			continue
 		}
-		list = append(list, remote{name, uint32(mode & 0o777), f.Size, t.urls(name)})
+		list = append(list, remote{name, uint32(mode & 0o777), f.Size, t.url(name)})
 	}
 	b, err := json.Marshal(list)
 	if err != nil {

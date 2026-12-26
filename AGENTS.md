@@ -523,10 +523,7 @@ that name.
   allows 60 per hour and address), and the content of a file comes when
   something opens it: `open` waits for it, `stat` knows the size. The raw
   files have no such limit (454 files in 2 s). kustomize clones through the
-  same code (`filesys.CloneGit`, patch.go). `data.jsdelivr.com` as a second
-  source of the list was tried and dropped: for a branch it answers with a
-  state that is years old, and for a repository it does not know yet with a
-  timeout. Its file host is the fallback for the content only, by commit.
+  same code (`filesys.CloneGit`, patch.go).
 - **Terminal output** (2026-11-18, ideas from ttyd): Go sends bytes
   (`jsWriter`), not strings: `string(b)` through syscall/js turned a UTF-8
   character split over two writes into U+FFFD, and xterm.js keeps the

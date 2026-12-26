@@ -38,9 +38,7 @@ line.
 
 With a Content Security Policy, `git clone` in the terminal needs two hosts in
 the `connect-src`: `https://api.github.com` for the list of the files and
-`https://raw.githubusercontent.com` for their content. A third one is optional:
-`https://cdn.jsdelivr.net` has the same files, and the terminal takes them from
-there while GitHub refuses to send one.
+`https://raw.githubusercontent.com` for their content.
 
 To try a local build on the blog, unpack `.build/tabernetes.tar.gz` into
 `assets/tabernetes/` of the blog, copy `proxy-sw.js` to

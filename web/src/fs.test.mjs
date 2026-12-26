@@ -23,10 +23,10 @@ async function cat(fs, path) {
 }
 
 const list = [
-  { path: "k8s/a.yaml", mode: 0o644, size: 2, remote: ["https://a/a", "https://b/a"] },
-  { path: "k8s/b.yaml", mode: 0o644, size: 2, remote: ["https://a/b", "https://b/b"] },
-  { path: "k8s/large", mode: 0o644, size: 200_000, remote: ["https://a/large"] },
-  { path: "run.sh", mode: 0o755, size: 3, remote: ["https://a/run"] },
+  { path: "k8s/a.yaml", mode: 0o644, size: 2, remote: "https://a/a" },
+  { path: "k8s/b.yaml", mode: 0o644, size: 2, remote: "https://a/b" },
+  { path: "k8s/large", mode: 0o644, size: 200_000, remote: "https://a/large" },
+  { path: "run.sh", mode: 0o755, size: 3, remote: "https://a/run" },
 ];
 
 test("a remote file comes when it is opened, with its neighbours", async () => {
@@ -45,12 +45,13 @@ test("a remote file comes when it is opened, with its neighbours", async () => {
   assert.deepEqual(asked.sort(), ["https://a/a", "https://a/b"]);
 });
 
-test("the second URL counts when the first one fails, and an error when both do", async () => {
+test("a remote file that does not come is an error, and the next try can work", async () => {
   const fs = createFS();
-  serve({ "https://b/a": "a\n" });
+  serve({});
   fs.placeRemote("/r", list);
+  await assert.rejects(cat(fs, "/r/k8s/a.yaml"), { code: "EIO" });
+  serve({ "https://a/a": "a\n" });
   assert.equal(new TextDecoder().decode(await fs.readFile("/r/k8s/a.yaml")), "a\n");
-  await assert.rejects(cat(fs, "/r/k8s/b.yaml"), { code: "EIO" });
 });
 
 test("a program that overwrites a remote file does not wait for it", async () => {

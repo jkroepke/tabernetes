@@ -4,9 +4,9 @@
 // IndexedDB a moment later (state.js), and the next start loads them first.
 // Other tabs see a change after their next reload.
 //
-// A file can also have its content on a server (remote: a list of URLs, the
-// first one that works counts): "git clone" puts the files of a repository
-// here, and the content comes when a program opens the file.
+// A file can also have its content on a server (remote: its URL): "git clone"
+// puts the files of a repository here, and the content comes when a program
+// opens the file.
 
 const S_IFMT = 0o170000, S_IFREG = 0o100000, S_IFDIR = 0o040000, S_IFLNK = 0o120000, S_IFCHR = 0o020000;
 // The files are in memory: "cat /dev/zero > file" must not take the tab down.
@@ -171,20 +171,16 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
     return loads.get(n);
   };
   async function get(n) {
-    let why;
-    for (const url of n.remote) {
-      try {
-        const r = await fetch(url);
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const data = new Uint8Array(await r.arrayBuffer());
-        if (n.remote) local(n, data); // else somebody wrote to it meanwhile
-        return;
-      } catch (e) {
-        why = e;
-        console.warn(`tabernetes: ${url}: ${e.message}`);
-      }
+    const url = n.remote;
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const data = new Uint8Array(await r.arrayBuffer());
+      if (n.remote) local(n, data); // else somebody wrote to it meanwhile
+    } catch (e) {
+      console.warn(`tabernetes: ${url}: ${e.message}`);
+      throw Object.assign(fsErr("EIO"), { cause: e });
     }
-    throw Object.assign(fsErr("EIO"), { cause: why });
   }
   const local = (n, data) => {
     n.data = data;

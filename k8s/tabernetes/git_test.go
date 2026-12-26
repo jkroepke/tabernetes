@@ -87,7 +87,7 @@ func fakeGitHub(t *testing.T, commits map[string]map[string]string) {
 		mkdir.Set("recursive", true)
 		for i := range a[1].Length() {
 			f := a[1].Index(i)
-			ref, name, _ := strings.Cut(strings.TrimPrefix(f.Get("remote").Index(0).String(), githubRaw+"/o/r/"), "/")
+			ref, name, _ := strings.Cut(strings.TrimPrefix(f.Get("remote").String(), githubRaw+"/o/r/"), "/")
 			p := a[0].String() + "/" + f.Get("path").String()
 			jsFS.Call("mkdirSync", filepath.Dir(p), mkdir)
 			jsFS.Call("writeFileSync", p, commits[ref][name])
