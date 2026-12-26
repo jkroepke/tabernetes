@@ -29,6 +29,7 @@ chmod +x "$out/bin/busybox"
 cc() { aarch64-linux-gnu-gcc -O2 -Wno-unused-result "$@"; }
 cc -pthread -o "$out/bin/ktest" "$here/user/ktest.c"
 cc -pthread -static -o "$out/bin/ktest-static" "$here/user/ktest.c"
+cc -pthread -static -o "$out/bin/smptest" "$here/user/smptest.c"
 cc -static -o "$out/bin/snap" "$here/user/snap.c"
 cc -static -o "$out/bin/fstest" "$here/user/fstest.c"
 cc -static -o "$out/bin/udptest" "$here/user/udptest.c"
@@ -40,5 +41,5 @@ if command -v javac >/dev/null; then javac --release 21 -d "$out/bin" "$here/use
 
 cat >"$out/env.sh" <<EOF
 export BUSYBOX='$out/bin/busybox' ALPINE_ROOT='$(layer alpine)' DEBIAN_ROOT='$(layer debian)' IMAGES='$out/images'
-export KTEST='$out/bin/ktest' KTEST_STATIC='$out/bin/ktest-static' SNAP='$out/bin/snap' FSTEST='$out/bin/fstest' UDPTEST='$out/bin/udptest' GOTEST='$out/bin/gotest' BIN='$out/bin'
+export KTEST='$out/bin/ktest' KTEST_STATIC='$out/bin/ktest-static' SMPTEST='$out/bin/smptest' SNAP='$out/bin/snap' FSTEST='$out/bin/fstest' UDPTEST='$out/bin/udptest' GOTEST='$out/bin/gotest' BIN='$out/bin'
 EOF

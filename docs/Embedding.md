@@ -40,6 +40,14 @@ With a Content Security Policy, `git clone` in the terminal needs two hosts in
 the `connect-src`: `https://api.github.com` for the list of the files and
 `https://raw.githubusercontent.com` for their content.
 
+`join --here` gets several CPU cores only with `'self'` in the `frame-src` (or
+in the `default-src` without one). The cores share memory, which a browser
+allows only in a cross-origin isolated page. The terminal opens a small frame
+that is one, `/tabernetes-proxy/isolated` of the service worker, so your page
+needs no headers for it. This works in Chrome and Edge. If your page is
+cross-origin isolated itself, no frame is needed. Without either, the node has
+one core.
+
 To try a local build on the blog, unpack `.build/tabernetes.tar.gz` into
 `assets/tabernetes/` of the blog, copy `proxy-sw.js` to
 `static/tabernetes-proxy/sw.js` and run `hugo server`.

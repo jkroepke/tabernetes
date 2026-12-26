@@ -3,4 +3,6 @@
 !cpu/Cargo.lock
 !cpu/.cargo
 !cpu/src
+!cpu/build-smp.sh
 !init
+!smp.mjs

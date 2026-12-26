@@ -5,8 +5,9 @@
 //   DEBIAN_ROOT   `docker export` of debian:stable-slim for linux/arm64
 //   KTEST         aarch64-linux-gnu-gcc -O2 -pthread user/ktest.c
 //   KTEST_STATIC  the same with -static
+//   SMPTEST       aarch64-linux-gnu-gcc -O2 -static -pthread user/smptest.c
 //   GOTEST        CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./user/gotest
-//   BUSYBOX       a static linux/arm64 busybox (for the Go test)
+//   BUSYBOX       a static linux/arm64 busybox (for the last two)
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -61,13 +62,23 @@ test("a glibc root: Debian, with memory, signals, threads and ptrace", { skip: n
   assert.match(out, /^warnings=1\r?$/m, out);
 });
 
+// a root with busybox and one more program
+const small = (name, from) => [
+  ...["bin", "dev", "proc", "tmp"].map((d) => ({ name: d, dir: true })),
+  file("bin/busybox", env.BUSYBOX),
+  ...["sh", "mount", "ifconfig", "dmesg", "grep", "echo"].map((a) => ({ name: "bin/" + a, link: "busybox" })),
+  file(`bin/${name}`, from),
+];
+
+test("what CPUs share: memory and its order, code, translations, the clock", { skip: need("BUSYBOX", "SMPTEST") }, async () => {
+  const out = await run(small("smptest", env.SMPTEST), `/bin/smptest\n${noWarnings}`);
+  assert.doesNotMatch(out, /^FAIL/m, out);
+  assert.match(out, /^0 failed\r?$/m, out);
+  assert.match(out, /^warnings=1\r?$/m, out);
+});
+
 test("a Go program: goroutines on threads, signals, preemption, TCP", { skip: need("BUSYBOX", "GOTEST") }, async () => {
-  const out = await run([
-    ...["bin", "dev", "proc", "tmp"].map((name) => ({ name, dir: true })),
-    file("bin/busybox", env.BUSYBOX),
-    ...["sh", "mount", "ifconfig", "dmesg", "grep", "echo"].map((a) => ({ name: "bin/" + a, link: "busybox" })),
-    file("bin/gotest", env.GOTEST),
-  ], `ifconfig lo 127.0.0.1 up; /bin/gotest; echo rc=$?\n${noWarnings}`, { memory: 256 << 20 });
+  const out = await run(small("gotest", env.GOTEST), `ifconfig lo 127.0.0.1 up; /bin/gotest; echo rc=$?\n${noWarnings}`, { memory: 256 << 20 });
   assert.doesNotMatch(out, /^FAIL/m, out);
   assert.match(out, /^gotest: all ok arm64\r?\nrc=0\r?$/m, out);
   assert.match(out, /^warnings=1\r?$/m, out);

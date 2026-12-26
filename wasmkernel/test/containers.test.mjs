@@ -15,8 +15,6 @@ import { warmRoot } from "../api/machine.mjs";
 
 const env = process.env;
 const skip = ["INIT", "IMAGES"].filter((n) => !env[n]).map((n) => n + " is not set").join(", ") || false;
-// what the kernel of a pod does without memory cgroups
-const pods = skip || (cpus ? "the kernel of a node has memory cgroups" : false);
 const enc = new TextEncoder(), dec = new TextDecoder();
 
 // kubectl exec as the kubelet does it (k8s/tabernetes/vmexec.go): the output and the exit code or error
@@ -390,14 +388,16 @@ const MiB = 2 ** 20;
 const fill = (n, file = "/dev/shm/x") => `dd if=/dev/zero of=${file} bs=1M count=${n} 2>/dev/null`;
 const total = async (pod) => Number(/^MemTotal: +(\d+) kB$/m.exec((await exec(pod, 0, "cat", "/proc/meminfo")).out)[1]) / 1024;
 
-test("the kernel takes RAM when a program needs it, and the limit changes while it runs", { skip: pods, timeout: 60000 }, async (t) => {
+test("the kernel takes RAM when a program needs it, and the limit changes while it runs", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP }], { memory: 512 * MiB }, { memory: 1024 * MiB, reserve: 1024 * MiB });
   const limit = async (mib) => {
+    const bytes = (mib + (cpus ? 48 : 0)) * MiB; // as startPod
     pod.control.length = 0;
-    pod.line.send(`memory ${mib * MiB}`);
-    return (await pod.wait("memory", (l) => l.startsWith(`memory ${mib * MiB}`))).split(" ").slice(2).join(" ");
+    pod.line.send(`memory ${bytes}`);
+    return (await pod.wait("memory", (l) => l.startsWith(`memory ${bytes}`))).split(" ").slice(2).join(" ");
   };
-  const near = async (mib) => { const got = await total(pod); assert.ok(got > mib * 0.85 && got <= mib, `MemTotal ${got} of ${mib} MiB`); };
+  // the kernel of a node is larger
+  const near = async (mib) => { const got = await total(pod); assert.ok(got > mib * 0.85 - (cpus ? 4 : 0) && got <= mib, `MemTotal ${got} of ${mib} MiB`); };
   await near(512);
   assert.equal(await limit(1024), "");
   await near(1024);
@@ -423,7 +423,7 @@ test("a cache of files does not take the RAM that programs may have", { skip, ti
   assert.ok(Number(cached.match(/\d+/)[0]) < 256 * 1024, cached);
 });
 
-test("out of memory ends the container, the others go on", { skip: pods, timeout: 60000 }, async (t) => {
+test("out of memory ends the container, the others go on", { skip, timeout: 60000 }, async (t) => {
   // tail keeps the last line, which never ends; the shell would go on after it
   const pod = await start(t, [{ args: SLEEP }, { args: ["sh", "-c", "tail /dev/zero; echo went on"] }], {}, { memory: 1024 * MiB, reserve: 1024 * MiB });
   assert.equal(await pod.wait("exit 1", (l) => l.startsWith("exit 1 ")), "exit 1 137");

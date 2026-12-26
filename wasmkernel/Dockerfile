@@ -8,6 +8,7 @@
 # wasmkernel/dist/).
 ARG PYTHON_IMAGE=mirror.gcr.io/library/python:3.15-alpine
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.97-slim
+ARG NODE_IMAGE=mirror.gcr.io/library/node:26-alpine
 
 # Linux compiled to WebAssembly, built and released by jkroepke/linux
 # (arch/wasm and tabernetes/ on its branch tabernetes/<series>-wasm). The tag
@@ -22,14 +23,23 @@ RUN mkdir /out && tar -xzf /kernel.tar.gz -C /out
 FROM scratch AS kernel
 COPY --from=kernel-release /out/ /
 
-# The CPU that runs the linux/arm64 programs of the image (cpu/)
+# The CPU that runs the linux/arm64 programs of the image (cpu/), and the ones
+# of a machine with several CPUs
 FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS cpu
 RUN rustup target add wasm32-unknown-unknown
 WORKDIR /src
 COPY cpu/ /src/
 RUN cargo build --release --locked \
   && mkdir /out \
-  && cp target/wasm32-unknown-unknown/release/a64_cpu.wasm /out/a64-cpu.wasm
+  && cp target/wasm32-unknown-unknown/release/a64_cpu.wasm /out/a64-cpu.wasm \
+  && ./build-smp.sh /out/smp
+
+# The kernel of a node runs on several CPUs: one file with all their modules
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS node-kernel
+COPY smp.mjs /src/
+COPY --from=kernel /node/vmlinux.wasm /src/
+COPY --from=cpu /out/smp/ /src/
+RUN cd /src && node smp.mjs vmlinux.wasm /vmlinux.wasm cpu0.wasm cpu1.wasm cpu2.wasm cpu3.wasm
 
 # PID 1 (init/)
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS init-build
@@ -42,5 +52,6 @@ RUN mkdir /out \
 
 FROM scratch
 COPY --from=kernel / /
+COPY --from=node-kernel /vmlinux.wasm /node/vmlinux.wasm
 COPY --from=cpu /out/a64-cpu.wasm /a64-cpu.wasm
 COPY --from=init-build /out/init /init

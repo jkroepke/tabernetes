@@ -141,10 +141,21 @@ async function modulesOf(m) {
   return { init, kernel, cpu };
 }
 
-// bootVM boots the kernel of the pod (~30 ms), without the files of the pod. More than one CPU
-// (m.cpus) needs a shared memory, which only a cross-origin isolated page can give to other workers.
+// More than one CPU needs a shared memory, which only a cross-origin isolated page can give to
+// other workers. And an Arm computer must have the atomic instructions of Armv8.1, which no browser
+// tells ("Several CPUs" in tabernetes/README.md of jkroepke/linux): every Mac has them and every
+// computer that Windows 11 runs on, but not, for example, a Raspberry Pi 4.
+async function severalCPUs() {
+  if (!self.crossOriginIsolated) return false;
+  const { userAgentData: ua, platform } = navigator;
+  // Chromium has the platform "Linux x86_64" on every Linux
+  const name = ua ? `${(await ua.getHighEntropyValues(["architecture"])).architecture} ${ua.platform}` : platform;
+  return /x86|mac|win/i.test(name);
+}
+
+// bootVM boots the kernel of the pod (~30 ms), without the files of the pod.
 async function bootVM(m, memory) {
-  const cpus = self.crossOriginIsolated ? Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1) : 1;
+  const cpus = m.cpus > 1 && await severalCPUs() ? Math.min(m.cpus, navigator.hardwareConcurrency || 1) : 1;
   return new Machine({
     modules: await modulesOf(m), memory, cpus, spawnCPU: () => helper("cpu"),
     onFail: (message) => { flushConsole(); post({ type: "error", message }); },

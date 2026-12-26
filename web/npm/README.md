@@ -180,11 +180,13 @@ const cluster = createCluster(element, {
 });
 await cluster.ready; // the prompt
 const node = await cluster.node;
-await node.ready; // about half a minute after its image (~180 MB) is there
+await node.ready; // about 20 seconds after its image (~180 MB) is there
 ```
 
-It takes about 1.5 GB of memory, up to 3 GB, in every tab of the page, and it
-ends with its tab.
+It takes about 1.5 GB of memory, up to 4 GB, in every tab of the page, and it
+ends with its tab. In Chrome and Edge it has up to four CPU cores, if the
+Content Security Policy of the page allows a frame of its own origin
+(`frame-src 'self'`). Else it has one.
 
 TypeScript types come with the package (`index.d.ts`), with every option.
 

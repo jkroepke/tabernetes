@@ -1,7 +1,7 @@
 # Limits
 
-- Wasm runs on one thread. The boot takes about 6 seconds. Everything shares
-  one CPU core.
+- The control plane runs on one thread: the API server, the controllers, the
+  scheduler and `kubectl` share one CPU core. The boot takes about 6 seconds.
 - A reload keeps the cluster, but not the nodes and pods of the last visit
   (except the nodes of `join --keep`), and not what a pod wrote outside a
   PersistentVolumeClaim. Another tab sees a new file in `~` after its next

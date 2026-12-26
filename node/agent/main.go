@@ -965,7 +965,6 @@ var noise = []string{
 	"Error getting the current node from lister",
 	"Error updating node status, will retry",
 	"Failed to get node when trying to set owner ref to the node lease",
-	"/run/flannel/subnet.env",             // pods start before flannel is ready on this node
 	"Stopped receiving OOM notifications", // /dev/kmsg is /dev/null without --privileged
 	// Every 5 minutes: in the user namespace the kubelet may not read
 	// /proc/1/ns/pid of the agent, so it skips its own OOM score.

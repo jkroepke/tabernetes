@@ -42,11 +42,11 @@ const DEAD = { dead: true };
  *   (system call 244); that kernel ends then (done resolves with "snapshot")
  * @param {object} [o.snapshot] start from it instead of a boot: the system call returns 1.
  *   It fits the vmlinux and the memory size that made it; cmdline and initrd are in it.
- * @param {object} [o.smp] for a kernel with CONFIG_SMP: its memory is a shared one, and o.cpu is
- *   a64-cpu-smp0.wasm
- * @param {Array<BufferSource | WebAssembly.Module>} o.smp.cpus the module of the CPU for each CPU behind the
- *   first (a64-cpu-smp1.wasm and up). With more than none, the page (or its frame) must be
- *   cross-origin isolated
+ * @param {object} [o.smp] for a kernel with CONFIG_SMP (../smp.mjs): its memory is a shared one, and
+ *   o.cpu is the section "cpu0" of its file
+ * @param {Array<BufferSource | WebAssembly.Module>} o.smp.cpus one module for each further CPU: the
+ *   sections "cpu1" and up. With more than none, the page (or its frame) must be cross-origin
+ *   isolated, and an Arm computer must have the atomic instructions of Armv8.1
  * @param {() => Worker} o.smp.worker makes a worker that runs kernelworker.mjs
  * @param {Array<Function>} [o.devices] each is called with {memory, raise(irq), defer(fn)} and
  *   returns the imports of its driver (module "host"); see tabfs.mjs, net.mjs, podline.mjs. defer:
