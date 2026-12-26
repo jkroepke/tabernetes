@@ -26,9 +26,9 @@
 #include <linux/futex.h>
 
 static int failed;
-#define CHECK(name, cond, ...) do { \
+#define CHECK(name, cond, fmt, ...) do { \
   if (cond) printf("ok %s\n", name); \
-  else { failed++; printf("FAIL %s: ", name); printf(__VA_ARGS__); printf("\n"); } \
+  else { failed++; printf("FAIL %s: " fmt "\n", name, ##__VA_ARGS__); } \
   fflush(stdout); } while (0)
 
 #define PG 4096UL

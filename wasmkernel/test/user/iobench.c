@@ -114,7 +114,7 @@ int main(int argc, char **argv)
 {
   const char *dir = argc > 1 ? argv[1] : "/tmp";
   off_t size = (off_t)(argc > 2 ? atoi(argv[2]) : 128) << 20;
-  char path[512], sub[512];
+  char sub[512], path[sizeof(sub) + 16]; /* path: a file in sub */
   int fd, i, n;
   double t0;
   off_t off;
