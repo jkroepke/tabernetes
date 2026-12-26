@@ -44,6 +44,15 @@ cert-manager and Envoy Gateway, download the file and
 kubectl apply -f cert-manager.yaml
 ```
 
+A directory of a GitHub repository works without a download, with kustomize or
+with [`git clone`](Terminal#tools):
+
+```sh
+kubectl apply --server-side -k "github.com/kubernetes-sigs/gateway-api/config/crd?ref=v1.7.1"
+git clone https://github.com/argoproj/argocd-example-apps
+kubectl apply -f argocd-example-apps/guestbook
+```
+
 ## Charts
 
 Traefik, cert-manager and podinfo have also been installed with

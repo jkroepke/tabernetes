@@ -38,7 +38,7 @@ func init() {
 		"awk": awk, "arch": arch, "base64": base64Cmd, "basename": basename, "bash": shCmd, "cat": cat, "chmod": chmod, "cmp": cmpCmd, "comm": comm, "cp": cp,
 		"column": column, "curl": curl, "cut": cut, "date": date, "dd": dd, "diff": diffCmd, "dirname": dirname, "du": du, "egrep": grepAs("-E"),
 		"env": env, "envsubst": envsubst, "expr": expr, "fgrep": grepAs("-F"),
-		"find": find, "fold": fold, "free": free, "grep": grep, "gunzip": gzipCmd("gunzip"), "gzip": gzipCmd("gzip"), "head": head, "hexdump": hexdump,
+		"find": find, "fold": fold, "free": free, "grep": grep, "git": gitCmd, "gunzip": gzipCmd("gunzip"), "gzip": gzipCmd("gzip"), "head": head, "hexdump": hexdump,
 		"hostname": hostname, "id": id, "jq": jqCmd, "less": less, "ln": ln, "ls": ls, "md5sum": sumCmd("md5sum"), "mkdir": mkdir, "mktemp": mktemp,
 		"more": less, "mv": mv, "nl": nl, "nproc": nproc, "od": od, "openssl": openssl, "paste": paste, "printenv": printenv, "readlink": readlink, "realpath": realpath, "rev": rev,
 		"rm": rm, "rmdir": rmdir, "sed": sedCmdline, "seq": seq, "sh": shCmd, "sha1sum": sumCmd("sha1sum"), "sha256sum": sumCmd("sha256sum"), "sha512sum": sumCmd("sha512sum"),

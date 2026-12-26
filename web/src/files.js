@@ -9,7 +9,7 @@ const MAX = 256 << 20;
 
 // The file system is where Go is: in this tab or in the shared worker
 // (bridge.js). dir is the working directory for a relative path.
-export function readFile(dir, path) { return globalThis.fs.readFileSync(join(dir, path)); }
+export function readFile(dir, path) { return globalThis.fs.readFile(join(dir, path)); }
 export function writeFile(dir, path, data) {
   const { fs } = globalThis, name = join(dir, path);
   fs.mkdirSync(name.replace(/\/[^/]*$/, "") || "/");

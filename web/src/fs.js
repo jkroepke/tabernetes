@@ -3,6 +3,10 @@
 // The files below /root of a tab survive a reload: every change goes to
 // IndexedDB a moment later (state.js), and the next start loads them first.
 // Other tabs see a change after their next reload.
+//
+// A file can also have its content on a server (remote: its URL): "git clone"
+// puts the files of a repository here, and the content comes when a program
+// opens the file.
 
 const S_IFMT = 0o170000, S_IFREG = 0o100000, S_IFDIR = 0o040000, S_IFLNK = 0o120000, S_IFCHR = 0o020000;
 // The files are in memory: "cat /dev/zero > file" must not take the tab down.
@@ -43,6 +47,10 @@ function randomBytes(buf) {
   for (let i = 0; i < buf.length; i += 65536) crypto.getRandomValues(buf.subarray(i, i + 65536));
   return buf.length;
 }
+
+// Whoever opens one file of a directory often opens the next ones, too
+// (kubectl apply -f <directory>): so many of them, and so large, come along.
+const NEIGHBOURS = 50, SMALL = 100_000;
 
 // persist: {prefix, skip: [paths], save(put, del)} keeps the files below
 // prefix, except the ones below skip.
@@ -134,6 +142,7 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
   const record = (path, n) => {
     const r = { path, mode: n.mode, mtime: n.mtime };
     if (isLink(n)) r.target = n.target;
+    else if (n.remote) Object.assign(r, { remote: n.remote, size: n.size });
     else if (!isDir(n)) r.data = n.data.slice(0, n.size);
     return r;
   };
@@ -155,6 +164,40 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
     if (put.length || del.length) persist.save(put, del).catch((e) => console.warn("tabernetes: saving files:", e));
   }
 
+  // fetched gets the content of a remote file, once for all who wait for it.
+  const loads = new WeakMap();
+  const fetched = (n) => {
+    if (!loads.has(n)) loads.set(n, get(n).finally(() => loads.delete(n)));
+    return loads.get(n);
+  };
+  async function get(n) {
+    const url = n.remote;
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const data = new Uint8Array(await r.arrayBuffer());
+      if (n.remote) local(n, data); // else somebody wrote to it meanwhile
+    } catch (e) {
+      console.warn(`tabernetes: ${url}: ${e.message}`);
+      throw Object.assign(fsErr("EIO"), { cause: e });
+    }
+  }
+  const local = (n, data) => {
+    n.data = data;
+    n.size = data.length;
+    delete n.remote;
+  };
+  // open: the content that a program is about to read or change
+  const pending = (path, flags = 0) => {
+    try {
+      const { node, parent } = resolve(path);
+      if (!node?.remote || flags & constants.O_TRUNC) return null;
+      const near = [...parent.children.values()].filter((n) => n !== node && n.remote && n.size < SMALL).slice(0, NEIGHBOURS);
+      for (const n of near) fetched(n).catch(() => {});
+      return fetched(node).then(() => touch(path));
+    } catch { return null; } // the operation itself says what is wrong
+  };
+
   const getFd = (fd) => {
     const f = fds.get(fd);
     if (!f) throw fsErr("EBADF");
@@ -174,7 +217,11 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
       }
       if (isDir(node) && (flags & 3) !== 0) throw fsErr("EISDIR", path);
       if (!isDir(node) && (flags & constants.O_DIRECTORY)) throw fsErr("ENOTDIR", path);
-      if ((flags & constants.O_TRUNC) && !isDir(node) && !node.device) { node.size = 0; node.mtime = Date.now(); }
+      if ((flags & constants.O_TRUNC) && !isDir(node) && !node.device) {
+        if (node.remote) local(node, new Uint8Array(0));
+        node.size = 0;
+        node.mtime = Date.now();
+      }
       const fd = nextFd++;
       const p = abs(path);
       fds.set(fd, { node, pos: 0, flags, path: p });
@@ -288,17 +335,23 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
 
   const fs = { constants };
   for (const [name, fn] of Object.entries(ops)) {
-    fs[name] = (...args) => {
-      const cb = args.pop();
+    const run = (args, cb) => {
       let res, err = null;
       try { res = fn(...args); } catch (e) { err = e; }
       if (name === "read" && pause(args[0], res)) setTimeout(cb, 0, null, res);
       else if (name === "read" || name === "write") cb(err, res ?? 0);
       else cb(err, res);
     };
+    fs[name] = (...args) => {
+      const cb = args.pop();
+      const wait = name === "open" || name === "truncate" ? pending(args[0], name === "open" ? args[1] : 0) : null;
+      if (wait) wait.then(() => run(args, cb), cb);
+      else run(args, cb);
+    };
   }
   fs.writeSync = (fd, buf) => ops.write(fd, buf, 0, buf.length, null);
   fs.readFileSync = (path) => { const { node } = must(path); if (isDir(node) || node.device) throw fsErr("EISDIR", path); return node.data.slice(0, node.size); };
+  fs.readFile = async (path) => { await pending(path); return fs.readFileSync(path); };
   fs.writeFileSync = (path, data) => {
     const fd = ops.open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, 0o644);
     const b = typeof data === "string" ? new TextEncoder().encode(data) : data;
@@ -319,6 +372,18 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
       if (!resolve(cur).node) ops.mkdir(cur, 0o755);
     }
   };
+  // placeRemote puts files below dir whose content stays on a server: list has
+  // {path, mode, size, remote}.
+  fs.placeRemote = (dir, list) => {
+    for (const { path, mode, size, remote } of list) {
+      const p = `${dir}/${path}`;
+      fs.mkdirSync(p.replace(/\/[^/]*$/, ""));
+      const { parent, name } = resolve(p, false);
+      parent.children.set(name, newNode(S_IFREG | (mode & ~UMASK), { remote, size, data: new Uint8Array(0) }));
+      touch(p);
+    }
+  };
+  fs.isRemote = (path) => Boolean(resolve(path, false).node?.remote);
   // mkdev adds a device file.
   fs.mkdev = (path, device) => {
     const { parent, name } = resolve(path);
@@ -338,6 +403,7 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
           const fmt = r.mode & S_IFMT;
           if (fmt === S_IFDIR) n = newNode(r.mode, { children: new Map() });
           else if (fmt === S_IFLNK) n = newNode(r.mode, { target: r.target });
+          else if (r.remote) n = newNode(r.mode, { remote: r.remote, size: r.size, data: new Uint8Array(0) });
           else n = newNode(r.mode, { data: r.data, size: r.data.length });
           parent.children.set(name, n);
         }

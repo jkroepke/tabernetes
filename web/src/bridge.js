@@ -70,7 +70,7 @@ export async function serveTab(port, cfg) {
             const r = await globalThis.tabernetes.proxy(...d.a);
             ret(d.seq, r, r.body ? [r.body.buffer] : []);
           } else if (d.m === "readFile") {
-            const b = readFile(...d.a);
+            const b = await readFile(...d.a);
             ret(d.seq, b, [b.buffer]);
           } else if (d.m === "writeFile") ret(d.seq, writeFile(...d.a));
           else ret(d.seq, await session[d.m](...d.a));

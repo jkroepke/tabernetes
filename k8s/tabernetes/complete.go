@@ -85,7 +85,7 @@ func (s *shell) completeCmd(hc interp.HandlerContext, args []string) error {
 }
 
 func commandNames(prefix string, builtins []string) []string {
-	names := append([]string{"kubectl", "k", "helm", "doom", "llm"}, builtins...)
+	names := append([]string{"kubectl", "k", "helm", "kustomize", "doom", "llm"}, builtins...)
 	for name := range coreutils {
 		names = append(names, name)
 	}
