@@ -142,6 +142,17 @@ that name.
   gets the image as one more container, as for `kubectl debug`; only a pod that
   still pulls its first images gets a new VM. A container is what `tabCtr`
   is, its index in the VM changes with the image.
+  The API server refuses to let a container leave the state Terminated when
+  its restart policy would not start it again, so with a new image it counts
+  as running until that starts, as with the kubelet.
+- **Restart rules and pod conditions** (`restart.go`, `apply` in `tabpod.go`,
+  2026-12-26): both use the functions of the kubelet
+  (`podutil.ContainerShouldRestart`, `podstatus.GeneratePodReadyCondition`,
+  ...), so reasons and messages are the ones of a node. A pod with the
+  action `RestartAllContainers` stays Pending unless the node declares the
+  feature (`DeclaredFeatures`): the scheduler compares them. During such a
+  restart the loop of the pod ignores probes and hooks until all containers
+  ended. The conditions that others set stay.
 - **LoadBalancer Services and NodePorts** (`loadbalancer.go`, 2026-12-25): the
   service controller of `k8s.io/cloud-provider`, unchanged, with a cloud that
   only hands out addresses of `lbCIDR` (10.0.2.0/24, IP mode VIP). It keeps

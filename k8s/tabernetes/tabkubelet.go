@@ -195,7 +195,7 @@ func (e executor) ExecInContainer(ctx context.Context, _, _, name string, cmd []
 	}
 	wl, ok := w.(workload)
 	if !ok {
-		return errors.New("container not found (" + name + " is not running)")
+		return fmt.Errorf("container not found (%q)", name)
 	}
 	if in == nil {
 		in = eofReader{}
@@ -209,6 +209,17 @@ func (e executor) ExecInContainer(ctx context.Context, _, _, name string, cmd []
 	return wl.exec(ctx, cmd, in, out, errOut)
 }
 
+// running tells whether c runs, and answers the request if it does not, as the
+// kubelet does before it upgrades the connection.
+func (e executor) running(w http.ResponseWriter, c *tabCtr) bool {
+	_, _, err := e.target(c.spec.Name)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, err.Error())
+	}
+	return err == nil
+}
+
 // target is what runs the pod and the container name, if it runs.
 func (e executor) target(name string) (dialer, *tabCtr, error) {
 	tp := e.tp
@@ -216,7 +227,7 @@ func (e executor) target(name string) (dialer, *tabCtr, error) {
 	defer tp.mu.Unlock()
 	c := tp.container(name)
 	if c == nil || tp.w == nil || c.status.State.Running == nil {
-		return nil, nil, errors.New("container not found (" + name + " is not running)")
+		return nil, nil, fmt.Errorf("container not found (%q)", name)
 	}
 	return tp.w, c, nil
 }
@@ -351,6 +362,9 @@ func (n *tabNode) serveExec(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !(executor{tp}).running(w, c) {
+		return
+	}
 	remotecommand.ServeExec(w, r, executor{tp}, tp.name, string(tp.uid), c.spec.Name, r.URL.Query()["command"], opts,
 		streamIdleTimeout, streamCreationTimeout, remotecommand.SupportedStreamingProtocols)
 }
@@ -363,6 +377,9 @@ func (n *tabNode) serveAttach(w http.ResponseWriter, r *http.Request) {
 	opts, err := remotecommand.NewOptions(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !(executor{tp}).running(w, c) {
 		return
 	}
 	remotecommand.ServeAttach(w, r, executor{tp}, tp.name, string(tp.uid), c.spec.Name, opts,

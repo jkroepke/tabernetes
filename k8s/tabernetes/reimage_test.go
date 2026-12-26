@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -12,8 +13,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/kubernetes/pkg/apis/core"
+	corev1conv "k8s.io/kubernetes/pkg/apis/core/v1"
+	"k8s.io/kubernetes/pkg/apis/core/validation"
 	"k8s.io/utils/ptr"
 )
 
@@ -22,8 +29,9 @@ import (
 // does not come, and one called "slow" never does.
 const fakeVMs = `
 const lines = [];
-return { lines, vm: { unsupported: "", start(o, cb) {
+const host = { lines, vm: { unsupported: "", start(o, cb) {
   let gone = false;
+  host.exit = (i, code) => cb.exit(i, code, "", "");
   const later = (f) => setTimeout(() => { if (!gone) f(); });
   const pull = (c) => {
     if (c.image === "slow") return false;
@@ -36,13 +44,42 @@ return { lines, vm: { unsupported: "", start(o, cb) {
   return {
     command(line) {
       lines.push(line);
-      const [word, i] = line.split(" ");
-      later(() => word === "start" ? cb.started(+i) : cb.exit(+i, 143, "", ""));
+      const [word, i, signal] = line.split(" ");
+      later(() => word === "start" ? cb.started(+i) : cb.exit(+i, 128 + +signal, "", ""));
     },
     add(c) { lines.push("add " + c.index + " " + c.image); later(() => pull(c)); },
     stop() { gone = true; lines.push("stop"); },
   };
-} } };`
+} } };
+return host;`
+
+// fakeNode is a tab node with fakeVMs that runs pod. Its API server refuses
+// the status changes that a real one refuses.
+func fakeNode(t *testing.T, pod *corev1.Pod) (*tabNode, js.Value) {
+	host := js.Global().Get("Function").New(fakeVMs).Invoke()
+	_, cidr, _ := net.ParseCIDR("10.244.1.0/24")
+	cs := fake.NewClientset(pod)
+	cs.PrependReactor("update", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		pod := a.(k8stesting.UpdateAction).GetObject().(*corev1.Pod)
+		obj, err := cs.Tracker().Get(a.GetResource(), pod.Namespace, pod.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		var now, old core.Pod
+		if err := errors.Join(corev1conv.Convert_v1_Pod_To_core_Pod(pod, &now, nil), corev1conv.Convert_v1_Pod_To_core_Pod(obj.(*corev1.Pod), &old, nil)); err != nil {
+			return true, nil, err
+		}
+		opts := validation.PodValidationOptions{AllowContainerRestartPolicyRules: true, AllowRestartAllContainers: true}
+		errs := validation.ValidateContainerStateTransition(now.Status.ContainerStatuses, old.Status.ContainerStatuses, field.NewPath("status", "containerStatuses"), now.Spec, opts)
+		errs = append(errs, validation.ValidateInitContainerStateTransition(now.Status.InitContainerStatuses, old.Status.InitContainerStatuses, field.NewPath("status", "initContainerStatuses"), now.Spec, opts)...)
+		if err := errs.ToAggregate(); err != nil {
+			t.Errorf("status refused: %v", err)
+			return true, nil, err
+		}
+		return false, nil, nil
+	})
+	return &tabNode{name: "tab-1", ip: "10.0.1.1", podCIDR: cidr, host: host, cs: cs, events: make(chan tabEvent, 100), pods: map[types.UID]*tabPod{}}, host
+}
 
 func TestImageOfAPodChanges(t *testing.T) {
 	ctx := context.Background()
@@ -53,9 +90,7 @@ func TestImageOfAPodChanges(t *testing.T) {
 		TerminationGracePeriodSeconds: ptr.To(int64(1)),
 		Containers:                    []corev1.Container{{Name: "web", Image: "Nginx"}, {Name: "side", Image: "side"}},
 	}
-	host := js.Global().Get("Function").New(fakeVMs).Invoke()
-	_, cidr, _ := net.ParseCIDR("10.244.1.0/24")
-	n := &tabNode{name: "tab-1", ip: "10.0.1.1", podCIDR: cidr, host: host, cs: fake.NewClientset(pod), events: make(chan tabEvent, 100), pods: map[types.UID]*tabPod{}}
+	n, host := fakeNode(t, pod)
 	n.sync(pod)
 	tp := n.pods["1"]
 	defer tp.stop("", "")

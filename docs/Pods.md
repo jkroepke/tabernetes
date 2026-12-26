@@ -160,11 +160,17 @@ The console (`/dev/hvc0`) is the log of the first container. On a second line
 lines of the other containers, or why a container did not start (`StartError`,
 exit code 128).
 The exit code goes through the restart policy (`Completed`, `Error`,
-`CrashLoopBackOff`).
+`CrashLoopBackOff`). A container can have a `restartPolicy` and
+`restartPolicyRules` of its own, and with the action `RestartAllContainers` the
+whole pod starts again in its VM, from the first init container on. It keeps its
+address and its volumes.
 
 The kubelet side (`k8s/tabernetes/vm.go`) runs the init containers in order,
 then the containers, and the probes (`k8s/tabernetes/probes.go`: startup,
 liveness, readiness with exec, httpGet, tcpSocket and gRPC).
+The conditions in the status of the pod come from the code of the kubelet, with
+its reasons (`ContainersNotReady`, `PodCompleted`, ...), and a pod with
+`readinessGates` is ready once somebody set their conditions, too.
 
 ### securityContext
 

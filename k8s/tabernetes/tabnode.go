@@ -29,6 +29,8 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/component-base/version"
+	"k8s.io/kubernetes/pkg/features"
+	podstatus "k8s.io/kubernetes/pkg/kubelet/status"
 	"k8s.io/utils/ptr"
 )
 
@@ -238,7 +240,9 @@ func (n *tabNode) node() *corev1.Node {
 				{Type: corev1.NodeInternalIP, Address: n.ip},
 				{Type: corev1.NodeHostName, Address: n.name},
 			},
-			DaemonEndpoints: corev1.NodeDaemonEndpoints{KubeletEndpoint: corev1.DaemonEndpoint{Port: 10250}},
+			// what the scheduler wants to know of the kubelet
+			DeclaredFeatures: []string{string(features.RestartAllContainersOnContainerExits)},
+			DaemonEndpoints:  corev1.NodeDaemonEndpoints{KubeletEndpoint: corev1.DaemonEndpoint{Port: 10250}},
 			NodeInfo: corev1.NodeSystemInfo{
 				MachineID:               randToken(32),
 				SystemUUID:              randToken(32),
@@ -455,6 +459,9 @@ func (n *tabNode) sync(pod *corev1.Pod) {
 		tp.deadline(pod)
 		tp.relabel(pod)
 		tp.setImages(pod)
+		if podstatus.NeedToReconcilePodReadiness(pod) {
+			go tp.update()
+		}
 	}
 	n.mu.Unlock()
 	if pod.DeletionTimestamp != nil {

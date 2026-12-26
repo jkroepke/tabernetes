@@ -516,7 +516,11 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 			inits = append(inits, c)
 		}
 	}
-	next := 0 // the init container that runs, or len(inits)
+	next := 0             // the init container that runs, or len(inits)
+	var again *podRestart // while all containers restart
+	tp.mu.Lock()
+	tp.restarting = false
+	tp.mu.Unlock()
 	// advance goes on after the init container next completed (or started,
 	// a sidecar): the next one, or the containers.
 	advance := func(c *tabCtr) {
@@ -560,6 +564,9 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 			if c == nil && e.i >= 0 {
 				c = tp.ctrAt(e.i)
 			}
+			if again != nil && slices.Contains([]string{"image", "poststart", "probe", "restart"}, e.kind) {
+				continue // the containers end and start as new
+			}
 			switch e.kind {
 			case "image":
 				if !tp.imageChanged(v, c) {
@@ -595,6 +602,13 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				if !v.kept {
 					v.kept = true
 					go tp.keepVolumes(v)
+				}
+				if again != nil {
+					tp.mu.Lock()
+					c.pending = false
+					tp.mu.Unlock()
+					again.kill(v, c)
+					break
 				}
 				tp.replace(v, c) // its image changed while it started
 				if !c.hasPostStart() {
@@ -633,6 +647,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				tp.mu.Lock()
 				// with a new image it starts whatever the policy says
 				restart = restart || c.replaces() && tp.down == nil
+				all := again == nil && tp.down == nil && c.restartsAll(e.code)
 				renamed := c.renamed()
 				c.pending = false
 				ran := time.Duration(0)
@@ -644,12 +659,29 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				if e.msg == "" {
 					msg = c.terminationMessage(e.code, e.log, logs)
 				}
+				if all {
+					again = tp.restartAll(v, c)
+				}
+				if again != nil && c.kind != ctrEphemeral {
+					restart, renamed = true, false
+				}
 				tp.setTerminated(c, e.code, reason, msg, restart)
 				tp.mu.Lock()
 				down, done := tp.down != nil, tp.settle()
 				tp.mu.Unlock()
 				if down {
 					break // shutdown ends the VM
+				}
+				if again != nil {
+					if again.ended(tp, v) {
+						again, next = nil, 0
+						if len(inits) > 0 {
+							tp.startCtr(v, inits[0])
+						} else {
+							tp.startFrom(v, nil)
+						}
+					}
+					break
 				}
 				if c.kind == ctrRegular && c.hasPostStart() {
 					tp.startFrom(v, c) // its hook did not get that far

@@ -1273,6 +1273,7 @@ apiVersion: v1
 kind: Pod
 metadata: {name: fix}
 spec:
+  restartPolicy: Never
   terminationGracePeriodSeconds: 5
   containers:
   - {name: web, image: Nginx}
@@ -1281,6 +1282,8 @@ spec:
   const get = async (path) => (await ok(`kubectl get pod fix -o jsonpath='{${path}}'`)).trim();
   const image = (name) => ok(`kubectl set image pod/fix web=${name}`);
   await until("kubectl get pod fix --no-headers", (r) => /InvalidImageName/.test(r.out), 20000);
+  const exec = await sh("kubectl exec fix -- true");
+  assert(exec.out.includes('unable to upgrade connection: container not found ("web")'), exec.out);
   await image("nginx");
   await ready("fix");
   const side = await get(".status.containerStatuses[1].containerID"), ip = await podIP("fix");
@@ -1301,6 +1304,56 @@ spec:
   const events = await ok("kubectl get events --field-selector involvedObject.name=fix -o jsonpath='{range .items[*]}{.message}{\"\\n\"}{end}'");
   assert(events.includes("Container web definition changed, will be restarted"), events);
   await gone("fix");
+});
+
+check("restart rules: of a container, of a pod in place, a readiness gate", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: rules}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: main
+    image: busybox
+    restartPolicy: Never
+    restartPolicyRules: [{action: Restart, exitCodes: {operator: In, values: [42]}}]
+    command: [sh, -c, "echo x >> /d/runs; [ $(wc -l < /d/runs) = 2 ] || exit 42"]
+    volumeMounts: [{name: d, mountPath: /d}]
+  volumes: [{name: d, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: again}
+spec:
+  restartPolicy: Never
+  readinessGates: [{conditionType: example.com/gate}]
+  initContainers:
+  - name: setup
+    image: busybox
+    command: [sh, -c, "echo x >> /d/runs"]
+    volumeMounts: [{name: d, mountPath: /d}]
+  - name: watch
+    image: busybox
+    restartPolicy: Always
+    restartPolicyRules: [{action: RestartAllContainers, exitCodes: {operator: In, values: [88]}}]
+    command: [sh, -c, "[ $(wc -l < /d/runs) = 2 ] && exec sleep 100000; sleep 2; exit 88"]
+    volumeMounts: [{name: d, mountPath: /d}]
+  containers:
+  - {name: main, image: busybox, command: [sh, -c, "echo main; exec sleep 100000"]}
+  volumes: [{name: d, emptyDir: {}}]
+`);
+  const get = async (path) => (await ok(`kubectl get pod again -o jsonpath='{${path}}'`)).trim();
+  await until("kubectl get pod again -o jsonpath='{.status.initContainerStatuses[*].restartCount} {.status.containerStatuses[0].restartCount} {.status.containerStatuses[0].ready}'",
+    (r) => r.out.trim() === "1 1 1 true", 60000);
+  assert((await ok("kubectl exec again -c watch -- cat /d/runs")) === "x\nx\n", "the volume");
+  assert((await get(".status.containerStatuses[0].lastState.terminated.reason")) === "RestartingAllContainers", await get(".status"));
+  const describe = await ok("kubectl describe pod again");
+  assert(/ReadinessGatesNotReady|corresponding condition of pod readiness gate/.test(await get(".status.conditions")) && /^ +Ready +False/m.test(describe), describe);
+  await ok(`kubectl patch pod again --subresource=status --type=strategic -p '{"status":{"conditions":[{"type":"example.com/gate","status":"True"}]}}'`);
+  await ready("again");
+  await until("kubectl get pod rules -o jsonpath='{.status.phase} {.status.containerStatuses[0].restartCount}'", (r) => r.out.trim() === "Succeeded 1", 60000);
+  await gone("again", "rules");
 });
 
 check("images of other registries: a mirror, none", async () => {
