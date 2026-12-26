@@ -118,6 +118,7 @@ type podEvent struct {
 	size    int64
 	imageID string
 	user    string
+	oom     bool
 	pull    bool
 	never   bool
 	ok      bool
@@ -205,6 +206,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	var containers, start []any
 	tp.mu.Lock()
 	tp.vmMemory = vmMemory(tp.spec)
+	tp.vmReserve = vmReserve(tp.vmMemory)
 	for _, c := range tp.ctrs {
 		if c.kind == ctrEphemeral {
 			// kubectl debug containers do not come back with a new sandbox
@@ -370,7 +372,10 @@ func (v *vmPod) callbacks() map[string]any {
 			}
 		}),
 		"exit": fn(func(a []js.Value) {
-			post(podEvent{kind: "exit", i: a[0].Int(), code: a[1].Int(), msg: a[2].String(), log: a[3].String()})
+			post(podEvent{kind: "exit", i: a[0].Int(), code: a[1].Int(), msg: a[2].String(), log: a[3].String(), oom: a[4].Bool()})
+		}),
+		"memory": fn(func(a []js.Value) {
+			post(podEvent{kind: "memory", i: -1, size: int64(a[0].Float()), msg: a[1].String()})
 		}),
 		// the pod opens a connection into the cluster network
 		"dial": fn(func(a []js.Value) {
@@ -571,7 +576,7 @@ func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 			if c == nil && e.i >= 0 {
 				c = tp.ctrAt(e.i)
 			}
-			if again != nil && slices.Contains([]string{"image", "poststart", "probe", "resize", "restart"}, e.kind) {
+			if again != nil && slices.Contains([]string{"image", "poststart", "probe", "resize", "memory", "restart"}, e.kind) {
 				continue // the containers end and start as new
 			}
 			switch e.kind {
@@ -581,6 +586,10 @@ func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 				}
 			case "resize":
 				if tp.actuate(v) {
+					return driveAgain, nil
+				}
+			case "memory":
+				if tp.memorySet(v, e.size, e.msg) {
 					return driveAgain, nil
 				}
 			case "pulling":
@@ -661,6 +670,8 @@ func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 					msg = "failed to create containerd task: failed to create shim task: OCI runtime create failed: " +
 						"runc create failed: unable to start container process: error during container init: " + e.msg + ": unknown"
 					c.event(corev1.EventTypeWarning, "Failed", "Error: "+msg)
+				case e.oom:
+					reason = "OOMKilled"
 				case e.code != 0:
 					reason = "Error"
 				}
@@ -694,7 +705,7 @@ func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 				tp.n.retryResizes()
 				tp.n.mu.Unlock()
 				tp.mu.Lock()
-				other, idle := tp.otherMemory(), tp.idle()
+				other, idle := tp.needsVM(), tp.idle()
 				tp.mu.Unlock()
 				if down {
 					break // shutdown ends the VM

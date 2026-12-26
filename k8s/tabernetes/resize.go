@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"syscall/js"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	resourcehelper "k8s.io/component-helpers/resource"
 	"k8s.io/klog/v2"
@@ -18,11 +21,12 @@ import (
 // The resources of a pod can change while it runs: kubectl patch pod web
 // --subresource resize, or the VerticalPodAutoscaler. The requests are for the
 // scheduler, and nothing holds a pod back at its CPU limit in a tab: they
-// change at once. The memory limit is the memory of the VM, which is fixed
-// when it starts, so it changes with a new VM: once each container that runs
-// restarts for it (resizePolicy), or after it ended on its own, for example
-// for lack of memory. Conditions, events and messages are the ones of the
-// kubelet (pkg/kubelet/allocation).
+// change at once. The memory limit is the memory of the VM, which changes
+// while it runs, up to what the VM reserved when it started. More than that
+// takes a new VM: once each container that runs restarts for it
+// (resizePolicy), or after it ended on its own, for example for lack of
+// memory. Conditions, events and messages are the ones of the kubelet
+// (pkg/kubelet/allocation).
 
 // podResize is the resize of a pod that waits or that is on its way.
 type podResize struct {
@@ -55,13 +59,49 @@ func vmSize(spec *corev1.PodSpec, r corev1.ResourceName) int64 {
 	return max(sum, initMax)
 }
 
-// vmMemory is the memory that a VM gets, within the bounds of vmworker.js.
+const (
+	mib = 1 << 20
+	// a pod without a limit has this memory, and every VM reserves as much
+	// (DEFAULT_MEMORY of vmworker.js, and of wasmkernel/api/machine.mjs). The
+	// kernel takes it only when the pod needs it.
+	vmDefaultMemory = 1024 * mib
+	vmMinMemory     = 64 * mib   // less, and the VM does not start
+	vmMaxMemory     = 3584 * mib // a wasm memory ends at 4096 MiB
+	// of the kernel and of the emulator, which do not count against the
+	// limits of a pod on a real node either
+	vmOverhead = 24 * mib
+)
+
+// vmMemory is the memory that a VM gets.
 func vmMemory(spec *corev1.PodSpec) int64 {
-	const mib = 1 << 20
-	if m := vmSize(spec, corev1.ResourceMemory); m > 0 {
-		return min(max((m+mib-1)/mib, 128), 2048) * mib
+	m := vmSize(spec, corev1.ResourceMemory)
+	if m == 0 {
+		return vmDefaultMemory
 	}
-	return 256 * mib
+	m = (m+mib-1)/mib*mib + vmOverhead
+	if withoutMemoryLimit(spec) {
+		m = max(m, vmDefaultMemory)
+	}
+	return min(max(m, vmMinMemory), vmMaxMemory)
+}
+
+// vmReserve is up to where a VM that starts with memory m can go.
+func vmReserve(m int64) int64 { return max(m, vmDefaultMemory) }
+
+// withoutMemoryLimit tells whether a container of the pod may use all memory
+// that is free.
+func withoutMemoryLimit(spec *corev1.PodSpec) bool {
+	if spec.Resources != nil {
+		if _, ok := spec.Resources.Limits[corev1.ResourceMemory]; ok {
+			return false
+		}
+	}
+	for c := range podutil.ContainerIter(spec, podutil.InitContainers|podutil.Containers) {
+		if _, ok := c.Resources.Limits[corev1.ResourceMemory]; !ok {
+			return true
+		}
+	}
+	return false
 }
 
 // withResources is spec with the resources of want.
@@ -207,9 +247,10 @@ func (n *tabNode) refusesResize(tp *tabPod, spec *corev1.PodSpec) (reason, why, 
 			return corev1.PodReasonDeferred, e.why, e.Error()
 		}
 	}
-	if tp.vmMemory == 0 || tp.vmMemory == vmMemory(spec) {
+	if tp.vmReserve == 0 || vmMemory(spec) <= tp.vmReserve {
 		return "", "", ""
 	}
+	most := resource.NewQuantity(tp.vmReserve, resource.BinarySI)
 	lost := emptyHostPaths(tp.pod)
 	for _, v := range spec.Volumes {
 		if v.EmptyDir != nil {
@@ -217,7 +258,7 @@ func (n *tabNode) refusesResize(tp *tabPod, spec *corev1.PodSpec) (reason, why, 
 		}
 	}
 	if len(lost) > 0 {
-		return corev1.PodReasonInfeasible, corev1.PodReasonInfeasible, "the memory of the VM of a pod is fixed, and a new VM would lose the files of the volume " + strings.Join(lost, ", ")
+		return corev1.PodReasonInfeasible, corev1.PodReasonInfeasible, fmt.Sprintf("the VM of the pod cannot have more than %s of memory, and a new VM would lose the files of the volume %s", most, strings.Join(lost, ", "))
 	}
 	ofPod := !apiequality.Semantic.DeepEqual(tp.spec.Resources, spec.Resources)
 	for _, c := range tp.ctrs {
@@ -227,15 +268,15 @@ func (n *tabNode) refusesResize(tp *tabPod, spec *corev1.PodSpec) (reason, why, 
 		restart := restartsFor(&c.spec, c.spec.Resources, specOf(spec, c.spec.Name).Resources) ||
 			ofPod && restartsFor(&c.spec, corev1.ResourceRequirements{}, *spec.Resources)
 		if !restart || c.kind == ctrInit && !c.sidecar {
-			return corev1.PodReasonDeferred, corev1.PodReasonDeferred, fmt.Sprintf("the memory of the VM of a pod is fixed: it changes once container %s restarts", c.spec.Name)
+			return corev1.PodReasonDeferred, corev1.PodReasonDeferred, fmt.Sprintf("the VM of the pod cannot have more than %s of memory: a new one starts once container %s restarts", most, c.spec.Name)
 		}
 	}
 	return "", "", ""
 }
 
-// otherMemory tells whether the pod has another memory limit than v. tp.mu
-// is held.
-func (tp *tabPod) otherMemory() bool { return tp.vmMemory != vmMemory(tp.spec) }
+// needsVM tells whether the memory limit of the pod takes a new VM. tp.mu is
+// held.
+func (tp *tabPod) needsVM() bool { return vmMemory(tp.spec) > tp.vmReserve }
 
 // idle tells whether no container runs or starts, so that a new VM can take
 // over: one whose image still comes just starts there. tp.mu is held.
@@ -250,7 +291,14 @@ func (tp *tabPod) idle() bool {
 // a new VM.
 func (tp *tabPod) actuate(v *vmPod) bool {
 	tp.mu.Lock()
-	vm := tp.otherMemory()
+	vm, memory := tp.needsVM(), vmMemory(tp.spec)
+	if !vm && memory != tp.vmMemory {
+		tp.mu.Unlock()
+		if v.h.Type() == js.TypeObject {
+			v.h.Call("setMemory", memory) // memorySet goes on with the rest
+		}
+		return false
+	}
 	var again []*tabCtr
 	for _, c := range tp.ctrs {
 		switch {
@@ -274,11 +322,36 @@ func (tp *tabPod) actuate(v *vmPod) bool {
 	return false
 }
 
+// memorySet tells that the memory of v is now n, or with msg that the pod uses
+// more. It returns true if the pod goes on in a new VM.
+func (tp *tabPod) memorySet(v *vmPod, n int64, msg string) bool {
+	tp.mu.Lock()
+	if msg == "" {
+		tp.vmMemory = n
+		tp.mu.Unlock()
+		return tp.actuate(v)
+	}
+	r := tp.resizing.progress
+	if r == nil || n != vmMemory(tp.spec) {
+		tp.mu.Unlock()
+		return false
+	}
+	msg = fmt.Sprintf("cannot decrease memory limits: attempting to set pod memory limit (%d) below current usage", vmSize(tp.spec, corev1.ResourceMemory))
+	if r.Message != msg {
+		r.Reason, r.Message = corev1.PodReasonError, msg
+		tp.event(corev1.EventTypeWarning, kubeevents.ResizeError, kubeevents.PodResizeErrorMsg(klog.Background(), tp.pod, r.ObservedGeneration, msg))
+		go tp.update()
+	}
+	tp.mu.Unlock()
+	time.AfterFunc(10*time.Second, func() { tp.post(podEvent{kind: "resize", i: -1, gen: v.gen}) })
+	return false
+}
+
 // resized ends a resize once every container that runs has its resources.
 func (tp *tabPod) resized() {
 	tp.mu.Lock()
 	r := &tp.resizing
-	done := r.progress != nil && !tp.otherMemory() && !slices.ContainsFunc(tp.ctrs, func(c *tabCtr) bool {
+	done := r.progress != nil && tp.vmMemory == vmMemory(tp.spec) && !slices.ContainsFunc(tp.ctrs, func(c *tabCtr) bool {
 		return c.kind != ctrEphemeral && (c.renew || c.pending || c.up && !apiequality.Semantic.DeepEqual(c.actual, c.spec.Resources))
 	})
 	var msg string

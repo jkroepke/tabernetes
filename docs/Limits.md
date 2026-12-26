@@ -16,7 +16,7 @@
   for another volume gets an `Unsupported` warning event and starts without it.
   `kubectl logs --previous` keeps the last run of each container.
 - Pods in the tab run `linux/arm64` images only, with one CPU and at most
-  2 GiB of RAM. The kernel runs at full speed, but the programs of the image
+  3.5 GiB of RAM. The kernel runs at full speed, but the programs of the image
   run on an emulated CPU: nginx starts in well under a second, a database in
   half a minute, and a large Java server takes minutes.
 - Pods in the tab need Chrome 137, Firefox 153 or Safari 27, or newer

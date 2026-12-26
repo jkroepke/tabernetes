@@ -32,13 +32,12 @@ const post = (m, transfer) => (direct ? direct.postMessage({ m }, transfer || []
 // The images of older versions: linux/386, for an x86 emulator.
 for (const name of ["tabernetes-images", "tabernetes-configs"]) caches.delete(name).catch(() => {});
 
-// MiB, of the VM of a pod: its memory limit, or 256 MiB without one. The
-// files of the image are not in it, only what the container runs and writes
-// to tmpfs, plus the page cache. Every pod has a worker and a wasm memory of
-// its own, which the browser backs with RAM only where the pod wrote.
-const MIN_MEMORY = 128, DEFAULT_MEMORY = 256, MAX_MEMORY = 2048;
-const NODE_MAX_MEMORY = 3584; // of a node (vmnode.js); a wasm memory ends at 4096
-const memoryOf = (m) => Math.min(m.node ? NODE_MAX_MEMORY : MAX_MEMORY, Math.max(MIN_MEMORY, m.memory ? Math.ceil(m.memory / 2 ** 20) : DEFAULT_MEMORY)) * 2 ** 20;
+// Bytes, of the VM of a pod without a memory limit (vmMemory in
+// k8s/tabernetes/resize.go). The files of the image are not in it, only what
+// the container runs and writes to tmpfs, plus the page cache. Every pod has a
+// worker and a wasm memory of its own, which the browser backs with RAM only
+// where the pod wrote, and the kernel takes it only when the pod needs it.
+const DEFAULT_MEMORY = 2 ** 30;
 
 // ---- images ----
 
@@ -129,18 +128,17 @@ async function bootVM(m, memory) {
 }
 
 // A spare worker (vm.js) gets "warm" before there is a pod for it: it boots
-// a VM with the default memory, which then waits for the address and the
+// a VM, which then waits for the memory limit, the address and the
 // root file system of the next pod, and opens the image store. The first one
 // of a tab warms the code of the kernel too (exercise).
-let warm = null; // {memory, vm}
+let warm = null; // promise of the VM
 let exercising = null;
 function warmUp(m) {
-  const memory = memoryOf(m);
-  warm = { memory, vm: bootVM(m, memory) };
-  warm.vm.then(async () => {
+  warm = bootVM(m, DEFAULT_MEMORY);
+  warm.then(async () => {
     if (!m.exercise) return;
     const modules = await modulesOf(m);
-    if (warm) exercising = exercise(modules, memory);
+    if (warm) exercising = exercise(modules, DEFAULT_MEMORY);
   }, () => {});
   images.open().catch(() => {});
 }
@@ -227,9 +225,9 @@ function create(image, c, i) {
     stdin: c.stdin, stdinOnce: c.stdinOnce, tty: c.tty, console: c.console, mounts: (c.mounts || []).map(mountOf),
     groups: c.groups, capabilities: c.capabilities, noNewPrivileges: c.noNewPrivileges, readOnly: c.readOnly, terminationLog: c.terminationLog,
     onStart: () => post({ type: "started", i, memory: vm.stats().memory }),
-    onExit(code, message, log) {
+    onExit(code, message, log, oom) {
       if (c.console) flushConsole();
-      post({ type: "exit", i, code, message, log });
+      post({ type: "exit", i, code, message, log, oom });
     },
     onOutput(bytes) {
       const data = text.decode(bytes, { stream: true });
@@ -281,14 +279,14 @@ async function start(m) {
   exercising?.stop();
   registry = m.registry;
   started = new Promise((r) => (podSettled = r));
-  const memory = memoryOf(m);
+  const memory = m.memory || DEFAULT_MEMORY;
   const configReady = m.config !== undefined ? Promise.resolve(m.config) : new Promise((r) => (gotConfig = r));
   // The VM of a spare worker, or one that boots while the image is pulled.
   let booted;
-  if (warm?.memory === memory) {
-    booted = warm.vm.catch(() => bootVM(m, memory));
+  if (warm && memory <= DEFAULT_MEMORY) {
+    booted = warm.then(async (v) => { await v.setMemory(memory); return v; }).catch(() => bootVM(m, memory));
   } else {
-    warm?.vm.then((v) => v.close(), () => {});
+    warm?.then((v) => v.close(), () => {});
     booted = bootVM(m, memory);
   }
   warm = null;
@@ -354,6 +352,12 @@ async function command(line) {
   const c = vm.containers[i];
   if (word === "start") c?.start();
   else if (word === "kill") c?.kill(Number(signal));
+}
+
+// setMemory gives the running VM another memory limit.
+async function setMemory(bytes) {
+  await started;
+  await vm.setMemory(bytes).then(() => post({ type: "memory", bytes }), (e) => post({ type: "memory", bytes, message: e.message }));
 }
 
 // add pulls the image of a container that comes after the start and adds it
@@ -685,6 +689,7 @@ function receive(m) {
     case "start": start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;
     case "config": gotConfig(m.config); break;
     case "command": command(m.line); break;
+    case "memory": setMemory(m.bytes); break;
     // a ConfigMap changed (k8s/tabernetes/volumes.go)
     case "update": started.then(() => vm.updateVolume(m.name, atomicFiles(m.volume))); break;
     case "add": add(m.container).catch((e) => post({ type: "error", i: m.container.index, message: String(e?.message || e) })); break;

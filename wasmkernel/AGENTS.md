@@ -883,7 +883,7 @@ reuse of ASIDs while other CPUs run.
   again and never gave up (`super_cache_count`, `shrink_slab` and `shrink_node`
   were 60 % of a profile), and since the kernel did not return to the host, the worker
   of the pod took no message anymore. With it, `tail /dev/zero` in a pod of 160 MiB is
-  killed after ~2 s (exit code 137).
+  killed after ~2 s (OOMKilled, exit code 137).
 - The first pod of a tab in the real page (`test/browser/firstpod.cjs`, headless Chromium
   in a noisy sandbox, `kubectl run web --image=nginx` 3 s after the prompt to the first
   HTTP answer, medians of 6 alternating rounds, v86 with its shipped state and kernel JIT
@@ -905,6 +905,32 @@ reuse of ASIDs while other CPUs run.
   start makes the data directory, starts a temporary server and loads the time zones, which
   alone takes ~45 s and which `MYSQL_INITDB_SKIP_TZINFO` skips; 16.5G instructions, 89 % of
   the time in user mode).
+
+### RAM on demand (2026-12-26)
+
+`CONFIG_RAM_ON_DEMAND` of the kernel (`mm/mm_init.c` in `jkroepke/linux`). A kernel writes
+a `struct page` for each page of its RAM at boot, so a machine of 2 GiB booted ~20 ms later
+and took ~25 MiB more than one of 256 MiB. Linux can defer that
+(`DEFERRED_STRUCT_PAGE_INIT`), but does it in threads after the boot. Here it happens in
+`deferred_grow_zone()`, 32 MiB at a time, when an allocation finds no free page. Boot time
+and memory do not depend on the size anymore (`new Machine` with 256 MiB, 1 and 2 GiB in
+Node.js: the same within the noise).
+
+- The deferred pages count as free RAM everywhere (`ram_on_demand_left`): MemTotal, MemFree,
+  MemAvailable.
+- `ram=` on the command line and the sysctl `vm.ram_limit` (bytes) say how much of the RAM the
+  kernel may use. init sets it for `memory <bytes>` and tells `memory <bytes> [<error>]`.
+  A lower limit takes free pages back from the allocator (`ram_take`, like a balloon) and
+  drops cache for it. It fails with EBUSY when the programs use more.
+- The browser never gets RAM back. A cache of files would take all of it in time, so above
+  256 MiB the kernel drops cache that nobody maps while that is more than half of its RAM.
+  The limits for dirty pages count the same way (`ram_on_demand_cache_left`).
+- The command line and the initramfs are behind the kernel image, not at the end of the RAM.
+- The hash tables have the size of a machine with 256 MiB.
+- When the OOM killer takes a process, PID 1 of its PID namespace ends too: the kubelet
+  sets `memory.oom.group`, and this kernel has no memory cgroups. init says `oom <n>` before
+  `exit <n> 137`.
+- Where the browser cannot reserve the memory (Windows counts it in full), `boot` tries half.
 
 ### A real node (2026-12-25)
 

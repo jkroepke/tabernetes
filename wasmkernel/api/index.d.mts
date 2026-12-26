@@ -27,7 +27,7 @@ export interface BootOptions {
   modules: Modules;
   /** The worker for the kernel, or what starts one: worker-main.mjs, or a script of yours that calls serve(). */
   worker: Worker | (() => Worker);
-  /** Bytes of RAM. Default: 256 MiB. */
+  /** Bytes of RAM. Default: 1 GiB. The machine takes it from the browser only when a program needs it. */
   memory?: number;
   /** Runs typical code in a second kernel after the boot, so that the browser optimises it. For the first machine of a page. */
   warm?: boolean;
@@ -50,6 +50,11 @@ export interface Machine extends AsyncDisposable {
   run(options: ContainerOptions): Promise<Container>;
   /** Writes the volumes back that have a store. */
   sync(): Promise<void>;
+  /**
+   * Changes the RAM, also while programs run: up to 1 GiB, or the memory of boot() if that is more.
+   * Rejects with "out-of-memory" for more than that, and for less than what programs use.
+   */
+  setMemory(bytes: number): Promise<void>;
   stats(): Promise<{ memory: number; /** of the programs, not of the kernel */ instructions: number }>;
   /** Writes the volumes back (unless sync is false) and ends the kernel. */
   close(options?: { sync?: boolean }): Promise<void>;
@@ -284,7 +289,7 @@ export type ErrorCode =
   | "exec-failed" | "process-exited"
   | "connection-refused" | "connection-reset" | "connection-closed"
   | "image-not-found" | "no-matching-platform" | "registry-unreachable" | "registry-denied" | "digest-mismatch"
-  | "bad-layer" | "no-space";
+  | "bad-layer" | "no-space" | "out-of-memory";
 export class WebtuxError extends Error {
   constructor(code: ErrorCode, message: string, options?: ErrorOptions);
   readonly code: ErrorCode;

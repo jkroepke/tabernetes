@@ -26,12 +26,13 @@ import (
 
 // fakeVMs is the host of a session whose VMs run nothing: they tell what
 // a VM would, and lines has what they were told. An image called "missing"
-// does not come, and one called "slow" never does.
+// does not come, and one called "slow" never does. used is what the programs
+// use of the memory.
 const fakeVMs = `
 const lines = [];
 const host = { lines, vm: { unsupported: "", start(o, cb) {
   let gone = false;
-  host.exit = (i, code) => cb.exit(i, code, "", "");
+  host.exit = (i, code, oom = false) => cb.exit(i, code, "", "", oom);
   const later = (f) => setTimeout(() => { if (!gone) f(); });
   const pull = (c) => {
     if (c.image === "slow") return false;
@@ -47,7 +48,13 @@ const host = { lines, vm: { unsupported: "", start(o, cb) {
     command(line) {
       lines.push(line);
       const [word, i, signal] = line.split(" ");
-      later(() => word === "start" ? cb.started(+i) : cb.exit(+i, 128 + +signal, "", ""));
+      later(() => word === "start" ? cb.started(+i) : cb.exit(+i, 128 + +signal, "", "", false));
+    },
+    setMemory(bytes) {
+      lines.push("memory " + bytes / 2 ** 20);
+      const busy = bytes < host.used;
+      if (!busy) host.memory = bytes;
+      later(() => cb.memory(bytes, busy ? "busy" : ""));
     },
     add(c) { lines.push("add " + c.index + " " + c.image); later(() => pull(c)); },
     stop() { gone = true; lines.push("stop"); },

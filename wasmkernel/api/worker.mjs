@@ -126,6 +126,7 @@ export function serve(options = {}) {
     egress({ allowed }) { egress = allowed; },
     sync: () => machine.sync(),
     stats: () => machine.stats(),
+    memory: ({ bytes }) => machine.setMemory(bytes),
     close: () => machine.close(),
     // ---- images: the page has a worker of its own for them (openImageStore) ----
     images({ directory, registry, parallel }) {

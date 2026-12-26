@@ -32,6 +32,7 @@ export function podFiles(conf) {
  * @param {Uint8Array} o.init the init of tabernetes
  * @param {object} o.tabfs the root file system: {mounts} for host/tabfs.mjs (tabfsRoot)
  * @param {number} [o.memory]
+ * @param {number} [o.reserve] see boot of host/kernel.mjs
  * @param {(text: string) => void} [o.log] console output
  * @param {string} [o.cmdline]
  * @param {number} [o.mtu]
@@ -62,7 +63,7 @@ export async function startPod(o) {
   const files = tabfs({ ...o.tabfs, stats: stats.tabfs });
   const t0 = performance.now();
   const vm = await boot({
-    ...o.kernel, memory: o.memory ?? 256 << 20,
+    ...o.kernel, memory: o.memory ?? 256 << 20, reserve: o.reserve,
     // /dev/console: the wasm kernel has no built-in initramfs that brings it, and init needs
     // its standard files open before it opens anything else
     initrd: cpio([{ name: "dev", dir: true }, { name: "dev/console", dev: [5, 1] }, { name: "newroot", dir: true },

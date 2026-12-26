@@ -84,9 +84,15 @@ VM.
 
 ## The VM
 
-The VM has 256 MiB of RAM, or the memory limit of the pod, at most 2 GiB, and
-one CPU. The RAM is only what the pod uses: an nginx pod costs the tab about
-40 MiB.
+The VM has one CPU, and as much RAM as the memory limit of the pod says: 1 GiB
+without a limit, at most 3.5 GiB. The kernel takes RAM from the browser only
+when a program needs it: an nginx pod costs the tab about 40 MiB. What the
+browser gave stays with the pod until the pod ends, so above 256 MiB the kernel
+drops cached files before it takes more.
+
+A container that needs more than the limit ends with the reason `OOMKilled`, as
+on a node. Unlike there, the containers of a pod share one limit, the sum of
+theirs.
 
 The resources of a running pod can change, with the messages of the kubelet
 (`k8s/tabernetes/resize.go`):
@@ -97,11 +103,12 @@ kubectl patch pod web --subresource resize -p \
 ```
 
 CPU changes at once, because it only counts for the scheduler: a tab does not
-throttle a container. The RAM of a VM is fixed, so another memory limit needs a
-new VM. The pod gets it when its containers restart: at once with the
-`resizePolicy` `RestartContainer`, else the resize is `Deferred` until they end
-on their own. For a pod with an `emptyDir` volume it is `Infeasible`, because a
-new VM would lose the files.
+throttle a container. Another memory limit applies while the pod runs, up to
+1 GiB, or to the limit with which the pod started if that was more. Beyond that
+the pod needs a new VM. It gets one when its containers restart: at once with
+the `resizePolicy` `RestartContainer`, else the resize is `Deferred` until they
+end on their own. For a pod with an `emptyDir` volume it is `Infeasible`,
+because a new VM would lose the files.
 
 The kernel is an upstream stable Linux (7.4) with an architecture of its own,
 `arch/wasm`. It has no PCI bus, no interrupt controller and no virtio: it calls

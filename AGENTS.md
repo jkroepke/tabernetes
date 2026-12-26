@@ -162,8 +162,20 @@ that name.
   feature (`DeclaredFeatures`): the scheduler compares them. During such a
   restart the loop of the pod ignores probes and hooks until all containers
   ended. The conditions that others set stay.
-- **Resize of a running pod** (`resize.go`, 2026-12-26): the kernel cannot add
-  memory to a running VM, so another memory limit is a new VM (`driveAgain`),
+- **Memory of a pod** (`resize.go`, 2026-12-26): a pod without a limit had
+  256 MiB, and the MySQL of the WordPress tutorial was killed for it. Now it has
+  1 GiB, because the kernel hands out RAM only when the pod needs it
+  (`RAM_ON_DEMAND`, see `wasmkernel/AGENTS.md`): the size of the VM costs
+  neither time nor memory, one VM that waits at the prompt fits every limit up
+  to 1 GiB, and a limit changes while the pod runs. `vmOverhead` is what the
+  kernel and the emulator take, which a node does not count either. A container
+  without a limit beside one with a limit keeps the 1 GiB. The kernel has no
+  memory cgroups, so the limit is the one of the pod. The kernel ends the
+  container of the victim as a whole (the kubelet sets `memory.oom.group`), and
+  init tells it from another SIGKILL by `oom_kill` in `/proc/vmstat`.
+- **Resize of a running pod** (`resize.go`, 2026-12-26): a Wasm memory reserves
+  its size at the start (1 GiB, or the limit if that is more), so a limit above
+  that is a new VM (`driveAgain`),
   and only once every container that runs restarts for it: a container without
   `resizePolicy: RestartContainer` must not end. `tp.spec` is what the kubelet
   calls the allocated pod; the informer has the wanted one. In a new VM the
@@ -358,7 +370,7 @@ that name.
   once per tab and post it to the workers.
 - **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
   branch `tabernetes/<series>-wasm` (`tabernetes/7.4-wasm`), releases
-  `v7.4.0-tabernetes-wasm.5` with `kernel.tar.gz` (`vmlinux.wasm` and its
+  `v7.4.0-tabernetes-wasm.6` with `kernel.tar.gz` (`vmlinux.wasm` and its
   license), which `wasmkernel/Dockerfile` pins by checksum.
   Why: the tag of a release is the complete source of its binary (GPL-2.0;
   never delete one, also not those of the x86 kernel), and the changes are

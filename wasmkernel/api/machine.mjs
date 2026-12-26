@@ -23,12 +23,13 @@ import { openSession } from "./session.mjs";
 import { openVolume } from "./volume.mjs";
 
 // The console is /dev/hvc0. The clock of the kernel is performance.now().
-// The kernel sizes the largest buffer of a TCP socket by its memory, as if a machine of 256 MiB
+// The kernel sizes the largest buffer of a TCP socket by its memory, as if a machine of 1 GiB
 // were a node. A pod has the limits of a node with a few GiB: between two pods, sender and
 // receiver wait for each other less (wasmkernel/AGENTS.md, "Network: large transfers").
 const CMDLINE = "console=hvc0 quiet loglevel=3"
   + ' sysctl.net.ipv4.tcp_rmem="4096 131072 6291456" sysctl.net.ipv4.tcp_wmem="4096 16384 4194304"';
-const DEFAULT_MEMORY = 256 * 2 ** 20;
+// The kernel takes RAM only when a program needs it, and the browser backs only what was written.
+const DEFAULT_MEMORY = 2 ** 30;
 // where init expects things in the root of the machine
 const CONFIG = ".tabernetes/config.json", CONTAINERS = ".tabernetes/c", VOLUMES = ".tabernetes/v", ADD = ".tabernetes/add", UPDATE = ".tabernetes/update";
 
@@ -174,7 +175,7 @@ export class Machine {
   /**
    * @param {object} o
    * @param {{kernel: WebAssembly.Module | BufferSource, cpu: WebAssembly.Module | BufferSource, init: Uint8Array}} o.modules
-   * @param {number} [o.memory] bytes (default 256 MiB)
+   * @param {number} [o.memory] bytes (default 1 GiB)
    * @param {number} [o.jitThreshold] jumps into a page until the CPU compiles it (0: its default)
    * @param {(bytes: Uint8Array) => void} [o.onConsole] what the kernel writes, and the container
    *   with `console`
@@ -182,6 +183,8 @@ export class Machine {
    */
   constructor(o) {
     this.options = o;
+    this.memory = o.memory ?? DEFAULT_MEMORY;
+    this.reserve = Math.max(this.memory, DEFAULT_MEMORY); // setMemory goes up to it
     this.vm = null; // of ../host/kernel.mjs
     this.state = "new"; // booting, ready, going, running, closed
     this.containers = [];
@@ -203,6 +206,7 @@ export class Machine {
     this.first = []; // the containers that start with "go"
     this.queue = []; // commands until then
     this.syncs = [];
+    this.resizes = [];
     this.writeBackTimer = 0;
     this.writing = null;
     this.again = null;
@@ -217,10 +221,11 @@ export class Machine {
   async #boot() {
     const o = this.options;
     this.state = "booting";
+    this.bootMemory = this.memory;
     const ready = new Promise((resolve, reject) => { this.booted = (failure) => (failure ? reject(failure) : resolve()); });
     ready.catch(() => {});
     const vm = await boot({
-      cpu: o.modules.cpu, vmlinux: o.modules.kernel, memory: o.memory ?? DEFAULT_MEMORY,
+      cpu: o.modules.cpu, vmlinux: o.modules.kernel, memory: this.memory, reserve: this.reserve,
       initrd: initramfs(o.modules.init), cmdline: CMDLINE, jitThreshold: o.jitThreshold ?? 0,
       write: (bytes) => this.onConsole(bytes),
       devices: this.devices,
@@ -281,8 +286,8 @@ export class Machine {
    * @param {() => void} [o.onStart]
    * @param {string} [o.terminationLog] a file in the container; what the program wrote into it
    *   (the first 4 KiB) comes with its exit
-   * @param {(code: number, message: string, log: string) => void} [o.onExit] message: why it did
-   *   not start; log: of terminationLog
+   * @param {(code: number, message: string, log: string, oom: boolean) => void} [o.onExit] message:
+   *   why it did not start; log: of terminationLog; oom: the kernel killed it for lack of memory
    */
   create(o) {
     const c = new Container(this, o.index ?? this.containers.length, o);
@@ -325,7 +330,7 @@ export class Machine {
   #go() {
     this.state = "going";
     const { hostname, sharePID = false, sysctls = {} } = this.settings, ip = this.network.ip.join("."), gateway = this.network.gateway.join(".");
-    const conf = { hostname, ip, gateway, sharePID, sysctls: Object.entries(sysctls).map((s) => s.join("=")), start: this.first.map((c) => String(c.index)), tmpfs: [], fs: [], containers: [] };
+    const conf = { hostname, ip, gateway, sharePID, sysctls: Object.entries(sysctls).map((s) => s.join("=")), memory: this.memory === this.bootMemory ? 0 : this.memory, start: this.first.map((c) => String(c.index)), tmpfs: [], fs: [], containers: [] };
     const files = new Map(), { containers, mounts } = this, alone = containers.length === 1;
     mounts.length = 1;
     if (!alone) {
@@ -455,13 +460,16 @@ export class Machine {
       case "started": c.options.onStart?.(); this.#writeBackSoon(); break;
       case "error": c.error = arg; break;
       case "exit": {
-        const { error } = c, [code, log = ""] = arg.split(" ");
+        const { error, oom } = c, [code, log = ""] = arg.split(" ");
         c.error = "";
-        c.options.onExit?.(Number(code), error, utf8.decode(bytesOf(log)));
+        c.oom = false;
+        c.options.onExit?.(Number(code), error, utf8.decode(bytesOf(log)), oom);
         break;
       }
       case "log": c.options.onOutput?.(bytesOf(arg)); break;
       case "updated": this.mounts[rest] = null; break; // init has unmounted it
+      case "oom": c.oom = true; break;
+      case "memory": this.resizes.shift()?.(arg); break;
       case "synced": for (const r of this.syncs.splice(0)) r(); break;
       case "warmed": this.warmed?.(); break;
       case "fail": this.onFail(rest); break;
@@ -533,7 +541,21 @@ export class Machine {
   connect(port, from) { return this.network.connect(port, from); }
 
   /** Memory in bytes, and the instructions of user code that ran. */
-  stats() { return { memory: this.options.memory ?? DEFAULT_MEMORY, instructions: this.vm?.icount ?? 0 }; }
+  stats() { return { memory: this.memory, instructions: this.vm?.icount ?? 0 }; }
+
+  /**
+   * Gives the machine another amount of memory, also while it runs. It rejects when that is more
+   * than the reserve of the machine, or less than what is in use.
+   * @param {number} bytes
+   */
+  async setMemory(bytes) {
+    if (bytes === this.memory) return;
+    if (bytes > this.reserve) throw new WebtuxError("out-of-memory", `a machine that started with ${this.reserve} bytes of memory cannot get more`);
+    if (this.state !== "going" && this.state !== "running") { this.memory = bytes; return; } // go sets it
+    const failure = await new Promise((resolve) => { this.resizes.push(resolve); this.command(`memory ${bytes}`); });
+    if (failure) throw new WebtuxError("out-of-memory", `the programs use more than ${bytes} bytes of memory (${failure})`);
+    this.memory = bytes;
+  }
 
   /** Ends the kernel. sync() comes first when the volumes matter. */
   close() {

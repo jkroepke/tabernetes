@@ -1109,16 +1109,17 @@ spec:
 `);
   const out = await until("kubectl logs small", (r) => /MemTotal/.test(r.out), 60000);
   const kb = Number(out.match(/MemTotal:\s+(\d+)/)[1]);
-  assert(kb > 100 * 1024 && kb <= 160 * 1024, `MemTotal ${kb} kB with a limit of 160Mi`);
+  assert(kb > 150 * 1024 && kb <= 184 * 1024, `MemTotal ${kb} kB with a limit of 160Mi`);
   // df shows the ephemeral-storage limit as the size of /
   const df = await sh("kubectl exec small -- df -k /");
   if (df.code === 0) assert(/\s1048576\s/.test(df.out), `df: ${df.out}`);
   assert(df.code === 0, `df: ${df.out}`);
-  // the kernel kills the program that took all memory (SIGKILL: 128 + 9), the VM goes on
+  // the kernel kills the program that took all memory, and the container with it
   const t = Date.now();
-  await until("kubectl logs small", (r) => /tail=\d+/.test(r.out), 120000);
-  assert((await ok("kubectl logs small")).includes("tail=137"), "tail /dev/zero was not killed");
-  await phase("small", "Succeeded", 20000);
+  await phase("small", "Failed", 120000);
+  const end = JSON.parse(await ok("kubectl get pod small -o jsonpath='{.status.containerStatuses[0].state.terminated}'"));
+  assert(end.reason === "OOMKilled" && end.exitCode === 137, JSON.stringify(end));
+  assert(!(await ok("kubectl logs small")).includes("tail="), "the shell went on");
   if (process.env.VERBOSE) console.log(`killed after ${((Date.now() - t) / 1000).toFixed(1)} s`);
   await gone("small");
 });
@@ -1361,7 +1362,7 @@ spec:
   await gone("fix");
 });
 
-check("resize of a running pod: CPU at once, memory with a restart", async () => {
+check("resize of a running pod: CPU at once, memory with and without a restart", async () => {
   await apply(`
 apiVersion: v1
 kind: Pod
@@ -1376,10 +1377,16 @@ spec:
     - {resourceName: cpu, restartPolicy: NotRequired}
     - {resourceName: memory, restartPolicy: RestartContainer}
     resources: {limits: {cpu: 100m, memory: 200Mi}}
+  - name: side
+    image: busybox
+    command: [sleep, "100000"]
+    resources: {limits: {cpu: 100m, memory: 100Mi}}
+    volumeMounts: [{name: tmp, mountPath: /tmp}]
+  volumes: [{name: tmp, emptyDir: {}}]
 `);
   await ready("resize");
-  const resize = (r) => sh(`kubectl patch pod resize --subresource resize -p '{"spec":{"containers":[{"name":"main","resources":{"requests":${r},"limits":${r}}}]}}'`);
-  const now = "kubectl get pod resize -o jsonpath='{.status.containerStatuses[0].resources.limits} {.status.containerStatuses[0].restartCount} {.status.conditions[?(@.type==\"PodResizePending\")].reason}'";
+  const resize = (r, name = "main") => sh(`kubectl patch pod resize --subresource resize -p '{"spec":{"containers":[{"name":"${name}","resources":{"requests":${r},"limits":${r}}}]}}'`);
+  const of = (i) => `kubectl get pod resize -o jsonpath='{.status.containerStatuses[${i}].resources.limits} {.status.containerStatuses[${i}].restartCount} {.status.conditions[?(@.type=="PodResizePending")].reason}'`, now = of(0);
   const total = async () => Number((await ok("kubectl exec resize -- cat /proc/meminfo")).match(/MemTotal: +(\d+)/)[1]) / 1024;
   const before = await total();
   assert((await resize('{"cpu":"200m"}')).code === 0, "patch");
@@ -1388,9 +1395,15 @@ spec:
   await until(now, (r) => r.out.trim() === '{"cpu":"200m","memory":"300Mi"} 1', 20000);
   await ready("resize");
   const after = await total();
-  assert(before < 200 && after - before > 90 && after - before < 110, `${before} -> ${after} MiB`);
+  assert(before < 324 && Math.abs(after - before - 100) < 10, `${before} -> ${after} MiB`);
+  for (const [mib, diff] of [[400, 300], [150, 50]]) {
+    assert((await resize(`{"memory":"${mib}Mi"}`, "side")).code === 0, "patch");
+    await until(of(1), (r) => r.out.trim() === `{"cpu":"100m","memory":"${mib}Mi"} 0`, 20000);
+    const got = await total();
+    assert(Math.abs(got - after - diff) < 10, `${after} -> ${got} MiB with ${mib}Mi`);
+  }
   const big = await resize('{"cpu":"1000"}');
-  assert(big.code !== 0 && /enough allocatable resources: cpu, requested: 1000000/.test(big.out), JSON.stringify(big));
+  assert(big.code !== 0 && /enough allocatable resources: cpu, requested: 1000100/.test(big.out), JSON.stringify(big));
   const events = await ok("kubectl events --for pod/resize");
   assert(/ResizeStarted/.test(events) && /ResizeCompleted/.test(events) && /Container main resize requires restart/.test(events), events);
 });

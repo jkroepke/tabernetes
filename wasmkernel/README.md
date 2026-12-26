@@ -54,7 +54,7 @@ flowchart LR
   JavaScript (`host/tcpip.mjs`).
 - **init starts the containers.** PID 1 (`init/init.c`) gets its commands from the page over a
   control line, gives every container its namespaces and reports what happens.
-- A machine has one CPU and 256 MiB of memory unless the page asks for more.
+- A machine has one CPU, and up to 1 GiB of memory unless the page asks for more. It takes the memory only when a program needs it.
 
 ## What runs
 

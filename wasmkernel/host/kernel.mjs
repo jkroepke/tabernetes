@@ -7,6 +7,7 @@
 import { jitHost } from "./jit.mjs";
 
 const PAGE = 65536;
+const MIN_RAM = 128 * 2 ** 20;
 const SNAP_PAGE = 4096;
 const IRQ_CONSOLE = 1;
 const CPU_END = 0x01000000;  // A64_CPU_END of a64_cpu.h
@@ -24,6 +25,9 @@ const DEAD = { dead: true };
  * @param {BufferSource | WebAssembly.Module} [o.cpu] the CPU of user mode; without it the kernel boots, but no user code runs
  * @param {BufferSource | WebAssembly.Module} o.vmlinux vmlinux.wasm
  * @param {number} o.memory bytes of RAM (the linear memory from 0; the CPU and the kernel image are in it)
+ * @param {number} [o.reserve] bytes up to which the RAM can grow (the sysctl vm.ram_limit of the
+ *   kernel); at least o.memory, its default. The browser backs only what the kernel writes, and
+ *   the kernel takes RAM only when it needs it.
  * @param {string} o.cmdline
  * @param {Uint8Array} [o.initrd] cpio
  * @param {(bytes: Uint8Array, fd: number) => void} o.write console output
@@ -45,8 +49,16 @@ const DEAD = { dead: true };
  *   fn runs when the kernel gives the thread away next, at the latest a moment later
  */
 export async function boot(o) {
-  const ramPages = Math.ceil(o.memory / PAGE);
-  const memory = new WebAssembly.Memory({ initial: ramPages, maximum: ramPages, shared: Boolean(o.smp) });
+  let ramPages = Math.ceil(Math.max(o.memory, o.reserve ?? 0) / PAGE), memory;
+  while (!memory) {
+    try {
+      memory = new WebAssembly.Memory({ initial: ramPages, maximum: ramPages, shared: Boolean(o.smp) });
+    } catch (e) {
+      // Windows counts a memory in full at once, and may not have that much left
+      if (!(e instanceof RangeError) || ramPages * PAGE <= MIN_RAM) throw e;
+      ramPages = Math.ceil(ramPages / 2);
+    }
+  }
   const stats = { switches: 0, tasks: 0, idles: 0, yields: 0, modules: 0, moduleBytes: 0 };
   const u8 = new Uint8Array(memory.buffer), u32 = new Uint32Array(memory.buffer);
 
@@ -354,17 +366,15 @@ export async function boot(o) {
     return vm;
   }
 
-  // the command line and the initramfs go to the top of the RAM
-  const enc = new TextEncoder().encode(o.cmdline + (o.smp?.kernel ? ` wasm.cpus=${o.smp.cpus.length + 1}` : "") + "\0");
-  let top = ramPages * PAGE;
-  const initrd = o.initrd ?? new Uint8Array(0);
-  top -= initrd.length;
-  top -= top % 4096; // not with & ~4095: the memory may be larger than 2 GiB
-  const initrdAt = top;
+  // The initramfs goes behind the kernel image, and behind that the command line, which the kernel
+  // copies: nothing is at the end of the RAM, which most machines never use.
+  const ram = o.memory < ramPages * PAGE ? ` ram=${o.memory}` : "";
+  const enc = new TextEncoder().encode(o.cmdline + ram + (o.smp?.kernel ? ` wasm.cpus=${o.smp.cpus.length + 1}` : "") + "\0");
+  const initrd = o.initrd ?? new Uint8Array(0), initrdAt = Math.ceil(Number(k.__heap_base.value) / 4096) * 4096;
+  const cmdlineAt = initrdAt + Math.ceil(initrd.length / 4096) * 4096;
   u8.set(initrd, initrdAt);
-  top -= 4096;
-  u8.set(enc, top);
-  k.wasm_boot_params(BigInt(ramPages * PAGE), BigInt(top), BigInt(initrd.length ? initrdAt : 0), BigInt(initrd.length));
+  u8.set(enc, cmdlineAt);
+  k.wasm_boot_params(BigInt(ramPages * PAGE), BigInt(cmdlineAt), BigInt(initrd.length ? initrdAt : 0), BigInt(initrd.length));
 
   WebAssembly.promising(k.wasm_boot)().catch(fail);
   return vm;

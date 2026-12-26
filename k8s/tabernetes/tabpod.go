@@ -156,6 +156,7 @@ type tabPod struct {
 	down       *shutdown   // the containers end for good (lifecycle.go)
 	restarting bool        // all containers restart (restart.go)
 	vmMemory   int64       // of the VM, in bytes
+	vmReserve  int64       // what vmMemory can become in this VM
 	resizing   podResize   // resize.go
 	deleted    bool        // the API object is about to go (terminate)
 	expiry     *time.Timer // activeDeadlineSeconds (lifecycle.go)

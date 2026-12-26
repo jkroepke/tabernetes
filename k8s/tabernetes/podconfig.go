@@ -415,7 +415,7 @@ func (tp *tabPod) fieldValue(p string) (string, error) {
 func (tp *tabPod) allocatable() corev1.ResourceList {
 	return corev1.ResourceList{
 		corev1.ResourceCPU:              resource.MustParse("1"),
-		corev1.ResourceMemory:           resource.MustParse("256Mi"),
+		corev1.ResourceMemory:           *resource.NewQuantity(vmDefaultMemory, resource.BinarySI),
 		corev1.ResourceEphemeralStorage: resource.MustParse("4Gi"),
 	}
 }

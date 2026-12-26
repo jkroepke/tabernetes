@@ -160,7 +160,9 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
     // start pulls the image and boots it. opts: image, container (command,
     // args, env as "NAME=value", workingDir), hostname, ip, gateway, memory
     // (bytes, 0 for automatic). on: pulling(), pulled(info), started(info),
-    // console(text), exit(code, message: why the entrypoint did not start),
+    // console(text), exit(code, message: why the entrypoint did not start,
+    // log, oom: it was killed for lack of memory), memory(bytes, message: why
+    // the VM did not get the limit),
     // error(message, pull, never: not present with the pull policy Never),
     // dial(id, proto, ip, port, via: the pod opens a TCP connection into the
     // cluster network, or sends the first packet of a UDP flow or a ping;
@@ -182,7 +184,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
           case "started": on.started(m.i, m); warmSoon(); break;
           case "console": on.console(m.data); break;
           case "log": on.log(m.i, m.data); break;
-          case "exit": on.exit(m.i, m.code, m.message || "", m.log || ""); break;
+          case "exit": on.exit(m.i, m.code, m.message || "", m.log || "", !!m.oom); break;
+          case "memory": on.memory?.(m.bytes, m.message || ""); break;
           // without i: the pod (the VM) failed
           case "error": on.error(m.message, !!m.pull, !!m.never, m.i ?? -1); break;
           case "conn": {
@@ -250,6 +253,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
           if (links.delete(peer)) send({ type: "unlink", link });
         },
         get ended() { return ended; },
+        // setMemory changes the memory limit (on.memory tells the end).
+        setMemory(bytes) { send({ type: "memory", bytes }); },
         // forward: what the pod opened (on.dial) goes to port of another pod
         // of a browser, or of the pod itself (its handle, with the address ip).
         forward(id, ip, port, peer) {
