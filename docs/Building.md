@@ -72,7 +72,10 @@ exactly what needs attention.
 1. Bump `KUBERNETES_VERSION` in `mise.toml`.
 2. Run `mise run build`. When `patch.go` stops with "patch target not found",
    adapt that patch.
-3. Run `mise run test` (etcd shim tests), then boot the page and run `join`.
+3. Run `mise run train` after a new minor version, and commit `k8s/hot.txt`. It
+   lists the functions that [the page loads first](Loading%20the%20Binary#code-that-comes-later).
+   With an old list everything works, but the prompt comes later.
+4. Run `mise run test` (etcd shim tests), then boot the page and run `join`.
 
 CI builds the node image with the same version. A release pushes it as
 `<version>` and `latest`. The printed `docker run` uses `--pull always`, so a

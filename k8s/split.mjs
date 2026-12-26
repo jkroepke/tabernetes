@@ -1,4 +1,4 @@
-// node split.mjs <tabernetes.wasm> <hot.json> <dir>
+// node split.mjs <tabernetes.wasm> <hot.txt> <dir>
 //
 // Takes the functions out of the binary that a first visit does not run, and
 // puts them into modules of their own, <dir>/<n>.wasm. Fewer than a fifth of
@@ -25,7 +25,9 @@
 // to the real one too. Before that, it calls runtime.coldcall, and the
 // goroutine waits (_runtime/cold_js.go).
 import fs from "node:fs";
+import path from "node:path";
 import { coldTables } from "./gotables.mjs";
+import { ALWAYS, readHot } from "./hot.mjs";
 import { HEADER, activeSegments, custom, dataSection, functionNames, importCount, memory, name, readLEB, readSLEB, section, sections, sLEB, uLEB } from "./wasmbin.mjs";
 
 const PART = 10e6; // bytes of code in a part
@@ -88,15 +90,10 @@ const globals = []; // their types
 }
 
 // ---- hot and cold ----
-const trained = JSON.parse(fs.readFileSync(hotPath, "utf8"));
+const trained = readHot(hotPath, names);
+if (trained.gone) console.log(`split: ${trained.gone} of the ${trained.total} names in ${path.basename(hotPath)} are gone${trained.gone > trained.total / 20 ? ". Too many, the prompt comes later: mise run train" : ""}`);
 const hot = new Set(trained.first), later = new Set(trained.later);
 const GO = types.indexOf(`${I32}>${I32}`); // the type of a Go function: PC_B, and whether the stack unwinds
-// Code that must not wait: the runtime, the packages that it and JavaScript
-// call into, and our own, whose functions JavaScript calls. The linker writes
-// "_" for every character of a name that is no letter, digit or dot.
-const ALWAYS = new RegExp(`^(${[
-  "runtime|internal_\\w+|syscall|syscall_js|sync|sync_atomic|reflect|math|math_bits|unsafe|time|errors|unicode_utf8|main|type_",
-].join("|")})\\.|^[^.]*$`); // without a dot: assembly and the start of the program
 // What a visitor needs varies a little with the timing: small functions, and
 // Swap of sort.Interface, stay with the ones that ran of the same type or package.
 const near = (n) => n.slice(0, n.lastIndexOf("."));

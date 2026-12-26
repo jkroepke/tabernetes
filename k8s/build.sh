@@ -34,9 +34,10 @@ rm "$OUT.deps"
 # skips ~0.9 s of init in every tab and in the shared worker.
 EXEC="$(go env GOROOT)/lib/wasm/wasm_exec.js"
 node "$HERE/snapshot.mjs" "$OUT" "$EXEC" "$HERE/../web/src/fs.js"
-# Find out which functions a first visit runs, and take the others out.
-node "$HERE/train.mjs" "$OUT" "$EXEC" "$HERE/../web/src" "$OUT.hot.json"
-node "$HERE/split.mjs" "$OUT" "$OUT.hot.json" "${OUT%.wasm}.cold"
+# Take the functions out that a first visit does not run. hot.txt has the ones
+# that it runs. "mise run train" finds them again, which takes over a minute.
+if [ -n "${TRAIN:-}" ]; then node "$HERE/train.mjs" "$OUT" "$EXEC" "$HERE/../web/src" "$HERE/hot.txt"; fi
+node "$HERE/split.mjs" "$OUT" "$HERE/hot.txt" "${OUT%.wasm}.cold"
 # The license texts of what the binary is built from, next to it
 # (<out>.licenses): Go, Kubernetes and every module it links from vendor/.
 # The web task puts them into dist/THIRD-PARTY-LICENSES.txt.

@@ -7,6 +7,7 @@
 #   mise run npm         pack the npm package from dist/: a build, or a release unpacked
 #                        (gh release download vX.Y.Z -p tabernetes.tar.gz -O - | tar -xz -C dist,
 #                        then TABERNETES_VERSION=vX.Y.Z mise run npm)
+#   mise run train       find out again which code a first visit needs (k8s/hot.txt)
 #   mise run test        run the etcd shim tests
 #   mise run test-wasmkernel  run the tests of the kernel, the CPU and init of the pods
 #   mise run lint        run ESLint, and tsc for the types of the npm package
@@ -63,7 +64,7 @@ touch .build/kubernetes/.patched
 [tasks.wasm]
 description = "Build dist/tabernetes.wasm.zst"
 depends = ["patch"]
-sources = [".build/kubernetes/.patched", "k8s/build.sh", "k8s/*.mjs", "web/src/fs.js", "web/src/wasm.js"]
+sources = [".build/kubernetes/.patched", "k8s/build.sh", "k8s/*.mjs", "k8s/hot.txt", "web/src/fs.js"]
 outputs = ["dist/tabernetes.wasm.zst", ".build/wasm_exec.js", ".build/tabernetes.wasm.licenses"]
 run = '''
 mkdir -p dist
@@ -72,6 +73,11 @@ k8s/build.sh .build/kubernetes .build/tabernetes.wasm
 cp "$(cd .build/kubernetes && go env GOROOT)/lib/wasm/wasm_exec.js" .build/wasm_exec.js
 node k8s/pack.mjs .build/tabernetes.wasm .build/tabernetes.cold dist/tabernetes.wasm.zst
 '''
+
+[tasks.train]
+description = "Find out which functions a first visit runs (k8s/hot.txt), after an update of Kubernetes"
+depends = ["patch"]
+run = 'TRAIN=1 k8s/build.sh .build/kubernetes .build/tabernetes.wasm'
 
 [tasks.wasm-exec]
 description = "Put wasm_exec.js of Go into web/src, with a finer wall clock"

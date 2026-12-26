@@ -28,11 +28,14 @@ longer.
 ## Code that comes later
 
 Fewer than a fifth of the functions in the binary run on a normal first visit.
-The rest is for resources and options that few people use. The build finds out
-which ones run (`k8s/train.mjs` boots the cluster in Node.js and runs common
-commands) and moves the others out of the binary into about ten smaller
-modules (`k8s/split.mjs`). They are at the end of the same file, so the cluster
-starts after half of the download, and the browser has less to compile.
+The rest is for resources and options that few people use. The build moves them
+out of the binary into about ten smaller modules (`k8s/split.mjs`). They are at
+the end of the same file, so the cluster starts after half of the download, and
+the browser has less to compile.
+
+`k8s/hot.txt` names the functions that run. `mise run train` writes it: it boots
+the cluster in Node.js and runs common commands. That is only needed after an
+update of Kubernetes, see [Building](Building#update-kubernetes).
 
 A stub takes the place of a function that was moved. When Go calls it, the
 goroutine waits, the page unpacks and compiles the module with that function,

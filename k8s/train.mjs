@@ -1,12 +1,12 @@
-// node train.mjs <tabernetes.wasm> <wasm_exec.js> <web/src> <hot.json>
+// node train.mjs <tabernetes.wasm> <wasm_exec.js> <web/src> <hot.txt>
 //
 // Finds out which functions of the binary a visitor needs first, for
 // split.mjs. It runs the binary of snapshot.mjs in Node.js like the page does,
 // with a byte per function that says whether the function ran: a first visit
 // with the usual first commands and a few pods, and a return visit up to the
 // prompt. The pods run nowhere: a stand-in for web/src/vm.js answers as if they
-// did. Then come commands that fewer visitors type (LATER), and hot.json is
-// {first: [...], later: [...], named: [...]}. named are the functions whose
+// did. Then come commands that fewer visitors type (LATER), and hot.txt is
+// what all of it ran, in the lists first, later, and named: the functions whose
 // name a first visit looks up, for example in go-restful: their tables must be
 // there, even when they do not run.
 //
@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { pathToFileURL } from "node:url";
+import { writeHot } from "./hot.mjs";
 import { HEADER, functionNames, name, readLEB, sLEB, section, sections, uLEB } from "./wasmbin.mjs";
 
 const [wasmPath, wasmExecPath, web, outPath] = process.argv.slice(2);
@@ -167,7 +168,7 @@ const LATER = [
 // byte NAMED + i once somebody asked for its name ----
 const secs = sections(fs.readFileSync(wasmPath));
 const NAMED = 1 << 18;
-const funcForPC = functionNames(secs).indexOf("runtime.FuncForPC");
+const names = functionNames(secs), funcForPC = names.indexOf("runtime.FuncForPC");
 if (funcForPC < 0) throw new Error("the binary has no runtime.FuncForPC");
 let count = 0;
 const probe = Buffer.concat([HEADER, ...secs.filter((s) => s.id !== 0 || s.name.startsWith("tabernetes.")).map((s) => {
@@ -317,6 +318,6 @@ if (!saved) fail("the control plane saved no state");
 await visit(saved, [], []);
 const list = (f) => [...ran.first.keys()].filter(f);
 const first = list((i) => ran.first[i]), named = list((i) => ran.named[i]), later = list((i) => ran.later[i] && !ran.first[i]);
-fs.writeFileSync(outPath, JSON.stringify({ first, later, named }));
+writeHot(outPath, names, { first, later, named });
 console.log(`train: ${first.length} of ${count} functions ran on a first visit, ${later.length} others later, and it looked up the names of ${named.length}, in ${Math.round((performance.now() - t0) / 1000)} s`);
 nodeProcess.exit(0);

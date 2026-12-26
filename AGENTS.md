@@ -895,11 +895,16 @@ that name.
   the templates was the same before and after.
 - **The page starts with a third of the code** (`k8s/train.mjs`, `k8s/split.mjs`,
   `k8s/pack.mjs`, `k8s/_runtime`, `web/src/coldparts.js`, 2026-12-26): of
-  131750 functions, 23500 run on a first visit with the usual commands. The
-  build finds them (it runs the binary in Node.js with a stand-in for the pod
-  runtime and a byte per function), and moves the others into nine Wasm
+  131750 functions, 23500 run on a first visit with the usual commands. Their
+  names are in `k8s/hot.txt`, and the build moves the others into nine Wasm
   modules at the end of `tabernetes.wasm.zst`. The page starts after 18 of 27
   MB, and compiles 162 instead of 247 MB.
+  `mise run train` writes `hot.txt`: it runs the binary in Node.js with a
+  stand-in for the pod runtime and a byte per function. That takes 82 s in CI,
+  so it is no step of the build (Joe: 75 s of every build for 2 s of the start
+  is a bad trade). Run it after an update of Kubernetes, the build says how
+  many of the names are gone. A function that is missing in the list costs time
+  at its first use, nothing breaks.
   How it works: Go keeps the stack of a goroutine in the linear memory, and
   calls through one table, so a function can live in another module that
   imports the memory, the table and the globals. A stub stands in for a
@@ -911,7 +916,7 @@ that name.
   others have the rest in the order of the linker, 10 MB each. One module for
   all took ~1 s and 3 s of CPU to load, and one per package would be hundreds.
   Rules: what the runtime calls while it cannot park must be in the first
-  module (`ALWAYS` in `split.mjs`; else "cold function called while the
+  module (`ALWAYS` in `hot.mjs`; else "cold function called while the
   goroutine cannot wait"). After a hibernation, a goroutine may return into
   the middle of a function that is not loaded: its results are on the stack
   without a map for the garbage collector, so such a stack is scanned
