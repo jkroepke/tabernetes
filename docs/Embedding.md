@@ -106,32 +106,21 @@ Access-Control-Max-Age: 86400
 
 `*` as the allowed headers does not cover `Authorization`.
 
-### Your own Kubernetes client
+### The Kubernetes API
 
-`cluster.api` connects a Kubernetes client of the page to the kube-apiserver of the
-cluster. The package has no client in it: the page brings its own.
+`cluster.api` sends requests of the page to the kube-apiserver of the cluster.
+[Kubernetes API](Kubernetes%20API) shows how to list, create, watch, read logs and run
+commands with it.
 
 | | What |
 | --- | --- |
-| `cluster.api.server` | the URL that the client gets, `https://kubernetes.default.svc`. Only `cluster.api` knows it |
-| `cluster.api.fetch` | the `fetch` of the browser for this URL |
-| `cluster.api.WebSocket` | the `WebSocket` of the browser for this URL, for exec, attach and port-forward |
+| `cluster.api.fetch` | the `fetch` of the browser, for a path such as `/api/v1/pods` or a URL below `server` |
+| `cluster.api.WebSocket` | the `WebSocket` of the browser for these URLs, for exec, attach and port-forward |
+| `cluster.api.server` | `https://kubernetes.default.svc`, for code that needs a whole URL. Only `cluster.api` knows it |
 
 The control plane adds the login, so the page gets no token to lose. The user is the
-admin of the terminal. A request with an `Authorization` header is the user of that
-token, and a WebSocket has the protocol `base64url.bearer.authorization.k8s.io.<token>`
-for that. All code of the page can use `cluster.api`, like `cluster.exec`. The pages of
-`cluster.open` cannot.
-
-Answers stream: a watch and the log of a running pod arrive line by line, and an
-`AbortSignal` ends the request in the cluster too. `cluster.fetch` streams the same way,
-but has no login for the kube-apiserver.
-
-[Kubernetes client](Kubernetes%20Client) shows step by step how to set up the official
-client for JavaScript, `@kubernetes/client-node`, with it.
-
-A service worker cannot do this for the page: a browser does not ask it about
-WebSockets. So the client has to take the class.
+admin of the terminal. All code of the page can use `cluster.api`, like `cluster.exec`.
+The pages of `cluster.open` cannot. `cluster.fetch` has no login for the kube-apiserver.
 
 ### Requests and pages of the cluster
 

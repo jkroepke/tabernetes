@@ -11,5 +11,5 @@
     "types": []
   },
   "include": ["../k8s/*.mjs", "../wasmkernel/**/*.mjs", "../wasmkernel/**/*.cjs", "../web/**/*.js", "../web/**/*.mjs"],
-  "exclude": ["../**/node_modules", "../web/examples"]
+  "exclude": ["../**/node_modules"]
 }

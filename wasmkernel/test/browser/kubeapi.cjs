@@ -1,12 +1,10 @@
 #!/usr/bin/env node
-// cluster.api of the npm package, and the example that uses the official Kubernetes
-// client for JavaScript with it (web/examples/kubernetes-sdk), in headless Chromium:
-// prints a line per check and exits with 1 if one failed.
+// cluster.api of the npm package in headless Chromium: requests, watches, logs and
+// WebSockets to the kube-apiserver. Prints a line per check and exits with 1 if one failed.
 //
-//   mise run npm                            the package in .build/npm
-//   cd web/examples/kubernetes-sdk && npm install && TABERNETES=../../../.build/npm npm run build
-//   node page.mjs &                         serves /npm and /sdk/
-//   NODE_PATH=<playwright> node sdk.cjs
+//   mise run npm                 the package in .build/npm
+//   node page.mjs &              serves /npm
+//   NODE_PATH=<playwright> node kubeapi.cjs
 //
 // URL     of page.mjs (default http://127.0.0.1:8079)
 const { launch } = require("./tab.cjs");
@@ -164,85 +162,6 @@ const POD = { apiVersion: "v1", kind: "Pod", metadata: { name: "log" }, spec: { 
     assert(r.yes.channels[1] === "out\n" && r.yes.channels[2] === "err\n" && r.yes.channels[3].includes("exit code 3") && r.yes.protocol === "v5.channel.k8s.io", JSON.stringify(r.yes));
   });
 
-  // The example. Its assets have other URLs, so it has a cluster of its own.
-  const demo = await context.newPage();
-  demo.setDefaultTimeout(15000);
-  const errors = [];
-  demo.on("pageerror", (e) => errors.push(e.message));
-  await demo.goto(`${url}/sdk/?registry=${encodeURIComponent(url)}`);
-  const sh = (command) => demo.evaluate(async (c) => { let out = ""; await globalThis.tabernetesTerminal.capture(c, (s) => { out += s; }); return out; }, command);
-  const item = (name) => demo.locator("#list li", { hasText: name });
-  await check("example: the client lists, creates and deletes", async () => {
-    await item("kube-root-ca.crt").waitFor();
-    await demo.fill("[name=name]", "from-page");
-    await demo.click("#create button");
-    await item("from-page").waitFor();
-    const output = await sh("kubectl get configmap from-page -o jsonpath={.data.from}");
-    assert(output === "the page", output);
-    await demo.click("#create button");
-    await demo.locator("#message", { hasText: 'configmaps "from-page" already exists' }).waitFor();
-    await item("from-page").locator("button").click();
-    await item("from-page").waitFor({ state: "detached" });
-  });
-  await check("example: the informer sees what kubectl does, also after its timeout", async () => {
-    await sh("kubectl create configmap from-kubectl");
-    await item("from-kubectl").waitFor();
-    await demo.waitForTimeout(32000); // Watch ends after 30 s without an event
-    await sh("kubectl delete configmap from-kubectl");
-    await item("from-kubectl").waitFor({ state: "detached" });
-    assert(!errors.length, errors.join());
-  });
-  await check("example: exec, with output, error and exit code", async () => {
-    await sh("kubectl run web --image=nginx:alpine; kubectl wait --for=condition=Ready pod/web --timeout=60s");
-    await demo.fill("[name=pod]", "web");
-    await demo.fill("[name=command]", "echo hi; exit 3");
-    await demo.click("#run button");
-    await demo.locator("#message", { hasText: "exit code 3" }).waitFor();
-    assert(await demo.locator("#output").textContent() === "hi\n", "the output");
-    await demo.fill("[name=pod]", "none");
-    await demo.click("#run button");
-    await demo.locator("#message", { hasText: 'pods "none" not found' }).waitFor();
-  });
-  await check("example: stdin of exec, attach and port-forward of the client", async () => {
-    const r = await demo.evaluate(async () => {
-      const { config, core, Exec, Attach, PortForward, PassThrough } = globalThis.kubernetes;
-      const collect = (until) => {
-        const stream = new PassThrough();
-        let text = "";
-        stream.done = new Promise((resolve) => { stream.on("data", (b) => { text += b; if (until && text.includes(until)) resolve(text); }); stream.on("end", () => resolve(text)); });
-        return stream;
-      };
-      const out = collect(), input = new PassThrough();
-      const status = new Promise((resolve) => { void new Exec(config).exec("default", "web", undefined, ["md5sum"], out, null, input, false, resolve); });
-      const size = 300000;
-      input.write("a".repeat(size));
-      input.end();
-      const sum = await out.done;
-
-      await core.createNamespacedPod({ namespace: "default", body: { metadata: { name: "echo" }, spec: { terminationGracePeriodSeconds: 0, containers: [{ name: "c", image: "busybox", stdin: true, command: ["sh", "-c", "while read l; do echo got $l; done"] }] } } });
-      while (!(await core.readNamespacedPod({ namespace: "default", name: "echo" })).status.containerStatuses?.[0].ready) await new Promise((r) => setTimeout(r, 200));
-      const echo = collect("got it"), say = new PassThrough();
-      await new Attach(config).attach("default", "echo", "c", echo, null, say, false);
-      say.write("it\n");
-      const attached = await echo.done;
-
-      const web = collect("</html>"), request = new PassThrough();
-      await new PortForward(config).portForward("default", "web", [80], web, null, request);
-      request.write("GET / HTTP/1.0\r\n\r\n");
-      return { sum, status: (await status).status, attached, page: (await web.done).slice(0, 15) };
-    });
-    assert(r.sum.slice(0, 32) === require("node:crypto").createHash("md5").update("a".repeat(300000)).digest("hex") && r.status === "Success" && r.attached === "got it\n" && r.page === "HTTP/1.1 200 OK", JSON.stringify(r));
-  });
-  await check("example: exec with the token of another user", async () => {
-    const why = await demo.evaluate(async () => {
-      const { config, core, Exec } = globalThis.kubernetes;
-      const { status } = await core.createNamespacedServiceAccountToken({ name: "default", namespace: "default", body: { spec: { audiences: [] } } });
-      const other = new config.constructor();
-      other.loadFromClusterAndUser(config.getCurrentCluster(), { name: "default", token: status.token });
-      return await new Exec(other).exec("default", "web", undefined, ["id"], null, null, null, false).then(() => "it runs", (e) => e.message);
-    });
-    assert(/serviceaccount:default:default" cannot/.test(why), why);
-  });
   await check("a reset ends what still runs", async () => {
     const r = await page.evaluate(async () => {
       const { cluster } = globalThis;

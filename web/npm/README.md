@@ -74,39 +74,19 @@ await cluster.reset(); // a new cluster, like the first visit (~5 s)
 command `reboot`, and every tab of the page boots again. It needs the
 `SharedWorker` (Chrome, Edge, Firefox, Safari 16+).
 
-### Your own Kubernetes client
+### The Kubernetes API
 
-`cluster.api` is for a Kubernetes client in your page. It has the URL of the
-kube-apiserver (`server`), and a `fetch` and a `WebSocket` for it, which add the login of
-the admin. The answers stream, so a watch works, and an `AbortSignal` ends it:
+`cluster.api.fetch` is `fetch` for the kube-apiserver. It adds the login of the admin:
 
 ```js
-const { server, fetch } = cluster.api;
-const res = await fetch(`${server}/api/v1/namespaces/default/pods?watch=1`, { signal });
-for await (const chunk of res.body) console.log(new TextDecoder().decode(chunk));
+const res = await cluster.api.fetch("/api/v1/namespaces/default/pods");
+const { items } = await res.json();
 ```
 
-Any client that takes its own `fetch` works with it. The official one,
-`@kubernetes/client-node`, takes none and is made for Node.js, but a bundler can put
-`cluster.api` in the place of what it uses:
-
-```js
-import { CoreV1Api, KubeConfig } from "@kubernetes/client-node";
-import { useWebSocket } from "./node/isomorphic-ws.js"; // both from the example
-import { useFetch } from "./node/undici.js";
-
-useFetch(cluster.api.fetch);
-useWebSocket(cluster.api.WebSocket);
-const config = new KubeConfig();
-config.loadFromClusterAndUser({ name: "tab", server: cluster.api.server }, { name: "admin" });
-const { items } = await config.makeApiClient(CoreV1Api).listNamespacedPod({ namespace: "default" });
-```
-
-[Kubernetes client](https://github.com/jkroepke/tabernetes/wiki/Kubernetes-Client) in
-the wiki has the whole setup, step by step: the files to copy, the settings for Vite and
-esbuild, and how to watch, read logs and exec. The API classes, `Watch`, informers,
-`Log`, `Exec`, `Attach` and `PortForward` work. `Cp` does not, because it copies from
-and to local files.
+The answers stream, so a watch works, and an `AbortSignal` ends it.
+`cluster.api.WebSocket` is the same for a WebSocket.
+[Kubernetes API](https://github.com/jkroepke/tabernetes/wiki/Kubernetes-API) in the wiki
+shows how to create, watch, read logs and run commands.
 
 A request does not wait for the terminal, unlike `kubectl`, `get` and `apply`. To see
 the cluster as another user, send the token of a ServiceAccount as `Authorization`.

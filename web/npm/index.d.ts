@@ -139,7 +139,7 @@ export interface ExecResult {
   exitCode: number;
 }
 
-/** What a Kubernetes client in the page needs to reach the kube-apiserver of the cluster. */
+/** Requests of the page to the kube-apiserver of the cluster. */
 export interface KubernetesAPI {
   /** The URL that `fetch` takes: `https://kubernetes.default.svc`. It has no meaning outside of `fetch`. */
   readonly server: string;
@@ -277,8 +277,8 @@ export interface Cluster {
    */
   readonly WebSocket: ClusterWebSocket;
   /**
-   * For a Kubernetes client that the page brings, such as the official
-   * `@kubernetes/client-node`: the URL of the kube-apiserver, and a `fetch` and a `WebSocket` for it.
+   * The Kubernetes API: a `fetch` and a `WebSocket` for the kube-apiserver, with the login
+   * of the admin, for example `cluster.api.fetch("/api/v1/namespaces/default/pods")`.
    */
   readonly api: KubernetesAPI;
   /**

@@ -2,9 +2,6 @@
 /dist/
 /.build/
 /web/node_modules/
-/web/examples/*/node_modules/
-/web/examples/*/package-lock.json
-/web/examples/*/dist/
 /web/src/wasm_exec.js
 
 /.idea/

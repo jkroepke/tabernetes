@@ -238,21 +238,18 @@ that name.
   from the service worker. Never put
   `allow-scripts` and `allow-same-origin` together on the origin of the page.
 - **`cluster.api`** (`web/src/api.js`, `apiJS` in `proxyport.go`, 2026-12-26): Joe wants
-  no Kubernetes client in the package, but a way for the page to bring one. It is a
+  no Kubernetes client in the package, but a way for the page to reach the API. It is a
   `fetch` and not a URL, because a URL needs the service worker, which not every
   page has, and which never sees a WebSocket: that is a class (`web/src/socket.js`). Go
   adds the token of the admin. It is a call of its own (`tabernetes.api`)
   and not a target of `serve`: the scripts of the pods can send any request there
-  with the option `frames`, and would be the admin. The official client imports its `fetch`
-  from `undici` and its WebSocket from `isomorphic-ws`, and has no option for others in
-  `KubeConfig` and `Watch`, so the example (`web/examples/kubernetes-sdk`) replaces these
-  modules in the bundle. `docs/Kubernetes Client.md` is the guide for it: its snippets
-  ran with Vite 8 (dev server and build), so run them again with a new version of the
-  client. The dev server bundles the client apart from the page, so `useFetch` and
-  `useWebSocket` keep their function in a global. gorilla sends a long message of a
-  client in several frames, and kube-apiserver (x/net) takes each for a message with a
-  channel: stdin of more than 33 KB in one message lost its rest, so `writeChannel`
-  splits it. Test: `wasmkernel/test/browser/sdk.cjs`.
+  with the option `frames`, and would be the admin. The guide shows plain requests
+  (`docs/Kubernetes API.md`). An example with the official client, `@kubernetes/client-node`,
+  was built and dropped (Joe): it imports `fetch` from `undici` and has no option for
+  another one, so a page had to replace a dozen modules of Node.js in its bundle. gorilla
+  sends a long message of a client in several frames, and kube-apiserver (x/net) takes each
+  for a message with a channel: stdin of more than 33 KB in one message lost its rest, so
+  `writeChannel` splits it. Test: `wasmkernel/test/browser/kubeapi.cjs`.
 - **stdout and stderr of `cluster.exec`** (2026-12-26): only for `exec` of the package, not
   for the terminal, which needs one stream. Go says with each write which one it is
   (`holdWriter.stderr`), and `bridge.js` keeps the order of both, so `output` is what the

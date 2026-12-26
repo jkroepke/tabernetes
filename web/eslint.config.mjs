@@ -22,7 +22,7 @@ const regexpBugs = Object.fromEntries(Object.entries(regexp.rules)
   .map(([name]) => [`regexp/${name}`, "error"]));
 
 export default [
-  { ignores: ["**/node_modules/", ".build/", "dist/", "web/examples/*/dist/", "web/src/wasm_exec.js"] }, // wasm_exec.js: of Go
+  { ignores: ["**/node_modules/", ".build/", "dist/", "web/src/wasm_exec.js"] }, // wasm_exec.js: of Go
   js.configs.recommended,
   {
     linterOptions: { reportUnusedDisableDirectives: "error" },

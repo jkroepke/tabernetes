@@ -1,5 +1,5 @@
-// cluster.api of the npm package: fetch and WebSocket for kube-apiserver, for the
-// Kubernetes clients that a page brings (docs/Embedding.md). Go sends the request
+// cluster.api of the npm package: fetch and WebSocket for kube-apiserver, from
+// the page (docs/Kubernetes API.md). Go sends the request
 // (apiJS in k8s/tabernetes/proxyport.go) and adds the credentials of the admin, so
 // the page never has them.
 import { requestOf, streamed } from "./portfetch.js";

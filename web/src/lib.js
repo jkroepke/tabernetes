@@ -210,7 +210,7 @@ export function start(element, options, url, size = 0) {
       await up();
       return globalThis.tabernetes.serve;
     }),
-    // api is what a Kubernetes client of the page needs: the URL of kube-apiserver
+    // api is the Kubernetes API for the page: the URL of kube-apiserver
     // and a fetch and a WebSocket for it. They do not wait for the terminal.
     api: Object.freeze({
       server: API_SERVER,
