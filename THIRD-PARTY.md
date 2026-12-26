@@ -3,7 +3,8 @@
 Tabernetes itself is under the MIT license ([LICENSE](LICENSE)). What it
 ships also holds software of others under their own licenses: most of it is
 permissive (Apache-2.0, MIT, BSD, ISC), the Linux kernel of the pods and
-pasta in the node image are GPL-2.0, and noVNC is MPL-2.0.
+pasta in the node image are GPL-2.0, and noVNC is MPL-2.0. The npm package
+therefore has the license `MIT AND GPL-2.0-only`.
 
 The full license texts are in `THIRD-PARTY-LICENSES.txt`, next to the files
 in the release tarball (`tabernetes.tar.gz`) and in `assets/` of the npm
