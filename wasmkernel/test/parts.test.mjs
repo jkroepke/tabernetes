@@ -230,6 +230,6 @@ test("a mirror without the layer in its cache sends all of it", async (t) => {
   const loaded = new Loader(store, get).load(l.digest, Promise.resolve(l.diffID)), { blob } = await reading;
   assert.deepEqual(Buffer.from(await blob.read(700000, 5000)), l.tar.subarray(700000, 705000));
   assert.equal(await loaded, true);
-  assert.equal(cached, true);
+  await until(() => cached); // the end of the answer comes behind the last part
   assert.ok(wholes <= 3, `${wholes} times the whole layer`);
 });
