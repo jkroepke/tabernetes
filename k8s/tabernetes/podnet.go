@@ -120,6 +120,39 @@ func tabNodes() []*tabNode {
 	return out
 }
 
+// tabNodeByIP returns the node of an open tab with the address ip, or nil.
+func tabNodeByIP(ip string) *tabNode {
+	for _, n := range tabNodes() {
+		if n.ip == ip {
+			return n
+		}
+	}
+	return nil
+}
+
+// nodeNameAt returns the name of the node with the address ip, or "".
+func nodeNameAt(ip string) string {
+	if n := tabNodeByIP(ip); n != nil {
+		return n.name
+	}
+	_, cs, err := podNetClient()
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	l, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return ""
+	}
+	for _, n := range l.Items {
+		if slices.ContainsFunc(n.Status.Addresses, func(a corev1.NodeAddress) bool { return a.Address == ip }) {
+			return n.Name
+		}
+	}
+	return ""
+}
+
 // tabPodByIP returns the tab pod with the pod IP ip, or nil.
 func tabPodByIP(ip string) *tabPod {
 	for _, n := range tabNodes() {

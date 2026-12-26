@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/tools/cache"
 
@@ -56,6 +58,8 @@ type clusterCache struct {
 	netpols cache.Indexer
 	pods    cache.Indexer
 	nss     cache.Indexer
+	// the name of the node with an IP, or ""
+	nodeAt func(ip string) string
 }
 
 var (
@@ -159,7 +163,7 @@ func clusterNet(ctx context.Context) (*clusterCache, error) {
 				clusterCacheErr = errors.New("the Services, EndpointSlices, NetworkPolicies, Pods and Namespaces of the cluster did not sync")
 				return
 			}
-			clusterCacheV = &clusterCache{svcs: si.GetIndexer(), slices: ei.GetIndexer(), netpols: npi.GetIndexer(), pods: pi.GetIndexer(), nss: nsi.GetIndexer()}
+			clusterCacheV = &clusterCache{svcs: si.GetIndexer(), slices: ei.GetIndexer(), netpols: npi.GetIndexer(), pods: pi.GetIndexer(), nss: nsi.GetIndexer(), nodeAt: nodeNameAt}
 			egressSoon()
 		}()
 	})
@@ -203,6 +207,8 @@ type endpoint struct {
 	hostname string // of a pod with hostname and subdomain, for DNS
 	ready    bool
 	serving  bool // ready, or it still answers while it ends
+	node     string
+	forNodes []discoveryv1.ForNode // trafficDistribution: PreferSameNode
 	pod      *corev1.ObjectReference
 	ports    []discoveryv1.EndpointPort
 }
@@ -233,7 +239,11 @@ func (c *clusterCache) endpoints(svc *corev1.Service) []endpoint {
 			}
 			seen[e.Addresses[0]] = true
 			ready := ptrOr(e.Conditions.Ready, true)
-			out = append(out, endpoint{ip: e.Addresses[0], hostname: ptrOr(e.Hostname, ""), ready: ready, serving: ptrOr(e.Conditions.Serving, ready), pod: e.TargetRef, ports: s.Ports})
+			ep := endpoint{ip: e.Addresses[0], hostname: ptrOr(e.Hostname, ""), ready: ready, serving: ptrOr(e.Conditions.Serving, ready), node: ptrOr(e.NodeName, ""), pod: e.TargetRef, ports: s.Ports}
+			if e.Hints != nil {
+				ep.forNodes = e.Hints.ForNodes
+			}
+			out = append(out, ep)
 		}
 	}
 	// a stable order for DNS answers and SRV records
@@ -250,7 +260,69 @@ var errNoRoute = errors.New("no route to host")
 // backend is a port of a pod.
 type backend struct {
 	endpoint
-	port int
+	port    int
+	sticky  *affinityKey // of a Service with sessionAffinity: ClientIP
+	timeout time.Duration
+}
+
+func (b backend) addr() string { return net.JoinHostPort(b.ip, strconv.Itoa(b.port)) }
+
+// client is who opens a connection: a pod, or the terminal, which has the
+// address of the node of its tab. The API server and the browser have none.
+type client struct {
+	ip, node string
+	pod      bool
+}
+
+// clientOf returns the client with the pod IP src, or the terminal of ctx.
+func clientOf(ctx context.Context, src string) client {
+	if src != "" {
+		c := client{ip: src, pod: true}
+		if tp := tabPodByIP(src); tp != nil {
+			c.node = tp.n.name
+		} else if n := tabNodeByIP(src); n != nil { // the host network
+			c.node = n.name
+		}
+		return c
+	}
+	if s := sessionFrom(ctx); s != nil {
+		s.nodeMu.Lock()
+		defer s.nodeMu.Unlock()
+		if s.node != nil {
+			return client{ip: s.node.ip, node: s.node.name}
+		}
+	}
+	return client{}
+}
+
+// affinityKey is a client of a port of a Service.
+type affinityKey struct {
+	svc    types.UID
+	port   string
+	client string
+}
+
+type affinityEntry struct {
+	addr  string // of the endpoint
+	until time.Time
+}
+
+var (
+	affinityMu sync.Mutex
+	affinities = map[affinityKey]affinityEntry{}
+)
+
+// stick notes that a connection of the client went to b: the next ones go
+// there too, until none came for the timeout of the Service.
+func (b backend) stick() {
+	if b.sticky == nil {
+		return
+	}
+	affinityMu.Lock()
+	defer affinityMu.Unlock()
+	now := time.Now()
+	maps.DeleteFunc(affinities, func(_ affinityKey, e affinityEntry) bool { return now.After(e.until) })
+	affinities[*b.sticky] = affinityEntry{addr: b.addr(), until: now.Add(b.timeout)}
 }
 
 // servicePort returns the Service behind port of ip, an address of a Service
@@ -284,41 +356,98 @@ func (c *clusterCache) servicePort(proto corev1.Protocol, ip string, port int) (
 	return nil, nil, fmt.Errorf("dial %s:%d: the Service %s/%s has no such port", ip, port, svc.Namespace, svc.Name)
 }
 
-// backends returns where traffic to port of ip, an address of a Service or a
-// node, may go, in the order to try: the ready endpoints at random, as
+// backends returns where traffic of from to port of ip, an address of a Service
+// or a node, may go, in the order to try: the ready endpoints at random, as
 // kube-proxy in iptables mode. Without a ready one, those that still answer
 // while they end. via is the "ip:port" where a UDP flow went until now: it
 // stays there as long as that endpoint serves, like the conntrack entry that
 // kube-proxy does not delete.
-func (c *clusterCache) backends(proto corev1.Protocol, ip string, port int, via string) ([]backend, error) {
+func (c *clusterCache) backends(from client, proto corev1.Protocol, ip string, port int, via string) ([]backend, error) {
 	svc, sp, err := c.servicePort(proto, ip, port)
 	if err != nil {
 		return nil, err
 	}
-	var ready, ending []backend
+	var all []backend
 	for _, e := range c.endpoints(svc) {
-		b := backend{e, e.port(sp)}
-		if b.port == 0 {
+		b := backend{endpoint: e, port: e.port(sp)}
+		if b.port == 0 || !e.serving && !e.ready {
 			continue
 		}
-		if e.serving && via == net.JoinHostPort(b.ip, strconv.Itoa(b.port)) {
+		if e.serving && via == b.addr() {
 			return []backend{b}, nil
 		}
-		if e.ready {
-			ready = append(ready, b)
-		} else if e.serving {
-			ending = append(ending, b)
-		}
+		all = append(all, b)
 	}
-	if len(ready) == 0 {
-		ready = ending
-	}
-	if len(ready) == 0 {
+	if len(all) == 0 {
 		// kube-proxy rejects it
 		return nil, fmt.Errorf("dial %s:%d: the Service %s/%s has no ready endpoint", ip, port, svc.Namespace, svc.Name)
 	}
-	rand.Shuffle(len(ready), func(i, j int) { ready[i], ready[j] = ready[j], ready[i] })
-	return ready, nil
+	if !fromSourceRange(svc, from, ip) {
+		return nil, errDropped
+	}
+	if node, ok := c.onlyNode(svc, from, ip, port); ok {
+		all = slices.DeleteFunc(all, func(b backend) bool { return b.node != node })
+		if len(all) == 0 {
+			return nil, errDropped // "has no local endpoints"
+		}
+	}
+	out := slices.DeleteFunc(slices.Clone(all), func(b backend) bool { return !b.ready })
+	if len(out) == 0 {
+		out = all
+	} else if from.node != "" && !slices.ContainsFunc(out, func(b backend) bool { return len(b.forNodes) == 0 }) {
+		// trafficDistribution: PreferSameNode
+		here := slices.DeleteFunc(slices.Clone(out), func(b backend) bool {
+			return !slices.Contains(b.forNodes, discoveryv1.ForNode{Name: from.node})
+		})
+		if len(here) > 0 {
+			out = here
+		}
+	}
+	rand.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+	if svc.Spec.SessionAffinity == corev1.ServiceAffinityClientIP {
+		key := &affinityKey{svc.UID, nodePortKey(proto, int(sp.Port)), from.ip}
+		timeout := corev1.DefaultClientIPServiceAffinitySeconds
+		if a := svc.Spec.SessionAffinityConfig; a != nil && a.ClientIP != nil && a.ClientIP.TimeoutSeconds != nil {
+			timeout = *a.ClientIP.TimeoutSeconds
+		}
+		affinityMu.Lock()
+		last, ok := affinities[*key]
+		affinityMu.Unlock()
+		for i := range out {
+			out[i].sticky, out[i].timeout = key, time.Duration(timeout)*time.Second
+			if ok && out[i].addr() == last.addr && time.Now().Before(last.until) {
+				out[0], out[i] = out[i], out[0]
+			}
+		}
+	}
+	return out, nil
+}
+
+// fromSourceRange tells whether spec.loadBalancerSourceRanges of svc lets from
+// reach ip.
+func fromSourceRange(svc *corev1.Service, from client, ip string) bool {
+	if len(svc.Spec.LoadBalancerSourceRanges) == 0 || from.ip == "" || !inNet(ip, lbCIDR) {
+		return true
+	}
+	return slices.ContainsFunc(svc.Spec.LoadBalancerSourceRanges, func(cidr string) bool { return inNet(from.ip, strings.TrimSpace(cidr)) })
+}
+
+// onlyNode returns the node whose endpoints are the only ones for from, when
+// svc has a traffic policy "Local". The policy for external traffic does not
+// count for pods, as in kube-proxy. A load balancer sends its traffic only to
+// nodes with an endpoint, so any endpoint is right there.
+func (c *clusterCache) onlyNode(svc *corev1.Service, from client, ip string, port int) (string, bool) {
+	switch {
+	case isNodePort(ip, port):
+		if !from.pod && svc.Spec.ExternalTrafficPolicy == corev1.ServiceExternalTrafficPolicyLocal {
+			return c.nodeAt(ip), true
+		}
+	case !inNet(ip, lbCIDR):
+		if from.node != "" && ptrOr(svc.Spec.InternalTrafficPolicy, "") == corev1.ServiceInternalTrafficPolicyLocal {
+			return from.node, true
+		}
+	}
+	return "", false
 }
 
 // hop is where traffic of a pod goes.
@@ -333,7 +462,7 @@ type hop struct {
 // its IP, or "" for the node: the API server, the terminal and the browser) to
 // ip:port, an address of a pod, a Service or a node.
 func route(ctx context.Context, proto corev1.Protocol, src, ip string, port int, via string) (h hop, err error) {
-	to := []backend{{endpoint{ip: ip}, port}}
+	to := []backend{{endpoint: endpoint{ip: ip}, port: port}}
 	if inNet(ip, serviceCIDR) || inNet(ip, lbCIDR) || isNodePort(ip, port) {
 		if proto == protocolICMP {
 			return h, errDropped // kube-proxy has no rule for it
@@ -342,14 +471,17 @@ func route(ctx context.Context, proto corev1.Protocol, src, ip string, port int,
 		if err != nil {
 			return h, err
 		}
-		if to, err = c.backends(proto, ip, port, via); err != nil {
+		if to, err = c.backends(clientOf(ctx, src), proto, ip, port, via); err != nil {
 			return h, err
 		}
 	}
 	for _, b := range to {
 		// the next one if a pod does not answer. Not after a policy: kube-proxy
 		// picked this endpoint, and the packet is gone
-		if h, err = b.reach(ctx, proto, src); err == nil || errors.Is(err, errDropped) {
+		if h, err = b.reach(ctx, proto, src); err == nil {
+			b.stick()
+			break
+		} else if errors.Is(err, errDropped) {
 			break
 		}
 	}

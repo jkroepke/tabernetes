@@ -679,8 +679,12 @@ that name.
   wget 14.5 / 10.5 -> 10.5 / 9 ms, in two tabs 17.5 / 13 -> 13 / 10.5 ms. UDP
   round trip 0.2-0.3 ms, two tabs 0.65 ms. Firefox 134 and 129 MB/s. The first
   pod did not change (`firstpod.cjs`, 8 alternating rounds): fresh visitor
-  3032 -> 2930 ms, return visit 1306 -> 1298 ms. Not there:
-  `sessionAffinity`, UDP to pods on joined nodes, pods on joined nodes
+  3032 -> 2930 ms, return visit 1306 -> 1298 ms. The traffic policies, source
+  ranges and the session affinity of a Service follow the rules of kube-proxy
+  (`backends`). A client without a node (the API server, the browser) is not
+  bound by `internalTrafficPolicy: Local`: on a real control plane node the
+  webhooks of such a Service would fail. Not there: UDP to pods on joined
+  nodes, pods on joined nodes
   reaching tab pods. For both, the agent would need a TUN device for the pod
   networks of the tabs and a data channel that carries IP packets: the link
   of a pod worker to a node. The tunnel of today is one byte stream per

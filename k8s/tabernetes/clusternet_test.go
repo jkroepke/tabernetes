@@ -8,10 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/utils/ptr"
 
@@ -202,7 +204,7 @@ func TestBackends(t *testing.T) {
 		{tcp, "10.0.1.1", 30053, "", "refused"}, // UDP only
 		{udp, "10.0.1.1", 30055, "", "refused"},
 	} {
-		l, err := c.backends(tc.proto, tc.ip, tc.port, tc.via)
+		l, err := c.backends(client{ip: "10.244.1.20", node: "tab-1", pod: true}, tc.proto, tc.ip, tc.port, tc.via)
 		var got string
 		switch {
 		case errors.Is(err, errDropped):
@@ -220,5 +222,161 @@ func TestBackends(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s %s:%d via %q: %s, want %s", tc.proto, tc.ip, tc.port, tc.via, got, tc.want)
 		}
+	}
+}
+
+// TestServicePolicies: which endpoints a client gets with the traffic policies,
+// the source ranges and the affinity of a Service.
+func TestServicePolicies(t *testing.T) {
+	c := testClusterCache(t)
+	c.nodeAt = func(ip string) string {
+		return map[string]string{"10.0.1.1": "tab-1", "10.0.1.2": "tab-2", "10.0.0.2": "node-1"}[ip]
+	}
+	local, extLocal := corev1.ServiceInternalTrafficPolicyLocal, corev1.ServiceExternalTrafficPolicyLocal
+	service := func(name, ip, lb string, change func(*corev1.ServiceSpec)) {
+		svc := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, UID: types.UID(name)},
+			Spec:       corev1.ServiceSpec{ClusterIP: ip, ClusterIPs: []string{ip}, Ports: []corev1.ServicePort{{Port: 80, NodePort: 30080 + int32(len(c.svcs.List()))}}},
+			Status:     corev1.ServiceStatus{LoadBalancer: *lbStatus(lb)},
+		}
+		change(&svc.Spec)
+		c.svcs.Add(svc)
+	}
+	ep := func(ip, node string, forNodes ...string) discoveryv1.Endpoint {
+		e := discoveryv1.Endpoint{Addresses: []string{ip}, NodeName: &node}
+		if len(forNodes) > 0 {
+			e.Hints = &discoveryv1.EndpointHints{}
+			for _, n := range forNodes {
+				e.Hints.ForNodes = append(e.Hints.ForNodes, discoveryv1.ForNode{Name: n})
+			}
+		}
+		return e
+	}
+	slice := func(name string, eps ...discoveryv1.Endpoint) {
+		c.slices.Add(&discoveryv1.EndpointSlice{
+			ObjectMeta:  metav1.ObjectMeta{Namespace: "default", Name: name + "-x", Labels: map[string]string{discoveryv1.LabelServiceName: name}},
+			AddressType: discoveryv1.AddressTypeIPv4, Endpoints: eps,
+			Ports: []discoveryv1.EndpointPort{{Name: ptr.To(""), Port: ptr.To[int32](8080)}},
+		})
+	}
+	ports := map[string]int{}
+	add := func(name, ip, lb string, change func(*corev1.ServiceSpec), eps ...discoveryv1.Endpoint) {
+		ports[name] = 30080 + len(c.svcs.List())
+		service(name, ip, lb, change)
+		slice(name, eps...)
+	}
+	add("local", "10.96.1.1", "10.0.2.1", func(s *corev1.ServiceSpec) { s.InternalTrafficPolicy, s.ExternalTrafficPolicy = &local, extLocal }, ep("10.244.1.6", "tab-1"), ep("10.244.1.7", "tab-1"), ep("10.244.5.6", "node-1"))
+	add("ranges", "10.96.1.2", "10.0.2.2", func(s *corev1.ServiceSpec) { s.LoadBalancerSourceRanges = []string{"10.244.1.0/24", " 10.0.1.2/32"} }, ep("10.244.1.8", "tab-1"))
+	add("near", "10.96.1.3", "10.0.2.3", func(*corev1.ServiceSpec) {}, ep("10.244.1.9", "tab-1", "tab-1"), ep("10.244.2.9", "tab-2", "tab-2"))
+	add("half", "10.96.1.4", "10.0.2.4", func(*corev1.ServiceSpec) {}, ep("10.244.1.10", "tab-1", "tab-1"), ep("10.244.2.10", "tab-2"))
+	add("empty", "10.96.1.5", "10.0.2.5", func(s *corev1.ServiceSpec) {
+		s.InternalTrafficPolicy = &local
+		s.LoadBalancerSourceRanges = []string{"192.0.2.0/24"}
+	})
+
+	pod := func(ip, node string) client { return client{ip: ip, node: node, pod: true} }
+	term := func(ip, node string) client { return client{ip: ip, node: node} }
+	all := "10.244.1.6 10.244.1.7 10.244.5.6"
+	for _, tc := range []struct {
+		from client
+		ip   string
+		port int
+		want string
+	}{
+		{pod("10.244.1.20", "tab-1"), "10.96.1.1", 80, "10.244.1.6 10.244.1.7"},
+		{pod("10.244.2.20", "tab-2"), "10.96.1.1", 80, "dropped"},
+		{term("10.0.1.1", "tab-1"), "10.96.1.1", 80, "10.244.1.6 10.244.1.7"},
+		{client{}, "10.96.1.1", 80, all}, // a webhook of the API server
+		{pod("10.244.2.20", "tab-2"), "10.0.2.1", 80, all},
+		{term("10.0.1.2", "tab-2"), "10.0.2.1", 80, all},
+		{pod("10.244.2.20", "tab-2"), "10.0.1.2", ports["local"], all},
+		{term("10.0.1.2", "tab-2"), "10.0.1.1", ports["local"], "10.244.1.6 10.244.1.7"},
+		{term("10.0.1.1", "tab-1"), "10.0.0.2", ports["local"], "10.244.5.6"},
+		{term("10.0.1.1", "tab-1"), "10.0.1.2", ports["local"], "dropped"},
+		{pod("10.244.1.20", "tab-1"), "10.0.2.2", 80, "10.244.1.8"},
+		{pod("10.244.2.20", "tab-2"), "10.0.2.2", 80, "dropped"},
+		{term("10.0.1.2", "tab-2"), "10.0.2.2", 80, "10.244.1.8"},
+		{term("10.0.1.1", "tab-1"), "10.0.2.2", 80, "dropped"},
+		{client{}, "10.0.2.2", 80, "10.244.1.8"},
+		{pod("10.244.2.20", "tab-2"), "10.96.1.2", 80, "10.244.1.8"}, // only the load balancer
+		{pod("10.244.2.20", "tab-2"), "10.0.1.1", ports["ranges"], "10.244.1.8"},
+		{pod("10.244.2.20", "tab-2"), "10.96.1.3", 80, "10.244.2.9"},
+		{pod("10.244.3.20", "tab-3"), "10.96.1.3", 80, "10.244.1.9 10.244.2.9"},
+		{pod("10.244.2.20", "tab-2"), "10.96.1.4", 80, "10.244.1.10 10.244.2.10"},
+		{pod("10.244.1.20", "tab-1"), "10.96.1.5", 80, "refused"},
+		{pod("10.244.1.20", "tab-1"), "10.0.2.5", 80, "refused"},
+	} {
+		l, err := c.backends(tc.from, corev1.ProtocolTCP, tc.ip, tc.port, "")
+		got := "refused"
+		if errors.Is(err, errDropped) {
+			got = "dropped"
+		} else if err == nil {
+			var ips []string
+			for _, b := range l {
+				ips = append(ips, b.ip)
+			}
+			slices.Sort(ips)
+			got = strings.Join(ips, " ")
+		}
+		if got != tc.want {
+			t.Errorf("%+v to %s:%d: %s, want %s", tc.from, tc.ip, tc.port, got, tc.want)
+		}
+	}
+}
+
+func TestSessionAffinity(t *testing.T) {
+	c := testClusterCache(t)
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "sticky", UID: "sticky"},
+		Spec: corev1.ServiceSpec{ClusterIP: "10.96.1.9", ClusterIPs: []string{"10.96.1.9"}, Ports: []corev1.ServicePort{{Port: 80}}, SessionAffinity: corev1.ServiceAffinityClientIP,
+			SessionAffinityConfig: &corev1.SessionAffinityConfig{ClientIP: &corev1.ClientIPConfig{TimeoutSeconds: ptr.To[int32](1)}}},
+	}
+	c.svcs.Add(svc)
+	eps := func(ips ...string) {
+		s := &discoveryv1.EndpointSlice{
+			ObjectMeta:  metav1.ObjectMeta{Namespace: "default", Name: "sticky-x", Labels: map[string]string{discoveryv1.LabelServiceName: "sticky"}},
+			AddressType: discoveryv1.AddressTypeIPv4, Ports: []discoveryv1.EndpointPort{{Name: ptr.To(""), Port: ptr.To[int32](8080)}},
+		}
+		for _, ip := range ips {
+			s.Endpoints = append(s.Endpoints, discoveryv1.Endpoint{Addresses: []string{ip}})
+		}
+		c.slices.Update(s)
+	}
+	first := func(ip string) backend {
+		t.Helper()
+		l, err := c.backends(client{ip: ip, pod: true}, corev1.ProtocolTCP, "10.96.1.9", 80, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l[0]
+	}
+	ips := []string{"10.244.1.1", "10.244.1.2", "10.244.1.3", "10.244.1.4"}
+	eps(ips...)
+	b := first("10.244.9.1")
+	b.stick()
+	other := map[string]bool{}
+	for range 100 {
+		if got := first("10.244.9.1"); got.ip != b.ip {
+			t.Fatalf("went to %s, then to %s", b.ip, got.ip)
+		}
+		other[first("10.244.9.2").ip] = true
+	}
+	if len(other) != len(ips) {
+		t.Errorf("a client without a connection yet: %v", other)
+	}
+	// the endpoint is gone
+	eps(slices.DeleteFunc(slices.Clone(ips), func(ip string) bool { return ip == b.ip })...)
+	if got := first("10.244.9.1"); got.ip == b.ip {
+		t.Errorf("went to %s, which is gone", got.ip)
+	}
+	eps(ips...)
+	// the timeout
+	time.Sleep(1100 * time.Millisecond)
+	other = map[string]bool{}
+	for range 100 {
+		other[first("10.244.9.1").ip] = true
+	}
+	if len(other) != len(ips) {
+		t.Errorf("after the timeout: %v", other)
 	}
 }
