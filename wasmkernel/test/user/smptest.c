@@ -301,8 +301,7 @@ static void check_atomics(void)
   if (n.locked != rounds) wrong("a counter under a lock", n.locked, rounds);
 }
 
-/* Some threads only change one half of a pair, the others both at once. No count gets lost, and who
-   sees the new first half sees the second one that came with it. */
+/* Some threads change one half of a pair, the others both at once: no count gets lost, and who sees the new first half sees the second one of its time */
 static unsigned long both[3][2] __attribute__((aligned(64)));
 static atomic_ulong halves, pairs;
 
