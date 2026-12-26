@@ -344,6 +344,10 @@ controller binds it. All tabs of the browser share the storage, so the data
 survives a pod that is deleted, a closed tab and a reload: a StatefulSet finds
 its files again on a new tab node.
 
+A private window of Safari gives a page no such storage. A pod with a claim then
+waits in `ContainerCreating`, and `kubectl describe pod` shows a `FailedMount`
+event with the reason.
+
 The volume is a file of pages and an index. The kernel of the pod reads a
 page when the pod first needs it, so a large volume does not slow the start
 of a pod and is not held in the memory of the tab. Every 3 seconds and when

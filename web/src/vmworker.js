@@ -53,6 +53,14 @@ const images = openImages({
 // The image is not there and the pull policy is Never.
 class NeverPullError extends Error {}
 
+// MountError says which persistent volume the storage of the browser did not open.
+class MountError extends Error {
+  constructor(volume, cause) {
+    super(`the storage of the browser: ${cause?.message || cause}`, { cause });
+    this.volume = volume;
+  }
+}
+
 // pullImage pulls an image, or finds it present. policy is the
 // imagePullPolicy of the container: with IfNotPresent and Never, an image
 // that a pull of the same reference left complete is used without asking
@@ -158,7 +166,7 @@ const hostsFile = (m) => `# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost
 // and each entry is a link through ..data. An emptyDir is an empty directory,
 // or a tmpfs (medium Memory). A persistent volume keeps its files in the
 // storage of the browser (volumes.js). An image volume has the layers of an image.
-const volumeStore = { open: openVolume };
+const volumeStore = { open: (pv) => openVolume(pv).catch((e) => { throw new MountError(pv, e); }) };
 function volumeSpecs(volumes, images) {
   const specs = {};
   for (const [name, v] of Object.entries(volumes || {})) {
@@ -376,7 +384,7 @@ async function start(m) {
     await v.openVolumes();
   } catch (e) {
     drop();
-    post({ type: "error", message: `MountVolume.SetUp failed: the storage of the browser: ${e?.message || e}` });
+    post({ type: "error", message: String(e?.message || e), volume: e?.volume });
     return;
   }
   // the ones that can start; with root once their image is there
