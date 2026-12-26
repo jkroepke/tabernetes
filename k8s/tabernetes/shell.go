@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"syscall"
 	"syscall/js"
 
+	"k8s.io/klog/v2"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
@@ -332,12 +334,22 @@ func renameCall(_ context.Context, args []string) ([]string, error) {
 	return args, nil
 }
 
+// survive ends a command that panics, and not the control plane with it.
+func survive(stderr io.Writer, name string, err *error) {
+	if r := recover(); r != nil {
+		klog.Errorf("%s panicked: %v\n%s", name, r, debug.Stack())
+		fmt.Fprintf(stderr, "%s panicked: %v\n", name, r)
+		*err = interp.ExitStatus(2)
+	}
+}
+
 func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	var self interp.ExecHandlerFunc
-	self = func(ctx context.Context, args []string) error {
+	self = func(ctx context.Context, args []string) (err error) {
 		hc := interp.HandlerCtx(ctx)
 		hc.Stdout, hc.Stderr = ctxWriter{ctx, hc.Stdout}, ctxWriter{ctx, hc.Stderr}
 		name := args[0]
+		defer survive(hc.Stderr, name, &err)
 		switch {
 		case name == "tabernetes-help":
 			return s.callJS(ctx, hc, "help", args[1:])

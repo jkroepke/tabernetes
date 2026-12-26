@@ -64,6 +64,18 @@ func sh(t *testing.T, script string) (string, int) {
 	return out.String(), code
 }
 
+// A command that panics must not take the control plane with it.
+func TestSurvive(t *testing.T) {
+	var out bytes.Buffer
+	run := func() (err error) {
+		defer survive(&out, "jq", &err)
+		panic("oops")
+	}
+	if st, ok := interp.IsExitStatus(run()); !ok || st != 2 || out.String() != "jq panicked: oops\n" {
+		t.Errorf("exit status %d, output %q", st, out.String())
+	}
+}
+
 func TestCoreutils(t *testing.T) {
 	for _, tc := range []struct{ script, want string }{
 		{"seq 3", "1\n2\n3\n"},
