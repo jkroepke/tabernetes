@@ -26,9 +26,9 @@ function worker(clients) {
       handlers.get("message")({ source: { id }, data: { type: "tabernetes-host" }, ports: [{ postMessage(data) { reply = data; } }] });
       assert.equal(reply.id, id);
     },
-    async fetch(path, clientId = "") {
+    async fetch(path, clientId = "", destination = "") {
       let response;
-      handlers.get("fetch")({ request: new Request(origin + path), clientId, respondWith(value) { response = value; } });
+      handlers.get("fetch")({ request: Object.defineProperty(new Request(origin + path), "destination", { value: destination }), clientId, respondWith(value) { response = value; } });
       assert.ok(response, "the worker must handle the request");
       return response;
     },
@@ -78,4 +78,23 @@ test("redirects retain the terminal and the trailing slash", async () => {
   assert.equal(response.headers.get("location"), scope + "first/8080/login");
   const slash = await sw.fetch(scope + "first/8080?q=1");
   assert.equal(slash.headers.get("location"), origin + scope + "first/8080/?q=1");
+});
+
+test("an application that forbids frames shows in the iframe of the page", async () => {
+  const forbid = [["x-frame-options", "DENY"], ["content-security-policy", "default-src 'self'; frame-ancestors 'none'"]];
+  const sw = worker(new Map([["first", terminal("first", forbid)]]));
+  const framed = await sw.fetch(scope + "first/8080/", "", "iframe");
+  assert.equal(framed.headers.get("x-frame-options"), null);
+  assert.equal(framed.headers.get("content-security-policy"), "default-src 'self'");
+  const tab = await sw.fetch(scope + "first/8080/", "", "document");
+  assert.equal(tab.headers.get("x-frame-options"), "DENY");
+});
+
+test("the pages of a route without scripts stay there", async () => {
+  const sw = worker(new Map([["first", terminal("first", [["location", "/login"], ["content-security-policy", "default-src 'self'"]])]]));
+  const r = await sw.fetch(scope + "~first/8080/");
+  assert.equal(await r.text(), "first:/");
+  assert.match(r.headers.get("content-security-policy"), /^default-src 'self', sandbox (?!.*allow-scripts)/);
+  assert.equal(r.headers.get("location"), scope + "~first/8080/login");
+  assert.equal((await sw.fetch(scope + "first/8080/")).headers.get("content-security-policy"), "default-src 'self'");
 });

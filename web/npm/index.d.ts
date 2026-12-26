@@ -80,6 +80,13 @@ export interface ClusterOptions {
    */
   proxy?: { worker?: string; scope?: string } | false;
   /**
+   * The URL of a directory on another origin than the page, with the files that
+   * `npx tabernetes-assets --frames <dir> <origin of the page>` writes. With
+   * it, the pages that `Cluster.open` shows may run scripts. Default: none, and
+   * they run no scripts.
+   */
+  frames?: string | URL;
+  /**
    * Run the control plane in a SharedWorker, so every tab of the page is a
    * node of one cluster. `false`: each tab runs a cluster of its own.
    * Browsers without SharedWorker always do. Default: true.
@@ -112,6 +119,14 @@ export interface ExecResult {
   output: string;
   /** The exit status of the command line. */
   exitCode: number;
+}
+
+export interface OpenOptions {
+  /**
+   * Gets the address in the cluster of every page that the iframe shows, for
+   * example `http://web.example.com/login`: for the address bar.
+   */
+  onNavigate?: (address: string) => void;
 }
 
 /** The parts of the xterm.js terminal that are safe to use. */
@@ -200,6 +215,26 @@ export interface Cluster {
    * with one. Rejects with the message of kubectl when it fails.
    */
   get<T = any>(...args: string[]): Promise<T>;
+  /**
+   * `fetch` for an address of the cluster: the host of an Ingress or an
+   * HTTPRoute, the address of a Service, a pod or a node port, or
+   * `http://localhost:<port>` of a `kubectl port-forward`. It takes what the
+   * `fetch` of the browser takes, and there is no CORS. Certificates are not
+   * checked, and cookies are kept for all requests and for `proxy`. The body
+   * comes as a whole, up to 64 MiB. With `redirect: "manual"` it returns the
+   * redirect itself. An `AbortSignal` ends the wait, not the request in the
+   * cluster. Rejects with a TypeError when nothing answers.
+   */
+  fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
+  /**
+   * Shows an address of the cluster (as for `fetch`, or without the scheme) in
+   * an iframe of the page. It sets the `sandbox` of the iframe. Without the option
+   * `frames` the page in it runs no scripts, because it is on the origin of your page.
+   * Resolves once the first page is there, also when it is an error page.
+   * Another call for the same iframe takes over, and the one before rejects if
+   * it still waits.
+   */
+  open(iframe: HTMLIFrameElement, address: string | URL, options?: OpenOptions): Promise<void>;
   /**
    * The node of the option `node`, once it starts; undefined without the
    * option. Rejects when it cannot start. After `reset` it is the new one.

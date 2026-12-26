@@ -1,0 +1,154 @@
+// What proxy, open (open.js) and the page on the origin of the frames (frame.js)
+// share: the service worker (web/proxy-sw.js), and the pages that it shows in a
+// frame.
+
+// parse reads the argument of proxy: a port of localhost, or a URL, with or
+// without the scheme. The target is what the tab has in its path and Go gets
+// (k8s/tabernetes/proxy.go): "8080", "10.0.2.1:80", "https:web.example.com:443".
+export function parse(arg) {
+  const valid = (port) => port >= 1 && port <= 65535;
+  if (/^\d+$/.test(arg)) return valid(Number(arg)) ? { target: `${Number(arg)}`, path: "" } : null;
+  const scheme = /^https?:\/\//.test(arg);
+  if (!scheme && arg.includes("://")) return null;
+  let u;
+  try { u = new URL(scheme ? arg : `http://${arg}`); } catch { return null; }
+  if (!/^[a-z\d.-]+$/.test(u.hostname)) return null; // IPv6
+  const tls = u.protocol === "https:" || (!scheme && u.port === "443");
+  const port = Number(u.port || (tls ? 443 : 80));
+  if (!valid(port)) return null;
+  const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
+  return { target: `${tls ? "https:" : ""}${local ? "" : `${u.hostname}:`}${port}`, path: u.pathname.slice(1) + u.search + u.hash };
+}
+
+// addressOf is the way back: the URL of a target in the cluster.
+export function addressOf(target, path = "") {
+  const [, tls, host = "localhost", port] = target.match(/^(https:)?(?:(.+):)?(\d+)$/);
+  return new URL(`${tls ?? "http:"}//${host}:${port}/${path}`).href;
+}
+
+// answer runs a request of the service worker against the cluster.
+export async function answer({ port, target = port, method, path, headers, body }, reply) {
+  // a worker of an older release knows only ports
+  try {
+    const r = await globalThis.tabernetes.proxy(target, method, path, headers, body ? new Uint8Array(body) : null);
+    reply.postMessage(r, [r.body.buffer]);
+  } catch (err) {
+    reply.postMessage({ error: err.message });
+  }
+}
+
+// proxyHost registers the service worker, which hands the requests of the
+// pages below scope to onRequest. It returns null where the browser has none.
+export function proxyHost({ worker = "/tabernetes-proxy/sw.js", scope = "/tabernetes-proxy/", onRequest = answer } = {}) {
+  const sw = navigator.serviceWorker;
+  if (!sw) return null;
+  sw.addEventListener("message", (e) => {
+    if (e.data?.type === "tabernetes-proxy") onRequest(e.data, e.ports[0]);
+  });
+  sw.startMessages();
+
+  // The worker only serves the terminal tabs of this page. Every tab that
+  // used it says goodbye, and the worker unregisters when the last one is
+  // gone. Tabs it still controls keep it until they close.
+  let last = null;
+  let id = null;
+  addEventListener("pagehide", () => {
+    last?.postMessage({ type: "tabernetes-bye" });
+    last = null;
+  });
+  // Register each time: the worker may have unregistered in the meantime.
+  async function activeWorker() {
+    const reg = await sw.register(worker, { scope });
+    if (!reg.active) {
+      const w = reg.installing || reg.waiting;
+      await new Promise((resolve) => w.addEventListener("statechange", () => w.state === "activated" && resolve()));
+    }
+    return (last = reg.active);
+  }
+  return {
+    scope,
+    // The browser's client ID stays valid when the service worker restarts.
+    async hello() {
+      const worker = await activeWorker();
+      id = await new Promise((resolve, reject) => {
+        const { port1, port2 } = new MessageChannel();
+        const timer = setTimeout(() => {
+          port1.close();
+          reject(new Error("the proxy worker does not answer"));
+        }, 10000);
+        port1.onmessage = ({ data }) => {
+          clearTimeout(timer);
+          port1.close();
+          resolve(data.id);
+        };
+        worker.postMessage({ type: "tabernetes-host" }, [port2]);
+      });
+    },
+    // scripts: false: the worker allows the page none
+    urlOf: (target, path = "", scripts = true) => new URL(`${scope}${scripts ? "" : "~"}${encodeURIComponent(id)}/${target}/${path}`, location.href).href,
+  };
+}
+
+// showPage shows a target in a frame of this origin and keeps the frame in the
+// cluster. The pages live below a path, so a link to "/about" or to the host of
+// the page itself would leave it: such a link goes to the target instead.
+// onNavigate gets the address in the cluster of every page. Resolves once the
+// first page is there.
+export async function showPage(iframe, host, to, { onNavigate, signal, scripts }) {
+  await host.hello();
+  signal?.throwIfAborted();
+  let { target } = to;
+  const urlOf = (target, path) => host.urlOf(target, path, scripts);
+  const routeOf = ({ origin, pathname, search, hash }) => {
+    const m = origin === location.origin && pathname.startsWith(host.scope) && pathname.slice(host.scope.length).match(/^[^/]+\/([^/]+)\/(.*)$/);
+    return m ? { target: m[1], path: m[2] + search + hash } : null;
+  };
+  // the URL below the scope for one that leaves it, null for all others
+  const back = (href) => {
+    let u;
+    try { u = new URL(href); } catch { return null; }
+    if (!/^https?:$/.test(u.protocol) || routeOf(u)) return null;
+    if (u.origin === location.origin) return urlOf(target, u.pathname.slice(1) + u.search + u.hash);
+    if (u.hostname !== new URL(addressOf(target)).hostname) return null;
+    const other = parse(u.href);
+    return other && urlOf(other.target, other.path);
+  };
+  const click = (e) => {
+    const a = !e.defaultPrevented && e.composedPath().find((n) => /^(a|area)$/i.test(n.localName) && n.href);
+    const url = a && back(a.href);
+    if (url) a.href = url;
+  };
+  const submit = (e) => {
+    if (e.defaultPrevented) return;
+    const [el, name] = e.submitter?.hasAttribute("formaction") ? [e.submitter, "formaction"] : [e.target, "action"];
+    const url = el.hasAttribute(name) && back(new URL(el.getAttribute(name), el.baseURI).href);
+    if (url) el.setAttribute(name, url);
+  };
+  await new Promise((resolve, reject) => {
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    iframe.addEventListener("load", () => {
+      const win = iframe.contentWindow;
+      let href;
+      try { href = win.location.href; } catch { return resolve(); } // a page of another origin
+      if (href === "about:blank") return;
+      // a script or a redirect left the scope
+      const url = back(href);
+      if (url) return win.location.replace(url);
+      let shown;
+      const report = () => {
+        const route = routeOf(win.location);
+        if (!route) return;
+        target = route.target;
+        const address = addressOf(target, route.path);
+        if (address !== shown) onNavigate?.(shown = address);
+      };
+      report();
+      win.addEventListener("click", click);
+      win.addEventListener("auxclick", click);
+      win.addEventListener("submit", submit);
+      win.navigation?.addEventListener("currententrychange", report); // pushState
+      resolve();
+    }, { signal });
+    iframe.src = urlOf(target, to.path);
+  });
+}

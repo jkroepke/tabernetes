@@ -9,6 +9,9 @@ import "./wasm_exec.js";
 import { startTerminal } from "./terminal.js";
 import { joinNodes } from "./join.js";
 import { proxyBuiltins } from "./proxy.js";
+import { proxyHost } from "./proxyhost.js";
+import { framesURL, opener } from "./open.js";
+import { clusterFetch } from "./fetch.js";
 import { vncBuiltins } from "./vnc.js";
 import { connectCluster } from "./tabs.js";
 import { preload, unsupported } from "./vm.js";
@@ -53,6 +56,7 @@ export function createCluster(element, options = {}) {
     if (BUILD) u.searchParams.set("v", BUILD);
     return u.href;
   };
+  framesURL(options.frames);
   created = true;
   return start(element, options, url, options.size ?? (files.wasm ? 0 : WASM_SIZE));
 }
@@ -95,8 +99,10 @@ export function start(element, options, url, size = 0) {
   // per boot.
   const proxy = options.proxy === false ? null
     : options.proxy ?? (url("proxyWorker") && { worker: url("proxyWorker"), scope: new URL("proxy/", url("proxyWorker")).pathname });
+  const host = proxy && proxyHost(proxy);
+  const open = opener({ host, frames: framesURL(options.frames) });
   pageBuiltins ??= {
-    ...(proxy ? proxyBuiltins({ ...proxy, status: status && ports }) : {}),
+    ...(proxy ? proxyBuiltins({ host, status: status && ports }) : {}),
     ...vncBuiltins({ box: element.parentElement || element }),
   };
   const clusterURL = options.sharedWorker === false ? undefined : url("cluster");
@@ -194,6 +200,16 @@ export function start(element, options, url, size = 0) {
       if (r.exitCode) throw Object.assign(new Error(r.output.trim()), r);
       // warnings of kubectl come before the JSON
       return JSON.parse(r.output.slice(r.output.search(/^[{[]/m)));
+    },
+    // fetch is the fetch of the browser for an address of the cluster.
+    async fetch(input, init) {
+      await up();
+      return clusterFetch(globalThis.tabernetes.proxy, input, init);
+    },
+    // open shows an address of the cluster in an iframe, in a sandbox.
+    async open(iframe, address, opts) {
+      await up();
+      return open(iframe, address, opts);
     },
     // join prepares a docker node, like the command join: the page shows
     // command, and hands the line that the node prints to accept. With keep

@@ -30,13 +30,18 @@ self.addEventListener("message", (e) => {
   }
 });
 
+// A "~" before the terminal: the pages run no scripts (open of the npm package,
+// web/src/open.js). The iframe has a sandbox, but a link that a visitor opens in a
+// new tab leaves it, so the answers say it too.
+const NO_SCRIPTS = "sandbox allow-same-origin allow-forms allow-popups allow-downloads";
+
 // routeOf returns the terminal, the target (with its parts) and the remaining
 // path below the scope.
 const routeOf = (pathname) => {
-  const m = pathname.startsWith(scope) && pathname.slice(scope.length).match(/^([^/]+)\/((https:)?(?:([a-z\d.-]+):)?(\d{1,5}))(?=\/|$)/);
-  if (!m || Number(m[5]) < 1 || Number(m[5]) > 65535) return null;
+  const m = pathname.startsWith(scope) && pathname.slice(scope.length).match(/^(~?)([^/]+)\/((https:)?(?:([a-z\d.-]+):)?(\d{1,5}))(?=\/|$)/);
+  if (!m || Number(m[6]) < 1 || Number(m[6]) > 65535) return null;
   try {
-    return { host: decodeURIComponent(m[1]), target: m[2], origin: `${m[3] ?? "http:"}//${m[4] ?? "localhost"}:${m[5]}`, port: Number(m[5]), rest: pathname.slice(scope.length + m[0].length) };
+    return { mark: m[1], host: decodeURIComponent(m[2]), target: m[3], origin: `${m[4] ?? "http:"}//${m[5] ?? "localhost"}:${m[6]}`, port: Number(m[6]), rest: pathname.slice(scope.length + m[0].length) };
   } catch { return null; }
 };
 
@@ -59,7 +64,7 @@ self.addEventListener("fetch", (e) => {
   }
 });
 
-async function forward(req, { host, target, origin, port }, path) {
+async function forward(req, { mark, host, target, origin, port }, path) {
   const body = req.method === "GET" || req.method === "HEAD" ? null : await req.arrayBuffer();
   const msg = { type: "tabernetes-proxy", port, target, method: req.method, path, headers: [...req.headers], body };
   let r;
@@ -78,9 +83,17 @@ async function forward(req, { host, target, origin, port }, path) {
     if (local ? here === "localhost" : u.hostname === here) {
       const tls = u.protocol === "https:";
       const to = `${tls ? "https:" : ""}${local ? "" : `${here}:`}${u.port || (tls ? 443 : 80)}`;
-      headers.set("location", `${scope}${encodeURIComponent(host)}/${to}${u.pathname}${u.search}${u.hash}`);
+      headers.set("location", `${scope}${mark}${encodeURIComponent(host)}/${to}${u.pathname}${u.search}${u.hash}`);
     }
   }
+  // An application that forbids frames (X-Frame-Options) means other sites, not
+  // the iframe of the page that runs it (web/src/open.js).
+  if (req.destination === "iframe") {
+    headers.delete("x-frame-options");
+    const csp = headers.get("content-security-policy");
+    if (csp) headers.set("content-security-policy", csp.split(",").map((p) => p.split(";").filter((d) => !/^\s*frame-ancestors\b/i.test(d)).join(";")).join(","));
+  }
+  if (mark) headers.append("content-security-policy", NO_SCRIPTS);
   const nullBody = [101, 204, 205, 304].includes(r.status);
   return new Response(nullBody ? null : r.body, { status: r.status, statusText: r.statusText, headers });
 }

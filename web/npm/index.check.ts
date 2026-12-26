@@ -33,6 +33,14 @@ export async function local(): Promise<string> {
   return node.name;
 }
 
+export async function browse(iframe: HTMLIFrameElement, bar: HTMLInputElement): Promise<number> {
+  const res: Response = await cluster.fetch("http://web.example.com/api", { method: "POST", body: "{}" });
+  await cluster.open(iframe, new URL("http://web.example.com"), { onNavigate: (address) => { bar.value = address; } });
+  await cluster.open(iframe, "10.0.2.1:8080");
+  return res.status;
+}
+
+createCluster(document.body, { assets: "/tabernetes/", frames: "https://apps.example.net/tabernetes/" });
 createCluster(document.body, { node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
 
 // @ts-expect-error: assets, not asset

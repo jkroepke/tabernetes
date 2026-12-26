@@ -142,6 +142,18 @@ that name.
   ignores `Set-Cookie` in the response of a service worker. Not every
   application works below a path: one that compares the origin or builds URLs
   from `location.host` does not.
+- **`cluster.fetch` and `cluster.open`** (`web/src/fetch.js`, `open.js`, `frame.js`,
+  2026-12-26): the npm API for what `proxy` does. Tried in Chromium 159: a
+  frame with an opaque origin (`sandbox` without `allow-same-origin`, or the CSP
+  header `sandbox` in the answer of the service worker) gets its scripts and
+  `fetch` from the network, not from the service worker. So `open` has a
+  sandbox without scripts on the origin of the page, and scripts only on
+  another origin (option `frames`): `proxy-frame.html` there has a service worker of its
+  own and hands the requests to the page over a MessagePort. A Ctrl-click opens a
+  link in a tab without the sandbox of the iframe, and the scripts of the pod ran
+  there: the routes without scripts (`~` in the path) also get the CSP `sandbox`
+  from the service worker. Never put
+  `allow-scripts` and `allow-same-origin` together on the origin of the page.
 - **`curl`** (`curl.go`, 2026-12-25) is our own, on `net/http`, with the exit
   codes and messages of cURL: most guides use it. Inside the cluster it does
   TLS in Go, outside `fetch()` does all of it (no `-k`, no `--resolve`, only
