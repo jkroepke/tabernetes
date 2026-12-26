@@ -39,9 +39,10 @@ const host = { lines, vm: { unsupported: "", start(o, cb) {
     cb.pulled(c.index, { imageID: c.image + "@sha256:1", size: 1, stopSignal: "", user: "" });
     return true;
   };
-  lines.push("vm " + o.containers.map((c) => c.image).join(" "));
+  const volumes = o.imageVolumes || [], all = [...volumes, ...o.containers];
+  lines.push("vm " + [...o.containers, ...volumes].map((c) => c.image).join(" "));
   host.memory = o.memory;
-  later(() => { if (o.containers.map(pull).every(Boolean)) for (const i of o.start) later(() => cb.started(i)); });
+  later(() => { if (all.map(pull).every(Boolean)) for (const i of o.start) later(() => cb.started(i)); });
   return {
     command(line) {
       lines.push(line);

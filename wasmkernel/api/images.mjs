@@ -259,12 +259,14 @@ export class Images {
    * The image as the last pull of this reference left it, or null when something of it is missing.
    * It never asks the network.
    * @param {string} image
+   * @param {object} [o]
+   * @param {boolean} [o.anyPlatform] see pull
    */
-  async get(image) {
+  async get(image, { anyPlatform } = {}) {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     // the store and the last resolution of the reference, at once
     const [hit] = await Promise.all([p.resolved(), this.open()]);
-    return hit?.manifest?.layers ? this.#unpackImage(p, ref, hit.imageID, hit.manifest) : null;
+    return hit?.manifest?.layers ? this.#unpackImage(p, ref, hit.imageID, hit.manifest, { anyPlatform }) : null;
   }
 
   /**
@@ -275,17 +277,19 @@ export class Images {
    * @param {(config: object) => number} [o.later] how many of the last layers the caller does not
    *   wait for. They download after the others: `late` has a promise for each, and `layers` and
    *   `size` leave them out
+   * @param {boolean} [o.anyPlatform] only the files of the image matter, no program of it runs: an
+   *   image that is not an index may be of another platform
    */
-  async pull(image, { onDownload = () => {}, later } = {}) {
+  async pull(image, { onDownload = () => {}, later, anyPlatform } = {}) {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     const { registry } = this.options;
     p.endpoint = endpointOf(typeof registry === "function" ? await registry(ref) : mirrorOf(registry, ref.domain), ref);
     await this.open();
-    return this.#fromRegistry(p, ref, onDownload, later);
+    return this.#fromRegistry(p, ref, onDownload, later, anyPlatform);
   }
 
   // Resolves the reference at the registry and pulls what is missing.
-  async #fromRegistry(p, ref, fetching, later) {
+  async #fromRegistry(p, ref, fetching, later, anyPlatform) {
     let { digest, json: m } = await p.manifest(ref.reference, [...INDEX_TYPES, ...MANIFEST_TYPES]);
     const imageID = `${ref.domain}/${ref.repository}@${digest}`;
     let matched = false; // the manifest of linux/arm64 in an index
@@ -295,11 +299,11 @@ export class Images {
       m = (await p.manifest(d.digest, MANIFEST_TYPES)).json;
       matched = true;
     } else if (m.config) {
-      // a single-platform image: it must be linux/arm64 itself
+      // a single-platform image: it must be linux/arm64 itself (#unpackImage)
     } else {
       throw new WebtuxError("no-matching-platform", `failed to pull and unpack image "${ref.name}": unsupported manifest`);
     }
-    const img = await this.#unpackImage(p, ref, imageID, m, { fetching, matched, later });
+    const img = await this.#unpackImage(p, ref, imageID, m, { fetching, matched, later, anyPlatform });
     await p.remember(imageID, m);
     return img;
   }
@@ -307,7 +311,7 @@ export class Images {
   // Fetches and unpacks what is missing of the image with the manifest m.
   // Without fetching, it returns null if something is missing. matched tells
   // that an index chose m for linux/arm64.
-  async #unpackImage(p, ref, imageID, m, { fetching, matched = false, later } = {}) {
+  async #unpackImage(p, ref, imageID, m, { fetching, matched = false, later, anyPlatform = false } = {}) {
     const { store } = this, parallel = this.options.parallel ?? PULL_PARALLEL;
     await Promise.all(m.layers.map((l) => store.use(l.digest)));
     const indexes = await Promise.all(m.layers.map((l) => store.index(l.digest)));
@@ -324,7 +328,7 @@ export class Images {
     }
     const config = p.blob(m.config.digest).then((b) => {
       const c = JSON.parse(new TextDecoder().decode(b));
-      if (c.architecture && c.architecture !== PLATFORM.architecture) {
+      if (!anyPlatform && c.architecture && c.architecture !== PLATFORM.architecture) {
         throw noPlatform(ref, `this one is ${c.os}/${c.architecture}`);
       }
       return c;

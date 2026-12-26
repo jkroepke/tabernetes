@@ -136,6 +136,7 @@ type tabPod struct {
 	ref             *corev1.ObjectReference
 	ip              string
 	hostname        string
+	imageVols       []*imageVol
 	pod             *corev1.Pod     // as it was bound, for env, volumes and the downward API
 	spec            *corev1.PodSpec // for DNS and /etc/hosts (clusternet.go)
 	ctrs            []*tabCtr       // init containers, containers, ephemeral containers
@@ -347,7 +348,7 @@ func (tp *tabPod) runWorkload(model string) {
 			logs.finish()
 			return
 		}
-		pull := newPull(c)
+		pull := c.newPull()
 		err = w.start(ctx, logs, pull)
 		if ctx.Err() != nil {
 			w.stop()
@@ -360,10 +361,10 @@ func (tp *tabPod) runWorkload(model string) {
 				logs.finish()
 				// the download failed: the kubelet calls that a failed pull
 				tp.pullFailed(c, err)
-				if !tp.sleep(backoff) {
-					return
+				if first := failedPullFor(backoff); tp.sleep(first) {
+					tp.pullBackOff(c, err)
+					tp.sleep(backoff - first)
 				}
-				tp.pullBackOff(c, err)
 				backoff = min(backoff*2, backoffMax)
 				continue
 			}
@@ -406,12 +407,24 @@ func (tp *tabPod) pullFailed(c *tabCtr, err error) {
 	tp.setWaiting(c, "ErrImagePull", err.Error())
 }
 
+// failedPullFor is how long a failed pull is ErrImagePull, before it becomes
+// ImagePullBackOff for the rest of its back-off. The kubelet tells that with
+// its next sync of the pod: at once after the first pull, because the sandbox
+// is new, and after ten seconds or more later.
+func failedPullFor(backoff time.Duration) time.Duration {
+	if backoff <= backoffStart {
+		return time.Second
+	}
+	return 10 * time.Second
+}
+
 // pullBackOff is the state after a failed pull, while the kubelet waits.
 func (tp *tabPod) pullBackOff(c *tabCtr, err error) {
 	if _, ok := errors.AsType[errNeverPull](err); ok {
 		return
 	}
 	c.event(corev1.EventTypeNormal, "BackOff", fmt.Sprintf("Back-off pulling image %q", c.spec.Image))
+	c.event(corev1.EventTypeWarning, "Failed", "Error: ImagePullBackOff")
 	tp.setWaiting(c, "ImagePullBackOff", fmt.Sprintf("Back-off pulling image %q: ErrImagePull: %v", c.spec.Image, err))
 }
 
@@ -465,17 +478,26 @@ type errNeverPull struct{ error }
 // imagePull tells the events of a container what the kubelet would say
 // about an image pull.
 type imagePull struct {
-	c       *tabCtr
+	say     func(typ, reason, msg string)
+	name    string // of the container, "" for an image volume
 	image   string
 	t0      time.Time
 	mu      sync.Mutex
 	pulling bool // the download started
 	pulled  bool // the download is done
 	created bool // the container was created from it
-	held    bool // its config cannot be made yet
+	held    int  // why it cannot be created yet: waitForVolumes, waitForConfig
 }
 
-func newPull(c *tabCtr) *imagePull { return &imagePull{c: c, image: c.spec.Image, t0: time.Now()} }
+func newPull(say func(typ, reason, msg string), image string) *imagePull {
+	return &imagePull{say: say, image: image, t0: time.Now()}
+}
+
+func (c *tabCtr) newPull() *imagePull {
+	p := newPull(c.event, c.spec.Image)
+	p.name = c.spec.Name
+	return p
+}
 
 // fetching says that the image downloads, not that the browser has it.
 func (p *imagePull) fetching() {
@@ -485,7 +507,7 @@ func (p *imagePull) fetching() {
 		return
 	}
 	p.pulling = true
-	p.c.event(corev1.EventTypeNormal, "Pulling", fmt.Sprintf("Pulling image %q", p.image))
+	p.say(corev1.EventTypeNormal, "Pulling", fmt.Sprintf("Pulling image %q", p.image))
 }
 
 // done says that the download is complete, with its size if known. Without
@@ -503,28 +525,33 @@ func (p *imagePull) finish(size int64, created bool) {
 	image := p.image
 	if p.pulling {
 		d := time.Since(p.t0).Truncate(time.Millisecond)
-		p.c.event(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Successfully pulled image %q in %v (%v including waiting). Image size: %d bytes.", image, d, d, size))
+		p.say(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Successfully pulled image %q in %v (%v including waiting). Image size: %d bytes.", image, d, d, size))
 	} else {
-		p.c.event(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Container image %q already present on machine and can be accessed by the pod", image))
+		p.say(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Container image %q already present on machine and can be accessed by the pod", image))
 	}
-	if created && !p.held {
+	if created && p.held == 0 {
 		p.create()
 	}
 }
 
 func (p *imagePull) create() {
 	p.created = true
-	p.c.event(corev1.EventTypeNormal, "Created", "Created container: "+p.c.spec.Name)
+	p.say(corev1.EventTypeNormal, "Created", "Created container: "+p.name)
 }
 
-// hold keeps the container from being created, until its config can be made.
-func (p *imagePull) hold(held bool) {
+// hold keeps the container from being created, for the reason why.
+func (p *imagePull) hold(why int, held bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.held && !held && p.pulled && !p.created {
+	was := p.held
+	if held {
+		p.held |= why
+		return
+	}
+	p.held &^= why
+	if was != 0 && p.held == 0 && p.pulled && !p.created {
 		p.create()
 	}
-	p.held = held
 }
 
 // wasPulled reports whether the download was done.

@@ -189,6 +189,9 @@ func (v vmVolume) js() map[string]any {
 		}
 		m["host"] = host
 	}
+	if v.image {
+		m["image"] = true
+	}
 	if v.pv != "" {
 		m["pv"] = v.pv
 	}

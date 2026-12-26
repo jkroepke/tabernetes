@@ -215,7 +215,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		c.done = c.done && c.kind == ctrRegular
 		c.index = v.next
 		v.next++
-		c.pull = newPull(c)
+		c.pull = c.newPull()
 		c.vmImage, c.status.Image, c.late = c.spec.Image, c.spec.Image, false
 		var env []string
 		if !pending {
@@ -241,6 +241,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 			}
 		}
 	}
+	imageVols := tp.newImageVols()
 	tp.mu.Unlock()
 	opts := map[string]any{
 		"hostname":  tp.sandboxHostname(),
@@ -254,6 +255,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		// df shows it as the size of the root file system (web/src/vmworker.js)
 		"ephemeralStorage": vmSize(tp.spec, corev1.ResourceEphemeralStorage),
 		"containers":       containers,
+		"imageVolumes":     imageVols,
 		"start":            start,
 		// the containers see the processes of each other
 		"sharePID": ptr.Deref(tp.spec.ShareProcessNamespace, false) || tp.spec.HostPID,
@@ -285,7 +287,7 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 		tp.mu.Unlock()
 		for _, c := range ctrs {
 			if c.pull != nil {
-				c.pull.hold(held)
+				c.pull.hold(waitForConfig, held)
 			}
 		}
 	}
@@ -302,7 +304,7 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 			var ce *configError
 			if errors.As(err, &ce) && ce.ctr != nil {
 				if ce.ctr.pull != nil {
-					ce.ctr.pull.hold(true)
+					ce.ctr.pull.hold(waitForConfig, true)
 				}
 				ce.ctr.event(corev1.EventTypeWarning, "Failed", "Error: "+ce.Error())
 				tp.setWaiting(ce.ctr, "CreateContainerConfigError", ce.Error())
@@ -463,7 +465,7 @@ func (tp *tabPod) runVM() {
 	backoff := backoffStart
 	for gen := 1; tp.waitForNames(); gen++ {
 		v := tp.startVM(gen)
-		res, pullCtr, pullErr := tp.drive(v)
+		res, backOff := tp.drive(v)
 		v.stop()
 		tp.mu.Lock()
 		if tp.w == v {
@@ -480,24 +482,40 @@ func (tp *tabPod) runVM() {
 			backoff = backoffStart
 			continue
 		}
-		select {
-		case <-tp.ctx.Done():
-			return
-		case <-tp.changed: // another image: no reason to wait
+		if tp.waitRetry(backoff, backOff) {
+			backoff = min(backoff*2, backoffMax)
+		} else {
 			backoff = backoffStart
-			continue
-		case <-time.After(backoff):
 		}
-		if pullCtr != nil {
-			tp.pullBackOff(pullCtr, pullErr)
+	}
+}
+
+// waitRetry waits for d, and with backOff tells the state of the wait after a
+// failed pull. It returns false if the pod has another image: no reason to wait.
+func (tp *tabPod) waitRetry(d time.Duration, backOff func()) bool {
+	if backOff != nil {
+		first := failedPullFor(d)
+		if !tp.waitRetry(first, nil) {
+			return false
 		}
-		backoff = min(backoff*2, backoffMax)
+		if tp.ctx.Err() == nil {
+			backOff()
+		}
+		d -= first
+	}
+	select {
+	case <-tp.ctx.Done():
+		return true
+	case <-tp.changed:
+		return false
+	case <-time.After(d):
+		return true
 	}
 }
 
 // drive runs the containers of the pod in the VM v until the pod ends or
-// the VM fails.
-func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
+// the VM fails. After a failed pull, backOff tells the state of the wait.
+func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 	var inits []*tabCtr
 	for _, c := range tp.ctrs {
 		if c.kind == ctrInit {
@@ -542,7 +560,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 	for {
 		select {
 		case <-tp.ctx.Done():
-			return driveDone, nil, nil
+			return driveDone, nil
 		case <-tp.notify:
 		}
 		for _, e := range tp.drain() {
@@ -559,18 +577,22 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 			switch e.kind {
 			case "image":
 				if !tp.imageChanged(v, c) {
-					return driveAgain, nil, nil
+					return driveAgain, nil
 				}
 			case "resize":
 				if tp.actuate(v) {
-					return driveAgain, nil, nil
+					return driveAgain, nil
 				}
 			case "pulling":
-				if c != nil && c.pull != nil {
+				if vol := tp.imageVolAt(e.i); vol != nil {
+					vol.pull.fetching()
+				} else if c != nil && c.pull != nil {
 					c.pull.fetching()
 				}
 			case "pulled":
-				if c != nil && c.pull != nil {
+				if vol := tp.imageVolAt(e.i); vol != nil {
+					tp.imageVolPulled(vol, e.size)
+				} else if c != nil && c.pull != nil {
 					v.ids[e.i] = e.imageID
 					tp.mu.Lock()
 					c.imageStop, c.imageUser = parseSignal(e.msg), &e.user
@@ -608,7 +630,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				resized := tp.resizing.progress != nil
 				tp.mu.Unlock()
 				if resized && tp.actuate(v) {
-					return driveAgain, nil, nil
+					return driveAgain, nil
 				}
 				if !c.hasPostStart() {
 					up(c)
@@ -681,7 +703,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					if again.ended(tp, v) {
 						again, next = nil, 0
 						if other {
-							return driveAgain, nil, nil
+							return driveAgain, nil
 						}
 						if len(inits) > 0 {
 							tp.startCtr(v, inits[0])
@@ -701,11 +723,11 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					tp.phase = corev1.PodFailed
 					tp.mu.Unlock()
 					tp.update()
-					return driveDone, nil, nil
+					return driveDone, nil
 				case other && !done:
 					// the pod goes on with its new memory
 					if idle {
-						return driveAgain, nil, nil
+						return driveAgain, nil
 					}
 					continue
 				case c.kind == ctrInit && !c.sidecar && e.code == 0:
@@ -717,7 +739,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					tp.restartLater(v, c, ran)
 				} else if c.kind == ctrRegular && done {
 					if !tp.sidecarsUp() {
-						return driveDone, nil, nil
+						return driveDone, nil
 					}
 					go func() {
 						tp.shutdown(podGrace(tp.pod))
@@ -725,7 +747,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					}()
 				}
 			case "down":
-				return driveDone, nil, nil
+				return driveDone, nil
 			case "restart":
 				tp.mu.Lock()
 				ok := !c.done && !c.pending && !c.held && !c.up && tp.down == nil && c.run == e.run
@@ -739,19 +761,23 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				tp.mu.Lock()
 				c.index, c.vmImage = v.next, c.spec.Image
 				v.next++
-				c.pull = newPull(c)
+				c.pull = c.newPull()
 				tp.newRun(c)
 				c.pending = true
 				tp.mu.Unlock()
 				tp.addToVM(v, c)
 			case "error":
-				if e.pull && c == nil {
-					break // of an image that changed meanwhile
-				}
 				if e.pull {
 					err := errors.New(e.msg)
 					if e.never {
 						err = errNeverPull{err}
+					}
+					if vol := tp.imageVolAt(e.i); vol != nil {
+						tp.imageVolFailed(vol, err)
+						return driveRetry, func() { tp.imageVolBackOff(vol, err) }
+					}
+					if c == nil {
+						break // of an image that changed meanwhile
 					}
 					tp.pullFailed(c, err)
 					switch {
@@ -759,7 +785,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					case c.late:
 						tp.addLater(v, c, err)
 					default:
-						return driveRetry, c, err
+						return driveRetry, func() { tp.pullBackOff(c, err) }
 					}
 					break
 				}
@@ -782,9 +808,9 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					tp.setTerminated(c, 128, "Error", e.msg, restart)
 				}
 				if !retry {
-					return driveDone, nil, nil
+					return driveDone, nil
 				}
-				return driveRetry, nil, nil
+				return driveRetry, nil
 			}
 		}
 	}

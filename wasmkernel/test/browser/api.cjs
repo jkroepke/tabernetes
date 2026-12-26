@@ -131,11 +131,11 @@ const checks = {
   },
   async "volumes and files of a container"() {
     const m = await t.boot();
-    await m.configure({ hostname: "box", volumes: { shared: {}, conf: { files: { "a/b": "text", "run.sh": { data: "echo ran", mode: 0o755 }, l: { symlink: "a/b" } } }, ram: { tmpfs: true, size: 65536 } } });
-    const mounts = [{ volume: "shared", path: "/shared" }, { volume: "conf", path: "/conf", readOnly: true }, { volume: "ram", path: "/ram" }, { volume: "conf", subPath: "a", path: "/sub" }];
-    const a = await t.sh(m, "hostname; cat /conf/l /sub/b; /conf/run.sh; echo x 2> /dev/null > /conf/new || echo read-only; df -k /ram | tail -1; echo hi > /shared/f", { mounts });
+    await m.configure({ hostname: "box", volumes: { shared: {}, conf: { files: { "a/b": "text", "run.sh": { data: "echo ran", mode: 0o755 }, l: { symlink: "a/b" } } }, ram: { tmpfs: true, size: 65536 }, box: { image: t.busybox } } });
+    const mounts = [{ volume: "shared", path: "/shared" }, { volume: "conf", path: "/conf", readOnly: true }, { volume: "ram", path: "/ram" }, { volume: "conf", subPath: "a", path: "/sub" }, { volume: "box", path: "/box", readOnly: true }];
+    const a = await t.sh(m, "hostname; cat /conf/l /sub/b; /conf/run.sh; echo x 2> /dev/null > /conf/new || echo read-only; df -k /ram | tail -1; cmp /bin/busybox /box/bin/busybox && echo same; echo hi > /shared/f", { mounts });
     const out = await a.process.stdout.text();
-    t.ok(/^box\ntexttextran\nread-only\ntmpfs +64 /.test(out), JSON.stringify(out));
+    t.ok(/^box\ntexttextran\nread-only\ntmpfs +64 .*\nsame\n$/.test(out), JSON.stringify(out));
     // a container that comes later sees the same volume
     const b = await t.sh(m, "cat /shared/f", { mounts });
     t.ok(await b.process.stdout.text() === "hi\n", "the second container");

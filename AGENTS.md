@@ -137,6 +137,15 @@ that name.
   its files, under the name of the PersistentVolume: `sweep` deletes what has
   none. `/proc`, `/sys` and `/dev` are a symlink in the volume, which init
   follows before it goes into the root of the container.
+- **Image volumes** (`imagevol.go`, 2026-12-26): the page pulls them beside the
+  images of the containers (`imageVolumes` of the start message, with an index
+  from -2 down), and the machine mounts their layers like the root of a
+  container (`image` of a volume in `wasmkernel/api`). As upstream, the events
+  of the pull are the ones of the pod, a container that mounts the volume tells
+  `ErrImagePull`, and no container is created before the volumes are there
+  (`imagePull.hold`). An image that is not an index may be of any platform
+  (`anyPlatform`): the example of the Kubernetes documentation is one for
+  amd64, which CRI-O takes on arm64 and containerd does not.
 - **The image of a pod can change** (`reimage.go`, 2026-12-26): `kubectl set
   image pod/web web=nginx` is what people do after a typo. The VM goes on and
   gets the image as one more container, as for `kubectl debug`; only a pod that
@@ -219,10 +228,12 @@ that name.
   `/.tabernetes/v/<name>` in the layout of the kubelet's AtomicWriter
   (`..<stamp>`, `..data`, one link per key); init binds them in. The
   console (`/dev/hvc0`) is the log of the first container, the others go base64
-  over `/dev/hvc1`, so kernel messages stay in the first log. ConfigMaps,
+  over `/dev/hvc1`, so kernel messages stay in the first log. init takes the output
+  processing off the console: until 2026-12-26 each line of the first log
+  ended with `\r\n`, and `kubectl logs ... | grep 'x$'` found nothing. ConfigMaps,
   Secrets and the token are read while the images pull (`resolveConfig`,
   the worker waits for the `config` message). kubectl debug adds two mounts
-  to the running kernel (`add` in `vmworker.js`). Not there: hostPath.
+  to the running kernel (`add` in `vmworker.js`).
 - **Files of ConfigMaps in running pods** (`volumes.go`, 2026-12-25): the
   kubelet looks at every pod about once a minute, here an informer says when
   something changed (its objects are dropped down to the names; it starts
@@ -244,7 +255,7 @@ that name.
   for its pull. The variables of the Services need a list of the Services, a
   request that runs while the kernel boots and the image comes; the informer
   answers it once the cluster network runs. Still without effect: seccomp,
-  AppArmor, SELinux, `imagePullSecrets`, hostPath.
+  AppArmor, SELinux, `imagePullSecrets`.
 - **What a container finds in its mounts** (`nodeFiles`, `nestedDirs` in
   `podconfig.go`, 2026-12-25): `/etc/hosts`, `/etc/hostname` and
   `/etc/resolv.conf` are bind mounts that the containers of a pod share, from

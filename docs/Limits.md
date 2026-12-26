@@ -11,7 +11,7 @@
   Of the resources only the limits count: the memory and ephemeral storage of
   the VM. Its volumes are ConfigMap, Secret, downwardAPI, projected, emptyDir,
   ephemeral, PersistentVolumeClaim (of the StorageClass `standard`, or a
-  PersistentVolume with a `hostPath`) and
+  PersistentVolume with a `hostPath`), [images](Pods#images-as-volumes) and
   [`hostPath`](Pods#the-node-of-a-tab) with little in it. A pod that asks
   for another volume gets an `Unsupported` warning event and starts without it.
   `kubectl logs --previous` keeps the last run of each container.

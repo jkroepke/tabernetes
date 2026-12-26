@@ -42,7 +42,7 @@ func volDir(name string) string { return "/.tabernetes/v/" + name }
 func supportedVolume(v corev1.Volume) bool {
 	s := v.VolumeSource
 	return s.ConfigMap != nil || s.Secret != nil || s.DownwardAPI != nil || s.Projected != nil || s.EmptyDir != nil || s.PersistentVolumeClaim != nil ||
-		s.Ephemeral != nil || s.HostPath != nil
+		s.Ephemeral != nil || s.HostPath != nil || s.Image != nil
 }
 
 // unsupportedVolumes lists what the tab node does not have.
@@ -70,6 +70,7 @@ type vmVolume struct {
 	sizeLimit int64
 	fsGroup   *int64
 	host      *hostEntry // a hostPath (hostpath.go)
+	image     bool       // an image volume (imagevol.go)
 }
 
 type vmFile struct {
@@ -550,8 +551,8 @@ func (tp *tabPod) vmMounts(c *tabCtr, env []string) []any {
 		if sub != "" {
 			src = path.Join(src, path.Clean("/"+sub))
 		}
-		// configMap, secret, downwardAPI and projected volumes are read-only
-		ro := m.ReadOnly || v.ConfigMap != nil || v.Secret != nil || v.DownwardAPI != nil || v.Projected != nil || v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ReadOnly
+		// configMap, secret, downwardAPI, projected and image volumes are read-only
+		ro := m.ReadOnly || v.Image != nil || v.ConfigMap != nil || v.Secret != nil || v.DownwardAPI != nil || v.Projected != nil || v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ReadOnly
 		out = append(out, map[string]any{"src": src, "dst": m.MountPath, "ro": ro})
 	}
 	return out
@@ -574,6 +575,8 @@ func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error)
 	case s.HostPath != nil: // the kubelet leaves the owner of the files alone
 		host, err := tp.hostPath(ctx, s.HostPath)
 		return vmVolume{host: host}, err
+	case s.Image != nil:
+		return vmVolume{image: true}, nil
 	case s.EmptyDir != nil:
 		vol := vmVolume{medium: string(s.EmptyDir.Medium), fsGroup: fsGroup}
 		if s.EmptyDir.SizeLimit != nil {

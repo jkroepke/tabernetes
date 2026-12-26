@@ -53,6 +53,7 @@ check("pull and run nginx", async () => {
 
 check("logs", async () => {
   await until("kubectl logs web", (r) => r.out.includes("ready for start up"), 20000);
+  assert(!(await ok("kubectl logs web")).includes("\r"), "a carriage return in the log");
 });
 
 check("exec", async () => {
@@ -995,6 +996,46 @@ spec:
   assert((await sh("kubectl exec share -c a -- sh -c 'echo only-a > /tmp/x; ls /share'")).code === 0, "write in a");
   assert((await sh("kubectl exec share -c b -- cat /tmp/x")).code !== 0, "the root of a is not the root of b");
   await gone("share");
+});
+
+check("image volumes", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: imagevol}
+spec:
+  containers:
+  - name: a
+    image: busybox
+    command: [sleep, "3600"]
+    volumeMounts:
+    - {name: web, mountPath: /web}
+    - {name: web, mountPath: /html, subPath: usr/share/nginx/html}
+    - {name: data, mountPath: /data}
+  volumes:
+  - {name: web, image: {reference: nginx}}
+  - {name: data, image: {reference: test/only-386}} # no program of it runs
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: imagevol-missing}
+spec:
+  containers:
+  - {name: a, image: busybox, command: [sleep, "3600"], volumeMounts: [{name: web, mountPath: /web}]}
+  volumes: [{name: web, image: {reference: test/missing}}]
+`);
+  await ready("imagevol", 120000);
+  const exec = (c) => sh(`kubectl exec imagevol -- sh -c '${c}'`);
+  let r = await exec("grep -c worker_processes /web/etc/nginx/nginx.conf; grep -o Welcome.*nginx! /html/index.html | head -1; ls -A /data | wc -l");
+  assert(r.out === "1\nWelcome to nginx!\n0\n", r.out);
+  r = await exec("touch /web/etc/x; touch /data/x");
+  assert(r.out.match(/Read-only file system/g)?.length === 2, r.out);
+  const events = (pod, path) => ok(`kubectl get events --field-selector involvedObject.name=${pod} -o jsonpath='{range .items[?(@.involvedObject.fieldPath${path})]}{.message}{"\\n"}{end}'`);
+  assert(/^(Successfully pulled image|Container image) "nginx"/m.test(await sh("kubectl describe pod imagevol").then((x) => x.out.replace(/^.*kubelet +/gm, ""))), "the event of the pull");
+  await until("kubectl get pod imagevol-missing --no-headers", (x) => /ImagePullBackOff/.test(x.out), 40000);
+  const failed = await events("imagevol-missing", '=="spec.containers{a}"');
+  assert(failed.includes("Error: ErrImagePull") && failed.includes("Error: ImagePullBackOff") && !failed.includes("Created"), failed);
+  await gone("imagevol", "imagevol-missing");
 });
 
 check("a file larger than the memory of the pod", async () => {

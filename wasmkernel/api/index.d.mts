@@ -83,6 +83,8 @@ export type VolumeSpec = { group?: number } & (
   | { files?: Record<string, FileSpec> }
   /** size: bytes */
   | { tmpfs: true; size?: number }
+  /** The files of an image. The containers must mount it read-only. */
+  | { image: Image }
   /** Kept by a store of the worker (ServeOptions.volumes); name: its name there. */
   | { store: string; name?: string });
 

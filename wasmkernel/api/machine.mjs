@@ -87,6 +87,9 @@ const capabilityBits = (names) => names?.reduce((bits, name) => {
   return Math.floor(bits / 2 ** i) % 2 ? bits : bits + 2 ** i;
 }, 0);
 
+// The layers of an image as tabfs mounts them: the highest one first.
+const tabfsLayers = (image) => image.layers.map((l) => ({ size: l.index.size, into: l.index.into, blob: l.blob })).reverse();
+
 const envList = (env) => (Array.isArray(env) ? env : Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`));
 
 // What runs in a container: its options over the config of the image, as Docker and the kubelet
@@ -353,8 +356,7 @@ export class Machine {
     for (const [path, f] of Object.entries(own)) files.set(path.replace(/^\/+/, ""), fileEntry(f));
     // made when the image has none; else the image says what they are
     for (const d of ["dev", "proc", "sys", "tmp"]) if (!files.has(d)) files.set(d, dir(d === "tmp" ? 0o1777 : 0o755, { implicit: true }));
-    const layers = c.options.image.layers.map((l) => ({ size: l.index.size, into: l.index.into, blob: l.blob }));
-    return [filesIndex(files, storage), ...layers.reverse()];
+    return [filesIndex(files, storage), ...tabfsLayers(c.options.image)];
   }
 
   // Puts the volumes into .tabernetes/v/<name>, from where init binds them into the containers.
@@ -364,6 +366,12 @@ export class Machine {
     for (const [name, v] of this.volumes) {
       const path = `${VOLUMES}/${name}`;
       const { group } = v;
+      if (v.image) { // like the root of a container, but nothing of the machine is in it
+        conf.fs.push({ path: "/" + path, options: `index=${this.mounts.length}` });
+        this.mounts.push([filesIndex(new Map(), this.settings.storage), ...tabfsLayers(v.image)]);
+        files.set(path, dir(0o755));
+        continue;
+      }
       if (v.opened) {
         if (!this.vm.imports.has("tabfs_put")) throw new Error("this kernel cannot keep a volume in a store (it needs v7.4.0-tabernetes-wasm.5)");
         const id = this.mounts.length;

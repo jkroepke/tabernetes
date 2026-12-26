@@ -269,7 +269,7 @@ around them. Nothing is measured while nobody asks.
 ## Volumes
 
 The volumes (ConfigMap, Secret, downward API, projected with the token of the
-service account, emptyDir, ephemeral, PersistentVolumeClaim, hostPath) are files in
+service account, emptyDir, ephemeral, PersistentVolumeClaim, hostPath, image) are files in
 `/.tabernetes/v/<name>`, laid out like the kubelet writes them, and init binds
 them into the containers. A pod that asks for another volume gets an
 `Unsupported` warning event and starts without it.
@@ -285,6 +285,28 @@ kubelet:
 kubectl create configmap demo --from-literal=greeting=hello
 kubectl patch configmap demo -p '{"data":{"greeting":"hi"}}'
 ```
+
+### Images as volumes
+
+A volume with an `image` holds the files of that image, read-only
+(`k8s/tabernetes/imagevol.go`), so data can come from a registry without a copy
+in the image of the program:
+
+```yaml
+spec:
+  containers:
+  - name: web
+    image: busybox
+    command: [httpd, -f, -h, /site]
+    volumeMounts:
+    - {name: site, mountPath: /site, subPath: usr/share/nginx/html}
+  volumes:
+  - name: site
+    image: {reference: nginx}
+```
+
+The tab pulls it like the image of a container, and the containers wait for it.
+No program of it runs, so an image for one platform may be of any platform.
 
 ### PersistentVolumeClaims
 

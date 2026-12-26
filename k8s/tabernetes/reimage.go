@@ -53,6 +53,7 @@ func (tp *tabPod) waitForNames() bool {
 		for _, c := range tp.ctrs {
 			invalid = c.kind != ctrEphemeral && tp.invalidImage(c) || invalid
 		}
+		invalid = tp.invalidImageVol() || invalid
 		if !invalid {
 			return tp.ctx.Err() == nil
 		}
@@ -130,7 +131,7 @@ func (tp *tabPod) addImage(v *vmPod, c *tabCtr) {
 	tp.mu.Lock()
 	c.index = v.next
 	v.next++
-	c.pull = newPull(c)
+	c.pull = c.newPull()
 	c.vmImage, c.status.Image = c.spec.Image, c.spec.Image
 	c.late, c.held, c.imageUser, c.backoff = true, true, nil, 0
 	tp.mu.Unlock()
@@ -171,16 +172,21 @@ func (tp *tabPod) addLater(v *vmPod, c *tabCtr, pullErr error) {
 	c.vmImage, c.held = "", false // it is not in the VM
 	index := c.index
 	tp.mu.Unlock()
-	time.AfterFunc(d, func() {
+	waits := func() bool { // else it has another image meanwhile
 		tp.mu.Lock()
-		same := c.index == index
-		tp.mu.Unlock()
-		if !same || tp.ctx.Err() != nil {
-			return // it has another image meanwhile
+		defer tp.mu.Unlock()
+		return c.index == index && tp.ctx.Err() == nil
+	}
+	if pullErr != nil {
+		time.AfterFunc(failedPullFor(d), func() {
+			if waits() {
+				tp.pullBackOff(c, pullErr)
+			}
+		})
+	}
+	time.AfterFunc(d, func() {
+		if waits() {
+			tp.post(podEvent{kind: "restart", gen: v.gen, ctr: c, run: c.run, i: -1})
 		}
-		if pullErr != nil {
-			tp.pullBackOff(c, pullErr)
-		}
-		tp.post(podEvent{kind: "restart", gen: v.gen, ctr: c, run: c.run, i: -1})
 	})
 }

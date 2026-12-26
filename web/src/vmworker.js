@@ -58,14 +58,15 @@ class NeverPullError extends Error {}
 // imagePullPolicy of the container: with IfNotPresent and Never, an image
 // that a pull of the same reference left complete is used without asking
 // the registry, as the kubelet does.
-// fetching() is called when something of the image is missing.
-async function pullImage(image, policy, fetching, later) {
+// fetching() is called when something of the image is missing. anyPlatform is
+// for a volume: its files are only data.
+async function pullImage(image, policy, fetching, { later, anyPlatform } = {}) {
   if (policy !== "Always") {
-    const img = await images.get(image);
+    const img = await images.get(image, { anyPlatform });
     if (img) return img;
     if (policy === "Never") throw new NeverPullError(`Container image "${image}" is not present with pull policy of Never`);
   }
-  return images.pull(image, { onDownload: fetching, later });
+  return images.pull(image, { onDownload: fetching, later, anyPlatform });
 }
 
 // The layers unpack in workers of their own (this script again). The tab
@@ -158,11 +159,12 @@ const hostsFile = (m) => `# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost
 // kubelet does: the data in a directory with a time stamp, ..data links to it,
 // and each entry is a link through ..data. An emptyDir is an empty directory,
 // or a tmpfs (medium Memory). A persistent volume keeps its files in the
-// storage of the browser (volumes.js).
+// storage of the browser (volumes.js). An image volume has the layers of an image.
 const volumeStore = { open: openVolume };
-function volumeSpecs(volumes) {
+function volumeSpecs(volumes, images) {
   const specs = {};
   for (const [name, v] of Object.entries(volumes || {})) {
+    if (v.image) { specs[name] = { image: images[name] }; continue; }
     if (v.pv) { specs[name] = { store: volumeStore, name: v.pv, group: v.fsGroup }; continue; }
     const spec = specs[name] = { group: v.fsGroup };
     if (v.medium === "Memory") Object.assign(spec, { tmpfs: true, size: v.sizeLimit });
@@ -241,19 +243,20 @@ async function pullAll(containers, later) {
   return Promise.all(containers.map(async (c, i) => {
     const t0 = Date.now();
     try {
-      const img = await pullImage(c.image, c.pullPolicy, () => post({ type: "pulling", i: c.index ?? i }), later);
+      const img = await pullImage(c.image, c.pullPolicy, () => post({ type: "pulling", i: c.index ?? i }), { later, anyPlatform: c.anyPlatform });
       post({ type: "pulled", i: c.index ?? i, present: img.present, size: img.size, imageID: img.digest, stopSignal: img.config.StopSignal, user: img.config.User, ms: Date.now() - t0 });
       return img;
     } catch (e) {
       e.container = c.index ?? i;
+      e.image = c.image;
       throw e;
     }
   }));
 }
 
-const pullError = (e, image) => ({
+const pullError = (e) => ({
   type: "error", pull: true, i: e.container, never: e instanceof NeverPullError,
-  message: e instanceof NeverPullError || e instanceof WebtuxError ? e.message : `failed to pull and unpack image "${image}": ${e.message}`,
+  message: e instanceof NeverPullError || e instanceof WebtuxError ? e.message : `failed to pull and unpack image "${e.image}": ${e.message}`,
 });
 
 // openLayers opens the layers of the images for the machine: each takes a few
@@ -291,13 +294,13 @@ async function start(m) {
   warm = null;
   const drop = () => booted.then((v) => v.close(), () => {});
   booted.catch(() => {});
-  const { containers } = m;
+  const { containers } = m, imageVolumes = m.imageVolumes || [];
   let imgs;
   try {
-    imgs = await pullAll(containers, m.node ? lateLayers : undefined);
+    imgs = await pullAll([...containers, ...imageVolumes.map((v) => ({ ...v, anyPlatform: true }))], m.node ? lateLayers : undefined);
   } catch (e) {
     drop();
-    post(pullError(e, containers[e.container]?.image));
+    post(pullError(e));
     return;
   }
   // The layers of this pod are in use now; a new image may need room.
@@ -309,10 +312,16 @@ async function start(m) {
   const cfg = await configReady;
   for (const c of containers) Object.assign(c, cfg.containers?.[c.name]);
 
+  const volumeImages = {};
+  if (imageVolumes.length) {
+    const ready = await opened;
+    imageVolumes.forEach(({ name }, i) => { volumeImages[name] = ready[containers.length + i]; });
+  }
+
   const v = await booted;
   if (m.node) nodeNetwork(v.network, m, imgs[0]);
   else clusterNetwork(v.network, m);
-  const files = {}, volumes = volumeSpecs(cfg.volumes);
+  const files = {}, volumes = volumeSpecs(cfg.volumes, volumeImages);
   if (m.nodeFiles) volumes[".node"] = { files: m.nodeFiles }; // nodeVolume in podconfig.go
   else files["etc/hosts"] = hostsFile(m);
   if (m.resolvConf) files["etc/resolv.conf"] = m.resolvConf;
@@ -356,7 +365,7 @@ async function add(c) {
   try {
     [img] = await pullAll([c]);
   } catch (e) {
-    post(pullError(e, c.image));
+    post(pullError(e));
     return;
   }
   const added = openLayers(img).then((image) => create(image, c, c.index));
