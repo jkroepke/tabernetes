@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"syscall/js"
 	"time"
@@ -179,7 +181,11 @@ func (s *session) api() js.Value {
 		if len(a) > 2 {
 			builtins = a[2]
 		}
-		return promise(func() (any, error) { return s.sh.run(src, out, builtins), nil })
+		var stdin io.Reader = shellStdin
+		if len(a) > 3 && !a[3].IsUndefined() {
+			stdin = bytes.NewReader(bytesOf(a[3]))
+		}
+		return promise(func() (any, error) { return s.sh.run(src, out, builtins, stdin), nil })
 	})
 	// incomplete(src): true while src needs more lines
 	set("incomplete", func(a []js.Value) any { return incomplete(a[0].String()) })

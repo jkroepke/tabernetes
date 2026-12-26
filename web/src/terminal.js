@@ -148,19 +148,20 @@ export async function startTerminal(el, opts) {
   // capture runs a command line outside of the terminal (the API of
   // lib.js): its output goes to write, not to the screen. The session has
   // one shell at a time, so it waits for the command line of the terminal,
-  // and a command line typed meanwhile waits for it (submit).
+  // and a command line typed meanwhile waits for it (submit). write gets the text and
+  // whether it is stderr. stdin is a Uint8Array.
   let busy = false; // a command line of the terminal runs
   const idle = [];
-  const capture = (src, write, fns) => {
+  const capture = (src, write, fns, stdin) => {
     const run = gate.then(async () => {
       while (busy) await new Promise((r) => idle.push(r));
-      const text = new TextDecoder();
-      return session.shell(src, (chunk) => {
+      const text = [new TextDecoder(), new TextDecoder()];
+      return session.shell(src, (chunk, isError) => {
         if (!(chunk instanceof Uint8Array)) return;
         shown += chunk.length;
         session.ack(shown);
-        write?.(text.decode(chunk, { stream: true }));
-      }, fns);
+        write?.(text[isError ? 1 : 0].decode(chunk, { stream: true }), !!isError);
+      }, fns, stdin);
     });
     gate = run.catch(() => {});
     return run;

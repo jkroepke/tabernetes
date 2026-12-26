@@ -17,14 +17,16 @@ const own = (file) => path.join(dir, "node", file);
 const used = {
   undici: "undici.js",
   url: "url.js",
+  "isomorphic-ws": "isomorphic-ws.js",
+  "node:querystring": "querystring.js",
   "node:stream": "stream.js",
   "node:readline": "readline.js",
   "node:timers/promises": "timers.js",
 };
-// what it only loads: kubeconfig files, proxies, certificates, logins, cp and WebSockets
+// what it only loads: kubeconfig files, proxies, certificates, logins and cp
 const unused = [
-  "node:buffer", "node:child_process", "node:fs", "node:http", "node:https", "node:net", "node:path", "node:querystring", "node:tls",
-  "hpagent", "isomorphic-ws", "openid-client", "socks", "socks-proxy-agent", "stream-buffers", "tar-fs",
+  "node:buffer", "node:child_process", "node:fs", "node:http", "node:https", "node:net", "node:path", "node:tls",
+  "hpagent", "openid-client", "socks", "socks-proxy-agent", "stream-buffers", "tar-fs",
 ];
 
 fs.rmSync(dist, { recursive: true, force: true });

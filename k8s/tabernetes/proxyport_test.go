@@ -126,6 +126,63 @@ func TestAPI(t *testing.T) {
 	}
 }
 
+func TestAPISocket(t *testing.T) {
+	up := websocket.Upgrader{Subprotocols: []string{"v5.channel.k8s.io"}}
+	target := testTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/exec" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"pods \"no\" not found","reason":"NotFound","code":404}`)
+			return
+		}
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		c.WriteMessage(websocket.TextMessage, []byte(r.URL.RawQuery+" "+r.Header.Get("Authorization")))
+		var size int // as a server that takes each frame for a message
+		for {
+			_, b, err := c.ReadMessage()
+			if err != nil || len(b) > maxChannelWrite+1 || b[0] != 7 {
+				return
+			}
+			if size += len(b) - 1; size == 100000 {
+				c.WriteMessage(websocket.TextMessage, []byte("all"))
+			}
+		}
+	})
+	podNetOnce.Do(func() {}) // no kubeconfig in the tests
+	oldCfg, oldErr := podNetCfg, podNetErr
+	podNetCfg, podNetErr = &rest.Config{Host: "http://127.0.0.1:" + target, BearerToken: "admin"}, nil
+	t.Cleanup(func() { podNetCfg, podNetErr = oldCfg, oldErr })
+	dial := func(path string, protocols ...any) (func(any), func() js.Value) {
+		return askPortOf(t, apiJS, map[string]any{"type": "socket", "path": path, "protocols": protocols})
+	}
+
+	for token, want := range map[string]string{"": "Bearer admin", bearerProtocol + "b3du": "Bearer own"} {
+		protocols := []any{"v5.channel.k8s.io", "v4.channel.k8s.io"}
+		if token != "" {
+			protocols = append(protocols, token)
+		}
+		send, next := dial("/exec?command=a&command=b", protocols...)
+		if got := next().Get("protocol").String(); got != "v5.channel.k8s.io" {
+			t.Fatal(got)
+		}
+		if got := next().String(); got != "command=a&command=b "+want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+		send(js.Global().Get("Uint8Array").New(100001).Call("fill", 7).Get("buffer"))
+		if got := next().String(); got != "all" {
+			t.Error(got)
+		}
+	}
+	_, next := dial("/no", "v5.channel.k8s.io")
+	if v := next(); !strings.Contains(v.Get("error").String(), `pods "no" not found`) {
+		t.Error(js.Global().Get("JSON").Call("stringify", v))
+	}
+}
+
 func TestServeSocket(t *testing.T) {
 	up := websocket.Upgrader{Subprotocols: []string{"chat"}} // checks the origin
 	target := testTarget(t, func(w http.ResponseWriter, r *http.Request) {

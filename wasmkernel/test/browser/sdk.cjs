@@ -136,12 +136,40 @@ const POD = { apiVersion: "v1", kind: "Pod", metadata: { name: "log" }, spec: { 
     assert(r === "line 1,line 2,line 3", r);
   });
 
+  await check("a WebSocket: exec, and why it does not open", async () => {
+    const r = await page.evaluate(async () => {
+      const { api } = globalThis.cluster;
+      const open = (path) => new Promise((resolve) => {
+        const ws = new api.WebSocket(`${api.server.replace("https", "wss")}${path}`, ["v5.channel.k8s.io"]);
+        ws.binaryType = "arraybuffer";
+        const channels = {};
+        let error;
+        ws.onmessage = ({ data }) => { const b = new Uint8Array(data); channels[b[0]] = (channels[b[0]] ?? "") + new TextDecoder().decode(b.subarray(1)); };
+        ws.onerror = (e) => { error = e.message; };
+        ws.onclose = ({ code }) => resolve({ code, channels, error, protocol: ws.protocol });
+      });
+      const pod = "/api/v1/namespaces/default/pods/ws/exec?stdout=1&stderr=1&command=sh&command=-c&command=echo+out%3Becho+err+%3E%262%3Bexit+3";
+      const no = await open(pod.replace("/ws/", "/no/"));
+      await globalThis.post("/api/v1/namespaces/default/pods", { apiVersion: "v1", kind: "Pod", metadata: { name: "ws" }, spec: { terminationGracePeriodSeconds: 0, containers: [{ name: "c", image: "busybox", command: ["sleep", "1000"] }] } });
+      for (;;) {
+        const { status } = await (await api.fetch("/api/v1/namespaces/default/pods/ws")).json();
+        if (status.containerStatuses?.[0].ready) break;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      const yes = await open(pod);
+      await api.fetch("/api/v1/namespaces/default/pods/ws", { method: "DELETE" });
+      return { no, yes };
+    });
+    assert(r.no.code === 1006 && r.no.error.includes('pods "no" not found'), JSON.stringify(r.no));
+    assert(r.yes.channels[1] === "out\n" && r.yes.channels[2] === "err\n" && r.yes.channels[3].includes("exit code 3") && r.yes.protocol === "v5.channel.k8s.io", JSON.stringify(r.yes));
+  });
+
   // The example. Its assets have other URLs, so it has a cluster of its own.
   const demo = await context.newPage();
   demo.setDefaultTimeout(15000);
   const errors = [];
   demo.on("pageerror", (e) => errors.push(e.message));
-  await demo.goto(`${url}/sdk/`);
+  await demo.goto(`${url}/sdk/?registry=${encodeURIComponent(url)}`);
   const sh = (command) => demo.evaluate(async (c) => { let out = ""; await globalThis.tabernetesTerminal.capture(c, (s) => { out += s; }); return out; }, command);
   const item = (name) => demo.locator("#list li", { hasText: name });
   await check("example: the client lists, creates and deletes", async () => {
@@ -163,6 +191,47 @@ const POD = { apiVersion: "v1", kind: "Pod", metadata: { name: "log" }, spec: { 
     await sh("kubectl delete configmap from-kubectl");
     await item("from-kubectl").waitFor({ state: "detached" });
     assert(!errors.length, errors.join());
+  });
+  await check("example: exec, with output, error and exit code", async () => {
+    await sh("kubectl run web --image=nginx:alpine; kubectl wait --for=condition=Ready pod/web --timeout=60s");
+    await demo.fill("[name=pod]", "web");
+    await demo.fill("[name=command]", "echo hi; exit 3");
+    await demo.click("#run button");
+    await demo.locator("#message", { hasText: "exit code 3" }).waitFor();
+    assert(await demo.locator("#output").textContent() === "hi\n", "the output");
+    await demo.fill("[name=pod]", "none");
+    await demo.click("#run button");
+    await demo.locator("#message", { hasText: 'pods "none" not found' }).waitFor();
+  });
+  await check("example: stdin of exec, attach and port-forward of the client", async () => {
+    const r = await demo.evaluate(async () => {
+      const { config, core, Exec, Attach, PortForward, PassThrough } = globalThis.kubernetes;
+      const collect = (until) => {
+        const stream = new PassThrough();
+        let text = "";
+        stream.done = new Promise((resolve) => { stream.on("data", (b) => { text += b; if (until && text.includes(until)) resolve(text); }); stream.on("end", () => resolve(text)); });
+        return stream;
+      };
+      const out = collect(), input = new PassThrough();
+      const status = new Promise((resolve) => { void new Exec(config).exec("default", "web", undefined, ["md5sum"], out, null, input, false, resolve); });
+      const size = 300000;
+      input.write("a".repeat(size));
+      input.end();
+      const sum = await out.done;
+
+      await core.createNamespacedPod({ namespace: "default", body: { metadata: { name: "echo" }, spec: { terminationGracePeriodSeconds: 0, containers: [{ name: "c", image: "busybox", stdin: true, command: ["sh", "-c", "while read l; do echo got $l; done"] }] } } });
+      while (!(await core.readNamespacedPod({ namespace: "default", name: "echo" })).status.containerStatuses?.[0].ready) await new Promise((r) => setTimeout(r, 200));
+      const echo = collect("got it"), say = new PassThrough();
+      await new Attach(config).attach("default", "echo", "c", echo, null, say, false);
+      say.write("it\n");
+      const attached = await echo.done;
+
+      const web = collect("</html>"), request = new PassThrough();
+      await new PortForward(config).portForward("default", "web", [80], web, null, request);
+      request.write("GET / HTTP/1.0\r\n\r\n");
+      return { sum, status: (await status).status, attached, page: (await web.done).slice(0, 15) };
+    });
+    assert(r.sum.slice(0, 32) === require("node:crypto").createHash("md5").update("a".repeat(300000)).digest("hex") && r.status === "Success" && r.attached === "got it\n" && r.page === "HTTP/1.1 200 OK", JSON.stringify(r));
   });
   await check("a reset ends what still runs", async () => {
     const r = await page.evaluate(async () => {

@@ -1,12 +1,19 @@
 import { createCluster } from "@jkroepke/tabernetes";
-import { CoreV1Api, KubeConfig, makeInformer } from "@kubernetes/client-node";
+import { Attach, CoreV1Api, Exec, KubeConfig, PortForward, makeInformer } from "@kubernetes/client-node";
+import { useWebSocket } from "./node/isomorphic-ws.js";
+import { PassThrough } from "./node/stream.js";
 import { useFetch } from "./node/undici.js";
 
-const cluster = createCluster(document.getElementById("terminal"), { assets: "tabernetes/" });
+const cluster = createCluster(document.getElementById("terminal"), {
+  assets: "tabernetes/",
+  // pods need a registry mirror: ?registry=https://...
+  registry: new URLSearchParams(location.search).get("registry") ?? undefined,
+});
 
-// The client asks our undici.js for fetch, and gets the one of the cluster. That one
-// has the credentials, so the user is empty.
+// The client asks our undici.js for fetch and our isomorphic-ws.js for a WebSocket, and
+// gets the ones of the cluster. They have the credentials, so the user is empty.
 useFetch(cluster.api.fetch);
+useWebSocket(cluster.api.WebSocket);
 const config = new KubeConfig();
 config.loadFromClusterAndUser({ name: "tab", server: cluster.api.server }, { name: "admin" });
 const core = config.makeApiClient(CoreV1Api);
@@ -40,5 +47,23 @@ document.getElementById("create").onsubmit = (e) => {
   const name = new FormData(e.target).get("name");
   core.createNamespacedConfigMap({ namespace, body: { metadata: { name }, data: { from: "the page" } } }).catch(show);
 };
+
+// A command in a pod, like kubectl exec.
+const output = document.getElementById("output");
+document.getElementById("run").onsubmit = (e) => {
+  e.preventDefault();
+  message.textContent = "";
+  output.textContent = "";
+  const form = new FormData(e.target);
+  const text = new TextDecoder();
+  const out = new PassThrough();
+  out.on("data", (chunk) => { output.textContent += text.decode(chunk, { stream: true }); });
+  const done = ({ status, message: why }) => { if (status !== "Success") message.textContent = why; };
+  // no name of a container: the first one of the pod. stdin is null, and stderr goes to out as well.
+  new Exec(config).exec(namespace, form.get("pod"), undefined, ["sh", "-c", form.get("command")], out, out, null, false, done).catch(show);
+};
+
+// for the DevTools console
+globalThis.kubernetes = { config, core, Attach, Exec, PortForward, PassThrough };
 
 await informer.start(); // waits until the cluster runs

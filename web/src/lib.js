@@ -11,8 +11,8 @@ import { joinNodes } from "./join.js";
 import { proxyBuiltins } from "./proxy.js";
 import { proxyHost } from "./proxyhost.js";
 import { framesURL, opener } from "./open.js";
-import { clusterFetch } from "./fetch.js";
-import { API_SERVER, apiFetch } from "./api.js";
+import { clusterFetch, clusterWebSocket } from "./fetch.js";
+import { API_SERVER, apiFetch, apiWebSocket } from "./api.js";
 import { vncBuiltins } from "./vnc.js";
 import { connectCluster } from "./tabs.js";
 import { preload, unsupported } from "./vm.js";
@@ -176,11 +176,15 @@ export function start(element, options, url, size = 0) {
     if (!t.capture) throw new Error("the cluster did not start");
     return t;
   };
-  const exec = async (command) => {
+  const exec = async (command, { stdin } = {}) => {
     const t = await up();
-    let output = "";
-    const exitCode = await t.capture(command, (s) => { output += s; });
-    return { output, exitCode };
+    let output = "", stdout = "", stderr = "";
+    const exitCode = await t.capture(command, (s, isError) => {
+      output += s;
+      if (isError) stderr += s;
+      else stdout += s;
+    }, undefined, typeof stdin === "string" ? new TextEncoder().encode(stdin) : stdin);
+    return { output, stdout, stderr, exitCode };
   };
   return {
     ready: ready.then(() => {}),
@@ -188,34 +192,36 @@ export function start(element, options, url, size = 0) {
     get node() { return node; },
     exec,
     kubectl: (...args) => exec(["kubectl", ...args.map(quote)].join(" ")),
-    async apply(manifest) {
-      const text = typeof manifest === "string" ? manifest : JSON.stringify(manifest);
-      // a here-document with a delimiter that is not in the manifest
-      let eof = "EOF";
-      while (text.split("\n").includes(eof)) eof += "_";
-      return exec(`kubectl apply -f - <<'${eof}'\n${text.replace(/\n?$/, "\n")}${eof}`);
-    },
+    apply: (manifest) => exec("kubectl apply -f -", { stdin: typeof manifest === "string" ? manifest : JSON.stringify(manifest) }),
     // get is kubectl get as JSON: a list without a name, the object with
     // one. It throws with the message of kubectl when it fails.
     async get(...args) {
       const r = await exec(["kubectl", "get", ...args.map(quote), "-o", "json"].join(" "));
-      if (r.exitCode) throw Object.assign(new Error(r.output.trim()), r);
-      // warnings of kubectl come before the JSON
-      return JSON.parse(r.output.slice(r.output.search(/^[{[]/m)));
+      if (r.exitCode) throw Object.assign(new Error(r.stderr.trim()), r);
+      return JSON.parse(r.stdout);
     },
     // fetch is the fetch of the browser for an address of the cluster.
     async fetch(input, init) {
       await up();
-      return clusterFetch(globalThis.tabernetes.proxy, input, init);
+      return clusterFetch(globalThis.tabernetes.serve, input, init);
     },
+    // WebSocket is the one of the browser for the same addresses.
+    WebSocket: clusterWebSocket(async () => {
+      await up();
+      return globalThis.tabernetes.serve;
+    }),
     // api is what a Kubernetes client of the page needs: the URL of kube-apiserver
-    // and a fetch for it. It does not wait for the terminal.
+    // and a fetch and a WebSocket for it. They do not wait for the terminal.
     api: Object.freeze({
       server: API_SERVER,
       async fetch(input, init) {
         await up();
         return apiFetch(globalThis.tabernetes.api, input, init);
       },
+      WebSocket: apiWebSocket(async () => {
+        await up();
+        return globalThis.tabernetes.api;
+      }),
     }),
     // open shows an address of the cluster in an iframe, in a sandbox.
     async open(iframe, address, opts) {

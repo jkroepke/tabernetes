@@ -50,7 +50,13 @@ of the terminal (`xterm.css` of the assets) is added to the page, unless
 
 `exec(commandLine)` runs a line of the shell of the terminal (a POSIX
 shell with kubectl and small tools) without showing it and returns its output
-and exit status. It waits for a command line that runs in the terminal.
+and exit status. It waits for a command line that runs in the terminal. `output` is
+what the terminal would show, `stdout` and `stderr` have the two apart, and `stdin` is
+what the commands read:
+
+```js
+const { stdout, stderr } = await cluster.exec("kubectl exec -i web -- sh -c 'cat > /tmp/data'", { stdin: data });
+```
 
 For labs and tutorials: `apply` loads a scenario (YAML, several documents
 too, or an object), `get` checks the state from your code, and `reset`
@@ -71,8 +77,8 @@ command `reboot`, and every tab of the page boots again. It needs the
 ### Your own Kubernetes client
 
 `cluster.api` is for a Kubernetes client in your page. It has the URL of the
-kube-apiserver (`server`) and a `fetch` for it, which adds the login of the admin. The
-answers stream, so a watch works, and an `AbortSignal` ends it:
+kube-apiserver (`server`), and a `fetch` and a `WebSocket` for it, which add the login of
+the admin. The answers stream, so a watch works, and an `AbortSignal` ends it:
 
 ```js
 const { server, fetch } = cluster.api;
@@ -82,22 +88,24 @@ for await (const chunk of res.body) console.log(new TextDecoder().decode(chunk))
 
 Any client that takes its own `fetch` works with it. The official one,
 `@kubernetes/client-node`, takes none and is made for Node.js, but a bundler can put
-`cluster.api.fetch` in the place of the one it uses:
+`cluster.api` in the place of what it uses:
 
 ```js
 import { CoreV1Api, KubeConfig } from "@kubernetes/client-node";
-import { useFetch } from "./node/undici.js"; // from the example
+import { useWebSocket } from "./node/isomorphic-ws.js"; // both from the example
+import { useFetch } from "./node/undici.js";
 
 useFetch(cluster.api.fetch);
+useWebSocket(cluster.api.WebSocket);
 const config = new KubeConfig();
 config.loadFromClusterAndUser({ name: "tab", server: cluster.api.server }, { name: "admin" });
 const { items } = await config.makeApiClient(CoreV1Api).listNamespacedPod({ namespace: "default" });
 ```
 
 The [example](https://github.com/jkroepke/tabernetes/tree/main/web/examples/kubernetes-sdk)
-has the settings for the bundler. The API classes, `Watch`, informers and logs work.
-`Exec`, `Attach`, `PortForward` and `Cp` do not, because they need WebSockets: use
-`cluster.kubectl("exec", ...)`.
+has the settings for the bundler. The API classes, `Watch`, informers, `Log`, `Exec`,
+`Attach` and `PortForward` work. `Cp` does not, because it copies from and to local
+files.
 
 A request does not wait for the terminal, unlike `kubectl`, `get` and `apply`. To see
 the cluster as another user, send the token of a ServiceAccount as `Authorization`.
@@ -114,8 +122,13 @@ const res = await cluster.fetch("http://web.example.com/api", { method: "POST", 
 console.log(res.status, await res.text());
 ```
 
-The body comes as a whole (up to 64 MiB), it does not stream. Certificates are not
-checked.
+The body streams, and an `AbortSignal` ends the request in the cluster. Certificates are
+not checked. `cluster.WebSocket` is the `WebSocket` of the browser for the same addresses:
+
+```js
+const chat = new cluster.WebSocket("ws://web.example.com/chat");
+chat.onmessage = ({ data }) => console.log(data);
+```
 
 `cluster.open` shows a page of the cluster in an iframe, for example for a browser
 tab that you draw yourself. `onNavigate` is for the address bar:

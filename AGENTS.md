@@ -240,12 +240,20 @@ that name.
 - **`cluster.api`** (`web/src/api.js`, `apiJS` in `proxyport.go`, 2026-12-26): Joe wants
   no Kubernetes client in the package, but a way for the page to bring one. It is a
   `fetch` and not a URL, because a URL needs the service worker, which not every
-  page has. Go adds the token of the admin. It is a call of its own (`tabernetes.api`)
+  page has, and which never sees a WebSocket: that is a class (`web/src/socket.js`). Go
+  adds the token of the admin. It is a call of its own (`tabernetes.api`)
   and not a target of `serve`: the scripts of the pods can send any request there
   with the option `frames`, and would be the admin. The official client imports its `fetch`
-  from `undici` and has no option for another one in `KubeConfig` and `Watch`, so the
-  example (`web/examples/kubernetes-sdk`) replaces that module in the bundle. Test:
+  from `undici` and its WebSocket from `isomorphic-ws`, and has no option for others in
+  `KubeConfig` and `Watch`, so the example (`web/examples/kubernetes-sdk`) replaces these
+  modules in the bundle. gorilla sends a long message of a client in several frames, and
+  kube-apiserver (x/net) takes each for a message with a channel: stdin of more than 33 KB
+  in one message lost its rest, so `writeChannel` splits it. Test:
   `wasmkernel/test/browser/sdk.cjs`.
+- **stdout and stderr of `cluster.exec`** (2026-12-26): only for `exec` of the package, not
+  for the terminal, which needs one stream. Go says with each write which one it is
+  (`holdWriter.stderr`), and `bridge.js` keeps the order of both, so `output` is what the
+  terminal would show.
 - **`curl`** (`curl.go`, 2026-12-25) is our own, on `net/http`, with the exit
   codes and messages of cURL: most guides use it. Inside the cluster it does
   TLS in Go, outside `fetch()` does all of it (no `-k`, no `--resolve`, only

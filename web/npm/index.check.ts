@@ -49,6 +49,15 @@ export async function watch(signal: AbortSignal): Promise<ReadableStream<Uint8Ar
   return (await fetch(`${server}/api/v1/pods?watch=1`, { signal })).body;
 }
 
+export async function streams(script: string): Promise<string> {
+  const { stdout, stderr, exitCode } = await cluster.exec("kubectl exec -i web -- sh", { stdin: script });
+  const chat = new cluster.WebSocket("ws://web.example.com/chat", ["chat"]);
+  chat.onmessage = ({ data }) => console.log(data);
+  const exec: WebSocket = new cluster.api.WebSocket("wss://kubernetes.default.svc/api/v1/namespaces/default/pods/web/exec?command=ls&stdout=1", "v5.channel.k8s.io");
+  exec.close();
+  return exitCode ? stderr : stdout;
+}
+
 createCluster(document.body, { assets: "/tabernetes/", frames: "https://apps.example.net/tabernetes/" });
 createCluster(document.body, { node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
 

@@ -126,6 +126,7 @@ func (t *terminal) Write(b []byte) (int, error) {
 type holdWriter struct {
 	t       *terminal
 	capture bool // the output goes to a program (exec of the npm package)
+	stderr  bool // which gets stderr apart
 }
 
 func (h holdWriter) Write(b []byte) (int, error) {
@@ -135,7 +136,12 @@ func (h holdWriter) Write(b []byte) (int, error) {
 		h.t.mu.Unlock()
 		return len(b), nil
 	}
+	w, ok := h.t.out.(jsWriter)
 	h.t.mu.Unlock()
+	if ok && h.stderr {
+		w.stderr = true
+		return w.Write(b)
+	}
 	return h.t.Write(b)
 }
 

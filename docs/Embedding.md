@@ -61,8 +61,11 @@ const cluster = createCluster(document.getElementById("terminal"), {
 });
 await cluster.ready;
 await cluster.apply(yaml);
-const { output, exitCode } = await cluster.kubectl("get", "pods", "-o", "json");
+const { stdout, stderr, exitCode } = await cluster.kubectl("get", "pods", "-o", "json");
+await cluster.exec("kubectl exec -i web -- sh", { stdin: script });
 ```
+
+`output` of a result has stdout and stderr in one, as the terminal shows them.
 
 `cluster.join()` is the command `join` for a page: it returns the `docker run`
 line of a new node (`command`), takes the `accept ...` line of the node
@@ -110,37 +113,45 @@ cluster. The package has no client in it: the page brings its own.
 
 | | What |
 | --- | --- |
-| `cluster.api.server` | the URL that the client gets, `https://kubernetes.default.svc`. Only `cluster.api.fetch` knows it |
+| `cluster.api.server` | the URL that the client gets, `https://kubernetes.default.svc`. Only `cluster.api` knows it |
 | `cluster.api.fetch` | the `fetch` of the browser for this URL |
+| `cluster.api.WebSocket` | the `WebSocket` of the browser for this URL, for exec, attach and port-forward |
 
 The control plane adds the login, so the page gets no token to lose. The user is the
 admin of the terminal. A request with an `Authorization` header is the user of that
-token. All code of the page can use `cluster.api`, like `cluster.exec`. The pages of
+token, and a WebSocket has the protocol `base64url.bearer.authorization.k8s.io.<token>`
+for that. All code of the page can use `cluster.api`, like `cluster.exec`. The pages of
 `cluster.open` cannot.
 
 Answers stream: a watch and the log of a running pod arrive line by line, and an
-`AbortSignal` ends the request in the cluster too. `cluster.fetch` returns the body as
-a whole, and has no login for the kube-apiserver.
+`AbortSignal` ends the request in the cluster too. `cluster.fetch` streams the same way,
+but has no login for the kube-apiserver.
 
 The official client for JavaScript,
 [`@kubernetes/client-node`](https://github.com/kubernetes-client/javascript), is made for
 Node.js. The example
 [`web/examples/kubernetes-sdk`](https://github.com/jkroepke/tabernetes/tree/main/web/examples/kubernetes-sdk)
-bundles it with esbuild. It is about 130 KB after gzip.
+bundles it with esbuild. It is about 140 KB after gzip.
 
 | Of the client | Works |
 | --- | --- |
 | API classes (`CoreV1Api`, ...) | yes |
 | `Watch`, informers | yes |
 | `Log` | yes |
-| `Exec`, `Attach`, `PortForward`, `Cp` | no, they need WebSockets. `cluster.kubectl("exec", ...)` runs a command |
+| `Exec`, `Attach`, `PortForward` | yes |
+| `Cp` | no, it copies from and to local files. `cluster.exec` with `stdin` writes a file in a pod |
+
+A service worker cannot do this for the page: a browser does not ask it about
+WebSockets. So the client has to take the class, and the example puts it in the place of
+the module that the client uses.
 
 ### Requests and pages of the cluster
 
 `cluster.fetch("http://web.example.com/api")` sends a request to an address of
 the cluster and returns a normal `Response`: everything that
 [`proxy`](Terminal#proxy-and-vnc) opens, without a service worker and without
-CORS. `cluster.open(iframe, "http://web.example.com")` shows the page in an iframe,
+CORS. The body streams. `new cluster.WebSocket("ws://web.example.com/chat")` does the
+same for a WebSocket. `cluster.open(iframe, "http://web.example.com")` shows the page in an iframe,
 for a browser tab that the page draws itself; `onNavigate` tells it the address.
 
 The iframe is always in a sandbox. The service worker of `proxy` serves only

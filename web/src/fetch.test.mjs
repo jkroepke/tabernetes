@@ -7,12 +7,15 @@ import { addressOf, parse } from "./proxyhost.js";
 // a cluster that answers from a table, and keeps what it was asked
 function cluster(answers) {
   const seen = [];
-  const proxy = async (target, method, path, headers, body) => {
+  const serve = ({ target, method, path, headers, body }, port) => {
     seen.push({ at: `${method} ${target}${path}`, headers: Object.fromEntries(headers), body: body && new TextDecoder().decode(body) });
     const [status, h = {}, text = ""] = answers[target + path] ?? [404];
-    return { status, statusText: "", headers: Object.entries(h), body: new TextEncoder().encode(text) };
+    port.postMessage({ status, statusText: "", headers: Object.entries(h), stream: true });
+    if (text) port.postMessage(new TextEncoder().encode(text));
+    port.postMessage(null);
+    port.close();
   };
-  return { seen, fetch: (...a) => clusterFetch(proxy, ...a) };
+  return { seen, fetch: (...a) => clusterFetch(serve, ...a) };
 }
 
 test("the answer is the one of fetch", async () => {
@@ -52,12 +55,15 @@ test("errors", async () => {
   const c = cluster({});
   for (const bad of ["/api", "web", "ftp://a/", "http://[::1]/"]) await assert.rejects(c.fetch(bad), TypeError, bad);
   assert.equal(c.seen.length, 0);
-  await assert.rejects(clusterFetch(async () => { throw new Error("no Ingress"); }, "http://a.test/"), { name: "TypeError", message: "fetch http://a.test/: no Ingress" });
-  const never = () => new Promise(() => {});
+  await assert.rejects(clusterFetch((_, port) => { port.postMessage({ error: "no Ingress" }); }, "http://a.test/"), { name: "TypeError", message: "fetch http://a.test/: no Ingress" });
+  const ended = [];
+  const never = (_, port) => { port.onmessage = ({ data }) => { ended.push(data); port.close(); }; };
   const control = new AbortController();
   setTimeout(() => control.abort(), 10);
   await assert.rejects(clusterFetch(never, "http://a.test/", { signal: control.signal }), { name: "AbortError" });
   await assert.rejects(clusterFetch(never, "http://a.test/", { signal: AbortSignal.abort() }), { name: "AbortError" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(ended, [null]); // in the cluster too
 });
 
 test("a target and its address", () => {

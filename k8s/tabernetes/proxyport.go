@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"k8s.io/client-go/rest"
+	clientws "k8s.io/client-go/transport/websocket"
 )
 
 // serveJS backs tabernetes.serve(request, port): it runs a request of the service
@@ -33,11 +35,16 @@ func serveJS(req, port js.Value) {
 }
 
 // apiJS backs tabernetes.api(request, port): a request {method, path, headers,
-// body} to kube-apiserver as the admin of the terminal, for the npm package. It
-// answers like serveJS. It is a call of its own, and not a target of serveJS,
-// because the pages of the pods can make requests there.
+// body} to kube-apiserver as the admin of the terminal, for the npm package, or a
+// WebSocket {type: "socket", path, protocols}. It answers like serveJS. It is a call
+// of its own, and not a target of serveJS, because the pages of the pods can make
+// requests there.
 func apiJS(req, port js.Value) {
 	servePort(port, func(ctx context.Context, p *proxyPort) {
+		if req.Get("type").Equal(js.ValueOf("socket")) {
+			p.apiSocket(ctx, req)
+			return
+		}
 		p.response(apiDo(ctx, req.Get("method").String(), req.Get("path").String(), headerOf(req.Get("headers")), bytesOf(req.Get("body"))))
 	})
 }
@@ -194,6 +201,75 @@ func (p *proxyPort) socket(ctx context.Context, r js.Value) {
 		p.closed(websocket.CloseAbnormalClosure, "", msg)
 		return
 	}
+	p.messages(conn, conn.WriteMessage)
+}
+
+// bearerProtocol is how a browser sends a token to kube-apiserver with a WebSocket,
+// which cannot have headers.
+const bearerProtocol = "base64url.bearer.authorization.k8s.io."
+
+// apiSocket connects a WebSocket of the page to kube-apiserver, as the admin of the
+// terminal or as the user of the token in the protocols. The messages are the ones of
+// socket.
+func (p *proxyPort) apiSocket(ctx context.Context, r js.Value) {
+	conn, err := dialAPI(ctx, r)
+	if err != nil {
+		p.closed(websocket.CloseAbnormalClosure, "", err.Error())
+		return
+	}
+	p.messages(conn, writeChannel(conn))
+}
+
+// maxChannelWrite is what fits into one frame of the client: it sends a longer message
+// in several, and kube-apiserver takes each of them for a message with a channel.
+const maxChannelWrite = 32 << 10
+
+// writeChannel writes a message of the channel protocols of Kubernetes, whose first
+// byte is the channel. A channel is a stream, so a long message may be several.
+func writeChannel(conn *websocket.Conn) func(int, []byte) error {
+	return func(kind int, b []byte) error {
+		for strings.HasSuffix(conn.Subprotocol(), "channel.k8s.io") && len(b) > maxChannelWrite+1 {
+			if err := conn.WriteMessage(kind, b[:maxChannelWrite+1]); err != nil {
+				return err
+			}
+			b[maxChannelWrite] = b[0]
+			b = b[maxChannelWrite:]
+		}
+		return conn.WriteMessage(kind, b)
+	}
+}
+
+func dialAPI(ctx context.Context, r js.Value) (*websocket.Conn, error) {
+	cfg, _, err := podNetClient()
+	if err != nil {
+		return nil, err
+	}
+	rt, holder, err := clientws.RoundTripperFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Host+r.Get("path").String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	var protocols []string
+	for i := range r.Get("protocols").Length() {
+		protocol := r.Get("protocols").Index(i).String()
+		if token, ok := strings.CutPrefix(protocol, bearerProtocol); ok {
+			b, err := base64.RawURLEncoding.DecodeString(token)
+			if err != nil {
+				return nil, fmt.Errorf("the token in the protocols: %w", err)
+			}
+			req.Header.Set("Authorization", "Bearer "+string(b))
+			continue
+		}
+		protocols = append(protocols, protocol)
+	}
+	return clientws.Negotiate(rt, holder, req, protocols...)
+}
+
+// messages passes on what a WebSocket and its page send, until one of them ends.
+func (p *proxyPort) messages(conn *websocket.Conn, write func(int, []byte) error) {
 	defer conn.Close()
 	p.send(map[string]any{"open": true, "protocol": conn.Subprotocol()})
 
@@ -206,7 +282,7 @@ func (p *proxyPort) socket(ctx context.Context, r js.Value) {
 				conn.Close()
 				return
 			case v.Type() == js.TypeString:
-				err = conn.WriteMessage(websocket.TextMessage, []byte(v.String()))
+				err = write(websocket.TextMessage, []byte(v.String()))
 			case v.Get("close").Truthy():
 				b := []byte{}
 				if code := v.Get("code"); code.Type() == js.TypeNumber {
@@ -216,7 +292,7 @@ func (p *proxyPort) socket(ctx context.Context, r js.Value) {
 				// a server that does not answer the close
 				time.AfterFunc(10*time.Second, func() { conn.Close() })
 			default:
-				err = conn.WriteMessage(websocket.BinaryMessage, bytesOf(v))
+				err = write(websocket.BinaryMessage, bytesOf(v))
 			}
 			if err != nil {
 				conn.Close() // ends the loop below

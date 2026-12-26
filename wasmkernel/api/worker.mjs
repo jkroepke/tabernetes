@@ -109,7 +109,7 @@ export function serve(options = {}) {
       const vols = {};
       for (const [name, v] of Object.entries(volumes ?? {})) {
         const store = v.store && options.volumes?.[v.store];
-        if (v.store && !store) throw new Error(`the worker has no volume store ${v.store}`);
+        if (v.store && !store) throw new WebtuxError("invalid-options", `the worker has no volume store ${v.store}`);
         vols[name] = store ? { ...v, store } : v.image ? { image: await openImage(v.image) } : v;
       }
       machine.configure({ hostname, files, storage, sharePID, sysctls, volumes: vols });

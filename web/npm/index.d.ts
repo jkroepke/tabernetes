@@ -125,9 +125,16 @@ export interface ClusterOptions {
   builtins?: Record<string, Builtin>;
 }
 
+export interface ExecOptions {
+  /** What the commands read from stdin. Default: nothing. */
+  stdin?: string | Uint8Array;
+}
+
 export interface ExecResult {
-  /** stdout and stderr of the command line, as the terminal would show them. */
+  /** stdout and stderr of the command line in one, as the terminal would show them. */
   output: string;
+  stdout: string;
+  stderr: string;
   /** The exit status of the command line. */
   exitCode: number;
 }
@@ -141,11 +148,23 @@ export interface KubernetesAPI {
    * `/api/v1/namespaces`. The user is the admin of the terminal, unless the request has
    * an `Authorization` header with another token. The body streams, for a watch or
    * the log of a pod, and an `AbortSignal` ends the request in the cluster. It waits for
-   * `ready`, but not for the terminal. No WebSockets: `exec`, `attach` and
-   * `port-forward` need `Cluster.kubectl`. It needs no `this`, so it can be passed on.
+   * `ready`, but not for the terminal. It needs no `this`, so it can be passed on.
    */
   readonly fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+  /**
+   * The `WebSocket` of the browser for the same URLs, with `wss:` or `https:`: for `exec`,
+   * `attach` and `port-forward`. The user is the admin here too, unless a protocol
+   * `base64url.bearer.authorization.k8s.io.<token>` names another one. The kube-apiserver
+   * needs a protocol, such as `v5.channel.k8s.io`.
+   */
+  readonly WebSocket: ClusterWebSocket;
 }
+
+/**
+ * The class `WebSocket` of the browser, for addresses of the cluster. The `error`
+ * event has a `message`, which says why the connection did not open.
+ */
+export type ClusterWebSocket = typeof WebSocket;
 
 export interface OpenOptions {
   /**
@@ -231,7 +250,7 @@ export interface Cluster {
    * It waits for the command line that runs in the terminal, and one typed
    * meanwhile waits for it.
    */
-  exec(command: string): Promise<ExecResult>;
+  exec(command: string, options?: ExecOptions): Promise<ExecResult>;
   /** kubectl with these arguments, each one word. */
   kubectl(...args: string[]): Promise<ExecResult>;
   /** kubectl apply of YAML or JSON text, or of an object. */
@@ -247,14 +266,19 @@ export interface Cluster {
    * `http://localhost:<port>` of a `kubectl port-forward`. It takes what the
    * `fetch` of the browser takes, and there is no CORS. Certificates are not
    * checked, and cookies are kept for all requests and for `proxy`. The body
-   * comes as a whole, up to 64 MiB. With `redirect: "manual"` it returns the
-   * redirect itself. An `AbortSignal` ends the wait, not the request in the
-   * cluster. Rejects with a TypeError when nothing answers.
+   * streams, and an `AbortSignal` ends the request in the cluster. With
+   * `redirect: "manual"` it returns the redirect itself. Rejects with a
+   * TypeError when nothing answers.
    */
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
   /**
+   * The `WebSocket` of the browser for the addresses of `fetch`, such as
+   * `ws://web.example.com/chat`: `new cluster.WebSocket(url)`.
+   */
+  readonly WebSocket: ClusterWebSocket;
+  /**
    * For a Kubernetes client that the page brings, such as the official
-   * `@kubernetes/client-node`: the URL of the kube-apiserver and a `fetch` for it.
+   * `@kubernetes/client-node`: the URL of the kube-apiserver, and a `fetch` and a `WebSocket` for it.
    */
   readonly api: KubernetesAPI;
   /**

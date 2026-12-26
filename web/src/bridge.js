@@ -45,17 +45,19 @@ export async function serveTab(port, cfg) {
   // bytes until Go gives the event loop back (a microtask), or 64 KiB:
   // "seq 1 1000000" was one message per line, and the tab needed ~0.5 ms
   // for each.
-  let pending = [], size = 0;
+  // e: the bytes are stderr, which Go tells apart for the npm package.
+  let pending = [], size = 0, isError = false;
   const flush = () => {
     if (!size) return;
     const b = new Uint8Array(size);
     let at = 0;
     for (const c of pending) { b.set(c, at); at += c.length; }
     pending = []; size = 0;
-    port.postMessage({ t: "out", s: b }, [b.buffer]);
+    port.postMessage({ t: "out", s: b, e: isError }, [b.buffer]);
   };
-  const out = (s) => {
+  const out = (s, e = false) => {
     if (!(s instanceof Uint8Array)) { flush(); port.postMessage({ t: "out", s }); return; }
+    if (e !== isError) { flush(); isError = e; }
     if (!size) queueMicrotask(flush);
     pending.push(s); size += s.length;
     if (size >= 64 << 10) flush();
@@ -88,7 +90,7 @@ export async function serveTab(port, cfg) {
             port.postMessage({ t: "bi", id, name, args: [...args], stdin: ctx.stdin, dir: ctx.dir });
           });
         }
-        session.shell(d.src, out, builtins).then((v) => ret(d.seq, v), (e) => fail(d.seq, e));
+        session.shell(d.src, out, builtins, d.stdin).then((v) => ret(d.seq, v), (e) => fail(d.seq, e));
         break;
       }
       case "biw": builtinCalls.get(d.id)?.write(d.s); break;
@@ -167,7 +169,7 @@ export function tabSession(port, { status }) {
   let builtins = {}; // of the command line that runs
   let write = () => {};
   const workers = new Set(); // of the pods of this tab, started for the worker
-  const requests = new Set(); // to kube-apiserver, that still run
+  const requests = new Set(); // of fetch and WebSocket, that still run
   let stopped = false;
   const call = (m, a, extra = {}, transfer = []) => new Promise((resolve, reject) => {
     calls.set(++seq, { resolve, reject });
@@ -185,7 +187,7 @@ export function tabSession(port, { status }) {
         if (c) "e" in d ? c.reject(new Error(d.e)) : c.resolve(d.v);
         break;
       }
-      case "out": write(d.s); break;
+      case "out": write(d.s, d.e); break;
       case "status": status(d.s); break;
       case "bi": {
         const fn = builtins[d.name];
@@ -204,13 +206,21 @@ export function tabSession(port, { status }) {
     }
   };
   const method = (m) => (...a) => call(m, a);
+  // A port does not tell that the worker has ended, so stop calls gone, if there is one.
+  // Returns what forgets it.
+  const request = (t, r, p, gone) => {
+    if (stopped && gone) { queueMicrotask(gone); return undefined; }
+    if (gone) requests.add(gone);
+    port.postMessage({ t, r, p }, [p]);
+    return () => requests.delete(gone);
+  };
   return {
-    shell(src, out, fns = {}) {
+    shell(src, out, fns = {}, stdin = undefined) {
       builtins = fns;
       write = out;
       return new Promise((resolve, reject) => {
         calls.set(++seq, { resolve, reject });
-        port.postMessage({ t: "shell", seq, src, names: Object.keys(fns) });
+        port.postMessage({ t: "shell", seq, src, names: Object.keys(fns), stdin });
       });
     },
     incomplete: method("incomplete"),
@@ -233,16 +243,10 @@ export function tabSession(port, { status }) {
       requests.clear();
     },
     proxy: (...a) => call("proxy", a),
-    // a request of the proxy command: the worker answers on p itself
-    serve(r, p) { port.postMessage({ t: "serve", r, p }, [p]); },
-    // a request to kube-apiserver (api.js), answered the same way. A port does not
-    // tell that the worker has ended, so stop calls gone.
-    api(r, p, gone) {
-      if (stopped) { queueMicrotask(gone); return undefined; }
-      requests.add(gone);
-      port.postMessage({ t: "api", r, p }, [p]);
-      return () => requests.delete(gone);
-    },
+    // a request of the proxy command or fetch.js: the worker answers on p itself
+    serve: (r, p, gone) => request("serve", r, p, gone),
+    // a request to kube-apiserver (api.js), answered the same way
+    api: (r, p, gone) => request("api", r, p, gone),
     // the files of the shell (files.js): bytes, and the directory of a relative path
     readFile: (dir, path) => call("readFile", [dir, path]),
     writeFile: (dir, path, data) => call("writeFile", [dir, path, data], {}, [data.buffer]),
