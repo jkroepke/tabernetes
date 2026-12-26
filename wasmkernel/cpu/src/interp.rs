@@ -590,6 +590,13 @@ fn dec_ldst(insn: u32) -> Op {
                     return Op::Udf;
                 }
                 return match ldst_kind(size, opc) {
+                    Some(_) if cfg!(feature = "smp") => {
+                        if opc == 0 {
+                            Op::Stlr
+                        } else {
+                            Op::Ldar
+                        }
+                    }
                     Some(k) => op_at(Op::St8N, k),
                     None => Op::Udf,
                 };
@@ -661,6 +668,9 @@ fn dec_ldst(insn: u32) -> Op {
                         return Op::Atomic;
                     }
                     if o3opc == 12 && insn & 0x00c0_0000 == 0x0080_0000 && (insn >> 16) & 31 == 31 {
+                        if cfg!(feature = "smp") {
+                            return Op::Ldar;
+                        }
                         return op_at(Op::Ld8Po, size); // offset 0 below
                     }
                 }
@@ -865,8 +875,19 @@ pub static mut EXCL: u64 = NO_EXCL;
 /// what the exclusive load read: with several CPUs the store is a compare and exchange
 pub static mut EXCL_VAL: [u64; 2] = [0; 2];
 /// DMB and DSB
+/// (DSB, DMB, and ISB, which keeps the loads behind a branch in order)
 pub fn is_barrier(insn: u32) -> bool {
-    insn & 0xffff_f0df == 0xd503_309f
+    insn & 0xffff_f01f == 0xd503_301f && matches!((insn >> 5) & 7, 4..=6)
+}
+
+/// LDAPUR, STLUR: with several CPUs they are an Ldar and a Stlr with an offset and, for a load, a
+/// sign: 0 none, 1 to 64 bits, 2 to 32 bits
+pub fn rcpc2(insn: u32) -> Option<(i64, u32)> {
+    if cfg!(feature = "smp") && insn & 0x3f00_0000 == 0x1900_0000 {
+        Some((((insn << 11) as i32 >> 23) as i64, ((insn >> 22) & 3).saturating_sub(1)))
+    } else {
+        None
+    }
 }
 
 /// CRC32, then CRC32C. Table k has what a byte does to the sum when k more bytes follow it,
@@ -1709,8 +1730,10 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
             k::LdpswPre => ldp!(Pre, u32, 2, |v| v as i32 as i64 as u64),
             k::Ldxr | k::Ldar => {
                 let size = insn >> 30;
-                let va = xsp!(rn!());
-                if insn & (1 << 23) == 0 {
+                let (off, sign) = rcpc2(insn).unwrap_or((0, 0));
+                let va = xsp!(rn!()).wrapping_add(off as u64);
+                let excl = insn & 0x3f80_0000 == 0x0800_0000;
+                if excl {
                     if va & ((1 << size) - 1) != 0 {
                         out!(H_EVENT, align_fault(va));
                     }
@@ -1720,7 +1743,7 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                 #[cfg(feature = "smp")]
                 let v = crate::smp::load(h, size);
                 #[cfg(feature = "smp")]
-                if insn & (1 << 23) == 0 {
+                if excl {
                     EXCL_VAL[0] = v;
                 }
                 #[cfg(not(feature = "smp"))]
@@ -1730,12 +1753,18 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                     2 => (h as *const u32).read_unaligned() as u64,
                     _ => (h as *const u64).read_unaligned(),
                 };
+                let sx = 64 - (8 << size);
+                let v = match sign {
+                    0 => v,
+                    1 => ((v << sx) as i64 >> sx) as u64,
+                    _ => ((v << sx) as i64 >> sx) as u32 as u64,
+                };
                 wz(xp, rd!(), v);
             }
             k::Stxr | k::Stlr => {
                 let size = insn >> 30;
-                let va = xsp!(rn!());
-                let excl = insn & (1 << 23) == 0;
+                let va = xsp!(rn!()).wrapping_add(rcpc2(insn).map_or(0, |r| r.0) as u64);
+                let excl = insn & 0x3f80_0000 == 0x0800_0000;
                 if !excl || (EXCL ^ va) << 8 == 0 {
                     let v = rz(xp, rd!());
                     let h = wptr!(va, 1u32 << size);
@@ -1776,14 +1805,13 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                 }
                 let h = rptr!(va, 2u32 << size);
                 #[cfg(feature = "smp")]
-                crate::smp::pair_lock();
+                let (a, b) = crate::smp::pair_load(h, size);
+                #[cfg(not(feature = "smp"))]
                 let (a, b) = if size == 2 {
                     (*(h as *const u32) as u64, *((h + 4) as *const u32) as u64)
                 } else {
                     (*(h as *const u64), *((h + 8) as *const u64))
                 };
-                #[cfg(feature = "smp")]
-                crate::smp::pair_unlock();
                 EXCL_VAL = [a, b];
                 EXCL = va;
                 wz(xp, rd!(), a);
@@ -1797,25 +1825,22 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                     let (a, b) = (rz(xp, rd!()), rz(xp, (insn >> 10) & 31));
                     let h = wptr!(va, 2u32 << size);
                     #[cfg(feature = "smp")]
-                    crate::smp::pair_lock();
-                    let same = !cfg!(feature = "smp")
-                        || EXCL_VAL
-                            == if size == 2 {
-                                [*(h as *const u32) as u64, *((h + 4) as *const u32) as u64]
-                            } else {
-                                [*(h as *const u64), *((h + 8) as *const u64)]
-                            };
-                    if !same {
-                    } else if size == 2 {
-                        *(h as *mut u32) = a as u32;
-                        *((h + 4) as *mut u32) = b as u32;
-                    } else {
-                        *(h as *mut u64) = a;
-                        *((h + 8) as *mut u64) = b;
-                    }
-                    #[cfg(feature = "smp")]
-                    crate::smp::pair_unlock();
-                    wz(xp, rm!(), !same as u64);
+                    let failed = {
+                        let want = (EXCL_VAL[0], EXCL_VAL[1]);
+                        crate::smp::pair_cas(h, size, want, (a, b)) != want
+                    };
+                    #[cfg(not(feature = "smp"))]
+                    let failed = {
+                        if size == 2 {
+                            *(h as *mut u32) = a as u32;
+                            *((h + 4) as *mut u32) = b as u32;
+                        } else {
+                            *(h as *mut u64) = a;
+                            *((h + 8) as *mut u64) = b;
+                        }
+                        false
+                    };
+                    wz(xp, rm!(), failed as u64);
                 } else {
                     wz(xp, rm!(), 1);
                 }
@@ -1881,7 +1906,13 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                 let (w0, w1) = (rz(xp, rs), rz(xp, rs + 1));
                 let (n0, n1) = (rz(xp, rt), rz(xp, rt + 1));
                 #[cfg(feature = "smp")]
-                crate::smp::pair_lock();
+                {
+                    let half = |v: u64| if size == 2 { v as u32 as u64 } else { v };
+                    let (o0, o1) = crate::smp::pair_cas(h, size, (half(w0), half(w1)), (n0, n1));
+                    wz(xp, rs, o0);
+                    wz(xp, rs + 1, o1);
+                }
+                #[cfg(not(feature = "smp"))]
                 if size == 2 {
                     let (p0, p1) = (h as *mut u32, (h + 4) as *mut u32);
                     let (o0, o1) = (*p0, *p1);
@@ -1901,8 +1932,6 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                     wz(xp, rs, o0);
                     wz(xp, rs + 1, o1);
                 }
-                #[cfg(feature = "smp")]
-                crate::smp::pair_unlock();
             }
             k::Atomic => {
                 let size = insn >> 30;

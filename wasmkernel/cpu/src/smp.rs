@@ -297,11 +297,63 @@ pub unsafe fn cas(h: u32, size: u32, want: u64, new: u64) -> u64 {
     }
 }
 
-/// Wasm has no atomic access of 16 bytes: the pairs exclude each other only.
-pub unsafe fn pair_lock() {
-    let l = AtomicU32::from_ptr((area(0) + 0xff0) as *mut u32);
-    while l.swap(1, SeqCst) != 0 {}
+// Two words of 32 bits (size 2) are one of 64 bits. Wasm has no atomic access of 16 bytes: such
+// pairs exclude each other by a lock, and a store of another CPU to one half does not get lost.
+struct Pair;
+impl Pair {
+    fn lock() -> Pair {
+        // SAFETY: the memory of CPU 0 is always there
+        unsafe { acquire(AtomicU32::from_ptr((area(0) + 0xff0) as *mut u32)) };
+        Pair
+    }
 }
-pub unsafe fn pair_unlock() {
-    AtomicU32::from_ptr((area(0) + 0xff0) as *mut u32).store(0, SeqCst);
+impl Drop for Pair {
+    fn drop(&mut self) {
+        // SAFETY: as above
+        unsafe { AtomicU32::from_ptr((area(0) + 0xff0) as *mut u32).store(0, SeqCst) };
+    }
+}
+fn halves(v: u64) -> (u64, u64) {
+    (v & 0xffff_ffff, v >> 32)
+}
+/// both halves as they were at one time
+unsafe fn both(h: u32) -> (u64, u64) {
+    let mut a = load(h, 3);
+    loop {
+        let b = load(h + 8, 3);
+        let again = load(h, 3);
+        if again == a {
+            return (a, b);
+        }
+        a = again;
+    }
+}
+pub unsafe fn pair_load(h: u32, size: u32) -> (u64, u64) {
+    if size == 2 {
+        return halves(load(h, 3));
+    }
+    let _held = Pair::lock();
+    both(h)
+}
+/// The old values; `new` was stored if they are `want`.
+pub unsafe fn pair_cas(h: u32, size: u32, want: (u64, u64), new: (u64, u64)) -> (u64, u64) {
+    if size == 2 {
+        let word = |p: (u64, u64)| p.0 & 0xffff_ffff | p.1 << 32;
+        return halves(cas(h, 3, word(want), word(new)));
+    }
+    let _held = Pair::lock();
+    loop {
+        let old = both(h);
+        if old != want {
+            return old;
+        }
+        if cas(h, 3, want.0, new.0) != want.0 {
+            continue;
+        }
+        if cas(h + 8, 3, want.1, new.1) == want.1 {
+            return want;
+        }
+        // the other half changed meanwhile: as if this had not begun
+        cas(h, 3, new.0, want.0);
+    }
 }

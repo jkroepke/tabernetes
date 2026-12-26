@@ -974,7 +974,13 @@ impl Jit {
             self.b(0xa7);
             self.c32(0x3fc);
             self.b(0x71);
-            self.mem(0x28, 2, table + (n - 1 - i) * 1024);
+            if cfg!(feature = "smp") {
+                self.own(table);
+                self.b(0x6a);
+                self.mem(0x28, 2, off(table) + (n - 1 - i) * 1024);
+            } else {
+                self.mem(0x28, 2, table + (n - 1 - i) * 1024);
+            }
             if i > 0 {
                 self.b(0x73);
             }
@@ -2788,9 +2794,14 @@ impl Jit {
             }
             Op::Ldxr | Op::Ldar | Op::Stxr | Op::Stlr => {
                 let size = insn >> 30;
-                let excl = insn & (1 << 23) == 0;
+                let excl = insn & 0x3f80_0000 == 0x0800_0000;
                 let excl_at = &raw const crate::interp::EXCL as u32;
+                let (offset, sign) = crate::interp::rcpc2(insn).unwrap_or((0, 0));
                 self.rsp(rn);
+                if offset != 0 {
+                    self.c64(offset as u64);
+                    self.b(0x7c);
+                }
                 self.set(T0);
                 if op == Op::Ldxr || op == Op::Ldar {
                     if excl {
@@ -2827,6 +2838,13 @@ impl Jit {
                             self.mem(0x37, 3, off(val));
                         }
                         self.get(T1);
+                        if sign != 0 {
+                            self.b([0xc2, 0xc3, 0xc4][size as usize]);
+                        }
+                        if sign == 2 {
+                            self.c64(0xffff_ffff);
+                            self.b(0x83);
+                        }
                         self.wz(rd, true);
                         return Done::Next;
                     }
