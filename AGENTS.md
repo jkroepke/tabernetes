@@ -495,17 +495,19 @@ that name.
   "is Ready" and `join --here` waits for that. The images that the node image
   brings are its last layers, and the node starts before the page has them
   (label `io.tabernetes.late-layers`): keep them last in `node/Dockerfile`.
-- **Several CPUs for a real node** (2026-12-26, "Several CPUs" in
-  `wasmkernel/AGENTS.md`): one per core of the computer, at most 4, and 4 GiB. Joe
-  wants the most CPU and memory for arm64 containers and the real kubelet. The
-  pods keep the kernel for one CPU: with several, the first pod of a tab
-  started 25 to 45 % slower. Workers can share memory only in an isolated page,
-  so the node runs in a frame with `Document-Isolation-Policy` that the
-  service worker of `proxy` serves (`web/src/isolated.js`): Chrome and Edge. The policy
-  of the page has to allow the frame (`frame-src 'self'`), and on an Arm
-  computer that is no Mac and has no Windows, the page cannot know whether
-  several CPUs are safe: one CPU there, as in Firefox and Safari. The kernel of
-  the fork, `wasmkernel/smp.mjs`, the emulator and the host code change together.
+- **Several CPUs for a real node, and for pods that ask for them** (2026-12-26,
+  "Several CPUs" in `wasmkernel/AGENTS.md`): a node has one per core of the
+  computer, at most 4, and 4 GiB; a pod has the whole cores of its CPU limit, at
+  most 4 (`podCPUs`). Joe wants the most CPU and memory for arm64 containers and
+  the real kubelet, but no slower first pods. With several CPUs the first pod of a
+  tab started 25 to 45 % slower, so a pod without such a limit keeps the kernel
+  for one. Workers can share memory only in an isolated page, so these machines
+  run in a frame with `Document-Isolation-Policy` that the service worker of
+  `proxy` serves (`web/src/isolated.js`): Chrome and Edge. The policy of the page
+  has to allow the frame (`frame-src 'self'`), and on an Arm computer that is no
+  Mac and has no Windows, the page cannot know whether several CPUs are safe: one
+  CPU there, as in Firefox and Safari. The kernel of the fork,
+  `wasmkernel/smp.mjs`, the emulator and the host code change together.
 - **Paired nodes** (`join --keep`, 2026-11-12): signaling through an ntfy
   relay (`https://ntfy.sh` by default, it sends CORS), sealed with AES-GCM
   and a key per node, so a node on a server needs no open port and comes

@@ -10,7 +10,7 @@
 | `tabernetes.js` | the terminal, an ES module |
 | `unzstd.js`, `cluster.js`, `gpuworker.js`, `vmworker.js` | the workers |
 | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm`, `vm/init` | the kernel of the pods, their CPU and PID 1 |
-| `vm/node/vmlinux.wasm` | the larger kernel of `join --here`, loaded only by it |
+| `vm/node/vmlinux.wasm` | the larger kernel of `join --here` and of pods with several CPU cores, loaded only by them |
 | `xterm.css` | the style of the terminal |
 | `proxy-sw.js` | the service worker of `proxy <port>`, served as `/tabernetes-proxy/sw.js` |
 | `proxy-frame.html`, `proxy-frame.js` | the page for the option `frames` of the npm package, on another origin |
@@ -27,7 +27,7 @@ The page passes their URLs to the terminal as `data-*` attributes of
 | `data-wasm`, `data-size` | `tabernetes.wasm.zst` and the size of the unpacked binary (for the progress) |
 | `data-worker`, `data-cluster`, `data-gpu-worker`, `data-vm-worker` | the workers |
 | `data-vm-kernel`, `data-vm-cpu`, `data-vm-init` | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm` and `vm/init` |
-| `data-vm-node-kernel` | `vm/node/vmlinux.wasm`, the kernel of `join --here` |
+| `data-vm-node-kernel` | `vm/node/vmlinux.wasm`, the kernel of `join --here` and of pods with several CPU cores |
 | `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. A mirror can also be an object, `{"url": "https://...", "parts": "https://..."}`, with an [index service](Registry%20Mirrors) for a faster first pod. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
 | `data-image` | the node image that `join` prints |
 | `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
@@ -40,13 +40,13 @@ With a Content Security Policy, `git clone` in the terminal needs two hosts in
 the `connect-src`: `https://api.github.com` for the list of the files and
 `https://raw.githubusercontent.com` for their content.
 
-`join --here` gets several CPU cores only with `'self'` in the `frame-src` (or
-in the `default-src` without one). The cores share memory, which a browser
-allows only in a cross-origin isolated page. The terminal opens a small frame
-that is one, `/tabernetes-proxy/isolated` of the service worker, so your page
-needs no headers for it. This works in Chrome and Edge. If your page is
-cross-origin isolated itself, no frame is needed. Without either, the node has
-one core.
+`join --here` and pods with a [CPU limit](Pods#the-vm) of 2 or more get several
+CPU cores only with `'self'` in the `frame-src` (or in the `default-src` without
+one). The cores share memory, which a browser allows only in a cross-origin
+isolated page. The terminal opens a small frame that is one,
+`/tabernetes-proxy/isolated` of the service worker, so your page needs no headers
+for it. This works in Chrome and Edge. If your page is cross-origin isolated
+itself, no frame is needed. Without either, they have one core.
 
 To try a local build on the blog, unpack `.build/tabernetes.tar.gz` into
 `assets/tabernetes/` of the blog, copy `proxy-sw.js` to

@@ -22,11 +22,11 @@ import (
 // The resources of a pod can change while it runs: kubectl patch pod web
 // --subresource resize, or the VerticalPodAutoscaler. The requests are for the
 // scheduler, and nothing holds a pod back at its CPU limit in a tab: they
-// change at once. The memory limit is the memory of the VM, which changes
-// while it runs, up to what the VM reserved when it started. More than that
-// takes a new VM: once each container that runs restarts for it
-// (resizePolicy), or after it ended on its own, for example for lack of
-// memory. Conditions, events and messages are the ones of the kubelet
+// change at once, and the VM keeps the CPUs that it has. The memory limit is
+// the memory of the VM, which changes while it runs, up to what the VM reserved
+// when it started. More than that takes a new VM: once each container that runs
+// restarts for it (resizePolicy), or after it ended on its own, for example for
+// lack of memory. Conditions, events and messages are the ones of the kubelet
 // (pkg/kubelet/allocation).
 
 // podResize is the resize of a pod that waits or that is on its way.
@@ -36,7 +36,9 @@ type podResize struct {
 }
 
 // vmSize is the memory of the VM: the limit of the pod, or 0 without any.
-func vmSize(spec *corev1.PodSpec) int64 { return podLimit(spec, corev1.ResourceMemory, (*resource.Quantity).Value) }
+func vmSize(spec *corev1.PodSpec) int64 {
+	return podLimit(spec, corev1.ResourceMemory, (*resource.Quantity).Value)
+}
 
 // podCPUs is how many CPUs the VM gets: as many whole ones as the CPU limit of the
 // pod has. A pod without a limit has one: its kernel and its programs

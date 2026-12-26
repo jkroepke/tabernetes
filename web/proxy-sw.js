@@ -179,7 +179,7 @@ function allow(csp, nonce) {
 
 // inIsolated runs in the isolated frame of a terminal tab (web/src/isolated.js), beside the pages: it starts
 // the workers of machines there. A compiled kernel stays for the next one; the tab cannot give
-// one to the frame.
+// one to the frame. The frame has a lock as long as it lives.
 function inIsolated() {
   const workers = new Map(), kernels = new Map(); // by their number, by their URL
   const { port1: tab, port2 } = new MessageChannel();
@@ -199,7 +199,11 @@ function inIsolated() {
       worker.postMessage({ type: "kernel", error: `${kernelURL}: ${e.message}` });
     });
   };
-  parent.postMessage({ type: "tabernetes-isolated", isolated: crossOriginIsolated }, location.origin, [port2]);
+  const lock = `tabernetes-isolated-${crypto.randomUUID()}`;
+  void navigator.locks.request(lock, () => {
+    parent.postMessage({ type: "tabernetes-isolated", isolated: crossOriginIsolated, lock }, location.origin, [port2]);
+    return new Promise(() => {});
+  });
 }
 
 // inPage runs in the pages.

@@ -1243,6 +1243,66 @@ check("an uncaught error in the worker of a pod", async () => {
   await gone("failing");
 });
 
+check("a CPU limit of 2: two cores, memory, files and network, the end of its process", async () => {
+  // in Chromium only (web/src/isolated.js), else it has one core
+  const several = await tab.page.evaluate(() => !!navigator.userAgentData && navigator.hardwareConcurrency > 1);
+  const pod = (name, cpu) => `---
+apiVersion: v1
+kind: Pod
+metadata: {name: ${name}}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: main
+    image: busybox
+    command: [sh, -c, "httpd -h /page; exec sleep 100000"]
+    resources: {requests: {cpu: 10m}, limits: {cpu: ${cpu}, memory: 300Mi}}
+    volumeMounts: [{name: page, mountPath: /page}, {name: files, mountPath: /files}]
+  volumes: [{name: page, configMap: {name: page}}, {name: files, ${name === "one" ? "emptyDir: {}" : "persistentVolumeClaim: {claimName: files}"}}]
+`;
+  await apply(`
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: files}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 64Mi}}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: page}
+data: {index.html: hello}
+${pod("two", 2)}${pod("one", "1500m")}`);
+  const machine = async (name) => {
+    await ready(name);
+    return (await ok(`kubectl exec ${name} -- sh -c 'nproc; grep MemTotal /proc/meminfo'`)).match(/(\d+)\s+MemTotal: +(\d+)/).slice(1).map(Number);
+  };
+  const [[cores, kib], [one, kibOne]] = [await machine("two"), await machine("one")];
+  assert(cores === (several ? 2 : 1) && one === 1, `${cores} and ${one} cores`);
+  assert(Math.abs(kib - kibOne) < 10240, `${kib} and ${kibOne} KiB`);
+  // both cores work
+  const stat = await ok("kubectl exec two -- sh -c 'for i in 1 2; do (j=0; while [ $j -lt 100000 ]; do j=$((j+1)); done) & done; wait; cat /proc/stat'");
+  const user = [...stat.matchAll(/^cpu\d+ (\d+)/gm)].map((m) => Number(m[1]));
+  assert(user.length === cores && Math.min(...user) > 10, stat);
+  const sum = await ok("seq 1 500000 > /tmp/numbers; md5sum < /tmp/numbers");
+  assert(await ok("kubectl exec -i two -- sh -c 'tee /files/file | md5sum' < /tmp/numbers") === sum, "exec -i");
+  const ip = await podIP("two");
+  for (const c of [`wget -qO- http://${ip}`, `kubectl exec one -- wget -qO- http://${ip}`, `kubectl exec two -- wget -qO- http://${await podIP("one")}`]) assert((await ok(c)).trim() === "hello", c);
+  if (several) {
+    // the browser ends the process of the machine, for example for lack of memory: the pod starts again
+    await sleep(4000); // until the volume is written back
+    const frame = await tab.context.newCDPSession(tab.page.frames().find((f) => f.url().endsWith("/isolated")));
+    void frame.send("Page.crash").catch(() => {});
+    await until("kubectl get pod two -o jsonpath='{.status.containerStatuses[0].restartCount} {.status.containerStatuses[0].lastState.terminated.message}'",
+      (r) => r.out.trim() === "1 the browser ended the process of the VM", 30000);
+    assert((await machine("two"))[0] === 2, "one core after the restart");
+  }
+  // a pod with one core has the files
+  await ok("kubectl delete pod two one", 60000);
+  await apply(pod("reader", 1));
+  await ready("reader");
+  assert(await ok("kubectl exec reader -- sh -c 'md5sum < /files/file'") === sum, "the file of the volume");
+  await ok("kubectl delete pod reader; kubectl delete pvc files; kubectl delete configmap page", 60000);
+});
+
 check("memory limit, OOM", async () => {
   await apply(`
 apiVersion: v1

@@ -184,9 +184,8 @@ await node.ready; // about 20 seconds after its image (~180 MB) is there
 ```
 
 It takes about 1.5 GB of memory, up to 4 GB, in every tab of the page, and it
-ends with its tab. In Chrome and Edge it has up to four CPU cores, if the
-Content Security Policy of the page allows a frame of its own origin
-(`frame-src 'self'`). Else it has one.
+ends with its tab. It has up to four CPU cores if the
+[page allows it](#what-the-page-needs).
 
 TypeScript types come with the package (`index.d.ts`), with every option.
 
@@ -204,6 +203,9 @@ TypeScript types come with the package (`index.d.ts`), with every option.
 - **Optional:** `proxy <port>` and the links of the status line open a
   forwarded port or a LoadBalancer Service in a new tab through a service
   worker (`proxy-sw.js` of the assets, scope `<assets>/proxy/`).
+- **Several CPU cores** for `node: true` and for pods with a CPU limit of 2 or
+  more: Chrome or Edge, the same service worker, and a Content Security Policy
+  that allows a frame of its own origin (`frame-src 'self'`). Else they have one.
 
 ## Container images
 

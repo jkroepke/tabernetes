@@ -797,11 +797,12 @@ rounds of the first pod of a fresh visitor alone: ~1145 -> ~1140 ms.
 
 ## Several CPUs (2026-12-26)
 
-The kernel of [a real node](#a-real-node-2026-12-25) runs on several CPUs: Linux with `CONFIG_SMP`. The
-pods keep the kernel for one: the start of nginx, Node.js or PostgreSQL is one thread after the other,
-and every CPU starts with cold code ("The prototype" below: a first nginx pod took 25 to 45 % longer).
-What the kernel does differently is in `tabernetes/README.md` of `jkroepke/linux`, "Several CPUs", what
-the emulator does in [`cpu/AGENTS.md`](cpu/AGENTS.md#several-cpus-2026-12-26).
+The kernel of [a real node](#a-real-node-2026-12-25) runs on several CPUs: Linux with `CONFIG_SMP`. A pod
+gets it with a CPU limit of 2 or more (`podCPUs` in `k8s/tabernetes/resize.go`). All others keep the kernel for
+one: the start of nginx, Node.js or PostgreSQL is one thread after the other, every CPU starts with cold code,
+and the frame below has to come first ("Numbers"). What the kernel does differently is in
+`tabernetes/README.md` of `jkroepke/linux`, "Several CPUs", what the emulator does in
+[`cpu/AGENTS.md`](cpu/AGENTS.md#several-cpus-2026-12-26).
 
 - **A worker per CPU**, with an instance of the kernel and one of the emulator, all in one shared memory
   (`host/kernelworker.mjs`; `smp` of `boot` and `new Machine`). CPU 0 is in the worker of the machine and has
@@ -826,8 +827,8 @@ the emulator does in [`cpu/AGENTS.md`](cpu/AGENTS.md#several-cpus-2026-12-26).
 - **Any CPU may end the machine.** CPU 0 then has to give up its timers and what it waits for, else
   Node.js does not exit (`halt` in `host/kernel.mjs`).
 - **The memory of a node** is all that a Wasm memory can have, 4 GiB; its kernel takes it only when it needs
-  it ("RAM on demand"). Its image starts at 64 MiB, behind four CPUs of 16 MiB: with the same `memory`,
-  it has 48 MiB less than the kernel of a pod.
+  it ("RAM on demand"). Its image starts at 64 MiB, behind four CPUs of 16 MiB: with the same memory
+  it has 48 MiB less than the kernel for one CPU, so `Machine` adds them (`SEVERAL_CPUS` in `api/machine.mjs`).
 - **It has memory cgroups**, which the kernel of a pod has not: the OOM killer ends one process, as on a node.
   A task that is in the root cgroup counts as one of a container that is only a PID namespace, so
   that this kernel can run a pod too: then the container ends.
@@ -839,20 +840,26 @@ whatever the page around it is, and the service worker of `proxy` can send it (`
 `isolated` in `web/proxy-sw.js`). What to know:
 
 - Only Chrome and Edge have it, since 137. In Firefox and Safari (unless the page itself is isolated), in a
-  page whose policy forbids the frame (`frame-src`), and without a service worker, a node has one
-  CPU (`nodeWorker` in `web/src/vm.js`). Chromium 159 and Firefox 162 give one worker a shared memory without
-  isolation, so it is the same kernel. Not tried in Safari.
+  page whose policy forbids the frame (`frame-src`), and without a service worker, a machine has one
+  CPU (`severalWorker` in `web/src/vm.js`). A pod has the kernel for one then, a node the same as elsewhere:
+  Chromium 159 and Firefox 162 give one worker a shared memory without isolation. Not tried in Safari.
 - Chrome shows an error page in a frame that the policy forbids, and says `load`. Firefox says `error`: a node
   waited there forever at first. `node.cjs` has such a page for its second node.
 - The frame is 1 x 1 pixel and not hidden: Chrome gives the process of a frame that it does not draw the
   priority of a background app.
-- A `WebAssembly.Module` cannot be posted to that frame, which is another agent cluster: the worker of a
-  node compiles its kernel itself. Storage (OPFS) is the same in the frame.
+- A `WebAssembly.Module` cannot be posted to that frame, which is another agent cluster: the frame compiles
+  the kernel and gives it to its workers. Storage (OPFS) is the same in the frame.
+- All machines of a page with several CPUs run in one frame, which stays for a minute after the last one: only
+  the first of them waits for the frame and its kernel. nginx from `kubectl run` to HTTP (headless Chromium, cloud
+  machine, medians of 3): as the first pod of a tab 961 ms with one CPU, 1143 with 2 and 1187 with 4; later 216 ms
+  with one CPU, and with 2 the first 596, the next ones 328 and 275.
+  If the process of the frame ends, for example for lack of memory, all of them end, and their pods start
+  again in a new one.
 - `TextDecoder` and others refuse a view of a shared memory in a browser: copy first.
 - **A computer with Arm needs LSE** for more than one CPU (Armv8.1): V8 compiles an atomic operation to
   LDAXR and STLXR without it, and that is no full barrier. Every Mac and every Arm computer with Windows 11 has
   it, a Raspberry Pi 4 has not, and a page cannot ask. So a node gets one CPU on an Arm computer with
-  another system (`severalCPUs` in `web/src/vmworker.js`). `navigator.platform` is "Linux x86_64" in Chromium on
+  another system (`atomics` in `web/src/isolated.js`). `navigator.platform` is "Linux x86_64" in Chromium on
   every Linux, only `userAgentData` tells the architecture.
 
 **Tests.** `CPUS=<n>` runs the kernel tests on the kernel of a node with n CPUs, `test/user/smptest.c` checks what
@@ -912,9 +919,7 @@ CPU decodes its code and makes its modules there again. containerd and 8 pods on
 | `rcupdate.rcu_expedited=1` | 9.98 -> 9.79 s, noise, not kept |
 
 **Not done.** The images of a node from the store of the page: unpacking flannel is half of the time until a node is
-Ready. A pod with `limits.cpu` of 2 or more on this kernel: `vmOverhead` in `k8s/tabernetes/resize.go` is ~50 MiB
-more for it, and its volumes need views of a shared memory. One CPU less than cores, for the
-shared worker and the compiler of the engine.
+Ready. One CPU less than cores, for the shared worker and the compiler of the engine.
 
 ### The prototype (2026-12-25)
 

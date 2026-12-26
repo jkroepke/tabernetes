@@ -40,11 +40,11 @@ export function isolatedWorkers(host) {
     frame.tabIndex = -1;
     frame.ariaHidden = "true";
     const settled = new AbortController(), { signal } = settled;
-    const port = await new Promise((resolve) => {
+    const there = await new Promise((resolve) => { // {port, lock}, or null
       // whatever happens to the frame, the machine starts, and the next one tries again
       setTimeout(() => { if (!signal.aborted) { opening = null; resolve(null); } }, LATEST);
       addEventListener("message", ({ source, data, ports }) => {
-        if (source === frame.contentWindow && data?.type === "tabernetes-isolated") resolve(data.isolated ? ports[0] : null);
+        if (source === frame.contentWindow && data?.type === "tabernetes-isolated") resolve(data.isolated ? { port: ports[0], lock: data.lock } : null);
       }, { signal });
       // The policy of the page may forbid the frame: Chrome shows an error page then, which
       // loads too, and Firefox nothing.
@@ -56,14 +56,17 @@ export function isolatedWorkers(host) {
       }).catch((e) => { console.debug("tabernetes: no isolated frame:", e); resolve(null); });
     });
     settled.abort();
-    if (!port) { frame.remove(); return null; }
-    const close = () => { opening = null; port.close(); frame.remove(); };
+    if (!there) { frame.remove(); return null; }
+    const { port, lock } = there, life = new AbortController();
+    const close = () => { opening = null; life.abort(); port.close(); frame.remove(); };
     port.onmessage = ({ data }) => workers.get(data.id)?.(data.error);
-    port.onclose = () => { // its process is gone: too little memory
+    // We get the lock when the process of the frame is gone, for example for lack of memory. The event
+    // close of the port does not come then (Chromium 159).
+    navigator.locks.request(lock, { signal: life.signal }, () => {
       close();
       for (const failed of workers.values()) failed({ message: "the browser ended the process of the VM" });
       workers.clear();
-    };
+    }).catch(() => {}); // closed
     return { port, close };
   }
 
