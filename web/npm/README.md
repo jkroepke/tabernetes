@@ -68,6 +68,56 @@ await cluster.reset(); // a new cluster, like the first visit (~5 s)
 command `reboot`, and every tab of the page boots again. It needs the
 `SharedWorker` (Chrome, Edge, Firefox, Safari 16+).
 
+### Requests and pages of the cluster
+
+`cluster.fetch` is `fetch` for an address of the cluster: the host of an Ingress
+or an HTTPRoute, the address of a Service, a pod or a node port, or
+`http://localhost:<port>` of a `kubectl port-forward`. There is no CORS, and no
+DNS name is needed:
+
+```js
+const res = await cluster.fetch("http://web.example.com/api", { method: "POST", body: "{}" });
+console.log(res.status, await res.text());
+```
+
+The body comes as a whole (up to 64 MiB), it does not stream. Certificates are not
+checked.
+
+`cluster.open` shows a page of the cluster in an iframe, for example for a browser
+tab that you draw yourself. `onNavigate` is for the address bar:
+
+```js
+await cluster.open(iframe, "http://web.example.com", {
+  onNavigate: (address) => { bar.value = address; },
+});
+```
+
+What runs in a pod is not your code, so `open` always puts the iframe into a
+sandbox:
+
+- **By default** the page in the iframe shows its HTML, styles, images, links and
+  forms, but runs no scripts. It comes from the origin of your page, where a script
+  could read and change everything that your page can.
+- **With the option `frames`** scripts run too, on another origin. We recommend this
+  for real applications. Write three static files, and serve them there with HTTPS:
+
+  ```sh
+  npx tabernetes-assets --frames public-apps https://www.example.com # the origin of your page
+  ```
+
+  ```js
+  createCluster(element, { assets: "/tabernetes/", frames: "https://apps.example.net/" });
+  ```
+
+  Use an origin with nothing else on it. A subdomain works, but its scripts can
+  read cookies that you set for the whole domain without `HttpOnly`. All
+  applications of the cluster share this origin. The `frame-src` of a CSP must
+  allow it. For local tests, another port is another origin.
+
+Do not set `sandbox` yourself. Without `allow-same-origin` the styles and scripts
+of the page do not load, and with `allow-scripts` on the origin of your page the
+sandbox protects nothing.
+
 A visitor can add a real node with Docker, like with the command `join`:
 
 ```js

@@ -4,12 +4,15 @@
 // mirror (Docker Hub with CORS headers).
 //
 //   /                  the page; /?old: as in a browser without JavaScript Promise Integration
+//   /npm               the page with the npm package (open.cjs), if NPM has one
 //   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
 //                      and not asked again (REFRESH=1: tags are)
 //
 // DIST    dist/ of `mise run build` (default: ../../../dist)
 // CACHE   directory for manifests and blobs (default: $TMPDIR/tabernetes-registry)
 // PORT    default 8079
+// NPM     the unpacked npm package (default: ../../../.build/npm of `mise run npm`)
+// FRAMES_PORT   the other origin of its option frames (default 8078)
 // OUTSIDE_PORT  80: the same server there too, for pods that fetch http://<x>.localhost/outside
 // REGISTRY  a pull-through mirror that needs no token (default: Docker Hub)
 // RATE    MB/s of all blobs together (default: no limit)
@@ -53,6 +56,20 @@ const page = (old) => `<!doctype html>
 <link rel="stylesheet" href="xterm.css">
 ${old ? "<script>delete WebAssembly.Suspending</script>" : ""}
 <script type="module" src="tabernetes.js"></script>
+`;
+
+const npm = path.resolve(env.NPM ?? path.join(import.meta.dirname, "../../../.build/npm"));
+const framesPort = Number(env.FRAMES_PORT ?? 8078);
+const npmPage = `<!doctype html>
+<meta charset="utf-8">
+<title>tabernetes npm</title>
+<div id="terminal" style="height:40vh"></div>
+<iframe id="app" style="width:90vw;height:40vh"></iframe>
+<script type="module">
+import { createCluster } from "/npm/index.js";
+const frames = new URLSearchParams(location.search).get("frames");
+globalThis.cluster = createCluster(document.getElementById("terminal"), { assets: "/npm/assets/", registry: location.origin, frames: frames ?? undefined });
+</script>
 `;
 
 // the size of the unpacked binary, for the progress: unknown is fine
@@ -153,15 +170,27 @@ const server = http.createServer((q, s) => {
   }
   if (/^(\/ghcr\.io)?\/v2\//.test(u)) { registry(q, s, u.replace("/ghcr.io/", "/")).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
   if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams.has("old"))); }
+  if (u === "/npm") { s.writeHead(200, { "content-type": "text/html" }); return s.end(npmPage); }
+  if (u.startsWith("/npm/")) return send(s, npm, u.slice(4));
   // the service worker of "proxy <port>", where the page of the blog has it
-  const p = path.join(dist, u === "/tabernetes-proxy/sw.js" ? "proxy-sw.js" : u);
-  if (!p.startsWith(dist)) { s.writeHead(403); return s.end(); }
+  send(s, dist, u === "/tabernetes-proxy/sw.js" ? "proxy-sw.js" : u);
+});
+function send(s, dir, u) {
+  const p = path.join(dir, u);
+  if (!p.startsWith(dir)) { s.writeHead(403); return s.end(); }
   fs.stat(p, (e, st) => {
     if (e || !st.isFile()) { s.writeHead(404); return s.end(); }
     s.writeHead(200, { "content-type": types[path.extname(p)] || "application/octet-stream", "content-length": st.size });
     fs.createReadStream(p).pipe(s);
   });
-});
+}
+// what tabernetes-assets --frames writes: /ok/ for this page, /other/ for another one
+const frames = path.join(cache, "frames");
+if (fs.existsSync(path.join(npm, "assets/proxy-frame.html"))) {
+  for (const [dir, parent] of [["ok", `http://127.0.0.1:${env.PORT || 8079}`], ["other", "https://other.example.com"]])
+    execFileSync(process.execPath, [path.join(npm, "bin/tabernetes-assets.mjs"), "--frames", path.join(frames, dir), parent]);
+  http.createServer((q, s) => send(s, frames, new URL(q.url, "http://x").pathname)).listen(framesPort);
+}
 server.listen(Number(env.PORT || 8079), "127.0.0.1", () => console.log("listening"));
 // The pods reach the outside as HTTP on port 80 only; *.localhost is this machine for Chromium.
 if (env.OUTSIDE_PORT) {

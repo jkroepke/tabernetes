@@ -1,7 +1,7 @@
-// node --test web/src/proxy.test.mjs
+// node --test web/src/proxyhost.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parse } from "./proxy.js";
+import { parse } from "./proxyhost.js";
 
 test("the argument of proxy", () => {
   for (const [arg, want] of Object.entries({

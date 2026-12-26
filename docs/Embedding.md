@@ -13,6 +13,7 @@
 | `vm/node/vmlinux.wasm` | the larger kernel of `join --here`, loaded only by it |
 | `xterm.css` | the style of the terminal |
 | `proxy-sw.js` | the service worker of `proxy <port>`, served as `/tabernetes-proxy/sw.js` |
+| `proxy-frame.html`, `proxy-frame.js` | the page for the option `frames` of the npm package, on another origin |
 | `THIRD-PARTY.md`, `THIRD-PARTY-LICENSES.txt`, `vm/licenses/` | what of others the files hold, their licenses and where their source is (the pod kernel is GPL-2.0); keep them with the files |
 
 The page passes their URLs to the terminal as `data-*` attributes of
@@ -97,6 +98,53 @@ Access-Control-Max-Age: 86400
 ```
 
 `*` as the allowed headers does not cover `Authorization`.
+
+### Requests and pages of the cluster
+
+`cluster.fetch("http://web.example.com/api")` sends a request to an address of
+the cluster and returns a normal `Response`: everything that
+[`proxy`](Terminal#proxy-and-vnc) opens, without a service worker and without
+CORS. `cluster.open(iframe, "http://web.example.com")` shows the page in an iframe,
+for a browser tab that the page draws itself; `onNavigate` tells it the address.
+
+The iframe is always in a sandbox. The service worker of `proxy` serves only
+frames of its own origin: in a sandbox without `allow-same-origin` the scripts,
+styles and images of an application go to the network and not to the cluster. With
+`allow-same-origin` and `allow-scripts`, a script of a pod can do all that the
+page can. So there are two ways:
+
+| | Sandbox | The page in the iframe |
+| --- | --- | --- |
+| Default | `allow-same-origin` without `allow-scripts` | HTML, styles, images, links and forms, no scripts |
+| Option `frames` | `allow-same-origin allow-scripts` on another origin | everything, away from your page |
+
+```mermaid
+sequenceDiagram
+  participant P as Your page
+  participant F as proxy-frame.html (other origin)
+  participant SW as Service worker (other origin)
+  participant A as Application (iframe in it)
+
+  P->>F: address and a MessagePort
+  F->>A: open below the scope of the worker
+  A->>SW: request
+  SW->>F: request
+  F->>P: request
+  P-->>SW: response of the cluster
+  SW-->>A: response
+```
+
+`npx tabernetes-assets --frames <dir> <origin of your page>` writes the three
+files for the other origin (`proxy-frame.html`, `proxy-frame.js`,
+`proxy-sw.js`). `proxy-frame.html` names the origins that may use it in
+`data-parents`, because whoever embeds it decides which scripts run there.
+Use an origin with nothing else on it.
+
+Links to `/about` or to the host of the page itself stay in the cluster. An
+application that builds other URLs from `location` shows that it lives below a path,
+as with `proxy`. A link that a visitor opens in a new tab leaves the sandbox of the
+iframe. Without `frames` the service worker therefore forbids scripts too, with a
+`Content-Security-Policy: sandbox` in its answers.
 
 ## From 1.x to 2.0
 

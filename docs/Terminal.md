@@ -97,6 +97,9 @@ service worker sends links that start with `/` to the right place, but a page
 that builds absolute URLs from its hostname shows the difference. The proxy
 keeps the cookies itself, because a browser takes none from a service worker.
 
+A page that embeds the terminal has the same as an API: `cluster.fetch` and
+`cluster.open` ([Embedding](Embedding#requests-and-pages-of-the-cluster)).
+
 `vnc <port>` shows a VNC server on `localhost` of the Wasm (a
 `kubectl port-forward`) on top of the terminal.
 [noVNC](https://github.com/novnc/noVNC) speaks RFB, and `tabernetes.dial`

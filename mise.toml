@@ -146,6 +146,9 @@ node licenses.mjs "$out/THIRD-PARTY-LICENSES.txt" ../.build/tabernetes.wasm.lice
 # The service worker of "proxy <port>". The page serves it as
 # /tabernetes-proxy/sw.js, its scope is /tabernetes-proxy/ (web/src/proxy.js).
 cp proxy-sw.js "$out/proxy-sw.js"
+# The page for the option frames of the npm package, on an origin of its own (web/src/open.js).
+cp proxy-frame.html "$out/proxy-frame.html"
+npx esbuild src/frame.js --bundle --minify --format=iife --target=es2022 --outfile="$out/proxy-frame.js"
 '''
 
 [tasks.wasmkernel]
