@@ -96,7 +96,7 @@ test("code that changes: IC IVAU and a new mapping", async () => {
   assert.equal(r.out, [1, 2, 3, 4].map((n, i) => `${"abcd"[i]}=${h(n * 300000)}\n`).join(""));
 });
 
-test("CRC32 and AdvSIMD that a module leaves to the code of the interpreter", async () => {
+test("CRC32, and AdvSIMD that a module leaves to the code of the interpreter", async () => {
   const out = [];
   for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
     const { k } = await boot(opts);

@@ -894,6 +894,43 @@ impl Jit {
         }
     }
 
+    /// CRC32[C]{B,H,W,X}, as `interp::crc32`
+    unsafe fn crc32(&mut self, insn: u32) {
+        let (rn, rm) = ((insn >> 5) & 31, (insn >> 16) & 31);
+        let n = 1u32 << ((insn >> 10) & 3);
+        let table = &raw const crate::interp::CRC_TABLE[((insn >> 12) & 1) as usize] as u32;
+        self.rz(rn, false);
+        self.b(0xad);
+        self.rz(rm, true);
+        self.b(0x85);
+        self.set(T1);
+        for i in 0..n {
+            // the byte times 4
+            self.get(T1);
+            if i == 0 {
+                self.c64(2);
+                self.b(0x86);
+            } else {
+                self.c64(8 * i as u64 - 2);
+                self.b(0x88);
+            }
+            self.b(0xa7);
+            self.c32(0x3fc);
+            self.b(0x71);
+            self.mem(0x28, 2, table + (n - 1 - i) * 1024);
+            if i > 0 {
+                self.b(0x73);
+            }
+        }
+        if n < 4 {
+            self.rz(rn, false);
+            self.c32(8 * n);
+            self.b(0x76);
+            self.b(0x73);
+        }
+        self.wz(insn & 31, false);
+    }
+
     // --- leaving ---
     /// The interpreter must run this instruction if the i32 on the stack is not zero.
     unsafe fn bail_if(&mut self) {
@@ -2814,7 +2851,7 @@ impl Jit {
                 Done::Next
             }
             Op::Crc32 => {
-                self.helper(insn, 3, rd, false);
+                self.crc32(insn);
                 Done::Next
             }
             Op::Fcmp | Op::Fcsel | Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR | Op::VPairOff | Op::VPairPost | Op::VPairPre | Op::VStruct => self.fpsimd(op, insn),
@@ -4742,12 +4779,11 @@ extern "C" fn aes_helper(r: *mut crate::Regs, insn: u32, _: i32) -> i32 {
     unsafe { !crate::crypto::aes(r, insn) as i32 }
 }
 
-/// What a module leaves to the code of the interpreter (CRC32, the rest of FP
-/// and AdvSIMD): 0, or 1 for an instruction that the interpreter must refuse.
+/// What a module leaves to the code of the interpreter (the rest of FP and AdvSIMD,
+/// system registers): 0, or 1 for an instruction that the interpreter must refuse.
 extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
     unsafe {
         let ok = match kind {
-            3 => crate::interp::crc32_regs(r, insn),
             5 => match crate::sys::mrs(r, insn, 0) {
                 Some(v) => {
                     if insn & 31 != 31 {
