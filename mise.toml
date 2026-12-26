@@ -48,7 +48,10 @@ k8s=.build/kubernetes
 if [ ! -e "$k8s/.version-$KUBERNETES_VERSION" ]; then
   mkdir -p .build
   if [ -e "$k8s" ]; then mv "$k8s" ".build/kubernetes.old-$$"; fi
-  git clone --quiet --depth 1 --branch "$KUBERNETES_VERSION" https://github.com/kubernetes/kubernetes "$k8s"
+  # not git clone --branch: it warns that an annotated tag is not a commit
+  git init --quiet --initial-branch=main "$k8s"
+  git -C "$k8s" fetch --quiet --depth 1 https://github.com/kubernetes/kubernetes "refs/tags/$KUBERNETES_VERSION:refs/tags/$KUBERNETES_VERSION"
+  git -C "$k8s" checkout --quiet "$KUBERNETES_VERSION"
   touch "$k8s/.version-$KUBERNETES_VERSION"
 fi
 '''

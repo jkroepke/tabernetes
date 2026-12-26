@@ -35,7 +35,7 @@ RUN cargo build --release --locked \
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS init-build
 # renovate: pypi=ziglang
 ARG ZIG_VERSION=0.17.1
-RUN pip install --no-cache-dir "ziglang==${ZIG_VERSION}"
+RUN pip install --no-cache-dir --root-user-action=ignore "ziglang==${ZIG_VERSION}"
 COPY init/init.c /src/init.c
 RUN mkdir /out \
   && python -m ziglang cc -target aarch64-linux-musl -static -Os -s -Wall -Wextra -Werror -o /out/init /src/init.c
