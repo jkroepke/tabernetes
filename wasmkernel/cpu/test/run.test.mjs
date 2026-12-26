@@ -107,8 +107,9 @@ test("small functions that are compiled in the place of their call", async () =>
 test("a small function in the place of its call that the program replaces", async () => {
   // 0: written and IC IVAU, 2: a new mapping, 3: both; the two functions have the same number in the JIT.
   // 1 and 4: two functions with other numbers, written and with a new mapping.
-  for (const mode of [0, 1, 2, 3, 4]) {
-    const [a, b] = mode === 1 || mode === 4 ? [128n, 26491n] : [4449n, 13378n];
+  // 5: a function of three instructions that is called through BL, and one with its number.
+  for (const mode of [0, 1, 2, 3, 4, 5]) {
+    const [a, b] = mode === 0 || mode === 2 || mode === 3 ? [4449n, 13378n] : [128n, 26491n];
     const want = `first=${h(b << 48n | b << 32n | b << 16n | b)}\nstale=${h(3000n * (a + b))}\n`;
     for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
       const { k, cpu } = await boot(opts);

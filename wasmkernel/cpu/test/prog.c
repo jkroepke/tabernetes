@@ -430,8 +430,28 @@ static void leaf(void)
 // A small function of another page that a module has in the place of its call, and that changes
 // then: the program writes it (IC IVAU), or its address gets a new mapping. Two functions whose
 // instructions give `leaf_hash` of the JIT the same number (mode 0, 2, 3) and two that do not.
+u64 st_fn(void);
+__asm__(".pushsection .stale,\"awx\"\n.balign 4096\n"
+  ".globl st_fn\nst_fn:\n movz x0, #127\n add x0, x0, #1\n ret\n"
+  ".balign 4096\n.popsection\n");
 static void stale(u64 mode)
 {
+  if (mode == 5) {
+    // through BL, a function of the program itself: 128, then 26491 with the same number
+    u64 acc = 0, first = 0;
+    for (int i = 0; i < 6000; i++) {
+      if (i == 3000) {
+        *(volatile u32 *)st_fn = 0xd28cef40;  // movz x0, #26490
+        __asm__ volatile("dc cvau, %0\n dsb ish\n ic ivau, %0\n dsb ish\n isb" : : "r"(st_fn));
+      }
+      u64 v = st_fn();
+      if (i >= 3000 && i < 3004) first = first << 16 | v;
+      acc += v;
+    }
+    hex("first", first);
+    hex("stale", acc);
+    return;
+  }
   u32 *m = map(4096, 7);
   u64 (*volatile f)(void) = (u64 (*)(void))m;
   u32 a = mode == 1 || mode == 4 ? 128 : 4449, b = mode == 1 || mode == 4 ? 26491 : 13378;

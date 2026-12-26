@@ -169,7 +169,8 @@ Not there or different:
   through BL and BLR, in the same and in another page, with loads and stores that miss
   the TLB, and with ones that must stay calls.
   `prog stale` replaces such a function while the module with its call runs: written with
-  IC IVAU or with a new mapping, by a function with the same number in the JIT and by another.
+  IC IVAU or with a new mapping, by a function with the same number in the JIT and by another,
+  behind a BLR and behind a BL.
 - `test/difftest.mjs`: random instructions of 87 classes with random and special
   operands; `test/difftest.c` is one static binary that runs each case and prints the
   registers, flags, FPSR and memory, under `qemu-aarch64` (8.2, `-cpu cortex-a76`, or
@@ -1415,8 +1416,8 @@ can have the same number: `mov w0, #4449; ret` and `mov w0, #13378; ret` do (ten
 the 65536 functions of that shape). When a program replaced the
 one by the other, written with IC IVAU or with a new mapping at the address, the module went
 on with the old one: 4449 came back instead of 13378, from the second call on. In every
-release since v1.30.0. The pair of the report (128 and 26491) has two numbers and was right
-in our test; the cause is the same.
+release since v1.30.0. The pair of the report is `movz x0, #127; add x0, x0, #1; ret` and the
+same with `#26490`, called through BL: 128 came back instead of 26491.
 
 Now the JIT keeps the instructions of every such function in a list (`jit::LEAVES`, 64 KiB:
 the number, then the instructions), a module passes the place in the list, and the helper
