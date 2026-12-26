@@ -1296,9 +1296,9 @@ instruction of the last TLB check and sorts every bail by them:
 - **The harness is not a pod.** `test/a64user.mjs` puts the stack below 0x7ffff0000000 and
   mappings below 0x7f0000000000, both multiples of 64 MiB, the reach of the data TLB: a page
   of the stack and the page of a mapping at the same distance from the top share an entry.
-  The 1.49M bails that the review counted for the loop of the shell are that. The kernel of
-  the pods places both at random (`randomize_va_space` 2): 3.6k bails for the whole script.
-  Count in pods (`test/app.mjs`), not in the harness.
+  The 1.49M bails that the review counted for the loop of the shell are that. The pods
+  placed both at random then: 3.6k bails for the whole script. Since 2026-12-26 their addresses
+  are fixed, but apart ("Fixed addresses"). Count in pods (`test/app.mjs`), not in the harness.
 - **Pairs across a page in the module** (point 14), **`svc` in the module** (17), **entries
   for FPCR** (18): rare, see the table. Loop registers that are loaded for nothing (15) and
   exits that are never taken (16) are under 0.1 % of the time by the numbers of the review
@@ -1536,6 +1536,40 @@ see "Not there or different": IXC, UFC and IDC of the fast paths (FCVTZS of a de
 with FZ sets no IDC). Seen and left: MRS of the AArch32 ID registers (MVFR0, ID_PFR0) and
 of CNTPCT_EL0 gives a value where QEMU's user mode raises SIGILL, and STXP after LDXR
 succeeds, which the architecture allows.
+
+### Fixed addresses (2026-12-26)
+
+Joe turned the address randomization of the pods off. init sets `kernel.randomize_va_space` to
+0 and `vm.legacy_va_layout` to 1 (`sysctls` in `init/init.c`), so it holds for every container
+and for the real node of `join --here`, which starts with the same init.
+
+The second one is there for the TLB. Without randomization the kernel puts the mappings
+128 MiB below the top of the stack, twice the reach of the data TLB: the first page of the
+stack and the data of the dynamic linker have the same entry, and so on downwards. With the
+old layout of Linux the mappings start at a quarter of the address space and go up, so they
+have the entries from 0 on and the stack the ones from the end down. Bails, Node.js, one start
+each (three at random; two for the databases):
+
+| | nginx | script | Python | Node.js | Java | PostgreSQL | MySQL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| random (before) | 1.3k | 3.5k | 497-561k | 35-45k | 1.2-2.6M | 1.38-1.39M | 4.7-5.0M |
+| fixed, mappings below the stack | 68k | 3.5k | 2.00M | 61k | 2.4M | 5.6M | 8.8M |
+| fixed, mappings from the bottom up (now) | 1.3k | 3.5k | 492k | 35k | 1.7-2.5M | 1.35M | 5.6M |
+
+The first pod takes as long as before, before -> after, medians in headless Chromium on the
+cloud machine with 4 cores. Bench page with the warm-up: nginx 164 -> 164 ms, CPU of all
+processes 1.77 -> 1.73 s (12 browsers each); Python 3407 -> 3360 ms, 7.04 -> 7.05 s (16 each).
+Real page (`firstpod.cjs`, 7 alternating rounds): fresh visitor 1018 -> 1009 ms, CPU 2550 ->
+2510 ms; return visit 445 -> 460 ms, 1010 -> 1030 ms.
+
+- **A larger gap instead** (`stack_guard_gap=` of 152 MiB on the command line, so that the
+  mappings start 160 MiB below the stack) has the same bails, but a program that raises its own
+  stack limit (GCC does) gets no more than 8 MiB and a segmentation fault.
+- The arenas of malloc for threads lie at multiples of 64 MiB, which is where the mappings
+  start: a program that does nothing but malloc in four threads has 170k instead of 120k
+  bails, for 471M instructions. MySQL with its many threads may have a little of that, too
+  (one run).
+- Another place for the mappings needs a kernel with another `MIN_GAP`.
 
 ## Another interpreter (2026-12-26, twelfth session)
 
