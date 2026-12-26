@@ -1,22 +1,20 @@
 # Loading the binary
 
-The binary is around 290 MB, or 28 MB with zstd (gzip: 45 MB). GitHub Pages
-does not send `Content-Encoding` for it, and `DecompressionStream` has no
-zstd. The page fetches the `.zst` file and unpacks it with
+The Go binary is around 260 MB, or 27 MB with zstd. GitHub Pages does not send
+`Content-Encoding` for it, and `DecompressionStream` has no zstd. The page
+fetches the `.zst` file and unpacks it with
 [zstddec](https://github.com/donmccurdy/zstddec) (zstd compiled to
 WebAssembly) in Web Workers, frame by frame while it downloads.
 
 ```mermaid
 flowchart LR
-  net["fetch tabernetes.wasm.zst<br/>(32 MiB zstd frames)"] --> u1["unzstd worker"]
-  net --> u2["unzstd worker"]
-  net --> u3["unzstd worker"]
-  u1 --> tab["First tab"]
-  u2 --> tab
-  u3 --> tab
+  net["fetch tabernetes.wasm.zst"] -- "first module<br/>(32 MiB zstd frames)" --> u["unzstd workers"]
+  u --> tab["First tab"]
   tab -- "chunks" --> sw["Shared worker:<br/>streaming compile"]
   tab -- "data segments<br/>(heap snapshot)" --> sw
   sw --> run["main() from the snapshot"]
+  net -- "parts of rarely used code<br/>(one zstd frame each)" --> kept["kept packed in<br/>the shared worker"]
+  kept -- "when a function<br/>is called" --> run
   cache[("Cache Storage")] -.-> net
 ```
 
@@ -25,6 +23,20 @@ unpacking and compiling overlap. The first tab hands the unpacked bytes on to
 the shared worker of the control plane: a shared worker cannot start workers
 of its own and would unpack the frames one after the other, about 1.5 s
 longer.
+
+## Code that comes later
+
+Fewer than a fifth of the functions in the binary run on a normal first visit.
+The rest is for resources and options that few people use. The build finds out
+which ones run (`k8s/train.mjs` boots the cluster in Node.js and runs common
+commands) and moves the others out of the binary into nine smaller modules
+(`k8s/split.mjs`). They are at the end of the same file, so the cluster starts
+after two thirds of the download, and the browser has less to compile.
+
+A stub takes the place of a function that was moved. When Go calls it, the
+goroutine waits, the page unpacks and compiles the module with that function,
+and the call goes on. The first use of such a command takes a moment longer.
+Other goroutines run on meanwhile.
 
 ## Heap snapshot
 

@@ -1,6 +1,7 @@
 #!/bin/bash
 # build.sh <kubernetes checkout> <out.wasm>
-# Builds the tabernetes binary from a checkout prepared by patch.go.
+# Builds the tabernetes binary from a checkout prepared by patch.go: <out.wasm>,
+# and in the directory <out>.cold the code that the page loads when it needs it.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 K="$1"
@@ -11,10 +12,13 @@ MAJOR=$(echo "$V" | sed -E 's/^v([0-9]+)\..*/\1/')
 MINOR=$(echo "$V" | sed -E 's/^v[0-9]+\.([0-9]+)\..*/\1/')
 COMMIT=$(git rev-parse HEAD)
 DATE=$(git show -s --format=%cI HEAD | sed -E 's/\+00:00$/Z/')
-LD="-s -w"
+LD="-w" # no -s: split.mjs needs the names of the functions, and drops them
 for pkg in k8s.io/component-base/version k8s.io/client-go/pkg/version; do
   LD="$LD -X $pkg.gitVersion=$V -X $pkg.gitMajor=$MAJOR -X $pkg.gitMinor=$MINOR -X $pkg.gitCommit=$COMMIT -X $pkg.gitTreeState=clean -X $pkg.buildDate=$DATE"
 done
+# Without a change of Go code, go build would keep the old output, which is the
+# split one.
+rm -f "$OUT"
 # The overlay is from patch.go (dropMethodsByName). -dumpdep lists on stderr
 # what the linker keeps, and marks the functions that call methods by name.
 if ! GOOS=js GOARCH=wasm go build -trimpath -overlay=.tabernetes/overlay.json -ldflags="$LD -dumpdep" -o "$OUT" ./cmd/tabernetes 2>"$OUT.deps"; then
@@ -28,7 +32,11 @@ fi
 rm "$OUT.deps"
 # Save the heap after package init into the binary (snapshot.mjs): the page
 # skips ~0.9 s of init in every tab and in the shared worker.
-node "$HERE/snapshot.mjs" "$OUT" "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$HERE/../web/src/fs.js"
+EXEC="$(go env GOROOT)/lib/wasm/wasm_exec.js"
+node "$HERE/snapshot.mjs" "$OUT" "$EXEC" "$HERE/../web/src/fs.js"
+# Find out which functions a first visit runs, and take the others out.
+node "$HERE/train.mjs" "$OUT" "$EXEC" "$HERE/../web/src" "$OUT.hot.json"
+node "$HERE/split.mjs" "$OUT" "$OUT.hot.json" "${OUT%.wasm}.cold"
 # The license texts of what the binary is built from, next to it
 # (<out>.licenses): Go, Kubernetes and every module it links from vendor/.
 # The web task puts them into dist/THIRD-PARTY-LICENSES.txt.

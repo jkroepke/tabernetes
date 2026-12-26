@@ -25,7 +25,7 @@ license files of what it bundles, so it follows every version bump.
 | | [noVNC](https://github.com/novnc/noVNC) (`vnc`) | MPL-2.0 | npm package `@novnc/novnc`, unmodified, version in `web/package.json` |
 | `gpuworker.js` | [WebLLM](https://github.com/mlc-ai/web-llm) with the TVM runtime, tokenizers and XGrammar that its package bundles | Apache-2.0 | npm package `@mlc-ai/web-llm` |
 | | [loglevel](https://github.com/pimterry/loglevel), bundled in WebLLM | MIT | |
-| `unzstd.js` | [zstddec](https://github.com/donmccurdy/zstddec) | MIT AND BSD-3-Clause | npm |
+| `unzstd.js`, `cluster.js` | [zstddec](https://github.com/donmccurdy/zstddec) | MIT AND BSD-3-Clause | npm |
 | `vmworker.js` | [fzstd](https://github.com/101arrowz/fzstd) | MIT | npm |
 | | TCP/IP and HTTP of the pod network (`wasmkernel/host/tcpip.mjs`, `http.mjs`), made from the network adapter of [v86](https://github.com/copy/v86) | BSD-2-Clause | this repository |
 | `vm/vmlinux.wasm`, `vm/node/vmlinux.wasm` | Linux compiled to WebAssembly, the kernel of the pods and the one of `join --here` | GPL-2.0 WITH Linux-syscall-note | [below](#linux-kernel-source) |

@@ -6,7 +6,7 @@
 
 | File | What |
 | --- | --- |
-| `tabernetes.wasm.zst` | the binary, concatenated zstd frames of 32 MiB |
+| `tabernetes.wasm.zst` | the binary in zstd frames of 32 MiB, then the code that is loaded when it is needed |
 | `tabernetes.js` | the terminal, an ES module |
 | `unzstd.js`, `cluster.js`, `gpuworker.js`, `vmworker.js` | the workers |
 | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm`, `vm/init` | the kernel of the pods, their CPU and PID 1 |

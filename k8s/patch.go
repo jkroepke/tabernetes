@@ -30,7 +30,7 @@ import (
 	"strings"
 )
 
-//go:embed all:_overlay all:tabernetes
+//go:embed all:_overlay all:_runtime all:tabernetes
 var files embed.FS
 
 func main() {
@@ -541,34 +541,105 @@ var OnForward = func(namespace, pod string, ports []portforward.ForwardedPort) f
 	}
 	copyTree("tabernetes", "cmd/tabernetes")
 
-	dropMethodsByName()
+	patchGo()
+}
+
+// patchGo changes files of the Go distribution. They are not in the checkout,
+// so the changed ones go to .tabernetes, and build.sh passes them with
+// -overlay.
+func patchGo() {
+	out, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		fail("go env GOROOT: %v", err)
+	}
+	goroot := filepath.Join(strings.TrimSpace(string(out)), "src")
+	dir, err := filepath.Abs(".tabernetes")
+	must(err)
+	must(os.MkdirAll(dir, 0o755))
+	replace := map[string]string{}
+	// file copies a file of the distribution, or adds one, and returns the copy.
+	file := func(name, content string) string {
+		dst := filepath.Join(dir, strings.ReplaceAll(name, "/", "_"))
+		write(dst, content)
+		replace[filepath.Join(goroot, name)] = dst
+		return dst
+	}
+
+	dropMethodsByName(file("text/template/exec.go", read(filepath.Join(goroot, "text/template/exec.go"))))
+	coldCode(file("runtime/lock_js.go", read(filepath.Join(goroot, "runtime/lock_js.go"))),
+		file("runtime/mgcmark.go", read(filepath.Join(goroot, "runtime/mgcmark.go"))))
+	for _, name := range []string{"cold_js.go", "cold_js_wasm.s"} {
+		b, err := files.ReadFile("_runtime/" + name)
+		must(err)
+		file("runtime/"+name, string(b))
+	}
+
+	overlay, err := json.Marshal(map[string]any{"Replace": replace})
+	must(err)
+	write(filepath.Join(dir, "overlay.json"), string(overlay))
 }
 
 // dropMethodsByName takes the call of a method by its name out of
 // text/template. It is the only one in the binary, and while there is one, the
 // linker must keep every exported method of every type (a quarter of the
 // memory of the binary). No template needs it: kubectl gives its templates
-// functions, and "-o go-template" gets plain maps. The standard library is
-// not in the checkout, so build.sh passes the changed file with -overlay. It
-// fails when another such call comes in.
-func dropMethodsByName() {
-	out, err := exec.Command("go", "env", "GOROOT").Output()
-	if err != nil {
-		fail("go env GOROOT: %v", err)
-	}
-	src := filepath.Join(strings.TrimSpace(string(out)), "src/text/template/exec.go")
-	dir, err := filepath.Abs(".tabernetes")
-	must(err)
-	must(os.MkdirAll(dir, 0o755))
-	dst := filepath.Join(dir, "exec.go")
-	write(dst, read(src))
-	edit(dst, `	if method := ptr.MethodByName(fieldName); method.IsValid() {
+// functions, and "-o go-template" gets plain maps. build.sh fails when another
+// such call comes in.
+func dropMethodsByName(exec string) {
+	edit(exec, `	if method := ptr.MethodByName(fieldName); method.IsValid() {
 		return s.evalCall(dot, method, false, node, fieldName, args, final)
 	}
 `, "")
-	overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{src: dst}})
-	must(err)
-	write(filepath.Join(dir, "overlay.json"), string(overlay))
+}
+
+// coldCode lets a goroutine wait for code that the page loads later
+// (split.mjs, _runtime/cold_js.go). An event of the page wakes the ones that
+// wait. A function that JavaScript calls returns to it once every goroutine is
+// idle. When it waits for cold code itself, or for a lock of a goroutine that
+// does, it must return before it is done, else the code never comes: it goes on
+// as a goroutine of its own.
+func coldCode(lockJS, mgcmark string) {
+	edit(mgcmark, `	state.stack = gp.stack
+`, `	state.stack = gp.stack
+	state.conservative = gp.asyncSafePoint // see coldpark
+`)
+	edit(lockJS, `	returned bool
+}
+`, `	returned bool
+	// detached: JavaScript goes on already, see beforeIdle.
+	detached bool
+}
+`, `		return e.gp, false
+	}
+	return nil, false
+`, `		return e.gp, false
+	}
+	if coldWaiting != 0 && len(events) == 1 {
+		e.detached = true
+		events = events[:0]
+		go handleAsyncEvent()
+		return nil, true
+	}
+	return nil, false
+`, `	events = append(events, e)
+
+`, `	events = append(events, e)
+	if coldWaiting != 0 {
+		coldwake()
+	}
+
+`, `		clearIdleTimeout()
+	}
+
+	// wait until all goroutines are idle
+`, `		clearIdleTimeout()
+	}
+	if e.detached {
+		goexit1()
+	}
+
+	// wait until all goroutines are idle
+`)
 }
 
 // vendorModule adds packages of a module that Kubernetes does not use to the

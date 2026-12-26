@@ -9,7 +9,9 @@ import "./wasm_exec.js";
 import { installFS } from "./fs.js";
 import { capture, pack, resume, trackFuncs, unpack } from "./hibernate.js";
 import { clusterState, dropHibernated, forget, loadHome, saveHibernated, saveHome, takeHibernated } from "./state.js";
+import { coldParts } from "./coldparts.js";
 import { instantiate, runGo } from "./wasm.js";
+import { unpackFrame } from "./zstd.js";
 import { serveTab } from "./bridge.js";
 import { sayAllGone } from "./relay.js";
 
@@ -20,6 +22,7 @@ const peers = new Map(); // node name -> Set of tab ids with a connected peer
 const statusLines = [];
 let binary = null; // the tab that hands over the binary, once
 let feed = null; // the controller of the stream its chunks go to, while they arrive
+let parts = null; // the rest of its code (coldparts.js)
 let state = "new"; // new, booting, ready, stopping, failed, exited
 let started = false; // the control plane runs, or it did
 let failure = "";
@@ -91,7 +94,7 @@ async function boot(stream) {
     trackFuncs(go);
     // The tab sends the binary unpacked: a shared worker cannot start
     // workers, so it would unpack the zstd frames one after the other.
-    const instance = await instantiate(stream, go);
+    const instance = await instantiate(stream, go, parts);
     globalThis.tabernetesMemory = instance.exports.mem;
     // "uname -r" reads the release (TABERNETES_VERSION of the build).
     globalThis.tabernetesVersion = typeof TABERNETES_VERSION === "string" ? TABERNETES_VERSION : "dev";
@@ -387,10 +390,12 @@ self.onconnect = (e) => {
           for (const name of port.nodes) globalThis.tabernetes?.dropNode(name);
           leave(id, port.joined);
           if (!tabs.size && state === "ready") hibernate();
+          if (id !== binary) return;
+          parts?.end();
+          if (!feed && state !== "new") return;
           // It was to hand over the binary and did not get to the end of it:
           // the other tabs would wait for this control plane forever.
           const gone = "the tab that downloaded the control plane was closed";
-          if (id !== binary || !(feed || state === "new")) return;
           end("failed", gone);
           feed?.error(new Error(gone));
           feed = null;
@@ -408,6 +413,13 @@ self.onconnect = (e) => {
         boot(new ReadableStream({ start(ctl) { feed = ctl; } }));
         break;
       }
+      case "parts": case "part": case "partsEnd":
+        // The code that the control plane can start without (coldparts.js).
+        if (id !== binary) break;
+        if (data.type === "parts") parts = coldParts(data.url, unpackFrame);
+        else if (data.type === "part") parts.add(data.n, data.frame);
+        else parts.end();
+        break;
       case "chunk": {
         if (id !== binary || !feed) break;
         const ctl = feed;

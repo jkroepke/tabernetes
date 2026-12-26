@@ -1,10 +1,18 @@
 // The page (terminal.js) unpacks the binary, a row of zstd frames, and
 // compiles it while it arrives. The shared worker (cluster.js) gets the
 // unpacked bytes from the page and compiles them the same way.
+//
+// The file holds more than one binary (k8s/split.mjs): the control plane starts
+// with the first one. The others have the functions that a visitor does not
+// need for the first pods, and are loaded when somebody does (coldCode). Each
+// of them is one frame. The file starts with a skippable frame that says where
+// they start (k8s/pack.mjs).
 
 // zstdFrames yields each zstd frame of the stream once all of it is there.
-export async function* zstdFrames(stream, size) {
-  let buf = new Uint8Array(size || 32 << 20), len = 0, start = 0;
+// last: it is the last one of the first binary. onIndex gets the length of the
+// file up to there, before the first frame.
+export async function* zstdFrames(stream, size, onIndex) {
+  let buf = new Uint8Array(size || 32 << 20), len = 0, start = 0, index = 0;
   const r = stream.getReader();
   for (;;) {
     const { value, done } = await r.read();
@@ -17,7 +25,12 @@ export async function* zstdFrames(stream, size) {
       buf.set(value, len);
       len += value.length;
     }
-    for (let end; (end = frameEnd(buf.subarray(start, len))); start += end) yield buf.slice(start, start + end);
+    for (let end; (end = frameEnd(buf.subarray(start, len))); start += end) {
+      if (skippable(buf[start])) {
+        index = new DataView(buf.buffer, start + 8).getUint32(0, true);
+        onIndex?.(index);
+      } else yield { frame: buf.slice(start, start + end), last: start + end === index };
+    }
     if (done) {
       if (start < len) throw new Error("zstd: the download is truncated");
       return;
@@ -25,10 +38,16 @@ export async function* zstdFrames(stream, size) {
   }
 }
 
+const skippable = (b) => (b & 0xf0) === 0x50; // the first byte of the magic number
+
 // frameEnd returns the length of the zstd frame at the start of b, or 0 when
 // b does not hold all of it yet. See RFC 8878, section 3.1.1.
 function frameEnd(b) {
-  if (b.length < 6) return 0;
+  if (b.length < 8) return 0;
+  if (skippable(b[0])) {
+    const end = 8 + (b[4] | b[5] << 8 | b[6] << 16 | b[7] << 24);
+    return end <= b.length ? end : 0;
+  }
   if (((b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0) !== 0xfd2fb528) throw new Error("zstd: bad frame magic");
   const fhd = b[4], single = (fhd >> 5) & 1;
   let p = 5 + (single ? 0 : 1) + [0, 1, 2, 4][fhd & 3] + [single, 2, 4, 8][fhd >> 6];
@@ -45,18 +64,12 @@ function frameEnd(b) {
 // instantiate compiles while the bytes still arrive. go is the Go of
 // wasm_exec.js that will run the instance; a binary with a snapshot of the
 // heap after init (k8s/snapshot.mjs) puts its description on go.snapshot.
-export async function instantiate(stream, go) {
+// parts are the ones of coldparts.js.
+export async function instantiate(stream, go, parts) {
   // The data segments (the heap of the snapshot, ~140 MB) do not go through
   // the compiler: they are copied into the memory of the instance.
   const { code, segments } = splitData(stream);
-  let result;
-  if (WebAssembly.instantiateStreaming) {
-    const resp = new Response(code, { headers: { "Content-Type": "application/wasm" } });
-    result = await WebAssembly.instantiateStreaming(resp, go.importObject);
-  } else {
-    const bytes = await new Response(code).arrayBuffer();
-    result = await WebAssembly.instantiate(bytes, go.importObject);
-  }
+  const result = await compile(code, go.importObject);
   const mem = new Uint8Array(result.instance.exports.mem.buffer);
   for (const { offset, parts } of await segments) {
     let at = offset;
@@ -70,7 +83,43 @@ export async function instantiate(stream, go) {
   // The cluster that a first visit starts from (k8s/tabernetes/seed.go).
   const [seed] = WebAssembly.Module.customSections(result.module, "tabernetes.seed");
   if (seed) globalThis.tabernetesSeed = new Uint8Array(seed);
+  if (parts) coldCode(go, result.instance.exports, parts);
   return result.instance;
+}
+
+async function compile(stream, imports) {
+  if (!WebAssembly.instantiateStreaming) return WebAssembly.instantiate(await new Response(stream).arrayBuffer(), imports);
+  return WebAssembly.instantiateStreaming(new Response(stream, { headers: { "Content-Type": "application/wasm" } }), imports);
+}
+
+// coldCode loads a cold part when a function of it is called. Go runs without
+// them: a goroutine that calls such a function waits (k8s/_runtime/cold_js.go).
+function coldCode(go, exports, parts) {
+  if (!exports.want) return; // all is in the first binary
+  let loading = false, retry = 0;
+  const load = async (part) => {
+    // Instantiating it puts its functions into the table of the first one.
+    await WebAssembly.instantiate(await parts.take(part), { tabernetes: exports });
+    exports.cold.value |= 1 << part;
+  };
+  // Go returns to JavaScript once every goroutine waits.
+  const resume = go._resume;
+  go._resume = function () {
+    resume.call(this);
+    // The function that is missing, and in the lowest 5 bits its part.
+    const want = exports.want.value, part = want & 31;
+    if (loading || want === -1 || exports.cold.value >>> part & 1 || performance.now() < retry) return;
+    console.debug(`tabernetes: function ${want >>> 5} loads part ${part} of the code`);
+    loading = true;
+    load(part).then(() => {
+      loading = false;
+      if (!go.exited) go._resume(); // the goroutines that wait go on
+    }, (e) => {
+      loading = false;
+      retry = performance.now() + 1000;
+      console.warn(`tabernetes: part ${part} of the code:`, e);
+    });
+  };
 }
 
 // splitData takes the active data segments out of a wasm binary while it

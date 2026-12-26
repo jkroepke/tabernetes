@@ -51,7 +51,7 @@ fi
 [tasks.patch]
 description = "Reset the Kubernetes checkout and apply k8s/patch.go"
 depends = ["checkout"]
-sources = ["mise.toml", "k8s/patch.go", "k8s/_overlay/**/*", "k8s/tabernetes/**/*"]
+sources = ["mise.toml", "k8s/patch.go", "k8s/_overlay/**/*", "k8s/_runtime/*", "k8s/tabernetes/**/*"]
 outputs = [".build/kubernetes/.patched"]
 run = '''
 git -C .build/kubernetes checkout --quiet -- .
@@ -63,23 +63,14 @@ touch .build/kubernetes/.patched
 [tasks.wasm]
 description = "Build dist/tabernetes.wasm.zst"
 depends = ["patch"]
-sources = [".build/kubernetes/.patched", "k8s/build.sh", "k8s/snapshot.mjs", "web/src/fs.js"]
+sources = [".build/kubernetes/.patched", "k8s/build.sh", "k8s/*.mjs", "web/src/fs.js", "web/src/wasm.js"]
 outputs = ["dist/tabernetes.wasm.zst", ".build/wasm_exec.js", ".build/tabernetes.wasm.licenses"]
 run = '''
 mkdir -p dist
 k8s/build.sh .build/kubernetes .build/tabernetes.wasm
 # wasm_exec.js must come from the same Go version that built tabernetes.wasm.
 cp "$(cd .build/kubernetes && go env GOROOT)/lib/wasm/wasm_exec.js" .build/wasm_exec.js
-# zstd -19 is about 40 % smaller than gzip -9. Node.js has zstd built in.
-# Independent frames of 32 MiB (0.6 % larger than one frame): the page unpacks
-# each frame in a worker as soon as it is downloaded, several in parallel.
-node -e '
-  const fs = require("node:fs"), os = require("node:os"), zlib = require("node:zlib"), c = zlib.constants;
-  const wasm = fs.readFileSync(process.argv[1]), frames = [];
-  for (let i = 0; i < wasm.length; i += 32 << 20) frames.push(zlib.zstdCompressSync(wasm.subarray(i, i + (32 << 20)), { params: {
-    [c.ZSTD_c_compressionLevel]: 19, [c.ZSTD_c_checksumFlag]: 1, [c.ZSTD_c_nbWorkers]: os.availableParallelism() } }));
-  fs.writeFileSync(process.argv[2], Buffer.concat(frames));
-' .build/tabernetes.wasm dist/tabernetes.wasm.zst
+node k8s/pack.mjs .build/tabernetes.wasm .build/tabernetes.cold dist/tabernetes.wasm.zst
 '''
 
 [tasks.wasm-exec]

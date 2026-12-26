@@ -23,7 +23,8 @@ flowchart LR
   sh["mvdan.cc/sh"] --> patch
   patch --> go["go build GOOS=js GOARCH=wasm"]
   go --> snap["k8s/snapshot.mjs:<br/>heap snapshot + seed"]
-  snap --> zst["tabernetes.wasm.zst"]
+  snap --> split["k8s/split.mjs:<br/>rarely used code in modules of its own"]
+  split --> zst["tabernetes.wasm.zst"]
   web["web/ (esbuild)"] --> js["tabernetes.js, workers"]
   linux["jkroepke/linux:<br/>release of the kernel"] --> wkd
   cpu["wasmkernel/cpu (Rust),<br/>wasmkernel/init (C)"] --> wkd["wasmkernel/Dockerfile"]
@@ -51,6 +52,9 @@ same on macOS and Linux:
   interpreter gives background jobs their own context, so they outlive their
   command line. GoAWK, gojq and its timefmt-go get there the same way
   (`GOAWK_VERSION`, `GOJQ_VERSION`, `TIMEFMT_VERSION`).
+- A goroutine that calls a function of a module that is not loaded yet waits
+  for it (`k8s/_runtime`, see
+  [Loading the binary](Loading%20the%20Binary#code-that-comes-later)).
 - `kubectl diff` calls the `diff` of the terminal, because there are no
   processes.
 - `kubectl port-forward` and `kubectl proxy` stop with their command context.
