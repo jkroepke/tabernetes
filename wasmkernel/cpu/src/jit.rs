@@ -19,6 +19,9 @@ use crate::layout::*;
 use crate::mmu;
 use crate::pages::{self, PAGE_FP};
 
+#[path = "jit_crypto.rs"]
+mod crypto_code;
+
 /// Instructions of a page that the interpreter runs until the page is compiled, 0: `threshold`
 /// decides
 pub static mut THRESHOLD: u32 = 0;
@@ -51,6 +54,10 @@ pub static mut ENABLED: bool = true;
 pub static mut FORCE: bool = false;
 /// 1: f64x2.relaxed_madd exists and is fused
 pub static mut FUSED: u32 = 0;
+/// does the host have relaxed SIMD: i8x16.relaxed_swizzle is one instruction of x86 instead of two
+static mut RELAXED: bool = false;
+/// AES, SHA and PMULL as code of the module, not as calls
+pub static mut CRYPTO: bool = true;
 /// set by a module that left at an instruction that the interpreter must run
 pub static mut BAIL: u32 = 0;
 /// A module that bails takes this off the budget that it returns: no module goes on
@@ -236,7 +243,9 @@ const S0: u32 = 67;
 const S1: u32 = 68;
 const L_V: u32 = 70;
 const VT0: u32 = 102;
-const N_LOCALS: usize = (VT0 + 2) as usize;
+/// behind the vectors: the locals of the code for crypto (8 of 32 bits, 8 of 64 bits)
+const VT_END: u32 = VT0 + 7;
+const N_LOCALS: usize = (VT_END + 16) as usize;
 /// A call of the program is a call of the module of its target up to this depth, so that
 /// the return is a return: the engine and the CPU predict it, and the caller has its
 /// instance and its memory at hand again. Deeper calls are jumps, and they are counted, so
@@ -547,6 +556,10 @@ struct Jit {
     /// registers that are in their locals here
     loaded: u32,
     vloaded: u32,
+    /// the last move between V registers of this block (to, from), if both still have the value
+    vcopy: (u32, u32),
+    /// V registers whose four words are in locals too (the register, 32: none, the locals)
+    lanes: [(u32, [u32; 4]); 2],
     /// the block is a loop: a jump to its start is a jump to the label around it
     in_loop: bool,
     /// first instruction of the block and the instruction that is compiled now
@@ -704,8 +717,12 @@ impl Jit {
                 0x7c
             } else if l < L_V {
                 0x7d
-            } else {
+            } else if l < VT_END {
                 0x7b
+            } else if l < VT_END + 8 {
+                0x7f
+            } else {
+                0x7e
             };
             self.nloc += 1;
         }
@@ -897,6 +914,7 @@ impl Jit {
     }
     unsafe fn vset(&mut self, n: u32) {
         self.set(L_V + n);
+        self.moved(n);
         self.cnt(8);
         self.regs();
         self.get(L_V + n);
@@ -906,6 +924,17 @@ impl Jit {
         self.vwritten |= 1 << n;
         if self.extra == 0 {
             self.vloaded |= 1 << n;
+        }
+    }
+    /// V n has another value now
+    fn moved(&mut self, n: u32) {
+        if self.vcopy.0 == n || self.vcopy.1 == n {
+            self.vcopy = (32, 32);
+        }
+        for l in &mut self.lanes {
+            if l.0 == n {
+                l.0 = 32;
+            }
         }
     }
     unsafe fn vload(&mut self, n: u32) {
@@ -934,6 +963,7 @@ impl Jit {
         });
         self.bail_if();
         if v {
+            self.moved(rd);
             self.vwritten |= 1 << rd;
             self.vloaded &= !(1 << rd);
             if self.in_loop {
@@ -3431,6 +3461,16 @@ impl Jit {
     unsafe fn fpsimd(&mut self, op: Op, insn: u32) -> Done {
         let (rd, rn, rm) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31);
         if matches!(op, Op::Simd) {
+            if insn & 0xffe0_fc00 == 0x4ea0_1c00 && rn == rm {
+                // MOV of a vector
+                self.vget(rn);
+                self.vset(rd);
+                self.vcopy = (rd, rn);
+                return Done::Next;
+            }
+            if CRYPTO && self.crypto(insn) {
+                return Done::Next;
+            }
             // AES and SHA: the code of the interpreter, with the registers it reads in memory
             let kind = if insn & 0xffe0_8c00 == 0x5e00_0000 {
                 0
@@ -4919,7 +4959,8 @@ pub unsafe fn init() {
     j.b(0x0b);
     let (start, len) = j.assemble(false);
     FUSED = 0;
-    if crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0 {
+    RELAXED = crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0;
+    if RELAXED {
         FUSED = module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) as u32;
     }
     // tail calls: a module with one that never runs must compile and run
@@ -5174,6 +5215,8 @@ pub unsafe fn compile(slot: usize) {
         j.fl = FL_MEM;
         j.loaded = 0;
         j.vloaded = 0;
+        j.vcopy = (32, 32);
+        j.lanes = [crypto_code::NO_LANES; 2];
         j.start = l;
         j.led = [0; 2];
         j.plan(l, &ok, &xw, &next);

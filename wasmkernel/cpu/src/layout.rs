@@ -39,6 +39,8 @@ pub const XTLB_AT: u32 = BASE + 0x440;
 pub const OPS_AT: u32 = BASE + 0x444;
 /// a vector register that is always 0
 pub const VZERO_AT: u32 = BASE + 0x450;
+/// the tables of `crypto`, 25 of 16 bytes
+pub const TABLES_AT: u32 = BASE + 0x500;
 /// the vector registers in `Regs`
 pub const V_AT: u32 = REGS + 288;
 pub const STATICS_END: u32 = 0x0010_0000;

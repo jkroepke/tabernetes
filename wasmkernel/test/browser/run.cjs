@@ -47,6 +47,9 @@ function rss() {
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
     res[v].push(r);
     console.log(`${v || "default"}: compile ${r.compile.toFixed(0)} ms${r.prewarm ? `, prewarm ${r.prewarm.toFixed(0)} ms` : ""}, done ${r.rounds.map((x) => x.done.toFixed(0)).join(" ")}, total ${r.rounds.map((x) => x.total.toFixed(0)).join(" ")}${r.rss ? `, renderer RSS ${r.rss.toFixed(0)} MiB` : ""}${r.cpu ? `, CPU ${r.cpu.toFixed(2)} s` : ""}`);
+    // the workload crypto: MB/s of each algorithm
+    const speed = r.rounds.flatMap((x) => [...(x.console ?? "").matchAll(/^\+F:\d+:([^:]+):([\d.]+)/gm)]);
+    if (speed.length) console.log("  " + speed.map(([, name, n]) => `${name} ${(n / 1e6).toFixed(0)}`).join(", ") + " MB/s");
   }
   for (const v of queries) {
     const first = res[v].map((r) => r.rounds[0]), later = res[v].flatMap((r) => r.rounds.slice(1));

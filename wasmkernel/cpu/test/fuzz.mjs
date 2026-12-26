@@ -31,8 +31,8 @@ const code = (() => {
   }
 })();
 
-// what cannot stand anywhere in a program: jumps (jump() makes them), and what the state cannot compare
-const NOT = /^(exclusive|br|b|bcond|cbz|tbz|aes|sha2|sha3|mrs)$/;
+// what cannot stand anywhere in a program: jumps (jump() makes them), and what the state cannot compare; crypto() has the others
+const NOT = /^(exclusive|br|b|bcond|cbz|tbz|aes|sha2|sha3|sha512|sha512su0|mrs)$/;
 const INTEGER = /^(addsub|logic|movw|bitfield|extr|adr|adc|ccmp|csel|dp|mul|ldst|ldapr|ldapur|v_ldst|hint|msr_nzcv|ld_literal)/;
 
 // The words of a program: three rounds through `count` steps of one to four instructions each.
@@ -135,6 +135,20 @@ export function program(seed, count = 40000) {
     () => [0x9b407c00 + rm(any()) + rn(any()) + any()], () => [three(pick([0x4b0003e0, 0x6b0003e0]) - rn(31)) + rnd(3) * 2 ** 22 + imm12(32)],
   ])();
 
+  // AES, SHA and PMULL in the order of real code, which the JIT compiles as one: AESE and AESMC, a move
+  // and the two halves of SHA-256, rounds of SHA-1 that go on with the result of the last ones. A few
+  // registers, so that some of them are the same.
+  const crypto = () => {
+    const few = Array.from({ length: 4 }, vec), v = () => pick(few), [d, n, m, c] = [v(), v(), v(), v()];
+    return pick([
+      () => Array.from({ length: 3 }, () => { const x = v(), k = rnd(4) ? 4 : 5; return [0x4e280800 + k * 2 ** 12 + rn(v()) + x, 0x4e280800 + (k + 2) * 2 ** 12 + rn(rnd(8) ? x : v()) + x]; }).flat(),
+      () => Array.from({ length: 3 }, () => [0x4ea01c00 + rm(d) + rn(d) + c, ...(rnd(4) ? [] : [0x4ea01c00 + rm(v()) + rn(v()) + v()]), 0x5e004000 + rm(m) + rn(n) + d, 0x5e005000 + rm(m) + rn(rnd(8) ? c : v()) + n]).flat(),
+      () => Array.from({ length: 4 }, () => [0x5e280800 + rn(d) + n, 0x5e000000 + rnd(3) * 2 ** 12 + rm(m) + rn(rnd(4) ? n : v()) + (rnd(8) ? d : v())]).flat(),
+      () => Array.from({ length: 3 }, () => pick([0x5e003000, 0x5e006000, 0x5e281800, 0x5e282800, 0xce608000, 0xce608400, 0xce608800, 0xcec08000]) + rn(v()) + v()).map((w) => ((w & 0xffff0000) >>> 0 === 0x5e000000 || (w & 0xffff0000) >>> 0 === 0xce600000 ? w + rm(v()) : w)),
+      () => [pick([0x0ee0e000, 0x4ee0e000]) + rm(v()) + rn(v()) + v(), pick([0x0ee0e000, 0x4ee0e000]) + rm(v()) + rn(v()) + v()],
+    ])();
+  };
+
   // no field that may name a register names one of the two (that changes an immediate now and then)
   const free = (r) => (r === BASE || r === ROUNDS ? r - 8 : r);
   const fields = (w) => {
@@ -183,7 +197,7 @@ export function program(seed, count = 40000) {
   const steps = [];
   while (steps.length < count) {
     const what = rnd(100);
-    const step = what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 60 ? special() : what < 85 ? random(pick(what < 75 ? integer : all)) : real();
+    const step = what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 57 ? special() : what < 60 ? crypto() : what < 85 ? random(pick(what < 75 ? integer : all)) : real();
     if (step.length) steps.push(step);
   }
   const start = [0];
