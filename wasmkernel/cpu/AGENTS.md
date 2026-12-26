@@ -1719,7 +1719,17 @@ Go (`crypto/*` of Go 1.27, Node.js 26, one run): AES-128-GCM 68 -> 179, SHA-1 11
 87 -> 323, SHA-512 148 -> 361 MB/s. Three short commands (SHA-256, AES-256-CTR and AES-128-GCM of 5 MB,
 Chromium, 5 runs): 496 -> 340 ms, CPU of all processes 2.43 -> 2.26 s. The first nginx pod does not
 change (Chromium, two series of 14 runs each: 238 -> 237 and 271 -> 263 ms, CPU 1.95 -> 1.95 and 2.13
--> 2.12 s). a64-cpu.wasm 344 -> 372 KB, 95 -> 101 KB with gzip. Not measured on an Arm host yet.
+-> 2.12 s). a64-cpu.wasm 344 -> 372 KB, 95 -> 101 KB with gzip.
+
+The same on an Arm host (M4, headless Chrome 159, medians of 5 runs of each build in turns, MB/s):
+
+| | AES-128-GCM | AES-256-GCM | AES-128-CTR | AES-128-CBC | SHA-1 | SHA-256 | SHA-512 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| before | 97 | 77 | 136 | 85 | 279 | 160 | 236 |
+| after | 324 | 243 | 576 | 161 | 479 | 387 | 334 |
+
+There too the start of nginx does not change (14 runs: first pod 87 -> 83 ms, second 76 -> 75 ms, CPU
+2.23 -> 2.25 s), nor do the glibc text tools (6 runs: 372 -> 356 ms, CPU 2.38 -> 2.36 s).
 
 - **AES**: the S-box is an inversion in GF(2^8), and with nibbles of a tower field that is a few
   byte shuffles with tables of 16 bytes (`crypto::tables` computes them, the interpreter uses the same).
