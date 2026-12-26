@@ -183,11 +183,12 @@ kubectl create deployment gitea --image=gitea/gitea:1.24-rootless --port=3000
 kubectl set env deployment/gitea GITEA__security__INSTALL_LOCK=true GITEA__database__DB_TYPE=sqlite3 GITEA__server__ROOT_URL=http://gitea.default/ GITEA__oauth2__JWT_SIGNING_ALGORITHM=HS256
 kubectl expose deployment gitea --port=80 --target-port=3000
 API=http://$(kubectl get service gitea -o jsonpath='{.spec.clusterIP}')/api/v1
+PASSWORD=$(openssl rand -hex 8)
 until curl -sf $API/version; do sleep 1; done
-kubectl exec deployment/gitea -- gitea admin user create --username joe --password joe12345 --email joe@example.com --admin --must-change-password=false
-curl -s -u joe:joe12345 --json '{"name": "apps", "auto_init": true}' $API/user/repos | jq -r .clone_url
+kubectl exec deployment/gitea -- gitea admin user create --username joe --password $PASSWORD --email joe@example.com --admin --must-change-password=false
+curl -s -u "joe:$PASSWORD" --json '{"name": "apps", "auto_init": true}' $API/user/repos | jq -r .clone_url
 kubectl create deployment web --image=nginx:alpine --dry-run=client -o yaml > web.yaml
-curl -s -u joe:joe12345 --json "{\"message\": \"web\", \"content\": \"$(base64 -w0 web.yaml)\"}" $API/repos/joe/apps/contents/web/web.yaml | jq -r .content.path
+curl -s -u "joe:$PASSWORD" --json "{\"message\": \"web\", \"content\": \"$(base64 -w0 web.yaml)\"}" $API/repos/joe/apps/contents/web/web.yaml | jq -r .content.path
 ```
 
 Argo CD deploys it. A tab has room for 8 pods, so this leaves out two parts of
