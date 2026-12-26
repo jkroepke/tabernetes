@@ -1077,7 +1077,7 @@ Joe sent four reviews of the CPU by another model (23 points) and asked for bran
 multi-value, registers in mutable globals and `wasm-opt`. Five changes came out of it (the
 cells that start again, what follows a bail, the wait of a page before its next compile,
 more tries for a block map, STLR and the mark of an exclusive load); the rest is counted or
-measured and not kept.
+measured and not kept. A sixth fix, the sign of zero of FNMADD and FNMSUB, came up beside it.
 
 Times in this section are from Joe's M4 (Apple M4, 4 + 6 cores, the real Chrome
 159.0.8154.113 in headless mode with a profile on disk for every visit, the bench page with
@@ -1364,6 +1364,13 @@ counted in pods (Node.js, a cloud machine).
   the mark now, which costs nothing. No sequence of the four workloads has it (84 compiled
   STLR, the review). Test: the loop at the end of `atomic` in `test/prog.c`, with the
   interpreter, with the JIT forced and with a threshold of 20.
+- **Not from the review: the sign of an exact zero of FNMADD and FNMSUB in a module.** A
+  module made the fused multiply-add of the host and negated the result, where the
+  instruction negates the operands: `6 - 2 * 3` as FNMSUB (and `-(-6) - 2 * 3` as FNMADD)
+  gave -0 in a module and +0 in the interpreter and on a real CPU. Now the module negates
+  the addend and picks the other multiply-add. In every release since v1.30.0; found
+  while another design of the interpreter was compared with this one. Test: the loop at
+  the end of `fp` in `test/prog.c`, in the same three ways.
 
 ### The fourth run on the M4: the pairs stay, the early compile is a trade
 

@@ -205,6 +205,23 @@ static void fp(void)
   union { double d; u64 u; } nan = { .d = z / z };
   hex("nan", nan.u);
   hex("cmp", (a > b) + 2 * (nan.d == nan.d) + 4 * (nan.d != nan.d));
+  // the sign of an exact zero: -6 + 2 * 3, 6 - 2 * 3, -(-6) - 2 * 3 and -6 + 2 * 3 are +0 in all four
+  // instructions, in the interpreter and in a module (which has to negate the operand, not the result)
+  volatile double six = 6.0, two = 2.0, three = 3.0;
+  volatile float six4 = 6.0f, two4 = 2.0f, three4 = 3.0f;
+  u64 zero = 0;
+  for (int i = 0; i < 3000; i++) {
+    union { double d; u64 u; } r[4];
+    union { float f; u32 u; } q[4];
+    double p6 = six, m6 = -six, n = two, m = three;
+    float p4 = six4, m4 = -six4, n4 = two4, k4 = three4;
+    __asm__ volatile("fmadd %d0, %d4, %d5, %d7\n fmsub %d1, %d4, %d5, %d6\n fnmadd %d2, %d4, %d5, %d7\n fnmsub %d3, %d4, %d5, %d6"
+      : "=&w"(r[0].d), "=&w"(r[1].d), "=&w"(r[2].d), "=&w"(r[3].d) : "w"(n), "w"(m), "w"(p6), "w"(m6));
+    __asm__ volatile("fmadd %s0, %s4, %s5, %s7\n fmsub %s1, %s4, %s5, %s6\n fnmadd %s2, %s4, %s5, %s7\n fnmsub %s3, %s4, %s5, %s6"
+      : "=&w"(q[0].f), "=&w"(q[1].f), "=&w"(q[2].f), "=&w"(q[3].f) : "w"(n4), "w"(k4), "w"(p4), "w"(m4));
+    for (int j = 0; j < 4; j++) zero |= (r[j].u >> 63) << j | (u64)(q[j].u >> 31) << (4 + j) | (r[j].u << 1) | (u64)(q[j].u << 1) << 8;
+  }
+  hex("zero", zero);
 }
 
 #include <arm_neon.h>

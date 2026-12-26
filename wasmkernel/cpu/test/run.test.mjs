@@ -160,9 +160,11 @@ test("a module that leaves the middle of a block to the interpreter is entered a
 });
 
 test("floating point basics", async () => {
-  const { k } = await boot();
-  const r = runProgram(k, elf, ["prog", "fp"]);
-  assert.equal(r.out, `add=0005af3107a40000\ndiv=00354a6ba7a18000\nfma=00000c9f2c9cd046\nsqrt=000459e622fff165\ncvt=0000000000000000\nnan=7ff8000000000000\ncmp=0000000000000005\n`);
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k } = await boot(opts);
+    const r = runProgram(k, elf, ["prog", "fp"]);
+    assert.equal(r.out, `add=0005af3107a40000\ndiv=00354a6ba7a18000\nfma=00000c9f2c9cd046\nsqrt=000459e622fff165\ncvt=0000000000000000\nnan=7ff8000000000000\ncmp=0000000000000005\nzero=${h(0)}\n`, JSON.stringify(opts));
+  }
 });
 
 test("results as on qemu-aarch64", async () => {

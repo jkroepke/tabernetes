@@ -3628,12 +3628,13 @@ impl Jit {
             self.vget(rn);
             self.vget(rm);
             self.vget(ra);
-            self.simd(if dbl { 0x107 } else { 0x105 } + o0 as u32);
+            if o1 {
+                // (the operand, not the result: 6 - 2 * 3 is +0 in all four)
+                self.simd(if dbl { 237 } else { 225 });
+            }
+            self.simd(if dbl { 0x107 } else { 0x105 } + (o0 != o1) as u32);
             self.simd(if dbl { 33 } else { 31 });
             self.b(0);
-            if o1 {
-                self.b(if dbl { 0x9a } else { 0x8c });
-            }
             self.set(f0);
             self.fput(rd, dbl, true);
             return Done::Next;
