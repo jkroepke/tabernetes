@@ -869,39 +869,35 @@ pub fn is_barrier(insn: u32) -> bool {
     insn & 0xffff_f0df == 0xd503_309f
 }
 
-static mut CRC_TABLE: [[u32; 256]; 2] = [[0; 256]; 2];
+/// CRC32, then CRC32C. Table k has what a byte does to the sum when k more bytes follow it,
+/// so the bytes of an instruction are looked up side by side and not one after the other.
+pub static mut CRC_TABLE: [[[u32; 256]; 8]; 2] = [[[0; 256]; 8]; 2];
 
 pub unsafe fn init_crc() {
     for (t, poly) in [(0usize, 0xedb8_8320u32), (1, 0x82f6_3b78)] {
-        for i in 0..256u32 {
-            let mut c = i;
-            for _ in 0..8 {
-                c = if c & 1 != 0 { (c >> 1) ^ poly } else { c >> 1 };
+        for k in 0..8 {
+            for i in 0..256usize {
+                let mut c = if k == 0 { i as u32 } else { CRC_TABLE[t][k - 1][i] };
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { (c >> 1) ^ poly } else { c >> 1 };
+                }
+                CRC_TABLE[t][k][i] = c;
             }
-            CRC_TABLE[t][i as usize] = c;
         }
     }
 }
 
+/// The JIT has its own code for it (`crc32` of `jit.rs`).
 #[inline(never)]
 unsafe fn crc32(insn: u32, acc: u32, val: u64) -> u32 {
     let t = &CRC_TABLE[((insn >> 12) & 1) as usize];
-    let bytes = 1u32 << ((insn >> 10) & 3);
-    let mut c = acc;
-    let mut v = val;
-    for _ in 0..bytes {
-        c = t[((c ^ v as u32) & 0xff) as usize] ^ (c >> 8);
-        v >>= 8;
+    let bytes = 1usize << ((insn >> 10) & 3);
+    let v = val ^ acc as u64;
+    let mut c = if bytes < 4 { acc >> (8 * bytes) } else { 0 };
+    for i in 0..bytes {
+        c ^= t[7 & (bytes - 1 - i)][(v >> (8 * i)) as u8 as usize];
     }
     c
-}
-
-/// CRC32 on the registers in memory, for a module
-pub unsafe fn crc32_regs(r: *mut Regs, insn: u32) -> bool {
-    let xp = r as *mut u64;
-    let res = crc32(insn, rz(xp, (insn >> 5) & 31) as u32, rz(xp, (insn >> 16) & 31));
-    wz(xp, insn & 31, res as u64);
-    true
 }
 
 pub unsafe fn code_changed(start: u32, end: u32) {
