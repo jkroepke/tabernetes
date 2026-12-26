@@ -74,6 +74,19 @@ func main() {
 	// The plain file system helpers work in js as well.
 	buildTag("pkg/util/filesystem/util_unix.go", "%s || js")
 
+	// "kubectl apply -f -" reads a file here (runKubectl), but its messages
+	// name the source as ever.
+	edit("staging/src/k8s.io/cli-runtime/pkg/resource/visitor.go", `			StreamVisitor: NewStreamVisitor(nil, mapper, path, schema),`,
+		`			StreamVisitor: NewStreamVisitor(nil, mapper, sourceOf(path), schema),`,
+		`// FileVisitor is wrapping around`, `func sourceOf(path string) string {
+	if dir, name := filepath.Split(path); strings.HasPrefix(name, "stdin-") && filepath.Clean(dir) == os.TempDir() {
+		return constSTDINstr
+	}
+	return path
+}
+
+// FileVisitor is wrapping around`)
+
 	copyTree("_overlay", ".")
 
 	// kube-apiserver talks to the etcd shim in the same process, without
@@ -583,6 +596,13 @@ func patchGo() {
 		file("runtime/mgcmark.go", read(filepath.Join(goroot, "runtime/mgcmark.go"))))
 	coldTables(file("runtime/symtab.go", read(filepath.Join(goroot, "runtime/symtab.go"))),
 		file("runtime/traceback.go", read(filepath.Join(goroot, "runtime/traceback.go"))))
+	// The first free port that "kubectl port-forward pod/x :80" gets is 32768,
+	// as in Linux, and not 1.
+	edit(file("net/net_fake.go", read(filepath.Join(goroot, "net/net_fake.go"))), `nextPortCounter.CompareAndSwap(port, 0)`, `nextPortCounter.CompareAndSwap(port, 1<<15-1)`,
+		`	portWrapped := false
+`, `	portWrapped := false
+			nextPortCounter.CompareAndSwap(0, 1<<15-1)
+`)
 	for _, name := range []string{"cold_js.go", "cold_js_wasm.s"} {
 		b, err := files.ReadFile("_runtime/" + name)
 		must(err)

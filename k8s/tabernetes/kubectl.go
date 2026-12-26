@@ -90,6 +90,7 @@ func runKubectl(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		// kubectl's resource builder reads "-f -" from os.Stdin directly,
 		// so hand stdin over as a file instead.
 		b, _ := io.ReadAll(stdin)
+		// The messages call it STDIN (patch.go).
 		f, err := os.CreateTemp("", "stdin-*.yaml")
 		if err == nil {
 			f.Write(b)
