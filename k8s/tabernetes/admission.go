@@ -18,10 +18,14 @@ import (
 
 // admit checks what the scheduler checks too, because a pod with a nodeName
 // does not go through it: whether the tab has room for the pod, whether its
-// host ports are free and whether it wants a node with these labels. It returns
-// the reason and the message of the kubelet (pkg/kubelet/lifecycle/predicate.go)
-// for a pod that cannot run here, else "". n.mu is held.
+// host ports are free and whether it wants a node with these labels and this
+// OS. It returns the reason and the message of the kubelet
+// (pkg/kubelet/lifecycle/predicate.go) for a pod that cannot run here, else "".
+// n.mu is held.
 func (n *tabNode) admit(pod *corev1.Pod) (reason, message string) {
+	if pod.Spec.OS != nil && pod.Spec.OS.Name != corev1.Linux {
+		return lifecycle.PodOSNotSupported, "Failed to admit pod as the OS field doesn't match node OS"
+	}
 	var others []*corev1.Pod
 	for _, tp := range n.pods {
 		tp.mu.Lock()

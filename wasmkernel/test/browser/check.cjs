@@ -87,6 +87,11 @@ check("attach", async () => {
   const out = await ok("kubectl attach ticker > /tmp/attach.txt 2>&1 & sleep 4; kill %1; cat /tmp/attach.txt");
   assert(/tick \d+/.test(out), JSON.stringify(out));
   await gone("ticker");
+  // the end of the input of the client ends kubectl, not the container
+  await ok("echo hello | kubectl run reader --image=busybox --restart=Never --attach --stdin --leave-stdin-open -- sh -c 'cat && echo the end'");
+  await phase("reader");
+  assert((await ok("kubectl logs reader")).trim() === "hello", "kubectl run --leave-stdin-open");
+  await ok("kubectl delete pod reader --grace-period=0 --force");
 });
 
 check("kubectl run -it of a short command, kubectl logs of a Deployment", async () => {
@@ -402,6 +407,16 @@ check("files: dropped on the terminal, download", async () => {
   await ok("kubectl delete cm dropped; rm 'my map.yaml' v.txt; ls");
 });
 
+check("git clone, and a kustomize base on GitHub", async () => {
+  let r = await sh("git clone https://github.com/jkroepke/tabernetes && cd tabernetes && kubectl apply -f examples --dry-run=client", 30000);
+  assert(r.code === 0 && r.out.includes("Cloning into 'tabernetes'...\n") && r.out.includes("deployment.apps/metrics-server created (dry run)"), `clone: ${r.out}`);
+  r = await sh("cd ~/tabernetes; echo >> README.md; git checkout v2.0.0", 30000);
+  assert(r.code === 1 && r.out.includes("Your local changes to the following files would be overwritten by checkout:\n\tREADME.md\n"), `a local change: ${r.out}`);
+  await ok("cd; rm -r tabernetes");
+  r = await sh("kustomize build 'github.com/kubernetes-sigs/gateway-api/config/crd?ref=v1.7.1' | grep -c '^kind: CustomResourceDefinition'", 30000);
+  assert(Number(r.out) > 5, `kustomize: ${r.out}`);
+});
+
 check("tools of the terminal: kubectl diff, a script, watch, less, a pipe that ends early", async () => {
   await ok("kubectl create cm tools --from-literal=a=1 --dry-run=client -o yaml > cm.yaml; kubectl apply -f cm.yaml");
   let r = await sh("kubectl diff -f cm.yaml");
@@ -690,7 +705,7 @@ spec:
 `);
   await ready("secure");
   const a = await ok("kubectl exec secure -c a -- sh -c 'id; echo x > /data/f; echo x > /mem/f; stat -c \"%a %g\" /data /mem /data/f /mem/f; touch /f 2>&1; stat -c \"%a %g\" /sub; grep NoNewPrivs /proc/1/status; exit 0'");
-  assert(/^uid=1000 gid=3000 groups=2000,3000,4000\s+2777 2000\s+2777 2000\s+644 2000\s+644 2000\s+touch: \/f: Read-only file system\s+2777 2000\s+NoNewPrivs:\s+1\s*$/.test(a), a);
+  assert(/^uid=1000 gid=3000 groups=2000,3000,4000\s+2777 2000\s+3777 2000\s+644 2000\s+644 2000\s+touch: \/f: Read-only file system\s+2777 2000\s+NoNewPrivs:\s+1\s*$/.test(a), a);
   const caps = [];
   for (const c of ["b", "c", "d"]) caps.push((await ok(`kubectl exec secure -c ${c} -- grep -E 'Cap(Bnd|Eff)' /proc/1/status`)).match(/[0-9a-f]{16}/g).join(" "));
   // effective and bounding set; c and d are not root
@@ -1239,15 +1254,11 @@ spec:
   - name: c
     image: busybox
     command: [sh, -c, "grep MemTotal /proc/meminfo; sleep 2; tail /dev/zero; echo tail=$?"]
-    resources: {limits: {memory: 160Mi, ephemeral-storage: 1Gi}, requests: {ephemeral-storage: "0"}}
+    resources: {limits: {memory: 160Mi}}
 `);
   const out = await until("kubectl logs small", (r) => /MemTotal/.test(r.out), 60000);
   const kb = Number(out.match(/MemTotal:\s+(\d+)/)[1]);
   assert(kb > 150 * 1024 && kb <= 184 * 1024, `MemTotal ${kb} kB with a limit of 160Mi`);
-  // df shows the ephemeral-storage limit as the size of /
-  const df = await sh("kubectl exec small -- df -k /");
-  if (df.code === 0) assert(/\s1048576\s/.test(df.out), `df: ${df.out}`);
-  assert(df.code === 0, `df: ${df.out}`);
   // the kernel kills the program that took all memory, and the container with it
   const t = Date.now();
   await phase("small", "Failed", 120000);
@@ -1256,6 +1267,29 @@ spec:
   assert(!(await ok("kubectl logs small")).includes("tail="), "the shell went on");
   if (process.env.VERBOSE) console.log(`killed after ${((Date.now() - t) / 1000).toFixed(1)} s`);
   await gone("small");
+});
+
+check("eviction for ephemeral storage", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: full}
+spec:
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "dd if=/dev/zero of=/cache/file bs=1M count=10; exec sleep 3600"]
+    resources: {limits: {ephemeral-storage: 1Gi}} # the scheduler looks for a node with as much
+    volumeMounts: [{name: cache, mountPath: /cache}]
+  volumes:
+  - name: cache
+    emptyDir: {sizeLimit: 5Mi}
+`);
+  // the kubelet looks every 10 seconds
+  await phase("full", "Failed", 60000);
+  const { reason, message } = JSON.parse(await ok("kubectl get pod full -o jsonpath='{.status}'"));
+  assert(reason === "Evicted" && message === 'Usage of EmptyDir volume "cache" exceeds the limit "5Mi". ', `${reason}: ${message}`);
+  await gone("full");
 });
 
 check("df", async () => {

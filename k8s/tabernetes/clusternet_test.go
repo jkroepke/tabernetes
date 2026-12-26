@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +51,9 @@ func testClusterCache(t *testing.T) *clusterCache {
 	}
 	add(eps, slice("web", discoveryv1.Endpoint{Addresses: []string{"10.244.1.2"}}, discoveryv1.Endpoint{Addresses: []string{"10.244.1.3"}, Conditions: discoveryv1.EndpointConditions{Ready: ptr.To(false)}}))
 	add(eps, slice("db", discoveryv1.Endpoint{Addresses: []string{"10.244.1.5"}, Hostname: ptr.To("db-1")}, discoveryv1.Endpoint{Addresses: []string{"10.244.1.4"}, Hostname: ptr.To("db-0")}))
+	metrics := slice("db", discoveryv1.Endpoint{Addresses: []string{"10.244.1.4"}, Hostname: ptr.To("db-0")})
+	metrics.Name, metrics.Ports = "db-metrics", []discoveryv1.EndpointPort{{Name: ptr.To("metrics"), Port: ptr.To[int32](9090), Protocol: ptr.To(corev1.ProtocolTCP)}}
+	add(eps, metrics)
 	return &clusterCache{svcs: svcs, slices: eps}
 }
 
@@ -103,6 +108,9 @@ func TestClusterDNS(t *testing.T) {
 		{"_http._tcp.db.default.svc.cluster.local.", dnsmessage.TypeSRV, dnsmessage.RCodeSuccess, []string{
 			"SRV 80 db-0.db.default.svc.cluster.local.", "SRV 80 db-1.db.default.svc.cluster.local.",
 			"A db-0.db.default.svc.cluster.local. 10.244.1.4", "A db-1.db.default.svc.cluster.local. 10.244.1.5"}},
+		// a port that one EndpointSlice has and the Service does not
+		{"_metrics._tcp.db.default.svc.cluster.local.", dnsmessage.TypeSRV, dnsmessage.RCodeSuccess, []string{"SRV 9090 db-0.db.default.svc.cluster.local.", "A db-0.db.default.svc.cluster.local. 10.244.1.4"}},
+		{"_metrics._udp.db.default.svc.cluster.local.", dnsmessage.TypeSRV, dnsmessage.RCodeNameError, nil},
 		{"_http._tcp.web.default.svc.cluster.local.", dnsmessage.TypeSRV, dnsmessage.RCodeSuccess, []string{"SRV 8080 web.default.svc.cluster.local.", "A web.default.svc.cluster.local. 10.96.0.20"}},
 		{"_http._udp.web.default.svc.cluster.local.", dnsmessage.TypeSRV, dnsmessage.RCodeNameError, nil},
 		{"ext.default.svc.cluster.local.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, []string{"CNAME web.default.svc.cluster.local.", "A web.default.svc.cluster.local. 10.96.0.20"}},
@@ -142,6 +150,34 @@ func TestCheckHost(t *testing.T) {
 		if want == "" && err != nil || want != "" && (err == nil || !strings.HasSuffix(err.Error(), want)) {
 			t.Errorf("%s: %v, want %q", host, err, want)
 		}
+	}
+}
+
+func TestServiceAddress(t *testing.T) {
+	c := testClusterCache(t)
+	for _, tc := range []struct {
+		host string
+		port int
+		want string
+	}{
+		{"web", 80, "10.96.0.20:8080"}, // a URL without a port
+		{"web.default", 443, "10.96.0.20:8080"},
+		{"web.default.svc", 8080, "10.96.0.20:8080"},
+		{"web", 9090, "10.96.0.20:9090"}, // nothing listens there
+		{"db", 80, "10.244.1.4:80"},
+		{"out", 80, "the Service default/out has no address in the cluster (type ExternalName)"},
+	} {
+		ip, port, err := c.address(c.serviceNamed(tc.host), tc.port)
+		got := ip + ":" + strconv.Itoa(port)
+		if err != nil {
+			got = err.Error()
+		}
+		if got != tc.want {
+			t.Errorf("%s:%d: %s, want %s", tc.host, tc.port, got, tc.want)
+		}
+	}
+	if got, want := withPrefix(c.serviceNames(), ""), []string{"db", "web"}; !slices.Equal(got, want) {
+		t.Errorf("names %q, want %q", got, want)
 	}
 }
 
@@ -192,6 +228,23 @@ func TestBackends(t *testing.T) {
 		Status: corev1.ServiceStatus{LoadBalancer: *lbStatus("10.0.2.1")},
 	})
 	slice("lb", ep("10.244.1.9", true, true, false))
+	add := func(name, ip string, labels map[string]string, port corev1.ServicePort, external ...string) {
+		port.Name = "dns-tcp"
+		c.svcs.Add(&corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, Labels: labels},
+			Spec:       corev1.ServiceSpec{ClusterIP: ip, ClusterIPs: []string{ip}, ExternalIPs: external, Ports: []corev1.ServicePort{port}},
+		})
+	}
+	add("external", "10.96.0.34", nil, corev1.ServicePort{Port: 53}, "198.51.100.7", "10.0.1.1")
+	slice("external", ep("10.244.1.10", true, true, false))
+	add("external-80", "10.96.0.35", nil, corev1.ServicePort{Port: 80}, "198.51.100.7")
+	slice("external-80", ep("10.244.1.11", true, true, false))
+	add("mesh", "10.96.0.36", map[string]string{"service.kubernetes.io/service-proxy-name": "mesh"}, corev1.ServicePort{Port: 53, NodePort: 30056})
+	slice("mesh", ep("10.244.1.12", true, true, false))
+	add("headless", "10.96.0.37", nil, corev1.ServicePort{Port: 53})
+	slice("headless", ep("10.244.1.13", true, true, false))
+	hidden, _, _ := c.slices.GetByKey("default/headless-x")
+	hidden.(*discoveryv1.EndpointSlice).Labels[corev1.IsHeadlessService] = ""
 
 	for _, tc := range []struct {
 		proto corev1.Protocol
@@ -221,6 +274,15 @@ func TestBackends(t *testing.T) {
 		{udp, "10.0.0.2", 30053, "", "10.244.1.9:5353"},
 		{tcp, "10.0.1.1", 30053, "", "refused"}, // UDP only
 		{udp, "10.0.1.1", 30055, "", "refused"},
+		// externalIPs, one of them a node, and two Services with the same one
+		{tcp, "198.51.100.7", 53, "", "10.244.1.10:5354"},
+		{tcp, "198.51.100.7", 80, "", "10.244.1.11:5354"},
+		{tcp, "198.51.100.7", 81, "", "refused"},
+		{tcp, "10.0.1.1", 53, "", "10.244.1.10:5354"},
+		// not for kube-proxy
+		{tcp, "10.96.0.36", 53, "", "refused"},
+		{tcp, "10.96.0.37", 53, "", "refused"},
+		{tcp, "10.0.1.1", 30056, "", "refused"},
 	} {
 		l, err := c.backends(client{ip: "10.244.1.20", node: "tab-1", pod: true}, tc.proto, tc.ip, tc.port, tc.via)
 		var got string
@@ -308,6 +370,8 @@ func TestServicePolicies(t *testing.T) {
 		{pod("10.244.2.20", "tab-2"), "10.0.2.1", 80, all},
 		{term("10.0.1.2", "tab-2"), "10.0.2.1", 80, all},
 		{pod("10.244.2.20", "tab-2"), "10.0.1.2", ports["local"], all},
+		{pod("10.244.2.20", "tab-2"), "10.0.1.1", ports["local"], "10.244.1.6 10.244.1.7"},
+		{pod("10.244.1.20", "tab-1"), "10.0.1.2", ports["local"], "dropped"},
 		{term("10.0.1.2", "tab-2"), "10.0.1.1", ports["local"], "10.244.1.6 10.244.1.7"},
 		{term("10.0.1.1", "tab-1"), "10.0.0.2", ports["local"], "10.244.5.6"},
 		{term("10.0.1.1", "tab-1"), "10.0.1.2", ports["local"], "dropped"},
@@ -419,4 +483,43 @@ func TestServeDNS(t *testing.T) {
 		t.Errorf("%q, %v, want %q", got, err, want)
 	}
 	<-done
+}
+
+// TestHealthCheckNodePort: a load balancer asks each node whether it has an
+// endpoint of a Service with externalTrafficPolicy: Local.
+func TestHealthCheckNodePort(t *testing.T) {
+	c := testClusterCache(t)
+	c.nodeAt = func(ip string) string { return map[string]string{"10.0.1.1": "tab-1", "10.0.1.2": "tab-2"}[ip] }
+	c.svcs.Add(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "lb"}, Spec: corev1.ServiceSpec{HealthCheckNodePort: 30100}})
+	no := false
+	c.slices.Add(&discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Namespace: "default", Name: "lb-x", Labels: map[string]string{discoveryv1.LabelServiceName: "lb"}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints: []discoveryv1.Endpoint{
+			{Addresses: []string{"10.244.1.6"}, NodeName: ptr.To("tab-1")},
+			{Addresses: []string{"10.244.1.7"}, NodeName: ptr.To("tab-1")},
+			{Addresses: []string{"10.244.2.6"}, NodeName: ptr.To("tab-2"), Conditions: discoveryv1.EndpointConditions{Ready: &no}},
+		},
+	})
+	for _, tc := range []struct {
+		ip     string
+		status int
+		weight string
+	}{{"10.0.1.1", 200, "2"}, {"10.0.1.2", 503, "0"}} {
+		client := &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return c.dialHealthCheck(corev1.ProtocolTCP, tc.ip, 30100), nil
+		}}}
+		resp, err := client.Get("http://" + tc.ip + ":30100/healthz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if want := "\"localEndpoints\": " + tc.weight; resp.StatusCode != tc.status || resp.Header.Get("X-Load-Balancing-Endpoint-Weight") != tc.weight || !strings.Contains(string(body), want) {
+			t.Errorf("%s: %s %v %s", tc.ip, resp.Status, resp.Header, body)
+		}
+	}
+	if conn := c.dialHealthCheck(corev1.ProtocolTCP, "10.0.1.1", 30101); conn != nil {
+		t.Error("a port without a Service answers")
+	}
 }

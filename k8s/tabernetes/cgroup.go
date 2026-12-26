@@ -63,7 +63,7 @@ func cgroupFiles(spec *corev1.PodSpec, c *corev1.Container) []vmFile {
 		{"memory.swap.max", "0"},
 		{"pids.max", "max"},
 	} {
-		files = append(files, vmFile{path: "cgroup/" + f[0], mode: 0o444, data: []byte(f[1] + "\n")})
+		files = append(files, vmFile{path: "cgroup/" + f[0], fileAttr: fileAttr{mode: 0o444}, data: []byte(f[1] + "\n")})
 	}
 	return files
 }

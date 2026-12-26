@@ -113,11 +113,20 @@ func (tp *tabPod) probeLoop(ctx context.Context, v *vmPod, c *tabCtr, name strin
 	var ok, failed int32
 	for {
 		pctx, cancel := context.WithTimeout(ctx, timeout)
-		good, out := tp.probe(pctx, v, c, p, timeout)
+		res, out := tp.probe(pctx, v, c, p, timeout)
 		cancel()
 		if ctx.Err() != nil {
 			return
 		}
+		good := res != probe.Failure
+		if res == probe.Warning {
+			c.event(corev1.EventTypeWarning, "ProbeWarning", name+" probe warning: "+out)
+		}
+		result := "failed"
+		if good {
+			result = "successful"
+		}
+		tp.n.counts.inc(probeTotal, series("container", c.spec.Name, "namespace", tp.namespace, "pod", tp.name, "pod_uid", string(tp.uid), "probe_type", name, "result", result))
 		if good {
 			ok, failed = ok+1, 0
 			if ok >= successes {
@@ -144,23 +153,23 @@ func (tp *tabPod) probeLoop(ctx context.Context, v *vmPod, c *tabCtr, name strin
 
 // probe runs p once and returns the result with the output, as the kubelet
 // tells it in the event of a failed probe.
-func (tp *tabPod) probe(ctx context.Context, v *vmPod, c *tabCtr, p *corev1.Probe, timeout time.Duration) (bool, string) {
+func (tp *tabPod) probe(ctx context.Context, v *vmPod, c *tabCtr, p *corev1.Probe, timeout time.Duration) (probe.Result, string) {
 	dialPort := func(ctx context.Context, port int) (net.Conn, error) { return tp.dialPort(ctx, v, port) }
 	switch {
 	case p.Exec != nil:
 		var out bytes.Buffer
 		err := v.exec(ctx, c, p.Exec.Command, nil, &out, &out)
 		if ctx.Err() == context.DeadlineExceeded {
-			return false, fmt.Sprintf("command %q timed out", strings.Join(p.Exec.Command, " "))
+			return probe.Failure, fmt.Sprintf("command %q timed out", strings.Join(p.Exec.Command, " "))
 		}
 		if _, ok := errors.AsType[utilexec.CodeExitError](err); ok || err == nil {
-			return err == nil, out.String()
+			return probeResult(err == nil), out.String()
 		}
-		return false, err.Error()
+		return probe.Failure, err.Error()
 	case p.HTTPGet != nil:
 		req, err := probehttp.NewRequestForHTTPGetAction(p.HTTPGet, &c.spec, tp.ip, "probe")
 		if err != nil {
-			return false, err.Error()
+			return probe.Failure, err.Error()
 		}
 		client := &http.Client{
 			Timeout:       timeout,
@@ -169,25 +178,32 @@ func (tp *tabPod) probe(ctx context.Context, v *vmPod, c *tabCtr, p *corev1.Prob
 		}
 		res, out, err := probehttp.DoHTTPProbe(req.WithContext(ctx), client)
 		if err != nil {
-			return false, err.Error()
+			return probe.Failure, err.Error()
 		}
-		// a redirect to another host is a warning, and counts as success
-		return res != probe.Failure, out
+		return res, out // probe.Warning for a redirect to another host
 	case p.TCPSocket != nil:
 		port, err := probe.ResolveContainerPort(p.TCPSocket.Port, &c.spec)
 		if err != nil {
-			return false, err.Error()
+			return probe.Failure, err.Error()
 		}
 		conn, err := dialPort(ctx, port)
 		if err != nil {
-			return false, err.Error()
+			return probe.Failure, err.Error()
 		}
 		conn.Close()
-		return true, ""
+		return probe.Success, ""
 	case p.GRPC != nil:
-		return tp.grpcProbe(ctx, p.GRPC, timeout, dialPort)
+		ok, out := tp.grpcProbe(ctx, p.GRPC, timeout, dialPort)
+		return probeResult(ok), out
 	}
-	return false, "the probe has no handler"
+	return probe.Failure, "the probe has no handler"
+}
+
+func probeResult(ok bool) probe.Result {
+	if ok {
+		return probe.Success
+	}
+	return probe.Failure
 }
 
 // dialPort connects to a port of the pod, until ctx ends.

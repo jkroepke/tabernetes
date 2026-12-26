@@ -56,7 +56,8 @@ image without a `linux/arm64` variant fails with `ErrImagePull`.
 As on every node, a container waits only for its own image: while one cannot be
 pulled, the others of the pod run. The environment is read when a container
 starts, so an init container can make the Secret that the next one takes its
-variables from.
+variables from, or write them into a file of an `emptyDir` volume
+(`valueFrom.fileKeyRef`).
 
 Like the kubelet, the worker follows `imagePullPolicy`: with `IfNotPresent`
 (the default for a tag other than `latest`) and `Never`, an image that is
@@ -98,6 +99,13 @@ drops cached files before it takes more.
 A container that needs more than the limit ends with the reason `OOMKilled`, as
 on a node. Unlike there, the containers of a pod share one limit, the sum of
 theirs.
+
+Nothing stops a container that writes more than its `ephemeral-storage` limit,
+or more into an `emptyDir` than its `sizeLimit`. As on a node, the kubelet looks
+every 10 seconds and evicts such a pod (`k8s/tabernetes/eviction.go`): it is
+`Evicted`, and `kubectl describe pod` says which limit it was. An `emptyDir` with
+`medium: Memory` is full at its `sizeLimit` instead, or at the memory limit of
+the pod.
 
 The resources of a running pod can change, with the messages of the kubelet
 (`k8s/tabernetes/resize.go`):
@@ -217,8 +225,9 @@ its reasons (`ContainersNotReady`, `PodCompleted`, ...), and a pod with
 
 init applies the security context like containerd and runc:
 
-- `runAsUser`, `runAsGroup`, `supplementalGroups` and `fsGroup`. The emptyDir
-  volumes belong to the `fsGroup`, and it can read ConfigMaps and Secrets.
+- `runAsUser`, `runAsGroup`, `supplementalGroups`, `supplementalGroupsPolicy`
+  and `fsGroup`. The emptyDir volumes belong to the `fsGroup`, and it can read
+  ConfigMaps and Secrets.
 - `runAsNonRoot`: a container that would run as root does not start
   (`CreateContainerConfigError`), with the message of the kubelet.
 - `capabilities`: a container gets the default set of containerd, changed by
@@ -229,7 +238,13 @@ init applies the security context like containerd and runc:
   on a port below 1024.
 
 `seccompProfile`, `appArmorProfile` and `seLinuxOptions` have no effect. A pod
-has a kernel of its own, so its programs share none with other pods.
+has a kernel of its own, so its programs share none with other pods. That kernel
+does not randomize addresses (`kernel.randomize_va_space` is 0): a program has
+the same ones at every start.
+
+A `RuntimeClass` with another handler than `runc`, such as gVisor, does not
+start pods, as on a node without that runtime: `kubectl describe pod` shows
+`FailedCreatePodSandBox`.
 
 ## The end of a pod
 
@@ -290,6 +305,18 @@ first numbers are there. The autoscaler needs a CPU request in the pods
 A CPU second of a pod is a second of a thread of your computer, and the memory
 is what the processes of the container use, without the page cache and the VM
 around them. Nothing is measured while nobody asks.
+
+## Metrics for Prometheus
+
+The kubelet of a tab also has `/metrics`, `/metrics/cadvisor`,
+`/metrics/probes` and `/stats/summary` (`k8s/tabernetes/kubeletmetrics.go`), with
+the names of the real one: CPU, memory and network of the pods, the size and
+use of their volumes, and the pods on the node. The dashboards of the
+[kube-prometheus-stack](Add-ons#prometheus-and-grafana) show them.
+
+```sh
+kubectl get --raw /api/v1/nodes/tab-1/proxy/metrics/cadvisor
+```
 
 ## Volumes
 

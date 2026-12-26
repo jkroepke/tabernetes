@@ -459,6 +459,12 @@ func (t *typeConverterManager) fetchPaths() (done bool, err error) {
 var TabernetesLookPath = func(name string) string { return "" }
 `)
 
+	// kustomize runs git for a base on GitHub (tabernetes/git.go).
+	edit("vendor/sigs.k8s.io/kustomize/api/internal/git/cloner.go",
+		"func ClonerUsingGitExec(repoSpec *RepoSpec) error {\n",
+		"func ClonerUsingGitExec(repoSpec *RepoSpec) error {\n\tif filesys.CloneGit != nil { // tabernetes\n\t\tdir, err := filesys.CloneGit(repoSpec.CloneSpec(), repoSpec.Ref)\n\t\trepoSpec.Dir = filesys.ConfirmedDir(dir)\n\t\treturn err\n\t}\n",
+	)
+
 	// "command -v" and "type" ask the PATH. The commands of the terminal are
 	// functions, without files (tabernetes/script.go).
 	edit("vendor/mvdan.cc/sh/v3/interp/handler.go",

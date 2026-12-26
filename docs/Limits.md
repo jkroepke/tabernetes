@@ -8,8 +8,8 @@
   reload.
 - The kubelet of a tab is not the real one ([`join --here`](Joining%20Nodes#a-node-in-the-tab)
   runs the real one, slowly). It runs at most 8 pods per tab.
-  Of the resources only the limits count: the memory and ephemeral storage of
-  the VM. Its volumes are ConfigMap, Secret, downwardAPI, projected, emptyDir,
+  Of the resources only the limits for memory and ephemeral storage count. Its
+  volumes are ConfigMap, Secret, downwardAPI, projected, emptyDir,
   ephemeral, PersistentVolumeClaim (of the StorageClass `standard`, or a
   PersistentVolume with a `hostPath`), [images](Pods#images-as-volumes) and
   [`hostPath`](Pods#the-node-of-a-tab) with little in it. A pod that asks

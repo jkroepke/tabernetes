@@ -40,25 +40,35 @@ function exec(pod, container, ...cmd) {
   });
 }
 
-// what the containers use (session_stats of init): {number: [ms of CPU, KiB]}
-function stats(pod) {
+// ask sends init a request that it answers itself: {out, error}
+function ask(pod, req) {
   return new Promise((resolve, reject) => {
     const c = pod.network.connect(60250);
-    let buf = Buffer.alloc(0);
-    const t = setTimeout(() => reject(new Error("timeout: stats")), 20000);
-    c.on("connect", () => c.write(enc.encode('{"stats":true}\n')));
+    let buf = Buffer.alloc(0), out = "";
+    const t = setTimeout(() => reject(new Error(`timeout: ${JSON.stringify(req)}`)), 20000);
+    const end = (r) => { clearTimeout(t); c.close(); resolve(r); };
+    c.on("connect", () => c.write(enc.encode(JSON.stringify(req) + "\n")));
     c.on("data", (d) => {
       buf = Buffer.concat([buf, d]);
-      const all = {};
-      for (let at = 0; buf.length >= at + 5 && buf.length >= at + 5 + buf.readUInt32BE(at + 1);) {
-        const type = buf[at], p = buf.subarray(at + 5, at + 5 + buf.readUInt32BE(at + 1));
-        at += 5 + p.length;
-        if (type === 3) { clearTimeout(t); c.close(); return resolve(all); }
-        const [i, cpu, kib] = dec.decode(p).split(" ").map(Number);
-        all[i] = [cpu, kib];
+      while (buf.length >= 5 && buf.length >= 5 + buf.readUInt32BE(1)) {
+        const type = buf[0], text = dec.decode(buf.subarray(5, 5 + buf.readUInt32BE(1)));
+        buf = buf.subarray(5 + buf.readUInt32BE(1));
+        if (type === 1) out += text;
+        else return end(type === 3 ? { out } : { error: text });
       }
     });
   });
+}
+
+// what the containers use (session_stats of init): {number: [ms of CPU, KiB], net: [...], vol: {name: [...]}}
+async function stats(pod) {
+  const all = { vol: {} };
+  for (const line of (await ask(pod, { stats: true })).out.trim().split("\n")) {
+    const [i, ...n] = line.split(" ");
+    if (i === "vol") all.vol[n.pop()] = n.map(Number);
+    else all[i] = n.map(Number);
+  }
+  return all;
 }
 
 const SLEEP = ["sh", "-c", "echo pid $$; exec sleep 1000"];
@@ -75,7 +85,7 @@ async function start(t, cs, conf = {}, { files = {}, before, memory = 128 << 20,
     mounts = tabfsRoot(image, { ...podFiles({ ...one, containers: [container(cs[0], 0, "/")], ...conf }), ...files }).mounts;
   } else {
     const all = { ...one, containers: cs.map((c, i) => container(c, i, dir(i))), fs: cs.map((_, i) => ({ path: dir(i), options: `index=${i + 1}` })), start: cs.map((_, i) => String(i)), ...conf };
-    mounts = [[filesIndex(Object.fromEntries(Object.entries(podFiles(all)).map(([p, data]) => [p, { mode: modes.S_IFREG | 0o644, mtime: 0, data }])))],
+    mounts = [[filesIndex(Object.fromEntries(Object.entries({ ...podFiles(all), ...files }).map(([p, data]) => [p, { mode: modes.S_IFREG | 0o644, mtime: 0, data }])))],
       ...cs.map(() => tabfsRoot(image).mounts[0])];
   }
   const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), memory, reserve, tabfs: { mounts } });
@@ -211,7 +221,7 @@ test("shareProcessNamespace", { skip, timeout: 60000 }, async (t) => {
 
 test("groups, capabilities, no new privileges, a read-only root", { skip, timeout: 60000 }, async (t) => {
   // CHOWN and NET_RAW
-  const pod = await start(t, [{ args: SLEEP, user: "1000:3000", groups: ["2000", "4000"], readOnly: true, noNewPrivs: true }, { args: SLEEP, caps: 2 ** 0 + 2 ** 13 }, { args: SLEEP }]);
+  const pod = await start(t, [{ args: SLEEP, user: "1000:3000", groups: ["2000", "4000"], readOnly: true, noNewPrivs: true }, { args: SLEEP, caps: 2 ** 0 + 2 ** 13 }, { args: SLEEP }, { args: SLEEP, strictGroups: true }]);
   const status = async (i) => Object.fromEntries((await exec(pod, i, "cat", "/proc/1/status")).out.split("\n").map((l) => l.split(/:\s*/)));
   const a = await status(0), b = await status(1), c = await status(2);
   assert.deepEqual([a.Groups.trim(), a.CapEff, a.NoNewPrivs], ["2000 3000 4000", "0000000000000000", "1"]);
@@ -220,6 +230,8 @@ test("groups, capabilities, no new privileges, a read-only root", { skip, timeou
   // root is in the groups of /etc/group
   assert.match((await exec(pod, 2, "id")).out, /^uid=0\(root\) gid=0\(root\) groups=0\(root\),10\(wheel\)$/m);
   assert.equal((await exec(pod, 0, "id")).out.trim(), "uid=1000 gid=3000 groups=2000,3000,4000");
+  // what the status of the pod tells, and without the groups of the image
+  for (const l of ["user 0 1000 3000 3000,2000,4000", "user 2 0 0 0,10", "user 3 0 0 0"]) assert.ok(pod.control.includes(l), l);
   // kubectl exec has the same
   assert.match((await exec(pod, 1, "grep", "CapEff", "/proc/self/status")).out, /0000000000002001/);
   assert.match((await exec(pod, 1, "hostname", "x")).out, /not permitted/);
@@ -280,6 +292,16 @@ test("sysctls", { skip, timeout: 60000 }, async (t) => {
   assert.equal((await exec(pod, 0, "timeout", "0.2", "nc", "-l", "-p", "80")).code, 143);
 });
 
+test("programs get the same addresses at every start, the stack and the mappings apart in the TLB", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }]);
+  const maps = async () => (await exec(pod, 0, "cat", "/proc/self/maps")).out;
+  const first = await maps(), at = (name) => BigInt("0x" + first.split("\n").find((l) => l.endsWith(name)).split("-")[0]);
+  assert.equal(await maps(), first);
+  // the data TLB of the CPU has the low 14 bits of the page number as its index
+  const entry = (a) => Number((a >> 12n) & 0x3fffn);
+  assert.ok(entry(at("[stack]")) - entry(at("[vdso]")) > 0x2000, first);
+});
+
 test("the files of a volume change while the container runs", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP, mounts: [{ src: "/.tabernetes/v/conf", dst: "/conf", ro: true }] }], {}, { files: { ".tabernetes/v/conf/..0/a": "old" } });
   const sh = async (c) => (await exec(pod, 0, "sh", "-c", c)).out;
@@ -297,7 +319,8 @@ test("the files of a volume change while the container runs", { skip, timeout: 6
 });
 
 test("the CPU and the memory that each container uses", { skip, timeout: 60000 }, async (t) => {
-  const pod = await start(t, [{ args: SLEEP }, { args: ["sh", "-c", "a=$(head -c 3000000 /dev/zero | tr '\\0' x); while :; do :; done"] }]);
+  const tmpfs = [{ path: "/.tabernetes/v/cache", options: "size=1m" }];
+  const pod = await start(t, [{ args: SLEEP, mounts: [{ src: "/.tabernetes/v/cache", dst: "/cache" }] }, { args: ["sh", "-c", "a=$(head -c 3000000 /dev/zero | tr '\\0' x); while :; do :; done"] }], { tmpfs }, { files: { ".tabernetes/v/data/a": "x", ".tabernetes/v/.own/a": "x" } });
   const busy = "i=0; while [ $i -lt 60000 ]; do i=$((i+1)); done; cut -d' ' -f14,15 /proc/$$/stat";
   const before = await stats(pod), t0 = performance.now();
   const [user, system] = (await exec(pod, 0, "sh", "-c", busy)).out.trim().split(" ").map(Number);
@@ -307,6 +330,59 @@ test("the CPU and the memory that each container uses", { skip, timeout: 60000 }
   assert.ok(user + system > 2 && Math.abs(cpu[0] - (user + system) * 10) <= Math.max(60, cpu[0] * 0.05), `container 0: ${cpu[0]} ms, the program: ${user} + ${system} ticks`);
   assert.ok(cpu[1] > 0 && cpu[0] + cpu[1] < ms * Math.max(cpus, 1) * 1.1 + 40 && cpu[0] + cpu[1] > ms * 0.6, `${cpu} ms of ${ms}`);
   assert.ok(after[0][1] > 0 && after[0][1] < 2000 && after[1][1] > 3000, `memory: ${after[0][1]} and ${after[1][1]} KiB`);
+  // its network, and the file systems of the volumes
+  assert.equal(after.net.length, 8);
+  assert.ok(after.net[0] > before.net[0] && after.net[4] > before.net[4], `network: ${before.net} and ${after.net}`);
+  assert.deepEqual(Object.keys(after.vol).sort(), ["cache", "data"]);
+  assert.deepEqual(before.vol.cache.slice(0, 2), [1048576, 1048576]);
+  await exec(pod, 0, "sh", "-c", "head -c 8192 /dev/zero > /cache/x");
+  assert.equal((await stats(pod)).vol.cache[1], 1048576 - 8192);
+});
+
+// what the containers wrote into their root file systems and into the volumes, in bytes
+const disk = async (pod, ...volumes) => Object.fromEntries((await ask(pod, { disk: volumes })).out.trim().split("\n").map((l) => l.replace(/^vol (\d+) (.*)$/, "$2 $1").split(" ")).map(([k, n]) => [k, Number(n)]));
+
+test("what a pod wrote, for its ephemeral-storage limit", { skip, timeout: 60000 }, async (t) => {
+  const files = { "opt/image": "x".repeat(20000), ".tabernetes/v/a/.keep": "", ".tabernetes/v/b/.keep": "", ".tabernetes/v/conf/x": "0123456789" };
+  const mounts = ["a", "b"].map((v) => ({ src: `/.tabernetes/v/${v}`, dst: `/${v}` }));
+  const write = "head -c 5000000 /dev/zero > /big; mkdir -p /a/d; head -c 70000 /dev/zero > /a/d/x; ln -s /big /a/link; head -c 100 /dev/zero > /b/y";
+  // the size of a root file system is in pages
+  const wrote = async (pod, want) => {
+    const got = await disk(pod, "a", "b");
+    for (const i of [0, 1]) if (Math.abs(got[i] - want[i]) <= 4096) got[i] = want[i];
+    assert.deepEqual(got, want);
+  };
+  // one container: its root is the one of the pod and has the volumes
+  const alone = await start(t, [{ args: SLEEP, mounts }], {}, { files });
+  await wrote(alone, { 0: 0, a: 0, b: 0 });
+  await exec(alone, 0, "sh", "-c", write);
+  await wrote(alone, { 0: 5000000, a: 70004, b: 100 });
+  // files of the image that are gone do not count
+  await exec(alone, 0, "rm", "/big", "/opt/image");
+  assert.equal((await disk(alone, "a", "b"))[0], 0);
+  // several containers, each with a root of its own
+  const pod = await start(t, [{ args: SLEEP, mounts }, { args: SLEEP, mounts }], {}, { files });
+  await exec(pod, 1, "sh", "-c", write);
+  await wrote(pod, { 0: 0, 1: 5000000, a: 70004, b: 100 });
+  // the second run has the files of the image again, and those of the volumes
+  pod.line.send("kill 1 9");
+  await pod.wait("exit 1", (l) => l.startsWith("exit 1 "));
+  await pod.renew(1);
+  await wrote(pod, { 0: 0, 1: 0, a: 70004, b: 100 });
+});
+
+test("a file of a volume, for a variable of a container", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP, mounts: [{ src: "/.tabernetes/v/work", dst: "/work" }] }], { dirs: ["/.tabernetes/v/work"] }, { files: { ".tabernetes/v/work/.keep": "", ".tabernetes/v/other/secret": "no" } });
+  const file = (name, volume = "work") => ask(pod, { volume, file: name });
+  const big = "0123456789abcde\n".repeat(2000);
+  await exec(pod, 0, "sh", "-c", "cd /work; mkdir d; echo \"A='1'\" > d/env; ln -s d/env link; ln -s ../other/secret out; ln -s /d/env abs; mkfifo pipe; i=0; while [ $i -lt 2000 ]; do echo 0123456789abcde; i=$((i+1)); done > big");
+  assert.deepEqual(await file("d/env"), { out: "A='1'\n" });
+  assert.deepEqual(await file("link"), { out: "A='1'\n" });
+  assert.deepEqual(await file("abs"), { out: "A='1'\n" });
+  assert.deepEqual(await file("big"), { out: big });
+  for (const name of ["nothing", "out", "../other/secret"]) assert.deepEqual(await file(name), { error: "no such file or directory" });
+  assert.deepEqual(await file("env", "work/d"), { error: "no such file or directory" });
+  for (const name of ["pipe", "d"]) assert.deepEqual(await file(name), { error: "not a regular file, or too large" });
 });
 
 const MiB = 2 ** 20;

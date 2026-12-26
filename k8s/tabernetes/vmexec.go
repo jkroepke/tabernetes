@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"time"
 
@@ -106,6 +107,10 @@ func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach func(before int), 
 				b, ok := p.take(buf)
 				if !ok {
 					send(vmClose, nil)
+					// as containerd: without stdinOnce, the container goes on and the client is done
+					if attach != nil && !c.spec.StdinOnce {
+						cancel()
+					}
 					return
 				}
 				if send(vmStdin, b) != nil {
@@ -255,4 +260,53 @@ func execID() string {
 	b := make([]byte, 32)
 	rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// ask sends init a request that it answers itself, without a process; add gets
+// each part of the answer.
+func (v *vmPod) ask(ctx context.Context, req map[string]any, add func([]byte) error) error {
+	conn, err := v.dial(vmExecPort)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	line, _ := json.Marshal(req)
+	if _, err := conn.Write(append(line, '\n')); err != nil {
+		return err
+	}
+	r := bufio.NewReader(conn)
+	for {
+		var h [5]byte
+		if _, err := io.ReadFull(r, h[:]); err != nil {
+			return err
+		}
+		b := make([]byte, binary.BigEndian.Uint32(h[1:]))
+		if _, err := io.ReadFull(r, b); err != nil {
+			return err
+		}
+		switch h[0] {
+		case vmStdout:
+			if err := add(b); err != nil {
+				return err
+			}
+		case vmExit:
+			return nil
+		default:
+			return errors.New(string(b))
+		}
+	}
+}
+
+// readVolume reads a file of a volume of the pod.
+func (v *vmPod) readVolume(ctx context.Context, volume, name string) ([]byte, error) {
+	var data []byte
+	err := v.ask(ctx, map[string]any{"volume": volume, "file": name}, func(b []byte) error {
+		data = append(data, b...)
+		return nil
+	})
+	if err != nil && err.Error() == "no such file or directory" {
+		err = os.ErrNotExist
+	}
+	return data, err
 }

@@ -249,12 +249,25 @@ that name.
   `wait4`. Pods get to a second listener of the kubelet (port 10251 in Go,
   10250 for them): the first one trusts its callers, because only the
   apiserver gets there. It takes a token (TokenReview, SubjectAccessReview),
-  and no client certificate.
+  and no client certificate. `kubeletmetrics.go` (2026-12-26) has the other
+  endpoints that monitoring reads (`/metrics`, `/metrics/cadvisor`,
+  `/metrics/probes`, `/stats/summary`, `/pods`), with what a tab knows: the rules
+  and dashboards of kube-prometheus-stack work with its own values, except the
+  ones about the inside of a kubelet.
+- **Eviction** (`eviction.go`, `session_disk` in `init.c`, 2026-12-26): only
+  the limits for ephemeral storage, which nothing else enforces, and only for
+  pods that have one. The size of a root file system counts the files of the
+  image too, so init remembers it from the start of the container. Before,
+  `df` showed the limit as the size of `/`, but then a file system that is
+  full says nothing about how much more was written.
+  The node offers 4 GiB (`nodeStorage`): without a capacity, a pod that asks
+  for ephemeral storage found no node.
 - **The VM is the pod sandbox** (2026-11-18): one VM per pod, and init
   (`wasmkernel/init/init.c`) starts and stops its containers on command of the
   kubelet side (`start <n>`, `kill <n> <sig>`, `add <n> <file>` on `/dev/hvc1`; it
-  answers `started <n>`, `error <n> <msg>`, `exit <n> <code>`, `log <n>
-  <base64>`, `fail <msg>`). `k8s/tabernetes/vm.go` (`drive`) runs init
+  answers `user <n> <uid> <gid> <groups>` (who the program runs as, for the
+  status of the pod), `started <n>`, `error <n> <msg>`, `exit <n> <code>`,
+  `log <n> <base64>`, `fail <msg>`). `k8s/tabernetes/vm.go` (`drive`) runs init
   containers in order (a sidecar, restartPolicy Always, goes on once it
   started or its startup probe passed), then the containers, with a
   back-off per container; `probes.go` runs the probes. A pod with one
@@ -478,7 +491,12 @@ that name.
   (kind `kubectl`, no node, no IP) for a kubectl outside the browser; the
   agent prints the kubeconfig on stdout and logs on stderr, on Joe's wish.
   Tested with a real kubectl v1.37.2 (get, create, auth whoami, after a
-  reload).
+  reload). The agent opens a data channel per TCP connection
+  (`node/agent/apiconn.go`, 2026-12-26). In Chrome, one of ~8000 channels that
+  the other side opened stays in the state "connecting" for good and cannot
+  send: the tab closes it, and the agent sends the start of the connection
+  again on a new one. And pion never uses the ID of a closed channel again, so
+  after 32767 connections there was none: the agent picks the IDs in turn.
 - **Persistence**: image layers in OPFS (`wasmkernel/api/layers.mjs`: tar, index and
   the index for tabfs), cluster as an etcd snapshot in IndexedDB (`state.go`,
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB. `forget` deletes all
@@ -516,6 +534,15 @@ that name.
   (`history`, `join`) only exist in the terminal: `capture` and the npm
   package pass no functions, and calling one anyway ended the Go process with
   the whole cluster.
+- **`git clone` without Git** (`git.go`, `placeRemote` in `web/src/fs.js`,
+  2026-12-26): GitHub sends no CORS headers for the protocol of Git and for
+  its archives (codeload.github.com), but for its API and its raw files. So a
+  clone is the list of the files of a commit (two requests of the API, which
+  allows 60 per hour and address), and the content of a file comes when
+  something opens it: `open` waits for it, `stat` knows the size. GitHub
+  limits the raw files too (since May 2025), without a number: 454 files in
+  2 s were fine. kustomize clones through the same code (`filesys.CloneGit`,
+  patch.go).
 - **Terminal output** (2026-11-18, ideas from ttyd): Go sends bytes
   (`jsWriter`), not strings: `string(b)` through syscall/js turned a UTF-8
   character split over two writes into U+FFFD, and xterm.js keeps the
@@ -647,6 +674,19 @@ that name.
     kept the head of an index that is gone: the 404 for the preludes makes the
     indexer make it again, and after the third one the page takes the layer from
     its start.
+  - The index service learns the parts that a start reads first
+    (`indexer/first.go`, 2026-12-26). A start reads ~25 places of nginx one after
+    the other, and each waited for a round trip. The reader tells the order once
+    its program read no new part of any layer for 3 s or ended (a layer alone is
+    quiet while the program waits for another one, so on a slow link the list of
+    it was one part long), if that differs from the list of the service, and the
+    loader of the next visitor gets these parts at once. The service keeps the
+    last 5 reports per image, because images share their base layer and read
+    other parts of it, and nobody maintains them.
+  - Range requests need `cache: "no-store"`: the HTTP cache of Chromium does
+    one request after the other for the same URL, whatever range each has.
+  - Without a list and with answers that take over 60 ms to begin, the background
+    goes on while a reader waits, behind the parts that were asked for last.
   - A `registry:3` answers a range request with the whole layer (200) while the
     layer is not in its cache, and keeps it only if somebody reads it to the
     end: then the loader does that.
@@ -659,8 +699,17 @@ that name.
     instead of 4.2 s of CPU. On an unlimited link nginx does not start sooner
     (1034 against 1058 ms, 2 rounds), and a second pod right behind it took
     371 instead of 231 ms.
+  - With `no-store` and the learned parts, the same but 2-3 rounds, first nginx
+    whole / in parts before / without a list / with one: 50 Mbit/s and 30 ms
+    11.1 / 3.9 / 4.0 / 3.9 s, 100 ms 11.2 / 7.1 / 6.1 / 4.2 s, 250 ms 11.7 /
+    13.4 / 9.2 / 5.9 s; 200 Mbit/s and 30 ms 3.2 / 2.4 / 2.3 / 1.4 s, 100 ms 3.4
+    / 5.7 / 3.4 / 2.3 s. Before, parts were slower than the whole image for a
+    visitor far away. 100 Mbit/s and 40 ms, before -> with a list (CPU): nginx
+    3.3 -> 1.7 s (3.6 -> 3.0), httpd 2.3 -> 1.3 (2.5 -> 2.1), Node.js 6.1 -> 3.6
+    (8.4 -> 6.5), Python 7.5 -> 5.3 (15.3 -> 13.2), Java 4.3 -> 2.8 (6.4 ->
+    4.8), Redis 5.1 -> 2.7 (6.9 -> 5.0).
   - No gain beyond the noise: places every 64 or 128 KiB, none or two parts
-    ahead, a read-ahead that grows.
+    ahead, a read-ahead that grows (on a near link).
   - Test: `wasmkernel/test/browser/parts.cjs`, with the indexer.
 - **Pod network** (2026-11-15): the other end of the network card of a pod is
   a TCP/IP stack in JavaScript (`wasmkernel/host/tcpip.mjs`, made from the
@@ -755,7 +804,11 @@ that name.
   ranges and the session affinity of a Service follow the rules of kube-proxy
   (`backends`). A client without a node (the API server, the browser) is not
   bound by `internalTrafficPolicy: Local`: on a real control plane node the
-  webhooks of such a Service would fail. Not there: UDP to pods on joined
+  webhooks of such a Service would fail. An address that comes later (an
+  external IP, a ServiceCIDR that somebody adds) is not in `clusterCIDRs`: Go
+  sends all of them to the pods when one changes (`serviceIPs`, 2026-12-26). The
+  `healthCheckNodePort` is a small HTTP server in Go (`healthcheck.go`) behind
+  the same `route`. Not there: UDP to pods on joined
   nodes, pods on joined nodes
   reaching tab pods. For both, the agent would need a TUN device for the pod
   networks of the tabs and a data channel that carries IP packets: the link

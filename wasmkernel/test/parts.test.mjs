@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import zlib from "node:zlib";
 import { openStore } from "../api/layers.mjs";
-import { Loader, partBlob } from "../api/parts.mjs";
+import { formatParts, Loader, parseParts, partBlob, tellFirst } from "../api/parts.mjs";
 
 const sha = (b) => "sha256:" + createHash("sha256").update(b).digest("hex");
 
@@ -98,10 +98,12 @@ async function setup(t) {
   return { dir, store: await openStore({ directory: `t${Math.random()}` }), said };
 }
 
-// answers what the mirror has; hook may change an answer
-const mirror = (l, hook = () => undefined) => {
+// answers what the mirror has; hook may change an answer. first is the list of the parts that the
+// pods before read first, without it the index service does not know such lists
+const mirror = (l, hook = () => undefined, first = undefined) => {
   const asked = [];
   const get = async (kind, path, range) => {
+    if (path.endsWith("/first")) return new Response(first ?? "", { status: first === undefined ? 404 : 200 });
     asked.push([kind, range]);
     const other = await hook(kind, range, asked.length);
     if (other) return other;
@@ -232,4 +234,77 @@ test("a mirror without the layer in its cache sends all of it", async (t) => {
   assert.equal(await loaded, true);
   await until(() => cached); // the end of the answer comes behind the last part
   assert.ok(wholes <= 3, `${wholes} times the whole layer`);
+});
+
+test("lists of parts", () => {
+  for (const [text, list] of [["", []], ["0", [0]], ["0,3-5,2\n", [0, 3, 4, 5, 2]], ["7-9", [7, 8, 9]]]) {
+    assert.deepEqual(parseParts(text, 10), list);
+    assert.equal(formatParts(list), text.trim());
+  }
+  for (const text of ["10", "3-10", "5-3", "-1", "x", "1;2", "1 2", "99999999999"]) assert.equal(parseParts(text, 10), null, text);
+});
+
+test("the parts that the pods before read first come first", async (t) => {
+  const { store } = await setup(t), l = layer(), start = l.places.map(([, from]) => from);
+  // no part is there before all of the first ones were asked for
+  const { promise, resolve } = Promise.withResolvers();
+  const m = mirror(l, (kind) => (kind === "blobs" ? promise.then(() => undefined) : undefined), "7,2-3,5");
+  const loaded = new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), { blob } = await partBlob(store, l.digest);
+  await until(() => m.asked.length === 4);
+  assert.deepEqual(m.asked.slice(1).map(([, range]) => range), [[7, 8], [2, 4], [5, 6]].map(([a, b]) => `bytes=${start[a]}-${start[b] - 1}`));
+  resolve();
+  assert.deepEqual(Buffer.from(await blob.read(700000, 5000)), l.tar.subarray(700000, 705000));
+  assert.equal(await loaded, true);
+});
+
+test("a pod tells what it read first, when the service does not know it", async () => {
+  const told = async (used, known) => {
+    const lists = [];
+    await tellFirst({ first: async () => ({ used, known }) }, async (list) => { lists.push(list); return new Response(null); });
+    return lists;
+  };
+  assert.deepEqual(await told([4, 5, 1], []), ["4-5,1"]);
+  assert.deepEqual(await told([4, 5, 1], null), []); // an older service
+  assert.deepEqual(await told([], [1]), []);
+  assert.deepEqual(await told([1, 2, 3, 4, 5], [2, 1, 3, 4, 5]), []);
+  assert.deepEqual(await told([1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6]), []); // about the same
+  assert.deepEqual(await told([1, 2, 3, 4, 5], [1, 2, 3, 4, 6]), ["1-5"]);
+});
+
+test("the order of the first reads", async (t) => {
+  const { store } = await setup(t), l = layer(), m = mirror(l, undefined, "");
+  const loaded = new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), { blob } = await partBlob(store, l.digest);
+  await blob.read(700000, 5000);
+  await loaded;
+  await until(() => blob.has(150000, 100000));
+  blob.has(710000, 10);
+  const from = performance.now();
+  assert.deepEqual(await blob.first(), { used: [7, 1, 2], known: [] });
+  assert.ok(performance.now() - from > 2000);
+});
+
+test("a layer is quiet while the program waits for another one", async (t) => {
+  const { store } = await setup(t), pace = { last: 0, waiting: 0 }, slow = Promise.withResolvers();
+  const load = async (l, m) => ({ loaded: new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), blob: (await partBlob(store, l.digest, pace)).blob });
+  const one = layer(), two = layer(8);
+  const a = await load(one, mirror(one, undefined, "")), b = await load(two, mirror(two, (kind) => (kind === "blobs" ? slow.promise : undefined), ""));
+  await a.blob.read(700000, 5000);
+  const first = a.blob.first(), read = b.blob.read(5000, 100);
+  assert.equal(await Promise.race([first, new Promise((r) => setTimeout(r, 4500, "waits"))]), "waits");
+  slow.resolve();
+  await read;
+  await a.blob.read(150000, 10);
+  assert.deepEqual(await first, { used: [7, 1], known: [] });
+  await Promise.all([a.loaded, b.loaded]);
+});
+
+test("a program that ended has read all that it reads", async (t) => {
+  const { store } = await setup(t), l = layer(), m = mirror(l, undefined, "");
+  const loaded = new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), { blob } = await partBlob(store, l.digest);
+  await blob.read(700000, 5000);
+  const from = performance.now(), first = blob.first();
+  blob.ended();
+  assert.deepEqual(await first, { used: [7], known: [] });
+  assert.ok(performance.now() - from < 1000);
+  await loaded;
 });

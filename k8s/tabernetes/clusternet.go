@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -18,6 +19,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/informers"
@@ -73,39 +75,119 @@ var (
 )
 
 const (
-	byServiceIP = "serviceIP"
-	byNodePort  = "nodePort"
-	byService   = "service"
-	byPodIP     = "podIP"
+	byServiceIP  = "serviceIP"
+	byNodePort   = "nodePort"
+	byHealthPort = "healthPort"
+	byService    = "service"
+	byPodIP      = "podIP"
 )
 
-// serviceIndexers find a Service by one of its addresses (the ClusterIPs and
-// those of its load balancer) and by its node ports ("TCP/30080").
+// serviceIndexers find a Service by one of its addresses (serviceIPs), by its
+// node ports ("TCP/30080") and by its healthCheckNodePort. Like kube-proxy, they
+// leave out the Services that another proxy cares for.
 var serviceIndexers = cache.Indexers{
-	byServiceIP: func(o any) ([]string, error) {
-		svc := o.(*corev1.Service)
-		var ips []string
-		for _, ip := range svc.Spec.ClusterIPs {
-			if ip != "" && ip != corev1.ClusterIPNone {
-				ips = append(ips, ip)
-			}
-		}
-		for _, in := range svc.Status.LoadBalancer.Ingress {
-			if in.IP != "" {
-				ips = append(ips, in.IP)
-			}
-		}
-		return ips, nil
-	},
+	byServiceIP: func(o any) ([]string, error) { return serviceIPs(o.(*corev1.Service)), nil },
 	byNodePort: func(o any) ([]string, error) {
+		svc := o.(*corev1.Service)
 		var ports []string
-		for _, p := range o.(*corev1.Service).Spec.Ports {
-			if p.NodePort != 0 {
+		for _, p := range svc.Spec.Ports {
+			if p.NodePort != 0 && !otherProxy(svc) {
 				ports = append(ports, nodePortKey(orTCP(p.Protocol), int(p.NodePort)))
 			}
 		}
 		return ports, nil
 	},
+	byHealthPort: func(o any) ([]string, error) {
+		svc := o.(*corev1.Service)
+		if svc.Spec.HealthCheckNodePort == 0 || otherProxy(svc) {
+			return nil, nil
+		}
+		return []string{nodePortKey(corev1.ProtocolTCP, int(svc.Spec.HealthCheckNodePort))}, nil
+	},
+}
+
+// otherProxy tells whether svc has the label that keeps kube-proxy away.
+func otherProxy(svc *corev1.Service) bool {
+	_, ok := svc.Labels["service.kubernetes.io/service-proxy-name"]
+	return ok
+}
+
+// serviceIPs returns the addresses of svc: the ClusterIPs, the externalIPs and
+// those of its load balancer.
+func serviceIPs(svc *corev1.Service) []string {
+	if otherProxy(svc) {
+		return nil
+	}
+	ips := slices.DeleteFunc(slices.Clone(svc.Spec.ClusterIPs), func(ip string) bool { return ip == "" || ip == corev1.ClusterIPNone })
+	ips = append(ips, svc.Spec.ExternalIPs...)
+	for _, in := range svc.Status.LoadBalancer.Ingress {
+		if in.IP != "" {
+			ips = append(ips, in.IP)
+		}
+	}
+	return ips
+}
+
+// otherIPs are the addresses of Services outside the networks that every pod
+// knows from its start: the ones of a ServiceCIDR that was added, externalIPs,
+// and the pool of a load balancer controller.
+var otherIPs struct {
+	sync.Mutex
+	ips  []string // sorted
+	soon *time.Timer
+}
+
+func isOtherIP(ip string) bool {
+	otherIPs.Lock()
+	defer otherIPs.Unlock()
+	_, ok := slices.BinarySearch(otherIPs.ips, ip)
+	return ok
+}
+
+// otherIPsSoon looks for such addresses after a burst of changes of Services, and
+// tells the VMs.
+func otherIPsSoon(objs ...any) {
+	if !slices.ContainsFunc(objs, func(o any) bool {
+		svc, ok := o.(*corev1.Service)
+		return !ok || slices.ContainsFunc(serviceIPs(svc), isOther)
+	}) {
+		return
+	}
+	otherIPs.Lock()
+	defer otherIPs.Unlock()
+	if otherIPs.soon == nil {
+		otherIPs.soon = time.AfterFunc(20*time.Millisecond, sendOtherIPs)
+	}
+}
+
+func isOther(ip string) bool {
+	return net.ParseIP(ip).To4() != nil && !inNet(ip, serviceCIDR) && !inNet(ip, lbCIDR) && !inNet(ip, nodeCIDR) && !inNet(ip, clusterCIDR)
+}
+
+func sendOtherIPs() {
+	otherIPs.Lock()
+	otherIPs.soon = nil
+	otherIPs.Unlock()
+	c, err := clusterNet(context.Background())
+	if err != nil {
+		return
+	}
+	ips := slices.DeleteFunc(c.svcs.ListIndexFuncValues(byServiceIP), func(ip string) bool { return !isOther(ip) })
+	slices.Sort(ips)
+	otherIPs.Lock()
+	same := slices.Equal(ips, otherIPs.ips)
+	otherIPs.ips = ips
+	otherIPs.Unlock()
+	if !same {
+		callVMs("serviceIPs", toAny(ips))
+	}
+}
+
+// otherIPsJS are the addresses for a VM that starts.
+func otherIPsJS() []any {
+	otherIPs.Lock()
+	defer otherIPs.Unlock()
+	return toAny(otherIPs.ips)
 }
 
 func nodePortKey(proto corev1.Protocol, port int) string { return fmt.Sprintf("%s/%d", proto, port) }
@@ -138,6 +220,11 @@ func clusterNet(ctx context.Context) (*clusterCache, error) {
 				DeleteFunc: func(o any) { recheckUDP(o) },
 			}
 			si.AddEventHandler(udpSoon)
+			si.AddEventHandler(cache.ResourceEventHandlerFuncs{
+				AddFunc:    func(o any) { otherIPsSoon(o) },
+				UpdateFunc: func(old, o any) { otherIPsSoon(old, o) },
+				DeleteFunc: func(o any) { otherIPsSoon(o) },
+			})
 			ei.AddEventHandler(udpSoon)
 			npi := f.Networking().V1().NetworkPolicies().Informer()
 			npi.AddIndexers(cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
@@ -207,17 +294,65 @@ func (e serviceNameError) Error() string {
 	return fmt.Sprintf("Could not resolve host: %s (only pods know the names of Services, the IP of this one is %s)", e.host, e.ip)
 }
 
-// checkHost returns an error when host is the name of a Service.
-func (c *clusterCache) checkHost(host string) error {
+// serviceNamed returns the Service that a pod of the namespace default finds as
+// host, or nil.
+func (c *clusterCache) serviceNamed(host string) *corev1.Service {
 	name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(host, "."), "."+clusterDomain), ".svc")
 	name, ns, _ := strings.Cut(name, ".")
-	if ns == "" {
-		ns = "default"
-	}
-	if svc := c.service(ns, name); svc != nil {
+	return c.service(cmp.Or(ns, "default"), name)
+}
+
+// checkHost returns an error when host is the name of a Service.
+func (c *clusterCache) checkHost(host string) error {
+	if svc := c.serviceNamed(host); svc != nil {
 		return serviceNameError{host, svc.Spec.ClusterIP}
 	}
 	return nil
+}
+
+// serviceNames are the names that serviceNamed finds, without those that have no
+// port.
+func (c *clusterCache) serviceNames() []string {
+	var out []string
+	for _, o := range c.svcs.List() {
+		switch svc := o.(*corev1.Service); {
+		case len(svc.Spec.Ports) == 0:
+		case svc.Namespace == "default":
+			out = append(out, svc.Name)
+		default:
+			out = append(out, svc.Name+"."+svc.Namespace)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// address returns where svc listens: the port that a URL without one has means
+// the first port of a Service that does not have that one.
+func (c *clusterCache) address(svc *corev1.Service, port int) (string, int, error) {
+	i := slices.IndexFunc(svc.Spec.Ports, func(p corev1.ServicePort) bool { return int(p.Port) == port && orTCP(p.Protocol) == corev1.ProtocolTCP })
+	if i < 0 && (port == 80 || port == 443) {
+		i = slices.IndexFunc(svc.Spec.Ports, func(p corev1.ServicePort) bool { return orTCP(p.Protocol) == corev1.ProtocolTCP })
+	}
+	if i >= 0 {
+		port = int(svc.Spec.Ports[i].Port)
+	}
+	switch svc.Spec.ClusterIP {
+	case "":
+		return "", 0, fmt.Errorf("the Service %s/%s has no address in the cluster (type %s)", svc.Namespace, svc.Name, svc.Spec.Type)
+	case corev1.ClusterIPNone:
+		for _, e := range c.endpoints(svc) {
+			if !e.ready {
+				continue
+			}
+			if i >= 0 {
+				port = cmp.Or(e.port(&svc.Spec.Ports[i]), port)
+			}
+			return e.ip, port, nil
+		}
+		return "", 0, fmt.Errorf("the Service %s/%s has no pod that is ready", svc.Namespace, svc.Name)
+	}
+	return svc.Spec.ClusterIP, port, nil
 }
 
 func (c *clusterCache) serviceByIP(ip string) *corev1.Service {
@@ -238,6 +373,18 @@ type endpoint struct {
 	forNodes []discoveryv1.ForNode // trafficDistribution: PreferSameNode
 	pod      *corev1.ObjectReference
 	ports    []discoveryv1.EndpointPort
+
+	unproxied bool // its EndpointSlice has the label that keeps kube-proxy away
+}
+
+// addPorts returns ports and the ones of more that are not in it.
+func addPorts(ports, more []discoveryv1.EndpointPort) []discoveryv1.EndpointPort {
+	for _, p := range more {
+		if !slices.ContainsFunc(ports, func(o discoveryv1.EndpointPort) bool { return apiequality.Semantic.DeepEqual(o, p) }) {
+			ports = append(slices.Clip(ports), p)
+		}
+	}
+	return ports
 }
 
 // port returns the port of the endpoint behind the port sp of the Service, or 0.
@@ -254,19 +401,24 @@ func (e *endpoint) port(sp *corev1.ServicePort) int {
 func (c *clusterCache) endpoints(svc *corev1.Service) []endpoint {
 	l, _ := c.slices.ByIndex(byService, svc.Namespace+"/"+svc.Name)
 	var out []endpoint
-	seen := map[string]bool{}
+	seen := map[string]int{} // the index in out
 	for _, o := range l {
 		s := o.(*discoveryv1.EndpointSlice)
 		if s.AddressType != discoveryv1.AddressTypeIPv4 {
 			continue
 		}
+		_, unproxied := s.Labels[corev1.IsHeadlessService]
 		for _, e := range s.Endpoints {
-			if len(e.Addresses) == 0 || seen[e.Addresses[0]] {
+			if len(e.Addresses) == 0 {
 				continue
 			}
-			seen[e.Addresses[0]] = true
+			if i, ok := seen[e.Addresses[0]]; ok { // with other ports
+				out[i].ports = addPorts(out[i].ports, s.Ports)
+				continue
+			}
+			seen[e.Addresses[0]] = len(out)
 			ready := ptrOr(e.Conditions.Ready, true)
-			ep := endpoint{ip: e.Addresses[0], hostname: ptrOr(e.Hostname, ""), ready: ready, serving: ptrOr(e.Conditions.Serving, ready), node: ptrOr(e.NodeName, ""), pod: e.TargetRef, ports: s.Ports}
+			ep := endpoint{ip: e.Addresses[0], unproxied: unproxied, hostname: ptrOr(e.Hostname, ""), ready: ready, serving: ptrOr(e.Conditions.Serving, ready), node: ptrOr(e.NodeName, ""), pod: e.TargetRef, ports: s.Ports}
 			if e.Hints != nil {
 				ep.forNodes = e.Hints.ForNodes
 			}
@@ -367,19 +519,24 @@ func (c *clusterCache) servicePort(proto corev1.Protocol, ip string, port int) (
 		}
 		return nil, nil, fmt.Errorf("dial %s:%d: connect: connection refused (no Service has this NodePort)", ip, port)
 	}
-	svc := c.serviceByIP(ip)
-	if svc == nil {
+	// two Services may share an externalIP or a load balancer, with other ports
+	l, _ := c.svcs.ByIndex(byServiceIP, ip)
+	if len(l) == 0 {
 		if proto != corev1.ProtocolTCP {
 			// kube-proxy has no rule for the address, and nobody else answers
 			return nil, nil, errDropped
 		}
 		return nil, nil, fmt.Errorf("dial tcp %s:%d: no Service has this IP", ip, port)
 	}
-	for i := range svc.Spec.Ports {
-		if p := &svc.Spec.Ports[i]; int(p.Port) == port && orTCP(p.Protocol) == proto {
-			return svc, p, nil
+	for _, o := range l {
+		svc := o.(*corev1.Service)
+		for i := range svc.Spec.Ports {
+			if p := &svc.Spec.Ports[i]; int(p.Port) == port && orTCP(p.Protocol) == proto {
+				return svc, p, nil
+			}
 		}
 	}
+	svc := l[0].(*corev1.Service)
 	return nil, nil, fmt.Errorf("dial %s:%d: the Service %s/%s has no such port", ip, port, svc.Namespace, svc.Name)
 }
 
@@ -397,7 +554,7 @@ func (c *clusterCache) backends(from client, proto corev1.Protocol, ip string, p
 	var all []backend
 	for _, e := range c.endpoints(svc) {
 		b := backend{endpoint: e, port: e.port(sp)}
-		if b.port == 0 || !e.serving && !e.ready {
+		if b.port == 0 || e.unproxied || !e.serving && !e.ready {
 			continue
 		}
 		if e.serving && via == b.addr() {
@@ -461,20 +618,35 @@ func fromSourceRange(svc *corev1.Service, from client, ip string) bool {
 
 // onlyNode returns the node whose endpoints are the only ones for from, when
 // svc has a traffic policy "Local". The policy for external traffic does not
-// count for pods, as in kube-proxy. A load balancer sends its traffic only to
-// nodes with an endpoint, so any endpoint is right there.
+// count for the pods of the node itself, as in kube-proxy. A load balancer
+// sends its traffic only to nodes with an endpoint, so any endpoint is right
+// there.
 func (c *clusterCache) onlyNode(svc *corev1.Service, from client, ip string, port int) (string, bool) {
 	switch {
 	case isNodePort(ip, port):
-		if !from.pod && svc.Spec.ExternalTrafficPolicy == corev1.ServiceExternalTrafficPolicyLocal {
-			return c.nodeAt(ip), true
+		if svc.Spec.ExternalTrafficPolicy != corev1.ServiceExternalTrafficPolicyLocal {
+			break
 		}
-	case !inNet(ip, lbCIDR):
+		if node := c.nodeAt(ip); !from.pod || from.node != node {
+			return node, true
+		}
+	case slices.Contains(svc.Spec.ClusterIPs, ip):
 		if from.node != "" && ptrOr(svc.Spec.InternalTrafficPolicy, "") == corev1.ServiceInternalTrafficPolicyLocal {
 			return from.node, true
 		}
 	}
 	return "", false
+}
+
+// onNode tells whether a Service has the address of a node as an externalIP, and
+// the port.
+func onNode(proto corev1.Protocol, ip string, port int) bool {
+	c := clusterCacheV
+	if c == nil || !inNet(ip, nodeCIDR) {
+		return false
+	}
+	_, _, err := c.servicePort(proto, ip, port)
+	return err == nil
 }
 
 // hop is where traffic of a pod goes.
@@ -490,13 +662,16 @@ type hop struct {
 // ip:port, an address of a pod, a Service or a node.
 func route(ctx context.Context, proto corev1.Protocol, src, ip string, port int, via string) (h hop, err error) {
 	to := []backend{{endpoint: endpoint{ip: ip}, port: port}}
-	if inNet(ip, serviceCIDR) || inNet(ip, lbCIDR) || isNodePort(ip, port) {
+	if inNet(ip, serviceCIDR) || inNet(ip, lbCIDR) || isNodePort(ip, port) || isOtherIP(ip) || onNode(proto, ip, port) {
 		if proto == protocolICMP {
 			return h, errDropped // kube-proxy has no rule for it
 		}
 		c, err := clusterNet(ctx)
 		if err != nil {
 			return h, err
+		}
+		if conn := c.dialHealthCheck(proto, ip, port); conn != nil {
+			return hop{conn: conn}, nil
 		}
 		if to, err = c.backends(clientOf(ctx, src), proto, ip, port, via); err != nil {
 			return h, err
@@ -990,31 +1165,31 @@ func (c *clusterCache) lookupExternal(q dnsmessage.Question, fqdn, name string) 
 }
 
 // srv returns the SRV records of the named ports of svc that match port and
-// proto ("" for all), and the A records of their targets.
+// proto ("" for all), and the A records of their targets. A headless Service has
+// the ports of its endpoints, also the ones that it does not name itself.
 func (c *clusterCache) srv(svc *corev1.Service, eps []endpoint, fqdn, svcFQDN, port, proto string) (ans, extra []dnsmessage.Resource) {
-	for _, sp := range svc.Spec.Ports {
-		p := strings.ToLower(string(sp.Protocol))
-		if p == "" {
-			p = "tcp"
-		}
-		if sp.Name == "" || (port != "" && port != strings.ToLower(sp.Name)) || (proto != "" && proto != p) {
-			continue
-		}
-		if svc.Spec.ClusterIP != corev1.ClusterIPNone {
+	match := func(name string, p corev1.Protocol) bool {
+		return name != "" && (port == "" || port == strings.ToLower(name)) && (proto == "" || proto == strings.ToLower(string(orTCP(p))))
+	}
+	if svc.Spec.ClusterIP != corev1.ClusterIPNone {
+		for _, sp := range svc.Spec.Ports {
+			if !match(sp.Name, sp.Protocol) {
+				continue
+			}
 			ans = append(ans, rrSRV(fqdn, int(sp.Port), svcFQDN, 100))
 			if svc.Spec.ClusterIP != "" {
 				extra = append(extra, rrA(svcFQDN, svc.Spec.ClusterIP))
 			}
-			continue
 		}
-		w := uint16(100 / max(1, len(eps)))
-		for _, e := range eps {
-			for _, ep := range e.ports {
-				if ep.Port != nil && ptrOr(ep.Name, "") == sp.Name {
-					target := endpointName(e) + "." + svcFQDN
-					ans = append(ans, rrSRV(fqdn, int(*ep.Port), target, w))
-					extra = append(extra, rrA(target, e.ip))
-				}
+		return ans, extra
+	}
+	w := uint16(100 / max(1, len(eps)))
+	for _, e := range eps {
+		for _, p := range e.ports {
+			if p.Port != nil && match(ptrOr(p.Name, ""), ptrOr(p.Protocol, "")) {
+				target := endpointName(e) + "." + svcFQDN
+				ans = append(ans, rrSRV(fqdn, int(*p.Port), target, w))
+				extra = append(extra, rrA(target, e.ip))
 			}
 		}
 	}

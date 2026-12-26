@@ -129,6 +129,8 @@ class Container {
     this.layers = 0; // the number of the mount with its image, without the other files of mount 0
     this.ran = false;
     this.error = "";
+    /** @type {{uid: number, gid: number, groups: number[]} | undefined} */
+    this.identity = undefined; // of its first process
     /** @type {{message: string, code: number, started: boolean} | null} */
     this.waiting = null;
   }
@@ -141,7 +143,7 @@ class Container {
     return {
       name: o.name, root: this.root, ...program(o.image.config, o), console: !!o.console, stream: this.streams,
       stdin: !!o.stdin, stdinOnce: this.streams || !!o.stdinOnce, tty: !!o.tty, target: o.target,
-      groups: o.groups?.map(String), caps: capabilityBits(o.capabilities), noNewPrivs: !!o.noNewPrivileges, readOnly: !!o.readOnly,
+      groups: o.groups?.map(String), caps: capabilityBits(o.capabilities), strictGroups: !!o.strictGroups, noNewPrivs: !!o.noNewPrivileges, readOnly: !!o.readOnly,
       terminationLog: o.terminationLog,
       mounts: (o.mounts ?? []).map((m) => {
         const sub = (m.subPath ?? "").split("/").filter((p) => p && p !== ".");
@@ -305,7 +307,10 @@ export class Machine {
    * @param {number} [o.target] the number of a container whose processes it sees (kubectl debug)
    * @param {(bytes: Uint8Array) => void} [o.onOutput] gets its stdout and stderr, which never wait
    *   for a reader (a log). With console, the output is at onConsole of the machine
-   * @param {() => void} [o.onStart]
+   * @param {boolean} [o.strictGroups] the groups that the image has for the user in /etc/group do
+   *   not count
+   * @param {(identity?: {uid: number, gid: number, groups: number[]}) => void} [o.onStart] identity:
+   *   of its first process
    * @param {string} [o.terminationLog] a file in the container; what the program wrote into it
    *   (the first 4 KiB) comes with its exit
    * @param {(code: number, message: string, log: string, oom: boolean) => void} [o.onExit] message:
@@ -426,7 +431,7 @@ export class Machine {
       if (group !== undefined) toGroup(root, group);
       files.set(path, root);
       if (v.tmpfs) {
-        const options = [v.size && `size=${v.size}`, group !== undefined && `gid=${group},mode=2777`];
+        const options = [v.size && `size=${v.size}`, group !== undefined && `gid=${group},mode=3777`];
         conf.tmpfs.push({ path: "/" + path, options: options.filter(Boolean).join(",") });
       }
       for (const [p, f] of Object.entries(v.files ?? {})) files.set(`${path}/${p}`, fileEntry(f));
@@ -495,12 +500,18 @@ export class Machine {
     const end = l.indexOf(" "), word = end < 0 ? l : l.slice(0, end), rest = end < 0 ? "" : l.slice(end + 1), sp = rest.indexOf(" ");
     const c = this.containers[Number(sp < 0 ? rest : rest.slice(0, sp))], arg = sp < 0 ? "" : rest.slice(sp + 1);
     switch (word) {
-      case "started": c.options.onStart?.(); this.#writeBackSoon(); break;
+      case "user": {
+        const [uid, gid, groups] = arg.split(" ");
+        c.identity = { uid: Number(uid), gid: Number(gid), groups: groups.split(",").map(Number) };
+        break;
+      }
+      case "started": c.options.onStart?.(c.identity); this.#writeBackSoon(); break;
       case "error": c.error = arg; break;
       case "exit": {
         const { error, oom } = c, [code, log = ""] = arg.split(" ");
         c.error = "";
         c.oom = false;
+        for (const { blob } of c.options.image.layers) blob.ended?.();
         c.options.onExit?.(Number(code), error, utf8.decode(bytesOf(log)), oom);
         break;
       }

@@ -125,6 +125,8 @@ type podEvent struct {
 	never   bool
 	volume  string // that failed, for error
 	ok      bool
+
+	identity *corev1.ContainerUser // for started
 }
 
 // post hands e to the loop of the pod. It never blocks: a JS callback may
@@ -150,13 +152,7 @@ func (tp *tabPod) drain() []podEvent {
 // vmContainer is a container for the page (vmworker.js): what the image
 // config of the image does not say.
 func (tp *tabPod) vmContainer(c *tabCtr, env []string) map[string]any {
-	strs := func(l []string) []any {
-		out := make([]any, len(l))
-		for i, s := range l {
-			out[i] = s
-		}
-		return out
-	}
+	strs := toAny[string]
 	m := map[string]any{
 		"index": c.index,
 		"name":  c.spec.Name,
@@ -175,6 +171,7 @@ func (tp *tabPod) vmContainer(c *tabCtr, env []string) map[string]any {
 		"mounts":     tp.vmMounts(c, env),
 		// what the program may do (security.go)
 		"groups":          toAny(tp.groups()),
+		"strictGroups":    tp.strictGroups(),
 		"noNewPrivileges": securitycontext.AddNoNewPrivileges(c.security()),
 		"readOnly":        ptr.Deref(c.security().ReadOnlyRootFilesystem, false),
 		"terminationLog":  c.spec.TerminationMessagePath,
@@ -189,7 +186,7 @@ func (tp *tabPod) vmContainer(c *tabCtr, env []string) map[string]any {
 	return m
 }
 
-func toAny(l []int64) []any {
+func toAny[T any](l []T) []any {
 	out := make([]any, len(l))
 	for i, v := range l {
 		out[i] = v
@@ -226,6 +223,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	tp.mu.Lock()
 	tp.vmGen = gen
 	tp.mu.Unlock()
+	tp.n.counts.inc(startedPods, "")
 	v := &vmPod{tp: tp, gen: gen, ids: map[int]string{}, gone: make(chan struct{})}
 	host := tp.n.host.Get("vm")
 	cfg, pending := tp.localConfig()
@@ -285,15 +283,14 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		"nodeFiles": tp.nodeFilesJS(),
 		// what the network card hands to the cluster network (clusternet.go)
 		"clusterCIDRs": []any{clusterCIDR, serviceCIDR, nodeCIDR, lbCIDR},
+		"serviceIPs":   otherIPsJS(),
 		"clusterDNS":   clusterDNSIP,
 		"memory":       tp.vmMemory,
-		// df shows it as the size of the root file system (web/src/vmworker.js)
-		"ephemeralStorage": vmSize(tp.spec, corev1.ResourceEphemeralStorage),
-		"containers":       containers,
-		"several":          tp.several(),
-		"early":            early,
-		"imageVolumes":     imageVols,
-		"start":            start,
+		"containers":   containers,
+		"several":      tp.several(),
+		"early":        early,
+		"imageVolumes": imageVols,
+		"start":        start,
 		// the containers see the processes of each other
 		"sharePID": ptr.Deref(tp.spec.ShareProcessNamespace, false) || tp.spec.HostPID,
 		"sysctls":  tp.sysctls(),
@@ -414,7 +411,7 @@ func (v *vmPod) callbacks() map[string]any {
 			post(e)
 		}),
 		"started": fn(func(a []js.Value) {
-			post(podEvent{kind: "started", i: a[0].Int()})
+			post(podEvent{kind: "started", i: a[0].Int(), identity: containerUser(a[1].Get("identity"))})
 			// the informers of the cluster network and the policies start
 			// a moment after the first pod of a session, so that they do not
 			// slow down its status (a DNS query or a connection of a pod
@@ -680,6 +677,7 @@ func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 				tp.w = v
 				c.up, c.ended = true, make(chan struct{})
 				c.runAt = time.Now()
+				c.status.User = e.identity
 				tp.mu.Unlock()
 				c.event(corev1.EventTypeNormal, "Started", "Started container "+c.spec.Name)
 				if !v.kept {

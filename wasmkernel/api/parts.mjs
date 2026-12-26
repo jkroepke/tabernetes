@@ -13,6 +13,8 @@
 //     index and <digest>.have a byte per part, so the next loader goes on where this one ended.
 //   - the reader (partBlob) is the blob of the layer for tabfs, in the worker of the pod. It reads
 //     the same file, and asks for what is missing.
+// The index service also knows which parts the pods before read first, and the loader gets those at
+// once. The readers tell it (tellFirst), so the order needs nobody who keeps it up to date.
 // They talk over a BroadcastChannel per layer, because the reader does not know which loader has
 // the lock: {need: [first, end]} from a reader, {hello} for a new one, and from the loader
 // {state}, {have: [first, end]}, {done} and {none}: the layer has no index.
@@ -28,7 +30,15 @@ const AHEAD = 1;
 // The background waits until nothing was asked for this long (ms), and then takes more parts at
 // once for as long as nobody asks.
 const QUIET = 100, MOST = 16;
+// When an answer takes longer than this to begin (ms), the link is idle for most of the time that a
+// reader waits: the background goes on meanwhile, with the parts behind the ones asked for last.
+const FAR = 60;
+const PART = 256 << 10; // bytes of the blob, about
+// Parts on their way that the pods before read first, at least and at most, and per request.
+const FIRST = 8, FIRST_MOST = 32, FIRST_SIZE = 4;
 const VERSION = 1; // of the index
+// A program is up when it read no new part of any layer for so long (ms).
+const STARTED = 3000;
 // A tar up to this size is read into memory for its digest (#digest).
 const SUBTLE_HASH_MAX = 128 << 20;
 
@@ -69,16 +79,66 @@ function partAt(outs, at) {
   return lo;
 }
 
+/** The numbers of the list "0,3-5,2" of the index service, or null if it is none. */
+export function parseParts(text, parts) {
+  const out = new Set();
+  for (const f of text.trim().split(",").filter(Boolean)) {
+    const m = f.match(/^(\d{1,7})(?:-(\d{1,7}))?$/), a = Number(m?.[1]), b = Number(m?.[2] ?? a);
+    if (!m || a > b || b >= parts) return null;
+    for (let i = a; i <= b; i++) out.add(i);
+  }
+  return [...out];
+}
+
+/** The list of the numbers, with ranges where one follows the other. */
+export function formatParts(list) {
+  const out = [];
+  for (let i = 0; i < list.length;) {
+    let j = i;
+    while (list[j + 1] === list[j] + 1) j++;
+    out.push(j > i ? `${list[i]}-${list[j]}` : `${list[i]}`);
+    i = j + 1;
+  }
+  return out.join(",");
+}
+
+/**
+ * Tells the index service which parts a pod read first, once its program is up. It does not when
+ * the service knows it already, or does not want to know.
+ * @param {{first: () => Promise<{used: number[], known: number[] | null}>}} blob of partBlob
+ * @param {(list: string) => Promise<Response>} tell
+ */
+export async function tellFirst(blob, tell) {
+  const { used, known } = await blob.first();
+  if (!known || !used.length) return;
+  const old = new Set(known), more = used.filter((i) => !old.has(i)).length, less = known.length + more - used.length;
+  if ((more + less) * 5 <= used.length) return; // about the same
+  await (await tell(formatParts(used))).body?.cancel();
+}
+
 /**
  * The reader of a layer. It resolves once a loader has the index: {index, blob} as the store
  * returns them for a layer that is there, or null when the layer has no index or came as a whole.
  * @param {object} store of layers.mjs, in OPFS
  * @param {string} digest
+ * @param {{last: number, waiting: number}} [pace] of the pod, the same for all of its layers: when a
+ *   program read a part for the first time, and how many reads wait for one. A program that waits for
+ *   one layer reads nothing of the others, so a quiet layer alone does not say that it is up
  */
-export async function partBlob(store, digest) {
+export async function partBlob(store, digest, pace = { last: 0, waiting: 0 }) {
   const channel = channelOf(store.name, digest);
-  let outs, have = null, handle = null;
+  let outs, have = null, handle = null, known = null;
   let waiting = [];
+  // the parts in the order of the first read of each
+  const used = new Set();
+  let watch = true; // whether a new one still matters
+  const ended = Promise.withResolvers();
+  const use = (offset, length) => {
+    if (!watch) return;
+    const { size } = used;
+    for (let i = partAt(outs, offset), end = partAt(outs, offset + length - 1); i <= end; i++) used.add(i);
+    if (used.size > size) pace.last = performance.now();
+  };
   const handleOf = async () => (await store.dir.getFileHandle(fileName(digest) + ".tar"));
   const missing = (offset, length) => {
     const end = partAt(outs, offset + length - 1) + 1;
@@ -87,12 +147,24 @@ export async function partBlob(store, digest) {
     return first < end ? [first, end] : null;
   };
   const blob = {
-    has: (offset, length) => handle !== null && !missing(offset, length),
+    has(offset, length) { use(offset, length); return handle !== null && !missing(offset, length); },
     readInto: (offset, dest) => handle.read(dest, { at: offset }),
+    async first() {
+      const up = async () => { while (watch && (!used.size || pace.waiting || performance.now() < pace.last + STARTED)) await sleep(STARTED / 4); };
+      await Promise.race([up(), ended.promise]);
+      watch = false;
+      return { used: [...used], known };
+    },
+    // The program ended, maybe before it was up for so long, and its worker ends soon.
+    ended() { ended.resolve(); },
     async read(offset, length) {
+      use(offset, length);
       while (have && missing(offset, length)) {
         const range = missing(offset, length);
+        pace.waiting++;
         await new Promise((resolve) => { waiting.push({ range, resolve }); channel.postMessage({ need: range }); });
+        pace.waiting--;
+        pace.last = performance.now();
       }
       const dest = new Uint8Array(length);
       if (handle) handle.read(dest, { at: offset });
@@ -116,7 +188,7 @@ export async function partBlob(store, digest) {
       const data = await openData(file);
       if (!data.readInto) continue;
       blob.readInto = data.readInto;
-      blob.has = () => true;
+      blob.has = (offset, length) => { use(offset, length); return true; };
       return;
     }
   };
@@ -127,7 +199,7 @@ export async function partBlob(store, digest) {
       answer.resolve(null);
     } else if (m.state) {
       const first = !have;
-      ({ outs, have } = m.state);
+      ({ outs, have, first: known } = m.state);
       if (first) {
         try {
           handle = await (await handleOf()).createSyncAccessHandle({ mode: "readwrite-unsafe" });
@@ -168,8 +240,13 @@ export class Loader {
     this.asked = 0; // when a reader wanted something last
     this.running = 0; // requests for readers
     this.background = 0;
+    this.ahead = 0; // parts on their way that the pods before read first
+    this.open = 0; // answers that come right now
     this.size = 1; // parts of the next request of the background
     this.timer = 0;
+    this.wait = 0; // ms until an answer begins, lately
+    this.rate = 0; // bytes per ms after that, of all requests
+    this.at = null; // {layer, part} behind the ones that a reader asked for last
   }
 
   /**
@@ -184,7 +261,7 @@ export class Loader {
       try {
         if (await this.store.index(digest)) { channel.postMessage({ done: true }); return true; }
         if (!await this.#open(layer)) { channel.postMessage({ none: true }); return false; }
-        const state = () => channel.postMessage({ state: { outs: layer.outs, have: layer.have, index: layer.index } });
+        const state = () => channel.postMessage({ state: { outs: layer.outs, have: layer.have, index: layer.index, first: layer.first } });
         channel.onmessage = ({ data: m }) => {
           if (m.hello) state();
           else if (m.need) this.#need(layer, m.need);
@@ -209,9 +286,10 @@ export class Loader {
     const { dir } = this.store, name = fileName(layer.digest);
     const kept = await dir.getFileHandle(name + ".parts").then((f) => f.getFile()).catch(() => null);
     if (kept?.size === 0) return false; // it was wrong (#finish)
-    let head = kept;
+    let head = kept, first = null;
     if (!head) {
-      const r = await this.get("index", layer.digest).catch(() => null);
+      const [r, f] = await Promise.all(["", "/first"].map((x) => this.get("index", layer.digest + x).catch(() => null)));
+      first = f?.ok ? await f.text().catch(() => null) : void f?.body?.cancel();
       if (!r?.ok) { void r?.body?.cancel(); return false; }
       head = await r.blob();
     }
@@ -225,6 +303,8 @@ export class Loader {
     layer.places = places.map(([out, start, end, prelude, preludeSize, skip, tail, tailSize]) => ({ out, start, end, prelude, preludeSize, skip, tail, tailSize }));
     layer.outs = Float64Array.from(layer.places, (p) => p.out);
     const parts = places.length - 1;
+    layer.first = first == null ? null : parseParts(first, parts); // null: the service does not know such lists
+    layer.next = 0; // of them
     layer.have = new Uint8Array(parts);
     layer.asked = new Uint8Array(parts); // on the way
     layer.complete = Promise.withResolvers();
@@ -250,6 +330,7 @@ export class Loader {
     this.size = 1;
     if (layer.whole) return; // it comes
     const last = Math.min(end + AHEAD, layer.have.length);
+    this.at = { layer, part: last };
     for (let a = first; a < last;) {
       if (layer.have[a] || layer.asked[a]) { a++; continue; }
       let b = a + 1;
@@ -258,35 +339,71 @@ export class Loader {
       void this.#fetch(layer, a, b).finally(() => { this.running--; this.#pump(); });
       a = b;
     }
+    this.#pump();
   }
 
   // The background: the missing parts in their order, one request after the other at first.
   #pump() {
+    this.#known();
+    if (this.ahead) return; // calls again
     if (this.timer) return;
     const quiet = this.asked + QUIET - performance.now();
+    if ((quiet > 0 || this.running) && this.wait > FAR) {
+      // as much as comes in the time that a request waits, so that it does not slow the readers much
+      if (!this.background) this.#more(Math.min(MOST, Math.max(1, Math.round(this.wait * this.rate / PART))));
+      return;
+    }
     if (quiet > 0) {
       this.timer = setTimeout(() => { this.timer = 0; this.#pump(); }, quiet);
       return;
     }
     if (this.running) return; // calls again
     while (this.background < (this.size < MOST ? 1 : 3)) {
-      const next = this.#next();
-      if (!next) return;
-      this.background++;
       const { size } = this;
-      void this.#fetch(...next).then(() => { if (this.size === size) this.size = Math.min(MOST, size * 2); })
-        .finally(() => { this.background--; this.#pump(); });
+      if (!this.#more(size, () => { if (this.size === size) this.size = Math.min(MOST, size * 2); })) return;
     }
   }
 
-  #next() {
-    for (const layer of this.layers) {
-      if (layer.whole) continue;
+  // The parts that the pods before read first, in that order, the layers by turns.
+  #known() {
+    const most = Math.min(FIRST_MOST, Math.max(FIRST, Math.round(2 * this.wait * this.rate / PART)));
+    const free = (layer, i) => i < layer.have.length && !layer.have[i] && !layer.asked[i];
+    for (let more = true; more;) {
+      more = false;
+      for (const layer of this.layers) {
+        const { first } = layer;
+        while (first && layer.next < first.length && !free(layer, first[layer.next])) layer.next++;
+        if (!first || layer.next === first.length || layer.whole || this.ahead >= most) continue;
+        const a = first[layer.next++];
+        let b = a + 1;
+        while (b - a < FIRST_SIZE && first[layer.next] === b && free(layer, b)) { b++; layer.next++; }
+        const n = b - a;
+        this.ahead += n;
+        void this.#fetch(layer, a, b).finally(() => { this.ahead -= n; this.#pump(); });
+        more = true;
+      }
+    }
+  }
+
+  // The next request of the background, for up to size parts.
+  #more(size, then) {
+    const next = this.#next(size);
+    if (!next) return false;
+    this.background++;
+    void this.#fetch(...next).then(then).finally(() => { this.background--; this.#pump(); });
+    return true;
+  }
+
+  // The missing parts behind the ones that a reader asked for last, then the ones from the start.
+  #next(size) {
+    const { at } = this;
+    for (const [layer, from] of [...at ? [[at.layer, at.part]] : [], ...this.layers.map((l) => [l, 0])]) {
+      if (layer.whole || !this.layers.includes(layer)) continue;
       const free = (i) => i < layer.have.length && !layer.have[i] && !layer.asked[i];
-      for (let a = 0; a < layer.have.length; a++) {
+      for (let a = from; a < layer.have.length; a++) {
         if (!free(a)) continue;
         let b = a + 1;
-        while (b - a < this.size && free(b)) b++;
+        while (b - a < size && free(b)) b++;
         return [layer, a, b];
       }
     }
@@ -320,7 +437,7 @@ export class Loader {
   }
 
   async #unpack(layer, first, end, got, whole = false) {
-    const { digest, places } = layer, a = places[first], b = places[end];
+    const { digest, places } = layer, a = places[first], b = places[end], start = performance.now();
     const range = async (kind, path, from, to) => {
       const r = await this.get(kind, path, `bytes=${from}-${to - 1}`).catch(link);
       if (kind === "index" && r.status === 404) { void r.body?.cancel(); throw new Error("the mirror has no index anymore"); }
@@ -331,7 +448,16 @@ export class Loader {
       a.preludeSize ? range("index", `${digest}/preludes`, a.prelude, a.prelude + a.preludeSize).then((r) => r.arrayBuffer().catch(link)) : null,
       range("blobs", digest, a.start, b.end),
     ]);
-    if (blob.status === 206) return this.#write(layer, first, end, blob.body, prelude, got);
+    if (blob.status === 206) {
+      const now = performance.now(), mix = (old, x) => old ? old * 0.7 + x * 0.3 : x;
+      this.wait = mix(this.wait, now - start);
+      this.open++;
+      try {
+        await this.#write(layer, first, end, blob.body, prelude, got);
+        this.rate = mix(this.rate, this.open * (b.end - a.start) / (performance.now() - now)); // of the link
+      } finally { this.open--; }
+      return;
+    }
     // A registry:3 that does not have the layer in its cache (anymore) ignores the range, and keeps
     // the layer only if somebody reads all of it.
     if (layer.whole && !whole) { void blob.body.cancel(); throw new LinkError("the mirror sends the whole layer"); }

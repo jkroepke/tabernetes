@@ -4,6 +4,8 @@
 //
 //	GET /v2/<repository>/index/<digest>            the head of the index
 //	GET /v2/<repository>/index/<digest>/preludes   the preludes, for range requests
+//	GET /v2/<repository>/index/<digest>/first      the parts that a pod reads first (first.go)
+//	POST /v2/<repository>/index/<digest>/first     a page tells them after the start of a pod
 //
 // A layer without an index gives 404, and the page pulls the layer as a whole.
 // The indexer then makes the index in the background, for the next visitor. It
@@ -35,7 +37,7 @@ type server struct {
 	making        map[string]bool // or deleting
 }
 
-var route = regexp.MustCompile(`^/v2/([a-z0-9][a-z0-9._/-]*)/index/sha256:([0-9a-f]{64})(/preludes)?$`)
+var route = regexp.MustCompile(`^/v2/([a-z0-9][a-z0-9._/-]*)/index/sha256:([0-9a-f]{64})(/preludes|/first)?$`)
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
@@ -47,8 +49,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m := route.FindStringSubmatch(r.URL.Path)
-	if m == nil || strings.Contains(m[1], "..") || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+	if m == nil || strings.Contains(m[1], "..") || (r.Method != http.MethodGet && r.Method != http.MethodHead && (r.Method != http.MethodPost || m[3] != "/first")) {
 		http.NotFound(w, r)
+		return
+	}
+	if m[3] == "/first" {
+		s.first(w, r, m[1], m[2])
 		return
 	}
 	repo, digest, ext := m[1], m[2], ".head"
@@ -219,13 +225,13 @@ func (s *server) expire(digest string) bool {
 	}
 	defer s.release(digest)
 	var files []string
-	for _, ext := range []string{".head", ".preludes", ".none"} { // without the head, there is no index
+	for _, ext := range []string{".head", ".preludes", firstFiles, ".none"} { // without the head, there is no index
 		file := filepath.Join(s.dir, digest+ext)
 		if _, err := os.Stat(file); err != nil {
 			continue
 		}
 		// the head has the time of the last request
-		if ext != ".preludes" || len(files) == 0 {
+		if (ext != ".preludes" && ext != firstFiles) || len(files) == 0 {
 			if !olderThan(file, s.keep) {
 				return false
 			}

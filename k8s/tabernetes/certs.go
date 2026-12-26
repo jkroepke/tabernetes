@@ -41,7 +41,7 @@ func (tp *tabPod) hasCerts() bool {
 
 // bundleFile has the CAs of the bundles that p selects, each once
 // (pkg/kubelet/clustertrustbundle).
-func (tp *tabPod) bundleFile(ctx context.Context, p *corev1.ClusterTrustBundleProjection, mode int32) ([]vmFile, error) {
+func (tp *tabPod) bundleFile(ctx context.Context, p *corev1.ClusterTrustBundleProjection, attr fileAttr) ([]vmFile, error) {
 	var bundles []certificatesv1.ClusterTrustBundle
 	api := tp.n.cs.CertificatesV1().ClusterTrustBundles()
 	switch {
@@ -81,11 +81,11 @@ func (tp *tabPod) bundleFile(ctx context.Context, p *corev1.ClusterTrustBundlePr
 	for _, ca := range slices.CompactFunc(cas, bytes.Equal) {
 		data = append(data, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca})...)
 	}
-	return []vmFile{{path: path.Clean(p.Path), mode: mode, data: data}}, nil
+	return []vmFile{{path.Clean(p.Path), attr, data}}, nil
 }
 
 // certFiles are the key and the certificate of source i of volume.
-func (tp *tabPod) certFiles(ctx context.Context, volume string, i int, p *corev1.PodCertificateProjection, mode int32) ([]vmFile, error) {
+func (tp *tabPod) certFiles(ctx context.Context, volume string, i int, p *corev1.PodCertificateProjection, attr fileAttr) ([]vmFile, error) {
 	m := tp.n.podCerts()
 	m.TrackPod(ctx, tp.pod)
 	var key, chain []byte
@@ -106,7 +106,7 @@ func (tp *tabPod) certFiles(ctx context.Context, volume string, i int, p *corev1
 		{path: p.CertificateChainPath, data: chain},
 	} {
 		if f.path != "" {
-			files = append(files, vmFile{path: path.Clean(f.path), mode: mode, data: f.data})
+			files = append(files, vmFile{path.Clean(f.path), attr, f.data})
 		}
 	}
 	return files, nil

@@ -58,6 +58,12 @@ func (s *shell) complete(line string, builtins []string) completion {
 		})
 	case name == "helm":
 		return s.completeCobra(words[1:], s.completeHelm)
+	case name == "proxy":
+		ctx, cancel := context.WithTimeout(context.Background(), completeTimeout)
+		defer cancel()
+		if net, err := clusterNet(ctx); err == nil {
+			c.items = withPrefix(net.serviceNames(), word)
+		}
 	default:
 		c.items, c.noSpace = s.completeFile(word, nil, false)
 	}
@@ -84,8 +90,12 @@ func (s *shell) completeCmd(hc interp.HandlerContext, args []string) error {
 	return nil
 }
 
+func withPrefix(names []string, prefix string) []string {
+	return slices.DeleteFunc(names, func(name string) bool { return !strings.HasPrefix(name, prefix) })
+}
+
 func commandNames(prefix string, builtins []string) []string {
-	names := append([]string{"kubectl", "k", "helm", "doom", "llm"}, builtins...)
+	names := append([]string{"kubectl", "k", "helm", "kustomize", "doom", "llm"}, builtins...)
 	for name := range coreutils {
 		names = append(names, name)
 	}

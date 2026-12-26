@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -40,6 +41,8 @@ func TestAdmission(t *testing.T) {
 	admit(pod("linux", func(s *corev1.PodSpec, _ *corev1.Container) {
 		s.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"}
 	}), "", "")
+	admit(pod("windows", func(s *corev1.PodSpec, _ *corev1.Container) { s.OS = &corev1.PodOS{Name: corev1.Windows} }),
+		"PodOSNotSupported", "Failed to admit pod as the OS field doesn't match node OS")
 	admit(pod("disk", disk), "NodeAffinity", "Predicate NodeAffinity failed: node(s) didn't match Pod's node affinity/selector")
 	node := n.node()
 	node.Labels["disk"] = "ssd"
@@ -49,6 +52,14 @@ func TestAdmission(t *testing.T) {
 	admit(pod("disk", disk), "", "")
 	admit(pod("large", func(_ *corev1.PodSpec, c *corev1.Container) { c.Resources = limits("1", "100Gi") }),
 		"OutOfmemory", "Node didn't have enough resource: memory, requested: 107374182400, used: 0, capacity: "+node.Status.Capacity.Memory().AsDec().String())
+	storage := func(size string) func(*corev1.PodSpec, *corev1.Container) {
+		return func(_ *corev1.PodSpec, c *corev1.Container) {
+			c.Resources.Requests = corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse(size)}
+		}
+	}
+	admit(pod("chart", storage("50Mi")), "", "")
+	admit(pod("data", storage("5Gi")),
+		"OutOfephemeral-storage", "Node didn't have enough resource: ephemeral-storage, requested: 5368709120, used: 0, capacity: 4294967296")
 	admit(pod("extended", func(_ *corev1.PodSpec, c *corev1.Container) {
 		c.Resources.Requests = corev1.ResourceList{"example.com/dongle": *node.Status.Capacity.Pods()}
 	}), "", "")
