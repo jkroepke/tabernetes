@@ -5007,7 +5007,7 @@ pub unsafe fn entries(slot: usize, starts: &[u32; 32], fp: u32) {
 /// if this is the same number there.
 #[cfg(feature = "smp")]
 pub unsafe fn signature() -> u32 {
-    let own = [&raw const crate::interp::EXCL as u32, &raw const crate::interp::EXCL_VAL as u32, &raw const CNT as u32, &raw const DBG as u32];
+    let own = [&raw const crate::interp::EXCL as u32, &raw const crate::interp::EXCL_VAL as u32, &raw const CNT as u32, &raw const DBG as u32, &raw const crate::interp::CRC_TABLE as u32];
     let calls = [inline_helper, find_helper, flags_helper, sha3_helper, sha2_helper, aes_helper, crypto_helper];
     own.into_iter()
         .map(|a| a - BASE)

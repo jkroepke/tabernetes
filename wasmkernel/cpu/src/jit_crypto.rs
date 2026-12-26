@@ -44,10 +44,10 @@ impl Jit {
     /// a constant of `crypto::tables`
     #[inline(never)]
     unsafe fn table(&mut self, n: usize) {
-        self.c32(0);
+        self.own(TABLES_AT);
         self.simd(0);
         self.u(4);
-        self.u(TABLES_AT + 16 * n as u32);
+        self.u(off(TABLES_AT) + 16 * n as u32);
     }
     /// the bytes of table n that the vector in `l` selects: 0 for a byte with bit 7
     #[inline(never)]

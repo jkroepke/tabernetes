@@ -199,6 +199,9 @@ static struct {
 	unsigned long excl __attribute__((aligned(64)));
 	unsigned long pair[2] __attribute__((aligned(64)));
 	unsigned long pair2[2] __attribute__((aligned(64)));
+	unsigned long mixed[2] __attribute__((aligned(64)));	/* a pair, and one half of it alone */
+	unsigned long mixed2[2] __attribute__((aligned(64)));
+	unsigned mixed32[2] __attribute__((aligned(64)));
 	unsigned long locked __attribute__((aligned(64)));
 	unsigned lock;
 	unsigned short half[4] __attribute__((aligned(64)));
@@ -240,6 +243,26 @@ static void *change(void *arg)
 			asm volatile(".arch armv8.1-a\n casp %0, %1, %2, %3, %4" : "+r"(a), "+r"(b) : "r"(c), "r"(d), "Q"(n.pair2) : "memory");
 			fail = a != t || b != u;
 		} while (fail);
+		asm volatile(".arch armv8.1-a\n ldadd %1, xzr, %0" : "+Q"(n.mixed[k & 1]) : "r"(1UL));
+		do {
+			register unsigned long a asm("x0") = n.mixed[0], b asm("x1") = n.mixed[1];
+			register unsigned long c asm("x2") = a + 1, d asm("x3") = b + 1;
+
+			t = a;
+			u = b;
+			asm volatile(".arch armv8.1-a\n casp %0, %1, %2, %3, %4" : "+r"(a), "+r"(b) : "r"(c), "r"(d), "Q"(n.mixed) : "memory");
+			fail = a != t || b != u;
+		} while (fail);
+		asm volatile(".arch armv8.1-a\n ldadd %1, xzr, %0" : "+Q"(n.mixed2[k & 1]) : "r"(1UL));
+		do {
+			asm volatile("ldxp %0, %1, %3\n add %0, %0, #1\n add %1, %1, #1\n stxp %w2, %0, %1, %3"
+				     : "=&r"(t), "=&r"(u), "=&r"(fail), "+Q"(n.mixed2));
+		} while (fail);
+		asm volatile(".arch armv8.1-a\n ldadd %w1, wzr, %0" : "+Q"(n.mixed32[k & 1]) : "r"(1));
+		do {
+			asm volatile("ldxp %w0, %w1, %3\n add %w0, %w0, #1\n add %w1, %w1, #1\n stxp %w2, %w0, %w1, %3"
+				     : "=&r"(t), "=&r"(u), "=&r"(fail), "+Q"(n.mixed32));
+		} while (fail);
 		do {
 			asm volatile(".arch armv8.1-a\n swpa %w0, %w0, %1" : "+r"(one), "+Q"(n.lock));
 			if (one)
@@ -271,11 +294,15 @@ static void check_atomics(void)
 	if (n.excl != rounds) wrong("LDXR and STXR", n.excl, rounds);
 	if (n.pair[0] != rounds) wrong("LDAXP and STLXP", n.pair[0], rounds);
 	if (n.pair2[0] != rounds || n.pair2[1] != -rounds) wrong("CASP", n.pair2[0], rounds);
+	if (n.mixed[0] + n.mixed[1] != 3 * rounds) wrong("CASP and LDADD of one half", n.mixed[0] + n.mixed[1], 3 * rounds);
+	if (n.mixed2[0] + n.mixed2[1] != 3 * rounds) wrong("STXP and LDADD of one half", n.mixed2[0] + n.mixed2[1], 3 * rounds);
+	if (n.mixed32[0] + n.mixed32[1] != (unsigned)(3 * rounds))
+		wrong("STXP of 32 bits and LDADD of one half", n.mixed32[0] + n.mixed32[1], (unsigned)(3 * rounds));
 	if (n.locked != rounds) wrong("a counter under a lock", n.locked, rounds);
 }
 
 /* Messages: who sees the flag sees the data, and of two threads that write and read crosswise one sees the other */
-static struct { volatile unsigned long v __attribute__((aligned(64))); } data, flag, data2, flag2, x[2], r[2], turn[2];
+static struct { volatile unsigned long v __attribute__((aligned(64))); } data, flag, data2, flag2, data3, flag3, x[2], r[2], turn[2];
 
 static void *receive(void *arg)
 {
@@ -290,6 +317,13 @@ static void *receive(void *arg)
 		d2 = data2.v;
 		if (d2 < f)
 			wrong("a message behind STLR", d2, f);
+		if (f & 1)
+			asm volatile(".arch armv8.3-a\n ldapr %0, %1" : "=r"(f) : "Q"(flag3.v) : "memory");
+		else
+			asm volatile(".arch armv8.4-a\n ldapur %0, [%1, #-8]" : "=r"(f) : "r"(&flag3.v + 1) : "memory");
+		d2 = data3.v;
+		if (d2 < f)
+			wrong("a message behind STLUR", d2, f);
 	}
 	return arg;
 }
@@ -301,6 +335,8 @@ static void send(void)
 		flag.v = v;
 		data2.v = v;
 		asm volatile("stlr %1, %0" : "=Q"(flag2.v) : "r"(v) : "memory");
+		data3.v = v;
+		asm volatile(".arch armv8.4-a\n stlur %1, [%0, #8]" : : "r"(&flag3.v - 1), "r"(v) : "memory");
 	}
 }
 /* both are in the round: they start it at the same time */
@@ -315,7 +351,7 @@ static void meet(long me, unsigned long round)
 }
 static const char *const crosswise[] = {
 	"both threads missed the write of the other, with DMB", "the same with STLR and LDAR", "the same with SWPAL",
-	"the same with membarrier()",
+	"the same with membarrier()", "the same with STLUR and LDAR",
 };
 static void *cross(void *arg)
 {
@@ -324,7 +360,7 @@ static void *cross(void *arg)
 
 	for (unsigned long i = 1; !stop; i++) {
 		meet(me, 2 * i);
-		switch (i & 3) {
+		switch (i % 5) {
 		case 0:
 			x[me].v = i;
 			asm volatile("dmb ish" ::: "memory");
@@ -346,10 +382,14 @@ static void *cross(void *arg)
 			else
 				asm volatile("" ::: "memory");
 			r[me].v = x[!me].v;
+			break;
+		case 4:
+			asm volatile(".arch armv8.4-a\n stlur %2, [%1]\n ldar %0, %3" : "=&r"(t) : "r"(&x[me].v), "r"(i), "Q"(x[!me].v) : "memory");
+			r[me].v = t;
 		}
 		meet(me, 2 * i + 1);
 		if (!me && !stop && r[0].v != i && r[1].v != i)
-			wrong(crosswise[i & 3], r[0].v, i);
+			wrong(crosswise[i % 5], r[0].v, i);
 		if (!me)
 			seen = i;
 	}
@@ -357,7 +397,17 @@ static void *cross(void *arg)
 }
 static void check_order(void)
 {
-	data.v = flag.v = data2.v = flag2.v = 0;
+	static struct { long pad; signed char b[8]; short h[4]; int w[2]; } s = { 0, { 1, -2 }, { 3, -4 }, { 5, -6 } };
+	unsigned long a, b, c, d;
+
+	asm volatile(".arch armv8.4-a\n ldapursb %0, [%4, #1]\n ldapursh %w1, [%4, #10]\n ldapursw %2, [%4, #20]\n ldapurb %w3, [%4, #1]"
+		     : "=&r"(a), "=&r"(b), "=&r"(c), "=&r"(d) : "r"(s.b) : "memory");
+	if (a != -2UL || b != (unsigned)-4 || c != -6UL || d != 0xfe)
+		wrong("LDAPUR with a sign", a, -2UL);
+	asm volatile(".arch armv8.4-a\n stlurh %w1, [%0, #13]" : : "r"(s.b), "r"(0x1234) : "memory");
+	if (*((unsigned char *)s.b + 13) != 0x34 || *((unsigned char *)s.b + 14) != 0x12)
+		wrong("STLUR that is not aligned", *((unsigned char *)s.b + 13), 0x34);
+	data.v = flag.v = data2.v = flag2.v = data3.v = flag3.v = 0;
 	with_threads(receive, THREADS - 1, send);
 	memset(turn, 0, sizeof(turn));
 	memset(x, 0, sizeof(x));
