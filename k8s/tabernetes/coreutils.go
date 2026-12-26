@@ -35,17 +35,17 @@ var coreutils map[string]util
 
 func init() {
 	coreutils = map[string]util{
-		"awk": awk, "base64": base64Cmd, "basename": basename, "bash": shCmd, "cat": cat, "chmod": chmod, "cp": cp,
-		"column": column, "curl": curl, "cut": cut, "date": date, "diff": diffCmd, "dirname": dirname, "egrep": grepAs("-E"),
+		"awk": awk, "arch": arch, "base64": base64Cmd, "basename": basename, "bash": shCmd, "cat": cat, "chmod": chmod, "cmp": cmpCmd, "comm": comm, "cp": cp,
+		"column": column, "curl": curl, "cut": cut, "date": date, "dd": dd, "diff": diffCmd, "dirname": dirname, "du": du, "egrep": grepAs("-E"),
 		"env": env, "envsubst": envsubst, "expr": expr, "fgrep": grepAs("-F"),
-		"find": find, "free": free, "grep": grep, "gunzip": gzipCmd("gunzip"), "gzip": gzipCmd("gzip"), "head": head,
-		"hostname": hostname, "jq": jqCmd, "less": less, "ln": ln, "ls": ls, "md5sum": sumCmd("md5sum"), "mkdir": mkdir, "mktemp": mktemp,
-		"more": less, "mv": mv, "nl": nl, "openssl": openssl, "paste": paste, "printenv": printenv, "readlink": readlink, "realpath": realpath, "rev": rev,
-		"rm": rm, "rmdir": rmdir, "sed": sedCmdline, "seq": seq, "sh": shCmd, "sha256sum": sumCmd("sha256sum"),
-		"shuf": shuf, "sleep": sleepCmd, "sort": sortCmd, "tac": tac, "tail": tail, "tar": tarCmd, "tee": tee, "timeout": timeout,
-		"touch": touch, "tr": tr, "uname": uname, "uniq": uniq, "vi": viCmd, "vim": viCmd, "watch": watch, "wc": wc,
+		"find": find, "fold": fold, "free": free, "grep": grep, "gunzip": gzipCmd("gunzip"), "gzip": gzipCmd("gzip"), "head": head, "hexdump": hexdump,
+		"hostname": hostname, "id": id, "jq": jqCmd, "less": less, "ln": ln, "ls": ls, "md5sum": sumCmd("md5sum"), "mkdir": mkdir, "mktemp": mktemp,
+		"more": less, "mv": mv, "nl": nl, "nproc": nproc, "od": od, "openssl": openssl, "paste": paste, "printenv": printenv, "readlink": readlink, "realpath": realpath, "rev": rev,
+		"rm": rm, "rmdir": rmdir, "sed": sedCmdline, "seq": seq, "sh": shCmd, "sha1sum": sumCmd("sha1sum"), "sha256sum": sumCmd("sha256sum"), "sha512sum": sumCmd("sha512sum"),
+		"shuf": shuf, "sleep": sleepCmd, "sort": sortCmd, "split": split, "stat": statCmd, "sudo": sudo, "tac": tac, "tail": tail, "tar": tarCmd, "tee": tee, "timeout": timeout,
+		"touch": touch, "tr": tr, "tree": tree, "truncate": truncate, "tty": tty, "uname": uname, "uniq": uniq, "unzip": unzip, "vi": viCmd, "vim": viCmd, "watch": watch, "wc": wc,
 		"wget": wget, "which": which, "whoami": whoami,
-		"xargs": xargs, "yes": yes, "zcat": gzipCmd("zcat"),
+		"xargs": xargs, "xxd": xxd, "yes": yes, "zcat": gzipCmd("zcat"),
 	}
 }
 
@@ -177,6 +177,39 @@ func fail(hc interp.HandlerContext, code int, format string, a ...any) error {
 	return interp.ExitStatus(uint8(code))
 }
 
+// openInput opens a file for a tool. "-" and /dev/stdin are its stdin.
+func openInput(hc interp.HandlerContext, name string) (io.ReadCloser, error) {
+	if name == "-" || name == "/dev/stdin" {
+		return io.NopCloser(stdinOf(hc)), nil
+	}
+	return os.Open(abs(hc, name))
+}
+
+func readInput(hc interp.HandlerContext, name string) ([]byte, error) {
+	r, err := openInput(hc, name)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return io.ReadAll(r)
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+// openOutput opens a file that a tool writes. "-", /dev/stdout, /dev/stderr and
+// /dev/tty are its output.
+func openOutput(hc interp.HandlerContext, name string, flag int) (io.WriteCloser, error) {
+	switch name {
+	case "-", "/dev/stdout", "/dev/tty":
+		return nopWriteCloser{hc.Stdout}, nil
+	case "/dev/stderr":
+		return nopWriteCloser{hc.Stderr}, nil
+	}
+	return os.OpenFile(abs(hc, name), flag, 0o644)
+}
+
 // inputs calls fn for stdin or each named file ("-" is stdin).
 func inputs(hc interp.HandlerContext, name string, files []string, fn func(file string, r io.Reader) error) error {
 	if len(files) == 0 {
@@ -184,19 +217,13 @@ func inputs(hc interp.HandlerContext, name string, files []string, fn func(file 
 	}
 	code := 0
 	for _, f := range files {
-		r := stdinOf(hc)
-		if f == "/dev/null" {
-			r = strings.NewReader("")
-		} else if f != "-" {
-			fh, err := os.Open(abs(hc, f))
-			if err != nil {
-				fmt.Fprintf(hc.Stderr, "%s: %s: %v\n", name, f, unwrap(err))
-				code = 1
-				continue
-			}
-			defer fh.Close()
-			r = fh
+		r, err := openInput(hc, f)
+		if err != nil {
+			fmt.Fprintf(hc.Stderr, "%s: %s: %v\n", name, f, unwrap(err))
+			code = 1
+			continue
 		}
+		defer r.Close()
 		if err := fn(f, r); err != nil {
 			return err
 		}
@@ -518,7 +545,7 @@ func tee(_ context.Context, hc interp.HandlerContext, args []string, _ interp.Ex
 	}
 	ws := []io.Writer{hc.Stdout}
 	for _, a := range args {
-		f, err := os.OpenFile(abs(hc, a), flag, 0o644)
+		f, err := openOutput(hc, a, flag)
 		if err != nil {
 			return fail(hc, 1, "tee: %s: %v", a, unwrap(err))
 		}

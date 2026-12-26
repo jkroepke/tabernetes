@@ -368,6 +368,19 @@ kubectl get cm "$1" -o json | jq -r '.data | to_entries[] | "\\(.key)=\\(.value)
   await tab.shows((text) => text.trimEnd().endsWith("(END)"));
   await tab.type("q");
   await tab.shows((text) => /\$ *$/.test(text.trimEnd()));
+  // the lines of the kubectl cheat sheet
+  await ok("source <(kubectl completion bash); alias kc=kubectl; complete -o default -F __start_kubectl kc");
+  await tab.type("kc get cm too\t-o name\r");
+  await tab.shows((text) => text.includes("kc get cm tools -o name\nconfigmap/tools\n"));
+  r = await sh("history"); // only in the terminal, and the cluster goes on
+  assert(r.code === 127 && r.out.includes("works only in the terminal"), `history: ${r.out} (${r.code})`);
+  // "kill %1" ends the newest job when the ones before are over, and the messages about jobs stay in the terminal
+  for (let i = 0; i < 2; i++) await ok("kubectl get cm -w > /dev/null & sleep 0.5; kill %1");
+  await ok("sleep 0.3");
+  const jobs = await ok("jobs; false; echo $?");
+  assert(jobs === "1\n", `after kill %1: ${jobs}`);
+  const ls = await ok("ls /"); // this output is no terminal
+  assert(ls.includes("root") && !ls.includes("\x1b"), `ls: ${JSON.stringify(ls)}`);
   await ok("kubectl delete -f cm.yaml; rm cm.yaml tool.sh");
 });
 

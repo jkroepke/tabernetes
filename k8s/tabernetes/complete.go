@@ -45,19 +45,43 @@ func (s *shell) complete(line string, builtins []string) completion {
 	}
 	word := words[len(words)-1]
 	c := completion{word: word}
+	name := words[0]
+	if f, ok := s.comp.Load(name); ok {
+		name = strings.TrimPrefix(f.(string), "__start_")
+	}
 	switch {
 	case len(words) == 1 && !strings.Contains(word, "/"):
 		c.items = commandNames(word, builtins)
-	case words[0] == "kubectl" || words[0] == "k":
+	case name == "kubectl" || name == "k":
 		return s.completeCobra(words[1:], func(ctx context.Context, args []string, out io.Writer) {
 			runKubectl(ctx, args, nil, out, io.Discard)
 		})
-	case words[0] == "helm":
+	case name == "helm":
 		return s.completeCobra(words[1:], s.completeHelm)
 	default:
 		c.items, c.noSpace = s.completeFile(word, nil, false)
 	}
 	return c
+}
+
+// completeCmd is the builtin complete, for the lines of the kubectl
+// documentation: "source <(kubectl completion bash)" and "complete -o default
+// -F __start_kubectl k". Tab asks kubectl without them, but the second one
+// gives another name for kubectl. Other functions do not run.
+func (s *shell) completeCmd(hc interp.HandlerContext, args []string) error {
+	o, names, err := opts("complete", args, "prDEIabcdefgjksuvo:F:W:C:A:G:P:S:X:", nil)
+	if err != nil {
+		return fail(hc, 2, "%v", err)
+	}
+	for _, name := range names {
+		switch {
+		case has(o, "r"):
+			s.comp.Delete(name)
+		case !has(o, "p"):
+			s.comp.Store(name, o["F"])
+		}
+	}
+	return nil
 }
 
 func commandNames(prefix string, builtins []string) []string {

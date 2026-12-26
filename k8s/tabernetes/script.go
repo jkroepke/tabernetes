@@ -50,6 +50,7 @@ func (c child) run(ctx context.Context, hc interp.HandlerContext, exec interp.Ex
 		interp.Env(expand.ListEnviron(env...)),
 		interp.CallHandler(renameCall),
 		interp.OpenHandler(openHandler),
+		interp.ProcSubstHandler(procSubst),
 		interp.ExecHandlers(func(interp.ExecHandlerFunc) interp.ExecHandlerFunc { return exec }),
 		interp.Params(c.params...),
 	)
@@ -172,7 +173,7 @@ func runFile(ctx context.Context, hc interp.HandlerContext, args []string, exec 
 // toolPath is the path that "which" gives for a command of tabernetes, or "".
 // There is no such file: the commands are functions.
 func toolPath(name string) string {
-	others := []string{"kubectl", "k", "doom", "llm", "echo", "printf", "true", "false", "test", "pwd"}
+	others := []string{"kubectl", "k", "helm", "doom", "llm", "echo", "printf", "true", "false", "test", "pwd"}
 	if coreutils[name] == nil && !slices.Contains(others, name) {
 		return ""
 	}
@@ -198,6 +199,38 @@ func which(_ context.Context, hc interp.HandlerContext, args []string, _ interp.
 		fmt.Fprintln(hc.Stdout, p)
 	}
 	return exitCode(code)
+}
+
+// sudo runs the command: the shell is root already.
+func sudo(ctx context.Context, hc interp.HandlerContext, args []string, exec interp.ExecHandlerFunc) error {
+	_, args, err := optsFirst("sudo", args, "EHSiknsu:g:", map[string]string{
+		"preserve-env": "E", "set-home": "H", "stdin": "S", "login": "i", "non-interactive": "n", "shell": "s", "user": "u", "group": "g",
+	})
+	if err != nil {
+		return fail(hc, 1, "%v", err)
+	}
+	if len(args) == 0 { // sudo -i
+		return nil
+	}
+	return env(ctx, hc, args, exec) // sudo NAME=value command
+}
+
+// id prints the user of the shell, which is always root.
+func id(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
+	o, args, err := opts("id", args, "uGgnr", map[string]string{"user": "u", "groups": "G", "group": "g", "name": "n", "real": "r"})
+	switch {
+	case err != nil:
+		return fail(hc, 1, "%v", err)
+	case len(args) > 0 && args[0] != "root":
+		return fail(hc, 1, "id: %s: no such user", args[0])
+	case !has(o, "u") && !has(o, "g") && !has(o, "G"):
+		fmt.Fprintln(hc.Stdout, "uid=0(root) gid=0(root) groups=0(root)")
+	case has(o, "n"):
+		fmt.Fprintln(hc.Stdout, "root")
+	default:
+		fmt.Fprintln(hc.Stdout, "0")
+	}
+	return nil
 }
 
 // seconds reads a time of sleep, timeout and watch: 5, 0.5, 5m or 1m30s.

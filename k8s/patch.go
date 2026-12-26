@@ -443,26 +443,16 @@ func (t *typeConverterManager) fetchPaths() (done bool, err error) {
 	vendorModule("github.com/itchyny/timefmt-go", os.Getenv("TIMEFMT_VERSION"), "")
 	vendorHelm()
 
-	// A background job ("k port-forward ... &") runs with the context of its
-	// command line, which ends with the line. The hook lets tabernetes give each
-	// job its own context (tabernetes/jobs.go).
+	// The number of a job is free again once it ended, as in Bash: guides
+	// end each of their port-forwards with "kill %1".
+	edit("vendor/mvdan.cc/sh/v3/interp/runner.go", "if !prev.procSubst {", "if !prev.procSubst && !prev.hidden { // tabernetes")
+	// <(command) is a file and no pipe (tabernetes/shell.go), so the command has
+	// to end before its reader starts.
 	edit("vendor/mvdan.cc/sh/v3/interp/runner.go",
-		"\t\tr.bgJobs.Go(func() {\n\t\t\tr2.Run(bgCtx, &st2)\n",
-		"\t\tjobCtx, done := TabernetesJobContext(bgCtx, &st2) // tabernetes\n\t\tr.bgJobs.Go(func() {\n\t\t\tdefer done()\n\t\t\tr2.Run(jobCtx, &st2)\n",
+		"\t\t\treturn psf.Path, nil\n",
+		"\t\t\tselect { // tabernetes\n\t\t\tcase <-bg.done:\n\t\t\tcase <-ctx.Done():\n\t\t\t}\n\t\t\treturn psf.Path, nil\n",
 	)
 	write("vendor/mvdan.cc/sh/v3/interp/tabernetes.go", `package interp
-
-import (
-	"context"
-
-	"mvdan.cc/sh/v3/syntax"
-)
-
-// TabernetesJobContext returns the context of a background job and the func
-// called when the job ends. Added by tabernetes (k8s/patch.go).
-var TabernetesJobContext = func(ctx context.Context, stmt *syntax.Stmt) (context.Context, func()) {
-	return ctx, func() {}
-}
 
 // TabernetesLookPath returns the path of a command that is no file, or "".
 // Added by tabernetes (k8s/patch.go).

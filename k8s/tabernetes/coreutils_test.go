@@ -46,7 +46,7 @@ func sh(t *testing.T, script string) (string, int) {
 		return self
 	}
 	r, err := interp.New(interp.StdIO(strings.NewReader(""), &out, &out), interp.Dir(t.TempDir()),
-		interp.CallHandler(renameCall), interp.OpenHandler(openHandler), interp.ExecHandlers(handler))
+		interp.CallHandler(renameCall), interp.OpenHandler(openHandler), interp.ProcSubstHandler(procSubst), interp.ExecHandlers(handler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +88,18 @@ func TestCoreutils(t *testing.T) {
 		{"echo hi | tee f >/dev/null; cat f", "hi\n"},
 		{"mkdir -p a/b && touch a/b/c && ls a/b", "c\n"},
 		{"touch x && rm x && ls", ""},
+		{"echo x >y; cat <(echo a; cat y; echo b) <(echo c)", "a\nx\nb\nc\n"},
+		{"source <(echo 'f() { echo $1; }'); f x", "x\n"},
+		{"wc -l < <(seq 5000)", "5000\n"},
+		{"diff <(seq 3) <(seq 3) && echo same", "same\n"},
+		{"bash -c 'cat <(echo a)'", "a\n"},
+		{"mkdir -p c/t; touch c/a c/t/b; tree c; tree -L 1 --noreport c; tree -d c", "c\n├── a\n└── t\n    └── b\n\n2 directories, 2 files\nc\n├── a\n└── t\nc\n└── t\n\n2 directories\n"},
+		{"printf 'k8s:enc:aescbc\\0abc' | hexdump -C", "00000000  6b 38 73 3a 65 6e 63 3a  61 65 73 63 62 63 00 61  |k8s:enc:aescbc.a|\n00000010  62 63                                             |bc|\n00000012\n"},
+		{"printf abc | hexdump", "0000000 6261 0063                              \n0000003\n"},
+		{"printf 'abcdefghijklmnopqr' | xxd; printf abc | xxd -p; echo 616263 | xxd -r -p; printf abc | xxd | xxd -r", "00000000: 6162 6364 6566 6768 696a 6b6c 6d6e 6f70  abcdefghijklmnop\n00000010: 7172                                     qr\n616263\nabcabc"},
+		{"sleep 100 & p=$!; kill -0 $p && echo runs; kill $p; wait $p; echo $?", "runs\n143\n"},
+		{"echo a >/dev/null; head -c 5 /dev/urandom | wc -c", "5\n"},
+		{"sudo -E A=1 env | grep '^A='; sudo -u root id -un; id", "A=1\nroot\nuid=0(root) gid=0(root) groups=0(root)\n"},
 	} {
 		t.Run(tc.script, func(t *testing.T) {
 			got, code := sh(t, tc.script)

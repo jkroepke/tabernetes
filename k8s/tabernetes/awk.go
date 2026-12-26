@@ -133,8 +133,5 @@ func (d dirFS) Append(name string) (io.WriteCloser, error) {
 }
 
 func (d dirFS) write(name string, flag int) (io.WriteCloser, error) {
-	if name == "/dev/null" {
-		return devNull{}, nil
-	}
-	return os.OpenFile(abs(d.hc, name), os.O_CREATE|os.O_WRONLY|flag, 0o644)
+	return openOutput(d.hc, name, os.O_CREATE|os.O_WRONLY|flag)
 }

@@ -63,3 +63,7 @@ func uname(ctx context.Context, hc interp.HandlerContext, args []string, _ inter
 	_, err = hc.Stdout.Write([]byte(strings.Join(out, " ") + "\n"))
 	return err
 }
+
+func arch(ctx context.Context, hc interp.HandlerContext, _ []string, exec interp.ExecHandlerFunc) error {
+	return uname(ctx, hc, []string{"-m"}, exec)
+}

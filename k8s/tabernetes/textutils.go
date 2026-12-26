@@ -246,6 +246,9 @@ func grep(_ context.Context, hc interp.HandlerContext, args []string, _ interp.E
 					}
 					return nil
 				}
+				if d.Type()&fs.ModeCharDevice != 0 { // /dev/zero never ends
+					return nil
+				}
 				if has(o, "+") && !globMatch(o["+"], d.Name()) || has(o, "%") && globMatch(o["%"], d.Name()) {
 					return nil
 				}
@@ -503,6 +506,14 @@ func headTail(hc interp.HandlerContext, name, spec string, args []string) (o map
 	}, nil
 }
 
+// ended: the end of a file is no error.
+func ended(err error) error {
+	if err == io.EOF {
+		return nil
+	}
+	return err
+}
+
 func head(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
 	o, args, n, title, err := headTail(hc, "head", "n:c:qv#", args)
 	if err != nil {
@@ -522,17 +533,20 @@ func head(_ context.Context, hc interp.HandlerContext, args []string, _ interp.E
 			_, err := io.Copy(hc.Stdout, r)
 			return err
 		}
-		sc := scan(r)
+		br := bufio.NewReader(r)
 		var held []string
-		for i := 0; (n < 0 || i < n) && sc.Scan(); i++ {
-			l := sc.Text()
+		for i := 0; n < 0 || i < n; i++ {
+			l, err := br.ReadString('\n')
+			if l == "" {
+				return ended(err)
+			}
 			if n < 0 {
 				if held = append(held, l); len(held) <= -n {
 					continue
 				}
 				l, held = held[0], held[1:]
 			}
-			if err := put(hc.Stdout, l); err != nil {
+			if _, err := io.WriteString(hc.Stdout, l); err != nil {
 				return err
 			}
 		}
@@ -560,15 +574,14 @@ func tail(ctx context.Context, hc interp.HandlerContext, args []string, _ interp
 				_, err := io.Copy(hc.Stdout, r)
 				return err
 			}
-			sc := scan(r)
-			for i := 1; sc.Scan(); i++ {
-				if i >= n {
-					if err := put(hc.Stdout, sc.Text()); err != nil {
-						return err
-					}
+			br := bufio.NewReader(r)
+			for i := 1; i < n; i++ {
+				if l, err := br.ReadString('\n'); l == "" {
+					return ended(err)
 				}
 			}
-			return nil
+			_, err := io.Copy(hc.Stdout, br)
+			return err
 		}
 		b, _ := io.ReadAll(r)
 		ends[file] = int64(len(b))

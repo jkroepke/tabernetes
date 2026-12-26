@@ -28,7 +28,6 @@ type session struct {
 	host     js.Value
 	term     *terminal
 	sh       *shell
-	jobs     *jobTable
 
 	nodeMu sync.Mutex
 	node   *tabNode
@@ -87,7 +86,6 @@ func openTab(host js.Value) (*session, error) {
 		ip:   fmt.Sprintf("10.0.1.%d", n),
 		host: host,
 		term: newTerminal(),
-		jobs: &jobTable{},
 	}
 	s.sh = newShell(s)
 	sessions[s.name] = s
@@ -142,7 +140,7 @@ func (s *session) close() {
 	sessionsMu.Unlock()
 	s.term.close()
 	s.sh.stop()
-	s.jobs.stopAll()
+	s.sh.stopJobs()
 	s.nodeMu.Lock()
 	s.closed = true
 	n := s.node

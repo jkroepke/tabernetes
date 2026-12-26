@@ -187,9 +187,6 @@ func (s *ssl) write(name string, b []byte, mode os.FileMode) error {
 		_, err := s.hc.Stdout.Write(b)
 		return err
 	}
-	if name == "/dev/null" {
-		return nil
-	}
 	if err := os.WriteFile(abs(s.hc, name), b, mode); err != nil {
 		return fmt.Errorf("Can't open \"%s\" for writing, %v", name, unwrap(err))
 	}

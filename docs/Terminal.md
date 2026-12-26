@@ -14,7 +14,16 @@ There are no processes, so every command is a function:
 
 Files land in the in-memory file system, so `kubectl get cm x -o yaml > cm.yaml`
 works. Tab completes commands and files, and kubectl and helm through their own
-`__complete` command, so resource types and names come from the cluster.
+`__complete` command, so resource types and names come from the cluster. `k` is
+kubectl, too. For another short name, do what the Kubernetes documentation says:
+
+```sh
+alias kc=kubectl
+complete -o default -F __start_kubectl kc
+```
+
+`~/.bashrc` runs when a terminal starts, so aliases and variables in it are
+there on the next visit.
 
 ## Tools
 
@@ -32,8 +41,11 @@ GNU tools print, so the commands and scripts of most guides work as they are:
   certificate of a server in the cluster. It does not ask questions, so a new
   request needs `-subj` or a configuration file, and it does not encrypt
   private keys, so a new key needs `-noenc`.
-- **Files**: `cp`, `find`, `ln`, `ls`, `mkdir`, `mktemp`, `mv`, `rm`, `touch`,
-  `gzip`, `sha256sum`, ...
+- **Files**: `cp`, `dd`, `du`, `find`, `ln`, `ls`, `mkdir`, `mktemp`, `mv`, `rm`,
+  `split`, `stat`, `touch`, `tree`, `truncate`, `gzip`, `unzip`, `sha256sum`, ...
+- **Bytes**: `hexdump -C`, `od` and `xxd`, for example to see that a Secret is
+  encrypted in etcd. `/dev/urandom`, `/dev/zero` and `/dev/null` are there, and
+  `/dev/stdin` works as a filename, also for `kubectl` and `helm`.
 - **`tar`** packs, lists and unpacks archives (`tar czf`, `tar tf`, `tar xzf`),
   also with `--exclude`, `--strip-components` and `-O`. It reads `.tar.bz2`
   too, but not `.tar.xz` and `.tar.zst`.
@@ -41,7 +53,10 @@ GNU tools print, so the commands and scripts of most guides work as they are:
   `./script.sh` after `chmod +x`. `sh` and `bash` are the same shell, with the
   arrays and `[[ ]]` of Bash. Binaries do not run here, programs run in pods.
 - **Running commands**: `watch kubectl get pods`, `timeout`, `xargs`, `env`,
-  `sleep`, and `envsubst < template.yaml | kubectl apply -f -`.
+  `sleep`, and `envsubst < template.yaml | kubectl apply -f -`. You are `root`,
+  so `sudo` only runs the command.
+- **`<(command)`** works, as in `diff <(helm template .) <(helm get manifest web)`.
+  The command must end before its output is read. `>(command)` does not work.
 
 ## helm
 
@@ -89,7 +104,8 @@ One file can have up to 256 MB, because the file system is in memory
 
 - `history` lists the command lines of the tab, and Ctrl-R searches them
   backwards like Bash. The history ends with the tab.
-- `cmd &` runs in the background, `jobs` lists the jobs, `kill %1` stops one.
+- `cmd &` runs in the background, `jobs` lists the jobs, `kill %1` or `kill $!`
+  stops one.
 - Ctrl-C stops the foreground command, `kubectl port-forward` and
   `kubectl proxy` included. On Windows and Linux, Ctrl-C copies instead while
   text is selected, and Ctrl-V pastes.

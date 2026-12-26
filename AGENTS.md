@@ -481,6 +481,15 @@ that name.
   OpenSSL 3: `-text` was compared with OpenSSL 3.0.13 byte by byte (names have
   the format of 3.2), and that OpenSSL accepted the keys, requests,
   certificates and signatures. RSA keys come from WebCrypto (`rsaKey`).
+  Jobs, `kill` and `wait` are the ones of mvdan.cc/sh. `<(command)` is a file
+  that the reader gets when the command has ended (no pipes in the file
+  system). A command line runs statement by statement, because the end of a
+  file would run the EXIT trap. `/dev/null`, `zero` and `urandom` are nodes of
+  `web/src/fs.js`; a read of an endless one goes through the event loop now
+  and then, else Ctrl-C would never arrive. Commands in JavaScript
+  (`history`, `join`) only exist in the terminal: `capture` and the npm
+  package pass no functions, and calling one anyway ended the Go process with
+  the whole cluster.
 - **Terminal output** (2026-11-18, ideas from ttyd): Go sends bytes
   (`jsWriter`), not strings: `string(b)` through syscall/js turned a UTF-8
   character split over two writes into U+FFFD, and xterm.js keeps the
