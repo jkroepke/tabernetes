@@ -283,6 +283,21 @@ test("the order of the first reads", async (t) => {
   assert.ok(performance.now() - from > 2000);
 });
 
+test("a layer is quiet while the program waits for another one", async (t) => {
+  const { store } = await setup(t), pace = { last: 0, waiting: 0 }, slow = Promise.withResolvers();
+  const load = async (l, m) => ({ loaded: new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), blob: (await partBlob(store, l.digest, pace)).blob });
+  const one = layer(), two = layer(8);
+  const a = await load(one, mirror(one, undefined, "")), b = await load(two, mirror(two, (kind) => (kind === "blobs" ? slow.promise : undefined), ""));
+  await a.blob.read(700000, 5000);
+  const first = a.blob.first(), read = b.blob.read(5000, 100);
+  assert.equal(await Promise.race([first, new Promise((r) => setTimeout(r, 4500, "waits"))]), "waits");
+  slow.resolve();
+  await read;
+  await a.blob.read(150000, 10);
+  assert.deepEqual(await first, { used: [7, 1], known: [] });
+  await Promise.all([a.loaded, b.loaded]);
+});
+
 test("a program that ended has read all that it reads", async (t) => {
   const { store } = await setup(t), l = layer(), m = mirror(l, undefined, "");
   const loaded = new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), { blob } = await partBlob(store, l.digest);
