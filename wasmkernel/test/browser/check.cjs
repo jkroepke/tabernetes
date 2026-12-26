@@ -357,6 +357,22 @@ spec:
   const events = await ok("kubectl get events --field-selector involvedObject.name=probes -o jsonpath='{range .items[*]}{.reason}{\"\\n\"}{end}'");
   assert(events.includes("Unhealthy") && events.includes("Killing"), events);
   await gone("probes");
+  // a program that listens after the first probe is not unready for a whole period (10 s)
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: late}
+spec:
+  containers:
+  - name: late
+    image: busybox
+    command: [sh, -c, "sleep 2; httpd -f -p 8080"]
+    readinessProbe: {tcpSocket: {port: 8080}}
+`);
+  await ready("late");
+  const [start, end] = (await ok("kubectl get pod late -o jsonpath='{.status.containerStatuses[0].state.running.startedAt} {.status.conditions[?(@.type==\"Ready\")].lastTransitionTime}'")).split(" ").map(Date.parse);
+  assert(end - start < 8000, `ready after ${end - start} ms`);
+  await gone("late");
 });
 
 check("init containers, sidecar, containers, emptyDir", async () => {

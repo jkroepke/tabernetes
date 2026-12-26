@@ -102,6 +102,14 @@ func (tp *tabPod) probeLoop(ctx context.Context, v *vmPod, c *tabCtr, name strin
 		case <-time.After(d):
 		}
 	}
+	// The kubelet runs a readiness probe again as soon as the state of the pod
+	// changes, not only once per period: mostly a second after the start of the
+	// container, which often is too slow for the first try. Programs start slower
+	// here, so the pause grows from there, until the container was ready.
+	pause := period
+	if name == "Readiness" {
+		pause = min(time.Second, period)
+	}
 	var ok, failed int32
 	for {
 		pctx, cancel := context.WithTimeout(ctx, timeout)
@@ -112,8 +120,11 @@ func (tp *tabPod) probeLoop(ctx context.Context, v *vmPod, c *tabCtr, name strin
 		}
 		if good {
 			ok, failed = ok+1, 0
-			if ok >= successes && report(true) {
-				return
+			if ok >= successes {
+				pause = period
+				if report(true) {
+					return
+				}
 			}
 		} else {
 			ok, failed = 0, failed+1
@@ -125,7 +136,8 @@ func (tp *tabPod) probeLoop(ctx context.Context, v *vmPod, c *tabCtr, name strin
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(period):
+		case <-time.After(pause):
+			pause = min(2*pause, period)
 		}
 	}
 }
