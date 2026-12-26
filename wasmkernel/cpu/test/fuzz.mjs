@@ -1,0 +1,272 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Random programs that must end in the same state, whatever runs them: the handlers one at a time, the loop
+// of the interpreter with and without joined instructions, or modules, each also with budgets so small that
+// it stops at every place. difftest.mjs compares single instructions with QEMU; this one needs no reference
+// and finds what goes wrong from one instruction to the next: joined instructions, conditions that a module
+// or the loop evaluates without the flags, jumps into the middle of something, faults, the way from the
+// interpreter to a module and back.
+//
+//   fuzz.mjs [--seed 1] [--count 1] [--steps 40000]
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { generate, rng } from "./difftest.mjs";
+import { loadCPU, Kernel, EV, REGS } from "./a64user.mjs";
+
+const dir = import.meta.dirname;
+const CODE = 0x100000, DATA = 0x8000000, DATA_SIZE = 1 << 18;
+// two registers that a program does not write: the middle of its data, and the rounds that are left
+const BASE = 28, ROUNDS = 27;
+
+// the code of a real program: which instructions follow each other there is what the joined ones were made for
+const code = (() => {
+  const elf = fs.readFileSync(process.env.BUSYBOX || path.join(dir, "bin/busybox")), phoff = Number(elf.readBigUInt64LE(32));
+  for (let i = 0; i < elf.readUInt16LE(56); i++) {
+    const p = phoff + i * elf.readUInt16LE(54);
+    if (elf.readUInt32LE(p) === 1 && elf.readUInt32LE(p + 4) & 1) {
+      const from = Number(elf.readBigUInt64LE(p + 8)), size = Number(elf.readBigUInt64LE(p + 32));
+      return new Uint32Array(Uint8Array.from(elf.subarray(from, from + size)).buffer, 0, size >> 2);
+    }
+  }
+})();
+
+// what cannot stand anywhere in a program: jumps (jump() makes them), and what the state cannot compare
+const NOT = /^(exclusive|br|b|bcond|cbz|tbz|aes|sha2|sha3|mrs)$/;
+const INTEGER = /^(addsub|logic|movw|bitfield|extr|adr|adc|ccmp|csel|dp|mul|ldst|ldapr|ldapur|v_ldst|hint|msr_nzcv|ld_literal)/;
+
+// The words of a program: three rounds through `count` steps of one to four instructions each.
+export function program(seed, count = 40000) {
+  const next = rng(Math.imul(seed, 7919) + 13), rnd = (n) => next() % n, pick = (list) => list[rnd(list.length)];
+  const all = generate(120, seed).filter((c) => !NOT.test(c.cls) && !((c.flags >>> 20) & 31));      // FPCR stays 0
+  const integer = generate(480, seed + 1).filter((c) => INTEGER.test(c.cls));
+
+  const reg = () => rnd(27), any = () => (rnd(12) ? reg() : 31), vec = () => rnd(32);
+  const other = (...not) => { let r = reg(); while (not.includes(r)) r = reg(); return r; };
+  const rd = (r) => r, rn = (r) => r * 2 ** 5, ra = (r) => r * 2 ** 10, rm = (r) => r * 2 ** 16;
+  const sf = () => rnd(2) * 2 ** 31, cond = () => rnd(16) * 2 ** 12, imm12 = (n) => rnd(n) * 2 ** 10;
+  const movz = (r, v) => 0xd2800000 + v * 32 + rd(r);
+  // a register with an address in the data: a multiple of 16, or now and then any
+  const point = (r, odd = false) => 0x91000000 + (odd ? rnd(4096) : rnd(256) * 16) * 2 ** 10 + rn(BASE) + rd(r);
+
+  // jumps over the next one to three steps: where that is, is known at the end
+  const OVER = 3;
+  const jump = () => {
+    const over = 1 + rnd(OVER), kind = rnd(10);
+    if (kind < 5) return [{ op: 0x54000000 + rnd(16), unit: 32, over }];                               // b.cond
+    if (kind < 7) return [{ op: sf() + pick([0x34000000, 0x35000000]) + reg(), unit: 32, over }];      // cbz, cbnz
+    if (kind < 8) return [{ op: sf() + pick([0x36000000, 0x37000000]) + rnd(32) * 2 ** 19 + reg(), unit: 32, over }]; // tbz, tbnz
+    if (kind < 9) return [{ op: pick([0x14000000, 0x94000000]), unit: 1, over }];                      // b, bl
+    const r = reg();
+    if (rnd(2)) return [{ op: 0x10000000 + rd(r), unit: 32, over }, pick([0xd65f0000, 0xd61f0000, 0xd63f0000]) + rn(r)]; // adr; ret, br, blr
+    return [{ op: 0x10000000 + 30, unit: 32, over }, 0x91000000 + rnd(256) * 2 ** 14 + rn(BASE) + 31, 0xa9bf7800 + rn(31) + reg(), // the end of a function:
+      0xa8c17800 + rn(31) + other(30), ...(rnd(2) ? [0x910043ff] : []), 0xd65f03c0];                   // stp x, x30, [sp, -16]!; ldp x, x30, [sp], 16; add sp; ret
+  };
+
+  // a comparison and up to three instructions that read its flags
+  const comparison = () => {
+    const wide = sf(), out = [wide + pick([
+      () => 0x6b00001f + rm(reg()) + rn(reg()), () => 0x7100001f + imm12(4096) + rnd(2) * 2 ** 22 + rn(reg()), () => 0x3100001f + imm12(4096) + rn(reg()),
+      () => 0x2b00001f + rm(reg()) + rn(reg()), () => 0x6a00001f + rm(reg()) + rn(reg()), () => 0x7200001f + rnd(32) * 2 ** 16 + rnd(31) * 2 ** 10 + rn(reg()),
+      () => 0x7a400800 + rm(rnd(32)) + cond() + rn(reg()) + rnd(16), () => 0x3a400000 + rm(reg()) + cond() + rn(reg()) + rnd(16),
+      () => 0x6b20001f + rm(reg()) + rnd(8) * 2 ** 13 + imm12(5) + rn(reg()),
+    ])()];
+    for (let i = rnd(4); i > 0; i--) {
+      out.push(pick([
+        () => 0x1a9f07e0 + rnd(14) * 2 ** 12, () => 0x1a800000 + rm(reg()) + cond() + rn(reg()), () => 0x5a800400 + rm(reg()) + cond() + rn(reg()),
+        () => 0x1a800400 + rm(reg()) + cond() + rn(reg()), () => 0x5a800000 + rm(reg()) + cond() + rn(reg()),
+        () => 0x1a000000 + rm(reg()) + rn(reg()), () => 0x7a000000 + rm(reg()) + rn(reg()), () => 0x5a000000 + rm(reg()) + rn(reg()), () => 0x3a000000 + rm(reg()) + rn(reg()),
+        () => 0xd53b4200 - wide,                                                                       // mrs nzcv
+      ])() + wide + reg());
+    }
+    return out;
+  };
+
+  // the plain forms of the instructions that programs are made of: a random encoding rarely is one of them
+  const LOGIC = [0x0a000000, 0x0a200000, 0x2a000000, 0x2a200000, 0x4a000000, 0x4a200000, 0x6a000000, 0x6a200000], ADD = [0x0b000000, 0x2b000000, 0x4b000000, 0x6b000000];
+  const three = (op) => sf() + op + rm(any()) + rn(any()) + any();
+  const at = (f) => { const b = reg(); return [point(b, !rnd(8)), ...f(b)]; };
+  const plain = () => pick([
+    () => [sf() + 0x2a0003e0 + rm(any()) + any()], () => [sf() + 0x2a0003e0 + rm(any()) + any()],     // mov
+    () => [three(pick(ADD))], () => [three(pick(ADD))], () => [three(pick(LOGIC))], () => [three(pick(LOGIC))],
+    () => [three(pick([...ADD, ...LOGIC])) + rnd(3) * 2 ** 22 + imm12(32)],                            // with a shift
+    () => [0x93407c00 + rn(any()) + any()], () => [0xd53bd040 + any()],                                // sxtw; mrs tpidr_el0
+    () => [pick([0x92400000, 0x12000000]) + imm12(12) + rn(any()) + any()],                            // and with a mask
+    () => [pick([0xd2800000, 0x92800000, 0xf2800000]) + rnd(4) * 2 ** 21 + rnd(65536) * 32 + any()], () => [movz(any(), rnd(65536))],
+    () => [0xb20003e0 + rnd(2) * 2 ** 22 + rnd(64) * 2 ** 16 + imm12(60) + any()], () => [0x320003e0 + rnd(32) * 2 ** 16 + imm12(31) + any()], // mov of a mask
+    ...Array(2).fill(() => at((b) => [pick([0xf9400000, 0xb9400000, 0x79400000, 0x39400000, 0xf9000000, 0xb9000000, 0x79000000, 0x39000000]) + imm12(200) + rn(b) + any()])),
+    () => at((b) => [pick([0x3dc00000, 0x3d800000, 0xfd400000, 0xfd000000, 0xbd400000, 0xbd000000]) + imm12(100) + rn(b) + any()]),
+    () => at((b) => {                                                                                  // register offsets: lsl, uxtw, sxtw, also with a shift
+      const m = other(b);
+      return [movz(m, rnd(400)), pick([0xf8600800, 0xb8600800, 0x78600800, 0x38600800, 0xf8200800, 0xb8200800, 0x78200800, 0x38200800, 0xb8a00800, 0x78a00800, 0x38a00800, 0x78e00800, 0x38e00800])
+        + pick([2, 3, 6, 7]) * 2 ** 13 + rnd(2) * 2 ** 12 + rm(m) + rn(b) + any()];
+    }),
+    () => at((b) => {                                                                                  // pairs
+      const x = other(b), y = other(b, x);
+      return [pick([0xa9400000, 0xa9000000, 0xa8c00000, 0xa9800000, 0xa9c00000, 0xa8800000, 0x29400000, 0x29000000, 0x28c00000, 0x29800000]) + rnd(128) * 2 ** 15 + ra(y) + rn(b) + x];
+    }),
+    () => at((b) => [pick([0xf8400000, 0xf8000000, 0xb8400000, 0xb8000000, 0x38400000, 0x38000000, 0x78400000, 0x78000000]) + pick([0, 1024, 3072]) + rnd(512) * 2 ** 12 + rn(b) + other(b)]),
+    () => at((b) => [pick([0xad400000, 0xad000000, 0xacc00000, 0xad800000]) + rnd(64) * 2 ** 15 + ra(rnd(16)) + rn(b) + 16 + rnd(16)]),
+  ])();
+
+  // atomics, the vector instructions of string functions, moves between the register files
+  const VECTOR = [0x4ea01c00, 0x6e201c00, 0x4e201c00, 0x6ea01c00, 0x6e208c00, 0x6e203c00, 0x6e20a400, 0x6e20ac00, 0x4ea08400, 0x4ee08400];
+  const cell = (f) => { const b = reg(); return [point(b), ...f(b)]; };
+  const special = () => pick([
+    () => cell((b) => [0x089ffc00 + rnd(4) * 2 ** 30 + rn(b) + any()]),                                // stlr
+    () => cell((b) => {                                                                                // cas, often one that finds its value
+      const x = other(b), wide = rnd(2);
+      return [...(rnd(2) ? [(wide ? 0xf9400000 : 0xb9400000) + rn(b) + x] : []), (wide ? 0xc8a07c00 : 0x88a07c00) + rnd(2) * 2 ** 22 + rnd(2) * 2 ** 15 + rm(x) + rn(b) + any()];
+    }),
+    ...Array(2).fill(() => cell((b) => [pick([0xf8200000, 0xb8200000]) + rnd(4) * 2 ** 22 + rm(any()) + rnd(9) * 2 ** 12 + rn(b) + any()])), // ldadd ... swp
+    () => [pick([0x9e660000, 0x1e260000]) + rn(vec()) + any()], () => [pick([0x9e670000, 0x1e270000]) + rn(any()) + vec()], () => [pick([0x1e604000, 0x1e204000]) + rn(vec()) + vec()], // fmov
+    () => [pick([0x4e083c00, 0x4e183c00, 0x0e043c00, 0x0e0c3c00, 0x0e143c00, 0x0e1c3c00]) + rn(vec()) + any()], () => [pick([0x4e081c00, 0x4e181c00, 0x4e010c00, 0x4e080c00]) + rn(any()) + vec()], // umov, ins, dup
+    () => cell((b) => [pick([0x4c407000, 0x4c007000, 0x4cdf7000, 0x4c9f7000, 0x4c40a000, 0x4c00a000, 0x4cdfa000]) + rnd(4) * 2 ** 10 + rn(b) + vec()]), // ld1, st1
+    () => cell((b) => { const m = other(b); return [movz(m, rnd(200)), pick([0x3ce00800, 0x3ca00800, 0xfc200800, 0xfc600800, 0xbc200800, 0xbc600800]) + pick([2, 3, 6, 7]) * 2 ** 13 + rnd(2) * 2 ** 12 + rm(m) + rn(b) + vec()]; }),
+    () => cell((b) => [pick([0x3cc00000, 0x3c800000, 0xfc000000, 0xfc400000, 0xbc000000, 0xbc400000]) + pick([0, 1024, 3072]) + rnd(512) * 2 ** 12 + rn(b) + vec()]),
+    () => cell((b) => [pick([0x6d000000, 0x2d000000, 0xad000000]) + pick([0, 0x800000, 0xff800000]) + pick([0, 0x400000]) + rnd(64) * 2 ** 15 + ra(rnd(16)) + rn(b) + 16 + rnd(16)]),
+    () => { const m = reg(); return [0xd2f00000 + m, pick([0xab000000, 0xeb000000, 0x2b000000]) + rm(m) + rn(any()) + any()]; },
+    () => [0x72000000 + rnd(32) * 2 ** 16 + imm12(31) + rn(reg()) + (rnd(2) ? 31 : any())],
+    () => [three(pick([0x0ac00000, 0x2ac00000, 0x4ac00000, 0x6ac00000])) + imm12(32)],                 // logic with ror
+    () => cell((b) => [pick([0xd50b7420, 0xd50b7420, 0xd50b7b20, 0xd50b7a20, 0xd50b7e20]) + b]), () => [0xd53b00e0 + any()], // dc, dczid_el0
+    () => [0x0f000400 + rnd(4) * 2 ** 29 + rnd(8) * 2 ** 16 + rnd(15) * 2 ** 12 + rn(vec()) + vec()], () => [0x0f000400 + rnd(4) * 2 ** 29 + pick([0, 7]) * 2 ** 16 + pick([0, 2, 4, 6, 8, 10, 12, 13, 14, 14]) * 2 ** 12 + rn(pick([0, 31])) + vec()], // movi, shifts
+    ...Array(2).fill(() => [pick(VECTOR) + rm(vec()) + rn(vec()) + vec()]),
+    () => [0x4e209800 + rn(vec()) + vec()], () => [0x0f088400 + rnd(8) * 2 ** 16 + rn(vec()) + vec()], // cmeq 0, shrn
+    () => [0x9b407c00 + rm(any()) + rn(any()) + any()], () => [three(pick([0x4b0003e0, 0x6b0003e0]) - rn(31)) + rnd(3) * 2 ** 22 + imm12(32)],
+  ])();
+
+  // no field that may name a register names one of the two (that changes an immediate now and then)
+  const free = (r) => (r === BASE || r === ROUNDS ? r - 8 : r);
+  const fields = (w) => {
+    for (const pos of [0, 5, 10, 16]) { const r = (w >>> pos) & 31; w = (w + (free(r) - r) * 2 ** pos) >>> 0; }
+    return w;
+  };
+
+  // a case of difftest.mjs with its operands made ready
+  const random = (c) => {
+    const w = fields(c.insn);
+    if (!(c.flags & 1)) return [w];
+    const b = free((c.flags >>> 1) & 31), m = free((c.flags >>> 7) & 31), out = [point(b, !rnd(8) && !/atomic|ldap/.test(c.cls))];
+    if ((c.flags >>> 6) & 1) { if (m === b) return []; out.push(movz(m, rnd(400))); }
+    return [...out, w];
+  };
+
+  // two to six instructions in a row from a real program. What they use as an address points to the data
+  // before, unless they compute it themselves: that may be a fault.
+  const real = () => {
+    const from = rnd(code.length - 6), out = [], before = [0x91000000 + rnd(256) * 2 ** 14 + rn(BASE) + 31], ready = new Set([31]);
+    const over = 1 + rnd(OVER), n = 2 + rnd(5);
+    for (let i = 0; i < n; i++) {
+      let w = code[from + i];
+      if (w === 0 || w >>> 22 === 0x354 || (w & 0x3f800000) === 0x08000000) break;                     // not code; system registers; exclusives
+      if ((w & 0x1c000000) === 0x14000000) {
+        if ((w & 0x7c000000) === 0x14000000) out.push({ op: (w & 0xfc000000) >>> 0, unit: 1, over });  // b, bl
+        else if ((w & 0xff000000) >>> 0 === 0x54000000) out.push({ op: 0x54000000 + (w & 15), unit: 32, over }); // b.cond
+        else if ((w & 0x7e000000) === 0x34000000) out.push({ op: (w & 0xff00001f) >>> 0, unit: 32, over }); // cbz, cbnz
+        else if ((w & 0x7e000000) === 0x36000000) out.push({ op: (w & 0xfff8001f) >>> 0, unit: 32, over }); // tbz, tbnz
+        if (!out.at(-1)?.op || (w & 0x7c000000) === 0x14000000 || rnd(2)) break;                       // br, blr, ret and svc, too
+        continue;
+      }
+      w = fields(w);
+      if ((w & 0x1f000000) === 0x10000000) w = ((w & 0xff00001f) + rnd(64) * 32) >>> 0;                // adr, adrp: near
+      else if ((w & 0x0a000000) === 0x08000000) {
+        const b = (w >>> 5) & 31, m = (w >>> 16) & 31;
+        if ((w & 0x3b200c00) === 0x38200800 && !ready.has(m) && m !== b) { before.push(movz(m, rnd(400))); ready.add(m); }
+        if ((w & 0x3b000000) === 0x18000000) w = ((w & 0xff00001f) + rnd(64) * 32) >>> 0;              // a load from the code
+        else if (!ready.has(b)) { before.push(point(b)); ready.add(b); }
+      } else ready.add(w & 31);
+      out.push(w);
+    }
+    return out.length ? [...before, ...out] : out;
+  };
+
+  const steps = [];
+  while (steps.length < count) {
+    const what = rnd(100);
+    const step = what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 60 ? special() : what < 85 ? random(pick(what < 75 ? integer : all)) : real();
+    if (step.length) steps.push(step);
+  }
+  const start = [0];
+  for (const s of steps) start.push(start.at(-1) + s.length);
+  steps.forEach((s, i) => s.forEach((w, j) => { if (w.op) s[j] = w.op + (start[Math.min(i + 1 + w.over, count)] - start[i] - j) * w.unit; }));
+  const n = start.at(-1);
+  // subs x27, x27, 1; b.ne start; svc 0
+  const words = Uint32Array.from([...steps.flat(), 0xf1000400 + rn(ROUNDS) + ROUNDS, 0x54000001 + ((-(n + 1) & 0x7ffff) << 5), 0xd4000001]);
+  const regs = Array.from({ length: 31 }, () => BigInt.asUintN(64, (BigInt(next()) << BigInt(rnd(33))) - BigInt(rnd(3))));
+  return { words, regs, data: Uint8Array.from({ length: DATA_SIZE }, () => next() & 255), rnd };
+}
+
+const WAYS = {
+  "one at a time": { step: 1, opts: { jit: false } },
+  "handlers only": { config: [[6, 0]], opts: { jit: false } },
+  "nothing joined": { config: [[7, 0]], opts: { jit: false } },
+  "the loop": { opts: { jit: false } },
+  "the loop, small budgets": { small: true, opts: { jit: false } },
+  "modules": { opts: { forceJit: true } },
+  "modules, small budgets": { small: true, opts: { forceJit: true } },
+  "both": { opts: { threshold: 3000 } },
+};
+
+async function run(wasm, p, { step = 0, small = false, config = [], opts }, patch = false) {
+  const cpu = await loadCPU(wasm, 64 << 20, opts), k = new Kernel(cpu);
+  for (const [key, value] of config) cpu.x.a64_jit_config(key, value);
+  const t = k.exec(new Uint8Array(fs.readFileSync(path.join(dir, "bin/prog"))), ["prog", "hello"]), u32 = (at) => cpu.dv.getUint32(at, true);
+  t.space.map(CODE, p.words.byteLength, 5, new Uint8Array(p.words.buffer));
+  t.space.map(DATA, DATA_SIZE, 3, p.data);
+  p.regs.forEach((v, i) => k.setReg(t, i, v));
+  k.setReg(t, 31, DATA + DATA_SIZE / 2); k.setReg(t, BASE, DATA + DATA_SIZE / 2 - 4096); k.setReg(t, ROUNDS, 3); k.setPc(t, CODE);
+  for (let i = 0; i < 64; i++) cpu.dv.setBigUint64(t.regs + REGS.v + i * 8, BigInt.asUintN(64, BigInt(i * 0x1234567) * 0x9e3779b97f4a7c15n), true);
+  cpu.x.a64_set_space(t.space.pgd, t.space.asid);
+  const before = cpu.icount, where = createHash("sha256");
+  let undefined_ = 0, faults = 0, ev;
+  for (;;) {
+    ev = cpu.x.a64_run(t.regs, small ? 1 + p.rnd(200) : 1e6, step);
+    if ((ev === EV.FAULT || ev === EV.ALIGN) && k.pc(t) % 4 === 0) {                                   // a new page, or go on behind it
+      const access = u32(cpu.info + 4), va = cpu.dv.getBigUint64(cpu.info + 8, true);
+      if (ev === EV.FAULT && t.space.fault(Number(va), access)) continue;
+      if (access === 2) break;
+      faults++; where.update(`${ev} ${k.pc(t)} ${va} ${access};`); k.setPc(t, k.pc(t) + 4); continue;
+    }
+    if (ev === EV.UNDEF && patch) {                                                                    // a nop instead
+      const pc = k.pc(t), pa = t.space.phys(pc, false), page = pa - (pa % 4096);
+      p.words[(pc - CODE) / 4] = 0xd503201f; cpu.dv.setUint32(pa, 0xd503201f, true); cpu.x.a64_code_changed(page, page + 4096);
+      undefined_++; continue;
+    }
+    if (ev !== EV.STEP && ev !== EV.BUDGET) break;
+  }
+  const hash = (bytes) => createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+  const state = { ended: ev, pc: k.pc(t).toString(16), instructions: cpu.icount - before, faults, where: where.digest("hex").slice(0, 16), pstate: u32(t.regs + REGS.pstate).toString(16) };
+  state.fpsr = (u32(t.regs + REGS.fpsr) & ~0x98).toString(16);                                         // inexact, underflow and denormal are not kept
+  for (let i = 0; i < 32; i++) state[`x${i}`] = k.reg(t, i).toString(16);
+  state.vectors = hash(cpu.u8.subarray(t.regs + REGS.v, t.regs + REGS.v + 512));
+  state.data = hash(k.copyIn(t.space, DATA, DATA_SIZE));
+  return { state, undefined_, modules: cpu.modules };
+}
+
+// Runs the program of a seed in every way. differences: what is not as with one instruction at a time.
+export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps } = {}) {
+  const p = program(seed, steps), ways = Object.entries(WAYS), differences = [];
+  // random words may be undefined instructions: take them out (a load from the code sees that, so once is not enough)
+  let undefined_ = 0;
+  for (let n = 1; n; undefined_ += n) n = (await run(wasm, p, WAYS["the loop"], true)).undefined_;
+  let want, modules = 0;
+  for (const [name, way] of ways) {
+    const r = await run(wasm, p, way);
+    want ??= r.state; modules = Math.max(modules, r.modules);
+    for (const key in want) if (r.state[key] !== want[key]) differences.push(`${name}: ${key} is ${r.state[key]}, not ${want[key]}`);
+  }
+  return { differences, words: p.words.length, undefined_, modules, ...want };
+}
+
+if (process.argv[1] === import.meta.filename) {
+  const arg = (name, def) => { const i = process.argv.indexOf("--" + name); return i < 0 ? def : +process.argv[i + 1]; };
+  const first = arg("seed", 1);
+  let bad = 0;
+  for (let seed = first; seed < first + arg("count", 1); seed++) {
+    const r = await fuzz(seed, { steps: arg("steps", undefined) });
+    console.log(`seed ${seed}: ${r.words} instructions, ${r.undefined_} undefined ones taken out, ${r.instructions} executed, ${r.faults} faults, ${r.modules} modules, ${r.ended === EV.SYSCALL ? "" : `ended early with ${r.ended}, `}${r.differences.length} differences`);
+    for (const d of r.differences) console.log("  " + d);
+    bad += r.differences.length;
+  }
+  process.exit(bad ? 1 : 0);
+}
