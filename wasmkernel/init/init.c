@@ -2562,6 +2562,12 @@ static const char *const sysctls[][2] = {
     {"/proc/sys/net/ipv4/conf/all/route_localnet", "1"},
     {"/proc/sys/vm/overcommit_memory", "1"},
     {"/proc/sys/vm/max_map_count", "1048576"},
+    // Programs get the same addresses at every start. The mappings go up from
+    // a quarter of the address space then: below the stack, as is the default,
+    // they would be 128 MiB from its top, where both share the entries of the
+    // TLB (cpu/AGENTS.md, "Fixed addresses").
+    {"/proc/sys/kernel/randomize_va_space", "0"},
+    {"/proc/sys/vm/legacy_va_layout", "1"},
     // The disk behind the page cache is the memory of the page (tabfs: the
     // pages that the kernel writes back go to a store of the host), so a
     // page that is written back early is in memory twice for nothing. The

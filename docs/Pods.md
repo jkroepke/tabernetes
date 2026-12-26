@@ -238,7 +238,9 @@ init applies the security context like containerd and runc:
   on a port below 1024.
 
 `seccompProfile`, `appArmorProfile` and `seLinuxOptions` have no effect. A pod
-has a kernel of its own, so its programs share none with other pods.
+has a kernel of its own, so its programs share none with other pods. That kernel
+does not randomize addresses (`kernel.randomize_va_space` is 0): a program has
+the same ones at every start.
 
 A `RuntimeClass` with another handler than `runc`, such as gVisor, does not
 start pods, as on a node without that runtime: `kubectl describe pod` shows
