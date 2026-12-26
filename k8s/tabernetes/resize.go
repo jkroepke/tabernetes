@@ -313,6 +313,9 @@ func (tp *tabPod) actuate(v *vmPod) bool {
 	}
 	idle := tp.idle()
 	tp.mu.Unlock()
+	if !vm && v.h.Type() == js.TypeObject {
+		tp.showLimits(v)
+	}
 	for _, c := range again {
 		go tp.renewCtr(v, c, fmt.Sprintf("Container %s resize requires restart", c.spec.Name))
 	}

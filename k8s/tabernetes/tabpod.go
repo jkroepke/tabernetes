@@ -149,8 +149,9 @@ type tabPod struct {
 	mu         sync.Mutex
 	w          dialer // what runs the pod, once a container started
 	phase      corev1.PodPhase
-	reason     string // of the pod, when the tab cannot run it at all
+	reason     string // of the pod, when it was rejected or took too long
 	message    string
+	rejected   string // why the node does not run the pod at all
 	started    metav1.Time
 	vmGen      int         // the run of the sandbox that starts now (claimVolume)
 	specGen    int64       // the generation of the pod that the containers follow
@@ -222,13 +223,18 @@ func (n *tabNode) newPod(pod *corev1.Pod) *tabPod {
 		}
 	}
 	if webllm && (len(pod.Spec.Containers) != 1 || len(tp.ctrs) != 1) {
-		tp.phase, tp.reason, tp.message = corev1.PodFailed, unsupportedPod, "a pod with the language model of "+webllmRepo+" has exactly one container"
+		tp.reject(unsupportedPod, "a pod with the language model of "+webllmRepo+" has exactly one container")
 	}
 	if err := verifySysctls(pod); err != nil {
-		tp.phase, tp.reason, tp.message = corev1.PodFailed, sysctlForbidden, "forbidden sysctl: "+err.Error()
+		tp.reject(sysctlForbidden, "forbidden sysctl: "+err.Error())
 	}
 	tp.ignored = unsupportedVolumes(pod)
 	return tp
+}
+
+// reject ends a new pod that the node does not run, as rejectPod of the kubelet.
+func (tp *tabPod) reject(reason, msg string) {
+	tp.rejected, tp.phase, tp.reason, tp.message = msg, corev1.PodFailed, reason, "Pod was rejected: "+msg
 }
 
 func (tp *tabPod) addCtr(c corev1.Container, kind ctrKind) *tabCtr {
@@ -280,9 +286,9 @@ func (c *tabCtr) event(typ, reason, msg string) {
 
 // run runs the pod until it is done or deleted.
 func (tp *tabPod) run() {
-	if tp.phase == corev1.PodFailed {
+	if tp.rejected != "" {
 		tp.update()
-		tp.event(corev1.EventTypeWarning, tp.reason, tp.message)
+		tp.event(corev1.EventTypeWarning, tp.reason, tp.rejected)
 		return
 	}
 	// The status manager of the kubelet writes the status on its own while
@@ -613,9 +619,10 @@ func (tp *tabPod) setWaiting(c *tabCtr, reason, msg string) {
 }
 
 // setTerminated records that c ended. Unless it restarts, it is done. With a
-// new image or other resources it still counts as running until it starts, as with the kubelet:
-// the API server refuses to let a container leave the state Terminated if its
-// restart policy would not start it again.
+// new image or other resources it still counts as running, and ready, until it
+// starts: the kubelet writes the next status when it is done with the restart.
+// (And the API server refuses to let a container leave the state Terminated if
+// its restart policy would not start it again.)
 func (tp *tabPod) setTerminated(c *tabCtr, code int, reason, msg string, restart bool) {
 	tp.mu.Lock()
 	logs := c.logs
@@ -624,11 +631,12 @@ func (tp *tabPod) setTerminated(c *tabCtr, code int, reason, msg string, restart
 	if r := c.status.State.Running; r != nil {
 		t.StartedAt = r.StartedAt
 	}
-	if !restart || !c.renamed() && !c.renew || c.status.State.Running == nil {
+	again := restart && (c.renamed() || c.renew) && c.status.State.Running != nil
+	if !again {
 		c.status.State = corev1.ContainerState{Terminated: t}
+		c.status.Ready, c.status.Started = false, ptr.To(false)
+		c.ready, c.startupOK = false, false
 	}
-	c.status.Ready, c.status.Started = false, ptr.To(false)
-	c.ready, c.startupOK = false, false
 	if c.probes != nil {
 		c.probes()
 		c.probes = nil
@@ -644,7 +652,9 @@ func (tp *tabPod) setTerminated(c *tabCtr, code int, reason, msg string, restart
 	c.up = false
 	tp.mu.Unlock()
 	logs.finish()
-	tp.update()
+	if !again {
+		tp.update()
+	}
 	if up {
 		close(ended)
 	}
@@ -764,7 +774,7 @@ func (tp *tabPod) apply(pod *corev1.Pod) {
 	s.HostIP, s.HostIPs = tp.n.ip, []corev1.HostIP{{IP: tp.n.ip}}
 	s.PodIP, s.PodIPs = tp.ip, []corev1.PodIP{{IP: tp.ip}}
 	s.StartTime = &tp.started
-	if reason != unsupportedPod && reason != sysctlForbidden {
+	if tp.rejected == "" {
 		s.InitContainerStatuses, s.ContainerStatuses, s.EphemeralContainerStatuses = inits, regular, ephemeral
 	}
 

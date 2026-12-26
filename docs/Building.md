@@ -83,7 +83,29 @@ exactly what needs attention.
    With an old list everything works, but some commands take longer at their
    first use.
 4. Run `mise run test` (etcd shim tests), then boot the page and run `join`.
+5. Run the [conformance tests](#conformance-tests).
 
 CI builds the node image with the same version. A release pushes it as
 `<version>` and `latest`. The printed `docker run` uses `--pull always`, so a
 join always runs the image of its page.
+
+## Conformance tests
+
+Kubernetes has a list of tests that a cluster has to pass to call itself
+conformant. `wasmkernel/test/browser/conformance.cjs` runs them against the
+page: a browser with four tabs, so four nodes, and `e2e.test` of the Kubernetes
+release, which comes in through `join --kubectl`. The first lines of the script
+say what it needs.
+
+462 of the 467 tests of Kubernetes 1.38 pass. The others need something that a
+tab does not have:
+
+- `HostPort validates that there is no conflict ...`: a pod with `hostNetwork`
+  asks for the `hostPort` of another pod on `127.0.0.1`. Each pod is a VM with
+  a loopback of its own.
+- `Job should allow to use a pod failure policy to ignore failure matching on
+  DisruptionTarget condition`: several pods share a `hostPath` directory while
+  they run.
+- Three tests of `Pod InPlace Resize Container` look for a mount of the type
+  `cgroup2`. The resize works, but `/sys/fs/cgroup` is a directory with the
+  limits here, because the kernel of a pod has no cgroups.

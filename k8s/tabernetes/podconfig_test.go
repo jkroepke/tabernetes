@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -119,5 +120,20 @@ func TestEnvFromASecret(t *testing.T) {
 				t.Errorf("%d events about the Secret, want %d", failed, want)
 			}
 		})
+	}
+}
+
+func TestSubPath(t *testing.T) {
+	env := []string{"NAME=web", "EMPTY=", "UP=..", "ROOT=/"}
+	for _, tt := range []struct{ expr, want, err string }{
+		{"$(NAME)/logs", "web/logs", ""},
+		{"$(OTHER)/$(EMPTY)/$(NAME)/$(OTHER)", "", "missing value for EMPTY, OTHER"},
+		{"$(UP)/x", "", "unable to provision SubPath `../x`: must not contain '..'"},
+		{"$(ROOT)x", "", "error SubPath `/x` must not be an absolute path"},
+	} {
+		got, err := subPath(corev1.VolumeMount{SubPathExpr: tt.expr}, env)
+		if msg := fmt.Sprint(err); got != tt.want || err != nil && msg != tt.err || err == nil && tt.err != "" {
+			t.Errorf("%s: %q, %v", tt.expr, got, err)
+		}
 	}
 }

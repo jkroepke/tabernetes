@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net"
 	"slices"
@@ -632,19 +635,38 @@ func recheckUDP(objs ...any) {
 // hostsFile is /etc/hosts of the pod, as the kubelet writes it.
 func (tp *tabPod) hostsFile() string {
 	var b strings.Builder
+	if tp.spec != nil && tp.spec.HostNetwork {
+		b.WriteString("# Kubernetes-managed hosts file (host network).\n" + tp.n.hostsFile())
+		b.WriteString(hostAliases(tp.spec.HostAliases))
+		return b.String()
+	}
 	b.WriteString("# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\nfe00::0\tip6-localnet\nfe00::0\tip6-mcastprefix\nfe00::1\tip6-allnodes\nfe00::2\tip6-allrouters\n")
 	if tp.spec != nil && tp.spec.Subdomain != "" {
 		fmt.Fprintf(&b, "%s\t%s.%s.%s.svc.%s\t%s\n", tp.ip, tp.hostname, tp.spec.Subdomain, tp.namespace, clusterDomain, tp.hostname)
 	} else {
 		fmt.Fprintf(&b, "%s\t%s\n", tp.ip, tp.hostname)
 	}
-	if tp.spec != nil && len(tp.spec.HostAliases) > 0 {
-		b.WriteString("\n# Entries added by HostAliases.\n")
-		for _, a := range tp.spec.HostAliases {
-			fmt.Fprintf(&b, "%s\t%s\n", a.IP, strings.Join(a.Hostnames, "\t"))
-		}
+	if tp.spec != nil {
+		b.WriteString(hostAliases(tp.spec.HostAliases))
 	}
 	return b.String()
+}
+
+func hostAliases(aliases []corev1.HostAlias) string {
+	if len(aliases) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n# Entries added by HostAliases.\n")
+	for _, a := range aliases {
+		fmt.Fprintf(&b, "%s\t%s\n", a.IP, strings.Join(a.Hostnames, "\t"))
+	}
+	return b.String()
+}
+
+// hostsFile is /etc/hosts of the node.
+func (n *tabNode) hostsFile() string {
+	return fmt.Sprintf("127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n%s\t%s\n", n.ip, n.name)
 }
 
 // resolvConf is /etc/resolv.conf of the pod, as the kubelet writes it for its
@@ -695,6 +717,36 @@ func (tp *tabPod) resolvConf() string {
 		b.WriteString("options " + strings.Join(options, " ") + "\n")
 	}
 	return b.String()
+}
+
+// dnsIdle is how long a DNS server keeps a TCP connection without a query, as
+// CoreDNS does.
+const dnsIdle = 10 * time.Second
+
+// serveDNS answers the DNS queries of a TCP connection: each message has its
+// length in front (RFC 1035, 4.2.2).
+func serveDNS(c net.Conn, resolve func(query []byte) []byte) {
+	defer c.Close()
+	idle := time.AfterFunc(dnsIdle, func() { c.Close() })
+	defer idle.Stop()
+	for {
+		var size [2]byte
+		if _, err := io.ReadFull(c, size[:]); err != nil {
+			return
+		}
+		query := make([]byte, binary.BigEndian.Uint16(size[:]))
+		if _, err := io.ReadFull(c, query); err != nil {
+			return
+		}
+		answer := resolve(query)
+		if answer == nil || len(answer) > math.MaxUint16 {
+			return
+		}
+		if _, err := c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(answer))), answer...)); err != nil {
+			return
+		}
+		idle.Reset(dnsIdle)
+	}
 }
 
 // clusterDNS answers a DNS query (the message) of a pod in namespace ns, or

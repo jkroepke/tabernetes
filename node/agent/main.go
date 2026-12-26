@@ -287,19 +287,19 @@ func runKubectl(ctx context.Context, cancel context.CancelFunc, tok offerToken, 
 	}
 	go m.serve(ctx, l)
 	r.gone = func() { clusterGone(tok) }
-	fmt.Print(kubeconfig(tok))
+	fmt.Print(kubeconfig(tok, l.Addr().(*net.TCPAddr).Port))
 	log.Printf("%s forwards %s to the kube-apiserver in the browser, offers come through %s", tok.Name, listen, tok.Relay)
 	r.serve(ctx, m.answerRelay(ctx))
 }
 
-func kubeconfig(tok offerToken) string {
+func kubeconfig(tok offerToken, port int) string {
 	ca := base64.StdEncoding.EncodeToString([]byte(tok.CA))
 	return fmt.Sprintf(`apiVersion: v1
 kind: Config
 clusters:
 - name: tabernetes
   cluster:
-    server: https://127.0.0.1:6443
+    server: https://127.0.0.1:%d
     certificate-authority-data: %s
 contexts:
 - name: tabernetes
@@ -308,7 +308,7 @@ current-context: tabernetes
 users:
 - name: %s
   user: {token: %s}
-`, ca, tok.Name, tok.Name, tok.Token)
+`, port, ca, tok.Name, tok.Name, tok.Token)
 }
 
 // answerRelay answers an offer from the relay with a new peer.

@@ -30,13 +30,16 @@ const hostName = "host"
 
 // hostDirs are the directories that every node has, for the type Directory.
 var hostDirs = []string{
-	"/", "/bin", "/boot", "/etc", "/etc/kubernetes", "/etc/ssl/certs", "/home", "/lib", "/mnt", "/opt", "/root", "/run", "/sbin", "/srv", "/tmp",
+	"/", "/bin", "/boot", "/etc", "/etc/kubernetes", "/etc/ssl/certs", "/home", "/lib", "/mnt", "/opt", "/root", "/run", "/sbin", "/srv", cgroupRoot, "/tmp",
 	"/usr", "/usr/bin", "/usr/lib", "/usr/local", "/usr/share", "/var", "/var/lib", "/var/lib/kubelet", "/var/lib/kubelet/pods", "/var/log", "/var/log/pods",
 	"/var/run",
 }
 
-// ofVM tells whether the VM of the pod has the path.
+// ofVM tells whether the VM of the pod has the path. Its kernel has no cgroups.
 func ofVM(p string) bool {
+	if p == cgroupRoot || strings.HasPrefix(p, cgroupRoot+"/") {
+		return false
+	}
 	return slices.ContainsFunc([]string{"/proc", "/sys", "/dev"}, func(d string) bool { return p == d || strings.HasPrefix(p, d+"/") })
 }
 
@@ -81,13 +84,17 @@ func (tp *tabPod) hostPath(ctx context.Context, s *corev1.HostPathVolumeSource) 
 }
 
 // hostFiles are the files of hostFile.
-var hostFiles = []string{"/etc/hostname", "/etc/machine-id"}
+var hostFiles = []string{"/etc/hostname", "/etc/hosts", "/etc/machine-id", "/etc/resolv.conf"}
 
 // hostFile returns a file of the node, or nil.
 func (n *tabNode) hostFile(ctx context.Context, p string) ([]byte, error) {
 	switch p {
 	case "/etc/hostname":
 		return []byte(n.name + "\n"), nil
+	case "/etc/hosts":
+		return []byte(n.hostsFile()), nil
+	case "/etc/resolv.conf":
+		return []byte("nameserver " + nodeGateway + "\n"), nil
 	case "/etc/machine-id":
 		node, err := n.cs.CoreV1().Nodes().Get(ctx, n.name, metav1.GetOptions{})
 		if err != nil {

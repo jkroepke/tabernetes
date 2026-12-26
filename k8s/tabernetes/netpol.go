@@ -279,10 +279,10 @@ func checkPolicy(ctx context.Context, proto corev1.Protocol, src, ip string, por
 }
 
 // dnsAllowed tells whether the pod with the IP src may ask the cluster DNS:
-// UDP 53 to a pod of the Service kube-dns. Without such a pod (CoreDNS runs
+// port 53 of a pod of the Service kube-dns. Without such a pod (CoreDNS runs
 // on the nodes from join) the rules see a pod with the labels of the selector
 // of the Service, in its namespace.
-func dnsAllowed(ctx context.Context, src string) bool {
+func dnsAllowed(ctx context.Context, proto corev1.Protocol, src string) bool {
 	c, err := clusterNet(ctx)
 	if err != nil {
 		return true // clusterDNS answers SERVFAIL
@@ -293,7 +293,7 @@ func dnsAllowed(ctx context.Context, src string) bool {
 	}
 	svc := c.serviceByIP(clusterDNSIP)
 	if svc == nil {
-		return npAllows(c, from, networkingv1.PolicyTypeEgress, npPeer{ip: clusterDNSIP}, corev1.ProtocolUDP, 53, nil)
+		return npAllows(c, from, networkingv1.PolicyTypeEgress, npPeer{ip: clusterDNSIP}, proto, 53, nil)
 	}
 	var targets []npPeer
 	for _, e := range c.endpoints(svc) {
@@ -313,7 +313,7 @@ func dnsAllowed(ctx context.Context, src string) bool {
 		targets = append(targets, npPeer{ip: clusterDNSIP, pod: virtual})
 	}
 	for _, t := range targets {
-		if npAllowed(c, npPeer{ip: src, pod: from}, t, corev1.ProtocolUDP, 53) {
+		if npAllowed(c, npPeer{ip: src, pod: from}, t, proto, 53) {
 			return true
 		}
 	}

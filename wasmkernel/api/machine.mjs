@@ -562,8 +562,9 @@ export class Machine {
    * Opens a TCP connection to a port of the machine (TCPConnection of ../host/tcpip.mjs).
    * @param {number} port
    * @param {string} [from] the address that the machine sees, the gateway without it
+   * @param {string} [to] 127.0.0.1 also reaches what listens there only
    */
-  connect(port, from) { return this.network.connect(port, from); }
+  connect(port, from, to) { return this.network.connect(port, from, to); }
 
   /** Memory in bytes, and the instructions of user code that ran. */
   stats() { return { memory: this.memory, instructions: this.vm?.icount ?? 0 }; }

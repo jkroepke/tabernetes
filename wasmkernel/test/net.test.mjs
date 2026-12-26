@@ -110,6 +110,13 @@ test("every connection to the pod comes from another port", () => {
   assert.equal(pod.net.connections.size, 0);
 });
 
+test("a connection to 127.0.0.1 of the pod", () => {
+  const frames = [], net = new Network({ ip: "10.244.0.2", gateway: "10.244.0.1", deliver: (f) => frames.push(f.slice()) });
+  net.connect(80);
+  net.connect(80, undefined, "127.0.0.1");
+  assert.deepEqual(frames.map((f) => [f.subarray(26, 30).join("."), f.subarray(30, 34).join(".")]), [["10.244.0.1", "10.244.0.2"], ["10.244.0.1", "127.0.0.1"]]);
+});
+
 test("a port in TIME-WAIT is reset and used again", () => {
   const pod = timeWait();
   assert.ok(pod.connect());

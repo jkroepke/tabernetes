@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"strconv"
@@ -396,4 +397,26 @@ func TestSessionAffinity(t *testing.T) {
 	if len(other) != len(ips) {
 		t.Errorf("after the timeout: %v", other)
 	}
+}
+
+func TestServeDNS(t *testing.T) {
+	client, server := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveDNS(server, func(q []byte) []byte {
+			if string(q) == "bad" {
+				return nil
+			}
+			return append([]byte("re: "), q...)
+		})
+	}()
+	client.SetDeadline(time.Now().Add(5 * time.Second))
+	// two queries at once, one after the other, and one that is no query
+	go client.Write([]byte("\x00\x01a\x00\x02bc\x00\x03bad"))
+	got, err := io.ReadAll(client)
+	if want := "\x00\x05re: a\x00\x06re: bc"; err != nil || string(got) != want {
+		t.Errorf("%q, %v, want %q", got, err, want)
+	}
+	<-done
 }

@@ -1018,22 +1018,25 @@ func (tp *tabPod) debug(pod *corev1.Pod) {
 
 // dial opens a TCP connection to port of the pod, through the network card
 // of the VM. It comes from the gateway of the pod.
-func (v *vmPod) dial(port int32) (net.Conn, error) {
+func (v *vmPod) dial(port int32) (net.Conn, error) { return v.dialAddr(v.tp.ip, port) }
+
+// dialAddr connects to port on an address of the pod: its own, or 127.0.0.1.
+func (v *vmPod) dialAddr(ip string, port int32) (net.Conn, error) {
 	if v.h.Type() != js.TypeObject {
 		return nil, errors.New("the container is not running")
 	}
-	c := newVMConn(&net.TCPAddr{IP: net.ParseIP(v.tp.gateway())}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip), Port: int(port)})
+	c := newVMConn(&net.TCPAddr{IP: net.ParseIP(v.tp.gateway())}, &net.TCPAddr{IP: net.ParseIP(ip), Port: int(port)})
 	onConnect, onData, onEnd, onClose := c.callbacks()
-	c.h = v.h.Call("connect", int(port), onConnect, onData, onEnd, onClose, true)
+	c.h = v.h.Call("connect", int(port), onConnect, onData, onEnd, onClose, true, ip)
 	select {
 	case ok := <-c.connected:
 		if !ok {
 			c.Close()
-			return nil, fmt.Errorf("dial tcp %s:%d: connect: connection refused", v.tp.ip, port)
+			return nil, fmt.Errorf("dial tcp %s:%d: connect: connection refused", ip, port)
 		}
 	case <-time.After(10 * time.Second):
 		c.Close()
-		return nil, fmt.Errorf("dial tcp %s:%d: i/o timeout", v.tp.ip, port)
+		return nil, fmt.Errorf("dial tcp %s:%d: i/o timeout", ip, port)
 	}
 	return c, nil
 }
@@ -1050,6 +1053,21 @@ func (v *vmPod) outbound(id int, proto corev1.Protocol, ip string, port int, via
 	}
 	ctx, cancel := context.WithTimeout(v.tp.ctx, 10*time.Second)
 	defer cancel()
+	accept := func() net.Conn {
+		c := newVMConn(&net.TCPAddr{IP: net.ParseIP(ip), Port: port}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip)})
+		_, onData, onEnd, onClose := c.callbacks()
+		c.h = v.h.Call("accept", id, onData, onEnd, onClose, true)
+		return c
+	}
+	if proto == corev1.ProtocolTCP && ip == clusterDNSIP && port == 53 {
+		// the queries over UDP go to resolve
+		if !dnsAllowed(ctx, proto, v.tp.ip) {
+			v.h.Call("drop", id)
+			return
+		}
+		serveDNS(accept(), func(q []byte) []byte { return clusterDNS(v.tp.namespace, q) })
+		return
+	}
 	to, err := route(ctx, proto, v.tp.ip, ip, port, via)
 	switch {
 	case errors.Is(err, errDropped):
@@ -1063,10 +1081,7 @@ func (v *vmPod) outbound(id int, proto corev1.Protocol, ip string, port int, via
 	case to.answer:
 		v.h.Call("answer", id)
 	default:
-		c := newVMConn(&net.TCPAddr{IP: net.ParseIP(ip), Port: port}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip)})
-		_, onData, onEnd, onClose := c.callbacks()
-		c.h = v.h.Call("accept", id, onData, onEnd, onClose, true)
-		pipeTCP(c, to.conn)
+		pipeTCP(accept(), to.conn)
 	}
 }
 
@@ -1074,7 +1089,7 @@ func (v *vmPod) outbound(id int, proto corev1.Protocol, ip string, port int, via
 func (v *vmPod) resolve(query []byte, reply js.Value) {
 	ctx, cancel := context.WithTimeout(v.tp.ctx, 5*time.Second)
 	defer cancel()
-	if !dnsAllowed(ctx, v.tp.ip) {
+	if !dnsAllowed(ctx, corev1.ProtocolUDP, v.tp.ip) {
 		reply.Invoke(js.Null()) // dropped by a NetworkPolicy
 		return
 	}

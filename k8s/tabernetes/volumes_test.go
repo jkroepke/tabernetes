@@ -97,6 +97,7 @@ func TestNodeFiles(t *testing.T) {
 	c := secured(nil, &corev1.SecurityContext{ReadOnlyRootFilesystem: ptr.To(true)})
 	c.tp.n, c.tp.uid = &tabNode{}, "u"
 	c.spec.VolumeMounts = []corev1.VolumeMount{{Name: "conf", MountPath: "/etc/resolv.conf", SubPath: "resolv.conf"}}
+	c.spec.Name = "web"
 	c.tp.pod.Spec.Volumes = []corev1.Volume{{Name: "conf", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	var got []string
 	for _, m := range c.tp.vmMounts(c, nil) {
@@ -107,6 +108,7 @@ func TestNodeFiles(t *testing.T) {
 		"/.tabernetes/v/conf/resolv.conf /etc/resolv.conf false\n",
 		"/.tabernetes/v/.node/pods/u/etc-hosts /etc/hosts false\n",
 		"/.tabernetes/v/.node/sandboxes/" + containerID("u", "", 0) + "/hostname /etc/hostname true\n",
+		"/.tabernetes/v/.cgroup-web /sys/fs true\n",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)

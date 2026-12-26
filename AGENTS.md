@@ -1296,6 +1296,12 @@ that name.
   default, and with it on, `createSyncAccessHandle` always fails on Linux. So
   the checks with a PersistentVolumeClaim fail there. `safaridriver` on a Mac
   should work with the same `WEBDRIVER`, not tried yet.
+- The conformance tests of Kubernetes: `wasmkernel/test/browser/conformance.cjs`
+  (its first lines say what it needs). Run it after a new Kubernetes minor and
+  after larger changes of the kubelet of the tab or the pod network; the list
+  of what fails by design is in `docs/Building.md`. Do not call the cluster
+  "conformant" or "certified", these are words of the CNCF programme: say how
+  many of the tests pass.
 - `pages()` of a browser that Playwright reached over CDP has the newest tab
   first. A command in the wrong tab waits for the one that runs there, which
   looks like a hang of all terminals.

@@ -109,15 +109,16 @@ const SYN_RECEIVED = "syn-received", SYN_SENT = "syn-sent", ESTABLISHED = "estab
 export class TCPConnection {
   /**
    * @param {Network} net
-   * @param {{key: string, ip: Uint8Array, port: number, podPort: number}} o ip and port: the
-   *   side that is not the pod
+   * @param {{key: string, ip: Uint8Array, port: number, podPort: number, podIP?: Uint8Array | null}} o ip and port: the
+   *   side that is not the pod; podIP: an address of the pod other than its own
    */
-  constructor(net, { key, ip, port, podPort }) {
+  constructor(net, { key, ip, port, podPort, podIP = null }) {
     this.net = net;
     this.key = key;
     this.ip = ip;
     this.port = port;
     this.podPort = podPort;
+    this.podIP = podIP;
     this.state = CLOSED;
     this.pending = false; // claimTCP took it: its SYN waits for accept(), forward() or reset()
     this.syn = null; // the frame of that SYN
@@ -142,7 +143,7 @@ export class TCPConnection {
   get #finSent() { return this.closing && !this.finState; }
 
   #send(flags, { seq = this.seq + this.inFlight + (this.#finSent ? 1 : 0), ack = this.ack, window = this.paused ? 0 : WINDOW, size, copy } = {}) {
-    this.net.sendTCP(this.ip, this.port, this.podPort, { flags, seq, ack, window, size, copy });
+    this.net.sendTCP(this.ip, this.port, this.podPort, { flags, seq, ack, window, size, copy, podIP: this.podIP });
   }
 
   connect() {
@@ -404,8 +405,10 @@ export class Network {
    * Opens a connection to a port of the pod.
    * @param {number} podPort
    * @param {string | Uint8Array} [from] the address that the pod sees, the gateway without it
+   * @param {string | Uint8Array} [to] an address of the pod other than its own: 127.0.0.1 is
+   *   what listens for the pod alone. The kernel needs route_localnet for it (init.c).
    */
-  connect(podPort, from) {
+  connect(podPort, from, to) {
     const ip = from ? ip4(from) : this.gateway;
     // One port after the other: the pod keeps a closed connection in TIME-WAIT for a minute,
     // and random ports hit one of them after ~150 connections.
@@ -413,7 +416,7 @@ export class Network {
       const port = PORT_START + this.nextPort, key = `${podPort} ${ip.join(".")}:${port}`;
       this.nextPort = (this.nextPort + 1) % PORTS;
       if (this.connections.has(key) || this.flows.taken(TCP, podPort, u32(ip), port)) continue;
-      const c = new TCPConnection(this, { key, ip, port, podPort });
+      const c = new TCPConnection(this, { key, ip, port, podPort, podIP: to ? ip4(to) : null });
       this.connections.set(key, c);
       c.connect();
       return c;
@@ -523,7 +526,7 @@ export class Network {
   }
 
   // Sends an IP packet to the pod: fill(frame, offset) writes its size bytes of payload.
-  #ip(proto, from, size, fill) {
+  #ip(proto, from, size, fill, to = this.ip) {
     const b = this.frame(ETH_HEADER + IP_HEADER + size), v = new DataView(b.buffer);
     // the headers count on zeroes where they write nothing
     if (b.buffer.byteLength === SPARE) b.fill(0, 0, ETH_HEADER + IP_HEADER + TCP_HEADER + 4);
@@ -536,7 +539,7 @@ export class Network {
     b[22] = 64;
     b[23] = proto;
     b.set(from, 26);
-    b.set(this.ip, 30);
+    b.set(to, 30);
     v.setUint16(24, checksum(b, ETH_HEADER, ETH_HEADER + IP_HEADER));
     fill(b, ETH_HEADER + IP_HEADER, v);
     this.deliver(b);
@@ -643,7 +646,7 @@ export class Network {
   }
 
   // copy(dest) puts the size bytes of data into the frame
-  sendTCP(from, port, podPort, { flags, seq, ack, window, size = 0, copy }) {
+  sendTCP(from, port, podPort, { flags, seq, ack, window, size = 0, copy, podIP }) {
     // Without the MSS the pod sends segments of 536 bytes.
     const header = flags & SYN ? TCP_HEADER + 4 : TCP_HEADER;
     this.#ip(TCP, from, header + size, (b, o, v) => {
@@ -659,7 +662,7 @@ export class Network {
         v.setUint16(o + 22, this.mss);
       }
       copy?.(b.subarray(o + header));
-    });
+    }, podIP ?? this.ip);
   }
 }
 

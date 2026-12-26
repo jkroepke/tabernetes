@@ -275,11 +275,12 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
         answer(id) { send({ type: "answer", id }); },
         // connect opens a TCP connection to port of the pod, from the
         // gateway. onEnd: the pod sent a FIN, onClose: the connection is gone.
-        // flow: the reader calls read() of the connection.
-        connect(port, onConnect, onData, onEnd, onClose, flow = false) {
+        // flow: the reader calls read() of the connection. to: another
+        // address of the pod than its own (127.0.0.1).
+        connect(port, onConnect, onData, onEnd, onClose, flow = false, to = undefined) {
           const id = next++;
           conns.set(id, { onConnect, onData, onEnd, onClose });
-          send({ type: "connect", id, port, flow });
+          send({ type: "connect", id, port, flow, to });
           return conn(id);
         },
         // accept completes a connection that the pod opened (on.dial).

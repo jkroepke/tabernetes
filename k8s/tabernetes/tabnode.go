@@ -30,6 +30,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"k8s.io/component-base/version"
 	"k8s.io/kubernetes/pkg/features"
+	"k8s.io/kubernetes/pkg/kubelet/podcertificate"
 	podstatus "k8s.io/kubernetes/pkg/kubelet/status"
 	"k8s.io/utils/ptr"
 )
@@ -108,7 +109,11 @@ type tabNode struct {
 	mu     sync.Mutex
 	pods   map[types.UID]*tabPod
 	nextIP int
-	cpu    nodeCPU // stats.go
+
+	certsOnce sync.Once
+	certs     *podcertificate.IssuingManager // certs.go
+
+	cpu nodeCPU // stats.go
 
 	stop     chan struct{} // closed when the tab is gone
 	shutdown func()        // the kubelet API and the event recorder
@@ -458,7 +463,11 @@ func (n *tabNode) sync(pod *corev1.Pod) {
 	n.mu.Lock()
 	tp := n.pods[pod.UID]
 	if tp == nil && pod.DeletionTimestamp == nil && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+		reason, msg := n.admit(pod)
 		tp = n.newPod(pod)
+		if reason != "" {
+			tp.reject(reason, msg)
+		}
 		n.pods[pod.UID] = tp
 		go tp.run()
 	} else if tp != nil {
@@ -512,6 +521,9 @@ func (n *tabNode) forget(uid types.UID) {
 	n.retryResizes()
 	n.mu.Unlock()
 	if tp != nil {
+		if n.certs != nil {
+			n.certs.ForgetPod(context.Background(), tp.pod)
+		}
 		tp.stop("", "")
 	}
 }

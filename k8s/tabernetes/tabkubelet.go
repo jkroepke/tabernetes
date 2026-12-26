@@ -11,15 +11,16 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/transport"
 	"k8s.io/cri-streaming/pkg/streaming/portforward"
 	"k8s.io/cri-streaming/pkg/streaming/remotecommand"
+	"k8s.io/kubernetes/pkg/api/legacyscheme"
 )
 
 // The kubelet API of the tab node, as far as kubectl uses it: logs, exec,
@@ -107,12 +108,16 @@ func (n *tabNode) serveLogs(w http.ResponseWriter, r *http.Request) {
 	if tp == nil {
 		return
 	}
-	q := r.URL.Query()
-	follow, timestamps := q.Get("follow") == "true", q.Get("timestamps") == "true"
+	o := &corev1.PodLogOptions{}
+	if err := legacyscheme.ParameterCodec.DecodeParameters(r.URL.Query(), corev1.SchemeGroupVersion, o); err != nil {
+		http.Error(w, `{"message": "Unable to decode query."}`, http.StatusBadRequest)
+		return
+	}
+	follow := o.Follow
 	tp.mu.Lock()
 	logs := c.logs
 	waiting := c.status.State.Waiting
-	if q.Get("previous") == "true" {
+	if o.Previous {
 		logs, waiting = c.prev, nil
 	}
 	tp.mu.Unlock()
@@ -126,20 +131,19 @@ func (n *tabNode) serveLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("container %q in pod %q is waiting to start: %s", c.spec.Name, tp.name, waiting.Reason), http.StatusBadRequest)
 		return
 	}
-	if s := q.Get("tailLines"); s != "" {
-		if t, err := strconv.Atoi(s); err == nil && t >= 0 && t < len(lines) {
-			lines = lines[len(lines)-t:]
-		}
+	if t := o.TailLines; t != nil && *t < int64(len(lines)) {
+		lines = lines[int64(len(lines))-*t:]
 	}
-	if s := q.Get("sinceSeconds"); s != "" {
-		if secs, err := strconv.Atoi(s); err == nil {
-			cut := time.Now().Add(-time.Duration(secs) * time.Second)
-			for len(lines) > 0 && lines[0].t.Before(cut) {
-				lines = lines[1:]
-			}
-		}
+	var from time.Time
+	if o.SinceSeconds != nil {
+		from = time.Now().Add(-time.Duration(*o.SinceSeconds) * time.Second)
+	} else if o.SinceTime != nil {
+		from = o.SinceTime.Time
 	}
-	if !follow && q.Get("previous") != "true" {
+	for len(lines) > 0 && lines[0].t.Before(from) {
+		lines = lines[1:]
+	}
+	if !follow && !o.Previous {
 		tp.mu.Lock()
 		if c.logs == logs {
 			c.seen, c.seenAt = logs.start(next), time.Now()
@@ -159,15 +163,20 @@ func (n *tabNode) serveLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	for {
 		for _, l := range lines {
-			if timestamps {
-				bw.WriteString(l.t.UTC().Format(time.RFC3339Nano) + " ")
+			text := l.text
+			if o.Timestamps {
+				text = l.t.UTC().Format(time.RFC3339Nano) + " " + text
 			}
-			bw.WriteString(l.text)
 			if !l.partial {
-				bw.WriteByte('\n')
+				text += "\n"
 			}
+			if o.LimitBytes != nil {
+				text = text[:min(int64(len(text)), *o.LimitBytes)]
+				*o.LimitBytes -= int64(len(text))
+			}
+			bw.WriteString(text)
 		}
-		if !flush() || !follow {
+		if !flush() || !follow || o.LimitBytes != nil && *o.LimitBytes == 0 {
 			return
 		}
 		select {
@@ -465,7 +474,9 @@ func (n *tabNode) serveAttach(w http.ResponseWriter, r *http.Request) {
 		streamIdleTimeout, streamCreationTimeout, remotecommand.SupportedStreamingProtocols)
 }
 
-// forwarder connects kubectl port-forward to a port of the workload.
+// forwarder connects kubectl port-forward to a port of the workload. Like
+// containerd it asks for localhost inside of the pod: also a server that
+// listens there only answers, and one on the address of the pod only does not.
 type forwarder struct{ tp *tabPod }
 
 func (f forwarder) PortForward(ctx context.Context, _, _ string, port int32, stream io.ReadWriteCloser) error {
@@ -473,7 +484,15 @@ func (f forwarder) PortForward(ctx context.Context, _, _ string, port int32, str
 	if wl == nil {
 		return errors.New("the container is not running")
 	}
-	c, err := wl.dial(port)
+	var c net.Conn
+	var err error
+	if v, ok := wl.(*vmPod); ok {
+		if c, err = v.dialAddr("127.0.0.1", port); err != nil {
+			err = fmt.Errorf("failed to execute portforward in network namespace: failed to connect to localhost:%d inside namespace %q, IPv4: %w", port, f.tp.uid, err)
+		}
+	} else {
+		c, err = wl.dial(port)
+	}
 	if err != nil {
 		return err
 	}

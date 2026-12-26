@@ -193,7 +193,7 @@ func hostPod(proto corev1.Protocol, ip string, port int) (*vmPod, int) {
 			}
 			for _, c := range tp.ctrs {
 				for _, p := range c.spec.Ports {
-					if int(p.HostPort) == port && orTCP(p.Protocol) == proto {
+					if int(p.HostPort) == port && orTCP(p.Protocol) == proto && onHostIP(p.HostIP, ip) {
 						return v, int(p.ContainerPort)
 					}
 				}
@@ -217,6 +217,12 @@ func hostPod(proto corev1.Protocol, ip string, port int) (*vmPod, int) {
 		return nil, 0
 	}
 	return shared[0], port
+}
+
+// onHostIP says whether a hostPort with this hostIP is open on the address ip of
+// the node. One on 127.0.0.1 is for the node itself.
+func onHostIP(hostIP, ip string) bool {
+	return hostIP == "" || hostIP == "0.0.0.0" || hostIP == "::" || hostIP == ip
 }
 
 // tabPodOf returns pod when it runs on the node of a tab, or nil.

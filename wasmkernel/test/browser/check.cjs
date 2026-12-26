@@ -106,6 +106,13 @@ check("kubectl run -it of a short command, kubectl logs of a Deployment", async 
 check("port-forward", async () => {
   const out = await ok("kubectl port-forward pod/web 8081:80 > /dev/null & sleep 2; wget -qO- localhost:8081; kill %1");
   assert(out.includes("Welcome to nginx"), out.slice(0, 200));
+  // a server that listens on localhost only, and a port where nothing listens
+  await ok("kubectl run local --image=busybox --restart=Never -- sh -c 'echo only for me > /tmp/index.html; httpd -f -p 127.0.0.1:8080 -h /tmp'; kubectl wait --for=condition=Ready pod/local");
+  assert(!(await sh(`wget -qO- ${await podIP("local")}:8080`)).out.includes("only for me"), "the server listens on the address of the pod");
+  const local = await ok("kubectl port-forward pod/local 8082:8080 8083:81 > /tmp/pf 2>&1 & sleep 2; wget -qO- localhost:8082; wget -qO- localhost:8083 2>&1; sleep 1; kill %1; cat /tmp/pf");
+  assert(local.includes("only for me"), local);
+  assert(/"An error occurred forwarding" err=.*failed to connect to localhost:81 inside namespace .*127\.0\.0\.1:81: connect: connection refused/.test(local), local);
+  await ok("kubectl delete pod local --grace-period=0 --force");
 });
 
 check("wget <pod IP>", async () => {
@@ -738,7 +745,7 @@ spec:
   assert(out.trim().split(/\s+/).join() === "42,root:x:0:,h.sub.default.svc.cluster.local", out);
   await ok("kubectl exec tuned -c ping -- ping -c 1 127.0.0.1");
   const no = await until("kubectl get pod forbidden -o jsonpath='{.status.phase} {.status.reason} {.status.message}'", (r) => r.out.startsWith("Failed"), 20000);
-  assert(no === 'Failed SysctlForbidden forbidden sysctl: "kernel.msgmax" not allowlisted', no);
+  assert(no === 'Failed SysctlForbidden Pod was rejected: forbidden sysctl: "kernel.msgmax" not allowlisted', no);
   await gone("tuned", "forbidden");
 });
 

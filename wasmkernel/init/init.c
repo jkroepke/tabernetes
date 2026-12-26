@@ -2409,10 +2409,13 @@ static const struct {
 
 // What a node of a cluster has beside the mounts: containerd lets every user
 // bind the ports below 1024 and ping, the kubelet allows overcommit, and
-// elasticsearch wants more maps than the default of the kernel.
+// elasticsearch wants more maps than the default of the kernel. kubectl
+// port-forward connects to 127.0.0.1 in the pod: here such packets come in
+// on eth0 (connect() in host/tcpip.mjs), and nobody else can send them.
 static const char *const sysctls[][2] = {
     {"/proc/sys/net/ipv4/ip_unprivileged_port_start", "0"},
     {"/proc/sys/net/ipv4/ping_group_range", "0 2147483647"},
+    {"/proc/sys/net/ipv4/conf/all/route_localnet", "1"},
     {"/proc/sys/vm/overcommit_memory", "1"},
     {"/proc/sys/vm/max_map_count", "1048576"},
     // The disk behind the page cache is the memory of the page (tabfs: the

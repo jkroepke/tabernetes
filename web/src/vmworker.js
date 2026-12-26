@@ -496,9 +496,9 @@ function took(id, n) {
   if (r.held && r.unread < CONN_LOW) { r.held = false; conns.get(id)?.resume(); }
 }
 
-function connect(id, port, flow) {
+function connect(id, port, flow, to) {
   if (!vm) { post({ type: "conn", id, event: "close" }); return; }
-  wire(id, vm.connect(port), flow);
+  wire(id, vm.connect(port, undefined, to), flow);
 }
 
 const ip4 = (s) => new Uint8Array(s.split(".").map(Number));
@@ -761,7 +761,7 @@ function receive(m) {
     // a ConfigMap changed (k8s/tabernetes/volumes.go)
     case "update": started.then(() => vm.updateVolume(m.name, atomicFiles(m.volume))); break;
     case "add": add(m.container).catch((e) => post({ type: "error", i: m.container.index, message: String(e?.message || e) })); break;
-    case "connect": connect(m.id, m.port, m.flow); break;
+    case "connect": connect(m.id, m.port, m.flow, m.to); break;
     // the answers to dial (clusterNetwork)
     case "accept": { const r = readers.get(m.id); if (r) r.flow = !!m.flow; conns.get(m.id)?.accept(); break; }
     case "answer": answered(m.id)?.accept(); break;

@@ -60,6 +60,43 @@ func TestServeLogsFinishes(t *testing.T) {
 	}
 }
 
+func TestServeLogsOptions(t *testing.T) {
+	now := time.Now()
+	logs := newLogBuffer()
+	for i, l := range []string{"one", "two", "three"} {
+		logs.lines = append(logs.lines, logLine{t: now.Add(time.Duration(i-2) * time.Minute), text: l})
+	}
+	logs.finish()
+	tp := &tabPod{name: "pod", namespace: "default", ctx: t.Context()}
+	tp.ctrs = []*tabCtr{{tp: tp, spec: corev1.Container{Name: "main"}, kind: ctrRegular, logs: logs}}
+	n := &tabNode{pods: map[types.UID]*tabPod{"pod": tp}}
+	for _, tt := range []struct {
+		query, want string
+		code        int
+	}{
+		{"", "one\ntwo\nthree\n", 200},
+		{"tailLines=1", "three\n", 200},
+		{"tailLines=9", "one\ntwo\nthree\n", 200},
+		{"sinceSeconds=90", "two\nthree\n", 200},
+		{"sinceTime=" + now.Add(-90*time.Second).UTC().Format(time.RFC3339), "two\nthree\n", 200},
+		{"tailLines=2&sinceSeconds=30", "three\n", 200},
+		{"limitBytes=5", "one\nt", 200},
+		{"limitBytes=4&follow=true", "one\n", 200},
+		{"tailLines=1&timestamps=true", now.UTC().Format(time.RFC3339Nano) + " three\n", 200},
+		{"tailLines=x", "{\"message\": \"Unable to decode query.\"}\n", 400},
+	} {
+		r := httptest.NewRequest("GET", "/containerLogs/default/pod/main?"+tt.query, nil)
+		r.SetPathValue("ns", "default")
+		r.SetPathValue("pod", "pod")
+		r.SetPathValue("container", "main")
+		w := httptest.NewRecorder()
+		n.serveLogs(w, r)
+		if got := w.Body.String(); got != tt.want || w.Code != tt.code {
+			t.Errorf("%s: %d %q, want %d %q", tt.query, w.Code, got, tt.code, tt.want)
+		}
+	}
+}
+
 type logRecorder struct {
 	*httptest.ResponseRecorder
 	flushed chan struct{}
