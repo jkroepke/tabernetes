@@ -127,23 +127,11 @@ Answers stream: a watch and the log of a running pod arrive line by line, and an
 `AbortSignal` ends the request in the cluster too. `cluster.fetch` streams the same way,
 but has no login for the kube-apiserver.
 
-The official client for JavaScript,
-[`@kubernetes/client-node`](https://github.com/kubernetes-client/javascript), is made for
-Node.js. The example
-[`web/examples/kubernetes-sdk`](https://github.com/jkroepke/tabernetes/tree/main/web/examples/kubernetes-sdk)
-bundles it with esbuild. It is about 140 KB after gzip.
-
-| Of the client | Works |
-| --- | --- |
-| API classes (`CoreV1Api`, ...) | yes |
-| `Watch`, informers | yes |
-| `Log` | yes |
-| `Exec`, `Attach`, `PortForward` | yes |
-| `Cp` | no, it copies from and to local files. `cluster.exec` with `stdin` writes a file in a pod |
+[Kubernetes client](Kubernetes%20Client) shows step by step how to set up the official
+client for JavaScript, `@kubernetes/client-node`, with it.
 
 A service worker cannot do this for the page: a browser does not ask it about
-WebSockets. So the client has to take the class, and the example puts it in the place of
-the module that the client uses.
+WebSockets. So the client has to take the class.
 
 ### Requests and pages of the cluster
 

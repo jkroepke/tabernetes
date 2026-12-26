@@ -233,6 +233,16 @@ const POD = { apiVersion: "v1", kind: "Pod", metadata: { name: "log" }, spec: { 
     });
     assert(r.sum.slice(0, 32) === require("node:crypto").createHash("md5").update("a".repeat(300000)).digest("hex") && r.status === "Success" && r.attached === "got it\n" && r.page === "HTTP/1.1 200 OK", JSON.stringify(r));
   });
+  await check("example: exec with the token of another user", async () => {
+    const why = await demo.evaluate(async () => {
+      const { config, core, Exec } = globalThis.kubernetes;
+      const { status } = await core.createNamespacedServiceAccountToken({ name: "default", namespace: "default", body: { spec: { audiences: [] } } });
+      const other = new config.constructor();
+      other.loadFromClusterAndUser(config.getCurrentCluster(), { name: "default", token: status.token });
+      return await new Exec(other).exec("default", "web", undefined, ["id"], null, null, null, false).then(() => "it runs", (e) => e.message);
+    });
+    assert(/serviceaccount:default:default" cannot/.test(why), why);
+  });
   await check("a reset ends what still runs", async () => {
     const r = await page.evaluate(async () => {
       const { cluster } = globalThis;

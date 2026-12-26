@@ -29,5 +29,6 @@
 **Build and ship**
 
 - [Embedding](Embedding)
+- [Kubernetes client](Kubernetes%20Client)
 - [Building](Building)
 - [Releasing](Releasing)

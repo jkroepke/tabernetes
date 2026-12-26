@@ -246,10 +246,13 @@ that name.
   with the option `frames`, and would be the admin. The official client imports its `fetch`
   from `undici` and its WebSocket from `isomorphic-ws`, and has no option for others in
   `KubeConfig` and `Watch`, so the example (`web/examples/kubernetes-sdk`) replaces these
-  modules in the bundle. gorilla sends a long message of a client in several frames, and
-  kube-apiserver (x/net) takes each for a message with a channel: stdin of more than 33 KB
-  in one message lost its rest, so `writeChannel` splits it. Test:
-  `wasmkernel/test/browser/sdk.cjs`.
+  modules in the bundle. `docs/Kubernetes Client.md` is the guide for it: its snippets
+  ran with Vite 8 (dev server and build), so run them again with a new version of the
+  client. The dev server bundles the client apart from the page, so `useFetch` and
+  `useWebSocket` keep their function in a global. gorilla sends a long message of a
+  client in several frames, and kube-apiserver (x/net) takes each for a message with a
+  channel: stdin of more than 33 KB in one message lost its rest, so `writeChannel`
+  splits it. Test: `wasmkernel/test/browser/sdk.cjs`.
 - **stdout and stderr of `cluster.exec`** (2026-12-26): only for `exec` of the package, not
   for the terminal, which needs one stream. Go says with each write which one it is
   (`holdWriter.stderr`), and `bridge.js` keeps the order of both, so `output` is what the

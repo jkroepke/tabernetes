@@ -6,6 +6,9 @@ the cluster of `@jkroepke/tabernetes`: it creates and deletes ConfigMaps, and an
 informer keeps the list up to date, also when you use `kubectl` in the terminal. A
 second form runs a command in a pod.
 
+[Kubernetes client](https://github.com/jkroepke/tabernetes/wiki/Kubernetes-Client) in the
+wiki explains the setup step by step, for your own page.
+
 ```sh
 npm install
 npm run build # the page, with everything it needs, in dist/
@@ -20,9 +23,10 @@ repository (`mise run npm`), run `TABERNETES=../../../.build/npm npm run build`.
 
 - `main.js`: the page. `cluster.api` has the URL, the `fetch` and the `WebSocket` for
   the client.
-- `build.mjs`: bundles it with esbuild. The client is made for Node.js, so the
-  bundler puts the files of `node/` in the place of some modules. Copy both into your
-  project.
+- `build.mjs`: bundles it with esbuild. `vite.config.js` does the same with Vite.
+- `node/`: the client is made for Node.js, so the bundler puts these files in the place
+  of some modules. `node/bundler.mjs` has the settings for that. Copy the directory into
+  your project.
 - `node/undici.js`: the client sends every request with the `fetch` of the package
   `undici`. This file sends them to the cluster instead.
 - `node/isomorphic-ws.js`: the same for the WebSockets of `Exec`, `Attach` and

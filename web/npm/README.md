@@ -102,10 +102,11 @@ config.loadFromClusterAndUser({ name: "tab", server: cluster.api.server }, { nam
 const { items } = await config.makeApiClient(CoreV1Api).listNamespacedPod({ namespace: "default" });
 ```
 
-The [example](https://github.com/jkroepke/tabernetes/tree/main/web/examples/kubernetes-sdk)
-has the settings for the bundler. The API classes, `Watch`, informers, `Log`, `Exec`,
-`Attach` and `PortForward` work. `Cp` does not, because it copies from and to local
-files.
+[Kubernetes client](https://github.com/jkroepke/tabernetes/wiki/Kubernetes-Client) in
+the wiki has the whole setup, step by step: the files to copy, the settings for Vite and
+esbuild, and how to watch, read logs and exec. The API classes, `Watch`, informers,
+`Log`, `Exec`, `Attach` and `PortForward` work. `Cp` does not, because it copies from
+and to local files.
 
 A request does not wait for the terminal, unlike `kubectl`, `get` and `apply`. To see
 the cluster as another user, send the token of a ServiceAccount as `Authorization`.
