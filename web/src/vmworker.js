@@ -402,13 +402,14 @@ async function start(m) {
   post({ type: "booted", ms: Date.now() - t0 });
 }
 
-// command runs a line of Go: "start <i>", "kill <i> <signal>".
+// command runs a line of Go: "start <i>", "kill <i> <signal>". A container that
+// starts again has the files of its image, and what it wrote is gone.
 async function command(line) {
   await started;
   const [word, i, signal] = line.split(" ");
   await adding.get(+i);
   const c = vm.containers[i];
-  if (word === "start") c?.start();
+  if (word === "start") c?.start({ clean: true });
   else if (word === "kill") c?.kill(Number(signal));
 }
 

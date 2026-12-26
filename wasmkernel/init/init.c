@@ -1160,7 +1160,7 @@ static int term_log_new(ctr_t *c, int i) {
   if (!c->termination_log || !*c->termination_log || test_config) return 0;
   char path[64];
   term_log_path(i, path, sizeof(path));
-  if (!c->prepared) {
+  if (!c->nmounts || strcmp(c->mounts[c->nmounts - 1].src, path)) {
     mkdir_p("/.tabernetes/t");
     c->mounts = xrealloc(c->mounts, (c->nmounts + 1) * sizeof(mount_t));
     c->mounts[c->nmounts++] = (mount_t){.src = xstrdup(path), .dst = c->termination_log};
@@ -1897,12 +1897,30 @@ static int update_volume(const char *from, const char *volume) {
 
 static int set_memory(int64_t bytes);
 
+// ctr_renew gives a container that exited a new root: the files of its image,
+// without what it wrote. The root of the pod itself stays, also when it was the
+// one of the container: the volumes are in it.
+static void ctr_renew(int i, const char *options, const char *root) {
+  ctr_t *c = ctrs[i];
+  if (c->started && !c->exited) return;
+  if (!is_root(c)) {
+    while (umount2(c->root, MNT_DETACH) == 0) {} // its bind mount and the file system
+  }
+  if (mount_host(root, options) < 0) {
+    report("fail %s", err_msg);
+    return;
+  }
+  if (is_root(c)) c->root = xstrdup(root);
+  c->prepared = 0;
+}
+
 // command runs a line of the page: "start <i>", "kill <i> <signal>", "add <i>
 // <path>" (kubectl debug: a container in a file), "mount <options> <path>"
 // (the image of that container), "update <i> <path> <volume>" (new files for a
 // ConfigMap), "sync" (the page writes the persistent volumes back: tabfs hands
 // the tree of a volume to the host at a sync), "memory <bytes>" (the limit of
-// the RAM: the kernel takes pages up to it when it needs them).
+// the RAM: the kernel takes pages up to it when it needs them), "renew <i>
+// <options> <path>" (a container that starts again, with the files of its image).
 static void command(char *line) {
   int i, sig;
   long long memory;
@@ -1915,6 +1933,8 @@ static void command(char *line) {
     else report("memory %lld", memory);
   } else if (sscanf(line, "start %d", &i) == 1) {
     ctr_start(i);
+  } else if (sscanf(line, "renew %d %127s %511s", &i, options, path) == 3) {
+    if (i >= 0 && i < nctrs) ctr_renew(i, options, path);
   } else if (sscanf(line, "kill %d %d", &i, &sig) == 2) {
     if (i >= 0 && i < nctrs) ctr_kill(ctrs[i], sig);
   } else if (sscanf(line, "mount %127s %511s", options, path) == 2) {

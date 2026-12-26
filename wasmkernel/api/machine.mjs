@@ -117,6 +117,8 @@ class Container {
     this.index = index;
     this.options = options;
     this.root = "/";
+    this.layers = 0; // the number of the mount with its image, without the other files of mount 0
+    this.ran = false;
     this.error = "";
     /** @type {{message: string, code: number, started: boolean} | null} */
     this.waiting = null;
@@ -145,10 +147,15 @@ class Container {
    * Starts the container, or starts it again after it exited; its files stay. With onOutput, what
    * happens comes to the callbacks and this returns nothing. Without, it resolves with the main
    * process (session.mjs), whose output waits for the reader.
+   * @param {object} [o]
+   * @param {boolean} [o.clean] with onOutput: again with the files of its image, as Kubernetes does
+   *   it. Only the volumes keep what it wrote.
    */
-  start() {
+  start({ clean = false } = {}) {
     const m = this.machine;
     if (!this.streams) {
+      if (clean && this.ran) m.renew(this);
+      this.ran = true;
       m.start(this);
       return undefined;
     }
@@ -343,7 +350,8 @@ export class Machine {
       for (const c of containers) {
         c.root = `/${CONTAINERS}/${c.index}`;
         files.set(c.root.slice(1), dir(0o755));
-        conf.fs.push({ path: c.root, options: `index=${mounts.length}` });
+        c.layers = mounts.length;
+        conf.fs.push({ path: c.root, options: `index=${c.layers}` });
         mounts.push(this.#layers(c));
       }
       for (const d of ["dev", "proc", "sys", "tmp"]) files.set(d, dir(d === "tmp" ? 0o1777 : 0o755));
@@ -428,12 +436,18 @@ export class Machine {
 
   // A container that comes when the machine runs: two more mounts, its root and its JSON for init.
   #add(c) {
-    const at = this.mounts.length;
+    const at = c.layers = this.mounts.length;
     c.root = `/${CONTAINERS}/${c.index}`;
     this.mounts.push(this.#layers(c), [filesIndex(new Map([["ctr.json", file(JSON.stringify(c.config()))]]))]);
     this.command(`mount index=${at} ${c.root}`);
     this.command(`mount index=${at + 1} /${ADD}/${c.index}`);
     this.command(`add ${c.index} /${ADD}/${c.index}/ctr.json`);
+  }
+
+  // A new root for a container that exited: one more mount of its layers.
+  renew(c) {
+    c.layers ||= this.mounts.push(this.#layers(c)) - 1;
+    this.command(`renew ${c.index} index=${c.layers} /${CONTAINERS}/${c.index}`);
   }
 
   /**

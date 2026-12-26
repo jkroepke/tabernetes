@@ -188,7 +188,9 @@ lines of the other containers, or why a container did not start (`StartError`,
 exit code 128).
 The exit code goes through the restart policy (`Completed`, `Error`,
 `CrashLoopBackOff`). As on a node, the first restart comes at once, the next
-ones after 10 seconds, 20 seconds and so on. A container can have a `restartPolicy` and
+ones after 10 seconds, 20 seconds and so on. The next run has the files of the
+image again: what the container wrote is gone, except in its volumes (init
+mounts the image once more). A container can have a `restartPolicy` and
 `restartPolicyRules` of its own, and with the action `RestartAllContainers` the
 whole pod starts again in its VM, from the first init container on. It keeps its
 address and its volumes.

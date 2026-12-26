@@ -1131,7 +1131,22 @@ check("exit codes and restarts", async () => {
   await until("kubectl get pod crash -o jsonpath='{.status.containerStatuses[0].restartCount}'", (r) => Number(r.out) >= 2, 90000);
   await ok("kubectl run nocmd --image=busybox --restart=Never -- /no/such/program");
   await until("kubectl get pod nocmd -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode} {.status.containerStatuses[0].state.terminated.message}{.status.containerStatuses[0].state.waiting.message}'", (r) => /no such file/i.test(r.out), 60000);
-  await gone("once", "crash", "nocmd");
+  // the next run has the files of the image, and the ones that are in a volume
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: clean}
+spec:
+  containers:
+  - name: a
+    image: busybox
+    command: [sh, -c, "ls /mine /data/mine; [ -e /data/mine ] && exec sleep 3600; touch /mine /data/mine; exit 1"]
+    volumeMounts: [{name: data, mountPath: /data}]
+  volumes: [{name: data, emptyDir: {}}]
+`);
+  const files = (await until("kubectl logs clean", (r) => r.out.includes("\n/data/mine\n") || r.out.startsWith("/data/mine"), 60000));
+  assert(/\/mine: No such file/.test(files), `the files of the next run: ${files}`);
+  await gone("once", "crash", "nocmd", "clean");
 });
 
 check("an uncaught error in the worker of a pod", async () => {

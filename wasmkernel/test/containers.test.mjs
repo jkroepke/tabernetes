@@ -89,6 +89,14 @@ async function start(t, cs, conf = {}, { files = {}, before, memory = 128 << 20,
     for (const l of [`mount index=${at} ${dir(i)}`, `mount index=${at + 1} /.tabernetes/add/${i}`, `add ${i} /.tabernetes/add/${i}/ctr.json`, `start ${i}`]) pod.line.send(l);
     return pod.wait(`start of ${i}`, (l) => l === `started ${i}` || l.startsWith(`error ${i} `));
   };
+  // starts container i again with the files of its image, as renew of ../api/machine.mjs does it
+  const roots = cs.map((_, i) => cs.length === 1 ? 0 : i + 1);
+  pod.renew = async (i) => {
+    roots[i] ||= mounts.push(tabfsRoot(image).mounts[0]) - 1;
+    pod.control.length = 0;
+    for (const l of [`renew ${i} index=${roots[i]} ${dir(i)}`, `start ${i}`]) pod.line.send(l);
+    return pod.wait(`new start of ${i}`, (l) => l === `started ${i}` || l.startsWith(`error ${i} `));
+  };
   // new files for a volume, as updateVolume of ../api/machine.mjs sends them: a string is a file, {to} a link
   pod.update = async (volume, files) => {
     const at = mounts.length, entry = (f) => f === null ? { mode: modes.S_IFDIR | 0o755 }
@@ -244,6 +252,23 @@ test("the termination log comes with the exit, one for each container and run", 
   assert.equal(await message(0), "");
   assert.ok(pod.control.includes("exit 0 4"), pod.control.join("|"));
   assert.equal((await exec(pod, 2, "sh", "-c", `echo x > ${terminationLog}; cat ${terminationLog}`)).out, "x\n");
+});
+
+test("a container that starts again has the files of its image", { skip, timeout: 60000 }, async (t) => {
+  const c = { args: SLEEP, mounts: [{ src: "/.tabernetes/v/data", dst: "/data" }], terminationLog: "/dev/termination-log" };
+  for (const cs of [[c], [{ args: SLEEP }, c, { args: SLEEP, mounts: c.mounts }]]) {
+    const i = cs.indexOf(c), pod = await start(t, cs, { tmpfs: [{ path: "/.tabernetes/v/data", options: "" }] });
+    const sh = async (cmd, n = i) => (await exec(pod, n, "sh", "-c", cmd)).out;
+    for (let run = 0; run < 3; run++) {
+      assert.equal(await sh(`ls /mine /etc/passwd /data/${run} 2>/dev/null; echo ${run} > /mine; echo x > /etc/passwd; echo bye > /dev/termination-log; touch /data/${run + 1}`), run ? `/data/${run}\n/etc/passwd\n` : "/etc/passwd\n");
+      if (cs.length > 1) assert.equal(await sh(`ls /data/${run + 1}`, 2), `/data/${run + 1}\n`);
+      pod.line.send(`kill ${i} 9`);
+      await pod.wait("exit", (l) => l.startsWith(`exit ${i} 137 `));
+      assert.equal(await pod.renew(i), `started ${i}`);
+      assert.match(await sh("cat /etc/passwd"), /^root:/);
+      assert.equal(await sh("cat /dev/termination-log"), "");
+    }
+  }
 });
 
 test("sysctls", { skip, timeout: 60000 }, async (t) => {
