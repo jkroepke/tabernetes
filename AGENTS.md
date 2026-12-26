@@ -136,8 +136,9 @@ that name.
 - **`proxy <address>`** (`proxy.go`, `web/src/proxy.js`, `web/proxy-sw.js`,
   2026-12-25): the target is part of the path
   (`/tabernetes-proxy/<terminal>/[https:][<host>:]<port>/...`), so one service
-  worker serves all of them. The host of an Ingress goes to the address in its
-  status, which is what DNS does elsewhere. Go keeps the cookies: a browser
+  worker serves all of them. The host of an Ingress or an HTTPRoute goes to
+  the address in the status of the Ingress or the Gateway, which is what DNS
+  does elsewhere. Go keeps the cookies: a browser
   ignores `Set-Cookie` in the response of a service worker. Not every
   application works below a path: one that compares the origin or builds URLs
   from `location.host` does not.
@@ -196,6 +197,15 @@ that name.
   request that runs while the kernel boots and the image comes; the informer
   answers it once the cluster network runs. Still without effect: seccomp,
   AppArmor, SELinux, `imagePullSecrets`, hostPath.
+- **What a container finds in its mounts** (`nodeFiles`, `nestedDirs` in
+  `podconfig.go`, 2026-12-25): `/etc/hosts`, `/etc/hostname` and
+  `/etc/resolv.conf` are bind mounts that the containers of a pod share, from
+  a volume `.node` with paths that end as on a node
+  (`.../pods/<uid>/etc-hosts`, `.../sandboxes/<64 hex digits>/hostname`).
+  Agents read the ID of their sandbox from `/proc/self/mountinfo`, and some
+  never connect without it. Mounts are sorted by depth like in containerd, and
+  a read-only volume gets the directories for the volumes below it up front, as
+  the kubelet does.
 - **A PID namespace per container** (2026-12-25): init unshares it before the
   fork of the entrypoint and goes back to its own, and the entrypoint makes a
   mount namespace with its root as `/` and a new `/proc`. exec joins both

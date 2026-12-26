@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
 )
 
 func TestReads(t *testing.T) {
@@ -61,5 +64,50 @@ func TestToken(t *testing.T) {
 	tp.tokens["key"], fail = podToken{"b", time.Now()}, errors.New("no")
 	if got := get(time.Hour) + get(time.Hour); got != "bb" || calls != 3 {
 		t.Errorf("an old token and an error: %s after %d calls", got, calls)
+	}
+}
+
+func TestNestedDirs(t *testing.T) {
+	mounts := func(l ...string) (out []corev1.VolumeMount) {
+		for i := 0; i < len(l); i += 2 {
+			out = append(out, corev1.VolumeMount{Name: l[i], MountPath: l[i+1]})
+		}
+		return out
+	}
+	spec := &corev1.PodSpec{Containers: []corev1.Container{
+		{VolumeMounts: mounts("token", "/run/s/token", "tls", "/run/s/", "deep", "/run/s/token/deep", "other", "/run/s2")},
+		{VolumeMounts: mounts("tls", "/tls", "deep", "/tls/token/deep", "tls", "/tls/again")},
+	}}
+	for name, want := range map[string][]string{"tls": {"token", "again", "token/deep"}, "token": {"deep"}, "deep": nil, "other": nil} {
+		if got := nestedDirs(spec, name); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	var order []string
+	for _, m := range orderedMounts(spec.Containers[0].VolumeMounts) {
+		order = append(order, m.Name)
+	}
+	if want := []string{"tls", "other", "token", "deep"}; !slices.Equal(order, want) {
+		t.Errorf("order %q, want %q", order, want)
+	}
+}
+
+func TestNodeFiles(t *testing.T) {
+	c := secured(nil, &corev1.SecurityContext{ReadOnlyRootFilesystem: ptr.To(true)})
+	c.tp.n, c.tp.uid = &tabNode{}, "u"
+	c.spec.VolumeMounts = []corev1.VolumeMount{{Name: "conf", MountPath: "/etc/resolv.conf", SubPath: "resolv.conf"}}
+	c.tp.pod.Spec.Volumes = []corev1.Volume{{Name: "conf", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	var got []string
+	for _, m := range c.tp.vmMounts(c, nil) {
+		m := m.(map[string]any)
+		got = append(got, fmt.Sprintln(m["src"], m["dst"], m["ro"]))
+	}
+	want := []string{
+		"/.tabernetes/v/conf/resolv.conf /etc/resolv.conf false\n",
+		"/.tabernetes/v/.node/pods/u/etc-hosts /etc/hosts false\n",
+		"/.tabernetes/v/.node/sandboxes/" + containerID("u", "", 0) + "/hostname /etc/hostname true\n",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
 	}
 }

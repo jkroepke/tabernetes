@@ -913,6 +913,20 @@ func dialWasm(ctx context.Context, network, addr string) (net.Conn, error) {
 	return dialLocal(ctx, network, addr)
 }
 
+// viaFetch sends the requests that leave the Wasm: fetch() of the browser. It
+// only says "Failed to fetch" when a server does not allow other pages to read
+// from it, so viaFetch adds what to do. main gives it to http.DefaultClient,
+// which kubectl uses for apply -f https://...
+type viaFetch struct{}
+
+func (viaFetch) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err != nil && r.Context().Err() == nil && !inWasm(r.URL.Hostname()) {
+		err = fmt.Errorf("%w (%s must allow CORS requests; if it does not, download the file and drop it on the terminal)", err, r.URL.Host)
+	}
+	return resp, err
+}
+
 // dialLocal dials in the in-process network of the wasm. It has no resolver,
 // so localhost becomes 127.0.0.1.
 func dialLocal(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -932,12 +946,8 @@ func download(ctx context.Context, hc interp.HandlerContext, u, name string, qui
 		client = wasmClient
 	}
 	resp, err := client.Do(req)
-	if err != nil && client != http.DefaultClient {
-		return fail(hc, 4, "wget: %s: %v", u, err)
-	}
 	if err != nil {
-		// fetch() reports a CORS block as a plain network error.
-		return fail(hc, 4, "wget: %s: %v (the server must allow CORS requests)", u, err)
+		return fail(hc, 4, "wget: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {

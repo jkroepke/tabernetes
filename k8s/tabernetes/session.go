@@ -175,7 +175,7 @@ func (s *session) api() js.Value {
 	}
 	api.Set("name", s.name)
 	api.Set("ip", s.ip)
-	// shell(src, write: (s) => void, builtins: {[name]: (args, {write, stdin}) => Promise}): Promise<number>
+	// shell(src, write: (s) => void, builtins: {[name]: (args, {write, stdin, dir}) => Promise}): Promise<number>
 	set("shell", func(a []js.Value) any {
 		src, out, builtins := a[0].String(), a[1], js.Undefined()
 		if len(a) > 2 {

@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"net"
 	"os"
@@ -619,11 +619,10 @@ func (tp *tabPod) setRunning(c *tabCtr, imageID, runtime string) {
 	tp.update()
 }
 
-// containerID is unique per run of a container, as with containerd.
+// containerID is unique per run of a container, 64 hex digits as with
+// containerd.
 func containerID(uid types.UID, name string, run int) string {
-	h := fnv.New32a()
-	h.Write([]byte(name))
-	return fmt.Sprintf("%.32s%08x%04x", strings.ReplaceAll(string(uid), "-", ""), h.Sum32(), run)
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendln(nil, uid, name, run)))
 }
 
 // update writes the status of the pod.

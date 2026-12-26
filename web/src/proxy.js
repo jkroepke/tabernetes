@@ -1,8 +1,9 @@
 // proxy <port> opens what listens on localhost:<port> of the in-browser
 // cluster (kubectl port-forward) in a new tab, proxy <url> an address of the
-// cluster: a load balancer, a NodePort, the host of an Ingress. A service worker
-// (web/proxy-sw.js, served as /tabernetes-proxy/sw.js) catches the requests of that tab and posts them
-// here; Go runs them against its in-process network.
+// cluster: a load balancer, a NodePort, the host of an Ingress or HTTPRoute. A
+// service worker (web/proxy-sw.js, served as /tabernetes-proxy/sw.js) catches the
+// requests of that tab and posts them here; Go runs them against its in-process
+// network.
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
 
@@ -141,7 +142,7 @@ export function proxyBuiltins({ worker = "/tabernetes-proxy/sw.js", scope = "/ta
         term.writeln(`  ${B("proxy 8080")}`);
         term.writeln(`  ${B("proxy 10.0.2.1")}               the EXTERNAL-IP of a Service (type LoadBalancer)`);
         term.writeln(`  ${B("proxy 10.0.1.1:30080")}         a NodePort`);
-        term.writeln(`  ${B("proxy http://web.example.com")} the host of an Ingress`);
+        term.writeln(`  ${B("proxy http://web.example.com")} the host of an Ingress or HTTPRoute`);
         return 2;
       }
       if (!sw) {

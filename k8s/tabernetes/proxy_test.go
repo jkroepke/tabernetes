@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 
 	networkingv1 "k8s.io/api/networking/v1"
@@ -34,6 +35,36 @@ func TestIngressFor(t *testing.T) {
 		got := ""
 		if i := ingressFor(l, host); i != nil {
 			got = i.Name
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", host, got, want)
+		}
+	}
+}
+
+func TestGatewayFor(t *testing.T) {
+	var routes []httpRoute
+	var gateways []gateway
+	for in, out := range map[string]any{
+		`[{"metadata": {"name": "web", "namespace": "a"}, "spec": {"parentRefs": [{"name": "one"}], "hostnames": ["web.example.com"]}},
+		  {"metadata": {"name": "any", "namespace": "a"}, "spec": {"parentRefs": [{"name": "two", "namespace": "b"}], "hostnames": ["*.example.com"]}},
+		  {"metadata": {"name": "sub", "namespace": "a"}, "spec": {"parentRefs": [{"name": "one"}], "hostnames": ["*.sub.example.com"]}},
+		  {"metadata": {"name": "listener", "namespace": "b"}, "spec": {"parentRefs": [{"kind": "Service", "name": "one"}, {"kind": "Gateway", "name": "two"}]}},
+		  {"metadata": {"name": "gone", "namespace": "a"}, "spec": {"parentRefs": [{"name": "gone"}], "hostnames": ["gone.test"]}}]`: &routes,
+		`[{"metadata": {"name": "one", "namespace": "a"}, "spec": {"listeners": [{"name": "http"}]}},
+		  {"metadata": {"name": "two", "namespace": "b"}, "spec": {"listeners": [{"name": "http"}, {"name": "shop", "hostname": "shop.test"}]}}]`: &gateways,
+	} {
+		if err := json.Unmarshal([]byte(in), out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for host, want := range map[string]string{
+		"web.example.com": "one", "other.example.com": "two", "a.b.example.com": "two", "x.sub.example.com": "one",
+		"example.com": "", "shop.test": "two", "gone.test": "", "one.test": "",
+	} {
+		got := ""
+		if g := gatewayFor(routes, gateways, host); g != nil {
+			got = g.Metadata.Name
 		}
 		if got != want {
 			t.Errorf("%s: %q, want %q", host, got, want)

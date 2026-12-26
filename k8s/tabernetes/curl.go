@@ -335,7 +335,7 @@ func (o *curlOptions) client(hc interp.HandlerContext, u *url.URL) (*http.Client
 		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
 	}
 	if o.resolve[u.Hostname()+":"+port] == "" && !inWasm(u.Hostname()) {
-		return &http.Client{Transport: http.DefaultTransport}, nil
+		return &http.Client{Transport: viaFetch{}}, nil
 	}
 	conf := &tls.Config{InsecureSkipVerify: o.insecure} // #nosec G402
 	if o.cacert != "" {
@@ -424,8 +424,7 @@ func curlError(ctx context.Context, u *url.URL, err error, d time.Duration) (int
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return 52, errors.New("Empty reply from server")
 	case !inWasm(u.Hostname()):
-		// fetch() reports a CORS block as a plain network error
-		return 7, fmt.Errorf("Failed to connect to %s: %v (the server must allow CORS requests)", u.Hostname(), err)
+		return 7, fmt.Errorf("Failed to connect to %s: %v", u.Hostname(), err)
 	}
 	return 7, fmt.Errorf("Failed to connect to %s after %d ms: %v", u.Host, d.Milliseconds(), err)
 }

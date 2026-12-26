@@ -196,6 +196,39 @@ spec: {rules: [{host: front.example.com, http: {paths: [{path: /, pathType: Pref
   await ok("kubectl delete pod front visitor --now");
 });
 
+check("files: dropped on the terminal, download", async () => {
+  const drop = (...file) => tab.page.evaluate(([n, t]) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([t], n));
+    for (const type of ["dragover", "drop"]) document.querySelector(".xterm").dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
+  }, file);
+  // the name goes into the command line that somebody has begun
+  await tab.type("kubectl apply -f");
+  await drop("my map.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: dropped}\ndata: {key: value}\n");
+  await tab.shows((text) => text.endsWith("kubectl apply -f 'my map.yaml'"));
+  await tab.type("\r");
+  await until("kubectl get cm dropped -o jsonpath='{.data.key}'", (r) => r.out === "value", 10000);
+  // while a command runs, the file is there and the terminal says so afterwards
+  await tab.type("cd /tmp; sleep 1\r");
+  await drop("later.txt", "later\n");
+  await tab.shows((text) => /later\.txt {2}6 B, in/.test(text));
+  // download: what the link would save
+  await tab.page.evaluate(() => {
+    globalThis.saved = [];
+    const { click } = HTMLAnchorElement.prototype;
+    HTMLAnchorElement.prototype.click = async function () {
+      globalThis.saved.push(`${this.download}: ${await (await fetch(this.href)).text()}`);
+      HTMLAnchorElement.prototype.click = click;
+    };
+  });
+  await tab.type("cd; kubectl get cm dropped -o jsonpath='{.data.key}' > v.txt; download v.txt\r");
+  const end = Date.now() + 10000;
+  let saved;
+  do { saved = await tab.page.evaluate(() => globalThis.saved.join()); } while (!saved && Date.now() < end);
+  assert(saved === "v.txt: value", `download: ${saved}`);
+  await ok("kubectl delete cm dropped; rm 'my map.yaml' v.txt; ls");
+});
+
 check("UDP: pod to pod, Services, another tab, NetworkPolicy", async () => {
   // a second tab is a second node
   const tabNodes = async (n) => (await until("kubectl get nodes -o jsonpath='{.items[*].metadata.name}'", (r) => r.out.trim().split(" ").length === n, 60000)).trim().split(" ");
@@ -385,6 +418,11 @@ spec:
   for (const c of ["b", "c", "d"]) caps.push((await ok(`kubectl exec secure -c ${c} -- grep -E 'Cap(Bnd|Eff)' /proc/1/status`)).match(/[0-9a-f]{16}/g).join(" "));
   // effective and bounding set; c and d are not root
   assert(caps.join() === "0000000000000400 0000000000000400,0000000000000000 000001ffffffffff,0000000000000000 00000000a80425fb", caps.join());
+  // the containers share these files, and find the sandbox and the pod in their mounts
+  await ok("kubectl exec secure -c b -- sh -c 'echo \"# mine\" >> /etc/hosts'");
+  const node = await ok("kubectl exec secure -c a -- sh -c 'cat /etc/hostname; tail -n 1 /etc/hosts; grep -cE \"/sandboxes/[0-9a-f]{64}/(hostname /etc/hostname|resolv.conf /etc/resolv.conf) ro\" /proc/self/mountinfo; grep /etc/hosts /proc/self/mountinfo'");
+  const uid = await ok("kubectl get pod secure -o jsonpath='{.metadata.uid}'");
+  assert(node.startsWith("secure\n# mine\n2\n") && node.includes(`/pods/${uid.trim()}/etc-hosts /etc/hosts rw`), node);
   await gone("secure");
 });
 
@@ -550,12 +588,14 @@ spec:
     command: [sleep, "3600"]
     env: [{name: GREETING, valueFrom: {configMapKeyRef: {name: live, key: greeting}}}]
     volumeMounts:
+    - {name: deep, mountPath: /conf/deep/er}
     - {name: conf, mountPath: /conf}
     - {name: conf, mountPath: /fixed, subPath: greeting}
     - {name: all, mountPath: /all}
     - {name: later, mountPath: /later}
   volumes:
   - {name: conf, configMap: {name: live}}
+  - {name: deep, emptyDir: {}}
   - {name: later, configMap: {name: later, optional: true}}
   - name: all
     projected:
@@ -564,14 +604,14 @@ spec:
       - {downwardAPI: {items: [{path: labels, fieldRef: {fieldPath: metadata.labels}}]}}
 `);
   await phase("live");
-  const files = "kubectl exec live -- sh -c 'cd /conf; echo $GREETING $(ls) $(cat greeting /fixed /all/password /all/labels) $(ls /later)'";
+  const files = "kubectl exec live -- sh -c 'cd /conf; echo hi > deep/er/file; echo $GREETING $(ls) $(cat greeting /fixed /all/password /all/labels) $(ls /later)'";
   const first = await ok(files);
-  assert(first.trim() === 'one greeting old.conf oneoneonetier="one"', first);
+  assert(first.trim() === 'one deep greeting old.conf oneoneonetier="one"', first);
   await ok(`kubectl patch configmap live -p '{"data":{"greeting":"two","new.conf":"y","old.conf":null}}'`);
   await ok(`kubectl patch secret live -p '{"stringData":{"password":"two"}}'`);
   await ok("kubectl label pod live tier=two --overwrite");
   await ok("kubectl create configmap later --from-literal=key=1");
-  await until(files, (r) => r.out.trim() === 'one greeting new.conf twoonetwotier="two" key', 20000);
+  await until(files, (r) => r.out.trim() === 'one deep greeting new.conf twoonetwotier="two" key', 20000);
   const failed = (await sh("kubectl get events --field-selector reason=FailedMount,involvedObject.name=live")).out;
   assert(failed.includes("No resources"), failed);
   // the pod keeps its files when the ConfigMap goes
@@ -579,7 +619,7 @@ spec:
   const event = await until("kubectl get events --field-selector reason=FailedMount,involvedObject.name=live -o jsonpath='{.items[*].message}'", (r) => r.out.includes("live"), 20000);
   assert(event.trim() === 'MountVolume.SetUp failed for volume "conf" : configmap "live" not found', event);
   const kept = await ok(files);
-  assert(kept.includes("greeting new.conf two"), kept);
+  assert(kept.includes("deep greeting new.conf two"), kept);
   await gone("live");
   await sh("kubectl delete configmap later; kubectl delete secret live");
 });

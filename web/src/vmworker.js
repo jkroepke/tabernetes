@@ -151,7 +151,7 @@ let started = null; // resolves once the containers are there
 const conns = new Map();
 let podSettled = () => {};
 
-const hostsFile = (m) => m.hosts || `# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n${m.ip ? `${m.ip}\t${m.hostname || ""}\n` : ""}`;
+const hostsFile = (m) => `# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n${m.ip ? `${m.ip}\t${m.hostname || ""}\n` : ""}`;
 
 // The volumes of the pod for the machine. Files of a ConfigMap, Secret,
 // downward API or projected volume are laid out like the atomic writer of the
@@ -166,9 +166,16 @@ function volumeSpecs(volumes) {
     if (v.pv) { specs[name] = { store: volumeStore, name: v.pv, group: v.fsGroup }; continue; }
     const spec = specs[name] = { group: v.fsGroup };
     if (v.medium === "Memory") Object.assign(spec, { tmpfs: true, size: v.sizeLimit });
-    if (v.files) spec.files = atomicFiles(v);
+    if (v.files) spec.files = { ...nestedDirs(v), ...atomicFiles(v) };
   }
   return specs;
+}
+
+// The directories where a container mounts another volume below this one. A new
+// ..<stamp> (the message "update") leaves them alone.
+function nestedDirs({ files, dirs = [], fsGroup: gid }) {
+  const top = (p) => p.split("/")[0];
+  return Object.fromEntries(dirs.filter((d) => !files.some((f) => top(f.path) === top(d))).map((d) => [d, { directory: true, gid }]));
 }
 
 function atomicFiles({ files, fsGroup: gid }) {
@@ -303,10 +310,12 @@ async function start(m) {
   const v = await booted;
   if (m.node) nodeNetwork(v.network, m, imgs[0]);
   else clusterNetwork(v.network, m);
-  const files = { "etc/hosts": hostsFile(m) };
+  const files = {}, volumes = volumeSpecs(cfg.volumes);
+  if (m.nodeFiles) volumes[".node"] = { files: m.nodeFiles }; // nodeVolume in podconfig.go
+  else files["etc/hosts"] = hostsFile(m);
   if (m.resolvConf) files["etc/resolv.conf"] = m.resolvConf;
   v.configure({
-    hostname: m.hostname, ip: m.ip, gateway: m.gateway, sharePID: m.sharePID, sysctls: m.sysctls, files, volumes: volumeSpecs(cfg.volumes),
+    hostname: m.hostname, ip: m.ip, gateway: m.gateway, sharePID: m.sharePID, sysctls: m.sysctls, files, volumes,
     // the size of the root file system for df
     storage: m.ephemeralStorage || (await imageFSCapacity()),
   });

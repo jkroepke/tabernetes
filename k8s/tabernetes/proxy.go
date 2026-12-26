@@ -2,20 +2,25 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall/js"
 	"time"
 
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 // proxyClient sends the requests of the proxy command (web/src/proxy.js) to
@@ -41,7 +46,7 @@ func proxyCookies() http.CookieJar {
 }
 
 // dialProxy connects to localhost, an address of the cluster or the host of an
-// Ingress.
+// Ingress or an HTTPRoute.
 func dialProxy(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -51,16 +56,16 @@ func dialProxy(ctx context.Context, network, addr string) (net.Conn, error) {
 		if net.ParseIP(host) != nil {
 			return nil, fmt.Errorf("%s is not an address of the cluster", host)
 		}
-		if host, err = ingressAddress(ctx, host); err != nil {
+		if host, err = hostAddress(ctx, host); err != nil {
 			return nil, err
 		}
 	}
 	return dialWasm(ctx, network, net.JoinHostPort(host, port))
 }
 
-// ingressAddress returns the address of the Ingress for host. That is what a
-// DNS entry does outside of the browser.
-func ingressAddress(ctx context.Context, host string) (string, error) {
+// hostAddress returns the address of the Ingress or of the Gateway for host.
+// That is what a DNS entry does outside of the browser.
+func hostAddress(ctx context.Context, host string) (string, error) {
 	_, cs, err := podNetClient()
 	if err != nil {
 		return "", err
@@ -71,7 +76,7 @@ func ingressAddress(ctx context.Context, host string) (string, error) {
 	}
 	ing := ingressFor(l.Items, host)
 	if ing == nil {
-		return "", fmt.Errorf("no Ingress has the host %s", host)
+		return gatewayAddress(ctx, cs, host)
 	}
 	for _, in := range ing.Status.LoadBalancer.Ingress {
 		if in.IP != "" {
@@ -98,6 +103,105 @@ func ingressFor(l []networkingv1.Ingress, host string) *networkingv1.Ingress {
 		}
 	}
 	return nil
+}
+
+// httpRoute and gateway are what gatewayAddress reads of the Gateway API. Its
+// types are not in Kubernetes, the cluster has them once somebody installs the
+// CRDs.
+type httpRoute struct {
+	Metadata metav1.ObjectMeta `json:"metadata"`
+	Spec     struct {
+		ParentRefs []struct {
+			Kind      string `json:"kind"`
+			Namespace string `json:"namespace"`
+			Name      string `json:"name"`
+		} `json:"parentRefs"`
+		Hostnames []string `json:"hostnames"`
+	} `json:"spec"`
+}
+
+type gateway struct {
+	Metadata metav1.ObjectMeta `json:"metadata"`
+	Spec     struct {
+		Listeners []struct {
+			Hostname string `json:"hostname"`
+		} `json:"listeners"`
+	} `json:"spec"`
+	Status struct {
+		Addresses []struct {
+			Value string `json:"value"`
+		} `json:"addresses"`
+	} `json:"status"`
+}
+
+// gatewayAddress returns the address of the Gateway with an HTTPRoute for host.
+func gatewayAddress(ctx context.Context, cs *kubernetes.Clientset, host string) (string, error) {
+	var routes struct {
+		Items []httpRoute `json:"items"`
+	}
+	var gateways struct {
+		Items []gateway `json:"items"`
+	}
+	for resource, into := range map[string]any{"httproutes": &routes, "gateways": &gateways} {
+		b, err := cs.CoreV1().RESTClient().Get().AbsPath("/apis/gateway.networking.k8s.io/v1", resource).DoRaw(ctx)
+		if apierrors.IsNotFound(err) {
+			continue // no CRDs
+		}
+		if err == nil {
+			err = json.Unmarshal(b, into)
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	gw := gatewayFor(routes.Items, gateways.Items, host)
+	if gw == nil {
+		return "", fmt.Errorf("no Ingress or HTTPRoute has the host %s", host)
+	}
+	for _, a := range gw.Status.Addresses {
+		if net.ParseIP(a.Value) != nil {
+			return a.Value, nil
+		}
+	}
+	return "", fmt.Errorf("the Gateway %s/%s has no address (its controller gives it one)", gw.Metadata.Namespace, gw.Metadata.Name)
+}
+
+// gatewayFor returns the Gateway of the HTTPRoute with the most specific
+// hostname for host. A route without hostnames has the ones of its Gateway,
+// and a wildcard stands for one or more labels, unlike in an Ingress.
+func gatewayFor(routes []httpRoute, gateways []gateway, host string) *gateway {
+	var found *gateway
+	best := 0
+	for _, r := range routes {
+		for _, ref := range r.Spec.ParentRefs {
+			if ref.Kind != "" && ref.Kind != "Gateway" {
+				continue
+			}
+			ns := cmp.Or(ref.Namespace, r.Metadata.Namespace)
+			i := slices.IndexFunc(gateways, func(g gateway) bool { return g.Metadata.Namespace == ns && g.Metadata.Name == ref.Name })
+			if i < 0 {
+				continue
+			}
+			names := r.Spec.Hostnames
+			if len(names) == 0 {
+				for _, l := range gateways[i].Spec.Listeners {
+					names = append(names, l.Hostname)
+				}
+			}
+			for _, name := range names {
+				specific := 0
+				if name == host {
+					specific = len(name) + 1 // before *.<the same length>
+				} else if domain, ok := strings.CutPrefix(name, "*"); ok && strings.HasSuffix(host, domain) {
+					specific = len(name)
+				}
+				if specific > best {
+					found, best = &gateways[i], specific
+				}
+			}
+		}
+	}
+	return found
 }
 
 // proxyURL returns the URL of a target of web/src/proxy.js: a port of

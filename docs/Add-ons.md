@@ -7,6 +7,7 @@ These have been tried with their official manifests, unchanged:
 | Add-on | What was tried | Images from |
 | --- | --- | --- |
 | [Traefik](https://github.com/traefik/traefik) 3.8 | Ingress and Gateway API with HTTP | Docker Hub |
+| [Envoy Gateway](https://github.com/envoyproxy/gateway) 1.10 | Gateway API with HTTP | Docker Hub |
 | [cert-manager](https://github.com/cert-manager/cert-manager) 1.22 | Certificate of a self-signed ClusterIssuer | `quay.io` |
 | [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.31 | PostgreSQL cluster with one instance on a PersistentVolumeClaim | `ghcr.io` |
 | [Prometheus operator](https://github.com/prometheus-operator/prometheus-operator) 0.96 | Prometheus with a PodMonitor and a ServiceMonitor | `quay.io` |
@@ -29,8 +30,12 @@ the server must allow other pages to read the file (CORS).
 `raw.githubusercontent.com` does. The files of a GitHub release
 (`github.com/.../releases/download/...`) and `kubernetes.io` do not. Many
 projects have the same manifest in their repository. If not, as with
-cert-manager, put a copy where CORS is allowed: a
-[gist](https://gist.github.com) is enough, with the link of its button "Raw".
+cert-manager and Envoy Gateway, download the file and
+[drop it on the terminal](Terminal#files-of-your-computer):
+
+```sh
+kubectl apply -f cert-manager.yaml
+```
 
 ## An Ingress controller
 
@@ -87,6 +92,52 @@ proxy http://web.example.com
 ```
 
 `proxy` opens the host of the Ingress in a new browser tab, without a DNS name.
+
+## The Gateway API
+
+[Envoy Gateway](https://gateway.envoyproxy.io) with its official manifest, which
+has the Gateway API in it. Download
+[`install.yaml`](https://github.com/envoyproxy/gateway/releases/download/v1.10.1/install.yaml),
+[drop it on the terminal](Terminal#files-of-your-computer), and then:
+
+```sh
+kubectl apply --server-side -f install.yaml
+kubectl -n envoy-gateway-system rollout status deployment/envoy-gateway
+```
+
+A GatewayClass, a Gateway and a route to the Service `web`:
+
+```sh
+kubectl create deployment web --image=nginx:alpine
+kubectl expose deployment web --port=80
+kubectl apply -f - <<EOF
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: {name: envoy}
+spec: {controllerName: gateway.envoyproxy.io/gatewayclass-controller}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: demo}
+spec:
+  gatewayClassName: envoy
+  listeners: [{name: http, port: 80, protocol: HTTP}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: web}
+spec:
+  parentRefs: [{name: demo}]
+  hostnames: [web.example.com]
+  rules: [{backendRefs: [{name: web, port: 80}]}]
+EOF
+kubectl wait gateway/demo --for=condition=Programmed --timeout=2m
+proxy http://web.example.com
+```
+
+The controller starts an Envoy and a LoadBalancer Service for the Gateway in
+the namespace `envoy-gateway-system`. The Gateway is programmed when that Envoy
+is ready.
 
 ## A database
 
