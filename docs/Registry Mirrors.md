@@ -179,8 +179,9 @@ once and writes down where its files are and from where it can be unpacked.
 
 The first pull of a layer works as before and makes the service create the index,
 which takes a few seconds. The next visitors use it. The index has about 2 to 7 %
-of the size of the layer. The service never deletes one, so clear its volume if it
-gets too large.
+of the size of the layer. The service deletes an index that nobody asked for in a
+week, and makes it again at the next pull. For another time, add for example
+`"-keep", "72h"` to its `command`; `0` keeps all.
 
 ```mermaid
 flowchart LR

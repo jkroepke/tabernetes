@@ -294,28 +294,36 @@ export class Loader {
   }
 
   // Gets the parts from first to end, and tries again until they are there: for a program in the
-  // pod, a broken connection is a slow disk. When a part does not unpack, the index is wrong: then
-  // the layer comes from its start, which needs none.
+  // pod, a broken connection is a slow disk. When a part does not unpack, the index is wrong, and
+  // the mirror may have deleted the one that this page kept: then the layer comes from its start,
+  // which needs none, and only once for all that wait for a part.
   async #fetch(layer, first, end) {
     layer.asked.fill(1, first, end);
     let bad = 0;
     for (let wait = 500; ; wait = Math.min(wait * 2, 15000)) {
       try {
-        if (bad < 3) while (first < end && layer.have[first]) first++;
-        if (first < end) await this.#unpack(layer, first, end, (n) => (first = n));
+        while (first < end && layer.have[first]) first++;
+        if (first === end) return;
+        if (bad < 3) await this.#unpack(layer, first, end, (n) => (first = n));
+        else {
+          if (layer.whole) throw new LinkError("the whole layer is on its way");
+          layer.whole = true;
+          try { await this.#unpack(layer, 0, layer.have.length, () => {}, true); } finally { layer.whole = false; }
+        }
         return;
       } catch (e) {
         console.warn(`${layer.digest}: ${e?.message || e}, trying again`);
-        if (!(e instanceof LinkError) && ++bad === 3) { first = 0; end = layer.have.length; }
+        if (!(e instanceof LinkError)) bad++;
         await sleep(wait);
       }
     }
   }
 
-  async #unpack(layer, first, end, got) {
+  async #unpack(layer, first, end, got, whole = false) {
     const { digest, places } = layer, a = places[first], b = places[end];
     const range = async (kind, path, from, to) => {
       const r = await this.get(kind, path, `bytes=${from}-${to - 1}`).catch(link);
+      if (kind === "index" && r.status === 404) { void r.body?.cancel(); throw new Error("the mirror has no index anymore"); }
       if (r.status !== 206 && !(r.status === 200 && kind === "blobs")) { void r.body?.cancel(); throw new LinkError(`${r.url}: ${r.status} instead of a part`); }
       return r;
     };
@@ -326,7 +334,7 @@ export class Loader {
     if (blob.status === 206) return this.#write(layer, first, end, blob.body, prelude, got);
     // A registry:3 that does not have the layer in its cache (anymore) ignores the range, and keeps
     // the layer only if somebody reads all of it.
-    if (layer.whole) { void blob.body.cancel(); throw new LinkError("the mirror sends the whole layer"); }
+    if (layer.whole && !whole) { void blob.body.cancel(); throw new LinkError("the mirror sends the whole layer"); }
     layer.whole = true;
     try {
       let skip = places[0].start, left = places.at(-1).end - skip;
