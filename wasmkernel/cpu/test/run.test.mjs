@@ -60,9 +60,11 @@ test("precise faults, undefined instructions, alignment", async () => {
 });
 
 test("exclusives and atomics", async () => {
-  const { k } = await boot();
-  const r = runProgram(k, elf, ["prog", "atomic"]);
-  assert.equal(r.out, `ldxr=${h(0xbbd)}\nretries=${h(0)}\nstxr=${h(1)}\nclrex=${h(1)}\nldadd=${h(0xb31cb4fe)}\ncas=${h(0x2dde7d)}\ncasfail=${h(0x12d15)}\nsmax=${h(0x12d15)}\ncasp=${h(0x3fc)}\n`);
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k } = await boot(opts);
+    const r = runProgram(k, elf, ["prog", "atomic"]);
+    assert.equal(r.out, `ldxr=${h(0xbbd)}\nretries=${h(0)}\nstxr=${h(1)}\nclrex=${h(1)}\nldadd=${h(0xb31cb4fe)}\ncas=${h(0x2dde7d)}\ncasfail=${h(0x12d15)}\nsmax=${h(0x12d15)}\ncasp=${h(0x3fc)}\nstlr=${h(3000)}\n`, JSON.stringify(opts));
+  }
 });
 
 test("code that changes: IC IVAU and a new mapping", async () => {
@@ -158,9 +160,11 @@ test("a module that leaves the middle of a block to the interpreter is entered a
 });
 
 test("floating point basics", async () => {
-  const { k } = await boot();
-  const r = runProgram(k, elf, ["prog", "fp"]);
-  assert.equal(r.out, `add=0005af3107a40000\ndiv=00354a6ba7a18000\nfma=00000c9f2c9cd046\nsqrt=000459e622fff165\ncvt=0000000000000000\nnan=7ff8000000000000\ncmp=0000000000000005\n`);
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k } = await boot(opts);
+    const r = runProgram(k, elf, ["prog", "fp"]);
+    assert.equal(r.out, `add=0005af3107a40000\ndiv=00354a6ba7a18000\nfma=00000c9f2c9cd046\nsqrt=000459e622fff165\ncvt=0000000000000000\nnan=7ff8000000000000\ncmp=0000000000000005\nzero=${h(0)}\n`, JSON.stringify(opts));
+  }
 });
 
 test("results as on qemu-aarch64", async () => {
