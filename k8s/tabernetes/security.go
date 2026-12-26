@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall/js"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -128,6 +129,26 @@ func (tp *tabPod) groups() []int64 {
 		groups = append(groups, *sc.FSGroup)
 	}
 	return groups
+}
+
+// strictGroups tells whether the groups that the image has for a user in its
+// /etc/group do not count.
+func (tp *tabPod) strictGroups() bool {
+	sc := tp.pod.Spec.SecurityContext
+	return sc != nil && ptr.Deref(sc.SupplementalGroupsPolicy, corev1.SupplementalGroupsPolicyMerge) == corev1.SupplementalGroupsPolicyStrict
+}
+
+// containerUser is what init says about the first process of a container.
+func containerUser(v js.Value) *corev1.ContainerUser {
+	if v.Type() != js.TypeObject {
+		return nil
+	}
+	u := &corev1.LinuxContainerUser{UID: int64(v.Get("uid").Float()), GID: int64(v.Get("gid").Float())}
+	groups := v.Get("groups")
+	for i := range groups.Length() {
+		u.SupplementalGroups = append(u.SupplementalGroups, int64(groups.Index(i).Float()))
+	}
+	return &corev1.ContainerUser{Linux: u}
 }
 
 // needsImageUser tells whether runAsNonRoot depends on the user of the image.

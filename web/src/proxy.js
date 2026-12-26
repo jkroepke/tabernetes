@@ -69,6 +69,7 @@ export function proxyBuiltins({ host, status } = {}) {
         term.writeln("Opens what listens on localhost:<port>, or an address of the cluster, in a new tab:");
         term.writeln(`  ${B("kubectl port-forward deploy/nginx 8080:80 &")}`);
         term.writeln(`  ${B("proxy 8080")}`);
+        term.writeln(`  ${B("proxy web")}                    a Service, in another namespace: web.<namespace>`);
         term.writeln(`  ${B("proxy 10.0.2.1")}               the EXTERNAL-IP of a Service (type LoadBalancer)`);
         term.writeln(`  ${B("proxy 10.0.1.1:30080")}         a NodePort`);
         term.writeln(`  ${B("proxy http://web.example.com")} the host of an Ingress or HTTPRoute`);

@@ -298,6 +298,9 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
         // egress tells whether the pod may reach names outside the cluster
         // (a NetworkPolicy, k8s/tabernetes/netpol.go).
         egress(allowed) { send({ type: "egress", allowed }); },
+        // serviceIPs names the addresses of Services outside opts.clusterCIDRs
+        // (k8s/tabernetes/clusternet.go).
+        serviceIPs(ips) { send({ type: "serviceIPs", ips }); },
         // config gives the env and the volumes, when the start had none. skip: the containers
         // that do not start with them, a part of their env is missing
         config(c) { pv ||= hasPV(c); send({ type: "config", config: c }); },

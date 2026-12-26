@@ -43,6 +43,24 @@ func TestVMMemory(t *testing.T) {
 	}
 }
 
+func TestMemoryVolumeSize(t *testing.T) {
+	all := &corev1.PodSpec{Containers: []corev1.Container{{Resources: limits("1", "200Mi")}, {Resources: limits("1", "100Mi")}}}
+	one := &corev1.PodSpec{Containers: []corev1.Container{{Resources: limits("1", "200Mi")}, {}}}
+	for _, c := range []struct {
+		spec  *corev1.PodSpec
+		limit string
+		want  int64
+	}{{all, "", 300}, {all, "0", 300}, {all, "50Mi", 50}, {all, "1Gi", 300}, {one, "", 1024}, {one, "500Mi", 500}} {
+		var limit *resource.Quantity
+		if c.limit != "" {
+			limit = ptr.To(resource.MustParse(c.limit))
+		}
+		if got := memoryVolumeSize(c.spec, limit) >> 20; got != c.want {
+			t.Errorf("%d MiB with the limit %q, want %d", got, c.limit, c.want)
+		}
+	}
+}
+
 func TestResizeOfAPod(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "1", Generation: 1}}
 	pod.Spec = corev1.PodSpec{

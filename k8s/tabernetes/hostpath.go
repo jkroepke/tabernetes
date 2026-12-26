@@ -22,7 +22,7 @@ import (
 type hostEntry struct {
 	link string
 	file []byte
-	dir  bool
+	dir  int // its permissions
 }
 
 // hostName is the name of the entry in the directory of the volume.
@@ -32,7 +32,7 @@ const hostName = "host"
 var hostDirs = []string{
 	"/", "/bin", "/boot", "/etc", "/etc/kubernetes", "/etc/ssl/certs", "/home", "/lib", "/mnt", "/opt", "/root", "/run", "/sbin", "/srv", cgroupRoot, "/tmp",
 	"/usr", "/usr/bin", "/usr/lib", "/usr/local", "/usr/share", "/var", "/var/lib", "/var/lib/kubelet", "/var/lib/kubelet/pods", "/var/log", "/var/log/pods",
-	"/var/run",
+	"/var/run", "/var/tmp",
 }
 
 // ofVM tells whether the VM of the pod has the path. Its kernel has no cgroups.
@@ -64,13 +64,16 @@ func (tp *tabPod) hostPath(ctx context.Context, s *corev1.HostPathVolumeSource) 
 	case file != nil:
 		return &hostEntry{file: file}, nil
 	}
-	isDir := slices.Contains(hostDirs, p)
+	isDir, dir := slices.Contains(hostDirs, p), &hostEntry{dir: 0o755}
+	if p == "/tmp" || p == "/var/tmp" {
+		dir.dir = 0o1777
+	}
 	switch kind {
 	case corev1.HostPathUnset, corev1.HostPathDirectoryOrCreate:
-		return &hostEntry{dir: true}, nil
+		return dir, nil
 	case corev1.HostPathDirectory:
 		if isDir {
-			return &hostEntry{dir: true}, nil
+			return dir, nil
 		}
 	case corev1.HostPathFile, corev1.HostPathFileOrCreate:
 		if isDir {

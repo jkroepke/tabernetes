@@ -59,7 +59,7 @@ func inNet(ip, cidr string) bool {
 
 // inClusterNet tells whether host is an address of a pod or a Service.
 func inClusterNet(host string) bool {
-	return inNet(host, clusterCIDR) || inNet(host, serviceCIDR) || inNet(host, lbCIDR)
+	return inNet(host, clusterCIDR) || inNet(host, serviceCIDR) || inNet(host, lbCIDR) || isOtherIP(host)
 }
 
 // isNodePort tells whether port of host is one that kube-apiserver gives to
@@ -91,10 +91,17 @@ func dialCluster(ctx context.Context, _ string, addr string) (net.Conn, error) {
 
 // dialFromAPIServer connects kube-apiserver to a pod or a Service: a webhook,
 // an aggregated API like the one of metrics-server, kubectl get --raw with
-// /proxy/.
+// /proxy/. A pod with hostNetwork has the address of its node.
 func dialFromAPIServer(ctx context.Context, network, addr string) (net.Conn, error) {
-	if host, _, err := net.SplitHostPort(addr); err == nil && inClusterNet(host) {
-		return dialCluster(ctx, network, addr)
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		if inClusterNet(host) {
+			return dialCluster(ctx, network, addr)
+		}
+		if p, err := strconv.Atoi(port); err == nil && port != "10250" {
+			if v, p := hostPod(corev1.ProtocolTCP, host, p); v != nil {
+				return v.dial(int32(p))
+			}
+		}
 	}
 	return (&net.Dialer{}).DialContext(ctx, network, addr)
 }

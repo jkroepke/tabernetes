@@ -1,12 +1,16 @@
 package main
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/utils/ptr"
 )
 
@@ -97,5 +101,57 @@ func TestSysctls(t *testing.T) {
 	tp.pod.Spec.SecurityContext.Sysctls[1].Name = "kernel.msgmax"
 	if err := verifySysctls(tp.pod); err == nil || err.Error() != `"kernel.msgmax" not allowlisted` {
 		t.Error(err)
+	}
+}
+
+// The status says which user a container got, and a pod may refuse the groups
+// that the image has for it.
+func TestContainerUser(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default", UID: "1"}}
+	pod.Spec = corev1.PodSpec{EnableServiceLinks: ptr.To(false), Containers: []corev1.Container{{Name: "c", Image: "a"}}}
+	n, _ := fakeNode(t, pod)
+	n.sync(pod)
+	defer n.pods["1"].stop("", "")
+	want := corev1.LinuxContainerUser{UID: 1000, GID: 0, SupplementalGroups: []int64{0, 10}}
+	var got *corev1.ContainerUser
+	for range 200 {
+		time.Sleep(10 * time.Millisecond)
+		p, err := n.cs.CoreV1().Pods("default").Get(t.Context(), "p", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := p.Status.ContainerStatuses; len(s) == 1 && s[0].State.Running != nil {
+			got = s[0].User
+			break
+		}
+	}
+	if got == nil || !reflect.DeepEqual(*got.Linux, want) {
+		t.Errorf("%+v, want %+v", got, want)
+	}
+
+	for policy, strict := range map[corev1.SupplementalGroupsPolicy]bool{"": false, corev1.SupplementalGroupsPolicyMerge: false, corev1.SupplementalGroupsPolicyStrict: true} {
+		if got := secured(&corev1.PodSecurityContext{SupplementalGroupsPolicy: &policy}, nil).tp.strictGroups(); got != strict {
+			t.Errorf("%q: %v", policy, got)
+		}
+	}
+}
+
+func TestRuntimeClass(t *testing.T) {
+	cs := fake.NewClientset(
+		&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Handler: "runc"},
+		&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "gvisor"}, Handler: "runsc"},
+	)
+	for name, want := range map[string]string{
+		"":        "",
+		"default": "",
+		"gvisor":  `rpc error: code = Unknown desc = failed to get sandbox runtime: no runtime for "runsc" is configured`,
+		"gone":    `runtimeclasses.node.k8s.io "gone" not found`,
+	} {
+		tp := secured(nil, nil).tp
+		tp.n = &tabNode{cs: cs}
+		tp.pod.Spec.RuntimeClassName = &name
+		if got := tp.noRuntime(t.Context()); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
 	}
 }

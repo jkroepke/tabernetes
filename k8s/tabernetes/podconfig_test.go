@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/utils/ptr"
@@ -198,5 +199,58 @@ func TestVolumeFileOwners(t *testing.T) {
 				t.Errorf("got %s, want %s", s, tt.files)
 			}
 		})
+	}
+}
+
+// TestDownwardAPILimits: a container without a limit has the one of the pod, or
+// the size of the VM.
+func TestDownwardAPILimits(t *testing.T) {
+	limits := func(cpu, memory string) corev1.ResourceRequirements {
+		l := corev1.ResourceList{}
+		for name, q := range map[corev1.ResourceName]string{corev1.ResourceCPU: cpu, corev1.ResourceMemory: memory} {
+			if q != "" {
+				l[name] = resource.MustParse(q)
+			}
+		}
+		return corev1.ResourceRequirements{Limits: l}
+	}
+	for _, tt := range []struct {
+		name string
+		pod  *corev1.ResourceRequirements
+		ctr  corev1.ResourceRequirements
+		want string
+	}{
+		{"none", nil, limits("", ""), "1000 1024"},
+		{"of the container", nil, limits("200m", "64Mi"), "200 64"},
+		{"of the pod", ptr.To(limits("300m", "128Mi")), limits("", ""), "300 128"},
+		{"both", ptr.To(limits("300m", "128Mi")), limits("200m", ""), "200 128"},
+	} {
+		c := corev1.Container{Name: "c", Resources: tt.ctr}
+		tp := &tabPod{pod: &corev1.Pod{Spec: corev1.PodSpec{Resources: tt.pod, Containers: []corev1.Container{c}}}}
+		var got []string
+		for _, r := range []struct{ resource, divisor string }{{"limits.cpu", "1m"}, {"limits.memory", "1Mi"}} {
+			v, err := tp.envValue(t.Context(), &tabCtr{spec: c}, corev1.EnvVar{ValueFrom: &corev1.EnvVarSource{ResourceFieldRef: &corev1.ResourceFieldSelector{Resource: r.resource, Divisor: resource.MustParse(r.divisor)}}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, *v)
+		}
+		if s := strings.Join(got, " "); s != tt.want {
+			t.Errorf("%s: got %s, want %s", tt.name, s, tt.want)
+		}
+	}
+}
+
+// TestFileKeyBeforeStart: no container ran, so the env file is not there.
+func TestFileKeyBeforeStart(t *testing.T) {
+	tp := &tabPod{}
+	for _, optional := range []bool{false, true} {
+		v, err := tp.fileKey(t.Context(), &corev1.FileKeySelector{VolumeName: "work", Path: "env", Key: "A", Optional: &optional})
+		if v != nil || (err == nil) != optional {
+			t.Errorf("optional %v: %v, %v", optional, v, err)
+		}
+	}
+	if v, found, err := parseEnvFile([]byte("# comment\nA='1'\nB='two\nlines'\n"), "B"); v != "two\nlines" || !found || err != nil {
+		t.Errorf("B: %q, %v, %v", v, found, err)
 	}
 }

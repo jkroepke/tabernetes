@@ -32,6 +32,9 @@
 //                      put the files of the mount <from> into a volume
 //   memory <n>         another limit of the RAM, in bytes
 // init answers:
+//   user <n> <uid> <gid> <gid,...>
+//                      before "started <n>": the user and the groups of the
+//                      entrypoint
 //   started <n>        the entrypoint of container n runs
 //   error <n> <msg>    it did not start (before "exit <n> 128")
 //   exit <n> <code> [<base64>]
@@ -57,7 +60,9 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <grp.h>
+#include <linux/openat2.h>
 #include <net/if.h>
 #include <net/route.h>
 #include <netinet/in.h>
@@ -477,7 +482,7 @@ typedef struct {
   uid_t uid;
   gid_t gid;
   char *home;
-  gid_t groups[MAX_GROUPS]; // of /etc/group and the own one, as containerd adds them
+  gid_t groups[MAX_GROUPS]; // the own one, those of /etc/group and more, as containerd adds them
   int ngroups;
 } cred_t;
 
@@ -538,7 +543,7 @@ static int is_number(const char *s) {
   return 1;
 }
 
-static int lookup_user(const char *spec, cred_t *cred) {
+static int lookup_user(const char *spec, int strict, cred_t *cred) {
   memset(cred, 0, sizeof(*cred));
   if (!spec || !*spec) {
     cred->home = "/root";
@@ -549,14 +554,14 @@ static int lookup_user(const char *spec, cred_t *cred) {
   char *u = xstrdup(spec), *g = strchr(u, ':');
   if (g) *g++ = 0;
   long uid = -1, gid = -1;
-  char *home = "/";
+  char *home = "/", *name = NULL;
   if (is_number(u)) uid = atol(u);
   char *f[7];
   if (db_find("/etc/passwd", u, 0, f) >= 6) {
     uid = atol(f[2]);
     gid = atol(f[3]);
     home = xstrdup(f[5]);
-    find_groups(cred, xstrdup(f[0]));
+    name = xstrdup(f[0]);
   }
   if (uid < 0) return fail("unable to find user %s: no matching entries in passwd file", u);
   if (g) {
@@ -571,6 +576,7 @@ static int lookup_user(const char *spec, cred_t *cred) {
   cred->gid = gid;
   cred->home = home;
   add_group(cred, gid);
+  if (name && !strict) find_groups(cred, name);
   return 0;
 }
 
@@ -671,6 +677,7 @@ typedef struct {
   strv_t groups; // more groups of its processes, by number
   long caps; // the capabilities that they can have at most, a bit each; -1: all
   int no_new_privs, read_only; // read_only: the root file system
+  int strict_groups;           // the groups of /etc/group do not count
   char *termination_log; // a file in the container, whose content comes with the exit
   // while it runs
   uint64_t written; // bytes of output of this run
@@ -680,6 +687,7 @@ typedef struct {
   int started, exited, code, oom, stdin_closed, reported;
   int64_t exit_at;
   uint64_t cpu_ms; // of the ended programs of kubectl exec and probes in this run
+  uint64_t disk;   // the files in its file system before it started
 } ctr_t;
 
 static ctr_t **ctrs;
@@ -759,6 +767,7 @@ static void ctr_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "stream")) c->stream = js_bool(j);
   else if (!strcmp(k, "groups")) js_strings(j, &c->groups);
   else if (!strcmp(k, "caps")) c->caps = js_number(j);
+  else if (!strcmp(k, "strictGroups")) c->strict_groups = js_bool(j);
   else if (!strcmp(k, "noNewPrivs")) c->no_new_privs = js_bool(j);
   else if (!strcmp(k, "readOnly")) c->read_only = js_bool(j);
   else if (!strcmp(k, "terminationLog")) c->termination_log = js_string(j);
@@ -929,6 +938,16 @@ static void ns_close(ctr_t *c) {
   c->pidns = c->mntns = -1;
 }
 
+static char identity[1024]; // "uid gid group,group,..." of the last program that proc_start started, or ""
+
+// tell_identity writes it for the parent, in front of an error of the exec.
+static void tell_identity(int fd, const cred_t *cred) {
+  char s[sizeof(identity)];
+  int n = snprintf(s, sizeof(s), "\1%u %u ", cred->uid, cred->gid);
+  for (int i = 0; i < cred->ngroups; i++) n += snprintf(s + n, sizeof(s) - n, i ? ",%u" : "%u", cred->groups[i]);
+  (void)!write(fd, s, n + 1);
+}
+
 // proc_start starts argv in the container c: as its entrypoint, or beside it
 // (exec), in its namespaces and root, as its user, in its working directory,
 // in a session of its own, with a tty or with pipes. The child looks up the
@@ -999,7 +1018,7 @@ static int proc_start(proc_t *p, ctr_t *c, char **argv, int exec, int tty, int w
     cred_t cred = {0};
     strv_t env = {0};
     char *path = NULL;
-    if (!e && lookup_user(c->user, &cred) == 0) {
+    if (!e && lookup_user(c->user, c->strict_groups, &cred) == 0) {
       for (int i = 0; i < c->env.n; i++) strv_add(&env, c->env.v[i]);
       env_default(&env, "PATH", DEFAULT_PATH);
       if (pod.hostname && *pod.hostname) env_default(&env, "HOSTNAME", pod.hostname);
@@ -1018,6 +1037,7 @@ static int proc_start(proc_t *p, ctr_t *c, char **argv, int exec, int tty, int w
       } else if (chdir(dir) < 0) {
         fail("chdir to cwd (\"%s\") set in config.json failed: %s", dir, errtext(errno));
       } else {
+        if (cred.set) tell_identity(errp[1], &cred);
         execve(path, argv, env.v);
         fail("exec: \"%s\": %s", argv[0], errtext(errno));
       }
@@ -1028,13 +1048,22 @@ static int proc_start(proc_t *p, ctr_t *c, char **argv, int exec, int tty, int w
     _exit(127);
   }
   close(errp[1]);
-  ssize_t n;
-  while ((n = read(errp[0], err_msg, sizeof(err_msg) - 1)) < 0 && errno == EINTR) {}
+  char said[sizeof(identity) + sizeof(err_msg)];
+  size_t n = 0;
+  for (ssize_t r; n < sizeof(said) - 1 && ((r = read(errp[0], said + n, sizeof(said) - 1 - n)) > 0 || (r < 0 && errno == EINTR));)
+    if (r > 0) n += r;
+  said[n] = 0;
   close(errp[0]);
   for (int i = 0; i < 3; i++)
     if (extra[i] >= 0) close(extra[i]);
-  if (n > 0) {
-    err_msg[n] = 0;
+  const char *err = said;
+  identity[0] = 0;
+  if (said[0] == 1) {
+    strcpy(identity, said + 1);
+    err += strlen(said) + 1;
+  }
+  if (err < said + n) {
+    snprintf(err_msg, sizeof(err_msg), "%.*s", (int)sizeof(err_msg) - 1, err);
     // the child is gone: the reaper ignores the pid
     if (p->pty >= 0) close(p->pty);
     else {
@@ -1371,6 +1400,9 @@ typedef struct {
   int started; // tell when the process runs (OUT_STARTED)
   int offset;  // with attach: tell how much output came before this session (OUT_OFFSET)
   int stats;   // no process: what the containers use (session_stats)
+  char *volume, *file; // no process: a file of a volume of the pod (session_file)
+  int disk;    // no process: what the pod wrote (session_disk), also into the volumes with these names
+  strv_t volumes;
 } request_t;
 
 static void request_field(json_t *j, const char *k, void *arg) {
@@ -1383,6 +1415,9 @@ static void request_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "started")) r->started = js_bool(j);
   else if (!strcmp(k, "offset")) r->offset = js_bool(j);
   else if (!strcmp(k, "stats")) r->stats = js_bool(j);
+  else if (!strcmp(k, "disk")) r->disk = 1, js_strings(j, &r->volumes);
+  else if (!strcmp(k, "volume")) free(r->volume), r->volume = js_string(j);
+  else if (!strcmp(k, "file")) free(r->file), r->file = js_string(j);
   else if (!strcmp(k, "rows")) r->rows = js_number(j);
   else if (!strcmp(k, "cols")) r->cols = js_number(j);
   else if (!strcmp(k, "container")) r->container = js_number(j);
@@ -1405,6 +1440,29 @@ static void proc_usage(const char *pid, uint64_t *cpu_ms, uint64_t *mem_kb) {
   snprintf(path, sizeof(path), "/proc/%s/smaps_rollup", pid);
   if ((b = read_file(path, NULL)) && (p = strstr(b, "\nPss:")) && sscanf(p, " Pss: %lu", &pss) == 1) *mem_kb += pss;
   free(b);
+}
+
+// The other lines of session_stats: what went over eth0 ("net", and the bytes,
+// packets, errors and dropped packets of both directions), and the file system of
+// each volume ("vol", its bytes, the free ones, how many files it can have, how
+// many more, and the name of the volume).
+static void pod_usage(session_t *s) {
+  char line[600], *b = read_file("/proc/net/dev", NULL), *p = b ? strstr(b, "eth0:") : NULL;
+  unsigned long long n[8];
+  if (p && sscanf(p, "eth0: %llu %llu %llu %llu %*u %*u %*u %*u %llu %llu %llu %llu", &n[0], &n[1], &n[2], &n[3], &n[4], &n[5], &n[6], &n[7]) == 8)
+    frame(s, OUT_STDOUT, line, snprintf(line, sizeof(line), "net %llu %llu %llu %llu %llu %llu %llu %llu\n", n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]));
+  free(b);
+  static const char dir[] = "/.tabernetes/v";
+  DIR *d = opendir(dir);
+  for (struct dirent *e; d && (e = readdir(d));) {
+    char path[300];
+    struct statfs f;
+    snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+    if (e->d_name[0] == '.' || statfs(path, &f) < 0) continue;
+    frame(s, OUT_STDOUT, line, snprintf(line, sizeof(line), "vol %llu %llu %llu %llu %s\n", (unsigned long long)f.f_blocks * f.f_bsize,
+                                        (unsigned long long)f.f_bavail * f.f_bsize, (unsigned long long)f.f_files, (unsigned long long)f.f_ffree, e->d_name));
+  }
+  if (d) closedir(d);
 }
 
 // session_stats answers with a line for each container that runs: its number,
@@ -1433,10 +1491,82 @@ static void session_stats(session_t *s) {
     char line[80];
     if (dev[i]) frame(s, OUT_STDOUT, line, snprintf(line, sizeof(line), "%d %llu %llu\n", i, (unsigned long long)use[2 * i], (unsigned long long)use[2 * i + 1]));
   }
+  pod_usage(s);
   frame(s, OUT_EXIT, "\0\0\0", 4);
   s->closing = 1;
   free(use);
   free(dev);
+}
+
+static uint64_t disk_bytes;
+
+static int disk_add(const char *path, const struct stat *st, int type, struct FTW *f) {
+  (void)path, (void)f;
+  if (type == FTW_F || type == FTW_SL) disk_bytes += st->st_size;
+  return 0;
+}
+
+// fs_used is the size of the files in a file system, those of the image too.
+static uint64_t fs_used(const char *path) {
+  struct statfs f;
+  return statfs(path, &f) < 0 ? 0 : (uint64_t)(f.f_blocks - f.f_bfree) * f.f_bsize;
+}
+
+// session_disk answers with what the pod wrote: the bytes in each of these
+// volumes ("vol", the bytes and the name), and for each container that runs what
+// it added to its root file system (its number and the bytes). The volumes are in
+// the root of the pod, which can be the one of a container.
+static void session_disk(session_t *s, const strv_t *volumes) {
+  char line[600], path[300];
+  struct stat pod_st, st;
+  uint64_t in_volumes = 0;
+  int pod_ok = stat("/.tabernetes/v", &pod_st) == 0;
+  for (int i = 0; i < volumes->n; i++) {
+    disk_bytes = 0;
+    snprintf(path, sizeof(path), "/.tabernetes/v/%s", volumes->v[i]);
+    nftw(path, disk_add, 16, FTW_PHYS | FTW_MOUNT);
+    in_volumes += disk_bytes;
+    frame(s, OUT_STDOUT, line, snprintf(line, sizeof(line), "vol %llu %s\n", (unsigned long long)disk_bytes, volumes->v[i]));
+  }
+  for (int i = 0; i < nctrs; i++) {
+    if (!ctr_running(ctrs[i]) || stat(ctrs[i]->root, &st) < 0) continue;
+    uint64_t used = fs_used(ctrs[i]->root), base = ctrs[i]->disk;
+    if (pod_ok && st.st_dev == pod_st.st_dev) base += in_volumes;
+    frame(s, OUT_STDOUT, line, snprintf(line, sizeof(line), "%d %llu\n", i, (unsigned long long)(used > base ? used - base : 0)));
+  }
+  frame(s, OUT_EXIT, "\0\0\0", 4);
+  s->closing = 1;
+}
+
+#define MAX_FILE (1 << 20)
+
+// session_file answers with a file of a volume. A link in the volume does not
+// lead out of it, as a container could have written it.
+static void session_file(session_t *s, const char *volume, const char *file) {
+  char path[300], b[8192];
+  struct open_how how = {.flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK, .resolve = RESOLVE_IN_ROOT};
+  struct stat st;
+  snprintf(path, sizeof(path), "/.tabernetes/v/%s", volume);
+  int dir = -1, fd = -1;
+  errno = ENOENT;
+  if (!strchr(volume, '/')) dir = open(path, O_PATH | O_DIRECTORY | O_CLOEXEC);
+  // EAGAIN: a mount or a rename came between, somewhere
+  for (int i = 0; dir >= 0 && i < 100; i++)
+    if ((fd = syscall(SYS_openat2, dir, file, &how, sizeof(how))) >= 0 || errno != EAGAIN) break;
+  if (dir >= 0) {
+    int e = errno;
+    close(dir);
+    errno = e;
+  }
+  if (fd < 0 || fstat(fd, &st) < 0) frame_error(s, errtext(errno));
+  else if (!S_ISREG(st.st_mode) || st.st_size > MAX_FILE) frame_error(s, "not a regular file, or too large");
+  else {
+    ssize_t n;
+    for (size_t left = MAX_FILE; left > 0 && (n = read(fd, b, sizeof(b) < left ? sizeof(b) : left)) > 0; left -= n) frame(s, OUT_STDOUT, b, n);
+    frame_code(s, 0);
+    s->closing = 1;
+  }
+  if (fd >= 0) close(fd);
 }
 
 static void session_request(session_t *s, const char *line, size_t n) {
@@ -1449,6 +1579,14 @@ static void session_request(session_t *s, const char *line, size_t n) {
   s->kind = r.attach ? S_ATTACH : S_EXEC;
   if (r.stats) {
     session_stats(s);
+    goto out;
+  }
+  if (r.disk) {
+    session_disk(s, &r.volumes);
+    goto out;
+  }
+  if (r.volume && r.file) {
+    session_file(s, r.volume, r.file);
     goto out;
   }
   if (r.container < 0 || r.container >= nctrs) {
@@ -1490,6 +1628,10 @@ static void session_request(session_t *s, const char *line, size_t n) {
 out:
   for (int i = 0; i < r.cmd.n; i++) free(r.cmd.v[i]);
   free(r.cmd.v);
+  for (int i = 0; i < r.volumes.n; i++) free(r.volumes.v[i]);
+  free(r.volumes.v);
+  free(r.volume);
+  free(r.file);
 }
 
 // session_input handles what came from the kubelet.
@@ -1763,6 +1905,7 @@ static void ctr_start(int i) {
   c->started = c->exited = c->reported = c->stdin_closed = 0;
   c->written = 0;
   c->cpu_ms = 0;
+  if (!c->prepared) c->disk = fs_used(c->root);
   int rows = c->tty ? 24 : 0, cols = c->tty ? 80 : 0;
   if (!c->args.n) fail("no command specified");
   if (!c->args.n || term_log_new(c, i) < 0 || ctr_prepare(c) < 0 || proc_start(&c->proc, c, c->args.v, 0, c->tty, c->stdin_, rows, cols) < 0) {
@@ -1771,6 +1914,7 @@ static void ctr_start(int i) {
     return;
   }
   c->started = 1;
+  if (identity[0]) report("user %d %s", i, identity);
   report("started %d", i);
 }
 

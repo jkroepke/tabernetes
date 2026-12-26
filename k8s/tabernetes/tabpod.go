@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -297,6 +298,9 @@ func (tp *tabPod) run() {
 	// late one does not undo a newer one (push orders them).
 	go tp.update()
 	tp.deadline(tp.pod)
+	if limitsStorage(tp.pod) {
+		go tp.watchStorage()
+	}
 	if len(tp.ignored) > 0 {
 		tp.event(corev1.EventTypeWarning, "Unsupported", "the tab node has no "+strings.Join(tp.ignored, ", ")+"; the containers start without")
 	}
@@ -323,7 +327,36 @@ func (tp *tabPod) run() {
 		}
 		return
 	}
+	for {
+		why := tp.noRuntime(tp.ctx)
+		if why == "" {
+			break
+		}
+		tp.event(corev1.EventTypeWarning, "FailedCreatePodSandBox", "Failed to create pod sandbox: "+why)
+		select {
+		case <-tp.ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
+	}
 	tp.runVM()
+}
+
+// noRuntime is why the pod does not get the runtime of its RuntimeClass, or "".
+// As a node with containerd alone, a tab has one handler.
+func (tp *tabPod) noRuntime(ctx context.Context) string {
+	name := ptr.Deref(tp.pod.Spec.RuntimeClassName, "")
+	if name == "" {
+		return ""
+	}
+	rc, err := tp.n.cs.NodeV1().RuntimeClasses().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return err.Error()
+	}
+	if rc.Handler == "runc" {
+		return ""
+	}
+	return fmt.Sprintf("rpc error: code = Unknown desc = failed to get sandbox runtime: no runtime for %q is configured", rc.Handler)
 }
 
 // invalidImage tells whether the image of c has no valid name, as the image
@@ -624,6 +657,7 @@ func (tp *tabPod) setWaiting(c *tabCtr, reason, msg string) {
 // (And the API server refuses to let a container leave the state Terminated if
 // its restart policy would not start it again.)
 func (tp *tabPod) setTerminated(c *tabCtr, code int, reason, msg string, restart bool) {
+	tp.n.counts.inc(terminatedContainers, series("container_type", containerTypes[c.kind], "exit_code", strconv.Itoa(code), "reason", reason))
 	tp.mu.Lock()
 	logs := c.logs
 	now := metav1.Now()
@@ -685,6 +719,7 @@ func (tp *tabPod) settle() bool {
 }
 
 func (tp *tabPod) setRunning(c *tabCtr, imageID, runtime string) {
+	tp.n.counts.inc(startedContainers, series("container_type", containerTypes[c.kind]))
 	tp.mu.Lock()
 	c.runAt = time.Now()
 	// The init containers run again in a new sandbox. The status shows that

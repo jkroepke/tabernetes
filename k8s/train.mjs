@@ -248,7 +248,7 @@ const runtime = {
   start(opts, on) {
     let next = opts.containers.length, ready = opts.config, started = false;
     const wait = (f, ms = 30) => setTimeout(() => { if (!handle.ended) f(); }, ms);
-    const run = (i) => wait(() => { on.started(i); on.console(`container ${i} started\n`); wait(() => program(on), 700); });
+    const run = (i) => wait(() => { on.started(i, { identity: { uid: 0, gid: 0, groups: [0] } }); on.console(`container ${i} started\n`); wait(() => program(on), 700); });
     const go = () => { if (ready && started) for (const i of opts.start) run(i); };
     const pull = (i) => { on.pulling(i); wait(() => on.pulled(i, { imageID: `docker.io/library/nginx@sha256:${"0".repeat(64)}`, size: 5e7, stopSignal: "SIGQUIT" }), 100); };
     const none = () => {};

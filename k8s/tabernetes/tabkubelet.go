@@ -23,8 +23,9 @@ import (
 	"k8s.io/kubernetes/pkg/api/legacyscheme"
 )
 
-// The kubelet API of the tab node, as far as kubectl uses it: logs, exec,
-// port-forward and, for container images, attach. The apiserver reaches it on
+// The kubelet API of the tab node, as far as kubectl and monitoring use it:
+// logs, exec, port-forward and, for container images, attach, and the metrics
+// (stats.go, kubeletmetrics.go). The apiserver reaches it on
 // <node IP>:10250 in the in-process network: the kubelet runs in the same Go
 // as the control plane, in the shared worker or in the tab. It does not check
 // the client there: only the apiserver gets to it. Pods get to podKubeletPort
@@ -54,7 +55,12 @@ func (n *tabNode) serveKubelet() (func(), error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
+	mux.HandleFunc("GET /metrics", n.serveMetrics)
+	mux.HandleFunc("GET /metrics/cadvisor", n.serveCAdvisor)
+	mux.HandleFunc("GET /metrics/probes", n.serveProbeMetrics)
 	mux.HandleFunc("GET /metrics/resource", n.serveResourceMetrics)
+	mux.HandleFunc("GET /stats/summary", n.serveSummary)
+	mux.HandleFunc("GET /pods", n.servePods)
 	mux.HandleFunc("GET /containerLogs/{ns}/{pod}/{container}", n.serveLogs)
 	mux.HandleFunc("/exec/{ns}/{pod}/{container}", n.serveExec)
 	mux.HandleFunc("/exec/{ns}/{pod}/{uid}/{container}", n.serveExec)

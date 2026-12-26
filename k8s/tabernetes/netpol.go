@@ -338,6 +338,17 @@ func addVM(v *vmPod) {
 	egressSoon()
 }
 
+// callVMs calls a method of the handle (web/src/vm.js) of every VM.
+func callVMs(name string, args ...any) {
+	vmsMu.Lock()
+	defer vmsMu.Unlock()
+	for v := range vms {
+		if v.h.Type() == js.TypeObject {
+			v.h.Call(name, args...)
+		}
+	}
+}
+
 func removeVM(v *vmPod) {
 	vmsMu.Lock()
 	delete(vms, v)

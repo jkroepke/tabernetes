@@ -175,7 +175,7 @@ function volumeSpecs(volumes, images) {
     const spec = specs[name] = { group: v.fsGroup };
     if (v.medium === "Memory") Object.assign(spec, { tmpfs: true, size: v.sizeLimit });
     // a hostPath (k8s/tabernetes/hostpath.go)
-    if (v.host) spec.files = { host: v.host.link ? { symlink: v.host.link } : v.host.file ? { data: v.host.file, mode: 0o644 } : { directory: true, mode: 0o755 } };
+    if (v.host) spec.files = { host: v.host.link ? { symlink: v.host.link } : v.host.file ? { data: v.host.file, mode: 0o644 } : { directory: true, mode: v.host.dir } };
     if (v.files) spec.files = { ...nestedDirs(v), ...atomicFiles(v) };
   }
   return specs;
@@ -231,8 +231,8 @@ function create(image, c, i) {
   return vm.create({
     image, index: i, target: c.target, name: c.name, entrypoint: c.command, args: c.args, env: c.env, cwd: c.workingDir, user: c.user,
     stdin: c.stdin, stdinOnce: c.stdinOnce, tty: c.tty, console: c.console, mounts: (c.mounts || []).map(mountOf),
-    groups: c.groups, capabilities: c.capabilities, noNewPrivileges: c.noNewPrivileges, readOnly: c.readOnly, terminationLog: c.terminationLog,
-    onStart: () => post({ type: "started", i, memory: vm.stats().memory }),
+    groups: c.groups, strictGroups: c.strictGroups, capabilities: c.capabilities, noNewPrivileges: c.noNewPrivileges, readOnly: c.readOnly, terminationLog: c.terminationLog,
+    onStart: (identity) => post({ type: "started", i, memory: vm.stats().memory, identity }),
     onExit(code, message, log, oom) {
       if (c.console) flushConsole();
       post({ type: "exit", i, code, message, log, oom });
@@ -379,7 +379,7 @@ async function start(m) {
   v.configure({
     hostname: m.hostname, ip: m.ip, gateway: m.gateway, sharePID: m.sharePID, several, sysctls: m.sysctls, files, volumes,
     // the size of the root file system for df
-    storage: m.ephemeralStorage || (await imageFSCapacity()),
+    storage: await imageFSCapacity(),
   });
   try {
     await v.openVolumes();
@@ -517,6 +517,9 @@ function setEgress(allowed) { egress = !!allowed; egressSet = true; }
 let egressSet = false;
 const dnsWaits = new Map();
 let dnsNext = 0;
+// addresses of Services outside m.clusterCIDRs: externalIPs and the ones of a
+// ServiceCIDR that was added. Go names them again after each change.
+let serviceIPs = null;
 function clusterNetwork(net, m) {
   if (!m.clusterCIDRs?.length) return;
   const nets = m.clusterCIDRs.map((c) => {
@@ -524,7 +527,8 @@ function clusterNetwork(net, m) {
     const mask = bits === "0" ? 0 : (~0 << (32 - Number(bits))) >>> 0;
     return [(ip4u(ip4(ip)) & mask) >>> 0, mask];
   });
-  const inCluster = (a) => { const u = ip4u(a); return nets.some(([n, mask]) => ((u & mask) >>> 0) === n); };
+  serviceIPs ??= new Set(m.serviceIPs);
+  const inCluster = (a) => { const u = ip4u(a); return nets.some(([n, mask]) => ((u & mask) >>> 0) === n) || serviceIPs.has(a.join(".")); };
   // an egress message may have come before the network
   if (!egressSet && m.egress != null) egress = !!m.egress;
   const ask = (o, proto, ip, via) => {
@@ -775,6 +779,7 @@ function receive(m) {
     // the pod stops: the persistent volumes go back first
     case "flush": (vm ? vm.sync() : Promise.resolve()).catch((e) => console.warn("tabernetes: writing back the volumes:", e)).finally(() => post({ type: "flushed" })); break;
     case "egress": setEgress(m.allowed); break;
+    case "serviceIPs": serviceIPs = new Set(m.ips); break;
     case "write": conns.get(m.id)?.write(m.data); break;
     case "read": took(m.id, m.n); break;
     // a FIN to the pod; it may still send

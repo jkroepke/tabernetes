@@ -1,21 +1,20 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/binary"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -25,48 +24,64 @@ import (
 // metrics-server in a pod reads it. Nothing is measured until someone asks: the
 // kernel of a pod counts the CPU time and the memory of its processes anyway,
 // and init adds them up for each container (session_stats in
-// wasmkernel/init/init.c).
+// wasmkernel/init/init.c). The metrics for Prometheus are in kubeletmetrics.go.
 
 type usage struct {
 	cpu    time.Duration // since the container started
 	memory int64         // bytes
 }
 
-// usage asks init for what the containers use, by their index.
-func (v *vmPod) usage(ctx context.Context) (map[int]usage, error) {
-	conn, err := v.dial(vmExecPort)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	defer context.AfterFunc(ctx, func() { conn.Close() })()
-	if _, err := io.WriteString(conn, "{\"stats\":true}\n"); err != nil {
-		return nil, err
-	}
-	out, r := map[int]usage{}, bufio.NewReader(conn)
-	for {
-		var h [5]byte
-		if _, err := io.ReadFull(r, h[:]); err != nil {
-			return nil, err
+// podUsage is the answer of init.
+type podUsage struct {
+	ctrs map[int]usage // by their index
+	net  *netUsage
+	vols []volUsage
+}
+
+// netUsage has the bytes, packets, errors and dropped packets of eth0.
+type netUsage struct{ rx, tx [4]uint64 }
+
+// volUsage is the file system of a volume. One in memory has its own, the others
+// are in the one of the pod.
+type volUsage struct {
+	name                                  string
+	bytes, available, inodes, inodesAvail uint64
+}
+
+// add reads a line of the answer.
+func (u *podUsage) add(line string) error {
+	kind, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+	switch kind {
+	case "net":
+		n := &netUsage{}
+		if _, err := fmt.Sscan(rest, &n.rx[0], &n.rx[1], &n.rx[2], &n.rx[3], &n.tx[0], &n.tx[1], &n.tx[2], &n.tx[3]); err != nil {
+			return err
 		}
-		b := make([]byte, binary.BigEndian.Uint32(h[1:]))
-		if _, err := io.ReadFull(r, b); err != nil {
-			return nil, err
+		u.net = n
+	case "vol":
+		var v volUsage
+		if _, err := fmt.Sscan(rest, &v.bytes, &v.available, &v.inodes, &v.inodesAvail, &v.name); err != nil {
+			return err
 		}
-		switch h[0] {
-		case vmStdout:
-			var i int
-			var ms, kib int64
-			if _, err := fmt.Sscan(string(b), &i, &ms, &kib); err != nil {
-				return nil, err
-			}
-			out[i] = usage{time.Duration(ms) * time.Millisecond, kib << 10}
-		case vmExit:
-			return out, nil
-		default:
-			return nil, fmt.Errorf("init: %s", b)
+		u.vols = append(u.vols, v)
+	default:
+		var ms, kib int64
+		i, err := strconv.Atoi(kind)
+		if err != nil {
+			return err
 		}
+		if _, err := fmt.Sscan(rest, &ms, &kib); err != nil {
+			return err
+		}
+		u.ctrs[i] = usage{time.Duration(ms) * time.Millisecond, kib << 10}
 	}
+	return nil
+}
+
+// usage asks init for what the pod uses.
+func (v *vmPod) usage(ctx context.Context) (*podUsage, error) {
+	out := &podUsage{ctrs: map[int]usage{}}
+	return out, v.ask(ctx, map[string]any{"stats": true}, func(b []byte) error { return out.add(string(b)) })
 }
 
 type containerStats struct {
@@ -74,21 +89,28 @@ type containerStats struct {
 	namespace, pod, name string
 	uid                  types.UID
 	started, at          time.Time
+	id, image            string
+	resources            corev1.ResourceRequirements
+}
+
+type podStats struct {
+	namespace, name string
+	uid             types.UID
+	started, at     time.Time
+	pod             *corev1.Pod
+	ctrs            []containerStats
+	net             *netUsage
+	vols            []volUsage
 }
 
 // stats asks the VMs of all pods at once. A pod that does not answer is left out.
-func (n *tabNode) stats(ctx context.Context) []containerStats {
-	n.mu.Lock()
-	pods := make([]*tabPod, 0, len(n.pods))
-	for _, tp := range n.pods {
-		pods = append(pods, tp)
-	}
-	n.mu.Unlock()
+func (n *tabNode) stats(ctx context.Context) []podStats {
+	pods := n.allPods()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	var out []containerStats
+	var out []podStats
 	for _, tp := range pods {
 		v, _ := tp.running().(*vmPod)
 		if v == nil {
@@ -99,22 +121,32 @@ func (n *tabNode) stats(ctx context.Context) []containerStats {
 			if err != nil {
 				return
 			}
-			at := time.Now()
 			tp.mu.Lock()
-			defer tp.mu.Unlock()
+			p := podStats{namespace: tp.namespace, name: tp.name, uid: tp.uid, started: tp.started.Time, at: time.Now(), pod: tp.pod, net: use.net, vols: use.vols}
 			for _, c := range tp.ctrs {
-				if u, ok := use[c.index]; ok && c.status.State.Running != nil {
-					mu.Lock()
-					out = append(out, containerStats{u, tp.namespace, tp.name, c.spec.Name, tp.uid, c.runAt, at})
-					mu.Unlock()
+				if u, ok := use.ctrs[c.index]; ok && c.status.State.Running != nil {
+					_, id, _ := strings.Cut(c.status.ContainerID, "://")
+					p.ctrs = append(p.ctrs, containerStats{u, tp.namespace, tp.name, c.spec.Name, tp.uid, c.runAt, p.at, id, c.status.Image, c.actual})
 				}
 			}
+			tp.mu.Unlock()
+			slices.SortFunc(p.ctrs, func(a, b containerStats) int { return strings.Compare(a.name, b.name) })
+			mu.Lock()
+			defer mu.Unlock()
+			out = append(out, p)
 		})
 	}
 	wg.Wait()
-	slices.SortFunc(out, func(a, b containerStats) int {
-		return cmp.Or(strings.Compare(a.namespace, b.namespace), strings.Compare(a.pod, b.pod), strings.Compare(a.name, b.name))
+	slices.SortFunc(out, func(a, b podStats) int {
+		return cmp.Or(strings.Compare(a.namespace, b.namespace), strings.Compare(a.name, b.name))
 	})
+	return out
+}
+
+func containersOf(all []podStats) (out []containerStats) {
+	for _, p := range all {
+		out = append(out, p.ctrs...)
+	}
 	return out
 }
 
@@ -144,7 +176,7 @@ func (c *nodeCPU) add(all []containerStats) time.Duration {
 // serveResourceMetrics has the metrics of the kubelet for metrics-server
 // (pkg/kubelet/metrics/collectors/resource_metrics.go).
 func (n *tabNode) serveResourceMetrics(w http.ResponseWriter, r *http.Request) {
-	all := n.stats(r.Context())
+	all := containersOf(n.stats(r.Context()))
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Write(resourceMetrics(all, n.cpu.add(all), time.Now()))
 }
@@ -252,6 +284,10 @@ func kubeletSubresources(path string) []string {
 	switch {
 	case path == "/metrics" || strings.HasPrefix(path, "/metrics/"):
 		return []string{"metrics"}
+	case path == "/stats" || strings.HasPrefix(path, "/stats/"):
+		return []string{"stats"}
+	case path == "/pods":
+		return []string{"pods", "proxy"}
 	case path == "/healthz":
 		return []string{"healthz", "proxy"}
 	}

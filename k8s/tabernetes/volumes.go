@@ -190,7 +190,7 @@ func (v vmVolume) js() map[string]any {
 	}
 	m := map[string]any{"medium": v.medium}
 	if h := v.host; h != nil {
-		host := map[string]any{"link": h.link}
+		host := map[string]any{"link": h.link, "dir": h.dir}
 		if h.file != nil {
 			host["file"] = bytesJS(h.file)
 		}

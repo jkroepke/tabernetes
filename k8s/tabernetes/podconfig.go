@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path"
 	"slices"
 	"sort"
@@ -25,6 +27,7 @@ import (
 	v1helper "k8s.io/kubernetes/pkg/apis/core/v1/helper"
 	"k8s.io/kubernetes/pkg/fieldpath"
 	"k8s.io/kubernetes/pkg/kubelet/envvars"
+	envutil "k8s.io/kubernetes/pkg/kubelet/util/env"
 	"k8s.io/kubernetes/pkg/securitycontext"
 	"k8s.io/kubernetes/third_party/forked/golang/expansion"
 	"k8s.io/utils/ptr"
@@ -463,8 +466,51 @@ func (tp *tabPod) envValue(ctx context.Context, c *tabCtr, e corev1.EnvVar, mapp
 		}
 		v := string(b)
 		return &v, nil
+	case f.FileKeyRef != nil:
+		return tp.fileKey(ctx, f.FileKeyRef)
 	}
 	return nil, nil
+}
+
+// fileKey is a variable of an env file in a volume, which a container before
+// this one wrote.
+func (tp *tabPod) fileKey(ctx context.Context, r *corev1.FileKeySelector) (*string, error) {
+	data, err := []byte(nil), os.ErrNotExist // no container ran yet
+	if v, ok := tp.running().(*vmPod); ok {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		data, err = v.readVolume(ctx, r.VolumeName, r.Path)
+	}
+	var v string
+	found := false
+	if err == nil {
+		v, found, err = parseEnvFile(data, r.Key)
+	}
+	optional := ptr.Deref(r.Optional, false)
+	switch {
+	case err != nil && !(optional && errors.Is(err, os.ErrNotExist)):
+		return nil, errors.New("couldn't parse env file")
+	case found:
+		return &v, nil
+	case optional:
+		return nil, nil
+	}
+	return nil, fmt.Errorf("environment variable key %q not found in file %q", r.Key, r.Path)
+}
+
+// parseEnvFile finds key in an env file. The parser of the kubelet takes the path
+// of a file.
+func parseEnvFile(data []byte, key string) (string, bool, error) {
+	f, err := os.CreateTemp("", "env-")
+	if err != nil {
+		return "", false, err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return "", false, err
+	}
+	return envutil.ParseEnv(f.Name(), key)
 }
 
 // fieldValue is a field of the downward API.
@@ -485,11 +531,19 @@ func (tp *tabPod) fieldValue(p string) (string, error) {
 // allocatable is what a container without limits gets in the downward API:
 // the VM of a pod (vmworker.js) and the one CPU of the tab.
 func (tp *tabPod) allocatable() corev1.ResourceList {
-	return corev1.ResourceList{
+	l := corev1.ResourceList{
 		corev1.ResourceCPU:              resource.MustParse("1"),
 		corev1.ResourceMemory:           *resource.NewQuantity(vmDefaultMemory, resource.BinarySI),
-		corev1.ResourceEphemeralStorage: resource.MustParse("4Gi"),
+		corev1.ResourceEphemeralStorage: *resource.NewQuantity(nodeStorage, resource.BinarySI),
 	}
+	if r := tp.pod.Spec.Resources; r != nil { // limits of the whole pod
+		for name := range l {
+			if q, ok := r.Limits[name]; ok && !q.IsZero() {
+				l[name] = q
+			}
+		}
+	}
+	return l
 }
 
 // envVars has the values of env by name.
@@ -656,8 +710,8 @@ func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error)
 		return vmVolume{image: true}, nil
 	case s.EmptyDir != nil:
 		vol := vmVolume{medium: string(s.EmptyDir.Medium), fsGroup: fsGroup}
-		if s.EmptyDir.SizeLimit != nil {
-			vol.sizeLimit = s.EmptyDir.SizeLimit.Value()
+		if s.EmptyDir.Medium == corev1.StorageMediumMemory {
+			vol.sizeLimit = memoryVolumeSize(&tp.pod.Spec, s.EmptyDir.SizeLimit)
 		}
 		return vol, nil
 	case s.ConfigMap != nil:

@@ -113,7 +113,8 @@ type tabNode struct {
 	certsOnce sync.Once
 	certs     *podcertificate.IssuingManager // certs.go
 
-	cpu nodeCPU // stats.go
+	cpu    nodeCPU  // stats.go
+	counts counters // kubeletmetrics.go
 
 	stop     chan struct{} // closed when the tab is gone
 	shutdown func()        // the kubelet API and the event recorder
@@ -191,6 +192,11 @@ func (n *tabNode) close() {
 	}
 }
 
+// nodeStorage is the disk of the node (IMAGE_FS of wasmkernel/api/layers.mjs).
+// Without it, a pod with an ephemeral-storage request finds no node, such as
+// the ones of the charts of Bitnami.
+const nodeStorage = 4 << 30
+
 // capacity is what the pods of the tab can ask for.
 func (n *tabNode) capacity() corev1.ResourceList {
 	cpus := js.Global().Get("navigator").Get("hardwareConcurrency").Int()
@@ -199,10 +205,11 @@ func (n *tabNode) capacity() corev1.ResourceList {
 		mem = m.Int() // Chrome rounds and caps at 8
 	}
 	capacity := corev1.ResourceList{
-		corev1.ResourceCPU:    *resource.NewQuantity(int64(max(cpus, 1)), resource.DecimalSI),
-		corev1.ResourceMemory: *resource.NewQuantity(int64(mem)<<30, resource.BinarySI),
-		corev1.ResourcePods:   *resource.NewQuantity(8, resource.DecimalSI),
-		webgpuResource:        *resource.NewQuantity(0, resource.DecimalSI),
+		corev1.ResourceCPU:              *resource.NewQuantity(int64(max(cpus, 1)), resource.DecimalSI),
+		corev1.ResourceMemory:           *resource.NewQuantity(int64(mem)<<30, resource.BinarySI),
+		corev1.ResourceEphemeralStorage: *resource.NewQuantity(nodeStorage, resource.BinarySI),
+		corev1.ResourcePods:             *resource.NewQuantity(8, resource.DecimalSI),
+		webgpuResource:                  *resource.NewQuantity(0, resource.DecimalSI),
 	}
 	if n.gpu != nil {
 		capacity[webgpuResource] = *resource.NewQuantity(1, resource.DecimalSI)
@@ -251,6 +258,7 @@ func (n *tabNode) node() *corev1.Node {
 				{Type: corev1.NodeInternalIP, Address: n.ip},
 				{Type: corev1.NodeHostName, Address: n.name},
 			},
+			Features: &corev1.NodeFeatures{SupplementalGroupsPolicy: new(true)},
 			// what the scheduler wants to know of the kubelet
 			DeclaredFeatures: []string{
 				string(features.InPlacePodLevelResourcesVerticalScaling),
@@ -525,6 +533,7 @@ func (n *tabNode) forget(uid types.UID) {
 			n.certs.ForgetPod(context.Background(), tp.pod)
 		}
 		tp.stop("", "")
+		n.counts.forget(probeTotal, series("pod_uid", string(uid)))
 	}
 }
 
@@ -645,6 +654,13 @@ func (b *logBuffer) since(i int) ([]logLine, int, <-chan struct{}) {
 	defer b.mu.Unlock()
 	j := min(max(i-b.dropped, 0), len(b.lines))
 	return append([]logLine(nil), b.lines[j:]...), b.dropped + len(b.lines), b.wake
+}
+
+// size is what the log takes.
+func (b *logBuffer) size() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.bytes(len(b.lines)) - b.gone + len(b.part)
 }
 
 // start returns how many bytes come before the line number i.
