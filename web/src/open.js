@@ -48,7 +48,7 @@ export function opener({ host, frames }) {
         const { port1, port2 } = new MessageChannel();
         port1.onmessage = ({ data, ports }) => {
           if (signal.aborted) return port1.close();
-          if (data.type === "tabernetes-proxy") answer(data, ports[0]);
+          if (data.type === "tabernetes-proxy") void answer(data, ports[0]);
           else if (data.type === "navigate") onNavigate?.(current = data.address);
           else if (data.type === "open") resolve();
           else if (data.type === "error") reject(new Error(`open: ${data.error}`));

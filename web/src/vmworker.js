@@ -666,7 +666,7 @@ function receive(m) {
     case "layerFailed": layerFailed(m.id); break;
     case "start": start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;
     case "config": gotConfig(m.config); break;
-    case "command": command(m.line); break;
+    case "command": void command(m.line); break;
     // a ConfigMap changed (k8s/tabernetes/volumes.go)
     case "update": started.then(() => vm.updateVolume(m.name, atomicFiles(m.volume))); break;
     case "add": add(m.container).catch((e) => post({ type: "error", i: m.container.index, message: String(e?.message || e) })); break;

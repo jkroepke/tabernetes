@@ -38,7 +38,7 @@ const NO_SCRIPTS = "sandbox allow-same-origin allow-forms allow-popups allow-dow
 // routeOf returns the terminal, the target (with its parts) and the remaining
 // path below the scope.
 const routeOf = (pathname) => {
-  const m = pathname.startsWith(scope) && pathname.slice(scope.length).match(/^(~?)([^/]+)\/((https:)?(?:([a-z\d.-]+):)?(\d{1,5}))(?=\/|$)/);
+  const m = pathname.startsWith(scope) && pathname.slice(scope.length).match(/^(~?)([^/~][^/]*)\/((https:)?(?:([a-z\d.-]+):)?(\d{1,5}))(?=\/|$)/);
   if (!m || Number(m[6]) < 1 || Number(m[6]) > 65535) return null;
   try {
     return { mark: m[1], host: decodeURIComponent(m[2]), target: m[3], origin: `${m[4] ?? "http:"}//${m[5] ?? "localhost"}:${m[6]}`, port: Number(m[6]), rest: pathname.slice(scope.length + m[0].length) };

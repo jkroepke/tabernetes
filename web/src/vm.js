@@ -110,7 +110,7 @@ export function prepareWorker({ workerURL, kernelURL, cpuURL, initURL }) {
     const worker = podWorker(url);
     const p = (prepared = { url, worker });
     worker.onerror = (e) => { e.preventDefault(); if (prepared === p) prepared = null; };
-    postStart(worker, { type: "warm", exercise: true, kernelURL, cpuURL, initURL });
+    void postStart(worker, { type: "warm", exercise: true, kernelURL, cpuURL, initURL });
   } catch {
     // no worker: the pod makes its own
   }
@@ -143,7 +143,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
     w.onerror = (e) => { e.preventDefault(); if (spare === w) spare = null; };
     const m = { type: "warm", ...files };
     if (spawn) w.postMessage(m);
-    else postStart(w, m);
+    else void postStart(w, m);
     spare = w;
   };
   // Not while the pod that just started needs the CPU most.

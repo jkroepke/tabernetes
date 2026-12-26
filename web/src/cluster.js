@@ -168,7 +168,7 @@ async function hibernate() {
 function unhibernate() {
   hibernation++;
   saved.pause(false);
-  if (imaged) dropHibernated();
+  if (imaged) void dropHibernated();
   imaged = false;
 }
 
@@ -383,13 +383,13 @@ self.onconnect = (e) => {
         tabs.set(id, port);
         unhibernate();
         // The tab holds this lock while it is open.
-        navigator.locks.request(data.lock, () => {
+        void navigator.locks.request(data.lock, () => {
           tabs.delete(id);
           if (forgotten && !tabs.size) { self.close(); return; }
           // Its node, and the docker nodes that no other tab is connected to.
           for (const name of port.nodes) globalThis.tabernetes?.dropNode(name);
           leave(id, port.joined);
-          if (!tabs.size && state === "ready") hibernate();
+          if (!tabs.size && state === "ready") void hibernate();
           if (id !== binary) return;
           parts?.end();
           if (!feed && state !== "new") return;
@@ -410,7 +410,7 @@ self.onconnect = (e) => {
         // message per chunk: not every browser can transfer a
         // ReadableStream (Safari).
         if (id !== binary || state !== "new") break;
-        boot(new ReadableStream({ start(ctl) { feed = ctl; } }));
+        void boot(new ReadableStream({ start(ctl) { feed = ctl; } }));
         break;
       }
       case "parts": case "part": case "partsEnd":

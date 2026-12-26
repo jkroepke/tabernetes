@@ -124,8 +124,8 @@ export function serveProcess(port, process) {
   process.exited.then((code) => out.send({ exit: code }), (e) => out.send({ error: packError(e) }));
   port.onmessage = ({ data: m }) => {
     if (m.credit !== undefined) out.credit(m);
-    else if (m.b) process.write(new Uint8Array(m.b, m.at, m.n)).then(() => port.postMessage({ taken: m.n }));
-    else if (m.end) process.end();
+    else if (m.b) void process.write(new Uint8Array(m.b, m.at, m.n)).then(() => port.postMessage({ taken: m.n }));
+    else if (m.end) void process.end();
     else if (m.size) process.resize(m.size);
     else if (m.signal) process.kill(m.signal);
     else if (m.cancel) out.cancel();
