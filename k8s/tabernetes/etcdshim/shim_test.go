@@ -10,12 +10,21 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
+// snapshot returns the current state of the store.
+func (s *store) snapshot() []byte {
+	s.mu.Lock()
+	st := s.snapState()
+	s.mu.Unlock()
+	b, _ := st.encode(nil)
+	return b
+}
+
 func TestWatch(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	go Serve(l)
+	go newServer(l, newStore()).Serve(l)
 	c, err := clientv3.New(clientv3.Config{Endpoints: []string{l.Addr().String()}, DialTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +72,7 @@ func TestTxnAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go Serve(l)
+	go newServer(l, newStore()).Serve(l)
 	c, err := clientv3.New(clientv3.Config{Endpoints: []string{l.Addr().String()}, DialTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)

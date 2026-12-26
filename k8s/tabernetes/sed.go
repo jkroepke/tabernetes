@@ -200,7 +200,7 @@ func sedCmdline(_ context.Context, hc interp.HandlerContext, args []string, _ in
 				}
 			}
 		}
-		if st, ok := interp.IsExitStatus(err); ok {
+		if st, ok := errors.AsType[interp.ExitStatus](err); ok {
 			code = int(st)
 		} else if err != nil {
 			return err

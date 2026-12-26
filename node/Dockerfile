@@ -1,7 +1,7 @@
 # Tabernetes: a Kubernetes node that joins a control plane running in a browser.
 ARG GO_IMAGE=mirror.gcr.io/library/golang:1.27-trixie
 ARG BASE_IMAGE=mirror.gcr.io/library/alpine:3.25
-ARG KUBERNETES_VERSION=v1.37.2
+# KUBERNETES_VERSION comes from mise.toml (mise run node-image, CI).
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS agent
 ARG TARGETOS TARGETARCH
