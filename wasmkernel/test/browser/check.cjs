@@ -512,6 +512,11 @@ check("Services in the environment, the API server from a pod", async () => {
   // what a client in the cluster does
   const api = await ok("kubectl exec envs -- sh -c 'wget -qO- --no-check-certificate --header \"Authorization: Bearer $(cat /var/run/secrets/kubernetes.io/serviceaccount/token)\" https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT/version'");
   assert(api.includes("gitVersion"), api);
+  // errors that end the process of kubectl upstream, here the control plane goes on
+  const no = await sh("kubectl auth can-i list pods --as=system:serviceaccount:default:default");
+  assert(no.code === 1 && no.out.trim() === "no", `can-i: ${no.code} ${no.out}`);
+  const sort = await sh("kubectl get pods --sort-by=.metadata.labels");
+  assert(sort.code === 1 && sort.out.includes("unsortable type"), `--sort-by: ${sort.code} ${sort.out}`);
   await ok("kubectl delete service some-app");
   await gone("envs", "noenvs");
 });

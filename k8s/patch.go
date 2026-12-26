@@ -457,6 +457,26 @@ var TabernetesLookPath = func(name string) string { return "" }
 	edit("staging/src/k8s.io/kubectl/pkg/cmd/portforward/portforward.go",
 		"cmdutil.CheckErr(opts.RunPortForward())", "cmdutil.CheckErr(opts.RunPortForwardContext(cmd.Context()))",
 	)
+	// "kubectl auth can-i" ends the process when the answer is no, and so do a
+	// broken kuberc file and --sort-by with a field that has no order. The
+	// process is the control plane too, so they take the way of the other errors
+	// (kubectl.go).
+	edit("staging/src/k8s.io/kubectl/pkg/cmd/auth/cani.go", "os.Exit(1)", "cmdutil.CheckErr(cmdutil.ErrExit)")
+	dropUnusedImport("staging/src/k8s.io/kubectl/pkg/cmd/auth/cani.go", "os")
+	edit("staging/src/k8s.io/kubectl/pkg/cmd/cmd.go", "os.Exit(1)", "cmdutil.CheckErr(cmdutil.ErrExit)")
+	edit("staging/src/k8s.io/kubectl/pkg/cmd/get/sorter.go",
+		"klog.Fatalf(", "fatalf(", "klog.Exitf(", "fatalf(", "\t\"k8s.io/klog/v2\"\n\n", "")
+	write("staging/src/k8s.io/kubectl/pkg/cmd/get/tabernetes.go", `package get
+
+import (
+	"fmt"
+
+	cmdutil "k8s.io/kubectl/pkg/cmd/util"
+)
+
+// fatalf ends kubectl, not the process. Added by tabernetes (k8s/patch.go).
+func fatalf(format string, args ...any) { cmdutil.CheckErr(fmt.Errorf(format, args...)) }
+`)
 	// kubectl diff runs the program diff, and there are no processes. The diff
 	// of the terminal is a function (tabernetes/diff.go).
 	edit("staging/src/k8s.io/kubectl/pkg/cmd/diff/diff.go",

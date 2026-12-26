@@ -2,7 +2,9 @@ package main
 
 import (
 	"io"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -28,5 +30,15 @@ func TestKubectlLeavesNoMemory(t *testing.T) {
 	}
 	if grown := live() - before; grown > 1<<20 {
 		t.Errorf("10 kubectl left %d KiB", grown>>10)
+	}
+}
+
+// Some errors of kubectl end the process upstream. Here that would be the
+// control plane.
+func TestKubectlErrorsLeaveTheProcess(t *testing.T) {
+	var stderr strings.Builder
+	args := []string{"version", "--client", "--kuberc", filepath.Join(t.TempDir(), "no-such-file")}
+	if code := runKubectl(t.Context(), args, nil, io.Discard, &stderr); code != 1 || !strings.Contains(stderr.String(), "error occurred while applying preferences") {
+		t.Errorf("exit code %d, %q", code, stderr.String())
 	}
 }
