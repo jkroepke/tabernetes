@@ -18,6 +18,7 @@ import (
 	"syscall/js"
 
 	"k8s.io/klog/v2"
+	"k8s.io/kubectl/pkg/cmd/version"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
@@ -361,6 +362,8 @@ func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 			return s.helm(ctx, hc, args[1:])
 		case name == "kubectl" || name == "k":
 			return s.kubectl(ctx, hc, args[1:])
+		case name == "kustomize":
+			return s.kustomize(ctx, hc, args[1:])
 		case name == "doom":
 			return doomCmd(ctx, hc, args[1:], self)
 		case name == "llm":
@@ -394,7 +397,7 @@ var missing = func() map[string]string {
 		`the network is the one of the pods; try "kubectl run -it --rm test --image=busybox -- sh"`:              "ping nslookup dig host nc telnet traceroute ip ifconfig ss netstat",
 		`there are no packages here, "help" lists the commands`:                                                  "apt apt-get apk yum dnf brew snap pacman pip npm",
 		`there is no systemd here, "logs" shows the log of the control plane`:                                    "systemctl service journalctl",
-		`"curl -LO <url>" gets a file, "upload" one of your computer`:                                            "git scp rsync ssh",
+		`"curl -LO <url>" gets a file, "upload" one of your computer`:                                            "scp rsync ssh",
 		`the editor is vi: "vi <file>"`:                                                                          "nano emacs pico ed code",
 		`"kubectl run -it --rm test --image=python:alpine -- python3" runs it in a pod`:                          "python python3",
 		`"kubectl config use-context <name>" does that`:                                                          "kubectx",
@@ -466,6 +469,25 @@ func (s *shell) kubectl(ctx context.Context, hc interp.HandlerContext, args []st
 		// kubectl notices on its next write; don't wait for that.
 		return interp.ExitStatus(130)
 	}
+}
+
+// kustomize runs the kustomize in kubectl.
+func (s *shell) kustomize(ctx context.Context, hc interp.HandlerContext, args []string) error {
+	if len(args) == 0 {
+		args = []string{""}
+	}
+	switch args[0] {
+	case "build":
+		return s.kubectl(ctx, hc, append([]string{"kustomize"}, args[1:]...))
+	case "version":
+		v, ok := version.GetKustomizeModVersion()
+		if !ok {
+			v = "(devel)"
+		}
+		fmt.Fprintln(hc.Stdout, v)
+		return nil
+	}
+	return fail(hc, 1, `kustomize: only "build" and "version" are here; "vi kustomization.yaml" edits the file`)
 }
 
 // pipeEnd is the stdout of a command that gets no SIGPIPE: when the reader is

@@ -36,6 +36,10 @@ The page passes their URLs to the terminal as `data-*` attributes of
 The element `#tabernetes-status` under it, if there is one, gets the status
 line.
 
+With a Content Security Policy, `git clone` in the terminal needs
+`https://api.github.com`, `https://raw.githubusercontent.com` and
+`https://cdn.jsdelivr.net` in the `connect-src`.
+
 To try a local build on the blog, unpack `.build/tabernetes.tar.gz` into
 `assets/tabernetes/` of the blog, copy `proxy-sw.js` to
 `static/tabernetes-proxy/sw.js` and run `hugo server`.

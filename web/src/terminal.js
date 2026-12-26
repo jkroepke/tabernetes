@@ -231,6 +231,7 @@ export async function startTerminal(el, opts) {
         "  kubectl, k               kubectl against the in-browser cluster",
         "  kubectl edit ...         opens vi: :wq applies, :q! cancels",
         "  helm                     Helm 4: charts from repositories, OCI registries and files",
+        "  kustomize build <dir>    the kustomize in kubectl, as in kubectl apply -k <dir>",
         "",
         "Terminal",
         "  join                     connect a real node via WebRTC (needs docker)",

@@ -402,6 +402,16 @@ check("files: dropped on the terminal, download", async () => {
   await ok("kubectl delete cm dropped; rm 'my map.yaml' v.txt; ls");
 });
 
+check("git clone, and a kustomize base on GitHub", async () => {
+  let r = await sh("git clone https://github.com/jkroepke/tabernetes && cd tabernetes && kubectl apply -f examples --dry-run=client", 30000);
+  assert(r.code === 0 && r.out.includes("Cloning into 'tabernetes'...\n") && r.out.includes("deployment.apps/metrics-server created (dry run)"), `clone: ${r.out}`);
+  r = await sh("cd ~/tabernetes; echo >> README.md; git checkout v2.0.0", 30000);
+  assert(r.code === 1 && r.out.includes("Your local changes to the following files would be overwritten by checkout:\n\tREADME.md\n"), `a local change: ${r.out}`);
+  await ok("cd; rm -r tabernetes");
+  r = await sh("kustomize build 'github.com/kubernetes-sigs/gateway-api/config/crd?ref=v1.7.1' | grep -c '^kind: CustomResourceDefinition'", 30000);
+  assert(Number(r.out) > 5, `kustomize: ${r.out}`);
+});
+
 check("tools of the terminal: kubectl diff, a script, watch, less, a pipe that ends early", async () => {
   await ok("kubectl create cm tools --from-literal=a=1 --dry-run=client -o yaml > cm.yaml; kubectl apply -f cm.yaml");
   let r = await sh("kubectl diff -f cm.yaml");
