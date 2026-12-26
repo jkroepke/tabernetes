@@ -54,6 +54,8 @@ func TestKubeletSubresources(t *testing.T) {
 		"/metrics/resource":          "metrics",
 		"/metrics":                   "metrics",
 		"/healthz":                   "healthz proxy",
+		"/stats/summary":             "stats",
+		"/pods":                      "pods proxy",
 		"/metricsx":                  "proxy",
 		"/exec/default/web/nginx":    "proxy",
 		"/containerLogs/default/a/b": "proxy",

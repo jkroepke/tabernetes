@@ -186,18 +186,24 @@ export async function connectCluster(url, tries = 0) {
 function pipe(dc, port) {
   dc.binaryType = "arraybuffer";
   const queue = [];
-  let closing = false;
+  let closing = false, used = false;
   const flush = () => {
+    // Chrome may report the states of a channel that a node opens in the wrong
+    // order: "open", then "connecting" for good (1 of ~8000 channels). A message
+    // came, so it was open, but nothing can be sent: the agent starts again on
+    // another channel (node/agent/apiconn.go).
+    if (used && dc.readyState === "connecting") { dc.close(); return; }
     while (queue.length && dc.readyState === "open" && dc.bufferedAmount < 4 << 20) dc.send(queue.shift());
     if (closing && !queue.length) dc.close();
   };
   dc.bufferedAmountLowThreshold = 1 << 20;
-  dc.onbufferedamountlow = flush;
+  dc.onbufferedamountlow = dc.onopen = flush;
   port.onmessage = ({ data }) => {
     if (data == null) { closing = true; port.close(); } else queue.push(data);
     flush();
   };
   dc.onmessage = ({ data }) => {
+    used = true;
     const b = typeof data === "string" ? new TextEncoder().encode(data).buffer : data;
     port.postMessage(b, [b]);
   };

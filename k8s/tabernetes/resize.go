@@ -35,26 +35,26 @@ type podResize struct {
 	pending, progress *corev1.PodCondition
 }
 
-// vmSize is the memory or the ephemeral storage of the VM: the limit of the
-// pod, or else the limits of the containers that run at the same time (the
-// containers and sidecars, or the largest init container), as the scheduler
-// counts the requests of a pod. 0 without any limit.
-func vmSize(spec *corev1.PodSpec, r corev1.ResourceName) int64 {
+// vmSize is the memory of the VM: the limit of the pod, or else the limits of the
+// containers that run at the same time (the containers and sidecars, or the
+// largest init container), as the scheduler counts the requests of a pod. 0
+// without any limit.
+func vmSize(spec *corev1.PodSpec) int64 {
 	if spec.Resources != nil {
-		if q, ok := spec.Resources.Limits[r]; ok {
+		if q, ok := spec.Resources.Limits[corev1.ResourceMemory]; ok {
 			return q.Value()
 		}
 	}
 	var sum, initMax int64
 	for _, c := range spec.InitContainers {
-		if q := c.Resources.Limits[r]; podutil.IsRestartableInitContainer(&c) {
+		if q := c.Resources.Limits[corev1.ResourceMemory]; podutil.IsRestartableInitContainer(&c) {
 			sum += q.Value()
 		} else {
 			initMax = max(initMax, q.Value())
 		}
 	}
 	for _, c := range spec.Containers {
-		q := c.Resources.Limits[r]
+		q := c.Resources.Limits[corev1.ResourceMemory]
 		sum += q.Value()
 	}
 	return max(sum, initMax)
@@ -75,7 +75,7 @@ const (
 
 // vmMemory is the memory that a VM gets.
 func vmMemory(spec *corev1.PodSpec) int64 {
-	m := vmSize(spec, corev1.ResourceMemory)
+	m := vmSize(spec)
 	if m == 0 {
 		return vmDefaultMemory
 	}
@@ -103,6 +103,19 @@ func withoutMemoryLimit(spec *corev1.PodSpec) bool {
 		}
 	}
 	return false
+}
+
+// memoryVolumeSize is the size of an emptyDir in memory: its limit, but not
+// more than the pod may use (calculateEmptyDirMemorySize of the kubelet).
+func memoryVolumeSize(spec *corev1.PodSpec, limit *resource.Quantity) int64 {
+	size := vmSize(spec)
+	if withoutMemoryLimit(spec) {
+		size = vmMemory(spec)
+	}
+	if limit != nil && limit.Sign() > 0 {
+		size = min(size, limit.Value())
+	}
+	return size
 }
 
 // withResources is spec with the resources of want.
@@ -340,7 +353,7 @@ func (tp *tabPod) memorySet(v *vmPod, n int64, msg string) bool {
 		tp.mu.Unlock()
 		return false
 	}
-	msg = fmt.Sprintf("cannot decrease memory limits: attempting to set pod memory limit (%d) below current usage", vmSize(tp.spec, corev1.ResourceMemory))
+	msg = fmt.Sprintf("cannot decrease memory limits: attempting to set pod memory limit (%d) below current usage", vmSize(tp.spec))
 	if r.Message != msg {
 		r.Reason, r.Message = corev1.PodReasonError, msg
 		tp.event(corev1.EventTypeWarning, kubeevents.ResizeError, kubeevents.PodResizeErrorMsg(klog.Background(), tp.pod, r.ObservedGeneration, msg))

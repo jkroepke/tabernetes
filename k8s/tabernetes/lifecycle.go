@@ -331,18 +331,23 @@ func (tp *tabPod) deadline(pod *corev1.Pod) {
 
 // expired fails the pod, as the kubelet does it (pkg/kubelet/active_deadline.go).
 func (tp *tabPod) expired() {
+	tp.fail(corev1.EventTypeNormal, "DeadlineExceeded", "Pod was active on the node longer than the specified deadline", podGrace(tp.pod))
+}
+
+// fail ends a pod that did not end on its own. It reports whether it did.
+func (tp *tabPod) fail(eventType, reason, message string, grace time.Duration) bool {
 	tp.mu.Lock()
 	if tp.down != nil || tp.ctx.Err() != nil || tp.phase == corev1.PodSucceeded || tp.phase == corev1.PodFailed {
 		tp.mu.Unlock()
-		return
+		return false
 	}
-	tp.phase, tp.reason, tp.message = corev1.PodFailed, "DeadlineExceeded", "Pod was active on the node longer than the specified deadline"
-	reason, message := tp.reason, tp.message
+	tp.phase, tp.reason, tp.message = corev1.PodFailed, reason, message
 	tp.mu.Unlock()
-	tp.event(corev1.EventTypeNormal, reason, message)
-	tp.shutdown(podGrace(tp.pod))
+	tp.event(eventType, reason, message)
+	tp.shutdown(grace)
 	tp.stop("", "")
 	tp.update()
+	return true
 }
 
 // terminationMessage is what c tells about its end: what it wrote into the

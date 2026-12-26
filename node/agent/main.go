@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -422,6 +423,8 @@ type mesh struct {
 	peers map[*webrtc.PeerConnection]bool // connected
 	next  int
 
+	streams atomic.Uint32 // the channels to the kube-apiserver so far
+
 	// paired: the agent does not end without tabs (join --keep).
 	paired bool
 }
@@ -622,7 +625,7 @@ func (m *mesh) serve(ctx context.Context, l net.Listener) {
 			return
 		}
 		go func() {
-			raw := m.openAPI()
+			raw := newAPIConn(m.openAPI)
 			if raw == nil {
 				c.Close()
 				return
@@ -636,9 +639,8 @@ func (m *mesh) serve(ctx context.Context, l net.Listener) {
 // closed may still count as connected for some seconds: then the channel
 // does not open, and the next tab gets its turn.
 func (m *mesh) openAPI() io.ReadWriteCloser {
-	ordered := true
 	for _, pc := range m.connected() {
-		dc, err := pc.CreateDataChannel("api", &webrtc.DataChannelInit{Ordered: &ordered})
+		dc, err := m.apiChannel(pc)
 		if err != nil {
 			continue
 		}

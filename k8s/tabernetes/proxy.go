@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall/js"
 	"time"
@@ -42,8 +43,8 @@ func proxyCookies() http.CookieJar {
 	return jar
 }
 
-// dialProxy connects to localhost, an address of the cluster or the host of an
-// Ingress or an HTTPRoute.
+// dialProxy connects to localhost, an address of the cluster, the host of an
+// Ingress or an HTTPRoute, or a Service.
 func dialProxy(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -53,34 +54,47 @@ func dialProxy(ctx context.Context, network, addr string) (net.Conn, error) {
 		if net.ParseIP(host) != nil {
 			return nil, fmt.Errorf("%s is not an address of the cluster", host)
 		}
-		if host, err = hostAddress(ctx, host); err != nil {
+		if host, port, err = hostAddress(ctx, host, port); err != nil {
 			return nil, err
 		}
 	}
 	return dialWasm(ctx, network, net.JoinHostPort(host, port))
 }
 
-// hostAddress returns the address of the Ingress or of the Gateway for host.
-// That is what a DNS entry does outside of the browser.
-func hostAddress(ctx context.Context, host string) (string, error) {
+// hostAddress returns the address of the Ingress or of the Gateway for host,
+// which is what a DNS entry does outside of the browser, or of the Service with
+// that name.
+func hostAddress(ctx context.Context, host, port string) (string, string, error) {
 	_, cs, err := podNetClient()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	l, err := cs.NetworkingV1().Ingresses("").List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	ing := ingressFor(l.Items, host)
-	if ing == nil {
-		return gatewayAddress(ctx, cs, host)
-	}
-	for _, in := range ing.Status.LoadBalancer.Ingress {
-		if in.IP != "" {
-			return in.IP, nil
+	if ing := ingressFor(l.Items, host); ing != nil {
+		for _, in := range ing.Status.LoadBalancer.Ingress {
+			if in.IP != "" {
+				return in.IP, port, nil
+			}
 		}
+		return "", "", fmt.Errorf("the Ingress %s/%s has no address yet (its controller gives it one)", ing.Namespace, ing.Name)
 	}
-	return "", fmt.Errorf("the Ingress %s/%s has no address yet (its controller gives it one)", ing.Namespace, ing.Name)
+	if ip, err := gatewayAddress(ctx, cs, host); ip != "" || err != nil {
+		return ip, port, err
+	}
+	c, err := clusterNet(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	svc := c.serviceNamed(host)
+	if svc == nil {
+		return "", "", fmt.Errorf("no Ingress, HTTPRoute or Service has the name %s", host)
+	}
+	n, _ := strconv.Atoi(port)
+	ip, n, err := c.address(svc, n)
+	return ip, strconv.Itoa(n), err
 }
 
 // ingressFor returns the Ingress with a rule for host. A wildcard stands for
@@ -131,7 +145,8 @@ type gateway struct {
 	} `json:"status"`
 }
 
-// gatewayAddress returns the address of the Gateway with an HTTPRoute for host.
+// gatewayAddress returns the address of the Gateway with an HTTPRoute for host,
+// or "" without one.
 func gatewayAddress(ctx context.Context, cs *kubernetes.Clientset, host string) (string, error) {
 	var routes struct {
 		Items []httpRoute `json:"items"`
@@ -153,7 +168,7 @@ func gatewayAddress(ctx context.Context, cs *kubernetes.Clientset, host string) 
 	}
 	gw := gatewayFor(routes.Items, gateways.Items, host)
 	if gw == nil {
-		return "", fmt.Errorf("no Ingress or HTTPRoute has the host %s", host)
+		return "", nil
 	}
 	for _, a := range gw.Status.Addresses {
 		if net.ParseIP(a.Value) != nil {

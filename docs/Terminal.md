@@ -172,7 +172,11 @@ narrow screen, so that the tables of kubectl have more room
 `proxy` opens something inside the cluster in a new browser tab:
 
 - `proxy 8080`: `localhost:8080` of the Wasm, for `kubectl port-forward`
-- `proxy 10.0.2.1` or `proxy 10.96.12.34:8080`: a Service, a pod or a node port
+- `proxy grafana` or `proxy grafana.monitoring:3000`: a Service by its name, in
+  another namespace than `default` with `.<namespace>`. Without a port, it takes
+  port 80 or the first one of the Service. Tab completes the names.
+- `proxy 10.0.2.1` or `proxy 10.96.12.34:8080`: an address of a Service, a pod
+  or a node port
 - `proxy https://web.example.com/login`: the host of an Ingress or of an
   HTTPRoute (Gateway API). The request goes to the address in the status of the
   Ingress or the Gateway with that `Host` header, so no DNS name is needed.

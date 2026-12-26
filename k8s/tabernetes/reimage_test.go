@@ -56,7 +56,7 @@ const host = { lines, envs, vm: { unsupported: "", start(o, cb) {
     if (!o.several && !there.length) return;
     for (const c of there) if (!(cfg.skip || []).includes(c.name)) {
       envs[c.name] = cfg.containers[c.name].env.join(" ");
-      if (o.start.includes(c.index)) later(() => cb.started(c.index));
+      if (o.start.includes(c.index)) later(() => cb.started(c.index, { identity: { uid: 1000, gid: 0, groups: [0, 10] } }));
     }
   });
   return {
@@ -64,7 +64,7 @@ const host = { lines, envs, vm: { unsupported: "", start(o, cb) {
     command(line) {
       lines.push(line);
       const [word, i, signal] = line.split(" ");
-      later(() => word === "start" ? cb.started(+i) : cb.exit(+i, 128 + +signal, "", "", false));
+      later(() => word === "start" ? cb.started(+i, {}) : cb.exit(+i, 128 + +signal, "", "", false));
     },
     setMemory(bytes) {
       lines.push("memory " + bytes / 2 ** 20);

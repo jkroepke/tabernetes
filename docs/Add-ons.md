@@ -11,6 +11,7 @@ These have been tried with their official manifests, unchanged:
 | [cert-manager](https://github.com/cert-manager/cert-manager) 1.22 | Certificate of a self-signed ClusterIssuer | `quay.io` |
 | [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg) 1.31 | PostgreSQL cluster with one instance on a PersistentVolumeClaim | `ghcr.io` |
 | [Prometheus operator](https://github.com/prometheus-operator/prometheus-operator) 0.96 | Prometheus with a PodMonitor and a ServiceMonitor | `quay.io` |
+| [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts) 82 | [Prometheus, Alertmanager and the dashboards of Grafana](#prometheus-and-grafana) with the pods of the tab | `quay.io`, `registry.k8s.io`, `ghcr.io`, Docker Hub |
 | [Argo CD](https://github.com/argoproj/argo-cd) 3.6 | [An application from a Git server in the cluster](#gitops) | `quay.io`, `ghcr.io`, Docker Hub |
 | [Flux](https://github.com/fluxcd/flux2) 2 | GitRepository and Kustomization from a Git server in the cluster | `ghcr.io` |
 | [Argo Workflows](https://github.com/argoproj/argo-workflows) 4.1 | Quick start, a workflow with two steps | `quay.io`, Docker Hub |
@@ -234,7 +235,7 @@ kubectl rollout status -n kube-system deployment headlamp
 kubectl create serviceaccount -n kube-system headlamp-admin
 kubectl create clusterrolebinding headlamp-admin --serviceaccount=kube-system:headlamp-admin --clusterrole=cluster-admin
 kubectl create token -n kube-system headlamp-admin
-proxy $(kubectl get service -n kube-system headlamp -o jsonpath='{.spec.clusterIP}')
+proxy headlamp.kube-system
 ```
 
 Paste the token there. Argo CD wants the user `admin` and
@@ -242,7 +243,7 @@ the password that the first command prints:
 
 ```sh
 kubectl get secret -n argocd argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
-proxy $(kubectl get service -n argocd argocd-server -o jsonpath='{.spec.clusterIP}')
+proxy argocd-server.argocd
 ```
 
 Another application takes a Service and its port, here Grafana. It needs about
@@ -251,8 +252,24 @@ half a minute for its first start:
 ```sh
 kubectl create deployment grafana --image=grafana/grafana --port=3000
 kubectl expose deployment grafana
-proxy $(kubectl get service grafana -o jsonpath='{.spec.clusterIP}'):3000
+proxy grafana
 ```
+
+## Prometheus and Grafana
+
+The chart of the Prometheus community runs with its own values:
+
+```sh
+helm install kps oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack -n monitoring --create-namespace
+kubectl rollout status -n monitoring deployment kps-grafana
+kubectl get secret -n monitoring kps-grafana -o jsonpath='{.data.admin-password}' | base64 -d
+proxy kps-grafana.monitoring
+```
+
+Grafana takes the user `admin` and the password that the third command prints. It
+is ready after about two minutes, and the dashboards have data one or two
+minutes later. The six pods need about 4 GB of memory, so close other tabs on a
+small computer.
 
 ## Tekton
 

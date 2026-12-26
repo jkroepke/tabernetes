@@ -69,6 +69,13 @@ web    LoadBalancer   10.96.143.12   10.0.2.1      80:31342/TCP   2s
 - A Service with a `loadBalancerClass` is left to the controller of that class.
 - A node port answers on the IP of every tab node (`10.0.1.<n>`), from the
   terminal and from the pods. On a joined node its kube-proxy opens it.
+- The `healthCheckNodePort` of a Service with `externalTrafficPolicy: Local`
+  tells whether a tab node has an endpoint, as kube-proxy does for a load
+  balancer.
+- `spec.externalIPs` works, with an address outside of the cluster or the one
+  of a node, and so do the addresses of a `ServiceCIDR` that you add.
+- As kube-proxy, the page leaves a Service with the label
+  `service.kubernetes.io/service-proxy-name` to another proxy.
 
 ## Which endpoint a client gets
 
@@ -79,12 +86,12 @@ fields change that, as with kube-proxy:
 | --- | --- |
 | `sessionAffinity: ClientIP` | the connections of a client go to the same endpoint, until none came for 3 hours (`timeoutSeconds`) |
 | `internalTrafficPolicy: Local` | only endpoints on the node of the client. Without one there is no answer. |
-| `externalTrafficPolicy: Local` | a node port reaches only the endpoints on that node |
+| `externalTrafficPolicy: Local` | a node port reaches only the endpoints on that node, except for the pods of the node itself |
 | `loadBalancerSourceRanges` | the address of the load balancer answers only these clients |
 | `trafficDistribution: PreferSameNode` | endpoints on the node of the client, if there are any |
 
 The terminal counts as a client with the IP of the node of its tab. For
-`externalTrafficPolicy` it is outside of the cluster, and the pods are inside.
+`externalTrafficPolicy` it is outside of the cluster.
 
 ## The API server and the nodes
 
