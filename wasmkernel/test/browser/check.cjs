@@ -39,6 +39,7 @@ const gone = (...pods) => sh(`kubectl delete pod ${pods.join(" ")} --ignore-not-
 const podIP = async (pod) => (await ok(`kubectl get pod ${pod} -o jsonpath='{.status.podIP}'`)).trim();
 
 check("node", async () => {
+  await until("kubectl get nodes", (r) => r.out.includes("tab-1"), 10000); // it registers while the prompt is there
   const labels = await ok("kubectl get node -o jsonpath='{.items[0].metadata.labels.kubernetes\\.io/arch} {.items[0].status.nodeInfo.architecture} {.items[0].status.nodeInfo.kernelVersion} {.items[0].status.nodeInfo.containerRuntimeVersion}'");
   const [label, a, kernel, rt] = labels.trim().split(" ");
   assert(label === "arm64" && a === "arm64" && /^\d+\.\d+/.test(kernel) && rt === `wasmkernel://${kernel}`, labels);
