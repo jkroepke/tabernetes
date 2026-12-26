@@ -1170,8 +1170,10 @@ that name.
   Always test with a glibc image (`nginx`), not only Alpine. The guest must
   send a packet first (ping the router) so the page learns its MAC.
 - Do not start workers in a worker (Firefox, see "Image pulls").
-- A stale `a64-cpu.wasm` beside a newer kernel or host runs without the JIT
-  (one warning in the console): pods work, and everything is 5-10x slower.
+- An `a64-cpu.wasm` from before 2026-12-26 beside a newer page starts no pod
+  (`kubectl logs` says so): the host has to give the CPU memory for its decoded
+  instructions. Until then a stale one ran without the JIT (one warning in the
+  console): pods worked, and everything was 5-10x slower.
 
 ## Node gotchas
 

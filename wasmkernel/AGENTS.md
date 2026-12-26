@@ -65,7 +65,9 @@ in the history of both repositories.
   the access (`arch/wasm/mm/uaccess.c`).
 - **One memory, two modules.** `a64-cpu.wasm` has its statics below 16 MiB
   (`A64_CPU_END`); the kernel image is linked there; the RAM is the linear memory from 0,
-  and the kernel reserves what is below the end of its image.
+  and the kernel reserves what is below the end of its image. Behind the RAM are 32 MiB that
+  the kernel does not know: there the CPU keeps the instructions that it decoded
+  (`a64_tables()`, called by `host/kernel.mjs`). Only what is written takes memory.
 - **A stack of the engine per task.** `__switch_to` calls one import that suspends
   (JavaScript Promise Integration); the host resumes the stack of the next task or starts
   a new one in the export `wasm_task_entry`. Only `switch_to`, `idle` and `yield` suspend.
@@ -427,7 +429,8 @@ Both sides in the same session of 2026-12-24, after the work on the JIT in `cpu/
   ~10-40 ms on other threads. First / later pods of nginx with 300, 3000, 10000, 30000,
   100000 and without the JIT: 880 / 232, 514 / 121, 371 / 118, 233 / 132, 208 / 152 and
   195 / 166 ms. glibc 1751 (3000), 1676, 1616 (30000), 1790 ms (100000); CPU the same with
-  all of them. 30000 is the default, about the 200k instructions per page of v86.
+  all of them. 30000 was the default until 2026-12-26, about the 200k instructions per page of
+  v86. Since then the interpreter counts the instructions of the page: `cpu/AGENTS.md`, twelfth session.
 
 ### A pod start: nginx from `go` of init to the first HTTP answer
 
@@ -506,7 +509,8 @@ of the workload, the shares are of the time of the thread of the pod:
   help: first pods with 3000, 10000, 60000 and 120000 instead of 30000 (6 browsers each in turns):
   nginx 412 / 319 / 274 / 246 ms against 310 and 262 ms, Node.js 1442 / 1256 / 1025 / 1306 ms against
   1194 and 1092 ms, Python 4429 (10000) / 4072 / 4490 ms against 4045 ms, and the lower ones take
-  8-40 % more CPU.
+  8-40 % more CPU. (With the interpreter of 2026-12-26 a higher one does: `cpu/AGENTS.md`, twelfth
+  session.)
 - V8 compiles on the thread of the pod: a JIT module costs ~0.35 ms when it is made (validation) and
   ~1 ms at its first call (Liftoff, the baseline compiler: V8 compiles every Wasm function at its
   first call). A page cannot move that to another thread: compilation hints are behind a flag, and a
@@ -802,7 +806,9 @@ pod of tabernetes uses them. Both need one shared memory for several workers.
 
 Both use an emulator per CPU that is linked for its own 16 MiB (`cpu/build-smp.sh`) and passes
 flushes of translations and code to the others (`cpu/src/smp.rs`), and both pass a stress test
-(atomics, mutexes, message passing, map/unmap, fork, mprotect, signals, code changes).
+(atomics, mutexes, message passing, map/unmap, fork, mprotect, signals, code changes). A bug of
+A was found on 2026-12-26: its workers read where CPU 0 has `a64_info` before the kernel had set
+it, and wrote their "done" to address 0, which is where the registers of CPU 0 are now.
 
 Headless Chrome 159 (`test/browser/index.html`), a new browser per run, medians of 8 (nginx) or
 4 runs: wall time / CPU time of all processes of the browser in seconds. "main" is the build
@@ -866,7 +872,7 @@ reuse of ASIDs while other CPUs run.
 - The tab compiles `vmlinux.wasm` and `a64-cpu.wasm` once and posts the Modules with the
   start message of every pod. A pod boots the kernel (no saved state). The worker of the
   first pod is made at the prompt and runs `warm` of init in a kernel that is thrown away
-  (JIT threshold 300 for that one). `warm` runs a program and starts a pod of its own, so that the
+  (a page is compiled there after 10000 instructions). `warm` runs a program and starts a pod of its own, so that the
   first pod finds the code of both compiled ("Traces of a first pod").
 - Without JSPI no pod starts, and its event says which browser it needs
   (`unsupported` in `web/src/vm.js`).

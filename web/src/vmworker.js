@@ -245,7 +245,7 @@ function pullEarly({ image, pullPolicy }) {
   const t0 = Date.now(), p = { downloads: false, onDownload: () => {}, ms: 0 };
   p.image = pullImage(image, pullPolicy, () => { p.downloads = true; p.onDownload(); }).then((img) => {
     p.ms = Date.now() - t0;
-    if (!img.present) makeRoom();
+    if (!img.present) void makeRoom();
     return img;
   });
   p.image.catch(() => {});
@@ -338,7 +338,7 @@ async function start(m) {
   const late = m.node ? lateLayers : undefined;
   const pulls = containers.map((c) => pull(c, late)), volumePulls = imageVolumes.map((v) => pull({ ...v, anyPlatform: true }));
   for (const c of m.early || []) pullEarly(c);
-  Promise.allSettled([...pulls, ...volumePulls]).then((all) => { if (all.some((r) => r.value && !r.value.present)) makeRoom(); });
+  void Promise.allSettled([...pulls, ...volumePulls]).then((all) => { if (all.some((r) => r.value && !r.value.present)) void makeRoom(); });
   const roots = containers.map(async (c, i) => {
     try {
       return await rootOf(c, pulls[i]);
@@ -747,8 +747,8 @@ function receive(m) {
     case "layerFailed": layerFailed(m.id); break;
     case "start": start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;
     case "config": gotConfig(m.config); break;
-    case "command": command(m.line); break;
-    case "memory": setMemory(m.bytes); break;
+    case "command": void command(m.line); break;
+    case "memory": void setMemory(m.bytes); break;
     // a ConfigMap changed (k8s/tabernetes/volumes.go)
     case "update": started.then(() => vm.updateVolume(m.name, atomicFiles(m.volume))); break;
     case "add": add(m.container).catch((e) => post({ type: "error", i: m.container.index, message: String(e?.message || e) })); break;

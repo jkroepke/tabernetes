@@ -64,7 +64,7 @@ export function serveHTTP(c, net) {
     const { url, options } = request;
     if (options.method === "POST" || options.method === "PUT" || options.method === "PATCH") options.body = body;
     request = body = null;
-    forward(c, net, url, options);
+    void forward(c, net, url, options);
   });
 }
 
@@ -75,10 +75,11 @@ function parse(lines) {
   const url = new URL(/^https?:/.test(path) ? path : `http://host${path}`);
   const headers = new Headers();
   for (const line of lines.slice(1)) {
-    const m = line.match(/^([\w-]+):[ \t]*(.*?)[ \t]*$/);
+    const m = line.match(/^([\w-]+):(.*)$/);
     if (!m) throw new Error(`invalid header in the request: ${line}`);
-    if (m[1].toLowerCase() === "host") url.host = m[2];
-    else if (m[2]) headers.append(m[1], m[2]);
+    const value = m[2].trim();
+    if (m[1].toLowerCase() === "host") url.host = value;
+    else if (value) headers.append(m[1], value);
   }
   // A page with HTTPS must not ask a site without it (mixed content).
   if (globalThis.location?.protocol === "https:") url.protocol = "https:";

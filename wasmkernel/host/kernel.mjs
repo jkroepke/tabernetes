@@ -11,6 +11,7 @@ const MIN_RAM = 128 * 2 ** 20;
 const SNAP_PAGE = 4096;
 const IRQ_CONSOLE = 1;
 const CPU_END = 0x01000000;  // A64_CPU_END of a64_cpu.h
+const CPU_TABLES = 512;      // A64_CPU_TABLES of a64_cpu.h, in pages
 // ms that a busy kernel keeps what its devices put off (defer)
 const LATER = 0.2;
 
@@ -32,7 +33,7 @@ const DEAD = { dead: true };
  * @param {Uint8Array} [o.initrd] cpio
  * @param {(bytes: Uint8Array, fd: number) => void} o.write console output
  * @param {boolean} [o.jit]
- * @param {number} [o.jitThreshold] jumps into a page until it is compiled
+ * @param {number} [o.jitThreshold] how many instructions of a page the interpreter runs until it is compiled
  * @param {[number, number][]} [o.jitConfig] calls of a64_jit_config (to measure)
  * @param {(snapshot: object) => void} [o.onSnapshot] gets the memory when PID 1 asks for a snapshot
  *   (system call 244); that kernel ends then (done resolves with "snapshot")
@@ -49,16 +50,20 @@ const DEAD = { dead: true };
  *   fn runs when the kernel gives the thread away next, at the latest a moment later
  */
 export async function boot(o) {
-  let ramPages = Math.ceil(Math.max(o.memory, o.reserve ?? 0) / PAGE), memory;
+  // Behind the RAM of the kernel: the decoded instructions of each CPU. Only what a CPU uses of
+  // them takes memory.
+  const tables = CPU_TABLES * (1 + (o.smp?.cpus.length ?? 0));
+  let ramPages = Math.min(Math.ceil(Math.max(o.memory, o.reserve ?? 0) / PAGE), 65536 - tables), memory;
   while (!memory) {
     try {
-      memory = new WebAssembly.Memory({ initial: ramPages, maximum: ramPages, shared: Boolean(o.smp) });
+      memory = new WebAssembly.Memory({ initial: ramPages + tables, maximum: ramPages + tables, shared: Boolean(o.smp) });
     } catch (e) {
       // Windows counts a memory in full at once, and may not have that much left
       if (!(e instanceof RangeError) || ramPages * PAGE <= MIN_RAM) throw e;
       ramPages = Math.ceil(ramPages / 2);
     }
   }
+  const ramEnd = ramPages * PAGE, tablesOf = (n) => ramEnd + n * CPU_TABLES * PAGE;
   const stats = { switches: 0, tasks: 0, idles: 0, yields: 0, modules: 0, moduleBytes: 0 };
   const u8 = new Uint8Array(memory.buffer), u32 = new Uint32Array(memory.buffer);
 
@@ -110,6 +115,8 @@ export async function boot(o) {
     });
     cpu = instance.exports;
     jit.table = cpu.__indirect_function_table;
+    if (!cpu.a64_tables) throw new Error("a64-cpu.wasm is of an older version than the page (from the cache of the browser?)");
+    cpu.a64_tables(tablesOf(0));
   }
   else {
     // enough for a boot up to the first user program
@@ -135,7 +142,7 @@ export async function boot(o) {
         if (w.on) { w.on("message", (d) => { on(d); w.unref(); }); w.on("error", reject); }
         else { w.onmessage = (e) => on(e.data); w.onerror = reject; }
       });
-      w.postMessage({ memory, module: await compile(m), cpu: i + 1, jit: o.jit, jitThreshold: o.jitThreshold, clock: performance.timeOrigin - clockOffset });
+      w.postMessage({ memory, module: await compile(m), cpu: i + 1, tables: tablesOf(i + 1), jit: o.jit, jitThreshold: o.jitThreshold, clock: performance.timeOrigin - clockOffset });
       await ready;
     }));
   }
@@ -172,7 +179,7 @@ export async function boot(o) {
     const go = () => { watching = false; if (o.smp.kernel) host.serve(); if (wake) { const f = wake; wake = null; f(); } };
     if (!w.async) { queueMicrotask(go); return; }
     watching = true;
-    w.value.then(go);
+    void w.value.then(go);
   };
 
   let taskEntry; // eslint-disable-line prefer-const -- set once the kernel is there
@@ -208,13 +215,13 @@ export async function boot(o) {
     // The kernel that asked has given up its threads and ends here.
     snapshot: () => {
       const pages = [];
-      for (let at = CPU_END; at < u8.length; at += SNAP_PAGE) {
+      for (let at = CPU_END; at < ramEnd; at += SNAP_PAGE) {
         const words = new BigUint64Array(memory.buffer, at, SNAP_PAGE / 8);
         if (words.some((w) => w !== 0n)) pages.push(at);
       }
       const data = new Uint8Array(pages.length * SNAP_PAGE);
       pages.forEach((at, i) => data.set(u8.subarray(at, at + SNAP_PAGE), i * SNAP_PAGE));
-      o.onSnapshot?.({ memory: u8.length, clock: now(), pages: new Uint32Array(pages), data });
+      o.onSnapshot?.({ memory: ramEnd, clock: now(), pages: new Uint32Array(pages), data });
       throw new Exit("snapshot");
     },
     switch_to: new WebAssembly.Suspending((prev, next) => halted ? never() : new Promise((resolve) => {
@@ -309,7 +316,7 @@ export async function boot(o) {
         if (w.on) { w.on("message", (d) => { on(d); w.unref(); }); w.on("error", reject); }
         else { w.onmessage = (e) => on(e.data); w.onerror = reject; }
       });
-      w.postMessage({ memory, cpuModule: await compile(m), kernelModule: kernel, cpu: i + 1, calls, imports: importNames, info0: cpu.a64_info(), jit: o.jit, clock: performance.timeOrigin - clockOffset });
+      w.postMessage({ memory, cpuModule: await compile(m), kernelModule: kernel, cpu: i + 1, tables: tablesOf(i + 1), calls, imports: importNames, info0: cpu.a64_info(), jit: o.jit, clock: performance.timeOrigin - clockOffset });
       await ready;
     }));
   }
@@ -358,7 +365,7 @@ export async function boot(o) {
 
   if (o.snapshot) {
     const { pages, data } = o.snapshot;
-    if (o.snapshot.memory !== u8.length) throw new Error("the snapshot is of another memory size");
+    if (o.snapshot.memory !== ramEnd) throw new Error("the snapshot is of another memory size");
     // the instantiation wrote the data of the kernel image: a page of it that is not in the snapshot was zero
     u8.fill(0, CPU_END, Number(k.__heap_base.value));
     for (let i = 0; i < pages.length; i++) u8.set(data.subarray(i * SNAP_PAGE, (i + 1) * SNAP_PAGE), pages[i]);
@@ -368,13 +375,13 @@ export async function boot(o) {
 
   // The initramfs goes behind the kernel image, and behind that the command line, which the kernel
   // copies: nothing is at the end of the RAM, which most machines never use.
-  const ram = o.memory < ramPages * PAGE ? ` ram=${o.memory}` : "";
+  const ram = o.memory < ramEnd ? ` ram=${o.memory}` : "";
   const enc = new TextEncoder().encode(o.cmdline + ram + (o.smp?.kernel ? ` wasm.cpus=${o.smp.cpus.length + 1}` : "") + "\0");
   const initrd = o.initrd ?? new Uint8Array(0), initrdAt = Math.ceil(Number(k.__heap_base.value) / 4096) * 4096;
   const cmdlineAt = initrdAt + Math.ceil(initrd.length / 4096) * 4096;
   u8.set(initrd, initrdAt);
   u8.set(enc, cmdlineAt);
-  k.wasm_boot_params(BigInt(ramPages * PAGE), BigInt(cmdlineAt), BigInt(initrd.length ? initrdAt : 0), BigInt(initrd.length));
+  k.wasm_boot_params(BigInt(ramEnd), BigInt(cmdlineAt), BigInt(initrd.length ? initrdAt : 0), BigInt(initrd.length));
 
   WebAssembly.promising(k.wasm_boot)().catch(fail);
   return vm;

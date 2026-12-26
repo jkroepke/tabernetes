@@ -84,7 +84,7 @@ The tasks live in `mise.toml`. See
 ```bash
 mise run build       # everything into dist/
 mise run test        # etcd shim tests, shell tests, VM init tests, go vet of the agent
-mise run lint        # ESLint, and tsc for the types of the npm package
+mise run lint        # ESLint, Oxlint for forgotten awaits, and tsc for the types of the npm package
 ```
 
 A change of the `data-*` contract of `web/src/index.js` needs a change of the

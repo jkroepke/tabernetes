@@ -13,15 +13,35 @@ pub const BASE: u32 = CPU_SIZE * ((env!("A64_CPU").as_bytes()[0] - b'0') as u32)
 #[cfg(feature = "smp")]
 pub const SMP_AREA: u32 = BASE + 0x00ff_0000;
 
+/// The registers of the running program (`Regs`), below the first static: `a64_run` copies
+/// them here and back, so that they have a fixed address.
+pub const REGS: u32 = BASE;
+/// What compiled code reads and writes all the time comes behind them (`jit::Flags`, the
+/// number and the TLB of `mmu`).
+pub const FLAGS_AT: u32 = BASE + 0x400;
+pub const XGEN_AT: u32 = BASE + 0x420;
+pub const TLB_AT: u32 = BASE + 0x428;
+/// And what the interpreter needs: XZR as a register in memory, always 0, the address of the
+/// page that runs, and where the TLB for code is.
+pub const ZERO_AT: u32 = BASE + 0x430;
+pub const PAGE_AT: u32 = BASE + 0x438;
+pub const XTLB_AT: u32 = BASE + 0x440;
+/// where the host has the memory for the decoded instructions
+pub const OPS_AT: u32 = BASE + 0x444;
+/// a vector register that is always 0
+pub const VZERO_AT: u32 = BASE + 0x450;
+/// the vector registers in `Regs`
+pub const V_AT: u32 = REGS + 288;
 pub const STATICS_END: u32 = 0x0010_0000;
 /// 4 TLBs of 16384 entries of 32 bytes
 pub const TLB_BASE: u32 = BASE + 0x0010_0000;
 pub const TLB_END: u32 = BASE + 0x0030_0000;
 pub const CPU_END: u32 = BASE + 0x0100_0000;
-/// decoded instructions: 4096 pages of 1024 x 16 bits
-pub const PAGE_OPS: u32 = BASE + 0x0030_0000;
-/// jump targets: 4096 pages of 1024 bits
-pub const PAGE_ENTRIES: u32 = BASE + 0x00b0_0000;
+/// jump targets: 4096 pages of 1024 bytes
+pub const PAGE_ENTRIES: u32 = BASE + 0x0030_0000;
+/// Decoded instructions, 4080 pages of 1025 x 8 bytes: they are not in the 16 MiB of the CPU,
+/// the host has them behind the memory of the kernel (`a64_tables`).
+pub const TABLES_SIZE: u32 = 0x0200_0000;
 pub const PAGE_META: u32 = BASE + 0x00b8_0000;
 pub const PAGE_HT: u32 = BASE + 0x00b9_0000;
 /// 16 TLBs for code of 1024 entries of 32 bytes

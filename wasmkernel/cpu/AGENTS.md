@@ -10,10 +10,16 @@ same pull request.
 ## Design
 
 - **One memory.** The module imports `env.memory`. Its statics and stack are in
-  [64 KiB, 1 MiB), its tables at fixed addresses up to 16 MiB (`src/layout.rs`); it never
-  grows the memory.
-- **Registers stay with the kernel**: the interpreter reads and writes them through the
-  pointer that `a64_run()` gets; a JIT module reads one at its first use in a block and
+  [64 KiB, 1 MiB), its tables at fixed addresses up to 16 MiB (`src/layout.rs`), and the
+  decoded instructions in 32 MiB that the host has behind the RAM (`a64_tables`, before the
+  kernel starts); it never grows the memory. Those 32 MiB are addresses, not memory: a page
+  of code that runs takes 8 KiB of them.
+- **Registers stay with the kernel**: `a64_run()` copies the 800 bytes to the lowest
+  addresses of the memory and back at its end, so the interpreter and the modules know the
+  address of each register. The flags, the pointer to the TLB and what else each module needs
+  come right behind them: an address below 4096 is part of the load on Arm, any other one
+  is an instruction or two of its own (compiled pages have about a fifth fewer Arm
+  instructions with it). A JIT module reads a register at its first use in a block and
   writes it through.
 - **TLB** (`src/mmu.rs`): 4 address spaces keep their TLB over a switch. The data TLB has
   16384 entries of 32 bytes, indexed by the low bits of the page number (a hash of it was
@@ -22,33 +28,46 @@ same pull request.
   access; the check is one compare, `tag == (va + size - 1) >> 12`, which also fails for
   an access that crosses a page, a tagged address and the first write to a clean page.
   Code has a TLB of its own (1024 entries), which also holds the slot of the page.
-- **Pages of code** (`src/pages.rs`): 4096 slots by physical page, shared by all address
-  spaces. A slot holds one `u16` per instruction (the decoded kind, 0 = not decoded yet),
-  a bitmap of the instructions that were entered by a jump, and a counter. When all slots
+- **Pages of code** (`src/pages.rs`): 4080 slots by physical page, shared by all address
+  spaces. A slot holds 8 bytes per instruction (the prepared operation, 0 = not decoded
+  yet), a byte per instruction that says if a jump went there, and a counter. When all slots
   are used, the pages without a module that are not half way to one are freed (a large
   program runs most of its pages a few times at its start); everything is dropped only
   if that frees less than a quarter. `a64_code_changed()` and `IC IVAU` drop the slot
   and its module if an instruction in the range was decoded (a module has only
   instructions that ran); nothing tracks writes. A JIT in the program (V8 of node) fills
   its pages function by function and flushes each one: that drops nothing.
-- **Interpreter** (`src/interp.rs`): `exec::<K, FAST>` is one instruction of kind K (a
-  const generic, so every copy is one arm of the `match`); the fields are read from the
-  instruction word. `hot` is the loop: a `match` over the kinds that are frequent and need
-  no call, each as the FAST copy, with five values in host registers (registers, host
-  address of the instruction, budget, NZCV, the kinds of the page). The pc and the count
-  of instructions are not kept: both follow from the host address. A jump to another page
-  stays in the loop when that page is in the TLB of code with its slot. The loop has more
-  kinds than there are instructions: simple forms (a move, a comparison, an addition
-  without a shift, B.EQ) and 160 pairs of instructions that often follow each other, which
-  run after one dispatch. The first run of an instruction picks them. Everything else
-  (the first run of an instruction, a TLB miss, FP and AdvSIMD, atomics, system
-  instructions, the entry of a module) returns to `run`, which calls the handler of the
-  kind through a table (`h::<K>`, the copy with the slow paths) for that one instruction
-  and enters the loop again. A single step runs the same code with a table of kinds that
-  has Stop for every other instruction. Faults are precise: nothing is written before the
-  last check of an instruction.
-- **JIT** (`src/jit.rs`): after 30000 jumps into a page (twice as many after every compile)
-  the page becomes one Wasm module with one function `f(regs, index, left) -> left`: a
+- **Interpreter**, in two parts. `src/interp.rs` has the reference: `exec::<K>` is one
+  instruction of kind K (a const generic, so every kind is a function), the fields are read
+  from the instruction word, and `run` calls it through a table. `src/hot.rs` has the loop
+  that runs 99.7 % of the instructions of the interpreter. An instruction is decoded at its
+  first run, with the ones up to the next jump, into an operation of 8 bytes: a kind and the
+  operands as the loop needs them (a register as its address, an immediate with its sign,
+  both shifts of a bit field, a condition as a mask). What is rare, or needs a call, is the
+  kind Table: `hot` returns, and the handler runs it. `kinds!` lists the operations with
+  their formats. The rules for the loop, each one measured (twelfth session):
+  - One function without a call and with few values: the operation, the budget, the two
+    operands of the last comparison and the TLB. All of them come from fixed addresses and
+    go back there, not through parameters. The pc and the number of instructions follow from
+    the address of the operation.
+  - What it uses all the time has to fit into 32 KB of machine code, the instruction cache of
+    x86 processors. So what operations have in common is there once: moves, constants,
+    addresses and additions are one operation (`Ax`: a = b + imm, where b may be XZR or the
+    page), the conditions are one mask over three facts.
+  - The next kind is read before the jump to the current one.
+  - Up to four operations that often follow each other are one step: `src/seqs.rs` has the
+    list, `join` puts the kind of the longest one that fits into the first of them. The others
+    keep their own operation, so a jump may go to any of them.
+  - The flags are the operands of the last comparison, in `FLAGS`, as in the modules.
+  `hot` stays inside for a jump to another page when the TLB for code has that page. It
+  returns for everything else with a reason (`R_*`), and `turns` goes on: the way from the
+  interpreter into a module and back, which programs go every few hundred instructions.
+  `run` does the rest (the end of the budget, a page that is not in the TLB, one instruction
+  by its handler, a single step). Faults are precise: nothing is written before the last
+  check of an instruction, and in `hot` a check that fails just returns 0.
+- **JIT** (`src/jit.rs`): once the interpreter ran 600000 instructions of a page (260000 on an
+  Arm host; twice as many after every compile; counted by samples: every 1024 instructions the
+  page that runs gets them all) the page becomes one Wasm module with one function `f(regs, pc, budget, depth)`: a
   `br_table` over its blocks, then the blocks in the order of the page. The number of the
   block that an instruction starts comes out of a map in memory, a byte per instruction
   (`BLOCK_MAPS`, 1024 maps; modules with the same blocks share one, and a module with more
@@ -58,7 +77,7 @@ same pull request.
   what clears the cells (`new_gen` after 65535 states of the cells) must stop before them.
   It did not at first, and a program that changed FPCR 16000 times jumped to wrong blocks
   (the test `gens` of `prog.c`). Only blocks that start at an instruction the interpreter entered, or that a
-  direct branch from one reaches, are compiled. After half of the jumps the page forgets
+  direct branch from one reaches, are compiled. After half of the instructions the page forgets
   what ran in it, so the module has what ran in the second half: code that ran once (the
   start of a program) is not in it. A conditional branch does not end a block: its taken
   side is an `if` in the block, so a block has one entry and many exits. A register is
@@ -117,7 +136,7 @@ same pull request.
   type (V8 still compares the bounds). A module has the code of its exits once, not at every exit. A
   bail takes 2^30 off the budget that the module returns, so no module reads a flag for
   it. When there is no module, or on a host without tail calls (a probe at
-  `a64_init()`), the module returns to `run_modules`.
+  `a64_init()`), the module returns to `turns`.
 - **What the JIT leaves to the interpreter's code**: AES, SHA, CRC32, MRS (not of NZCV),
   MSR of FPSR and every FP and AdvSIMD instruction without code in the JIT call the
   function of the interpreter through the table (`helper`). FP in a module is the
@@ -183,6 +202,13 @@ Not there or different:
   JIT. Left out of the generator, because QEMU 8.2 differs from the Arm pseudocode
   there: the scalar half precision FCVTZ with a fixed point, flags of FCMLA by element
   on half precision with Q=0, FJCVTZS of a denormal with FZ.
+- `test/fuzz.mjs`: random programs of random instructions, with jumps, calls, loops, faults and
+  pieces of the code of busybox in them. Each one runs in eight ways: one instruction at a
+  time, the handlers alone, `hot` without sequences, `hot`, only modules, both with a low
+  limit, and two of these with budgets of 1 to 200 instructions. All must end with the same
+  registers, flags and memory and have the same faults at the same places. After a change of
+  `hot.rs`, `interp.rs` or `jit.rs`: `node test/fuzz.mjs --seed 1 --count 20`. `node --test` runs
+  three programs.
 - Real hardware (Linux on an M1, 2 x 174000 cases, seeds 11 and 2024): 98.3 % the same. The
   rest is what this CPU does not have on purpose or what no compiler emits: extensions that
   HWCAP does not report (pointer authentication hints, LDAPUR/STLUR, LDLAR/STLLR, FMLAL,
@@ -1509,6 +1535,171 @@ with FZ sets no IDC). Seen and left: MRS of the AArch32 ID registers (MVFR0, ID_
 of CNTPCT_EL0 gives a value where QEMU's user mode raises SIGILL, and STXP after LDXR
 succeeds, which the architecture allows.
 
+## Another interpreter (2026-12-26, twelfth session)
+
+Joe asked for other designs instead of small steps, measured on his PC and his M4. The PC is
+JOK-PC: a virtual machine (Hyper-V, Linux) with 2 cores and 4 threads of a Ryzen 9 5900X, and
+Chrome for Testing 159.0.8154.113 in headless mode. Unless a line says something else, the
+numbers here are from there: the bench page with `prewarm=1`, first pods of a new browser with
+a profile on disk, the builds in turns, medians of 7-13 visits, `go` to done, CPU time of all
+processes of the browser. The M4 ran the finished builds in one go at the end (the same Chrome,
+medians of 8 visits, 6 of Java and PostgreSQL). The cloud machine only counted.
+
+### What was found
+
+- **The interpreter did not fit into the instruction cache of x86.** TurboFan made 147 KB of
+  x86 code of its loop, and a program start used 67 KB of them (counted with callgrind). x86
+  processors have 32 KB for it, the M4 has 192 KB. In a loop of up to 1024 instructions an
+  interpreted instruction took 2.4-2.9 ns on the Ryzen, in one of 4096 and more 7.1-7.5 ns; in
+  a pod 5-6 ns, against 1.9-2.5 ns on the M4. The proof: without any of the 160 pairs, which
+  are worth 7 % of Node.js on the M4, pods start 5 % *faster* on the Ryzen (Node.js 804 -> 760
+  ms).
+- **What a module costs** there: 1-2 ms of the thread of the pod (the check of the bytes, the
+  baseline compile at the first call, the code before it is optimised) and about 5 ms of CPU
+  in all. TurboFan takes 0.3 ms per KB of module; three quarters of it are the register
+  allocator and passes that every shape of the code has to pay.
+
+### What was built
+
+- **`src/hot.rs`**, see "Design": operations of 8 bytes instead of kinds of 2 bytes, and one
+  small loop: 29 KB of x86 code, all of it. Operands decoded ahead were tried in the tenth
+  session without a gain. They pay with a loop that stays in the cache, and because one
+  operation can then stand for many instructions (a move, a constant, an address and an
+  addition are all `Ax`).
+- **Steps of up to four operations** (`src/seqs.rs`), 60 of them. A trace of the interpreted
+  instructions of nginx, nginx:alpine, Java, Python, PostgreSQL and Redis gave the counts. The
+  list was built one sequence at a time, each time the one that saves the most steps beside
+  those that are there, with a limit per program so that none decides alone, and checked with
+  Node.js and Apache, which had no say in it. It has no code of a program or a libc, only
+  which kinds of instructions follow each other. A step does 1.5 instructions. With 120 and 200
+  sequences there are fewer steps and no gain (Node.js 556 / 544 / 552 ms, on the M4 273 / 269 ms
+  with 60 / 120).
+- **The registers at fixed low addresses**, with the flags and the pointer to the TLB, for the
+  loop and the modules: Python 2989 -> 2925 ms, Node.js 711 -> 684 ms.
+- **The addend first in an entry of the TLB**: an instruction less on Arm for each access.
+- **A page is compiled after a number of instructions**, counted by samples, not after 30000
+  jumps into it (about the same as 260000 instructions). With a faster interpreter a module has
+  to run longer until it pays:
+
+  | JOK-PC, instructions | nginx, first / second pod, CPU | Node.js, CPU | Python, CPU |
+  | --- | --- | --- | --- |
+  | 260000 | 166 / 143 ms, 2.81 s | 634 ms | 2841 ms, 6.89 s |
+  | 600000 | 146 / 131 ms, 2.56 s | 556 ms, 3.10 s | 2844 ms, 6.41 s |
+  | 1000000 | 142 / 126 ms, 2.54 s | 548 ms, 3.09 s | 2918 ms, 6.22 s |
+  | 1600000 | 137 / 123 ms, 2.49 s | 537 ms, 2.92 s | 3007 ms, 6.20 s |
+  | 2500000 | | 559 ms, 3.00 s | |
+
+  | M4, instructions | nginx, first / second pod, CPU | Node.js | Python | Java | PostgreSQL |
+  | --- | --- | --- | --- | --- | --- |
+  | 130000 | 70 / 62 ms, 2.19 s | 280 ms, 2.62 s | 1194 ms, 4.47 s | | |
+  | 260000 | 63 / 62 ms, 2.16 s | 272 ms, 2.46 s | 1204 ms, 4.35 s | 1048 ms, 4.94 s | 2445 ms, 6.44 s |
+  | 600000 | 61 / 64 ms, 2.10 s | 270 ms, 2.35 s | 1265 ms, 4.26 s | 1059 ms, 4.54 s | 2616 ms, 6.29 s |
+  | 1000000 | 61 / 58 ms, 2.06 s | 271 ms, 2.32 s | 1328 ms, 4.23 s | | |
+
+  So the limit is 260000 on an Arm host and 600000 elsewhere (`threshold` in `src/jit.rs`, which
+  knows the host by the sign of its NaN). A fit over these runs with the instructions and
+  modules that Node.js counted (nginx, Node.js and Python, at most 11 ms off): a module costs
+  the thread of the pod 1.7 ms on JOK-PC and 0.5 ms on the M4, and an interpreted instruction
+  2.1 and 1.7 ns more than a compiled one, so a module pays after 800000 and 270000 more
+  instructions. Without other load a module costs 2.2 times as much on JOK-PC as on the M4,
+  the rest is the optimizer of V8 on the same two cores: an x86 processor with more cores,
+  which nobody has measured, may want a limit between the two.
+
+  The warm-up machine of `../api/machine.mjs` compiled after 300 jumps. 300, 1600, 10000 and
+  600000 instructions give the same first pods (nginx 148 / 146 / 143 / 145 ms), and 300 costs
+  0.2 s of CPU at the prompt.
+
+All of it against `main` with PR #109, in the same run:
+
+| | before | after |
+| --- | --- | --- |
+| nginx, first pod | 190 ms, 2.96 s | 146 ms, 2.58 s |
+| nginx, second pod | 190 ms | 130 ms |
+| Node.js | 792 ms, 3.80 s | 559 ms, 3.15 s |
+| Python | 3207 ms, 7.16 s | 2860 ms, 6.46 s |
+
+The same in the real page (`../test/browser/firstpod.cjs`, the image from the same machine,
+`kubectl run` to the first HTTP answer of nginx, 11 visits in turns, medians): first visit
+1030 -> 994 ms and its second pod 337 -> 304 ms, return visit 445 -> 416 ms and its second pod
+285 -> 244 ms. The rest of a first visit is the pull of the image.
+
+On the M4, against the same build:
+
+| | before | after |
+| --- | --- | --- |
+| nginx, first pod | 79 ms, 2.21 s | 63 ms, 2.16 s |
+| nginx, second pod | 73 ms | 62 ms |
+| Node.js | 321 ms, 2.55 s | 272 ms, 2.46 s |
+| Python | 1359 ms, 4.53 s | 1204 ms, 4.35 s |
+| Java | 1208 ms, 5.18 s | 1048 ms, 4.94 s |
+| PostgreSQL | 2782 ms, 6.79 s | 2445 ms, 6.44 s |
+
+Its cache for instructions was large enough before, and still each part pays there: a loop that
+is small, with all pairs of before (nginx 79 -> 72, Node.js 321 -> 293, Python 1359 -> 1310 ms),
+the registers at low addresses (65, 288, 1247 ms), the decoded operations (63, 272, 1204 ms).
+
+A Node.js start now spends 55 % of the thread of the pod in the loop of the interpreter and
+12 % in modules, Python 60 % in modules and 19 % in the loop (JOK-PC).
+
+What it costs: a page of code that runs takes 9 KB of memory instead of 2 (a Node.js pod has
+about 1200 such pages, so 8 MB), and the memory of a machine has 32 MB more addresses.
+`a64-cpu.wasm` 411 -> 338 KB. In loops of one kind of instruction one case is slower than before:
+additions where each one waits for the one before (M4: 0.6 -> 1.1 ns per instruction). The others
+take 0.6-0.9 of the time in a loop of 1024 instructions, and a mix with jumps in one of 4096 half.
+
+### Rules for a loop that V8 compiles
+
+Read in the machine code (`--print-wasm-code-function-index`) and measured:
+
+- A value that comes as a parameter is extended to 64 bits at every use as an address, one that
+  the loop loaded itself is not. So the state of `hot` is in the memory, at fixed addresses.
+- One jump back, at the end. Every other one gets its own check of the stack, and V8 keeps
+  fewer values in registers.
+- The check of the stack and the bounds of the `br_table` stay in every step. About 12 values
+  can be alive on x86 before some go to the stack.
+- V8 does not fold the shift of an index into an address, so the operations have the numbers
+  of the registers times 8.
+- Conditions are `select`s of masks, not branches: a branch in an arm is one more that the host
+  has to predict.
+- LLVM merges the loads of different arms into one with an extension behind it, and it moves
+  constants out of the loop. The comments in `hot.rs` say where the source is written against
+  that.
+- A Wasm load that is folded into a compare or an extension is emitted twice.
+
+### Tried and dropped
+
+Base -> with it, first pods, JOK-PC:
+
+- A block as a list of calls of the handlers of the interpreter (context threading): 11-19 ns
+  per instruction in a loop of 4096 instructions, the interpreter takes 7.
+- A module per hot block instead of one per page: Node.js 787 -> 779 / 816 / 839 / 943 ms (for
+  limits of 30000 / 10000 / 3000 / 1000 jumps), with other limits 794 -> 801-858 ms. With the
+  new interpreter and only the hot blocks of a page in its module: 556 -> 613-659 ms.
+- 4 and 16 pages in one module: Node.js 834 -> 844 / 863 ms (CPU 3.82 -> 3.68 / 3.52 s).
+- The Module of a page made on another thread: the way there and back takes 0.44 ms, making it
+  on the thread of the pod 0.37 ms.
+- Other rules for the limit of a page (time windows, the size of the code, a second compile
+  sooner): Python 3196 -> 3647 ms, 2828 -> 2876-3106 ms.
+- Branch hints in the modules: Node.js 782 -> 789 ms, nginx 193 -> 195 ms.
+- A stack of return addresses for RET: Python 3207 -> 3159-3219 ms.
+- A copy of the frequent operations for each kind before them: nginx 173 -> 194 and 178 -> 191
+  ms. Better predictions, more code.
+- A smaller TLB for data, 16384 / 8192 / 4096 / 2048 entries: Node.js 670 / 671 / 679 / 678 ms.
+- An operation read as one word of 64 bits, with its fields taken out by shifts: 10 % less Arm
+  code in the loop, made for the M4. There 0-2 % (nginx 63 -> 62, Node.js 273 -> 272, Java 1048 ->
+  1030 ms, Python and PostgreSQL the same), on the Ryzen Node.js 556 -> 627 ms.
+- Memory that a pod will need written once at the prompt, so that the first pod finds it mapped:
+  10 MB save 8 ms of nginx on JOK-PC, 64 MB nothing on the M4 (nginx 63 = 63, Node.js 272 -> 268
+  ms). A first write of a page is only expensive in a virtual machine.
+- `turns`, a shorter way between the interpreter and the modules: Node.js 639 -> 635 ms. Kept,
+  because it is less code.
+- A first module that only the baseline compiler of V8 sees was not built: simulated with the
+  costs above it gives 2-12 % on the Ryzen and nothing on the M4.
+- A faster decoder was not built: the decoding of an instruction at its first run is 3 % of an
+  nginx or Node.js start.
+
+`test/fuzz.mjs` came out of this session: random programs, run in eight ways.
+
 ## Numbers
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this
@@ -1540,4 +1731,4 @@ against decoding every time: sha256sum 59 -> 101, gzip 72 -> 99, int 62 -> 89 M/
 code TLB and the hashed data TLB: bails of shloop 1.1M -> 10k. Only the registers of
 loops in locals instead of all 32 at every call: int 322 -> 246 ms, seq 2384 -> 2085,
 AWK 1683 -> 1559 ms. JIT threshold 50 / 300 / 1500 / 6000 jumps: the same within the
-noise here, but not for a pod start (30000 now, `../AGENTS.md`). FMADD of doubles without the soft float (interpreter): fp 24 -> 30 M/s.
+noise here, but not for a pod start (twelfth session). FMADD of doubles without the soft float (interpreter): fp 24 -> 30 M/s.

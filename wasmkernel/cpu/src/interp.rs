@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! The interpreter: the decoder of the A64 instruction classes and the loop
-//! that runs them.
+//! The decoder of the A64 instruction classes, a handler for each kind of instruction with
+//! everything it may need, and `run`: it finds the page of the pc, lets the loop of `hot` or a
+//! module of the JIT run it, and calls the handlers for what those two leave.
 
+use crate::hot::{self, PAGE, R_BUDGET, R_FAR, R_FRESH, R_JIT, R_TABLE, ST_ACC, ST_P, ST_PC};
 use crate::mmu::{self, TlbEntry};
 use crate::sys::BITMASK;
-use crate::layout::PAGE_OPS;
-use crate::{fp, jit, pages, simd, sys, Regs, ACC_EXEC, EV_ALIGN, EV_BRK, EV_BUDGET, EV_FAULT, EV_PENDING, EV_STEP, EV_SYSCALL, EV_UNDEF, INFO};
+use crate::{fp, jit, pages, simd, sys, Regs, EV_ALIGN, EV_BRK, EV_BUDGET, EV_FAULT, EV_PENDING, EV_STEP, EV_SYSCALL, EV_UNDEF, INFO};
 
 /// What an instruction is. Fields are read from the instruction word when it
 /// runs: they are at fixed places in A64.
@@ -13,11 +14,6 @@ use crate::{fp, jit, pages, simd, sys, Regs, ACC_EXEC, EV_ALIGN, EV_BRK, EV_BUDG
 #[repr(u16)]
 #[rustfmt::skip]
 pub enum Op {
-    /// not decoded yet
-    Fresh,
-    /// the entry of a compiled block
-    Jit,
-    Udf,
     Adr, Adrp,
     AddI32, AddsI32, SubI32, SubsI32, AddI64, AddsI64, SubI64, SubsI64,
     AndI32, OrrI32, EorI32, AndsI32, AndI64, OrrI64, EorI64, AndsI64,
@@ -55,13 +51,7 @@ pub enum Op {
     Fcmp, Fccmp, Fcsel,
     /// every other FP and SIMD instruction
     Simd,
-    /// ends a single step: the kind of every other instruction then
-    Stop,
-    /// handlers that go back to `run`
-    Leave,
-    LeaveTo,
-    /// not an instruction: go on with the instruction at ip; its handler is the loop of `hot`
-    Next,
+    Udf,
 }
 
 /// the kinds as constants, for the handlers
@@ -69,8 +59,6 @@ pub enum Op {
 #[rustfmt::skip]
 mod k {
     use super::Op;
-    pub const Fresh: u16 = Op::Fresh as u16;
-    pub const Jit: u16 = Op::Jit as u16;
     pub const Udf: u16 = Op::Udf as u16;
     pub const Adr: u16 = Op::Adr as u16;
     pub const Adrp: u16 = Op::Adrp as u16;
@@ -316,10 +304,6 @@ mod k {
     pub const Fccmp: u16 = Op::Fccmp as u16;
     pub const Fcsel: u16 = Op::Fcsel as u16;
     pub const Simd: u16 = Op::Simd as u16;
-    pub const Stop: u16 = Op::Stop as u16;
-    pub const Leave: u16 = Op::Leave as u16;
-    pub const LeaveTo: u16 = Op::LeaveTo as u16;
-    pub const Next: u16 = Op::Next as u16;
 }
 
 #[inline(always)]
@@ -941,42 +925,63 @@ unsafe fn align_fault(va: u64) -> u32 {
     EV_ALIGN
 }
 
-/// What a handler returns besides the events: go on in `run` at the stored pc, and run the
-/// module of the page there.
-const R_OUTER: u32 = 16;
-const R_MODULES: u32 = 17;
+/// A handler gets the registers, the host address of the instruction, NZCV (if it is one that
+/// reads it, see `flag_use`) and the pc. It returns one of H_* and leaves the rest in ST_*.
+type Handler = unsafe extern "C" fn(*mut u64, u32, u32, u64) -> u32;
 
-/// The state of the interpreter while it runs a page, as arguments: the registers, the host
-/// address of the instruction, the budget as `ip + 4 * instructions left`, NZCV, and the
-/// kinds of the page as `ops - (host page >> 1)`, so that the kind of an instruction is at
-/// `d + (ip >> 1)`. The result is the kind that goes on; its arguments are in the statics
-/// below. No pc and no counter are kept per instruction: both follow from the ip.
-type Handler = unsafe extern "C" fn(*mut u64, u32, u32, u32, u32) -> u32;
+/// the next instruction is the next to run
+const H_NEXT: u32 = 0;
+/// a jump to ST_X
+const H_JUMP: u32 = 1;
+/// the event ST_X at this instruction (a system call: at the next one)
+const H_EVENT: u32 = 2;
 
-/// pc - ip in the page that runs
-static mut PCD: u64 = 0;
-/// what a handler leaves for `run`
-static mut ST_PC: u64 = 0;
-static mut ST_NZCV: u32 = 0;
-static mut ST_IP: u32 = 0;
-static mut ST_ACC: u32 = 0;
-/// d, or what `run` gets from Leave and LeaveTo
-static mut ST_D: u32 = 0;
-/// d of the page that runs
-static mut CUR_D: u32 = 0;
-static mut USE_JIT: bool = false;
-/// the instruction at the pc is one that a module left to the interpreter
-static mut SKIP_JIT: bool = false;
-/// the kinds of a page in a single step: all Stop but the instruction of the step
-static mut STEP_OPS: [u16; 1024] = [k::Stop; 1024];
-
-/// How many jumps into its page an instruction of `simd` counts
-const SIMD_HEAT: u32 = 4;
-
-#[inline(always)]
-unsafe fn handler(op: u16) -> Handler {
-    *(&raw const HANDLERS as *const Handler).add(op as usize)
+/// what one instruction leaves
+struct Out {
+    how: u32,
+    nzcv: u32,
+    x: u64,
 }
+static mut ST_NZCV: u32 = 0;
+static mut ST_X: u64 = 0;
+
+/// Which pages are hot is a matter of samples: after every TICK instructions `run` looks where
+/// the interpreter is, and that page gets them all. The loop of `hot` counts nothing.
+static mut TICK: i32 = 1024;
+/// instructions until the next look
+static mut PHASE: i32 = 1024;
+
+/// The threshold of the JIT changed.
+pub unsafe fn set_tick() {
+    TICK = (jit::threshold() / 64).clamp(1, 1024) as i32;
+    PHASE = TICK;
+}
+
+/// What an instruction of `simd` counts for the heat of its page, and what it counts that
+/// the interpreter comes to a page through `run`, in instructions: they take as long.
+const SIMD_HEAT: u32 = 24;
+const ARRIVAL_HEAT: u32 = 6;
+
+/// Does an instruction read (1) or write (2) NZCV?
+const fn flag_use(op: u16) -> u8 {
+    match op {
+        k::Adc32 | k::Sbc32 | k::Adc64 | k::Sbc64 | k::Csel32..=k::Csneg64 | k::Bcond | k::Fcsel | k::Mrs => 1,
+        k::Adcs32 | k::Sbcs32 | k::Adcs64 | k::Sbcs64 | k::CcmR32..=k::CcmI64 | k::Fccmp | k::Msr => 3,
+        k::AddsI32 | k::SubsI32 | k::AddsI64 | k::SubsI64 | k::AndsI32 | k::AndsI64 => 2,
+        k::Ands32 | k::Bics32 | k::Ands64 | k::Bics64 | k::Fcmp | k::Fjcvtzs => 2,
+        k::AddsR32 | k::SubsR32 | k::AddsR64 | k::SubsR64 | k::AddsX32 | k::SubsX32 | k::AddsX64 | k::SubsX64 => 2,
+        _ => 0,
+    }
+}
+static FLAG_USE: [u8; 256] = {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = flag_use(i as u16);
+        i += 1;
+    }
+    t
+};
 
 /// MSR for a handler: (done, NZCV). The address of the flags is taken here, not in the
 /// handler, which could not end with a tail call then.
@@ -987,61 +992,26 @@ unsafe fn msr(r: *mut Regs, insn: u32, v: u64, nzcv: u32) -> u64 {
     (ok as u64) << 32 | f as u64
 }
 
-/// The handler of a kind in the table: one instruction with everything it may need (a walk
-/// of the page tables, a fault, a call).
-unsafe extern "C" fn h<const K: u16>(xp: *mut u64, ip: u32, acc: u32, nzcv: u32, d: u32) -> u32 {
-    let next = exec::<K, false, 0>(xp, ip, acc, nzcv, d);
-    ST_IP = next.1;
-    ST_ACC = next.2;
-    ST_NZCV = next.3;
-    ST_D = next.4;
-    next.0 as u32
+/// One instruction of kind K, with everything it may need: a walk of the page tables, a
+/// fault, a call.
+unsafe extern "C" fn h<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> u32 {
+    let n = exec::<K>(xp, ip, nzcv, pc);
+    ST_NZCV = n.nzcv;
+    ST_X = n.x;
+    n.how
 }
 
-/// One instruction of kind K. Returns the kind that goes on and its arguments: Next is the
-/// instruction at the new ip; Stop, Leave and LeaveTo go back to `run` (at the ip, at the
-/// ip with d for `run`, at the stored pc with acc instructions left and d for `run`). FAST
-/// is the copy for the loop of `hot`, which has no calls: what needs one is left to the
-/// handler of the table (the kind is K again), with nothing changed. MID: this is not the
-/// last instruction of the page.
 #[inline(always)]
-unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip: u32, acc: u32, nzcv: u32, d: u32) -> (u16, u32, u32, u32, u32) {
+unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
     let insn = *(ip as *const u32);
     let r = xp as *mut Regs;
-    let tlb: *mut TlbEntry = mmu::TLB;
-    let pc = (ip as u64).wrapping_add(PCD);
-    let nzcv0 = nzcv;
+    let tlb: *mut TlbEntry = *mmu::TLB;
     let mut nzcv = nzcv;
     'x: {
-        // A jump out of the page. `hot` goes on in the other page itself if that is all there
-        // is to do: the page is in the TLB of code with its slot, the instruction is no entry
-        // of a module, and the page does not get compiled now. Else `run` does it.
-        macro_rules! leave_to {
-            ($pc:expr, $left:expr) => {{
-                let t: u64 = $pc;
-                let left: i32 = $left;
-                if FAST && left > 0 && t & 3 == 0 {
-                    let e = mmu::XTLB.add((t >> 12) as usize & mmu::XTLB_MASK);
-                    let s = (*e).pad as usize;
-                    let host = (t as u32 & !0xfff).wrapping_add((*e).addend);
-                    if (*e).x == t >> 12 && s != 0 && (*pages::meta(s - 1)).key == host.wrapping_add(1) {
-                        let pm = pages::meta(s - 1);
-                        let ops = pages::ops(s - 1);
-                        let i = (t as usize & 0xffc) >> 2;
-                        if *ops.add(i) != k::Jit && !((*pm).hot.wrapping_add(1) >= (*pm).limit && USE_JIT) {
-                            (*pm).hot = (*pm).hot.wrapping_add(1);
-                            *pages::entries(s - 1).add(i >> 3) |= 1 << (i & 7);
-                            PCD = (t & !0xfff).wrapping_sub(host as u64);
-                            let nd = (ops as u32).wrapping_sub(host >> 1);
-                            CUR_D = nd;
-                            let nip = host.wrapping_add(t as u32 & 0xffc);
-                            break 'x (k::Next, nip, nip.wrapping_add((left as u32) << 2), nzcv, nd);
-                        }
-                    }
-                }
-                ST_PC = t;
-                break 'x (k::LeaveTo, ip, left as u32, nzcv, R_OUTER);
-            }};
+        macro_rules! out {
+            ($how:expr, $x:expr) => {
+                break 'x Out { how: $how, nzcv, x: $x as u64 }
+            };
         }
         macro_rules! rptr {
             ($va:expr, $size:expr) => {{
@@ -1050,12 +1020,9 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 if (*e).r == va.wrapping_add($size as u64 - 1) >> 12 {
                     (va as u32).wrapping_add((*e).addend)
                 } else {
-                    if FAST {
-                        break 'x (K, ip, acc, nzcv0, d);
-                    }
                     let h = mmu::slow_r(va, $size as u32);
                     if h == 0 {
-                        break 'x (k::Leave, ip, acc, nzcv, EV_FAULT);
+                        out!(H_EVENT, EV_FAULT);
                     }
                     h
                 }
@@ -1068,12 +1035,9 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 if (*e).w == va.wrapping_add($size as u64 - 1) >> 12 {
                     (va as u32).wrapping_add((*e).addend)
                 } else {
-                    if FAST {
-                        break 'x (K, ip, acc, nzcv0, d);
-                    }
                     let h = mmu::slow_w(va, $size as u32);
                     if h == 0 {
-                        break 'x (k::Leave, ip, acc, nzcv, EV_FAULT);
+                        out!(H_EVENT, EV_FAULT);
                     }
                     h
                 }
@@ -1081,13 +1045,11 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
         }
         macro_rules! wend {
             ($h:expr) => {
-                if !FAST && mmu::is_bounce($h) {
+                if mmu::is_bounce($h) {
                     mmu::commit_w();
                 }
             };
         }
-
-
         macro_rules! rd {
             () => {
                 insn & 31
@@ -1103,14 +1065,20 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 (insn >> 16) & 31
             };
         }
-        // rn, which is not XZR in a simple form
-        macro_rules! xrn {
+        macro_rules! ra {
             () => {
-                if FORM & SIMPLE != 0 {
-                    *xp.add(rn!() as usize)
-                } else {
-                    rz(xp, rn!())
-                }
+                (insn >> 10) & 31
+            };
+        }
+        // a register, 31 is XZR
+        macro_rules! rz {
+            ($n:expr) => {
+                rz(xp, $n)
+            };
+        }
+        macro_rules! wz {
+            ($n:expr, $v:expr) => {
+                wz(xp, $n, $v)
             };
         }
         macro_rules! xsp {
@@ -1121,53 +1089,19 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
         macro_rules! undef {
             () => {{
                 INFO.insn = insn;
-                break 'x (k::Leave, ip, acc, nzcv, EV_UNDEF);
+                out!(H_EVENT, EV_UNDEF);
             }};
         }
-        // a taken branch
+        // a taken branch, by $off bytes
         macro_rules! jump {
-            ($target:expr) => {{
-                let t: u64 = $target;
-                let left = (acc.wrapping_sub(ip) as i32 >> 2) - 1;
-                if (t ^ pc) > 0xfff || left <= 0 {
-                    leave_to!(t, left);
-                }
-                let nip = (ip & !0xfff) | (t as u32 & 0xfff);
-                let i = (nip as usize & 0xffc) >> 2;
-                let slot = (d.wrapping_add(nip >> 1).wrapping_sub(PAGE_OPS) >> 11) as usize;
-                let pm = pages::meta(slot);
-                (*pm).hot += 1;
-                *pages::entries(slot).add(i >> 3) |= 1 << (i & 7);
-                if (*pm).hot >= (*pm).limit {
-                    (*pm).hot -= 1;
-                    leave_to!(t, left);
-                }
-                break 'x (k::Next, nip, nip.wrapping_add((left as u32) << 2), nzcv, d)
-            }};
+            ($off:expr) => {
+                break 'x Out { how: H_JUMP, nzcv, x: pc.wrapping_add($off as i64 as u64) }
+            };
         }
-        // an indirect jump
-        macro_rules! jump_reg {
-            ($target:expr) => {{
-                let t: u64 = $target;
-                let left = (acc.wrapping_sub(ip) as i32 >> 2) - 1;
-                // also checks the alignment
-                if (t ^ pc) > 0xfff || t & 3 != 0 || left <= 0 {
-                    leave_to!(t, left);
-                }
-                let nip = (ip & !0xfff) | (t as u32 & 0xfff);
-                // an entry for the JIT like the target of a direct jump (a dispatch
-                // through a table inside one page is compiled that way)
-                let i = (nip as usize & 0xffc) >> 2;
-                let slot = (d.wrapping_add(nip >> 1).wrapping_sub(PAGE_OPS) >> 11) as usize;
-                let pm = pages::meta(slot);
-                (*pm).hot += 1;
-                *pages::entries(slot).add(i >> 3) |= 1 << (i & 7);
-                if (*pm).hot >= (*pm).limit {
-                    (*pm).hot -= 1;
-                    leave_to!(t, left);
-                }
-                break 'x (k::Next, nip, nip.wrapping_add((left as u32) << 2), nzcv, d)
-            }};
+        macro_rules! off19 {
+            () => {
+                ((insn << 8) as i32 >> 11) & !3
+            };
         }
         macro_rules! imm9 {
             () => {
@@ -1209,7 +1143,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let h = rptr!(va, 1u32 << $sz);
                 let $v = (h as *const $ty).read_unaligned();
                 wb!($mode, va);
-                wz(xp, rd!(), $conv);
+                wz!(rd!(), $conv);
             }};
         }
         macro_rules! st {
@@ -1262,15 +1196,15 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 };
                 let _ = nb;
                 pair_wb!($mode, nb);
-                wz(xp, rd!(), a);
-                wz(xp, (insn >> 10) & 31, b);
+                wz!(rd!(), a);
+                wz!(ra!(), b);
             }};
         }
         macro_rules! stp {
             ($mode:ident, $ty:ty, $sz:expr) => {{
                 let (va, nb) = pair_ea!($mode, $sz);
                 let a = rz(xp, rd!());
-                let b = rz(xp, (insn >> 10) & 31);
+                let b = rz(xp, ra!());
                 let h = wptr!(va, 2u32 << $sz);
                 (h as *mut $ty).write_unaligned(a as $ty);
                 ((h + (1 << $sz)) as *mut $ty).write_unaligned(b as $ty);
@@ -1281,10 +1215,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
         }
         macro_rules! addsub_i {
             ($ty:ty, $sub:expr, $flags:expr) => {{
-                let mut imm = ((insn >> 10) & 0xfff) as u64;
-                if FORM & SIMPLE == 0 || $flags {
-                    imm <<= ((insn >> 22) & 1) * 12;
-                }
+                let imm = (((insn >> 10) & 0xfff) as u64) << (((insn >> 22) & 1) * 12);
                 let a = xsp!(rn!());
                 if $flags {
                     let (res, f) = if core::mem::size_of::<$ty>() == 8 {
@@ -1298,9 +1229,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                         (res as u64, f)
                     };
                     nzcv = f;
-                    if FORM & SIMPLE == 0 {
-                        wz(xp, rd!(), res);
-                    }
+                    wz!(rd!(), res);
                 } else {
                     let res = if $sub { a.wrapping_sub(imm) } else { a.wrapping_add(imm) };
                     xsp!(rd!()) = res as $ty as u64;
@@ -1324,43 +1253,33 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                         (res as u64, f)
                     };
                     nzcv = f;
-                    if FORM & SIMPLE == 0 {
-                        wz(xp, rd!(), res);
-                    }
+                    wz!(rd!(), res);
                 } else {
                     let res = (if $sub { a.wrapping_sub(b) } else { a.wrapping_add(b) }) as $ty as u64;
-                    if $sp || FORM & SIMPLE != 0 {
+                    if $sp {
                         xsp!(rd!()) = res;
                     } else {
-                        wz(xp, rd!(), res);
+                        wz!(rd!(), res);
                     }
                 }
             }};
         }
         macro_rules! shifted {
             (u64) => {
-                if FORM & SIMPLE != 0 {
-                    xsp!(rm!())
-                } else {
-                    shift64(rz(xp, rm!()), (insn >> 22) & 3, (insn >> 10) & 63)
-                }
+                shift64(rz!(rm!()), (insn >> 22) & 3, (insn >> 10) & 63)
             };
             (u32) => {
-                if FORM & SIMPLE != 0 {
-                    xsp!(rm!()) as u32 as u64
-                } else {
-                    shift32(rz(xp, rm!()) as u32, (insn >> 22) & 3, (insn >> 10) & 31) as u64
-                }
+                shift32(rz!(rm!()) as u32, (insn >> 22) & 3, (insn >> 10) & 31) as u64
             };
         }
         macro_rules! extended {
             () => {
-                extend(rz(xp, rm!()), (insn >> 13) & 7) << ((insn >> 10) & 7)
+                extend(rz!(rm!()), (insn >> 13) & 7) << ((insn >> 10) & 7)
             };
         }
         macro_rules! logic_i {
             ($ty:ty, |$a:ident, $b:ident| $e:expr, $flags:expr) => {{
-                let $a = rz(xp, rn!()) as $ty;
+                let $a = rz!(rn!()) as $ty;
                 let $b = BITMASK[((insn >> 10) & 0x1fff) as usize] as $ty;
                 let res: $ty = $e;
                 if $flags {
@@ -1373,13 +1292,13 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
         }
         macro_rules! logic_r {
             ($ty:tt, |$a:ident, $b:ident| $e:expr, $flags:expr) => {{
-                let $a = rz(xp, rn!()) as $ty;
+                let $a = rz!(rn!()) as $ty;
                 let $b = shifted!($ty) as $ty;
                 let res: $ty = $e;
                 if $flags {
                     nzcv = if core::mem::size_of::<$ty>() == 8 { nz64(res as u64) } else { nz32(res as u32) };
                 }
-                wz(xp, rd!(), res as u64);
+                wz!(rd!(), res as u64);
             }};
         }
         macro_rules! adc {
@@ -1396,13 +1315,13 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 if $flags {
                     nzcv = f;
                 }
-                wz(xp, rd!(), res);
+                wz!(rd!(), res);
             }};
         }
         macro_rules! ccm {
             ($ty:ty, $b:expr) => {{
                 if cond_holds(insn >> 12, nzcv) {
-                    let a = rz(xp, rn!());
+                    let a = rz!(rn!());
                     let b: u64 = $b;
                     let sub = insn & (1 << 30) != 0;
                     nzcv = if core::mem::size_of::<$ty>() == 8 {
@@ -1429,37 +1348,37 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                     let $b = rz(xp, rm!()) as $ty;
                     $e
                 };
-                wz(xp, rd!(), res as u64);
+                wz!(rd!(), res as u64);
             }};
         }
         macro_rules! dp2 {
             ($ty:ty, |$a:ident, $b:ident| $e:expr) => {{
-                let $a = rz(xp, rn!()) as $ty;
-                let $b = rz(xp, rm!()) as $ty;
+                let $a = rz!(rn!()) as $ty;
+                let $b = rz!(rm!()) as $ty;
                 let res: $ty = $e;
-                wz(xp, rd!(), res as u64);
+                wz!(rd!(), res as u64);
             }};
         }
         macro_rules! dp1 {
             ($ty:ty, |$a:ident| $e:expr) => {{
-                let $a = rz(xp, rn!()) as $ty;
+                let $a = rz!(rn!()) as $ty;
                 let res: $ty = $e;
-                wz(xp, rd!(), res as u64);
+                wz!(rd!(), res as u64);
             }};
         }
         macro_rules! mul3 {
             (|$a:ident, $b:ident, $c:ident| $e:expr) => {{
-                let $a = rz(xp, rn!());
-                let $b = rz(xp, rm!());
-                let $c = rz(xp, (insn >> 10) & 31);
-                wz(xp, rd!(), $e);
+                let $a = rz!(rn!());
+                let $b = rz!(rm!());
+                let $c = rz(xp, ra!());
+                wz!(rd!(), $e);
             }};
         }
         macro_rules! bitfield {
             ($ty:ty, $ity:ty, $w:expr, $kind:expr) => {{
                 let immr = (insn >> 16) & 63;
                 let imms = (insn >> 10) & 63;
-                let src = rz(xp, rn!()) as $ty;
+                let src = rz!(rn!()) as $ty;
                 let up = $w - 1 - imms;
                 let down = (up + immr) & ($w - 1);
                 let res: $ty = match $kind {
@@ -1467,48 +1386,22 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                     2 => (src << up) >> down,
                     _ => {
                         let mask = ((!0 as $ty) << up) >> down;
-                        (rz(xp, rd!()) as $ty & !mask) | ((src << up) >> down)
+                        (rz!(rd!()) as $ty & !mask) | ((src << up) >> down)
                     }
                 };
-                wz(xp, rd!(), res as u64);
+                wz!(rd!(), res as u64);
             }};
         }
 
         match K {
-            k::Fresh => {
-                first_run(d.wrapping_add(ip >> 1) as *mut u16, ip);
-                break 'x (k::Next, ip, acc, nzcv, d);
-            }
-            k::Jit => {
-                let slot = (d.wrapping_add(ip >> 1).wrapping_sub(PAGE_OPS) >> 11) as usize;
-                let pm = pages::meta(slot);
-                if SKIP_JIT || !USE_JIT || ((*pm).flags & pages::PAGE_FP != 0 && (*r).fpcr != 0) {
-                    if SKIP_JIT {
-                        // a module left this instruction to the interpreter: the next
-                        // one becomes an entry, so that the next module goes on there
-                        let i = ((ip as usize & 0xffc) >> 2) + 1;
-                        if i < 1024 {
-                            *pages::entries(slot).add(i >> 3) |= 1 << (i & 7);
-                            (*pm).hot += 1;
-                        }
-                    }
-                    SKIP_JIT = false;
-                    #[cfg(feature = "prof")]
-                    {
-                        crate::prof::P.interp[4][decode(insn) as usize] += 1;
-                    }
-                    break 'x (decode(insn) as u16, ip, acc, nzcv, d);
-                }
-                break 'x (k::Leave, ip, acc, nzcv, R_MODULES);
-            }
             k::Udf => undef!(),
             k::Adr => {
                 let imm = (((insn << 8) as i32 >> 11) & !3) as i64 as u64 | ((insn >> 29) & 3) as u64;
-                wz(xp, rd!(), pc.wrapping_add(imm));
+                wz!(rd!(), pc.wrapping_add(imm));
             }
             k::Adrp => {
                 let imm = (((insn << 8) as i32 >> 11) & !3) as i64 as u64 | ((insn >> 29) & 3) as u64;
-                wz(xp, rd!(), (pc & !0xfff).wrapping_add(imm << 12));
+                wz!(rd!(), (pc & !0xfff).wrapping_add(imm << 12));
             }
             k::AddI32 => addsub_i!(u32, false, false),
             k::AddsI32 => addsub_i!(u32, false, true),
@@ -1526,14 +1419,14 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
             k::OrrI64 => logic_i!(u64, |a, b| a | b, false),
             k::EorI64 => logic_i!(u64, |a, b| a ^ b, false),
             k::AndsI64 => logic_i!(u64, |a, b| a & b, true),
-            k::Movn32 => wz(xp, rd!(), !((((insn >> 5) & 0xffff) as u64) << (((insn >> 21) & 3) * 16)) as u32 as u64),
-            k::Movz32 | k::Movz64 => wz(xp, rd!(), (((insn >> 5) & 0xffff) as u64) << (((insn >> 21) & 3) * 16)),
-            k::Movn64 => wz(xp, rd!(), !((((insn >> 5) & 0xffff) as u64) << (((insn >> 21) & 3) * 16))),
+            k::Movn32 => wz!(rd!(), !((((insn >> 5) & 0xffff) as u64) << (((insn >> 21) & 3) * 16)) as u32 as u64),
+            k::Movz32 | k::Movz64 => wz!(rd!(), (((insn >> 5) & 0xffff) as u64) << (((insn >> 21) & 3) * 16)),
+            k::Movn64 => wz!(rd!(), !((((insn >> 5) & 0xffff) as u64) << (((insn >> 21) & 3) * 16))),
             k::Movk32 | k::Movk64 => {
                 let sh = ((insn >> 21) & 3) * 16;
-                let old = rz(xp, rd!());
+                let old = rz!(rd!());
                 let v = (old & !(0xffffu64 << sh)) | ((((insn >> 5) & 0xffff) as u64) << sh);
-                wz(xp, rd!(), if insn >> 31 == 0 { v as u32 as u64 } else { v });
+                wz!(rd!(), if insn >> 31 == 0 { v as u32 as u64 } else { v });
             }
             k::Sbfm32 => bitfield!(u32, i32, 32, 0),
             k::Bfm32 => bitfield!(u32, i32, 32, 1),
@@ -1543,75 +1436,62 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
             k::Ubfm64 => bitfield!(u64, i64, 64, 2),
             k::Extr32 => {
                 let lsb = (insn >> 10) & 31;
-                let (hi, lo) = (rz(xp, rn!()) as u32, rz(xp, rm!()) as u32);
+                let (hi, lo) = (rz!(rn!()) as u32, rz!(rm!()) as u32);
                 let res = if lsb == 0 { lo } else { (lo >> lsb) | (hi << (32 - lsb)) };
-                wz(xp, rd!(), res as u64);
+                wz!(rd!(), res as u64);
             }
             k::Extr64 => {
                 let lsb = (insn >> 10) & 63;
-                let (hi, lo) = (rz(xp, rn!()), rz(xp, rm!()));
+                let (hi, lo) = (rz!(rn!()), rz!(rm!()));
                 let res = if lsb == 0 { lo } else { (lo >> lsb) | (hi << (64 - lsb)) };
-                wz(xp, rd!(), res);
+                wz!(rd!(), res);
             }
-            k::B => jump!(pc.wrapping_add(((insn << 6) as i32 >> 4) as i64 as u64)),
+            k::B => jump!((insn << 6) as i32 >> 4),
             k::Bl => {
                 *xp.add(30) = pc.wrapping_add(4);
-                jump!(pc.wrapping_add(((insn << 6) as i32 >> 4) as i64 as u64))
+                jump!((insn << 6) as i32 >> 4)
             }
             k::Cbz32 => {
-                if rz(xp, rd!()) as u32 == 0 {
-                    jump!(pc.wrapping_add((((insn << 8) as i32 >> 11) & !3) as i64 as u64))
+                if rz!(rd!()) as u32 == 0 {
+                    jump!(off19!())
                 }
             }
             k::Cbnz32 => {
-                if rz(xp, rd!()) as u32 != 0 {
-                    jump!(pc.wrapping_add((((insn << 8) as i32 >> 11) & !3) as i64 as u64))
+                if rz!(rd!()) as u32 != 0 {
+                    jump!(off19!())
                 }
             }
             k::Cbz64 => {
-                if rz(xp, rd!()) == 0 {
-                    jump!(pc.wrapping_add((((insn << 8) as i32 >> 11) & !3) as i64 as u64))
+                if rz!(rd!()) == 0 {
+                    jump!(off19!())
                 }
             }
             k::Cbnz64 => {
-                if rz(xp, rd!()) != 0 {
-                    jump!(pc.wrapping_add((((insn << 8) as i32 >> 11) & !3) as i64 as u64))
+                if rz!(rd!()) != 0 {
+                    jump!(off19!())
                 }
             }
-            k::Tbz => {
+            k::Tbz | k::Tbnz => {
                 let bit = ((insn >> 31) << 5) | ((insn >> 19) & 31);
-                if (rz(xp, rd!()) >> bit) & 1 == 0 {
-                    jump!(pc.wrapping_add((((insn << 13) as i32 >> 16) & !3) as i64 as u64))
-                }
-            }
-            k::Tbnz => {
-                let bit = ((insn >> 31) << 5) | ((insn >> 19) & 31);
-                if (rz(xp, rd!()) >> bit) & 1 != 0 {
-                    jump!(pc.wrapping_add((((insn << 13) as i32 >> 16) & !3) as i64 as u64))
+                if (rz!(rd!()) >> bit) & 1 == (K == k::Tbnz) as u64 {
+                    jump!(((insn << 13) as i32 >> 16) & !3)
                 }
             }
             k::Bcond => {
-                let holds = match FORM & (EQ | NE) {
-                    EQ => nzcv & (1 << 30) != 0,
-                    NE => nzcv & (1 << 30) == 0,
-                    _ => cond_holds(insn, nzcv),
-                };
-                if holds {
-                    jump!(pc.wrapping_add((((insn << 8) as i32 >> 11) & !3) as i64 as u64))
+                if cond_holds(insn, nzcv) {
+                    jump!(off19!())
                 }
             }
-            k::Br | k::Ret => jump_reg!(rz(xp, rn!())),
+            k::Br | k::Ret => out!(H_JUMP, rz!(rn!())),
             k::Blr => {
-                let t = rz(xp, rn!());
+                let t = rz!(rn!());
                 *xp.add(30) = pc.wrapping_add(4);
-                // for the JIT: a call of a small function becomes its instructions
-                jit::CALLS[(ip >> 2) as usize & (jit::NCALLS - 1)] = (ip, t);
-                jump_reg!(t)
+                out!(H_JUMP, t)
             }
-            k::Svc => break 'x (k::Leave, ip.wrapping_add(4), acc, nzcv, EV_SYSCALL),
+            k::Svc => out!(H_EVENT, EV_SYSCALL),
             k::Brk => {
                 INFO.insn = insn;
-                break 'x (k::Leave, ip, acc, nzcv, EV_BRK);
+                out!(H_EVENT, EV_BRK);
             }
             k::Nop => {
                 if crate::jit::COUNT && (insn == 0xd503_203f || insn == 0xd503_3fdf) {
@@ -1650,8 +1530,6 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
             }
             k::And32 => logic_r!(u32, |a, b| a & b, false),
             k::Bic32 => logic_r!(u32, |a, b| a & !b, false),
-            // the simple form is a move
-            k::Orr32 if FORM & SIMPLE != 0 => xsp!(rd!()) = xsp!(rm!()) as u32 as u64,
             k::Orr32 => logic_r!(u32, |a, b| a | b, false),
             k::Orn32 => logic_r!(u32, |a, b| a | !b, false),
             k::Eor32 => logic_r!(u32, |a, b| a ^ b, false),
@@ -1660,22 +1538,20 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
             k::Bics32 => logic_r!(u32, |a, b| a & !b, true),
             k::And64 => logic_r!(u64, |a, b| a & b, false),
             k::Bic64 => logic_r!(u64, |a, b| a & !b, false),
-            // the simple form is a move
-            k::Orr64 if FORM & SIMPLE != 0 => xsp!(rd!()) = xsp!(rm!()),
             k::Orr64 => logic_r!(u64, |a, b| a | b, false),
             k::Orn64 => logic_r!(u64, |a, b| a | !b, false),
             k::Eor64 => logic_r!(u64, |a, b| a ^ b, false),
             k::Eon64 => logic_r!(u64, |a, b| a ^ !b, false),
             k::Ands64 => logic_r!(u64, |a, b| a & b, true),
             k::Bics64 => logic_r!(u64, |a, b| a & !b, true),
-            k::AddR32 => addsub_r!(u32, false, false, xrn!(), shifted!(u32), false),
-            k::AddsR32 => addsub_r!(u32, false, true, xrn!(), shifted!(u32), false),
-            k::SubR32 => addsub_r!(u32, true, false, xrn!(), shifted!(u32), false),
-            k::SubsR32 => addsub_r!(u32, true, true, xrn!(), shifted!(u32), false),
-            k::AddR64 => addsub_r!(u64, false, false, xrn!(), shifted!(u64), false),
-            k::AddsR64 => addsub_r!(u64, false, true, xrn!(), shifted!(u64), false),
-            k::SubR64 => addsub_r!(u64, true, false, xrn!(), shifted!(u64), false),
-            k::SubsR64 => addsub_r!(u64, true, true, xrn!(), shifted!(u64), false),
+            k::AddR32 => addsub_r!(u32, false, false, rz!(rn!()), shifted!(u32), false),
+            k::AddsR32 => addsub_r!(u32, false, true, rz!(rn!()), shifted!(u32), false),
+            k::SubR32 => addsub_r!(u32, true, false, rz!(rn!()), shifted!(u32), false),
+            k::SubsR32 => addsub_r!(u32, true, true, rz!(rn!()), shifted!(u32), false),
+            k::AddR64 => addsub_r!(u64, false, false, rz!(rn!()), shifted!(u64), false),
+            k::AddsR64 => addsub_r!(u64, false, true, rz!(rn!()), shifted!(u64), false),
+            k::SubR64 => addsub_r!(u64, true, false, rz!(rn!()), shifted!(u64), false),
+            k::SubsR64 => addsub_r!(u64, true, true, rz!(rn!()), shifted!(u64), false),
             k::AddX32 => addsub_r!(u32, false, false, xsp!(rn!()), extended!(), true),
             k::AddsX32 => addsub_r!(u32, false, true, xsp!(rn!()), extended!(), true),
             k::SubX32 => addsub_r!(u32, true, false, xsp!(rn!()), extended!(), true),
@@ -1692,8 +1568,8 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
             k::Adcs64 => adc!(u64, false, true),
             k::Sbc64 => adc!(u64, true, false),
             k::Sbcs64 => adc!(u64, true, true),
-            k::CcmR32 => ccm!(u32, rz(xp, rm!())),
-            k::CcmR64 => ccm!(u64, rz(xp, rm!())),
+            k::CcmR32 => ccm!(u32, rz!(rm!())),
+            k::CcmR64 => ccm!(u64, rz!(rm!())),
             k::CcmI32 => ccm!(u32, rm!() as u64),
             k::CcmI64 => ccm!(u64, rm!() as u64),
             k::Csel32 => csel!(u32, |b| b),
@@ -1808,15 +1684,15 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
             k::Ls16wR => ld!(R, u16, 1, |v| v as i16 as i32 as u32 as u64),
             k::LdLit32 => {
                 let h = rptr!(pc.wrapping_add((((insn << 8) as i32 >> 11) & !3) as i64 as u64), 4);
-                wz(xp, rd!(), (h as *const u32).read_unaligned() as u64);
+                wz!(rd!(), (h as *const u32).read_unaligned() as u64);
             }
             k::LdLit64 => {
                 let h = rptr!(pc.wrapping_add((((insn << 8) as i32 >> 11) & !3) as i64 as u64), 8);
-                wz(xp, rd!(), (h as *const u64).read_unaligned());
+                wz!(rd!(), (h as *const u64).read_unaligned());
             }
             k::LdLitSw => {
                 let h = rptr!(pc.wrapping_add((((insn << 8) as i32 >> 11) & !3) as i64 as u64), 4);
-                wz(xp, rd!(), (h as *const i32).read_unaligned() as i64 as u64);
+                wz!(rd!(), (h as *const i32).read_unaligned() as i64 as u64);
             }
             k::Stp32Off => stp!(Off, u32, 2),
             k::Stp32Post => stp!(Post, u32, 2),
@@ -1838,7 +1714,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let va = xsp!(rn!());
                 if insn & (1 << 23) == 0 {
                     if va & ((1 << size) - 1) != 0 {
-                        break 'x (k::Leave, ip, acc, nzcv, align_fault(va));
+                        out!(H_EVENT, align_fault(va));
                     }
                     EXCL = va;
                 }
@@ -1898,7 +1774,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let va = xsp!(rn!());
                 let size = 2 + ((insn >> 30) & 1);
                 if va & ((2 << size) - 1) != 0 {
-                    break 'x (k::Leave, ip, acc, nzcv, align_fault(va));
+                    out!(H_EVENT, align_fault(va));
                 }
                 let h = rptr!(va, 2u32 << size);
                 #[cfg(feature = "smp")]
@@ -1951,7 +1827,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let size = insn >> 30;
                 let va = xsp!(rn!());
                 if va & ((1 << size) - 1) != 0 {
-                    break 'x (k::Leave, ip, acc, nzcv, align_fault(va));
+                    out!(H_EVENT, align_fault(va));
                 }
                 // a write access even if the compare fails
                 let h = wptr!(va, 1u32 << size);
@@ -2000,7 +1876,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let va = xsp!(rn!());
                 let size = 2 + ((insn >> 30) & 1);
                 if va & ((2 << size) - 1) != 0 {
-                    break 'x (k::Leave, ip, acc, nzcv, align_fault(va));
+                    out!(H_EVENT, align_fault(va));
                 }
                 let h = wptr!(va, 2u32 << size);
                 let (rs, rt) = (rm!(), rd!());
@@ -2034,7 +1910,7 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 let size = insn >> 30;
                 let va = xsp!(rn!());
                 if va & ((1 << size) - 1) != 0 {
-                    break 'x (k::Leave, ip, acc, nzcv, align_fault(va));
+                    out!(H_EVENT, align_fault(va));
                 }
                 let h = wptr!(va, 1u32 << size);
                 let bits = 8u32 << size;
@@ -2261,450 +2137,235 @@ unsafe fn exec<const K: u16, const FAST: bool, const FORM: u8>(xp: *mut u64, ip:
                 if !simd::exec(r, insn) {
                     undef!()
                 }
-                // Vector code has long blocks and few jumps, and it costs ten times as much
-                // here as in a module: each instruction counts for the compile of the page.
-                let ops = d.wrapping_add(ip >> 1).wrapping_sub(PAGE_OPS);
-                if ops < (pages::SLOTS as u32) << 11 {
-                    let pm = pages::meta((ops >> 11) as usize);
-                    (*pm).hot = (*pm).hot.wrapping_add(SIMD_HEAT);
+            }
+            _ => undef!(),
+        }
+        Out { how: H_NEXT, nzcv, x: 0 }
+    }
+}
+
+/// A page that is hot enough is compiled. Half way there it forgets what ran in it so far, so
+/// that the module has only what runs again.
+unsafe fn compile_hot(slot: usize, pc: u64) {
+    let pm = pages::meta(slot);
+    // (key 0: a module needed a slot since the page ran, and `pages` took this one)
+    if (*pm).hot < (*pm).limit || (*pm).key == 0 {
+        return;
+    }
+    if (*pm).flags & pages::PAGE_SEEN == 0 && !jit::FORCE {
+        (*pm).flags |= pages::PAGE_SEEN;
+        (*pm).hot = (*pm).limit;
+        (*pm).limit = (*pm).limit.saturating_mul(2);
+        pages::forget(slot);
+        let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
+        if (*e).tag == pc & !0xfff {
+            (*e).marks = pages::marks(slot);
+        }
+    } else {
+        jit::COMPILE_VA = pc & !0xfff;
+        jit::compile(slot);
+    }
+}
+
+/// Goes on at ST_P.
+#[inline(always)]
+unsafe fn go() -> u32 {
+    if hot::ready() {
+        hot::hot()
+    } else {
+        R_TABLE
+    }
+}
+
+/// `turns` came back because the page of the pc gets compiled now
+const R_HEAT: u32 = 5;
+/// `turns` came back because a module left the instruction at the pc to the interpreter
+const R_BAIL: u32 = 6;
+/// why `turns` came back
+static mut WHY: u32 = 0;
+
+/// The interpreter and the modules in turns, for as long as nothing else is to do: the way that
+/// programs go most of the time, a few hundred instructions per turn. The page of the pc is in
+/// the code TLB. `jump`: a jump goes to the pc. Returns what is left of the budget; the pc is in
+/// the registers.
+#[inline(never)]
+unsafe fn turns(r: *mut Regs, mut left: i32, mut jump: bool) -> i32 {
+    let mut pc = (*r).pc;
+    WHY = loop {
+        let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
+        if (*e).tag != pc & !0xffc || left <= 0 || INFO.pending != 0 {
+            break R_FAR;
+        }
+        let i = (pc as usize & 0xffc) >> 2;
+        let mut p = (*e).ops.add(i);
+        let mut slot = (*e).slot as usize - 1;
+        if (*p).kind != hot::k::Jit {
+            if jump {
+                // an entry for the JIT, and the page gets hotter
+                *(*e).marks.add(i) = 1;
+                let pm = pages::meta(slot);
+                (*pm).hot += ARRIVAL_HEAT;
+                if (*pm).hot >= (*pm).limit && jit::ENABLED {
+                    break R_HEAT;
                 }
             }
-                _ => undef!(),
-        }    let nip = ip.wrapping_add(4);
-        if FORM & MID == 0 && nip & 0xffc == 0 {
-            break 'x (k::Stop, nip, acc, nzcv, d);
+            let chunk = left.min(PHASE);
+            *PAGE = pc & !0xfff;
+            ST_P = p;
+            ST_ACC = (p as u32).wrapping_add((chunk as u32) << 3);
+            let mut why = go();
+            while why == R_FRESH {
+                hot::first_run(ST_P);
+                why = go();
+            }
+            p = ST_P;
+            let ran = chunk - (ST_ACC.wrapping_sub(p as u32) as i32 >> 3);
+            left -= ran;
+            PHASE -= ran;
+            if why == R_FAR {
+                (*r).pc = ST_PC;
+                break R_FAR;
+            }
+            slot = pages::slot_of(p);
+            pc = *PAGE + ((p as u32 - pages::ops(slot) as u32) >> 1) as u64;
+            if why != R_JIT || PHASE <= 0 || left <= 0 {
+                (*r).pc = pc;
+                break if why == R_JIT { R_BUDGET } else { why };
+            }
         }
-        (k::Next, nip, acc, nzcv, d)
-    }
-}
-
-/// bits of FORM of `exec`: the next instruction is in the same page
-const MID: u8 = 1;
-/// a simple form of the instruction, see `forms`
-const SIMPLE: u8 = 2;
-/// B.EQ and B.NE
-const EQ: u8 = 4;
-const NE: u8 = 8;
-
-/// `hot` has more kinds than `Op`: from here on simple forms, then pairs.
-pub const FORMS: u16 = 256;
-const PAIRS: u16 = FORMS + 32;
-
-/// The usual forms of frequent instructions are kinds of their own, with less to do: a move,
-/// an addition without a shift, a comparison, B.EQ and B.NE. No register is XZR but the one
-/// that makes it a move or a comparison.
-macro_rules! forms {
-    ($($n:ident: $k:ident $form:ident, $i:ident $e:expr;)*) => {
-        #[allow(non_upper_case_globals)]
-        mod s {
-            enum E { $($n),* }
-            $(pub const $n: u16 = super::FORMS + E::$n as u16;)*
+        if (*pages::meta(slot)).flags & pages::PAGE_FP != 0 && (*r).fpcr != 0 {
+            (*r).pc = pc;
+            break R_TABLE;
         }
-        /// the `Op` and the FORM of a kind
-        const fn base(kind: u16) -> (u16, u8) {
-            $(if kind == s::$n { return (k::$k, $form); })*
-            (kind, 0)
-        }
-        /// the kind that `hot` runs an instruction as
-        fn kind_of(insn: u32) -> u16 {
-            let kind = decode(insn) as u16;
-            $(if kind == k::$k && { let $i = insn; $e } { return s::$n; })*
-            kind
+        left = jit::enter(r, slot, pc, left);
+        pc = (*r).pc;
+        jump = true;
+        if jit::BAIL != 0 {
+            break R_BAIL;
         }
     };
-}
-const fn rd(i: u32) -> bool {
-    i & 31 != 31
-}
-const fn rn(i: u32) -> bool {
-    (i >> 5) & 31 != 31
-}
-/// a register as second operand without a shift
-const fn rm(i: u32) -> bool {
-    i & 0xc0_fc00 == 0 && (i >> 16) & 31 != 31
-}
-forms! {
-    Mov32: Orr32 SIMPLE, i rm(i) && !rn(i) && rd(i);
-    Mov64: Orr64 SIMPLE, i rm(i) && !rn(i) && rd(i);
-    Add64: AddR64 SIMPLE, i rm(i) && rn(i) && rd(i);
-    Sub64: SubR64 SIMPLE, i rm(i) && rn(i) && rd(i);
-    Cmp32: SubsR32 SIMPLE, i rm(i) && rn(i) && !rd(i);
-    Cmp64: SubsR64 SIMPLE, i rm(i) && rn(i) && !rd(i);
-    CmpI32: SubsI32 SIMPLE, i !rd(i);
-    CmpI64: SubsI64 SIMPLE, i !rd(i);
-    Inc64: AddI64 SIMPLE, i i & (1 << 22) == 0;
-    Beq: Bcond EQ, i i & 15 == 0;
-    Bne: Bcond NE, i i & 15 == 1;
-}
-
-/// Two instructions that often follow each other are one kind: `hot` runs both after one
-/// dispatch, which costs more than most instructions. `$m!` gets them all: the name, the
-/// first, the second. They are the most frequent pairs of the starts of nginx, node and
-/// python and of the glibc text tools.
-#[rustfmt::skip]
-macro_rules! with_pairs {
-    ($m:ident $($more:tt)*) => { $m! {
-    [$($more)*]
-    AdrpLd8U: Adrp Ld8U, AdrpLd64U: Adrp Ld64U, AdrpInc64: Adrp Inc64, AddI32St32U: AddI32 St32U, SubI32AndI32: SubI32 AndI32, SubI32St32U: SubI32 St32U,
-    SubI32CmpI32: SubI32 CmpI32, SubI64Ld64U: SubI64 Ld64U, SubI64Stp64Off: SubI64 Stp64Off, AndI32CmpI32: AndI32 CmpI32, AndI64Ld64U: AndI64 Ld64U, OrrI64Bics64: OrrI64 Bics64,
-    Movz32Movz32: Movz32 Movz32, Movz32Bl: Movz32 Bl, Movz32Ldp64Off: Movz32 Ldp64Off, Movz64Movz64: Movz64 Movz64, Movz64Ret: Movz64 Ret, Movz64Ld64U: Movz64 Ld64U,
-    Ubfm64Add64: Ubfm64 Add64, NopAdrp: Nop Adrp, NopSubI64: Nop SubI64, NopMovz64: Nop Movz64, NopB: Nop B, NopRet: Nop Ret,
-    NopLd64U: Nop Ld64U, NopStp64Pre: Nop Stp64Pre, SubsR64Bcond: SubsR64 Bcond, SubsR64Beq: SubsR64 Beq, SubsR64Bne: SubsR64 Bne, Rev64Rev64: Rev64 Rev64,
-    St32UCbnz32: St32U Cbnz32, St32ULd64U: St32U Ld64U, St32UInc64: St32U Inc64, St64UAdrp: St64U Adrp, St64UMovz64: St64U Movz64, St64UB: St64U B,
-    St64UBl: St64U Bl, St64USt32U: St64U St32U, St64USt64U: St64U St64U, St64ULd64U: St64U Ld64U, St64UMov64: St64U Mov64, St64UInc64: St64U Inc64,
-    Ld8UAndI32: Ld8U AndI32, Ld8UCbz32: Ld8U Cbz32, Ld8UCbnz32: Ld8U Cbnz32, Ld8UTbz: Ld8U Tbz, Ld8UTbnz: Ld8U Tbnz, Ld8ULd8U: Ld8U Ld8U,
-    Ld8UCmpI32: Ld8U CmpI32, Ld16UAndI32: Ld16U AndI32, Ld32UAddI32: Ld32U AddI32, Ld32USubI32: Ld32U SubI32, Ld32UCbnz32: Ld32U Cbnz32, Ld32UTbnz: Ld32U Tbnz,
-    Ld32USt32U: Ld32U St32U, Ld32ULd32U: Ld32U Ld32U, Ld32ULd64U: Ld32U Ld64U, Ld32UMov64: Ld32U Mov64, Ld32UCmp32: Ld32U Cmp32, Ld32UCmpI32: Ld32U CmpI32,
-    Ld64UAdrp: Ld64U Adrp, Ld64USubI64: Ld64U SubI64, Ld64UAndI64: Ld64U AndI64, Ld64UMovz32: Ld64U Movz32, Ld64UMovz64: Ld64U Movz64, Ld64UUbfm64: Ld64U Ubfm64,
-    Ld64UBl: Ld64U Bl, Ld64UCbz32: Ld64U Cbz32, Ld64UCbz64: Ld64U Cbz64, Ld64UCbnz64: Ld64U Cbnz64, Ld64UTbz: Ld64U Tbz, Ld64UTbnz: Ld64U Tbnz,
-    Ld64USubsR64: Ld64U SubsR64, Ld64USt64U: Ld64U St64U, Ld64ULd8U: Ld64U Ld8U, Ld64ULd32U: Ld64U Ld32U, Ld64ULd64U: Ld64U Ld64U, Ld64ULd64R: Ld64U Ld64R,
-    Ld64UStp64Off: Ld64U Stp64Off, Ld64ULdp64Off: Ld64U Ldp64Off, Ld64ULdp64Post: Ld64U Ldp64Post, Ld64UMov64: Ld64U Mov64, Ld64UAdd64: Ld64U Add64, Ld64UCmp64: Ld64U Cmp64,
-    Ld64UInc64: Ld64U Inc64, Ld64NCbz64: Ld64N Cbz64, Ld8RLd8R: Ld8R Ld8R, Ld8RInc64: Ld8R Inc64, Ld64RCbz64: Ld64R Cbz64, Ld64RLd64U: Ld64R Ld64U,
-    Stp64OffAdrp: Stp64Off Adrp, Stp64OffSt64U: Stp64Off St64U, Stp64OffLd64U: Stp64Off Ld64U, Stp64OffStp64Off: Stp64Off Stp64Off, Stp64OffMov32: Stp64Off Mov32, Stp64OffMov64: Stp64Off Mov64,
-    Stp64OffInc64: Stp64Off Inc64, Stp64PreInc64: Stp64Pre Inc64, Ldp64OffLd64U: Ldp64Off Ld64U, Ldp64OffLdp64Off: Ldp64Off Ldp64Off, Ldp64OffLdp64Post: Ldp64Off Ldp64Post, Ldp64OffMov64: Ldp64Off Mov64,
-    Ldp64OffCmp64: Ldp64Off Cmp64, Ldp64OffInc64: Ldp64Off Inc64, Ldp64PostRet: Ldp64Post Ret, Ldp64PostNop: Ldp64Post Nop, VPairOffVPairOff: VPairOff VPairOff, Mov32Stp64Off: Mov32 Stp64Off,
-    Mov32Ldp64Off: Mov32 Ldp64Off, Mov32Mov32: Mov32 Mov32, Mov32Mov64: Mov32 Mov64, Mov64Adrp: Mov64 Adrp, Mov64Movz32: Mov64 Movz32, Mov64Movz64: Mov64 Movz64,
-    Mov64Bl: Mov64 Bl, Mov64Cbz64: Mov64 Cbz64, Mov64St64U: Mov64 St64U, Mov64Ld8U: Mov64 Ld8U, Mov64Ld32U: Mov64 Ld32U, Mov64Ld64U: Mov64 Ld64U,
-    Mov64Stp64Off: Mov64 Stp64Off, Mov64Ldp64Off: Mov64 Ldp64Off, Mov64Mov32: Mov64 Mov32, Mov64Mov64: Mov64 Mov64, Mov64Cmp64: Mov64 Cmp64, Mov64Inc64: Mov64 Inc64,
-    Add64Ld64U: Add64 Ld64U, Add64Inc64: Add64 Inc64, Sub64OrrI64: Sub64 OrrI64, Cmp32Bcond: Cmp32 Bcond, Cmp32Beq: Cmp32 Beq, Cmp32Bne: Cmp32 Bne,
-    Cmp64Movz64: Cmp64 Movz64, Cmp64Bcond: Cmp64 Bcond, Cmp64Beq: Cmp64 Beq, Cmp64Bne: Cmp64 Bne, CmpI32Bcond: CmpI32 Bcond, CmpI32Beq: CmpI32 Beq,
-    CmpI32Bne: CmpI32 Bne, CmpI64Bcond: CmpI64 Bcond, CmpI64Beq: CmpI64 Beq, CmpI64Bne: CmpI64 Bne, Inc64Movz32: Inc64 Movz32, Inc64Ubfm64: Inc64 Ubfm64,
-    Inc64B: Inc64 B, Inc64Bl: Inc64 Bl, Inc64Cbz64: Inc64 Cbz64, Inc64Br: Inc64 Br, Inc64Blr: Inc64 Blr, Inc64Nop: Inc64 Nop,
-    Inc64St64U: Inc64 St64U, Inc64Ld8U: Inc64 Ld8U, Inc64Ld16U: Inc64 Ld16U, Inc64Ld32U: Inc64 Ld32U, Inc64Ld64U: Inc64 Ld64U, Inc64Stp64Off: Inc64 Stp64Off,
-    Inc64Mov64: Inc64 Mov64, Inc64Cmp64: Inc64 Cmp64, Inc64CmpI64: Inc64 CmpI64, Inc64Inc64: Inc64 Inc64,
-    } };
-}
-
-mod all {
-    pub use super::{k::*, s::*};
-}
-
-macro_rules! pair_kinds {
-    ([] $($n:ident: $a:ident $b:ident,)*) => {
-        /// the kinds of the pairs, after the ones of single instructions
-        #[allow(non_upper_case_globals)]
-        mod p {
-            #[allow(clippy::enum_variant_names)]
-            enum E { $($n),* }
-            $(pub const $n: u16 = super::PAIRS + E::$n as u16;)*
-        }
-        /// the kind of a pair
-        #[allow(non_upper_case_globals)]
-        fn pair(a: u16, b: u16) -> Option<u16> {
-            #[allow(unused_imports)]
-            use {k::*, s::*};
-            const fn key(a: u16, b: u16) -> u32 {
-                (a as u32) << 16 | b as u32
-            }
-            $(const $n: u32 = key($a, $b);)*
-            match key(a, b) {
-                $($n => Some(p::$n),)*
-                _ => None,
-            }
-        }
-    };
-}
-with_pairs!(pair_kinds);
-
-/// the `Op` of the one or two instructions of a kind (0xffff: none)
-#[cfg(feature = "prof")]
-pub fn kind_parts(kind: u16) -> (u16, u16) {
-    macro_rules! parts {
-        ([] $($n:ident: $a:ident $b:ident,)*) => {{
-            #[allow(unused_imports)]
-            use {k::*, s::*};
-            $(if kind == p::$n { return (base($a).0, base($b).0); })*
-        }};
-    }
-    with_pairs!(parts);
-    (base(kind).0, 0xffff)
-}
-
-/// The instruction at ip runs for the first time: notes its kind at op, and the pairs that it
-/// makes with its neighbours in the page if those ran.
-unsafe fn first_run(op: *mut u16, ip: u32) {
-    let kind_at = |ip: u32| kind_of(*(ip as *const u32));
-    let kind = kind_at(ip);
-    let mut i = kind;
-    if ip & 0xffc != 0xffc && *op.add(1) > k::Jit {
-        // the next one may be the first of a pair
-        i = pair(kind, kind_at(ip + 4)).unwrap_or(kind);
-    }
-    *op = i;
-    if ip & 0xffc != 0 {
-        if let Some(p) = pair(*op.sub(1), kind) {
-            *op.sub(1) = p;
-        }
-    }
-}
-
-/// The loop of the interpreter: runs the kinds that are frequent and need no call, each as
-/// its FAST copy, and returns for everything else. A function without calls and with five
-/// values to keep: V8 has them in host registers all the time. (The loop with all kinds in
-/// one function had 86 locals and a frame of 500 bytes in V8, and loaded and stored a
-/// dozen of them per instruction.)
-unsafe extern "C" fn hot(xp: *mut u64, mut ip: u32, mut acc: u32, mut nzcv: u32, mut d: u32) -> u32 {
-    let mut op = *(d.wrapping_add(ip >> 1) as *const u16);
-    macro_rules! prof {
-        () => {
-            #[cfg(feature = "prof")]
-            {
-                let slot = (d.wrapping_add(ip >> 1).wrapping_sub(PAGE_OPS) >> 11) as usize & (pages::SLOTS - 1);
-                let st = ((*pages::meta(slot)).flags >> 1) as usize & 3;
-                crate::prof::P.interp[st][op as usize & (crate::prof::KINDS - 1)] += 1;
-                crate::prof::P.slot[slot] += 1;
-            }
-        };
-    }
-    prof!();
-    macro_rules! arms {
-        ([$($k:ident)*] $($n:ident: $a:ident $b:ident,)*) => {
-            match op {
-                $(all::$k => exec::<{ base(all::$k).0 }, true, { base(all::$k).1 }>(xp, ip, acc, nzcv, d),)*
-                $(p::$n => {
-                    let n = exec::<{ base(all::$a).0 }, true, { base(all::$a).1 | MID }>(xp, ip, acc, nzcv, d);
-                    if n.0 == k::Next {
-                        exec::<{ base(all::$b).0 }, true, { base(all::$b).1 }>(xp, n.1, acc, n.3, d)
-                    } else {
-                        n
-                    }
-                })*
-                _ => break (op, ip, acc, nzcv, d),
-            }
-        };
-    }
-    #[rustfmt::skip]
-    let next = loop {
-        let n = with_pairs!(arms
-            Adr Adrp
-            AddI32 AddsI32 SubI32 SubsI32 AddI64 AddsI64 SubI64 SubsI64
-            AndI32 OrrI32 EorI32 AndsI32 AndI64 OrrI64 EorI64 AndsI64
-            Movn32 Movz32 Movk32 Movn64 Movz64 Movk64
-            Sbfm32 Bfm32 Ubfm32 Sbfm64 Bfm64 Ubfm64
-            B Bl Cbz32 Cbnz32 Cbz64 Cbnz64 Tbz Tbnz Bcond
-            Br Blr Ret Nop
-            Mov32 Mov64 Add64 Sub64 Cmp32 Cmp64 CmpI32 CmpI64 Inc64 Beq Bne
-            And32 Bic32 Orr32 Orn32 Eor32 Eon32 Ands32 Bics32
-            And64 Bic64 Orr64 Orn64 Eor64 Eon64 Ands64 Bics64
-            AddR32 AddsR32 SubR32 SubsR32 AddR64 AddsR64 SubR64 SubsR64
-            AddX32 AddsX32 SubX32 SubsX32 AddX64 AddsX64 SubX64 SubsX64
-            CcmR32 CcmR64 CcmI32 CcmI64
-            Csel32 Csinc32 Csinv32 Csneg32 Csel64 Csinc64 Csinv64 Csneg64
-            Lslv32 Lsrv32 Asrv32 Lslv64 Lsrv64 Asrv64
-            Udiv32 Sdiv32 Udiv64 Sdiv64 Rorv32 Rorv64
-            Rbit32 Rev16_32 Rev32 Clz32 Cls32 Rbit64 Rev16_64 Rev32_64 Rev64 Clz64 Cls64
-            Madd32 Msub32 Madd64 Msub64 Smaddl Smsubl Umaddl Umsubl
-            Adc32 Adcs32 Sbc32 Sbcs32 Adc64 Adcs64 Sbc64 Sbcs64 Extr32 Extr64
-            VU VN VPo VPr VR VLit VPairOff VPairPost VPairPre
-            St8U St16U St32U St64U Ld8U Ld16U Ld32U Ld64U Ls8xU Ls16xU Ls32xU Ls8wU Ls16wU
-            St8N St16N St32N St64N Ld8N Ld16N Ld32N Ld64N Ls8xN Ls16xN Ls32xN Ls8wN Ls16wN
-            St8Po St16Po St32Po St64Po Ld8Po Ld16Po Ld32Po Ld64Po Ls8xPo Ls16xPo Ls32xPo Ls8wPo Ls16wPo
-            St8Pr St16Pr St32Pr St64Pr Ld8Pr Ld16Pr Ld32Pr Ld64Pr Ls8xPr Ls16xPr Ls32xPr Ls8wPr Ls16wPr
-            St8R St16R St32R St64R Ld8R Ld16R Ld32R Ld64R Ls8xR Ls16xR Ls32xR Ls8wR Ls16wR
-            LdLit32 LdLit64 LdLitSw
-            Stp32Off Stp32Post Stp32Pre Ldp32Off Ldp32Post Ldp32Pre
-            Stp64Off Stp64Post Stp64Pre Ldp64Off Ldp64Post Ldp64Pre
-        );
-        if n.0 != k::Next {
-            break n;
-        }
-        ip = n.1;
-        acc = n.2;
-        nzcv = n.3;
-        d = n.4;
-        op = *(d.wrapping_add(ip >> 1) as *const u16);
-        prof!();
-    };
-    ST_IP = next.1;
-    ST_ACC = next.2;
-    ST_NZCV = next.3;
-    ST_D = next.4;
-    next.0 as u32
+    left
 }
 
 pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
     let xp = r as *mut u64;
-    let mut pc = (*r).pc;
-    let mut nzcv = (*r).pstate as u32 & 0xf000_0000;
+    jit::set_nzcv((*r).pstate as u32 & 0xf000_0000);
     let start = if step || budget < 1 { 1 } else { budget };
     let mut left = start;
     EXCL = NO_EXCL;
-    let ev;
-    let use_jit = jit::ENABLED && !step;
-    USE_JIT = use_jit;
-    SKIP_JIT = false;
-
-    'run: loop {
+    // why the instruction at the pc is the next one
+    let mut why = if step { R_TABLE } else { R_FAR };
+    let mut pc;
+    let ev = loop {
+        pc = (*r).pc;
         if left <= 0 {
-            ev = if step { EV_STEP } else { EV_BUDGET };
-            break;
+            break if step { EV_STEP } else { EV_BUDGET };
         }
         if INFO.pending != 0 {
-            ev = EV_PENDING;
-            break;
+            break EV_PENDING;
         }
-        if pc & 3 != 0 {
-            ev = align_fault(pc);
-            break;
-        }
-        let page_va = pc & !0xfff;
-        let addend = match mmu::exec_page(pc) {
-            Some(a) => a,
-            None => {
+        let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
+        if (*e).tag != pc & !0xffc {
+            if pc & 3 != 0 {
+                break align_fault(pc);
+            }
+            let Some(addend) = mmu::exec_page(pc) else {
                 if mmu::tag_only(pc) {
                     // a branch to a pointer with a tag: the pc has none (TBI0 with TBID0 = 0)
-                    pc &= (1 << 56) - 1;
-                    continue 'run;
+                    (*r).pc = pc & ((1 << 56) - 1);
+                    continue;
                 }
-                ev = EV_FAULT;
-                break;
-            }
-        };
-        let host = (page_va as u32).wrapping_add(addend);
-        let slot = pages::get(host);
-        // for the jumps of `hot` and of the modules into this page
-        (*mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK)).pad = slot as u32 + 1;
-        let ops = pages::ops(slot);
-        let pm = pages::meta(slot);
-        let ent = pages::entries(slot);
-        let i = (pc as usize & 0xffc) >> 2;
-        {
-            // a jump came here: an entry for the JIT, and the page gets hotter
-            if *ops.add(i) != k::Jit {
-                (*pm).hot += 1;
-                *ent.add(i >> 3) |= 1 << (i & 7);
-                if (*pm).hot >= (*pm).limit && use_jit {
-                    if (*pm).flags & pages::PAGE_SEEN == 0 && !jit::FORCE {
-                        // half way to its module: forget what ran in the page so far, so
-                        // that the module has only what runs again
-                        (*pm).flags |= pages::PAGE_SEEN;
-                        (*pm).limit = (*pm).limit.saturating_mul(2);
-                        core::ptr::write_bytes(ops, 0, 1024);
-                        core::ptr::write_bytes(ent, 0, 128);
-                        *ent.add(i >> 3) |= 1 << (i & 7);
-                    } else {
-                        jit::COMPILE_VA = page_va;
-                        jit::compile(slot);
-                    }
-                }
-            }
+                break EV_FAULT;
+            };
+            let slot = pages::get((pc as u32 & !0xfff).wrapping_add(addend));
+            // for the jumps of `hot` and of the modules into this page
+            (*e).tag = pc & !0xfff;
+            (*e).ops = pages::ops(slot);
+            (*e).slot = slot as u32 + 1;
+            (*e).marks = pages::marks(slot);
         }
-        let ip = host.wrapping_add(pc as u32 & 0xffc);
-        PCD = page_va.wrapping_sub(host as u64);
-        // the budget of the handlers is 4 * instructions in 32 bits
-        let chunk = left.min(1 << 24);
-        left -= chunk;
-        let acc = ip.wrapping_add((chunk as u32) << 2);
-        let d = if step {
-            // only this instruction: Stop is the kind of every other one
-            STEP_OPS[i] = decode(*(ip as *const u32)) as u16;
-            (&raw const STEP_OPS as u32).wrapping_sub(host >> 1)
-        } else {
-            (ops as u32).wrapping_sub(host >> 1)
-        };
-        CUR_D = d;
-        let mut kind = if !step && *ops.add(i) == k::Jit {
-            // the entry of a compiled block (the handler of Jit does the same for one that
-            // `hot` comes to)
-            if !(SKIP_JIT || !use_jit || ((*pm).flags & pages::PAGE_FP != 0 && (*r).fpcr != 0)) {
-                (*r).pc = pc;
-                (*r).pstate = nzcv as u64;
-                left = jit::run_modules(r, slot, left + chunk);
-                pc = (*r).pc;
-                nzcv = (*r).pstate as u32;
-                if jit::BAIL != 0 {
-                    jit::BAIL = 0;
-                    SKIP_JIT = true;
-                    jit::STAT[1] += 1;
+        let slot = (*e).slot as usize - 1;
+        let pm = pages::meta(slot);
+        let i = (pc as usize & 0xffc) >> 2;
+        let kind = (*(*e).ops.add(i)).kind;
+        if why == R_BAIL && kind == hot::k::Jit {
+            if i + 1 < 1024 {
+                // the next instruction becomes an entry, so that the next module goes on there
+                *pages::entries(slot).add(i + 1) = 1;
+                (*pm).hot += ARRIVAL_HEAT;
+            }
+            why = R_TABLE;
+        }
+        if why != R_TABLE {
+            if (*r).fpcr != jit::FPCR {
+                jit::FPCR = (*r).fpcr;
+                mmu::renew();
+            }
+            left = turns(r, left, why >= R_FAR);
+            why = WHY;
+            if why == R_BAIL {
+                jit::BAIL = 0;
+                jit::STAT[1] += 1;
+            }
+            if PHASE <= 0 {
+                // the page of the last instruction gets the heat of all since the last look
+                let slot = pages::slot_of(ST_P);
+                let pm = pages::meta(slot);
+                (*pm).hot = (*pm).hot.wrapping_add((TICK - PHASE) as u32);
+                PHASE = TICK;
+                // A page with a module is compiled again when a jump goes to an instruction
+                // that is no entry of it (R_HEAT), not for what the module leaves to `run`.
+                if jit::ENABLED && (*pm).flags & pages::PAGE_JIT == 0 {
+                    compile_hot(slot, *PAGE);
                 }
-                continue;
+            } else if why == R_HEAT {
+                let pc = (*r).pc;
+                let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
+                compile_hot((*e).slot as usize - 1, pc);
+                *(*e).marks.add((pc as usize & 0xffc) >> 2) = 1;
+                why = R_BUDGET;
             }
-            if SKIP_JIT && i + 1 < 1024 {
-                *ent.add((i + 1) >> 3) |= 1 << ((i + 1) & 7);
-                (*pm).hot += 1;
-            }
-            SKIP_JIT = false;
-            #[cfg(feature = "prof")]
-            {
-                crate::prof::P.interp[4][decode(*(ip as *const u32)) as usize] += 1;
-            }
-            handler(decode(*(ip as *const u32)) as u16)(xp, ip, acc, nzcv, d)
-        } else {
-            // a module left this instruction, which is no entry, to the interpreter: the
-            // next entry is one for a module again, and no reason for one more entry
-            SKIP_JIT = false;
-            hot(xp, ip, acc, nzcv, d)
-        };
-        loop {
-            // `hot` may be in another page by now
-            if kind == k::Jit as u32 && use_jit && !SKIP_JIT {
-                // it came to the entry of a compiled block
-                let slot = (CUR_D.wrapping_add(ST_IP >> 1).wrapping_sub(PAGE_OPS) >> 11) as usize;
-                if (*pages::meta(slot)).flags & pages::PAGE_FP == 0 || (*r).fpcr == 0 {
-                    (*r).pc = (ST_IP as u64).wrapping_add(PCD);
-                    (*r).pstate = ST_NZCV as u64;
-                    left = jit::run_modules(r, slot, left + (ST_ACC.wrapping_sub(ST_IP) as i32 >> 2));
-                    pc = (*r).pc;
-                    nzcv = (*r).pstate as u32;
-                    if jit::BAIL != 0 {
-                        jit::BAIL = 0;
-                        SKIP_JIT = true;
-                        jit::STAT[1] += 1;
-                    }
-                    continue 'run;
-                }
-            }
-            if kind < k::Stop as u32 {
-                // an instruction that `hot` does not run, or not this time
-                kind = handler(kind as u16)(xp, ST_IP, ST_ACC, ST_NZCV, CUR_D);
-            } else if kind == k::Next as u32 {
-                kind = hot(xp, ST_IP, ST_ACC, ST_NZCV, CUR_D);
-            } else {
-                break;
-            }
+            continue;
+        }
+        // One instruction by its handler. It is the last one that ran, if PHASE ends with it.
+        ST_P = (*e).ops.add(i);
+        *PAGE = pc & !0xfff;
+        let ip = (*pm).key - 1 + (i as u32) * 4;
+        let op = if kind == hot::k::Table { (*(*e).ops.add(i)).a as usize } else { decode(*(ip as *const u32)) as usize & 255 };
+        #[cfg(feature = "prof")]
+        crate::prof::handler(slot, op, kind == hot::k::Jit);
+        let uses = FLAG_USE[op];
+        let nzcv = if uses != 0 { jit::nzcv() } else { 0 };
+        let how = HANDLERS[op](xp, ip, nzcv, pc);
+        if uses & 2 != 0 {
+            jit::set_nzcv(ST_NZCV);
+        }
+        if op == Op::Simd as usize {
+            // Vector code costs ten times as much here as in a module: each instruction
+            // counts more for the compile of the page.
+            (*pm).hot = (*pm).hot.wrapping_add(SIMD_HEAT);
+        }
+        if how == H_EVENT && ST_X != EV_SYSCALL as u64 {
+            break ST_X as u32;
+        }
+        left -= 1;
+        PHASE -= 1;
+        (*r).pc = pc + 4;
+        if how == H_EVENT {
+            break EV_SYSCALL;
+        }
+        // (what follows is no target of a jump: R_BUDGET)
+        why = R_BUDGET;
+        if how == H_JUMP {
+            (*r).pc = ST_X;
+            why = R_FAR;
         }
         if step {
-            STEP_OPS[i] = k::Stop;
+            why = R_TABLE;
         }
-        nzcv = ST_NZCV;
-        let res = if kind == k::LeaveTo as u32 {
-            pc = ST_PC;
-            left += ST_ACC as i32;
-            ST_D
-        } else {
-            pc = (ST_IP as u64).wrapping_add(PCD);
-            left += ST_ACC.wrapping_sub(ST_IP) as i32 >> 2;
-            if kind == k::Stop as u32 {
-                R_OUTER
-            } else {
-                ST_D
-            }
-        };
-        match res {
-            R_OUTER => {}
-            R_MODULES => {
-                (*r).pc = pc;
-                (*r).pstate = nzcv as u64;
-                let slot = (CUR_D.wrapping_add(ST_IP >> 1).wrapping_sub(PAGE_OPS) >> 11) as usize;
-                left = jit::run_modules(r, slot, left);
-                pc = (*r).pc;
-                nzcv = (*r).pstate as u32;
-                if jit::BAIL != 0 {
-                    jit::BAIL = 0;
-                    SKIP_JIT = true;
-                    jit::STAT[1] += 1;
-                }
-            }
-            _ => {
-                ev = res;
-                break;
-            }
-        }
-    }
-    (*r).pc = pc;
-    (*r).pstate = nzcv as u64;
+    };
+    (*r).pstate = jit::nzcv() as u64;
     INFO.icount = INFO.icount.wrapping_add((start - left) as u64);
-    let _ = ACC_EXEC;
     ev
 }
 

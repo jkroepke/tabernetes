@@ -84,7 +84,7 @@ export function serve(options = {}) {
       queueMicrotask(async () => {
         const how = typeof own === "function" ? own : own ?? (route < 0 ? "drop" : await ask({ event: "dial", route, to }));
         if (typeof how === "function") how(conn);
-        else if (how instanceof MessagePort) join(conn, how);
+        else if (how instanceof MessagePort) void join(conn, how);
         else if (how === "drop") conn.drop();
         else conn.reset();
       });

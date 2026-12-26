@@ -130,7 +130,7 @@ export async function startTerminal(el, opts) {
   // The WebGL renderer draws a lot of output faster than the DOM renderer.
   // It starts at the prompt, so the boot does not wait for it.
   setTimeout(() => useWebGL(term), 0);
-  keepStorage();
+  void keepStorage();
   // tabernetes.shell for tests and the DevTools console, as before.
   globalThis.tabernetes ??= {};
   // The output of the shell comes as bytes (Uint8Array) and true/false for
@@ -489,7 +489,7 @@ export async function startTerminal(el, opts) {
     // A full screen program (vi, kubectl edit) gets every key. Else Ctrl-C
     // cancels the command line.
     const id = run;
-    Promise.resolve(session.key(data)).then((raw) => {
+    void Promise.resolve(session.key(data)).then((raw) => {
       if (raw || data !== "\x03" || !busy || id !== run) return;
       run++;
       session.cancel();
@@ -609,12 +609,12 @@ export async function startTerminal(el, opts) {
       if (c === "\r" || c === "\n") {
         // A paste with several lines (a here-document, a script) runs line by line.
         const rest = data.slice(i + 1).replace(/^\n/, "");
-        submit().then(() => rest && feed(rest));
+        void submit().then(() => rest && feed(rest));
         return;
       }
       if (c === "\t") {
         queued += data.slice(i + 1);
-        complete();
+        void complete();
         return;
       }
       if (c === "\x1b") {
@@ -759,7 +759,7 @@ async function bootHere(term, opts, logs, crash) {
   function exited(why) {
     // A saved cluster that crashes the control plane while it boots would
     // do so after every reload: the next one starts a new cluster.
-    if (!booted) saved.drop();
+    if (!booted) void saved.drop();
     term.writeln(`\r\n\x1b[31mthe control plane exited${why ? `: ${why}` : ""}\x1b[0m`);
     if (crash.length) {
       // The first lines name the cause and the crashing goroutine.
@@ -775,7 +775,7 @@ async function bootHere(term, opts, logs, crash) {
     await saved.drop();
     term.writeln(`\r\n\x1b[31mthe cluster did not start: ${e.message}\x1b[0m`);
     term.writeln(DIM("The control plane logs are in tabernetesLogs in the DevTools console. Reload to try again."));
-    throw null;
+    throw null; // eslint-disable-line no-throw-literal -- the terminal has the message already
   }
   // The node of this tab runs its pods in workers of this tab.
   const p = opts.pods || {};
@@ -852,7 +852,7 @@ async function fetchBinary(term, opts, parts) {
       yield value.frame;
       if (value.last) break;
     }
-    rest();
+    void rest();
   }
   async function rest() {
     try {

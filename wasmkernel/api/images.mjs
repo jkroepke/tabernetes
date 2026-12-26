@@ -101,11 +101,11 @@ export function mirrorFor(registry, { domain, repository }) {
  */
 export function mirrorEndpoint(mirror) {
   const { url, headers, ...rest } = typeof mirror === "string" ? { url: mirror } : mirror;
-  const m = url.match(/^(https?:\/\/)([^/?#]*)@(.*)$/i);
+  const m = url.match(/^(https?:\/\/)([^/?#]*)@/i);
   if (!m) return { url, headers, ...rest };
   const [user, ...password] = m[2].split(":");
   const login = new TextEncoder().encode(`${decodeURIComponent(user)}:${decodeURIComponent(password.join(":"))}`);
-  return { url: m[1] + m[3], headers: { Authorization: `Basic ${btoa(String.fromCharCode(...login))}`, ...headers }, ...rest };
+  return { url: m[1] + url.slice(m[0].length), headers: { Authorization: `Basic ${btoa(String.fromCharCode(...login))}`, ...headers }, ...rest };
 }
 
 // Where to pull an image from: the mirror, or the registry itself (direct) when it has none.

@@ -193,8 +193,8 @@ export function tabSession(port, { status }) {
         break;
       }
       case "hcall":
-        if (d.m === "gpuAdapter") answer(d.seq, gpuAdapter());
-        else answer(d.seq, Promise.reject(new Error(`unknown call ${d.m}`)));
+        if (d.m === "gpuAdapter") void answer(d.seq, gpuAdapter());
+        else void answer(d.seq, Promise.reject(new Error(`unknown call ${d.m}`)));
         break;
       case "spawn": relay(d.url, d.p, d.d, workers); break;
     }

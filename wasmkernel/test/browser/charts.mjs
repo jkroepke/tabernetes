@@ -257,7 +257,6 @@ if (profDir && profDir !== "-") {
     return base.at(-1)[1];
   };
   const hBucket = Math.max(podBucket, nice((w1 - w0) / 130)), hN = Math.ceil((w1 - w0) / hBucket);
-  const per = ph.perDispatch;
   const byFile = new Map(), byPage = new Map();
   const cell = (map, key) => { let r = map.get(key); if (!r) map.set(key, r = [new Float64Array(hN), new Float64Array(hN), 0, Infinity]); return r; };
   const put = (row, how, a, b, n) => {
@@ -275,7 +274,7 @@ if (profDir && profDir !== "-") {
     for (let k = 1; k < s.length; k += 3) {
       const i = s[k];
       for (const how of [0, 1]) {
-        const n = how ? s[k + 2] : s[k + 1] * per;
+        const n = s[k + 1 + how];
         if (!n) continue;
         put(cell(byFile, fileOf(i)), how, last, Math.max(t, last + 0.01), n);
         put(cell(byPage, i), how, last, Math.max(t, last + 0.01), n);
@@ -308,8 +307,8 @@ if (profDir && profDir !== "-") {
       addFn(w ? symbolAt(files[w[0]], w[1] + row[k] * 4) ?? "(no symbol)" : "(no symbol)", fileOf(i), 1, row[k + 1]);
     }
   }
-  ph.pages.forEach((p, i) => { if (p.interp) addFn("(by page only: the interpreter does not count per instruction)", fileOf(i), 0, p.interp * per); });
-  const interpAll = ph.pages.reduce((a, p) => a + p.interp * per, 0), moduleAll = ph.pages.reduce((a, p) => a + p.module, 0);
+  ph.pages.forEach((p, i) => { if (p.interp) addFn("(by page only: the interpreter does not count per instruction)", fileOf(i), 0, p.interp); });
+  const interpAll = ph.pages.reduce((a, p) => a + p.interp, 0), moduleAll = ph.pages.reduce((a, p) => a + p.module, 0);
   out.heat = {
     bucket: hBucket, instructions: Math.round(all), interp: Math.round(interpAll), module: Math.round(moduleAll),
     pages: ph.pages.length, pagesWithModule: ph.insns.length, pagesHalf: half, pagesNinety: ninety, podMsProf: Math.round(prun.at.done - prun.at.go),

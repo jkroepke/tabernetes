@@ -9,7 +9,7 @@
 //
 // A page is named by a hash of its bytes (pageHash), so that the reader can look for it in the
 // files of the image. Works in Node.js and in a worker of a page.
-const SLOTS = 4096, KINDS = 512, STATES = 5, META = 0x00b80000, LIST_AT = 16384;
+const SLOTS = 4080, KINDS = 512, STATES = 5, META = 0x00b80000, LIST_AT = 16384;
 /** the least ms between two samples and the share of the time that sampling may take: [the build that ships, the prof build] */
 const EVERY = [20, 5], SHARE = [0.03, 0.1];
 
@@ -118,20 +118,6 @@ export function install() {
     finish() {
       if (!cpu) return null;
       sample(now());
-      // dispatches of the interpreter are not instructions: some run two
-      let instructions = 0, dispatches = 0;
-      if (P) {
-        const d = new DataView(memory.buffer), names = [];
-        for (let k = 0; k < KINDS; k++) {
-          const n = cpu.a64_prof_name(k), ab = cpu.a64_prof_kind(k) >>> 0;
-          names[k] = [n ? new TextDecoder().decode(new Uint8Array(memory.buffer, P + STATES * KINDS * 8 + SLOTS * 4 + 1024, n).slice()) : "", ab & 0xffff, ab >>> 16];
-        }
-        for (let st = 0; st < 4; st++) for (let k = 2; k < KINDS; k++) {
-          const v = Number(d.getBigUint64(P + (st * KINDS + k) * 8, true)), [, a, b] = names[k];
-          if (!v || names[a][0] === "" || /^(Stop|Leave|LeaveTo|Next)$/.test(names[a][0])) continue;
-          dispatches += v; instructions += b !== 0xffff ? 2 * v : v;
-        }
-      }
       // per module: the page, then index and count of every instruction that ran
       const insns = [];
       for (const m of mods) {
@@ -144,7 +130,7 @@ export function install() {
         }
         if (row.length > 1) insns.push(row);
       }
-      return { t0, ticks, pages, samples, insns, perDispatch: dispatches ? instructions / dispatches : 1 };
+      return { t0, ticks, pages, samples, insns };
     },
   };
 }

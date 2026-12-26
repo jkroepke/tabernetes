@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "target": "esnext",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["esnext", "dom", "dom.iterable"],
+    "types": []
+  },
+  "include": ["../k8s/*.mjs", "../wasmkernel/**/*.mjs", "../wasmkernel/**/*.cjs", "../web/**/*.js", "../web/**/*.mjs"],
+  "exclude": ["../**/node_modules"]
+}
