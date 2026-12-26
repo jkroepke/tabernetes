@@ -156,7 +156,7 @@ export async function startTerminal(el, opts) {
       while (busy) await new Promise((r) => idle.push(r));
       const text = new TextDecoder();
       return session.shell(src, (chunk) => {
-        if (typeof chunk === "boolean") return;
+        if (!(chunk instanceof Uint8Array)) return;
         shown += chunk.length;
         session.ack(shown);
         write?.(text.decode(chunk, { stream: true }));
@@ -177,10 +177,15 @@ export async function startTerminal(el, opts) {
   // stays whole; or true/false when a program with a tty (kubectl exec -t)
   // takes the terminal or gives it back: its tty turns "\n" into "\r\n"
   // itself, and a lone "\n" moves one line down (convertEol must be off).
-  // The change waits for the output before it. Flow control like ttyd: every
+  // The change waits for the output before it. null: a program takes the keys
+  // now, also those that were typed before. Flow control like ttyd: every
   // ACK bytes, xterm.js tells Go when it has shown them, and Go holds the
   // writers of commands while more than 512 KiB are on the way.
   const output = (chunk) => {
+    if (chunk === null) {
+      if (early) keyOfCommand(takeEarly());
+      return;
+    }
     if (typeof chunk === "boolean") {
       term.write("", () => { term.options.convertEol = !chunk; });
       return;
@@ -408,9 +413,10 @@ export async function startTerminal(el, opts) {
   const newline = (s = "") => { term.write(s + "\r\n"); row = 0; };
 
   let submitting = false; // from Enter to the next prompt
-  // Keys typed after Enter while the shell still looks at the line (a busy
-  // cluster needs a moment for that) belong to the command, not to the line.
-  let early = "";
+  // Keys typed after Enter. While the shell still looks at the line (a busy
+  // cluster needs a moment for that) they wait for the command. The ones that it
+  // does not take are for the next prompt.
+  let early = "", asked = 0;
   async function submit() {
     submitting = true;
     try { await submitLine(); } finally { submitting = false; }
@@ -531,7 +537,7 @@ export async function startTerminal(el, opts) {
     if (reader) return readerFeed(data);
     // Keys typed while a completion is running wait for it.
     if (completing) { queued += data; return; }
-    if (busy) return keyOfCommand(data);
+    if (busy || asked) return keyOfCommand(data);
     if (submitting) { early += data; return; }
     feed(data);
   });
@@ -541,8 +547,16 @@ export async function startTerminal(el, opts) {
   // command line.
   function keyOfCommand(data) {
     const id = run;
+    asked++; // later keys wait for the answer
     void Promise.resolve(session.key(data)).then((raw) => {
-      if (raw || !data.includes("\x03") || !busy || id !== run) return;
+      asked--;
+      if (raw) return;
+      if (!data.includes("\x03")) {
+        if (submitting) early += data; else feed(data);
+        return;
+      }
+      early = "";
+      if (!busy || id !== run) return;
       run++;
       session.cancel();
       term.write("^C\r\n");
@@ -660,8 +674,8 @@ export async function startTerminal(el, opts) {
       }
       if (c === "\r" || c === "\n") {
         // A paste with several lines (a here-document, a script) runs line by line.
-        const rest = data.slice(i + 1).replace(/^\n/, "");
-        void submit().then(() => { const more = rest + takeEarly(); if (more) feed(more); });
+        early = data.slice(i + 1).replace(/^\n/, "");
+        void submit().then(() => { const more = takeEarly(); if (more) feed(more); });
         return;
       }
       if (c === "\t") {

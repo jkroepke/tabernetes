@@ -1695,6 +1695,18 @@ check("the terminal on a phone: keys, a word that is not finished, the finger", 
   }
 });
 
+check("keys typed while a command runs", async () => {
+  await tab.type("sleep 1\r");
+  await tab.type("echo a$((1+1))\rkubectl exec -it web -- sh\r");
+  await tab.type("echo b$((1+1))\rexit\r"); // for the shell in the pod
+  await tab.shows((t) => /\$ echo a[^]*\na2\n[^]*exec -it[^]*b2\n[^]*\n.*\$$/.test(t));
+  // Ctrl-C drops them
+  await tab.type("\x03");
+  await tab.type("sleep 5\recho never");
+  await tab.type("\x03");
+  await tab.shows((t) => /sleep 5\n\^C\n.*\$$/.test(t));
+});
+
 check("a link to the page with commands", async () => {
   await tab.type("share 'echo a+b & echo c' 'echo d'\r");
   await tab.shows((t) => t.replaceAll("\n", "").includes("/#run=echo+a%2Bb+%26+echo+c&run=echo+d"));

@@ -40,7 +40,7 @@ export async function serveTab(port, cfg) {
   if (cfg?.gpu) host.gpu = gpuAPI(cfg.gpu, { spawn, adapter: () => call("gpuAdapter") });
   const session = await globalThis.tabernetes.openTab(host);
 
-  // out sends the output of the shell (bytes, or true/false for the tty
+  // out sends the output of the shell (bytes, or true/false/null for the tty
   // mode, tty.go) to the tab. Go writes line by line, so it collects the
   // bytes until Go gives the event loop back (a microtask), or 64 KiB:
   // "seq 1 1000000" was one message per line, and the tab needed ~0.5 ms
