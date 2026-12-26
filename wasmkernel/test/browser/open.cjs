@@ -107,7 +107,64 @@ const manifest = {
     const ip = await page.evaluate(async () => (await globalThis.cluster.get("service", "web")).spec.clusterIP);
     assert((await get(`http://${ip}/echo`)).text.startsWith(`GET ${ip} `), "ClusterIP");
     r = await get("http://other.example.com/");
-    assert(/^TypeError: .*no Ingress .*has the host other\.example\.com/.test(r.error), JSON.stringify(r));
+    assert(/^TypeError: .*no Ingress.*other\.example\.com/.test(r.error), JSON.stringify(r));
+  });
+
+  // one line per second, and a WebSocket that says hi
+  const SLOW = String.raw`IFS=; while read -r l; do l=$(echo "$l" | tr -d "\r"); [ -z "$l" ] && break; case $l in Sec-WebSocket-Key:*) k=$(echo "$l" | cut -d" " -f2);; esac; done
+if [ -n "$k" ]; then
+  a=$(printf %s258EAFA5-E914-47DA-95CA-C5AB0DC85B11 "$k" | sha1sum | cut -c1-40 | xxd -r -p | base64)
+  printf "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n" "$a"; printf "\201\002hi"; sleep 1; printf "\210\002\017\241"
+else printf "HTTP/1.0 200 OK\r\n\r\n"; i=0; while echo "line $i"; do i=$((i+1)); sleep 1; done; fi`;
+  await check("exec: stdout, stderr and stdin", async () => {
+    const r = await page.evaluate(async (script) => {
+      const { cluster } = globalThis;
+      const both = await cluster.exec("echo out; echo err >&2; echo ö | cat; kubectl get pod nope; exit 4");
+      const upper = await cluster.exec("tr a-z A-Z | cat", { stdin: "häy\n" });
+      const bytes = await cluster.exec("wc -c", { stdin: new Uint8Array(100000) });
+      const none = await cluster.exec("cat");
+      await cluster.exec("kubectl run slow --image=busybox --port=80 --command -- sleep 100000; kubectl wait --for=condition=Ready pod/slow --timeout=60s");
+      const pod = await cluster.exec("kubectl exec -i slow -- sh -c 'cat > /slow; echo done >&2'", { stdin: script });
+      await cluster.exec("kubectl exec slow -- sh -c 'nc -lk -p 80 -e sh /slow >/dev/null 2>&1 &'");
+      const applied = await cluster.apply({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "a" }, data: { eof: "EOF\n" } });
+      const get = await cluster.get("pod", "nope").catch((e) => e.message);
+      return { both, upper, bytes, none, pod, applied, get };
+    }, SLOW);
+    assert(r.both.stdout === "out\nö\n" && r.both.stderr.startsWith("err\n") && r.both.stderr.includes('pods "nope" not found') && !r.both.stdout.includes("nope") && r.both.output.startsWith("out\nerr\nö\n") && r.both.exitCode === 4, JSON.stringify(r.both));
+    assert(r.upper.stdout.startsWith("H") && r.upper.stdout.endsWith("Y\n") && r.bytes.stdout.trim() === "100000" && r.none.output === "", JSON.stringify([r.upper, r.bytes, r.none]));
+    assert(r.pod.stderr === "done\n" && r.pod.stdout === "" && r.applied.stdout.includes("configmap/a created") && /pods "nope" not found/.test(r.get), JSON.stringify([r.pod, r.applied, r.get]));
+  });
+  await check("fetch streams, and an abort ends the request", async () => {
+    const r = await page.evaluate(async () => {
+      const { cluster } = globalThis;
+      const ip = (await cluster.get("pod", "slow")).status.podIP;
+      const control = new AbortController();
+      const reader = (await cluster.fetch(`http://${ip}/`, { signal: control.signal })).body.pipeThrough(new TextDecoderStream()).getReader();
+      let text = "";
+      while (!text.includes("line 1\n")) text += (await reader.read()).value;
+      control.abort();
+      const error = await reader.read().catch((e) => e.name);
+      // the pod sees the FIN; one that goes on writing gets no RST from our TCP stack
+      const state = async () => (await cluster.kubectl("exec", "slow", "--", "netstat", "-tn")).stdout.match(/:80 .* ([A-Z_\d]+) *$/m)?.[1];
+      let ended;
+      for (let i = 0; i < 20 && (ended = await state()) === "ESTABLISHED"; i++) await new Promise((r) => setTimeout(r, 100));
+      return { text, error, ended };
+    });
+    assert(r.text.startsWith("line 0\nline 1\n") && r.error === "AbortError" && r.ended === "CLOSE_WAIT", JSON.stringify(r));
+  });
+  await check("WebSocket to a pod", async () => {
+    const r = await page.evaluate(async () => {
+      const { cluster } = globalThis;
+      const ip = (await cluster.get("pod", "slow")).status.podIP;
+      const run = (address) => new Promise((resolve) => {
+        const ws = new cluster.WebSocket(address), got = [];
+        ws.onmessage = ({ data }) => got.push(data);
+        ws.onerror = (e) => got.push(e.message);
+        ws.onclose = ({ code }) => resolve([...got, code].join());
+      });
+      return [await run(`ws://${ip}/`), await run("ws://other.example.com/")];
+    });
+    assert(r[0] === "hi,4001" && /no Ingress.*,1006$/s.test(r[1]), JSON.stringify(r));
   });
 
   const browse = async (p, scripts) => {

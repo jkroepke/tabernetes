@@ -24,6 +24,7 @@ node with Docker.
 | Try an operator or an Ingress controller | [Add-ons](Add-ons) |
 | Add a real machine to the cluster | [Joining nodes](Joining%20Nodes) |
 | Put Tabernetes on your own page | [Embedding](Embedding) |
+| Use the Kubernetes API from your page | [Kubernetes API](Kubernetes%20API) |
 | Let pods pull images on your own page | [Registry mirrors](Registry%20Mirrors) |
 | Build or change Tabernetes | [Building](Building) |
 
@@ -59,5 +60,7 @@ node with Docker.
 
 - [Embedding](Embedding): the files of a release, the `data-*` attributes and
   the npm package.
+- [Kubernetes API](Kubernetes%20API): requests of your page to the kube-apiserver,
+  with `fetch`.
 - [Building](Building): mise tasks, the patches of Kubernetes and its update.
 - [Releasing](Releasing): semantic-release, the node image and npm.

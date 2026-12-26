@@ -129,7 +129,7 @@ export interface Container {
   readonly process: Process | undefined;
   /** Starts it, or starts it again after it exited; its files stay. */
   start(): Promise<Process>;
-  /** Runs one more program in it. Rejects with "exec-failed" when there is no such program. */
+  /** Runs one more program in it. Rejects with "exec-failed" when it does not start, and `errno` "ENOENT" when there is no such program. */
   exec(command: string[], options?: { tty?: boolean | TerminalSize; stdin?: boolean }): Promise<Process>;
   /** SIGTERM or the StopSignal of the image, and SIGKILL after timeoutMs (default 10000). */
   stop(options?: { timeoutMs?: number }): Promise<ExitStatus>;
@@ -285,12 +285,20 @@ export interface StoredImage extends Image {
 // ---- errors ---------------------------------------------------------------------------------
 
 export type ErrorCode =
-  | "unsupported-browser" | "kernel-panic" | "machine-closed"
+  | "unsupported-browser" | "load-failed" | "worker-failed" | "kernel-panic" | "machine-closed" | "store-closed"
+  | "invalid-options" | "wrong-state"
   | "exec-failed" | "process-exited"
   | "connection-refused" | "connection-reset" | "connection-closed"
   | "image-not-found" | "no-matching-platform" | "registry-unreachable" | "registry-denied" | "digest-mismatch"
   | "bad-layer" | "no-space" | "out-of-memory";
+/** Why a program did not start, by its name in errno(3). */
+export type Errno = "ENOENT" | "EACCES" | "EPERM" | "ENOEXEC" | "ENOTDIR" | "EISDIR" | "ELOOP" | "E2BIG" | "ENOMEM";
 export class WebtuxError extends Error {
-  constructor(code: ErrorCode, message: string, options?: ErrorOptions);
+  constructor(code: ErrorCode, message: string, options?: ErrorOptions & { errno?: Errno });
   readonly code: ErrorCode;
+  /**
+   * With "exec-failed": "ENOENT" when the image has no such program (or no such cwd), "EACCES" when it
+   * is not executable. undefined for other reasons, such as a user that the image does not have.
+   */
+  readonly errno?: Errno;
 }

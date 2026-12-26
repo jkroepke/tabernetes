@@ -98,8 +98,9 @@ const checks = {
     const sleep = await c.exec(["sleep", "1000"]);
     await sleep.kill("SIGTERM");
     t.ok((await sleep.exited).code === 143, "SIGTERM");
-    const missing = await t.code(c.exec(["/not/there"]));
-    t.ok(missing === "exec-failed", missing);
+    const why = (...command) => c.exec(command).then(() => "no error", (e) => `${e.code} ${e.errno}`);
+    const missing = [await why("/not/there"), await why("not-there"), await why("/etc/passwd")].join();
+    t.ok(missing === "exec-failed ENOENT,exec-failed ENOENT,exec-failed EACCES", missing);
     const { code } = await c.stop({ timeoutMs: 100 });
     t.ok(code === 137 || code === 143, `stop: ${code}`);
     await m.close();
@@ -140,7 +141,7 @@ const checks = {
     const b = await t.sh(m, "cat /shared/f", { mounts });
     t.ok(await b.process.stdout.text() === "hi\n", "the second container");
     const wrong = await t.code(m.create({ image: t.busybox, mounts: [{ volume: "no", path: "/x" }] }));
-    t.ok(wrong !== "no error", "a volume that is not there");
+    t.ok(wrong === "invalid-options", wrong);
     await m.close();
   },
   async "connect to a port, a port that refuses, a half-closed connection"() {

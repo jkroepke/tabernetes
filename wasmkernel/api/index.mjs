@@ -19,7 +19,7 @@ export function checkSupport() {
 export async function load({ kernel, cpu, init }) {
   const get = async (url) => {
     const r = await fetch(url);
-    if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
+    if (!r.ok) throw new WebtuxError("load-failed", `${url}: ${r.status} ${r.statusText}`);
     return r;
   };
   // compileStreaming lets the browser keep the code in its cache
@@ -52,7 +52,7 @@ class Remote {
       if (m.error) c.reject(unpackError(m.error));
       else c.resolve(m.result);
     };
-    worker.onerror = (e) => { e.preventDefault(); this.end(new Error(`the worker failed: ${e.message || "it did not start"}`)); };
+    worker.onerror = (e) => { e.preventDefault(); this.end(new WebtuxError("worker-failed", `the worker failed: ${e.message || "it did not start"}`)); };
   }
 
   call(op, args = {}, transfer = []) {
@@ -98,7 +98,7 @@ class Container {
 
   async stop({ timeoutMs = 10000 } = {}) {
     const p = this.process;
-    if (!p) throw new Error("the container was not started");
+    if (!p) throw new WebtuxError("wrong-state", "the container was not started");
     await p.kill(this.stopSignal);
     const timer = setTimeout(() => p.kill(9), timeoutMs);
     try {
@@ -233,6 +233,6 @@ export async function openImageStore({ worker, registry, directory = "webtux", p
     get: (image) => remote.call("get", { image }),
     pull: (image) => remote.call("pull", { image }),
     prune: () => remote.call("prune"),
-    close() { for (const w of unpackers.values()) w.terminate(); remote.end(new Error("the image store is closed")); },
+    close() { for (const w of unpackers.values()) w.terminate(); remote.end(new WebtuxError("store-closed", "the image store is closed")); },
   };
 }
