@@ -1409,6 +1409,48 @@ slower in most rows).
   Wasm for V8, as with a lower threshold. The wait of a page (twice the jumps) already took what was
   cheap here.
 
+### The fifth review: a group split where it keeps crossing a page (2026-12-26)
+
+The idea: a group of accesses with one TLB check bails at its leader when its span crosses
+a page, and the places where that happens are few (the top 50 are 85 % of the group bails
+of PostgreSQL and 58 % of Python). So count the bails per place, and compile a group whose
+leader has many of them as single accesses. Built as a switch on a branch
+(`a64_jit_config(29, n)`: mark the place after n bails where the access of the
+instruction itself passes its check; `30`: compile the page again at once), not kept.
+
+Counted (Node.js, three runs; bails differ by 10 % between runs because of ASLR), n = 1024:
+
+| | bails | TLB checks | modules |
+| --- | ---: | ---: | ---: |
+| PostgreSQL | 1.29-1.39M | 533M | 625 |
+| marks, the next compile of the page uses them | 1.02-1.04M | +9.5M | 625 |
+| marks and a compile at once | 0.51-0.63M | +22M | +90-100, bytes +22 % |
+| Python | 582-603k | 358M | 197 |
+| marks only | 528-666k | +11M | 197 |
+| marks and a compile at once | 332k | +42M | +71, bytes +50 % |
+
+A bail saved costs 28-30 more checks in PostgreSQL and 160 in Python: the marked places
+are hot code where 1-3 % of the visits cross a page, not frames that stay across one. A
+compile at once also makes a block of every entry seen since, which splits more groups than
+the marks do (Python: 42 % more blocks run).
+
+The M4 (real Chrome 159, first pod and CPU of all Chrome processes, 8 visits, 6 for
+PostgreSQL):
+
+| | PostgreSQL | Python | Node.js |
+| --- | ---: | ---: | ---: |
+| the switch off | 2841 ms, 6.90 s | 1411 ms, 4.61 s | 348 ms, 2.72 s |
+| marks after 1024 bails | 2852, 6.90 | 1415, 4.62 | 347, 2.71 |
+| marks and a compile at once | 2877, 7.09 | 1513, 5.04 | 352, 2.75 |
+| the same after 4096 bails | 2842, 6.94 | 1439, 4.72 | 348, 2.72 |
+
+Nothing gets faster, and the compile at once costs Python 7 % and 9 % of CPU. As with the
+folded TLB index and the groups of SP before: on the M4 a bail is too cheap to pay for a
+check on the way of every access, or for more Wasm. A narrower form (a group cut in two at
+the page boundary that was seen, from 10,000 bails and half of the visits) was counted by
+the reviewer: 222k bails less in PostgreSQL for 1.16 checks each, a bound of 0.12-0.24 % of
+its first pod. Not built.
+
 ### A function in the place of its call that changes (2026-12-26)
 
 Found by the same reviewer. A module that has a small function of another page in the place
