@@ -109,3 +109,8 @@ tab does not have:
 - Three tests of `Pod InPlace Resize Container` look for a mount of the type
   `cgroup2`. The resize works, but `/sys/fs/cgroup` is a directory with the
   limits here, because the kernel of a pod has no cgroups.
+
+A test that fails now and then is `EmptyDir wrapper volumes should not cause race
+condition ...`. It starts three times five pods, each time on a node that it picks
+at random, and a tab takes 8 pods. Run it again with a part of its name as the
+second argument of the script.

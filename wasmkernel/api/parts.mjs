@@ -37,7 +37,7 @@ const PART = 256 << 10; // bytes of the blob, about
 // Parts on their way that the pods before read first, at least and at most, and per request.
 const FIRST = 8, FIRST_MOST = 32, FIRST_SIZE = 4;
 const VERSION = 1; // of the index
-// A program is up when it read no new part for so long (ms).
+// A program is up when it read no new part of any layer for so long (ms).
 const STARTED = 3000;
 // A tar up to this size is read into memory for its digest (#digest).
 const SUBTLE_HASH_MAX = 128 << 20;
@@ -121,20 +121,23 @@ export async function tellFirst(blob, tell) {
  * returns them for a layer that is there, or null when the layer has no index or came as a whole.
  * @param {object} store of layers.mjs, in OPFS
  * @param {string} digest
+ * @param {{last: number, waiting: number}} [pace] of the pod, the same for all of its layers: when a
+ *   program read a part for the first time, and how many reads wait for one. A program that waits for
+ *   one layer reads nothing of the others, so a quiet layer alone does not say that it is up
  */
-export async function partBlob(store, digest) {
+export async function partBlob(store, digest, pace = { last: 0, waiting: 0 }) {
   const channel = channelOf(store.name, digest);
   let outs, have = null, handle = null, known = null;
   let waiting = [];
   // the parts in the order of the first read of each
   const used = new Set();
-  let last = performance.now(), watch = true; // when a new one came, and whether that still matters
+  let watch = true; // whether a new one still matters
   const ended = Promise.withResolvers();
   const use = (offset, length) => {
     if (!watch) return;
     const { size } = used;
     for (let i = partAt(outs, offset), end = partAt(outs, offset + length - 1); i <= end; i++) used.add(i);
-    if (used.size > size) last = performance.now();
+    if (used.size > size) pace.last = performance.now();
   };
   const handleOf = async () => (await store.dir.getFileHandle(fileName(digest) + ".tar"));
   const missing = (offset, length) => {
@@ -147,7 +150,7 @@ export async function partBlob(store, digest) {
     has(offset, length) { use(offset, length); return handle !== null && !missing(offset, length); },
     readInto: (offset, dest) => handle.read(dest, { at: offset }),
     async first() {
-      const up = async () => { while (watch && (!used.size || waiting.length || performance.now() < last + STARTED)) await sleep(STARTED / 4); };
+      const up = async () => { while (watch && (!used.size || pace.waiting || performance.now() < pace.last + STARTED)) await sleep(STARTED / 4); };
       await Promise.race([up(), ended.promise]);
       watch = false;
       return { used: [...used], known };
@@ -158,7 +161,10 @@ export async function partBlob(store, digest) {
       use(offset, length);
       while (have && missing(offset, length)) {
         const range = missing(offset, length);
+        pace.waiting++;
         await new Promise((resolve) => { waiting.push({ range, resolve }); channel.postMessage({ need: range }); });
+        pace.waiting--;
+        pace.last = performance.now();
       }
       const dest = new Uint8Array(length);
       if (handle) handle.read(dest, { at: offset });
