@@ -89,12 +89,15 @@ func (t *terminal) wake() {
 // "\r\n" where the program wants it; in raw mode a lone "\n" (top, less,
 // nano) means one line down in the same column, so xterm.js must not add
 // the "\r" then (convertEol). The output of the shell needs it.
-func (t *terminal) ttyMode(on bool) {
+func (t *terminal) ttyMode(on bool) { t.tell(on) }
+
+// tell sends the terminal of the tab something else than output.
+func (t *terminal) tell(v any) {
 	t.mu.Lock()
 	w, ok := t.out.(jsWriter)
 	t.mu.Unlock()
 	if ok && w.fn.Type() == js.TypeFunction {
-		w.fn.Invoke(on)
+		w.fn.Invoke(v)
 	}
 }
 
@@ -182,6 +185,7 @@ func (t *terminal) enterLine() func() {
 		<-t.keys
 	}
 	t.raw.Store(true)
+	t.tell(nil) // the keys that were typed ahead
 	return func() {
 		t.mu.Lock()
 		t.raw.Store(false)

@@ -147,10 +147,11 @@ narrow screen, so that the tables of kubectl have more room
 - `wget` knows `-q`, `-O`, `-P`, `-S`, `-T`, `-t`, `-U`, `--header`,
   `--post-data` and `--spider`.
 - `curl` (`k8s/tabernetes/curl.go`) knows the common flags: `-X`, `-d`,
-  `--json`, `-H`, `-u`, `-A`, `-i`, `-I`, `-v`, `-s`, `-S`, `-f`, `-L`, `-o`,
-  `-O`, `-w`, `-m`, `-k`, `--cacert` and `--resolve`. Inside the cluster it
-  speaks TLS itself, so `-k` and `--resolve` work there. Outside, the browser
-  does all of that.
+  `--json`, `-F`, `-G`, `--data-urlencode`, `-H`, `-u`, `-A`, `-e`, `-b`, `-c`,
+  `-i`, `-I`, `-D`, `-v`, `-s`, `-S`, `-f`, `-L`, `-o`, `-O`, `-w`, `-m`, `-k`,
+  `--cacert`, `--resolve` and `--retry`. Inside the cluster it speaks TLS itself
+  and keeps cookies, so `-k`, `--resolve` and `-c` work there. Outside, the
+  browser does all of that.
 - `localhost` and `127.0.0.1` stay in the in-process network of the Wasm, so
   `k port-forward deploy/web 8080:80 &` and `wget -qO- localhost:8080` work.
 - The terminal stands where a node stands: `curl 10.244.0.2` reaches a pod,
@@ -195,9 +196,21 @@ every port of a running `kubectl port-forward` and of a LoadBalancer Service
 the same way (`k8s/tabernetes/forwards.go`).
 
 The page of the application lives under a path of this site, not at `/`. The
-service worker sends links that start with `/` to the right place, but a page
-that builds absolute URLs from its hostname shows the difference. The proxy
-keeps the cookies itself, because a browser takes none from a service worker.
+service worker puts a small script into each page, so that most applications do
+not notice:
+
+- Links, forms, frames and workers that start with `/` or have the hostname of
+  the application stay in the application, and it gets its own address as
+  `Origin` and `Referer`.
+- A page with scripts sees the path that it would have on its own server, and
+  the address bar shows that one. F5 loads such a page again, but the reload
+  button of the browser asks this site for it and finds nothing.
+- WebSockets to the application go through the terminal tab as well, and an
+  answer that never ends (a watch, a log, server-sent events) arrives piece by
+  piece. So the web UIs of [add-ons](Add-ons#web-uis) update by themselves.
+
+The proxy keeps the cookies itself, because a browser takes none from a service
+worker.
 
 A page that embeds the terminal has the same as an API: `cluster.fetch` and
 `cluster.open` ([Embedding](Embedding#requests-and-pages-of-the-cluster)).

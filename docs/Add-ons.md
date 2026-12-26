@@ -15,6 +15,8 @@ These have been tried with their official manifests, unchanged:
 | [Flux](https://github.com/fluxcd/flux2) 2 | GitRepository and Kustomization from a Git server in the cluster | `ghcr.io` |
 | [Argo Workflows](https://github.com/argoproj/argo-workflows) 4.1 | Quick start, a workflow with two steps | `quay.io`, Docker Hub |
 | [Tekton](https://github.com/tektoncd/pipeline) 1.6 | Pipeline with two tasks and a workspace, with [two settings](#tekton) | `ghcr.io` |
+| [Headlamp](https://github.com/kubernetes-sigs/headlamp) | [The web UI](#web-uis) with the pods of the cluster | `ghcr.io` |
+| [Grafana](https://github.com/grafana/grafana) | [The web UI](#web-uis), user and password `admin` | Docker Hub |
 | [metrics-server](https://github.com/kubernetes-sigs/metrics-server) | `kubectl top` and the HorizontalPodAutoscaler, see [Pods](Pods#kubectl-top-and-autoscaling) | Docker Hub |
 
 Three things decide whether another one runs:
@@ -210,6 +212,37 @@ spec:
   syncPolicy: {automated: {prune: true, selfHeal: true}}
 EOF
 kubectl get application -n argocd --watch
+```
+
+## Web UIs
+
+`proxy` opens the web UI of an add-on in a new browser tab
+([Terminal](Terminal#proxy-and-vnc)). Headlamp shows the whole cluster:
+
+```sh
+kubectl apply -f https://raw.githubusercontent.com/kubernetes-sigs/headlamp/main/kubernetes-headlamp.yaml
+kubectl rollout status -n kube-system deployment headlamp
+kubectl create serviceaccount -n kube-system headlamp-admin
+kubectl create clusterrolebinding headlamp-admin --serviceaccount=kube-system:headlamp-admin --clusterrole=cluster-admin
+kubectl create token -n kube-system headlamp-admin
+proxy $(kubectl get service -n kube-system headlamp -o jsonpath='{.spec.clusterIP}')
+```
+
+Paste the token there. Argo CD wants the user `admin` and
+the password that the first command prints:
+
+```sh
+kubectl get secret -n argocd argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
+proxy $(kubectl get service -n argocd argocd-server -o jsonpath='{.spec.clusterIP}')
+```
+
+Another application takes a Service and its port, here Grafana. It needs about
+half a minute for its first start:
+
+```sh
+kubectl create deployment grafana --image=grafana/grafana --port=3000
+kubectl expose deployment grafana
+proxy $(kubectl get service grafana -o jsonpath='{.spec.clusterIP}'):3000
 ```
 
 ## Tekton

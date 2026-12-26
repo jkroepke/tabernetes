@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,9 +31,10 @@ import (
 // CORS and does what it wants with redirects and some headers.
 
 type curlOptions struct {
-	silent, showError, fail, include, head, location, insecure, verbose, remoteName bool
+	silent, showError, fail, failWithBody, include, head, location, insecure, verbose, remoteName, get bool
+	retryRefused, retryAll, ignored                                                                    bool
 
-	output, method, writeOut, user, agent, cacert string
+	output, method, writeOut, user, agent, cacert, referer, dump, cookie, cookieJar, bearer string
 
 	headers []string
 	data    []byte
@@ -38,29 +42,53 @@ type curlOptions struct {
 	maxTime time.Duration
 	resolve map[string]string // host:port -> address:port
 	urls    []string
+
+	form       *multipart.Writer // -F writes to data
+	jar        *curlJar          // with -b or -c
+	retries    int
+	retryDelay time.Duration
+	maxRedirs  int
 }
 
 // curlLong are the long names of the options that have a short one.
 var curlLong = map[string]string{
 	"silent": "s", "show-error": "S", "fail": "f", "include": "i", "show-headers": "i", "head": "I", "location": "L",
 	"insecure": "k", "verbose": "v", "remote-name": "O", "output": "o", "request": "X", "write-out": "w", "user": "u",
-	"user-agent": "A", "header": "H", "data": "d", "data-ascii": "d", "max-time": "m",
+	"user-agent": "A", "header": "H", "data": "d", "data-ascii": "d", "max-time": "m", "get": "G", "form": "F",
+	"cookie": "b", "cookie-jar": "c", "referer": "e", "dump-header": "D", "no-buffer": "N", "progress-bar": "#",
+	"ipv4": "4", "ipv6": "6", "tlsv1": "1", "disable": "q",
 }
 
 // curlValues are the options with a value.
 var curlValues = map[string]bool{
 	"o": true, "X": true, "w": true, "u": true, "A": true, "H": true, "d": true, "m": true,
+	"F": true, "b": true, "c": true, "e": true, "D": true, "form-string": true, "data-urlencode": true, "oauth2-bearer": true,
 	"data-raw": true, "data-binary": true, "json": true, "cacert": true, "resolve": true, "connect-timeout": true, "url": true,
+	"retry": true, "retry-delay": true, "retry-max-time": true, "max-redirs": true,
 }
 
 // parseCurl reads the arguments. Options and urls come in any order.
 func parseCurl(args []string, read func(name string) ([]byte, error)) (*curlOptions, error) {
-	o := &curlOptions{resolve: map[string]string{}}
+	o := &curlOptions{resolve: map[string]string{}, maxRedirs: 50}
 	flags := map[string]*bool{
 		"s": &o.silent, "S": &o.showError, "f": &o.fail, "i": &o.include, "I": &o.head, "L": &o.location,
-		"k": &o.insecure, "v": &o.verbose, "O": &o.remoteName,
+		"k": &o.insecure, "v": &o.verbose, "O": &o.remoteName, "G": &o.get, "fail-with-body": &o.failWithBody,
+		"retry-connrefused": &o.retryRefused, "retry-all-errors": &o.retryAll,
 	}
-	values := map[string]*string{"o": &o.output, "X": &o.method, "w": &o.writeOut, "u": &o.user, "A": &o.agent, "cacert": &o.cacert}
+	// Go does what they ask for, or there is no choice in the Wasm.
+	for _, name := range []string{"N", "#", "4", "6", "1", "q", "compressed", "http1.0", "http1.1", "http2", "tlsv1.2", "tlsv1.3", "no-progress-meter", "globoff", "g"} {
+		flags[name] = &o.ignored
+	}
+	values := map[string]*string{"o": &o.output, "X": &o.method, "w": &o.writeOut, "u": &o.user, "A": &o.agent, "cacert": &o.cacert,
+		"e": &o.referer, "D": &o.dump, "c": &o.cookieJar, "oauth2-bearer": &o.bearer}
+	seconds := func(name, v string) (time.Duration, error) {
+		s, err := strconv.ParseFloat(v, 64)
+		if err != nil || s < 0 {
+			return 0, fmt.Errorf("option %s: expected a number of seconds, got %q", name, v)
+		}
+		return time.Duration(s * float64(time.Second)), nil
+	}
+	var form bytes.Buffer
 	set := func(name, v string) error {
 		if p := values[name]; p != nil {
 			*p = v
@@ -71,22 +99,56 @@ func parseCurl(args []string, read func(name string) ([]byte, error)) (*curlOpti
 			o.headers = append(o.headers, v)
 		case "url":
 			o.urls = append(o.urls, v)
-		case "connect-timeout": // a connection in the Wasm is there or it is not
-		case "m":
-			s, err := strconv.ParseFloat(v, 64)
-			if err != nil || s < 0 {
-				return fmt.Errorf("option -m: expected a number of seconds, got %q", v)
+		case "connect-timeout", "retry-max-time": // a connection in the Wasm is there or it is not
+		case "m", "retry-delay":
+			d, err := seconds("-"+name, v)
+			if err != nil {
+				return err
 			}
-			o.maxTime = time.Duration(s * float64(time.Second))
+			if name == "m" {
+				o.maxTime = d
+			} else {
+				o.retryDelay = d
+			}
+		case "retry", "max-redirs":
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return fmt.Errorf("option --%s: expected a proper numerical parameter", name)
+			}
+			if name == "retry" {
+				o.retries = n
+			} else if o.maxRedirs = n; n < 0 {
+				o.maxRedirs = math.MaxInt
+			}
+		case "b":
+			if o.jar == nil {
+				o.jar = &curlJar{}
+			}
+			if strings.Contains(v, "=") {
+				o.cookie = strings.TrimPrefix(o.cookie+"; "+v, "; ")
+			} else if b, err := read(v); err == nil { // as curl, a file that is not there has no cookies
+				o.jar.read(b)
+			}
+		case "F", "form-string":
+			if o.form == nil {
+				o.form = multipart.NewWriter(&form)
+			}
+			return addForm(o.form, v, name != "F", read)
 		case "resolve": // <host>:<port>:<address>
 			f := strings.SplitN(v, ":", 3)
 			if len(f) != 3 {
 				return fmt.Errorf("option --resolve: expected <host>:<port>:<address>, got %q", v)
 			}
 			o.resolve[f[0]+":"+f[1]] = net.JoinHostPort(strings.Trim(f[2], "[]"), f[1])
-		case "d", "data-raw", "data-binary", "json":
+		case "d", "data-raw", "data-binary", "data-urlencode", "json":
 			b := []byte(v)
-			if f, ok := strings.CutPrefix(v, "@"); ok && name != "data-raw" {
+			if name == "data-urlencode" {
+				s, err := urlencoded(v, read)
+				if err != nil {
+					return err
+				}
+				b = []byte(s)
+			} else if f, ok := strings.CutPrefix(v, "@"); ok && name != "data-raw" {
 				var err error
 				if b, err = read(f); err != nil {
 					return err
@@ -163,8 +225,15 @@ func parseCurl(args []string, read func(name string) ([]byte, error)) (*curlOpti
 	if len(o.urls) == 0 {
 		return nil, errors.New("no URL specified")
 	}
-	if o.head && o.hasData {
+	if o.form != nil && o.hasData || o.head && !o.get && (o.hasData || o.form != nil) {
 		return nil, errors.New("you can only select one HTTP request method")
+	}
+	if o.form != nil {
+		o.form.Close()
+		o.data, o.hasData = form.Bytes(), true
+	}
+	if o.cookieJar != "" && o.jar == nil {
+		o.jar = &curlJar{}
 	}
 	return o, nil
 }
@@ -190,6 +259,11 @@ func curl(ctx context.Context, hc interp.HandlerContext, args []string, _ interp
 		}
 		code = c
 	}
+	if o.cookieJar != "" {
+		if err := o.writeTo(hc, o.cookieJar, o.jar.write); err != nil && !o.silent {
+			fmt.Fprintf(hc.Stderr, "curl: WARNING: failed to save cookies in %s: %v\n", o.cookieJar, unwrap(err))
+		}
+	}
 	if code != 0 {
 		return interp.ExitStatus(uint8(code))
 	}
@@ -205,12 +279,20 @@ func (o *curlOptions) do(ctx context.Context, hc interp.HandlerContext, raw stri
 	if err != nil {
 		return 3, errors.New("URL rejected: Malformed input to a URL function")
 	}
+	data := o.data
+	if o.get && o.hasData {
+		if u.RawQuery != "" {
+			u.RawQuery += "&"
+		}
+		u.RawQuery += string(data)
+		data = nil
+	}
 	method := o.method
 	if method == "" {
 		switch {
 		case o.head:
 			method = http.MethodHead
-		case o.hasData:
+		case o.hasData && !o.get:
 			method = http.MethodPost
 		default:
 			method = http.MethodGet
@@ -222,8 +304,8 @@ func (o *curlOptions) do(ctx context.Context, hc interp.HandlerContext, raw stri
 		defer cancel()
 	}
 	var body io.Reader
-	if o.hasData {
-		body = bytes.NewReader(o.data)
+	if data != nil {
+		body = bytes.NewReader(data)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
@@ -241,8 +323,8 @@ func (o *curlOptions) do(ctx context.Context, hc interp.HandlerContext, raw stri
 		if !o.location {
 			return http.ErrUseLastResponse
 		}
-		if redirects = len(via); redirects > 50 {
-			return errors.New("Maximum (50) redirects followed")
+		if redirects = len(via); redirects > o.maxRedirs {
+			return fmt.Errorf("Maximum (%d) redirects followed", o.maxRedirs)
 		}
 		return nil
 	}
@@ -250,7 +332,7 @@ func (o *curlOptions) do(ctx context.Context, hc interp.HandlerContext, raw stri
 	if o.verbose {
 		o.trace(hc.Stderr, req)
 	}
-	resp, err := client.Do(req)
+	resp, err := o.send(ctx, hc, client, req)
 	if err != nil {
 		var wrapped *url.Error
 		if errors.As(err, &wrapped) {
@@ -266,6 +348,11 @@ func (o *curlOptions) do(ctx context.Context, hc interp.HandlerContext, raw stri
 	}
 	if o.verbose {
 		writeHeaders(hc.Stderr, "< ", status, resp.Header)
+	}
+	if o.dump != "" {
+		if err := o.writeTo(hc, o.dump, func(w io.Writer) error { writeHeaders(w, "", status, resp.Header); return nil }); err != nil {
+			return 23, fmt.Errorf("Failed to open %s: %v", o.dump, unwrap(err))
+		}
 	}
 	if o.fail && resp.StatusCode >= 400 {
 		o.report(hc.Stdout, resp, 0, redirects, time.Since(start))
@@ -296,14 +383,90 @@ func (o *curlOptions) do(ctx context.Context, hc interp.HandlerContext, raw stri
 	if err != nil {
 		return curlError(ctx, u, err, time.Since(start))
 	}
+	if o.failWithBody && resp.StatusCode >= 400 {
+		return 22, fmt.Errorf("The requested URL returned error: %d", resp.StatusCode)
+	}
 	return 0, nil
+}
+
+// writeTo writes a file, or the output for "-".
+func (o *curlOptions) writeTo(hc interp.HandlerContext, name string, write func(io.Writer) error) error {
+	if name == "-" {
+		return write(hc.Stdout)
+	}
+	if name == os.DevNull {
+		return nil // the file system of the page has no devices
+	}
+	f, err := os.Create(abs(hc, name))
+	if err != nil {
+		return err
+	}
+	return errors.Join(write(f), f.Close())
+}
+
+// send makes the request, with --retry again after 1, 2, 4... seconds.
+func (o *curlOptions) send(ctx context.Context, hc interp.HandlerContext, client *http.Client, req *http.Request) (*http.Response, error) {
+	pause := time.Second
+	for left := o.retries; ; left-- {
+		resp, err := client.Do(req)
+		why := ""
+		switch {
+		case err != nil && ctx.Err() != nil:
+		case err != nil && refused(err) && (o.retryRefused || o.retryAll):
+			why = "connection refused"
+		case err != nil && o.retryAll:
+			why = "(retrying all errors)"
+		case err == nil && slices.Contains([]int{408, 429, 500, 502, 503, 504, 522, 524}, resp.StatusCode):
+			why = "HTTP error"
+		}
+		if why == "" || left <= 0 {
+			return resp, err
+		}
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if o.retryDelay > 0 {
+			pause = o.retryDelay
+		}
+		if !o.silent || o.showError {
+			s, ies := "s", "ies"
+			if pause == time.Second {
+				s = ""
+			}
+			if left == 1 {
+				ies = "y"
+			}
+			fmt.Fprintf(hc.Stderr, "Warning: Problem: %s. Will retry in %v second%s. %d retr%s left.\n", why, pause.Seconds(), s, left, ies)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(pause):
+		}
+		pause = min(2*pause, 10*time.Minute)
+		if req.GetBody != nil {
+			if req.Body, err = req.GetBody(); err != nil {
+				return nil, err
+			}
+		}
+	}
 }
 
 func (o *curlOptions) setHeaders(req *http.Request) error {
 	req.Header.Set("User-Agent", "curl/8 (tabernetes)")
 	req.Header.Set("Accept", "*/*")
-	if o.hasData {
+	if o.form != nil {
+		req.Header.Set("Content-Type", o.form.FormDataContentType())
+	} else if o.hasData && !o.get {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	for k, v := range map[string]string{"Referer": o.referer, "Cookie": o.cookie} {
+		if v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	if o.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+o.bearer)
 	}
 	if o.agent != "" {
 		req.Header.Set("User-Agent", o.agent)
@@ -356,7 +519,11 @@ func (o *curlOptions) client(hc interp.HandlerContext, u *url.URL) (*http.Client
 		}
 		return dialWasm(ctx, network, addr)
 	}
-	return &http.Client{Transport: &http.Transport{DialContext: dial, TLSClientConfig: conf, DisableKeepAlives: true}}, nil
+	client := &http.Client{Transport: &http.Transport{DialContext: dial, TLSClientConfig: conf, DisableKeepAlives: true}}
+	if o.jar != nil {
+		client.Jar = o.jar
+	}
+	return client, nil
 }
 
 // trace prints the request like curl -v.

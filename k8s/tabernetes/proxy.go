@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/tls"
@@ -12,7 +11,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall/js"
 	"time"
@@ -35,7 +33,6 @@ var proxyClient = &http.Client{
 		DisableKeepAlives: true,
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, // #nosec G402
 	},
-	Timeout:       proxyTimeout,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	Jar:           proxyCookies(),
 }
@@ -236,33 +233,20 @@ var hopHeaders = map[string]bool{
 	"keep-alive": true, "te": true, "trailer": true, "transfer-encoding": true, "upgrade": true,
 }
 
-// proxyJS backs tabernetes.proxy(target, method, path, headers, body): it returns
-// a Promise of {status, statusText, headers: [name, value][], body: Uint8Array}.
+// proxyJS backs tabernetes.proxy(target, method, path, headers, body), for the
+// fetch of the npm package: it returns a Promise of {status, statusText,
+// headers: [name, value][], body: Uint8Array}. See proxyport.go for the pages.
 func proxyJS(a []js.Value) js.Value {
-	target, method, path := js.Global().Get("String").Invoke(a[0]).String(), a[1].String(), a[2].String()
-	header := http.Header{}
-	for i := range a[3].Length() {
-		kv := a[3].Index(i)
-		if k := kv.Index(0).String(); !hopHeaders[strings.ToLower(k)] {
-			header.Add(k, kv.Index(1).String())
-		}
-	}
+	target, method, path, header := js.Global().Get("String").Invoke(a[0]).String(), a[1].String(), a[2].String(), headerOf(a[3])
 	var body []byte
-	if len(a) > 4 && a[4].Truthy() {
-		body = make([]byte, a[4].Length())
-		js.CopyBytesToGo(body, a[4])
+	if len(a) > 4 {
+		body = bytesOf(a[4])
 	}
 	return promise(func() (any, error) {
-		req, err := http.NewRequest(method, proxyURL(target, path), bytes.NewReader(body))
+		ctx, cancel := context.WithTimeout(context.Background(), proxyTimeout)
+		defer cancel()
+		resp, err := proxyDo(ctx, method, target, path, header, body)
 		if err != nil {
-			return nil, err
-		}
-		req.Header = header
-		resp, err := proxyClient.Do(req)
-		if err != nil {
-			if _, aerr := strconv.Atoi(target); aerr == nil {
-				return nil, fmt.Errorf("nothing answers on localhost:%s (kubectl port-forward ... %s:<pod port> &): %v", target, target, err)
-			}
 			return nil, err
 		}
 		defer resp.Body.Close()
@@ -273,23 +257,10 @@ func proxyJS(a []js.Value) js.Value {
 		if len(b) > proxyMaxBody {
 			return nil, fmt.Errorf("response larger than %d MiB", proxyMaxBody>>20)
 		}
-		headers := []any{}
-		for k, vs := range resp.Header {
-			if hopHeaders[strings.ToLower(k)] {
-				continue
-			}
-			for _, v := range vs {
-				headers = append(headers, []any{k, v})
-			}
-		}
 		arr := js.Global().Get("Uint8Array").New(len(b))
 		js.CopyBytesToJS(arr, b)
-		statusText, _ := strings.CutPrefix(resp.Status, fmt.Sprintf("%d ", resp.StatusCode))
-		return map[string]any{
-			"status":     resp.StatusCode,
-			"statusText": statusText,
-			"headers":    headers,
-			"body":       arr,
-		}, nil
+		answer := responseJS(resp)
+		answer["body"] = arr
+		return answer, nil
 	})
 }

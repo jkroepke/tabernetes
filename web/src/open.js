@@ -9,7 +9,7 @@
 //     the service worker forbids them too, for a link that is opened in a new tab.
 //   - with the option frames: proxy-frame.html (frame.js) on another origin has a
 //     service worker of its own, and scripts run there, away from the page.
-import { addressOf, answer, parse, showPage } from "./proxyhost.js";
+import { addressOf, answer, isRequest, parse, showPage } from "./proxyhost.js";
 
 const SANDBOX = "allow-same-origin allow-forms allow-popups allow-downloads";
 
@@ -48,7 +48,7 @@ export function opener({ host, frames }) {
         const { port1, port2 } = new MessageChannel();
         port1.onmessage = ({ data, ports }) => {
           if (signal.aborted) return port1.close();
-          if (data.type === "tabernetes-proxy") void answer(data, ports[0]);
+          if (isRequest(data)) void answer(data, ports[0]);
           else if (data.type === "navigate") onNavigate?.(current = data.address);
           else if (data.type === "open") resolve();
           else if (data.type === "error") reject(new Error(`open: ${data.error}`));

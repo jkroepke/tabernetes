@@ -26,9 +26,12 @@ export function addressOf(target, path = "") {
   return new URL(`${tls ?? "http:"}//${host}:${port}/${path}`).href;
 }
 
-// answer runs a request of the service worker against the cluster.
-export async function answer({ port, target = port, method, path, headers, body }, reply) {
-  // a worker of an older release knows only ports
+// answer runs a request of the service worker against the cluster, or connects
+// a WebSocket of a page. The answer comes on the port.
+export async function answer(request, reply) {
+  if (request.stream || request.type === "tabernetes-socket") return globalThis.tabernetes.serve(request, reply);
+  // a worker of an older release takes one message, and knows only ports
+  const { port, target = port, method, path, headers, body } = request;
   try {
     const r = await globalThis.tabernetes.proxy(target, method, path, headers, body ? new Uint8Array(body) : null);
     reply.postMessage(r, [r.body.buffer]);
@@ -37,13 +40,16 @@ export async function answer({ port, target = port, method, path, headers, body 
   }
 }
 
+const REQUESTS = ["tabernetes-proxy", "tabernetes-socket"];
+export const isRequest = (message) => REQUESTS.includes(message?.type);
+
 // proxyHost registers the service worker, which hands the requests of the
 // pages below scope to onRequest. It returns null where the browser has none.
 export function proxyHost({ worker = "/tabernetes-proxy/sw.js", scope = "/tabernetes-proxy/", onRequest = answer } = {}) {
   const sw = navigator.serviceWorker;
   if (!sw) return null;
   sw.addEventListener("message", (e) => {
-    if (e.data?.type === "tabernetes-proxy") void onRequest(e.data, e.ports[0]);
+    if (isRequest(e.data)) void onRequest(e.data, e.ports[0]);
   });
   sw.startMessages();
 
