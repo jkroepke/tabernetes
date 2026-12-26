@@ -907,7 +907,7 @@ that name.
   goroutine (`coldpark`), and once Go is idle, `coldCode` in `wasm.js` loads
   the module that `want` names. An event of the page wakes the goroutines,
   which call again.
-  Part 0 has what the second list of `train.mjs` ran (less usual commands), the
+  Part 1 has what the second list of `train.mjs` ran (less usual commands), the
   others have the rest in the order of the linker, 10 MB each. One module for
   all took ~1 s and 3 s of CPU to load, and one per package would be hundreds.
   Rules: what the runtime calls while it cannot park must be in the first
@@ -918,6 +918,25 @@ that name.
   conservatively. A command that many visitors type belongs into `FIRST` of
   `train.mjs`: the console says which function loads a part
   (`tabernetes: function N loads part P`, debug level).
+- **The tables of Go about cold code come after the prompt** (`k8s/gotables.mjs`,
+  `coldTables` in `k8s/patch.go`, part 0 of `split.mjs`, 2026-12-26): once the
+  cold code was out of the first module, half of its 162 MB were the tables about
+  all functions: names, lines and pointer maps (38 MB) and `findfunctab` (43 MB).
+  Now it has them only for the functions in it, and for the names that the start
+  looks up (`named` in `train.mjs`: client-go and go-restful ask `FuncForPC` for
+  the names of handlers; without them the prompt waited for part 0). `wasm.js`
+  loads part 0 as soon as it is there, and before any other part, so a cold
+  function never runs without its tables. Until then its frame can only be the
+  one on top of a parked goroutine: the unwinder skips it, and the stack is
+  scanned conservatively. `FuncForPC` waits. `findfunctab` (nearly all of it
+  padding, because a PC on Wasm has the number of the function in its high bits)
+  is gone from the memory: the number is the index into `ftab`. The page starts
+  after 14.0 instead of 17.9 MB, and the first module has 111 instead of 162 MB;
+  the whole file is 27.6 MB.
+  Both changes on the M4 in Chrome 159, medians, before -> after: 10 visits on
+  a fast link, prompt 1053 -> 1033 ms, CPU to the prompt 3660 -> 3460 ms, first
+  pod to HTTP 321 -> 324 ms; 6 visits at 50 Mbit/s, prompt 6136 -> 4914 ms, CPU
+  6280 -> 6210 ms, first pod 10331 -> 10308 ms.
 - **kube-apiserver calls the etcd shim without gRPC**
   (`etcdshim/client.go`, `factory/inprocess.go` in `k8s/_overlay`,
   2026-11-14): the storage of kube-apiserver made one etcd client with its

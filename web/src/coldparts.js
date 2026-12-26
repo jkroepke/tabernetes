@@ -1,6 +1,6 @@
 import { zstdFrames } from "./wasm.js";
 
-// coldParts keeps the cold parts of the binary, packed (~10 MB), until they are
+// coldParts keeps the cold parts of the binary, packed (~15 MB), until they are
 // loaded. The tab that downloads the binary adds each one once it is there.
 // url: the file, for the parts that do not come. unpack unpacks a zstd frame.
 export function coldParts(url, unpack) {

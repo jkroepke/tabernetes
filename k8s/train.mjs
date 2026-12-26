@@ -6,7 +6,9 @@
 // with the usual first commands and a few pods, and a return visit up to the
 // prompt. The pods run nowhere: a stand-in for web/src/vm.js answers as if they
 // did. Then come commands that fewer visitors type (LATER), and hot.json is
-// {first: [...], later: [...]}.
+// {first: [...], later: [...], named: [...]}. named are the functions whose
+// name a first visit looks up, for example in go-restful: their tables must be
+// there, even when they do not run.
 //
 // It need not find every function. What is missing works too, but whoever needs
 // it waits a moment for a part of the rest of the code.
@@ -14,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { pathToFileURL } from "node:url";
-import { HEADER, name, readLEB, section, sections, uLEB } from "./wasmbin.mjs";
+import { HEADER, functionNames, name, readLEB, sLEB, section, sections, uLEB } from "./wasmbin.mjs";
 
 const [wasmPath, wasmExecPath, web, outPath] = process.argv.slice(2);
 const POD = "nginx:alpine";
@@ -62,6 +64,9 @@ const FIRST = [
   "kubectl logs nginx",
   "kubectl describe pod nginx",
   "for i in 1 2; do sleep 0.01; done; if [ -n \"$HOME\" ]; then echo $((1 + 2)) > /tmp/x; fi; until [ -f /tmp/x ]; do :; done; rm /tmp/x",
+  "f() { local x=${1:-b}; echo \"${x%.*} ${x#a} ${#x}\"; }; f a.b; i=0; while [ $i -lt 3 ]; do i=$((i + 1)); case $i in 1) continue;; 2|3) f $i;; *) break;; esac; done",
+  "printf 'a b\\n' > /tmp/x; while read -r a b; do echo $b $a; done < /tmp/x; [[ $(cat /tmp/x) == a* && ! -d /tmp/x ]] && echo yes; test -s /tmp/x || exit 1; rm /tmp/x",
+  "(cd /tmp && pwd) | cat; kubectl get pods > /tmp/x 2>&1 & wait",
   "ip=$(kubectl get pod nginx -o jsonpath='{.status.podIP}')",
   "! wget -qO- $ip 2>/dev/null", // nothing answers here
   "! curl -s $ip",
@@ -158,13 +163,17 @@ const LATER = [
   "kubectl delete statefulset,daemonset,ingress,service,pdb,networkpolicy --all; kubectl delete pvc --all; kubectl get events --sort-by=.lastTimestamp | tail -3",
 ];
 
-// ---- the binary with a second memory: byte i is 1 once function i ran ----
-const wasm = fs.readFileSync(wasmPath);
+// ---- the binary with a second memory: byte i is 1 once function i ran, and
+// byte NAMED + i once somebody asked for its name ----
+const secs = sections(fs.readFileSync(wasmPath));
+const NAMED = 1 << 18;
+const funcForPC = functionNames(secs).indexOf("runtime.FuncForPC");
+if (funcForPC < 0) throw new Error("the binary has no runtime.FuncForPC");
 let count = 0;
-const probe = Buffer.concat([HEADER, ...sections(wasm).filter((s) => s.id !== 0 || s.name.startsWith("tabernetes.")).map((s) => {
+const probe = Buffer.concat([HEADER, ...secs.filter((s) => s.id !== 0 || s.name.startsWith("tabernetes.")).map((s) => {
   let b = s.body;
   if (s.id === 0) b = Buffer.concat([name(s.name), b]);
-  if (s.id === 5) b = Buffer.concat([uLEB(2), b.subarray(1), Buffer.from([0, 4])]); // 4 pages
+  if (s.id === 5) b = Buffer.concat([uLEB(2), b.subarray(1), Buffer.from([0, 8])]); // 8 pages
   if (s.id === 7) {
     const [n, p] = readLEB(b, 0);
     b = Buffer.concat([uLEB(n + 1), b.subarray(p), name("ran"), Buffer.from([2, 1])]);
@@ -179,14 +188,24 @@ const probe = Buffer.concat([HEADER, ...sections(wasm).filter((s) => s.id !== 0 
       let [locals, q] = readLEB(b, at);
       for (; locals > 0; locals--) q = readLEB(b, q)[1] + 1;
       // i32.const 0, i32.const 1, i32.store8 of memory 1 at count
-      const mark = Buffer.concat([Buffer.from([0x41, 0, 0x41, 1, 0x3a, 0x40, 1]), uLEB(count)]);
+      const mark = Buffer.concat([
+        Buffer.from([0x41, 0, 0x41, 1, 0x3a, 0x40, 1]), uLEB(count),
+        // at the start of FuncForPC (pc_b is 0): the same at NAMED + the
+        // function of the PC, which is on the stack, above the return address
+        ...(count === funcForPC ? [
+          Buffer.from([0x20, 0, 0x45, 0x04, 0x40]),
+          Buffer.from([0x23, 0, 0x29, 3, 8, 0x42, 16, 0x88, 0xa7, 0x41]), sLEB(NAMED - 1), Buffer.from([0x71]),
+          Buffer.from([0x41, 1, 0x3a, 0x40, 1]), uLEB(NAMED),
+          Buffer.from([0x0b]),
+        ] : []),
+      ]);
       parts.push(uLEB(size + mark.length), b.subarray(at, q), mark, b.subarray(q, p));
     }
     b = Buffer.concat(parts);
   }
   return section(s.id, b);
 })]);
-if (count > 4 * 65536) throw new Error("too many functions");
+if (count > NAMED) throw new Error("too many functions");
 
 // ---- the page ----
 const nodeProcess = process; // a page has none, see snapshot.mjs
@@ -247,7 +266,7 @@ const runtime = {
   },
 };
 
-const ran = { first: new Uint8Array(count), later: new Uint8Array(count) };
+const ran = { first: new Uint8Array(count), later: new Uint8Array(count), named: new Uint8Array(count) };
 async function visit(state, commands, later) {
   installFS((fd, s) => logs.push(s));
   let last = state;
@@ -263,7 +282,7 @@ async function visit(state, commands, later) {
   await session.complete("kubectl get no", []);
   await session.complete("kubectl describe po", []);
   const text = new TextDecoder();
-  const take = (into) => new Uint8Array(instance.exports.ran.buffer).subarray(0, count).forEach((v, i) => { into[i] |= v; });
+  const take = (into, at = 0) => new Uint8Array(instance.exports.ran.buffer).subarray(at, at + count).forEach((v, i) => { into[i] |= v; });
   const shell = async (c, must) => {
     let out = "", over = false;
     const code = await Promise.race([
@@ -274,9 +293,15 @@ async function visit(state, commands, later) {
     if (nodeProcess.env.TRAIN_DEBUG) console.log(`[${Math.round(performance.now() - t0)} ms] $ ${c.split("\n")[0]}\n${out}`);
   };
   for (const c of commands) await shell(c, true);
+  if (commands.length) { // a second tab comes and goes
+    await globalThis.tabernetes.openTab({ status() {}, vm: runtime });
+    await shell("sleep 1; kubectl get node tab-2", true);
+    globalThis.tabernetes.dropNode("tab-2");
+  }
   // What runs by itself after the prompt. Some of it comes every 30 s.
   await sleep(commands.length ? 32_000 : 3000);
   take(ran.first);
+  take(ran.named, NAMED);
   const seen = last;
   for (const c of later) await shell(c, false); // the build goes on without one of them
   take(ran.later);
@@ -291,7 +316,7 @@ const saved = await visit(null, FIRST, LATER);
 if (!saved) fail("the control plane saved no state");
 await visit(saved, [], []);
 const list = (f) => [...ran.first.keys()].filter(f);
-const first = list((i) => ran.first[i]), later = list((i) => ran.later[i] && !ran.first[i]);
-fs.writeFileSync(outPath, JSON.stringify({ first, later }));
-console.log(`train: ${first.length} of ${count} functions ran on a first visit, ${later.length} others later, in ${Math.round((performance.now() - t0) / 1000)} s`);
+const first = list((i) => ran.first[i]), named = list((i) => ran.named[i]), later = list((i) => ran.later[i] && !ran.first[i]);
+fs.writeFileSync(outPath, JSON.stringify({ first, later, named }));
+console.log(`train: ${first.length} of ${count} functions ran on a first visit, ${later.length} others later, and it looked up the names of ${named.length}, in ${Math.round((performance.now() - t0) / 1000)} s`);
 nodeProcess.exit(0);

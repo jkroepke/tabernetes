@@ -53,3 +53,71 @@ export function sections(b) {
   }
   return out;
 }
+
+// dataSection has the memory as active segments, without the blocks that are
+// zero anyway.
+export function dataSection(mem) {
+  const BLOCK = 4096, segments = [];
+  for (let at = 0; at < mem.length; at += BLOCK) {
+    if (!mem.subarray(at, at + BLOCK).some((x) => x)) continue;
+    const last = segments[segments.length - 1];
+    if (last && last.end === at) last.end = at + BLOCK;
+    else segments.push({ start: at, end: at + BLOCK });
+  }
+  for (const s of segments) while (!mem[s.end - 1]) s.end--;
+  return { count: segments.length, body: activeSegments(mem, segments) };
+}
+
+export function activeSegments(mem, segments) {
+  if (segments.length > 100_000) throw new Error(`too many data segments for V8: ${segments.length}`);
+  return Buffer.concat([uLEB(segments.length), ...segments.flatMap(({ start, end }) =>
+    [Buffer.from([0x00, 0x41]), sLEB(start), Buffer.from([0x0b]), uLEB(end - start), mem.subarray(start, end)])]);
+}
+
+// memory reads the active segments of a data section back.
+export function memory(body, size) {
+  const mem = Buffer.alloc(size);
+  let [n, p] = readLEB(body, 0), at, len;
+  for (; n > 0; n--) {
+    if (body[p] !== 0 || body[p + 1] !== 0x41) throw new Error("unexpected data segment");
+    [at, p] = readSLEB(body, p + 2);
+    [len, p] = readLEB(body, p + 1); // after end
+    body.copy(mem, Number(at), p, p + len);
+    p += len;
+  }
+  return mem;
+}
+
+// importCount returns how many functions the binary imports: they have the
+// first numbers. Go imports nothing else.
+export function importCount(secs) {
+  const b = secs.find((s) => s.id === 2).body;
+  const [n, start] = readLEB(b, 0);
+  for (let i = 0, p = start; i < n; i++) {
+    for (let k = 0; k < 2; k++) { const [len, q] = readLEB(b, p); p = q + len; }
+    if (b[p++] !== 0) throw new Error("Go imports something else than functions");
+    p = readLEB(b, p)[1];
+  }
+  return n;
+}
+
+// functionNames returns the names of the functions, without the imports.
+export function functionNames(secs) {
+  const b = secs.find((s) => s.name === "name")?.body;
+  if (!b) throw new Error("the binary has no names (go build -ldflags=-s)");
+  const names = [], imports = importCount(secs);
+  for (let p = 0; p < b.length;) {
+    const id = b[p];
+    let [size, q] = readLEB(b, p + 1), n, i, len;
+    p = q + size;
+    if (id !== 1) continue;
+    [n, q] = readLEB(b, q);
+    for (; n > 0; n--) {
+      [i, q] = readLEB(b, q);
+      [len, q] = readLEB(b, q);
+      if (i >= imports) names[i - imports] = b.subarray(q, q + len).toString();
+      q += len;
+    }
+  }
+  return names;
+}

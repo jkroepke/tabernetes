@@ -66,14 +66,22 @@ test("splitData: a truncated binary fails", async () => {
 });
 
 // Modules like the ones of split.mjs: the first one has the table and says in
-// "want" what is missing, a cold part puts a function into the table.
+// "want" what is missing, a cold part puts a function into the table. Part 0
+// has the tables of Go: "tables" is the address where they begin.
 const text = (s) => new TextEncoder().encode(s);
 const start = Uint8Array.from([
   0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
   ...sec(4, vec([[0x70, 0, 40]])), // a table of 40 functions
   ...sec(5, vec([[0, 1]])),
-  ...sec(6, vec([[0x7f, 1, 0x41, 0, 0x0b], [0x7f, 1, 0x41, 0x7f, 0x0b]])), // cold = 0, want = -1
-  ...sec(7, vec([[...name("mem"), 2, 0], [...name("table"), 1, 0], [...name("cold"), 3, 0], [...name("want"), 3, 1]])),
+  ...sec(6, vec([[0x7f, 1, 0x41, 0, 0x0b], [0x7f, 1, 0x41, 0x7f, 0x0b], // cold = 0, want = -1
+    [0x7f, 0, 0x41, 8, 0x0b]])), // tables = 8
+  ...sec(7, vec([[...name("mem"), 2, 0], [...name("table"), 1, 0], [...name("cold"), 3, 0], [...name("want"), 3, 1],
+    [...name("tables"), 3, 2]])),
+]);
+const tablesPart = Uint8Array.from([
+  0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+  ...sec(2, vec([[...name("tabernetes"), ...name("mem"), 2, 0, 1]])),
+  ...sec(11, vec([[0, 0x41, 8, 0x0b, ...vec([[42]])]])),
 ]);
 // slot of the table = a function that returns n
 const coldPart = (slot, n) => Uint8Array.from([
@@ -85,10 +93,10 @@ const coldPart = (slot, n) => Uint8Array.from([
   ...sec(10, vec([[4, 0, 0x41, ...sleb(n), 0x0b]])),
 ]);
 
-test("a function that is missing loads its part, once", async () => {
+test("the tables come first, then the part of each function that is missing, once", async () => {
   const taken = [], got = [];
   let calls, tries = 0;
-  // Two goroutines call functions of parts 0 and 31, and wait until they are there.
+  // Two goroutines call functions of parts 1 and 31, and wait until they are there.
   const go = {
     importObject: {},
     _resume() {
@@ -106,22 +114,35 @@ test("a function that is missing loads its part, once", async () => {
     async take(n) {
       if (!tries++) throw new Error("no network");
       taken.push(n);
-      return n ? coldPart(33, 31) : coldPart(5, 7);
+      return n === 0 ? tablesPart : n === 1 ? coldPart(5, 7) : coldPart(33, 31);
     },
   };
   const { exports } = await instantiate(stream(start, 64), go, parts);
-  calls = [{ slot: 5, part: 0 }, { slot: 33, part: 31 }];
+  calls = [{ slot: 5, part: 1 }, { slot: 33, part: 31 }];
   const warn = console.warn;
   console.warn = () => {};
   go._resume();
   await new Promise((resolve) => setTimeout(resolve, 10));
   console.warn = warn;
-  assert.deepEqual(got, []);
+  assert.deepEqual([taken, got], [[], []]);
   await new Promise((resolve) => setTimeout(resolve, 1000)); // it tries again after a second
   go._resume();
   await end;
+  assert.equal(new Uint8Array(exports.mem.buffer)[8], 42);
   assert.deepEqual(got.sort(), [31, 7]);
-  assert.deepEqual(taken.sort(), [0, 31]);
+  assert.equal(taken[0], 0);
+  assert.deepEqual(taken.sort((a, b) => a - b), [0, 1, 31]);
+});
+
+test("a memory that has the tables does not load them again", async () => {
+  const taken = [];
+  const go = { importObject: {}, _resume() {} };
+  const { exports } = await instantiate(stream(start, 64), go, { async take(n) { taken.push(n); return tablesPart; } });
+  new Uint8Array(exports.mem.buffer)[8] = 1; // the memory of a hibernated control plane
+  go._resume();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(taken, []);
+  assert.equal(exports.cold.value, 1);
 });
 
 // ---- the file of pack.mjs ----

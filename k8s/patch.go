@@ -568,6 +568,8 @@ func patchGo() {
 	dropMethodsByName(file("text/template/exec.go", read(filepath.Join(goroot, "text/template/exec.go"))))
 	coldCode(file("runtime/lock_js.go", read(filepath.Join(goroot, "runtime/lock_js.go"))),
 		file("runtime/mgcmark.go", read(filepath.Join(goroot, "runtime/mgcmark.go"))))
+	coldTables(file("runtime/symtab.go", read(filepath.Join(goroot, "runtime/symtab.go"))),
+		file("runtime/traceback.go", read(filepath.Join(goroot, "runtime/traceback.go"))))
 	for _, name := range []string{"cold_js.go", "cold_js_wasm.s"} {
 		b, err := files.ReadFile("_runtime/" + name)
 		must(err)
@@ -639,6 +641,30 @@ func coldCode(lockJS, mgcmark string) {
 	}
 
 	// wait until all goroutines are idle
+`)
+}
+
+// coldTables lets the runtime do without the tables of cold functions until
+// the page has loaded them (split.mjs, _runtime/cold_js.go), and without
+// findfunctab (snapshot.mjs).
+func coldTables(symtab, traceback string) {
+	edit(symtab, `	x := uintptr(pcOff) + datap.text - datap.minpc // TODO`, `	if GOARCH == "wasm" {
+		funcoff := datap.ftab[pcOff].funcoff
+		if funcoff == 0 {
+			return funcInfo{} // see noTables
+		}
+		return funcInfo{(*_func)(unsafe.Pointer(&datap.pclntable[funcoff])), datap}
+	}
+	x := uintptr(pcOff) + datap.text - datap.minpc // TODO`, `func FuncForPC(pc uintptr) *Func {
+	f := findfunc(pc)
+`, `func FuncForPC(pc uintptr) *Func {
+	waitTables(pc)
+	f := findfunc(pc)
+`)
+	edit(traceback, `	// Start in the caller's frame.
+	if frame.pc == 0 {
+`, `	// Start in the caller's frame.
+	if frame.pc == 0 || noTables(frame.pc) {
 `)
 }
 

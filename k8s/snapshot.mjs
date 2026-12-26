@@ -26,6 +26,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import vm from "node:vm";
 import { pathToFileURL } from "node:url";
+import { goTables } from "./gotables.mjs";
+import { custom, dataSection, HEADER, name, readLEB, readSLEB, section, sections, sLEB, uLEB } from "./wasmbin.mjs";
 
 const [wasmPath, wasmExecPath, fsPath] = process.argv.slice(2);
 const SECTION = "tabernetes.snapshot", SEED = "tabernetes.seed";
@@ -34,49 +36,6 @@ const SECTION = "tabernetes.snapshot", SEED = "tabernetes.seed";
 const ENV = { HOME: "/root", USER: "root", PATH: "/usr/bin" };
 // The names under which Go finds the values it holds, in this order.
 const NAMES = ["Object", "Array", "Uint8Array", "process", "path", "fs", "fetch", "crypto", "Date", "performance", "TextEncoder", "TextDecoder"];
-
-// ---- the wasm binary format, as far as needed ----
-const readLEB = (b, p) => {
-  let r = 0, s = 0, x;
-  do { x = b[p++]; r += (x & 0x7f) * 2 ** s; s += 7; } while (x & 0x80);
-  return [r, p];
-};
-const readSLEB = (b, p) => {
-  let r = 0n, s = 0n, x;
-  do { x = b[p++]; r |= BigInt(x & 0x7f) << s; s += 7n; } while (x & 0x80);
-  if (x & 0x40) r -= 1n << s;
-  return [r, p];
-};
-const uLEB = (n) => {
-  const o = [];
-  do { let x = n % 128; n = Math.floor(n / 128); if (n) x |= 0x80; o.push(x); } while (n);
-  return Buffer.from(o);
-};
-const sLEB = (n) => {
-  n = BigInt(n);
-  const o = [];
-  for (;;) {
-    const x = Number(n & 0x7fn);
-    n >>= 7n;
-    if ((n === 0n && !(x & 0x40)) || (n === -1n && x & 0x40)) { o.push(x); break; }
-    o.push(x | 0x80);
-  }
-  return Buffer.from(o);
-};
-const name = (s) => Buffer.concat([uLEB(Buffer.byteLength(s)), Buffer.from(s)]);
-const section = (id, body) => Buffer.concat([Buffer.from([id]), uLEB(body.length), body]);
-
-function sections(b) {
-  if (b.readUInt32BE(0) !== 0x0061736d) throw new Error("not a wasm binary");
-  const out = [];
-  for (let p = 8; p < b.length;) {
-    const id = b[p];
-    const [size, q] = readLEB(b, p + 1);
-    out.push({ id, body: b.subarray(q, q + size) });
-    p = q + size;
-  }
-  return out;
-}
 
 // globals parses the global section: [{type, mut}].
 function globals(body) {
@@ -97,11 +56,7 @@ function globals(body) {
 // ---- run the program up to main ----
 const wasm = fs.readFileSync(wasmPath);
 const secs = sections(wasm);
-if (secs.some((s) => s.id === 0 && readName(s.body) === SECTION)) throw new Error("the binary has a snapshot already");
-function readName(body) {
-  const [n, p] = readLEB(body, 0);
-  return body.subarray(p, p + n).toString();
-}
+if (secs.some((s) => s.name === SECTION)) throw new Error("the binary has a snapshot already");
 const gsec = secs.find((s) => s.id === 6);
 const types = globals(gsec.body);
 
@@ -113,7 +68,8 @@ const exports = (() => {
   const extra = types.map((_, i) => Buffer.concat([name(`g${i}`), Buffer.from([3]), uLEB(i)]));
   return Buffer.concat([uLEB(n + types.length), s.body.subarray(p), ...extra]);
 })();
-const probe = Buffer.concat([wasm.subarray(0, 8), ...secs.map((s) => section(s.id, s.id === 7 ? exports : s.body))]);
+const write = (s, body = s.body) => (s.id === 0 ? custom(s.name, body) : section(s.id, body));
+const probe = Buffer.concat([HEADER, ...secs.map((s) => write(s, s.id === 7 ? exports : s.body))]);
 
 // A page has no process object: wasm_exec.js puts a stub there and fs.js
 // adds to it. Node's own process is read-only in parts, so hide it.
@@ -147,7 +103,7 @@ if (open) throw new Error(`init left ${open} files open`);
 for (const t of go._scheduledTimeouts.values()) clearTimeout(t);
 if (go._scheduledTimeouts.size !== 1) throw new Error(`expected the one timer of the sleep in main, got ${go._scheduledTimeouts.size}`);
 
-const mem = new Uint8Array(instance.exports.mem.buffer).slice();
+const mem = Buffer.from(instance.exports.mem.buffer.slice(0));
 const gvals = types.map((_, i) => instance.exports[`g${i}`].value);
 
 // The JavaScript values Go holds, by the name the page finds them with.
@@ -183,24 +139,15 @@ const meta = {
 };
 
 // ---- write the new binary ----
-const PAGE = 65536, BLOCK = 4096, MAX_SEGMENTS = 100000; // the limit of V8
-const segments = [];
-for (let at = 0; at < mem.length; at += BLOCK) {
-  if (!mem.subarray(at, at + BLOCK).some((x) => x)) continue;
-  const last = segments[segments.length - 1];
-  if (last && last.end === at) last.end = at + BLOCK;
-  else segments.push({ start: at, end: at + BLOCK });
-}
-if (segments.length > MAX_SEGMENTS) throw new Error(`too many data segments: ${segments.length}`);
-const data = Buffer.concat([uLEB(segments.length), ...segments.flatMap(({ start, end }) => {
-  // trailing zeros are zero anyway
-  while (end > start && !mem[end - 1]) end--;
-  return [Buffer.from([0x00, 0x41]), sLEB(start), Buffer.from([0x0b]), uLEB(end - start), Buffer.from(mem.subarray(start, end))];
-})]);
+// The linker writes a table of 43 MB to find the function of a PC. On Wasm that
+// is the number of the function, and findfunc does not need it (patch.go).
+const { findfunctab } = goTables(mem);
+mem.fill(0, findfunctab.start, findfunctab.end);
+const data = dataSection(mem);
 const global = Buffer.concat([uLEB(types.length), ...types.map(({ type, mut }, i) =>
   Buffer.concat([Buffer.from([type, mut, type === 0x7f ? 0x41 : 0x42]), sLEB(gvals[i]), Buffer.from([0x0b])]))]);
 
-const out = [wasm.subarray(0, 8)];
+const out = [HEADER];
 for (const s of secs) {
   let body = s.body;
   if (s.id === 5) {
@@ -210,17 +157,17 @@ for (const s of secs) {
     const flags = body[p];
     const q = readLEB(body, p + 1)[1];
     const max = flags & 1 ? body.subarray(q) : Buffer.alloc(0);
-    body = Buffer.concat([uLEB(1), Buffer.from([flags]), uLEB(mem.length / PAGE), max]);
+    body = Buffer.concat([uLEB(1), Buffer.from([flags]), uLEB(mem.length / 65536), max]);
   } else if (s.id === 6) body = global;
   else if (s.id === 7) body = exports;
-  else if (s.id === 11) body = data;
-  else if (s.id === 12) body = uLEB(segments.length);
-  out.push(section(s.id, body));
+  else if (s.id === 11) body = data.body;
+  else if (s.id === 12) body = uLEB(data.count);
+  out.push(write(s, body));
 }
-out.push(section(0, Buffer.concat([name(SECTION), Buffer.from(JSON.stringify(meta))])));
+out.push(custom(SECTION, Buffer.from(JSON.stringify(meta))));
 const result = Buffer.concat(out);
 await WebAssembly.compile(result); // fails here, not in the browser
-console.log(`snapshot: init took ${Math.round(ms)} ms, ${(mem.length / 2 ** 20).toFixed(0)} MiB of memory in ${segments.length} segments, Go holds ${values.map((p) => p?.join(".")).join(", ")}`);
+console.log(`snapshot: init took ${Math.round(ms)} ms, ${(mem.length / 2 ** 20).toFixed(0)} MiB of memory in ${data.count} segments, Go holds ${values.map((p) => p?.join(".")).join(", ")}`);
 
 // ---- the seed: the cluster of a first visit, see k8s/tabernetes/seed.go ----
 // The program goes on from the sleep in main and boots the control plane
@@ -232,6 +179,6 @@ const seed = await new Promise((resolve, reject) => {
   setTimeout(() => reject(new Error("no seed after 120 s")), 120_000).unref();
   go._resume();
 });
-fs.writeFileSync(wasmPath, Buffer.concat([result, section(0, Buffer.concat([name(SEED), seed]))]));
+fs.writeFileSync(wasmPath, Buffer.concat([result, custom(SEED, seed)]));
 console.log(`seed: the boot took ${Math.round(performance.now() - t1)} ms, ${(seed.length / 1024).toFixed(0)} KiB`);
 nodeProcess.exit(0); // the Go program would go on in the background

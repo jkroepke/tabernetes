@@ -94,11 +94,13 @@ async function compile(stream, imports) {
 
 // coldCode loads a cold part when a function of it is called. Go runs without
 // them: a goroutine that calls such a function waits (k8s/_runtime/cold_js.go).
+// Part 0 comes first, and as soon as it is there: the tables of these functions.
 function coldCode(go, exports, parts) {
   if (!exports.want) return; // all is in the first binary
   let loading = false, retry = 0;
   const load = async (part) => {
-    // Instantiating it puts its functions into the table of the first one.
+    // Instantiating it puts its functions into the table of the first one, or
+    // the tables of Go into the memory.
     await WebAssembly.instantiate(await parts.take(part), { tabernetes: exports });
     exports.cold.value |= 1 << part;
   };
@@ -106,10 +108,17 @@ function coldCode(go, exports, parts) {
   const resume = go._resume;
   go._resume = function () {
     resume.call(this);
-    // The function that is missing, and in the lowest 5 bits its part.
-    const want = exports.want.value, part = want & 31;
-    if (loading || want === -1 || exports.cold.value >>> part & 1 || performance.now() < retry) return;
-    console.debug(`tabernetes: function ${want >>> 5} loads part ${part} of the code`);
+    if (loading || performance.now() < retry) return;
+    let part = 0;
+    // The memory of a hibernated control plane may have the tables already.
+    if (!(exports.cold.value & 1) && new DataView(exports.mem.buffer).getUint32(exports.tables.value, true)) exports.cold.value |= 1;
+    if (exports.cold.value & 1) {
+      // The function that is missing, and in the lowest 5 bits its part.
+      const want = exports.want.value;
+      part = want & 31;
+      if (want === -1 || exports.cold.value >>> part & 1) return;
+      console.debug(`tabernetes: function ${want >>> 5} loads part ${part} of the code`);
+    }
     loading = true;
     load(part).then(() => {
       loading = false;

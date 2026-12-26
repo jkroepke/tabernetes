@@ -9,9 +9,13 @@
 // and the globals of the first.
 //
 // All of the rest at once would take 1 s and 3 s of CPU time (the browser
-// validates every function), and most of it never runs. So part 0 has what
+// validates every function), and most of it never runs. So part 1 has what
 // less usual commands use (the second list of train.mjs), and the others have
 // the rest, in the order of the linker, which keeps packages together.
+//
+// Part 0 has no code, but the tables that Go has about all these functions
+// (gotables.mjs), a third of the data. The page loads it as soon as it is
+// there, and before any other part.
 //
 // Go keeps the state of a goroutine on its stack in the linear memory, so a
 // function can start in one module and go on in another. All functions are
@@ -21,7 +25,8 @@
 // to the real one too. Before that, it calls runtime.coldcall, and the
 // goroutine waits (_runtime/cold_js.go).
 import fs from "node:fs";
-import { HEADER, custom, name, readLEB, readSLEB, section, sections, sLEB, uLEB } from "./wasmbin.mjs";
+import { coldTables } from "./gotables.mjs";
+import { HEADER, activeSegments, custom, dataSection, functionNames, importCount, memory, name, readLEB, readSLEB, section, sections, sLEB, uLEB } from "./wasmbin.mjs";
 
 const PART = 10e6; // bytes of code in a part
 const [wasmPath, hotPath, coldDir] = process.argv.slice(2);
@@ -46,16 +51,7 @@ const types = []; // "params>results"
     types.push(`${list()}>${list()}`);
   }
 }
-let imports = 0;
-{
-  const b = body(2);
-  let [n, p] = readLEB(b, 0);
-  for (; n > 0; n--, imports++) {
-    for (let i = 0; i < 2; i++) { const [k, q] = readLEB(b, p); p = q + k; }
-    if (b[p++] !== 0) throw new Error("Go imports something else than functions");
-    p = readLEB(b, p)[1];
-  }
-}
+const imports = importCount(secs);
 const typeOf = []; // of each function
 {
   const b = body(3);
@@ -68,25 +64,7 @@ const code = []; // the body of each function, with its locals
   let [n, p] = readLEB(b, 0);
   for (let k; n > 0; n--) { [k, p] = readLEB(b, p); code.push(b.subarray(p, p + k)); p += k; }
 }
-const names = [];
-{
-  const b = secs.find((s) => s.name === "name")?.body;
-  if (!b) throw new Error("the binary has no names (go build -ldflags=-s)");
-  for (let p = 0; p < b.length;) {
-    const id = b[p];
-    let [size, q] = readLEB(b, p + 1);
-    p = q + size;
-    if (id !== 1) continue;
-    let n, i, k;
-    [n, q] = readLEB(b, q);
-    for (; n > 0; n--) {
-      [i, q] = readLEB(b, q);
-      [k, q] = readLEB(b, q);
-      if (i >= imports) names[i - imports] = b.subarray(q, q + k).toString();
-      q += k;
-    }
-  }
-}
+const names = functionNames(secs);
 // The table: slot i is function i, without the imports.
 {
   const b = body(9);
@@ -127,13 +105,13 @@ const varies = (list) => {
   return (i) => (code[i].length <= 600 || names[i].endsWith(".Swap")) && ran.has(near(names[i]));
 };
 const nearFirst = varies(hot), nearLater = varies(later);
-const parts = [[]]; // the functions of each
+const parts = [[], []]; // the functions of each; part 0 has the tables
 const partOf = new Int32Array(code.length).fill(-1), funcIndex = new Int32Array(code.length);
 {
   let size = PART;
   for (let i = 0; i < code.length; i++) {
     if (hot.has(i) || typeOf[i] !== GO || ALWAYS.test(names[i]) || nearFirst(i)) continue;
-    let part = 0;
+    let part = 1;
     if (!later.has(i) && !nearLater(i)) {
       if (size >= PART) { parts.push([]); size = 0; }
       part = parts.length - 1;
@@ -229,12 +207,32 @@ const module = (cold) => {
     codeSection(cold.map((i) => rewrite(code[i], i))),
   ]);
 };
-const modules = parts.map(module);
+const memSize = readLEB(memType, 1)[0] * 65536;
+const mem = memory(body(11), memSize);
+const named = new Set(trained.named);
+const tables = coldTables(mem, (i) => partOf[i] >= 0 && !named.has(i));
+const modules = parts.map((cold, part) => (part ? module(cold) : tableModule()));
+// Active segments put the tables in their places when it is instantiated. Two
+// of them that are close to each other are one, with what is between them.
+function tableModule() {
+  const segments = [];
+  for (const { start, end } of tables.ranges) {
+    const last = segments[segments.length - 1];
+    if (last && start - last.end <= 32) last.end = end;
+    else segments.push({ start, end });
+  }
+  return Buffer.concat([
+    HEADER,
+    section(2, vec([Buffer.concat([from("mem"), Buffer.from([2]), memType])])),
+    section(11, activeSegments(mem, segments)),
+  ]);
+}
 
 // ---- the first module ----
 // cold: a bit per part, set once the module is there. want: the part of the
 // last cold function that was called before that, for the page, and above
-// these 5 bits the function, for its log.
+// these 5 bits the function, for its log. tables: the address of a word that is
+// 0 until the tables are there.
 const COLD = globals.length, WANT = COLD + 1, DISPATCH = imports + code.length;
 const stand = (i) => Buffer.concat([Buffer.from([0, 0x20, 0, 0x41]), sLEB(i), Buffer.from([0x41]), sLEB(partOf[i]), Buffer.from([0x10]), uLEB(DISPATCH + closure.has(i)), Buffer.from([0x0b])]);
 // dispatch(pc_b, i, part) calls the cold function i, or puts its PC on the stack of
@@ -256,18 +254,29 @@ const add = (b, items) => { // to a section that is a vector
   const [n, p] = readLEB(b, 0);
   return Buffer.concat([uLEB(n + items.length), b.subarray(p), ...items]);
 };
+const rest = Buffer.from(mem);
+for (const { start, end } of tables.ranges) rest.fill(0, start, end);
+const data = dataSection(rest);
 const out = [HEADER];
 for (const s of secs) {
   if (s.id === 0) {
     if (s.name !== "name") out.push(custom(s.name, s.body));
   } else if (s.id === 1) out.push(section(1, add(s.body, [Buffer.from([0x60, 3, I32, I32, I32, 1, I32])])));
   else if (s.id === 3) out.push(section(3, add(s.body, [uLEB(types.length), uLEB(types.length)])));
-  else if (s.id === 6) out.push(section(6, add(s.body, [Buffer.from([I32, 1, 0x41, 0, 0x0b]), Buffer.from([I32, 1, 0x41, 0x7f, 0x0b])])));
+  else if (s.id === 6) {
+    out.push(section(6, add(s.body, [
+      Buffer.from([I32, 1, 0x41, 0, 0x0b]), Buffer.from([I32, 1, 0x41, 0x7f, 0x0b]),
+      Buffer.concat([Buffer.from([I32, 0, 0x41]), sLEB(tables.tables), Buffer.from([0x0b])]),
+    ])));
+  }
   else if (s.id === 7) out.push(section(7, add(s.body, [
     Buffer.concat([name("table"), Buffer.from([1, 0])]),
     Buffer.concat([name("cold"), Buffer.from([3]), uLEB(COLD)]),
     Buffer.concat([name("want"), Buffer.from([3]), uLEB(WANT)]),
+    Buffer.concat([name("tables"), Buffer.from([3]), uLEB(WANT + 1)]),
   ])));
+  else if (s.id === 11) out.push(section(11, data.body));
+  else if (s.id === 12) out.push(section(12, uLEB(data.count)));
   else if (s.id === 10) out.push(codeSection([...code.map((b, i) => (partOf[i] < 0 ? b : stand(i))), dispatch(false), dispatch(true)]));
   else out.push(section(s.id, s.body));
 }
@@ -279,4 +288,4 @@ fs.mkdirSync(coldDir);
 modules.forEach((m, i) => fs.writeFileSync(`${coldDir}/${i}.wasm`, m));
 const mb = (list) => `${(list.reduce((n, m) => n + m.length, 0) / 1e6).toFixed(1)} MB`;
 const cold = parts.reduce((n, p) => n + p.length, 0);
-console.log(`split: ${code.length - cold} of ${code.length} functions stay in the first module (${mb([first])}), ${parts[0].length} go to part 0 (${mb([modules[0]])}), ${cold - parts[0].length} to ${parts.length - 1} others (${mb(modules.slice(1))})`);
+console.log(`split: ${code.length - cold} of ${code.length} functions stay in the first module (${mb([first])}), ${parts[1].length} go to part 1 (${mb([modules[1]])}), ${cold - parts[1].length} to ${parts.length - 2} others (${mb(modules.slice(2))}), their tables to part 0 (${mb([modules[0]])})`);

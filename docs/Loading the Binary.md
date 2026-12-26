@@ -1,6 +1,6 @@
 # Loading the binary
 
-The Go binary is around 260 MB, or 27 MB with zstd. GitHub Pages does not send
+The Go binary is around 260 MB, or 28 MB with zstd. GitHub Pages does not send
 `Content-Encoding` for it, and `DecompressionStream` has no zstd. The page
 fetches the `.zst` file and unpacks it with
 [zstddec](https://github.com/donmccurdy/zstddec) (zstd compiled to
@@ -13,6 +13,7 @@ flowchart LR
   tab -- "chunks" --> sw["Shared worker:<br/>streaming compile"]
   tab -- "data segments<br/>(heap snapshot)" --> sw
   sw --> run["main() from the snapshot"]
+  net -- "tables of Go about<br/>rarely used code" --> run
   net -- "parts of rarely used code<br/>(one zstd frame each)" --> kept["kept packed in<br/>the shared worker"]
   kept -- "when a function<br/>is called" --> run
   cache[("Cache Storage")] -.-> net
@@ -29,14 +30,19 @@ longer.
 Fewer than a fifth of the functions in the binary run on a normal first visit.
 The rest is for resources and options that few people use. The build finds out
 which ones run (`k8s/train.mjs` boots the cluster in Node.js and runs common
-commands) and moves the others out of the binary into nine smaller modules
-(`k8s/split.mjs`). They are at the end of the same file, so the cluster starts
-after two thirds of the download, and the browser has less to compile.
+commands) and moves the others out of the binary into about ten smaller
+modules (`k8s/split.mjs`). They are at the end of the same file, so the cluster
+starts after half of the download, and the browser has less to compile.
 
 A stub takes the place of a function that was moved. When Go calls it, the
 goroutine waits, the page unpacks and compiles the module with that function,
 and the call goes on. The first use of such a command takes a moment longer.
 Other goroutines run on meanwhile.
+
+Go also has tables about every function: its name, its lines, and which words
+on its stack are pointers. The tables of the functions that were moved are a
+module of their own, the first one after the binary. The page puts them into
+the memory of Go right after the start.
 
 ## Heap snapshot
 
