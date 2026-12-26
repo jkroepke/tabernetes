@@ -3,6 +3,7 @@
 // promise that nobody awaits (.oxlintrc.json): typescript-eslint does not support
 // TypeScript 7.
 import js from "@eslint/js";
+import regexp from "eslint-plugin-regexp";
 import globals from "globals";
 
 // esbuild puts these in (mise.toml).
@@ -14,12 +15,21 @@ const defines = {
   TABERNETES_WASM_SIZE: "readonly",
 };
 
+// The rules for regular expressions that find bugs; the others are about style.
+const regexpBugs = Object.fromEntries(Object.entries(regexp.rules)
+  .filter(([, rule]) => rule.meta.docs.category === "Possible Errors")
+  .map(([name]) => [`regexp/${name}`, "error"]));
+
 export default [
   { ignores: ["**/node_modules/", ".build/", "dist/", "web/src/wasm_exec.js"] }, // wasm_exec.js: of Go
   js.configs.recommended,
   {
     linterOptions: { reportUnusedDisableDirectives: "error" },
+    plugins: { regexp },
     rules: {
+      ...regexpBugs,
+      // reports every /\/+$/: slow only for thousands of slashes in a row
+      "regexp/no-super-linear-move": "off",
       eqeqeq: ["error", "always", { null: "ignore" }],
       "no-var": "error",
       "prefer-const": ["error", { destructuring: "all" }],
@@ -38,6 +48,7 @@ export default [
       "no-restricted-globals": ["error", "name", "event", "status", "length", "origin", "top", "find", "stop", "open", "close", "closed", "print", "focus", "blur", "scroll", "external"],
       // ANSI escape sequences of the terminal
       "no-control-regex": "off",
+      "regexp/no-control-character": "off",
     },
   },
   {

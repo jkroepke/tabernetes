@@ -441,7 +441,7 @@ export class Machine {
       else if (l.startsWith("fail ")) this.booted(new WebtuxError("kernel-panic", `the VM did not boot: ${l.slice(5)}`));
       return;
     }
-    const [, word, rest = ""] = l.match(/^(\S*) ?([^]*)$/), sp = rest.indexOf(" ");
+    const end = l.indexOf(" "), word = end < 0 ? l : l.slice(0, end), rest = end < 0 ? "" : l.slice(end + 1), sp = rest.indexOf(" ");
     const c = this.containers[Number(sp < 0 ? rest : rest.slice(0, sp))], arg = sp < 0 ? "" : rest.slice(sp + 1);
     switch (word) {
       case "started": c.options.onStart?.(); this.#writeBackSoon(); break;
