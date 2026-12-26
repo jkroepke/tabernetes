@@ -1,7 +1,8 @@
 // ESLint for all JavaScript of the repository (mise run lint). It looks for
 // bugs, not for style. Oxlint runs beside it for one rule that needs types, a
-// promise that nobody awaits (.oxlintrc.json): typescript-eslint does not support
-// TypeScript 7.
+// promise that nobody awaits (.oxlintrc.json): typescript-eslint finds the same,
+// but its support for TypeScript 7 is experimental, needs TypeScript 6 beside it,
+// and takes 3 s longer (8.77, December 2026).
 import js from "@eslint/js";
 import regexp from "eslint-plugin-regexp";
 import globals from "globals";
