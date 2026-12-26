@@ -186,9 +186,10 @@ func incomplete(src string) bool {
 	return syntax.IsIncomplete(err) || (err != nil && strings.Contains(err.Error(), "unclosed here-document"))
 }
 
-// run executes src and returns the exit status of the last command.
-func (s *shell) run(src string, out js.Value, builtins js.Value) int {
-	w := jsWriter{out, s.sess.term}
+// run executes src and returns the exit status of the last command. stdin is
+// shellStdin, or what exec of the npm package got.
+func (s *shell) run(src string, out, builtins js.Value, stdin io.Reader) int {
+	w := jsWriter{fn: out, t: s.sess.term, stderr: true}
 	f, err := syntax.NewParser().Parse(strings.NewReader(src), "")
 	if err != nil {
 		fmt.Fprintf(w, "tabernetes: %v\n", err)
@@ -199,15 +200,17 @@ func (s *shell) run(src string, out js.Value, builtins js.Value) int {
 	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), sessionKey{}, s.sess))
 	defer cancel()
 	s.cancel, s.jsBuiltins = cancel, builtins
-	s.sess.term.setOutput(w)
+	s.sess.term.setOutput(jsWriter{fn: out, t: s.sess.term})
 	// exec of the npm package passes no builtins (or none of them, through
 	// bridge.js), and its output is no terminal: ls and jq then write no
 	// colors, and nobody reads about jobs.
-	hw := holdWriter{s.sess.term, !isFunc(builtins, "history")}
+	hw := holdWriter{t: s.sess.term, capture: !isFunc(builtins, "history")}
+	stderr := hw
+	stderr.stderr = hw.capture
 	s.reportJobs(ctx, hw) // else "kill %1" of this line ends one that is over
 	// Commands get writers bound to their own context in exec: a background
 	// job writes on after this line has ended.
-	interp.StdIO(shellStdin, hw, hw)(s.runner)
+	interp.StdIO(stdin, hw, stderr)(s.runner)
 
 	if !s.rc {
 		s.rc = true

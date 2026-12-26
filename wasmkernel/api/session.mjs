@@ -3,7 +3,7 @@
 // payload. It runs in the worker of the kernel; the output comes as views of what the network got.
 //
 // No Node.js API in here.
-import { WebtuxError } from "./errors.mjs";
+import { execError, WebtuxError } from "./errors.mjs";
 
 const IN_DATA = 0, IN_CLOSE = 1, IN_RESIZE = 2, IN_SIGNAL = 3;
 const OUT_STDOUT = 1, OUT_STDERR = 2, OUT_EXIT = 3, OUT_ERROR = 4, OUT_STDIN_ACK = 5, OUT_STARTED = 6;
@@ -82,7 +82,7 @@ export class Process {
         this.#done();
         break;
       case OUT_ERROR: {
-        const e = new WebtuxError("exec-failed", dec.decode(b));
+        const e = execError(dec.decode(b));
         this.over = true;
         this.refuse(e);
         this.fail(e);

@@ -50,7 +50,13 @@ of the terminal (`xterm.css` of the assets) is added to the page, unless
 
 `exec(commandLine)` runs a line of the shell of the terminal (a POSIX
 shell with kubectl and small tools) without showing it and returns its output
-and exit status. It waits for a command line that runs in the terminal.
+and exit status. It waits for a command line that runs in the terminal. `output` is
+what the terminal would show, `stdout` and `stderr` have the two apart, and `stdin` is
+what the commands read:
+
+```js
+const { stdout, stderr } = await cluster.exec("kubectl exec -i web -- sh -c 'cat > /tmp/data'", { stdin: data });
+```
 
 For labs and tutorials: `apply` loads a scenario (YAML, several documents
 too, or an object), `get` checks the state from your code, and `reset`
@@ -68,6 +74,23 @@ await cluster.reset(); // a new cluster, like the first visit (~5 s)
 command `reboot`, and every tab of the page boots again. It needs the
 `SharedWorker` (Chrome, Edge, Firefox, Safari 16+).
 
+### The Kubernetes API
+
+`cluster.api.fetch` is `fetch` for the kube-apiserver. It adds the login of the admin:
+
+```js
+const res = await cluster.api.fetch("/api/v1/namespaces/default/pods");
+const { items } = await res.json();
+```
+
+The answers stream, so a watch works, and an `AbortSignal` ends it.
+`cluster.api.WebSocket` is the same for a WebSocket.
+[Kubernetes API](https://github.com/jkroepke/tabernetes/wiki/Kubernetes-API) in the wiki
+shows how to create, watch, read logs and run commands.
+
+A request does not wait for the terminal, unlike `kubectl`, `get` and `apply`. To see
+the cluster as another user, send the token of a ServiceAccount as `Authorization`.
+
 ### Requests and pages of the cluster
 
 `cluster.fetch` is `fetch` for an address of the cluster: the host of an Ingress
@@ -80,8 +103,13 @@ const res = await cluster.fetch("http://web.example.com/api", { method: "POST", 
 console.log(res.status, await res.text());
 ```
 
-The body comes as a whole (up to 64 MiB), it does not stream. Certificates are not
-checked.
+The body streams, and an `AbortSignal` ends the request in the cluster. Certificates are
+not checked. `cluster.WebSocket` is the `WebSocket` of the browser for the same addresses:
+
+```js
+const chat = new cluster.WebSocket("ws://web.example.com/chat");
+chat.onmessage = ({ data }) => console.log(data);
+```
 
 `cluster.open` shows a page of the cluster in an iframe, for example for a browser
 tab that you draw yourself. `onNavigate` is for the address bar:

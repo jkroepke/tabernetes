@@ -61,8 +61,11 @@ const cluster = createCluster(document.getElementById("terminal"), {
 });
 await cluster.ready;
 await cluster.apply(yaml);
-const { output, exitCode } = await cluster.kubectl("get", "pods", "-o", "json");
+const { stdout, stderr, exitCode } = await cluster.kubectl("get", "pods", "-o", "json");
+await cluster.exec("kubectl exec -i web -- sh", { stdin: script });
 ```
+
+`output` of a result has stdout and stderr in one, as the terminal shows them.
 
 `cluster.join()` is the command `join` for a page: it returns the `docker run`
 line of a new node (`command`), takes the `accept ...` line of the node
@@ -103,12 +106,29 @@ Access-Control-Max-Age: 86400
 
 `*` as the allowed headers does not cover `Authorization`.
 
+### The Kubernetes API
+
+`cluster.api` sends requests of the page to the kube-apiserver of the cluster.
+[Kubernetes API](Kubernetes%20API) shows how to list, create, watch, read logs and run
+commands with it.
+
+| | What |
+| --- | --- |
+| `cluster.api.fetch` | the `fetch` of the browser, for a path such as `/api/v1/pods` or a URL below `server` |
+| `cluster.api.WebSocket` | the `WebSocket` of the browser for these URLs, for exec, attach and port-forward |
+| `cluster.api.server` | `https://kubernetes.default.svc`, for code that needs a whole URL. Only `cluster.api` knows it |
+
+The control plane adds the login, so the page gets no token to lose. The user is the
+admin of the terminal. All code of the page can use `cluster.api`, like `cluster.exec`.
+The pages of `cluster.open` cannot. `cluster.fetch` has no login for the kube-apiserver.
+
 ### Requests and pages of the cluster
 
 `cluster.fetch("http://web.example.com/api")` sends a request to an address of
 the cluster and returns a normal `Response`: everything that
 [`proxy`](Terminal#proxy-and-vnc) opens, without a service worker and without
-CORS. `cluster.open(iframe, "http://web.example.com")` shows the page in an iframe,
+CORS. The body streams. `new cluster.WebSocket("ws://web.example.com/chat")` does the
+same for a WebSocket. `cluster.open(iframe, "http://web.example.com")` shows the page in an iframe,
 for a browser tab that the page draws itself; `onNavigate` tells it the address.
 
 The iframe is always in a sandbox. The service worker of `proxy` serves only

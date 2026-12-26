@@ -93,7 +93,7 @@ const CAPABILITIES = ["CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSE
 // The capabilities as a number for init, a bit each: undefined for all of them.
 const capabilityBits = (names) => names?.reduce((bits, name) => {
   const i = CAPABILITIES.indexOf(name.toUpperCase().replace(/^CAP_/, ""));
-  if (i < 0) throw new Error(`unknown capability ${name}`);
+  if (i < 0) throw new WebtuxError("invalid-options", `unknown capability ${name}`);
   return Math.floor(bits / 2 ** i) % 2 ? bits : bits + 2 ** i;
 }, 0);
 
@@ -147,8 +147,8 @@ class Container {
       terminationLog: o.terminationLog,
       mounts: (o.mounts ?? []).map((m) => {
         const sub = (m.subPath ?? "").split("/").filter((p) => p && p !== ".");
-        if (sub.includes("..")) throw new Error(`the subPath of ${m.path} must not have ..`);
-        if (!this.machine.volumes.has(m.volume)) throw new Error(`the volume ${m.volume} of ${m.path} is not in the configuration of the machine`);
+        if (sub.includes("..")) throw new WebtuxError("invalid-options", `the subPath of ${m.path} must not have ..`);
+        if (!this.machine.volumes.has(m.volume)) throw new WebtuxError("invalid-options", `the volume ${m.volume} of ${m.path} is not in the configuration of the machine`);
         return { src: `/${[VOLUMES, m.volume, ...sub].join("/")}`, dst: m.path, ro: !!m.readOnly };
       }),
     };
@@ -287,11 +287,11 @@ export class Machine {
    * @param {Object<string, string>} [o.sysctls] name (with dots) -> value
    */
   configure({ ip, gateway, volumes, ...rest }) {
-    if (this.state === "going" || this.state === "running") throw new Error("the machine runs already: configure comes before the first start");
+    if (this.state === "going" || this.state === "running") throw new WebtuxError("wrong-state", "the machine runs already: configure comes before the first start");
     Object.assign(this.settings, rest);
     if (ip && gateway) this.network.setAddress(ip, gateway);
     for (const [name, v] of Object.entries(volumes ?? {})) {
-      if (!/^[\w.-]+$/.test(name) || name === "." || name === "..") throw new Error(`${name} is no name for a volume`);
+      if (!/^[\w.-]+$/.test(name) || name === "." || name === "..") throw new WebtuxError("invalid-options", `${name} is no name for a volume`);
       this.volumes.set(name, v);
     }
   }
@@ -477,7 +477,7 @@ export class Machine {
    * @param {Object<string, object>} files path -> FileSpec
    */
   updateVolume(name, files) {
-    if (!this.volumes.has(name)) throw new Error(`the machine has no volume ${name}`);
+    if (!this.volumes.has(name)) throw new WebtuxError("invalid-options", `the machine has no volume ${name}`);
     const at = this.mounts.length;
     this.mounts.push([filesIndex(new Map(Object.entries(files).map(([p, f]) => [p, fileEntry(f)])))]);
     this.command(`mount index=${at} /${UPDATE}/${at}`);

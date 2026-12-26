@@ -39,8 +39,9 @@ func init() {
 // xterm.js keeps the half until the next write. t counts the bytes for the
 // flow control of the terminal (tty.go), if it is set.
 type jsWriter struct {
-	fn js.Value
-	t  *terminal
+	fn     js.Value
+	t      *terminal
+	stderr bool // tells the callback, for exec of the npm package
 }
 
 func (w jsWriter) Write(b []byte) (int, error) {
@@ -55,7 +56,11 @@ func (w jsWriter) Write(b []byte) (int, error) {
 	if w.t != nil {
 		w.t.sent.Add(int64(len(b)))
 	}
-	w.fn.Invoke(a)
+	if w.stderr {
+		w.fn.Invoke(a, true)
+	} else {
+		w.fn.Invoke(a)
+	}
 	return len(b), nil
 }
 
