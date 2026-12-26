@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -136,6 +138,52 @@ func tabPodByIP(ip string) *tabPod {
 		}
 	}
 	return nil
+}
+
+// hostPod returns the pod that has port on the tab node with the address ip, and
+// its own port: one with this hostPort, else one in the host network. Those do
+// not share a network here as they would on a node: each has its own VM with the
+// address of the node.
+func hostPod(proto corev1.Protocol, ip string, port int) (*vmPod, int) {
+	var shared []*vmPod
+	for _, n := range tabNodes() {
+		if n.ip != ip {
+			continue
+		}
+		n.mu.Lock()
+		pods := slices.Collect(maps.Values(n.pods))
+		n.mu.Unlock()
+		for _, tp := range pods {
+			v, _ := tp.running().(*vmPod)
+			if v == nil {
+				continue
+			}
+			for _, c := range tp.ctrs {
+				for _, p := range c.spec.Ports {
+					if int(p.HostPort) == port && orTCP(p.Protocol) == proto {
+						return v, int(p.ContainerPort)
+					}
+				}
+			}
+			if tp.spec.HostNetwork {
+				shared = append(shared, v)
+			}
+		}
+	}
+	if len(shared) > 1 && proto == corev1.ProtocolTCP {
+		// which one listens?
+		for _, v := range shared {
+			if c, err := v.dial(int32(port)); err == nil {
+				c.Close()
+				return v, port
+			}
+		}
+		return nil, 0
+	}
+	if len(shared) == 0 {
+		return nil, 0
+	}
+	return shared[0], port
 }
 
 // tabPodOf returns pod when it runs on the node of a tab, or nil.

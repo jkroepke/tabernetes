@@ -93,6 +93,17 @@ func (n *tabNode) gateway() string {
 	return net.IPv4(ip[0], ip[1], ip[2], ip[3]+1).String()
 }
 
+// nodeGateway is the gateway of a pod in the host network: an address in the
+// /24 of the tab nodes that none of them has.
+const nodeGateway = "10.0.1.254"
+
+func (tp *tabPod) gateway() string {
+	if tp.spec != nil && tp.spec.HostNetwork {
+		return nodeGateway
+	}
+	return tp.n.gateway()
+}
+
 // podEvent is what happens to a pod: an event of its VM, a probe result, a
 // timer of a restart, a container of kubectl debug.
 type podEvent struct {
@@ -248,7 +259,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	opts := map[string]any{
 		"hostname":  tp.sandboxHostname(),
 		"ip":        tp.ip,
-		"gateway":   tp.n.gateway(),
+		"gateway":   tp.gateway(),
 		"nodeFiles": tp.nodeFilesJS(),
 		// what the network card hands to the cluster network (clusternet.go)
 		"clusterCIDRs": []any{clusterCIDR, serviceCIDR, nodeCIDR, lbCIDR},
@@ -282,10 +293,21 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 // its token while the images come, and hands them to the VM. It tries again
 // while one is missing, as the kubelet does.
 func (tp *tabPod) resolveConfig(v *vmPod) {
+	hold := func(held bool) {
+		tp.mu.Lock()
+		ctrs := slices.Clone(tp.ctrs)
+		tp.mu.Unlock()
+		for _, c := range ctrs {
+			if c.pull != nil {
+				c.pull.hold(held)
+			}
+		}
+	}
 	var last string
 	for tp.ctx.Err() == nil {
 		cfg, err := tp.apiConfig(tp.ctx)
 		if err == nil {
+			hold(false)
 			v.h.Call("config", tp.configJS(cfg))
 			return
 		}
@@ -293,9 +315,13 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 			last = msg
 			var ce *configError
 			if errors.As(err, &ce) && ce.ctr != nil {
+				if ce.ctr.pull != nil {
+					ce.ctr.pull.hold(true)
+				}
 				ce.ctr.event(corev1.EventTypeWarning, "Failed", "Error: "+ce.Error())
 				tp.setWaiting(ce.ctr, "CreateContainerConfigError", ce.Error())
 			} else {
+				hold(true)
 				tp.event(corev1.EventTypeWarning, "FailedMount", err.Error())
 			}
 		}
@@ -801,7 +827,7 @@ func (v *vmPod) dial(port int32) (net.Conn, error) {
 	if v.h.Type() != js.TypeObject {
 		return nil, errors.New("the container is not running")
 	}
-	c := newVMConn(&net.TCPAddr{IP: net.ParseIP(v.tp.n.gateway())}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip), Port: int(port)})
+	c := newVMConn(&net.TCPAddr{IP: net.ParseIP(v.tp.gateway())}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip), Port: int(port)})
 	onConnect, onData, onEnd, onClose := c.callbacks()
 	c.h = v.h.Call("connect", int(port), onConnect, onData, onEnd, onClose, true)
 	select {

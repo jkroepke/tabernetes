@@ -196,6 +196,106 @@ spec: {rules: [{host: front.example.com, http: {paths: [{path: /, pathType: Pref
   await ok("kubectl delete pod front visitor --now");
 });
 
+check("the node: hostNetwork, hostPort, hostPath, a volume of the pod's own", async () => {
+  const [node, ip] = (await ok("kubectl get nodes -l node-role.kubernetes.io/browser -o jsonpath='{.items[0].metadata.name} {.items[0].status.addresses[0].address}'")).trim().split(" ");
+  await apply(`
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: task-pv}
+spec: {storageClassName: manual, capacity: {storage: 1Gi}, accessModes: [ReadWriteOnce], hostPath: {path: /mnt/data}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: task-claim}
+spec: {storageClassName: manual, accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: agent}
+spec: {selector: {app: agent}, ports: [{port: 80, targetPort: 9101}]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: agent, labels: {app: agent}}
+spec:
+  hostNetwork: true
+  nodeName: ${node}
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "hostname > /www/index.html; exec httpd -f -p 9101 -h /www"]
+    readinessProbe: {httpGet: {port: 9101}, periodSeconds: 1}
+    volumeMounts:
+    - {name: www, mountPath: /www}
+    - {name: proc, mountPath: /host/proc, readOnly: true}
+    - {name: id, mountPath: /etc/machine-id, readOnly: true}
+    - {name: log, mountPath: /var/log/pods}
+  volumes:
+  - name: www
+    persistentVolumeClaim: {claimName: task-claim}
+  - {name: proc, hostPath: {path: /proc}}
+  - {name: id, hostPath: {path: /etc/machine-id, type: File}}
+  - {name: log, hostPath: {path: /var/log/pods, type: DirectoryOrCreate}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: hostport}
+spec:
+  nodeSelector: {kubernetes.io/hostname: ${node}} # with nodeName, a claim waits for the scheduler forever
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "echo hostport > /www/index.html; exec httpd -f -p 81 -h /www"]
+    ports: [{containerPort: 81, hostPort: 8181}]
+    volumeMounts: [{name: www, mountPath: /www}]
+  volumes:
+  - name: www
+    ephemeral: {volumeClaimTemplate: {spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: nosocket}
+spec:
+  containers:
+  - name: c
+    image: busybox
+    volumeMounts: [{name: sock, mountPath: /sock}]
+  volumes: [{name: sock, hostPath: {path: /var/run/docker.sock, type: Socket}}]
+`);
+  await ready("agent", 120000);
+  await phase("hostport", "Running", 120000);
+  assert((await ok("kubectl get pod agent -o jsonpath='{.status.podIP} {.status.hostIP}'")).trim() === `${ip} ${ip}`, "the addresses of the pod");
+  const get = async (from, url, want) => assert((await ok(`${from} ${url}`)).trim() === want, `${from} ${url}, not ${want}`);
+  await until(`curl -s ${ip}:8181`, (r) => r.out.trim() === "hostport", 20000);
+  const pod = "kubectl exec hostport -- wget -qO- -T 10";
+  for (const from of ["curl -sf", pod]) await get(from, `http://${ip}:9101/`, node);
+  await get(pod, "http://agent/", node);
+  await get("kubectl exec agent -- wget -qO- -T 10", `http://${await ok("kubectl get pod hostport -o jsonpath='{.status.podIP}'")}:81/`, "hostport");
+  assert((await sh(`curl -sf http://${ip}:9102/`)).code === 7, "a port where nobody listens");
+  const id = await ok(`kubectl get node ${node} -o jsonpath='{.status.nodeInfo.machineID}'`);
+  await get("kubectl exec agent --", "cat /etc/machine-id", id.trim());
+  await get("kubectl exec agent --", "cat /host/proc/1/comm", "init");
+  await get("kubectl exec agent --", "stat -c %a:%u /var/log/pods", "755:0");
+  await until("kubectl get events --field-selector involvedObject.name=nosocket", (r) => r.out.includes('MountVolume.SetUp failed for volume "sock" : hostPath /var/run/docker.sock doesn\'t exist'), 20000);
+  // the PersistentVolume keeps its files
+  await ok("kubectl delete pod agent hostport nosocket --grace-period=1", 60000);
+  await until("kubectl get pvc hostport-www", (r) => r.code !== 0, 20000);
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: again}
+spec:
+  restartPolicy: Never
+  containers: [{name: c, image: busybox, command: [cat, /data/index.html], volumeMounts: [{name: data, mountPath: /data}]}]
+  volumes: [{name: data, persistentVolumeClaim: {claimName: task-claim}}]
+`);
+  await phase("again", "Succeeded", 60000);
+  assert((await ok("kubectl logs again")).trim() === node, "the file of the first pod");
+  await ok("kubectl delete pod/again svc/agent pvc/task-claim pv/task-pv", 60000);
+});
+
 check("files: dropped on the terminal, download", async () => {
   const drop = (...file) => tab.page.evaluate(([n, t]) => {
     const dataTransfer = new DataTransfer();

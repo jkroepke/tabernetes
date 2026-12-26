@@ -166,6 +166,8 @@ function volumeSpecs(volumes) {
     if (v.pv) { specs[name] = { store: volumeStore, name: v.pv, group: v.fsGroup }; continue; }
     const spec = specs[name] = { group: v.fsGroup };
     if (v.medium === "Memory") Object.assign(spec, { tmpfs: true, size: v.sizeLimit });
+    // a hostPath (k8s/tabernetes/hostpath.go)
+    if (v.host) spec.files = { host: v.host.link ? { symlink: v.host.link } : v.host.file ? { data: v.host.file, mode: 0o644 } : { directory: true, mode: 0o755 } };
     if (v.files) spec.files = { ...nestedDirs(v), ...atomicFiles(v) };
   }
   return specs;

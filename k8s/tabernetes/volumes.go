@@ -176,7 +176,19 @@ func (tp *tabPod) updateVolumes(v *vmPod, last map[string]string) {
 
 // js is the volume for the page (volumeSpecs in web/src/vmworker.js).
 func (v vmVolume) js() map[string]any {
+	bytesJS := func(b []byte) js.Value {
+		data := js.Global().Get("Uint8Array").New(len(b))
+		js.CopyBytesToJS(data, b)
+		return data
+	}
 	m := map[string]any{"medium": v.medium}
+	if h := v.host; h != nil {
+		host := map[string]any{"link": h.link}
+		if h.file != nil {
+			host["file"] = bytesJS(h.file)
+		}
+		m["host"] = host
+	}
 	if v.pv != "" {
 		m["pv"] = v.pv
 	}
@@ -189,9 +201,7 @@ func (v vmVolume) js() map[string]any {
 	if v.files != nil {
 		files := make([]any, len(v.files))
 		for i, f := range v.files {
-			data := js.Global().Get("Uint8Array").New(len(f.data))
-			js.CopyBytesToJS(data, f.data)
-			files[i] = map[string]any{"path": f.path, "mode": int(f.mode), "data": data}
+			files[i] = map[string]any{"path": f.path, "mode": int(f.mode), "data": bytesJS(f.data)}
 		}
 		m["files"] = files
 		dirs := make([]any, len(v.dirs))

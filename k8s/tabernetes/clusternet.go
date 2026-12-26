@@ -363,10 +363,15 @@ func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (
 			return hop{}, err
 		}
 	}
-	if inNet(b.ip, nodeCIDR) {
+	// a pod in the host network has the address of its node
+	host := inNet(b.ip, nodeCIDR)
+	if host && (b.pod == nil || b.pod.Kind != "Pod") {
 		return b.reachNode(ctx, proto)
 	}
-	tp := tabPodByIP(b.ip)
+	var tp *tabPod
+	if !host {
+		tp = tabPodByIP(b.ip)
+	}
 	var pod *corev1.Pod
 	if tp == nil {
 		_, cs, err := podNetClient()
@@ -406,14 +411,20 @@ func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (
 	return hop{}, errNoRoute
 }
 
-// reachNode finds the way to a node: only to the kubelet, or on the address of
-// the control plane to the apiserver (the endpoint of the Service kubernetes).
-// Everything else that listens there (etcd) is not for pods.
+// reachNode finds the way to a node: to its kubelet, to a pod in its network or
+// with a hostPort, or on the address of the control plane to the apiserver (the
+// endpoint of the Service kubernetes). Everything else that listens there (etcd)
+// is not for pods.
 func (b backend) reachNode(ctx context.Context, proto corev1.Protocol) (hop, error) {
 	addr := ""
 	switch {
+	case proto == protocolICMP:
+		return hop{answer: true}, nil
 	case proto != corev1.ProtocolTCP:
-		return hop{answer: proto == protocolICMP}, nil
+		if v, port := hostPod(proto, b.ip, b.port); v != nil {
+			return hop{vm: v, port: port}, nil
+		}
+		return hop{}, fmt.Errorf("dial udp %s:%d: port unreachable", b.ip, b.port)
 	case b.ip == advertiseIP && b.port == 6443:
 		addr = "127.0.0.1:6443"
 	case b.ip != advertiseIP && b.port == 10250:
@@ -424,6 +435,9 @@ func (b backend) reachNode(ctx context.Context, proto corev1.Protocol) (hop, err
 			}
 		}
 	default:
+		if v, port := hostPod(proto, b.ip, b.port); v != nil {
+			return hop{vm: v, port: port}, nil
+		}
 		return hop{}, fmt.Errorf("dial tcp %s:%d: connect: connection refused", b.ip, b.port)
 	}
 	c, err := dialLocal(ctx, "tcp", addr)
@@ -499,7 +513,7 @@ func (tp *tabPod) resolvConf() string {
 		searches = []string{tp.namespace + ".svc." + clusterDomain, "svc." + clusterDomain, clusterDomain}
 		options = []string{"ndots:5"}
 	case corev1.DNSDefault:
-		servers = []string{tp.n.gateway()}
+		servers = []string{tp.gateway()}
 	}
 	if cfg != nil {
 		servers = append(servers, cfg.Nameservers...)

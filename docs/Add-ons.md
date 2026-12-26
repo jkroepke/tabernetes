@@ -17,9 +17,9 @@ Three things decide whether another one runs:
 
 - Its images need a `linux/arm64` variant.
 - The page needs a [mirror](Registry%20Mirrors) of the registry they come from.
-- It must not need the host: `hostPath`, `hostNetwork` or a kernel module.
-  A CNI plugin, a CSI driver or a log collector belongs on a
-  [joined node](Joining%20Nodes).
+- It must not need more of the host than a tab has: each pod is a VM of its
+  own ([The node of a tab](Pods#the-node-of-a-tab)). A CNI plugin, a CSI
+  driver or a log collector belongs on a [joined node](Joining%20Nodes).
 
 A tab runs at most 8 pods. Open the page in a second tab for more.
 

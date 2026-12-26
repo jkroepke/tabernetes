@@ -241,7 +241,7 @@ around them. Nothing is measured while nobody asks.
 ## Volumes
 
 The volumes (ConfigMap, Secret, downward API, projected with the token of the
-service account, emptyDir, PersistentVolumeClaim) are files in
+service account, emptyDir, ephemeral, PersistentVolumeClaim, hostPath) are files in
 `/.tabernetes/v/<name>`, laid out like the kubelet writes them, and init binds
 them into the containers. A pod that asks for another volume gets an
 `Unsupported` warning event and starts without it.
@@ -295,6 +295,33 @@ at its first use.
 - The nodes from `join` cannot use these volumes.
 - Deleting the claim deletes the volume and its data (reclaim policy
   `Delete`).
+
+A PersistentVolume that you make yourself works too when it has a `hostPath`
+or is `local`, as in the
+[tutorial of the Kubernetes documentation](https://kubernetes.io/docs/tasks/configure-pod-container/configure-persistent-volume-storage/).
+Its files are in the storage of the browser as well, under the name of the
+PersistentVolume and not under the path. They stay while the PersistentVolume
+exists.
+
+### The node of a tab
+
+On a real node, the pods share the kernel, the network and the files of the
+host. In a tab, each pod has a VM of its own, so a pod that wants the host gets
+what is there (`k8s/tabernetes/hostpath.go`, `hostPod` in
+`k8s/tabernetes/podnet.go`):
+
+| The pod asks for | What it gets |
+| --- | --- |
+| `hostPath` below `/proc`, `/sys` or `/dev` | that of its VM |
+| `hostPath` `/etc/machine-id`, `/etc/hostname` | a file with the values of the node |
+| `hostPath`, any other path | an empty directory of this pod alone, with an `Unsupported` warning event. A `type` is checked as on a node: there is no `/var/run/docker.sock` |
+| `hostPort` | the port on the address of the node |
+| `hostNetwork` | the address and the name of the node. Its ports answer there, but `localhost` is the pod alone |
+| `hostPID` | the processes of its VM: those of the pod and init |
+
+So an agent such as node_exporter runs and measures its own VM. The address of
+the node belongs to the cluster: pods and the terminal reach it, and the
+browser with [`proxy`](Terminal#proxy-and-vnc).
 
 ## Network
 

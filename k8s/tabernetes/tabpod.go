@@ -173,10 +173,14 @@ func (n *tabNode) newPod(pod *corev1.Pod) *tabPod {
 		refresh:       make(chan struct{}, 1),
 	}
 	if pod.Spec.HostNetwork {
-		tp.ip = n.ip
-	}
-	if pod.Spec.Hostname != "" {
+		tp.ip, tp.hostname = n.ip, n.name
+	} else if h := pod.Spec.HostnameOverride; h != nil {
+		tp.hostname, tp.spec.Subdomain = *h, ""
+	} else if pod.Spec.Hostname != "" {
 		tp.hostname = pod.Spec.Hostname
+	}
+	if len(tp.hostname) > 63 { // as truncatePodHostnameIfNeeded of the kubelet
+		tp.hostname = strings.TrimRight(tp.hostname[:63], "-.")
 	}
 	for _, c := range pod.Spec.InitContainers {
 		tc := tp.addCtr(c, ctrInit)
@@ -266,6 +270,9 @@ func (tp *tabPod) run() {
 	tp.deadline(tp.pod)
 	if len(tp.ignored) > 0 {
 		tp.event(corev1.EventTypeWarning, "Unsupported", "the tab node has no "+strings.Join(tp.ignored, ", ")+"; the containers start without")
+	}
+	if l := emptyHostPaths(tp.pod); len(l) > 0 {
+		tp.event(corev1.EventTypeWarning, "Unsupported", "the tab node has no files of its own for its pods: volume "+strings.Join(l, ", ")+" belongs to this pod alone and starts empty")
 	}
 	if model, ok := webllmModel(tp.main().spec.Image); ok {
 		tp.runWorkload(model)
@@ -453,7 +460,9 @@ type imagePull struct {
 	t0      time.Time
 	mu      sync.Mutex
 	pulling bool // the download started
-	pulled  bool // the download is done, the container is created
+	pulled  bool // the download is done
+	created bool // the container was created from it
+	held    bool // its config cannot be made yet
 }
 
 // fetching says that the image downloads, not that the browser has it.
@@ -486,9 +495,24 @@ func (p *imagePull) finish(size int64, created bool) {
 	} else {
 		p.c.event(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Container image %q already present on machine and can be accessed by the pod", image))
 	}
-	if created {
-		p.c.event(corev1.EventTypeNormal, "Created", "Created container: "+p.c.spec.Name)
+	if created && !p.held {
+		p.create()
 	}
+}
+
+func (p *imagePull) create() {
+	p.created = true
+	p.c.event(corev1.EventTypeNormal, "Created", "Created container: "+p.c.spec.Name)
+}
+
+// hold keeps the container from being created, until its config can be made.
+func (p *imagePull) hold(held bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.held && !held && p.pulled && !p.created {
+		p.create()
+	}
+	p.held = held
 }
 
 // wasPulled reports whether the download was done.

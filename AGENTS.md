@@ -124,6 +124,19 @@ that name.
   proxy transport of kube-apiserver one (`ProxyDialer`, `dialFromAPIServer` in
   `podnet.go`), with the way of the pods: webhooks, aggregated APIs, and the
   proxy of pods and Services. NetworkPolicies do not apply to it, as to a node.
+- **The node of a tab for its pods** (`hostpath.go`, `hostPod` in `podnet.go`,
+  2026-12-26): found by running the example manifests of the Kubernetes
+  documentation (`kubernetes/website`, `content/en/examples`) in a tab. A pod
+  with `hostNetwork` had the address of the node with the gateway of the pod
+  CIDR and did not start; it now has a gateway of its own in the /24 of the
+  tabs (`nodeGateway`). Pods cannot share a network or files, because each is
+  a VM: a port of the node goes to the pod with this `hostPort`, else to the
+  one in the host network that listens, and a `hostPath` is an empty directory
+  of the pod with a warning event, not one volume in OPFS that all pods
+  wait for (one pod at a time). Only a PersistentVolume with a `hostPath` keeps
+  its files, under the name of the PersistentVolume: `sweep` deletes what has
+  none. `/proc`, `/sys` and `/dev` are a symlink in the volume, which init
+  follows before it goes into the root of the container.
 - **LoadBalancer Services and NodePorts** (`loadbalancer.go`, 2026-12-25): the
   service controller of `k8s.io/cloud-provider`, unchanged, with a cloud that
   only hands out addresses of `lbCIDR` (10.0.2.0/24, IP mode VIP). It keeps
