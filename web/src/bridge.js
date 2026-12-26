@@ -100,6 +100,7 @@ export async function serveTab(port, cfg) {
         break;
       }
       case "serve": globalThis.tabernetes.serve(d.r, d.p); break;
+      case "api": globalThis.tabernetes.api(d.r, d.p); break;
       case "dial": {
         // a TCP connection to localhost:<port> of the Go (dial.go), for vnc
         const p = d.p;
@@ -166,6 +167,8 @@ export function tabSession(port, { status }) {
   let builtins = {}; // of the command line that runs
   let write = () => {};
   const workers = new Set(); // of the pods of this tab, started for the worker
+  const requests = new Set(); // to kube-apiserver, that still run
+  let stopped = false;
   const call = (m, a, extra = {}, transfer = []) => new Promise((resolve, reject) => {
     calls.set(++seq, { resolve, reject });
     port.postMessage({ t: "call", seq, m, a, ...extra }, transfer);
@@ -225,10 +228,21 @@ export function tabSession(port, { status }) {
     stop() {
       for (const w of workers) w.terminate();
       workers.clear();
+      stopped = true;
+      for (const gone of requests) gone();
+      requests.clear();
     },
     proxy: (...a) => call("proxy", a),
     // a request of the proxy command: the worker answers on p itself
     serve(r, p) { port.postMessage({ t: "serve", r, p }, [p]); },
+    // a request to kube-apiserver (api.js), answered the same way. A port does not
+    // tell that the worker has ended, so stop calls gone.
+    api(r, p, gone) {
+      if (stopped) { queueMicrotask(gone); return undefined; }
+      requests.add(gone);
+      port.postMessage({ t: "api", r, p }, [p]);
+      return () => requests.delete(gone);
+    },
     // the files of the shell (files.js): bytes, and the directory of a relative path
     readFile: (dir, path) => call("readFile", [dir, path]),
     writeFile: (dir, path, data) => call("writeFile", [dir, path, data], {}, [data.buffer]),

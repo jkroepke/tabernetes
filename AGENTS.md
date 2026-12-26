@@ -237,6 +237,15 @@ that name.
   there: the routes without scripts (`~` in the path) also get the CSP `sandbox`
   from the service worker. Never put
   `allow-scripts` and `allow-same-origin` together on the origin of the page.
+- **`cluster.api`** (`web/src/api.js`, `apiJS` in `proxyport.go`, 2026-12-26): Joe wants
+  no Kubernetes client in the package, but a way for the page to bring one. It is a
+  `fetch` and not a URL, because a URL needs the service worker, which not every
+  page has. Go adds the token of the admin. It is a call of its own (`tabernetes.api`)
+  and not a target of `serve`: the scripts of the pods can send any request there
+  with the option `frames`, and would be the admin. The official client imports its `fetch`
+  from `undici` and has no option for another one in `KubeConfig` and `Watch`, so the
+  example (`web/examples/kubernetes-sdk`) replaces that module in the bundle. Test:
+  `wasmkernel/test/browser/sdk.cjs`.
 - **`curl`** (`curl.go`, 2026-12-25) is our own, on `net/http`, with the exit
   codes and messages of cURL: most guides use it. Inside the cluster it does
   TLS in Go, outside `fetch()` does all of it (no `-k`, no `--resolve`, only

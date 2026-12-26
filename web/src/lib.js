@@ -12,6 +12,7 @@ import { proxyBuiltins } from "./proxy.js";
 import { proxyHost } from "./proxyhost.js";
 import { framesURL, opener } from "./open.js";
 import { clusterFetch } from "./fetch.js";
+import { API_SERVER, apiFetch } from "./api.js";
 import { vncBuiltins } from "./vnc.js";
 import { connectCluster } from "./tabs.js";
 import { preload, unsupported } from "./vm.js";
@@ -207,6 +208,15 @@ export function start(element, options, url, size = 0) {
       await up();
       return clusterFetch(globalThis.tabernetes.proxy, input, init);
     },
+    // api is what a Kubernetes client of the page needs: the URL of kube-apiserver
+    // and a fetch for it. It does not wait for the terminal.
+    api: Object.freeze({
+      server: API_SERVER,
+      async fetch(input, init) {
+        await up();
+        return apiFetch(globalThis.tabernetes.api, input, init);
+      },
+    }),
     // open shows an address of the cluster in an iframe, in a sandbox.
     async open(iframe, address, opts) {
       await up();

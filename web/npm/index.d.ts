@@ -132,6 +132,21 @@ export interface ExecResult {
   exitCode: number;
 }
 
+/** What a Kubernetes client in the page needs to reach the kube-apiserver of the cluster. */
+export interface KubernetesAPI {
+  /** The URL that `fetch` takes: `https://kubernetes.default.svc`. It has no meaning outside of `fetch`. */
+  readonly server: string;
+  /**
+   * The `fetch` of the browser for URLs below `server`, or for a path such as
+   * `/api/v1/namespaces`. The user is the admin of the terminal, unless the request has
+   * an `Authorization` header with another token. The body streams, for a watch or
+   * the log of a pod, and an `AbortSignal` ends the request in the cluster. It waits for
+   * `ready`, but not for the terminal. No WebSockets: `exec`, `attach` and
+   * `port-forward` need `Cluster.kubectl`. It needs no `this`, so it can be passed on.
+   */
+  readonly fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+}
+
 export interface OpenOptions {
   /**
    * Gets the address in the cluster of every page that the iframe shows, for
@@ -237,6 +252,11 @@ export interface Cluster {
    * cluster. Rejects with a TypeError when nothing answers.
    */
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
+  /**
+   * For a Kubernetes client that the page brings, such as the official
+   * `@kubernetes/client-node`: the URL of the kube-apiserver and a `fetch` for it.
+   */
+  readonly api: KubernetesAPI;
   /**
    * Shows an address of the cluster (as for `fetch`, or without the scheme) in
    * an iframe of the page. It sets the `sandbox` of the iframe. Without the option

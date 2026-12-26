@@ -11,18 +11,24 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"k8s.io/client-go/rest"
 )
 
 // askPort runs a request like the service worker. It returns what sends on the
 // port and what reads the next message.
 func askPort(t *testing.T, req map[string]any) (send func(any), next func() js.Value) {
 	t.Helper()
+	return askPortOf(t, serveJS, req)
+}
+
+func askPortOf(t *testing.T, serve func(req, port js.Value), req map[string]any) (send func(any), next func() js.Value) {
+	t.Helper()
 	ch := js.Global().Get("MessageChannel").New()
 	port, in := ch.Get("port1"), make(chan js.Value, 100)
 	f := js.FuncOf(func(_ js.Value, a []js.Value) any { in <- a[0].Get("data"); return nil })
 	port.Set("onmessage", f)
 	t.Cleanup(func() { port.Call("close"); f.Release() })
-	serveJS(js.ValueOf(req), ch.Get("port2"))
+	serve(js.ValueOf(req), ch.Get("port2"))
 	return func(v any) { port.Call("postMessage", v) }, func() js.Value {
 		t.Helper()
 		select {
@@ -90,6 +96,33 @@ func TestServeResponse(t *testing.T) {
 	_, next = askPort(t, map[string]any{"type": "tabernetes-proxy", "method": "GET", "target": "1", "path": "/"})
 	if got := next().Get("error").String(); !strings.Contains(got, "nothing answers on localhost:1") {
 		t.Fatal(got)
+	}
+}
+
+func TestAPI(t *testing.T) {
+	target := testTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, "%s %s %s %s", r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), r.Header.Get("User-Agent"))
+	})
+	podNetOnce.Do(func() {}) // no kubeconfig in the tests
+	oldCfg, oldErr := podNetCfg, podNetErr
+	podNetCfg, podNetErr = &rest.Config{Host: "http://127.0.0.1:" + target, BearerToken: "admin"}, nil
+	t.Cleanup(func() { podNetCfg, podNetErr = oldCfg, oldErr })
+
+	for _, c := range []struct {
+		headers []any
+		want    string
+	}{
+		{[]any{[]any{"user-agent", "page"}}, "PUT /api/v1/x?a=%2F Bearer admin page"},
+		{[]any{[]any{"authorization", "Bearer own"}, []any{"user-agent", "page"}}, "PUT /api/v1/x?a=%2F Bearer own page"},
+	} {
+		_, next := askPortOf(t, apiJS, map[string]any{"method": "PUT", "path": "/api/v1/x?a=%2F", "headers": c.headers, "body": nil})
+		if v := next(); v.Get("status").Int() != 201 {
+			t.Fatal(js.Global().Get("JSON").Call("stringify", v))
+		}
+		if got := string(bytesOf(next())); got != c.want {
+			t.Errorf("got %q, want %q", got, c.want)
+		}
 	}
 }
 

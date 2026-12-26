@@ -68,6 +68,40 @@ await cluster.reset(); // a new cluster, like the first visit (~5 s)
 command `reboot`, and every tab of the page boots again. It needs the
 `SharedWorker` (Chrome, Edge, Firefox, Safari 16+).
 
+### Your own Kubernetes client
+
+`cluster.api` is for a Kubernetes client in your page. It has the URL of the
+kube-apiserver (`server`) and a `fetch` for it, which adds the login of the admin. The
+answers stream, so a watch works, and an `AbortSignal` ends it:
+
+```js
+const { server, fetch } = cluster.api;
+const res = await fetch(`${server}/api/v1/namespaces/default/pods?watch=1`, { signal });
+for await (const chunk of res.body) console.log(new TextDecoder().decode(chunk));
+```
+
+Any client that takes its own `fetch` works with it. The official one,
+`@kubernetes/client-node`, takes none and is made for Node.js, but a bundler can put
+`cluster.api.fetch` in the place of the one it uses:
+
+```js
+import { CoreV1Api, KubeConfig } from "@kubernetes/client-node";
+import { useFetch } from "./node/undici.js"; // from the example
+
+useFetch(cluster.api.fetch);
+const config = new KubeConfig();
+config.loadFromClusterAndUser({ name: "tab", server: cluster.api.server }, { name: "admin" });
+const { items } = await config.makeApiClient(CoreV1Api).listNamespacedPod({ namespace: "default" });
+```
+
+The [example](https://github.com/jkroepke/tabernetes/tree/main/web/examples/kubernetes-sdk)
+has the settings for the bundler. The API classes, `Watch`, informers and logs work.
+`Exec`, `Attach`, `PortForward` and `Cp` do not, because they need WebSockets: use
+`cluster.kubectl("exec", ...)`.
+
+A request does not wait for the terminal, unlike `kubectl`, `get` and `apply`. To see
+the cluster as another user, send the token of a ServiceAccount as `Authorization`.
+
 ### Requests and pages of the cluster
 
 `cluster.fetch` is `fetch` for an address of the cluster: the host of an Ingress

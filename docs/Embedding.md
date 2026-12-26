@@ -103,6 +103,38 @@ Access-Control-Max-Age: 86400
 
 `*` as the allowed headers does not cover `Authorization`.
 
+### Your own Kubernetes client
+
+`cluster.api` connects a Kubernetes client of the page to the kube-apiserver of the
+cluster. The package has no client in it: the page brings its own.
+
+| | What |
+| --- | --- |
+| `cluster.api.server` | the URL that the client gets, `https://kubernetes.default.svc`. Only `cluster.api.fetch` knows it |
+| `cluster.api.fetch` | the `fetch` of the browser for this URL |
+
+The control plane adds the login, so the page gets no token to lose. The user is the
+admin of the terminal. A request with an `Authorization` header is the user of that
+token. All code of the page can use `cluster.api`, like `cluster.exec`. The pages of
+`cluster.open` cannot.
+
+Answers stream: a watch and the log of a running pod arrive line by line, and an
+`AbortSignal` ends the request in the cluster too. `cluster.fetch` returns the body as
+a whole, and has no login for the kube-apiserver.
+
+The official client for JavaScript,
+[`@kubernetes/client-node`](https://github.com/kubernetes-client/javascript), is made for
+Node.js. The example
+[`web/examples/kubernetes-sdk`](https://github.com/jkroepke/tabernetes/tree/main/web/examples/kubernetes-sdk)
+bundles it with esbuild. It is about 130 KB after gzip.
+
+| Of the client | Works |
+| --- | --- |
+| API classes (`CoreV1Api`, ...) | yes |
+| `Watch`, informers | yes |
+| `Log` | yes |
+| `Exec`, `Attach`, `PortForward`, `Cp` | no, they need WebSockets. `cluster.kubectl("exec", ...)` runs a command |
+
 ### Requests and pages of the cluster
 
 `cluster.fetch("http://web.example.com/api")` sends a request to an address of

@@ -16,12 +16,54 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"k8s.io/client-go/rest"
 )
 
 // serveJS backs tabernetes.serve(request, port): it runs a request of the service
 // worker of proxy (web/proxy-sw.js) and answers on its MessagePort. A
 // WebSocket of a page comes the same way, straight from the page.
 func serveJS(req, port js.Value) {
+	servePort(port, func(ctx context.Context, p *proxyPort) {
+		if req.Get("type").String() == "tabernetes-socket" {
+			p.socket(ctx, req)
+			return
+		}
+		p.response(proxyDo(ctx, req.Get("method").String(), req.Get("target").String(), req.Get("path").String(), headerOf(req.Get("headers")), bytesOf(req.Get("body"))))
+	})
+}
+
+// apiJS backs tabernetes.api(request, port): a request {method, path, headers,
+// body} to kube-apiserver as the admin of the terminal, for the npm package. It
+// answers like serveJS. It is a call of its own, and not a target of serveJS,
+// because the pages of the pods can make requests there.
+func apiJS(req, port js.Value) {
+	servePort(port, func(ctx context.Context, p *proxyPort) {
+		p.response(apiDo(ctx, req.Get("method").String(), req.Get("path").String(), headerOf(req.Get("headers")), bytesOf(req.Get("body"))))
+	})
+}
+
+// apiDo sends a request to kube-apiserver. A page that sends an Authorization
+// header is the user of that token, all others are the admin.
+func apiDo(ctx context.Context, method, path string, header http.Header, body []byte) (*http.Response, error) {
+	cfg, _, err := podNetClient()
+	if err != nil {
+		return nil, err
+	}
+	rt, err := rest.TransportFor(cfg) // client-go keeps the connection
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, cfg.Host+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header = header
+	return rt.RoundTrip(req)
+}
+
+// servePort runs a request that is answered on port, until the page wants no
+// more of it.
+func servePort(port js.Value, run func(context.Context, *proxyPort)) {
 	p := &proxyPort{port: port}
 	p.cond = sync.NewCond(&p.mu)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -43,11 +85,7 @@ func serveJS(req, port js.Value) {
 			port.Call("close")
 			onmessage.Release()
 		}()
-		if req.Get("type").String() == "tabernetes-socket" {
-			p.socket(ctx, req)
-		} else {
-			p.response(ctx, req)
-		}
+		run(ctx, p)
 	}()
 }
 
@@ -93,9 +131,7 @@ const proxyWindow = 16
 // response sends {status, statusText, headers, stream: true}, then the body in
 // chunks as they come, and null at its end. So the page sees the lines of a log
 // or the events of an EventSource at once.
-func (p *proxyPort) response(ctx context.Context, r js.Value) {
-	target := r.Get("target").String()
-	resp, err := proxyDo(ctx, r.Get("method").String(), target, r.Get("path").String(), headerOf(r.Get("headers")), bytesOf(r.Get("body")))
+func (p *proxyPort) response(resp *http.Response, err error) {
 	if err != nil {
 		p.send(map[string]any{"error": err.Error()})
 		return

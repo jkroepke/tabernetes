@@ -5,6 +5,7 @@
 //
 //   /                  the page; /?old: as in a browser without JavaScript Promise Integration
 //   /npm               the page with the npm package (open.cjs), if NPM has one
+//   /sdk/              the example with the Kubernetes client for JavaScript (sdk.cjs), if it was built
 //   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
 //                      and not asked again (REFRESH=1: tags are)
 //
@@ -77,6 +78,7 @@ function hubMirror() {
 }
 
 const npm = path.resolve(env.NPM ?? path.join(import.meta.dirname, "../../../.build/npm"));
+const sdk = path.join(import.meta.dirname, "../../../web/examples/kubernetes-sdk/dist");
 const framesPort = Number(env.FRAMES_PORT ?? 8078);
 const npmPage = `<!doctype html>
 <meta charset="utf-8">
@@ -211,6 +213,7 @@ const server = http.createServer((q, s) => {
   if (/^(\/ghcr\.io)?\/v2\//.test(u)) { registry(q, s, u.replace("/ghcr.io/", "/")).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
   if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams)); }
   if (u === "/npm") { s.writeHead(200, { "content-type": "text/html" }); return s.end(npmPage); }
+  if (u.startsWith("/sdk/")) return send(s, sdk, u === "/sdk/" ? "index.html" : u.slice(5));
   if (u.startsWith("/npm/")) return send(s, npm, u.slice(4));
   // the service worker of "proxy <port>", where the page of the blog has it
   send(s, dist, u === "/tabernetes-proxy/sw.js" ? "proxy-sw.js" : u);

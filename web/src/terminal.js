@@ -778,8 +778,8 @@ async function joinCluster(term, cluster, opts, crash) {
   } catch (e) {
     throw ended ? null : e;
   }
-  // proxy.js and vnc.js reach localhost of the Go through the session.
-  globalThis.tabernetes = { proxy: joined.session.proxy, serve: joined.session.serve, dial: joined.session.dial };
+  // proxy.js and vnc.js reach localhost of the Go through the session, api.js kube-apiserver.
+  globalThis.tabernetes = { proxy: joined.session.proxy, serve: joined.session.serve, api: joined.session.api, dial: joined.session.dial };
   if (joined.forwards?.length) globalThis.tabernetesForwards?.(joined.forwards);
   return joined;
 }
