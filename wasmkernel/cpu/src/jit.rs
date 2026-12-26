@@ -376,21 +376,73 @@ unsafe fn leaf_hash(words: *const u32, n: u32) -> u32 {
     h << 5 | n
 }
 
+/// The functions of other pages that modules have in the place of a call: the number of each
+/// (`leaf_hash`) and then its instructions. A module names its function by the place in this
+/// list, so that `inline_helper` compares the instructions themselves: two functions can have
+/// the same number (`mov w0, #4449; ret` and `mov w0, #13378; ret` do), and a module went on
+/// with the first one after the program had written the second one to its address.
+const LEAF_WORDS: usize = 16384;
+static mut LEAVES: [u32; LEAF_WORDS] = [0; LEAF_WORDS];
+static mut LEAVES_END: usize = 0;
+/// by number: the place in `LEAVES` + 1
+const LEAF_SLOTS: usize = 4096;
+static mut LEAF_AT: [u16; LEAF_SLOTS] = [0; LEAF_SLOTS];
+pub static mut LEAF_COUNT: u32 = 0;
+/// All pages were dropped (`pages::flush`), so no module of before is entered again: the next
+/// compile starts the list again. Not at once: a module may still run.
+pub static mut LEAVES_OLD: bool = false;
+
+/// The place of a function in `LEAVES`. None when the list is full, and for a function with
+/// the number of another one in the list: the cells tell functions apart by their numbers.
+unsafe fn leaf_place(words: *const u32, n: u32) -> Option<u32> {
+    if LEAVES_OLD {
+        LEAVES_OLD = false;
+        LEAVES_END = 0;
+        LEAF_COUNT = 0;
+        LEAF_AT = [0; LEAF_SLOTS];
+    }
+    let h = leaf_hash(words, n);
+    let mut i = (h >> 5) as usize & (LEAF_SLOTS - 1);
+    loop {
+        let at = LEAF_AT[i] as usize;
+        if at == 0 {
+            break;
+        }
+        if LEAVES[at - 1] == h {
+            return (0..n as usize).all(|k| LEAVES[at + k] == *words.add(k)).then_some(at as u32 - 1);
+        }
+        i = (i + 1) & (LEAF_SLOTS - 1);
+    }
+    if LEAVES_END + 1 + n as usize > LEAF_WORDS || LEAF_COUNT as usize >= LEAF_SLOTS / 4 * 3 {
+        return None;
+    }
+    let at = LEAVES_END;
+    LEAVES[at] = h;
+    for k in 0..n as usize {
+        LEAVES[at + 1 + k] = *words.add(k);
+    }
+    LEAVES_END += 1 + n as usize;
+    LEAF_COUNT += 1;
+    LEAF_AT[i] = at as u16 + 1;
+    Some(at as u32)
+}
+
 /// Are the instructions at the pc of the registers the ones that a module has in the place
-/// of a call (`h` is their number)? Then the cell gets the address. If not, the cell counts
-/// it: after INLINE_MISSES times the module does not ask any more.
-extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, h: i32) -> i32 {
+/// of a call (`at` is their place in `LEAVES`)? Then the cell gets the address. If not, the
+/// cell counts it: after INLINE_MISSES times the module does not ask any more.
+extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, at: i32) -> i32 {
     unsafe {
         let pc = (*r).pc;
-        let n = h as u32 & 31;
         let e = mmu::XTLB.add((pc >> 12) as usize & mmu::XTLB_MASK);
-        if (*e).x == pc >> 12 && pc & 3 == 0 {
+        if (*e).x == pc >> 12 && pc & 3 == 0 && (at as usize) < LEAVES_END {
+            let leaf = (&raw const LEAVES as *const u32).add(at as usize);
+            let (h, n) = (*leaf, *leaf & 31);
             let host = (pc as u32).wrapping_add((*e).addend);
-            if (host & 0xfff) + n * 4 <= 4096 && leaf_hash(host as *const u32, n) == h as u32 {
+            if (host & 0xfff) + n * 4 <= 4096 && (0..n as usize).all(|k| *(host as *const u32).add(k) == *leaf.add(1 + k)) {
                 // a change of that page makes the cells invalid
                 let s = pages::get(host & !0xfff);
                 (*pages::meta(s)).flags |= pages::PAGE_INL;
-                *(cell as *mut u64) = mmu::cell_for(pc) ^ ((h as u32 as u64) << 1 | 1);
+                *(cell as *mut u64) = mmu::cell_for(pc) ^ ((h as u64) << 1 | 1);
                 *((cell + 12) as *mut u32) = 0;
                 return 1;
             }
@@ -1007,6 +1059,9 @@ impl Jit {
     unsafe fn inline(&mut self, to: Result<i64, u64>, words: *const u32, n: u32, cross: bool) -> bool {
         let (p0, extra0, cells0) = (self.p, self.extra, self.ncells);
         if cross {
+            let Some(at) = leaf_place(words, n) else {
+                return false;
+            };
             let h = leaf_hash(words, n);
             let site = (self.ncells % NCELLS) * 16;
             self.ncells += 1;
@@ -1038,7 +1093,7 @@ impl Jit {
             self.mem(0x37, 3, 256);
             self.get(L_R);
             self.c32(self.cells + site);
-            self.c32(h);
+            self.c32(at);
             self.cpu_call(inline_helper);
             self.b(0x45);
             self.set(INL);

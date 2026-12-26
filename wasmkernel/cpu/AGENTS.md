@@ -94,7 +94,9 @@ same pull request.
   BLR the interpreter notes where each call went the last time (`jit::CALLS`). Code of
   another page is behind a cell of its own, which holds the address xor `XGEN` xor a
   number made of the instructions: `inline_helper` compares the instructions at the
-  address and fills it, a change of that page (`PAGE_INL`) gives `XGEN` a new number, and
+  address with the ones that the module has (`jit::LEAVES`, the list of these functions;
+  the number alone is not enough, see "A function in the place of its call that changes")
+  and fills it, a change of that page (`PAGE_INL`) gives `XGEN` a new number, and
   a call that goes to other functions 64 times is a call from then on. A bail inside makes
   the interpreter run the call and the function again, so `leaf` takes only functions
   where that gives the same: nothing that they (or the BLR) read is written before an
@@ -166,6 +168,8 @@ Not there or different:
   `prog leaf` calls small functions that the JIT compiles in the place of their call:
   through BL and BLR, in the same and in another page, with loads and stores that miss
   the TLB, and with ones that must stay calls.
+  `prog stale` replaces such a function while the module with its call runs: written with
+  IC IVAU or with a new mapping, by a function with the same number in the JIT and by another.
 - `test/difftest.mjs`: random instructions of 87 classes with random and special
   operands; `test/difftest.c` is one static binary that runs each case and prints the
   registers, flags, FPSR and memory, under `qemu-aarch64` (8.2, `-cpu cortex-a76`, or
@@ -1401,6 +1405,33 @@ slower in most rows).
   2-3 % more CPU, PostgreSQL has up to 1 % more CPU: the modules that come sooner are more
   Wasm for V8, as with a lower threshold. The wait of a page (twice the jumps) already took what was
   cheap here.
+
+### A function in the place of its call that changes (2026-12-26)
+
+Found by the same reviewer. A module that has a small function of another page in the place
+of its call asked `inline_helper` whether the address still has that function, and the
+helper compared one number of 27 bits made of the instructions (`leaf_hash`). Two functions
+can have the same number: `mov w0, #4449; ret` and `mov w0, #13378; ret` do (ten pairs among
+the 65536 functions of that shape). When a program replaced the
+one by the other, written with IC IVAU or with a new mapping at the address, the module went
+on with the old one: 4449 came back instead of 13378, from the second call on. In every
+release since v1.30.0. The pair of the report (128 and 26491) has two numbers and was right
+in our test; the cause is the same.
+
+Now the JIT keeps the instructions of every such function in a list (`jit::LEAVES`, 64 KiB:
+the number, then the instructions), a module passes the place in the list, and the helper
+compares the instructions themselves. The number stays what a cell tells functions apart
+by, so the list takes no second function with the number of one that it has: that one stays
+a call. The path of a call that fits its cell did not change, so nothing was measured. The
+list starts again after all pages were dropped (`pages::flush`), at the next compile: no
+module of before is entered then, and none runs. When it is full, new functions of other
+pages stay calls. A start has few of them (Node.js, `JITSTAT=1` of `../test/app.mjs`):
+Python 1, `node -e` 16, PostgreSQL 57, a Java hello 105; the list has room for 3072.
+
+Two calls that share a cell (modules share a group of cells by chance) could still take the
+address of the other for theirs when the two addresses differ by exactly the xor of the two
+numbers: 27 bits that no program chooses. A second field in the cell would close that for
+one load and one compare more at every such call; not done.
 
 ## Numbers
 

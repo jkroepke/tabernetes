@@ -427,6 +427,36 @@ static void leaf(void)
   hex("leaf", acc);
 }
 
+// A small function of another page that a module has in the place of its call, and that changes
+// then: the program writes it (IC IVAU), or its address gets a new mapping. Two functions whose
+// instructions give `leaf_hash` of the JIT the same number (mode 0, 2, 3) and two that do not.
+static void stale(u64 mode)
+{
+  u32 *m = map(4096, 7);
+  u64 (*volatile f)(void) = (u64 (*)(void))m;
+  u32 a = mode == 1 || mode == 4 ? 128 : 4449, b = mode == 1 || mode == 4 ? 26491 : 13378;
+  m[0] = 0x52800000 | a << 5;  // mov w0, #a
+  m[1] = 0xd65f03c0;           // ret
+  __asm__ volatile("ic ivau, %0\n dsb ish\n isb" : : "r"(m));
+  u64 acc = 0, first = 0;
+  for (int i = 0; i < 6000; i++) {
+    if (i == 3000) {
+      if (mode >= 2) {
+        sys(SYS_munmap, (long)m, 4096, 0, 0, 0, 0);
+        sys(SYS_mmap, (long)m, 4096, 7, 0x32, -1, 0);
+        m[1] = 0xd65f03c0;
+      }
+      m[0] = 0x52800000 | b << 5;
+      if (mode != 2 && mode != 4) __asm__ volatile("ic ivau, %0\n dsb ish\n isb" : : "r"(m));
+    }
+    u64 v = f();
+    if (i >= 3000 && i < 3004) first = first << 16 | v;
+    acc += v;
+  }
+  hex("first", first);
+  hex("stale", acc);
+}
+
 // Many changes of FPCR use up the numbers of the cells of the JIT, and the cells start
 // again: a module must still find its blocks then. Two functions with a jump (so they stay
 // calls) in a page of their own, the second is not the first block of its module.
@@ -499,6 +529,7 @@ int main(int argc, char **argv)
   else if (eq(m, "group")) group();
   else if (eq(m, "helper")) helper();
   else if (eq(m, "leaf")) leaf();
+  else if (eq(m, "stale")) stale(n);
   else if (eq(m, "gens")) gens();
   else if (eq(m, "bails")) bails();
   else if (eq(m, "flags")) flags(n != 0);
