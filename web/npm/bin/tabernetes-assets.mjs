@@ -14,8 +14,9 @@ const args = process.argv.slice(2);
 const frames = args[0] === "--frames" && args.shift();
 const [dir, ...parents] = args;
 const usage = (code) => {
-  console.error(`usage: tabernetes-assets <dir>
-       tabernetes-assets --frames <dir> <origin of the page>...
+  console.error(`usage:
+  tabernetes-assets <dir>
+  tabernetes-assets --frames <dir> <origin of the page>...
 
 copies the assets of tabernetes to <dir>; serve it from the origin of the page
 --frames: only the files of the option frames; serve them from another origin`);

@@ -9,7 +9,7 @@
 //     the service worker forbids them too, for a link that is opened in a new tab.
 //   - with the option frames: proxy-frame.html (frame.js) on another origin has a
 //     service worker of its own, and scripts run there, away from the page.
-import { addressOf, answer, parse, showIn } from "./proxyhost.js";
+import { addressOf, answer, parse, showPage } from "./proxyhost.js";
 
 const SANDBOX = "allow-same-origin allow-forms allow-popups allow-downloads";
 
@@ -35,7 +35,7 @@ export function opener({ host, frames }) {
     // before the navigation: that is when a sandbox takes effect
     iframe.setAttribute("sandbox", frames ? `${SANDBOX} allow-scripts allow-modals` : SANDBOX);
     iframe.removeAttribute("srcdoc");
-    if (!frames) return showIn(iframe, host, to, { onNavigate, signal, scripts: false });
+    if (!frames) return showPage(iframe, host, to, { onNavigate, signal, scripts: false });
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`open: ${frames.href} does not answer`)), 15000);
       signal.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); });

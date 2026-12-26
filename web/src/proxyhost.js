@@ -89,12 +89,12 @@ export function proxyHost({ worker = "/tabernetes-proxy/sw.js", scope = "/tabern
   };
 }
 
-// showIn shows a target in a frame of this origin and keeps the frame in the
+// showPage shows a target in a frame of this origin and keeps the frame in the
 // cluster. The pages live below a path, so a link to "/about" or to the host of
 // the page itself would leave it: such a link goes to the target instead.
 // onNavigate gets the address in the cluster of every page. Resolves once the
 // first page is there.
-export async function showIn(iframe, host, to, { onNavigate, signal, scripts }) {
+export async function showPage(iframe, host, to, { onNavigate, signal, scripts }) {
   await host.hello();
   signal?.throwIfAborted();
   let { target } = to;

@@ -1,7 +1,7 @@
 // The script of proxy-frame.html, the page behind the option frames of the npm
 // package (open.js). It lives on an origin of its own, shows the pages of the
 // cluster in a frame, and hands their requests to the page with the cluster.
-import { parse, proxyHost, showIn } from "./proxyhost.js";
+import { parse, proxyHost, showPage } from "./proxyhost.js";
 
 // Whoever embeds this page decides what runs on this origin, so it takes only
 // the origins that proxy-frame.html names.
@@ -24,7 +24,7 @@ addEventListener("message", async (e) => {
       onRequest: (request, reply) => port.postMessage(request, [reply]),
     });
     if (!host) throw new Error(`the browser has no service workers on ${location.origin}`);
-    await showIn(iframe, host, parse(e.data.address), { scripts: true, onNavigate: (address) => port.postMessage({ type: "navigate", address }) });
+    await showPage(iframe, host, parse(e.data.address), { scripts: true, onNavigate: (address) => port.postMessage({ type: "navigate", address }) });
     port.postMessage({ type: "open" });
   } catch (err) {
     port.postMessage({ type: "error", error: err.message });
