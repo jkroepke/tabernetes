@@ -139,7 +139,7 @@ same pull request.
   `a64_init()`), the module returns to `turns`.
 - **Crypto** (`src/jit_crypto.rs`): AES, PMULL, SHA1, SHA2 and SHA512 have code of their own in a
   module, see "Code for the crypto instructions".
-- **What the JIT leaves to the interpreter's code**: CRC32, MRS (not of NZCV),
+- **What the JIT leaves to the interpreter's code**: MRS (not of NZCV),
   MSR of FPSR and every FP and AdvSIMD instruction without code in the JIT call the
   function of the interpreter through the table (`helper`). FP in a module is the
   arithmetic of Wasm with a check that the result is finite (else bail: NaNs, infinities
@@ -799,6 +799,45 @@ work on whole words. Before -> after:
 LDAPUR and STLUR were reported (ILRCPC) but decoded as undefined: programs that use them died
 of SIGILL. difftest missed it, because the Cortex-A76 of QEMU does not have them either; the
 class runs as a Neoverse V1 now.
+
+## CRC32 (2026-12-26)
+
+An instruction of CRC32 or CRC32C was a call of the interpreter's function, which looked up
+one byte after the other in one table. Wasm has no instruction for it. Now there are 8 tables
+per polynomial (16 KB for both), so the bytes of an instruction are looked up side by side, and
+the JIT has the lookups in the module.
+
+Who runs them (counted by the CPU): PostgreSQL (WAL, 1.0M
+until it is ready), MySQL (InnoDB, 17M of 17.6G instructions until it is ready), `hash/crc32` of
+Go (so gzip too), `java.util.zip.CRC32` and `CRC32C`, liblzma. None at all: the start of nginx,
+Python, Node.js and `java -version`, and gzip and `cksum` of Debian.
+
+Headless Chromium, 4 cloud cores, a new browser per run, medians, before -> after:
+
+| workload | runs | before | after |
+| --- | --- | --- | --- |
+| loop of CRC32X | 5 | 268 MB/s | 1108 MB/s |
+| three streams of CRC32CX | 5 | 379 MB/s | 934 MB/s |
+| loop of CRC32B | 5 | 121 MB/s | 286 MB/s |
+| Go CRC32 / CRC32C | 5 | 269 / 270 MB/s | 1174 / 1144 MB/s |
+| Go gunzip / gzip | 5 | 121 / 61 MB/s | 194 / 76 MB/s |
+| Java CRC32 / CRC32C | 5 | 269 / 271 MB/s | 1077 / 1061 MB/s |
+| PostgreSQL, first start and a load of 230,000 rows (CPU) | 9 | 12.6 s (21.0) | 12.3 s (20.4), noise |
+| MySQL, first start and a load of 65,000 rows (CPU) | 5 | 48.7 s (62.0) | 47.5 s (58.5), noise |
+| nginx, first / later pods (CPU) | 30 | 282 / 258 ms (2.92 s) | 281 / 257 ms (2.91 s) |
+
+The same on an M4 (Chrome 159, 5 runs, nginx 12, PostgreSQL 6): CRC32X 410 -> 1777 MB/s, three
+streams 1047 -> 3262, CRC32B 240 -> 375, Go CRC32 / CRC32C 412 / 398 -> 1889 / 1636, gunzip / gzip
+199 / 107 -> 331 / 139, Java 373 / 395 -> 1817 / 1675 MB/s; PostgreSQL 4644 -> 4415 ms (CPU 8.87 ->
+8.65 s); nginx 84 / 75 -> 83 / 75 ms. A C loop with one table and without these instructions got
+378 -> 365 MB/s there, slower in all five runs, for no reason that we know; the one with eight
+tables stayed the same (1439 -> 1440).
+
+- Not reporting CRC32 (the way of SHA1 until then) would have been faster than the old code, but not than the
+  new one: Go 553 MB/s, Java 398 and 517 MB/s.
+- The larger tables alone, still behind the old call: Go 743 and 612 MB/s. A call that gets the
+  values and not the registers in memory: as fast as the lookups in the module for one stream,
+  833 against 1064 MB/s for three streams and 192 against 282 MB/s for CRC32B.
 
 ## What the modules wait for (2026-12-25, ninth session)
 
