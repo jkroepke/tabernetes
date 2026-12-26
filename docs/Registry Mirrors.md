@@ -182,37 +182,74 @@ which takes a few seconds. The next visitors use it. The index has about 2 to 7 
 of the size of the layer. The service never deletes one, so clear its volume if it
 gets too large.
 
+```mermaid
+flowchart LR
+  tab["Pod worker in the tab"] --> proxy["Traefik<br/>(TLS, CORS, checks)"]
+  proxy -- "/v2/&lt;image&gt;/index/..." --> index["index service"]
+  proxy -- "everything else" --> hub["registry:3<br/>cache of docker.io"]
+  index -- "reads each layer once" --> hub
+```
+
 It works in Chrome and Edge. Firefox and Safari pull whole layers, as does every
 browser when the service has no index or does not answer.
 
-Add the service to `compose.yaml`, and the volume `docker-io-index` to `volumes`:
+### Add the service
 
-```yaml
-  docker-io-index:
-    build: https://github.com/jkroepke/tabernetes.git#main:indexer
-    restart: unless-stopped
-    command: ["-upstream", "http://docker-io:5000"]
-    volumes:
-      - docker-io-index:/index
-    labels:
-      traefik.enable: "true"
-      # The longer rule wins over the one of the mirror.
-      traefik.http.routers.docker-io-index.rule: >-
-        Host(`docker-io.${MIRROR_DOMAIN}`) && PathRegexp(`^/v2/.+/index/sha256:`) && Header(`Origin`, `${PAGE_ORIGIN}`)
-        && (Method(`OPTIONS`) || ((Method(`GET`) || Method(`HEAD`))
-        && Header(`Sec-Fetch-Mode`, `cors`) && Header(`Sec-Fetch-Dest`, `empty`)))
-      traefik.http.routers.docker-io-index.priority: "1000"
-      traefik.http.routers.docker-io-index.entrypoints: websecure
-      traefik.http.routers.docker-io-index.tls.certresolver: letsencrypt
-      traefik.http.routers.docker-io-index.middlewares: mirror-cors,mirror-auth,mirror-ratelimit
-      traefik.http.services.docker-io-index.loadbalancer.server.port: "5001"
-```
+Start with a mirror that works, see [Set it up](#set-it-up). Then change its
+`compose.yaml`:
 
-A pod then makes many small requests, more than 80 for a large image. Raise
-`mirror-ratelimit` for that, for example to an average of 200 and a burst of 400.
-The mirror must allow the header `Range`, as the example above does.
+1. Add this service. Docker builds it from the source, there is no image to pull.
+   To stay on one version, replace `main` with the tag of a release that has the
+   directory `indexer`.
 
-In the page, the mirror becomes an object with the URL of the service as `parts`:
+   ```yaml
+     docker-io-index:
+       build: https://github.com/jkroepke/tabernetes.git#main:indexer
+       restart: unless-stopped
+       command: ["-upstream", "http://docker-io:5000"]
+       volumes:
+         - docker-io-index:/index
+       labels:
+         traefik.enable: "true"
+         traefik.http.routers.docker-io-index.rule: >-
+           Host(`docker-io.${MIRROR_DOMAIN}`) && PathRegexp(`^/v2/.+/index/sha256:`) && Header(`Origin`, `${PAGE_ORIGIN}`)
+           && (Method(`OPTIONS`) || ((Method(`GET`) || Method(`HEAD`))
+           && Header(`Sec-Fetch-Mode`, `cors`) && Header(`Sec-Fetch-Dest`, `empty`)))
+         # Before the rule of the mirror, which matches these paths too.
+         traefik.http.routers.docker-io-index.priority: "1000"
+         traefik.http.routers.docker-io-index.entrypoints: websecure
+         traefik.http.routers.docker-io-index.tls.certresolver: letsencrypt
+         traefik.http.routers.docker-io-index.middlewares: mirror-cors,mirror-auth,mirror-ratelimit
+         traefik.http.services.docker-io-index.loadbalancer.server.port: "5001"
+   ```
+
+2. Add its volume to `volumes` at the end of the file:
+
+   ```yaml
+     docker-io-index:
+   ```
+
+3. Raise the rate limit in the labels of `docker-io`. A pod now makes many small
+   requests, more than 80 for a large image:
+
+   ```yaml
+         traefik.http.middlewares.mirror-ratelimit.ratelimit.average: "200"
+         traefik.http.middlewares.mirror-ratelimit.ratelimit.burst: "400"
+   ```
+
+Run `docker compose up -d --build`. One index service belongs to one mirror. For
+`ghcr.io`, copy the service, replace `docker-io` everywhere in it with `ghcr-io`,
+and add the volume `ghcr-io-index`.
+
+With another proxy than Traefik, send the paths `/v2/<image>/index/...` to port
+5001 of the service and everything else to the mirror. Both need the CORS
+headers, with `Range` in `Access-Control-Allow-Headers`, and must pass on the
+header `Range`.
+
+### Tell the page about it
+
+The mirror becomes an object with the URL of the service as `parts`. Here it is
+the host of the mirror, because Traefik splits the paths. In the npm package:
 
 ```js
 registry: {
@@ -223,9 +260,42 @@ registry: {
 },
 ```
 
-The service gets the same login as the mirror. The page checks the digest of a
-layer once all of it is there. Until then, a pod runs on data that only TLS
-protects, so use a service that you trust as much as the mirror.
+In `data-registry` it is the same as JSON:
+
+```json
+{"docker.io": {"url": "https://tabernetes:<password>@docker-io.mirror.example.com", "parts": "https://docker-io.mirror.example.com"}}
+```
+
+The page sends the login of the mirror to the service too. If the service has a
+host of its own, add it to the `connect-src` of the Content Security Policy.
+
+### Check the index
+
+Start a pod in the page, for example `kubectl run web --image=nginx`. The log of
+the service then has a line for each layer of 1 MiB or more:
+
+```console
+$ docker compose logs docker-io-index
+library/nginx sha256:fe837e60...: 1241190 bytes in 687ms
+```
+
+Now run `forget` in the terminal, which deletes the images of the browser, reload
+the page and start the same pod in Chrome. The network panel of the developer tools shows requests to `/index/` with the status
+`200`, and requests to `/blobs/` with `206`.
+
+| What you see | What it means |
+| --- | --- |
+| `404` for `/index/` on the first pull | Normal, the service makes the index now. |
+| `404` for `/index/` on every pull, no line in the log | The requests reach the mirror instead of the service: check the rule and its priority. |
+| `404` for `/index/` on every pull, an error in the log | The service cannot read the layer from the mirror (`-upstream`), or the layer is not a plain gzip file. Such a layer always comes as a whole. |
+| `429` | The rate limit is too low. |
+| No request to `/index/` | `parts` is missing, the image is already in the browser, or the browser is not Chrome or Edge. |
+
+### Security
+
+The page checks the digest of a layer once all of it is there. Until then, a pod
+runs on data that only TLS protects, so use a service that you trust as much as
+the mirror.
 
 ## What the checks are good for
 
