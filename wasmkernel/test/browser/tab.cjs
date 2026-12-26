@@ -23,6 +23,15 @@ async function launch(profile) {
   return { page: context.pages()[0] ?? await context.newPage(), context, async close() { await context.close().catch(() => {}); await browser?.close(); } };
 }
 
+/** waits for the terminal of a page */
+async function prompt(page) {
+  const t0 = Date.now(), ready = () => typeof globalThis.tabernetesTerminal?.capture === "function";
+  while (!await page.evaluate(ready)) {
+    if (Date.now() - t0 > 180000) throw new Error("no prompt after 3 minutes");
+    await new Promise((res) => setTimeout(res, 50));
+  }
+}
+
 /**
  * @param {object} o
  * @param {string} [o.url] of page.mjs
@@ -39,11 +48,7 @@ async function openTab(o = {}) {
   page.on("worker", (w) => w.on("console", (m) => o.log?.(`[worker ${m.type()}] ${m.text()}`)));
   const t0 = Date.now();
   await page.goto(url);
-  const ready = () => typeof globalThis.tabernetesTerminal?.capture === "function";
-  while (!await page.evaluate(ready)) {
-    if (Date.now() - t0 > 180000) throw new Error("no prompt after 3 minutes");
-    await new Promise((res) => setTimeout(res, 50));
-  }
+  await prompt(page);
   const tab = {
     page, context, prompt: Date.now() - t0,
     /** runs a command line in the shell of the terminal: {out, code} */
@@ -116,4 +121,4 @@ function cpu() {
   return ticks * 10;
 }
 
-module.exports = { cpu, launch, openTab };
+module.exports = { cpu, launch, openTab, prompt };

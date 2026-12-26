@@ -31,274 +31,274 @@ static char why[200];
 
 static double now(void)
 {
-	struct timespec t;
+  struct timespec t;
 
-	clock_gettime(CLOCK_MONOTONIC, &t);
-	return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
 
 static void wrong(const char *what, unsigned long got, unsigned long want)
 {
-	if (!atomic_fetch_add(&bad, 1))
-		snprintf(why, sizeof(why), "%s: %lu, not %lu", what, got, want);
+  if (!atomic_fetch_add(&bad, 1))
+    snprintf(why, sizeof(why), "%s: %lu, not %lu", what, got, want);
 }
 
 /* Threads that run @f until @work returns */
 static void with_threads(void *(*f)(void *), int n, void (*work)(void))
 {
-	pthread_t t[THREADS];
+  pthread_t t[THREADS];
 
-	stop = 0;
-	for (long i = 0; i < n; i++)
-		pthread_create(&t[i], NULL, f, (void *)i);
-	end = now() + ms;
-	work();
-	stop = 1;
-	for (int i = 0; i < n; i++)
-		pthread_join(t[i], NULL);
+  stop = 0;
+  for (long i = 0; i < n; i++)
+    pthread_create(&t[i], NULL, f, (void *)i);
+  end = now() + ms;
+  work();
+  stop = 1;
+  for (int i = 0; i < n; i++)
+    pthread_join(t[i], NULL);
 }
 
 static int fd;
-static unsigned long *all, *page;	/* PAGES pages, and an address where one of them is */
+static unsigned long *all, *page;  /* PAGES pages, and an address where one of them is */
 
 static void shared_pages(int prot)
 {
-	fd = memfd_create("smptest", 0);
-	if (ftruncate(fd, PAGES * PAGE))
-		exit(99);
-	all = mmap(NULL, PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	page = mmap(NULL, PAGE, prot, MAP_SHARED, fd, 0);
-	version = 0;
+  fd = memfd_create("smptest", 0);
+  if (ftruncate(fd, PAGES * PAGE))
+    exit(99);
+  all = mmap(NULL, PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  page = mmap(NULL, PAGE, prot, MAP_SHARED, fd, 0);
+  version = 0;
 }
 
 /* Another page comes to the same address: who knows of it does not see the one before */
 static void *read_page(void *arg)
 {
-	while (!stop) {
-		unsigned long v = version, got = *(volatile unsigned long *)page;
+  while (!stop) {
+    unsigned long v = version, got = *(volatile unsigned long *)page;
 
-		if (got < v)
-			wrong("a page that was replaced", got, v);
-	}
-	return arg;
+    if (got < v)
+      wrong("a page that was replaced", got, v);
+  }
+  return arg;
 }
 static void replace_page(void)
 {
-	for (unsigned long v = 1; now() < end; v++) {
-		int i = v % PAGES;
+  for (unsigned long v = 1; now() < end; v++) {
+    int i = v % PAGES;
 
-		all[i * PAGE / 8] = v;
-		if (mmap(page, PAGE, PROT_READ, MAP_SHARED | MAP_FIXED, fd, i * PAGE) != page)
-			exit(98);
-		version = v;
-	}
+    all[i * PAGE / 8] = v;
+    if (mmap(page, PAGE, PROT_READ, MAP_SHARED | MAP_FIXED, fd, i * PAGE) != page)
+      exit(98);
+    version = v;
+  }
 }
 static void check_remap(void)
 {
-	shared_pages(PROT_READ);
-	with_threads(read_page, THREADS - 1, replace_page);
+  shared_pages(PROT_READ);
+  with_threads(read_page, THREADS - 1, replace_page);
 }
 
 /* Nobody writes to a page that is read only, nor to the copy of a child */
 static unsigned long *counter;
 static void on_segv(int sig)
 {
-	sched_yield();
+  sched_yield();
 }
 static void *count(void *arg)
 {
-	while (!stop)
-		__atomic_fetch_add(&counter[(long)arg], 1, __ATOMIC_RELAXED);
-	return arg;
+  while (!stop)
+    __atomic_fetch_add(&counter[(long)arg], 1, __ATOMIC_RELAXED);
+  return arg;
 }
 static unsigned long sum(void)
 {
-	unsigned long s = 0;
+  unsigned long s = 0;
 
-	for (int i = 0; i < THREADS; i++)
-		s += __atomic_load_n(&counter[i], __ATOMIC_RELAXED);
-	return s;
+  for (int i = 0; i < THREADS; i++)
+    s += __atomic_load_n(&counter[i], __ATOMIC_RELAXED);
+  return s;
 }
 static void wait_a_bit(void)
 {
-	for (double t = now() + 0.2; now() < t;)
-		;
+  for (double t = now() + 0.2; now() < t;)
+    ;
 }
 static void protect_page(void)
 {
-	while (now() < end) {
-		unsigned long a, b;
-		int status;
-		pid_t child;
+  while (now() < end) {
+    unsigned long a, b;
+    int status;
+    pid_t child;
 
-		mprotect(counter, PAGE, PROT_READ);
-		a = sum();
-		wait_a_bit();
-		b = sum();
-		if (a != b)
-			wrong("writes to a page that is read only", b - a, 0);
-		mprotect(counter, PAGE, PROT_READ | PROT_WRITE);
-		wait_a_bit();
-		child = fork();
-		if (!child) {
-			a = sum();
-			wait_a_bit();
-			_exit(sum() != a);
-		}
-		waitpid(child, &status, 0);
-		if (status)
-			wrong("a child whose memory the parent changed", status, 0);
-	}
+    mprotect(counter, PAGE, PROT_READ);
+    a = sum();
+    wait_a_bit();
+    b = sum();
+    if (a != b)
+      wrong("writes to a page that is read only", b - a, 0);
+    mprotect(counter, PAGE, PROT_READ | PROT_WRITE);
+    wait_a_bit();
+    child = fork();
+    if (!child) {
+      a = sum();
+      wait_a_bit();
+      _exit(sum() != a);
+    }
+    waitpid(child, &status, 0);
+    if (status)
+      wrong("a child whose memory the parent changed", status, 0);
+  }
 }
 static void check_protect(void)
 {
-	signal(SIGSEGV, on_segv);
-	counter = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	with_threads(count, THREADS - 1, protect_page);
-	signal(SIGSEGV, SIG_DFL);
+  signal(SIGSEGV, on_segv);
+  counter = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  with_threads(count, THREADS - 1, protect_page);
+  signal(SIGSEGV, SIG_DFL);
 }
 
 /* A function is written again, through another address, as a JIT does it */
 static void *call(void *arg)
 {
-	unsigned (*f)(void) = (void *)page;
+  unsigned (*f)(void) = (void *)page;
 
-	while (!stop) {
-		unsigned v = version, got;
+  while (!stop) {
+    unsigned v = version, got;
 
-		asm volatile("isb" ::: "memory");
-		got = f();
-		if (got < v)
-			wrong("a function that was written again", got, v);
-	}
-	return arg;
+    asm volatile("isb" ::: "memory");
+    got = f();
+    if (got < v)
+      wrong("a function that was written again", got, v);
+  }
+  return arg;
 }
 static void write_function(void)
 {
-	unsigned *code = (unsigned *)all;
+  unsigned *code = (unsigned *)all;
 
-	for (unsigned v = 1; v < 65536 && now() < end; v++) {
-		code[0] = 0x52800000 | v << 5;		/* mov w0, #v */
-		__builtin___clear_cache((char *)page, (char *)page + 4);
-		version = v;
-	}
+  for (unsigned v = 1; v < 65536 && now() < end; v++) {
+    code[0] = 0x52800000 | v << 5;  /* mov w0, #v */
+    __builtin___clear_cache((char *)page, (char *)page + 4);
+    version = v;
+  }
 }
 static void check_code(void)
 {
-	shared_pages(PROT_READ | PROT_EXEC);
-	((unsigned *)all)[0] = 0x52800000;
-	((unsigned *)all)[1] = 0xd65f03c0;		/* ret */
-	__builtin___clear_cache((char *)page, (char *)page + 8);
-	with_threads(call, THREADS - 1, write_function);
+  shared_pages(PROT_READ | PROT_EXEC);
+  ((unsigned *)all)[0] = 0x52800000;
+  ((unsigned *)all)[1] = 0xd65f03c0;  /* ret */
+  __builtin___clear_cache((char *)page, (char *)page + 8);
+  with_threads(call, THREADS - 1, write_function);
 }
 
 /* Counters that all threads change: with the atomics of Armv8.1, in pairs, with LDXR and STXR, under a lock */
 static struct {
-	unsigned long add __attribute__((aligned(64)));
-	unsigned long cas __attribute__((aligned(64)));
-	unsigned long excl __attribute__((aligned(64)));
-	unsigned long pair[2] __attribute__((aligned(64)));
-	unsigned long pair2[2] __attribute__((aligned(64)));
-	unsigned long mixed[2] __attribute__((aligned(64)));	/* a pair, and one half of it alone */
-	unsigned long mixed2[2] __attribute__((aligned(64)));
-	unsigned mixed32[2] __attribute__((aligned(64)));
-	unsigned long locked __attribute__((aligned(64)));
-	unsigned lock;
-	unsigned short half[4] __attribute__((aligned(64)));
-	unsigned char byte[8] __attribute__((aligned(64)));
+  unsigned long add __attribute__((aligned(64)));
+  unsigned long cas __attribute__((aligned(64)));
+  unsigned long excl __attribute__((aligned(64)));
+  unsigned long pair[2] __attribute__((aligned(64)));
+  unsigned long pair2[2] __attribute__((aligned(64)));
+  unsigned long mixed[2] __attribute__((aligned(64)));  /* a pair, and one half of it alone */
+  unsigned long mixed2[2] __attribute__((aligned(64)));
+  unsigned mixed32[2] __attribute__((aligned(64)));
+  unsigned long locked __attribute__((aligned(64)));
+  unsigned lock;
+  unsigned short half[4] __attribute__((aligned(64)));
+  unsigned char byte[8] __attribute__((aligned(64)));
 } n;
 static atomic_ulong rounds;
 
 static void *change(void *arg)
 {
-	unsigned long k = 0;
+  unsigned long k = 0;
 
-	while (!stop) {
-		unsigned long old, new, t, u;
-		unsigned one = 1, fail;
+  while (!stop) {
+    unsigned long old, new, t, u;
+    unsigned one = 1, fail;
 
-		asm volatile(".arch armv8.1-a\n ldadd %1, xzr, %0" : "+Q"(n.add) : "r"(1UL));
-		asm volatile(".arch armv8.1-a\n ldaddh %w1, wzr, %0" : "+Q"(n.half[1]) : "r"(1));
-		asm volatile(".arch armv8.1-a\n ldaddb %w1, wzr, %0" : "+Q"(n.byte[3]) : "r"(1));
-		old = __atomic_load_n(&n.cas, __ATOMIC_RELAXED);
-		do {
-			t = old;
-			asm volatile(".arch armv8.1-a\n cas %0, %2, %1" : "+r"(old), "+Q"(n.cas) : "r"(t + 1));
-		} while (old != t);
-		do {
-			asm volatile("ldxr %0, %2\n add %0, %0, #1\n stxr %w1, %0, %2" : "=&r"(new), "=&r"(fail), "+Q"(n.excl));
-		} while (fail);
-		do {
-			asm volatile("ldaxp %0, %1, %3\n add %0, %0, #1\n sub %1, %1, #1\n stlxp %w2, %0, %1, %3"
-				     : "=&r"(t), "=&r"(u), "=&r"(fail), "+Q"(n.pair));
-		} while (fail);
-		if (t + u)
-			wrong("a pair that is not one", t, -u);
-		do {
-			register unsigned long a asm("x0") = n.pair2[0], b asm("x1") = n.pair2[1];
-			register unsigned long c asm("x2") = a + 1, d asm("x3") = b - 1;
+    asm volatile(".arch armv8.1-a\n ldadd %1, xzr, %0" : "+Q"(n.add) : "r"(1UL));
+    asm volatile(".arch armv8.1-a\n ldaddh %w1, wzr, %0" : "+Q"(n.half[1]) : "r"(1));
+    asm volatile(".arch armv8.1-a\n ldaddb %w1, wzr, %0" : "+Q"(n.byte[3]) : "r"(1));
+    old = __atomic_load_n(&n.cas, __ATOMIC_RELAXED);
+    do {
+      t = old;
+      asm volatile(".arch armv8.1-a\n cas %0, %2, %1" : "+r"(old), "+Q"(n.cas) : "r"(t + 1));
+    } while (old != t);
+    do {
+      asm volatile("ldxr %0, %2\n add %0, %0, #1\n stxr %w1, %0, %2" : "=&r"(new), "=&r"(fail), "+Q"(n.excl));
+    } while (fail);
+    do {
+      asm volatile("ldaxp %0, %1, %3\n add %0, %0, #1\n sub %1, %1, #1\n stlxp %w2, %0, %1, %3"
+        : "=&r"(t), "=&r"(u), "=&r"(fail), "+Q"(n.pair));
+    } while (fail);
+    if (t + u)
+      wrong("a pair that is not one", t, -u);
+    do {
+      register unsigned long a asm("x0") = n.pair2[0], b asm("x1") = n.pair2[1];
+      register unsigned long c asm("x2") = a + 1, d asm("x3") = b - 1;
 
-			t = a;
-			u = b;
-			asm volatile(".arch armv8.1-a\n casp %0, %1, %2, %3, %4" : "+r"(a), "+r"(b) : "r"(c), "r"(d), "Q"(n.pair2) : "memory");
-			fail = a != t || b != u;
-		} while (fail);
-		asm volatile(".arch armv8.1-a\n ldadd %1, xzr, %0" : "+Q"(n.mixed[k & 1]) : "r"(1UL));
-		do {
-			register unsigned long a asm("x0") = n.mixed[0], b asm("x1") = n.mixed[1];
-			register unsigned long c asm("x2") = a + 1, d asm("x3") = b + 1;
+      t = a;
+      u = b;
+      asm volatile(".arch armv8.1-a\n casp %0, %1, %2, %3, %4" : "+r"(a), "+r"(b) : "r"(c), "r"(d), "Q"(n.pair2) : "memory");
+      fail = a != t || b != u;
+    } while (fail);
+    asm volatile(".arch armv8.1-a\n ldadd %1, xzr, %0" : "+Q"(n.mixed[k & 1]) : "r"(1UL));
+    do {
+      register unsigned long a asm("x0") = n.mixed[0], b asm("x1") = n.mixed[1];
+      register unsigned long c asm("x2") = a + 1, d asm("x3") = b + 1;
 
-			t = a;
-			u = b;
-			asm volatile(".arch armv8.1-a\n casp %0, %1, %2, %3, %4" : "+r"(a), "+r"(b) : "r"(c), "r"(d), "Q"(n.mixed) : "memory");
-			fail = a != t || b != u;
-		} while (fail);
-		asm volatile(".arch armv8.1-a\n ldadd %1, xzr, %0" : "+Q"(n.mixed2[k & 1]) : "r"(1UL));
-		do {
-			asm volatile("ldxp %0, %1, %3\n add %0, %0, #1\n add %1, %1, #1\n stxp %w2, %0, %1, %3"
-				     : "=&r"(t), "=&r"(u), "=&r"(fail), "+Q"(n.mixed2));
-		} while (fail);
-		asm volatile(".arch armv8.1-a\n ldadd %w1, wzr, %0" : "+Q"(n.mixed32[k & 1]) : "r"(1));
-		do {
-			asm volatile("ldxp %w0, %w1, %3\n add %w0, %w0, #1\n add %w1, %w1, #1\n stxp %w2, %w0, %w1, %3"
-				     : "=&r"(t), "=&r"(u), "=&r"(fail), "+Q"(n.mixed32));
-		} while (fail);
-		do {
-			asm volatile(".arch armv8.1-a\n swpa %w0, %w0, %1" : "+r"(one), "+Q"(n.lock));
-			if (one)
-				sched_yield();
-		} while (one);
-		n.locked++;
-		asm volatile("stlr wzr, %0" : "=Q"(n.lock));
-		k++;
-	}
-	rounds += k;
-	return arg;
+      t = a;
+      u = b;
+      asm volatile(".arch armv8.1-a\n casp %0, %1, %2, %3, %4" : "+r"(a), "+r"(b) : "r"(c), "r"(d), "Q"(n.mixed) : "memory");
+      fail = a != t || b != u;
+    } while (fail);
+    asm volatile(".arch armv8.1-a\n ldadd %1, xzr, %0" : "+Q"(n.mixed2[k & 1]) : "r"(1UL));
+    do {
+      asm volatile("ldxp %0, %1, %3\n add %0, %0, #1\n add %1, %1, #1\n stxp %w2, %0, %1, %3"
+        : "=&r"(t), "=&r"(u), "=&r"(fail), "+Q"(n.mixed2));
+    } while (fail);
+    asm volatile(".arch armv8.1-a\n ldadd %w1, wzr, %0" : "+Q"(n.mixed32[k & 1]) : "r"(1));
+    do {
+      asm volatile("ldxp %w0, %w1, %3\n add %w0, %w0, #1\n add %w1, %w1, #1\n stxp %w2, %w0, %w1, %3"
+        : "=&r"(t), "=&r"(u), "=&r"(fail), "+Q"(n.mixed32));
+    } while (fail);
+    do {
+      asm volatile(".arch armv8.1-a\n swpa %w0, %w0, %1" : "+r"(one), "+Q"(n.lock));
+      if (one)
+        sched_yield();
+    } while (one);
+    n.locked++;
+    asm volatile("stlr wzr, %0" : "=Q"(n.lock));
+    k++;
+  }
+  rounds += k;
+  return arg;
 }
 static void nothing(void)
 {
-	usleep(ms * 1000);
+  usleep(ms * 1000);
 }
 static void check_atomics(void)
 {
-	memset(&n, 0, sizeof(n));
-	rounds = 0;
-	with_threads(change, THREADS, nothing);
-	seen = rounds;
-	if (n.add != rounds) wrong("LDADD", n.add, rounds);
-	if (n.half[1] != (unsigned short)rounds) wrong("LDADDH", n.half[1], (unsigned short)rounds);
-	if (n.half[0] | n.half[2]) wrong("the neighbors of LDADDH", n.half[0] | n.half[2], 0);
-	if (n.byte[3] != (unsigned char)rounds) wrong("LDADDB", n.byte[3], (unsigned char)rounds);
-	if (n.byte[2] | n.byte[4]) wrong("the neighbors of LDADDB", n.byte[2] | n.byte[4], 0);
-	if (n.cas != rounds) wrong("CAS", n.cas, rounds);
-	if (n.excl != rounds) wrong("LDXR and STXR", n.excl, rounds);
-	if (n.pair[0] != rounds) wrong("LDAXP and STLXP", n.pair[0], rounds);
-	if (n.pair2[0] != rounds || n.pair2[1] != -rounds) wrong("CASP", n.pair2[0], rounds);
-	if (n.mixed[0] + n.mixed[1] != 3 * rounds) wrong("CASP and LDADD of one half", n.mixed[0] + n.mixed[1], 3 * rounds);
-	if (n.mixed2[0] + n.mixed2[1] != 3 * rounds) wrong("STXP and LDADD of one half", n.mixed2[0] + n.mixed2[1], 3 * rounds);
-	if (n.mixed32[0] + n.mixed32[1] != (unsigned)(3 * rounds))
-		wrong("STXP of 32 bits and LDADD of one half", n.mixed32[0] + n.mixed32[1], (unsigned)(3 * rounds));
-	if (n.locked != rounds) wrong("a counter under a lock", n.locked, rounds);
+  memset(&n, 0, sizeof(n));
+  rounds = 0;
+  with_threads(change, THREADS, nothing);
+  seen = rounds;
+  if (n.add != rounds) wrong("LDADD", n.add, rounds);
+  if (n.half[1] != (unsigned short)rounds) wrong("LDADDH", n.half[1], (unsigned short)rounds);
+  if (n.half[0] | n.half[2]) wrong("the neighbors of LDADDH", n.half[0] | n.half[2], 0);
+  if (n.byte[3] != (unsigned char)rounds) wrong("LDADDB", n.byte[3], (unsigned char)rounds);
+  if (n.byte[2] | n.byte[4]) wrong("the neighbors of LDADDB", n.byte[2] | n.byte[4], 0);
+  if (n.cas != rounds) wrong("CAS", n.cas, rounds);
+  if (n.excl != rounds) wrong("LDXR and STXR", n.excl, rounds);
+  if (n.pair[0] != rounds) wrong("LDAXP and STLXP", n.pair[0], rounds);
+  if (n.pair2[0] != rounds || n.pair2[1] != -rounds) wrong("CASP", n.pair2[0], rounds);
+  if (n.mixed[0] + n.mixed[1] != 3 * rounds) wrong("CASP and LDADD of one half", n.mixed[0] + n.mixed[1], 3 * rounds);
+  if (n.mixed2[0] + n.mixed2[1] != 3 * rounds) wrong("STXP and LDADD of one half", n.mixed2[0] + n.mixed2[1], 3 * rounds);
+  if (n.mixed32[0] + n.mixed32[1] != (unsigned)(3 * rounds))
+    wrong("STXP of 32 bits and LDADD of one half", n.mixed32[0] + n.mixed32[1], (unsigned)(3 * rounds));
+  if (n.locked != rounds) wrong("a counter under a lock", n.locked, rounds);
 }
 
 /* Messages: who sees the flag sees the data, and of two threads that write and read crosswise one sees the other */
@@ -306,181 +306,181 @@ static struct { volatile unsigned long v __attribute__((aligned(64))); } data, f
 
 static void *receive(void *arg)
 {
-	while (!stop) {
-		unsigned long f = flag.v, d, d2;
+  while (!stop) {
+    unsigned long f = flag.v, d, d2;
 
-		asm volatile("dmb ishld" ::: "memory");
-		d = data.v;
-		if (d < f)
-			wrong("a message behind DMB", d, f);
-		asm volatile("ldar %0, %1" : "=r"(f) : "Q"(flag2.v) : "memory");
-		d2 = data2.v;
-		if (d2 < f)
-			wrong("a message behind STLR", d2, f);
-		if (f & 1)
-			asm volatile(".arch armv8.3-a\n ldapr %0, %1" : "=r"(f) : "Q"(flag3.v) : "memory");
-		else
-			asm volatile(".arch armv8.4-a\n ldapur %0, [%1, #-8]" : "=r"(f) : "r"(&flag3.v + 1) : "memory");
-		d2 = data3.v;
-		if (d2 < f)
-			wrong("a message behind STLUR", d2, f);
-	}
-	return arg;
+    asm volatile("dmb ishld" ::: "memory");
+    d = data.v;
+    if (d < f)
+      wrong("a message behind DMB", d, f);
+    asm volatile("ldar %0, %1" : "=r"(f) : "Q"(flag2.v) : "memory");
+    d2 = data2.v;
+    if (d2 < f)
+      wrong("a message behind STLR", d2, f);
+    if (f & 1)
+      asm volatile(".arch armv8.3-a\n ldapr %0, %1" : "=r"(f) : "Q"(flag3.v) : "memory");
+    else
+      asm volatile(".arch armv8.4-a\n ldapur %0, [%1, #-8]" : "=r"(f) : "r"(&flag3.v + 1) : "memory");
+    d2 = data3.v;
+    if (d2 < f)
+      wrong("a message behind STLUR", d2, f);
+  }
+  return arg;
 }
 static void send(void)
 {
-	for (unsigned long v = 1; v & 1023 || now() < end; v++) {
-		data.v = v;
-		asm volatile("dmb ishst" ::: "memory");
-		flag.v = v;
-		data2.v = v;
-		asm volatile("stlr %1, %0" : "=Q"(flag2.v) : "r"(v) : "memory");
-		data3.v = v;
-		asm volatile(".arch armv8.4-a\n stlur %1, [%0, #8]" : : "r"(&flag3.v - 1), "r"(v) : "memory");
-	}
+  for (unsigned long v = 1; v & 1023 || now() < end; v++) {
+    data.v = v;
+    asm volatile("dmb ishst" ::: "memory");
+    flag.v = v;
+    data2.v = v;
+    asm volatile("stlr %1, %0" : "=Q"(flag2.v) : "r"(v) : "memory");
+    data3.v = v;
+    asm volatile(".arch armv8.4-a\n stlur %1, [%0, #8]" : : "r"(&flag3.v - 1), "r"(v) : "memory");
+  }
 }
 /* both are in the round: they start it at the same time */
 static void meet(long me, unsigned long round)
 {
-	int spins = 0;
+  int spins = 0;
 
-	__atomic_store_n(&turn[me].v, round, __ATOMIC_SEQ_CST);
-	while (__atomic_load_n(&turn[!me].v, __ATOMIC_SEQ_CST) < round && !stop)
-		if (++spins > 200)
-			sched_yield();
+  __atomic_store_n(&turn[me].v, round, __ATOMIC_SEQ_CST);
+  while (__atomic_load_n(&turn[!me].v, __ATOMIC_SEQ_CST) < round && !stop)
+    if (++spins > 200)
+      sched_yield();
 }
 static const char *const crosswise[] = {
-	"both threads missed the write of the other, with DMB", "the same with STLR and LDAR", "the same with SWPAL",
-	"the same with membarrier()", "the same with STLUR and LDAR",
+  "both threads missed the write of the other, with DMB", "the same with STLR and LDAR", "the same with SWPAL",
+  "the same with membarrier()", "the same with STLUR and LDAR",
 };
 static void *cross(void *arg)
 {
-	long me = (long)arg;
-	unsigned long t;
+  long me = (long)arg;
+  unsigned long t;
 
-	for (unsigned long i = 1; !stop; i++) {
-		meet(me, 2 * i);
-		switch (i % 5) {
-		case 0:
-			x[me].v = i;
-			asm volatile("dmb ish" ::: "memory");
-			r[me].v = x[!me].v;
-			break;
-		case 1:
-			asm volatile("stlr %2, %0\n ldar %1, %3" : "=Q"(x[me].v), "=&r"(t) : "r"(i), "Q"(x[!me].v) : "memory");
-			r[me].v = t;
-			break;
-		case 2:
-			asm volatile(".arch armv8.1-a\n swpal %2, %1, %0\n ldr %1, %3" : "+Q"(x[me].v), "=&r"(t) : "r"(i), "Q"(x[!me].v) : "memory");
-			r[me].v = t;
-			break;
-		case 3:
-			/* one of them orders both */
-			x[me].v = i;
-			if (me)
-				syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0);
-			else
-				asm volatile("" ::: "memory");
-			r[me].v = x[!me].v;
-			break;
-		case 4:
-			asm volatile(".arch armv8.4-a\n stlur %2, [%1]\n ldar %0, %3" : "=&r"(t) : "r"(&x[me].v), "r"(i), "Q"(x[!me].v) : "memory");
-			r[me].v = t;
-		}
-		meet(me, 2 * i + 1);
-		if (!me && !stop && r[0].v != i && r[1].v != i)
-			wrong(crosswise[i % 5], r[0].v, i);
-		if (!me)
-			seen = i;
-	}
-	return arg;
+  for (unsigned long i = 1; !stop; i++) {
+    meet(me, 2 * i);
+    switch (i % 5) {
+    case 0:
+      x[me].v = i;
+      asm volatile("dmb ish" ::: "memory");
+      r[me].v = x[!me].v;
+      break;
+    case 1:
+      asm volatile("stlr %2, %0\n ldar %1, %3" : "=Q"(x[me].v), "=&r"(t) : "r"(i), "Q"(x[!me].v) : "memory");
+      r[me].v = t;
+      break;
+    case 2:
+      asm volatile(".arch armv8.1-a\n swpal %2, %1, %0\n ldr %1, %3" : "+Q"(x[me].v), "=&r"(t) : "r"(i), "Q"(x[!me].v) : "memory");
+      r[me].v = t;
+      break;
+    case 3:
+      /* one of them orders both */
+      x[me].v = i;
+      if (me)
+        syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0);
+      else
+        asm volatile("" ::: "memory");
+      r[me].v = x[!me].v;
+      break;
+    case 4:
+      asm volatile(".arch armv8.4-a\n stlur %2, [%1]\n ldar %0, %3" : "=&r"(t) : "r"(&x[me].v), "r"(i), "Q"(x[!me].v) : "memory");
+      r[me].v = t;
+    }
+    meet(me, 2 * i + 1);
+    if (!me && !stop && r[0].v != i && r[1].v != i)
+      wrong(crosswise[i % 5], r[0].v, i);
+    if (!me)
+      seen = i;
+  }
+  return arg;
 }
 static void check_order(void)
 {
-	static struct { long pad; signed char b[8]; short h[4]; int w[2]; } s = { 0, { 1, -2 }, { 3, -4 }, { 5, -6 } };
-	unsigned long a, b, c, d;
+  static struct { long pad; signed char b[8]; short h[4]; int w[2]; } s = { 0, { 1, -2 }, { 3, -4 }, { 5, -6 } };
+  unsigned long a, b, c, d;
 
-	asm volatile(".arch armv8.4-a\n ldapursb %0, [%4, #1]\n ldapursh %w1, [%4, #10]\n ldapursw %2, [%4, #20]\n ldapurb %w3, [%4, #1]"
-		     : "=&r"(a), "=&r"(b), "=&r"(c), "=&r"(d) : "r"(s.b) : "memory");
-	if (a != -2UL || b != (unsigned)-4 || c != -6UL || d != 0xfe)
-		wrong("LDAPUR with a sign", a, -2UL);
-	asm volatile(".arch armv8.4-a\n stlurh %w1, [%0, #13]" : : "r"(s.b), "r"(0x1234) : "memory");
-	if (*((unsigned char *)s.b + 13) != 0x34 || *((unsigned char *)s.b + 14) != 0x12)
-		wrong("STLUR that is not aligned", *((unsigned char *)s.b + 13), 0x34);
-	data.v = flag.v = data2.v = flag2.v = data3.v = flag3.v = 0;
-	with_threads(receive, THREADS - 1, send);
-	memset(turn, 0, sizeof(turn));
-	memset(x, 0, sizeof(x));
-	syscall(SYS_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0);
-	with_threads(cross, 2, nothing);
+  asm volatile(".arch armv8.4-a\n ldapursb %0, [%4, #1]\n ldapursh %w1, [%4, #10]\n ldapursw %2, [%4, #20]\n ldapurb %w3, [%4, #1]"
+    : "=&r"(a), "=&r"(b), "=&r"(c), "=&r"(d) : "r"(s.b) : "memory");
+  if (a != -2UL || b != (unsigned)-4 || c != -6UL || d != 0xfe)
+    wrong("LDAPUR with a sign", a, -2UL);
+  asm volatile(".arch armv8.4-a\n stlurh %w1, [%0, #13]" : : "r"(s.b), "r"(0x1234) : "memory");
+  if (*((unsigned char *)s.b + 13) != 0x34 || *((unsigned char *)s.b + 14) != 0x12)
+    wrong("STLUR that is not aligned", *((unsigned char *)s.b + 13), 0x34);
+  data.v = flag.v = data2.v = flag2.v = data3.v = flag3.v = 0;
+  with_threads(receive, THREADS - 1, send);
+  memset(turn, 0, sizeof(turn));
+  memset(x, 0, sizeof(x));
+  syscall(SYS_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0);
+  with_threads(cross, 2, nothing);
 }
 
 /* Time does not go back from one CPU to another one */
 static unsigned long ns(void)
 {
-	struct timespec t;
+  struct timespec t;
 
-	clock_gettime(CLOCK_MONOTONIC, &t);
-	return t.tv_sec * 1000000000UL + t.tv_nsec;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000000UL + t.tv_nsec;
 }
 static void *read_clock(void *arg)
 {
-	while (!stop) {
-		unsigned long before = __atomic_load_n(&data.v, __ATOMIC_SEQ_CST), t = ns();
+  while (!stop) {
+    unsigned long before = __atomic_load_n(&data.v, __ATOMIC_SEQ_CST), t = ns();
 
-		if (t < before)
-			wrong("the clock of another CPU", t, before);
-		__atomic_store_n(&data.v, t, __ATOMIC_SEQ_CST);
-		seen++;
-	}
-	return arg;
+    if (t < before)
+      wrong("the clock of another CPU", t, before);
+    __atomic_store_n(&data.v, t, __ATOMIC_SEQ_CST);
+    seen++;
+  }
+  return arg;
 }
 static void check_clock(void)
 {
-	data.v = 0;
-	with_threads(read_clock, THREADS, nothing);
+  data.v = 0;
+  with_threads(read_clock, THREADS, nothing);
 }
 
 /* A signal reaches a thread that only computes */
 static atomic_ulong signals;
 static void on_usr1(int sig)
 {
-	signals++;
+  signals++;
 }
 static void *compute(void *arg)
 {
-	volatile unsigned long k = 0;
+  volatile unsigned long k = 0;
 
-	version = 1;
-	while (!stop)
-		k++;
-	return arg;
+  version = 1;
+  while (!stop)
+    k++;
+  return arg;
 }
 static void check_signals(void)
 {
-	pthread_t t;
+  pthread_t t;
 
-	signal(SIGUSR1, on_usr1);
-	signals = 0;
-	stop = 0;
-	pthread_create(&t, NULL, compute, NULL);
-	while (!version)
-		sched_yield();
-	end = now() + ms;
-	for (unsigned long k = 1; now() < end; k++) {
-		double sent = now();
+  signal(SIGUSR1, on_usr1);
+  signals = 0;
+  stop = 0;
+  pthread_create(&t, NULL, compute, NULL);
+  while (!version)
+    sched_yield();
+  end = now() + ms;
+  for (unsigned long k = 1; now() < end; k++) {
+    double sent = now();
 
-		pthread_kill(t, SIGUSR1);
-		while (signals < k && now() < sent + 1000)
-			sched_yield();
-		if (signals != k) {
-			wrong("signals", signals, k);
-			break;
-		}
-		version = k;
-	}
-	stop = 1;
-	pthread_join(t, NULL);
+    pthread_kill(t, SIGUSR1);
+    while (signals < k && now() < sent + 1000)
+      sched_yield();
+    if (signals != k) {
+      wrong("signals", signals, k);
+      break;
+    }
+    version = k;
+  }
+  stop = 1;
+  pthread_join(t, NULL);
 }
 
 /* Processes with their own data at the same addresses, while others come and go */
@@ -488,94 +488,94 @@ static unsigned long own[16][PAGE / 8];
 
 static int look(unsigned long me, int n)
 {
-	for (int k = 0; k < n; k++)
-		for (int i = 0; i < 16; i++)
-			if (__atomic_load_n(&own[i][k % (PAGE / 8)], __ATOMIC_RELAXED) != me + i)
-				return 1;
-	return 0;
+  for (int k = 0; k < n; k++)
+    for (int i = 0; i < 16; i++)
+      if (__atomic_load_n(&own[i][k % (PAGE / 8)], __ATOMIC_RELAXED) != me + i)
+        return 1;
+  return 0;
 }
 static void fill(unsigned long me)
 {
-	for (int i = 0; i < 16; i++)
-		for (int k = 0; k < PAGE / 8; k++)
-			own[i][k] = me + i;
+  for (int i = 0; i < 16; i++)
+    for (int k = 0; k < PAGE / 8; k++)
+      own[i][k] = me + i;
 }
 static int stay(unsigned long me)
 {
-	fill(me);
-	while (now() < end) {
-		if (look(me, 20000))
-			return 1;
-		if (me % 3000 == 0)
-			sched_yield();
-		else if (me % 3000 == 1000)
-			usleep(100);
-	}
-	return 0;
+  fill(me);
+  while (now() < end) {
+    if (look(me, 20000))
+      return 1;
+    if (me % 3000 == 0)
+      sched_yield();
+    else if (me % 3000 == 1000)
+      usleep(100);
+  }
+  return 0;
 }
 static int come_and_go(unsigned long me)
 {
-	fill(me);
-	for (unsigned long k = 1; now() < end; k++) {
-		int status;
-		pid_t child = fork();
+  fill(me);
+  for (unsigned long k = 1; now() < end; k++) {
+    int status;
+    pid_t child = fork();
 
-		if (!child) {
-			if (look(me, 100))
-				_exit(2);
-			fill(me + k * 100000);
-			_exit(look(me + k * 100000, 1000) ? 3 : 0);
-		}
-		waitpid(child, &status, 0);
-		if (status)
-			return WIFEXITED(status) ? WEXITSTATUS(status) : 4;
-		if (look(me, 100))
-			return 5;
-	}
-	return 0;
+    if (!child) {
+      if (look(me, 100))
+        _exit(2);
+      fill(me + k * 100000);
+      _exit(look(me + k * 100000, 1000) ? 3 : 0);
+    }
+    waitpid(child, &status, 0);
+    if (status)
+      return WIFEXITED(status) ? WEXITSTATUS(status) : 4;
+    if (look(me, 100))
+      return 5;
+  }
+  return 0;
 }
 static void check_spaces(void)
 {
-	int status;
+  int status;
 
-	end = now() + 2 * ms;
-	for (int i = 1; i <= 2 * THREADS; i++)
-		if (!fork())
-			_exit(i & 1 ? stay(i * 1000) : come_and_go(i * 1000));
-	while (wait(&status) > 0)
-		if (status)
-			wrong("a process that saw the memory of another one", status, 0);
+  end = now() + 2 * ms;
+  for (int i = 1; i <= 2 * THREADS; i++)
+    if (!fork())
+      _exit(i & 1 ? stay(i * 1000) : come_and_go(i * 1000));
+  while (wait(&status) > 0)
+    if (status)
+      wrong("a process that saw the memory of another one", status, 0);
 }
 
 static const struct { const char *name; void (*f)(void); } checks[] = {
-	{ "remap", check_remap }, { "protect", check_protect }, { "code", check_code },
-	{ "atomics", check_atomics }, { "order", check_order }, { "clock", check_clock },
-	{ "signals", check_signals }, { "spaces", check_spaces },
+  { "remap", check_remap }, { "protect", check_protect }, { "code", check_code },
+  { "atomics", check_atomics }, { "order", check_order }, { "clock", check_clock },
+  { "signals", check_signals }, { "spaces", check_spaces },
 };
 
 int main(int argc, char **argv)
 {
-	int failed = 0;
+  int failed = 0;
 
-	if (argc > 1)
-		ms = atoi(argv[1]);
-	setbuf(stdout, NULL);
-	for (int i = 0; i < sizeof(checks) / sizeof(checks[0]); i++) {
-		int wanted = argc < 3;
+  if (argc > 1)
+    ms = atoi(argv[1]);
+  setbuf(stdout, NULL);
+  for (int i = 0; i < sizeof(checks) / sizeof(checks[0]); i++) {
+    int wanted = argc < 3;
 
-		for (int k = 2; k < argc; k++)
-			wanted |= !strcmp(argv[k], checks[i].name);
-		if (!wanted)
-			continue;
-		bad = 0;
-		version = seen = 0;
-		checks[i].f();
-		if (bad)
-			printf("FAIL %s: %s (%d times)\n", checks[i].name, why, (int)bad);
-		else
-			printf("ok %s (%lu)\n", checks[i].name, version ? version : seen);
-		failed += bad != 0;
-	}
-	printf("%d failed\n", failed);
-	return failed;
+    for (int k = 2; k < argc; k++)
+      wanted |= !strcmp(argv[k], checks[i].name);
+    if (!wanted)
+      continue;
+    bad = 0;
+    version = seen = 0;
+    checks[i].f();
+    if (bad)
+      printf("FAIL %s: %s (%d times)\n", checks[i].name, why, (int)bad);
+    else
+      printf("ok %s (%lu)\n", checks[i].name, version ? version : seen);
+    failed += bad != 0;
+  }
+  printf("%d failed\n", failed);
+  return failed;
 }

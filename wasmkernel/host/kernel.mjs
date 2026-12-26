@@ -303,13 +303,15 @@ export async function boot(o) {
       const w = o.smp.worker();
       cpuWorkers.push(w);
       const ready = new Promise((resolve, reject) => {
+        // before the kernel starts, and after that
+        const failed = (why) => { const e = new Error(`CPU ${i + 1}: ${why}`); reject(e); died?.(e); };
         const on = (d) => {
           if (d.ready) resolve();
           else if ("exit" in d) died?.(new Exit(d.exit));
-          else { reject(new Error(d.error)); died?.(new Error(`CPU ${i + 1}: ${d.error}`)); }
+          else failed(d.error);
         };
-        if (w.on) { w.on("message", (d) => { on(d); w.unref(); }); w.on("error", reject); }
-        else { w.onmessage = (e) => on(e.data); w.onerror = () => reject(new Error(`the worker of CPU ${i + 1} failed`)); }
+        if (w.on) { w.on("message", (d) => { on(d); w.unref(); }); w.on("error", failed); }
+        else { w.onmessage = (e) => on(e.data); w.onerror = (e) => failed(e?.message ?? "its worker failed"); }
       });
       w.postMessage({ memory, cpuModule: await compile(m), kernelModule, cpu: i + 1, tables: tablesOf(i + 1), shared: tablesOf(cpus), boxes, imports: importNames, info0: cpu.a64_info(), jit: o.jit, clockOffset });
       await ready;
@@ -373,7 +375,7 @@ export async function boot(o) {
   };
 
   // the CPU that ended the machine may be another one, and CPU 0 would wait for its timers forever
-  if (several) done.catch(() => {}).then(() => vm.halt());
+  if (several) void done.catch(() => {}).then(() => vm.halt());
 
   if (o.snapshot) {
     const { pages, data } = o.snapshot;

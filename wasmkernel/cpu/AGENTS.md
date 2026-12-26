@@ -1823,6 +1823,51 @@ There too the start of nginx does not change (14 runs: first pod 87 -> 83 ms, se
   `crypto()` of `test/fuzz.mjs` for the pairs and what stays in locals. `a64_jit_config(8, 0)` gives the
   calls back. Speed in a browser: the workload `crypto` of `../test/browser/run.cjs`.
 
+## Several CPUs (2026-12-26)
+
+The feature `smp` makes the emulator for a machine with up to four CPUs, which are instances in one
+shared memory, each in a worker (`build-smp.sh`, `src/smp.rs`, `src/share.rs`; the kernel and the page
+around it: ["Several CPUs"](../AGENTS.md#several-cpus-2026-12-26)). Without the feature, nothing of it is in the
+module: a pod does not pay for it.
+
+- **A build per CPU.** Registers, statics and tables have constant addresses, so each CPU is linked for 16
+  MiB of its own (`BASE` in `src/layout.rs`). The four builds take 7 to 9 s.
+- **What a CPU caches goes on all of them before anyone goes on**: translations, and decoded or compiled
+  code. `broadcast` puts a request into a queue of each CPU that can have it (`ASIDS`, `PAGES`: a bit for
+  each address space and each page of code), and waits until it is done, or until that CPU runs no user
+  code. A CPU looks at its queues before it runs user code and every 16384 instructions, and while it waits.
+  There is a queue for translations and one for code: a CPU without user code does not empty them, and when
+  one runs over, everything that it is about goes.
+- **One module for all CPUs** (`src/share.rs`). The CPU that compiles a page leaves the bytes in a ring of 32 MiB,
+  and another one makes an instance of them once it ran 4096 instructions of the page. V8 finds the compiled
+  code again by the bytes. **So a module must have the same bytes on every CPU.** What is in the memory
+  of one CPU (registers, flags, cells, the TLB, the table of CRC32) is addressed through the first parameter:
+  `Jit::own(at)`, and `off(at)` as the offset of the access. What a module names by a constant is in the part that all of
+  them share (`SHARE`: the maps of blocks, `LEAVES`). A new static that compiled code reads belongs into one of
+  the two, and into `signature()` if the linker places it: CPUs whose signature is another one than that
+  of CPU 0 take no modules. Nothing breaks without that, every CPU only compiles the page again.
+- **A page that changes** while another CPU compiles it or takes its module: `CHANGES` counts the changes of a
+  page, and whoever made or took a module looks at the number again at the end.
+- **The order of memory.** A load or a store without an order is one of Wasm without an order. x86 keeps
+  those in order, on an Arm computer they are what the program expects of one. LDAR, STLR, LDAPR, the
+  exclusives and the LSE atomics are atomic accesses, which are sequentially consistent in Wasm; DMB, DSB and
+  ISB are its fence. LDAPR is the same as LDAR, so stronger than it has to be. LDAPUR, STLUR, LDAR and STLR
+  that are not aligned get a fence beside them (`smp::load`, `smp::store`).
+- **Exclusives.** STXR is a compare and exchange with what LDXR read. A value that changed and came back
+  is not seen, which no program of the images minds.
+- **Pairs of 16 bytes** (LDXP, STXP, CASP): Wasm has no atomic access of that size. They hold a lock against each
+  other, read both halves until they fit, and write each half with a compare and exchange; when the second one
+  fails, the first is taken back. So the store of another CPU to one half is not lost. A plain load of
+  another CPU may see a new half beside an old one, as a program without LSE2 has to expect.
+  Pairs of 8 bytes are one access.
+- **What the JIT leaves out**: `a64_code_changed` of another CPU ends a slice late, by up to 16384
+  instructions. The CPU that changed the code waits for that.
+
+Tests: `A64_WASM=<dist/node/vmlinux.wasm>` runs all tests of this directory on CPU 0 of the build for
+several CPUs (difftest 86300 cases against QEMU 8.2 and `fuzz.mjs --count 20`: no difference). What only shows with more than
+one is in `../test/user/smptest.c`, which `../test/k3.test.mjs` runs: two threads that miss the write of
+each other (DMB did nothing in `hot` at first), pairs whose half another CPU writes, code and mappings that change.
+
 ## Numbers
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this

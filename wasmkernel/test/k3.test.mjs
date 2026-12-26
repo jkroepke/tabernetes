@@ -10,7 +10,6 @@
 //   BUSYBOX       a static linux/arm64 busybox (for the last two)
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import { boot } from "../host/kernel.mjs";
 import { cpio } from "../host/cpio.mjs";

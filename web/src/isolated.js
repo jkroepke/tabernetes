@@ -6,8 +6,9 @@
 // 137. Firefox and Safari do not: a machine has one CPU there, unless the page itself is
 // isolated.
 
-// how long the frame may take to say that it is there, once it is loaded
+// how long the frame may take to say that it is there: once it is loaded, and in all
 const SILENT = 1000;
+const LATEST = 15000;
 
 // isolatedWorkers returns a function that starts a worker (vmworker.js) in a frame of its own: (url, port,
 // failed). The worker gets the port, which carries all of its messages, and failed(event) its
@@ -23,17 +24,22 @@ export function isolatedWorkers(host) {
     const gone = new AbortController();
     const terminate = () => { gone.abort(); frame.remove(); };
     try {
-      await host.hello();
-      frame.src = `${host.scope}isolated`;
-      const isolated = await new Promise((resolve) => {
+      const isolated = await new Promise((resolve, reject) => {
+        // whatever happens to the frame, the machine starts
+        setTimeout(resolve, LATEST, false);
         addEventListener("message", ({ source, data }) => {
           if (source !== frame.contentWindow || data?.type !== "tabernetes-isolated") return;
           if (data.error) failed(data.error);
           else resolve(data.isolated);
         }, { signal: gone.signal });
-        // the error page of a frame that the policy of the page forbids loads too
-        frame.addEventListener("load", () => setTimeout(resolve, SILENT, false), { once: true });
-        document.body.append(frame);
+        // The policy of the page may forbid the frame: Chrome shows an error page then, which
+        // loads too, and Firefox nothing.
+        for (const type of ["load", "error"]) frame.addEventListener(type, () => setTimeout(resolve, SILENT, false), { once: true });
+        host.hello().then(() => {
+          if (gone.signal.aborted) return;
+          frame.src = `${host.scope}isolated`;
+          document.body.append(frame);
+        }).catch(reject);
       });
       if (isolated) {
         frame.contentWindow.postMessage({ url }, location.origin, [port]);

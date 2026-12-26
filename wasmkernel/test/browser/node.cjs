@@ -9,7 +9,7 @@
 //
 // The node image must have the agent of this tree (node/agent/vm.go).
 const os = require("node:os");
-const { openTab } = require("./tab.cjs");
+const { openTab, prompt } = require("./tab.cjs");
 
 const url = process.argv[2] ?? "http://127.0.0.1:8079";
 const t0 = Date.now();
@@ -25,7 +25,7 @@ const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
   try {
     const second = await tab.context.newPage();
     await second.goto(`${url}/?noframe`);
-    await second.waitForFunction(() => typeof globalThis.tabernetesTerminal?.capture === "function", null, { timeout: 60000 });
+    await prompt(second);
     await tab.type("join --here\r");
     const shown = await tab.shows((t) => /is Ready after|ended:|join: /.test(t), 120000).catch((e) => e.message);
     check("join --here", /is Ready after/.test(shown), shown);

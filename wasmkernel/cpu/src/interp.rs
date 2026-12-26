@@ -874,8 +874,7 @@ const NO_EXCL: u64 = !0;
 pub static mut EXCL: u64 = NO_EXCL;
 /// what the exclusive load read: with several CPUs the store is a compare and exchange
 pub static mut EXCL_VAL: [u64; 2] = [0; 2];
-/// DMB and DSB
-/// (DSB, DMB, and ISB, which keeps the loads behind a branch in order)
+/// DSB, DMB, and ISB, which keeps the loads behind a branch in order
 pub fn is_barrier(insn: u32) -> bool {
     insn & 0xffff_f01f == 0xd503_301f && matches!((insn >> 5) & 7, 4..=6)
 }
