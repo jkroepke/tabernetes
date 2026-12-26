@@ -86,6 +86,23 @@ A chart can come from three places:
 The repositories and the downloaded charts are in `~`, so they are still there
 after a reload. Plugins are not supported, because there are no processes.
 
+## Links with commands
+
+A link to the page can bring commands, for example in a blog post or a chat:
+
+```text
+https://jkroepke.de/tabernetes/#run=kubectl+create+deployment+web+--image=nginx&run=kubectl+get+pods
+```
+
+They only get onto the prompt, one after the other as in the `tour`. Nothing
+runs before you press Enter, and Ctrl-C drops them. So read them first, as with
+any command that somebody else gives you.
+
+`share 'kubectl get nodes' 'kubectl get pods -A'` prints such a link, and
+`share` alone one with your last command line. A link on the page of the
+terminal itself works, too, while the cluster runs
+(`web/src/tour.js`).
+
 ## Files of your computer
 
 Drop files or directories on the terminal: they land in the working directory,
@@ -99,6 +116,16 @@ other terminals. So type `kubectl apply -f`, drop a manifest and press Enter.
 The files stay in the browser. Those in `~` are still there after a reload.
 One file can have up to 256 MB, because the file system is in memory
 (`web/src/files.js`).
+
+## On a phone or a tablet
+
+The keyboard of a phone has no Tab, Ctrl, Esc or arrow keys, so there is a row
+of keys under the terminal: Tab completes, `^C` stops a command such as
+`kubectl logs -f`, and the arrows go through the history. Paste takes the text
+of the clipboard, the browser may ask for permission first. One finger scrolls
+the terminal, and in `vi` it moves the cursor. The font gets smaller on a
+narrow screen, so that the tables of kubectl have more room
+(`web/src/touch.js`).
 
 ## History and jobs
 

@@ -43,8 +43,10 @@ fs.mkdirSync(cache, { recursive: true });
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm", ".css": "text/css", ".json": "application/json" };
 const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
 
-const page = (old) => `<!doctype html>
+// ?old: a browser without JSPI, ?phone: one whose main pointer is a finger
+const page = (query) => `<!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tabernetes</title>
 <body style="margin:0;background:#000">
 <div id="tabernetes" style="height:95vh"
@@ -54,7 +56,8 @@ const page = (old) => `<!doctype html>
   data-registry='{"docker.io": "${env.OUTSIDE_PORT === "80" ? "http://hub.localhost/" : "/"}", "ghcr.io": "http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io"}' data-hostname="test"></div>
 <div id="tabernetes-status"></div>
 <link rel="stylesheet" href="xterm.css">
-${old ? "<script>delete WebAssembly.Suspending</script>" : ""}
+${query.has("old") ? "<script>delete WebAssembly.Suspending</script>" : ""}
+${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedia = (q) => media(q.replace("(pointer: coarse)", "all")); }</script>' : ""}
 <script type="module" src="tabernetes.js"></script>
 `;
 
@@ -175,7 +178,7 @@ const server = http.createServer((q, s) => {
     return s.end();
   }
   if (/^(\/ghcr\.io)?\/v2\//.test(u)) { registry(q, s, u.replace("/ghcr.io/", "/")).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
-  if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams.has("old"))); }
+  if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams)); }
   if (u === "/npm") { s.writeHead(200, { "content-type": "text/html" }); return s.end(npmPage); }
   if (u.startsWith("/npm/")) return send(s, npm, u.slice(4));
   // the service worker of "proxy <port>", where the page of the blog has it

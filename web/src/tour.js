@@ -100,7 +100,7 @@ export function intro(i) {
   if (i === 0) {
     lines.push(DIMMED("Tour: Enter runs the command on the prompt (edit it first if you like), Ctrl-C ends the tour."), "");
   }
-  lines.push(`${B(`[${i + 1}/${steps.length}] ${s.title}`)}`, ...s.text.map((t) => DIMMED(t)));
+  lines.push(`${B(`[${i + 1}/${steps.length}] ${s.title}`)}`, DIMMED(s.text.join(" ")));
   return lines;
 }
 
@@ -113,9 +113,34 @@ export function outro() {
     ...more,
     "",
     `${B("Join a real node")}`,
-    DIMMED("join prints a docker run command. The container joins this cluster over WebRTC as a real"),
-    DIMMED("node with the kubelet and containerd: amd64 and arm64 images, every volume type."),
+    DIMMED("join prints a docker run command. The container joins this cluster over WebRTC as a real " +
+      "node with the kubelet and containerd: amd64 and arm64 images, every volume type."),
   ];
+}
+
+// A link to the page can bring command lines: #run=<command>&run=<command>.
+// linked returns those of location.hash. Anybody can write such a link, so
+// the terminal only puts them on the prompt, one after the other as in the
+// tour, and nothing in them may hide a part of the command: they lose their
+// control characters and invisible ones.
+export function linked(hash) {
+  return new URLSearchParams(hash.slice(1)).getAll("run").map((c) => c.replace(/\p{C}+/gu, " ").trim()).filter(Boolean);
+}
+
+// linkTo returns the link to page with commands. What a URL allows stays
+// readable, except for the brackets and the quote, which end a link in Markdown.
+export function linkTo(page, commands) {
+  const encode = (c) => encodeURIComponent(c)
+    .replace(/%(2F|3A|3D|2C|40)/g, decodeURIComponent).replaceAll("%20", "+")
+    .replace(/['()]/g, (x) => `%${x.charCodeAt(0).toString(16)}`);
+  const url = new URL(page);
+  return `${url.origin}${url.pathname}#${commands.map((c) => `run=${encode(c)}`).join("&")}`;
+}
+
+// linkIntro returns the lines before the command i of n that a link brought.
+export function linkIntro(i, n) {
+  if (i > 0) return ["", DIMMED(`[${i + 1}/${n}]`)];
+  return ["", DIMMED(`The link that you opened brings ${n === 1 ? "a command" : `${n} commands, one after the other`}. Read before you press Enter: it runs in this cluster. Ctrl-C drops ${n === 1 ? "it" : "them"}.`)];
 }
 
 export const joinQuestion = "Connect a node with Docker now? [y/N] ";

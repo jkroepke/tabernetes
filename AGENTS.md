@@ -518,6 +518,15 @@ that name.
   or less means one line down. The WebGL renderer loads at the prompt
   (DOM without WebGL 2 or after a context loss); +36 KB gzip of
   `tabernetes.js` with the web links addon.
+- **Phones** (`web/src/touch.js`, 2026-12-26): a keyboard of Android composes
+  whole words, and xterm.js sends a word when it is finished. So the keys
+  under the terminal are `keydown` events on the textarea of xterm.js, not
+  `term.input`: xterm.js then sends the unfinished word first and knows the
+  application cursor mode. xterm.js 6.0 does not scroll with a finger; 6.1
+  (beta in 2026-11) has `handleTouchScroll`, `touchScroll` can go then. Playwright's
+  device emulation with WebGL draws the terminal several times too large
+  (the size of the canvas in device pixels is wrong there): test with
+  `--disable-3d-apis`. Not tested on a real phone.
 - **Go heap snapshot** (`k8s/snapshot.mjs`, run by `k8s/build.sh`): Node.js
   runs the binary until `main` sleeps (`tabernetesSnapshot`), and the memory
   and Wasm globals become the data and globals of the shipped binary.
@@ -1231,7 +1240,8 @@ that name.
   2.52 (Ubuntu) has not. In a container of `debian:sid-slim` with
   `webkitgtk-webdriver`, `xvfb` and `dbus` run `WebKitWebDriver --port=4456`
   under Xvfb and `dbus-run-session` (`--network host --shm-size 2g`), then
-  `WEBDRIVER=http://127.0.0.1:4456 node check.cjs`, with the MiniBrowser and
+  `WEBDRIVER=http://127.0.0.1:4456 node check.cjs` (a second driver after a
+  comma for the checks that open one more browser), with the MiniBrowser and
   `--automation --javascript-can-open-windows-automatically=true` in
   `WEBDRIVER_CAPS` (`webkitgtk:browserOptions`). It has no OPFS: off by
   default, and with it on, `createSyncAccessHandle` always fails on Linux. So

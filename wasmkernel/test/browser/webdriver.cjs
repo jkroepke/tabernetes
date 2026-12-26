@@ -86,8 +86,17 @@ class Page {
   click(selector) { return this.evaluate((s) => document.querySelector(s).click(), selector); }
 }
 
-/** @param {string} url of the driver; the page and its context, as launch() of tab.cjs returns them */
-async function launchWebDriver(url, capabilities = {}) {
+const busy = new Set();
+
+/**
+ * @param {string} urls of the drivers, separated by commas: a driver has one browser at a time
+ * @param {object} capabilities
+ * @returns {Promise<object>} the page and its context, as launch() of tab.cjs returns them
+ */
+async function launchWebDriver(urls, capabilities = {}) {
+  const url = urls.split(",").find((u) => !busy.has(u));
+  if (!url) throw new Error("no free driver for one more browser: name another one in WEBDRIVER");
+  busy.add(url);
   const session = new Session(url);
   await session.open(capabilities);
   const pages = new Map();
@@ -96,7 +105,7 @@ async function launchWebDriver(url, capabilities = {}) {
     pages: async () => (await session.do(null, ["GET", "/window/handles"])).map(page),
     newPage: async () => page((await session.do(null, ["POST", "/window/new", { type: "tab" }])).handle),
   };
-  return { page: (await context.pages())[0], context, close: () => session.do(null, ["DELETE", ""]) };
+  return { page: (await context.pages())[0], context, close: () => session.do(null, ["DELETE", ""]).finally(() => busy.delete(url)) };
 }
 
 module.exports = { launchWebDriver };
