@@ -24,6 +24,10 @@ import (
 var helmOwner = make(chan struct{}, 1)
 
 func (s *shell) helm(ctx context.Context, hc interp.HandlerContext, args []string) error {
+	args, err := stdinArgs(ctx, hc, args)
+	if err != nil {
+		return fail(hc, 1, "helm: %v", err)
+	}
 	select {
 	case helmOwner <- struct{}{}:
 	default:

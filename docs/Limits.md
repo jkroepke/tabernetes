@@ -9,21 +9,21 @@
 - The kubelet of a tab is not the real one ([`join --here`](Joining%20Nodes#a-node-in-the-tab)
   runs the real one, slowly). It runs at most 8 pods per tab.
   Of the resources only the limits count: the memory and ephemeral storage of
-  the VM. Its volumes are ConfigMap, Secret, downwardAPI, projected, emptyDir
-  and PersistentVolumeClaim (of the StorageClass `standard`). A pod that asks
+  the VM. Its volumes are ConfigMap, Secret, downwardAPI, projected, emptyDir,
+  ephemeral, PersistentVolumeClaim (of the StorageClass `standard`, or a
+  PersistentVolume with a `hostPath`), [images](Pods#images-as-volumes) and
+  [`hostPath`](Pods#the-node-of-a-tab) with little in it. A pod that asks
   for another volume gets an `Unsupported` warning event and starts without it.
   `kubectl logs --previous` keeps the last run of each container.
 - Pods in the tab run `linux/arm64` images only, with one CPU and at most
-  2 GiB of RAM. The kernel runs at full speed, but the programs of the image
+  3.5 GiB of RAM. The kernel runs at full speed, but the programs of the image
   run on an emulated CPU: nginx starts in well under a second, a database in
   half a minute, and a large Java server takes minutes.
 - Pods in the tab need Chrome 137, Firefox 153 or Safari 27, or newer
   (JavaScript Promise Integration). In an older browser the control plane, the
   terminal and joined nodes work, and a pod says what it needs.
-- `sessionAffinity`, `externalTrafficPolicy: Local` and
-  `loadBalancerSourceRanges` have no effect, and UDP works between the pods of
-  the tabs, not between them and the pods of joined nodes. Pods reach the
-  outside only with HTTP on port 80.
+- UDP works between the pods of the tabs, not between them and the pods of
+  joined nodes. Pods reach the outside only with HTTP on port 80.
 - The address of a LoadBalancer Service and the node ports exist inside the
   cluster only, not in the network of your computer. The browser gets there
   with the link in the status line or [`proxy`](Terminal#proxy-and-vnc).

@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"maps"
+	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -42,7 +46,7 @@ func sh(t *testing.T, script string) (string, int) {
 		return self
 	}
 	r, err := interp.New(interp.StdIO(strings.NewReader(""), &out, &out), interp.Dir(t.TempDir()),
-		interp.CallHandler(renameCall), interp.OpenHandler(openHandler), interp.ExecHandlers(handler))
+		interp.CallHandler(renameCall), interp.OpenHandler(openHandler), interp.ProcSubstHandler(procSubst), interp.ExecHandlers(handler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +62,18 @@ func sh(t *testing.T, script string) (string, int) {
 		t.Fatalf("%s: %v", script, err)
 	}
 	return out.String(), code
+}
+
+// A command that panics must not take the control plane with it.
+func TestSurvive(t *testing.T) {
+	var out bytes.Buffer
+	run := func() (err error) {
+		defer survive(&out, "jq", &err)
+		panic("oops")
+	}
+	if st, ok := interp.IsExitStatus(run()); !ok || st != 2 || out.String() != "jq panicked: oops\n" {
+		t.Errorf("exit status %d, output %q", st, out.String())
+	}
 }
 
 func TestCoreutils(t *testing.T) {
@@ -84,6 +100,18 @@ func TestCoreutils(t *testing.T) {
 		{"echo hi | tee f >/dev/null; cat f", "hi\n"},
 		{"mkdir -p a/b && touch a/b/c && ls a/b", "c\n"},
 		{"touch x && rm x && ls", ""},
+		{"echo x >y; cat <(echo a; cat y; echo b) <(echo c)", "a\nx\nb\nc\n"},
+		{"source <(echo 'f() { echo $1; }'); f x", "x\n"},
+		{"wc -l < <(seq 5000)", "5000\n"},
+		{"diff <(seq 3) <(seq 3) && echo same", "same\n"},
+		{"bash -c 'cat <(echo a)'", "a\n"},
+		{"mkdir -p c/t; touch c/a c/t/b; tree c; tree -L 1 --noreport c; tree -d c", "c\n├── a\n└── t\n    └── b\n\n2 directories, 2 files\nc\n├── a\n└── t\nc\n└── t\n\n2 directories\n"},
+		{"printf 'k8s:enc:aescbc\\0abc' | hexdump -C", "00000000  6b 38 73 3a 65 6e 63 3a  61 65 73 63 62 63 00 61  |k8s:enc:aescbc.a|\n00000010  62 63                                             |bc|\n00000012\n"},
+		{"printf abc | hexdump", "0000000 6261 0063                              \n0000003\n"},
+		{"printf 'abcdefghijklmnopqr' | xxd; printf abc | xxd -p; echo 616263 | xxd -r -p; printf abc | xxd | xxd -r", "00000000: 6162 6364 6566 6768 696a 6b6c 6d6e 6f70  abcdefghijklmnop\n00000010: 7172                                     qr\n616263\nabcabc"},
+		{"sleep 100 & p=$!; kill -0 $p && echo runs; kill $p; wait $p; echo $?", "runs\n143\n"},
+		{"echo a >/dev/null; head -c 5 /dev/urandom | wc -c", "5\n"},
+		{"sudo -E A=1 env | grep '^A='; sudo -u root id -un; id", "A=1\nroot\nuid=0(root) gid=0(root) groups=0(root)\n"},
 	} {
 		t.Run(tc.script, func(t *testing.T) {
 			got, code := sh(t, tc.script)
@@ -183,21 +211,46 @@ func TestParseDate(t *testing.T) {
 	}
 }
 
-func TestSplitWgetArgs(t *testing.T) {
-	for _, tc := range []struct{ args, flags, urls []string }{
-		{[]string{"https://jkroepke.de", "-v"}, []string{"-v"}, []string{"https://jkroepke.de"}},
-		{[]string{"-qO-", "localhost:8080"}, []string{"-qO-"}, []string{"localhost:8080"}},
-		{[]string{"localhost:8080", "-qO-"}, []string{"-qO-"}, []string{"localhost:8080"}},
-		{[]string{"u", "-O", "-"}, []string{"-O", "-"}, []string{"u"}},
-		{[]string{"-O", "x.md", "u"}, []string{"-O", "x.md"}, []string{"u"}},
-		{[]string{"-qO", "x.md", "u"}, []string{"-qO", "x.md"}, []string{"u"}},
-		{[]string{"u", "-qO", "-"}, []string{"-qO", "-"}, []string{"u"}},
-		{[]string{"-Ox.md", "u"}, []string{"-Ox.md"}, []string{"u"}},
-		{[]string{"--", "-u"}, nil, []string{"-u"}},
+// TestWget has the options of wget in front of and behind the url.
+func TestWget(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/slow":
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		case "/missing":
+			http.NotFound(w, r)
+		default:
+			b, _ := io.ReadAll(r.Body)
+			fmt.Fprintf(w, "%s %s %s%s\n", r.Method, r.Host, r.Header.Get("X-A"), b)
+		}
+	}))
+	a := l.Addr().String()
+	for _, tc := range []struct {
+		script, want string
+		code         int
+	}{
+		{"wget -qO- " + a, "GET " + a + " \n", 0},
+		{"wget " + a + " -q -O -", "GET " + a + " \n", 0},
+		{"wget -q --header 'X-A: b' --header 'Host: c' " + a + " -O-", "GET c b\n", 0},
+		{"wget -qO- --post-data='x=1' " + a, "POST " + a + " x=1\n", 0},
+		{"wget -q -P d/e " + a + "/f && cat d/e/f", "GET " + a + " \n", 0},
+		{"wget -nv " + a + "/f 2>&1; cat f", "f saved [21 bytes]\nGET " + a + " \n", 0},
+		{"wget --spider --timeout=1 " + a + " 2>&1", "Remote file exists.\n", 0},
+		{"wget -q --spider " + a + "/missing 2>&1", "wget: http://" + a + "/missing: 404 Not Found\n", 8},
+		{"wget -qO- -T 0.2 " + a + "/slow 2>&1", "wget: download timed out\n", 4},
+		{"wget -qO- --timeout=0.2 --tries=1 " + a + "/slow 2>&1", "wget: download timed out\n", 4},
 	} {
-		flags, urls := splitWgetArgs(tc.args)
-		if !slices.Equal(flags, tc.flags) || !slices.Equal(urls, tc.urls) {
-			t.Errorf("splitWgetArgs(%q) = %q, %q; want %q, %q", tc.args, flags, urls, tc.flags, tc.urls)
+		want := strings.Replace(tc.want, "[21 bytes]", fmt.Sprintf("[%d bytes]", len("GET "+a+" \n")), 1)
+		if got, code := sh(t, tc.script); got != want || code != tc.code {
+			t.Errorf("%s\n got %q (exit %d)\nwant %q (exit %d)", tc.script, got, code, want, tc.code)
 		}
 	}
 }

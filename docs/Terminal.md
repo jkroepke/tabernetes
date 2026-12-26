@@ -14,7 +14,16 @@ There are no processes, so every command is a function:
 
 Files land in the in-memory file system, so `kubectl get cm x -o yaml > cm.yaml`
 works. Tab completes commands and files, and kubectl and helm through their own
-`__complete` command, so resource types and names come from the cluster.
+`__complete` command, so resource types and names come from the cluster. `k` is
+kubectl, too. For another short name, do what the Kubernetes documentation says:
+
+```sh
+alias kc=kubectl
+complete -o default -F __start_kubectl kc
+```
+
+`~/.bashrc` runs when a terminal starts, so aliases and variables in it are
+there on the next visit.
 
 ## Tools
 
@@ -26,13 +35,28 @@ GNU tools print, so the commands and scripts of most guides work as they are:
 - **JSON**: `jq` is [gojq](https://github.com/itchyny/gojq). It sorts the keys
   of objects, and big integers stay exact.
 - **`awk`** is [GoAWK](https://github.com/benhoyt/goawk).
-- **Files**: `cp`, `find`, `ln`, `ls`, `mkdir`, `mktemp`, `mv`, `rm`, `touch`,
-  `gzip`, `sha256sum`, ...
+- **`openssl`** makes and shows the keys, requests and certificates of guides:
+  `genrsa`, `ecparam`, `req`, `x509`, `verify`, `rand`, `dgst`, `base64` and
+  `passwd -apr1`. `openssl s_client -connect 10.0.0.1:443` shows the
+  certificate of a server in the cluster. It does not ask questions, so a new
+  request needs `-subj` or a configuration file, and it does not encrypt
+  private keys, so a new key needs `-noenc`.
+- **Files**: `cp`, `dd`, `du`, `find`, `ln`, `ls`, `mkdir`, `mktemp`, `mv`, `rm`,
+  `split`, `stat`, `touch`, `tree`, `truncate`, `gzip`, `unzip`, `sha256sum`, ...
+- **Bytes**: `hexdump -C`, `od` and `xxd`, for example to see that a Secret is
+  encrypted in etcd. `/dev/urandom`, `/dev/zero` and `/dev/null` are there, and
+  `/dev/stdin` works as a filename, also for `kubectl` and `helm`.
+- **`tar`** packs, lists and unpacks archives (`tar czf`, `tar tf`, `tar xzf`),
+  also with `--exclude`, `--strip-components` and `-O`. It reads `.tar.bz2`
+  too, but not `.tar.xz` and `.tar.zst`.
 - **Scripts**: `sh script.sh`, `sh -c '...'`, `curl ... | sh`, and
   `./script.sh` after `chmod +x`. `sh` and `bash` are the same shell, with the
   arrays and `[[ ]]` of Bash. Binaries do not run here, programs run in pods.
 - **Running commands**: `watch kubectl get pods`, `timeout`, `xargs`, `env`,
-  `sleep`, and `envsubst < template.yaml | kubectl apply -f -`.
+  `sleep`, and `envsubst < template.yaml | kubectl apply -f -`. You are `root`,
+  so `sudo` only runs the command.
+- **`<(command)`** works, as in `diff <(helm template .) <(helm get manifest web)`.
+  The command must end before its output is read. `>(command)` does not work.
 
 ## helm
 
@@ -80,7 +104,8 @@ One file can have up to 256 MB, because the file system is in memory
 
 - `history` lists the command lines of the tab, and Ctrl-R searches them
   backwards like Bash. The history ends with the tab.
-- `cmd &` runs in the background, `jobs` lists the jobs, `kill %1` stops one.
+- `cmd &` runs in the background, `jobs` lists the jobs, `kill %1` or `kill $!`
+  stops one.
 - Ctrl-C stops the foreground command, `kubectl port-forward` and
   `kubectl proxy` included. On Windows and Linux, Ctrl-C copies instead while
   text is selected, and Ctrl-V pastes.
@@ -92,6 +117,8 @@ One file can have up to 256 MB, because the file system is in memory
   example `raw.githubusercontent.com`. The examples of the Kubernetes
   documentation work too: `https://k8s.io/examples/...` is the same file there.
   For the files of a GitHub release, see [Add-ons](Add-ons#manifests).
+- `wget` knows `-q`, `-O`, `-P`, `-S`, `-T`, `-t`, `-U`, `--header`,
+  `--post-data` and `--spider`.
 - `curl` (`k8s/tabernetes/curl.go`) knows the common flags: `-X`, `-d`,
   `--json`, `-H`, `-u`, `-A`, `-i`, `-I`, `-v`, `-s`, `-S`, `-f`, `-L`, `-o`,
   `-O`, `-w`, `-m`, `-k`, `--cacert` and `--resolve`. Inside the cluster it
@@ -102,7 +129,8 @@ One file can have up to 256 MB, because the file system is in memory
 - The terminal stands where a node stands: `curl 10.244.0.2` reaches a pod,
   and a ClusterIP, a node port or the address of a LoadBalancer Service reaches
   a ready endpoint of the Service (`k8s/tabernetes/podnet.go`). It does not
-  know the names of the cluster DNS.
+  know the names of the cluster DNS: for `curl http://web.default`, the message
+  has the IP of the Service.
 
 ## `proxy` and `vnc`
 

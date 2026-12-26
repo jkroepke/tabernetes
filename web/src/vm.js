@@ -157,10 +157,14 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
     unsupported, // why this browser runs no containers, or ""
     registry,
 
-    // start pulls the image and boots it. opts: image, container (command,
-    // args, env as "NAME=value", workingDir), hostname, ip, gateway, memory
-    // (bytes, 0 for automatic). on: pulling(), pulled(info), started(info),
-    // console(text), exit(code, message: why the entrypoint did not start),
+    // start pulls the images and boots the VM. opts: containers (index, name,
+    // image, pullPolicy, command, args, env as "NAME=value", workingDir, ...),
+    // start (the indexes that start at once), several (the pod has more than
+    // one container), early (image, pullPolicy: containers that add brings
+    // later), hostname, ip, gateway, memory (bytes, 0 for automatic). on: pulling(), pulled(info), started(info),
+    // console(text), exit(code, message: why the entrypoint did not start,
+    // log, oom: it was killed for lack of memory), memory(bytes, message: why
+    // the VM did not get the limit),
     // error(message, pull, never: not present with the pull policy Never),
     // dial(id, proto, ip, port, via: the pod opens a TCP connection into the
     // cluster network, or sends the first packet of a UDP flow or a ping;
@@ -182,7 +186,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
           case "started": on.started(m.i, m); warmSoon(); break;
           case "console": on.console(m.data); break;
           case "log": on.log(m.i, m.data); break;
-          case "exit": on.exit(m.i, m.code, m.message || "", m.log || ""); break;
+          case "exit": on.exit(m.i, m.code, m.message || "", m.log || "", !!m.oom); break;
+          case "memory": on.memory?.(m.bytes, m.message || ""); break;
           // without i: the pod (the VM) failed
           case "error": on.error(m.message, !!m.pull, !!m.never, m.i ?? -1); break;
           case "conn": {
@@ -250,6 +255,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
           if (links.delete(peer)) send({ type: "unlink", link });
         },
         get ended() { return ended; },
+        // setMemory changes the memory limit (on.memory tells the end).
+        setMemory(bytes) { send({ type: "memory", bytes }); },
         // forward: what the pod opened (on.dial) goes to port of another pod
         // of a browser, or of the pod itself (its handle, with the address ip).
         forward(id, ip, port, peer) {
@@ -290,13 +297,15 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, init
         // egress tells whether the pod may reach names outside the cluster
         // (a NetworkPolicy, k8s/tabernetes/netpol.go).
         egress(allowed) { send({ type: "egress", allowed }); },
-        // config gives the env and the volumes, when the start had none
+        // config gives the env and the volumes, when the start had none. skip: the containers
+        // that do not start with them, a part of their env is missing
         config(c) { pv ||= hasPV(c); send({ type: "config", config: c }); },
         // update replaces the files of a volume with files in the running pod
         update(name, volume) { send({ type: "update", name, volume }); },
         // command sends a line to init: start <i>, kill <i> <signal>
         command(line) { send({ type: "command", line }); },
-        // add starts a container in the running pod (kubectl debug)
+        // add brings a container into the running pod: one behind the init containers when it
+        // is its turn (opts.early named its image), one with a new image, kubectl debug
         add(c) { send({ type: "add", container: c }); },
         // stop ends the VM. It returns a promise: done once the persistent
         // volumes are written back (at most 5 s).

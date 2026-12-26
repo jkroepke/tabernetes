@@ -18,6 +18,10 @@ flowchart LR
 One `registry:3` is a mirror of exactly one registry, so every registry needs
 a container, a volume and a hostname of its own.
 
+Some registries have copies of the images of another one. They need no mirror:
+the mirror of `docker.io` also serves `public.ecr.aws/docker/...` and
+`mirror.gcr.io/...`, and the one of `ghcr.io` serves `reg.kyverno.io/...`.
+
 ## Set it up
 
 You need a server with Docker and port 443 open, and a DNS name per mirror that

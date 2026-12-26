@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+)
+
+// What the env of a container needs may come while the containers before it
+// run, and the other containers do not wait for it.
+func TestEnvFromASecret(t *testing.T) {
+	env := []corev1.EnvVar{{Name: "PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "made"}, Key: "auth",
+	}}}}
+	for _, tt := range []struct {
+		name        string
+		inits, ctrs []corev1.Container
+		first       string // before the Secret is there
+		vm          []string
+		last        []string
+	}{
+		{
+			"an init container makes it",
+			[]corev1.Container{{Name: "setup", Image: "a"}},
+			[]corev1.Container{{Name: "main", Image: "b", Env: env}},
+			"Pending setup:running main:PodInitializing",
+			[]string{"vm a"}, []string{"add 1 b", "start 1"},
+		},
+		{
+			"another container goes on",
+			nil,
+			[]corev1.Container{{Name: "main", Image: "b", Env: env}, {Name: "side", Image: "c"}},
+			"Pending main:CreateContainerConfigError side:running",
+			[]string{"vm b c"}, []string{"add 2 b", "start 2"},
+		},
+		{
+			"the only container waits",
+			nil,
+			[]corev1.Container{{Name: "main", Image: "b", Env: env}},
+			"Pending main:CreateContainerConfigError",
+			[]string{"vm b"}, nil,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "1"}}
+			pod.Spec = corev1.PodSpec{
+				EnableServiceLinks:            ptr.To(false),
+				TerminationGracePeriodSeconds: ptr.To(int64(1)),
+				InitContainers:                tt.inits,
+				Containers:                    tt.ctrs,
+			}
+			n, host := fakeNode(t, pod)
+			n.sync(pod)
+			defer n.pods["1"].stop("", "")
+
+			seen := 0
+			step := func(state string, want []string) {
+				t.Helper()
+				var got []string
+				var now string
+				for range 400 {
+					time.Sleep(10 * time.Millisecond)
+					got = nil
+					for i := seen; i < host.Get("lines").Length(); i++ {
+						got = append(got, host.Get("lines").Index(i).String())
+					}
+					p, err := n.cs.CoreV1().Pods("default").Get(ctx, "web", metav1.GetOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					now = string(p.Status.Phase)
+					for _, s := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
+						word := "ended"
+						if s.State.Running != nil {
+							word = "running"
+						} else if s.State.Waiting != nil {
+							word = s.State.Waiting.Reason
+						}
+						now += " " + s.Name + ":" + word
+					}
+					if slices.Equal(got, want) && now == state {
+						seen += len(got)
+						return
+					}
+				}
+				t.Fatalf("%q %q, want %q %q", now, got, state, want)
+			}
+			step(tt.first, tt.vm)
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "made", Namespace: "default"}, Data: map[string][]byte{"auth": []byte("s3cret")}}
+			if _, err := n.cs.CoreV1().Secrets("default").Create(ctx, secret, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			last := "Running"
+			if tt.inits != nil {
+				host.Call("exit", 0, 0)
+				last += " setup:ended"
+			}
+			for _, c := range tt.ctrs {
+				last += " " + c.Name + ":running"
+			}
+			step(last, tt.last)
+			if got := host.Get("envs").Get("main").String(); !strings.Contains(got, "PASSWORD=s3cret") {
+				t.Errorf("env %q", got)
+			}
+			failed := 0
+			for len(n.events) > 0 {
+				if e := <-n.events; e.reason == "Failed" && e.message == `Error: secret "made" not found` {
+					failed++
+				}
+			}
+			if want := len(strings.Split(tt.first, "ConfigError")) - 1; failed != want {
+				t.Errorf("%d events about the Secret, want %d", failed, want)
+			}
+		})
+	}
+}

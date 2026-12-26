@@ -39,15 +39,21 @@ const (
 	vmExit     = 3 // exit code: int32
 	vmError    = 4 // the command did not start
 	vmStdinAck = 5 // the previous stdin frame was consumed
+	vmOffset   = 7 // attach: how many bytes the container wrote before: uint64
 )
 
 // exec runs cmd in the container c (probes).
 func (v *vmPod) exec(ctx context.Context, c *tabCtr, cmd []string, in io.Reader, out, errOut io.Writer) error {
-	return v.stream(ctx, c, false, cmd, in, out, errOut, false, nil)
+	return v.stream(ctx, c, nil, cmd, in, out, errOut, false, nil)
 }
 
-// stream runs cmd in the container c, or attaches to its main process.
-func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach bool, cmd []string, in io.Reader, out, errOut io.Writer, tty bool, resize <-chan remotecommand.TerminalSize) error {
+// errAttachClosed is the end of an attach without the exit code of the
+// container: its last output may be missing.
+var errAttachClosed = errors.New("the connection to the container ended")
+
+// stream runs cmd in the container c. With attach, it attaches to its main
+// process instead, and attach gets the bytes that the process wrote before.
+func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach func(before int), cmd []string, in io.Reader, out, errOut io.Writer, tty bool, resize <-chan remotecommand.TerminalSize) error {
 	conn, err := v.dial(vmExecPort)
 	if err != nil {
 		return fmt.Errorf("failed to connect to the container: %w", err)
@@ -60,7 +66,7 @@ func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach bool, cmd []string
 		conn.Close()
 	}()
 
-	req := map[string]any{"cmd": cmd, "tty": tty, "stdin": in != nil, "attach": attach, "container": c.index}
+	req := map[string]any{"cmd": cmd, "tty": tty, "stdin": in != nil, "attach": attach != nil, "offset": attach != nil, "container": c.index}
 	if tty && resize != nil {
 		// kubectl sends the size of its terminal right away
 		select {
@@ -139,8 +145,10 @@ func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach bool, cmd []string
 	var h [5]byte
 	for {
 		if _, err := io.ReadFull(r, h[:]); err != nil {
-			if attach || ctx.Err() != nil {
-				// the container ended, or kubectl went away
+			if attach != nil { // kubectl went away, or the container ended
+				return errAttachClosed
+			}
+			if ctx.Err() != nil {
 				return nil
 			}
 			return fmt.Errorf("the connection to the container broke: %w", err)
@@ -155,6 +163,10 @@ func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach bool, cmd []string
 			case stdinAck <- struct{}{}:
 			default:
 			}
+		case vmOffset:
+			if attach != nil && len(b) == 8 {
+				attach(int(binary.BigEndian.Uint64(b)))
+			}
 		case vmStdout:
 			out.Write(b)
 		case vmStderr:
@@ -163,12 +175,12 @@ func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach bool, cmd []string
 			if len(b) != 4 {
 				return errors.New("bad exit frame")
 			}
-			if code := int(int32(binary.BigEndian.Uint32(b))); code != 0 && !attach {
+			if code := int(int32(binary.BigEndian.Uint32(b))); code != 0 && attach == nil {
 				return utilexec.CodeExitError{Err: fmt.Errorf("command terminated with exit code %d", code), Code: code}
 			}
 			return nil
 		case vmError:
-			if attach {
+			if attach != nil {
 				return errors.New(string(b))
 			}
 			// what containerd and runc say

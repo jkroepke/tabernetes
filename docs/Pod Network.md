@@ -70,6 +70,22 @@ web    LoadBalancer   10.96.143.12   10.0.2.1      80:31342/TCP   2s
 - A node port answers on the IP of every tab node (`10.0.1.<n>`), from the
   terminal and from the pods. On a joined node its kube-proxy opens it.
 
+## Which endpoint a client gets
+
+A Service sends a connection to one of its ready endpoints at random. These
+fields change that, as with kube-proxy:
+
+| Field of the Service | Effect |
+| --- | --- |
+| `sessionAffinity: ClientIP` | the connections of a client go to the same endpoint, until none came for 3 hours (`timeoutSeconds`) |
+| `internalTrafficPolicy: Local` | only endpoints on the node of the client. Without one there is no answer. |
+| `externalTrafficPolicy: Local` | a node port reaches only the endpoints on that node |
+| `loadBalancerSourceRanges` | the address of the load balancer answers only these clients |
+| `trafficDistribution: PreferSameNode` | endpoints on the node of the client, if there are any |
+
+The terminal counts as a client with the IP of the node of its tab. For
+`externalTrafficPolicy` it is outside of the cluster, and the pods are inside.
+
 ## The API server and the nodes
 
 The API server reaches pods and Services, so admission webhooks, conversion
@@ -123,8 +139,7 @@ Go also answers the DNS queries that the pods send to the cluster DNS
 Other names resolve to an address that goes out through `fetch()`, HTTP on
 port 80 only.
 
-`sessionAffinity` and UDP between a pod in the tab and a pod on a joined node
-are not there.
+UDP between a pod in the tab and a pod on a joined node is not there.
 
 ## NetworkPolicies
 

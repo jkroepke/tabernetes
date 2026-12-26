@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"mvdan.cc/sh/v3/interp"
@@ -198,6 +199,9 @@ func curl(ctx context.Context, hc interp.HandlerContext, args []string, _ interp
 // do makes one request. It returns the exit code of curl.
 func (o *curlOptions) do(ctx context.Context, hc interp.HandlerContext, raw string) (int, error) {
 	u, err := wgetURL(raw)
+	if errors.Is(err, errNoHost) {
+		return 3, errors.New("URL rejected: No host part in the URL")
+	}
 	if err != nil {
 		return 3, errors.New("URL rejected: Malformed input to a URL function")
 	}
@@ -406,6 +410,12 @@ func (o *curlOptions) report(w io.Writer, resp *http.Response, size int64, redir
 	io.WriteString(w, strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\r`, "\r", "%%", "%").Replace(s))
 }
 
+// refused says if nobody listens on a port of the page. The network of Go in
+// Wasm has only the text of the errno.
+func refused(err error) bool {
+	return err != nil && strings.Contains(err.Error(), syscall.ECONNREFUSED.Error())
+}
+
 // curlError returns the exit code and the message of curl for err.
 func curlError(ctx context.Context, u *url.URL, err error, d time.Duration) (int, error) {
 	var (
@@ -413,6 +423,7 @@ func curlError(ctx context.Context, u *url.URL, err error, d time.Duration) (int
 		name    x509.HostnameError
 		cert    *tls.CertificateVerificationError
 		record  tls.RecordHeaderError
+		service serviceNameError
 	)
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -421,10 +432,19 @@ func curlError(ctx context.Context, u *url.URL, err error, d time.Duration) (int
 		return 60, fmt.Errorf("SSL certificate problem: %v (-k takes it anyway)", err)
 	case errors.As(err, &record):
 		return 35, errors.New("TLS connect error: wrong version number")
+	case errors.As(err, &service):
+		return 6, service
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return 52, errors.New("Empty reply from server")
 	case !inWasm(u.Hostname()):
 		return 7, fmt.Errorf("Failed to connect to %s: %v", u.Hostname(), err)
 	}
-	return 7, fmt.Errorf("Failed to connect to %s after %d ms: %v", u.Host, d.Milliseconds(), err)
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	if refused(err) {
+		err = errors.New("Could not connect to server")
+	}
+	return 7, fmt.Errorf("Failed to connect to %s port %s after %d ms: %v", u.Hostname(), port, d.Milliseconds(), err)
 }

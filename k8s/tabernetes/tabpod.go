@@ -18,6 +18,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
+	podstatus "k8s.io/kubernetes/pkg/kubelet/status"
+	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
+	"k8s.io/kubernetes/pkg/util/parsers"
 	"k8s.io/utils/ptr"
 )
 
@@ -96,6 +100,8 @@ type tabCtr struct {
 	status    corev1.ContainerStatus
 	logs      *logBuffer
 	prev      *logBuffer // of the run before: kubectl logs --previous
+	seen      int        // the bytes of logs that a client has, at seenAt (unseen)
+	seenAt    time.Time
 	backoff   time.Duration
 	run       int // counts the runs; the probes of an old run are ignored
 	gen       int // the VM of the last run
@@ -106,12 +112,22 @@ type tabCtr struct {
 	ready     bool
 	done      bool // terminated for good
 	pull      *imagePull
-	pending   bool          // a start is under way
-	up        bool          // its process runs in the VM
-	ended     chan struct{} // closed once the last run that was up ended
-	imageStop int           // the stop signal of the image, 0 for none
-	imageUser *string       // the user of the image, once it is there
-	held      bool          // it starts once imageUser is known
+	pending   bool                        // a start is under way
+	up        bool                        // its process runs in the VM
+	ended     chan struct{}               // closed once the last run that was up ended
+	imageStop int                         // the stop signal of the image, 0 for none
+	imageUser *string                     // the user of the image, once it is there
+	held      bool                        // it starts once imageUser is known
+	renew     bool                        // it ends to start again with other resources (resize.go)
+	actual    corev1.ResourceRequirements // the ones that the last run has
+	told      bool                        // the events of the pull are those of the next start
+	// the image that the VM has for c, which may be another one than the one
+	// of the pod (reimage.go)
+	vmImage     string
+	late        bool // the VM goes on without it when its image does not come
+	pullBackoff time.Duration
+	configErr   string // the last error of its config that the events tell
+	tries       int    // counts the tries to bring it into the VM
 }
 
 // tabPod is a pod on the tab node.
@@ -119,10 +135,10 @@ type tabPod struct {
 	n               *tabNode
 	uid             types.UID
 	namespace, name string
-	restartPolicy   corev1.RestartPolicy
 	ref             *corev1.ObjectReference
 	ip              string
 	hostname        string
+	imageVols       []*imageVol
 	pod             *corev1.Pod     // as it was bound, for env, volumes and the downward API
 	spec            *corev1.PodSpec // for DNS and /etc/hosts (clusternet.go)
 	ctrs            []*tabCtr       // init containers, containers, ephemeral containers
@@ -130,21 +146,27 @@ type tabPod struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 
-	mu      sync.Mutex
-	w       dialer // what runs the pod, once a container started
-	phase   corev1.PodPhase
-	reason  string // of the pod, when the tab cannot run it at all
-	message string
-	started metav1.Time
-	vmGen   int         // the run of the sandbox that starts now (claimVolume)
-	push    sync.Mutex  // one status update at a time
-	down    *shutdown   // the containers end for good (lifecycle.go)
-	deleted bool        // the API object is about to go (terminate)
-	expiry  *time.Timer // activeDeadlineSeconds (lifecycle.go)
-	expires *int64
-	files   map[string][]vmFile // the volumes with files in the VM, by name (volumes.go)
-	tokens  map[string]podToken
-	refresh chan struct{}
+	mu         sync.Mutex
+	w          dialer // what runs the pod, once a container started
+	phase      corev1.PodPhase
+	reason     string // of the pod, when the tab cannot run it at all
+	message    string
+	started    metav1.Time
+	vmGen      int         // the run of the sandbox that starts now (claimVolume)
+	specGen    int64       // the generation of the pod that the containers follow
+	push       sync.Mutex  // one status update at a time
+	down       *shutdown   // the containers end for good (lifecycle.go)
+	restarting bool        // all containers restart (restart.go)
+	vmMemory   int64       // of the VM, in bytes
+	vmReserve  int64       // what vmMemory can become in this VM
+	resizing   podResize   // resize.go
+	deleted    bool        // the API object is about to go (terminate)
+	expiry     *time.Timer // activeDeadlineSeconds (lifecycle.go)
+	expires    *int64
+	files      map[string][]vmFile // the volumes with files in the VM, by name (volumes.go)
+	tokens     map[string]podToken
+	refresh    chan struct{}
+	changed    chan struct{} // the image of a container changed (reimage.go)
 
 	// events of the VM and the probes for the loop of the pod (runVM)
 	evMu   sync.Mutex
@@ -155,28 +177,33 @@ type tabPod struct {
 func (n *tabNode) newPod(pod *corev1.Pod) *tabPod {
 	ctx, cancel := context.WithCancel(context.Background())
 	tp := &tabPod{
-		n:             n,
-		uid:           pod.UID,
-		namespace:     pod.Namespace,
-		name:          pod.Name,
-		restartPolicy: pod.Spec.RestartPolicy,
-		ref:           &corev1.ObjectReference{Kind: "Pod", APIVersion: "v1", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID},
-		ip:            n.allocateIP(),
-		hostname:      pod.Name,
-		pod:           pod.DeepCopy(),
-		spec:          pod.Spec.DeepCopy(),
-		ctx:           ctx,
-		cancel:        cancel,
-		phase:         corev1.PodPending,
-		started:       metav1.Now(),
-		notify:        make(chan struct{}, 1),
-		refresh:       make(chan struct{}, 1),
+		n:         n,
+		uid:       pod.UID,
+		namespace: pod.Namespace,
+		name:      pod.Name,
+		ref:       &corev1.ObjectReference{Kind: "Pod", APIVersion: "v1", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID},
+		ip:        n.allocateIP(),
+		hostname:  pod.Name,
+		pod:       pod.DeepCopy(),
+		spec:      pod.Spec.DeepCopy(),
+		ctx:       ctx,
+		cancel:    cancel,
+		phase:     corev1.PodPending,
+		started:   metav1.Now(),
+		specGen:   pod.Generation,
+		notify:    make(chan struct{}, 1),
+		refresh:   make(chan struct{}, 1),
+		changed:   make(chan struct{}, 1),
 	}
 	if pod.Spec.HostNetwork {
-		tp.ip = n.ip
-	}
-	if pod.Spec.Hostname != "" {
+		tp.ip, tp.hostname = n.ip, n.name
+	} else if h := pod.Spec.HostnameOverride; h != nil {
+		tp.hostname, tp.spec.Subdomain = *h, ""
+	} else if pod.Spec.Hostname != "" {
 		tp.hostname = pod.Spec.Hostname
+	}
+	if len(tp.hostname) > 63 { // as truncatePodHostnameIfNeeded of the kubelet
+		tp.hostname = strings.TrimRight(tp.hostname[:63], "-.")
 	}
 	for _, c := range pod.Spec.InitContainers {
 		tc := tp.addCtr(c, ctrInit)
@@ -267,6 +294,9 @@ func (tp *tabPod) run() {
 	if len(tp.ignored) > 0 {
 		tp.event(corev1.EventTypeWarning, "Unsupported", "the tab node has no "+strings.Join(tp.ignored, ", ")+"; the containers start without")
 	}
+	if l := emptyHostPaths(tp.pod); len(l) > 0 {
+		tp.event(corev1.EventTypeWarning, "Unsupported", "the tab node has no files of its own for its pods: volume "+strings.Join(l, ", ")+" belongs to this pod alone and starts empty")
+	}
 	if model, ok := webllmModel(tp.main().spec.Image); ok {
 		tp.runWorkload(model)
 		return
@@ -290,6 +320,20 @@ func (tp *tabPod) run() {
 	tp.runVM()
 }
 
+// invalidImage tells whether the image of c has no valid name, as the image
+// manager of the kubelet does.
+func (tp *tabPod) invalidImage(c *tabCtr) bool {
+	_, _, _, err := parsers.ParseImageName(c.spec.Image)
+	if err == nil {
+		return false
+	}
+	msg := fmt.Sprintf("Failed to apply default image tag %q: %v", c.spec.Image, err)
+	c.event(corev1.EventTypeWarning, "InspectFailed", msg)
+	c.event(corev1.EventTypeWarning, "Failed", "Error: InvalidImageName")
+	tp.setWaiting(c, "InvalidImageName", msg)
+	return true
+}
+
 // runWorkload runs the language model and restarts it after a failure, with
 // the same back-off as the kubelet.
 func (tp *tabPod) runWorkload(model string) {
@@ -307,7 +351,7 @@ func (tp *tabPod) runWorkload(model string) {
 			logs.finish()
 			return
 		}
-		pull := &imagePull{c: c, t0: time.Now()}
+		pull := c.newPull()
 		err = w.start(ctx, logs, pull)
 		if ctx.Err() != nil {
 			w.stop()
@@ -320,10 +364,10 @@ func (tp *tabPod) runWorkload(model string) {
 				logs.finish()
 				// the download failed: the kubelet calls that a failed pull
 				tp.pullFailed(c, err)
-				if !tp.sleep(backoff) {
-					return
+				if first := failedPullFor(backoff); tp.sleep(first) {
+					tp.pullBackOff(c, err)
+					tp.sleep(backoff - first)
 				}
-				tp.pullBackOff(c, err)
 				backoff = min(backoff*2, backoffMax)
 				continue
 			}
@@ -366,12 +410,24 @@ func (tp *tabPod) pullFailed(c *tabCtr, err error) {
 	tp.setWaiting(c, "ErrImagePull", err.Error())
 }
 
+// failedPullFor is how long a failed pull is ErrImagePull, before it becomes
+// ImagePullBackOff for the rest of its back-off. The kubelet tells that with
+// its next sync of the pod: at once after the first pull, because the sandbox
+// is new, and after ten seconds or more later.
+func failedPullFor(backoff time.Duration) time.Duration {
+	if backoff <= backoffStart {
+		return time.Second
+	}
+	return 10 * time.Second
+}
+
 // pullBackOff is the state after a failed pull, while the kubelet waits.
 func (tp *tabPod) pullBackOff(c *tabCtr, err error) {
 	if _, ok := errors.AsType[errNeverPull](err); ok {
 		return
 	}
 	c.event(corev1.EventTypeNormal, "BackOff", fmt.Sprintf("Back-off pulling image %q", c.spec.Image))
+	c.event(corev1.EventTypeWarning, "Failed", "Error: ImagePullBackOff")
 	tp.setWaiting(c, "ImagePullBackOff", fmt.Sprintf("Back-off pulling image %q: ErrImagePull: %v", c.spec.Image, err))
 }
 
@@ -395,33 +451,9 @@ func (tp *tabPod) newRun(c *tabCtr) *logBuffer {
 	default:
 	}
 	c.run++
+	c.seen, c.seenAt = 0, time.Now()
+	c.renew, c.actual = false, c.spec.Resources
 	return c.logs
-}
-
-// restarts tells whether c starts again after it exited with code.
-func (tp *tabPod) restarts(c *tabCtr, code int) bool {
-	tp.mu.Lock()
-	down := tp.down != nil
-	tp.mu.Unlock()
-	switch {
-	case down:
-		return false
-	case c.kind == ctrEphemeral:
-		return false
-	case c.sidecar:
-		return true
-	case c.kind == ctrInit:
-		// an init container that failed runs again, unless the pod never
-		// restarts
-		return code != 0 && tp.restartPolicy != corev1.RestartPolicyNever
-	}
-	switch tp.restartPolicy {
-	case corev1.RestartPolicyNever:
-		return false
-	case corev1.RestartPolicyOnFailure:
-		return code != 0
-	}
-	return true
 }
 
 // backOff waits before c starts again, as CrashLoopBackOff. It returns
@@ -449,11 +481,25 @@ type errNeverPull struct{ error }
 // imagePull tells the events of a container what the kubelet would say
 // about an image pull.
 type imagePull struct {
-	c       *tabCtr
+	say     func(typ, reason, msg string)
+	name    string // of the container, "" for an image volume
+	image   string
 	t0      time.Time
 	mu      sync.Mutex
 	pulling bool // the download started
-	pulled  bool // the download is done, the container is created
+	pulled  bool // the download is done
+	created bool // the container was created from it
+	held    int  // why it cannot be created yet: waitForVolumes, waitForConfig
+}
+
+func newPull(say func(typ, reason, msg string), image string) *imagePull {
+	return &imagePull{say: say, image: image, t0: time.Now()}
+}
+
+func (c *tabCtr) newPull() *imagePull {
+	p := newPull(c.event, c.spec.Image)
+	p.name = c.spec.Name
+	return p
 }
 
 // fetching says that the image downloads, not that the browser has it.
@@ -464,30 +510,52 @@ func (p *imagePull) fetching() {
 		return
 	}
 	p.pulling = true
-	p.c.event(corev1.EventTypeNormal, "Pulling", fmt.Sprintf("Pulling image %q", p.c.spec.Image))
+	p.say(corev1.EventTypeNormal, "Pulling", fmt.Sprintf("Pulling image %q", p.image))
 }
 
 // done says that the download is complete, with its size if known. Without
 // a download, the image was already there.
-func (p *imagePull) done(size int64) { p.finish(size, true) }
+func (p *imagePull) done(size int64) { p.finish(size, 0, true) }
 
-// finish is done; created tells whether the container was created from it.
-func (p *imagePull) finish(size int64, created bool) {
+// finish is done; created tells whether the container was created from it, and
+// took how long the page needed for the download, which may have begun before
+// it was the turn of the container.
+func (p *imagePull) finish(size int64, took time.Duration, created bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.pulled {
 		return
 	}
 	p.pulled = true
-	image := p.c.spec.Image
+	image := p.image
 	if p.pulling {
-		d := time.Since(p.t0).Truncate(time.Millisecond)
-		p.c.event(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Successfully pulled image %q in %v (%v including waiting). Image size: %d bytes.", image, d, d, size))
+		d := max(time.Since(p.t0), took).Truncate(time.Millisecond)
+		p.say(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Successfully pulled image %q in %v (%v including waiting). Image size: %d bytes.", image, d, d, size))
 	} else {
-		p.c.event(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Container image %q already present on machine and can be accessed by the pod", image))
+		p.say(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Container image %q already present on machine and can be accessed by the pod", image))
 	}
-	if created {
-		p.c.event(corev1.EventTypeNormal, "Created", "Created container: "+p.c.spec.Name)
+	if created && p.held == 0 {
+		p.create()
+	}
+}
+
+func (p *imagePull) create() {
+	p.created = true
+	p.say(corev1.EventTypeNormal, "Created", "Created container: "+p.name)
+}
+
+// hold keeps the container from being created, for the reason why.
+func (p *imagePull) hold(why int, held bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	was := p.held
+	if held {
+		p.held |= why
+		return
+	}
+	p.held &^= why
+	if was != 0 && p.held == 0 && p.pulled && !p.created {
+		p.create()
 	}
 }
 
@@ -544,7 +612,10 @@ func (tp *tabPod) setWaiting(c *tabCtr, reason, msg string) {
 	tp.update()
 }
 
-// setTerminated records that c ended. Unless it restarts, it is done.
+// setTerminated records that c ended. Unless it restarts, it is done. With a
+// new image or other resources it still counts as running until it starts, as with the kubelet:
+// the API server refuses to let a container leave the state Terminated if its
+// restart policy would not start it again.
 func (tp *tabPod) setTerminated(c *tabCtr, code int, reason, msg string, restart bool) {
 	tp.mu.Lock()
 	logs := c.logs
@@ -553,7 +624,9 @@ func (tp *tabPod) setTerminated(c *tabCtr, code int, reason, msg string, restart
 	if r := c.status.State.Running; r != nil {
 		t.StartedAt = r.StartedAt
 	}
-	c.status.State = corev1.ContainerState{Terminated: t}
+	if !restart || !c.renamed() && !c.renew || c.status.State.Running == nil {
+		c.status.State = corev1.ContainerState{Terminated: t}
+	}
 	c.status.Ready, c.status.Started = false, ptr.To(false)
 	c.ready, c.startupOK = false, false
 	if c.probes != nil {
@@ -604,7 +677,11 @@ func (tp *tabPod) settle() bool {
 func (tp *tabPod) setRunning(c *tabCtr, imageID, runtime string) {
 	tp.mu.Lock()
 	c.runAt = time.Now()
-	c.status.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}}
+	// The init containers run again in a new sandbox. The status shows that
+	// only if the API server allows it.
+	if t := c.status.State.Terminated; t == nil || podutil.ContainerShouldRestart(c.spec, *tp.spec, t.ExitCode) {
+		c.status.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}}
+	}
 	// without a startup probe the container counts as started at once,
 	// without a readiness probe as ready once started (probes.go)
 	c.startupOK = c.spec.StartupProbe == nil
@@ -638,63 +715,7 @@ func (tp *tabPod) update() {
 		if pod.UID != tp.uid {
 			return nil
 		}
-		s := &pod.Status
-		tp.mu.Lock()
-		phase, reason, message := tp.phase, tp.reason, tp.message
-		if (phase == corev1.PodSucceeded || phase == corev1.PodFailed) && slices.ContainsFunc(tp.ctrs, func(c *tabCtr) bool { return c.up && c.kind != ctrEphemeral }) {
-			phase, reason, message = corev1.PodRunning, "", "" // the containers still stop
-		}
-		var inits, regular, ephemeral []corev1.ContainerStatus
-		initialized, ready := true, true
-		for _, c := range tp.ctrs {
-			cs := *c.status.DeepCopy()
-			cs.Ready = c.ready
-			cs.Started = ptr.To(c.startupOK && cs.State.Running != nil)
-			switch c.kind {
-			case ctrInit:
-				inits = append(inits, cs)
-				if c.sidecar {
-					initialized = initialized && *cs.Started
-					ready = ready && cs.Ready
-				} else {
-					initialized = initialized && cs.State.Terminated != nil && cs.State.Terminated.ExitCode == 0
-				}
-			case ctrRegular:
-				regular = append(regular, cs)
-				ready = ready && cs.Ready
-			case ctrEphemeral:
-				cs.Ready, cs.Started = false, nil
-				ephemeral = append(ephemeral, cs)
-			}
-		}
-		tp.mu.Unlock()
-
-		s.Phase, s.Reason, s.Message = phase, reason, message
-		s.HostIP, s.HostIPs = tp.n.ip, []corev1.HostIP{{IP: tp.n.ip}}
-		s.PodIP, s.PodIPs = tp.ip, []corev1.PodIP{{IP: tp.ip}}
-		s.StartTime = &tp.started
-		if reason != unsupportedPod && reason != sysctlForbidden {
-			s.InitContainerStatuses, s.ContainerStatuses, s.EphemeralContainerStatuses = inits, regular, ephemeral
-		}
-		cond := func(b bool) corev1.ConditionStatus {
-			if b {
-				return corev1.ConditionTrue
-			}
-			return corev1.ConditionFalse
-		}
-		ready = ready && initialized && phase == corev1.PodRunning
-		for _, c := range []struct {
-			t corev1.PodConditionType
-			s corev1.ConditionStatus
-		}{
-			{corev1.PodReadyToStartContainers, corev1.ConditionTrue},
-			{corev1.PodInitialized, cond(initialized)},
-			{corev1.ContainersReady, cond(ready)},
-			{corev1.PodReady, cond(ready)},
-			{corev1.PodScheduled, corev1.ConditionTrue},
-		} {
-			setPodCondition(s, c.t, c.s)
-		}
+		tp.apply(pod)
 		_, err = pods.UpdateStatus(context.Background(), pod, metav1.UpdateOptions{})
 		return err
 	})
@@ -703,15 +724,81 @@ func (tp *tabPod) update() {
 	}
 }
 
-func setPodCondition(s *corev1.PodStatus, t corev1.PodConditionType, status corev1.ConditionStatus) {
-	for i := range s.Conditions {
-		if s.Conditions[i].Type == t {
-			if s.Conditions[i].Status != status {
-				s.Conditions[i].Status = status
-				s.Conditions[i].LastTransitionTime = metav1.Now()
+// apply sets the status of pod as the kubelet would.
+func (tp *tabPod) apply(pod *corev1.Pod) {
+	s, old := &pod.Status, pod.Status.DeepCopy()
+	tp.mu.Lock()
+	phase, reason, message, specGen := tp.phase, tp.reason, tp.message, tp.specGen
+	restarting := tp.restarting
+	if (phase == corev1.PodSucceeded || phase == corev1.PodFailed) && slices.ContainsFunc(tp.ctrs, func(c *tabCtr) bool { return c.up && c.kind != ctrEphemeral }) {
+		phase, reason, message = corev1.PodRunning, "", "" // the containers still stop
+	}
+	var inits, regular, ephemeral []corev1.ContainerStatus
+	for _, c := range tp.ctrs {
+		cs := *c.status.DeepCopy()
+		cs.Ready = c.ready
+		cs.Started = ptr.To(c.startupOK && cs.State.Running != nil)
+		c.setResources(&cs)
+		cs.VolumeMounts = mountStatuses(c.spec.VolumeMounts)
+		switch c.kind {
+		case ctrInit:
+			if t := cs.State.Terminated; !c.sidecar {
+				cs.Ready = t != nil && t.ExitCode == 0
 			}
-			return
+			inits = append(inits, cs)
+		case ctrRegular:
+			if phase == corev1.PodRunning && cs.State.Waiting != nil && cs.LastTerminationState.Terminated == nil {
+				phase = corev1.PodPending // until all of them have run
+			}
+			regular = append(regular, cs)
+		case ctrEphemeral:
+			cs.Ready, cs.Started = false, nil
+			ephemeral = append(ephemeral, cs)
 		}
 	}
-	s.Conditions = append(s.Conditions, corev1.PodCondition{Type: t, Status: status, LastTransitionTime: metav1.Now()})
+	tp.setResources(s)
+	resizes := []*corev1.PodCondition{tp.resizing.pending, tp.resizing.progress}
+	tp.mu.Unlock()
+
+	s.Phase, s.Reason, s.Message, s.ObservedGeneration = phase, reason, message, specGen
+	s.HostIP, s.HostIPs = tp.n.ip, []corev1.HostIP{{IP: tp.n.ip}}
+	s.PodIP, s.PodIPs = tp.ip, []corev1.PodIP{{IP: tp.ip}}
+	s.StartTime = &tp.started
+	if reason != unsupportedPod && reason != sysctlForbidden {
+		s.InitContainerStatuses, s.ContainerStatuses, s.EphemeralContainerStatuses = inits, regular, ephemeral
+	}
+
+	all := slices.Concat(inits, regular)
+	sandbox := corev1.PodCondition{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionTrue}
+	if phase == corev1.PodSucceeded || phase == corev1.PodFailed {
+		sandbox.Status, sandbox.Reason, sandbox.Message = corev1.ConditionFalse, kubetypes.PodSandboxNotReadyReason, kubetypes.PodSandboxNotReadyMsgSandboxNotReady
+	}
+	own := []corev1.PodCondition{
+		sandbox,
+		podstatus.GeneratePodInitializedCondition(pod, old, all, phase),
+		podstatus.GeneratePodReadyCondition(pod, old, old.Conditions, all, phase),
+		podstatus.GenerateContainersReadyCondition(pod, old, all, phase),
+		{Type: corev1.PodScheduled, Status: corev1.ConditionTrue},
+	}
+	if podutil.AllContainersCouldRestart(tp.spec) {
+		c := corev1.PodCondition{Type: corev1.AllContainersRestarting, Status: corev1.ConditionFalse}
+		if restarting {
+			c.Status, c.Reason, c.Message = corev1.ConditionTrue, podstatus.RestartAllContainersStarted, "container exited with restart policy rule"
+		}
+		own = append(own, c)
+	}
+	for _, c := range resizes {
+		if c != nil {
+			own = append(own, *c)
+		}
+	}
+	// the conditions of others, such as the ones of readiness gates, stay
+	s.Conditions = slices.DeleteFunc(s.Conditions, func(c corev1.PodCondition) bool { return kubetypes.PodConditionByKubelet(c.Type) })
+	for _, c := range own {
+		c.ObservedGeneration, c.LastTransitionTime = specGen, metav1.Now()
+		if _, o := podutil.GetPodConditionFromList(old.Conditions, c.Type); o != nil && o.Status == c.Status {
+			c.LastTransitionTime = o.LastTransitionTime
+		}
+		s.Conditions = append(s.Conditions, c)
+	}
 }

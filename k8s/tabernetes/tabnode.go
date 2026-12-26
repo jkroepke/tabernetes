@@ -29,6 +29,8 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/component-base/version"
+	"k8s.io/kubernetes/pkg/features"
+	podstatus "k8s.io/kubernetes/pkg/kubelet/status"
 	"k8s.io/utils/ptr"
 )
 
@@ -184,7 +186,8 @@ func (n *tabNode) close() {
 	}
 }
 
-func (n *tabNode) node() *corev1.Node {
+// capacity is what the pods of the tab can ask for.
+func (n *tabNode) capacity() corev1.ResourceList {
 	cpus := js.Global().Get("navigator").Get("hardwareConcurrency").Int()
 	mem := 4
 	if m := js.Global().Get("navigator").Get("deviceMemory"); m.Type() == js.TypeNumber && m.Int() > 0 {
@@ -196,12 +199,17 @@ func (n *tabNode) node() *corev1.Node {
 		corev1.ResourcePods:   *resource.NewQuantity(8, resource.DecimalSI),
 		webgpuResource:        *resource.NewQuantity(0, resource.DecimalSI),
 	}
-	runtime := n.vmRuntime()
 	if n.gpu != nil {
 		capacity[webgpuResource] = *resource.NewQuantity(1, resource.DecimalSI)
-		if runtime == "" {
-			runtime = "webgpu://" + n.gpu.String()
-		}
+	}
+	return capacity
+}
+
+func (n *tabNode) node() *corev1.Node {
+	capacity := n.capacity()
+	runtime := n.vmRuntime()
+	if n.gpu != nil && runtime == "" {
+		runtime = "webgpu://" + n.gpu.String()
 	}
 	if runtime == "" {
 		runtime = "webgpu://none"
@@ -237,6 +245,12 @@ func (n *tabNode) node() *corev1.Node {
 			Addresses: []corev1.NodeAddress{
 				{Type: corev1.NodeInternalIP, Address: n.ip},
 				{Type: corev1.NodeHostName, Address: n.name},
+			},
+			// what the scheduler wants to know of the kubelet
+			DeclaredFeatures: []string{
+				string(features.InPlacePodLevelResourcesVerticalScaling),
+				string(features.InPlacePodVerticalScalingInitContainers),
+				string(features.RestartAllContainersOnContainerExits),
 			},
 			DaemonEndpoints: corev1.NodeDaemonEndpoints{KubeletEndpoint: corev1.DaemonEndpoint{Port: 10250}},
 			NodeInfo: corev1.NodeSystemInfo{
@@ -454,7 +468,13 @@ func (n *tabNode) sync(pod *corev1.Pod) {
 		}
 		tp.deadline(pod)
 		tp.relabel(pod)
+		tp.setImages(pod)
+		n.resize(tp, pod)
+		if podstatus.NeedToReconcilePodReadiness(pod) {
+			go tp.update()
+		}
 	}
+	n.retryResizes() // pod may have ended
 	n.mu.Unlock()
 	if pod.DeletionTimestamp != nil {
 		go n.terminate(pod, tp)
@@ -489,6 +509,7 @@ func (n *tabNode) forget(uid types.UID) {
 	n.mu.Lock()
 	tp := n.pods[uid]
 	delete(n.pods, uid)
+	n.retryResizes()
 	n.mu.Unlock()
 	if tp != nil {
 		tp.stop("", "")
@@ -530,7 +551,8 @@ func (n *tabNode) allocateIP() string {
 type logBuffer struct {
 	mu      sync.Mutex
 	lines   []logLine
-	dropped int
+	dropped int // lines
+	gone    int // their bytes
 	part    []byte
 	wake    chan struct{}
 	done    chan struct{}
@@ -540,6 +562,13 @@ type logLine struct {
 	t       time.Time
 	text    string
 	partial bool
+}
+
+func (l logLine) size() int {
+	if l.partial {
+		return len(l.text)
+	}
+	return len(l.text) + 1
 }
 
 func newLogBuffer() *logBuffer {
@@ -590,6 +619,9 @@ func (b *logBuffer) finish() {
 func (b *logBuffer) trim() {
 	if len(b.lines) > 5000 {
 		b.dropped += len(b.lines) - 4000
+		for _, l := range b.lines[:len(b.lines)-4000] {
+			b.gone += l.size()
+		}
 		b.lines = append([]logLine(nil), b.lines[len(b.lines)-4000:]...)
 	}
 }
@@ -601,6 +633,72 @@ func (b *logBuffer) since(i int) ([]logLine, int, <-chan struct{}) {
 	defer b.mu.Unlock()
 	j := min(max(i-b.dropped, 0), len(b.lines))
 	return append([]logLine(nil), b.lines[j:]...), b.dropped + len(b.lines), b.wake
+}
+
+// start returns how many bytes come before the line number i.
+func (b *logBuffer) start(i int) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.bytes(i - b.dropped)
+}
+
+// bytes counts what came before the line with the index i of b.lines.
+func (b *logBuffer) bytes(i int) int {
+	n := b.gone
+	for _, l := range b.lines[:min(max(i, 0), len(b.lines))] {
+		n += l.size()
+	}
+	return n
+}
+
+// between returns the bytes from number i to number j, as far as they are
+// still there.
+func (b *logBuffer) between(i, j int) []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []byte
+	at := b.gone
+	add := func(s string) {
+		if from, to := max(i-at, 0), min(j-at, len(s)); from < to {
+			out = append(out, s[from:to]...)
+		}
+		at += len(s)
+	}
+	for _, l := range b.lines {
+		add(l.text)
+		if !l.partial {
+			add("\n")
+		}
+	}
+	add(string(b.part))
+	return out
+}
+
+// wait returns once n bytes are there, or all of them of a container that has
+// ended. It returns false if that takes longer than d.
+func (b *logBuffer) wait(ctx context.Context, n int, d time.Duration) bool {
+	late := time.After(d)
+	for {
+		b.mu.Lock()
+		have, wake := b.bytes(len(b.lines))+len(b.part), b.wake
+		b.mu.Unlock()
+		select {
+		case <-b.done:
+			return true
+		default:
+		}
+		if have >= n {
+			return true
+		}
+		select {
+		case <-b.done:
+		case <-wake:
+		case <-late:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
 }
 
 // tail returns the last lines, at most n of them and size bytes.

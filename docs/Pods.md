@@ -53,10 +53,19 @@ sends CORS headers and needs no login.
 Up to 3 layers download and unpack at once, each in a worker of its own. An
 image without a `linux/arm64` variant fails with `ErrImagePull`.
 
+As on every node, a container waits only for its own image: while one cannot be
+pulled, the others of the pod run. The environment is read when a container
+starts, so an init container can make the Secret that the next one takes its
+variables from.
+
 Like the kubelet, the worker follows `imagePullPolicy`: with `IfNotPresent`
 (the default for a tag other than `latest`) and `Never`, an image that is
 complete in the browser starts without a request to the mirror, and `Never`
 without the image is `ErrImageNeverPull`.
+
+The image of a pod can change while the pod exists, for example with `kubectl
+set image pod/web web=nginx` after a typo. As on every node, only the container
+with the new image starts again.
 
 ## The image store
 
@@ -80,9 +89,31 @@ VM.
 
 ## The VM
 
-The VM has 256 MiB of RAM, or the memory limit of the pod, at most 2 GiB, and
-one CPU. The RAM is only what the pod uses: an nginx pod costs the tab about
-40 MiB.
+The VM has one CPU, and as much RAM as the memory limit of the pod says: 1 GiB
+without a limit, at most 3.5 GiB. The kernel takes RAM from the browser only
+when a program needs it: an nginx pod costs the tab about 40 MiB. What the
+browser gave stays with the pod until the pod ends, so above 256 MiB the kernel
+drops cached files before it takes more.
+
+A container that needs more than the limit ends with the reason `OOMKilled`, as
+on a node. Unlike there, the containers of a pod share one limit, the sum of
+theirs.
+
+The resources of a running pod can change, with the messages of the kubelet
+(`k8s/tabernetes/resize.go`):
+
+```sh
+kubectl patch pod web --subresource resize -p \
+  '{"spec":{"containers":[{"name":"web","resources":{"limits":{"memory":"512Mi"}}}]}}'
+```
+
+CPU changes at once, because it only counts for the scheduler: a tab does not
+throttle a container. Another memory limit applies while the pod runs, up to
+1 GiB, or to the limit with which the pod started if that was more. Beyond that
+the pod needs a new VM. It gets one when its containers restart: at once with
+the `resizePolicy` `RestartContainer`, else the resize is `Deferred` until they
+end on their own. For a pod with an `emptyDir` volume it is `Infeasible`,
+because a new VM would lose the files.
 
 The kernel is an upstream stable Linux (7.4) with an architecture of its own,
 `arch/wasm`. It has no PCI bus, no interrupt controller and no virtio: it calls
@@ -156,11 +187,20 @@ The console (`/dev/hvc0`) is the log of the first container. On a second line
 lines of the other containers, or why a container did not start (`StartError`,
 exit code 128).
 The exit code goes through the restart policy (`Completed`, `Error`,
-`CrashLoopBackOff`).
+`CrashLoopBackOff`). As on a node, the first restart comes at once, the next
+ones after 10 seconds, 20 seconds and so on. The next run has the files of the
+image again: what the container wrote is gone, except in its volumes (init
+mounts the image once more). A container can have a `restartPolicy` and
+`restartPolicyRules` of its own, and with the action `RestartAllContainers` the
+whole pod starts again in its VM, from the first init container on. It keeps its
+address and its volumes.
 
 The kubelet side (`k8s/tabernetes/vm.go`) runs the init containers in order,
 then the containers, and the probes (`k8s/tabernetes/probes.go`: startup,
 liveness, readiness with exec, httpGet, tcpSocket and gRPC).
+The conditions in the status of the pod come from the code of the kubelet, with
+its reasons (`ContainersNotReady`, `PodCompleted`, ...), and a pod with
+`readinessGates` is ready once somebody set their conditions, too.
 
 ### securityContext
 
@@ -213,7 +253,9 @@ that runs longer than its `activeDeadlineSeconds` fails with
 60250 and starts the command in the container, with a pty for `-t`
 (`wasmkernel/init/init.c`, `k8s/tabernetes/vmexec.go`). With `stdin` and `tty` in the
 pod (`kubectl run -it`), the entrypoint gets a pty, too, and `kubectl attach`
-connects to it.
+connects to it. An attach right after the start begins with the output that
+`kubectl` has not seen yet, so `kubectl run --rm -it --restart=Never web --image=busybox -- date` shows it once,
+also when the container has already ended.
 
 ## kubectl top and autoscaling
 
@@ -241,7 +283,7 @@ around them. Nothing is measured while nobody asks.
 ## Volumes
 
 The volumes (ConfigMap, Secret, downward API, projected with the token of the
-service account, emptyDir, PersistentVolumeClaim) are files in
+service account, emptyDir, ephemeral, PersistentVolumeClaim, hostPath, image) are files in
 `/.tabernetes/v/<name>`, laid out like the kubelet writes them, and init binds
 them into the containers. A pod that asks for another volume gets an
 `Unsupported` warning event and starts without it.
@@ -257,6 +299,28 @@ kubelet:
 kubectl create configmap demo --from-literal=greeting=hello
 kubectl patch configmap demo -p '{"data":{"greeting":"hi"}}'
 ```
+
+### Images as volumes
+
+A volume with an `image` holds the files of that image, read-only
+(`k8s/tabernetes/imagevol.go`), so data can come from a registry without a copy
+in the image of the program:
+
+```yaml
+spec:
+  containers:
+  - name: web
+    image: busybox
+    command: [httpd, -f, -h, /site]
+    volumeMounts:
+    - {name: site, mountPath: /site, subPath: usr/share/nginx/html}
+  volumes:
+  - name: site
+    image: {reference: nginx}
+```
+
+The tab pulls it like the image of a container, and the containers wait for it.
+No program of it runs, so an image for one platform may be of any platform.
 
 ### PersistentVolumeClaims
 
@@ -295,6 +359,33 @@ at its first use.
 - The nodes from `join` cannot use these volumes.
 - Deleting the claim deletes the volume and its data (reclaim policy
   `Delete`).
+
+A PersistentVolume that you make yourself works too when it has a `hostPath`
+or is `local`, as in the
+[tutorial of the Kubernetes documentation](https://kubernetes.io/docs/tasks/configure-pod-container/configure-persistent-volume-storage/).
+Its files are in the storage of the browser as well, under the name of the
+PersistentVolume and not under the path. They stay while the PersistentVolume
+exists.
+
+### The node of a tab
+
+On a real node, the pods share the kernel, the network and the files of the
+host. In a tab, each pod has a VM of its own, so a pod that wants the host gets
+what is there (`k8s/tabernetes/hostpath.go`, `hostPod` in
+`k8s/tabernetes/podnet.go`):
+
+| The pod asks for | What it gets |
+| --- | --- |
+| `hostPath` below `/proc`, `/sys` or `/dev` | that of its VM |
+| `hostPath` `/etc/machine-id`, `/etc/hostname` | a file with the values of the node |
+| `hostPath`, any other path | an empty directory of this pod alone, with an `Unsupported` warning event. A `type` is checked as on a node: there is no `/var/run/docker.sock` |
+| `hostPort` | the port on the address of the node |
+| `hostNetwork` | the address and the name of the node. Its ports answer there, but `localhost` is the pod alone |
+| `hostPID` | the processes of its VM: those of the pod and init |
+
+So an agent such as node_exporter runs and measures its own VM. The address of
+the node belongs to the cluster: pods and the terminal reach it, and the
+browser with [`proxy`](Terminal#proxy-and-vnc).
 
 ## Network
 

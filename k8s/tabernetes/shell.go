@@ -1,18 +1,23 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"syscall/js"
 
+	"k8s.io/klog/v2"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
@@ -28,6 +33,15 @@ type shell struct {
 	mu     sync.Mutex
 	runner *interp.Runner
 	cancel context.CancelFunc
+	rc     bool     // has read ~/.bashrc
+	comp   sync.Map // command -> the function that completes it, for "complete"
+
+	// Background jobs, such as "k port-forward deploy/web 8080:80 &", outlive
+	// their command line: Ctrl-C leaves them alone, "kill %1" ends one, exit
+	// and the end of the tab all of them.
+	stopJobs context.CancelFunc
+	hasJobs  bool // a command line had a job
+	code     int  // $? of the last command line
 
 	// set for the duration of one run
 	jsBuiltins js.Value
@@ -40,32 +54,127 @@ func newShell(sess *session) *shell {
 		interp.Dir("/root"),
 		interp.Env(expand.ListEnviron(append(os.Environ(),
 			"HOME=/root", "USER=root", "PATH=/usr/bin:/bin", "SHELL=/bin/sh", "TERM=xterm-256color",
-			"KUBECONFIG=/root/.kube/config",
+			"KUBECONFIG=/root/.kube/config", "HOSTNAME="+sess.name,
 		)...)),
-		interp.CallHandler(renameCall),
+		interp.CallHandler(func(ctx context.Context, args []string) ([]string, error) {
+			// "exec bash" reads a changed ~/.bashrc, like the new shell after exit
+			if len(args) == 2 && args[0] == "exec" && (args[1] == "bash" || args[1] == "sh" || args[1] == "/bin/sh") {
+				return []string{"exit", "0"}, nil
+			}
+			return renameCall(ctx, args)
+		}),
 		interp.OpenHandler(openHandler),
+		interp.ProcSubstHandler(procSubst),
 		interp.ExecHandlers(s.exec),
 	)
 	if err != nil {
 		panic(err)
 	}
 	s.runner = r
+	s.newJobs()
 	return s
 }
 
-// openHandler adds /dev/null, which the in-memory file system does not have.
-func openHandler(ctx context.Context, path string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
-	if path == "/dev/null" {
-		return devNull{}, nil
-	}
-	return interp.DefaultOpenHandler()(ctx, path, flag, perm)
+// newJobs gives the jobs of the next command lines a context of their own.
+func (s *shell) newJobs() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stopJobs, s.hasJobs = cancel, false
+	interp.BackgroundContext(ctx)(s.runner)
 }
 
-type devNull struct{}
+// openHandler opens the files of redirects. /dev/stdout and the like are the
+// streams of the shell.
+func openHandler(ctx context.Context, path string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
+	hc := interp.HandlerCtx(ctx)
+	switch path {
+	case "/dev/stdin", "/dev/stdout", "/dev/tty":
+		return stream{stdinOf(hc), hc.Stdout}, nil
+	case "/dev/stderr":
+		return stream{stdinOf(hc), hc.Stderr}, nil
+	}
+	f, err := interp.DefaultOpenHandler()(ctx, path, flag, perm)
+	if err == nil && flag&(os.O_WRONLY|os.O_RDWR) != 0 {
+		f = &redirect{f, path, hc.Stderr}
+	}
+	return f, err
+}
 
-func (devNull) Read([]byte) (int, error)    { return 0, io.EOF }
-func (devNull) Write(b []byte) (int, error) { return len(b), nil }
-func (devNull) Close() error                { return nil }
+// redirect says that a file is full. The commands end silently after a failed
+// write, as after the end of a pipe.
+type redirect struct {
+	io.ReadWriteCloser
+	path   string
+	stderr io.Writer
+}
+
+func (r *redirect) Write(b []byte) (int, error) {
+	n, err := r.ReadWriteCloser.Write(b)
+	if errors.Is(err, syscall.ENOSPC) {
+		fmt.Fprintf(r.stderr, "tabernetes: %s: %v\n", r.path, unwrap(err))
+	}
+	return n, err
+}
+
+type stream struct {
+	io.Reader
+	io.Writer
+}
+
+func (stream) Close() error { return nil }
+
+// stdinArgs puts the stdin of kubectl and helm into a file when they are to
+// open it by its name, as in "--from-file=key=/dev/stdin". The file goes with
+// the command line.
+func stdinArgs(ctx context.Context, hc interp.HandlerContext, args []string) ([]string, error) {
+	const dev = "/dev/stdin"
+	if !slices.ContainsFunc(args, func(a string) bool { return strings.HasSuffix(a, dev) }) {
+		return args, nil
+	}
+	b, err := io.ReadAll(stdinOf(hc))
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "sh-")
+	if err != nil {
+		return nil, err
+	}
+	context.AfterFunc(ctx, func() { os.RemoveAll(dir) })
+	args = slices.Clone(args)
+	for i, a := range args {
+		if a, ok := strings.CutSuffix(a, dev); ok {
+			args[i] = a + dir + "/stdin"
+		}
+	}
+	return args, os.WriteFile(dir+"/stdin", b, 0o600)
+}
+
+// procSubst keeps the output of <(command) in a file: there are no named
+// pipes here. The shell waits for the command before it goes on (k8s/patch.go),
+// and the file goes with the command line.
+func procSubst(ctx context.Context, op syntax.ProcOperator) (*interp.ProcSubstFile, error) {
+	if op != syntax.CmdIn {
+		return nil, errors.New(">(...) is not supported")
+	}
+	f, err := os.CreateTemp("", "sh-fd-")
+	if err != nil {
+		return nil, err
+	}
+	context.AfterFunc(ctx, func() { os.Remove(f.Name()) })
+	return &interp.ProcSubstFile{
+		Path:         f.Name(),
+		OpenSubshell: func(context.Context) (io.ReadWriteCloser, error) { return &substFile{bufio.NewWriter(f), f}, nil },
+	}, nil
+}
+
+// substFile buffers what the command of <(command) writes: every write to a
+// file is a call to JavaScript.
+type substFile struct {
+	*bufio.Writer
+	f *os.File
+}
+
+func (*substFile) Read([]byte) (int, error) { return 0, io.EOF }
+func (f *substFile) Close() error           { return errors.Join(f.Flush(), f.f.Close()) }
 
 // incomplete reports whether src needs more lines, for example an open quote,
 // a here-document or a loop without done.
@@ -90,32 +199,95 @@ func (s *shell) run(src string, out js.Value, builtins js.Value) int {
 	defer cancel()
 	s.cancel, s.jsBuiltins = cancel, builtins
 	s.sess.term.setOutput(w)
-	// exec of the npm package passes no builtins, and its output is no
-	// terminal: ls and jq then write no colors.
-	hw := holdWriter{s.sess.term, builtins.Type() != js.TypeObject}
+	// exec of the npm package passes no builtins (or none of them, through
+	// bridge.js), and its output is no terminal: ls and jq then write no
+	// colors, and nobody reads about jobs.
+	hw := holdWriter{s.sess.term, !isFunc(builtins, "history")}
+	s.reportJobs(ctx, hw) // else "kill %1" of this line ends one that is over
 	// Commands get writers bound to their own context in exec: a background
 	// job writes on after this line has ended.
 	interp.StdIO(shellStdin, hw, hw)(s.runner)
 
-	err = s.runner.Run(ctx, f)
+	if !s.rc {
+		s.rc = true
+		s.readRC(ctx, w)
+	}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		stmt, ok := n.(*syntax.Stmt)
+		s.hasJobs = s.hasJobs || ok && stmt.Background
+		return !s.hasJobs
+	})
 	code := 0
-	if st, ok := interp.IsExitStatus(err); ok {
-		code = int(st)
-	} else if err != nil {
-		if ctx.Err() == nil {
-			fmt.Fprintf(w, "tabernetes: %v\n", err)
+	for _, stmt := range f.Stmts { // the end of a file would run the EXIT trap
+		err = s.runner.Run(ctx, stmt)
+		code = 0
+		if st, ok := interp.IsExitStatus(err); ok {
+			code = int(st)
+		} else if err != nil {
+			if ctx.Err() == nil {
+				fmt.Fprintf(w, "tabernetes: %v\n", err)
+			}
+			code = 1
+			break
 		}
-		code = 1
+		if ctx.Err() != nil || s.runner.Exited() {
+			break
+		}
 	}
 	if ctx.Err() != nil {
 		code = 130
 	}
-	if s.runner.Exited() {
+	s.code = code
+	switch {
+	case s.runner.Exited():
 		// "exit" starts a fresh shell, the cluster stays.
-		s.sess.jobs.stopAll()
+		s.stopJobs()
 		s.runner.Reset()
+		s.newJobs()
+		s.rc = false
+	case ctx.Err() == nil:
+		s.reportJobs(ctx, hw)
 	}
 	return code
+}
+
+// reportJobs prints the jobs that are new or have ended, as Bash does before
+// its prompt. $? stays the one of the command line.
+func (s *shell) reportJobs(ctx context.Context, w holdWriter) {
+	if !s.hasJobs {
+		return
+	}
+	out := io.Writer(w)
+	if w.capture {
+		out = io.Discard
+	}
+	interp.StdIO(shellStdin, out, out)(s.runner)
+	report, _ := syntax.NewParser().Parse(strings.NewReader(fmt.Sprintf("jobs -n; (exit %d)", s.code)), "")
+	for _, stmt := range report.Stmts {
+		s.runner.Run(ctx, stmt)
+	}
+}
+
+// readRC runs ~/.bashrc before the first command line, so aliases and
+// variables of the last visit are there again.
+func (s *shell) readRC(ctx context.Context, w io.Writer) {
+	const name = "/root/.bashrc"
+	b, err := os.ReadFile(name)
+	if err != nil {
+		return
+	}
+	f, err := syntax.NewParser().Parse(bytes.NewReader(b), name)
+	if err != nil {
+		fmt.Fprintf(w, "tabernetes: %v\n", err)
+		return
+	}
+	for _, stmt := range f.Stmts {
+		s.runner.Run(ctx, stmt)
+		if s.runner.Exited() {
+			s.runner.Reset()
+			return
+		}
+	}
 }
 
 func (s *shell) dir() string { return s.runner.Dir }
@@ -149,34 +321,42 @@ func (s *shell) stop() {
 }
 
 // renameCall renames the bare "help" so it reaches the terminal help instead of the
-// bash builtin. "help <builtin>" still goes to the builtin. jobs and kill are
-// builtins mvdan.cc/sh does not implement, tabernetes does (jobs.go). history is
-// one, too: the terminal keeps the command lines.
+// bash builtin. "help <builtin>" still goes to the builtin. history and complete
+// are builtins that mvdan.cc/sh does not implement: the terminal keeps the
+// command lines, and the Tab key asks kubectl and helm itself (complete.go).
 func renameCall(_ context.Context, args []string) ([]string, error) {
 	switch {
 	case len(args) == 1 && args[0] == "help":
 		return []string{"tabernetes-help"}, nil
-	case len(args) > 0 && (args[0] == "jobs" || args[0] == "kill" || args[0] == "history"):
+	case len(args) > 0 && (args[0] == "history" || args[0] == "complete"):
 		return append([]string{"tabernetes-" + args[0]}, args[1:]...), nil
 	}
 	return args, nil
 }
 
+// survive ends a command that panics, and not the control plane with it.
+func survive(stderr io.Writer, name string, err *error) {
+	if r := recover(); r != nil {
+		klog.Errorf("%s panicked: %v\n%s", name, r, debug.Stack())
+		fmt.Fprintf(stderr, "%s panicked: %v\n", name, r)
+		*err = interp.ExitStatus(2)
+	}
+}
+
 func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	var self interp.ExecHandlerFunc
-	self = func(ctx context.Context, args []string) error {
+	self = func(ctx context.Context, args []string) (err error) {
 		hc := interp.HandlerCtx(ctx)
 		hc.Stdout, hc.Stderr = ctxWriter{ctx, hc.Stdout}, ctxWriter{ctx, hc.Stderr}
 		name := args[0]
+		defer survive(hc.Stderr, name, &err)
 		switch {
-		case name == "tabernetes-jobs":
-			return s.sess.jobs.jobsCmd(hc)
-		case name == "tabernetes-kill":
-			return s.sess.jobs.killCmd(hc, args[1:])
 		case name == "tabernetes-help":
 			return s.callJS(ctx, hc, "help", args[1:])
 		case name == "tabernetes-history":
 			return s.callJS(ctx, hc, "history", args[1:])
+		case name == "tabernetes-complete":
+			return s.completeCmd(hc, args[1:])
 		case name == "helm":
 			return s.helm(ctx, hc, args[1:])
 		case name == "kubectl" || name == "k":
@@ -191,14 +371,42 @@ func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 			return coreutils[name](ctx, hc, args[1:], self)
 		case strings.Contains(name, "/"):
 			return runFile(ctx, hc, args, self)
-		case s.jsBuiltins.Type() == js.TypeObject && s.jsBuiltins.Get(name).Type() == js.TypeFunction:
+		case isFunc(s.jsBuiltins, name):
 			return s.callJS(ctx, hc, name, args[1:])
 		}
-		fmt.Fprintf(hc.Stderr, "tabernetes: %s: command not found (try \"help\")\n", args[0])
+		hint := `try "help"`
+		if h := missing[name]; h != "" {
+			hint = h
+		}
+		fmt.Fprintf(hc.Stderr, "tabernetes: %s: command not found (%s)\n", name, hint)
 		return interp.ExitStatus(127)
 	}
 	return self
 }
+
+// missing says what to do instead of commands that guides about Kubernetes use.
+var missing = func() map[string]string {
+	m := map[string]string{}
+	for hint, names := range map[string]string{
+		`the cluster already runs in this tab; "proxy <service>" opens a Service`:                                "minikube kind k3d k3s microk8s kubeadm",
+		`there is no container engine; "kubectl run <name> --image=<image>" starts a container`:                  "docker podman nerdctl crictl ctr buildah",
+		`programs run in pods; "kubectl exec <pod> -- ps" lists the ones of a pod, "kubectl top pods" their CPU`: "ps top htop pgrep pkill killall",
+		`the network is the one of the pods; try "kubectl run -it --rm test --image=busybox -- sh"`:              "ping nslookup dig host nc telnet traceroute ip ifconfig ss netstat",
+		`there are no packages here, "help" lists the commands`:                                                  "apt apt-get apk yum dnf brew snap pacman pip npm",
+		`there is no systemd here, "logs" shows the log of the control plane`:                                    "systemctl service journalctl",
+		`"curl -LO <url>" gets a file, "upload" one of your computer`:                                            "git scp rsync ssh",
+		`the editor is vi: "vi <file>"`:                                                                          "nano emacs pico ed code",
+		`"kubectl run -it --rm test --image=python:alpine -- python3" runs it in a pod`:                          "python python3",
+		`"kubectl config use-context <name>" does that`:                                                          "kubectx",
+		`"kubectl config set-context --current --namespace=<name>" does that`:                                    "kubens",
+		`"<command> --help" shows the options, "help" lists the commands`:                                        "man info",
+	} {
+		for _, n := range strings.Fields(names) {
+			m[n] = hint
+		}
+	}
+	return m
+}()
 
 // runBuiltin runs a builtin of the shell that another command starts: "xargs
 // echo".
@@ -215,6 +423,10 @@ func runBuiltin(ctx context.Context, hc interp.HandlerContext, args []string) er
 }
 
 func (s *shell) kubectl(ctx context.Context, hc interp.HandlerContext, args []string) error {
+	args, err := stdinArgs(ctx, hc, args)
+	if err != nil {
+		return fail(hc, 1, "kubectl: %v", err)
+	}
 	// kubectl resolves -f and --kubeconfig against the process directory.
 	if err := os.Chdir(hc.Dir); err != nil {
 		fmt.Fprintf(hc.Stderr, "kubectl: %v\n", err)
@@ -298,8 +510,16 @@ func kubectlVerb(args []string) string {
 	return ""
 }
 
+func isFunc(o js.Value, name string) bool {
+	return o.Type() == js.TypeObject && o.Get(name).Type() == js.TypeFunction
+}
+
 // callJS runs a builtin of the terminal: fn(args, {write, stdin, dir}) -> Promise.
 func (s *shell) callJS(ctx context.Context, hc interp.HandlerContext, name string, args []string) error {
+	if !isFunc(s.jsBuiltins, name) { // exec of the npm package has no terminal
+		fmt.Fprintf(hc.Stderr, "tabernetes: %s: works only in the terminal\n", name)
+		return interp.ExitStatus(127)
+	}
 	stdin := ""
 	if hc.Stdin != nil {
 		b, _ := io.ReadAll(hc.Stdin)

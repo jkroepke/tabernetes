@@ -4,7 +4,9 @@
 // IndexedDB a moment later (state.js), and the next start loads them first.
 // Other tabs see a change after their next reload.
 
-const S_IFMT = 0o170000, S_IFREG = 0o100000, S_IFDIR = 0o040000, S_IFLNK = 0o120000;
+const S_IFMT = 0o170000, S_IFREG = 0o100000, S_IFDIR = 0o040000, S_IFLNK = 0o120000, S_IFCHR = 0o020000;
+// The files are in memory: "cat /dev/zero > file" must not take the tab down.
+const MAX_FILE = 512 << 20;
 const constants = {
   O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2, O_CREAT: 0o100, O_EXCL: 0o200, O_TRUNC: 0o1000,
   O_APPEND: 0o2000, O_DIRECTORY: 0o200000, O_SYNC: 0o4010000,
@@ -27,6 +29,20 @@ function newNode(mode, extra = {}) {
 }
 const isDir = (n) => (n.mode & S_IFMT) === S_IFDIR;
 const isLink = (n) => (n.mode & S_IFMT) === S_IFLNK;
+
+// The device files: a node keeps the name of its device, and what a program
+// reads comes from here. Writes go nowhere, and the files stay in /dev.
+const devices = {
+  null: () => 0,
+  zero: (buf) => buf.fill(0).length,
+  random: randomBytes,
+  urandom: randomBytes,
+};
+function randomBytes(buf) {
+  // at most 64 KiB per call
+  for (let i = 0; i < buf.length; i += 65536) crypto.getRandomValues(buf.subarray(i, i + 65536));
+  return buf.length;
+}
 
 // persist: {prefix, skip: [paths], save(put, del)} keeps the files below
 // prefix, except the ones below skip.
@@ -78,7 +94,7 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
   };
 
   const stat = (n) => {
-    const size = isDir(n) ? 4096 : isLink(n) ? n.target.length : n.size;
+    const size = isDir(n) ? 4096 : isLink(n) ? n.target.length : n.size ?? 0;
     return {
       dev: 1, ino: n.ino, mode: n.mode, nlink: n.nlink, uid: n.uid, gid: n.gid, rdev: 0,
       size, blksize: 4096, blocks: Math.ceil(size / 512),
@@ -89,6 +105,7 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
 
   const ensureCap = (n, size) => {
     if (n.data.length >= size) return;
+    if (size > MAX_FILE) throw fsErr("ENOSPC");
     const buf = new Uint8Array(Math.max(size, n.data.length * 2, 256));
     buf.set(n.data.subarray(0, n.size));
     n.data = buf;
@@ -157,7 +174,7 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
       }
       if (isDir(node) && (flags & 3) !== 0) throw fsErr("EISDIR", path);
       if (!isDir(node) && (flags & constants.O_DIRECTORY)) throw fsErr("ENOTDIR", path);
-      if ((flags & constants.O_TRUNC) && !isDir(node)) { node.size = 0; node.mtime = Date.now(); }
+      if ((flags & constants.O_TRUNC) && !isDir(node) && !node.device) { node.size = 0; node.mtime = Date.now(); }
       const fd = nextFd++;
       const p = abs(path);
       fds.set(fd, { node, pos: 0, flags, path: p });
@@ -168,6 +185,7 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
     read(fd, buf, offset, length, position) {
       const f = getFd(fd), n = f.node;
       if (isDir(n)) throw fsErr("EISDIR");
+      if (n.device) return devices[n.device](buf.subarray(offset, offset + length));
       const pos = position ?? f.pos;
       const cnt = Math.max(0, Math.min(length, n.size - pos));
       buf.set(n.data.subarray(pos, pos + cnt), offset);
@@ -182,6 +200,7 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
       }
       const f = getFd(fd), n = f.node;
       if ((f.flags & 3) === 0) throw fsErr("EBADF");
+      if (n.device) return length;
       const pos = position ?? ((f.flags & constants.O_APPEND) ? n.size : f.pos);
       ensureCap(n, pos + length);
       n.data.set(buf.subarray(offset, offset + length), pos);
@@ -223,6 +242,7 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
     rename(from, to) {
       const src = must(from, false);
       const dst = resolve(to, false);
+      if (src.node.device) throw fsErr("EPERM", from);
       if (!dst.parent) throw fsErr("EBUSY", to);
       if (dst.node && isDir(dst.node) && dst.node.children.size) throw fsErr("ENOTEMPTY", to);
       src.parent.children.delete(src.name);
@@ -233,6 +253,7 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
     link(from, to) {
       const src = must(from);
       const dst = resolve(to);
+      if (src.node.device) throw fsErr("EPERM", from);
       if (dst.node) throw fsErr("EEXIST", to);
       dst.parent.children.set(dst.name, src.node);
       src.node.nlink++;
@@ -255,10 +276,15 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
     fchown(fd, uid, gid) { const n = getFd(fd).node; n.uid = uid; n.gid = gid; },
     lchown(path, uid, gid) { const { node } = must(path, false); node.uid = uid; node.gid = gid; },
     utimes(path, atime, mtime) { const { node } = must(path); node.atime = atime * 1000; node.mtime = mtime * 1000; touch(path); },
-    truncate(path, len) { const { node } = must(path); ensureCap(node, len); if (len > node.size) node.data.fill(0, node.size, len); node.size = len; touch(path); },
-    ftruncate(fd, len) { const f = getFd(fd), n = f.node; ensureCap(n, len); if (len > n.size) n.data.fill(0, n.size, len); n.size = len; touch(f.path); },
+    truncate(path, len) { const { node } = must(path); if (node.device) throw fsErr("EINVAL", path); ensureCap(node, len); if (len > node.size) node.data.fill(0, node.size, len); node.size = len; touch(path); },
+    ftruncate(fd, len) { const f = getFd(fd), n = f.node; if (n.device) throw fsErr("EINVAL"); ensureCap(n, len); if (len > n.size) n.data.fill(0, n.size, len); n.size = len; touch(f.path); },
     fsync() {},
   };
+
+  // "cat /dev/zero" never ends: after each MiB from a device the answer waits
+  // for the event loop, else a Ctrl-C would not get through.
+  let fromDevices = 0;
+  const pause = (fd, n) => fds.get(fd)?.node.device && (fromDevices += n) > 1 << 20 && !(fromDevices = 0);
 
   const fs = { constants };
   for (const [name, fn] of Object.entries(ops)) {
@@ -266,12 +292,13 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
       const cb = args.pop();
       let res, err = null;
       try { res = fn(...args); } catch (e) { err = e; }
-      if (name === "read" || name === "write") cb(err, res ?? 0);
+      if (name === "read" && pause(args[0], res)) setTimeout(cb, 0, null, res);
+      else if (name === "read" || name === "write") cb(err, res ?? 0);
       else cb(err, res);
     };
   }
   fs.writeSync = (fd, buf) => ops.write(fd, buf, 0, buf.length, null);
-  fs.readFileSync = (path) => { const { node } = must(path); if (isDir(node)) throw fsErr("EISDIR", path); return node.data.slice(0, node.size); };
+  fs.readFileSync = (path) => { const { node } = must(path); if (isDir(node) || node.device) throw fsErr("EISDIR", path); return node.data.slice(0, node.size); };
   fs.writeFileSync = (path, data) => {
     const fd = ops.open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, 0o644);
     const b = typeof data === "string" ? new TextEncoder().encode(data) : data;
@@ -291,6 +318,11 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null } = {}
       cur += "/" + part;
       if (!resolve(cur).node) ops.mkdir(cur, 0o755);
     }
+  };
+  // mkdev adds a device file.
+  fs.mkdev = (path, device) => {
+    const { parent, name } = resolve(path);
+    parent.children.set(name, newNode(S_IFCHR | 0o666, { device }));
   };
   // restore puts saved records (state.js) back, parents first, without
   // saving them again.
@@ -340,6 +372,8 @@ export function installFS(onOutput, home = null) {
   });
   fs.mkdirSync("/tmp");
   fs.mkdirSync("/root");
+  fs.mkdirSync("/dev");
+  for (const name of Object.keys(devices)) fs.mkdev(`/dev/${name}`, name);
   if (home) fs.restore(home.records);
   globalThis.fs = fs;
   globalThis.process ??= {};

@@ -70,20 +70,42 @@ export function mirrorOf(registry, domain) {
   return Object.hasOwn(mirrors, domain) ? mirrors[domain] : undefined;
 }
 
+// Registries that have the same images, with the same digests, as another one:
+// the copy of Docker's official images on Amazon ECR Public, the cache of
+// Docker Hub at Google, and the name that Kyverno has for ghcr.io.
+const COPIES = {
+  "public.ecr.aws": { domain: "docker.io", prefix: "docker/" },
+  "mirror.gcr.io": { domain: "docker.io", prefix: "" },
+  "reg.kyverno.io": { domain: "ghcr.io", prefix: "" },
+};
+
+/**
+ * The mirror for an image: the one of its registry, or of another registry that has the same image.
+ * @param {string | Record<string, string | {url: string, headers?: object}>} [registry] as for mirrorOf
+ * @param {{domain: string, repository: string}} ref
+ * @returns {string | {url: string, headers?: object, repository?: string} | undefined}
+ */
+export function mirrorFor(registry, { domain, repository }) {
+  const mirror = mirrorOf(registry, domain), copy = COPIES[domain];
+  if (mirror || !copy || !repository.startsWith(copy.prefix)) return mirror;
+  const other = mirrorOf(registry, copy.domain);
+  return other && { ...(typeof other === "string" ? { url: other } : other), repository: repository.slice(copy.prefix.length) };
+}
+
 /**
  * The URL and the headers for the requests to a mirror. fetch() refuses a URL with a login
  * (https://user:password@host), so the login becomes a header. The browser drops that header when
  * a redirect leads to another origin.
- * @param {string | {url: string, headers?: object}} mirror
- * @returns {{url: string, headers?: object}}
+ * @param {string | {url: string, headers?: object, repository?: string}} mirror
+ * @returns {{url: string, headers?: object, repository?: string}}
  */
 export function mirrorEndpoint(mirror) {
-  const { url, headers } = typeof mirror === "string" ? { url: mirror } : mirror;
+  const { url, headers, ...rest } = typeof mirror === "string" ? { url: mirror } : mirror;
   const m = url.match(/^(https?:\/\/)([^/?#]*)@/i);
-  if (!m) return { url, headers };
+  if (!m) return { url, headers, ...rest };
   const [user, ...password] = m[2].split(":");
   const login = new TextEncoder().encode(`${decodeURIComponent(user)}:${decodeURIComponent(password.join(":"))}`);
-  return { url: m[1] + url.slice(m[0].length), headers: { Authorization: `Basic ${btoa(String.fromCharCode(...login))}`, ...headers } };
+  return { url: m[1] + url.slice(m[0].length), headers: { Authorization: `Basic ${btoa(String.fromCharCode(...login))}`, ...headers }, ...rest };
 }
 
 // Where to pull an image from: the mirror, or the registry itself (direct) when it has none.
@@ -104,7 +126,7 @@ async function sha256(bytes) {
 }
 
 // Pull fetches the manifests and blobs of one image, the config through the
-// Cache Storage. endpoint ({url, headers}) is set before anything asks the
+// Cache Storage. endpoint ({url, headers, repository}) is set before anything asks the
 // registry.
 class Pull {
   constructor(cacheName, ref) {
@@ -115,8 +137,8 @@ class Pull {
   }
 
   get(path, headers) {
-    const { url, headers: more } = this.endpoint;
-    return fetch(`${url.replace(/\/+$/, "")}/v2/${this.ref.repository}/${path}`, { headers: { ...headers, ...more } });
+    const { url, headers: more, repository = this.ref.repository } = this.endpoint;
+    return fetch(`${url.replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more } });
   }
 
   // The name in a message, as containerd writes it.
@@ -259,12 +281,14 @@ export class Images {
    * The image as the last pull of this reference left it, or null when something of it is missing.
    * It never asks the network.
    * @param {string} image
+   * @param {object} [o]
+   * @param {boolean} [o.anyPlatform] see pull
    */
-  async get(image) {
+  async get(image, { anyPlatform } = {}) {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     // the store and the last resolution of the reference, at once
     const [hit] = await Promise.all([p.resolved(), this.open()]);
-    return hit?.manifest?.layers ? this.#unpackImage(p, ref, hit.imageID, hit.manifest) : null;
+    return hit?.manifest?.layers ? this.#unpackImage(p, ref, hit.imageID, hit.manifest, { anyPlatform }) : null;
   }
 
   /**
@@ -275,17 +299,19 @@ export class Images {
    * @param {(config: object) => number} [o.later] how many of the last layers the caller does not
    *   wait for. They download after the others: `late` has a promise for each, and `layers` and
    *   `size` leave them out
+   * @param {boolean} [o.anyPlatform] only the files of the image matter, no program of it runs: an
+   *   image that is not an index may be of another platform
    */
-  async pull(image, { onDownload = () => {}, later } = {}) {
+  async pull(image, { onDownload = () => {}, later, anyPlatform } = {}) {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     const { registry } = this.options;
-    p.endpoint = endpointOf(typeof registry === "function" ? await registry(ref) : mirrorOf(registry, ref.domain), ref);
+    p.endpoint = endpointOf(typeof registry === "function" ? await registry(ref) : mirrorFor(registry, ref), ref);
     await this.open();
-    return this.#fromRegistry(p, ref, onDownload, later);
+    return this.#fromRegistry(p, ref, onDownload, later, anyPlatform);
   }
 
   // Resolves the reference at the registry and pulls what is missing.
-  async #fromRegistry(p, ref, fetching, later) {
+  async #fromRegistry(p, ref, fetching, later, anyPlatform) {
     let { digest, json: m } = await p.manifest(ref.reference, [...INDEX_TYPES, ...MANIFEST_TYPES]);
     const imageID = `${ref.domain}/${ref.repository}@${digest}`;
     let matched = false; // the manifest of linux/arm64 in an index
@@ -295,11 +321,11 @@ export class Images {
       m = (await p.manifest(d.digest, MANIFEST_TYPES)).json;
       matched = true;
     } else if (m.config) {
-      // a single-platform image: it must be linux/arm64 itself
+      // a single-platform image: it must be linux/arm64 itself (#unpackImage)
     } else {
       throw new WebtuxError("no-matching-platform", `failed to pull and unpack image "${ref.name}": unsupported manifest`);
     }
-    const img = await this.#unpackImage(p, ref, imageID, m, { fetching, matched, later });
+    const img = await this.#unpackImage(p, ref, imageID, m, { fetching, matched, later, anyPlatform });
     await p.remember(imageID, m);
     return img;
   }
@@ -307,7 +333,7 @@ export class Images {
   // Fetches and unpacks what is missing of the image with the manifest m.
   // Without fetching, it returns null if something is missing. matched tells
   // that an index chose m for linux/arm64.
-  async #unpackImage(p, ref, imageID, m, { fetching, matched = false, later } = {}) {
+  async #unpackImage(p, ref, imageID, m, { fetching, matched = false, later, anyPlatform = false } = {}) {
     const { store } = this, parallel = this.options.parallel ?? PULL_PARALLEL;
     await Promise.all(m.layers.map((l) => store.use(l.digest)));
     const indexes = await Promise.all(m.layers.map((l) => store.index(l.digest)));
@@ -324,7 +350,7 @@ export class Images {
     }
     const config = p.blob(m.config.digest).then((b) => {
       const c = JSON.parse(new TextDecoder().decode(b));
-      if (c.architecture && c.architecture !== PLATFORM.architecture) {
+      if (!anyPlatform && c.architecture && c.architecture !== PLATFORM.architecture) {
         throw noPlatform(ref, `this one is ${c.os}/${c.architecture}`);
       }
       return c;
@@ -396,7 +422,7 @@ export class Images {
  * The images of this browser.
  * @param {object} options
  * @param {string | Record<string, string | {url: string, headers?: object}> | ((ref: object) => string | {url: string, headers?: object} | undefined | Promise)} [options.registry]
- *   the mirrors (mirrorOf), or a function that returns the one of an image and may throw. An
+ *   the mirrors (mirrorFor), or a function that returns the one of an image and may throw. An
  *   image of a registry without a mirror comes from there directly
  * @param {string} [options.directory] of the layers in OPFS (default "webtux")
  * @param {string} [options.cache] of the configs in the Cache Storage

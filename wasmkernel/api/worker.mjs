@@ -30,6 +30,8 @@ async function openLayer(l) {
   return { index, blob };
 }
 
+const openImage = async ({ config, layers }) => ({ config, layers: await Promise.all(layers.map(openLayer)) });
+
 // Accepts a connection that the machine opened once the one at the port is there (the end of a
 // serveConnection, mostly of another machine), and takes the bytes from one to the other.
 async function join(conn, port) {
@@ -108,7 +110,7 @@ export function serve(options = {}) {
       for (const [name, v] of Object.entries(volumes ?? {})) {
         const store = v.store && options.volumes?.[v.store];
         if (v.store && !store) throw new Error(`the worker has no volume store ${v.store}`);
-        vols[name] = store ? { ...v, store } : v;
+        vols[name] = store ? { ...v, store } : v.image ? { image: await openImage(v.image) } : v;
       }
       machine.configure({ hostname, files, storage, sharePID, sysctls, volumes: vols });
       if (n) network(n);
@@ -116,8 +118,7 @@ export function serve(options = {}) {
     },
     async create({ options: o }) {
       warming?.stop();
-      const layers = await Promise.all(o.image.layers.map(openLayer));
-      return containers.push(machine.create({ ...o, image: { config: o.image.config, layers } })) - 1;
+      return containers.push(machine.create({ ...o, image: await openImage(o.image) })) - 1;
     },
     async start({ container, port }) { serveProcess(port, await containers[container].start()); },
     async exec({ container, command, options: o, port }) { serveProcess(port, await containers[container].exec(command, o)); },
@@ -125,6 +126,7 @@ export function serve(options = {}) {
     egress({ allowed }) { egress = allowed; },
     sync: () => machine.sync(),
     stats: () => machine.stats(),
+    memory: ({ bytes }) => machine.setMemory(bytes),
     close: () => machine.close(),
     // ---- images: the page has a worker of its own for them (openImageStore) ----
     images({ directory, registry, parallel }) {

@@ -30,13 +30,16 @@
 //   add <n> <path>     add container n from a JSON file (kubectl debug)
 //   update <n> <from> <volume>
 //                      put the files of the mount <from> into a volume
+//   memory <n>         another limit of the RAM, in bytes
 // init answers:
 //   started <n>        the entrypoint of container n runs
 //   error <n> <msg>    it did not start (before "exit <n> 128")
 //   exit <n> <code> [<base64>]
 //                      it ended; what it wrote into its termination log
+//   oom <n>            before "exit": the kernel killed it for lack of memory
 //   log <n> <base64>   output of a container that is not on the console
 //   updated <n>        the volume has them, and <from> is unmounted
+//   memory <n> [<msg>] the VM may use <n> bytes of RAM now, or why it cannot
 //   fail <msg>         the pod cannot run
 // The console (/dev/hvc0) is stdout and stderr of the container with "console"
 // (the first one), and the messages of the kernel.
@@ -112,7 +115,7 @@ static int exec_port = EXEC_PORT;
 // frames to the VM
 enum { IN_DATA = 0, IN_CLOSE = 1, IN_RESIZE = 2, IN_SIGNAL = 3 };
 // frames from the VM
-enum { OUT_STDOUT = 1, OUT_STDERR = 2, OUT_EXIT = 3, OUT_ERROR = 4, OUT_STDIN_ACK = 5, OUT_STARTED = 6 };
+enum { OUT_STDOUT = 1, OUT_STDERR = 2, OUT_EXIT = 3, OUT_ERROR = 4, OUT_STDIN_ACK = 5, OUT_STARTED = 6, OUT_OFFSET = 7 };
 
 #define MAX_FRAME (1 << 20)
 // An attach that does not read its output is dropped rather than hold up the
@@ -670,10 +673,11 @@ typedef struct {
   int no_new_privs, read_only; // read_only: the root file system
   char *termination_log; // a file in the container, whose content comes with the exit
   // while it runs
+  uint64_t written; // bytes of output of this run
   int prepared; // its mounts are there
   int pidns, mntns; // its namespaces, or -1: the ones of init
   proc_t proc;
-  int started, exited, code, stdin_closed, reported;
+  int started, exited, code, oom, stdin_closed, reported;
   int64_t exit_at;
   uint64_t cpu_ms; // of the ended programs of kubectl exec and probes in this run
 } ctr_t;
@@ -696,6 +700,7 @@ typedef struct {
   char *hostname, *ip, *gateway;
   strv_t start; // the containers that start at once, by index
   strv_t sysctls; // name=value
+  int64_t memory; // the limit of the RAM, when it is not the one of the boot
   tmpfs_t *tmpfs; // emptyDir volumes in memory
   int ntmpfs;
   fs_t *fs;
@@ -821,6 +826,7 @@ static void pod_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "containers")) js_array(j, ctr_item, NULL);
   else if (!strcmp(k, "start")) js_strings(j, &p->start);
   else if (!strcmp(k, "sysctls")) js_strings(j, &p->sysctls);
+  else if (!strcmp(k, "memory")) p->memory = js_number(j);
   else if (!strcmp(k, "tmpfs")) js_array(j, tmpfs_item, p);
   else if (!strcmp(k, "fs")) js_array(j, fs_item, p);
   else if (!strcmp(k, "sharePID")) p->share_pid = js_bool(j);
@@ -1154,7 +1160,7 @@ static int term_log_new(ctr_t *c, int i) {
   if (!c->termination_log || !*c->termination_log || test_config) return 0;
   char path[64];
   term_log_path(i, path, sizeof(path));
-  if (!c->prepared) {
+  if (!c->nmounts || strcmp(c->mounts[c->nmounts - 1].src, path)) {
     mkdir_p("/.tabernetes/t");
     c->mounts = xrealloc(c->mounts, (c->nmounts + 1) * sizeof(mount_t));
     c->mounts[c->nmounts++] = (mount_t){.src = xstrdup(path), .dst = c->termination_log};
@@ -1363,6 +1369,7 @@ typedef struct {
   int tty, stdin_, attach, rows, cols, container;
   int start;   // with attach: start the container, so that the session gets all of its output
   int started; // tell when the process runs (OUT_STARTED)
+  int offset;  // with attach: tell how much output came before this session (OUT_OFFSET)
   int stats;   // no process: what the containers use (session_stats)
 } request_t;
 
@@ -1374,6 +1381,7 @@ static void request_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "attach")) r->attach = js_bool(j);
   else if (!strcmp(k, "start")) r->start = js_bool(j);
   else if (!strcmp(k, "started")) r->started = js_bool(j);
+  else if (!strcmp(k, "offset")) r->offset = js_bool(j);
   else if (!strcmp(k, "stats")) r->stats = js_bool(j);
   else if (!strcmp(k, "rows")) r->rows = js_number(j);
   else if (!strcmp(k, "cols")) r->cols = js_number(j);
@@ -1458,6 +1466,10 @@ static void session_request(session_t *s, const char *line, size_t n) {
     s->stdin_on = r.stdin_ && c->proc.stdin_fd >= 0;
     if (c->proc.pty >= 0 && r.rows > 0) set_size(c->proc.pty, r.rows, r.cols);
     if (r.started) frame(s, OUT_STARTED, NULL, 0);
+    if (r.offset) {
+      uint64_t at = htobe64(c->written);
+      frame(s, OUT_OFFSET, &at, sizeof(at));
+    }
     goto out;
   }
   if (!r.cmd.n) {
@@ -1582,6 +1594,7 @@ static void ctr_output(ctr_t *c, int i) {
   static char b[32 << 10];
   ssize_t n = read_output(&c->proc, i, b, sizeof(b));
   if (n <= 0) return;
+  c->written += n;
   if (c->stream) {
     // the session below has it
   } else if (c->console) {
@@ -1704,6 +1717,17 @@ static int session_step(session_t *s, int64_t now) {
   return 1;
 }
 
+// oom_kills is how often the kernel killed a process for lack of memory. It
+// ends the container of that process with it (mm/oom_kill.c).
+static long oom_kills(void) {
+  size_t n;
+  char *s = read_file("/proc/vmstat", &n);
+  char *at = s ? strstr(s, "\noom_kill ") : NULL;
+  long kills = at ? atol(at + 10) : 0;
+  free(s);
+  return kills;
+}
+
 static void ctr_step(ctr_t *c, int64_t now) {
   if (!c->started || c->exited || !c->proc.done) return;
   if (proc_outputs_open(&c->proc) && now < c->proc.drain_until) return;
@@ -1711,6 +1735,10 @@ static void ctr_step(ctr_t *c, int64_t now) {
   ns_close(c);
   c->exited = 1;
   c->code = c->proc.code;
+  static long seen;
+  long kills = c->code == 128 + SIGKILL ? oom_kills() : 0;
+  c->oom = kills > seen;
+  if (c->oom) seen = kills;
   c->exit_at = now;
   for (session_t *s = sessions; s; s = s->next) {
     if (s->kind != S_ATTACH || s->ctr != c || s->gone) continue;
@@ -1733,6 +1761,7 @@ static void ctr_start(int i) {
   ctr_t *c = ctrs[i];
   if (c->started && !c->exited) return;
   c->started = c->exited = c->reported = c->stdin_closed = 0;
+  c->written = 0;
   c->cpu_ms = 0;
   int rows = c->tty ? 24 : 0, cols = c->tty ? 80 : 0;
   if (!c->args.n) fail("no command specified");
@@ -1866,19 +1895,46 @@ static int update_volume(const char *from, const char *volume) {
   return rc;
 }
 
+static int set_memory(int64_t bytes);
+
+// ctr_renew gives a container that exited a new root: the files of its image,
+// without what it wrote. The root of the pod itself stays, also when it was the
+// one of the container: the volumes are in it.
+static void ctr_renew(int i, const char *options, const char *root) {
+  ctr_t *c = ctrs[i];
+  if (c->started && !c->exited) return;
+  if (!is_root(c)) {
+    while (umount2(c->root, MNT_DETACH) == 0) {} // its bind mount and the file system
+  }
+  if (mount_host(root, options) < 0) {
+    report("fail %s", err_msg);
+    return;
+  }
+  if (is_root(c)) c->root = xstrdup(root);
+  c->prepared = 0;
+}
+
 // command runs a line of the page: "start <i>", "kill <i> <signal>", "add <i>
 // <path>" (kubectl debug: a container in a file), "mount <options> <path>"
 // (the image of that container), "update <i> <path> <volume>" (new files for a
 // ConfigMap), "sync" (the page writes the persistent volumes back: tabfs hands
-// the tree of a volume to the host at a sync).
+// the tree of a volume to the host at a sync), "memory <bytes>" (the limit of
+// the RAM: the kernel takes pages up to it when it needs them), "renew <i>
+// <options> <path>" (a container that starts again, with the files of its image).
 static void command(char *line) {
   int i, sig;
+  long long memory;
   char path[512], volume[512], options[128];
   if (!strcmp(line, "sync")) {
     sync_volumes();
     report("synced");
+  } else if (sscanf(line, "memory %lld", &memory) == 1) {
+    if (set_memory(memory) < 0) report("memory %lld %s", memory, err_msg);
+    else report("memory %lld", memory);
   } else if (sscanf(line, "start %d", &i) == 1) {
     ctr_start(i);
+  } else if (sscanf(line, "renew %d %127s %511s", &i, options, path) == 3) {
+    if (i >= 0 && i < nctrs) ctr_renew(i, options, path);
   } else if (sscanf(line, "kill %d %d", &i, &sig) == 2) {
     if (i >= 0 && i < nctrs) ctr_kill(ctrs[i], sig);
   } else if (sscanf(line, "mount %127s %511s", options, path) == 2) {
@@ -1946,6 +2002,7 @@ static void loop(void) {
         static char line[TERM_LOG_MAX / 3 * 4 + 8];
         size_t len = term_log_read(c, i, message, sizeof(message));
         base64(line, message, len);
+        if (c->oom) report("oom %d", i);
         report("exit %d %d%s%s", i, c->code, len ? " " : "", line);
         c->reported = 1;
       }
@@ -2664,14 +2721,27 @@ static int set_sysctl(const char *s) {
   return n < 0 ? fail("write %s: %s", path, errtext(e)) : 0;
 }
 
+static int set_memory(int64_t bytes) {
+  char s[64];
+  snprintf(s, sizeof(s), "vm.ram_limit=%lld", (long long)bytes);
+  return set_sysctl(s);
+}
+
 static int setup_pod(void) {
   if (test_config) return load_config(test_config);
   if (!staged && mount_dev_proc_sys() < 0) return -1;
   console = open("/dev/console", O_WRONLY | O_CLOEXEC);
   if (console < 0) return fail("open /dev/console: %s", errtext(errno));
+  // The log has what the container wrote: a line must not end with \r\n.
+  struct termios t;
+  if (tcgetattr(console, &t) == 0) {
+    t.c_oflag &= ~OPOST;
+    tcsetattr(console, TCSANOW, &t);
+  }
   dup2(console, 1);
   dup2(console, 2);
   if (!staged && load_config("/.tabernetes/config.json") < 0) return -1;
+  if (pod.memory && set_memory(pod.memory) < 0) return -1; // before the tmpfs, which take half of it
 
   // what the kubelet does for every pod; /etc/hosts and /etc/resolv.conf
   // come from the page (web/src/vmworker.js)

@@ -49,8 +49,8 @@ same on macOS and Linux:
   process.
 - mvdan.cc/sh is vendored into the checkout at `MVDAN_SH_VERSION` from
   `mise.toml`. Kubernetes already vendors its only dependencies. A hook in its
-  interpreter gives background jobs their own context, so they outlive their
-  command line. GoAWK, gojq and its timefmt-go get there the same way
+  interpreter finds the tools of the terminal as commands, and Ctrl-C ends a
+  `<(command)`, too. GoAWK, gojq and its timefmt-go get there the same way
   (`GOAWK_VERSION`, `GOJQ_VERSION`, `TIMEFMT_VERSION`).
 - Helm (`HELM_VERSION`) and the modules that it needs are vendored too, in the
   versions of Kubernetes where both have one. A run of `helm` is a call in the

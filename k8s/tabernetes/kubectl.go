@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"strings"
 	"syscall/js"
@@ -88,6 +90,7 @@ func runKubectl(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		// kubectl's resource builder reads "-f -" from os.Stdin directly,
 		// so hand stdin over as a file instead.
 		b, _ := io.ReadAll(stdin)
+		// The messages call it STDIN (patch.go).
 		f, err := os.CreateTemp("", "stdin-*.yaml")
 		if err == nil {
 			f.Write(b)
@@ -130,10 +133,13 @@ func runKubectl(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	// waits in vi) their deprecation warnings would land in its output.
 	// kubectl gets its own printer on its clients instead, and the default
 	// stays silent.
-	warnings := rest.NewWarningWriter(errOut, rest.WarningWriterOptions{Deduplicate: true})
+	warnings := warningWriter{rest.NewWarningWriter(errOut, rest.WarningWriterOptions{Deduplicate: true}), errOut}
 	flags := genericclioptions.NewConfigFlags(true).WithDiscoveryBurst(300).WithDiscoveryQPS(50.0).WithWarningPrinter(streams).
 		WithWrapConfigFn(func(c *rest.Config) *rest.Config {
 			c.WarningHandler = warnings
+			if onLocalhost(c.Host) {
+				c.Dial = dialLocalhost
+			}
 			return c
 		})
 	cmd := kubectlcmd.NewDefaultKubectlCommandWithArgs(kubectlcmd.KubectlOptions{
@@ -163,6 +169,34 @@ func runKubectl(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		return 1
 	}
 	return 0
+}
+
+// warningWriter prints the warnings of one kubectl. ErrOut is for its other
+// messages (polymorphichelpers/errout.go in _overlay).
+type warningWriter struct {
+	rest.WarningHandler
+	errOut io.Writer
+}
+
+func (w warningWriter) ErrOut() io.Writer { return w.errOut }
+
+// onLocalhost says if server is an address in the page without TLS, such as
+// the one of kubectl proxy, or the default of a kubeconfig without a cluster.
+// fetch() would ask the computer of the user.
+func onLocalhost(server string) bool {
+	if !strings.Contains(server, "://") {
+		server = "http://" + server
+	}
+	u, err := url.Parse(server)
+	return err == nil && u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback())
+}
+
+func dialLocalhost(ctx context.Context, network, addr string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+	if refused(err) { // as Linux says it, which kubectl looks for
+		return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connect: connection refused")}
+	}
+	return conn, err
 }
 
 func stdinFile(args []string) bool {

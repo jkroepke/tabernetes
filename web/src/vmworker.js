@@ -15,7 +15,7 @@
 // on machine", in every tab and after a reload.
 import { Decompress } from "fzstd";
 import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
-import { mirrorOf, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
+import { mirrorFor, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
 import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
 import { openVolume } from "./volumes.js";
@@ -32,13 +32,12 @@ const post = (m, transfer) => (direct ? direct.postMessage({ m }, transfer || []
 // The images of older versions: linux/386, for an x86 emulator.
 for (const name of ["tabernetes-images", "tabernetes-configs"]) caches.delete(name).catch(() => {});
 
-// MiB, of the VM of a pod: its memory limit, or 256 MiB without one. The
-// files of the image are not in it, only what the container runs and writes
-// to tmpfs, plus the page cache. Every pod has a worker and a wasm memory of
-// its own, which the browser backs with RAM only where the pod wrote.
-const MIN_MEMORY = 128, DEFAULT_MEMORY = 256, MAX_MEMORY = 2048;
-const NODE_MAX_MEMORY = 3584; // of a node (vmnode.js); a wasm memory ends at 4096
-const memoryOf = (m) => Math.min(m.node ? NODE_MAX_MEMORY : MAX_MEMORY, Math.max(MIN_MEMORY, m.memory ? Math.ceil(m.memory / 2 ** 20) : DEFAULT_MEMORY)) * 2 ** 20;
+// Bytes, of the VM of a pod without a memory limit (vmMemory in
+// k8s/tabernetes/resize.go). The files of the image are not in it, only what
+// the container runs and writes to tmpfs, plus the page cache. Every pod has a
+// worker and a wasm memory of its own, which the browser backs with RAM only
+// where the pod wrote, and the kernel takes it only when the pod needs it.
+const DEFAULT_MEMORY = 2 ** 30;
 
 // ---- images ----
 
@@ -47,7 +46,7 @@ const storage = { directory: "tabernetes", zstd: Decompress };
 const images = openImages({
   ...storage,
   cache: "tabernetes-images-arm64", // the configs of the images, small JSON blobs
-  registry: ({ domain }) => mirrorOf(registry, domain),
+  registry: (ref) => mirrorFor(registry, ref),
   spawnUnpacker: layerWorker,
 });
 
@@ -58,14 +57,15 @@ class NeverPullError extends Error {}
 // imagePullPolicy of the container: with IfNotPresent and Never, an image
 // that a pull of the same reference left complete is used without asking
 // the registry, as the kubelet does.
-// fetching() is called when something of the image is missing.
-async function pullImage(image, policy, fetching, later) {
+// fetching() is called when something of the image is missing. anyPlatform is
+// for a volume: its files are only data.
+async function pullImage(image, policy, fetching, { later, anyPlatform } = {}) {
   if (policy !== "Always") {
-    const img = await images.get(image);
+    const img = await images.get(image, { anyPlatform });
     if (img) return img;
     if (policy === "Never") throw new NeverPullError(`Container image "${image}" is not present with pull policy of Never`);
   }
-  return images.pull(image, { onDownload: fetching, later });
+  return images.pull(image, { onDownload: fetching, later, anyPlatform });
 }
 
 // The layers unpack in workers of their own (this script again). The tab
@@ -128,18 +128,17 @@ async function bootVM(m, memory) {
 }
 
 // A spare worker (vm.js) gets "warm" before there is a pod for it: it boots
-// a VM with the default memory, which then waits for the address and the
+// a VM, which then waits for the memory limit, the address and the
 // root file system of the next pod, and opens the image store. The first one
 // of a tab warms the code of the kernel too (exercise).
-let warm = null; // {memory, vm}
+let warm = null; // promise of the VM
 let exercising = null;
 function warmUp(m) {
-  const memory = memoryOf(m);
-  warm = { memory, vm: bootVM(m, memory) };
-  warm.vm.then(async () => {
+  warm = bootVM(m, DEFAULT_MEMORY);
+  warm.then(async () => {
     if (!m.exercise) return;
     const modules = await modulesOf(m);
-    if (warm) exercising = exercise(modules, memory);
+    if (warm) exercising = exercise(modules, DEFAULT_MEMORY);
   }, () => {});
   images.open().catch(() => {});
 }
@@ -158,14 +157,17 @@ const hostsFile = (m) => `# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost
 // kubelet does: the data in a directory with a time stamp, ..data links to it,
 // and each entry is a link through ..data. An emptyDir is an empty directory,
 // or a tmpfs (medium Memory). A persistent volume keeps its files in the
-// storage of the browser (volumes.js).
+// storage of the browser (volumes.js). An image volume has the layers of an image.
 const volumeStore = { open: openVolume };
-function volumeSpecs(volumes) {
+function volumeSpecs(volumes, images) {
   const specs = {};
   for (const [name, v] of Object.entries(volumes || {})) {
+    if (v.image) { specs[name] = { image: images[name] }; continue; }
     if (v.pv) { specs[name] = { store: volumeStore, name: v.pv, group: v.fsGroup }; continue; }
     const spec = specs[name] = { group: v.fsGroup };
     if (v.medium === "Memory") Object.assign(spec, { tmpfs: true, size: v.sizeLimit });
+    // a hostPath (k8s/tabernetes/hostpath.go)
+    if (v.host) spec.files = { host: v.host.link ? { symlink: v.host.link } : v.host.file ? { data: v.host.file, mode: 0o644 } : { directory: true, mode: 0o755 } };
     if (v.files) spec.files = { ...nestedDirs(v), ...atomicFiles(v) };
   }
   return specs;
@@ -223,9 +225,9 @@ function create(image, c, i) {
     stdin: c.stdin, stdinOnce: c.stdinOnce, tty: c.tty, console: c.console, mounts: (c.mounts || []).map(mountOf),
     groups: c.groups, capabilities: c.capabilities, noNewPrivileges: c.noNewPrivileges, readOnly: c.readOnly, terminationLog: c.terminationLog,
     onStart: () => post({ type: "started", i, memory: vm.stats().memory }),
-    onExit(code, message, log) {
+    onExit(code, message, log, oom) {
       if (c.console) flushConsole();
-      post({ type: "exit", i, code, message, log });
+      post({ type: "exit", i, code, message, log, oom });
     },
     onOutput(bytes) {
       const data = text.decode(bytes, { stream: true });
@@ -234,24 +236,47 @@ function create(image, c, i) {
   });
 }
 
-// pullAll pulls the images of the containers, all at once.
-async function pullAll(containers, later) {
-  return Promise.all(containers.map(async (c, i) => {
-    const t0 = Date.now();
-    try {
-      const img = await pullImage(c.image, c.pullPolicy, () => post({ type: "pulling", i: c.index ?? i }), later);
-      post({ type: "pulled", i: c.index ?? i, present: img.present, size: img.size, imageID: img.digest, stopSignal: img.config.StopSignal, user: img.config.User, ms: Date.now() - t0 });
-      return img;
-    } catch (e) {
-      e.container = c.index ?? i;
-      throw e;
-    }
-  }));
+// Images of containers whose turn comes later (behind the init containers) are
+// pulled when the pod starts, without a word: Go hears of them when it adds the
+// container.
+const early = new Map(); // image -> {image: promise, downloads, onDownload, ms}
+function pullEarly({ image, pullPolicy }) {
+  if (early.has(image) || pullPolicy === "Never") return;
+  const t0 = Date.now(), p = { downloads: false, onDownload: () => {}, ms: 0 };
+  p.image = pullImage(image, pullPolicy, () => { p.downloads = true; p.onDownload(); }).then((img) => {
+    p.ms = Date.now() - t0;
+    if (!img.present) void makeRoom();
+    return img;
+  });
+  p.image.catch(() => {});
+  early.set(image, p);
 }
 
-const pullError = (e, image) => ({
+// pull pulls the image of a container or of a volume, and tells Go about it.
+async function pull(c, later) {
+  const i = c.index ?? 0, t0 = Date.now(), p = early.get(c.image);
+  const fetching = () => post({ type: "pulling", i });
+  try {
+    let img = null;
+    if (p) {
+      early.delete(c.image);
+      if (p.downloads) fetching();
+      p.onDownload = fetching;
+      img = await p.image.catch(() => null); // else once more, for its error
+    }
+    img ??= await pullImage(c.image, c.pullPolicy, fetching, { later, anyPlatform: c.anyPlatform });
+    post({ type: "pulled", i, present: img.present, size: img.size, imageID: img.digest, stopSignal: img.config.StopSignal, user: img.config.User, ms: Math.max(p?.ms || 0, Date.now() - t0) });
+    return img;
+  } catch (e) {
+    e.container = i;
+    e.image = c.image;
+    throw e;
+  }
+}
+
+const pullError = (e) => ({
   type: "error", pull: true, i: e.container, never: e instanceof NeverPullError,
-  message: e instanceof NeverPullError || e instanceof WebtuxError ? e.message : `failed to pull and unpack image "${image}": ${e.message}`,
+  message: e instanceof NeverPullError || e instanceof WebtuxError ? e.message : `failed to pull and unpack image "${e.image}": ${e.message}`,
 });
 
 // openLayers opens the layers of the images for the machine: each takes a few
@@ -265,57 +290,85 @@ async function openLayers(img) {
   return { config: img.config, layers };
 }
 
+// rootOf is the image of c, ready for the machine. When its files cannot be
+// opened, that is a failed pull too.
+async function rootOf(c, pulled) {
+  const img = await pulled;
+  try {
+    return await openLayers(img);
+  } catch (e) {
+    for (const { id } of img.layers) blobs.delete(id);
+    throw Object.assign(e, { container: c.index ?? 0, image: c.image });
+  }
+}
+
+// An image that came may need room; the layers of this pod are in use by now.
+const makeRoom = () => images.store.gc().catch((e) => console.warn("tabernetes: image garbage collection:", e));
+
 // The config of the pod (env, command and args of each container, the files
 // of the volumes) comes with the start message, or a moment later: the
 // kubelet side reads ConfigMaps and Secrets and asks for a token while the
 // images come.
 let gotConfig = () => {};
 
+// start starts the pod: the containers in m.containers now, the ones in m.early
+// come later (add). A pod with one container waits for its image, and ends
+// without it. With m.several, the VM goes on as soon as one of them has its
+// image, or none can have it: the others follow when theirs is there, and Go
+// adds the ones whose pull failed again.
 async function start(m) {
   const t0 = Date.now();
   exercising?.stop();
   registry = m.registry;
   started = new Promise((r) => (podSettled = r));
-  const memory = memoryOf(m);
+  const memory = m.memory || DEFAULT_MEMORY;
   const configReady = m.config !== undefined ? Promise.resolve(m.config) : new Promise((r) => (gotConfig = r));
   // The VM of a spare worker, or one that boots while the image is pulled.
   let booted;
-  if (warm?.memory === memory) {
-    booted = warm.vm.catch(() => bootVM(m, memory));
+  if (warm && memory <= DEFAULT_MEMORY) {
+    booted = warm.then(async (v) => { await v.setMemory(memory); return v; }).catch(() => bootVM(m, memory));
   } else {
-    warm?.vm.then((v) => v.close(), () => {});
+    warm?.then((v) => v.close(), () => {});
     booted = bootVM(m, memory);
   }
   warm = null;
   const drop = () => booted.then((v) => v.close(), () => {});
   booted.catch(() => {});
-  const { containers } = m;
-  let imgs;
+  const { containers, several } = m, imageVolumes = m.imageVolumes || [];
+  const late = m.node ? lateLayers : undefined;
+  const pulls = containers.map((c) => pull(c, late)), volumePulls = imageVolumes.map((v) => pull({ ...v, anyPlatform: true }));
+  for (const c of m.early || []) pullEarly(c);
+  void Promise.allSettled([...pulls, ...volumePulls]).then((all) => { if (all.some((r) => r.value && !r.value.present)) void makeRoom(); });
+  const roots = containers.map(async (c, i) => {
+    try {
+      return await rootOf(c, pulls[i]);
+    } catch (e) {
+      if (!several) throw e;
+      post(pullError(e));
+      return null;
+    }
+  });
+  let volumeRoots;
   try {
-    imgs = await pullAll(containers, m.node ? lateLayers : undefined);
+    [volumeRoots] = await Promise.all([Promise.all(imageVolumes.map((v, i) => rootOf(v, volumePulls[i]))), ...(several ? [] : roots)]);
   } catch (e) {
     drop();
-    post(pullError(e, containers[e.container]?.image));
+    post(pullError(e));
     return;
   }
-  // The layers of this pod are in use now; a new image may need room.
-  if (imgs.some((i) => !i.present)) images.store.gc().catch((e) => console.warn("tabernetes: image garbage collection:", e));
-
-  // while the config comes
-  const opened = Promise.all(imgs.map(openLayers));
-  opened.catch(() => {});
-  const cfg = await configReady;
+  const cfg = await configReady, skip = cfg.skip || []; // without a part of their env
   for (const c of containers) Object.assign(c, cfg.containers?.[c.name]);
+  const volumeImages = Object.fromEntries(imageVolumes.map(({ name }, i) => [name, volumeRoots[i]]));
 
   const v = await booted;
-  if (m.node) nodeNetwork(v.network, m, imgs[0]);
+  if (m.node) nodeNetwork(v.network, m, await pulls[0]);
   else clusterNetwork(v.network, m);
-  const files = {}, volumes = volumeSpecs(cfg.volumes);
+  const files = {}, volumes = volumeSpecs(cfg.volumes, volumeImages);
   if (m.nodeFiles) volumes[".node"] = { files: m.nodeFiles }; // nodeVolume in podconfig.go
   else files["etc/hosts"] = hostsFile(m);
   if (m.resolvConf) files["etc/resolv.conf"] = m.resolvConf;
   v.configure({
-    hostname: m.hostname, ip: m.ip, gateway: m.gateway, sharePID: m.sharePID, sysctls: m.sysctls, files, volumes,
+    hostname: m.hostname, ip: m.ip, gateway: m.gateway, sharePID: m.sharePID, several, sysctls: m.sysctls, files, volumes,
     // the size of the root file system for df
     storage: m.ephemeralStorage || (await imageFSCapacity()),
   });
@@ -326,34 +379,62 @@ async function start(m) {
     post({ type: "error", message: `MountVolume.SetUp failed: the storage of the browser: ${e?.message || e}` });
     return;
   }
-  const ready = await opened;
+  // the ones that can start; with root once their image is there
+  const wanted = containers.map((c, i) => ({ c, coming: roots[i], root: null })).filter(({ c }) => !skip.includes(c.name));
+  await Promise.any(wanted.map(async (w) => {
+    w.root = await w.coming;
+    if (!w.root) throw new Error("no image");
+  })).catch(() => {});
   vm = v;
   vm.onConsole = onConsole;
-  containers.forEach((c, i) => create(ready[i], c, i));
-  for (const i of m.start || []) vm.containers[i].start();
+  const starts = new Set((m.start || []).map(Number));
+  const make = (c, root) => {
+    const container = create(root, c, c.index ?? 0);
+    if (starts.has(container.index)) container.start();
+  };
+  for (const { c, coming, root } of wanted) {
+    if (root) make(c, root);
+    else adding.set(c.index, coming.then((r) => { if (r) make(c, r); }).catch((e) => post({ type: "error", i: c.index, message: e.message })));
+  }
+  // none is there yet
+  if (!vm.containers.length) vm.up().catch((e) => post({ type: "error", message: e.message }));
   podSettled();
   post({ type: "booted", ms: Date.now() - t0 });
 }
 
-// command runs a line of Go: "start <i>", "kill <i> <signal>".
+// command runs a line of Go: "start <i>", "kill <i> <signal>". A container that
+// starts again has the files of its image, and what it wrote is gone.
 async function command(line) {
   await started;
-  const [word, i, signal] = line.split(" "), c = vm.containers[i];
-  if (word === "start") c?.start();
+  const [word, i, signal] = line.split(" ");
+  await adding.get(+i);
+  const c = vm.containers[i];
+  if (word === "start") c?.start({ clean: true });
   else if (word === "kill") c?.kill(Number(signal));
 }
 
-// add pulls the image of a container that comes after the start (kubectl
-// debug, an ephemeral container) and starts it in the running VM.
+// setMemory gives the running VM another memory limit.
+async function setMemory(bytes) {
+  await started;
+  await vm.setMemory(bytes).then(() => post({ type: "memory", bytes }), (e) => post({ type: "memory", bytes, message: e.message }));
+}
+
+// add pulls the image of a container that comes after the start and adds it
+// to the running VM: an ephemeral container of kubectl debug, which starts at
+// once, or a container whose image changed.
+const adding = new Map(); // index -> promise
 async function add(c) {
   let img;
   try {
-    [img] = await pullAll([c]);
+    img = await pull(c);
   } catch (e) {
-    post(pullError(e, c.image));
+    post(pullError(e));
     return;
   }
-  create(await openLayers(img), c, c.index).start();
+  const added = Promise.all([openLayers(img), started]).then(([root]) => create(root, c, c.index));
+  adding.set(c.index, added);
+  const container = await added;
+  if (c.start) container.start();
 }
 
 // wire passes the events of a TCP connection of the network to the
@@ -667,6 +748,7 @@ function receive(m) {
     case "start": start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;
     case "config": gotConfig(m.config); break;
     case "command": void command(m.line); break;
+    case "memory": void setMemory(m.bytes); break;
     // a ConfigMap changed (k8s/tabernetes/volumes.go)
     case "update": started.then(() => vm.updateVolume(m.name, atomicFiles(m.volume))); break;
     case "add": add(m.container).catch((e) => post({ type: "error", i: m.container.index, message: String(e?.message || e) })); break;

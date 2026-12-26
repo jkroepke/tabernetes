@@ -179,6 +179,7 @@ class Machine {
 
   sync() { return this.remote.call("sync"); }
   stats() { return this.remote.call("stats"); }
+  setMemory(bytes) { return this.remote.call("memory", { bytes }); }
 
   async close({ sync = true } = {}) {
     if (this.remote.error) return;

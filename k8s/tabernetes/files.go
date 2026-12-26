@@ -237,6 +237,8 @@ func modeString(m fs.FileMode) string {
 		t = "d"
 	case m&fs.ModeSymlink != 0:
 		t = "l"
+	case m&fs.ModeCharDevice != 0:
+		t = "c"
 	}
 	return t + m.Perm().String()[1:]
 }
@@ -332,12 +334,21 @@ func cp(_ context.Context, hc interp.HandlerContext, args []string, _ interp.Exe
 			}
 			return nil
 		}
-		b, err := os.ReadFile(src)
+		if fi.Mode()&fs.ModeCharDevice != 0 && has(o, "r") {
+			return fmt.Errorf("cannot create special file '%s': Operation not permitted", to)
+		}
+		r, err := os.Open(src)
 		if err != nil {
 			return fmt.Errorf("cannot open '%s' for reading: %w", from, unwrap(err))
 		}
-		if err := os.WriteFile(dst, b, fi.Mode().Perm()); err != nil {
+		defer r.Close()
+		w, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fi.Mode().Perm())
+		if err != nil {
 			return fmt.Errorf("cannot create regular file '%s': %w", to, unwrap(err))
+		}
+		defer w.Close()
+		if _, err := io.Copy(w, r); err != nil {
+			return fmt.Errorf("error copying '%s' to '%s': %w", from, to, unwrap(err))
 		}
 		if has(o, "p") || has(o, "a") {
 			os.Chtimes(dst, fi.ModTime(), fi.ModTime())

@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/component-helpers/storage/ephemeral"
 	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
 	resourcehelper "k8s.io/kubernetes/pkg/api/v1/resource"
 	v1helper "k8s.io/kubernetes/pkg/apis/core/v1/helper"
@@ -40,7 +41,8 @@ func volDir(name string) string { return "/.tabernetes/v/" + name }
 // supportedVolume tells whether the tab node has the volume.
 func supportedVolume(v corev1.Volume) bool {
 	s := v.VolumeSource
-	return s.ConfigMap != nil || s.Secret != nil || s.DownwardAPI != nil || s.Projected != nil || s.EmptyDir != nil || s.PersistentVolumeClaim != nil
+	return s.ConfigMap != nil || s.Secret != nil || s.DownwardAPI != nil || s.Projected != nil || s.EmptyDir != nil || s.PersistentVolumeClaim != nil ||
+		s.Ephemeral != nil || s.HostPath != nil || s.Image != nil
 }
 
 // unsupportedVolumes lists what the tab node does not have.
@@ -56,7 +58,8 @@ func unsupportedVolumes(pod *corev1.Pod) []string {
 
 // podConfig is the env of each container and the files of the volumes.
 type podConfig struct {
-	env     map[string][]string
+	env     map[string][]string // of the first containers (firstCtrs)
+	errs    []*configError      // why some of them have none
 	volumes map[string]vmVolume
 }
 
@@ -67,6 +70,8 @@ type vmVolume struct {
 	medium    string
 	sizeLimit int64
 	fsGroup   *int64
+	host      *hostEntry // a hostPath (hostpath.go)
+	image     bool       // an image volume (imagevol.go)
 }
 
 type vmFile struct {
@@ -111,7 +116,11 @@ func (tp *tabPod) configJS(cfg *podConfig) js.Value {
 	tp.mu.Lock()
 	tp.files = files
 	tp.mu.Unlock()
-	return js.ValueOf(map[string]any{"containers": ctrs, "volumes": vols})
+	var skip []any
+	for _, e := range cfg.errs {
+		skip = append(skip, e.ctr.spec.Name)
+	}
+	return js.ValueOf(map[string]any{"containers": ctrs, "volumes": vols, "skip": skip})
 }
 
 // configError is a container whose config cannot be made, as the kubelet
@@ -128,7 +137,10 @@ func (tp *tabPod) needsAPI() bool {
 	if tp.serviceLinks() && !clusterNetReady() {
 		return true
 	}
-	for _, c := range tp.ctrs {
+	tp.mu.Lock()
+	first := tp.firstCtrs()
+	tp.mu.Unlock()
+	for _, c := range first {
 		if len(c.spec.EnvFrom) > 0 {
 			return true
 		}
@@ -139,7 +151,7 @@ func (tp *tabPod) needsAPI() bool {
 		}
 	}
 	for _, v := range tp.pod.Spec.Volumes {
-		if v.ConfigMap != nil || v.Secret != nil || v.Projected != nil || v.PersistentVolumeClaim != nil {
+		if v.ConfigMap != nil || v.Secret != nil || v.Projected != nil || v.PersistentVolumeClaim != nil || v.Ephemeral != nil || v.HostPath != nil {
 			return true
 		}
 	}
@@ -153,7 +165,7 @@ func (tp *tabPod) localConfig() (cfg *podConfig, pending bool) {
 		return nil, true
 	}
 	cfg, err := tp.apiConfig(context.Background())
-	if err != nil {
+	if err != nil || len(cfg.errs) > 0 {
 		return nil, true
 	}
 	return cfg, false
@@ -166,13 +178,14 @@ func (tp *tabPod) apiConfig(ctx context.Context) (*podConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range tp.ctrs {
-		if c.kind == ctrEphemeral {
-			continue
-		}
+	tp.mu.Lock()
+	first := tp.firstCtrs()
+	tp.mu.Unlock()
+	for _, c := range first {
 		env, err := tp.containerEnv(ctx, c, links)
 		if err != nil {
-			return nil, &configError{c, err}
+			cfg.errs = append(cfg.errs, &configError{c, err})
+			continue
 		}
 		cfg.env[c.spec.Name] = env
 	}
@@ -411,7 +424,7 @@ func (tp *tabPod) fieldValue(p string) (string, error) {
 func (tp *tabPod) allocatable() corev1.ResourceList {
 	return corev1.ResourceList{
 		corev1.ResourceCPU:              resource.MustParse("1"),
-		corev1.ResourceMemory:           resource.MustParse("256Mi"),
+		corev1.ResourceMemory:           *resource.NewQuantity(vmDefaultMemory, resource.BinarySI),
 		corev1.ResourceEphemeralStorage: resource.MustParse("4Gi"),
 	}
 }
@@ -537,6 +550,9 @@ func (tp *tabPod) vmMounts(c *tabCtr, env []string) []any {
 			continue
 		}
 		src := volDir(m.Name)
+		if v.HostPath != nil {
+			src = path.Join(src, hostName)
+		}
 		sub := m.SubPath
 		if m.SubPathExpr != "" {
 			sub = expandAll([]string{m.SubPathExpr}, env)[0]
@@ -544,8 +560,8 @@ func (tp *tabPod) vmMounts(c *tabCtr, env []string) []any {
 		if sub != "" {
 			src = path.Join(src, path.Clean("/"+sub))
 		}
-		// configMap, secret, downwardAPI and projected volumes are read-only
-		ro := m.ReadOnly || v.EmptyDir == nil && v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ReadOnly
+		// configMap, secret, downwardAPI, projected and image volumes are read-only
+		ro := m.ReadOnly || v.Image != nil || v.ConfigMap != nil || v.Secret != nil || v.DownwardAPI != nil || v.Projected != nil || v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ReadOnly
 		out = append(out, map[string]any{"src": src, "dst": m.MountPath, "ro": ro})
 	}
 	return out
@@ -560,8 +576,16 @@ func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error)
 	s := v.VolumeSource
 	switch {
 	case s.PersistentVolumeClaim != nil:
-		pv, err := tp.claimVolume(ctx, s.PersistentVolumeClaim.ClaimName)
+		pv, err := tp.claimVolume(ctx, s.PersistentVolumeClaim.ClaimName, false)
 		return vmVolume{pv: pv, fsGroup: fsGroup}, err
+	case s.Ephemeral != nil:
+		pv, err := tp.claimVolume(ctx, ephemeral.VolumeClaimName(tp.pod, &v), true)
+		return vmVolume{pv: pv, fsGroup: fsGroup}, err
+	case s.HostPath != nil: // the kubelet leaves the owner of the files alone
+		host, err := tp.hostPath(ctx, s.HostPath)
+		return vmVolume{host: host}, err
+	case s.Image != nil:
+		return vmVolume{image: true}, nil
 	case s.EmptyDir != nil:
 		vol := vmVolume{medium: string(s.EmptyDir.Medium), fsGroup: fsGroup}
 		if s.EmptyDir.SizeLimit != nil {

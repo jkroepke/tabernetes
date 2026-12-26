@@ -39,6 +39,7 @@ const gone = (...pods) => sh(`kubectl delete pod ${pods.join(" ")} --ignore-not-
 const podIP = async (pod) => (await ok(`kubectl get pod ${pod} -o jsonpath='{.status.podIP}'`)).trim();
 
 check("node", async () => {
+  await until("kubectl get nodes", (r) => r.out.includes("tab-1"), 10000); // it registers while the prompt is there
   const labels = await ok("kubectl get node -o jsonpath='{.items[0].metadata.labels.kubernetes\\.io/arch} {.items[0].status.nodeInfo.architecture} {.items[0].status.nodeInfo.kernelVersion} {.items[0].status.nodeInfo.containerRuntimeVersion}'");
   const [label, a, kernel, rt] = labels.trim().split(" ");
   assert(label === "arm64" && a === "arm64" && /^\d+\.\d+/.test(kernel) && rt === `wasmkernel://${kernel}`, labels);
@@ -53,6 +54,7 @@ check("pull and run nginx", async () => {
 
 check("logs", async () => {
   await until("kubectl logs web", (r) => r.out.includes("ready for start up"), 20000);
+  assert(!(await ok("kubectl logs web")).includes("\r"), "a carriage return in the log");
 });
 
 check("exec", async () => {
@@ -85,6 +87,20 @@ check("attach", async () => {
   const out = await ok("kubectl attach ticker > /tmp/attach.txt 2>&1 & sleep 4; kill %1; cat /tmp/attach.txt");
   assert(/tick \d+/.test(out), JSON.stringify(out));
   await gone("ticker");
+});
+
+check("kubectl run -it of a short command, kubectl logs of a Deployment", async () => {
+  // the output comes once, also when the container ends before kubectl attaches
+  const lines = "sh -c 'for i in 1 2 3; do echo line $i; done'";
+  for (const [name, flags, command, want] of [["one", "-it", lines, 3], ["two", "-i", lines, 3], ["three", "-it", "sh -c 'echo line 1; sleep 1; echo line 2'", 2]]) {
+    const out = await ok(`kubectl run ${name} --image=busybox --rm ${flags} --restart=Never -- ${command} 2>&1`);
+    assert(JSON.stringify(out.match(/line \d/g)) === JSON.stringify([1, 2, 3].slice(0, want).map((i) => `line ${i}`)), JSON.stringify(out));
+    assert(!/couldn't attach|warning/i.test(out), JSON.stringify(out));
+  }
+  await ok("kubectl create deployment two --image=busybox --replicas=2 -- sh -c 'echo hello; sleep 1000'; kubectl rollout status deployment/two");
+  assert(/^Found 2 pods, using pod\/two-\S+\s+hello\s*$/.test(await ok("kubectl logs deployment/two 2>&1")), "kubectl logs deployment/two");
+  assert((await ok("kubectl logs deployment/two 2> /dev/null")).trim() === "hello", "the message is on stderr");
+  await ok("kubectl delete deployment two --grace-period=0 --force");
 });
 
 check("port-forward", async () => {
@@ -196,6 +212,106 @@ spec: {rules: [{host: front.example.com, http: {paths: [{path: /, pathType: Pref
   await ok("kubectl delete pod front visitor --now");
 });
 
+check("the node: hostNetwork, hostPort, hostPath, a volume of the pod's own", async () => {
+  const [node, ip] = (await ok("kubectl get nodes -l node-role.kubernetes.io/browser -o jsonpath='{.items[0].metadata.name} {.items[0].status.addresses[0].address}'")).trim().split(" ");
+  await apply(`
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: task-pv}
+spec: {storageClassName: manual, capacity: {storage: 1Gi}, accessModes: [ReadWriteOnce], hostPath: {path: /mnt/data}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: task-claim}
+spec: {storageClassName: manual, accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: agent}
+spec: {selector: {app: agent}, ports: [{port: 80, targetPort: 9101}]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: agent, labels: {app: agent}}
+spec:
+  hostNetwork: true
+  nodeName: ${node}
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "hostname > /www/index.html; exec httpd -f -p 9101 -h /www"]
+    readinessProbe: {httpGet: {port: 9101}, periodSeconds: 1}
+    volumeMounts:
+    - {name: www, mountPath: /www}
+    - {name: proc, mountPath: /host/proc, readOnly: true}
+    - {name: id, mountPath: /etc/machine-id, readOnly: true}
+    - {name: log, mountPath: /var/log/pods}
+  volumes:
+  - name: www
+    persistentVolumeClaim: {claimName: task-claim}
+  - {name: proc, hostPath: {path: /proc}}
+  - {name: id, hostPath: {path: /etc/machine-id, type: File}}
+  - {name: log, hostPath: {path: /var/log/pods, type: DirectoryOrCreate}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: hostport}
+spec:
+  nodeSelector: {kubernetes.io/hostname: ${node}} # with nodeName, a claim waits for the scheduler forever
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: c
+    image: busybox
+    command: [sh, -c, "echo hostport > /www/index.html; exec httpd -f -p 81 -h /www"]
+    ports: [{containerPort: 81, hostPort: 8181}]
+    volumeMounts: [{name: www, mountPath: /www}]
+  volumes:
+  - name: www
+    ephemeral: {volumeClaimTemplate: {spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: nosocket}
+spec:
+  containers:
+  - name: c
+    image: busybox
+    volumeMounts: [{name: sock, mountPath: /sock}]
+  volumes: [{name: sock, hostPath: {path: /var/run/docker.sock, type: Socket}}]
+`);
+  await ready("agent", 120000);
+  await phase("hostport", "Running", 120000);
+  assert((await ok("kubectl get pod agent -o jsonpath='{.status.podIP} {.status.hostIP}'")).trim() === `${ip} ${ip}`, "the addresses of the pod");
+  const get = async (from, url, want) => assert((await ok(`${from} ${url}`)).trim() === want, `${from} ${url}, not ${want}`);
+  await until(`curl -s ${ip}:8181`, (r) => r.out.trim() === "hostport", 20000);
+  const pod = "kubectl exec hostport -- wget -qO- -T 10";
+  for (const from of ["curl -sf", pod]) await get(from, `http://${ip}:9101/`, node);
+  await get(pod, "http://agent/", node);
+  await get("kubectl exec agent -- wget -qO- -T 10", `http://${await ok("kubectl get pod hostport -o jsonpath='{.status.podIP}'")}:81/`, "hostport");
+  assert((await sh(`curl -sf http://${ip}:9102/`)).code === 7, "a port where nobody listens");
+  const id = await ok(`kubectl get node ${node} -o jsonpath='{.status.nodeInfo.machineID}'`);
+  await get("kubectl exec agent --", "cat /etc/machine-id", id.trim());
+  await get("kubectl exec agent --", "cat /host/proc/1/comm", "init");
+  await get("kubectl exec agent --", "stat -c %a:%u /var/log/pods", "755:0");
+  await until("kubectl get events --field-selector involvedObject.name=nosocket", (r) => r.out.includes('MountVolume.SetUp failed for volume "sock" : hostPath /var/run/docker.sock doesn\'t exist'), 20000);
+  // the PersistentVolume keeps its files
+  await ok("kubectl delete pod agent hostport nosocket --grace-period=1", 60000);
+  await until("kubectl get pvc hostport-www", (r) => r.code !== 0, 20000);
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: again}
+spec:
+  restartPolicy: Never
+  containers: [{name: c, image: busybox, command: [cat, /data/index.html], volumeMounts: [{name: data, mountPath: /data}]}]
+  volumes: [{name: data, persistentVolumeClaim: {claimName: task-claim}}]
+`);
+  await phase("again", "Succeeded", 60000);
+  assert((await ok("kubectl logs again")).trim() === node, "the file of the first pod");
+  await ok("kubectl delete pod/again svc/agent pvc/task-claim pv/task-pv", 60000);
+});
+
 check("files: dropped on the terminal, download", async () => {
   const drop = (...file) => tab.page.evaluate(([n, t]) => {
     const dataTransfer = new DataTransfer();
@@ -253,6 +369,19 @@ kubectl get cm "$1" -o json | jq -r '.data | to_entries[] | "\\(.key)=\\(.value)
   await tab.shows((text) => text.trimEnd().endsWith("(END)"));
   await tab.type("q");
   await tab.shows((text) => /\$ *$/.test(text.trimEnd()));
+  // the lines of the kubectl cheat sheet
+  await ok("source <(kubectl completion bash); alias kc=kubectl; complete -o default -F __start_kubectl kc");
+  await tab.type("kc get cm too\t-o name\r");
+  await tab.shows((text) => text.includes("kc get cm tools -o name\nconfigmap/tools\n"));
+  r = await sh("history"); // only in the terminal, and the cluster goes on
+  assert(r.code === 127 && r.out.includes("works only in the terminal"), `history: ${r.out} (${r.code})`);
+  // "kill %1" ends the newest job when the ones before are over, and the messages about jobs stay in the terminal
+  for (let i = 0; i < 2; i++) await ok("kubectl get cm -w > /dev/null & sleep 0.5; kill %1");
+  await ok("sleep 0.3");
+  const jobs = await ok("jobs; false; echo $?");
+  assert(jobs === "1\n", `after kill %1: ${jobs}`);
+  const ls = await ok("ls /"); // this output is no terminal
+  assert(ls.includes("root") && !ls.includes("\x1b"), `ls: ${JSON.stringify(ls)}`);
   await ok("kubectl delete -f cm.yaml; rm cm.yaml tool.sh");
 });
 
@@ -415,6 +544,54 @@ spec:
   await until("kubectl exec multi -c shell -- wget -qO- http://127.0.0.1/init.txt", (r) => r.out.includes("from-init"), 20000);
   assert(/tmpfs/.test(await ok("kubectl exec multi -c web -- sh -c 'grep \" /mem \" /proc/mounts'")), "emptyDir of memory");
   await gone("multi");
+});
+
+check("containers that wait: for the Secret of an init container, for an image", async () => {
+  const get = async (path) => (await ok(`kubectl get pod turns -o jsonpath='{${path}}'`)).trim();
+  const env = "env: [{name: PASSWORD, valueFrom: {secretKeyRef: {name: turns, key: password}}}]";
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: turns}
+spec:
+  terminationGracePeriodSeconds: 1
+  initContainers:
+  - {name: first, image: busybox, command: [sh, -c, "until [ -e /work/go ]; do sleep 0.2; done"], volumeMounts: [{name: work, mountPath: /work}]}
+  containers:
+  - {name: main, image: busybox, command: [sh, -c, "echo password $PASSWORD; exec sleep 100000"], ${env}}
+  - {name: broken, image: test/missing}
+  volumes: [{name: work, emptyDir: {}}]
+`);
+  await until("kubectl get pod turns --no-headers", (r) => /Init:0\/1/.test(r.out), 30000);
+  await until("kubectl exec turns -c first -- touch /work/x", (r) => r.code === 0, 30000);
+  await ok("kubectl create secret generic turns --from-literal=password=s3cret");
+  await ok("kubectl exec turns -c first -- touch /work/go");
+  await until("kubectl logs turns -c main", (r) => r.out.includes("password s3cret"), 30000);
+  await until("kubectl get pod turns --no-headers", (r) => /1\/2 +(ErrImagePull|ImagePullBackOff)/.test(r.out), 30000);
+  assert((await get(".status.phase")) === "Pending", "as upstream: a container of it never ran");
+  await ok("kubectl set image pod/turns broken=nginx");
+  await ready("turns");
+  assert((await get(".status.containerStatuses[*].restartCount")) === "0 0", "restarts");
+  await ok("kubectl delete pod/turns secret/turns --grace-period=1"); // waits for the end of the pod
+
+  // the container without its Secret waits, the other one runs
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: turns}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - {name: main, image: busybox, command: [sh, -c, "echo password $PASSWORD; exec sleep 100000"], ${env}}
+  - {name: side, image: busybox, command: [sh, -c, "echo side; exec sleep 100000"]}
+`);
+  await until("kubectl logs turns -c side", (r) => r.out.includes("side"), 30000);
+  await until("kubectl get pod turns --no-headers", (r) => /1\/2 +CreateContainerConfigError/.test(r.out), 10000);
+  await ok("kubectl create secret generic turns --from-literal=password=later");
+  await until("kubectl logs turns -c main", (r) => r.out.includes("password later"), 30000);
+  await ready("turns");
+  await gone("turns");
+  await ok("kubectl delete secret turns");
 });
 
 check("a user that is not root", async () => {
@@ -883,6 +1060,46 @@ spec:
   await gone("share");
 });
 
+check("image volumes", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: imagevol}
+spec:
+  containers:
+  - name: a
+    image: busybox
+    command: [sleep, "3600"]
+    volumeMounts:
+    - {name: web, mountPath: /web}
+    - {name: web, mountPath: /html, subPath: usr/share/nginx/html}
+    - {name: data, mountPath: /data}
+  volumes:
+  - {name: web, image: {reference: nginx}}
+  - {name: data, image: {reference: test/only-386}} # no program of it runs
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: imagevol-missing}
+spec:
+  containers:
+  - {name: a, image: busybox, command: [sleep, "3600"], volumeMounts: [{name: web, mountPath: /web}]}
+  volumes: [{name: web, image: {reference: test/missing}}]
+`);
+  await ready("imagevol", 120000);
+  const exec = (c) => sh(`kubectl exec imagevol -- sh -c '${c}'`);
+  let r = await exec("grep -c worker_processes /web/etc/nginx/nginx.conf; grep -o Welcome.*nginx! /html/index.html | head -1; ls -A /data | wc -l");
+  assert(r.out === "1\nWelcome to nginx!\n0\n", r.out);
+  r = await exec("touch /web/etc/x; touch /data/x");
+  assert(r.out.match(/Read-only file system/g)?.length === 2, r.out);
+  const events = (pod, path) => ok(`kubectl get events --field-selector involvedObject.name=${pod} -o jsonpath='{range .items[?(@.involvedObject.fieldPath${path})]}{.message}{"\\n"}{end}'`);
+  assert(/^(Successfully pulled image|Container image) "nginx"/m.test(await sh("kubectl describe pod imagevol").then((x) => x.out.replace(/^.*kubelet +/gm, ""))), "the event of the pull");
+  await until("kubectl get pod imagevol-missing --no-headers", (x) => /ImagePullBackOff/.test(x.out), 40000);
+  const failed = await events("imagevol-missing", '=="spec.containers{a}"');
+  assert(failed.includes("Error: ErrImagePull") && failed.includes("Error: ImagePullBackOff") && !failed.includes("Created"), failed);
+  await gone("imagevol", "imagevol-missing");
+});
+
 check("a file larger than the memory of the pod", async () => {
   await apply(`
 apiVersion: v1
@@ -914,7 +1131,22 @@ check("exit codes and restarts", async () => {
   await until("kubectl get pod crash -o jsonpath='{.status.containerStatuses[0].restartCount}'", (r) => Number(r.out) >= 2, 90000);
   await ok("kubectl run nocmd --image=busybox --restart=Never -- /no/such/program");
   await until("kubectl get pod nocmd -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode} {.status.containerStatuses[0].state.terminated.message}{.status.containerStatuses[0].state.waiting.message}'", (r) => /no such file/i.test(r.out), 60000);
-  await gone("once", "crash", "nocmd");
+  // the next run has the files of the image, and the ones that are in a volume
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: clean}
+spec:
+  containers:
+  - name: a
+    image: busybox
+    command: [sh, -c, "ls /mine /data/mine; [ -e /data/mine ] && exec sleep 3600; touch /mine /data/mine; exit 1"]
+    volumeMounts: [{name: data, mountPath: /data}]
+  volumes: [{name: data, emptyDir: {}}]
+`);
+  const files = (await until("kubectl logs clean", (r) => r.out.includes("\n/data/mine\n") || r.out.startsWith("/data/mine"), 60000));
+  assert(/\/mine: No such file/.test(files), `the files of the next run: ${files}`);
+  await gone("once", "crash", "nocmd", "clean");
 });
 
 check("an uncaught error in the worker of a pod", async () => {
@@ -954,16 +1186,17 @@ spec:
 `);
   const out = await until("kubectl logs small", (r) => /MemTotal/.test(r.out), 60000);
   const kb = Number(out.match(/MemTotal:\s+(\d+)/)[1]);
-  assert(kb > 100 * 1024 && kb <= 160 * 1024, `MemTotal ${kb} kB with a limit of 160Mi`);
+  assert(kb > 150 * 1024 && kb <= 184 * 1024, `MemTotal ${kb} kB with a limit of 160Mi`);
   // df shows the ephemeral-storage limit as the size of /
   const df = await sh("kubectl exec small -- df -k /");
   if (df.code === 0) assert(/\s1048576\s/.test(df.out), `df: ${df.out}`);
   assert(df.code === 0, `df: ${df.out}`);
-  // the kernel kills the program that took all memory (SIGKILL: 128 + 9), the VM goes on
+  // the kernel kills the program that took all memory, and the container with it
   const t = Date.now();
-  await until("kubectl logs small", (r) => /tail=\d+/.test(r.out), 120000);
-  assert((await ok("kubectl logs small")).includes("tail=137"), "tail /dev/zero was not killed");
-  await phase("small", "Succeeded", 20000);
+  await phase("small", "Failed", 120000);
+  const end = JSON.parse(await ok("kubectl get pod small -o jsonpath='{.status.containerStatuses[0].state.terminated}'"));
+  assert(end.reason === "OOMKilled" && end.exitCode === 137, JSON.stringify(end));
+  assert(!(await ok("kubectl logs small")).includes("tail="), "the shell went on");
   if (process.env.VERBOSE) console.log(`killed after ${((Date.now() - t) / 1000).toFixed(1)} s`);
   await gone("small");
 });
@@ -1167,12 +1400,154 @@ check("image of another platform", async () => {
   await gone("foreign");
 });
 
+check("the image of a pod changes: after a typo, while it runs", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: fix}
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 5
+  containers:
+  - {name: web, image: Nginx, envFrom: [{configMapRef: {name: fix}}]}
+  - {name: side, image: busybox, command: [sh, -c, "echo side; exec sleep 100000"]}
+`);
+  const get = async (path) => (await ok(`kubectl get pod fix -o jsonpath='{${path}}'`)).trim();
+  const image = (name) => ok(`kubectl set image pod/fix web=${name}`);
+  await until("kubectl get pod fix --no-headers", (r) => /InvalidImageName/.test(r.out), 20000);
+  const exec = await sh("kubectl exec fix -- true");
+  assert(exec.out.includes('unable to upgrade connection: container not found ("web")'), exec.out);
+  await image("nginx");
+  await until("kubectl get pod fix --no-headers", (r) => /CreateContainerConfigError/.test(r.out), 20000);
+  await ok("kubectl create configmap fix --from-literal=A=b");
+  await ready("fix");
+  const side = await get(".status.containerStatuses[1].containerID"), ip = await podIP("fix");
+  await until(`wget -qO- ${ip}`, (r) => r.out.includes("Welcome to nginx"), 10000);
+  await image("prom/node-exporter");
+  await until(`wget -qO- ${ip}:9100/metrics`, (r) => /^node_uname_info/m.test(r.out), 60000);
+  assert(!(await sh(`wget -qO- ${ip}`)).out.includes("nginx"), "nginx still runs");
+  assert((await ok("kubectl exec fix -c web -- ls /bin")).includes("node_exporter"), "exec");
+  assert((await ok("kubectl logs fix -c web")).includes("Listening on"), "logs");
+  assert((await ok("kubectl logs fix -c web --previous")).includes("nginx"), "logs --previous");
+  await image("test/missing");
+  await until("kubectl get pod fix --no-headers", (r) => /ErrImagePull|ImagePullBackOff/.test(r.out), 30000);
+  await image("nginx");
+  await ready("fix");
+  await until(`wget -qO- ${ip}`, (r) => r.out.includes("Welcome to nginx"), 10000);
+  assert((await get(".status.containerStatuses[*].restartCount")) === "2 0", await get(".status.containerStatuses[*].restartCount"));
+  assert((await get(".status.containerStatuses[1].containerID")) === side, "the other container started again");
+  const events = await ok("kubectl get events --field-selector involvedObject.name=fix -o jsonpath='{range .items[*]}{.message}{\"\\n\"}{end}'");
+  assert(events.includes("Container web definition changed, will be restarted"), events);
+  await ok("kubectl delete configmap fix");
+  await gone("fix");
+});
+
+check("resize of a running pod: CPU at once, memory with and without a restart", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: resize}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: main
+    image: busybox
+    command: [sleep, "100000"]
+    resizePolicy:
+    - {resourceName: cpu, restartPolicy: NotRequired}
+    - {resourceName: memory, restartPolicy: RestartContainer}
+    resources: {limits: {cpu: 100m, memory: 200Mi}}
+  - name: side
+    image: busybox
+    command: [sleep, "100000"]
+    resources: {limits: {cpu: 100m, memory: 100Mi}}
+    volumeMounts: [{name: tmp, mountPath: /tmp}]
+  volumes: [{name: tmp, emptyDir: {}}]
+`);
+  await ready("resize");
+  const resize = (r, name = "main") => sh(`kubectl patch pod resize --subresource resize -p '{"spec":{"containers":[{"name":"${name}","resources":{"requests":${r},"limits":${r}}}]}}'`);
+  const of = (i) => `kubectl get pod resize -o jsonpath='{.status.containerStatuses[${i}].resources.limits} {.status.containerStatuses[${i}].restartCount} {.status.conditions[?(@.type=="PodResizePending")].reason}'`, now = of(0);
+  const total = async () => Number((await ok("kubectl exec resize -- cat /proc/meminfo")).match(/MemTotal: +(\d+)/)[1]) / 1024;
+  const before = await total();
+  assert((await resize('{"cpu":"200m"}')).code === 0, "patch");
+  await until(now, (r) => r.out.trim() === '{"cpu":"200m","memory":"200Mi"} 0', 10000);
+  assert((await resize('{"memory":"300Mi"}')).code === 0, "patch");
+  await until(now, (r) => r.out.trim() === '{"cpu":"200m","memory":"300Mi"} 1', 20000);
+  await ready("resize");
+  const after = await total();
+  assert(before < 324 && Math.abs(after - before - 100) < 10, `${before} -> ${after} MiB`);
+  for (const [mib, diff] of [[400, 300], [150, 50]]) {
+    assert((await resize(`{"memory":"${mib}Mi"}`, "side")).code === 0, "patch");
+    await until(of(1), (r) => r.out.trim() === `{"cpu":"100m","memory":"${mib}Mi"} 0`, 20000);
+    const got = await total();
+    assert(Math.abs(got - after - diff) < 10, `${after} -> ${got} MiB with ${mib}Mi`);
+  }
+  const big = await resize('{"cpu":"1000"}');
+  assert(big.code !== 0 && /enough allocatable resources: cpu, requested: 1000100/.test(big.out), JSON.stringify(big));
+  const events = await ok("kubectl events --for pod/resize");
+  assert(/ResizeStarted/.test(events) && /ResizeCompleted/.test(events) && /Container main resize requires restart/.test(events), events);
+});
+
+check("restart rules: of a container, of a pod in place, a readiness gate", async () => {
+  await apply(`
+apiVersion: v1
+kind: Pod
+metadata: {name: rules}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: main
+    image: busybox
+    restartPolicy: Never
+    restartPolicyRules: [{action: Restart, exitCodes: {operator: In, values: [42]}}]
+    command: [sh, -c, "echo x >> /d/runs; [ $(wc -l < /d/runs) = 2 ] || exit 42"]
+    volumeMounts: [{name: d, mountPath: /d}]
+  volumes: [{name: d, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: again}
+spec:
+  restartPolicy: Never
+  readinessGates: [{conditionType: example.com/gate}]
+  initContainers:
+  - name: setup
+    image: busybox
+    command: [sh, -c, "echo x >> /d/runs"]
+    volumeMounts: [{name: d, mountPath: /d}]
+  - name: watch
+    image: busybox
+    restartPolicy: Always
+    restartPolicyRules: [{action: RestartAllContainers, exitCodes: {operator: In, values: [88]}}]
+    command: [sh, -c, "[ $(wc -l < /d/runs) = 2 ] && exec sleep 100000; sleep 2; exit 88"]
+    volumeMounts: [{name: d, mountPath: /d}]
+  containers:
+  - {name: main, image: busybox, command: [sh, -c, "echo main; exec sleep 100000"]}
+  volumes: [{name: d, emptyDir: {}}]
+`);
+  const get = async (path) => (await ok(`kubectl get pod again -o jsonpath='{${path}}'`)).trim();
+  await until("kubectl get pod again -o jsonpath='{.status.initContainerStatuses[*].restartCount} {.status.containerStatuses[0].restartCount} {.status.containerStatuses[0].ready}'",
+    (r) => r.out.trim() === "1 1 1 true", 60000);
+  assert((await ok("kubectl exec again -c watch -- cat /d/runs")) === "x\nx\n", "the volume");
+  assert((await get(".status.containerStatuses[0].lastState.terminated.reason")) === "RestartingAllContainers", await get(".status"));
+  const describe = await ok("kubectl describe pod again");
+  assert(/ReadinessGatesNotReady|corresponding condition of pod readiness gate/.test(await get(".status.conditions")) && /^ +Ready +False/m.test(describe), describe);
+  await ok(`kubectl patch pod again --subresource=status --type=strategic -p '{"status":{"conditions":[{"type":"example.com/gate","status":"True"}]}}'`);
+  await ready("again");
+  await until("kubectl get pod rules -o jsonpath='{.status.phase} {.status.containerStatuses[0].restartCount}'", (r) => r.out.trim() === "Succeeded 1", 60000);
+  await gone("again", "rules");
+});
+
 check("images of other registries: a mirror, none", async () => {
   await ok("kubectl run other --image=ghcr.io/library/busybox:1.37-musl --restart=Never -- echo from ghcr.io");
   await until("kubectl logs other", (r) => r.out.includes("from ghcr.io"));
+  // a copy of Docker Hub, which has no mirror of its own
+  await ok("kubectl run copy --image=public.ecr.aws/docker/library/busybox:1.37-musl --restart=Never -- echo from the copy");
+  await until("kubectl logs copy", (r) => r.out.includes("from the copy"));
+  await until("kubectl get pod copy -o jsonpath='{.status.containerStatuses[0].imageID}'", (r) => r.out.includes("public.ecr.aws/docker/library/busybox@sha256:"), 5000);
   await ok("kubectl run none --image=registry.invalid/a/b:1 --restart=Never");
   await until("kubectl describe pod none", (r) => r.out.includes("the page has no registry mirror for registry.invalid"));
-  await ok("kubectl delete pod other none --now");
+  await ok("kubectl delete pod other copy none --now");
 });
 
 check("helm", async () => {

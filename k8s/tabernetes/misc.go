@@ -5,7 +5,9 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/md5"
+	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -403,9 +405,9 @@ func gzipCmd(name string) util {
 	}
 }
 
-// sumCmd is md5sum and sha256sum.
+// sumCmd is md5sum, sha1sum, sha256sum and sha512sum.
 func sumCmd(name string) util {
-	newHash := map[string]func() hash.Hash{"md5sum": md5.New, "sha256sum": sha256.New}[name]
+	newHash := map[string]func() hash.Hash{"md5sum": md5.New, "sha1sum": sha1.New, "sha256sum": sha256.New, "sha512sum": sha512.New}[name]
 	return func(_ context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
 		o, args, err := opts(name, args, "cbtqs", map[string]string{"check": "c", "quiet": "q", "status": "s", "ignore-missing": "~", "strict": "~"})
 		if err != nil {

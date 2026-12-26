@@ -124,6 +124,77 @@ that name.
   proxy transport of kube-apiserver one (`ProxyDialer`, `dialFromAPIServer` in
   `podnet.go`), with the way of the pods: webhooks, aggregated APIs, and the
   proxy of pods and Services. NetworkPolicies do not apply to it, as to a node.
+- **The node of a tab for its pods** (`hostpath.go`, `hostPod` in `podnet.go`,
+  2026-12-26): found by running the example manifests of the Kubernetes
+  documentation (`kubernetes/website`, `content/en/examples`) in a tab. A pod
+  with `hostNetwork` had the address of the node with the gateway of the pod
+  CIDR and did not start; it now has a gateway of its own in the /24 of the
+  tabs (`nodeGateway`). Pods cannot share a network or files, because each is
+  a VM: a port of the node goes to the pod with this `hostPort`, else to the
+  one in the host network that listens, and a `hostPath` is an empty directory
+  of the pod with a warning event, not one volume in OPFS that all pods
+  wait for (one pod at a time). Only a PersistentVolume with a `hostPath` keeps
+  its files, under the name of the PersistentVolume: `sweep` deletes what has
+  none. `/proc`, `/sys` and `/dev` are a symlink in the volume, which init
+  follows before it goes into the root of the container.
+- **Image volumes** (`imagevol.go`, 2026-12-26): the page pulls them beside the
+  images of the containers (`imageVolumes` of the start message, with an index
+  from -2 down), and the machine mounts their layers like the root of a
+  container (`image` of a volume in `wasmkernel/api`). As upstream, the events
+  of the pull are the ones of the pod, a container that mounts the volume tells
+  `ErrImagePull`, and no container is created before the volumes are there
+  (`imagePull.hold`). An image that is not an index may be of any platform
+  (`anyPlatform`): the example of the Kubernetes documentation is one for
+  amd64, which CRI-O takes on arm64 and containerd does not.
+- **The image of a pod can change** (`reimage.go`, 2026-12-26): `kubectl set
+  image pod/web web=nginx` is what people do after a typo. The VM goes on and
+  gets the image as one more container, as for `kubectl debug`; only a pod that
+  still pulls its first images gets a new VM. A container is what `tabCtr`
+  is, its index in the VM changes with the image.
+  The API server refuses to let a container leave the state Terminated when
+  its restart policy would not start it again, so with a new image it counts
+  as running until that starts, as with the kubelet.
+- **A container waits only for itself** (`vm.go`, `podconfig.go`, 2026-12-26):
+  the VM of a pod started when all images were there and all environments could
+  be read. The manifests of Argo CD, Argo Workflows and most webhooks have an
+  init container that makes the Secret for the next one, and one wrong image
+  kept the others from running. The machine now starts with the containers that
+  are ready, and the others come as they do for `kubectl debug` (`several` of
+  `wasmkernel/api`). A pod with one container starts as before. The images still
+  pull at the same time: that is faster than one after the other as on a node,
+  only the events come at their turn.
+- **Registries with the same images as another one** (`COPIES` in
+  `wasmkernel/api/images.mjs`, 2026-12-26): `public.ecr.aws/docker/...` (Argo
+  CD) and `mirror.gcr.io` are Docker Hub, `reg.kyverno.io` is `ghcr.io`, with
+  the same digests. They go through the mirror of the original, unless they have
+  one of their own.
+- **Restart rules and pod conditions** (`restart.go`, `apply` in `tabpod.go`,
+  2026-12-26): both use the functions of the kubelet
+  (`podutil.ContainerShouldRestart`, `podstatus.GeneratePodReadyCondition`,
+  ...), so reasons and messages are the ones of a node. A pod with the
+  action `RestartAllContainers` stays Pending unless the node declares the
+  feature (`DeclaredFeatures`): the scheduler compares them. During such a
+  restart the loop of the pod ignores probes and hooks until all containers
+  ended. The conditions that others set stay.
+- **Memory of a pod** (`resize.go`, 2026-12-26): a pod without a limit had
+  256 MiB, and the MySQL of the WordPress tutorial was killed for it. Now it has
+  1 GiB, because the kernel hands out RAM only when the pod needs it
+  (`RAM_ON_DEMAND`, see `wasmkernel/AGENTS.md`): the size of the VM costs
+  neither time nor memory, one VM that waits at the prompt fits every limit up
+  to 1 GiB, and a limit changes while the pod runs. `vmOverhead` is what the
+  kernel and the emulator take, which a node does not count either. A container
+  without a limit beside one with a limit keeps the 1 GiB. The kernel has no
+  memory cgroups, so the limit is the one of the pod. The kernel ends the
+  container of the victim as a whole (the kubelet sets `memory.oom.group`), and
+  init tells it from another SIGKILL by `oom_kill` in `/proc/vmstat`.
+- **Resize of a running pod** (`resize.go`, 2026-12-26): a Wasm memory reserves
+  its size at the start (1 GiB, or the limit if that is more), so a limit above
+  that is a new VM (`driveAgain`),
+  and only once every container that runs restarts for it: a container without
+  `resizePolicy: RestartContainer` must not end. `tp.spec` is what the kubelet
+  calls the allocated pod; the informer has the wanted one. In a new VM the
+  init containers run again, but the API server refuses to let one that
+  ended with 0 leave the state Terminated, so its status stays.
 - **LoadBalancer Services and NodePorts** (`loadbalancer.go`, 2026-12-25): the
   service controller of `k8s.io/cloud-provider`, unchanged, with a cloud that
   only hands out addresses of `lbCIDR` (10.0.2.0/24, IP mode VIP). It keeps
@@ -183,10 +254,12 @@ that name.
   `/.tabernetes/v/<name>` in the layout of the kubelet's AtomicWriter
   (`..<stamp>`, `..data`, one link per key); init binds them in. The
   console (`/dev/hvc0`) is the log of the first container, the others go base64
-  over `/dev/hvc1`, so kernel messages stay in the first log. ConfigMaps,
+  over `/dev/hvc1`, so kernel messages stay in the first log. init takes the output
+  processing off the console: until 2026-12-26 each line of the first log
+  ended with `\r\n`, and `kubectl logs ... | grep 'x$'` found nothing. ConfigMaps,
   Secrets and the token are read while the images pull (`resolveConfig`,
   the worker waits for the `config` message). kubectl debug adds two mounts
-  to the running kernel (`add` in `vmworker.js`). Not there: hostPath.
+  to the running kernel (`add` in `vmworker.js`).
 - **Files of ConfigMaps in running pods** (`volumes.go`, 2026-12-25): the
   kubelet looks at every pod about once a minute, here an informer says when
   something changed (its objects are dropped down to the names; it starts
@@ -208,7 +281,7 @@ that name.
   for its pull. The variables of the Services need a list of the Services, a
   request that runs while the kernel boots and the image comes; the informer
   answers it once the cluster network runs. Still without effect: seccomp,
-  AppArmor, SELinux, `imagePullSecrets`, hostPath.
+  AppArmor, SELinux, `imagePullSecrets`.
 - **What a container finds in its mounts** (`nodeFiles`, `nestedDirs` in
   `podconfig.go`, 2026-12-25): `/etc/hosts`, `/etc/hostname` and
   `/etc/resolv.conf` are bind mounts that the containers of a pod share, from
@@ -311,7 +384,7 @@ that name.
   once per tab and post it to the workers.
 - **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
   branch `tabernetes/<series>-wasm` (`tabernetes/7.4-wasm`), releases
-  `v7.4.0-tabernetes-wasm.5` with `kernel.tar.gz` (`vmlinux.wasm` and its
+  `v7.4.0-tabernetes-wasm.6` with `kernel.tar.gz` (`vmlinux.wasm` and its
   license), which `wasmkernel/Dockerfile` pins by checksum.
   Why: the tag of a release is the complete source of its binary (GPL-2.0;
   never delete one, also not those of the x86 kernel), and the changes are
@@ -328,6 +401,14 @@ that name.
   of `k8s/tabernetes/vmexec.go`. `wasmkernel/test/init.test.mjs` runs init on
   the host (`TABERNETES_INIT_TEST`, no mounts, Linux only) and checks exec,
   attach, stdin acks, ttys and exit codes.
+- **An attach gets the output that it missed** (`unseen` in
+  `tabkubelet.go`, 2026-12-26): `kubectl run -it` prints the log of the pod
+  and attaches then. A container starts and ends within milliseconds here, so
+  the output of a short command was lost, or came twice (attach fails, kubectl
+  falls back to the log). init answers an attach with the number of bytes that
+  the container wrote before (`OUT_OFFSET`), and the kubelet knows how much of
+  the log its last reader has: the attach starts with the bytes between the
+  two. A container that has just ended is served from its log.
 - **The worker of the first pod is made at the prompt, with warm code**
   (`prepareWorker` in `vm.js`, `exercise` in `vmworker.js`, `warm` in
   `init.c`): the browser optimises the hot functions of the kernel and the
@@ -410,6 +491,19 @@ that name.
   handler of the shell, and a closed pipe takes the place of SIGPIPE (exit
   141; `pipeEnd` ends kubectl then). `opts` takes options behind the operands
   like GNU; `optsFirst` is for the tools whose operands are a command.
+  `openssl` (`openssl.go`) is `crypto/x509` with the options and the output of
+  OpenSSL 3: `-text` was compared with OpenSSL 3.0.13 byte by byte (names have
+  the format of 3.2), and that OpenSSL accepted the keys, requests,
+  certificates and signatures. RSA keys come from WebCrypto (`rsaKey`).
+  Jobs, `kill` and `wait` are the ones of mvdan.cc/sh. `<(command)` is a file
+  that the reader gets when the command has ended (no pipes in the file
+  system). A command line runs statement by statement, because the end of a
+  file would run the EXIT trap. `/dev/null`, `zero` and `urandom` are nodes of
+  `web/src/fs.js`; a read of an endless one goes through the event loop now
+  and then, else Ctrl-C would never arrive. Commands in JavaScript
+  (`history`, `join`) only exist in the terminal: `capture` and the npm
+  package pass no functions, and calling one anyway ended the Go process with
+  the whole cluster.
 - **Terminal output** (2026-11-18, ideas from ttyd): Go sends bytes
   (`jsWriter`), not strings: `string(b)` through syscall/js turned a UTF-8
   character split over two writes into U+FFFD, and xterm.js keeps the
@@ -599,8 +693,12 @@ that name.
   wget 14.5 / 10.5 -> 10.5 / 9 ms, in two tabs 17.5 / 13 -> 13 / 10.5 ms. UDP
   round trip 0.2-0.3 ms, two tabs 0.65 ms. Firefox 134 and 129 MB/s. The first
   pod did not change (`firstpod.cjs`, 8 alternating rounds): fresh visitor
-  3032 -> 2930 ms, return visit 1306 -> 1298 ms. Not there:
-  `sessionAffinity`, UDP to pods on joined nodes, pods on joined nodes
+  3032 -> 2930 ms, return visit 1306 -> 1298 ms. The traffic policies, source
+  ranges and the session affinity of a Service follow the rules of kube-proxy
+  (`backends`). A client without a node (the API server, the browser) is not
+  bound by `internalTrafficPolicy: Local`: on a real control plane node the
+  webhooks of such a Service would fail. Not there: UDP to pods on joined
+  nodes, pods on joined nodes
   reaching tab pods. For both, the agent would need a TUN device for the pod
   networks of the tabs and a data channel that carries IP packets: the link
   of a pod worker to a node. The tunnel of today is one byte stream per
@@ -1123,6 +1221,9 @@ that name.
   stand-in of the registry, `check.cjs` runs the list of pod features and
   `firstpod.cjs` measures the first pod, all with a stock Firefox too
   (`FIREFOX=<path>`).
+- `pages()` of a browser that Playwright reached over CDP has the newest tab
+  first. A command in the wrong tab waits for the one that runs there, which
+  looks like a hang of all terminals.
 - Measure performance in several rounds: run-to-run variance is about one
   second.
 - Two builds of the same source are not the same binary: the heap snapshot

@@ -74,6 +74,19 @@ func main() {
 	// The plain file system helpers work in js as well.
 	buildTag("pkg/util/filesystem/util_unix.go", "%s || js")
 
+	// "kubectl apply -f -" reads a file here (runKubectl), but its messages
+	// name the source as ever.
+	edit("staging/src/k8s.io/cli-runtime/pkg/resource/visitor.go", `			StreamVisitor: NewStreamVisitor(nil, mapper, path, schema),`,
+		`			StreamVisitor: NewStreamVisitor(nil, mapper, sourceOf(path), schema),`,
+		`// FileVisitor is wrapping around`, `func sourceOf(path string) string {
+	if dir, name := filepath.Split(path); strings.HasPrefix(name, "stdin-") && filepath.Clean(dir) == os.TempDir() {
+		return constSTDINstr
+	}
+	return path
+}
+
+// FileVisitor is wrapping around`)
+
 	copyTree("_overlay", ".")
 
 	// kube-apiserver talks to the etcd shim in the same process, without
@@ -130,6 +143,15 @@ func main() {
 		"\t\tuname := unix.Utsname{}\n\t\terr := unix.Uname(&uname)\n\t\tif err != nil {\n\t\t\treturn\n\t\t}\n\n\t\tend := bytes.IndexByte(uname.Release[:], 0)\n\t\tv := bytes.SplitN(uname.Release[:end]",
 		"\t\trelease, ok := unameRelease()\n\t\tif !ok {\n\t\t\treturn\n\t\t}\n\n\t\tv := bytes.SplitN(release",
 		"\t\"golang.org/x/sys/unix\"\n", "",
+	)
+
+	// kubectl logs says on the stderr of the process which pod and container it
+	// chose: here the one of the kubectl that asks (errout.go in _overlay/).
+	const logsFor = "staging/src/k8s.io/kubectl/pkg/polymorphichelpers/logsforobject.go"
+	edit(logsFor,
+		"corev1client.NewForConfig(clientConfig)", "newClientWithErrOut(clientConfig)",
+		"fmt.Fprintf(os.Stderr, ", "fmt.Fprintf(errOutOf(clientset), ",
+		"\t\"os\"\n", "",
 	)
 
 	// kubectl: no SIGHUP/SIGQUIT in js, and no syscall.Exec for plugins.
@@ -421,26 +443,16 @@ func (t *typeConverterManager) fetchPaths() (done bool, err error) {
 	vendorModule("github.com/itchyny/timefmt-go", os.Getenv("TIMEFMT_VERSION"), "")
 	vendorHelm()
 
-	// A background job ("k port-forward ... &") runs with the context of its
-	// command line, which ends with the line. The hook lets tabernetes give each
-	// job its own context (tabernetes/jobs.go).
+	// The number of a job is free again once it ended, as in Bash: guides
+	// end each of their port-forwards with "kill %1".
+	edit("vendor/mvdan.cc/sh/v3/interp/runner.go", "if !prev.procSubst {", "if !prev.procSubst && !prev.hidden { // tabernetes")
+	// <(command) is a file and no pipe (tabernetes/shell.go), so the command has
+	// to end before its reader starts.
 	edit("vendor/mvdan.cc/sh/v3/interp/runner.go",
-		"\t\tr.bgJobs.Go(func() {\n\t\t\tr2.Run(bgCtx, &st2)\n",
-		"\t\tjobCtx, done := TabernetesJobContext(bgCtx, &st2) // tabernetes\n\t\tr.bgJobs.Go(func() {\n\t\t\tdefer done()\n\t\t\tr2.Run(jobCtx, &st2)\n",
+		"\t\t\treturn psf.Path, nil\n",
+		"\t\t\tselect { // tabernetes\n\t\t\tcase <-bg.done:\n\t\t\tcase <-ctx.Done():\n\t\t\t}\n\t\t\treturn psf.Path, nil\n",
 	)
 	write("vendor/mvdan.cc/sh/v3/interp/tabernetes.go", `package interp
-
-import (
-	"context"
-
-	"mvdan.cc/sh/v3/syntax"
-)
-
-// TabernetesJobContext returns the context of a background job and the func
-// called when the job ends. Added by tabernetes (k8s/patch.go).
-var TabernetesJobContext = func(ctx context.Context, stmt *syntax.Stmt) (context.Context, func()) {
-	return ctx, func() {}
-}
 
 // TabernetesLookPath returns the path of a command that is no file, or "".
 // Added by tabernetes (k8s/patch.go).
@@ -574,6 +586,13 @@ func patchGo() {
 		file("runtime/mgcmark.go", read(filepath.Join(goroot, "runtime/mgcmark.go"))))
 	coldTables(file("runtime/symtab.go", read(filepath.Join(goroot, "runtime/symtab.go"))),
 		file("runtime/traceback.go", read(filepath.Join(goroot, "runtime/traceback.go"))))
+	// The first free port that "kubectl port-forward pod/x :80" gets is 32768,
+	// as in Linux, and not 1.
+	edit(file("net/net_fake.go", read(filepath.Join(goroot, "net/net_fake.go"))), `nextPortCounter.CompareAndSwap(port, 0)`, `nextPortCounter.CompareAndSwap(port, 1<<15-1)`,
+		`	portWrapped := false
+`, `	portWrapped := false
+			nextPortCounter.CompareAndSwap(0, 1<<15-1)
+`)
 	for _, name := range []string{"cold_js.go", "cold_js_wasm.s"} {
 		b, err := files.ReadFile("_runtime/" + name)
 		must(err)

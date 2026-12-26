@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -34,17 +35,17 @@ var coreutils map[string]util
 
 func init() {
 	coreutils = map[string]util{
-		"awk": awk, "base64": base64Cmd, "basename": basename, "bash": shCmd, "cat": cat, "chmod": chmod, "cp": cp,
-		"column": column, "curl": curl, "cut": cut, "date": date, "diff": diffCmd, "dirname": dirname, "egrep": grepAs("-E"),
+		"awk": awk, "arch": arch, "base64": base64Cmd, "basename": basename, "bash": shCmd, "cat": cat, "chmod": chmod, "cmp": cmpCmd, "comm": comm, "cp": cp,
+		"column": column, "curl": curl, "cut": cut, "date": date, "dd": dd, "diff": diffCmd, "dirname": dirname, "du": du, "egrep": grepAs("-E"),
 		"env": env, "envsubst": envsubst, "expr": expr, "fgrep": grepAs("-F"),
-		"find": find, "free": free, "grep": grep, "gunzip": gzipCmd("gunzip"), "gzip": gzipCmd("gzip"), "head": head,
-		"hostname": hostname, "jq": jqCmd, "less": less, "ln": ln, "ls": ls, "md5sum": sumCmd("md5sum"), "mkdir": mkdir, "mktemp": mktemp,
-		"more": less, "mv": mv, "nl": nl, "paste": paste, "printenv": printenv, "readlink": readlink, "realpath": realpath, "rev": rev,
-		"rm": rm, "rmdir": rmdir, "sed": sedCmdline, "seq": seq, "sh": shCmd, "sha256sum": sumCmd("sha256sum"),
-		"shuf": shuf, "sleep": sleepCmd, "sort": sortCmd, "tac": tac, "tail": tail, "tee": tee, "timeout": timeout,
-		"touch": touch, "tr": tr, "uname": uname, "uniq": uniq, "vi": viCmd, "vim": viCmd, "watch": watch, "wc": wc,
+		"find": find, "fold": fold, "free": free, "grep": grep, "gunzip": gzipCmd("gunzip"), "gzip": gzipCmd("gzip"), "head": head, "hexdump": hexdump,
+		"hostname": hostname, "id": id, "jq": jqCmd, "less": less, "ln": ln, "ls": ls, "md5sum": sumCmd("md5sum"), "mkdir": mkdir, "mktemp": mktemp,
+		"more": less, "mv": mv, "nl": nl, "nproc": nproc, "od": od, "openssl": openssl, "paste": paste, "printenv": printenv, "readlink": readlink, "realpath": realpath, "rev": rev,
+		"rm": rm, "rmdir": rmdir, "sed": sedCmdline, "seq": seq, "sh": shCmd, "sha1sum": sumCmd("sha1sum"), "sha256sum": sumCmd("sha256sum"), "sha512sum": sumCmd("sha512sum"),
+		"shuf": shuf, "sleep": sleepCmd, "sort": sortCmd, "split": split, "stat": statCmd, "sudo": sudo, "tac": tac, "tail": tail, "tar": tarCmd, "tee": tee, "timeout": timeout,
+		"touch": touch, "tr": tr, "tree": tree, "truncate": truncate, "tty": tty, "uname": uname, "uniq": uniq, "unzip": unzip, "vi": viCmd, "vim": viCmd, "watch": watch, "wc": wc,
 		"wget": wget, "which": which, "whoami": whoami,
-		"xargs": xargs, "yes": yes, "zcat": gzipCmd("zcat"),
+		"xargs": xargs, "xxd": xxd, "yes": yes, "zcat": gzipCmd("zcat"),
 	}
 }
 
@@ -176,6 +177,39 @@ func fail(hc interp.HandlerContext, code int, format string, a ...any) error {
 	return interp.ExitStatus(uint8(code))
 }
 
+// openInput opens a file for a tool. "-" and /dev/stdin are its stdin.
+func openInput(hc interp.HandlerContext, name string) (io.ReadCloser, error) {
+	if name == "-" || name == "/dev/stdin" {
+		return io.NopCloser(stdinOf(hc)), nil
+	}
+	return os.Open(abs(hc, name))
+}
+
+func readInput(hc interp.HandlerContext, name string) ([]byte, error) {
+	r, err := openInput(hc, name)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return io.ReadAll(r)
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+// openOutput opens a file that a tool writes. "-", /dev/stdout, /dev/stderr and
+// /dev/tty are its output.
+func openOutput(hc interp.HandlerContext, name string, flag int) (io.WriteCloser, error) {
+	switch name {
+	case "-", "/dev/stdout", "/dev/tty":
+		return nopWriteCloser{hc.Stdout}, nil
+	case "/dev/stderr":
+		return nopWriteCloser{hc.Stderr}, nil
+	}
+	return os.OpenFile(abs(hc, name), flag, 0o644)
+}
+
 // inputs calls fn for stdin or each named file ("-" is stdin).
 func inputs(hc interp.HandlerContext, name string, files []string, fn func(file string, r io.Reader) error) error {
 	if len(files) == 0 {
@@ -183,19 +217,13 @@ func inputs(hc interp.HandlerContext, name string, files []string, fn func(file 
 	}
 	code := 0
 	for _, f := range files {
-		r := stdinOf(hc)
-		if f == "/dev/null" {
-			r = strings.NewReader("")
-		} else if f != "-" {
-			fh, err := os.Open(abs(hc, f))
-			if err != nil {
-				fmt.Fprintf(hc.Stderr, "%s: %s: %v\n", name, f, unwrap(err))
-				code = 1
-				continue
-			}
-			defer fh.Close()
-			r = fh
+		r, err := openInput(hc, f)
+		if err != nil {
+			fmt.Fprintf(hc.Stderr, "%s: %s: %v\n", name, f, unwrap(err))
+			code = 1
+			continue
 		}
+		defer r.Close()
 		if err := fn(f, r); err != nil {
 			return err
 		}
@@ -517,7 +545,7 @@ func tee(_ context.Context, hc interp.HandlerContext, args []string, _ interp.Ex
 	}
 	ws := []io.Writer{hc.Stdout}
 	for _, a := range args {
-		f, err := os.OpenFile(abs(hc, a), flag, 0o644)
+		f, err := openOutput(hc, a, flag)
 		if err != nil {
 			return fail(hc, 1, "tee: %s: %v", a, unwrap(err))
 		}
@@ -589,59 +617,52 @@ func seq(_ context.Context, hc interp.HandlerContext, args []string, _ interp.Ex
 // wget -qO- localhost:8080 reaches the pod. So do the addresses of the
 // cluster (podnet.go): wget 10.244.0.2.
 func wget(ctx context.Context, hc interp.HandlerContext, args []string, _ interp.ExecHandlerFunc) error {
-	flags, urls := splitWgetArgs(args)
-	o, _, err := opts("wget", flags, "qvO:", map[string]string{"quiet": "q", "verbose": "v", "output-document": "O"})
+	o, urls, err := opts("wget", args, "qvScNO:P:T:t:n:U:H::D:Esk", map[string]string{
+		"quiet": "q", "verbose": "v", "output-document": "O", "directory-prefix": "P", "server-response": "S", "spider": "s",
+		"timeout": "T", "connect-timeout": "T", "read-timeout": "T", "tries": "t", "header": "H", "user-agent": "U", "post-data": "D",
+		"no-verbose": "v", "no-clobber": "c", "continue": "c", "timestamping": "N", "no-check-certificate": "k",
+		"show-progress": "v", "no-cache": "E", "no-proxy": "E", "content-disposition": "E", "https-only": "E",
+	})
 	if err != nil {
 		return fail(hc, 2, "%v", err)
 	}
 	if len(urls) == 0 {
-		return fail(hc, 2, "usage: wget [-q] [-v] [-O file] url...")
+		return fail(hc, 2, "usage: wget [-q] [-O file] [-P directory] [-S] [--spider] [-T seconds] [--header 'name: value'] [--post-data data] url...")
 	}
-	out, toFile := o["O"], has(o, "O")
-	if toFile && out != "-" && len(urls) > 1 {
+	if has(o, "O") && o["O"] != "-" && len(urls) > 1 {
 		return fail(hc, 2, "wget: -O with several urls is not supported")
+	}
+	if v := o["T"]; v != "" {
+		seconds, err := strconv.ParseFloat(v, 64)
+		if err != nil || seconds < 0 {
+			return fail(hc, 2, "wget: -T: invalid time period %q", v)
+		}
+		if seconds > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeoutCause(ctx, time.Duration(seconds*float64(time.Second)), errTimedOut)
+			defer cancel()
+		}
 	}
 	for _, raw := range urls {
 		u, err := wgetURL(raw)
 		if err != nil {
 			return fail(hc, 1, "wget: %v", err)
 		}
-		name := out
-		if !toFile {
+		name := o["O"]
+		if !has(o, "O") {
 			if name = path.Base(u.Path); name == "/" || name == "." || name == "" {
 				name = "index.html"
 			}
+			name = filepath.Join(o["P"], name)
 		}
-		if err := download(ctx, hc, u.String(), name, has(o, "q")); err != nil {
+		if err := download(ctx, hc, u.String(), name, o); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// splitWgetArgs separates options from urls. Options may follow the urls, as
-// with GNU wget: wget url -O x.
-func splitWgetArgs(args []string) (flags, urls []string) {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--":
-			return flags, append(urls, args[i+1:]...)
-		case a == "--output-document" || len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.IndexByte(a, 'O') == len(a)-1:
-			// -O file and -qO file: the file is the next argument
-			flags = append(flags, a)
-			if i+1 < len(args) {
-				i++
-				flags = append(flags, args[i])
-			}
-		case strings.HasPrefix(a, "-") && a != "-":
-			flags = append(flags, a)
-		default:
-			urls = append(urls, a)
-		}
-	}
-	return flags, urls
-}
+var errTimedOut = errors.New("download timed out")
 
 // wgetURL parses a url of the command line. Without a scheme it is http for
 // localhost (kubectl port-forward) and IP addresses (pods), and https for
@@ -659,11 +680,16 @@ func wgetURL(raw string) (*url.URL, error) {
 		raw = scheme + raw
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, fmt.Errorf("%s: invalid url", raw)
+	}
+	if u.Hostname() == "" { // http://$IP:80 without $IP: fetch() would load a file of the page
+		return nil, fmt.Errorf("%s: %w", raw, errNoHost)
 	}
 	return u, nil
 }
+
+var errNoHost = errors.New("no host in the url")
 
 // wasmClient reaches localhost and the cluster. A Transport with a dialer
 // skips fetch(). No keep-alive: a pooled connection would keep answering for a
@@ -691,6 +717,11 @@ func dialWasm(ctx context.Context, network, addr string) (net.Conn, error) {
 type viaFetch struct{}
 
 func (viaFetch) RoundTrip(r *http.Request) (*http.Response, error) {
+	if clusterNetReady() {
+		if err := clusterCacheV.checkHost(r.URL.Hostname()); err != nil {
+			return nil, err
+		}
+	}
 	if u := sameFile(r.URL); u != nil {
 		r = r.Clone(r.Context())
 		r.URL, r.Host = u, ""
@@ -728,10 +759,37 @@ func dialLocal(ctx context.Context, network, addr string) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, network, addr)
 }
 
-func download(ctx context.Context, hc interp.HandlerContext, u, name string, quiet bool) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+// download is wget for one url, with its options.
+func download(ctx context.Context, hc interp.HandlerContext, u, name string, o map[string]string) error {
+	method, body := http.MethodGet, io.Reader(nil)
+	if has(o, "D") {
+		method, body = http.MethodPost, strings.NewReader(o["D"])
+	} else if has(o, "s") {
+		method = http.MethodHead
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
 		return fail(hc, 1, "wget: %v", err)
+	}
+	if has(o, "D") {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if has(o, "U") {
+		req.Header.Set("User-Agent", o["U"])
+	}
+	for _, h := range strings.Split(o["H"], "\n") {
+		if k, v, ok := strings.Cut(h, ":"); ok {
+			if v = strings.TrimSpace(v); strings.EqualFold(k, "Host") {
+				req.Host = v
+			}
+			req.Header.Set(k, v)
+		}
+	}
+	broken := func(err error) error {
+		if context.Cause(ctx) == errTimedOut {
+			return fail(hc, 4, "wget: %v", errTimedOut)
+		}
+		return fail(hc, 4, "wget: %v", err)
 	}
 	client := http.DefaultClient
 	if inWasm(req.URL.Hostname()) {
@@ -739,14 +797,33 @@ func download(ctx context.Context, hc interp.HandlerContext, u, name string, qui
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fail(hc, 4, "wget: %v", err)
+		return broken(err)
 	}
 	defer resp.Body.Close()
+	if has(o, "S") {
+		fmt.Fprintf(hc.Stderr, "  %s %s\n", resp.Proto, resp.Status)
+		for _, k := range slices.Sorted(maps.Keys(resp.Header)) {
+			for _, v := range resp.Header[k] {
+				fmt.Fprintf(hc.Stderr, "  %s: %s\n", k, v)
+			}
+		}
+	}
 	if resp.StatusCode >= 400 {
 		return fail(hc, 8, "wget: %s: %s", u, resp.Status)
 	}
+	if has(o, "s") {
+		if !has(o, "q") {
+			fmt.Fprintln(hc.Stderr, "Remote file exists.")
+		}
+		return nil
+	}
 	w := hc.Stdout
 	if name != "-" {
+		if has(o, "P") {
+			if err := os.MkdirAll(abs(hc, o["P"]), 0o755); err != nil {
+				return fail(hc, 1, "wget: %s: %v", o["P"], unwrap(err))
+			}
+		}
 		f, err := os.Create(abs(hc, name))
 		if err != nil {
 			return fail(hc, 1, "wget: %s: %v", name, unwrap(err))
@@ -756,9 +833,9 @@ func download(ctx context.Context, hc interp.HandlerContext, u, name string, qui
 	}
 	n, err := io.Copy(w, resp.Body)
 	if err != nil {
-		return fail(hc, 4, "wget: %s: %v", u, err)
+		return broken(err)
 	}
-	if !quiet && name != "-" {
+	if !has(o, "q") && name != "-" {
 		fmt.Fprintf(hc.Stderr, "%s saved [%d bytes]\n", name, n)
 	}
 	return nil

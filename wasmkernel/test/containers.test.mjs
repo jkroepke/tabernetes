@@ -63,7 +63,7 @@ const SLEEP = ["sh", "-c", "echo pid $$; exec sleep 1000"];
 
 // a pod with the containers cs (args, and more fields of init's config), all of the busybox image,
 // and more files; before(pod) runs before "go"
-async function start(t, cs, conf = {}, { files = {}, before } = {}) {
+async function start(t, cs, conf = {}, { files = {}, before, memory = 128 << 20, reserve } = {}) {
   const kernel = { cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")) };
   const image = loadImage(path.join(env.IMAGES, "busybox"));
   const one = podConfig({ args: [] }), dir = (i) => `/.tabernetes/c/${i}`;
@@ -76,7 +76,7 @@ async function start(t, cs, conf = {}, { files = {}, before } = {}) {
     mounts = [[filesIndex(Object.fromEntries(Object.entries(podFiles(all)).map(([p, data]) => [p, { mode: modes.S_IFREG | 0o644, mtime: 0, data }])))],
       ...cs.map(() => tabfsRoot(image).mounts[0])];
   }
-  const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), memory: 128 << 20, tabfs: { mounts } });
+  const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), memory, reserve, tabfs: { mounts } });
   t.after(() => pod.vm.halt());
   if (before) await before(pod);
   await pod.go();
@@ -88,6 +88,14 @@ async function start(t, cs, conf = {}, { files = {}, before } = {}) {
     mounts.push(tabfsRoot(image).mounts[0], [filesIndex({ "ctr.json": { mode: modes.S_IFREG | 0o644, mtime: 0, data: json } })]);
     for (const l of [`mount index=${at} ${dir(i)}`, `mount index=${at + 1} /.tabernetes/add/${i}`, `add ${i} /.tabernetes/add/${i}/ctr.json`, `start ${i}`]) pod.line.send(l);
     return pod.wait(`start of ${i}`, (l) => l === `started ${i}` || l.startsWith(`error ${i} `));
+  };
+  // starts container i again with the files of its image, as renew of ../api/machine.mjs does it
+  const roots = cs.map((_, i) => cs.length === 1 ? 0 : i + 1);
+  pod.renew = async (i) => {
+    roots[i] ||= mounts.push(tabfsRoot(image).mounts[0]) - 1;
+    pod.control.length = 0;
+    for (const l of [`renew ${i} index=${roots[i]} ${dir(i)}`, `start ${i}`]) pod.line.send(l);
+    return pod.wait(`new start of ${i}`, (l) => l === `started ${i}` || l.startsWith(`error ${i} `));
   };
   // new files for a volume, as updateVolume of ../api/machine.mjs sends them: a string is a file, {to} a link
   pod.update = async (volume, files) => {
@@ -158,6 +166,7 @@ test("a container has a PID namespace of its own", { skip, timeout: 60000 }, asy
 
 test("a signal without a handler does not end PID 1, SIGKILL does", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP }]);
+  for (const end = Date.now() + 10000; (await ps(pod, 0))[0] !== "1 sleep 1000" && Date.now() < end;); // the exec of the shell
   pod.line.send("kill 0 15");
   assert.equal((await exec(pod, 0, "kill", "1")).code, 0);
   assert.deepEqual(await ps(pod, 0), ["1 sleep 1000"]);
@@ -223,6 +232,14 @@ test("groups, capabilities, no new privileges, a read-only root", { skip, timeou
   assert.match((await exec(pod, 0, "touch", "/tmp/x")).out, /Read-only file system/);
 });
 
+test("the console has what the container wrote, a tty makes \\r\\n of \\n", { skip, timeout: 60000 }, async (t) => {
+  for (const [tty, want] of [[false, "one\n\ttwo\r\nend\n"], [true, "one\r\n\ttwo\r\r\nend\r\n"]]) {
+    const pod = await start(t, [{ args: ["sh", "-c", "printf 'one\\n\\ttwo\\r\\nend\\n'; exec sleep 1000"], tty }]);
+    await until(() => pod.console().includes("end\n") || pod.console().includes("end\r\n"), pod.console);
+    assert.equal(pod.console().replace(/^\[ .*\n/gm, ""), want); // without the messages of the kernel
+  }
+});
+
 test("the termination log comes with the exit, one for each container and run", { skip, timeout: 60000 }, async (t) => {
   const terminationLog = "/dev/termination-log";
   const args = (text) => ["sh", "-c", `cat ${terminationLog}; ls -l ${terminationLog}; [ -e /again ] || printf '${text}' > ${terminationLog}; touch /again; exit 4`];
@@ -235,6 +252,23 @@ test("the termination log comes with the exit, one for each container and run", 
   assert.equal(await message(0), "");
   assert.ok(pod.control.includes("exit 0 4"), pod.control.join("|"));
   assert.equal((await exec(pod, 2, "sh", "-c", `echo x > ${terminationLog}; cat ${terminationLog}`)).out, "x\n");
+});
+
+test("a container that starts again has the files of its image", { skip, timeout: 60000 }, async (t) => {
+  const c = { args: SLEEP, mounts: [{ src: "/.tabernetes/v/data", dst: "/data" }], terminationLog: "/dev/termination-log" };
+  for (const cs of [[c], [{ args: SLEEP }, c, { args: SLEEP, mounts: c.mounts }]]) {
+    const i = cs.indexOf(c), pod = await start(t, cs, { tmpfs: [{ path: "/.tabernetes/v/data", options: "" }] });
+    const sh = async (cmd, n = i) => (await exec(pod, n, "sh", "-c", cmd)).out;
+    for (let run = 0; run < 3; run++) {
+      assert.equal(await sh(`ls /mine /etc/passwd /data/${run} 2>/dev/null; echo ${run} > /mine; echo x > /etc/passwd; echo bye > /dev/termination-log; touch /data/${run + 1}`), run ? `/data/${run}\n/etc/passwd\n` : "/etc/passwd\n");
+      if (cs.length > 1) assert.equal(await sh(`ls /data/${run + 1}`, 2), `/data/${run + 1}\n`);
+      pod.line.send(`kill ${i} 9`);
+      await pod.wait("exit", (l) => l.startsWith(`exit ${i} 137 `));
+      assert.equal(await pod.renew(i), `started ${i}`);
+      assert.match(await sh("cat /etc/passwd"), /^root:/);
+      assert.equal(await sh("cat /dev/termination-log"), "");
+    }
+  }
 });
 
 test("sysctls", { skip, timeout: 60000 }, async (t) => {
@@ -270,4 +304,56 @@ test("the CPU and the memory that each container uses", { skip, timeout: 60000 }
   assert.ok(user + system > 2 && Math.abs(cpu[0] - (user + system) * 10) <= 60, `container 0: ${cpu[0]} ms, the program: ${user} + ${system} ticks`);
   assert.ok(cpu[1] > 0 && cpu[0] + cpu[1] < ms * 1.1 + 40 && cpu[0] + cpu[1] > ms * 0.6, `${cpu} ms of ${ms}`);
   assert.ok(after[0][1] > 0 && after[0][1] < 2000 && after[1][1] > 3000, `memory: ${after[0][1]} and ${after[1][1]} KiB`);
+});
+
+const MiB = 2 ** 20;
+// a file of n MiB in a tmpfs takes RAM until it is deleted
+const fill = (n, file = "/dev/shm/x") => `dd if=/dev/zero of=${file} bs=1M count=${n} 2>/dev/null`;
+const total = async (pod) => Number(/^MemTotal: +(\d+) kB$/m.exec((await exec(pod, 0, "cat", "/proc/meminfo")).out)[1]) / 1024;
+
+test("the kernel takes RAM when a program needs it, and the limit changes while it runs", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }], { memory: 512 * MiB }, { memory: 1024 * MiB, reserve: 1024 * MiB });
+  const limit = async (mib) => {
+    pod.control.length = 0;
+    pod.line.send(`memory ${mib * MiB}`);
+    return (await pod.wait("memory", (l) => l.startsWith(`memory ${mib * MiB}`))).split(" ").slice(2).join(" ");
+  };
+  const near = async (mib) => { const got = await total(pod); assert.ok(got > mib * 0.85 && got <= mib, `MemTotal ${got} of ${mib} MiB`); };
+  await near(512);
+  assert.equal(await limit(1024), "");
+  await near(1024);
+  assert.equal((await exec(pod, 0, "sh", "-c", `mount -o remount,size=900m /dev/shm 2>/dev/null; ${fill(400)}; md5sum < /dev/shm/x`)).out,
+    `${createHash("md5").update(Buffer.alloc(400 * MiB)).digest("hex")}  -\n`);
+  assert.match(await limit(256), /busy/i);
+  await near(1024);
+  await exec(pod, 0, "rm", "/dev/shm/x");
+  // the RAM that the programs gave back can go, and come again
+  for (const mib of [256, 128, 900]) {
+    assert.equal(await limit(mib), "");
+    await near(mib);
+  }
+  assert.equal((await exec(pod, 0, "sh", "-c", `${fill(400)}; stat -c %s /dev/shm/x`)).out, `${400 * MiB}\n`);
+});
+
+test("a cache of files does not take the RAM that programs may have", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }], {}, { memory: 1024 * MiB, reserve: 1024 * MiB });
+  const { out } = await exec(pod, 0, "sh", "-c", `${fill(500, "/big")}; sync; dd if=/big of=/dev/null bs=1M 2>&1 | grep copied; grep ^Cached: /proc/meminfo; ${fill(300)}; stat -c %s /dev/shm/x`);
+  const [read, cached, shm] = out.split("\n");
+  assert.ok(read.startsWith(`${500 * MiB} bytes`), read);
+  assert.equal(shm, `${300 * MiB}`);
+  assert.ok(Number(cached.match(/\d+/)[0]) < 256 * 1024, cached);
+});
+
+test("out of memory ends the container, the others go on", { skip, timeout: 60000 }, async (t) => {
+  // tail keeps the last line, which never ends; the shell would go on after it
+  const pod = await start(t, [{ args: SLEEP }, { args: ["sh", "-c", "tail /dev/zero; echo went on"] }], {}, { memory: 1024 * MiB, reserve: 1024 * MiB });
+  assert.equal(await pod.wait("exit 1", (l) => l.startsWith("exit 1 ")), "exit 1 137");
+  assert.ok(pod.control.includes("oom 1"), pod.control.join("|"));
+  assert.doesNotMatch(pod.console(), /went on/);
+  assert.equal((await exec(pod, 0, "echo", "fine")).out, "fine\n");
+  // a kill is no lack of memory
+  pod.control.length = 0;
+  pod.line.send("kill 0 9");
+  assert.equal(await pod.wait("exit 0", (l) => l.startsWith("exit 0 ")), "exit 0 137");
+  assert.ok(!pod.control.includes("oom 0"));
 });

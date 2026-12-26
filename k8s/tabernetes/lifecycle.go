@@ -102,7 +102,7 @@ func (tp *tabPod) shutdown(d time.Duration) {
 	slices.SortStableFunc(up, func(a, b *tabCtr) int {
 		switch {
 		case a.sidecar && b.sidecar:
-			return b.index - a.index
+			return slices.Index(tp.ctrs, b) - slices.Index(tp.ctrs, a)
 		case a.sidecar:
 			return 1
 		case b.sidecar:

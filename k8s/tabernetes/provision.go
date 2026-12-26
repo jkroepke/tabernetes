@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/workqueue"
+	"k8s.io/component-helpers/storage/ephemeral"
 )
 
 // Persistent volumes in the browser. The StorageClass standard
@@ -314,8 +315,9 @@ func (tp *tabPod) releaseVolumes(gen int) {
 }
 
 // claimVolume returns the PV of the claim name of the pod, once it is bound
-// to a volume of this provisioner, and takes it for the pod.
-func (tp *tabPod) claimVolume(ctx context.Context, name string) (string, error) {
+// to a volume of this provisioner, or to one that names a directory of the
+// node, and takes it for the pod. own is for the claim of an ephemeral volume.
+func (tp *tabPod) claimVolume(ctx context.Context, name string, own bool) (string, error) {
 	_, cs, err := podNetClient()
 	if err != nil {
 		return "", err
@@ -324,6 +326,11 @@ func (tp *tabPod) claimVolume(ctx context.Context, name string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	if own {
+		if err := ephemeral.VolumeIsForPod(tp.pod, pvc); err != nil {
+			return "", err
+		}
+	}
 	if pvc.Spec.VolumeName == "" || pvc.Status.Phase != corev1.ClaimBound {
 		return "", fmt.Errorf("PVC %s/%s is not bound", tp.namespace, name)
 	}
@@ -331,8 +338,8 @@ func (tp *tabPod) claimVolume(ctx context.Context, name string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if pv.Annotations[annProvisionedBy] != provisionerName {
-		return "", fmt.Errorf("the tab node has only volumes of the StorageClass of %s, not %s", provisionerName, pv.Name)
+	if pv.Annotations[annProvisionedBy] != provisionerName && pv.Spec.HostPath == nil && pv.Spec.Local == nil {
+		return "", fmt.Errorf("the tab node has only volumes of the StorageClass of %s and with a hostPath, not %s", provisionerName, pv.Name)
 	}
 	tp.mu.Lock()
 	gen := tp.vmGen

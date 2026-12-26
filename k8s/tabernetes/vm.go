@@ -14,6 +14,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/kubernetes/pkg/securitycontext"
+	"k8s.io/kubernetes/pkg/util/parsers"
 	"k8s.io/utils/ptr"
 )
 
@@ -93,6 +94,17 @@ func (n *tabNode) gateway() string {
 	return net.IPv4(ip[0], ip[1], ip[2], ip[3]+1).String()
 }
 
+// nodeGateway is the gateway of a pod in the host network: an address in the
+// /24 of the tab nodes that none of them has.
+const nodeGateway = "10.0.1.254"
+
+func (tp *tabPod) gateway() string {
+	if tp.spec != nil && tp.spec.HostNetwork {
+		return nodeGateway
+	}
+	return tp.n.gateway()
+}
+
 // podEvent is what happens to a pod: an event of its VM, a probe result, a
 // timer of a restart, a container of kubectl debug.
 type podEvent struct {
@@ -107,6 +119,8 @@ type podEvent struct {
 	size    int64
 	imageID string
 	user    string
+	oom     bool
+	took    time.Duration // of a pull
 	pull    bool
 	never   bool
 	ok      bool
@@ -130,25 +144,6 @@ func (tp *tabPod) drain() []podEvent {
 	evs := tp.evs
 	tp.evs = nil
 	return evs
-}
-
-// vmSize is the memory and the ephemeral storage of the VM: the limits of
-// the containers that run at the same time (the containers and sidecars,
-// or the largest init container), as the scheduler counts the requests of
-// a pod. 0 without any limit: the default of vmworker.js.
-func (tp *tabPod) vmSize(r corev1.ResourceName) int64 {
-	var sum, initMax int64
-	for _, c := range tp.ctrs {
-		q, ok := c.spec.Resources.Limits[r]
-		switch {
-		case !ok || c.kind == ctrEphemeral:
-		case c.kind == ctrInit && !c.sidecar:
-			initMax = max(initMax, q.Value())
-		default:
-			sum += q.Value()
-		}
-	}
-	return max(sum, initMax)
 }
 
 // vmContainer is a container for the page (vmworker.js): what the image
@@ -201,8 +196,31 @@ func toAny(l []int64) []any {
 	return out
 }
 
-// startVM starts the VM of the pod with all of its init containers and
-// containers; the first ones start at once.
+// firstCtrs are the containers that start with a new VM: the first init
+// container, or else the containers, up to the first one with a postStart hook
+// (startFrom). The others come into the VM when it is their turn (startCtr),
+// as with the kubelet: what an init container makes, for example a Secret for
+// the env of a container, is there then. tp.mu is held.
+func (tp *tabPod) firstCtrs() []*tabCtr {
+	var first []*tabCtr
+	for _, c := range tp.ctrs {
+		if c.kind == ctrInit || c.kind == ctrRegular && len(tp.spec.InitContainers) == 0 && !c.done {
+			first = append(first, c)
+			if c.kind == ctrInit || c.hasPostStart() {
+				break
+			}
+		}
+	}
+	return first
+}
+
+// several tells whether the pod has more than one container. The VM then goes
+// on without the ones whose image or config is missing.
+func (tp *tabPod) several() bool {
+	return len(tp.spec.InitContainers)+len(tp.spec.Containers) > 1
+}
+
+// startVM starts the VM of the pod with its first containers.
 func (tp *tabPod) startVM(gen int) *vmPod {
 	tp.mu.Lock()
 	tp.vmGen = gen
@@ -210,53 +228,70 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	v := &vmPod{tp: tp, gen: gen, ids: map[int]string{}, gone: make(chan struct{})}
 	host := tp.n.host.Get("vm")
 	cfg, pending := tp.localConfig()
-	var containers, start []any
+	var containers, start, early []any
 	tp.mu.Lock()
+	tp.vmMemory = vmMemory(tp.spec)
+	tp.vmReserve = vmReserve(tp.vmMemory)
 	for _, c := range tp.ctrs {
 		if c.kind == ctrEphemeral {
 			// kubectl debug containers do not come back with a new sandbox
 			continue
 		}
+		c.told, c.renew, c.configErr, c.pullBackoff = false, false, "", 0
+		// init containers run again, containers that are done do not
+		c.done = c.done && c.kind == ctrRegular
+		c.leaveVM()
+		c.pull, c.status.Image = nil, c.spec.Image
+	}
+	first := tp.firstCtrs()
+	var invalid []*tabCtr
+	for _, c := range first {
+		c.gen = gen
+		if _, _, _, err := parsers.ParseImageName(c.spec.Image); err != nil {
+			invalid = append(invalid, c)
+			continue
+		}
 		c.index = v.next
 		v.next++
-		c.pull = &imagePull{c: c, t0: time.Now()}
+		c.pull = c.newPull()
+		c.vmImage, c.late = c.spec.Image, tp.several()
 		var env []string
 		if !pending {
 			env = cfg.env[c.spec.Name]
 		}
 		containers = append(containers, tp.vmContainer(c, env))
+		// one with runAsNonRoot may wait for the user of its image, or not
+		// start at all (startCtr)
+		if c.verifyNonRoot("") != nil {
+			c.held, c.imageUser = true, nil
+			continue
+		}
+		start = append(start, c.index)
+		tp.newRun(c)
+		c.pending = true
 	}
-	// the first init container, or else the containers, up to the first one
-	// with a postStart hook (startFrom). One with runAsNonRoot may wait for
-	// the user of its image, or not start at all (startCtr).
 	for _, c := range tp.ctrs {
-		if c.kind == ctrInit || c.kind == ctrRegular && len(tp.spec.InitContainers) == 0 {
-			c.gen = gen
-			if c.verifyNonRoot("") != nil {
-				c.held, c.imageUser = true, nil
-			} else {
-				start = append(start, c.index)
-				tp.newRun(c)
-				c.pending = true
-			}
-			if c.kind == ctrInit || c.hasPostStart() {
-				break
-			}
+		if c.kind != ctrEphemeral && !c.done && !slices.Contains(first, c) {
+			early = append(early, map[string]any{"image": c.spec.Image, "pullPolicy": string(c.spec.ImagePullPolicy)})
 		}
 	}
+	imageVols := tp.newImageVols()
 	tp.mu.Unlock()
 	opts := map[string]any{
 		"hostname":  tp.sandboxHostname(),
 		"ip":        tp.ip,
-		"gateway":   tp.n.gateway(),
+		"gateway":   tp.gateway(),
 		"nodeFiles": tp.nodeFilesJS(),
 		// what the network card hands to the cluster network (clusternet.go)
 		"clusterCIDRs": []any{clusterCIDR, serviceCIDR, nodeCIDR, lbCIDR},
 		"clusterDNS":   clusterDNSIP,
-		"memory":       tp.vmSize(corev1.ResourceMemory),
+		"memory":       tp.vmMemory,
 		// df shows it as the size of the root file system (web/src/vmworker.js)
-		"ephemeralStorage": tp.vmSize(corev1.ResourceEphemeralStorage),
+		"ephemeralStorage": vmSize(tp.spec, corev1.ResourceEphemeralStorage),
 		"containers":       containers,
+		"several":          tp.several(),
+		"early":            early,
+		"imageVolumes":     imageVols,
 		"start":            start,
 		// the containers see the processes of each other
 		"sharePID": ptr.Deref(tp.spec.ShareProcessNamespace, false) || tp.spec.HostPID,
@@ -275,31 +310,64 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	if pending {
 		go tp.resolveConfig(v)
 	}
+	for _, c := range invalid {
+		tp.post(podEvent{kind: "restart", gen: gen, ctr: c, run: c.run, i: -1})
+	}
 	return v
 }
 
+// configRetry is the time between two tries to read what the config of a
+// container or a volume needs.
+const configRetry = 2 * time.Second
+
 // resolveConfig reads the ConfigMaps and Secrets of the pod and asks for
 // its token while the images come, and hands them to the VM. It tries again
-// while one is missing, as the kubelet does.
+// while a volume is missing, as the kubelet does. Without a part of its env,
+// only the container waits, unless it is the only one.
 func (tp *tabPod) resolveConfig(v *vmPod) {
+	hold := func(held bool) {
+		tp.mu.Lock()
+		ctrs := slices.Clone(tp.ctrs)
+		tp.mu.Unlock()
+		for _, c := range ctrs {
+			if c.pull != nil {
+				c.pull.hold(waitForConfig, held)
+			}
+		}
+	}
 	var last string
 	for tp.ctx.Err() == nil {
 		cfg, err := tp.apiConfig(tp.ctx)
+		if err == nil && len(cfg.errs) > 0 && !tp.several() {
+			err = cfg.errs[0]
+		}
 		if err == nil {
+			hold(false)
 			v.h.Call("config", tp.configJS(cfg))
+			for _, e := range cfg.errs {
+				if e.ctr.pull == nil {
+					continue // its image has no valid name, so it is not in the VM
+				}
+				e.ctr.pull.hold(waitForConfig, true)
+				tp.post(podEvent{kind: "config", gen: v.gen, ctr: e.ctr, i: -1, msg: e.Error()})
+			}
 			return
 		}
 		if msg := err.Error(); msg != last {
 			last = msg
 			var ce *configError
 			if errors.As(err, &ce) && ce.ctr != nil {
+				if ce.ctr.pull != nil {
+					ce.ctr.pull.hold(waitForConfig, true)
+				}
 				ce.ctr.event(corev1.EventTypeWarning, "Failed", "Error: "+ce.Error())
 				tp.setWaiting(ce.ctr, "CreateContainerConfigError", ce.Error())
 			} else {
+				hold(true)
 				tp.event(corev1.EventTypeWarning, "FailedMount", err.Error())
 			}
 		}
-		if !tp.sleep(2 * time.Second) {
+		if !tp.sleep(configRetry) {
 			return
 		}
 	}
@@ -338,7 +406,11 @@ func (v *vmPod) callbacks() map[string]any {
 	return map[string]any{
 		"pulling": fn(func(a []js.Value) { post(podEvent{kind: "pulling", i: a[0].Int()}) }),
 		"pulled": fn(func(a []js.Value) {
-			post(podEvent{kind: "pulled", i: a[0].Int(), imageID: a[1].Get("imageID").String(), size: int64(a[1].Get("size").Float()), msg: a[1].Get("stopSignal").String(), user: jsText(a[1].Get("user"))})
+			e := podEvent{kind: "pulled", i: a[0].Int(), imageID: a[1].Get("imageID").String(), size: int64(a[1].Get("size").Float()), msg: a[1].Get("stopSignal").String(), user: jsText(a[1].Get("user"))}
+			if ms := a[1].Get("ms"); ms.Type() == js.TypeNumber {
+				e.took = time.Duration(ms.Float() * float64(time.Millisecond))
+			}
+			post(e)
 		}),
 		"started": fn(func(a []js.Value) {
 			post(podEvent{kind: "started", i: a[0].Int()})
@@ -356,7 +428,10 @@ func (v *vmPod) callbacks() map[string]any {
 			}
 		}),
 		"exit": fn(func(a []js.Value) {
-			post(podEvent{kind: "exit", i: a[0].Int(), code: a[1].Int(), msg: a[2].String(), log: a[3].String()})
+			post(podEvent{kind: "exit", i: a[0].Int(), code: a[1].Int(), msg: a[2].String(), log: a[3].String(), oom: a[4].Bool()})
+		}),
+		"memory": fn(func(a []js.Value) {
+			post(podEvent{kind: "memory", i: -1, size: int64(a[0].Float()), msg: a[1].String()})
 		}),
 		// the pod opens a connection into the cluster network
 		"dial": fn(func(a []js.Value) {
@@ -442,41 +517,77 @@ type driveResult int
 const (
 	driveDone  driveResult = iota // the pod ended, or it is gone
 	driveRetry                    // a new sandbox after the back-off
+	driveAgain                    // a new sandbox at once, an image or the memory changed
 )
 
 // runVM runs the pod in a VM, and in a new one after the VM failed or an
 // image did not come.
 func (tp *tabPod) runVM() {
 	backoff := backoffStart
-	for gen := 1; tp.ctx.Err() == nil; gen++ {
+	for gen := 1; tp.waitForNames(); gen++ {
 		v := tp.startVM(gen)
-		res, pullCtr, pullErr := tp.drive(v)
+		res, backOff := tp.drive(v)
 		v.stop()
 		tp.mu.Lock()
 		if tp.w == v {
 			tp.w = nil
 		}
 		tp.mu.Unlock()
-		if res != driveRetry || !tp.sleep(backoff) {
+		if res != driveDone {
+			tp.endDebug()
+		}
+		switch res {
+		case driveDone:
 			return
+		case driveAgain:
+			backoff = backoffStart
+			continue
 		}
-		if pullCtr != nil {
-			tp.pullBackOff(pullCtr, pullErr)
+		if tp.waitRetry(backoff, backOff) {
+			backoff = min(backoff*2, backoffMax)
+		} else {
+			backoff = backoffStart
 		}
-		backoff = min(backoff*2, backoffMax)
+	}
+}
+
+// waitRetry waits for d, and with backOff tells the state of the wait after a
+// failed pull. It returns false if the pod has another image: no reason to wait.
+func (tp *tabPod) waitRetry(d time.Duration, backOff func()) bool {
+	if backOff != nil {
+		first := failedPullFor(d)
+		if !tp.waitRetry(first, nil) {
+			return false
+		}
+		if tp.ctx.Err() == nil {
+			backOff()
+		}
+		d -= first
+	}
+	select {
+	case <-tp.ctx.Done():
+		return true
+	case <-tp.changed:
+		return false
+	case <-time.After(d):
+		return true
 	}
 }
 
 // drive runs the containers of the pod in the VM v until the pod ends or
-// the VM fails.
-func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
+// the VM fails. After a failed pull, backOff tells the state of the wait.
+func (tp *tabPod) drive(v *vmPod) (res driveResult, backOff func()) {
 	var inits []*tabCtr
 	for _, c := range tp.ctrs {
 		if c.kind == ctrInit {
 			inits = append(inits, c)
 		}
 	}
-	next := 0 // the init container that runs, or len(inits)
+	next := 0             // the init container that runs, or len(inits)
+	var again *podRestart // while all containers restart
+	tp.mu.Lock()
+	tp.restarting = false
+	tp.mu.Unlock()
 	// advance goes on after the init container next completed (or started,
 	// a sidecar): the next one, or the containers.
 	advance := func(c *tabCtr) {
@@ -502,6 +613,7 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 		tp.mu.Unlock()
 		tp.setRunning(c, v.ids[c.index], vmName)
 		tp.startProbes(v, c, run)
+		tp.resized()
 		if c.sidecar && c.spec.StartupProbe == nil {
 			advance(c)
 		}
@@ -509,37 +621,58 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 	for {
 		select {
 		case <-tp.ctx.Done():
-			return driveDone, nil, nil
+			return driveDone, nil
 		case <-tp.notify:
 		}
 		for _, e := range tp.drain() {
-			if e.gen != v.gen && e.kind != "add" {
+			if e.gen != v.gen && !slices.Contains([]string{"add", "image", "resize"}, e.kind) {
 				continue
 			}
 			c := e.ctr
 			if c == nil && e.i >= 0 {
 				c = tp.ctrAt(e.i)
 			}
+			if again != nil && slices.Contains([]string{"image", "poststart", "probe", "resize", "memory", "restart"}, e.kind) {
+				continue // the containers end and start as new
+			}
 			switch e.kind {
+			case "image":
+				if !tp.imageChanged(v, c) {
+					return driveAgain, nil
+				}
+			case "resize":
+				if tp.actuate(v) {
+					return driveAgain, nil
+				}
+			case "memory":
+				if tp.memorySet(v, e.size, e.msg) {
+					return driveAgain, nil
+				}
 			case "pulling":
-				if c != nil && c.pull != nil {
+				if vol := tp.imageVolAt(e.i); vol != nil {
+					vol.pull.fetching()
+				} else if c != nil && c.pull != nil {
 					c.pull.fetching()
 				}
 			case "pulled":
-				if c != nil && c.pull != nil {
+				if vol := tp.imageVolAt(e.i); vol != nil {
+					tp.imageVolPulled(vol, e.size)
+				} else if c != nil && c.pull != nil {
 					v.ids[e.i] = e.imageID
 					tp.mu.Lock()
 					c.imageStop, c.imageUser = parseSignal(e.msg), &e.user
 					held := c.held
-					c.held = false
+					c.held, c.told, c.pullBackoff = false, held, 0
 					tp.mu.Unlock()
-					c.pull.finish(e.size, c.verifyNonRoot(e.user) == nil)
+					c.pull.finish(e.size, e.took, c.verifyNonRoot(e.user) == nil)
 					if held {
 						tp.startCtr(v, c)
 					}
 				}
 			case "started":
 				if c == nil {
+					// its place was given to another image meanwhile
+					v.command(fmt.Sprintf("kill %d 9", e.i))
 					break
 				}
 				tp.mu.Lock()
@@ -551,6 +684,20 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				if !v.kept {
 					v.kept = true
 					go tp.keepVolumes(v)
+				}
+				if again != nil {
+					tp.mu.Lock()
+					c.pending = false
+					tp.mu.Unlock()
+					again.kill(v, c)
+					break
+				}
+				tp.replace(v, c) // its image changed while it started
+				tp.mu.Lock()
+				resized := tp.resizing.progress != nil
+				tp.mu.Unlock()
+				if resized && tp.actuate(v) {
+					return driveAgain, nil
 				}
 				if !c.hasPostStart() {
 					up(c)
@@ -581,11 +728,17 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					msg = "failed to create containerd task: failed to create shim task: OCI runtime create failed: " +
 						"runc create failed: unable to start container process: error during container init: " + e.msg + ": unknown"
 					c.event(corev1.EventTypeWarning, "Failed", "Error: "+msg)
+				case e.oom:
+					reason = "OOMKilled"
 				case e.code != 0:
 					reason = "Error"
 				}
 				restart := tp.restarts(c, e.code)
 				tp.mu.Lock()
+				// with a new image it starts whatever the policy says
+				restart = restart || c.renewed() && tp.down == nil
+				all := again == nil && tp.down == nil && c.restartsAll(e.code)
+				renew := c.renew || c.renamed()
 				c.pending = false
 				ran := time.Duration(0)
 				if e.msg == "" { // else it did not start, and runAt is of an earlier run
@@ -596,32 +749,66 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 				if e.msg == "" {
 					msg = c.terminationMessage(e.code, e.log, logs)
 				}
+				if all {
+					again = tp.restartAll(v, c)
+				}
+				if again != nil && c.kind != ctrEphemeral {
+					restart, renew = true, false
+				}
 				tp.setTerminated(c, e.code, reason, msg, restart)
 				tp.mu.Lock()
 				down, done := tp.down != nil, tp.settle()
 				tp.mu.Unlock()
+				tp.n.mu.Lock()
+				tp.n.retryResizes()
+				tp.n.mu.Unlock()
+				tp.mu.Lock()
+				other, idle := tp.needsVM(), tp.idle()
+				tp.mu.Unlock()
 				if down {
 					break // shutdown ends the VM
+				}
+				if again != nil {
+					if again.ended(tp, v) {
+						again, next = nil, 0
+						if other {
+							return driveAgain, nil
+						}
+						if len(inits) > 0 {
+							tp.startCtr(v, inits[0])
+						} else {
+							tp.startFrom(v, nil)
+						}
+					}
+					break
 				}
 				if c.kind == ctrRegular && c.hasPostStart() {
 					tp.startFrom(v, c) // its hook did not get that far
 				}
 				switch {
-				case c.kind == ctrInit && !c.sidecar && e.code == 0:
-					advance(c)
-				case c.kind == ctrInit && !c.sidecar && !restart:
+				case c.kind == ctrInit && !c.sidecar && e.code != 0 && !restart:
 					// the pod cannot initialize
 					tp.mu.Lock()
 					tp.phase = corev1.PodFailed
 					tp.mu.Unlock()
 					tp.update()
-					return driveDone, nil, nil
+					return driveDone, nil
+				case other && !done:
+					// the pod goes on with its new memory
+					if idle {
+						return driveAgain, nil
+					}
+					continue
+				case c.kind == ctrInit && !c.sidecar && e.code == 0:
+					advance(c)
 				}
-				if restart {
+				if restart && renew {
+					tp.startCtr(v, c)
+				} else if restart {
 					tp.restartLater(v, c, ran)
 				} else if c.kind == ctrRegular && done {
 					if !tp.sidecarsUp() {
-						return driveDone, nil, nil
+						return driveDone, nil
 					}
 					go func() {
 						tp.shutdown(podGrace(tp.pod))
@@ -629,46 +816,42 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					}()
 				}
 			case "down":
-				return driveDone, nil, nil
+				return driveDone, nil
 			case "restart":
 				tp.mu.Lock()
-				ok := !c.done && !c.pending && !c.up && tp.down == nil
+				ok := !c.done && !c.pending && !c.held && !c.up && tp.down == nil && c.run == e.run
 				tp.mu.Unlock()
 				if ok {
 					tp.startCtr(v, c)
 				}
 			case "probe":
 				tp.probed(v, c, e, advance)
+			case "config":
+				tp.configFailed(v, c, e.msg)
 			case "add":
 				tp.mu.Lock()
-				c.index = v.next
-				v.next++
-				c.pull = &imagePull{c: c, t0: time.Now()}
 				tp.newRun(c)
-				c.pending = true
 				tp.mu.Unlock()
-				links, err := tp.serviceEnv(tp.ctx)
-				var env []string
-				if err == nil {
-					env, err = tp.containerEnv(tp.ctx, c, links)
-				}
-				if err != nil {
-					c.event(corev1.EventTypeWarning, "Failed", "Error: "+err.Error())
-					tp.setWaiting(c, "CreateContainerConfigError", err.Error())
-					break
-				}
-				v.h.Call("add", js.ValueOf(tp.vmContainer(c, env)))
+				tp.addToVM(v, c)
 			case "error":
-				if e.pull && c != nil {
+				if e.pull {
 					err := errors.New(e.msg)
 					if e.never {
 						err = errNeverPull{err}
 					}
-					tp.pullFailed(c, err)
-					if c.kind == ctrEphemeral {
-						break
+					if vol := tp.imageVolAt(e.i); vol != nil {
+						tp.imageVolFailed(vol, err)
+						return driveRetry, func() { tp.imageVolBackOff(vol, err) }
 					}
-					return driveRetry, c, err
+					if c == nil {
+						break // of an image that changed meanwhile
+					}
+					tp.pullFailed(c, err)
+					if !c.late {
+						return driveRetry, func() { tp.pullBackOff(c, err) }
+					}
+					tp.addLater(v, c, err)
+					break
 				}
 				if c != nil && c.kind == ctrEphemeral {
 					tp.setTerminated(c, 128, "StartError", e.msg, false)
@@ -689,10 +872,23 @@ func (tp *tabPod) drive(v *vmPod) (driveResult, *tabCtr, error) {
 					tp.setTerminated(c, 128, "Error", e.msg, restart)
 				}
 				if !retry {
-					return driveDone, nil, nil
+					return driveDone, nil
 				}
-				return driveRetry, nil, nil
+				return driveRetry, nil
 			}
+		}
+	}
+}
+
+// endDebug ends the containers of kubectl debug: they do not come back with a
+// new sandbox.
+func (tp *tabPod) endDebug() {
+	for _, c := range tp.ctrs {
+		tp.mu.Lock()
+		up := c.kind == ctrEphemeral && c.up
+		tp.mu.Unlock()
+		if up {
+			tp.setTerminated(c, 137, "Error", "", false)
 		}
 	}
 }
@@ -706,7 +902,7 @@ func (tp *tabPod) startFrom(v *vmPod, c *tabCtr) {
 		switch {
 		case n == c:
 			found = true
-		case !found || n.kind != ctrRegular:
+		case !found || n.kind != ctrRegular || n.done:
 		default:
 			tp.mu.Lock()
 			started := n.gen == v.gen
@@ -722,6 +918,14 @@ func (tp *tabPod) startFrom(v *vmPod, c *tabCtr) {
 	}
 }
 
+// pass goes on with the containers behind c, which cannot start now: the
+// kubelet does not wait for it.
+func (tp *tabPod) pass(v *vmPod, c *tabCtr) {
+	if c.kind == ctrRegular && c.hasPostStart() {
+		tp.startFrom(v, c)
+	}
+}
+
 // startCtr starts c in the VM.
 func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 	tp.mu.Lock()
@@ -730,6 +934,11 @@ func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 		return
 	}
 	c.gen = v.gen
+	if c.renamed() { // or not in the VM yet
+		tp.mu.Unlock()
+		tp.addImage(v, c)
+		return
+	}
 	if c.needsImageUser() && c.imageUser == nil {
 		c.held = true
 		tp.mu.Unlock()
@@ -739,16 +948,16 @@ func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 		tp.mu.Unlock()
 		c.event(corev1.EventTypeWarning, "Failed", "Error: "+err.Error())
 		tp.setWaiting(c, "CreateContainerConfigError", err.Error())
-		if c.kind == ctrRegular && c.hasPostStart() {
-			tp.startFrom(v, c)
-		}
+		tp.pass(v, c)
 		return
 	}
 	tp.newRun(c)
 	c.pending = true
+	told := c.told
+	c.told = false
 	tp.mu.Unlock()
 	// what the kubelet says when it creates a container again
-	if c.status.RestartCount > 0 {
+	if c.status.RestartCount > 0 && !told {
 		c.event(corev1.EventTypeNormal, "Pulled", fmt.Sprintf("Container image %q already present on machine and can be accessed by the pod", c.spec.Image))
 		c.event(corev1.EventTypeNormal, "Created", "Created container: "+c.spec.Name)
 	}
@@ -758,15 +967,20 @@ func (tp *tabPod) startCtr(v *vmPod, c *tabCtr) {
 // restartLater starts c again after its back-off, as CrashLoopBackOff.
 func (tp *tabPod) restartLater(v *vmPod, c *tabCtr, ran time.Duration) {
 	tp.mu.Lock()
-	// the kubelet forgets the back-off of a container that ran for 10 minutes
+	// The first restart comes at once, as with the kubelet. It forgets the
+	// back-off of a container that ran for 10 minutes.
 	if c.backoff == 0 || ran > 10*time.Minute {
 		c.backoff = backoffStart
+		tp.mu.Unlock()
+		tp.startCtr(v, c)
+		return
 	}
 	d := c.backoff
 	c.backoff = min(c.backoff*2, backoffMax)
+	run := c.run
 	tp.mu.Unlock()
 	tp.crashLoop(c, d)
-	time.AfterFunc(d, func() { tp.post(podEvent{kind: "restart", gen: v.gen, ctr: c}) })
+	time.AfterFunc(d, func() { tp.post(podEvent{kind: "restart", gen: v.gen, ctr: c, run: run, i: -1}) })
 }
 
 // sidecarsUp tells whether a sidecar runs.
@@ -788,7 +1002,9 @@ func (tp *tabPod) debug(pod *corev1.Pod) {
 	tp.pod.Spec.EphemeralContainers = pod.Spec.EphemeralContainers
 	tp.mu.Unlock()
 	for _, c := range added {
-		tp.post(podEvent{kind: "add", ctr: c})
+		if !tp.invalidImage(c) {
+			tp.post(podEvent{kind: "add", ctr: c})
+		}
 	}
 	if len(added) > 0 {
 		go tp.update()
@@ -801,7 +1017,7 @@ func (v *vmPod) dial(port int32) (net.Conn, error) {
 	if v.h.Type() != js.TypeObject {
 		return nil, errors.New("the container is not running")
 	}
-	c := newVMConn(&net.TCPAddr{IP: net.ParseIP(v.tp.n.gateway())}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip), Port: int(port)})
+	c := newVMConn(&net.TCPAddr{IP: net.ParseIP(v.tp.gateway())}, &net.TCPAddr{IP: net.ParseIP(v.tp.ip), Port: int(port)})
 	onConnect, onData, onEnd, onClose := c.callbacks()
 	c.h = v.h.Call("connect", int(port), onConnect, onData, onEnd, onClose, true)
 	select {
