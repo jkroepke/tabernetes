@@ -73,6 +73,7 @@ const host = { lines, envs, vm: { unsupported: "", start(o, cb) {
       later(() => cb.memory(bytes, busy ? "busy" : ""));
     },
     add(c) { lines.push("add " + c.index + " " + c.image); envs[c.name] = c.env.join(" "); later(() => pull(c)); },
+    update() {}, // the limits in /sys/fs/cgroup
     stop() { gone = true; lines.push("stop"); },
   };
 } } };
@@ -125,6 +126,23 @@ func TestImageOfAPodChanges(t *testing.T) {
 			change(s.image, s.side, s.state, s.want)
 		}
 		imageEvents(t, n, 2, "Failed Error: InvalidImageName", "Killing Container web definition changed, will be restarted")
+		// it was ready all the time that it took to start again
+		ready := false
+		for _, a := range n.cs.(*fake.Clientset).Actions() {
+			u, ok := a.(k8stesting.UpdateAction)
+			if !ok {
+				continue
+			}
+			for _, c := range u.GetObject().(*corev1.Pod).Status.ContainerStatuses {
+				if ready && !c.Ready {
+					t.Errorf("not ready: %+v", c.State)
+				}
+				ready = ready || c.Ready
+			}
+		}
+		if !ready {
+			t.Error("the pod was never ready")
+		}
 	})
 	// the other containers of a pod go on
 	t.Run("beside another", func(t *testing.T) {

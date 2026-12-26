@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -80,6 +82,10 @@ type vmFile struct {
 	data []byte
 }
 
+func (f vmFile) equal(o vmFile) bool {
+	return f.path == o.path && f.mode == o.mode && bytes.Equal(f.data, o.data)
+}
+
 // configJS is cfg for the page (vmworker.js): for each container its env
 // and its command and args with $(VAR) expanded, and the volumes.
 func (tp *tabPod) configJS(cfg *podConfig) js.Value {
@@ -105,9 +111,18 @@ func (tp *tabPod) configJS(cfg *podConfig) js.Value {
 			"mounts": tp.vmMounts(c, e),
 		}
 	}
+	all := maps.Clone(cfg.volumes)
+	if all == nil {
+		all = map[string]vmVolume{}
+	}
+	for _, c := range tp.ctrs {
+		if c.kind != ctrEphemeral {
+			all[cgroupVolume(c.spec.Name)] = vmVolume{files: cgroupFiles(tp.spec, &c.spec)}
+		}
+	}
 	tp.mu.Unlock()
 	vols, files := map[string]any{}, map[string][]vmFile{}
-	for name, v := range cfg.volumes {
+	for name, v := range all {
 		vols[name] = v.js()
 		if v.files != nil {
 			files[name] = v.files
@@ -280,7 +295,39 @@ func (tp *tabPod) containerEnv(ctx context.Context, c *tabCtr, links []corev1.En
 	for _, k := range order {
 		env = append(env, k+"="+vars[k])
 	}
+	for _, m := range c.spec.VolumeMounts {
+		if _, err := subPath(m, env); err != nil {
+			return nil, err
+		}
+	}
 	return env, nil
+}
+
+// subPath is the subPath of m; env expands a subPathExpr. The container
+// waits while a variable of it has no value, as with the kubelet.
+func subPath(m corev1.VolumeMount, env []string) (string, error) {
+	sub := m.SubPath
+	if m.SubPathExpr != "" {
+		var missing []string
+		vars := envVars(env)
+		sub = expansion.Expand(m.SubPathExpr, func(k string) string {
+			if vars[k] == "" && !slices.Contains(missing, k) {
+				missing = append(missing, k)
+			}
+			return vars[k]
+		})
+		if len(missing) > 0 {
+			slices.Sort(missing)
+			return "", fmt.Errorf("missing value for %s", strings.Join(missing, ", "))
+		}
+	}
+	if path.IsAbs(sub) {
+		return "", fmt.Errorf("error SubPath `%s` must not be an absolute path", sub)
+	}
+	if slices.Contains(strings.Split(sub, "/"), "..") {
+		return "", fmt.Errorf("unable to provision SubPath `%s`: must not contain '..'", sub)
+	}
+	return sub, nil
 }
 
 // kubernetesService is what the variables say about the Service of the API
@@ -429,15 +476,20 @@ func (tp *tabPod) allocatable() corev1.ResourceList {
 	}
 }
 
-// expandAll expands $(VAR) in command and args with the env of the
-// container.
-func expandAll(l []string, env []string) []string {
+// envVars has the values of env by name.
+func envVars(env []string) map[string]string {
 	vars := map[string]string{}
 	for _, e := range env {
 		k, v, _ := strings.Cut(e, "=")
 		vars[k] = v
 	}
-	m := expansion.MappingFuncFor(vars)
+	return vars
+}
+
+// expandAll expands $(VAR) in command and args with the env of the
+// container.
+func expandAll(l []string, env []string) []string {
+	m := expansion.MappingFuncFor(envVars(env))
 	out := make([]string, len(l))
 	for i, s := range l {
 		out[i] = expansion.Expand(s, m)
@@ -543,6 +595,10 @@ func (tp *tabPod) vmMounts(c *tabCtr, env []string) []any {
 			mounts = append(mounts, corev1.VolumeMount{Name: nodeVolume, MountPath: f.mountPath, SubPath: f.file, ReadOnly: ro})
 		}
 	}
+	if name := cgroupVolume(c.spec.Name); c.kind != ctrEphemeral && !slices.ContainsFunc(mounts, func(m corev1.VolumeMount) bool { return path.Clean(m.MountPath) == cgroupMount }) {
+		vols[name] = corev1.Volume{VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
+		mounts = append(mounts, corev1.VolumeMount{Name: name, MountPath: cgroupMount, ReadOnly: true})
+	}
 	var out []any
 	for _, m := range orderedMounts(mounts) {
 		v, ok := vols[m.Name]
@@ -553,11 +609,7 @@ func (tp *tabPod) vmMounts(c *tabCtr, env []string) []any {
 		if v.HostPath != nil {
 			src = path.Join(src, hostName)
 		}
-		sub := m.SubPath
-		if m.SubPathExpr != "" {
-			sub = expandAll([]string{m.SubPathExpr}, env)[0]
-		}
-		if sub != "" {
+		if sub, _ := subPath(m, env); sub != "" { // containerEnv has the error
 			src = path.Join(src, path.Clean("/"+sub))
 		}
 		// configMap, secret, downwardAPI, projected and image volumes are read-only
@@ -604,7 +656,7 @@ func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error)
 	case s.Projected != nil:
 		mode := ptr.Deref(s.Projected.DefaultMode, 0o644)
 		files := []vmFile{}
-		for _, p := range s.Projected.Sources {
+		for i, p := range s.Projected.Sources {
 			var more []vmFile
 			var err error
 			switch {
@@ -616,6 +668,10 @@ func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error)
 				more, err = tp.downwardFiles(p.DownwardAPI.Items, mode)
 			case p.ServiceAccountToken != nil:
 				more, err = tp.tokenFile(ctx, p.ServiceAccountToken, mode)
+			case p.ClusterTrustBundle != nil:
+				more, err = tp.bundleFile(ctx, p.ClusterTrustBundle, mode)
+			case p.PodCertificate != nil:
+				more, err = tp.certFiles(ctx, v.Name, i, p.PodCertificate, mode)
 			}
 			if err != nil {
 				return vmVolume{}, err

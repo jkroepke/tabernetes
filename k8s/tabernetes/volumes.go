@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"maps"
@@ -128,10 +127,15 @@ func (tp *tabPod) keepVolumes(v *vmPod) {
 		if t := tp.nextToken(); !t.IsZero() {
 			renew = time.After(max(time.Until(t), time.Second))
 		}
+		var certs <-chan time.Time
+		if tp.hasCerts() {
+			certs = time.After(certsRefresh)
+		}
 		select {
 		case <-v.gone:
 			return
 		case <-renew:
+		case <-certs:
 		case <-tp.refresh:
 			// kubectl apply of several objects is one change
 			if !tp.sleep(100 * time.Millisecond) {
@@ -164,15 +168,18 @@ func (tp *tabPod) updateVolumes(v *vmPod, last map[string]string) {
 			continue
 		}
 		delete(last, vol.Name)
-		if slices.EqualFunc(old, now.files, func(a, b vmFile) bool { return a.path == b.path && a.mode == b.mode && bytes.Equal(a.data, b.data) }) {
+		if slices.EqualFunc(old, now.files, vmFile.equal) {
 			continue
 		}
 		tp.mu.Lock()
 		tp.files[vol.Name] = now.files
 		tp.mu.Unlock()
-		v.h.Call("update", vol.Name, js.ValueOf(now.js()))
+		v.update(vol.Name, now)
 	}
 }
+
+// update replaces the files of a volume in the VM.
+func (v *vmPod) update(name string, vol vmVolume) { v.h.Call("update", name, js.ValueOf(vol.js())) }
 
 // js is the volume for the page (volumeSpecs in web/src/vmworker.js).
 func (v vmVolume) js() map[string]any {

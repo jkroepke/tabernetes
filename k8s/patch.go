@@ -532,9 +532,29 @@ var RunDiff = func(args []string, stdout, stderr io.Writer) error { return error
 	return fw.ForwardPorts()
 }`,
 	)
+	// Why a connection to the pod failed is in the log: kubectl writes that to
+	// its stderr, but the log of this process is the console of the browser.
+	edit("staging/src/k8s.io/kubectl/pkg/cmd/portforward/portforward.go",
+		"portforward.NewOnAddressesForStreaming(dialer, opts.Address, opts.Ports, opts.StopChannel, ",
+		"portforward.NewOnAddressesForStreamingWithContext(logTo(opts.StopChannel, f.ErrOut), dialer, opts.Address, opts.Ports, ",
+	)
 	write("staging/src/k8s.io/kubectl/pkg/cmd/portforward/tabernetes.go", `package portforward
 
-import "k8s.io/client-go/tools/portforward"
+import (
+	"context"
+	"io"
+
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/tools/portforward"
+	"k8s.io/klog/v2"
+	"k8s.io/klog/v2/textlogger"
+)
+
+// logTo returns a context that ends with stop and whose log goes to w. Added
+// by tabernetes (k8s/patch.go).
+func logTo(stop <-chan struct{}, w io.Writer) context.Context {
+	return klog.NewContext(wait.ContextForChannel(stop), textlogger.NewLogger(textlogger.NewConfig(textlogger.Output(w))))
+}
 
 // OnForward is called when the local ports listen and returns the func called
 // when they stop. Added by tabernetes (k8s/patch.go).

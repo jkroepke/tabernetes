@@ -115,6 +115,17 @@ the `resizePolicy` `RestartContainer`, else the resize is `Deferred` until they
 end on their own. For a pod with an `emptyDir` volume it is `Infeasible`,
 because a new VM would lose the files.
 
+A program that reads its limits finds them where a node has them, in
+`/sys/fs/cgroup` (`cpu.max`, `cpu.weight`, `memory.max`, ...;
+`k8s/tabernetes/cgroup.go`). They are files with the values of the pod: the
+kernel has no cgroups, so there is nothing about the usage.
+
+A pod with a `nodeName` does not go through the scheduler. As the kubelet does,
+the tab then checks by itself whether it has room for the pod, whether its
+`hostPort` is free and whether the labels of the node fit
+(`k8s/tabernetes/admission.go`), and rejects it with `OutOfcpu`, `NodePorts` or
+`NodeAffinity` otherwise.
+
 The kernel is an upstream stable Linux (7.4) with an architecture of its own,
 `arch/wasm`. It has no PCI bus, no interrupt controller and no virtio: it calls
 functions of the page for the console, the network and the files. Its options
@@ -381,7 +392,7 @@ what is there (`k8s/tabernetes/hostpath.go`, `hostPod` in
 | The pod asks for | What it gets |
 | --- | --- |
 | `hostPath` below `/proc`, `/sys` or `/dev` | that of its VM |
-| `hostPath` `/etc/machine-id`, `/etc/hostname` | a file with the values of the node |
+| `hostPath` `/etc/hostname`, `/etc/hosts`, `/etc/machine-id`, `/etc/resolv.conf` | a file with the values of the node |
 | `hostPath`, any other path | an empty directory of this pod alone, with an `Unsupported` warning event. A `type` is checked as on a node: there is no `/var/run/docker.sock` |
 | `hostPort` | the port on the address of the node |
 | `hostNetwork` | the address and the name of the node. Its ports answer there, but `localhost` is the pod alone |

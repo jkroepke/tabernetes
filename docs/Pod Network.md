@@ -122,7 +122,7 @@ takes the data waits, as with every TCP connection.
 ## DNS
 
 Go also answers the DNS queries that the pods send to the cluster DNS
-(`10.96.0.10`):
+(`10.96.0.10`), over UDP and TCP:
 
 - Services (`web`, `web.default.svc.cluster.local`)
 - the pods behind a headless Service and StatefulSet replicas (`db-0.db`)
@@ -151,7 +151,7 @@ ports, named ports and port ranges). What no rule allows is dropped, so the
 client sees a timeout, as with Calico or Cilium. A connection or a UDP flow
 that is open stays open when a policy changes.
 
-- DNS is UDP 53 to the pods of `kube-system/kube-dns`, so a default-deny
+- DNS is UDP and TCP 53 to the pods of `kube-system/kube-dns`, so a default-deny
   egress policy needs a rule for it, as in any cluster.
 - A name outside the cluster stands for the internet, because the page does
   not know its address: only an ipBlock of `0.0.0.0/0` (with or without
