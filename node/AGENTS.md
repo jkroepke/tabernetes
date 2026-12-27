@@ -32,6 +32,8 @@ the repository.
   send: the tab closes it, and the agent sends the start of the connection
   again on a new one. And pion never uses the ID of a closed channel again, so
   after 32767 connections there was none: the agent picks the IDs in turn.
+- **A node in Docker has a test**: `wasmkernel/test/browser/docker.cjs`, which the CI runs. It
+  needs a host with cgroup v2. In a cloud sandbox with v1 the node joins, but no pod starts.
 - **A real node in the tab** (`join --here`, `vmnode.js`, `nodeNetwork` in
   `vmworker.js`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
   a browser for educational purposes, slow is fine. The unmodified node image

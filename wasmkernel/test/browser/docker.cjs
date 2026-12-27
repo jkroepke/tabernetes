@@ -1,0 +1,71 @@
+#!/usr/bin/env node
+// join on the real page (page.mjs) with the node image in Docker on this machine, which must have
+// cgroup v2: a pod on the node, its logs, exec, a Service by its name and a memory limit. Takes about a
+// minute. Needs playwright (NODE_PATH).
+//
+//   node docker.cjs <node image> [URL of page.mjs]
+const { spawnSync } = require("node:child_process"), fs = require("node:fs"), path = require("node:path");
+const { openTab } = require("./tab.cjs");
+
+const [image, url = "http://127.0.0.1:8079"] = process.argv.slice(2);
+const flags = fs.readFileSync(path.join(__dirname, "../../../web/src/join.js"), "utf8").match(/NODE_FLAGS = "([^"]+)"/)[1].replace("--pull always", "");
+const t0 = Date.now();
+let failed = 0;
+function check(name, ok, detail = "") {
+  if (!ok) failed++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${((Date.now() - t0) / 1000).toFixed(0).padStart(4)} s  ${name}${ok ? "" : `: ${String(detail).trim().slice(-1500)}`}`);
+}
+function docker(...args) {
+  const r = spawnSync("docker", args, { encoding: "utf8" });
+  if (r.status) throw new Error(`docker ${args[0]}: ${r.stderr}`);
+  // the log of the agent is on both streams, and docker run shows its download on the second one
+  return args[0] === "run" ? r.stdout : r.stdout + r.stderr;
+}
+
+(async () => {
+  const tab = await openTab({ url });
+  let container;
+  try {
+    await tab.type("join\r");
+    await tab.shows((t) => t.trimEnd().endsWith("accept line:"));
+    const { token, port, name } = await tab.page.evaluate(() => globalThis.tabernetesLastJoin);
+    container = docker("run", "-d", "-p", `127.0.0.1:${port}:${port}/udp`, ...flags.split(/\s+/).filter(Boolean), image, token).trim();
+    let answer;
+    for (let i = 0; i < 60 && !answer; i++) {
+      answer = docker("logs", container).match(/^accept \S+/m)?.[0];
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    check("the node answers", answer, docker("ps", "-a"));
+    if (!answer) return;
+    await tab.type(`${answer}\r`);
+    const on = `--overrides '{"spec":{"nodeName":"${name}"}}'`;
+    let r = await tab.until(`kubectl wait --for=condition=Ready node/${name} --timeout=1s`, (x) => !x.code, 90000);
+    check("the node is Ready", r.ok, r.out);
+    r = await tab.until("kubectl get pods -A --no-headers", (x) => x.out.trim() && !/ 0\/1 /.test(x.out), 90000);
+    check("kube-proxy, flannel and CoreDNS run", r.ok, r.ok || `${r.out}\n${(await tab.sh("kubectl logs -n kube-flannel ds/kube-flannel-ds --all-containers --tail 15")).out}`);
+    await tab.sh(`kubectl run web --image nginx ${on} --port 80 --expose`);
+    r = await tab.sh("kubectl wait --for=condition=Ready pod/web --timeout=100s", 120000);
+    check("a pod of Docker Hub", !r.code, `${r.out}\n${(await tab.sh("kubectl describe pod web")).out}`);
+    r = await tab.until("kubectl logs web", (x) => x.out.includes("start worker process"), 20000);
+    check("kubectl logs", r.ok, r.out);
+    r = await tab.sh("kubectl exec web -- cat /etc/os-release");
+    check("kubectl exec", r.out.includes("Debian"), r.out);
+    r = await tab.sh(`kubectl run visitor --image busybox ${on} --restart=Never -- sh -c 'wget -qO- -T 10 http://web'`);
+    r = await tab.until("kubectl logs visitor", (x) => x.out.includes("Welcome to nginx"), 60000);
+    check("a Service by its name", r.ok, r.out);
+    await tab.sh(`kubectl apply -f - <<'EOF'
+{apiVersion: v1, kind: Pod, metadata: {name: hungry}, spec: {nodeName: ${name}, restartPolicy: Never, containers: [
+{name: c, image: busybox, command: [tail, /dev/zero], resources: {limits: {memory: 32Mi}}}]}}
+EOF`);
+    r = await tab.until("kubectl get pod hungry -o jsonpath='{.status.containerStatuses[0].state.terminated.reason}'", (x) => x.out.includes("OOMKilled"), 60000);
+    check("a memory limit", r.ok, `${r.out}\n${(await tab.sh("kubectl describe pod hungry")).out}`);
+    docker("stop", "-t", "20", container);
+    r = await tab.until("kubectl get nodes --no-headers", (x) => !x.out.includes(name), 30000);
+    check("docker stop takes the node away", r.ok, r.out);
+  } finally {
+    if (failed && container) console.log(docker("logs", "--tail", "40", container));
+    if (container) docker("rm", "-f", container);
+    await tab.close();
+  }
+  console.log(failed ? `${failed} failed` : "all passed");
+})().then(() => process.exit(failed ? 1 : 0), (e) => { console.error(e); process.exit(2); });

@@ -10,7 +10,23 @@ The node container runs a kubelet, containerd and runc, but it needs neither
 | `--security-opt seccomp=unconfined` | Docker's profile allows a new user namespace only with `CAP_SYS_ADMIN` |
 | `--security-opt systempaths=unconfined` | the kernel refuses a new `sysfs` and `cgroup2` mount while Docker masks parts of `/proc` and `/sys` |
 | `--device /dev/net/tun` | pasta connects the node's network namespace through a tap device |
-| `--security-opt apparmor=unconfined` | the `docker-default` AppArmor profile denies `mount` (Linux hosts with AppArmor, untested) |
+| `--security-opt apparmor=unconfined` | the `docker-default` AppArmor profile denies `mount` (Linux hosts with AppArmor) |
+
+## Linux hosts
+
+A Linux host may need two settings that a container cannot change:
+
+```bash
+sudo modprobe br_netfilter
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+```
+
+- Without the module `br_netfilter`, flannel stops with `Failed to check
+  br_netfilter`, and no pod of the node starts.
+- Ubuntu does not let programs without a profile use a user namespace. The
+  container then ends with `user namespace: ... permission denied`. The second
+  command allows it for all programs of the host until the next boot. Or use
+  [capabilities instead](#capabilities-instead).
 
 ## User namespace
 
