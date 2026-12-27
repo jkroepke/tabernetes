@@ -29,7 +29,7 @@ const KUBELET = 10250;
 // onChannel(channel) gets the connections of the node to the kube-apiserver,
 // log(text) the output of the agent.
 export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, onChannel, log, pulled }) {
-  const node = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close };
+  const node = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close, usage: () => api.usage() };
   let tail = "";
   const state = (s) => {
     if (node.connectionState === "closed" || node.connectionState === s) return;
@@ -58,7 +58,8 @@ export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, onChanne
     void handle.stop();
   }
 
-  const handle = vmAPI({ ...vm, registry, node: true }).start({
+  const api = vmAPI({ ...vm, registry, node: true });
+  const handle = api.start({
     node: true, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(mirrorsOf(registry)).map(([domain, m]) => [domain, mirrorEndpoint(m)])),
     hostname: info.name, ip: info.ip, gateway: "100.80.0.1", memory: MEMORY, cpus,
     resolvConf: "nameserver 100.80.0.1\n",

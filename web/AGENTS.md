@@ -185,3 +185,17 @@ the repository, or are names of files in `web/src`.
   for the terminal, which needs one stream. Go says with each write which one it is
   (`holdWriter.stderr`), and `bridge.js` keeps the order of both, so `output` is what the
   terminal would show.
+- **`cluster.usage`** (`web/src/usage.js`, `session_usage` of init, 2026-12-27): for a meter on
+  the page of the blog, which calls `tabernetesTerminal.usage()`. A browser tells a page neither
+  its CPU time nor its memory, so the control plane counts the time inside of Go (`go._resume`)
+  and says how large its memory is, and each machine answers from `/proc`. It needs no shell, so
+  it works while a command runs. With one pod and one node a call takes 3 to 15 ms (headless
+  Chromium). The CPU time that the emulator spends for a machine outside of the guest, like the
+  JIT, is not in it.
+- **The page of the blog uses the API of the package** (Joe, 2026-12-27): `tabernetes.js`
+  exports `createCluster`, and what the page had to read from the terminal, the status line
+  or a global became a call: `runningCluster` (`running.js`: a Web Lock of the shared worker,
+  because looking for a shared worker starts it), `links`, `onNodes`, `onBusy`, `type`,
+  `usage`. The `data-*` attributes stay until the blog has moved: Renovate bumps the
+  release there on its own. `ready` of `join` asks the kube-apiserver and not `kubectl`, which
+  waits for the command line of the terminal. Test: `wasmkernel/test/browser/embed.cjs`.

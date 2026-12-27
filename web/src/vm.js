@@ -4,6 +4,7 @@
 // worker, and with it the VM.
 
 import { atomics } from "./isolated.js";
+import { machine } from "./usage.js";
 
 // The kernel waits for the host in the middle of a system call: that needs
 // JavaScript Promise Integration. Without it the cluster runs, but no pods
@@ -242,8 +243,11 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
     if (spare || timer || node) return;
     timer = setTimeout(() => { timer = 0; if (!spare) warmUp(); }, 2000);
   };
+  const running = new Map(); // the handles of the VMs whose first container runs -> their name
   return {
     version, // of the kernel, for the node
+    /** what each of the machines uses (usage.js) */
+    usage: async () => (await Promise.all([...running].map(([handle, name]) => machine(handle, name)))).filter(Boolean),
     unsupported, // why this browser runs no containers, or ""
     registry,
 
@@ -273,7 +277,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           // i: the container, by its index in opts.containers (or in add)
           case "pulling": on.pulling(m.i); break;
           case "pulled": on.pulled(m.i, m); break;
-          case "started": on.started(m.i, m); warmSoon(); break;
+          case "started": if (!ended) running.set(handle, opts.hostname); on.started(m.i, m); warmSoon(); break;
           case "console": on.console(m.data); break;
           case "log": on.log(m.i, m.data); break;
           case "exit": on.exit(m.i, m.code, m.message || "", m.log || "", !!m.oom); break;
@@ -406,6 +410,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         stop() {
           const end = () => {
             ended = true;
+            running.delete(handle);
             for (const peer of links.keys()) peer.unlink(handle);
             links.clear();
             worker.terminate();

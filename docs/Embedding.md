@@ -16,25 +16,34 @@
 | `proxy-frame.html`, `proxy-frame.js` | the page for the option `frames` of the npm package, on another origin |
 | `THIRD-PARTY.md`, `THIRD-PARTY-LICENSES.txt`, `vm/licenses/` | what of others the files hold, their licenses and where their source is (the pod kernel is GPL-2.0); keep them with the files |
 
-The page passes their URLs to the terminal as `data-*` attributes of
-`<div id="tabernetes">` (`web/src/index.js`); the shortcode
-`layouts/_shortcodes/tabernetes.html` of the
-[blog](https://github.com/jkroepke/blog) is the reference. The page also needs
-`'wasm-unsafe-eval'` in the `script-src` of its CSP.
+`tabernetes.js` exports `createCluster`, the same call as in the
+[npm package](#npm-package), so a page needs no bundler:
 
-| Attribute | What |
-| --- | --- |
-| `data-wasm`, `data-size` | `tabernetes.wasm.zst` and the size of the unpacked binary (for the progress) |
-| `data-worker`, `data-cluster`, `data-gpu-worker`, `data-vm-worker` | the workers |
-| `data-vm-kernel`, `data-vm-cpu`, `data-vm-init` | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm` and `vm/init` |
-| `data-vm-node-kernel` | `vm/node/vmlinux.wasm`, the kernel of `join --here` and of pods with several CPU cores |
-| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. A mirror can also be an object, `{"url": "https://...", "parts": "https://..."}`, with an [index service](Registry%20Mirrors) for a faster first pod. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
-| `data-image` | the node image that `join` prints |
-| `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
-| `data-hostname` | the hostname in the prompt |
+```html
+<div id="terminal" style="height: 70vh"></div>
+<script type="module">
+  import { createCluster } from "/tabernetes/tabernetes.js";
 
-The element `#tabernetes-status` under it, if there is one, gets the status
-line.
+  const cluster = createCluster(document.getElementById("terminal"), {
+    assets: "/tabernetes/",
+    registry: { "docker.io": "https://registry-mirror.example.com" },
+  });
+</script>
+```
+
+- `files` has other URLs for single files, for example with a fingerprint in their
+  names, and `size` is the size of `tabernetes.wasm.zst` in bytes, for the progress. Without
+  `assets`, `files` must name all files, with `false` for those that you leave out.
+- `links: true` takes the commands of a link that `share` made (`#run=...`).
+- `runningCluster(options)` with the same options tells before `createCluster` whether another
+  tab has booted the control plane: `null`, or `{ tabs }`. So a button can say "Join the
+  cluster" instead of "Boot the cluster".
+- `cluster.type(command)` runs a command in the terminal for a button of the page, and
+  `cluster.busy` (`onBusy`) tells whether one runs there already.
+- `status` is an element for the status line, and `onNodes` gets the nodes and their
+  connections, for a page that draws them itself.
+
+The page also needs `'wasm-unsafe-eval'` in the `script-src` of its CSP.
 
 With a Content Security Policy, `git clone` in the terminal needs two hosts in
 the `connect-src`: `https://api.github.com` for the list of the files and
@@ -91,6 +100,12 @@ The package holds `dist/` without `tabernetes.js` as `assets/`; the page
 serves them from its own origin (the control plane runs in a shared worker).
 The bundle knows a hash of its assets and appends it to their URLs (`?v=`),
 like the fingerprints of the blog.
+
+`cluster.usage()` tells what the cluster uses in this tab, for a meter on your page:
+`controlPlane` (`cpu` in seconds, `memory` in bytes), and `pods` and `nodes`, each with
+`name`, `cpu`, `memory`, `received` and `sent` (bytes of the network). The CPU time and
+the bytes only grow, so the difference of two calls is the load between them. The memory
+of a pod is that of its whole VM, so it is more than what `kubectl top` shows.
 
 There is no default registry mirror: the mirror of the blog sends CORS
 headers only to the blog. Bring your own pull-through mirror of Docker Hub
@@ -178,6 +193,26 @@ application that builds other URLs from `location` shows that it lives below a p
 as with `proxy`. A link that a visitor opens in a new tab leaves the sandbox of the
 iframe. Without `frames` the service worker therefore forbids scripts too, with a
 `Content-Security-Policy: sandbox` in its answers.
+
+## The `data-*` attributes
+
+Before `tabernetes.js` had `createCluster`, a page passed the URLs as `data-*`
+attributes of `<div id="tabernetes">`, and the cluster started as soon as the script ran. This
+still works (`web/src/index.js`), but use `createCluster` in a new page: the
+attributes get no new options, and a later major version removes them.
+
+| Attribute | What |
+| --- | --- |
+| `data-wasm`, `data-size` | `tabernetes.wasm.zst` and the size of the unpacked binary (for the progress) |
+| `data-worker`, `data-cluster`, `data-gpu-worker`, `data-vm-worker` | the workers |
+| `data-vm-kernel`, `data-vm-cpu`, `data-vm-init` | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm` and `vm/init` |
+| `data-vm-node-kernel` | `vm/node/vmlinux.wasm`, the kernel of `join --here` and of pods with several CPU cores |
+| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. A mirror can also be an object, `{"url": "https://...", "parts": "https://..."}`, with an [index service](Registry%20Mirrors) for a faster first pod. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
+| `data-image` | the node image that `join` prints |
+| `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
+| `data-hostname` | the hostname in the prompt |
+
+The element `#tabernetes-status`, if there is one, gets the status line.
 
 ## From 1.x to 2.0
 
