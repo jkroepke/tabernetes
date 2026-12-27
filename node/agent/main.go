@@ -880,10 +880,19 @@ failCgroupV1: false
 	if runtime != "" {
 		containerdConfig += "[plugins.'io.containerd.cri.v1.runtime']\n" + runtime
 	}
-	if inUserNS || seccompFiltered() {
-		// containerd calls runc through the agent, see runc.go.
+	binary := ""
+	switch {
+	case inUserNS || seccompFiltered():
+		binary = runcWrapper // see runc.go
+	case tok.Kind == "vm":
+		// Programs start slowly on an emulated CPU, and runc is a large one that
+		// starts itself again in every container. crun is written in C and takes
+		// a third of the time.
+		binary = "/usr/bin/crun"
+	}
+	if binary != "" {
 		containerdConfig += "[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]\n" +
-			"  BinaryName = '" + runcWrapper + "'\n"
+			"  BinaryName = '" + binary + "'\n"
 	}
 	if err := writeFile("/etc/tabernetes/containerd.toml", containerdConfig, 0o644); err != nil {
 		return err

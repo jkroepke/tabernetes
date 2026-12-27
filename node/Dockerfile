@@ -34,7 +34,7 @@ RUN set -eux; \
       echo "${sum}  /tmp/${name}" | sha256sum -c -; \
     }; \
     # a directory for each layer of the image below
-    mkdir -p kubelet/usr/local/bin containerd/usr/local cni/opt/cni/bin crictl/usr/local/bin; \
+    mkdir -p kubelet/usr/local/bin containerd/usr/local cni/opt/cni/bin late/usr/local/bin; \
     url="https://dl.k8s.io/release/${KUBERNETES_VERSION}/bin/linux/${TARGETARCH}/kubelet"; \
     get "${url}" "${url}.sha256"; \
     mv /tmp/kubelet kubelet/usr/local/bin/; \
@@ -44,16 +44,16 @@ RUN set -eux; \
     tar -xzf "/tmp/${url##*/}" -C containerd/usr/local bin/containerd bin/containerd-shim-runc-v2; \
     url="https://github.com/opencontainers/runc/releases/download/${RUNC_VERSION}"; \
     get "${url}/runc.${TARGETARCH}" "${url}/runc.sha256sum"; \
-    mv "/tmp/runc.${TARGETARCH}" containerd/usr/local/bin/runc; \
+    mv "/tmp/runc.${TARGETARCH}" late/usr/local/bin/runc; \
     url="https://github.com/containernetworking/plugins/releases/download/${CNI_PLUGINS_VERSION}/cni-plugins-linux-${TARGETARCH}-${CNI_PLUGINS_VERSION}.tgz"; \
     get "${url}" "${url}.sha256"; \
     tar -xzf "/tmp/${url##*/}" -C cni/opt/cni/bin ./bridge ./host-local ./loopback ./portmap; \
     url="https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VERSION}/crictl-${CRICTL_VERSION}-linux-${TARGETARCH}.tar.gz"; \
     get "${url}" "${url}.sha256"; \
-    tar -xzf "/tmp/${url##*/}" -C crictl/usr/local/bin crictl; \
+    tar -xzf "/tmp/${url##*/}" -C late/usr/local/bin crictl; \
     rm -f /tmp/*.tar.gz /tmp/*.tgz; \
     # crictl and the CNI plugins ship with symbols: about 12 MB less compressed
-    strip crictl/usr/local/bin/crictl cni/opt/cni/bin/*; \
+    strip late/usr/local/bin/crictl cni/opt/cni/bin/*; \
     chmod +x */usr/local/bin/*; \
     # the pause image of this containerd, for the images stage
     containerd/usr/local/bin/containerd config default | sed -n "s/^ *sandbox = [\"']\(.*\)[\"']\$/\1/p" > /pause-image; \
@@ -113,7 +113,8 @@ FROM ${BASE_IMAGE}
 # ghcr.io links the package to the repository of this label
 LABEL org.opencontainers.image.source="https://github.com/jkroepke/tabernetes" \
       org.opencontainers.image.description="Tabernetes node: joins a Tabernetes cluster in a browser tab over WebRTC"
-RUN apk add --no-cache ca-certificates-bundle iproute2-minimal iptables iptables-legacy mount umount
+# crun starts the containers in a browser, and runc the ones in Docker (agent/main.go)
+RUN apk add --no-cache ca-certificates-bundle crun iproute2-minimal iptables iptables-legacy mount umount
 # several layers, because a browser unpacks them at the same time
 COPY --from=download /out/kubelet/ /
 COPY --from=download /out/containerd/ /
@@ -126,13 +127,13 @@ RUN ln -s tabernetes /usr/local/bin/tabernetes-runc
 COPY crictl.yaml /etc/crictl.yaml
 # The last layers, as many as the label says, in the order in which a node in a
 # browser needs them: for Services and DNS, for the pods of other nodes, and for
-# its user.
+# its user (crictl, and runc, which only a node in Docker uses).
 LABEL io.tabernetes.late-layers="5"
 COPY --from=images /late/kube-proxy/ /
 COPY --from=images /late/coredns/ /
 COPY --from=images /late/flannel-cni-plugin/ /
 COPY --from=images /late/flannel/ /
-COPY --from=download /out/crictl/ /
+COPY --from=download /out/late/ /
 # containerd needs a real file system for its overlayfs snapshots
 VOLUME ["/var/lib/containerd"]
 ENTRYPOINT ["/usr/local/bin/tabernetes"]

@@ -88,8 +88,10 @@ func TestLinkLate(t *testing.T) {
 			return err
 		}, root)
 	}
-	if to, err := os.Readlink(filepath.Join(root, "usr/local/bin/crictl")); err != nil || to != "/run/tabernetes/image/usr/local/bin/crictl" {
-		t.Error(to, err)
+	for _, program := range []string{"/usr/local/bin/crictl", "/usr/local/bin/runc"} {
+		if to, err := os.Readlink(root + program); err != nil || to != "/run/tabernetes/image"+program {
+			t.Error(to, err)
+		}
 	}
 	if len(page.mounts) != 2 || page.mounts[0] != "late" {
 		t.Error(page.mounts)

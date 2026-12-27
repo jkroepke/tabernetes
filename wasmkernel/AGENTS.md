@@ -1069,7 +1069,7 @@ Node.js: the same within the noise).
 
 ### A real node (2026-12-25)
 
-`join --here` runs the node image (Alpine, kubelet 1.38, containerd 2.4, runc 1.6, the CNI
+`join --here` runs the node image (Alpine, kubelet 1.38, containerd 2.4, crun 1.31, the CNI
 plugins, kube-proxy, flannel, CoreDNS, all unmodified) on a kernel with
 `arch/wasm/configs/node.config` on top of `pod.config`. `test/browser/node.cjs` checks it with a
 node in each of two tabs.
@@ -1105,10 +1105,10 @@ Ping between two nodes through VXLAN 2.3-2.5 ms, 8 MiB over HTTP in 0.39 s.
 program waited for another one, for a timer or for the download. Now:
 
 1. The VM starts before the image is complete. What the kubelet does not need for its start is in the last layers, 94
-   of 141 MB: the images of kube-proxy, CoreDNS and flannel, and `crictl`. The label `io.tabernetes.late-layers` says
+   of 141 MB: the images of kube-proxy, CoreDNS and flannel, `crictl` and `runc`. The label `io.tabernetes.late-layers` says
    how many these are. The image mirror of the agent asks the page for a blob that is not on its disk yet
    (`http://node-image.tabernetes`, `lateFile` in `vmworker.js`), and once all are there, the agent mounts them for
-   `crictl` (`linkLate` in `node/agent/vm.go`).
+   `crictl` and `runc` (`linkLate` in `node/agent/vm.go`).
 2. containerd and the kubelet start at once. The kubelet needs containerd, but not in the half second before it reads
    its configuration. So that file is a pipe, and the agent writes to it when the socket of containerd is there
    (`holdFile`). It pulls `pause` and the images of flannel then: the kubelet asks for the second one of flannel only
@@ -1163,6 +1163,23 @@ the event of containerd, the `subnet.env` of the agent, and its watch instead of
 | 50 Mbit/s and 30 ms (4 rounds), node Ready | | 21.3 / 13.8 s | 9.1 / 5.7 s |
 | nginx answers | | 38.3 / 24.2 s | 26.7 / 17.2 s |
 | CoreDNS Ready | | 40.9 / 25.8 s | 28.0 / 18.7 s |
+
+**crun starts the containers** (2026-12-27), as in CRI-O, and runc only on nodes in Docker. runc is a Go program of
+8 MB, and a container takes four starts of it (`create`, `init` in the container, `start`, `delete`). On the cloud
+machine, a start of such a program takes 13 ms before it does anything, one of crun 3 to 5 ms, and `run` of a small
+container went from 110 to 35 ms. 23 checks of what pods see gave the same with both (user, capabilities, seccomp, user namespaces,
+limits, OOM, resize, mounts, probes, hooks, exec, attach, `kubectl debug`), except:
+
+- the text of errors: `executable file 'nope' not found in $PATH: No such file or directory`, without `exec: "nope":`;
+- `/` comes after `/proc` and `/sys` in `/proc/self/mountinfo`, the masked files are read-only, and there is `/dev/core`.
+
+| M4, Chrome 159, medians, time / CPU of Chrome | runc | crun |
+| --- | --- | --- |
+| busybox pod on a warm node, until Ready (40 pods) | 647 / 566 ms | 526 / 445 ms |
+| `kubectl exec` (40) | 73 / 104 ms | 61 / 90 ms |
+| `join --here` until all pods of the node are Ready (6) | 4.0 / 13.1 s | 4.0 / 12.3 s |
+
+The node is not Ready sooner, and the first nginx pod does not answer sooner.
 
 **An idle node** (2026-12-27) with 4 CPUs takes ~200 ms of CPU per second on an M4: its programs look for changes all
 the time. On a cloud machine, in ms of guest time per second: kubelet 61, containerd 31, the agent 18, flanneld and

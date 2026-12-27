@@ -67,11 +67,12 @@ func runVM(ctx context.Context, tok offerToken) error {
 	return nil
 }
 
-// linkLate puts crictl in its place. It is for the user of the node only, so it
-// is in the last of the late layers, and the files of the root cannot change
-// anymore: the late layers are a mount of their own.
+// linkLate puts crictl and runc in their place. They are for the user of the
+// node only (crun starts the containers), so they are in the last of the late
+// layers, and the files of the root cannot change anymore: the late layers are a
+// mount of their own.
 func linkLate(ctx context.Context, page layerSource, mount func(number, dir string) error, root string) {
-	const crictl, dir = "usr/local/bin/crictl", "/run/tabernetes/image"
+	const dir = "/run/tabernetes/image"
 	for ; ctx.Err() == nil; time.Sleep(10 * time.Second) {
 		number, err := page.number(ctx, []string{"late"})
 		if err == nil {
@@ -80,8 +81,11 @@ func linkLate(ctx context.Context, page layerSource, mount func(number, dir stri
 		if err == nil {
 			err = mount(number, filepath.Join(root, dir))
 		}
-		if err == nil {
-			err = os.Symlink(filepath.Join(dir, crictl), filepath.Join(root, crictl))
+		for _, program := range []string{"crictl", "runc"} {
+			if err == nil || errors.Is(err, fs.ErrExist) {
+				file := filepath.Join("usr/local/bin", program)
+				err = os.Symlink(filepath.Join(dir, file), filepath.Join(root, file))
+			}
 		}
 		if err == nil || errors.Is(err, fs.ErrExist) {
 			return

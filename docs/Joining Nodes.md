@@ -52,14 +52,17 @@ every tab, and the tab drops the node.
 ## A node in the tab
 
 `join --here` needs no other machine: the same node image runs in a Linux VM
-in the tab. The kubelet, containerd, runc, kube-proxy and flannel are the
+in the tab. The kubelet, containerd, crun, kube-proxy and flannel are the
 unmodified `linux/arm64` programs. Only the kernel is ours (Linux compiled to
 WebAssembly, as for the [pods of a tab](Pods), with cgroups, overlayfs,
 VXLAN and netfilter in addition), and the programs run on an emulated CPU.
+[crun](https://github.com/containers/crun) starts the containers there, the
+default of CRI-O, and runc does on a node in Docker: on an emulated CPU, crun
+takes a third of the time. Some of its error messages read differently.
 
 It is there to look at how a real node works, and it is much slower than the
 kubelet of a tab: the node is Ready 1 to 5 seconds after `join --here`, plus the
-download of the first 47 MB of its image, and CoreDNS a few seconds later. It
+download of the first 45 MB of its image, and CoreDNS a few seconds later. It
 takes about 1.5 GB of memory, up to 4 GB. `unjoin <node>` or closing the tab
 ends it.
 

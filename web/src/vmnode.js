@@ -1,5 +1,5 @@
 // A real node in this tab (join --here): the node image of join, with the
-// unmodified kubelet, containerd, runc, kube-proxy and flannel, runs in a VM
+// unmodified kubelet, containerd, crun, kube-proxy and flannel, runs in a VM
 // like a pod (vm.js, vmworker.js), on a kernel that has what a node needs
 // (cgroups, bridge, VXLAN, netfilter, overlayfs).
 //
