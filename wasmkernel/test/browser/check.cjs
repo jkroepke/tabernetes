@@ -1837,6 +1837,16 @@ check("keys typed while a command runs", async () => {
   await tab.shows((t) => /sleep 5\n\^C\n.*\$$/.test(t));
 });
 
+check("a loop without a sleep: pods start meanwhile, Ctrl-C ends it", async () => {
+  await ok("kubectl create deployment loop --image=nginx --replicas=2");
+  await ok("until [ \"$(kubectl get deployment loop -o jsonpath='{.status.readyReplicas}')\" = 2 ]; do :; done", 20000);
+  await ok("kubectl delete deployment loop");
+  await tab.type("while :; do :; done\r");
+  await sleep(500);
+  await tab.type("\x03");
+  await ok("true", 10000);
+});
+
 check("a link to the page with commands", async () => {
   await tab.type("share 'echo a+b & echo c' 'echo d'\r");
   await tab.shows((t) => t.replaceAll("\n", "").includes("/#run=echo+a%2Bb+%26+echo+c&run=echo+d"));

@@ -430,7 +430,10 @@ request. Paths start at the root of the repository, or are names of files in `k8
   system). A command line runs statement by statement, because the end of a
   file would run the EXIT trap. `/dev/null`, `zero` and `urandom` are nodes of
   `web/src/fs.js`; a read of an endless one goes through the event loop now
-  and then, else Ctrl-C would never arrive. Commands in JavaScript
+  and then, else Ctrl-C would never arrive. A loop that never waits (`while :;
+  do :; done`, or `until` around a kubectl) did the same, and no container
+  started meanwhile: the interpreter gives JavaScript a turn before a statement
+  now, at most every 10 ms (`turn.go`, 2026-12-27). Commands in JavaScript
   (`history`, `join`) only exist in the terminal: `capture` and the npm
   package pass no functions, and calling one anyway ended the Go process with
   the whole cluster.
