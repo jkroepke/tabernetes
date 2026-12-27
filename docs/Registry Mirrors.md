@@ -165,7 +165,7 @@ createCluster(element, {
 });
 ```
 
-`data-registry` takes the same map as JSON, see [Embedding](Embedding). If the
+The attribute `data-registry` takes the same map as JSON, see [Embedding](Embedding). If the
 page has a Content Security Policy, its `connect-src` needs both hosts,
 without the login.
 

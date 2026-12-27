@@ -1,5 +1,5 @@
 // Uses the API like a page does: tsc checks index.d.ts with it (mise run lint).
-import { assetFiles, createCluster, type ClusterOptions, type ExecResult, type JoiningNode } from "./index.js";
+import { assetFiles, createCluster, runningCluster, type ClusterOptions, type ExecResult, type JoiningNode } from "./index.js";
 
 const options: ClusterOptions = {
   assets: new URL("/tabernetes/", location.href),
@@ -65,6 +65,9 @@ export async function load(ms: number): Promise<number> {
   return ((await cluster.usage()).controlPlane.cpu - before.controlPlane.cpu) / (ms / 1000);
 }
 
+const other: { readonly tabs: number } | null = await runningCluster({ assets: "/tabernetes/" });
+console.log(other?.tabs);
+createCluster(document.body, { links: true, onNodes: (nodes) => { for (const n of nodes) if (n.state === "connected" && !n.here) console.log(n.name); } });
 createCluster(document.body, { node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
 
 // @ts-expect-error: assets, not asset

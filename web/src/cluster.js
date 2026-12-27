@@ -14,6 +14,7 @@ import { instantiate, runGo } from "./wasm.js";
 import { unpackFrame } from "./zstd.js";
 import { serveTab } from "./bridge.js";
 import { sayAllGone } from "./relay.js";
+import { clusterLock } from "./running.js";
 
 const tabs = new Map(); // tab id -> MessagePort
 // The docker nodes from join: every tab connects to each of them over WebRTC
@@ -25,6 +26,10 @@ let feed = null; // the controller of the stream its chunks go to, while they ar
 let parts = null; // the rest of its code (coldparts.js)
 let state = "new"; // new, booting, ready, stopping, failed, exited
 let started = false; // the control plane runs, or it did
+// A page asks for this lock before it boots or joins (running.js).
+// down() gives it back: this control plane takes no more tabs.
+let down;
+void navigator.locks.request(clusterLock(self.location.href), { mode: "shared" }, () => new Promise((r) => { down = r; }));
 let failure = "";
 let forgotten = false; // forget ran: no reload may find this cluster
 let go = null; // the Go of wasm_exec.js that runs the control plane
@@ -188,6 +193,7 @@ function poweroff(id, reboot) {
     hibernation++; // a hibernation that runs now is void
     const wasReady = state === "ready";
     state = "stopping";
+    down?.();
     rejectReady(new Error("the control plane is going down"));
     const by = tabs.get(id)?.nodes[0] ?? "";
     broadcast({ type: "shutdown", reboot, by });
@@ -219,6 +225,7 @@ function end(how, why, extra = {}) {
   const dropped = started && state === "booting" && !resumed ? saved.drop() : Promise.resolve();
   state = how;
   failure = why;
+  down?.();
   // The tabs keep the last lines of the logs: "logs" cannot ask for them anymore.
   const last = logs.join("").split("\n").slice(-500).join("\n");
   broadcast(how === "failed" ? { type: "failed", error: why, logs: last } : { type: "exited", why, crash: crash.join(""), logs: last, ...extra });

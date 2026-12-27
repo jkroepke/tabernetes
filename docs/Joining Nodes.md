@@ -150,7 +150,7 @@ its tabs close and when the page reloads, and nothing is pasted back.
 
 Signaling goes through a relay that both sides reach with outgoing HTTPS: an
 [ntfy](https://ntfy.sh) server, `https://ntfy.sh` by default
-(`join --relay <URL>` or `data-relay` for another one).
+(`join --relay <URL>` or the option `relay` for another one).
 
 ```mermaid
 sequenceDiagram

@@ -65,14 +65,29 @@ function dockerRun({ image, info, port, token, keep, remote, advertise }) {
 // vm: the files of the VM of a node in this tab (join --here), with the kernel
 // for nodes; registry: the mirrors of the registries (mirrorOf in
 // wasmkernel/api/images.mjs), the node image comes through the one of its own.
-export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay = DEFAULT_RELAY, status, cluster, vm, registry }) {
+export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay = DEFAULT_RELAY, status, onNodes, cluster, vm, registry }) {
   const nodes = [];
   let pending = null;
   let seq = 0;
   // The paired nodes this tab dials (join --keep): name -> {p, delay, timer}.
   const paired = new Map();
 
+  // tell gives the page the nodes when one of them has changed (onNodes)
+  let told = "";
+  const tell = () => {
+    const list = nodes.map(({ info, pc, here: inTab }) => ({
+      name: info.name, here: !!inTab, keep: paired.has(info.name), state: !pc || pc.connectionState === "new" ? "waiting" : pc.connectionState,
+      // why the last try through the relay failed, or why the node in this tab ended
+      error: paired.get(info.name)?.error || pc?.error || "",
+    }));
+    const now = JSON.stringify(list);
+    if (now === told) return;
+    told = now;
+    onNodes?.(list);
+  };
+
   const render = () => {
+    tell();
     if (!status) return;
     if (!nodes.length) {
       // With a shared worker, every tab is a node already (tabs.js).
@@ -186,6 +201,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       paired.clear();
       for (const n of nodes) n.pc?.close();
       nodes.length = 0;
+      tell();
     });
     cluster.on("mesh", ({ name }) => meshConnect(name));
     cluster.rpc("meshNodes").then((names) => names.forEach(meshConnect), () => {});
@@ -266,8 +282,13 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     const attempt = async () => {
       if (paired.get(p.name) !== s || cluster?.ended) return;
       let ok = false;
-      try { ok = await dial(p); } catch (e) { console.debug(`tabernetes: ${p.name}:`, e.message); }
+      s.error = "";
+      try { ok = await dial(p); } catch (e) {
+        s.error = e.message;
+        console.debug(`tabernetes: ${p.name}:`, e.message);
+      }
       if (paired.get(p.name) !== s) return;
+      tell();
       if (ok) s.eager = false;
       s.delay = ok ? 5000 : Math.min(s.delay * 2, 60000);
       s.timer = setTimeout(attempt, ok ? 5000 : s.eager ? 2000 : s.delay);
@@ -444,6 +465,8 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     return { info, node };
   };
 
+  const pulledText = (m) => (m.present ? "The node image is in the browser already." : `Pulled the node image (${Math.round(m.size / 1e6)} MB) in ${Math.round(m.ms / 1000)} s.`);
+
   // joinHere is join --here: it shows the log of the agent until the
   // node runs, or Ctrl-C.
   const joinHere = async (cpus, { term, active }) => {
@@ -452,7 +475,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     const { info, node } = await here(show, {
       cpus,
       pulled(m) {
-        if (!quiet) term.writeln(m.present ? "The node image is in the browser already." : `Pulled the node image (${Math.round(m.size / 1e6)} MB) in ${Math.round(m.ms / 1000)} s.`);
+        if (!quiet) term.writeln(pulledText(m));
       },
     });
     term.writeln(`${info.name} starts in this tab: a Linux VM with containerd and the real kubelet.`);
@@ -550,7 +573,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     async join({ here: inTab = false, cpus, log = () => {}, keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {
       if (inTab) {
         if (keepIt || remote || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without keep, remote and advertise");
-        const { info, node } = await here(log, { cpus });
+        const { info, node } = await here(log, { cpus, pulled: (m) => log(`${pulledText(m)}\n`) });
         const ready = (async () => {
           while (!node.ready) {
             if (!alive(node)) throw new Error(`${info.name} ended: ${node.error || "it was removed"}`);

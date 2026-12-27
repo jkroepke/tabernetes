@@ -2,6 +2,7 @@
 // connectCluster returns null where the browser has no SharedWorker or no Web
 // Locks: the tab then runs the control plane itself.
 import { tabSession } from "./bridge.js";
+import { tabLock } from "./running.js";
 
 // After poweroff or reboot the next control plane runs in a shared worker
 // of a new name (cluster.js sends it). Firefox may hand a new connection to
@@ -21,7 +22,7 @@ const workerName = () => {
 export async function connectCluster(url, tries = 0) {
   if (typeof SharedWorker !== "function" || !navigator.locks?.request) return null;
   const id = crypto.randomUUID();
-  const lock = `tabernetes-tab-${id}`;
+  const lock = tabLock(id);
   // Held until the tab closes, or until it leaves this control plane
   // (close). The worker waits for it to learn that.
   let release;

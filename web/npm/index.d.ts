@@ -123,6 +123,16 @@ export interface ClusterOptions {
   relay?: string;
   /** The size of the binary in bytes, for the progress bar. The package knows its own. */
   size?: number;
+  /**
+   * Take the commands of a link to the page, `#run=kubectl+get+nodes`, as the command
+   * `share` makes them: the terminal puts them on the prompt, and nothing runs before the
+   * visitor presses Enter. They leave the address of the page. Default: false.
+   */
+  links?: boolean;
+  /** Gets `Cluster.nodes` each time that one of them has changed. */
+  onNodes?: (nodes: readonly JoinedNode[]) => void;
+  /** Gets `Cluster.busy` each time that it has changed: for a button that calls `type`. */
+  onBusy?: (busy: boolean) => void;
   /** More commands of the terminal, by name. */
   builtins?: Record<string, Builtin>;
 }
@@ -225,6 +235,25 @@ export interface LocalNode {
   readonly ready: Promise<void>;
 }
 
+/** A node that joined, or is about to: with `join` here, in the terminal, or in another tab. */
+export interface JoinedNode {
+  readonly name: string;
+  /** Whether it runs in this tab (`join --here`). */
+  readonly here: boolean;
+  /** Whether it is paired (`join --keep`): it comes back after a reload. */
+  readonly keep: boolean;
+  /**
+   * The connection of this tab to it. `waiting`: for the answer of the node. `connected`
+   * is not Ready yet: `ready` of `join` tells that, or `api.fetch`.
+   */
+  readonly state: "waiting" | "connecting" | "connected" | "disconnected" | "failed" | "closed";
+  /**
+   * Why the node in this tab ended, or why the last try to reach a paired node failed (this
+   * tab goes on trying): the relay does not take the message, or the node does not answer. Else empty.
+   */
+  readonly error: string;
+}
+
 /** A Docker node that `join` prepared. */
 export interface JoiningNode {
   /** The name of the node in the cluster. */
@@ -234,8 +263,7 @@ export interface JoiningNode {
   /**
    * Resolves once the node is Ready in the cluster. Rejects when its
    * connection fails, or when it is removed (`unjoin`, `reset`) before. It has no
-   * timeout: the user may never run the command. It asks kubectl, so it
-   * waits for a command line that runs in the terminal.
+   * timeout: the user may never run the command.
    */
   readonly ready: Promise<void>;
   /**
@@ -328,6 +356,8 @@ export interface Cluster {
    * option. Rejects when it cannot start. After `reset` it is the new one.
    */
   readonly node: Promise<LocalNode> | undefined;
+  /** The nodes of `join` that this tab knows, also paired ones of an earlier visit. */
+  readonly nodes: readonly JoinedNode[];
   /**
    * Starts a real node in this tab, like `join --here`: see the option `node`.
    * Rejects when the browser or the page cannot run one.
@@ -349,7 +379,12 @@ export interface Cluster {
    * SharedWorker (rejects without one).
    */
   reset(): Promise<void>;
-  /** Types a command line into the terminal and runs it, as if the user did. */
+  /** Whether the terminal has no prompt: it boots, or a command line runs in it. */
+  readonly busy: boolean;
+  /**
+   * Types a command line into the terminal and runs it, as if the user did. It replaces
+   * what is on the prompt. While a command line runs (`busy`), that one gets the keys.
+   */
   type(command: string): Promise<void>;
 }
 
@@ -358,3 +393,10 @@ export interface Cluster {
  * and puts its terminal into element. A page runs one cluster.
  */
 export declare function createCluster(element: HTMLElement, options?: ClusterOptions): Cluster;
+
+/**
+ * Tells before `createCluster` whether it will boot a cluster (`null`) or join the
+ * one that runs already: `tabs` is the number of tabs that are in it, 0 in the moment
+ * after the last one closed. It starts nothing. Pass the same options.
+ */
+export declare function runningCluster(options?: ClusterOptions): Promise<{ readonly tabs: number } | null>;

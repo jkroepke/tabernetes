@@ -192,3 +192,10 @@ the repository, or are names of files in `web/src`.
   it works while a command runs. With one pod and one node a call takes 3 to 15 ms (headless
   Chromium). The CPU time that the emulator spends for a machine outside of the guest, like the
   JIT, is not in it.
+- **The page of the blog uses the API of the package** (Joe, 2026-12-27): `tabernetes.js`
+  exports `createCluster`, and what the page had to read from the terminal, the status line
+  or a global became a call: `runningCluster` (`running.js`: a Web Lock of the shared worker,
+  because looking for a shared worker starts it), `links`, `onNodes`, `onBusy`, `type`,
+  `usage`. The `data-*` attributes stay until the blog has moved: Renovate bumps the
+  release there on its own. `ready` of `join` asks the kube-apiserver and not `kubectl`, which
+  waits for the command line of the terminal. Test: `wasmkernel/test/browser/embed.cjs`.

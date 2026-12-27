@@ -37,12 +37,13 @@ test("a machine that does not answer", async () => {
   assert.equal(await machine(vm(frame(4, "invalid request")), "old"), null);
 });
 
-test("the time in Go, once for a call in a call", () => {
-  const spin = (ms) => { const t = performance.now(); while (performance.now() - t < ms); };
-  const go = { depth: 0, _resume() { spin(10); if (!this.depth++) this._resume(); } };
+test("the time in Go, once for a call in a call", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const go = { depth: 0, _resume() { now += 10; if (!this.depth++) this._resume(); } };
   measure(go);
   const before = controlPlane().cpu;
   go._resume();
   const ms = (controlPlane().cpu - before) * 1000;
-  assert.ok(ms >= 20 && ms < 30, `${ms} ms`);
+  assert.equal(Math.round(ms), 20);
 });
