@@ -9,7 +9,7 @@
 // No Node.js API in here.
 import { WebtuxError, packError, unpackError } from "./errors.mjs";
 import { openStore } from "./layers.mjs";
-import { Loader, PARTS_MIN, partBlob, partsSupported, tellFirst } from "./parts.mjs";
+import { linkBusy, Loader, PARTS_MIN, partBlob, partsSupported, tellFirst } from "./parts.mjs";
 import { SHA256 } from "./sha256.mjs";
 
 const PLATFORM = { os: "linux", architecture: "arm64" };
@@ -186,12 +186,12 @@ class Pull {
     this.cache = cacheName && globalThis.caches ? caches.open(cacheName).catch(() => null) : Promise.resolve(null);
   }
 
-  get(path, headers, base) {
+  get(path, headers, base, signal) {
     const { url, headers: more, repository = this.ref.repository } = this.endpoint;
     // The HTTP cache of Chromium does one request after the other for the same URL, also when each
     // asks for another range: a part would wait for the answers to all before it.
     const cache = headers?.Range ? "no-store" : "default";
-    return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more }, cache });
+    return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more }, cache, signal });
   }
 
   tell(path, body, base) {
@@ -516,14 +516,19 @@ export class Images {
 export const openImages = (options = {}) => new Images(options);
 
 function loadParts(store, p, digests, diffIDs) {
-  const loader = new Loader(store, (kind, path, range) =>
-    p.get(`${kind}/${path}`, range && { Range: range }, kind === "index" ? p.endpoint.parts : undefined));
-  return Promise.all(digests.map((d, i) => loader.load(d, diffIDs.then((ids) => ids[i]))));
+  const loader = new Loader(store, (kind, path, range, signal) =>
+    p.get(`${kind}/${path}`, range && { Range: range }, kind === "index" ? p.endpoint.parts : undefined, signal));
+  const layers = digests.map((d, i) => loader.load(d, diffIDs.then((ids) => ids[i])));
+  void Promise.allSettled(layers).then(() => loader.close());
+  return Promise.all(layers);
 }
 
 // unpackLayer fetches a layer, checks its digest and unpacks it into the
 // image store.
-const unpackLayer = (store, p, l) => unpack(store, l, p.layer(l.digest, l.size));
+async function unpackLayer(store, p, l) {
+  const done = p.endpoint.parts && l.size >= PARTS_MIN ? linkBusy(store) : () => {};
+  try { await unpack(store, l, p.layer(l.digest, l.size)); } finally { done(); }
+}
 const unpackFile = (store, l, file) => unpack(store, l, checked(l.digest, file.size, async () => file.stream()));
 async function unpack(store, l, { fetch, verify }) {
   try {

@@ -295,6 +295,14 @@ New numbers and dead ends go there, not into this file: agents load it in every 
     one request after the other for the same URL, whatever range each has.
   - Without a list and with answers that take over 60 ms to begin, the background
     goes on while a reader waits, behind the parts that were asked for last.
+  - All pods share the link, also those of other tabs (2026-12-27). A loader whose
+    program waits says so on a BroadcastChannel, and the others stop their background
+    (`#yield` in `parts.mjs`). A request of the background that is larger than what
+    comes in one round trip ends then, and the rest of it comes later. Before, a pod
+    waited for the rest of the image of the one before. HTTPD right behind nginx,
+    M4, 6 rounds, medians: 2994 -> 1650 ms with 50 Mbit/s and 30 ms, 2134 -> 1374
+    ms with 200 Mbit/s and 100 ms, on a real node 5.9 -> 3.1 s. The price: both
+    images are whole later, 2 % on the first link and 10 % on the second.
   - A `registry:3` answers a range request with the whole layer (200) while the
     layer is not in its cache, and keeps it only if somebody reads it to the
     end: then the loader does that.

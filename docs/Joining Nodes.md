@@ -58,7 +58,7 @@ WebAssembly, as for the [pods of a tab](Pods), with cgroups, overlayfs,
 VXLAN and netfilter in addition), and the programs run on an emulated CPU.
 
 It is there to look at how a real node works, and it is much slower than the
-kubelet of a tab: the node is Ready about 20 seconds after the image is there,
+kubelet of a tab: the node is Ready 8 to 20 seconds after the image is there,
 and CoreDNS a few seconds later. It takes about 1.5 GB of memory, up to 4 GB.
 `unjoin <node>` or closing the tab ends it.
 
