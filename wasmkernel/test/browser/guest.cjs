@@ -187,8 +187,8 @@ EOF`);
       const other = await openGuest(old, say);
       try {
         await other.press();
-        await sleep(5000);
-        must(!/is the node/.test(await other.text()), "a second guest joined with it");
+        await other.shows(/may be used already/, 9000);
+        await other.shows(/is not in the cluster/, 25000);
       } finally { await other.close(); }
       must(/browser-1/.test((await tab.sh("kubectl get nodes")).out), "the first guest is gone");
     });
