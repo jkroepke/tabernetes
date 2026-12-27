@@ -106,6 +106,9 @@ func (srv *Server) rangeLocked(r *pb.RangeRequest) (*pb.RangeResponse, error) {
 func (srv *Server) Range(ctx context.Context, r *pb.RangeRequest) (*pb.RangeResponse, error) {
 	srv.s.mu.Lock()
 	defer srv.s.mu.Unlock()
+	if len(r.RangeEnd) == 0 {
+		srv.s.tellCaches(r.Key)
+	}
 	return srv.rangeLocked(r)
 }
 
@@ -401,6 +404,14 @@ type watcher struct {
 	progress bool
 	noPut    bool
 	noDelete bool
+
+	// For tellCaches, guarded by the lock of the store: the revision that the
+	// client has heard of (the one of the last event or notification, it does
+	// not look at the header of events), whether it needs the current one now,
+	// and what wakes the stream.
+	told int64
+	tell bool
+	poke func()
 }
 
 func (srv *Server) Watch(stream grpc.BidiStreamingServer[pb.WatchRequest, pb.WatchResponse]) error {
@@ -412,6 +423,7 @@ func (srv *Server) Watch(stream grpc.BidiStreamingServer[pb.WatchRequest, pb.Wat
 		pending         []*pb.WatchResponse // control responses (created/canceled)
 		progressPending bool
 		nextID          int64
+		ended           bool
 		kick            = make(chan struct{}, 1)
 	)
 	poke := func() {
@@ -420,6 +432,16 @@ func (srv *Server) Watch(stream grpc.BidiStreamingServer[pb.WatchRequest, pb.Wat
 		default:
 		}
 	}
+	defer func() {
+		mu.Lock()
+		ended = true
+		s.mu.Lock()
+		for _, w := range watchers {
+			s.dropCache(w)
+		}
+		s.mu.Unlock()
+		mu.Unlock()
+	}()
 	recvErr := make(chan error, 1)
 	go func() {
 		for {
@@ -429,6 +451,10 @@ func (srv *Server) Watch(stream grpc.BidiStreamingServer[pb.WatchRequest, pb.Wat
 				return
 			}
 			mu.Lock()
+			if ended {
+				mu.Unlock()
+				return
+			}
 			switch r := req.RequestUnion.(type) {
 			case *pb.WatchRequest_CreateRequest:
 				c := r.CreateRequest
@@ -460,10 +486,19 @@ func (srv *Server) Watch(stream grpc.BidiStreamingServer[pb.WatchRequest, pb.Wat
 					}
 				}
 				watchers[id] = w
+				if w.progress {
+					w.poke = poke
+					s.mu.Lock()
+					s.addCache(w)
+					s.mu.Unlock()
+				}
 			case *pb.WatchRequest_CancelRequest:
 				id := r.CancelRequest.WatchId
-				if _, ok := watchers[id]; ok {
+				if w, ok := watchers[id]; ok {
 					delete(watchers, id)
+					s.mu.Lock()
+					s.dropCache(w)
+					s.mu.Unlock()
 					pending = append(pending, &pb.WatchResponse{Header: srv.header(), WatchId: id, Canceled: true})
 				}
 			case *pb.WatchRequest_ProgressRequest:
@@ -478,8 +513,8 @@ func (srv *Server) Watch(stream grpc.BidiStreamingServer[pb.WatchRequest, pb.Wat
 	// happened for this long. etcd waits 10 minutes by default
 	// (--experimental-watch-progress-notify-interval); the shim used 5 s,
 	// which woke every watch stream of kube-apiserver 12 times a minute in
-	// an idle cluster. kube-apiserver asks for progress itself when it
-	// needs it (ProgressRequest, answered at once below).
+	// an idle cluster. kube-apiserver gets one when it needs it (tellCaches),
+	// and can ask for one (ProgressRequest, answered at once below).
 	ticker := time.NewTicker(progressNotifyInterval)
 	defer ticker.Stop()
 	periodic := false
@@ -494,6 +529,7 @@ func (srv *Server) Watch(stream grpc.BidiStreamingServer[pb.WatchRequest, pb.Wat
 		for _, w := range watchers {
 			if w.next <= s.compactRev {
 				compactedWatchers = append(compactedWatchers, w.id)
+				s.dropCache(w)
 				out = append(out, &pb.WatchResponse{Header: srv.header(), WatchId: w.id, Canceled: true, CompactRevision: s.compactRev, CancelReason: rpctypes.ErrCompacted.Error()})
 				continue
 			}
@@ -514,9 +550,14 @@ func (srv *Server) Watch(stream grpc.BidiStreamingServer[pb.WatchRequest, pb.Wat
 			w.next = rev + 1
 			if len(evs) > 0 {
 				out = append(out, &pb.WatchResponse{Header: srv.header(), WatchId: w.id, Events: evs})
-			} else if periodic && w.progress {
-				out = append(out, &pb.WatchResponse{Header: srv.header(), WatchId: w.id})
+				w.told = evs[len(evs)-1].Kv.ModRevision
 			}
+			// without events, it is a progress notification
+			if w.tell && w.told < rev || periodic && w.progress && len(evs) == 0 {
+				out = append(out, &pb.WatchResponse{Header: srv.header(), WatchId: w.id})
+				w.told = rev
+			}
+			w.tell = false
 		}
 		s.mu.Unlock()
 		for _, id := range compactedWatchers {

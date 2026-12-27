@@ -65,6 +65,100 @@ func TestWatch(t *testing.T) {
 	t.Logf("txn ok=%v err=%v", tx.Succeeded, err)
 }
 
+// kube-apiserver asks for the revision with a Get of the prefix of a resource
+// and waits until its watch cache has seen it: the cache has to hear of it
+// without asking.
+func TestTellCaches(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newStore()
+	go newServer(l, s).Serve(l)
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{l.Addr().String()}, DialTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	watchCtx, stop := context.WithCancel(ctx)
+	cache := c.Watch(watchCtx, "/registry/pods/", clientv3.WithPrefix(), clientv3.WithProgressNotify(), clientv3.WithCreatedNotify())
+	other := c.Watch(watchCtx, "/registry/pods/", clientv3.WithPrefix(), clientv3.WithCreatedNotify())
+	for _, w := range []clientv3.WatchChan{cache, other} {
+		if r := <-w; !r.Created {
+			t.Fatalf("got %+v", r)
+		}
+	}
+	silent := func(w clientv3.WatchChan) {
+		t.Helper()
+		select {
+		case r := <-w:
+			t.Fatalf("got %+v", r)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	for range 3 {
+		if _, err := c.Put(ctx, "/registry/events/x", "1"); err != nil {
+			t.Fatal(err)
+		}
+		silent(cache)
+		r, err := c.Get(ctx, "/registry/pods")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := <-cache; !got.IsProgressNotify() || got.Header.Revision != r.Header.Revision {
+			t.Fatalf("got %+v, want a notification for revision %d", got, r.Header.Revision)
+		}
+		// the cache knows the revision now
+		if _, err := c.Get(ctx, "/registry/pods"); err != nil {
+			t.Fatal(err)
+		}
+		silent(cache)
+	}
+	// an event tells the revision, too
+	p, err := c.Put(ctx, "/registry/pods/default/a", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := <-cache; len(got.Events) != 1 || got.Header.Revision != p.Header.Revision {
+		t.Fatalf("got %+v", got)
+	}
+	if _, err := c.Get(ctx, "/registry/pods"); err != nil {
+		t.Fatal(err)
+	}
+	silent(cache)
+	// but not the one of another write right after it
+	s.mu.Lock()
+	for _, key := range []string{"/registry/pods/default/a", "/registry/events/x"} {
+		s.rev++
+		s.put(s.rev, []byte(key), []byte("2"), 0)
+	}
+	rev := s.rev
+	s.wake()
+	s.mu.Unlock()
+	if got := <-cache; len(got.Events) != 1 || got.Events[0].Kv.ModRevision != rev-1 {
+		t.Fatalf("got %+v", got)
+	}
+	if _, err := c.Get(ctx, "/registry/pods"); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-cache; !got.IsProgressNotify() || got.Header.Revision != rev {
+		t.Fatalf("got %+v, want a notification for revision %d", got, rev)
+	}
+	for range 2 {
+		if got := <-other; len(got.Events) != 1 {
+			t.Fatalf("got %+v", got)
+		}
+	}
+	silent(other)
+	stop()
+	for range cache {
+	}
+	if _, err := c.Get(ctx, "/registry/pods"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A txn is all or nothing: one that fails writes nothing, also when it
 // fails after a put.
 func TestTxnAtomic(t *testing.T) {
