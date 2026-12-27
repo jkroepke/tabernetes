@@ -56,6 +56,10 @@ in the tab. The kubelet, containerd, crun, kube-proxy and flannel are the
 unmodified `linux/arm64` programs. Only the kernel is ours (Linux compiled to
 WebAssembly, as for the [pods of a tab](Pods), with cgroups, overlayfs,
 VXLAN and netfilter in addition), and the programs run on an emulated CPU.
+We call this engine `ntab`, node in a tab, as the one for the pods of a tab is
+[`ctab`](Pods): `ctab` gives each pod a small VM, `ntab` boots one larger VM
+for the whole node. It is only a name: `kubectl get nodes -o wide` shows
+containerd as the runtime of such a node, because that runs its pods.
 [crun](https://github.com/containers/crun) starts the containers there, the
 default of CRI-O, and runc does on a node in Docker: on an emulated CPU, crun
 takes a third of the time. Some of its error messages read differently.
