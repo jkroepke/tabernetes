@@ -65,8 +65,8 @@ same pull request.
   `run` does the rest (the end of the budget, a page that is not in the TLB, one instruction
   by its handler, a single step). Faults are precise: nothing is written before the last
   check of an instruction, and in `hot` a check that fails just returns 0.
-- **JIT** (`src/jit.rs`): once the interpreter ran 600000 instructions of a page (260000 on an
-  Arm host; twice as many after every compile; counted by samples: every 1024 instructions the
+- **JIT** (`src/jit.rs`): once the interpreter ran so many instructions of a page that a module is worth
+  [its price](#the-price-of-a-module-2026-12-27) (counted by samples: every 1024 instructions, 512 on an Arm host, the
   page that runs gets them all) the page becomes one Wasm module with one function `f(regs, pc, budget, depth)`: a
   `br_table` over its blocks, then the blocks in the order of the page. The number of the
   block that an instruction starts comes out of a map in memory, a byte per instruction
@@ -77,8 +77,8 @@ same pull request.
   what clears the cells (`new_gen` after 65535 states of the cells) must stop before them.
   It did not at first, and a program that changed FPCR 16000 times jumped to wrong blocks
   (the test `gens` of `prog.c`). Only blocks that start at an instruction the interpreter entered, or that a
-  direct branch from one reaches, are compiled. After half of the instructions the page forgets
-  what ran in it, so the module has what ran in the second half: code that ran once (the
+  direct branch from one reaches, are compiled. At a quarter of the price the page forgets
+  what ran in it, so the module has what still runs after that: code that ran once (the
   start of a program) is not in it. A conditional branch does not end a block: its taken
   side is an `if` in the block, so a block has one entry and many exits. A register is
   read from memory at its first use in a block and written through, so nothing is loaded
@@ -108,8 +108,8 @@ same pull request.
   so that a module goes on there). Jumps back check the budget.
 - **Small functions in the place of their call**: a BL or BLR whose target is at most 8
   instructions without a jump and a `RET x30` (the resolver of a TLS descriptor, a
-  getter) is compiled as these instructions; `a64_jit_config(4, n)` sets the 8, 0 turns it
-  off. The target of a BL is read through the TLB of code when the page is compiled; for a
+  getter) is compiled as these instructions; `a64_jit_config(4, n)` takes shorter ones only,
+  0 turns it off. The target of a BL is read through the TLB of code when the page is compiled; for a
   BLR the interpreter notes where each call went the last time (`jit::CALLS`). Code of
   another page is behind a cell of its own, which holds the address xor `XGEN` xor a
   number made of the instructions: `inline_helper` compares the instructions at the
@@ -1675,8 +1675,8 @@ medians of 8 visits, 6 of Java and PostgreSQL). The cloud machine only counted.
   | 600000 | 61 / 64 ms, 2.10 s | 270 ms, 2.35 s | 1265 ms, 4.26 s | 1059 ms, 4.54 s | 2616 ms, 6.29 s |
   | 1000000 | 61 / 58 ms, 2.06 s | 271 ms, 2.32 s | 1328 ms, 4.23 s | | |
 
-  So the limit is 260000 on an Arm host and 600000 elsewhere (`threshold` in `src/jit.rs`, which
-  knows the host by the sign of its NaN). A fit over these runs with the instructions and
+  So the limit was 260000 on an Arm host and 600000 elsewhere (`arm_host` in `src/jit.rs`
+  knows the host by the sign of its NaN), until [the price of a module](#the-price-of-a-module-2026-12-27). A fit over these runs with the instructions and
   modules that Node.js counted (nginx, Node.js and Python, at most 11 ms off): a module costs
   the thread of the pod 1.7 ms on JOK-PC and 0.5 ms on the M4, and an interpreted instruction
   2.1 and 1.7 ns more than a compiled one, so a module pays after 800000 and 270000 more
@@ -1755,8 +1755,9 @@ Base -> with it, first pods, JOK-PC:
   limits of 30000 / 10000 / 3000 / 1000 jumps), with other limits 794 -> 801-858 ms. With the
   new interpreter and only the hot blocks of a page in its module: 556 -> 613-659 ms.
 - 4 and 16 pages in one module: Node.js 834 -> 844 / 863 ms (CPU 3.82 -> 3.68 / 3.52 s).
-- The Module of a page made on another thread: the way there and back takes 0.44 ms, making it
-  on the thread of the pod 0.37 ms.
+- The Module of a page made on another thread, while the pod waits for it: the way there and back takes 0.44
+  ms, making it on the thread of the pod 0.37 ms. A pod that goes on meanwhile gains:
+  ["Another thread compiles"](#another-thread-compiles-2026-12-27).
 - Other rules for the limit of a page (time windows, the size of the code, a second compile
   sooner): Python 3196 -> 3647 ms, 2828 -> 2876-3106 ms.
 - Branch hints in the modules: Node.js 782 -> 789 ms, nginx 193 -> 195 ms.
@@ -1960,6 +1961,10 @@ module: a pod does not pay for it.
   the new second half beside the old first one, never the other way round. Pairs of 8 bytes are one access.
 - **What the JIT leaves out**: `a64_code_changed` of another CPU ends a slice late, by up to 16384
   instructions. The CPU that changed the code waits for that.
+- **Each CPU compiles its pages itself**, not [another thread](#another-thread-compiles-2026-12-27): on a node, half of
+  the instructions are interpreted, but in pages that never get hot. Its start did not get faster with that thread, nor
+  with a threshold of 300000 or 150000 instead of 600000 (cloud, 889 -> 836 -> 725 of 1900 million instructions
+  interpreted).
 - **Tried and dropped: all CPUs count together when a page is worth its compile** (2026-12-27). Each CPU counts for
   itself, so with four of them a page can be interpreted four times as long. With one count per page, 1 to 36 % less was
   interpreted and 4 to 76 % more modules were made, and nothing got faster: wall time and CPU of a Python pool 3.94 /
@@ -1989,6 +1994,119 @@ every module at the start of a page, so on Apple computers all of them share a f
 cache. 256 to 504 empty functions in front of the one of a module move its optimized code to another place. That
 made everything slower: nginx 83 -> 91 ms, Python 1198 -> 1237, Node.js 292 -> 302, PostgreSQL 2407 -> 2486, Java
 1044 -> 1110 ms.
+
+## Another thread compiles (2026-12-27)
+
+A module costs the thread of the pod 0.5 ms on an M4 and more on x86: V8 checks it, and compiles its function at the
+first call. A start of Java makes 400 of them, and the program stood still meanwhile. In a tab, a worker does both now
+for all of its pods, and the program goes on in the interpreter until the module is there (`src/ahead.rs`,
+`../host/ahead.mjs`). That costs the pod some 20 us per module.
+
+```mermaid
+sequenceDiagram
+  participant P as Thread of the pod
+  participant C as Thread that compiles
+  Note over P: a page is hot
+  P->>P: jit::look reads it into a Source
+  P->>C: ahead(): 8 to 14 KiB
+  Note over P: goes on in the interpreter
+  C->>C: jit::build makes the module
+  C->>C: V8 compiles it, it runs once
+  C->>P: what jit::build says of it, the WebAssembly.Module
+  P->>P: ready(), jit::put, jit::entries
+```
+
+- **The compiler is the same on both threads.** `jit::build` reads the `Source` and nothing else that changes while
+  programs run. The other thread has an instance of this module too, with a memory of its own, and calls only
+  `a64_source` and `a64_compile` of it. So the thread of the pod can compile a page itself at any time (`jit::compile`),
+  and does when 8 pages are on their way, when an answer takes more than 10 ms, and when the other thread is gone.
+- **It knows nothing of a pod but what comes with a page**, so one is enough for all pods of a tab: an instance takes 7
+  to 8 MiB of the browser.
+- **An answer may be too late**: the code of the page changed, or its slot has another page. `WAITS` has the number of
+  the question that a slot waits for, and `forget` drops it.
+- **The module runs once over there**, from an instruction that is no entry, so it does nothing. V8 compiles a function at
+  its first call, and all threads of a tab share the code of a module.
+- **A message arrives only in the event loop**, which a busy program does not reach for up to a time slice. So `ready`
+  says when an answer is due (from the mean time of the last ones), and the CPU gives its thread away for a
+  turn of the loop (`turn`, with JSPI): 1 to 3 us on the M4, and 2 or 3 of them per module. Without it, the gain
+  is about half (the column "no turns" below).
+- **The maps of the blocks** (`BLOCK_MAPS`) are of the pod. The hashes of its maps come with a page, the other thread
+  picks the place by them, and `claim` looks whether it is still free. If not, the page is compiled again.
+- **Settings do not reach the other thread**: measure the ones of `a64_jit_config` from 3 on with `&compiler=0` in the
+  bench page (`../test/browser/index.html`).
+
+First pods, Chrome on the M4, medians of 8 to 10 rounds, a prototype with one such thread per pod. `today` in ms, then
+the change of the time, and in brackets the change of the CPU time of all processes:
+
+| | today | 260000, no turns | 260000 | 130000 | 65000 | 130000 without the thread |
+| --- | --- | --- | --- | --- | --- | --- |
+| nginx, first pod | 65 | -6 % | -5 % | -12 % (+3 %) | -11 % (+6 %) | +1 % (+2 %) |
+| nginx, second pod | 63 | -7 % | -12 % | -17 % | -14 % | -1 % |
+| Node.js | 269 | -4 % (0 %) | -7 % (-1 %) | -10 % (+6 %) | -13 % (+14 %) | +3 % (+5 %) |
+| Python | 1181 | -6 % (+2 %) | -8 % (0 %) | -10 % (+6 %) | -11 % (+12 %) | -1 % (+4 %) |
+| Java | 1030 | -8 % (+2 %) | -14 % (-2 %) | -20 % (-3 %) | -23 % (+8 %) | 0 % (+5 %) |
+| PostgreSQL, first start | 2391 | -3 % (+2 %) | -4 % (+2 %) | -10 % (+5 %) | -12 % (+11 %) | -4 % (+2 %) |
+
+The real page is [below](#the-price-of-a-module-2026-12-27): there, fewer instructions before a compile cost much more CPU time
+than here.
+
+Tests: `test/ahead.test.mjs`. `AHEAD=<n>` runs every test here with a second instance that compiles, and the CPU gets a
+module when it asks for the nth time. The tests of `../test` take `AHEAD=1`.
+
+A pitfall: a table that `build` reads has to be there on the other thread too (`a64_source`). Without the one of the
+immediates (`sys::init`), every module lacked those instructions: all tests passed, and long programs took up to twice as
+long. The test compares the bytes of the modules of both now.
+
+## The price of a module (2026-12-27)
+
+A module pays when the program saves more time with it than it costs. For the thread of the pod it costs next to nothing
+since another thread compiles it, but V8 takes CPU time for each KB of it (TurboFan compiles nearly all of them again, on
+other threads), and an instruction of the program is some 56 bytes of Wasm. So a page of code is compiled after a number of
+interpreted instructions that grows with what its module will have (`worth` in `src/interp.rs`, `price` in `src/jit.rs`):
+
+| interpreted instructions | Arm host | others |
+| --- | --- | --- |
+| for a module | 32768 | 104000 |
+| more for each instruction that it will have | 560 | 960 |
+
+- **A module has only what still runs.** A start runs much code once. At a quarter of the price the page forgets what ran in
+  it and counts from zero. What runs from then on is for the module, and says how large it will be.
+- **Each module that a page had doubles the price of the next one.** What a module lacks goes on in the interpreter, and once
+  that is worth it, the page gets a new module with all that ran. Some instructions run only in the interpreter: without this
+  rule they would have their page compiled for good.
+
+Before, the number was the same for every page (260000 and 600000, "fixed" below). The real page with Chrome (`old` has no
+other thread and the fixed number), medians, time / CPU time of all processes of the browser in ms. The M4 did 8 rounds in
+turns, a Ryzen 9 5900X with Windows 10 rounds; do not compare the two, the page of the second one ran at half its speed:
+
+| | M4, `old` | fixed | price | Ryzen, `old` | fixed | price |
+| --- | --- | --- | --- | --- | --- | --- |
+| nginx, first pod | 327 / 957 | 326 / 963 | 323 / 944 | 657 / 1943 | 649 / 1981 | 655 / 1998 |
+| nginx, second pod | 155 / 315 | 155 / 329 | 154 / 333 | 267 / 483 | 275 / 502 | 272 / 503 |
+| Python | 2079 / 3028 | 1992 / 3071 | 2022 / 3054 | 5151 / 7859 | 5069 / 7990 | 5041 / 7992 |
+| Node.js | 394 / 612 | 375 / 620 | 372 / 601 | 629 / 967 | 619 / 987 | 620 / 1022 |
+| Java | 1161 / 2066 | 1034 / 2083 | 1026 / 1983 | 2108 / 3301 | 1987 / 3390 | 2015 / 3409 |
+| PostgreSQL, first start | 2404 / 4401 | 2305 / 4416 | 2265 / 4364 | 5553 / 10379 | 5496 / 10572 | 5334 / 10385 |
+| four Python pods at once | 2644 / 11767 | 2572 / 12261 | 2560 / 11705 | 6404 / 26175 | 6560 / 27177 | 6432 / 26251 |
+| all of them, against `old` | | -4.4 / +2.3 % | -4.5 / -1.2 % | | -1.4 / +3.0 % | -2.9 / +2.4 % |
+
+On the M4 that is less time in all 8 rounds and less CPU time in 7 of them. On the Ryzen it is less time in 7 of 10 rounds, and the
+CPU time is noise (less in 4 of 10). The browser takes 2 to 3 % more memory on the M4 (1099 -> 1136 MiB).
+
+What else the two numbers could be. A lower second one buys time with CPU time: with 400 instead of 560, all pods on the M4
+took 1.5 % less time and 2 % more CPU time (Node.js +12 %). Scans of 20 pairs in the bench page, five programs, 5 or 6 rounds:
+no pair was better than its neighbours in both. The rule is no gain by itself there (the fixed number: -337 ms of 4984 and -337 of 20435
+ms of CPU time, the pairs around the chosen one -337 to -470 and -408 to -42 ms). It shows in the real page, where four pods share the thread.
+
+Tried and dropped:
+
+- **Half of the fixed number on the M4** (130000), because a module costs the program so little now. In the bench page, that was 10 to
+  20 % less time for 3 to 7 % more CPU time. The real page, against no other thread, 8 rounds: Python -5 % time and +9 % CPU
+  time, Node.js -6 and +30 %, Java -13 and +18 %, PostgreSQL -9 and +5 %, four Python pods at once -2 and +12 %.
+- **A module with only what ran in the last 8192 instructions of the page.** The first modules got smaller, but 105 instead of 37
+  pages of Python were compiled a second time.
+- **Several modules per page**: when more of a page gets hot, only the new part is compiled. A loop with code in both goes from
+  one to the other all the time: a long loop in Python took 13 % longer (Node.js, cloud machine).
 
 ## Numbers
 

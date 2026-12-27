@@ -6,6 +6,7 @@
 // comes as {event, ...}. Bytes do not go this way: they have ports (channel.mjs).
 //
 // No Node.js API in here.
+import { compileFor } from "../host/ahead.mjs";
 import { openConnection, serveConnection, serveProcess } from "./channel.mjs";
 import { packError, WebtuxError } from "./errors.mjs";
 import { openImages, unpackLayerFor } from "./images.mjs";
@@ -94,16 +95,20 @@ export function serve(options = {}) {
   };
 
   const ops = {
-    async boot({ modules, memory, warm }) {
+    async boot({ modules, memory, warm, compilers }) {
+      const spawnCompiler = () => {
+        const port = compilers.pop();
+        return port && Object.assign(port, { terminate: () => port.close() });
+      };
       machine = new Machine({
-        modules, memory,
+        modules, memory, spawnCompiler,
         onConsole: (bytes) => post({ event: "log", bytes }),
         onFail: (message) => post({ event: "failed", message }),
       });
       machine.closed.then(() => {}, () => {});
       await machine.boot();
       // after the boot of the machine: it is the one that somebody waits for
-      if (warm) warming = exercise(modules, memory);
+      if (warm) warming = exercise(modules, memory, spawnCompiler);
     },
     async configure({ hostname, files, storage, sharePID, sysctls, volumes, network: n }) {
       const vols = {};
@@ -172,6 +177,10 @@ export function serve(options = {}) {
     }
     if (m.unpack) {
       m.unpack.onmessage = ({ data }) => unpackLayerFor(m.unpack, data, { ...options.images, directory: m.directory });
+      return;
+    }
+    if (m.compile) {
+      compileFor(m.compile);
       return;
     }
     if (m.unpackerFailed) {

@@ -13,6 +13,7 @@
 //! CPU that was compiling or taking a module meanwhile sees that it has an old one.
 
 use crate::hot;
+use crate::jit::Made;
 use crate::layout::*;
 use crate::pages::{self, PAGE_FP, PAGE_JIT, PAGE_SEEN, SLOTS};
 use crate::smp::{self, me, MAX_CPUS};
@@ -131,7 +132,12 @@ unsafe fn find(page: u32) -> Option<&'static mut Rec> {
 pub unsafe fn block_map(m: &[u8; 1024], h: u32) -> Option<usize> {
     let _held = Lock::new();
     for pass in 0..2 {
-        if let Some(s) = crate::jit::map_place(MAP_KEY, MAPS, BLOCK_MAPS, m, h) {
+        let at = |s: usize| (BLOCK_MAPS as usize + s * 1024) as *mut [u8; 1024];
+        if let Some(s) = crate::jit::map_place(MAP_KEY, MAPS, h, |s| *at(s) == *m) {
+            if *MAP_KEY.add(s) == 0 {
+                *MAP_KEY.add(s) = h;
+                *at(s) = *m;
+            }
             me().map = s as u32 + 1;
             return Some(s);
         }
@@ -185,8 +191,7 @@ unsafe fn room(len: u32) -> u32 {
 
 /// This CPU made a module of the page of the slot, whose code was as it is now when `changes_of`
 /// said `seen`: it is here for the others now.
-pub unsafe fn publish(slot: usize, seen: u32, start: u32, len: u32, map: Option<usize>, fp: u32, starts: &[u32; 32], ran: &[u32; 32]) {
-    let map = map.map_or(0, |m| m as u32 + 1);
+pub unsafe fn publish(slot: usize, seen: u32, &Made { start, len, fp, map, starts, .. }: &Made, ran: &[u32; 32]) {
     let page = (*pages::meta(slot)).key - 1;
     let _held = Lock::new();
     *map_of(SMP_AREA, slot) = map as u16;
@@ -205,7 +210,7 @@ pub unsafe fn publish(slot: usize, seen: u32, start: u32, len: u32, map: Option<
     });
     (*CTL).version += 1;
     *have(slot) = (*CTL).version;
-    (r.version, r.at, r.len, r.map, r.fp, r.starts, r.ran) = ((*CTL).version, at, len, map, fp, *starts, *ran);
+    (r.version, r.at, r.len, r.map, r.fp, r.starts, r.ran) = ((*CTL).version, at, len, map, fp, starts, *ran);
     r.key.store(page + 1, SeqCst);
     // `changed` counts first and looks for the page then
     if changes_of(page) != seen {
@@ -246,7 +251,7 @@ pub unsafe fn take(slot: usize) -> bool {
     know(slot, &ran);
     crate::jit::entries(slot, &starts, fp);
     (*pm).hot = 0;
-    (*pm).limit = (*pm).limit.max(crate::jit::threshold().saturating_mul(2));
+    (*pm).limit = crate::jit::first();
     // A change since then: the CPU that made it looks which instructions ran here (`ran_on`), and
     // it may have looked too early.
     fence(SeqCst);

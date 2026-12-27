@@ -190,13 +190,29 @@ class Machine {
   [Symbol.asyncDispose ?? Symbol.for("asyncDispose")]() { return this.close(); }
 }
 
+// One more worker compiles the hot code of the programs for all machines of the page
+// (../host/ahead.mjs). A machine without it does that itself.
+let compiler = null;
+function compilerPort(worker) {
+  if (!compiler) {
+    const w = (compiler = worker());
+    w.onerror = (e) => { e.preventDefault(); w.terminate(); compiler = null; };
+  }
+  const { port1, port2 } = new MessageChannel();
+  compiler.postMessage({ compile: port2 }, [port2]);
+  return port1;
+}
+
 /** Boots a machine in a worker: a kernel that waits for its first container. */
 export async function boot({ modules, worker, memory, warm, onKernelLog }) {
   const support = checkSupport();
   if (!support.supported) throw new WebtuxError("unsupported-browser", `this browser lacks ${support.missing.join(", ")}`);
-  const m = new Machine(typeof worker === "function" ? worker() : worker, { onKernelLog });
+  const several = typeof worker === "function";
+  const m = new Machine(several ? worker() : worker, { onKernelLog });
   try {
-    await m.remote.call("boot", { modules, memory, warm });
+    // for the machine, and for the one that warms the code
+    const compilers = several ? Array.from({ length: warm ? 2 : 1 }, () => compilerPort(worker)) : [];
+    await m.remote.call("boot", { modules, memory, warm, compilers }, compilers);
   } catch (e) {
     m.remote.end(e);
     throw e;

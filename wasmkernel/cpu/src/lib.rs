@@ -4,6 +4,8 @@
 #![no_std]
 #![allow(clippy::missing_safety_doc, static_mut_refs)]
 
+#[cfg(not(feature = "smp"))]
+pub mod ahead;
 pub mod crypto;
 pub mod fp;
 pub mod hot;
@@ -72,6 +74,12 @@ pub static mut INFO: Info = Info { pending: 0, access: 0, addr: 0, insn: 0, hwca
 extern "C" {
     pub fn now() -> f64;
     pub fn jit(code: u32, len: u32, slot: u32) -> u32;
+    #[cfg(not(feature = "smp"))]
+    pub fn ahead(at: u32, len: u32);
+    #[cfg(not(feature = "smp"))]
+    pub fn ready(at: u32) -> u32;
+    #[cfg(not(feature = "smp"))]
+    pub fn turn();
     #[cfg(feature = "smp")]
     pub fn nap(at: *const u32, value: u32);
 }
@@ -167,27 +175,29 @@ pub unsafe extern "C" fn a64_code_changed(start: u32, end: u32) {
 }
 
 /// Settings of the JIT, not part of the contract: 0 on/off, 1 how many instructions of a page
-/// the interpreter runs until it is compiled (0: the default of this host), 2 compile every page at its first entry (tests), 3
+/// the interpreter runs until it is compiled (0: the default of this host), whatever its module has
+/// in it, 10 (after 1) how many more for each instruction in it, 2 compile every page at its first entry (tests), 3
 /// with 0: modules return to `turns` instead of calling the next one (to measure), 6 with 0: the
 /// interpreter runs every instruction in its handler, 7 with 0: it does not join instructions
 /// (tests), 8 with 0: no code for the crypto instructions, 9 with 0: none for the ones of
-/// jit_simd.rs (both to compare). Drops all decoded and compiled code.
+/// jit_simd.rs (both to compare). Drops all decoded and compiled code. Another thread that compiles
+/// (`ahead.rs`) does not know the ones from 3 on.
 #[no_mangle]
 pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
     match key {
         0 => jit::ENABLED = value != 0,
-        1 => jit::THRESHOLD = value,
-        2 => {
-            jit::FORCE = value != 0;
-            jit::THRESHOLD = (value != 0) as u32;
+        1 | 2 => {
+            jit::PRICE = if value != 0 { [value, 0] } else { jit::host_price() };
+            jit::FORCE = key == 2 && value != 0;
         }
         3 => jit::CHAIN &= value != 0,
-        4 => jit::INLINE = value.min(31),
+        4 => jit::INLINE = value.min(jit::LEAF),
         5 => jit::DENSE = value != 0,
         6 => hot::NO_HOT = value == 0,
         7 => hot::NO_SEQ = value == 0,
         8 => jit::CRYPTO = value != 0,
         9 => jit::VECTORS = value != 0,
+        10 => jit::PRICE[1] = value,
         20 => jit::COUNT = value != 0,
         _ => {}
     }

@@ -10,7 +10,7 @@ not as emulated instructions.
 | | |
 | --- | --- |
 | `cpu/` | the AArch64 CPU in Rust: interpreter and JIT, see its [readme](cpu/README.md) |
-| `host/` | the page side in JavaScript: `kernel.mjs` (boot, stacks, interrupts), `tabfs.mjs` (files), `net.mjs`, `tcpip.mjs`, `flows.mjs` (pod to pod) and `http.mjs` (network), `podline.mjs` (the control line of init) |
+| `host/` | the page side in JavaScript: `kernel.mjs` (boot, stacks, interrupts), `ahead.mjs` (the thread that compiles hot code), `tabfs.mjs` (files), `net.mjs`, `tcpip.mjs`, `flows.mjs` (pod to pod) and `http.mjs` (network), `podline.mjs` (the control line of init) |
 | `api/` | the [runtime API](#the-runtime-api): machines, containers, images |
 | `init/` | PID 1 of a pod, in C |
 | `test/` | tests and benchmarks in Node.js, `test/browser/` with the real page |
@@ -42,8 +42,8 @@ flowchart LR
 - **The kernel is a Wasm module.** Linux 7.4 with a new architecture, `arch/wasm`, compiled with
   stock clang. The browser compiles it like any other Wasm, so kernel code is not emulated.
 - **Only the programs of the image are emulated.** They are arm64 code, and `a64-cpu.wasm` runs
-  them: first in an interpreter, and a JIT turns hot pages of code into Wasm modules. A system
-  call or a page fault returns to the kernel.
+  them: first in an interpreter, and a JIT turns hot pages of code into Wasm modules, on a thread
+  of its own while the program goes on. A system call or a page fault returns to the kernel.
 - **The kernel has the user ABI of arm64** (system calls, signals, ptrace, the vdso), which is why
   images need no change.
 - **Every task of the kernel has a stack of the engine.** A task switch suspends one stack and

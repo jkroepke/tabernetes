@@ -20,6 +20,7 @@ import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
 import { nodeImages } from "./nodeimages.js";
 import { openVolume } from "./volumes.js";
 import { unpackStream } from "./zstd.js";
+import { compileFor } from "../../wasmkernel/host/ahead.mjs";
 import { HOST, PORT, UDP } from "../../wasmkernel/host/flows.mjs";
 import { run as runCPU } from "../../wasmkernel/host/kernelworker.mjs";
 import { SPARE } from "../../wasmkernel/host/tcpip.mjs";
@@ -79,7 +80,8 @@ async function pullImage(image, policy, fetching, { later, anyPlatform } = {}) {
 }
 
 // Helpers are workers with this script again: the ones that unpack layers
-// ("layers"), and one for each further CPU of a machine ("cpu"). The tab
+// ("layers"), one for each further CPU of a machine ("cpu"), and the one that
+// compiles the hot code of the programs of all pods of the tab ("compile"). The tab
 // makes them (podWorker in vm.js) and gives them the other end of a
 // MessageChannel. This worker could make them itself, but in Firefox (seen in
 // 162) that froze it for good in some first pods: new Worker() in a worker
@@ -99,7 +101,7 @@ function helper(role) {
     onmessage: null,
     onerror: null,
     broken: false,
-    postMessage: (m) => port1.postMessage(m),
+    postMessage: (m, transfer = []) => port1.postMessage(m, transfer),
     terminate() {
       helpers.delete(id);
       port1.close();
@@ -147,10 +149,12 @@ async function modulesOf(m) {
   return { init, kernel, cpu };
 }
 
+const spawnCompiler = () => helper("compile");
+
 // bootVM boots the kernel of the pod (~30 ms), without the files of the pod.
 async function bootVM(m, memory) {
   return new Machine({
-    modules: await modulesOf(m), memory, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu"),
+    modules: await modulesOf(m), memory, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu"), spawnCompiler,
     onFail: (message) => { flushConsole(); post({ type: "error", message }); },
   }).boot();
 }
@@ -166,7 +170,7 @@ function warmUp(m) {
   warm.then(async () => {
     if (!m.exercise) return;
     const modules = await modulesOf(m);
-    if (warm) exercising = exercise(modules, DEFAULT_MEMORY);
+    if (warm) exercising = exercise(modules, DEFAULT_MEMORY, spawnCompiler);
   }, () => {});
   images.open().catch(() => {});
 }
@@ -805,6 +809,7 @@ function receive(m) {
   switch (m.type) {
     case "warm": warmUp(m); break;
     case "layers": m.port.onmessage = ({ data }) => unpackLayerFor(m.port, data, storage); break;
+    case "compile": compileFor(m.port); break;
     case "cpu": m.port.onmessage = ({ data }) => runCPU(data, (answer) => m.port.postMessage(answer)).catch((e) => m.port.postMessage({ error: String(e?.stack || e) })); break;
     case "helperFailed": helperFailed(m.id); break;
     case "start": start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;

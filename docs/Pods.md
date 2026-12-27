@@ -5,7 +5,8 @@ runs as a container on the tab node, in a virtual machine of its own
 (`k8s/tabernetes/vm.go`). It is not an emulated PC: the kernel of the pod is
 Linux, compiled to WebAssembly, and runs at full speed. Only the programs of
 the image are emulated, by an AArch64 CPU with a JIT compiler that makes
-WebAssembly from the hot code. Images run unmodified, in their `linux/arm64`
+WebAssembly from the hot code. A worker of the tab compiles it for all pods, and
+the programs go on meanwhile. Images run unmodified, in their `linux/arm64`
 variant.
 
 Each pod gets a worker (`web/src/vm.js`, `web/src/vmworker.js`) and a VM
@@ -18,6 +19,7 @@ its readme has the design and the measurements.
 flowchart TB
   subgraph tab["Tab"]
     pull["Image pull<br/>(layer workers)"]
+    jit["Compile worker<br/>(one for all pods)"]
     subgraph pw["Pod worker"]
       host["Devices in JavaScript<br/>(files, network, console)"]
       subgraph vm["VM"]
@@ -35,6 +37,7 @@ flowchart TB
   opfs -- "names at the start,<br/>data on demand" --> host
   host <-- "function calls" --> kernel
   kernel <-- "system calls" --> cpu
+  cpu <-- "hot code, its WebAssembly" --> jit
   init --> c0
   init --> c1
   kubelet["Tab kubelet (Go)"] -- "start, kill, add" --> init

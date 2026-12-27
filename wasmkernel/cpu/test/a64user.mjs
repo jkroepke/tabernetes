@@ -3,6 +3,7 @@
 // CPU module, keeps page tables in the format of a64_cpu.h, pages programs in
 // on demand and answers the system calls that a static busybox needs. It is
 // what the wasm kernel does with the CPU, as small as possible. No fork.
+import { compiler } from "../../host/ahead.mjs";
 import { jitHost } from "../../host/jit.mjs";
 
 const latin1 = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255);
@@ -31,12 +32,30 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: !!own });
   // the probes at a64_init may fail
   const jit = jitHost(memory, opts.jitError ?? ((e) => { if (cpu.x) console.error("jit:", e.message); }));
+  // opts.ahead, or AHEAD=<n>: another instance compiles, as on the thread of ../../host/ahead.mjs, and
+  // a module is there when the CPU asks for it the nth time. opts.onPage gets both for each page.
+  const late = own || opts.onModule ? 0 : Number(opts.ahead ?? globalThis.process?.env.AHEAD ?? 0), answers = [];
+  const other = late ? await compiler(module) : null;
+  const ahead = {
+    ahead: (at, len) => {
+      answers.push({ ...other.compile(cpu.u8.slice(at, at + len)), asks: 0 });
+      opts.onPage?.(cpu, other);
+    },
+    ready: (at) => {
+      if (!answers.length || ++answers[0].asks < late) return 0;
+      const { made, module } = answers.shift();
+      cpu.u8.set(made, at);
+      jit.module = module;
+      return 1;
+    },
+    turn() {},
+  };
   const cpu = { memory, end, get modules() { return jit.modules; }, get moduleBytes() { return jit.bytes; } };
   const imports = {
     env: { memory, base: CPU_END * n },
     cpu: {
       now: opts.now || (() => performance.now()),
-      nap() {},
+      nap() {}, ...ahead,
       jit: opts.onModule ? (code, len, slot) => { opts.onModule(cpu.u8.slice(code, code + len)); return jit.jit(code, len, slot); } : jit.jit,
     },
   };
@@ -48,12 +67,14 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   cpu.u32 = new Uint32Array(memory.buffer);
   cpu.dv = new DataView(memory.buffer);
   cpu.size = memBytes;
-  if (instance.exports.a64_init() !== 1) throw new Error("a64_init: wrong ABI");
-  jit.modules = 0; jit.bytes = 0;
   cpu.x = instance.exports;
+  // (before a64_init, as in the host of the kernel)
+  if (late) cpu.x.a64_ahead(1);
   if (opts.jit === false) cpu.x.a64_jit_config(0, 0);
   if (opts.threshold !== undefined) cpu.x.a64_jit_config(1, opts.threshold);
   if (opts.forceJit) cpu.x.a64_jit_config(2, 1);
+  if (cpu.x.a64_init() !== 1) throw new Error("a64_init: wrong ABI");
+  jit.modules = 0; jit.bytes = 0;
   cpu.info = cpu.x.a64_info();
   Object.defineProperty(cpu, "icount", { get: () => Number(cpu.dv.getBigUint64(cpu.info + 32, true)) });
   cpu.hwcap = Number(cpu.dv.getBigUint64(cpu.info + 24, true));

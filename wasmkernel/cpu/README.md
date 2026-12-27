@@ -15,12 +15,15 @@ emulator is in it.
   `src/jit.rs` compiles the blocks of that page that ran into one Wasm module. The browser compiles the module, and from then on
   the code of the page runs as Wasm. Small functions are compiled into the place of their call,
   and a module calls the module of the next page itself.
+- **Another thread can compile** (`src/ahead.rs`, `../host/ahead.mjs`), while the program goes on in the
+  interpreter. One worker does that for all pods of a tab.
 - **Memory through a TLB.** The kernel owns the page tables, the CPU walks them and keeps what it
   found in a TLB. A load or a store in compiled code is one compare and the access.
 - **The kernel decides.** `a64_run()` runs user code until a system call, a fault or the end of a
   time slice and returns that to the kernel. The registers stay in the memory of the kernel.
-- **One memory, no threads.** The module imports the memory of the kernel and never grows it. A
-  machine with several CPUs has an instance of it for each, all in one shared memory (`build-smp.sh`).
+- **One memory, no threads in it.** The module imports the memory of the kernel and never grows it. The thread that
+  compiles has an instance and a memory of its own, and gets what it needs as a message. A
+  machine with several CPUs has an instance for each, all in one shared memory (`build-smp.sh`).
 
 ## What it emulates
 

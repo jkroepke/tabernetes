@@ -1243,6 +1243,35 @@ check("an uncaught error in the worker of a pod", async () => {
   await gone("failing");
 });
 
+check("the worker that compiles for all pods ends", async () => {
+  // the pods that run compile their code themselves then, and the next VM starts another worker
+  await tab.page.evaluate(() => {
+    const { postMessage } = Worker.prototype;
+    globalThis.compilers = { all: [], stop: () => { Worker.prototype.postMessage = postMessage; } };
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m?.type === "compile") globalThis.compilers.all.push(this);
+      return postMessage.call(this, m, ...rest);
+    };
+  });
+  const loop = (pod, n) => `kubectl exec ${pod} -- sh -c 'i=0; s=0; while [ $i -lt ${n} ]; do i=$((i+1)); s=$((s+i)); done; echo $s'`;
+  const sum = (n) => `${n * (n + 1) / 2}\n`;
+  await ok("kubectl run first --image=busybox -- sleep 1000; kubectl run second --image=busybox -- sleep 1000");
+  await ready("first");
+  await ready("second");
+  assert(await ok(loop("first", 50000)) === sum(50000), "before");
+  const both = ok(`${loop("first", 200000)} & ${loop("second", 200000)} & wait`);
+  await sleep(300);
+  await tab.page.evaluate(() => { globalThis.compilers.all.at(-1).dispatchEvent(new ErrorEvent("error", { cancelable: true, message: "Uncaught Error: boom" })); });
+  assert(await both === sum(200000).repeat(2), "meanwhile");
+  await ok("kubectl run next --image=busybox -- sleep 1000");
+  await ready("next");
+  assert(await ok(loop("next", 50000)) === sum(50000), "after");
+  const workers = () => tab.page.evaluate(() => new Set(globalThis.compilers.all).size);
+  for (let i = 0; await workers() < 2; i++) { assert(i < 100, "no other worker"); await sleep(100); }
+  await tab.page.evaluate(() => { globalThis.compilers.stop(); });
+  await gone("first", "second", "next");
+});
+
 check("a CPU limit of 2: two cores, memory, files and network, the end of its process", async () => {
   // in Chromium only (web/src/isolated.js), else it has one core
   const several = await tab.page.evaluate(() => !!navigator.userAgentData && navigator.hardwareConcurrency > 1);

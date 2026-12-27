@@ -52,14 +52,15 @@ onmessage = async ({ data: d }) => {
     for (const [p, name] of Object.entries(wl.files ?? {})) extra[p] = new Uint8Array(await (await fetch(`/bin/${name}`)).arrayBuffer());
     const kernel = { cpu: d.cpu, vmlinux: d.vmlinux, jitConfig: d.jitConfig };
     if (d.smp) kernel.smp = { ...d.smp, worker: () => new Worker(new URL("cpuworker.mjs", import.meta.url), { type: "module" }) };
-    const make = () => startPod({ kernel, init, tabfs: tabfsRoot(image, extra), memory: d.memory });
+    // each pod has a way of its own to the thread that compiles
+    const make = () => startPod({ kernel: { ...kernel, compiler: d.ways.pop() }, init, tabfs: tabfsRoot(image, extra), memory: d.memory });
     // &heat=1: what the CPU does over time (../heat.mjs), of the last pod
     const heat = d.heat ? (await import("../heat.mjs")).install() : null;
     let prewarm;
     if (d.prewarm) {
       const t = performance.now();
       // as exercise of ../../api/machine.mjs: the root that the pod of "warm" starts in
-      const pod = await startPod({ kernel, init, tabfs: { mounts: [warmRoot(init)] }, memory: d.memory });
+      const pod = await startPod({ kernel: { ...kernel, compiler: d.ways.pop() }, init, tabfs: { mounts: [warmRoot(init)] }, memory: d.memory });
       pod.line.send("warm");
       await pod.wait("warmed", (l) => l === "warmed");
       prewarm = performance.now() - t;
@@ -96,7 +97,7 @@ onmessage = async ({ data: d }) => {
       r.total = performance.now() - t0;
       r.tab = pod.stats.tabfs.reads; r.tabms = pod.stats.tabfs.ms; r.tablater = pod.stats.tabfs.later;
       r.reads = image.stats.reads; r.readMB = image.stats.bytes / 1048576; r.readms = image.stats.ms;
-      r.switches = pod.vm.stats.switches; r.idles = pod.vm.stats.idles; r.yields = pod.vm.stats.yields; r.modules = pod.vm.stats.modules;
+      r.switches = pod.vm.stats.switches; r.idles = pod.vm.stats.idles; r.yields = pod.vm.stats.yields; r.modules = pod.vm.stats.modules; r.moduleBytes = pod.vm.stats.moduleBytes;
       rounds.push(r);
       const f = (v) => v.toFixed(0);
       postMessage({ progress: `${d.wl} round ${d.first ?? i}: ready ${f(r.ready)} ms, started ${f(r.started)} ms, done ${f(r.done)} ms, total ${f(r.total)} ms, tabfs ${r.tab} reads ${r.tabms.toFixed(1)} ms (${r.tablater ?? 0} later), layer reads ${r.reads} ${r.readMB.toFixed(1)} MiB ${r.readms.toFixed(1)} ms, ${r.switches} switches, ${r.idles} idles, ${r.yields} yields` });

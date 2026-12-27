@@ -253,6 +253,32 @@ test("pending ends a run, a budget is kept, single step", async () => {
   assert.equal(k.out, runProgram(k, elf, ["prog", "work", "1000000", "1"]).out);
 });
 
+test("a page is compiled later, the more of it runs, and only with what still runs", async () => {
+  // instructions until the page of a loop has its module: `once` more run before, `n` are in the loop
+  const compiled = async (n, once = 0, opts = {}) => {
+    const { k, cpu } = await boot(opts), t = k.exec(elf, ["prog", "hello"]), at = 0x10000000;
+    const words = new Uint32Array(1024).fill(0x91000400); // add x0, x0, #1
+    words[once + n - 1] = 0x14000000 | (-(n - 1) & 0x3ffffff); // b
+    t.space.map(at, 4096, 5, new Uint8Array(words.buffer));
+    k.setPc(t, at);
+    const i0 = cpu.icount;
+    while (!cpu.x.a64_jit_stat(0)) assert.equal(k.run(t, 1000, 1), "budget");
+    return { after: cpu.icount - i0, bytes: cpu.x.a64_jit_stat(1) };
+  };
+  const near = (a, b, by) => assert(Math.abs(a - b) < by, `${a} instead of ${b}`);
+  const [small, middle, large] = [await compiled(10), await compiled(500), await compiled(990)];
+  const half = middle.after - small.after;
+  assert(half > 100_000, `${small.after}, ${middle.after} instructions`);
+  near(large.after - middle.after, half, half / 20);
+  assert(large.bytes > middle.bytes && middle.bytes > 10 * small.bytes, `${small.bytes}, ${middle.bytes}, ${large.bytes} bytes`);
+  // (a quarter of the time is for what ran until then)
+  const later = await compiled(10, 900);
+  assert(later.bytes < 2 * small.bytes, `${later.bytes} bytes`);
+  near(later.after, large.after / 5 + small.after * 4 / 5, large.after / 20);
+  // a setting of the host is for every page, and it holds although the CPU starts after it
+  near((await compiled(990, 0, { threshold: 50_000 })).after, 62_500, 5000);
+});
+
 test("calls and returns of modules: deep, to another place, through a jump", async () => {
   const calls = new Uint8Array(fs.readFileSync(path.join(dir, "bin/calls")));
   const res = [];

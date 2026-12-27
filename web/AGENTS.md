@@ -37,6 +37,13 @@ the repository, or are names of files in `web/src`.
   warm up (the code is shared by the tab). When: at the prompt. Started at
   page load, with the control plane boot, it made the prompt of a reload
   later.
+- **One worker compiles the hot code of all pods of a tab** (`compileWorker`
+  in `vm.js`, `wasmkernel/host/ahead.mjs`, 2026-12-27): a module of the JIT cost
+  the thread of the pod 0.5 ms (M4) or more, and the program stood still for it.
+  Now it goes on in the interpreter meanwhile. One worker for all, because it
+  takes 7 to 8 MiB and needs to know nothing of a pod. A pod compiles its code
+  itself when that worker is late or gone, so its end harms nobody. The design
+  and the numbers: "Another thread compiles" in `wasmkernel/cpu/AGENTS.md`.
 - **Hibernation** (`web/src/hibernate.js`, `cluster.js`): when the last tab
   closes, the worker copies memory, Wasm globals (the build exports them as
   `g<i>`), the fs and `go._values` in one JavaScript task, gzips the memory
