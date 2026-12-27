@@ -20,9 +20,12 @@ function connection(handle, shown) {
   return { on(event, fn) { on[event] = fn; }, write: (b) => conn.write(b), close: () => conn.close() };
 }
 
+// bash, or sh in a node image without it
+const SHELL = ["/bin/sh", "-c", "command -v bash >/dev/null && exec bash -l; exec sh -l"];
+
 // openShell starts command in the terminal that it puts into element. It resolves once the
 // program runs, and rejects when the node cannot start it.
-export async function openShell(handle, element, { command = ["/bin/sh", "-l"] } = {}) {
+export async function openShell(handle, element, { command = SHELL } = {}) {
   const ends = new AbortController();
   const { term, resized } = openTerm(element, ends.signal);
   term.options.convertEol = false; // the tty of the program does that

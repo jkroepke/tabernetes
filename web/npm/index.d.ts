@@ -223,6 +223,8 @@ export interface LocalJoinOptions {
    * one takes about 70 MB of memory. Default: 4.
    */
   cpus?: number;
+  /** Whether `log` also gets all that the kubelet and containerd log, not only their errors. */
+  verbose?: boolean;
   /** Gets the output of the node while it starts and runs. */
   log?: (text: string) => void;
 }
@@ -255,7 +257,7 @@ export interface JoinedNode {
 }
 
 export interface ShellOptions {
-  /** The program and its arguments. Default: a login shell, `["/bin/sh", "-l"]`. */
+  /** The program and its arguments. Default: bash as a login shell. */
   command?: string[];
 }
 
@@ -410,6 +412,11 @@ export interface Cluster {
    * the load between them. A machine that does not answer is left out.
    */
   usage(): Promise<Usage>;
+  /**
+   * The last lines of the control plane logs (kube-apiserver, controllers, scheduler and the
+   * kubelets of the tabs), like the command `logs`. It works during the boot and after a crash.
+   */
+  logs(lines?: number): Promise<string>;
   /** Removes a node of `join`, also a kept one of an earlier visit. */
   unjoin(name: string): Promise<void>;
   /**

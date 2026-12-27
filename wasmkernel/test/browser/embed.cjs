@@ -47,6 +47,11 @@ async function main() {
     assert.deepEqual(await running(page), { tabs: 2 });
     await other.close();
   });
+  await check("logs of the control plane", async () => {
+    const logs = await page.evaluate(async () => [await globalThis.cluster.logs(), await globalThis.cluster.logs(3)]);
+    assert.match(logs[0], /^[IW]\d{4} /m); // klog
+    assert.ok(logs[1].split("\n").length <= 4, logs[1]);
+  });
   await check("type replaces what is on the prompt, busy", async () => {
     const r = await page.evaluate(async () => {
       const { cluster } = globalThis, sleep = (ms) => new Promise((res) => setTimeout(res, ms));

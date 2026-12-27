@@ -71,6 +71,13 @@ export async function startTerminal(el, opts) {
   const cluster = opts.cluster;
   const logs = [];
   const crash = [];
+  // readLogs returns the last n lines of the control plane logs. With a shared worker, the
+  // control plane logs there, and one that is gone left its last lines behind (tabs.js).
+  const readLogs = async (n) => {
+    const all = cluster ? cluster.ended?.logs ?? await cluster.rpc("logs", n + 1).catch(() => "") : logs.join("");
+    return all.split("\n").slice(-n - 1).join("\n");
+  };
+  opts.onLogs?.(readLogs); // also for a control plane that does not start
   globalThis.tabernetesCrash = crash;
   // poweroff in a tab without a shared worker reloaded the page: it stays
   // off until a key is pressed.
@@ -286,11 +293,7 @@ export async function startTerminal(el, opts) {
       return power(reboot, ctx);
     },
     async logs(args, { write }) {
-      const n = Number(args[0]) || 40;
-      // With a shared worker, the control plane logs there.
-      // A control plane that is gone left its last lines behind (tabs.js).
-      const all = cluster ? cluster.ended?.logs ?? await cluster.rpc("logs", n + 1).catch(() => "") : logs.join("");
-      write(all.split("\n").slice(-n - 1).join("\n"));
+      write(await readLogs(Number(args[0]) || 40));
     },
     ...fileBuiltins(session),
     ...(opts.builtins || {}),

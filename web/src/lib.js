@@ -148,6 +148,7 @@ export function start(element, options, url, size = 0) {
     busy = now;
     options.onBusy?.(now);
   };
+  let readLogs = null; // of terminal.js, once the boot started
   let current; // the terminal of the running boot: Promise<{term, exec, capture}>
   // boot connects to the control plane and starts the terminal. reboot, and
   // Enter after a poweroff, boot again in this page (restart): the page may
@@ -175,6 +176,7 @@ export function start(element, options, url, size = 0) {
       host: options.hostname,
       commands,
       onBusy: setBusy,
+      onLogs(read) { readLogs = read; },
       wasmURL: url("wasm"),
       workerURL: url("unzstd"),
       wasmSize: size,
@@ -304,6 +306,8 @@ export function start(element, options, url, size = 0) {
       if (!t.usage) throw new Error("the cluster did not start");
       return t.usage();
     },
+    // logs does not wait for the prompt: a cluster that does not start has logs too.
+    logs: async (lines = 5000) => (await readLogs?.(lines)) ?? "",
     async unjoin(name) {
       const t = await up();
       return t.nodes.unjoin(name);

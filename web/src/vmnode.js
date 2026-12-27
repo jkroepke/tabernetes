@@ -24,12 +24,13 @@ export const MAX_CPUS = 8;
 const KUBELET = 10250;
 
 // nodeVM starts a node. info: name and ip of prepareJoin, token: for the
-// agent (node/agent/vm.go), cpus: how many CPUs it may use. It returns an object that join.js uses in place of
+// agent (node/agent/vm.go), cpus: how many CPUs it may use, verbose: whether
+// the agent shows all that the kubelet and containerd log. It returns an object that join.js uses in place of
 // an RTCPeerConnection: connectionState, onconnectionstatechange, close(),
 // ready (the kubelet has the node Ready), error (why it ended) and open(label) for the connections to the kubelet.
 // onChannel(channel) gets the connections of the node to the kube-apiserver,
 // log(text) the output of the agent.
-export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, onChannel, log, pulled }) {
+export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, verbose = false, onChannel, log, pulled }) {
   const node = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close, usage: () => api.usage(), shell: (element, options) => openShell(handle, element, options) };
   let tail = "";
   const state = (s) => {
@@ -65,7 +66,7 @@ export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, onChanne
     hostname: info.name, ip: info.ip, gateway: "100.80.0.1", memory: MEMORY, cpus,
     resolvConf: "nameserver 100.80.0.1\n",
     hosts: `127.0.0.1\tlocalhost\n${info.ip}\t${info.name}\n`,
-    containers: [{ name: "node", image, args: [token], console: true, pullPolicy: "IfNotPresent" }],
+    containers: [{ name: "node", image, args: [token], env: verbose ? ["TABERNETES_VERBOSE=1"] : [], console: true, pullPolicy: "IfNotPresent" }],
     start: ["0"],
     // The packets go through the firewall one by one. The kubelet adds its first rule while it has
     // connections, and of two packets in one batch, Linux drops the second one of a connection that
