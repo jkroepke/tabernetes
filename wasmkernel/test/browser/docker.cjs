@@ -4,7 +4,7 @@
 // minute. Needs playwright (NODE_PATH).
 //
 //   node docker.cjs <node image> [URL of page.mjs]
-const { execFileSync } = require("node:child_process"), fs = require("node:fs"), path = require("node:path");
+const { spawnSync } = require("node:child_process"), fs = require("node:fs"), path = require("node:path");
 const { openTab } = require("./tab.cjs");
 
 const [image, url = "http://127.0.0.1:8079"] = process.argv.slice(2);
@@ -15,7 +15,12 @@ function check(name, ok, detail = "") {
   if (!ok) failed++;
   console.log(`${ok ? "ok  " : "FAIL"} ${((Date.now() - t0) / 1000).toFixed(0).padStart(4)} s  ${name}${ok ? "" : `: ${String(detail).trim().slice(-1500)}`}`);
 }
-const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+// docker returns what the command wrote; the log of the agent is on both streams
+function docker(...args) {
+  const r = spawnSync("docker", args, { encoding: "utf8" });
+  if (r.status) throw new Error(`docker ${args[0]}: ${r.stderr}`);
+  return r.stdout + r.stderr;
+}
 
 (async () => {
   const tab = await openTab({ url });
@@ -30,7 +35,7 @@ const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", std
       answer = docker("logs", container).match(/^accept \S+/m)?.[0];
       await new Promise((r) => setTimeout(r, 500));
     }
-    check("the node answers", answer, docker("logs", container));
+    check("the node answers", answer, docker("ps", "-a"));
     if (!answer) return;
     await tab.type(`${answer}\r`);
     const on = `--overrides '{"spec":{"nodeName":"${name}"}}'`;
