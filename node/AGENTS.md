@@ -1,0 +1,94 @@
+# AGENTS.md of node
+
+Notes for agents and humans who change the node image, its agent, or how a node joins. The rules of the repository and the decisions that concern
+all of it are in the [AGENTS.md](../AGENTS.md) at its root. Read this before you change or measure
+something here, and add what you learn to it in the same pull request. Paths start at the root of
+the repository.
+
+## Design
+
+- **Node join over WebRTC** with copy and paste signaling and STUN, one UDP mux per
+  node. The node runs without `--privileged`: the agent re-execs into
+  user/mount/net/cgroup namespaces, pasta (built from passt.top at the fixed
+  commit `6aa4f88`, no Renovate on purpose) for the network,
+  `KubeletInUserNamespace`. Keep `VOLUME /var/lib/containerd`.
+  A `--tmpfs` variant for containerd was discussed and not wanted.
+- **Paired nodes** (`join --keep`, 2026-11-12): signaling through an ntfy
+  relay (`https://ntfy.sh` by default, it sends CORS), sealed with AES-GCM
+  and a key per node, so a node on a server needs no open port and comes
+  back after a reload. Chosen over an HTTPS endpoint in the agent (every
+  visitor would need a reachable URL with TLS). The pairing is a Secret in
+  kube-system; `dropNode` and `dropOldNodes` skip paired nodes. After a
+  hibernation the worker calls `restoreNode` again: the old `open`
+  functions are dead stand-ins. Tested with a fake ntfy (POST, `/json`,
+  `/sse`, `since=`) and the agent with `--no-kubelet`; a sealed offer is
+  ~700 bytes (ntfy.sh takes 4096). `join --kubectl` uses the same pairing
+  (kind `kubectl`, no node, no IP) for a kubectl outside the browser; the
+  agent prints the kubeconfig on stdout and logs on stderr, on Joe's wish.
+  Tested with a real kubectl v1.37.2 (get, create, auth whoami, after a
+  reload). The agent opens a data channel per TCP connection
+  (`node/agent/apiconn.go`, 2026-12-26). In Chrome, one of ~8000 channels that
+  the other side opened stays in the state "connecting" for good and cannot
+  send: the tab closes it, and the agent sends the start of the connection
+  again on a new one. And pion never uses the ID of a closed channel again, so
+  after 32767 connections there was none: the agent picks the IDs in turn.
+- **A real node in the tab** (`join --here`, `vmnode.js`, `nodeNetwork` in
+  `vmworker.js`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
+  a browser for educational purposes, slow is fine. The unmodified node image
+  runs like a pod (same worker, init and host code) on a second, larger
+  kernel (`arch/wasm/configs/node.config` in `jkroepke/linux`, 9.3 instead of
+  4.7 MB), so that the first pod does not pay for it. No WebRTC: the worker
+  claims 10.0.0.1:6443, connects to port 10250, and IP packets between nodes
+  go over a BroadcastChannel per cluster. Numbers and what does not fit:
+  `wasmkernel/AGENTS.md`, "A real node". Test:
+  `wasmkernel/test/browser/node.cjs`. The page cannot pull from ghcr.io (no
+  CORS), so the node image needs a mirror (the entry `ghcr.io` of `data-registry`). A
+  built-in of the terminal cannot run a command line with `exec` while it runs
+  in the shell of the shared worker (it waits forever), so the agent logs
+  "is Ready" and `join --here` waits for that. The images that the node image
+  brings, `crictl` and `runc` are its last layers, and the node starts before the page has them
+  (label `io.tabernetes.late-layers`): keep them last in `node/Dockerfile`. crun starts the containers, because runc
+  is a large Go program and takes three times as long on the emulated CPU (2026-12-27). containerd takes
+  every layer from the image store of the page (`node/agent/snapshots.go`, 2026-12-27): before, all images
+  were in the memory of the VM. The agent does ahead what the kubelet and flannel would wait for
+  ("The start of a node" in `wasmkernel/AGENTS.md`, 2026-12-27).
+- **Several CPUs for a real node, and for pods that ask for them** (2026-12-26,
+  "Several CPUs" in `wasmkernel/AGENTS.md`): a node has one per core of the
+  computer, at most 4, and 4 GiB; a pod has the whole cores of its CPU limit, at
+  most 8 (`podCPUs`). `join --here --cpus 8` gives a node more: on an M4, 8
+  instead of 4 make programs with 8 busy threads 1.2 to 1.4 times as fast, but
+  cost every node 270 MiB of the browser and more CPU time while it is idle, so
+  it is no default. Joe wants the most CPU and memory for arm64 containers and
+  the real kubelet, but no slower first pods. With several CPUs the first pod of a
+  tab takes 425 instead of 345 ms (M4), so a pod without such a limit keeps the
+  kernel for one. Workers can share memory only in an isolated page, so these machines
+  run in a frame with `Document-Isolation-Policy` that the service worker of
+  `proxy` serves (`web/src/isolated.js`): Chrome and Edge. The policy of the page
+  has to allow the frame (`frame-src 'self'`), and on an Arm computer that is no
+  Mac and has no Windows, the page cannot know whether several CPUs are safe: one
+  CPU there, as in Firefox and Safari. The kernel of the fork,
+  `wasmkernel/smp.mjs`, the emulator and the host code change together.
+
+## Gotchas
+
+- containerd registry pulls are HTTP/1.1 only. Pulls stalled on Docker
+  Desktop/WSL2 (bytes stop arriving in the netns; not pasta, not containerd).
+  Mitigations in place: `use_local_image_pull = true`, pull progress timeout
+  20 s, and preloaded system images in the node image (an OCI layout served by
+  `node/agent/imagemirror.go`). To debug a hang: `kill -USR1` containerd via
+  `/proc` (the image has no `kill`/procps) and read the goroutine dump in
+  `/var/log/containerd.log`; the agent restarts a killed containerd.
+- What the stall investigation (2026-11-08) proved, so nobody repeats it:
+  the goroutine dump showed a fetch blocked in a TLS read for 13 min, so no
+  bytes reached the netns. A newer pasta and a CONNECT proxy with a native
+  socket (tried, then reverted) both still stalled, so pasta is not the cause.
+  pasta answers TCP keepalives locally, so a dead upstream connection never
+  dies; only the timeout helps. The CRI transfer service counts a layer as
+  active only after its first progress, so the plain progress timeout did
+  not fire; `use_local_image_pull` counts every HTTP request. 20 s, not 10 s,
+  because of TCP retransmit backoff. `serializeImagePulls` stays `false`:
+  serial pulls plus back-off made the start take ~3 min. Parked alternatives:
+  Netavark (Podman only), RootlessKit (same as `userns.go`),
+  gvisor-tap-vsock, bypass4netns.
+- LAN join: publish the UDP port on all interfaces and pass
+  `--advertise <LAN IP>` (the browser hides its IPs behind mDNS).
