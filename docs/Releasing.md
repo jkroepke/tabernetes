@@ -30,6 +30,9 @@ version. `Create Tag` (`.github/workflows/tag.yaml`) tags by hand.
 The repository variable `RELEASES_ENABLED` (Settings, Secrets and variables,
 Actions, Variables) switches the automatic releases on. Only the value `true`
 creates releases; without it, changes on `main` wait for the next release.
+To release them once and leave the variable as it is, start the workflow `CI`
+by hand (Actions, CI, Run workflow) on `main` and tick "Create a release from
+main".
 
 The tag run also packs the npm package
 [`@jkroepke/tabernetes`](https://www.npmjs.com/package/@jkroepke/tabernetes)
