@@ -808,8 +808,14 @@ localStorageCapacityIsolation: false
 failCgroupV1: false
 `,
 	}
-	if inUserNS {
+	switch {
+	case inUserNS:
 		files["/var/lib/kubelet/config.yaml"] += "featureGates:\n  KubeletInUserNamespace: true\n"
+	case tok.Kind == "vm":
+		// containerd tells the kubelet when a container ends. Else the kubelet
+		// only looks once per second, and the init containers of flannel wait
+		// for that twice.
+		files["/var/lib/kubelet/config.yaml"] += "featureGates:\n  EventedPLEG: true\n"
 	}
 	for p, c := range files {
 		if err := writeFile(p, c, 0o600); err != nil {
@@ -843,8 +849,11 @@ failCgroupV1: false
 		"  image_pull_progress_timeout = '" + pullTimeout + "'\n" +
 		"  use_local_image_pull = true\n"
 	if tok.Kind == "vm" {
-		// the disk is memory: do not keep a layer packed and unpacked
-		containerdConfig += "  discard_unpacked_layers = true\n"
+		// The disk is memory: do not keep a layer packed and unpacked. And
+		// containerd asks for the size of the files of each container and the
+		// state of each layer every 10 seconds, which nobody here needs so often.
+		containerdConfig += "  discard_unpacked_layers = true\n" +
+			"  stats_collect_period = 60\n"
 	}
 	if snapshots != "" {
 		containerdConfig += "  snapshotter = '" + snapshotter + "'\n" +
@@ -861,11 +870,19 @@ failCgroupV1: false
 	}
 	containerdConfig += "[plugins.'io.containerd.cri.v1.runtime'.cni]\n" +
 		"  conf_dir = '" + cniReadyDir + "'\n" // see cni.go
+	runtime := ""
+	if tok.Kind == "vm" {
+		// containerd asks each container for its CPU time every second, for a
+		// kubelet that looks every 10 seconds.
+		runtime += "  stats_collect_period = '10s'\n"
+	}
 	if inUserNS {
 		// No AppArmor and no lower oom_score_adj than our own in a user namespace.
-		containerdConfig += "[plugins.'io.containerd.cri.v1.runtime']\n" +
-			"  disable_apparmor = true\n" +
+		runtime += "  disable_apparmor = true\n" +
 			"  restrict_oom_score_adj = true\n"
+	}
+	if runtime != "" {
+		containerdConfig += "[plugins.'io.containerd.cri.v1.runtime']\n" + runtime
 	}
 	if inUserNS || seccompFiltered() {
 		// containerd calls runc through the agent, see runc.go.

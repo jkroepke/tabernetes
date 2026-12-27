@@ -23,7 +23,7 @@ class Pod {
       const v = new DataView(f.buffer, f.byteOffset, f.length);
       assert.equal(v.getUint16(12), 0x800);
       assert.equal(v.getUint16(16), f.length - 14);
-      const s = { from: [...f.subarray(26, 30)].join("."), proto: f[23] };
+      const s = { from: [...f.subarray(26, 30)].join("."), to: [...f.subarray(30, 34)].join("."), proto: f[23] };
       if (s.proto === 6) Object.assign(s, { port: v.getUint16(34), podPort: v.getUint16(36), seq: v.getUint32(38), ack: v.getUint32(42), flags: f[47], window: v.getUint16(48), data: f.slice(34 + (f[46] >> 4) * 4) });
       else if (s.proto === 17) Object.assign(s, { port: v.getUint16(34), podPort: v.getUint16(36), data: f.slice(42) });
       else if (s.proto === 1) Object.assign(s, { type: f[34], code: f[35], data: f.slice(38) });
@@ -311,6 +311,39 @@ test("the pod closes first, while data still waits", () => {
   assert.equal(last().flags, FIN | ACK);
   send({ seq: 102, ack: 2839, flags: ACK });
   assert.equal(pod.net.connections.size, 0);
+});
+
+test("pods behind a node: an answer goes to the address that asked", async () => {
+  const node = new Pod(), taken = [];
+  node.net.claimTCP = (c) => { if (c.port !== 443) return false; taken.push(c); return true; };
+  const from = (ip, send) => { node.address = ip; send(); node.address = POD.join("."); };
+  const pods = ["10.244.1.2", "10.244.1.3"];
+  // the same ports, so only the address tells the connections apart
+  for (const ip of [node.address, ...pods]) from(ip, () => node.tcp("10.96.0.1", 40000, 443, { seq: 7, flags: SYN }));
+  for (const c of taken) c.accept();
+  node.run();
+  assert.deepEqual(node.segments.map((s) => [s.to, s.flags]), [node.address, ...pods].map((ip) => [ip, SYN | ACK]));
+  const data = [];
+  taken.forEach((c, i) => c.on("data", (d) => data.push([i, ...d])));
+  from(pods[1], () => node.tcp("10.96.0.1", 40000, 443, { seq: 8, ack: node.segments[2].seq + 1, flags: ACK, data: [1, 2] }));
+  taken[1].write(Uint8Array.of(3));
+  assert.deepEqual(data, [[2, 1, 2]]);
+  node.segments = [];
+  // what nobody takes, UDP and pings
+  from(pods[0], () => {
+    node.tcp("10.0.0.1", 40001, 81, { seq: 7, flags: SYN });
+    node.udp("10.0.0.1", 5000, 53, [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 99, 111, 109, 0, 0, 1, 0, 1]);
+    node.udp("10.0.0.1", 5000, 54, [1]);
+    node.ip("10.0.0.1", 1, [8, 0, 0, 0, 0, 1, 0, 1]);
+  });
+  await new Promise(setImmediate);
+  node.run();
+  assert.deepEqual(node.segments.map((s) => [s.to, s.proto]), [[pods[1], 6], [pods[0], 6], [pods[0], 6], [pods[0], 1], [pods[0], 1], [pods[0], 17]]);
+  // a node opens connections to its pods as before
+  const c = node.net.connect(80, undefined, pods[0]);
+  node.run();
+  from(pods[0], () => node.tcp(GATEWAY.join("."), 80, c.port, { seq: 9, ack: node.segments.at(-1).seq + 1, flags: SYN | ACK }));
+  assert.equal(c.state, "established");
 });
 
 test("connections that nobody takes are reset, forgotten ones ask again", () => {

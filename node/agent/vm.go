@@ -5,13 +5,16 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -62,50 +65,71 @@ func runVM(ctx context.Context, tok offerToken) error {
 // reportReady logs that the node is Ready: join --here waits for that line
 // (web/src/vmnode.js). It asks with the client certificate of the kubelet.
 func reportReady(ctx context.Context, tok offerToken) {
+	var flannel sync.Once
+	hasCIDR := func(cidr string) { flannel.Do(func() { go writeFlannelEnv(ctx, cidr) }) }
 	for ctx.Err() == nil {
-		if ready, err := nodeReady(ctx, tok); err == nil && ready {
-			log.Printf("%s is Ready", tok.Name)
-			return
+		if client, err := kubeletClient(tok); err == nil { // else the kubelet has no certificate yet
+			query := url.Values{"watch": {"true"}, "fieldSelector": {"metadata.name=" + tok.Name}}
+			if err := waitReady(ctx, client, "https://10.0.0.1:6443/api/v1/nodes?"+query.Encode(), hasCIDR); err == nil {
+				log.Printf("%s is Ready", tok.Name)
+				return
+			}
 		}
-		time.Sleep(time.Second)
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 
-func nodeReady(ctx context.Context, tok offerToken) (bool, error) {
+func kubeletClient(tok offerToken) (*http.Client, error) {
 	const pem = "/var/lib/kubelet/pki/kubelet-client-current.pem"
 	cert, err := tls.LoadX509KeyPair(pem, pem)
 	if err != nil {
-		return false, err // the kubelet has no certificate yet
+		return nil, err
 	}
 	cas := x509.NewCertPool()
 	cas.AppendCertsFromPEM([]byte(tok.CA))
-	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
-		DisableKeepAlives: true,
-		TLSClientConfig:   &tls.Config{Certificates: []tls.Certificate{cert}, RootCAs: cas},
-	}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://10.0.0.1:6443/api/v1/nodes/"+tok.Name, nil)
+	return &http.Client{Transport: &http.Transport{
+		DisableKeepAlives:     true,
+		ResponseHeaderTimeout: 5 * time.Second,
+		TLSClientConfig:       &tls.Config{Certificates: []tls.Certificate{cert}, RootCAs: cas},
+	}}, nil
+}
+
+// waitReady returns nil once an event of the watch has a node that is Ready. It
+// tells the pod CIDR of each event before that.
+func waitReady(ctx context.Context, client *http.Client, watch string, hasCIDR func(string)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, watch, nil)
 	if err != nil {
-		return false, err
+		return err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer resp.Body.Close()
-	var node struct {
-		Status struct {
-			Conditions []struct{ Type, Status string }
+	if resp.StatusCode != http.StatusOK {
+		return errors.New(resp.Status)
+	}
+	for events := json.NewDecoder(resp.Body); ; {
+		var event struct {
+			Object struct {
+				Spec   struct{ PodCIDR string }
+				Status struct {
+					Conditions []struct{ Type, Status string }
+				}
+			}
+		}
+		if err := events.Decode(&event); err != nil {
+			return err
+		}
+		if cidr := event.Object.Spec.PodCIDR; cidr != "" {
+			hasCIDR(cidr)
+		}
+		for _, c := range event.Object.Status.Conditions {
+			if c.Type == "Ready" && c.Status == "True" {
+				return nil
+			}
 		}
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&node); err != nil {
-		return false, err
-	}
-	for _, c := range node.Status.Conditions {
-		if c.Type == "Ready" {
-			return c.Status == "True", nil
-		}
-	}
-	return false, nil
 }
 
 func vmMounts() error {

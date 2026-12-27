@@ -695,12 +695,22 @@ async function lateFile(m, image, path) {
 // worker to worker, as on a switch.
 function nodeNetwork(machine, m, image) {
   const net = machine.network, layers = nodeImages({ images, machine, open: openLayers, file: (path) => lateFile(m, image, path) });
+  // Services and pods are for kube-proxy and flanneld. A pod may start before
+  // their rules are there, and must not take us for the cluster DNS or for the
+  // web server that it asks. A pod in a tab is one that no node reaches.
+  const elsewhere = (o, ip) => {
+    const pod = ip.startsWith("10.244.");
+    if (!pod && !ip.startsWith("10.96.")) return false;
+    queueMicrotask(() => o.reset(pod ? HOST : PORT));
+    return true;
+  };
+  net.claimFlow = (flow) => elsewhere(flow, flow.ip);
   net.claimTCP = (c) => {
     // The Service kubernetes leaves the node only until kube-proxy has its
     // rules. Without an answer flannel, which starts first, ends and waits for
     // its restart.
-    const to = `${c.ip.join(".")}:${c.port}`;
-    if (to !== `${m.gateway}:6443` && to !== "10.96.0.1:443") return false;
+    const ip = c.ip.join("."), to = `${ip}:${c.port}`;
+    if (to !== `${m.gateway}:6443` && to !== "10.96.0.1:443") return elsewhere(c, ip);
     const id = --outbound;
     wire(id, c);
     post({ type: "dial", id, ip: m.gateway, port: 6443 });

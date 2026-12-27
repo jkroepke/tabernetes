@@ -102,6 +102,9 @@ class SendBuffer {
   }
 }
 
+// The name of a connection; podIP as in TCPConnection.
+const keyOf = (podPort, ip, port, podIP) => `${podPort} ${ip.join(".")}:${port}${podIP ? ` ${podIP.join(".")}` : ""}`;
+
 // The states of RFC 9293. There is no TIME-WAIT: a connection that is done is forgotten.
 const SYN_RECEIVED = "syn-received", SYN_SENT = "syn-sent", ESTABLISHED = "established", FIN_WAIT_1 = "fin-wait-1",
   FIN_WAIT_2 = "fin-wait-2", CLOSE_WAIT = "close-wait", CLOSING = "closing", LAST_ACK = "last-ack", CLOSED = "closed";
@@ -117,7 +120,7 @@ export class TCPConnection {
   /**
    * @param {Network} net
    * @param {{key: string, ip: Uint8Array, port: number, podPort: number, podIP?: Uint8Array | null}} o ip and port: the
-   *   side that is not the pod; podIP: an address of the pod other than its own
+   *   side that is not the pod; podIP: an address of the pod other than its own, or one behind it
    */
   constructor(net, { key, ip, port, podPort, podIP = null }) {
     this.net = net;
@@ -480,14 +483,14 @@ export class Network {
    *   what listens for the pod alone. The kernel needs route_localnet for it (init.c).
    */
   connect(podPort, from, to) {
-    const ip = from ? ip4(from) : this.gateway;
+    const ip = from ? ip4(from) : this.gateway, podIP = to && u32(ip4(to)) !== this.flows.address ? ip4(to) : null;
     // One port after the other: the pod keeps a closed connection in TIME-WAIT for a minute,
     // and random ports hit one of them after ~150 connections.
     for (let i = 0; i < PORTS; i++) {
-      const port = PORT_START + this.nextPort, key = `${podPort} ${ip.join(".")}:${port}`;
+      const port = PORT_START + this.nextPort, key = keyOf(podPort, ip, port, podIP);
       this.nextPort = (this.nextPort + 1) % PORTS;
       if (this.connections.has(key) || this.flows.taken(TCP, podPort, u32(ip), port)) continue;
-      const c = new TCPConnection(this, { key, ip, port, podPort, podIP: to ? ip4(to) : null });
+      const c = new TCPConnection(this, { key, ip, port, podPort, podIP });
       this.connections.set(key, c);
       c.connect();
       return c;
@@ -624,7 +627,7 @@ export class Network {
   refuse(f, code) {
     const v = new DataView(f.buffer, f.byteOffset, f.length), at = ETH_HEADER + (f[14] & 15) * 4;
     if (f[23] === TCP && code === PORT) {
-      this.sendTCP(f.subarray(30, 34), v.getUint16(at + 2), v.getUint16(at), { flags: RST | ACK, seq: 0, ack: v.getUint32(at + 4) + 1, window: 0 });
+      this.sendTCP(f.subarray(30, 34), v.getUint16(at + 2), v.getUint16(at), { flags: RST | ACK, seq: 0, ack: v.getUint32(at + 4) + 1, window: 0, podIP: f.subarray(26, 30) });
       return;
     }
     // the header of the packet and the first 8 bytes behind it
@@ -634,7 +637,7 @@ export class Network {
       b[o + 1] = code;
       b.set(about, o + 8);
       r.setUint16(o + 2, checksum(b, o, b.length));
-    });
+    }, f.subarray(26, 30));
   }
 
   // Hands a packet to its flow: one that is there, or a new one that the page claims.
@@ -662,7 +665,7 @@ export class Network {
     this.#ip(ICMP, f.subarray(30, 34), end - at, (b, o, r) => {
       b.set(f.subarray(at + 4, end), o + 4);
       r.setUint16(o + 2, checksum(b, o, o + end - at));
-    });
+    }, f.subarray(26, 30));
   }
 
   #udp(f, v, at, end) {
@@ -674,7 +677,7 @@ export class Network {
       r.setUint16(o + 2, from);
       r.setUint16(o + 4, UDP_HEADER + answer.length);
       b.set(answer, o + UDP_HEADER);
-    });
+    }, f.subarray(26, 30));
     // An answer comes from the address that was asked: glibc and musl drop others.
     if (port === 53) (this.resolveDNS?.(data.slice()) ?? Promise.resolve(outsideDNS(data))).then((a) => a && reply(a), () => {});
     else if (port === 123 && data.length >= 48) reply(ntp(data));
@@ -684,18 +687,21 @@ export class Network {
 
   #tcp(f, v, at, end) {
     const podPort = v.getUint16(at), port = v.getUint16(at + 2), to = f.subarray(30, 34);
+    // An answer goes to the address that asked. A node has pods behind it, and their packets come as
+    // they are until a rule of flanneld gives them the address of the node.
+    const podIP = v.getUint32(26) === this.flows.address ? null : f.slice(26, 30);
     const flow = this.flows.find(TCP, podPort, v.getUint32(30), port);
     if (flow) {
       if (!flow.closed || (f[at + 13] & (SYN | ACK)) !== SYN) { flow.send(f); return; }
       this.flows.forget(flow); // a new connection on the ports of one that ended
     }
     const t = { seq: v.getUint32(at + 4), ack: v.getUint32(at + 8), flags: f[at + 13], window: v.getUint16(at + 14), mss: f[at + 13] & SYN ? mssOption(f, at + TCP_HEADER, at + (f[at + 12] >> 4) * 4) : 0, data: f.subarray(at + (f[at + 12] >> 4) * 4, end) };
-    const key = `${podPort} ${to.join(".")}:${port}`;
+    const key = keyOf(podPort, to, port, podIP);
     let c = this.connections.get(key);
     if ((t.flags & (SYN | ACK)) === SYN) {
       if (c?.repeats(t)) return;
       c?.lost();
-      c = new TCPConnection(this, { key, ip: to.slice(), port, podPort });
+      c = new TCPConnection(this, { key, ip: to.slice(), port, podPort, podIP });
       c.opened(t, f);
       if (this.claimTCP?.(c)) {
         c.pending = true;
@@ -712,8 +718,8 @@ export class Network {
     // a connection that is gone (RFC 9293, 3.10.7.1)
     if (t.flags & RST) return;
     this.sendTCP(to, port, podPort, t.flags & ACK
-      ? { flags: RST, seq: t.ack, ack: 0, window: 0 }
-      : { flags: RST | ACK, seq: 0, ack: t.seq + t.data.length + (t.flags & FIN), window: 0 });
+      ? { flags: RST, seq: t.ack, ack: 0, window: 0, podIP }
+      : { flags: RST | ACK, seq: 0, ack: t.seq + t.data.length + (t.flags & FIN), window: 0, podIP });
   }
 
   // copy(dest) puts the size bytes of data into the frame

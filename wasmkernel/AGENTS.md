@@ -1115,6 +1115,43 @@ tried again after 10 to 15 s. The agent now gives containerd the file once `/run
 Ready comes later than it did, and CoreDNS sooner: 12.6 -> 16.1 s and 30.0 -> 21.5 s (cloud machine, 4 CPUs,
 one run each).
 
+**The waits of a start** (2026-12-27). In 3 of the 7.7 s until a node is Ready on an M4, nothing ran. Gone since:
+
+- The kubelet looked once per second whether a container has ended, and flannel has two init containers. With
+  the feature gate `EventedPLEG` (alpha), containerd tells it. In Kubernetes 1.38 such an event only makes the
+  kubelet look at this pod at once, and it still looks at all of them every second. Check again at a new
+  containerd: when it sets `Timestamp` in its answer to `PodSandboxStatus` (2.4.2 does not), `GetPodStatus` of the
+  kubelet leaves `ActiveContainerStatuses` empty, and init containers would start again.
+- flanneld looks once per second whether it has the list of the nodes, and writes `subnet.env` behind that. The
+  agent writes the same file as soon as the node has a pod CIDR (`writeFlannelEnv` in `node/agent/cni.go`), for
+  the configuration of our addon only.
+- The agent asked once per second whether the node is Ready, and has a watch now.
+
+So a pod now starts before flanneld has its rules, which give the packets of pods the address of the node. The page
+answered all packets to the node itself, so the first connection of CoreDNS (to the API server) got no answer and
+waited for its timeout of 30 s: on an M4, CoreDNS was Ready after 38 s, in 8 of 8 rounds. Now an answer goes to the
+address that asked (`tcpip.mjs`), and what a pod sends to the cluster DNS, a Service or a pod before kube-proxy and
+flanneld have their rules is refused (`nodeNetwork` in `vmworker.js`), or the page would answer it as the internet.
+To see it on every machine, let flanneld start later: with `sleep 9` in front of it, CoreDNS was Ready 35.4 s after
+the node, and now 5.1 s.
+
+What is left is one of the kubelet: it starts without a certificate, so its first request for its node fails, and it
+looks once per second (`WaitForAPIServerSyncPeriod`) whether it has the node, before it asks for its pods.
+M4, headless Chrome 159, 8 rounds in turns, medians, before -> after (CPU of all processes): node Ready 7.7 -> 4.1 s
+(13.2 -> 10.4 s), CoreDNS Ready 8.6 -> 5.9 s (13.6 -> 12.9 s). The first nginx pod behind that is the same, 1.1 s.
+
+**An idle node** (2026-12-27) with 4 CPUs takes ~200 ms of CPU per second on an M4: its programs look for changes all
+the time. On a cloud machine, in ms of guest time per second: kubelet 61, containerd 31, the agent 18, flanneld and
+CoreDNS 5 each, ~1000 context switches. containerd asked every container for its CPU time every second, and the agent
+for the size of every layer every 10 seconds. With 10 and 60 seconds (`stats_collect_period`, twice in
+`node/agent/main.go`) the browser takes 17 % less on an M4, 152 -> 126 ms. Compare two nodes side by side in the same
+windows (9 of 20 s): one after the other, the same node takes 160 to 240 ms. Not kept (cloud machine):
+
+- `GOGC=400` for the kubelet and containerd: 187 -> 189 ms, and the node is not Ready sooner (200 and 400, 4 rounds).
+- All programs on one CPU: 192 -> 186 ms, noise.
+- Timers that may be 4 ms late (`PR_SET_TIMERSLACK`), so that they fire together: 7 % less, but every process
+  inherits it, and so the pods.
+
 **The images come from the store of the page** (2026-12-27, `node/agent/snapshots.go`, `web/src/nodeimages.js`).
 containerd unpacked every image into its tmpfs, also a layer that the page had for its own pods. Now the
 agent is the snapshotter of containerd (a proxy plugin, as stargz and nydus are). Before containerd
