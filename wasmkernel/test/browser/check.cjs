@@ -103,7 +103,8 @@ check("kubectl run -it of a short command, kubectl logs of a Deployment", async 
     assert(!/couldn't attach|warning/i.test(out), JSON.stringify(out));
   }
   await ok("kubectl create deployment two --image=busybox --replicas=2 -- sh -c 'echo hello; sleep 1000'; kubectl rollout status deployment/two");
-  assert(/^Found 2 pods, using pod\/two-\S+\s+hello\s*$/.test(await ok("kubectl logs deployment/two 2>&1")), "kubectl logs deployment/two");
+  // a pod is Ready before its command has written something
+  await until("kubectl logs deployment/two 2>&1", (r) => /^Found 2 pods, using pod\/two-\S+\s+hello\s*$/.test(r.out), 5000);
   assert((await ok("kubectl logs deployment/two 2> /dev/null")).trim() === "hello", "the message is on stderr");
   await ok("kubectl delete deployment two --grace-period=0 --force");
 });
