@@ -44,7 +44,7 @@ The worker of the client does what conntrack does on a node
 - `ping` works between pods. A ClusterIP does not answer it, as with
   kube-proxy.
 
-### Pods on other nodes
+## Pods on other nodes
 
 | From a tab pod to | Way |
 | --- | --- |
