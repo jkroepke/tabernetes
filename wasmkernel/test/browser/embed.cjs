@@ -82,7 +82,7 @@ async function main() {
       for (let i = 0; i < 100 && !cluster.nodes[0]?.error; i++) await new Promise((res) => setTimeout(res, 100));
       const kept = cluster.nodes;
       await cluster.unjoin(b.name);
-      return { waiting, wrong, kept, after: cluster.nodes, told: globalThis.lastNodes };
+      return { waiting, wrong, kept, after: [...cluster.nodes], told: [...globalThis.lastNodes] };
     }, `${URL}/norelay`);
     assert.deepEqual(r.waiting.map(({ here, keep, state }) => [here, keep, state]), [[false, false, "waiting"]]);
     assert.equal(r.wrong, "TypeError");
