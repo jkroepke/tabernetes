@@ -20,10 +20,10 @@ const say = (s) => { log.push(s); console.log(s); };
 try {
   const t0 = performance.now();
   const cpus = Number(q.get("cpus") || 0), get = (f) => WebAssembly.compileStreaming(fetch(`/dist/${f}.wasm`));
-  // the file of that kernel has its CPUs (../../smp.mjs)
-  const own = (kernel) => Promise.all(Array.from({ length: cpus }, (_, i) => WebAssembly.compile(WebAssembly.Module.customSections(kernel, `cpu${i}`)[0])));
+  // the file of that kernel has the module of its CPUs (../../smp.mjs)
+  const own = (kernel) => WebAssembly.compile(new Uint8Array(WebAssembly.Module.customSections(kernel, "cpus")[0], 4));
   const [[vmlinux, cpu, smp], init] = await Promise.all([
-    cpus ? get("node/vmlinux").then(async (kernel) => { const [first, ...more] = await own(kernel); return [kernel, first, { cpus: more }]; })
+    cpus ? get("node/vmlinux").then(async (kernel) => [kernel, await own(kernel), { cpus }])
       : Promise.all([get("vmlinux"), get(q.get("cpu") || "a64-cpu")]),
     fetch(q.get("init") ? `/dist/${q.get("init")}` : "/init").then((r) => r.arrayBuffer()),
   ]);
