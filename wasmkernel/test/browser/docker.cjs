@@ -15,11 +15,11 @@ function check(name, ok, detail = "") {
   if (!ok) failed++;
   console.log(`${ok ? "ok  " : "FAIL"} ${((Date.now() - t0) / 1000).toFixed(0).padStart(4)} s  ${name}${ok ? "" : `: ${String(detail).trim().slice(-1500)}`}`);
 }
-// docker returns what the command wrote; the log of the agent is on both streams
 function docker(...args) {
   const r = spawnSync("docker", args, { encoding: "utf8" });
   if (r.status) throw new Error(`docker ${args[0]}: ${r.stderr}`);
-  return r.stdout + r.stderr;
+  // the log of the agent is on both streams, and docker run shows its download on the second one
+  return args[0] === "run" ? r.stdout : r.stdout + r.stderr;
 }
 
 (async () => {
@@ -42,7 +42,7 @@ function docker(...args) {
     let r = await tab.until(`kubectl wait --for=condition=Ready node/${name} --timeout=1s`, (x) => !x.code, 90000);
     check("the node is Ready", r.ok, r.out);
     r = await tab.until("kubectl get pods -A --no-headers", (x) => x.out.trim() && !/ 0\/1 /.test(x.out), 90000);
-    check("kube-proxy, flannel and CoreDNS run", r.ok, r.out);
+    check("kube-proxy, flannel and CoreDNS run", r.ok, r.ok || `${r.out}\n${(await tab.sh("kubectl logs -n kube-flannel ds/kube-flannel-ds --all-containers --tail 15")).out}`);
     await tab.sh(`kubectl run web --image nginx ${on} --port 80 --expose`);
     r = await tab.sh("kubectl wait --for=condition=Ready pod/web --timeout=100s", 120000);
     check("a pod of Docker Hub", !r.code, `${r.out}\n${(await tab.sh("kubectl describe pod web")).out}`);

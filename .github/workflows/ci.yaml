@@ -217,26 +217,14 @@ jobs:
       - name: Join the node and run pods on it
         env:
           PLAYWRIGHT_VERSION: 1.63.0
-        run: |
+        run: | # zizmor: ignore[adhoc-packages] only for this test, nothing of it ships
           mkdir -p dist "${RUNNER_TEMP}/playwright"
           tar -xzf .build/tabernetes.tar.gz -C dist
-          npm install --prefix "${RUNNER_TEMP}/playwright" "playwright@${PLAYWRIGHT_VERSION}" # zizmor: ignore[adhoc-packages] only for this test, nothing of it ships
+          npm install --prefix "${RUNNER_TEMP}/playwright" "playwright@${PLAYWRIGHT_VERSION}"
           export NODE_PATH="${RUNNER_TEMP}/playwright/node_modules"
           node "${NODE_PATH}/playwright/cli.js" install --with-deps --only-shell chromium
           node wasmkernel/test/browser/page.mjs &
           node wasmkernel/test/browser/docker.cjs tabernetes-node:test
-
-      - name: DIAGNOSIS, not to be merged
-        if: always()
-        run: |
-          sysctl kernel.apparmor_restrict_unprivileged_userns || true
-          uname -a; docker info | grep -i -A3 "cgroup\|security"
-          sudo dmesg | grep -i "apparmor\|denied" | tail -15 || true
-          export NODE_PATH="${RUNNER_TEMP}/playwright/node_modules"
-          node wasmkernel/test/browser/page.mjs &
-          sleep 1; echo "=== v2.2.0"; node wasmkernel/test/browser/docker.cjs ghcr.io/jkroepke/tabernetes:2.2.0 || true
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          echo "=== new image, sysctl off"; node wasmkernel/test/browser/docker.cjs tabernetes-node:test || true
 
   eslint:
     name: eslint

@@ -1,0 +1,43 @@
+name: Diagnosis of the node in Docker (not to be merged)
+on:
+  push:
+    branches: [feat/project-thread-ow8nzh]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diag:
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [old, new]
+        netfilter: [without, with]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: matrix.image == 'new'
+        with:
+          context: node
+          build-contexts: |
+            addons=k8s/tabernetes/addons
+          load: true
+          tags: node:new
+          build-args: KUBERNETES_VERSION=v1.38.0
+          cache-from: type=gha,scope=node-image
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ matrix.image == 'new' && 'node:new' || 'ghcr.io/jkroepke/tabernetes:2.2.0' }}
+          NETFILTER: ${{ matrix.netfilter }}
+        run: |
+          mkdir -p dist pw; gh run download 52143434868 -n tabernetes -D b; tar -xzf b/tabernetes.tar.gz -C dist
+          npm install --silent --prefix pw playwright@1.63.0; export NODE_PATH=$PWD/pw/node_modules
+          node pw/node_modules/playwright/cli.js install --with-deps --only-shell chromium > /dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          lsmod | grep -i "br_netfilter\|vxlan\|ip_tables\|nf_tables" || true
+          if [ "$NETFILTER" = with ]; then sudo modprobe br_netfilter; fi
+          docker pull -q ghcr.io/jkroepke/tabernetes:2.2.0
+          node wasmkernel/test/browser/page.mjs &
+          sleep 1; echo "=== $IMAGE $NETFILTER"; node wasmkernel/test/browser/docker.cjs "$IMAGE"
