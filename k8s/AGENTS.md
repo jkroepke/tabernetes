@@ -345,6 +345,9 @@ request. Paths start at the root of the repository, or are names of files in `k8
   `dial` are those of a tab pod. It cuts packets for the node to 1450 bytes (the MTU of flannel)
   with full checksums. Go refuses what would end in Go itself, such as the kubelets of the tabs, and
   a source that is not of the node. The policies of the tab pods hold for both directions.
+  Two nodes from `join --here` use this way too until flannel has its routes, so their pods reach each
+  other sooner. A packet is lost while one of them has its route and the other one has no VXLAN device yet
+  (about 0.4 s, as in every cluster with flannel).
   64 MiB from nginx, headless Chromium in the cloud, one run, before / after: a tab pod from the node
   21-31 / 129-235 MB/s, a small request 69-101 / 5-8 ms; a pod of the node from the tab
   impossible / 84-104 MB/s, 4-12 ms. Test: `wasmkernel/test/browser/nodes.cjs`.

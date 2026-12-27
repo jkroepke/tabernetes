@@ -149,7 +149,7 @@ function ntfy() {
   return new Promise((resolve) => { server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${server.address().port}`, seen, close() { server.closeAllConnections(); server.close(); } })); });
 }
 
-// the guest (join --browser): a browser of its own, with another storage
+// the guest (join --remote): a browser of its own, with another storage
 // (context: in that of the cluster)
 async function openGuest(link, log, { context, options } = {}) {
   const env = { ...process.env };
