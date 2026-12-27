@@ -31,8 +31,9 @@ import (
 // card of the VM.
 
 // vmName is the container runtime of the images, in the runtime version of
-// the node and the container IDs.
-const vmName = "wasmkernel"
+// the node, the container IDs and as the handler of a RuntimeClass: ctab,
+// containers in a tab, a name like crun.
+const vmName = "ctab"
 
 // vmPod is the VM of a pod.
 type vmPod struct {
@@ -70,12 +71,13 @@ func (n *tabNode) vmKernel() string {
 }
 
 // vmRuntime is the container runtime of the node, as kubectl get nodes -o
-// wide shows it, or "" if the tab runs no container images.
+// wide shows it, or "" if the tab runs no container images. It has the version
+// of Tabernetes: the one of the kernel is in a column of its own.
 func (n *tabNode) vmRuntime() string {
 	if !n.hasVM() {
 		return ""
 	}
-	return vmName + "://" + n.vmKernel()
+	return vmName + "://" + tabernetesVersion()
 }
 
 // vmArch is the architecture of the node: the one of the images that it runs.

@@ -250,3 +250,26 @@ func imageEvents(t *testing.T, n *tabNode, created int, want ...string) {
 		t.Errorf("created %d times:\n%s", got, strings.Join(events, "\n"))
 	}
 }
+
+// The node of a saved cluster has the runtime of an earlier release.
+func TestRuntimeOfASavedNode(t *testing.T) {
+	js.Global().Set("tabernetesVersion", "v2.3.0")
+	defer js.Global().Delete("tabernetesVersion")
+	n, _ := fakeNode(t, &corev1.Pod{})
+	old := n.node()
+	old.Spec.PodCIDR = "10.244.1.0/24"
+	old.Status.NodeInfo.MachineID, old.Status.NodeInfo.ContainerRuntimeVersion = "saved", "wasmkernel://7.3.11-jkroepke"
+	if _, err := n.cs.CoreV1().Nodes().Create(t.Context(), old, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.register(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := n.cs.CoreV1().Nodes().Get(t.Context(), n.name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := got.Status.NodeInfo; i.MachineID != "saved" || i.ContainerRuntimeVersion != "ctab://2.3.0" {
+		t.Errorf("machine %q, runtime %q", i.MachineID, i.ContainerRuntimeVersion)
+	}
+}

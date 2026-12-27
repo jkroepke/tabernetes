@@ -335,7 +335,8 @@ func (tp *tabPod) run() {
 }
 
 // noRuntime is why the pod does not get the runtime of its RuntimeClass, or "".
-// As a node with containerd alone, a tab has one handler.
+// A tab has one runtime. It is also called runc, as on a node with containerd
+// alone, because that is what most manifests ask for.
 func (tp *tabPod) noRuntime(ctx context.Context) string {
 	name := ptr.Deref(tp.pod.Spec.RuntimeClassName, "")
 	if name == "" {
@@ -345,7 +346,7 @@ func (tp *tabPod) noRuntime(ctx context.Context) string {
 	if err != nil {
 		return err.Error()
 	}
-	if rc.Handler == "runc" {
+	if rc.Handler == vmName || rc.Handler == "runc" {
 		return ""
 	}
 	return fmt.Sprintf("rpc error: code = Unknown desc = failed to get sandbox runtime: no runtime for %q is configured", rc.Handler)
