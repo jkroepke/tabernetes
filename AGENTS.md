@@ -84,6 +84,8 @@ part that you are about to change or measure before you start:
 | --- | --- |
 | [k8s/AGENTS.md](k8s/AGENTS.md) | the kubelet of a tab, the network of the pods, terminal, helm, start and CPU time of the control plane |
 | [web/AGENTS.md](web/AGENTS.md) | the page and its workers, hibernation, image pulls, `proxy`, the npm API |
+| [node/AGENTS.md](node/AGENTS.md) | the node image and its agent: join over WebRTC, paired nodes, a real node in the tab, several CPUs |
+| [indexer/AGENTS.md](indexer/AGENTS.md) | pods that start with parts of their image |
 | [wasmkernel/AGENTS.md](wasmkernel/AGENTS.md) | the kernel of the pods, its hosts, init, the runtime API |
 | [wasmkernel/cpu/AGENTS.md](wasmkernel/cpu/AGENTS.md) | the CPU emulator and its JIT |
 
@@ -187,67 +189,6 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   of `k8s/tabernetes/vmexec.go`. `wasmkernel/test/init.test.mjs` runs init on
   the host (`TABERNETES_INIT_TEST`, no mounts, Linux only) and checks exec,
   attach, stdin acks, ttys and exit codes.
-- **Node join over WebRTC** with copy and paste signaling and STUN, one UDP mux per
-  node. The node runs without `--privileged`: the agent re-execs into
-  user/mount/net/cgroup namespaces, pasta (built from passt.top at the fixed
-  commit `6aa4f88`, no Renovate on purpose) for the network,
-  `KubeletInUserNamespace`. Keep `VOLUME /var/lib/containerd`.
-  A `--tmpfs` variant for containerd was discussed and not wanted.
-- **A real node in the tab** (`join --here`, `vmnode.js`, `nodeNetwork` in
-  `vmworker.js`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
-  a browser for educational purposes, slow is fine. The unmodified node image
-  runs like a pod (same worker, init and host code) on a second, larger
-  kernel (`arch/wasm/configs/node.config` in `jkroepke/linux`, 9.3 instead of
-  4.7 MB), so that the first pod does not pay for it. No WebRTC: the worker
-  claims 10.0.0.1:6443, connects to port 10250, and IP packets between nodes
-  go over a BroadcastChannel per cluster. Numbers and what does not fit:
-  `wasmkernel/AGENTS.md`, "A real node". Test:
-  `wasmkernel/test/browser/node.cjs`. The page cannot pull from ghcr.io (no
-  CORS), so the node image needs a mirror (the entry `ghcr.io` of `data-registry`). A
-  built-in of the terminal cannot run a command line with `exec` while it runs
-  in the shell of the shared worker (it waits forever), so the agent logs
-  "is Ready" and `join --here` waits for that. The images that the node image
-  brings, `crictl` and `runc` are its last layers, and the node starts before the page has them
-  (label `io.tabernetes.late-layers`): keep them last in `node/Dockerfile`. crun starts the containers, because runc
-  is a large Go program and takes three times as long on the emulated CPU (2026-12-27). containerd takes
-  every layer from the image store of the page (`node/agent/snapshots.go`, 2026-12-27): before, all images
-  were in the memory of the VM. The agent does ahead what the kubelet and flannel would wait for
-  ("The start of a node" in `wasmkernel/AGENTS.md`, 2026-12-27).
-- **Several CPUs for a real node, and for pods that ask for them** (2026-12-26,
-  "Several CPUs" in `wasmkernel/AGENTS.md`): a node has one per core of the
-  computer, at most 4, and 4 GiB; a pod has the whole cores of its CPU limit, at
-  most 8 (`podCPUs`). `join --here --cpus 8` gives a node more: on an M4, 8
-  instead of 4 make programs with 8 busy threads 1.2 to 1.4 times as fast, but
-  cost every node 270 MiB of the browser and more CPU time while it is idle, so
-  it is no default. Joe wants the most CPU and memory for arm64 containers and
-  the real kubelet, but no slower first pods. With several CPUs the first pod of a
-  tab takes 425 instead of 345 ms (M4), so a pod without such a limit keeps the
-  kernel for one. Workers can share memory only in an isolated page, so these machines
-  run in a frame with `Document-Isolation-Policy` that the service worker of
-  `proxy` serves (`web/src/isolated.js`): Chrome and Edge. The policy of the page
-  has to allow the frame (`frame-src 'self'`), and on an Arm computer that is no
-  Mac and has no Windows, the page cannot know whether several CPUs are safe: one
-  CPU there, as in Firefox and Safari. The kernel of the fork,
-  `wasmkernel/smp.mjs`, the emulator and the host code change together.
-- **Paired nodes** (`join --keep`, 2026-11-12): signaling through an ntfy
-  relay (`https://ntfy.sh` by default, it sends CORS), sealed with AES-GCM
-  and a key per node, so a node on a server needs no open port and comes
-  back after a reload. Chosen over an HTTPS endpoint in the agent (every
-  visitor would need a reachable URL with TLS). The pairing is a Secret in
-  kube-system; `dropNode` and `dropOldNodes` skip paired nodes. After a
-  hibernation the worker calls `restoreNode` again: the old `open`
-  functions are dead stand-ins. Tested with a fake ntfy (POST, `/json`,
-  `/sse`, `since=`) and the agent with `--no-kubelet`; a sealed offer is
-  ~700 bytes (ntfy.sh takes 4096). `join --kubectl` uses the same pairing
-  (kind `kubectl`, no node, no IP) for a kubectl outside the browser; the
-  agent prints the kubeconfig on stdout and logs on stderr, on Joe's wish.
-  Tested with a real kubectl v1.37.2 (get, create, auth whoami, after a
-  reload). The agent opens a data channel per TCP connection
-  (`node/agent/apiconn.go`, 2026-12-26). In Chrome, one of ~8000 channels that
-  the other side opened stays in the state "connecting" for good and cannot
-  send: the tab closes it, and the agent sends the start of the connection
-  again on a new one. And pion never uses the ID of a closed channel again, so
-  after 32767 connections there was none: the agent picks the IDs in turn.
 - **Persistence**: image layers in OPFS (`wasmkernel/api/layers.mjs`: tar, index and
   the index for tabfs), cluster as an etcd snapshot in IndexedDB (`state.go`,
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB. `forget` deletes all
@@ -262,73 +203,6 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   through `capture` of `terminal.js`: the session has one shell at a time,
   so it waits for the command line of the terminal and the other way round.
 - **Build tooling is mise** (`mise.toml` tasks), not a Makefile.
-- **A pod starts with parts of its image** (`indexer/`, `wasmkernel/api/parts.mjs`,
-  2026-12-26): off unless the mirror in `registry` has `parts`, the URL of an
-  index service. A first visitor waited for the download (nginx: 62 MB, 10 s at
-  50 Mbit/s), and a start reads a small part of it. Images stay unmodified, and
-  the index is made from the layer at its first pull, so nobody maintains
-  profiles.
-  - The index has the tar without the data of its files, and a place every 256
-    KiB from which the gzip file unpacks: `DecompressionStream` gets the 32 KiB
-    before the place as a small deflate stream (the prelude), the bytes of a
-    range request and an empty last block. 2-7 % of the layer.
-  - One loader worker per pod fetches what a read of tabfs waits for (the kernel
-    could already wait for a read), plus one part ahead, and the rest once
-    nobody asked for 100 ms. It ends with its pod, and the next pod with the
-    layer goes on. The pages share the file by `readwrite-unsafe` handles, which only
-    Chromium has: Firefox pulls whole layers, as without the index.
-  - The digest of the whole tar is checked at the end (`rootfs.diff_ids`), so a
-    pod runs on unchecked data until then. If it is wrong, the layer is not
-    kept, and the next pull takes the whole one.
-  - The indexer deletes what nobody asked for in a week (`-keep`). A page may have
-    kept the head of an index that is gone: the 404 for the preludes makes the
-    indexer make it again, and after the third one the page takes the layer from
-    its start.
-  - The index service learns the parts that a start reads first
-    (`indexer/first.go`, 2026-12-26). A start reads ~25 places of nginx one after
-    the other, and each waited for a round trip. The reader tells the order once
-    its program read no new part of any layer for 3 s or ended (a layer alone is
-    quiet while the program waits for another one, so on a slow link the list of
-    it was one part long), if that differs from the list of the service, and the
-    loader of the next visitor gets these parts at once. The service keeps the
-    last 5 reports per image, because images share their base layer and read
-    other parts of it, and nobody maintains them.
-  - Range requests need `cache: "no-store"`: the HTTP cache of Chromium does
-    one request after the other for the same URL, whatever range each has.
-  - Without a list and with answers that take over 60 ms to begin, the background
-    goes on while a reader waits, behind the parts that were asked for last.
-  - All pods share the link, also those of other tabs (2026-12-27). A loader whose
-    program waits says so on a BroadcastChannel, and the others stop their background
-    (`#yield` in `parts.mjs`). A request of the background that is larger than what
-    comes in one round trip ends then, and the rest of it comes later. Before, a pod
-    waited for the rest of the image of the one before. HTTPD right behind nginx,
-    M4, 6 rounds, medians: 2994 -> 1650 ms with 50 Mbit/s and 30 ms, 2134 -> 1374
-    ms with 200 Mbit/s and 100 ms, on a real node 5.9 -> 3.1 s. The price: both
-    images are whole later, 2 % on the first link and 10 % on the second.
-  - A `registry:3` answers a range request with the whole layer (200) while the
-    layer is not in its cache, and keeps it only if somebody reads it to the
-    end: then the loader does that.
-  - Headless Chromium, 4 cloud cores, 50 Mbit/s and 30 ms, first visit, 5
-    alternating rounds, medians, `kubectl run` until the program is up (CPU of
-    all processes until then): nginx 10.5 -> 3.7 s (4.2 -> 2.8), httpd 7.9 ->
-    2.7 (3.6 -> 2.2), Node.js 14.0 -> 7.3 (11.2 -> 7.1), Python 11.1 -> 8.4
-    (13.4 -> 12.9), Java 19.1 -> 4.8 (13.0 -> 4.9), Redis 10.1 -> 5.9 s (7.6 ->
-    5.4). The whole image of nginx is there after 11.3 instead of 10.5 s, for 5.4
-    instead of 4.2 s of CPU. On an unlimited link nginx does not start sooner
-    (1034 against 1058 ms, 2 rounds), and a second pod right behind it took
-    371 instead of 231 ms.
-  - With `no-store` and the learned parts, the same but 2-3 rounds, first nginx
-    whole / in parts before / without a list / with one: 50 Mbit/s and 30 ms
-    11.1 / 3.9 / 4.0 / 3.9 s, 100 ms 11.2 / 7.1 / 6.1 / 4.2 s, 250 ms 11.7 /
-    13.4 / 9.2 / 5.9 s; 200 Mbit/s and 30 ms 3.2 / 2.4 / 2.3 / 1.4 s, 100 ms 3.4
-    / 5.7 / 3.4 / 2.3 s. Before, parts were slower than the whole image for a
-    visitor far away. 100 Mbit/s and 40 ms, before -> with a list (CPU): nginx
-    3.3 -> 1.7 s (3.6 -> 3.0), httpd 2.3 -> 1.3 (2.5 -> 2.1), Node.js 6.1 -> 3.6
-    (8.4 -> 6.5), Python 7.5 -> 5.3 (15.3 -> 13.2), Java 4.3 -> 2.8 (6.4 ->
-    4.8), Redis 5.1 -> 2.7 (6.9 -> 5.0).
-  - No gain beyond the noise: places every 64 or 128 KiB, none or two parts
-    ahead, a read-ahead that grows (on a near link).
-  - Test: `wasmkernel/test/browser/parts.cjs`, with the indexer.
 - **Persistence rules**: the etcd snapshot is saved only after boot, and a
   change of lease keys alone does not trigger a save. A snapshot of another
   Kubernetes minor version, or one that fails to boot, is dropped. `forget`
@@ -390,30 +264,6 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   (`kubectl logs` says so): the host has to give the CPU memory for its decoded
   instructions. Until then a stale one ran without the JIT (one warning in the
   console): pods worked, and everything was 5-10x slower.
-
-## Node gotchas
-
-- containerd registry pulls are HTTP/1.1 only. Pulls stalled on Docker
-  Desktop/WSL2 (bytes stop arriving in the netns; not pasta, not containerd).
-  Mitigations in place: `use_local_image_pull = true`, pull progress timeout
-  20 s, and preloaded system images in the node image (an OCI layout served by
-  `node/agent/imagemirror.go`). To debug a hang: `kill -USR1` containerd via
-  `/proc` (the image has no `kill`/procps) and read the goroutine dump in
-  `/var/log/containerd.log`; the agent restarts a killed containerd.
-- What the stall investigation (2026-11-08) proved, so nobody repeats it:
-  the goroutine dump showed a fetch blocked in a TLS read for 13 min, so no
-  bytes reached the netns. A newer pasta and a CONNECT proxy with a native
-  socket (tried, then reverted) both still stalled, so pasta is not the cause.
-  pasta answers TCP keepalives locally, so a dead upstream connection never
-  dies; only the timeout helps. The CRI transfer service counts a layer as
-  active only after its first progress, so the plain progress timeout did
-  not fire; `use_local_image_pull` counts every HTTP request. 20 s, not 10 s,
-  because of TCP retransmit backoff. `serializeImagePulls` stays `false`:
-  serial pulls plus back-off made the start take ~3 min. Parked alternatives:
-  Netavark (Podman only), RootlessKit (same as `userns.go`),
-  gvisor-tap-vsock, bypass4netns.
-- LAN join: publish the UDP port on all interfaces and pass
-  `--advertise <LAN IP>` (the browser hides its IPs behind mDNS).
 
 ## Testing without the maintainer's hosts
 
