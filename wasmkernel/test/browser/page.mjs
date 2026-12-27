@@ -73,7 +73,7 @@ import { createCluster, createNode, invited } from "./tabernetes.js";
 if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(document.getElementById("tabernetes"), {
   assets: "/", css: false, registry: ${JSON.stringify(mirrors())}, hostname: "test", links: true, proxy: {},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
-  onProgress: (p) => { globalThis.lastProgress = p; },
+  onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; },
 });
 </script>
 `;

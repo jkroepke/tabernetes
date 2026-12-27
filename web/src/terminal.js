@@ -875,24 +875,25 @@ async function fetchBinary(term, opts, parts) {
   const { body, cached } = dl;
   // The page knows the exact size of the file (the option size), the header only maybe.
   const size = opts.wasmSize || dl.total;
-  let total = size, loaded = 0;
+  const path = new URL(opts.wasmURL, location.href).pathname, zst = path.endsWith(".zst");
+  // The start of a .zst file says how much of it is the first binary.
+  let total = size, loaded = 0, known = !zst;
   const what = cached ? ["compiling from the browser cache", "compiling"] : ["downloading and compiling", "downloading"];
   const counted = body.pipeThrough(new TransformStream({
     transform(chunk, ctl) {
       if (!total || loaded < total) {
         loaded = Math.min(loaded + chunk.length, total || Infinity);
         term.write(progressLine(term.cols, what, loaded, total));
-        opts.onProgress?.({ loaded, total, cached });
+        if (known) opts.onProgress?.({ loaded, total, cached });
       }
       ctl.enqueue(chunk);
     },
   }));
-  const path = new URL(opts.wasmURL, location.href).pathname;
-  if (!path.endsWith(".zst")) {
+  if (!zst) {
     parts.end(); // only the .zst file has them
     return { stream: path.endsWith(".gz") ? counted.pipeThrough(new DecompressionStream("gzip")) : counted, cached };
   }
-  const frames = zstdFrames(counted, size, (n) => { total = n; });
+  const frames = zstdFrames(counted, size, (n) => { total = n; known = true; });
   async function* first() {
     for (;;) {
       const { value, done } = await frames.next();

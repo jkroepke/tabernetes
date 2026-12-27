@@ -226,7 +226,7 @@ func TestDownwardAPILimits(t *testing.T) {
 		{"both", ptr.To(limits("300m", "128Mi")), limits("200m", ""), "200 128"},
 	} {
 		c := corev1.Container{Name: "c", Resources: tt.ctr}
-		tp := &tabPod{pod: &corev1.Pod{Spec: corev1.PodSpec{Resources: tt.pod, Containers: []corev1.Container{c}}}}
+		tp := &tabPod{n: &tabNode{}, pod: &corev1.Pod{Spec: corev1.PodSpec{Resources: tt.pod, Containers: []corev1.Container{c}}}}
 		var got []string
 		for _, r := range []struct{ resource, divisor string }{{"limits.cpu", "1m"}, {"limits.memory", "1Mi"}} {
 			v, err := tp.envValue(t.Context(), &tabCtr{spec: c}, corev1.EnvVar{ValueFrom: &corev1.EnvVarSource{ResourceFieldRef: &corev1.ResourceFieldSelector{Resource: r.resource, Divisor: resource.MustParse(r.divisor)}}}, nil)

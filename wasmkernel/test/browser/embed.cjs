@@ -25,7 +25,8 @@ async function main() {
     assert.doesNotMatch(s, /\[ \.{4} \]/);
   });
   await check("onProgress of the download", async () => {
-    const { loaded, total, cached } = await page.evaluate(() => globalThis.lastProgress);
+    const [first, { loaded, total, cached }] = await page.evaluate(() => [globalThis.firstProgress, globalThis.lastProgress]);
+    assert.equal(first.total, total);
     assert.ok(loaded > 2 ** 20 && loaded === total && !cached, `${loaded} of ${total}`);
   });
   // Both ask Go for something whose code loads later: the first time counts.

@@ -157,7 +157,7 @@ const spawnCompiler = () => helper("compile");
 // bootVM boots the kernel of the pod (~30 ms), without the files of the pod.
 async function bootVM(m, memory) {
   return new Machine({
-    modules: await modulesOf(m), memory, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu"), spawnCompiler,
+    modules: await modulesOf(m), memory, reserve: m.reserve, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu"), spawnCompiler,
     release: RELEASE,
     onFail: (message) => { flushConsole(); post({ type: "error", message }); },
   }).boot();
