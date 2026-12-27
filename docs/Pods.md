@@ -91,7 +91,7 @@ VM.
 ## The VM
 
 The VM has one CPU core. With a CPU limit of 2 or more the pod gets that many
-whole cores, at most four, and not more than your computer has:
+whole cores, at most eight, and not more than your computer has:
 
 ```sh
 kubectl set resources deployment web --limits=cpu=4 --requests=cpu=100m
@@ -100,6 +100,8 @@ kubectl set resources deployment web --limits=cpu=4 --requests=cpu=100m
 Without the request, the scheduler reserves as much as the limit. More cores pay
 for programs with several busy threads or processes: on an Apple M4, a Node.js
 program with four busy workers needs 2.4 seconds with four cores and 7.5 with one.
+Cores beyond the fast ones of the computer (the M4 has four) help less: eight workers
+need 3.1 seconds with eight cores and 4.3 with four.
 Everything else starts sooner with one, so a pod without a limit has one. Several cores need what they
 need for [a node in the tab](Joining%20Nodes#a-node-in-the-tab): Chrome or Edge,
 and a page that allows it. Otherwise the pod has one.

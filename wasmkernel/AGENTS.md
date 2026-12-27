@@ -808,9 +808,9 @@ and the frame below has to come first ("Numbers"). What the kernel does differen
   (`host/kernelworker.mjs`; `smp` of `boot` and `new Machine`). CPU 0 is in the worker of the machine and has
   the devices. A call of another CPU for one waits in a box until CPU 0 has run it (`serve` in
   `host/kernel.mjs`). Arguments that are i64 are a BigInt there.
-- **One file for a node** (`smp.mjs`, `dist/node/vmlinux.wasm`, 7.3 -> 9.3 MB, with gzip 2.6 -> 3.2): the kernel; its
+- **One file for a node** (`smp.mjs`, `dist/node/vmlinux.wasm`, 7.3 -> 11.5 MB, with gzip 2.6 -> 3.8): the kernel; its
   data in the custom section `data`, because every instance would write its data segments again; and
-  the emulator of each CPU in `cpu0` to `cpu3`. With one CPU the same file runs with `cpu0`.
+  the emulator of each CPU in `cpu0` to `cpu7`. With one CPU the same file runs with `cpu0`.
 - **A task that sleeps in the kernel stays on its CPU**: its stack belongs to the engine of that worker
   (JSPI). It can move before its first run and between two slices of user code. It took two fixes
   to live with that: `taskset` moves a task when it returns to user code, and the rescuer of a
@@ -827,8 +827,9 @@ and the frame below has to come first ("Numbers"). What the kernel does differen
 - **Any CPU may end the machine.** CPU 0 then has to give up its timers and what it waits for, else
   Node.js does not exit (`halt` in `host/kernel.mjs`).
 - **The memory of a node** is all that a Wasm memory can have, 4 GiB; its kernel takes it only when it needs
-  it ("RAM on demand"). Its image starts at 64 MiB, behind four CPUs of 16 MiB: with the same memory
-  it has 48 MiB less than the kernel for one CPU, so `Machine` adds them (`SEVERAL_CPUS` in `api/machine.mjs`).
+  it ("RAM on demand"). Its image starts at 128 MiB, behind eight CPUs of 16 MiB: with the same memory
+  it has 112 MiB less than the kernel for one CPU, so `Machine` adds them (`modulesOf` in `api/machine.mjs` counts
+  the CPUs in the file). A node has all 4 GiB already, and loses them.
 - **It has memory cgroups**, which the kernel of a pod has not: the OOM killer ends one process, as on a node.
   A task that is in the root cgroup counts as one of a container that is only a PID namespace, so
   that this kernel can run a pod too: then the container ends.
@@ -897,6 +898,16 @@ processes of the browser.
 | PostgreSQL, first start | 2.51 / 3.83 s | 2.57 / 3.92 s | 2.63 / 4.13 s |
 | memory of the browser, three idle pods | 925 MiB | 1076 MiB | 1132 MiB |
 
+| 8 busy threads, 4 or 8 CPUs | a pod with 4 | with 8 | a node with 4 | with 8 |
+| --- | --- | --- | --- | --- |
+| busy shells | 2.23 / 8.8 s | 1.61 / 12.2 s | 4.59 / 9.7 s | 3.58 / 12.8 s |
+| Node.js, eight workers | 4.32 / 17.9 s | 3.14 / 23.9 s | 6.63 / 19.0 s | 5.64 / 24.6 s |
+| Python, `Pool(8)` | 2.98 / 8.0 s | 2.56 / 10.3 s | 5.61 / 9.1 s | 4.61 / 11.2 s |
+
+- The kubelet looks once per second whether a pod ended, so the times on a node are rough. 8 instead of 4 CPUs cost a node
+  272 MiB of the browser (2141 -> 2413), 126 MiB of its own memory, ~50 ms of CPU per second while it is idle (207 -> 255,
+  the rounds go from 164 to 270) and nothing until it is Ready; ten nginx pods at once took 1.84 -> 1.96 s. 6 CPUs brought
+  next to nothing. So a node has 4 unless somebody asks for more (`join --here --cpus 8`).
 - A pod without a limit is as fast as before pods could have several CPUs (8 rounds in turns): first pod 354 -> 351 ms,
   1031 -> 1035 ms of CPU.
 - Behind a pod with one CPU, the first one with several pays for the frame and cold code: 299 instead of 161 ms, 952

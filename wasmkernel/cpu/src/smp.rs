@@ -12,7 +12,7 @@ use crate::layout::*;
 use crate::share::{NPAIRS, PAIRS};
 use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::SeqCst};
 
-pub const MAX_CPUS: u32 = 4;
+pub const MAX_CPUS: u32 = 8;
 pub const ME: u32 = BASE / CPU_SIZE;
 /// instructions between two looks at the queue
 pub const SLICE: i32 = 16384;

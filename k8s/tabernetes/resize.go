@@ -43,7 +43,7 @@ func vmSize(spec *corev1.PodSpec) int64 {
 // podCPUs is how many CPUs the VM gets: as many whole ones as the CPU limit of the
 // pod has. A pod without a limit has one: its kernel and its programs
 // start faster with one (wasmkernel/AGENTS.md, "Several CPUs"). The computer may
-// have fewer, and the kernel is built for four.
+// have fewer, and the kernel is built for eight.
 func podCPUs(spec *corev1.PodSpec) int64 {
 	return max(podLimit(spec, corev1.ResourceCPU, (*resource.Quantity).MilliValue)/1000, 1)
 }

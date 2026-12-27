@@ -167,7 +167,7 @@ export function start(element, options, url, size = 0) {
     if (options.node) {
       node = current.then((t) => {
         if (!t.capture) throw new Error("the cluster did not start");
-        return t.nodes.join({ here: true });
+        return t.nodes.join({ ...(options.node === true ? {} : options.node), here: true });
       });
       // the cluster runs without it, and the page may never ask for it
       node.catch((e) => console.warn("tabernetes: the node in this tab:", e));

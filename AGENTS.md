@@ -498,7 +498,10 @@ that name.
 - **Several CPUs for a real node, and for pods that ask for them** (2026-12-26,
   "Several CPUs" in `wasmkernel/AGENTS.md`): a node has one per core of the
   computer, at most 4, and 4 GiB; a pod has the whole cores of its CPU limit, at
-  most 4 (`podCPUs`). Joe wants the most CPU and memory for arm64 containers and
+  most 8 (`podCPUs`). `join --here --cpus 8` gives a node more: on an M4, 8
+  instead of 4 make programs with 8 busy threads 1.2 to 1.4 times as fast, but
+  cost every node 270 MiB of the browser and more CPU time while it is idle, so
+  it is no default. Joe wants the most CPU and memory for arm64 containers and
   the real kubelet, but no slower first pods. With several CPUs the first pod of a
   tab takes 425 instead of 345 ms (M4), so a pod without such a limit keeps the
   kernel for one. Workers can share memory only in an isolated page, so these machines

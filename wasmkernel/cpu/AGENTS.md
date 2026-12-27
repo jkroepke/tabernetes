@@ -1900,13 +1900,13 @@ times as fast (3 runs), FMLA, which had code before, is the same.
 
 ## Several CPUs (2026-12-26)
 
-The feature `smp` makes the emulator for a machine with up to four CPUs, which are instances in one
+The feature `smp` makes the emulator for a machine with up to eight CPUs, which are instances in one
 shared memory, each in a worker (`build-smp.sh`, `src/smp.rs`, `src/share.rs`; the kernel and the page
 around it: ["Several CPUs"](../AGENTS.md#several-cpus-2026-12-26)). Without the feature, nothing of it is in the
 module: a pod does not pay for it.
 
 - **A build per CPU.** Registers, statics and tables have constant addresses, so each CPU is linked for 16
-  MiB of its own (`BASE` in `src/layout.rs`). The four builds take 7 to 9 s.
+  MiB of its own (`BASE` in `src/layout.rs`). The eight builds take 14 s on 4 cores.
 - **What a CPU caches goes on all of them before anyone goes on**: translations, and decoded or compiled
   code. `broadcast` puts a request into a queue of each CPU that can have it (`ASIDS`, `PAGES`: a bit for
   each address space and each page of code), and waits until it is done, or until that CPU runs no user
@@ -1921,7 +1921,7 @@ module: a pod does not pay for it.
   them share (`SHARE`: the maps of blocks, `LEAVES`). A new static that compiled code reads belongs into one of
   the two, and into `signature()` if the linker places it: CPUs whose signature is another one than that
   of CPU 0 take no modules. Nothing breaks without that, every CPU only compiles the page again, so
-  `test/smp.test.mjs` compares the modules of the four builds.
+  `test/smp.test.mjs` compares the modules of all builds.
 - **A page that changes** while another CPU compiles it or takes its module: `CHANGES` counts the changes of a
   page, and whoever made or took a module looks at the number again at the end.
 - **The order of memory.** A load or a store without an order is one of Wasm without an order. x86 keeps
@@ -1943,6 +1943,13 @@ module: a pod does not pay for it.
   the new second half beside the old first one, never the other way round. Pairs of 8 bytes are one access.
 - **What the JIT leaves out**: `a64_code_changed` of another CPU ends a slice late, by up to 16384
   instructions. The CPU that changed the code waits for that.
+- **Tried and dropped: all CPUs count together when a page is worth its compile** (2026-12-27). Each CPU counts for
+  itself, so with four of them a page can be interpreted four times as long. With one count per page, 1 to 36 % less was
+  interpreted and 4 to 76 % more modules were made, and nothing got faster: wall time and CPU of a Python pool 3.94 /
+  7.44 -> 3.85 / 7.32 s, Node.js with workers 2.41 / 7.99 -> 2.50 / 8.26, the first start of PostgreSQL 4.96 / 6.70 ->
+  5.00 / 6.77, Java 5.75 / 15.5 -> 5.59 / 16.5 (Node.js on 4 cloud cores, 5 rounds), and an idle node takes 178 -> 184 ms
+  of CPU per second (Chromium, two nodes side by side, 7 windows of 20 s). A page is compiled once its interpretation
+  cost as much as the compile, so a bit sooner or later is the same.
 
 Tests: `A64_WASM=<dist/node/vmlinux.wasm>` runs all tests of this directory on CPU 0 of the build for
 several CPUs (difftest 86300 cases against QEMU 8.2 and `fuzz.mjs --count 20`: no difference). What only shows with more than

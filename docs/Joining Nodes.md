@@ -62,7 +62,9 @@ kubelet of a tab: the node is Ready about 20 seconds after the image is there,
 and CoreDNS a few seconds later. It takes about 1.5 GB of memory, up to 4 GB.
 `unjoin <node>` or closing the tab ends it.
 
-The node has as many CPU cores as your computer, at most four. That needs
+The node has as many CPU cores as your computer, at most four, or with
+`join --here --cpus 8` at most eight: each one more takes about 70 MB of memory
+and some CPU time also while the node is idle. Several cores need
 Chrome or Edge, and a page whose policy allows it (the `frame-src` in
 [Embedding](Embedding#files-of-a-release)). In other browsers it has one core
 and takes about twice as long. So it does on Arm computers that are neither a

@@ -30,8 +30,7 @@ const CMDLINE = "console=hvc0 quiet loglevel=3"
   + ' sysctl.net.ipv4.tcp_rmem="4096 131072 6291456" sysctl.net.ipv4.tcp_wmem="4096 16384 4194304"';
 // The kernel takes RAM only when a program needs it, and the browser backs only what was written.
 const DEFAULT_MEMORY = 2 ** 30;
-// The image of a kernel for several CPUs begins that much later in the memory: the CPUs are before it.
-const SEVERAL_CPUS = 48 << 20;
+const CPU_SIZE = 16 << 20; // of ../cpu/src/layout.rs
 // where init expects things in the root of the machine
 const CONFIG = ".tabernetes/config.json", CONTAINERS = ".tabernetes/c", VOLUMES = ".tabernetes/v", ADD = ".tabernetes/add", UPDATE = ".tabernetes/update";
 
@@ -46,13 +45,15 @@ const SYNC_WAIT_MS = 3000;
 const utf8 = new TextDecoder();
 const bytesOf = (base64) => Uint8Array.from(atob(base64), (x) => x.charCodeAt(0));
 
-// A kernel for several CPUs has the module of each in its file (../smp.mjs).
-const cpuOf = (kernel, n) => WebAssembly.Module.customSections(kernel, `cpu${n}`)[0];
+// A kernel for several CPUs has the module of each in its file (../smp.mjs). Its image begins behind
+// the memory of all of them, that of a pod behind one CPU: room is the difference.
 async function modulesOf({ kernel: file, cpu }, n, worker) {
   const kernel = file instanceof WebAssembly.Module ? file : await WebAssembly.compile(file);
-  if (!cpuOf(kernel, 0)) return { vmlinux: kernel, cpu };
-  const cpus = await Promise.all(Array.from({ length: worker ? n : 1 }, (_, i) => cpuOf(kernel, i)).filter(Boolean).map((b) => WebAssembly.compile(b)));
-  return { vmlinux: kernel, cpu: cpus[0], smp: { cpus: cpus.slice(1), worker } };
+  const all = [];
+  for (let b; ([b] = WebAssembly.Module.customSections(kernel, `cpu${all.length}`)) && b;) all.push(b);
+  if (!all.length) return { vmlinux: kernel, cpu };
+  const cpus = await Promise.all(all.slice(0, worker ? n : 1).map((b) => WebAssembly.compile(b)));
+  return { vmlinux: kernel, cpu: cpus[0], smp: { cpus: cpus.slice(1), worker }, room: (all.length - 1) * CPU_SIZE };
 }
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -209,7 +210,7 @@ export class Machine {
     this.options = o;
     this.memory = o.memory ?? DEFAULT_MEMORY;
     this.reserve = Math.max(this.memory, DEFAULT_MEMORY); // setMemory goes up to it
-    this.room = 0; // SEVERAL_CPUS with such a kernel: it comes on top of both
+    this.room = 0; // of modulesOf: it comes on top of both
     this.vm = null; // of ../host/kernel.mjs
     this.state = "new"; // booting, ready, going, running, closed
     this.containers = [];
@@ -249,8 +250,8 @@ export class Machine {
     this.bootMemory = this.memory;
     const ready = new Promise((resolve, reject) => { this.booted = (failure) => (failure ? reject(failure) : resolve()); });
     ready.catch(() => {});
-    const modules = await modulesOf(o.modules, o.cpus ?? 1, o.spawnCPU);
-    this.room = modules.smp ? SEVERAL_CPUS : 0;
+    const { room = 0, ...modules } = await modulesOf(o.modules, o.cpus ?? 1, o.spawnCPU);
+    this.room = room;
     const vm = await boot({
       ...modules, memory: this.memory + this.room, reserve: this.reserve + this.room,
       initrd: initramfs(o.modules.init), cmdline: CMDLINE, jitThreshold: o.jitThreshold ?? 0,

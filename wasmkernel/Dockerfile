@@ -39,7 +39,7 @@ FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS node-kernel
 COPY smp.mjs /src/
 COPY --from=kernel /node/vmlinux.wasm /src/
 COPY --from=cpu /out/smp/ /src/
-RUN cd /src && node smp.mjs vmlinux.wasm /vmlinux.wasm cpu0.wasm cpu1.wasm cpu2.wasm cpu3.wasm
+RUN cd /src && node smp.mjs vmlinux.wasm /vmlinux.wasm cpu0.wasm cpu1.wasm cpu2.wasm cpu3.wasm cpu4.wasm cpu5.wasm cpu6.wasm cpu7.wasm
 
 # PID 1 (init/)
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS init-build

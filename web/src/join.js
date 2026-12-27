@@ -6,11 +6,12 @@
 // (vmnode.js). The npm package has the same as calls (api, lib.js).
 import { mirrorsOf } from "../../wasmkernel/api/images.mjs";
 import { DEFAULT_RELAY, exchange, sayGone } from "./relay.js";
-import { nodeVM } from "./vmnode.js";
+import { MAX_CPUS, nodeVM } from "./vmnode.js";
 import { unsupported } from "./vm.js";
 
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
+const USAGE = "usage: join [--here [--cpus <n>] | --keep | --kubectl] [--relay <ntfy URL>]";
 
 // Instead of --privileged. See docs/Node Container.md (the wiki) for why each flag is needed.
 const NODE_FLAGS = "--pull always --memory 2g --pids-limit 4096 --security-opt seccomp=unconfined --security-opt systempaths=unconfined --security-opt apparmor=unconfined --device /dev/net/tun";
@@ -412,8 +413,9 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   };
 
   // here starts a node in this tab. log(text) gets the output of its agent.
-  const here = async (log, pulled) => {
+  const here = async (log, { cpus, pulled } = {}) => {
     if (unsupported) throw new Error(unsupported);
+    if (cpus !== undefined && !(Number.isInteger(cpus) && cpus >= 1 && cpus <= MAX_CPUS)) throw new TypeError(`a node in the tab has 1 to ${MAX_CPUS} CPUs`);
     if (!vm?.kernelURL) throw new Error("this page has no kernel for a node in the browser");
     let node = null;
     const open = (label) => (node ? node.open(label) : Promise.reject(new Error("the node starts")));
@@ -423,7 +425,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       m: Object.keys(mirrorsOf(registry)), // for the containerd of the node
     });
     node = nodeVM({
-      vm, image, registry, info, token, log, pulled,
+      vm, image, registry, info, token, cpus, log, pulled,
       onChannel: (ch) => (cluster ? cluster.bridge(ch) : globalThis.tabernetes.attachChannel(ch)),
     });
     if (cluster) cluster.dataChannels.set(info.name, open);
@@ -443,11 +445,14 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
 
   // joinHere is join --here: it shows the log of the agent until the
   // node runs, or Ctrl-C.
-  const joinHere = async ({ term, active }) => {
+  const joinHere = async (cpus, { term, active }) => {
     let quiet = false;
     const show = (text) => { if (!quiet) term.write(text.replace(/\r?\n/g, "\r\n")); };
-    const { info, node } = await here(show, (m) => {
-      if (!quiet) term.writeln(m.present ? "The node image is in the browser already." : `Pulled the node image (${Math.round(m.size / 1e6)} MB) in ${Math.round(m.ms / 1000)} s.`);
+    const { info, node } = await here(show, {
+      cpus,
+      pulled(m) {
+        if (!quiet) term.writeln(m.present ? "The node image is in the browser already." : `Pulled the node image (${Math.round(m.size / 1e6)} MB) in ${Math.round(m.ms / 1000)} s.`);
+      },
     });
     term.writeln(`${info.name} starts in this tab: a Linux VM with containerd and the real kubelet.`);
     term.writeln(DIM(`It needs up to 4 GB of memory and ends with this tab, or with ${`unjoin ${info.name}`}.`));
@@ -469,7 +474,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
 
   const help = (term) => {
     for (const l of [
-      `usage: join [--here | --keep | --kubectl] [--relay <ntfy URL>]`,
+      USAGE,
       "",
       `${B("join")}            connect a docker node for this visit. Copy and paste: the`,
       `                docker run carries the offer, and join asks for the ${B("accept ...")} line`,
@@ -480,7 +485,8 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       `                open port. ${B("unjoin <node>")} removes it.`,
       `${B("join --here")}     a node in this tab, without docker: the real kubelet, containerd,`,
       `                kube-proxy and flannel in a Linux VM. Slow, and it needs up to 4 GB of`,
-      `                memory. ${B("unjoin <node>")} ends it.`,
+      `                memory. ${B("unjoin <node>")} ends it. It has up to four CPU cores, with`,
+      `                ${B("--cpus <n>")} up to n (at most ${MAX_CPUS}), if your browser and computer do.`,
       `${B("join --kubectl")}  run kubectl outside the browser: the same node image forwards`,
       `                127.0.0.1:6443 to the cluster and prints a kubeconfig.`,
       `                ${B("unjoin kubectl-<n>")} takes the access back.`,
@@ -538,10 +544,10 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   // The calls of the page (lib.js). nodeReady(name) tells whether the node
   // is Ready in the cluster.
   const api = {
-    async join({ here: inTab = false, log = () => {}, keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {
+    async join({ here: inTab = false, cpus, log = () => {}, keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {
       if (inTab) {
         if (keepIt || remote || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without keep, remote and advertise");
-        const { info, node } = await here(log);
+        const { info, node } = await here(log, { cpus });
         const ready = (async () => {
           while (!node.ready) {
             if (!alive(node)) throw new Error(`${info.name} ended: ${node.error || "it was removed"}`);
@@ -611,21 +617,23 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
 
   const builtins = {
     async join(args, { term, ask, active }) {
-      let keepIt = false, kubectl = false, inTab = false, via = relay;
+      let keepIt = false, kubectl = false, inTab = false, cpus, via = relay;
       for (let i = 0; i < args.length; i++) {
         if (args[i] === "--help" || args[i] === "-h") { help(term); return; }
         if (args[i] === "--keep") keepIt = true;
         else if (args[i] === "--kubectl") kubectl = true;
         else if (args[i] === "--here") inTab = true;
+        else if (args[i] === "--cpus" && args[i + 1]) { inTab = true; cpus = Number(args[++i]); }
+        else if (args[i].startsWith("--cpus=")) { inTab = true; cpus = Number(args[i].slice(7)); }
         else if (args[i] === "--relay" && args[i + 1]) { keepIt = true; via = args[++i]; }
         else if (args[i].startsWith("--relay=")) { keepIt = true; via = args[i].slice(8); }
         else {
-          term.writeln(`usage: join [--here | --keep | --kubectl] [--relay <ntfy URL>], or join --help`);
+          term.writeln(`${USAGE}, or join --help`);
           return;
         }
       }
       if (inTab) {
-        try { return await joinHere({ term, active }); } catch (e) {
+        try { return await joinHere(cpus, { term, active }); } catch (e) {
           term.writeln(`join: ${e.message}`);
           return 1;
         }

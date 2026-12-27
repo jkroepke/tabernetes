@@ -74,7 +74,8 @@ const SLEEP = ["sh", "-c", "echo pid $$; exec sleep 1000"];
 // a pod with the containers cs (args, and more fields of init's config), all of the busybox image,
 // and more files; before(pod) runs before "go"
 async function start(t, cs, conf = {}, { files = {}, before, memory = 128 << 20, reserve } = {}) {
-  const kernel = await loadKernel();
+  const kernel = await loadKernel(), { room = 0 } = kernel;
+  if (conf.memory) conf = { ...conf, memory: conf.memory + room };
   const image = loadImage(path.join(env.IMAGES, "busybox"));
   const one = podConfig({ args: [] }), dir = (i) => `/.tabernetes/c/${i}`;
   const container = (c, i, root) => ({ name: `c${i}`, root, env: [PATH], cwd: "/", user: "", console: i === 0, ...c });
@@ -87,6 +88,7 @@ async function start(t, cs, conf = {}, { files = {}, before, memory = 128 << 20,
       ...cs.map(() => tabfsRoot(image).mounts[0])];
   }
   const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), memory, reserve, tabfs: { mounts } });
+  pod.room = room;
   t.after(() => pod.vm.halt());
   if (before) await before(pod);
   await pod.go();
@@ -391,7 +393,7 @@ const total = async (pod) => Number(/^MemTotal: +(\d+) kB$/m.exec((await exec(po
 test("the kernel takes RAM when a program needs it, and the limit changes while it runs", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP }], { memory: 512 * MiB }, { memory: 1024 * MiB, reserve: 1024 * MiB });
   const limit = async (mib) => {
-    const bytes = (mib + (cpus ? 48 : 0)) * MiB; // as startPod
+    const bytes = mib * MiB + pod.room;
     pod.control.length = 0;
     pod.line.send(`memory ${bytes}`);
     return (await pod.wait("memory", (l) => l.startsWith(`memory ${bytes}`))).split(" ").slice(2).join(" ");

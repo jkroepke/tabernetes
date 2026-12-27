@@ -185,7 +185,8 @@ await node.ready; // about 20 seconds after its image (~180 MB) is there
 
 It takes about 1.5 GB of memory, up to 4 GB, in every tab of the page, and it
 ends with its tab. It has up to four CPU cores if the
-[page allows it](#what-the-page-needs).
+[page allows it](#what-the-page-needs), and up to eight with `node: { cpus: 8 }` or
+`cluster.join({ here: true, cpus: 8 })`.
 
 TypeScript types come with the package (`index.d.ts`), with every option.
 

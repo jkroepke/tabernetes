@@ -17,7 +17,7 @@
   event and starts without it.
   `kubectl logs --previous` keeps the last run of each container.
 - Pods in the tab run `linux/arm64` images only, with one CPU core
-  ([up to four](Pods#the-vm) with a CPU limit) and at most 3.5 GiB of RAM. The
+  ([up to eight](Pods#the-vm) with a CPU limit) and at most 3.5 GiB of RAM. The
   kernel runs at full speed, but the programs of the image run on an emulated
   CPU: nginx starts in well under a second, a database in half a minute, and a
   large Java server takes minutes.
