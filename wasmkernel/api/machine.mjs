@@ -197,6 +197,7 @@ export class Machine {
    * @param {{kernel: WebAssembly.Module | BufferSource, cpu: WebAssembly.Module | BufferSource, init: Uint8Array}} o.modules
    *   A kernel for several CPUs (../smp.mjs) brings its own cpu.
    * @param {number} [o.memory] bytes (default 1 GiB)
+   * @param {number} [o.reserve] bytes up to which setMemory can go (default 1 GiB, at least memory)
    * @param {number} [o.cpus] how many CPUs the machine has (default 1), up to the ones in the file of the kernel
    * @param {() => Worker} [o.spawnCPU] makes the worker of another CPU, which runs run() of
    *   ../host/kernelworker.mjs with the first message; the page must be cross-origin isolated
@@ -212,7 +213,7 @@ export class Machine {
   constructor(o) {
     this.options = o;
     this.memory = o.memory ?? DEFAULT_MEMORY;
-    this.reserve = Math.max(this.memory, DEFAULT_MEMORY); // setMemory goes up to it
+    this.reserve = Math.max(this.memory, o.reserve ?? DEFAULT_MEMORY); // setMemory goes up to it
     this.room = 0; // of modulesOf: it comes on top of both
     this.vm = null; // of ../host/kernel.mjs
     this.compiler = undefined; // of spawnCompiler

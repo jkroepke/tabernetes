@@ -232,6 +232,9 @@ EOF`);
         await tab.sh(on("browser-3", "phone", "nginx:alpine"));
         await curl("", await ready("same"));
         await curl("", await ready("phone"));
+        const ram = async (pod) => Number((await tab.sh(`kubectl exec ${pod} -- awk '/MemTotal/ { print int($2 / 1024) }' /proc/meminfo`)).out);
+        const mib = [await ram("same"), await ram("phone")];
+        must(mib[0] > 900 && mib[1] > 400 && mib[1] <= 512, `${mib} MiB`);
       } finally { await same.close(); await phone.close(); }
     });
     await check("unjoin browser-1", async () => {
