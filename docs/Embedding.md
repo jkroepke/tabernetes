@@ -103,6 +103,10 @@ the node is not Ready yet: `ps`, `crictl ps` and the logs in `/var/log` show how
 visit; `cluster.shutdown({ purge: true })` deletes the cluster, the files and the images too. The
 option `onStop` tells every tab of the page.
 
+For a bar while the first visit downloads, the option `onProgress` of `createCluster` gets
+`{ loaded, total, cached }` in bytes for the control plane, and `join({ here: true, onProgress })`
+gets `{ loaded, total }` for the node image.
+
 For a bug report, `cluster.logs()` returns the logs of the control plane, also when the cluster
 did not start, and `join({ here: true, verbose: true, log })` gives `log` all that the kubelet and
 containerd of the node log.

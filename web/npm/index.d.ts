@@ -133,6 +133,11 @@ export interface ClusterOptions {
   links?: boolean;
   /** Gets `Cluster.nodes` each time that one of them has changed. */
   onNodes?: (nodes: readonly JoinedNode[]) => void;
+  /**
+   * Gets the progress of the binary of the control plane (~15 MB) while it downloads or comes from the
+   * cache of the browser, often: for a bar. It is not called when another tab has booted the cluster.
+   */
+  onProgress?: (progress: Progress & { readonly cached: boolean }) => void;
   /** Gets `Cluster.busy` each time that it has changed: for a button that calls `type`. */
   onBusy?: (busy: boolean) => void;
   /**
@@ -143,6 +148,13 @@ export interface ClusterOptions {
   onStop?: (how: "shutdown" | "poweroff" | "reboot") => void;
   /** More commands of the terminal, by name. */
   builtins?: Record<string, Builtin>;
+}
+
+/** How much of a download is there, in bytes. */
+export interface Progress {
+  readonly loaded: number;
+  /** 0 when it is not known. */
+  readonly total: number;
 }
 
 export interface ExecOptions {
@@ -236,6 +248,8 @@ export interface LocalJoinOptions {
   cpus?: number;
   /** Whether `log` also gets all that the kubelet and containerd log, not only their errors. */
   verbose?: boolean;
+  /** Gets the progress of the node image while it downloads. It is not called when the browser has the image. */
+  onProgress?: (progress: Progress) => void;
   /** Gets the output of the node while it starts and runs. */
   log?: (text: string) => void;
 }

@@ -24,6 +24,11 @@ async function main() {
     assert.match(s, /\[ {2}OK {2}\] Started kube-apiserver \(\d+\.\ds\)/);
     assert.doesNotMatch(s, /\[ \.{4} \]/);
   });
+  await check("onProgress of the download", async () => {
+    const [first, { loaded, total, cached }] = await page.evaluate(() => [globalThis.firstProgress, globalThis.lastProgress]);
+    assert.equal(first.total, total);
+    assert.ok(loaded > 2 ** 20 && loaded === total && !cached, `${loaded} of ${total}`);
+  });
   // Both ask Go for something whose code loads later: the first time counts.
   await check("the first command has several lines, the second is help", async () => {
     const idle = async () => { for (let i = 0; i < 100 && await page.evaluate(() => globalThis.cluster.busy); i++) await wait(100); };

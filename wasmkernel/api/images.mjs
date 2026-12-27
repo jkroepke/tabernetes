@@ -23,6 +23,8 @@ const PULL_PARALLEL = 3;
 // JavaScript (sha256.mjs). The JavaScript hash took ~400 ms of the ~1.3 s
 // pull of nginx (64 MB in 7 layers) on the only thread that also unpacks.
 const SUBTLE_HASH_MAX = 64 * 2 ** 20;
+// How often a worker tells how much of its layer came.
+const PROGRESS_MS = 100;
 // A file up to this size unpacks here (Images.layer): sooner than a worker starts.
 const INLINE_MAX = 2 ** 20;
 
@@ -130,8 +132,8 @@ async function sha256(bytes) {
 
 // checked streams the blob of a layer from open() and hashes it on the way. verify()
 // throws once the stream ended when the digest is wrong. size is the one
-// of the descriptor in the manifest.
-function checked(digest, size, open) {
+// of the descriptor in the manifest. onBytes(at) hears how much came so far.
+function checked(digest, size, open, onBytes) {
   // in memory and crypto.subtle, or streamed through sha256.mjs
   let buf = crypto.subtle && size > 0 && size <= SUBTLE_HASH_MAX ? new Uint8Array(size) : null;
   let hash = buf ? null : new SHA256();
@@ -164,6 +166,7 @@ function checked(digest, size, open) {
         if (buf) buf.set(chunk.value, at);
         else hash.update(chunk.value);
         at += chunk.value.length;
+        onBytes?.(at);
         c.enqueue(chunk.value);
       },
       cancel: (why) => body.cancel(why),
@@ -253,14 +256,14 @@ class Pull {
     return new URL(`/${this.prefix}-blobs/${digest}`, self.location.href).href;
   }
 
-  layer(digest, size) {
+  layer(digest, size, onBytes) {
     return checked(digest, size, async () => {
       const r = await this.get(`blobs/${digest}`).catch((e) => {
         throw new WebtuxError("registry-unreachable", `failed to copy: httpReadSeeker: failed open: ${e.message} (${this.unreachable})`);
       });
       if (!r.ok) throw this.refused(r, "failed to copy: httpReadSeeker: failed open: unexpected status code");
       return r.body;
-    });
+    }, onBytes);
   }
 
   // blob fetches a small blob (the config) through the Cache Storage.
@@ -313,6 +316,8 @@ export class Images {
    * @param {string} image
    * @param {object} [o]
    * @param {() => void} [o.onDownload] called when something of the image is missing
+   * @param {(loaded: number, total: number) => void} [o.onProgress] called while the missing layers
+   *   download, with their compressed bytes. It leaves out the ones of `later` and those in `parts`
    * @param {(config: object) => number} [o.later] how many of the last layers the caller does not
    *   wait for. They download after the others: `late` has a promise for each, and `layers` and
    *   `size` leave them out
@@ -321,12 +326,12 @@ export class Images {
    * @param {boolean} [o.parts] a layer may still be on its way: it has a `blob`, for a machine in
    *   this worker, and the store has it later. For a mirror with an index ("parts" of the endpoint)
    */
-  async pull(image, { onDownload = () => {}, later, anyPlatform, parts } = {}) {
+  async pull(image, { onDownload = () => {}, onProgress, later, anyPlatform, parts } = {}) {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     const { registry } = this.options;
     p.endpoint = endpointOf(typeof registry === "function" ? await registry(ref) : mirrorFor(registry, ref), ref);
     await this.open();
-    return this.#fromRegistry(p, ref, onDownload, { later, anyPlatform, parts });
+    return this.#fromRegistry(p, ref, onDownload, { onProgress, later, anyPlatform, parts });
   }
 
   /**
@@ -371,7 +376,7 @@ export class Images {
   // Fetches and unpacks what is missing of the image with the manifest m.
   // Without fetching, it returns null if something is missing. matched tells
   // that an index chose m for linux/arm64.
-  async #unpackImage(p, ref, imageID, m, { fetching, matched = false, later, anyPlatform = false, parts = false } = {}) {
+  async #unpackImage(p, ref, imageID, m, { fetching, onProgress, matched = false, later, anyPlatform = false, parts = false } = {}) {
     const { store } = this, parallel = this.options.parallel ?? PULL_PARALLEL;
     await Promise.all(m.layers.map((l) => store.use(l.digest)));
     const indexes = await Promise.all(m.layers.map((l) => store.index(l.digest)));
@@ -413,6 +418,12 @@ export class Images {
     // Each of them unpacks in a worker of its own (see spawnUnpacker).
     let next = 0, failed = false;
     const blobs = []; // of the layers that come in parts
+    const waited = missing.filter((i) => i < first && !(inParts && big.includes(i))), total = waited.reduce((n, i) => n + m.layers[i].size, 0);
+    const got = new Map(); // layer -> bytes; a layer that starts again counts from 0
+    const onBytes = (i) => onProgress && waited.includes(i) ? (n) => {
+      got.set(i, Math.min(n, m.layers[i].size));
+      onProgress([...got.values()].reduce((a, b) => a + b, 0), total);
+    } : undefined;
     const coming = inParts ? this.#loadParts(p, big.map((i) => m.layers[i]), big.map((i) => config.then((c) => c.rootfs?.diff_ids?.[i])), spawn()) : new Map();
     const layer = (i) => ({ id: m.layers[i].digest, index: indexes[i], blob: blobs[i] });
     const late = m.layers.slice(first).map(() => Promise.withResolvers());
@@ -425,7 +436,7 @@ export class Images {
           const part = await coming.get(m.layers[i].digest);
           if (part) { indexes[i] = part.index; blobs[i] = part.blob; continue; }
           if (inParts && big.includes(i) && !await store.index(m.layers[i].digest)) { w ??= spawn(); workers.push(w); }
-          await (w && !w.broken ? this.#inWorker(w, p, m.layers[i]) : unpackLayer(store, p, m.layers[i]));
+          await (w && !w.broken ? this.#inWorker(w, p, m.layers[i], undefined, onBytes(i)) : unpackLayer(store, p, m.layers[i], onBytes(i)));
           indexes[i] = await store.index(m.layers[i].digest);
           if (!indexes[i]) throw new Error(`layer ${m.layers[i].digest} is gone`);
           late[i - first]?.resolve(layer(i));
@@ -485,14 +496,18 @@ export class Images {
 
   // Unpacks the layer l in the worker w, or here if w fails (a browser that
   // does not start it, for example). It comes from the registry (p), or from a file.
-  #inWorker(w, p, l, file) {
+  #inWorker(w, p, l, file, onBytes) {
     return new Promise((resolve, reject) => {
-      w.onmessage = ({ data }) => (data.error ? reject(unpackError(data.error)) : resolve());
+      w.onmessage = ({ data }) => {
+        if (data.bytes !== undefined) onBytes?.(data.bytes);
+        else if (data.error) reject(unpackError(data.error));
+        else resolve();
+      };
       w.onerror = () => {
         w.onerror = w.onmessage = null;
-        (file ? unpackFile(this.store, l, file) : unpackLayer(this.store, p, l)).then(resolve, reject);
+        (file ? unpackFile(this.store, l, file) : unpackLayer(this.store, p, l, onBytes)).then(resolve, reject);
       };
-      w.postMessage({ endpoint: p?.endpoint, image: p?.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType }, file });
+      w.postMessage({ endpoint: p?.endpoint, image: p?.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType }, file, progress: !!onBytes });
     });
   }
 }
@@ -525,9 +540,9 @@ function loadParts(store, p, digests, diffIDs) {
 
 // unpackLayer fetches a layer, checks its digest and unpacks it into the
 // image store.
-async function unpackLayer(store, p, l) {
+async function unpackLayer(store, p, l, onBytes) {
   const done = p.endpoint.parts && l.size >= PARTS_MIN ? linkBusy(store) : () => {};
-  try { await unpack(store, l, () => p.layer(l.digest, l.size)); } finally { done(); }
+  try { await unpack(store, l, () => p.layer(l.digest, l.size, onBytes)); } finally { done(); }
 }
 const unpackFile = (store, l, file) => unpack(store, l, () => checked(l.digest, file.size, async () => file.stream()));
 async function unpack(store, l, source, last = false) {
@@ -568,7 +583,14 @@ export async function unpackLayerFor(port, m, options) {
       port.postMessage({ done: true });
       return;
     }
-    await unpackLayer(await openStore(options), p, m.layer);
+    let told = 0;
+    const onBytes = m.progress ? (bytes) => {
+      const now = Date.now();
+      if (now - told < PROGRESS_MS && bytes < m.layer.size) return;
+      told = now;
+      port.postMessage({ bytes });
+    } : undefined;
+    await unpackLayer(await openStore(options), p, m.layer, onBytes);
     port.postMessage({});
   } catch (e) {
     port.postMessage({ error: packError(e instanceof WebtuxError ? e : new Error(`failed to pull and unpack image "${m.image}": ${e?.message || e}`)) });
