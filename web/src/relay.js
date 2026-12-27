@@ -46,9 +46,10 @@ export async function unseal(key, s) {
 }
 
 // publish sends body to a topic. ntfy says no with a reason: the public server allows an
-// address 250 messages a day, and blocks some networks.
+// address 250 messages a day, and blocks some networks. That 403 has no CORS headers, so
+// it is a plain "Failed to fetch"; the relay is there, both callers have a stream open.
 async function publish(relay, topic, body) {
-  const r = await fetch(`${relay}/${topic}`, { method: "POST", body }).catch(() => { throw new Error(`cannot reach the relay ${relay}`); });
+  const r = await fetch(`${relay}/${topic}`, { method: "POST", body }).catch(() => { throw new Error(`the relay ${relay} refused the message`); });
   if (r.ok) return;
   const why = await r.json().then((j) => j.error, () => r.statusText);
   throw Object.assign(new Error(`the relay ${relay} refused the message (${r.status}${why ? ` ${why}` : ""})`), { refused: true });

@@ -283,8 +283,10 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     const attempt = async () => {
       if (paired.get(p.name) !== s || cluster?.ended) return;
       let ok = false;
-      s.error = "";
-      try { ok = await dial(p); } catch (e) {
+      try {
+        ok = await dial(p);
+        s.error = "";
+      } catch (e) {
         s.error = e.message;
         console.debug(`tabernetes: ${p.name}:`, e.message);
       }
