@@ -299,7 +299,7 @@ const init = (data, end, exited) => {
 // The container runtime of a node whose images are there and whose programs
 // start at once.
 const runtime = {
-  version: "7.4.0",
+  version: "7.3.11",
   unsupported: "",
   start(opts, on) {
     let next = opts.containers.length, ready = opts.config, started = false;

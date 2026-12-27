@@ -432,7 +432,7 @@ export class Machine {
         continue;
       }
       if (v.opened) {
-        if (!this.vm.imports.has("tabfs_put")) throw new Error("this kernel cannot keep a volume in a store (it needs v7.4.0-tabernetes-wasm.5)");
+        if (!this.vm.imports.has("tabfs_put")) throw new Error("this kernel cannot keep a volume in a store (it has no tabfs_put)");
         const id = this.mounts.length;
         this.stores.set(id, v);
         if (group !== undefined) for (const f of v.opened.files.values()) toGroup(f, group);

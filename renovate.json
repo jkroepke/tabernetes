@@ -20,15 +20,11 @@
       "enabled": false
     },
     {
-      "description": "A new series of the pod kernel (jkroepke/linux) needs a look (arch/wasm), so it gets a pull request of its own. Patch releases merge when its tests (mise run test-wasmkernel) pass.",
+      "description": "The pod kernel (jkroepke/linux) stays on 7.3, a longterm series (AGENTS.md). Its releases merge when the tests (mise run test-wasmkernel) pass.",
       "matchPackageNames": [
         "jkroepke/linux"
       ],
-      "matchUpdateTypes": [
-        "major",
-        "minor"
-      ],
-      "automerge": false
+      "allowedVersions": "/^v7\\.3\\./"
     }
   ],
   "kubernetes": {
@@ -39,7 +35,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "The pod kernel in wasmkernel/Dockerfile: a release of jkroepke/linux (v7.4.1-tabernetes-wasm.1) and the sha256 of its kernel.tar.gz. Releases of other architectures do not match the versioning.",
+      "description": "The pod kernel in wasmkernel/Dockerfile: a release of jkroepke/linux (v7.3.11-tabernetes-wasm.1) and the sha256 of its kernel.tar.gz. Releases of other architectures do not match the versioning.",
       "managerFilePatterns": [
         "/(^|/)wasmkernel/Dockerfile$/"
       ],

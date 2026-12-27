@@ -90,7 +90,7 @@ flowchart LR
   with kubectl and the usual tools (`grep`, `sed`, `jq`, ...) as functions.
 - The control plane runs in a shared worker; every tab of the page joins it
   as a node.
-- Every pod has its own Linux 7.4, compiled to WebAssembly
+- Every pod has its own Linux 7.3, compiled to WebAssembly
   ([`wasmkernel/`](wasmkernel)). Only the programs of the image are emulated,
   by an AArch64 CPU with a JIT compiler. Pods have Services, cluster DNS,
   NetworkPolicies and volumes in the storage of the browser.

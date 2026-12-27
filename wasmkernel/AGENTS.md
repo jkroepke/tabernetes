@@ -320,7 +320,7 @@ and Chromium are below.
 
 ## Devices of a pod (2026-12-24)
 
-Drivers of the kernel (`jkroepke/linux`, `tabernetes/7.4-wasm`), each with its own host
+Drivers of the kernel (`jkroepke/linux`, `tabernetes/7.3-wasm`), each with its own host
 imports (`WASM_HOSTDEV`, `asm/hostdev.h`) and one bit of `wasm_irq_pending`. Addresses
 cross as 64-bit fields of a segment list (`{__le64 addr; __le32 len; __le32 pad}`).
 
@@ -1249,7 +1249,7 @@ with the fix for parts of an image that share the link). Wall time / CPU time of
 | memory of the browser | 2368 MiB | 1823 MiB | 1868 MiB |
 | free in the node, with both pods | 2777 MiB | 3306 MiB | |
 
-- It needs a kernel from `v7.4.0-tabernetes-wasm.8` on. Before, a signal ended the access of the kernel to a
+- It needs `v7.4.0-tabernetes-wasm.8` or a kernel of 7.3. Before, a signal ended the access of the kernel to a
   page of a file that was not there yet, and `runc`, whose runtime interrupts its threads with signals, was killed in
   its `execve()` (exit code 139, 5 of 10 starts of a node). And tabfs learned extended attributes, the
   capabilities of files (CoreDNS has one for port 53) and mounts with other owners.

@@ -17,7 +17,7 @@ ARG NODE_IMAGE=mirror.gcr.io/library/node:26-alpine
 #
 #   docker build --build-context kernel=<jkroepke/linux>/out/kernel ... wasmkernel
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS kernel-release
-ADD --checksum=sha256:9916d9128171a1c999fae344d580ee75ac4a4b46cd444b33d8da8f5dfe0ad798 https://github.com/jkroepke/linux/releases/download/v7.4.0-tabernetes-wasm.8/kernel.tar.gz /kernel.tar.gz
+ADD --checksum=sha256:3f777167435e423429e9062198e5e3bacc6490145facbb666743be3fe6025c03 https://github.com/jkroepke/linux/releases/download/v7.3.11-tabernetes-wasm.1/kernel.tar.gz /kernel.tar.gz
 RUN mkdir /out && tar -xzf /kernel.tar.gz -C /out
 
 FROM scratch AS kernel

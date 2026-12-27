@@ -126,7 +126,7 @@ if [ -n "${TABERNETES_VERSION:-}" ]; then image="$NODE_IMAGE:${TABERNETES_VERSIO
 # caches it), so the bundle hands the version to it (k8s/tabernetes/uname.go).
 version="${TABERNETES_VERSION:-dev}"
 # The kernel, the CPU and init of the pods, and the version of the kernel for
-# kubectl get nodes, the same as uname -r in a pod (7.4.0-jkroepke).
+# kubectl get nodes, the same as uname -r in a pod (7.3.11-jkroepke).
 rm -rf "$out/vm"
 mkdir -p "$out/vm"
 (cd wasmkernel/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/vm/"

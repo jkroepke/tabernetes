@@ -157,12 +157,13 @@ the tab then checks by itself whether it has room for the pod, whether its
 (`k8s/tabernetes/admission.go`), and rejects it with `OutOfcpu`, `NodePorts` or
 `NodeAffinity` otherwise.
 
-The kernel is an upstream stable Linux (7.4) with an architecture of its own,
-`arch/wasm`. It has no PCI bus, no interrupt controller and no virtio: it calls
-functions of the page for the console, the network and the files. Its options
-are what a container needs and little else.
+The kernel is an upstream Linux of a longterm series (7.3, with fixes until
+October 2028) with an architecture of its own, `arch/wasm`. It has no PCI bus,
+no interrupt controller and no virtio: it calls functions of the page for the
+console, the network and the files. Its options are what a container needs and
+little else.
 [`jkroepke/linux`](https://github.com/jkroepke/linux) builds and releases it:
-its branch `tabernetes/7.4-wasm` holds the changes and the configuration, and
+its branch `tabernetes/7.3-wasm` holds the changes and the configuration, and
 `wasmkernel/Dockerfile` pins one release by its checksum.
 
 A system call can wait for the page in the middle of the kernel. That needs
@@ -172,7 +173,7 @@ an older browser the cluster works, but a pod does not start
 browser it needs, and so does the terminal at the start.
 
 `kubectl get node -o wide` shows the kernel and the runtime of a tab node
-(`7.4.0-jkroepke`, `wasmkernel://7.4.0-jkroepke`).
+(`7.3.11-jkroepke`, `wasmkernel://7.3.11-jkroepke`).
 
 ## Start of a pod
 
