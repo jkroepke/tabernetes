@@ -114,7 +114,10 @@ const median = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
 const med = (side, k) => median(all[side].map((r) => k === "cpu" ? r.cpu : r.times[k]));
 const ms = (v) => v.toFixed(0) + " ms";
 const per = (n, unit, f) => (v) => (v * f / n).toFixed(unit === "ns" ? 0 : 1) + " " + unit;
-const row = (name, k, unit = ms) => console.log(`| ${name} | ${use.map((s) => unit(med(s, k))).join(" | ")} |`);
+const row = (name, k, unit = ms) => {
+  // BENCH_KERNEL=1 leaves steps out
+  if (med(use[0], k) !== undefined) console.log(`| ${name} | ${use.map((s) => unit(med(s, k))).join(" | ")} |`);
+};
 console.log(`medians of ${rounds} alternating rounds, Node.js ${process.version}\n`);
 console.log(`| | ${use.map((s) => path.basename(s)).join(" | ")} |\n|---|${use.map(() => "---|").join("")}`);
 row("start to the first line of `/init`", "boot");

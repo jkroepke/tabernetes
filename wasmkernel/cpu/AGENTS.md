@@ -1949,6 +1949,23 @@ several CPUs (difftest 86300 cases against QEMU 8.2 and `fuzz.mjs --count 20`: n
 one is in `../test/user/smptest.c`, which `../test/k3.test.mjs` runs: two threads that miss the write of
 each other (DMB did nothing in `hot` at first), pairs whose half another CPU changes, code and mappings that change.
 
+## A flush of the TLB writes only what is in it (2026-12-27)
+
+A fork, an exec and an address space that takes over the TLB of another one empty it, and that wrote 544 KiB
+each time. Now a bit for every 32 entries says which of them were filled since the last flush (`USED` in
+`src/mmu.rs`): 14 to 45 KiB. A range of up to 512 pages (64 before) goes page by page. Base -> with it:
+
+- fork + exec + wait of `/bin/true`: 246 -> 155 us (Node.js on a cloud machine, `../test/bench.mjs`, 8 rounds), and
+  134 -> 112 us in a pod (M4, Chrome 159, 2000 of them, 6 rounds).
+- The first pods on the M4 are the same within the noise: nginx 83 -> 84 ms (16 rounds), Node.js 292 -> 292 (8),
+  Python 1198 -> 1202 (10), PostgreSQL 2407 -> 2418 (6), Java 1044 -> 1056 ms (6).
+
+Measured in the same run and dropped: **the code of the modules at different places of a page**. V8 puts the code of
+every module at the start of a page, so on Apple computers all of them share a few sets of the instruction
+cache. 256 to 504 empty functions in front of the one of a module move its optimized code to another place. That
+made everything slower: nginx 83 -> 91 ms, Python 1198 -> 1237, Node.js 292 -> 302, PostgreSQL 2407 -> 2486, Java
+1044 -> 1110 ms.
+
 ## Numbers
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this
