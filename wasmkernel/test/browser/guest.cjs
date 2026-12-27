@@ -241,6 +241,24 @@ EOF`);
       must(r.ok, r.out);
       await guest.shows(/removed this browser/);
     });
+    await check("a shutdown of the cluster ends the guest too", async () => {
+      const link = await tab.page.evaluate(async (relay) => {
+        globalThis.changes = [];
+        return (await globalThis.cluster.join({ remote: true, relay, onChange: (c) => { globalThis.changes.push(c.state); } })).url;
+      }, relay.url);
+      const other = await openGuest(link, say);
+      try {
+        await other.press();
+        await other.shows(/is the node browser-1/);
+        await tab.page.evaluate(() => globalThis.cluster.shutdown());
+        await other.shows(/removed this browser/, 15000);
+        const states = await tab.page.evaluate(() => globalThis.changes.join());
+        must(states === "connecting,joined,removed", states);
+        await tab.page.evaluate(() => globalThis.cluster.start());
+        const r = await tab.until("kubectl get nodes --no-headers", ({ out }) => /tab-1 +Ready/.test(out) && !out.includes("browser-1"), 30000);
+        must(r.ok, r.out);
+      } finally { await other.close(); }
+    });
   } catch (e) {
     console.log(`FAIL  ${e.message}`);
   } finally {
