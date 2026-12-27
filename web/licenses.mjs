@@ -36,9 +36,11 @@ for (const f of metafiles) {
 for (const name of [...packages].sort()) {
   const dir = path.join(here, "node_modules", name);
   const pkg = JSON.parse(read(path.join(dir, "package.json")));
-  const files = fs.readdirSync(dir).filter((f) => /^(licen[cs]e|copying|notice)/i.test(f)).sort();
+  const files = fs.readdirSync(dir).filter((f) => /^(licen[cs]e|copying|notice)/i.test(f)).sort().map((f) => path.join(dir, f));
+  const own = path.join(here, "../licenses", `${name}.txt`); // the package names its license, but has no file of it
+  if (!files.length && fs.existsSync(own)) files.push(own);
   if (!files.length) throw new Error(`licenses.mjs: no license file in the npm package ${name}`);
-  section(`npm package ${name} ${pkg.version} (${pkg.license})`, files.map((f) => read(path.join(dir, f))).join("\n"));
+  section(`npm package ${name} ${pkg.version} (${pkg.license})`, files.map(read).join("\n"));
 }
 
 // Inside the packages and the VM, without a license file of their own.
