@@ -85,7 +85,8 @@ user namespace.
 Then the agent remounts `/sys/fs/cgroup` and `/proc/sys` read-write and calls
 runc with `--no-new-keyring --no-pivot`, because the profile blocks `keyctl`
 and `pivot_root`. `CAP_SYS_ADMIN` is close to root, though. `--privileged`
-still works, too. Real isolation from the host needs rootless Docker or
+still works, too. This node has no pasta: when the DNS server of the host is
+10.0.0.1 or 10.0.0.2, add `--dns` with another one. Real isolation from the host needs rootless Docker or
 Podman.
 
 ## Images of the node
