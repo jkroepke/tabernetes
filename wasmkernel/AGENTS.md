@@ -1077,15 +1077,16 @@ node image brings before flannel had a subnet: the node was Ready, and its first
 tried again after 10 to 15 s. The agent now gives containerd the file once `/run/flannel/subnet.env` is there. So
 Ready comes later than it did, and CoreDNS sooner (table in "Several CPUs").
 
-**A start that took 100 s** instead of 8 (2026-12-27): 3 of 15 with 4 CPUs on an M4, 1 of 36 on a cloud
-machine. The first rule of the kubelet with `-m conntrack` makes conntrack look at the packets, while the
-kubelet already has a connection to the kube-apiserver. When the next two packets of it come in one
-batch, each gets an entry of its own, and Linux drops the second one (`nf_ct_resolve_clash`, column `drop` of
-`/proc/net/stat/nf_conntrack`). A real server sends it again, `tcpip.mjs` did not: the kubelet waited 47 s for its
-certificate, until HTTP/2 gave the connection up, and then up to 45 s in the back-off of its informers. One CPU
-does the same when two packets come together. Besides sending again, a node now takes its packets one
-by one (`net.core.gro_normal_batch=1` in `web/src/vmnode.js`), so that this one is not lost: no difference
-for 64 MiB to a program (Node.js, 5 rounds, 813 -> 910 MB/s with one CPU, 823 -> 816 with 4).
+**A start that took 100 s** instead of 8 (2026-12-27): 5 of 26 with 4 CPUs on an M4 (54 to 102 s), 1 of 36
+on a cloud machine; with the fix 0 of 60. The first rule of the kubelet with `-m conntrack` makes conntrack
+look at the packets, while the kubelet already has a connection to the kube-apiserver. When the next two
+packets of it come in one batch, each gets an entry of its own, and Linux drops the second one
+(`nf_ct_resolve_clash`, column `insert_failed` of `/proc/net/stat/nf_conntrack`). A real server sends it
+again, `tcpip.mjs` did not: the kubelet waited 47 s for its certificate, until HTTP/2 gave the connection
+up, and then up to 45 s in the back-off of its informers. One CPU does the same when two packets come
+together. Besides sending again, a node now takes its packets one by one (`net.core.gro_normal_batch=1` in
+`web/src/vmnode.js`), so that this one is not lost: no difference for 64 MiB to a program (Node.js, 5
+rounds, 813 -> 910 MB/s with one CPU, 823 -> 816 with 4).
 
 **Alpine instead of Debian** (2026-12-25): the system part of the image is ~6 instead of 26 MB, so the
 node starts after 55 instead of 75 MB. containerd is its static build, everything else that we
