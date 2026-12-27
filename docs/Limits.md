@@ -24,6 +24,9 @@
 - Pods in the tab need Chrome 137, Firefox 153 or Safari 27, or newer
   (JavaScript Promise Integration). In an older browser the control plane, the
   terminal and joined nodes work, and a pod says what it needs.
+- A private window has little room for images: Chrome gives it 5 to 7 % of the
+  memory of your computer. A pod whose image does not fit says `no space left on
+  device`.
 - UDP works between the pods of the tabs, not between them and the pods of
   joined nodes. Pods reach the outside only with HTTP on port 80.
 - The address of a LoadBalancer Service and the node ports exist inside the

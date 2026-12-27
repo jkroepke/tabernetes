@@ -443,9 +443,14 @@ export class Images {
       out.set(digest, active.get(digest));
     }
     if (!mine.length) { w.terminate(); return out; }
-    w.onmessage = ({ data }) => { if (data.done) w.terminate(); };
-    // the worker did not start or crashed: a loader here
-    w.onerror = () => { w.onerror = null; void loadParts(this.store, p, mine.map((i) => layers[i].digest), Promise.all(mine.map((i) => diffIDs[i]))); };
+    // the worker did not start, crashed or failed: a loader here
+    w.onerror = () => {
+      w.onerror = w.onmessage = null;
+      w.terminate();
+      loadParts(this.store, p, mine.map((i) => layers[i].digest), Promise.all(mine.map((i) => diffIDs[i])))
+        .catch((e) => console.warn(`the layers of ${p.ref.name} in parts: ${e?.message || e}`));
+    };
+    w.onmessage = ({ data }) => { if (data.error) w.onerror(); else w.terminate(); };
     w.postMessage({ endpoint: p.endpoint, image: p.ref.name, parts: mine.map((i) => layers[i].digest) });
     Promise.all(mine.map((i) => diffIDs[i])).then((ids) => w.postMessage({ diffIDs: ids }), () => {});
     return out;
