@@ -847,6 +847,8 @@ failCgroupV1: false
 		containerdConfig += "[plugins.'io.containerd.cri.v1.images'.registry]\n" +
 			"  config_path = '" + registryConfigDir + "'\n"
 	}
+	containerdConfig += "[plugins.'io.containerd.cri.v1.runtime'.cni]\n" +
+		"  conf_dir = '" + cniReadyDir + "'\n" // see cni.go
 	if inUserNS {
 		// No AppArmor and no lower oom_score_adj than our own in a user namespace.
 		containerdConfig += "[plugins.'io.containerd.cri.v1.runtime']\n" +
@@ -871,6 +873,7 @@ failCgroupV1: false
 			return err
 		}
 	}
+	go syncCNI(ctx)
 	go supervise(ctx, "containerd", "containerd", "--config=/etc/tabernetes/containerd.toml")
 	if err := waitForSocket(ctx, "/run/containerd/containerd.sock", 30*time.Second); err != nil {
 		return fmt.Errorf("containerd did not start, see /var/log/containerd.log: %w", err)
@@ -962,7 +965,6 @@ var noise = []string{
 	"Error getting the current node from lister",
 	"Error updating node status, will retry",
 	"Failed to get node when trying to set owner ref to the node lease",
-	"/run/flannel/subnet.env",             // pods start before flannel is ready on this node
 	"Stopped receiving OOM notifications", // /dev/kmsg is /dev/null without --privileged
 	// Every 5 minutes: in the user namespace the kubelet may not read
 	// /proc/1/ns/pid of the agent, so it skips its own OOM score.

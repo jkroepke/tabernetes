@@ -450,7 +450,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       if (!quiet) term.writeln(m.present ? "The node image is in the browser already." : `Pulled the node image (${Math.round(m.size / 1e6)} MB) in ${Math.round(m.ms / 1000)} s.`);
     });
     term.writeln(`${info.name} starts in this tab: a Linux VM with containerd and the real kubelet.`);
-    term.writeln(DIM(`It needs up to 3 GB of memory and ends with this tab, or with ${`unjoin ${info.name}`}.`));
+    term.writeln(DIM(`It needs up to 4 GB of memory and ends with this tab, or with ${`unjoin ${info.name}`}.`));
     const t0 = Date.now();
     while (active()) {
       if (!alive(node)) {
@@ -479,7 +479,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       `                through a relay (ntfy), end to end encrypted. A server needs no`,
       `                open port. ${B("unjoin <node>")} removes it.`,
       `${B("join --here")}     a node in this tab, without docker: the real kubelet, containerd,`,
-      `                kube-proxy and flannel in a Linux VM. Slow, and it needs 3 GB of`,
+      `                kube-proxy and flannel in a Linux VM. Slow, and it needs up to 4 GB of`,
       `                memory. ${B("unjoin <node>")} ends it.`,
       `${B("join --kubectl")}  run kubectl outside the browser: the same node image forwards`,
       `                127.0.0.1:6443 to the cluster and prints a kubeconfig.`,

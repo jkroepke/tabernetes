@@ -3,7 +3,8 @@
 // firstpod.cjs): dist/ of a build, a page with the terminal, and a stand-in for the registry
 // mirror (Docker Hub with CORS headers).
 //
-//   /                  the page; /?old: as in a browser without JavaScript Promise Integration
+//   /                  the page; /?old: as in a browser without JavaScript Promise Integration,
+//                      /?noframe: its policy forbids frames (web/src/isolated.js)
 //   /npm               the page with the npm package (open.cjs), if NPM has one
 //   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
 //                      and not asked again (REFRESH=1: tags are)
@@ -19,6 +20,7 @@
 // REGISTRIES  more registries that need no token, for example registry.k8s.io,quay.io
 // RATE    MB/s of all blobs together, the ranges and the indexes too (default: no limit)
 // LINK    1: the files of the page have the same link as the blobs
+// ISOLATED 1: the page is cross-origin isolated by its own headers
 // DELAY   ms that every request of the registry waits (a slow link)
 import http from "node:http";
 import fs from "node:fs";
@@ -53,10 +55,11 @@ fs.mkdirSync(cache, { recursive: true });
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm", ".css": "text/css", ".json": "application/json" };
 const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
 
-// ?old: a browser without JSPI, ?phone: one whose main pointer is a finger
+// ?old: a browser without JSPI, ?phone: one whose main pointer is a finger, ?noframe: no frames
 const page = (query) => `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+${query.has("noframe") ? '<meta http-equiv="Content-Security-Policy" content="frame-src \'none\'">' : ""}
 <title>tabernetes</title>
 <body style="margin:0;background:#000">
 <div id="tabernetes" style="height:95vh"
@@ -188,6 +191,10 @@ async function registry(q, s, u) {
 const server = http.createServer((q, s) => {
   const url = new URL(q.url, "http://x");
   const u = decodeURIComponent(url.pathname);
+  if (env.ISOLATED) {
+    s.setHeader("cross-origin-opener-policy", "same-origin");
+    s.setHeader("cross-origin-embedder-policy", "require-corp");
+  }
   // a site outside the cluster for the pods: fetch() needs CORS
   if (u === "/outside") {
     s.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" });

@@ -44,6 +44,15 @@ const SYNC_WAIT_MS = 3000;
 const utf8 = new TextDecoder();
 const bytesOf = (base64) => Uint8Array.from(atob(base64), (x) => x.charCodeAt(0));
 
+// A kernel for several CPUs has the module of each in its file (../smp.mjs).
+const cpuOf = (kernel, n) => WebAssembly.Module.customSections(kernel, `cpu${n}`)[0];
+async function modulesOf({ kernel: file, cpu }, n, worker) {
+  const kernel = file instanceof WebAssembly.Module ? file : await WebAssembly.compile(file);
+  if (!cpuOf(kernel, 0)) return { vmlinux: kernel, cpu };
+  const cpus = await Promise.all(Array.from({ length: worker ? n : 1 }, (_, i) => cpuOf(kernel, i)).filter(Boolean).map((b) => WebAssembly.compile(b)));
+  return { vmlinux: kernel, cpu: cpus[0], smp: { cpus: cpus.slice(1), worker } };
+}
+
 const now = () => Math.floor(Date.now() / 1000);
 
 const file = (data, mode = 0o644, uid = 0, gid = 0, mtime = now()) => ({ mode: modes.S_IFREG | mode, uid, gid, mtime, data });
@@ -184,7 +193,11 @@ export class Machine {
   /**
    * @param {object} o
    * @param {{kernel: WebAssembly.Module | BufferSource, cpu: WebAssembly.Module | BufferSource, init: Uint8Array}} o.modules
+   *   A kernel for several CPUs (../smp.mjs) brings its own cpu.
    * @param {number} [o.memory] bytes (default 1 GiB)
+   * @param {number} [o.cpus] how many CPUs the machine has (default 1), up to the ones in the file of the kernel
+   * @param {() => Worker} [o.spawnCPU] makes the worker of another CPU, which runs run() of
+   *   ../host/kernelworker.mjs with the first message; the page must be cross-origin isolated
    * @param {number} [o.jitThreshold] how many instructions of a page the CPU interprets until it compiles it (0: its default)
    * @param {(bytes: Uint8Array) => void} [o.onConsole] what the kernel writes, and the container
    *   with `console`
@@ -234,7 +247,7 @@ export class Machine {
     const ready = new Promise((resolve, reject) => { this.booted = (failure) => (failure ? reject(failure) : resolve()); });
     ready.catch(() => {});
     const vm = await boot({
-      cpu: o.modules.cpu, vmlinux: o.modules.kernel, memory: this.memory, reserve: this.reserve,
+      ...await modulesOf(o.modules, o.cpus ?? 1, o.spawnCPU), memory: this.memory, reserve: this.reserve,
       initrd: initramfs(o.modules.init), cmdline: CMDLINE, jitThreshold: o.jitThreshold ?? 0,
       write: (bytes) => this.onConsole(bytes),
       devices: this.devices,

@@ -18,24 +18,31 @@ const PROT = { R: 1, W: 2, X: 4 };
 const E = { NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, INVAL: 22, NOTTY: 25, NOSYS: 38, SPIPE: 29, AGAIN: 11, CHILD: 10, NOTDIR: 20 };
 
 export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
-  // the decoded instructions come behind the memory of the programs
-  const pages = (memBytes + TABLES) >>> 16;
-  const memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
-  // wasmPath: a file name (Node.js) or the bytes
-  const module = await WebAssembly.compile(typeof wasmPath === "string" ? (await import("node:fs")).readFileSync(wasmPath) : wasmPath);
+  // wasmPath: a file name (Node.js) or the bytes. In the kernel of a node there is a build for each
+  // of its CPUs (smp.mjs): this is the first one, or opts.cpu
+  let module = await WebAssembly.compile(typeof wasmPath === "string" ? (await import("node:fs")).readFileSync(wasmPath) : wasmPath);
+  const n = opts.cpu ?? 0, [own] = WebAssembly.Module.customSections(module, `cpu${n}`);
+  if (own) module = await WebAssembly.compile(own);
+  // each build has its statics in 16 MiB of its own, and the memory of the programs begins behind them
+  const end = CPU_END * (n + 1);
+  memBytes += CPU_END * n;
+  // the decoded instructions come behind the memory of the programs, and then the code that CPUs share
+  const pages = (memBytes + TABLES * (own ? n + 2 : 1)) >>> 16;
+  const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: !!own });
   // the probes at a64_init may fail
   const jit = jitHost(memory, opts.jitError ?? ((e) => { if (cpu.x) console.error("jit:", e.message); }));
-  const cpu = { memory, get modules() { return jit.modules; }, get moduleBytes() { return jit.bytes; } };
+  const cpu = { memory, end, get modules() { return jit.modules; }, get moduleBytes() { return jit.bytes; } };
   const imports = {
     env: { memory },
     cpu: {
       now: opts.now || (() => performance.now()),
-      jit: jit.jit,
+      jit: opts.onModule ? (code, len, slot) => { opts.onModule(cpu.u8.slice(code, code + len)); return jit.jit(code, len, slot); } : jit.jit,
     },
   };
   const instance = await WebAssembly.instantiate(module, imports);
   jit.table = instance.exports.__indirect_function_table;
-  instance.exports.a64_tables(memBytes);
+  instance.exports.a64_tables(memBytes + TABLES * n);
+  instance.exports.a64_shared?.(memBytes + TABLES * (n + 1));
   cpu.u8 = new Uint8Array(memory.buffer);
   cpu.u32 = new Uint32Array(memory.buffer);
   cpu.dv = new DataView(memory.buffer);
@@ -147,7 +154,7 @@ class Space {
 
 export class Kernel {
   constructor(cpu, opts = {}) {
-    this.cpu = cpu; this.next = CPU_END; this.freePages = []; this.nextAsid = 1; this.nextPid = 100;
+    this.cpu = cpu; this.next = cpu.end; this.freePages = []; this.nextAsid = 1; this.nextPid = 100;
     this.stats = { syscalls: 0, faults: 0 }; this.out = ""; this.outBytes = []; this.files = new Map(); this.tasks = [];
     this.trace = opts.trace || false; this.current = null; this.onSignal = null;
   }

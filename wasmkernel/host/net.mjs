@@ -68,8 +68,8 @@ export function net(o) {
         return 0;
       },
       net_rx_len() { return queue.length && !held ? queue[0].length : 0; },
-      // n is 0 when the kernel has no memory for the frame. Nobody sends a frame again
-      // (tcpip.mjs), so it stays in the queue, and the kernel asks again a moment later.
+      // n is 0 when the kernel has no memory for the frame: it stays in the queue, and the
+      // kernel asks again a moment later.
       net_rx(segs, n) {
         if (!n) {
           held = true;

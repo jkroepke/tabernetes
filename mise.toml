@@ -168,7 +168,7 @@ description = "Build the kernel, the CPU and init of the pods into wasmkernel/di
 run = '''
 # docker builds it (wasmkernel/Dockerfile) only when its sources changed.
 out=wasmkernel/dist
-sum="$(find wasmkernel/Dockerfile wasmkernel/.dockerignore wasmkernel/cpu/Cargo.* wasmkernel/cpu/.cargo wasmkernel/cpu/src wasmkernel/init -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d" " -f1)"
+sum="$(find wasmkernel/Dockerfile wasmkernel/.dockerignore wasmkernel/cpu/Cargo.* wasmkernel/cpu/.cargo wasmkernel/cpu/src wasmkernel/cpu/build-smp.sh wasmkernel/init wasmkernel/smp.mjs -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d" " -f1)"
 if [ "$(cat "$out/.sum" 2>/dev/null)" != "$sum" ]; then
   rm -rf "$out"
   docker build --output "type=local,dest=$out" wasmkernel
@@ -265,6 +265,12 @@ wasmkernel/test/setup.sh .build/wasmkernel-test
 . .build/wasmkernel-test/env.sh
 export INIT="$PWD/wasmkernel/dist/init"
 node --test wasmkernel/test/*.test.mjs wasmkernel/cpu/test/*.test.mjs
+# The kernel of a node (join --here), with several CPUs and with one, and its CPU
+cd wasmkernel
+for n in 4 1; do
+  CPUS=$n node --test test/containers.test.mjs test/fs.test.mjs test/volume.test.mjs test/podnet.test.mjs test/k3.test.mjs
+done
+A64_WASM="$PWD/dist/node/vmlinux.wasm" node --test cpu/test/*.test.mjs
 '''
 
 [tasks.node-image]

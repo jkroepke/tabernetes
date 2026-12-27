@@ -10,10 +10,10 @@ import test from "node:test";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { filesIndex, modes } from "../host/tabfs.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
+import { cpus, kernel as loadKernel } from "./smp.mjs";
 import { warmRoot } from "../api/machine.mjs";
 
 const env = process.env;
-const dist = env.WASMKERNEL_DIST ?? path.join(import.meta.dirname, "../dist");
 const skip = ["INIT", "IMAGES"].filter((n) => !env[n]).map((n) => n + " is not set").join(", ") || false;
 const enc = new TextEncoder(), dec = new TextDecoder();
 
@@ -74,7 +74,7 @@ const SLEEP = ["sh", "-c", "echo pid $$; exec sleep 1000"];
 // a pod with the containers cs (args, and more fields of init's config), all of the busybox image,
 // and more files; before(pod) runs before "go"
 async function start(t, cs, conf = {}, { files = {}, before, memory = 128 << 20, reserve } = {}) {
-  const kernel = { cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")) };
+  const kernel = await loadKernel();
   const image = loadImage(path.join(env.IMAGES, "busybox"));
   const one = podConfig({ args: [] }), dir = (i) => `/.tabernetes/c/${i}`;
   const container = (c, i, root) => ({ name: `c${i}`, root, env: [PATH], cwd: "/", user: "", console: i === 0, ...c });
@@ -126,11 +126,12 @@ async function until(pred, what) {
 }
 
 // the processes that container i sees, once its shells became the programs that they exec (also in /proc/<pid>/comm)
-async function ps(pod, i) {
+async function ps(pod, i, { shared = false } = {}) {
   for (;;) {
     const { out } = await exec(pod, i, "ps", "-o", "pid,args");
     const all = out.trim().split("\n").slice(1).map((l) => l.trim().replace(/\s+/g, " ")).filter((l) => !l.endsWith(" ps -o pid,args"));
-    if (!all.some((l) => /; exec | \{sh\} /.test(l))) return all;
+    // a container is init until its exec. In a shared PID namespace, PID 1 stays that
+    if (!all.some((l) => /; exec | \{sh\} | \/init$/.test(l) && !(shared && l === "1 /init"))) return all;
   }
 }
 
@@ -139,7 +140,7 @@ async function ps(pod, i) {
 test("warm starts a pod of its own and leaves the machine as it was", { skip, timeout: 60000 }, async (t) => {
   const warm = async (pod) => { pod.line.send("warm"); await pod.wait("warmed", (l) => l === "warmed"); };
   // the root that exercise gives the machine: the program of the pod is init itself, read from tabfs
-  const kernel = { cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")) };
+  const kernel = await loadKernel();
   const init = fs.readFileSync(env.INIT);
   const spare = await startPod({ kernel, init, memory: 128 << 20, tabfs: { mounts: [warmRoot(init)] } });
   t.after(() => spare.vm.halt());
@@ -210,7 +211,7 @@ test("containers do not see each other, kubectl debug --target sees one", { skip
 
 test("shareProcessNamespace", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: ["sleep", "1000"] }, { args: ["sleep", "2000"] }], { sharePID: true });
-  const all = (await ps(pod, 1)).map((l) => l.replace(/^\d+ /, ""));
+  const all = (await ps(pod, 1, { shared: true })).map((l) => l.replace(/^\d+ /, ""));
   assert.ok(all.includes("sleep 1000") && all.includes("sleep 2000") && all[0].includes("init"), all.join("\n"));
   pod.line.send("kill 0 15");
   await pod.wait("exit", (l) => l === "exit 0 143");
@@ -324,8 +325,8 @@ test("the CPU and the memory that each container uses", { skip, timeout: 60000 }
   const after = await stats(pod), ms = performance.now() - t0;
   // the program of the exec has ended, and its time stays with the container
   const cpu = [0, 1].map((i) => after[i][0] - before[i][0]);
-  assert.ok(user + system > 2 && Math.abs(cpu[0] - (user + system) * 10) <= 60, `container 0: ${cpu[0]} ms, the program: ${user} + ${system} ticks`);
-  assert.ok(cpu[1] > 0 && cpu[0] + cpu[1] < ms * 1.1 + 40 && cpu[0] + cpu[1] > ms * 0.6, `${cpu} ms of ${ms}`);
+  assert.ok(user + system > 2 && Math.abs(cpu[0] - (user + system) * 10) <= Math.max(60, cpu[0] * 0.05), `container 0: ${cpu[0]} ms, the program: ${user} + ${system} ticks`);
+  assert.ok(cpu[1] > 0 && cpu[0] + cpu[1] < ms * Math.max(cpus, 1) * 1.1 + 40 && cpu[0] + cpu[1] > ms * 0.6, `${cpu} ms of ${ms}`);
   assert.ok(after[0][1] > 0 && after[0][1] < 2000 && after[1][1] > 3000, `memory: ${after[0][1]} and ${after[1][1]} KiB`);
   // its network, and the file systems of the volumes
   assert.equal(after.net.length, 8);
@@ -390,11 +391,13 @@ const total = async (pod) => Number(/^MemTotal: +(\d+) kB$/m.exec((await exec(po
 test("the kernel takes RAM when a program needs it, and the limit changes while it runs", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP }], { memory: 512 * MiB }, { memory: 1024 * MiB, reserve: 1024 * MiB });
   const limit = async (mib) => {
+    const bytes = (mib + (cpus ? 48 : 0)) * MiB; // as startPod
     pod.control.length = 0;
-    pod.line.send(`memory ${mib * MiB}`);
-    return (await pod.wait("memory", (l) => l.startsWith(`memory ${mib * MiB}`))).split(" ").slice(2).join(" ");
+    pod.line.send(`memory ${bytes}`);
+    return (await pod.wait("memory", (l) => l.startsWith(`memory ${bytes}`))).split(" ").slice(2).join(" ");
   };
-  const near = async (mib) => { const got = await total(pod); assert.ok(got > mib * 0.85 && got <= mib, `MemTotal ${got} of ${mib} MiB`); };
+  // the kernel of a node is larger
+  const near = async (mib) => { const got = await total(pod); assert.ok(got > mib * 0.85 - (cpus ? 4 : 0) && got <= mib, `MemTotal ${got} of ${mib} MiB`); };
   await near(512);
   assert.equal(await limit(1024), "");
   await near(1024);

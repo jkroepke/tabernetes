@@ -16,11 +16,11 @@ import crypto from "node:crypto";
 import assert from "node:assert";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
+import { kernel as loadKernel } from "./smp.mjs";
 import { UDP } from "../host/flows.mjs";
 
-const env = process.env, here = import.meta.dirname;
-const dist = env.WASMKERNEL_DIST ?? path.join(here, "../dist");
-const kernel = { cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")) };
+const env = process.env;
+const kernel = await loadKernel();
 const image = loadImage(path.join(env.IMAGES, "alpine"));
 
 const SIZE = 4 << 20;

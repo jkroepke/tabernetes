@@ -20,6 +20,7 @@ import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
 import { openVolume } from "./volumes.js";
 import { HOST, PORT, UDP } from "../../wasmkernel/host/flows.mjs";
+import { run as runCPU } from "../../wasmkernel/host/kernelworker.mjs";
 import { SPARE } from "../../wasmkernel/host/tcpip.mjs";
 
 // What this worker says goes to the one that runs vm.js: the tab, or the
@@ -47,7 +48,7 @@ const images = openImages({
   ...storage,
   cache: "tabernetes-images-arm64", // the configs of the images, small JSON blobs
   registry: (ref) => mirrorFor(registry, ref),
-  spawnUnpacker: layerWorker,
+  spawnUnpacker: () => helper("layers"),
 });
 
 // The image is not there and the pull policy is Never.
@@ -76,38 +77,47 @@ async function pullImage(image, policy, fetching, { later, anyPlatform } = {}) {
   return images.pull(image, { onDownload: fetching, later, anyPlatform, parts: true });
 }
 
-// The layers unpack in workers of their own (this script again). The tab
+// Helpers are workers with this script again: the ones that unpack layers
+// ("layers"), and one for each further CPU of a machine ("cpu"). The tab
 // makes them (podWorker in vm.js) and gives them the other end of a
 // MessageChannel. This worker could make them itself, but in Firefox (seen in
 // 162) that froze it for good in some first pods: new Worker() in a worker
 // waits until the main thread has registered the debugger of the
 // new worker, on the condition variable on which the new worker waits for
-// its events, and the wake-up can go to the wrong one.
-const layerWorkers = new Map(); // id -> what layerWorker returned
-let layerSeq = 0;
-function layerWorker() {
+// its events, and the wake-up can go to the wrong one. In the isolated frame of a tab
+// (isolated.js) it does: nobody there would answer, and only Chrome has such frames.
+const helpers = new Map(); // id -> what helper returned
+let helperSeq = 0;
+let alone = false; // in such a frame
+function helper(role) {
   const { port1, port2 } = new MessageChannel();
-  const id = ++layerSeq;
+  const id = ++helperSeq;
+  let own = null;
   const w = {
     onmessage: null,
     onerror: null,
     broken: false,
     postMessage: (m) => port1.postMessage(m),
     terminate() {
-      layerWorkers.delete(id);
+      helpers.delete(id);
       port1.close();
-      toTab({ type: "layerEnd", id });
+      if (own) own.terminate();
+      else toTab({ type: "helperEnd", id });
     },
   };
   port1.onmessage = (e) => w.onmessage?.(e);
-  layerWorkers.set(id, w);
-  toTab({ type: "layerWorker", id, port: port2 }, [port2]);
+  helpers.set(id, w);
+  if (alone) {
+    own = new Worker(self.location.href, { name: role });
+    own.onerror = (e) => { e.preventDefault(); helperFailed(id); };
+    own.postMessage({ type: role, port: port2 }, [port2]);
+  } else toTab({ type: "helper", role, id, port: port2 }, [port2]);
   return w;
 }
 
-// layerFailed: the tab could not start the layer worker id, or it crashed.
-function layerFailed(id) {
-  const w = layerWorkers.get(id);
+// helperFailed: the tab could not start the helper id, or it crashed.
+function helperFailed(id) {
+  const w = helpers.get(id);
   if (!w) return;
   w.broken = true;
   w.onerror?.();
@@ -125,14 +135,31 @@ let initFile = null; // the program, fetched once per worker
 // The tab compiled the kernel and the CPU (postStart in vm.js); without its
 // Modules the worker loads the files.
 async function modulesOf(m) {
+  const load = (url) => WebAssembly.compileStreaming(fetch(url)).catch(() => fetchBytes(url));
   initFile ??= fetchBytes(m.initURL);
-  const [init, kernel, cpu] = await Promise.all([initFile, m.kernelModule || fetchBytes(m.kernelURL), m.cpuModule || fetchBytes(m.cpuURL)]);
+  const [init, kernel, cpu] = await Promise.all([initFile, m.kernelModule || load(m.kernelURL), m.cpuModule || (m.cpuURL && load(m.cpuURL))]);
   return { init, kernel, cpu };
+}
+
+// More than one CPU needs a shared memory, which only a cross-origin isolated page can give to
+// other workers. And an Arm computer must have the atomic instructions of Armv8.1, which no browser
+// tells ("Several CPUs" in tabernetes/README.md of jkroepke/linux): every Mac has them and every
+// computer that Windows 11 runs on, but not, for example, a Raspberry Pi 4.
+async function severalCPUs() {
+  if (!self.crossOriginIsolated) return false;
+  const { userAgentData: ua, platform } = navigator;
+  // Chromium has the platform "Linux x86_64" on every Linux
+  const name = ua ? `${(await ua.getHighEntropyValues(["architecture"])).architecture} ${ua.platform}` : platform;
+  return /x86|mac|win/i.test(name);
 }
 
 // bootVM boots the kernel of the pod (~30 ms), without the files of the pod.
 async function bootVM(m, memory) {
-  return new Machine({ modules: await modulesOf(m), memory, onFail: (message) => { flushConsole(); post({ type: "error", message }); } }).boot();
+  const cpus = m.cpus > 1 && await severalCPUs() ? Math.min(m.cpus, navigator.hardwareConcurrency || 1) : 1;
+  return new Machine({
+    modules: await modulesOf(m), memory, cpus, spawnCPU: () => helper("cpu"),
+    onFail: (message) => { flushConsole(); post({ type: "error", message }); },
+  }).boot();
 }
 
 // A spare worker (vm.js) gets "warm" before there is a pod for it: it boots
@@ -743,6 +770,7 @@ function drain() {
 self.onmessage = ({ data: m }) => {
   if (m.type === "port") {
     direct = m.port;
+    alone = !!m.alone;
     direct.onmessage = ({ data }) => {
       if (held.length || data.after) { held.push(data); drain(); } else receive(data.m);
     };
@@ -757,7 +785,8 @@ function receive(m) {
   switch (m.type) {
     case "warm": warmUp(m); break;
     case "layers": m.port.onmessage = ({ data }) => unpackLayerFor(m.port, data, storage); break;
-    case "layerFailed": layerFailed(m.id); break;
+    case "cpu": m.port.onmessage = ({ data }) => runCPU(data, (answer) => m.port.postMessage(answer)).catch((e) => m.port.postMessage({ error: String(e?.stack || e) })); break;
+    case "helperFailed": helperFailed(m.id); break;
     case "start": start(m).catch((e) => post({ type: "error", message: String(e?.message || e) })); break;
     case "config": gotConfig(m.config); break;
     case "command": void command(m.line); break;

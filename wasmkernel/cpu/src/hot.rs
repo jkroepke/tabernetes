@@ -482,7 +482,7 @@ pub unsafe fn prepare(insn: u32, i: u32) -> u64 {
                 return jump(uop(k::Bn, insn & 1, 0, 0), table, off19);
             }
         }
-        Op::Nop => return NOP,
+        Op::Nop if !cfg!(feature = "smp") || !crate::interp::is_barrier(insn) => return NOP,
         Op::SysOp => match (insn >> 5) & 0x3fff {
             0x1ba1 if rd != 31 => return uop(k::Zva, rd * 8, 0, 0),
             // the data cache has what the memory has
@@ -918,6 +918,26 @@ pub static mut ST_PC: u64 = 0;
 /// the address of the page that runs
 pub const PAGE: *mut u64 = PAGE_AT as *mut u64;
 
+/// Decodes an instruction for the first time.
+#[inline(always)]
+unsafe fn decoded(to: *mut Uop, word: *const u32, i: u32) -> u64 {
+    let mut insn = word.read_volatile();
+    loop {
+        let op = prepare(insn, i);
+        *(to as *mut u64) = op;
+        if !cfg!(feature = "smp") {
+            return op;
+        }
+        // A CPU that changes the code writes it first and looks then who has decoded it (`ran_on`)
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        let now = word.read_volatile();
+        if now == insn {
+            return op;
+        }
+        insn = now;
+    }
+}
+
 /// Decodes the instruction at p, which runs for the first time, and the ones up to the next
 /// jump, which run now too.
 pub unsafe fn first_run(p: *mut Uop) {
@@ -927,8 +947,7 @@ pub unsafe fn first_run(p: *mut Uop) {
     let from = p.offset_from(ops) as usize;
     let mut i = from;
     loop {
-        let op = prepare(*words.add(i), i as u32);
-        *(ops.add(i) as *mut u64) = op;
+        let op = decoded(ops.add(i), words.add(i), i as u32);
         let kind = op as u16;
         i += 1;
         // (what is behind the last one is decoded)

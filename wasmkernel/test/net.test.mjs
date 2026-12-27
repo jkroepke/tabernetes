@@ -192,6 +192,86 @@ test("data waits for the window of the pod, and the FIN for the data", () => {
   assert.equal(pod.net.connections.size, 0);
 });
 
+// lets the time of the test pass; tick() alone runs a timer that a timer sets too late
+const pass = (t, ms, step = 1) => { for (let i = 0; i < ms; i += step) t.mock.timers.tick(step); };
+
+test("what the pod does not acknowledge goes out again, later each time", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { pod, c, send } = claimed(100, 3000);
+  const sent = () => { pod.run(); return pod.segments.splice(0).map((s) => [s.seq, s.flags & ~8, s.data.length]); };
+  const after = (ms) => { pass(t, ms); return sent(); };
+  c.accept();
+  sent();
+  c.write(new Uint8Array(10));
+  c.write(new Uint8Array(20)); // the pod loses this one
+  assert.deepEqual(sent(), [[1338, ACK, 10], [1348, ACK, 20]]);
+  send({ seq: 101, ack: 1348, flags: ACK });
+  assert.deepEqual(after(499), []);
+  assert.deepEqual(after(501), [[1348, ACK, 20]]);
+  assert.deepEqual(after(999), []);
+  assert.deepEqual(after(1), [[1348, ACK, 20]]);
+  c.write(new Uint8Array(3000)); // up to the window
+  assert.deepEqual(sent(), [[1368, ACK, 2980]]);
+  assert.deepEqual(after(2000), [[1348, ACK, 3000]]);
+  send({ seq: 101, ack: 4348, flags: ACK, window: 0 });
+  assert.deepEqual(after(499), []);
+  assert.deepEqual(after(1), [[4347, ACK, 0]]); // has the window opened?
+  send({ seq: 101, ack: 4348, flags: ACK, window: 0 });
+  assert.deepEqual(after(1000), [[4347, ACK, 0]]);
+  send({ seq: 101, ack: 4348, flags: ACK });
+  assert.deepEqual(sent(), [[4348, ACK, 20]]);
+  c.close();
+  send({ seq: 101, ack: 4368, flags: ACK });
+  assert.deepEqual(sent(), [[4368, FIN | ACK, 0]]);
+  assert.deepEqual(after(1000), [[4368, FIN | ACK, 0]]);
+  send({ seq: 101, ack: 4369, flags: ACK });
+  assert.deepEqual(after(5000), []); // nothing is open
+  send({ seq: 101, ack: 4369, flags: FIN | ACK });
+  assert.equal(pod.net.connections.size, 0);
+});
+
+test("a pod that never answers: the connection ends after two minutes", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pod = new Pod(), c = pod.net.connect(80);
+  let closed = 0;
+  c.on("close", () => { closed++; });
+  pass(t, 123000, 500);
+  pod.run();
+  assert.deepEqual(pod.segments.map((s) => s.flags), Array(8).fill(SYN));
+  assert.equal(closed, 0);
+  pass(t, 1000, 500);
+  pod.run();
+  assert.deepEqual([closed, pod.net.connections.size, pod.segments.at(-1).flags & RST], [1, 0, RST]);
+});
+
+test("a SYN again: the same one gets the same answer, a new one is a new connection", () => {
+  const pod = new Pod(), claimed = [];
+  let closed = 0;
+  pod.net.claimTCP = (c) => { claimed.push(c); c.on("close", () => { closed++; }); return true; };
+  const syn = (seq) => { pod.tcp("10.96.0.21", 40000, 9000, { seq, flags: SYN }); pod.run(); return pod.segments.splice(0).map((s) => [s.flags, s.seq, s.ack]); };
+  assert.deepEqual(syn(100), []);
+  assert.deepEqual(syn(100), []); // nobody has accepted it yet
+  claimed[0].accept();
+  pod.run();
+  assert.deepEqual(pod.segments.splice(0).map((s) => [s.flags, s.seq, s.ack]), [[SYN | ACK, 1337, 101]]);
+  assert.deepEqual(syn(100), [[SYN | ACK, 1337, 101]]);
+  assert.deepEqual([claimed.length, closed], [1, 0]);
+  assert.deepEqual(syn(7000), []);
+  assert.deepEqual([claimed.length, closed, claimed[0].state, pod.net.connections.size], [2, 1, "closed", 1]);
+});
+
+test("a pod that sends its SYN | ACK again gets an answer again", () => {
+  const pod = new Pod(), c = pod.net.connect(80);
+  const syn = () => { pod.tcp(GATEWAY.join("."), 80, c.port, { seq: 5000, ack: 1338, flags: SYN | ACK }); pod.run(); };
+  let connected = 0;
+  c.on("connect", () => { connected++; });
+  syn();
+  syn();
+  assert.deepEqual(pod.segments.map((s) => [s.flags, s.ack]), [[SYN, 0], [ACK, 5001], [ACK, 5001]]);
+  assert.equal(connected, 1);
+  c.reset();
+});
+
 test("segments are not larger than the MSS of the other side", () => {
   // no-op, SACK permitted, no-op, no-op, MSS 1410: a pod behind the bridge of flannel
   const options = [1, 4, 2, 1, 2, 4, 1410 >> 8, 1410 & 255];

@@ -62,8 +62,10 @@ export async function startPod(o) {
   const dec = new TextDecoder();
   const files = tabfs({ ...o.tabfs, stats: stats.tabfs });
   const t0 = performance.now();
+  // the kernel of a node begins 48 MiB later in the memory, behind the room for four CPUs
+  const more = o.kernel.smp ? 48 << 20 : 0;
   const vm = await boot({
-    ...o.kernel, memory: o.memory ?? 256 << 20, reserve: o.reserve,
+    ...o.kernel, memory: (o.memory ?? 256 << 20) + more, reserve: o.reserve && o.reserve + more,
     // /dev/console: the wasm kernel has no built-in initramfs that brings it, and init needs
     // its standard files open before it opens anything else
     initrd: cpio([{ name: "dev", dir: true }, { name: "dev/console", dev: [5, 1] }, { name: "newroot", dir: true },
@@ -130,7 +132,7 @@ export async function startPod(o) {
 export function tabfsRoot(image, extra = {}, size = 0) {
   image.tabfs ??= image.indexes.map(([id, entries]) => ({ index: layerIndex(entries), blob: image.layers.get(id) })).reverse();
   const now = Math.floor(Date.now() / 1000), files = {};
-  for (const [p, data] of Object.entries(extra)) files[p] = { mode: modes.S_IFREG | (/^bin\/|\/init$/.test(p) ? 0o755 : 0o644), mtime: now, data };
+  for (const [p, data] of Object.entries(extra)) files[p] = { mode: modes.S_IFREG | (/(^|\/)bin\/|\/init$/.test(p) ? 0o755 : 0o644), mtime: now, data };
   for (const d of ["dev", "proc", "sys", "tmp"]) files[d] = { mode: modes.S_IFDIR | 0o1777, mtime: now, implicit: true };
   return { mounts: [[filesIndex(files, size), ...image.tabfs]] };
 }

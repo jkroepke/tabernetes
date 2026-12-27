@@ -108,9 +108,10 @@ export interface ClusterOptions {
   /**
    * Start a real node in this tab at the first prompt, like `join --here`:
    * the unmodified kubelet, containerd, kube-proxy and flannel in a Linux VM.
-   * `Cluster.node` tells when it is Ready, about half a minute after its image
-   * (~180 MB) is there. It takes about 1.5 GB of memory, up to 3 GB, and CPU time
-   * that the first pods would like to have. Every tab of the page starts one, and
+   * `Cluster.node` tells when it is Ready, about 20 seconds after its image
+   * (~180 MB) is there. It takes about 1.5 GB of memory, up to 4 GB, and CPU time
+   * that the first pods would like to have. It has up to four CPU cores in Chrome and
+   * Edge, if the policy of the page allows `frame-src 'self'`, else one. Every tab of the page starts one, and
    * `reset` a new one. Needs a browser that runs pods, and a mirror for the
    * registry of `nodeImage` in `registry`. Default: false.
    */

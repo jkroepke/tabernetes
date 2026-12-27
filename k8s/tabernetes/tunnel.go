@@ -7,10 +7,12 @@ import (
 	"io"
 	"net"
 	"os"
-	"strings"
 	"sync"
 	"syscall/js"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // dcConn adapts a browser RTCDataChannel to an io.ReadWriteCloser.
@@ -291,20 +293,6 @@ func (c *cluster) prepareJoin(open js.Value, relay string) (map[string]any, erro
 	ip := fmt.Sprintf("10.0.0.%d", n)
 
 	id, secret := randToken(6), randToken(16)
-	manifest := fmt.Sprintf(`apiVersion: v1
-kind: Secret
-metadata:
-  name: bootstrap-token-%s
-  namespace: kube-system
-type: bootstrap.kubernetes.io/token
-stringData:
-  token-id: %s
-  token-secret: %s
-  expiration: %s
-  usage-bootstrap-authentication: "true"
-  usage-bootstrap-signing: "true"
-  auth-extra-groups: system:bootstrappers:tabernetes:default-node-token
-`, id, id, secret, time.Now().Add(2*time.Hour).UTC().Format(time.RFC3339))
 	var pair *pairing
 	if relay != "" {
 		// The topic is the address of the node on the relay, the key
@@ -315,8 +303,8 @@ stringData:
 			return nil, fmt.Errorf("saving the pairing: %w", err)
 		}
 	}
-	if code := runKubectl(context.Background(), []string{"apply", "-f", "-"}, strings.NewReader(manifest), os.Stderr, os.Stderr); code != 0 {
-		return nil, fmt.Errorf("creating bootstrap token failed (exit %d)", code)
+	if err := createBootstrapToken(context.Background(), id, secret); err != nil {
+		return nil, fmt.Errorf("creating the bootstrap token: %w", err)
 	}
 
 	ln, err := net.Listen("tcp", ip+":10250")
@@ -340,6 +328,26 @@ stringData:
 		info["pairing"] = pair.js()
 	}
 	return info, nil
+}
+
+func createBootstrapToken(ctx context.Context, id, secret string) error {
+	cs, err := adminClient()
+	if err != nil {
+		return err
+	}
+	_, err = cs.CoreV1().Secrets("kube-system").Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "bootstrap-token-" + id},
+		Type:       corev1.SecretTypeBootstrapToken,
+		StringData: map[string]string{
+			"token-id":                       id,
+			"token-secret":                   secret,
+			"expiration":                     time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339),
+			"usage-bootstrap-authentication": "true",
+			"usage-bootstrap-signing":        "true",
+			"auth-extra-groups":              "system:bootstrappers:tabernetes:default-node-token",
+		},
+	}, metav1.CreateOptions{})
+	return err
 }
 
 func (jn *joinedNode) serve() {

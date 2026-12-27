@@ -1898,6 +1898,57 @@ times as fast (3 runs), FMLA, which had code before, is the same.
   difference. `chain()` of `test/fuzz.mjs` runs them in a row on the same registers.
   `a64_jit_config(9, 0)` gives the calls back.
 
+## Several CPUs (2026-12-26)
+
+The feature `smp` makes the emulator for a machine with up to four CPUs, which are instances in one
+shared memory, each in a worker (`build-smp.sh`, `src/smp.rs`, `src/share.rs`; the kernel and the page
+around it: ["Several CPUs"](../AGENTS.md#several-cpus-2026-12-26)). Without the feature, nothing of it is in the
+module: a pod does not pay for it.
+
+- **A build per CPU.** Registers, statics and tables have constant addresses, so each CPU is linked for 16
+  MiB of its own (`BASE` in `src/layout.rs`). The four builds take 7 to 9 s.
+- **What a CPU caches goes on all of them before anyone goes on**: translations, and decoded or compiled
+  code. `broadcast` puts a request into a queue of each CPU that can have it (`ASIDS`, `PAGES`: a bit for
+  each address space and each page of code), and waits until it is done, or until that CPU runs no user
+  code. A CPU looks at its queues before it runs user code and every 16384 instructions, and while it waits.
+  There is a queue for translations and one for code: a CPU without user code does not empty them, and when
+  one runs over, everything that it is about goes.
+- **One module for all CPUs** (`src/share.rs`). The CPU that compiles a page leaves the bytes in a ring of 32 MiB,
+  and another one makes an instance of them once it ran 4096 instructions of the page. V8 finds the compiled
+  code again by the bytes. **So a module must have the same bytes on every CPU.** What is in the memory
+  of one CPU (registers, flags, cells, the TLB, the table of CRC32) is addressed through the first parameter:
+  `Jit::own(at)`, and `off(at)` as the offset of the access. What a module names by a constant is in the part that all of
+  them share (`SHARE`: the maps of blocks, `LEAVES`). A new static that compiled code reads belongs into one of
+  the two, and into `signature()` if the linker places it: CPUs whose signature is another one than that
+  of CPU 0 take no modules. Nothing breaks without that, every CPU only compiles the page again, so
+  `test/smp.test.mjs` compares the modules of the four builds.
+- **A page that changes** while another CPU compiles it or takes its module: `CHANGES` counts the changes of a
+  page, and whoever made or took a module looks at the number again at the end.
+- **The order of memory.** A load or a store without an order is one of Wasm without an order. x86 keeps
+  those in order, on an Arm computer they are what the program expects of one. LDAR, STLR, LDAPR, the
+  exclusives and the LSE atomics are atomic accesses, which are sequentially consistent in Wasm; DMB, DSB and
+  ISB are its fence. LDAPR is the same as LDAR, so stronger than it has to be. LDAPUR, STLUR, LDAR and STLR
+  that are not aligned get a fence beside them (`smp::load`, `smp::store`).
+- **Exclusives.** STXR is a compare and exchange with what LDXR read. A value that changed and came back
+  is not seen, which no program of the images minds.
+- **Pairs of 16 bytes** (LDXP, STXP, CASP): Wasm has no atomic access of that size. They hold a lock against each
+  other, read both halves until they fit, and write the second half and then the first one, each with a compare
+  and exchange; when the first one fails, the second is taken back. An atomic instruction of another CPU for one
+  half must not come between the two writes: until it did not wait, additions to both halves in that moment made
+  the count wrong (once in 8 million on an M4). So it takes the lock too, but only in a page where pairs change:
+  the first pair there sets a byte (`PAIRS`, by the number of the page) and waits until every CPU has seen
+  it (`pairs_in`). Compiled code looks at the byte before each atomic instruction, which costs 0 to 2 ns of about
+  10, and leaves the instruction to the interpreter in such a page (~35 ns). A plain store to one half is
+  not lost, but meanwhile another CPU may see the second half of a pair that is taken back. A plain load may see
+  the new second half beside the old first one, never the other way round. Pairs of 8 bytes are one access.
+- **What the JIT leaves out**: `a64_code_changed` of another CPU ends a slice late, by up to 16384
+  instructions. The CPU that changed the code waits for that.
+
+Tests: `A64_WASM=<dist/node/vmlinux.wasm>` runs all tests of this directory on CPU 0 of the build for
+several CPUs (difftest 86300 cases against QEMU 8.2 and `fuzz.mjs --count 20`: no difference). What only shows with more than
+one is in `../test/user/smptest.c`, which `../test/k3.test.mjs` runs: two threads that miss the write of
+each other (DMB did nothing in `hot` at first), pairs whose half another CPU changes, code and mappings that change.
+
 ## Numbers
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this

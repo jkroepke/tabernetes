@@ -58,9 +58,16 @@ WebAssembly, as for the [pods of a tab](Pods), with cgroups, overlayfs,
 VXLAN and netfilter in addition), and the programs run on an emulated CPU.
 
 It is there to look at how a real node works, and it is much slower than the
-kubelet of a tab: the node is Ready about half a minute after the image is
-there, and CoreDNS half a minute later. It takes about 1.5 GB of memory, up
-to 3 GB. `unjoin <node>` or closing the tab ends it.
+kubelet of a tab: the node is Ready about 20 seconds after the image is there,
+and CoreDNS a few seconds later. It takes about 1.5 GB of memory, up to 4 GB.
+`unjoin <node>` or closing the tab ends it.
+
+The node has as many CPU cores as your computer, at most four. That needs
+Chrome or Edge, and a page whose policy allows it (the `frame-src` in
+[Embedding](Embedding#files-of-a-release)). In other browsers it has one core
+and takes about twice as long. So it does on Arm computers that are neither a
+Mac nor run Windows: some of them lack instructions that several cores need, and
+the browser does not tell.
 
 The node starts before all of its image is there: kube-proxy, flannel and
 CoreDNS are the last layers of the node image and more than half of it. They

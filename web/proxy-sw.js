@@ -8,6 +8,9 @@
 // in-process network and posts the response back. Each page gets a script
 // (inPage) for what a service worker does not see: its WebSockets, and links to
 // addresses outside of the scope.
+//
+// /tabernetes-proxy/isolated is no address of the cluster but a frame of the terminal
+// tab whose workers may share memory (web/src/isolated.js).
 const scope = new URL(self.registration.scope).pathname; // "/tabernetes-proxy/"
 // A model in a tab may need minutes for an answer on the chat page of llm.
 // The terminal tab gives up a little earlier (k8s/tabernetes/proxy.go).
@@ -70,6 +73,12 @@ const routeOf = (pathname) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname === `${scope}isolated`) {
+    e.respondWith(new Response(`<!doctype html><title>Tabernetes</title><script>(${inIsolated})()</script>`, {
+      headers: { "content-type": "text/html", "document-isolation-policy": "isolate-and-credentialless" },
+    }));
+    return;
+  }
   const route = routeOf(url.pathname);
   if (route) {
     // Relative links need the trailing slash.
@@ -166,6 +175,19 @@ function allow(csp, nonce) {
     else list[i] = to;
     return list.join("; ");
   }).join(",");
+}
+
+// inIsolated runs in the isolated frame of a terminal tab (web/src/isolated.js), beside the pages: it starts
+// the worker of a machine there.
+function inIsolated() {
+  const tell = (m) => parent.postMessage({ type: "tabernetes-isolated", ...m }, location.origin);
+  addEventListener("message", ({ source, origin, data, ports: [port] }) => {
+    if (source !== parent || origin !== location.origin || !port) return;
+    const worker = new Worker(data.url);
+    worker.onerror = ({ message, filename, lineno, colno }) => tell({ error: { message, filename, lineno, colno } });
+    worker.postMessage({ type: "port", port, alone: true }, [port]);
+  });
+  tell({ isolated: crossOriginIsolated });
 }
 
 // inPage runs in the pages.

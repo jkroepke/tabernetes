@@ -8,7 +8,9 @@
 // of https://github.com/jkroepke/v86): Copyright (c) 2012, The v86 contributors, BSD 2-Clause
 // License, licenses/v86.txt.
 //
-// The link to the kernel loses nothing and keeps the order, so there is no retransmission.
+// The link to the kernel loses nothing and keeps the order, but the kernel may drop what it got: a
+// firewall rule, the first packets of a connection that conntrack did not see from its start, a
+// program that is late with accept(). So what the pod does not acknowledge goes out again (#again).
 // The kernel offloads checksums and TCP segmentation (net.mjs): a segment that comes in has any
 // size up to 64 KiB, and nobody looks at the checksums of TCP and UDP: what goes to the kernel
 // has none either.
@@ -33,6 +35,11 @@ const PORT_START = 49152, PORTS = 65536 - PORT_START;
 const WINDOW = 64240;
 // what waits for the pod at most, when the writer asks for room()
 const HIGH_WATER = 1 << 20;
+// ms until something goes out again that the pod did not acknowledge, then twice as long each time, up
+// to a minute. Linux waits up to 200 ms with an acknowledgement.
+const AGAIN = 500, LONGEST = 60000;
+// A pod that did not answer so many times is gone (after two minutes).
+const TRIES = 7;
 // the first sequence number of our side: a SYN has it
 const ISS = 1337;
 
@@ -104,7 +111,7 @@ const SYN_RECEIVED = "syn-received", SYN_SENT = "syn-sent", ESTABLISHED = "estab
  *   connect    the pod accepted a connection of connect()
  *   data       bytes of the pod: a view of the frame, copy what stays
  *   shutdown   the pod closed its side; it may still read
- *   close      the pod reset the connection
+ *   close      the pod reset the connection, or does not answer any more
  */
 export class TCPConnection {
   /**
@@ -134,6 +141,9 @@ export class TCPConnection {
     this.finState = ""; // the state after the FIN, which waits until everything is acknowledged
     this.waiting = null; // room() that is not there yet
     this.paused = false; // pause(): the window is closed
+    this.timer = null; // runs while the pod has to acknowledge something
+    this.patience = AGAIN; // ms of the next one
+    this.tries = 0; // what went out again since the pod sent something
   }
 
   on(event, fn) { this.listeners[event] = fn; }
@@ -149,6 +159,42 @@ export class TCPConnection {
   connect() {
     this.state = SYN_SENT;
     this.#send(SYN, { seq: ISS, ack: 0 });
+    this.#watch();
+  }
+
+  // Does the pod have to answer? Bytes that wait for its window count too: the segment that opens
+  // the window has no acknowledgement either.
+  get #owed() {
+    return this.state === SYN_SENT || this.out.length > 0 || (this.#finSent && this.state !== FIN_WAIT_2);
+  }
+
+  // One timer that runs on while it is needed, not one per segment: it looks whether the pod has
+  // acknowledged something since the last time.
+  #watch() {
+    if (this.timer !== null || !this.#owed) return;
+    const { seq } = this;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (this.#owed && this.seq === seq) this.#again();
+      if (this.state !== CLOSED) this.#watch();
+    }, this.patience);
+    this.timer.unref?.(); // in Node.js it does not keep the process
+  }
+
+  #stopWatch() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.patience = AGAIN;
+  }
+
+  #again() {
+    if (++this.tries > TRIES) { this.reset(); this.#emit("close"); return; }
+    this.patience = Math.min(this.patience * 2, LONGEST);
+    if (this.state === SYN_SENT) this.#send(SYN, { seq: ISS, ack: 0 });
+    else if (this.inFlight) this.#sendOut(0, this.inFlight);
+    // the window is closed: an old sequence number, to which the pod answers with its window
+    else if (this.out.length) this.#send(ACK, { seq: this.seq - 1 });
+    else this.#send(ACK | FIN, { seq: this.seq });
   }
 
   /**
@@ -184,8 +230,22 @@ export class TCPConnection {
   /** forgets a connection without an answer: the next SYN of the pod is a new one */
   drop() { this.release(); }
 
+  /** the pod has ended the connection, or does not know it any more */
+  lost() {
+    this.release();
+    this.#emit("close");
+  }
+
+  /** The SYN of this connection once more? Then the pod did not get our answer. */
+  repeats(t) {
+    if (this.state === SYN_SENT || ((t.seq + 1) >>> 0) !== this.ack) return false;
+    if (!this.pending) this.#send(SYN | ACK, { seq: ISS });
+    return true;
+  }
+
   release() {
     this.state = CLOSED;
+    this.#stopWatch();
     if (this.net.connections.get(this.key) === this) this.net.connections.delete(this.key);
     this.#drained();
   }
@@ -225,8 +285,8 @@ export class TCPConnection {
   }
 
   // The other side may sit behind a link with a smaller MTU than eth0 (a pod of a node with
-  // flannel), and nobody fragments or sends again on the way: then it gets single segments of
-  // the MSS that it announced.
+  // flannel), and nobody fragments on the way: then it gets single segments of the MSS that it
+  // announced.
   #limit(t) {
     if (t.mss && t.mss < this.net.mss) this.segment = t.mss;
   }
@@ -234,16 +294,14 @@ export class TCPConnection {
   /** a segment of the pod */
   receive(t) {
     this.podWindow = t.window;
-    if (t.flags & RST) {
-      this.release();
-      this.#emit("close");
-      return;
-    }
+    this.tries = 0;
+    if (t.flags & RST) { this.lost(); return; }
     if (this.state === SYN_SENT) {
       if ((t.flags & (SYN | ACK)) === (SYN | ACK)) {
         this.ack = (t.seq + 1) >>> 0;
         this.#limit(t);
         this.state = ESTABLISHED;
+        this.#stopWatch();
         this.#send(ACK);
         this.#emit("connect");
         this.#pump();
@@ -256,7 +314,11 @@ export class TCPConnection {
       }
       return;
     }
-    if (t.flags & SYN) return;
+    if (t.flags & SYN) {
+      // the pod did not get our answer to its SYN, or had no room for the connection
+      if (t.flags & ACK) this.#send(ACK);
+      return;
+    }
 
     if (t.flags & ACK) {
       const n = ahead(t.ack, this.seq);
@@ -265,6 +327,7 @@ export class TCPConnection {
         this.out.remove(acked);
         this.inFlight -= acked;
         this.seq = (this.seq + acked) >>> 0;
+        if (this.patience > AGAIN) this.#stopWatch();
         if (this.out.length < HIGH_WATER) this.#drained();
       }
       const finAcked = this.#finSent && ahead(t.ack, this.seq) > 0;
@@ -320,15 +383,23 @@ export class TCPConnection {
   #pump() {
     if (this.state === CLOSED || this.state === SYN_SENT || this.state === SYN_RECEIVED) return;
     const limit = Math.min(this.out.length, this.podWindow);
-    while (this.inFlight < limit) {
-      const size = Math.min(this.segment, limit - this.inFlight);
-      this.#send(this.inFlight + size === this.out.length ? ACK | PSH : ACK, { size, copy: (dest) => this.out.peek(dest, this.inFlight) });
-      this.inFlight += size;
+    if (this.inFlight < limit) {
+      this.#sendOut(this.inFlight, limit);
+      this.inFlight = limit;
     }
     if (this.finState && !this.out.length) {
       this.state = this.finState;
       this.finState = "";
       this.#send(ACK | FIN, { seq: this.seq });
+    }
+    this.#watch();
+  }
+
+  // sends the bytes of out between two offsets
+  #sendOut(from, to) {
+    for (let size; from < to; from += size) {
+      size = Math.min(this.segment, to - from);
+      this.#send(from + size === this.out.length ? ACK | PSH : ACK, { seq: this.seq + from, size, copy: (dest) => this.out.peek(dest, from) });
     }
   }
 }
@@ -622,8 +693,8 @@ export class Network {
     const key = `${podPort} ${to.join(".")}:${port}`;
     let c = this.connections.get(key);
     if ((t.flags & (SYN | ACK)) === SYN) {
-      if (c?.pending) return;
-      if (c) this.connections.delete(key);
+      if (c?.repeats(t)) return;
+      c?.lost();
       c = new TCPConnection(this, { key, ip: to.slice(), port, podPort });
       c.opened(t, f);
       if (this.claimTCP?.(c)) {

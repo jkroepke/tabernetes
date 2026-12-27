@@ -10,15 +10,15 @@ import test from "node:test";
 import { Tree } from "./tree.mjs";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
+import { kernel as loadKernel } from "./smp.mjs";
 
 const env = process.env;
-const dist = env.WASMKERNEL_DIST ?? path.join(import.meta.dirname, "../dist");
 const skip = ["FSTEST", "INIT", "IMAGES"].filter((n) => !env[n]).map((n) => n + " is not set").join(", ") || false;
 
 const DIRS = ["/etc", "/usr/lib", "/usr/sbin", "/var"];
 
 async function run(read) {
-  const kernel = { cpu: await WebAssembly.compile(fs.readFileSync(path.join(dist, "a64-cpu.wasm"))), vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))) };
+  const kernel = await loadKernel();
   const image = loadImage(path.join(env.IMAGES, "nginx"), { read });
   const conf = podConfig({ args: ["/fstest.bin/init", ...DIRS], env: [PATH] });
   const files = podFiles(conf);
@@ -84,7 +84,7 @@ for (const read of ["sync", "async"]) {
 // names in two directories, and a volume whose tree the kernel hands over at a sync.
 test("tabfs: whiteouts, hard links, the tree of a volume", { skip, timeout: 120000 }, async () => {
   const { layerIndex, filesIndex } = await import("../host/tabfs.mjs");
-  const kernel = { cpu: await WebAssembly.compile(fs.readFileSync(path.join(dist, "a64-cpu.wasm"))), vmlinux: await WebAssembly.compile(fs.readFileSync(path.join(dist, "vmlinux.wasm"))) };
+  const kernel = await loadKernel();
   const image = loadImage(path.join(env.IMAGES, "nginx"), {});
   const data = new TextEncoder().encode("original\n");
   const lower = [["wh/", "5", 0o755, 0, 0, 1, 0, 0, ""], ["hl1/", "5", 0o755, 0, 0, 1, 0, 0, ""], ["hl2/", "5", 0o755, 0, 0, 1, 0, 0, ""],

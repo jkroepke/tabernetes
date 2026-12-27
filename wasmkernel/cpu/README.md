@@ -19,7 +19,8 @@ emulator is in it.
   found in a TLB. A load or a store in compiled code is one compare and the access.
 - **The kernel decides.** `a64_run()` runs user code until a system call, a fault or the end of a
   time slice and returns that to the kernel. The registers stay in the memory of the kernel.
-- **One memory, no threads.** The module imports the memory of the kernel and never grows it.
+- **One memory, no threads.** The module imports the memory of the kernel and never grows it. A
+  machine with several CPUs has a build of it for each, all in one shared memory (`build-smp.sh`).
 
 ## What it emulates
 

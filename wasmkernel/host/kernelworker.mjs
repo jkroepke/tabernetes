@@ -10,18 +10,58 @@ class Exit extends Error {
 }
 const DEAD = { dead: true };
 
-async function run(d, post) {
+// How far performance.now() of CPU 0 is ahead of the one here. Both are the same clock with another
+// start, and performance.timeOrigin tells the starts apart by some 5 us only: a program that goes from one
+// CPU to the other would see the time go back. So this asks CPU 0 (cpu_start in kernel.mjs), and
+// what it answers lies between the time before and after that. In Chrome, where the clock has steps
+// of 5 us, one answer inside a step is exact. On a busy computer both threads may have the same core,
+// and the answers come late: it goes on until enough did not.
+function clockSkew(box, answer) {
+  let lo = -Infinity, hi = Infinity;
+  const start = performance.now();
+  for (let same = 0, before = start; hi - lo > 1e-6 && (same < 500 || hi - lo > 2e-3) && before - start < 500; same++) {
+    before = performance.now();
+    say(box, 3, 2);
+    changed(box, 3, 2);
+    const least = answer[0] - performance.now(), most = answer[0] - before;
+    if (least > lo || most < hi) same = 0;
+    lo = Math.max(lo, least);
+    hi = Math.min(hi, most);
+  }
+  say(box, 3, 4);
+  return (lo + hi) / 2;
+}
+const ASLEEP = 256;
+/** Writes a number for which another thread waits with `changed`. */
+export function say(box, at, value) {
+  if (Atomics.exchange(box, at, value) & ASLEEP) Atomics.notify(box, at);
+}
+/** Waits until the number is no longer `value`, and returns it. When that takes long, it sleeps: the other thread may need the core. */
+export function changed(box, at, value) {
+  for (let i = 0; i < 2000 && Atomics.load(box, at) === value; i++);
+  if (Atomics.compareExchange(box, at, value, value | ASLEEP) === value) Atomics.wait(box, at, value | ASLEEP);
+  return Atomics.load(box, at);
+}
+
+/**
+ * Runs CPU d.cpu; it returns when the CPU waits for its start.
+ * @param {object} d the message of kernel.mjs
+ * @param {(message: object) => void} post answers: {ready}, {exit}, {error}
+ */
+export async function run(d, post) {
   const { memory, cpu: n } = d;
   const i32 = new Int32Array(memory.buffer), u8 = new Uint8Array(memory.buffer);
-  const skew = performance.timeOrigin - d.clock;
+  let skew = 0;
   const now = () => performance.now() + skew;
   const jit = jitHost(memory);
   const cpu = (await WebAssembly.instantiate(d.cpuModule, { env: { memory }, cpu: { now, jit: jit.jit } })).exports;
   jit.table = cpu.__indirect_function_table;
   cpu.a64_tables(d.tables);
+  cpu.a64_shared(d.shared);
 
   // --- calls of the devices ---
-  const box = new Int32Array(d.calls, n * 256, 4), args = new Float64Array(d.calls, n * 256 + 16, 16);
+  const box = new Int32Array(d.boxes, n * 256, 4), args = new Float64Array(d.boxes, n * 256 + 16, 16);
+  const idles = new Int32Array(d.boxes, n * 256 + 144, 1);
   let flag = 0, pending = 0, pending0 = 0;
   const call = (index) => (...a) => {
     box[1] = index;
@@ -63,7 +103,7 @@ async function run(d, post) {
     switch_to: new WebAssembly.Suspending((prev, next) => new Promise((resolve) => { parked.set(prev, resolve); resume(next); })),
     switch_last: (next) => { resume(next); throw DEAD; },
     task_free: (task) => { parked.delete(task); },
-    idle: (ms) => { Atomics.wait(i32, pending, 0, ms < 0 ? Infinity : ms); },
+    idle: (ms) => { idles[0]++; Atomics.wait(i32, pending, 0, ms < 0 ? Infinity : ms); },
     yield: () => {},
   });
   const k = (await WebAssembly.instantiate(d.kernelModule, { env: { memory }, host, cpu })).exports;
@@ -73,14 +113,7 @@ async function run(d, post) {
   taskEntry = WebAssembly.promising(k.wasm_task_entry);
   post({ ready: true });
   Atomics.wait(box, 3, 0);
+  skew = clockSkew(box, args) + d.clockOffset;
   if (d.jit === false) cpu.a64_jit_config(0, 0);
   WebAssembly.promising(k.wasm_secondary)(n).catch(fail);
-}
-
-if (typeof process !== "undefined" && process.versions?.node) {
-  const { parentPort } = await import("node:worker_threads");
-  parentPort.once("message", (d) => run(d, (m) => parentPort.postMessage(m)).catch((e) => parentPort.postMessage({ error: String(e?.stack ?? e) })));
-}
-else {
-  globalThis.onmessage = (e) => run(e.data, (m) => globalThis.postMessage(m)).catch((x) => globalThis.postMessage({ error: String(x?.stack ?? x) }));
 }

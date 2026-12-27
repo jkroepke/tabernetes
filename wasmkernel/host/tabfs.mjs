@@ -445,13 +445,13 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
         const entries = [];
         for (let i = 0, at = 0; i < n; i++) {
           const parent = v.getUint32(at, true), nl = v.getUint32(at + 56, true), namelen = nl & 0xffff, linklen = v.getUint32(at + 60, true);
-          const name = dec.decode(u8.subarray(at + 64, at + 64 + namelen));
+          const name = dec.decode(u8.slice(at + 64, at + 64 + namelen));
           const e = {
             path: parent === 0xffffffff ? "" : entries[parent].path ? `${entries[parent].path}/${name}` : name,
             ino: v.getUint32(at + 4, true), mode: v.getUint32(at + 8, true), uid: v.getUint32(at + 12, true), gid: v.getUint32(at + 16, true),
             mtime: u64(at + 20), blob: v.getUint32(at + 28, true), offset: u64(at + 32), backed: u64(at + 40), size: u64(at + 48),
           };
-          if (linklen) e.target = dec.decode(u8.subarray(at + 64 + namelen, at + 64 + namelen + linklen));
+          if (linklen) e.target = dec.decode(u8.slice(at + 64 + namelen, at + 64 + namelen + linklen));
           if (e.blob) e.from = blobs[e.blob];
           entries.push(e);
           at += 64 + ((namelen + linklen + 3) & ~3);

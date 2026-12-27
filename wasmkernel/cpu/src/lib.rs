@@ -16,6 +16,8 @@ pub mod pages;
 pub mod prof;
 pub mod simd;
 #[cfg(feature = "smp")]
+pub mod share;
+#[cfg(feature = "smp")]
 pub mod smp;
 pub mod sys;
 
@@ -79,6 +81,13 @@ pub unsafe extern "C" fn a64_tables(at: u32) {
     pages::tables(at);
 }
 
+/// The host gives all CPUs of a machine the same SHARED_SIZE bytes of zeroes, too.
+#[cfg(feature = "smp")]
+#[no_mangle]
+pub unsafe extern "C" fn a64_shared(at: u32) {
+    share::ring(at);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn a64_init() -> u32 {
     // a host that does not call a64_tables
@@ -89,7 +98,10 @@ pub unsafe extern "C" fn a64_init() -> u32 {
     pages::init();
     jit::init();
     #[cfg(feature = "smp")]
-    smp::init();
+    {
+        smp::init();
+        share::init(jit::signature());
+    }
     INFO.hwcap = sys::HWCAP;
     INFO.hwcap2 = sys::HWCAP2;
     A64_ABI
@@ -155,20 +167,6 @@ pub unsafe extern "C" fn a64_code_changed(start: u32, end: u32) {
     interp::code_changed(start, end)
 }
 
-/// A CPU other than 0: runs the job in its control block
-#[cfg(feature = "smp")]
-#[no_mangle]
-pub unsafe extern "C" fn a64_job() {
-    smp::job()
-}
-
-/// All CPUs that run user code pass a barrier (membarrier)
-#[cfg(feature = "smp")]
-#[no_mangle]
-pub unsafe extern "C" fn a64_sync() {
-    smp::broadcast(smp::SYNC, 0, 0, 0)
-}
-
 /// Settings of the JIT, not part of the contract: 0 on/off, 1 how many instructions of a page
 /// the interpreter runs until it is compiled (0: the default of this host), 2 compile every page at its first entry (tests), 3
 /// with 0: modules return to `turns` instead of calling the next one (to measure), 6 with 0: the
@@ -203,8 +201,8 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
 #[no_mangle]
 pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
     match key {
-        0 => jit::MODULES,
-        1 => jit::MODULE_BYTES,
+        0 => jit::MODULES[0],
+        1 => jit::MODULES[1],
         2 => jit::FUSED,
         1000..=1063 => jit::UNSUP[key as usize - 1000],
         3 => jit::STAT[0] as u32,
@@ -215,7 +213,7 @@ pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
         9 => pages::CHANGES[1],
         20..=29 => jit::DBG[key as usize - 20],
         10 => jit::INLINED,
-        11 => jit::LEAF_COUNT,
+        11 => (*jit::LEAVES).count,
         40..=59 => (jit::CNT[key as usize - 40] >> 10) as u32,
         60..=71 => jit::SIZE[key as usize - 60],
         #[cfg(feature = "prof")]
