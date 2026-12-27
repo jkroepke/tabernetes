@@ -205,6 +205,7 @@ export function start(element, options, url, size = 0) {
       host: options.hostname,
       commands,
       onBusy: setBusy,
+      onProgress: options.onProgress,
       onLogs(read) { readLogs = read; },
       onStop(how) {
         stopped = true;

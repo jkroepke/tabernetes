@@ -11,6 +11,7 @@ import { vmAPI, prepareWorker, unsupported } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
 import { sayAllGone } from "./relay.js";
 import { dropFiles, fileBuiltins, quote, readFile, writeFile } from "./files.js";
+import { progressLine } from "./progress.js";
 import { openTerm } from "./screen.js";
 import { wrap } from "./wrap.js";
 import { controlPlane } from "./usage.js";
@@ -875,21 +876,14 @@ async function fetchBinary(term, opts, parts) {
   // The page knows the exact size of the file (the option size), the header only maybe.
   const size = opts.wasmSize || dl.total;
   let total = size, loaded = 0;
-  // The line must fit into one row: once it wraps, \r only returns to the
-  // start of the last row and every update adds a new line.
-  const progress = (n, t) => {
-    const mb = `${(n / 1048576).toFixed(1)}${t ? "/" + (t / 1048576).toFixed(1) : ""} MB`;
-    let what = cached ? "compiling from the browser cache" : "downloading and compiling";
-    const room = () => term.cols - 1 - what.length - mb.length - 4; // spaces and brackets
-    if (room() < 10) what = cached ? "compiling" : "downloading";
-    const w = Math.max(0, Math.min(30, room()));
-    const f = t ? Math.min(w, Math.round((n / t) * w)) : 0;
-    const line = `${DIM(what)} ${w ? `[${"#".repeat(f)}${" ".repeat(w - f)}] ` : ""}${mb}`;
-    return `\r\x1b[K${line}`;
-  };
+  const what = cached ? ["compiling from the browser cache", "compiling"] : ["downloading and compiling", "downloading"];
   const counted = body.pipeThrough(new TransformStream({
     transform(chunk, ctl) {
-      if (!total || loaded < total) term.write(progress(Math.min(loaded += chunk.length, total || Infinity), total));
+      if (!total || loaded < total) {
+        loaded = Math.min(loaded + chunk.length, total || Infinity);
+        term.write(progressLine(term.cols, what, loaded, total));
+        opts.onProgress?.({ loaded, total, cached });
+      }
       ctl.enqueue(chunk);
     },
   }));

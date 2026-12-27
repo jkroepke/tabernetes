@@ -77,3 +77,18 @@ test("a pull tries once more when the storage was full and unused layers went", 
   full = 1;
   assert.ok((await pull()).index.size > 0);
 });
+
+test("a pull tells how much of the missing layers came", async (t) => {
+  const sha = (b) => "sha256:" + createHash("sha256").update(b).digest("hex");
+  const files = ["one", "two", "late"].map((name) => gzipSync(tarOf(name, name.repeat(1000))));
+  const config = Buffer.from(JSON.stringify({ os: "linux", architecture: "arm64", config: {} }));
+  const blobs = new Map([config, ...files].map((b) => [sha(b), b]));
+  const manifest = JSON.stringify({ config: { digest: sha(config), size: config.length }, layers: files.map((b) => ({ digest: sha(b), size: b.length })) });
+  t.mock.method(globalThis, "fetch", async (url) => new Response(url.includes("/manifests/") ? manifest : blobs.get(url.split("/").pop())));
+  const images = new Images({ registry: "https://hub.example.com" }), seen = [];
+  const pull = () => images.pull("app", { later: () => 1, onProgress: (...p) => seen.push(p) });
+  await Promise.all((await pull()).late);
+  const total = files[0].length + files[1].length;
+  assert.deepEqual(seen.at(-1), [total, total]);
+  assert.ok(seen.every(([n, all], i) => all === total && n >= (seen[i - 1]?.[0] ?? 0)));
+});

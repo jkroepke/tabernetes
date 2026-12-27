@@ -259,7 +259,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
     // image, pullPolicy, command, args, env as "NAME=value", workingDir, ...),
     // start (the indexes that start at once), several (the pod has more than
     // one container), early (image, pullPolicy: containers that add brings
-    // later), hostname, ip, gateway, memory (bytes, 0 for automatic), cpus (how many it may use). on: pulling(), pulled(info), started(info),
+    // later), hostname, ip, gateway, memory (bytes, 0 for automatic), cpus (how many it may use). on: pulling(), progress({loaded, total}: bytes of the image, only of a node), pulled(info), started(info),
     // console(text), exit(code, message: why the entrypoint did not start,
     // log, oom: it was killed for lack of memory), memory(bytes, message: why
     // the VM did not get the limit),
@@ -280,6 +280,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         switch (m.type) {
           // i: the container, by its index in opts.containers (or in add)
           case "pulling": on.pulling(m.i); break;
+          case "progress": on.progress?.({ loaded: m.loaded, total: m.total }); break;
           case "pulled": on.pulled(m.i, m); break;
           case "started": if (!ended) running.set(handle, opts.hostname); on.started(m.i, m); warmSoon(); break;
           case "console": on.console(m.data); break;
