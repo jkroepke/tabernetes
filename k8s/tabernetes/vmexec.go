@@ -67,15 +67,25 @@ func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach func(before int), 
 		conn.Close()
 	}()
 
+	// stdin is read from now on: the size of the terminal comes behind the keys
+	// that were typed before kubectl was connected
+	p := newStdinPipe()
+	if in != nil {
+		go p.fill(in)
+		go func() {
+			<-ctx.Done()
+			p.close()
+		}()
+	}
 	req := map[string]any{"cmd": cmd, "tty": tty, "stdin": in != nil, "attach": attach != nil, "offset": attach != nil, "container": c.index}
 	if tty && resize != nil {
-		// kubectl sends the size of its terminal right away
+		// kubectl sends the size of its terminal right away, if its output is one
 		select {
 		case s, ok := <-resize:
 			if ok {
 				req["rows"], req["cols"] = s.Height, s.Width
 			}
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(time.Second):
 		}
 	}
 	line, _ := json.Marshal(req)
@@ -95,12 +105,6 @@ func (v *vmPod) stream(ctx context.Context, c *tabCtr, attach func(before int), 
 	}
 	stdinAck := make(chan struct{}, 1)
 	if in != nil {
-		p := newStdinPipe()
-		go p.fill(in)
-		go func() {
-			<-ctx.Done()
-			p.close()
-		}()
 		go func() {
 			var buf []byte
 			for {

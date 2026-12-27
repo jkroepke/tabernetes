@@ -70,9 +70,9 @@ check("exec -i", async () => {
 });
 
 check("exec -it", async () => {
-  // typed into the terminal: kubectl has a terminal only there
+  // typed into the terminal: kubectl has a terminal only there. The second line is there before
+  // kubectl is connected
   await tab.type("kubectl exec -it web -- sh\r");
-  await tab.shows((t) => /[#$]$/.test(t) && !t.endsWith("-- sh"));
   await tab.type("tty; echo M$((6*7)); stty size\r");
   const text = await tab.shows((t) => /M42/.test(t) && /\/dev\/pts\/\d+/.test(t) && /^\d+ \d+$/m.test(t));
   const [rows, cols] = text.match(/^(\d+) (\d+)$/m).slice(1).map(Number);
