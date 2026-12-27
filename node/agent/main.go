@@ -828,16 +828,28 @@ failCgroupV1: false
 	// only after it reported progress, so a download that stalls in its first
 	// bytes is never cancelled. The local pull counts every HTTP request from
 	// its start.
-	pullTimeout, late := "20s", ""
+	pullTimeout, late, snapshots := "20s", "", ""
 	if tok.Kind == "vm" {
 		// The page does its own requests, and an image of the node image
 		// waits until its layer is there.
 		pullTimeout, late = "10m", lateImages
+		var err error
+		if snapshots, err = startSnapshotter(); err != nil {
+			log.Printf("the images go into the memory of the node: %v", err)
+		}
 	}
-	containerdConfig := "version = 3\n" +
+	containerdConfig := "version = 3\n" + snapshots +
 		"[plugins.'io.containerd.cri.v1.images']\n" +
 		"  image_pull_progress_timeout = '" + pullTimeout + "'\n" +
 		"  use_local_image_pull = true\n"
+	if tok.Kind == "vm" {
+		// the disk is memory: do not keep a layer packed and unpacked
+		containerdConfig += "  discard_unpacked_layers = true\n"
+	}
+	if snapshots != "" {
+		containerdConfig += "  snapshotter = '" + snapshotter + "'\n" +
+			"  disable_snapshot_annotations = false\n"
+	}
 	if mirror := startImageMirror(late); mirror != "" {
 		if tok.Kind == "vm" {
 			if err := writeMirrors(registryConfigDir, mirror, tok.Mirrors); err != nil {

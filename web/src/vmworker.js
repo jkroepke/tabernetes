@@ -18,6 +18,7 @@ import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
 import { mirrorFor, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
 import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
+import { nodeImages } from "./nodeimages.js";
 import { openVolume } from "./volumes.js";
 import { HOST, PORT, UDP } from "../../wasmkernel/host/flows.mjs";
 import { run as runCPU } from "../../wasmkernel/host/kernelworker.mjs";
@@ -389,7 +390,7 @@ async function start(m) {
   const volumeImages = Object.fromEntries(imageVolumes.map(({ name }, i) => [name, volumeRoots[i]]));
 
   const v = await booted;
-  if (m.node) nodeNetwork(v.network, m, await pulls[0]);
+  if (m.node) nodeNetwork(v, m, await pulls[0]);
   else clusterNetwork(v.network, m);
   const files = {}, volumes = volumeSpecs(cfg.volumes, volumeImages);
   if (m.nodeFiles) volumes[".node"] = { files: m.nodeFiles }; // nodeVolume in podconfig.go
@@ -670,29 +671,30 @@ function answered(id) {
 const LATE_LAYERS = "io.tabernetes.late-layers", NODE_IMAGE = "node-image.tabernetes";
 const lateLayers = (config) => Number(config.Labels?.[LATE_LAYERS]) || 0;
 
-// lateFile answers with a file of the late layers, once its layer is there.
+// lateFile returns a file of the late layers, once its layer is there.
 async function lateFile(m, image, path) {
   try {
     for (const layer of image.late) {
       const { data } = await images.store.files((await layer).id);
       const file = await layerFile(data.getFile ? await data.getFile() : data, path);
-      if (file) return new Response(file);
+      if (file) return file;
     }
   } catch (e) {
     // The connection broke, for example: containerd asks again, so get what
     // is missing then.
     const again = await images.pull(m.containers[0].image, { later: lateLayers }).catch(() => null);
     if (again) image.late = again.late;
-    return new Response(`${e?.message || e}\n`, { status: 502 });
+    throw e;
   }
-  return new Response(null, { status: 404 });
+  return null;
 }
 
 // nodeNetwork is the network of a node (vmnode.js): the kube-apiserver is
 // 10.0.0.1:6443, which the page connects, and the other addresses of
 // 10.0.0.0/24 are the nodes in this and other tabs. Their IP packets go from
 // worker to worker, as on a switch.
-function nodeNetwork(net, m, image) {
+function nodeNetwork(machine, m, image) {
+  const net = machine.network, layers = nodeImages({ images, machine, open: openLayers, file: (path) => lateFile(m, image, path) });
   net.claimTCP = (c) => {
     // The Service kubernetes leaves the node only until kube-proxy has its
     // rules. Without an answer flannel, which starts first, ends and waits for
@@ -709,8 +711,8 @@ function nodeNetwork(net, m, image) {
   // So the node sees neither its address nor its login. A mirror allows a
   // page these headers only, and containerd sends more (User-Agent).
   net.fetch = (url, options) => {
-    const { host, pathname, search } = new URL(url);
-    if (host === NODE_IMAGE) return lateFile(m, image, pathname.slice(1));
+    const asked = new URL(url), { host, pathname, search } = asked;
+    if (host === NODE_IMAGE) return layers(asked, options);
     if (pathname.startsWith("/v2/") && Object.hasOwn(m.mirrors, host)) {
       const mirror = m.mirrors[host];
       url = new URL(mirror.url.replace(/\/+$/, "") + pathname + search, self.location.href).href;

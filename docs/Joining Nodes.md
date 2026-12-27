@@ -101,7 +101,12 @@ flowchart LR
 - The images come through the registry mirrors of the page, like those of tab
   pods. Images of a registry without a mirror do not pull, except the ones that
   the node image brings.
-- What containerd unpacks is in the memory of the VM.
+- The images are not in the memory of the VM. Before containerd downloads a
+  layer, a snapshotter (`node/agent/snapshots.go`) asks the page for it, and the
+  node reads the files from the [image store](Pods#the-image-store) that the tab
+  pods use. So an image that was there once does not download again, also after a
+  reload. When the page has no room for it, containerd downloads it into the
+  memory of the VM.
 
 To see a pod on it, pin the pod to the node:
 

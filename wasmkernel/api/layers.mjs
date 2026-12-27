@@ -156,6 +156,9 @@ function oct(b, off, len) {
   return s ? parseInt(s, 8) : 0;
 }
 
+// The capabilities of a file (setcap): the one extended attribute that the index of a layer has, in hex.
+const CAPABILITIES = "SCHILY.xattr.security.capability";
+
 // pax parses an extended header: "<len> <key>=<value>\n" records.
 function pax(b) {
   const out = {};
@@ -165,16 +168,19 @@ function pax(b) {
     if (sp < 0) break;
     const len = parseInt(dec.decode(b.subarray(i, sp)), 10);
     if (!len) break;
-    const rec = dec.decode(b.subarray(sp + 1, i + len - 1));
-    const eq = rec.indexOf("=");
-    if (eq > 0) out[rec.slice(0, eq)] = rec.slice(eq + 1);
+    const rec = b.subarray(sp + 1, i + len - 1);
+    const eq = rec.indexOf(0x3d);
+    if (eq > 0) {
+      const key = dec.decode(rec.subarray(0, eq)), value = rec.subarray(eq + 1);
+      out[key] = key === CAPABILITIES ? Array.from(value, (x) => x.toString(16).padStart(2, "0")).join("") : dec.decode(value);
+    }
     i += len;
   }
   return out;
 }
 
 // TarIndex reads a tar as it streams by and lists its entries:
-// [path, type, permissions, uid, gid, mtime, size, offset of the data, link].
+// [path, type, permissions, uid, gid, mtime, size, offset of the data, link, capabilities if it has some].
 export class TarIndex {
   /**
    * @param {object} [o]
@@ -260,7 +266,9 @@ export class TarIndex {
     const uid = a.uid ? +a.uid : oct(h, 108, 8);
     const gid = a.gid ? +a.gid : oct(h, 116, 8);
     const mtime = Math.floor(a.mtime ? +a.mtime : oct(h, 136, 12));
-    this.entries.push([name, type, oct(h, 100, 8) & 0o7777, uid, gid, mtime, size, this.pos, type === "1" || type === "2" ? link : ""]);
+    const entry = [name, type, oct(h, 100, 8) & 0o7777, uid, gid, mtime, size, this.pos, type === "1" || type === "2" ? link : ""];
+    if (a[CAPABILITIES]) entry.push(a[CAPABILITIES]);
+    this.entries.push(entry);
     if (!this.data) { this.pos += this.skip; this.skip = 0; }
   }
 }

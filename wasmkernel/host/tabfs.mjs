@@ -38,7 +38,7 @@ function parentOf(root, path) {
   }
 }
 
-// The index of a tree of nodes {name, e: {mode, uid, gid, mtime, size, offset, target}, kids, flags, link}:
+// The index of a tree of nodes {name, e: {mode, uid, gid, mtime, size, offset, target, caps}, kids, flags, link}:
 // breadth first, so that the children of a directory are a range of entries.
 function encode(root, size = 0) {
   let count = 0, nameBytes = 1;
@@ -46,7 +46,7 @@ function encode(root, size = 0) {
   for (let q = 0; q < queue.length; q++) {
     const d = queue[q];
     for (const k of d.kids.values()) {
-      nameBytes += k.name.length * 3 + 1 + (k.e.target ? k.e.target.length * 3 + 1 : 0);
+      nameBytes += k.name.length * 3 + 1 + (k.e.target ? k.e.target.length * 3 + 1 : 0) + (k.e.caps ? k.e.caps.length + 1 : 0);
       if (k.kids) queue.push(k);
     }
     count += d.kids.size;
@@ -84,6 +84,7 @@ function encode(root, size = 0) {
         e.offset = first.e.offset; e.size = first.e.size;
       } else bytes += e.size;
       v.setUint32(o + 20, node.link ? node.link.length : 1, true);
+      if (e.caps) v.setUint32(o + 24, str(e.caps), true);
       v.setUint32(o + 28, e.offset % 0x100000000, true);
       v.setUint32(o + 32, Math.floor(e.offset / 0x100000000), true);
       v.setUint32(o + 36, e.size % 0x100000000, true);
@@ -115,7 +116,7 @@ function encode(root, size = 0) {
  * The index of one layer of an image, made once (when the layer is pulled) and kept beside it.
  * The kernel merges the layers of a pod itself, with their whiteouts and opaque directories.
  * @param {Array} entries of the tar index of the layer (wasmkernel/api/layers.mjs):
- *   [name, type, perm, uid, gid, mtime, size, offset, link]
+ *   [name, type, perm, uid, gid, mtime, size, offset, link, capabilities in hex?]
  * @returns {Uint8Array}
  */
 export function layerIndex(entries) {
@@ -128,7 +129,7 @@ export function layerIndex(entries) {
     }
     return d;
   };
-  for (const [path, type, perm, uid, gid, mtime, size, offset, link] of entries) {
+  for (const [path, type, perm, uid, gid, mtime, size, offset, link, caps] of entries) {
     const [parent, name] = parentOf(root, path.endsWith("/") ? path.slice(0, -1) : path);
     if (!name || name === ".") {
       if (type === "5" && parent === root) { root.e = { mode: S_IFDIR | perm, uid, gid, mtime }; root.flags &= ~IMPLICIT_FLAG; }
@@ -143,7 +144,7 @@ export function layerIndex(entries) {
     const meta = { uid, gid, mtime };
     switch (type) {
       case "0": case "\0": case "7":
-        parent.kids.set(name, { name, e: { ...meta, mode: S_IFREG | perm, size, offset } });
+        parent.kids.set(name, { name, e: { ...meta, mode: S_IFREG | perm, size, offset, caps } });
         break;
       case "1": { // one more name of a file of this layer
         const target = find(link);

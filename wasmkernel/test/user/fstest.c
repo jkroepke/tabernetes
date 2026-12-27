@@ -9,6 +9,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
+#include <grp.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,6 +21,7 @@
 #include <sys/file.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -26,6 +29,7 @@
 #include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 
 static int fails;
 static const char *cur;
@@ -392,8 +396,64 @@ static void specials(void) {
   CHECK(unlink("sock") == 0 && unlink("fifo") == 0);
 }
 
+static void xattrs(void) {
+  static const char *files[] = {"x", ".", "/etc/passwd"}, caps[20] = {1, 0, 0, 2, 0, 0x20}; // cap_net_raw=ep
+  char b[64];
+  CHECK(put("x", "1") == 0 && symlink("x", "xl") == 0);
+  for (int i = 0; i < 3; i++) {
+    const char *f = files[i];
+    CHECK(setxattr(f, "user.a", "value", 5, 0) == 0 && getxattr(f, "user.a", b, sizeof(b)) == 5 && !memcmp(b, "value", 5));
+    CHECK(setxattr(f, "user.a", "w", 1, XATTR_CREATE) < 0 && errno == EEXIST && setxattr(f, "user.a", "longer", 6, XATTR_REPLACE) == 0);
+    CHECK(getxattr(f, "user.a", b, 3) < 0 && errno == ERANGE && listxattr(f, b, sizeof(b)) == 7 && !strcmp(b, "user.a"));
+    CHECK(removexattr(f, "user.a") == 0 && getxattr(f, "user.a", b, sizeof(b)) < 0 && errno == ENODATA && listxattr(f, b, sizeof(b)) == 0);
+  }
+  CHECK(lsetxattr("xl", "trusted.a", "v", 1, 0) == 0 && lgetxattr("xl", "trusted.a", b, sizeof(b)) == 1 && getxattr("x", "trusted.a", b, sizeof(b)) < 0);
+  // a write takes the capabilities away
+  int fd = open("x", O_WRONLY);
+  for (int i = 0; i < 2; i++) {
+    CHECK(setxattr("x", "security.capability", caps, 20, 0) == 0 && getxattr("x", "security.capability", b, sizeof(b)) == 20 && !memcmp(b, caps, 20));
+    CHECK(write(fd, "2", 1) == 1 && getxattr("x", "security.capability", b, sizeof(b)) < 0 && errno == ENODATA);
+  }
+  close(fd);
+  CHECK(unlink("x") == 0 && unlink("xl") == 0);
+}
+
+// A mount that shows other owners: the image and the volumes of a pod with a user namespace.
+static void idmapped(void) {
+  int ready[2], status;
+  char b[64];
+  struct stat st;
+  CHECK(pipe(ready) == 0 && mkdir("from", 0755) == 0 && mkdir("to", 0755) == 0 && put("from/a", "1") == 0 && chown("from", 5, 6) == 0);
+  pid_t pid = fork();
+  if (!pid) { if (unshare(CLONE_NEWUSER) == 0) write(ready[1], "x", 1); close(ready[1]); pause(); _exit(0); }
+  close(ready[1]);
+  CHECK(read(ready[0], b, 1) == 1);
+  for (int i = 0; i < 2; i++) {
+    snprintf(b, sizeof(b), "/proc/%d/%s", pid, i ? "gid_map" : "uid_map");
+    CHECK(put(b, "0 100000 1000") == 0);
+  }
+  snprintf(b, sizeof(b), "/proc/%d/ns/user", pid);
+  struct { uint64_t set, clear, propagation, userns; } attr = {.set = 0x100000 /* MOUNT_ATTR_IDMAP */, .userns = open(b, O_RDONLY)};
+  int tree = syscall(428 /* open_tree */, AT_FDCWD, "from", 1 /* OPEN_TREE_CLONE */);
+  CHECK(tree >= 0 && syscall(442 /* mount_setattr */, tree, "", AT_EMPTY_PATH, &attr, sizeof(attr)) == 0);
+  CHECK(syscall(429 /* move_mount */, tree, "", AT_FDCWD, "to", 4 /* MOVE_MOUNT_F_EMPTY_PATH */) == 0);
+  CHECK(stat("to", &st) == 0 && st.st_uid == 100005 && st.st_gid == 100006 && stat("to/a", &st) == 0 && st.st_uid == 100000);
+  kill(pid, SIGKILL); waitpid(pid, &status, 0);
+  pid = fork();
+  if (!pid) _exit(setgroups(0, NULL) || setgid(100006) || setuid(100005) || put("to/f", "2") || mkdir("to/d", 0755) || symlink("f", "to/l") || mkfifo("to/p", 0600));
+  CHECK(waitpid(pid, &status, 0) == pid && status == 0);
+  static const char *made[] = {"from/f", "from/d", "from/l", "from/p"};
+  for (int i = 0; i < 4; i++) CHECK(lstat(made[i], &st) == 0 && st.st_uid == 5 && st.st_gid == 6);
+  close(tree); close(attr.userns); close(ready[0]);
+  CHECK(umount("to") == 0);
+}
+
 static void df(void) {
   struct statfs sf;
+  struct stat st;
+  drop_caches();
+  // du: a file has its blocks also when it is not in memory
+  CHECK(stat(access("/usr/sbin/nginx", F_OK) == 0 ? "/usr/sbin/nginx" : "/bin/busybox", &st) == 0 && st.st_blocks * 512 >= st.st_size);
   CHECK(statfs("/", &sf) == 0 && sf.f_blocks > 0 && sf.f_bfree <= sf.f_blocks && sf.f_bsize > 0);
   printf("statfs: %llu MiB, %llu MiB used\n", (unsigned long long)sf.f_blocks * sf.f_bsize >> 20, (unsigned long long)(sf.f_blocks - sf.f_bfree) * sf.f_bsize >> 20);
 }
@@ -434,7 +494,8 @@ int main(int argc, char **argv) {
   mkdir("/fstest.d", 0755);
   if (chdir("/fstest.d") < 0) { printf("FAIL chdir\n"); return 1; }
   RUN(new_file); RUN(image_file); RUN(truncate_sparse); RUN(links); RUN(rename_open); RUN(dirs);
-  RUN(shared_mmap); RUN(exec_file); RUN(signal_and_page); RUN(direct); RUN(notify); RUN(locks); RUN(specials); RUN(df); RUN(big);
+  RUN(shared_mmap); RUN(exec_file); RUN(signal_and_page); RUN(direct); RUN(notify); RUN(locks); RUN(specials);
+  RUN(xattrs); RUN(idmapped); RUN(df); RUN(big);
   unlink("a");
   printf("fstest %s, %d failed\n", fails ? "FAILED" : "done", fails);
   return fails ? 1 : 0;

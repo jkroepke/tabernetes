@@ -671,8 +671,10 @@ In the page (`web/src/vmworker.js`):
 
 Not done, and what to watch:
 
-- No xattrs and ACLs (the tar index of the page has none either). No device nodes from
-  the image (as before).
+- Extended attributes are in the memory of the kernel, like the ones of tmpfs, so a volume has none:
+  they would be gone in the next pod. From an image come only the capabilities of its files
+  (`security.capability`, in hex in the names of the index), which a layer pulled before 2026-12-27
+  does not have. No ACLs, and no device nodes from the image.
 - An inode with several names from the image whose known names are all deleted while
   another name was never looked at loses its changed attributes, and its data if the
   page cache drops it before the other name is first used.
@@ -954,8 +956,7 @@ CPU decodes its code and makes its modules there again. containerd and 8 pods on
 | a page fault takes the lock of its mapping only | 10.2 -> 9.6 s |
 | `rcupdate.rcu_expedited=1` | 9.98 -> 9.79 s, noise, not kept |
 
-**Not done.** The images of a node from the store of the page: unpacking flannel is half of the time until a node is
-Ready. One CPU less than cores, for the shared worker and the compiler of the engine.
+**Not done.** One CPU less than cores, for the shared worker and the compiler of the engine.
 
 ### The prototype (2026-12-25)
 
@@ -1079,9 +1080,9 @@ the legacy iptables. `CPUSETS` needed a change to build without SMP.
 
 What does not, or what it needs:
 
-- tabfs has no extended attributes and no device nodes, and overlayfs needs both for its upper
-  directories. `/var/lib/containerd` is a tmpfs, so every unpacked image is in the memory of the
-  VM (4 GiB, until 2026-12-26 3000 MiB). `initrd` was placed wrong above 2 GiB of memory.
+- overlayfs makes device nodes in its upper directories, and tabfs has none. So `/var/lib/containerd` is
+  a tmpfs, and what the containers write is in the memory of the VM (4 GiB, until 2026-12-26 3000 MiB). So
+  were the images, until 2026-12-27 (below). `initrd` was placed wrong above 2 GiB of memory.
 - The MTU behind flannel is 1450: `host/tcpip.mjs` must honour the MSS of the other side. Before,
   CoreDNS never got its first large answer of the kube-apiserver.
 - The kubelet and containerd are large Go programs, emulated, and share the CPU with the pods. Since
@@ -1113,6 +1114,39 @@ node image brings before flannel had a subnet: the node was Ready, and its first
 tried again after 10 to 15 s. The agent now gives containerd the file once `/run/flannel/subnet.env` is there. So
 Ready comes later than it did, and CoreDNS sooner: 12.6 -> 16.1 s and 30.0 -> 21.5 s (cloud machine, 4 CPUs,
 one run each).
+
+**The images come from the store of the page** (2026-12-27, `node/agent/snapshots.go`, `web/src/nodeimages.js`).
+containerd unpacked every image into its tmpfs, also a layer that the page had for its own pods. Now the
+agent is the snapshotter of containerd (a proxy plugin, as stargz and nydus are). Before containerd
+downloads a layer, it prepares a snapshot for it, and the agent asks the page
+(`http://node-image.tabernetes/layers/<digest>`). The page pulls the image into its store as for a tab pod, in
+parts if the mirror has an index, and containerd hears that the snapshot is there. The root of a container
+is an overlay: one mount of tabfs with all layers of the image (`share` in `api/machine.mjs` gives its
+number, `mount -t tabfs -o index=<n>`) and a directory in the tmpfs. When the page cannot get a layer (no room
+in the storage, or an older page), containerd downloads it into the tmpfs, as before.
+
+M4, headless Chrome 159, a node with 4 CPUs, medians of 6 rounds in turns, of 3 for the slow link (50 Mbit/s and 30 ms;
+with the fix for parts of an image that share the link). Wall time / CPU time of all processes of the browser:
+
+| | images in the memory of the node | from the store of the page | in parts |
+| --- | --- | --- | --- |
+| node Ready | 7.65 / 14.8 s | 7.76 / 13.0 s | |
+| nginx answers, its image is in the page | 3.48 / 4.08 s | 1.09 / 1.55 s | |
+| httpd after it | 1.51 / 1.61 s | 0.89 / 1.07 s | |
+| nginx over the slow link | 13.5 / 7.5 s | 11.6 / 5.4 s | 4.5 / 3.3 s |
+| httpd after it | 4.3 / 2.5 s | 3.8 / 2.0 s | 3.1 / 2.4 s |
+| memory of the browser | 2368 MiB | 1823 MiB | 1868 MiB |
+| free in the node, with both pods | 2777 MiB | 3306 MiB | |
+
+- It needs a kernel from `v7.4.0-tabernetes-wasm.8` on. Before, a signal ended the access of the kernel to a
+  page of a file that was not there yet, and `runc`, whose runtime interrupts its threads with signals, was killed in
+  its `execve()` (exit code 139, 5 of 10 starts of a node). And tabfs learned extended attributes, the
+  capabilities of files (CoreDNS has one for port 53) and mounts with other owners.
+- containerd mounts the layers of a pod with a user namespace with other owners, and takes all mounts in
+  the directory above along. So every mount of tabfs has a directory of its own.
+- Nobody checks `rootfs.diff_ids`, see the comment in `snapshots.go`.
+- A private window has little storage: Chrome gives an origin 5 to 7 % of the memory of the computer there, and
+  `navigator.storage.estimate()` says 10 GiB. The layers of the node image take 650 MB of it.
 
 **A start that took 100 s** instead of 8 (2026-12-27): 5 of 26 with 4 CPUs on an M4 (54 to 102 s), 1 of 36
 on a cloud machine; with the fix 0 of 60. The first rule of the kubelet with `-m conntrack` makes conntrack
