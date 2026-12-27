@@ -138,13 +138,13 @@ export async function connectCluster(url, tries = 0) {
     },
     // openSession opens the session of this tab in the worker: its shell,
     // kubectl and its node (bridge.js). cfg says what the tab can run (the
-    // VMs and models of its pods), status gets the status lines of the
-    // session. It resolves to {session, name, ip, forwards} once the control
-    // plane is ready.
-    async openSession(cfg, status) {
+    // VMs and models of its pods), host what the session needs of the tab
+    // (tabSession). It resolves to {session, name, ip, forwards} once the
+    // control plane is ready.
+    async openSession(cfg, host) {
       const ch = new MessageChannel();
       port.postMessage({ type: "session", port: ch.port2 }, [ch.port2]);
-      session = tabSession(ch.port1, { status });
+      session = tabSession(ch.port1, host);
       const info = await this.rpc("joinTab", cfg);
       return { session, ...info };
     },

@@ -30,6 +30,7 @@ const CMDLINE = "console=hvc0 quiet loglevel=3"
   + ' sysctl.net.ipv4.tcp_rmem="4096 131072 6291456" sysctl.net.ipv4.tcp_wmem="4096 16384 4194304"';
 // The kernel takes RAM only when a program needs it, and the browser backs only what was written.
 const DEFAULT_MEMORY = 2 ** 30;
+const CPU_SIZE = 16 << 20; // of ../cpu/src/layout.rs
 // where init expects things in the root of the machine
 const CONFIG = ".tabernetes/config.json", CONTAINERS = ".tabernetes/c", VOLUMES = ".tabernetes/v", ADD = ".tabernetes/add", UPDATE = ".tabernetes/update";
 
@@ -44,13 +45,14 @@ const SYNC_WAIT_MS = 3000;
 const utf8 = new TextDecoder();
 const bytesOf = (base64) => Uint8Array.from(atob(base64), (x) => x.charCodeAt(0));
 
-// A kernel for several CPUs has the module of each in its file (../smp.mjs).
-const cpuOf = (kernel, n) => WebAssembly.Module.customSections(kernel, `cpu${n}`)[0];
+// A kernel for several CPUs has their module in its file, behind the number of CPUs that its image
+// leaves memory for (../smp.mjs). That of a pod leaves it for one: room is the difference.
 async function modulesOf({ kernel: file, cpu }, n, worker) {
   const kernel = file instanceof WebAssembly.Module ? file : await WebAssembly.compile(file);
-  if (!cpuOf(kernel, 0)) return { vmlinux: kernel, cpu };
-  const cpus = await Promise.all(Array.from({ length: worker ? n : 1 }, (_, i) => cpuOf(kernel, i)).filter(Boolean).map((b) => WebAssembly.compile(b)));
-  return { vmlinux: kernel, cpu: cpus[0], smp: { cpus: cpus.slice(1), worker } };
+  const [own] = WebAssembly.Module.customSections(kernel, "cpus");
+  if (!own) return { vmlinux: kernel, cpu };
+  const [most] = new Uint32Array(own, 0, 1);
+  return { vmlinux: kernel, cpu: await WebAssembly.compile(new Uint8Array(own, 4)), smp: { cpus: worker ? Math.min(n, most) : 1, worker }, room: (most - 1) * CPU_SIZE };
 }
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -207,6 +209,7 @@ export class Machine {
     this.options = o;
     this.memory = o.memory ?? DEFAULT_MEMORY;
     this.reserve = Math.max(this.memory, DEFAULT_MEMORY); // setMemory goes up to it
+    this.room = 0; // of modulesOf: it comes on top of both
     this.vm = null; // of ../host/kernel.mjs
     this.state = "new"; // booting, ready, going, running, closed
     this.containers = [];
@@ -246,8 +249,10 @@ export class Machine {
     this.bootMemory = this.memory;
     const ready = new Promise((resolve, reject) => { this.booted = (failure) => (failure ? reject(failure) : resolve()); });
     ready.catch(() => {});
+    const { room = 0, ...modules } = await modulesOf(o.modules, o.cpus ?? 1, o.spawnCPU);
+    this.room = room;
     const vm = await boot({
-      ...await modulesOf(o.modules, o.cpus ?? 1, o.spawnCPU), memory: this.memory, reserve: this.reserve,
+      ...modules, memory: this.memory + this.room, reserve: this.reserve + this.room,
       initrd: initramfs(o.modules.init), cmdline: CMDLINE, jitThreshold: o.jitThreshold ?? 0,
       write: (bytes) => this.onConsole(bytes),
       devices: this.devices,
@@ -361,7 +366,7 @@ export class Machine {
     // them. The others come after it.
     const gap = this.containers.findIndex((c) => !c), containers = gap < 0 ? this.containers : this.containers.slice(0, gap);
     const start = this.first.filter((c) => containers.includes(c)).map((c) => String(c.index));
-    const conf = { hostname, ip, gateway, sharePID, sysctls: Object.entries(sysctls).map((s) => s.join("=")), memory: this.memory === this.bootMemory ? 0 : this.memory, start, tmpfs: [], fs: [], containers: [] };
+    const conf = { hostname, ip, gateway, sharePID, sysctls: Object.entries(sysctls).map((s) => s.join("=")), memory: this.memory === this.bootMemory ? 0 : this.memory + this.room, start, tmpfs: [], fs: [], containers: [] };
     const files = new Map(), { mounts } = this, alone = containers.length === 1 && !several && gap < 0;
     mounts.length = 1;
     if (!alone) {
@@ -602,7 +607,7 @@ export class Machine {
     if (bytes === this.memory) return;
     if (bytes > this.reserve) throw new WebtuxError("out-of-memory", `a machine that started with ${this.reserve} bytes of memory cannot get more`);
     if (this.state !== "going" && this.state !== "running") { this.memory = bytes; return; } // go sets it
-    const failure = await new Promise((resolve) => { this.resizes.push(resolve); this.command(`memory ${bytes}`); });
+    const failure = await new Promise((resolve) => { this.resizes.push(resolve); this.command(`memory ${bytes + this.room}`); });
     if (failure) throw new WebtuxError("out-of-memory", `the programs use more than ${bytes} bytes of memory (${failure})`);
     this.memory = bytes;
   }

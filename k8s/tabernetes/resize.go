@@ -22,11 +22,11 @@ import (
 // The resources of a pod can change while it runs: kubectl patch pod web
 // --subresource resize, or the VerticalPodAutoscaler. The requests are for the
 // scheduler, and nothing holds a pod back at its CPU limit in a tab: they
-// change at once. The memory limit is the memory of the VM, which changes
-// while it runs, up to what the VM reserved when it started. More than that
-// takes a new VM: once each container that runs restarts for it
-// (resizePolicy), or after it ended on its own, for example for lack of
-// memory. Conditions, events and messages are the ones of the kubelet
+// change at once, and the VM keeps the CPUs that it has. The memory limit is
+// the memory of the VM, which changes while it runs, up to what the VM reserved
+// when it started. More than that takes a new VM: once each container that runs
+// restarts for it (resizePolicy), or after it ended on its own, for example for
+// lack of memory. Conditions, events and messages are the ones of the kubelet
 // (pkg/kubelet/allocation).
 
 // podResize is the resize of a pod that waits or that is on its way.
@@ -35,27 +35,40 @@ type podResize struct {
 	pending, progress *corev1.PodCondition
 }
 
-// vmSize is the memory of the VM: the limit of the pod, or else the limits of the
-// containers that run at the same time (the containers and sidecars, or the
-// largest init container), as the scheduler counts the requests of a pod. 0
-// without any limit.
+// vmSize is the memory of the VM: the limit of the pod, or 0 without any.
 func vmSize(spec *corev1.PodSpec) int64 {
+	return podLimit(spec, corev1.ResourceMemory, (*resource.Quantity).Value)
+}
+
+// podCPUs is how many CPUs the VM gets: as many whole ones as the CPU limit of the
+// pod has. A pod without a limit has one: its kernel and its programs
+// start faster with one (wasmkernel/AGENTS.md, "Several CPUs"). The computer may
+// have fewer, and the kernel is built for eight.
+func podCPUs(spec *corev1.PodSpec) int64 {
+	return max(podLimit(spec, corev1.ResourceCPU, (*resource.Quantity).MilliValue)/1000, 1)
+}
+
+// podLimit is the limit of the pod for r, or else the limits of the containers
+// that run at the same time (the containers and sidecars, or the largest init
+// container), as the scheduler counts the requests of a pod. 0 without any
+// limit.
+func podLimit(spec *corev1.PodSpec, r corev1.ResourceName, value func(*resource.Quantity) int64) int64 {
 	if spec.Resources != nil {
-		if q, ok := spec.Resources.Limits[corev1.ResourceMemory]; ok {
-			return q.Value()
+		if q, ok := spec.Resources.Limits[r]; ok {
+			return value(&q)
 		}
 	}
 	var sum, initMax int64
 	for _, c := range spec.InitContainers {
-		if q := c.Resources.Limits[corev1.ResourceMemory]; podutil.IsRestartableInitContainer(&c) {
-			sum += q.Value()
+		if q := c.Resources.Limits[r]; podutil.IsRestartableInitContainer(&c) {
+			sum += value(&q)
 		} else {
-			initMax = max(initMax, q.Value())
+			initMax = max(initMax, value(&q))
 		}
 	}
 	for _, c := range spec.Containers {
-		q := c.Resources.Limits[corev1.ResourceMemory]
-		sum += q.Value()
+		q := c.Resources.Limits[r]
+		sum += value(&q)
 	}
 	return max(sum, initMax)
 }

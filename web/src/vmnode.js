@@ -16,18 +16,20 @@ import { vmAPI } from "./vm.js";
 // extended attributes, and tabfs has none), the preloaded images of kube-proxy,
 // flannel and CoreDNS among them.
 const MEMORY = 4 * 2 ** 30;
-// Where the browser allows it (isolated.js) and the machine has them. The kernel is
-// built for so many.
+// Where the browser allows it (isolated.js) and the computer has them. Each one costs memory
+// and time all the while, so more than that are there for who asks.
 const CPUS = 4;
+/** how many a machine can have: the kernel is built for so many */
+export const MAX_CPUS = 8;
 const KUBELET = 10250;
 
 // nodeVM starts a node. info: name and ip of prepareJoin, token: for the
-// agent (node/agent/vm.go). It returns an object that join.js uses in place of
+// agent (node/agent/vm.go), cpus: how many CPUs it may use. It returns an object that join.js uses in place of
 // an RTCPeerConnection: connectionState, onconnectionstatechange, close(),
 // ready (the kubelet has the node Ready), error (why it ended) and open(label) for the connections to the kubelet.
 // onChannel(channel) gets the connections of the node to the kube-apiserver,
 // log(text) the output of the agent.
-export function nodeVM({ vm, image, registry, info, token, onChannel, log, pulled }) {
+export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, onChannel, log, pulled }) {
   const node = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close };
   let tail = "";
   const state = (s) => {
@@ -59,7 +61,7 @@ export function nodeVM({ vm, image, registry, info, token, onChannel, log, pulle
 
   const handle = vmAPI({ ...vm, registry, node: true }).start({
     node: true, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(mirrorsOf(registry)).map(([domain, m]) => [domain, mirrorEndpoint(m)])),
-    hostname: info.name, ip: info.ip, gateway: "10.0.0.1", memory: MEMORY, cpus: CPUS,
+    hostname: info.name, ip: info.ip, gateway: "10.0.0.1", memory: MEMORY, cpus,
     resolvConf: "nameserver 10.0.0.1\n",
     hosts: `127.0.0.1\tlocalhost\n${info.ip}\t${info.name}\n`,
     containers: [{ name: "node", image, args: [token], console: true, pullPolicy: "IfNotPresent" }],

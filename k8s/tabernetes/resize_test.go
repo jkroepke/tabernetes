@@ -43,6 +43,35 @@ func TestVMMemory(t *testing.T) {
 	}
 }
 
+func TestPodCPUs(t *testing.T) {
+	ctrs := func(cpus ...string) (out []corev1.Container) {
+		for _, cpu := range cpus {
+			out = append(out, corev1.Container{Resources: limits(cpu, "1Gi")})
+		}
+		return out
+	}
+	sidecar := ctrs("2")
+	sidecar[0].RestartPolicy = ptr.To(corev1.ContainerRestartPolicyAlways)
+	for _, c := range []struct {
+		spec corev1.PodSpec
+		want int64
+	}{
+		{corev1.PodSpec{Containers: []corev1.Container{{}}}, 1},
+		{corev1.PodSpec{Containers: ctrs("500m")}, 1},
+		{corev1.PodSpec{Containers: ctrs("1500m")}, 1},
+		{corev1.PodSpec{Containers: ctrs("2")}, 2},
+		{corev1.PodSpec{Containers: ctrs("1", "1500m")}, 2},
+		{corev1.PodSpec{Containers: append(ctrs("4"), corev1.Container{})}, 4},
+		{corev1.PodSpec{InitContainers: ctrs("3"), Containers: ctrs("1")}, 3},
+		{corev1.PodSpec{InitContainers: sidecar, Containers: ctrs("1")}, 3},
+		{corev1.PodSpec{Resources: ptr.To(limits("4", "1Gi")), Containers: ctrs("1")}, 4},
+	} {
+		if got := podCPUs(&c.spec); got != c.want {
+			t.Errorf("%d CPUs, want %d for %v", got, c.want, c.spec)
+		}
+	}
+}
+
 func TestMemoryVolumeSize(t *testing.T) {
 	all := &corev1.PodSpec{Containers: []corev1.Container{{Resources: limits("1", "200Mi")}, {Resources: limits("1", "100Mi")}}}
 	one := &corev1.PodSpec{Containers: []corev1.Container{{Resources: limits("1", "200Mi")}, {}}}

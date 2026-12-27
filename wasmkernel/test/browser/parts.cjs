@@ -154,6 +154,16 @@ EOF`);
   await whole(tab, 60000);
 });
 
+check("the storage of the browser is full", async (open) => {
+  const tab = await open(), cdp = await tab.context.newCDPSession(tab.page), origin = new URL(url).origin;
+  await cdp.send("Storage.overrideQuotaForOrigin", { origin, quotaSize: 120 << 20 });
+  await tab.sh("kubectl run web --image=nginx");
+  const r = await tab.until("kubectl get events", ({ out }) => /Failed to pull image "nginx".*no space left on device/.test(out), 30000);
+  assert(r.ok, r.out);
+  await cdp.send("Storage.overrideQuotaForOrigin", { origin });
+  await http(tab, "web", 60000);
+});
+
 (async () => {
   let failed = 0;
   for (const { name, fn } of checks) {

@@ -797,19 +797,21 @@ rounds of the first pod of a fresh visitor alone: ~1145 -> ~1140 ms.
 
 ## Several CPUs (2026-12-26)
 
-The kernel of [a real node](#a-real-node-2026-12-25) runs on several CPUs: Linux with `CONFIG_SMP`. The
-pods keep the kernel for one: the start of nginx, Node.js or PostgreSQL is one thread after the other,
-and every CPU starts with cold code ("The prototype" below: a first nginx pod took 25 to 45 % longer).
-What the kernel does differently is in `tabernetes/README.md` of `jkroepke/linux`, "Several CPUs", what
-the emulator does in [`cpu/AGENTS.md`](cpu/AGENTS.md#several-cpus-2026-12-26).
+The kernel of [a real node](#a-real-node-2026-12-25) runs on several CPUs: Linux with `CONFIG_SMP`. A pod
+gets it with a CPU limit of 2 or more (`podCPUs` in `k8s/tabernetes/resize.go`). All others keep the kernel for
+one: the start of nginx, Node.js or PostgreSQL is one thread after the other, every CPU starts with cold code,
+and the frame below has to come first ("Numbers"). What the kernel does differently is in
+`tabernetes/README.md` of `jkroepke/linux`, "Several CPUs", what the emulator does in
+[`cpu/AGENTS.md`](cpu/AGENTS.md#several-cpus-2026-12-26).
 
 - **A worker per CPU**, with an instance of the kernel and one of the emulator, all in one shared memory
   (`host/kernelworker.mjs`; `smp` of `boot` and `new Machine`). CPU 0 is in the worker of the machine and has
   the devices. A call of another CPU for one waits in a box until CPU 0 has run it (`serve` in
   `host/kernel.mjs`). Arguments that are i64 are a BigInt there.
-- **One file for a node** (`smp.mjs`, `dist/node/vmlinux.wasm`, 7.3 -> 9.3 MB, with gzip 2.6 -> 3.2): the kernel; its
-  data in the custom section `data`, because every instance would write its data segments again; and
-  the emulator of each CPU in `cpu0` to `cpu3`. With one CPU the same file runs with `cpu0`.
+- **One file for a node** (`smp.mjs`, `dist/node/vmlinux.wasm`, 7.8 -> 8.3 MB, with gzip 2.8 -> 2.9): the kernel; its
+  data in the custom section `data`, because every instance would write its data segments again; and the emulator
+  in `cpus`, behind the number of CPUs that the image of the kernel leaves memory for. All CPUs are instances of
+  this one module (`cpu/anycpu.mjs`), also when a machine has only one.
 - **A task that sleeps in the kernel stays on its CPU**: its stack belongs to the engine of that worker
   (JSPI). It can move before its first run and between two slices of user code. It took two fixes
   to live with that: `taskset` moves a task when it returns to user code, and the rescuer of a
@@ -826,8 +828,9 @@ the emulator does in [`cpu/AGENTS.md`](cpu/AGENTS.md#several-cpus-2026-12-26).
 - **Any CPU may end the machine.** CPU 0 then has to give up its timers and what it waits for, else
   Node.js does not exit (`halt` in `host/kernel.mjs`).
 - **The memory of a node** is all that a Wasm memory can have, 4 GiB; its kernel takes it only when it needs
-  it ("RAM on demand"). Its image starts at 64 MiB, behind four CPUs of 16 MiB: with the same `memory`,
-  it has 48 MiB less than the kernel of a pod.
+  it ("RAM on demand"). Its image starts at 128 MiB, behind eight CPUs of 16 MiB: with the same memory
+  it has 112 MiB less than the kernel for one CPU, so `Machine` adds them (`modulesOf` in `api/machine.mjs`).
+  A node has all 4 GiB already, and loses them.
 - **It has memory cgroups**, which the kernel of a pod has not: the OOM killer ends one process, as on a node.
   A task that is in the root cgroup counts as one of a container that is only a PID namespace, so
   that this kernel can run a pod too: then the container ends.
@@ -839,20 +842,24 @@ whatever the page around it is, and the service worker of `proxy` can send it (`
 `isolated` in `web/proxy-sw.js`). What to know:
 
 - Only Chrome and Edge have it, since 137. In Firefox and Safari (unless the page itself is isolated), in a
-  page whose policy forbids the frame (`frame-src`), and without a service worker, a node has one
-  CPU (`nodeWorker` in `web/src/vm.js`). Chromium 159 and Firefox 162 give one worker a shared memory without
-  isolation, so it is the same kernel. Not tried in Safari.
+  page whose policy forbids the frame (`frame-src`), and without a service worker, a machine has one
+  CPU (`severalWorker` in `web/src/vm.js`). A pod has the kernel for one then, a node the same as elsewhere:
+  Chromium 159 and Firefox 162 give one worker a shared memory without isolation. Not tried in Safari.
 - Chrome shows an error page in a frame that the policy forbids, and says `load`. Firefox says `error`: a node
   waited there forever at first. `node.cjs` has such a page for its second node.
 - The frame is 1 x 1 pixel and not hidden: Chrome gives the process of a frame that it does not draw the
   priority of a background app.
-- A `WebAssembly.Module` cannot be posted to that frame, which is another agent cluster: the worker of a
-  node compiles its kernel itself. Storage (OPFS) is the same in the frame.
+- A `WebAssembly.Module` cannot be posted to that frame, which is another agent cluster: the frame compiles
+  the kernel and gives it to its workers. Storage (OPFS) is the same in the frame.
+- All machines of a page with several CPUs run in one frame, which stays for a minute after the last one: only
+  the first of them waits for the frame and its kernel ("Numbers").
+  If the process of the frame ends, for example for lack of memory, all of them end, and their pods start
+  again in a new one.
 - `TextDecoder` and others refuse a view of a shared memory in a browser: copy first.
 - **A computer with Arm needs LSE** for more than one CPU (Armv8.1): V8 compiles an atomic operation to
   LDAXR and STLXR without it, and that is no full barrier. Every Mac and every Arm computer with Windows 11 has
   it, a Raspberry Pi 4 has not, and a page cannot ask. So a node gets one CPU on an Arm computer with
-  another system (`severalCPUs` in `web/src/vmworker.js`). `navigator.platform` is "Linux x86_64" in Chromium on
+  another system (`atomics` in `web/src/isolated.js`). `navigator.platform` is "Linux x86_64" in Chromium on
   every Linux, only `userAgentData` tells the architecture.
 
 **Tests.** `CPUS=<n>` runs the kernel tests on the kernel of a node with n CPUs, `test/user/smptest.c` checks what
@@ -868,16 +875,47 @@ and the pin of the new release into the same pull request.
 
 ### Numbers
 
-A cloud machine with 4 cores (x86), one run each unless it says more: good inside a table only.
+An M4 (4 fast cores, 6 slow ones), headless Chrome 159, medians of 4 rounds in turns: wall time / CPU time of all
+processes of the browser.
 
-| A node in the page, Chromium 159 | 1 CPU | 4 CPUs | 4 CPUs, pods wait for flannel |
+| A node in the page | 1 CPU | 2 CPUs | 4 CPUs |
 | --- | --- | --- | --- |
-| Ready after `join --here` | 18.8 s | 12.6 s | 16.1 s |
-| CoreDNS runs | - | 30.0 s | 21.5 s |
-| CPU time of the browser until Ready / CoreDNS | 30.2 s / - | 31.7 s / - | 39.7 / 47.7 s |
-| idle, CPU per second | 172 ms | 235 ms | - |
+| Ready after `join --here` | 8.7 / 12.2 s | 7.7 / 13.6 s | 7.9 / 15.1 s |
+| CoreDNS runs | 13.3 / 15.2 s | 12.8 / 16.2 s | 11.6 / 17.3 s |
+| its first pod | 1.06 / 0.70 s | 0.83 / 0.81 s | 0.81 / 0.82 s |
+| one busy shell | 1.11 / 1.20 s | 1.08 / 1.21 s | 1.08 / 1.24 s |
+| four busy shells | 3.45 / 3.51 s | 1.72 / 3.38 s | 0.93 / 3.59 s |
+| idle, CPU per second | 140 ms | 176 ms | 194 ms |
+| memory of the browser | 1823 MiB | 1888 MiB | 2003 MiB |
 
-The last column is the agent of today, see "The first pods wait for flannel" in "A real node".
+| A pod with a CPU limit of | none | 2 | 4 |
+| --- | --- | --- | --- |
+| nginx until HTTP, first pod of a tab | 345 / 1029 ms | 425 / 1463 ms | 425 / 1540 ms |
+| third pod | 106 / 203 ms | 140 / 279 ms | 149 / 321 ms |
+| one busy shell | 1.49 / 1.68 s | 1.49 / 1.66 s | 1.53 / 1.79 s |
+| four busy shells | 5.05 / 5.26 s | 2.74 / 5.56 s | 1.53 / 6.23 s |
+| Python, `Pool(4)`, with its imports | 3.82 / 4.84 s | 2.86 / 5.01 s | 2.27 / 5.41 s |
+| Node.js, four workers | 7.48 / 8.39 s | 4.40 / 9.37 s | 2.37 / 9.90 s |
+| PostgreSQL, first start | 2.51 / 3.83 s | 2.57 / 3.92 s | 2.63 / 4.13 s |
+| memory of the browser, three idle pods | 925 MiB | 1076 MiB | 1132 MiB |
+
+| 8 busy threads, 4 or 8 CPUs | a pod with 4 | with 8 | a node with 4 | with 8 |
+| --- | --- | --- | --- | --- |
+| busy shells | 2.23 / 8.8 s | 1.61 / 12.2 s | 4.59 / 9.7 s | 3.58 / 12.8 s |
+| Node.js, eight workers | 4.32 / 17.9 s | 3.14 / 23.9 s | 6.63 / 19.0 s | 5.64 / 24.6 s |
+| Python, `Pool(8)` | 2.98 / 8.0 s | 2.56 / 10.3 s | 5.61 / 9.1 s | 4.61 / 11.2 s |
+
+- The kubelet looks once per second whether a pod ended, so the times on a node are rough. 8 instead of 4 CPUs cost a node
+  272 MiB of the browser (2141 -> 2413), 126 MiB of its own memory, ~50 ms of CPU per second while it is idle (207 -> 255,
+  the rounds go from 164 to 270) and nothing until it is Ready; ten nginx pods at once took 1.84 -> 1.96 s. 6 CPUs brought
+  next to nothing. So a node has 4 unless somebody asks for more (`join --here --cpus 8`).
+- A pod without a limit is as fast as before pods could have several CPUs (8 rounds in turns): first pod 354 -> 351 ms,
+  1031 -> 1035 ms of CPU.
+- Behind a pod with one CPU, the first one with several pays for the frame and cold code: 299 instead of 161 ms, 952
+  instead of 354 ms of CPU.
+- An idle pod costs the same with one CPU and with four.
+
+A cloud machine with 4 cores (x86), one run each unless it says more: good inside a table only.
 
 | Node.js 24, seconds | kernel of a pod | 1 CPU | 2 CPUs | 4 CPUs |
 | --- | --- | --- | --- | --- |
@@ -891,9 +929,14 @@ The last column is the agent of today, see "The first pods wait for flannel" in 
 | containerd and 8 pods | | 13.8 | 10.4 | 10.1 |
 
 - A program that keeps one core busy gains nothing.
-- **More CPUs than free cores cost a lot**: six of the network tests at once on 4 cores took 9-11 s with one CPU
-  each, 20-23 s with 2 and 21-28 s with 4. Who waits for a lock or for another CPU spins, and the one
-  that it waits for does not run.
+- **More CPUs than free cores cost a lot**: who waits for a lock or for another CPU keeps its core busy, and the one
+  that it waits for may need that core. Since 2026-12-27 a wait that lasts gives the core back for 50 us at a time, in
+  the kernel (`smp_cond_load_relaxed` in `asm/barrier.h` of the fork) and in the emulator (`nap`). 600 pipelines of a
+  shell, wall time / CPU time, before -> after: one machine with 4 CPUs 0.84 / 2.5 -> 0.83 / 2.4 s, two at once 2.6 / 9.7
+  -> 1.4 / 5.0 s, four at once 10.3 / 40.9 -> 3.4 / 13.2 s. The M4 with its 10 cores has some to spare: four pods with 4
+  CPUs, 1200 pipelines in each at once, 485 / 4107 -> 480 / 4015 ms, everything else the same (Chrome, 6 rounds, medians).
+  A test-and-set lock in place of the ticket lock of the kernel, as other guests of a hypervisor have it, brought
+  nothing on top of that.
 - 30 pods of a node on 4 CPUs made 1808 JIT modules when each CPU compiled its own, and 404 since they share
   them (48 -> 37 s of CPU; one CPU: 30 s).
 - A request to flush the translations of another CPU takes ~40 us, to wake its worker ~25 us.
@@ -912,9 +955,7 @@ CPU decodes its code and makes its modules there again. containerd and 8 pods on
 | `rcupdate.rcu_expedited=1` | 9.98 -> 9.79 s, noise, not kept |
 
 **Not done.** The images of a node from the store of the page: unpacking flannel is half of the time until a node is
-Ready. A pod with `limits.cpu` of 2 or more on this kernel: `vmOverhead` in `k8s/tabernetes/resize.go` is ~50 MiB
-more for it, and its volumes need views of a shared memory. One CPU less than cores, for the
-shared worker and the compiler of the engine.
+Ready. One CPU less than cores, for the shared worker and the compiler of the engine.
 
 ### The prototype (2026-12-25)
 
@@ -1070,17 +1111,19 @@ node Ready ~2 s sooner and CoreDNS ~10 s later, for ~190 MB more on tabfs. Not k
 **The first pods wait for flannel** (2026-12-26, `node/agent/cni.go`). containerd read the CNI file that the
 node image brings before flannel had a subnet: the node was Ready, and its first pods failed and
 tried again after 10 to 15 s. The agent now gives containerd the file once `/run/flannel/subnet.env` is there. So
-Ready comes later than it did, and CoreDNS sooner (table in "Several CPUs").
+Ready comes later than it did, and CoreDNS sooner: 12.6 -> 16.1 s and 30.0 -> 21.5 s (cloud machine, 4 CPUs,
+one run each).
 
-**A start that took 100 s** instead of 8 (2026-12-27): 3 of 15 with 4 CPUs on an M4, 1 of 36 on a cloud
-machine. The first rule of the kubelet with `-m conntrack` makes conntrack look at the packets, while the
-kubelet already has a connection to the kube-apiserver. When the next two packets of it come in one
-batch, each gets an entry of its own, and Linux drops the second one (`nf_ct_resolve_clash`, column `drop` of
-`/proc/net/stat/nf_conntrack`). A real server sends it again, `tcpip.mjs` did not: the kubelet waited 47 s for its
-certificate, until HTTP/2 gave the connection up, and then up to 45 s in the back-off of its informers. One CPU
-does the same when two packets come together. Besides sending again, a node now takes its packets one
-by one (`net.core.gro_normal_batch=1` in `web/src/vmnode.js`), so that this one is not lost: no difference
-for 64 MiB to a program (Node.js, 5 rounds, 813 -> 910 MB/s with one CPU, 823 -> 816 with 4).
+**A start that took 100 s** instead of 8 (2026-12-27): 5 of 26 with 4 CPUs on an M4 (54 to 102 s), 1 of 36
+on a cloud machine; with the fix 0 of 60. The first rule of the kubelet with `-m conntrack` makes conntrack
+look at the packets, while the kubelet already has a connection to the kube-apiserver. When the next two
+packets of it come in one batch, each gets an entry of its own, and Linux drops the second one
+(`nf_ct_resolve_clash`, column `insert_failed` of `/proc/net/stat/nf_conntrack`). A real server sends it
+again, `tcpip.mjs` did not: the kubelet waited 47 s for its certificate, until HTTP/2 gave the connection
+up, and then up to 45 s in the back-off of its informers. One CPU does the same when two packets come
+together. Besides sending again, a node now takes its packets one by one (`net.core.gro_normal_batch=1` in
+`web/src/vmnode.js`), so that this one is not lost: no difference for 64 MiB to a program (Node.js, 5
+rounds, 813 -> 910 MB/s with one CPU, 823 -> 816 with 4).
 
 **Alpine instead of Debian** (2026-12-25): the system part of the image is ~6 instead of 26 MB, so the
 node starts after 55 instead of 75 MB. containerd is its static build, everything else that we

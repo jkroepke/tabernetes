@@ -160,10 +160,28 @@ pub unsafe fn forget_slots() {
     }
 }
 
+/// Which parts of the TLBs of an address space have entries: a bit for each PART of them, first
+/// the ones for data. A flush writes only these: a program uses a few areas of its address
+/// space, and all entries together are 544 KiB.
+const PART: usize = 32;
+const DATA_PARTS: usize = TLB_SIZE / PART;
+static mut USED: [[u32; (DATA_PARTS + XTLB_SIZE / PART).div_ceil(32)]; NCTX] = [[0; (DATA_PARTS + XTLB_SIZE / PART).div_ceil(32)]; NCTX];
+
+#[inline(always)]
+unsafe fn uses(part: usize) {
+    USED[CUR_CTX][part / 32] |= 1 << (part % 32);
+}
+
 unsafe fn flush_ctx(i: usize) {
     if CTX[i].used {
-        core::ptr::write_bytes(ctx_tlb(i) as *mut u8, 0xff, TLB_BYTES);
-        core::ptr::write_bytes(ctx_xtlb(i) as *mut u8, 0xff, XTLB_SIZE * 32);
+        for (w, bits) in USED[i].iter_mut().enumerate() {
+            while *bits != 0 {
+                let part = w * 32 + bits.trailing_zeros() as usize;
+                *bits &= *bits - 1;
+                let at = if part < DATA_PARTS { ctx_tlb(i).add(part * PART) as *mut u8 } else { ctx_xtlb(i).add((part - DATA_PARTS) * PART) as *mut u8 };
+                core::ptr::write_bytes(at, 0xff, PART * 32);
+            }
+        }
         CTX[i].used = false;
         new_gen(i);
     }
@@ -171,6 +189,9 @@ unsafe fn flush_ctx(i: usize) {
 
 pub unsafe fn init() {
     for i in 0..NCTX {
+        core::ptr::write_bytes(ctx_tlb(i) as *mut u8, 0xff, TLB_BYTES);
+        core::ptr::write_bytes(ctx_xtlb(i) as *mut u8, 0xff, XTLB_SIZE * 32);
+        USED[i].fill(0);
         CTX[i].used = true;
         CTX[i].asid = NO_ASID;
         flush_ctx(i);
@@ -244,7 +265,7 @@ pub unsafe fn flush_range(asid: u32, start: u64, end: u64) {
         }
         let first = start >> 12;
         let last = end.wrapping_add(0xfff) >> 12;
-        if last.wrapping_sub(first) > 64 {
+        if last.wrapping_sub(first) > 512 {
             flush_ctx(i);
             continue;
         }
@@ -325,6 +346,7 @@ unsafe fn walk(va: u64, access: u32) -> *mut TlbEntry {
     CTX[CUR_CTX].used = true;
     if access == ACC_EXEC {
         let e = (*XTLB).add(vpage as usize & XTLB_MASK);
+        uses(DATA_PARTS + (vpage as usize & XTLB_MASK) / PART);
         (*e).x = vpage;
         (*e).addend = page.wrapping_sub((va as u32) & !0xfff);
         (*e).slot = 0;
@@ -332,6 +354,7 @@ unsafe fn walk(va: u64, access: u32) -> *mut TlbEntry {
         return e as *mut TlbEntry;
     }
     let e = (*TLB).add(tlb_index(vpage));
+    uses(tlb_index(vpage) / PART);
     (*e).r = vpage;
     (*e).w = if pte & (PTE_WRITE | PTE_DIRTY) == (PTE_WRITE | PTE_DIRTY) { vpage } else { !0 };
     (*e).addend = page.wrapping_sub((va as u32) & !0xfff);

@@ -64,7 +64,7 @@ async function reference(files) {
   return `${BigInt.asUintN(64, sum).toString(16).padStart(16, "0")} ${n}`;
 }
 
-const CHECKS = ["new_file", "image_file", "truncate_sparse", "links", "rename_open", "dirs", "shared_mmap", "exec_file", "direct", "notify", "locks", "specials", "df", "big"];
+const CHECKS = ["new_file", "image_file", "truncate_sparse", "links", "rename_open", "dirs", "shared_mmap", "exec_file", "signal_and_page", "direct", "notify", "locks", "specials", "df", "big"];
 
 for (const read of ["sync", "async"]) {
   test(`tabfs, layer reads ${read}`, { skip, timeout: 120000 }, async () => {

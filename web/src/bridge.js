@@ -16,7 +16,7 @@
 // of a pod gets a second MessagePort, which the tab hands to it: what the
 // two say to each other does not pass through the tab then.
 
-import { vmAPI, postStart, takeWorker, workerError } from "./vm.js";
+import { vmAPI, postStart, severalWorker, takeWorker, workerError } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
 import { readFile, writeFile } from "./files.js";
 
@@ -34,7 +34,7 @@ export async function serveTab(port, cfg) {
     calls.set(++seq, { resolve, reject });
     port.postMessage({ t: "hcall", seq, m, a });
   });
-  const spawn = (url, direct) => remoteWorker(port, url, direct);
+  const spawn = (url, options) => remoteWorker(port, url, options);
   const host = { status: (s) => port.postMessage({ t: "status", s }) };
   if (cfg?.vm) host.vm = vmAPI({ ...cfg.vm, spawn });
   if (cfg?.gpu) host.gpu = gpuAPI(cfg.gpu, { spawn, adapter: () => call("gpuAdapter") });
@@ -133,9 +133,11 @@ export async function serveTab(port, cfg) {
 // the terminal prints. A message of the tab path has a number, and the
 // direct port says after which number its next messages come ("after"), so
 // that none of them overtakes a start.
-function remoteWorker(port, url, direct) {
+// several: the URL of the kernel for more than one CPU, if the machine in it may
+// use them (severalWorker in vm.js).
+function remoteWorker(port, url, { direct, several } = {}) {
   const ch = new MessageChannel(), own = direct ? new MessageChannel() : null;
-  port.postMessage({ t: "spawn", url, p: ch.port2, d: own?.port2 }, own ? [ch.port2, own.port2] : [ch.port2]);
+  port.postMessage({ t: "spawn", url, several, p: ch.port2, d: own?.port2 }, own ? [ch.port2, own.port2] : [ch.port2]);
   const p = ch.port1, d = own?.port1;
   let seq = 0;
   const w = {
@@ -162,8 +164,8 @@ function remoteWorker(port, url, direct) {
 
 // tabSession is the session of this tab in the shared worker, over port.
 // The methods are those of session.go, but all return Promises. host has
-// status(text) and what runs the workers of the pods of this tab.
-export function tabSession(port, { status }) {
+// status(text) and isolated (what isolatedWorkers of isolated.js returned).
+export function tabSession(port, { status, isolated }) {
   let seq = 0;
   const calls = new Map();
   let builtins = {}; // of the command line that runs
@@ -202,7 +204,7 @@ export function tabSession(port, { status }) {
         if (d.m === "gpuAdapter") void answer(d.seq, gpuAdapter());
         else void answer(d.seq, Promise.reject(new Error(`unknown call ${d.m}`)));
         break;
-      case "spawn": relay(d.url, d.p, d.d, workers); break;
+      case "spawn": relay(d.several ? severalWorker(d.url, d.several, isolated, () => takeWorker(d.url)) : takeWorker(d.url), d.p, d.d, workers); break;
     }
   };
   const method = (m) => (...a) => call(m, a);
@@ -276,11 +278,9 @@ function gpuAdapter() {
   return gpuAPI("", {}).adapter();
 }
 
-// relay starts a worker for the shared worker and passes the messages on.
+// relay passes the messages of a worker of this tab and the shared worker on.
 // workers holds it while it runs.
-function relay(url, p, direct, workers) {
-  // the worker that the tab made at the prompt, for its first pod (vm.js)
-  const w = takeWorker(url);
+function relay(w, p, direct, workers) {
   workers.add(w);
   // from here on the worker of a pod talks to the shared worker itself
   if (direct) w.postMessage({ type: "port", port: direct }, [direct]);

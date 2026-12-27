@@ -17,7 +17,7 @@ ARG NODE_IMAGE=mirror.gcr.io/library/node:26-alpine
 #
 #   docker build --build-context kernel=<jkroepke/linux>/out/kernel ... wasmkernel
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS kernel-release
-ADD --checksum=sha256:8fb10fd0f9b7441d7a6da8cf856b457c42759780f2a4669e3a4cfaba2e67a4fa https://github.com/jkroepke/linux/releases/download/v7.4.0-tabernetes-wasm.7/kernel.tar.gz /kernel.tar.gz
+ADD --checksum=sha256:9916d9128171a1c999fae344d580ee75ac4a4b46cd444b33d8da8f5dfe0ad798 https://github.com/jkroepke/linux/releases/download/v7.4.0-tabernetes-wasm.8/kernel.tar.gz /kernel.tar.gz
 RUN mkdir /out && tar -xzf /kernel.tar.gz -C /out
 
 FROM scratch AS kernel
@@ -34,12 +34,12 @@ RUN cargo build --release --locked \
   && cp target/wasm32-unknown-unknown/release/a64_cpu.wasm /out/a64-cpu.wasm \
   && ./build-smp.sh /out/smp
 
-# The kernel of a node runs on several CPUs: one file with all their modules
+# The kernel of a node runs on several CPUs: one file with their module
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS node-kernel
-COPY smp.mjs /src/
+COPY smp.mjs cpu/anycpu.mjs /src/
 COPY --from=kernel /node/vmlinux.wasm /src/
 COPY --from=cpu /out/smp/ /src/
-RUN cd /src && node smp.mjs vmlinux.wasm /vmlinux.wasm cpu0.wasm cpu1.wasm cpu2.wasm cpu3.wasm
+RUN cd /src && node anycpu.mjs cpu1.wasm cpu2.wasm cpu.wasm && node smp.mjs vmlinux.wasm cpu.wasm /vmlinux.wasm
 
 # PID 1 (init/)
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS init-build

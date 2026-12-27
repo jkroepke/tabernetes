@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Several CPUs in one shared memory (feature `smp`): each is an instance of this module in a
-//! worker of its own, beside an instance of the kernel, and linked for its own 16 MiB
-//! (build-smp.sh).
+//! worker of its own, beside an instance of the kernel, with its statics and tables in 16 MiB of its own
+//! (anycpu.mjs).
 //!
 //! What a CPU caches (translations, decoded and compiled code) must go in all of them before
 //! the kernel or a program goes on: `broadcast` puts a request into the queue of each CPU that
@@ -12,10 +12,17 @@ use crate::layout::*;
 use crate::share::{NPAIRS, PAIRS};
 use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::SeqCst};
 
-pub const MAX_CPUS: u32 = 4;
-pub const ME: u32 = BASE / CPU_SIZE;
+pub const MAX_CPUS: u32 = 8;
+/// The number of this CPU. No constant for the compiler: it is another one than in the build
+/// (anycpu.mjs).
+#[inline(always)]
+pub fn number() -> u32 {
+    core::hint::black_box(BASE) / CPU_SIZE
+}
 /// instructions between two looks at the queue
 pub const SLICE: i32 = 16384;
+/// looks at what another CPU changes before the first nap: longer than its SLICE takes
+const SPINS: u32 = 10000;
 const MAGIC: u32 = 0x61363463;
 const QLEN: u32 = 64;
 
@@ -73,11 +80,11 @@ unsafe fn ctl(cpu: u32) -> &'static Ctl {
 pub unsafe fn me() -> &'static mut Ctl {
     &mut *(SMP_AREA as *mut Ctl)
 }
-unsafe fn word(cpu: u32, map: u32, n: u32) -> &'static AtomicU32 {
-    AtomicU32::from_ptr((area(cpu) + map + (n >> 5) * 4) as *mut u32)
+unsafe fn word(area: u32, map: u32, n: u32) -> &'static AtomicU32 {
+    AtomicU32::from_ptr((area + map + (n >> 5) * 4) as *mut u32)
 }
 unsafe fn has(cpu: u32, map: u32, n: u32) -> bool {
-    word(cpu, map, n).load(SeqCst) >> (n & 31) & 1 != 0
+    word(area(cpu), map, n).load(SeqCst) >> (n & 31) & 1 != 0
 }
 
 pub unsafe fn init() {
@@ -88,20 +95,20 @@ pub unsafe fn init() {
     me().magic.store(MAGIC, SeqCst);
 }
 pub unsafe fn asid_loaded(asid: u32) {
-    word(ME, ASIDS, asid & 0xffff).fetch_or(1 << (asid & 31), SeqCst);
+    word(SMP_AREA, ASIDS, asid & 0xffff).fetch_or(1 << (asid & 31), SeqCst);
 }
 pub unsafe fn asid_gone(asid: u32) {
     if asid <= 0xffff {
-        word(ME, ASIDS, asid).fetch_and(!(1 << (asid & 31)), SeqCst);
+        word(SMP_AREA, ASIDS, asid).fetch_and(!(1 << (asid & 31)), SeqCst);
     }
 }
 pub unsafe fn page_in(page: u32) {
     let n = page >> 12;
-    word(ME, PAGES, n).fetch_or(1 << (n & 31), SeqCst);
+    word(SMP_AREA, PAGES, n).fetch_or(1 << (n & 31), SeqCst);
 }
 pub unsafe fn page_out(page: u32) {
     let n = page >> 12;
-    word(ME, PAGES, n).fetch_and(!(1 << (n & 31)), SeqCst);
+    word(SMP_AREA, PAGES, n).fetch_and(!(1 << (n & 31)), SeqCst);
 }
 pub unsafe fn no_pages() {
     core::ptr::write_bytes((SMP_AREA + PAGES) as *mut u8, 0, PAGES_SIZE as usize);
@@ -115,8 +122,14 @@ pub const CODE: u32 = 4;
 const NOTHING: u32 = 5;
 
 pub unsafe fn acquire(lock: &AtomicU32) {
+    let mut turns = 0;
     while lock.swap(1, SeqCst) != 0 {
-        while lock.load(SeqCst) != 0 {}
+        while lock.load(SeqCst) != 0 {
+            turns += 1;
+            if turns > SPINS {
+                crate::nap(lock.as_ptr(), 1);
+            }
+        }
     }
 }
 /// what the CPU shows, once it is there
@@ -176,9 +189,10 @@ pub unsafe fn broadcast(kind: u32, a: u32, b: u64, d: u64) {
     fence(SeqCst);
     let mut wait = [0u32; MAX_CPUS as usize];
     let mut any = false;
+    let this = number();
     for cpu in 0..MAX_CPUS {
         let c = ctl(cpu);
-        if cpu == ME || c.magic.load(SeqCst) != MAGIC {
+        if cpu == this || c.magic.load(SeqCst) != MAGIC {
             continue;
         }
         let needed = match kind {
@@ -220,11 +234,21 @@ pub unsafe fn broadcast(kind: u32, a: u32, b: u64, d: u64) {
             continue;
         }
         let q = &c.queues[(kind == CODE) as usize];
-        while c.running.load(SeqCst) != 0 && head.wrapping_sub(q.tail.load(SeqCst)) as i32 > 0 {
+        let mut turns = 0;
+        while c.running.load(SeqCst) != 0 {
+            let tail = q.tail.load(SeqCst);
+            if head.wrapping_sub(tail) as i32 <= 0 {
+                break;
+            }
             // the other one may wait for this CPU
             serve();
-            me().spins.fetch_add(1, SeqCst);
+            turns += 1;
+            if turns > SPINS {
+                // or its thread for the core of this one
+                crate::nap(q.tail.as_ptr(), tail);
+            }
         }
+        me().spins.fetch_add(turns, SeqCst);
     }
 }
 

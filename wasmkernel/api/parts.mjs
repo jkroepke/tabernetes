@@ -260,7 +260,9 @@ export class Loader {
       const layer = { digest, channel, handle: null };
       try {
         if (await this.store.index(digest)) { channel.postMessage({ done: true }); return true; }
-        if (!await this.#open(layer)) { channel.postMessage({ none: true }); return false; }
+        // No room in the storage, for example: the pull of the whole layer then says what is wrong.
+        const open = await this.#open(layer).catch((e) => { console.warn(`${digest} does not come in parts: ${e?.message || e}`); return false; });
+        if (!open) { channel.postMessage({ none: true }); return false; }
         const state = () => channel.postMessage({ state: { outs: layer.outs, have: layer.have, index: layer.index, first: layer.first } });
         channel.onmessage = ({ data: m }) => {
           if (m.hello) state();

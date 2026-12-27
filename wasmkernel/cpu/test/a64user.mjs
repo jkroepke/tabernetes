@@ -18,12 +18,12 @@ const PROT = { R: 1, W: 2, X: 4 };
 const E = { NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, INVAL: 22, NOTTY: 25, NOSYS: 38, SPIPE: 29, AGAIN: 11, CHILD: 10, NOTDIR: 20 };
 
 export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
-  // wasmPath: a file name (Node.js) or the bytes. In the kernel of a node there is a build for each
-  // of its CPUs (smp.mjs): this is the first one, or opts.cpu
+  // wasmPath: a file name (Node.js) or the bytes. In the kernel of a node there is the module of its
+  // CPUs (smp.mjs): this is the first one, or opts.cpu
   let module = await WebAssembly.compile(typeof wasmPath === "string" ? (await import("node:fs")).readFileSync(wasmPath) : wasmPath);
-  const n = opts.cpu ?? 0, [own] = WebAssembly.Module.customSections(module, `cpu${n}`);
-  if (own) module = await WebAssembly.compile(own);
-  // each build has its statics in 16 MiB of its own, and the memory of the programs begins behind them
+  const n = opts.cpu ?? 0, [own] = WebAssembly.Module.customSections(module, "cpus");
+  if (own) module = await WebAssembly.compile(new Uint8Array(own, 4));
+  // each CPU has its statics in 16 MiB of its own, and the memory of the programs begins behind them
   const end = CPU_END * (n + 1);
   memBytes += CPU_END * n;
   // the decoded instructions come behind the memory of the programs, and then the code that CPUs share
@@ -33,9 +33,10 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   const jit = jitHost(memory, opts.jitError ?? ((e) => { if (cpu.x) console.error("jit:", e.message); }));
   const cpu = { memory, end, get modules() { return jit.modules; }, get moduleBytes() { return jit.bytes; } };
   const imports = {
-    env: { memory },
+    env: { memory, base: CPU_END * n },
     cpu: {
       now: opts.now || (() => performance.now()),
+      nap() {},
       jit: opts.onModule ? (code, len, slot) => { opts.onModule(cpu.u8.slice(code, code + len)); return jit.jit(code, len, slot); } : jit.jit,
     },
   };

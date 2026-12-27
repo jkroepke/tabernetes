@@ -111,11 +111,12 @@ export interface ClusterOptions {
    * `Cluster.node` tells when it is Ready, about 20 seconds after its image
    * (~180 MB) is there. It takes about 1.5 GB of memory, up to 4 GB, and CPU time
    * that the first pods would like to have. It has up to four CPU cores in Chrome and
-   * Edge, if the policy of the page allows `frame-src 'self'`, else one. Every tab of the page starts one, and
+   * Edge, if the policy of the page allows `frame-src 'self'`, else one; `{ cpus: 8 }`
+   * instead of `true` allows more. Every tab of the page starts one, and
    * `reset` a new one. Needs a browser that runs pods, and a mirror for the
    * registry of `nodeImage` in `registry`. Default: false.
    */
-  node?: boolean;
+  node?: boolean | Omit<LocalJoinOptions, "here">;
   /** The STUN server of `join`; an empty string for none. */
   stun?: string;
   /** The ntfy server that `join --keep` signals through. Default: https://ntfy.sh */
@@ -207,6 +208,11 @@ export interface JoinOptions {
 /** A node in this tab instead of one with Docker, like `join --here`. */
 export interface LocalJoinOptions {
   here: true;
+  /**
+   * How many CPU cores the node may use, 1 to 8, and not more than the computer has. Each
+   * one takes about 70 MB of memory. Default: 4.
+   */
+  cpus?: number;
   /** Gets the output of the node while it starts and runs. */
   log?: (text: string) => void;
 }

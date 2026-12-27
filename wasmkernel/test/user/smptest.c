@@ -490,7 +490,10 @@ static void check_order(void)
   with_threads(cross, 2, nothing);
 }
 
-/* Time does not go back from one CPU to another one */
+/* Time does not go back from one CPU to another one. In a browser the clock has steps of 5 us and every
+ * CPU has the same one. In Node.js a CPU knows the clock of CPU 0 only as well as that answers, which
+ * takes up to 2 us on a busy computer. */
+static const unsigned long CLOCK_ERROR = 2500;
 static unsigned long ns(void)
 {
   struct timespec t;
@@ -503,7 +506,7 @@ static void *read_clock(void *arg)
   while (!stop) {
     unsigned long before = __atomic_load_n(&data.v, __ATOMIC_SEQ_CST), t = ns();
 
-    if (t < before)
+    if (t + CLOCK_ERROR < before)
       wrong("the clock of another CPU", t, before);
     __atomic_store_n(&data.v, t, __ATOMIC_SEQ_CST);
     seen++;

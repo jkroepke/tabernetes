@@ -72,6 +72,8 @@ pub static mut INFO: Info = Info { pending: 0, access: 0, addr: 0, insn: 0, hwca
 extern "C" {
     pub fn now() -> f64;
     pub fn jit(code: u32, len: u32, slot: u32) -> u32;
+    #[cfg(feature = "smp")]
+    pub fn nap(at: *const u32, value: u32);
 }
 
 /// The host gives TABLES_SIZE bytes of zeroes behind the memory of the kernel, before the
@@ -98,10 +100,7 @@ pub unsafe extern "C" fn a64_init() -> u32 {
     pages::init();
     jit::init();
     #[cfg(feature = "smp")]
-    {
-        smp::init();
-        share::init(jit::signature());
-    }
+    smp::init();
     INFO.hwcap = sys::HWCAP;
     INFO.hwcap2 = sys::HWCAP2;
     A64_ABI

@@ -775,7 +775,7 @@ async function joinCluster(term, cluster, opts, crash) {
   }
   let joined;
   try {
-    joined = await cluster.openSession(opts.pods, (s) => globalThis.tabernetesStatus(s));
+    joined = await cluster.openSession(opts.pods, { status: (s) => globalThis.tabernetesStatus(s), isolated: opts.isolated });
   } catch (e) {
     throw ended ? null : e;
   }
@@ -851,7 +851,7 @@ async function bootHere(term, opts, logs, crash) {
   const p = opts.pods || {};
   const host = {
     status: (s) => globalThis.tabernetesStatus(s),
-    vm: p.vm ? vmAPI(p.vm) : undefined,
+    vm: p.vm ? vmAPI({ ...p.vm, isolated: opts.isolated }) : undefined,
     gpu: p.gpu ? gpuAPI(p.gpu) : undefined,
   };
   const session = await globalThis.tabernetes.openTab(host);

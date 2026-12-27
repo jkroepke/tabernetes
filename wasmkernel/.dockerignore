@@ -4,5 +4,6 @@
 !cpu/.cargo
 !cpu/src
 !cpu/build-smp.sh
+!cpu/anycpu.mjs
 !init
 !smp.mjs

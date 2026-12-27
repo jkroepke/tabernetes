@@ -178,16 +178,32 @@ function allow(csp, nonce) {
 }
 
 // inIsolated runs in the isolated frame of a terminal tab (web/src/isolated.js), beside the pages: it starts
-// the worker of a machine there.
+// the workers of machines there. A compiled kernel stays for the next one; the tab cannot give
+// one to the frame. The frame has a lock as long as it lives.
 function inIsolated() {
-  const tell = (m) => parent.postMessage({ type: "tabernetes-isolated", ...m }, location.origin);
-  addEventListener("message", ({ source, origin, data, ports: [port] }) => {
-    if (source !== parent || origin !== location.origin || !port) return;
-    const worker = new Worker(data.url);
-    worker.onerror = ({ message, filename, lineno, colno }) => tell({ error: { message, filename, lineno, colno } });
+  const workers = new Map(), kernels = new Map(); // by their number, by their URL
+  const { port1: tab, port2 } = new MessageChannel();
+  tab.onmessage = ({ data: { id, url, kernelURL, port } }) => {
+    if (!url) {
+      workers.get(id)?.terminate();
+      workers.delete(id);
+      return;
+    }
+    const worker = new Worker(url);
+    workers.set(id, worker);
+    worker.onerror = ({ message, filename, lineno, colno }) => tab.postMessage({ id, error: { message, filename, lineno, colno } });
     worker.postMessage({ type: "port", port, alone: true }, [port]);
+    if (!kernels.has(kernelURL)) kernels.set(kernelURL, WebAssembly.compileStreaming(fetch(kernelURL)));
+    kernels.get(kernelURL).then((module) => worker.postMessage({ type: "kernel", module }), (e) => {
+      kernels.delete(kernelURL);
+      worker.postMessage({ type: "kernel", error: `${kernelURL}: ${e.message}` });
+    });
+  };
+  const lock = `tabernetes-isolated-${crypto.randomUUID()}`;
+  void navigator.locks.request(lock, () => {
+    parent.postMessage({ type: "tabernetes-isolated", isolated: crossOriginIsolated, lock }, location.origin, [port2]);
+    return new Promise(() => {});
   });
-  tell({ isolated: crossOriginIsolated });
 }
 
 // inPage runs in the pages.

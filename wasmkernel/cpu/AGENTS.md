@@ -1900,28 +1900,45 @@ times as fast (3 runs), FMLA, which had code before, is the same.
 
 ## Several CPUs (2026-12-26)
 
-The feature `smp` makes the emulator for a machine with up to four CPUs, which are instances in one
+The feature `smp` makes the emulator for a machine with up to eight CPUs, which are instances in one
 shared memory, each in a worker (`build-smp.sh`, `src/smp.rs`, `src/share.rs`; the kernel and the page
 around it: ["Several CPUs"](../AGENTS.md#several-cpus-2026-12-26)). Without the feature, nothing of it is in the
 module: a pod does not pay for it.
 
-- **A build per CPU.** Registers, statics and tables have constant addresses, so each CPU is linked for 16
-  MiB of its own (`BASE` in `src/layout.rs`). The four builds take 7 to 9 s.
+- **One module for all CPUs, made of the builds for two** (`anycpu.mjs`, 2026-12-27). Registers, statics and tables have
+  constant addresses, and each CPU has 16 MiB of its own for them (`BASE` in `src/layout.rs`). So the builds for CPU 1 and
+  2 differ only in numbers that are 16 MiB apart, and `anycpu.mjs` adds the base of the CPU to them, a constant that
+  the module imports (`env.base`). It ends the build if there is any other difference.
+  - **Never compare an address, or `BASE`, with a constant**: the compiler knows the answer for the build and leaves the
+    question out, and both builds may agree on the wrong one. `smp::number()` hides the number of the CPU from it.
+  - Before, each CPU had a build of its own, and the browser compiled the hot functions of the emulator once for each: with
+    4 CPUs a fifth of the time that V8 spent on optimised code until a node was Ready. Node.js on 4 cloud cores,
+    medians, wall time / CPU time, a build per CPU -> one module: nginx until HTTP 523 / 1005 -> 494 / 890 ms, 600
+    pipelines of a shell 864 / 2480 -> 808 / 2290, a Python pool 4650 / 8420 -> 4681 / 8350 (4 CPUs). An address
+    is one addition more now: with 1 CPU nginx took 399 / 635 -> 412 / 655 ms, and a loop that is only interpreted 6 %
+    more. The CPU of a pod is still the build with constant addresses.
+    Chrome on the M4, 6 rounds, medians: the first pod with 4 CPUs 430 / 1571 -> 419 / 1461 ms, four pods with 1200
+    pipelines each at once 480 / 4015 -> 465 / 3895, the CPU time of a node until CoreDNS is Ready 12.9 -> 12.5 s, all
+    lower in 5 or 6 of the 6 rounds. A busy shell, Node.js with 4 workers, a Python pool and an idle node: no
+    difference.
+  - LLVM can make such code by itself (`relocation-model=pic`), but that needs a core library that only a
+    nightly Rust builds.
 - **What a CPU caches goes on all of them before anyone goes on**: translations, and decoded or compiled
   code. `broadcast` puts a request into a queue of each CPU that can have it (`ASIDS`, `PAGES`: a bit for
   each address space and each page of code), and waits until it is done, or until that CPU runs no user
   code. A CPU looks at its queues before it runs user code and every 16384 instructions, and while it waits.
   There is a queue for translations and one for code: a CPU without user code does not empty them, and when
   one runs over, everything that it is about goes.
-- **One module for all CPUs** (`src/share.rs`). The CPU that compiles a page leaves the bytes in a ring of 32 MiB,
+- **A wait that lasts naps** (the import `nap` of the host, after 10000 looks): the CPU that this one waits for is
+  a thread of the browser, and it may need the core of this one.
+- **Compiled pages are for all CPUs** (`src/share.rs`). The CPU that compiles a page leaves the bytes in a ring of 32 MiB,
   and another one makes an instance of them once it ran 4096 instructions of the page. V8 finds the compiled
   code again by the bytes. **So a module must have the same bytes on every CPU.** What is in the memory
   of one CPU (registers, flags, cells, the TLB, the table of CRC32) is addressed through the first parameter:
   `Jit::own(at)`, and `off(at)` as the offset of the access. What a module names by a constant is in the part that all of
   them share (`SHARE`: the maps of blocks, `LEAVES`). A new static that compiled code reads belongs into one of
-  the two, and into `signature()` if the linker places it: CPUs whose signature is another one than that
-  of CPU 0 take no modules. Nothing breaks without that, every CPU only compiles the page again, so
-  `test/smp.test.mjs` compares the modules of the four builds.
+  the two, else a CPU runs a module with the address of another one: `test/smp.test.mjs` compares the modules of all
+  CPUs.
 - **A page that changes** while another CPU compiles it or takes its module: `CHANGES` counts the changes of a
   page, and whoever made or took a module looks at the number again at the end.
 - **The order of memory.** A load or a store without an order is one of Wasm without an order. x86 keeps
@@ -1943,11 +1960,35 @@ module: a pod does not pay for it.
   the new second half beside the old first one, never the other way round. Pairs of 8 bytes are one access.
 - **What the JIT leaves out**: `a64_code_changed` of another CPU ends a slice late, by up to 16384
   instructions. The CPU that changed the code waits for that.
+- **Tried and dropped: all CPUs count together when a page is worth its compile** (2026-12-27). Each CPU counts for
+  itself, so with four of them a page can be interpreted four times as long. With one count per page, 1 to 36 % less was
+  interpreted and 4 to 76 % more modules were made, and nothing got faster: wall time and CPU of a Python pool 3.94 /
+  7.44 -> 3.85 / 7.32 s, Node.js with workers 2.41 / 7.99 -> 2.50 / 8.26, the first start of PostgreSQL 4.96 / 6.70 ->
+  5.00 / 6.77, Java 5.75 / 15.5 -> 5.59 / 16.5 (Node.js on 4 cloud cores, 5 rounds), and an idle node takes 178 -> 184 ms
+  of CPU per second (Chromium, two nodes side by side, 7 windows of 20 s). A page is compiled once its interpretation
+  cost as much as the compile, so a bit sooner or later is the same.
 
-Tests: `A64_WASM=<dist/node/vmlinux.wasm>` runs all tests of this directory on CPU 0 of the build for
+Tests: `A64_WASM=<dist/node/vmlinux.wasm>` runs all tests of this directory on CPU 0 of the module for
 several CPUs (difftest 86300 cases against QEMU 8.2 and `fuzz.mjs --count 20`: no difference). What only shows with more than
 one is in `../test/user/smptest.c`, which `../test/k3.test.mjs` runs: two threads that miss the write of
 each other (DMB did nothing in `hot` at first), pairs whose half another CPU changes, code and mappings that change.
+
+## A flush of the TLB writes only what is in it (2026-12-27)
+
+A fork, an exec and an address space that takes over the TLB of another one empty it, and that wrote 544 KiB
+each time. Now a bit for every 32 entries says which of them were filled since the last flush (`USED` in
+`src/mmu.rs`): 14 to 45 KiB. A range of up to 512 pages (64 before) goes page by page. Base -> with it:
+
+- fork + exec + wait of `/bin/true`: 246 -> 155 us (Node.js on a cloud machine, `../test/bench.mjs`, 8 rounds), and
+  134 -> 112 us in a pod (M4, Chrome 159, 2000 of them, 6 rounds).
+- The first pods on the M4 are the same within the noise: nginx 83 -> 84 ms (16 rounds), Node.js 292 -> 292 (8),
+  Python 1198 -> 1202 (10), PostgreSQL 2407 -> 2418 (6), Java 1044 -> 1056 ms (6).
+
+Measured in the same run and dropped: **the code of the modules at different places of a page**. V8 puts the code of
+every module at the start of a page, so on Apple computers all of them share a few sets of the instruction
+cache. 256 to 504 empty functions in front of the one of a module move its optimized code to another place. That
+made everything slower: nginx 83 -> 91 ms, Python 1198 -> 1237, Node.js 292 -> 302, PostgreSQL 2407 -> 2486, Java
+1044 -> 1110 ms.
 
 ## Numbers
 

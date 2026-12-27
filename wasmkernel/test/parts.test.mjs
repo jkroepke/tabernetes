@@ -144,6 +144,17 @@ test("no index: the pull takes the whole layer", async (t) => {
   assert.equal(await reading, null);
 });
 
+test("no room for the layer: the pull takes the whole one, and says so", async (t) => {
+  const { dir, store, said } = await setup(t), l = layer(), tar = await dir.getFileHandle(name(l) + ".tar", { create: true });
+  const open = tar.createSyncAccessHandle.bind(tar), full = () => { throw new DOMException("No space available", "QuotaExceededError"); };
+  tar.createSyncAccessHandle = async (o) => Object.assign(await open(o), { truncate: full });
+  const reading = partBlob(store, l.digest);
+  assert.equal(await new Loader(store, mirror(l).get).load(l.digest, Promise.resolve(l.diffID)), false);
+  assert.equal(await reading, null);
+  assert.match(said.join(), /No space available/);
+  await open(); // nobody has the file open anymore
+});
+
 test("a mirror that breaks is a slow disk", async (t) => {
   const { store, said } = await setup(t), l = layer(8), reading = partBlob(store, l.digest);
   const { get } = mirror(l, (kind, range, n) => { if (kind === "blobs" && n < 4) { if (n === 2) throw new TypeError("Failed to fetch"); return new Response("", { status: 503 }); } });

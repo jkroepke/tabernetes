@@ -90,11 +90,27 @@ VM.
 
 ## The VM
 
-The VM has one CPU, and as much RAM as the memory limit of the pod says: 1 GiB
-without a limit, at most 3.5 GiB. The kernel takes RAM from the browser only
-when a program needs it: an nginx pod costs the tab about 40 MiB. What the
-browser gave stays with the pod until the pod ends, so above 256 MiB the kernel
-drops cached files before it takes more.
+The VM has one CPU core. With a CPU limit of 2 or more the pod gets that many
+whole cores, at most eight, and not more than your computer has:
+
+```sh
+kubectl set resources deployment web --limits=cpu=4 --requests=cpu=100m
+```
+
+Without the request, the scheduler reserves as much as the limit. More cores pay
+for programs with several busy threads or processes: on an Apple M4, a Node.js
+program with four busy workers needs 2.4 seconds with four cores and 7.5 with one.
+Cores beyond the fast ones of the computer (the M4 has four) help less: eight workers
+need 3.1 seconds with eight cores and 4.3 with four.
+Everything else starts sooner with one, so a pod without a limit has one. Several cores need what they
+need for [a node in the tab](Joining%20Nodes#a-node-in-the-tab): Chrome or Edge,
+and a page that allows it. Otherwise the pod has one.
+
+The VM has as much RAM as the memory limit of the pod says: 1 GiB without a
+limit, at most 3.5 GiB. The kernel takes RAM from the browser only when a program
+needs it: an nginx pod costs the tab about 40 MiB. What the browser gave stays
+with the pod until the pod ends, so above 256 MiB the kernel drops cached files
+before it takes more.
 
 A container that needs more than the limit ends with the reason `OOMKilled`, as
 on a node. Unlike there, the containers of a pod share one limit, the sum of
@@ -115,13 +131,13 @@ kubectl patch pod web --subresource resize -p \
   '{"spec":{"containers":[{"name":"web","resources":{"limits":{"memory":"512Mi"}}}]}}'
 ```
 
-CPU changes at once, because it only counts for the scheduler: a tab does not
-throttle a container. Another memory limit applies while the pod runs, up to
-1 GiB, or to the limit with which the pod started if that was more. Beyond that
-the pod needs a new VM. It gets one when its containers restart: at once with
-the `resizePolicy` `RestartContainer`, else the resize is `Deferred` until they
-end on their own. For a pod with an `emptyDir` volume it is `Infeasible`,
-because a new VM would lose the files.
+CPU changes at once, for the scheduler: a tab does not throttle a container, and
+the VM keeps the cores that it started with. Another memory limit applies while
+the pod runs, up to 1 GiB, or to the limit with which the pod started if that was
+more. Beyond that the pod needs a new VM. It gets one when its containers restart:
+at once with the `resizePolicy` `RestartContainer`, else the resize is `Deferred`
+until they end on their own. For a pod with an `emptyDir` volume it is
+`Infeasible`, because a new VM would lose the files.
 
 A program that reads its limits finds them where a node has them, in
 `/sys/fs/cgroup` (`cpu.max`, `cpu.weight`, `memory.max`, ...;

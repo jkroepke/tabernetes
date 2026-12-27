@@ -5,7 +5,7 @@
 // Runs in Node.js 24+ and in a worker of a browser; no Node.js API in here.
 
 import { jitHost } from "./jit.mjs";
-import { changed, say } from "./kernelworker.mjs";
+import { changed, naps, say } from "./kernelworker.mjs";
 
 const PAGE = 65536;
 const MIN_RAM = 128 * 2 ** 20;
@@ -44,10 +44,9 @@ const DEAD = { dead: true };
  * @param {object} [o.snapshot] start from it instead of a boot: the system call returns 1.
  *   It fits the vmlinux and the memory size that made it; cmdline and initrd are in it.
  * @param {object} [o.smp] for a kernel with CONFIG_SMP (../smp.mjs): its memory is a shared one, and
- *   o.cpu is the section "cpu0" of its file
- * @param {Array<BufferSource | WebAssembly.Module>} o.smp.cpus one module for each further CPU: the
- *   sections "cpu1" and up. With more than none, the page (or its frame) must be cross-origin
- *   isolated, and an Arm computer must have the atomic instructions of Armv8.1
+ *   o.cpu is the module of its file
+ * @param {number} o.smp.cpus how many CPUs the machine has. With more than one, the page (or its frame)
+ *   must be cross-origin isolated, and an Arm computer must have the atomic instructions of Armv8.1
  * @param {() => Worker} o.smp.worker makes a worker that runs kernelworker.mjs
  * @param {Array<Function>} [o.devices] each is called with {memory, raise(irq), defer(fn)} and
  *   returns the imports of its driver (module "host"); see tabfs.mjs, net.mjs, podline.mjs. defer:
@@ -56,7 +55,7 @@ const DEAD = { dead: true };
 export async function boot(o) {
   // Behind the RAM of the kernel: the decoded instructions of each CPU, and the compiled code that
   // several CPUs share. Only what a CPU uses of them takes memory.
-  const cpus = 1 + (o.smp?.cpus.length ?? 0), several = cpus > 1, tables = CPU_TABLES * (several ? cpus + 1 : 1);
+  const cpus = o.smp?.cpus ?? 1, several = cpus > 1, tables = CPU_TABLES * (several ? cpus + 1 : 1);
   let ramPages = Math.min(Math.ceil(Math.max(o.memory, o.reserve ?? 0) / PAGE), 65536 - tables), memory;
   while (!memory) {
     try {
@@ -106,7 +105,7 @@ export async function boot(o) {
   if (cpuModule) {
     const jit = jitHost(memory, o.onJitError);
     const instance = await WebAssembly.instantiate(cpuModule, {
-      env: { memory },
+      env: { memory, base: 0 },
       cpu: {
         now,
         jit: (code, len, slot) => {
@@ -114,6 +113,7 @@ export async function boot(o) {
           stats.modules = jit.modules; stats.moduleBytes = jit.bytes;
           return ok;
         },
+        nap: naps(new Int32Array(memory.buffer)),
         log: (ptr, len) => o.write(u8.slice(ptr, ptr + len), 2),
       },
     });
@@ -289,7 +289,7 @@ export async function boot(o) {
     // the calls of devices, for which the others wait
     host.serve = () => {
       if (!Atomics.exchange(i32, callFlag, 0)) return;
-      for (let n = 1; n <= o.smp.cpus.length; n++) {
+      for (let n = 1; n < cpus; n++) {
         const box = new Int32Array(boxes, n * 256, 4), args = new Float64Array(boxes, n * 256 + 16, 16);
         if (Atomics.load(box, 0) !== 1) continue;
         stats.calls = (stats.calls ?? 0) + 1;
@@ -301,7 +301,7 @@ export async function boot(o) {
         Atomics.notify(box, 0);
       }
     };
-    await Promise.all(o.smp.cpus.map(async (m, i) => {
+    await Promise.all(Array.from({ length: cpus - 1 }, async (_, i) => {
       const w = o.smp.worker();
       cpuWorkers.push(w);
       const ready = new Promise((resolve, reject) => {
@@ -315,7 +315,7 @@ export async function boot(o) {
         if (w.on) { w.on("message", (d) => { on(d); w.unref(); }); w.on("error", failed); }
         else { w.onmessage = (e) => on(e.data); w.onerror = (e) => failed(e?.message ?? "its worker failed"); }
       });
-      w.postMessage({ memory, cpuModule: await compile(m), kernelModule, cpu: i + 1, tables: tablesOf(i + 1), shared: tablesOf(cpus), boxes, imports: importNames, info0: cpu.a64_info(), jit: o.jit, clockOffset });
+      w.postMessage({ memory, cpuModule, kernelModule, cpu: i + 1, tables: tablesOf(i + 1), shared: tablesOf(cpus), boxes, imports: importNames, info0: cpu.a64_info(), jit: o.jit, clockOffset });
       await ready;
     }));
   }
