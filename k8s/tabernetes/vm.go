@@ -96,7 +96,7 @@ func (n *tabNode) gateway() string {
 
 // nodeGateway is the gateway of a pod in the host network: an address in the
 // /24 of the tab nodes that none of them has.
-const nodeGateway = "10.0.1.254"
+const nodeGateway = "100.80.1.254"
 
 func (tp *tabPod) gateway() string {
 	if tp.spec != nil && tp.spec.HostNetwork {

@@ -14,7 +14,7 @@ flowchart LR
     cm["controller-manager"]
     sched["scheduler"]
     etcd[("etcd shim :2379<br/>in memory")]
-    kubelet["Tab kubelet<br/>10.0.1.1:10250"]
+    kubelet["Tab kubelet<br/>100.80.1.1:10250"]
   end
 
   subgraph node["docker run tabernetes"]

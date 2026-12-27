@@ -104,7 +104,7 @@ func fakeNode(t *testing.T, pod *corev1.Pod) (*tabNode, js.Value) {
 		}
 		return false, nil, nil
 	})
-	return &tabNode{name: "tab-1", ip: "10.0.1.1", podCIDR: cidr, host: host, cs: cs, events: make(chan tabEvent, 100), pods: map[types.UID]*tabPod{}}, host
+	return &tabNode{name: "tab-1", ip: "100.80.1.1", podCIDR: cidr, host: host, cs: cs, events: make(chan tabEvent, 100), pods: map[types.UID]*tabPod{}}, host
 }
 
 func TestImageOfAPodChanges(t *testing.T) {

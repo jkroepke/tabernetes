@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/gob"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -113,9 +115,23 @@ func (st *savedState) restoreFiles() (*cluster, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !servesAdvertiseIP(st.Files["apiserver.crt"]) { // from another build
+		ca.issueAPIServer()
+	}
 	// the first line of tokens.csv is the admin (boot)
 	admin, _, _ := strings.Cut(string(st.Files["tokens.csv"]), ",")
 	return &cluster{ca: ca, adminToken: admin}, nil
+}
+
+// servesAdvertiseIP tells whether a saved certificate of the kube-apiserver
+// is valid for the address that joined nodes use.
+func servesAdvertiseIP(b []byte) bool {
+	block, _ := pem.Decode(b)
+	if block == nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	return err == nil && cert.VerifyHostname(advertiseIP) == nil
 }
 
 // stateFiles reads the files of dataDir that a restore needs.

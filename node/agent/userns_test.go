@@ -45,3 +45,16 @@ func TestOnContainerNetwork(t *testing.T) {
 		}
 	}
 }
+
+func TestForwardDNS(t *testing.T) {
+	for _, c := range []struct{ name, resolv, conf, server string }{
+		{"a server outside", "nameserver 192.168.65.7\n", "nameserver 192.168.65.7\n", ""},
+		{"two on loopback", "nameserver 1.1.1.1\nnameserver 127.0.0.53\nnameserver 127.0.0.11", "nameserver 1.1.1.1\nnameserver 169.254.0.53\n", "127.0.0.53"},
+		{"the network of a user", "nameserver 127.0.0.11\noptions ndots:0\n", "nameserver 169.254.0.53\noptions ndots:0\n", "127.0.0.11"},
+		{"IPv6", "nameserver ::1\n", "nameserver ::1\n", ""},
+	} {
+		if conf, server := forwardDNS(c.resolv); conf != c.conf || server != c.server {
+			t.Errorf("%s: got %q, server %q", c.name, conf, server)
+		}
+	}
+}

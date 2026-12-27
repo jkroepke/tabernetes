@@ -67,7 +67,7 @@ web    LoadBalancer   10.96.143.12   10.0.2.1      80:31342/TCP   2s
 - The terminal and the pods reach the address, and so do the pods of a joined
   node, whose kube-proxy knows it.
 - A Service with a `loadBalancerClass` is left to the controller of that class.
-- A node port answers on the IP of every tab node (`10.0.1.<n>`), from the
+- A node port answers on the IP of every tab node (`100.80.1.<n>`), from the
   terminal and from the pods. On a joined node its kube-proxy opens it.
 - The `healthCheckNodePort` of a Service with `externalTrafficPolicy: Local`
   tells whether a tab node has an endpoint, as kube-proxy does for a load

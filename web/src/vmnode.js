@@ -4,7 +4,7 @@
 // (cgroups, bridge, VXLAN, netfilter, overlayfs).
 //
 // There is no WebRTC. The network card of the VM ends in its worker: a
-// connection to 10.0.0.1:6443 goes to the kube-apiserver, the kube-apiserver
+// connection to 100.80.0.1:6443 goes to the kube-apiserver, the kube-apiserver
 // reaches the kubelet on port 10250, and what a node sends to another node
 // (VXLAN of flannel, for example) goes from worker to worker over a
 // BroadcastChannel, also between tabs (nodeNetwork in vmworker.js).
@@ -60,8 +60,8 @@ export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, onChanne
 
   const handle = vmAPI({ ...vm, registry, node: true }).start({
     node: true, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(mirrorsOf(registry)).map(([domain, m]) => [domain, mirrorEndpoint(m)])),
-    hostname: info.name, ip: info.ip, gateway: "10.0.0.1", memory: MEMORY, cpus,
-    resolvConf: "nameserver 10.0.0.1\n",
+    hostname: info.name, ip: info.ip, gateway: "100.80.0.1", memory: MEMORY, cpus,
+    resolvConf: "nameserver 100.80.0.1\n",
     hosts: `127.0.0.1\tlocalhost\n${info.ip}\t${info.name}\n`,
     containers: [{ name: "node", image, args: [token], console: true, pullPolicy: "IfNotPresent" }],
     start: ["0"],

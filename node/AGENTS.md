@@ -34,13 +34,19 @@ the repository.
   after 32767 connections there was none: the agent picks the IDs in turn.
 - **A node in Docker has a test**: `wasmkernel/test/browser/docker.cjs`, which the CI runs. It
   needs a host with cgroup v2. In a cloud sandbox with v1 the node joins, but no pod starts.
+- **The nodes have 100.80.0.x, not 10.0.0.x** (Joe, 2026-12-27): a node has its IP and that of the
+  kube-apiserver on `lo`. 10.0.0.2 is the DNS server of many VPCs of AWS (also of some runners of
+  GitHub) and 10.0.0.1 the router of many homes, so a node there asked itself for DNS and every
+  pull failed. The event says `not found`, because containerd prefers the 404 of our image mirror
+  to the error of DNS; the real one is in `/var/log/containerd.log`. A DNS server on loopback
+  (Docker networks that the user created) goes through pasta (`forwardDNS`).
 - **A real node in the tab** (`join --here`, `vmnode.js`, `nodeNetwork` in
   `vmworker.js`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
   a browser for educational purposes, slow is fine. The unmodified node image
   runs like a pod (same worker, init and host code) on a second, larger
   kernel (`arch/wasm/configs/node.config` in `jkroepke/linux`, 9.3 instead of
   4.7 MB), so that the first pod does not pay for it. No WebRTC: the worker
-  claims 10.0.0.1:6443, connects to port 10250, and IP packets between nodes
+  claims 100.80.0.1:6443, connects to port 10250, and IP packets between nodes
   go over a BroadcastChannel per cluster. Numbers and what does not fit:
   `wasmkernel/AGENTS.md`, "A real node". Test:
   `wasmkernel/test/browser/node.cjs`. The page cannot pull from ghcr.io (no

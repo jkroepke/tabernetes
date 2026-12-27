@@ -93,14 +93,14 @@ flowchart LR
   subgraph t2["Tab 2: worker with a VM"]
     n2["node-2"]
   end
-  n1 -- "10.0.0.1:6443" --> api
+  n1 -- "100.80.0.1:6443" --> api
   api -- "kubelet :10250" --> n1
   n2 --> api
   n1 <-- "IP packets (VXLAN)<br/>BroadcastChannel" --> n2
 ```
 
 - There is no WebRTC. The worker of the VM ends its TCP connections
-  (`wasmkernel/host/tcpip.mjs`): one to `10.0.0.1:6443` goes to the
+  (`wasmkernel/host/tcpip.mjs`): one to `100.80.0.1:6443` goes to the
   kube-apiserver, and the kube-apiserver reaches the kubelet on port 10250.
 - Nodes in several tabs form one network: packets to another node go from
   worker to worker, so flannel builds its VXLAN between them. Nodes with Docker

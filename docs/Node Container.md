@@ -55,6 +55,8 @@ flowchart TB
 - pasta copies the container's address into the new network namespace, NATs
   outgoing traffic and forwards the WebRTC UDP port. WebRTC, flannel and
   kube-proxy work as before.
+- The DNS server of a Docker network that you created is on loopback, where the
+  new network namespace does not reach it: pasta forwards DNS to it.
 - pasta also forwards UDP 8472, the VXLAN port of flannel, so the pods of nodes
   on the same Docker network reach each other. VXLAN has no authentication:
   `docker run` does not publish the port, and the agent leaves it closed with
