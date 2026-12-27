@@ -15,7 +15,7 @@
 use crate::hot;
 use crate::layout::*;
 use crate::pages::{self, PAGE_FP, PAGE_JIT, PAGE_SEEN, SLOTS};
-use crate::smp::{self, me, MAX_CPUS, ME};
+use crate::smp::{self, me, MAX_CPUS};
 use core::sync::atomic::{fence, AtomicU32, Ordering::SeqCst};
 
 /// A CPU takes the module of a page after so many instructions there.
@@ -24,8 +24,6 @@ pub const TAKE: u32 = 4096;
 #[repr(C)]
 struct Ctl {
     lock: AtomicU32,
-    /// what every CPU must have at the same place for the modules to fit all of them
-    signature: AtomicU32,
     /// number of the last module
     version: u32,
     /// the bytes of the modules are a ring: where the next one goes, and whether it went round
@@ -71,10 +69,8 @@ struct Rec {
     ran: [u32; 32],
 }
 
-/// where the host has the ring
+/// where the host has the ring, 0: there is only one CPU
 static mut RING: u32 = 0;
-/// do the modules of the others fit this CPU?
-static mut FITS: bool = false;
 
 pub struct Lock;
 impl Lock {
@@ -97,19 +93,11 @@ pub unsafe fn ring(at: u32) {
     RING = at;
 }
 
-pub unsafe fn init(signature: u32) {
-    let s = &(*CTL).signature;
-    if ME == 0 {
-        s.store(signature, SeqCst);
-    }
-    FITS = s.load(SeqCst) == signature && RING != 0;
-}
-
 /// The map of the module of each page of this CPU + 1, and the number of the module if it is one
 /// that is here (0: not)
 #[inline(always)]
-unsafe fn map_of(cpu: u32, slot: usize) -> *mut u16 {
-    ((smp::area(cpu) + 0x4000) as *mut u16).add(slot)
+unsafe fn map_of(area: u32, slot: usize) -> *mut u16 {
+    ((area + 0x4000) as *mut u16).add(slot)
 }
 #[inline(always)]
 unsafe fn have(slot: usize) -> *mut u32 {
@@ -118,7 +106,7 @@ unsafe fn have(slot: usize) -> *mut u32 {
 
 /// The page of the slot has no module any more.
 pub unsafe fn dropped(slot: usize) {
-    *map_of(ME, slot) = 0;
+    *map_of(SMP_AREA, slot) = 0;
     *have(slot) = 0;
 }
 
@@ -154,7 +142,7 @@ pub unsafe fn block_map(m: &[u8; 1024], h: u32) -> Option<usize> {
                 if let Some(c) = smp::there(cpu) {
                     used[(&raw const c.map).read_volatile() as usize] = true;
                     for s in 0..SLOTS {
-                        used[map_of(cpu, s).read_volatile() as usize] = true;
+                        used[map_of(smp::area(cpu), s).read_volatile() as usize] = true;
                     }
                 }
             }
@@ -201,10 +189,10 @@ pub unsafe fn publish(slot: usize, seen: u32, start: u32, len: u32, map: Option<
     let map = map.map_or(0, |m| m as u32 + 1);
     let page = (*pages::meta(slot)).key - 1;
     let _held = Lock::new();
-    *map_of(ME, slot) = map as u16;
+    *map_of(SMP_AREA, slot) = map as u16;
     me().map = 0;
     *have(slot) = 0;
-    if !FITS || changes_of(page) != seen {
+    if RING == 0 || changes_of(page) != seen {
         return;
     }
     let at = room(len);
@@ -232,7 +220,7 @@ pub unsafe fn publish(slot: usize, seen: u32, start: u32, len: u32, map: Option<
 pub unsafe fn take(slot: usize) -> bool {
     let pm = pages::meta(slot);
     let page = (*pm).key - 1;
-    if !FITS || !find(page).is_some_and(|r| r.len != 0 && r.version > *have(slot)) {
+    if RING == 0 || !find(page).is_some_and(|r| r.len != 0 && r.version > *have(slot)) {
         return false;
     }
     let (seen, len, version, map, fp, starts, ran);
@@ -251,7 +239,7 @@ pub unsafe fn take(slot: usize) -> bool {
         (*pm).limit = u32::MAX;
         return false;
     }
-    *map_of(ME, slot) = map as u16;
+    *map_of(SMP_AREA, slot) = map as u16;
     me().map = 0;
     *have(slot) = version;
     me().taken += 1;
@@ -313,8 +301,9 @@ pub unsafe fn learn(slot: usize) {
             *ent.add(i) |= (r.starts[i >> 5] >> (i & 31) & 1) as u8;
         }
     }
+    let this = smp::number();
     for cpu in 0..MAX_CPUS {
-        if cpu == ME || smp::there(cpu).is_none() {
+        if cpu == this || smp::there(cpu).is_none() {
             continue;
         }
         let Some((flags, ops, marks)) = pages::on(cpu * CPU_SIZE, page) else {

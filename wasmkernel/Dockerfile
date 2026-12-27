@@ -34,12 +34,12 @@ RUN cargo build --release --locked \
   && cp target/wasm32-unknown-unknown/release/a64_cpu.wasm /out/a64-cpu.wasm \
   && ./build-smp.sh /out/smp
 
-# The kernel of a node runs on several CPUs: one file with all their modules
+# The kernel of a node runs on several CPUs: one file with their module
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS node-kernel
-COPY smp.mjs /src/
+COPY smp.mjs cpu/anycpu.mjs /src/
 COPY --from=kernel /node/vmlinux.wasm /src/
 COPY --from=cpu /out/smp/ /src/
-RUN cd /src && node smp.mjs vmlinux.wasm /vmlinux.wasm cpu0.wasm cpu1.wasm cpu2.wasm cpu3.wasm cpu4.wasm cpu5.wasm cpu6.wasm cpu7.wasm
+RUN cd /src && node anycpu.mjs cpu1.wasm cpu2.wasm cpu.wasm && node smp.mjs vmlinux.wasm cpu.wasm /vmlinux.wasm
 
 # PID 1 (init/)
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS init-build

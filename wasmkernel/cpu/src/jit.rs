@@ -5032,19 +5032,6 @@ pub unsafe fn entries(slot: usize, starts: &[u32; 32], fp: u32) {
     hot::join(ops, 0, 1024);
 }
 
-/// With several CPUs: what a module has as constants of the CPU that made it. It fits the others
-/// if this is the same number there.
-#[cfg(feature = "smp")]
-pub unsafe fn signature() -> u32 {
-    let own = [&raw const crate::interp::EXCL as u32, &raw const crate::interp::EXCL_VAL as u32, &raw const CNT as u32, &raw const DBG as u32, &raw const crate::interp::CRC_TABLE as u32];
-    let calls = [inline_helper, find_helper, flags_helper, sha3_helper, sha2_helper, aes_helper, crypto_helper];
-    own.into_iter()
-        .map(|a| a - BASE)
-        .chain(calls.into_iter().map(|f: extern "C" fn(*mut crate::Regs, u32, i32) -> i32| f as *const () as usize as u32))
-        .chain([FUSED, CHAIN as u32, 1])
-        .fold(0x811c_9dc5, |h, v| (h ^ v).wrapping_mul(0x0100_0193))
-}
-
 /// Compiles the page of a slot: the blocks of instructions that ran.
 pub unsafe fn compile(slot: usize) {
     let pm = pages::meta(slot);

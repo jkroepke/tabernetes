@@ -3,12 +3,12 @@
 // Makes the kernel of a machine with several CPUs, which are instances of the same module in one
 // shared memory (host/kernel.mjs):
 //
-//   smp.mjs <vmlinux.wasm with CONFIG_SMP> <out.wasm> <CPU 0 of cpu/build-smp.sh> ...
+//   smp.mjs <vmlinux.wasm with CONFIG_SMP> <cpu.wasm of cpu/anycpu.mjs> <out.wasm>
 //
 // The memory that the modules import is a shared one: wasm-ld makes it that only when every object, the
 // core library too, was built with atomics. The data segments of the kernel go into a custom
-// section "data", because every instance would write them again. The modules of the CPUs go into
-// "cpu0", "cpu1", ...: so a page has one file to serve.
+// section "data", because every instance would write them again. The module of the CPUs goes into
+// "cpus", behind the number of CPUs that the kernel has memory for (u32): so a page has one file to serve.
 import fs from "node:fs";
 
 // the number at b[at], and where it ends
@@ -47,6 +47,7 @@ function memoryImport(b) {
   throw new Error("the module imports no memory");
 }
 
+const CPU_SIZE = 0x01000000; // of cpu/src/layout.rs
 const num = (v) => { const o = []; do { const x = v % 128; v = Math.floor(v / 128); o.push(v ? x | 128 : x); } while (v); return o; };
 const section = (id, ...parts) => { const body = Buffer.concat(parts); return Buffer.concat([Uint8Array.from([id, ...num(body.length)]), body]); };
 const custom = (name, ...parts) => section(0, Uint8Array.from([name.length]), Buffer.from(name), ...parts);
@@ -80,11 +81,17 @@ function segments(b, { body }) {
   return out;
 }
 
-const [from, to, ...cpus] = process.argv.slice(2);
-const kernel = fs.readFileSync(from);
-const out = Buffer.concat([
-  share(kernel, (s) => (s.id === 11 ? custom("data", ...segments(kernel, s)) : s.id === 12 ? Buffer.alloc(0) : undefined)),
-  ...cpus.map((f, i) => { const cpu = share(fs.readFileSync(f)); new WebAssembly.Module(cpu); return custom(`cpu${i}`, cpu); }),
-]);
-new WebAssembly.Module(out);
-fs.writeFileSync(to, out);
+const [from, cpuFile, to] = process.argv.slice(2);
+const kernel = fs.readFileSync(from), cpu = share(fs.readFileSync(cpuFile)), cpus = Buffer.alloc(4);
+const out = share(kernel, (s) => {
+  if (s.id === 12) return Buffer.alloc(0);
+  if (s.id !== 11) return undefined;
+  const data = segments(kernel, s);
+  // the image of the kernel begins behind the memory of its CPUs
+  cpus.writeUInt32LE(Math.floor(data[0].readUInt32LE(0) / CPU_SIZE));
+  return custom("data", ...data);
+});
+const all = Buffer.concat([out, custom("cpus", cpus, cpu)]);
+new WebAssembly.Module(cpu);
+new WebAssembly.Module(all);
+fs.writeFileSync(to, all);

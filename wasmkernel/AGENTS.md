@@ -808,9 +808,10 @@ and the frame below has to come first ("Numbers"). What the kernel does differen
   (`host/kernelworker.mjs`; `smp` of `boot` and `new Machine`). CPU 0 is in the worker of the machine and has
   the devices. A call of another CPU for one waits in a box until CPU 0 has run it (`serve` in
   `host/kernel.mjs`). Arguments that are i64 are a BigInt there.
-- **One file for a node** (`smp.mjs`, `dist/node/vmlinux.wasm`, 7.3 -> 11.5 MB, with gzip 2.6 -> 3.8): the kernel; its
-  data in the custom section `data`, because every instance would write its data segments again; and
-  the emulator of each CPU in `cpu0` to `cpu7`. With one CPU the same file runs with `cpu0`.
+- **One file for a node** (`smp.mjs`, `dist/node/vmlinux.wasm`, 7.8 -> 8.3 MB, with gzip 2.8 -> 2.9): the kernel; its
+  data in the custom section `data`, because every instance would write its data segments again; and the emulator
+  in `cpus`, behind the number of CPUs that the image of the kernel leaves memory for. All CPUs are instances of
+  this one module (`cpu/anycpu.mjs`), also when a machine has only one.
 - **A task that sleeps in the kernel stays on its CPU**: its stack belongs to the engine of that worker
   (JSPI). It can move before its first run and between two slices of user code. It took two fixes
   to live with that: `taskset` moves a task when it returns to user code, and the rescuer of a
@@ -828,8 +829,8 @@ and the frame below has to come first ("Numbers"). What the kernel does differen
   Node.js does not exit (`halt` in `host/kernel.mjs`).
 - **The memory of a node** is all that a Wasm memory can have, 4 GiB; its kernel takes it only when it needs
   it ("RAM on demand"). Its image starts at 128 MiB, behind eight CPUs of 16 MiB: with the same memory
-  it has 112 MiB less than the kernel for one CPU, so `Machine` adds them (`modulesOf` in `api/machine.mjs` counts
-  the CPUs in the file). A node has all 4 GiB already, and loses them.
+  it has 112 MiB less than the kernel for one CPU, so `Machine` adds them (`modulesOf` in `api/machine.mjs`).
+  A node has all 4 GiB already, and loses them.
 - **It has memory cgroups**, which the kernel of a pod has not: the OOM killer ends one process, as on a node.
   A task that is in the root cgroup counts as one of a container that is only a PID namespace, so
   that this kernel can run a pod too: then the container ends.

@@ -45,15 +45,14 @@ const SYNC_WAIT_MS = 3000;
 const utf8 = new TextDecoder();
 const bytesOf = (base64) => Uint8Array.from(atob(base64), (x) => x.charCodeAt(0));
 
-// A kernel for several CPUs has the module of each in its file (../smp.mjs). Its image begins behind
-// the memory of all of them, that of a pod behind one CPU: room is the difference.
+// A kernel for several CPUs has their module in its file, behind the number of CPUs that its image
+// leaves memory for (../smp.mjs). That of a pod leaves it for one: room is the difference.
 async function modulesOf({ kernel: file, cpu }, n, worker) {
   const kernel = file instanceof WebAssembly.Module ? file : await WebAssembly.compile(file);
-  const all = [];
-  for (let b; ([b] = WebAssembly.Module.customSections(kernel, `cpu${all.length}`)) && b;) all.push(b);
-  if (!all.length) return { vmlinux: kernel, cpu };
-  const cpus = await Promise.all(all.slice(0, worker ? n : 1).map((b) => WebAssembly.compile(b)));
-  return { vmlinux: kernel, cpu: cpus[0], smp: { cpus: cpus.slice(1), worker }, room: (all.length - 1) * CPU_SIZE };
+  const [own] = WebAssembly.Module.customSections(kernel, "cpus");
+  if (!own) return { vmlinux: kernel, cpu };
+  const [most] = new Uint32Array(own, 0, 1);
+  return { vmlinux: kernel, cpu: await WebAssembly.compile(new Uint8Array(own, 4)), smp: { cpus: worker ? Math.min(n, most) : 1, worker }, room: (most - 1) * CPU_SIZE };
 }
 
 const now = () => Math.floor(Date.now() / 1000);

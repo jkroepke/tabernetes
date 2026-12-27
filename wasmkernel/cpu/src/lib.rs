@@ -100,10 +100,7 @@ pub unsafe extern "C" fn a64_init() -> u32 {
     pages::init();
     jit::init();
     #[cfg(feature = "smp")]
-    {
-        smp::init();
-        share::init(jit::signature());
-    }
+    smp::init();
     INFO.hwcap = sys::HWCAP;
     INFO.hwcap2 = sys::HWCAP2;
     A64_ABI

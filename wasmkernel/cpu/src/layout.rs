@@ -7,6 +7,7 @@
 pub const CPU_SIZE: u32 = 0x0100_0000;
 #[cfg(not(feature = "smp"))]
 pub const BASE: u32 = 0;
+/// anycpu.mjs makes a variable of it, so never compare it or an address with a constant
 #[cfg(feature = "smp")]
 pub const BASE: u32 = CPU_SIZE * ((env!("A64_CPU").as_bytes()[0] - b'0') as u32);
 /// the last 192 KiB: what a CPU shows the others (smp.rs)
