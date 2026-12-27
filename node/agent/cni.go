@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -26,47 +27,48 @@ const (
 	cniConfigDir = "/etc/cni/net.d"      // network plugins write here
 	cniReadyDir  = "/run/tabernetes/cni" // containerd reads this
 	flannelEnv   = "/run/flannel/subnet.env"
-	// the ConfigMap in the pod of flannel
-	flannelConf = "/var/lib/kubelet/pods/*/volumes/kubernetes.io~configmap/flannel-cfg/net-conf.json"
+	// The plugin of flannel in the node image (node/Dockerfile). The init
+	// container writes the same one to /opt/cni/bin, and a pod that starts at
+	// that moment would find half a program.
+	flannelBinDir = "/usr/local/lib/tabernetes/cni"
 )
 
-// writeFlannelEnv writes subnet.env for a node in a tab before flanneld does.
-// flanneld first looks once per second whether it has the list of the nodes, but
-// what it writes is known by then: the pod CIDR of the node, and the volumes of
-// the flannel pod have the rest. It writes the same file again.
-func writeFlannelEnv(ctx context.Context, podCIDR string) {
-	for ; ctx.Err() == nil; time.Sleep(100 * time.Millisecond) {
-		if _, err := os.Stat(flannelEnv); err == nil {
-			return // flanneld was faster
-		}
-		confs, _ := filepath.Glob(flannelConf)
-		if len(confs) == 0 {
-			continue
-		}
-		env, err := subnetEnv(confs[0], podCIDR, "eth0")
-		if err == nil {
-			err = errors.Join(os.MkdirAll(filepath.Dir(flannelEnv), 0o755), replaceFile(flannelEnv, []byte(env)))
-		}
-		if err != nil {
-			log.Printf("flannel has to write %s: %v", flannelEnv, err)
-		}
-		return
+// flannelFiles is the ConfigMap of flannel, for a node in a tab.
+type flannelFiles struct {
+	CNI string `json:"cni"` // cni-conf.json
+	Net string `json:"net"` // net-conf.json
+}
+
+// write writes what the pod of flannel writes, for the pod CIDR of the node: the
+// configuration of the network plugin and subnet.env. In a VM in a tab, a
+// program takes a while to start. The node would be Ready after two init
+// containers, and flanneld looks only once per second whether it has the list of the
+// nodes. The pod writes the same files again.
+func (f flannelFiles) write(root, podCIDR string) error {
+	env, err := subnetEnv(f.Net, podCIDR, "eth0")
+	if err != nil {
+		return err
 	}
+	for _, file := range []struct{ path, text string }{
+		{flannelEnv, env}, {filepath.Join(cniConfigDir, "10-flannel.conflist"), f.CNI},
+	} {
+		path := filepath.Join(root, file.path)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), replaceFile(path, []byte(file.text))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // subnetEnv is the subnet.env of flanneld with --ip-masq for a node with this pod
 // CIDR. It knows the options of our addon (flannel.yaml), any other one is an error.
 func subnetEnv(conf, podCIDR, iface string) (string, error) {
-	b, err := os.ReadFile(conf)
-	if err != nil {
-		return "", err
-	}
 	var c struct {
 		Network        netip.Prefix
 		EnableNFTables bool
 		Backend        struct{ Type string }
 	}
-	options := json.NewDecoder(bytes.NewReader(b))
+	options := json.NewDecoder(strings.NewReader(conf))
 	options.DisallowUnknownFields()
 	if err := options.Decode(&c); err != nil {
 		return "", err
@@ -89,7 +91,7 @@ func subnetEnv(conf, podCIDR, iface string) (string, error) {
 
 // syncCNI keeps cniReadyDir up to date.
 func syncCNI(ctx context.Context) {
-	wait := 200 * time.Millisecond
+	wait := 50 * time.Millisecond
 	for ctx.Err() == nil {
 		switch n, err := copyCNI(cniConfigDir, cniReadyDir, flannelEnv); {
 		case err != nil:

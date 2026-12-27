@@ -207,10 +207,11 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   built-in of the terminal cannot run a command line with `exec` while it runs
   in the shell of the shared worker (it waits forever), so the agent logs
   "is Ready" and `join --here` waits for that. The images that the node image
-  brings are its last layers, and the node starts before the page has them
+  brings and `crictl` are its last layers, and the node starts before the page has them
   (label `io.tabernetes.late-layers`): keep them last in `node/Dockerfile`. containerd takes
   every layer from the image store of the page (`node/agent/snapshots.go`, 2026-12-27): before, all images
-  were in the memory of the VM.
+  were in the memory of the VM. The agent does ahead what the kubelet and flannel would wait for
+  ("The start of a node" in `wasmkernel/AGENTS.md`, 2026-12-27).
 - **Several CPUs for a real node, and for pods that ask for them** (2026-12-26,
   "Several CPUs" in `wasmkernel/AGENTS.md`): a node has one per core of the
   computer, at most 4, and 4 GiB; a pod has the whole cores of its CPU limit, at

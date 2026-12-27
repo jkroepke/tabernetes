@@ -663,38 +663,48 @@ function answered(id) {
   return c;
 }
 
-// The images that the node image brings (kube-proxy, flannel, CoreDNS) are more
-// than half of it, and the kubelet starts without them. They are its last
+// The images that the node image brings (flannel, kube-proxy, CoreDNS) are more
+// than half of it, and the kubelet starts without them. They are in its last
 // layers, as many as this label says (node/Dockerfile). The VM starts once the
 // other layers are there, and the agent asks this host for the files of the
-// late ones (node/agent/imagemirror.go).
+// late ones (nodeimages.js).
 const LATE_LAYERS = "io.tabernetes.late-layers", NODE_IMAGE = "node-image.tabernetes";
 const lateLayers = (config) => Number(config.Labels?.[LATE_LAYERS]) || 0;
 
-// lateFile returns a file of the late layers, once its layer is there.
-async function lateFile(m, image, path) {
+// withLate calls use with the promises of the late layers.
+async function withLate(m, image, use) {
   try {
-    for (const layer of image.late) {
-      const { data } = await images.store.files((await layer).id);
-      const file = await layerFile(data.getFile ? await data.getFile() : data, path);
-      if (file) return file;
-    }
+    return await use(image.late);
   } catch (e) {
-    // The connection broke, for example: containerd asks again, so get what
-    // is missing then.
+    // The connection broke, for example: the node asks again, so get what is
+    // missing then.
     const again = await images.pull(m.containers[0].image, { later: lateLayers }).catch(() => null);
     if (again) image.late = again.late;
     throw e;
   }
-  return null;
 }
+
+// lateFile returns a file of the late layers, once its layer is there.
+const lateFile = (m, image, path) => withLate(m, image, async (late) => {
+  for (const layer of late) {
+    const { data } = await images.store.files((await layer).id);
+    const file = await layerFile(data.getFile ? await data.getFile() : data, path);
+    if (file) return file;
+  }
+  return null;
+});
 
 // nodeNetwork is the network of a node (vmnode.js): the kube-apiserver is
 // 10.0.0.1:6443, which the page connects, and the other addresses of
 // 10.0.0.0/24 are the nodes in this and other tabs. Their IP packets go from
 // worker to worker, as on a switch.
 function nodeNetwork(machine, m, image) {
-  const net = machine.network, layers = nodeImages({ images, machine, open: openLayers, file: (path) => lateFile(m, image, path) });
+  const net = machine.network;
+  const layers = nodeImages({
+    images, machine, open: openLayers,
+    file: (path) => lateFile(m, image, path),
+    late: () => withLate(m, image, async (late) => ({ layers: await Promise.all(late) })),
+  });
   // Services and pods are for kube-proxy and flanneld. A pod may start before
   // their rules are there, and must not take us for the cluster DNS or for the
   // web server that it asks. A pod in a tab is one that no node reaches.

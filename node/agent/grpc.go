@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,9 +15,9 @@ import (
 )
 
 // The part of gRPC and Protocol Buffers that the API for snapshotters needs
-// (snapshots.go): calls with one message in each direction, and fields that are
-// strings, messages or integers. The gRPC module would add 2 MB to the
-// download of the node image, a third of the agent.
+// (snapshots.go), and a pull (vm.go): calls with one message in each direction,
+// and fields that are strings, messages or integers. The gRPC module would add
+// 2 MB to the download of the node image, a third of the agent.
 
 // pbMessage has the fields of a message in their order.
 type pbMessage []pbField
@@ -127,6 +129,67 @@ func grpcErrorf(code int, format string, args ...any) error {
 	return &grpcError{code, fmt.Sprintf(format, args...)}
 }
 
+// grpcFrame puts in front of a message what gRPC has there: a byte for its
+// compression, which nobody turned on, and its length.
+func grpcFrame(msg []byte) []byte {
+	return append(binary.BigEndian.AppendUint32([]byte{0}, uint32(len(msg))), msg...)
+}
+
+func parseGRPC(b []byte) (pbMessage, error) {
+	if len(b) < 5 || b[0] != 0 || int(binary.BigEndian.Uint32(b[1:])) != len(b)-5 {
+		return nil, errProtobuf
+	}
+	return parsePB(b[5:])
+}
+
+// grpcClient calls the services behind a socket.
+func grpcClient(socket string) *http.Client {
+	var p http.Protocols
+	p.SetUnencryptedHTTP2(true)
+	return &http.Client{Transport: &http.Transport{
+		Protocols: &p,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", socket)
+		},
+	}}
+}
+
+// grpcCall makes a call, for example /runtime.v1.ImageService/PullImage. An error
+// of the server is a grpcError.
+func grpcCall(ctx context.Context, client *http.Client, method string, msg []byte) (pbMessage, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost"+method, bytes.NewReader(grpcFrame(msg)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/grpc")
+	req.Header.Set("Te", "trailers")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	end := resp.Trailer
+	if end.Get("Grpc-Status") == "" {
+		end = resp.Header // an answer without a message has no trailers
+	}
+	code, err := strconv.Atoi(end.Get("Grpc-Status"))
+	if err != nil {
+		return nil, fmt.Errorf("no gRPC: %s", resp.Status)
+	}
+	if code != 0 {
+		text := end.Get("Grpc-Message")
+		if t, err := url.PathUnescape(text); err == nil {
+			text = t
+		}
+		return nil, &grpcError{code, text}
+	}
+	return parseGRPC(b)
+}
+
 // grpcHandler answers the calls of a service. The server needs HTTP/2 without
 // TLS (http.Protocols).
 func grpcHandler(service string, call func(ctx context.Context, method string, req pbMessage) ([]byte, error)) http.Handler {
@@ -139,15 +202,11 @@ func grpcHandler(service string, call func(ctx context.Context, method string, r
 			if !ok {
 				return nil, grpcErrorf(grpcUnimplemented, "unknown service %s", r.URL.Path)
 			}
-			// a message has a byte for its compression, which nobody turned on, and its length in front
 			b, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 			if err != nil {
 				return nil, err
 			}
-			if len(b) < 5 || b[0] != 0 || int(binary.BigEndian.Uint32(b[1:])) != len(b)-5 {
-				return nil, errProtobuf
-			}
-			req, err := parsePB(b[5:])
+			req, err := parseGRPC(b)
 			if err != nil {
 				return nil, err
 			}
@@ -161,7 +220,7 @@ func grpcHandler(service string, call func(ctx context.Context, method string, r
 			}
 			h.Set("Grpc-Message", url.PathEscape(err.Error()))
 		} else {
-			_, _ = w.Write(append(binary.BigEndian.AppendUint32([]byte{0}, uint32(len(out))), out...))
+			_, _ = w.Write(grpcFrame(out))
 		}
 		h.Set("Grpc-Status", strconv.Itoa(status))
 	})

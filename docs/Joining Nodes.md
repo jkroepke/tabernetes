@@ -58,9 +58,10 @@ WebAssembly, as for the [pods of a tab](Pods), with cgroups, overlayfs,
 VXLAN and netfilter in addition), and the programs run on an emulated CPU.
 
 It is there to look at how a real node works, and it is much slower than the
-kubelet of a tab: the node is Ready 4 to 15 seconds after the image is there,
-and CoreDNS a few seconds later. It takes about 1.5 GB of memory, up to 4 GB.
-`unjoin <node>` or closing the tab ends it.
+kubelet of a tab: the node is Ready 1 to 5 seconds after `join --here`, plus the
+download of the first 47 MB of its image, and CoreDNS a few seconds later. It
+takes about 1.5 GB of memory, up to 4 GB. `unjoin <node>` or closing the tab
+ends it.
 
 The node has as many CPU cores as your computer, at most four, or with
 `join --here --cpus 8` at most eight: each one more takes about 70 MB of memory
@@ -72,8 +73,11 @@ Mac nor run Windows: some of them lack instructions that several cores need, and
 the browser does not tell.
 
 The node starts before all of its image is there: kube-proxy, flannel and
-CoreDNS are the last layers of the node image and more than half of it. They
-download while the kubelet starts.
+CoreDNS are the last layers of the node image and two thirds of it. They
+download while the kubelet starts. The agent does some of the work of the
+kubelet and of flannel ahead: it gets the client certificate, and it writes the
+network configuration of the node. Otherwise the node would wait for that most
+of the time.
 
 ```mermaid
 flowchart LR
@@ -128,7 +132,7 @@ Some commands to look around there:
 | Command | Shows |
 | --- | --- |
 | `ps` | all processes of the node |
-| `crictl ps`, `crictl images` | the containers and images of containerd |
+| `crictl ps`, `crictl images` | the containers and images of containerd (`crictl` comes with the end of the node image, a few seconds after the node is Ready) |
 | `tail /var/log/kubelet.log` | the log of the kubelet; `containerd.log` is beside it |
 | `ip -br addr` | `eth0`, `flannel.1` (VXLAN), the bridge `cni0` and a veth per pod |
 | `cat /run/flannel/subnet.env` | the pod network that flannel has for this node |

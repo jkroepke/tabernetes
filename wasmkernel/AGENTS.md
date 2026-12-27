@@ -1095,50 +1095,68 @@ present image is Ready after 1.6 s, `nginx:alpine` with its pull after ~10 s. Me
 1188 -> 2633 MiB, an idle node with CoreDNS costs ~190 ms of CPU per second (a tab pod: ~0).
 Ping between two nodes through VXLAN 2.3-2.5 ms, 8 MiB over HTTP in 0.39 s.
 
-**The node starts before its image is complete.** A node is Ready once flannel runs, and the
-images that the node image brings are 87 of its 161 MB. Their blobs are the last three layers
-(flannel, kube-proxy, CoreDNS; the label `io.tabernetes.late-layers` has the number), the VM
-starts when the others are there, and the image mirror of the agent asks the page for a blob
-that is not on its disk yet (`http://node-image.tabernetes`, `lateFile` in `vmworker.js`). The
-agent pulls the images of flannel as soon as containerd runs: the kubelet asks for the second one
-only when the first container is done. flannel then starts before kube-proxy, so the page
-answers for the Service kubernetes (`10.96.0.1:443`) until the rules are there: without that,
-flannel ended and waited for its restart. Headless Chromium, 5 MB/s, fresh profile, two alternating rounds,
-v2.0.0 -> this: node Ready 60.5 / 62.9 -> 41.5 / 41.9 s after the command, CoreDNS Ready 89 / 95
--> 83 / 80 s, CPU unchanged. A second `join --here` in the same tab, image present: 22 s.
-Shipping these images unpacked in the layer, so that containerd need not gunzip them, made the
-node Ready ~2 s sooner and CoreDNS ~10 s later, for ~190 MB more on tabfs. Not kept.
+**The start of a node** (2026-12-25 to 2026-12-27). Most of the time until a node is Ready, nothing ran: one
+program waited for another one, for a timer or for the download. Now:
 
-**The first pods wait for flannel** (2026-12-26, `node/agent/cni.go`). containerd read the CNI file that the
-node image brings before flannel had a subnet: the node was Ready, and its first pods failed and
-tried again after 10 to 15 s. The agent now gives containerd the file once `/run/flannel/subnet.env` is there. So
-Ready comes later than it did, and CoreDNS sooner: 12.6 -> 16.1 s and 30.0 -> 21.5 s (cloud machine, 4 CPUs,
-one run each).
+1. The VM starts before the image is complete. What the kubelet does not need for its start is in the last layers, 94
+   of 141 MB: the images of kube-proxy, CoreDNS and flannel, and `crictl`. The label `io.tabernetes.late-layers` says
+   how many these are. The image mirror of the agent asks the page for a blob that is not on its disk yet
+   (`http://node-image.tabernetes`, `lateFile` in `vmworker.js`), and once all are there, the agent mounts them for
+   `crictl` (`linkLate` in `node/agent/vm.go`).
+2. containerd and the kubelet start at once. The kubelet needs containerd, but not in the half second before it reads
+   its configuration. So that file is a pipe, and the agent writes to it when the socket of containerd is there
+   (`holdFile`). It pulls `pause` and the images of flannel then: the kubelet asks for the second one of flannel only
+   when the first container has ended.
+3. The agent gets the client certificate of the kubelet meanwhile (`node/agent/bootstrap.go`). The kubelet asks for its
+   node before it has one, tries again after 0.8 to 1.6 s, and looks only once per second whether it has its node
+   (`WaitForAPIServerSyncPeriod`) before it asks for its pods. So all pods came a second later in most starts.
+4. The node registers and gets its pod CIDR, and the agent writes what the pod of flannel would write: the
+   configuration of the network plugin and `subnet.env` (`node/agent/cni.go`, from the ConfigMap of flannel in the token
+   of the join). The node is Ready. The agent of k3s writes these files too. Before, a node waited for two init
+   containers and for flanneld, which looks once per second whether it has the list of the nodes.
+5. One second after its start, the kubelet asks for its pods. That is what is left, and the start of the programs.
 
-**The waits of a start** (2026-12-27). In 3 of the 7.7 s until a node is Ready on an M4, nothing ran. Gone since:
+What is easy to break:
 
-- The kubelet looked once per second whether a container has ended, and flannel has two init containers. With
-  the feature gate `EventedPLEG` (alpha), containerd tells it. In Kubernetes 1.38 such an event only makes the
-  kubelet look at this pod at once, and it still looks at all of them every second. Check again at a new
-  containerd: when it sets `Timestamp` in its answer to `PodSandboxStatus` (2.4.2 does not), `GetPodStatus` of the
-  kubelet leaves `ActiveContainerStatuses` empty, and init containers would start again.
-- flanneld looks once per second whether it has the list of the nodes, and writes `subnet.env` behind that. The
-  agent writes the same file as soon as the node has a pod CIDR (`writeFlannelEnv` in `node/agent/cni.go`), for
-  the configuration of our addon only.
-- The agent asked once per second whether the node is Ready, and has a watch now.
+- containerd gets the file of flannel only when `subnet.env` is there. With one but not the other (2026-12-26) the node
+  was Ready, and its first pods failed and tried again after 10 to 15 s.
+- The init container of flannel writes the plugin to `/opt/cni/bin`, and a pod that starts at this moment fails the
+  same way ("text file busy"). So the node image has the plugin once more, in a directory of its own.
+- The kubelet looked once per second whether a container has ended. With the feature gate `EventedPLEG` (alpha),
+  containerd tells it. In Kubernetes 1.38 such an event only makes the kubelet look at this pod at once, and it still
+  looks at all of them every second. Check again at a new containerd: when it sets `Timestamp` in its answer to
+  `PodSandboxStatus` (2.4.2 does not), `GetPodStatus` of the kubelet leaves `ActiveContainerStatuses` empty, and init
+  containers would start again.
+- Pods start before kube-proxy and flanneld have their rules, which also give the packets of pods the address of the
+  node. Until then the page answers for the Service kubernetes (`10.96.0.1:443`), and to the address that asked
+  (`tcpip.mjs`): the first connection of CoreDNS got no answer once and waited 30 s, on an M4 in 8 of 8 rounds. What a pod
+  sends to the cluster DNS, another Service or a pod is refused (`nodeNetwork` in `vmworker.js`), or the page would
+  answer it as the internet. To see this on every machine, let flanneld start later (`sleep 9` in front of it).
 
-So a pod now starts before flanneld has its rules, which give the packets of pods the address of the node. The page
-answered all packets to the node itself, so the first connection of CoreDNS (to the API server) got no answer and
-waited for its timeout of 30 s: on an M4, CoreDNS was Ready after 38 s, in 8 of 8 rounds. Now an answer goes to the
-address that asked (`tcpip.mjs`), and what a pod sends to the cluster DNS, a Service or a pod before kube-proxy and
-flanneld have their rules is refused (`nodeNetwork` in `vmworker.js`), or the page would answer it as the internet.
-To see it on every machine, let flanneld start later: with `sleep 9` in front of it, CoreDNS was Ready 35.4 s after
-the node, and now 5.1 s.
+What is left on an M4, in seconds since the start of the agent: containerd listens at 0.24 (0.1 of it for the question
+which features the runtime has, `runc features`, no option against it), the node is registered at 0.58 and Ready at 0.64.
+The kubelet asks for its pods at 1.39 (step 5) and starts them at 1.72, because it looks every 0.3 s whether the volumes
+of a pod are there (upstream constants). nginx runs at 2.6 and CoreDNS at 2.9. Not kept or not tried:
 
-What is left is one of the kubelet: it starts without a certificate, so its first request for its node fails, and it
-looks once per second (`WaitForAPIServerSyncPeriod`) whether it has the node, before it asks for its pods.
-M4, headless Chrome 159, 8 rounds in turns, medians, before -> after (CPU of all processes): node Ready 7.7 -> 4.1 s
-(13.2 -> 10.4 s), CoreDNS Ready 8.6 -> 5.9 s (13.6 -> 12.9 s). The first nginx pod behind that is the same, 1.1 s.
+- The image of the node in parts, as for pods (`parts` of a mirror): a start reads 45 of the 52 MB of its programs, so there
+  is little to leave out. 50 Mbit/s and 30 ms, cloud machine, 2 rounds, medians, node Ready and CoreDNS Ready: whole
+  19.6 and 28.6 s, whole with gzip, which parts need, 22.4 and 31.6 s, in parts 21.6 and 31.9 s, in parts with the learned
+  list of the first ones 19.1 and 28.5 s.
+- A proxy for the socket of containerd, so that the kubelet can start before it: every call of the kubelet would cost more.
+
+M4, headless Chrome 159, a node with 4 CPUs, medians, wall time / CPU time of all processes of the browser. "No polls" has
+the event of containerd, the `subnet.env` of the agent, and its watch instead of a poll:
+
+| | before (8 rounds) | no polls (6) | all of it (6) |
+| --- | --- | --- | --- |
+| node Ready | 7.7 / 13.2 s | 3.9 / 9.9 s | 1.3 / 4.8 s |
+| nginx that starts right then answers | | 5.2 / 14.0 s | 3.3 / 12.0 s |
+| CoreDNS Ready | 8.6 / 13.6 s | 6.0 / 14.5 s | 4.0 / 13.0 s |
+| second visit, node Ready | | 3.1 / 6.7 s | 1.0 / 3.1 s |
+| second visit, nginx answers | | 4.2 / 9.7 s | 2.9 / 8.4 s |
+| 50 Mbit/s and 30 ms (4 rounds), node Ready | | 21.3 / 13.8 s | 9.1 / 5.7 s |
+| nginx answers | | 38.3 / 24.2 s | 26.7 / 17.2 s |
+| CoreDNS Ready | | 40.9 / 25.8 s | 28.0 / 18.7 s |
 
 **An idle node** (2026-12-27) with 4 CPUs takes ~200 ms of CPU per second on an M4: its programs look for changes all
 the time. On a cloud machine, in ms of guest time per second: kubelet 61, containerd 31, the agent 18, flanneld and

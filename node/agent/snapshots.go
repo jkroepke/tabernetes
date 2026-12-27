@@ -116,6 +116,10 @@ type layerSource interface {
 	number(ctx context.Context, layers []string) (string, error)
 }
 
+func mountTabfs(number, dir string) error {
+	return syscall.Mount("tabfs", dir, "tabfs", syscall.MS_RDONLY, "index="+number)
+}
+
 func newSnapshots(root string, layers layerSource) (*snapshots, error) {
 	// what a former containerd left, nobody knows anymore
 	if err := os.RemoveAll(root); err != nil {
@@ -123,9 +127,7 @@ func newSnapshots(root string, layers layerSource) (*snapshots, error) {
 	}
 	return &snapshots{
 		root: root, layers: layers, names: map[string]*snapshot{},
-		mount: func(number, dir string) error {
-			return syscall.Mount("tabfs", dir, "tabfs", syscall.MS_RDONLY, "index="+number)
-		},
+		mount: mountTabfs,
 		// a container that still runs has a mount of its own
 		unmount: func(dir string) error { return syscall.Unmount(dir, syscall.MNT_DETACH) },
 		chown:   os.Lchown,

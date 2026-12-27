@@ -18,6 +18,7 @@ function node() {
   const ask = nodeImages({
     images, machine, open: async ({ layers }) => ({ layers: layers.map(({ id }) => `open ${id}`) }),
     file: async (path) => { if (path === "blobs/broken") throw new Error("no connection"); return own.get(path) ?? null; },
+    late: async () => ({ layers: [{ id: "late1" }, { id: "late2" }] }),
   });
   const get = async (path, options) => { const r = await ask(new URL(`http://node-image.tabernetes${path}`), options); return [r.status, await r.text()]; };
   return { log, machine, registry, get };
@@ -45,7 +46,7 @@ test("containerd gets the error of a pull, and the next request tries again", as
 });
 
 test("the layers of the node image are files of it, or in the request", async () => {
-  const { log, get } = node();
+  const { log, machine, get } = node();
   assert.deepEqual(await get("/layers/a?file=blobs%2Fa"), [200, ""]);
   assert.deepEqual(await get("/layers/b", { body: new TextEncoder().encode("small b") }), [200, ""]);
   assert.deepEqual(log, ["file a late a", "file b small b"]);
@@ -55,4 +56,6 @@ test("the layers of the node image are files of it, or in the request", async ()
   assert.deepEqual(await get("/blobs/a"), [200, "late a"]);
   assert.deepEqual(await get("/blobs/c"), [404, ""]);
   assert.deepEqual(await get("/blobs/broken"), [502, "no connection\n"]);
+  assert.deepEqual(await get("/mounts/late"), [200, "0"]);
+  assert.deepEqual(machine.mounts, [["open late1", "open late2"]]);
 });

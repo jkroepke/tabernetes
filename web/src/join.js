@@ -423,6 +423,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     const token = await encodeToken({
       v: 1, kind: "vm", n: info.name, ip: info.ip, t: info.token, ca: info.ca,
       m: Object.keys(mirrorsOf(registry)), // for the containerd of the node
+      f: info.flannel,
     });
     node = nodeVM({
       vm, image, registry, info, token, cpus, log, pulled,
@@ -467,7 +468,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
         term.writeln(`${info.name} is Ready after ${Math.round((Date.now() - t0) / 1000)} s. ${B("kubectl get nodes")} shows it.`);
         break;
       }
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, 50));
     }
     quiet = true;
   };

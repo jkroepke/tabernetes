@@ -56,6 +56,8 @@ type offerToken struct {
 	// Mirrors are the registries that the page has a mirror for (docker.io,
 	// ghcr.io), for a node of the kind "vm": it has no other way to a registry.
 	Mirrors []string `json:"m,omitempty"`
+	// Flannel has the configuration of flannel, for a node of the kind "vm".
+	Flannel flannelFiles `json:"f,omitzero"`
 }
 
 // paired: the node stays when its tabs are gone and waits for new offers.
@@ -760,29 +762,18 @@ func writeFile(path, content string, mode os.FileMode) error {
 	return os.WriteFile(path, []byte(content), mode)
 }
 
+const containerdSocket = "/run/containerd/containerd.sock"
+
 func runNode(ctx context.Context, tok offerToken) error {
 	prepareUnprivileged()
 	if err := setupCgroups(); err != nil {
 		log.Printf("cgroups: %v", err)
 	}
 	files := map[string]string{
-		"/etc/kubernetes/pki/ca.crt": tok.CA,
-		"/etc/kubernetes/bootstrap-kubelet.conf": fmt.Sprintf(`apiVersion: v1
-kind: Config
-clusters:
-- name: tabernetes
-  cluster:
-    server: https://%s:6443
-    certificate-authority: /etc/kubernetes/pki/ca.crt
-contexts:
-- name: tabernetes
-  context: {cluster: tabernetes, user: kubelet-bootstrap}
-current-context: tabernetes
-users:
-- name: kubelet-bootstrap
-  user: {token: %s}
-`, apiserverIP, tok.Token),
-		"/var/lib/kubelet/config.yaml": `apiVersion: kubelet.config.k8s.io/v1beta1
+		"/etc/kubernetes/pki/ca.crt":             tok.CA,
+		"/etc/kubernetes/bootstrap-kubelet.conf": kubeletKubeconfig("token: " + tok.Token),
+	}
+	kubeletConfig := `apiVersion: kubelet.config.k8s.io/v1beta1
 kind: KubeletConfiguration
 authentication:
   anonymous: {enabled: false}
@@ -792,7 +783,7 @@ authorization: {mode: Webhook}
 cgroupDriver: cgroupfs
 clusterDNS: [10.96.0.10]
 clusterDomain: cluster.local
-containerRuntimeEndpoint: unix:///run/containerd/containerd.sock
+containerRuntimeEndpoint: unix://` + containerdSocket + `
 failSwapOn: false
 rotateCertificates: true
 resolvConf: /etc/resolv.conf
@@ -806,16 +797,14 @@ imageGCHighThresholdPercent: 100
 serializeImagePulls: false
 localStorageCapacityIsolation: false
 failCgroupV1: false
-`,
-	}
+`
 	switch {
 	case inUserNS:
-		files["/var/lib/kubelet/config.yaml"] += "featureGates:\n  KubeletInUserNamespace: true\n"
+		kubeletConfig += "featureGates:\n  KubeletInUserNamespace: true\n"
 	case tok.Kind == "vm":
 		// containerd tells the kubelet when a container ends. Else the kubelet
-		// only looks once per second, and the init containers of flannel wait
-		// for that twice.
-		files["/var/lib/kubelet/config.yaml"] += "featureGates:\n  EventedPLEG: true\n"
+		// only looks once per second, and flannel has two init containers.
+		kubeletConfig += "featureGates:\n  EventedPLEG: true\n"
 	}
 	for p, c := range files {
 		if err := writeFile(p, c, 0o600); err != nil {
@@ -870,6 +859,11 @@ failCgroupV1: false
 	}
 	containerdConfig += "[plugins.'io.containerd.cri.v1.runtime'.cni]\n" +
 		"  conf_dir = '" + cniReadyDir + "'\n" // see cni.go
+	if tok.Kind == "vm" {
+		// and one program less to start for each pod: containerd can set up lo
+		containerdConfig += "  bin_dirs = ['" + flannelBinDir + "', '/opt/cni/bin']\n" +
+			"  use_internal_loopback = true\n"
+	}
 	runtime := ""
 	if tok.Kind == "vm" {
 		// containerd asks each container for its CPU time every second, for a
@@ -902,23 +896,53 @@ failCgroupV1: false
 			return err
 		}
 	}
+	// The kubelet ends when it does not find containerd, but it is a large
+	// program: on the CPU of a VM it takes a second until it reads its
+	// configuration. So both start at once, and the configuration comes when
+	// containerd is there.
+	const configFile = kubeletDir + "/config.yaml"
+	startKubelet, err := holdFile(configFile, kubeletConfig)
+	if err != nil {
+		return err
+	}
+	bootstrapped := func() {}
+	if tok.Kind == "vm" {
+		bootstrapped = bootstrapAhead(ctx, tok)
+	}
 	go syncCNI(ctx)
 	go supervise(ctx, "containerd", "containerd", "--config=/etc/tabernetes/containerd.toml")
-	if err := waitForSocket(ctx, "/run/containerd/containerd.sock", 30*time.Second); err != nil {
-		return fmt.Errorf("containerd did not start, see /var/log/containerd.log: %w", err)
-	}
-	if tok.Kind == "vm" {
-		go pullFlannel(ctx)
-	}
 	go supervise(ctx, "kubelet", "kubelet",
 		"--bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf",
-		"--kubeconfig=/var/lib/kubelet/kubeconfig",
-		"--config=/var/lib/kubelet/config.yaml",
+		"--kubeconfig="+kubeletDir+"/kubeconfig",
+		"--config="+configFile,
 		"--hostname-override="+tok.Name,
 		"--node-ip="+tok.IP,
 		"--v=1",
 	)
-	return nil
+	if err := waitForSocket(ctx, containerdSocket, 30*time.Second); err != nil {
+		return fmt.Errorf("containerd did not start, see /var/log/containerd.log: %w", err)
+	}
+	if tok.Kind == "vm" {
+		pullAhead(ctx)
+	}
+	bootstrapped()
+	return startKubelet()
+}
+
+// holdFile makes a pipe of a file: who reads it waits until release writes the
+// content. After that it is a file like any other.
+func holdFile(path, content string) (release func() error, err error) {
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.RemoveAll(path), syscall.Mkfifo(path, 0o600)); err != nil {
+		return nil, err
+	}
+	pipe, err := os.OpenFile(path, os.O_RDWR, 0) // only for writing, it would wait for a reader
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		_, err := pipe.WriteString(content)
+		return errors.Join(replaceFile(path, []byte(content)), err, pipe.Close())
+	}, nil
 }
 
 func waitForSocket(ctx context.Context, path string, timeout time.Duration) error {
@@ -935,7 +959,7 @@ func waitForSocket(ctx context.Context, path string, timeout time.Duration) erro
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
 }

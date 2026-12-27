@@ -8,6 +8,7 @@
 //   POST /layers/<digest>                        the same for a layer that is the body of the request
 //   GET  /mounts/<digest>,<digest>,...           the number of a mount of these layers, the lowest one first:
 //                                                mount -t tabfs -o index=<number>
+//   GET  /mounts/late                            the same for the late layers of the node image, once they are there
 //   GET  /<path>                                 a file of the late layers of the node image
 
 /**
@@ -16,9 +17,10 @@
  * @param {import("../../wasmkernel/api/machine.mjs").Machine} o.machine
  * @param {(image: object) => Promise<{layers: object[]}>} o.open opens the layers of an image for the machine
  * @param {(path: string) => Promise<Blob | null>} o.file a file of the late layers of the node image
+ * @param {() => Promise<{layers: object[]}>} o.late these layers, once all of them are there
  * @returns {(url: URL, options: {body?: Uint8Array}) => Promise<Response>}
  */
-export function nodeImages({ images, machine, open, file }) {
+export function nodeImages({ images, machine, open, file, late }) {
   const layers = new Map(); // digest -> what the machine reads
   const pulls = new Map(); // image or digest -> promise
   // A pull that failed is tried again at the next request.
@@ -55,7 +57,7 @@ export function nodeImages({ images, machine, open, file }) {
         return new Response("");
       }
       if (what === "mounts") {
-        const wanted = rest.split(",").map((digest) => layers.get(digest));
+        const wanted = rest === "late" ? (await open(await late())).layers : rest.split(",").map((digest) => layers.get(digest));
         if (!wanted.every(Boolean)) throw new Error("a layer is not there");
         return new Response(String(machine.share({ layers: wanted })));
       }

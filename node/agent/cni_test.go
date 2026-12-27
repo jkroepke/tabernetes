@@ -21,11 +21,7 @@ func TestSubnetEnv(t *testing.T) {
 		{"an option more", strings.Replace(conf, `"vxlan"`, `"vxlan", "MTU": 1400`, 1), "10.244.3.0/24", ""},
 		{"no pod CIDR", conf, "", ""},
 	} {
-		path := filepath.Join(t.TempDir(), "net-conf.json")
-		if err := os.WriteFile(path, []byte(c.conf), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if env, err := subnetEnv(path, c.cidr, "lo"); env != c.want || (err == nil) != (c.want != "") {
+		if env, err := subnetEnv(c.conf, c.cidr, "lo"); env != c.want || (err == nil) != (c.want != "") {
 			t.Errorf("%s: %q, %v", c.name, env, err)
 		}
 	}

@@ -3,15 +3,14 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,22 +28,25 @@ import (
 // node image, and answers with their files (lateFile in web/src/vmworker.js).
 const lateImages = "http://node-image.tabernetes"
 
-// pullFlannel pulls the images of flannel before the kubelet asks for them: a
-// node is Ready once flannel runs, and the kubelet pulls the second image
-// only when the container of the first one is done.
-func pullFlannel(ctx context.Context) {
+// pullAhead pulls images before the kubelet asks for them: pause, which every
+// pod needs, and the ones of flannel. The kubelet pulls the image of a container
+// only when the one before it has ended, and flannel has two init containers.
+func pullAhead(ctx context.Context) {
 	m, err := loadImageMirror(imageLayoutDir)
 	if err != nil {
 		return // startImageMirror has logged it
 	}
+	client := grpcClient(containerdSocket)
 	for ref := range m.tags {
-		if strings.Contains(ref, "/flannel") {
-			go func() {
-				if out, err := exec.CommandContext(ctx, "crictl", "pull", ref).CombinedOutput(); err != nil {
-					log.Printf("pull %s: %v: %s", ref, err, out) // the kubelet tries again
-				}
-			}()
+		if !strings.Contains(ref, "/flannel") && !strings.Contains(ref, "/pause:") {
+			continue
 		}
+		go func() {
+			req := appendPB(nil, 1, appendPB(nil, 1, []byte(ref))) // the image of an ImageSpec
+			if _, err := grpcCall(ctx, client, "/runtime.v1.ImageService/PullImage", req); err != nil {
+				log.Printf("pull %s: %v", ref, err) // the kubelet tries again
+			}
+		}()
 	}
 }
 
@@ -58,19 +60,55 @@ func runVM(ctx context.Context, tok offerToken) error {
 	if err := runNode(ctx, tok); err != nil {
 		return err
 	}
-	go reportReady(ctx, tok)
+	go func() {
+		reportReady(ctx, tok)
+		linkLate(ctx, &pageLayers{url: lateImages}, mountTabfs, "/")
+	}()
 	return nil
 }
 
+// linkLate puts crictl in its place. It is for the user of the node only, so it
+// is in the last of the late layers, and the files of the root cannot change
+// anymore: the late layers are a mount of their own.
+func linkLate(ctx context.Context, page layerSource, mount func(number, dir string) error, root string) {
+	const crictl, dir = "usr/local/bin/crictl", "/run/tabernetes/image"
+	for ; ctx.Err() == nil; time.Sleep(10 * time.Second) {
+		number, err := page.number(ctx, []string{"late"})
+		if err == nil {
+			err = os.MkdirAll(filepath.Join(root, dir), 0o755)
+		}
+		if err == nil {
+			err = mount(number, filepath.Join(root, dir))
+		}
+		if err == nil {
+			err = os.Symlink(filepath.Join(dir, crictl), filepath.Join(root, crictl))
+		}
+		if err == nil || errors.Is(err, fs.ErrExist) {
+			return
+		}
+		log.Printf("crictl: %v", err)
+	}
+}
+
 // reportReady logs that the node is Ready: join --here waits for that line
-// (web/src/vmnode.js). It asks with the client certificate of the kubelet.
+// (web/src/vmnode.js). It asks with the client certificate of the kubelet, and
+// writes the files of flannel once the node has a pod CIDR.
 func reportReady(ctx context.Context, tok offerToken) {
 	var flannel sync.Once
-	hasCIDR := func(cidr string) { flannel.Do(func() { go writeFlannelEnv(ctx, cidr) }) }
+	hasCIDR := func(cidr string) {
+		flannel.Do(func() {
+			if tok.Flannel.CNI == "" {
+				return // the cluster has another network plugin
+			}
+			if err := tok.Flannel.write("/", cidr); err != nil {
+				log.Printf("the node waits for the pod of flannel: %v", err)
+			}
+		})
+	}
 	for ctx.Err() == nil {
 		if client, err := kubeletClient(tok); err == nil { // else the kubelet has no certificate yet
 			query := url.Values{"watch": {"true"}, "fieldSelector": {"metadata.name=" + tok.Name}}
-			if err := waitReady(ctx, client, "https://10.0.0.1:6443/api/v1/nodes?"+query.Encode(), hasCIDR); err == nil {
+			if err := waitReady(ctx, client, "https://"+apiserverIP+":6443/api/v1/nodes?"+query.Encode(), hasCIDR); err == nil {
 				log.Printf("%s is Ready", tok.Name)
 				return
 			}
@@ -80,56 +118,40 @@ func reportReady(ctx context.Context, tok offerToken) {
 }
 
 func kubeletClient(tok offerToken) (*http.Client, error) {
-	const pem = "/var/lib/kubelet/pki/kubelet-client-current.pem"
+	const pem = kubeletDir + "/pki/kubelet-client-current.pem"
 	cert, err := tls.LoadX509KeyPair(pem, pem)
 	if err != nil {
 		return nil, err
 	}
-	cas := x509.NewCertPool()
-	cas.AppendCertsFromPEM([]byte(tok.CA))
-	return &http.Client{Transport: &http.Transport{
-		DisableKeepAlives:     true,
-		ResponseHeaderTimeout: 5 * time.Second,
-		TLSClientConfig:       &tls.Config{Certificates: []tls.Certificate{cert}, RootCAs: cas},
-	}}, nil
+	return apiClient(tok, []tls.Certificate{cert}, ""), nil
 }
 
 // waitReady returns nil once an event of the watch has a node that is Ready. It
 // tells the pod CIDR of each event before that.
 func waitReady(ctx context.Context, client *http.Client, watch string, hasCIDR func(string)) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, watch, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return errors.New(resp.Status)
-	}
-	for events := json.NewDecoder(resp.Body); ; {
-		var event struct {
-			Object struct {
-				Spec   struct{ PodCIDR string }
-				Status struct {
-					Conditions []struct{ Type, Status string }
+	return apiRequest(ctx, client, http.MethodGet, watch, nil, func(events *json.Decoder) error {
+		for {
+			var event struct {
+				Object struct {
+					Spec   struct{ PodCIDR string }
+					Status struct {
+						Conditions []struct{ Type, Status string }
+					}
+				}
+			}
+			if err := events.Decode(&event); err != nil {
+				return err
+			}
+			if cidr := event.Object.Spec.PodCIDR; cidr != "" {
+				hasCIDR(cidr)
+			}
+			for _, c := range event.Object.Status.Conditions {
+				if c.Type == "Ready" && c.Status == "True" {
+					return nil
 				}
 			}
 		}
-		if err := events.Decode(&event); err != nil {
-			return err
-		}
-		if cidr := event.Object.Spec.PodCIDR; cidr != "" {
-			hasCIDR(cidr)
-		}
-		for _, c := range event.Object.Status.Conditions {
-			if c.Type == "Ready" && c.Status == "True" {
-				return nil
-			}
-		}
-	}
+	})
 }
 
 func vmMounts() error {

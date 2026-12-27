@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -182,41 +180,17 @@ func TestSnapshotsOverGRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	h2 := &http.Protocols{}
-	h2.SetUnencryptedHTTP2(true)
-	client := &http.Client{Transport: &http.Transport{Protocols: h2, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}}
+	client := grpcClient(socket)
 	call := func(method string, req []byte) (pbMessage, string) {
 		t.Helper()
-		body := append(binary.BigEndian.AppendUint32([]byte{0}, uint32(len(req))), req...)
-		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://x/containerd.services.snapshots.v1.Snapshots/"+method, strings.NewReader(string(body)))
+		m, err := grpcCall(t.Context(), client, "/containerd.services.snapshots.v1.Snapshots/"+method, req)
+		if e, ok := errors.AsType[*grpcError](err); ok {
+			return nil, fmt.Sprintf("%d %s", e.code, e.msg)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.Header.Set("Content-Type", "application/grpc")
-		resp, err := client.Do(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		b, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		message, err := url.PathUnescape(resp.Trailer.Get("Grpc-Message"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		status := resp.Trailer.Get("Grpc-Status") + " " + message
-		if len(b) == 0 {
-			return pbMessage{}, status
-		}
-		m, err := parsePB(b[5:])
-		if err != nil || int(binary.BigEndian.Uint32(b[1:])) != len(b)-5 {
-			t.Fatal(b, err)
-		}
-		return m, status
+		return m, "0 "
 	}
 	text := func(kv ...string) []byte {
 		b := appendPB(nil, 1, []byte(snapshotter))

@@ -73,3 +73,25 @@ func TestWriteMirrors(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkLate(t *testing.T) {
+	root, page := t.TempDir(), &testPage{}
+	if err := os.MkdirAll(filepath.Join(root, "usr/local/bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the second time it is there
+		linkLate(t.Context(), page, func(number, dir string) error {
+			if number != "7" || dir != filepath.Join(root, "run/tabernetes/image") {
+				t.Errorf("mount %s at %s", number, dir)
+			}
+			_, err := os.Stat(dir)
+			return err
+		}, root)
+	}
+	if to, err := os.Readlink(filepath.Join(root, "usr/local/bin/crictl")); err != nil || to != "/run/tabernetes/image/usr/local/bin/crictl" {
+		t.Error(to, err)
+	}
+	if len(page.mounts) != 2 || page.mounts[0] != "late" {
+		t.Error(page.mounts)
+	}
+}
