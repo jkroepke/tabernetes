@@ -277,7 +277,7 @@ export class TarIndex {
 // write(chunk, at) and returns its index and size. The compressed layer is
 // never in memory as a whole: for the 230 MB layer of python that halved the
 // peak memory of the pull (~1 GB before).
-async function unpack(stream, mediaType, write, zstdDecoder) {
+async function unpack(stream, mediaType, write, unzstd) {
   const idx = new TarIndex();
   let at = 0;
   const put = (chunk) => {
@@ -290,21 +290,17 @@ async function unpack(stream, mediaType, write, zstdDecoder) {
   first ??= new Uint8Array(0);
   const zstd = mediaType?.includes("zstd") || (first[0] === 0x28 && first[1] === 0xb5 && first[2] === 0x2f && first[3] === 0xfd);
   const gzip = !zstd && (mediaType?.includes("gzip") || (first[0] === 0x1f && first[1] === 0x8b));
-  if (zstd) {
-    // fzstd needs to know which chunk is the last one, so each chunk waits
-    // for the next.
-    if (!zstdDecoder) throw new Error("the layer is compressed with zstd, and the store has no decoder for it (the option zstd)");
-    const d = new zstdDecoder((chunk) => put(chunk));
-    let prev = first;
+  async function* chunks() {
+    if (first.length) yield first;
     while (!done) {
-      const { done: end, value } = await r.read();
-      done = end;
-      if (value) {
-        d.push(prev, false);
-        prev = value;
-      }
+      const next = await r.read();
+      done = next.done;
+      if (next.value) yield next.value;
     }
-    d.push(prev, true);
+  }
+  if (zstd) {
+    if (!unzstd) throw new Error("the layer is compressed with zstd, and the store has no decoder for it (the option zstd)");
+    await unzstd(chunks(), put);
   } else if (gzip) {
     const rest = new ReadableStream({
       start(c) { if (first.length) c.enqueue(first); if (done) c.close(); },
@@ -322,12 +318,7 @@ async function unpack(stream, mediaType, write, zstdDecoder) {
       put(value);
     }
   } else {
-    if (first.length) put(first);
-    while (!done) {
-      const { done: end, value } = await r.read();
-      done = end;
-      if (value) put(value);
-    }
+    for await (const chunk of chunks()) put(chunk);
   }
   return { entries: idx.entries, size: at };
 }
@@ -383,8 +374,9 @@ function write(handle, bytes, at) {
  * The image store: in OPFS if the browser has it, else in memory.
  * @param {object} [o]
  * @param {string} [o.directory] in OPFS; also the prefix of the Web Locks
- * @param {Function} [o.zstd] a streaming decoder with the interface of Decompress of fzstd, for
- *   layers that are compressed with zstd (no browser has one)
+ * @param {(chunks: AsyncIterable<Uint8Array>, write: (chunk: Uint8Array) => void) => Promise<void>} [o.zstd]
+ *   unpacks a layer that is compressed with zstd, which no browser can. It may use the memory of a
+ *   chunk again after write()
  */
 export async function openStore({ directory = "webtux", zstd } = {}) {
   try {

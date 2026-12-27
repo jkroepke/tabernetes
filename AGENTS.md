@@ -346,8 +346,7 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   COOP/COEP, only `max-age=600`, and its CDN gzips the `.zst` again (so
   `Content-Length` is useless for progress; the page gets the exact size from
   the shortcode). Hence the binary is shipped as 32 MiB zstd frames and
-  decoded in workers with zstddec (zstd in Wasm, 2.5x faster than fzstd,
-  which `layers.mjs` still uses for streamed layers); Chromium's
+  decoded in workers with zstddec (zstd in Wasm, 2.5x faster than fzstd); Chromium's
   `DecompressionStream` has no zstd. ghcr.io answers the CORS preflight with 405, so OCI artifacts are no
   option for the binary either.
 - The blog's CSP adds `'wasm-unsafe-eval'` only on pages with the shortcode.

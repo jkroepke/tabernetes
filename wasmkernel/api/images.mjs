@@ -506,7 +506,7 @@ export class Images {
  * @param {string} [options.directory] of the layers in OPFS (default "webtux")
  * @param {string} [options.cache] of the configs in the Cache Storage
  * @param {number} [options.parallel] layers that download at once (default 3)
- * @param {Function} [options.zstd] decoder for layers with zstd (layers.mjs)
+ * @param {Function} [options.zstd] unpacks layers with zstd (openStore of layers.mjs)
  * @param {() => object | null} [options.spawnUnpacker] makes a worker (or a port with
  *   onmessage, onerror, postMessage and terminate) that calls unpackLayerFor for each message. Without
  *   it, the layers unpack in this thread one after the other: the browser unpacks gzip on the

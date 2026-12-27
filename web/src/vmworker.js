@@ -13,13 +13,13 @@
 // mirror is a pull-through cache of Docker Hub that does. The unpacked
 // layers stay in the browser: a second pull finds the image "already present
 // on machine", in every tab and after a reload.
-import { Decompress } from "fzstd";
 import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
 import { mirrorFor, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
 import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
 import { nodeImages } from "./nodeimages.js";
 import { openVolume } from "./volumes.js";
+import { unpackStream } from "./zstd.js";
 import { HOST, PORT, UDP } from "../../wasmkernel/host/flows.mjs";
 import { run as runCPU } from "../../wasmkernel/host/kernelworker.mjs";
 import { SPARE } from "../../wasmkernel/host/tcpip.mjs";
@@ -44,7 +44,7 @@ const DEFAULT_MEMORY = 2 ** 30;
 // ---- images ----
 
 let registry; // the mirrors, from the start message
-const storage = { directory: "tabernetes", zstd: Decompress };
+const storage = { directory: "tabernetes", zstd: unpackStream };
 const images = openImages({
   ...storage,
   cache: "tabernetes-images-arm64", // the configs of the images, small JSON blobs
