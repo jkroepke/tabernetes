@@ -114,13 +114,14 @@ check("a tab that closes, and the next visit", async (open) => {
 
 check("a link that breaks", async (open) => {
   const tab = await open();
-  let broken = 0;
-  await tab.context.route(/\/(blobs|index)\/sha256/, (route) => (route.request().headers().range && Math.random() < 0.3 ? (broken++, route.abort()) : route.continue()));
+  // every fifth one, not a random one: a part needs two, and waits longer each time that one of them breaks
+  let asked = 0, broken = 0;
+  await tab.context.route(/\/(blobs|index)\/sha256/, (route) => (route.request().headers().range && ++asked % 5 === 0 ? (broken++, route.abort()) : route.continue()));
   await tab.sh("kubectl run web --image=nginx");
   await http(tab, "web", 60000);
   await whole(tab, 90000);
   assert(broken, "no request was broken");
-  return `${broken} requests`;
+  return `${broken} of ${asked} requests`;
 });
 
 check("the service learns what a start reads first", async (open) => {
