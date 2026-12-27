@@ -203,7 +203,7 @@ export function guestNode({ key, relay }, { stun, vm, show }) {
   const again = (why, final = false) => {
     if (left || state === "failed") return;
     stop();
-    if (!name && (final || ++tries > 3)) { tell("failed", why); return; }
+    if (!name && (final || ++tries > 1)) { tell("failed", why); return; }
     if (name && tries >= 5) { tell("away", why); return; }
     tell(name ? "lost" : "connecting", why);
     timer = setTimeout(connect, name ? 1000 * 2 ** tries++ : 1000);
@@ -235,13 +235,17 @@ export function guestNode({ key, relay }, { stun, vm, show }) {
       });
       link.send({ t: "hello", version: VERSION, kernel: vm.version, unsupported, cpus: navigator.hardwareConcurrency || 1, memory: navigator.deviceMemory, handheld, browser: browserOf() });
     };
+    let slow = 0;
     try {
       await own.setLocalDescription(await own.createOffer());
       await gatheringComplete(own, 3000);
-      const sdp = await exchange({ name: "The cluster", relay, topic: await topicOf(key), key }, own.localDescription.sdp, 15000);
+      if (!name) slow = setTimeout(() => { if (pc === own) tell("connecting", "no answer yet, the link may be used already"); }, 4000);
+      const sdp = await exchange({ name: "The cluster", relay, topic: await topicOf(key), key }, own.localDescription.sdp, 10000);
       if (pc === own) await own.setRemoteDescription({ type: "answer", sdp });
     } catch (e) {
       if (pc === own) again(e.message, e.refused);
+    } finally {
+      clearTimeout(slow);
     }
   }
 
@@ -291,11 +295,11 @@ export function guestPage(element, link, { stun, vm }) {
     if (state === "failed" || state === "left") sessionStorage.removeItem(SEEN);
     title.textContent = { connecting: "Connecting...", joined: `This browser is the node ${name}`, lost: "Connection lost, trying again...", away: "The cluster is gone", failed: "This browser is not in the cluster", left: "This browser left the cluster" }[state];
     text.textContent = {
-      connecting: error ? `Trying again: ${error}.` : "This browser and the cluster find each other.",
+      connecting: error ? `Still trying: ${error}.` : "This browser and the cluster find each other.",
       joined: pods.length ? "Its pods run in this page:" : `It has no pods yet. Keep this page open${handheld ? " and the screen on" : ""}.`,
       lost: `${name} is out of the cluster until this page reaches it again.`,
       away: `${name} was a node of its cluster. Is its page still open?`,
-      failed: `${error.replace(/\.$/, "")}. A link works for one browser, while the page of the cluster is open. Make a new one there.`,
+      failed: `${error.replace(/\.$/, "")}. The link may be used already: it works for one browser, while the page of the cluster is open. Make a new one there.`,
       left: "You can close this page.",
     }[state];
     list.replaceChildren(...pods.map((p) => el("li", `${p.name} (${p.images.join(", ")})`)));
