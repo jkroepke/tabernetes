@@ -282,8 +282,10 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     const attempt = async () => {
       if (paired.get(p.name) !== s || cluster?.ended) return;
       let ok = false;
-      s.error = "";
-      try { ok = await dial(p); } catch (e) {
+      try {
+        ok = await dial(p);
+        s.error = "";
+      } catch (e) {
         s.error = e.message;
         console.debug(`tabernetes: ${p.name}:`, e.message);
       }

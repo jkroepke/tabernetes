@@ -62,7 +62,9 @@ export async function exchange(p, sdp, timeout = 20000) {
       es.onerror = () => reject(new Error(`cannot reach the relay ${relay}`));
     });
     await Promise.race([opened, answer]); // answer: only its timeout
-    const r = await fetch(`${relay}/${p.topic}`, { method: "POST", body: await seal(p.key, { sdp, reply, t: Date.now() }) });
+    // ntfy.sh limits an address, and its 403 has no CORS headers: a plain "Failed to fetch"
+    const r = await fetch(`${relay}/${p.topic}`, { method: "POST", body: await seal(p.key, { sdp, reply, t: Date.now() }) })
+      .catch(() => { throw new Error(`the relay ${relay} refused the message`); });
     if (!r.ok) throw new Error(`relay ${relay}: ${r.status} ${r.statusText}`);
     return await answer;
   } finally {
