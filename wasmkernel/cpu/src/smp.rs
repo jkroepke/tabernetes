@@ -16,6 +16,8 @@ pub const MAX_CPUS: u32 = 8;
 pub const ME: u32 = BASE / CPU_SIZE;
 /// instructions between two looks at the queue
 pub const SLICE: i32 = 16384;
+/// looks at what another CPU changes before the first nap: longer than its SLICE takes
+const SPINS: u32 = 10000;
 const MAGIC: u32 = 0x61363463;
 const QLEN: u32 = 64;
 
@@ -115,8 +117,14 @@ pub const CODE: u32 = 4;
 const NOTHING: u32 = 5;
 
 pub unsafe fn acquire(lock: &AtomicU32) {
+    let mut turns = 0;
     while lock.swap(1, SeqCst) != 0 {
-        while lock.load(SeqCst) != 0 {}
+        while lock.load(SeqCst) != 0 {
+            turns += 1;
+            if turns > SPINS {
+                crate::nap(lock.as_ptr(), 1);
+            }
+        }
     }
 }
 /// what the CPU shows, once it is there
@@ -220,11 +228,21 @@ pub unsafe fn broadcast(kind: u32, a: u32, b: u64, d: u64) {
             continue;
         }
         let q = &c.queues[(kind == CODE) as usize];
-        while c.running.load(SeqCst) != 0 && head.wrapping_sub(q.tail.load(SeqCst)) as i32 > 0 {
+        let mut turns = 0;
+        while c.running.load(SeqCst) != 0 {
+            let tail = q.tail.load(SeqCst);
+            if head.wrapping_sub(tail) as i32 <= 0 {
+                break;
+            }
             // the other one may wait for this CPU
             serve();
-            me().spins.fetch_add(1, SeqCst);
+            turns += 1;
+            if turns > SPINS {
+                // or its thread for the core of this one
+                crate::nap(q.tail.as_ptr(), tail);
+            }
         }
+        me().spins.fetch_add(turns, SeqCst);
     }
 }
 

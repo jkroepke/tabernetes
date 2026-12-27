@@ -5,7 +5,7 @@
 // Runs in Node.js 24+ and in a worker of a browser; no Node.js API in here.
 
 import { jitHost } from "./jit.mjs";
-import { changed, say } from "./kernelworker.mjs";
+import { changed, naps, say } from "./kernelworker.mjs";
 
 const PAGE = 65536;
 const MIN_RAM = 128 * 2 ** 20;
@@ -114,6 +114,7 @@ export async function boot(o) {
           stats.modules = jit.modules; stats.moduleBytes = jit.bytes;
           return ok;
         },
+        nap: naps(new Int32Array(memory.buffer)),
         log: (ptr, len) => o.write(u8.slice(ptr, ptr + len), 2),
       },
     });

@@ -43,6 +43,9 @@ export function changed(box, at, value) {
   return Atomics.load(box, at);
 }
 
+/** a CPU that waits for another one gives its core back for a moment, unless the word at changed */
+export const naps = (i32) => (at, value) => { Atomics.wait(i32, at >> 2, value | 0, 0.05); };
+
 /**
  * Runs CPU d.cpu; it returns when the CPU waits for its start.
  * @param {object} d the message of kernel.mjs
@@ -54,7 +57,7 @@ export async function run(d, post) {
   let skew = 0;
   const now = () => performance.now() + skew;
   const jit = jitHost(memory);
-  const cpu = (await WebAssembly.instantiate(d.cpuModule, { env: { memory }, cpu: { now, jit: jit.jit } })).exports;
+  const cpu = (await WebAssembly.instantiate(d.cpuModule, { env: { memory }, cpu: { now, jit: jit.jit, nap: naps(i32) } })).exports;
   jit.table = cpu.__indirect_function_table;
   cpu.a64_tables(d.tables);
   cpu.a64_shared(d.shared);

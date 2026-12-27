@@ -1913,6 +1913,8 @@ module: a pod does not pay for it.
   code. A CPU looks at its queues before it runs user code and every 16384 instructions, and while it waits.
   There is a queue for translations and one for code: a CPU without user code does not empty them, and when
   one runs over, everything that it is about goes.
+- **A wait that lasts naps** (the import `nap` of the host, after 10000 looks): the CPU that this one waits for is
+  a thread of the browser, and it may need the core of this one.
 - **One module for all CPUs** (`src/share.rs`). The CPU that compiles a page leaves the bytes in a ring of 32 MiB,
   and another one makes an instance of them once it ran 4096 instructions of the page. V8 finds the compiled
   code again by the bytes. **So a module must have the same bytes on every CPU.** What is in the memory

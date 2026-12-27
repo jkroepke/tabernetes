@@ -928,9 +928,14 @@ A cloud machine with 4 cores (x86), one run each unless it says more: good insid
 | containerd and 8 pods | | 13.8 | 10.4 | 10.1 |
 
 - A program that keeps one core busy gains nothing.
-- **More CPUs than free cores cost a lot**: six of the network tests at once on 4 cores took 9-11 s with one CPU
-  each, 20-23 s with 2 and 21-28 s with 4. Who waits for a lock or for another CPU spins, and the one
-  that it waits for does not run.
+- **More CPUs than free cores cost a lot**: who waits for a lock or for another CPU keeps its core busy, and the one
+  that it waits for may need that core. Since 2026-12-27 a wait that lasts gives the core back for 50 us at a time, in
+  the kernel (`smp_cond_load_relaxed` in `asm/barrier.h` of the fork) and in the emulator (`nap`). 600 pipelines of a
+  shell, wall time / CPU time, before -> after: one machine with 4 CPUs 0.84 / 2.5 -> 0.83 / 2.4 s, two at once 2.6 / 9.7
+  -> 1.4 / 5.0 s, four at once 10.3 / 40.9 -> 3.4 / 13.2 s. The M4 with its 10 cores has some to spare: four pods with 4
+  CPUs, 1200 pipelines in each at once, 485 / 4107 -> 480 / 4015 ms, everything else the same (Chrome, 6 rounds, medians).
+  A test-and-set lock in place of the ticket lock of the kernel, as other guests of a hypervisor have it, brought
+  nothing on top of that.
 - 30 pods of a node on 4 CPUs made 1808 JIT modules when each CPU compiled its own, and 404 since they share
   them (48 -> 37 s of CPU; one CPU: 30 s).
 - A request to flush the translations of another CPU takes ~40 us, to wake its worker ~25 us.
