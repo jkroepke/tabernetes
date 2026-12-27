@@ -961,6 +961,13 @@ CPU decodes its code and makes its modules there again. containerd and 8 pods on
 | a page fault takes the lock of its mapping only | 10.2 -> 9.6 s |
 | `rcupdate.rcu_expedited=1` | 9.98 -> 9.79 s, noise, not kept |
 
+**For the scheduler, each CPU is a socket of its own** with no cache that it shares, so a task that wakes up looks for an
+idle CPU only in two places: its last CPU and the one that wakes it. A kernel with all CPUs in one socket behind one cache
+(`SCHED_MC`, `asm/topology.h`), where it looks at all of them, was measured and dropped (M4, headless Chrome 159, 6 rounds
+in turns, medians, 2026-12-27): Python, Node.js, Java and PostgreSQL in pods with 4 CPUs 0.4 to 1.3 % sooner, which is
+noise. On a node: Ready 1083 -> 1214 ms and the first nginx 3046 -> 3157 ms, both later in all rounds, CoreDNS 3929 ->
+3677 ms, sooner in all rounds, 6 nginx pods at once 1347 -> 1372 ms. An idle node costs the same.
+
 **Not done.** One CPU less than cores, for the shared worker and the compiler of the engine.
 
 ### The prototype (2026-12-25)
