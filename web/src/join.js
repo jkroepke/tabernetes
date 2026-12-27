@@ -10,6 +10,7 @@ import { serveTab } from "./bridge.js";
 import { inviteGuest } from "./guest.js";
 import { nodePeer } from "./links.js";
 import { qrLines, qrSVG } from "./qr.js";
+import { progressLine } from "./progress.js";
 import { MAX_CPUS, nodeVM } from "./vmnode.js";
 import { unsupported } from "./vm.js";
 
@@ -438,7 +439,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
   };
 
   // here starts a node in this tab. log(text) gets the output of its agent.
-  const here = async (log, { cpus, verbose, pulled } = {}) => {
+  const here = async (log, { cpus, verbose, progress, pulled } = {}) => {
     if (unsupported) throw new Error(unsupported);
     if (cpus !== undefined && !(Number.isInteger(cpus) && cpus >= 1 && cpus <= MAX_CPUS)) throw new TypeError(`a node in the tab has 1 to ${MAX_CPUS} CPUs`);
     if (!vm?.kernelURL) throw new Error("this page has no kernel for a node in the browser");
@@ -455,7 +456,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     if (cluster) cluster.nodeNetwork(info.name, port2);
     else globalThis.tabernetes.nodeNetwork(info.name, nodePeer(port2));
     node = nodeVM({
-      vm, image, registry, info, token, cpus, verbose, uplink, log, pulled,
+      vm, image, registry, info, token, cpus, verbose, uplink, log, progress, pulled,
       onChannel: (ch) => (cluster ? cluster.bridge(ch) : globalThis.tabernetes.attachChannel(ch)),
     });
     if (cluster) cluster.dataChannels.set(info.name, open);
@@ -478,13 +479,19 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
   // joinHere is join --here: it shows the log of the agent until the
   // node runs, or Ctrl-C.
   const joinHere = async ({ cpus, verbose }, { term, active }) => {
-    let quiet = false;
+    let quiet = false, bar = false; // bar: the last row is the one of the download
     const show = (text) => { if (!quiet) term.write(text.replace(/\r?\n/g, "\r\n")); };
     const { info, node } = await here(show, {
       cpus,
       verbose,
+      progress({ loaded, total }) {
+        if (quiet) return;
+        bar = true;
+        term.write(progressLine(term.cols, ["downloading the node image", "downloading"], loaded, total));
+      },
       pulled(m) {
-        if (!quiet) term.writeln(pulledText(m));
+        if (!quiet) term.writeln(`\r\x1b[K${pulledText(m)}`);
+        bar = false;
       },
     });
     term.writeln(`${info.name} starts in this tab: a Linux VM with containerd and the real kubelet.`);
@@ -493,6 +500,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     while (active()) {
       if (!alive(node)) {
         quiet = true;
+        if (bar) term.writeln("");
         term.writeln(`${info.name} ended: ${node.error || "it was removed"}`);
         return 1;
       }
@@ -503,6 +511,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
       await new Promise((r) => setTimeout(r, 50));
     }
     quiet = true;
+    if (bar) term.writeln("");
   };
 
   // guest prepares the link for one browser elsewhere, with its QR code. on gets every change
@@ -652,7 +661,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     },
     // what the nodes in this tab use (usage.js)
     usage: async () => (await Promise.all(nodes.filter((n) => n.here).map((n) => n.pc.usage()))).flat(),
-    async join({ here: inTab = false, cpus, verbose, log = () => {}, keep: keepIt = false, relay: via = relay, docker, publish, advertise, remote: aGuest = false, page, onChange } = {}, nodeReady) {
+    async join({ here: inTab = false, cpus, verbose, log = () => {}, onProgress, keep: keepIt = false, relay: via = relay, docker, publish, advertise, remote: aGuest = false, page, onChange } = {}, nodeReady) {
       if (aGuest) {
         if (inTab || keepIt || docker || publish || advertise !== undefined) throw new TypeError("join: remote is another browser, it goes with page, relay and onChange only (for a docker node on another machine: publish)");
         let joined;
@@ -670,7 +679,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
       }
       if (inTab) {
         if (keepIt || docker || publish || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without docker, keep, publish and advertise");
-        const { info, node } = await here(log, { cpus, verbose, pulled: (m) => log(`${pulledText(m)}\n`) });
+        const { info, node } = await here(log, { cpus, verbose, progress: onProgress, pulled: (m) => log(`${pulledText(m)}\n`) });
         const ready = (async () => {
           while (!node.ready) {
             if (!alive(node)) throw new Error(`${info.name} ended: ${node.error || "it was removed"}`);

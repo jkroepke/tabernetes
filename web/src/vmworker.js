@@ -74,13 +74,13 @@ class MountError extends Error {
 // the registry, as the kubelet does.
 // fetching() is called when something of the image is missing. anyPlatform is
 // for a volume: its files are only data.
-async function pullImage(image, policy, fetching, { later, anyPlatform } = {}) {
+async function pullImage(image, policy, fetching, { later, anyPlatform, onProgress } = {}) {
   if (policy !== "Always") {
     const img = await images.get(image, { anyPlatform });
     if (img) return img;
     if (policy === "Never") throw new NeverPullError(`Container image "${image}" is not present with pull policy of Never`);
   }
-  return images.pull(image, { onDownload: fetching, later, anyPlatform, parts: true });
+  return images.pull(image, { onDownload: fetching, onProgress, later, anyPlatform, parts: true });
 }
 
 // Helpers are workers with this script again: the ones that unpack layers
@@ -158,7 +158,7 @@ const spawnCompiler = () => helper("compile");
 // bootVM boots the kernel of the pod (~30 ms), without the files of the pod.
 async function bootVM(m, memory) {
   return new Machine({
-    modules: await modulesOf(m), memory, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu"), spawnCompiler,
+    modules: await modulesOf(m), memory, reserve: m.reserve, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu"), spawnCompiler,
     release: RELEASE,
     onFail: (message) => { flushConsole(); post({ type: "error", message }); },
   }).boot();
@@ -289,8 +289,9 @@ function pullEarly({ image, pullPolicy }) {
   early.set(image, p);
 }
 
-// pull pulls the image of a container or of a volume, and tells Go about it.
-async function pull(c, later) {
+// pull pulls the image of a container or of a volume, and tells Go about it. onProgress: of
+// pullImage, which an early pull does not have.
+async function pull(c, later, onProgress) {
   const i = c.index ?? 0, t0 = Date.now(), p = early.get(c.image);
   const fetching = () => post({ type: "pulling", i });
   try {
@@ -301,7 +302,7 @@ async function pull(c, later) {
       p.onDownload = fetching;
       img = await p.image.catch(() => null); // else once more, for its error
     }
-    img ??= await pullImage(c.image, c.pullPolicy, fetching, { later, anyPlatform: c.anyPlatform });
+    img ??= await pullImage(c.image, c.pullPolicy, fetching, { later, anyPlatform: c.anyPlatform, onProgress });
     post({ type: "pulled", i, present: img.present, size: img.size, imageID: img.digest, stopSignal: img.config.StopSignal, user: img.config.User, ms: Math.max(p?.ms || 0, Date.now() - t0) });
     return img;
   } catch (e) {
@@ -374,7 +375,8 @@ async function start(m) {
   booted.catch(() => {});
   const { containers, several } = m, imageVolumes = m.imageVolumes || [];
   const late = m.node ? lateLayers : undefined;
-  const pulls = containers.map((c) => pull(c, late)), volumePulls = imageVolumes.map((v) => pull({ ...v, anyPlatform: true }));
+  const onProgress = m.node ? (loaded, total) => post({ type: "progress", loaded, total }) : undefined;
+  const pulls = containers.map((c) => pull(c, late, onProgress)), volumePulls = imageVolumes.map((v) => pull({ ...v, anyPlatform: true }));
   for (const c of m.early || []) pullEarly(c);
   void Promise.allSettled([...pulls, ...volumePulls]).then((all) => { if (all.some((r) => r.value && !r.value.present)) void makeRoom(); });
   const roots = containers.map(async (c, i) => {

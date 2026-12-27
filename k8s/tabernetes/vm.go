@@ -229,8 +229,8 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 	cfg, pending := tp.localConfig()
 	var containers, start, early []any
 	tp.mu.Lock()
-	tp.vmMemory = vmMemory(tp.spec)
-	tp.vmReserve = vmReserve(tp.vmMemory)
+	tp.vmMemory = vmMemory(tp.spec, tp.n.defaultMemory())
+	tp.vmReserve = max(tp.vmMemory, tp.n.defaultMemory())
 	for _, c := range tp.ctrs {
 		if c.kind == ctrEphemeral {
 			// kubectl debug containers do not come back with a new sandbox
@@ -286,6 +286,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		"serviceIPs":   otherIPsJS(),
 		"clusterDNS":   clusterDNSIP,
 		"memory":       tp.vmMemory,
+		"reserve":      tp.vmReserve,
 		"cpus":         podCPUs(tp.spec),
 		"containers":   containers,
 		"several":      tp.several(),

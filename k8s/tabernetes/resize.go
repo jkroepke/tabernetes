@@ -76,31 +76,40 @@ func podLimit(spec *corev1.PodSpec, r corev1.ResourceName, value func(*resource.
 const (
 	mib = 1 << 20
 	// a pod without a limit has this memory, and every VM reserves as much
-	// (DEFAULT_MEMORY of vmworker.js, and of wasmkernel/api/machine.mjs). The
-	// kernel takes it only when the pod needs it.
+	// (DEFAULT_MEMORY of vmworker.js, for a VM ahead of its pod, and of
+	// wasmkernel/api/machine.mjs). The kernel takes it only when the pod needs it.
 	vmDefaultMemory = 1024 * mib
-	vmMinMemory     = 64 * mib   // less, and the VM does not start
-	vmMaxMemory     = 3584 * mib // a wasm memory ends at 4096 MiB
+	// the same on a phone or tablet: Safari on an iPhone 11 lets a page reserve
+	// 4 GiB in all, which would be gone with handheldPods pods
+	vmHandheldMemory = 512 * mib
+	vmMinMemory      = 64 * mib   // less, and the VM does not start
+	vmMaxMemory      = 3584 * mib // a wasm memory ends at 4096 MiB
 	// of the kernel and of the emulator, which do not count against the
 	// limits of a pod on a real node either
 	vmOverhead = 24 * mib
 )
 
-// vmMemory is the memory that a VM gets.
-func vmMemory(spec *corev1.PodSpec) int64 {
+// defaultMemory is vmDefaultMemory for a pod of this node.
+func (n *tabNode) defaultMemory() int64 {
+	if n.handheld() {
+		return vmHandheldMemory
+	}
+	return vmDefaultMemory
+}
+
+// vmMemory is the memory that a VM gets, unlimited the one without a limit
+// (defaultMemory).
+func vmMemory(spec *corev1.PodSpec, unlimited int64) int64 {
 	m := vmSize(spec)
 	if m == 0 {
-		return vmDefaultMemory
+		return unlimited
 	}
 	m = (m+mib-1)/mib*mib + vmOverhead
 	if withoutMemoryLimit(spec) {
-		m = max(m, vmDefaultMemory)
+		m = max(m, unlimited)
 	}
 	return min(max(m, vmMinMemory), vmMaxMemory)
 }
-
-// vmReserve is up to where a VM that starts with memory m can go.
-func vmReserve(m int64) int64 { return max(m, vmDefaultMemory) }
 
 // withoutMemoryLimit tells whether a container of the pod may use all memory
 // that is free.
@@ -120,10 +129,10 @@ func withoutMemoryLimit(spec *corev1.PodSpec) bool {
 
 // memoryVolumeSize is the size of an emptyDir in memory: its limit, but not
 // more than the pod may use (calculateEmptyDirMemorySize of the kubelet).
-func memoryVolumeSize(spec *corev1.PodSpec, limit *resource.Quantity) int64 {
+func memoryVolumeSize(spec *corev1.PodSpec, limit *resource.Quantity, unlimited int64) int64 {
 	size := vmSize(spec)
 	if withoutMemoryLimit(spec) {
-		size = vmMemory(spec)
+		size = vmMemory(spec, unlimited)
 	}
 	if limit != nil && limit.Sign() > 0 {
 		size = min(size, limit.Value())
@@ -274,7 +283,7 @@ func (n *tabNode) refusesResize(tp *tabPod, spec *corev1.PodSpec) (reason, why, 
 			return corev1.PodReasonDeferred, e.why, e.Error()
 		}
 	}
-	if tp.vmReserve == 0 || vmMemory(spec) <= tp.vmReserve {
+	if tp.vmReserve == 0 || vmMemory(spec, tp.n.defaultMemory()) <= tp.vmReserve {
 		return "", "", ""
 	}
 	most := resource.NewQuantity(tp.vmReserve, resource.BinarySI)
@@ -303,7 +312,7 @@ func (n *tabNode) refusesResize(tp *tabPod, spec *corev1.PodSpec) (reason, why, 
 
 // needsVM tells whether the memory limit of the pod takes a new VM. tp.mu is
 // held.
-func (tp *tabPod) needsVM() bool { return vmMemory(tp.spec) > tp.vmReserve }
+func (tp *tabPod) needsVM() bool { return vmMemory(tp.spec, tp.n.defaultMemory()) > tp.vmReserve }
 
 // idle tells whether no container runs or starts, so that a new VM can take
 // over: one whose image still comes just starts there. tp.mu is held.
@@ -318,7 +327,7 @@ func (tp *tabPod) idle() bool {
 // a new VM.
 func (tp *tabPod) actuate(v *vmPod) bool {
 	tp.mu.Lock()
-	vm, memory := tp.needsVM(), vmMemory(tp.spec)
+	vm, memory := tp.needsVM(), vmMemory(tp.spec, tp.n.defaultMemory())
 	if !vm && memory != tp.vmMemory {
 		tp.mu.Unlock()
 		if v.h.Type() == js.TypeObject {
@@ -362,7 +371,7 @@ func (tp *tabPod) memorySet(v *vmPod, n int64, msg string) bool {
 		return tp.actuate(v)
 	}
 	r := tp.resizing.progress
-	if r == nil || n != vmMemory(tp.spec) {
+	if r == nil || n != vmMemory(tp.spec, tp.n.defaultMemory()) {
 		tp.mu.Unlock()
 		return false
 	}
@@ -381,7 +390,7 @@ func (tp *tabPod) memorySet(v *vmPod, n int64, msg string) bool {
 func (tp *tabPod) resized() {
 	tp.mu.Lock()
 	r := &tp.resizing
-	done := r.progress != nil && tp.vmMemory == vmMemory(tp.spec) && !slices.ContainsFunc(tp.ctrs, func(c *tabCtr) bool {
+	done := r.progress != nil && tp.vmMemory == vmMemory(tp.spec, tp.n.defaultMemory()) && !slices.ContainsFunc(tp.ctrs, func(c *tabCtr) bool {
 		return c.kind != ctrEphemeral && (c.renew || c.pending || c.up && !apiequality.Semantic.DeepEqual(c.actual, c.spec.Resources))
 	})
 	var msg string

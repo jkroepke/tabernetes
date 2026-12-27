@@ -197,7 +197,7 @@ the repository, or are names of files in `web/src`.
   `spawn`, so the guest reaches no shell and no API. It runs only the files of its own
   page (`ownFiles`), and drops volumes of its own browser. The full node (`join --here`) needs 1.5
   to 4 GB, more than iOS gives a page (about 1.5 GB), so it was no option. Phones and
-  tablets (`handheld`) get no spare VM, 1 GiB and four pods, for their memory; a computer is like a tab. A spare buffer that a pod hands back to another one
+  tablets (`handheld`) get no spare VM, 1 GiB and four pods, for their memory, and a pod reserves 512 MiB instead of 1 GiB: Safari on an iPhone 11 (4 GB of RAM) refuses the fifth Wasm memory of 1 GiB, also when nothing is written to them (Joe, 2026-12-27); a computer is like a tab. A spare buffer that a pod hands back to another one
   (`link` in `vmworker.js`) does not cross the wire. 20 MB from a pod of the guest to a pod
   of the tab: 21 to 25 MB/s (two headless Chromium on one machine). Both sides must have the same version
   of Tabernetes. The relay counts messages (ntfy.sh: per address and day), so a guest
