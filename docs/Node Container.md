@@ -30,7 +30,7 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
 [NetworkPolicies](Pod%20Network#networkpolicies) need the modules `nft_queue` and
 `nfnetlink_queue`, which most distributions have and which the kernel loads by
-itself. Docker Desktop has them built in. Without them the node works, but no
+itself. The kernel of Docker Desktop contains them. Without them the node works, but no
 policy holds between its pods, and
 `kubectl logs -n kube-system ds/kube-network-policies` repeats an error of
 netlink.
