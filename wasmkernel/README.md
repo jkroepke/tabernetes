@@ -1,7 +1,7 @@
 # wasmkernel: Linux compiled to WebAssembly as the kernel of a pod
 
 The runtime of the pods on a tab node (since 2026-12-25). The kernel is a WebAssembly module
-(`arch/wasm`, Linux 7.4, branch `tabernetes/7.4-wasm` of
+(`arch/wasm`, Linux 7.3, branch `tabernetes/7.3-wasm` of
 [`jkroepke/linux`](https://github.com/jkroepke/linux)), and an emulator is only the CPU of
 user mode: `a64-cpu.wasm` (`cpu/`) runs the arm64 programs of the image and returns to the
 kernel for system calls and page faults. Kernel code runs as Wasm that the browser compiled,
@@ -39,7 +39,7 @@ flowchart LR
   cpu --- image["programs of the<br>linux/arm64 image"]
 ```
 
-- **The kernel is a Wasm module.** Linux 7.4 with a new architecture, `arch/wasm`, compiled with
+- **The kernel is a Wasm module.** Linux 7.3 with a new architecture, `arch/wasm`, compiled with
   stock clang. The browser compiles it like any other Wasm, so kernel code is not emulated.
 - **Only the programs of the image are emulated.** They are arm64 code, and `a64-cpu.wasm` runs
   them: first in an interpreter, and a JIT turns hot pages of code into Wasm modules, on a thread
@@ -79,7 +79,7 @@ mise run test-wasmkernel         # all tests in Node.js (test/setup.sh gets what
 ```
 
 `wasmkernel/Dockerfile` pins a kernel release of `jkroepke/linux` by its checksum
-(`tabernetes/README.md` on the branch `tabernetes/7.4-wasm` says how to build one). To
+(`tabernetes/README.md` on the branch `tabernetes/7.3-wasm` says how to build one). To
 try another kernel or CPU, put it into `dist/`:
 
 ```sh

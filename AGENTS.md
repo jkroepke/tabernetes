@@ -173,9 +173,12 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   browser (V8 shares compiled code inside a process), and compile a module
   once per tab and post it to the workers.
 - **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
-  branch `tabernetes/<series>-wasm` (`tabernetes/7.4-wasm`), releases
-  `v7.4.0-tabernetes-wasm.8` with `kernel.tar.gz` (`vmlinux.wasm` and its
-  license), which `wasmkernel/Dockerfile` pins by checksum.
+  branch `tabernetes/<series>-wasm` (`tabernetes/7.3-wasm`), releases
+  `v7.3.11-tabernetes-wasm.1` with `kernel.tar.gz` (`vmlinux.wasm` and its
+  license), which `wasmkernel/Dockerfile` pins by checksum. It was 7.4 until
+  2026-12-27. 7.3 is a longterm series with fixes until October 2028 (Joe), and
+  a normal one gets them for about three months. So `renovate.json` takes no
+  other series.
   Why: the tag of a release is the complete source of its binary (GPL-2.0;
   never delete one, also not those of the x86 kernel), and the changes are
   commits. The fork has no scheduled job on purpose (Joe): the maintenance
