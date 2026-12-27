@@ -399,6 +399,21 @@ request. Paths start at the root of the repository, or are names of files in `k8
   - First pod unchanged (`firstpod.cjs`, 8 alternating rounds): fresh
     visitor 1306 -> 1208 ms, return visit 604 -> 607 ms, second pods 321 ->
     344 and 377 -> 350 ms.
+- **NetworkPolicies on real nodes** (`addons/kube-network-policies.yaml`, 2026-12-27): Joe chose
+  kube-network-policies of SIG Network, not the controller of kube-router that k3s has (it needs ipset). It is
+  on every real node, because it costs little: 21 MB of the node image, in the late layers. `join --here`,
+  headless Chromium in the cloud, 2 alternating rounds, means without / with it: node Ready 4.6 / 4.5 s, all
+  pods of the node Ready 10.8 / 12.5 s, CPU time until then 28.9 / 31.6 s, idle 218 / 235 ms per second.
+  - It needs `NFT_QUEUE`, `NETFILTER_NETLINK_QUEUE`, `NETFILTER_NETLINK_GLUE_CT` and `NF_CONNTRACK_LABELS`
+    of the kernel. Without them its pod runs, tries again every second and says so in its log, and the node
+    works without policies. The queue belongs to the network namespace, so it works in the user
+    namespace of a node in Docker, and pasta sees nothing of it.
+  - Not as in its `install.yaml`: no `privileged` (`NET_ADMIN` is enough), and no mount propagation of
+    `/var/run/netns`: containerd wants a shared or slave mount for it, and `/` is private in a node in Docker
+    (from the source, not tried). The program only looks whether the files there exist.
+  - Its variant `iptracker` with our etcd shim as the `kube-ip-tracker` (Joe's idea): not done, from
+    its source. The image has 36 instead of 21 MB, it sends the first packet of every connection to the program, also
+    without a policy, and it ends when the tracker is away. It saves a watch on the pods, and we have few.
 - **NetworkPolicy** (`netpol.go`, 2026-11-27): Go decides about every TCP
   connection, UDP flow and ping of a tab pod and sees its DNS queries, so it
   checks the policies there, at the dial

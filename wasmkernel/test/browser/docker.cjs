@@ -45,7 +45,7 @@ function docker(...args) {
     let r = await tab.until(`kubectl wait --for=condition=Ready node/${name} --timeout=1s`, (x) => !x.code, 90000);
     check("the node is Ready", r.ok, r.out);
     r = await tab.until("kubectl get pods -A --no-headers", (x) => x.out.trim() && !/ 0\/1 /.test(x.out), 90000);
-    check("kube-proxy, flannel and CoreDNS run", r.ok, r.ok || `${r.out}\n${(await tab.sh("kubectl logs -n kube-flannel ds/kube-flannel-ds --all-containers --tail 15")).out}`);
+    check("kube-proxy, flannel, CoreDNS and kube-network-policies run", r.ok, r.ok || `${r.out}\n${(await tab.sh("kubectl logs -n kube-flannel ds/kube-flannel-ds --all-containers --tail 15")).out}`);
     await tab.sh(`kubectl run web --image nginx ${on} --port 80 --expose`);
     r = await tab.sh("kubectl wait --for=condition=Ready pod/web --timeout=100s", 120000);
     check("a pod of Docker Hub", !r.code, `${r.out}\n${(await tab.sh("kubectl describe pod web")).out}`);
@@ -56,6 +56,20 @@ function docker(...args) {
     r = await tab.sh(`kubectl run visitor --image busybox ${on} --restart=Never -- sh -c 'wget -qO- -T 10 http://web'`);
     r = await tab.until("kubectl logs visitor", (x) => x.out.includes("Welcome to nginx"), 60000);
     check("a Service by its name", r.ok, r.out);
+    // the queue of nftables in the user namespace of the node
+    const policy = (from) => tab.sh(`kubectl apply -f - <<'EOF'
+{apiVersion: networking.k8s.io/v1, kind: NetworkPolicy, metadata: {name: web}, spec: {podSelector: {matchLabels: {run: web}}, ingress: [
+{from: [{podSelector: {matchLabels: {run: ${from}}}}]}]}}
+EOF`);
+    const get = "kubectl exec client -- wget -qO- -T 2 http://web";
+    await tab.sh(`kubectl run client --image busybox ${on} -- sleep 9999; kubectl wait --for=condition=Ready pod/client --timeout=60s`);
+    await policy("nobody");
+    r = await tab.until(get, (x) => x.out.includes("timed out"), 20000);
+    check("a NetworkPolicy blocks a pod", r.ok, `${r.out}\n${(await tab.sh("kubectl logs -n kube-system ds/kube-network-policies --tail 20")).out}`);
+    await policy("client");
+    r = await tab.until(get, (x) => x.out.includes("Welcome to nginx"), 20000);
+    check("and lets one through", r.ok, r.out);
+    await tab.sh("kubectl delete networkpolicy web");
     await tab.sh(`kubectl apply -f - <<'EOF'
 {apiVersion: v1, kind: Pod, metadata: {name: hungry}, spec: {nodeName: ${name}, restartPolicy: Never, containers: [
 {name: c, image: busybox, command: [tail, /dev/zero], resources: {limits: {memory: 32Mi}}}]}}
