@@ -139,11 +139,13 @@ func TestContainerUser(t *testing.T) {
 func TestRuntimeClass(t *testing.T) {
 	cs := fake.NewClientset(
 		&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Handler: "runc"},
+		&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "tab"}, Handler: "ctab"},
 		&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "gvisor"}, Handler: "runsc"},
 	)
 	for name, want := range map[string]string{
 		"":        "",
 		"default": "",
+		"tab":     "",
 		"gvisor":  `rpc error: code = Unknown desc = failed to get sandbox runtime: no runtime for "runsc" is configured`,
 		"gone":    `runtimeclasses.node.k8s.io "gone" not found`,
 	} {

@@ -172,10 +172,11 @@ an older browser the cluster works, but a pod does not start
 (`CreatePodSandboxError`): its `FailedCreatePodSandBox` event says which
 browser it needs, and so does the terminal at the start.
 
-`kubectl get node -o wide` shows the kernel and the runtime of a tab node
-(`7.3.11-jkroepke`, `wasmkernel://7.3.11-jkroepke`). `lscpu` in a pod shows the
-emulated CPU: the vendor `jkroepke`, the model name `tabernetes` and, as the
-model, the version of Tabernetes.
+The container runtime of a tab is called `ctab`, containers in a tab.
+`kubectl get node -o wide` shows the kernel of a tab node (`7.3.11-jkroepke`)
+and its runtime with the version of Tabernetes (`ctab://2.3.0`). `lscpu` in a
+pod shows the emulated CPU: the vendor `jkroepke`, the model name `tabernetes`
+and, as the model, the version of Tabernetes.
 
 ## Start of a pod
 
@@ -268,9 +269,9 @@ has a kernel of its own, so its programs share none with other pods. That kernel
 does not randomize addresses (`kernel.randomize_va_space` is 0): a program has
 the same ones at every start.
 
-A `RuntimeClass` with another handler than `runc`, such as gVisor, does not
-start pods, as on a node without that runtime: `kubectl describe pod` shows
-`FailedCreatePodSandBox`.
+A `RuntimeClass` with another handler than `ctab` or `runc`, such as gVisor,
+does not start pods, as on a node without that runtime: `kubectl describe pod`
+shows `FailedCreatePodSandBox`.
 
 ## The end of a pod
 
