@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
@@ -295,6 +297,29 @@ static void exec_file(void) {
   CHECK(unlink("prog") == 0);
 }
 
+static volatile sig_atomic_t signals;
+static void on_signal(int sig) { (void)sig; signals++; }
+
+// A signal is no reason for the kernel to give up while it waits for a page of a file: here it comes
+// (it was blocked) before the old mask goes to a page that is not in memory.
+static void signal_and_page(void) {
+  const char *src = access("/usr/sbin/nginx", R_OK) == 0 ? "/usr/sbin/nginx" : "/bin/busybox";
+  int fd = open(src, O_RDONLY);
+  struct stat st;
+  CHECK(fd >= 0 && fstat(fd, &st) == 0 && posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0);
+  char *p = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+  CHECK(p != MAP_FAILED);
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGUSR1);
+  signal(SIGUSR1, on_signal);
+  CHECK(sigprocmask(SIG_BLOCK, &set, NULL) == 0 && raise(SIGUSR1) == 0 && signals == 0);
+  CHECK(syscall(SYS_rt_sigprocmask, SIG_UNBLOCK, &set, p + (st.st_size / 2 & ~4095), 8) == 0);
+  CHECK(signals == 1 && p[(st.st_size / 2 & ~4095) + 1] == 1 << (SIGUSR1 - 1) >> 8);
+  signal(SIGUSR1, SIG_DFL);
+  munmap(p, st.st_size); close(fd);
+}
+
 static void direct(void) {
   int fd = open("direct", O_RDWR | O_CREAT | O_DIRECT, 0644);
   CHECK(fd >= 0);
@@ -409,7 +434,7 @@ int main(int argc, char **argv) {
   mkdir("/fstest.d", 0755);
   if (chdir("/fstest.d") < 0) { printf("FAIL chdir\n"); return 1; }
   RUN(new_file); RUN(image_file); RUN(truncate_sparse); RUN(links); RUN(rename_open); RUN(dirs);
-  RUN(shared_mmap); RUN(exec_file); RUN(direct); RUN(notify); RUN(locks); RUN(specials); RUN(df); RUN(big);
+  RUN(shared_mmap); RUN(exec_file); RUN(signal_and_page); RUN(direct); RUN(notify); RUN(locks); RUN(specials); RUN(df); RUN(big);
   unlink("a");
   printf("fstest %s, %d failed\n", fails ? "FAILED" : "done", fails);
   return fails ? 1 : 0;
