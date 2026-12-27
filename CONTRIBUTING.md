@@ -76,7 +76,8 @@ See `git help commit`:
 The [wiki](https://github.com/jkroepke/tabernetes/wiki) (`docs/`) explains how
 Tabernetes works.
 [AGENTS.md](./AGENTS.md) holds the decisions, constraints and gotchas behind
-it that are not obvious from the code. Read both before you change something.
+it that are not obvious from the code, and says which directories have an
+`AGENTS.md` of their own with the details. Read them before you change something.
 
 ### Build and Test
 

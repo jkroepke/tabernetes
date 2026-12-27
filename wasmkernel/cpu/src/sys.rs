@@ -94,7 +94,6 @@ pub unsafe fn init() {
     }
 }
 
-pub const FPCR_MASK: u32 = 0x07f8_0000; // AHP, DN, FZ, RMode, Stride (RES0 kept 0 below), FZ16
 pub const FPCR_WRITE: u32 = 0x07c8_0000; // AHP DN FZ RMode FZ16
 pub const FPSR_MASK: u32 = 0xf800_009f; // NZCV (AArch32, RES0 here), QC, IDC, IXC, UFC, OFC, DZC, IOC
 
