@@ -34,6 +34,10 @@ the repository.
   after 32767 connections there was none: the agent picks the IDs in turn.
 - **A node in Docker has a test**: `wasmkernel/test/browser/docker.cjs`, which the CI runs. It
   needs a host with cgroup v2. In a cloud sandbox with v1 the node joins, but no pod starts.
+  Some runners of GitHub are at AWS with the DNS server 10.0.0.2, which is also the IP of the
+  first node (2026-12-27): every pull failed. The event says `not found`, because containerd
+  prefers the 404 of our image mirror to the error of DNS; the real one is in
+  `/var/log/containerd.log`. The agent lets pasta forward DNS there (`forwardDNS`).
 - **A real node in the tab** (`join --here`, `vmnode.js`, `nodeNetwork` in
   `vmworker.js`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
   a browser for educational purposes, slow is fine. The unmodified node image

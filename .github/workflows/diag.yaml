@@ -2,24 +2,69 @@ name: diag
 on:
   push:
     branches: [feat/project-thread-ow8nzh]
-permissions: {}
+permissions:
+  contents: read
+  actions: read
 jobs:
-  hub:
+  node:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8]
+        case: [a, b, c, d, e, f, dns, net, old-dns]
     runs-on: ubuntu-26.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: |
-          cat > /tmp/t.sh <<'S'
-          for i in 1 2 3; do
-          curl -sS -m 20 -o /tmp/tok -w "token %{http_code} ip=%{remote_ip} t=%{time_total}\n" "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/nginx:pull"
-          head -c 300 /tmp/tok | sed 's/"token":"[^"]*/"token":"X/'; echo
-          T=$(sed -n 's/.*"token":"\([^"]*\)".*/\1/p' /tmp/tok)
-          curl -sS -m 20 -I -H "Authorization: Bearer $T" -H "Accept: application/vnd.oci.image.index.v1+json" https://registry-1.docker.io/v2/library/nginx/manifests/latest | grep -iE "^HTTP|ratelimit|retry" 
-          done
-          curl -sS -m 20 -I -H "Accept: application/vnd.oci.image.index.v1+json" https://mirror.gcr.io/v2/library/nginx/manifests/latest | grep -iE "^HTTP"
-          S
-          echo "== host"; sh /tmp/t.sh
-          echo "== container"; docker run --rm -v /tmp/t.sh:/t.sh mirror.gcr.io/library/alpine:3.25 sh -c 'cat /etc/resolv.conf; apk add -q curl; sh /t.sh'
+          mkdir .build; gh run download 52163265174 -n tabernetes -D .build
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Kubernetes version
+        id: version
+        run: echo "kubernetes=$(sed -n 's/^KUBERNETES_VERSION = "\(.*\)"$/\1/p' mise.toml)" >> "${GITHUB_OUTPUT}"
+
+      - name: Build the node image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: node
+          build-contexts: |
+            addons=k8s/tabernetes/addons
+          load: true
+          tags: tabernetes-node:test
+          build-args: |
+            KUBERNETES_VERSION=${{ steps.version.outputs.kubernetes }}
+          cache-from: type=gha,scope=node-image
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+
+      - name: Join the node and run pods on it
+        env:
+          PLAYWRIGHT_VERSION: 1.63.0
+          CASE: ${{ matrix.case }}
+        run: | # zizmor: ignore[adhoc-packages] only for this test, nothing of it ships
+          mkdir -p dist "${RUNNER_TEMP}/playwright"
+          tar -xzf .build/tabernetes.tar.gz -C dist
+          npm install --prefix "${RUNNER_TEMP}/playwright" "playwright@${PLAYWRIGHT_VERSION}"
+          export NODE_PATH="${RUNNER_TEMP}/playwright/node_modules"
+          node "${NODE_PATH}/playwright/cli.js" install --with-deps --only-shell chromium
+          # docs/Node Container.md, "Linux hosts"
+          sudo modprobe br_netfilter
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          node wasmkernel/test/browser/page.mjs &
+          if [[ $CASE == *dns* ]] && ! grep -q "nameserver 10.0.0.2" /run/systemd/resolve/resolv.conf; then
+            sudo ip addr add 10.0.0.2/32 dev docker0
+            sudo mkdir -p /etc/systemd/resolved.conf.d
+            printf '[Resolve]\nDNSStubListenerExtra=10.0.0.2\n' | sudo tee /etc/systemd/resolved.conf.d/x.conf
+            sudo systemctl restart systemd-resolved
+          fi
+          IMG=tabernetes-node:test
+          if [ $CASE = old-dns ]; then IMG=ghcr.io/jkroepke/tabernetes-node:latest; docker pull -q $IMG; fi
+          EX=; if [[ $CASE == *dns* ]]; then EX="--dns 10.0.0.2"; fi
+          if [ $CASE = net ]; then docker network create own; EX="--network own"; fi
+          mkdir w; printf '#!/bin/bash\nif [ "$1" = run ]; then shift; exec /usr/bin/docker run %s "$@"; fi\nexec /usr/bin/docker "$@"\n' "$EX" > w/docker; chmod +x w/docker
+          grep -H nameserver /run/systemd/resolve/resolv.conf
+          PATH=$PWD/w:$PATH node wasmkernel/test/browser/docker.cjs $IMG
+

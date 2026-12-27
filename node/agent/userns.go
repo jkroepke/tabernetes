@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -75,12 +76,16 @@ func runInUserNS(udpPort int) int {
 		log.Printf("interfaces: %v", err)
 	}
 	udp := udpForwards(udpPort, onContainerNetwork(interfaces, interfaceDriver))
+	args := []string{"--runas", "0", "--config-net", "--quiet",
+		"-u", udp, "-t", "none", "-T", "none", "-U", "none"}
+	resolv, _ := os.ReadFile(resolvConf)
+	if _, server := forwardDNS(string(resolv)); server != "" {
+		args = append(args, "--dns-forward", dnsForward, "--dns-host", server)
+	}
 	// pasta copies the container's address and routes into the namespace,
 	// NATs outgoing traffic and forwards the UDP ports. It ends when the
 	// namespace is gone.
-	pasta := exec.Command("pasta", "--runas", "0", "--config-net", "--quiet",
-		"-u", udp, "-t", "none", "-T", "none", "-U", "none",
-		strconv.Itoa(cmd.Process.Pid))
+	pasta := exec.Command("pasta", append(args, strconv.Itoa(cmd.Process.Pid))...)
 	pasta.Stdout, pasta.Stderr = os.Stderr, os.Stderr
 	if err := pasta.Run(); err != nil {
 		_ = cmd.Process.Kill()
@@ -104,6 +109,58 @@ func runInUserNS(udpPort int) int {
 		return 1
 	}
 	return 0
+}
+
+const (
+	resolvConf = "/etc/resolv.conf"
+	// dnsForward is an address that pasta answers for: it sends DNS on to a
+	// server that the new network namespace cannot reach itself.
+	dnsForward = "169.254.0.53"
+)
+
+// nodeNet has the addresses of the kube-apiserver and the nodes (nodeCIDR in
+// k8s/tabernetes). startNode puts two of them on lo.
+var nodeNet = netip.MustParsePrefix("10.0.0.0/23")
+
+// forwardDNS replaces the DNS server that the new network namespace cannot
+// reach with dnsForward, and returns it: one with an address of our nodes
+// (10.0.0.2 is the DNS server of many VPCs of AWS, 10.0.0.1 the router of many
+// homes), or one on loopback, like that of Docker for a network of the user.
+// pasta forwards to one server, so further ones like it are left out.
+func forwardDNS(resolv string) (conf, server string) {
+	var b strings.Builder
+	for line := range strings.Lines(resolv) {
+		if f := strings.Fields(line); len(f) > 1 && f[0] == "nameserver" {
+			ip, err := netip.ParseAddr(f[1])
+			if err == nil && ip.Is4() && (nodeNet.Contains(ip) || ip.IsLoopback()) {
+				if server != "" {
+					continue
+				}
+				server = f[1]
+				line = "nameserver " + dnsForward + "\n"
+			}
+		}
+		b.WriteString(line)
+	}
+	return b.String(), server
+}
+
+// mountResolvConf hides the resolv.conf of the container behind one with
+// dnsForward, for containerd, the kubelet and CoreDNS.
+func mountResolvConf() error {
+	resolv, err := os.ReadFile(resolvConf)
+	if err != nil {
+		return err
+	}
+	conf, server := forwardDNS(string(resolv))
+	if server == "" {
+		return nil
+	}
+	const file = "/run/tabernetes/resolv.conf"
+	if err := writeFile(file, conf, 0o644); err != nil {
+		return err
+	}
+	return syscall.Mount(file, resolvConf, "", syscall.MS_BIND, "")
 }
 
 // vxlanPort is where flannel takes the packets of the pods on other nodes.
@@ -177,6 +234,9 @@ func setupUserNS() error {
 	// A cgroup2 mount of the new cgroup namespace, writable for the kubelet.
 	if err := syscall.Mount("cgroup2", "/sys/fs/cgroup", "cgroup2", flags, ""); err != nil {
 		return fmt.Errorf("cgroup2: %w", err)
+	}
+	if err := mountResolvConf(); err != nil {
+		return fmt.Errorf("%s: %w", resolvConf, err)
 	}
 	return nil
 }

@@ -63,7 +63,12 @@ EOF`);
     r = await tab.until("kubectl get nodes --no-headers", (x) => !x.out.includes(name), 30000);
     check("docker stop takes the node away", r.ok, r.out);
   } finally {
-    if (failed && container) console.log(docker("logs", "--tail", "40", container));
+    if (failed && container) {
+      console.log(docker("logs", "--tail", "40", container));
+      // the events of a pod have only "not found" for a registry that did not answer
+      docker("cp", `${container}:/var/log/containerd.log`, "/tmp/containerd.log");
+      console.log(fs.readFileSync("/tmp/containerd.log", "utf8").split("\n").filter((l) => /level=(warning|error)|trying next host|fetch failed/.test(l)).slice(-20).join("\n"));
+    }
     if (container) docker("rm", "-f", container);
     await tab.close();
   }

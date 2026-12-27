@@ -55,6 +55,10 @@ flowchart TB
 - pasta copies the container's address into the new network namespace, NATs
   outgoing traffic and forwards the WebRTC UDP port. WebRTC, flannel and
   kube-proxy work as before.
+- The node has the IP addresses 10.0.0.1 (the kube-apiserver) and, for example,
+  10.0.0.2. When the DNS server of the host has one of them, as in many
+  networks of AWS and homes, or when it is on loopback, as in a Docker network
+  that you created, pasta forwards DNS to it.
 - pasta also forwards UDP 8472, the VXLAN port of flannel, so the pods of nodes
   on the same Docker network reach each other. VXLAN has no authentication:
   `docker run` does not publish the port, and the agent leaves it closed with
