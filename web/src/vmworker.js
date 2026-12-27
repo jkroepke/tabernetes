@@ -13,12 +13,13 @@
 // mirror is a pull-through cache of Docker Hub that does. The unpacked
 // layers stay in the browser: a second pull finds the image "already present
 // on machine", in every tab and after a reload.
-import { Decompress } from "fzstd";
 import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
 import { mirrorFor, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
 import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
+import { nodeImages } from "./nodeimages.js";
 import { openVolume } from "./volumes.js";
+import { unpackStream } from "./zstd.js";
 import { HOST, PORT, UDP } from "../../wasmkernel/host/flows.mjs";
 import { run as runCPU } from "../../wasmkernel/host/kernelworker.mjs";
 import { SPARE } from "../../wasmkernel/host/tcpip.mjs";
@@ -43,7 +44,7 @@ const DEFAULT_MEMORY = 2 ** 30;
 // ---- images ----
 
 let registry; // the mirrors, from the start message
-const storage = { directory: "tabernetes", zstd: Decompress };
+const storage = { directory: "tabernetes", zstd: unpackStream };
 const images = openImages({
   ...storage,
   cache: "tabernetes-images-arm64", // the configs of the images, small JSON blobs
@@ -389,7 +390,7 @@ async function start(m) {
   const volumeImages = Object.fromEntries(imageVolumes.map(({ name }, i) => [name, volumeRoots[i]]));
 
   const v = await booted;
-  if (m.node) nodeNetwork(v.network, m, await pulls[0]);
+  if (m.node) nodeNetwork(v, m, await pulls[0]);
   else clusterNetwork(v.network, m);
   const files = {}, volumes = volumeSpecs(cfg.volumes, volumeImages);
   if (m.nodeFiles) volumes[".node"] = { files: m.nodeFiles }; // nodeVolume in podconfig.go
@@ -662,43 +663,64 @@ function answered(id) {
   return c;
 }
 
-// The images that the node image brings (kube-proxy, flannel, CoreDNS) are more
-// than half of it, and the kubelet starts without them. They are its last
+// The images that the node image brings (flannel, kube-proxy, CoreDNS) are more
+// than half of it, and the kubelet starts without them. They are in its last
 // layers, as many as this label says (node/Dockerfile). The VM starts once the
 // other layers are there, and the agent asks this host for the files of the
-// late ones (node/agent/imagemirror.go).
+// late ones (nodeimages.js).
 const LATE_LAYERS = "io.tabernetes.late-layers", NODE_IMAGE = "node-image.tabernetes";
 const lateLayers = (config) => Number(config.Labels?.[LATE_LAYERS]) || 0;
 
-// lateFile answers with a file of the late layers, once its layer is there.
-async function lateFile(m, image, path) {
+// withLate calls use with the promises of the late layers.
+async function withLate(m, image, use) {
   try {
-    for (const layer of image.late) {
-      const { data } = await images.store.files((await layer).id);
-      const file = await layerFile(data.getFile ? await data.getFile() : data, path);
-      if (file) return new Response(file);
-    }
+    return await use(image.late);
   } catch (e) {
-    // The connection broke, for example: containerd asks again, so get what
-    // is missing then.
+    // The connection broke, for example: the node asks again, so get what is
+    // missing then.
     const again = await images.pull(m.containers[0].image, { later: lateLayers }).catch(() => null);
     if (again) image.late = again.late;
-    return new Response(`${e?.message || e}\n`, { status: 502 });
+    throw e;
   }
-  return new Response(null, { status: 404 });
 }
+
+// lateFile returns a file of the late layers, once its layer is there.
+const lateFile = (m, image, path) => withLate(m, image, async (late) => {
+  for (const layer of late) {
+    const { data } = await images.store.files((await layer).id);
+    const file = await layerFile(data.getFile ? await data.getFile() : data, path);
+    if (file) return file;
+  }
+  return null;
+});
 
 // nodeNetwork is the network of a node (vmnode.js): the kube-apiserver is
 // 10.0.0.1:6443, which the page connects, and the other addresses of
 // 10.0.0.0/24 are the nodes in this and other tabs. Their IP packets go from
 // worker to worker, as on a switch.
-function nodeNetwork(net, m, image) {
+function nodeNetwork(machine, m, image) {
+  const net = machine.network;
+  const layers = nodeImages({
+    images, machine, open: openLayers,
+    file: (path) => lateFile(m, image, path),
+    late: () => withLate(m, image, async (late) => ({ layers: await Promise.all(late) })),
+  });
+  // Services and pods are for kube-proxy and flanneld. A pod may start before
+  // their rules are there, and must not take us for the cluster DNS or for the
+  // web server that it asks. A pod in a tab is one that no node reaches.
+  const elsewhere = (o, ip) => {
+    const pod = ip.startsWith("10.244.");
+    if (!pod && !ip.startsWith("10.96.")) return false;
+    queueMicrotask(() => o.reset(pod ? HOST : PORT));
+    return true;
+  };
+  net.claimFlow = (flow) => elsewhere(flow, flow.ip);
   net.claimTCP = (c) => {
     // The Service kubernetes leaves the node only until kube-proxy has its
     // rules. Without an answer flannel, which starts first, ends and waits for
     // its restart.
-    const to = `${c.ip.join(".")}:${c.port}`;
-    if (to !== `${m.gateway}:6443` && to !== "10.96.0.1:443") return false;
+    const ip = c.ip.join("."), to = `${ip}:${c.port}`;
+    if (to !== `${m.gateway}:6443` && to !== "10.96.0.1:443") return elsewhere(c, ip);
     const id = --outbound;
     wire(id, c);
     post({ type: "dial", id, ip: m.gateway, port: 6443 });
@@ -709,8 +731,8 @@ function nodeNetwork(net, m, image) {
   // So the node sees neither its address nor its login. A mirror allows a
   // page these headers only, and containerd sends more (User-Agent).
   net.fetch = (url, options) => {
-    const { host, pathname, search } = new URL(url);
-    if (host === NODE_IMAGE) return lateFile(m, image, pathname.slice(1));
+    const asked = new URL(url), { host, pathname, search } = asked;
+    if (host === NODE_IMAGE) return layers(asked, options);
     if (pathname.startsWith("/v2/") && Object.hasOwn(m.mirrors, host)) {
       const mirror = m.mirrors[host];
       url = new URL(mirror.url.replace(/\/+$/, "") + pathname + search, self.location.href).href;

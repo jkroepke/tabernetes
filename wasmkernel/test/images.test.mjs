@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
-import { mirrorEndpoint, mirrorFor, parseRef } from "../api/images.mjs";
+import { gzipSync } from "node:zlib";
+import { Images, mirrorEndpoint, mirrorFor, parseRef } from "../api/images.mjs";
+import { layerFile } from "../api/layers.mjs";
 
 // Where the manifest of an image is asked for with the mirrors of a page.
 function asked(registry, image) {
@@ -26,4 +29,51 @@ test("an image comes from the mirror of its registry, or of one that has a copy 
   assert.equal(asked({ "ghcr.io": "https://ghcr.example.com" }, "mirror.gcr.io/library/redis:8"), undefined);
   const copy = mirrorEndpoint(mirrorFor(mirrors, parseRef("mirror.gcr.io/library/redis:8")));
   assert.deepEqual(copy.headers, { Authorization: `Basic ${btoa("me:secret")}` });
+});
+
+// a tar with one file
+function tarOf(name, text) {
+  const h = Buffer.alloc(512);
+  for (const [value, at] of [[name, 0], ["0000644\0", 100], ["0000000\0", 108], ["0000000\0", 116], [text.length.toString(8).padStart(11, "0") + "\0", 124],
+    ["00000000000\0", 136], [" ".repeat(8), 148], ["0", 156], ["ustar\x0000", 257]]) h.write(value, at, "latin1");
+  h.write(h.reduce((a, b) => a + b, 0).toString(8).padStart(6, "0") + "\0 ", 148, "latin1");
+  return Buffer.concat([h, Buffer.from(text), Buffer.alloc((512 - text.length % 512) % 512 + 1024)]);
+}
+
+test("a layer from a file that the caller has", async () => {
+  const images = new Images({}), file = gzipSync(tarOf("etc/hello", "world")), digest = "sha256:" + createHash("sha256").update(file).digest("hex");
+  let asked = 0;
+  const read = async () => { asked++; return new Blob([file]); };
+  for (let i = 0; i < 2; i++) {
+    const { id, index } = await images.layer(digest, read);
+    assert.equal(id, digest);
+    assert.ok(index.size > 0);
+  }
+  assert.equal(asked, 1);
+  const { data } = await images.store.files(digest);
+  assert.equal(await (await layerFile(data, "etc/hello")).text(), "world");
+
+  // The store is the one of all clusters of this browser: nothing gets in under a wrong name.
+  const wrong = "sha256:" + "0".repeat(64);
+  await assert.rejects(images.layer(wrong, read), { code: "digest-mismatch" });
+  assert.equal(await images.store.index(wrong), null);
+});
+
+test("a pull tries once more when the storage was full and unused layers went", async () => {
+  const images = new Images({}), file = gzipSync(tarOf("etc/hello", "world")), digest = "sha256:" + createHash("sha256").update(file).digest("hex");
+  await images.open();
+  const { store } = images, add = store.add.bind(store);
+  let full = 0, unused = false;
+  store.add = async (...args) => {
+    if (full-- > 0) throw new DOMException("no room", "QuotaExceededError");
+    return add(...args);
+  };
+  store.makeRoom = async () => unused;
+  const pull = () => images.layer(digest, async () => new Blob([file]));
+  full = 1;
+  await assert.rejects(pull(), { code: "no-space", message: /no space left on device/ });
+  unused = true; full = 2;
+  await assert.rejects(pull(), { code: "no-space" });
+  full = 1;
+  assert.ok((await pull()).index.size > 0);
 });

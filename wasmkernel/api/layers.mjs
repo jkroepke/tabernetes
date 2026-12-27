@@ -24,7 +24,9 @@
 // the quota of the origin if that is less), the least recently used layers
 // go until 80 % are left. A layer that a pod in any tab runs with is never
 // collected (a shared Web Lock per layer, held by the worker of the pod), and
-// neither is one used in the last 2 minutes (imageMinimumGCAge).
+// neither is one used in the last 2 minutes (imageMinimumGCAge). A browser may
+// have less room than its quota says: when a write fails for that, all other
+// layers go (makeRoom), as on a node with DiskPressure.
 //
 // No Node.js API in here.
 import { layerIndex } from "../host/tabfs.mjs";
@@ -156,6 +158,9 @@ function oct(b, off, len) {
   return s ? parseInt(s, 8) : 0;
 }
 
+// The capabilities of a file (setcap): the one extended attribute that the index of a layer has, in hex.
+const CAPABILITIES = "SCHILY.xattr.security.capability";
+
 // pax parses an extended header: "<len> <key>=<value>\n" records.
 function pax(b) {
   const out = {};
@@ -165,16 +170,19 @@ function pax(b) {
     if (sp < 0) break;
     const len = parseInt(dec.decode(b.subarray(i, sp)), 10);
     if (!len) break;
-    const rec = dec.decode(b.subarray(sp + 1, i + len - 1));
-    const eq = rec.indexOf("=");
-    if (eq > 0) out[rec.slice(0, eq)] = rec.slice(eq + 1);
+    const rec = b.subarray(sp + 1, i + len - 1);
+    const eq = rec.indexOf(0x3d);
+    if (eq > 0) {
+      const key = dec.decode(rec.subarray(0, eq)), value = rec.subarray(eq + 1);
+      out[key] = key === CAPABILITIES ? Array.from(value, (x) => x.toString(16).padStart(2, "0")).join("") : dec.decode(value);
+    }
     i += len;
   }
   return out;
 }
 
 // TarIndex reads a tar as it streams by and lists its entries:
-// [path, type, permissions, uid, gid, mtime, size, offset of the data, link].
+// [path, type, permissions, uid, gid, mtime, size, offset of the data, link, capabilities if it has some].
 export class TarIndex {
   /**
    * @param {object} [o]
@@ -260,7 +268,9 @@ export class TarIndex {
     const uid = a.uid ? +a.uid : oct(h, 108, 8);
     const gid = a.gid ? +a.gid : oct(h, 116, 8);
     const mtime = Math.floor(a.mtime ? +a.mtime : oct(h, 136, 12));
-    this.entries.push([name, type, oct(h, 100, 8) & 0o7777, uid, gid, mtime, size, this.pos, type === "1" || type === "2" ? link : ""]);
+    const entry = [name, type, oct(h, 100, 8) & 0o7777, uid, gid, mtime, size, this.pos, type === "1" || type === "2" ? link : ""];
+    if (a[CAPABILITIES]) entry.push(a[CAPABILITIES]);
+    this.entries.push(entry);
     if (!this.data) { this.pos += this.skip; this.skip = 0; }
   }
 }
@@ -269,7 +279,7 @@ export class TarIndex {
 // write(chunk, at) and returns its index and size. The compressed layer is
 // never in memory as a whole: for the 230 MB layer of python that halved the
 // peak memory of the pull (~1 GB before).
-async function unpack(stream, mediaType, write, zstdDecoder) {
+async function unpack(stream, mediaType, write, unzstd) {
   const idx = new TarIndex();
   let at = 0;
   const put = (chunk) => {
@@ -282,21 +292,17 @@ async function unpack(stream, mediaType, write, zstdDecoder) {
   first ??= new Uint8Array(0);
   const zstd = mediaType?.includes("zstd") || (first[0] === 0x28 && first[1] === 0xb5 && first[2] === 0x2f && first[3] === 0xfd);
   const gzip = !zstd && (mediaType?.includes("gzip") || (first[0] === 0x1f && first[1] === 0x8b));
-  if (zstd) {
-    // fzstd needs to know which chunk is the last one, so each chunk waits
-    // for the next.
-    if (!zstdDecoder) throw new Error("the layer is compressed with zstd, and the store has no decoder for it (the option zstd)");
-    const d = new zstdDecoder((chunk) => put(chunk));
-    let prev = first;
+  async function* chunks() {
+    if (first.length) yield first;
     while (!done) {
-      const { done: end, value } = await r.read();
-      done = end;
-      if (value) {
-        d.push(prev, false);
-        prev = value;
-      }
+      const next = await r.read();
+      done = next.done;
+      if (next.value) yield next.value;
     }
-    d.push(prev, true);
+  }
+  if (zstd) {
+    if (!unzstd) throw new Error("the layer is compressed with zstd, and the store has no decoder for it (the option zstd)");
+    await unzstd(chunks(), put);
   } else if (gzip) {
     const rest = new ReadableStream({
       start(c) { if (first.length) c.enqueue(first); if (done) c.close(); },
@@ -314,12 +320,7 @@ async function unpack(stream, mediaType, write, zstdDecoder) {
       put(value);
     }
   } else {
-    if (first.length) put(first);
-    while (!done) {
-      const { done: end, value } = await r.read();
-      done = end;
-      if (value) put(value);
-    }
+    for await (const chunk of chunks()) put(chunk);
   }
   return { entries: idx.entries, size: at };
 }
@@ -375,8 +376,9 @@ function write(handle, bytes, at) {
  * The image store: in OPFS if the browser has it, else in memory.
  * @param {object} [o]
  * @param {string} [o.directory] in OPFS; also the prefix of the Web Locks
- * @param {Function} [o.zstd] a streaming decoder with the interface of Decompress of fzstd, for
- *   layers that are compressed with zstd (no browser has one)
+ * @param {(chunks: AsyncIterable<Uint8Array>, write: (chunk: Uint8Array) => void) => Promise<void>} [o.zstd]
+ *   unpacks a layer that is compressed with zstd, which no browser can. It may use the memory of a
+ *   chunk again after write()
  */
 export async function openStore({ directory = "webtux", zstd } = {}) {
   try {
@@ -478,11 +480,24 @@ class OPFSStore {
 
   // gc removes the least recently used layers that no pod uses, once they
   // take too much room. It returns the bytes it freed.
-  async gc() {
+  async gc() { return await this.#gc(false) ?? 0; }
+
+  // makeRoom removes all layers that no pod uses, because the storage is full.
+  // It reports whether another try may find more room.
+  async makeRoom() {
+    const freed = await this.#gc(true);
+    if (freed !== null) return freed > 0;
+    // another worker does it: a pull unpacks several layers at once
+    await navigator.locks.request(`${this.name}-image-gc`, {}, () => {});
+    return true;
+  }
+
+  // null: another worker does it already
+  async #gc(full) {
     if (!navigator.locks) return 0;
     // one tab at a time
     return navigator.locks.request(`${this.name}-image-gc`, { ifAvailable: true }, async (lock) => {
-      if (!lock) return 0;
+      if (!lock) return null;
       const layers = new Map(); // file name -> {size, used, forgotten, index}
       const get = (n) => layers.get(n) || layers.set(n, { size: 0, used: 0, forgotten: false, index: false }).get(n);
       for await (const [name, h] of this.dir.entries()) {
@@ -498,25 +513,26 @@ class OPFSStore {
       // Layers that forget left to the pods that ran with them, and ones
       // without an index: a pull that broke off, or a layer of a linux/386
       // image that a version of 2026 pulled (it has a .json).
+      let left = 0;
       for (const [name, l] of layers) {
-        if ((l.forgotten || !l.index) && await removeLayer(this.name, this.dir, name)) layers.delete(name);
+        if ((l.forgotten || !l.index) && await removeLayer(this.name, this.dir, name)) { layers.delete(name); left += l.size; }
       }
       let total = 0;
       for (const l of layers.values()) total += l.size;
       const capacity = await imageFSCapacity();
-      if (total <= capacity * HIGH) return 0;
-      const goal = total - capacity * LOW;
-      console.info(`${this.name}: image garbage collection: the image file system is at ${Math.round((total / capacity) * 100)} %, which is over the high threshold (${HIGH * 100} %). Trying to free ${goal} bytes down to the low threshold (${LOW * 100} %).`);
+      if (!full && total <= capacity * HIGH) return left;
+      const goal = full ? total : total - capacity * LOW;
+      console.info(`${this.name}: image garbage collection: ${full ? "no space left, deleting unused images" : `the image file system is at ${Math.round((total / capacity) * 100)} %, which is over the high threshold (${HIGH * 100} %). Trying to free ${goal} bytes down to the low threshold (${LOW * 100} %).`}`);
       let freed = 0;
       const now = Date.now();
       for (const [name, l] of [...layers].sort((a, b) => a[1].used - b[1].used)) {
         if (freed >= goal) break;
-        if (now - l.used < MIN_AGE) continue;
+        if (!full && now - l.used < MIN_AGE) continue;
         // not while a pod runs with it, and not while a pull unpacks it
         if (await removeLayer(this.name, this.dir, name)) freed += l.size;
       }
-      if (freed < goal) console.warn(`${this.name}: image garbage collection freed ${freed} bytes, wanted ${goal}: the other layers are in use`);
-      return freed;
+      if (!full && freed < goal) console.warn(`${this.name}: image garbage collection freed ${freed} bytes, wanted ${goal}: the other layers are in use`);
+      return left + freed;
     });
   }
 
@@ -545,6 +561,7 @@ class MemoryStore {
   // The layers go with the worker: nothing to collect.
   async use() {}
   async gc() { return 0; }
+  async makeRoom() { return false; }
 
   async add(digest, fetch, verify, mediaType) {
     const chunks = [];

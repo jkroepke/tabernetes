@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { batched, layerFile, openStore } from "../api/layers.mjs";
 
-async function collect(t, sizes) {
+async function collect(t, sizes, gc = (store) => store.gc()) {
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const oldHandle = Object.getOwnPropertyDescriptor(globalThis, "FileSystemFileHandle");
   t.after(() => {
@@ -34,7 +34,7 @@ async function collect(t, sizes) {
   Object.defineProperty(globalThis, "FileSystemFileHandle", { configurable: true, value: FileHandle });
   const store = await openStore();
   assert.equal(store.persistent, true);
-  return { freed: await store.gc(), removed };
+  return { freed: await gc(store), removed };
 }
 
 test("image GC keeps unused layers below the 4 GiB budget", async (t) => {
@@ -47,6 +47,13 @@ test("image GC still frees old layers above the high threshold", async (t) => {
   const result = await collect(t, [2 * 2 ** 30, 2 * 2 ** 30]);
   assert.equal(result.freed, 2 * 2 ** 30);
   assert.ok(result.removed.includes("sha256-layer1.tar"));
+});
+
+test("all unused layers go when the storage is full", async (t) => {
+  const result = await collect(t, [2 ** 20, 2 ** 20], (store) => store.makeRoom());
+  assert.equal(result.freed, true);
+  assert.ok(result.removed.includes("sha256-layer0.tar") && result.removed.includes("sha256-layer1.tar"));
+  assert.equal((await collect(t, [], (store) => store.makeRoom())).freed, false);
 });
 
 test("image GC frees layers without an index", async (t) => {

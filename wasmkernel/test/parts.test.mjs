@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import zlib from "node:zlib";
 import { openStore } from "../api/layers.mjs";
-import { formatParts, Loader, parseParts, partBlob, tellFirst } from "../api/parts.mjs";
+import { formatParts, linkBusy, Loader, parseParts, partBlob, tellFirst } from "../api/parts.mjs";
 
 const sha = (b) => "sha256:" + createHash("sha256").update(b).digest("hex");
 
@@ -102,10 +102,10 @@ async function setup(t) {
 // pods before read first, without it the index service does not know such lists
 const mirror = (l, hook = () => undefined, first = undefined) => {
   const asked = [];
-  const get = async (kind, path, range) => {
+  const get = async (kind, path, range, signal) => {
     if (path.endsWith("/first")) return new Response(first ?? "", { status: first === undefined ? 404 : 200 });
     asked.push([kind, range]);
-    const other = await hook(kind, range, asked.length);
+    const other = await hook(kind, range, asked.length, signal);
     if (other) return other;
     if (kind === "index") return new Response(l.head);
     const [, from, to] = range.match(/^bytes=(\d+)-(\d+)$/).map(Number);
@@ -266,6 +266,73 @@ test("the parts that the pods before read first come first", async (t) => {
   resolve();
   assert.deepEqual(Buffer.from(await blob.read(700000, 5000)), l.tar.subarray(700000, 705000));
   assert.equal(await loaded, true);
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("the rest of an image waits while somebody waits for another one", async (t) => {
+  for (const by of ["a program that reads its image", "the pull of a whole layer"]) await t.test(by, async (t) => {
+    const { store } = await setup(t), rest = layer(60), l = layer();
+    const a = mirror(rest, () => sleep(100)), b = mirror(l, () => sleep(60));
+    const background = new Loader(store, a.get).load(rest.digest, Promise.resolve(rest.diffID));
+    await until(() => a.asked.length > 2);
+    if (by === "the pull of a whole layer") {
+      const end = linkBusy(store);
+      t.after(end);
+      await sleep(30);
+      const n = a.asked.length;
+      await sleep(400);
+      assert.equal(a.asked.length, n);
+      end();
+    } else {
+      const loaded = new Loader(store, b.get).load(l.digest, Promise.resolve(l.diffID)), { blob } = await partBlob(store, l.digest);
+      await blob.read(0, 10);
+      const n = a.asked.length;
+      for (let at = 200000; at < 900000; at += 200000) await blob.read(at, 10);
+      assert.equal(a.asked.length, n);
+      assert.equal(await loaded, true);
+    }
+    assert.equal(await background, true);
+  });
+});
+
+test("a program does not wait behind a large request for the rest of the image", { timeout: 10000 }, async (t) => {
+  const { store } = await setup(t), l = layer(80), start = l.places.map(([, from]) => from), parts = start.length - 1;
+  const at = (part) => l.places[part][0], ended = [];
+  let large = null, allowed = 0; // the parts of the first large request that the mirror sends
+  t.after(() => { allowed = Infinity; });
+  const m = mirror(l, (kind, range, n, signal) => {
+    if (kind !== "blobs" || large) return undefined;
+    const [first, end] = range.slice(6).split("-").map((x, i) => start.indexOf(Number(x) + i));
+    if (end - first < 8) return undefined;
+    large = { first, end };
+    allowed = first + 2;
+    signal.addEventListener("abort", () => ended.push(range));
+    let next = first;
+    return new Response(new ReadableStream({ async pull(c) {
+      while (next >= allowed && !signal.aborted) await sleep(5);
+      if (signal.aborted) return c.error(signal.reason);
+      c.enqueue(new Uint8Array(l.blob.subarray(start[next], start[++next])));
+      if (next === end) c.close();
+    } }, { highWaterMark: 0 }), { status: 206 });
+  });
+  const loaded = new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), { blob } = await partBlob(store, l.digest);
+  await until(() => large && blob.has(at(large.first), 10));
+  const n = m.asked.length;
+  // the part that it brings next
+  const next = blob.read(at(large.first + 2), 10);
+  await sleep(50);
+  allowed++;
+  await next;
+  assert.deepEqual([ended.length, m.asked.length], [0, n]);
+  // one that it brings last
+  const last = large.end - 1;
+  await blob.read(at(last), 10);
+  assert.equal(ended.length, 1);
+  assert.equal(m.asked[n][1], `bytes=${start[last]}-${start[Math.min(last + 2, parts)] - 1}`);
+  assert.equal(await loaded, true);
+  const all = await blob.read(0, l.tar.length);
+  assert.equal(sha(all), l.diffID);
 });
 
 test("a pod tells what it read first, when the service does not know it", async () => {

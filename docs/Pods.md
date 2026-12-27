@@ -79,7 +79,9 @@ memory of the worker.
 Its garbage collection works like the one of the kubelet: above 85 % of 4 GiB
 (or of half the quota of the origin), the least recently used layers go until
 80 % are left. Layers of a running pod in any tab (a shared Web Lock per
-layer) and layers used in the last two minutes stay.
+layer) and layers used in the last two minutes stay. When the browser has less
+room than that and a pull gets `no space left on device`, all layers go that no
+pod uses, as on a node with disk pressure, and the pull tries once more.
 
 The files of the image come from `tabfs`, a file system of this kernel. It
 gets the index of each layer once and merges them with their whiteouts, so all

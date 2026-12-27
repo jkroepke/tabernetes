@@ -1,5 +1,5 @@
 // A real node in this tab (join --here): the node image of join, with the
-// unmodified kubelet, containerd, runc, kube-proxy and flannel, runs in a VM
+// unmodified kubelet, containerd, crun, kube-proxy and flannel, runs in a VM
 // like a pod (vm.js, vmworker.js), on a kernel that has what a node needs
 // (cgroups, bridge, VXLAN, netfilter, overlayfs).
 //
@@ -12,9 +12,8 @@ import { mirrorEndpoint, mirrorsOf } from "../../wasmkernel/api/images.mjs";
 import { vmAPI } from "./vm.js";
 
 // As much as a WebAssembly memory can have: the kernel takes it only when the node
-// needs it. The files that containerd unpacks are in there (overlayfs needs
-// extended attributes, and tabfs has none), the preloaded images of kube-proxy,
-// flannel and CoreDNS among them.
+// needs it. What the containers write is in there (overlayfs on a tmpfs), but not
+// their images (nodeimages.js).
 const MEMORY = 4 * 2 ** 30;
 // Where the browser allows it (isolated.js) and the computer has them. Each one costs memory
 // and time all the while, so more than that are there for who asks.

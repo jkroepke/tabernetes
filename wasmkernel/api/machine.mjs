@@ -328,6 +328,13 @@ export class Machine {
     return c;
   }
 
+  /**
+   * Layers that a program of the machine mounts by itself (mount -t tabfs -o index=<the number that this
+   * returns>), as the containerd of a node does it. Call it once the machine runs.
+   * @param {{layers: Array<{index: object, blob: object}>}} image as the image of create
+   */
+  share(image) { return this.mounts.push(tabfsLayers(image)) - 1; }
+
   // ---- the start ----
 
   // Starts a container with onOutput. The first ones go with the configuration.

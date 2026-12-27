@@ -23,7 +23,7 @@ class Pod {
       const v = new DataView(f.buffer, f.byteOffset, f.length);
       assert.equal(v.getUint16(12), 0x800);
       assert.equal(v.getUint16(16), f.length - 14);
-      const s = { from: [...f.subarray(26, 30)].join("."), proto: f[23] };
+      const s = { from: [...f.subarray(26, 30)].join("."), to: [...f.subarray(30, 34)].join("."), proto: f[23] };
       if (s.proto === 6) Object.assign(s, { port: v.getUint16(34), podPort: v.getUint16(36), seq: v.getUint32(38), ack: v.getUint32(42), flags: f[47], window: v.getUint16(48), data: f.slice(34 + (f[46] >> 4) * 4) });
       else if (s.proto === 17) Object.assign(s, { port: v.getUint16(34), podPort: v.getUint16(36), data: f.slice(42) });
       else if (s.proto === 1) Object.assign(s, { type: f[34], code: f[35], data: f.slice(38) });
@@ -313,6 +313,39 @@ test("the pod closes first, while data still waits", () => {
   assert.equal(pod.net.connections.size, 0);
 });
 
+test("pods behind a node: an answer goes to the address that asked", async () => {
+  const node = new Pod(), taken = [];
+  node.net.claimTCP = (c) => { if (c.port !== 443) return false; taken.push(c); return true; };
+  const from = (ip, send) => { node.address = ip; send(); node.address = POD.join("."); };
+  const pods = ["10.244.1.2", "10.244.1.3"];
+  // the same ports, so only the address tells the connections apart
+  for (const ip of [node.address, ...pods]) from(ip, () => node.tcp("10.96.0.1", 40000, 443, { seq: 7, flags: SYN }));
+  for (const c of taken) c.accept();
+  node.run();
+  assert.deepEqual(node.segments.map((s) => [s.to, s.flags]), [node.address, ...pods].map((ip) => [ip, SYN | ACK]));
+  const data = [];
+  taken.forEach((c, i) => c.on("data", (d) => data.push([i, ...d])));
+  from(pods[1], () => node.tcp("10.96.0.1", 40000, 443, { seq: 8, ack: node.segments[2].seq + 1, flags: ACK, data: [1, 2] }));
+  taken[1].write(Uint8Array.of(3));
+  assert.deepEqual(data, [[2, 1, 2]]);
+  node.segments = [];
+  // what nobody takes, UDP and pings
+  from(pods[0], () => {
+    node.tcp("10.0.0.1", 40001, 81, { seq: 7, flags: SYN });
+    node.udp("10.0.0.1", 5000, 53, [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 99, 111, 109, 0, 0, 1, 0, 1]);
+    node.udp("10.0.0.1", 5000, 54, [1]);
+    node.ip("10.0.0.1", 1, [8, 0, 0, 0, 0, 1, 0, 1]);
+  });
+  await new Promise(setImmediate);
+  node.run();
+  assert.deepEqual(node.segments.map((s) => [s.to, s.proto]), [[pods[1], 6], [pods[0], 6], [pods[0], 6], [pods[0], 1], [pods[0], 1], [pods[0], 17]]);
+  // a node opens connections to its pods as before
+  const c = node.net.connect(80, undefined, pods[0]);
+  node.run();
+  from(pods[0], () => node.tcp(GATEWAY.join("."), 80, c.port, { seq: 9, ack: node.segments.at(-1).seq + 1, flags: SYN | ACK }));
+  assert.equal(c.state, "established");
+});
+
 test("connections that nobody takes are reset, forgotten ones ask again", () => {
   const pod = new Pod();
   pod.tcp("93.184.216.34", 40000, 443, { seq: 7, flags: SYN });
@@ -372,6 +405,31 @@ test("HTTP to port 80 becomes a fetch()", async () => {
   assert.match(await request(3, "GET / HTTP/1.0\r\nHost: down\r\n\r\n"), /^HTTP\/1\.1 502 [^]*Failed to fetch\n$/);
   assert.match(await request(4, "GET / HTTP/1.0\r\nbad header\r\n\r\n"), /^HTTP\/1\.1 400 /);
   assert.deepEqual(asked, [["http://example.com/x?y", "GET", "1", undefined], ["http://example.com:8080/p", "POST", null, "abcdef"], ["http://down/", "GET", null, undefined]]);
+});
+
+test("a download ends when the pod closes the connection", async () => {
+  for (const knows of [true, false]) { // a fetch() that knows the signal, or one that does not
+    const pod = new Pod();
+    let read = 0, signal, ended = null;
+    pod.net.fetch = async (url, o) => {
+      ({ signal } = o);
+      return new Response(new ReadableStream({
+        start(body) { if (knows) signal.addEventListener("abort", () => { ended = "aborted"; body.error(signal.reason); }); },
+        pull(body) { read += 65536; body.enqueue(new Uint8Array(65536)); },
+        cancel() { ended = "canceled"; },
+      }, { highWaterMark: 0 }));
+    };
+    const send = (o) => pod.tcp("192.168.87.1", 1, 80, o), turn = async () => { for (let i = 0; i < 100; i++) await new Promise(setImmediate); };
+    send({ seq: 0, flags: SYN });
+    send({ seq: 1, ack: 1338, flags: ACK, data: new TextEncoder().encode("GET / HTTP/1.1\r\nHost: x\r\n\r\n") });
+    await turn();
+    const before = read;
+    assert.ok(before > 65536 && before < 8 << 20, `${before} bytes wait for the pod`);
+    send({ seq: 100, flags: RST });
+    await turn();
+    assert.equal(ended, knows ? "aborted" : "canceled");
+    assert.ok(read <= before + 65536, `${read - before} bytes more`);
+  }
 });
 
 test("a large body of a request is not copied again for every segment", async () => {

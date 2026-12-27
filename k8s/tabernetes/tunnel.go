@@ -327,7 +327,24 @@ func (c *cluster) prepareJoin(open js.Value, relay string) (map[string]any, erro
 	if pair != nil {
 		info["pairing"] = pair.js()
 	}
+	if flannel, err := flannelConfig(context.Background()); err == nil {
+		info["flannel"] = flannel
+	}
 	return info, nil
+}
+
+// flannelConfig has what a node in a tab needs to be Ready before its flannel
+// pod runs (node/agent/cni.go). Without flannel there is an error.
+func flannelConfig(ctx context.Context) (map[string]any, error) {
+	cs, err := adminClient()
+	if err != nil {
+		return nil, err
+	}
+	cm, err := cs.CoreV1().ConfigMaps("kube-flannel").Get(ctx, "kube-flannel-cfg", metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"cni": cm.Data["cni-conf.json"], "net": cm.Data["net-conf.json"]}, nil
 }
 
 func createBootstrapToken(ctx context.Context, id, secret string) error {

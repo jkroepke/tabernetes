@@ -9,7 +9,7 @@
 // No Node.js API in here.
 import { WebtuxError, packError, unpackError } from "./errors.mjs";
 import { openStore } from "./layers.mjs";
-import { Loader, PARTS_MIN, partBlob, partsSupported, tellFirst } from "./parts.mjs";
+import { linkBusy, Loader, PARTS_MIN, partBlob, partsSupported, tellFirst } from "./parts.mjs";
 import { SHA256 } from "./sha256.mjs";
 
 const PLATFORM = { os: "linux", architecture: "arm64" };
@@ -23,6 +23,8 @@ const PULL_PARALLEL = 3;
 // JavaScript (sha256.mjs). The JavaScript hash took ~400 ms of the ~1.3 s
 // pull of nginx (64 MB in 7 layers) on the only thread that also unpacks.
 const SUBTLE_HASH_MAX = 64 * 2 ** 20;
+// A file up to this size unpacks here (Images.layer): sooner than a worker starts.
+const INLINE_MAX = 2 ** 20;
 
 const noPlatform = (ref, has) => new WebtuxError("no-matching-platform",
   `failed to pull and unpack image "${ref.name}": no match for platform in manifest: not found (the node runs ${PLATFORM.os}/${PLATFORM.architecture} images, ${has})`);
@@ -126,6 +128,53 @@ async function sha256(bytes) {
   return "sha256:" + hex(await crypto.subtle.digest("SHA-256", bytes));
 }
 
+// checked streams the blob of a layer from open() and hashes it on the way. verify()
+// throws once the stream ended when the digest is wrong. size is the one
+// of the descriptor in the manifest.
+function checked(digest, size, open) {
+  // in memory and crypto.subtle, or streamed through sha256.mjs
+  let buf = crypto.subtle && size > 0 && size <= SUBTLE_HASH_MAX ? new Uint8Array(size) : null;
+  let hash = buf ? null : new SHA256();
+  let at = 0;
+  let got = "";
+  const fetchLayer = async () => {
+    // A broken connection fails the stream with a WebtuxError, so that the
+    // pull does not report it as an unpack error.
+    const body = (await open()).getReader();
+    return new ReadableStream({
+      pull: async (c) => {
+        let chunk;
+        try {
+          chunk = await body.read();
+        } catch (e) {
+          throw new WebtuxError("registry-unreachable", `failed to copy: read ${digest}: ${e.message}`);
+        }
+        if (chunk.done) {
+          got = "sha256:" + (buf ? hex(await crypto.subtle.digest("SHA-256", buf.subarray(0, at))) : hash.hex());
+          buf = null;
+          c.close();
+          return;
+        }
+        if (buf && at + chunk.value.length > buf.length) {
+          // more than the descriptor says: the digest cannot match, but
+          // the error should be the one of a wrong digest
+          hash = new SHA256().update(buf.subarray(0, at));
+          buf = null;
+        }
+        if (buf) buf.set(chunk.value, at);
+        else hash.update(chunk.value);
+        at += chunk.value.length;
+        c.enqueue(chunk.value);
+      },
+      cancel: (why) => body.cancel(why),
+    });
+  };
+  const verify = () => {
+    if (got !== digest) throw new WebtuxError("digest-mismatch", `failed commit on ref "layer-${digest}": unexpected commit digest ${got}, expected ${digest}`);
+  };
+  return { fetch: fetchLayer, verify };
+}
+
 // Pull fetches the manifests and blobs of one image, the config through the
 // Cache Storage. endpoint ({url, headers, repository}) is set before anything asks the
 // registry.
@@ -137,12 +186,12 @@ class Pull {
     this.cache = cacheName && globalThis.caches ? caches.open(cacheName).catch(() => null) : Promise.resolve(null);
   }
 
-  get(path, headers, base) {
+  get(path, headers, base, signal) {
     const { url, headers: more, repository = this.ref.repository } = this.endpoint;
     // The HTTP cache of Chromium does one request after the other for the same URL, also when each
     // asks for another range: a part would wait for the answers to all before it.
     const cache = headers?.Range ? "no-store" : "default";
-    return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more }, cache });
+    return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more }, cache, signal });
   }
 
   tell(path, body, base) {
@@ -204,55 +253,14 @@ class Pull {
     return new URL(`/${this.prefix}-blobs/${digest}`, self.location.href).href;
   }
 
-  // layer streams the blob of a layer and hashes it on the way. verify()
-  // throws once the stream ended when the digest is wrong. size is the one
-  // of the descriptor in the manifest.
   layer(digest, size) {
-    // in memory and crypto.subtle, or streamed through sha256.mjs
-    let buf = crypto.subtle && size > 0 && size <= SUBTLE_HASH_MAX ? new Uint8Array(size) : null;
-    let hash = buf ? null : new SHA256();
-    let at = 0;
-    let got = "";
-    const fetchLayer = async () => {
+    return checked(digest, size, async () => {
       const r = await this.get(`blobs/${digest}`).catch((e) => {
         throw new WebtuxError("registry-unreachable", `failed to copy: httpReadSeeker: failed open: ${e.message} (${this.unreachable})`);
       });
       if (!r.ok) throw this.refused(r, "failed to copy: httpReadSeeker: failed open: unexpected status code");
-      // A broken connection fails the stream with a WebtuxError, so that the
-      // pull does not report it as an unpack error.
-      const body = r.body.getReader();
-      return new ReadableStream({
-        pull: async (c) => {
-          let chunk;
-          try {
-            chunk = await body.read();
-          } catch (e) {
-            throw new WebtuxError("registry-unreachable", `failed to copy: read ${digest}: ${e.message}`);
-          }
-          if (chunk.done) {
-            got = "sha256:" + (buf ? hex(await crypto.subtle.digest("SHA-256", buf.subarray(0, at))) : hash.hex());
-            buf = null;
-            c.close();
-            return;
-          }
-          if (buf && at + chunk.value.length > buf.length) {
-            // more than the descriptor says: the digest cannot match, but
-            // the error should be the one of a wrong digest
-            hash = new SHA256().update(buf.subarray(0, at));
-            buf = null;
-          }
-          if (buf) buf.set(chunk.value, at);
-          else hash.update(chunk.value);
-          at += chunk.value.length;
-          c.enqueue(chunk.value);
-        },
-        cancel: (why) => body.cancel(why),
-      });
-    };
-    const verify = () => {
-      if (got !== digest) throw new WebtuxError("digest-mismatch", `failed commit on ref "layer-${digest}": unexpected commit digest ${got}, expected ${digest}`);
-    };
-    return { fetch: fetchLayer, verify };
+      return r.body;
+    });
   }
 
   // blob fetches a small blob (the config) through the Cache Storage.
@@ -319,6 +327,25 @@ export class Images {
     p.endpoint = endpointOf(typeof registry === "function" ? await registry(ref) : mirrorFor(registry, ref), ref);
     await this.open();
     return this.#fromRegistry(p, ref, onDownload, { later, anyPlatform, parts });
+  }
+
+  /**
+   * A layer from a file that the caller has, unpacked into the store unless it is there. It comes as in the
+   * layers of an image that pull returns.
+   * @param {string} digest the one of the file, which is its name in the store
+   * @param {() => Promise<Blob>} file its tar, packed or not
+   */
+  async layer(digest, file) {
+    await this.open();
+    const { store } = this, l = { digest };
+    await store.use(digest);
+    let index = await store.index(digest);
+    if (!index) {
+      const blob = await file(), w = store.persistent && blob.size > INLINE_MAX ? this.options.spawnUnpacker?.() : null;
+      await (w ? this.#inWorker(w, null, l, blob) : unpackFile(store, l, blob)).finally(() => w?.terminate());
+      index = await store.index(digest);
+    }
+    return { id: digest, index };
   }
 
   // Resolves the reference at the registry and pulls what is missing.
@@ -457,15 +484,15 @@ export class Images {
   }
 
   // Unpacks the layer l in the worker w, or here if w fails (a browser that
-  // does not start it, for example).
-  #inWorker(w, p, l) {
+  // does not start it, for example). It comes from the registry (p), or from a file.
+  #inWorker(w, p, l, file) {
     return new Promise((resolve, reject) => {
       w.onmessage = ({ data }) => (data.error ? reject(unpackError(data.error)) : resolve());
       w.onerror = () => {
         w.onerror = w.onmessage = null;
-        unpackLayer(this.store, p, l).then(resolve, reject);
+        (file ? unpackFile(this.store, l, file) : unpackLayer(this.store, p, l)).then(resolve, reject);
       };
-      w.postMessage({ endpoint: p.endpoint, image: p.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType } });
+      w.postMessage({ endpoint: p?.endpoint, image: p?.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType }, file });
     });
   }
 }
@@ -479,7 +506,7 @@ export class Images {
  * @param {string} [options.directory] of the layers in OPFS (default "webtux")
  * @param {string} [options.cache] of the configs in the Cache Storage
  * @param {number} [options.parallel] layers that download at once (default 3)
- * @param {Function} [options.zstd] decoder for layers with zstd (layers.mjs)
+ * @param {Function} [options.zstd] unpacks layers with zstd (openStore of layers.mjs)
  * @param {() => object | null} [options.spawnUnpacker] makes a worker (or a port with
  *   onmessage, onerror, postMessage and terminate) that calls unpackLayerFor for each message. Without
  *   it, the layers unpack in this thread one after the other: the browser unpacks gzip on the
@@ -489,20 +516,28 @@ export class Images {
 export const openImages = (options = {}) => new Images(options);
 
 function loadParts(store, p, digests, diffIDs) {
-  const loader = new Loader(store, (kind, path, range) =>
-    p.get(`${kind}/${path}`, range && { Range: range }, kind === "index" ? p.endpoint.parts : undefined));
-  return Promise.all(digests.map((d, i) => loader.load(d, diffIDs.then((ids) => ids[i]))));
+  const loader = new Loader(store, (kind, path, range, signal) =>
+    p.get(`${kind}/${path}`, range && { Range: range }, kind === "index" ? p.endpoint.parts : undefined, signal));
+  const layers = digests.map((d, i) => loader.load(d, diffIDs.then((ids) => ids[i])));
+  void Promise.allSettled(layers).then(() => loader.close());
+  return Promise.all(layers);
 }
 
 // unpackLayer fetches a layer, checks its digest and unpacks it into the
 // image store.
 async function unpackLayer(store, p, l) {
-  const { fetch, verify } = p.layer(l.digest, l.size);
+  const done = p.endpoint.parts && l.size >= PARTS_MIN ? linkBusy(store) : () => {};
+  try { await unpack(store, l, () => p.layer(l.digest, l.size)); } finally { done(); }
+}
+const unpackFile = (store, l, file) => unpack(store, l, () => checked(l.digest, file.size, async () => file.stream()));
+async function unpack(store, l, source, last = false) {
+  const { fetch, verify } = source();
   try {
     await store.add(l.digest, fetch, verify, l.mediaType);
   } catch (e) {
     if (e instanceof WebtuxError) throw e;
     const full = e?.name === "QuotaExceededError";
+    if (full && !last && await store.makeRoom()) return unpack(store, l, source, true);
     throw new WebtuxError(full ? "no-space" : "bad-layer",
       `failed to extract layer ${l.digest}: write /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs: ${full ? "no space left on device" : e?.message || String(e)}`);
   }
@@ -520,6 +555,11 @@ const diffIDsOf = new WeakMap(); // port of a loader -> takes the digests of the
 export async function unpackLayerFor(port, m, options) {
   if (m.diffIDs) { diffIDsOf.get(port)(m.diffIDs); return; }
   try {
+    if (m.file) {
+      await unpackFile(await openStore(options), m.layer, m.file);
+      port.postMessage({});
+      return;
+    }
     const p = new Pull("", parseRef(m.image));
     p.endpoint = m.endpoint;
     if (m.parts) {

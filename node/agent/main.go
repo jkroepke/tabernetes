@@ -56,6 +56,8 @@ type offerToken struct {
 	// Mirrors are the registries that the page has a mirror for (docker.io,
 	// ghcr.io), for a node of the kind "vm": it has no other way to a registry.
 	Mirrors []string `json:"m,omitempty"`
+	// Flannel has the configuration of flannel, for a node of the kind "vm".
+	Flannel flannelFiles `json:"f,omitzero"`
 }
 
 // paired: the node stays when its tabs are gone and waits for new offers.
@@ -760,29 +762,18 @@ func writeFile(path, content string, mode os.FileMode) error {
 	return os.WriteFile(path, []byte(content), mode)
 }
 
+const containerdSocket = "/run/containerd/containerd.sock"
+
 func runNode(ctx context.Context, tok offerToken) error {
 	prepareUnprivileged()
 	if err := setupCgroups(); err != nil {
 		log.Printf("cgroups: %v", err)
 	}
 	files := map[string]string{
-		"/etc/kubernetes/pki/ca.crt": tok.CA,
-		"/etc/kubernetes/bootstrap-kubelet.conf": fmt.Sprintf(`apiVersion: v1
-kind: Config
-clusters:
-- name: tabernetes
-  cluster:
-    server: https://%s:6443
-    certificate-authority: /etc/kubernetes/pki/ca.crt
-contexts:
-- name: tabernetes
-  context: {cluster: tabernetes, user: kubelet-bootstrap}
-current-context: tabernetes
-users:
-- name: kubelet-bootstrap
-  user: {token: %s}
-`, apiserverIP, tok.Token),
-		"/var/lib/kubelet/config.yaml": `apiVersion: kubelet.config.k8s.io/v1beta1
+		"/etc/kubernetes/pki/ca.crt":             tok.CA,
+		"/etc/kubernetes/bootstrap-kubelet.conf": kubeletKubeconfig("token: " + tok.Token),
+	}
+	kubeletConfig := `apiVersion: kubelet.config.k8s.io/v1beta1
 kind: KubeletConfiguration
 authentication:
   anonymous: {enabled: false}
@@ -792,7 +783,7 @@ authorization: {mode: Webhook}
 cgroupDriver: cgroupfs
 clusterDNS: [10.96.0.10]
 clusterDomain: cluster.local
-containerRuntimeEndpoint: unix:///run/containerd/containerd.sock
+containerRuntimeEndpoint: unix://` + containerdSocket + `
 failSwapOn: false
 rotateCertificates: true
 resolvConf: /etc/resolv.conf
@@ -804,12 +795,18 @@ evictionHard:
 imageGCHighThresholdPercent: 100
 # flannel, kube-proxy, CoreDNS and pause are pulled on every join: in parallel.
 serializeImagePulls: false
-localStorageCapacityIsolation: false
 failCgroupV1: false
-`,
-	}
-	if inUserNS {
-		files["/var/lib/kubelet/config.yaml"] += "featureGates:\n  KubeletInUserNamespace: true\n"
+`
+	// In a container the kubelet does not find the file system of its files. In
+	// a VM it does, and there it counts ephemeral storage.
+	kubeletConfig += fmt.Sprintf("localStorageCapacityIsolation: %t\n", tok.Kind == "vm")
+	switch {
+	case inUserNS:
+		kubeletConfig += "featureGates:\n  KubeletInUserNamespace: true\n"
+	case tok.Kind == "vm":
+		// containerd tells the kubelet when a container ends. Else the kubelet
+		// only looks once per second, and flannel has two init containers.
+		kubeletConfig += "featureGates:\n  EventedPLEG: true\n"
 	}
 	for p, c := range files {
 		if err := writeFile(p, c, 0o600); err != nil {
@@ -828,16 +825,31 @@ failCgroupV1: false
 	// only after it reported progress, so a download that stalls in its first
 	// bytes is never cancelled. The local pull counts every HTTP request from
 	// its start.
-	pullTimeout, late := "20s", ""
+	pullTimeout, late, snapshots := "20s", "", ""
 	if tok.Kind == "vm" {
 		// The page does its own requests, and an image of the node image
 		// waits until its layer is there.
 		pullTimeout, late = "10m", lateImages
+		var err error
+		if snapshots, err = startSnapshotter(); err != nil {
+			log.Printf("the images go into the memory of the node: %v", err)
+		}
 	}
-	containerdConfig := "version = 3\n" +
+	containerdConfig := "version = 3\n" + snapshots +
 		"[plugins.'io.containerd.cri.v1.images']\n" +
 		"  image_pull_progress_timeout = '" + pullTimeout + "'\n" +
 		"  use_local_image_pull = true\n"
+	if tok.Kind == "vm" {
+		// The disk is memory: do not keep a layer packed and unpacked. And
+		// containerd asks for the size of the files of each container and the
+		// state of each layer every 10 seconds, which nobody here needs so often.
+		containerdConfig += "  discard_unpacked_layers = true\n" +
+			"  stats_collect_period = 60\n"
+	}
+	if snapshots != "" {
+		containerdConfig += "  snapshotter = '" + snapshotter + "'\n" +
+			"  disable_snapshot_annotations = false\n"
+	}
 	if mirror := startImageMirror(late); mirror != "" {
 		if tok.Kind == "vm" {
 			if err := writeMirrors(registryConfigDir, mirror, tok.Mirrors); err != nil {
@@ -849,16 +861,38 @@ failCgroupV1: false
 	}
 	containerdConfig += "[plugins.'io.containerd.cri.v1.runtime'.cni]\n" +
 		"  conf_dir = '" + cniReadyDir + "'\n" // see cni.go
+	if tok.Kind == "vm" {
+		// and one program less to start for each pod: containerd can set up lo
+		containerdConfig += "  bin_dirs = ['" + flannelBinDir + "', '/opt/cni/bin']\n" +
+			"  use_internal_loopback = true\n"
+	}
+	runtime := ""
+	if tok.Kind == "vm" {
+		// containerd asks each container for its CPU time every second, for a
+		// kubelet that looks every 10 seconds.
+		runtime += "  stats_collect_period = '10s'\n"
+	}
 	if inUserNS {
 		// No AppArmor and no lower oom_score_adj than our own in a user namespace.
-		containerdConfig += "[plugins.'io.containerd.cri.v1.runtime']\n" +
-			"  disable_apparmor = true\n" +
+		runtime += "  disable_apparmor = true\n" +
 			"  restrict_oom_score_adj = true\n"
 	}
-	if inUserNS || seccompFiltered() {
-		// containerd calls runc through the agent, see runc.go.
+	if runtime != "" {
+		containerdConfig += "[plugins.'io.containerd.cri.v1.runtime']\n" + runtime
+	}
+	binary := ""
+	switch {
+	case inUserNS || seccompFiltered():
+		binary = runcWrapper // see runc.go
+	case tok.Kind == "vm":
+		// Programs start slowly on an emulated CPU, and runc is a large one that
+		// starts itself again in every container. crun is written in C and takes
+		// a third of the time.
+		binary = "/usr/bin/crun"
+	}
+	if binary != "" {
 		containerdConfig += "[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]\n" +
-			"  BinaryName = '" + runcWrapper + "'\n"
+			"  BinaryName = '" + binary + "'\n"
 	}
 	if err := writeFile("/etc/tabernetes/containerd.toml", containerdConfig, 0o644); err != nil {
 		return err
@@ -873,23 +907,53 @@ failCgroupV1: false
 			return err
 		}
 	}
+	// The kubelet ends when it does not find containerd, but it is a large
+	// program: on the CPU of a VM it takes a second until it reads its
+	// configuration. So both start at once, and the configuration comes when
+	// containerd is there.
+	const configFile = kubeletDir + "/config.yaml"
+	startKubelet, err := holdFile(configFile, kubeletConfig)
+	if err != nil {
+		return err
+	}
+	bootstrapped := func() {}
+	if tok.Kind == "vm" {
+		bootstrapped = bootstrapAhead(ctx, tok)
+	}
 	go syncCNI(ctx)
 	go supervise(ctx, "containerd", "containerd", "--config=/etc/tabernetes/containerd.toml")
-	if err := waitForSocket(ctx, "/run/containerd/containerd.sock", 30*time.Second); err != nil {
-		return fmt.Errorf("containerd did not start, see /var/log/containerd.log: %w", err)
-	}
-	if tok.Kind == "vm" {
-		go pullFlannel(ctx)
-	}
 	go supervise(ctx, "kubelet", "kubelet",
 		"--bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf",
-		"--kubeconfig=/var/lib/kubelet/kubeconfig",
-		"--config=/var/lib/kubelet/config.yaml",
+		"--kubeconfig="+kubeletDir+"/kubeconfig",
+		"--config="+configFile,
 		"--hostname-override="+tok.Name,
 		"--node-ip="+tok.IP,
 		"--v=1",
 	)
-	return nil
+	if err := waitForSocket(ctx, containerdSocket, 30*time.Second); err != nil {
+		return fmt.Errorf("containerd did not start, see /var/log/containerd.log: %w", err)
+	}
+	if tok.Kind == "vm" {
+		pullAhead(ctx)
+	}
+	bootstrapped()
+	return startKubelet()
+}
+
+// holdFile makes a pipe of a file: who reads it waits until release writes the
+// content. After that it is a file like any other.
+func holdFile(path, content string) (release func() error, err error) {
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.RemoveAll(path), syscall.Mkfifo(path, 0o600)); err != nil {
+		return nil, err
+	}
+	pipe, err := os.OpenFile(path, os.O_RDWR, 0) // only for writing, it would wait for a reader
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		_, err := pipe.WriteString(content)
+		return errors.Join(replaceFile(path, []byte(content)), err, pipe.Close())
+	}, nil
 }
 
 func waitForSocket(ctx context.Context, path string, timeout time.Duration) error {
@@ -906,7 +970,7 @@ func waitForSocket(ctx context.Context, path string, timeout time.Duration) erro
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
 }

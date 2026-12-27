@@ -64,7 +64,7 @@ async function reference(files) {
   return `${BigInt.asUintN(64, sum).toString(16).padStart(16, "0")} ${n}`;
 }
 
-const CHECKS = ["new_file", "image_file", "truncate_sparse", "links", "rename_open", "dirs", "shared_mmap", "exec_file", "signal_and_page", "direct", "notify", "locks", "specials", "df", "big"];
+const CHECKS = ["new_file", "image_file", "truncate_sparse", "links", "rename_open", "dirs", "shared_mmap", "exec_file", "signal_and_page", "direct", "notify", "locks", "specials", "xattrs", "idmapped", "df", "big"];
 
 for (const read of ["sync", "async"]) {
   test(`tabfs, layer reads ${read}`, { skip, timeout: 120000 }, async () => {
@@ -81,8 +81,8 @@ for (const read of ["sync", "async"]) {
 }
 
 // What the page needs beside the root: layers with many whiteouts, a file of the image with
-// names in two directories, and a volume whose tree the kernel hands over at a sync.
-test("tabfs: whiteouts, hard links, the tree of a volume", { skip, timeout: 120000 }, async () => {
+// names in two directories, one with capabilities, and a volume whose tree the kernel hands over at a sync.
+test("tabfs: whiteouts, hard links, capabilities, the tree of a volume", { skip, timeout: 120000 }, async () => {
   const { layerIndex, filesIndex } = await import("../host/tabfs.mjs");
   const kernel = await loadKernel();
   const image = loadImage(path.join(env.IMAGES, "nginx"), {});
@@ -98,7 +98,12 @@ test("tabfs: whiteouts, hard links, the tree of a volume", { skip, timeout: 1200
   const far = [3 * 2 ** 30, 5 * 2 ** 30].map((offset, i) => ({ offset, text: `far ${i}\n` }));
   const huge = far.map(({ offset, text }, i) => [`far${i}`, "0", 0o644, 0, 0, 1, text.length, offset, ""]);
   const hugeBlob = { readInto(offset, dest) { dest.set(new TextEncoder().encode(far.find((f) => f.offset === offset).text)); return dest.length; } };
+  // the same program with cap_net_raw=ep and without
+  const [catLayer, catEntry] = [...image.indexes].flatMap(([id, entries]) => entries.filter(([p]) => /^(\.\/)?usr\/bin\/cat$/.test(p)).map((e) => [id, e]))[0];
+  const cat = await image.layers.get(catLayer).read(catEntry[7], catEntry[6]);
+  const capable = ["0100000200200000000000000000000000000000", undefined].map((caps, i) => [`cap${i}`, "0", 0o755, 0, 0, 1, cat.length, 0, "", caps]);
   const script = [
+    "for i in 0 1; do echo cap$i=$(setpriv --reuid 1000 --regid 1000 --clear-groups /cap$i /proc/self/status | grep CapEff); done",
     "cat /far0 /far1",
     "echo wh=$(ls /wh | tr '\\n' ' ')",
     // changed through one name, which is gone before the other is looked at
@@ -109,7 +114,8 @@ test("tabfs: whiteouts, hard links, the tree of a volume", { skip, timeout: 1200
   const conf = podConfig({ args: ["/bin/sh", "-c", script], env: [PATH] });
   conf.fs = [{ path: "/vol", options: "index=1,export" }];
   const root = tabfsRoot(image, podFiles(conf));
-  root.mounts[0].splice(1, 0, { index: layerIndex(upper), blob: { data } }, { index: layerIndex(lower), blob: { data } }, { index: layerIndex(huge), blob: hugeBlob });
+  root.mounts[0].splice(1, 0, { index: layerIndex(upper), blob: { data } }, { index: layerIndex(lower), blob: { data } }, { index: layerIndex(huge), blob: hugeBlob },
+    { index: layerIndex(capable), blob: { data: cat } });
   const keep = new Uint8Array(10000).fill(113);
   root.mounts.push([filesIndex({ "": { mode: 0o040770, uid: 5, gid: 6 }, old: { mode: 0o100644, data: "o" }, x: { mode: 0o100600, uid: 3, data: "xx" }, keep: { mode: 0o100644, data: keep } })]);
   const exported = [];
@@ -120,6 +126,7 @@ test("tabfs: whiteouts, hard links, the tree of a volume", { skip, timeout: 1200
   await pod.wait("exit", (l) => l.startsWith("exit 0 ") || l.startsWith("halt "), 110000);
   const out = pod.console();
   assert.match(out, /^wh=f333\r?$/m, out.slice(-2000));
+  assert.match(out, /^cap0=CapEff: 0{12}2000\r?\ncap1=CapEff: 0{16}\r?$/m, out.slice(-2000));
   assert.match(out, /^far 0\r?\nfar 1\r?$/m, out.slice(-2000));
   assert.match(out, /^hl=changed 600:1\r?$/m, out.slice(-2000));
   assert.match(out, /overlay \/vol tabfs rw,relatime,index=1,export/, out.slice(-2000));

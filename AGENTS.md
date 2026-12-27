@@ -207,8 +207,12 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   built-in of the terminal cannot run a command line with `exec` while it runs
   in the shell of the shared worker (it waits forever), so the agent logs
   "is Ready" and `join --here` waits for that. The images that the node image
-  brings are its last layers, and the node starts before the page has them
-  (label `io.tabernetes.late-layers`): keep them last in `node/Dockerfile`.
+  brings, `crictl` and `runc` are its last layers, and the node starts before the page has them
+  (label `io.tabernetes.late-layers`): keep them last in `node/Dockerfile`. crun starts the containers, because runc
+  is a large Go program and takes three times as long on the emulated CPU (2026-12-27). containerd takes
+  every layer from the image store of the page (`node/agent/snapshots.go`, 2026-12-27): before, all images
+  were in the memory of the VM. The agent does ahead what the kubelet and flannel would wait for
+  ("The start of a node" in `wasmkernel/AGENTS.md`, 2026-12-27).
 - **Several CPUs for a real node, and for pods that ask for them** (2026-12-26,
   "Several CPUs" in `wasmkernel/AGENTS.md`): a node has one per core of the
   computer, at most 4, and 4 GiB; a pod has the whole cores of its CPU limit, at
@@ -293,6 +297,14 @@ New numbers and dead ends go there, not into this file: agents load it in every 
     one request after the other for the same URL, whatever range each has.
   - Without a list and with answers that take over 60 ms to begin, the background
     goes on while a reader waits, behind the parts that were asked for last.
+  - All pods share the link, also those of other tabs (2026-12-27). A loader whose
+    program waits says so on a BroadcastChannel, and the others stop their background
+    (`#yield` in `parts.mjs`). A request of the background that is larger than what
+    comes in one round trip ends then, and the rest of it comes later. Before, a pod
+    waited for the rest of the image of the one before. HTTPD right behind nginx,
+    M4, 6 rounds, medians: 2994 -> 1650 ms with 50 Mbit/s and 30 ms, 2134 -> 1374
+    ms with 200 Mbit/s and 100 ms, on a real node 5.9 -> 3.1 s. The price: both
+    images are whole later, 2 % on the first link and 10 % on the second.
   - A `registry:3` answers a range request with the whole layer (200) while the
     layer is not in its cache, and keeps it only if somebody reads it to the
     end: then the loader does that.
@@ -336,8 +348,7 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   COOP/COEP, only `max-age=600`, and its CDN gzips the `.zst` again (so
   `Content-Length` is useless for progress; the page gets the exact size from
   the shortcode). Hence the binary is shipped as 32 MiB zstd frames and
-  decoded in workers with zstddec (zstd in Wasm, 2.5x faster than fzstd,
-  which `layers.mjs` still uses for streamed layers); Chromium's
+  decoded in workers with zstddec (zstd in Wasm, 2.5x faster than fzstd); Chromium's
   `DecompressionStream` has no zstd. ghcr.io answers the CORS preflight with 405, so OCI artifacts are no
   option for the binary either.
 - The blog's CSP adds `'wasm-unsafe-eval'` only on pages with the shortcode.

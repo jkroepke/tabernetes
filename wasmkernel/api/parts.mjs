@@ -19,6 +19,9 @@
 // the lock: {need: [first, end]} from a reader, {hello} for a new one, and from the loader
 // {state}, {have: [first, end]}, {done} and {none}: the layer has no index.
 //
+// All loaders of the browser share one link, and a program that waits goes before the rest of an
+// image that runs already: linkBusy tells the loaders of the others, which stop their background.
+//
 // No Node.js API in here.
 import { indexBytes, indexFile, openData, TarIndex, unpackLock } from "./layers.mjs";
 import { SHA256 } from "./sha256.mjs";
@@ -66,6 +69,7 @@ class LinkError extends Error {}
 const link = (e) => { throw new LinkError(e?.message || String(e)); };
 
 const channelOf = (store, digest) => new BroadcastChannel(`${store}-parts-${digest}`);
+const linkOf = (store) => new BroadcastChannel(`${store}-parts`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fileName = (digest) => digest.replace(":", "-");
 
@@ -77,6 +81,17 @@ function partAt(outs, at) {
     if (outs[mid] <= at) lo = mid; else hi = mid - 1;
   }
   return lo;
+}
+
+/**
+ * Somebody waits for something else that comes over the link: the background of all loaders stops.
+ * @param {object} store of layers.mjs, in OPFS
+ * @returns {() => void} ends it
+ */
+export function linkBusy(store) {
+  const link = linkOf(store.name), say = () => link.postMessage(null), timer = setInterval(say, QUIET);
+  say();
+  return () => { clearInterval(timer); link.close(); };
 }
 
 /** The numbers of the list "0,3-5,2" of the index service, or null if it is none. */
@@ -239,7 +254,7 @@ export class Loader {
     this.layers = []; // that this loader has the lock of
     this.asked = 0; // when a reader wanted something last
     this.running = 0; // requests for readers
-    this.background = 0;
+    this.background = new Set(); // its requests
     this.ahead = 0; // parts on their way that the pods before read first
     this.open = 0; // answers that come right now
     this.size = 1; // parts of the next request of the background
@@ -247,7 +262,12 @@ export class Loader {
     this.wait = 0; // ms until an answer begins, lately
     this.rate = 0; // bytes per ms after that, of all requests
     this.at = null; // {layer, part} behind the ones that a reader asked for last
+    this.others = -Infinity; // when somebody else waited for the link last
+    this.link = linkOf(store.name);
+    this.link.onmessage = () => { this.others = performance.now(); this.size = 1; this.#yield(); };
   }
+
+  close() { this.link.close(); }
 
   /**
    * Loads a layer. It resolves when all of it is there (true), or with false when there is no index.
@@ -330,6 +350,8 @@ export class Loader {
   #need(layer, [first, end]) {
     this.asked = performance.now();
     this.size = 1;
+    this.link.postMessage(null);
+    this.#yield(layer, first);
     if (layer.whole) return; // it comes
     const last = Math.min(end + AHEAD, layer.have.length);
     this.at = { layer, part: last };
@@ -338,7 +360,7 @@ export class Loader {
       let b = a + 1;
       while (b < last && !layer.have[b] && !layer.asked[b]) b++;
       this.running++;
-      void this.#fetch(layer, a, b).finally(() => { this.running--; this.#pump(); });
+      void this.#fetch({ layer, first: a, end: b }).finally(() => { this.running--; this.#pump(); });
       a = b;
     }
     this.#pump();
@@ -348,21 +370,38 @@ export class Loader {
   #pump() {
     this.#known();
     if (this.ahead) return; // calls again
-    if (this.timer) return;
-    const quiet = this.asked + QUIET - performance.now();
-    if ((quiet > 0 || this.running) && this.wait > FAR) {
-      // as much as comes in the time that a request waits, so that it does not slow the readers much
-      if (!this.background) this.#more(Math.min(MOST, Math.max(1, Math.round(this.wait * this.rate / PART))));
+    const now = performance.now(), mine = this.asked + QUIET - now;
+    if ((mine > 0 || this.running) && this.wait > FAR) {
+      // so little that it does not slow the readers much
+      if (!this.background.size) this.#more(Math.min(MOST, this.#pipe));
       return;
     }
+    if (this.timer) return;
+    // a program that waits in another pod says so with every part that it gets
+    const quiet = Math.max(mine, this.others + QUIET + this.wait + (this.rate && 2 * PART / this.rate) - now);
     if (quiet > 0) {
       this.timer = setTimeout(() => { this.timer = 0; this.#pump(); }, quiet);
       return;
     }
     if (this.running) return; // calls again
-    while (this.background < (this.size < MOST ? 1 : 3)) {
+    while (this.background.size < (this.size < MOST ? 1 : 3)) {
       const { size } = this;
       if (!this.#more(size, () => { if (this.size === size) this.size = Math.min(MOST, size * 2); })) return;
+    }
+  }
+
+  // The parts that come in the time that a request waits.
+  get #pipe() { return Math.max(1, Math.round(this.wait * this.rate / PART)); }
+
+  // A program waits, for this part of the layer or for another image: the large requests of the
+  // background end, unless they bring the part next. What they did not bring comes later.
+  #yield(layer, part) {
+    const most = this.#pipe;
+    for (const r of this.background) {
+      if (r.layer.whole || r.end - r.first <= most || (r.layer === layer && part >= r.first && part <= r.first + most)) continue;
+      r.layer.asked.fill(0, r.first, r.end);
+      this.background.delete(r);
+      r.stop.abort();
     }
   }
 
@@ -381,7 +420,8 @@ export class Loader {
         while (b - a < FIRST_SIZE && first[layer.next] === b && free(layer, b)) { b++; layer.next++; }
         const n = b - a;
         this.ahead += n;
-        void this.#fetch(layer, a, b).finally(() => { this.ahead -= n; this.#pump(); });
+        this.link.postMessage(null);
+        void this.#fetch({ layer, first: a, end: b }).finally(() => { this.ahead -= n; this.#pump(); });
         more = true;
       }
     }
@@ -391,8 +431,9 @@ export class Loader {
   #more(size, then) {
     const next = this.#next(size);
     if (!next) return false;
-    this.background++;
-    void this.#fetch(...next).then(then).finally(() => { this.background--; this.#pump(); });
+    next.stop = new AbortController();
+    this.background.add(next);
+    void this.#fetch(next).then(then).finally(() => { this.background.delete(next); this.#pump(); });
     return true;
   }
 
@@ -406,7 +447,7 @@ export class Loader {
         if (!free(a)) continue;
         let b = a + 1;
         while (b - a < size && free(b)) b++;
-        return [layer, a, b];
+        return { layer, first: a, end: b };
       }
     }
     return null;
@@ -415,15 +456,17 @@ export class Loader {
   // Gets the parts from first to end, and tries again until they are there: for a program in the
   // pod, a broken connection is a slow disk. When a part does not unpack, the index is wrong, and
   // the mirror may have deleted the one that this page kept: then the layer comes from its start,
-  // which needs none, and only once for all that wait for a part.
-  async #fetch(layer, first, end) {
-    layer.asked.fill(1, first, end);
+  // which needs none, and only once for all that wait for a part. r.first moves on with the parts
+  // that are there.
+  async #fetch(r) {
+    const { layer, end, stop } = r;
+    layer.asked.fill(1, r.first, end);
     let bad = 0;
     for (let wait = 500; ; wait = Math.min(wait * 2, 15000)) {
       try {
-        while (first < end && layer.have[first]) first++;
-        if (first === end) return;
-        if (bad < 3) await this.#unpack(layer, first, end, (n) => (first = n));
+        while (r.first < end && layer.have[r.first]) r.first++;
+        if (r.first === end || stop?.signal.aborted) return;
+        if (bad < 3) await this.#unpack(layer, r.first, end, (n) => (r.first = n), false, stop?.signal);
         else {
           if (layer.whole) throw new LinkError("the whole layer is on its way");
           layer.whole = true;
@@ -431,6 +474,7 @@ export class Loader {
         }
         return;
       } catch (e) {
+        if (stop?.signal.aborted) return;
         console.warn(`${layer.digest}: ${e?.message || e}, trying again`);
         if (!(e instanceof LinkError)) bad++;
         await sleep(wait);
@@ -438,10 +482,10 @@ export class Loader {
     }
   }
 
-  async #unpack(layer, first, end, got, whole = false) {
+  async #unpack(layer, first, end, got, whole = false, signal = undefined) {
     const { digest, places } = layer, a = places[first], b = places[end], start = performance.now();
     const range = async (kind, path, from, to) => {
-      const r = await this.get(kind, path, `bytes=${from}-${to - 1}`).catch(link);
+      const r = await this.get(kind, path, `bytes=${from}-${to - 1}`, signal).catch(link);
       if (kind === "index" && r.status === 404) { void r.body?.cancel(); throw new Error("the mirror has no index anymore"); }
       if (r.status !== 206 && !(r.status === 200 && kind === "blobs")) { void r.body?.cancel(); throw new LinkError(`${r.url}: ${r.status} instead of a part`); }
       return r;
@@ -521,6 +565,7 @@ export class Loader {
     for (let i = first; i < end; i++) if (!layer.have[i]) { layer.have[i] = 1; layer.left--; }
     layer.marks.write(layer.have.subarray(first, end), { at: first });
     layer.channel.postMessage({ have: [first, end] });
+    if (this.running || this.ahead) this.link.postMessage(null);
     if (!layer.left) layer.complete.resolve();
   }
 

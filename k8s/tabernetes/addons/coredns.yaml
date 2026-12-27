@@ -118,6 +118,8 @@ spec:
           initialDelaySeconds: 60
         readinessProbe:
           httpGet: {path: /ready, port: 8181}
+          # as in k3s: it is not up at the first probe, and the next one came after 10 s
+          periodSeconds: 2
         volumeMounts:
         - name: config-volume
           mountPath: /etc/coredns

@@ -59,8 +59,11 @@ export interface ServeOptions {
    * returns calls accept() or reset() of the connection.
    */
   onConnect?: (to: { ip: string; port: number }) => ((connection: GuestConnection) => void) | "refuse" | "drop" | undefined;
-  /** For pulls: a decoder for layers with zstd (openStore of layers.mjs), and the name of the cache of the configurations. */
-  images?: { zstd?: new (ondata: (chunk: Uint8Array, last: boolean) => void) => { push(chunk: Uint8Array, last?: boolean): void }; cache?: string };
+  /**
+   * For pulls: a function that unpacks a layer with zstd (it may use the memory of a chunk again after
+   * write), and the name of the cache of the configurations.
+   */
+  images?: { zstd?: (chunks: AsyncIterable<Uint8Array>, write: (chunk: Uint8Array) => void) => Promise<void>; cache?: string };
 }
 /** Answers the calls of index.mjs. */
 export function serve(options?: ServeOptions): void;

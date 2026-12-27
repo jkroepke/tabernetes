@@ -52,15 +52,19 @@ every tab, and the tab drops the node.
 ## A node in the tab
 
 `join --here` needs no other machine: the same node image runs in a Linux VM
-in the tab. The kubelet, containerd, runc, kube-proxy and flannel are the
+in the tab. The kubelet, containerd, crun, kube-proxy and flannel are the
 unmodified `linux/arm64` programs. Only the kernel is ours (Linux compiled to
 WebAssembly, as for the [pods of a tab](Pods), with cgroups, overlayfs,
 VXLAN and netfilter in addition), and the programs run on an emulated CPU.
+[crun](https://github.com/containers/crun) starts the containers there, the
+default of CRI-O, and runc does on a node in Docker: on an emulated CPU, crun
+takes a third of the time. Some of its error messages read differently.
 
 It is there to look at how a real node works, and it is much slower than the
-kubelet of a tab: the node is Ready about 20 seconds after the image is there,
-and CoreDNS a few seconds later. It takes about 1.5 GB of memory, up to 4 GB.
-`unjoin <node>` or closing the tab ends it.
+kubelet of a tab: the node is Ready 1 to 5 seconds after `join --here`, plus the
+download of the first 45 MB of its image, and CoreDNS a few seconds later. It
+takes about 1.5 GB of memory, up to 4 GB. `unjoin <node>` or closing the tab
+ends it.
 
 The node has as many CPU cores as your computer, at most four, or with
 `join --here --cpus 8` at most eight: each one more takes about 70 MB of memory
@@ -72,8 +76,11 @@ Mac nor run Windows: some of them lack instructions that several cores need, and
 the browser does not tell.
 
 The node starts before all of its image is there: kube-proxy, flannel and
-CoreDNS are the last layers of the node image and more than half of it. They
-download while the kubelet starts.
+CoreDNS are the last layers of the node image and two thirds of it. They
+download while the kubelet starts. The agent does some of the work of the
+kubelet and of flannel ahead: it gets the client certificate, and it writes the
+network configuration of the node. Otherwise the node would wait for that most
+of the time.
 
 ```mermaid
 flowchart LR
@@ -101,7 +108,12 @@ flowchart LR
 - The images come through the registry mirrors of the page, like those of tab
   pods. Images of a registry without a mirror do not pull, except the ones that
   the node image brings.
-- What containerd unpacks is in the memory of the VM.
+- The images are not in the memory of the VM. Before containerd downloads a
+  layer, a snapshotter (`node/agent/snapshots.go`) asks the page for it, and the
+  node reads the files from the [image store](Pods#the-image-store) that the tab
+  pods use. So an image that was there once does not download again, also after a
+  reload. When the page has no room for it, containerd downloads it into the
+  memory of the VM.
 
 To see a pod on it, pin the pod to the node:
 
@@ -123,7 +135,7 @@ Some commands to look around there:
 | Command | Shows |
 | --- | --- |
 | `ps` | all processes of the node |
-| `crictl ps`, `crictl images` | the containers and images of containerd |
+| `crictl ps`, `crictl images` | the containers and images of containerd (`crictl` comes with the end of the node image, a few seconds after the node is Ready) |
 | `tail /var/log/kubelet.log` | the log of the kubelet; `containerd.log` is beside it |
 | `ip -br addr` | `eth0`, `flannel.1` (VXLAN), the bridge `cni0` and a veth per pod |
 | `cat /run/flannel/subnet.env` | the pod network that flannel has for this node |

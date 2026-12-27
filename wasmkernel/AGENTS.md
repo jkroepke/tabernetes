@@ -671,8 +671,10 @@ In the page (`web/src/vmworker.js`):
 
 Not done, and what to watch:
 
-- No xattrs and ACLs (the tar index of the page has none either). No device nodes from
-  the image (as before).
+- Extended attributes are in the memory of the kernel, like the ones of tmpfs, so a volume has none:
+  they would be gone in the next pod. From an image come only the capabilities of its files
+  (`security.capability`, in hex in the names of the index), which a layer pulled before 2026-12-27
+  does not have. No ACLs, and no device nodes from the image.
 - An inode with several names from the image whose known names are all deleted while
   another name was never looked at loses its changed attributes, and its data if the
   page cache drops it before the other name is first used.
@@ -954,8 +956,7 @@ CPU decodes its code and makes its modules there again. containerd and 8 pods on
 | a page fault takes the lock of its mapping only | 10.2 -> 9.6 s |
 | `rcupdate.rcu_expedited=1` | 9.98 -> 9.79 s, noise, not kept |
 
-**Not done.** The images of a node from the store of the page: unpacking flannel is half of the time until a node is
-Ready. One CPU less than cores, for the shared worker and the compiler of the engine.
+**Not done.** One CPU less than cores, for the shared worker and the compiler of the engine.
 
 ### The prototype (2026-12-25)
 
@@ -1068,7 +1069,7 @@ Node.js: the same within the noise).
 
 ### A real node (2026-12-25)
 
-`join --here` runs the node image (Alpine, kubelet 1.38, containerd 2.4, runc 1.6, the CNI
+`join --here` runs the node image (Alpine, kubelet 1.38, containerd 2.4, crun 1.31, the CNI
 plugins, kube-proxy, flannel, CoreDNS, all unmodified) on a kernel with
 `arch/wasm/configs/node.config` on top of `pod.config`. `test/browser/node.cjs` checks it with a
 node in each of two tabs.
@@ -1079,13 +1080,19 @@ the legacy iptables. `CPUSETS` needed a change to build without SMP.
 
 What does not, or what it needs:
 
-- tabfs has no extended attributes and no device nodes, and overlayfs needs both for its upper
-  directories. `/var/lib/containerd` is a tmpfs, so every unpacked image is in the memory of the
-  VM (4 GiB, until 2026-12-26 3000 MiB). `initrd` was placed wrong above 2 GiB of memory.
+- overlayfs makes device nodes in its upper directories, and tabfs has none. So `/var/lib/containerd` is
+  a tmpfs, and what the containers write is in the memory of the VM (4 GiB, until 2026-12-26 3000 MiB). So
+  were the images, until 2026-12-27 (below). `initrd` was placed wrong above 2 GiB of memory.
 - The MTU behind flannel is 1450: `host/tcpip.mjs` must honour the MSS of the other side. Before,
   CoreDNS never got its first large answer of the kube-apiserver.
 - The kubelet and containerd are large Go programs, emulated, and share the CPU with the pods. Since
   2026-12-26 a node has [several](#several-cpus-2026-12-26) in Chrome and Edge.
+- `localStorageCapacityIsolation` is off for nodes in Docker, where the kubelet does not find the file system of its
+  files. In a VM it does, but it was off there too until 2026-12-27. Then the kubelet knows no file system at all: the
+  node offered no ephemeral storage, so a pod that asks for some stayed Pending (many Helm charts do), `stats/summary`
+  was an error, and the eviction manager gave up every 10 s, also about memory. Now a pod above its limit is evicted
+  after about a minute. An idle node takes 158 -> 167 ms of CPU per second (cloud machine, 7 windows side by side), its
+  start as long as before.
 
 With one CPU, headless Chromium, cloud machine with 4 cores, registry on the same machine, one or two runs
 each: node Ready 30-34 s after the command (the image: 177 MB, pulled and
@@ -1094,25 +1101,130 @@ present image is Ready after 1.6 s, `nginx:alpine` with its pull after ~10 s. Me
 1188 -> 2633 MiB, an idle node with CoreDNS costs ~190 ms of CPU per second (a tab pod: ~0).
 Ping between two nodes through VXLAN 2.3-2.5 ms, 8 MiB over HTTP in 0.39 s.
 
-**The node starts before its image is complete.** A node is Ready once flannel runs, and the
-images that the node image brings are 87 of its 161 MB. Their blobs are the last three layers
-(flannel, kube-proxy, CoreDNS; the label `io.tabernetes.late-layers` has the number), the VM
-starts when the others are there, and the image mirror of the agent asks the page for a blob
-that is not on its disk yet (`http://node-image.tabernetes`, `lateFile` in `vmworker.js`). The
-agent pulls the images of flannel as soon as containerd runs: the kubelet asks for the second one
-only when the first container is done. flannel then starts before kube-proxy, so the page
-answers for the Service kubernetes (`10.96.0.1:443`) until the rules are there: without that,
-flannel ended and waited for its restart. Headless Chromium, 5 MB/s, fresh profile, two alternating rounds,
-v2.0.0 -> this: node Ready 60.5 / 62.9 -> 41.5 / 41.9 s after the command, CoreDNS Ready 89 / 95
--> 83 / 80 s, CPU unchanged. A second `join --here` in the same tab, image present: 22 s.
-Shipping these images unpacked in the layer, so that containerd need not gunzip them, made the
-node Ready ~2 s sooner and CoreDNS ~10 s later, for ~190 MB more on tabfs. Not kept.
+**The start of a node** (2026-12-25 to 2026-12-27). Most of the time until a node is Ready, nothing ran: one
+program waited for another one, for a timer or for the download. Now:
 
-**The first pods wait for flannel** (2026-12-26, `node/agent/cni.go`). containerd read the CNI file that the
-node image brings before flannel had a subnet: the node was Ready, and its first pods failed and
-tried again after 10 to 15 s. The agent now gives containerd the file once `/run/flannel/subnet.env` is there. So
-Ready comes later than it did, and CoreDNS sooner: 12.6 -> 16.1 s and 30.0 -> 21.5 s (cloud machine, 4 CPUs,
-one run each).
+1. The VM starts before the image is complete. What the kubelet does not need for its start is in the last layers, 94
+   of 141 MB: the images of kube-proxy, CoreDNS and flannel, `crictl` and `runc`. The label `io.tabernetes.late-layers` says
+   how many these are. The image mirror of the agent asks the page for a blob that is not on its disk yet
+   (`http://node-image.tabernetes`, `lateFile` in `vmworker.js`), and once all are there, the agent mounts them for
+   `crictl` and `runc` (`linkLate` in `node/agent/vm.go`).
+2. containerd and the kubelet start at once. The kubelet needs containerd, but not in the half second before it reads
+   its configuration. So that file is a pipe, and the agent writes to it when the socket of containerd is there
+   (`holdFile`). It pulls `pause` and the images of flannel then: the kubelet asks for the second one of flannel only
+   when the first container has ended.
+3. The agent gets the client certificate of the kubelet meanwhile (`node/agent/bootstrap.go`). The kubelet asks for its
+   node before it has one, tries again after 0.8 to 1.6 s, and looks only once per second whether it has its node
+   (`WaitForAPIServerSyncPeriod`) before it asks for its pods. So all pods came a second later in most starts.
+4. The node registers and gets its pod CIDR, and the agent writes what the pod of flannel would write: the
+   configuration of the network plugin and `subnet.env` (`node/agent/cni.go`, from the ConfigMap of flannel in the token
+   of the join). The node is Ready. The agent of k3s writes these files too. Before, a node waited for two init
+   containers and for flanneld, which looks once per second whether it has the list of the nodes.
+5. One second after its start, the kubelet asks for its pods. That is what is left, and the start of the programs.
+
+What is easy to break:
+
+- containerd gets the file of flannel only when `subnet.env` is there. With one but not the other (2026-12-26) the node
+  was Ready, and its first pods failed and tried again after 10 to 15 s.
+- The init container of flannel writes the plugin to `/opt/cni/bin`, and a pod that starts at this moment fails the
+  same way ("text file busy"). So the node image has the plugin once more, in a directory of its own.
+- The kubelet looked once per second whether a container has ended. With the feature gate `EventedPLEG` (alpha),
+  containerd tells it. In Kubernetes 1.38 such an event only makes the kubelet look at this pod at once, and it still
+  looks at all of them every second. Check again at a new containerd: when it sets `Timestamp` in its answer to
+  `PodSandboxStatus` (2.4.2 does not), `GetPodStatus` of the kubelet leaves `ActiveContainerStatuses` empty, and init
+  containers would start again.
+- Pods start before kube-proxy and flanneld have their rules, which also give the packets of pods the address of the
+  node. Until then the page answers for the Service kubernetes (`10.96.0.1:443`), and to the address that asked
+  (`tcpip.mjs`): the first connection of CoreDNS got no answer once and waited 30 s, on an M4 in 8 of 8 rounds. What a pod
+  sends to the cluster DNS, another Service or a pod is refused (`nodeNetwork` in `vmworker.js`), or the page would
+  answer it as the internet. To see this on every machine, let flanneld start later (`sleep 9` in front of it).
+
+What is left on an M4, in seconds since the start of the agent: containerd listens at 0.24 (0.1 of it for the question
+which features the runtime has, `runc features`, no option against it), the node is registered at 0.58 and Ready at 0.64.
+The kubelet asks for its pods at 1.39 (step 5) and starts them at 1.72, because it looks every 0.3 s whether the volumes
+of a pod are there (upstream constants). nginx runs at 2.6 and CoreDNS at 2.9. Not kept or not tried:
+
+- The image of the node in parts, as for pods (`parts` of a mirror): a start reads 45 of the 52 MB of its programs, so there
+  is little to leave out. 50 Mbit/s and 30 ms, cloud machine, 2 rounds, medians, node Ready and CoreDNS Ready: whole
+  19.6 and 28.6 s, whole with gzip, which parts need, 22.4 and 31.6 s, in parts 21.6 and 31.9 s, in parts with the learned
+  list of the first ones 19.1 and 28.5 s.
+- A proxy for the socket of containerd, so that the kubelet can start before it: every call of the kubelet would cost more.
+
+M4, headless Chrome 159, a node with 4 CPUs, medians, wall time / CPU time of all processes of the browser. "No polls" has
+the event of containerd, the `subnet.env` of the agent, and its watch instead of a poll:
+
+| | before (8 rounds) | no polls (6) | all of it (6) |
+| --- | --- | --- | --- |
+| node Ready | 7.7 / 13.2 s | 3.9 / 9.9 s | 1.3 / 4.8 s |
+| nginx that starts right then answers | | 5.2 / 14.0 s | 3.3 / 12.0 s |
+| CoreDNS Ready | 8.6 / 13.6 s | 6.0 / 14.5 s | 4.0 / 13.0 s |
+| second visit, node Ready | | 3.1 / 6.7 s | 1.0 / 3.1 s |
+| second visit, nginx answers | | 4.2 / 9.7 s | 2.9 / 8.4 s |
+| 50 Mbit/s and 30 ms (4 rounds), node Ready | | 21.3 / 13.8 s | 9.1 / 5.7 s |
+| nginx answers | | 38.3 / 24.2 s | 26.7 / 17.2 s |
+| CoreDNS Ready | | 40.9 / 25.8 s | 28.0 / 18.7 s |
+
+**crun starts the containers** (2026-12-27), as in CRI-O, and runc only on nodes in Docker. runc is a Go program of
+8 MB, and a container takes four starts of it (`create`, `init` in the container, `start`, `delete`). On the cloud
+machine, a start of such a program takes 13 ms before it does anything, one of crun 3 to 5 ms, and `run` of a small
+container went from 110 to 35 ms. 23 checks of what pods see gave the same with both (user, capabilities, seccomp, user namespaces,
+limits, OOM, resize, mounts, probes, hooks, exec, attach, `kubectl debug`), except:
+
+- the text of errors: `executable file 'nope' not found in $PATH: No such file or directory`, without `exec: "nope":`;
+- `/` comes after `/proc` and `/sys` in `/proc/self/mountinfo`, the masked files are read-only, and there is `/dev/core`.
+
+| M4, Chrome 159, medians, time / CPU of Chrome | runc | crun |
+| --- | --- | --- |
+| busybox pod on a warm node, until Ready (40 pods) | 647 / 566 ms | 526 / 445 ms |
+| `kubectl exec` (40) | 73 / 104 ms | 61 / 90 ms |
+| `join --here` until all pods of the node are Ready (6) | 4.0 / 13.1 s | 4.0 / 12.3 s |
+
+The node is not Ready sooner, and the first nginx pod does not answer sooner.
+
+**An idle node** (2026-12-27) with 4 CPUs takes ~200 ms of CPU per second on an M4: its programs look for changes all
+the time. On a cloud machine, in ms of guest time per second: kubelet 61, containerd 31, the agent 18, flanneld and
+CoreDNS 5 each, ~1000 context switches. containerd asked every container for its CPU time every second, and the agent
+for the size of every layer every 10 seconds. With 10 and 60 seconds (`stats_collect_period`, twice in
+`node/agent/main.go`) the browser takes 17 % less on an M4, 152 -> 126 ms. Compare two nodes side by side in the same
+windows (9 of 20 s): one after the other, the same node takes 160 to 240 ms. Not kept (cloud machine):
+
+- `GOGC=400` for the kubelet and containerd: 187 -> 189 ms, and the node is not Ready sooner (200 and 400, 4 rounds).
+- All programs on one CPU: 192 -> 186 ms, noise.
+- Timers that may be 4 ms late (`PR_SET_TIMERSLACK`), so that they fire together: 7 % less, but every process
+  inherits it, and so the pods.
+
+**The images come from the store of the page** (2026-12-27, `node/agent/snapshots.go`, `web/src/nodeimages.js`).
+containerd unpacked every image into its tmpfs, also a layer that the page had for its own pods. Now the
+agent is the snapshotter of containerd (a proxy plugin, as stargz and nydus are). Before containerd
+downloads a layer, it prepares a snapshot for it, and the agent asks the page
+(`http://node-image.tabernetes/layers/<digest>`). The page pulls the image into its store as for a tab pod, in
+parts if the mirror has an index, and containerd hears that the snapshot is there. The root of a container
+is an overlay: one mount of tabfs with all layers of the image (`share` in `api/machine.mjs` gives its
+number, `mount -t tabfs -o index=<n>`) and a directory in the tmpfs. When the page cannot get a layer (no room
+in the storage, or an older page), containerd downloads it into the tmpfs, as before.
+
+M4, headless Chrome 159, a node with 4 CPUs, medians of 6 rounds in turns, of 3 for the slow link (50 Mbit/s and 30 ms;
+with the fix for parts of an image that share the link). Wall time / CPU time of all processes of the browser:
+
+| | images in the memory of the node | from the store of the page | in parts |
+| --- | --- | --- | --- |
+| node Ready | 7.65 / 14.8 s | 7.76 / 13.0 s | |
+| nginx answers, its image is in the page | 3.48 / 4.08 s | 1.09 / 1.55 s | |
+| httpd after it | 1.51 / 1.61 s | 0.89 / 1.07 s | |
+| nginx over the slow link | 13.5 / 7.5 s | 11.6 / 5.4 s | 4.5 / 3.3 s |
+| httpd after it | 4.3 / 2.5 s | 3.8 / 2.0 s | 3.1 / 2.4 s |
+| memory of the browser | 2368 MiB | 1823 MiB | 1868 MiB |
+| free in the node, with both pods | 2777 MiB | 3306 MiB | |
+
+- It needs a kernel from `v7.4.0-tabernetes-wasm.8` on. Before, a signal ended the access of the kernel to a
+  page of a file that was not there yet, and `runc`, whose runtime interrupts its threads with signals, was killed in
+  its `execve()` (exit code 139, 5 of 10 starts of a node). And tabfs learned extended attributes, the
+  capabilities of files (CoreDNS has one for port 53) and mounts with other owners.
+- containerd mounts the layers of a pod with a user namespace with other owners, and takes all mounts in
+  the directory above along. So every mount of tabfs has a directory of its own.
+- Nobody checks `rootfs.diff_ids`, see the comment in `snapshots.go`.
+- A private window has little storage: Chrome gives an origin 5 to 7 % of the memory of the computer there, and
+  `navigator.storage.estimate()` says 10 GiB. The layers of the node image take 650 MB of it.
 
 **A start that took 100 s** instead of 8 (2026-12-27): 5 of 26 with 4 CPUs on an M4 (54 to 102 s), 1 of 36
 on a cloud machine; with the fix 0 of 60. The first rule of the kubelet with `-m conntrack` makes conntrack

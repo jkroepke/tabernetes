@@ -3,8 +3,29 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestSubnetEnv(t *testing.T) {
+	// the ConfigMap of the addon: a new option there needs a look at subnetEnv
+	addon, err := os.ReadFile("../../k8s/tabernetes/addons/flannel.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, conf, _ := strings.Cut(string(addon), "  net-conf.json: |\n")
+	conf, _, _ = strings.Cut(conf, "\nkind: ")
+	for _, c := range []struct{ name, conf, cidr, want string }{
+		{"the addon", conf, "10.244.3.0/24", "FLANNEL_NETWORK=10.244.0.0/16\nFLANNEL_SUBNET=10.244.3.1/24\nFLANNEL_MTU=65486\nFLANNEL_IPMASQ=true\n"},
+		{"another backend", strings.Replace(conf, "vxlan", "host-gw", 1), "10.244.3.0/24", ""},
+		{"an option more", strings.Replace(conf, `"vxlan"`, `"vxlan", "MTU": 1400`, 1), "10.244.3.0/24", ""},
+		{"no pod CIDR", conf, "", ""},
+	} {
+		if env, err := subnetEnv(c.conf, c.cidr, "lo"); env != c.want || (err == nil) != (c.want != "") {
+			t.Errorf("%s: %q, %v", c.name, env, err)
+		}
+	}
+}
 
 func TestCopyCNI(t *testing.T) {
 	tmp := t.TempDir()

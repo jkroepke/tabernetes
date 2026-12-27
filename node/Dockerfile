@@ -33,29 +33,30 @@ RUN set -eux; \
       [ -n "${sum}" ] || { echo "no checksum for ${name} in $2" >&2; exit 1; }; \
       echo "${sum}  /tmp/${name}" | sha256sum -c -; \
     }; \
-    mkdir -p usr/local/bin opt/cni/bin; \
+    # a directory for each layer of the image below
+    mkdir -p kubelet/usr/local/bin containerd/usr/local cni/opt/cni/bin late/usr/local/bin; \
     url="https://dl.k8s.io/release/${KUBERNETES_VERSION}/bin/linux/${TARGETARCH}/kubelet"; \
     get "${url}" "${url}.sha256"; \
-    mv /tmp/kubelet usr/local/bin/kubelet; \
+    mv /tmp/kubelet kubelet/usr/local/bin/; \
     # the static build: the other one needs glibc
     url="https://github.com/containerd/containerd/releases/download/v${CONTAINERD_VERSION}/containerd-static-${CONTAINERD_VERSION}-linux-${TARGETARCH}.tar.gz"; \
     get "${url}" "${url}.sha256sum"; \
-    tar -xzf "/tmp/${url##*/}" -C usr/local bin/containerd bin/containerd-shim-runc-v2; \
+    tar -xzf "/tmp/${url##*/}" -C containerd/usr/local bin/containerd bin/containerd-shim-runc-v2; \
     url="https://github.com/opencontainers/runc/releases/download/${RUNC_VERSION}"; \
     get "${url}/runc.${TARGETARCH}" "${url}/runc.sha256sum"; \
-    mv "/tmp/runc.${TARGETARCH}" usr/local/bin/runc; \
+    mv "/tmp/runc.${TARGETARCH}" late/usr/local/bin/runc; \
     url="https://github.com/containernetworking/plugins/releases/download/${CNI_PLUGINS_VERSION}/cni-plugins-linux-${TARGETARCH}-${CNI_PLUGINS_VERSION}.tgz"; \
     get "${url}" "${url}.sha256"; \
-    tar -xzf "/tmp/${url##*/}" -C opt/cni/bin ./bridge ./host-local ./loopback ./portmap; \
+    tar -xzf "/tmp/${url##*/}" -C cni/opt/cni/bin ./bridge ./host-local ./loopback ./portmap; \
     url="https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VERSION}/crictl-${CRICTL_VERSION}-linux-${TARGETARCH}.tar.gz"; \
     get "${url}" "${url}.sha256"; \
-    tar -xzf "/tmp/${url##*/}" -C usr/local/bin crictl; \
+    tar -xzf "/tmp/${url##*/}" -C late/usr/local/bin crictl; \
     rm -f /tmp/*.tar.gz /tmp/*.tgz; \
     # crictl and the CNI plugins ship with symbols: about 12 MB less compressed
-    strip usr/local/bin/crictl opt/cni/bin/*; \
-    chmod +x usr/local/bin/*; \
+    strip late/usr/local/bin/crictl cni/opt/cni/bin/*; \
+    chmod +x */usr/local/bin/*; \
     # the pause image of this containerd, for the images stage
-    usr/local/bin/containerd config default | sed -n "s/^ *sandbox = [\"']\(.*\)[\"']\$/\1/p" > /pause-image; \
+    containerd/usr/local/bin/containerd config default | sed -n "s/^ *sandbox = [\"']\(.*\)[\"']\$/\1/p" > /pause-image; \
     grep . /pause-image
 
 # pasta from upstream, built for the musl of Alpine. A fixed commit, so the hash
@@ -93,12 +94,16 @@ RUN set -eux; \
       crane pull --platform "linux/${TARGETARCH}" --format oci --annotate-ref "${image}" "${out}"; \
     done < /images; \
     cat "${out}/index.json"; \
-    # The large blobs become layers of their own, the ones that a node needs first
-    # in front. join --here starts the node before it has them.
-    for name in flannel kube-proxy coredns; do \
+    # its plugin once more, for a node in a browser (agent/cni.go)
+    plugin=/out/usr/local/lib/tabernetes/cni; \
+    mkdir -p "${plugin}"; \
+    crane export --platform "linux/${TARGETARCH}" "$(grep /flannel-cni-plugin: /images)" - | tar -xf - -C "${plugin}" flannel; \
+    # The large blobs become layers of their own: join --here starts the node
+    # before it has them.
+    for name in flannel-cni-plugin kube-proxy coredns flannel; do \
       late="/late/${name}/usr/share/tabernetes/images/blobs/sha256"; \
       mkdir -p "${late}"; \
-      grep "/${name}" /images | xargs -n 1 crane manifest --platform "linux/${TARGETARCH}" | grep -o 'sha256:[0-9a-f]*' | cut -d: -f2 | while read -r blob; do \
+      grep "/${name}:" /images | xargs -n 1 crane manifest --platform "linux/${TARGETARCH}" | grep -o 'sha256:[0-9a-f]*' | cut -d: -f2 | while read -r blob; do \
         if [ -n "$(find "${out}/blobs/sha256/${blob}" -size +256k 2>/dev/null)" ]; then mv "${out}/blobs/sha256/${blob}" "${late}/"; fi; \
       done; \
     done; \
@@ -108,19 +113,27 @@ FROM ${BASE_IMAGE}
 # ghcr.io links the package to the repository of this label
 LABEL org.opencontainers.image.source="https://github.com/jkroepke/tabernetes" \
       org.opencontainers.image.description="Tabernetes node: joins a Tabernetes cluster in a browser tab over WebRTC"
-RUN apk add --no-cache ca-certificates-bundle iproute2-minimal iptables iptables-legacy mount umount
-COPY --from=download /out/ /
+# crun starts the containers in a browser, and runc the ones in Docker (agent/main.go)
+RUN apk add --no-cache ca-certificates-bundle crun iproute2-minimal iptables iptables-legacy mount umount
+# several layers, because a browser unpacks them at the same time
+COPY --from=download /out/kubelet/ /
+COPY --from=download /out/containerd/ /
+COPY --from=download /out/cni/ /
 COPY --from=passt /out/ /
 COPY --from=images /out/ /
 COPY --from=agent /tabernetes /usr/local/bin/tabernetes
 # containerd calls runc through the agent when the node is not privileged
 RUN ln -s tabernetes /usr/local/bin/tabernetes-runc
 COPY crictl.yaml /etc/crictl.yaml
-# The last layers, as many as the label says: see the images stage
-LABEL io.tabernetes.late-layers="3"
-COPY --from=images /late/flannel/ /
+# The last layers, as many as the label says, in the order in which a node in a
+# browser needs them: for Services and DNS, for the pods of other nodes, and for
+# its user (crictl, and runc, which only a node in Docker uses).
+LABEL io.tabernetes.late-layers="5"
 COPY --from=images /late/kube-proxy/ /
 COPY --from=images /late/coredns/ /
+COPY --from=images /late/flannel-cni-plugin/ /
+COPY --from=images /late/flannel/ /
+COPY --from=download /out/late/ /
 # containerd needs a real file system for its overlayfs snapshots
 VOLUME ["/var/lib/containerd"]
 ENTRYPOINT ["/usr/local/bin/tabernetes"]
