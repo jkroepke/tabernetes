@@ -223,6 +223,9 @@ jobs:
           npm install --prefix "${RUNNER_TEMP}/playwright" "playwright@${PLAYWRIGHT_VERSION}"
           export NODE_PATH="${RUNNER_TEMP}/playwright/node_modules"
           node "${NODE_PATH}/playwright/cli.js" install --with-deps --only-shell chromium
+          # docs/Node Container.md, "Linux hosts"
+          sudo modprobe br_netfilter
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           node wasmkernel/test/browser/page.mjs &
           node wasmkernel/test/browser/docker.cjs tabernetes-node:test
 
