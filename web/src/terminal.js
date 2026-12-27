@@ -2,9 +2,6 @@
 // in the shared worker, and runs a shell. The shell (mvdan.cc/sh) and
 // kubectl live in the wasm binary, in the shared worker or in this tab. This
 // file only does the line editing and the builtins that need the browser.
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { installFS } from "./fs.js";
 import { clusterState, loadHome, saveHome, forget, sweepLayers, keepStorage } from "./state.js";
@@ -14,7 +11,7 @@ import { vmAPI, prepareWorker, unsupported } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
 import { sayAllGone } from "./relay.js";
 import { dropFiles, fileBuiltins, quote, readFile, writeFile } from "./files.js";
-import { touchKeys, touchScroll } from "./touch.js";
+import { openTerm } from "./screen.js";
 import { wrap } from "./wrap.js";
 import { controlPlane } from "./usage.js";
 import { bootLog } from "./bootlog.js";
@@ -38,45 +35,7 @@ export async function startTerminal(el, opts) {
   // the host name of the prompt and of the wall messages
   const host = opts.host || "tabernetes";
   const ends = new AbortController(); // ends the listeners on el
-  const touch = touchKeys(el, ends.signal);
-  const term = new Terminal({
-    convertEol: true,
-    cursorBlink: true,
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
-    fontSize: touch?.fontSize() ?? 14,
-    theme: { background: "#0d1117", foreground: "#c9d1d9" },
-  });
-  const fit = new FitAddon();
-  term.loadAddon(fit);
-  // URLs in the output (join, proxy, kubectl) open in a new tab on a click.
-  term.loadAddon(new WebLinksAddon());
-  term.open(touch?.box ?? el);
-  touch?.attach(term);
-  touchScroll(term, ends.signal);
-  fit.fit();
-  // Windows and Linux copy and paste with Ctrl, which xterm.js sends to the
-  // shell as ^C and ^V. Like Windows Terminal: Ctrl-C copies while text is
-  // selected and cancels otherwise, Ctrl-V (and Ctrl-Shift-C/V) leave the
-  // clipboard to the browser. macOS has Cmd-C and Cmd-V for that.
-  if (!/Mac|iPhone|iPad/.test(navigator.platform)) {
-    term.attachCustomKeyEventHandler((e) => {
-      if (e.type !== "keydown" || !e.ctrlKey || e.altKey || e.metaKey) return true;
-      const key = e.key.toLowerCase();
-      if (key === "c" && (e.shiftKey || term.hasSelection())) {
-        if (term.hasSelection()) navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
-        term.clearSelection();
-        e.preventDefault();
-        return false;
-      }
-      // The browser then fires a paste event, which xterm.js reads.
-      return key !== "v";
-    });
-  }
-  const resized = new ResizeObserver(() => {
-    if (touch) term.options.fontSize = touch.fontSize();
-    fit.fit();
-  });
-  resized.observe(touch?.box ?? el);
+  const { term, resized } = openTerm(el, ends.signal);
   // restart boots again after poweroff or reboot: in this page when the
   // control plane runs in the shared worker (index.js), else by a reload,
   // which ends the control plane of this tab.
@@ -112,6 +71,13 @@ export async function startTerminal(el, opts) {
   const cluster = opts.cluster;
   const logs = [];
   const crash = [];
+  // readLogs returns the last n lines of the control plane logs. With a shared worker, the
+  // control plane logs there, and one that is gone left its last lines behind (tabs.js).
+  const readLogs = async (n) => {
+    const all = cluster ? cluster.ended?.logs ?? await cluster.rpc("logs", n + 1).catch(() => "") : logs.join("");
+    return all.split("\n").slice(-n - 1).join("\n");
+  };
+  opts.onLogs?.(readLogs); // also for a control plane that does not start
   globalThis.tabernetesCrash = crash;
   // poweroff in a tab without a shared worker reloaded the page: it stays
   // off until a key is pressed.
@@ -327,11 +293,7 @@ export async function startTerminal(el, opts) {
       return power(reboot, ctx);
     },
     async logs(args, { write }) {
-      const n = Number(args[0]) || 40;
-      // With a shared worker, the control plane logs there.
-      // A control plane that is gone left its last lines behind (tabs.js).
-      const all = cluster ? cluster.ended?.logs ?? await cluster.rpc("logs", n + 1).catch(() => "") : logs.join("");
-      write(all.split("\n").slice(-n - 1).join("\n"));
+      write(await readLogs(Number(args[0]) || 40));
     },
     ...fileBuiltins(session),
     ...(opts.builtins || {}),

@@ -835,7 +835,7 @@ failCgroupV1: false
 			log.Printf("the images go into the memory of the node: %v", err)
 		}
 	}
-	containerdConfig := "version = 3\n" + snapshots +
+	containerdConfig := "version = 4\n" + snapshots +
 		"[plugins.'io.containerd.cri.v1.images']\n" +
 		"  image_pull_progress_timeout = '" + pullTimeout + "'\n" +
 		"  use_local_image_pull = true\n"

@@ -75,6 +75,9 @@ and takes about twice as long. So it does on Arm computers that are neither a
 Mac nor run Windows: some of them lack instructions that several cores need, and
 the browser does not tell.
 
+When the node does not start, `join --here --verbose` shows all that its kubelet and containerd
+log, not only the errors.
+
 The node starts before all of its image is there: kube-proxy, flannel and
 CoreDNS are the last layers of the node image and two thirds of it. They
 download while the kubelet starts. The agent does some of the work of the

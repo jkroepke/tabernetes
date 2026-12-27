@@ -19,6 +19,7 @@ import { connectCluster } from "./tabs.js";
 import { preload, unsupported } from "./vm.js";
 import { linked } from "./tour.js";
 import { running } from "./running.js";
+import { storage } from "./usage.js";
 
 // The files of the assets directory, by the names of the options.
 export const assetFiles = Object.freeze({
@@ -147,6 +148,7 @@ export function start(element, options, url, size = 0) {
     busy = now;
     options.onBusy?.(now);
   };
+  let readLogs = null; // of terminal.js, once the boot started
   let current; // the terminal of the running boot: Promise<{term, exec, capture}>
   // boot connects to the control plane and starts the terminal. reboot, and
   // Enter after a poweroff, boot again in this page (restart): the page may
@@ -174,6 +176,7 @@ export function start(element, options, url, size = 0) {
       host: options.hostname,
       commands,
       onBusy: setBusy,
+      onLogs(read) { readLogs = read; },
       wasmURL: url("wasm"),
       workerURL: url("unzstd"),
       wasmSize: size,
@@ -193,8 +196,8 @@ export function start(element, options, url, size = 0) {
     t.nodes = nodesOf.api;
     // also for the page of the blog, which has no cluster object
     t.usage = async () => {
-      const [{ controlPlane, machines }, nodes] = await Promise.all([t.session.usage(), nodesOf.api.usage()]);
-      return { controlPlane, pods: machines, nodes };
+      const [{ controlPlane, machines }, nodes, disk] = await Promise.all([t.session.usage(), nodesOf.api.usage(), storage()]);
+      return { controlPlane, pods: machines, nodes, storage: disk };
     };
     return t;
   };
@@ -292,12 +295,19 @@ export function start(element, options, url, size = 0) {
         return !!(await r.json()).status?.conditions?.some((c) => c.type === "Ready" && c.status === "True");
       });
     },
+    // shell opens a shell on a node in this tab, in a terminal of its own.
+    async shell(name, element, opts) {
+      const t = await up();
+      return t.nodes.shell(name, element, opts);
+    },
     // usage tells what the control plane, the pods and the nodes of this tab use.
     async usage() {
       const t = await up();
       if (!t.usage) throw new Error("the cluster did not start");
       return t.usage();
     },
+    // logs does not wait for the prompt: a cluster that does not start has logs too.
+    logs: async (lines = 5000) => (await readLogs?.(lines)) ?? "",
     async unjoin(name) {
       const t = await up();
       return t.nodes.unjoin(name);
