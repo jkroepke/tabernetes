@@ -50,15 +50,15 @@ import (
 // nodes, and it keeps kube-proxy, flannel and CoreDNS away. For everything else
 // it is a Linux node: many manifests select kubernetes.io/os=linux.
 //
-// A phone (join --phone, web/src/phone.js) is the same kind of node, phone-<n>:
-// its kubelet runs here too, and only the VMs of its pods run on the phone. It
-// has the label tabernetes.dev/phone.
+// A browser elsewhere (join --browser, web/src/guest.js) is the same kind of
+// node, browser-<n>: its kubelet runs here too, and only the VMs of its pods run
+// over there. It has the label tabernetes.dev/guest.
 
 const (
 	tabTaint       = "tabernetes.dev/tab"
 	roleBrowser    = "node-role.kubernetes.io/browser"
 	webgpuResource = "tabernetes.dev/webgpu"
-	phoneLabel     = "tabernetes.dev/phone"
+	guestLabel     = "tabernetes.dev/guest"
 	// The lease is the heartbeat the node lifecycle controller looks at. The
 	// node status is written every 5 minutes, as the kubelet does when
 	// nothing changed: every write is a new save of the cluster (state.go).
@@ -100,7 +100,7 @@ func (g *gpuInfo) String() string {
 }
 
 // tabNode is the node of a tab. Every tab of the page is one: tab-1, tab-2
-// and so on, with 100.80.1.<n>, and a phone is phone-<n>. Joined nodes have 100.80.0.2 to .250 (tunnel.go).
+// and so on, with 100.80.1.<n>, and a guest is browser-<n>. Joined nodes have 100.80.0.2 to .250 (tunnel.go).
 type tabNode struct {
 	name, ip string
 	host     js.Value // of the session: vm, gpu
@@ -205,26 +205,32 @@ const nodeStorage = 4 << 30
 // A page on an iPhone may take about 1.5 GB before iOS ends it, and every pod
 // is a VM of its own.
 const (
-	phoneMemory = 1 // GiB
-	phonePods   = 4
+	handheldMemory = 1 // GiB
+	handheldPods   = 4
 )
 
-// phone is what the session tells about the phone of the node, or undefined.
-func (n *tabNode) phone() js.Value {
+// guest is what the session tells about the other browser, or undefined.
+func (n *tabNode) guest() js.Value {
 	if n.host.Type() != js.TypeObject {
 		return js.Undefined()
 	}
-	return n.host.Get("phone")
+	return n.host.Get("guest")
 }
 
 // capacity is what the pods of the tab can ask for.
 func (n *tabNode) capacity() corev1.ResourceList {
-	cpus := js.Global().Get("navigator").Get("hardwareConcurrency").Int()
+	nav := js.Global().Get("navigator")
+	cpus, deviceMemory := nav.Get("hardwareConcurrency").Int(), nav.Get("deviceMemory")
 	mem, pods := 4, int64(8)
-	if phone := n.phone(); phone.Type() == js.TypeObject {
-		cpus, mem, pods = phone.Get("cpus").Int(), phoneMemory, phonePods
-	} else if m := js.Global().Get("navigator").Get("deviceMemory"); m.Type() == js.TypeNumber && m.Int() > 0 {
-		mem = m.Int() // Chrome rounds and caps at 8
+	guest := n.guest()
+	if guest.Type() == js.TypeObject {
+		cpus, deviceMemory = guest.Get("cpus").Int(), guest.Get("memory")
+	}
+	if deviceMemory.Type() == js.TypeNumber && deviceMemory.Int() > 0 {
+		mem = deviceMemory.Int() // Chrome rounds and caps at 8
+	}
+	if guest.Type() == js.TypeObject && guest.Get("handheld").Bool() {
+		mem, pods = handheldMemory, handheldPods
 	}
 	capacity := corev1.ResourceList{
 		corev1.ResourceCPU:              *resource.NewQuantity(int64(max(cpus, 1)), resource.DecimalSI),
@@ -249,9 +255,9 @@ func (n *tabNode) node() *corev1.Node {
 		runtime = "webgpu://none"
 	}
 	kind, osImage := "browser-tab", browserName()
-	phone := n.phone()
-	if phone.Type() == js.TypeObject {
-		kind, osImage = "phone", phone.Get("browser").String()
+	guest := n.guest()
+	if guest.Type() == js.TypeObject {
+		kind, osImage = "browser-guest", guest.Get("browser").String()
 	}
 	now := metav1.Now()
 	cond := func(t corev1.NodeConditionType, s corev1.ConditionStatus, reason, msg string) corev1.NodeCondition {
@@ -306,8 +312,8 @@ func (n *tabNode) node() *corev1.Node {
 			},
 		},
 	}
-	if kind == "phone" {
-		node.Labels[phoneLabel] = ""
+	if guest.Type() == js.TypeObject {
+		node.Labels[guestLabel] = ""
 	}
 	return node
 }

@@ -217,7 +217,7 @@ async function frameWorker(url, kernelURL, isolated, failed) {
 // node: the VM of a node (vmnode.js), always with that kernel: neither the
 // prepared worker of the first pod nor a spare one is for it.
 // isolated: what isolatedWorkers returned (isolated.js).
-// noSpare: no VM ahead of the next pod, for a phone with little memory (phone.js).
+// noSpare: no VM ahead of the next pod, for a phone or tablet with little memory (guest.js).
 export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, spawn, node, isolated, noSpare }) {
   const abs = (u) => new URL(u, location.href).href;
   const url = abs(workerURL), severalKernel = abs(severalURL);

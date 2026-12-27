@@ -1,6 +1,6 @@
 # Joining nodes
 
-A real machine joins the cluster with Docker, and a [phone](#a-phone) with a QR code. The node container runs a
+A real machine joins the cluster with Docker, and [another browser](#another-browser), such as the one of a phone, with a link or its QR code. The node container runs a
 kubelet, containerd, kube-proxy and the tabernetes agent, and it talks to the
 browser over WebRTC. The node images it needs (pause, kube-proxy, flannel,
 CoreDNS) are in the node image. See [Node container](Node%20Container) for
@@ -142,59 +142,62 @@ Some commands to look around there:
 | `iptables -t nat -L KUBE-SERVICES -n` | the rules of kube-proxy for the Services |
 | `dmesg` | the log of the kernel |
 
-## A phone
+## Another browser
 
-`join --phone` shows a QR code. Scan it with a phone and tap "Join with this
-phone", and the phone is the node `phone-1`:
+`join --browser` shows a link and its QR code. Open the link in any other browser, on a
+phone, a tablet or another computer, and press "Join with this browser". It is the node
+`browser-1` then:
 
 ```console
 $ kubectl get nodes
-NAME      STATUS   ROLES     AGE   VERSION
-phone-1   Ready    browser   5s    v1.38.0
-tab-1     Ready    browser   2m    v1.38.0
+NAME        STATUS   ROLES     AGE   VERSION
+browser-1   Ready    browser   5s    v1.38.0
+tab-1       Ready    browser   2m    v1.38.0
 ```
 
-The phone needs a browser that runs pods: Safari 27 (iOS 27) or a current Chrome.
+It has to be a browser that runs pods: Chrome 137, Firefox 153 or Safari 27 (iOS 27).
 It is a node like a [tab](Tabs%20and%20the%20Shared%20Worker): its kubelet runs in
-the control plane on your computer, and only the Linux VMs of its pods run on the
-phone, at most four. The phone pulls the images itself.
+the control plane, in the browser of the cluster, and only the Linux VMs of its pods run
+in the other one, which also pulls their images. It runs up to eight pods, a phone or a
+tablet up to four.
 
 ```mermaid
 sequenceDiagram
   participant W as Shared worker
-  participant T as Tab on the computer
+  participant T as Tab of the cluster
   participant R as ntfy relay
-  participant P as Page on the phone
+  participant B as Page in the other browser
 
-  T->>R: wait on a topic made from the key in the QR code
-  P->>R: offer, sealed with the key
+  T->>R: wait on a topic made from the key in the link
+  B->>R: offer, sealed with the key
   R-->>T: offer
   T->>R: answer, sealed
-  R-->>P: answer
-  T<<->>P: WebRTC
-  T->>W: open a session for phone-1
-  W->>P: start the VM of a pod (through the tab)
+  R-->>B: answer
+  T<<->>B: WebRTC
+  T->>W: open a session for browser-1
+  W->>B: start the VM of a pod (through the tab)
 ```
 
-- **The code is for one phone.** Its key is in the part of the link that no server
-  sees. Once a phone has joined, the code is worthless, and the phone gets a new key,
-  with which it comes back after a reload or a lost connection.
-- **The phone gets no access to the cluster**, only its pods with their Secrets and
-  ServiceAccount tokens, like every node.
-- **Keep the page open and the screen on.** The page keeps the screen on where the
-  browser allows it. iOS stops a page in the background: the node goes a
-  moment later, a Deployment starts its pods elsewhere, and the phone joins again when you
-  come back to the page.
-- **The tab with the code stays open.** The connection ends in that tab.
-- **Volumes stay on the computer.** A PersistentVolumeClaim of the class `standard`
-  is in the storage of your computer's browser, so its pod does not run on the phone.
-- Phone and computer in the same network find each other directly. Between a mobile
+- **The link is for one browser.** Its key is in the part of the link that no server
+  sees. Once a browser has joined, the link is worthless, and that browser gets a new
+  key, with which it comes back after a reload or a lost connection.
+- **The other browser gets no access to the cluster**, only its pods with their Secrets
+  and ServiceAccount tokens, like every node.
+- **Keep the page open**, on a phone also the screen. The page keeps the screen on where
+  the browser allows it. iOS stops a page in the background: the node goes a moment later,
+  a Deployment starts its pods elsewhere, and the phone joins again when you come back to
+  the page.
+- **The tab with the link stays open.** The connection ends in that tab.
+- **Volumes stay in the browser of the cluster.** A PersistentVolumeClaim of the class
+  `standard` is in its storage, so the pod does not run in the other browser.
+- Two devices in the same network find each other directly. Between a mobile
   network and a home network it may fail, because there is no TURN server.
 - The public ntfy server limits the messages per day of an internet address, and blocks
-  some networks. `join --phone --relay <URL>` or the option `relay` takes another one.
-- The phone opens the page that you have open, so a page on `localhost` does not work.
+  some networks. `join --browser --relay <URL>` or the option `relay` takes another one.
+- The other browser opens the page that you have open. A page on `localhost` works only for
+  a browser on the same computer.
 
-`unjoin phone-1` removes the phone.
+`unjoin browser-1` removes it.
 
 ## Paired nodes
 

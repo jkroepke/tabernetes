@@ -1,4 +1,4 @@
-// MessagePorts over a WebRTC data channel, for a node on a phone (phone.js).
+// MessagePorts over a WebRTC data channel, for a node in a browser elsewhere (guest.js).
 // The shared worker talks to the workers of the pods through MessagePorts
 // (bridge.js). Here they reach another device: a port in a message becomes a
 // number on the way, and a port again on the other side, for as long as the

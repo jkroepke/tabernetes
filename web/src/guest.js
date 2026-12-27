@@ -1,18 +1,19 @@
-// A phone as a node of the cluster (join --phone). The phone opens a link, the QR
-// code, and becomes the node phone-<n>. It is a node like a tab (bridge.js): its
-// kubelet runs in the Go of the control plane, and only the VMs of its pods run on
-// the phone. The messages of a session go over a WebRTC data channel (wire.js), and
-// a tab of the computer stands between: it is the tab side of the session.
+// Another browser as a node of the cluster (join --browser): a phone, a tablet or another
+// computer opens a link, or scans it as a QR code, and becomes the node browser-<n>, the
+// guest. It is a node like a tab (bridge.js): its kubelet runs in the Go of the control
+// plane, and only the VMs of its pods run over there. The messages of a session go over a
+// WebRTC data channel (wire.js), and a tab of the cluster stands between: it is the tab
+// side of the session.
 //
-//   shared worker <-- MessagePorts --> tab of the computer <-- WebRTC --> phone
+//   shared worker <-- MessagePorts --> tab of the cluster <-- WebRTC --> guest
 //
-// The phone gets only the workers of its pods to run. What it sends reaches
+// The guest gets only the workers of its pods to run. What it sends reaches
 // nothing but their ports: no shell, no API and no token of an admin.
 //
-// The link has a key in its fragment, which no server sees. The offer of the phone
+// The link has a key in its fragment, which no server sees. The offer of the guest
 // and the answer go through the relay (relay.js), sealed with that key, on a topic
-// made from it. The key is for one phone: once that joined, the tab forgets the key and
-// gives the phone a new one, with which it comes back after a lost connection or a
+// made from it. The key is for one guest: once that joined, the tab forgets the key and
+// gives the guest a new one, with which it comes back after a lost connection or a
 // reload. iOS stops the page when the phone is locked, so this happens often.
 import { relay as relayWorker } from "./bridge.js";
 import { DEFAULT_RELAY, b64url, exchange, gatheringComplete, listen } from "./relay.js";
@@ -20,14 +21,14 @@ import { preload, takeWorker, unsupported } from "./vm.js";
 import { wire } from "./wire.js";
 
 const VERSION = typeof TABERNETES_VERSION === "string" ? TABERNETES_VERSION : "dev";
-const PARAM = "phone";
+const PARAM = "join";
 
 const newKey = () => b64url(crypto.getRandomValues(new Uint8Array(16)));
-const topicOf = async (key) => `tabernetes-${b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`phone ${key}`))).subarray(0, 18))}`;
+const topicOf = async (key) => `tabernetes-${b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`browser ${key}`))).subarray(0, 18))}`;
 const rtc = (stun) => new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] });
 
-// phoneLink is the link to page that makes the phone that opens it a node.
-export function phoneLink(page, key, relay = DEFAULT_RELAY) {
+// joinLink is the link to page that makes the browser that opens it a node.
+export function joinLink(page, key, relay = DEFAULT_RELAY) {
   const url = new URL(page);
   url.hash = new URLSearchParams({ [PARAM]: key, ...(relay === DEFAULT_RELAY ? {} : { relay }) }).toString();
   return url.href;
@@ -46,70 +47,70 @@ export function invitation(hash) {
 
 // ---- the computer ----
 
-// invitePhone waits for a phone. open(port, cfg) opens a session (serveTab in bridge.js) and
+// inviteGuest waits for another browser, the guest. open(port, cfg) opens a session (serveTab in bridge.js) and
 // resolves to the name of its node, leave(name) removes the node. vm: the options of
 // vmAPI, only what can go to the shared worker. changed({state, name, pc}) tells what happens:
 // "connecting", "joined", "gone" (it may come back), "removed" (close) or "refused" (with error). It resolves to {url, close} once the relay is there.
-export async function invitePhone({ page, relay, stun, vm, open, leave, changed = () => {} }) {
-  let stop = () => {}, closed = false, now = null; // the phone: {pc, wire, name}
-  const end = (phone, state = "gone", bye = false) => {
-    if (!phone || phone.ended) return;
-    phone.ended = true;
-    if (bye) phone.wire?.send({ t: "bye" });
-    phone.wire?.close();
-    if (bye) setTimeout(() => phone.pc.close(), 500); // the message is on its way
-    else phone.pc.close();
-    if (phone.name) leave(phone.name);
-    if (now === phone) now = null;
-    if (state) changed({ state, name: phone.name });
+export async function inviteGuest({ page, relay, stun, vm, open, leave, changed = () => {} }) {
+  let stop = () => {}, closed = false, now = null; // the guest: {pc, wire, name}
+  const end = (guest, state = "gone", bye = false) => {
+    if (!guest || guest.ended) return;
+    guest.ended = true;
+    if (bye) guest.wire?.send({ t: "bye" });
+    guest.wire?.close();
+    if (bye) setTimeout(() => guest.pc.close(), 500); // the message is on its way
+    else guest.pc.close();
+    if (guest.name) leave(guest.name);
+    if (now === guest) now = null;
+    if (state) changed({ state, name: guest.name });
   };
 
-  // hello: the phone says what it is, and gets its session.
-  const hello = async (phone, m) => {
-    if (phone.greeted) return;
-    phone.greeted = true;
-    const refuse = (error) => { phone.wire.send({ t: "refused", error }); changed({ state: "refused", error }); };
+  // hello: the guest says what it is, and gets its session.
+  const hello = async (guest, m) => {
+    if (guest.greeted) return;
+    guest.greeted = true;
+    const refuse = (error) => { guest.wire.send({ t: "refused", error }); changed({ state: "refused", error }); };
     if (m.version !== VERSION) {
-      refuse(`the page on the phone is Tabernetes ${m.version}, the one on the computer ${VERSION}: reload both`);
+      refuse(`the page of this browser is Tabernetes ${m.version}, the one of the cluster ${VERSION}: reload both`);
       return;
     }
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = ({ data }) => {
-      if (phone.ended) return;
-      if (data.t === "spawn") phone.wire.send({ t: "spawn", p: data.p, d: data.d });
-      else if (data.t === "hcall") port1.postMessage({ t: "hret", seq: data.seq, e: "not on a phone" });
+      if (guest.ended) return;
+      if (data.t === "spawn") guest.wire.send({ t: "spawn", p: data.p, d: data.d });
+      else if (data.t === "hcall") port1.postMessage({ t: "hret", seq: data.seq, e: "not in a browser elsewhere" });
     };
     try {
-      phone.name = await open(port2, {
-        vm: { ...vm, version: String(m.kernel), unsupported: String(m.unsupported), several: false, noSpare: true },
-        phone: { cpus: Math.min(Math.max(Math.trunc(m.cpus) || 1, 1), 64), browser: String(m.browser).slice(0, 80) },
+      guest.name = await open(port2, {
+        vm: { ...vm, version: String(m.kernel), unsupported: String(m.unsupported), several: false, noSpare: m.handheld === true },
+        guest: { cpus: Math.min(Math.max(Math.trunc(m.cpus) || 1, 1), 64), memory: Math.min(Math.trunc(m.memory) || 4, 8), handheld: m.handheld === true, browser: String(m.browser).slice(0, 80) },
       });
-      if (phone.ended) { leave(phone.name); return; }
+      if (guest.ended) { leave(guest.name); return; }
       const key = newKey();
       await wait(key);
-      phone.wire.send({ t: "joined", name: phone.name, key });
-      changed({ state: "joined", name: phone.name, pc: phone.pc });
+      guest.wire.send({ t: "joined", name: guest.name, key });
+      changed({ state: "joined", name: guest.name, pc: guest.pc });
     } catch (e) {
-      if (phone.ended) return;
+      if (guest.ended) return;
       refuse(e.message);
     }
   };
 
   const answer = async (sdp) => {
-    // one phone: another try of it replaces the one before
+    // one guest: another try of it replaces the one before
     end(now, "");
-    const pc = rtc(stun), phone = (now = { pc });
+    const pc = rtc(stun), guest = (now = { pc });
     changed({ state: "connecting" });
-    pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" || pc.connectionState === "closed") end(phone); };
+    pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" || pc.connectionState === "closed") end(guest); };
     pc.ondatachannel = ({ channel }) => {
-      if (phone.wire) { channel.close(); return; }
-      channel.onclose = () => end(phone);
-      phone.wire = wire(channel, { first: true, onMessage: (m) => { if (m?.t === "hello") void hello(phone, m); } });
+      if (guest.wire) { channel.close(); return; }
+      channel.onclose = () => end(guest);
+      guest.wire = wire(channel, { first: true, onMessage: (m) => { if (m?.t === "hello") void hello(guest, m); } });
     };
     await pc.setRemoteDescription({ type: "offer", sdp });
     await pc.setLocalDescription(await pc.createAnswer());
     await gatheringComplete(pc, 3000);
-    return phone.ended ? null : pc.localDescription.sdp;
+    return guest.ended ? null : pc.localDescription.sdp;
   };
 
   // wait listens for offers with key, and no longer for those with the key before.
@@ -123,7 +124,7 @@ export async function invitePhone({ page, relay, stun, vm, open, leave, changed 
   const key = newKey();
   await wait(key);
   return {
-    url: phoneLink(page, key, relay),
+    url: joinLink(page, key, relay),
     close() {
       if (closed) return;
       closed = true;
@@ -133,18 +134,23 @@ export async function invitePhone({ page, relay, stun, vm, open, leave, changed 
   };
 }
 
-// ---- the phone ----
+// ---- the guest ----
+
+// A guest or a tablet has little memory for a page, and stops it in the background. Safari
+// on an iPad says that it is a Mac.
+const handheld = /iPhone|iPad|Android/.test(navigator.userAgent) || /Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1;
 
 // browserOf is "Safari 27.3 on iPhone", for kubectl get nodes -o wide.
 export function browserOf({ userAgent: ua, userAgentData } = navigator) {
-  const device = /iPhone|iPad|Android/.exec(ua)?.[0] ?? userAgentData?.platform ?? "";
-  const [, name, version] = /(Firefox|FxiOS|CriOS|EdgA?|Chrome)\/([\d]+)/.exec(ua) ?? [null, "Safari", /Version\/([\d.]+)/.exec(ua)?.[1] ?? ""];
-  const browser = { FxiOS: "Firefox", CriOS: "Chrome", Edg: "Edge", EdgA: "Edge" }[name] ?? name;
-  return [browser, version, device && `on ${device}`].filter(Boolean).join(" ");
+  const system = userAgentData?.platform || /iPhone|iPad|Android|Windows|Mac|Linux/.exec(ua)?.[0];
+  // Edge names Chrome too, and Chrome names Safari
+  const [name, version] = [["Edge", /Edg(?:A|iOS)?\/(\d+)/], ["Firefox", /(?:Firefox|FxiOS)\/(\d+)/], ["Chrome", /(?:Chrome|CriOS)\/(\d+)/], ["Safari", /Version\/([\d.]+)/]]
+    .map(([n, re]) => [n, re.exec(ua)?.[1]]).find(([, v]) => v) ?? ["Browser", ""];
+  return [name, version, system && `on ${system === "Mac" ? "macOS" : system}`].filter(Boolean).join(" ");
 }
 
-// ownFiles makes the messages to the worker of a pod safe: the phone runs what the
-// other computer says, but only with the files of its own page, and a pod gets no volume
+// ownFiles makes the messages to the worker of a pod safe: the guest runs what the
+// other browser says, but only with the files of its own page, and a pod gets no volume
 // that a cluster of this browser keeps (volumes.js).
 export function ownFiles(files) {
   return (value) => {
@@ -155,11 +161,11 @@ export function ownFiles(files) {
   };
 }
 
-// phoneNode makes this page the node that the link asked for. vm: the options of vmAPI,
+// guestNode makes this page the node that the link asked for. vm: the options of vmAPI,
 // with absolute URLs. show({state, name, pods, error}) gets every change: "connecting",
 // "joined", "lost" (it tries again), "away" (it stopped trying, a relay counts the messages),
 // "failed" (it cannot join) and "left". Returns {leave, retry}.
-export function phoneNode({ key, relay }, { stun, vm, show }) {
+export function guestNode({ key, relay }, { stun, vm, show }) {
   const files = { kernelURL: vm.kernelURL, cpuURL: vm.cpuURL, initURL: vm.initURL };
   const pods = new Map(); // worker -> {name, images}
   let name = "", state = "", error = "", pc = null, link = null, workers = new Set(), left = false, tries = 0, timer = 0, lock = null;
@@ -206,11 +212,11 @@ export function phoneNode({ key, relay }, { stun, vm, show }) {
   async function connect() {
     clearTimeout(timer);
     // a hidden page of iOS stops in the middle of it: the next look at it tries again
-    if (left || pc || document.hidden) return;
+    if (left || pc || handheld && document.hidden) return;
     const own = (pc = rtc(stun)), dc = own.createDataChannel("node");
     if (!name) tell("connecting");
     own.onconnectionstatechange = () => { if (own.connectionState === "failed") again("the connection failed"); };
-    dc.onclose = () => { if (pc === own) again("the computer closed the connection"); };
+    dc.onclose = () => { if (pc === own) again("the cluster closed the connection"); };
     dc.onopen = () => {
       link = wire(dc, {
         filter: ownFiles(files),
@@ -220,19 +226,19 @@ export function phoneNode({ key, relay }, { stun, vm, show }) {
             ({ name, key } = m);
             tries = 0;
             // so that a reload joins again (index.js, lib.js)
-            history.replaceState(null, "", phoneLink(location.href, key, relay));
+            history.replaceState(null, "", joinLink(location.href, key, relay));
             tell("joined");
             void awake();
           } else if (m.t === "refused") { stop(); tell("failed", m.error); }
-          else if (m.t === "bye") { stop(); tell("failed", "Your computer removed this phone"); }
+          else if (m.t === "bye") { stop(); tell("failed", "The cluster removed this browser"); }
         },
       });
-      link.send({ t: "hello", version: VERSION, kernel: vm.version, unsupported, cpus: navigator.hardwareConcurrency || 1, browser: browserOf() });
+      link.send({ t: "hello", version: VERSION, kernel: vm.version, unsupported, cpus: navigator.hardwareConcurrency || 1, memory: navigator.deviceMemory, handheld, browser: browserOf() });
     };
     try {
       await own.setLocalDescription(await own.createOffer());
       await gatheringComplete(own, 3000);
-      const sdp = await exchange({ name: "The computer", relay, topic: await topicOf(key), key }, own.localDescription.sdp, 15000);
+      const sdp = await exchange({ name: "The cluster", relay, topic: await topicOf(key), key }, own.localDescription.sdp, 15000);
       if (pc === own) await own.setRemoteDescription({ type: "answer", sdp });
     } catch (e) {
       if (pc === own) again(e.message, e.refused);
@@ -260,22 +266,22 @@ export function phoneNode({ key, relay }, { stun, vm, show }) {
   return { leave, retry };
 }
 
-// phonePage shows the node in element. It asks first: a link must not make a phone run the
+// guestPage shows the node in element. It asks first: a link must not make a browser run the
 // containers of somebody else. A page that iOS reloaded goes on by itself.
-export function phonePage(element, link, { stun, vm }) {
-  const SEEN = "tabernetes-phone";
+export function guestPage(element, link, { stun, vm }) {
+  const SEEN = "tabernetes-guest";
   const el = (tag, text, css = "") => { const e = document.createElement(tag); e.textContent = text; e.style.cssText = css; return e; };
   const title = el("h2", "", "margin:0 0 .5em;font-size:1.3em"), text = el("p", "", "margin:0 0 1em"), list = el("ul", "", "margin:0 0 1em;padding-left:1.2em");
   const button = el("button", "", "font:inherit;padding:.7em 1.2em;border:0;border-radius:8px;background:#326ce5;color:#fff");
   button.type = "button";
   title.setAttribute("aria-live", "polite");
   const box = el("div", "", "box-sizing:border-box;height:100%;overflow:auto;padding:1.2em;background:#0d1117;color:#e6edf3;font:16px/1.5 system-ui,sans-serif");
-  box.className = "tabernetes-phone";
+  box.className = "tabernetes-guest";
   box.append(title, text, list, button);
   element.replaceChildren(box);
-  const missing = !globalThis.crypto?.subtle ? "This page needs https." : unsupported && `${unsupported[0].toUpperCase()}${unsupported.slice(1)}. On an iPhone that is iOS 27.`;
+  const missing = !globalThis.crypto?.subtle ? "This page needs https." : unsupported && `${unsupported[0].toUpperCase()}${unsupported.slice(1)}. Safari 27 on an iPhone is iOS 27.`;
   if (missing) {
-    title.textContent = "This phone cannot join";
+    title.textContent = "This browser cannot join";
     text.textContent = missing;
     button.remove();
     return;
@@ -283,13 +289,13 @@ export function phonePage(element, link, { stun, vm }) {
   const show = ({ state, name, error, pods }) => {
     if (state === "joined") sessionStorage.setItem(SEEN, "1");
     if (state === "failed" || state === "left") sessionStorage.removeItem(SEEN);
-    title.textContent = { connecting: "Connecting...", joined: `This phone is the node ${name}`, lost: "Connection lost, trying again...", away: "Your computer is gone", failed: "This phone is not in the cluster", left: "This phone left the cluster" }[state];
+    title.textContent = { connecting: "Connecting...", joined: `This browser is the node ${name}`, lost: "Connection lost, trying again...", away: "The cluster is gone", failed: "This browser is not in the cluster", left: "This browser left the cluster" }[state];
     text.textContent = {
-      connecting: error ? `Trying again: ${error}.` : "The phone and your computer find each other.",
-      joined: pods.length ? "Its pods run on this phone:" : "It has no pods yet. Keep this page open and the screen on.",
-      lost: `${name} is out of the cluster until the page finds your computer again.`,
-      away: `${name} was a node of its cluster. Is the page still open there?`,
-      failed: `${error.replace(/\.$/, "")}. A code works for one phone, while the page on your computer is open. Make a new code there and scan it.`,
+      connecting: error ? `Trying again: ${error}.` : "This browser and the cluster find each other.",
+      joined: pods.length ? "Its pods run in this page:" : `It has no pods yet. Keep this page open${handheld ? " and the screen on" : ""}.`,
+      lost: `${name} is out of the cluster until this page reaches it again.`,
+      away: `${name} was a node of its cluster. Is its page still open?`,
+      failed: `${error.replace(/\.$/, "")}. A link works for one browser, while the page of the cluster is open. Make a new one there.`,
       left: "You can close this page.",
     }[state];
     list.replaceChildren(...pods.map((p) => el("li", `${p.name} (${p.images.join(", ")})`)));
@@ -298,10 +304,10 @@ export function phonePage(element, link, { stun, vm }) {
     away = state === "away";
   };
   let node = null, away = false;
-  const join = () => { node = phoneNode(link, { stun, vm, show }); };
+  const join = () => { node = guestNode(link, { stun, vm, show }); };
   title.textContent = "Join a Kubernetes cluster";
-  text.textContent = "The code you scanned makes this phone a node of the cluster in the browser of another computer. That cluster then runs its containers in this page, for as long as the page is open.";
-  button.textContent = "Join with this phone";
+  text.textContent = "This link makes this browser a node of a cluster that runs in another browser. The cluster then runs containers in this page, for as long as the page is open.";
+  button.textContent = "Join with this browser";
   button.onclick = () => { if (!node) join(); else if (away) node.retry(); else node.leave(); };
   if (sessionStorage.getItem(SEEN)) join();
 }

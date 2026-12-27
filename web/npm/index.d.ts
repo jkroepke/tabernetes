@@ -119,10 +119,10 @@ export interface ClusterOptions {
   node?: boolean | Omit<LocalJoinOptions, "here">;
   /** The STUN server of `join`; an empty string for none. */
   stun?: string;
-  /** The ntfy server that `join --keep` and `join --phone` signal through. Default: https://ntfy.sh */
+  /** The ntfy server that `join --keep` and `join --browser` signal through. Default: https://ntfy.sh */
   relay?: string;
-  /** The page that a phone opens (`join --phone`). Default: this one, without its query. */
-  phonePage?: string | URL;
+  /** The page that another browser opens (`join --browser`). Default: this one, without its query. */
+  joinPage?: string | URL;
   /** The size of the binary in bytes, for the progress bar. The package knows its own. */
   size?: number;
   /**
@@ -237,20 +237,20 @@ export interface LocalNode {
   readonly ready: Promise<void>;
 }
 
-/** A phone as a node, like `join --phone`. */
-export interface PhoneJoinOptions {
-  phone: true;
-  /** The page that the phone opens, which calls `createNode`. Default: `phonePage` of the cluster. */
+/** Another browser as a node, on a phone or a computer, like `join --browser`. */
+export interface BrowserJoinOptions {
+  browser: true;
+  /** The page that the other browser opens, which calls `createNode`. Default: `joinPage` of the cluster. */
   page?: string | URL;
   /** The ntfy server to signal through. Default: `relay` of the cluster. */
   relay?: string;
-  /** Gets what happens to the phone. */
-  onChange?: (change: PhoneChange) => void;
+  /** Gets what happens to the other browser. */
+  onChange?: (change: BrowserChange) => void;
 }
 
-export interface PhoneChange {
+export interface BrowserChange {
   /**
-   * `gone`: the phone left or its connection failed; it may come back by itself.
+   * `gone`: the browser left or its connection failed; it may come back by itself.
    * `removed`: `close` or `unjoin` ended it, and it does not come back.
    * `refused`: it could not join, `error` says why.
    */
@@ -260,15 +260,15 @@ export interface PhoneChange {
   readonly error?: string;
 }
 
-/** The QR code for one phone. The node ends with this tab, `close` or `unjoin`. */
-export interface PhoneInvitation {
-  /** The link in the code. It holds a secret: show it only to the user. */
+/** The link for one browser. The node ends with this tab, `close` or `unjoin`. */
+export interface BrowserInvitation {
+  /** The link to open there. It holds a secret: show it only to the user. */
   readonly url: string;
   /** The QR code of it, the text of an `<svg>` element with a white background. */
   readonly svg: string;
-  /** Resolves to the name of the node once it is Ready. Rejects when the phone was refused. */
+  /** Resolves to the name of the node once it is Ready. Rejects when the browser was refused. */
   readonly ready: Promise<string>;
-  /** Drops the code, and the phone if it joined. */
+  /** Drops the link, and the browser if it joined. */
   close(): void;
 }
 
@@ -277,8 +277,8 @@ export interface JoinedNode {
   readonly name: string;
   /** Whether it runs in this tab (`join --here`). */
   readonly here: boolean;
-  /** Whether it is a phone that joined through this tab (`join --phone`). */
-  readonly phone: boolean;
+  /** Whether it is another browser that joined through this tab (`join --browser`). */
+  readonly browser: boolean;
   /** Whether it is paired (`join --keep`): it comes back after a reload. */
   readonly keep: boolean;
   /**
@@ -402,8 +402,8 @@ export interface Cluster {
    * Rejects when the browser or the page cannot run one.
    */
   join(options: LocalJoinOptions): Promise<LocalNode>;
-  /** A QR code that makes a phone a node, like `join --phone`. */
-  join(options: PhoneJoinOptions): Promise<PhoneInvitation>;
+  /** A link, with its QR code, that makes another browser a node, like `join --browser`. */
+  join(options: BrowserJoinOptions): Promise<BrowserInvitation>;
   /** Prepares a Docker node, like the command `join`. */
   join(options?: JoinOptions): Promise<JoiningNode>;
   /**
@@ -436,14 +436,14 @@ export interface Cluster {
 export declare function createCluster(element: HTMLElement, options?: ClusterOptions): Cluster;
 
 /**
- * Whether a phone opened this page with the QR code of `join({ phone: true })`. The page
+ * Whether this page was opened with the link of `join({ browser: true })`. The page
  * calls `createNode` then instead of `createCluster`.
  */
 export declare function invited(): boolean;
 
 /**
- * Shows in `element` that this phone can be a node of the cluster in the browser of
- * another computer, asks, and runs the pods. It takes the options of `createCluster` and uses
+ * Shows in `element` that this browser can be a node of a cluster in another
+ * browser, asks, and runs the pods. It takes the options of `createCluster` and uses
  * `assets`, `files` and `stun`. Throws when the page is not `invited()`.
  */
 export declare function createNode(element: HTMLElement, options?: ClusterOptions): void;

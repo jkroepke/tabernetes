@@ -33,8 +33,8 @@ import (
 // The data is in the origin private file system (OPFS) of the browser,
 // in tabernetes/volumes/<PV name>, so every tab of this browser has it and it
 // survives a reload. The PV has a node affinity to the role browser: the
-// nodes from join cannot reach it, and neither can a phone, which has the role
-// too (phoneLabel). The pod worker loads the files at the
+// nodes from join cannot reach it, and neither can a browser elsewhere (join --browser), which has the role
+// too (guestLabel). The pod worker loads the files at the
 // start and writes back what changed every few seconds and when the pod
 // stops (web/src/vmworker.js).
 
@@ -186,7 +186,7 @@ func volumeAffinity() *corev1.VolumeNodeAffinity {
 	return &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
 		MatchExpressions: []corev1.NodeSelectorRequirement{
 			{Key: roleBrowser, Operator: corev1.NodeSelectorOpExists},
-			{Key: phoneLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
+			{Key: guestLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
 		},
 	}}}}
 }

@@ -8,7 +8,7 @@
 import "./wasm_exec.js";
 import { startTerminal } from "./terminal.js";
 import { DEFAULT_STUN, joinNodes } from "./join.js";
-import { invitation, phonePage } from "./phone.js";
+import { guestPage, invitation } from "./guest.js";
 import { proxyBuiltins } from "./proxy.js";
 import { proxyHost } from "./proxyhost.js";
 import { framesURL, opener } from "./open.js";
@@ -80,12 +80,12 @@ function urls({ files = {}, assets: base }) {
   };
 }
 
-// invited tells whether a phone opened the link of join({ phone: true }): the page calls
+// invited tells whether this browser opened the link of join({ browser: true }): the page calls
 // createNode then, not createCluster.
 export const invited = () => !!invitation(location.hash);
 
 // createNode makes this page a node of the cluster in the browser of another computer
-// (phone.js). It downloads no control plane.
+// (guest.js). It downloads no control plane.
 export function createNode(element, options = {}) {
   check("createNode", element);
   if (!invited()) throw new Error("createNode: the address of the page has no invitation");
@@ -95,7 +95,7 @@ export function createNode(element, options = {}) {
 
 // startNode is createNode after the checks, for index.js.
 export function startNode(element, options, url) {
-  phonePage(element, invitation(location.hash), { stun: options.stun ?? DEFAULT_STUN, vm: vmFiles(url) });
+  guestPage(element, invitation(location.hash), { stun: options.stun ?? DEFAULT_STUN, vm: vmFiles(url) });
 }
 
 // vmFiles are the files of the VMs of pods, for vmAPI.
@@ -192,7 +192,7 @@ export function start(element, options, url, size = 0) {
       // join --here: a node in this tab
       vm: pods.vm && { ...pods.vm, isolated },
       registry: options.registry || undefined,
-      phonePage: options.phonePage,
+      joinPage: options.joinPage,
     });
     const t = await startTerminal(element, {
       cluster,

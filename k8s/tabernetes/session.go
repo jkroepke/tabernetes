@@ -25,8 +25,9 @@ import (
 //	status(text)   a status line in the terminal of the tab
 //	vm             the container runtime, web/src/vm.js (optional)
 //	gpu            WebGPU for llm, web/src/gpu.js (optional)
-//	phone          the pods run on a phone that joined over WebRTC
-//	               (web/src/phone.js): {cpus, browser} of it (optional)
+//	guest          the pods run in a browser elsewhere, which joined over
+//	               WebRTC (web/src/guest.js): {browser, cpus, memory,
+//	               handheld} of it (optional)
 type session struct {
 	name, ip string
 	host     js.Value
@@ -74,8 +75,8 @@ func openTab(host js.Value) (*session, error) {
 		return nil, errors.New("the cluster is not ready yet")
 	}
 	kind := "tab"
-	if host.Get("phone").Type() == js.TypeObject {
-		kind = "phone"
+	if host.Get("guest").Type() == js.TypeObject {
+		kind = "browser"
 	}
 	sessionsMu.Lock()
 	name, ip, ok := freeName(kind)
@@ -97,7 +98,7 @@ func openTab(host js.Value) (*session, error) {
 }
 
 // freeName returns the lowest free name <kind>-<n> and the lowest free address
-// of a tab. They have the same number, until a phone joins. The caller holds
+// of a tab. They have the same number, until a guest joins. The caller holds
 // sessionsMu.
 func freeName(kind string) (name, ip string, ok bool) {
 	used := map[string]bool{}

@@ -96,9 +96,10 @@ starts one at the first prompt, and `cluster.node` is a promise of it. With
 `cpus: 8` (`node: { cpus: 8 }`) it has up to eight CPU cores instead of four. Both need
 a mirror for `ghcr.io` in `registry`, and about 1.5 GB of memory in every tab.
 
-`cluster.join({ phone: true })` is `join --phone`: it returns the QR code (`svg`), its
-link (`url`), `ready` with the name of the node, and `close`. The phone opens the page of
-the cluster (or the option `phonePage`) with `#phone=...` in the address. The page must
+`cluster.join({ browser: true })` is `join --browser`: it returns the link (`url`), its QR
+code (`svg`), `ready` with the name of the node, and `close`. Another browser, on a phone or
+a computer, opens the page of the cluster (or the option `joinPage`) with `#join=...` in
+the address. The page must
 call `createNode` there, with the same options:
 
 ```js

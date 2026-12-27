@@ -149,11 +149,11 @@ export async function connectCluster(url, tries = 0) {
       const info = await this.rpc("joinTab", cfg);
       return { session, ...info };
     },
-    // openPhone opens the session of a phone that joined through this tab, on port
-    // (phone.js). It resolves to the name of its node.
-    openPhone(phonePort, cfg) {
-      port.postMessage({ type: "phone", port: phonePort }, [phonePort]);
-      return this.rpc("joinPhone", cfg);
+    // openGuest opens the session of a browser that joined through this tab, on port
+    // (guest.js). It resolves to the name of its node.
+    openGuest(guestPort, cfg) {
+      port.postMessage({ type: "guest", port: guestPort }, [guestPort]);
+      return this.rpc("joinGuest", cfg);
     },
     // close leaves a control plane that is gone (poweroff, reboot), before
     // the tab connects to the next one.

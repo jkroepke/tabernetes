@@ -33,7 +33,7 @@ if (el?.dataset.wasm) {
     links: true,
   };
   const url = (name) => attrs[name] && new URL(attrs[name], location.href).href;
-  // a phone that scanned the QR code of join --phone (phone.js)
+  // a browser that opened the link of join --browser (guest.js)
   if (invited()) startNode(el, options, url);
   else start(el, options, url, Number(d.size) || 0);
 }

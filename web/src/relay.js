@@ -91,7 +91,7 @@ export async function exchange(p, sdp, timeout = 20000) {
   }
 }
 
-// listen is the other end of exchange, for a phone (phone.js): it calls answer(offer)
+// listen is the other end of exchange, for another browser (guest.js): it calls answer(offer)
 // for every offer that comes for p ({relay, topic, key}) and sends the SDP that it
 // returns back; failed(error) tells when it could not. It resolves to a function that ends
 // it, once it listens.
