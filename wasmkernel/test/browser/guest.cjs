@@ -239,7 +239,7 @@ EOF`);
       await tab.shows((t) => /browser-1 is gone/.test(t));
       const r = await tab.until("kubectl get nodes", ({ out }) => !out.includes("browser-1"), 10000);
       must(r.ok, r.out);
-      await guest.shows(/removed this browser/);
+      await guest.shows(/removed this browser\. To join again/);
     });
     await check("a shutdown of the cluster ends the guest too", async () => {
       const link = await tab.page.evaluate(async (relay) => {
