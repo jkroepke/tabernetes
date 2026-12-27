@@ -1,0 +1,25 @@
+name: diag
+on:
+  push:
+    branches: [feat/project-thread-ow8nzh]
+permissions: {}
+jobs:
+  hub:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: ubuntu-26.04
+    steps:
+      - run: |
+          cat > /tmp/t.sh <<'S'
+          for i in 1 2 3; do
+          curl -sS -m 20 -o /tmp/tok -w "token %{http_code} ip=%{remote_ip} t=%{time_total}\n" "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/nginx:pull"
+          head -c 300 /tmp/tok | sed 's/"token":"[^"]*/"token":"X/'; echo
+          T=$(sed -n 's/.*"token":"\([^"]*\)".*/\1/p' /tmp/tok)
+          curl -sS -m 20 -I -H "Authorization: Bearer $T" -H "Accept: application/vnd.oci.image.index.v1+json" https://registry-1.docker.io/v2/library/nginx/manifests/latest | grep -iE "^HTTP|ratelimit|retry" 
+          done
+          curl -sS -m 20 -I -H "Accept: application/vnd.oci.image.index.v1+json" https://mirror.gcr.io/v2/library/nginx/manifests/latest | grep -iE "^HTTP"
+          S
+          echo "== host"; sh /tmp/t.sh
+          echo "== container"; docker run --rm -v /tmp/t.sh:/t.sh mirror.gcr.io/library/alpine:3.25 sh -c 'cat /etc/resolv.conf; apk add -q curl; sh /t.sh'
