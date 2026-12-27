@@ -405,7 +405,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   (headless Chromium, nginx:alpine `kubectl run` -> Ready 3 s after the
   prompt, 5 alternating rounds, medians 784 -> 788 ms).
 
-## Terminal, helm and git
+## Terminal, helm and Git
 
 - **`curl`** (`curl.go`, 2026-12-25) is our own, on `net/http`, with the exit
   codes and messages of cURL: most guides use it. Inside the cluster it does
