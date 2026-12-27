@@ -287,6 +287,7 @@ type joinedNode struct {
 
 	mu   sync.Mutex
 	open js.Value // JS function(label) => Promise<RTCDataChannel or MessagePort>
+	net  *nodeNet // the way of packets to its pods (nodenet.go), or nil
 }
 
 func (jn *joinedNode) setOpen(open js.Value) {

@@ -47,9 +47,10 @@ the repository.
   kernel (`arch/wasm/configs/node.config` in `jkroepke/linux`, 9.3 instead of
   4.7 MB), so that the first pod does not pay for it. No WebRTC: the worker
   claims 100.80.0.1:6443, connects to port 10250, and IP packets between nodes
-  go over a BroadcastChannel per cluster. Numbers and what does not fit:
+  go over a BroadcastChannel per cluster. Packets to tab pods go through the `Router` of the
+  worker (`nodenet.go` in `k8s/AGENTS.md`). Numbers and what does not fit:
   `wasmkernel/AGENTS.md`, "A real node". Test:
-  `wasmkernel/test/browser/node.cjs`. The page cannot pull from ghcr.io (no
+  `wasmkernel/test/browser/node.cjs`, with tab pods `nodes.cjs`. The page cannot pull from ghcr.io (no
   CORS), so the node image needs a mirror (the entry `ghcr.io` of `data-registry`). A
   built-in of the terminal cannot run a command line with `exec` while it runs
   in the shell of the shared worker (it waits forever), so the agent logs

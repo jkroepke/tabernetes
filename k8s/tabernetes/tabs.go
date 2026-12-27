@@ -67,6 +67,7 @@ func dropNode(name string) {
 	nodesMu.Unlock()
 	if jn != nil {
 		jn.ln.Close()
+		jn.setNet(nil)
 	}
 	cs, err := adminClient()
 	if err != nil {

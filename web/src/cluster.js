@@ -13,6 +13,7 @@ import { coldParts } from "./coldparts.js";
 import { instantiate, runGo } from "./wasm.js";
 import { unpackFrame } from "./zstd.js";
 import { serveTab } from "./bridge.js";
+import { nodePeer } from "./links.js";
 import { sayAllGone } from "./relay.js";
 import { clusterLock } from "./running.js";
 
@@ -492,6 +493,9 @@ self.onconnect = (e) => {
       case "guest":
         // the port of the session of a guest, before joinGuest
         (port.guests ??= []).push(data.port);
+        break;
+      case "nodeNetwork":
+        globalThis.tabernetes?.nodeNetwork(data.name, nodePeer(data.port));
         break;
       case "connect":
         // A data channel of a docker node, bridged by the tab: "api" to the

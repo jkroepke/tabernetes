@@ -7,63 +7,10 @@
 //   RELAY=<url>               a real ntfy server instead of the stand-in
 //   GUEST=firefox|webdriver   the guest is the browser of FIREFOX or WEBDRIVER (tab.cjs), the
 //                             cluster stays in Chromium
-const http = require("node:http");
-const { launch, openTab } = require("./tab.cjs");
+const { ntfy, openGuest, openTab } = require("./tab.cjs");
 
 const url = process.env.URL ?? "http://127.0.0.1:8079";
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
-
-// ntfy: POST /<topic> publishes, GET /<topic>/sse subscribes
-function ntfy() {
-  const topics = new Map(), seen = [];
-  const server = http.createServer((q, s) => {
-    const [, topic, sse] = q.url.split("/");
-    const head = { "Access-Control-Allow-Origin": "*" };
-    if (sse) {
-      if (!topics.has(topic)) topics.set(topic, new Set());
-      topics.get(topic).add(s);
-      s.writeHead(200, { ...head, "Content-Type": "text/event-stream" });
-      s.write(`event: open\ndata: {"event":"open"}\n\n`);
-      q.on("close", () => topics.get(topic).delete(s));
-      return;
-    }
-    let message = "";
-    q.on("data", (b) => { message += b; });
-    q.on("end", () => {
-      seen.push({ topic, message });
-      for (const to of topics.get(topic) ?? []) to.write(`data: ${JSON.stringify({ event: "message", message })}\n\n`);
-      s.writeHead(200, head).end("{}");
-    });
-  });
-  return new Promise((resolve) => { server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${server.address().port}`, seen, close() { server.closeAllConnections(); server.close(); } })); });
-}
-
-// the guest: a browser of its own, with another storage
-// (context: in that of the cluster)
-async function openGuest(link, log, { context, options } = {}) {
-  const env = { ...process.env };
-  if (process.env.GUEST !== "firefox") delete process.env.FIREFOX;
-  if (process.env.GUEST !== "webdriver") delete process.env.WEBDRIVER;
-  const { page, close } = context ? await context.newPage().then((page) => ({ page, close: () => page.close() })) : await launch(undefined, options);
-  Object.assign(process.env, env);
-  page.on?.("console", (m) => log(`[guest ${m.type()}] ${m.text()}`));
-  await page.goto(link);
-  const button = () => page.evaluate(() => !!document.querySelector(".tabernetes-guest button"));
-  for (const end = Date.now() + 20000; !await button() && Date.now() < end;) await sleep(50);
-  const text = () => page.evaluate(() => document.querySelector(".tabernetes-guest")?.innerText ?? "");
-  return {
-    page, close, text,
-    press: () => page.evaluate(() => document.querySelector(".tabernetes-guest button").click()),
-    async shows(want, ms = 40000) {
-      for (const end = Date.now() + ms; ;) {
-        const t = await text();
-        if (want.test(t)) return t;
-        if (Date.now() > end) throw new Error(`the guest shows: ${t}`);
-        await sleep(100);
-      }
-    },
-  };
-}
 
 (async () => {
   const log = [], relay = process.env.RELAY ? { url: process.env.RELAY, seen: null, close() {} } : await ntfy();

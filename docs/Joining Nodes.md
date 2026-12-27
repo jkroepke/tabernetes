@@ -107,7 +107,9 @@ flowchart LR
   kube-apiserver, and the kube-apiserver reaches the kubelet on port 10250.
 - Nodes in several tabs form one network: packets to another node go from
   worker to worker, so flannel builds its VXLAN between them. Nodes with Docker
-  and the pods of `tab-N` are not in that network.
+  are not in that network.
+- The pods of the node and those of `tab-N` and `browser-N` reach each other
+  directly, with TCP and UDP ([Pod network](Pod%20Network#pods-on-other-nodes)).
 - The images come through the registry mirrors of the page, like those of tab
   pods. Images of a registry without a mirror do not pull, except the ones that
   the node image brings.

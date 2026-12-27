@@ -249,7 +249,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   ~90 % of a download (CPU profile: TLS 29 %, SPDY and WebSocket ~30 %),
   the pod worker idle 79 %. Now a run of the emulator is one message, and a
   connection to a pod of a tab node goes straight to its VM (`podnet.go`;
-  pods on joined nodes keep the port-forward). In the adapter
+  pods on nodes with Docker keep the port-forward). In the adapter
   (2026-11-15): the SYN carries an MSS (Linux sent 536-byte segments), the
   guest offloads checksums and TCP segmentation (TSO, 64 KiB per segment),
   and the adapter sends a window instead of one segment per ACK. Headless
@@ -289,7 +289,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   the client knows. Until then Go carried the bytes of every connection: two
   TCP connections that ended in JavaScript, four messages per piece, and all
   of it waited while the shared worker was busy. Anything that is no tab pod
-  still goes that way, TCP only: a pod on a joined node (the port-forward of
+  still goes that way, TCP only: a pod on a node with Docker (the port-forward of
   the apiserver), and `100.80.0.1`, the endpoint of the Service kubernetes: the
   apiserver in the worker. There Go dials first and accepts the SYN then, so
   a closed port gives "connection refused" as it should, and both directions
@@ -330,12 +330,24 @@ request. Paths start at the root of the repository, or are names of files in `k8
   external IP, a ServiceCIDR that somebody adds) is not in `clusterCIDRs`: Go
   sends all of them to the pods when one changes (`serviceIPs`, 2026-12-26). The
   `healthCheckNodePort` is a small HTTP server in Go (`healthcheck.go`) behind
-  the same `route`. Not there: UDP to pods on joined
-  nodes, pods on joined nodes
-  reaching tab pods. For both, the agent would need a TUN device for the pod
+  the same `route`. Not there: UDP to pods on nodes with Docker, and
+  those pods reaching tab pods. For both, the agent would need a TUN device for the pod
   networks of the tabs and a data channel that carries IP packets: the link
   of a pod worker to a node. The tunnel of today is one byte stream per
-  connection, for the API and the kubelet (`tunnel.go`).
+  connection, for the API and the kubelet (`tunnel.go`). The rest is there: `Router`
+  (`wasmkernel/host/router.mjs`) and `nodeNet` (`nodenet.go`), see the next entry.
+- **Tab pods and the pods of `join --here`** (`nodenet.go`, `web/src/links.js`, 2026-12-27): before,
+  a tab pod reached them with TCP only, through the port-forward, and they reached no tab pod.
+  The node needs no route and no TUN device: a pod IP that flannel does not know goes to the
+  default gateway, which is the worker of its VM, and with the pod IP as the source, because
+  flannel masquerades nothing inside of 10.244.0.0/16. There the `Router` has the `Network` of a
+  pod for each address of the node that sends or gets something, so that conntrack, links and
+  `dial` are those of a tab pod. It cuts packets for the node to 1450 bytes (the MTU of flannel)
+  with full checksums. Go refuses what would end in Go itself, such as the kubelets of the tabs, and
+  a source that is not of the node. The policies of the tab pods hold for both directions.
+  64 MiB from nginx, headless Chromium in the cloud, one run, before / after: a tab pod from the node
+  21-31 / 129-235 MB/s, a small request 69-101 / 5-8 ms; a pod of the node from the tab
+  impossible / 84-104 MB/s, 4-12 ms. Test: `wasmkernel/test/browser/nodes.cjs`.
 - **Large transfers, and the way to Go** (2026-12-25, measured with
   `wasmkernel/test/browser/netbench.cjs`: headless Chromium on 4 cores,
   nginx:alpine and `curl`, new browsers in 4 alternating rounds, medians,
