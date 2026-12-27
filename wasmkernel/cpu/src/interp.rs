@@ -2240,6 +2240,10 @@ unsafe fn compile_hot(slot: usize, pc: u64) {
         }
         return;
     }
+    #[cfg(not(feature = "smp"))]
+    if !jit::FORCE && crate::ahead::early(slot) {
+        return;
+    }
     if !jit::FORCE && !worth(slot) {
         mark();
         return;

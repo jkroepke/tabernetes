@@ -6,8 +6,9 @@ runs as a container on the tab node, in a virtual machine of its own
 Linux, compiled to WebAssembly, and runs at full speed. Only the programs of
 the image are emulated, by an AArch64 CPU with a JIT compiler that makes
 WebAssembly from the hot code. A worker of the tab compiles it for all pods, and
-the programs go on meanwhile. Images run unmodified, in their `linux/arm64`
-variant.
+the programs go on meanwhile. It keeps the compiled code, so a later pod that
+runs the same program starts sooner. Images run unmodified, in their
+`linux/arm64` variant.
 
 Each pod gets a worker (`web/src/vm.js`, `web/src/vmworker.js`) and a VM
 (`wasmkernel/api/machine.mjs`). The kernel, the CPU, the devices and the
@@ -115,7 +116,8 @@ The VM has as much RAM as the memory limit of the pod says: 1 GiB without a
 limit, at most 3.5 GiB. The kernel takes RAM from the browser only when a program
 needs it: an nginx pod costs the tab about 40 MiB. What the browser gave stays
 with the pod until the pod ends, so above 256 MiB the kernel drops cached files
-before it takes more.
+before it takes more. The compiled code that the tab keeps for later pods takes
+up to about 100 MiB on top, and goes when no pod needed any for 5 minutes.
 
 A container that needs more than the limit ends with the reason `OOMKilled`, as
 on a node. Unlike there, the containers of a pod share one limit, the sum of

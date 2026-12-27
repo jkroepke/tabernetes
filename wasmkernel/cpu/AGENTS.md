@@ -2057,6 +2057,75 @@ A pitfall: a table that `build` reads has to be there on the other thread too (`
 immediates (`sys::init`), every module lacked those instructions: all tests passed, and long programs took up to twice as
 long. The test compares the bytes of the modules of both now.
 
+## Pods share their modules (2026-12-27)
+
+Pods of the same image run the same code, and each of them had it compiled again: PostgreSQL makes 480 modules, at every start.
+The thread that compiles keeps them now (`library` in `../host/ahead.mjs`) and gives them to every pod of the tab that runs the same
+code: a second pod, the replicas of a Deployment, a container that starts again.
+
+- **It goes by the code, not by the image.** A page has a number (`hash` in `src/ahead.rs`), and the library compares all of its 1024
+  instructions. libc is the same in many images.
+- **A pod gets a module before its page is hot.** The library tells every machine the numbers of the pages that it has. A page of
+  the program gets warm, at its first look (a quarter of the [price](#the-price-of-a-module-2026-12-27)): if the number is known, the
+  machine asks for what there is (`THAT`), and has it after a turn of the event loop, nearly always before it would be hot.
+- **A module fits every machine.** Its code has no address of a program, and the tables of the CPU are at the same place in every
+  machine. Two things are of the machine. The map of the blocks (`BLOCK_MAPS`) goes by the hashes of the page, and `claim` looks whether
+  the place is free. The small functions of other pages (`LEAVES`) have a place by their own number now, one of 4 in a row, so
+  that it is the same in nearly every machine (`adopt` puts them there). When a place has something else, the machine gets a
+  module of its own (`OWN`): 7 of the 480 of PostgreSQL.
+- **The module has what ran in any machine.** When a page gets hot because its module lacks something, the next module has both, and
+  all machines get that one from then on.
+- **The first pod does not change**: its questions, its modules and their order are the same as without the library.
+- **What makes room: the modules that the oldest machine used last**, and never one that the machine used itself that asks now.
+  A program asks for its pages in the same order at every start. With the usual rule (what was not used for the longest time
+  goes first), a program that has more than there is room for pushes out what its next start asks for first, and finds nothing
+  at all. In a simulation of random starts of the ten programs below, a library of 8 MiB had 46 instead of 26 % of the modules
+  that a pod could use, one of 16 MiB 61 instead of 50 %, and one without a limit 69 %.
+- **Its size** (`KEEP`): 16 MiB of modules and what comes with each (4.6 KiB: the instructions of the page and the answer).
+  A first start leaves nginx 0.2, Node.js 0.9, WordPress 1.7, Java 4.1, Python 4.6, PostgreSQL 6.2, MariaDB 7.6, RabbitMQ 8.2,
+  Grafana 13.4 and Tomcat 21.4 MiB. A third of the modules of Java programs is code of their own JIT, which no other pod has.
+- **After 5 minutes in which no machine asked for a module, all of them go** (`IDLE`). To forget them gave no memory back, because a
+  thread that has nothing to do does not collect its garbage. V8 collects it before it says that there is no memory for a buffer, so the
+  thread asks for one of 16 GiB (`collect`). Cloud machine, headless Chromium, all processes, one run each, with the pods of the table with the
+  M4 below -> 60 s after they were deleted: 1676 -> 1119 MiB without the library, 1760 -> 1274 with it, 1672 -> 1024 when the modules went
+  after 10 s.
+
+Starts one after the other in Node.js (cloud machine): instructions in the interpreter, first start -> second one without and with
+the library.
+
+| | first start | second, before | second, now |
+| --- | --- | --- | --- |
+| nginx | 19.6M | 18.9M | 11.8M |
+| Node.js | 76.7M | 74.7M | 50.9M |
+| Python | 164.5M | 161.6M | 46.0M |
+| Java | 219.3M | 215.3M | 136.2M |
+| PostgreSQL, first start | 315.2M | 311.3M | 134.6M |
+
+M4, headless Chrome 159, the real page, 8 rounds in turns, medians, wall time / CPU time of all processes of the browser in ms. The pods ran one
+after the other, in this order:
+
+| | without | 8 MiB | 16 MiB |
+| --- | --- | --- | --- |
+| nginx, the first pod of a tab | 322 / 905 | 317 / 906 | 324 / 909 |
+| Python | 2001 / 3013 | 2007 / 3026 | 2010 / 3035 |
+| again | 2000 / 2769 | 1798 / 2201 | 1801 / 2185 |
+| Node.js | 292 / 591 | 296 / 588 | 291 / 585 |
+| again | 300 / 532 | 255 / 334 | 247 / 331 |
+| Java | 953 / 2108 | 968 / 2086 | 938 / 2016 |
+| again | 932 / 2019 | 766 / 1080 | 753 / 1089 |
+| Python once more | 2001 / 2944 | 1991 / 2934 | 1766 / 1856 |
+| PostgreSQL, first start | 2238 / 4187 | 2248 / 4182 | 2245 / 4155 |
+| again | 2232 / 3997 | 1914 / 2482 | 1886 / 2380 |
+| Tomcat | 6258 / 11073 | 6241 / 11164 | 6195 / 10906 |
+| again | 6242 / 11073 | 6056 / 9998 | 5775 / 8794 |
+| four Python pods at once | 2521 / 12033 | 2469 / 10487 | 2472 / 10495 |
+| all of them | 28423 / 57656 | 27445 / 51739 | 26827 / 49075 |
+| memory of the browser, MiB | 1081 | 1121 | 1153 |
+| 6 s after all pods were deleted | 954 | 987 | 1066 |
+
+With 16 MiB, "again" was faster in every round for every program, and all pods together in every round than with 8. Three replicas of httpd at once
+took 270 instead of 268 ms, and 562 instead of 608 ms of CPU time (10 rounds, before).
+
 ## The price of a module (2026-12-27)
 
 A module pays when the program saves more time with it than it costs. For the thread of the pod it costs next to nothing

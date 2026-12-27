@@ -5,13 +5,14 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert";
 import { test } from "node:test";
+import { compiler } from "../../host/ahead.mjs";
 import { loadCPU, Kernel, runProgram } from "./a64user.mjs";
 import { data, workloads } from "./workloads.mjs";
 
 const dir = import.meta.dirname;
 const wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm");
 // several CPUs share their modules and compile them themselves
-const skip = WebAssembly.Module.customSections(new WebAssembly.Module(fs.readFileSync(wasm)), "cpus").length > 0;
+const module = new WebAssembly.Module(fs.readFileSync(wasm)), skip = WebAssembly.Module.customSections(module, "cpus").length > 0;
 const read = (name) => new Uint8Array(fs.readFileSync(path.join(dir, "bin", name)));
 
 async function boot(opts) {
@@ -30,8 +31,9 @@ test("the other instance makes the module that the CPU would make itself", { ski
   for (const name of ["shloop", "awk", "fp", "neon"]) {
     const [prog, argv, size] = workloads[name];
     let pages = 0;
-    const onPage = (cpu, other) => {
+    const onPage = (cpu, other, page) => {
       pages++;
+      other.u8.set(page, other.x.a64_source());
       assert.deepEqual(compile(other.x, other.u8), compile(cpu.x, cpu.u8), `${name}, page ${pages}`);
     };
     const { cpu, run } = await boot({ ahead: 1, threshold: 20000, onPage });
@@ -47,6 +49,33 @@ test("a module that comes late: the code of its page may have changed", { skip }
     for (const argv of [["code"], ["stale", "0"], ["stale", "2"], ["stale", "5"], ["gens"], ["leaf"]]) {
       const out = (await boot({ ahead, threshold: 200 })).run("prog", argv);
       assert.equal(out, want[argv] ??= out, `${argv}, a module at the question ${ahead}`);
+    }
+  }
+});
+
+test("a CPU gets the modules of the programs that ran on another one", { skip }, async () => {
+  for (const name of ["shloop", "awk", "fp", "neon"]) {
+    const [prog, argv, size] = workloads[name], other = await compiler(module), ran = [];
+    for (let i = 0; i < 2; i++) {
+      const { cpu, run } = await boot({ ahead: 1, other, threshold: 20000 });
+      ran.push({ out: run(prog, argv, size && data(size)), own: cpu.x.a64_jit_stat(12), all: cpu.x.a64_jit_stat(13), unusable: cpu.x.a64_jit_stat(15) });
+    }
+    assert.equal(ran[1].out, ran[0].out);
+    assert(ran[0].own && ran[1].all > ran[1].own && !ran[1].unusable, `${name}: ${JSON.stringify(ran)}`);
+  }
+});
+
+test("a module of another CPU: the code of its page may have changed", { skip }, async () => {
+  const want = {};
+  for (const ahead of [1, 2, 7, 40]) {
+    // one instance for all programs, which have pages in common
+    const other = await compiler(module);
+    for (let i = 0; i < 2; i++) {
+      for (const argv of [["code"], ["stale", "0"], ["stale", "2"], ["stale", "5"], ["gens"], ["leaf"]]) {
+        const out = (await boot({ ahead, other, threshold: 200 })).run("prog", argv);
+        want[argv] ??= (await boot()).run("prog", argv);
+        assert.equal(out, want[argv], `${argv}, a module at the question ${ahead}, CPU ${i}`);
+      }
     }
   }
 });
