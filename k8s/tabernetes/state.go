@@ -99,6 +99,11 @@ func loadState() *savedState {
 		if etcd, err := etcdshim.Map(st.Etcd, currentAffinity); err == nil {
 			st.Etcd = etcd
 		}
+		// The address of the kube-apiserver up to v2.2.0: it would stay an endpoint
+		// of the Service kubernetes until its lease ends.
+		if etcd, err := etcdshim.Without(st.Etcd, "/registry/masterleases/10.0.0.1"); err == nil {
+			st.Etcd = etcd
+		}
 	}
 	return &st
 }
