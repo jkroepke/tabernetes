@@ -335,8 +335,11 @@ JavaScript, made from the network adapter of v86. `host/http.mjs` makes a `fetch
 the pod sends to port 80 of a host outside. The page decides about the rest with hooks:
 `claimTCP` (a connection of the pod to a pod IP or a Service), `claimFlow` (the first packet of
 a UDP flow, or a ping), `resolveDNS`, and `connect()` for a connection into the pod. The link
-loses nothing, so there is no retransmission: a frame that the kernel has no memory for stays
-in the queue of `net.mjs`, and a writer with a lot of data waits for `room()`.
+loses nothing: a frame that the kernel has no memory for stays in the queue of `net.mjs`, and a
+writer with a lot of data waits for `room()`. But the kernel may drop a packet that it took: for a
+rule of its firewall, for a program that is late with `accept()`, or in conntrack ("A start that
+took 100 s" below). So `tcpip.mjs` sends again what the pod does not acknowledge, after 0.5 s and
+then twice as long each time, and gives the pod up after two minutes.
 
 What goes to another pod ends nowhere in JavaScript: the page answers a claim with
 `forward(ip, port, link)`, and from the first packet on the kernels of the two pods talk to
@@ -817,6 +820,9 @@ the emulator does in [`cpu/AGENTS.md`](cpu/AGENTS.md#several-cpus-2026-12-26).
   its start (`clockSkew`). On a busy computer both threads may have the same core: 200 questions took 4 s
   then, and the clocks were up to 0.15 ms apart. So the threads sleep when an answer takes long, and ask until
   the time is known to 2 us (0.5 s at most).
+- **CPU 0 looks for interrupts after the last call**, not only before it: the call of another CPU that it runs on
+  its way to sleep may be a packet to which the page answers at once. Until 2026-12-27 that answer waited for
+  the next timer: 11 of 50 transfers of 64 MiB to a pod had a pause of up to 0.5 s (Node.js, 4 CPUs), now none.
 - **Any CPU may end the machine.** CPU 0 then has to give up its timers and what it waits for, else
   Node.js does not exit (`halt` in `host/kernel.mjs`).
 - **The memory of a node** is all that a Wasm memory can have, 4 GiB; its kernel takes it only when it needs
@@ -1035,8 +1041,8 @@ What does not, or what it needs:
 - tabfs has no extended attributes and no device nodes, and overlayfs needs both for its upper
   directories. `/var/lib/containerd` is a tmpfs, so every unpacked image is in the memory of the
   VM (4 GiB, until 2026-12-26 3000 MiB). `initrd` was placed wrong above 2 GiB of memory.
-- The MTU behind flannel is 1450: `host/tcpip.mjs` has no retransmission and must honour the MSS
-  of the other side. Before, CoreDNS never got its first large answer of the kube-apiserver.
+- The MTU behind flannel is 1450: `host/tcpip.mjs` must honour the MSS of the other side. Before,
+  CoreDNS never got its first large answer of the kube-apiserver.
 - The kubelet and containerd are large Go programs, emulated, and share the CPU with the pods. Since
   2026-12-26 a node has [several](#several-cpus-2026-12-26) in Chrome and Edge.
 
@@ -1065,6 +1071,16 @@ node Ready ~2 s sooner and CoreDNS ~10 s later, for ~190 MB more on tabfs. Not k
 node image brings before flannel had a subnet: the node was Ready, and its first pods failed and
 tried again after 10 to 15 s. The agent now gives containerd the file once `/run/flannel/subnet.env` is there. So
 Ready comes later than it did, and CoreDNS sooner (table in "Several CPUs").
+
+**A start that took 100 s** instead of 8 (2026-12-27): 3 of 15 with 4 CPUs on an M4, 1 of 36 on a cloud
+machine. The first rule of the kubelet with `-m conntrack` makes conntrack look at the packets, while the
+kubelet already has a connection to the kube-apiserver. When the next two packets of it come in one
+batch, each gets an entry of its own, and Linux drops the second one (`nf_ct_resolve_clash`, column `drop` of
+`/proc/net/stat/nf_conntrack`). A real server sends it again, `tcpip.mjs` did not: the kubelet waited 47 s for its
+certificate, until HTTP/2 gave the connection up, and then up to 45 s in the back-off of its informers. One CPU
+does the same when two packets come together. Besides sending again, a node now takes its packets one
+by one (`net.core.gro_normal_batch=1` in `web/src/vmnode.js`), so that this one is not lost: no difference
+for 64 MiB to a program (Node.js, 5 rounds, 813 -> 910 MB/s with one CPU, 823 -> 816 with 4).
 
 **Alpine instead of Debian** (2026-12-25): the system part of the image is ~6 instead of 26 MB, so the
 node starts after 55 instead of 75 MB. containerd is its static build, everything else that we

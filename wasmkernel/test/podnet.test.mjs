@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
-import { dist, kernel as loadKernel } from "./smp.mjs";
+import { cpus, dist, kernel as loadKernel } from "./smp.mjs";
 import { HOST, UDP } from "../host/flows.mjs";
 
 const env = process.env;
@@ -18,6 +18,9 @@ const kernel = skip ? null : await loadKernel();
 const image = skip ? null : loadImage(path.join(env.IMAGES, "alpine"));
 const GATEWAY = "10.244.0.1", A = "10.244.0.2", B = "10.244.0.3", SERVICE = "10.96.0.20", SELF = "10.96.0.21";
 const services = { [`${SERVICE}:53/UDP`]: [B, 7000], [`${SERVICE}:80/TCP`]: [B, 8080], [`${SELF}:53/UDP`]: [A, 7000], [`${SELF}:80/TCP`]: [A, 8080] };
+
+// waits until something listens on port 8080
+const LISTENS = "until grep -q ':1F90 .* 0A ' /proc/net/tcp*; do sleep 0.01; done";
 
 const running = new Set();
 afterEach(() => { for (const p of running) p.vm.halt(); running.clear(); });
@@ -129,6 +132,48 @@ wait`),
   b.vm.halt();
   gone(b);
   await a.sees(/broken=1/, 5000);
+});
+
+test("TCP: what the kernel drops goes out again", { skip }, async () => {
+  const a = await pod(A, `nc -l -p 8080 -e md5sum & ${LISTENS}; echo ready; wait`);
+  await a.go();
+  await a.sees(/ready/);
+  // as a firewall rule or conntrack: the first segment with data and the first FIN are lost
+  const lose = [(f) => f.length > 1000, (f) => f[47] & 1], { deliver } = a.network;
+  a.network.deliver = (f) => { const i = lose.findIndex((is) => is(f)); if (i < 0) deliver(f); else lose.splice(i, 1); };
+  const data = Uint8Array.from({ length: 300000 }, (_, i) => i * 7 + (i >> 8)), c = a.network.connect(8080);
+  let got = "";
+  c.on("data", (d) => { got += Buffer.from(d); });
+  c.on("connect", () => { c.write(data); c.close(); });
+  await new Promise((resolve, reject) => { c.on("shutdown", resolve); c.on("close", () => reject(new Error("reset"))); });
+  assert.deepEqual([lose.length, got.slice(0, 32)], [0, createHash("md5").update(data).digest("hex")]);
+});
+
+test("another CPU sends while CPU 0 goes to sleep: the answer wakes it", { skip: skip || (cpus < 2 && "one CPU") }, async (t) => {
+  // the program runs on CPU 1, the network card is at CPU 0
+  const a = await pod(A, `mkdir /c && mount -t cgroup2 c /c && echo +cpuset > /c/cgroup.subtree_control && mkdir /c/1 && echo 1 > /c/1/cpuset.cpus && echo $$ > /c/1/cgroup.procs || exit
+nc -l -p 8080 -e sh -c 'while read x; do echo $x; done' & ${LISTENS}; echo ready; wait`);
+  await a.go();
+  await a.sees(/ready/);
+  // CPU 0 takes 1 ms after it has looked for interrupts: the next line of the program comes in between
+  const { load } = Atomics;
+  t.mock.method(Atomics, "load", (array, at) => {
+    const value = load(array, at);
+    if (array.length > 4) for (const end = performance.now() + 1; performance.now() < end;);
+    return value;
+  });
+  const took = [], c = a.network.connect(8080);
+  await new Promise((resolve) => {
+    let start;
+    const next = () => { start = performance.now(); c.write(Buffer.from("hello\n")); };
+    c.on("connect", next);
+    c.on("data", () => {
+      took.push(Math.round(performance.now() - start));
+      if (took.length < 50) next(); else resolve();
+    });
+  });
+  // an answer that did not wake it waited for a timer, most often for one of 40 ms
+  assert.ok(took.filter((ms) => ms > 30).length < 5, `ms: ${took}`);
 });
 
 test("a pod reaches itself through its Service", { skip }, async () => {

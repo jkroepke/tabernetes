@@ -741,8 +741,9 @@ that name.
   - Test: `wasmkernel/test/browser/parts.cjs`, with the indexer.
 - **Pod network** (2026-11-15): the other end of the network card of a pod is
   a TCP/IP stack in JavaScript (`wasmkernel/host/tcpip.mjs`, made from the
-  fetch adapter of v86; its link loses nothing, so it has no
-  retransmission). `kubectl
+  fetch adapter of v86; its link loses nothing, but the kernel may drop a
+  packet, so since 2026-12-27 it sends again what the pod does not
+  acknowledge). `kubectl
   port-forward`, `wget <pod IP>` and the kubelet (`exec`, port 60250) open
   TCP connections into the VM (`dial` in `vm.go`, `connect` in
   `vmworker.js`). Pods reach each other directly and Services and the cluster

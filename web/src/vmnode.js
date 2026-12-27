@@ -64,6 +64,10 @@ export function nodeVM({ vm, image, registry, info, token, onChannel, log, pulle
     hosts: `127.0.0.1\tlocalhost\n${info.ip}\t${info.name}\n`,
     containers: [{ name: "node", image, args: [token], console: true, pullPolicy: "IfNotPresent" }],
     start: ["0"],
+    // The packets go through the firewall one by one. The kubelet adds its first rule while it has
+    // connections, and of two packets in one batch, Linux drops the second one of a connection that
+    // conntrack does not know yet.
+    sysctls: { "net.core.gro_normal_batch": "1" },
     config: {},
   }, {
     pulling: () => state("connecting"),
