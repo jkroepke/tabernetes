@@ -25,6 +25,8 @@ import (
 //	status(text)   a status line in the terminal of the tab
 //	vm             the container runtime, web/src/vm.js (optional)
 //	gpu            WebGPU for llm, web/src/gpu.js (optional)
+//	phone          the pods run on a phone that joined over WebRTC
+//	               (web/src/phone.js): {cpus, browser} of it (optional)
 type session struct {
 	name, ip string
 	host     js.Value
@@ -71,21 +73,19 @@ func openTab(host js.Value) (*session, error) {
 	if current == nil {
 		return nil, errors.New("the cluster is not ready yet")
 	}
-	sessionsMu.Lock()
-	n := 1
-	for ; n <= 250; n++ {
-		name := fmt.Sprintf("tab-%d", n)
-		if sessions[name] == nil && !droppingTabs[name] {
-			break
-		}
+	kind := "tab"
+	if host.Get("phone").Type() == js.TypeObject {
+		kind = "phone"
 	}
-	if n > 250 {
+	sessionsMu.Lock()
+	name, ip, ok := freeName(kind)
+	if !ok {
 		sessionsMu.Unlock()
 		return nil, errors.New("too many tabs")
 	}
 	s := &session{
-		name: fmt.Sprintf("tab-%d", n),
-		ip:   fmt.Sprintf("100.80.1.%d", n),
+		name: name,
+		ip:   ip,
 		host: host,
 		term: newTerminal(),
 	}
@@ -94,6 +94,25 @@ func openTab(host js.Value) (*session, error) {
 	sessionsMu.Unlock()
 	go s.register()
 	return s, nil
+}
+
+// freeName returns the lowest free name <kind>-<n> and the lowest free address
+// of a tab. They have the same number, until a phone joins. The caller holds
+// sessionsMu.
+func freeName(kind string) (name, ip string, ok bool) {
+	used := map[string]bool{}
+	for _, s := range sessions {
+		used[s.ip] = true
+	}
+	for n := 1; n <= 250 && (name == "" || ip == ""); n++ {
+		if s := fmt.Sprintf("%s-%d", kind, n); name == "" && sessions[s] == nil && !droppingTabs[s] {
+			name = s
+		}
+		if a := fmt.Sprintf("100.80.1.%d", n); ip == "" && !used[a] {
+			ip = a
+		}
+	}
+	return name, ip, name != "" && ip != ""
 }
 
 // status writes a line to the status of the tab.

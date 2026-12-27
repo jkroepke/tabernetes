@@ -3,15 +3,19 @@
 // "join --keep" pairs the node instead: it stays in the cluster, and the tabs
 // reach it again after a reload through a relay (relay.js). "unjoin" ends
 // the pairing. "join --here" starts the node in this tab, in a VM
-// (vmnode.js). The npm package has the same as calls (api, lib.js).
+// (vmnode.js). "join --phone" shows a QR code that makes a phone a node (phone.js). The npm package has the same as calls (api, lib.js).
 import { mirrorsOf } from "../../wasmkernel/api/images.mjs";
-import { DEFAULT_RELAY, exchange, sayGone } from "./relay.js";
+import { DEFAULT_RELAY, exchange, gatheringComplete, sayGone } from "./relay.js";
+import { serveTab } from "./bridge.js";
+import { invitePhone } from "./phone.js";
+import { qrLines, qrSVG } from "./qr.js";
 import { MAX_CPUS, nodeVM } from "./vmnode.js";
 import { unsupported } from "./vm.js";
 
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
-const USAGE = "usage: join [--here [--cpus <n>] | --keep | --kubectl] [--relay <ntfy URL>]";
+export const DEFAULT_STUN = "stun:stun.l.google.com:19302";
+const USAGE = "usage: join [--here [--cpus <n>] | --keep | --phone | --kubectl] [--relay <ntfy URL>]";
 
 // Instead of --privileged. See docs/Node Container.md (the wiki) for why each flag is needed.
 const NODE_FLAGS = "--pull always --memory 2g --pids-limit 4096 --security-opt seccomp=unconfined --security-opt systempaths=unconfined --security-opt apparmor=unconfined --device /dev/net/tun";
@@ -29,16 +33,6 @@ const unb64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, 
 
 export async function encodeToken(obj) { return b64url(await deflate(JSON.stringify(obj))); }
 export async function decodeToken(s) { return JSON.parse(await inflate(unb64url(s.trim()))); }
-
-function gatheringComplete(pc, timeout) {
-  if (pc.iceGatheringState === "complete") return Promise.resolve();
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, timeout);
-    pc.addEventListener("icegatheringstatechange", () => {
-      if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
-    });
-  });
-}
 
 const STATES = {
   new: ["waiting for accept", "#d29922"],
@@ -65,7 +59,8 @@ function dockerRun({ image, info, port, token, keep, remote, advertise }) {
 // vm: the files of the VM of a node in this tab (join --here), with the kernel
 // for nodes; registry: the mirrors of the registries (mirrorOf in
 // wasmkernel/api/images.mjs), the node image comes through the one of its own.
-export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay = DEFAULT_RELAY, status, cluster, vm, registry }) {
+// phonePage: the page that a phone opens (join --phone), this one by default.
+export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, status, cluster, vm, registry, phonePage }) {
   const nodes = [];
   let pending = null;
   let seq = 0;
@@ -178,12 +173,17 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       render();
     }
   };
+  // The phones that this tab waits for or carries (phone.js).
+  const phones = new Set();
+  const dropPhones = () => { for (const p of phones) p.close(); };
+
   if (cluster) {
     // poweroff and reboot: this cluster is gone, and the next boot makes new
     // builtins. These stop dialing and close their connections.
     cluster.on("closed", () => {
       for (const s of paired.values()) clearTimeout(s.timer);
       paired.clear();
+      dropPhones();
       for (const n of nodes) n.pc?.close();
       nodes.length = 0;
     });
@@ -192,6 +192,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     // The control plane is gone (poweroff, reboot, a crash): close the
     // connections, so that the docker nodes end like after the last tab.
     const down = () => {
+      dropPhones();
       for (const { pc } of nodes) pc.close();
       pending = null;
       render();
@@ -473,6 +474,68 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     quiet = true;
   };
 
+  // phone prepares the link for one phone, the QR code. on gets every change
+  // ({state, name, error}, invitePhone in phone.js).
+  const phone = async ({ page = phonePage, relay: via = relay, on = () => {} } = {}) => {
+    if (!vm) throw new Error("this page runs no pods, so a phone cannot run them either");
+    const href = relayURL(via);
+    if (!href) throw new TypeError(`join: ${BAD_RELAY}`);
+    const here = new URL(location.href);
+    here.search = here.hash = "";
+    let entry = null; // in the status line
+    const gone = () => {
+      if (entry) nodes.splice(nodes.indexOf(entry), 1);
+      entry = null;
+      render();
+    };
+    const abs = (u) => new URL(u, location.href).href;
+    const invited = await invitePhone({
+      page: new URL(page ?? here, location.href).href, relay: href, stun,
+      vm: { ...vm, registry, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
+      open: async (port, cfg) => (cluster ? cluster.openPhone(port, cfg) : (await serveTab(port, cfg)).name),
+      leave(name) {
+        if (cluster) cluster.rpc("nodeLeft", name).catch(() => {}); // or the cluster is gone
+        else globalThis.tabernetes.dropNode(name);
+      },
+      changed(c) {
+        if (c.state === "joined") {
+          gone();
+          nodes.push(entry = { pc: c.pc, info: { name: c.name }, phone: () => p.close() });
+          c.pc.addEventListener("connectionstatechange", render);
+          render();
+        } else if (c.state === "gone") gone();
+        on({ state: c.state, name: c.name, error: c.error });
+      },
+    });
+    const p = { url: invited.url, closed: false, close() { p.closed = true; phones.delete(p); invited.close(); } };
+    phones.add(p);
+    return p;
+  };
+
+  // joinPhone is join --phone.
+  const joinPhone = async (via, { term, active }) => {
+    let last = null, told = false;
+    const p = await phone({ relay: via, on: (c) => { last = c; } });
+    for (const l of qrLines(p.url)) term.writeln(l);
+    term.writeln("");
+    term.writeln(`Scan it with a phone, or open ${p.url}`);
+    term.writeln(DIM("The phone runs pods of this cluster, as long as it shows the page and this tab is open. The code is for one phone."));
+    if (/^(localhost|127\.|\[::1\])/.test(new URL(p.url).hostname)) term.writeln(`A phone cannot open ${new URL(p.url).hostname}: it needs a page with https in your network or on the internet.`);
+    term.writeln("Waiting for the phone... Ctrl-C drops the code.");
+    while (active()) {
+      if (last?.state === "joined") {
+        term.writeln(`${last.name} joined. ${B("kubectl get nodes")} shows it, and ${B(`unjoin ${last.name}`)} removes it.`);
+        return 0;
+      }
+      if (last?.state === "connecting" && !told) { told = true; term.writeln("A phone opened the code, connecting..."); }
+      if (last?.state === "refused") { term.writeln(`join: ${last.error}`); p.close(); return 1; }
+      if (p.closed) return 1;
+      await new Promise((r) => { setTimeout(r, 100); });
+    }
+    if (last?.state !== "joined") p.close();
+    return 130;
+  };
+
   const help = (term) => {
     for (const l of [
       USAGE,
@@ -488,10 +551,13 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       `                kube-proxy and flannel in a Linux VM. Slow, and it needs up to 4 GB of`,
       `                memory. ${B("unjoin <node>")} ends it. It has up to four CPU cores, with`,
       `                ${B("--cpus <n>")} up to n (at most ${MAX_CPUS}), if your browser and computer do.`,
+      `${B("join --phone")}    a phone as a node: scan the QR code. Its pods run in the page on the`,
+      `                phone, which needs Safari 27 (iOS 27) or a current Chrome.`,
+      `                ${B("unjoin phone-<n>")} removes it.`,
       `${B("join --kubectl")}  run kubectl outside the browser: the same node image forwards`,
       `                127.0.0.1:6443 to the cluster and prints a kubeconfig.`,
       `                ${B("unjoin kubectl-<n>")} takes the access back.`,
-      `${B("--relay <URL>")}   the ntfy server for --keep and --kubectl (default ${relay}).`,
+      `${B("--relay <URL>")}   the ntfy server for --keep, --phone and --kubectl (default ${relay}).`,
       "",
       `Docker on another machine: publish the UDP port on all interfaces (${B("-p <port>:<port>/udp")}).`,
       `A server with a public IP needs nothing else. In your network, add`,
@@ -545,7 +611,22 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   // The calls of the page (lib.js). nodeReady(name) tells whether the node
   // is Ready in the cluster.
   const api = {
-    async join({ here: inTab = false, cpus, log = () => {}, keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {
+    async join({ here: inTab = false, cpus, log = () => {}, keep: keepIt = false, relay: via = relay, remote, advertise, phone: aPhone = false, page, onChange } = {}, nodeReady) {
+      if (aPhone) {
+        if (inTab || keepIt || remote || advertise !== undefined) throw new TypeError("join: phone goes with page, relay and onChange only");
+        let joined;
+        const ready = new Promise((resolve, reject) => {
+          joined = async (c) => {
+            if (c.state === "refused") reject(new Error(c.error));
+            if (c.state !== "joined") return;
+            while (!await nodeReady(c.name)) await new Promise((r) => { setTimeout(r, 250); });
+            resolve(c.name);
+          };
+        });
+        ready.catch(() => {}); // the caller may never await it
+        const p = await phone({ page, relay: via, on: (c) => { joined(c).catch(() => {}); onChange?.(c); } });
+        return { url: p.url, svg: qrSVG(p.url), ready, close: p.close };
+      }
       if (inTab) {
         if (keepIt || remote || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without keep, remote and advertise");
         const { info, node } = await here(log, { cpus });
@@ -602,6 +683,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
         return;
       }
       const gone = nodes.filter((n) => n.info.name === name);
+      if (gone[0]?.phone) { gone[0].phone(); return; }
       if (!gone.length) throw new Error(`unjoin: ${name} is not a node of join`);
       if (cluster) {
         await cluster.rpc("nodeLeft", name);
@@ -618,12 +700,13 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
 
   const builtins = {
     async join(args, { term, ask, active }) {
-      let keepIt = false, kubectl = false, inTab = false, cpus, via = relay;
+      let keepIt = false, kubectl = false, inTab = false, aPhone = false, cpus, via = relay;
       for (let i = 0; i < args.length; i++) {
         if (args[i] === "--help" || args[i] === "-h") { help(term); return; }
         if (args[i] === "--keep") keepIt = true;
         else if (args[i] === "--kubectl") kubectl = true;
         else if (args[i] === "--here") inTab = true;
+        else if (args[i] === "--phone") aPhone = true;
         else if (args[i] === "--cpus" && args[i + 1]) { inTab = true; cpus = Number(args[++i]); }
         else if (args[i].startsWith("--cpus=")) { inTab = true; cpus = Number(args[i].slice(7)); }
         else if (args[i] === "--relay" && args[i + 1]) { keepIt = true; via = args[++i]; }
@@ -635,6 +718,12 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       }
       if (inTab) {
         try { return await joinHere(cpus, { term, active }); } catch (e) {
+          term.writeln(`join: ${e.message}`);
+          return 1;
+        }
+      }
+      if (aPhone) {
+        try { return await joinPhone(via, { term, active }); } catch (e) {
           term.writeln(`join: ${e.message}`);
           return 1;
         }
@@ -686,12 +775,12 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
 
     async unjoin(args, { term }) {
       if (args[0] === "--help" || args[0] === "-h") {
-        term.writeln(`usage: unjoin <name>   remove a node of join --keep, or the access of join --kubectl`);
+        term.writeln(`usage: unjoin <name>   remove a node of join --keep, --here or --phone, or the access of join --kubectl`);
         return;
       }
       const name = args[0];
       if (!name) { term.writeln(`usage: unjoin <node>`); return; }
-      if (nodes.some((n) => n.here && n.info.name === name)) {
+      if (nodes.some((n) => (n.here || n.phone) && n.info.name === name)) {
         await api.unjoin(name);
         term.writeln(`${name} is gone.`);
         return;

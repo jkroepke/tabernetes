@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+// A phone as a node (join --phone, web/src/phone.js): two browsers, one with the cluster and
+// one that opens the link of the QR code. The relay is a stand-in for ntfy in this process.
+//
+//   node page.mjs &
+//   NODE_PATH=<playwright> node phone.cjs
+//   PHONE=firefox|webdriver   the phone is the browser of FIREFOX or WEBDRIVER (tab.cjs), the
+//                             cluster stays in Chromium
+const http = require("node:http");
+const { launch, openTab } = require("./tab.cjs");
+
+const url = process.env.URL ?? "http://127.0.0.1:8079";
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+
+// ntfy: POST /<topic> publishes, GET /<topic>/sse subscribes
+function ntfy() {
+  const topics = new Map(), seen = [];
+  const server = http.createServer((q, s) => {
+    const [, topic, sse] = q.url.split("/");
+    const head = { "Access-Control-Allow-Origin": "*" };
+    if (sse) {
+      if (!topics.has(topic)) topics.set(topic, new Set());
+      topics.get(topic).add(s);
+      s.writeHead(200, { ...head, "Content-Type": "text/event-stream" });
+      s.write(`event: open\ndata: {"event":"open"}\n\n`);
+      q.on("close", () => topics.get(topic).delete(s));
+      return;
+    }
+    let message = "";
+    q.on("data", (b) => { message += b; });
+    q.on("end", () => {
+      seen.push({ topic, message });
+      for (const to of topics.get(topic) ?? []) to.write(`data: ${JSON.stringify({ event: "message", message })}\n\n`);
+      s.writeHead(200, head).end("{}");
+    });
+  });
+  return new Promise((resolve) => { server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${server.address().port}`, seen, close() { server.closeAllConnections(); server.close(); } })); });
+}
+
+// the phone: a browser of its own, with another storage
+async function openPhone(link, log) {
+  const env = { ...process.env };
+  if (process.env.PHONE !== "firefox") delete process.env.FIREFOX;
+  if (process.env.PHONE !== "webdriver") delete process.env.WEBDRIVER;
+  const { page, close } = await launch();
+  Object.assign(process.env, env);
+  page.on?.("console", (m) => log(`[phone ${m.type()}] ${m.text()}`));
+  await page.goto(link);
+  const text = () => page.evaluate(() => document.querySelector(".tabernetes-phone")?.innerText ?? "");
+  return {
+    page, close, text,
+    press: () => page.evaluate(() => document.querySelector(".tabernetes-phone button").click()),
+    async shows(want, ms = 40000) {
+      for (const end = Date.now() + ms; ;) {
+        const t = await text();
+        if (want.test(t)) return t;
+        if (Date.now() > end) throw new Error(`the phone shows: ${t}`);
+        await sleep(100);
+      }
+    },
+  };
+}
+
+(async () => {
+  const log = [], relay = await ntfy();
+  const say = (m) => { log.push(m); if (process.env.VERBOSE) console.log(m); };
+  const { FIREFOX, WEBDRIVER } = process.env;
+  delete process.env.FIREFOX; delete process.env.WEBDRIVER;
+  const tab = await openTab({ url, log: say });
+  Object.assign(process.env, FIREFOX && { FIREFOX }, WEBDRIVER && { WEBDRIVER });
+  let failed = 0, phone;
+  const check = async (name, fn) => {
+    const t0 = Date.now();
+    try {
+      const more = await fn();
+      console.log(`ok    ${name} (${Date.now() - t0} ms)${more ? `: ${more}` : ""}`);
+    } catch (e) {
+      failed++;
+      console.log(`FAIL  ${name}: ${e.message}`);
+    }
+  };
+  const must = (ok, what) => { if (!ok) throw new Error(what); };
+  const on = (node, name, image, rest = "") => `kubectl run ${name} --image=${image} --overrides='{"spec":{"nodeName":"${node}"}}' ${rest}`;
+  const ready = async (pod) => {
+    const r = await tab.until(`kubectl get pod ${pod} -o jsonpath='{.status.phase} {.status.podIP}'`, ({ out }) => /^Running \d/.test(out), 60000, 200);
+    must(r.ok, `${r.out} ${(await tab.sh(`kubectl get events --field-selector involvedObject.name=${pod}`)).out}`);
+    return r.out.split(" ")[1].trim();
+  };
+  const curl = async (from, ip) => {
+    const r = await tab.until(from ? `kubectl exec ${from} -- wget -qO- -T 5 http://${ip}` : `wget -qO- http://${ip}`, ({ out }) => /Welcome to nginx/.test(out), 15000);
+    must(r.ok, r.out);
+  };
+  let link = "", old = "", ip = "", local = "";
+  try {
+    await check("join --phone shows the link", async () => {
+      await tab.type(`join --phone --relay ${relay.url}\r`);
+      const text = await tab.shows((t) => /Waiting for the phone/.test(t));
+      // the terminal may wrap it
+      link = text.slice(text.lastIndexOf("or open ") + 8, text.lastIndexOf("The phone runs")).replace(/\s/g, "");
+      must(/#phone=[\w-]{22}&relay=/.test(link), `the link: ${link || text.slice(-600)}`);
+    });
+    await check("the phone asks before it joins", async () => {
+      phone = await openPhone(link, say);
+      await phone.shows(/Join with this phone/);
+      await sleep(500);
+      must(!relay.seen.length, "it sent something");
+    });
+    await check("the phone is the node phone-1", async () => {
+      await phone.press();
+      await phone.shows(/is the node phone-1/);
+      await tab.shows((t) => /phone-1 joined/.test(t));
+      const r = await tab.until("kubectl get node phone-1 -o wide --no-headers", ({ out }) => / Ready /.test(out), 15000);
+      must(r.ok, r.out);
+      const alloc = (await tab.sh("kubectl get node phone-1 -o jsonpath='{.status.capacity.pods} {.status.capacity.memory}'")).out;
+      must(alloc.trim() === "4 1Gi", alloc);
+      return r.out.replace(/\s+/g, " ").trim();
+    });
+    await check("the relay saw neither the key nor an SDP", async () => {
+      const key = /phone=([\w-]+)/.exec(link)[1];
+      must(relay.seen.length === 2 && !JSON.stringify(relay.seen).includes(key) && !/v=0|candidate/.test(JSON.stringify(relay.seen)), JSON.stringify(relay.seen).slice(0, 300));
+    });
+    await check("nginx runs on the phone", async () => {
+      await tab.sh(on("phone-1", "web", "nginx:alpine"));
+      ip = await ready("web");
+      await curl("", ip);
+      await phone.shows(/web \(nginx:alpine\)/);
+    });
+    await check("logs and exec", async () => {
+      const logs = await tab.sh("kubectl logs web");
+      must(/start worker process/.test(logs.out), logs.out);
+      const r = await tab.sh("kubectl exec web -- sh -c 'uname -m; echo err >&2; exit 3'");
+      must(/aarch64/.test(r.out) && r.code === 3, `${r.code} ${r.out}`);
+    });
+    await check("a pod of the tab and one of the phone reach each other", async () => {
+      await tab.sh(on("tab-1", "local", "nginx:alpine"));
+      local = await ready("local");
+      await curl("local", ip);
+      await curl("web", local);
+    });
+    await check("20 MB from the phone to a pod of the tab", async () => {
+      await tab.sh("kubectl exec web -- sh -c 'head -c 20000000 /dev/urandom > /usr/share/nginx/html/big'");
+      const sum = (await tab.sh("kubectl exec web -- md5sum /usr/share/nginx/html/big")).out.split(" ")[0];
+      const t0 = Date.now();
+      const r = await tab.sh(`kubectl exec local -- sh -c 'wget -qO- http://${ip}/big | md5sum'`);
+      must(r.out.startsWith(sum) && sum.length === 32, `${r.out} is not ${sum}`);
+      return `${(20000 / (Date.now() - t0)).toFixed(1)} MB/s`;
+    });
+    await check("a ConfigMap reaches a pod of the phone", async () => {
+      await tab.sh("kubectl create configmap c --from-literal=a=hello");
+      await tab.sh(`kubectl run cm --image=nginx:alpine --overrides='{"spec":{"nodeName":"phone-1","containers":[{"name":"cm","image":"nginx:alpine","volumeMounts":[{"name":"c","mountPath":"/c"}]}],"volumes":[{"name":"c","configMap":{"name":"c"}}]}}'`);
+      await ready("cm");
+      const r = await tab.sh("kubectl exec cm -- cat /c/a");
+      must(r.out === "hello", r.out);
+      await tab.sh("kubectl delete pod cm --now");
+      for (const end = Date.now() + 10000; /cm \(/.test(await phone.text()); await sleep(100)) must(Date.now() < end, "the phone still shows the pod");
+    });
+    await check("a volume of the browser stays on the tabs", async () => {
+      await tab.sh(`kubectl apply -f - <<'EOF'
+{"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"name":"data"},"spec":{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":"1Mi"}}}}
+EOF`);
+      await tab.sh("kubectl cordon tab-1");
+      await tab.sh(`kubectl run disk --image=nginx:alpine --overrides='{"spec":{"containers":[{"name":"disk","image":"nginx:alpine","volumeMounts":[{"name":"d","mountPath":"/d"}]}],"volumes":[{"name":"d","persistentVolumeClaim":{"claimName":"data"}}]}}'`);
+      await sleep(6000);
+      const node = (await tab.sh("kubectl get pod disk -o jsonpath='{.spec.nodeName}'")).out;
+      must(node === "", `it runs on ${node}`);
+      await tab.sh("kubectl uncordon tab-1");
+      const r = await tab.until("kubectl get pod disk -o jsonpath='{.spec.nodeName} {.status.phase}'", ({ out }) => out === "tab-1 Running", 60000);
+      must(r.ok, r.out + (await tab.sh("kubectl describe pod disk")).out.slice(-600));
+      await tab.sh("kubectl delete pod disk --now");
+    });
+    await check("the first code is used up, a reload of the phone joins again", async () => {
+      old = link;
+      link = await phone.page.evaluate(() => location.href);
+      must(link !== old, "the phone has the same link");
+      await phone.page.reload();
+      await phone.shows(/is the node phone-1/);
+      const r = await tab.until("kubectl get pods -o name", ({ out }) => !out.includes("pod/web"), 10000);
+      must(r.ok, r.out);
+      await tab.sh(on("phone-1", "web", "nginx:alpine"));
+      await curl("", await ready("web"));
+      const other = await openPhone(old, say);
+      try {
+        await other.press();
+        await sleep(5000);
+        must(!/is the node/.test(await other.text()), "a second phone joined with it");
+      } finally { await other.close(); }
+      must(/phone-1/.test((await tab.sh("kubectl get nodes")).out), "the first phone is gone");
+    });
+    await check("the API of the page: join({ phone: true }), a second phone", async () => {
+      const r = await tab.page.evaluate(async (u) => {
+        const p = globalThis.second = await globalThis.tabernetesTerminal.nodes.join({ phone: true, relay: u, onChange: (c) => { (globalThis.changes ??= []).push(c.state); } }, async () => true);
+        return { url: p.url, svg: p.svg };
+      }, relay.url);
+      must(r.svg.startsWith("<svg "), r.svg);
+      const other = await openPhone(r.url, say);
+      try {
+        await other.press();
+        await other.shows(/is the node phone-2/);
+        must(await tab.page.evaluate(() => globalThis.second.ready) === "phone-2", "ready");
+        await other.press(); // Leave
+        await other.shows(/left the cluster/);
+        const gone = await tab.until("kubectl get nodes", ({ out }) => !out.includes("phone-2"), 10000);
+        must(gone.ok, gone.out);
+        const states = await tab.page.evaluate(() => { globalThis.second.close(); return globalThis.changes.join(); });
+        must(states === "connecting,joined,gone", states);
+      } finally { await other.close(); }
+    });
+    await check("unjoin phone-1", async () => {
+      await tab.sh("unjoin phone-1");
+      const r = await tab.until("kubectl get nodes", ({ out }) => !out.includes("phone-1"), 10000);
+      must(r.ok, r.out);
+      await phone.shows(/Connection lost/);
+    });
+  } finally {
+    await phone?.close();
+    await tab.close();
+    relay.close();
+  }
+  if (failed) console.log(log.filter((l) => /error|warn/i.test(l)).slice(-30).join("\n"));
+  process.exit(failed ? 1 : 0);
+})();

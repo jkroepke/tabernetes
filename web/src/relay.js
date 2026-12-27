@@ -6,9 +6,20 @@
 
 export const DEFAULT_RELAY = "https://ntfy.sh";
 
-const b64url = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+export const b64url = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 const stream = (bytes, t) => new Response(new Blob([bytes]).stream().pipeThrough(t)).arrayBuffer();
+
+// gatheringComplete waits until the offer or answer of pc has its addresses, at most timeout ms.
+export function gatheringComplete(pc, timeout) {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, timeout);
+    pc.addEventListener("icegatheringstatechange", () => {
+      if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
+    });
+  });
+}
 
 const keys = new Map();
 function importKey(key) {
@@ -69,6 +80,40 @@ export async function exchange(p, sdp, timeout = 20000) {
     clearTimeout(timer);
     es.close();
   }
+}
+
+// listen is the other end of exchange, for a phone (phone.js): it calls answer(offer)
+// for every offer that comes for p ({relay, topic, key}) and sends the SDP that it
+// returns back. It resolves to a function that ends it, once it listens.
+export async function listen(p, answer) {
+  const relay = p.relay.replace(/\/+$/, "");
+  const es = new EventSource(`${relay}/${p.topic}/sse`);
+  es.onmessage = async (e) => {
+    let offer;
+    try {
+      const m = JSON.parse(e.data);
+      if (m.event && m.event !== "message") return;
+      offer = await unseal(p.key, m.message);
+      if (typeof offer.sdp !== "string" || !/^tabernetes-[\w-]+$/.test(offer.reply)) return;
+    } catch { return; /* not for us */ }
+    try {
+      const sdp = await answer(offer.sdp);
+      if (sdp) await fetch(`${relay}/${offer.reply}`, { method: "POST", body: await seal(p.key, { sdp }) });
+    } catch (err) {
+      console.warn("tabernetes: answering a phone:", err);
+    }
+  };
+  try {
+    await new Promise((resolve, reject) => {
+      es.onopen = resolve;
+      es.onerror = () => reject(new Error(`cannot reach the relay ${relay}`));
+    });
+  } catch (e) {
+    es.close();
+    throw e;
+  }
+  es.onerror = null; // it connects again by itself
+  return () => es.close();
 }
 
 // sayGone tells the paired node p that its cluster is gone (poweroff,

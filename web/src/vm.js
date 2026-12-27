@@ -216,7 +216,8 @@ async function frameWorker(url, kernelURL, isolated, failed) {
 // node: the VM of a node (vmnode.js), always with that kernel: neither the
 // prepared worker of the first pod nor a spare one is for it.
 // isolated: what isolatedWorkers returned (isolated.js).
-export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, spawn, node, isolated }) {
+// noSpare: no VM ahead of the next pod, for a phone with little memory (phone.js).
+export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, spawn, node, isolated, noSpare }) {
   const abs = (u) => new URL(u, location.href).href;
   const url = abs(workerURL), severalKernel = abs(severalURL);
   const files = { kernelURL: node ? severalKernel : abs(kernelURL), cpuURL: node ? undefined : abs(cpuURL), initURL: abs(initURL) };
@@ -239,7 +240,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
   // Not while the pod that just started needs the CPU most.
   let timer = 0;
   const warmSoon = () => {
-    if (spare || timer || node) return;
+    if (spare || timer || node || noSpare) return;
     timer = setTimeout(() => { timer = 0; if (!spare) warmUp(); }, 2000);
   };
   return {

@@ -2,7 +2,7 @@
 // URLs of the files in data-* attributes (layouts/_shortcodes/tabernetes.html
 // of jkroepke/blog), and the status line #tabernetes-status under it. The
 // npm package has the same with an API (lib.js).
-import { start } from "./lib.js";
+import { invited, start, startNode } from "./lib.js";
 import { linked } from "./tour.js";
 
 const el = document.getElementById("tabernetes");
@@ -31,7 +31,7 @@ addEventListener("hashchange", () => {
   if (c.length) globalThis.tabernetesTerminal?.offer?.(c);
 });
 const url = (name) => attrs[name] && new URL(attrs[name], location.href).href;
-start(el, {
+const options = {
   // a URL (docker.io), or JSON: {"docker.io": URL, "ghcr.io": URL}
   registry: d.registry?.trim().startsWith("{") ? JSON.parse(d.registry) : d.registry,
   status: document.getElementById("tabernetes-status") ?? undefined,
@@ -42,4 +42,7 @@ start(el, {
   stun: d.stun,
   relay: d.relay,
   commands: commands(),
-}, url, Number(d.size) || 0);
+};
+// a phone that scanned the QR code of join --phone (phone.js)
+if (invited()) startNode(el, options, url);
+else start(el, options, url, Number(d.size) || 0);

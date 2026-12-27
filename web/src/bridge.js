@@ -24,7 +24,7 @@ import { readFile, writeFile } from "./files.js";
 
 // serveTab opens the session of a tab on port. cfg is what the tab can run:
 // cfg.vm (the options of vmAPI, with absolute URLs) and cfg.gpu (the URL of
-// gpuworker.js), both optional. It resolves to the session (session.go).
+// gpuworker.js), both optional. cfg.phone: the pods run on a phone (phone.js). It resolves to the session (session.go).
 export async function serveTab(port, cfg) {
   let seq = 0;
   const calls = new Map(); // calls to the tab
@@ -38,6 +38,7 @@ export async function serveTab(port, cfg) {
   const host = { status: (s) => port.postMessage({ t: "status", s }) };
   if (cfg?.vm) host.vm = vmAPI({ ...cfg.vm, spawn });
   if (cfg?.gpu) host.gpu = gpuAPI(cfg.gpu, { spawn, adapter: () => call("gpuAdapter") });
+  if (cfg?.phone) host.phone = cfg.phone;
   const session = await globalThis.tabernetes.openTab(host);
 
   // out sends the output of the shell (bytes, or true/false/null for the tty
@@ -280,7 +281,7 @@ function gpuAdapter() {
 
 // relay passes the messages of a worker of this tab and the shared worker on.
 // workers holds it while it runs.
-function relay(w, p, direct, workers) {
+export function relay(w, p, direct, workers) {
   workers.add(w);
   // from here on the worker of a pod talks to the shared worker itself
   if (direct) w.postMessage({ type: "port", port: direct }, [direct]);

@@ -49,11 +49,16 @@ import (
 // label node-role.kubernetes.io/browser shows as ROLES browser in kubectl get
 // nodes, and it keeps kube-proxy, flannel and CoreDNS away. For everything else
 // it is a Linux node: many manifests select kubernetes.io/os=linux.
+//
+// A phone (join --phone, web/src/phone.js) is the same kind of node, phone-<n>:
+// its kubelet runs here too, and only the VMs of its pods run on the phone. It
+// has the label tabernetes.dev/phone.
 
 const (
 	tabTaint       = "tabernetes.dev/tab"
 	roleBrowser    = "node-role.kubernetes.io/browser"
 	webgpuResource = "tabernetes.dev/webgpu"
+	phoneLabel     = "tabernetes.dev/phone"
 	// The lease is the heartbeat the node lifecycle controller looks at. The
 	// node status is written every 5 minutes, as the kubelet does when
 	// nothing changed: every write is a new save of the cluster (state.go).
@@ -95,7 +100,7 @@ func (g *gpuInfo) String() string {
 }
 
 // tabNode is the node of a tab. Every tab of the page is one: tab-1, tab-2
-// and so on, with 100.80.1.<n>. Joined nodes have 100.80.0.2 to .250 (tunnel.go).
+// and so on, with 100.80.1.<n>, and a phone is phone-<n>. Joined nodes have 100.80.0.2 to .250 (tunnel.go).
 type tabNode struct {
 	name, ip string
 	host     js.Value // of the session: vm, gpu
@@ -197,18 +202,35 @@ func (n *tabNode) close() {
 // the ones of the charts of Bitnami.
 const nodeStorage = 4 << 30
 
+// A page on an iPhone may take about 1.5 GB before iOS ends it, and every pod
+// is a VM of its own.
+const (
+	phoneMemory = 1 // GiB
+	phonePods   = 4
+)
+
+// phone is what the session tells about the phone of the node, or undefined.
+func (n *tabNode) phone() js.Value {
+	if n.host.Type() != js.TypeObject {
+		return js.Undefined()
+	}
+	return n.host.Get("phone")
+}
+
 // capacity is what the pods of the tab can ask for.
 func (n *tabNode) capacity() corev1.ResourceList {
 	cpus := js.Global().Get("navigator").Get("hardwareConcurrency").Int()
-	mem := 4
-	if m := js.Global().Get("navigator").Get("deviceMemory"); m.Type() == js.TypeNumber && m.Int() > 0 {
+	mem, pods := 4, int64(8)
+	if phone := n.phone(); phone.Type() == js.TypeObject {
+		cpus, mem, pods = phone.Get("cpus").Int(), phoneMemory, phonePods
+	} else if m := js.Global().Get("navigator").Get("deviceMemory"); m.Type() == js.TypeNumber && m.Int() > 0 {
 		mem = m.Int() // Chrome rounds and caps at 8
 	}
 	capacity := corev1.ResourceList{
 		corev1.ResourceCPU:              *resource.NewQuantity(int64(max(cpus, 1)), resource.DecimalSI),
 		corev1.ResourceMemory:           *resource.NewQuantity(int64(mem)<<30, resource.BinarySI),
 		corev1.ResourceEphemeralStorage: *resource.NewQuantity(nodeStorage, resource.BinarySI),
-		corev1.ResourcePods:             *resource.NewQuantity(8, resource.DecimalSI),
+		corev1.ResourcePods:             *resource.NewQuantity(pods, resource.DecimalSI),
 		webgpuResource:                  *resource.NewQuantity(0, resource.DecimalSI),
 	}
 	if n.gpu != nil {
@@ -226,11 +248,16 @@ func (n *tabNode) node() *corev1.Node {
 	if runtime == "" {
 		runtime = "webgpu://none"
 	}
+	kind, osImage := "browser-tab", browserName()
+	phone := n.phone()
+	if phone.Type() == js.TypeObject {
+		kind, osImage = "phone", phone.Get("browser").String()
+	}
 	now := metav1.Now()
 	cond := func(t corev1.NodeConditionType, s corev1.ConditionStatus, reason, msg string) corev1.NodeCondition {
 		return corev1.NodeCondition{Type: t, Status: s, Reason: reason, Message: msg, LastHeartbeatTime: now, LastTransitionTime: now}
 	}
-	return &corev1.Node{
+	node := &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: n.name,
 			Labels: map[string]string{
@@ -238,7 +265,7 @@ func (n *tabNode) node() *corev1.Node {
 				roleBrowser:                        "",
 				corev1.LabelOSStable:               "linux",
 				corev1.LabelArchStable:             n.vmArch(),
-				"node.kubernetes.io/instance-type": "browser-tab",
+				"node.kubernetes.io/instance-type": kind,
 				webgpuResource:                     strconv.FormatBool(n.gpu != nil),
 			},
 		},
@@ -271,7 +298,7 @@ func (n *tabNode) node() *corev1.Node {
 				SystemUUID:              randToken(32),
 				BootID:                  randToken(32),
 				KernelVersion:           n.vmKernel(),
-				OSImage:                 browserName(),
+				OSImage:                 osImage,
 				ContainerRuntimeVersion: runtime,
 				KubeletVersion:          version.Get().GitVersion,
 				OperatingSystem:         "linux",
@@ -279,6 +306,10 @@ func (n *tabNode) node() *corev1.Node {
 			},
 		},
 	}
+	if kind == "phone" {
+		node.Labels[phoneLabel] = ""
+	}
+	return node
 }
 
 // browserName is "Google Chrome 142", or the user agent where the browser
