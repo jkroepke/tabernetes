@@ -3,7 +3,7 @@
 // "join --keep" pairs the node instead: it stays in the cluster, and the tabs
 // reach it again after a reload through a relay (relay.js). "unjoin" ends
 // the pairing. "join --here" starts the node in this tab, in a VM
-// (vmnode.js). "join --browser" shows a link and its QR code, which make another browser a node (guest.js). The npm package has the same as calls (api, lib.js).
+// (vmnode.js). "join --remote" shows a link and its QR code, which make another browser a node (guest.js). The npm package has the same as calls (api, lib.js).
 import { mirrorsOf } from "../../wasmkernel/api/images.mjs";
 import { DEFAULT_RELAY, exchange, gatheringComplete, sayGone } from "./relay.js";
 import { serveTab } from "./bridge.js";
@@ -15,7 +15,7 @@ import { unsupported } from "./vm.js";
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
 export const DEFAULT_STUN = "stun:stun.l.google.com:19302";
-const USAGE = "usage: join [--here [--cpus <n>] [--verbose] | --keep | --browser | --kubectl] [--relay <ntfy URL>]";
+const USAGE = "usage: join [[--docker] [--keep] | --remote | --here [--cpus <n>] [--verbose] | --kubectl] [--relay <ntfy URL>]";
 
 // Instead of --privileged. See docs/Node Container.md (the wiki) for why each flag is needed.
 const NODE_FLAGS = "--pull always --memory 2g --pids-limit 4096 --security-opt seccomp=unconfined --security-opt systempaths=unconfined --security-opt apparmor=unconfined --device /dev/net/tun";
@@ -43,12 +43,12 @@ const STATES = {
   closed: ["closed", "#8b949e"],
 };
 
-// dockerRun is the command that starts a node, in one line. remote: docker
+// dockerRun is the command that starts a node, in one line. publish: docker
 // runs on another machine than the browser, the port is on all interfaces.
-function dockerRun({ image, info, port, token, keep, remote, advertise }) {
+function dockerRun({ image, info, port, token, keep, publish, advertise }) {
   return [
     `docker run ${keep ? "-d --restart unless-stopped" : "--rm -it"}`,
-    `-p ${remote ? "" : "127.0.0.1:"}${port}:${port}/udp --name tabernetes-${info.name}`,
+    `-p ${publish ? "" : "127.0.0.1:"}${port}:${port}/udp --name tabernetes-${info.name}`,
     NODE_FLAGS, image, ...(advertise ? [`--advertise ${advertise}`] : []), token,
   ].join(" ");
 }
@@ -59,7 +59,7 @@ function dockerRun({ image, info, port, token, keep, remote, advertise }) {
 // vm: the files of the VM of a node in this tab (join --here), with the kernel
 // for nodes; registry: the mirrors of the registries (mirrorOf in
 // wasmkernel/api/images.mjs), the node image comes through the one of its own.
-// joinPage: the page that another browser opens (join --browser), this one by default.
+// joinPage: the page that another browser opens (join --remote), this one by default.
 export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, status, onNodes, cluster, vm, registry, joinPage }) {
   const nodes = [];
   let pending = null;
@@ -71,7 +71,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
   let told = "";
   const tell = () => {
     const list = nodes.map(({ info, pc, here: inTab, guest: aGuest }) => ({
-      name: info.name, here: !!inTab, browser: !!aGuest, keep: paired.has(info.name), state: !pc || pc.connectionState === "new" ? "waiting" : pc.connectionState,
+      name: info.name, here: !!inTab, remote: !!aGuest, keep: paired.has(info.name), state: !pc || pc.connectionState === "new" ? "waiting" : pc.connectionState,
       // why the last try through the relay failed, or why the node in this tab ended
       error: paired.get(info.name)?.error || pc?.error || "",
     }));
@@ -422,7 +422,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     term.writeln(`${B(`unjoin ${info.name}`)} removes the node again.`);
     term.writeln("");
     if (navigator.clipboard?.writeText) {
-      const cmd = dockerRun({ image, info, port, token, keep: true, remote: true });
+      const cmd = dockerRun({ image, info, port, token, keep: true, publish: true });
       await navigator.clipboard.writeText(cmd).then(() => term.writeln(DIM("(the docker command was copied to your clipboard)")), () => {});
     }
     keep(p, true);
@@ -538,7 +538,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     return p;
   };
 
-  // joinGuest is join --browser.
+  // joinGuest is join --remote.
   const joinGuest = async (via, { term, active }) => {
     let last = null, told = false;
     const p = await guest({ relay: via, on: (c) => { last = c; } });
@@ -566,7 +566,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     for (const l of [
       USAGE,
       "",
-      `${B("join")}            connect a docker node for this visit. Copy and paste: the`,
+      `${B("join --docker")}   connect a docker node for this visit, as join alone does. Copy and paste: the`,
       `                docker run carries the offer, and join asks for the ${B("accept ...")} line`,
       `                the node prints. The node ends with the last tab of this page.`,
       `${B("join --keep")}     a node that stays: it reconnects after a reload and after its`,
@@ -578,13 +578,13 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
       `                memory. ${B("unjoin <node>")} ends it. It has up to four CPU cores, with`,
       `                ${B("--cpus <n>")} up to n (at most ${MAX_CPUS}), if your browser and computer do.`,
       `                ${B("--verbose")} shows all that the kubelet and containerd log.`,
-      `${B("join --browser")}  another browser as a node, on a phone or a computer: scan the QR code or`,
+      `${B("join --remote")}   another browser as a node, on a phone or a computer: scan the QR code or`,
       `                open the link. It needs Chrome 137, Firefox 153 or Safari 27 (iOS 27).`,
       `                ${B("unjoin browser-<n>")} removes it.`,
       `${B("join --kubectl")}  run kubectl outside the browser: the same node image forwards`,
       `                127.0.0.1:6443 to the cluster and prints a kubeconfig.`,
       `                ${B("unjoin kubectl-<n>")} takes the access back.`,
-      `${B("--relay <URL>")}   the ntfy server for --keep, --browser and --kubectl (default ${relay}).`,
+      `${B("--relay <URL>")}   the ntfy server for --keep, --remote and --kubectl (default ${relay}).`,
       "",
       `Docker on another machine: publish the UDP port on all interfaces (${B("-p <port>:<port>/udp")}).`,
       `A server with a public IP needs nothing else. In your network, add`,
@@ -647,9 +647,9 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     },
     // what the nodes in this tab use (usage.js)
     usage: async () => (await Promise.all(nodes.filter((n) => n.here).map((n) => n.pc.usage()))).flat(),
-    async join({ here: inTab = false, cpus, verbose, log = () => {}, keep: keepIt = false, relay: via = relay, remote, advertise, browser: aGuest = false, page, onChange } = {}, nodeReady) {
+    async join({ here: inTab = false, cpus, verbose, log = () => {}, keep: keepIt = false, relay: via = relay, docker, publish, advertise, remote: aGuest = false, page, onChange } = {}, nodeReady) {
       if (aGuest) {
-        if (inTab || keepIt || remote || advertise !== undefined) throw new TypeError("join: browser goes with page, relay and onChange only");
+        if (inTab || keepIt || docker || publish || advertise !== undefined) throw new TypeError("join: remote is another browser, it goes with page, relay and onChange only (for a docker node on another machine: publish)");
         let joined;
         const ready = new Promise((resolve, reject) => {
           joined = async (c) => {
@@ -664,7 +664,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
         return { url: p.url, svg: qrSVG(p.url), ready, close: p.close };
       }
       if (inTab) {
-        if (keepIt || remote || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without keep, remote and advertise");
+        if (keepIt || docker || publish || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without docker, keep, publish and advertise");
         const { info, node } = await here(log, { cpus, verbose, pulled: (m) => log(`${pulledText(m)}\n`) });
         const ready = (async () => {
           while (!node.ready) {
@@ -700,7 +700,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
       let accepted = false;
       return {
         name,
-        command: dockerRun({ image, info, port, token, keep: keepIt, remote: remote ?? (keepIt || !!advertise), advertise }),
+        command: dockerRun({ image, info, port, token, keep: keepIt, publish: publish ?? (keepIt || !!advertise), advertise }),
         ready,
         async accept(answer) {
           if (keepIt) throw new Error("accept: a node of join({ keep: true }) answers through the relay");
@@ -736,13 +736,14 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
 
   const builtins = {
     async join(args, { term, ask, active }) {
-      let keepIt = false, kubectl = false, inTab = false, aGuest = false, verbose = false, cpus, via = relay;
+      let keepIt = false, kubectl = false, inTab = false, aGuest = false, docker = false, verbose = false, cpus, via = relay;
       for (let i = 0; i < args.length; i++) {
         if (args[i] === "--help" || args[i] === "-h") { help(term); return; }
         if (args[i] === "--keep") keepIt = true;
         else if (args[i] === "--kubectl") kubectl = true;
         else if (args[i] === "--here") inTab = true;
-        else if (args[i] === "--browser") aGuest = true;
+        else if (args[i] === "--remote") aGuest = true;
+        else if (args[i] === "--docker") docker = true;
         else if (args[i] === "--verbose") inTab = verbose = true;
         else if (args[i] === "--cpus" && args[i + 1]) { inTab = true; cpus = Number(args[++i]); }
         else if (args[i].startsWith("--cpus=")) { inTab = true; cpus = Number(args[i].slice(7)); }
@@ -752,6 +753,10 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
           term.writeln(`${USAGE}, or join --help`);
           return;
         }
+      }
+      if ([inTab, aGuest, kubectl, docker].filter(Boolean).length > 1) {
+        term.writeln("join: --docker, --remote, --here and --kubectl do not go together");
+        return 1;
       }
       if (inTab) {
         try { return await joinHere({ cpus, verbose }, { term, active }); } catch (e) {
@@ -812,7 +817,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
 
     async unjoin(args, { term }) {
       if (args[0] === "--help" || args[0] === "-h") {
-        term.writeln(`usage: unjoin <name>   remove a node of join --keep, --here or --browser, or the access of join --kubectl`);
+        term.writeln(`usage: unjoin <name>   remove a node of join --keep, --here or --remote, or the access of join --kubectl`);
         return;
       }
       const name = args[0];

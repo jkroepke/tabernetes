@@ -1,4 +1,4 @@
-// Another browser as a node of the cluster (join --browser): a phone, a tablet or another
+// Another browser as a node of the cluster (join --remote): a phone, a tablet or another
 // computer opens a link, or scans it as a QR code, and becomes the node browser-<n>, the
 // guest. It is a node like a tab (bridge.js): its kubelet runs in the Go of the control
 // plane, and only the VMs of its pods run over there. The messages of a session go over a
@@ -299,7 +299,7 @@ export function guestPage(element, link, { stun, vm }) {
       joined: pods.length ? "Its pods run in this page:" : `It has no pods yet. Keep this page open${handheld ? " and the screen on" : ""}.`,
       lost: `${name} is out of the cluster until this page reaches it again.`,
       away: `${name} was a node of its cluster. Is its page still open?`,
-      failed: `${error.replace(/\.$/, "")}. The link may be used already: it works for one browser, while the page of the cluster is open. Make a new one there.`,
+      failed: `${error.replace(/\.$/, "")}. ${name ? "To join again, make a new link on the page of the cluster." : "The link may be used already: it works for one browser, while the page of the cluster is open. Make a new one there."}`,
       left: "You can close this page.",
     }[state];
     list.replaceChildren(...pods.map((p) => el("li", `${p.name} (${p.images.join(", ")})`)));

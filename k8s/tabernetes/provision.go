@@ -33,7 +33,7 @@ import (
 // The data is in the origin private file system (OPFS) of the browser,
 // in tabernetes/volumes/<PV name>, so every tab of this browser has it and it
 // survives a reload. The PV has a node affinity to the role browser: the
-// nodes from join cannot reach it, and neither can a browser elsewhere (join --browser), which has the role
+// nodes from join cannot reach it, and neither can a browser elsewhere (join --remote), which has the role
 // too (guestLabel). The pod worker loads the files at the
 // start and writes back what changed every few seconds and when the pod
 // stops (web/src/vmworker.js).

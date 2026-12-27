@@ -50,7 +50,7 @@ import (
 // nodes, and it keeps kube-proxy, flannel and CoreDNS away. For everything else
 // it is a Linux node: many manifests select kubernetes.io/os=linux.
 //
-// A browser elsewhere (join --browser, web/src/guest.js) is the same kind of
+// A browser elsewhere (join --remote, web/src/guest.js) is the same kind of
 // node, browser-<n>: its kubelet runs here too, and only the VMs of its pods run
 // over there. It has the label tabernetes.dev/guest.
 
