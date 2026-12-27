@@ -59,7 +59,7 @@ export async function connectCluster(url, tries = 0) {
       case "status": case "failed": case "exited": case "mesh": case "shutdown":
         // poweroff or reboot: the pods end first, so that their layers
         // can be deleted (cluster.js)
-        if (data.type === "shutdown") session?.stop();
+        if (data.type === "shutdown" && !data.keep) session?.stop();
         if (data.type === "failed" || data.type === "exited") {
           // The worker closes in a moment: nothing answers a call anymore,
           // and the pods of this tab have no kubelet left.
@@ -94,7 +94,7 @@ export async function connectCluster(url, tries = 0) {
   const h = await greeted;
   // A control plane that failed, exited or goes down (poweroff): its worker
   // closes in a moment (cluster.js), and the next one boots a new cluster.
-  if (["failed", "exited", "stopping"].includes(h.state) && tries < 3) {
+  if (["failed", "exited", "stopping"].includes(h.state) && tries < (h.state === "stopping" ? 12 : 3)) {
     port.close();
     release();
     await new Promise((r) => setTimeout(r, 1500));

@@ -95,7 +95,7 @@ export async function startTerminal(el, opts) {
   if (!joined) {
     // poweroff or reboot in another tab while this one still started
     term.onData((d) => { if (cluster?.ended?.off && /[\r\n]/.test(d)) restart(); });
-    return { term };
+    return { term, restart };
   }
   steps.end();
   const { session } = joined;
@@ -221,6 +221,7 @@ export async function startTerminal(el, opts) {
         "  history [n] | -c         the commands of this tab (Ctrl-R searches them)",
         "  forget [-y]              delete the cluster, the files in ~ and the images this browser keeps",
         "  poweroff, shutdown       stop the control plane of all tabs and forget the cluster",
+        "  shutdown --keep          stop it and keep the cluster for the next start",
         "  reboot, shutdown -r      the same, then this tab boots a new cluster",
         "  clear                    clear the screen",
         "  tour                     a walk through what the cluster can do",
@@ -282,15 +283,16 @@ export async function startTerminal(el, opts) {
     poweroff(args, ctx) { return power(false, ctx); },
     reboot(args, ctx) { return power(true, ctx); },
     shutdown(args, ctx) {
-      let reboot = false;
+      let reboot = false, keep = false;
       for (const a of args) {
         if (a === "-r" || a === "--reboot") reboot = true;
+        else if (a === "--keep") keep = true;
         else if (!["-h", "-P", "-H", "--poweroff", "--halt", "now", "+0"].includes(a)) {
-          ctx.write("usage: shutdown [-r | -h] [now]\n");
+          ctx.write("usage: shutdown [-r | -h | --keep] [now]\n");
           return 1;
         }
       }
-      return power(reboot, ctx);
+      return keep ? shutdown() : power(reboot, ctx);
     },
     async logs(args, { write }) {
       write(await readLogs(Number(args[0]) || 40));
@@ -298,6 +300,18 @@ export async function startTerminal(el, opts) {
     ...fileBuiltins(session),
     ...(opts.builtins || {}),
   };
+  // shutdown stops the control plane like poweroff and keeps the cluster (cluster.js).
+  async function shutdown() {
+    if (cluster) {
+      await cluster.rpc("shutdown").catch(() => {});
+      return 0;
+    }
+    broadcast(term, globalThis.tabernetesNode, false, host);
+    await new Promise((r) => setTimeout(r, 2500)); // the next save of the cluster (state.go)
+    stayOff();
+    location.reload();
+    return 0;
+  }
   async function power(reboot) {
     if (cluster) {
       // It answers once the cluster is deleted; the worker closes, and the
@@ -310,9 +324,7 @@ export async function startTerminal(el, opts) {
     broadcast(term, globalThis.tabernetesNode, reboot, host);
     await sayAllGone();
     await forget().catch(() => {});
-    if (!reboot) {
-      try { sessionStorage.setItem(POWEROFF, "1"); } catch { /* no storage: it boots again */ }
-    }
+    if (!reboot) stayOff();
     location.reload();
     return 0;
   }
@@ -689,7 +701,7 @@ export async function startTerminal(el, opts) {
   // reboot wipes the cluster and boots a new one in this page, like the
   // command reboot (the API of lib.js). Without a shared worker, reboot
   // reloads the page: the API has none then.
-  return { term, exec, capture, session, offer, reboot: opts.restart && cluster ? () => power(true) : null };
+  return { term, exec, capture, session, offer, power, shutdown, restart, reboot: opts.restart && cluster ? () => power(true) : null };
 }
 
 // joinCluster joins the control plane in the shared worker: the session of
@@ -716,8 +728,10 @@ async function joinCluster(term, cluster, opts, crash) {
     if (off) {
       ended = true;
       if (off === "reboot" && by === globalThis.tabernetesNode) return; // it reloads
+      opts.onStop?.(off);
       term.writeln(DIM(off === "reboot"
         ? `${by || "Another tab"} boots a new cluster. Press Enter to join it.`
+        : off === "shutdown" ? "The control plane is shut down and the cluster is saved. Press Enter to start it again."
         : "The control plane is powered off and the cluster is gone. Press Enter to boot a new one."));
       return;
     }
@@ -837,6 +851,9 @@ function broadcast(term, by, reboot, host) {
 // POWEROFF marks a tab without a shared worker that ran poweroff: the
 // reload after it does not boot until a key is pressed.
 const POWEROFF = "tabernetes-poweroff";
+function stayOff() {
+  try { sessionStorage.setItem(POWEROFF, "1"); } catch { /* no storage: it boots again */ }
+}
 function takePoweroff() {
   try {
     const off = sessionStorage.getItem(POWEROFF);

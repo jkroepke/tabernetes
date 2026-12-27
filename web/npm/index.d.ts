@@ -135,6 +135,12 @@ export interface ClusterOptions {
   onNodes?: (nodes: readonly JoinedNode[]) => void;
   /** Gets `Cluster.busy` each time that it has changed: for a button that calls `type`. */
   onBusy?: (busy: boolean) => void;
+  /**
+   * The cluster was stopped, here or in another tab: `shutdown` keeps it for the next start,
+   * `poweroff` and `reboot` deleted it. After `reboot` in another tab, that one boots a new cluster.
+   * `Cluster.start` or Enter in the terminal starts it again in this tab.
+   */
+  onStop?: (how: "shutdown" | "poweroff" | "reboot") => void;
   /** More commands of the terminal, by name. */
   builtins?: Record<string, Builtin>;
 }
@@ -467,6 +473,16 @@ export interface Cluster {
    * SharedWorker (rejects without one).
    */
   reset(): Promise<void>;
+  /**
+   * Stops the control plane, the pods and the nodes in the tabs, for every tab of the page, and gives
+   * their memory back. The browser keeps the cluster, the files in `~` and the images for
+   * `start` or the next visit, as when the last tab closes: a pod without a controller
+   * is gone, and a node of `join` too, except for a kept one. With `purge` it deletes all
+   * of that, like the command `poweroff`. Without a SharedWorker it reloads the page.
+   */
+  shutdown(options?: { purge?: boolean }): Promise<void>;
+  /** Starts the cluster again after `shutdown`. Resolves at the prompt, at once if it runs. */
+  start(): Promise<void>;
   /** Whether the terminal has no prompt: it boots, or a command line runs in it. */
   readonly busy: boolean;
   /**

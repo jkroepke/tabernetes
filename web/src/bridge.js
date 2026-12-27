@@ -123,6 +123,8 @@ export async function serveTab(port, cfg) {
       }
     }
   };
+  // stopped resolves once the pods that were told to end have written back their volumes
+  session.stopped = () => host.vm?.stopped();
   return session;
 }
 

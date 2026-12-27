@@ -174,12 +174,14 @@ export function start(element, options, url, size = 0) {
     busy = now;
     options.onBusy?.(now);
   };
+  let stopped = false; // shut down or powered off, in this tab or another one
   let readLogs = null; // of terminal.js, once the boot started
   let current; // the terminal of the running boot: Promise<{term, exec, capture}>
   // boot connects to the control plane and starts the terminal. reboot, and
   // Enter after a poweroff, boot again in this page (restart): the page may
   // sit behind a start button, which a reload would show again.
   const boot = async () => {
+    stopped = false;
     setBusy(true);
     const cluster = clusterURL
       ? await connectCluster(clusterURL).catch((e) => { console.warn("tabernetes:", e); return null; })
@@ -204,6 +206,11 @@ export function start(element, options, url, size = 0) {
       commands,
       onBusy: setBusy,
       onLogs(read) { readLogs = read; },
+      onStop(how) {
+        stopped = true;
+        setBusy(true);
+        options.onStop?.(how);
+      },
       wasmURL: url("wasm"),
       workerURL: url("unzstd"),
       wasmSize: size,
@@ -252,6 +259,7 @@ export function start(element, options, url, size = 0) {
   // up is the terminal of the running cluster, once it has a prompt.
   const up = async () => {
     const t = await current;
+    if (stopped) throw new Error("the cluster is shut down");
     if (!t.capture) throw new Error("the cluster did not start");
     return t;
   };
@@ -346,6 +354,18 @@ export function start(element, options, url, size = 0) {
       const t = await up();
       if (!t.reboot) throw new Error("reset needs the shared worker: the browser has none, or sharedWorker is false");
       await t.reboot();
+      await up();
+    },
+    // shutdown stops the control plane and the pods of every tab, like the command
+    // shutdown --keep. With purge it deletes the cluster too, like poweroff.
+    async shutdown({ purge = false } = {}) {
+      const t = await up();
+      await (purge ? t.power(false) : t.shutdown());
+    },
+    // start boots the cluster again after a shutdown, like Enter in the terminal.
+    async start() {
+      const t = await current;
+      if (stopped) t.restart();
       await up();
     },
     async type(command) {

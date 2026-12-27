@@ -244,11 +244,14 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
     if (spare || timer || node || noSpare) return;
     timer = setTimeout(() => { timer = 0; if (!spare) warmUp(); }, 2000);
   };
+  const stopping = new Set(); // promises of machines that write back their volumes
   const running = new Map(); // the handles of the VMs whose first container runs -> their name
   return {
     version, // of the kernel, for the node
     /** what each of the machines uses (usage.js) */
     usage: async () => (await Promise.all([...running].map(([handle, name]) => machine(handle, name)))).filter(Boolean),
+    /** resolves once the machines that were told to stop have written back their volumes */
+    stopped: () => Promise.all(stopping),
     unsupported, // why this browser runs no containers, or ""
     registry,
 
@@ -419,12 +422,15 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
             conns.clear();
           };
           if (!pv) { end(); return Promise.resolve(); }
-          return new Promise((resolve) => {
+          const stopped = new Promise((resolve) => {
             const done = () => { flushed = null; clearTimeout(t); end(); resolve(); };
             const t = setTimeout(done, 9000); // the sync (3 s) and the writes
             flushed = done;
             send({ type: "flush" });
           });
+          stopping.add(stopped);
+          void stopped.then(() => stopping.delete(stopped));
+          return stopped;
         },
       };
       return handle;

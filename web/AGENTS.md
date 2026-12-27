@@ -61,6 +61,10 @@ the repository, or are names of files in `web/src`.
   `onclose()`, which ends the goroutines of the old tabs. Tab numbers are
   the lowest free ones (tabs.go), else a hibernated cluster counts up
   forever. Firefox and Safari end the worker with the last tab: no image.
+- **shutdown --keep** (`cluster.shutdown()`, 2026-12-27): the worker does what it does when the last
+  tab closes, while the tabs are open: it drops their nodes, waits until the pods have
+  written back their volumes, hibernates and closes. A tab that opens meanwhile must not void the
+  image (`unhibernate`), it waits for the next worker.
 - **poweroff, shutdown, reboot** (`terminal.js`, `cluster.js`): stop the
   control plane of every tab. The worker broadcasts a wall(1)-like message,
   the tabs end their pods, and the worker runs `forget` (cluster, `/root`,
