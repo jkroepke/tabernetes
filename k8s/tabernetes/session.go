@@ -85,7 +85,7 @@ func openTab(host js.Value) (*session, error) {
 	}
 	s := &session{
 		name: fmt.Sprintf("tab-%d", n),
-		ip:   fmt.Sprintf("10.0.1.%d", n),
+		ip:   fmt.Sprintf("100.80.1.%d", n),
 		host: host,
 		term: newTerminal(),
 	}

@@ -118,21 +118,16 @@ const (
 	dnsForward = "169.254.0.53"
 )
 
-// nodeNet has the addresses of the kube-apiserver and the nodes (nodeCIDR in
-// k8s/tabernetes). startNode puts two of them on lo.
-var nodeNet = netip.MustParsePrefix("10.0.0.0/23")
-
 // forwardDNS replaces the DNS server that the new network namespace cannot
-// reach with dnsForward, and returns it: one with an address of our nodes
-// (10.0.0.2 is the DNS server of many VPCs of AWS, 10.0.0.1 the router of many
-// homes), or one on loopback, like that of Docker for a network of the user.
+// reach with dnsForward, and returns it: one on loopback, like that of Docker
+// for a network that the user created.
 // pasta forwards to one server, so further ones like it are left out.
 func forwardDNS(resolv string) (conf, server string) {
 	var b strings.Builder
 	for line := range strings.Lines(resolv) {
 		if f := strings.Fields(line); len(f) > 1 && f[0] == "nameserver" {
 			ip, err := netip.ParseAddr(f[1])
-			if err == nil && ip.Is4() && (nodeNet.Contains(ip) || ip.IsLoopback()) {
+			if err == nil && ip.Is4() && ip.IsLoopback() {
 				if server != "" {
 					continue
 				}

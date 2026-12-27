@@ -95,7 +95,7 @@ func (g *gpuInfo) String() string {
 }
 
 // tabNode is the node of a tab. Every tab of the page is one: tab-1, tab-2
-// and so on, with 10.0.1.<n>. Joined nodes have 10.0.0.2 to .250 (tunnel.go).
+// and so on, with 100.80.1.<n>. Joined nodes have 100.80.0.2 to .250 (tunnel.go).
 type tabNode struct {
 	name, ip string
 	host     js.Value // of the session: vm, gpu

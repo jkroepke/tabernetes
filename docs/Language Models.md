@@ -20,7 +20,7 @@ it. It registers the node `tab-1` with:
 - the extended resource `tabernetes.dev/webgpu`.
 
 It runs the pods bound to it and serves logs, exec and port-forward on
-`10.0.1.1:10250` with the streaming code of the upstream kubelet
+`100.80.1.1:10250` with the streaming code of the upstream kubelet
 (`k8s.io/cri-streaming`). It runs at most 8 pods.
 
 ## WebLLM images

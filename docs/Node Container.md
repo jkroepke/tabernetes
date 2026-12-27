@@ -55,10 +55,8 @@ flowchart TB
 - pasta copies the container's address into the new network namespace, NATs
   outgoing traffic and forwards the WebRTC UDP port. WebRTC, flannel and
   kube-proxy work as before.
-- The node has the IP addresses 10.0.0.1 (the kube-apiserver) and, for example,
-  10.0.0.2. When the DNS server of the host has one of them, as in many
-  networks of AWS and homes, or when it is on loopback, as in a Docker network
-  that you created, pasta forwards DNS to it.
+- The DNS server of a Docker network that you created is on loopback, where the
+  new network namespace does not reach it: pasta forwards DNS to it.
 - pasta also forwards UDP 8472, the VXLAN port of flannel, so the pods of nodes
   on the same Docker network reach each other. VXLAN has no authentication:
   `docker run` does not publish the port, and the agent leaves it closed with
@@ -85,8 +83,7 @@ user namespace.
 Then the agent remounts `/sys/fs/cgroup` and `/proc/sys` read-write and calls
 runc with `--no-new-keyring --no-pivot`, because the profile blocks `keyctl`
 and `pivot_root`. `CAP_SYS_ADMIN` is close to root, though. `--privileged`
-still works, too. This node has no pasta: when the DNS server of the host is
-10.0.0.1 or 10.0.0.2, add `--dns` with another one. Real isolation from the host needs rootless Docker or
+still works, too. Real isolation from the host needs rootless Docker or
 Podman.
 
 ## Images of the node

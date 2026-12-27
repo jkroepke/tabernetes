@@ -51,7 +51,7 @@ func TestNetworkPolicy(t *testing.T) {
 	other := testPod("default", "other", "10.244.0.4", map[string]string{"role": "other"})
 	prod := testPod("prod", "client", "10.244.1.3", map[string]string{"role": "client"})
 	db := testPod("db", "db", "10.244.2.2", map[string]string{"app": "db"})
-	apiserver := npPeer{ip: "10.0.0.1"}
+	apiserver := npPeer{ip: "100.80.0.1"}
 	internet := npPeer{outside: true}
 	tcp := corev1.ProtocolTCP
 
@@ -77,12 +77,12 @@ func TestNetworkPolicy(t *testing.T) {
 				To:    []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "db"}}}},
 				Ports: []networkingv1.NetworkPolicyPort{{Port: ptr.To(intstr.FromInt32(5000)), EndPort: ptr.To[int32](5010)}},
 			},
-			{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/24", Except: []string{"10.0.0.2/32"}}}}},
+			{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "100.80.0.0/24", Except: []string{"100.80.0.2/32"}}}}},
 		},
 	})
 	internetOK := policy("default", "internet", map[string]string{"role": "client"}, networkingv1.NetworkPolicySpec{
 		Egress: []networkingv1.NetworkPolicyEgressRule{{
-			To:    []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{"10.0.0.0/8"}}}},
+			To:    []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{"100.80.0.0/8"}}}},
 			Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(80))}},
 		}},
 	})
@@ -108,7 +108,7 @@ func TestNetworkPolicy(t *testing.T) {
 		{"egress port range", []*networkingv1.NetworkPolicy{egressDB}, client, db, 5005, true},
 		{"egress port range, outside", []*networkingv1.NetworkPolicy{egressDB}, client, db, 5011, false},
 		{"egress ipBlock", []*networkingv1.NetworkPolicy{egressDB}, client, apiserver, 443, true},
-		{"egress ipBlock except", []*networkingv1.NetworkPolicy{egressDB}, client, npPeer{ip: "10.0.0.2"}, 443, false},
+		{"egress ipBlock except", []*networkingv1.NetworkPolicy{egressDB}, client, npPeer{ip: "100.80.0.2"}, 443, false},
 		{"egress to a pod not in the rules", []*networkingv1.NetworkPolicy{egressDB}, client, web, 80, false},
 		{"internet denied", []*networkingv1.NetworkPolicy{denyEgress}, client, internet, 80, false},
 		{"internet by 0.0.0.0/0", []*networkingv1.NetworkPolicy{denyEgress, internetOK}, client, internet, 80, true},

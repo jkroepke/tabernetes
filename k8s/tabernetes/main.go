@@ -35,12 +35,14 @@ import (
 )
 
 const (
-	dataDir      = "/tmp/tabernetes"
-	advertiseIP  = "10.0.0.1"
-	serviceCIDR  = "10.96.0.0/16"
-	clusterCIDR  = "10.244.0.0/16"
-	nodeCIDR     = "10.0.0.0/23" // the control plane, joined nodes, and tabs from 10.0.1.1
-	lbCIDR       = "10.0.2.0/24" // Services of the type LoadBalancer (loadbalancer.go)
+	dataDir     = "/tmp/tabernetes"
+	advertiseIP = "100.80.0.1"
+	serviceCIDR = "10.96.0.0/16"
+	clusterCIDR = "10.244.0.0/16"
+	// Not 10.0.0.0/23: a joined node has two of these addresses on lo, and there
+	// they were the DNS server of its host.
+	nodeCIDR     = "100.80.0.0/23" // the control plane, joined nodes, and tabs from 100.80.1.1
+	lbCIDR       = "10.0.2.0/24"   // Services of the type LoadBalancer (loadbalancer.go)
 	kubernetesIP = "10.96.0.1"
 )
 
@@ -201,14 +203,19 @@ func boot() (*cluster, error) {
 	return c, nil
 }
 
+// issueAPIServer issues the serving certificate of the kube-apiserver.
+func (ca *pki) issueAPIServer() {
+	ca.issue("apiserver", "kube-apiserver", nil, true,
+		[]string{"localhost", "kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local"},
+		[]net.IP{net.ParseIP("127.0.0.1"), net.ParseIP(advertiseIP), net.ParseIP(kubernetesIP)})
+}
+
 // newCluster creates the PKI, the tokens and the kubeconfigs of a new
 // cluster in dataDir.
 func newCluster() *cluster {
 	status("generating PKI")
 	ca := newPKI("ca", "tabernetes-ca")
-	ca.issue("apiserver", "kube-apiserver", nil, true,
-		[]string{"localhost", "kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local"},
-		[]net.IP{net.ParseIP("127.0.0.1"), net.ParseIP(advertiseIP), net.ParseIP(kubernetesIP)})
+	ca.issueAPIServer()
 	ca.issue("apiserver-kubelet-client", "kube-apiserver-kubelet-client", []string{"system:masters"}, false, nil, nil)
 	// Aggregated API servers and the delegated authentication of the
 	// controller-manager and scheduler expect a request header CA.

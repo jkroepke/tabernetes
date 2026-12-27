@@ -290,7 +290,7 @@ func (c *cluster) prepareJoin(open js.Value, relay string) (map[string]any, erro
 		return nil, errors.New("too many nodes")
 	}
 	name := fmt.Sprintf("node-%d", n-1)
-	ip := fmt.Sprintf("10.0.0.%d", n)
+	ip := fmt.Sprintf("100.80.0.%d", n)
 
 	id, secret := randToken(6), randToken(16)
 	var pair *pairing

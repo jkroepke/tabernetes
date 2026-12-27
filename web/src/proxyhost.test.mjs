@@ -10,7 +10,7 @@ test("the argument of proxy", () => {
     "https://localhost:8443": "https:8443/",
     "10.0.2.1": "10.0.2.1:80/",
     "10.0.2.1:443": "https:10.0.2.1:443/",
-    "10.0.1.1:30080/x": "10.0.1.1:30080/x",
+    "100.80.1.1:30080/x": "100.80.1.1:30080/x",
     "http://Web.example.com": "web.example.com:80/",
     "https://web.example.com/login": "https:web.example.com:443/login",
   })) {

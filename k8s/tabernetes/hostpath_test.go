@@ -14,7 +14,7 @@ import (
 func TestHostPath(t *testing.T) {
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "tab-1"}}
 	node.Status.NodeInfo.MachineID = "id"
-	tp := &tabPod{n: &tabNode{name: "tab-1", ip: "10.0.1.1", cs: fake.NewClientset(node)}}
+	tp := &tabPod{n: &tabNode{name: "tab-1", ip: "100.80.1.1", cs: fake.NewClientset(node)}}
 	for _, tc := range []struct {
 		path string
 		kind corev1.HostPathType
@@ -53,7 +53,7 @@ func TestHostPath(t *testing.T) {
 }
 
 func TestHostPod(t *testing.T) {
-	n := &tabNode{ip: "10.0.1.7", pods: map[types.UID]*tabPod{}}
+	n := &tabNode{ip: "100.80.1.7", pods: map[types.UID]*tabPod{}}
 	pod := func(uid types.UID, spec corev1.PodSpec) *vmPod {
 		tp := &tabPod{n: n, spec: &spec}
 		for _, c := range spec.Containers {
@@ -91,7 +91,7 @@ func TestHostPod(t *testing.T) {
 		{corev1.ProtocolUDP, n.ip, 8080, host, 8080},
 		{corev1.ProtocolTCP, n.ip, 8081, host, 8081},
 		{corev1.ProtocolTCP, n.ip, 8082, local, 82},
-		{corev1.ProtocolTCP, "10.0.1.8", 8080, nil, 0},
+		{corev1.ProtocolTCP, "100.80.1.8", 8080, nil, 0},
 	} {
 		if v, to := hostPod(tc.proto, tc.ip, tc.port); v != tc.want || to != tc.to {
 			t.Errorf("%s %s:%d: %p %d, want %p %d", tc.proto, tc.ip, tc.port, v, to, tc.want, tc.to)

@@ -235,7 +235,7 @@ func TestBackends(t *testing.T) {
 			Spec:       corev1.ServiceSpec{ClusterIP: ip, ClusterIPs: []string{ip}, ExternalIPs: external, Ports: []corev1.ServicePort{port}},
 		})
 	}
-	add("external", "10.96.0.34", nil, corev1.ServicePort{Port: 53}, "198.51.100.7", "10.0.1.1")
+	add("external", "10.96.0.34", nil, corev1.ServicePort{Port: 53}, "198.51.100.7", "100.80.1.1")
 	slice("external", ep("10.244.1.10", true, true, false))
 	add("external-80", "10.96.0.35", nil, corev1.ServicePort{Port: 80}, "198.51.100.7")
 	slice("external-80", ep("10.244.1.11", true, true, false))
@@ -270,19 +270,19 @@ func TestBackends(t *testing.T) {
 		{tcp, "10.0.2.1", 53, "", "10.244.1.9:5354"},
 		{tcp, "10.0.2.1", 54, "", "refused"},
 		{tcp, "10.0.2.2", 53, "", "refused"},
-		{tcp, "10.0.1.1", 30054, "", "10.244.1.9:5354"},
-		{udp, "10.0.0.2", 30053, "", "10.244.1.9:5353"},
-		{tcp, "10.0.1.1", 30053, "", "refused"}, // UDP only
-		{udp, "10.0.1.1", 30055, "", "refused"},
+		{tcp, "100.80.1.1", 30054, "", "10.244.1.9:5354"},
+		{udp, "100.80.0.2", 30053, "", "10.244.1.9:5353"},
+		{tcp, "100.80.1.1", 30053, "", "refused"}, // UDP only
+		{udp, "100.80.1.1", 30055, "", "refused"},
 		// externalIPs, one of them a node, and two Services with the same one
 		{tcp, "198.51.100.7", 53, "", "10.244.1.10:5354"},
 		{tcp, "198.51.100.7", 80, "", "10.244.1.11:5354"},
 		{tcp, "198.51.100.7", 81, "", "refused"},
-		{tcp, "10.0.1.1", 53, "", "10.244.1.10:5354"},
+		{tcp, "100.80.1.1", 53, "", "10.244.1.10:5354"},
 		// not for kube-proxy
 		{tcp, "10.96.0.36", 53, "", "refused"},
 		{tcp, "10.96.0.37", 53, "", "refused"},
-		{tcp, "10.0.1.1", 30056, "", "refused"},
+		{tcp, "100.80.1.1", 30056, "", "refused"},
 	} {
 		l, err := c.backends(client{ip: "10.244.1.20", node: "tab-1", pod: true}, tc.proto, tc.ip, tc.port, tc.via)
 		var got string
@@ -310,7 +310,7 @@ func TestBackends(t *testing.T) {
 func TestServicePolicies(t *testing.T) {
 	c := testClusterCache(t)
 	c.nodeAt = func(ip string) string {
-		return map[string]string{"10.0.1.1": "tab-1", "10.0.1.2": "tab-2", "10.0.0.2": "node-1"}[ip]
+		return map[string]string{"100.80.1.1": "tab-1", "100.80.1.2": "tab-2", "100.80.0.2": "node-1"}[ip]
 	}
 	local, extLocal := corev1.ServiceInternalTrafficPolicyLocal, corev1.ServiceExternalTrafficPolicyLocal
 	service := func(name, ip, lb string, change func(*corev1.ServiceSpec)) {
@@ -346,7 +346,7 @@ func TestServicePolicies(t *testing.T) {
 		slice(name, eps...)
 	}
 	add("local", "10.96.1.1", "10.0.2.1", func(s *corev1.ServiceSpec) { s.InternalTrafficPolicy, s.ExternalTrafficPolicy = &local, extLocal }, ep("10.244.1.6", "tab-1"), ep("10.244.1.7", "tab-1"), ep("10.244.5.6", "node-1"))
-	add("ranges", "10.96.1.2", "10.0.2.2", func(s *corev1.ServiceSpec) { s.LoadBalancerSourceRanges = []string{"10.244.1.0/24", " 10.0.1.2/32"} }, ep("10.244.1.8", "tab-1"))
+	add("ranges", "10.96.1.2", "10.0.2.2", func(s *corev1.ServiceSpec) { s.LoadBalancerSourceRanges = []string{"10.244.1.0/24", " 100.80.1.2/32"} }, ep("10.244.1.8", "tab-1"))
 	add("near", "10.96.1.3", "10.0.2.3", func(*corev1.ServiceSpec) {}, ep("10.244.1.9", "tab-1", "tab-1"), ep("10.244.2.9", "tab-2", "tab-2"))
 	add("half", "10.96.1.4", "10.0.2.4", func(*corev1.ServiceSpec) {}, ep("10.244.1.10", "tab-1", "tab-1"), ep("10.244.2.10", "tab-2"))
 	add("empty", "10.96.1.5", "10.0.2.5", func(s *corev1.ServiceSpec) {
@@ -365,23 +365,23 @@ func TestServicePolicies(t *testing.T) {
 	}{
 		{pod("10.244.1.20", "tab-1"), "10.96.1.1", 80, "10.244.1.6 10.244.1.7"},
 		{pod("10.244.2.20", "tab-2"), "10.96.1.1", 80, "dropped"},
-		{term("10.0.1.1", "tab-1"), "10.96.1.1", 80, "10.244.1.6 10.244.1.7"},
+		{term("100.80.1.1", "tab-1"), "10.96.1.1", 80, "10.244.1.6 10.244.1.7"},
 		{client{}, "10.96.1.1", 80, all}, // a webhook of the API server
 		{pod("10.244.2.20", "tab-2"), "10.0.2.1", 80, all},
-		{term("10.0.1.2", "tab-2"), "10.0.2.1", 80, all},
-		{pod("10.244.2.20", "tab-2"), "10.0.1.2", ports["local"], all},
-		{pod("10.244.2.20", "tab-2"), "10.0.1.1", ports["local"], "10.244.1.6 10.244.1.7"},
-		{pod("10.244.1.20", "tab-1"), "10.0.1.2", ports["local"], "dropped"},
-		{term("10.0.1.2", "tab-2"), "10.0.1.1", ports["local"], "10.244.1.6 10.244.1.7"},
-		{term("10.0.1.1", "tab-1"), "10.0.0.2", ports["local"], "10.244.5.6"},
-		{term("10.0.1.1", "tab-1"), "10.0.1.2", ports["local"], "dropped"},
+		{term("100.80.1.2", "tab-2"), "10.0.2.1", 80, all},
+		{pod("10.244.2.20", "tab-2"), "100.80.1.2", ports["local"], all},
+		{pod("10.244.2.20", "tab-2"), "100.80.1.1", ports["local"], "10.244.1.6 10.244.1.7"},
+		{pod("10.244.1.20", "tab-1"), "100.80.1.2", ports["local"], "dropped"},
+		{term("100.80.1.2", "tab-2"), "100.80.1.1", ports["local"], "10.244.1.6 10.244.1.7"},
+		{term("100.80.1.1", "tab-1"), "100.80.0.2", ports["local"], "10.244.5.6"},
+		{term("100.80.1.1", "tab-1"), "100.80.1.2", ports["local"], "dropped"},
 		{pod("10.244.1.20", "tab-1"), "10.0.2.2", 80, "10.244.1.8"},
 		{pod("10.244.2.20", "tab-2"), "10.0.2.2", 80, "dropped"},
-		{term("10.0.1.2", "tab-2"), "10.0.2.2", 80, "10.244.1.8"},
-		{term("10.0.1.1", "tab-1"), "10.0.2.2", 80, "dropped"},
+		{term("100.80.1.2", "tab-2"), "10.0.2.2", 80, "10.244.1.8"},
+		{term("100.80.1.1", "tab-1"), "10.0.2.2", 80, "dropped"},
 		{client{}, "10.0.2.2", 80, "10.244.1.8"},
 		{pod("10.244.2.20", "tab-2"), "10.96.1.2", 80, "10.244.1.8"}, // only the load balancer
-		{pod("10.244.2.20", "tab-2"), "10.0.1.1", ports["ranges"], "10.244.1.8"},
+		{pod("10.244.2.20", "tab-2"), "100.80.1.1", ports["ranges"], "10.244.1.8"},
 		{pod("10.244.2.20", "tab-2"), "10.96.1.3", 80, "10.244.2.9"},
 		{pod("10.244.3.20", "tab-3"), "10.96.1.3", 80, "10.244.1.9 10.244.2.9"},
 		{pod("10.244.2.20", "tab-2"), "10.96.1.4", 80, "10.244.1.10 10.244.2.10"},
@@ -489,7 +489,7 @@ func TestServeDNS(t *testing.T) {
 // endpoint of a Service with externalTrafficPolicy: Local.
 func TestHealthCheckNodePort(t *testing.T) {
 	c := testClusterCache(t)
-	c.nodeAt = func(ip string) string { return map[string]string{"10.0.1.1": "tab-1", "10.0.1.2": "tab-2"}[ip] }
+	c.nodeAt = func(ip string) string { return map[string]string{"100.80.1.1": "tab-1", "100.80.1.2": "tab-2"}[ip] }
 	c.svcs.Add(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "lb"}, Spec: corev1.ServiceSpec{HealthCheckNodePort: 30100}})
 	no := false
 	c.slices.Add(&discoveryv1.EndpointSlice{
@@ -505,7 +505,7 @@ func TestHealthCheckNodePort(t *testing.T) {
 		ip     string
 		status int
 		weight string
-	}{{"10.0.1.1", 200, "2"}, {"10.0.1.2", 503, "0"}} {
+	}{{"100.80.1.1", 200, "2"}, {"100.80.1.2", 503, "0"}} {
 		client := &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 			return c.dialHealthCheck(corev1.ProtocolTCP, tc.ip, 30100), nil
 		}}}
@@ -519,7 +519,7 @@ func TestHealthCheckNodePort(t *testing.T) {
 			t.Errorf("%s: %s %v %s", tc.ip, resp.Status, resp.Header, body)
 		}
 	}
-	if conn := c.dialHealthCheck(corev1.ProtocolTCP, "10.0.1.1", 30101); conn != nil {
+	if conn := c.dialHealthCheck(corev1.ProtocolTCP, "100.80.1.1", 30101); conn != nil {
 		t.Error("a port without a Service answers")
 	}
 }

@@ -36,7 +36,7 @@ func TestAdmission(t *testing.T) {
 	}
 	admit(first, "", "")
 	n.pods["first"] = n.newPod(first)
-	admit(pod("other-ip", port("10.0.1.1")), "", "")
+	admit(pod("other-ip", port("100.80.1.1")), "", "")
 	admit(pod("same-port", port("")), "NodePorts", "Predicate NodePorts failed: node(s) didn't have free ports for the requested pod ports")
 	admit(pod("linux", func(s *corev1.PodSpec, _ *corev1.Container) {
 		s.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"}

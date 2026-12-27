@@ -22,7 +22,7 @@ import (
 // tab of the browser itself (Linux as WebAssembly, wasmkernel/ in the
 // repository), with this image as its root file system. There is no WebRTC:
 // the network of the VM ends in the page, and the page takes the connections
-// to the kube-apiserver (10.0.0.1:6443) and opens those to the kubelet.
+// to the kube-apiserver (100.80.0.1:6443) and opens those to the kubelet.
 
 // lateImages is the page: it starts the VM before it has the last layers of the
 // node image, and answers with their files (lateFile in web/src/vmworker.js).

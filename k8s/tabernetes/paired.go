@@ -110,7 +110,7 @@ func loadPairings(ctx context.Context) error {
 			continue
 		}
 		paired[p.Name] = p
-		// node-<n-1> has the IP 10.0.0.<n> (prepareJoin)
+		// node-<n-1> has the IP 100.80.0.<n> (prepareJoin)
 		if n, err := strconv.Atoi(strings.TrimPrefix(p.Name, "node-")); err == nil {
 			nodesMu.Lock()
 			nextNode = max(nextNode, n+2)

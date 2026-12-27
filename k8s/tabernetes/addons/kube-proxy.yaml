@@ -41,7 +41,7 @@ data:
     - name: default
       cluster:
         certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-        server: https://10.0.0.1:6443
+        server: https://100.80.0.1:6443
     contexts:
     - name: default
       context:

@@ -699,8 +699,8 @@ const lateFile = (m, image, path) => withLate(m, image, async (late) => {
 });
 
 // nodeNetwork is the network of a node (vmnode.js): the kube-apiserver is
-// 10.0.0.1:6443, which the page connects, and the other addresses of
-// 10.0.0.0/24 are the nodes in this and other tabs. Their IP packets go from
+// 100.80.0.1:6443, which the page connects, and the other addresses of
+// 100.80.0.0/24 are the nodes in this and other tabs. Their IP packets go from
 // worker to worker, as on a switch.
 function nodeNetwork(machine, m, image) {
   const net = machine.network;

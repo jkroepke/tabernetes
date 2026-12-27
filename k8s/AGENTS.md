@@ -290,7 +290,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   TCP connections that ended in JavaScript, four messages per piece, and all
   of it waited while the shared worker was busy. Anything that is no tab pod
   still goes that way, TCP only: a pod on a joined node (the port-forward of
-  the apiserver), and `10.0.0.1`, the endpoint of the Service kubernetes: the
+  the apiserver), and `100.80.0.1`, the endpoint of the Service kubernetes: the
   apiserver in the worker. There Go dials first and accepts the SYN then, so
   a closed port gives "connection refused" as it should, and both directions
   close on their own (`vmConn.CloseWrite`, FIN), else `nc` with a request on

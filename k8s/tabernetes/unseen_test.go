@@ -102,7 +102,7 @@ func TestUnseen(t *testing.T) {
 func TestOnLocalhost(t *testing.T) {
 	for server, want := range map[string]bool{
 		"localhost:8080": true, "http://localhost:8001": true, "http://127.0.0.1:8001/": true, "http://[::1]:80": true,
-		"https://127.0.0.1:6443": false, "https://example.com": false, "http://10.0.0.1": false, "": false,
+		"https://127.0.0.1:6443": false, "https://example.com": false, "http://100.80.0.1": false, "": false,
 	} {
 		if got := onLocalhost(server); got != want {
 			t.Errorf("%q: %v", server, got)
