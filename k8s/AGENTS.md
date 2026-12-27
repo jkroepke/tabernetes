@@ -430,7 +430,10 @@ request. Paths start at the root of the repository, or are names of files in `k8
   system). A command line runs statement by statement, because the end of a
   file would run the EXIT trap. `/dev/null`, `zero` and `urandom` are nodes of
   `web/src/fs.js`; a read of an endless one goes through the event loop now
-  and then, else Ctrl-C would never arrive. Commands in JavaScript
+  and then, else Ctrl-C would never arrive. A loop that never waits (`while :;
+  do :; done`, or `until` around a kubectl) did the same, and no container
+  started meanwhile: the interpreter gives JavaScript a turn before a statement
+  now, at most every 10 ms (`turn.go`, 2026-12-27). Commands in JavaScript
   (`history`, `join`) only exist in the terminal: `capture` and the npm
   package pass no functions, and calling one anyway ended the Go process with
   the whole cluster.
@@ -749,7 +752,17 @@ request. Paths start at the root of the repository, or are names of files in `k8
   without a map for the garbage collector, so such a stack is scanned
   conservatively. A command that many visitors type belongs into `FIRST` of
   `train.mjs`: the console says which function loads a part
-  (`tabernetes: function N loads part P`, debug level).
+  (`tabernetes: function N loads part P`, debug level; `functionNames` of
+  `wasmbin.mjs` has its name, from the binary before `split.mjs`).
+  The stand-in for the pods answers `exec`, `attach` and port 80 since
+  2026-12-27. Before, the first `kubectl exec -it` of a visit loaded five parts
+  one after the other: 625 instead of 160 ms to the prompt of the container, and
+  1.3 instead of 0.35 s of CPU (headless Chromium, 4 cloud cores, 4 rounds). In
+  Firefox, the size of the terminal came too late because of that. What runs
+  depends on the order of events, for example in the queue of the scheduler, so a
+  training keeps what was in the lists, and a name can be added by hand. The
+  first nginx pod does not start sooner with the new list: it loaded a part too,
+  but only for the `wget` that waited for it.
 - **The tables of Go about cold code come after the prompt** (`k8s/gotables.mjs`,
   `coldTables` in `k8s/patch.go`, part 0 of `split.mjs`, 2026-12-26): once the
   cold code was out of the first module, half of its 162 MB were the tables about

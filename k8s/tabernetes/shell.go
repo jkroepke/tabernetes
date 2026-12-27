@@ -200,6 +200,7 @@ func (s *shell) run(src string, out, builtins js.Value, stdin io.Reader) int {
 	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), sessionKey{}, s.sess))
 	defer cancel()
 	s.cancel, s.jsBuiltins = cancel, builtins
+	countTurn()
 	s.sess.term.setOutput(jsWriter{fn: out, t: s.sess.term})
 	// exec of the npm package passes no builtins (or none of them, through
 	// bridge.js), and its output is no terminal: ls and jq then write no

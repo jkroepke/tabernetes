@@ -70,9 +70,9 @@ check("exec -i", async () => {
 });
 
 check("exec -it", async () => {
-  // typed into the terminal: kubectl has a terminal only there
+  // typed into the terminal: kubectl has a terminal only there. The second line is there before
+  // kubectl is connected
   await tab.type("kubectl exec -it web -- sh\r");
-  await tab.shows((t) => /[#$]$/.test(t) && !t.endsWith("-- sh"));
   await tab.type("tty; echo M$((6*7)); stty size\r");
   const text = await tab.shows((t) => /M42/.test(t) && /\/dev\/pts\/\d+/.test(t) && /^\d+ \d+$/m.test(t));
   const [rows, cols] = text.match(/^(\d+) (\d+)$/m).slice(1).map(Number);
@@ -1835,6 +1835,16 @@ check("keys typed while a command runs", async () => {
   await tab.type("sleep 5\recho never");
   await tab.type("\x03");
   await tab.shows((t) => /sleep 5\n\^C\n.*\$$/.test(t));
+});
+
+check("a loop without a sleep: pods start meanwhile, Ctrl-C ends it", async () => {
+  await ok("kubectl create deployment loop --image=nginx --replicas=2");
+  await ok("until [ \"$(kubectl get deployment loop -o jsonpath='{.status.readyReplicas}')\" = 2 ]; do :; done", 20000);
+  await ok("kubectl delete deployment loop");
+  await tab.type("while :; do :; done\r");
+  await sleep(500);
+  await tab.type("\x03");
+  await ok("true", 10000);
 });
 
 check("a link to the page with commands", async () => {

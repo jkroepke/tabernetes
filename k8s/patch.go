@@ -452,11 +452,19 @@ func (t *typeConverterManager) fetchPaths() (done bool, err error) {
 		"\t\t\treturn psf.Path, nil\n",
 		"\t\t\tselect { // tabernetes\n\t\t\tcase <-bg.done:\n\t\t\tcase <-ctx.Done():\n\t\t\t}\n\t\t\treturn psf.Path, nil\n",
 	)
+	// Before every statement (tabernetes/turn.go).
+	edit("vendor/mvdan.cc/sh/v3/interp/runner.go",
+		"\tif err := ctx.Err(); err != nil {\n\t\tr.exit.fatal(err)\n",
+		"\tTabernetesTurn()\n\tif err := ctx.Err(); err != nil {\n\t\tr.exit.fatal(err)\n",
+	)
 	write("vendor/mvdan.cc/sh/v3/interp/tabernetes.go", `package interp
 
 // TabernetesLookPath returns the path of a command that is no file, or "".
 // Added by tabernetes (k8s/patch.go).
 var TabernetesLookPath = func(name string) string { return "" }
+
+// TabernetesTurn runs before every statement.
+var TabernetesTurn = func() {}
 `)
 
 	// kustomize runs git for a base on GitHub (tabernetes/git.go).

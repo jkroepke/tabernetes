@@ -10,7 +10,9 @@
 // and a few pods, and a return visit up to the prompt. Then come commands that
 // fewer visitors type (LATER). The lists are first, later, and named: the
 // functions whose name a first visit looks up, for example in go-restful: their
-// tables must be there, even when they do not run.
+// tables must be there, even when they do not run. What was in the lists stays
+// there: some functions run only when things happen in another order. So a
+// function that the console of a page names ("loads part") can be added by hand.
 //
 // With <out>, as in every build, it runs only up to the first pod, and writes
 // hot.txt with what it found on top. So code that is newer than hot.txt does not
@@ -81,9 +83,11 @@ const FIRST = [
   "printf 'a b\\n' > /tmp/x; while read -r a b; do echo $b $a; done < /tmp/x; [[ $(cat /tmp/x) == a* && ! -d /tmp/x ]] && echo yes; test -s /tmp/x || exit 1; rm /tmp/x",
   "(cd /tmp && pwd) | cat; kubectl get pods > /tmp/x 2>&1 & wait",
   "ip=$(kubectl get pod nginx -o jsonpath='{.status.podIP}')",
-  "! wget -qO- $ip 2>/dev/null", // nothing answers here
-  "! curl -s $ip",
-  "! kubectl exec nginx -- ls /",
+  "wget -qO- $ip; curl -s $ip; ! wget -qO- $ip:81 2>/dev/null",
+  "kubectl exec nginx -- ls /; echo hi | kubectl exec -i nginx -- cat; ! kubectl exec nginx -- false",
+  "kubectl exec -it nginx -- sh",
+  "kubectl run tmp -it --rm --restart=Never --image=busybox -- sh",
+  "kubectl logs -f nginx & sleep 0.5; kill %1",
   "kubectl get pod nginx -o yaml",
   "kubectl get pod nginx -o json | jq .status.phase",
   `cat > web.yaml <<'EOF'${MANIFEST}EOF`,
@@ -99,7 +103,7 @@ const FIRST = [
   "kubectl set image deployment/demo nginx=nginx:latest",
   "kubectl label pod nginx tier=web",
   "kubectl logs deployment/web --tail=5",
-  "kubectl port-forward deployment/web 8080:80 & sleep 1; ! curl -s localhost:8080; kill %1",
+  "kubectl port-forward deployment/web 8080:80 & sleep 1; curl -s localhost:8080; kill %1",
   "kubectl get pods --watch & kubectl get service demo --watch & sleep 1; kill %1 %2",
   "kubectl delete pods -l app=web --wait=false",
   "kubectl get pods -l app=demo --show-labels",
@@ -170,7 +174,7 @@ const LATER = [
   "mkdir -p k; mv web.yaml k; echo 'resources: [web.yaml]' > k/kustomization.yaml; kubectl kustomize k; kubectl apply -k k",
   "! kubectl get nothing; ! kubectl create -f missing.yaml; ! kubectl run 'Bad Name' --image=x",
   "kubectl run tmp --image=nginx --restart=Never --dry-run=client -o yaml; kubectl logs db-0 --all-containers --prefix --tail=5; kubectl debug db-0 --image=busybox --attach=false",
-  "! kubectl cp k/web.yaml db-0:/tmp/; ! kubectl attach db-0; ! timeout 1 kubectl port-forward pod/db-0 8080:80; timeout 1 kubectl get pods --watch",
+  "kubectl cp k/web.yaml db-0:/tmp/; ! kubectl cp db-0:/etc/hostname x; ! timeout 1 kubectl attach db-0; ! timeout 1 kubectl port-forward pod/db-0 8080:80; ! timeout 1 kubectl get pods --watch",
   "kubectl events; kubectl api-versions; kubectl options; kubectl completion bash | wc -l; kubectl get --raw /metrics | wc -l; kubectl get --raw /openapi/v2 | wc -c; kubectl get --raw '/readyz?verbose'",
   "echo a b | awk '{print $2}'; echo a | sed s/a/b/; seq 3 | sort -r | tail -1; echo '{\"a\":[1,2]}' | jq '.a | map(. + 1)'; find . -name '*.yaml' | xargs wc -l; echo hi | base64 | base64 -d; echo hi | sha256sum",
   "kubectl delete statefulset,daemonset,ingress,service,pdb,networkpolicy --all; kubectl delete pvc --all; kubectl get events --sort-by=.lastTimestamp | tail -3",
@@ -240,6 +244,58 @@ const program = (on) => {
   on.dns(query(1), (answer) => { if (answer) on.dial(1, "TCP", answer.slice(-4).join("."), 80, ""); }); // A
 };
 
+// The other end of a connection to a pod: a web server, or the init of the VM
+// (vmexec.go), whose programs say something and end, a terminal after a line.
+const web80 = (data, end) => (b) => {
+  if (!Buffer.from(b).includes("\r\n\r\n")) return;
+  data(new Uint8Array(Buffer.from("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\nhello\n")));
+  end();
+};
+const init = (data, end, exited) => {
+  let got = Buffer.alloc(0), req;
+  const send = (type, text = "") => {
+    const f = Buffer.alloc(5 + Buffer.byteLength(text));
+    f[0] = type;
+    f.writeUInt32BE(f.length - 5, 1);
+    f.set(Buffer.from(text), 5);
+    data(new Uint8Array(f));
+  };
+  const exit = (code) => {
+    send(3, Buffer.from([0, 0, 0, code]));
+    end();
+    if (req.attach) exited(req.container);
+  };
+  return (b) => {
+    got = Buffer.concat([got, b]);
+    if (!req) {
+      const at = got.indexOf("\n");
+      if (at < 0) return;
+      req = JSON.parse(got.subarray(0, at));
+      got = got.subarray(at + 1);
+      if (!req.cmd && !req.attach) { // a file of a volume
+        send(4, "no such file or directory");
+        end();
+        return;
+      }
+      if (req.attach) send(7, Buffer.alloc(8));
+      if (req.tty) send(1, "# ");
+      if (!req.stdin && !req.attach) {
+        send(1, "hello\n");
+        send(2, "hello\n");
+        exit(req.cmd[0] === "false" ? 1 : 0);
+      }
+    }
+    for (let n; got.length >= 5 && got.length >= (n = 5 + got.readUInt32BE(1)); got = got.subarray(n)) {
+      const text = got.subarray(5, n);
+      if (got[0] === 0) { // stdin
+        send(5);
+        send(1, text);
+      }
+      if (got[0] === 1 || got[0] === 0 && req.tty && text.includes("\r")) exit(0);
+    }
+  };
+};
+
 // The container runtime of a node whose images are there and whose programs
 // start at once.
 const runtime = {
@@ -258,10 +314,14 @@ const runtime = {
       command(line) {
         const [cmd, i] = line.split(" ");
         if (cmd === "start") run(+i);
-        if (cmd === "kill") wait(() => on.exit(+i, 0, "", ""));
+        if (cmd === "kill") wait(() => on.exit(+i, 0, "", "", false));
       },
       add() { pull(next++); },
-      connect(port, connected, data, end, close) { wait(close); return { write: none, read: none, end: none, close: none }; },
+      connect(port, connected, data, end, close) {
+        const talk = port === 80 ? web80(data, end) : port === 60250 ? init(data, end, (i) => on.exit(i, 0, "", "", false)) : null;
+        wait(talk ? connected : close, 1);
+        return { write: talk ?? none, read: none, end: none, close: none };
+      },
       stop() { handle.ended = true; return Promise.resolve(); },
       update: none, recheck: none, egress: none, forward: none, accept: none, answer: none, refuse: none, drop: none, link: none, unlink: none,
     };
@@ -284,6 +344,7 @@ async function visit(state, commands, later) {
   await globalThis.tabernetes.ready;
   const session = await globalThis.tabernetes.openTab({ status() {}, vm: runtime });
   session.typing();
+  session.resize(80, 24);
   await session.complete("kubectl get no", []);
   await session.complete("kubectl describe po", []);
   const text = new TextDecoder();
@@ -291,8 +352,14 @@ async function visit(state, commands, later) {
   const take = (into) => { for (let i = 0; i < names.length; i++) if (!uncompiled(table.get(i))) into.add(i); };
   const shell = async (c, must) => {
     let out = "", over = false;
+    const write = (b) => {
+      if (!(b instanceof Uint8Array)) return;
+      out += text.decode(b);
+      session.ack(b.length);
+      if (c.includes(" -it ") && out.endsWith("# ")) session.key("exit\r"); // the prompt of init()
+    };
     const code = await Promise.race([
-      session.shell(c, (b) => { if (b instanceof Uint8Array) { out += text.decode(b); session.ack(b.length); } }, {}),
+      session.shell(c, write, { history: async () => 0 }), // a line of the terminal, not of the npm package
       sleep(30_000).then(() => { over = true; }),
     ]);
     if (over || code) (must ? fail : console.warn)(`${c.split("\n")[0]}: ${over ? "no end after 30 s" : `exit code ${code}`}\n${out}`);
@@ -330,8 +397,9 @@ if (outPath) {
   const saved = await visit(null, FIRST, LATER);
   if (!saved) fail("the control plane saved no state");
   await visit(saved, [], []);
-  const later = [...ran.later].filter((i) => !ran.first.has(i));
-  writeHot(hotPath, names, { first: ran.first, later, named: ran.named });
-  console.log(`train: ${ran.first.size} of ${names.length} functions ran on a first visit, ${later.length} others later, and it looked up the names of ${ran.named.size}, in ${seconds()}`);
+  const hot = readHot(hotPath, names), first = new Set([...hot.first, ...ran.first]);
+  const later = [...new Set([...hot.later, ...ran.later])].filter((i) => !first.has(i));
+  writeHot(hotPath, names, { first, later, named: new Set([...hot.named, ...ran.named]) });
+  console.log(`train: ${ran.first.size} of ${names.length} functions ran on a first visit (${first.size} with those of before), ${later.length} others later, and it looked up the names of ${ran.named.size}, in ${seconds()}`);
 }
 nodeProcess.exit(0);
