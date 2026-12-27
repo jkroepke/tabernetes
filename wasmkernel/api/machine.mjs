@@ -204,6 +204,7 @@ export class Machine {
    *   the programs, a worker or a port with terminate(): compileFor() of ../host/ahead.mjs is at the other
    *   end. One thread is enough for all machines. Several CPUs compile their code themselves
    * @param {number} [o.jitThreshold] how many instructions of a page the CPU interprets until it compiles it (0: its default)
+   * @param {string} [o.release] the version of the program that runs the machine, as 2.3.0: the model of the CPU in lscpu
    * @param {(bytes: Uint8Array) => void} [o.onConsole] what the kernel writes, and the container
    *   with `console`
    * @param {(message: string) => void} [o.onFail] the machine failed after its boot
@@ -258,7 +259,7 @@ export class Machine {
     if (!modules.smp && this.state !== "closed") this.compiler = o.spawnCompiler?.();
     const vm = await boot({
       ...modules, compiler: this.compiler, memory: this.memory + this.room, reserve: this.reserve + this.room,
-      initrd: initramfs(o.modules.init), cmdline: CMDLINE, jitThreshold: o.jitThreshold ?? 0,
+      initrd: initramfs(o.modules.init), cmdline: CMDLINE + (o.release ? ` wasm.release=${o.release}` : ""), jitThreshold: o.jitThreshold ?? 0,
       write: (bytes) => this.onConsole(bytes),
       devices: this.devices,
     });

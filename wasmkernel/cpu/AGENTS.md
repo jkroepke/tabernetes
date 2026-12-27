@@ -1961,10 +1961,16 @@ module: a pod does not pay for it.
   the new second half beside the old first one, never the other way round. Pairs of 8 bytes are one access.
 - **What the JIT leaves out**: `a64_code_changed` of another CPU ends a slice late, by up to 16384
   instructions. The CPU that changed the code waits for that.
-- **Each CPU compiles its pages itself**, not [another thread](#another-thread-compiles-2026-12-27): on a node, half of
-  the instructions are interpreted, but in pages that never get hot. Its start did not get faster with that thread, nor
-  with a threshold of 300000 or 150000 instead of 600000 (cloud, 889 -> 836 -> 725 of 1900 million instructions
-  interpreted).
+- **Each CPU compiles its pages itself**, not [another thread](#another-thread-compiles-2026-12-27) (tried and dropped,
+  2026-12-27). With one such thread per machine, which got up to 8 pages through the shared memory and left the modules in
+  the ring, a real node started no sooner for more CPU time: half of its instructions are interpreted, but in pages that
+  never get hot. Pods with 4 CPUs gained little. Chrome on the M4, 6 rounds, without the thread, then the median change
+  per round, in brackets that of the CPU time:
+  - node Ready 1265 ms, -0.3 % (+2.2 %), the first nginx pod of the node answers 2979 ms, -0.7 % (+2.4 %)
+  - first start of PostgreSQL 2498 ms, -4.6 % (+1.8 %), Python 2281 ms, -2.7 % (+2.5 %), Java 675 ms, -2.5 % (+8.5 %),
+    first nginx pod 470 ms, -2.1 % (+2.0 %), Node.js with four workers 2359 ms, -0.8 % (+1.2 %)
+  - Only one page at a time was no better. A threshold of 300000 or 150000 instead of 600000 did not make the node start
+    sooner either (cloud, 889 -> 836 -> 725 of 1900 million instructions interpreted).
 - **Tried and dropped: all CPUs count together when a page is worth its compile** (2026-12-27). Each CPU counts for
   itself, so with four of them a page can be interpreted four times as long. With one count per page, 1 to 36 % less was
   interpreted and 4 to 76 % more modules were made, and nothing got faster: wall time and CPU of a Python pool 3.94 /

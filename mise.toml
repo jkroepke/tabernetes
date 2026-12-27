@@ -150,7 +150,8 @@ npx esbuild src/gpuworker.js --metafile=../.build/meta-gpuworker.json --bundle -
 npx esbuild src/cluster.js --metafile=../.build/meta-cluster.json --bundle --minify --format=iife --target=es2022 \
   --define:TABERNETES_VERSION="\"$version\"" --outfile="$out/cluster.js"
 # Every pod with a container image runs in a worker of its own.
-npx esbuild src/vmworker.js --metafile=../.build/meta-vmworker.json --bundle --minify --format=iife --target=es2022 --outfile="$out/vmworker.js"
+npx esbuild src/vmworker.js --metafile=../.build/meta-vmworker.json --bundle --minify --format=iife --target=es2022 \
+  --define:TABERNETES_VERSION="\"$version\"" --outfile="$out/vmworker.js"
 cp node_modules/@xterm/xterm/css/xterm.css "$out/xterm.css"
 # The license texts of what dist/ is built from (THIRD-PARTY.md says what).
 cp ../THIRD-PARTY.md "$out/THIRD-PARTY.md"

@@ -64,6 +64,13 @@ check("exec", async () => {
   assert(r.code === 7, `exit code ${r.code}`);
 });
 
+check("lscpu", async () => {
+  const out = await ok("kubectl exec web -- lscpu"), release = (await ok("uname -r")).trim();
+  const lines = out.split("\n").map((l) => l.split(":").map((x) => x.trim()));
+  const cpu = ["Vendor ID", "Model name", "Model"].map((name) => lines.filter(([k]) => k === name).map(([, v]) => v).join()).join(" ");
+  assert(cpu === `jkroepke tabernetes ${release === "dev" ? 0 : release}`, out);
+});
+
 check("exec -i", async () => {
   const out = await ok("kubectl exec -i web -- sh -c 'cat; echo end' <<< hello");
   assert(out.replace(/\r/g, "") === "hello\nend\n", JSON.stringify(out));
