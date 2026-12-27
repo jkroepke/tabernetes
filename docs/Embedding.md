@@ -99,6 +99,10 @@ a mirror for `ghcr.io` in `registry`, and about 1.5 GB of memory in every tab.
 `cluster.shell(name, element)` opens a shell on such a node in a terminal of its own, also while
 the node is not Ready yet: `ps`, `crictl ps` and the logs in `/var/log` show how it starts.
 
+`cluster.shutdown()` stops the cluster in every tab and keeps it for `cluster.start()` or the next
+visit; `cluster.shutdown({ purge: true })` deletes the cluster, the files and the images too. The
+option `onStop` tells every tab of the page.
+
 For a bug report, `cluster.logs()` returns the logs of the control plane, also when the cluster
 did not start, and `join({ here: true, verbose: true, log })` gives `log` all that the kubelet and
 containerd of the node log.

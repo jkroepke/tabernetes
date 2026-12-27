@@ -95,6 +95,20 @@ async function main() {
     });
     assert.ok(b.controlPlane.cpu > a.controlPlane.cpu && b.controlPlane.memory > 50e6 && b.storage.used > 1e6, JSON.stringify([a, b]));
   });
+  await check("shutdown keeps the cluster, with purge it does not", async () => {
+    const r = await page.evaluate(async () => {
+      const { cluster } = globalThis, has = async () => (await cluster.kubectl("get", "configmap", "kept")).exitCode === 0;
+      await cluster.kubectl("create", "configmap", "kept");
+      await cluster.shutdown();
+      const down = await cluster.kubectl("get", "nodes").catch((e) => e.message);
+      await cluster.start();
+      const kept = await has();
+      await cluster.shutdown({ purge: true });
+      await cluster.start();
+      return [down, kept, await has()];
+    });
+    assert.deepEqual(r, ["the cluster is shut down", true, false]);
+  });
   await t.close();
   const old = await openTab({ url: URL, query: "data" });
   await check("data-* attributes", async () => assert.match((await old.sh("kubectl get nodes")).out, /tab-1/));

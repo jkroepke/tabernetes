@@ -145,20 +145,22 @@ const ago = (t) => {
 // the next visit drops anyway (nodes, leases, events).
 async function hibernate() {
   const gen = ++hibernation;
+  // a shutdown has tabs that are still open, but their nodes and shells are gone
+  const awake = () => (stopping ? forgotten : tabs.size || forgotten || state !== "ready") || gen !== hibernation;
   // dropNode runs in Go in the background: wait until the sessions of the
   // closed tabs are closed and their nodes deleted, so that the image holds
   // no half-deleted node.
   const api = globalThis.tabernetes;
   for (let i = 0; i < 100 && (api.sessions() || api.dropping()); i++) await new Promise((r) => setTimeout(r, 100));
   await new Promise((r) => setTimeout(r, 0)); // a task of its own: Go is paused
-  if (tabs.size || forgotten || state !== "ready" || gen !== hibernation) return;
+  if (awake()) return;
   try {
     const t0 = performance.now();
     const image = capture(go, fsys);
     saved.pause(true);
     image.build = go.snapshot?.build;
     image.data = await pack(image.data);
-    if (tabs.size || forgotten || gen !== hibernation) return;
+    if (awake()) return;
     imaged = true;
     await saveHibernated(image);
     if (gen !== hibernation) await dropHibernated();
@@ -171,6 +173,7 @@ async function hibernate() {
 // unhibernate voids the image: a tab joins the control plane again and may
 // change the cluster.
 function unhibernate() {
+  if (stopping) return; // the tab waits for the next worker (tabs.js)
   hibernation++;
   saved.pause(false);
   if (imaged) void dropHibernated();
@@ -208,6 +211,33 @@ function poweroff(id, reboot) {
     // next: the name of the next shared worker (tabs.js)
     const next = crypto.randomUUID().slice(0, 8);
     end("exited", reboot ? "rebooted" : "powered off", { off: reboot ? "reboot" : "poweroff", by, next });
+  })();
+  return stopping;
+}
+
+// shutdown stops the control plane for every tab and keeps the cluster, the files and
+// the images: what happens when the last tab closes, while the tabs stay open. The nodes of
+// the tabs leave, their pods write back their volumes, and the program is hibernated. A
+// paired docker node stays: it connects again when the cluster is back.
+function shutdown(id) {
+  stopping ??= (async () => {
+    const wasReady = state === "ready";
+    state = "stopping";
+    down?.();
+    rejectReady(new Error("the control plane is going down"));
+    const by = tabs.get(id)?.nodes[0] ?? "";
+    broadcast({ type: "shutdown", keep: true, by });
+    if (wasReady) {
+      const all = [...tabs];
+      for (const [tab, port] of all) {
+        for (const name of port.nodes) globalThis.tabernetes.dropNode(name);
+        leave(tab, port.joined);
+      }
+      for (let i = 0; i < 50 && globalThis.tabernetes.dropping(); i++) await new Promise((r) => setTimeout(r, 100));
+      await Promise.all(all.map(([, port]) => port.stopped?.()));
+      await hibernate();
+    }
+    end("exited", "shut down", { off: "shutdown", by, next: crypto.randomUUID().slice(0, 8) });
   })();
   return stopping;
 }
@@ -297,6 +327,7 @@ const methods = {
     const tab = tabs.get(id);
     if (!tab?.session) throw new Error("the tab has no session port");
     const session = await serveTab(tab.session, cfg);
+    tab.stopped = session.stopped;
     if (tabs.get(id)) tab.nodes.push(session.name);
     else globalThis.tabernetes.dropNode(session.name); // closed meanwhile
     return { name: session.name, ip: session.ip, forwards };
@@ -371,6 +402,10 @@ const methods = {
   // cluster is deleted, before the worker closes.
   poweroff(id, reboot) {
     return poweroff(id, !!reboot);
+  },
+  // shutdown: stop and keep the cluster. It answers like poweroff.
+  shutdown(id) {
+    return shutdown(id);
   },
   // logs: the last n lines of the control plane logs, for "logs" in a tab.
   logs(id, n) {
