@@ -4,6 +4,7 @@
 //
 //   node page.mjs &
 //   NODE_PATH=<playwright> node phone.cjs
+//   RELAY=<url>               a real ntfy server instead of the stand-in
 //   PHONE=firefox|webdriver   the phone is the browser of FIREFOX or WEBDRIVER (tab.cjs), the
 //                             cluster stays in Chromium
 const http = require("node:http");
@@ -64,7 +65,7 @@ async function openPhone(link, log) {
 }
 
 (async () => {
-  const log = [], relay = await ntfy();
+  const log = [], relay = process.env.RELAY ? { url: process.env.RELAY, seen: null, close() {} } : await ntfy();
   const say = (m) => { log.push(m); if (process.env.VERBOSE) console.log(m); };
   const { FIREFOX, WEBDRIVER } = process.env;
   delete process.env.FIREFOX; delete process.env.WEBDRIVER;
@@ -105,7 +106,7 @@ async function openPhone(link, log) {
       phone = await openPhone(link, say);
       await phone.shows(/Join with this phone/);
       await sleep(500);
-      must(!relay.seen.length, "it sent something");
+      must(!relay.seen?.length, "it sent something");
     });
     await check("the phone is the node phone-1", async () => {
       await phone.press();
@@ -118,7 +119,7 @@ async function openPhone(link, log) {
       return r.out.replace(/\s+/g, " ").trim();
     });
     if (failed) throw new Error("the phone did not join");
-    await check("the relay saw neither the key nor an SDP", async () => {
+    if (relay.seen) await check("the relay saw neither the key nor an SDP", async () => {
       const key = /phone=([\w-]+)/.exec(link)[1];
       must(relay.seen.length === 2 && !JSON.stringify(relay.seen).includes(key) && !/v=0|candidate/.test(JSON.stringify(relay.seen)), JSON.stringify(relay.seen).slice(0, 300));
     });
@@ -129,8 +130,8 @@ async function openPhone(link, log) {
       await phone.shows(/web \(nginx:alpine\)/);
     });
     await check("logs and exec", async () => {
-      const logs = await tab.sh("kubectl logs web");
-      must(/start worker process/.test(logs.out), logs.out);
+      const logs = await tab.until("kubectl logs web", ({ out }) => /start worker process/.test(out), 10000);
+      must(logs.ok, logs.out);
       const r = await tab.sh("kubectl exec web -- sh -c 'uname -m; echo err >&2; exit 3'");
       must(/aarch64/.test(r.out) && r.code === 3, `${r.code} ${r.out}`);
     });
