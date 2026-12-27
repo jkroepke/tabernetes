@@ -251,9 +251,10 @@ export interface PhoneJoinOptions {
 export interface PhoneChange {
   /**
    * `gone`: the phone left or its connection failed; it may come back by itself.
+   * `removed`: `close` or `unjoin` ended it, and it does not come back.
    * `refused`: it could not join, `error` says why.
    */
-  readonly state: "connecting" | "joined" | "gone" | "refused";
+  readonly state: "connecting" | "joined" | "gone" | "removed" | "refused";
   /** The name of the node, once it has one. */
   readonly name?: string;
   readonly error?: string;

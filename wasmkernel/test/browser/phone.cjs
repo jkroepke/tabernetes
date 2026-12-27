@@ -191,9 +191,10 @@ EOF`);
       } finally { await other.close(); }
       must(/phone-1/.test((await tab.sh("kubectl get nodes")).out), "the first phone is gone");
     });
-    await check("the API of the page: join({ phone: true }), a second phone", async () => {
+    for (const [how, state] of [["leaves", "gone"], ["is removed", "removed"]]) await check(`the API of the page: join({ phone: true }), a second phone ${how}`, async () => {
       const r = await tab.page.evaluate(async (u) => {
-        const p = globalThis.second = await globalThis.tabernetesTerminal.nodes.join({ phone: true, relay: u, onChange: (c) => { (globalThis.changes ??= []).push(c.state); } }, async () => true);
+        globalThis.changes = [];
+        const p = globalThis.second = await globalThis.tabernetesTerminal.nodes.join({ phone: true, relay: u, onChange: (c) => { globalThis.changes.push(c.state); } }, async () => true);
         return { url: p.url, svg: p.svg };
       }, relay.url);
       must(r.svg.startsWith("<svg "), r.svg);
@@ -202,12 +203,17 @@ EOF`);
         await other.press();
         await other.shows(/is the node phone-2/);
         must(await tab.page.evaluate(() => globalThis.second.ready) === "phone-2", "ready");
-        await other.press(); // Leave
-        await other.shows(/left the cluster/);
+        if (state === "gone") {
+          await other.press(); // Leave
+          await other.shows(/left the cluster/);
+        } else {
+          await tab.page.evaluate(() => globalThis.second.close());
+          await other.shows(/removed this phone/);
+        }
         const gone = await tab.until("kubectl get nodes", ({ out }) => !out.includes("phone-2"), 10000);
         must(gone.ok, gone.out);
         const states = await tab.page.evaluate(() => { globalThis.second.close(); return globalThis.changes.join(); });
-        must(states === "connecting,joined,gone", states);
+        must(states === `connecting,joined,${state}`, states);
       } finally { await other.close(); }
     });
     await check("unjoin phone-1", async () => {

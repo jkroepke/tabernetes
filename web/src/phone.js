@@ -48,8 +48,8 @@ export function invitation(hash) {
 
 // invitePhone waits for a phone. open(port, cfg) opens a session (serveTab in bridge.js) and
 // resolves to the name of its node, leave(name) removes the node. vm: the options of
-// vmAPI, only what can go to the shared worker. changed({state, name, pc}) tells what happens: "connecting", "joined", "gone" (it
-// may come back) or "refused" (with error). It resolves to {url, close} once the relay is there.
+// vmAPI, only what can go to the shared worker. changed({state, name, pc}) tells what happens:
+// "connecting", "joined", "gone" (it may come back), "removed" (close) or "refused" (with error). It resolves to {url, close} once the relay is there.
 export async function invitePhone({ page, relay, stun, vm, open, leave, changed = () => {} }) {
   let stop = () => {}, closed = false, now = null; // the phone: {pc, wire, name}
   const end = (phone, state = "gone", bye = false) => {
@@ -128,7 +128,7 @@ export async function invitePhone({ page, relay, stun, vm, open, leave, changed 
       if (closed) return;
       closed = true;
       stop();
-      end(now, "gone", true);
+      end(now, "removed", true);
     },
   };
 }

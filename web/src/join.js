@@ -528,7 +528,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
           nodes.push(entry = { pc: c.pc, info: { name: c.name }, phone: () => p.close() });
           c.pc.addEventListener("connectionstatechange", render);
           render();
-        } else if (c.state === "gone") gone();
+        } else if (c.state === "gone" || c.state === "removed") gone();
         on({ state: c.state, name: c.name, error: c.error });
       },
     });
