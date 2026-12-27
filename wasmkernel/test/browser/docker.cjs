@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // join on the real page (page.mjs) with the node image in Docker on this machine, which must have
-// cgroup v2: a pod on the node, its logs, exec, a Service by its name and a memory limit. Takes about a
-// minute. Needs playwright (NODE_PATH).
+// cgroup v2: a pod on the node, its logs, exec, a Service by its name and a memory limit, then the same with cluster.join. Takes
+// about a minute. Needs playwright (NODE_PATH).
 //
 //   node docker.cjs <node image> [URL of page.mjs]
 const { spawnSync } = require("node:child_process"), fs = require("node:fs"), path = require("node:path");
@@ -29,12 +29,15 @@ function docker(...args) {
     await tab.type("join\r");
     await tab.shows((t) => t.trimEnd().endsWith("accept line:"));
     const { token, port, name } = await tab.page.evaluate(() => globalThis.tabernetesLastJoin);
-    container = docker("run", "-d", "-p", `127.0.0.1:${port}:${port}/udp`, ...flags.split(/\s+/).filter(Boolean), image, token).trim();
-    let answer;
-    for (let i = 0; i < 60 && !answer; i++) {
-      answer = docker("logs", container).match(/^accept \S+/m)?.[0];
-      await new Promise((r) => setTimeout(r, 500));
-    }
+    const run = async (token, port) => {
+      container = docker("run", "-d", "-p", `127.0.0.1:${port}:${port}/udp`, ...flags.split(/\s+/).filter(Boolean), image, token).trim();
+      for (let i = 0; i < 60; i++) {
+        const answer = docker("logs", container).match(/^accept \S+/m)?.[0];
+        if (answer) return answer;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    };
+    const answer = await run(token, port);
     check("the node answers", answer, docker("ps", "-a"));
     if (!answer) return;
     await tab.type(`${answer}\r`);
@@ -62,6 +65,22 @@ EOF`);
     docker("stop", "-t", "20", container);
     r = await tab.until("kubectl get nodes --no-headers", (x) => !x.out.includes(name), 30000);
     check("docker stop takes the node away", r.ok, r.out);
+    // the same with the calls for a page (cluster.join), as in a form
+    docker("rm", "-f", container);
+    const command = await tab.page.evaluate(async () => {
+      globalThis.joining = await globalThis.cluster.join({});
+      return globalThis.joining.command;
+    });
+    const line = await run(command.split(" ").pop(), command.match(/:(\d+)\/udp/)[1]);
+    const nodes = await tab.page.evaluate(async (a) => {
+      const { cluster, joining } = globalThis;
+      const slow = new Promise((_, reject) => { setTimeout(() => reject(new Error("not Ready after 90 s")), 90000); });
+      try { await Promise.race([joining.accept(a), slow]); } catch (e) { return `${e.message}: ${JSON.stringify(cluster.nodes)}`; }
+      return cluster.nodes.filter((n) => n.name === joining.name).map((n) => n.state).join();
+    }, line);
+    check("cluster.join, accept and Ready", nodes === "connected", nodes);
+    const net = await tab.page.evaluate(async () => (await globalThis.cluster.usage()).controlPlane);
+    check("the network of the control plane", net.received > 10000 && net.sent > 10000, JSON.stringify(net));
   } finally {
     if (failed && container) {
       console.log(docker("logs", "--tail", "40", container));

@@ -25,6 +25,9 @@ import (
 //	status(text)   a status line in the terminal of the tab
 //	vm             the container runtime, web/src/vm.js (optional)
 //	gpu            WebGPU for llm, web/src/gpu.js (optional)
+//	guest          the pods run in a browser elsewhere, which joined over
+//	               WebRTC (web/src/guest.js): {browser, cpus, memory,
+//	               handheld} of it (optional)
 type session struct {
 	name, ip string
 	host     js.Value
@@ -71,21 +74,19 @@ func openTab(host js.Value) (*session, error) {
 	if current == nil {
 		return nil, errors.New("the cluster is not ready yet")
 	}
-	sessionsMu.Lock()
-	n := 1
-	for ; n <= 250; n++ {
-		name := fmt.Sprintf("tab-%d", n)
-		if sessions[name] == nil && !droppingTabs[name] {
-			break
-		}
+	kind := "tab"
+	if host.Get("guest").Type() == js.TypeObject {
+		kind = "browser"
 	}
-	if n > 250 {
+	sessionsMu.Lock()
+	name, ip, ok := freeName(kind)
+	if !ok {
 		sessionsMu.Unlock()
 		return nil, errors.New("too many tabs")
 	}
 	s := &session{
-		name: fmt.Sprintf("tab-%d", n),
-		ip:   fmt.Sprintf("100.80.1.%d", n),
+		name: name,
+		ip:   ip,
 		host: host,
 		term: newTerminal(),
 	}
@@ -94,6 +95,25 @@ func openTab(host js.Value) (*session, error) {
 	sessionsMu.Unlock()
 	go s.register()
 	return s, nil
+}
+
+// freeName returns the lowest free name <kind>-<n> and the lowest free address
+// of a tab. They have the same number, until a guest joins. The caller holds
+// sessionsMu.
+func freeName(kind string) (name, ip string, ok bool) {
+	used := map[string]bool{}
+	for _, s := range sessions {
+		used[s.ip] = true
+	}
+	for n := 1; n <= 250 && (name == "" || ip == ""); n++ {
+		if s := fmt.Sprintf("%s-%d", kind, n); name == "" && sessions[s] == nil && !droppingTabs[s] {
+			name = s
+		}
+		if a := fmt.Sprintf("100.80.1.%d", n); ip == "" && !used[a] {
+			ip = a
+		}
+	}
+	return name, ip, name != "" && ip != ""
 }
 
 // status writes a line to the status of the tab.
@@ -187,10 +207,16 @@ func (s *session) api() js.Value {
 		}
 		return promise(func() (any, error) { return s.sh.run(src, out, builtins, stdin), nil })
 	})
-	// incomplete(src): true while src needs more lines
-	set("incomplete", func(a []js.Value) any { return incomplete(a[0].String()) })
-	// commands(): {tools, builtins} for the help text
-	set("commands", func([]js.Value) any { return commands() })
+	// These two are Promises because they call code that may have to load first
+	// (coldCode in web/src/wasm.js): a plain function has no result then.
+	//
+	// incomplete(src): Promise<boolean>, true while src needs more lines
+	set("incomplete", func(a []js.Value) any {
+		src := a[0].String()
+		return promise(func() (any, error) { return incomplete(src), nil })
+	})
+	// commands(): Promise<{tools, builtins}> for the help text
+	set("commands", func([]js.Value) any { return promise(func() (any, error) { return commands(), nil }) })
 	// key(data): a key while a command runs. A full screen program (vi,
 	// kubectl edit, exec -it) gets every key, and key returns true. Otherwise
 	// the terminal handles it (Ctrl-C) and key returns false.

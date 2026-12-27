@@ -1,5 +1,5 @@
 // Uses the API like a page does: tsc checks index.d.ts with it (mise run lint).
-import { assetFiles, createCluster, type ClusterOptions, type ExecResult, type JoiningNode } from "./index.js";
+import { assetFiles, createCluster, createNode, invited, runningCluster, type ClusterOptions, type ExecResult, type JoiningNode, type RemoteInvitation } from "./index.js";
 
 const options: ClusterOptions = {
   assets: new URL("/tabernetes/", location.href),
@@ -59,7 +59,21 @@ export async function streams(script: string): Promise<string> {
 }
 
 createCluster(document.body, { assets: "/tabernetes/", frames: "https://apps.example.net/tabernetes/" });
+export async function load(ms: number): Promise<number> {
+  const before = await cluster.usage();
+  await new Promise((r) => setTimeout(r, ms));
+  return ((await cluster.usage()).controlPlane.cpu - before.controlPlane.cpu) / (ms / 1000);
+}
+
+const other: { readonly tabs: number } | null = await runningCluster({ assets: "/tabernetes/" });
+console.log(other?.tabs);
+createCluster(document.body, { links: true, onNodes: (nodes) => { for (const n of nodes) if (n.state === "connected" && !n.here) console.log(n.name); } });
 createCluster(document.body, { node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
+
+if (invited()) createNode(document.body, { assets: "/tabernetes/" });
+const guest: RemoteInvitation = await cluster.join({ remote: true, onChange: ({ state, error }) => console.log(state, error) });
+const guestName: string = await guest.ready;
+console.log(guest.svg, guest.url, guestName);
 
 // @ts-expect-error: assets, not asset
 createCluster(document.body, { asset: "/tabernetes/" });
@@ -67,3 +81,6 @@ createCluster(document.body, { asset: "/tabernetes/" });
 cluster.join({ here: true, keep: true });
 // @ts-expect-error: keep, not kept
 cluster.join({ kept: true });
+cluster.join({ docker: true, keep: true, publish: false });
+// @ts-expect-error: a browser runs no Docker
+cluster.join({ remote: true, keep: true });

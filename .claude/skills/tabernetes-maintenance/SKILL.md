@@ -35,11 +35,11 @@ Repositories: `jkroepke/tabernetes` (product) and `jkroepke/linux` (the kernel o
 
 The kernel is Linux compiled to WebAssembly (`arch/wasm`), built and released in `jkroepke/linux`, branch `tabernetes/<series>-wasm`. That repository has no scheduled job on purpose: this routine merges the stable releases. The branches with `-x86` are the kernels of older releases of Tabernetes: leave them and their tags as they are.
 
-1. Clone the branch (`git clone --depth 1 -b tabernetes/7.4-wasm https://github.com/jkroepke/linux`), set the Git user and run `tabernetes/merge-stable.sh`: it merges the newest stable release of the series. A merge that touches what `arch/wasm`, `fs/tabfs` or the few changed files outside of them replace needs work by hand: `git diff v7.4..HEAD --stat` lists them.
+1. Clone the branch (`git clone --depth 1 -b tabernetes/7.3-wasm https://github.com/jkroepke/linux`), set the Git user and run `tabernetes/merge-stable.sh`: it merges the newest stable release of the series. A merge that touches what `arch/wasm`, `fs/tabfs` or the few changed files outside of them replace needs work by hand: `git diff <the stable release that is merged>..HEAD --stat` lists them.
 2. Build it before the push (`tabernetes/README.md` there), put `vmlinux.wasm` into `wasmkernel/dist/` and run the tests of `mise run test-wasmkernel`.
 3. Push the branch. Every push of a changed kernel makes a release, `v<version>-tabernetes-wasm.<n>`, so collect the changes first. Never delete or move a tag there: it is the GPL source of a kernel that we shipped.
 4. Put the version and the sha256 of the new `kernel.tar.gz` (`SHA256SUMS` of the release) into `wasmkernel/Dockerfile`, or take the PR of Renovate if there is one.
-5. For a new minor (7.5), make a new branch from its tag and take our commits over. Then update the version in `docs/` and `AGENTS.md`.
+5. Stay on 7.3: it is a longterm series with fixes until October 2028, and a normal one gets them for about three months. For the next longterm series (<https://www.kernel.org/category/releases.html>), ask the maintainer, make a new branch from its tag and take our commits over. Then update the version in `docs/`, `AGENTS.md`, `README.md`, `wasmkernel/` and `allowedVersions` in `renovate.json`.
 6. Run the checks of the real page in Chromium and Firefox (`wasmkernel/test/browser/check.cjs`), and compare the first pod of the old and the new build with `firstpod.cjs`, several rounds in turns.
 
 ## 4. CPU of the pods

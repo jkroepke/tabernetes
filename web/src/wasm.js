@@ -8,6 +8,8 @@
 // of them is one frame. The file starts with a skippable frame that says where
 // they start (k8s/pack.mjs).
 
+import { measure } from "./usage.js";
+
 // zstdFrames yields each zstd frame of the stream once all of it is there.
 // last: it is the last one of the first binary. onIndex gets the length of the
 // file up to there, before the first frame.
@@ -84,6 +86,7 @@ export async function instantiate(stream, go, parts) {
   const [seed] = WebAssembly.Module.customSections(result.module, "tabernetes.seed");
   if (seed) globalThis.tabernetesSeed = new Uint8Array(seed);
   if (parts) coldCode(go, result.instance.exports, parts);
+  measure(go);
   return result.instance;
 }
 

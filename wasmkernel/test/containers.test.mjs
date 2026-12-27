@@ -73,7 +73,7 @@ const SLEEP = ["sh", "-c", "echo pid $$; exec sleep 1000"];
 
 // a pod with the containers cs (args, and more fields of init's config), all of the busybox image,
 // and more files; before(pod) runs before "go"
-async function start(t, cs, conf = {}, { files = {}, before, memory = 128 << 20, reserve } = {}) {
+async function start(t, cs, conf = {}, { files = {}, before, memory = 128 << 20, reserve, cmdline } = {}) {
   const kernel = await loadKernel(), { room = 0 } = kernel;
   if (conf.memory) conf = { ...conf, memory: conf.memory + room };
   const image = loadImage(path.join(env.IMAGES, "busybox"));
@@ -87,7 +87,7 @@ async function start(t, cs, conf = {}, { files = {}, before, memory = 128 << 20,
     mounts = [[filesIndex(Object.fromEntries(Object.entries({ ...podFiles(all), ...files }).map(([p, data]) => [p, { mode: modes.S_IFREG | 0o644, mtime: 0, data }])))],
       ...cs.map(() => tabfsRoot(image).mounts[0])];
   }
-  const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), memory, reserve, tabfs: { mounts } });
+  const pod = await startPod({ kernel, init: fs.readFileSync(env.INIT), memory, reserve, cmdline, tabfs: { mounts } });
   pod.room = room;
   t.after(() => pod.vm.halt());
   if (before) await before(pod);
@@ -337,6 +337,39 @@ test("the CPU and the memory that each container uses", { skip, timeout: 60000 }
   assert.deepEqual(before.vol.cache.slice(0, 2), [1048576, 1048576]);
   await exec(pod, 0, "sh", "-c", "head -c 8192 /dev/zero > /cache/x");
   assert.equal((await stats(pod)).vol.cache[1], 1048576 - 8192);
+});
+
+// lscpu takes a vendor and a revision as arm64 has them ("CPU implementer", "CPU revision") beside these for another kind of CPU,
+// and gcc needs an implementer, else -march=native leaves the features out
+test("/proc/cpuinfo", { skip, timeout: 60000 }, async (t) => {
+  for (const release of ["", "1.2.3"]) {
+    const pod = await start(t, [{ args: SLEEP }], {}, { cmdline: `console=hvc0 quiet loglevel=3${release && ` wasm.release=${release}`}` });
+    const blocks = (await exec(pod, 0, "cat", "/proc/cpuinfo")).out.trim().split("\n\n").map((b) => b.split("\n").map((l) => l.split(/\s*: /)));
+    assert.equal(blocks.length, Math.max(cpus, 1));
+    for (const [i, b] of blocks.entries()) {
+      assert.deepEqual(b.map(([k]) => k), ["processor", "vendor_id", "model name", ...release ? ["revision"] : [], "BogoMIPS", "Features", "implementer",
+        "CPU architecture", "CPU variant", "CPU part", ...release ? [] : ["CPU revision"]]);
+      const f = Object.fromEntries(b);
+      assert.deepEqual([f.processor, f.vendor_id, f["model name"], f.revision ?? f["CPU revision"], f.implementer], [`${i}`, "jkroepke", "tabernetes", release || "0", "0x00"]);
+      assert.match(f.Features, /^fp asimd .*atomics/);
+    }
+  }
+});
+
+test("what all of the machine uses", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }]);
+  const usage = async () => Object.fromEntries((await ask(pod, { usage: true })).out.trim().split("\n").map((l) => l.split(" ")).map(([k, ...v]) => [k, v.map(Number)]));
+  const before = await usage(), t0 = performance.now();
+  const [user, system] = (await exec(pod, 0, "sh", "-c", "i=0; while [ $i -lt 60000 ]; do i=$((i+1)); done; cut -d' ' -f14,15 /proc/$$/stat")).out.trim().split(" ").map(Number);
+  const after = await usage(), ms = performance.now() - t0, cpu = after.cpu[0] - before.cpu[0];
+  assert.ok(cpu >= (user + system) * 10 * 0.9 - 20 && cpu <= ms * Math.max(cpus, 1) * 1.1 + 40, `${cpu} ms of ${ms}, the program: ${user} + ${system} ticks`);
+  assert.ok(after.mem[0] > 1000 && after.mem[0] < 200000, `memory: ${after.mem[0]} KiB`);
+  assert.ok(after.net[0] > before.net[0] && after.net[4] > before.net[4], `network: ${before.net} and ${after.net}`);
+  // a machine that has nothing to do uses nothing, however often one asks
+  const idle = (await usage()).cpu[0];
+  await new Promise((r) => setTimeout(r, 1000));
+  const later = (await usage()).cpu[0];
+  assert.ok(later - idle < 100, `idle: ${later - idle} ms in a second`);
 });
 
 // what the containers wrote into their root file systems and into the volumes, in bytes

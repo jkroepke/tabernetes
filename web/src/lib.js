@@ -1,13 +1,14 @@
 // The API of the npm package (web/npm, `mise run npm`): createCluster puts
 // the terminal with its cluster into an element of the page and gives the
-// page calls to run commands in it. index.js is the same for the page of
-// the blog, configured by data-* attributes.
+// page calls to run commands in it. The tabernetes.js of a release has it too
+// (index.js).
 //
 // The binary, the workers and the VM are files of their own (the assets of
 // the package), served by the page from one directory: assets is its URL.
 import "./wasm_exec.js";
 import { startTerminal } from "./terminal.js";
-import { joinNodes } from "./join.js";
+import { DEFAULT_STUN, joinNodes } from "./join.js";
+import { guestPage, invitation } from "./guest.js";
 import { proxyBuiltins } from "./proxy.js";
 import { proxyHost } from "./proxyhost.js";
 import { framesURL, opener } from "./open.js";
@@ -17,6 +18,9 @@ import { API_SERVER, apiFetch, apiWebSocket } from "./api.js";
 import { vncBuiltins } from "./vnc.js";
 import { connectCluster } from "./tabs.js";
 import { preload, unsupported } from "./vm.js";
+import { linked } from "./tour.js";
+import { running } from "./running.js";
+import { storage } from "./usage.js";
 
 // The files of the assets directory, by the names of the options.
 export const assetFiles = Object.freeze({
@@ -44,12 +48,29 @@ const WASM_SIZE = typeof TABERNETES_WASM_SIZE === "number" ? TABERNETES_WASM_SIZ
 let created = false;
 let pageBuiltins = null;
 
+// check is what the calls that start something in element have in common.
+function check(who, element) {
+  if (!(element instanceof Element)) throw new TypeError(`${who}: element must be a DOM element`);
+  if (created) throw new Error(`${who}: a page runs one cluster or node`);
+}
+
 export function createCluster(element, options = {}) {
-  if (!(element instanceof Element)) throw new TypeError("createCluster: element must be a DOM element");
-  if (created) throw new Error("createCluster: a page runs one cluster");
-  const files = { ...options.files };
-  const base = options.assets;
-  const url = (name) => {
+  check("createCluster", element);
+  const url = urls(options);
+  framesURL(options.frames);
+  created = true;
+  return start(element, options, url, options.size ?? (options.files?.wasm ? 0 : WASM_SIZE));
+}
+
+// runningCluster tells before createCluster whether it boots a cluster or joins
+// the one that another tab of the page has booted.
+export async function runningCluster(options = {}) {
+  return options.sharedWorker === false ? null : running(urls(options)("cluster"));
+}
+
+// urls returns the URL of an asset by its name.
+function urls({ files = {}, assets: base }) {
+  return (name) => {
     const f = files[name];
     if (f === false || f === null) return undefined;
     if (f) return new URL(f, location.href).href;
@@ -58,10 +79,36 @@ export function createCluster(element, options = {}) {
     if (BUILD) u.searchParams.set("v", BUILD);
     return u.href;
   };
-  framesURL(options.frames);
-  created = true;
-  return start(element, options, url, options.size ?? (files.wasm ? 0 : WASM_SIZE));
 }
+
+// invited tells whether this browser opened the link of join({ remote: true }): the page calls
+// createNode then, not createCluster.
+export const invited = () => !!invitation(location.hash);
+
+// createNode makes this page a node of the cluster in the browser of another computer
+// (guest.js). It downloads no control plane.
+export function createNode(element, options = {}) {
+  check("createNode", element);
+  if (!invited()) throw new Error("createNode: the address of the page has no invitation");
+  startNode(element, options, urls(options));
+  created = true;
+}
+
+// startNode is createNode after the checks, for index.js.
+export function startNode(element, options, url) {
+  guestPage(element, invitation(location.hash), { stun: options.stun ?? DEFAULT_STUN, vm: vmFiles(url) });
+}
+
+// vmFiles are the files of the VMs of pods, for vmAPI.
+const vmFiles = (url) => ({
+  version: KERNEL_VERSION,
+  unsupported,
+  workerURL: url("vmWorker"),
+  kernelURL: url("vmKernel"),
+  severalURL: url("vmNodeKernel"),
+  cpuURL: url("vmCPU"),
+  initURL: url("vmInit"),
+});
 
 // start is createCluster after the checks; index.js calls it with the URLs
 // of the data-* attributes.
@@ -81,16 +128,7 @@ export function start(element, options, url, size = 0) {
   const vm = options.pods !== false && url("vmWorker");
   const pods = {
     gpu: url("gpuWorker"),
-    vm: vm ? {
-      version: KERNEL_VERSION,
-      unsupported,
-      workerURL: vm,
-      kernelURL: url("vmKernel"),
-      severalURL: url("vmNodeKernel"),
-      cpuURL: url("vmCPU"),
-      initURL: url("vmInit"),
-      registry: options.registry || undefined,
-    } : undefined,
+    vm: vm ? { ...vmFiles(url), registry: options.registry || undefined } : undefined,
   };
   if (pods.vm) preload(pods.vm);
   // The status line: the nodes, then the forwarded ports.
@@ -113,12 +151,38 @@ export function start(element, options, url, size = 0) {
     ...vncBuiltins({ box: element.parentElement || element }),
   };
   const clusterURL = options.sharedWorker === false ? undefined : url("cluster");
+  // The command lines of a link (#run=, tour.js): of the one that opened the
+  // page, and of one on the page that is clicked later. The address loses them,
+  // so a reload does not bring them again.
+  const linkCommands = () => {
+    const c = linked(location.hash);
+    if (c.length) history.replaceState(history.state, "", location.pathname + location.search);
+    return c;
+  };
+  const commands = options.links ? linkCommands() : [];
+  if (options.links) {
+    addEventListener("hashchange", () => {
+      const c = linkCommands();
+      if (c.length) globalThis.tabernetesTerminal?.offer?.(c);
+    });
+  }
 
+  let nodeList = []; // of join.js
+  let busy = true; // the terminal has no prompt: it boots, or a command line runs
+  const setBusy = (now) => {
+    if (busy === now) return;
+    busy = now;
+    options.onBusy?.(now);
+  };
+  let stopped = false; // shut down or powered off, in this tab or another one
+  let readLogs = null; // of terminal.js, once the boot started
   let current; // the terminal of the running boot: Promise<{term, exec, capture}>
   // boot connects to the control plane and starts the terminal. reboot, and
   // Enter after a poweroff, boot again in this page (restart): the page may
   // sit behind a start button, which a reload would show again.
   const boot = async () => {
+    stopped = false;
+    setBusy(true);
     const cluster = clusterURL
       ? await connectCluster(clusterURL).catch((e) => { console.warn("tabernetes:", e); return null; })
       : null;
@@ -127,17 +191,27 @@ export function start(element, options, url, size = 0) {
       stun: options.stun ?? undefined,
       relay: options.relay || undefined,
       status: status && nodes,
+      onNodes(list) { nodeList = list; options.onNodes?.(list); },
       cluster,
       // join --here: a node in this tab
       vm: pods.vm && { ...pods.vm, isolated },
       registry: options.registry || undefined,
+      joinPage: options.joinPage,
     });
     const t = await startTerminal(element, {
       cluster,
       pods,
       isolated,
       host: options.hostname,
-      commands: options.commands,
+      commands,
+      onBusy: setBusy,
+      onProgress: options.onProgress,
+      onLogs(read) { readLogs = read; },
+      onStop(how) {
+        stopped = true;
+        setBusy(true);
+        options.onStop?.(how);
+      },
       wasmURL: url("wasm"),
       workerURL: url("unzstd"),
       wasmSize: size,
@@ -153,7 +227,13 @@ export function start(element, options, url, size = 0) {
       },
     });
     globalThis.tabernetesTerminal = t;
+    if (t.capture) setBusy(false);
     t.nodes = nodesOf.api;
+    // also for the page of the blog, which has no cluster object
+    t.usage = async () => {
+      const [{ controlPlane, machines }, nodes, disk] = await Promise.all([t.session.usage(), nodesOf.api.usage(), storage()]);
+      return { controlPlane, pods: machines, nodes, storage: disk };
+    };
     return t;
   };
   let node; // the one of the option node: Promise<{name, ready}>
@@ -180,6 +260,7 @@ export function start(element, options, url, size = 0) {
   // up is the terminal of the running cluster, once it has a prompt.
   const up = async () => {
     const t = await current;
+    if (stopped) throw new Error("the cluster is shut down");
     if (!t.capture) throw new Error("the cluster did not start");
     return t;
   };
@@ -197,6 +278,8 @@ export function start(element, options, url, size = 0) {
     ready: ready.then(() => {}),
     get terminal() { return globalThis.tabernetesTerminal?.term; },
     get node() { return node; },
+    get nodes() { return nodeList; },
+    get busy() { return busy; },
     exec,
     kubectl: (...args) => exec(["kubectl", ...args.map(quote)].join(" ")),
     apply: (manifest) => exec("kubectl apply -f -", { stdin: typeof manifest === "string" ? manifest : JSON.stringify(manifest) }),
@@ -241,11 +324,26 @@ export function start(element, options, url, size = 0) {
     // in this tab (join --here) and needs neither.
     async join(opts) {
       const t = await up();
+      // not with kubectl, which waits for the command line of the terminal
       return t.nodes.join(opts, async (name) => {
-        const r = await exec(`kubectl get node ${quote(name)} --ignore-not-found -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'`);
-        return !r.exitCode && r.output.trim() === "True";
+        const r = await apiFetch(globalThis.tabernetes.api, `/api/v1/nodes/${encodeURIComponent(name)}`).catch(() => null);
+        if (!r?.ok) return false;
+        return !!(await r.json()).status?.conditions?.some((c) => c.type === "Ready" && c.status === "True");
       });
     },
+    // shell opens a shell on a node in this tab, in a terminal of its own.
+    async shell(name, element, opts) {
+      const t = await up();
+      return t.nodes.shell(name, element, opts);
+    },
+    // usage tells what the control plane, the pods and the nodes of this tab use.
+    async usage() {
+      const t = await up();
+      if (!t.usage) throw new Error("the cluster did not start");
+      return t.usage();
+    },
+    // logs does not wait for the prompt: a cluster that does not start has logs too.
+    logs: async (lines = 5000) => (await readLogs?.(lines)) ?? "",
     async unjoin(name) {
       const t = await up();
       return t.nodes.unjoin(name);
@@ -259,9 +357,22 @@ export function start(element, options, url, size = 0) {
       await t.reboot();
       await up();
     },
+    // shutdown stops the control plane and the pods of every tab, like the command
+    // shutdown --keep. With purge it deletes the cluster too, like poweroff.
+    async shutdown({ purge = false } = {}) {
+      const t = await up();
+      await (purge ? t.power(false) : t.shutdown());
+    },
+    // start boots the cluster again after a shutdown, like Enter in the terminal.
+    async start() {
+      const t = await current;
+      if (stopped) t.restart();
+      await up();
+    },
     async type(command) {
       const t = await up();
-      t.term.paste(command.replace(/\n?$/, "\r"));
+      // Ctrl-E and Ctrl-U: what the visitor has typed on the prompt goes first
+      t.term.paste((busy ? "" : "\x05\x15") + command.replace(/\n?$/, "\r"));
     },
   };
 }

@@ -197,6 +197,7 @@ export class Machine {
    * @param {{kernel: WebAssembly.Module | BufferSource, cpu: WebAssembly.Module | BufferSource, init: Uint8Array}} o.modules
    *   A kernel for several CPUs (../smp.mjs) brings its own cpu.
    * @param {number} [o.memory] bytes (default 1 GiB)
+   * @param {number} [o.reserve] bytes up to which setMemory can go (default 1 GiB, at least memory)
    * @param {number} [o.cpus] how many CPUs the machine has (default 1), up to the ones in the file of the kernel
    * @param {() => Worker} [o.spawnCPU] makes the worker of another CPU, which runs run() of
    *   ../host/kernelworker.mjs with the first message; the page must be cross-origin isolated
@@ -204,6 +205,7 @@ export class Machine {
    *   the programs, a worker or a port with terminate(): compileFor() of ../host/ahead.mjs is at the other
    *   end. One thread is enough for all machines. Several CPUs compile their code themselves
    * @param {number} [o.jitThreshold] how many instructions of a page the CPU interprets until it compiles it (0: its default)
+   * @param {string} [o.release] the version of the program that runs the machine, as 2.3.0: the model of the CPU in lscpu
    * @param {(bytes: Uint8Array) => void} [o.onConsole] what the kernel writes, and the container
    *   with `console`
    * @param {(message: string) => void} [o.onFail] the machine failed after its boot
@@ -211,7 +213,7 @@ export class Machine {
   constructor(o) {
     this.options = o;
     this.memory = o.memory ?? DEFAULT_MEMORY;
-    this.reserve = Math.max(this.memory, DEFAULT_MEMORY); // setMemory goes up to it
+    this.reserve = Math.max(this.memory, o.reserve ?? DEFAULT_MEMORY); // setMemory goes up to it
     this.room = 0; // of modulesOf: it comes on top of both
     this.vm = null; // of ../host/kernel.mjs
     this.compiler = undefined; // of spawnCompiler
@@ -258,7 +260,7 @@ export class Machine {
     if (!modules.smp && this.state !== "closed") this.compiler = o.spawnCompiler?.();
     const vm = await boot({
       ...modules, compiler: this.compiler, memory: this.memory + this.room, reserve: this.reserve + this.room,
-      initrd: initramfs(o.modules.init), cmdline: CMDLINE, jitThreshold: o.jitThreshold ?? 0,
+      initrd: initramfs(o.modules.init), cmdline: CMDLINE + (o.release ? ` wasm.release=${o.release}` : ""), jitThreshold: o.jitThreshold ?? 0,
       write: (bytes) => this.onConsole(bytes),
       devices: this.devices,
     });
@@ -432,7 +434,7 @@ export class Machine {
         continue;
       }
       if (v.opened) {
-        if (!this.vm.imports.has("tabfs_put")) throw new Error("this kernel cannot keep a volume in a store (it needs v7.4.0-tabernetes-wasm.5)");
+        if (!this.vm.imports.has("tabfs_put")) throw new Error("this kernel cannot keep a volume in a store (it has no tabfs_put)");
         const id = this.mounts.length;
         this.stores.set(id, v);
         if (group !== undefined) for (const f of v.opened.files.values()) toGroup(f, group);

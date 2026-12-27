@@ -114,7 +114,7 @@ FROM ${BASE_IMAGE}
 LABEL org.opencontainers.image.source="https://github.com/jkroepke/tabernetes" \
       org.opencontainers.image.description="Tabernetes node: joins a Tabernetes cluster in a browser tab over WebRTC"
 # crun starts the containers in a browser, and runc the ones in Docker (agent/main.go)
-RUN apk add --no-cache ca-certificates-bundle crun iproute2-minimal iptables iptables-legacy mount umount
+RUN apk add --no-cache bash ca-certificates-bundle crun iproute2-minimal iptables iptables-legacy mount umount
 # several layers, because a browser unpacks them at the same time
 COPY --from=download /out/kubelet/ /
 COPY --from=download /out/containerd/ /

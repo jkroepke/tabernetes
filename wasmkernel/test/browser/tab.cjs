@@ -7,7 +7,7 @@
 const fs = require("node:fs");
 
 /** a context with the calls that this file needs: those that playwright and puppeteer share */
-async function launch(profile) {
+async function launch(profile, options) {
   if (process.env.WEBDRIVER) return require("./webdriver.cjs").launchWebDriver(process.env.WEBDRIVER, JSON.parse(process.env.WEBDRIVER_CAPS ?? "{}"));
   if (process.env.FIREFOX) {
     const browser = await require("puppeteer-core").launch({
@@ -19,7 +19,7 @@ async function launch(profile) {
   }
   const { chromium } = require("playwright");
   const browser = profile ? null : await chromium.launch();
-  const context = browser ? await browser.newContext() : await chromium.launchPersistentContext(profile, {});
+  const context = browser ? await browser.newContext(options) : await chromium.launchPersistentContext(profile, {});
   return { page: context.pages()[0] ?? await context.newPage(), context, async close() { await context.close().catch(() => {}); await browser?.close(); } };
 }
 

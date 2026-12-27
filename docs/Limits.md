@@ -7,7 +7,8 @@
   PersistentVolumeClaim. Another tab sees a new file in `~` after its next
   reload.
 - The kubelet of a tab is not the real one ([`join --here`](Joining%20Nodes#a-node-in-the-tab)
-  runs the real one, slowly). It runs at most 8 pods per tab.
+  runs the real one, slowly). It runs at most 8 pods per tab, and 4 on a
+  phone or tablet that [joined](Joining%20Nodes#another-browser).
   Of the resources only the limits for memory and ephemeral storage count, and
   the whole cores of a CPU limit. Its volumes are ConfigMap, Secret, downwardAPI,
   projected, emptyDir, ephemeral, PersistentVolumeClaim (of the StorageClass

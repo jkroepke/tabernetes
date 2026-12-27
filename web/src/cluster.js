@@ -14,6 +14,7 @@ import { instantiate, runGo } from "./wasm.js";
 import { unpackFrame } from "./zstd.js";
 import { serveTab } from "./bridge.js";
 import { sayAllGone } from "./relay.js";
+import { clusterLock } from "./running.js";
 
 const tabs = new Map(); // tab id -> MessagePort
 // The docker nodes from join: every tab connects to each of them over WebRTC
@@ -25,6 +26,10 @@ let feed = null; // the controller of the stream its chunks go to, while they ar
 let parts = null; // the rest of its code (coldparts.js)
 let state = "new"; // new, booting, ready, stopping, failed, exited
 let started = false; // the control plane runs, or it did
+// A page asks for this lock before it boots or joins (running.js).
+// down() gives it back: this control plane takes no more tabs.
+let down;
+void navigator.locks.request(clusterLock(self.location.href), { mode: "shared" }, () => new Promise((r) => { down = r; }));
 let failure = "";
 let forgotten = false; // forget ran: no reload may find this cluster
 let go = null; // the Go of wasm_exec.js that runs the control plane
@@ -140,20 +145,22 @@ const ago = (t) => {
 // the next visit drops anyway (nodes, leases, events).
 async function hibernate() {
   const gen = ++hibernation;
+  // a shutdown has tabs that are still open, but their nodes and shells are gone
+  const awake = () => (stopping ? forgotten : tabs.size || forgotten || state !== "ready") || gen !== hibernation;
   // dropNode runs in Go in the background: wait until the sessions of the
   // closed tabs are closed and their nodes deleted, so that the image holds
   // no half-deleted node.
   const api = globalThis.tabernetes;
   for (let i = 0; i < 100 && (api.sessions() || api.dropping()); i++) await new Promise((r) => setTimeout(r, 100));
   await new Promise((r) => setTimeout(r, 0)); // a task of its own: Go is paused
-  if (tabs.size || forgotten || state !== "ready" || gen !== hibernation) return;
+  if (awake()) return;
   try {
     const t0 = performance.now();
     const image = capture(go, fsys);
     saved.pause(true);
     image.build = go.snapshot?.build;
     image.data = await pack(image.data);
-    if (tabs.size || forgotten || gen !== hibernation) return;
+    if (awake()) return;
     imaged = true;
     await saveHibernated(image);
     if (gen !== hibernation) await dropHibernated();
@@ -166,6 +173,7 @@ async function hibernate() {
 // unhibernate voids the image: a tab joins the control plane again and may
 // change the cluster.
 function unhibernate() {
+  if (stopping) return; // the tab waits for the next worker (tabs.js)
   hibernation++;
   saved.pause(false);
   if (imaged) void dropHibernated();
@@ -188,6 +196,7 @@ function poweroff(id, reboot) {
     hibernation++; // a hibernation that runs now is void
     const wasReady = state === "ready";
     state = "stopping";
+    down?.();
     rejectReady(new Error("the control plane is going down"));
     const by = tabs.get(id)?.nodes[0] ?? "";
     broadcast({ type: "shutdown", reboot, by });
@@ -206,6 +215,33 @@ function poweroff(id, reboot) {
   return stopping;
 }
 
+// shutdown stops the control plane for every tab and keeps the cluster, the files and
+// the images: what happens when the last tab closes, while the tabs stay open. The nodes of
+// the tabs leave, their pods write back their volumes, and the program is hibernated. A
+// paired docker node stays: it connects again when the cluster is back.
+function shutdown(id) {
+  stopping ??= (async () => {
+    const wasReady = state === "ready";
+    state = "stopping";
+    down?.();
+    rejectReady(new Error("the control plane is going down"));
+    const by = tabs.get(id)?.nodes[0] ?? "";
+    broadcast({ type: "shutdown", keep: true, by });
+    if (wasReady) {
+      const all = [...tabs];
+      for (const [tab, port] of all) {
+        for (const name of port.nodes) globalThis.tabernetes.dropNode(name);
+        leave(tab, port.joined);
+      }
+      for (let i = 0; i < 50 && globalThis.tabernetes.dropping(); i++) await new Promise((r) => setTimeout(r, 100));
+      await Promise.all(all.map(([, port]) => port.stopped?.()));
+      await hibernate();
+    }
+    end("exited", "shut down", { off: "shutdown", by, next: crypto.randomUUID().slice(0, 8) });
+  })();
+  return stopping;
+}
+
 // end is the end of this control plane: it did not start, or it exited. The
 // tabs say so. A worker cannot boot a second time, so it closes: the next tab
 // that loads the page gets a new worker, and with it a new cluster. Without
@@ -219,6 +255,7 @@ function end(how, why, extra = {}) {
   const dropped = started && state === "booting" && !resumed ? saved.drop() : Promise.resolve();
   state = how;
   failure = why;
+  down?.();
   // The tabs keep the last lines of the logs: "logs" cannot ask for them anymore.
   const last = logs.join("").split("\n").slice(-500).join("\n");
   broadcast(how === "failed" ? { type: "failed", error: why, logs: last } : { type: "exited", why, crash: crash.join(""), logs: last, ...extra });
@@ -290,9 +327,21 @@ const methods = {
     const tab = tabs.get(id);
     if (!tab?.session) throw new Error("the tab has no session port");
     const session = await serveTab(tab.session, cfg);
+    tab.stopped = session.stopped;
     if (tabs.get(id)) tab.nodes.push(session.name);
     else globalThis.tabernetes.dropNode(session.name); // closed meanwhile
     return { name: session.name, ip: session.ip, forwards };
+  },
+  // joinGuest opens the session of a browser that joined through the tab (guest.js),
+  // on the port of the "guest" message. The guest goes with the tab.
+  async joinGuest(id, cfg) {
+    await ready;
+    const tab = tabs.get(id), port = tab?.guests?.shift();
+    if (!port) throw new Error("the browser has no session port");
+    const { name } = await serveTab(port, cfg);
+    if (tabs.get(id)) tab.nodes.push(name);
+    else globalThis.tabernetes.dropNode(name); // closed meanwhile
+    return name;
   },
   // prepareJoin is "join" (docker) in a tab: the WebRTC connections live in
   // the tabs, one per tab.
@@ -343,6 +392,9 @@ const methods = {
   // A paired node stays (dropNode in tabs.go).
   nodeLeft(id, name) {
     peers.delete(name);
+    // the name of a guest is free then, and the next one may join through another tab
+    const tab = tabs.get(id);
+    if (tab) tab.nodes = tab.nodes.filter((n, i) => i === 0 || n !== name);
     globalThis.tabernetes?.dropNode(name);
   },
   // meshNodes: the docker nodes a new tab connects to.
@@ -364,6 +416,10 @@ const methods = {
   // cluster is deleted, before the worker closes.
   poweroff(id, reboot) {
     return poweroff(id, !!reboot);
+  },
+  // shutdown: stop and keep the cluster. It answers like poweroff.
+  shutdown(id) {
+    return shutdown(id);
   },
   // logs: the last n lines of the control plane logs, for "logs" in a tab.
   logs(id, n) {
@@ -432,6 +488,10 @@ self.onconnect = (e) => {
       case "session":
         // the port of the session of the tab (bridge.js), before joinTab
         port.session = data.port;
+        break;
+      case "guest":
+        // the port of the session of a guest, before joinGuest
+        (port.guests ??= []).push(data.port);
         break;
       case "connect":
         // A data channel of a docker node, bridged by the tab: "api" to the

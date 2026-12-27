@@ -3,15 +3,20 @@
 // "join --keep" pairs the node instead: it stays in the cluster, and the tabs
 // reach it again after a reload through a relay (relay.js). "unjoin" ends
 // the pairing. "join --here" starts the node in this tab, in a VM
-// (vmnode.js). The npm package has the same as calls (api, lib.js).
+// (vmnode.js). "join --remote" shows a link and its QR code, which make another browser a node (guest.js). The npm package has the same as calls (api, lib.js).
 import { mirrorsOf } from "../../wasmkernel/api/images.mjs";
-import { DEFAULT_RELAY, exchange, sayGone } from "./relay.js";
+import { DEFAULT_RELAY, exchange, gatheringComplete, sayGone } from "./relay.js";
+import { serveTab } from "./bridge.js";
+import { inviteGuest } from "./guest.js";
+import { qrLines, qrSVG } from "./qr.js";
+import { progressLine } from "./progress.js";
 import { MAX_CPUS, nodeVM } from "./vmnode.js";
 import { unsupported } from "./vm.js";
 
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
-const USAGE = "usage: join [--here [--cpus <n>] | --keep | --kubectl] [--relay <ntfy URL>]";
+export const DEFAULT_STUN = "stun:stun.l.google.com:19302";
+const USAGE = "usage: join [[--docker] [--keep] | --remote | --here [--cpus <n>] [--verbose] | --kubectl] [--relay <ntfy URL>]";
 
 // Instead of --privileged. See docs/Node Container.md (the wiki) for why each flag is needed.
 const NODE_FLAGS = "--pull always --memory 2g --pids-limit 4096 --security-opt seccomp=unconfined --security-opt systempaths=unconfined --security-opt apparmor=unconfined --device /dev/net/tun";
@@ -30,16 +35,6 @@ const unb64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, 
 export async function encodeToken(obj) { return b64url(await deflate(JSON.stringify(obj))); }
 export async function decodeToken(s) { return JSON.parse(await inflate(unb64url(s.trim()))); }
 
-function gatheringComplete(pc, timeout) {
-  if (pc.iceGatheringState === "complete") return Promise.resolve();
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, timeout);
-    pc.addEventListener("icegatheringstatechange", () => {
-      if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
-    });
-  });
-}
-
 const STATES = {
   new: ["waiting for accept", "#d29922"],
   connecting: ["connecting", "#d29922"],
@@ -49,12 +44,12 @@ const STATES = {
   closed: ["closed", "#8b949e"],
 };
 
-// dockerRun is the command that starts a node, in one line. remote: docker
+// dockerRun is the command that starts a node, in one line. publish: docker
 // runs on another machine than the browser, the port is on all interfaces.
-function dockerRun({ image, info, port, token, keep, remote, advertise }) {
+function dockerRun({ image, info, port, token, keep, publish, advertise }) {
   return [
     `docker run ${keep ? "-d --restart unless-stopped" : "--rm -it"}`,
-    `-p ${remote ? "" : "127.0.0.1:"}${port}:${port}/udp --name tabernetes-${info.name}`,
+    `-p ${publish ? "" : "127.0.0.1:"}${port}:${port}/udp --name tabernetes-${info.name}`,
     NODE_FLAGS, image, ...(advertise ? [`--advertise ${advertise}`] : []), token,
   ].join(" ");
 }
@@ -65,14 +60,30 @@ function dockerRun({ image, info, port, token, keep, remote, advertise }) {
 // vm: the files of the VM of a node in this tab (join --here), with the kernel
 // for nodes; registry: the mirrors of the registries (mirrorOf in
 // wasmkernel/api/images.mjs), the node image comes through the one of its own.
-export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay = DEFAULT_RELAY, status, cluster, vm, registry }) {
+// joinPage: the page that another browser opens (join --remote), this one by default.
+export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, status, onNodes, cluster, vm, registry, joinPage }) {
   const nodes = [];
   let pending = null;
   let seq = 0;
   // The paired nodes this tab dials (join --keep): name -> {p, delay, timer}.
   const paired = new Map();
 
+  // tell gives the page the nodes when one of them has changed (onNodes)
+  let told = "";
+  const tell = () => {
+    const list = nodes.map(({ info, pc, here: inTab, guest: aGuest }) => ({
+      name: info.name, here: !!inTab, remote: !!aGuest, keep: paired.has(info.name), state: !pc || pc.connectionState === "new" ? "waiting" : pc.connectionState,
+      // why the last try through the relay failed, or why the node in this tab ended
+      error: paired.get(info.name)?.error || pc?.error || "",
+    }));
+    const now = JSON.stringify(list);
+    if (now === told) return;
+    told = now;
+    onNodes?.(list);
+  };
+
   const render = () => {
+    tell();
     if (!status) return;
     if (!nodes.length) {
       // With a shared worker, every tab is a node already (tabs.js).
@@ -178,20 +189,27 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       render();
     }
   };
+  // The browsers elsewhere that this tab waits for or carries (guest.js).
+  const guests = new Set();
+  const dropGuests = () => { for (const p of guests) p.close(); };
+
   if (cluster) {
     // poweroff and reboot: this cluster is gone, and the next boot makes new
     // builtins. These stop dialing and close their connections.
     cluster.on("closed", () => {
       for (const s of paired.values()) clearTimeout(s.timer);
       paired.clear();
+      dropGuests();
       for (const n of nodes) n.pc?.close();
       nodes.length = 0;
+      tell();
     });
     cluster.on("mesh", ({ name }) => meshConnect(name));
     cluster.rpc("meshNodes").then((names) => names.forEach(meshConnect), () => {});
     // The control plane is gone (poweroff, reboot, a crash): close the
     // connections, so that the docker nodes end like after the last tab.
     const down = () => {
+      dropGuests();
       for (const { pc } of nodes) pc.close();
       pending = null;
       render();
@@ -266,8 +284,15 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     const attempt = async () => {
       if (paired.get(p.name) !== s || cluster?.ended) return;
       let ok = false;
-      try { ok = await dial(p); } catch (e) { console.debug(`tabernetes: ${p.name}:`, e.message); }
+      try {
+        ok = await dial(p);
+        s.error = "";
+      } catch (e) {
+        s.error = e.message;
+        console.debug(`tabernetes: ${p.name}:`, e.message);
+      }
       if (paired.get(p.name) !== s) return;
+      tell();
       if (ok) s.eager = false;
       s.delay = ok ? 5000 : Math.min(s.delay * 2, 60000);
       s.timer = setTimeout(attempt, ok ? 5000 : s.eager ? 2000 : s.delay);
@@ -398,7 +423,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     term.writeln(`${B(`unjoin ${info.name}`)} removes the node again.`);
     term.writeln("");
     if (navigator.clipboard?.writeText) {
-      const cmd = dockerRun({ image, info, port, token, keep: true, remote: true });
+      const cmd = dockerRun({ image, info, port, token, keep: true, publish: true });
       await navigator.clipboard.writeText(cmd).then(() => term.writeln(DIM("(the docker command was copied to your clipboard)")), () => {});
     }
     keep(p, true);
@@ -413,7 +438,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   };
 
   // here starts a node in this tab. log(text) gets the output of its agent.
-  const here = async (log, { cpus, pulled } = {}) => {
+  const here = async (log, { cpus, verbose, progress, pulled } = {}) => {
     if (unsupported) throw new Error(unsupported);
     if (cpus !== undefined && !(Number.isInteger(cpus) && cpus >= 1 && cpus <= MAX_CPUS)) throw new TypeError(`a node in the tab has 1 to ${MAX_CPUS} CPUs`);
     if (!vm?.kernelURL) throw new Error("this page has no kernel for a node in the browser");
@@ -426,7 +451,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       f: info.flannel,
     });
     node = nodeVM({
-      vm, image, registry, info, token, cpus, log, pulled,
+      vm, image, registry, info, token, cpus, verbose, log, progress, pulled,
       onChannel: (ch) => (cluster ? cluster.bridge(ch) : globalThis.tabernetes.attachChannel(ch)),
     });
     if (cluster) cluster.dataChannels.set(info.name, open);
@@ -444,15 +469,24 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     return { info, node };
   };
 
+  const pulledText = (m) => (m.present ? "The node image is in the browser already." : `Pulled the node image (${Math.round(m.size / 1e6)} MB) in ${Math.round(m.ms / 1000)} s.`);
+
   // joinHere is join --here: it shows the log of the agent until the
   // node runs, or Ctrl-C.
-  const joinHere = async (cpus, { term, active }) => {
-    let quiet = false;
+  const joinHere = async ({ cpus, verbose }, { term, active }) => {
+    let quiet = false, bar = false; // bar: the last row is the one of the download
     const show = (text) => { if (!quiet) term.write(text.replace(/\r?\n/g, "\r\n")); };
     const { info, node } = await here(show, {
       cpus,
+      verbose,
+      progress({ loaded, total }) {
+        if (quiet) return;
+        bar = true;
+        term.write(progressLine(term.cols, ["downloading the node image", "downloading"], loaded, total));
+      },
       pulled(m) {
-        if (!quiet) term.writeln(m.present ? "The node image is in the browser already." : `Pulled the node image (${Math.round(m.size / 1e6)} MB) in ${Math.round(m.ms / 1000)} s.`);
+        if (!quiet) term.writeln(`\r\x1b[K${pulledText(m)}`);
+        bar = false;
       },
     });
     term.writeln(`${info.name} starts in this tab: a Linux VM with containerd and the real kubelet.`);
@@ -461,6 +495,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
     while (active()) {
       if (!alive(node)) {
         quiet = true;
+        if (bar) term.writeln("");
         term.writeln(`${info.name} ended: ${node.error || "it was removed"}`);
         return 1;
       }
@@ -471,13 +506,76 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       await new Promise((r) => setTimeout(r, 50));
     }
     quiet = true;
+    if (bar) term.writeln("");
+  };
+
+  // guest prepares the link for one browser elsewhere, with its QR code. on gets every change
+  // ({state, name, error}, inviteGuest in guest.js).
+  const guest = async ({ page = joinPage, relay: via = relay, on = () => {} } = {}) => {
+    if (!vm) throw new Error("this page runs no pods, so another browser cannot run them for it either");
+    const href = relayURL(via);
+    if (!href) throw new TypeError(`join: ${BAD_RELAY}`);
+    const here = new URL(location.href);
+    here.search = here.hash = "";
+    let entry = null; // in the status line
+    const gone = () => {
+      if (entry) nodes.splice(nodes.indexOf(entry), 1);
+      entry = null;
+      render();
+    };
+    const abs = (u) => new URL(u, location.href).href;
+    const invited = await inviteGuest({
+      page: new URL(page ?? here, location.href).href, relay: href, stun,
+      vm: { registry, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
+      open: async (port, cfg) => (cluster ? cluster.openGuest(port, cfg) : (await serveTab(port, cfg)).name),
+      leave(name) {
+        if (cluster) cluster.rpc("nodeLeft", name).catch(() => {}); // or the cluster is gone
+        else globalThis.tabernetes.dropNode(name);
+      },
+      changed(c) {
+        if (c.state === "joined") {
+          gone();
+          nodes.push(entry = { pc: c.pc, info: { name: c.name }, guest: () => p.close() });
+          c.pc.addEventListener("connectionstatechange", render);
+          render();
+        } else if (c.state === "gone" || c.state === "removed") gone();
+        on({ state: c.state, name: c.name, error: c.error });
+      },
+    });
+    const p = { url: invited.url, closed: false, close() { p.closed = true; guests.delete(p); invited.close(); } };
+    guests.add(p);
+    return p;
+  };
+
+  // joinGuest is join --remote.
+  const joinGuest = async (via, { term, active }) => {
+    let last = null, told = false;
+    const p = await guest({ relay: via, on: (c) => { last = c; } });
+    for (const l of qrLines(p.url)) term.writeln(l);
+    term.writeln("");
+    term.writeln(`Scan it with a phone, or open the link in any browser: ${p.url}`);
+    term.writeln(DIM("That browser runs pods of this cluster, as long as its page and this tab are open. The link is for one browser."));
+    if (/^(localhost|127\.|\[::1\])/.test(new URL(p.url).hostname)) term.writeln(`Only a browser on this computer can open ${new URL(p.url).hostname}. Another device needs a page with https in your network or on the internet.`);
+    term.writeln("Waiting for the browser... Ctrl-C drops the link.");
+    while (active()) {
+      if (last?.state === "joined") {
+        term.writeln(`${last.name} joined. ${B("kubectl get nodes")} shows it, and ${B(`unjoin ${last.name}`)} removes it.`);
+        return 0;
+      }
+      if (last?.state === "connecting" && !told) { told = true; term.writeln("A browser opened the link, connecting..."); }
+      if (last?.state === "refused") { term.writeln(`join: ${last.error}`); p.close(); return 1; }
+      if (p.closed) return 1;
+      await new Promise((r) => { setTimeout(r, 100); });
+    }
+    if (last?.state !== "joined") p.close();
+    return 130;
   };
 
   const help = (term) => {
     for (const l of [
       USAGE,
       "",
-      `${B("join")}            connect a docker node for this visit. Copy and paste: the`,
+      `${B("join --docker")}   connect a docker node for this visit, as join alone does. Copy and paste: the`,
       `                docker run carries the offer, and join asks for the ${B("accept ...")} line`,
       `                the node prints. The node ends with the last tab of this page.`,
       `${B("join --keep")}     a node that stays: it reconnects after a reload and after its`,
@@ -488,10 +586,14 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       `                kube-proxy and flannel in a Linux VM. Slow, and it needs up to 4 GB of`,
       `                memory. ${B("unjoin <node>")} ends it. It has up to four CPU cores, with`,
       `                ${B("--cpus <n>")} up to n (at most ${MAX_CPUS}), if your browser and computer do.`,
+      `                ${B("--verbose")} shows all that the kubelet and containerd log.`,
+      `${B("join --remote")}   another browser as a node, on a phone or a computer: scan the QR code or`,
+      `                open the link. It needs Chrome 137, Firefox 153 or Safari 27 (iOS 27).`,
+      `                ${B("unjoin browser-<n>")} removes it.`,
       `${B("join --kubectl")}  run kubectl outside the browser: the same node image forwards`,
       `                127.0.0.1:6443 to the cluster and prints a kubeconfig.`,
       `                ${B("unjoin kubectl-<n>")} takes the access back.`,
-      `${B("--relay <URL>")}   the ntfy server for --keep and --kubectl (default ${relay}).`,
+      `${B("--relay <URL>")}   the ntfy server for --keep, --remote and --kubectl (default ${relay}).`,
       "",
       `Docker on another machine: publish the UDP port on all interfaces (${B("-p <port>:<port>/udp")}).`,
       `A server with a public IP needs nothing else. In your network, add`,
@@ -545,10 +647,34 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   // The calls of the page (lib.js). nodeReady(name) tells whether the node
   // is Ready in the cluster.
   const api = {
-    async join({ here: inTab = false, cpus, log = () => {}, keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {
+    // a shell on a node in this tab (nodeshell.js)
+    async shell(name, element, options) {
+      const n = nodes.find((x) => x.info.name === name && x.here);
+      if (!n) throw new Error(`shell: ${name} is not a node in this tab`);
+      if (n.pc.connectionState !== "connected") throw new Error(`shell: ${name} ${n.pc.connectionState === "failed" ? "ended" : "does not run yet"}`);
+      return n.pc.shell(element, options);
+    },
+    // what the nodes in this tab use (usage.js)
+    usage: async () => (await Promise.all(nodes.filter((n) => n.here).map((n) => n.pc.usage()))).flat(),
+    async join({ here: inTab = false, cpus, verbose, log = () => {}, onProgress, keep: keepIt = false, relay: via = relay, docker, publish, advertise, remote: aGuest = false, page, onChange } = {}, nodeReady) {
+      if (aGuest) {
+        if (inTab || keepIt || docker || publish || advertise !== undefined) throw new TypeError("join: remote is another browser, it goes with page, relay and onChange only (for a docker node on another machine: publish)");
+        let joined;
+        const ready = new Promise((resolve, reject) => {
+          joined = async (c) => {
+            if (c.state === "refused") reject(new Error(c.error));
+            if (c.state !== "joined") return;
+            while (!await nodeReady(c.name)) await new Promise((r) => { setTimeout(r, 250); });
+            resolve(c.name);
+          };
+        });
+        ready.catch(() => {}); // the caller may never await it
+        const p = await guest({ page, relay: via, on: (c) => { joined(c).catch(() => {}); onChange?.(c); } });
+        return { url: p.url, svg: qrSVG(p.url), ready, close: p.close };
+      }
       if (inTab) {
-        if (keepIt || remote || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without keep, remote and advertise");
-        const { info, node } = await here(log, { cpus });
+        if (keepIt || docker || publish || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without docker, keep, publish and advertise");
+        const { info, node } = await here(log, { cpus, verbose, progress: onProgress, pulled: (m) => log(`${pulledText(m)}\n`) });
         const ready = (async () => {
           while (!node.ready) {
             if (!alive(node)) throw new Error(`${info.name} ended: ${node.error || "it was removed"}`);
@@ -583,7 +709,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
       let accepted = false;
       return {
         name,
-        command: dockerRun({ image, info, port, token, keep: keepIt, remote: remote ?? (keepIt || !!advertise), advertise }),
+        command: dockerRun({ image, info, port, token, keep: keepIt, publish: publish ?? (keepIt || !!advertise), advertise }),
         ready,
         async accept(answer) {
           if (keepIt) throw new Error("accept: a node of join({ keep: true }) answers through the relay");
@@ -602,6 +728,7 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
         return;
       }
       const gone = nodes.filter((n) => n.info.name === name);
+      if (gone[0]?.guest) { gone[0].guest(); return; }
       if (!gone.length) throw new Error(`unjoin: ${name} is not a node of join`);
       if (cluster) {
         await cluster.rpc("nodeLeft", name);
@@ -618,12 +745,15 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
 
   const builtins = {
     async join(args, { term, ask, active }) {
-      let keepIt = false, kubectl = false, inTab = false, cpus, via = relay;
+      let keepIt = false, kubectl = false, inTab = false, aGuest = false, docker = false, verbose = false, cpus, via = relay;
       for (let i = 0; i < args.length; i++) {
         if (args[i] === "--help" || args[i] === "-h") { help(term); return; }
         if (args[i] === "--keep") keepIt = true;
         else if (args[i] === "--kubectl") kubectl = true;
         else if (args[i] === "--here") inTab = true;
+        else if (args[i] === "--remote") aGuest = true;
+        else if (args[i] === "--docker") docker = true;
+        else if (args[i] === "--verbose") inTab = verbose = true;
         else if (args[i] === "--cpus" && args[i + 1]) { inTab = true; cpus = Number(args[++i]); }
         else if (args[i].startsWith("--cpus=")) { inTab = true; cpus = Number(args[i].slice(7)); }
         else if (args[i] === "--relay" && args[i + 1]) { keepIt = true; via = args[++i]; }
@@ -633,8 +763,18 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
           return;
         }
       }
+      if ([inTab, aGuest, kubectl, docker].filter(Boolean).length > 1) {
+        term.writeln("join: --docker, --remote, --here and --kubectl do not go together");
+        return 1;
+      }
       if (inTab) {
-        try { return await joinHere(cpus, { term, active }); } catch (e) {
+        try { return await joinHere({ cpus, verbose }, { term, active }); } catch (e) {
+          term.writeln(`join: ${e.message}`);
+          return 1;
+        }
+      }
+      if (aGuest) {
+        try { return await joinGuest(via, { term, active }); } catch (e) {
           term.writeln(`join: ${e.message}`);
           return 1;
         }
@@ -686,12 +826,12 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
 
     async unjoin(args, { term }) {
       if (args[0] === "--help" || args[0] === "-h") {
-        term.writeln(`usage: unjoin <name>   remove a node of join --keep, or the access of join --kubectl`);
+        term.writeln(`usage: unjoin <name>   remove a node of join --keep, --here or --remote, or the access of join --kubectl`);
         return;
       }
       const name = args[0];
       if (!name) { term.writeln(`usage: unjoin <node>`); return; }
-      if (nodes.some((n) => n.here && n.info.name === name)) {
+      if (nodes.some((n) => (n.here || n.guest) && n.info.name === name)) {
         await api.unjoin(name);
         term.writeln(`${name} is gone.`);
         return;

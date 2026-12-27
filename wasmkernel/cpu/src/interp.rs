@@ -965,13 +965,14 @@ static mut ST_X: u64 = 0;
 
 /// Which pages are hot is a matter of samples: after every TICK instructions `run` looks where
 /// the interpreter is, and that page gets them all. The loop of `hot` counts nothing.
-static mut TICK: i32 = 1024;
+pub static mut TICK: i32 = 1024;
 /// instructions until the next look
 static mut PHASE: i32 = 1024;
 
-/// The price of a module changed.
+/// The price of a module changed: 32 samples before the smallest one, 1024 instructions at most
+/// (both hosts).
 pub unsafe fn set_tick() {
-    TICK = (jit::price(0) / 64).clamp(1, 1024) as i32;
+    TICK = (jit::price(0) / 32).clamp(1, 1024) as i32;
     PHASE = TICK;
 }
 
@@ -2237,6 +2238,10 @@ unsafe fn compile_hot(slot: usize, pc: u64) {
         if crate::ahead::late(slot) {
             jit::compile(slot, pc & !0xfff);
         }
+        return;
+    }
+    #[cfg(not(feature = "smp"))]
+    if !jit::FORCE && crate::ahead::early(slot) {
         return;
     }
     if !jit::FORCE && !worth(slot) {

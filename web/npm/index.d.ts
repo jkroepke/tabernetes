@@ -119,12 +119,42 @@ export interface ClusterOptions {
   node?: boolean | Omit<LocalJoinOptions, "here">;
   /** The STUN server of `join`; an empty string for none. */
   stun?: string;
-  /** The ntfy server that `join --keep` signals through. Default: https://ntfy.sh */
+  /** The ntfy server that `join --keep` and `join --remote` signal through. Default: https://ntfy.sh */
   relay?: string;
+  /** The page that another browser opens (`join --remote`). Default: this one, without its query. */
+  joinPage?: string | URL;
   /** The size of the binary in bytes, for the progress bar. The package knows its own. */
   size?: number;
+  /**
+   * Take the commands of a link to the page, `#run=kubectl+get+nodes`, as the command
+   * `share` makes them: the terminal puts them on the prompt, and nothing runs before the
+   * visitor presses Enter. They leave the address of the page. Default: false.
+   */
+  links?: boolean;
+  /** Gets `Cluster.nodes` each time that one of them has changed. */
+  onNodes?: (nodes: readonly JoinedNode[]) => void;
+  /**
+   * Gets the progress of the binary of the control plane (~15 MB) while it downloads or comes from the
+   * cache of the browser, often: for a bar. It is not called when another tab has booted the cluster.
+   */
+  onProgress?: (progress: Progress & { readonly cached: boolean }) => void;
+  /** Gets `Cluster.busy` each time that it has changed: for a button that calls `type`. */
+  onBusy?: (busy: boolean) => void;
+  /**
+   * The cluster was stopped, here or in another tab: `shutdown` keeps it for the next start,
+   * `poweroff` and `reboot` deleted it. After `reboot` in another tab, that one boots a new cluster.
+   * `Cluster.start` or Enter in the terminal starts it again in this tab.
+   */
+  onStop?: (how: "shutdown" | "poweroff" | "reboot") => void;
   /** More commands of the terminal, by name. */
   builtins?: Record<string, Builtin>;
+}
+
+/** How much of a download is there, in bytes. */
+export interface Progress {
+  readonly loaded: number;
+  /** 0 when it is not known. */
+  readonly total: number;
 }
 
 export interface ExecOptions {
@@ -185,7 +215,10 @@ export interface Terminal {
   clear(): void;
 }
 
+/** A node with Docker, like `join --docker`. */
 export interface JoinOptions {
+  /** The default, for code that wants to say it. */
+  docker?: true;
   /**
    * Pair the node, like `join --keep`: it stays in the cluster after a
    * reload, and it answers through the relay, so there is nothing to paste
@@ -200,7 +233,7 @@ export interface JoinOptions {
    * the UDP port on all interfaces instead of 127.0.0.1. Default: true with
    * `keep` or `advertise`, else false.
    */
-  remote?: boolean;
+  publish?: boolean;
   /** The IP address of the Docker machine in your network, for one that STUN does not find. */
   advertise?: string;
 }
@@ -213,6 +246,10 @@ export interface LocalJoinOptions {
    * one takes about 70 MB of memory. Default: 4.
    */
   cpus?: number;
+  /** Whether `log` also gets all that the kubelet and containerd log, not only their errors. */
+  verbose?: boolean;
+  /** Gets the progress of the node image while it downloads. It is not called when the browser has the image. */
+  onProgress?: (progress: Progress) => void;
   /** Gets the output of the node while it starts and runs. */
   log?: (text: string) => void;
 }
@@ -225,6 +262,76 @@ export interface LocalNode {
   readonly ready: Promise<void>;
 }
 
+/** Another browser as a node, on a phone or a computer, like `join --remote`. */
+export interface RemoteJoinOptions {
+  remote: true;
+  /** The page that the other browser opens, which calls `createNode`. Default: `joinPage` of the cluster. */
+  page?: string | URL;
+  /** The ntfy server to signal through. Default: `relay` of the cluster. */
+  relay?: string;
+  /** Gets what happens to the other browser. */
+  onChange?: (change: RemoteChange) => void;
+}
+
+export interface RemoteChange {
+  /**
+   * `gone`: the browser left or its connection failed; it may come back by itself.
+   * `removed`: `close` or `unjoin` ended it, and it does not come back.
+   * `refused`: it could not join, `error` says why.
+   */
+  readonly state: "connecting" | "joined" | "gone" | "removed" | "refused";
+  /** The name of the node, once it has one. */
+  readonly name?: string;
+  readonly error?: string;
+}
+
+/** The link for one browser. The node ends with this tab, `close` or `unjoin`. */
+export interface RemoteInvitation {
+  /** The link to open there. It holds a secret: show it only to the user. */
+  readonly url: string;
+  /** The QR code of it, the text of an `<svg>` element with a white background. */
+  readonly svg: string;
+  /** Resolves to the name of the node once it is Ready. Rejects when the browser was refused. */
+  readonly ready: Promise<string>;
+  /** Drops the link, and the browser if it joined. */
+  close(): void;
+}
+
+/** A node that joined, or is about to: with `join` here, in the terminal, or in another tab. */
+export interface JoinedNode {
+  readonly name: string;
+  /** Whether it runs in this tab (`join --here`). */
+  readonly here: boolean;
+  /** Whether it is another browser that joined through this tab (`join --remote`). */
+  readonly remote: boolean;
+  /** Whether it is paired (`join --keep`): it comes back after a reload. */
+  readonly keep: boolean;
+  /**
+   * The connection of this tab to it. `waiting`: for the answer of the node. `connected`
+   * is not Ready yet: `ready` of `join` tells that, or `api.fetch`.
+   */
+  readonly state: "waiting" | "connecting" | "connected" | "disconnected" | "failed" | "closed";
+  /**
+   * Why the node in this tab ended, or why the last try to reach a paired node failed (this
+   * tab goes on trying): the relay does not take the message, or the node does not answer. Else empty.
+   */
+  readonly error: string;
+}
+
+export interface ShellOptions {
+  /** The program and its arguments. Default: bash as a login shell. */
+  command?: string[];
+}
+
+/** A shell on a node in this tab, with a terminal of its own. */
+export interface NodeShell {
+  readonly terminal: Terminal;
+  /** Resolves with the exit code of the shell; rejects when the node ends before. The terminal stays until `close`. */
+  readonly exited: Promise<number>;
+  /** Ends the shell and takes its terminal out of the element. */
+  close(): void;
+}
+
 /** A Docker node that `join` prepared. */
 export interface JoiningNode {
   /** The name of the node in the cluster. */
@@ -234,8 +341,7 @@ export interface JoiningNode {
   /**
    * Resolves once the node is Ready in the cluster. Rejects when its
    * connection fails, or when it is removed (`unjoin`, `reset`) before. It has no
-   * timeout: the user may never run the command. It asks kubectl, so it
-   * waits for a command line that runs in the terminal.
+   * timeout: the user may never run the command.
    */
   readonly ready: Promise<void>;
   /**
@@ -244,6 +350,52 @@ export interface JoiningNode {
    * `keep`.
    */
   accept(answer: string): Promise<void>;
+}
+
+/** What a machine in the tab uses. `cpu` and the bytes only grow until the machine ends. */
+export interface MachineUsage {
+  /** The name of the pod, or of the node. */
+  readonly name: string;
+  /** Seconds of CPU time since it started, of all its CPUs. */
+  readonly cpu: number;
+  /** Bytes of memory in use, with the kernel. */
+  readonly memory: number;
+  /** Bytes that its network card received. */
+  readonly received: number;
+  /** Bytes that its network card sent. */
+  readonly sent: number;
+}
+
+export interface Usage {
+  /**
+   * The control plane, which all tabs share: seconds of CPU time since it started, and
+   * the bytes of its WebAssembly memory.
+   */
+  readonly controlPlane: {
+    readonly cpu: number;
+    readonly memory: number;
+    /** Bytes from the nodes (`join`) and of downloads (`helm`, `curl`, `kubectl apply -f <URL>`). */
+    readonly received: number;
+    /** Bytes to them. */
+    readonly sent: number;
+  };
+  /** The running pods of this tab. */
+  readonly pods: readonly MachineUsage[];
+  /** The nodes in this tab (`join({ here: true })`). */
+  readonly nodes: readonly MachineUsage[];
+  /**
+   * What the browser stores on the disk for the origin of the page, also what is not of the
+   * cluster, in bytes; null if it does not tell. Chromium tells the parts too: `images` with the
+   * volumes, the `program`, and the saved `cluster` with the files in ~. What a pod or a node writes outside
+   * of a volume is in its memory.
+   */
+  readonly storage: {
+    readonly used: number;
+    readonly available: number;
+    readonly images?: number;
+    readonly program?: number;
+    readonly cluster?: number;
+  } | null;
 }
 
 export interface Cluster {
@@ -302,13 +454,33 @@ export interface Cluster {
    * option. Rejects when it cannot start. After `reset` it is the new one.
    */
   readonly node: Promise<LocalNode> | undefined;
+  /** The nodes of `join` that this tab knows, also paired ones of an earlier visit. */
+  readonly nodes: readonly JoinedNode[];
   /**
    * Starts a real node in this tab, like `join --here`: see the option `node`.
    * Rejects when the browser or the page cannot run one.
    */
   join(options: LocalJoinOptions): Promise<LocalNode>;
+  /** A link, with its QR code, that makes another browser a node, like `join --remote`. */
+  join(options: RemoteJoinOptions): Promise<RemoteInvitation>;
   /** Prepares a Docker node, like the command `join`. */
   join(options?: JoinOptions): Promise<JoiningNode>;
+  /**
+   * Opens a shell on a node in this tab (`join({ here: true })`) in a terminal of its own, which
+   * fills the element: root on the node, beside its kubelet and containerd. The node has to run
+   * (its state in `nodes` is `connected`), but it need not be Ready.
+   */
+  shell(node: string, element: HTMLElement, options?: ShellOptions): Promise<NodeShell>;
+  /**
+   * What the cluster uses in this tab, for a meter: the difference of two calls is
+   * the load between them. A machine that does not answer is left out.
+   */
+  usage(): Promise<Usage>;
+  /**
+   * The last lines of the control plane logs (kube-apiserver, controllers, scheduler and the
+   * kubelets of the tabs), like the command `logs`. It works during the boot and after a crash.
+   */
+  logs(lines?: number): Promise<string>;
   /** Removes a node of `join`, also a kept one of an earlier visit. */
   unjoin(name: string): Promise<void>;
   /**
@@ -318,7 +490,22 @@ export interface Cluster {
    * SharedWorker (rejects without one).
    */
   reset(): Promise<void>;
-  /** Types a command line into the terminal and runs it, as if the user did. */
+  /**
+   * Stops the control plane, the pods and the nodes in the tabs, for every tab of the page, and gives
+   * their memory back. The browser keeps the cluster, the files in `~` and the images for
+   * `start` or the next visit, as when the last tab closes: a pod without a controller
+   * is gone, and a node of `join` too, except for a kept one. With `purge` it deletes all
+   * of that, like the command `poweroff`. Without a SharedWorker it reloads the page.
+   */
+  shutdown(options?: { purge?: boolean }): Promise<void>;
+  /** Starts the cluster again after `shutdown`. Resolves at the prompt, at once if it runs. */
+  start(): Promise<void>;
+  /** Whether the terminal has no prompt: it boots, or a command line runs in it. */
+  readonly busy: boolean;
+  /**
+   * Types a command line into the terminal and runs it, as if the user did. It replaces
+   * what is on the prompt. While a command line runs (`busy`), that one gets the keys.
+   */
   type(command: string): Promise<void>;
 }
 
@@ -327,3 +514,23 @@ export interface Cluster {
  * and puts its terminal into element. A page runs one cluster.
  */
 export declare function createCluster(element: HTMLElement, options?: ClusterOptions): Cluster;
+
+/**
+ * Whether this page was opened with the link of `join({ remote: true })`. The page
+ * calls `createNode` then instead of `createCluster`.
+ */
+export declare function invited(): boolean;
+
+/**
+ * Shows in `element` that this browser can be a node of a cluster in another
+ * browser, asks, and runs the pods. It takes the options of `createCluster` and uses
+ * `assets`, `files` and `stun`. Throws when the page is not `invited()`.
+ */
+export declare function createNode(element: HTMLElement, options?: ClusterOptions): void;
+
+/**
+ * Tells before `createCluster` whether it will boot a cluster (`null`) or join the
+ * one that runs already: `tabs` is the number of tabs that are in it, 0 in the moment
+ * after the last one closed. It starts nothing. Pass the same options.
+ */
+export declare function runningCluster(options?: ClusterOptions): Promise<{ readonly tabs: number } | null>;

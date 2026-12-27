@@ -6,8 +6,9 @@ runs as a container on the tab node, in a virtual machine of its own
 Linux, compiled to WebAssembly, and runs at full speed. Only the programs of
 the image are emulated, by an AArch64 CPU with a JIT compiler that makes
 WebAssembly from the hot code. A worker of the tab compiles it for all pods, and
-the programs go on meanwhile. Images run unmodified, in their `linux/arm64`
-variant.
+the programs go on meanwhile. It keeps the compiled code, so a later pod that
+runs the same program starts sooner. Images run unmodified, in their
+`linux/arm64` variant.
 
 Each pod gets a worker (`web/src/vm.js`, `web/src/vmworker.js`) and a VM
 (`wasmkernel/api/machine.mjs`). The kernel, the CPU, the devices and the
@@ -49,7 +50,7 @@ flowchart TB
 The worker pulls the `linux/arm64` variant of the image and verifies the blobs.
 Docker Hub and the other large registries send no CORS headers, so the page
 pulls through a pull-through mirror that does, one per registry
-(`data-registry`, see [Embedding](Embedding) and
+(the option `registry`, see [Embedding](Embedding) and
 [Registry mirrors](Registry%20Mirrors)). An image of a
 registry without a mirror comes from there directly, which works only if it
 sends CORS headers and needs no login.
@@ -112,10 +113,11 @@ need for [a node in the tab](Joining%20Nodes#a-node-in-the-tab): Chrome or Edge,
 and a page that allows it. Otherwise the pod has one.
 
 The VM has as much RAM as the memory limit of the pod says: 1 GiB without a
-limit, at most 3.5 GiB. The kernel takes RAM from the browser only when a program
+limit (512 MiB on a phone or tablet), at most 3.5 GiB. The kernel takes RAM from the browser only when a program
 needs it: an nginx pod costs the tab about 40 MiB. What the browser gave stays
 with the pod until the pod ends, so above 256 MiB the kernel drops cached files
-before it takes more.
+before it takes more. The compiled code that the tab keeps for later pods takes
+up to about 100 MiB on top, and goes when no pod needed any for 5 minutes.
 
 A container that needs more than the limit ends with the reason `OOMKilled`, as
 on a node. Unlike there, the containers of a pod share one limit, the sum of
@@ -138,7 +140,7 @@ kubectl patch pod web --subresource resize -p \
 
 CPU changes at once, for the scheduler: a tab does not throttle a container, and
 the VM keeps the cores that it started with. Another memory limit applies while
-the pod runs, up to 1 GiB, or to the limit with which the pod started if that was
+the pod runs, up to 1 GiB (512 MiB on a phone or tablet), or to the limit with which the pod started if that was
 more. Beyond that the pod needs a new VM. It gets one when its containers restart:
 at once with the `resizePolicy` `RestartContainer`, else the resize is `Deferred`
 until they end on their own. For a pod with an `emptyDir` volume it is
@@ -155,12 +157,13 @@ the tab then checks by itself whether it has room for the pod, whether its
 (`k8s/tabernetes/admission.go`), and rejects it with `OutOfcpu`, `NodePorts` or
 `NodeAffinity` otherwise.
 
-The kernel is an upstream stable Linux (7.4) with an architecture of its own,
-`arch/wasm`. It has no PCI bus, no interrupt controller and no virtio: it calls
-functions of the page for the console, the network and the files. Its options
-are what a container needs and little else.
+The kernel is an upstream Linux of a longterm series (7.3, with fixes until
+October 2028) with an architecture of its own, `arch/wasm`. It has no PCI bus,
+no interrupt controller and no virtio: it calls functions of the page for the
+console, the network and the files. Its options are what a container needs and
+little else.
 [`jkroepke/linux`](https://github.com/jkroepke/linux) builds and releases it:
-its branch `tabernetes/7.4-wasm` holds the changes and the configuration, and
+its branch `tabernetes/7.3-wasm` holds the changes and the configuration, and
 `wasmkernel/Dockerfile` pins one release by its checksum.
 
 A system call can wait for the page in the middle of the kernel. That needs
@@ -170,7 +173,9 @@ an older browser the cluster works, but a pod does not start
 browser it needs, and so does the terminal at the start.
 
 `kubectl get node -o wide` shows the kernel and the runtime of a tab node
-(`7.4.0-jkroepke`, `wasmkernel://7.4.0-jkroepke`).
+(`7.3.11-jkroepke`, `wasmkernel://7.3.11-jkroepke`). `lscpu` in a pod shows the
+emulated CPU: the vendor `jkroepke`, the model name `tabernetes` and, as the
+model, the version of Tabernetes.
 
 ## Start of a pod
 

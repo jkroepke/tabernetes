@@ -1,7 +1,7 @@
 // The parts of host/ without a kernel: what they do when something is short or late.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { aheadHost } from "../host/ahead.mjs";
+import { aheadHost, library } from "../host/ahead.mjs";
 import { net } from "../host/net.mjs";
 import { tabfs } from "../host/tabfs.mjs";
 
@@ -85,8 +85,8 @@ test("a module of the thread that compiles: the machine takes a turn for it only
   t.mock.method(performance, "now", () => now);
   const memory = new WebAssembly.Memory({ initial: 1 }), u8 = new Uint8Array(memory.buffer), jit = {}, sent = [];
   const port = { postMessage: (m) => sent.push(m) };
-  const { ahead, ready } = aheadHost(memory, "the CPU", port, jit);
-  const answer = (ms, made) => port.onmessage({ data: { made: Uint8Array.of(made), module: `module ${made}`, ms } });
+  const { ahead, ready, known } = aheadHost(memory, "the CPU", port, jit);
+  const answer = (ms, made, ...known) => port.onmessage({ data: { made: Uint8Array.of(made), module: `module ${made}`, ms, known } });
   u8.set([1, 2, 3], 16);
   ahead(16, 3);
   u8.set([4], 16);
@@ -107,7 +107,67 @@ test("a module of the thread that compiles: the machine takes a turn for it only
   let turns = 0;
   for (; now < 100; now += 0.1) turns += ready(64) === 2;
   assert.equal(turns, 30); // the CPU has compiled the page itself by then
-  answer(50, 8);
+  assert.equal(known(0), 0);
+  answer(50, 8, 0xfffffff0);
   assert.equal(ready(64), 1);
   assert.equal(jit.module, "module 8");
+
+  // a module that is there takes only the way
+  assert.deepEqual([known(0), known(0xfffffff0 | 0), known(5)], [1, 1, 0]);
+  new Uint32Array(memory.buffer)[2] = 1;
+  ahead(0, 16);
+  now += 0.2;
+  assert.equal(ready(64), 2);
+});
+
+test("the thread that compiles keeps the modules for all machines", () => {
+  // a call: [the instruction, the place of the function, its only word]
+  const page = (id, hash, code, ran, { ask = 0, calls = [] } = {}) => {
+    const words = new Uint32Array(4 + 1024 + 32 + 32 + 1024 + 1 + 11 * calls.length);
+    words.set([id, 5, ask, hash, code]);
+    words[1028] = ran;
+    words[2116] = calls.length;
+    calls.forEach(([from, at, word], i) => words.set([from, at, 1, word], 2117 + 11 * i));
+    return new Uint8Array(words.buffer);
+  };
+  const compiled = [];
+  const compile = (sent) => {
+    const words = new Uint32Array(sent.buffer, sent.byteOffset), made = new Uint32Array(40);
+    made.set([words[0], words[1], 0, 1000]);
+    compiled.push([words[1028], words[2116]]);
+    return { made: new Uint8Array(made.buffer), module: `${words[4]}: ${words[1028]}`, ms: 1 };
+  };
+  const say = ({ made, module }) => { const words = new Uint32Array(made.buffer); return [words[0], ["its own", "for all", "none"][words[39]], module]; };
+  const { machine } = library(compile), a = machine(), b = machine();
+
+  assert.deepEqual(say(a.get(page(1, 77, 9, 1, { calls: [[3, 10, 100]] }))), [1, "its own", "9: 1"]);
+  assert.deepEqual([[...b.news()], [...b.news()], [...machine().news()]], [[77], [], [77]]);
+  assert.deepEqual(say(b.get(page(8, 77, 9, 0, { ask: 1 }))), [8, "for all", "9: 1"]);
+  // the same number, but other code
+  assert.deepEqual(say(b.get(page(9, 77, 8, 0, { ask: 1 }))), [9, "none", undefined]);
+  // more of the page ran there: the next module has the code and the calls of both
+  assert.deepEqual(say(b.get(page(10, 77, 9, 2, { calls: [[3, 10, 100], [4, 11, 101], [5, 10, 100]] }))), [10, "for all", "9: 3"]);
+  assert.deepEqual(say(a.get(page(2, 77, 9, 3))), [2, "for all", "9: 3"]);
+  assert.deepEqual(compiled, [[1, 1], [3, 3]]);
+  // a call has one function, and so has a place
+  a.get(page(3, 78, 7, 1, { calls: [[3, 10, 100], [4, 11, 101], [5, 12, 102]] }));
+  b.get(page(11, 78, 7, 2, { calls: [[3, 13, 103], [6, 11, 104]] }));
+  assert.deepEqual(compiled.slice(2), [[1, 3], [3, 3]]);
+  // a module for one machine alone
+  assert.deepEqual(say(a.get(page(4, 77, 9, 1, { ask: 2 }))), [4, "its own", "9: 1"]);
+
+  // room for 4 pages: what the oldest machine used last makes room, but nothing that the machine used itself
+  const { machine: small, forget } = library(compile, 4 * 5660), old = small(), young = small();
+  for (let i = 1; i < 6; i++) old.get(page(i, i, i, 1));
+  assert.deepEqual([[...old.news()], [...small().news()]], [[1, 2, 3, 4], [1, 2, 3, 4]]);
+  young.get(page(6, 4, 4, 1));
+  young.get(page(7, 6, 6, 1));
+  assert.deepEqual([[...old.news()], [...small().news()]], [[6], [1, 2, 4, 6]]);
+  assert.equal(say(old.get(page(8, 3, 3, 0, { ask: 1 })))[1], "none");
+
+  // all of them go, and the room is free again
+  forget();
+  assert.deepEqual([...small().news()], []);
+  for (let i = 1; i < 5; i++) assert.deepEqual(say(old.get(page(i, i, i, 1))), [i, "its own", `${i}: 1`]);
+  assert.deepEqual([...small().news()], [1, 2, 3, 4]);
 });

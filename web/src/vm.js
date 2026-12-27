@@ -4,6 +4,7 @@
 // worker, and with it the VM.
 
 import { atomics } from "./isolated.js";
+import { machine } from "./usage.js";
 
 // The kernel waits for the host in the middle of a system call: that needs
 // JavaScript Promise Integration. Without it the cluster runs, but no pods
@@ -216,7 +217,8 @@ async function frameWorker(url, kernelURL, isolated, failed) {
 // node: the VM of a node (vmnode.js), always with that kernel: neither the
 // prepared worker of the first pod nor a spare one is for it.
 // isolated: what isolatedWorkers returned (isolated.js).
-export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, spawn, node, isolated }) {
+// noSpare: no VM ahead of the next pod, for a phone or tablet with little memory (guest.js).
+export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, spawn, node, isolated, noSpare }) {
   const abs = (u) => new URL(u, location.href).href;
   const url = abs(workerURL), severalKernel = abs(severalURL);
   const files = { kernelURL: node ? severalKernel : abs(kernelURL), cpuURL: node ? undefined : abs(cpuURL), initURL: abs(initURL) };
@@ -239,11 +241,17 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
   // Not while the pod that just started needs the CPU most.
   let timer = 0;
   const warmSoon = () => {
-    if (spare || timer || node) return;
+    if (spare || timer || node || noSpare) return;
     timer = setTimeout(() => { timer = 0; if (!spare) warmUp(); }, 2000);
   };
+  const stopping = new Set(); // promises of machines that write back their volumes
+  const running = new Map(); // the handles of the VMs whose first container runs -> their name
   return {
     version, // of the kernel, for the node
+    /** what each of the machines uses (usage.js) */
+    usage: async () => (await Promise.all([...running].map(([handle, name]) => machine(handle, name)))).filter(Boolean),
+    /** resolves once the machines that were told to stop have written back their volumes */
+    stopped: () => Promise.all(stopping),
     unsupported, // why this browser runs no containers, or ""
     registry,
 
@@ -251,7 +259,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
     // image, pullPolicy, command, args, env as "NAME=value", workingDir, ...),
     // start (the indexes that start at once), several (the pod has more than
     // one container), early (image, pullPolicy: containers that add brings
-    // later), hostname, ip, gateway, memory (bytes, 0 for automatic), cpus (how many it may use). on: pulling(), pulled(info), started(info),
+    // later), hostname, ip, gateway, memory (bytes, 0 for automatic), reserve (bytes that setMemory can reach), cpus (how many it may use). on: pulling(), progress({loaded, total}: bytes of the image, only of a node), pulled(info), started(info),
     // console(text), exit(code, message: why the entrypoint did not start,
     // log, oom: it was killed for lack of memory), memory(bytes, message: why
     // the VM did not get the limit),
@@ -272,8 +280,9 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         switch (m.type) {
           // i: the container, by its index in opts.containers (or in add)
           case "pulling": on.pulling(m.i); break;
+          case "progress": on.progress?.({ loaded: m.loaded, total: m.total }); break;
           case "pulled": on.pulled(m.i, m); break;
-          case "started": on.started(m.i, m); warmSoon(); break;
+          case "started": if (!ended) running.set(handle, opts.hostname); on.started(m.i, m); warmSoon(); break;
           case "console": on.console(m.data); break;
           case "log": on.log(m.i, m.data); break;
           case "exit": on.exit(m.i, m.code, m.message || "", m.log || "", !!m.oom); break;
@@ -406,6 +415,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         stop() {
           const end = () => {
             ended = true;
+            running.delete(handle);
             for (const peer of links.keys()) peer.unlink(handle);
             links.clear();
             worker.terminate();
@@ -413,12 +423,15 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
             conns.clear();
           };
           if (!pv) { end(); return Promise.resolve(); }
-          return new Promise((resolve) => {
+          const stopped = new Promise((resolve) => {
             const done = () => { flushed = null; clearTimeout(t); end(); resolve(); };
             const t = setTimeout(done, 9000); // the sync (3 s) and the writes
             flushed = done;
             send({ type: "flush" });
           });
+          stopping.add(stopped);
+          void stopped.then(() => stopping.delete(stopped));
+          return stopped;
         },
       };
       return handle;

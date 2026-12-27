@@ -39,8 +39,11 @@ The files below `/root` of the terminal (not `~/.kube`) go to IndexedDB, too,
 one record per file, a moment after each change. Another tab sees a new file
 in `~` after its next reload.
 
-## `forget`, `poweroff` and `reboot`
+## `shutdown --keep`, `forget`, `poweroff` and `reboot`
 
+- `shutdown --keep` stops the control plane, the pods and the nodes in the tabs, for every tab, and
+  gives their memory back. Everything is kept: Enter or the next visit starts the cluster again,
+  as after the last tab was closed.
 - `forget` deletes the cluster, the files, the images and the models of
   `llm`. The layers of a pod that still runs stay until the pod is gone; the
   next visit deletes them.

@@ -52,7 +52,7 @@ node with Docker.
 
 ## Real nodes
 
-- [Joining nodes](Joining%20Nodes): `join`, `join --keep`, `join --kubectl`,
+- [Joining nodes](Joining%20Nodes): `join --docker`, `join --keep`, `join --remote`, `join --kubectl`,
   LAN, cloud and NAT.
 - [Node container](Node%20Container): why the node needs no `--privileged`.
 

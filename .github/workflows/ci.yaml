@@ -219,7 +219,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
 
-      - name: Join the node and run pods on it
+      - name: The calls for a page, then join the node and run pods on it
         env:
           PLAYWRIGHT_VERSION: 1.63.0
         run: | # zizmor: ignore[adhoc-packages] only for this test, nothing of it ships
@@ -232,6 +232,7 @@ jobs:
           sudo modprobe br_netfilter
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           node wasmkernel/test/browser/page.mjs &
+          node wasmkernel/test/browser/embed.cjs
           node wasmkernel/test/browser/docker.cjs tabernetes-node:test
 
   eslint:

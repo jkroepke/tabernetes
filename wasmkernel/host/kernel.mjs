@@ -119,6 +119,7 @@ export async function boot(o) {
         },
         ahead: ahead?.ahead ?? (() => {}),
         ready: ahead?.ready ?? (() => 0),
+        known: ahead?.known ?? (() => 0),
         turn: new WebAssembly.Suspending(() => { if (later.length) runLater(); return nextTurn(); }),
         nap: naps(new Int32Array(memory.buffer)),
         log: (ptr, len) => o.write(u8.slice(ptr, ptr + len), 2),

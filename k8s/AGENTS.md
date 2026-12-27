@@ -70,7 +70,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   container of the victim as a whole (the kubelet sets `memory.oom.group`), and
   init tells it from another SIGKILL by `oom_kill` in `/proc/vmstat`.
 - **Resize of a running pod** (`resize.go`, 2026-12-26): a Wasm memory reserves
-  its size at the start (1 GiB, or the limit if that is more), so a limit above
+  its size at the start (1 GiB, on a phone 512 MiB, or the limit if that is more), so a limit above
   that is a new VM (`driveAgain`),
   and only once every container that runs restarts for it: a container without
   `resizePolicy: RestartContainer` must not end. `tp.spec` is what the kubelet
@@ -780,7 +780,9 @@ request. Paths start at the root of the repository, or are names of files in `k8
   goroutine cannot wait"). After a hibernation, a goroutine may return into
   the middle of a function that is not loaded: its results are on the stack
   without a map for the garbage collector, so such a stack is scanned
-  conservatively. A command that many visitors type belongs into `FIRST` of
+  conservatively. A function that JavaScript calls (`js.FuncOf`) and that waits for a part returns
+  `undefined`: the first `help` of a visit failed (2026-12-27). What may call cold code
+  returns a `promise`. A command that many visitors type belongs into `FIRST` of
   `train.mjs`: the console says which function loads a part
   (`tabernetes: function N loads part P`, debug level; `functionNames` of
   `wasmbin.mjs` has its name, from the binary before `split.mjs`).

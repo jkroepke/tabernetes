@@ -2,6 +2,7 @@
 // connectCluster returns null where the browser has no SharedWorker or no Web
 // Locks: the tab then runs the control plane itself.
 import { tabSession } from "./bridge.js";
+import { tabLock } from "./running.js";
 
 // After poweroff or reboot the next control plane runs in a shared worker
 // of a new name (cluster.js sends it). Firefox may hand a new connection to
@@ -21,7 +22,7 @@ const workerName = () => {
 export async function connectCluster(url, tries = 0) {
   if (typeof SharedWorker !== "function" || !navigator.locks?.request) return null;
   const id = crypto.randomUUID();
-  const lock = `tabernetes-tab-${id}`;
+  const lock = tabLock(id);
   // Held until the tab closes, or until it leaves this control plane
   // (close). The worker waits for it to learn that.
   let release;
@@ -58,7 +59,7 @@ export async function connectCluster(url, tries = 0) {
       case "status": case "failed": case "exited": case "mesh": case "shutdown":
         // poweroff or reboot: the pods end first, so that their layers
         // can be deleted (cluster.js)
-        if (data.type === "shutdown") session?.stop();
+        if (data.type === "shutdown" && !data.keep) session?.stop();
         if (data.type === "failed" || data.type === "exited") {
           // The worker closes in a moment: nothing answers a call anymore,
           // and the pods of this tab have no kubelet left.
@@ -93,7 +94,7 @@ export async function connectCluster(url, tries = 0) {
   const h = await greeted;
   // A control plane that failed, exited or goes down (poweroff): its worker
   // closes in a moment (cluster.js), and the next one boots a new cluster.
-  if (["failed", "exited", "stopping"].includes(h.state) && tries < 3) {
+  if (["failed", "exited", "stopping"].includes(h.state) && tries < (h.state === "stopping" ? 12 : 3)) {
     port.close();
     release();
     await new Promise((r) => setTimeout(r, 1500));
@@ -147,6 +148,12 @@ export async function connectCluster(url, tries = 0) {
       session = tabSession(ch.port1, host);
       const info = await this.rpc("joinTab", cfg);
       return { session, ...info };
+    },
+    // openGuest opens the session of a browser that joined through this tab, on port
+    // (guest.js). It resolves to the name of its node.
+    openGuest(guestPort, cfg) {
+      port.postMessage({ type: "guest", port: guestPort }, [guestPort]);
+      return this.rpc("joinGuest", cfg);
     },
     // close leaves a control plane that is gone (poweroff, reboot), before
     // the tab connects to the next one.

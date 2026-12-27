@@ -32,9 +32,9 @@ that name.
   downloads `tabernetes.tar.gz`, verifies its attestation, unpacks it into
   `assets/tabernetes/` and serves `proxy-sw.js` as `/tabernetes-proxy/sw.js`.
   The shortcode `layouts/_shortcodes/tabernetes.html` and the page
-  `content/tabernetes/index.md` stay in the blog. A change of the `data-*`
-  contract of `web/src/index.js` therefore needs a change of the shortcode in
-  the blog after the release.
+  `content/tabernetes/index.md` stay in the blog. The
+  blog moves from the `data-*` attributes to `createCluster` of `tabernetes.js`
+  (Joe, 2026-12-27). Until that is live, `web/src/index.js` has to know both.
 - Releases: semantic-release (`.releaserc.json`, commit analyzer only) runs on
   every push to `main` and creates the tag with `GITHUB_TOKEN`, then dispatches
   CI on the tag (a tag pushed with `GITHUB_TOKEN` triggers no workflow, a
@@ -173,9 +173,12 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   browser (V8 shares compiled code inside a process), and compile a module
   once per tab and post it to the workers.
 - **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
-  branch `tabernetes/<series>-wasm` (`tabernetes/7.4-wasm`), releases
-  `v7.4.0-tabernetes-wasm.8` with `kernel.tar.gz` (`vmlinux.wasm` and its
-  license), which `wasmkernel/Dockerfile` pins by checksum.
+  branch `tabernetes/<series>-wasm` (`tabernetes/7.3-wasm`), releases
+  `v7.3.11-tabernetes-wasm.1` with `kernel.tar.gz` (`vmlinux.wasm` and its
+  license), which `wasmkernel/Dockerfile` pins by checksum. It was 7.4 until
+  2026-12-27. 7.3 is a longterm series with fixes until October 2028 (Joe), and
+  a normal one gets them for about three months. So `renovate.json` takes no
+  other series.
   Why: the tag of a release is the complete source of its binary (GPL-2.0;
   never delete one, also not those of the x86 kernel), and the changes are
   commits. The fork has no scheduled job on purpose (Joe): the maintenance
@@ -199,8 +202,8 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   with `exec`, `kubectl`, `get`, `apply`, `join`, `unjoin`, `reset` and `type`, hand-written types, the assets
   copied by the page (`tabernetes-assets`). It has the version of the
   release, and its API is marked experimental (Joe). No default
-  registry mirror: library users bring their own (Joe). `index.js` of the
-  blog calls `start` of `lib.js` with the `data-*` URLs. The globals
+  registry mirror: library users bring their own (Joe). `tabernetes.js` of
+  a release (`index.js`) exports the same API. The globals
   (`globalThis.tabernetes*`) allow one cluster per page. `exec` runs
   through `capture` of `terminal.js`: the session has one shell at a time,
   so it waits for the command line of the terminal and the other way round.

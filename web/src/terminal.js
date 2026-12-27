@@ -2,9 +2,6 @@
 // in the shared worker, and runs a shell. The shell (mvdan.cc/sh) and
 // kubectl live in the wasm binary, in the shared worker or in this tab. This
 // file only does the line editing and the builtins that need the browser.
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { installFS } from "./fs.js";
 import { clusterState, loadHome, saveHome, forget, sweepLayers, keepStorage } from "./state.js";
@@ -14,8 +11,11 @@ import { vmAPI, prepareWorker, unsupported } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
 import { sayAllGone } from "./relay.js";
 import { dropFiles, fileBuiltins, quote, readFile, writeFile } from "./files.js";
-import { touchKeys, touchScroll } from "./touch.js";
+import { progressLine } from "./progress.js";
+import { openTerm } from "./screen.js";
 import { wrap } from "./wrap.js";
+import { controlPlane } from "./usage.js";
+import { bootLog } from "./bootlog.js";
 import * as tourSteps from "./tour.js";
 
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
@@ -36,45 +36,7 @@ export async function startTerminal(el, opts) {
   // the host name of the prompt and of the wall messages
   const host = opts.host || "tabernetes";
   const ends = new AbortController(); // ends the listeners on el
-  const touch = touchKeys(el, ends.signal);
-  const term = new Terminal({
-    convertEol: true,
-    cursorBlink: true,
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
-    fontSize: touch?.fontSize() ?? 14,
-    theme: { background: "#0d1117", foreground: "#c9d1d9" },
-  });
-  const fit = new FitAddon();
-  term.loadAddon(fit);
-  // URLs in the output (join, proxy, kubectl) open in a new tab on a click.
-  term.loadAddon(new WebLinksAddon());
-  term.open(touch?.box ?? el);
-  touch?.attach(term);
-  touchScroll(term, ends.signal);
-  fit.fit();
-  // Windows and Linux copy and paste with Ctrl, which xterm.js sends to the
-  // shell as ^C and ^V. Like Windows Terminal: Ctrl-C copies while text is
-  // selected and cancels otherwise, Ctrl-V (and Ctrl-Shift-C/V) leave the
-  // clipboard to the browser. macOS has Cmd-C and Cmd-V for that.
-  if (!/Mac|iPhone|iPad/.test(navigator.platform)) {
-    term.attachCustomKeyEventHandler((e) => {
-      if (e.type !== "keydown" || !e.ctrlKey || e.altKey || e.metaKey) return true;
-      const key = e.key.toLowerCase();
-      if (key === "c" && (e.shiftKey || term.hasSelection())) {
-        if (term.hasSelection()) navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
-        term.clearSelection();
-        e.preventDefault();
-        return false;
-      }
-      // The browser then fires a paste event, which xterm.js reads.
-      return key !== "v";
-    });
-  }
-  const resized = new ResizeObserver(() => {
-    if (touch) term.options.fontSize = touch.fontSize();
-    fit.fit();
-  });
-  resized.observe(touch?.box ?? el);
+  const { term, resized } = openTerm(el, ends.signal);
   // restart boots again after poweroff or reboot: in this page when the
   // control plane runs in the shared worker (index.js), else by a reload,
   // which ends the control plane of this tab.
@@ -100,8 +62,8 @@ export async function startTerminal(el, opts) {
   term.writeln("");
 
   const t0 = performance.now();
-  const since = () => ((performance.now() - t0) / 1000).toFixed(1).padStart(5);
-  globalThis.tabernetesStatus = (s) => term.writeln(`${DIM(`[${since()}s]`)} ${s}`);
+  const steps = bootLog((s) => term.write(s), () => ((performance.now() - t0) / 1000).toFixed(1), () => term.cols);
+  globalThis.tabernetesStatus = steps.step;
   // The images that forget left to the pods that still ran with them.
   sweepLayers().catch(() => {});
   // With a shared worker, the control plane runs there, and so do the shell,
@@ -110,6 +72,13 @@ export async function startTerminal(el, opts) {
   const cluster = opts.cluster;
   const logs = [];
   const crash = [];
+  // readLogs returns the last n lines of the control plane logs. With a shared worker, the
+  // control plane logs there, and one that is gone left its last lines behind (tabs.js).
+  const readLogs = async (n) => {
+    const all = cluster ? cluster.ended?.logs ?? await cluster.rpc("logs", n + 1).catch(() => "") : logs.join("");
+    return all.split("\n").slice(-n - 1).join("\n");
+  };
+  opts.onLogs?.(readLogs); // also for a control plane that does not start
   globalThis.tabernetesCrash = crash;
   // poweroff in a tab without a shared worker reloaded the page: it stays
   // off until a key is pressed.
@@ -127,8 +96,9 @@ export async function startTerminal(el, opts) {
   if (!joined) {
     // poweroff or reboot in another tab while this one still started
     term.onData((d) => { if (cluster?.ended?.off && /[\r\n]/.test(d)) restart(); });
-    return { term };
+    return { term, restart };
   }
+  steps.end();
   const { session } = joined;
   // bytes of output from Go so far, and up to where xterm.js was asked to ack
   let shown = 0, acked = 0;
@@ -252,6 +222,7 @@ export async function startTerminal(el, opts) {
         "  history [n] | -c         the commands of this tab (Ctrl-R searches them)",
         "  forget [-y]              delete the cluster, the files in ~ and the images this browser keeps",
         "  poweroff, shutdown       stop the control plane of all tabs and forget the cluster",
+        "  shutdown --keep          stop it and keep the cluster for the next start",
         "  reboot, shutdown -r      the same, then this tab boots a new cluster",
         "  clear                    clear the screen",
         "  tour                     a walk through what the cluster can do",
@@ -313,26 +284,35 @@ export async function startTerminal(el, opts) {
     poweroff(args, ctx) { return power(false, ctx); },
     reboot(args, ctx) { return power(true, ctx); },
     shutdown(args, ctx) {
-      let reboot = false;
+      let reboot = false, keep = false;
       for (const a of args) {
         if (a === "-r" || a === "--reboot") reboot = true;
+        else if (a === "--keep") keep = true;
         else if (!["-h", "-P", "-H", "--poweroff", "--halt", "now", "+0"].includes(a)) {
-          ctx.write("usage: shutdown [-r | -h] [now]\n");
+          ctx.write("usage: shutdown [-r | -h | --keep] [now]\n");
           return 1;
         }
       }
-      return power(reboot, ctx);
+      return keep ? shutdown() : power(reboot, ctx);
     },
     async logs(args, { write }) {
-      const n = Number(args[0]) || 40;
-      // With a shared worker, the control plane logs there.
-      // A control plane that is gone left its last lines behind (tabs.js).
-      const all = cluster ? cluster.ended?.logs ?? await cluster.rpc("logs", n + 1).catch(() => "") : logs.join("");
-      write(all.split("\n").slice(-n - 1).join("\n"));
+      write(await readLogs(Number(args[0]) || 40));
     },
     ...fileBuiltins(session),
     ...(opts.builtins || {}),
   };
+  // shutdown stops the control plane like poweroff and keeps the cluster (cluster.js).
+  async function shutdown() {
+    if (cluster) {
+      await cluster.rpc("shutdown").catch(() => {});
+      return 0;
+    }
+    broadcast(term, globalThis.tabernetesNode, false, host);
+    await new Promise((r) => setTimeout(r, 2500)); // the next save of the cluster (state.go)
+    stayOff();
+    location.reload();
+    return 0;
+  }
   async function power(reboot) {
     if (cluster) {
       // It answers once the cluster is deleted; the worker closes, and the
@@ -345,9 +325,7 @@ export async function startTerminal(el, opts) {
     broadcast(term, globalThis.tabernetesNode, reboot, host);
     await sayAllGone();
     await forget().catch(() => {});
-    if (!reboot) {
-      try { sessionStorage.setItem(POWEROFF, "1"); } catch { /* no storage: it boots again */ }
-    }
+    if (!reboot) stayOff();
     location.reload();
     return 0;
   }
@@ -422,7 +400,8 @@ export async function startTerminal(el, opts) {
   let early = "", asked = 0;
   async function submit() {
     submitting = true;
-    try { await submitLine(); } finally { submitting = false; }
+    opts.onBusy?.(true);
+    try { await submitLine(); } finally { submitting = false; opts.onBusy?.(false); }
   }
   async function submitLine() {
     const input = line;
@@ -723,7 +702,7 @@ export async function startTerminal(el, opts) {
   // reboot wipes the cluster and boots a new one in this page, like the
   // command reboot (the API of lib.js). Without a shared worker, reboot
   // reloads the page: the API has none then.
-  return { term, exec, capture, session, offer, reboot: opts.restart && cluster ? () => power(true) : null };
+  return { term, exec, capture, session, offer, power, shutdown, restart, reboot: opts.restart && cluster ? () => power(true) : null };
 }
 
 // joinCluster joins the control plane in the shared worker: the session of
@@ -750,8 +729,10 @@ async function joinCluster(term, cluster, opts, crash) {
     if (off) {
       ended = true;
       if (off === "reboot" && by === globalThis.tabernetesNode) return; // it reloads
+      opts.onStop?.(off);
       term.writeln(DIM(off === "reboot"
         ? `${by || "Another tab"} boots a new cluster. Press Enter to join it.`
+        : off === "shutdown" ? "The control plane is shut down and the cluster is saved. Press Enter to start it again."
         : "The control plane is powered off and the cluster is gone. Press Enter to boot a new one."));
       return;
     }
@@ -855,7 +836,8 @@ async function bootHere(term, opts, logs, crash) {
     gpu: p.gpu ? gpuAPI(p.gpu) : undefined,
   };
   const session = await globalThis.tabernetes.openTab(host);
-  Object.assign(session, { readFile: async (...a) => readFile(...a), writeFile: async (...a) => writeFile(...a) });
+  Object.assign(session, { readFile: async (...a) => readFile(...a), writeFile: async (...a) => writeFile(...a),
+    usage: async () => ({ controlPlane: controlPlane(), machines: await host.vm?.usage() ?? [] }) });
   return { session, name: session.name, ip: session.ip };
 }
 
@@ -870,6 +852,9 @@ function broadcast(term, by, reboot, host) {
 // POWEROFF marks a tab without a shared worker that ran poweroff: the
 // reload after it does not boot until a key is pressed.
 const POWEROFF = "tabernetes-poweroff";
+function stayOff() {
+  try { sessionStorage.setItem(POWEROFF, "1"); } catch { /* no storage: it boots again */ }
+}
 function takePoweroff() {
   try {
     const off = sessionStorage.getItem(POWEROFF);
@@ -888,33 +873,27 @@ async function fetchBinary(term, opts, parts) {
   // Download, decompression (in a worker) and compilation run at the same time.
   const dl = await download(opts.wasmURL);
   const { body, cached } = dl;
-  // The page knows the exact size of the file (data-size), the header only maybe.
+  // The page knows the exact size of the file (the option size), the header only maybe.
   const size = opts.wasmSize || dl.total;
-  let total = size, loaded = 0;
-  // The line must fit into one row: once it wraps, \r only returns to the
-  // start of the last row and every update adds a new line.
-  const progress = (n, t) => {
-    const mb = `${(n / 1048576).toFixed(1)}${t ? "/" + (t / 1048576).toFixed(1) : ""} MB`;
-    let what = cached ? "compiling from the browser cache" : "downloading and compiling";
-    const room = () => term.cols - 1 - what.length - mb.length - 4; // spaces and brackets
-    if (room() < 10) what = cached ? "compiling" : "downloading";
-    const w = Math.max(0, Math.min(30, room()));
-    const f = t ? Math.min(w, Math.round((n / t) * w)) : 0;
-    const line = `${DIM(what)} ${w ? `[${"#".repeat(f)}${" ".repeat(w - f)}] ` : ""}${mb}`;
-    return `\r\x1b[K${line}`;
-  };
+  const path = new URL(opts.wasmURL, location.href).pathname, zst = path.endsWith(".zst");
+  // The start of a .zst file says how much of it is the first binary.
+  let total = size, loaded = 0, known = !zst;
+  const what = cached ? ["compiling from the browser cache", "compiling"] : ["downloading and compiling", "downloading"];
   const counted = body.pipeThrough(new TransformStream({
     transform(chunk, ctl) {
-      if (!total || loaded < total) term.write(progress(Math.min(loaded += chunk.length, total || Infinity), total));
+      if (!total || loaded < total) {
+        loaded = Math.min(loaded + chunk.length, total || Infinity);
+        term.write(progressLine(term.cols, what, loaded, total));
+        if (known) opts.onProgress?.({ loaded, total, cached });
+      }
       ctl.enqueue(chunk);
     },
   }));
-  const path = new URL(opts.wasmURL, location.href).pathname;
-  if (!path.endsWith(".zst")) {
+  if (!zst) {
     parts.end(); // only the .zst file has them
     return { stream: path.endsWith(".gz") ? counted.pipeThrough(new DecompressionStream("gzip")) : counted, cached };
   }
-  const frames = zstdFrames(counted, size, (n) => { total = n; });
+  const frames = zstdFrames(counted, size, (n) => { total = n; known = true; });
   async function* first() {
     for (;;) {
       const { value, done } = await frames.next();

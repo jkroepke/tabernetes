@@ -38,6 +38,10 @@ func TestNewVolume(t *testing.T) {
 	if req.Key != roleBrowser || req.Operator != corev1.NodeSelectorOpExists {
 		t.Errorf("node affinity %+v", req)
 	}
+	// the data is in the browser of the control plane, a guest has another one
+	if req = pv.Spec.NodeAffinity.Required.NodeSelectorTerms[0].MatchExpressions[1]; req.Key != guestLabel || req.Operator != corev1.NodeSelectorOpDoesNotExist {
+		t.Errorf("node affinity %+v", req)
+	}
 }
 
 func TestCurrentAffinity(t *testing.T) {

@@ -126,7 +126,7 @@ if [ -n "${TABERNETES_VERSION:-}" ]; then image="$NODE_IMAGE:${TABERNETES_VERSIO
 # caches it), so the bundle hands the version to it (k8s/tabernetes/uname.go).
 version="${TABERNETES_VERSION:-dev}"
 # The kernel, the CPU and init of the pods, and the version of the kernel for
-# kubectl get nodes, the same as uname -r in a pod (7.4.0-jkroepke).
+# kubectl get nodes, the same as uname -r in a pod (7.3.11-jkroepke).
 rm -rf "$out/vm"
 mkdir -p "$out/vm"
 (cd wasmkernel/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/vm/"
@@ -150,7 +150,8 @@ npx esbuild src/gpuworker.js --metafile=../.build/meta-gpuworker.json --bundle -
 npx esbuild src/cluster.js --metafile=../.build/meta-cluster.json --bundle --minify --format=iife --target=es2022 \
   --define:TABERNETES_VERSION="\"$version\"" --outfile="$out/cluster.js"
 # Every pod with a container image runs in a worker of its own.
-npx esbuild src/vmworker.js --metafile=../.build/meta-vmworker.json --bundle --minify --format=iife --target=es2022 --outfile="$out/vmworker.js"
+npx esbuild src/vmworker.js --metafile=../.build/meta-vmworker.json --bundle --minify --format=iife --target=es2022 \
+  --define:TABERNETES_VERSION="\"$version\"" --outfile="$out/vmworker.js"
 cp node_modules/@xterm/xterm/css/xterm.css "$out/xterm.css"
 # The license texts of what dist/ is built from (THIRD-PARTY.md says what).
 cp ../THIRD-PARTY.md "$out/THIRD-PARTY.md"

@@ -533,7 +533,7 @@ func (tp *tabPod) fieldValue(p string) (string, error) {
 func (tp *tabPod) allocatable() corev1.ResourceList {
 	l := corev1.ResourceList{
 		corev1.ResourceCPU:              resource.MustParse("1"),
-		corev1.ResourceMemory:           *resource.NewQuantity(vmDefaultMemory, resource.BinarySI),
+		corev1.ResourceMemory:           *resource.NewQuantity(tp.n.defaultMemory(), resource.BinarySI),
 		corev1.ResourceEphemeralStorage: *resource.NewQuantity(nodeStorage, resource.BinarySI),
 	}
 	if r := tp.pod.Spec.Resources; r != nil { // limits of the whole pod
@@ -711,7 +711,7 @@ func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error)
 	case s.EmptyDir != nil:
 		vol := vmVolume{medium: string(s.EmptyDir.Medium), fsGroup: fsGroup}
 		if s.EmptyDir.Medium == corev1.StorageMediumMemory {
-			vol.sizeLimit = memoryVolumeSize(&tp.pod.Spec, s.EmptyDir.SizeLimit)
+			vol.sizeLimit = memoryVolumeSize(&tp.pod.Spec, s.EmptyDir.SizeLimit, tp.n.defaultMemory())
 		}
 		return vol, nil
 	case s.ConfigMap != nil:

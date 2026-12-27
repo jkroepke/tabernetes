@@ -1,14 +1,14 @@
 # Joining nodes
 
-A real machine joins the cluster with Docker. The node container runs a
+A real machine joins the cluster with Docker, and [another browser](#another-browser), such as the one of a phone, with a link or its QR code. The node container runs a
 kubelet, containerd, kube-proxy and the tabernetes agent, and it talks to the
 browser over WebRTC. The node images it needs (pause, kube-proxy, flannel,
 CoreDNS) are in the node image. See [Node container](Node%20Container) for
 the flags of `docker run`.
 
-## `join`
+## `join --docker`
 
-`join` creates a bootstrap token and a WebRTC offer. Signaling is copy and
+`join --docker`, or only `join`, creates a bootstrap token and a WebRTC offer. Signaling is copy and
 paste: the offer goes into the `docker run` command, and `join` then asks for
 the answer of the node (`accept <answer>` works later, too).
 
@@ -19,7 +19,7 @@ sequenceDiagram
   participant A as Node agent (docker run)
   participant W as Shared worker
 
-  U->>T: join
+  U->>T: join --docker
   T->>W: create a bootstrap token
   T-->>U: docker run ... <token and offer>
   U->>A: run the command
@@ -74,6 +74,9 @@ Chrome or Edge, and a page whose policy allows it (the `frame-src` in
 and takes about twice as long. So it does on Arm computers that are neither a
 Mac nor run Windows: some of them lack instructions that several cores need, and
 the browser does not tell.
+
+When the node does not start, `join --here --verbose` shows all that its kubelet and containerd
+log, not only the errors.
 
 The node starts before all of its image is there: kube-proxy, flannel and
 CoreDNS are the last layers of the node image and two thirds of it. They
@@ -142,6 +145,63 @@ Some commands to look around there:
 | `iptables -t nat -L KUBE-SERVICES -n` | the rules of kube-proxy for the Services |
 | `dmesg` | the log of the kernel |
 
+## Another browser
+
+`join --remote` shows a link and its QR code. Open the link in any other browser, on a
+phone, a tablet or another computer, and press "Join with this browser". It is the node
+`browser-1` then:
+
+```console
+$ kubectl get nodes
+NAME        STATUS   ROLES     AGE   VERSION
+browser-1   Ready    browser   5s    v1.38.0
+tab-1       Ready    browser   2m    v1.38.0
+```
+
+It has to be a browser that runs pods: Chrome 137, Firefox 153 or Safari 27 (iOS 27).
+It is a node like a [tab](Tabs%20and%20the%20Shared%20Worker): its kubelet runs in
+the control plane, in the browser of the cluster, and only the Linux VMs of its pods run
+in the other one, which also pulls their images. It runs up to eight pods, a phone or a
+tablet up to four.
+
+```mermaid
+sequenceDiagram
+  participant W as Shared worker
+  participant T as Tab of the cluster
+  participant R as ntfy relay
+  participant B as Page in the other browser
+
+  T->>R: wait on a topic made from the key in the link
+  B->>R: offer, sealed with the key
+  R-->>T: offer
+  T->>R: answer, sealed
+  R-->>B: answer
+  T<<->>B: WebRTC
+  T->>W: open a session for browser-1
+  W->>B: start the VM of a pod (through the tab)
+```
+
+- **The link is for one browser.** Its key is in the part of the link that no server
+  sees. Once a browser has joined, the link is worthless, and that browser gets a new
+  key, with which it comes back after a reload or a lost connection.
+- **The other browser gets no access to the cluster**, only its pods with their Secrets
+  and ServiceAccount tokens, like every node.
+- **Keep the page open**, on a phone also the screen. The page keeps the screen on where
+  the browser allows it. iOS stops a page in the background: the node goes a moment later,
+  a Deployment starts its pods elsewhere, and the phone joins again when you come back to
+  the page.
+- **The tab with the link stays open.** The connection ends in that tab.
+- **Volumes stay in the browser of the cluster.** A PersistentVolumeClaim of the class
+  `standard` is in its storage, so the pod does not run in the other browser.
+- Two devices in the same network find each other directly. Between a mobile
+  network and a home network it may fail, because there is no TURN server.
+- The public ntfy server limits the messages per day of an internet address, and blocks
+  some networks. `join --remote --relay <URL>` or the option `relay` takes another one.
+- The other browser opens the page that you have open. A page on `localhost` works only for
+  a browser on the same computer.
+
+`unjoin browser-1` removes it.
+
 ## Paired nodes
 
 `join --keep` pairs the node instead (`k8s/tabernetes/paired.go`,
@@ -150,7 +210,7 @@ its tabs close and when the page reloads, and nothing is pasted back.
 
 Signaling goes through a relay that both sides reach with outgoing HTTPS: an
 [ntfy](https://ntfy.sh) server, `https://ntfy.sh` by default
-(`join --relay <URL>` or `data-relay` for another one).
+(`join --relay <URL>` or the option `relay` for another one).
 
 ```mermaid
 sequenceDiagram
