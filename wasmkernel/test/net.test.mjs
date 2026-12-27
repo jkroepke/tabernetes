@@ -374,6 +374,31 @@ test("HTTP to port 80 becomes a fetch()", async () => {
   assert.deepEqual(asked, [["http://example.com/x?y", "GET", "1", undefined], ["http://example.com:8080/p", "POST", null, "abcdef"], ["http://down/", "GET", null, undefined]]);
 });
 
+test("a download ends when the pod closes the connection", async () => {
+  for (const knows of [true, false]) { // a fetch() that knows the signal, or one that does not
+    const pod = new Pod();
+    let read = 0, signal, ended = null;
+    pod.net.fetch = async (url, o) => {
+      ({ signal } = o);
+      return new Response(new ReadableStream({
+        start(body) { if (knows) signal.addEventListener("abort", () => { ended = "aborted"; body.error(signal.reason); }); },
+        pull(body) { read += 65536; body.enqueue(new Uint8Array(65536)); },
+        cancel() { ended = "canceled"; },
+      }, { highWaterMark: 0 }));
+    };
+    const send = (o) => pod.tcp("192.168.87.1", 1, 80, o), turn = async () => { for (let i = 0; i < 100; i++) await new Promise(setImmediate); };
+    send({ seq: 0, flags: SYN });
+    send({ seq: 1, ack: 1338, flags: ACK, data: new TextEncoder().encode("GET / HTTP/1.1\r\nHost: x\r\n\r\n") });
+    await turn();
+    const before = read;
+    assert.ok(before > 65536 && before < 8 << 20, `${before} bytes wait for the pod`);
+    send({ seq: 100, flags: RST });
+    await turn();
+    assert.equal(ended, knows ? "aborted" : "canceled");
+    assert.ok(read <= before + 65536, `${read - before} bytes more`);
+  }
+});
+
 test("a large body of a request is not copied again for every segment", async () => {
   const pod = new Pod(), size = 64 << 20;
   let body;

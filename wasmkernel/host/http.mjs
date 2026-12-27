@@ -40,6 +40,8 @@ function answer(c, status, text, body) {
 export function serveHTTP(c, net) {
   let got = new Uint8Array(0), request = null; // what came of the next head, or the head that came
   let body = null, at = 0; // of request: it has the length that the head names
+  const gone = new AbortController(); // the pod does not want the rest of an answer
+  c.on("close", () => gone.abort());
   c.on("data", (d) => {
     if (!request) {
       got = got.length ? concat(got, d) : d.slice();
@@ -64,7 +66,7 @@ export function serveHTTP(c, net) {
     const { url, options } = request;
     if (options.method === "POST" || options.method === "PUT" || options.method === "PATCH") options.body = body;
     request = body = null;
-    void forward(c, net, url, options);
+    void forward(c, net, url, { ...options, signal: gone.signal });
   });
 }
 
@@ -101,9 +103,11 @@ async function forward(c, net, url, options) {
       if (done) break;
       c.write(value);
       await c.room();
+      if (options.signal.aborted) { await reader.cancel(); return; } // not every net.fetch knows the signal
     }
     c.close();
   } catch (e) {
+    if (options.signal.aborted) return;
     console.warn(`tabernetes: ${url}:`, e);
     if (started) c.reset();
     else answer(c, 502, "Bad Gateway", `fetch() of the browser failed for ${url}: ${e?.message || e}\n`);
