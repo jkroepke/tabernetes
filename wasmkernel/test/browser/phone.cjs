@@ -175,7 +175,8 @@ EOF`);
       old = link;
       link = await phone.page.evaluate(() => location.href);
       must(link !== old, "the phone has the same link");
-      await phone.page.evaluate(() => { setTimeout(() => location.reload()); });
+      await phone.page.goto("about:blank"); // WebDriver here has no reload()
+      await phone.page.goto(link);
       await phone.shows(/is the node phone-1/);
       const r = await tab.until("kubectl get pods -o name", ({ out }) => !out.includes("pod/web"), 10000);
       must(r.ok, r.out);
