@@ -189,7 +189,7 @@ the repository, or are names of files in `web/src`.
   for the terminal, which needs one stream. Go says with each write which one it is
   (`holdWriter.stderr`), and `bridge.js` keeps the order of both, so `output` is what the
   terminal would show.
-- **Another browser is a node** (`join --browser`, `web/src/guest.js`, Joe, 2026-12-27: "another
+- **Another browser is a node** (`join --remote`, `web/src/guest.js`, Joe, 2026-12-27: "another
   device or browser", not only a phone): the session
   of a thin tab, whose messages go over a data channel. `wire.js` carries MessagePorts, also
   those inside of messages (the ways between pods), so `vm.js` and `vmworker.js` do not know

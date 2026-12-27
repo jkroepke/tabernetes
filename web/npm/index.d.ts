@@ -119,9 +119,9 @@ export interface ClusterOptions {
   node?: boolean | Omit<LocalJoinOptions, "here">;
   /** The STUN server of `join`; an empty string for none. */
   stun?: string;
-  /** The ntfy server that `join --keep` and `join --browser` signal through. Default: https://ntfy.sh */
+  /** The ntfy server that `join --keep` and `join --remote` signal through. Default: https://ntfy.sh */
   relay?: string;
-  /** The page that another browser opens (`join --browser`). Default: this one, without its query. */
+  /** The page that another browser opens (`join --remote`). Default: this one, without its query. */
   joinPage?: string | URL;
   /** The size of the binary in bytes, for the progress bar. The package knows its own. */
   size?: number;
@@ -203,7 +203,10 @@ export interface Terminal {
   clear(): void;
 }
 
+/** A node with Docker, like `join --docker`. */
 export interface JoinOptions {
+  /** The default, for code that wants to say it. */
+  docker?: true;
   /**
    * Pair the node, like `join --keep`: it stays in the cluster after a
    * reload, and it answers through the relay, so there is nothing to paste
@@ -218,7 +221,7 @@ export interface JoinOptions {
    * the UDP port on all interfaces instead of 127.0.0.1. Default: true with
    * `keep` or `advertise`, else false.
    */
-  remote?: boolean;
+  publish?: boolean;
   /** The IP address of the Docker machine in your network, for one that STUN does not find. */
   advertise?: string;
 }
@@ -245,18 +248,18 @@ export interface LocalNode {
   readonly ready: Promise<void>;
 }
 
-/** Another browser as a node, on a phone or a computer, like `join --browser`. */
-export interface BrowserJoinOptions {
-  browser: true;
+/** Another browser as a node, on a phone or a computer, like `join --remote`. */
+export interface RemoteJoinOptions {
+  remote: true;
   /** The page that the other browser opens, which calls `createNode`. Default: `joinPage` of the cluster. */
   page?: string | URL;
   /** The ntfy server to signal through. Default: `relay` of the cluster. */
   relay?: string;
   /** Gets what happens to the other browser. */
-  onChange?: (change: BrowserChange) => void;
+  onChange?: (change: RemoteChange) => void;
 }
 
-export interface BrowserChange {
+export interface RemoteChange {
   /**
    * `gone`: the browser left or its connection failed; it may come back by itself.
    * `removed`: `close` or `unjoin` ended it, and it does not come back.
@@ -269,7 +272,7 @@ export interface BrowserChange {
 }
 
 /** The link for one browser. The node ends with this tab, `close` or `unjoin`. */
-export interface BrowserInvitation {
+export interface RemoteInvitation {
   /** The link to open there. It holds a secret: show it only to the user. */
   readonly url: string;
   /** The QR code of it, the text of an `<svg>` element with a white background. */
@@ -285,8 +288,8 @@ export interface JoinedNode {
   readonly name: string;
   /** Whether it runs in this tab (`join --here`). */
   readonly here: boolean;
-  /** Whether it is another browser that joined through this tab (`join --browser`). */
-  readonly browser: boolean;
+  /** Whether it is another browser that joined through this tab (`join --remote`). */
+  readonly remote: boolean;
   /** Whether it is paired (`join --keep`): it comes back after a reload. */
   readonly keep: boolean;
   /**
@@ -444,8 +447,8 @@ export interface Cluster {
    * Rejects when the browser or the page cannot run one.
    */
   join(options: LocalJoinOptions): Promise<LocalNode>;
-  /** A link, with its QR code, that makes another browser a node, like `join --browser`. */
-  join(options: BrowserJoinOptions): Promise<BrowserInvitation>;
+  /** A link, with its QR code, that makes another browser a node, like `join --remote`. */
+  join(options: RemoteJoinOptions): Promise<RemoteInvitation>;
   /** Prepares a Docker node, like the command `join`. */
   join(options?: JoinOptions): Promise<JoiningNode>;
   /**
@@ -499,7 +502,7 @@ export interface Cluster {
 export declare function createCluster(element: HTMLElement, options?: ClusterOptions): Cluster;
 
 /**
- * Whether this page was opened with the link of `join({ browser: true })`. The page
+ * Whether this page was opened with the link of `join({ remote: true })`. The page
  * calls `createNode` then instead of `createCluster`.
  */
 export declare function invited(): boolean;

@@ -81,7 +81,7 @@ function urls({ files = {}, assets: base }) {
   };
 }
 
-// invited tells whether this browser opened the link of join({ browser: true }): the page calls
+// invited tells whether this browser opened the link of join({ remote: true }): the page calls
 // createNode then, not createCluster.
 export const invited = () => !!invitation(location.hash);
 

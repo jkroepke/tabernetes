@@ -107,7 +107,7 @@ For a bug report, `cluster.logs()` returns the logs of the control plane, also w
 did not start, and `join({ here: true, verbose: true, log })` gives `log` all that the kubelet and
 containerd of the node log.
 
-`cluster.join({ browser: true })` is `join --browser`: it returns the link (`url`), its QR
+`cluster.join({ remote: true })` is `join --remote`: it returns the link (`url`), its QR
 code (`svg`), `ready` with the name of the node, and `close`. Another browser, on a phone or
 a computer, opens the page of the cluster (or the option `joinPage`) with `#join=...` in
 the address. The page must

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Another browser as a node (join --browser, web/src/guest.js): two browsers, one with the cluster and
+// Another browser as a node (join --remote, web/src/guest.js): two browsers, one with the cluster and
 // one that opens the link of the QR code. The relay is a stand-in for ntfy in this process.
 //
 //   node page.mjs &
@@ -96,8 +96,8 @@ async function openGuest(link, log, { context, options } = {}) {
   };
   let link = "", old = "", ip = "", local = "";
   try {
-    await check("join --browser shows the link", async () => {
-      await tab.type(`join --browser --relay ${relay.url}\r`);
+    await check("join --remote shows the link", async () => {
+      await tab.type(`join --remote --relay ${relay.url}\r`);
       const text = await tab.shows((t) => /Waiting for the browser/.test(t));
       // the terminal may wrap it
       link = text.slice(text.lastIndexOf("any browser: ") + 13, text.lastIndexOf("That browser runs")).replace(/\s/g, "");
@@ -192,10 +192,10 @@ EOF`);
       } finally { await other.close(); }
       must(/browser-1/.test((await tab.sh("kubectl get nodes")).out), "the first guest is gone");
     });
-    for (const [how, state] of [["leaves", "gone"], ["is removed", "removed"]]) await check(`the API of the page: join({ browser: true }), a second guest ${how}`, async () => {
+    for (const [how, state] of [["leaves", "gone"], ["is removed", "removed"]]) await check(`the API of the page: join({ remote: true }), a second guest ${how}`, async () => {
       const r = await tab.page.evaluate(async (u) => {
         globalThis.changes = [];
-        const p = globalThis.second = await globalThis.tabernetesTerminal.nodes.join({ browser: true, relay: u, onChange: (c) => { globalThis.changes.push(c.state); } }, async () => true);
+        const p = globalThis.second = await globalThis.tabernetesTerminal.nodes.join({ remote: true, relay: u, onChange: (c) => { globalThis.changes.push(c.state); } }, async () => true);
         return { url: p.url, svg: p.svg };
       }, relay.url);
       must(r.svg.startsWith("<svg "), r.svg);
@@ -218,7 +218,7 @@ EOF`);
       } finally { await other.close(); }
     });
     await check("the browser of the cluster itself opens the link, and a phone", async () => {
-      const invite = () => tab.page.evaluate(async (relay) => (await globalThis.tabernetesTerminal.nodes.join({ browser: true, relay }, async () => true)).url, relay.url);
+      const invite = () => tab.page.evaluate(async (relay) => (await globalThis.tabernetesTerminal.nodes.join({ remote: true, relay }, async () => true)).url, relay.url);
       const capacity = async (n) => (await tab.sh(`kubectl get node ${n} -o jsonpath='{.status.capacity.pods} {.status.capacity.memory}'`)).out.trim();
       const same = await openGuest(await invite(), say, { context: tab.context });
       const phone = await openGuest(await invite(), say, { options: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1" } });

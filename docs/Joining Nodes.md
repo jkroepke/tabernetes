@@ -6,9 +6,9 @@ browser over WebRTC. The node images it needs (pause, kube-proxy, flannel,
 CoreDNS) are in the node image. See [Node container](Node%20Container) for
 the flags of `docker run`.
 
-## `join`
+## `join --docker`
 
-`join` creates a bootstrap token and a WebRTC offer. Signaling is copy and
+`join --docker`, or only `join`, creates a bootstrap token and a WebRTC offer. Signaling is copy and
 paste: the offer goes into the `docker run` command, and `join` then asks for
 the answer of the node (`accept <answer>` works later, too).
 
@@ -19,7 +19,7 @@ sequenceDiagram
   participant A as Node agent (docker run)
   participant W as Shared worker
 
-  U->>T: join
+  U->>T: join --docker
   T->>W: create a bootstrap token
   T-->>U: docker run ... <token and offer>
   U->>A: run the command
@@ -147,7 +147,7 @@ Some commands to look around there:
 
 ## Another browser
 
-`join --browser` shows a link and its QR code. Open the link in any other browser, on a
+`join --remote` shows a link and its QR code. Open the link in any other browser, on a
 phone, a tablet or another computer, and press "Join with this browser". It is the node
 `browser-1` then:
 
@@ -196,7 +196,7 @@ sequenceDiagram
 - Two devices in the same network find each other directly. Between a mobile
   network and a home network it may fail, because there is no TURN server.
 - The public ntfy server limits the messages per day of an internet address, and blocks
-  some networks. `join --browser --relay <URL>` or the option `relay` takes another one.
+  some networks. `join --remote --relay <URL>` or the option `relay` takes another one.
 - The other browser opens the page that you have open. A page on `localhost` works only for
   a browser on the same computer.
 

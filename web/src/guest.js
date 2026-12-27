@@ -1,4 +1,4 @@
-// Another browser as a node of the cluster (join --browser): a phone, a tablet or another
+// Another browser as a node of the cluster (join --remote): a phone, a tablet or another
 // computer opens a link, or scans it as a QR code, and becomes the node browser-<n>, the
 // guest. It is a node like a tab (bridge.js): its kubelet runs in the Go of the control
 // plane, and only the VMs of its pods run over there. The messages of a session go over a
