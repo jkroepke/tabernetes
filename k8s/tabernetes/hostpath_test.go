@@ -34,7 +34,7 @@ func TestHostPath(t *testing.T) {
 		{path: "/var/run/docker.sock", kind: corev1.HostPathSocket, err: "hostPath /var/run/docker.sock doesn't exist"},
 		{path: "/etc/machine-id", kind: corev1.HostPathFile, want: hostEntry{file: []byte("id\n")}},
 		{path: "/etc/hostname", want: hostEntry{file: []byte("tab-1\n")}},
-		{path: "/etc/hosts", kind: corev1.HostPathFileOrCreate, want: hostEntry{file: []byte("127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n10.0.1.1\ttab-1\n")}},
+		{path: "/etc/hosts", kind: corev1.HostPathFileOrCreate, want: hostEntry{file: []byte("127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n100.80.1.1\ttab-1\n")}},
 		{path: "/etc/resolv.conf", kind: corev1.HostPathFile, want: hostEntry{file: []byte("nameserver " + nodeGateway + "\n")}},
 		{path: "/etc/hostname", kind: corev1.HostPathDirectory, err: "hostPath type check failed: /etc/hostname is not a directory, it's a File"},
 		{path: "/run/xtables.lock", kind: corev1.HostPathFileOrCreate, want: hostEntry{file: []byte{}}},
