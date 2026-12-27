@@ -35,9 +35,10 @@ the browser has less to compile.
 
 `k8s/hot.txt` names the functions that run. `mise run train` writes it: it boots
 the cluster in Node.js and runs common commands. That is only needed after an
-update of Kubernetes, see [Building](Building#update-kubernetes). Every build
-also boots the cluster up to its first pod, and adds the functions that are
-newer than the list.
+update of Kubernetes, see [Building](Building#update-kubernetes), or for a
+common command that is slow at its first use: it belongs into the commands of
+`k8s/train.mjs`. Every build also boots the cluster up to its first pod, and
+adds the functions that are newer than the list.
 
 A stub takes the place of a function that was moved. When Go calls it, the
 goroutine waits, the page unpacks and compiles the module with that function,
