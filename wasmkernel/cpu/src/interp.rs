@@ -969,9 +969,9 @@ static mut TICK: i32 = 1024;
 /// instructions until the next look
 static mut PHASE: i32 = 1024;
 
-/// The threshold of the JIT changed.
+/// The price of a module changed.
 pub unsafe fn set_tick() {
-    TICK = (jit::threshold() / 64).clamp(1, 1024) as i32;
+    TICK = (jit::price(0) / 64).clamp(1, 1024) as i32;
     PHASE = TICK;
 }
 
@@ -2192,8 +2192,29 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
     }
 }
 
-/// A page that is hot enough is compiled. Half way there it forgets what ran in it so far, so
-/// that the module has only what runs again.
+/// Did the interpreter run so much of a page that a module is worth it? Before that, at a quarter of
+/// the price, the page forgets what ran in it, so that the module has only what runs again.
+unsafe fn worth(slot: usize) -> bool {
+    let pm = pages::meta(slot);
+    // twice as much for each module that the page had: the interpreter may run what no module can
+    let made = ((*pm).flags / pages::PAGE_MODULE).min(8);
+    let price = jit::price(pages::ran(slot)).saturating_mul(1 << made);
+    let seen = (*pm).flags & pages::PAGE_SEEN != 0;
+    let at = if seen { price } else { price / 4 };
+    if (*pm).hot < at {
+        (*pm).limit = at;
+        return false;
+    }
+    if !seen {
+        (*pm).flags |= pages::PAGE_SEEN;
+        (*pm).hot = 0;
+        (*pm).limit = jit::first();
+        pages::forget(slot);
+    }
+    seen
+}
+
+/// A page that is hot enough is compiled.
 unsafe fn compile_hot(slot: usize, pc: u64) {
     let pm = pages::meta(slot);
     let mark = || {
@@ -2211,16 +2232,26 @@ unsafe fn compile_hot(slot: usize, pc: u64) {
     if (*pm).hot < (*pm).limit || (*pm).key == 0 {
         return;
     }
-    if (*pm).flags & pages::PAGE_SEEN == 0 && !jit::FORCE {
-        (*pm).flags |= pages::PAGE_SEEN;
-        (*pm).hot = (*pm).limit;
-        (*pm).limit = (*pm).limit.saturating_mul(2);
-        pages::forget(slot);
-        mark();
-    } else {
-        jit::COMPILE_VA = pc & !0xfff;
-        jit::compile(slot);
+    #[cfg(not(feature = "smp"))]
+    if crate::ahead::waits(slot) {
+        if crate::ahead::late(slot) {
+            jit::compile(slot, pc & !0xfff);
+        }
+        return;
     }
+    if !jit::FORCE && !worth(slot) {
+        mark();
+        return;
+    }
+    #[cfg(not(feature = "smp"))]
+    if crate::ahead::ask(slot, pc & !0xfff) {
+        // only in tests: the module has to be there before the page goes on
+        while jit::FORCE && crate::ahead::waits(slot) {
+            crate::ahead::arrived();
+        }
+        return;
+    }
+    jit::compile(slot, pc & !0xfff);
 }
 
 /// Goes on at ST_P.
@@ -2309,6 +2340,10 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
     let start = if step || budget < 1 { 1 } else { budget };
     let mut left = start;
     EXCL = NO_EXCL;
+    #[cfg(not(feature = "smp"))]
+    if crate::ahead::OPEN != 0 {
+        crate::ahead::arrived();
+    }
     // why the instruction at the pc is the next one
     let mut why = if step { R_TABLE } else { R_FAR };
     let mut pc;
@@ -2369,6 +2404,10 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                 let pm = pages::meta(slot);
                 (*pm).hot = (*pm).hot.wrapping_add((TICK - PHASE) as u32);
                 PHASE = TICK;
+                #[cfg(not(feature = "smp"))]
+                if crate::ahead::OPEN != 0 {
+                    crate::ahead::arrived();
+                }
                 // A page with a module is compiled again when a jump goes to an instruction
                 // that is no entry of it (R_HEAT), not for what the module leaves to `run`.
                 if jit::ENABLED && (*pm).flags & pages::PAGE_JIT == 0 {

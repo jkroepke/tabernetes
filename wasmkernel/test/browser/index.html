@@ -12,6 +12,8 @@
 // &cpu=name                     another build of the CPU, /dist/<name>.wasm, to compare builds
 // &init=name                    another build of init, /dist/<name>
 // &cpus=2                       the kernel of a node on so many CPUs, needs ISOLATE=1 of server.mjs
+// &compiler=0                   the thread of a pod compiles the hot code of its programs itself. Without
+//                               it, another one does it for all pods, as in tabernetes (../../host/ahead.mjs)
 // The result is window.result: {compile, rounds: [...], log}.
 const q = new URLSearchParams(location.search);
 const opts = { wl: q.get("wl") || "nginx", rounds: Number(q.get("rounds") || 3), read: q.get("read") || "opfs", prewarm: q.get("prewarm") === "1", keep: q.get("keep") === "1", jitConfig: (q.get("jit") ?? "").split(",").filter(Boolean).map((x) => x.split("=").map(Number)), memory: q.get("mem") ? Number(q.get("mem")) << 20 : undefined, heat: q.get("heat") === "1" };
@@ -30,11 +32,14 @@ try {
   const compile = performance.now() - t0;
   say(`modules compiled in ${compile.toFixed(0)} ms`);
   const each = q.get("workers") === "each";
+  const compiler = cpus || q.get("compiler") === "0" ? null : new Worker("compileworker.mjs", { type: "module" });
+  const way = () => { const { port1, port2 } = new MessageChannel(); compiler.postMessage(port2, [port2]); return port1; };
   const run = (o) => new Promise((resolve, reject) => {
     const w = new Worker("worker.mjs", { type: "module" });
     w.onerror = (e) => reject(new Error(e.message));
     w.onmessage = ({ data }) => { if (data.progress) say(data.progress); else if (data.error) reject(new Error(data.error)); else resolve({ ...data, worker: w }); };
-    w.postMessage({ cpu, vmlinux, init, smp, ...opts, ...o });
+    const ways = compiler ? Array.from({ length: opts.rounds + 1 }, way) : [];
+    w.postMessage({ cpu, vmlinux, init, smp, ways, ...opts, ...o }, ways);
   });
   let rounds = [], prewarm;
   if (!each) ({ rounds, prewarm } = await run({}));

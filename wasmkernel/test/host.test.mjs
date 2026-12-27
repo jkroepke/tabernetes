@@ -1,6 +1,7 @@
-// The devices of host/ without a kernel: what they do when something is short.
+// The parts of host/ without a kernel: what they do when something is short or late.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { aheadHost } from "../host/ahead.mjs";
 import { net } from "../host/net.mjs";
 import { tabfs } from "../host/tabfs.mjs";
 
@@ -77,4 +78,36 @@ test("a layer that is shorter than its index says is an I/O error", async () => 
   } finally {
     console.error = errors;
   }
+});
+
+test("a module of the thread that compiles: the machine takes a turn for it only when it is due", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const memory = new WebAssembly.Memory({ initial: 1 }), u8 = new Uint8Array(memory.buffer), jit = {}, sent = [];
+  const port = { postMessage: (m) => sent.push(m) };
+  const { ahead, ready } = aheadHost(memory, "the CPU", port, jit);
+  const answer = (ms, made) => port.onmessage({ data: { made: Uint8Array.of(made), module: `module ${made}`, ms } });
+  u8.set([1, 2, 3], 16);
+  ahead(16, 3);
+  u8.set([4], 16);
+  ahead(16, 1);
+  assert.deepEqual(sent, [{ cpu: "the CPU" }, Uint8Array.of(1, 2, 3), Uint8Array.of(4)]);
+
+  // it counts on 0.5 ms at first
+  assert.equal(ready(64), 0);
+  now = 0.7;
+  assert.equal(ready(64), 2);
+  assert.equal(ready(64), 0); // not all the time
+  answer(0.2, 7);
+  assert.equal(ready(64), 1);
+  assert.deepEqual([u8[64], jit.module], [7, "module 7"]);
+
+  // the second page: the other thread began with it when it was done with the first one
+  assert.equal(ready(64), 0);
+  let turns = 0;
+  for (; now < 100; now += 0.1) turns += ready(64) === 2;
+  assert.equal(turns, 30); // the CPU has compiled the page itself by then
+  answer(50, 8);
+  assert.equal(ready(64), 1);
+  assert.equal(jit.module, "module 8");
 });

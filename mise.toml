@@ -265,6 +265,9 @@ wasmkernel/test/setup.sh .build/wasmkernel-test
 . .build/wasmkernel-test/env.sh
 export INIT="$PWD/wasmkernel/dist/init"
 node --test wasmkernel/test/*.test.mjs wasmkernel/cpu/test/*.test.mjs
+# Another thread compiles the programs, as in a tab
+AHEAD=2 node --test wasmkernel/cpu/test/*.test.mjs
+AHEAD=1 node --test wasmkernel/test/containers.test.mjs wasmkernel/test/podnet.test.mjs wasmkernel/test/k3.test.mjs
 # The kernel of a node (join --here), with several CPUs and with one, and its CPU
 cd wasmkernel
 for n in 4 1; do

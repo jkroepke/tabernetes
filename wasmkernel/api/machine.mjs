@@ -200,6 +200,9 @@ export class Machine {
    * @param {number} [o.cpus] how many CPUs the machine has (default 1), up to the ones in the file of the kernel
    * @param {() => Worker} [o.spawnCPU] makes the worker of another CPU, which runs run() of
    *   ../host/kernelworker.mjs with the first message; the page must be cross-origin isolated
+   * @param {() => object} [o.spawnCompiler] makes the way to another thread that compiles the hot code of
+   *   the programs, a worker or a port with terminate(): compileFor() of ../host/ahead.mjs is at the other
+   *   end. One thread is enough for all machines. Several CPUs compile their code themselves
    * @param {number} [o.jitThreshold] how many instructions of a page the CPU interprets until it compiles it (0: its default)
    * @param {(bytes: Uint8Array) => void} [o.onConsole] what the kernel writes, and the container
    *   with `console`
@@ -211,6 +214,7 @@ export class Machine {
     this.reserve = Math.max(this.memory, DEFAULT_MEMORY); // setMemory goes up to it
     this.room = 0; // of modulesOf: it comes on top of both
     this.vm = null; // of ../host/kernel.mjs
+    this.compiler = undefined; // of spawnCompiler
     this.state = "new"; // booting, ready, going, running, closed
     this.containers = [];
     this.volumes = new Map(); // name -> spec
@@ -251,8 +255,9 @@ export class Machine {
     ready.catch(() => {});
     const { room = 0, ...modules } = await modulesOf(o.modules, o.cpus ?? 1, o.spawnCPU);
     this.room = room;
+    if (!modules.smp && this.state !== "closed") this.compiler = o.spawnCompiler?.();
     const vm = await boot({
-      ...modules, memory: this.memory + this.room, reserve: this.reserve + this.room,
+      ...modules, compiler: this.compiler, memory: this.memory + this.room, reserve: this.reserve + this.room,
       initrd: initramfs(o.modules.init), cmdline: CMDLINE, jitThreshold: o.jitThreshold ?? 0,
       write: (bytes) => this.onConsole(bytes),
       devices: this.devices,
@@ -629,6 +634,7 @@ export class Machine {
     this.booted?.(closed());
     this.vm?.halt();
     this.vm = null;
+    this.compiler?.terminate();
     this.ended("closed");
   }
 }
@@ -653,10 +659,11 @@ const WARM_JIT_THRESHOLD = 10000;
  * tab ran on baseline code.
  * @param {object} modules as for Machine
  * @param {number} [memory]
+ * @param {() => object} [spawnCompiler] as for Machine
  * @returns {{done: Promise<void>, stop(): void}} stop it when a container comes: they share the cores
  */
-export function exercise(modules, memory) {
-  const m = new Machine({ modules, memory, jitThreshold: WARM_JIT_THRESHOLD });
+export function exercise(modules, memory, spawnCompiler) {
+  const m = new Machine({ modules, memory, spawnCompiler, jitThreshold: WARM_JIT_THRESHOLD });
   m.mounts[0] = warmRoot(modules.init);
   let timer;
   const done = (async () => {

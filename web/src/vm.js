@@ -66,10 +66,27 @@ export function workerError(e) {
   return e.filename ? `${e.message} (${e.filename.split("/").pop()}:${e.lineno}:${e.colno})` : e.message;
 }
 
+// compileWorker is the worker that compiles the hot code of the programs of all
+// pods of this tab (wasmkernel/host/ahead.mjs), so its memory (~8 MiB) does not
+// grow with each pod. It stays when a pod ends. Without it, a pod compiles its
+// code itself.
+let compiler = null; // {worker, failed: a function for each machine that uses it}
+function compileWorker(url) {
+  if (compiler) return compiler;
+  const c = (compiler = { worker: new Worker(url, { name: "compile" }), failed: new Set() });
+  c.worker.onerror = (e) => {
+    e.preventDefault();
+    if (compiler === c) compiler = null; // the next pod tries it again
+    c.worker.terminate();
+    for (const failed of c.failed) failed();
+  };
+  return c;
+}
+
 // podWorker makes the worker of a pod. It answers its messages about helpers
 // (helper in vmworker.js), and nobody else sees them: the workers that unpack
 // the layers of the image and the ones of further CPUs are workers of the tab
-// too, and end with the worker of the pod.
+// too, and end with the worker of the pod. The one that compiles does not.
 function podWorker(url) {
   const worker = new Worker(url), helpers = new Map();
   worker.addEventListener("message", (e) => {
@@ -77,9 +94,17 @@ function podWorker(url) {
     if (m.type === "helper") {
       const failed = () => worker.postMessage({ type: "helperFailed", id: m.id });
       try {
-        const w = new Worker(url, { name: m.role });
-        w.onerror = (err) => { err.preventDefault(); failed(); };
-        helpers.set(m.id, w);
+        let w;
+        if (m.role === "compile") {
+          const c = compileWorker(url);
+          w = c.worker;
+          c.failed.add(failed);
+          helpers.set(m.id, { terminate: () => c.failed.delete(failed) });
+        } else {
+          w = new Worker(url, { name: m.role });
+          w.onerror = (err) => { err.preventDefault(); failed(); };
+          helpers.set(m.id, w);
+        }
         w.postMessage({ type: m.role, port: m.port }, [m.port]);
       } catch {
         failed();

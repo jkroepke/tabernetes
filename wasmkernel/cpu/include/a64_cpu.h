@@ -147,7 +147,34 @@ struct a64_info {
  *            slot - 4096. a64_init() calls jit() with two modules that need
  *            relaxed SIMD and tail calls and may fail to compile: return 0
  *            then. host/jit.mjs is all of this.
+ *            code 0: the module that came with the last answer of ready().
+ *
+ * Another thread can compile the pages that get hot (not for several CPUs;
+ * host/ahead.mjs). It has an instance of the CPU with a memory of its own,
+ * and these exports are all that it calls there:
+ *
+ *   i32  a64_source(void)        once: where the host puts a page
+ *   i32  a64_compile(void)       struct a64_made *, for the page there
+ *
+ * On the thread of the CPU:
+ *
+ *   void a64_ahead(i32 there)    export: 1, there is such a thread; 0, it is gone
+ *   void ahead(i32 page, i32 len)
+ *            import: bytes for a64_source() of the other thread
+ *   i32  ready(i32 at)
+ *            import: 1, it wrote the next answer (struct a64_made) to at;
+ *            0, there is none; 2, there should be one after a turn of the
+ *            event loop
+ *   void turn(void)              import: suspends the kernel for such a turn
  */
+struct a64_made {
+	u32 id, slot;		/*  0: of the page */
+	u32 code, len;		/*  8: the module, in the memory of the other thread. len 0: the
+				 *  page has none, also for a module that failed to compile */
+	u32 fp, map, inlined;
+	u32 starts[32];		/* 28: a bit for each instruction with an entry */
+};				/* 156 bytes */
+
 #define A64_RUN_STEP	1	/* flags: one instruction, for ptrace */
 
 #endif

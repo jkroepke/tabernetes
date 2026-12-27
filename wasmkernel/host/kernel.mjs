@@ -4,6 +4,7 @@
 //
 // Runs in Node.js 24+ and in a worker of a browser; no Node.js API in here.
 
+import { aheadHost } from "./ahead.mjs";
 import { jitHost } from "./jit.mjs";
 import { changed, naps, say } from "./kernelworker.mjs";
 
@@ -39,6 +40,8 @@ const DEAD = { dead: true };
  * @param {boolean} [o.jit]
  * @param {number} [o.jitThreshold] how many instructions of a page the interpreter runs until it is compiled
  * @param {[number, number][]} [o.jitConfig] calls of a64_jit_config (to measure)
+ * @param {MessagePort | Worker} [o.compiler] the way to another thread that compiles the hot pages of
+ *   the programs (compileFor of ahead.mjs); not with several CPUs
  * @param {(snapshot: object) => void} [o.onSnapshot] gets the memory when PID 1 asks for a snapshot
  *   (system call 244); that kernel ends then (done resolves with "snapshot")
  * @param {object} [o.snapshot] start from it instead of a boot: the system call returns 1.
@@ -101,9 +104,10 @@ export async function boot(o) {
   const [cpuModule, kernelModule] = await Promise.all([o.cpu ? compile(o.cpu) : null, compile(o.vmlinux)]);
 
   // --- the CPU of user mode ---
-  let cpu;
+  let cpu, ahead;
   if (cpuModule) {
     const jit = jitHost(memory, o.onJitError);
+    if (o.compiler && !several) ahead = aheadHost(memory, cpuModule, o.compiler, jit);
     const instance = await WebAssembly.instantiate(cpuModule, {
       env: { memory, base: 0 },
       cpu: {
@@ -113,6 +117,9 @@ export async function boot(o) {
           stats.modules = jit.modules; stats.moduleBytes = jit.bytes;
           return ok;
         },
+        ahead: ahead?.ahead ?? (() => {}),
+        ready: ahead?.ready ?? (() => 0),
+        turn: new WebAssembly.Suspending(() => { if (later.length) runLater(); return nextTurn(); }),
         nap: naps(new Int32Array(memory.buffer)),
         log: (ptr, len) => o.write(u8.slice(ptr, ptr + len), 2),
       },
@@ -122,6 +129,10 @@ export async function boot(o) {
     if (!cpu.a64_tables) throw new Error("a64-cpu.wasm is of an older version than the page (from the cache of the browser?)");
     cpu.a64_tables(tablesOf(0));
     if (several) cpu.a64_shared(tablesOf(cpus));
+    if (ahead) {
+      cpu.a64_ahead(1);
+      o.compiler.onerror = () => cpu.a64_ahead(0);
+    }
   }
   else {
     // enough for a boot up to the first user program
@@ -154,9 +165,16 @@ export async function boot(o) {
   const channel = new MessageChannel();
   let turn = null;
   // an open MessageChannel keeps Node.js alive: only while a turn is awaited
-  channel.port1.onmessage = () => { const t = turn; turn = null; channel.port1.unref?.(); t?.(); };
+  const turned = () => { const t = turn; turn = null; channel.port1.unref?.(); t?.(); };
+  channel.port1.onmessage = turned;
   channel.port1.unref?.();
-  const nextTurn = () => new Promise((resolve) => { turn = resolve; channel.port1.ref?.(); channel.port2.postMessage(0); });
+  const nextTurn = () => new Promise((resolve) => {
+    turn = resolve;
+    // Node.js reads what another thread sent only once the messages of this one are done
+    if (ahead && globalThis.setImmediate) { setImmediate(turned); return; }
+    channel.port1.ref?.();
+    channel.port2.postMessage(0);
+  });
 
   // CPU 0 waits in the event loop: another CPU wakes it with an interrupt, or with a call of a device
   const i32 = new Int32Array(memory.buffer);

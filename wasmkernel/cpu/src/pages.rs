@@ -29,9 +29,10 @@ pub const PAGE_FP: u32 = 1;
 pub const PAGE_SEEN: u32 = 2;
 /// the page has a module
 pub const PAGE_JIT: u32 = 4;
-
 /// a module of another page has instructions of this page in the place of a call
 pub const PAGE_INL: u32 = 8;
+/// one module; the bits from here on count the ones that the page had
+pub const PAGE_MODULE: u32 = 256;
 
 /// slots that were used at least once
 static mut USED: usize = 0;
@@ -94,6 +95,11 @@ pub unsafe fn slot_of(p: *const Uop) -> usize {
     (p as usize - *OPS as usize) / PAGE_BYTES
 }
 
+/// The instructions of the page that ran since it forgot them
+pub unsafe fn ran(slot: usize) -> u32 {
+    (0..1024).map(|i| ((*ops(slot).add(i)).kind != hot::k::Fresh) as u32).sum()
+}
+
 /// What ran in the page is forgotten.
 pub unsafe fn forget(slot: usize) {
     core::ptr::write_bytes(ops(slot) as *mut u8, 0, PAGE_BYTES);
@@ -119,6 +125,8 @@ pub unsafe fn flush() {
         crate::smp::no_pages();
         (0..SLOTS).for_each(|s| crate::share::dropped(s));
     }
+    #[cfg(not(feature = "smp"))]
+    crate::ahead::forget_all();
     USED = 0;
     FREE_N = 0;
     EPOCH = EPOCH.wrapping_add(1);
@@ -170,6 +178,8 @@ unsafe fn evict() {
             }
             #[cfg(feature = "smp")]
             crate::smp::page_out((*m).key - 1);
+            #[cfg(not(feature = "smp"))]
+            crate::ahead::forget(s);
             (*m).key = 0;
             FREE[FREE_N] = s as u16;
             FREE_N += 1;
@@ -221,7 +231,7 @@ unsafe fn get_slow(page: u32) -> usize {
     insert(page, s);
     #[cfg(feature = "prof")]
     crate::prof::reuse(s, (*meta(s)).flags & PAGE_JIT != 0);
-    *meta(s) = Page { key: page + 1, hot: 0, limit: (crate::jit::threshold() / 2).max(1), flags: 0 };
+    *meta(s) = Page { key: page + 1, hot: 0, limit: crate::jit::first(), flags: 0 };
     if s < DIRTY {
         forget(s);
     } else {
@@ -274,8 +284,10 @@ pub unsafe fn drop_page(s: usize) {
         crate::mmu::renew();
     }
     forget(s);
+    #[cfg(not(feature = "smp"))]
+    crate::ahead::forget(s);
     (*meta(s)).hot = 0;
-    (*meta(s)).limit = (crate::jit::threshold() / 2).max(1);
+    (*meta(s)).limit = crate::jit::first();
     (*meta(s)).flags = 0;
     #[cfg(feature = "smp")]
     crate::share::dropped(s);

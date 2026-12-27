@@ -13,7 +13,7 @@ const fs = require("fs");
 const m = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
 const mem = new WebAssembly.Memory({ initial: 256 });
 const table = [];
-const i = new WebAssembly.Instance(m, { env: { memory: mem }, cpu: { now: () => 0, jit: () => 0 } });
+const i = new WebAssembly.Instance(m, { env: { memory: mem }, cpu: { now: () => 0, jit: () => 0, ahead() {}, ready: () => 0, turn() {} } });
 const heap = i.exports.__heap_base.value;
 if (heap > 0x100000) { console.error(`statics end at ${heap}, over 1 MiB`); process.exit(1); }
 console.log(`a64-cpu.wasm: ${fs.statSync(process.argv[2]).size} bytes, statics and stack end at ${heap}`);

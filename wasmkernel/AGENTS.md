@@ -428,14 +428,15 @@ Both sides in the same session of 2026-12-24, after the work on the JIT in `cpu/
 ("Steps of the JIT"). Before that work the first pods of the Wasm kernel took 228, 287, 261,
 1640 and 2940 ms.
 
-- **When the JIT compiles** (`DEFAULT_THRESHOLD` in `cpu/src/jit.rs`, jumps into a page):
+- **When the JIT compiles** (`price` in `cpu/src/jit.rs` today, a number of jumps into a page then):
   the first choice, 300, compiled 358 pages for the 30M instructions of an nginx start. Each
   module costs the main thread ~1.3 ms (check, Liftoff at the first call) and TurboFan
   ~10-40 ms on other threads. First / later pods of nginx with 300, 3000, 10000, 30000,
   100000 and without the JIT: 880 / 232, 514 / 121, 371 / 118, 233 / 132, 208 / 152 and
   195 / 166 ms. glibc 1751 (3000), 1676, 1616 (30000), 1790 ms (100000); CPU the same with
   all of them. 30000 was the default until 2026-12-26, about the 200k instructions per page of
-  v86. Since then the interpreter counts the instructions of the page: `cpu/AGENTS.md`, twelfth session.
+  v86. Then the interpreter counted the instructions of the page (`cpu/AGENTS.md`, twelfth session), and since
+  2026-12-27 the number grows with the module: "The price of a module" there.
 
 ### A pod start: nginx from `go` of init to the first HTTP answer
 
@@ -518,8 +519,9 @@ of the workload, the shares are of the time of the thread of the pod:
   session.)
 - V8 compiles on the thread of the pod: a JIT module costs ~0.35 ms when it is made (validation) and
   ~1 ms at its first call (Liftoff, the baseline compiler: V8 compiles every Wasm function at its
-  first call). A page cannot move that to another thread: compilation hints are behind a flag, and a
-  module that a helper worker compiled would come back through the event loop.
+  first call). Compilation hints, which would move that to another thread, are behind a flag. Since 2026-12-27 a
+  worker of the tab does both for all pods, and a pod goes on meanwhile: "Another thread compiles" in
+  `cpu/AGENTS.md`.
 - TurboFan, the optimising compiler, then compiles nearly every module again on other threads: a
   third of the CPU of a start. It does not slow the pod while cores are free.
 - A start is a few libraries: the dynamic linker is a third of the instructions of an nginx start and
@@ -779,6 +781,9 @@ What it is and an example are in the [readme](README.md#the-runtime-api). The ru
   per MiB), windows of 4 and 16 MiB neither.
 - **The main process** of a container starts with an attach (`start` in the request, `stream` in the
   config of init), so that the reader gets its output from the first byte.
+- **One more worker compiles** the hot code of the programs of all machines
+  ([why](cpu/AGENTS.md#another-thread-compiles-2026-12-27)): `spawnCompiler` of `machine.mjs` is the way to it, and
+  `boot()` of `index.mjs` starts it when `worker` is a function. A machine works without it.
 
 Costs in headless Chromium (`test/browser/api.cjs bench`, 4 noisy cores, the medians of several runs of 4-6
 rounds; the CPU time is that of all processes of the browser with the boot of the machine):
@@ -1002,7 +1007,8 @@ Threads of one process cannot work that way. Not built.
   start message of every pod. A pod boots the kernel (no saved state). The worker of the
   first pod is made at the prompt and runs `warm` of init in a kernel that is thrown away
   (a page is compiled there after 10000 instructions). `warm` runs a program and starts a pod of its own, so that the
-  first pod finds the code of both compiled ("Traces of a first pod").
+  first pod finds the code of both compiled ("Traces of a first pod"). One worker compiles the hot code of all
+  pods (`compileWorker` in `web/src/vm.js`).
 - Without JSPI no pod starts, and its event says which browser it needs
   (`unsupported` in `web/src/vm.js`).
 - `vm.halt()` of `host/kernel.mjs` ends a kernel: no call of the host returns anymore.

@@ -25,7 +25,11 @@ export function load(urls: { kernel: string | URL; cpu: string | URL; init: stri
 
 export interface BootOptions {
   modules: Modules;
-  /** The worker for the kernel, or what starts one: worker-main.mjs, or a script of yours that calls serve(). */
+  /**
+   * The worker for the kernel, or what starts one: worker-main.mjs, or a script of yours that calls serve().
+   * A function also starts one worker for all machines of the page, which compiles the hot code of their programs
+   * while they go on.
+   */
   worker: Worker | (() => Worker);
   /** Bytes of RAM. Default: 1 GiB. The machine takes it from the browser only when a program needs it. */
   memory?: number;

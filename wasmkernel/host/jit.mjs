@@ -17,6 +17,7 @@ const TABLE = new Uint8Array([
   10, 5, 1, 3, 0, 0, 0x0b,
 ]);
 const SLOT_BASE = 4096;
+export const modulesTable = () => new WebAssembly.Instance(new WebAssembly.Module(TABLE)).exports.modules;
 
 // Without modules every program still runs, 10 times slower: say it once.
 let warned = false;
@@ -35,12 +36,16 @@ export function jitHost(memory, onError = warn) {
   const shared = !(memory.buffer instanceof ArrayBuffer);
   const host = {
     modules: 0, bytes: 0,
+    failed: onError,
+    /** @type {WebAssembly.Module | undefined} what jit() takes for code 0 (ahead.mjs) */
+    module: undefined,
     /** @type {WebAssembly.Table} the table of the CPU, set before a64_init() */
     table: undefined,
     /** @type {(code: number, len: number, slot: number) => number} */
     jit: (code, len, slot) => {
       try {
-        const { exports: { f } } = new WebAssembly.Instance(new WebAssembly.Module(shared ? u8.slice(code, code + len) : u8.subarray(code, code + len)), { env });
+        const module = code ? new WebAssembly.Module(shared ? u8.slice(code, code + len) : u8.subarray(code, code + len)) : host.module;
+        const { exports: { f } } = new WebAssembly.Instance(module, { env });
         if (slot >= host.table.length) host.table.grow(slot + 1024 - host.table.length);
         host.table.set(slot, f);
         env.modules.set(slot - SLOT_BASE, f);
@@ -56,7 +61,7 @@ export function jitHost(memory, onError = warn) {
   const env = {
     memory,
     get table() { return host.table; },
-    modules: new WebAssembly.Instance(new WebAssembly.Module(TABLE)).exports.modules,
+    modules: modulesTable(),
   };
   return host;
 }
