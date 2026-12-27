@@ -103,6 +103,23 @@ For a bug report, `cluster.logs()` returns the logs of the control plane, also w
 did not start, and `join({ here: true, verbose: true, log })` gives `log` all that the kubelet and
 containerd of the node log.
 
+`cluster.join({ browser: true })` is `join --browser`: it returns the link (`url`), its QR
+code (`svg`), `ready` with the name of the node, and `close`. Another browser, on a phone or
+a computer, opens the page of the cluster (or the option `joinPage`) with `#join=...` in
+the address. The page must
+call `createNode` there, with the same options:
+
+```js
+import { createCluster, createNode, invited } from "/tabernetes/tabernetes.js";
+
+if (invited()) createNode(element, options);
+else createCluster(element, options);
+```
+
+`createNode` asks before it joins, because the cluster of somebody else then runs its
+containers in your page. Their HTTP requests come from the origin of your page, so do not
+offer this on a page whose origin knows its visitors by a cookie.
+
 The package holds `dist/` without `tabernetes.js` as `assets/`; the page
 serves them from its own origin (the control plane runs in a shared worker).
 The bundle knows a hash of its assets and appends it to their URLs (`?v=`),

@@ -2,9 +2,9 @@
 // that serves the files of a release itself. A page may still have the URLs
 // in data-* attributes of the element #tabernetes instead: then the cluster
 // starts in it at once. That is the old way (docs/Embedding.md).
-import { start } from "./lib.js";
+import { invited, start, startNode } from "./lib.js";
 
-export { assetFiles, createCluster, runningCluster } from "./lib.js";
+export { assetFiles, createCluster, createNode, invited, runningCluster } from "./lib.js";
 
 const el = document.getElementById("tabernetes");
 if (el?.dataset.wasm) {
@@ -20,7 +20,7 @@ if (el?.dataset.wasm) {
     vmInit: d.vmInit,
     vmNodeKernel: d.vmNodeKernel,
   };
-  start(el, {
+  const options = {
     // a URL (docker.io), or JSON: {"docker.io": URL, "ghcr.io": URL}
     registry: d.registry?.trim().startsWith("{") ? JSON.parse(d.registry) : d.registry,
     status: document.getElementById("tabernetes-status") ?? undefined,
@@ -31,5 +31,9 @@ if (el?.dataset.wasm) {
     stun: d.stun,
     relay: d.relay,
     links: true,
-  }, (name) => attrs[name] && new URL(attrs[name], location.href).href, Number(d.size) || 0);
+  };
+  const url = (name) => attrs[name] && new URL(attrs[name], location.href).href;
+  // a browser that opened the link of join --browser (guest.js)
+  if (invited()) startNode(el, options, url);
+  else start(el, options, url, Number(d.size) || 0);
 }

@@ -301,6 +301,17 @@ const methods = {
     else globalThis.tabernetes.dropNode(session.name); // closed meanwhile
     return { name: session.name, ip: session.ip, forwards };
   },
+  // joinGuest opens the session of a browser that joined through the tab (guest.js),
+  // on the port of the "guest" message. The guest goes with the tab.
+  async joinGuest(id, cfg) {
+    await ready;
+    const tab = tabs.get(id), port = tab?.guests?.shift();
+    if (!port) throw new Error("the browser has no session port");
+    const { name } = await serveTab(port, cfg);
+    if (tabs.get(id)) tab.nodes.push(name);
+    else globalThis.tabernetes.dropNode(name); // closed meanwhile
+    return name;
+  },
   // prepareJoin is "join" (docker) in a tab: the WebRTC connections live in
   // the tabs, one per tab.
   // relay: join --keep, the node is paired (k8s/tabernetes/paired.go).
@@ -350,6 +361,9 @@ const methods = {
   // A paired node stays (dropNode in tabs.go).
   nodeLeft(id, name) {
     peers.delete(name);
+    // the name of a guest is free then, and the next one may join through another tab
+    const tab = tabs.get(id);
+    if (tab) tab.nodes = tab.nodes.filter((n, i) => i === 0 || n !== name);
     globalThis.tabernetes?.dropNode(name);
   },
   // meshNodes: the docker nodes a new tab connects to.
@@ -439,6 +453,10 @@ self.onconnect = (e) => {
       case "session":
         // the port of the session of the tab (bridge.js), before joinTab
         port.session = data.port;
+        break;
+      case "guest":
+        // the port of the session of a guest, before joinGuest
+        (port.guests ??= []).push(data.port);
         break;
       case "connect":
         // A data channel of a docker node, bridged by the tab: "api" to the

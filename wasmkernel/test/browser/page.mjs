@@ -69,8 +69,8 @@ ${query.has("noframe") ? '<meta http-equiv="Content-Security-Policy" content="fr
 ${query.has("old") ? "<script>delete WebAssembly.Suspending</script>" : ""}
 ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedia = (q) => media(q.replace("(pointer: coarse)", "all")); }</script>' : ""}
 <script type="module">
-import { createCluster } from "./tabernetes.js";
-if (!${query.has("data")}) globalThis.cluster = createCluster(document.getElementById("tabernetes"), {
+import { createCluster, createNode, invited } from "./tabernetes.js";
+if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(document.getElementById("tabernetes"), {
   assets: "/", css: false, registry: ${JSON.stringify(mirrors())}, hostname: "test", links: true, proxy: {},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
 });

@@ -1,5 +1,5 @@
 // Uses the API like a page does: tsc checks index.d.ts with it (mise run lint).
-import { assetFiles, createCluster, runningCluster, type ClusterOptions, type ExecResult, type JoiningNode } from "./index.js";
+import { assetFiles, createCluster, createNode, invited, runningCluster, type ClusterOptions, type ExecResult, type JoiningNode, type BrowserInvitation } from "./index.js";
 
 const options: ClusterOptions = {
   assets: new URL("/tabernetes/", location.href),
@@ -70,9 +70,16 @@ console.log(other?.tabs);
 createCluster(document.body, { links: true, onNodes: (nodes) => { for (const n of nodes) if (n.state === "connected" && !n.here) console.log(n.name); } });
 createCluster(document.body, { node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
 
+if (invited()) createNode(document.body, { assets: "/tabernetes/" });
+const guest: BrowserInvitation = await cluster.join({ browser: true, onChange: ({ state, error }) => console.log(state, error) });
+const guestName: string = await guest.ready;
+console.log(guest.svg, guest.url, guestName);
+
 // @ts-expect-error: assets, not asset
 createCluster(document.body, { asset: "/tabernetes/" });
 // @ts-expect-error: a node in the tab is not paired
 cluster.join({ here: true, keep: true });
 // @ts-expect-error: keep, not kept
 cluster.join({ kept: true });
+// @ts-expect-error: a browser runs no Docker
+cluster.join({ browser: true, keep: true });

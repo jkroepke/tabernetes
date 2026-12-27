@@ -6,9 +6,20 @@
 
 export const DEFAULT_RELAY = "https://ntfy.sh";
 
-const b64url = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+export const b64url = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 const stream = (bytes, t) => new Response(new Blob([bytes]).stream().pipeThrough(t)).arrayBuffer();
+
+// gatheringComplete waits until the offer or answer of pc has its addresses, at most timeout ms.
+export function gatheringComplete(pc, timeout) {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, timeout);
+    pc.addEventListener("icegatheringstatechange", () => {
+      if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
+    });
+  });
+}
 
 const keys = new Map();
 function importKey(key) {
@@ -32,6 +43,16 @@ export async function unseal(key, s) {
   const b = unb64url(s.trim());
   const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.subarray(0, 12) }, await importKey(key), b.subarray(12));
   return JSON.parse(new TextDecoder().decode(await stream(plain, new DecompressionStream("deflate-raw"))));
+}
+
+// publish sends body to a topic. ntfy says no with a reason: the public server allows an
+// address 250 messages a day, and blocks some networks. That 403 has no CORS headers, so
+// it is a plain "Failed to fetch"; the relay is there, both callers have a stream open.
+async function publish(relay, topic, body) {
+  const r = await fetch(`${relay}/${topic}`, { method: "POST", body }).catch(() => { throw new Error(`the relay ${relay} refused the message`); });
+  if (r.ok) return;
+  const why = await r.json().then((j) => j.error, () => r.statusText);
+  throw Object.assign(new Error(`the relay ${relay} refused the message (${r.status}${why ? ` ${why}` : ""})`), { refused: true });
 }
 
 // exchange sends the offer sdp to the paired node p ({relay, topic, key})
@@ -62,15 +83,47 @@ export async function exchange(p, sdp, timeout = 20000) {
       es.onerror = () => reject(new Error(`cannot reach the relay ${relay}`));
     });
     await Promise.race([opened, answer]); // answer: only its timeout
-    // ntfy.sh limits an address, and its 403 has no CORS headers: a plain "Failed to fetch"
-    const r = await fetch(`${relay}/${p.topic}`, { method: "POST", body: await seal(p.key, { sdp, reply, t: Date.now() }) })
-      .catch(() => { throw new Error(`the relay ${relay} refused the message`); });
-    if (!r.ok) throw new Error(`relay ${relay}: ${r.status} ${r.statusText}`);
+    await publish(relay, p.topic, await seal(p.key, { sdp, reply, t: Date.now() }));
     return await answer;
   } finally {
     clearTimeout(timer);
     es.close();
   }
+}
+
+// listen is the other end of exchange, for another browser (guest.js): it calls answer(offer)
+// for every offer that comes for p ({relay, topic, key}) and sends the SDP that it
+// returns back; failed(error) tells when it could not. It resolves to a function that ends
+// it, once it listens.
+export async function listen(p, answer, failed) {
+  const relay = p.relay.replace(/\/+$/, "");
+  const es = new EventSource(`${relay}/${p.topic}/sse`);
+  es.onmessage = async (e) => {
+    let offer;
+    try {
+      const m = JSON.parse(e.data);
+      if (m.event && m.event !== "message") return;
+      offer = await unseal(p.key, m.message);
+      if (typeof offer.sdp !== "string" || !/^tabernetes-[\w-]+$/.test(offer.reply)) return;
+    } catch { return; /* not for us */ }
+    try {
+      const sdp = await answer(offer.sdp);
+      if (sdp) await publish(relay, offer.reply, await seal(p.key, { sdp }));
+    } catch (err) {
+      failed(err);
+    }
+  };
+  try {
+    await new Promise((resolve, reject) => {
+      es.onopen = resolve;
+      es.onerror = () => reject(new Error(`cannot reach the relay ${relay}`));
+    });
+  } catch (e) {
+    es.close();
+    throw e;
+  }
+  es.onerror = null; // it connects again by itself
+  return () => es.close();
 }
 
 // sayGone tells the paired node p that its cluster is gone (poweroff,

@@ -7,7 +7,8 @@
 // the package), served by the page from one directory: assets is its URL.
 import "./wasm_exec.js";
 import { startTerminal } from "./terminal.js";
-import { joinNodes } from "./join.js";
+import { DEFAULT_STUN, joinNodes } from "./join.js";
+import { guestPage, invitation } from "./guest.js";
 import { proxyBuiltins } from "./proxy.js";
 import { proxyHost } from "./proxyhost.js";
 import { framesURL, opener } from "./open.js";
@@ -47,9 +48,14 @@ const WASM_SIZE = typeof TABERNETES_WASM_SIZE === "number" ? TABERNETES_WASM_SIZ
 let created = false;
 let pageBuiltins = null;
 
+// check is what the calls that start something in element have in common.
+function check(who, element) {
+  if (!(element instanceof Element)) throw new TypeError(`${who}: element must be a DOM element`);
+  if (created) throw new Error(`${who}: a page runs one cluster or node`);
+}
+
 export function createCluster(element, options = {}) {
-  if (!(element instanceof Element)) throw new TypeError("createCluster: element must be a DOM element");
-  if (created) throw new Error("createCluster: a page runs one cluster");
+  check("createCluster", element);
   const url = urls(options);
   framesURL(options.frames);
   created = true;
@@ -75,6 +81,35 @@ function urls({ files = {}, assets: base }) {
   };
 }
 
+// invited tells whether this browser opened the link of join({ browser: true }): the page calls
+// createNode then, not createCluster.
+export const invited = () => !!invitation(location.hash);
+
+// createNode makes this page a node of the cluster in the browser of another computer
+// (guest.js). It downloads no control plane.
+export function createNode(element, options = {}) {
+  check("createNode", element);
+  if (!invited()) throw new Error("createNode: the address of the page has no invitation");
+  startNode(element, options, urls(options));
+  created = true;
+}
+
+// startNode is createNode after the checks, for index.js.
+export function startNode(element, options, url) {
+  guestPage(element, invitation(location.hash), { stun: options.stun ?? DEFAULT_STUN, vm: vmFiles(url) });
+}
+
+// vmFiles are the files of the VMs of pods, for vmAPI.
+const vmFiles = (url) => ({
+  version: KERNEL_VERSION,
+  unsupported,
+  workerURL: url("vmWorker"),
+  kernelURL: url("vmKernel"),
+  severalURL: url("vmNodeKernel"),
+  cpuURL: url("vmCPU"),
+  initURL: url("vmInit"),
+});
+
 // start is createCluster after the checks; index.js calls it with the URLs
 // of the data-* attributes.
 export function start(element, options, url, size = 0) {
@@ -93,16 +128,7 @@ export function start(element, options, url, size = 0) {
   const vm = options.pods !== false && url("vmWorker");
   const pods = {
     gpu: url("gpuWorker"),
-    vm: vm ? {
-      version: KERNEL_VERSION,
-      unsupported,
-      workerURL: vm,
-      kernelURL: url("vmKernel"),
-      severalURL: url("vmNodeKernel"),
-      cpuURL: url("vmCPU"),
-      initURL: url("vmInit"),
-      registry: options.registry || undefined,
-    } : undefined,
+    vm: vm ? { ...vmFiles(url), registry: options.registry || undefined } : undefined,
   };
   if (pods.vm) preload(pods.vm);
   // The status line: the nodes, then the forwarded ports.
@@ -168,6 +194,7 @@ export function start(element, options, url, size = 0) {
       // join --here: a node in this tab
       vm: pods.vm && { ...pods.vm, isolated },
       registry: options.registry || undefined,
+      joinPage: options.joinPage,
     });
     const t = await startTerminal(element, {
       cluster,

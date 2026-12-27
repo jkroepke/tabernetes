@@ -25,6 +25,7 @@ license files of what it bundles, so it follows every version bump.
 | `tabernetes.js` (page), `index.js` (npm), `cluster.js` | `wasm_exec.js` of Go | BSD-3-Clause | Go |
 | | [xterm.js](https://github.com/xtermjs/xterm.js) and its fit, web links and WebGL addons | MIT | npm, versions in `web/package.json` |
 | | [noVNC](https://github.com/novnc/noVNC) (`vnc`) | MPL-2.0 | npm package `@novnc/novnc`, unmodified, version in `web/package.json` |
+| | [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (`join --browser`) | MIT | npm, version in `web/package.json` |
 | `gpuworker.js` | [WebLLM](https://github.com/mlc-ai/web-llm) with the TVM runtime, tokenizers and XGrammar that its package bundles | Apache-2.0 | npm package `@mlc-ai/web-llm` |
 | | [loglevel](https://github.com/pimterry/loglevel), bundled in WebLLM | MIT | |
 | `unzstd.js`, `cluster.js`, `vmworker.js` | [zstddec](https://github.com/donmccurdy/zstddec) | MIT AND BSD-3-Clause | npm |
