@@ -207,10 +207,16 @@ func (s *session) api() js.Value {
 		}
 		return promise(func() (any, error) { return s.sh.run(src, out, builtins, stdin), nil })
 	})
-	// incomplete(src): true while src needs more lines
-	set("incomplete", func(a []js.Value) any { return incomplete(a[0].String()) })
-	// commands(): {tools, builtins} for the help text
-	set("commands", func([]js.Value) any { return commands() })
+	// These two are Promises because they call code that may have to load first
+	// (coldCode in web/src/wasm.js): a plain function has no result then.
+	//
+	// incomplete(src): Promise<boolean>, true while src needs more lines
+	set("incomplete", func(a []js.Value) any {
+		src := a[0].String()
+		return promise(func() (any, error) { return incomplete(src), nil })
+	})
+	// commands(): Promise<{tools, builtins}> for the help text
+	set("commands", func([]js.Value) any { return promise(func() (any, error) { return commands(), nil }) })
 	// key(data): a key while a command runs. A full screen program (vi,
 	// kubectl edit, exec -it) gets every key, and key returns true. Otherwise
 	// the terminal handles it (Ctrl-C) and key returns false.

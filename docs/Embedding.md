@@ -96,6 +96,13 @@ starts one at the first prompt, and `cluster.node` is a promise of it. With
 `cpus: 8` (`node: { cpus: 8 }`) it has up to eight CPU cores instead of four. Both need
 a mirror for `ghcr.io` in `registry`, and about 1.5 GB of memory in every tab.
 
+`cluster.shell(name, element)` opens a shell on such a node in a terminal of its own, also while
+the node is not Ready yet: `ps`, `crictl ps` and the logs in `/var/log` show how it starts.
+
+For a bug report, `cluster.logs()` returns the logs of the control plane, also when the cluster
+did not start, and `join({ here: true, verbose: true, log })` gives `log` all that the kubelet and
+containerd of the node log.
+
 `cluster.join({ browser: true })` is `join --browser`: it returns the link (`url`), its QR
 code (`svg`), `ready` with the name of the node, and `close`. Another browser, on a phone or
 a computer, opens the page of the cluster (or the option `joinPage`) with `#join=...` in
@@ -119,8 +126,9 @@ The bundle knows a hash of its assets and appends it to their URLs (`?v=`),
 like the fingerprints of the blog.
 
 `cluster.usage()` tells what the cluster uses in this tab, for a meter on your page:
-`controlPlane` (`cpu` in seconds, `memory` in bytes), and `pods` and `nodes`, each with
-`name`, `cpu`, `memory`, `received` and `sent` (bytes of the network). The CPU time and
+`controlPlane`, `pods` and `nodes`, each with `cpu` in seconds, `memory` in bytes, and `received`
+and `sent` (bytes of the network), and `storage`, what the browser stores on the disk for your
+origin. The CPU time and
 the bytes only grow, so the difference of two calls is the load between them. The memory
 of a pod is that of its whole VM, so it is more than what `kubectl top` shows.
 

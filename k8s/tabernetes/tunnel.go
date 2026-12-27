@@ -6,14 +6,41 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall/js"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+// What went into and out of the Wasm, in bytes: the connections of the nodes and
+// the kubectl outside of it, and what browserFetch gets. The components talk to each
+// other without a network, that does not count. For the meter of a page (web/src/usage.js).
+var bytesReceived, bytesSent atomic.Int64
+
+// browserFetch is fetch() of the browser, counted.
+func browserFetch(r *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	bytesSent.Add(max(r.ContentLength, 0))
+	resp.Body = countedBody{resp.Body}
+	return resp, nil
+}
+
+// countedBody counts the body of an answer while it is read.
+type countedBody struct{ io.ReadCloser }
+
+func (b countedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	bytesReceived.Add(int64(n))
+	return n, err
+}
 
 // dcConn adapts a browser RTCDataChannel to an io.ReadWriteCloser.
 type dcConn struct {
@@ -46,6 +73,7 @@ func newDCConn(dc js.Value) *dcConn {
 			b = make([]byte, arr.Get("length").Int())
 			js.CopyBytesToGo(b, arr)
 		}
+		bytesReceived.Add(int64(len(b)))
 		c.mu.Lock()
 		c.buf = append(c.buf, b...)
 		c.cond.Broadcast()
@@ -99,6 +127,7 @@ func (c *dcConn) Write(p []byte) (int, error) {
 		arr := js.Global().Get(uint8ArrayCtr).New(n)
 		js.CopyBytesToJS(arr, p[:n])
 		c.dc.Call("send", arr)
+		bytesSent.Add(int64(n))
 		p = p[n:]
 		written += n
 	}
@@ -156,6 +185,7 @@ func newPortConn(port js.Value) *portConn {
 			n := len(c.buf)
 			c.buf = append(c.buf, make([]byte, arr.Get("length").Int())...)
 			js.CopyBytesToGo(c.buf[n:], arr)
+			bytesReceived.Add(int64(len(c.buf) - n))
 		}
 		c.cond.Broadcast()
 		return nil
@@ -192,6 +222,7 @@ func (c *portConn) Write(p []byte) (int, error) {
 	js.CopyBytesToJS(arr, p)
 	buf := arr.Get("buffer")
 	c.port.Call("postMessage", buf, []any{buf})
+	bytesSent.Add(int64(len(p)))
 	return len(p), nil
 }
 

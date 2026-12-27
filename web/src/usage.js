@@ -21,7 +21,19 @@ export function measure(go) {
 }
 
 /** what the control plane in this thread uses: seconds of CPU time, bytes */
-export const controlPlane = () => ({ cpu: busy / 1000, memory: globalThis.tabernetesMemory?.buffer.byteLength ?? 0 });
+export function controlPlane() {
+  const [received, sent] = globalThis.tabernetes?.traffic?.() ?? [0, 0];
+  return { cpu: busy / 1000, memory: globalThis.tabernetesMemory?.buffer.byteLength ?? 0, received, sent };
+}
+
+// storage is what the browser stores for the origin of the page. It is null where the
+// browser does not tell.
+export async function storage() {
+  const e = await navigator.storage?.estimate?.().catch(() => null);
+  if (!e) return null;
+  const d = e.usageDetails; // Chromium only
+  return { used: e.usage ?? 0, available: e.quota ?? 0, ...(d ? { images: d.fileSystem ?? 0, program: d.caches ?? 0, cluster: d.indexedDB ?? 0 } : {}) };
+}
 
 const EXEC_PORT = 60250; // of init (wasmkernel/init/init.c)
 const OUT_STDOUT = 1, OUT_EXIT = 3;

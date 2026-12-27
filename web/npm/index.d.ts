@@ -225,6 +225,8 @@ export interface LocalJoinOptions {
    * one takes about 70 MB of memory. Default: 4.
    */
   cpus?: number;
+  /** Whether `log` also gets all that the kubelet and containerd log, not only their errors. */
+  verbose?: boolean;
   /** Gets the output of the node while it starts and runs. */
   log?: (text: string) => void;
 }
@@ -293,6 +295,20 @@ export interface JoinedNode {
   readonly error: string;
 }
 
+export interface ShellOptions {
+  /** The program and its arguments. Default: bash as a login shell. */
+  command?: string[];
+}
+
+/** A shell on a node in this tab, with a terminal of its own. */
+export interface NodeShell {
+  readonly terminal: Terminal;
+  /** Resolves with the exit code of the shell; rejects when the node ends before. The terminal stays until `close`. */
+  readonly exited: Promise<number>;
+  /** Ends the shell and takes its terminal out of the element. */
+  close(): void;
+}
+
 /** A Docker node that `join` prepared. */
 export interface JoiningNode {
   /** The name of the node in the cluster. */
@@ -332,11 +348,31 @@ export interface Usage {
    * The control plane, which all tabs share: seconds of CPU time since it started, and
    * the bytes of its WebAssembly memory.
    */
-  readonly controlPlane: { readonly cpu: number; readonly memory: number };
+  readonly controlPlane: {
+    readonly cpu: number;
+    readonly memory: number;
+    /** Bytes from the nodes (`join`) and of downloads (`helm`, `curl`, `kubectl apply -f <URL>`). */
+    readonly received: number;
+    /** Bytes to them. */
+    readonly sent: number;
+  };
   /** The running pods of this tab. */
   readonly pods: readonly MachineUsage[];
   /** The nodes in this tab (`join({ here: true })`). */
   readonly nodes: readonly MachineUsage[];
+  /**
+   * What the browser stores on the disk for the origin of the page, also what is not of the
+   * cluster, in bytes; null if it does not tell. Chromium tells the parts too: `images` with the
+   * volumes, the `program`, and the saved `cluster` with the files in ~. What a pod or a node writes outside
+   * of a volume is in its memory.
+   */
+  readonly storage: {
+    readonly used: number;
+    readonly available: number;
+    readonly images?: number;
+    readonly program?: number;
+    readonly cluster?: number;
+  } | null;
 }
 
 export interface Cluster {
@@ -407,10 +443,21 @@ export interface Cluster {
   /** Prepares a Docker node, like the command `join`. */
   join(options?: JoinOptions): Promise<JoiningNode>;
   /**
+   * Opens a shell on a node in this tab (`join({ here: true })`) in a terminal of its own, which
+   * fills the element: root on the node, beside its kubelet and containerd. The node has to run
+   * (its state in `nodes` is `connected`), but it need not be Ready.
+   */
+  shell(node: string, element: HTMLElement, options?: ShellOptions): Promise<NodeShell>;
+  /**
    * What the cluster uses in this tab, for a meter: the difference of two calls is
    * the load between them. A machine that does not answer is left out.
    */
   usage(): Promise<Usage>;
+  /**
+   * The last lines of the control plane logs (kube-apiserver, controllers, scheduler and the
+   * kubelets of the tabs), like the command `logs`. It works during the boot and after a crash.
+   */
+  logs(lines?: number): Promise<string>;
   /** Removes a node of `join`, also a kept one of an earlier visit. */
   unjoin(name: string): Promise<void>;
   /**

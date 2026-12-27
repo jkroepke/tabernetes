@@ -142,7 +142,7 @@ const handheld = /iPhone|iPad|Android/.test(navigator.userAgent) || /Mac/.test(n
 
 // browserOf is "Safari 27.3 on iPhone", for kubectl get nodes -o wide.
 export function browserOf({ userAgent: ua, userAgentData } = navigator) {
-  const system = userAgentData?.platform || /iPhone|iPad|Android|Windows|Mac|Linux/.exec(ua)?.[0];
+  const system = userAgentData?.platform || (/iPhone|iPad|Android/.exec(ua) ?? /Windows|Mac|Linux/.exec(ua))?.[0];
   // Edge names Chrome too, and Chrome names Safari
   const [name, version] = [["Edge", /Edg(?:A|iOS)?\/(\d+)/], ["Firefox", /(?:Firefox|FxiOS)\/(\d+)/], ["Chrome", /(?:Chrome|CriOS)\/(\d+)/], ["Safari", /Version\/([\d.]+)/]]
     .map(([n, re]) => [n, re.exec(ua)?.[1]]).find(([, v]) => v) ?? ["Browser", ""];

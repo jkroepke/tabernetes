@@ -502,6 +502,10 @@ func main() {
 	api.Set("sessions", js.FuncOf(func(js.Value, []js.Value) any { return openSessions() }))
 	// dropping(): the number of nodes of closed tabs that are still being deleted
 	api.Set("dropping", js.FuncOf(func(js.Value, []js.Value) any { return droppingNodes() }))
+	// traffic(): the bytes that the control plane received and sent
+	api.Set("traffic", js.FuncOf(func(js.Value, []js.Value) any {
+		return []any{bytesReceived.Load(), bytesSent.Load()}
+	}))
 
 	// proxy(port, method, path, headers, body): Promise<{status, statusText, headers, body}>, see proxy.go
 	api.Set("proxy", js.FuncOf(func(this js.Value, a []js.Value) any { return proxyJS(a) }))
