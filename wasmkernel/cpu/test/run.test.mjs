@@ -279,6 +279,12 @@ test("a page is compiled later, the more of it runs, and only with what still ru
   near((await compiled(990, 0, { threshold: 50_000 })).after, 62_500, 5000);
 });
 
+test("a setting before the start of the CPU leaves the samples as they are", async () => {
+  const [tick, set] = await Promise.all([{}, { jit: false }].map(async (opts) => (await boot(opts)).cpu.x.a64_jit_stat(16)));
+  assert.equal(tick, 1024);
+  assert.equal(set, tick);
+});
+
 test("calls and returns of modules: deep, to another place, through a jump", async () => {
   const calls = new Uint8Array(fs.readFileSync(path.join(dir, "bin/calls")));
   const res = [];

@@ -462,27 +462,27 @@ unsafe fn leaf_hash(words: *const u32, n: u32) -> u32 {
 }
 
 /// The functions of other pages that modules have in the place of a call: the number of each
-/// (`leaf_hash`) and then its instructions. A module names its function by the place in this
-/// list, so that `inline_helper` compares the instructions themselves: two functions can have
+/// (`leaf_hash`, 0: a free place) and then its instructions. A module names its function by the place
+/// in this list, so that `inline_helper` compares the instructions themselves: two functions can have
 /// the same number (`mov w0, #4449; ret` and `mov w0, #13378; ret` do), and a module went on
 /// with the first one after the program had written the second one to its address.
+///
+/// The number says where a function goes. So it has the same place in nearly every machine, and a
+/// module can go to all of them (`ahead.rs`).
 #[repr(C)]
 pub struct Leaves {
-    /// words that are used
-    end: u32,
     pub count: u32,
-    /// by number: the place in `words` + 1
-    at: [u16; LEAF_SLOTS],
-    words: [u32; LEAF_WORDS],
+    at: [[u32; 1 + LEAF as usize]; LEAF_PLACES],
 }
-const LEAF_SLOTS: usize = 4096;
+/// so many places in a row can be the one of a function
+const LEAF_WAYS: usize = 4;
 #[cfg(not(feature = "smp"))]
-const LEAF_WORDS: usize = 16384;
+const LEAF_PLACES: usize = 2048;
 /// one list for all CPUs, which never starts again
 #[cfg(feature = "smp")]
-const LEAF_WORDS: usize = 65535;
+const LEAF_PLACES: usize = 8192;
 #[cfg(not(feature = "smp"))]
-static mut LIST: Leaves = Leaves { end: 0, count: 0, at: [0; LEAF_SLOTS], words: [0; LEAF_WORDS] };
+static mut LIST: Leaves = Leaves { count: 0, at: [[0; 1 + LEAF as usize]; LEAF_PLACES] };
 #[cfg(not(feature = "smp"))]
 pub const LEAVES: *mut Leaves = &raw mut LIST;
 #[cfg(feature = "smp")]
@@ -491,43 +491,46 @@ pub const LEAVES: *mut Leaves = crate::share::LEAVES as *mut Leaves;
 /// compile starts the list again. Not at once: a module may still run.
 pub static mut LEAVES_OLD: bool = false;
 
-/// The place of a function in `LEAVES`. None when the list is full, and for a function with
-/// the number of another one in the list: the cells tell functions apart by their numbers.
-unsafe fn leaf_place(words: *const u32, n: u32) -> Option<u32> {
+/// The place of a function in `LEAVES`; with `at`, whether that is one. None when there is no room,
+/// and for a function with the number of another one in the list: the cells tell functions apart by
+/// their numbers.
+unsafe fn leaf_place(words: *const u32, n: u32, at: Option<u32>) -> Option<u32> {
     let l = &mut *LEAVES;
     #[cfg(not(feature = "smp"))]
     if LEAVES_OLD {
         LEAVES_OLD = false;
-        l.end = 0;
         l.count = 0;
-        l.at = [0; LEAF_SLOTS];
+        l.at = [[0; 1 + LEAF as usize]; LEAF_PLACES];
     }
     #[cfg(feature = "smp")]
     let _held = crate::share::Lock::new();
     let h = leaf_hash(words, n);
-    let mut i = (h >> 5) as usize & (LEAF_SLOTS - 1);
-    loop {
-        let at = l.at[i] as usize;
-        if at == 0 {
-            break;
+    let (mut free, mut there) = (None, None);
+    for k in 0..LEAF_WAYS {
+        let i = ((h >> 5) as usize + k) % LEAF_PLACES;
+        let e = &l.at[i];
+        let wanted = at.is_none_or(|at| at as usize == i);
+        if e[0] == h {
+            if (0..n as usize).any(|k| e[1 + k] != *words.add(k)) {
+                return None;
+            }
+            if wanted {
+                there = there.or(Some(i as u32));
+            }
+        } else if e[0] == 0 && wanted {
+            free = free.or(Some(i));
         }
-        if l.words[at - 1] == h {
-            return (0..n as usize).all(|k| l.words[at + k] == *words.add(k)).then_some(at as u32 - 1);
-        }
-        i = (i + 1) & (LEAF_SLOTS - 1);
     }
-    let at = l.end as usize;
-    if at + 1 + n as usize > LEAF_WORDS || l.count as usize >= LEAF_SLOTS / 4 * 3 {
-        return None;
+    if there.is_some() {
+        return there;
     }
-    l.words[at] = h;
+    let i = free?;
     for k in 0..n as usize {
-        l.words[at + 1 + k] = *words.add(k);
+        l.at[i][1 + k] = *words.add(k);
     }
-    l.end += 1 + n;
+    l.at[i][0] = h;
     l.count += 1;
-    l.at[i] = at as u16 + 1;
-    Some(at as u32)
+    Some(i as u32)
 }
 
 /// Are the instructions at the pc of the registers the ones that a module has in the place
@@ -537,11 +540,11 @@ extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, at: i32) -> i32 {
     unsafe {
         let pc = (*r).pc;
         let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
-        if (*e).x == pc >> 12 && pc & 3 == 0 && (at as u32) < (*LEAVES).end {
-            let leaf = (&raw const (*LEAVES).words as *const u32).add(at as usize);
+        if (*e).x == pc >> 12 && pc & 3 == 0 && (at as usize) < LEAF_PLACES {
+            let leaf = (&raw const (*LEAVES).at[at as usize]) as *const u32;
             let (h, n) = (*leaf, *leaf & 31);
             let host = (pc as u32).wrapping_add((*e).addend);
-            if (host & 0xfff) + n * 4 <= 4096 && (0..n as usize).all(|k| *(host as *const u32).add(k) == *leaf.add(1 + k)) {
+            if n != 0 && (host & 0xfff) + n * 4 <= 4096 && (0..n as usize).all(|k| *(host as *const u32).add(k) == *leaf.add(1 + k)) {
                 // a change of that page makes the cells invalid
                 let s = pages::get(host & !0xfff);
                 (*pages::meta(s)).flags |= pages::PAGE_INL;
@@ -598,7 +601,7 @@ unsafe fn leaf(words: *const u32, room: usize, reg: Option<u32>) -> Option<u32> 
 /// compiled in the place of the call
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Callee {
+pub struct Callee {
     /// the instruction that calls it
     from: u32,
     /// its place in `LEAVES`, and how many instructions it has
@@ -606,17 +609,19 @@ struct Callee {
     n: u32,
     words: [u32; LEAF as usize],
 }
-const CALLEES: usize = 128;
+pub const CALLEES: usize = 128;
 
 /// All that a module is made of: the instructions of a page and what the interpreter saw there. The
 /// compiler reads nothing else that changes while programs run, so that another thread can have it
 /// (`ahead.rs`).
 #[repr(C)]
 pub struct Source {
-    /// for the answer of `ahead.rs`
+    /// for `ahead.rs`: the number of the question, what it wants, and `hash` of the code
     pub id: u32,
     pub slot: u32,
-    code: [u32; 1024],
+    pub ask: u32,
+    pub hash: u32,
+    pub code: [u32; 1024],
     /// a bit per instruction: it ran (the others are not compiled), a jump went there
     ran: [u32; 32],
     marks: [u32; 32],
@@ -712,7 +717,7 @@ pub unsafe fn look(slot: usize, va: u64, src: &mut Source) -> bool {
         let Some(len) = leaf(words, (4096 - (host as usize & 0xfff)) / 4, reg) else {
             continue;
         };
-        if let Some(at) = leaf_place(words, len) {
+        if let Some(at) = leaf_place(words, len, None) {
             let c = &mut src.callee[n];
             (c.from, c.at, c.n) = (i as u32, at, len);
             c.words[..len as usize].copy_from_slice(core::slice::from_raw_parts(words, len as usize));
@@ -5208,6 +5213,24 @@ pub unsafe fn put(slot: usize, made: &Made) -> bool {
     #[cfg(not(feature = "smp"))]
     {
         MAP_OF[slot] = made.map as u16;
+    }
+    true
+}
+
+/// A module that was made for another machine too: `ran` is in it, and the functions of other pages
+/// `callees`. False: it names a place that has something else here.
+#[cfg(not(feature = "smp"))]
+pub unsafe fn adopt(slot: usize, made: &Made, ran: &[u32; 32], callees: &[Callee]) -> bool {
+    if made.map != 0 && !claim(made.map as usize - 1, &made.starts) || !callees.iter().all(|c| leaf_place(c.words.as_ptr(), c.n, Some(c.at)).is_some()) {
+        return false;
+    }
+    // They count as ones that ran, so that a change of them is one of the module.
+    let (ops, marks, words) = (pages::ops(slot), pages::entries(slot), ((*pages::meta(slot)).key - 1) as *const u32);
+    for i in 0..1024 {
+        if bit(ran, i) && (*ops.add(i)).kind == hot::k::Fresh {
+            *(ops.add(i) as *mut u64) = hot::prepare(*words.add(i), i as u32);
+        }
+        *marks.add(i) |= bit(&made.starts, i) as u8;
     }
     true
 }

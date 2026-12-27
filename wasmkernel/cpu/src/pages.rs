@@ -31,6 +31,10 @@ pub const PAGE_SEEN: u32 = 2;
 pub const PAGE_JIT: u32 = 4;
 /// a module of another page has instructions of this page in the place of a call
 pub const PAGE_INL: u32 = 8;
+/// `ahead.rs`: the module that other machines have of the page cannot be used here
+pub const PAGE_OWN: u32 = 16;
+/// `ahead.rs`: this page was asked for before it was hot, and no module came
+pub const PAGE_LATE: u32 = 32;
 /// one module; the bits from here on count the ones that the page had
 pub const PAGE_MODULE: u32 = 256;
 
@@ -311,6 +315,8 @@ pub unsafe fn changed(start: u32, end: u32) {
         let ran = |s: usize| crate::jit::FORCE || (lo..hi.min(1024)).any(|i| (*ops(s).add(i)).kind != hot::k::Fresh);
         CHANGES[0] += 1;
         if let Some(s) = find(page) {
+            #[cfg(not(feature = "smp"))]
+            crate::ahead::changed(s);
             if (*meta(s)).flags & PAGE_INL != 0 {
                 (*meta(s)).flags &= !PAGE_INL;
                 crate::mmu::renew();

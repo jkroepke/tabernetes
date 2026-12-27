@@ -34,12 +34,15 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   const jit = jitHost(memory, opts.jitError ?? ((e) => { if (cpu.x) console.error("jit:", e.message); }));
   // opts.ahead, or AHEAD=<n>: another instance compiles, as on the thread of ../../host/ahead.mjs, and
   // a module is there when the CPU asks for it the nth time. opts.onPage gets both for each page.
+  // opts.other: one instance for several CPUs, compiler() of that file.
   const late = own || opts.onModule ? 0 : Number(opts.ahead ?? globalThis.process?.env.AHEAD ?? 0), answers = [];
-  const other = late ? await compiler(module) : null;
+  const other = late ? opts.other ?? await compiler(module) : null, machine = other?.machine(), known = new Set(machine?.news());
   const ahead = {
     ahead: (at, len) => {
-      answers.push({ ...other.compile(cpu.u8.slice(at, at + len)), asks: 0 });
-      opts.onPage?.(cpu, other);
+      const page = cpu.u8.slice(at, at + len);
+      answers.push({ ...machine.get(page), asks: 0 });
+      for (const hash of machine.news()) known.add(hash);
+      opts.onPage?.(cpu, other, page);
     },
     ready: (at) => {
       if (!answers.length || ++answers[0].asks < late) return 0;
@@ -49,6 +52,7 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
       return 1;
     },
     turn() {},
+    known: (hash) => Number(hash ? known.has(hash >>> 0) : known.size > 0),
   };
   const cpu = { memory, end, get modules() { return jit.modules; }, get moduleBytes() { return jit.bytes; } };
   const imports = {

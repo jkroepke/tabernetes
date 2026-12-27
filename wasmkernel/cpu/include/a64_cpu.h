@@ -160,12 +160,17 @@ struct a64_info {
  *
  *   void a64_ahead(i32 there)    export: 1, there is such a thread; 0, it is gone
  *   void ahead(i32 page, i32 len)
- *            import: bytes for a64_source() of the other thread
+ *            import: bytes for a64_source() of the other thread (struct Source
+ *            of src/jit.rs)
  *   i32  ready(i32 at)
- *            import: 1, it wrote the next answer (struct a64_made) to at;
+ *            import: 1, it wrote the next answer (struct Answer of
+ *            src/ahead.rs, which begins with struct a64_made) to at;
  *            0, there is none; 2, there should be one after a turn of the
  *            event loop
  *   void turn(void)              import: suspends the kernel for such a turn
+ *   i32  known(i32 hash)
+ *            import: has the other thread a module of a page with this number
+ *            (Source.hash), which it made for any machine? 0: of any page?
  */
 struct a64_made {
 	u32 id, slot;		/*  0: of the page */
