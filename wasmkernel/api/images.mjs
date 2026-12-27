@@ -527,15 +527,17 @@ function loadParts(store, p, digests, diffIDs) {
 // image store.
 async function unpackLayer(store, p, l) {
   const done = p.endpoint.parts && l.size >= PARTS_MIN ? linkBusy(store) : () => {};
-  try { await unpack(store, l, p.layer(l.digest, l.size)); } finally { done(); }
+  try { await unpack(store, l, () => p.layer(l.digest, l.size)); } finally { done(); }
 }
-const unpackFile = (store, l, file) => unpack(store, l, checked(l.digest, file.size, async () => file.stream()));
-async function unpack(store, l, { fetch, verify }) {
+const unpackFile = (store, l, file) => unpack(store, l, () => checked(l.digest, file.size, async () => file.stream()));
+async function unpack(store, l, source, last = false) {
+  const { fetch, verify } = source();
   try {
     await store.add(l.digest, fetch, verify, l.mediaType);
   } catch (e) {
     if (e instanceof WebtuxError) throw e;
     const full = e?.name === "QuotaExceededError";
+    if (full && !last && await store.makeRoom()) return unpack(store, l, source, true);
     throw new WebtuxError(full ? "no-space" : "bad-layer",
       `failed to extract layer ${l.digest}: write /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs: ${full ? "no space left on device" : e?.message || String(e)}`);
   }

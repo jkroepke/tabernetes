@@ -24,7 +24,9 @@
 // the quota of the origin if that is less), the least recently used layers
 // go until 80 % are left. A layer that a pod in any tab runs with is never
 // collected (a shared Web Lock per layer, held by the worker of the pod), and
-// neither is one used in the last 2 minutes (imageMinimumGCAge).
+// neither is one used in the last 2 minutes (imageMinimumGCAge). A browser may
+// have less room than its quota says: when a write fails for that, all other
+// layers go (makeRoom), as on a node with DiskPressure.
 //
 // No Node.js API in here.
 import { layerIndex } from "../host/tabfs.mjs";
@@ -478,11 +480,24 @@ class OPFSStore {
 
   // gc removes the least recently used layers that no pod uses, once they
   // take too much room. It returns the bytes it freed.
-  async gc() {
+  async gc() { return await this.#gc(false) ?? 0; }
+
+  // makeRoom removes all layers that no pod uses, because the storage is full.
+  // It reports whether another try may find more room.
+  async makeRoom() {
+    const freed = await this.#gc(true);
+    if (freed !== null) return freed > 0;
+    // another worker does it: a pull unpacks several layers at once
+    await navigator.locks.request(`${this.name}-image-gc`, {}, () => {});
+    return true;
+  }
+
+  // null: another worker does it already
+  async #gc(full) {
     if (!navigator.locks) return 0;
     // one tab at a time
     return navigator.locks.request(`${this.name}-image-gc`, { ifAvailable: true }, async (lock) => {
-      if (!lock) return 0;
+      if (!lock) return null;
       const layers = new Map(); // file name -> {size, used, forgotten, index}
       const get = (n) => layers.get(n) || layers.set(n, { size: 0, used: 0, forgotten: false, index: false }).get(n);
       for await (const [name, h] of this.dir.entries()) {
@@ -498,25 +513,26 @@ class OPFSStore {
       // Layers that forget left to the pods that ran with them, and ones
       // without an index: a pull that broke off, or a layer of a linux/386
       // image that a version of 2026 pulled (it has a .json).
+      let left = 0;
       for (const [name, l] of layers) {
-        if ((l.forgotten || !l.index) && await removeLayer(this.name, this.dir, name)) layers.delete(name);
+        if ((l.forgotten || !l.index) && await removeLayer(this.name, this.dir, name)) { layers.delete(name); left += l.size; }
       }
       let total = 0;
       for (const l of layers.values()) total += l.size;
       const capacity = await imageFSCapacity();
-      if (total <= capacity * HIGH) return 0;
-      const goal = total - capacity * LOW;
-      console.info(`${this.name}: image garbage collection: the image file system is at ${Math.round((total / capacity) * 100)} %, which is over the high threshold (${HIGH * 100} %). Trying to free ${goal} bytes down to the low threshold (${LOW * 100} %).`);
+      if (!full && total <= capacity * HIGH) return left;
+      const goal = full ? total : total - capacity * LOW;
+      console.info(`${this.name}: image garbage collection: ${full ? "no space left, deleting unused images" : `the image file system is at ${Math.round((total / capacity) * 100)} %, which is over the high threshold (${HIGH * 100} %). Trying to free ${goal} bytes down to the low threshold (${LOW * 100} %).`}`);
       let freed = 0;
       const now = Date.now();
       for (const [name, l] of [...layers].sort((a, b) => a[1].used - b[1].used)) {
         if (freed >= goal) break;
-        if (now - l.used < MIN_AGE) continue;
+        if (!full && now - l.used < MIN_AGE) continue;
         // not while a pod runs with it, and not while a pull unpacks it
         if (await removeLayer(this.name, this.dir, name)) freed += l.size;
       }
-      if (freed < goal) console.warn(`${this.name}: image garbage collection freed ${freed} bytes, wanted ${goal}: the other layers are in use`);
-      return freed;
+      if (!full && freed < goal) console.warn(`${this.name}: image garbage collection freed ${freed} bytes, wanted ${goal}: the other layers are in use`);
+      return left + freed;
     });
   }
 
@@ -545,6 +561,7 @@ class MemoryStore {
   // The layers go with the worker: nothing to collect.
   async use() {}
   async gc() { return 0; }
+  async makeRoom() { return false; }
 
   async add(digest, fetch, verify, mediaType) {
     const chunks = [];

@@ -58,3 +58,22 @@ test("a layer from a file that the caller has", async () => {
   await assert.rejects(images.layer(wrong, read), { code: "digest-mismatch" });
   assert.equal(await images.store.index(wrong), null);
 });
+
+test("a pull tries once more when the storage was full and unused layers went", async () => {
+  const images = new Images({}), file = gzipSync(tarOf("etc/hello", "world")), digest = "sha256:" + createHash("sha256").update(file).digest("hex");
+  await images.open();
+  const { store } = images, add = store.add.bind(store);
+  let full = 0, unused = false;
+  store.add = async (...args) => {
+    if (full-- > 0) throw new DOMException("no room", "QuotaExceededError");
+    return add(...args);
+  };
+  store.makeRoom = async () => unused;
+  const pull = () => images.layer(digest, async () => new Blob([file]));
+  full = 1;
+  await assert.rejects(pull(), { code: "no-space", message: /no space left on device/ });
+  unused = true; full = 2;
+  await assert.rejects(pull(), { code: "no-space" });
+  full = 1;
+  assert.ok((await pull()).index.size > 0);
+});
