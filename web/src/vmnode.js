@@ -30,7 +30,8 @@ const KUBELET = 10250;
 // ready (the kubelet has the node Ready), error (why it ended) and open(label) for the connections to the kubelet.
 // onChannel(channel) gets the connections of the node to the kube-apiserver,
 // log(text) the output of the agent, progress({loaded, total}) the bytes of the image while it downloads.
-export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, verbose = false, onChannel, log, progress, pulled }) {
+// uplink: a MessagePort for the flows between its pods and those of the tabs (nodePeer in links.js).
+export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, verbose = false, uplink, onChannel, log, progress, pulled }) {
   const node = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close, usage: () => api.usage(), shell: (element, options) => openShell(handle, element, options) };
   let tail = "";
   const state = (s) => {
@@ -93,6 +94,7 @@ export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, verbose 
       onChannel(ch);
     },
   });
+  handle.uplink(uplink);
   return node;
 }
 

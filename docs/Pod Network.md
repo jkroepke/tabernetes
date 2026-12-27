@@ -44,8 +44,37 @@ The worker of the client does what conntrack does on a node
 - `ping` works between pods. A ClusterIP does not answer it, as with
   kube-proxy.
 
-A TCP connection to a pod on a joined node goes through Go and the
-port-forward of the apiserver instead. UDP does not get there.
+## Pods on other nodes
+
+| From a tab pod to | Way |
+| --- | --- |
+| a pod in another tab, or in another browser (`join --remote`) | worker to worker, over WebRTC to another browser |
+| a pod on a node from `join --here` | the packets go to the worker of the node, and back the same way |
+| a pod on a node with Docker (`join --docker`) | TCP only, through Go and the port-forward of the apiserver |
+
+A node from `join --here` is a complete node with flannel, and flannel sends
+what it does not know to the gateway of the node: the worker of its VM. That
+worker asks Go like the worker of a pod does and forwards the packets
+(`wasmkernel/host/router.mjs`). So the pods there reach the tab pods with TCP,
+UDP and `ping` too, and each side sees the pod IP of the other one.
+
+```mermaid
+flowchart LR
+  subgraph here["join --here"]
+    p["Pod"] --- f["flannel,<br/>kube-proxy"] --- r["Worker of the node<br/>(router)"]
+  end
+  subgraph tab["tab-1"]
+    w1["Pod worker"] --- p1["Pod"]
+  end
+  subgraph remote["browser-1 (join --remote)"]
+    w2["Pod worker"] --- p2["Pod"]
+  end
+  r <-- "MessagePort" --> w1
+  r <-- "WebRTC" --> w2
+  w1 <-- "WebRTC" --> w2
+```
+
+Pods on a node with Docker do not reach the tab pods.
 
 ## LoadBalancer Services and NodePorts
 
@@ -146,8 +175,6 @@ Go also answers the DNS queries that the pods send to the cluster DNS
 Other names resolve to an address that goes out through `fetch()`, HTTP on
 port 80 only.
 
-UDP between a pod in the tab and a pod on a joined node is not there.
-
 ## NetworkPolicies
 
 NetworkPolicies work for the tab pods, as with a network plugin that enforces
@@ -164,5 +191,6 @@ that is open stays open when a policy changes.
   not know its address: only an ipBlock of `0.0.0.0/0` (with or without
   `except`) allows it.
 - Traffic from the node is not checked: probes, `exec`, `port-forward`, the
-  terminal, `proxy`, and the API server that calls a webhook. The pods of a
-  node from `join` are not checked either (flannel has no policies).
+  terminal, `proxy`, and the API server that calls a webhook. Traffic between
+  the pods of real nodes (`join --here`, `join --docker`) is not checked either
+  (flannel has no policies). Between a pod of `join --here` and a tab pod it is.

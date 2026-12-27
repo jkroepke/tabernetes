@@ -28,8 +28,10 @@
 - A private window has little room for images: Chrome gives it 5 to 7 % of the
   memory of your computer. A pod whose image does not fit says `no space left on
   device`.
-- UDP works between the pods of the tabs, not between them and the pods of
-  joined nodes. Pods reach the outside only with HTTP on port 80.
+- The pods of a node with Docker (`join --docker`) do not reach the pods in
+  browsers, and those reach them with TCP only, not UDP. All other pods reach
+  each other ([Pod network](Pod%20Network#pods-on-other-nodes)).
+- Pods in the tab reach the outside only with HTTP on port 80.
 - The address of a LoadBalancer Service and the node ports exist inside the
   cluster only, not in the network of your computer. The browser gets there
   with the link in the status line or [`proxy`](Terminal#proxy-and-vnc).
@@ -38,7 +40,7 @@
 - A pod on a joined node does not reach the kubelets of the tabs, so
   metrics-server has to run in a tab to see every node
   ([kubectl top](Pods#kubectl-top-and-autoscaling)).
-- Pods on joined nodes reach each other only when the nodes are on the same
+- Pods on nodes with Docker reach each other only when the nodes are on the same
   Docker network. flannel sends their packets from container to container,
   not through the browser.
 - WebRTC needs a port forward or TURN when both sides sit behind NAT, and

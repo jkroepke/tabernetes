@@ -558,6 +558,11 @@ func main() {
 		}
 		return nil
 	}))
+	// nodeNetwork(name, peer): the way of packets to a joined node (nodenet.go).
+	api.Set("nodeNetwork", js.FuncOf(func(this js.Value, a []js.Value) any {
+		setNodeNetwork(a[0].String(), a[1])
+		return nil
+	}))
 	// unjoin(name): Promise removes a paired node, its pairing and its pods.
 	api.Set("unjoin", js.FuncOf(func(this js.Value, a []js.Value) any {
 		name := a[0].String()

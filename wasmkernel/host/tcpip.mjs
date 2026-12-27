@@ -506,7 +506,7 @@ export class Network {
     if (type === ETH_ARP) { this.#arp(f, v); return; }
     // nobody listens to broadcasts and multicasts
     if (type !== ETH_IPV4 || f[14] >> 4 !== 4 || f[0] & 1) return;
-    if (this.claimIP && v.getUint32(30) !== u32(this.gateway) && this.claimIP(f.subarray(ETH_HEADER, ETH_HEADER + v.getUint16(16)), f.subarray(30, 34))) return;
+    if (this.claimIP && v.getUint32(30) !== u32(this.gateway) && this.claimIP(f.subarray(ETH_HEADER, ETH_HEADER + v.getUint16(16)), f.subarray(30, 34))) { this.recycle(f); return; }
     if (v.getUint16(20) & 0x3fff) {
       f = this.#reassemble(f, v);
       if (!f) return;
@@ -589,14 +589,14 @@ export class Network {
     if (frame.buffer.byteLength === SPARE && this.spares.length < SPARES) this.spares.push(frame.buffer);
   }
 
-  /** An IP packet from another kernel (claimIP) for this one. */
-  inject(packet) {
+  /** An IP packet from another kernel (claimIP) for this one. mayDrop: as deliver of net.mjs. */
+  inject(packet, mayDrop) {
     const b = new Uint8Array(ETH_HEADER + packet.length);
     b.set(this.podMAC, 0);
     b.set(this.mac, 6);
     b[12] = ETH_IPV4 >> 8;
     b.set(packet, ETH_HEADER);
-    this.deliver(b);
+    this.deliver(b, mayDrop);
   }
 
   // Sends an IP packet to the pod: fill(frame, offset) writes its size bytes of payload.

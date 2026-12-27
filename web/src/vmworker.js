@@ -17,13 +17,14 @@ import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
 import { mirrorFor, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
 import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
+import { podLinks } from "./links.js";
 import { nodeImages } from "./nodeimages.js";
 import { openVolume } from "./volumes.js";
 import { unpackStream } from "./zstd.js";
 import { compileFor } from "../../wasmkernel/host/ahead.mjs";
-import { HOST, PORT, UDP } from "../../wasmkernel/host/flows.mjs";
+import { HOST, ICMP, PORT, TCP, UDP } from "../../wasmkernel/host/flows.mjs";
 import { run as runCPU } from "../../wasmkernel/host/kernelworker.mjs";
-import { SPARE } from "../../wasmkernel/host/tcpip.mjs";
+import { Router } from "../../wasmkernel/host/router.mjs";
 
 // What this worker says goes to the one that runs vm.js: the tab, or the
 // shared worker of the control plane through a port of its own ("port"
@@ -596,75 +597,9 @@ function clusterNetwork(net, m) {
   };
 }
 
-// link opens the way to the worker of another pod: the port carries IP
-// packets of the two kernels (wasmkernel/host/flows.mjs), and vm.js has given
-// its other end to that worker.
-//
-// A message costs both threads some 40 us, more than the kernel needs for a
-// packet of 64 KiB. So a kernel in a large transfer sends the packets of a
-// run (until it gives the thread away: defer) in one message, or every
-// LINK_BATCH bytes. A large transfer: the run before sent and got more than
-// LINK_BULK bytes, and it goes on while a run moves more than LINK_SMALL.
-// Every other packet goes at once: a request or its answer that waits for
-// the end of the run costs 10 % of the time of a small request, because
-// the two kernels then work one after the other.
-// A message is {f: buffers of the frames, n: their lengths, s: spare
-// buffers}: the buffer of a large frame is used again (tcpip.mjs, frame),
-// so the side that got more of them than it sent hands them back.
-const LINK_BATCH = 256 << 10, LINK_SPARES = 64, LINK_BULK = 96 << 10, LINK_SMALL = 16 << 10;
-const links = new Map(); // number (vm.js) -> {port, send}
-function link(n, port) {
-  let f = [], sizes = [], size = 0, owed = 0;
-  // The bytes that this run of the kernel sent and got, whether its end is asked for, and
-  // whether the run before was part of a large transfer.
-  let run = 0, got = 0, asked = false, busy = false;
-  const flush = () => {
-    if (!f.length) return;
-    const net = vm.network, s = owed > 0 ? net.spares.splice(-owed) : [];
-    owed -= s.length;
-    const m = { f, n: sizes, s };
-    f = [];
-    sizes = [];
-    size = 0;
-    port.postMessage(m, s.length ? m.f.concat(s) : m.f);
-  };
-  const endRun = () => {
-    busy = run + got > (busy ? LINK_SMALL : LINK_BULK);
-    run = got = 0;
-    asked = false;
-    flush();
-  };
-  const send = (frame) => {
-    if (!asked) { asked = true; vm.network.defer(endRun); }
-    if (frame.buffer.byteLength === SPARE && owed > -LINK_SPARES) owed--;
-    f.push(frame.buffer);
-    sizes.push(frame.length);
-    size += frame.length;
-    run += frame.length;
-    if (!busy || size >= LINK_BATCH) flush();
-  };
-  port.onmessage = ({ data: m }) => {
-    if (!vm) return;
-    const net = vm.network;
-    owed = Math.min(owed + m.s.length, LINK_SPARES);
-    for (const b of m.s) net.recycle(new Uint8Array(b));
-    for (let i = 0; i < m.f.length; i++) {
-      if (m.f[i].byteLength === SPARE && owed < LINK_SPARES) owed++;
-      got += m.n[i];
-      net.flows.receive(new Uint8Array(m.f[i], 0, m.n[i]), send);
-    }
-  };
-  links.set(n, { port, send });
-}
-
-// unlink: the other pod is gone.
-function unlink(n) {
-  const l = links.get(n);
-  if (!l) return;
-  links.delete(n);
-  l.port.close();
-  vm?.network.flows.unlink(l.send);
-}
+// The ways to the workers of other pods: vm.js gives their other ends to those.
+let router = null; // of a node: its pods are behind it (nodeNetwork)
+const links = podLinks(() => router ?? vm?.network);
 
 // answered takes what the pod waits for (clusterNetwork) out of conns.
 function answered(id) {
@@ -715,13 +650,11 @@ function nodeNetwork(machine, m, image) {
     file: (path) => lateFile(m, image, path),
     late: () => withLate(m, image, async (late) => ({ layers: await Promise.all(late) })),
   });
-  // Services and pods are for kube-proxy and flanneld. A pod may start before
-  // their rules are there, and must not take us for the cluster DNS or for the
-  // web server that it asks. A pod in a tab is one that no node reaches.
+  // Services are for kube-proxy. A pod may start before its rules are there, and
+  // must not take us for the cluster DNS or for the web server that it asks.
   const elsewhere = (o, ip) => {
-    const pod = ip.startsWith("10.244.");
-    if (!pod && !ip.startsWith("10.96.")) return false;
-    queueMicrotask(() => o.reset(pod ? HOST : PORT));
+    if (!ip.startsWith("10.96.")) return false;
+    queueMicrotask(() => o.reset(PORT));
     return true;
   };
   net.claimFlow = (flow) => elsewhere(flow, flow.ip);
@@ -754,14 +687,43 @@ function nodeNetwork(machine, m, image) {
   };
   const nodes = new BroadcastChannel(`tabernetes-nodes-${m.cluster}`);
   const me = ip4u(ip4(m.ip));
+  // flannel has no route to the pods of the tabs and of other browsers, which have no
+  // flannel. So the node sends what is for them to its default gateway, us. Go decides about
+  // each flow (nodenet.go), and the packets go to the worker of that pod.
+  router = new Router({
+    gateway: m.gateway,
+    deliver: (packet, mayDrop) => net.inject(packet, mayDrop),
+    claim(flow, proto, from) {
+      const id = --outbound;
+      conns.set(id, flow);
+      void uplink.then((port) => port.postMessage({ id, proto: PROTOCOLS[proto], from, ip: flow.ip.join?.(".") ?? flow.ip, port: flow.port, via: "" }));
+    },
+  });
+  router.defer = (fn) => net.defer(fn);
   net.claimIP = (packet, to) => {
-    const u = ip4u(to);
-    if (u >>> 8 !== me >>> 8 || u === me) return false;
-    nodes.postMessage({ to: u, packet: packet.slice() });
+    const u = ip4u(to), net24 = u >>> 8;
+    if (net24 === me >>> 8) { // another node
+      if (u === me) return false;
+      nodes.postMessage({ to: u, packet: packet.slice() });
+      return true;
+    }
+    if (u >>> 16 !== PODS && net24 !== TABS) return false;
+    router.receive(packet);
     return true;
   };
   nodes.onmessage = ({ data }) => { if (data.to === me) net.inject(data.packet); };
 }
+
+// The networks of the pods and of the nodes that are browsers (k8s/tabernetes/main.go), as
+// the start of a number.
+const PODS = 10 << 8 | 244, TABS = (100 << 16 | 80 << 8 | 1) >>> 0;
+const PROTOCOLS = { [TCP]: "TCP", [UDP]: "UDP", [ICMP]: "ICMP" };
+
+// The way to Go for the flows of a node, a MessagePort with nodePeer (links.js) at its other end.
+let setUplink;
+const uplink = new Promise((r) => {
+  setUplink = (port) => { port.onmessage = ({ data }) => receive(data); r(port); };
+});
 
 const ip4u = (a) => ((a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3]) >>> 0;
 
@@ -831,9 +793,10 @@ function receive(m) {
     case "answer": answered(m.id)?.accept(); break;
     case "refuse": answered(m.id)?.reset(m.noHost ? HOST : PORT); break;
     case "drop": answered(m.id)?.drop(); break;
-    case "forward": answered(m.id)?.forward(m.ip, m.port, links.get(m.link)?.send ?? null); break;
-    case "link": link(m.link, m.port); break;
-    case "unlink": unlink(m.link); break;
+    case "forward": answered(m.id)?.forward(m.ip, m.port, links.sender(m.link)); break;
+    case "link": links.add(m.link, m.port); break;
+    case "unlink": links.remove(m.link); break;
+    case "uplink": setUplink(m.port); break;
     // the endpoints of a Service with UDP changed
     case "recheck": vm?.network.flows.recheck(); break;
     // the pod stops: the persistent volumes go back first

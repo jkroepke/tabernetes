@@ -110,7 +110,8 @@ func dialFromAPIServer(ctx context.Context, network, addr string) (net.Conn, err
 // tab without one). A connection to one of them goes straight to its VM,
 // not through the port-forward of the apiserver: that path costs two TLS
 // connections, SPDY and a WebSocket in Go, and a list of pods per
-// connection. Pods on joined nodes still take it.
+// connection. Pods on joined nodes still take it from here; the pods of the
+// tabs reach those of join --here directly (nodenet.go).
 
 // tabNodes returns the nodes of the open tabs.
 func tabNodes() []*tabNode {

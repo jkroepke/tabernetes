@@ -53,8 +53,12 @@ const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
     check("Service on the other node, by name", r.ok, r.out);
     r = await tab.until("kubectl exec p2 -- wget -T 5 -qO- http://p1", (x) => x.out.includes("hello-1"), 20000); // kube-proxy of the second node may be later
     check("and back", r.ok, r.out);
-    r = await tab.sh("kubectl exec p1 -- ping -c 2 $(kubectl get pod p2 -o jsonpath='{.status.podIP}')");
-    check("ping between the nodes (VXLAN)", / 0% packet loss/.test(r.out), r.out);
+    // Before flannel has its routes, the packets go through the workers (nodenet.go). They are lost for the
+    // moment in which one node has its route and the other one has no VXLAN device yet.
+    r = await tab.until("kubectl exec -n kube-flannel ds/kube-flannel-ds -c kube-flannel -- ip route", (x) => /dev flannel/.test(x.out), 20000);
+    check("flannel has its routes", r.ok, r.out);
+    r = await tab.until("kubectl exec p1 -- ping -c 2 $(kubectl get pod p2 -o jsonpath='{.status.podIP}')", (x) => / 0% packet loss/.test(x.out), 10000);
+    check("ping between the nodes (VXLAN)", r.ok, r.out);
     await tab.sh("kubectl expose pod p2 --port 80 --name lb --type LoadBalancer");
     r = await tab.until("kubectl get service lb -o jsonpath='{.status.loadBalancer.ingress[0].ip}:{.spec.ports[0].nodePort}'", (x) => /^10\.0\.2\.\d+:\d+/.test(x.out), 20000);
     const [lb, nodePort] = r.out.trim().split(":");

@@ -40,7 +40,9 @@ import (
 //   - a pod on a tab node gets the packets straight from the VM of the
 //     client (web/src/vmworker.js, wasmkernel/host/flows.mjs): Go is out of
 //     the way after its answer, and the flow keeps its endpoint;
-//   - a TCP connection to a pod on a joined node goes through the
+//   - so does a pod on a node from join --here: its VM is one more end of
+//     such a link (nodenet.go), in both directions;
+//   - a TCP connection to a pod on a node with Docker goes through the
 //     port-forward of the apiserver (podnet.go). There is no way for UDP;
 //   - DNS answers what the kubernetes plugin of CoreDNS answers: A records
 //     of Services, of the pods behind headless Services (hostname.subdomain
@@ -652,7 +654,9 @@ func onNode(proto corev1.Protocol, ip string, port int) bool {
 // hop is where traffic of a pod goes.
 type hop struct {
 	vm     *vmPod   // a pod on a tab node: the VMs talk to each other
-	port   int      // of that pod
+	node   *nodeNet // a pod on a joined node, or the node: its VM takes the packets
+	ip     string   // of that pod
+	port   int
 	conn   net.Conn // TCP to anything else
 	answer bool     // a ping of a host that is there: the gateway answers it
 }
@@ -700,7 +704,7 @@ func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (
 	// a pod in the host network has the address of its node
 	host := inNet(b.ip, nodeCIDR)
 	if host && (b.pod == nil || b.pod.Kind != "Pod") {
-		return b.reachNode(ctx, proto)
+		return b.reachNode(ctx, proto, src)
 	}
 	var tp *tabPod
 	if !host {
@@ -711,6 +715,9 @@ func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (
 		_, cs, err := podNetClient()
 		if err != nil {
 			return hop{}, err
+		}
+		if n := nodeNetOf(cmp.Or(b.node, nodeOfPod(b.ip))); n != nil && src != "" {
+			return hop{node: n, ip: b.ip, port: b.port}, nil
 		}
 		if b.pod != nil && b.pod.Kind == "Pod" {
 			pod, err = cs.CoreV1().Pods(b.pod.Namespace).Get(ctx, b.pod.Name, metav1.GetOptions{})
@@ -727,7 +734,7 @@ func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (
 		case nil:
 			return hop{}, fmt.Errorf("dial %s:%d: the pod has not started", b.ip, b.port)
 		case *vmPod:
-			return hop{vm: w, port: b.port}, nil
+			return hop{vm: w, ip: b.ip, port: b.port}, nil
 		default: // a language model (webllm.go): TCP only
 			if proto == corev1.ProtocolTCP {
 				c, err := w.dial(int32(b.port))
@@ -749,14 +756,17 @@ func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (
 // with a hostPort, or on the address of the control plane to the apiserver (the
 // endpoint of the Service kubernetes). Everything else that listens there (etcd)
 // is not for pods.
-func (b backend) reachNode(ctx context.Context, proto corev1.Protocol) (hop, error) {
+func (b backend) reachNode(ctx context.Context, proto corev1.Protocol, src string) (hop, error) {
+	if n := nodeNetAt(b.ip); n != nil && src != "" && (proto != corev1.ProtocolTCP || b.port != 10250) {
+		return hop{node: n, ip: b.ip, port: b.port}, nil
+	}
 	addr := ""
 	switch {
 	case proto == protocolICMP:
 		return hop{answer: true}, nil
 	case proto != corev1.ProtocolTCP:
 		if v, port := hostPod(proto, b.ip, b.port); v != nil {
-			return hop{vm: v, port: port}, nil
+			return hop{vm: v, ip: b.ip, port: port}, nil
 		}
 		return hop{}, fmt.Errorf("dial udp %s:%d: port unreachable", b.ip, b.port)
 	case b.ip == advertiseIP && b.port == 6443:
@@ -770,7 +780,7 @@ func (b backend) reachNode(ctx context.Context, proto corev1.Protocol) (hop, err
 		}
 	default:
 		if v, port := hostPod(proto, b.ip, b.port); v != nil {
-			return hop{vm: v, port: port}, nil
+			return hop{vm: v, ip: b.ip, port: port}, nil
 		}
 		return hop{}, fmt.Errorf("dial tcp %s:%d: connect: connection refused", b.ip, b.port)
 	}

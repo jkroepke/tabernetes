@@ -4,6 +4,7 @@
 // worker, and with it the VM.
 
 import { atomics } from "./isolated.js";
+import { peer } from "./links.js";
 import { machine } from "./usage.js";
 
 // The kernel waits for the host in the middle of a system call: that needs
@@ -282,7 +283,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           case "pulling": on.pulling(m.i); break;
           case "progress": on.progress?.({ loaded: m.loaded, total: m.total }); break;
           case "pulled": on.pulled(m.i, m); break;
-          case "started": if (!ended) running.set(handle, opts.hostname); on.started(m.i, m); warmSoon(); break;
+          case "started": if (!handle.ended) running.set(handle, opts.hostname); on.started(m.i, m); warmSoon(); break;
           case "console": on.console(m.data); break;
           case "log": on.log(m.i, m.data); break;
           case "exit": on.exit(m.i, m.code, m.message || "", m.log || "", !!m.oom); break;
@@ -340,38 +341,12 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           close() { flush(); if (conns.delete(id)) send({ type: "close", id }); },
         };
       };
-      // The ways to other pods: a MessageChannel from worker to worker, made
-      // when the first packet goes there. A pod ends its links with it.
-      const links = new Map(); // the handle of the other pod -> number of the link
-      let lastLink = 0, ended = false;
-      const handle = {
-        link(peer, port) {
-          links.set(peer, ++lastLink);
-          send({ type: "link", link: lastLink, port }, [port]);
-        },
-        unlink(peer) {
-          const link = links.get(peer);
-          if (links.delete(peer)) send({ type: "unlink", link });
-        },
-        get ended() { return ended; },
+      const handle = Object.assign(peer(send), {
         // setMemory changes the memory limit (on.memory tells the end).
         setMemory(bytes) { send({ type: "memory", bytes }); },
-        // forward: what the pod opened (on.dial) goes to port of another pod
-        // of a browser, or of the pod itself (its handle, with the address ip).
-        forward(id, ip, port, peer) {
-          if (peer.ended) { handle.refuse(id); return; }
-          if (peer !== handle && !links.has(peer)) {
-            const { port1, port2 } = new MessageChannel();
-            handle.link(peer, port1);
-            peer.link(handle, port2);
-          }
-          send({ type: "forward", id, ip, port, link: links.get(peer) || 0 });
-        },
         // recheck: the endpoints of a Service with UDP changed. The flows
         // through Services ask again (on.dial with via).
         recheck() { send({ type: "recheck" }); },
-        // answer: the gateway answers the ping in place of the host.
-        answer(id) { send({ type: "answer", id }); },
         // connect opens a TCP connection to port of the pod, from the
         // gateway. onEnd: the pod sent a FIN, onClose: the connection is gone.
         // flow: the reader calls read() of the connection. to: another
@@ -388,12 +363,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           send({ type: "accept", id, flow });
           return conn(id);
         },
-        // refuse resets it, as a host where nothing listens (an ICMP error for
-        // UDP); noHost: as a router that finds no such host.
-        refuse(id, noHost) { send({ type: "refuse", id, noHost: !!noHost }); },
-        // drop forgets it without an answer, as a NetworkPolicy drops the
-        // packet; the pod may send the SYN again.
-        drop(id) { send({ type: "drop", id }); },
+        // uplink: the way of a node to Go for its flows (nodePeer in links.js)
+        uplink(port) { send({ type: "uplink", port }, [port]); },
         // egress tells whether the pod may reach names outside the cluster
         // (a NetworkPolicy, k8s/tabernetes/netpol.go).
         egress(allowed) { send({ type: "egress", allowed }); },
@@ -414,10 +385,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         // volumes are written back (at most 5 s).
         stop() {
           const end = () => {
-            ended = true;
             running.delete(handle);
-            for (const peer of links.keys()) peer.unlink(handle);
-            links.clear();
+            handle.leave();
             worker.terminate();
             for (const c of conns.values()) c.onClose();
             conns.clear();
@@ -433,7 +402,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           void stopped.then(() => stopping.delete(stopped));
           return stopped;
         },
-      };
+      });
       return handle;
     },
   };

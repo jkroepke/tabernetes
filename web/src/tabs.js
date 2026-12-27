@@ -155,6 +155,8 @@ export async function connectCluster(url, tries = 0) {
       port.postMessage({ type: "guest", port: guestPort }, [guestPort]);
       return this.rpc("joinGuest", cfg);
     },
+    // nodeNetwork hands over the port for the flows of the node name (nodePeer in links.js).
+    nodeNetwork(name, uplink) { port.postMessage({ type: "nodeNetwork", name, port: uplink }, [uplink]); },
     // close leaves a control plane that is gone (poweroff, reboot), before
     // the tab connects to the next one.
     close() {

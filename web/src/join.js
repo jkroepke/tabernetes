@@ -8,6 +8,7 @@ import { mirrorsOf } from "../../wasmkernel/api/images.mjs";
 import { DEFAULT_RELAY, exchange, gatheringComplete, sayGone } from "./relay.js";
 import { serveTab } from "./bridge.js";
 import { inviteGuest } from "./guest.js";
+import { nodePeer } from "./links.js";
 import { qrLines, qrSVG } from "./qr.js";
 import { progressLine } from "./progress.js";
 import { MAX_CPUS, nodeVM } from "./vmnode.js";
@@ -450,8 +451,12 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
       m: Object.keys(mirrorsOf(registry)), // for the containerd of the node
       f: info.flannel,
     });
+    // its pods reach those of the tabs, and the other way round
+    const { port1: uplink, port2 } = new MessageChannel();
+    if (cluster) cluster.nodeNetwork(info.name, port2);
+    else globalThis.tabernetes.nodeNetwork(info.name, nodePeer(port2));
     node = nodeVM({
-      vm, image, registry, info, token, cpus, verbose, log, progress, pulled,
+      vm, image, registry, info, token, cpus, verbose, uplink, log, progress, pulled,
       onChannel: (ch) => (cluster ? cluster.bridge(ch) : globalThis.tabernetes.attachChannel(ch)),
     });
     if (cluster) cluster.dataChannels.set(info.name, open);

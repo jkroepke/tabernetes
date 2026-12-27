@@ -1069,20 +1069,31 @@ func (v *vmPod) outbound(id int, proto corev1.Protocol, ip string, port int, via
 		return
 	}
 	to, err := route(ctx, proto, v.tp.ip, ip, port, via)
+	if !answerFlow(v.h, id, to, err) {
+		pipeTCP(accept(), to.conn)
+	}
+}
+
+// answerFlow tells the peer h (web/src/links.js) what route has decided about its
+// flow id. It returns false for a connection that ends in Go (to.conn).
+func answerFlow(h js.Value, id int, to hop, err error) bool {
 	switch {
 	case errors.Is(err, errDropped):
 		// no answer: the pod sends the packet again, and that one is checked
 		// again
-		v.h.Call("drop", id)
+		h.Call("drop", id)
 	case err != nil:
-		v.h.Call("refuse", id, errors.Is(err, errNoRoute))
+		h.Call("refuse", id, errors.Is(err, errNoRoute))
 	case to.vm != nil:
-		v.h.Call("forward", id, to.vm.tp.ip, to.port, to.vm.h)
+		h.Call("forward", id, to.vm.tp.ip, to.port, to.vm.h)
+	case to.node != nil:
+		h.Call("forward", id, to.ip, to.port, to.node.h)
 	case to.answer:
-		v.h.Call("answer", id)
+		h.Call("answer", id)
 	default:
-		pipeTCP(accept(), to.conn)
+		return false
 	}
+	return true
 }
 
 // resolve answers a DNS query of the pod (clusternet.go).
