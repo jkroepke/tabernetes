@@ -780,7 +780,9 @@ request. Paths start at the root of the repository, or are names of files in `k8
   goroutine cannot wait"). After a hibernation, a goroutine may return into
   the middle of a function that is not loaded: its results are on the stack
   without a map for the garbage collector, so such a stack is scanned
-  conservatively. A command that many visitors type belongs into `FIRST` of
+  conservatively. A function that JavaScript calls (`js.FuncOf`) and that waits for a part returns
+  `undefined`: the first `help` of a visit failed (2026-12-27). What may call cold code
+  returns a `promise`. A command that many visitors type belongs into `FIRST` of
   `train.mjs`: the console says which function loads a part
   (`tabernetes: function N loads part P`, debug level; `functionNames` of
   `wasmbin.mjs` has its name, from the binary before `split.mjs`).

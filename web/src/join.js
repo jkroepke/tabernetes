@@ -570,6 +570,13 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   // The calls of the page (lib.js). nodeReady(name) tells whether the node
   // is Ready in the cluster.
   const api = {
+    // a shell on a node in this tab (nodeshell.js)
+    async shell(name, element, options) {
+      const n = nodes.find((x) => x.info.name === name && x.here);
+      if (!n) throw new Error(`shell: ${name} is not a node in this tab`);
+      if (n.pc.connectionState !== "connected") throw new Error(`shell: ${name} ${n.pc.connectionState === "failed" ? "ended" : "does not run yet"}`);
+      return n.pc.shell(element, options);
+    },
     // what the nodes in this tab use (usage.js)
     usage: async () => (await Promise.all(nodes.filter((n) => n.here).map((n) => n.pc.usage()))).flat(),
     async join({ here: inTab = false, cpus, log = () => {}, keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {

@@ -79,6 +79,8 @@ EOF`);
       return cluster.nodes.filter((n) => n.name === joining.name).map((n) => n.state).join();
     }, line);
     check("cluster.join, accept and Ready", nodes === "connected", nodes);
+    const net = await tab.page.evaluate(async () => (await globalThis.cluster.usage()).controlPlane);
+    check("the network of the control plane", net.received > 10000 && net.sent > 10000, JSON.stringify(net));
   } finally {
     if (failed && container) {
       console.log(docker("logs", "--tail", "40", container));

@@ -147,7 +147,7 @@ func (chartRepository) RoundTrip(r *http.Request) (*http.Response, error) {
 	if inWasm(r.URL.Hostname()) {
 		return wasmClient.Transport.RoundTrip(r)
 	}
-	resp, err := http.DefaultTransport.RoundTrip(r)
+	resp, err := browserFetch(r)
 	if err != nil && r.Context().Err() == nil {
 		err = fmt.Errorf("%w (%s must allow CORS requests; if it does not, use the chart from an OCI registry, or download it and drop it on the terminal)", err, r.URL.Host)
 	}
@@ -233,7 +233,7 @@ func (t chartRegistry) mirror(domain string) (*url.URL, map[string]string, error
 // HEAD request that turns a tag into a digest.
 func fetchManifest(r *http.Request) (*http.Response, error) {
 	const digest = "Docker-Content-Digest"
-	resp, err := http.DefaultTransport.RoundTrip(r)
+	resp, err := browserFetch(r)
 	if err != nil || r.Method != http.MethodHead || resp.StatusCode != http.StatusOK ||
 		resp.Header.Get(digest) != "" || !strings.Contains(r.URL.Path, "/manifests/") {
 		return resp, err
@@ -241,7 +241,7 @@ func fetchManifest(r *http.Request) (*http.Response, error) {
 	resp.Body.Close()
 	r = r.Clone(r.Context())
 	r.Method = http.MethodGet
-	if resp, err = http.DefaultTransport.RoundTrip(r); err != nil || resp.StatusCode != http.StatusOK {
+	if resp, err = browserFetch(r); err != nil || resp.StatusCode != http.StatusOK {
 		return resp, err
 	}
 	b, err := io.ReadAll(resp.Body)

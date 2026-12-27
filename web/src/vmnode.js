@@ -8,6 +8,7 @@
 // reaches the kubelet on port 10250, and what a node sends to another node
 // (VXLAN of flannel, for example) goes from worker to worker over a
 // BroadcastChannel, also between tabs (nodeNetwork in vmworker.js).
+import { openShell } from "./nodeshell.js";
 import { mirrorEndpoint, mirrorsOf } from "../../wasmkernel/api/images.mjs";
 import { vmAPI } from "./vm.js";
 
@@ -29,7 +30,7 @@ const KUBELET = 10250;
 // onChannel(channel) gets the connections of the node to the kube-apiserver,
 // log(text) the output of the agent.
 export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, onChannel, log, pulled }) {
-  const node = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close, usage: () => api.usage() };
+  const node = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close, usage: () => api.usage(), shell: (element, options) => openShell(handle, element, options) };
   let tail = "";
   const state = (s) => {
     if (node.connectionState === "closed" || node.connectionState === s) return;

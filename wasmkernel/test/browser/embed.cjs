@@ -24,6 +24,18 @@ async function main() {
     assert.match(s, /\[ {2}OK {2}\] Started kube-apiserver \(\d+\.\ds\)/);
     assert.doesNotMatch(s, /\[ \.{4} \]/);
   });
+  // Both ask Go for something whose code loads later: the first time counts.
+  await check("the first command has several lines, the second is help", async () => {
+    const idle = async () => { for (let i = 0; i < 100 && await page.evaluate(() => globalThis.cluster.busy); i++) await wait(100); };
+    for (const line of ["for i in 1 2; do", "echo li''ne $i", "done", "help"]) {
+      await page.evaluate((l) => globalThis.cluster.type(l), line);
+      await wait(100);
+      await idle();
+    }
+    const s = await screen(page);
+    assert.match(s, /\nline 1\nline 2\n/);
+    assert.match(s, /alias cd echo/);
+  });
   await check("runningCluster in a tab without a cluster, and the commands of a link", async () => {
     const other = await t.context.newPage();
     await other.goto(`${URL}/xterm.css`);
@@ -76,7 +88,7 @@ async function main() {
       await new Promise((res) => setTimeout(res, 300));
       return [first, await cluster.usage()];
     });
-    assert.ok(b.controlPlane.cpu > a.controlPlane.cpu && b.controlPlane.memory > 50e6, JSON.stringify([a, b]));
+    assert.ok(b.controlPlane.cpu > a.controlPlane.cpu && b.controlPlane.memory > 50e6 && b.storage.used > 1e6, JSON.stringify([a, b]));
   });
   await t.close();
   const old = await openTab({ url: URL, query: "data" });
