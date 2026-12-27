@@ -55,28 +55,40 @@ fs.mkdirSync(cache, { recursive: true });
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm", ".css": "text/css", ".json": "application/json" };
 const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
 
-// ?old: a browser without JSPI, ?phone: one whose main pointer is a finger, ?noframe: no frames
+// ?old: a browser without JSPI, ?phone: one whose main pointer is a finger, ?noframe: no frames,
+// ?data: the URLs in data-* attributes, the old way to configure tabernetes.js
 const page = (query) => `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${query.has("noframe") ? '<meta http-equiv="Content-Security-Policy" content="frame-src \'none\'">' : ""}
 <title>tabernetes</title>
 <body style="margin:0;background:#000">
-<div id="tabernetes" style="height:95vh"
-  data-wasm="tabernetes.wasm.zst" data-size="${wasmSize()}"
-  data-worker="unzstd.js" data-cluster="cluster.js" data-gpu-worker="gpuworker.js" data-vm-worker="vmworker.js"
-  data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init" data-vm-node-kernel="vm/node/vmlinux.wasm"
-  data-registry='{"docker.io": ${hubMirror()}, "ghcr.io": "http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io"${registries.map((r) => `, "${r}": "http://127.0.0.1:${env.PORT || 8079}/x/${r}"`).join("")}}' data-hostname="test"></div>
+<div id="tabernetes" style="height:95vh"${query.has("data") ? dataAttributes() : ""}></div>
 <div id="tabernetes-status"></div>
 <link rel="stylesheet" href="xterm.css">
 ${query.has("old") ? "<script>delete WebAssembly.Suspending</script>" : ""}
 ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedia = (q) => media(q.replace("(pointer: coarse)", "all")); }</script>' : ""}
-<script type="module" src="tabernetes.js"></script>
+<script type="module">
+import { createCluster, createNode, invited } from "./tabernetes.js";
+if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(document.getElementById("tabernetes"), {
+  assets: "/", css: false, registry: ${JSON.stringify(mirrors())}, hostname: "test", links: true, proxy: {},
+  status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
+});
+</script>
 `;
+const dataAttributes = () => `
+  data-wasm="tabernetes.wasm.zst" data-size="0"
+  data-worker="unzstd.js" data-cluster="cluster.js" data-gpu-worker="gpuworker.js" data-vm-worker="vmworker.js"
+  data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init" data-vm-node-kernel="vm/node/vmlinux.wasm"
+  data-registry='${JSON.stringify(mirrors())}' data-hostname="test"`;
 
+const mirrors = () => ({
+  "docker.io": hubMirror(), "ghcr.io": `http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io`,
+  ...Object.fromEntries(registries.map((r) => [r, `http://127.0.0.1:${env.PORT || 8079}/x/${r}`])),
+});
 function hubMirror() {
   const url = env.OUTSIDE_PORT === "80" ? "http://hub.localhost/" : "/";
-  return JSON.stringify(env.INDEXER ? { url, parts: url } : url);
+  return env.INDEXER ? { url, parts: url } : url;
 }
 
 const npm = path.resolve(env.NPM ?? path.join(import.meta.dirname, "../../../.build/npm"));
@@ -92,9 +104,6 @@ const frames = new URLSearchParams(location.search).get("frames");
 globalThis.cluster = createCluster(document.getElementById("terminal"), { assets: "/npm/assets/", registry: location.origin, frames: frames ?? undefined });
 </script>
 `;
-
-// the size of the unpacked binary, for the progress: unknown is fine
-const wasmSize = () => 0;
 
 // --- the registry: one curl per blob or manifest that is not in the cache ---
 const hub = env.REGISTRY ?? "https://registry-1.docker.io";

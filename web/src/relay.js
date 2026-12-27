@@ -45,6 +45,15 @@ export async function unseal(key, s) {
   return JSON.parse(new TextDecoder().decode(await stream(plain, new DecompressionStream("deflate-raw"))));
 }
 
+// publish sends body to a topic. ntfy says no with a reason: the public server allows an
+// address 250 messages a day, and blocks some networks.
+async function publish(relay, topic, body) {
+  const r = await fetch(`${relay}/${topic}`, { method: "POST", body }).catch(() => { throw new Error(`cannot reach the relay ${relay}`); });
+  if (r.ok) return;
+  const why = await r.json().then((j) => j.error, () => r.statusText);
+  throw Object.assign(new Error(`the relay ${relay} refused the message (${r.status}${why ? ` ${why}` : ""})`), { refused: true });
+}
+
 // exchange sends the offer sdp to the paired node p ({relay, topic, key})
 // and returns its answer. It subscribes to the reply topic before it posts
 // the offer, so the answer cannot come too early.
@@ -73,8 +82,7 @@ export async function exchange(p, sdp, timeout = 20000) {
       es.onerror = () => reject(new Error(`cannot reach the relay ${relay}`));
     });
     await Promise.race([opened, answer]); // answer: only its timeout
-    const r = await fetch(`${relay}/${p.topic}`, { method: "POST", body: await seal(p.key, { sdp, reply, t: Date.now() }) });
-    if (!r.ok) throw new Error(`relay ${relay}: ${r.status} ${r.statusText}`);
+    await publish(relay, p.topic, await seal(p.key, { sdp, reply, t: Date.now() }));
     return await answer;
   } finally {
     clearTimeout(timer);
@@ -84,8 +92,9 @@ export async function exchange(p, sdp, timeout = 20000) {
 
 // listen is the other end of exchange, for a phone (phone.js): it calls answer(offer)
 // for every offer that comes for p ({relay, topic, key}) and sends the SDP that it
-// returns back. It resolves to a function that ends it, once it listens.
-export async function listen(p, answer) {
+// returns back; failed(error) tells when it could not. It resolves to a function that ends
+// it, once it listens.
+export async function listen(p, answer, failed) {
   const relay = p.relay.replace(/\/+$/, "");
   const es = new EventSource(`${relay}/${p.topic}/sse`);
   es.onmessage = async (e) => {
@@ -98,9 +107,9 @@ export async function listen(p, answer) {
     } catch { return; /* not for us */ }
     try {
       const sdp = await answer(offer.sdp);
-      if (sdp) await fetch(`${relay}/${offer.reply}`, { method: "POST", body: await seal(p.key, { sdp }) });
+      if (sdp) await publish(relay, offer.reply, await seal(p.key, { sdp }));
     } catch (err) {
-      console.warn("tabernetes: answering a phone:", err);
+      failed(err);
     }
   };
   try {

@@ -119,10 +119,22 @@ export interface ClusterOptions {
   node?: boolean | Omit<LocalJoinOptions, "here">;
   /** The STUN server of `join`; an empty string for none. */
   stun?: string;
-  /** The ntfy server that `join --keep` signals through. Default: https://ntfy.sh */
+  /** The ntfy server that `join --keep` and `join --phone` signal through. Default: https://ntfy.sh */
   relay?: string;
+  /** The page that a phone opens (`join --phone`). Default: this one, without its query. */
+  phonePage?: string | URL;
   /** The size of the binary in bytes, for the progress bar. The package knows its own. */
   size?: number;
+  /**
+   * Take the commands of a link to the page, `#run=kubectl+get+nodes`, as the command
+   * `share` makes them: the terminal puts them on the prompt, and nothing runs before the
+   * visitor presses Enter. They leave the address of the page. Default: false.
+   */
+  links?: boolean;
+  /** Gets `Cluster.nodes` each time that one of them has changed. */
+  onNodes?: (nodes: readonly JoinedNode[]) => void;
+  /** Gets `Cluster.busy` each time that it has changed: for a button that calls `type`. */
+  onBusy?: (busy: boolean) => void;
   /** More commands of the terminal, by name. */
   builtins?: Record<string, Builtin>;
 }
@@ -225,6 +237,61 @@ export interface LocalNode {
   readonly ready: Promise<void>;
 }
 
+/** A phone as a node, like `join --phone`. */
+export interface PhoneJoinOptions {
+  phone: true;
+  /** The page that the phone opens, which calls `createNode`. Default: `phonePage` of the cluster. */
+  page?: string | URL;
+  /** The ntfy server to signal through. Default: `relay` of the cluster. */
+  relay?: string;
+  /** Gets what happens to the phone. */
+  onChange?: (change: PhoneChange) => void;
+}
+
+export interface PhoneChange {
+  /**
+   * `gone`: the phone left or its connection failed; it may come back by itself.
+   * `refused`: it could not join, `error` says why.
+   */
+  readonly state: "connecting" | "joined" | "gone" | "refused";
+  /** The name of the node, once it has one. */
+  readonly name?: string;
+  readonly error?: string;
+}
+
+/** The QR code for one phone. The node ends with this tab, `close` or `unjoin`. */
+export interface PhoneInvitation {
+  /** The link in the code. It holds a secret: show it only to the user. */
+  readonly url: string;
+  /** The QR code of it, the text of an `<svg>` element with a white background. */
+  readonly svg: string;
+  /** Resolves to the name of the node once it is Ready. Rejects when the phone was refused. */
+  readonly ready: Promise<string>;
+  /** Drops the code, and the phone if it joined. */
+  close(): void;
+}
+
+/** A node that joined, or is about to: with `join` here, in the terminal, or in another tab. */
+export interface JoinedNode {
+  readonly name: string;
+  /** Whether it runs in this tab (`join --here`). */
+  readonly here: boolean;
+  /** Whether it is a phone that joined through this tab (`join --phone`). */
+  readonly phone: boolean;
+  /** Whether it is paired (`join --keep`): it comes back after a reload. */
+  readonly keep: boolean;
+  /**
+   * The connection of this tab to it. `waiting`: for the answer of the node. `connected`
+   * is not Ready yet: `ready` of `join` tells that, or `api.fetch`.
+   */
+  readonly state: "waiting" | "connecting" | "connected" | "disconnected" | "failed" | "closed";
+  /**
+   * Why the node in this tab ended, or why the last try to reach a paired node failed (this
+   * tab goes on trying): the relay does not take the message, or the node does not answer. Else empty.
+   */
+  readonly error: string;
+}
+
 /** A Docker node that `join` prepared. */
 export interface JoiningNode {
   /** The name of the node in the cluster. */
@@ -234,8 +301,7 @@ export interface JoiningNode {
   /**
    * Resolves once the node is Ready in the cluster. Rejects when its
    * connection fails, or when it is removed (`unjoin`, `reset`) before. It has no
-   * timeout: the user may never run the command. It asks kubectl, so it
-   * waits for a command line that runs in the terminal.
+   * timeout: the user may never run the command.
    */
   readonly ready: Promise<void>;
   /**
@@ -244,6 +310,32 @@ export interface JoiningNode {
    * `keep`.
    */
   accept(answer: string): Promise<void>;
+}
+
+/** What a machine in the tab uses. `cpu` and the bytes only grow until the machine ends. */
+export interface MachineUsage {
+  /** The name of the pod, or of the node. */
+  readonly name: string;
+  /** Seconds of CPU time since it started, of all its CPUs. */
+  readonly cpu: number;
+  /** Bytes of memory in use, with the kernel. */
+  readonly memory: number;
+  /** Bytes that its network card received. */
+  readonly received: number;
+  /** Bytes that its network card sent. */
+  readonly sent: number;
+}
+
+export interface Usage {
+  /**
+   * The control plane, which all tabs share: seconds of CPU time since it started, and
+   * the bytes of its WebAssembly memory.
+   */
+  readonly controlPlane: { readonly cpu: number; readonly memory: number };
+  /** The running pods of this tab. */
+  readonly pods: readonly MachineUsage[];
+  /** The nodes in this tab (`join({ here: true })`). */
+  readonly nodes: readonly MachineUsage[];
 }
 
 export interface Cluster {
@@ -302,13 +394,22 @@ export interface Cluster {
    * option. Rejects when it cannot start. After `reset` it is the new one.
    */
   readonly node: Promise<LocalNode> | undefined;
+  /** The nodes of `join` that this tab knows, also paired ones of an earlier visit. */
+  readonly nodes: readonly JoinedNode[];
   /**
    * Starts a real node in this tab, like `join --here`: see the option `node`.
    * Rejects when the browser or the page cannot run one.
    */
   join(options: LocalJoinOptions): Promise<LocalNode>;
+  /** A QR code that makes a phone a node, like `join --phone`. */
+  join(options: PhoneJoinOptions): Promise<PhoneInvitation>;
   /** Prepares a Docker node, like the command `join`. */
   join(options?: JoinOptions): Promise<JoiningNode>;
+  /**
+   * What the cluster uses in this tab, for a meter: the difference of two calls is
+   * the load between them. A machine that does not answer is left out.
+   */
+  usage(): Promise<Usage>;
   /** Removes a node of `join`, also a kept one of an earlier visit. */
   unjoin(name: string): Promise<void>;
   /**
@@ -318,7 +419,12 @@ export interface Cluster {
    * SharedWorker (rejects without one).
    */
   reset(): Promise<void>;
-  /** Types a command line into the terminal and runs it, as if the user did. */
+  /** Whether the terminal has no prompt: it boots, or a command line runs in it. */
+  readonly busy: boolean;
+  /**
+   * Types a command line into the terminal and runs it, as if the user did. It replaces
+   * what is on the prompt. While a command line runs (`busy`), that one gets the keys.
+   */
   type(command: string): Promise<void>;
 }
 
@@ -327,3 +433,23 @@ export interface Cluster {
  * and puts its terminal into element. A page runs one cluster.
  */
 export declare function createCluster(element: HTMLElement, options?: ClusterOptions): Cluster;
+
+/**
+ * Whether a phone opened this page with the QR code of `join({ phone: true })`. The page
+ * calls `createNode` then instead of `createCluster`.
+ */
+export declare function invited(): boolean;
+
+/**
+ * Shows in `element` that this phone can be a node of the cluster in the browser of
+ * another computer, asks, and runs the pods. It takes the options of `createCluster` and uses
+ * `assets`, `files` and `stun`. Throws when the page is not `invited()`.
+ */
+export declare function createNode(element: HTMLElement, options?: ClusterOptions): void;
+
+/**
+ * Tells before `createCluster` whether it will boot a cluster (`null`) or join the
+ * one that runs already: `tabs` is the number of tabs that are in it, 0 in the moment
+ * after the last one closed. It starts nothing. Pass the same options.
+ */
+export declare function runningCluster(options?: ClusterOptions): Promise<{ readonly tabs: number } | null>;

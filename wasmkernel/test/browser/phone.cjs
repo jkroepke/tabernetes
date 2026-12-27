@@ -46,6 +46,8 @@ async function openPhone(link, log) {
   Object.assign(process.env, env);
   page.on?.("console", (m) => log(`[phone ${m.type()}] ${m.text()}`));
   await page.goto(link);
+  const button = () => page.evaluate(() => !!document.querySelector(".tabernetes-phone button"));
+  for (const end = Date.now() + 20000; !await button() && Date.now() < end;) await sleep(50);
   const text = () => page.evaluate(() => document.querySelector(".tabernetes-phone")?.innerText ?? "");
   return {
     page, close, text,
@@ -115,6 +117,7 @@ async function openPhone(link, log) {
       must(alloc.trim() === "4 1Gi", alloc);
       return r.out.replace(/\s+/g, " ").trim();
     });
+    if (failed) throw new Error("the phone did not join");
     await check("the relay saw neither the key nor an SDP", async () => {
       const key = /phone=([\w-]+)/.exec(link)[1];
       must(relay.seen.length === 2 && !JSON.stringify(relay.seen).includes(key) && !/v=0|candidate/.test(JSON.stringify(relay.seen)), JSON.stringify(relay.seen).slice(0, 300));
@@ -206,11 +209,14 @@ EOF`);
       } finally { await other.close(); }
     });
     await check("unjoin phone-1", async () => {
-      await tab.sh("unjoin phone-1");
+      await tab.type("unjoin phone-1\r");
+      await tab.shows((t) => /phone-1 is gone/.test(t));
       const r = await tab.until("kubectl get nodes", ({ out }) => !out.includes("phone-1"), 10000);
       must(r.ok, r.out);
-      await phone.shows(/Connection lost/);
+      await phone.shows(/removed this phone/);
     });
+  } catch (e) {
+    console.log(`FAIL  ${e.message}`);
   } finally {
     await phone?.close();
     await tab.close();

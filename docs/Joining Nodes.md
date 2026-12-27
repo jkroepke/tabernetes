@@ -1,6 +1,6 @@
 # Joining nodes
 
-A real machine joins the cluster with Docker. The node container runs a
+A real machine joins the cluster with Docker, and a [phone](#a-phone) with a QR code. The node container runs a
 kubelet, containerd, kube-proxy and the tabernetes agent, and it talks to the
 browser over WebRTC. The node images it needs (pause, kube-proxy, flannel,
 CoreDNS) are in the node image. See [Node container](Node%20Container) for
@@ -142,6 +142,60 @@ Some commands to look around there:
 | `iptables -t nat -L KUBE-SERVICES -n` | the rules of kube-proxy for the Services |
 | `dmesg` | the log of the kernel |
 
+## A phone
+
+`join --phone` shows a QR code. Scan it with a phone and tap "Join with this
+phone", and the phone is the node `phone-1`:
+
+```console
+$ kubectl get nodes
+NAME      STATUS   ROLES     AGE   VERSION
+phone-1   Ready    browser   5s    v1.38.0
+tab-1     Ready    browser   2m    v1.38.0
+```
+
+The phone needs a browser that runs pods: Safari 27 (iOS 27) or a current Chrome.
+It is a node like a [tab](Tabs%20and%20the%20Shared%20Worker): its kubelet runs in
+the control plane on your computer, and only the Linux VMs of its pods run on the
+phone, at most four. The phone pulls the images itself.
+
+```mermaid
+sequenceDiagram
+  participant W as Shared worker
+  participant T as Tab on the computer
+  participant R as ntfy relay
+  participant P as Page on the phone
+
+  T->>R: wait on a topic made from the key in the QR code
+  P->>R: offer, sealed with the key
+  R-->>T: offer
+  T->>R: answer, sealed
+  R-->>P: answer
+  T<<->>P: WebRTC
+  T->>W: open a session for phone-1
+  W->>P: start the VM of a pod (through the tab)
+```
+
+- **The code is for one phone.** Its key is in the part of the link that no server
+  sees. Once a phone has joined, the code is worthless, and the phone gets a new key,
+  with which it comes back after a reload or a lost connection.
+- **The phone gets no access to the cluster**, only its pods with their Secrets and
+  ServiceAccount tokens, like every node.
+- **Keep the page open and the screen on.** The page keeps the screen on where the
+  browser allows it. iOS stops a page in the background: the node goes a
+  moment later, a Deployment starts its pods elsewhere, and the phone joins again when you
+  come back to the page.
+- **The tab with the code stays open.** The connection ends in that tab.
+- **Volumes stay on the computer.** A PersistentVolumeClaim of the class `standard`
+  is in the storage of your computer's browser, so its pod does not run on the phone.
+- Phone and computer in the same network find each other directly. Between a mobile
+  network and a home network it may fail, because there is no TURN server.
+- The public ntfy server limits the messages per day of an internet address, and blocks
+  some networks. `join --phone --relay <URL>` or the option `relay` takes another one.
+- The phone opens the page that you have open, so a page on `localhost` does not work.
+
+`unjoin phone-1` removes the phone.
+
 ## Paired nodes
 
 `join --keep` pairs the node instead (`k8s/tabernetes/paired.go`,
@@ -150,7 +204,7 @@ its tabs close and when the page reloads, and nothing is pasted back.
 
 Signaling goes through a relay that both sides reach with outgoing HTTPS: an
 [ntfy](https://ntfy.sh) server, `https://ntfy.sh` by default
-(`join --relay <URL>` or `data-relay` for another one).
+(`join --relay <URL>` or the option `relay` for another one).
 
 ```mermaid
 sequenceDiagram

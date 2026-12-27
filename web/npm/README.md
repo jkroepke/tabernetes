@@ -188,6 +188,18 @@ ends with its tab. It has up to four CPU cores if the
 [page allows it](#what-the-page-needs), and up to eight with `node: { cpus: 8 }` or
 `cluster.join({ here: true, cpus: 8 })`.
 
+A phone can be a node too, like with `join --phone`. It opens your page through a QR
+code, and the page then calls `createNode` instead of `createCluster`:
+
+```js
+if (invited()) createNode(element, options);
+else createCluster(element, options);
+
+const phone = await cluster.join({ phone: true });
+box.innerHTML = phone.svg; // the QR code, for one phone
+await phone.ready; // "phone-1"
+```
+
 TypeScript types come with the package (`index.d.ts`), with every option.
 
 ## What the page needs

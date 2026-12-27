@@ -185,3 +185,29 @@ the repository, or are names of files in `web/src`.
   for the terminal, which needs one stream. Go says with each write which one it is
   (`holdWriter.stderr`), and `bridge.js` keeps the order of both, so `output` is what the
   terminal would show.
+- **A phone is a node** (`join --phone`, `web/src/phone.js`, Joe, 2026-12-27): the session
+  of a thin tab, whose messages go over a data channel. `wire.js` carries MessagePorts, also
+  those inside of messages (the ways between pods), so `vm.js` and `vmworker.js` do not know
+  about it. The tab of the computer is the tab side of the session and passes on only
+  `spawn`, so the phone reaches no shell and no API. The phone runs only the files of its own
+  page (`ownFiles`), and drops volumes of its own browser. The full node (`join --here`) needs 1.5
+  to 4 GB, more than iOS gives a page (about 1.5 GB), so it was no option. No spare VM and no
+  warm-up on a phone, for its memory. A spare buffer that a pod hands back to another one
+  (`link` in `vmworker.js`) does not cross the wire. 20 MB from a pod of the phone to a pod
+  of the tab: 21 to 25 MB/s (two headless Chromium on one machine). Both sides must have the same version
+  of Tabernetes. The relay counts messages (ntfy.sh: per address and day), so a phone
+  whose computer is gone stops after five tries. Test: `wasmkernel/test/browser/phone.cjs`.
+- **`cluster.usage`** (`web/src/usage.js`, `session_usage` of init, 2026-12-27): for a meter on
+  the page of the blog, which calls `tabernetesTerminal.usage()`. A browser tells a page neither
+  its CPU time nor its memory, so the control plane counts the time inside of Go (`go._resume`)
+  and says how large its memory is, and each machine answers from `/proc`. It needs no shell, so
+  it works while a command runs. With one pod and one node a call takes 3 to 15 ms (headless
+  Chromium). The CPU time that the emulator spends for a machine outside of the guest, like the
+  JIT, is not in it.
+- **The page of the blog uses the API of the package** (Joe, 2026-12-27): `tabernetes.js`
+  exports `createCluster`, and what the page had to read from the terminal, the status line
+  or a global became a call: `runningCluster` (`running.js`: a Web Lock of the shared worker,
+  because looking for a shared worker starts it), `links`, `onNodes`, `onBusy`, `type`,
+  `usage`. The `data-*` attributes stay until the blog has moved: Renovate bumps the
+  release there on its own. `ready` of `join` asks the kube-apiserver and not `kubectl`, which
+  waits for the command line of the terminal. Test: `wasmkernel/test/browser/embed.cjs`.

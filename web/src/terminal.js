@@ -16,6 +16,8 @@ import { sayAllGone } from "./relay.js";
 import { dropFiles, fileBuiltins, quote, readFile, writeFile } from "./files.js";
 import { touchKeys, touchScroll } from "./touch.js";
 import { wrap } from "./wrap.js";
+import { controlPlane } from "./usage.js";
+import { bootLog } from "./bootlog.js";
 import * as tourSteps from "./tour.js";
 
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
@@ -100,8 +102,8 @@ export async function startTerminal(el, opts) {
   term.writeln("");
 
   const t0 = performance.now();
-  const since = () => ((performance.now() - t0) / 1000).toFixed(1).padStart(5);
-  globalThis.tabernetesStatus = (s) => term.writeln(`${DIM(`[${since()}s]`)} ${s}`);
+  const steps = bootLog((s) => term.write(s), () => ((performance.now() - t0) / 1000).toFixed(1), () => term.cols);
+  globalThis.tabernetesStatus = steps.step;
   // The images that forget left to the pods that still ran with them.
   sweepLayers().catch(() => {});
   // With a shared worker, the control plane runs there, and so do the shell,
@@ -129,6 +131,7 @@ export async function startTerminal(el, opts) {
     term.onData((d) => { if (cluster?.ended?.off && /[\r\n]/.test(d)) restart(); });
     return { term };
   }
+  steps.end();
   const { session } = joined;
   // bytes of output from Go so far, and up to where xterm.js was asked to ack
   let shown = 0, acked = 0;
@@ -422,7 +425,8 @@ export async function startTerminal(el, opts) {
   let early = "", asked = 0;
   async function submit() {
     submitting = true;
-    try { await submitLine(); } finally { submitting = false; }
+    opts.onBusy?.(true);
+    try { await submitLine(); } finally { submitting = false; opts.onBusy?.(false); }
   }
   async function submitLine() {
     const input = line;
@@ -855,7 +859,8 @@ async function bootHere(term, opts, logs, crash) {
     gpu: p.gpu ? gpuAPI(p.gpu) : undefined,
   };
   const session = await globalThis.tabernetes.openTab(host);
-  Object.assign(session, { readFile: async (...a) => readFile(...a), writeFile: async (...a) => writeFile(...a) });
+  Object.assign(session, { readFile: async (...a) => readFile(...a), writeFile: async (...a) => writeFile(...a),
+    usage: async () => ({ controlPlane: controlPlane(), machines: await host.vm?.usage() ?? [] }) });
   return { session, name: session.name, ip: session.ip };
 }
 
@@ -888,7 +893,7 @@ async function fetchBinary(term, opts, parts) {
   // Download, decompression (in a worker) and compilation run at the same time.
   const dl = await download(opts.wasmURL);
   const { body, cached } = dl;
-  // The page knows the exact size of the file (data-size), the header only maybe.
+  // The page knows the exact size of the file (the option size), the header only maybe.
   const size = opts.wasmSize || dl.total;
   let total = size, loaded = 0;
   // The line must fit into one row: once it wraps, \r only returns to the

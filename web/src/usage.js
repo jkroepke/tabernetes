@@ -1,0 +1,58 @@
+// What the control plane and the machines of a tab use: cluster.usage() of the
+// npm package, for a meter on the page. Nothing is measured until someone asks,
+// except for the time in Go, which is two readings of the clock each time that
+// Go runs.
+
+let busy = 0, running = false;
+
+// measure counts the time that the thread spends in go. All of the control plane
+// (the kube-apiserver, the controllers, the shells) is in it.
+export function measure(go) {
+  const resume = go._resume;
+  go._resume = function () {
+    if (running) { resume.call(this); return; } // JavaScript that Go called calls Go
+    const t0 = performance.now();
+    running = true;
+    try { resume.call(this); } finally {
+      running = false;
+      busy += performance.now() - t0;
+    }
+  };
+}
+
+/** what the control plane in this thread uses: seconds of CPU time, bytes */
+export const controlPlane = () => ({ cpu: busy / 1000, memory: globalThis.tabernetesMemory?.buffer.byteLength ?? 0 });
+
+const EXEC_PORT = 60250; // of init (wasmkernel/init/init.c)
+const OUT_STDOUT = 1, OUT_EXIT = 3;
+
+// machine asks the init of a VM (its handle, vm.js) for what all of the machine
+// uses. It resolves to null when it does not answer.
+export function machine(handle, name) {
+  return new Promise((resolve) => {
+    let got = new Uint8Array(0), text = "";
+    const done = (v) => { clearTimeout(timer); resolve(v); conn.close(); };
+    const timer = setTimeout(() => done(null), 2000);
+    const data = (b) => {
+      const all = new Uint8Array(got.length + b.length);
+      all.set(got); all.set(b, got.length);
+      got = all;
+      while (got.length >= 5) {
+        const size = new DataView(got.buffer, got.byteOffset).getUint32(1);
+        if (got.length < 5 + size) return;
+        if (got[0] === OUT_EXIT) { done(parse(name, text)); return; }
+        if (got[0] !== OUT_STDOUT) { done(null); return; } // an init that does not know it
+        text += new TextDecoder().decode(got.subarray(5, 5 + size));
+        got = got.subarray(5 + size);
+      }
+    };
+    const conn = handle.connect(EXEC_PORT, () => conn.write(new TextEncoder().encode('{"usage":true}\n')), data, () => {}, () => done(null));
+  });
+}
+
+// parse reads the answer of init: "cpu <ms>", "mem <KiB>" and "net <bytes in> ... <bytes out> ...".
+export function parse(name, text) {
+  const f = Object.fromEntries(text.trim().split("\n").map((l) => l.split(" ")).map(([k, ...v]) => [k, v.map(Number)]));
+  if (!f.cpu || !f.mem) return null;
+  return { name, cpu: f.cpu[0] / 1000, memory: f.mem[0] * 1024, received: f.net?.[0] ?? 0, sent: f.net?.[4] ?? 0 };
+}

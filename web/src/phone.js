@@ -48,15 +48,17 @@ export function invitation(hash) {
 
 // invitePhone waits for a phone. open(port, cfg) opens a session (serveTab in bridge.js) and
 // resolves to the name of its node, leave(name) removes the node. vm: the options of
-// vmAPI. changed({state, name, pc}) tells what happens: "connecting", "joined", "gone" (it
+// vmAPI, only what can go to the shared worker. changed({state, name, pc}) tells what happens: "connecting", "joined", "gone" (it
 // may come back) or "refused" (with error). It resolves to {url, close} once the relay is there.
 export async function invitePhone({ page, relay, stun, vm, open, leave, changed = () => {} }) {
   let stop = () => {}, closed = false, now = null; // the phone: {pc, wire, name}
-  const end = (phone, state = "gone") => {
+  const end = (phone, state = "gone", bye = false) => {
     if (!phone || phone.ended) return;
     phone.ended = true;
+    if (bye) phone.wire?.send({ t: "bye" });
     phone.wire?.close();
-    phone.pc.close();
+    if (bye) setTimeout(() => phone.pc.close(), 500); // the message is on its way
+    else phone.pc.close();
     if (phone.name) leave(phone.name);
     if (now === phone) now = null;
     if (state) changed({ state, name: phone.name });
@@ -112,7 +114,7 @@ export async function invitePhone({ page, relay, stun, vm, open, leave, changed 
 
   // wait listens for offers with key, and no longer for those with the key before.
   const wait = async (key) => {
-    const next = await listen({ relay, topic: await topicOf(key), key }, answer);
+    const next = await listen({ relay, topic: await topicOf(key), key }, answer, (e) => { end(now, ""); changed({ state: "refused", error: e.message }); });
     stop();
     stop = next;
     if (closed) stop();
@@ -126,7 +128,7 @@ export async function invitePhone({ page, relay, stun, vm, open, leave, changed 
       if (closed) return;
       closed = true;
       stop();
-      end(now);
+      end(now, "gone", true);
     },
   };
 }
@@ -155,7 +157,8 @@ export function ownFiles(files) {
 
 // phoneNode makes this page the node that the link asked for. vm: the options of vmAPI,
 // with absolute URLs. show({state, name, pods, error}) gets every change: "connecting",
-// "joined", "lost" (it tries again), "failed" (it does not) and "left". Returns leave().
+// "joined", "lost" (it tries again), "away" (it stopped trying, a relay counts the messages),
+// "failed" (it cannot join) and "left". Returns {leave, retry}.
 export function phoneNode({ key, relay }, { stun, vm, show }) {
   const files = { kernelURL: vm.kernelURL, cpuURL: vm.cpuURL, initURL: vm.initURL };
   const pods = new Map(); // worker -> {name, images}
@@ -191,12 +194,13 @@ export function phoneNode({ key, relay }, { stun, vm, show }) {
     for (const w of workers) w.terminate();
     workers = new Set();
   };
-  const again = (why) => {
+  const again = (why, final = false) => {
     if (left || state === "failed") return;
     stop();
-    if (!name && ++tries > 3) { tell("failed", why); return; }
+    if (!name && (final || ++tries > 3)) { tell("failed", why); return; }
+    if (name && tries >= 5) { tell("away", why); return; }
     tell(name ? "lost" : "connecting", why);
-    timer = setTimeout(connect, name ? Math.min(2000 * 2 ** tries++, 60000) : 1000);
+    timer = setTimeout(connect, name ? 1000 * 2 ** tries++ : 1000);
   };
 
   async function connect() {
@@ -220,6 +224,7 @@ export function phoneNode({ key, relay }, { stun, vm, show }) {
             tell("joined");
             void awake();
           } else if (m.t === "refused") { stop(); tell("failed", m.error); }
+          else if (m.t === "bye") { stop(); tell("failed", "Your computer removed this phone"); }
         },
       });
       link.send({ t: "hello", version: VERSION, kernel: vm.version, unsupported, cpus: navigator.hardwareConcurrency || 1, browser: browserOf() });
@@ -230,14 +235,15 @@ export function phoneNode({ key, relay }, { stun, vm, show }) {
       const sdp = await exchange({ name: "The computer", relay, topic: await topicOf(key), key }, own.localDescription.sdp, 15000);
       if (pc === own) await own.setRemoteDescription({ type: "answer", sdp });
     } catch (e) {
-      if (pc === own) again(e.message);
+      if (pc === own) again(e.message, e.refused);
     }
   }
 
+  const retry = () => { tries = 0; void connect(); };
   const visible = () => {
     if (document.hidden) return;
     void awake();
-    if (state !== "failed") void connect();
+    if (state !== "failed") retry();
   };
   const leave = () => {
     if (left) return;
@@ -251,7 +257,7 @@ export function phoneNode({ key, relay }, { stun, vm, show }) {
   addEventListener("pagehide", () => { if (!left) stop(); });
   preload(vm);
   void connect();
-  return leave;
+  return { leave, retry };
 }
 
 // phonePage shows the node in element. It asks first: a link must not make a phone run the
@@ -277,23 +283,25 @@ export function phonePage(element, link, { stun, vm }) {
   const show = ({ state, name, error, pods }) => {
     if (state === "joined") sessionStorage.setItem(SEEN, "1");
     if (state === "failed" || state === "left") sessionStorage.removeItem(SEEN);
-    title.textContent = { connecting: "Connecting...", joined: `This phone is the node ${name}`, lost: "Connection lost, trying again...", failed: "This phone could not join", left: "This phone left the cluster" }[state];
+    title.textContent = { connecting: "Connecting...", joined: `This phone is the node ${name}`, lost: "Connection lost, trying again...", away: "Your computer is gone", failed: "This phone is not in the cluster", left: "This phone left the cluster" }[state];
     text.textContent = {
       connecting: error ? `Trying again: ${error}.` : "The phone and your computer find each other.",
       joined: pods.length ? "Its pods run on this phone:" : "It has no pods yet. Keep this page open and the screen on.",
       lost: `${name} is out of the cluster until the page finds your computer again.`,
-      failed: `${error}. A code works for one phone, while the page on your computer is open. Make a new code there and scan it.`,
+      away: `${name} was a node of its cluster. Is the page still open there?`,
+      failed: `${error.replace(/\.$/, "")}. A code works for one phone, while the page on your computer is open. Make a new code there and scan it.`,
       left: "You can close this page.",
     }[state];
     list.replaceChildren(...pods.map((p) => el("li", `${p.name} (${p.images.join(", ")})`)));
     button.hidden = state === "failed" || state === "left";
-    button.textContent = "Leave the cluster";
+    button.textContent = state === "away" ? "Try again" : "Leave the cluster";
+    away = state === "away";
   };
-  let leave = null;
-  const join = () => { leave = phoneNode(link, { stun, vm, show }); };
+  let node = null, away = false;
+  const join = () => { node = phoneNode(link, { stun, vm, show }); };
   title.textContent = "Join a Kubernetes cluster";
   text.textContent = "The code you scanned makes this phone a node of the cluster in the browser of another computer. That cluster then runs its containers in this page, for as long as the page is open.";
   button.textContent = "Join with this phone";
-  button.onclick = () => { if (leave) leave(); else join(); };
+  button.onclick = () => { if (!node) join(); else if (away) node.retry(); else node.leave(); };
   if (sessionStorage.getItem(SEEN)) join();
 }
