@@ -66,7 +66,7 @@ same pull request.
   by its handler, a single step). Faults are precise: nothing is written before the last
   check of an instruction, and in `hot` a check that fails just returns 0.
 - **JIT** (`src/jit.rs`): once the interpreter ran so many instructions of a page that a module is worth
-  [its price](#the-price-of-a-module-2026-12-27) (counted by samples: every 1024 instructions, 512 on an Arm host, the
+  [its price](#the-price-of-a-module-2026-12-27) (counted by samples: every 1024 instructions, the
   page that runs gets them all) the page becomes one Wasm module with one function `f(regs, pc, budget, depth)`: a
   `br_table` over its blocks, then the blocks in the order of the page. The number of the
   block that an instruction starts comes out of a map in memory, a byte per instruction
@@ -2105,6 +2105,8 @@ Tried and dropped:
   time, Node.js -6 and +30 %, Java -13 and +18 %, PostgreSQL -9 and +5 %, four Python pods at once -2 and +12 %.
 - **A module with only what ran in the last 8192 instructions of the page.** The first modules got smaller, but 105 instead of 37
   pages of Python were compiled a second time.
+- **Samples every 256, 512 or 2048 instructions** instead of 1024. The real page on the M4, 8 rounds, all pods: +1.6, +0.4 and
+  -0.1 % time, -0.2, -0.4 and +0.5 % CPU time. With 2048, Java is 4 % sooner, and four Python pods at once take 1 % longer.
 - **Several modules per page**: when more of a page gets hot, only the new part is compiled. A loop with code in both goes from
   one to the other all the time: a long loop in Python took 13 % longer (Node.js, cloud machine).
 

@@ -107,6 +107,8 @@ pub unsafe extern "C" fn a64_init() -> u32 {
     crypto::init();
     pages::init();
     jit::init();
+    // a setting before this call saw no price, and made every instruction a sample
+    interp::set_tick();
     #[cfg(feature = "smp")]
     smp::init();
     INFO.hwcap = sys::HWCAP;
@@ -206,7 +208,7 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
 }
 
 /// 0 modules compiled, 1 their bytes, 2 a fused multiply-add was found, 3 calls of
-/// modules, 4 bails, 5 instructions that ran in modules / 1024
+/// modules, 4 bails, 5 instructions that ran in modules / 1024, 16 instructions between two samples
 #[no_mangle]
 pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
     match key {
@@ -223,6 +225,7 @@ pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
         20..=29 => jit::DBG[key as usize - 20],
         10 => jit::INLINED,
         11 => (*jit::LEAVES).count,
+        16 => interp::TICK as u32,
         40..=59 => (jit::CNT[key as usize - 40] >> 10) as u32,
         60..=71 => jit::SIZE[key as usize - 60],
         #[cfg(feature = "prof")]
