@@ -65,7 +65,7 @@ EOF`);
     await tab.sh(`kubectl run client --image busybox ${on} -- sleep 9999; kubectl wait --for=condition=Ready pod/client --timeout=60s`);
     await policy("nobody");
     r = await tab.until(get, (x) => x.out.includes("timed out"), 20000);
-    check("a NetworkPolicy blocks a pod", r.ok, `${r.out}\n${(await tab.sh("kubectl logs -n kube-system ds/kube-network-policies --tail 20")).out}`);
+    check("a NetworkPolicy blocks a pod", r.ok, `${r.out}\n${(await tab.sh("kubectl logs -n kube-system ds/kube-network-policies --tail 30 | grep -v -e flag -e gate")).out}`);
     await policy("client");
     r = await tab.until(get, (x) => x.out.includes("Welcome to nginx"), 20000);
     check("and lets one through", r.ok, r.out);

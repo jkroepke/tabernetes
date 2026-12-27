@@ -85,6 +85,12 @@ spec:
         - --metrics-bind-address=127.0.0.1:9080
         - --v=2
         env:
+        # the kube-apiserver itself: before kube-proxy has its rules, nobody
+        # answers for the Service, and the first try would take 30 seconds
+        - name: KUBERNETES_SERVICE_HOST
+          value: 100.80.0.1
+        - name: KUBERNETES_SERVICE_PORT
+          value: "6443"
         - name: NODE_NAME
           valueFrom:
             fieldRef:

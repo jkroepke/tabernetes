@@ -411,6 +411,10 @@ request. Paths start at the root of the repository, or are names of files in `k8
   - Not as in its `install.yaml`: no `privileged` (`NET_ADMIN` is enough), and no mount propagation of
     `/var/run/netns`: containerd wants a shared or slave mount for it, and `/` is private in a node in Docker
     (from the source, not tried). The program only looks whether the files there exist.
+  - It asks the kube-apiserver at its address, not at the Service. In the CI, a node in Docker had no policies
+    after 35 s: the log ended before the first list, most likely because the first connection came before the rules
+    of kube-proxy and waited for its timeout of 30 s, as CoreDNS once did in a tab ("The start of a node" in
+    `wasmkernel/AGENTS.md`).
   - Its variant `iptracker` with our etcd shim as the `kube-ip-tracker` (Joe's idea): not done, from
     its source. The image has 36 instead of 21 MB, it sends the first packet of every connection to the program, also
     without a policy, and it ends when the tracker is away. It saves a watch on the pods, and we have few.
