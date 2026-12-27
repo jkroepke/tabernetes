@@ -454,13 +454,3 @@ pub unsafe fn ptr_r(va: u64, size: u32) -> u32 {
         slow_r(va, size)
     }
 }
-
-#[inline(always)]
-pub unsafe fn ptr_w(va: u64, size: u32) -> u32 {
-    let e = (*TLB).add(tlb_index(va >> 12));
-    if (*e).w == va.wrapping_add(size as u64 - 1) >> 12 {
-        (va as u32).wrapping_add((*e).addend)
-    } else {
-        slow_w(va, size)
-    }
-}

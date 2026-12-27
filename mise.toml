@@ -18,7 +18,7 @@
 # and fixing whatever k8s/patch.go complains about.
 
 [tools]
-# A release candidate on purpose (AGENTS.md, "Go 1.28")
+# A release candidate on purpose (k8s/AGENTS.md, "Go 1.28")
 go = "1.28rc1"
 node = "26.15.1"
 

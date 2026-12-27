@@ -45,7 +45,7 @@ jobs:
             dist/tabernetes.wasm.zst
             .build/wasm_exec.js
             .build/tabernetes.wasm.licenses
-          key: wasm-${{ hashFiles('mise.toml', 'k8s/**') }}
+          key: wasm-${{ hashFiles('mise.toml', 'k8s/**', '!k8s/AGENTS.md') }}
 
       # The kernel (a release of jkroepke/linux), the CPU and init of the pods.
       # The wasmkernel task rebuilds them (with docker) only when their
