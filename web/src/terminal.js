@@ -16,6 +16,7 @@ import { sayAllGone } from "./relay.js";
 import { dropFiles, fileBuiltins, quote, readFile, writeFile } from "./files.js";
 import { touchKeys, touchScroll } from "./touch.js";
 import { wrap } from "./wrap.js";
+import { controlPlane } from "./usage.js";
 import * as tourSteps from "./tour.js";
 
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
@@ -855,7 +856,8 @@ async function bootHere(term, opts, logs, crash) {
     gpu: p.gpu ? gpuAPI(p.gpu) : undefined,
   };
   const session = await globalThis.tabernetes.openTab(host);
-  Object.assign(session, { readFile: async (...a) => readFile(...a), writeFile: async (...a) => writeFile(...a) });
+  Object.assign(session, { readFile: async (...a) => readFile(...a), writeFile: async (...a) => writeFile(...a),
+    usage: async () => ({ controlPlane: controlPlane(), machines: await host.vm?.usage() ?? [] }) });
   return { session, name: session.name, ip: session.ip };
 }
 

@@ -59,6 +59,12 @@ export async function streams(script: string): Promise<string> {
 }
 
 createCluster(document.body, { assets: "/tabernetes/", frames: "https://apps.example.net/tabernetes/" });
+export async function load(ms: number): Promise<number> {
+  const before = await cluster.usage();
+  await new Promise((r) => setTimeout(r, ms));
+  return ((await cluster.usage()).controlPlane.cpu - before.controlPlane.cpu) / (ms / 1000);
+}
+
 createCluster(document.body, { node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
 
 // @ts-expect-error: assets, not asset

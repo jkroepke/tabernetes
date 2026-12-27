@@ -545,6 +545,8 @@ export function joinNodes({ image, stun = "stun:stun.l.google.com:19302", relay 
   // The calls of the page (lib.js). nodeReady(name) tells whether the node
   // is Ready in the cluster.
   const api = {
+    // what the nodes in this tab use (usage.js)
+    usage: async () => (await Promise.all(nodes.filter((n) => n.here).map((n) => n.pc.usage()))).flat(),
     async join({ here: inTab = false, cpus, log = () => {}, keep: keepIt = false, relay: via = relay, remote, advertise } = {}, nodeReady) {
       if (inTab) {
         if (keepIt || remote || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without keep, remote and advertise");

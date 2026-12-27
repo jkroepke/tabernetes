@@ -246,6 +246,32 @@ export interface JoiningNode {
   accept(answer: string): Promise<void>;
 }
 
+/** What a machine in the tab uses. `cpu` and the bytes only grow until the machine ends. */
+export interface MachineUsage {
+  /** The name of the pod, or of the node. */
+  readonly name: string;
+  /** Seconds of CPU time since it started, of all its CPUs. */
+  readonly cpu: number;
+  /** Bytes of memory in use, with the kernel. */
+  readonly memory: number;
+  /** Bytes that its network card received. */
+  readonly received: number;
+  /** Bytes that its network card sent. */
+  readonly sent: number;
+}
+
+export interface Usage {
+  /**
+   * The control plane, which all tabs share: seconds of CPU time since it started, and
+   * the bytes of its WebAssembly memory.
+   */
+  readonly controlPlane: { readonly cpu: number; readonly memory: number };
+  /** The running pods of this tab. */
+  readonly pods: readonly MachineUsage[];
+  /** The nodes in this tab (`join({ here: true })`). */
+  readonly nodes: readonly MachineUsage[];
+}
+
 export interface Cluster {
   /** Resolves at the first prompt; rejects when the cluster did not start. */
   readonly ready: Promise<void>;
@@ -309,6 +335,11 @@ export interface Cluster {
   join(options: LocalJoinOptions): Promise<LocalNode>;
   /** Prepares a Docker node, like the command `join`. */
   join(options?: JoinOptions): Promise<JoiningNode>;
+  /**
+   * What the cluster uses in this tab, for a meter: the difference of two calls is
+   * the load between them. A machine that does not answer is left out.
+   */
+  usage(): Promise<Usage>;
   /** Removes a node of `join`, also a kept one of an earlier visit. */
   unjoin(name: string): Promise<void>;
   /**

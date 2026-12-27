@@ -339,6 +339,22 @@ test("the CPU and the memory that each container uses", { skip, timeout: 60000 }
   assert.equal((await stats(pod)).vol.cache[1], 1048576 - 8192);
 });
 
+test("what all of the machine uses", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }]);
+  const usage = async () => Object.fromEntries((await ask(pod, { usage: true })).out.trim().split("\n").map((l) => l.split(" ")).map(([k, ...v]) => [k, v.map(Number)]));
+  const before = await usage(), t0 = performance.now();
+  const [user, system] = (await exec(pod, 0, "sh", "-c", "i=0; while [ $i -lt 60000 ]; do i=$((i+1)); done; cut -d' ' -f14,15 /proc/$$/stat")).out.trim().split(" ").map(Number);
+  const after = await usage(), ms = performance.now() - t0, cpu = after.cpu[0] - before.cpu[0];
+  assert.ok(cpu >= (user + system) * 10 * 0.9 - 20 && cpu <= ms * Math.max(cpus, 1) * 1.1 + 40, `${cpu} ms of ${ms}, the program: ${user} + ${system} ticks`);
+  assert.ok(after.mem[0] > 1000 && after.mem[0] < 200000, `memory: ${after.mem[0]} KiB`);
+  assert.ok(after.net[0] > before.net[0] && after.net[4] > before.net[4], `network: ${before.net} and ${after.net}`);
+  // a machine that has nothing to do uses nothing, however often one asks
+  const idle = (await usage()).cpu[0];
+  await new Promise((r) => setTimeout(r, 1000));
+  const later = (await usage()).cpu[0];
+  assert.ok(later - idle < 100, `idle: ${later - idle} ms in a second`);
+});
+
 // what the containers wrote into their root file systems and into the volumes, in bytes
 const disk = async (pod, ...volumes) => Object.fromEntries((await ask(pod, { disk: volumes })).out.trim().split("\n").map((l) => l.replace(/^vol (\d+) (.*)$/, "$2 $1").split(" ")).map(([k, n]) => [k, Number(n)]));
 

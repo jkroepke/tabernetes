@@ -19,6 +19,7 @@
 import { vmAPI, postStart, severalWorker, takeWorker, workerError } from "./vm.js";
 import { gpuAPI } from "./gpu.js";
 import { readFile, writeFile } from "./files.js";
+import { controlPlane } from "./usage.js";
 
 // ---- the shared worker ----
 
@@ -75,6 +76,7 @@ export async function serveTab(port, cfg) {
             const b = await readFile(...d.a);
             ret(d.seq, b, [b.buffer]);
           } else if (d.m === "writeFile") ret(d.seq, writeFile(...d.a));
+          else if (d.m === "usage") ret(d.seq, { controlPlane: controlPlane(), machines: await host.vm?.usage() ?? [] });
           else ret(d.seq, await session[d.m](...d.a));
         } catch (e) { fail(d.seq, e); }
         break;
@@ -232,6 +234,7 @@ export function tabSession(port, { status, isolated }) {
     complete: method("complete"),
     cwd: method("cwd"),
     cancel: method("cancel"),
+    usage: method("usage"),
     typing: method("typing"),
     // ack(n): the terminal has shown n bytes of output (flow control)
     ack(n) { port.postMessage({ t: "ack", n }); },

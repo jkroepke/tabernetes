@@ -154,6 +154,11 @@ export function start(element, options, url, size = 0) {
     });
     globalThis.tabernetesTerminal = t;
     t.nodes = nodesOf.api;
+    // also for the page of the blog, which has no cluster object
+    t.usage = async () => {
+      const [{ controlPlane, machines }, nodes] = await Promise.all([t.session.usage(), nodesOf.api.usage()]);
+      return { controlPlane, pods: machines, nodes };
+    };
     return t;
   };
   let node; // the one of the option node: Promise<{name, ready}>
@@ -245,6 +250,12 @@ export function start(element, options, url, size = 0) {
         const r = await exec(`kubectl get node ${quote(name)} --ignore-not-found -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'`);
         return !r.exitCode && r.output.trim() === "True";
       });
+    },
+    // usage tells what the control plane, the pods and the nodes of this tab use.
+    async usage() {
+      const t = await up();
+      if (!t.usage) throw new Error("the cluster did not start");
+      return t.usage();
     },
     async unjoin(name) {
       const t = await up();

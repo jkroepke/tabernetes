@@ -1400,6 +1400,7 @@ typedef struct {
   int started; // tell when the process runs (OUT_STARTED)
   int offset;  // with attach: tell how much output came before this session (OUT_OFFSET)
   int stats;   // no process: what the containers use (session_stats)
+  int usage;   // no process: what all of the machine uses (session_usage)
   char *volume, *file; // no process: a file of a volume of the pod (session_file)
   int disk;    // no process: what the pod wrote (session_disk), also into the volumes with these names
   strv_t volumes;
@@ -1415,6 +1416,7 @@ static void request_field(json_t *j, const char *k, void *arg) {
   else if (!strcmp(k, "started")) r->started = js_bool(j);
   else if (!strcmp(k, "offset")) r->offset = js_bool(j);
   else if (!strcmp(k, "stats")) r->stats = js_bool(j);
+  else if (!strcmp(k, "usage")) r->usage = js_bool(j);
   else if (!strcmp(k, "disk")) r->disk = 1, js_strings(j, &r->volumes);
   else if (!strcmp(k, "volume")) free(r->volume), r->volume = js_string(j);
   else if (!strcmp(k, "file")) free(r->file), r->file = js_string(j);
@@ -1442,16 +1444,22 @@ static void proc_usage(const char *pid, uint64_t *cpu_ms, uint64_t *mem_kb) {
   free(b);
 }
 
-// The other lines of session_stats: what went over eth0 ("net", and the bytes,
-// packets, errors and dropped packets of both directions), and the file system of
-// each volume ("vol", its bytes, the free ones, how many files it can have, how
-// many more, and the name of the volume).
-static void pod_usage(session_t *s) {
-  char line[600], *b = read_file("/proc/net/dev", NULL), *p = b ? strstr(b, "eth0:") : NULL;
+// net_usage: the network ("net", then bytes, packets, errors and dropped packets
+// of both directions).
+static void net_usage(session_t *s) {
+  char line[200], *b = read_file("/proc/net/dev", NULL), *p = b ? strstr(b, "eth0:") : NULL;
   unsigned long long n[8];
   if (p && sscanf(p, "eth0: %llu %llu %llu %llu %*u %*u %*u %*u %llu %llu %llu %llu", &n[0], &n[1], &n[2], &n[3], &n[4], &n[5], &n[6], &n[7]) == 8)
     frame(s, OUT_STDOUT, line, snprintf(line, sizeof(line), "net %llu %llu %llu %llu %llu %llu %llu %llu\n", n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]));
   free(b);
+}
+
+// pod_usage: the other lines of session_stats, the network and the file system of
+// each volume ("vol", its bytes, the free ones, how many files it can have, how
+// many more, and the name of the volume).
+static void pod_usage(session_t *s) {
+  net_usage(s);
+  char line[600];
   static const char dir[] = "/.tabernetes/v";
   DIR *d = opendir(dir);
   for (struct dirent *e; d && (e = readdir(d));) {
@@ -1496,6 +1504,24 @@ static void session_stats(session_t *s) {
   s->closing = 1;
   free(use);
   free(dev);
+}
+
+// session_usage answers with what all of the machine uses, also the containers in
+// a node (join --here): ms of CPU of all its CPUs since the boot ("cpu"), KiB of
+// memory ("mem"), and the line "net" of session_stats. It reads three files, so a
+// meter may ask often.
+static void session_usage(session_t *s) {
+  char line[80], *b, *p;
+  unsigned long long t[8], total, avail; // user, nice, system, idle, iowait, irq, softirq, steal
+  if ((b = read_file("/proc/stat", NULL)) && sscanf(b, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &t[0], &t[1], &t[2], &t[3], &t[4], &t[5], &t[6], &t[7]) == 8)
+    frame(s, OUT_STDOUT, line, snprintf(line, sizeof(line), "cpu %llu\n", (t[0] + t[1] + t[2] + t[5] + t[6] + t[7]) * 1000 / sysconf(_SC_CLK_TCK)));
+  free(b);
+  if ((b = read_file("/proc/meminfo", NULL)) && sscanf(b, "MemTotal: %llu", &total) == 1 && (p = strstr(b, "\nMemAvailable:")) && sscanf(p, " MemAvailable: %llu", &avail) == 1)
+    frame(s, OUT_STDOUT, line, snprintf(line, sizeof(line), "mem %llu\n", total > avail ? total - avail : 0));
+  free(b);
+  net_usage(s);
+  frame(s, OUT_EXIT, "\0\0\0", 4);
+  s->closing = 1;
 }
 
 static uint64_t disk_bytes;
@@ -1579,6 +1605,10 @@ static void session_request(session_t *s, const char *line, size_t n) {
   s->kind = r.attach ? S_ATTACH : S_EXEC;
   if (r.stats) {
     session_stats(s);
+    goto out;
+  }
+  if (r.usage) {
+    session_usage(s);
     goto out;
   }
   if (r.disk) {

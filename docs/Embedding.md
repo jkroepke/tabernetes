@@ -92,6 +92,12 @@ serves them from its own origin (the control plane runs in a shared worker).
 The bundle knows a hash of its assets and appends it to their URLs (`?v=`),
 like the fingerprints of the blog.
 
+`cluster.usage()` tells what the cluster uses in this tab, for a meter on your page:
+`controlPlane` (`cpu` in seconds, `memory` in bytes), and `pods` and `nodes`, each with
+`name`, `cpu`, `memory`, `received` and `sent` (bytes of the network). The CPU time and
+the bytes only grow, so the difference of two calls is the load between them. The memory
+of a pod is that of its whole VM, so it is more than what `kubectl top` shows.
+
 There is no default registry mirror: the mirror of the blog sends CORS
 headers only to the blog. Bring your own pull-through mirror of Docker Hub
 with CORS headers: [Registry mirrors](Registry%20Mirrors) has a Compose file. For more registries,
