@@ -38,9 +38,17 @@ export async function storage() {
 const EXEC_PORT = 60250; // of init (wasmkernel/init/init.c)
 const OUT_STDOUT = 1, OUT_EXIT = 3;
 
-// machine asks the init of a VM (its handle, vm.js) for what all of the machine
-// uses. It resolves to null when it does not answer.
-export function machine(handle, name) {
+// machine tells what all of a machine (its handle, vm.js) uses, or null when its init does
+// not answer. The CPU time is the one of its worker (busy in wasmkernel/host/kernel.mjs), which
+// answers before the init does.
+export async function machine(handle, name) {
+  let cpu;
+  void handle.cpuTime().then((s) => { cpu = s; });
+  const m = await ask(handle, name);
+  return m && { ...m, cpu: cpu ?? m.cpu };
+}
+
+function ask(handle, name) {
   return new Promise((resolve) => {
     let got = new Uint8Array(0), text = "";
     const done = (v) => { clearTimeout(timer); resolve(v); conn.close(); };

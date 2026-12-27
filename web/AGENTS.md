@@ -207,8 +207,11 @@ the repository, or are names of files in `web/src`.
   its CPU time nor its memory, so the control plane counts the time inside of Go (`go._resume`)
   and says how large its memory is, and each machine answers from `/proc`. It needs no shell, so
   it works while a command runs. With one pod and one node a call takes 3 to 15 ms (headless
-  Chromium). The CPU time that the emulator spends for a machine outside of the guest, like the
-  JIT, is not in it.
+  Chromium). The CPU time of a machine is the time in which its worker did not sleep (`busy` of
+  `kernel.mjs`), not the one of `/proc/stat`: that samples at the tick of 100 Hz, and a program that worked
+  3 ms and slept 1 ms, again and again, had 10 % there while its worker had 64 % of a core (Joe saw 73 %
+  beside 100 % in the task manager of Chrome, with Geekbench). The threads of V8 and the compile helper are not in it, 7 to 20 %
+  of a core while a program starts.
 - **The page of the blog uses the API of the package** (Joe, 2026-12-27): `tabernetes.js`
   exports `createCluster`, and what the page had to read from the terminal, the status line
   or a global became a call: `runningCluster` (`running.js`: a Web Lock of the shared worker,

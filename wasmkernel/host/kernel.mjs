@@ -6,7 +6,7 @@
 
 import { aheadHost } from "./ahead.mjs";
 import { jitHost } from "./jit.mjs";
-import { changed, naps, say } from "./kernelworker.mjs";
+import { changed, clock, naps, say, sleeper } from "./kernelworker.mjs";
 
 const PAGE = 65536;
 const MIN_RAM = 128 * 2 ** 20;
@@ -156,6 +156,8 @@ export async function boot(o) {
   let wake = null;           // resolve of the idle task
   let irqPending = 0;        // address of wasm_irq_pending
   let halted = false;        // halt(): no task goes on
+  const born = clock(), slept = [new BigInt64Array(2)], rest = sleeper(slept[0]); // by CPU
+  let most = 0;              // of busy()
   const never = () => new Promise(() => {});
   const raise = (irq) => {
     if (halted) return;
@@ -257,13 +259,14 @@ export async function boot(o) {
       }
       // short waits: one turn of the event loop, timers of the host are too coarse
       if (ms >= 0 && ms < 2) {
-        if (several) Atomics.wait(i32, irqPending >> 2, 0, Math.min(ms, NAP));
+        if (several) { rest.sleep(); Atomics.wait(i32, irqPending >> 2, 0, Math.min(ms, NAP)); rest.wake(); }
         return nextTurn();
       }
       return new Promise((resolve) => {
         let timer;
-        wake = () => { clearTimeout(timer); resolve(); };
-        if (ms >= 0) timer = setTimeout(() => { if (wake) { wake = null; resolve(); } }, ms);
+        rest.sleep();
+        wake = () => { clearTimeout(timer); rest.wake(); resolve(); };
+        if (ms >= 0) timer = setTimeout(() => { if (wake) { const w = wake; wake = null; w(); } }, ms);
         else o.idle?.();
       });
     }),
@@ -294,6 +297,7 @@ export async function boot(o) {
   let callFlag = 0, boxes;
   if (several) {
     boxes = new SharedArrayBuffer(4096);
+    for (let n = 1; n < cpus; n++) slept.push(new BigInt64Array(boxes, n * 256 + 152, 2));
     // The worker goes on, and first asks for the time until it knows how far its clock is off.
     host.cpu_start = (n) => {
       const box = new Int32Array(boxes, n * 256, 4), answer = new Float64Array(boxes, n * 256 + 16, 1);
@@ -390,6 +394,18 @@ export async function boot(o) {
         const millions = (at) => Math.round(Number(new BigUint64Array(memory.buffer, at, 1)[0]) / 1e6);
         return { cpu: c, minstr: millions(info + 32), compiled: millions(ran), modules: u32[modules >> 2], moduleBytes: u32[(modules >> 2) + 1], taken, waits, spins, idles: c ? new Int32Array(boxes, c * 256 + 144, 1)[0] : stats.idles };
       });
+    },
+    /**
+     * ms that the threads of all CPUs worked since the start. The kernel does not know it: it counts what
+     * runs at its tick, and takes the short waits, in which the thread turns the event loop, for sleep.
+     */
+    busy() {
+      const now = clock();
+      const sum = slept.reduce((ms, at) => {
+        const since = Number(Atomics.load(at, 1));
+        return ms + now - born - Number(Atomics.load(at, 0)) / 1000 - (since ? now - since / 1000 : 0);
+      }, 0);
+      return (most = Math.max(most, sum));
     },
     /** instructions of user code that ran */
     get icount() { return cpu.a64_info ? Number(new BigUint64Array(memory.buffer, cpu.a64_info() + 32, 1)[0]) : 0; },

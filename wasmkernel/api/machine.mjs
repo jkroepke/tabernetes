@@ -610,7 +610,7 @@ export class Machine {
   connect(port, from, to) { return this.network.connect(port, from, to); }
 
   /** Memory in bytes, and the instructions of user code that ran. */
-  stats() { return { memory: this.memory, instructions: this.vm?.icount ?? 0 }; }
+  stats() { return { memory: this.memory, instructions: this.vm?.icount ?? 0, cpu: (this.vm?.busy() ?? 0) / 1000 }; }
 
   /**
    * Gives the machine another amount of memory, also while it runs. It rejects when that is more
