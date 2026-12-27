@@ -426,7 +426,7 @@ that name.
   once per tab and post it to the workers.
 - **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
   branch `tabernetes/<series>-wasm` (`tabernetes/7.4-wasm`), releases
-  `v7.4.0-tabernetes-wasm.6` with `kernel.tar.gz` (`vmlinux.wasm` and its
+  `v7.4.0-tabernetes-wasm.7` with `kernel.tar.gz` (`vmlinux.wasm` and its
   license), which `wasmkernel/Dockerfile` pins by checksum.
   Why: the tag of a release is the complete source of its binary (GPL-2.0;
   never delete one, also not those of the x86 kernel), and the changes are
@@ -500,8 +500,8 @@ that name.
   computer, at most 4, and 4 GiB; a pod has the whole cores of its CPU limit, at
   most 4 (`podCPUs`). Joe wants the most CPU and memory for arm64 containers and
   the real kubelet, but no slower first pods. With several CPUs the first pod of a
-  tab started 25 to 45 % slower, so a pod without such a limit keeps the kernel
-  for one. Workers can share memory only in an isolated page, so these machines
+  tab takes 425 instead of 345 ms (M4), so a pod without such a limit keeps the
+  kernel for one. Workers can share memory only in an isolated page, so these machines
   run in a frame with `Document-Isolation-Policy` that the service worker of
   `proxy` serves (`web/src/isolated.js`): Chrome and Edge. The policy of the page
   has to allow the frame (`frame-src 'self'`), and on an Arm computer that is no

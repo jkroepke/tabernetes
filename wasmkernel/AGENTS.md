@@ -850,9 +850,7 @@ whatever the page around it is, and the service worker of `proxy` can send it (`
 - A `WebAssembly.Module` cannot be posted to that frame, which is another agent cluster: the frame compiles
   the kernel and gives it to its workers. Storage (OPFS) is the same in the frame.
 - All machines of a page with several CPUs run in one frame, which stays for a minute after the last one: only
-  the first of them waits for the frame and its kernel. nginx from `kubectl run` to HTTP (headless Chromium, cloud
-  machine, medians of 3): as the first pod of a tab 961 ms with one CPU, 1143 with 2 and 1187 with 4; later 216 ms
-  with one CPU, and with 2 the first 596, the next ones 328 and 275.
+  the first of them waits for the frame and its kernel ("Numbers").
   If the process of the frame ends, for example for lack of memory, all of them end, and their pods start
   again in a new one.
 - `TextDecoder` and others refuse a view of a shared memory in a browser: copy first.
@@ -875,16 +873,37 @@ and the pin of the new release into the same pull request.
 
 ### Numbers
 
-A cloud machine with 4 cores (x86), one run each unless it says more: good inside a table only.
+An M4 (4 fast cores, 6 slow ones), headless Chrome 159, medians of 4 rounds in turns: wall time / CPU time of all
+processes of the browser.
 
-| A node in the page, Chromium 159 | 1 CPU | 4 CPUs | 4 CPUs, pods wait for flannel |
+| A node in the page | 1 CPU | 2 CPUs | 4 CPUs |
 | --- | --- | --- | --- |
-| Ready after `join --here` | 18.8 s | 12.6 s | 16.1 s |
-| CoreDNS runs | - | 30.0 s | 21.5 s |
-| CPU time of the browser until Ready / CoreDNS | 30.2 s / - | 31.7 s / - | 39.7 / 47.7 s |
-| idle, CPU per second | 172 ms | 235 ms | - |
+| Ready after `join --here` | 8.7 / 12.2 s | 7.7 / 13.6 s | 7.9 / 15.1 s |
+| CoreDNS runs | 13.3 / 15.2 s | 12.8 / 16.2 s | 11.6 / 17.3 s |
+| its first pod | 1.06 / 0.70 s | 0.83 / 0.81 s | 0.81 / 0.82 s |
+| one busy shell | 1.11 / 1.20 s | 1.08 / 1.21 s | 1.08 / 1.24 s |
+| four busy shells | 3.45 / 3.51 s | 1.72 / 3.38 s | 0.93 / 3.59 s |
+| idle, CPU per second | 140 ms | 176 ms | 194 ms |
+| memory of the browser | 1823 MiB | 1888 MiB | 2003 MiB |
 
-The last column is the agent of today, see "The first pods wait for flannel" in "A real node".
+| A pod with a CPU limit of | none | 2 | 4 |
+| --- | --- | --- | --- |
+| nginx until HTTP, first pod of a tab | 345 / 1029 ms | 425 / 1463 ms | 425 / 1540 ms |
+| third pod | 106 / 203 ms | 140 / 279 ms | 149 / 321 ms |
+| one busy shell | 1.49 / 1.68 s | 1.49 / 1.66 s | 1.53 / 1.79 s |
+| four busy shells | 5.05 / 5.26 s | 2.74 / 5.56 s | 1.53 / 6.23 s |
+| Python, `Pool(4)`, with its imports | 3.82 / 4.84 s | 2.86 / 5.01 s | 2.27 / 5.41 s |
+| Node.js, four workers | 7.48 / 8.39 s | 4.40 / 9.37 s | 2.37 / 9.90 s |
+| PostgreSQL, first start | 2.51 / 3.83 s | 2.57 / 3.92 s | 2.63 / 4.13 s |
+| memory of the browser, three idle pods | 925 MiB | 1076 MiB | 1132 MiB |
+
+- A pod without a limit is as fast as before pods could have several CPUs (8 rounds in turns): first pod 354 -> 351 ms,
+  1031 -> 1035 ms of CPU.
+- Behind a pod with one CPU, the first one with several pays for the frame and cold code: 299 instead of 161 ms, 952
+  instead of 354 ms of CPU.
+- An idle pod costs the same with one CPU and with four.
+
+A cloud machine with 4 cores (x86), one run each unless it says more: good inside a table only.
 
 | Node.js 24, seconds | kernel of a pod | 1 CPU | 2 CPUs | 4 CPUs |
 | --- | --- | --- | --- | --- |
@@ -1075,7 +1094,8 @@ node Ready ~2 s sooner and CoreDNS ~10 s later, for ~190 MB more on tabfs. Not k
 **The first pods wait for flannel** (2026-12-26, `node/agent/cni.go`). containerd read the CNI file that the
 node image brings before flannel had a subnet: the node was Ready, and its first pods failed and
 tried again after 10 to 15 s. The agent now gives containerd the file once `/run/flannel/subnet.env` is there. So
-Ready comes later than it did, and CoreDNS sooner (table in "Several CPUs").
+Ready comes later than it did, and CoreDNS sooner: 12.6 -> 16.1 s and 30.0 -> 21.5 s (cloud machine, 4 CPUs,
+one run each).
 
 **A start that took 100 s** instead of 8 (2026-12-27): 5 of 26 with 4 CPUs on an M4 (54 to 102 s), 1 of 36
 on a cloud machine; with the fix 0 of 60. The first rule of the kubelet with `-m conntrack` makes conntrack
