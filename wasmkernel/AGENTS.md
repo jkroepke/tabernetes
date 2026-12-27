@@ -1194,6 +1194,26 @@ limits, OOM, resize, mounts, probes, hooks, exec, attach, `kubectl debug`), exce
 
 The node is not Ready sooner, and the first nginx pod does not answer sooner.
 
+**CRI-O instead of containerd, and a shim in Rust** (2026-12-27): measured, both not kept. CRI-O 1.37.5 against
+containerd, both with the images in the memory of the node, and the node as it is, with the images from the page,
+against the same with the shim that the containerd project has in Rust (`containerd-runc-shim` 0.3.0):
+
+| M4, Chrome 159, medians of 6 rounds, time / CPU of Chrome | containerd | CRI-O | as it is | Rust shim |
+| --- | --- | --- | --- | --- |
+| node Ready | 1.3 / 5.4 s | 1.7 / 8.1 s | 1.2 / 4.7 s | 1.2 / 4.7 s |
+| nginx that starts right then answers | 5.8 / 18.8 s | 7.6 / 29.7 s | 3.0 / 11.1 s | 3.0 / 10.9 s |
+| busybox pod on a warm node, until Ready | 515 / 561 ms | 485 / 481 ms | 564 / 627 ms | 514 / 501 ms |
+| `kubectl exec` | 41 / 76 ms | 29 / 50 ms | 38 / 74 ms | 36 / 59 ms |
+| 6 nginx pods at once | 1326 / 2567 ms | 1277 / 2121 ms | 1338 / 2603 ms | 1301 / 2446 ms |
+| memory used in the node | 647 MiB | 617 MiB | 211 MiB | 172 MiB |
+
+- CRI-O unpacks every layer twice (70 % of its CPU time in the first 20 s is gzip), and it would need a way of its
+  own to the images of the page. It tries TLS on every port first, so the page would have to refuse that on port 80 at
+  once. With its pod events (`enable_pod_events`), the kubelet of 1.38 starts init containers again that have ended.
+- The Rust shim cannot run pods with `hostUsers: false` (it switches `idmap` off on purpose). And when a container does
+  not start, the reason is lost: crun writes its log as JSON over several lines, the shim reads it line by line, and
+  the event says `unable to parse log msg: EOF while parsing an object`. Try it again when a newer version does both.
+
 **An idle node** (2026-12-27) with 4 CPUs takes ~200 ms of CPU per second on an M4: its programs look for changes all
 the time. On a cloud machine, in ms of guest time per second: kubelet 61, containerd 31, the agent 18, flanneld and
 CoreDNS 5 each, ~1000 context switches. containerd asked every container for its CPU time every second, and the agent
