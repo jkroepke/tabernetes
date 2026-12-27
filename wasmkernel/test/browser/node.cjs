@@ -51,8 +51,8 @@ const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
     check("no container restarted", r.out.includes("flannel") && !/=[1-9]/.test(r.out), r.out);
     r = await tab.until("kubectl exec p1 -- wget -T 5 -qO- http://p2", (x) => x.out.includes("hello-2"), 20000);
     check("Service on the other node, by name", r.ok, r.out);
-    r = await tab.sh("kubectl exec p2 -- wget -T 5 -qO- http://p1");
-    check("and back", r.out.includes("hello-1"), r.out);
+    r = await tab.until("kubectl exec p2 -- wget -T 5 -qO- http://p1", (x) => x.out.includes("hello-1"), 20000); // kube-proxy of the second node may be later
+    check("and back", r.ok, r.out);
     r = await tab.sh("kubectl exec p1 -- ping -c 2 $(kubectl get pod p2 -o jsonpath='{.status.podIP}')");
     check("ping between the nodes (VXLAN)", / 0% packet loss/.test(r.out), r.out);
     await tab.sh("kubectl expose pod p2 --port 80 --name lb --type LoadBalancer");

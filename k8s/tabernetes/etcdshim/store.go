@@ -5,6 +5,7 @@ package etcdshim
 
 import (
 	"bytes"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -47,6 +48,9 @@ type store struct {
 	// that is not volatile (snapshot.go).
 	durable  int64
 	volatile []string
+	// caches are the watchers that want progress notifications (the watch
+	// caches of kube-apiserver), by prefix without the slash at its end.
+	caches map[string][]*watcher
 }
 
 func newStore() *store {
@@ -63,6 +67,7 @@ func emptyStore() *store {
 		notify:    make(chan struct{}),
 		leases:    map[int64]*lease{},
 		nextLease: 0x1000,
+		caches:    map[string][]*watcher{},
 	}
 }
 
@@ -70,6 +75,33 @@ func emptyStore() *store {
 func (s *store) wake() {
 	close(s.notify)
 	s.notify = make(chan struct{})
+}
+
+// tellCaches must be called with mu held when somebody reads key.
+//
+// kube-apiserver answers reads from its watch caches: it asks etcd for the
+// current revision (a Get of the prefix of the resource, without the slash at
+// its end) and waits until the cache of the resource has seen it. When the last
+// write was one of another resource, the cache hears of it only by a progress
+// notification, and kube-apiserver asks a real etcd for one every 100 ms at
+// most. The shim is in the same process, so it sends one with each such answer.
+func (s *store) tellCaches(key []byte) {
+	for _, w := range s.caches[string(key)] {
+		if w.told < s.rev && !w.tell {
+			w.tell = true
+			w.poke()
+		}
+	}
+}
+
+func (s *store) addCache(w *watcher) {
+	prefix := strings.TrimSuffix(string(w.key), "/")
+	s.caches[prefix] = append(s.caches[prefix], w)
+}
+
+func (s *store) dropCache(w *watcher) {
+	prefix := strings.TrimSuffix(string(w.key), "/")
+	s.caches[prefix] = slices.DeleteFunc(s.caches[prefix], func(x *watcher) bool { return x == w })
 }
 
 func (s *store) getAt(key string, rev int64) *mvccpb.KeyValue {

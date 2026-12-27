@@ -653,6 +653,36 @@ request. Paths start at the root of the repository, or are names of files in `k8
   pod (4 alternating rounds) and the prompt (9) are unchanged. What
   is left are the timers of the watch caches for bookmarks, once per second
   and resource: kept, watches that start with a list wait for them.
+- **Half of the small pods started up to 0.1 s later than the others** (2026-12-27).
+  Since 1.38 (`ConsistentGetFromCache`), kube-apiserver answers a Get, and the
+  read before an update, from its watch cache, as lists before. It asks etcd for
+  the revision and waits until the cache of the resource has seen it. When the
+  last write was one of another resource, the cache needs a progress
+  notification for that, and kube-apiserver asks for one every 100 ms at most.
+  A pod that starts reads its ServiceAccount, node and ConfigMaps right after an
+  event or a status was written. Our etcd sends the notification with its answer
+  now (`tellCaches` in `etcdshim/store.go`). kube-apiserver counts these waits
+  (`apiserver_watch_cache_read_wait_seconds` in `kubectl get --raw /metrics`).
+
+  | M4, Chrome 159, 8 rounds, mean (slowest) | before | now |
+  | --- | --- | --- |
+  | a small pod, until it has ended | 188 (241) ms | 150 (237) ms |
+  | 6 at once | 1263 (1319) ms | 750 (802) ms |
+  | a Deployment with 3 replicas | 178 (265) ms | 100 (126) ms |
+  | its rolling update | 465 (475) ms | 179 (228) ms |
+  | the first nginx pod of a return visit | 194 ms | 166 ms |
+
+  The first pod of a new visitor, the prompt, single kubectl commands, the CPU
+  time and an idle cluster stay as they are. Tried and dropped:
+  - The feature gate off gives the same times, but lists still wait. With 1
+    instead of 100 ms in kube-apiserver the cluster does not start: all caches
+    ask at once.
+  - A turn for JavaScript every 5 ms while the garbage collector marks. When no
+    goroutine can run, Go marks until all is done, and the messages of a pod wait
+    for that. On a cloud machine the few pods that were still late were those that
+    met a collection (3 of 18, by 0.1 to 0.2 s), and none was with this change.
+    On the M4 it made no difference (a small pod 153 ms, 3 of 48 over 200 ms
+    instead of 2), so it is not worth a change of the scheduler of Go.
 - **Less CPU for kubectl and the controllers** (2026-12-25): sustained work
   (apply, get, describe and delete of 200 ConfigMaps, a shell loop) in
   headless Chromium costs 15-24 % less CPU and wall time than before (4
