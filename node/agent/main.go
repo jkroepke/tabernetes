@@ -795,9 +795,11 @@ evictionHard:
 imageGCHighThresholdPercent: 100
 # flannel, kube-proxy, CoreDNS and pause are pulled on every join: in parallel.
 serializeImagePulls: false
-localStorageCapacityIsolation: false
 failCgroupV1: false
 `
+	// In a container the kubelet does not find the file system of its files. In
+	// a VM it does, and there it counts ephemeral storage.
+	kubeletConfig += fmt.Sprintf("localStorageCapacityIsolation: %t\n", tok.Kind == "vm")
 	switch {
 	case inUserNS:
 		kubeletConfig += "featureGates:\n  KubeletInUserNamespace: true\n"

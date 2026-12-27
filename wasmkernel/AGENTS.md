@@ -1087,6 +1087,12 @@ What does not, or what it needs:
   CoreDNS never got its first large answer of the kube-apiserver.
 - The kubelet and containerd are large Go programs, emulated, and share the CPU with the pods. Since
   2026-12-26 a node has [several](#several-cpus-2026-12-26) in Chrome and Edge.
+- `localStorageCapacityIsolation` is off for nodes in Docker, where the kubelet does not find the file system of its
+  files. In a VM it does, but it was off there too until 2026-12-27. Then the kubelet knows no file system at all: the
+  node offered no ephemeral storage, so a pod that asks for some stayed Pending (many Helm charts do), `stats/summary`
+  was an error, and the eviction manager gave up every 10 s, also about memory. Now a pod above its limit is evicted
+  after about a minute. An idle node takes 158 -> 167 ms of CPU per second (cloud machine, 7 windows side by side), its
+  start as long as before.
 
 With one CPU, headless Chromium, cloud machine with 4 cores, registry on the same machine, one or two runs
 each: node Ready 30-34 s after the command (the image: 177 MB, pulled and
