@@ -217,6 +217,12 @@ func (n *tabNode) guest() js.Value {
 	return n.host.Get("guest")
 }
 
+// handheld tells whether the pods run in the browser of a phone or tablet.
+func (n *tabNode) handheld() bool {
+	guest := n.guest()
+	return guest.Type() == js.TypeObject && guest.Get("handheld").Bool()
+}
+
 // capacity is what the pods of the tab can ask for.
 func (n *tabNode) capacity() corev1.ResourceList {
 	nav := js.Global().Get("navigator")
@@ -229,7 +235,7 @@ func (n *tabNode) capacity() corev1.ResourceList {
 	if deviceMemory.Type() == js.TypeNumber && deviceMemory.Int() > 0 {
 		mem = deviceMemory.Int() // Chrome rounds and caps at 8
 	}
-	if guest.Type() == js.TypeObject && guest.Get("handheld").Bool() {
+	if n.handheld() {
 		mem, pods = handheldMemory, handheldPods
 	}
 	capacity := corev1.ResourceList{

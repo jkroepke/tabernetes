@@ -37,8 +37,14 @@ func TestVMMemory(t *testing.T) {
 		}, 724},
 		{corev1.PodSpec{Resources: ptr.To(limits("1", "500Mi")), Containers: []corev1.Container{{Resources: limits("1", "200Mi")}, {}}}, 524},
 	} {
-		if got := vmMemory(&c.spec) >> 20; got != c.want {
+		if got := vmMemory(&c.spec, vmDefaultMemory) >> 20; got != c.want {
 			t.Errorf("%d MiB, want %d for %v", got, c.want, c.spec)
+		}
+	}
+	// on a phone
+	for want, r := range map[int64]corev1.ResourceRequirements{512: {}, 124: limits("1", "100Mi"), 1048: limits("1", "1Gi")} {
+		if got := vmMemory(&corev1.PodSpec{Containers: []corev1.Container{{Resources: r}}}, vmHandheldMemory) >> 20; got != want {
+			t.Errorf("%d MiB on a phone, want %d", got, want)
 		}
 	}
 }
@@ -84,7 +90,7 @@ func TestMemoryVolumeSize(t *testing.T) {
 		if c.limit != "" {
 			limit = ptr.To(resource.MustParse(c.limit))
 		}
-		if got := memoryVolumeSize(c.spec, limit) >> 20; got != c.want {
+		if got := memoryVolumeSize(c.spec, limit, vmDefaultMemory) >> 20; got != c.want {
 			t.Errorf("%d MiB with the limit %q, want %d", got, c.limit, c.want)
 		}
 	}

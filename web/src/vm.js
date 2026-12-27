@@ -259,7 +259,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
     // image, pullPolicy, command, args, env as "NAME=value", workingDir, ...),
     // start (the indexes that start at once), several (the pod has more than
     // one container), early (image, pullPolicy: containers that add brings
-    // later), hostname, ip, gateway, memory (bytes, 0 for automatic), cpus (how many it may use). on: pulling(), pulled(info), started(info),
+    // later), hostname, ip, gateway, memory (bytes, 0 for automatic), reserve (bytes that setMemory can reach), cpus (how many it may use). on: pulling(), pulled(info), started(info),
     // console(text), exit(code, message: why the entrypoint did not start,
     // log, oom: it was killed for lack of memory), memory(bytes, message: why
     // the VM did not get the limit),

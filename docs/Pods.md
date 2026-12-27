@@ -113,7 +113,7 @@ need for [a node in the tab](Joining%20Nodes#a-node-in-the-tab): Chrome or Edge,
 and a page that allows it. Otherwise the pod has one.
 
 The VM has as much RAM as the memory limit of the pod says: 1 GiB without a
-limit, at most 3.5 GiB. The kernel takes RAM from the browser only when a program
+limit (512 MiB on a phone or tablet), at most 3.5 GiB. The kernel takes RAM from the browser only when a program
 needs it: an nginx pod costs the tab about 40 MiB. What the browser gave stays
 with the pod until the pod ends, so above 256 MiB the kernel drops cached files
 before it takes more. The compiled code that the tab keeps for later pods takes
@@ -140,7 +140,7 @@ kubectl patch pod web --subresource resize -p \
 
 CPU changes at once, for the scheduler: a tab does not throttle a container, and
 the VM keeps the cores that it started with. Another memory limit applies while
-the pod runs, up to 1 GiB, or to the limit with which the pod started if that was
+the pod runs, up to 1 GiB (512 MiB on a phone or tablet), or to the limit with which the pod started if that was
 more. Beyond that the pod needs a new VM. It gets one when its containers restart:
 at once with the `resizePolicy` `RestartContainer`, else the resize is `Deferred`
 until they end on their own. For a pod with an `emptyDir` volume it is
