@@ -42,6 +42,9 @@ for (const name of ["tabernetes-images", "tabernetes-configs"]) caches.delete(na
 // where the pod wrote, and the kernel takes it only when the pod needs it.
 const DEFAULT_MEMORY = 2 ** 30;
 
+// The release for lscpu. "dev" is none: programs read a number there.
+const RELEASE = typeof TABERNETES_VERSION === "string" && /^v\d/.test(TABERNETES_VERSION) ? TABERNETES_VERSION.slice(1) : undefined;
+
 // ---- images ----
 
 let registry; // the mirrors, from the start message
@@ -155,6 +158,7 @@ const spawnCompiler = () => helper("compile");
 async function bootVM(m, memory) {
   return new Machine({
     modules: await modulesOf(m), memory, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu"), spawnCompiler,
+    release: RELEASE,
     onFail: (message) => { flushConsole(); post({ type: "error", message }); },
   }).boot();
 }

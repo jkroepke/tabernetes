@@ -173,7 +173,9 @@ an older browser the cluster works, but a pod does not start
 browser it needs, and so does the terminal at the start.
 
 `kubectl get node -o wide` shows the kernel and the runtime of a tab node
-(`7.3.11-jkroepke`, `wasmkernel://7.3.11-jkroepke`).
+(`7.3.11-jkroepke`, `wasmkernel://7.3.11-jkroepke`). `lscpu` in a pod shows the
+emulated CPU: the vendor `jkroepke`, the model name `tabernetes` and, as the
+model, the version of Tabernetes.
 
 ## Start of a pod
 

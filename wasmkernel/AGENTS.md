@@ -37,9 +37,17 @@ in the history of both repositories.
   and `AT_HWCAP2` from the CPU, signal frames as on arm64 with a `[sigpage]` mapping for
   the return (`mov x8, #139; svc 0`; glibc and musl have no restorer), TLS in `TPIDR_EL0`,
   the regsets of ptrace (`NT_PRSTATUS`, `NT_PRFPREG`, `NT_ARM_TLS`, `NT_ARM_SYSTEM_CALL`),
-  single step, seccomp filters, `uname -m` and `/proc/cpuinfo` as on arm64. A wrapper per
-  system call takes the arguments from `pt_regs` (an indirect call in Wasm traps when the
-  type of the function differs).
+  single step, seccomp filters, `uname -m` and `/proc/cpuinfo` as on arm64, except for the
+  name of the CPU (below). A wrapper per system call takes the arguments from `pt_regs` (an
+  indirect call in Wasm traps when the type of the function differs).
+- **`lscpu` shows whose CPU it is** (Joe, 2026-12-27): vendor `jkroepke`, model name
+  `tabernetes`, and as the model the release of tabernetes, which the page gives to the kernel
+  (`wasm.release=2.3.0`, `release` of `Machine`). `/proc/cpuinfo` has `vendor_id` and `revision`
+  instead of `CPU implementer` and `CPU revision` of arm64: with both, the `lscpu` of
+  util-linux 2.41 shows two kinds of CPUs. gcc (`-march=native`) ignores the features of a CPU
+  without an implementer, so there is a line `implementer`, which `lscpu` does not know. Go
+  programs read the revision as a number (gopsutil), so a build that is no release gives none.
+  `MIDR_EL1` is still that of a Cortex-A76, because programs choose their code by it.
 - **A vdso with the clock** (`arch/wasm/kernel/vdso/`): the image is a program for arm64,
   built with the same clang (`--target=aarch64`) and the ELF linker of LLVM (`ld.lld`, in
   the package of `wasm-ld`), and mapped into every process after a page of data
