@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Create a release from main'
+        type: boolean
+        default: false
   pull_request:
   push:
     tags:
@@ -284,14 +289,15 @@ jobs:
           VALIDATE_SPELL_CODESPELL: true
           VALIDATE_YAML: true
 
-  # Creates releases only when the repository variable RELEASES_ENABLED is
-  # true (Settings, Secrets and variables, Actions, Variables). Without it,
-  # main can take changes that should not be released yet.
+  # Creates a release on every push to main when the repository variable
+  # RELEASES_ENABLED is true (Settings, Secrets and variables, Actions,
+  # Variables). Without it, main can take changes that should not be released
+  # yet, and a manual run on main with the input release creates the release.
   release:
     if: >-
       github.repository_owner == 'jkroepke'
       && github.ref_name == 'main'
-      && vars.RELEASES_ENABLED == 'true'
+      && (vars.RELEASES_ENABLED == 'true' || inputs.release)
     name: Release
     runs-on: ubuntu-26.04
     # One release at a time. A newer push waits here, and an even newer one
