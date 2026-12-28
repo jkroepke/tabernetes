@@ -1661,8 +1661,8 @@ first pods, medians of 5 to 16 rounds. The Ryzen 9 5900X runs Windows.
 | shifts left by a count per lane | 141 -> 1388 | 9.8x | 59 -> 781 | 13x |
 | sums of products of bytes | 8258 -> 8322 | +1 % | 4449 -> 4484 | +1 % |
 | fixed point of 16 bits | 2454 -> 2574 | +5 % | 1555 -> 1561 | the same |
-| sysbench memory (reads the clock all the time) | 1445 -> 2028 | +40 % | 620 -> 912 | +47 % |
-| sysbench cpu | 4641 -> 4852 | +5 % | 2653 -> 3491 | +32 % |
+| sysbench, its memory test (reads the clock all the time) | 1445 -> 2028 | +40 % | 620 -> 912 | +47 % |
+| sysbench, its CPU test | 4641 -> 4852 | +5 % | 2653 -> 3491 | +32 % |
 | stress-ng: sieve, explog, double | | +143, +42, +16 % | | +165, +13, +25 % |
 | stress-ng: float, fft, rgb | | +13, +12, +15 % | | +13, +25, +3 % |
 | Redis, GET and SET | | +15, +9 % | | +13, +9 % |
