@@ -43,6 +43,7 @@ export const unpackFile = (workerURL = "") => async (url: string) => {
     if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
     return await unpack(new Uint8Array(await r.arrayBuffer()));
   } finally {
-    end();
+    // The control plane often starts to load a moment after the kernel is there (from the cache, or on a fast link).
+    setTimeout(end, 2000);
   }
 };

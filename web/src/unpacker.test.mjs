@@ -31,8 +31,13 @@ test("an error of the worker", async () => {
   await assert.rejects(bad, /bad/);
 });
 
-test("unpackFile ends its worker also when there is no file", async () => {
+test("unpackFile keeps its worker for a moment, and ends it also when there is no file", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   globalThis.fetch = async () => new Response("", { status: 404, statusText: "Not Found" });
   await assert.rejects(unpackFile("w")("http://localhost/x.zst"), /404 Not Found/);
+  const before = workers.length, { end } = unpacker("w", 1);
+  end();
+  assert.ok(workers.length === before && !workers.at(-1).ended);
+  t.mock.timers.tick(2000);
   assert.ok(workers.at(-1).ended);
 });
