@@ -104,6 +104,12 @@ test("a large segment and a large datagram are cut for the MTU of the pods", asy
   assert.deepEqual(got.map((s) => s.body[13]), [ACK, ACK, ACK, ACK | PSH | FIN]);
   assert.deepEqual(Buffer.concat(got.map((s) => s.body.subarray(20))), Buffer.from(data));
 
+  // the other side takes less than the MTU: the kernel has told the size of its segments
+  const small = tcp(5000, 80, { seq: 1, ack: 8, flags: ACK, data: data.subarray(0, 1300) }), cut = [];
+  small.set([1000 >> 8, 1000 & 255], 18);
+  toWire(frame(packet(TCP, POD, BEHIND, small)), 1450, (p) => { sealed(p); cut.push(parse(p)); });
+  assert.deepEqual(cut.map((s) => [s.body.length - 20, s.v.getUint16(s.at + 18)]), [[1000, 0], [300, 0]]);
+
   const pieces = [];
   toWire(frame(packet(UDP, POD, BEHIND, udp(1, 2, data))), 1450, (p) => pieces.push(p.slice()));
   const parts = pieces.map(parse);

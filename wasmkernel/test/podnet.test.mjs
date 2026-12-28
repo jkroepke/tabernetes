@@ -10,7 +10,7 @@ import test, { afterEach } from "node:test";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 import { cpus, dist, kernel as loadKernel } from "./smp.mjs";
-import { HOST, UDP } from "../host/flows.mjs";
+import { HOST, UDP, checksum } from "../host/flows.mjs";
 
 const env = process.env;
 const skip = !env.IMAGES || !env.UDPTEST ? "IMAGES or UDPTEST is not set" : false;
@@ -72,6 +72,20 @@ function cluster(...pods) {
     p.network.claimFlow = (f) => cluster(f.ip) && decide(p, f, f.proto === UDP ? "UDP" : "ICMP");
   }
   return { asked, gone: (p) => { for (const o of pods) if (o !== p) o.network.flows.unlink(link(o, p)); } };
+}
+
+// an IP packet as another kernel makes it: the checksum of UDP is not right yet
+function datagram(from, port, to, toPort) {
+  const b = new Uint8Array(33), v = new DataView(b.buffer);
+  b.set([0x45, 0, 0, b.length, 0, 0, 0, 0, 64, UDP]);
+  b.set([...from.split("."), ...to.split(".")].map(Number), 12);
+  v.setUint16(10, checksum(b, 0, 20));
+  v.setUint16(20, port);
+  v.setUint16(22, toPort);
+  v.setUint16(24, 13);
+  v.setUint16(26, 0x1234);
+  b.set(new TextEncoder().encode("hello"), 28);
+  return b;
 }
 
 test("UDP: pod to pod and through a Service", { skip }, async () => {
@@ -149,19 +163,24 @@ test("TCP: what the kernel drops goes out again", { skip }, async () => {
   assert.deepEqual([lose.length, got.slice(0, 32)], [0, createHash("md5").update(data).digest("hex")]);
 });
 
-test("another CPU sends while CPU 0 goes to sleep: the answer wakes it", { skip: skip || (cpus < 2 && "one CPU") }, async (t) => {
-  // the program runs on CPU 1, the network card is at CPU 0
-  const a = await pod(A, `mkdir /c && mount -t cgroup2 c /c && echo +cpuset > /c/cgroup.subtree_control && mkdir /c/1 && echo 1 > /c/1/cpuset.cpus && echo $$ > /c/1/cgroup.procs || exit
-nc -l -p 8080 -e sh -c 'while read x; do echo $x; done' & ${LISTENS}; echo ready; wait`);
-  await a.go();
-  await a.sees(/ready/);
-  // CPU 0 takes 1 ms after it has looked for interrupts: the next line of the program comes in between
+// what runs after it runs on CPU 1, and the network card is at CPU 0
+const ON_CPU_1 = "mkdir /c && mount -t cgroup2 c /c && echo +cpuset > /c/cgroup.subtree_control && mkdir /c/1 && echo 1 > /c/1/cpuset.cpus && echo $$ > /c/1/cgroup.procs || exit";
+// CPU 0 takes 1 ms after it has looked for interrupts: what CPU 1 does comes in between
+function slowSleep(t) {
   const { load } = Atomics;
   t.mock.method(Atomics, "load", (array, at) => {
     const value = load(array, at);
     if (array.length > 4) for (const end = performance.now() + 1; performance.now() < end;);
     return value;
   });
+}
+
+test("another CPU sends while CPU 0 goes to sleep: the answer wakes it", { skip: skip || (cpus < 2 && "one CPU") }, async (t) => {
+  const a = await pod(A, `${ON_CPU_1}
+nc -l -p 8080 -e sh -c 'while read x; do echo $x; done' & ${LISTENS}; echo ready; wait`);
+  await a.go();
+  await a.sees(/ready/);
+  slowSleep(t);
   const took = [], c = a.network.connect(8080);
   await new Promise((resolve) => {
     let start;
@@ -174,6 +193,40 @@ nc -l -p 8080 -e sh -c 'while read x; do echo $x; done' & ${LISTENS}; echo ready
   });
   // an answer that did not wake it waited for a timer, most often for one of 40 ms
   assert.ok(took.filter((ms) => ms > 30).length < 5, `ms: ${took}`);
+});
+
+test("another CPU sends while CPU 0 goes to sleep: what the page puts off is not forgotten", { skip: skip || (cpus < 2 && "one CPU") }, async (t) => {
+  const a = await pod(A, `${ON_CPU_1}
+udptest serve & until grep -q :1B58 /proc/net/udp; do sleep 0.01; done; echo ready; wait`);
+  await a.go();
+  await a.sees(/ready/);
+  slowSleep(t);
+  const took = [];
+  await new Promise((resolve) => {
+    let start;
+    const next = () => { start = performance.now(); a.network.inject(datagram(B, 7, A, 7000)); };
+    // as the link to another pod in a large transfer (web/src/links.js)
+    const link = () => a.network.defer(() => {
+      took.push(Math.round(performance.now() - start));
+      if (took.length < 100) next(); else resolve();
+    });
+    a.network.claimFlow = (flow) => { flow.forward(flow.ip, flow.port, link); return true; };
+    next();
+  });
+  // before, 4 of 50 waited for a timer, up to 0.9 s
+  assert.ok(took.filter((ms) => ms > 50).length < 3, `ms: ${took}`);
+});
+
+test("nobody reads what a program sends: it ends", { skip }, async () => {
+  const a = await pod(A, `(yes | nc -l -p 8080; echo over) & ${LISTENS}; echo ready; wait`);
+  await a.go();
+  await a.sees(/ready/);
+  const c = a.network.connect(8080);
+  await new Promise((r) => { c.on("data", r); });
+  c.pause();
+  await new Promise((r) => { setTimeout(r, 50); });
+  c.end();
+  await a.sees(/over/, 5000);
 });
 
 test("a pod reaches itself through its Service", { skip }, async () => {

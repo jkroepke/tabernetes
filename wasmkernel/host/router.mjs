@@ -15,8 +15,9 @@ import { ICMP, TCP, UDP, checksum, dotted, isError, sealIP } from "./flows.mjs";
 import { Network } from "./tcpip.mjs";
 
 const ETH_HEADER = 14;
-const FIN = 1, PSH = 8, CWR = 128;
+const FIN = 1, PSH = 8, URG = 32, CWR = 128;
 const MORE_FRAGMENTS = 0x2000;
+const MIN_MSS = 88; // TCP_MIN_MSS of Linux
 // Addresses that are kept without a flow of theirs
 const QUIET = 64;
 
@@ -41,14 +42,22 @@ function sealTransport(v, f, at, end) {
  */
 export function toWire(f, mtu, out) {
   const v = new DataView(f.buffer, f.byteOffset, f.length), ip = (f[14] & 15) * 4, at = ETH_HEADER + ip;
-  const end = ETH_HEADER + v.getUint16(16), proto = f[23], small = end - ETH_HEADER <= mtu;
+  const end = ETH_HEADER + v.getUint16(16), proto = f[23];
+  // what every piece starts with, and how much fits behind it
+  const head = proto === TCP ? ip + (f[at + 12] >> 4) * 4 : ip;
+  let room = mtu - head;
+  if (proto === TCP && !(f[at + 13] & URG)) {
+    // the other side may take less than the MTU allows: the size of the segments (net_tx in net.mjs)
+    const told = v.getUint16(at + 18);
+    if (told) room = Math.min(room, Math.max(told, MIN_MSS));
+    v.setUint16(at + 18, 0);
+  }
+  const small = end - ETH_HEADER - head <= room;
   if (small || proto !== TCP) {
     if (proto === TCP || proto === UDP) sealTransport(v, f, at, end);
     if (small) { out(f.subarray(ETH_HEADER, end)); return; }
+    room &= ~7;
   }
-  // what every piece starts with, and how much fits behind it
-  const head = proto === TCP ? ip + (f[at + 12] >> 4) * 4 : ip;
-  const room = proto === TCP ? mtu - head : (mtu - head) & ~7;
   const from = ETH_HEADER + head, flags = f[at + 13], id = nextID++;
   for (let o = from; o < end; o += room) {
     const size = Math.min(room, end - o), last = o + size === end;
