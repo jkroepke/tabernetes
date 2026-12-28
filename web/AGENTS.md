@@ -184,7 +184,7 @@ the repository, or are names of files in `web/src`.
   another one, so a page had to replace a dozen modules of Node.js in its bundle. gorilla
   sends a long message of a client in several frames, and kube-apiserver (x/net) takes each
   for a message with a channel: stdin of more than 33 KB in one message lost its rest, so
-  `writeChannel` splits it. Test: `wasmkernel/test/browser/kubeapi.cjs`.
+  `writeChannel` splits it. Test: `e2e/kubeapi.cjs`.
 - **stdout and stderr of `cluster.exec`** (2026-12-26): only for `exec` of the package, not
   for the terminal, which needs one stream. Go says with each write which one it is
   (`holdWriter.stderr`), and `bridge.js` keeps the order of both, so `output` is what the
@@ -202,7 +202,7 @@ the repository, or are names of files in `web/src`.
   (`link` in `vmworker.js`) does not cross the wire. 20 MB from a pod of the guest to a pod
   of the tab: 21 to 25 MB/s (two headless Chromium on one machine). Both sides must have the same version
   of Tabernetes. The relay counts messages (ntfy.sh: per address and day), so a guest
-  whose cluster is gone stops after five tries. Test: `wasmkernel/test/browser/guest.cjs`.
+  whose cluster is gone stops after five tries. Test: `e2e/guest.cjs`.
 - **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.js`, Joe,
   2026-12-28: a choice between the virtual and the real kubelet): the guest runs `nodeVM` of `vmnode.js`,
   with the image and registry of the cluster, the files of its own page. For the cluster it is a Docker
@@ -213,7 +213,7 @@ the repository, or are names of files in `web/src`.
   browser of the cluster would get each packet twice. Packets are dropped once the wire is 256 frames behind. Two
   headless Chromium on one machine with 4 cores: Ready 11 s after the start of `join`, 8 MiB between a
   pod there and one of the tab or of `join --here` in 0.6 to 0.9 s. A lost connection ends the VM, there is
-  no pairing. Test: `wasmkernel/test/browser/remotenode.cjs`.
+  no pairing. Test: `e2e/remotenode.cjs`.
 - **`cluster.usage`** (`web/src/usage.js`, `session_usage` of init, 2026-12-27): for a meter on
   the page of the blog, which calls `tabernetesTerminal.usage()`. A browser tells a page neither
   its CPU time nor its memory, so the control plane counts the time inside of Go (`go._resume`)
@@ -230,4 +230,4 @@ the repository, or are names of files in `web/src`.
   because looking for a shared worker starts it), `links`, `onNodes`, `onBusy`, `type`,
   `usage`. The `data-*` attributes stay until the blog has moved: Renovate bumps the
   release there on its own. `ready` of `join` asks the kube-apiserver and not `kubectl`, which
-  waits for the command line of the terminal. Test: `wasmkernel/test/browser/embed.cjs`.
+  waits for the command line of the terminal. Test: `e2e/embed.cjs`.
