@@ -75,29 +75,60 @@ function source(b) {
 
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 
-/** builds the image of bench/image, once, and puts it into the cache of e2e/page.mjs; returns Hello.class */
-export function image() {
-  const inputs = ["bench/image/Dockerfile", "vm/test/user/Hello.java"].map((f) => fs.readFileSync(path.join(root, f)));
-  const out = path.join(work, "image"), sum = sha(Buffer.concat(inputs));
-  if (!exists(out, ".sum") || fs.readFileSync(path.join(out, ".sum"), "utf8") !== sum) {
-    console.log("building the image of the benchmarks (once, some minutes)");
+const oci = "application/vnd.oci.image";
+const digest = (b) => ({ digest: `sha256:${sha(b)}`, size: Buffer.byteLength(b) });
+
+// into the cache, as `upstream` of page.mjs writes it
+function put(repo, kind, ref, type, data) {
+  const file = path.join(cache, encodeURIComponent(`library/${repo}:${kind}:${ref}`));
+  fs.writeFileSync(file, data);
+  fs.writeFileSync(`${file}.json`, JSON.stringify({ type, digest: digest(data).digest }));
+}
+
+// what the image of WordPress has below ours
+async function base(repo, tag) {
+  const get = async (what, sum) => {
+    const r = await fetch(`https://mirror.gcr.io/v2/library/${repo}/${what}`, { headers: { accept: `${oci}.index.v1+json, ${oci}.manifest.v1+json` } });
+    if (!r.ok) throw new Error(`${repo}:${tag}: ${what}: ${r.status}`);
+    const data = Buffer.from(await r.arrayBuffer());
+    if (sum && digest(data).digest !== sum) throw new Error(`${repo}:${tag}: ${what} has another checksum`);
+    return data;
+  };
+  const index = JSON.parse(await get(`manifests/${tag}`)), { digest: d } = index.manifests.find((m) => m.platform.architecture === "arm64");
+  const { config, layers } = JSON.parse(await get(`manifests/${d}`, d));
+  const [conf, ...blobs] = await Promise.all([config, ...layers].map((l) => get(`blobs/${l.digest}`, l.digest)));
+  return { config: JSON.parse(conf), layers: layers.map((l, i) => ({ ...l, data: blobs[i] })) };
+}
+
+// an image of these layers and one more
+function assemble(repo, { config, layers }, layer) {
+  config.rootfs = { type: "layers", diff_ids: [...config.rootfs.diff_ids, digest(zlib.gunzipSync(layer)).digest] };
+  delete config.history;
+  const conf = JSON.stringify(config), all = [...layers, { mediaType: `${oci}.layer.v1.tar+gzip`, ...digest(layer), data: layer }];
+  const manifest = JSON.stringify({ schemaVersion: 2, mediaType: `${oci}.manifest.v1+json`, config: { mediaType: `${oci}.config.v1+json`, ...digest(conf) }, layers: all.map(({ data: _, ...l }) => l) });
+  for (const blob of [conf, ...all.map((l) => l.data)]) put(repo, "blobs", digest(blob).digest, "application/octet-stream", blob);
+  for (const ref of [digest(manifest).digest, "1"]) put(repo, "manifests", ref, `${oci}.manifest.v1+json`, manifest);
+}
+
+/** builds the images of bench/image, once, and puts them into the cache of e2e/page.mjs; returns Hello.class */
+export async function images() {
+  const inputs = ["bench/image/Dockerfile", "bench/image/install.php", "bench/image/wp-config.php", "vm/test/user/Hello.java", "vm/cpu/test/loops.c"].map((f) => fs.readFileSync(path.join(root, f)));
+  const out = path.join(work, "image"), sum = sha(Buffer.concat(inputs)), is = (file) => exists(file) && fs.readFileSync(file, "utf8") === sum;
+  const read = (f) => fs.readFileSync(path.join(out, f));
+  if (!is(path.join(out, ".sum"))) {
+    console.log("building the images of the benchmarks (once, some minutes)");
     execFileSync("docker", ["build", "--output", `type=local,dest=${out}`, "-f", "bench/image/Dockerfile", "."], { cwd: root, stdio: ["ignore", "ignore", "inherit"] });
     fs.writeFileSync(path.join(out, ".sum"), sum);
   }
-  fs.mkdirSync(cache, { recursive: true });
-  const layer = fs.readFileSync(path.join(out, "layer.tar.gz"));
-  const config = JSON.stringify({ architecture: "arm64", os: "linux", config: { Cmd: ["bash"], Env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"] }, rootfs: { type: "layers", diff_ids: [`sha256:${sha(zlib.gunzipSync(layer))}`] } });
-  const type = "application/vnd.oci.image.manifest.v1+json", d = (b) => ({ digest: `sha256:${sha(b)}`, size: Buffer.byteLength(b) });
-  const manifest = JSON.stringify({ schemaVersion: 2, mediaType: type, config: { mediaType: "application/vnd.oci.image.config.v1+json", ...d(config) }, layers: [{ mediaType: "application/vnd.oci.image.layer.v1.tar+gzip", ...d(layer) }] });
-  // as `upstream` of page.mjs writes them
-  const put = (kind, ref, contentType, data) => {
-    const file = path.join(cache, encodeURIComponent(`library/tabernetes-bench:${kind}:${ref}`));
-    fs.writeFileSync(file, data);
-    fs.writeFileSync(`${file}.json`, JSON.stringify({ type: contentType, digest: d(data).digest }));
-  };
-  for (const blob of [config, layer]) put("blobs", d(blob).digest, "application/octet-stream", blob);
-  for (const ref of ["1", d(manifest).digest]) put("manifests", ref, type, manifest);
-  return fs.readFileSync(path.join(out, "Hello.class"));
+  if (!is(path.join(cache, ".sum"))) {
+    fs.mkdirSync(cache, { recursive: true });
+    const debian = { architecture: "arm64", os: "linux", config: { Cmd: ["bash"], Env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"] }, rootfs: { diff_ids: [] } };
+    assemble("tabernetes-bench", { config: debian, layers: [] }, read("layer.tar.gz"));
+    const [, repo, tag] = inputs[0].toString().match(/^ARG WORDPRESS_IMAGE=\S*\/(\w+):(\S+)$/m);
+    assemble("tabernetes-bench-wordpress", await base(repo, tag), read("wordpress.tar.gz"));
+    fs.writeFileSync(path.join(cache, ".sum"), sum);
+  }
+  return read("Hello.class");
 }
 
 // an image as vm/test/pull.sh keeps it, from the registry of the page

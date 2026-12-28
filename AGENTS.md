@@ -328,9 +328,9 @@ lines and links to `docs/`.
   looks like a hang of all terminals.
 - Measure performance in several rounds: run-to-run variance is about one
   second.
-- `mise run bench` (`bench/`, `docs/Benchmarks.md`, 2026-12-28) compares two builds with a fixed list of programs, in the real
-  page or in Node.js. Its interface to a build is `createCluster` and the shell, and for Node.js `vm/test/{pod,image,smp}.mjs`
-  of the tag, so old releases keep working: a change of these needs one in `bench/`. The image is pinned on purpose, and a test
+- `mise run bench` (`bench/`, `docs/Benchmarks.md`, 2026-12-28) compares builds with a fixed list of programs, in the real
+  page or in Node.js. Its categories are Joe's: synthetic, applications, real world. All tables come from `report` of `bench/results.mjs`. Its interface to a build is `createCluster` and the shell, and for Node.js `vm/test/{pod,image,smp}.mjs`
+  of the tag, so old releases keep working: a change of these needs one in `bench/`. The images are pinned on purpose, and a test
   that changes gets a new name, or the history lies. Before a release, run it with `--save` on the M4.
 - Two builds of the same source are not the same binary: the heap snapshot
   freezes the random state of its build (map order, jitter of timers). The
