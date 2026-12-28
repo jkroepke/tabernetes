@@ -1893,7 +1893,7 @@ check("a link to the page with commands", async () => {
     } catch (e) {
       failed++;
       console.log(`FAIL  ${c.name}: ${e.message}`);
-      if (process.env.VERBOSE) console.log(logs.splice(0).filter((l) => !l.includes("WebGL")).slice(-20).join("\n"));
+      if (process.env.VERBOSE || process.env.CI) console.log(logs.splice(0).filter((l) => !l.includes("WebGL")).slice(-20).join("\n"));
     }
   }
   console.log(`${failed ? `${failed} failed` : "all passed"}`);
