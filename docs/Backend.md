@@ -198,5 +198,11 @@ This is no login. A program can send any header, and everyone who can open your 
   [Internet for pods](Internet%20for%20Pods#who-can-reach-what) says what limits that.
 - **It has no rate limit.** If you need one, set it in the reverse proxy in front of it. A pod makes up to
   about 80 requests for a large image, so do not set it too low.
+- **A login in front of it** keeps out programs that do not know it. Set it in the reverse proxy (Basic auth) and give it to the page:
+  `backend: "https://user:password@backend.example.com"`. Everyone who can open the page can read it there.
+  - It works for `/mirror/`, `/index/` and `/turn`. Let `/relay/` and `/gateway` through without one, because a
+    browser cannot send it there. The gateway has its token.
+  - Let requests with the method `OPTIONS` through without one. A browser asks with them first whether it may send
+    the login.
 - The relay carries only small, sealed messages, keeps them for a minute, and cannot read them. It also answers
   programs without an `Origin`, because nodes in Docker have none.

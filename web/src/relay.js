@@ -4,6 +4,8 @@
 // its own. Tab and node need only outgoing HTTPS, so the node needs no open
 // port and survives a reload. node/agent/relay.go is the other side.
 
+import { mirrorEndpoint } from "../../wasmkernel/api/images.mjs";
+
 export const DEFAULT_RELAY = "https://ntfy.sh";
 
 export const b64url = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -32,13 +34,14 @@ export function connection({ stun, turn } = {}) {
 
 const asked = new WeakMap();
 async function addServers(pc, turn) {
+  const { url, headers } = mirrorEndpoint(turn); // a login in the URL becomes a header
   try {
-    const res = await fetch(turn, { cache: "no-store", signal: AbortSignal.timeout(3000) });
+    const res = await fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(3000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const { iceServers } = await res.json();
     const config = pc.getConfiguration();
     if (iceServers.length) pc.setConfiguration({ ...config, iceServers: [...config.iceServers, ...iceServers] });
-  } catch (e) { console.warn(`tabernetes: no TURN server from ${turn}:`, e); }
+  } catch (e) { console.warn(`tabernetes: no TURN server from ${url}:`, e); }
 }
 
 export async function described(pc) {

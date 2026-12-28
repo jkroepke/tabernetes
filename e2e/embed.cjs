@@ -94,8 +94,9 @@ async function main() {
     const [a, b] = await page.evaluate(async () => {
       const { cluster } = globalThis;
       const first = await cluster.usage();
-      await cluster.type("sleep 1");
-      await new Promise((res) => setTimeout(res, 300));
+      // Go needs more than a moment for the metrics: the clock of Firefox has steps of 1 ms, and waiting takes less
+      await cluster.type("kubectl get --raw /metrics > /dev/null; sleep 2");
+      await new Promise((res) => setTimeout(res, 1000));
       return [first, await cluster.usage()];
     });
     assert.ok(b.controlPlane.cpu > a.controlPlane.cpu && b.controlPlane.memory > 50e6 && b.storage.used > 1e6, JSON.stringify([a, b]));

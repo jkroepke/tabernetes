@@ -24,18 +24,21 @@ export function withBackend(options) {
   const url = new URL(href, globalThis.location?.href);
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new TypeError(`backend: ${url.protocol} is no protocol of a backend, use https:`);
   const base = `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  // The login of a reverse proxy in front of it. An EventSource (relay) and a WebSocket (gateway) cannot send
+  // one, and the index gets the one of its mirror (mirrorEndpoint in wasmkernel/api/images.mjs).
+  const withLogin = url.username || url.password ? base.replace("//", `//${url.username}:${url.password}@`) : base;
   // Another computer cannot reach a backend on this one, and the nodes of join --keep and --remote are there.
   const local = /^(localhost|.+\.localhost|127\.[\d.]+|\[::1\])$/.test(url.hostname);
   return {
     ...options,
     registry: {
-      ...Object.fromEntries((has("mirror") ? registries : []).map((name) => [name, { url: `${base}/mirror/${name}`, ...(has("index") && { parts: `${base}/index/${name}` }) }])),
+      ...Object.fromEntries((has("mirror") ? registries : []).map((name) => [name, { url: `${withLogin}/mirror/${name}`, ...(has("index") && { parts: `${base}/index/${name}` }) }])),
       ...(typeof registry === "string" ? { "docker.io": registry } : registry),
     },
     // without a token, the server has no gateway
     gateway: gateway ?? (token && has("gateway") ? { url: `${base}/gateway`, token } : undefined),
     relay: relay ?? (local || !has("relay") ? undefined : `${base}/relay`),
     // a backend without a TURN server answers that it has none
-    turn: turn ?? (has("turn") ? `${base}/turn` : undefined),
+    turn: turn ?? (has("turn") ? `${withLogin}/turn` : undefined),
   };
 }
