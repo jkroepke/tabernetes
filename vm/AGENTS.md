@@ -397,7 +397,7 @@ What a large transfer between two pods cost was not the kernels but what is arou
   next packet. A device now gets `defer(fn)` from `boot()`: fn runs when the kernel gives its
   thread away (`idle`, `yield`), or 0.2 ms later while it stays busy (the kernel reads the
   clock all the time, and that looks at it). The page uses it to send the packets of one run
-  as one message (`link` in `web/src/vmworker.js` of tabernetes), but only in a large
+  as one message (`link` in `ctab/podworker.js` of tabernetes), but only in a large
   transfer: a request or an answer that waits for the end of the run made small requests
   10 % slower, because the two kernels then work one after the other.
 - **New memory per packet.** A frame was a new `Uint8Array`: the engine clears it, and the
@@ -701,7 +701,7 @@ postgres 15.9 -> 15.2 s, MySQL 29.9 -> 28.0 s, mongo 2.8 -> 2.3 s, node 1.9 -> 1
 runs is mostly the first read of the layer files from the disk of the sandbox. Numbers
 on a quiet machine are missing.
 
-In the page (`web/src/vmworker.js`):
+In the page (`ctab/podworker.js`):
 
 - **The index of a layer is a file of the image store** (`<digest>.tabfs` beside the tar
   and its JSON index, `api/layers.mjs`): written at the pull (in the layer worker; the
@@ -758,7 +758,7 @@ pieces of 256 KiB: 83 ms; a write of 4 KiB: 9 us; a flush: ~30 ms). Two things w
 - **A persistent volume was a copy in memory.** The worker read every file of the volume
   into one blob at the start of the pod, written pages lived in the store in memory, and
   a changed file went to OPFS whole, every 3 s. Now a volume is three files of OPFS
-  (`api/volume.mjs`, opened by `web/src/volumes.js`): `data` is slots of one page, and
+  (`api/volume.mjs`, opened by `ctab/volumes.js`): `data` is slots of one page, and
   `index-0` and `index-1` are written in turn (a header with a generation and a checksum,
   the tree as JSON, and per file the runs of its pages: page, slot, count). The kernel
   mounts the tree with a blob whose reads go to the slots, so a file is read when the pod
@@ -921,12 +921,12 @@ and the frame below has to come first ("Numbers"). What the kernel does differen
 **In the page.** A browser gives several workers one memory only in a page that is cross-origin isolated.
 That takes headers, which GitHub Pages does not send, and which would forbid the page around the
 terminal much of what it has. `Document-Isolation-Policy` isolates one frame without a reload,
-whatever the page around it is, and the service worker of `proxy` can send it (`web/src/isolated.js`,
+whatever the page around it is, and the service worker of `proxy` can send it (`ctab/isolated.js`,
 `isolated` in `web/proxy-sw.js`). What to know:
 
 - Only Chrome and Edge have it, since 137. In Firefox and Safari (unless the page itself is isolated), in a
   page whose policy forbids the frame (`frame-src`), and without a service worker, a machine has one
-  CPU (`severalWorker` in `web/src/vm.js`). A pod has the kernel for one then, a node the same as elsewhere:
+  CPU (`severalWorker` in `ctab/vm.js`). A pod has the kernel for one then, a node the same as elsewhere:
   Chromium 159 and Firefox 162 give one worker a shared memory without isolation. Not tried in Safari.
 - Chrome shows an error page in a frame that the policy forbids, and says `load`. Firefox says `error`: a node
   waited there forever at first. `node.cjs` has such a page for its second node.
@@ -942,7 +942,7 @@ whatever the page around it is, and the service worker of `proxy` can send it (`
 - **A computer with Arm needs LSE** for more than one CPU (Armv8.1): V8 compiles an atomic operation to
   LDAXR and STLXR without it, and that is no full barrier. Every Mac and every Arm computer with Windows 11 has
   it, a Raspberry Pi 4 has not, and a page cannot ask. So a node gets one CPU on an Arm computer with
-  another system (`atomics` in `web/src/isolated.js`). `navigator.platform` is "Linux x86_64" in Chromium on
+  another system (`atomics` in `ctab/isolated.js`). `navigator.platform` is "Linux x86_64" in Chromium on
   every Linux, only `userAgentData` tells the architecture.
 
 **Tests.** `CPUS=<n>` runs the kernel tests on the kernel of a node with n CPUs, `test/user/smptest.c` checks what
@@ -1083,7 +1083,7 @@ Threads of one process cannot work that way. Not built.
 
 ## In tabernetes
 
-- The worker of a pod (`web/src/vmworker.js`) uses the [runtime API](#the-runtime-api) by
+- The worker of a pod (`ctab/podworker.js`) uses the [runtime API](#the-runtime-api) by
   function calls. Pull policies, the layout of ConfigMap volumes, exec and port-forward for
   the kubelet, the cluster network and the probes are above it.
 - The tab compiles `vmlinux.wasm` and `a64-cpu.wasm` once and posts the Modules with the
@@ -1091,9 +1091,9 @@ Threads of one process cannot work that way. Not built.
   first pod is made at the prompt and runs `warm` of init in a kernel that is thrown away
   (a page is compiled there after 10000 instructions). `warm` runs a program and starts a pod of its own, so that the
   first pod finds the code of both compiled ("Traces of a first pod"). One worker compiles the hot code of all
-  pods (`compileWorker` in `web/src/vm.js`).
+  pods (`compileWorker` in `ctab/vm.js`).
 - Without JSPI no pod starts, and its event says which browser it needs
-  (`unsupported` in `web/src/vm.js`).
+  (`unsupported` in `ctab/vm.js`).
 - `vm.halt()` of `host/kernel.mjs` ends a kernel: no call of the host returns anymore.
 - `e2e/page.mjs` serves `dist/` with a page and a stand-in of
   the registry mirror (with a cache on disk); `check.cjs [name ...]` runs the list of pod
@@ -1127,7 +1127,7 @@ Threads of one process cannot work that way. Not built.
 - Firefox 162 (headless, 2026-12-25) passes the same checks. The first pod took 6.8 s
   there at first: the layers were written to OPFS in chunks of 16 KiB (`batched` in
   `api/layers.mjs`), 2.5 s since then. And some first pods never started: Firefox can
-  freeze a worker that starts a worker (`podWorker` in `web/src/vm.js`), 4 of ~35 first
+  freeze a worker that starts a worker (`podWorker` in `ctab/vm.js`), 4 of ~35 first
   visits before, none of 50 since the tab starts them.
 - Large images (`test/pull.sh`, `test/app.mjs`, Node.js in a noisy sandbox, unmodified arm64
   images, none of them has a 386 variant): `node:24-slim` answers HTTP after 1.6 s,
@@ -1202,7 +1202,7 @@ program waited for another one, for a timer or for the download. Now:
 1. The VM starts before the image is complete. What the kubelet does not need for its start is in the last layers, 94
    of 141 MB (and since 2026-12-27 the 21 MB of kube-network-policies): the images of kube-proxy, CoreDNS and flannel, `crictl` and `runc`. The label `io.tabernetes.late-layers` says
    how many these are. The image mirror of the agent asks the page for a blob that is not on its disk yet
-   (`http://node-image.tabernetes`, `lateFile` in `vmworker.js`), and once all are there, the agent mounts them for
+   (`http://node-image.tabernetes`, `lateFile` in `nodenet.js`), and once all are there, the agent mounts them for
    `crictl` and `runc` (`linkLate` in `node/agent/vm.go`).
 2. containerd and the kubelet start at once. The kubelet needs containerd, but not in the half second before it reads
    its configuration. So that file is a pipe, and the agent writes to it when the socket of containerd is there
@@ -1231,7 +1231,7 @@ What is easy to break:
 - Pods start before kube-proxy and flanneld have their rules, which also give the packets of pods the address of the
   node. Until then the page answers for the Service kubernetes (`10.96.0.1:443`), and to the address that asked
   (`tcpip.mjs`): the first connection of CoreDNS got no answer once and waited 30 s, on an M4 in 8 of 8 rounds. What a pod
-  sends to the cluster DNS, another Service or a pod is refused (`nodeNetwork` in `vmworker.js`), or the page would
+  sends to the cluster DNS, another Service or a pod is refused (`nodeNetwork` in `nodenet.js`), or the page would
   answer it as the internet. To see this on every machine, let flanneld start later (`sleep 9` in front of it).
 
 What is left on an M4, in seconds since the start of the agent: containerd listens at 0.24 (0.1 of it for the question
@@ -1308,7 +1308,7 @@ windows (9 of 20 s): one after the other, the same node takes 160 to 240 ms. Not
 - Timers that may be 4 ms late (`PR_SET_TIMERSLACK`), so that they fire together: 7 % less, but every process
   inherits it, and so the pods.
 
-**The images come from the store of the page** (2026-12-27, `node/agent/snapshots.go`, `web/src/nodeimages.js`).
+**The images come from the store of the page** (2026-12-27, `node/agent/snapshots.go`, `ntab/nodeimages.js`).
 containerd unpacked every image into its tmpfs, also a layer that the page had for its own pods. Now the
 agent is the snapshotter of containerd (a proxy plugin, as stargz and nydus are). Before containerd
 downloads a layer, it prepares a snapshot for it, and the agent asks the page
@@ -1349,7 +1349,7 @@ packets of it come in one batch, each gets an entry of its own, and Linux drops 
 again, `tcpip.mjs` did not: the kubelet waited 47 s for its certificate, until HTTP/2 gave the connection
 up, and then up to 45 s in the back-off of its informers. One CPU does the same when two packets come
 together. Besides sending again, a node now takes its packets one by one (`net.core.gro_normal_batch=1` in
-`web/src/vmnode.js`), so that this one is not lost: no difference for 64 MiB to a program (Node.js, 5
+`ntab/vmnode.js`), so that this one is not lost: no difference for 64 MiB to a program (Node.js, 5
 rounds, 813 -> 910 MB/s with one CPU, 823 -> 816 with 4).
 
 **Alpine instead of Debian** (2026-12-25): the system part of the image is ~6 instead of 26 MB, so the

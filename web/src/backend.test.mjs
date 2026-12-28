@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { REGISTRIES, withBackend } from "./backend.js";
-import { gatewayOption } from "./gateway.js";
+import { gatewayOption } from "../../ctab/gateway.js";
 import { mirrorEndpoint } from "../../vm/api/images.mjs";
 
 test("without a backend, the options stay", () => {

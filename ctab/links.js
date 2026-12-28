@@ -3,7 +3,7 @@
 // Two ends of a way are a pod (vm.js) or a node of join (vmnode.js). Their workers exchange IP
 // packets over a MessagePort (podLinks, in the worker), and the kubelet side introduces them to each other
 // when the first packet goes from one to the other (peer).
-import { SPARE } from "../../vm/host/tcpip.mjs";
+import { SPARE } from "../vm/host/tcpip.mjs";
 
 // peer is a pod or a node for the others. send(message, transfer) goes to its worker, which
 // asks about each flow with an id and gets one of the answers here.
@@ -52,7 +52,7 @@ export function peer(send) {
   return me;
 }
 
-// nodePeer is a real node, whose worker has the other end of port (uplink in vmworker.js).
+// nodePeer is a real node, whose worker has the other end of port (uplink in podworker.js).
 // ondial(id, proto, from, ip, port, via) gets the flows that it asks about: from is the
 // address of the pod, or of the node.
 export function nodePeer(port) {

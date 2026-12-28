@@ -1,16 +1,16 @@
 // A real node in this tab (join --here): the node image of join, with the
 // unmodified kubelet, containerd, crun, kube-proxy and flannel, runs in a VM
-// like a pod (vm.js, vmworker.js), on a kernel that has what a node needs
+// like a pod (vm.js, podworker.js), on a kernel that has what a node needs
 // (cgroups, bridge, VXLAN, netfilter, overlayfs).
 //
 // There is no WebRTC. The network card of the VM ends in its worker: a
 // connection to 100.80.0.1:6443 goes to the kube-apiserver, the kube-apiserver
 // reaches the kubelet on port 10250, and what a node sends to another node
 // (VXLAN of flannel, for example) goes from worker to worker over a
-// BroadcastChannel, also between tabs (nodeNetwork in vmworker.js).
+// BroadcastChannel, also between tabs (nodeNetwork in nodenet.js).
 import { openShell } from "./nodeshell.js";
-import { mirrorEndpoint, mirrorsOf } from "../../vm/api/images.mjs";
-import { vmAPI } from "./vm.js";
+import { mirrorEndpoint, mirrorsOf } from "../vm/api/images.mjs";
+import { vmAPI } from "../ctab/vm.js";
 
 // As much as a WebAssembly memory can have: the kernel takes it only when the node
 // needs it. What the containers write is in there (overlayfs on a tmpfs), but not
@@ -120,7 +120,7 @@ function channel(label) {
     },
     opened() { ch.readyState = "open"; },
     data(bytes) {
-      // a segment may be a part of the buffer of its frame (wire in vmworker.js)
+      // a segment may be a part of the buffer of its frame (wire in podworker.js)
       const data = bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
       if (onmessage) onmessage({ data });
       else waiting.push(data);

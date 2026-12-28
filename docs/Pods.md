@@ -10,7 +10,7 @@ the programs go on meanwhile. It keeps the compiled code, so a later pod that
 runs the same program starts sooner. Images run unmodified, in their
 `linux/arm64` variant.
 
-Each pod gets a worker (`web/src/vm.js`, `web/src/vmworker.js`) and a VM
+Each pod gets a worker (`ctab/vm.js`, `ctab/podworker.js`) and a VM
 (`vm/api/machine.mjs`). The kernel, the CPU, the devices and the
 runtime API are in
 [`vm/`](https://github.com/jkroepke/tabernetes/tree/main/vm);
@@ -395,7 +395,7 @@ No program of it runs, so an image for one platform may be of any platform.
 
 A PersistentVolumeClaim of the default StorageClass `standard` gets a volume
 in the storage of the browser (OPFS, `k8s/tabernetes/provision.go`,
-`web/src/volumes.js`).
+`ctab/volumes.js`).
 
 ```mermaid
 flowchart LR

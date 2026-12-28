@@ -23,7 +23,7 @@ import (
 // the worker that post to the tab (web/src/bridge.js):
 //
 //	status(text)   a status line in the terminal of the tab
-//	vm             the container runtime, web/src/vm.js (optional)
+//	vm             the container runtime, ctab/vm.js (optional)
 //	gpu            WebGPU for llm, web/src/gpu.js (optional)
 //	guest          the pods run in a browser elsewhere, which joined over
 //	               WebRTC (web/src/guest.js): {browser, cpus, memory,

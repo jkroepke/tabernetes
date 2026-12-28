@@ -6,7 +6,7 @@ to measure, and the results, are in [BENCH.md](BENCH.md); here is only the numbe
 concern all of it are in the [AGENTS.md](../AGENTS.md) at its root, and the Go side is in
 [k8s/AGENTS.md](../k8s/AGENTS.md). Read the part that you are about to change or measure before
 you start, and add what you learn to it in the same pull request. Paths start at the root of
-the repository, or are names of files in `web/src`.
+the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
 
 ## The page and its workers
 
@@ -16,7 +16,7 @@ the repository, or are names of files in `web/src`.
   the same digests. They go through the mirror of the original, unless they have
   one of their own.
 - **The worker of the first pod is made at the prompt, with warm code**
-  (`prepareWorker` in `vm.js`, `exercise` in `vmworker.js`, `warm` in
+  (`prepareWorker` in `vm.js`, `exercise` in `podworker.js`, `warm` in
   `init.c`): the browser optimises the hot functions of the kernel and the
   CPU only after they ran for a while, so the first pod of a tab would run on
   baseline code. The tab makes the worker of its first pod at the prompt: it
@@ -78,7 +78,7 @@ the repository, or are names of files in `web/src`.
   SharedWorker, poweroff and reboot reload the page.
 - **Image pulls** download and unpack up to 3 layers at once, like
   containerd's `max_concurrent_downloads`, each in a layer worker of the
-  tab (`podWorker` in `vm.js`, `layerWorker` in `vmworker.js`, the same
+  tab (`podWorker` in `vm.js`, `layerWorker` in `podworker.js`, the same
   script). It was a worker of the worker of the pod until 2026-12-25; do not
   start workers in a worker: Firefox (162) can freeze the outer one for good
   (`WaitForIsDebuggerRegistered`, seen in some first pods with gdb). `DecompressionStream`, `crypto.subtle.digest` (it blocks the
@@ -179,14 +179,14 @@ the repository, or are names of files in `web/src`.
 - **Another browser is a node** (`join --remote`, `web/src/guest.js`, Joe, 2026-12-27: "another
   device or browser", not only a phone): the session
   of a thin tab, whose messages go over a data channel. `wire.js` carries MessagePorts, also
-  those inside of messages (the ways between pods), so `vm.js` and `vmworker.js` do not know
+  those inside of messages (the ways between pods), so `vm.js` and `podworker.js` do not know
   about it. The tab of the cluster is the tab side of the session and passes on only
   `spawn`, so the guest reaches no shell and no API. It runs only the files of its own
   page (`ownFiles`), and drops volumes of its own browser. The full node (`join --here`) needs 1.5
   to 4 GB, more than iOS gives a page (about 1.5 GB), so it is an option
   since 2026-12-28 (`--kubelet real`, next entry), not the default. Phones and
   tablets (`handheld`) get no spare VM, 1 GiB and four pods, for their memory, and a pod reserves 512 MiB instead of 1 GiB: Safari on an iPhone 11 (4 GB of RAM) refuses the fifth Wasm memory of 1 GiB, also when nothing is written to them (Joe, 2026-12-27); a computer is like a tab. A spare buffer that a pod hands back to another one
-  (`link` in `vmworker.js`) does not cross the wire. Both sides must have the same version
+  (`link` in `podworker.js`) does not cross the wire. Both sides must have the same version
   of Tabernetes. The relay counts messages (ntfy.sh: per address and day), so a guest
   whose cluster is gone stops after five tries. Test: `e2e/guest.cjs`.
 - **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.js`, Joe,

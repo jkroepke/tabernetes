@@ -1,7 +1,7 @@
 // The real node that another browser runs for the cluster (join --remote --kubelet real): the VM of
 // join --here (vmnode.js), whose connections go over the WebRTC connection of guest.js.
 import { pipe } from "./tabs.js";
-import { nodeVM } from "./vmnode.js";
+import { nodeVM } from "../../ntab/vmnode.js";
 
 // What the control plane tells the VM of a real node about its flows (peer in links.js). Its worker
 // takes many more messages, which are not for a cluster in another browser.

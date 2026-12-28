@@ -9,7 +9,7 @@ import (
 )
 
 // vmConn is a TCP connection of the network card of a pod VM (which ends
-// TCP in JavaScript, web/src/vmworker.js), as a
+// TCP in JavaScript, ctab/podworker.js), as a
 // net.Conn. It is a connection into the pod (port-forward, exec, a
 // connection from another pod) or one that the pod opened (podnet.go).
 // It closes each direction on its own: CloseWrite sends a FIN to the pod,
@@ -19,7 +19,7 @@ import (
 // message was garbage of the size of the transfer, and the collector took
 // 40 % of the time of a download. Read tells the worker of the pod what it
 // took (every vmConnReport bytes), and the worker holds the pod back when
-// the reader falls behind (wire in vmworker.js), so the buffer stays small.
+// the reader falls behind (wire in podworker.js), so the buffer stays small.
 type vmConn struct {
 	h     js.Value // write(data, owned), read(n), end(), close() of vm.js
 	funcs []js.Func
