@@ -17,6 +17,7 @@ import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
 import { mirrorFor, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
 import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
+import { browserOf } from "./browser.js";
 import { Gateway } from "./gateway.js";
 import { podLinks } from "./links.js";
 import { nodeImages } from "./nodeimages.js";
@@ -160,7 +161,7 @@ const spawnCompiler = () => helper("compile");
 async function bootVM(m, memory) {
   return new Machine({
     modules: await modulesOf(m), memory, reserve: m.reserve, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu"), spawnCompiler,
-    release: RELEASE,
+    release: RELEASE, product: `tabernetes in ${browserOf()}`,
     onFail: (message) => { flushConsole(); post({ type: "error", message }); },
   }).boot();
 }
