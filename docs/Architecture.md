@@ -63,10 +63,12 @@ connections to real nodes.
   [Terminal](Terminal).
 - **Tab nodes.** Every tab is a node with a small kubelet in the Wasm, like a
   [Virtual Kubelet](https://virtual-kubelet.io/). Pods run on a Linux kernel
-  that is compiled to WebAssembly (see [Pods in the tab](Pods)) or, for
+  that is compiled to WebAssembly, in the container runtime `ctab` (see
+  [Pods in the tab](Pods)), or, for
   language models, on WebGPU (see [Language models](Language%20Models)).
 - **Real nodes.** A Docker container with kubelet, containerd and kube-proxy
-  joins over WebRTC (see [Joining nodes](Joining%20Nodes)).
+  joins over WebRTC (see [Joining nodes](Joining%20Nodes)). `ntab` runs the same
+  node in a VM in the tab ([`join --here`](Joining%20Nodes#a-node-in-the-tab)).
 - **Persistence.** The cluster is saved to IndexedDB and survives a reload
   (see [Persistence](Persistence)).
 
