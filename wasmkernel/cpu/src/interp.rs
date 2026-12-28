@@ -928,14 +928,6 @@ pub unsafe fn code_changed(start: u32, end: u32) {
     crate::smp::broadcast(crate::smp::CODE, 0, start as u64, end as u64);
 }
 
-/// IC IVAU of user code: the line of `va`
-unsafe fn ic_ivau(va: u64) {
-    let h = mmu::ptr_r(va & !63, 1);
-    if h != 0 {
-        code_changed(h, h + 64);
-    }
-}
-
 #[cold]
 #[inline(never)]
 unsafe fn align_fault(va: u64) -> u32 {
@@ -1556,7 +1548,12 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                         let h = wptr!(v & !63, 64);
                         core::ptr::write_bytes(h as *mut u8, 0, 64);
                     }
-                    0x1ba9 => ic_ivau(v), // IC IVAU
+                    0x1ba9 => {
+                        // IC IVAU: a page that is not there is a fault, as on hardware. The kernel maps
+                        // it, and it does not know that the code in it is new.
+                        let h = rptr!(v & !63, 1);
+                        code_changed(h, h + 64);
+                    }
                     // DC CVAC, CVAU, CVAP, CIVAC
                     0x1bd1 | 0x1bd9 | 0x1be1 | 0x1bf1 => {}
                     _ => undef!(),
@@ -1780,6 +1777,10 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
                 let size = insn >> 30;
                 let va = xsp!(rn!()).wrapping_add(rcpc2(insn).map_or(0, |r| r.0) as u64);
                 let excl = insn & 0x3f80_0000 == 0x0800_0000;
+                if excl && va & ((1 << size) - 1) != 0 {
+                    // the mark may be of a smaller access
+                    out!(H_EVENT, align_fault(va));
+                }
                 if !excl || (EXCL ^ va) << 8 == 0 {
                     let v = rz(xp, rd!());
                     let h = wptr!(va, 1u32 << size);
@@ -1838,7 +1839,9 @@ unsafe fn exec<const K: u16>(xp: *mut u64, ip: u32, nzcv: u32, pc: u64) -> Out {
             k::Stxp => {
                 let va = xsp!(rn!());
                 let size = 2 + ((insn >> 30) & 1);
-                // the monitor is only set for an aligned address
+                if va & ((2 << size) - 1) != 0 {
+                    out!(H_EVENT, align_fault(va));
+                }
                 if (EXCL ^ va) << 8 == 0 {
                     let (a, b) = (rz(xp, rd!()), rz(xp, (insn >> 10) & 31));
                     let h = pair_ptr!(va, size);

@@ -302,6 +302,7 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
   const inMemory = memoryStore();
   const storeOf = (id) => stores[id] ?? inMemory;
   const addrs = new Float64Array(64), pgoffs = new Uint32Array(64), found = new Uint8Array(64);
+  // Addresses come from the kernel as i32: above 2 GiB they are negative, hence `>>> 0`.
   const device = ({ memory, raise }) => {
     const done = []; // [token, errno]
     const finish = (token, errno) => { done.push([token, errno]); raise(IRQ_TABFS); };
@@ -311,7 +312,7 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
     // the data goes to the segments
     const scatter = (src, total, segs, n) => {
       full(Math.min(src.length, total), total);
-      const v = new DataView(memory.buffer, segs, n * 16), u8 = new Uint8Array(memory.buffer);
+      const v = new DataView(memory.buffer, segs >>> 0, n * 16), u8 = new Uint8Array(memory.buffer);
       let at = 0;
       for (let i = 0; i < n; i++) {
         const len = v.getUint32(i * 16 + 8, true);
@@ -334,7 +335,7 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
     };
     // the pages that the kernel names in a list of [address u64, page u32, flag u32]
     const list = (pages, n) => {
-      const v = new DataView(memory.buffer, pages, n * 16);
+      const v = new DataView(memory.buffer, pages >>> 0, n * 16);
       for (let i = 0; i < n; i++) {
         addrs[i] = v.getUint32(i * 16, true) + v.getUint32(i * 16 + 4, true) * 0x100000000;
         pgoffs[i] = v.getUint32(i * 16 + 8, true);
@@ -359,13 +360,13 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
         const l = mounts[id]?.[layer];
         if (!l) return -ENOENT;
         if (!len) return l.index ? l.index.length : l.size;
-        const dest = new Uint8Array(memory.buffer, buf, len);
+        const dest = new Uint8Array(memory.buffer, buf >>> 0, len);
         if (l.index) dest.set(l.index.subarray(0, len));
         else l.into(dest);
         // the index is the same for every pod; the number of its blob is of this kernel
         let blob = ids.get(l.blob);
         if (blob === undefined) { blob = blobs.length; blobs.push(l.blob); ids.set(l.blob, blob); }
-        new DataView(memory.buffer, buf, len).setUint32(32, blob, true);
+        new DataView(memory.buffer, buf >>> 0, len).setUint32(32, blob, true);
         return 0;
       },
       tabfs_read(blob, lo, hi, segs, n, token) {
@@ -373,7 +374,7 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
         if (!b) return -EIO;
         const t0 = stats ? performance.now() : 0;
         const offset = (lo >>> 0) + hi * 0x100000000;
-        const v = new DataView(memory.buffer, segs, n * 16);
+        const v = new DataView(memory.buffer, segs >>> 0, n * 16);
         let total = 0;
         for (let i = 0; i < n; i++) total += v.getUint32(i * 16 + 8, true);
         let r = 1;
@@ -395,7 +396,7 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
       tabfs_done(statusPtr) {
         const d = done.shift();
         if (!d) return -1;
-        new DataView(memory.buffer).setInt32(statusPtr, d[1], true);
+        new DataView(memory.buffer).setInt32(statusPtr >>> 0, d[1], true);
         return d[0];
       },
       // the pages of one writeback of an inode of a mount
@@ -428,20 +429,20 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
       },
       // a kernel of before tabfs_put: it does not say which mount an inode is of
       tabfs_store(ino, pgoff, page) {
-        inMemory.put(ino, pgoff, new Uint8Array(memory.buffer, page, PAGE));
+        inMemory.put(ino, pgoff, new Uint8Array(memory.buffer, page >>> 0, PAGE));
         device.changed.add(ino);
         if (stats) stats.stores++;
       },
       tabfs_stores(ino, pages, n) { putAll(inMemory, ino, pages, n); return 0; },
       tabfs_load(ino, pgoff, page) {
-        if (!inMemory.get(ino, pgoff, new Uint8Array(memory.buffer, page, PAGE))) return 0;
+        if (!inMemory.get(ino, pgoff, new Uint8Array(memory.buffer, page >>> 0, PAGE))) return 0;
         if (stats) stats.loads++;
         return 1;
       },
       tabfs_drop(ino, from) { cut(inMemory, ino, from); },
       // the tree of a mount with the option export, at a sync of the guest
       tabfs_export(id, buf, len, n) {
-        const v = new DataView(memory.buffer, buf, len), u8 = new Uint8Array(memory.buffer, buf, len);
+        const v = new DataView(memory.buffer, buf >>> 0, len), u8 = new Uint8Array(memory.buffer, buf >>> 0, len);
         const u64 = (at) => v.getUint32(at, true) + v.getUint32(at + 4, true) * 0x100000000;
         const entries = [];
         for (let i = 0, at = 0; i < n; i++) {

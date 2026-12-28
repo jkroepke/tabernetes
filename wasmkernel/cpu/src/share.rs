@@ -346,6 +346,8 @@ pub unsafe fn changed(start: u32, end: u32) {
                     r.key.store(0, SeqCst);
                 }
             }
+            // `take` may have had the lock after the count above and before this: it has the old module
+            changes(page).fetch_add(1, SeqCst);
         }
         page = page.wrapping_add(4096);
         if page == 0 {

@@ -74,38 +74,40 @@ struct Ctx {
     used: bool,
     age: u32,
     /// see XGEN
-    gen: u64,
+    gen: [u64; 2],
     /// pages (a hash of their number) that have cells of `gen`
     code: [u32; CODE_WORDS],
 }
 const CODE_WORDS: usize = 256;
 
-static mut CTX: [Ctx; NCTX] = [const { Ctx { asid: NO_ASID, used: true, age: 0, gen: 0, code: [0; CODE_WORDS] } }; NCTX];
+static mut CTX: [Ctx; NCTX] = [const { Ctx { asid: NO_ASID, used: true, age: 0, gen: [0; 2], code: [0; CODE_WORDS] } }; NCTX];
 
 /// The cells of the JIT have the address where an exit of a module went the last time, and
 /// they are valid as long as that address has the same module: in this address space, and
 /// until something that the code TLB said is no more true, a page of code with a module
-/// changed, or FPCR did. Each such state has a number in the bits 48 and up of XGEN, and a
-/// cell has its address xor that number.
+/// changed, or FPCR did. Each such state has a number of its own in XGEN, and a cell has its
+/// address xor that number, so that one compare is the check of all of it.
+///
+/// A program can jump to any 64 bits. So the number has 64 bits that it can't know: a small one
+/// in the upper bits, as until 2026-12-28, made `n << 48` fit an empty cell and an address with a
+/// tag an old one. LEAF_XGEN is the same for the cells of calls (`jit::inline_helper`): no exit takes
+/// one of these for its own.
 pub const XGEN: *mut u64 = XGEN_AT as *mut u64;
-static mut GENS: u64 = 0;
+const LEAF_XGEN: *mut u64 = LEAF_XGEN_AT as *mut u64;
+static mut RANDOM: u64 = 0;
+
+/// SplitMix64, with what the program did so far and once the clock
+unsafe fn random() -> u64 {
+    RANDOM = (RANDOM ^ INFO.icount.rotate_left(32)).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let z = (RANDOM ^ RANDOM >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ z >> 31
+}
 
 unsafe fn new_gen(i: usize) {
-    if GENS == 0xffff {
-        // all numbers were used: no cell may have an old one
-        GENS = 0;
-        // only the cells: the maps of the blocks of the modules come behind them
-        core::ptr::write_bytes(CELLS as *mut u8, 0, (BLOCK_MAPS - CELLS) as usize);
-        for c in 0..NCTX {
-            if c != i {
-                new_gen(c);
-            }
-        }
-    }
-    GENS += 1;
-    CTX[i].gen = GENS << 48;
+    CTX[i].gen = [random(), random()];
     CTX[i].code = [0; CODE_WORDS];
-    *XGEN = CTX[CUR_CTX].gen;
+    [*XGEN, *LEAF_XGEN] = CTX[CUR_CTX].gen;
 }
 
 /// No cell of the JIT is valid any more.
@@ -115,11 +117,11 @@ pub unsafe fn renew() {
     }
 }
 
-/// A cell for this address is made.
-pub unsafe fn cell_for(pc: u64) -> u64 {
+/// A cell for this address is made: the one of an exit, or of a call with the function in its place.
+pub unsafe fn cell_for(pc: u64, leaf: bool) -> u64 {
     let (w, bit) = code_bit(pc >> 12);
     CTX[CUR_CTX].code[w] |= bit;
-    pc ^ *XGEN
+    pc ^ if leaf { *LEAF_XGEN } else { *XGEN }
 }
 
 fn code_bit(vpage: u64) -> (usize, u32) {
@@ -188,6 +190,7 @@ unsafe fn flush_ctx(i: usize) {
 }
 
 pub unsafe fn init() {
+    RANDOM = crate::now().to_bits();
     for i in 0..NCTX {
         core::ptr::write_bytes(ctx_tlb(i) as *mut u8, 0xff, TLB_BYTES);
         core::ptr::write_bytes(ctx_xtlb(i) as *mut u8, 0xff, XTLB_SIZE * 32);
@@ -200,7 +203,7 @@ pub unsafe fn init() {
     CUR_CTX = 0;
     *TLB = ctx_tlb(0);
     *XTLB = ctx_xtlb(0);
-    *XGEN = CTX[0].gen;
+    [*XGEN, *LEAF_XGEN] = CTX[0].gen;
     PGD = 0;
 }
 
@@ -241,7 +244,7 @@ pub unsafe fn set_space(pgd: u32, asid: u32) {
     CUR_CTX = best;
     *TLB = ctx_tlb(best);
     *XTLB = ctx_xtlb(best);
-    *XGEN = CTX[best].gen;
+    [*XGEN, *LEAF_XGEN] = CTX[best].gen;
 }
 
 pub unsafe fn flush_all() {
@@ -465,15 +468,4 @@ pub unsafe fn exec_page(pc: u64) -> Option<u32> {
         }
     }
     Some((*e).addend)
-}
-
-/// Fast check and slow path of a read: host address or 0.
-#[inline(always)]
-pub unsafe fn ptr_r(va: u64, size: u32) -> u32 {
-    let e = (*TLB).add(tlb_index(va >> 12));
-    if (*e).r == va.wrapping_add(size as u64 - 1) >> 12 {
-        (va as u32).wrapping_add((*e).addend)
-    } else {
-        slow_r(va, size)
-    }
 }

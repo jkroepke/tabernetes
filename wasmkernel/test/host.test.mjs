@@ -80,6 +80,38 @@ test("a layer that is shorter than its index says is an I/O error", async () => 
   }
 });
 
+test("tabfs: addresses above 2 GiB, which come from the kernel as negative numbers", async () => {
+  const high = 2 ** 31 + 65536, memory = { buffer: new ArrayBuffer(high + 65536) }, at = (n) => (high + n) | 0;
+  const u8 = new Uint8Array(memory.buffer), v = new DataView(memory.buffer), index = () => new Uint8Array(64);
+  const data = Uint8Array.from({ length: 1000 }, (_, i) => i);
+  const layers = [{ data }, { read: async (o, n) => data.slice(o, o + n) }, { readInto: (o, dest) => { dest.set(data.subarray(o, o + dest.length)); return dest.length; } }];
+  const exported = [];
+  const io = tabfs({ mounts: [layers.map((blob) => ({ index: index(), blob }))], onExport: (id, entries) => exported.push(entries) })({ memory, raise: () => {} });
+  const list = (n, address, a, b) => { v.setBigUint64(high + n, BigInt(address), true); v.setUint32(high + n + 8, a, true); v.setUint32(high + n + 12, b, true); };
+  for (let i = 0; i < layers.length; i++) {
+    assert.equal(io.tabfs_index(0, i, at(1024), 64), 0);
+    list(64, high + 4096, 100, 0);
+    u8.fill(0, high + 4096, high + 4196);
+    const r = io.tabfs_read(v.getUint32(high + 1024 + 32, true), 200, 0, at(64), 1, 5);
+    if (!r) {
+      await new Promise(setImmediate);
+      assert.deepEqual([io.tabfs_done(at(32)), v.getInt32(high + 32, true)], [5, 0]);
+    }
+    assert.deepEqual(u8.slice(high + 4096, high + 4196), data.slice(200, 300), `layer ${i}`);
+  }
+  // a page that the kernel writes back, and reads again
+  u8.fill(7, high + 8192, high + 12288);
+  list(64, high + 8192, 3, 0);
+  io.tabfs_put(0, 1, at(64), 1);
+  list(64, high + 16384, 3, 0);
+  io.tabfs_get(0, 1, at(64), 1);
+  assert.equal(v.getUint32(high + 64 + 12, true), 1);
+  assert.ok(u8.subarray(high + 16384, high + 20480).every((b) => b === 7));
+  v.setUint32(high + 2048, 0xffffffff, true);
+  io.tabfs_export(0, at(2048), 64, 1);
+  assert.equal(exported[0].length, 1);
+});
+
 test("a module of the thread that compiles: the machine takes a turn for it only when it is due", (t) => {
   let now = 0;
   t.mock.method(performance, "now", () => now);

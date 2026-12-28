@@ -73,8 +73,7 @@ same pull request.
   (`BLOCK_MAPS`, 1024 maps; modules with the same blocks share one, and a module with more
   than 255 blocks or without a free map has a table over all instructions between its first
   and its last block, as every module had until the tenth session; `a64_jit_config(5, 0)`).
-  The maps lie between the cells and the buffer of the JIT, and they belong to the modules:
-  what clears the cells (`new_gen` after 65535 states of the cells) must stop before them.
+  The maps lie between the cells and the buffer of the JIT, and they belong to the modules.
   It did not at first, and a program that changed FPCR 16000 times jumped to wrong blocks
   (the test `gens` of `prog.c`). Only blocks that start at an instruction the interpreter entered, or that a
   direct branch from one reaches, are compiled. At a quarter of the price the page forgets
@@ -112,11 +111,11 @@ same pull request.
   getter) is compiled as these instructions; `a64_jit_config(4, n)` takes shorter ones only,
   0 turns it off. The target of a BL is read through the TLB of code when the page is compiled; for a
   BLR the interpreter notes where each call went the last time (`jit::CALLS`). Code of
-  another page is behind a cell of its own, which holds the address xor `XGEN` xor a
+  another page is behind a cell of its own, which holds the address xor `LEAF_XGEN` xor a
   number made of the instructions: `inline_helper` compares the instructions at the
   address with the ones that the module has (`jit::LEAVES`, the list of these functions;
   the number alone is not enough, see "A function in the place of its call that changes")
-  and fills it, a change of that page (`PAGE_INL`) gives `XGEN` a new number, and
+  and fills it, a change of that page (`PAGE_INL`) gives both a new number, and
   a call that goes to other functions 64 times is a call from then on. A bail inside makes
   the interpreter run the call and the function again, so `leaf` takes only functions
   where that gives the same: nothing that they (or the BLR) read is written before an
@@ -131,7 +130,11 @@ same pull request.
   slot of its module. The address is stored xor the number of the state of the address
   space (`mmu::XGEN`); a flush of a page with cells, a change of a page with a module and
   a change of FPCR give the state a new number, so one compare is the check of all of
-  it. A cell that does not fit calls `find_helper`, which looks into the code TLB. The
+  it. The number is a random one of 64 bits, because a program can jump to any 64 bits: until
+  2026-12-28 it was a small one in the bits 48 and up, `n << 48` fitted an empty cell, and any
+  program could end its machine that way. A look at those bits at every exit closed that as
+  well, and made a jump between two modules slower (120 million of them, Node.js in the cloud,
+  median of 6: 667 -> 828 ms); the random number costs nothing there. A cell that does not fit calls `find_helper`, which looks into the code TLB. The
   modules are in a table of their own with a fixed size whose entries are typed function
   references that are never null (`../host/jit.mjs`), so the engine does not check the
   type (V8 still compares the bounds). A module has the code of its exits once, not at every exit. A
@@ -168,8 +171,12 @@ Not there or different:
 - A store that is not exclusive leaves the mark of an exclusive load, also to the marked
   address and also STLR, in the interpreter as in a module (the architecture leaves it to
   the implementation whether such a store clears the mark of the same CPU).
-- No alignment check of SP, of LDAR/STLR and of the LSE atomics; a cache instruction for
-  an address that is not mapped does nothing.
+- No alignment check of SP, of LDAR/STLR and of the LSE atomics. DC CVAC, CVAU, CVAP and CIVAC
+  do nothing, also for an address that is not mapped. IC IVAU faults there like a load, as on
+  hardware: .NET maps its code twice, and a new mapping has no page table entry yet when .NET
+  announces the code in it. Until 2026-12-28 the instruction did nothing then, and the
+  program ran what had been in the page before: a program that loads and unloads assemblies
+  crashed in 7 of 18 runs.
 - The JIT does not compile: SVC, MSR (but FPSR), MRS of NZCV, exclusive pairs, CASP and
   the signed and unsigned maximum and minimum of the LSE atomics. FP16 arithmetic of scalars,
   PMULL of bytes, CLZ and CLS of vectors, SUQADD and USQADD, FRECPE and FRSQRTE, shifts by a register with a
@@ -1196,8 +1203,8 @@ varies from 83 to 100 ms in every row.
   instructions in modules (2816.5M -> 2824.7M) and 4 % more bails (797k -> 828k). Making
   the instruction behind the bail an entry as well was not better (Python in Node.js 4.15
   against 4.11 s). Which loop of the script gains was not looked for.
-- **The cells start again** (point 1): a real bug, fixed before (`new_gen`, in "Design"
-  above).
+- **The cells start again** (point 1): a real bug, fixed before. The numbers do not run out
+  any more (`mmu::XGEN`).
 - **More groups of accesses for one TLB check** (point 3), counted, not built
   (`JIT_CONFIG=20=1` with one more counter): an access loses the check of its group because
   a group of another base register came between in 0.5M of the 354.5M checks of Python,
@@ -1548,8 +1555,13 @@ Python 1, `node -e` 16, PostgreSQL 57, a Java hello 105; the list has room for 3
 
 Two calls that share a cell (modules share a group of cells by chance) could still take the
 address of the other for theirs when the two addresses differ by exactly the xor of the two
-numbers: 27 bits that no program chooses. A second field in the cell would close that for
-one load and one compare more at every such call; not done.
+numbers. A program that looks for such a pair got a wrong result (2026-12-28). The number was in
+the bits 1 to 32, where the addresses of two functions differ as well, so 27 bits had to fit by
+chance. It is in the bits 16 to 47 now (`leaf_mark`), where the addresses of one library hardly
+differ: about 46 bits. A second field in the cell would close it for one load and one compare
+more at every such call; not done. An exit took such a cell for its own, too, when a program
+jumped to the odd address that fitted: the cells of calls have a random number of their own now
+(`mmu::LEAF_XGEN`).
 
 ### An input denormal beside a NaN, words that are no instruction, pointers with a tag (2026-12-26)
 
@@ -1943,7 +1955,10 @@ module: a pod does not pay for it.
   the two, else a CPU runs a module with the address of another one: `test/smp.test.mjs` compares the modules of all
   CPUs.
 - **A page that changes** while another CPU compiles it or takes its module: `CHANGES` counts the changes of a
-  page, and whoever made or took a module looks at the number again at the end.
+  page, and whoever made or took a module looks at the number again at the end. `share::changed` counts before
+  and after it takes the module away: `take` could get the lock between the two and had the old module with the
+  new number (2026-12-28; 110 of 9568 changes in a program that writes a function while another CPU takes its
+  page, none of 9268 after it; the check `modules` of `../test/user/smptest.c`).
 - **Say that you have it, a fence, then read the code.** The CPU that changes code writes it first and looks then who has
   it (`ran_on`). Whoever keeps something of the code marks that first and reads the code again behind a fence, as
   `hot::decoded` and `share::know` do. `inline_helper` marked its page (`PAGE_INL`) after it had compared the function: a

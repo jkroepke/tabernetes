@@ -481,6 +481,12 @@ unsafe fn leaf_hash(words: *const u32, n: u32) -> u32 {
     }
     h << 5 | n
 }
+/// What the cell of a call has beside the address if the function there is in the place of the call.
+/// Two calls that share a cell must not take the other's: the addresses of two functions of a
+/// program mostly differ in the lower half of their bits, so the number is in the upper half.
+fn leaf_mark(h: u32) -> u64 {
+    (h as u64) << 16
+}
 
 /// The functions of other pages that modules have in the place of a call: the number of each
 /// (`leaf_hash`, 0: a free place) and then its instructions. A module names its function by the place
@@ -576,7 +582,7 @@ extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, at: i32) -> i32 {
                     #[cfg(feature = "smp")]
                     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
                     if !cfg!(feature = "smp") || same() {
-                        *(cell as *mut u64) = mmu::cell_for(pc) ^ ((h as u64) << 1 | 1);
+                        *(cell as *mut u64) = mmu::cell_for(pc, true) ^ leaf_mark(h);
                         *((cell + 12) as *mut u32) = 0;
                         return 1;
                     }
@@ -1000,6 +1006,7 @@ struct State {
     looks: u8,
     sets: [Set; 3],
     owes: usize,
+    wrong: bool,
 }
 
 impl Jit {
@@ -1013,13 +1020,14 @@ impl Jit {
             looks: self.looks,
             sets: [self.stale, self.always, self.owe],
             owes: self.owes,
+            wrong: self.wrong,
         }
     }
     fn back(&mut self, s: &State) {
         (self.p, self.extra, self.fl, self.fp, self.looks) = (s.p, s.extra, s.fl, s.fp, s.looks);
         [self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded] = s.regs;
         [self.stale, self.always, self.owe] = s.sets;
-        self.owes = s.owes;
+        (self.owes, self.wrong) = (s.owes, s.wrong);
     }
     fn new(src: *const Source) -> Jit {
         // SAFETY: a value of zeroes is one of every field
@@ -1717,12 +1725,12 @@ impl Jit {
                 self.set(NPC);
             }
             self.cell(site, 0x29, 3, 0);
-            self.own(XGEN_AT);
-            self.mem(0x29, 3, off(XGEN_AT));
+            self.own(LEAF_XGEN_AT);
+            self.mem(0x29, 3, off(LEAF_XGEN_AT));
             self.b(0x85);
             self.get(NPC);
             self.b(0x85);
-            self.c64((h as u64) << 1 | 1);
+            self.c64(leaf_mark(h));
             self.b(0x52);
             self.if_();
             // not the address of the last time: ask, unless this call goes to other
@@ -3453,6 +3461,15 @@ impl Jit {
                     self.mem([0x31, 0x33, 0x35, 0x29][size as usize], 0, 0);
                     self.wz(rd, true);
                     return Done::Next;
+                }
+                if excl && size != 0 {
+                    // the mark may be of a smaller access
+                    self.get(T0);
+                    self.c64((1 << size) - 1);
+                    self.b(0x83);
+                    self.b(0x50);
+                    self.b(0x45);
+                    self.bail_if();
                 }
                 if excl {
                     // the mark without the top byte
@@ -5520,7 +5537,7 @@ extern "C" fn find_helper(r: *mut crate::Regs, cell: u32, _: i32) -> i32 {
         let pc = (*r).pc;
         match find(r, pc) {
             Some(slot) => {
-                *(cell as *mut u64) = mmu::cell_for(pc);
+                *(cell as *mut u64) = mmu::cell_for(pc, false);
                 *((cell + 8) as *mut u32) = slot as u32;
                 1
             }
@@ -5979,6 +5996,8 @@ pub unsafe fn build(src: &Source) -> Made {
 /// None: the code does not do what `flow` was told
 unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     let mut j = Jit::new(src);
+    // before the first look at the instructions, which tells `flow` what their code does
+    j.fz = src.ask == FLUSH;
     FLOW.on = false;
     // the group of cells, found by 64 words of the page
     let mut h = 0x811c_9dc5u32;
@@ -6117,7 +6136,6 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     j.ncells = 0;
     j.inlined = 0;
     j.fp = false;
-    j.fz = src.ask == FLUSH;
     j.lmap = [0; N_LOCALS];
     j.nloc = L_X as u8;
     j.p = BODY as *mut u8;
