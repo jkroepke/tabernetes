@@ -1,7 +1,7 @@
 // What the streams of api.cjs cost without the way to the page: the same programs, with the
-// machine used in its own worker (api/machine.mjs).
-import { Machine } from "../../api/machine.mjs";
-import { openData, openIndex } from "../../api/layers.mjs";
+// machine used in its own worker (api/machine.ts).
+import { Machine } from "../../api/machine.ts";
+import { openData, openIndex } from "../../api/layers.ts";
 
 self.onmessage = async ({ data: { modules, image, out, input } }) => {
   const layers = await Promise.all(image.layers.map(async (l) => ({ blob: await openData(l.data), index: await openIndex(l.index, await l.data.getFile()) })));

@@ -1,7 +1,7 @@
 // Types that several files of ctab/ share.
 import type { isolatedWorkers } from "./isolated.ts";
 import type { Peer } from "./links.ts";
-import type { Network } from "../vm/host/tcpip.mjs";
+import type { Network } from "../vm/host/tcpip.ts";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
 /** Posts a message to the worker of a pod or a node. */
@@ -10,7 +10,7 @@ export type Send = (message: object, transfer?: Transferable[]) => void;
 /** What the ways between the pods and the gateway use of a Network, and what a Router (of a node) has too. */
 export type PacketNetwork = Pick<Network, "spares" | "recycle" | "defer"> & { flows: Pick<Network["flows"], "receive" | "unlink"> };
 
-/** A UDP flow or a ping of the pod (Flow in vm/host/flows.mjs). */
+/** A UDP flow or a ping of the pod (Flow in vm/host/flows.ts). */
 export type Flow = ReturnType<Network["flows"]["open"]>;
 
 /** The mirrors of the registries (the option registry of createCluster). */
@@ -249,18 +249,9 @@ export interface Handle extends Peer {
   stop(): Promise<void>;
 }
 
-/** The layers of an image as a machine takes them (create of vm/api/machine.mjs). */
-export interface MachineImage { config: ImageConfig; layers: { index: any; blob: any }[] }
-/** The config of an OCI image, as far as the pods use it. */
-export interface ImageConfig { StopSignal?: string; User?: string; Labels?: Record<string, string> }
-/** An image in the store of the browser (pull of vm/api/images.mjs). late: the layers that are still on their way. */
-export interface PulledImage extends MachineImage {
-  layers: { id: string; index: any; blob: any }[];
-  late?: Promise<{ id: string }>[];
-  digest: string;
-  size: number;
-  present: boolean;
-}
+export type { ImageConfig } from "../vm/api/public.ts";
+export type { MachineImage } from "../vm/api/machine.ts";
+export type { PulledImage } from "../vm/api/images.ts";
 
 /** The start message of the worker: what start of vmAPI got, and what vm.ts and postStart add. */
 export interface StartMessage extends StartOptions, Omit<BootMessage, "cpus"> {

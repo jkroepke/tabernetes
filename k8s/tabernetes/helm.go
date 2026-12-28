@@ -156,7 +156,7 @@ func (chartRepository) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // chartRegistry sends the requests of helm to OCI registries through the
 // mirrors of the page, like the image pulls (mirrorOf in
-// vm/api/images.mjs): mirrors is a URL per registry, or the one of
+// vm/api/images.ts): mirrors is a URL per registry, or the one of
 // Docker Hub.
 type chartRegistry struct{ mirrors js.Value }
 

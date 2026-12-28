@@ -32,7 +32,7 @@ flowchart LR
 - **No PC around it.** There is no BIOS, no PCI and no disk. Files come from the layers of the
   image through tabfs, a file system of our own: the kernel has the names and attributes, and file
   data is read from the host when a program needs it. The network card ends in a TCP/IP stack in
-  JavaScript (`vm/host/tcpip.mjs`).
+  JavaScript (`vm/host/tcpip.ts`).
 - **init starts the containers.** PID 1 (`vm/init/init.c`) gets its commands from the page over a
   control line, gives every container its namespaces and reports what happens.
 - A machine has one CPU, and up to 1 GiB of memory unless the page asks for more. It takes the memory only when a program needs it. With the kernel of a node (`node/vmlinux.wasm`) it can have up to eight CPUs, if the page is cross-origin isolated.
@@ -64,7 +64,7 @@ QEMU or of another emulator is in it. The contract with the kernel is `vm/cpu/in
   `vm/cpu/src/jit.rs` compiles the blocks of that page that ran into one Wasm module. The browser compiles the module, and from then on
   the code of the page runs as Wasm. Small functions are compiled into the place of their call,
   and a module calls the module of the next page itself.
-- **Another thread can compile** (`vm/cpu/src/ahead.rs`, `vm/host/ahead.mjs`), while the program goes on in the
+- **Another thread can compile** (`vm/cpu/src/ahead.rs`, `vm/host/ahead.ts`), while the program goes on in the
   interpreter. One worker does that for all pods of a tab.
 - **Memory through a TLB.** The kernel owns the page tables, the CPU walks them and keeps what it
   found in a TLB. A load or a store in compiled code is one compare and the access.
@@ -105,8 +105,8 @@ mirror, and `e2e/check.cjs` runs the list of what a pod must do, in Chromium or 
 
 `vm/api/` runs containers without knowing Kubernetes: machines, containers, processes, volumes,
 TCP connections and an image store. tabernetes is its only user so far, and it is experimental:
-it may change with every release. The types and their comments are in `vm/api/index.d.mts` (a page) and
-`vm/api/worker.d.mts` (code beside the kernel); `vm/api/index.check.ts` is an example.
+it may change with every release. The types and their comments are in `vm/api/public.ts` (for a page
+and for code beside the kernel); `vm/api/index.check.ts` is an example.
 
 ```js
 const modules = await load({ kernel: "vm/vmlinux.wasm", cpu: "vm/a64-cpu.wasm", init: "vm/init" });

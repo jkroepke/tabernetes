@@ -110,7 +110,7 @@ flowchart LR
 ```
 
 - There is no WebRTC. The worker of the VM ends its TCP connections
-  (`vm/host/tcpip.mjs`): one to `100.80.0.1:6443` goes to the
+  (`vm/host/tcpip.ts`): one to `100.80.0.1:6443` goes to the
   kube-apiserver, and the kube-apiserver reaches the kubelet on port 10250.
 - Nodes in several tabs form one network: packets to another node go from
   worker to worker, so flannel builds its VXLAN between them. Nodes with Docker

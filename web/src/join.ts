@@ -4,7 +4,7 @@
 // reach it again after a reload through a relay (relay.ts). "unjoin" ends
 // the pairing. "join --here" starts the node in this tab, in a VM
 // (vmnode.ts). "join --remote" shows a link and its QR code, which make another browser a node (guest.ts). The npm package has the same as calls (api, lib.ts).
-import { mirrorsOf } from "../../vm/api/images.mjs";
+import { mirrorsOf } from "../../vm/api/images.ts";
 import { DEFAULT_RELAY, DEFAULT_STUN, connection, described, exchange, sayGone, stunFlag } from "./relay.ts";
 import { serveTab } from "./bridge.ts";
 import { inviteGuest } from "./guest.ts";
@@ -93,7 +93,7 @@ function dockerRun({ image, info, port, token, keep, publish, advertise }: Docke
 // that shows every node and the state of its WebRTC connection.
 // vm: the files of the VM of a node in this tab (join --here), with the kernel
 // for nodes; registry: the mirrors of the registries (mirrorOf in
-// vm/api/images.mjs), the node image comes through the one of its own.
+// vm/api/images.ts), the node image comes through the one of its own.
 // joinPage: the page that another browser opens (join --remote), this one by default.
 export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RELAY, status, onNodes, cluster, vm, registry, joinPage }: ICE & {
   image: string;

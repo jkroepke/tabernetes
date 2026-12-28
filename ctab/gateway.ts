@@ -7,12 +7,12 @@
 // Every worker of a pod or a node has a WebSocket of its own, made for the first packet that goes
 // outside, so nothing of it passes another thread. The control plane has one for DNS.
 //
-// TCP ends in this worker (TCPConnection of tcpip.mjs), and only the bytes travel: the pod
+// TCP ends in this worker (TCPConnection of tcpip.ts), and only the bytes travel: the pod
 // gets its acknowledgements at once, and the internet sees the TCP of the server. Datagrams and pings
-// are packets of a flow (flows.mjs), as those to another pod are.
+// are packets of a flow (flows.ts), as those to another pod are.
 import { PortSocket, type Socket } from "./nodegateway.ts";
-import { HOST, ICMP, PORT, UDP, checksum } from "../vm/host/flows.mjs";
-import type { TCPConnection } from "../vm/host/tcpip.mjs";
+import { HOST, ICMP, PORT, UDP, checksum } from "../vm/host/flows.ts";
+import type { TCPConnection } from "../vm/host/tcpip.ts";
 import type { Bytes, Flow, GatewayAddress, Internet, PacketNetwork } from "./types.ts";
 
 /** What gets the messages of a stream. CLOSE may have no payload. */
@@ -84,7 +84,7 @@ export class Gateway {
   declare last: number;
   declare streams: Map<number, Receive>;
   declare packets: Map<string, number>;
-  declare link: (frame: Uint8Array) => void;
+  declare link: (frame: Bytes) => void;
 
   /**
    * @param to of gatewayOption, or what makes a data channel to a node (nodegateway.ts)
@@ -115,7 +115,7 @@ export class Gateway {
           c.accept();
           break;
         case DATA:
-          c.write(p);
+          c.write(p!);
           owed += p!.length;
           if (!busy) void took();
           break;
@@ -243,7 +243,7 @@ export class Gateway {
   }
 
   // A packet of a flow, with the addresses that the other side sees (Flow.send).
-  #packet(f: Uint8Array) {
+  #packet(f: Bytes) {
     const v = new DataView(f.buffer, f.byteOffset, f.length), proto = f[23], at = ETH + (f[14] & 15) * 4, end = ETH + v.getUint16(16);
     const echo = proto === ICMP;
     // an answer of the pod to a ping, or an error about a datagram: nobody out there waits for it

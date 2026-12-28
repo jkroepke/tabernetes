@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The network of a pod (drivers/net/wasm_net.c, host/net.mjs, host/tcpip.mjs) with the hooks
+// The network of a pod (drivers/net/wasm_net.c, host/net.ts, host/tcpip.ts) with the hooks
 // that tabernetes uses for the cluster network:
 //   out      the pod asks a name outside (DNS, HTTP through fetch())
 //   dns      resolveDNS answers a name of the cluster
@@ -17,7 +17,7 @@ import assert from "node:assert";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 import { kernel as loadKernel } from "./smp.mjs";
-import { UDP } from "../host/flows.mjs";
+import { UDP } from "../host/flows.ts";
 
 const env = process.env;
 const kernel = await loadKernel();

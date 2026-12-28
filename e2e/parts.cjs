@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Checks pods that start with parts of their image (api/parts.mjs), through the real page in
+// Checks pods that start with parts of their image (api/parts.ts), through the real page in
 // headless Chromium: several pods at once, a pod that ends before its image is there, a tab that
 // closes, a broken link, a second tab. Prints a line per check and exits with 1 if one failed.
 //

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { REGISTRIES, withBackend } from "./backend.ts";
 import { gatewayOption } from "../../ctab/gateway.ts";
-import { mirrorEndpoint } from "../../vm/api/images.mjs";
+import { mirrorEndpoint } from "../../vm/api/images.ts";
 
 test("without a backend, the options stay", () => {
   const options = { registry: "https://hub.example.com" };

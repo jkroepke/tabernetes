@@ -9,6 +9,9 @@
 // takes frames for the other side. A link loses nothing and keeps the order.
 //
 // No Node.js API in here.
+import type { Network } from "./tcpip.ts";
+import type { Bytes, Link } from "./types.ts";
+
 export const ICMP = 1, TCP = 6, UDP = 17;
 const ETH_HEADER = 14, UDP_HEADER = 8;
 const FIN = 1, SYN = 2, RST = 4, ACK = 16;
@@ -24,16 +27,14 @@ const SWEEP = 10000;
 const HELD = 212992;
 
 const now = () => performance.now();
-const key = (proto, podPort, ip, port) => `${proto} ${podPort} ${ip}:${port}`;
+const key = (proto: number, podPort: number, ip: number, port: number) => `${proto} ${podPort} ${ip}:${port}`;
 
-/** @param {number} ip @returns {string} */
-export const dotted = (ip) => `${ip >>> 24}.${ip >>> 16 & 255}.${ip >>> 8 & 255}.${ip & 255}`;
-const bytes = (ip) => [ip >>> 24, ip >>> 16 & 255, ip >>> 8 & 255, ip & 255];
-/** @param {string} s @returns {number} */
-export const number = (s) => s.split(".").reduce((n, x) => n * 256 + Number(x), 0);
+export const dotted = (ip: number) => `${ip >>> 24}.${ip >>> 16 & 255}.${ip >>> 8 & 255}.${ip & 255}`;
+const bytes = (ip: number) => [ip >>> 24, ip >>> 16 & 255, ip >>> 8 & 255, ip & 255];
+export const number = (s: string) => s.split(".").reduce((n, x) => n * 256 + Number(x), 0);
 
 // the internet checksum (RFC 1071) of b[from..to)
-export function checksum(b, from, to) {
+export function checksum(b: Uint8Array, from: number, to: number) {
   let sum = 0;
   const end = from + ((to - from) & ~1);
   for (let i = from; i < end; i += 2) sum += b[i] << 8 | b[i + 1];
@@ -43,21 +44,40 @@ export function checksum(b, from, to) {
 }
 
 /** Writes the checksum of the IP header of a frame. */
-export function sealIP(v, b) {
+export function sealIP(v: DataView, b: Uint8Array) {
   v.setUint16(24, 0);
   v.setUint16(24, checksum(b, ETH_HEADER, ETH_HEADER + (b[14] & 15) * 4));
 }
 
 /** The packets between a port of the pod and one of another address. */
-class Flow {
+export class Flow {
+  declare flows: Flows;
+  declare proto: number;
+  declare podPort: number;
+  declare address: number;
+  declare port: number;
+  declare key: string;
+  declare peer: number;
+  declare peerPort: number;
+  declare link: Link | null;
+  declare source: number;
+  declare sourcePort: number;
+  declare peerKey: string;
+  declare pending: boolean;
+  declare stale: boolean;
+  declare held: Bytes[];
+  declare heldSize: number;
+  declare started: number;
+  declare used: number;
+  declare answered: boolean;
+  declare closed: number;
+  declare nextIn: number | null;
+  declare nextOut: number | null;
+
   /**
-   * @param {Flows} flows
-   * @param {number} proto
-   * @param {number} podPort
-   * @param {number} ip the other side, as the pod sees it (`port` too)
-   * @param {number} port
+   * @param ip the other side, as the pod sees it (`port` too)
    */
-  constructor(flows, proto, podPort, ip, port) {
+  constructor(flows: Flows, proto: number, podPort: number, ip: number, port: number) {
     this.flows = flows;
     this.proto = proto;
     this.podPort = podPort;
@@ -94,7 +114,7 @@ class Flow {
     return idle > (this.answered && this.used - this.started > UDP_NEW ? UDP_STREAM_TIMEOUT : UDP_TIMEOUT);
   }
 
-  hold(f) {
+  hold(f: Bytes) {
     if (this.heldSize + f.length > HELD) return;
     this.held.push(f);
     this.heldSize += f.length;
@@ -102,11 +122,9 @@ class Flow {
 
   /**
    * The packets of this flow go to a port of another pod.
-   * @param {string} ip
-   * @param {number} port
-   * @param {((frame: Uint8Array) => void) | null} link to that pod; null: it is this one
+   * @param link to that pod; null: it is this one
    */
-  forward(ip, port, link) {
+  forward(ip: string, port: number, link: Link | null) {
     if (!this.pending) return;
     this.flows.bind(this, number(ip), port, link);
     for (const f of this.held.splice(0)) this.send(f);
@@ -114,7 +132,7 @@ class Flow {
   }
 
   // The page decides again. What it says about the other side may be the same as before.
-  renew(f) {
+  renew(f: Bytes) {
     this.pending = true;
     this.hold(f);
   }
@@ -139,7 +157,7 @@ class Flow {
   }
 
   // a packet of the pod
-  send(f) {
+  send(f: Bytes) {
     this.used = now();
     if (this.pending) { this.hold(f); return; }
     const v = new DataView(f.buffer, f.byteOffset, f.length), at = ETH_HEADER + (f[14] & 15) * 4;
@@ -155,7 +173,7 @@ class Flow {
   }
 
   // a packet of the other side, with the addresses that it knows
-  receive(f, v, at) {
+  receive(f: Bytes, v: DataView, at: number) {
     this.used = now();
     this.answered = true;
     v.setUint32(26, this.address);
@@ -169,7 +187,7 @@ class Flow {
     this.flows.deliver(f, this.proto !== TCP);
   }
 
-  #segment(f, v, at, side) {
+  #segment(f: Bytes, v: DataView, at: number, side: number) {
     const flags = f[at + 13], end = ETH_HEADER + v.getUint16(16);
     if (flags & FIN) this.closed |= side;
     if (flags & RST) this.flows.forget(this);
@@ -180,10 +198,20 @@ class Flow {
   }
 }
 
+/** The packet in an ICMP error: where it and its ports are, and what they say. */
+interface Inner { inner: number; ports: number; proto: number; from: number; to: number; fromPort: number; toPort: number }
+
 /** The flows between one pod and the others. */
 export class Flows {
-  /** @param {import("./tcpip.mjs").Network} net of the pod */
-  constructor(net) {
+  declare net: Network;
+  declare flows: Map<string, Flow>; // key as the pod sees it -> Flow
+  declare peers: Map<string, Flow>; // key as the other side sees it -> Flow
+  declare nextSweep: number;
+  declare address: number; // of the pod (Network.setAddress)
+  declare gateway: number;
+
+  /** @param net of the pod */
+  constructor(net: Network) {
     this.net = net;
     this.flows = new Map(); // key as the pod sees it -> Flow
     this.peers = new Map(); // key as the other side sees it -> Flow
@@ -192,7 +220,7 @@ export class Flows {
   }
 
   /** The pod behind a link is gone. Its connections end, as when its kernel closed them. */
-  unlink(link) {
+  unlink(link: Link) {
     for (const flow of [...this.flows.values()]) {
       if (flow.link !== link || flow.pending) continue;
       this.forget(flow);
@@ -215,7 +243,7 @@ export class Flows {
   }
 
   /** the flow of a packet of the pod (ip is a number), or undefined */
-  find(proto, podPort, ip, port) {
+  find(proto: number, podPort: number, ip: number, port: number) {
     if (!this.flows.size) return undefined;
     const flow = this.flows.get(key(proto, podPort, ip, port));
     if (!flow?.expired) return flow;
@@ -225,9 +253,8 @@ export class Flows {
 
   /**
    * A new flow of the pod: the page decides, and the frame waits for it.
-   * @returns {Flow}
    */
-  open(proto, podPort, ip, port, frame) {
+  open(proto: number, podPort: number, ip: number, port: number, frame: Bytes) {
     this.#sweep();
     const flow = new Flow(this, proto, podPort, ip, port);
     this.flows.set(flow.key, flow);
@@ -236,7 +263,7 @@ export class Flows {
   }
 
   /** the page has decided where the packets of a flow go */
-  bind(flow, peer, peerPort, link) {
+  bind(flow: Flow, peer: number, peerPort: number, link: Link | null) {
     if (flow.peerKey && this.peers.get(flow.peerKey) === flow) this.peers.delete(flow.peerKey);
     flow.pending = flow.stale = false;
     flow.peer = peer;
@@ -245,7 +272,7 @@ export class Flows {
     flow.source = peer === this.address ? this.gateway : this.address;
     // another flow has the same addresses and ports on that side (one through the Service, one
     // to the pod itself): this one gets another port, as the NAT of Linux does it
-    const taken = (port) => {
+    const taken = (port: number) => {
       flow.peerKey = key(flow.proto, port, peer, peerPort);
       return this.peers.has(flow.peerKey) || (flow.source !== this.address && this.net.connections.has(`${peerPort} ${dotted(flow.source)}:${port}`));
     };
@@ -256,9 +283,9 @@ export class Flows {
   }
 
   /** whether a port of another address talks to that port of the pod */
-  taken(proto, podPort, ip, port) { return this.flows.has(key(proto, podPort, ip, port)); }
+  taken(proto: number, podPort: number, ip: number, port: number) { return this.flows.has(key(proto, podPort, ip, port)); }
 
-  forget(flow) {
+  forget(flow: Flow) {
     if (this.flows.get(flow.key) === flow) this.flows.delete(flow.key);
     if (this.peers.get(flow.peerKey) === flow) this.peers.delete(flow.peerKey);
   }
@@ -270,12 +297,12 @@ export class Flows {
     for (const flow of this.flows.values()) if (flow.expired) this.forget(flow);
   }
 
-  transmit(link, f) {
+  transmit(link: Link | null, f: Bytes) {
     if (link) link(f);
     else this.receive(f, null);
   }
 
-  deliver(f, mayDrop) {
+  deliver(f: Bytes, mayDrop: boolean) {
     f.set(this.net.podMAC, 0);
     f.set(this.net.mac, 6);
     this.net.deliver(f, mayDrop);
@@ -283,10 +310,10 @@ export class Flows {
 
   /**
    * A frame that came over a link.
-   * @param {Uint8Array} f in a buffer of its own
-   * @param {((frame: Uint8Array) => void) | null} link for the answers
+   * @param f in a buffer of its own
+   * @param link for the answers
    */
-  receive(f, link) {
+  receive(f: Bytes, link: Link | null) {
     const v = new DataView(f.buffer, f.byteOffset, f.length), proto = f[23], at = ETH_HEADER + (f[14] & 15) * 4;
     const ip = v.getUint32(26);
     let port, podPort;
@@ -319,7 +346,7 @@ export class Flows {
   }
 
   // The packet in an ICMP error is one of the flow, on its way from `from` to `to`.
-  #inner(v, at) {
+  #inner(v: DataView, at: number) {
     const inner = at + 8;
     if (v.byteLength < inner + 28 || v.getUint8(inner) >> 4 !== 4) return null;
     const ports = inner + (v.getUint8(inner) & 15) * 4;
@@ -327,7 +354,7 @@ export class Flows {
     return { inner, ports, proto: v.getUint8(inner + 9), from: v.getUint32(inner + 12), to: v.getUint32(inner + 16), fromPort: v.getUint16(ports), toPort: v.getUint16(ports + 2) };
   }
 
-  #rewriteInner(f, v, at, i, from, fromPort, to, toPort) {
+  #rewriteInner(f: Bytes, v: DataView, at: number, i: Inner, from: number, fromPort: number, to: number, toPort: number) {
     v.setUint32(i.inner + 12, from);
     v.setUint32(i.inner + 16, to);
     v.setUint16(i.ports, fromPort);
@@ -340,7 +367,7 @@ export class Flows {
   }
 
   /** An ICMP error of the pod (a closed UDP port) goes to who sent the packet. True: it was one. */
-  sendError(f, v, at) {
+  sendError(f: Bytes, v: DataView, at: number) {
     const i = this.#inner(v, at), flow = i && this.flows.get(key(i.proto, i.toPort, i.from, i.fromPort));
     if (!flow || flow.pending) return false;
     v.setUint32(26, flow.source);
@@ -351,7 +378,7 @@ export class Flows {
   }
 
   // an ICMP error about a packet of the pod: it comes from the address that the pod knows
-  #errorFor(f, v, at) {
+  #errorFor(f: Bytes, v: DataView, at: number) {
     const i = this.#inner(v, at), flow = i && this.peers.get(key(i.proto, i.fromPort, i.to, i.toPort));
     if (!flow) return;
     if (v.getUint32(26) === flow.peer) v.setUint32(26, flow.address);
@@ -362,4 +389,4 @@ export class Flows {
 }
 
 /** whether an ICMP message is about another packet */
-export const isError = (type) => type === UNREACHABLE || type === 4 || type === 11 || type === 12;
+export const isError = (type: number) => type === UNREACHABLE || type === 4 || type === 11 || type === 12;

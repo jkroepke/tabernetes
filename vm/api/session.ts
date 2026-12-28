@@ -3,7 +3,24 @@
 // payload. It runs in the worker of the kernel; the output comes as views of what the network got.
 //
 // No Node.js API in here.
-import { execError, WebtuxError } from "./errors.mjs";
+import { execError, WebtuxError } from "./errors.ts";
+import type { TCPConnection } from "../host/tcpip.ts";
+import type { TerminalSize } from "./public.ts";
+
+/** What a session of init runs (../init/init.c). */
+export interface SessionRequest {
+  /** the number of the container */
+  container: number;
+  cmd?: string[];
+  tty?: boolean;
+  stdin?: boolean;
+  rows?: number;
+  cols?: number;
+  /** the main process of the container, which this starts */
+  attach?: boolean;
+  start?: boolean;
+}
+type Listener = (stream: number, chunk: Uint8Array) => void;
 
 const IN_DATA = 0, IN_CLOSE = 1, IN_RESIZE = 2, IN_SIGNAL = 3;
 const OUT_STDOUT = 1, OUT_STDERR = 2, OUT_EXIT = 3, OUT_ERROR = 4, OUT_STDIN_ACK = 5, OUT_STARTED = 6;
@@ -14,8 +31,24 @@ const CHUNK = 256 << 10;
 const enc = new TextEncoder(), dec = new TextDecoder();
 
 export class Process {
-  /** @param {import("../host/tcpip.mjs").TCPConnection} conn */
-  constructor(conn, request) {
+  declare conn: TCPConnection;
+  declare head: Uint8Array;
+  declare got: number;
+  declare left: number;
+  declare small: number[];
+  declare acked: (() => void) | null;
+  declare writes: Promise<void>;
+  declare over: boolean;
+  declare listener: Listener | null;
+  declare early: [number, Uint8Array][];
+  declare exited: Promise<number>;
+  declare exit: (code: number) => void;
+  declare fail: (why: Error) => void;
+  declare started: Promise<void>;
+  declare start: () => void;
+  declare refuse: (why: Error) => void;
+
+  constructor(conn: TCPConnection, request: SessionRequest) {
     this.conn = conn;
     this.head = new Uint8Array(HEAD);
     this.got = 0; // bytes of the head
@@ -36,7 +69,7 @@ export class Process {
     conn.on("close", () => this.#end());
   }
 
-  #data(d) {
+  #data(d: Uint8Array) {
     for (let i = 0; i < d.length;) {
       if (!this.left) {
         const n = Math.min(HEAD - this.got, d.length - i);
@@ -65,14 +98,13 @@ export class Process {
 
   /**
    * stdout (1) and stderr (2; never with a tty). chunk is a view: copy what stays.
-   * @param {(stream: number, chunk: Uint8Array) => void} fn
    */
-  listen(fn) {
+  listen(fn: Listener) {
     this.listener = fn;
     for (const [stream, chunk] of this.early.splice(0)) fn(stream, chunk);
   }
 
-  #frame(type, b) {
+  #frame(type: number, b: Uint8Array) {
     switch (type) {
       case OUT_STARTED: this.start(); break;
       case OUT_STDIN_ACK: this.acked?.(); break;
@@ -108,7 +140,7 @@ export class Process {
     this.conn.close();
   }
 
-  #send(type, payload = new Uint8Array(0)) {
+  #send(type: number, payload: Uint8Array = new Uint8Array(0)) {
     if (this.over) return;
     const head = new Uint8Array(HEAD);
     head[0] = type;
@@ -118,10 +150,10 @@ export class Process {
   }
 
   /** Writes to stdin; resolves when the process has room for more. data must not change until then. */
-  write(data) {
+  write(data: Uint8Array) {
     return (this.writes = this.writes.then(async () => {
       for (let i = 0; i < data.length && !this.over; i += CHUNK) {
-        const taken = new Promise((resolve) => { this.acked = resolve; });
+        const taken = new Promise<void>((resolve) => { this.acked = resolve; });
         this.#send(IN_DATA, data.subarray(i, i + CHUNK));
         await taken;
         this.acked = null;
@@ -132,10 +164,10 @@ export class Process {
   /** The end of stdin, after what was written. */
   end() { return (this.writes = this.writes.then(() => this.#send(IN_CLOSE))); }
 
-  resize({ rows, cols }) { this.#send(IN_RESIZE, Uint8Array.of(rows >> 8, rows, cols >> 8, cols)); }
+  resize({ rows, cols }: TerminalSize) { this.#send(IN_RESIZE, Uint8Array.of(rows >> 8, rows, cols >> 8, cols)); }
 
-  /** @param {number} signal for the process and its group */
-  kill(signal) { this.#send(IN_SIGNAL, Uint8Array.of(signal)); }
+  /** @param signal for the process and its group */
+  kill(signal: number) { this.#send(IN_SIGNAL, Uint8Array.of(signal)); }
 
   /** Holds the output up: the process waits once its pipe is full. */
   pause() { this.conn.pause(); }
@@ -143,7 +175,7 @@ export class Process {
 }
 
 /** Runs what the request says; resolves once the process runs. */
-export async function openSession(conn, request) {
+export async function openSession(conn: TCPConnection, request: SessionRequest) {
   const p = new Process(conn, request);
   await p.started;
   return p;

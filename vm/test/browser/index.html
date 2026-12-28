@@ -13,7 +13,7 @@
 // &init=name                    another build of init, /dist/<name>
 // &cpus=2                       the kernel of a node on so many CPUs, needs ISOLATE=1 of server.mjs
 // &compiler=0                   the thread of a pod compiles the hot code of its programs itself. Without
-//                               it, another one does it for all pods, as in tabernetes (../../host/ahead.mjs)
+//                               it, another one does it for all pods, as in tabernetes (../../host/ahead.ts)
 // The result is window.result: {compile, rounds: [...], log}.
 const q = new URLSearchParams(location.search);
 const opts = { wl: q.get("wl") || "nginx", rounds: Number(q.get("rounds") || 3), read: q.get("read") || "opfs", prewarm: q.get("prewarm") === "1", keep: q.get("keep") === "1", jitConfig: (q.get("jit") ?? "").split(",").filter(Boolean).map((x) => x.split("=").map(Number)), memory: q.get("mem") ? Number(q.get("mem")) << 20 : undefined, heat: q.get("heat") === "1" };

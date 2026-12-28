@@ -188,7 +188,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   its volumes lets go of the ones it got, else two pods that wait for
   each other would wait forever. Since 2026-12-25 a volume is a file of
   pages (`data`) and two index files that are written in turn
-  (`vm/api/volume.mjs`): the kernel reads a page when the pod needs
+  (`vm/api/volume.ts`): the kernel reads a page when the pod needs
   it and writes changed pages at the sync, to slots that the index on disk
   does not name, and the new index comes last, so a sync that breaks off
   keeps the one before. Before, the worker read the whole volume into memory
@@ -234,7 +234,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   for Go (terminal, `proxy`, API server) alike. It starts 8 s after the
   controllers, like the provisioner, to stay out of the first pod.
 - **Pod network** (2026-11-15): the other end of the network card of a pod is
-  a TCP/IP stack in JavaScript (`vm/host/tcpip.mjs`, made from the
+  a TCP/IP stack in JavaScript (`vm/host/tcpip.ts`, made from the
   fetch adapter of v86; its link loses nothing, but the kernel may drop a
   packet, so since 2026-12-27 it sends again what the pod does not
   acknowledge). `kubectl
@@ -262,7 +262,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   to the apiserver, the apiserver to the kubelet of the tab) is ~40 % of it,
   WebSocket, SPDY and the garbage collector are the rest.
 - **Large segments, but an MTU of 1500** (2026-12-25): the kernel takes a TCP
-  packet of 64 KiB on `eth0` with any MTU, so `tcpip.mjs` puts 44 segments
+  packet of 64 KiB on `eth0` with any MTU, so `tcpip.ts` puts 44 segments
   into one packet, like GRO. Host to pod in headless Chromium 328 -> 619
   MB/s, an MTU of 65000 gives 650 MB/s. Joe decided for the MTU of 1500: `ip
   addr` shows what a real network plugin has.
@@ -276,7 +276,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   and checks the policies (`route`). When that is another tab pod, it answers
   `forward`: `vm.ts` gives the two workers a MessagePort to each other
   (`link`, once per pair of pods, also between two tabs), and the IP packets
-  go from kernel to kernel. `vm/host/flows.mjs` in the worker of the
+  go from kernel to kernel. `vm/host/flows.ts` in the worker of the
   client is the conntrack of a node: NAT of the Service address, one endpoint
   per flow, UDP timeouts of 30 and 120 s, ICMP errors with the address that
   the client knows. Until then Go carried the bytes of every connection: two
@@ -299,7 +299,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   masquerades hairpin traffic). DNS: every query of a pod goes to Go, from
   informers of Services and EndpointSlices that start on the first use (a
   cluster without pod traffic does not pay). There is no upstream server:
-  names outside the cluster get `192.168.87.1`, which `host/http.mjs`
+  names outside the cluster get `192.168.87.1`, which `host/http.ts`
   takes for HTTP by the Host header; names that
   are meant relative to the search domains (`db-0.db`, `web.default`, a
   single label) get NXDOMAIN like from a real upstream, else busybox
@@ -322,7 +322,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   networks of the tabs and a data channel that carries IP packets: the link
   of a pod worker to a node. The tunnel of today is one byte stream per
   connection, for the API and the kubelet (`tunnel.go`). The rest is there: `Router`
-  (`vm/host/router.mjs`) and `nodeNet` (`nodenet.go`), see the next entry.
+  (`vm/host/router.ts`) and `nodeNet` (`nodenet.go`), see the next entry.
 - **Tab pods and the pods of `join --here`** (`nodenet.go`, `ctab/links.ts`, 2026-12-27): before,
   a tab pod reached them with TCP only, through the port-forward, and they reached no tab pod.
   The node needs no route and no TUN device: a pod IP that flannel does not know goes to the

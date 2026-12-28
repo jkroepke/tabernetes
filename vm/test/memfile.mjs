@@ -1,4 +1,4 @@
-// The files of a volume (../api/volume.mjs) in memory, like the sync access handles of OPFS.
+// The files of a volume (../api/volume.ts) in memory, like the sync access handles of OPFS.
 export class MemFile {
   bytes = new Uint8Array(1 << 16);
   size = 0;

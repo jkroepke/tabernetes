@@ -9,7 +9,7 @@
 // (VXLAN of flannel, for example) goes from worker to worker over a
 // BroadcastChannel, also between tabs (nodeNetwork in nodenet.ts).
 import { openShell, type ShellOptions } from "./nodeshell.ts";
-import { mirrorEndpoint, mirrorsOf } from "../vm/api/images.mjs";
+import { mirrorEndpoint, mirrorsOf } from "../vm/api/images.ts";
 import { vmAPI } from "../ctab/vm.ts";
 import type { Bytes, Conn, Handle, MachineUse, Registry, VMOptions } from "../ctab/types.ts";
 

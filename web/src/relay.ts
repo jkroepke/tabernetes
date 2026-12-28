@@ -4,7 +4,7 @@
 // its own. Tab and node need only outgoing HTTPS, so the node needs no open
 // port and survives a reload. node/agent/relay.go is the other side.
 
-import { mirrorEndpoint } from "../../vm/api/images.mjs";
+import { mirrorEndpoint } from "../../vm/api/images.ts";
 import type { ICE, Pairing } from "./types.ts";
 
 export const DEFAULT_RELAY = "https://ntfy.sh";

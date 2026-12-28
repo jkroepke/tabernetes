@@ -1,9 +1,9 @@
 // The parts of host/ without a kernel: what they do when something is short or late.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { aheadHost, library } from "../host/ahead.mjs";
-import { net } from "../host/net.mjs";
-import { tabfs } from "../host/tabfs.mjs";
+import { aheadHost, library } from "../host/ahead.ts";
+import { net } from "../host/net.ts";
+import { tabfs } from "../host/tabfs.ts";
 
 // segs writes n segments of the kernel ({u64 address, u32 length, u32 pad}) to address at
 function segs(memory, at, list) {

@@ -15,7 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { cpio } from "../host/cpio.mjs";
+import { cpio } from "../host/cpio.ts";
 
 const here = import.meta.dirname;
 const env = process.env;
@@ -83,7 +83,7 @@ function marks(t0) {
 }
 
 async function run(dist) {
-  const { boot } = await import("../host/kernel.mjs");
+  const { boot } = await import("../host/kernel.ts");
   const read = (f) => fs.readFileSync(path.join(dist, f));
   const initrd = initramfs(), files = { cpu: read("a64-cpu.wasm"), vmlinux: read("vmlinux.wasm") };
   const m = marks(performance.now());

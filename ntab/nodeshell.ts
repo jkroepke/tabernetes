@@ -1,8 +1,9 @@
 // A shell on a node in this tab (join --here), in a terminal of its own: a program
 // beside the kubelet and containerd, started by the init of the VM like kubectl
 // exec in a pod. It needs neither the control plane nor a ready node.
-import { openSession } from "../vm/api/session.mjs";
+import { openSession } from "../vm/api/session.ts";
 import type { Terminal } from "@xterm/xterm";
+import type { TCPConnection } from "../vm/host/tcpip.ts";
 import type { Bytes, Handle } from "../ctab/types.ts";
 
 /** openTerm of web/src/screen.ts */
@@ -11,7 +12,7 @@ export interface ShellOptions { command?: string[]; openTerm: OpenTerm }
 
 const EXEC_PORT = 60250; // of init (vm/init/init.c)
 
-// connection is a connection of a VM (connect in vm.ts) as session.mjs uses one.
+// connection is a connection of a VM (connect in vm.ts) as session.ts uses one.
 // shown(fn) calls fn once the terminal has shown all that came: the node waits while the
 // terminal is behind.
 function connection(handle: Handle, shown: (fn: () => void) => void) {
@@ -22,7 +23,7 @@ function connection(handle: Handle, shown: (fn: () => void) => void) {
     shown(() => conn.read(n));
   };
   const conn: ReturnType<Handle["connect"]> = handle.connect(EXEC_PORT, () => on.connect(), data, () => on.shutdown(), () => on.close(), true);
-  return { on(event: string, fn: (data?: Bytes) => void) { on[event] = fn; }, write: (b: Bytes) => conn.write(b), close: () => conn.close() };
+  return { on(event: string, fn: (data?: Bytes) => void) { on[event] = fn; }, write: (b: Bytes) => conn.write(b), close: () => conn.close() } as unknown as TCPConnection;
 }
 
 // bash, or sh in a node image without it

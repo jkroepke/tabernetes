@@ -136,7 +136,7 @@ same pull request.
   well, and made a jump between two modules slower (120 million of them, Node.js in the cloud,
   median of 6: 667 -> 828 ms); the random number costs nothing there. A cell that does not fit calls `find_helper`, which looks into the code TLB. The
   modules are in a table of their own with a fixed size whose entries are typed function
-  references that are never null (`../host/jit.mjs`), so the engine does not check the
+  references that are never null (`../host/jit.ts`), so the engine does not check the
   type (V8 still compares the bounds). A module has the code of its exits once, not at every exit. A
   bail takes 2^30 off the budget that the module returns, so no module reads a flag for
   it. When there is no module, or on a host without tail calls (a probe at
@@ -650,7 +650,7 @@ made everything slower: nginx 83 -> 91 ms, Python 1198 -> 1237, Node.js 292 -> 3
 A module costs the thread of the pod 0.5 ms on an M4 and more on x86: V8 checks it, and compiles its function at the
 first call. A start of Java makes 400 of them, and the program stood still meanwhile. In a tab, a worker does both now
 for all of its pods, and the program goes on in the interpreter until the module is there (`src/ahead.rs`,
-`../host/ahead.mjs`). That costs the pod some 20 us per module.
+`../host/ahead.ts`). That costs the pod some 20 us per module.
 
 ```mermaid
 sequenceDiagram
@@ -699,7 +699,7 @@ long. The test compares the bytes of the modules of both now.
 ## Pods share their modules (2026-12-27)
 
 Pods of the same image run the same code, and each of them had it compiled again: PostgreSQL makes 480 modules, at every start.
-The thread that compiles keeps them now (`library` in `../host/ahead.mjs`) and gives them to every pod of the tab that runs the same
+The thread that compiles keeps them now (`library` in `../host/ahead.ts`) and gives them to every pod of the tab that runs the same
 code: a second pod, the replicas of a Deployment, a container that starts again.
 
 - **It goes by the code, not by the image.** A page has a number (`hash` in `src/ahead.rs`), and the library compares all of its 1024

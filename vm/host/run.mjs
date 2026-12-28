@@ -2,7 +2,7 @@
 // Boots the wasm kernel in Node.js 24.20+ with the terminal as its console.
 //   run.mjs [--mem MiB] [--initrd file] [--no-jit] [--cpu file] [--vmlinux file] [--stats] [kernel command line]
 import fs from "node:fs";
-import { boot } from "./kernel.mjs";
+import { boot } from "./kernel.ts";
 
 const args = process.argv.slice(2);
 const opt = { mem: 256, cpu: null, vmlinux: "vmlinux.wasm", initrd: null, jit: true, stats: false };

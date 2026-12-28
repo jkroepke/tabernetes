@@ -14,7 +14,7 @@ export class SHA256 {
   n = 0; // bytes in buf
   len = 0; // bytes so far
 
-  update(d) {
+  update(d: Uint8Array) {
     let i = 0;
     this.len += d.length;
     if (this.n) {
@@ -45,7 +45,7 @@ export class SHA256 {
     return [...this.h].map((x) => x.toString(16).padStart(8, "0")).join("");
   }
 
-  #block(d, o) {
+  #block(d: Uint8Array, o: number) {
     const w = this.w, h = this.h;
     for (let t = 0; t < 16; t++, o += 4) w[t] = (d[o] << 24) | (d[o + 1] << 16) | (d[o + 2] << 8) | d[o + 3];
     for (let t = 16; t < 64; t++) {

@@ -4,21 +4,22 @@
 //
 // No Node.js API in here.
 
+import type { DeviceContext, Pointer } from "./types.ts";
+
 const IRQ_POD = 5;
-const num = (x) => (typeof x === "bigint" ? Number(x) : x >>> 0);
+const num = (x: Pointer) => (typeof x === "bigint" ? Number(x) : x >>> 0);
 
 /**
- * @param {(line: string) => void} onLine
- * @returns the device for `devices` of boot() (kernel.mjs), with send(line) and sendBytes(bytes)
+ * @returns the device for `devices` of boot() (kernel.ts), with send(line) and sendBytes(bytes)
  */
-export function podline(onLine) {
-  const input = [];
-  let line = "", raise = null;
-  const device = (ctx) => {
+export function podline(onLine: (line: string) => void) {
+  const input: Uint8Array[] = [];
+  let line = "", raise: DeviceContext["raise"] | null = null;
+  const device = (ctx: DeviceContext) => {
     raise = ctx.raise;
     const { memory } = ctx;
     return {
-      pod_read(ptr, len) {
+      pod_read(ptr: Pointer, len: number) {
         let n = 0;
         const u8 = new Uint8Array(memory.buffer, num(ptr), len);
         while (n < len && input.length) {
@@ -29,7 +30,7 @@ export function podline(onLine) {
         }
         return n;
       },
-      pod_write(ptr, len) {
+      pod_write(ptr: Pointer, len: number) {
         const u8 = new Uint8Array(memory.buffer, num(ptr), len);
         for (let i = 0; i < len; i++) {
           const b = u8[i];
@@ -44,10 +45,10 @@ export function podline(onLine) {
     };
   };
   /** bytes for init, as they are */
-  device.sendBytes = (bytes) => {
+  device.sendBytes = (bytes: Uint8Array) => {
     input.push(bytes);
     raise?.(IRQ_POD);
   };
-  device.send = (text) => device.sendBytes(new TextEncoder().encode(text + "\n"));
+  device.send = (text: string) => device.sendBytes(new TextEncoder().encode(text + "\n"));
   return device;
 }

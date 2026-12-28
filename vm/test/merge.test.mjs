@@ -1,4 +1,4 @@
-// The layers of an image as the kernel merges them (fs/tabfs, with the index of host/tabfs.mjs), against a
+// The layers of an image as the kernel merges them (fs/tabfs, with the index of host/tabfs.ts), against a
 // model of what containerd makes of the same tar files: random layers with whiteouts, opaque directories,
 // directories without an entry of their own, and files with several names. Skipped without its files:
 //   INIT     the init of tabernetes
@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { layerIndex } from "../host/tabfs.mjs";
+import { layerIndex } from "../host/tabfs.ts";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 import { kernel as loadKernel } from "./smp.mjs";

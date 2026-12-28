@@ -1,7 +1,7 @@
-// Uses the API like a page does: tsc checks index.d.mts with it (mise run lint).
-import { boot, checkSupport, load, openConnection, openImageStore, WebtuxError, type Connection, type Machine } from "./index.mjs";
+// Uses the API like a page does: tsc checks index.ts and public.ts with it (mise run lint).
+import { boot, checkSupport, load, openConnection, openImageStore, WebtuxError, type Connection, type Machine } from "./index.ts";
 
-const worker = () => new Worker(new URL("./worker-main.mjs", location.href), { type: "module" });
+const worker = () => new Worker(new URL("./worker-main.ts", location.href), { type: "module" });
 
 export async function web(): Promise<string> {
   const support = checkSupport();

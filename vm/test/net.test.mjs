@@ -1,9 +1,9 @@
-// host/tcpip.mjs and host/http.mjs against a stand-in for the network code of a Linux pod.
+// host/tcpip.ts and host/http.ts against a stand-in for the network code of a Linux pod.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HOST, ICMP, UDP } from "../host/flows.mjs";
-import { net } from "../host/net.mjs";
-import { Network } from "../host/tcpip.mjs";
+import { HOST, ICMP, UDP } from "../host/flows.ts";
+import { net } from "../host/net.ts";
+import { Network } from "../host/tcpip.ts";
 
 const FIN = 1, SYN = 2, RST = 4, ACK = 16;
 const POD = [10, 244, 0, 5], GATEWAY = [10, 244, 0, 1];
@@ -492,7 +492,7 @@ test("our own sequence numbers wrap around", () => {
   assert.equal(c.out.length, 0);
 });
 
-// ---- pod to pod (flows.mjs) ----
+// ---- pod to pod (flows.ts) ----
 
 const A = "10.244.0.5", B = "10.244.0.6", SERVICE = "10.96.0.20";
 

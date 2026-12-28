@@ -12,7 +12,11 @@
 // Messages of the user:  {credit: bytes, b?: a buffer back}, {b: ArrayBuffer, at, n}, {end: true}, ...
 //
 // No Node.js API in here.
-import { WebtuxError, packError, unpackError } from "./errors.mjs";
+import { WebtuxError, packError, unpackError } from "./errors.ts";
+import type { TCPConnection } from "../host/tcpip.ts";
+import type { Bytes } from "../host/types.ts";
+import type { Connection as PublicConnection, ExitStatus, Process as PublicProcess, Reader as PublicReader, Signal, TerminalSize, Writer as PublicWriter } from "./public.ts";
+import type { Process } from "./session.ts";
 
 const WINDOW = 1 << 20;
 const BUFFER = 64 << 10;
@@ -24,7 +28,15 @@ const SPARE = 16; // buffers that wait for the next bytes
 
 // Sends bytes to the reader. source is held up while the reader is behind.
 class Outlet {
-  constructor(port, source) {
+  declare port: MessagePort;
+  declare source: { pause(): void; resume(): void };
+  declare spare: ArrayBuffer[];
+  declare current: { s: number; b: Bytes; n: number } | null;
+  declare out: number;
+  declare held: boolean;
+  declare cancelled: boolean;
+
+  constructor(port: MessagePort, source: Outlet["source"]) {
     this.port = port;
     this.source = source;
     this.spare = [];
@@ -35,7 +47,7 @@ class Outlet {
   }
 
   // Takes a copy of the view. The segments of one run of the kernel go out as one message.
-  push(s, view) {
+  push(s: number, view: Uint8Array) {
     if (this.cancelled) return;
     for (let i = 0; i < view.length;) {
       let c = this.current;
@@ -66,7 +78,7 @@ class Outlet {
     if (!this.held && this.out >= WINDOW) { this.held = true; this.source.pause(); }
   }
 
-  credit({ credit, b }) {
+  credit({ credit, b }: { credit: number; b?: ArrayBuffer }) {
     if (b?.byteLength === BUFFER && this.spare.length < SPARE) this.spare.push(b);
     this.out -= credit;
     if (this.held && this.out < WINDOW / 2) { this.held = false; this.source.resume(); }
@@ -79,7 +91,7 @@ class Outlet {
     if (this.held) { this.held = false; this.source.resume(); }
   }
 
-  send(message) {
+  send(message: object) {
     this.flush();
     this.port.postMessage(message);
   }
@@ -87,14 +99,12 @@ class Outlet {
 
 /**
  * Connects a TCP connection of the machine with a port; openConnection takes the other end.
- * @param {MessagePort} port
- * @param {import("../host/tcpip.mjs").TCPConnection} conn
- * @param {boolean} [open] it is established already, or the machine opened it
+ * @param open it is established already, or the machine opened it
  */
-export function serveConnection(port, conn, open = false) {
+export function serveConnection(port: MessagePort, conn: TCPConnection, open = false) {
   const out = new Outlet(port, conn);
   let established = open, taken = Promise.resolve();
-  const over = (message) => { out.send(message); port.close(); };
+  const over = (message: object) => { out.send(message); port.close(); };
   if (open) port.postMessage({ open: true });
   conn.on("connect", () => { established = true; out.send({ open: true }); });
   conn.on("data", (d) => out.push(0, d));
@@ -114,11 +124,9 @@ export function serveConnection(port, conn, open = false) {
 }
 
 /**
- * Connects a process (session.mjs) with a port; openProcess takes the other end.
- * @param {MessagePort} port
- * @param {import("./session.mjs").Process} process
+ * Connects a process (session.ts) with a port; openProcess takes the other end.
  */
-export function serveProcess(port, process) {
+export function serveProcess(port: MessagePort, process: Process) {
   const out = new Outlet(port, process);
   process.listen((s, chunk) => out.push(s, chunk));
   process.exited.then((code) => out.send({ exit: code }), (e) => out.send({ error: packError(e) }));
@@ -135,9 +143,18 @@ export function serveProcess(port, process) {
 
 // ---- the side of the user ----
 
-/** Bytes that come; see Reader in index.d.ts. */
-class Reader {
-  constructor(port, cancel) {
+/** Bytes that come; see Reader in public.ts. */
+class Reader implements PublicReader {
+  declare port: MessagePort;
+  declare chunks: Uint8Array[];
+  declare waiting: { resolve(chunk: Uint8Array | null): void; reject(why: Error): void }[];
+  declare over: boolean;
+  declare error: Error | null;
+  declare owed: number;
+  declare cancelStream: () => void;
+  declare readable: ReadableStream<Uint8Array> | undefined;
+
+  constructor(port: MessagePort, cancel: () => void) {
     this.port = port;
     this.chunks = [];
     this.waiting = []; // {resolve, reject} of read()
@@ -147,43 +164,43 @@ class Reader {
     this.cancelStream = cancel;
   }
 
-  push(chunk) {
+  push(chunk: Uint8Array) {
     const w = this.waiting.shift();
     if (w) w.resolve(this.#take(chunk));
     else this.chunks.push(chunk);
   }
 
   // the end, or the error that readers get after the bytes that came before it
-  finish(error = null) {
+  finish(error: Error | null = null) {
     if (this.over) return;
     this.over = true;
     this.error = error;
     for (const w of this.waiting.splice(0)) (error ? w.reject(error) : w.resolve(null));
   }
 
-  #take(chunk) {
+  #take(chunk: Uint8Array) {
     this.owed += chunk.length;
     if (this.owed >= WINDOW / 4) this.#pay();
     return chunk;
   }
 
-  #pay(b) {
+  #pay(b?: ArrayBuffer) {
     this.port.postMessage({ credit: this.owed, b }, b ? [b] : []);
     this.owed = 0;
   }
 
-  read() {
-    if (this.chunks.length) return Promise.resolve(this.#take(this.chunks.shift()));
+  read(): Promise<Uint8Array | null> {
+    if (this.chunks.length) return Promise.resolve(this.#take(this.chunks.shift()!));
     if (this.over) return this.error ? Promise.reject(this.error) : Promise.resolve(null);
     return new Promise((resolve, reject) => { this.waiting.push({ resolve, reject }); });
   }
 
-  release(chunk) {
-    if (!this.over && chunk.buffer.byteLength === BUFFER) this.#pay(chunk.buffer);
+  release(chunk: Uint8Array) {
+    if (!this.over && chunk.buffer.byteLength === BUFFER) this.#pay(chunk.buffer as ArrayBuffer);
   }
 
   async bytes() {
-    const parts = [];
+    const parts: Uint8Array[] = [];
     let size = 0;
     for (let c; (c = await this.read());) { parts.push(c); size += c.length; }
     const all = new Uint8Array(size);
@@ -222,9 +239,16 @@ class Reader {
 
 const encoder = new TextEncoder();
 
-/** Bytes that go; see Writer in index.d.ts. */
-class Writer {
-  constructor(port) {
+/** Bytes that go; see Writer in public.ts. */
+class Writer implements PublicWriter {
+  declare port: MessagePort;
+  declare out: number;
+  declare waiting: { resolve(): void; reject(why: Error): void }[];
+  declare ended: boolean;
+  declare error: Error | null;
+  declare writable: WritableStream<Bytes> | undefined;
+
+  constructor(port: MessagePort) {
     this.port = port;
     this.out = 0; // bytes that the kernel did not take yet
     this.waiting = [];
@@ -232,7 +256,7 @@ class Writer {
     this.error = null;
   }
 
-  async write(data, { transfer = false } = {}) {
+  async write(data: Bytes | string, { transfer = false }: { transfer?: boolean } = {}) {
     if (this.error) throw this.error;
     if (this.ended) throw new TypeError("write after end");
     const b = typeof data === "string" ? encoder.encode(data) : data;
@@ -241,16 +265,16 @@ class Writer {
       this.out += b.length;
       this.port.postMessage({ b: own.buffer, at: own.byteOffset, n: own.length }, [own.buffer]);
     }
-    if (this.out >= WINDOW) await new Promise((resolve, reject) => { this.waiting.push({ resolve, reject }); });
+    if (this.out >= WINDOW) await new Promise<void>((resolve, reject) => { this.waiting.push({ resolve, reject }); });
   }
 
-  taken(n) {
+  taken(n: number) {
     this.out -= n;
     if (this.out < WINDOW) for (const w of this.waiting.splice(0)) w.resolve();
   }
 
   // the other side is gone
-  finish(error) {
+  finish(error: Error) {
     this.error ??= error;
     for (const w of this.waiting.splice(0)) w.reject(error);
   }
@@ -269,8 +293,17 @@ class Writer {
 const gone = () => new WebtuxError("connection-closed", "the connection is closed");
 
 /** The other end of serveConnection. */
-export class Connection {
-  constructor(port) {
+export class Connection implements PublicConnection {
+  declare port: MessagePort;
+  declare readable: Reader;
+  declare writable: Writer;
+  declare opened: Promise<void>;
+  declare closed: Promise<void>;
+  declare open: () => void;
+  declare refuse: (why: Error) => void;
+  declare close: () => void;
+
+  constructor(port: MessagePort) {
     this.port = port;
     this.readable = new Reader(port, () => port.postMessage({ cancel: true }));
     this.writable = new Writer(port);
@@ -287,7 +320,7 @@ export class Connection {
     };
   }
 
-  #over(error) {
+  #over(error: Error | null) {
     this.refuse(error ?? gone());
     this.readable.finish(error);
     this.writable.finish(error ?? gone());
@@ -301,14 +334,22 @@ export class Connection {
   }
 }
 
-export const openConnection = (port) => new Connection(port);
+export const openConnection = (port: MessagePort): PublicConnection => new Connection(port);
 
 /** The other end of serveProcess. */
-export class RemoteProcess {
-  constructor(port) {
+export class RemoteProcess implements PublicProcess {
+  declare port: MessagePort;
+  declare stdin: Writer;
+  declare stdout: Reader;
+  declare stderr: Reader;
+  declare exited: Promise<ExitStatus>;
+  declare exit: (status: ExitStatus) => void;
+  declare fail: (why: Error) => void;
+
+  constructor(port: MessagePort) {
     this.port = port;
     // Both streams share the credit of the port: stdout and stderr have a reader each.
-    const cancelled = new Set(), cancel = (s) => { cancelled.add(s); if (cancelled.size === 2) port.postMessage({ cancel: true }); };
+    const cancelled = new Set<number>(), cancel = (s: number) => { cancelled.add(s); if (cancelled.size === 2) port.postMessage({ cancel: true }); };
     this.stdout = new Reader(port, () => cancel(1));
     this.stderr = new Reader(port, () => cancel(2));
     this.stdin = new Writer(port);
@@ -332,14 +373,14 @@ export class RemoteProcess {
     };
   }
 
-  async kill(signal = 15) { this.port.postMessage({ signal: signalNumber(signal) }); }
-  resize({ rows, cols }) { this.port.postMessage({ size: { rows, cols } }); }
+  async kill(signal: Signal = 15) { this.port.postMessage({ signal: signalNumber(signal) }); }
+  resize({ rows, cols }: TerminalSize) { this.port.postMessage({ size: { rows, cols } }); }
 }
 
 // the numbers of Linux on arm64
-const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGUSR1: 10, SIGUSR2: 12, SIGTERM: 15, SIGCONT: 18, SIGSTOP: 19, SIGWINCH: 28 };
-export function signalNumber(s) {
-  const n = typeof s === "number" ? s : SIGNALS[s];
+const SIGNALS: Record<string, number> = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGUSR1: 10, SIGUSR2: 12, SIGTERM: 15, SIGCONT: 18, SIGSTOP: 19, SIGWINCH: 28 };
+export function signalNumber(s: string | number | undefined) {
+  const n = typeof s === "number" ? s : SIGNALS[s!];
   if (!(n > 0 && n < 65)) throw new TypeError(`${s} is no signal`);
   return n;
 }

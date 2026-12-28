@@ -1,6 +1,6 @@
 // Persistent volumes of the tab pods (k8s/tabernetes/provision.go) in the
 // origin private file system: tabernetes/volumes/<PV name>/ with the three
-// files of a volume of the runtime (vm/api/volume.mjs): `data` has
+// files of a volume of the runtime (vm/api/volume.ts): `data` has
 // the pages of the files, `index-0` and `index-1` the tree, written in
 // turn. The worker of a pod (podworker.ts) holds them open while the pod
 // runs: the kernel reads a page from `data` when a program does, and writes
@@ -10,7 +10,7 @@
 // file, read whole at the start of a pod and written back file by file.
 // openVolume turns such a volume into the new files.
 
-import { isSaved, openVolume as open } from "../vm/api/volume.mjs";
+import { isSaved, openVolume as open } from "../vm/api/volume.ts";
 
 /** The files of a volume that are open. */
 export interface VolumeFiles { data: FileSystemSyncAccessHandle; index: FileSystemSyncAccessHandle[] }
@@ -19,7 +19,7 @@ export interface VolumeFiles { data: FileSystemSyncAccessHandle; index: FileSyst
 type OpenFiles = Parameters<typeof open>[0];
 /** A file of a volume in the format of before. */
 interface OldFile { type: string; mode: number; uid?: number; gid?: number; mtime?: number; target?: string; blob?: string }
-/** What the index of a volume says about a file (vm/api/volume.mjs). */
+/** What the index of a volume says about a file (vm/api/volume.ts). */
 interface Entry { path: string; ino: number; mode: number; uid: number; gid: number; mtime: number; size: number; target?: string }
 
 async function volumesDir(create: boolean) {

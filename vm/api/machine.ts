@@ -1,11 +1,11 @@
-// A machine: one Linux kernel, compiled to WebAssembly, in this worker (../host/kernel.mjs), and
+// A machine: one Linux kernel, compiled to WebAssembly, in this worker (../host/kernel.ts), and
 // the containers in it. The kernel is a wasm module and no guest: it boots in ~30 ms. Only the
 // programs of the images, linux/arm64, run on an emulator (a64-cpu.wasm). There is no emulated
 // PC: the kernel calls functions of the host for the console, the network and the files.
 //
 // This is the API for code in the worker of the kernel: calls are function calls, and bytes come
 // as views of the memory of the kernel where the text says so. The page has the same things over
-// messages (index.mjs, worker.mjs).
+// messages (index.ts, worker.ts).
 //
 // The machine starts in two steps, so that it can boot before anybody knows what runs in it:
 // boot() ends when init (../init/init.c) waits, and the first start of a container sends "go".
@@ -13,14 +13,95 @@
 // with one container has its image as the root of the machine, which is the fastest start.
 //
 // No Node.js API in here.
-import { boot } from "../host/kernel.mjs";
-import { cpio } from "../host/cpio.mjs";
-import { net } from "../host/net.mjs";
-import { podline } from "../host/podline.mjs";
-import { filesIndex, modes, tabfs } from "../host/tabfs.mjs";
-import { WebtuxError } from "./errors.mjs";
-import { openSession } from "./session.mjs";
-import { openVolume } from "./volume.mjs";
+import { boot } from "../host/kernel.ts";
+import { cpio } from "../host/cpio.ts";
+import { net } from "../host/net.ts";
+import { podline } from "../host/podline.ts";
+import { filesIndex, modes, tabfs } from "../host/tabfs.ts";
+import { WebtuxError } from "./errors.ts";
+import { openSession } from "./session.ts";
+import { openVolume } from "./volume.ts";
+import type { BootOptions, Kernel } from "../host/kernel.ts";
+import type { ExportedFile, FileEntry, LayerBlob, MountLayer, PageStore } from "../host/tabfs.ts";
+import type { CompilerPort, ModuleSource } from "../host/types.ts";
+import type { LayerIndex } from "./layers.ts";
+import type { ContainerOptions, FileSpec, ImageConfig, TerminalSize, VolumeStore } from "./public.ts";
+import type { Process, SessionRequest } from "./session.ts";
+
+/** An image, the lowest layer first; index and blob as openIndex and openData of layers.ts return them. */
+export interface MachineImage {
+  config: ImageConfig;
+  layers: { index: LayerIndex; blob: LayerBlob & { ended?(): void } }[];
+}
+/** VolumeSpec of public.ts for this thread: a store is an object, and the layers of an image are open. */
+export interface MachineVolume {
+  /** the files belong to this group, which may write them */
+  group?: number;
+  files?: Record<string, FileSpec>;
+  tmpfs?: boolean;
+  size?: number;
+  image?: Pick<MachineImage, "layers">;
+  store?: VolumeStore;
+  /** the one in the store */
+  name?: string;
+}
+/** What the machine keeps beside it. */
+interface OpenVolume extends MachineVolume {
+  opening?: boolean;
+  opened?: ReturnType<typeof openVolume> | null;
+  /** it was not saved */
+  failed?: { message: string; at: number } | null;
+}
+/** The user of a process. */
+export interface Identity { uid: number; gid: number; groups: number[] }
+/** The way to the thread that compiles (spawnCompiler). */
+type Compiler = CompilerPort & { terminate(): void };
+/** What a kernel and its programs run on: the modules, or their bytes. */
+export interface MachineModules { kernel: ModuleSource; cpu: ModuleSource; init: Uint8Array }
+export interface MachineOptions {
+  modules: MachineModules;
+  memory?: number;
+  reserve?: number;
+  cpus?: number;
+  spawnCPU?: () => Worker;
+  spawnCompiler?: () => Compiler | undefined;
+  jitThreshold?: number;
+  release?: string;
+  product?: string;
+  onConsole?: (bytes: Uint8Array) => void;
+  onFail?: (message: string) => void;
+  onVolumeError?: (volume: string, error: Error) => void;
+}
+interface Settings {
+  hostname?: string;
+  files?: Record<string, FileSpec>;
+  sharePID?: boolean;
+  several?: boolean;
+  storage?: number;
+  sysctls?: Record<string, string>;
+}
+export interface ConfigureOptions extends Settings { ip?: string; gateway?: string; volumes?: Record<string, MachineVolume> }
+export interface CreateOptions extends Omit<ContainerOptions, "image" | "groups"> {
+  image: MachineImage;
+  groups?: (number | string)[];
+  console?: boolean;
+  index?: number;
+  target?: number;
+  stdinOnce?: boolean;
+  strictGroups?: boolean;
+  terminationLog?: string;
+  onOutput?: (bytes: Uint8Array) => void;
+  onStart?: (identity: Identity | undefined) => void;
+  onExit?: (code: number, message: string, log: string, oom: boolean | undefined) => void;
+}
+type State = "new" | "booting" | "ready" | "going" | "running" | "closed";
+/** What init reads (../init/init.c). */
+interface InitConfig {
+  tmpfs: { path: string; options: string }[];
+  fs: { path: string; options: string }[];
+  containers: object[];
+  [name: string]: unknown;
+}
 
 // The console is /dev/hvc0. The clock of the kernel is performance.now().
 // The kernel sizes the largest buffer of a TCP socket by its memory, as if a machine of 1 GiB
@@ -34,7 +115,7 @@ const CPU_SIZE = 16 << 20; // of ../cpu/src/layout.rs
 // where init expects things in the root of the machine
 const CONFIG = ".tabernetes/config.json", CONTAINERS = ".tabernetes/c", VOLUMES = ".tabernetes/v", ADD = ".tabernetes/add", UPDATE = ".tabernetes/update";
 
-// init runs programs for connections to this port (session.mjs)
+// init runs programs for connections to this port (session.ts)
 const EXEC_PORT = 60250;
 
 // The persistent volumes go back to their store this often while containers run.
@@ -44,14 +125,14 @@ const SYNC_WAIT_MS = 3000;
 // how often a volume that cannot be saved is reported
 const NOT_SAVED_MS = 60000;
 const EIO = 5, ENOMEM = 12;
-const exportError = (errno) => new Error(errno === ENOMEM ? "the machine has too little free memory to hand over the list of its files" : `the kernel could not hand over its files (errno ${errno})`);
+const exportError = (errno: number) => new Error(errno === ENOMEM ? "the machine has too little free memory to hand over the list of its files" : `the kernel could not hand over its files (errno ${errno})`);
 
 const utf8 = new TextDecoder();
-const bytesOf = (base64) => Uint8Array.from(atob(base64), (x) => x.charCodeAt(0));
+const bytesOf = (base64: string) => Uint8Array.from(atob(base64), (x) => x.charCodeAt(0));
 
 // A kernel for several CPUs has their module in its file, behind the number of CPUs that its image
 // leaves memory for (../smp.mjs). That of a pod leaves it for one: room is the difference.
-async function modulesOf({ kernel: file, cpu }, n, worker) {
+async function modulesOf({ kernel: file, cpu }: MachineModules, n: number, worker?: () => Worker): Promise<Pick<BootOptions, "vmlinux" | "cpu" | "smp"> & { room?: number }> {
   const kernel = file instanceof WebAssembly.Module ? file : await WebAssembly.compile(file);
   const [own] = WebAssembly.Module.customSections(kernel, "cpus");
   if (!own) return { vmlinux: kernel, cpu };
@@ -61,12 +142,12 @@ async function modulesOf({ kernel: file, cpu }, n, worker) {
 
 const now = () => Math.floor(Date.now() / 1000);
 
-const file = (data, mode = 0o644, uid = 0, gid = 0, mtime = now()) => ({ mode: modes.S_IFREG | mode, uid, gid, mtime, data });
-const dir = (mode, extra) => ({ mode: modes.S_IFDIR | mode, mtime: now(), ...extra });
-const link = (target) => ({ mode: modes.S_IFLNK | 0o777, mtime: now(), target });
+const file = (data: string | Uint8Array, mode = 0o644, uid = 0, gid = 0, mtime = now()): FileEntry => ({ mode: modes.S_IFREG | mode, uid, gid, mtime, data });
+const dir = (mode: number, extra?: Partial<FileEntry>): FileEntry => ({ mode: modes.S_IFDIR | mode, mtime: now(), ...extra });
+const link = (target: string): FileEntry => ({ mode: modes.S_IFLNK | 0o777, mtime: now(), target });
 
-// The entry of tabfs for a FileSpec (index.d.mts).
-function fileEntry(f) {
+// The entry of tabfs for a FileSpec (public.ts).
+function fileEntry(f: string | Uint8Array | { data?: string | Uint8Array; symlink?: string; directory?: boolean; mode?: number; uid?: number; gid?: number }) {
   if (typeof f === "string" || f instanceof Uint8Array) return file(f);
   if (f.symlink !== undefined) return link(f.symlink);
   if (f.directory) return dir(f.mode ?? 0o755, { uid: f.uid, gid: f.gid });
@@ -75,7 +156,7 @@ function fileEntry(f) {
 
 // A file of a volume with a group, as the kubelet does it for fsGroup: the group may do what the
 // owner may, and what is new in a directory belongs to it too.
-function toGroup(e, gid) {
+function toGroup(e: FileEntry, gid: number) {
   e.gid = gid;
   const kind = e.mode & modes.S_IFMT;
   if (kind === modes.S_IFDIR) e.mode |= 0o2770;
@@ -86,7 +167,7 @@ function toGroup(e, gid) {
  * The initramfs: init, and /dev/console, which init needs open before anything else (the kernel
  * has no built-in initramfs that brings it).
  */
-const initramfs = (init) => cpio([{ name: "dev", dir: true }, { name: "dev/console", dev: [5, 1] }, { name: "newroot", dir: true },
+const initramfs = (init: Uint8Array) => cpio([{ name: "dev", dir: true }, { name: "dev/console", dev: [5, 1] }, { name: "newroot", dir: true },
   { name: "init", mode: 0o755, data: init }]);
 
 // linux/capability.h, by number
@@ -97,21 +178,21 @@ const CAPABILITIES = ["CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSE
   "PERFMON", "BPF", "CHECKPOINT_RESTORE"];
 
 // The capabilities as a number for init, a bit each: undefined for all of them.
-const capabilityBits = (names) => names?.reduce((bits, name) => {
+const capabilityBits = (names: string[] | undefined) => names?.reduce((bits, name) => {
   const i = CAPABILITIES.indexOf(name.toUpperCase().replace(/^CAP_/, ""));
   if (i < 0) throw new WebtuxError("invalid-options", `unknown capability ${name}`);
   return Math.floor(bits / 2 ** i) % 2 ? bits : bits + 2 ** i;
 }, 0);
 
 // The layers of an image as tabfs mounts them: the highest one first.
-const tabfsLayers = (image) => image.layers.map((l) => ({ size: l.index.size, into: l.index.into, blob: l.blob })).reverse();
+const tabfsLayers = (image: Pick<MachineImage, "layers">): MountLayer[] => image.layers.map((l) => ({ size: l.index.size, into: l.index.into, blob: l.blob })).reverse();
 
-const envList = (env) => (Array.isArray(env) ? env : Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`));
+const envList = (env: ContainerOptions["env"]) => (Array.isArray(env) ? env : Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`));
 
 // What runs in a container: its options over the config of the image, as Docker and the kubelet
 // do it (an entrypoint of its own drops the Cmd of the image).
-function program(image, o) {
-  const own = o.entrypoint?.length > 0;
+function program(image: ImageConfig, o: CreateOptions) {
+  const own = o.entrypoint!?.length > 0;
   const entrypoint = own ? o.entrypoint : image.Entrypoint || [];
   const args = own ? o.args || [] : o.args?.length ? o.args : image.Cmd || [];
   const env = [...(image.Env || [])];
@@ -120,14 +201,25 @@ function program(image, o) {
     if (i >= 0) env[i] = e;
     else env.push(e);
   }
-  return { args: [...entrypoint, ...args], env, cwd: o.cwd || image.WorkingDir || "/", user: o.user || image.User || "" };
+  return { args: [...entrypoint!, ...args], env, cwd: o.cwd || image.WorkingDir || "/", user: o.user || image.User || "" };
 }
 
 const closed = () => new WebtuxError("machine-closed", "the machine is closed");
 
 // A container, from Machine.create.
 class Container {
-  constructor(machine, index, options) {
+  declare machine: Machine;
+  declare index: number;
+  declare options: CreateOptions;
+  declare root: string;
+  declare layers: number;
+  declare ran: boolean;
+  declare error: string;
+  declare oom: boolean | undefined;
+  declare identity: Identity | undefined;
+  declare waiting: null;
+
+  constructor(machine: Machine, index: number, options: CreateOptions) {
     this.machine = machine;
     this.index = index;
     this.options = options;
@@ -135,9 +227,7 @@ class Container {
     this.layers = 0; // the number of the mount with its image, without the other files of mount 0
     this.ran = false;
     this.error = "";
-    /** @type {{uid: number, gid: number, groups: number[]} | undefined} */
     this.identity = undefined; // of its first process
-    /** @type {{message: string, code: number, started: boolean} | null} */
     this.waiting = null;
   }
 
@@ -163,12 +253,11 @@ class Container {
   /**
    * Starts the container, or starts it again after it exited; its files stay. With onOutput, what
    * happens comes to the callbacks and this returns nothing. Without, it resolves with the main
-   * process (session.mjs), whose output waits for the reader.
-   * @param {object} [o]
-   * @param {boolean} [o.clean] with onOutput: again with the files of its image, as Kubernetes does
+   * process (session.ts), whose output waits for the reader.
+   * @param o.clean with onOutput: again with the files of its image, as Kubernetes does
    *   it. Only the volumes keep what it wrote.
    */
-  start({ clean = false } = {}) {
+  start({ clean = false } = {}): Promise<Process> | undefined {
     const m = this.machine;
     if (!this.streams) {
       if (clean && this.ran) m.renew(this);
@@ -181,48 +270,83 @@ class Container {
   }
 
   /** Runs one more program in the container: {tty, stdin}, both may be left out. */
-  async exec(cmd, { tty = false, stdin = false } = {}) {
+  async exec(cmd: string[], { tty = false, stdin = false }: { tty?: boolean | TerminalSize; stdin?: boolean } = {}) {
     await this.machine.up();
     const size = typeof tty === "object" ? tty : {};
     return this.#session({ cmd, tty: !!tty, stdin, ...size });
   }
 
-  #session(request) {
+  #session(request: Omit<SessionRequest, "container">) {
     return openSession(this.machine.connect(EXEC_PORT), { container: this.index, ...request });
   }
 
-  /** @param {number} signal */
-  kill(signal) { this.machine.command(`kill ${this.index} ${signal}`); }
+  kill(signal: number) { this.machine.command(`kill ${this.index} ${signal}`); }
 }
 
 export class Machine {
+  declare options: MachineOptions;
+  declare memory: number;
+  declare reserve: number;
+  declare bootMemory: number;
+  declare room: number;
+  declare vm: Kernel | null;
+  declare compiler: Compiler | undefined;
+  declare state: State;
+  declare containers: Container[];
+  declare volumes: Map<string, OpenVolume>;
+  declare onConsole: (bytes: Uint8Array) => void;
+  declare onFail: (message: string) => void;
+  declare mounts: (MountLayer[] | null)[];
+  declare stores: Map<number, OpenVolume>;
+  declare pageStores: PageStore[];
+  declare tabfs: ReturnType<typeof tabfs>;
+  declare network: ReturnType<typeof net>["network"];
+  declare line: ReturnType<typeof podline>;
+  declare devices: NonNullable<BootOptions["devices"]>;
+  declare settings: Settings;
+  declare first: Container[];
+  declare queue: string[];
+  declare syncs: (() => void)[];
+  declare resizes: ((failure: string) => void)[];
+  declare writeBackTimer: ReturnType<typeof setTimeout> | 0;
+  declare writing: Promise<void> | null;
+  declare again: Promise<void> | null;
+  declare failure: Error | null;
+  declare closed: Promise<string | number>;
+  declare ended: (how: string | number) => void;
+  declare failed: (error: unknown) => void;
+  declare ready: Promise<this> | undefined;
+  declare booted: ((failure?: Error) => void) | undefined;
+  declare upping: Promise<void> | undefined;
+  declare warmed: ((value?: unknown) => void) | undefined;
+
+
   /**
-   * @param {object} o
-   * @param {{kernel: WebAssembly.Module | BufferSource, cpu: WebAssembly.Module | BufferSource, init: Uint8Array}} o.modules
+   * @param o.modules
    *   A kernel for several CPUs (../smp.mjs) brings its own cpu.
-   * @param {number} [o.memory] bytes (default 1 GiB)
-   * @param {number} [o.reserve] bytes up to which setMemory can go (default 1 GiB, at least memory)
-   * @param {number} [o.cpus] how many CPUs the machine has (default 1), up to the ones in the file of the kernel
-   * @param {() => Worker} [o.spawnCPU] makes the worker of another CPU, which runs run() of
-   *   ../host/kernelworker.mjs with the first message; the page must be cross-origin isolated
-   * @param {() => object} [o.spawnCompiler] makes the way to another thread that compiles the hot code of
-   *   the programs, a worker or a port with terminate(): compileFor() of ../host/ahead.mjs is at the other
+   * @param o.memory bytes (default 1 GiB)
+   * @param o.reserve bytes up to which setMemory can go (default 1 GiB, at least memory)
+   * @param o.cpus how many CPUs the machine has (default 1), up to the ones in the file of the kernel
+   * @param o.spawnCPU makes the worker of another CPU, which runs run() of
+   *   ../host/kernelworker.ts with the first message; the page must be cross-origin isolated
+   * @param o.spawnCompiler makes the way to another thread that compiles the hot code of
+   *   the programs, a worker or a port with terminate(): compileFor() of ../host/ahead.ts is at the other
    *   end. One thread is enough for all machines. Several CPUs compile their code themselves
-   * @param {number} [o.jitThreshold] how many instructions of a page the CPU interprets until it compiles it (0: its default)
-   * @param {string} [o.release] the version of the program that runs the machine, as 2.3.0: the model of the CPU in lscpu
-   * @param {string} [o.product] the name of the computer in /sys/class/dmi/id, up to 63 bytes (default "tabernetes")
-   * @param {(bytes: Uint8Array) => void} [o.onConsole] what the kernel writes, and the container
+   * @param o.jitThreshold how many instructions of a page the CPU interprets until it compiles it (0: its default)
+   * @param o.release the version of the program that runs the machine, as 2.3.0: the model of the CPU in lscpu
+   * @param o.product the name of the computer in /sys/class/dmi/id, up to 63 bytes (default "tabernetes")
+   * @param o.onConsole what the kernel writes, and the container
    *   with `console`
-   * @param {(message: string) => void} [o.onFail] the machine failed after its boot
-   * @param {(volume: string, error: Error) => void} [o.onVolumeError] a volume with a store could not be saved.
+   * @param o.onFail the machine failed after its boot
+   * @param o.onVolumeError a volume with a store could not be saved.
    *   The machine tries it again every few seconds, and calls this again after a minute, or for another reason
    */
-  constructor(o) {
+  constructor(o: MachineOptions) {
     this.options = o;
     this.memory = o.memory ?? DEFAULT_MEMORY;
     this.reserve = Math.max(this.memory, o.reserve ?? DEFAULT_MEMORY); // setMemory goes up to it
     this.room = 0; // of modulesOf: it comes on top of both
-    this.vm = null; // of ../host/kernel.mjs
+    this.vm = null; // of ../host/kernel.ts
     this.compiler = undefined; // of spawnCompiler
     this.state = "new"; // booting, ready, going, running, closed
     this.containers = [];
@@ -236,7 +360,7 @@ export class Machine {
     this.pageStores = []; // by mount: where the kernel writes the pages of such a volume back
     this.tabfs = tabfs({ mounts: this.mounts, stores: this.pageStores, onExport: (id, entries) => this.#exported(id, entries), onExportFailed: (id, errno) => this.#notSaved(id, exportError(errno)) });
     const card = net({ ip: "192.168.86.100", gateway: "192.168.86.1" });
-    /** the other end of the network card (../host/tcpip.mjs), with hooks for connections and DNS */
+    /** the other end of the network card (../host/tcpip.ts), with hooks for connections and DNS */
     this.network = card.network;
     this.line = podline((l) => this.#line(l));
     this.devices = [this.tabfs, card, this.line];
@@ -249,7 +373,7 @@ export class Machine {
     this.writing = null;
     this.again = null;
     /** resolves with the reason when the kernel ends ("halt", "restart", a panic), rejects when it fails */
-    this.closed = new Promise((resolve, reject) => { this.ended = resolve; this.failed = reject; });
+    this.closed = new Promise<string | number>((resolve, reject) => { this.ended = resolve; this.failed = reject; });
     this.closed.catch(() => {});
   }
 
@@ -258,9 +382,9 @@ export class Machine {
 
   async #boot() {
     const o = this.options;
-    this.state = "booting";
+    this.state = "booting" as State;
     this.bootMemory = this.memory;
-    const ready = new Promise((resolve, reject) => { this.booted = (failure) => (failure ? reject(failure) : resolve()); });
+    const ready = new Promise<void>((resolve, reject) => { this.booted = (failure) => (failure ? reject(failure) : resolve()); });
     ready.catch(() => {});
     const { room = 0, ...modules } = await modulesOf(o.modules, o.cpus ?? 1, o.spawnCPU);
     this.room = room;
@@ -283,30 +407,27 @@ export class Machine {
     return this;
   }
 
-  #stopped(message) {
+  #stopped(message: string) {
     if (this.state === "closed") return;
-    if (this.state === "booting") this.booted(new WebtuxError("kernel-panic", message));
+    if (this.state === "booting") this.booted!(new WebtuxError("kernel-panic", message));
     else this.onFail(message);
   }
 
   /**
    * What the machine is, before its first container starts.
-   * @param {object} o
-   * @param {string} [o.hostname]
-   * @param {string} [o.ip] of eth0, with the gateway; the machine has addresses without it too
-   * @param {string} [o.gateway]
-   * @param {object} [o.files] path -> FileSpec, for the root of every container; /etc/hosts and
+   * @param o.ip of eth0, with the gateway; the machine has addresses without it too
+   * @param o.files path -> FileSpec, for the root of every container; /etc/hosts and
    *   /etc/resolv.conf are made when they are not in it
-   * @param {Object<string, object>} [o.volumes] name -> VolumeSpec (index.d.mts); a volume with a
-   *   store has it as an object here: {open(name)}, which resolves with the files of the volume (volume.mjs)
-   * @param {boolean} [o.sharePID] the containers see the processes of each other, and PID 1 is the
+   * @param o.volumes name -> VolumeSpec (public.ts); a volume with a
+   *   store has it as an object here: {open(name)}, which resolves with the files of the volume (volume.ts)
+   * @param o.sharePID the containers see the processes of each other, and PID 1 is the
    *   init of the machine; without it, each has a PID namespace of its own
-   * @param {boolean} [o.several] more containers come after the start: also a first one that is
+   * @param o.several more containers come after the start: also a first one that is
    *   alone gets a root beside the one of the machine
-   * @param {number} [o.storage] bytes that df shows as the size of the root file system
-   * @param {Object<string, string>} [o.sysctls] name (with dots) -> value
+   * @param o.storage bytes that df shows as the size of the root file system
+   * @param o.sysctls name (with dots) -> value
    */
-  configure({ ip, gateway, volumes, ...rest }) {
+  configure({ ip, gateway, volumes, ...rest }: ConfigureOptions) {
     if (this.state === "going" || this.state === "running") throw new WebtuxError("wrong-state", "the machine runs already: configure comes before the first start");
     Object.assign(this.settings, rest);
     if (ip && gateway) this.network.setAddress(ip, gateway);
@@ -318,25 +439,25 @@ export class Machine {
 
   /**
    * Makes a container without starting it.
-   * @param {object} o ContainerOptions (index.d.mts), and
-   * @param {{config: object, layers: Array<{index: {size: number, into(dest: Uint8Array): void}, blob: object}>}} o.image
-   *   the lowest layer first; index and blob as openIndex and openData of layers.mjs return them
-   * @param {boolean} [o.console] its output is the console of the machine, with the messages of
+   * @param o ContainerOptions (public.ts), and
+   * @param o.image
+   *   the lowest layer first; index and blob as openIndex and openData of layers.ts return them
+   * @param o.console its output is the console of the machine, with the messages of
    *   the kernel (one container at most)
-   * @param {number} [o.index] its number, when the caller counts containers that never came here
-   * @param {number} [o.target] the number of a container whose processes it sees (kubectl debug)
-   * @param {(bytes: Uint8Array) => void} [o.onOutput] gets its stdout and stderr, which never wait
+   * @param o.index its number, when the caller counts containers that never came here
+   * @param o.target the number of a container whose processes it sees (kubectl debug)
+   * @param o.onOutput gets its stdout and stderr, which never wait
    *   for a reader (a log). With console, the output is at onConsole of the machine
-   * @param {boolean} [o.strictGroups] the groups that the image has for the user in /etc/group do
+   * @param o.strictGroups the groups that the image has for the user in /etc/group do
    *   not count
-   * @param {(identity?: {uid: number, gid: number, groups: number[]}) => void} [o.onStart] identity:
+   * @param o.onStart identity:
    *   of its first process
-   * @param {string} [o.terminationLog] a file in the container; what the program wrote into it
+   * @param o.terminationLog a file in the container; what the program wrote into it
    *   (the first 4 KiB) comes with its exit
-   * @param {(code: number, message: string, log: string, oom: boolean) => void} [o.onExit] message:
+   * @param o.onExit message:
    *   why it did not start; log: of terminationLog; oom: the kernel killed it for lack of memory
    */
-  create(o) {
+  create(o: CreateOptions) {
     const c = new Container(this, o.index ?? this.containers.length, o);
     this.containers[c.index] = c;
     if (this.state === "going" || this.state === "running") this.#add(c);
@@ -346,14 +467,14 @@ export class Machine {
   /**
    * Layers that a program of the machine mounts by itself (mount -t tabfs -o index=<the number that this
    * returns>), as the containerd of a node does it. Call it once the machine runs.
-   * @param {{layers: Array<{index: object, blob: object}>}} image as the image of create
+   * @param image as the image of create
    */
-  share(image) { return this.mounts.push(tabfsLayers(image)) - 1; }
+  share(image: Pick<MachineImage, "layers">) { return this.mounts.push(tabfsLayers(image)) - 1; }
 
   // ---- the start ----
 
   // Starts a container with onOutput. The first ones go with the configuration.
-  start(c) {
+  start(c: Container) {
     if (this.state === "going" || this.state === "running") {
       this.command(`start ${c.index}`);
       return;
@@ -377,7 +498,7 @@ export class Machine {
     try {
       this.#go();
     } catch (e) {
-      this.onFail(e.message);
+      this.onFail((e as Error).message);
     }
   }
 
@@ -388,8 +509,8 @@ export class Machine {
     // them. The others come after it.
     const gap = this.containers.findIndex((c) => !c), containers = gap < 0 ? this.containers : this.containers.slice(0, gap);
     const start = this.first.filter((c) => containers.includes(c)).map((c) => String(c.index));
-    const conf = { hostname, ip, gateway, sharePID, sysctls: Object.entries(sysctls).map((s) => s.join("=")), memory: this.memory === this.bootMemory ? 0 : this.memory + this.room, start, tmpfs: [], fs: [], containers: [] };
-    const files = new Map(), { mounts } = this, alone = containers.length === 1 && !several && gap < 0;
+    const conf: InitConfig = { hostname, ip, gateway, sharePID, sysctls: Object.entries(sysctls).map((s) => s.join("=")), memory: this.memory === this.bootMemory ? 0 : this.memory + this.room, start, tmpfs: [], fs: [], containers: [] };
+    const files = new Map<string, FileEntry>(), { mounts } = this, alone = containers.length === 1 && !several && gap < 0;
     mounts.length = 1;
     if (!alone) {
       for (const c of containers) {
@@ -418,7 +539,7 @@ export class Machine {
   }
 
   // The mount of the root of a container: the files of the machine over the layers of its image.
-  #layers(c, files = new Map()) {
+  #layers(c: Container, files = new Map<string, FileEntry>()) {
     const { files: own = {}, hostname, storage } = this.settings, ip = this.network.ip.join(".");
     files.set("etc/hosts", file(`127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n${ip}\t${hostname || "webtux"}\n`));
     files.set("etc/resolv.conf", file(`nameserver ${this.network.gateway.join(".")}\n`));
@@ -429,9 +550,9 @@ export class Machine {
   }
 
   // Puts the volumes into .tabernetes/v/<name>, from where init binds them into the containers.
-  // One with a store (volume.mjs) is a mount of its own with the option export: the kernel reads
+  // One with a store (volume.ts) is a mount of its own with the option export: the kernel reads
   // its files from the store, writes its pages back to it, and hands its tree over at every sync.
-  #volumes(files, conf) {
+  #volumes(files: Map<string, FileEntry>, conf: InitConfig) {
     for (const [name, v] of this.volumes) {
       const path = `${VOLUMES}/${name}`;
       const { group } = v;
@@ -442,7 +563,7 @@ export class Machine {
         continue;
       }
       if (v.opened) {
-        if (!this.vm.imports.has("tabfs_put")) throw new Error("this kernel cannot keep a volume in a store (it has no tabfs_put)");
+        if (!this.vm!.imports.has("tabfs_put")) throw new Error("this kernel cannot keep a volume in a store (it has no tabfs_put)");
         const id = this.mounts.length;
         this.stores.set(id, v);
         if (group !== undefined) for (const f of v.opened.files.values()) toGroup(f, group);
@@ -450,7 +571,7 @@ export class Machine {
         conf.fs.push({ path: "/" + path, options: `index=${id},export` });
         this.mounts.push([{ index: filesIndex(v.opened.files, this.settings.storage).index, blob: v.opened.blob }]);
         // the kernel has the tree now, not this map
-        v.opened.files = null;
+        v.opened.files = null!;
         files.set(path, dir(0o755));
         continue;
       }
@@ -479,13 +600,13 @@ export class Machine {
         v.opened = openVolume(handles, { onWarn: () => {} }); // the next write-back says it (#notSaved)
       } catch (e) {
         for (const h of [handles.data, ...handles.index]) h.close();
-        throw Object.assign(e, { volume: v.name ?? name });
+        throw Object.assign(e as Error, { volume: v.name ?? name });
       }
     }));
   }
 
   // A container that comes when the machine runs: two more mounts, its root and its JSON for init.
-  #add(c) {
+  #add(c: Container) {
     const at = c.layers = this.mounts.length;
     c.root = `/${CONTAINERS}/${c.index}`;
     this.mounts.push(this.#layers(c), [filesIndex(new Map([["ctr.json", file(JSON.stringify(c.config()))]]))]);
@@ -495,7 +616,7 @@ export class Machine {
   }
 
   // A new root for a container that exited: one more mount of its layers.
-  renew(c) {
+  renew(c: Container) {
     c.layers ||= this.mounts.push(this.#layers(c)) - 1;
     this.command(`renew ${c.index} index=${c.layers} /${CONTAINERS}/${c.index}`);
   }
@@ -505,10 +626,9 @@ export class Machine {
    * directories whose names start with ".." and links into them: init adds the directories, then
    * points the links to them, one rename each, and removes what the volume has of both and files
    * does not. So a program sees the old files or the new ones.
-   * @param {string} name
-   * @param {Object<string, object>} files path -> FileSpec
+   * @param files path -> FileSpec
    */
-  updateVolume(name, files) {
+  updateVolume(name: string, files: Record<string, FileSpec>) {
     if (!this.volumes.has(name)) throw new WebtuxError("invalid-options", `the machine has no volume ${name}`);
     const at = this.mounts.length;
     this.mounts.push([filesIndex(new Map(Object.entries(files).map(([p, f]) => [p, fileEntry(f)])))]);
@@ -518,15 +638,15 @@ export class Machine {
 
   // ---- the line to init ----
 
-  command(line) {
+  command(line: string) {
     if (this.state === "running") this.line.send(line);
     else this.queue.push(line);
   }
 
-  #line(l) {
+  #line(l: string) {
     if (this.state === "booting") {
-      if (l === "ready") this.booted();
-      else if (l.startsWith("fail ")) this.booted(new WebtuxError("kernel-panic", `the VM did not boot: ${l.slice(5)}`));
+      if (l === "ready") this.booted!();
+      else if (l.startsWith("fail ")) this.booted!(new WebtuxError("kernel-panic", `the VM did not boot: ${l.slice(5)}`));
       return;
     }
     const end = l.indexOf(" "), word = end < 0 ? l : l.slice(0, end), rest = end < 0 ? "" : l.slice(end + 1), sp = rest.indexOf(" ");
@@ -548,7 +668,7 @@ export class Machine {
         break;
       }
       case "log": c.options.onOutput?.(bytesOf(arg)); break;
-      case "updated": this.mounts[rest] = null; break; // init has unmounted it
+      case "updated": this.mounts[rest as unknown as number] = null; break; // init has unmounted it
       case "oom": c.oom = true; break;
       case "memory": this.resizes.shift()?.(arg); break;
       case "synced": this.syncs.shift()?.(); break; // one for each command, also when nobody waits for it anymore
@@ -559,7 +679,7 @@ export class Machine {
 
   // sync(2) in the machine
   #sync() {
-    const done = new Promise((r) => this.syncs.push(r));
+    const done = new Promise<void>((r) => this.syncs.push(r));
     this.command("sync");
     return done;
   }
@@ -580,7 +700,7 @@ export class Machine {
 
   // fresh: the containers may have written after the write-back that runs now began, so one more
   // follows it.
-  writeBack(fresh) {
+  writeBack(fresh?: boolean): Promise<void> {
     if (this.writing && fresh) {
       this.again ||= this.writing.catch(() => {}).then(() => { this.again = null; return this.writeBack(); });
       return this.again;
@@ -598,7 +718,7 @@ export class Machine {
     this.failure = null;
     const synced = this.#sync().then(() => true);
     const written = () => [...this.stores.values()].reduce((n, v) => n + (v.opened ? v.opened.stats.writes + v.opened.stats.commits : 0), 0);
-    for (let seen = -1, n; (n = written()) !== seen; seen = n) {
+    for (let seen = -1, n: number; (n = written()) !== seen; seen = n) {
       if (await Promise.race([synced, new Promise((r) => setTimeout(r, SYNC_WAIT_MS))])) break;
     }
     const e = this.failure;
@@ -607,27 +727,27 @@ export class Machine {
 
   // The tree of a mount with the option export, inside a sync of the kernel: the pages that it
   // wrote back are in the store of the volume, and the volume writes its index for this tree.
-  #exported(id, entries) {
+  #exported(id: number, entries: ExportedFile[]) {
     const v = this.stores.get(id);
     if (!v) return 0;
     try {
-      v.opened.commit(entries);
+      v.opened!.commit(entries);
       v.failed = null;
       return 0;
     } catch (e) {
-      this.#notSaved(id, e);
+      this.#notSaved(id, e as Error);
       return EIO;
     }
   }
 
   // A volume could not be saved. The next write-back tries it again.
-  #notSaved(id, e) {
+  #notSaved(id: number, e: Error) {
     const v = this.stores.get(id);
     if (!v) return;
     this.failure = e;
     if (v.failed?.message === e.message && Date.now() - v.failed.at < NOT_SAVED_MS) return;
     v.failed = { message: e.message, at: Date.now() };
-    const name = v.name ?? [...this.volumes].find(([, spec]) => spec === v)[0];
+    const name = v.name ?? [...this.volumes].find(([, spec]) => spec === v)![0];
     console.warn(`the volume ${name} is not saved:`, e);
     this.options.onVolumeError?.(name, e);
   }
@@ -635,12 +755,11 @@ export class Machine {
   // ---- the rest ----
 
   /**
-   * Opens a TCP connection to a port of the machine (TCPConnection of ../host/tcpip.mjs).
-   * @param {number} port
-   * @param {string} [from] the address that the machine sees, the gateway without it
-   * @param {string} [to] 127.0.0.1 also reaches what listens there only
+   * Opens a TCP connection to a port of the machine (TCPConnection of ../host/tcpip.ts).
+   * @param from the address that the machine sees, the gateway without it
+   * @param to 127.0.0.1 also reaches what listens there only
    */
-  connect(port, from, to) { return this.network.connect(port, from, to); }
+  connect(port: number, from?: string, to?: string) { return this.network.connect(port, from, to); }
 
   /** Memory in bytes, and the instructions of user code that ran. */
   stats() { return { memory: this.memory, instructions: this.vm?.icount ?? 0, cpu: (this.vm?.busy() ?? 0) / 1000 }; }
@@ -648,13 +767,12 @@ export class Machine {
   /**
    * Gives the machine another amount of memory, also while it runs. It rejects when that is more
    * than the reserve of the machine, or less than what is in use.
-   * @param {number} bytes
    */
-  async setMemory(bytes) {
+  async setMemory(bytes: number) {
     if (bytes === this.memory) return;
     if (bytes > this.reserve) throw new WebtuxError("out-of-memory", `a machine that started with ${this.reserve} bytes of memory cannot get more`);
     if (this.state !== "going" && this.state !== "running") { this.memory = bytes; return; } // go sets it
-    const failure = await new Promise((resolve) => { this.resizes.push(resolve); this.command(`memory ${bytes + this.room}`); });
+    const failure = await new Promise<string>((resolve) => { this.resizes.push(resolve); this.command(`memory ${bytes + this.room}`); });
     if (failure) throw new WebtuxError("out-of-memory", `the programs use more than ${bytes} bytes of memory (${failure})`);
     this.memory = bytes;
   }
@@ -677,10 +795,9 @@ export class Machine {
 /**
  * The root file system of a machine that runs "warm": init starts a pod in it as "go" does, with
  * itself as the program, so the kernel runs the code of a pod start before the first pod needs it.
- * @param {Uint8Array} init
- * @returns {Array} a mount for ../host/tabfs.mjs
+ * @returns a mount for ../host/tabfs.ts
  */
-export const warmRoot = (init) => [filesIndex(new Map([["warm", file(init, 0o755)], ["warm.json", file("{}")]]))];
+export const warmRoot = (init: Uint8Array) => [filesIndex(new Map([["warm", file(init, 0o755)], ["warm.json", file("{}")]]))];
 
 // The CPU of the machine of exercise compiles a page after 10000 instructions instead of some
 // 100000, so its compiler and the code that it calls get warm too (30 pages). With 300 it compiled
@@ -692,19 +809,18 @@ const WARM_JIT_THRESHOLD = 10000;
  * optimises the hot functions of the kernel and the CPU only after they ran for a while. Their
  * code is shared by all workers that got the same WebAssembly.Modules, so the first container of a
  * tab ran on baseline code.
- * @param {object} modules as for Machine
- * @param {number} [memory]
- * @param {() => object} [spawnCompiler] as for Machine
- * @returns {{done: Promise<void>, stop(): void}} stop it when a container comes: they share the cores
+ * @param modules as for Machine
+ * @param spawnCompiler as for Machine
+ * @returns stop it when a container comes: they share the cores
  */
-export function exercise(modules, memory, spawnCompiler) {
+export function exercise(modules: MachineModules, memory: number | undefined, spawnCompiler?: MachineOptions["spawnCompiler"]) {
   const m = new Machine({ modules, memory, spawnCompiler, jitThreshold: WARM_JIT_THRESHOLD });
   m.mounts[0] = warmRoot(modules.init);
-  let timer;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const done = (async () => {
     try {
       await m.boot();
-      const warmed = new Promise((resolve) => {
+      const warmed = new Promise<unknown>((resolve) => {
         m.warmed = resolve;
         m.onFail = resolve;
         timer = setTimeout(resolve, 10000);
@@ -713,7 +829,7 @@ export function exercise(modules, memory, spawnCompiler) {
       m.line.send("warm");
       await warmed;
     } catch (e) {
-      if (e?.code !== "machine-closed") console.warn("warming the code of the kernel:", e);
+      if ((e as WebtuxError | undefined)?.code !== "machine-closed") console.warn("warming the code of the kernel:", e);
     } finally {
       clearTimeout(timer);
       m.close();

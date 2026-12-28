@@ -55,7 +55,7 @@ const (
 )
 
 // idleTimeout ends a UDP flow or a ping without packets, as the client does (UDP_STREAM_TIMEOUT in
-// vm/host/flows.mjs).
+// vm/host/flows.ts).
 var idleTimeout = 120 * time.Second
 
 // stream is one of the open ones. The session calls it from one goroutine, which must not wait.
