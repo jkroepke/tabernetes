@@ -2162,7 +2162,7 @@ The later steps are for other programs. The same pod with one CPU, M4, medians o
 | 7-Zip compress / decompress | +9 / +61 % | +11 / +61 % |
 | zstd -1 compress / decompress | +26 / +3 % | +32 / +7 % |
 | LZ4 compress / decompress | +14 / +21 % | +14 / +21 % |
-| CoreMark / sysbench cpu | +10 / -2 % | +14 / +5 % |
+| CoreMark / `sysbench cpu` | +10 / -2 % | +14 / +5 % |
 | Python (4 programs), SQLite, Redis | 0 to +5 % | 0 to +5 % |
 | 29 methods of stress-ng, geometric mean | +18 % | +21 % |
 
