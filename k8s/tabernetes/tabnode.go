@@ -47,7 +47,7 @@ import (
 // The node has the taint tabernetes.dev/tab with PreferNoSchedule: a pod
 // goes to a node from join if there is one, and to the tab if not. Its role
 // label node-role.kubernetes.io/browser shows as ROLES browser in kubectl get
-// nodes, and it keeps kube-proxy, flannel and CoreDNS away. For everything else
+// nodes, and it keeps kube-proxy, flannel, CoreDNS and kube-network-policies away. For everything else
 // it is a Linux node: many manifests select kubernetes.io/os=linux.
 //
 // A browser elsewhere (join --remote, web/src/guest.js) is the same kind of

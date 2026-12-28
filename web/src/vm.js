@@ -273,6 +273,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
       const worker = node || opts.cpus > 1 && several ? newSeveral() : spare || newWorker();
       if (worker === spare) spare = null;
       const conns = new Map();
+      const asked = []; // the calls of cpuTime that wait
       let next = 1;
       // persistent volumes: the worker writes them back before it ends
       const hasPV = (c) => Object.values(c?.volumes || {}).some((v) => v.pv);
@@ -300,6 +301,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
             break;
           }
           case "flushed": flushed?.(); break;
+          case "cpu time": for (const f of asked.splice(0)) f(m.seconds); break;
           case "dial": on.dial?.(m.id, m.proto, m.ip, m.port, m.via); break;
           case "dns": on.dns?.(m.query, (answer) => send({ type: "dns", id: m.id, answer })); break;
         }
@@ -344,6 +346,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
       const handle = Object.assign(peer(send), {
         // setMemory changes the memory limit (on.memory tells the end).
         setMemory(bytes) { send({ type: "memory", bytes }); },
+        // cpuTime resolves with the seconds that the threads of its CPUs worked, or never when it is gone
+        cpuTime() { return new Promise((resolve) => { asked.push(resolve); send({ type: "cpu time" }); }); },
         // recheck: the endpoints of a Service with UDP changed. The flows
         // through Services ask again (on.dial with via).
         recheck() { send({ type: "recheck" }); },

@@ -172,7 +172,9 @@ an older browser the cluster works, but a pod does not start
 (`CreatePodSandboxError`): its `FailedCreatePodSandBox` event says which
 browser it needs, and so does the terminal at the start.
 
-The container runtime of a tab is called `ctab`, containers in a tab.
+The container runtime of a tab is called `ctab`, containers in a tab: what crun is
+on a server. A real node in the tab runs on
+[`ntab`](Joining%20Nodes#a-node-in-the-tab) instead.
 `kubectl get node -o wide` shows the kernel of a tab node (`7.3.11-jkroepke`)
 and its runtime with the version of Tabernetes (`ctab://2.3.0`). `lscpu` in a
 pod shows the emulated CPU: the vendor `jkroepke`, the model name `tabernetes`

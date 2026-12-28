@@ -3,7 +3,7 @@
 A real machine joins the cluster with Docker, and [another browser](#another-browser), such as the one of a phone, with a link or its QR code. The node container runs a
 kubelet, containerd, kube-proxy and the tabernetes agent, and it talks to the
 browser over WebRTC. The node images it needs (pause, kube-proxy, flannel,
-CoreDNS) are in the node image. See [Node container](Node%20Container) for
+CoreDNS, kube-network-policies) are in the node image. See [Node container](Node%20Container) for
 the flags of `docker run`.
 
 ## `join --docker`
@@ -56,6 +56,10 @@ in the tab. The kubelet, containerd, crun, kube-proxy and flannel are the
 unmodified `linux/arm64` programs. Only the kernel is ours (Linux compiled to
 WebAssembly, as for the [pods of a tab](Pods), with cgroups, overlayfs,
 VXLAN and netfilter in addition), and the programs run on an emulated CPU.
+We call this engine `ntab`, node in a tab, as the one for the pods of a tab is
+[`ctab`](Pods): `ctab` gives each pod a small VM, `ntab` boots one larger VM
+for the whole node. It is only a name: `kubectl get nodes -o wide` shows
+containerd as the runtime of such a node, because that runs its pods.
 [crun](https://github.com/containers/crun) starts the containers there, the
 default of CRI-O, and runc does on a node in Docker: on an emulated CPU, crun
 takes a third of the time. Some of its error messages read differently.
@@ -78,8 +82,8 @@ the browser does not tell.
 When the node does not start, `join --here --verbose` shows all that its kubelet and containerd
 log, not only the errors.
 
-The node starts before all of its image is there: kube-proxy, flannel and
-CoreDNS are the last layers of the node image and two thirds of it. They
+The node starts before all of its image is there: kube-proxy, flannel,
+CoreDNS and kube-network-policies are the last layers of the node image and two thirds of it. They
 download while the kubelet starts. The agent does some of the work of the
 kubelet and of flannel ahead: it gets the client certificate, and it writes the
 network configuration of the node. Otherwise the node would wait for that most

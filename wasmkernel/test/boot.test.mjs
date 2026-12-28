@@ -27,13 +27,14 @@ async function run(script, { memory = 128 << 20 } = {}) {
     { name: "init", mode: 0o755, data: "#!/bin/sh\nmount -t proc proc /proc\n" + script + "\npoweroff -f\n" },
   ]);
   let out = "";
+  const t0 = performance.now();
   const vm = await boot({
     cpu: fs.readFileSync(path.join(dist, "a64-cpu.wasm")), vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")),
     initrd, memory, cmdline: "console=hvc0 quiet",
     write: (bytes) => { out += Buffer.from(bytes).toString(); },
   });
   const how = await vm.done;
-  return { out, how, stats: vm.stats };
+  return { out, how, stats: vm.stats, busy: vm.busy(), ms: performance.now() - t0 };
 }
 
 test("boots to a shell: fork, exec, wait, pipes, /proc", { skip: !busybox && "BUSYBOX is not set" }, async () => {
@@ -61,4 +62,10 @@ dmesg | grep -c -E 'WARNING|BUG:'`);
   assert.match(out, /^rc=143\r?$/m);
   assert.match(out, /^got USR1\r?\nafter\r?$/m);
   assert.match(out, /^child TERM\r?\nrc=7\r?\n0\r?$/m);
+});
+
+test("the time that the CPU worked", { skip: !busybox && "BUSYBOX is not set" }, async () => {
+  const idle = await run("sleep 1.5"), work = await run("seq 1 1500000 | sha256sum");
+  assert.ok(idle.busy > 0 && idle.ms - idle.busy > 1300, `${idle.busy} of ${idle.ms} ms`);
+  assert.ok(work.busy / work.ms > 0.7 && work.busy <= work.ms + 1, `${work.busy} of ${work.ms} ms`);
 });

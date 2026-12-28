@@ -356,7 +356,10 @@ export interface JoiningNode {
 export interface MachineUsage {
   /** The name of the pod, or of the node. */
   readonly name: string;
-  /** Seconds of CPU time since it started, of all its CPUs. */
+  /**
+   * Seconds that its CPUs worked since it started, as the browser sees it: Linux in the machine counts
+   * less when its programs wait often for a moment.
+   */
   readonly cpu: number;
   /** Bytes of memory in use, with the kernel. */
   readonly memory: number;
