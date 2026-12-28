@@ -25,7 +25,7 @@ export function pageHash(u32, at = 0) {
 }
 
 export function install() {
-  let cpu, memory, u32, info, P = 0, calls = 0, next = 0, t0 = 0;
+  let cpu, memory, u32, info, P = 0, next = 0, t0 = 0;
   const mods = [];
   const ticks = [], samples = [], pages = [], byAddr = new Map();
   const key = new Uint32Array(SLOTS), seen = new Uint32Array(SLOTS);
@@ -104,14 +104,18 @@ export function install() {
   WebAssembly.Instance.prototype = Instance.prototype;
   const instantiate = WebAssembly.instantiate;
   WebAssembly.instantiate = async function (m, imports) {
+    // The kernel asks for the time all the time. Not around a64_run: it may suspend (cpu/src/ahead.rs),
+    // and JSPI allows no JavaScript between.
+    if (imports?.host?.now) {
+      const clock = imports.host.now;
+      imports.host.now = () => { if (cpu) tick(); return clock(); };
+    }
     const r = await instantiate.call(WebAssembly, m, imports);
     const e = r.exports ?? r.instance?.exports;
     if (!e?.a64_run) return r;
     cpu = e; memory = imports.env.memory; u32 = new Uint32Array(memory.buffer);
     info = e.a64_info(); P = e.a64_prof?.() ?? 0; t0 = now();
-    const run = e.a64_run;
-    const exports = { ...e, a64_run: (regs, budget, flags) => { const x = run(regs, budget, flags); if ((++calls & 15) === 0) tick(); return x; } };
-    return r.exports ? { exports } : { module: r.module, instance: { exports } };
+    return r;
   };
 
   return {

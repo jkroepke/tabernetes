@@ -43,6 +43,8 @@ async function loadImage(name, read) {
 
 onmessage = async ({ data: d }) => {
   try {
+    // charts.mjs finds the thread of the pod by it
+    if (d.heat) performance.mark("wasmkernel-pod");
     const [imageName, wl] = workloads[d.wl];
     const t = performance.now();
     const image = await loadImage(imageName, d.read);
