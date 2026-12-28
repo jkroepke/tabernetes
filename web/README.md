@@ -19,7 +19,7 @@ npx tabernetes-assets public/tabernetes   # the files that your page has to serv
 ```js
 import { createCluster } from "@jkroepke/tabernetes";
 
-const cluster = createCluster(document.getElementById("terminal"), { assets: "/tabernetes/" });
+const cluster = createCluster({ terminal: document.getElementById("terminal"), assets: "/tabernetes/" });
 await cluster.ready;
 await cluster.type("kubectl get nodes");
 ```

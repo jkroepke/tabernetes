@@ -77,7 +77,8 @@ On [a server](Backend#on-a-server), the token goes into the file `.env`. The pag
 ```js
 import { createCluster } from "@jkroepke/tabernetes";
 
-createCluster(document.getElementById("terminal"), {
+createCluster({
+  terminal: document.getElementById("terminal"),
   assets: "/tabernetes/",
   backend: { url: "http://localhost:8090", token: "a-long-random-token" },
 });

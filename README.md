@@ -41,7 +41,8 @@ npx tabernetes-assets public/tabernetes   # copy the binary, workers and pod ker
 ```js
 import { createCluster } from "@jkroepke/tabernetes";
 
-const cluster = createCluster(document.getElementById("cluster"), {
+const cluster = createCluster({
+  terminal: document.getElementById("cluster"),
   assets: "/tabernetes/",
   backend: "https://backend.example.com", // a small server that you run, for the images of the pods
 });

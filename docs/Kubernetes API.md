@@ -7,7 +7,7 @@ for the kube-apiserver in the tab, so there is nothing more to install or to con
 ```js
 import { createCluster } from "@jkroepke/tabernetes";
 
-const cluster = createCluster(document.getElementById("terminal"), { assets: "/tabernetes/" });
+const cluster = createCluster({ terminal: document.getElementById("terminal"), assets: "/tabernetes/" });
 
 const res = await cluster.api.fetch("/api/v1/namespaces/default/pods");
 const { items } = await res.json();

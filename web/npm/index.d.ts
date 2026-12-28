@@ -129,11 +129,17 @@ export interface ClusterOptions {
    * turns that off.
    */
   gateway?: string | URL | GatewayOptions | false;
+  /**
+   * The element that gets the terminal of the cluster (xterm.js); give it a height. Without it the page
+   * has only the API: `exec`, `kubectl`, `api`, `join` and the others work the same, and
+   * `ready` and `onStop` tell what the terminal would show.
+   */
+  terminal?: HTMLElement;
   /** An element for the status line: the nodes, the forwarded ports and the load balancers. */
   status?: HTMLElement;
   /** The host name of the prompt. Default: tabernetes. */
   hostname?: string;
-  /** Adds a link to the stylesheet of the terminal (assets/xterm.css) to the page. Default: true. */
+  /** Adds a link to the stylesheet of a terminal (assets/xterm.css) to the page, once there is one. Default: true. */
   css?: boolean;
   /**
    * Pods on the tab nodes: `linux/arm64` images on a Linux kernel that is
@@ -478,12 +484,12 @@ export interface Usage {
 }
 
 export interface Cluster {
-  /** Resolves at the first prompt; rejects when the cluster did not start. */
+  /** Resolves when commands can run (the first prompt); rejects with the reason when the cluster did not start. */
   readonly ready: Promise<void>;
-  /** The terminal, once it was created. */
+  /** The terminal, once it was created; undefined without the option `terminal`. */
   readonly terminal: Terminal | undefined;
   /**
-   * Runs a command line in the shell of the terminal (a POSIX shell with
+   * Runs a command line in the shell of the cluster (a POSIX shell with
    * kubectl and small tools) without showing it, and returns its output.
    * It waits for the command line that runs in the terminal, and one typed
    * meanwhile waits for it.
@@ -579,20 +585,22 @@ export interface Cluster {
   shutdown(options?: { purge?: boolean }): Promise<void>;
   /** Starts the cluster again after `shutdown`. Resolves at the prompt, at once if it runs. */
   start(): Promise<void>;
-  /** Whether the terminal has no prompt: it boots, or a command line runs in it. */
+  /** Whether the cluster boots, or a command line runs in the terminal: it has no prompt. */
   readonly busy: boolean;
   /**
    * Types a command line into the terminal and runs it, as if the user did. It replaces
    * what is on the prompt. While a command line runs (`busy`), that one gets the keys.
+   * Rejects without the option `terminal`.
    */
   type(command: string): Promise<void>;
 }
 
 /**
  * Boots the cluster (or joins the one that another tab of the page runs)
- * and puts its terminal into element. A page runs one cluster.
+ * and puts its terminal into the element of the option `terminal`, if there is one.
+ * A page runs one cluster.
  */
-export declare function createCluster(element: HTMLElement, options?: ClusterOptions): Cluster;
+export declare function createCluster(options?: ClusterOptions): Cluster;
 
 /**
  * Whether this page was opened with the link of `join({ remote: true })`. The page

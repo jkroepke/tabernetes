@@ -11,7 +11,8 @@ Docker nodes join over WebRTC. See it on
 [repository](https://github.com/jkroepke/tabernetes).
 
 > [!WARNING]
-> The JavaScript API is experimental: it may change in a minor release.
+> The JavaScript API is experimental: it may change in a minor release. Until 2.4 the element of the
+> terminal was the first argument, `createCluster(element, options)`; now it is the option `terminal`.
 
 ## Use
 
@@ -24,7 +25,8 @@ npx tabernetes-assets public/tabernetes
 ```js
 import { createCluster } from "@jkroepke/tabernetes";
 
-const cluster = createCluster(document.getElementById("terminal"), {
+const cluster = createCluster({
+  terminal: document.getElementById("terminal"),
   assets: "/tabernetes/",
   // optional, see "Container images" below
   backend: "https://backend.example.com",
@@ -43,12 +45,20 @@ const { output, exitCode } = await cluster.kubectl("get", "configmap", "hello", 
 await cluster.type("kubectl get pods -A"); // runs in the terminal, as if typed
 ```
 
-The element gets the terminal (xterm.js); give it a height. The style sheet
+The element of `terminal` gets the terminal (xterm.js); give it a height. The style sheet
 of the terminal (`xterm.css` of the assets) is added to the page, unless
 `css: false`. The terminal works without the API: a visitor types `tour`,
 `kubectl`, `join` and the rest of `help`.
 
-`exec(commandLine)` runs a line of the shell of the terminal (a POSIX
+Leave `terminal` out if your page needs only the API. Nothing is on the page then, and all calls but `type` work:
+
+```js
+const cluster = createCluster({ assets: "/tabernetes/" });
+await cluster.ready; // rejects with the reason if the cluster does not start
+const pods = await cluster.get("pods", "-A");
+```
+
+`exec(commandLine)` runs a line of the shell of the cluster (a POSIX
 shell with kubectl and small tools) without showing it and returns its output
 and exit status. It waits for a command line that runs in the terminal. `output` is
 what the terminal would show, `stdout` and `stderr` have the two apart, and `stdin` is
@@ -134,7 +144,7 @@ sandbox:
   ```
 
   ```js
-  createCluster(element, { assets: "/tabernetes/", frames: "https://apps.example.net/" });
+  createCluster({ terminal: element, assets: "/tabernetes/", frames: "https://apps.example.net/" });
   ```
 
   Use an origin with nothing else on it. A subdomain works, but its scripts can
@@ -171,7 +181,8 @@ kubelet, containerd, kube-proxy and flannel in a Linux VM. `node: true` starts i
 with the cluster, and `cluster.join({ here: true })` later:
 
 ```js
-const cluster = createCluster(element, {
+const cluster = createCluster({
+  terminal: element,
   node: true,
   registry: {
     "docker.io": "https://hub-mirror.example.com",
@@ -193,7 +204,7 @@ It opens your page through a link or its QR code, and the page then calls `creat
 
 ```js
 if (invited()) createNode(element, options);
-else createCluster(element, options);
+else createCluster({ terminal: element, ...options });
 
 const other = await cluster.join({ remote: true });
 box.innerHTML = other.svg; // the QR code of other.url, for one browser

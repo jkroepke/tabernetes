@@ -48,7 +48,8 @@ It listens on `127.0.0.1:8090` for pages on `localhost`. The page gets one optio
 ```js
 import { createCluster } from "@jkroepke/tabernetes";
 
-createCluster(document.getElementById("terminal"), {
+createCluster({
+  terminal: document.getElementById("terminal"),
   assets: "/tabernetes/",
   backend: "http://localhost:8090",
 });

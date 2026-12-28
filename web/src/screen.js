@@ -7,7 +7,9 @@ import { touchKeys, touchScroll } from "./touch.js";
 
 // openTerm puts a terminal into el, which it fills. signal ends the listeners on el, and
 // resized (a ResizeObserver) needs a disconnect.
+// Without el nobody sees the terminal, and nobody types.
 export function openTerm(el, signal) {
+  if (!el) return { term: new Terminal({ convertEol: true, scrollback: 0 }), resized: { disconnect() {} } };
   const touch = touchKeys(el, signal);
   const term = new Terminal({
     convertEol: true,

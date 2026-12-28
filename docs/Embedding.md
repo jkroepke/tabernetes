@@ -24,13 +24,16 @@
 <script type="module">
   import { createCluster } from "/tabernetes/tabernetes.js";
 
-  const cluster = createCluster(document.getElementById("terminal"), {
+  const cluster = createCluster({
+    terminal: document.getElementById("terminal"),
     assets: "/tabernetes/",
     backend: "https://backend.example.com",
   });
 </script>
 ```
 
+- `terminal` is the element for the terminal. Without it, the page has only the API and shows nothing
+  itself. Until v2.4 the element was the first argument, `createCluster(element, options)`.
 - `files` has other URLs for single files, for example with a fingerprint in their
   names, and `size` is the size of `tabernetes.wasm.zst` in bytes, for the progress. Without
   `assets`, `files` must name all files, with `false` for those that you leave out.
@@ -72,7 +75,8 @@ types (`web/src/lib.js`, `web/npm/index.d.ts`; the readme of the package is
 ```js
 import { createCluster } from "@jkroepke/tabernetes";
 
-const cluster = createCluster(document.getElementById("terminal"), {
+const cluster = createCluster({
+  terminal: document.getElementById("terminal"),
   assets: "/tabernetes/", // npx tabernetes-assets public/tabernetes
   backend: "https://backend.example.com", // no default, for the images of the pods
 });
@@ -94,7 +98,8 @@ Two computers in different networks find each other with a STUN server, and with
 through a TURN server. Both are options:
 
 ```js
-createCluster(element, {
+createCluster({
+  terminal: element,
   stun: "stun:stun.example.com:3478", // default: the one of Google; "" for none
   turn: { urls: "turn:turn.example.com:3478", username: "user", credential: "password" }, // default: none
 });
@@ -137,7 +142,7 @@ call `createNode` there, with the same options:
 import { createCluster, createNode, invited } from "/tabernetes/tabernetes.js";
 
 if (invited()) createNode(element, options);
-else createCluster(element, options);
+else createCluster({ terminal: element, ...options });
 ```
 
 `createNode` asks before it joins, because the cluster of somebody else then runs its
@@ -162,7 +167,8 @@ A browser cannot read from Docker Hub, and it has no sockets. The option `backen
 server that you run for that:
 
 ```js
-createCluster(element, {
+createCluster({
+  terminal: element,
   assets: "/tabernetes/",
   backend: "https://backend.example.com", // or { url, token }
 });
