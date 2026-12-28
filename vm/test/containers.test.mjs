@@ -481,6 +481,23 @@ test("a cache of files does not take the RAM that programs may have", { skip, ti
   assert.ok(Number(cached.match(/\d+/)[0]) < 256 * 1024, cached);
 });
 
+test("a long system call leaves the CPU to other programs, and the host its turns", { skip: skip || (!env.KTEST_STATIC && "KTEST_STATIC is not set"), timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }], {}, { files: { "ktest.bin/init": fs.readFileSync(env.KTEST_STATIC) } });
+  const before = pod.vm.stats.yields, t0 = performance.now();
+  const { out } = await exec(pod, 0, "/ktest.bin/init", "long-calls");
+  const turns = pod.vm.stats.yields - before, ms = performance.now() - t0;
+  assert.match(out, /^ktest: all ok$/m, out);
+  assert.ok(turns > ms / 50, `${turns} turns of the host in ${ms} ms`);
+});
+
+test("a container cannot cut the line between init and the host", { skip, timeout: 30000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }]);
+  // the end of a session hangs its terminal up
+  await exec(pod, 0, "setsid", "sh", "-c", "exec 3</dev/hvc1");
+  pod.line.send("kill 0 9");
+  assert.equal(await pod.wait("exit 0", (l) => l.startsWith("exit 0 "), 10000), "exit 0 137");
+});
+
 test("out of memory ends the container, the others go on", { skip, timeout: 60000 }, async (t) => {
   // tail keeps the last line, which never ends; the shell would go on after it
   const pod = await start(t, [{ args: SLEEP }, { args: ["sh", "-c", "tail /dev/zero; echo went on"] }], {}, { memory: 1024 * MiB, reserve: 1024 * MiB });

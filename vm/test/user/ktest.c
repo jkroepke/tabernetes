@@ -731,6 +731,54 @@ static void free_memory(void)
   for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
 }
 
+static double seconds(void)
+{
+  struct timespec t;
+
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+// How long does a process on the same CPU wait that wants to run every 5 ms?
+static void hold(const char *name, int fd, off_t at, size_t size, int times)
+{
+  static char buf[1 << 20];
+  static struct iovec io[1024];
+  double *longest = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0), start, took;
+  ssize_t r = 0;
+  pid_t other = fork();
+
+  if (!other)
+    for (double last = seconds(), now;; last = now) {
+      usleep(5000);
+      now = seconds();
+      if (now - last > *longest) *longest = now - last;
+    }
+  for (int i = 0; i < 1024; i++) io[i] = (struct iovec){ buf, sizeof(buf) };
+  usleep(30000);
+  *longest = 0;
+  start = seconds();
+  for (int i = 0; i < times && r >= 0; i++) r = preadv(fd, io, size / sizeof(buf), at);
+  took = seconds() - start;
+  usleep(20000);
+  kill(other, SIGKILL);
+  waitpid(other, NULL, 0);
+  CHECK(name, r == (ssize_t)size && *longest < took / 4, "%zd of %zu bytes, %.3f of %.3f s", r, size, *longest, took);
+}
+
+// Interrupts are polled: a call that never does would keep the CPU, and many in a row, too
+static void long_calls(void)
+{
+  void *empty = mmap(NULL, 1UL << 39, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  cpu_set_t set;
+
+  CPU_ZERO(&set);
+  CPU_SET(0, &set);
+  sched_setaffinity(0, sizeof(set), &set);
+  hold("a long read of /dev/urandom", open("/dev/urandom", O_RDONLY), 0, 400 << 20, 1);
+  hold("long reads of pagemap", open("/proc/self/pagemap", O_RDONLY), (uintptr_t)empty / PG * 8, 512 << 20, 4);
+}
+
 int main(int argc, char **argv)
 {
   const char *which = argc > 1 ? argv[1] : "all";
@@ -744,6 +792,7 @@ int main(int argc, char **argv)
   if (all || !strcmp(which, "ptrace")) { test_ptrace(); test_step_over_calls(); test_trace_calls(); }
   if (!strcmp(which, "take-all-memory")) take_all_memory();
   if (!strcmp(which, "free-memory")) free_memory();
+  if (!strcmp(which, "long-calls")) long_calls();
   printf(failed ? "ktest: %d FAILED\n" : "ktest: all ok\n", failed);
   return failed != 0;
 }

@@ -2825,6 +2825,9 @@ static int stage0(void) {
   if (mount_dev_proc_sys() < 0) return -1;
   int tty = open(CONTROL, O_RDWR | O_CLOEXEC);
   if (tty < 0) return fail("open " CONTROL ": %s", errtext(errno));
+  // Nobody else needs it. Root in a container could make it the terminal of its
+  // session, and the end of that session would hang it up for init, too.
+  unlink(CONTROL);
   struct termios t;
   if (tcgetattr(tty, &t) == 0) {
     t.c_lflag &= ~(ECHO | ECHONL);
