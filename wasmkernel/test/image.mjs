@@ -57,7 +57,12 @@ export function loadImage(dir, o = {}) {
     const idxFile = file + ".index.json";
     let entries;
     if (fs.existsSync(idxFile)) entries = JSON.parse(fs.readFileSync(idxFile, "utf8"));
-    else fs.writeFileSync(idxFile, JSON.stringify(entries = tarIndex(fd, size)));
+    else {
+      // the files of the tests run side by side: another one must not read half of it
+      const part = `${idxFile}.${process.pid}`;
+      fs.writeFileSync(part, JSON.stringify(entries = tarIndex(fd, size)));
+      fs.renameSync(part, idxFile);
+    }
     const mem = o.read === "memory" ? fs.readFileSync(file) : null;
     const pread = (dest, offset) => {
       const t = performance.now();
