@@ -164,7 +164,8 @@ EOF`);
         must(states === `connecting,joined,${state}`, states);
       } finally { await other.close(); }
     });
-    await check("the browser of the cluster itself opens the link, and a phone", async () => {
+    // the browsers of GUEST have no user agent of a phone
+    if (!process.env.GUEST) await check("the browser of the cluster itself opens the link, and a phone", async () => {
       const invite = () => tab.page.evaluate(async (relay) => (await globalThis.tabernetesTerminal.nodes.join({ remote: true, relay }, async () => true)).url, relay.url);
       const capacity = async (n) => (await tab.sh(`kubectl get node ${n} -o jsonpath='{.status.capacity.pods} {.status.capacity.memory}'`)).out.trim();
       const same = await openGuest(await invite(), say, { context: tab.context });

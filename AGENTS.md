@@ -151,8 +151,8 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   numbers and dead ends are in `wasmkernel/AGENTS.md` and
   `wasmkernel/cpu/AGENTS.md`: read them before you change or measure
   something there. After a change of `wasmkernel/`, `vmworker.js` or `vm.go`,
-  run `wasmkernel/test/browser/check.cjs` in Chromium and Firefox (not in CI:
-  it needs a registry).
+  run `wasmkernel/test/browser/check.cjs` in Chromium and Firefox (not in CI, it
+  needs a registry; `release-checks.yaml` runs it).
 - **It needs JSPI**: Chrome 137, Firefox 153, Safari 27. Older browsers are
   not supported for pods (Joe, 2026-12-25: "Browsers too old we dont
   support"), there is no fallback. The cluster and kubectl run, and a pod
@@ -303,6 +303,9 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   default, and with it on, `createSyncAccessHandle` always fails on Linux. So
   the checks with a PersistentVolumeClaim fail there. `safaridriver` on a Mac
   should work with the same `WEBDRIVER`, not tried yet.
+- Before a release: the workflow `release-checks.yaml` runs the checks below on
+  GitHub, started by hand or through the API (`docs/Building.md`, "Checks before a
+  release"). A new check of `test/browser` belongs into its matrix and `ci.sh`.
 - The conformance tests of Kubernetes: `wasmkernel/test/browser/conformance.cjs`
   (its first lines say what it needs). Run it after a new Kubernetes minor and
   after larger changes of the kubelet of the tab or the pod network; the list

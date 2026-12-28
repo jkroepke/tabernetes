@@ -89,6 +89,26 @@ CI builds the node image with the same version. A release pushes it as
 `<version>` and `latest`. The printed `docker run` uses `--pull always`, so a
 join always runs the image of its page.
 
+## Checks before a release
+
+CI tests every pull request in a few minutes. What takes longer, or needs a real
+browser and a registry, is the workflow
+[Release checks](https://github.com/jkroepke/tabernetes/actions/workflows/release-checks.yaml).
+It starts only by hand ("Run workflow") or through the API:
+
+```bash
+gh workflow run release-checks.yaml --ref main -f conformance=false
+```
+
+It takes the bundle that CI built for the commit, so CI has to finish first. In
+Chromium and Firefox it checks pods, real nodes in the tab, the network between
+all nodes, browsers that join and the npm API. In Chromium only, it also checks
+the Kubernetes API of the page, images that start in parts, the update of a saved
+cluster from the last release and the [conformance tests](#conformance-tests).
+
+`wasmkernel/test/browser/ci.sh` runs one of these checks on your computer. Not
+covered are Safari, real phones and the page of the blog with its mirrors.
+
 ## Conformance tests
 
 Kubernetes has a list of tests that a cluster has to pass to call itself
