@@ -756,6 +756,52 @@ static void test_bpf_maps(void)
   }
 }
 
+// A program that uses 8 bytes of stack calls one that uses all 512 (a tail call). In the interpreter
+// both have the same stack: a kernel that made it for the first program only lets the second one
+// write over the registers and what the kernel has next to them.
+static void test_bpf_tail_call(void)
+{
+#define INSN(c, d, s, o, i) ((struct bpf_insn) { .code = (c), .dst_reg = (d), .src_reg = (s), .off = (o), .imm = (i) })
+#define LOAD(insns, n) ({ union bpf_attr a = { .prog_type = BPF_PROG_TYPE_SOCKET_FILTER, .insns = (uintptr_t)(insns), \
+    .insn_cnt = (n), .license = (uintptr_t)"GPL" }; (int)syscall(SYS_bpf, BPF_PROG_LOAD, &a, sizeof(a)); })
+  union bpf_attr attr = { .map_type = BPF_MAP_TYPE_PROG_ARRAY, .key_size = 4, .value_size = 4, .max_entries = 1 };
+  int map = syscall(SYS_bpf, BPF_MAP_CREATE, &attr, sizeof(attr)), first, second, n = 0, bad = 0, key = 0;
+  struct bpf_insn insns[200];
+  char packet[64] = { 0 };
+
+  if (map < 0)
+    return;
+  // the second program fills its stack and returns the sum of what it finds there
+  for (int i = 1; i <= 64; i++)
+    insns[n++] = INSN(BPF_ST | BPF_MEM | BPF_DW, 10, 0, -8 * i, i);
+  insns[n++] = INSN(BPF_ALU64 | BPF_MOV | BPF_K, 0, 0, 0, 0);
+  for (int i = 1; i <= 64; i++) {
+    insns[n++] = INSN(BPF_LDX | BPF_MEM | BPF_DW, 1, 10, -8 * i, 0);
+    insns[n++] = INSN(BPF_ALU64 | BPF_ADD | BPF_X, 0, 1, 0, 0);
+  }
+  insns[n++] = INSN(BPF_JMP | BPF_EXIT, 0, 0, 0, 0);
+  second = LOAD(insns, n);
+
+  n = 0;
+  insns[n++] = INSN(BPF_ST | BPF_MEM | BPF_DW, 10, 0, -8, 1);
+  insns[n++] = INSN(BPF_LD | BPF_IMM | BPF_DW, 2, BPF_PSEUDO_MAP_FD, 0, map);
+  insns[n++] = INSN(0, 0, 0, 0, 0);
+  insns[n++] = INSN(BPF_ALU64 | BPF_MOV | BPF_K, 3, 0, 0, 0);
+  insns[n++] = INSN(BPF_JMP | BPF_CALL, 0, 0, 0, BPF_FUNC_tail_call);
+  insns[n++] = INSN(BPF_ALU64 | BPF_MOV | BPF_K, 0, 0, 0, 0);
+  insns[n++] = INSN(BPF_JMP | BPF_EXIT, 0, 0, 0, 0);
+  first = LOAD(insns, n);
+
+  attr = (union bpf_attr) { .map_fd = map, .key = (uintptr_t)&key, .value = (uintptr_t)&second };
+  CHECK("bpf programs", first >= 0 && second >= 0 && !syscall(SYS_bpf, BPF_MAP_UPDATE_ELEM, &attr, sizeof(attr)), "errno %d", errno);
+  for (int i = 0; i < 100; i++) {
+    attr = (union bpf_attr) { .test = { .prog_fd = first, .data_in = (uintptr_t)packet, .data_size_in = sizeof(packet) } };
+    bad += syscall(SYS_bpf, BPF_PROG_TEST_RUN, &attr, sizeof(attr)) || attr.test.retval != 64 * 65 / 2;
+  }
+  CHECK("bpf tail call", !bad, "%d of 100, returned %u", bad, attr.test.retval);
+  close(first); close(second); close(map);
+}
+
 // Each thread takes 100 MiB and gives them back: the free pages stay in the lists of its CPU
 static void *take_and_free(void *arg)
 {
@@ -879,7 +925,7 @@ int main(int argc, char **argv)
   if (all || !strcmp(which, "mm")) test_mm();
   if (all || !strcmp(which, "signals")) test_signals();
   if (all || !strcmp(which, "threads")) test_threads();
-  if (all || !strcmp(which, "bpf")) test_bpf_maps();
+  if (all || !strcmp(which, "bpf")) { test_bpf_maps(); test_bpf_tail_call(); }
   if (all || !strcmp(which, "ptrace")) { test_ptrace(); test_step_over_calls(); test_trace_calls(); }
   if (!strcmp(which, "take-all-memory")) take_all_memory();
   if (!strcmp(which, "free-memory")) free_memory();

@@ -11,7 +11,7 @@
 #   mise run test        run the etcd shim tests
 #   mise run test-vm     run the tests of the kernel, the CPU and init of the pods
 #   mise run test-backend  run the tests of the backend: mirror, index, relay, gateway and TURN
-#   mise run bench       compare the speed of pods with the last release (docs/Benchmarks.md)
+#   mise run bench       compare the speed of pods with the last release, or two results: bench diff (docs/Benchmarks.md)
 #   mise run lint        run ESLint and Oxlint, and tsc for the types
 #   mise run node-image  build the node image (tabernetes) for the local platform
 #

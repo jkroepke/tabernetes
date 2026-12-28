@@ -201,7 +201,7 @@ Steps:
 - **ethtool for `eth0`** (`wasm_net`: driver name, link, six counters): mongod warned at
   every start that it cannot get the driver information of the interface.
 
-`vmlinux.wasm` is 4.19 MB (1.53 MB gzip; before the end of 2026-12-28 4.72 and 1.70 MB, 5.24 and 1.90 MB with 9p, netfs, erofs, overlayfs
+`vmlinux.wasm` is 4.23 MB (1.53 MB gzip; before the end of 2026-12-28 4.72 and 1.70 MB, 5.24 and 1.90 MB with 9p, netfs, erofs, overlayfs
 and the block layer). Most of the code is networking (`net/ipv4`, `net/core` and `net/ipv6`
 1.3 MB), `fs`, `mm`, `lib` and `kernel` are 0.2-0.4 MB each, `arch/wasm` 17 KiB, the names
 of the functions 0.4 MB. `WebAssembly.compile` of it takes ~20 ms (Node.js 24: the functions
@@ -213,6 +213,10 @@ node with its CPUs has 2.51 MB then); `vm/dist` keeps them, because a profile ne
 of Binaryen, since `wasm.16`): 2864 of 13314 in the kernel of a pod. The code of the others is the same as
 before, so it cost nothing on the M4 (Chrome 159, 16 alternating rounds: first nginx pod 322 ms, +4 +- 4 ms;
 CPU time up to 3 s after the prompt 5400 ms, -21 +- 20 ms).
+
+The log of the kernel of a pod has 16 KB since `wasm.17` (`CONFIG_LOG_BUF_SHIFT=14`): the boot has 55 lines and
+fills 4 KB, so nine later messages pushed its start out of `dmesg`; now it takes 197. It costs 54 KiB of memory per pod
+(the text and 512 descriptors) and 0.2 KB of the download.
 
 Tried and dropped:
 
@@ -868,6 +872,8 @@ What does not, or what it needs:
 - BPF arrays with `BPF_F_MMAPABLE` are refused with EINVAL, as by kernels before 5.5: their pages come from the flat
   `vmalloc` and have no refcount. Until 2026-12-28 a program without privileges that mapped one stopped the kernel.
   Ring buffers and arenas cannot be created either. libbpf and `cilium/ebpf` do without the flag for global data.
+- BPF programs run in the interpreter, and after a tail call the next program has the stack of the first one. Upstream gives
+  the first one only what it uses itself, and the next one writes over the kernel: it stopped (`jkroepke/linux#26`). `ktest bpf` has a check.
 - The MTU behind flannel is 1450: `host/tcpip.ts` must honour the MSS of the other side. Before,
   CoreDNS never got its first large answer of the kube-apiserver.
 - The kubelet and containerd are large Go programs, emulated, and share the CPU with the pods. Since

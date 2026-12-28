@@ -244,6 +244,53 @@ test("the high half of a product of 64 by 64 bits", async () => {
   }
 });
 
+test("estimates of 1/x and 1/sqrt(x), and their steps", async () => {
+  // loops over numbers: FRECPE and FRSQRTE of vectors and scalars, then FRECPS and FRSQRTS of a number and the one in the next lane
+  const singles = { digits: 23n, last: 255n, out: 160, code: Uint32Array.of(0x3cc10400, 0x4ea1d801, 0x6ea1d802, 0xac810821, 0x5ea1d801, 0x7ea1d802, 0xac810821, 0x0ea1d801, 0x2ea1d802, 0xac810821, 0x6e002003, 0x4e23fc01, 0x4ea3fc02, 0xac810821, 0x5e23fc01, 0x5ea3fc02, 0xac810821, 0xf1000442, 0x54fffdc1, 0xd4000001) };
+  const doubles = { digits: 52n, last: 2047n, out: 128, code: Uint32Array.of(0x3cc10400, 0x4ee1d801, 0x6ee1d802, 0xac810821, 0x5ee1d801, 0x7ee1d802, 0xac810821, 0x6e004003, 0x4e63fc01, 0x4ee3fc02, 0xac810821, 0x5e63fc01, 0x5ee3fc02, 0xac810821, 0xf1000442, 0x54fffe21, 0xd4000001) };
+  let seed = 1n;
+  const random = (bits) => (seed = BigInt.asUintN(64, seed * 6364136223846793005n + 1442695040888963407n)) >> (64n - bits);
+  // all of the first 8 bits of a fraction, and any bits behind
+  const numbers = ({ digits, last }, exps, signs) => exps.flatMap((e) => signs.flatMap((sign) => Array.from({ length: 256 }, (_, f) =>
+    ((sign * (last + 1n) + BigInt(e)) << digits) | (BigInt(f) << (digits - 8n)) | [0n, (1n << (digits - 8n)) - 1n, random(digits - 8n)][f % 3])));
+  const IN = 0x20000000, OUT = 0x30080000; // (not the same entries of the TLB)
+  // the loop with the interpreter and with the module, which have to give the same. How often the module left:
+  const both = async (code, out, input, rounds, fpcr) => {
+    const results = [];
+    let bails;
+    for (const opts of [{ jit: false }, { forceJit: true }]) {
+      const { k, cpu } = await boot(opts), task = k.exec(elf, ["prog", "hello"]), { space } = task;
+      space.map(0x10000000, 4096, 5, new Uint8Array(code.buffer));
+      space.map(IN, Math.ceil(input.length / 4096) * 4096, 3, input);
+      space.map(OUT, Math.ceil(rounds * out / 4096) * 4096, 3);
+      cpu.x.a64_set_space(space.pgd, space.asid);
+      [IN, OUT, rounds].forEach((v, i) => k.setReg(task, i, BigInt(v)));
+      k.setPc(task, 0x10000000);
+      cpu.dv.setUint32(task.regs + REGS.fpcr, fpcr, true);
+      let ev;
+      while ((ev = cpu.x.a64_run(task.regs, 1e6, 0)) !== EV.SYSCALL)
+        if (ev === EV.FAULT) assert(space.fault(Number(cpu.dv.getBigUint64(cpu.info + 8, true)), cpu.dv.getUint32(cpu.info + 4, true)));
+      results.push(k.copyIn(space, OUT, rounds * out));
+      bails = cpu.x.a64_jit_stat(4);
+    }
+    const size = input.length / rounds, at = results[0].findIndex((b, i) => b !== results[1][i]), row = Math.floor(at / out);
+    assert.equal(at, -1, `FPCR ${fpcr}: ${Buffer.from(input.slice(row * size, (row + 1) * size)).toString("hex")} gives at ${at % out} ${results.map((o) => Buffer.from(o.slice(at & ~15, (at & ~15) + 16)).toString("hex")).join(" and ")}`);
+    return bails;
+  };
+  for (const kind of [singles, doubles]) for (const fpcr of [0, 1 << 24]) for (const usual of [true, false]) {
+    const last = Number(kind.last), half = last >> 1;
+    const list = usual ? numbers(kind, [half - 60, half - 1, half, half + 1, half + 2, half + 60], [0n]) : numbers(kind, [0, 1, 2, half, last - 3, last - 2, last - 1, last], [0n, 1n]);
+    const input = new Uint8Array((kind === singles ? Uint32Array.from(list, Number) : BigUint64Array.from(list)).buffer), rounds = input.length / 16;
+    const bails = await both(kind.code, kind.out, input, rounds, fpcr);
+    // the module does all of the usual ones itself, and leaves for pages that are not there yet
+    if (usual) assert(bails < 60, `${bails} bails in ${rounds} rounds`);
+  }
+  // a scalar one of a product whose other lanes are NaNs (an infinity times zero): it says nothing about these
+  const input = Float32Array.from({ length: 8 * 200 }, (_, i) => i % 4 === 0 || i % 16 < 8 ? 1 + i / 1000 : i % 8 < 4 ? Infinity : 0);
+  for (const insn of [0x5ea1d8c7, 0x7ea1d8c7, 0x5e21fcc7, 0x5ea1fcc7]) // FRECPE, FRSQRTE, FRECPS, FRSQRTS
+    await both(Uint32Array.of(0xacc10801, 0x6e22dc26, insn, 0xac811c26, 0xf1000442, 0x54ffff61, 0xd4000001), 32, new Uint8Array(input.buffer), 200, 0);
+});
+
 test("floating point basics", async () => {
   for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
     const { k } = await boot(opts);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // loops <number> <rounds> [flush]: inner loops as programs have them, over arrays with fresh values, for
 // ops.mjs --loops, which reads the names from the lines with LOOP. flush: with flush to zero.
+// `mise run bench` runs them too, by number, and compares releases: add loops at the end and change none.
 #include <arm_neon.h>
 
 typedef unsigned long u64;

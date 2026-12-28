@@ -2,7 +2,7 @@
 //
 //   VM_DIST=<vm/ of a bundle> AHEAD=1 [CPUS=n] node node.mjs <checkout of the build> <pod as JSON>
 //
-// The pod is one of tests.mjs, with dir: the image as test/pull.sh of vm/ keeps it. Prints {ms, cpu, console}.
+// The pod is one of tests.mjs, with dir: the image as test/pull.sh of vm/ keeps it. Prints {ms, cpu, memory, console}.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -26,4 +26,4 @@ else {
   if (exit !== "exit 0 0") throw new Error(`${exit}; console: ${p.console().slice(-2000)}`);
 }
 const ms = performance.now() - start, cpu = process.cpuUsage(used);
-process.stdout.write(JSON.stringify({ ms, cpu: (cpu.user + cpu.system) / 1000, console: p.console() }), () => process.exit(0));
+process.stdout.write(JSON.stringify({ ms, cpu: (cpu.user + cpu.system) / 1000, memory: process.resourceUsage().maxRSS / 1024, console: p.console() }), () => process.exit(0));

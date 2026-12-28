@@ -1,5 +1,5 @@
 // Runs one pod of tests.mjs with one build: in the real page of tabernetes in a browser, or in Node.js.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -25,19 +25,47 @@ export async function latest() {
   return tag;
 }
 
+const release = /^v\d+\.\d+\.\d+$/;
+const describe = (dir, ...what) => execFileSync("git", ["-C", dir, "describe", "--tags", "--always", ...what], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+const commitOf = (dir, what) => { try { return execFileSync("git", ["-C", dir, "rev-parse", "--verify", "--quiet", "--end-of-options", `${what}^{commit}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return undefined; } };
+// what the browser gets, without the licenses
+function content(dist) {
+  const files = fs.readdirSync(dist, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => path.join(f.parentPath, f.name)).sort();
+  return sha(files.map((f) => `${path.relative(dist, f)} ${sha(fs.readFileSync(f))}\n`).join("")).slice(0, 8);
+}
+
+/**
+ * The name of a build, and its commit if it has one, without getting it: results are kept with them.
+ * @param {string} what as for `build`, or a revision of this checkout
+ * @returns {{name: string, commit?: string}}
+ */
+export function who(what) {
+  if (release.test(what)) return { name: what, commit: commitOf(root, `refs/tags/${what}`) };
+  const dir = path.resolve(what);
+  if (exists(dir, "dist/tabernetes.js")) {
+    const name = describe(dir, "--dirty");
+    // with changes, only the files themselves say which build it is
+    return name.endsWith("-dirty") ? { name: `${name}-${content(path.join(dir, "dist"))}` } : { name, commit: commitOf(dir, "HEAD") };
+  }
+  if (exists(dir, "tabernetes.js")) return { name: `${path.basename(dir)}-${content(dir)}` };
+  const commit = commitOf(root, what);
+  if (!commit) throw new Error(`${what} is no release (v1.2.3), no checkout with a dist/, no unpacked tabernetes.tar.gz and no revision`);
+  return { name: describe(root, commit), commit };
+}
+
 /**
  * @param {string} what the tag of a release, a checkout with its dist/, or an unpacked bundle
- * @returns {Promise<{name: string, dist: string, source?: string}>} source: the checkout, which only Node.js needs
+ * @returns {Promise<{name: string, commit?: string, dist: string, source?: string}>} source: the checkout, which only Node.js needs
  */
 export async function build(what) {
-  if (!/^v\d+\.\d+\.\d+$/.test(what)) {
+  const b = who(what);
+  if (!release.test(what)) {
     const dir = path.resolve(what);
-    if (exists(dir, "dist/tabernetes.js")) {
-      const commit = execFileSync("git", ["-C", dir, "describe", "--tags", "--always", "--dirty"], { encoding: "utf8" }).trim();
-      return { name: commit, dist: path.join(dir, "dist"), source: dir };
-    }
-    if (exists(dir, "tabernetes.js")) return { name: path.basename(dir), dist: dir };
-    throw new Error(`${what} is no release (v1.2.3), no checkout with a dist/ and no unpacked tabernetes.tar.gz`);
+    if (exists(dir, "dist/tabernetes.js")) return { ...b, dist: path.join(dir, "dist"), source: dir };
+    if (exists(dir, "tabernetes.js")) return { ...b, dist: dir };
+    // a revision: this checkout can be it
+    if (exists(root, "dist/tabernetes.js") && who(root).commit === b.commit) return { ...b, dist: path.join(root, "dist"), source: root };
+    throw new Error(`no build of ${what}: check it out, and then mise run build && mise run bench run .`);
   }
   const dir = path.join(work, "builds", what);
   if (!exists(dir, "dist/tabernetes.js")) {
@@ -53,7 +81,7 @@ export async function build(what) {
     execFileSync("tar", ["-xzf", "-", "-C", path.join(dir, "part")], { input: tar });
     fs.renameSync(path.join(dir, "part"), path.join(dir, "dist"));
   }
-  return { name: what, dist: path.join(dir, "dist"), source: path.join(dir, "source"), tag: what };
+  return { ...b, dist: path.join(dir, "dist"), source: path.join(dir, "source"), tag: what };
 }
 
 // the JavaScript around the VM is only bundled for browsers, so Node.js takes that of the tag
@@ -75,29 +103,60 @@ function source(b) {
 
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 
-/** builds the image of bench/image, once, and puts it into the cache of e2e/page.mjs; returns Hello.class */
-export function image() {
-  const inputs = ["bench/image/Dockerfile", "vm/test/user/Hello.java"].map((f) => fs.readFileSync(path.join(root, f)));
-  const out = path.join(work, "image"), sum = sha(Buffer.concat(inputs));
-  if (!exists(out, ".sum") || fs.readFileSync(path.join(out, ".sum"), "utf8") !== sum) {
-    console.log("building the image of the benchmarks (once, some minutes)");
+const oci = "application/vnd.oci.image";
+const digest = (b) => ({ digest: `sha256:${sha(b)}`, size: Buffer.byteLength(b) });
+
+// into the cache, as `upstream` of page.mjs writes it
+function put(repo, kind, ref, type, data) {
+  const file = path.join(cache, encodeURIComponent(`library/${repo}:${kind}:${ref}`));
+  fs.writeFileSync(file, data);
+  fs.writeFileSync(`${file}.json`, JSON.stringify({ type, digest: digest(data).digest }));
+}
+
+// what the image of WordPress has below ours
+async function base(repo, tag) {
+  const get = async (what, sum) => {
+    const r = await fetch(`https://mirror.gcr.io/v2/library/${repo}/${what}`, { headers: { accept: `${oci}.index.v1+json, ${oci}.manifest.v1+json` } });
+    if (!r.ok) throw new Error(`${repo}:${tag}: ${what}: ${r.status}`);
+    const data = Buffer.from(await r.arrayBuffer());
+    if (sum && digest(data).digest !== sum) throw new Error(`${repo}:${tag}: ${what} has another checksum`);
+    return data;
+  };
+  const index = JSON.parse(await get(`manifests/${tag}`)), { digest: d } = index.manifests.find((m) => m.platform.architecture === "arm64");
+  const { config, layers } = JSON.parse(await get(`manifests/${d}`, d));
+  const [conf, ...blobs] = await Promise.all([config, ...layers].map((l) => get(`blobs/${l.digest}`, l.digest)));
+  return { config: JSON.parse(conf), layers: layers.map((l, i) => ({ ...l, data: blobs[i] })) };
+}
+
+// an image of these layers and one more
+function assemble(repo, { config, layers }, layer) {
+  config.rootfs = { type: "layers", diff_ids: [...config.rootfs.diff_ids, digest(zlib.gunzipSync(layer)).digest] };
+  delete config.history;
+  const conf = JSON.stringify(config), all = [...layers, { mediaType: `${oci}.layer.v1.tar+gzip`, ...digest(layer), data: layer }];
+  const manifest = JSON.stringify({ schemaVersion: 2, mediaType: `${oci}.manifest.v1+json`, config: { mediaType: `${oci}.config.v1+json`, ...digest(conf) }, layers: all.map(({ data: _, ...l }) => l) });
+  for (const blob of [conf, ...all.map((l) => l.data)]) put(repo, "blobs", digest(blob).digest, "application/octet-stream", blob);
+  for (const ref of [digest(manifest).digest, "1"]) put(repo, "manifests", ref, `${oci}.manifest.v1+json`, manifest);
+}
+
+/** builds the images of bench/image, once, and puts them into the cache of e2e/page.mjs. sum: another one for other images */
+export async function images() {
+  const inputs = ["bench/image/Dockerfile", "bench/image/install.php", "bench/image/wp-config.php", "vm/test/user/Hello.java", "vm/cpu/test/loops.c"].map((f) => fs.readFileSync(path.join(root, f)));
+  const out = path.join(work, "image"), sum = sha(Buffer.concat(inputs)), is = (file) => exists(file) && fs.readFileSync(file, "utf8") === sum;
+  const read = (f) => fs.readFileSync(path.join(out, f));
+  if (!is(path.join(out, ".sum"))) {
+    console.log("building the images of the benchmarks (once, some minutes)");
     execFileSync("docker", ["build", "--output", `type=local,dest=${out}`, "-f", "bench/image/Dockerfile", "."], { cwd: root, stdio: ["ignore", "ignore", "inherit"] });
     fs.writeFileSync(path.join(out, ".sum"), sum);
   }
-  fs.mkdirSync(cache, { recursive: true });
-  const layer = fs.readFileSync(path.join(out, "layer.tar.gz"));
-  const config = JSON.stringify({ architecture: "arm64", os: "linux", config: { Cmd: ["bash"], Env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"] }, rootfs: { type: "layers", diff_ids: [`sha256:${sha(zlib.gunzipSync(layer))}`] } });
-  const type = "application/vnd.oci.image.manifest.v1+json", d = (b) => ({ digest: `sha256:${sha(b)}`, size: Buffer.byteLength(b) });
-  const manifest = JSON.stringify({ schemaVersion: 2, mediaType: type, config: { mediaType: "application/vnd.oci.image.config.v1+json", ...d(config) }, layers: [{ mediaType: "application/vnd.oci.image.layer.v1.tar+gzip", ...d(layer) }] });
-  // as `upstream` of page.mjs writes them
-  const put = (kind, ref, contentType, data) => {
-    const file = path.join(cache, encodeURIComponent(`library/tabernetes-bench:${kind}:${ref}`));
-    fs.writeFileSync(file, data);
-    fs.writeFileSync(`${file}.json`, JSON.stringify({ type: contentType, digest: d(data).digest }));
-  };
-  for (const blob of [config, layer]) put("blobs", d(blob).digest, "application/octet-stream", blob);
-  for (const ref of ["1", d(manifest).digest]) put("manifests", ref, type, manifest);
-  return fs.readFileSync(path.join(out, "Hello.class"));
+  if (!is(path.join(cache, ".sum"))) {
+    fs.mkdirSync(cache, { recursive: true });
+    const debian = { architecture: "arm64", os: "linux", config: { Cmd: ["bash"], Env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"] }, rootfs: { diff_ids: [] } };
+    assemble("tabernetes-bench", { config: debian, layers: [] }, read("layer.tar.gz"));
+    const [, repo, tag] = inputs[0].toString().match(/^ARG WORDPRESS_IMAGE=\S*\/(\w+):(\S+)$/m);
+    assemble("tabernetes-bench-wordpress", await base(repo, tag), read("wordpress.tar.gz"));
+    fs.writeFileSync(path.join(cache, ".sum"), sum);
+  }
+  return { hello: read("Hello.class"), sum };
 }
 
 // an image as vm/test/pull.sh keeps it, from the registry of the page
@@ -167,14 +226,13 @@ async function page(b, isolated = false) {
 /**
  * run() resolves with null if this place cannot run the pod at all.
  * @param {string} name one of places
- * @param {Record<string, object>} builds that will run there
- * @returns {Promise<{version: string, run(b: object, pod: object): Promise<{ms: number, cpu?: number, console: string} | null>}>}
+ * @returns {Promise<{name: string, version: string, check(b: object): void, run(b: object, pod: object): Promise<{ms: number | number[], cpu?: number, memory?: number, console: string, cold?: boolean} | null>, rest(): Promise<void>}>}
+ *   ms: one for each step; cold: the values are worse than those of the next runs; memory: the peak of all processes in MiB; check: throws if a build cannot run there; rest: after the last round of a pod
  */
-export async function place(name, builds) {
+export async function place(name) {
   if (name === "node") {
     if (!WebAssembly.Suspending) throw new Error(`Node.js ${process.versions.node} is too old for pods, take the one of mise.toml`);
-    Object.values(builds).forEach(source); // says at once if one cannot run
-    return { version: `Node.js ${process.versions.node}`, run: inNode };
+    return { name, version: `Node.js ${process.versions.node}`, check: source, run: inNode, rest: async () => {} };
   }
   const env = {};
   if (programs[name]) {
@@ -202,6 +260,12 @@ function webkitgtk(at, env) {
 }
 
 async function inNode(b, pod) {
+  if (!pod.steps) return inProcess(b, pod);
+  const all = [];
+  for (const step of Object.values(pod.steps)) all.push(await inProcess(b, step));
+  return { ms: all.map((r) => r.ms), cpu: all.reduce((a, r) => a + r.cpu, 0), memory: Math.max(...all.map((r) => r.memory)), console: "" };
+}
+async function inProcess(b, pod) {
   const from = source(b), dir = await unpacked(pod.image, await page(b));
   const env = { ...process.env, VM_DIST: path.join(b.dist, "vm"), WASMKERNEL_DIST: path.join(b.dist, "vm"), AHEAD: "1", ...(pod.cpus && { CPUS: pod.cpus }) };
   const out = await new Promise((resolve, reject) => {
@@ -214,12 +278,14 @@ async function inNode(b, pod) {
   return JSON.parse(out);
 }
 
-function inBrowser(name, env) {
+async function inBrowser(name, env) {
   Object.assign(process.env, env);
-  const { openTab } = createRequire(import.meta.url)(path.join(root, "e2e/tab.cjs"));
+  const { launch, openTab } = createRequire(import.meta.url)(path.join(root, "e2e/tab.cjs"));
   // Safari and WebKitGTK forget everything with the browser
   const profiles = env.WEBDRIVER ? null : new Map();
-  let version = name;
+  const empty = await launch();
+  const version = await empty.context.version?.() ?? `${name} ${(await empty.page.evaluate(() => navigator.userAgent)).match(/Version\/([\d.]+)/)?.[1]}`;
+  await empty.close();
 
   const phase = (pod) => `kubectl get pod ${pod} -o jsonpath='{.status.phase}'`;
   const done = (pod) => `until p=$(${phase(pod)}); [ "$p" = Succeeded ] || [ "$p" = Failed ]; do sleep 0.02; done; [ "$p" = Succeeded ]`;
@@ -237,6 +303,31 @@ function inBrowser(name, env) {
   async function pull(tab, image) {
     await ok(tab, `${create("pull", { image, command: ["sh", "-c", "true"], memory: 256 })}${done("pull")}; kubectl delete pod pull > /dev/null`, 300000);
   }
+  // Memory of all processes of the browser in MiB, and the peak of it while something runs. Pages that processes share
+  // count for each of them. Not on Windows, and not for a browser that a driver started
+  function memory(tab) {
+    const main = tab.context.process?.()?.pid;
+    if (!main || process.platform === "win32") return Promise.resolve(0);
+    return new Promise((resolve) => {
+      execFile("ps", ["-A", "-o", "pid=,ppid=,rss="], { maxBuffer: 1 << 24 }, (error, text) => {
+        const all = error ? [] : text.trim().split("\n").map((l) => l.trim().split(/\s+/).map(Number)), family = new Set([main]);
+        for (let size = 0; size !== family.size;) {
+          size = family.size;
+          for (const [pid, parent] of all) if (family.has(parent)) family.add(pid);
+        }
+        resolve(all.reduce((a, [pid, , rss]) => a + (family.has(pid) ? rss / 1024 : 0), 0));
+      });
+    });
+  }
+  async function peak(tab, work) {
+    let most = 0;
+    const look = async () => { most = Math.max(most, await memory(tab)); }, timer = setInterval(look, 500);
+    try {
+      const result = await work();
+      await look();
+      return { result, most };
+    } finally { clearInterval(timer); }
+  }
   // CPU time of all processes of the browser in ms: only Chrome says it
   async function cpu(tab) {
     if (name !== "chrome") return undefined;
@@ -246,49 +337,78 @@ function inBrowser(name, env) {
     return processInfo.reduce((a, p) => a + p.cpuTime * 1000, 0);
   }
 
-  return {
-    get version() { return version; },
-    async run(b, pod) {
-      const url = await page(b, pod.cpus > 1);
-      let profile;
-      if (profiles) {
-        // as somebody who comes back: the images are there, the browser is new
-        if (!profiles.has(url)) {
-          const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tabernetes-bench-"));
-          started.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
-          profiles.set(url, { dir, images: new Set() });
-        }
-        profile = profiles.get(url);
-        if (!profile.images.has(pod.image)) {
-          const tab = await openTab({ url, query: query(b), profile: profile.dir });
-          try {
-            await pull(tab, pod.image);
-            await sleep(2500); // the cluster is saved a moment after a change
-          } finally { await tab.close(); }
-          profile.images.add(pod.image);
-        }
-      }
-      const tab = await openTab({ url, query: query(b), profile: profile?.dir });
+  const tabs = new Map(); // those that are open, by the name of their build
+  /** closes the tabs */
+  async function rest() {
+    for (const tab of tabs.values()) await tab.close();
+    tabs.clear();
+  }
+  // Safari and WebKitGTK forget the images with the browser
+  async function profile(b, url, wanted) {
+    const id = `${url} ${b.name}`; // a build against itself has two
+    if (!profiles.has(id)) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tabernetes-bench-"));
+      started.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+      profiles.set(id, { dir, images: new Set() });
+    }
+    const { dir, images } = profiles.get(id), missing = wanted.filter((i) => !images.has(i));
+    if (missing.length) {
+      const tab = await openTab({ url, query: query(b), profile: dir });
       try {
-        version = await tab.context.version?.() ?? `${name} ${(await tab.page.evaluate(() => navigator.userAgent)).match(/Version\/([\d.]+)/)?.[1]}`;
+        for (const i of missing) { await pull(tab, i); images.add(i); }
+        await sleep(2500); // the cluster is saved a moment after a change
+      } finally { await tab.close(); }
+    }
+    return dir;
+  }
+  async function open(b, pod) {
+    const url = await page(b, pod.cpus > 1), wanted = [...new Set((pod.steps ? Object.values(pod.steps) : [pod]).map((p) => p.image))];
+    // as somebody who comes back: the images are there, the browser is new
+    const tab = await openTab({ url, query: query(b), profile: profiles && await profile(b, url, wanted) });
+    tabs.set(b.name, tab);
+    if (!profiles) for (const i of wanted) await pull(tab, i);
+    // the browser before may have been closed before the cluster was saved without its last pod
+    await ok(tab, "kubectl delete pod --all --ignore-not-found > /dev/null");
+    if (pod.steps) await sleep(3000); // what the page does after its prompt
+    return tab;
+  }
+  /** one pod, from its creation until it answers or is done */
+  async function one(tab, pod) {
+    const wait = pod.http ? `ip=; until [ -n "$ip" ]; do ip=$(kubectl get pod bench -o jsonpath='{.status.podIP}'); done; until wget -qO- $ip:${pod.http} > /dev/null 2>&1; do sleep 0.01; done` : done("bench");
+    const r = await tab.page.evaluate(async (c) => {
+      const start = performance.now();
+      let out = "";
+      const code = await globalThis.tabernetesTerminal.capture(c, (s) => { out += s; });
+      return { ms: performance.now() - start, code, out };
+    }, create("bench", pod) + wait);
+    const text = await tab.sh("kubectl logs bench");
+    await tab.sh("kubectl delete pod bench > /dev/null");
+    if (r.code !== 0) throw new Error(`the pod failed: ${r.out}${text.out}`.slice(-2000));
+    return { ms: r.ms, console: text.out };
+  }
+
+  return {
+    name,
+    version,
+    check() {},
+    async run(b, pod) {
+      // A start needs a new browser: a second one in the same browser finds the compiled code of the first. What a running
+      // pod does can be measured in a new pod of the same tab, which saves the start of the browser and of the cluster.
+      // The first pod of a tab compiles for the others: in the later ones, Redis is up to 20 % faster.
+      const cold = !tabs.has(b.name) && !pod.steps, tab = tabs.get(b.name) ?? await open(b, pod);
+      try {
         // WebKitGTK has no SharedArrayBuffer, not even in an isolated page
         if (pod.cpus > 1 && !await tab.page.evaluate(() => typeof SharedArrayBuffer !== "undefined")) return null;
-        if (!profile) await pull(tab, pod.image);
-        await sleep(3000); // what the page does after its prompt
-        const wait = pod.http ? `ip=; until [ -n "$ip" ]; do ip=$(kubectl get pod bench -o jsonpath='{.status.podIP}'); done; until wget -qO- $ip:${pod.http} > /dev/null 2>&1; do sleep 0.01; done` : done("bench");
-        const before = await cpu(tab), r = await tab.page.evaluate(async (c) => {
-          const start = performance.now();
-          let out = "";
-          const code = await globalThis.tabernetesTerminal.capture(c, (s) => { out += s; });
-          return { ms: performance.now() - start, code, out };
-        }, create("bench", pod) + wait);
+        const before = await cpu(tab), { result, most } = await peak(tab, async () => {
+          if (!pod.steps) return one(tab, pod);
+          const ms = [];
+          for (const step of Object.values(pod.steps)) ms.push((await one(tab, step)).ms);
+          return { ms, console: "" };
+        });
         const used = await cpu(tab) - before;
-        const text = await tab.sh("kubectl logs bench");
-        if (r.code !== 0) throw new Error(`the pod failed: ${r.out}${text.out}`.slice(-2000));
-        await tab.sh("kubectl delete pod bench > /dev/null");
-        if (profile) await sleep(2500);
-        return { ms: r.ms, cpu: Number.isNaN(used) ? undefined : used, console: text.out };
-      } finally { await tab.close(); }
+        return { ...result, cpu: Number.isNaN(used) ? undefined : used, memory: most, cold };
+      } finally { if (pod.steps) await rest(); }
     },
+    rest,
   };
 }

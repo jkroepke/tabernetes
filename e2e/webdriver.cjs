@@ -98,7 +98,7 @@ async function launchWebDriver(urls, capabilities = {}) {
   if (!url) throw new Error("no free driver for one more browser: name another one in WEBDRIVER");
   busy.add(url);
   const session = new Session(url);
-  await session.open(capabilities);
+  await session.open(capabilities).catch((e) => { busy.delete(url); throw e; });
   const pages = new Map();
   const page = (handle) => pages.get(handle) ?? pages.set(handle, new Page(session, handle)).get(handle);
   const context = {
