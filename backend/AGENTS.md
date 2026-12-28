@@ -139,7 +139,11 @@ Whoever may use it acts from the network of the server, so everything is closed 
 - **pion/turn, with filters around it** (`backend/turn/`). Its ports cannot go through HTTPS or a reverse proxy.
 - **A login keeps nobody out**: `/turn` answers whoever sends the right `Origin`. So `conn.go` makes the server useless for other things. It
   passes on only STUN and DTLS, which is all that a data channel sends, and DTLS only to an address that has sent
-  STUN itself. A name server or a game server never does. Media (SRTP) would need a change there.
+  a request of STUN itself in the last 30 s. A name server, a game server or a public STUN server never does. Media
+  (SRTP) would need a change there.
+- **Nobody can flood a stranger** (2026-12-28): an address that has not asked gets only checks of up to 300 bytes, 4 kB/s for an
+  allocation and 8 kB/s for all of a client address. Before, anything with the magic number of STUN went out at the full rate.
+  What is left: who can fake the sender of a packet can also fake the request of a victim.
 - **Both sides on the same server** is the usual case, as both get the logins. A packet to a relay port of `TURN_IP` goes over
   `127.0.0.1`, because many networks (Docker, clouds) do not lead back to the own public address.
 - pion checks the login at each refresh, so a login of ten minutes would end a connection. `auth` lets an old one

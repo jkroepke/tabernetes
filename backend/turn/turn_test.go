@@ -1,6 +1,7 @@
 package turn
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"net"
 	"net/http/httptest"
@@ -66,6 +67,16 @@ var (
 	stunPacket = append([]byte{0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42}, make([]byte, 12)...)
 	dtlsPacket = append([]byte{22, 254, 253}, make([]byte, 40)...)
 )
+
+// stun is a message with an attribute of size bytes.
+func stun(kind, size int) []byte {
+	p := append([]byte{byte(kind >> 8), byte(kind), byte(size >> 8), byte(size), 0x21, 0x12, 0xa4, 0x42}, make([]byte, 12+size)...)
+	if size > 0 {
+		binary.BigEndian.PutUint16(p[20:], 0x8022) // SOFTWARE
+		binary.BigEndian.PutUint16(p[22:], uint16(size-4))
+	}
+	return p
+}
 
 // gets returns the packet that p gets, "" for none.
 func gets(t *testing.T, p net.PacketConn) (string, net.Addr) {
@@ -145,6 +156,98 @@ func TestOnlyWebRTC(t *testing.T) {
 	}
 }
 
+// Until the other side has asked for the connection, it gets nearly nothing.
+func TestNoFlood(t *testing.T) {
+	s := start(t, 1e6)
+	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	check := stun(1, 100) // of 120 bytes
+	flood := func(allocations int) (bytes int) {
+		var all []net.PacketConn
+		for range allocations {
+			all = append(all, allocate(t, s))
+		}
+		for range 200 {
+			for _, a := range all {
+				send(t, a, check, peer.LocalAddr())
+			}
+		}
+		for got, _ := gets(t, peer); got != ""; got, _ = gets(t, peer) {
+			bytes += len(got)
+		}
+		return bytes
+	}
+	if n := flood(1); n < 1000 || n > 8000 { // of 24000
+		t.Errorf("%d bytes from one allocation", n)
+	}
+	time.Sleep(time.Second)
+	if n := flood(6); n > 16000 { // of 144000
+		t.Errorf("%d bytes from one client", n)
+	}
+
+	time.Sleep(time.Second)
+	a := allocate(t, s)
+	send(t, a, stun(1, 400), peer.LocalAddr())
+	send(t, a, append(check[:len(check):len(check)], 1, 2, 3), peer.LocalAddr())
+	if got, _ := gets(t, peer); got != "" {
+		t.Errorf("no check of a connection, but %d bytes came through", len(got))
+	}
+	send(t, a, check, peer.LocalAddr())
+	_, relay := gets(t, peer)
+	if relay == nil {
+		t.Fatal("a check did not come through")
+	}
+	send(t, peer, stun(0x101, 0), relay) // what a public STUN server says
+	if got, _ := gets(t, a); got == "" {
+		t.Fatal("no answer")
+	}
+	send(t, a, dtlsPacket, peer.LocalAddr())
+	if got, _ := gets(t, peer); got != "" {
+		t.Error("an answer alone opens the way")
+	}
+	send(t, peer, check, relay)
+	if got, _ := gets(t, a); got == "" {
+		t.Fatal("no request")
+	}
+	n := 0
+	for range 100 {
+		send(t, a, stun(1, 400), peer.LocalAddr())
+	}
+	for got, _ := gets(t, peer); got != ""; got, _ = gets(t, peer) {
+		n++
+	}
+	if n < 90 {
+		t.Errorf("only %d of 100 packets to somebody who takes part", n)
+	}
+}
+
+func TestPeersEnd(t *testing.T) {
+	c := &conn{peers: map[netip.AddrPort]time.Time{}, out: bucket{rate: 1e6, most: 1e6}}
+	at := func(port int) netip.AddrPort {
+		return netip.AddrPortFrom(netip.MustParseAddr("198.51.100.1"), uint16(port))
+	}
+	for i := range maxPeers + 1 {
+		c.heard(stunPacket, at(5000+i))
+	}
+	if len(c.peers) != maxPeers || c.pass(dtlsPacket, at(5000+maxPeers), false) || !c.pass(dtlsPacket, at(5000), false) {
+		t.Error("more peers than allowed")
+	}
+	for a := range c.peers {
+		c.peers[a] = time.Now().Add(-peerLife)
+	}
+	c.heard(dtlsPacket, at(5000))
+	if c.pass(dtlsPacket, at(5000), false) {
+		t.Error("a peer that was gone for long is back without STUN")
+	}
+	c.heard(stunPacket, at(6000))
+	if len(c.peers) != 1 || !c.pass(dtlsPacket, at(6000), false) {
+		t.Error("no room for a new peer")
+	}
+}
+
 func TestLogins(t *testing.T) {
 	s := start(t, 1e6)
 	l := login(t, s)
@@ -176,7 +279,7 @@ func TestLogins(t *testing.T) {
 }
 
 func TestRate(t *testing.T) {
-	b, sent := bucket{rate: 100_000}, 0
+	b, sent := bucket{rate: 100_000, most: 25_000}, 0
 	for end := time.Now().Add(200 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		for b.take(1000) {
 			sent += 1000
