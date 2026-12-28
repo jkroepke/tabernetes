@@ -696,7 +696,7 @@ because it keeps loads and stores in order: the runner of CI is an arm64 machine
 not. To test how the kernel uses the numbers of address spaces again, set `ASID_BITS` in
 `arch/wasm/mm/tlb.c` to 4.
 
-**Memory of `vmalloc`, and `process_vm_writev`** (linux PR 19, 2026-12-28). Memory of the flat `vmalloc`
+**Memory of `vmalloc`, and `process_vm_writev`** (PR 19 of the kernel fork, 2026-12-28). Memory of the flat `vmalloc`
 has no refcount: it must not be mapped to user space or go to `free_pages()`. The rings of `tcpdump` did both when
 no large block was free (128 MiB, full of cached files: 5 to 7 of 40 rings not mapped, 10 to 20 MiB lost). And
 `process_vm_writev` marks its pages as changed after the copy, too: with 4 CPUs, one that ran a page before its
