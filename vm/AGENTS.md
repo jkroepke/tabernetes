@@ -698,7 +698,8 @@ not. To test how the kernel uses the numbers of address spaces again, set `ASID_
 
 **Memory of `vmalloc`, and `process_vm_writev`** (PR 19 of the kernel fork, 2026-12-28). Memory of the flat `vmalloc`
 has no refcount: it must not be mapped to user space or go to `free_pages()`. The rings of `tcpdump` did both when
-no large block was free (128 MiB, full of cached files: 5 to 7 of 40 rings not mapped, 10 to 20 MiB lost). And
+no large block was free (128 MiB, full of cached files: 5 to 7 of 40 rings not mapped, 10 to 20 MiB lost). Large blocks can
+still be missing, as the kernel has no compaction: `__GFP_RETRY_MAYFAIL` for the rings brought no more of them. And
 `process_vm_writev` marks its pages as changed after the copy, too: with 4 CPUs, one that ran a page before its
 copy kept the old code. Known and left: `wasm_sync_icache()` drops the code before it marks the page as clean, so
 a CPU that decodes it in between, by another mapping, can keep old code.
