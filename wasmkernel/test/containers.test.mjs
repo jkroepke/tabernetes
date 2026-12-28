@@ -132,8 +132,9 @@ async function ps(pod, i, { shared = false } = {}) {
   for (;;) {
     const { out } = await exec(pod, i, "ps", "-o", "pid,args");
     const all = out.trim().split("\n").slice(1).map((l) => l.trim().replace(/\s+/g, " ")).filter((l) => !l.endsWith(" ps -o pid,args"));
-    // a container is init until its exec. In a shared PID namespace, PID 1 stays that
-    if (!all.some((l) => /; exec | \{sh\} | \/init$/.test(l) && !(shared && l === "1 /init"))) return all;
+    // a container is init until its exec, and in the middle of an exec a process has no arguments:
+    // ps shows [sh]. In a shared PID namespace, PID 1 stays init, and kernel threads look like that too
+    if (!all.some((l) => (/; exec | \{sh\} | \/init$/.test(l) && !(shared && l === "1 /init")) || (!shared && / \[[^\]]+\]$/.test(l)))) return all;
   }
 }
 

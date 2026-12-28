@@ -383,7 +383,8 @@ test("volume: on the kernel, over three pods", { skip, timeout: 300000 }, async 
   const afterFirst = copy(h);
   const second = await pod(copy(h), LIST);
   assert.equal(sums(second.out), sums(first.out));
-  assert.ok(second.stats.reads > 100 && second.stats.reads < 4000, `whole runs are read: ${JSON.stringify(second.stats)}`);
+  // about 1300 to 3100, and up to 4700 with four CPUs on a busy computer; page by page it would be 30000
+  assert.ok(second.stats.reads > 100 && second.stats.reads < 8000, `whole runs are read: ${JSON.stringify(second.stats)}`);
 
   const third = await pod(h, [
     "dd if=/dev/urandom of=big bs=4096 seek=1000 count=3 conv=notrunc 2>/dev/null",
