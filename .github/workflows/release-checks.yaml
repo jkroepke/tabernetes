@@ -7,8 +7,6 @@ name: Release checks
 #
 # They test the bundle that CI built for this commit, so CI has to run first.
 on:
-  push:
-    branches: [feat/project-thread-ow8nzh]
   workflow_dispatch:
     inputs:
       conformance:
@@ -31,7 +29,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          for run in $(gh run list --workflow ci.yaml --commit "534912541bbd770153695c797eac515457c6ecaa" --json databaseId --jq '.[].databaseId'); do
+          for run in $(gh run list --workflow ci.yaml --commit "${GITHUB_SHA}" --json databaseId --jq '.[].databaseId'); do
             rm -rf new
             if gh run download "${run}" --name tabernetes --dir new/bundle && gh run download "${run}" --name npm --dir new/npm; then break; fi
           done
@@ -192,7 +190,7 @@ jobs:
 
   conformance:
     name: conformance, ${{ matrix.part }}
-    if: true
+    if: inputs.conformance
     needs:
       - bundle
       - node-image
