@@ -2354,14 +2354,21 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
     }
     // why the instruction at the pc is the next one
     let mut why = if step { R_TABLE } else { R_FAR };
+    // Behind a bail, registers may have values of a later instruction (`Window` in jit.rs). Nobody may see
+    // them, so it goes on, whatever comes, until so much of the budget is left.
+    let mut until = start;
     let mut pc;
     let ev = loop {
         pc = (*r).pc;
-        if left <= 0 {
-            break if step { EV_STEP } else { EV_BUDGET };
-        }
-        if INFO.pending != 0 {
-            break EV_PENDING;
+        let stop = left <= 0 || INFO.pending != 0;
+        if stop && left <= until {
+            break if left > 0 {
+                EV_PENDING
+            } else if step {
+                EV_STEP
+            } else {
+                EV_BUDGET
+            };
         }
         let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
         if (*e).tag != pc & !0xffc {
@@ -2395,7 +2402,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
             }
             why = R_TABLE;
         }
-        if why != R_TABLE {
+        if why != R_TABLE && !stop {
             if (*r).fpcr != jit::FPCR {
                 jit::FPCR = (*r).fpcr;
                 jit::flush_to_zero((*r).fpcr);
@@ -2406,6 +2413,9 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
             if why == R_BAIL {
                 jit::BAIL = 0;
                 jit::STAT[1] += 1;
+                // (an older repetition may still be under way)
+                until = until.min(left - jit::REPEAT as i32);
+                jit::REPEAT = 0;
             }
             if PHASE <= 0 {
                 // the page of the last instruction gets the heat of all since the last look

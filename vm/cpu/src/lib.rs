@@ -208,6 +208,7 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
         9 => jit::VECTORS = value != 0,
         10 => jit::PRICE[1] = value,
         11 => jit::KEEP = value != 0,
+        12 => jit::WINDOWS = value != 0,
         13 => jit::TAIL &= value != 0,
         20 => jit::COUNT = value != 0,
         _ => {}

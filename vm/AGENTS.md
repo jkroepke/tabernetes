@@ -192,21 +192,27 @@ Steps:
   system call -> vdso: `clock_gettime(CLOCK_MONOTONIC)` 222 -> 198 ns, `gettimeofday`
   233 -> 190 ns, `CLOCK_MONOTONIC_COARSE` 96 -> 64 ns; `getppid` is 104 ns. Reading the
   clock is the cost on both ways: `MRS CNTVCT_EL0` and `ktime_get()` are a call of
-  `performance.now()` in the host, ~120 ns in Node.js. A cheaper precise clock would have to
-  come from the CPU or the host. Pod starts did not change (M1, 3 alternating runs, first /
+  `performance.now()` in the host, ~120 ns in Node.js. Since 2026-12-28 the host keeps the object `performance` in a constant:
+  in headless Chromium, to get it from the global object took half of the time of a read (170 -> 82 ns, in Node.js 68 -> 53).
+  A cheaper precise clock would have to come from the CPU or the host. Pod starts did not change (M1, 3 alternating runs, first /
   later pod: nginx 180 / 124 -> 181 / 123 ms, busybox tools 201 / 130 -> 199 / 134 ms).
   `test/user/ktest.c` checks every clock against its system call (the vdso before and after
   it), `clock_getres`, `gettimeofday`, three threads and a child.
 - **ethtool for `eth0`** (`wasm_net`: driver name, link, six counters): mongod warned at
   every start that it cannot get the driver information of the interface.
 
-`vmlinux.wasm` is 4.70 MB (1.69 MB gzip; 5.24 and 1.90 MB with 9p, netfs, erofs, overlayfs
+`vmlinux.wasm` is 4.19 MB (1.53 MB gzip; before the end of 2026-12-28 4.72 and 1.70 MB, 5.24 and 1.90 MB with 9p, netfs, erofs, overlayfs
 and the block layer). Most of the code is networking (`net/ipv4`, `net/core` and `net/ipv6`
 1.3 MB), `fs`, `mm`, `lib` and `kernel` are 0.2-0.4 MB each, `arch/wasm` 17 KiB, the names
 of the functions 0.4 MB. `WebAssembly.compile` of it takes ~20 ms (Node.js 24: the functions
 are compiled at their first call), so its size is a matter of the download only.
-`strip.mjs` drops the names from the copy in `dist/vm` (1.69 -> 1.56 MB gzip, the kernel of a
-node 2.86 -> 2.65); `vm/dist` keeps them, because a profile needs them.
+`strip.mjs` drops the names from the copy in `dist/vm` (1.53 -> 1.41 MB gzip; the kernel of a
+node with its CPUs has 2.51 MB then); `vm/dist` keeps them, because a profile needs them.
+
+`link.sh` of the kernel takes out the functions that nothing calls (`--remove-unused-module-elements`
+of Binaryen, since `wasm.16`): 2864 of 13314 in the kernel of a pod. The code of the others is the same as
+before, so it cost nothing on the M4 (Chrome 159, 16 alternating rounds: first nginx pod 322 ms, +4 +- 4 ms;
+CPU time up to 3 s after the prompt 5400 ms, -21 +- 20 ms).
 
 Tried and dropped:
 
@@ -698,7 +704,8 @@ not. To test how the kernel uses the numbers of address spaces again, set `ASID_
 
 **Memory of `vmalloc`, and `process_vm_writev`** (PR 19 of the kernel fork, 2026-12-28). Memory of the flat `vmalloc`
 has no refcount: it must not be mapped to user space or go to `free_pages()`. The rings of `tcpdump` did both when
-no large block was free (128 MiB, full of cached files: 5 to 7 of 40 rings not mapped, 10 to 20 MiB lost). And
+no large block was free (128 MiB, full of cached files: 5 to 7 of 40 rings not mapped, 10 to 20 MiB lost). Large blocks can
+still be missing, as the kernel has no compaction: `__GFP_RETRY_MAYFAIL` for the rings brought no more of them. And
 `process_vm_writev` marks its pages as changed after the copy, too: with 4 CPUs, one that ran a page before its
 copy kept the old code. Known and left: `wasm_sync_icache()` drops the code before it marks the page as clean, so
 a CPU that decodes it in between, by another mapping, can keep old code.

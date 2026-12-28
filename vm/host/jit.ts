@@ -16,7 +16,7 @@ const TABLE = new Uint8Array([
   7, 11, 1, 7, 0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65, 0x73, 1, 0,
   10, 5, 1, 3, 0, 0, 0x0b,
 ]);
-const SLOT_BASE = 4096;
+const SLOT_BASE = 4096, PROBE_SLOT = 4096;
 export const modulesTable = () => new WebAssembly.Instance(new WebAssembly.Module(TABLE)).exports.modules as WebAssembly.Table;
 
 /**
@@ -63,7 +63,8 @@ export function jitHost(memory: WebAssembly.Memory, onError: (error: unknown, co
         return made;
       }
       catch (e) {
-        onError(e, u8.slice(code, code + len));
+        // the last slot is for the modules that ask what the browser has (init() in cpu/src/jit.rs)
+        if (slot < SLOT_BASE + PROBE_SLOT) onError(e, u8.slice(code, code + len));
         return 0;
       }
     },

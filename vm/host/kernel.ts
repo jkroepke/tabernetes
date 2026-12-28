@@ -140,8 +140,10 @@ export async function boot(o: BootOptions) {
 
   // the clock of the kernel goes on where the snapshot stopped
   const clockOffset = o.snapshot ? o.snapshot.clock - performance.now() : 0;
+  // programs read it all the time, and to get `performance` from the global object takes as long as now() does
+  const timer = performance;
   const now = () => {
-    const t = performance.now();
+    const t = timer.now();
     if (t >= laterAt) runLater();
     return t + clockOffset;
   };

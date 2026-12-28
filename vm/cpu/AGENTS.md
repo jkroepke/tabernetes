@@ -155,7 +155,8 @@ same pull request.
   MSR of FPSR and every FP and AdvSIMD instruction without code in the JIT call the
   function of the interpreter through the table (`helper`). FP in a module is the
   arithmetic of Wasm with a check that the result is finite (else bail: NaNs, infinities
-  and flags are the work of the soft float), and only while FPCR rounds to nearest. Flush to zero
+  and flags are the work of the soft float), and only while FPCR rounds to nearest. Several of them
+  share a check, see "Floats: one check for many instructions". Flush to zero
   has code of its own, see "Halves, and flush to zero". FMADD and FMLA use
   relaxed SIMD `madd` if a probe at `a64_init()` shows that it is fused, else they bail.
 - **Floating point** (`src/fp.rs`): a soft float for half, single and double precision
@@ -186,7 +187,7 @@ Not there or different:
 - The JIT does not compile: SVC, MSR (but FPSR), MRS of NZCV, exclusive pairs, CASP and
   the signed and unsigned maximum and minimum of the LSE atomics. FP16 arithmetic of scalars,
   PMULL of bytes, CLZ and CLS of vectors, SUQADD and USQADD, FRECPE and FRSQRTE, shifts by a register with a
-  count per element, and the other rare FP and AdvSIMD instructions without code are a call
+  count per element (but for the ones of 32 bits), and the other rare FP and AdvSIMD instructions without code are a call
   of the interpreter's function (15-150 ns), which is fine for one of them in a function but not for a loop of them. A block ends before an instruction that is not compiled and the interpreter
   runs it and what follows up to the next entry of a block, so one of them in a loop
   costs far more than itself: the busybox gzip of Alpine spent a tenth of its time around
@@ -221,14 +222,16 @@ Not there or different:
   there: the scalar half precision FCVTZ with a fixed point, flags of FCMLA by element
   on half precision with Q=0, FJCVTZS of a denormal with FZ.
 - `test/fuzz.mjs`: random programs of random instructions, with jumps, calls, loops, faults and
-  pieces of the code of busybox in them. Each one runs in eight ways: one instruction at a
-  time, the handlers alone, `hot` without sequences, `hot`, only modules, both with a low
+  pieces of the code of busybox in them. Each one runs in nine ways: one instruction at a
+  time, the handlers alone, `hot` without sequences, `hot`, only modules, modules without windows, both with a low
   limit, and two of these with budgets of 1 to 200 instructions. All must end with the same
-  registers, flags and memory and have the same faults at the same places. After a change of
+  registers, flags and memory and have the same faults at the same places, with the same registers there.
+  `--floats 90 --steps 3000` computes with floats most of the time, `--flush 1` with flush to zero. After a change of
   `hot.rs`, `interp.rs` or `jit.rs`: `node test/fuzz.mjs --seed 1 --count 20`. `node --test` runs
   three programs.
 - `test/ops.mjs [--n 3] [--only regex] [--browser] [build ...]`: ns per instruction for each group of vector and
-  float instructions (`test/ops.S`), one column per build. For a new group, add a line there first.
+  float instructions (`test/ops.S`), one column per build. For a new group, add a line there first. With `--loops`: ns
+  per call of inner loops as programs have them (`test/loops.c`). An instruction can be fast in a row of itself and slow there.
 - Real hardware (Linux on an M1, 2 x 174000 cases, seeds 11 and 2024): 98.3 % the same. The
   rest is what this CPU does not have on purpose or what no compiler emits: extensions that
   HWCAP does not report (pointer authentication hints, LDAPUR/STLUR, LDLAR/STLLR, FMLAL,
@@ -533,8 +536,8 @@ On an M4, a NumPy program went from 13.0 to 2.8 s, Pillow from 9.0 to 6.3 s and 
   ways there: `settle_finite` leaves the module (a bail), `settle` calls the interpreter's function in
   place. V8 keeps no value in a register over a call, even one that never happens: with calls everywhere, the
   matrix product took 20-30 % longer. With bails everywhere, comparisons over an array with NaNs took 3.0
-  instead of 1.8 ms and `nanmax` 2.9 instead of 2.3 ms (Node.js, 3 runs in turns). So arithmetic bails, and comparisons, minimum and maximum, rounding and
-  conversions call: NaNs are normal data there.
+  instead of 1.8 ms and `nanmax` 2.9 instead of 2.3 ms (Node.js, 3 runs in turns). So arithmetic bails, and minimum and maximum, rounding and
+  conversions call: NaNs are normal data there. Comparisons do neither since 2026-12-28: only the flag IOC depends on a NaN.
 - LD3 and ST3 need two shuffles per register, the others are pairs of `interleaved`.
 - No address of a table is in the code, so a module has the same bytes on every CPU.
 - Checks: `test/difftest.mjs --jit force` against QEMU, 48 classes of FP and AdvSIMD, 1500 cases each with two seeds: no
@@ -764,8 +767,9 @@ TurboFan's register allocation ([BENCH.md](BENCH.md#registers-stay-in-locals-202
 something in locals. A jump back, a call and its return, and an entry from another module find everything in memory.
 **The rules for new code in the JIT:**
 
-- `make` compiles each instruction twice. The first time, alone, tells `flow` what it reads, always writes, writes only
-  to memory (a function of the interpreter does that), and if it may bail or leave. So these must not depend on what is around the instruction.
+- `make` compiles each instruction twice. The first time tells `flow` what it reads, always writes, writes only
+  to memory (a function of the interpreter does that), and if it may bail or leave. So these must not depend on what is
+  around the instruction, but for what both times know of the values in the registers (`low`, `finite`, `normal`).
 - Read registers with `getx` and `vget`, write them with `setx` and `vset`. Call `observed` before a function that reads or
   writes registers in memory (`helper` does it).
 - If the second time does something that the first one did not say, `wrong` is set, and the page is compiled again in the
@@ -781,8 +785,13 @@ changed the CPU time by about 1 %, and matrixprod lost up to 4.7 %.
 
 Tried and dropped: when jumps to a block bring different kinds of flags, NZCV as the common kind. In `__addtf3` that saves a
 call of `flags_helper` (3.7 % of the time), but computing the bits before each such jump takes more (micro benchmark in
-Node.js, 512 -> 530 ms). The multiplication of 64 by 64 bits to 128 (`i64.mul_wide_u`) would help UMULH, but no browser has it yet
-(Chrome 159 and Node.js 26 refuse it).
+Node.js, 512 -> 530 ms).
+
+UMULH and SMULH are one `i64.mul_wide_u` or `i64.mul_wide_s` where the browser has them (`WIDE`, a probe in `init()`): Firefox since 155.
+Chrome 162, Safari 27 and Node.js 26 have not, and there the four products of 32 bits stay. In the shell of SpiderMonkey 162 (x86, cloud,
+medians of 5 to 7 rounds, 2026-12-28): 1000 times X25519 404 -> 336 ms, a loop that multiplies numbers of 128 bits 235 -> 151 ms,
+a chain of UMULH 148 -> 62 ms. As no CI runs this code in Node.js, run "the high half of a product" of `test/run.test.mjs` in that
+shell after a change there (`js -m`, bundled with esbuild).
 
 ## Halves, and flush to zero (2026-12-28)
 
@@ -831,6 +840,52 @@ HDR, later in the same benchmark, did not end either: it sets FPCR.FZ, as each p
 - `test/flush.c` checks 76 instructions next to that limit against QEMU, random numbers do not find it.
 
 HDR went from 25 to 630 million instructions per second, and with two CPUs all 32 tests of Geekbench end.
+
+## Floats: one check for many instructions (2026-12-28)
+
+Profiles of Geekbench 6 had three kinds of slow code: loops with floats (2.1 to 2.9 ns per instruction, the average was 1.2),
+neural networks with integers (5.8 ns), and scalars. The loops of `test/loops.c` are made like these. On an M4 they run 1.4 times as
+fast now (geometric mean), the integers up to 10 times, and Geekbench needs 14 % less time in the cloud. First pods did not change
+([BENCH.md](BENCH.md#floats-one-check-for-many-instructions-2026-12-28)).
+
+- **Windows** (`struct Window` in `src/jit.rs`). An infinity or a NaN stays one in what is computed from it. So from the first float
+  instruction of a block to the last one before a store, a call or a system register, only results that no later one uses are
+  added up, and one check at the end looks at the sum. If it fails, the interpreter runs the whole window again. Until then nothing may be
+  written to memory, no register and no flag. Without any checks these loops would be 1.2 to 1.6 times as fast as with one
+  check for each instruction, and windows get most of that.
+- **Nobody may see the registers while the interpreter repeats a window.** Some have a later value by then, if they were only in
+  locals and the window writes them before it reads them. At a load that faults they are right. For everything else
+  `run` in `src/interp.rs` does not stop before the end of the window (`REPEAT`), not at the end of the budget and not for
+  an interrupt. (Not longer than that, and not after other bails: a stop between LDXR and STXR makes the store fail, and
+  the test of exclusives counts these.) With several CPUs, a window ends before a load whose address it loaded: another CPU could
+  change that pointer before the repetition, and the load that faults would be an earlier one. A signal frame would be written over live data with a wrong SP, so a window never contains a write to SP.
+  (The review found this: a handler of SIGSEGV saw a register from later in the block.) To store all these registers at the start of the window is
+  right, too, but costs a quarter of the time of a loop with many of them.
+- **What the code knows of a register**: how many of its low bytes are used (`low`), and if its lanes are finite numbers (`finite`).
+  So scalars are computed as vectors without a move to a lane and back, and FCMP, FMAX and others need no check for a NaN. Both passes of
+  `make` have to know the same, so the first one goes through a block in order, too.
+- **FCMP** leaves its operands to the condition that follows, and `b.gt` is one comparison of floats.
+- **Comparisons of vectors** (FCMGT, FACGE, ...) have no call for NaNs anymore: the result of Wasm is right, and only IOC has to be set.
+- **Flush to zero** has windows, too. The result of arithmetic is never too small for a normal number, so it is not flushed again
+  as an operand (`normal`). And a sum that is about as small as the smallest normal number is exact, so only products and quotients need the
+  check for a result that was rounded to it (`exact`). HDR of Geekbench runs with it.
+- **SQRDMULH, SQDMULH, SSHL, USHL, SRSHL, URSHL** of 32-bit lanes without a call. Wasm shifts all lanes by the same count. With a count per lane they are
+  multiplications by powers of two, which come from the exponent of a float; a count outside of -31 to 30 is a call.
+- `a64_jit_config(12, 0)` gives each float a check of its own again.
+
+What to know:
+
+- The sum of two finite results can be infinite: two of them above 1.7e38 in the same lane of a window cost a bail, about
+  250 ns, in each turn of a loop. No program that does this was seen.
+- A mask or a constant for each scalar was slower on x86 than the moves that it saved: V8 loads each constant again.
+- One loop of Geekbench's Background Blur (32 SDOT by element, no floats) is 1.2 times slower in the cloud (x86) in each new build, 4 of
+  1234 s in all. Its Wasm is the same, and a program with only this loop is as fast as before. So it is probably the register allocation of
+  V8 for the rest of that page.
+- An earlier build of this change unpacked zstd 4.5 % slower than before on the M4, in 11 of 11 rounds, and the final one does not (+1 %). The
+  cause was not found. Most modules of zstd are the same in both, so it may be in the code of the CPU itself (`run`, `hot`, a tenth of the
+  time of zstd). Measure zstd after a change there. How the low 8 bytes of a vector are stored (as an integer, a double, or a lane) makes no difference.
+- Not done: clean upper lanes at the entry of a loop. A sum of scalars over a loop has a move to a lane in each turn, because the block does
+  not know what the turn before left there.
 
 ## The price of a module (2026-12-27)
 

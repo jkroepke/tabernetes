@@ -792,27 +792,31 @@ static long available(void)
 
 static void packet_rings(void)
 {
-  int version = TPACKET_V2, rings = 0, unmapped = 0;
+  int version = TPACKET_V2, rings = 0, small = 0, unmapped = 0;
   long before = available(), lost;
 
-  for (int i = 0; i < 40; i++) {
-    unsigned block = i & 1 ? 1 << 20 : 256 << 10, size = 16 << 20;
+  // Blocks of 1 MiB and 256 KiB: how many of these rings find memory is luck, as the kernel does not move
+  // pages to make room. Blocks of 16 KiB: these have to work, the kernel drops cached files until they do
+  static const unsigned blocks[] = { 1 << 20, 256 << 10, 16 << 10 };
+
+  for (int i = 0; i < 60; i++) {
+    unsigned block = blocks[i % 3], size = 16 << 20;
     struct tpacket_req req = { .tp_block_size = block, .tp_block_nr = size / block, .tp_frame_size = 2048, .tp_frame_nr = size / 2048 };
     int s = socket(AF_PACKET, SOCK_RAW, __builtin_bswap16(ETH_P_ALL));
 
     setsockopt(s, SOL_PACKET, PACKET_VERSION, &version, sizeof(version));
-    // no memory for a ring is no error here
     if (!setsockopt(s, SOL_PACKET, PACKET_RX_RING, &req, sizeof(req))) {
       void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, s, 0);
 
       rings++;
+      small += i % 3 == 2;
       if (p == MAP_FAILED) unmapped++;
       else munmap(p, size);
     }
     close(s);
   }
   lost = before - available();
-  CHECK("packet rings", rings > 0, "none of 40");
+  CHECK("packet rings with small blocks", small == 20, "%d of 20", small);
   CHECK("packet rings can be mapped", !unmapped, "%d of %d not", unmapped, rings);
   CHECK("packet rings give their memory back", lost < 1024, "%ld KiB lost", lost);
 }

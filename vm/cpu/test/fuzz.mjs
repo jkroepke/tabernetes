@@ -7,7 +7,10 @@
 // or the loop evaluates without the flags, jumps into the middle of something, faults, the way from the
 // interpreter to a module and back.
 //
-//   fuzz.mjs [--seed 1] [--count 1] [--steps 40000]
+//   fuzz.mjs [--seed 1] [--count 1] [--steps 40000] [--floats 2] [--flush 1]
+//
+// --floats: how many percent of the steps compute with floats. --flush: with flush to zero, and with numbers
+// next to the smallest normal one.
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -37,7 +40,7 @@ const VECTORS = /^(v3|s3|v2|s2|across|pairwise|vshift|sshift|vcvt|scvt|vindexed|
 const INTEGER = /^(addsub|logic|movw|bitfield|extr|adr|adc|ccmp|csel|dp|mul|ldst|ldapr|ldapur|v_ldst|hint|msr_nzcv|ld_literal)/;
 
 // The words of a program: three rounds through `count` steps of one to four instructions each.
-export function program(seed, count = 40000) {
+export function program(seed, count = 40000, share = 2, flush = 0) {
   const next = rng(Math.imul(seed, 7919) + 13), rnd = (n) => next() % n, pick = (list) => list[rnd(list.length)];
   const all = generate(120, seed).filter((c) => !NOT.test(c.cls) && !((c.flags >>> 20) & 31));      // FPCR stays 0
   const integer = generate(480, seed + 1).filter((c) => INTEGER.test(c.cls)), vectors = all.filter((c) => VECTORS.test(c.cls));
@@ -160,6 +163,36 @@ export function program(seed, count = 40000) {
     });
   };
 
+  // What a program computes with floats: most of its numbers are finite, some results are not, and there are loads,
+  // comparisons and now and then a store between them. The JIT looks at the results of many instructions at once.
+  const floats = () => {
+    const few = Array.from({ length: 2 + rnd(6) }, vec), v = () => pick(few), d = rnd(3) ? 0 : 2 ** 22, scalar = rnd(2), base = reg(), gone = other(base);
+    const size = () => (rnd(12) ? d : 2 ** 22 - d), whole = (t) => (t || rnd(4) ? 2 ** 30 : 0) + t, three = (op) => op + rm(v()) + rn(v()) + v(), two = (op) => op + rn(v()) + v();
+    const number = () => pick([
+      () => 0x0f00f400 + (d ? 0x60000000 : 0x40000000) + rnd(8) * 2 ** 16 + rnd(32) * 32 + v(), () => 0x1e201000 + size() + rnd(256) * 2 ** 13 + v(), // fmov
+      () => pick([0x1e220000, 0x9e220000, 0x1e230000]) + size() + rn(any()) + v(), () => two(0x4e21d800), // scvtf, ucvtf
+    ])();
+    const one = () => pick([
+      ...Array(scalar ? 1 : 6).fill(() => { const t = size(); return three(pick([0x0e20d400, 0x0ea0d400, 0x2e20dc00, 0x0e20cc00, 0x0ea0cc00, 0x2e20d400, 0x2ea0d400, 0x2e20fc00, 0x0e20f400, 0x0ea0f400]) + whole(t)); }),
+      () => { const t = size(); return three(pick([0x0f801000, 0x0f805000, 0x0f809000]) + pick([0x40000000, 0x50000000]) + t + rnd(2) * 2 ** 11 + (t ? 0 : rnd(2) * 2 ** 21)); },
+      ...Array(scalar ? 6 : 1).fill(() => three(0x1e200800 + size() + pick([0, 0, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8]) * 2 ** 12)),
+      ...Array(scalar ? 4 : 1).fill(() => three(0x1f000000 + size() + rnd(2) * 2 ** 21 + rnd(2) * 2 ** 15 + ra(v()))),
+      () => { const t = size(); return two(pick([0x2ea1f800, 0x0ea0f800, 0x2ea0f800]) + whole(t)); },
+      ...Array(scalar ? 1 : 2).fill(() => { const t = size(); return three(pick([0x0e20e400, 0x2e20e400, 0x2ea0e400, 0x2e20ec00, 0x2ea0ec00, 0x0e20c400, 0x0ea0c400, 0x2e20f400, 0x2ea0c400]) + whole(t)); }), // fcmeq ... facgt, fmaxnm
+      () => { const t = size(); return two(pick([0x0ea0c800, 0x2ea0c800, 0x0ea0d800, 0x2ea0d800, 0x0ea0e800, 0x0e219800, 0x0e218800, 0x2e218800, 0x0ea18800, 0x0ea19800, 0x0ea1b800, 0x0e21d800]) + whole(t)); }, // ... with 0, frint
+      () => pick([() => three(0x1e206800 + size() + rnd(2) * 2 ** 12), () => two(pick([0x1e244000, 0x1e254000, 0x1e264000]) + size()), () => two(pick([0x6e30f800, 0x6eb0f800, 0x6e30c800])), () => three(pick([0x4e201c00, 0x6e201c00, 0x6e601c00]))])(),
+      () => two(pick([0x1e204000, 0x1e20c000, 0x1e214000, 0x1e21c000]) + size()), () => two(pick([0x1e22c000, 0x1e624000, 0x7e30d800, 0x7e70d800, 0x0e617800, 0x0e616800])),
+      () => pick([0x1e202000, 0x1e202008]) + size() + rm(v()) + rn(v()), () => three(0x1e200c00 + size() + cond()), () => pick([0x1e380000, 0x9e380000]) + size() + rn(v()) + other(base),
+      () => three(pick([0x4e040400, 0x4ea01c00, 0x4ea08400]) - rm(0)), () => [0x91000400, 0xf1000400][rnd(2)] + rn(reg()) + other(base), number,
+      ...Array(3).fill(() => pick([0x3cc10400, 0x3dc00000, 0xbd400000, 0xfd400000, 0xad400000 + ra(v()), 0x6d400000 + ra(v()), 0x3cdf0c00]) + rn(base) + v()),
+      ...(rnd(4) ? [] : [() => pick([0x3dc00000 + v(), 0xfd400000 + v(), 0xad400000 + ra(v()) + v(), 0xf9400000 + other(base)]) + rn(gone)]), // a fault
+      ...(rnd(4) ? [] : [() => pick([0x3d800000, 0xbd000000, 0xfd000000, 0x3c810400]) + rn(base) + v()]),
+    ])();
+    // and which exceptions there were: mrs, and, str, msr
+    const x = other(base), flags = [0xd53b4420 + x, 0x12000800 + rn(x) + x, 0xb9000000 + imm12(256) + rn(base) + x, 0xd51b4420 + 31];
+    return [point(base, !rnd(8)), movz(gone, rnd(400)), ...Array.from({ length: 1 + rnd(4) }, number), ...Array.from({ length: 3 + rnd(20) }, one), ...(rnd(3) ? flags : [])];
+  };
+
   // no field that may name a register names one of these (that changes an immediate now and then)
   const free = (r) => (r >= TURNS && r <= BASE ? r - 8 : r);
   const fields = (w) => {
@@ -206,8 +239,8 @@ export function program(seed, count = 40000) {
   };
 
   // a loop of a few turns, now and then with a way out in the middle
-  const loop = () => {
-    const part = () => pick([plain, plain, special, chain, comparison, () => random(pick(all))])();
+  const loop = (inside) => {
+    const part = inside ?? (() => pick([plain, plain, special, chain, comparison, ...(share ? [floats] : []), () => random(pick(all))])());
     const body = [...part(), ...(rnd(3) ? [] : jump().filter((w) => w.unit === 32 && w.op < 2 ** 32 && (w.op & 0x1f000000) !== 0x10000000)), ...part(), ...(rnd(2) ? part() : [])];
     const back = ((-(body.length + 1) & 0x7ffff) << 5) >>> 0;
     return [movz(TURNS, 1 + rnd(9)), ...body, ...(rnd(2) ? [0xd1000400 + rn(TURNS) + TURNS, 0xb5000000 + back + TURNS] : [0xf1000400 + rn(TURNS) + TURNS, 0x54000001 + back])];
@@ -215,6 +248,7 @@ export function program(seed, count = 40000) {
 
   const steps = [];
   while (steps.length < count) {
+    if (rnd(100) < share) { steps.push(rnd(4) ? floats() : loop(floats)); continue; }
     const what = rnd(100);
     const step = what < 3 ? loop() : what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 57 ? special() : what < 60 ? crypto() : what < 65 ? chain() : what < 85 ? random(pick(what < 77 ? integer : all)) : real();
     if (step.length) steps.push(step);
@@ -226,7 +260,16 @@ export function program(seed, count = 40000) {
   // subs x27, x27, 1; b.ne start; svc 0
   const words = Uint32Array.from([...steps.flat(), 0xf1000400 + rn(ROUNDS) + ROUNDS, 0x54000001 + ((-(n + 1) & 0x7ffff) << 5), 0xd4000001]);
   const regs = Array.from({ length: 31 }, () => BigInt.asUintN(64, (BigInt(next()) << BigInt(rnd(33))) - BigInt(rnd(3))));
-  return { words, regs, data: Uint8Array.from({ length: DATA_SIZE }, () => next() & 255), rnd };
+  const data = Uint8Array.from({ length: DATA_SIZE }, () => next() & 255);
+  if (flush) {
+    const view = new DataView(data.buffer), edge = (bits, least) => (rnd(2) ? -1 : 1) * pick([least, 1 - 2 ** -bits, 1 + rnd(8) / 8, least * (1 - 2 ** (1 - bits)), least * rnd(8) / 4, 0]);
+    for (let at = 0; at < DATA_SIZE; at += 16) {
+      const kind = rnd(5);
+      if (kind < 2) for (const i of [0, 4, 8, 12]) view.setFloat32(at + i, edge(24, 2 ** -126), true);
+      else if (kind < 4) for (const i of [0, 8]) view.setFloat64(at + i, edge(53, 2 ** -1022), true);
+    }
+  }
+  return { words, regs, data, fpcr: flush ? 2 ** 24 : 0, rnd };
 }
 
 const WAYS = {
@@ -237,6 +280,7 @@ const WAYS = {
   "the loop, small budgets": { small: true, opts: { jit: false } },
   "modules": { opts: { forceJit: true } },
   "modules, small budgets": { small: true, opts: { forceJit: true } },
+  "modules, each float with its own check": { config: [[12, 0]], opts: { forceJit: true } },
   "modules without tail calls": { config: [[13, 0]], opts: { forceJit: true } },
   "both": { opts: { threshold: 3000 } },
 };
@@ -250,6 +294,7 @@ async function run(wasm, p, { step = 0, small = false, config = [], opts }, patc
   p.regs.forEach((v, i) => k.setReg(t, i, v));
   k.setReg(t, 31, DATA + DATA_SIZE / 2); k.setReg(t, BASE, DATA + DATA_SIZE / 2 - 4096); k.setReg(t, ROUNDS, 3); k.setPc(t, CODE);
   for (let i = 0; i < 64; i++) cpu.dv.setBigUint64(t.regs + REGS.v + i * 8, BigInt.asUintN(64, BigInt(i * 0x1234567) * 0x9e3779b97f4a7c15n), true);
+  cpu.dv.setUint32(t.regs + REGS.fpcr, p.fpcr, true);
   cpu.x.a64_set_space(t.space.pgd, t.space.asid);
   const before = cpu.icount, where = createHash("sha256");
   let undefined_ = 0, faults = 0, ev;
@@ -259,7 +304,8 @@ async function run(wasm, p, { step = 0, small = false, config = [], opts }, patc
       const access = u32(cpu.info + 4), va = cpu.dv.getBigUint64(cpu.info + 8, true);
       if (ev === EV.FAULT && t.space.fault(Number(va), access)) continue;
       if (access === 2) break;
-      faults++; where.update(`${ev} ${k.pc(t)} ${va} ${access};`); k.setPc(t, k.pc(t) + 4); continue;
+      // the handler of a signal sees all registers
+      faults++; where.update(`${ev} ${k.pc(t)} ${va} ${access};`); where.update(cpu.u8.subarray(t.regs, t.regs + REGS.pstate)); where.update(cpu.u8.subarray(t.regs + REGS.v, t.regs + REGS.v + 512)); k.setPc(t, k.pc(t) + 4); continue;
     }
     if (ev === EV.UNDEF && patch) {                                                                    // a nop instead
       const pc = k.pc(t), pa = t.space.phys(pc, false), page = pa - (pa % 4096);
@@ -278,8 +324,8 @@ async function run(wasm, p, { step = 0, small = false, config = [], opts }, patc
 }
 
 // Runs the program of a seed in every way. differences: what is not as with one instruction at a time.
-export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps } = {}) {
-  const p = program(seed, steps), ways = Object.entries(WAYS), differences = [];
+export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps, floats, flush } = {}) {
+  const p = program(seed, steps, floats, flush), ways = Object.entries(WAYS), differences = [];
   // random words may be undefined instructions: take them out (a load from the code sees that, so once is not enough)
   let undefined_ = 0;
   for (let n = 1; n; undefined_ += n) n = (await run(wasm, p, WAYS["the loop"], true)).undefined_;
@@ -299,7 +345,7 @@ if (process.argv[1] === import.meta.filename) {
   const first = arg("seed", 1);
   let bad = 0;
   for (let seed = first; seed < first + arg("count", 1); seed++) {
-    const r = await fuzz(seed, { steps: arg("steps", undefined) });
+    const r = await fuzz(seed, { steps: arg("steps", undefined), floats: arg("floats", undefined), flush: arg("flush", undefined) });
     console.log(`seed ${seed}: ${r.words} instructions, ${r.undefined_} undefined ones taken out, ${r.instructions} executed, ${r.faults} faults, ${r.modules} modules, ${r.ended === EV.SYSCALL ? "" : `ended early with ${r.ended}, `}${r.differences.length} differences`);
     for (const d of r.differences) console.log("  " + d);
     bad += r.differences.length;
