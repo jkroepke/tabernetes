@@ -565,13 +565,22 @@ extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, at: i32) -> i32 {
             let leaf = (&raw const (*LEAVES).at[at as usize]) as *const u32;
             let (h, n) = (*leaf, *leaf & 31);
             let host = (pc as u32).wrapping_add((*e).addend);
-            if n != 0 && (host & 0xfff) + n * 4 <= 4096 && (0..n as usize).all(|k| *(host as *const u32).add(k) == *leaf.add(1 + k)) {
-                // a change of that page makes the cells invalid
-                let s = pages::get(host & !0xfff);
-                (*pages::meta(s)).flags |= pages::PAGE_INL;
-                *(cell as *mut u64) = mmu::cell_for(pc) ^ ((h as u64) << 1 | 1);
-                *((cell + 12) as *mut u32) = 0;
-                return 1;
+            if n != 0 && (host & 0xfff) + n * 4 <= 4096 {
+                let same = || (0..n as usize).all(|k| (host as *const u32).add(k).read_volatile() == *leaf.add(1 + k));
+                if same() {
+                    // a change of that page makes the cells invalid
+                    let s = pages::get(host & !0xfff);
+                    (*pages::meta(s)).flags |= pages::PAGE_INL;
+                    // A CPU that changes the code writes it first and looks then who has it (`pages::ran_on`): what
+                    // is the same after the fence is what the memory has, or its change is one of this CPU too.
+                    #[cfg(feature = "smp")]
+                    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                    if !cfg!(feature = "smp") || same() {
+                        *(cell as *mut u64) = mmu::cell_for(pc) ^ ((h as u64) << 1 | 1);
+                        *((cell + 12) as *mut u32) = 0;
+                        return 1;
+                    }
+                }
             }
         }
         *((cell + 12) as *mut u32) += 1;
@@ -740,8 +749,12 @@ pub unsafe fn look(slot: usize, va: u64, src: &mut Source) -> bool {
             continue;
         }
         let host = (to as u32).wrapping_add((*e).addend);
-        let words = host as *const u32;
-        let Some(len) = leaf(words, (4096 - (host as usize & 0xfff)) / 4, reg) else {
+        // a copy: another CPU may write them now
+        let mut words = [0; LEAF as usize];
+        let room = words.len().min((4096 - (host as usize & 0xfff)) / 4);
+        core::ptr::copy_nonoverlapping(host as *const u32, words.as_mut_ptr(), room);
+        let words = words.as_ptr();
+        let Some(len) = leaf(words, room, reg) else {
             continue;
         };
         if let Some(at) = leaf_place(words, len, None) {
