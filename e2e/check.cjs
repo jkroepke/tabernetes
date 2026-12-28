@@ -1063,6 +1063,20 @@ spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 16Mi}}}
   await phase("reader", "Running", 120000);
   await until("kubectl logs reader", (r) => r.out.trim() === "kept", 20000);
   await ok("kubectl delete pod reader --grace-period=1", 60000);
+  // the storage takes no more: the pod says so (CDP, so only in Chromium)
+  if (!process.env.FIREFOX && !process.env.WEBDRIVER) {
+    const cdp = await tab.context.newCDPSession(tab.page), origin = new URL(tab.page.url()).origin;
+    const { usage } = await cdp.send("Storage.getUsageAndQuota", { origin });
+    await cdp.send("Storage.overrideQuotaForOrigin", { origin, quotaSize: usage + 4e6 });
+    try {
+      await apply(pod("full", "head -c 30000000 /dev/urandom > /data/big; sleep 3600"));
+      await phase("full", "Running", 120000);
+      await until("kubectl get events --field-selector involvedObject.name=full", (r) => /VolumeSaveFailed/.test(r.out), 60000);
+    } finally {
+      await cdp.send("Storage.overrideQuotaForOrigin", { origin });
+    }
+    await ok("kubectl delete pod full --grace-period=1", 60000);
+  }
   await sh("kubectl delete pvc data --wait=false");
 });
 

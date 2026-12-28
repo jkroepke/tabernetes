@@ -18,9 +18,9 @@ const skip = ["INIT", "IMAGES"].filter((n) => !env[n]).map((n) => n + " is not s
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // a machine whose container has the volume h at /vol and runs the script
-async function start(h, script) {
+async function start(h, script, onVolumeError) {
   const read = (f) => fs.readFileSync(f);
-  const machine = new Machine({ modules: { kernel: read(path.join(dist, "vmlinux.wasm")), cpu: read(path.join(dist, "a64-cpu.wasm")), init: read(env.INIT) }, memory: 128 << 20 });
+  const machine = new Machine({ modules: { kernel: read(path.join(dist, "vmlinux.wasm")), cpu: read(path.join(dist, "a64-cpu.wasm")), init: read(env.INIT) }, memory: 128 << 20, onVolumeError });
   machine.configure({ hostname: "test", volumes: { vol: { store: { open: async () => h } } } });
   await machine.openVolumes();
   const image = loadImage(path.join(env.IMAGES, "busybox"), {});
@@ -57,11 +57,13 @@ test("machine: storage that was full for a while", { skip, timeout: 60000 }, asy
   t.mock.method(console, "warn", () => {});
   const h = handles();
   h.data.limit = 1 << 20;
-  const { machine, container, exited, output } = await start(h, "head -c 3000000 /dev/urandom > /vol/a; echo written; exec sleep 1000");
+  const told = [];
+  const { machine, container, exited, output } = await start(h, "head -c 3000000 /dev/urandom > /vol/a; echo written; exec sleep 1000", (volume, e) => told.push([volume, e.message]));
   await output(/written/);
-  await machine.sync();
-  assert.equal(console.warn.mock.callCount(), 1);
-  assert.match(console.warn.mock.calls[0].arguments[0], /takes no more data/);
+  await assert.rejects(machine.sync(), /takes no more data/);
+  await assert.rejects(machine.sync(), /takes no more data/);
+  assert.deepEqual([told.length, told[0][0]], [1, "vol"], "once a minute");
+  assert.match(told[0][1], /takes no more data/);
   assert.equal(openVolume(copy(h)).files.has("a"), false, "the disk keeps the last tree that it could take");
   h.data.limit = Infinity;
   container.kill(9);

@@ -277,7 +277,7 @@ AHEAD=1 node --test vm/test/containers.test.mjs vm/test/podnet.test.mjs vm/test/
 # The kernel of a node (join --here), with several CPUs and with one, and its CPU
 cd vm
 for n in 4 1; do
-  CPUS=$n node --test test/containers.test.mjs test/fs.test.mjs test/volume.test.mjs test/podnet.test.mjs test/k3.test.mjs
+  CPUS=$n node --test test/containers.test.mjs test/fs.test.mjs test/merge.test.mjs test/volume.test.mjs test/podnet.test.mjs test/k3.test.mjs
 done
 A64_WASM="$PWD/dist/node/vmlinux.wasm" node --test cpu/test/*.test.mjs
 '''

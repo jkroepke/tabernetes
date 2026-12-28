@@ -335,6 +335,9 @@ export class Loader {
     if (kept && layer.handle.getSize() === size) layer.marks.read(layer.have, { at: 0 });
     else {
       layer.marks.truncate(0);
+      // An index without its tar is left when the system crashed, or when the tab closed while the
+      // layer was removed. With a tar of the full size, it would look like the one of a whole layer.
+      await dir.removeEntry(name + ".tabfs").catch((e) => { if (e?.name !== "NotFoundError") throw e; });
       layer.handle.truncate(size);
       const f = await (await dir.getFileHandle(name + ".parts", { create: true })).createSyncAccessHandle();
       f.truncate(0);

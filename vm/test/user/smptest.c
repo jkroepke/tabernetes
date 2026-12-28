@@ -5,6 +5,8 @@
 //
 //   smptest [ms per check, default 200] [check ...]        aarch64-linux-gnu-gcc -O2 -static -pthread
 #define _GNU_SOURCE
+#include <errno.h>
+#include <linux/futex.h>
 #include <linux/membarrier.h>
 #include <pthread.h>
 #include <sched.h>
@@ -46,7 +48,7 @@ static void wrong(const char *what, unsigned long got, unsigned long want)
 /* Threads that run @f until @work returns */
 static void with_threads(void *(*f)(void *), int n, void (*work)(void))
 {
-  pthread_t t[THREADS];
+  pthread_t t[2 * THREADS];
 
   stop = 0;
   for (long i = 0; i < n; i++)
@@ -710,10 +712,57 @@ static void check_spaces(void)
       wrong("a process that saw the memory of another one", status, 0);
 }
 
+/* The CPUs of a thread change while it waits in a system call, which has to end as if nothing had happened */
+static atomic_int tids[2 * THREADS];
+static void *wait_often(void *arg)
+{
+  long me = (long)arg;
+  int word = 0;
+  unsigned x = me;
+
+  tids[me] = syscall(SYS_gettid);
+  while (!stop) {
+    struct timespec t = { 0, 20000 };
+
+    /* it may only move while it runs code of its own */
+    x = x * 1103515245 + 12345;
+    for (volatile int i = x >> 16 & 1023; i; i--);
+    long r = me & 1 ? syscall(SYS_sched_yield) : syscall(SYS_futex, &word, FUTEX_WAIT_PRIVATE, 0, &t, NULL, 0);
+
+    if (r && (r != -1 || (errno != ETIMEDOUT && errno != EAGAIN && errno != EINTR)))
+      wrong("what a system call returns", r, 0);
+    seen++;
+  }
+  tids[me] = 0;
+  return arg;
+}
+static void change_cpus(void)
+{
+  int cpus = sysconf(_SC_NPROCESSORS_ONLN);
+
+  for (unsigned x = 1; now() < end;) {
+    x = x * 1103515245 + 12345;
+    int tid = tids[(x >> 16) % (2 * THREADS)];
+    cpu_set_t s;
+
+    CPU_ZERO(&s);
+    CPU_SET((x >> 8) % cpus, &s);
+    if (tid) sched_setaffinity(tid, sizeof(s), &s);
+  }
+}
+static void check_moves(void)
+{
+  int before = ms;
+
+  ms *= 5;  /* rare */
+  with_threads(wait_often, 2 * THREADS, change_cpus);
+  ms = before;
+}
+
 static const struct { const char *name; void (*f)(void); } checks[] = {
   { "remap", check_remap }, { "protect", check_protect }, { "code", check_code }, { "modules", check_modules },
   { "atomics", check_atomics }, { "pairs", check_pairs }, { "order", check_order }, { "clock", check_clock },
-  { "signals", check_signals }, { "spaces", check_spaces },
+  { "signals", check_signals }, { "spaces", check_spaces }, { "moves", check_moves },
 };
 
 int main(int argc, char **argv)

@@ -224,13 +224,47 @@ test("volume: the storage is full", () => {
   assert.match(k.warned, /takes no more data/);
   // the machine goes on with the pages in memory, the disk keeps the last tree
   assert.deepEqual(k.tree().a.pages, [2, 3, 4]);
-  assert.equal(k.sync(), false);
+  assert.throws(() => k.sync(), /takes no more data/);
   assert.deepEqual(new Kernel(copy(h)).tree().a.pages, [1]);
   h.data.limit = Infinity;
   k.write("a", [[1, 6]]);
   // there is room again: the pages that waited in memory go to the disk too
   assert.equal(k.sync(), true);
   assert.deepEqual(new Kernel(copy(h)).tree().a.pages, [2, 6, 4]);
+});
+
+test("volume: an index that is on the disk although its flush failed", () => {
+  const root = { path: "", ino: 1, mode: modes.S_IFDIR | 0o777, uid: 0, gid: 0, mtime: 0, size: 0 };
+  const tree = (...l) => [root, ...l.map(([path, ino]) => ({ ...root, path, ino, mode: modes.S_IFREG | 0o644, size: PAGE, offset: 0, backed: 0 }))];
+  const page = (c) => new Uint8Array(PAGE).fill(c.charCodeAt(0));
+  const read = (h) => {
+    const { files, blob } = openVolume(copy(h)), data = new Uint8Array(PAGE);
+    return [...files].filter(([, f]) => f.size).map(([path, f]) => { blob.readInto(f.offset, data); return path + String.fromCharCode(data[0]); }).join(" ");
+  };
+  for (const what of ["truncate", "flush"]) {
+    const h = handles(), vol = openVolume(h);
+    vol.store.put(2, 0, page("A"));
+    vol.commit(tree(["a", 2]));
+    vol.store.put(2, 0, page("B"));
+    vol.store.put(3, 0, page("K"));
+    const work = h.index[0][what];
+    h.index[0][what] = () => { throw new Error("no answer from the disk"); };
+    assert.throws(() => vol.commit(tree(["a", 2], ["key", 3])), /no answer/);
+    h.index[0][what] = work;
+    // what comes now must not go to the pages that this index names
+    vol.store.cut(3, 0, undefined, 0);
+    vol.store.put(4, 0, page("X"));
+    vol.store.put(2, 0, page("C"));
+    assert.equal(read(h), "aB keyK", what);
+    vol.commit(tree(["a", 2], ["x", 4]));
+    assert.equal(read(h), "aC xX", what);
+    vol.store.cut(4, 0, undefined, 0);
+    vol.store.put(2, 0, page("D"));
+    vol.commit(tree(["a", 2]));
+    vol.commit(tree());
+    vol.commit(tree());
+    assert.ok(vol.stats.slots - vol.stats.free <= 1, "the slots of the index that failed are free again");
+  }
 });
 
 test("volume: names that are not UTF-8", () => {
@@ -271,8 +305,12 @@ test("volume: random writes, truncates, deletes and ends of the tab", () => {
         case 8: if (!k.files.has(`${path}.l`)) k.files.set(`${path}.l`, k.files.get(path)); break;
         case 9: if (open.length) k.evict(open.splice(rnd(open.length), 1)[0]); break;
         case 10: {
-          // false: nothing changed, or the storage is full and keeps the tree that it has
-          if (k.sync()) committed = k.tree();
+          // when the storage is full, it keeps the tree that it has
+          try {
+            if (k.sync()) committed = k.tree();
+          } catch (e) {
+            assert.match(e.message, /takes no more data/);
+          }
           break;
         }
         case 12: h.data.limit = h.data.limit === Infinity ? h.data.size : Infinity; break;
@@ -306,31 +344,31 @@ test("volume: random writes, truncates, deletes and ends of the tab", () => {
 });
 
 // ---- with the kernel ----
-// Skipped without INIT (the init of tabernetes) and IMAGES (a directory with the images of
-// test/pull.sh: nginx), and with a kernel of before tabfs_put.
+// Skipped without INIT (the init of tabernetes), IMAGES (a directory with the images of
+// test/pull.sh: nginx) and FSX (user/fsx.c), and with a kernel of before tabfs_put.
 
 const env = process.env;
-const skip = ["INIT", "IMAGES"].filter((n) => !env[n]).map((n) => n + " is not set").join(", ") || false;
+const skip = ["INIT", "IMAGES", "FSX"].filter((n) => !env[n]).map((n) => n + " is not set").join(", ") || false;
 
-// one pod with the volume at /vol that runs a script: what it printed
-async function pod(h, script, { sync = true } = {}) {
+// one pod with the volume at /vol that runs a script, or a program with args: what it printed
+async function pod(h, script, { sync = true, args, files = {}, memory = 96, onCommit = () => {} } = {}) {
   const fs = await import("node:fs"), path = await import("node:path");
   const { loadImage } = await import("./image.mjs");
   const { startPod, podConfig, podFiles, tabfsRoot, PATH } = await import("./pod.mjs");
   const kernel = await (await import("./smp.mjs")).kernel();
   if (!WebAssembly.Module.imports(kernel.vmlinux).some((i) => i.name === "tabfs_put")) return null;
   const vol = openVolume(h);
-  const conf = podConfig({ args: ["/bin/sh", "-c", `cd /vol\n${script}\n${sync ? "sync\n" : ""}echo finished`], env: [PATH] });
+  const conf = podConfig({ args: args ?? ["/bin/sh", "-c", `cd /vol\n${script}\n${sync ? "sync\n" : ""}echo finished`], env: [PATH] });
   conf.fs = [{ path: "/vol", options: "index=1,export" }];
-  const root = tabfsRoot(loadImage(path.join(env.IMAGES, "nginx"), {}), podFiles(conf));
+  const root = tabfsRoot(loadImage(path.join(env.IMAGES, "nginx"), {}), { ...podFiles(conf), ...files });
   root.mounts.push([{ index: filesIndex(vol.files).index, blob: vol.blob }]);
-  const p = await startPod({ kernel, init: fs.readFileSync(env.INIT), memory: 96 << 20, cmdline: "console=hvc0 loglevel=4",
-    tabfs: { ...root, stores: [undefined, vol.store], onExport: (id, entries) => vol.commit(entries) } });
+  const p = await startPod({ kernel, init: fs.readFileSync(env.INIT), memory: memory << 20, cmdline: "console=hvc0 loglevel=4",
+    tabfs: { ...root, stores: [undefined, vol.store], onExport: (id, entries) => { vol.commit(entries); onCommit(); } } });
   await p.go();
   await p.wait("exit", (l) => l.startsWith("exit ") || l.startsWith("halt "), 110000);
   const out = p.console().replace(/\r/g, "");
   p.vm.halt();
-  assert.match(out, /^finished$/m, out.slice(-3000));
+  assert.match(out, args ? /^GOOD$/m : /^finished$/m, out.slice(-3000));
   assert.doesNotMatch(out, /WARNING|BUG:|Call Trace/, out.slice(-3000));
   return { out, stats: { ...vol.stats }, tabfs: p.stats.tabfs };
 }
@@ -378,4 +416,113 @@ test("volume: on the kernel, over three pods", { skip, timeout: 300000 }, async 
   assert.equal(fourth.stats.slots, 1, JSON.stringify(fourth.stats));
   // and the files of the first pod are still what they were
   assert.equal(sums((await pod(afterFirst, LIST)).out), sums(first.out));
+});
+
+test("volume: what is cut off does not come back, and names that are not UTF-8", { skip, timeout: 60000 }, async (t) => {
+  const h = handles();
+  const first = await pod(h, "head -c 20000 /dev/zero | tr '\\0' x > a; cp a b; cp a c; cp a d");
+  if (!first) return t.skip("the kernel has no tabfs_put");
+  const look = "for f in a b c d; do echo $f $(tr -d '\\0' < $f | wc -c) $(stat -c %s $f); done; ls -b | tr '\\n' ' '; echo";
+  const second = await pod(h, ["truncate -s 5000 a b c; truncate -s 20000 a; echo -n end >> b; truncate -s 5000 d; sync",
+    "touch $(printf '\\377') $(printf '\\376') $(printf '\\303\\050') ä", look].join("\n"));
+  const third = await pod(h, `${look}; truncate -s 20000 c d; ${look}`);
+  const lines = (out) => out.split("\n").filter((l) => /^[a-d] /.test(l));
+  assert.deepEqual(lines(second.out).slice(0, 5), ["a 5000 20000", "b 5003 5003", "c 5000 5000", "d 5000 5000", lines(second.out)[4]]);
+  assert.equal(lines(second.out)[4].trim().split(" ").length, 8);
+  assert.deepEqual(lines(third.out), [...lines(second.out), "a 5000 20000", "b 5003 5003", "c 5000 20000", "d 5000 20000", lines(second.out)[4]]);
+});
+
+test("volume: many files, without a large block of free memory", { skip, timeout: 60000 }, async (t) => {
+  const h = handles();
+  const r = await pod(h, ["echo v1 > a; sync; dd if=/dev/zero of=/tmp/x bs=1M count=128 2>/dev/null; mkdir m; cd m",
+    "awk 'BEGIN { for (i = 0; i < 8000; i++) { f = \"some-module-file-name-\" i \".js\"; printf \"x\" > f; close(f) } }'",
+    "cd ..; echo v2 > a; sync -f a && echo saved"].join("\n"), { memory: 64 });
+  if (!r) return t.skip("the kernel has no tabfs_put");
+  assert.match(r.out, /^saved$/m);
+  const { files, blob } = openVolume(h), a = new Uint8Array(PAGE);
+  blob.readInto(files.get("a").offset, a);
+  assert.deepEqual([files.size, new TextDecoder().decode(a.subarray(0, 3))], [8003, "v2\n"]);
+});
+
+test("volume: bytes behind the end of a file that an older kernel saved", { skip, timeout: 60000 }, async (t) => {
+  const h = handles(), vol = openVolume(h), root = { path: "", ino: 1, mode: modes.S_IFDIR | 0o777, uid: 0, gid: 0, mtime: 0, size: 0 };
+  const names = ["a", "b", "c"];
+  for (const i of names.keys()) vol.store.puts(50 + i, new Uint8Array(2 * PAGE).fill(120), [0, PAGE], [0, 1], 2);
+  vol.commit([root, ...names.map((path, i) => ({ ...root, path, ino: 50 + i, mode: modes.S_IFREG | 0o644, size: 5000, offset: 0, backed: 0 }))]);
+  const look = "for f in a b c; do echo $f $(tr -d '\\0' < $f | wc -c) $(stat -c %s $f); done";
+  const lines = (out) => out.split("\n").filter((l) => /^[a-c] /.test(l));
+  // it grows with a truncate, with a write behind its end, and with one at its end
+  const first = await pod(h, `truncate -s 20000 a; printf end | dd of=b bs=1 seek=8500 conv=notrunc 2>/dev/null; printf end >> c; ${look}`);
+  if (!first) return t.skip("the kernel has no tabfs_put");
+  assert.deepEqual(lines(first.out), ["a 5000 20000", "b 5003 8503", "c 5003 5003"]);
+  assert.deepEqual(lines((await pod(h, look)).out), lines(first.out), "in the next pod");
+});
+
+test("volume: it is saved when a program unmounts it", { skip, timeout: 60000 }, async (t) => {
+  const h = handles();
+  // a mount of its own: init has the one at /vol, too
+  const r = await pod(h, "mkdir /m; mount -t tabfs -o index=1,export vol /m && echo one > /m/a && umount /m && echo unmounted", { sync: false });
+  if (!r) return t.skip("the kernel has no tabfs_put");
+  assert.match(r.out, /^unmounted$/m);
+  assert.equal(openVolume(h).files.get("a")?.size, 4);
+});
+
+// the files of a volume that a new tab would open now, as fsx prints them
+function fsxState(h) {
+  const { files, blob } = openVolume(copy(h)), all = [...files].filter(([, f]) => (f.mode & modes.S_IFMT) === modes.S_IFREG);
+  const target = ([path, f]) => (f.link === undefined ? path : target([f.link, files.get(f.link)])), names = Map.groupBy(all, target);
+  return all.map((e) => {
+    const f = files.get(target(e)), data = new Uint8Array(f.size);
+    for (let at = 0; at < f.size; at += 64 * PAGE) blob.readInto(f.offset + at, data.subarray(at, at + 64 * PAGE));
+    let hi = 0x14650fb0, lo = 0x739d0383; // FNV-1a in two halves: the prime is 2^40 + 0x1b3
+    for (const b of data) {
+      const x = (lo ^ b) >>> 0, l = x * 0x1b3;
+      hi = (hi * 0x1b3 + Math.floor(l / 2 ** 32) + ((x << 8) >>> 0)) >>> 0;
+      lo = l >>> 0;
+    }
+    return `${e[0]}=${f.size}:${[hi, lo].map((n) => n.toString(16).padStart(8, "0")).join("")}:${names.get(target(e)).length}`;
+  }).sort();
+}
+
+const fsx = async (...args) => ({ args: ["/fsx.bin/init", ...args.map(String)], files: { "fsx.bin/init": (await import("node:fs")).readFileSync(env.FSX) }, memory: 64 });
+
+for (const seed of [1, 2, 3, 4]) {
+  test(`volume: random operations of a program, seed ${seed}`, { skip, timeout: 120000 }, async (t) => {
+    // the root file system, whose pages are in memory
+    if (!await pod(handles(), "", await fsx("/files", seed, 4000))) return t.skip("the kernel has no tabfs_put");
+    // and a volume over three pods: what each sync leaves on the disk
+    const h = handles();
+    for (let round = 0; round < 3; round++) {
+      const states = [];
+      const { out } = await pod(h, "", { ...await fsx("/vol", seed * 10 + round, 1500), onCommit: () => states.push(fsxState(h)) });
+      const want = out.split("\n").filter((l) => l.startsWith("STATE")).map((l) => l.split(" ").slice(1).sort());
+      assert.ok(want.length > 0);
+      assert.deepEqual(states.slice(0, want.length), want);
+    }
+  });
+}
+
+test("volume: a sync while programs write and rename", { skip, timeout: 120000 }, async (t) => {
+  const h = handles(), wrong = [];
+  let commits = 0;
+  const look = () => {
+    if (!commits++) return; // the files are not there yet
+    const { files, blob } = openVolume(copy(h));
+    const read = (path) => { const f = files.get(path), b = new Uint8Array(f?.size ?? 0); if (b.length) blob.readInto(f.offset, b); return b; };
+    const moved = [...files.keys()].filter((p) => /^d\d+\/f/.test(p)).map((p) => p.split("/")[1]);
+    // every second file moves by a link and an unlink, and one at a time may have two names then
+    const twice = moved.filter((f, i) => moved.indexOf(f) !== i);
+    if (new Set(moved).size !== 40 || twice.length > 1 || twice.some((f) => f.slice(1) % 2 === 0)) wrong.push(`commit ${commits}: ${new Set(moved).size} of 40 files that move, twice: ${twice}`);
+    const whole = read("whole");
+    if (files.has("whole") && (whole.length !== 5000 || whole.some((b) => b !== whole[0]))) wrong.push(`commit ${commits}: ${whole.length} bytes of the file that is replaced`);
+    // the numbers 1, 2, 3 ... with 64 bits
+    const log = new Uint32Array(read("log").buffer), [head = 0] = new Uint32Array(read("head").buffer);
+    let good = 0;
+    while (good < log.length / 2 && log[good * 2] === good + 1 && !log[good * 2 + 1]) good++;
+    if (good < log.length / 2) wrong.push(`commit ${commits}: ${good} good numbers of ${log.length / 2} in the log`);
+    if (head > good) wrong.push(`commit ${commits}: ${head} numbers were counted, and the log has ${good}`);
+  };
+  if (!await pod(h, "", { ...await fsx("/vol", "busy", 60), onCommit: look })) return t.skip("the kernel has no tabfs_put");
+  assert.ok(commits > 50);
+  assert.deepEqual(wrong, []);
 });

@@ -431,9 +431,7 @@ between the workers needs a cross-origin isolated page, which GitHub Pages canno
 
 ### Network: bugs of the driver and its host (2026-12-28)
 
-From a bug hunt in `wasm_net.c`, `net.mjs`, `tcpip.mjs` and `router.mjs`. The first two need the
-kernel release after `v7.3.11-tabernetes-wasm.5`; an older kernel ignores what the host writes. Rules that
-came out of it:
+From a bug hunt in `wasm_net.c`, `net.mjs`, `tcpip.mjs` and `router.mjs`. Rules that came out of it:
 
 - **Checksums between two kernels are not there.** `net.mjs` does not compute what the sender leaves out.
   The driver took such packets as checked, which is wrong as soon as this kernel passes them on: a node sent
@@ -455,7 +453,7 @@ came out of it:
 - **`idle` with several CPUs serves the other CPUs a last time before CPU 0 sleeps**, and what that puts off
   (`defer`) has to run, too. Otherwise 4 of 50 packets to another pod waited for the next timer, up to 0.9 s.
 
-Tests: `net.test.mjs`, `router.test.mjs` and `podnet.test.mjs`. No bug found with
+Tests: `net.test.mjs`, `router.test.mjs`, and `podnet.test.mjs` with `test/user/nettest.c`. No bug found with
 400 random connections between `tcpip.mjs` and the kernel (0 to 5 % of the packets lost, one CPU and four): no wrong
 byte, no hang. `head -c` and `wc -c` of busybox read byte by byte and look like a slow network (1 s for 16
 MiB): use `dd bs=64k`.
@@ -711,6 +709,8 @@ In the page (`ctab/podworker.js`):
   of a layer that has none. The kernel reads it through a read-only sync access handle
   straight into its memory (`{size, into}` instead of `index` in a layer of `mounts`), so
   the worker of a pod holds no metadata of the image: no tree, no JSON, no index.
+  An index of an older version is made again from the headers of the tar beside it
+  (`reindex`, ~90 ms once for the 81 MB layer of nginx in Node.js), without a new pull.
 - **Mounts.** Mount 0 is the root of the pod: its files (the JSON for init, ConfigMap,
   Secret and token volumes in the layout of the AtomicWriter, emptyDir directories) over
   the layers of the image. In a pod with several containers every container is a mount of
@@ -802,13 +802,36 @@ pod of 192 MiB 152 -> 100 ms and 170 -> 118 ms, 111k -> 66k pages. The first pod
 change (`firstpod.cjs`, 6 alternating rounds: fresh visitor 985 -> 999 ms and 2510 ->
 2420 ms of CPU, return visit 539 -> 548 ms and 1240 -> 1240 ms).
 
+**The tree at a sync is the volume of one moment** (2026-12-28). The next pod finds it after a crash of the tab,
+and programs count on the order of what they did: write a file, then rename it over the old one. Before,
+`tabfs_export()` walked the tree while programs went on. With 4 CPUs, about half of the syncs beside a program that
+renames files had lost one of them or had it twice, and a log could end with 17 MB of zeroes, because the size was
+newer than the pages. Now the directories are locked from the top down, then writes and truncates wait, then the tree
+goes to the host. That is the order of everybody else (directory, file, data): the other way round, a write, an
+`unlink` of the same file and a sync wait for each other. A sync of a volume with 10000 files takes 16 ms as before.
+
+**The tree goes to the host in parts of 8 KiB** (`tabfs_export_part`, the last one with `tabfs_export`, 2026-12-28), and
+the list of its dentries is in small pieces too (genradix). In one block, a volume with many files was silently no
+longer saved: the memory of a pod in use has no large block. 8,000 files in a pod of 64 MiB with a used page cache
+were enough, and 30,000 in 256 MiB. 30,003 entries take about 50 ms per save. A tree that still cannot go ends with
+`tabfs_export_fail`. That, and storage that takes no more, is an error of `sync()` and `onVolumeError` of the machine;
+the pod gets the event `VolumeSaveFailed`, again every minute while it lasts.
+
+**An index whose flush failed may be on the disk** all the same, as the newest one. So its slots stay as they are, like
+those of the one before it, until a later index is written.
+
+The buffer of the tree is allocated at the mount. With 32 KiB per sync, a pod whose free memory is in single pages
+(35 MB, no page cache) lost a program to the OOM killer: the kernel has no compaction, and a sync comes every 3 s.
+
 The last sync of a pod takes as long as its storage needs: `sync()` of the machine waits while pages are still being
 written, and the worker tells the page once per second that it goes on, also from inside a write (the kernel does
 not give the thread away before it is done). Before, the page ended the worker after a fixed time.
 
 `test/volume.test.mjs`: the format against a model of the kernel (also random, with full storage and a
-"crash" after every sync), and three pods on the real kernel. `test/machine.test.mjs` has storage that is slow, full
-or broken.
+"crash" after every sync), and pods on the real kernel: `test/user/fsx.c` does random operations and checks each
+against a copy in memory, and with `busy` five programs write, rename and delete beside the syncs.
+`test/machine.test.mjs` has storage that is slow, full or broken. `test/merge.test.mjs` makes random layers and
+compares what the kernel shows with a model of containerd (`MERGE_CASES=400 MERGE_SEED=<n>` for more of them).
 
 Not done: a store in OPFS for the written pages of other mounts (the root of a pod, an
 emptyDir), which would take a write-heavy pod out of the memory of the tab;

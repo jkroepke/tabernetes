@@ -39,6 +39,9 @@ function checksum(b, from) {
   return h >>> 0;
 }
 
+/** Whether one of the two indexes can be read: false for a volume that was never saved. */
+export const isSaved = (index) => { try { return !!load(index); } catch { return false; } };
+
 // The newest index that is whole: {gen, files, runs}, or null for a new volume. The first index that
 // is ever written may break off; behind that one of the two is always whole, and when none is, the
 // volume stays as it is: with a new tree, its files would be gone for good.
@@ -208,7 +211,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
 
   const live = new Map(); // inode -> Pages
   const over = new Map(); // "inode:page" -> the page, when the data file took no more
-  let dirty = false, lastTree = "", warned = false;
+  let dirty = false, lastTree = "", noRoom = "";
 
   const release = (slot, what) => {
     if (!(state[slot] & what)) return;
@@ -237,8 +240,10 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
 
   const full = (e, ino, pgoff, page) => {
     over.set(`${ino}:${pgoff}`, page.slice());
-    if (!warned) onWarn(`volume: the storage takes no more data (${e?.message || e}): what the containers write now stays in memory, and is lost when the machine ends before there is room again`);
-    warned = true;
+    if (!noRoom) {
+      noRoom = `the storage takes no more data (${e?.message || e}): what the containers write now stays in memory, and is lost when the machine ends before there is room again`;
+      onWarn(`volume: ${noRoom}`);
+    }
   };
 
   // The storage may have room again: the pages in memory go to slots now. True when none is left.
@@ -248,7 +253,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
       store.put(+ino, +pgoff, page);
       if (over.has(key)) return false;
     }
-    warned = false;
+    noRoom = "";
     return true;
   };
 
@@ -357,10 +362,11 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
   /**
    * Writes the index of the tree that the kernel handed over: entries of {path, ino, mode, uid, gid,
    * mtime, size, from, offset, backed, target} (tabfs_export of ../host/tabfs.mjs), in the same task, so
-   * that no page comes between the tree and its slots.
+   * that no page comes between the tree and its slots. It throws when the storage does not take it: the
+   * volume then stays as it was at the last one.
    */
   const commit = (entries) => {
-    if (over.size && !retry()) return false;
+    if (over.size && !retry()) throw new Error(noRoom);
     const tree = [], runs = [], names = new Map(), kept = new Set();
     for (const e of entries) {
       const kind = e.mode & modes.S_IFMT, meta = [e.mode & 0o7777, e.uid, e.gid, e.mtime];
@@ -394,9 +400,17 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
     // the pages first: an index must not be on the disk before what it names
     data.flush();
     const h = index[(gen + 1) % 2];
-    if (h.write(b, { at: 0 }) !== b.length) throw new Error("volume: the storage took the index only in part");
-    h.truncate(b.length);
-    h.flush();
+    const named = () => { for (let i = 0; i < runs.length; i += 3) for (let s = runs[i + 1], e = s + runs[i + 2]; s < e; s++) state[s] |= USED; };
+    try {
+      if (h.write(b, { at: 0 }) !== b.length) throw new Error("the storage took the index only in part");
+      h.truncate(b.length);
+      h.flush();
+    } catch (e) {
+      // It may be on the disk all the same, and then it is the newest one: what it names stays as it is,
+      // like what the one before it names.
+      named();
+      throw e;
+    }
     gen++;
     dirty = false;
     lastTree = json;
@@ -404,7 +418,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
     // What the slots are for now. The slots of the index before this one are free unless this one
     // names them too.
     for (let i = 0; i < end; i++) state[i] &= LIVE;
-    for (let i = 0; i < runs.length; i += 3) for (let s = runs[i + 1], e = s + runs[i + 2]; s < e; s++) state[s] |= USED;
+    named();
     // A file of the start that is gone from the tree may still be open, and the kernel reads it
     // from the slots that it had, until it says that the inode is gone.
     for (const old of olds) {
@@ -414,7 +428,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
     const before = end;
     recount();
     if (cursor > end) cursor = 0;
-    if (before - end >= 256 || (!end && before)) data.truncate(end * PAGE);
+    if (before - end >= 256 || (!end && before)) try { data.truncate(end * PAGE); } catch { /* it stays longer */ }
     stats.generation = gen; stats.commits++;
     return true;
   };

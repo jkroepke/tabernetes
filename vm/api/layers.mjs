@@ -59,7 +59,8 @@ export const unpackLock = (name, digest) => `${name}-layer-${digest}`;
 // <store>/layers, file the name of the files without extension.
 export async function removeLayer(store, dir, file) {
   const rm = async () => {
-    for (const ext of ["json", "tar", "used", "forgotten", "parts", "have", "tabfs"]) await dir.removeEntry(`${file}.${ext}`).catch(() => {});
+    // the index first: the rest without it is no layer
+    for (const ext of ["tabfs", "json", "tar", "used", "forgotten", "parts", "have"]) await dir.removeEntry(`${file}.${ext}`).catch(() => {});
     return true;
   };
   if (!navigator.locks) return rm();
@@ -69,8 +70,11 @@ export async function removeLayer(store, dir, file) {
 }
 
 // The file of the index has a head of 16 bytes: the magic, the version of the
-// format, and the size of the tar it belongs to.
-const MAGIC = 0x31584254, VERSION = 2, HEAD = 16; // "TBX1"
+// format, and the size of the tar it belongs to. An index of another version
+// is made again from the tar (reindex). Version 2 (until v2.4.0) had some
+// hard links as two files, and lost that a layer replaced a directory.
+const MAGIC = 0x31584254, VERSION = 3, HEAD = 16; // "TBX1"
+const TOTAL = 16; // where the index itself has its size (encode of ../host/tabfs.mjs)
 
 export function indexFile({ entries, size }) {
   const index = layerIndex(entries);
@@ -82,8 +86,40 @@ export function indexFile({ entries, size }) {
   return b;
 }
 
-const valid = (head, tarSize) => head.byteLength === HEAD && head.getUint32(0, true) === MAGIC &&
-  head.getUint32(4, true) === VERSION && head.getFloat64(8, true) === tarSize;
+// what the file is, by its first bytes: the version of an index of this tar, or 0. One that was
+// written only in part (the system crashed) is none.
+const versionOf = (head, size, tarSize) => (head.byteLength === HEAD + TOTAL + 4 && head.getUint32(0, true) === MAGIC &&
+  head.getFloat64(8, true) === tarSize && head.getUint32(HEAD + TOTAL, true) === size - HEAD ? head.getUint32(4, true) : 0);
+
+const SCAN = 1 << 20;
+const lengthOf = (x) => (x instanceof Uint8Array ? x.length : x.size);
+const slice = async (x, from, to) => (x instanceof Uint8Array ? x.subarray(from, to) : new Uint8Array(await x.slice(from, to).arrayBuffer()));
+
+// Makes the index of a layer again from its tar, which is in the storage as a whole: only the
+// headers are read, not the data of large files. The file gets its new head last, so one that
+// breaks off is still of the old version. It stays old when a pod of another tab has it open.
+async function reindex(source, tar) {
+  const names = new TarIndex(), size = lengthOf(tar);
+  for (let at = 0; at < size && !names.done;) {
+    const chunk = await slice(tar, at, at + SCAN);
+    names.push(chunk);
+    at += chunk.length;
+    if (names.skip > 0 && !names.meta) { at += names.skip; names.pos += names.skip; names.skip = 0; }
+  }
+  const b = indexFile({ entries: names.entries, size });
+  if (source instanceof Uint8Array || source instanceof Blob) return indexBytes(b);
+  try {
+    const h = await source.createSyncAccessHandle();
+    try {
+      write(h, b.subarray(HEAD), HEAD);
+      h.truncate(b.length);
+      write(h, b.subarray(0, HEAD), 0);
+    } finally {
+      h.close();
+    }
+  } catch { /* the next pod makes it again */ }
+  return indexBytes(b);
+}
 
 // in memory: for a browser that cannot read the file straight into the kernel
 export const indexBytes = (b) => ({ size: b.length - HEAD, into: (dest) => dest.set(b.subarray(HEAD, HEAD + dest.length)) });
@@ -121,15 +157,18 @@ export async function openData(source) {
  * the one of a tar of tarSize bytes. into reads the file straight into dest (the memory of the
  * kernel) through a read-only sync access handle, which closes with the worker; without such
  * handles the bytes are read once and kept.
+ * An index of an older version is made again from the tar.
  * @param {FileSystemFileHandle | Blob | Uint8Array} source
- * @param {number} tarSize
+ * @param {Blob | Uint8Array} tar
+ * @param {() => Promise<boolean>} [whole] whether the tar has all of its data (default yes)
  */
-export async function openIndex(source, tarSize) {
-  if (source instanceof Uint8Array) {
-    return source.length >= HEAD && valid(new DataView(source.buffer, source.byteOffset, HEAD), tarSize) ? indexBytes(source) : null;
-  }
-  const file = source instanceof Blob ? source : await source.getFile();
-  if (!valid(new DataView(await file.slice(0, HEAD).arrayBuffer()), tarSize)) return null;
+export async function openIndex(source, tar, whole = async () => true) {
+  const file = source instanceof Uint8Array || source instanceof Blob ? source : await source.getFile();
+  const head = await slice(file, 0, HEAD + TOTAL + 4);
+  const version = versionOf(new DataView(head.buffer, head.byteOffset, head.length), lengthOf(file), lengthOf(tar));
+  if (!version) return null;
+  if (version !== VERSION) return await whole() ? reindex(source, tar) : null;
+  if (file instanceof Uint8Array) return indexBytes(file);
   if (file !== source) {
     try {
       const h = await source.createSyncAccessHandle({ mode: "read-only" });
@@ -413,7 +452,9 @@ class OPFSStore {
   async index(digest) {
     try {
       const { data, index } = await this.files(digest);
-      return await openIndex(index, (await data.getFile()).size);
+      // a layer that comes in parts (parts.mjs) has a tar of its full size from the start
+      const whole = () => this.dir.getFileHandle(fileName(digest) + ".parts").then((f) => f.getFile()).then((f) => !f.size, () => true);
+      return await openIndex(index, await data.getFile(), whole);
     } catch {
       return null;
     }

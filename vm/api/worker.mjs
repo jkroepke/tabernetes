@@ -25,8 +25,8 @@ async function openLayer(l) {
   if (l.store && navigator.locks) {
     await new Promise((granted) => navigator.locks.request(useLock(l.store, l.id), { mode: "shared" }, () => { granted(); return new Promise(() => {}); }));
   }
-  const size = l.data instanceof Uint8Array ? l.data.length : l.data instanceof Blob ? l.data.size : (await l.data.getFile()).size;
-  const [index, blob] = await Promise.all([openIndex(l.index, size), openData(l.data)]);
+  const tar = l.data instanceof Uint8Array || l.data instanceof Blob ? l.data : await l.data.getFile();
+  const [index, blob] = await Promise.all([openIndex(l.index, tar), openData(l.data)]);
   if (!index) throw new WebtuxError("bad-layer", `the index of the layer ${l.id ?? ""} does not fit its data`);
   return { index, blob };
 }

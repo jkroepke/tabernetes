@@ -429,7 +429,10 @@ at its first use.
 - One pod at a time uses a volume (a second one waits with
   `Multi-Attach error`).
 - The size is not enforced. When the storage of the browser is full, the pod
-  goes on, and what it writes is saved once there is room again.
+  goes on, and what it writes is saved once there is room again. Until then
+  it has the event `VolumeSaveFailed` (`kubectl describe pod`), which comes
+  again every minute: what the pod wrote since the last save is lost if it
+  ends.
 - The nodes from `join` cannot use these volumes.
 - Deleting the claim deletes the volume and its data (reclaim policy
   `Delete`).

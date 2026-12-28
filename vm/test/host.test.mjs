@@ -203,3 +203,36 @@ test("the thread that compiles keeps the modules for all machines", () => {
   for (let i = 1; i < 5; i++) assert.deepEqual(say(old.get(page(i, i, i, 1))), [i, "its own", `${i}: 1`]);
   assert.deepEqual([...small().news()], [1, 2, 3, 4]);
 });
+
+test("tabfs: the tree of a volume in parts, and one that breaks off", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 }), trees = [], failed = [];
+  const answer = [];
+  const io = tabfs({ mounts: [], onExport: (id, entries) => { trees.push([id, entries.map((e) => [e.path, e.ino, e.target])]); return answer.pop(); }, onExportFailed: (...a) => failed.push(a) })({ memory, raise() {} });
+  // records of the kernel at 64: [parent, inode, name, target]
+  const part = (...records) => {
+    const u8 = new Uint8Array(memory.buffer), v = new DataView(memory.buffer);
+    let at = 64;
+    for (const [parent, ino, name, target = ""] of records) {
+      u8.fill(0, at, at + 64);
+      v.setUint32(at, parent, true);
+      v.setUint32(at + 4, ino, true);
+      v.setUint32(at + 56, name.length, true);
+      v.setUint32(at + 60, target.length, true);
+      u8.set(new TextEncoder().encode(name + target), at + 64);
+      at += 64 + ((name.length + target.length + 3) & ~3);
+    }
+    return [64, at - 64, records.length];
+  };
+  const root = [0xffffffff, 1, ""];
+  assert.equal(io.tabfs_export_part(3, ...part(root, [0, 2, "dir"], [0, 3, "a"])), 0);
+  assert.equal(io.tabfs_export_part(3, ...part([1, 4, "sub"])), 0);
+  assert.equal(io.tabfs_export(3, ...part([3, 5, "link", "../a"])), 0);
+  assert.deepEqual(trees.pop(), [3, [["", 1, undefined], ["dir", 2, undefined], ["a", 3, undefined], ["dir/sub", 4, undefined], ["dir/sub/link", 5, "../a"]]]);
+  // no part of a tree that broke off is in the next one
+  io.tabfs_export_part(3, ...part(root, [0, 2, "dir"]));
+  io.tabfs_export_fail(3, -12);
+  assert.deepEqual(failed, [[3, 12]]);
+  answer.push(5);
+  assert.equal(io.tabfs_export(3, ...part(root)), -5);
+  assert.deepEqual(trees, [[3, [["", 1, undefined]]]]);
+});
