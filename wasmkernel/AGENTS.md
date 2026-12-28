@@ -1126,7 +1126,7 @@ Ping between two nodes through VXLAN 2.3-2.5 ms, 8 MiB over HTTP in 0.39 s.
 program waited for another one, for a timer or for the download. Now:
 
 1. The VM starts before the image is complete. What the kubelet does not need for its start is in the last layers, 94
-   of 141 MB: the images of kube-proxy, CoreDNS and flannel, `crictl` and `runc`. The label `io.tabernetes.late-layers` says
+   of 141 MB (and since 2026-12-27 the 21 MB of kube-network-policies): the images of kube-proxy, CoreDNS and flannel, `crictl` and `runc`. The label `io.tabernetes.late-layers` says
    how many these are. The image mirror of the agent asks the page for a blob that is not on its disk yet
    (`http://node-image.tabernetes`, `lateFile` in `vmworker.js`), and once all are there, the agent mounts them for
    `crictl` and `runc` (`linkLate` in `node/agent/vm.go`).

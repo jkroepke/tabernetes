@@ -3,7 +3,7 @@
 A real machine joins the cluster with Docker, and [another browser](#another-browser), such as the one of a phone, with a link or its QR code. The node container runs a
 kubelet, containerd, kube-proxy and the tabernetes agent, and it talks to the
 browser over WebRTC. The node images it needs (pause, kube-proxy, flannel,
-CoreDNS) are in the node image. See [Node container](Node%20Container) for
+CoreDNS, kube-network-policies) are in the node image. See [Node container](Node%20Container) for
 the flags of `docker run`.
 
 ## `join --docker`
@@ -82,8 +82,8 @@ the browser does not tell.
 When the node does not start, `join --here --verbose` shows all that its kubelet and containerd
 log, not only the errors.
 
-The node starts before all of its image is there: kube-proxy, flannel and
-CoreDNS are the last layers of the node image and two thirds of it. They
+The node starts before all of its image is there: kube-proxy, flannel,
+CoreDNS and kube-network-policies are the last layers of the node image and two thirds of it. They
 download while the kubelet starts. The agent does some of the work of the
 kubelet and of flannel ahead: it gets the client certificate, and it writes the
 network configuration of the node. Otherwise the node would wait for that most

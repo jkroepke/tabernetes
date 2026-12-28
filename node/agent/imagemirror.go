@@ -14,7 +14,8 @@ import (
 	"time"
 )
 
-// The node image brings pause, kube-proxy, flannel and CoreDNS as an OCI image
+// The node image brings pause and the images of the addons (kube-proxy, flannel,
+// CoreDNS and kube-network-policies) as an OCI image
 // layout, see the Dockerfile. Every join needs them, and their downloads from
 // the registries sometimes stall on Docker Desktop. A small read-only registry
 // on 127.0.0.1 serves them, and containerd asks it first for every image
