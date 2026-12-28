@@ -40,6 +40,8 @@ pub const XTLB_AT: u32 = BASE + 0x440;
 pub const OPS_AT: u32 = BASE + 0x444;
 /// a vector register that is always 0
 pub const VZERO_AT: u32 = BASE + 0x450;
+/// what modules flush to zero, four vectors (`jit::flush_to_zero`)
+pub const FZ_AT: u32 = BASE + 0x460;
 /// the tables of `crypto`, 25 of 16 bytes
 pub const TABLES_AT: u32 = BASE + 0x500;
 /// the vector registers in `Regs`

@@ -8,8 +8,8 @@
 //! work for all machines of a browser tab, and this CPU can compile a page itself whenever that is
 //! better.
 
-use crate::jit::{self, Callee, Made, Source, CALLEES};
-use crate::pages::{self, PAGE_JIT, PAGE_LATE, PAGE_OWN, SLOTS};
+use crate::jit::{self, Callee, Made, Source, CALLEES, FLUSH};
+use crate::pages::{self, PAGE_FLUSH, PAGE_JIT, PAGE_LATE, PAGE_OWN, SLOTS};
 
 /// So many pages are on their way at most. With more, this thread compiles the next one: the other
 /// one has more to do than it can.
@@ -18,7 +18,7 @@ const MOST: u32 = 8;
 const PATIENCE: f64 = 10.0;
 
 /// What a question wants: a module with what ran here, the one that there is of the page of any
-/// machine, or a module for this machine alone.
+/// machine, a module for this machine alone, or such a one that works with flush to zero, too.
 const ASK: u32 = 0;
 const THAT: u32 = 1;
 const OWN: u32 = 2;
@@ -105,7 +105,7 @@ unsafe fn hash(code: *const u32) -> u32 {
 /// A page without a module gets warm. True: another machine has one of it, which is on its way.
 pub unsafe fn early(slot: usize) -> bool {
     let pm = pages::meta(slot);
-    if !THERE || OPEN >= MOST || (*pm).flags & (PAGE_JIT | PAGE_OWN | PAGE_LATE) != 0 || crate::known(0) == 0 {
+    if !THERE || OPEN >= MOST || (*pm).flags & (PAGE_JIT | PAGE_OWN | PAGE_LATE | PAGE_FLUSH) != 0 || crate::known(0) == 0 {
         return false;
     }
     let code = ((*pm).key - 1) as *const u32;
@@ -141,7 +141,9 @@ pub unsafe fn ask(slot: usize, va: u64) -> bool {
     }
     let src = &mut *(&raw mut jit::SOURCE);
     if jit::look(slot, va, src) {
-        src.ask = if (*pages::meta(slot)).flags & PAGE_OWN != 0 { OWN } else { ASK };
+        if src.ask != FLUSH {
+            src.ask = if (*pages::meta(slot)).flags & PAGE_OWN != 0 { OWN } else { ASK };
+        }
         src.hash = hash(src.code.as_ptr());
         let len = src.len();
         send(slot, src, len);

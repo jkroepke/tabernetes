@@ -16,8 +16,8 @@ import { loadCPU, Kernel, EV, REGS } from "./a64user.mjs";
 
 const dir = import.meta.dirname;
 const CODE = 0x100000, DATA = 0x8000000, DATA_SIZE = 1 << 18;
-// two registers that a program does not write: the middle of its data, and the rounds that are left
-const BASE = 28, ROUNDS = 27;
+// registers that a program does not write: the middle of its data, the rounds that are left, and the turns of a loop
+const BASE = 28, ROUNDS = 27, TURNS = 26;
 
 // the code of a real program: which instructions follow each other there is what the joined ones were made for
 const code = (() => {
@@ -42,7 +42,7 @@ export function program(seed, count = 40000) {
   const all = generate(120, seed).filter((c) => !NOT.test(c.cls) && !((c.flags >>> 20) & 31));      // FPCR stays 0
   const integer = generate(480, seed + 1).filter((c) => INTEGER.test(c.cls)), vectors = all.filter((c) => VECTORS.test(c.cls));
 
-  const reg = () => rnd(27), any = () => (rnd(12) ? reg() : 31), vec = () => rnd(32);
+  const reg = () => rnd(26), any = () => (rnd(12) ? reg() : 31), vec = () => rnd(32);
   const other = (...not) => { let r = reg(); while (not.includes(r)) r = reg(); return r; };
   const rd = (r) => r, rn = (r) => r * 2 ** 5, ra = (r) => r * 2 ** 10, rm = (r) => r * 2 ** 16;
   const sf = () => rnd(2) * 2 ** 31, cond = () => rnd(16) * 2 ** 12, imm12 = (n) => rnd(n) * 2 ** 10;
@@ -160,8 +160,8 @@ export function program(seed, count = 40000) {
     });
   };
 
-  // no field that may name a register names one of the two (that changes an immediate now and then)
-  const free = (r) => (r === BASE || r === ROUNDS ? r - 8 : r);
+  // no field that may name a register names one of these (that changes an immediate now and then)
+  const free = (r) => (r >= TURNS && r <= BASE ? r - 8 : r);
   const fields = (w) => {
     for (const pos of [0, 5, 10, 16]) { const r = (w >>> pos) & 31; w = (w + (free(r) - r) * 2 ** pos) >>> 0; }
     return w;
@@ -205,10 +205,18 @@ export function program(seed, count = 40000) {
     return out.length ? [...before, ...out] : out;
   };
 
+  // a loop of a few turns, now and then with a way out in the middle
+  const loop = () => {
+    const part = () => pick([plain, plain, special, chain, comparison, () => random(pick(all))])();
+    const body = [...part(), ...(rnd(3) ? [] : jump().filter((w) => w.unit === 32 && w.op < 2 ** 32 && (w.op & 0x1f000000) !== 0x10000000)), ...part(), ...(rnd(2) ? part() : [])];
+    const back = ((-(body.length + 1) & 0x7ffff) << 5) >>> 0;
+    return [movz(TURNS, 1 + rnd(9)), ...body, ...(rnd(2) ? [0xd1000400 + rn(TURNS) + TURNS, 0xb5000000 + back + TURNS] : [0xf1000400 + rn(TURNS) + TURNS, 0x54000001 + back])];
+  };
+
   const steps = [];
   while (steps.length < count) {
     const what = rnd(100);
-    const step = what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 57 ? special() : what < 60 ? crypto() : what < 65 ? chain() : what < 85 ? random(pick(what < 77 ? integer : all)) : real();
+    const step = what < 3 ? loop() : what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 57 ? special() : what < 60 ? crypto() : what < 65 ? chain() : what < 85 ? random(pick(what < 77 ? integer : all)) : real();
     if (step.length) steps.push(step);
   }
   const start = [0];
@@ -265,7 +273,7 @@ async function run(wasm, p, { step = 0, small = false, config = [], opts }, patc
   for (let i = 0; i < 32; i++) state[`x${i}`] = k.reg(t, i).toString(16);
   state.vectors = hash(cpu.u8.subarray(t.regs + REGS.v, t.regs + REGS.v + 512));
   state.data = hash(k.copyIn(t.space, DATA, DATA_SIZE));
-  return { state, undefined_, modules: cpu.modules };
+  return { state, undefined_, modules: cpu.modules, again: cpu.x.a64_jit_stat(17) };
 }
 
 // Runs the program of a seed in every way. differences: what is not as with one instruction at a time.
@@ -278,6 +286,8 @@ export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir,
   for (const [name, way] of ways) {
     const r = await run(wasm, p, way);
     want ??= r.state; modules = Math.max(modules, r.modules);
+    // the JIT saw that a module does not do what it was planned to do, and made it without the plan
+    if (r.again) differences.push(`${name}: ${r.again} modules were made again`);
     for (const key in want) if (r.state[key] !== want[key]) differences.push(`${name}: ${key} is ${r.state[key]}, not ${want[key]}`);
   }
   return { differences, words: p.words.length, undefined_, modules, ...want };

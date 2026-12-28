@@ -13,11 +13,12 @@
 
 use core::mem::offset_of;
 
+use crate::fp;
 use crate::hot;
 use crate::interp::{decode, Op};
 use crate::layout::*;
 use crate::mmu;
-use crate::pages::{self, PAGE_FP};
+use crate::pages::{self, PAGE_FLUSH, PAGE_FP, PAGE_FZ};
 
 #[path = "jit_crypto.rs"]
 mod crypto_code;
@@ -270,8 +271,10 @@ const S0: u32 = 67;
 const S1: u32 = 68;
 const L_V: u32 = 70;
 const VT0: u32 = 102;
+/// what `flush` looks at
+const VF: u32 = VT0 + 7;
 /// behind the vectors: the locals of the code for crypto (8 of 32 bits, 8 of 64 bits)
-const VT_END: u32 = VT0 + 7;
+const VT_END: u32 = VT0 + 8;
 const N_LOCALS: usize = (VT_END + 16) as usize;
 /// A call of the program is a call of the module of its target up to this depth, so that
 /// the return is a return: the engine and the CPU predict it, and the caller has its
@@ -280,6 +283,8 @@ const N_LOCALS: usize = (VT_END + 16) as usize;
 const MAX_DEPTH: u32 = 32;
 /// did a call that has the code of its target in its place go somewhere else
 const INL: u32 = 61;
+/// the carry that the last ADCS or SBCS added
+const CIN: u32 = 62;
 /// so often in a row, and such a call is a call
 const INLINE_MISSES: u32 = 64;
 
@@ -291,12 +296,14 @@ const GROUP_SP: i32 = 256;
 const GROUP: i32 = 48;
 
 /// What the flags are in the block that is compiled: not known (they are in FLAGS), NZCV
-/// of a - b, of a + b, of a (the result of a logical operation), or the value of NZ
+/// of a - b, of a + b, of a (the result of a logical operation), the value of NZ, or of
+/// a + b + CIN, where CC is the carry out
 const K_MEM: u8 = 0;
 const K_SUB: u8 = 1;
 const K_ADD: u8 = 2;
 const K_LOGIC: u8 = 3;
 const K_NZ: u8 = 4;
+const K_ADC: u8 = 5;
 
 #[derive(Clone, Copy)]
 struct Fl {
@@ -308,10 +315,19 @@ struct Fl {
     saved: bool,
 }
 const FL_MEM: Fl = Fl { kind: K_MEM, sf: false, imm: None, saved: true };
+impl Fl {
+    /// without `saved`, as a number: 0 if they are only in FLAGS
+    fn form(&self) -> u16 {
+        self.kind as u16 | (self.sf as u16) << 3 | self.imm.map_or(0, |imm| 16 | (imm >> 28 << 5) as u16)
+    }
+    fn of(form: u16, saved: bool) -> Fl {
+        Fl { kind: (form & 7) as u8, sf: form & 8 != 0, imm: (form & 16 != 0).then_some((form as u32 >> 5) << 28), saved }
+    }
+}
 
 /// The flags between two blocks: a block writes what it computed them from, if anything
 /// may read them, and whoever reads them does the rest. `kind` is 0 for the value in nz, or
-/// K_* * 2 - 1 (operands of 32 bits) or K_* * 2. The interpreter leaves its flags the same way,
+/// K_* * 2 - 1 (operands of 32 bits) or K_* * 2; nz is the carry in of K_ADC. The interpreter leaves its flags the same way,
 /// as one of the three F_*.
 #[repr(C)]
 pub struct Flags {
@@ -328,6 +344,8 @@ pub const F_SUB64: u32 = K_SUB as u32 * 2;
 pub const F_LOGIC64: u32 = 12;
 pub const K_LOGIC32: u32 = K_LOGIC as u32 * 2 - 1;
 pub const K_LOGIC64: u32 = K_LOGIC as u32 * 2;
+const K_ADC32: u32 = K_ADC as u32 * 2 - 1;
+const K_ADC64: u32 = K_ADC as u32 * 2;
 
 /// NZCV
 pub unsafe fn nzcv() -> u32 {
@@ -345,8 +363,9 @@ pub unsafe fn nzcv() -> u32 {
         }
         K_LOGIC32 | K_LOGIC64 => (a, 0),
         _ => {
-            let r = a.wrapping_add(b);
-            (r, ((r < a) as u32) << 29 | ((!(a ^ b) & (a ^ r)) >> 63 << 28) as u32)
+            let carry = matches!(kind, K_ADC32 | K_ADC64) && (*FLAGS).nz != 0;
+            let r = a.wrapping_add(b).wrapping_add((carry as u64) << up);
+            (r, ((r < a || carry && r == a) as u32) << 29 | ((!(a ^ b) & (a ^ r)) >> 63 << 28) as u32)
         }
     };
     (r >> 32) as u32 & 0x8000_0000 | ((r == 0) as u32) << 30 | cv
@@ -633,6 +652,8 @@ pub struct Source {
     callees: u32,
     callee: [Callee; CALLEES],
 }
+/// the value of `ask` for a page that programs with flush to zero run (the other values: `ahead.rs`)
+pub const FLUSH: u32 = 3;
 // SAFETY: a value of zeroes is one of every field
 pub static mut SOURCE: Source = unsafe { core::mem::zeroed() };
 
@@ -650,7 +671,7 @@ pub struct Made {
     /// its bytes. len 0: the page cannot be compiled
     pub start: u32,
     pub len: u32,
-    /// PAGE_FP or 0
+    /// PAGE_FP if it has floats, and PAGE_FZ if they may be flushed to zero, or 0
     pub fp: u32,
     /// the map of its blocks + 1, 0: it has none
     pub map: u32,
@@ -683,6 +704,10 @@ pub unsafe fn look(slot: usize, va: u64, src: &mut Source) -> bool {
         src.page = code as u32;
     }
     (src.ran, src.marks) = ([0; 32], [0; 32]);
+    if FPCR & (fp::FPCR_FZ | fp::FPCR_RMODE) == fp::FPCR_FZ {
+        (*pm).flags |= PAGE_FLUSH;
+    }
+    src.ask = if (*pm).flags & PAGE_FLUSH != 0 { FLUSH } else { 0 };
     let mut n = 0;
     for i in 0..1024 {
         let insn = *code.add(i);
@@ -761,10 +786,15 @@ struct Jit {
     /// may the flags be read before they are written, from an instruction on
     live: [bool; 1024],
     fp: bool,
+    /// the module is for programs with flush to zero, too, and this instruction does what that needs
+    fz: bool,
+    flushes: bool,
     leader: [u8; 1024],
     /// the number of the block that starts at an instruction, and of the one compiled now
     bidx: [u16; 1024],
     k: u32,
+    /// for a block that jumps of the page can go to: the open blocks around its label for them
+    inner: [u16; 1024],
     /// groups of accesses: the instruction with the check of the group + 1 (0: none), the
     /// offset of the access from the lowest byte of the group, the bytes of the group
     gl: [u16; 1024],
@@ -787,7 +817,92 @@ struct Jit {
     /// the instruction that is compiled now calls a function of the CPU (2), the function
     /// of the interpreter for it (1)
     helped: u8,
+    /// what the instruction that is compiled now does with the registers in memory (`O_*`)
+    looks: u8,
+    /// the form of the flags as the last instruction that wrote them left it: its locals are as they
+    /// were also when `fl` has NZ by now
+    left: u16,
+    /// registers whose value in memory may be an old one here
+    stale: Set,
+    /// registers that the instruction writes on each of its ways
+    always: Set,
+    /// something is not as `Flow` says: no module like this
+    wrong: bool,
+    /// The bails of a block that have to store registers go to labels at its end. The code behind one
+    /// stores what its bails need more than the ones before them, and goes on with the code of those:
+    /// so a register is stored in one place, not after each of its writes.
+    owed: [(Set, bool); MAX_BLOCK],
+    /// labels that are open, that are in use, and all registers that their code stores
+    owing: usize,
+    owes: usize,
+    owe: Set,
+    /// what may be an old value in memory at the start of the loop
+    turn: Set,
 }
+
+/// registers: X in the low half, V in the high half
+type Set = u64;
+const fn set_of(x: u32, v: u32) -> Set {
+    x as u64 | (v as u64) << 32
+}
+/// A function reads the registers in memory: all of them have to be there before it.
+const O_ALL: u8 = 1;
+/// It may leave the module behind what it writes, and stores what is not in memory yet on that way.
+const O_EXIT: u8 = 2;
+/// It may leave to the interpreter before it writes anything, and the code behind the block stores
+/// what is not in memory yet (`Jit::owed`).
+const O_BAIL: u8 = 4;
+
+/// Where the registers are, from block to block. A jump to a later block of the page keeps the
+/// registers in their locals, and a register is not stored when each way from there writes it again
+/// before something looks at the memory.
+struct Flow {
+    on: bool,
+    /// What an instruction reads before it writes it, what it always writes, what is in locals after
+    /// it if nothing was before, and what it writes but leaves in memory only
+    reads: [Set; 1024],
+    writes: [Set; 1024],
+    have: [Set; 1024],
+    lost: [Set; 1024],
+    looks: [u8; 1024],
+    /// what has to be in memory once the instruction wrote it
+    need: [Set; 1024],
+    /// For the first instruction of a block: what is in locals when a jump of the page comes here
+    /// (all of these jumps come from before it), and what has to be in memory then
+    keep: [Set; 1024],
+    mem: [Set; 1024],
+    /// The same for the jump back of a loop, and what is in locals then
+    back: [Set; 1024],
+    held: [Set; 1024],
+    /// what may be an old value in memory when such a jump comes
+    stale: [Set; 1024],
+    /// The flags (`Fl::form`) that an instruction leaves, 0 if it does not write them; the ones that
+    /// all jumps of the page bring to a block, 0 if they are in FLAGS; and are they there too
+    sets: [u16; 1024],
+    flags: [u16; 1024],
+    saved: [bool; 1024],
+}
+static mut FLOW: Flow = Flow {
+    on: false,
+    reads: [0; 1024],
+    writes: [0; 1024],
+    have: [0; 1024],
+    lost: [0; 1024],
+    looks: [0; 1024],
+    need: [0; 1024],
+    keep: [0; 1024],
+    mem: [0; 1024],
+    back: [0; 1024],
+    held: [0; 1024],
+    stale: [0; 1024],
+    sets: [0; 1024],
+    flags: [0; 1024],
+    saved: [false; 1024],
+};
+/// `a64_jit_config(11, 0)`: each block loads and stores its registers
+pub static mut KEEP: bool = true;
+/// modules that were made a second time because of `wrong`
+pub static mut WRONG: u32 = 0;
 
 struct Group {
     reg: u32,
@@ -854,7 +969,37 @@ const fn off(at: u32) -> u32 {
     if cfg!(feature = "smp") { at - BASE } else { 0 }
 }
 
+/// What the code of an instruction changed, to take it back
+struct State {
+    p: *mut u8,
+    extra: u32,
+    regs: [u32; 6],
+    fl: Fl,
+    fp: bool,
+    looks: u8,
+    sets: [Set; 3],
+    owes: usize,
+}
+
 impl Jit {
+    fn state(&self) -> State {
+        State {
+            p: self.p,
+            extra: self.extra,
+            regs: [self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded],
+            fl: self.fl,
+            fp: self.fp,
+            looks: self.looks,
+            sets: [self.stale, self.always, self.owe],
+            owes: self.owes,
+        }
+    }
+    fn back(&mut self, s: &State) {
+        (self.p, self.extra, self.fl, self.fp, self.looks) = (s.p, s.extra, s.fl, s.fp, s.looks);
+        [self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded] = s.regs;
+        [self.stale, self.always, self.owe] = s.sets;
+        self.owes = s.owes;
+    }
     fn new(src: *const Source) -> Jit {
         // SAFETY: a value of zeroes is one of every field
         let mut j: Jit = unsafe { core::mem::zeroed() };
@@ -1008,6 +1153,7 @@ impl Jit {
         let bit = 1 << n;
         if self.loaded & bit == 0 {
             self.xread |= bit;
+            self.wrong |= self.stale & bit as Set != 0;
             self.xload(n);
             // inside an if, the load is not there for the code after it
             if self.extra == 0 {
@@ -1049,15 +1195,137 @@ impl Jit {
     /// the value on the stack goes to register n
     unsafe fn setx(&mut self, n: u32) {
         self.set(L_X + n);
+        self.xwritten |= 1 << n;
+        if !self.later(1 << n) {
+            self.xstore(n);
+        }
+        if self.extra == 0 {
+            self.loaded |= 1 << n;
+        }
+    }
+    unsafe fn xstore(&mut self, n: u32) {
         self.cnt(1);
         let p0 = self.p;
         self.regs();
         self.get(L_X + n);
         self.mem(0x37, 3, 8 * n);
-        sized(1, p0.wrapping_sub(2), self.p);
-        self.xwritten |= 1 << n;
+        sized(1, p0, self.p);
+    }
+    /// The register of the set gets a value in its local. Can the store wait, for a jump out of the
+    /// block that needs it, or for the next value?
+    unsafe fn later(&mut self, r: Set) -> bool {
+        // behind an if, memory has what it had before, or this value
+        if self.extra != 0 {
+            return false;
+        }
+        self.always |= r;
+        if FLOW.on && FLOW.need[self.cur] & r == 0 {
+            self.stale |= r;
+            true
+        } else {
+            self.stale &= !r;
+            false
+        }
+    }
+    /// stores the registers of the set whose value in memory may be an old one
+    unsafe fn flush(&mut self, which: Set) {
+        let old = self.stale & which;
+        if old == 0 {
+            return;
+        }
+        self.wrong |= old & !set_of(self.loaded, self.vloaded) != 0;
+        for n in 0..32 {
+            if old >> n & 1 != 0 {
+                self.xstore(n);
+            }
+            if old >> 32 >> n & 1 != 0 {
+                self.vstore(n);
+            }
+        }
         if self.extra == 0 {
-            self.loaded |= 1 << n;
+            self.stale &= !old;
+        }
+    }
+    /// A function of the CPU sees the registers in memory from here.
+    fn observed(&mut self) {
+        self.looks |= O_ALL;
+        // SAFETY: only this CPU has it
+        unsafe {
+            self.wrong |= FLOW.on && FLOW.looks[self.cur] & O_ALL == 0;
+        }
+    }
+    /// Where a bail goes that finds these registers with old values in memory: how many labels it
+    /// leaves inside the ones of the exits.
+    fn owe(&mut self) -> u32 {
+        let (old, here) = (self.stale, set_of(self.loaded, self.vloaded));
+        self.wrong |= old & !here != 0;
+        // what a function wrote is newer in memory by now
+        let again = self.owe & !here != 0;
+        if again || old & !self.owe != 0 {
+            if self.owes == self.owing {
+                self.wrong = true;
+                return 0;
+            }
+            if again {
+                self.owe = 0;
+            }
+            self.owed[self.owes] = (old & !self.owe, again);
+            self.owes += 1;
+            self.owe |= old;
+        }
+        if old == 0 && self.owe == 0 {
+            0
+        } else {
+            self.owes as u32
+        }
+    }
+    /// The end of a block with such labels. `falls`: it goes on with the code behind it.
+    unsafe fn pay(&mut self, falls: bool) {
+        if self.owing == 0 {
+            return;
+        }
+        if falls {
+            self.br(self.owing as u32);
+        }
+        for i in (0..self.owing).rev() {
+            self.b(0x0b);
+            self.outer -= 1;
+            if i < self.owes {
+                let (which, last) = self.owed[i];
+                for n in 0..32 {
+                    if which >> n & 1 != 0 {
+                        self.xstore(n);
+                    }
+                    if which >> 32 >> n & 1 != 0 {
+                        self.vstore(n);
+                    }
+                }
+                if last || i == 0 {
+                    self.br(self.outer);
+                }
+            }
+        }
+        self.b(0x0b);
+        self.outer -= 1;
+        self.owing = 0;
+    }
+    /// a jump of the page to the later block at `t`, or to the start of this one
+    unsafe fn edge(&mut self, t: usize) {
+        if self.live[t] {
+            if FLOW.on && FLOW.flags[t] != 0 {
+                self.wrong |= FLOW.flags[t] != self.left;
+                FLOW.saved[t] &= self.fl.saved;
+            } else {
+                self.save_flags();
+            }
+        }
+        if FLOW.on && self.in_loop && t == self.start {
+            self.flush(FLOW.back[t]);
+            self.wrong |= FLOW.held[t] & !set_of(self.loaded, self.vloaded) | self.stale & !(self.turn | FLOW.back[t]) != 0;
+        } else if FLOW.on {
+            self.flush(FLOW.mem[t]);
+            self.wrong |= FLOW.keep[t] & !set_of(self.loaded, self.vloaded) != 0;
+            FLOW.stale[t] |= self.stale & !FLOW.mem[t];
         }
     }
     /// register n or zero, of the width
@@ -1096,29 +1364,38 @@ impl Jit {
     }
     /// V registers are like X registers.
     unsafe fn vget(&mut self, n: u32) {
+        self.usev(n);
+        self.get(L_V + n);
+    }
+    unsafe fn usev(&mut self, n: u32) {
         let bit = 1 << n;
         if self.vloaded & bit == 0 {
             self.vread |= bit;
+            self.wrong |= self.stale & (bit as Set) << 32 != 0;
             self.vload(n);
             if self.extra == 0 {
                 self.vloaded |= bit;
             }
         }
-        self.get(L_V + n);
     }
     unsafe fn vset(&mut self, n: u32) {
         self.set(L_V + n);
         self.moved(n);
+        self.vwritten |= 1 << n;
+        if !self.later(1 << 32 << n) {
+            self.vstore(n);
+        }
+        if self.extra == 0 {
+            self.vloaded |= 1 << n;
+        }
+    }
+    unsafe fn vstore(&mut self, n: u32) {
         self.cnt(8);
         self.regs();
         self.get(L_V + n);
         self.simd(11);
         self.u(3);
         self.u(288 + 16 * n);
-        self.vwritten |= 1 << n;
-        if self.extra == 0 {
-            self.vloaded |= 1 << n;
-        }
     }
     /// V n has another value now
     fn moved(&mut self, n: u32) {
@@ -1146,6 +1423,7 @@ impl Jit {
     unsafe fn helper(&mut self, insn: u32, kind: u32, x: u32, v: bool) {
         let rd = insn & 31;
         self.helped |= 1;
+        self.observed();
         self.regs();
         self.c32(insn);
         self.c32(kind);
@@ -1220,11 +1498,14 @@ impl Jit {
 
     // --- leaving ---
     /// The interpreter must run this instruction if the i32 on the stack is not zero.
+    #[inline(never)]
     unsafe fn bail_if(&mut self) {
+        self.looks |= O_BAIL;
         self.c32(self.cur as u32 | ((self.cur - self.start) as u32) << 10);
         self.set(L_IDX);
+        let label = self.owe();
         self.b(0x0d);
-        let d = self.extra + self.outer;
+        let d = self.extra + if label == 0 { self.outer } else { self.in_loop as u32 + self.owing as u32 - label };
         self.u(d);
     }
     /// Another CPU may change two words at H at once: then an atomic instruction for one of them
@@ -1253,8 +1534,13 @@ impl Jit {
     /// goes on at the instruction `t` of the page (may be 1024: the next page)
     unsafe fn goto(&mut self, t: usize, check: bool) {
         if t < 1024 && self.leader[t] == 2 {
-            if self.live[t] {
-                self.save_flags();
+            let again = self.in_loop && t == self.start;
+            let later = self.bidx[t] as u32 > self.k;
+            if !again && !later {
+                if self.live[t] {
+                    self.save_flags();
+                }
+                self.flush(!0);
             }
             if check {
                 // out of budget: leave
@@ -1262,15 +1548,23 @@ impl Jit {
                 self.c32(0);
                 self.b(0x4c);
                 self.if_();
+                if again {
+                    if self.live[t] {
+                        self.save_flags();
+                    }
+                    self.flush(!0);
+                }
                 self.page_pc(t);
                 self.br_exit(X_JUMP);
                 self.end();
             }
-            if self.in_loop && t == self.start {
+            if again {
+                self.edge(t);
                 self.br(self.extra);
-            } else if self.bidx[t] as u32 > self.k {
-                // a later block: its label is one of the open blocks
-                let d = self.extra + self.in_loop as u32 + self.bidx[t] as u32 - self.k - 1;
+            } else if later {
+                // its label is one of the open blocks
+                self.edge(t);
+                let d = self.extra + self.outer - self.inner[t] as u32;
                 self.br(d);
             } else {
                 self.c32(t as u32);
@@ -1280,6 +1574,7 @@ impl Jit {
         } else {
             self.save_flags();
             self.page_pc(t);
+            self.flush(!0);
             self.leave(if self.call { X_CALL } else { X_JUMP });
         }
     }
@@ -1302,6 +1597,7 @@ impl Jit {
     /// not depend on where its page is, and the engine keeps the compiled code of a module
     /// for the next module of the same bytes (the next pod of the same image).
     unsafe fn leave(&mut self, kind: u32) {
+        self.looks |= O_EXIT;
         self.cnt(9);
         self.cnt(9 + kind as usize);
         let p0 = self.p;
@@ -1328,6 +1624,7 @@ impl Jit {
     /// The pc is the i64 on the stack: goes on there, inside the module if it can.
     unsafe fn goto_dyn(&mut self, op: Op) {
         self.set(NPC);
+        self.flush(!0);
         // a call and its return are a call and a return of modules, also in one page
         if op == Op::Br || !CHAIN {
             self.get(NPC);
@@ -1386,7 +1683,7 @@ impl Jit {
     /// a cell says that the address has these instructions (`inline_helper`); if not, the
     /// call is a call.
     unsafe fn inline(&mut self, to: Option<i64>, words: *const u32, n: u32, at: Option<u32>) -> bool {
-        let (p0, extra0, cells0) = (self.p, self.extra, self.ncells);
+        let (before, cells0) = (self.state(), self.ncells);
         if let Some(at) = at {
             let h = leaf_hash(words, n);
             let site = (self.ncells % NCELLS) * 16;
@@ -1449,8 +1746,7 @@ impl Jit {
             let done = self.insn(w);
             self.pcadj = 0;
             if done != Done::Next {
-                self.p = p0;
-                self.extra = extra0;
+                self.back(&before);
                 self.ncells = cells0;
                 self.noinl[self.cur] = true;
                 return false;
@@ -1486,6 +1782,7 @@ impl Jit {
             self.save_flags();
             self.pcrel(off);
             self.set(NPC);
+            self.flush(!0);
             self.leave(if self.call { X_CALL } else { X_JUMP });
         }
     }
@@ -1497,6 +1794,10 @@ impl Jit {
         self.count();
         self.jump(off);
         self.end();
+        if FLOW.on && self.in_loop && self.cur as i64 + off / 4 == self.start as i64 {
+            // behind the loop: what the rest of the block wants in memory
+            self.flush(FLOW.need[self.cur]);
+        }
     }
 
     // --- memory ---
@@ -1662,6 +1963,10 @@ impl Jit {
                 self.own(at);
                 self.c32(imm);
                 self.mem(0x36, 2, off(at) + 4);
+            } else if kind == K_ADC {
+                self.own(at);
+                self.get(CIN);
+                self.mem(0x36, 2, off(at) + 4);
             }
             self.own(at);
             self.c32(kind as u32 * 2 - !sf as u32);
@@ -1676,6 +1981,77 @@ impl Jit {
         if self.extra == 0 {
             self.fl.saved = true;
         }
+    }
+    /// The flags of FLAGS in the locals of a form. If they cannot have it, the interpreter runs the
+    /// first instruction of the block. `depth`: the label for that.
+    unsafe fn flags_from_memory(&mut self, form: u16, depth: u32) {
+        let Fl { kind, sf, imm, .. } = Fl::of(form, true);
+        if kind == K_NZ {
+            self.need_nz_of_memory();
+            return;
+        }
+        let at = FLAGS_AT;
+        self.own(at);
+        self.mem(0x28, 2, off(at));
+        self.c32(kind as u32 * 2 - !sf as u32);
+        self.b(0x47);
+        self.b(0x04);
+        self.b(0x40);
+        self.c32(0);
+        self.c32(kind as u32 * 2 - !sf as u32);
+        self.c32(0);
+        self.cpu_call(flags_as);
+        self.b(0x0d);
+        self.u(depth + 1);
+        self.b(0x0b);
+        for (i, l64, l32) in [(0, FA, GA), (1, FB, GB)] {
+            if i == 0 || kind != K_LOGIC {
+                self.own(at);
+                self.mem(if sf { 0x29 } else { 0x28 }, 2, off(at) + 8 + 8 * i);
+                self.set(if sf { l64 } else { l32 });
+            }
+        }
+        if imm.is_some() {
+            self.c32(1);
+            self.set(CC);
+        } else if kind == K_ADC {
+            self.own(at);
+            self.mem(0x28, 2, off(at) + 4);
+            self.set(CIN);
+            self.carry_out(sf);
+        }
+    }
+    /// a + b + carry of K_ADC on the stack
+    unsafe fn adc_sum(&mut self, sf: bool) {
+        self.get(if sf { FA } else { GA });
+        self.get(if sf { FB } else { GB });
+        self.ar(0x6a, sf);
+        self.get(CIN);
+        if sf {
+            self.b(0xad);
+        }
+        self.ar(0x6a, sf);
+    }
+    /// CC of K_ADC: the sum is less than a, or the same with a carry in
+    unsafe fn carry_out(&mut self, sf: bool) {
+        let a = if sf { FA } else { GA };
+        self.adc_sum(sf);
+        self.get(a);
+        self.cmp(0x49, sf);
+        self.adc_sum(sf);
+        self.get(a);
+        self.cmp(0x46, sf);
+        self.get(CIN);
+        self.b(0x71);
+        self.b(0x72);
+        self.set(CC);
+    }
+    unsafe fn need_nz_of_memory(&mut self) {
+        for _ in 0..3 {
+            self.c32(0);
+        }
+        self.cpu_call(flags_helper);
+        self.set(NZ);
     }
     /// N and Z of the i64 in MR, or'ed to the i32 on the stack, into NZ
     unsafe fn nz_of_mr(&mut self) {
@@ -1706,6 +2082,10 @@ impl Jit {
         }
         self.c32(29);
         self.b(0x74);
+        self.v_of_mr(sub);
+    }
+    /// the same V, or'ed to the i32 on the stack
+    unsafe fn v_of_mr(&mut self, sub: bool) {
         self.get(MA);
         self.get(MB);
         self.b(0x85);
@@ -1730,13 +2110,7 @@ impl Jit {
         let Fl { kind, sf, imm, saved } = self.fl;
         match kind {
             K_NZ => return,
-            K_MEM => {
-                for _ in 0..3 {
-                    self.c32(0);
-                }
-                self.cpu_call(flags_helper);
-                self.set(NZ);
-            }
+            K_MEM => self.need_nz_of_memory(),
             _ => {
                 for (m, l64, l32) in [(MA, FA, GA), (MB, FB, GB)] {
                     if m == MB && kind == K_LOGIC {
@@ -1757,9 +2131,23 @@ impl Jit {
                     self.get(MB);
                     self.b(if kind == K_SUB { 0x7d } else { 0x7c });
                 }
+                if kind == K_ADC {
+                    self.get(CIN);
+                    self.b(0xad);
+                    if !sf {
+                        self.c64(32);
+                        self.b(0x86);
+                    }
+                    self.b(0x7c);
+                }
                 self.set(MR);
                 if kind == K_LOGIC {
                     self.c32(0);
+                } else if kind == K_ADC {
+                    self.get(CC);
+                    self.c32(29);
+                    self.b(0x74);
+                    self.v_of_mr(false);
                 } else {
                     self.cv_of_mr(kind == K_SUB);
                 }
@@ -1808,12 +2196,54 @@ impl Jit {
                 };
                 self.cmp(op, sf);
             }
+            // the carry: the sum is less than an operand
+            K_ADD if matches!(cond, 2 | 3) => {
+                self.get(a);
+                self.get(b);
+                self.ar(0x6a, sf);
+                self.get(a);
+                self.cmp(if cond == 2 { 0x49 } else { 0x4f }, sf);
+            }
             K_ADD if matches!(cond, 0 | 1 | 4 | 5) => {
                 self.get(a);
                 self.get(b);
                 self.ar(0x6a, sf);
                 self.c(0, sf);
                 self.cmp([0x46, 0x47, 0, 0, 0x48, 0x4e][cond as usize], sf);
+            }
+            K_ADC if matches!(cond, 0..=5 | 8..=11) => {
+                match cond {
+                    2 | 3 | 8 | 9 => {
+                        self.get(CC);
+                        if cond & 1 != 0 {
+                            self.b(0x45);
+                        }
+                    }
+                    10 | 11 => {
+                        // the sign of the sum, turned around by an overflow
+                        for l in [a, b] {
+                            self.get(l);
+                            self.adc_sum(sf);
+                            self.ar(0x73, sf);
+                        }
+                        self.ar(0x71, sf);
+                        self.adc_sum(sf);
+                        self.ar(0x73, sf);
+                    }
+                    _ => self.adc_sum(sf),
+                }
+                if cond >= 8 && cond < 10 {
+                    self.adc_sum(sf);
+                }
+                if !matches!(cond, 2 | 3) {
+                    self.c(0, sf);
+                    self.cmp([0x46, 0x47, 0, 0, 0x48, 0x4e, 0, 0, 0x47, 0x46, 0x4e, 0x48][cond as usize], sf);
+                }
+                if cond == 8 {
+                    self.b(0x71);
+                } else if cond == 9 {
+                    self.b(0x72);
+                }
             }
             K_LOGIC => {
                 let op = match cond {
@@ -1859,34 +2289,28 @@ impl Jit {
         }
         self.need_nz();
         self.get(NZ);
+        // the engine does not turn a comparison of a comparison with 0 into one
+        let not = cond & 1 != 0;
         match cond >> 1 {
-            0 => {
-                self.c32(0x4000_0000);
+            0 | 1 | 3 => {
+                self.c32([0x4000_0000, 0x2000_0000, 0, 0x1000_0000][cond as usize >> 1]);
                 self.b(0x71);
-                self.c32(0);
-                self.b(0x47);
-            }
-            1 => {
-                self.c32(0x2000_0000);
-                self.b(0x71);
-                self.c32(0);
-                self.b(0x47);
+                if not {
+                    self.b(0x45);
+                } else {
+                    self.c32(0);
+                    self.b(0x47);
+                }
             }
             2 => {
                 self.c32(0);
-                self.b(0x48);
-            }
-            3 => {
-                self.c32(0x1000_0000);
-                self.b(0x71);
-                self.c32(0);
-                self.b(0x47);
+                self.b(if not { 0x4e } else { 0x48 });
             }
             4 => {
                 self.c32(0x6000_0000);
                 self.b(0x71);
                 self.c32(0x2000_0000);
-                self.b(0x46);
+                self.b(if not { 0x47 } else { 0x46 });
             }
             5 => {
                 // N == V
@@ -1895,7 +2319,7 @@ impl Jit {
                 self.b(0x74);
                 self.b(0x73);
                 self.c32(0);
-                self.b(0x4e);
+                self.b(if not { 0x48 } else { 0x4e });
             }
             _ => {
                 // Z == 0 and N == V
@@ -1908,11 +2332,8 @@ impl Jit {
                 self.b(0x74);
                 self.b(0x72);
                 self.c32(0);
-                self.b(0x4e);
+                self.b(if not { 0x48 } else { 0x4e });
             }
-        }
-        if cond & 1 != 0 {
-            self.b(0x45);
         }
     }
 
@@ -2144,9 +2565,12 @@ impl Jit {
                     self.b(0xa7);
                 }
                 self.set(a);
+                // a + imm has the flags of a - -imm, and each condition of that is one comparison
+                let minus = !sub && imm != 0;
+                let imm = if minus { imm.wrapping_neg() } else { imm };
                 self.c(imm, sf);
                 self.set(b);
-                self.addsub(insn, sf, sub, true, false);
+                self.addsub(insn, sf, sub || minus, true, false);
             }
             return Done::Next;
         }
@@ -2314,7 +2738,7 @@ impl Jit {
         }
         if let Some(k) = fam(op, Op::Adc32, Op::Sbcs64) {
             let (sf, sub, flags) = (k >= 4, k & 2 != 0, k & 1 != 0);
-            let (a, b, r) = if sf { (T1, T2, T3) } else { (I0, I1, I2) };
+            let (a, b) = if sf { (T1, T2) } else { (I0, I1) };
             // a + b + C, with b inverted for SBC
             self.rz(rn, sf);
             self.set(a);
@@ -2324,80 +2748,25 @@ impl Jit {
                 self.ar(0x73, sf);
             }
             self.set(b);
-            self.need_nz();
-            self.get(a);
-            self.get(b);
-            self.ar(0x6a, sf);
-            self.get(NZ);
-            self.c32(29);
-            self.b(0x76);
-            self.c32(1);
-            self.b(0x71);
-            if sf {
-                self.b(0xad);
-            }
-            self.ar(0x6a, sf);
-            self.set(r);
+            self.cond(2);
             if flags {
-                // carry: the sum is below a, or equal with a carry in
-                let cin = if sf { T0 } else { H };
-                self.get(NZ);
-                self.c32(29);
-                self.b(0x76);
-                self.c32(1);
-                self.b(0x71);
+                self.set(CIN);
+                for (l, from) in [(if sf { FA } else { GA }, a), (if sf { FB } else { GB }, b)] {
+                    self.get(from);
+                    self.set(l);
+                }
+                self.carry_out(sf);
+                self.lazy(K_ADC, sf);
+                self.adc_sum(sf);
+            } else {
                 if sf {
                     self.b(0xad);
                 }
-                self.set(cin);
-                self.get(r);
-                if sf {
-                    self.c64(32);
-                    self.b(0x88);
-                    self.b(0xa7);
-                }
-                self.c32(0x8000_0000);
-                self.b(0x71);
-                self.get(r);
-                self.cmp(0x45, sf);
-                self.c32(30);
-                self.b(0x74);
-                self.b(0x72);
-                self.get(r);
-                self.get(a);
-                self.cmp(0x49, sf);
-                self.get(r);
-                self.get(a);
-                self.cmp(0x46, sf);
-                self.get(cin);
-                self.cmp(0x45, sf);
-                self.b(0x45);
-                self.b(0x71);
-                self.b(0x72);
-                self.c32(29);
-                self.b(0x74);
-                self.b(0x72);
                 self.get(a);
                 self.get(b);
-                self.ar(0x73, sf);
-                self.c(!0, sf);
-                self.ar(0x73, sf);
-                self.get(a);
-                self.get(r);
-                self.ar(0x73, sf);
-                self.ar(0x71, sf);
-                self.c(if sf { 63 } else { 31 }, sf);
-                self.ar(0x76, sf);
-                if sf {
-                    self.b(0xa7);
-                }
-                self.c32(28);
-                self.b(0x74);
-                self.b(0x72);
-                self.set(NZ);
-                self.eager();
+                self.ar(0x6a, sf);
+                self.ar(0x6a, sf);
             }
-            self.get(r);
             self.wz(rd, sf);
             return Done::Next;
         }
@@ -2421,6 +2790,26 @@ impl Jit {
         }
         if let Some(k) = fam(op, Op::Csel32, Op::Csneg64) {
             let sf = k >= 4;
+            if rn == 31 && rm == 31 && matches!(k & 3, 1 | 2) {
+                // CSET, CSETM
+                match (insn >> 12) & 15 {
+                    14 | 15 => self.c32(0),
+                    c => self.cond(c ^ 1),
+                }
+                if k & 3 == 2 {
+                    self.set(I0);
+                    self.c32(0);
+                    self.get(I0);
+                    self.b(0x6b);
+                    if sf {
+                        self.b(0xac);
+                        self.wz(rd, true);
+                        return Done::Next;
+                    }
+                }
+                self.wz(rd, false);
+                return Done::Next;
+            }
             self.rz(rn, sf);
             self.rz(rm, sf);
             match k & 3 {
@@ -2503,8 +2892,8 @@ impl Jit {
                     if next & 0xffff_fc00 == clz && (next >> 5) & 31 == rd && next & 31 == rd && self.leader[self.cur + 1] == 0 && rd != 31 {
                         self.rz(rn, sf);
                         self.ar(0x68, sf);
-                        self.wz(rd, sf);
                         self.cur += 1;
+                        self.wz(rd, sf);
                         return Done::Next;
                     }
                     self.rz(rn, sf);
@@ -2831,7 +3220,7 @@ impl Jit {
             Op::Br | Op::Blr | Op::Ret => {
                 if op == Op::Blr {
                     if let Some((words, n, at)) = self.callee(None) {
-                        let p0 = self.p;
+                        let before = self.state();
                         self.rz(rn, true);
                         self.set(NPC);
                         self.pcrel(4);
@@ -2839,7 +3228,7 @@ impl Jit {
                         if self.inline(None, words, n, at) {
                             return Done::Next;
                         }
-                        self.p = p0;
+                        self.back(&before);
                     }
                 }
                 self.save_flags();
@@ -3098,21 +3487,24 @@ impl Jit {
                 Done::Next
             }
             Op::Simd => {
-                let save = (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp);
+                let save = self.state();
+                let fp = core::mem::take(&mut self.fp);
+                self.flushes = false;
                 let done = self.fpsimd(op, insn);
-                if done != Done::Unsupported {
+                if done != Done::Unsupported && self.flushes_all(fp) {
                     return done;
                 }
                 // what has no code here: the function of the interpreter
-                (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp) = save;
+                self.back(&save);
                 if self.simd_more(insn) {
                     return Done::Next;
                 }
-                (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp) = save;
-                if VECTORS && self.vectors(insn) {
+                self.back(&save);
+                (self.fp, self.flushes) = (false, false);
+                if VECTORS && self.vectors(insn) && self.flushes_all(fp) {
                     return Done::Next;
                 }
-                (self.p, self.extra, self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded, self.fl, self.fp) = save;
+                self.back(&save);
                 self.helper(insn, 4, rd, true);
                 Done::Next
             }
@@ -3597,6 +3989,60 @@ impl Jit {
         self.simd(if dbl { 33 } else { 31 });
         self.b(0);
     }
+    /// Does the code of the instruction do what the module needs? `fp`: there were floats before it.
+    fn flushes_all(&mut self, fp: bool) -> bool {
+        let all = !self.fz || !self.fp || self.flushes;
+        self.fp |= fp;
+        all
+    }
+    /// Flush to zero: the lanes of the vector on the stack that are too small for normal numbers become
+    /// zeroes of their sign, if FPCR says so (`flush_to_zero`).
+    unsafe fn flushed(&mut self, dbl: bool) {
+        self.flushes = true;
+        if !self.fz {
+            return;
+        }
+        self.tee(VF);
+        self.get(VF);
+        self.simd(if dbl { 236 } else { 224 });
+        self.fz_cell(dbl, 0);
+        self.simd(if dbl { 73 } else { 67 });
+        let mut v = [0xff; 16];
+        v[3] = 0x7f;
+        v[7] = 0x7f;
+        v[11] = 0x7f;
+        v[15] = 0x7f;
+        if dbl {
+            (v[3], v[11]) = (0xff, 0xff);
+        }
+        self.vconst(&v);
+        self.simd(78);
+        self.simd(79);
+    }
+    /// The mask on the stack, without the lanes of l that were rounded to the smallest normal number:
+    /// the interpreter knows if they were one before.
+    unsafe fn no_tie(&mut self, l: u32, dbl: bool) {
+        if self.fz {
+            self.get(l);
+            self.simd(if dbl { 236 } else { 224 });
+            self.fz_cell(dbl, 1);
+            self.simd(if dbl { 72 } else { 66 });
+            self.simd(78);
+        }
+    }
+    unsafe fn fz_cell(&mut self, dbl: bool, tie: u32) {
+        self.own(FZ_AT);
+        self.simd(0);
+        self.u(3);
+        self.u(off(FZ_AT) + dbl as u32 * 32 + tie * 16);
+    }
+    /// `fget` of an operand of arithmetic
+    unsafe fn farg(&mut self, n: u32, dbl: bool) {
+        self.vget(n);
+        self.flushed(dbl);
+        self.simd(if dbl { 33 } else { 31 });
+        self.b(0);
+    }
     /// bails unless the value in F0 or S0 is finite (a NaN or an infinity may need flags
     /// or the NaN rules of Arm), then writes it to V rd
     unsafe fn fput(&mut self, rd: u32, dbl: bool, check: bool) {
@@ -3619,6 +4065,17 @@ impl Jit {
                 }
                 self.b(0x5d);
             }
+            if self.fz {
+                // rounded to the smallest normal number: was it one before?
+                self.get(l);
+                self.b(if dbl { 0x99 } else { 0x8b });
+                self.own(FZ_AT);
+                self.b(if dbl { 0x2b } else { 0x2a });
+                self.u(2);
+                self.u(off(FZ_AT) + 16 + dbl as u32 * 32);
+                self.b(if dbl { 0x62 } else { 0x5c });
+                self.b(0x71);
+            }
             self.b(0x45);
             self.bail_if();
         }
@@ -3626,6 +4083,9 @@ impl Jit {
         self.get(l);
         self.simd(if dbl { 34 } else { 32 });
         self.b(0);
+        if check {
+            self.flushed(dbl);
+        }
         self.vset(rd);
     }
 
@@ -3774,7 +4234,7 @@ impl Jit {
                 let (a, b) = if dbl { (F0, F1) } else { (S0, S1) };
                 let (eq, lt, ne) = if dbl { (0x61, 0x63, 0x62) } else { (0x5b, 0x5d, 0x5c) };
                 self.fp = true;
-                self.fget(rn, dbl);
+                self.farg(rn, dbl);
                 self.set(a);
                 if insn & 8 != 0 {
                     if dbl {
@@ -3789,7 +4249,7 @@ impl Jit {
                         }
                     }
                 } else {
-                    self.fget(rm, dbl);
+                    self.farg(rm, dbl);
                 }
                 self.set(b);
                 self.get(a);
@@ -3909,8 +4369,8 @@ impl Jit {
                     5 => 0xa4,
                     _ => return Done::Unsupported,
                 };
-                self.fget(rn, dbl);
-                self.fget(rm, dbl);
+                self.farg(rn, dbl);
+                self.farg(rm, dbl);
                 self.b(if dbl { o } else { o - 14 });
                 self.set(f0);
                 if opcode == 8 {
@@ -3934,19 +4394,23 @@ impl Jit {
                         self.vset(rd);
                     }
                     k @ 1..=3 => {
-                        self.fget(rn, dbl);
+                        if k == 3 {
+                            self.farg(rn, dbl);
+                        } else {
+                            self.fget(rn, dbl);
+                        }
                         self.b([0x99, 0x9a, 0x9f][k as usize - 1] - if dbl { 0 } else { 14 });
                         self.set(f0);
                         self.fput(rd, dbl, k == 3);
                     }
                     4 if dbl => {
-                        self.fget(rn, true);
+                        self.farg(rn, true);
                         self.b(0xb6);
                         self.set(S0);
                         self.fput(rd, false, true);
                     }
                     5 if !dbl => {
-                        self.fget(rn, false);
+                        self.farg(rn, false);
                         self.b(0xbb);
                         self.set(F0);
                         self.fput(rd, true, true);
@@ -3976,7 +4440,7 @@ impl Jit {
                 let sf = insn >> 31 != 0;
                 match (insn >> 16) & 31 {
                     k @ (2 | 3) => {
-                        self.fp = true;
+                        (self.fp, self.flushes) = (true, true);
                         self.rz(rn, sf);
                         self.b(match (dbl, sf) {
                             (true, true) => 0xb9,
@@ -3990,7 +4454,7 @@ impl Jit {
                     k @ (0x18 | 0x19) => {
                         // FCVTZS, FCVTZU; out of range and NaN: the interpreter
                         self.fp = true;
-                        self.fget(rn, dbl);
+                        self.farg(rn, dbl);
                         self.set(f0);
                         let limit = if sf { 9223372036854775808.0f64 } else { 2147483648.0 };
                         let konst = |j: &mut Jit, x: f64| {
@@ -4051,9 +4515,10 @@ impl Jit {
             }
             let ra = (insn >> 10) & 31;
             let (o1, o0) = (insn & (1 << 21) != 0, insn & 0x8000 != 0);
-            self.vget(rn);
-            self.vget(rm);
-            self.vget(ra);
+            for r in [rn, rm, ra] {
+                self.vget(r);
+                self.flushed(dbl);
+            }
             if o1 {
                 // (the operand, not the result: 6 - 2 * 3 is +0 in all four)
                 self.simd(if dbl { 237 } else { 225 });
@@ -4070,7 +4535,7 @@ impl Jit {
             let dbl = insn & (1 << 22) != 0;
             let u = insn & (1 << 29) != 0;
             let f0 = if dbl { F0 } else { S0 };
-            self.fp = true;
+            (self.fp, self.flushes) = (true, true);
             if insn & 0x0080_0000 == 0 {
                 self.vget(rn);
                 self.simd(if dbl { 29 } else { 27 });
@@ -4082,7 +4547,7 @@ impl Jit {
                 if u {
                     return Done::Unsupported;
                 }
-                self.fget(rn, dbl);
+                self.farg(rn, dbl);
                 self.tee(f0);
                 self.b(if dbl { 0x99 } else { 0x8b });
                 if dbl {
@@ -4114,8 +4579,8 @@ impl Jit {
         if insn & 0xffa0_fc00 == 0x7ea0_d400 {
             let dbl = insn & (1 << 22) != 0;
             let f0 = if dbl { F0 } else { S0 };
-            self.fget(rn, dbl);
-            self.fget(rm, dbl);
+            self.farg(rn, dbl);
+            self.farg(rm, dbl);
             self.b(if dbl { 0xa1 } else { 0x93 });
             self.b(if dbl { 0x99 } else { 0x8b });
             self.set(f0);
@@ -4244,7 +4709,7 @@ impl Jit {
                     }
                 }
                 0x1d if size == 0 => {
-                    self.fp = true;
+                    (self.fp, self.flushes) = (true, true);
                     self.vget(rn);
                     self.simd(250 + u as u32);
                 }
@@ -4378,9 +4843,12 @@ impl Jit {
             };
             self.fp = true;
             self.vget(rn);
+            self.flushed(dbl);
             self.vget(rm);
+            self.flushed(dbl);
             if o == 0 {
                 self.vget(rd);
+                self.flushed(dbl);
                 self.simd(if dbl { 0x107 } else { 0x105 } + a as u32);
             } else {
                 self.simd(o);
@@ -4402,10 +4870,12 @@ impl Jit {
             }
             self.vconst(&inf);
             self.simd(if dbl { 73 } else { 67 });
+            self.no_tie(VT0, dbl);
             self.simd(if dbl { 195 } else { 163 });
             self.b(0x45);
             self.bail_if();
             self.get(VT0);
+            self.flushed(dbl);
             self.vset(rd);
             return Done::Next;
         }
@@ -5050,8 +5520,43 @@ unsafe fn find(r: *mut crate::Regs, pc: u64) -> Option<usize> {
     let slot = s - 1;
     // a module that needs the default FPCR is not entered with another one (a change of
     // FPCR makes the cells invalid)
-    let fits = (*pages::ops(slot).add((pc as usize & 0xffc) >> 2)).kind == hot::k::Jit && ((*pages::meta(slot)).flags & PAGE_FP == 0 || (*r).fpcr == 0);
-    fits.then_some(slot)
+    ((*pages::ops(slot).add((pc as usize & 0xffc) >> 2)).kind == hot::k::Jit && fits(slot, (*r).fpcr)).then_some(slot)
+}
+
+/// Can the module of the page run with this FPCR? One with floats only rounds to the nearest, and
+/// flushes to zero only if it was made for that: the page gets one if it asks for it here. (The
+/// other bits are for NaNs and half precision, which are the work of the interpreter.)
+pub unsafe fn fits(slot: usize, fpcr: u32) -> bool {
+    let pm = pages::meta(slot);
+    if (*pm).flags & PAGE_FP == 0 || !fp::special_fpcr(fpcr) {
+        return true;
+    }
+    if fpcr & fp::FPCR_RMODE != 0 {
+        return false;
+    }
+    if (*pm).flags & (PAGE_FZ | PAGE_FLUSH) == 0 {
+        (*pm).flags |= PAGE_FLUSH;
+        (*pm).hot = 0;
+        (*pm).limit = first();
+    }
+    (*pm).flags & PAGE_FZ != 0
+}
+/// Is a page that is hot in the interpreter one to compile? Not if it has a module, unless that is one
+/// that `fits` refuses.
+pub fn wanted(flags: u32) -> bool {
+    flags & pages::PAGE_JIT == 0 || flags & (PAGE_FP | PAGE_FZ | PAGE_FLUSH) == PAGE_FP | PAGE_FLUSH
+}
+
+/// What a module with PAGE_FZ compares floats with, singles and then doubles. A smaller one is flushed to
+/// zero: the smallest normal number, or 0. And a result that may have been smaller before it was
+/// rounded is the work of the interpreter: that number, or a NaN, which nothing is equal to.
+pub unsafe fn flush_to_zero(on: bool) {
+    let at = crate::layout::FZ_AT as *mut u64;
+    let (single, double) = (f32::MIN_POSITIVE.to_bits() as u64 * 0x1_0000_0001, f64::MIN_POSITIVE.to_bits());
+    for (i, v) in (if on { [single, single, double, double] } else { [0, !0, 0, !0] }).into_iter().enumerate() {
+        *at.add(2 * i) = v;
+        *at.add(2 * i + 1) = v;
+    }
 }
 
 /// NZCV of FLAGS
@@ -5060,6 +5565,33 @@ extern "C" fn flags_helper(_: *mut crate::Regs, _: u32, _: i32) -> i32 {
         let nz = nzcv();
         set_nzcv(nz);
         nz as i32
+    }
+}
+
+/// Gives FLAGS another kind with the same NZCV; 1 if it has none.
+extern "C" fn flags_as(_: *mut crate::Regs, kind: u32, _: i32) -> i32 {
+    // the upper halves of the operands for each NZCV, the lower ones are 0
+    const NO: [u32; 2] = [1, !0];
+    const N: u32 = 1 << 31;
+    const P: u32 = 1 << 30;
+    const SUB: [[u32; 2]; 16] = [[0, N | P], NO, [2, 1], [N, P], NO, NO, [0, 0], NO, [0, 1], [P, N], [N | P, 1], NO, NO, NO, NO, NO];
+    const ADD: [[u32; 2]; 16] = [[1, 0], NO, [!0, 2], [N, N | 1], [0, 0], NO, [!0, 1], [N, N], [N, 0], [P, P], [N | P, N | P], NO, NO, NO, NO, NO];
+    const LOGIC: [[u32; 2]; 16] = [[1, 0], NO, NO, NO, [0, 0], NO, NO, NO, [N, 0], NO, NO, NO, NO, NO, NO, NO];
+    // SAFETY: only this CPU has it
+    unsafe {
+        let nz = nzcv();
+        let [a, b] = match (kind + 1) as u8 / 2 {
+            K_SUB => &SUB,
+            K_LOGIC => &LOGIC,
+            _ => &ADD,
+        }[nz as usize >> 28];
+        if [a, b] == NO {
+            return 1;
+        }
+        let down = 32 - (kind & 1) * 32;
+        *FLAGS = Flags { kind, nz: 0, a: (a as u64) << down, b: (b as u64) << down };
+        debug_assert!(nzcv() == nz);
+        0
     }
 }
 
@@ -5104,6 +5636,7 @@ pub unsafe fn init() {
     if PRICE[0] == 0 {
         PRICE = host_price();
     }
+    flush_to_zero(false);
     let mut j = Jit::new(core::ptr::null());
     let x = (1.0f64 + 1.0 / (1u64 << 30) as f64).to_le_bytes();
     let y = (-(1.0f64 + 1.0 / (1u64 << 29) as f64)).to_le_bytes();
@@ -5152,7 +5685,7 @@ pub unsafe fn init() {
 }
 
 /// The table has a new module of the page: the entries of the one before are gone, and the ones of
-/// this one, a bit for each instruction, lead into it. `fp` is PAGE_FP or 0.
+/// this one, a bit for each instruction, lead into it. `fp` is the one of `Made`.
 pub unsafe fn entries(slot: usize, starts: &[u32; 32], fp: u32) {
     let (pm, ops) = (pages::meta(slot), pages::ops(slot));
     for i in 0..1024 {
@@ -5162,11 +5695,12 @@ pub unsafe fn entries(slot: usize, starts: &[u32; 32], fp: u32) {
             *(ops.add(i) as *mut u64) = hot::prepare(*(((*pm).key - 1) as *const u32).add(i), i as u32);
         }
     }
-    if fp != 0 && (*pm).flags & (PAGE_FP | pages::PAGE_JIT) == pages::PAGE_JIT {
+    let had = (*pm).flags & (PAGE_FP | PAGE_FZ | pages::PAGE_JIT);
+    if fp != 0 && (had == pages::PAGE_JIT || had & !fp & PAGE_FZ != 0) {
         // the cells that lead here did not look at FPCR
         mmu::renew();
     }
-    (*pm).flags = ((*pm).flags & !PAGE_FP | pages::PAGE_SEEN | pages::PAGE_JIT | fp) + pages::PAGE_MODULE;
+    (*pm).flags = ((*pm).flags & !(PAGE_FP | PAGE_FZ) | pages::PAGE_SEEN | pages::PAGE_JIT | fp) + pages::PAGE_MODULE;
     hot::join(ops, 0, 1024);
 }
 
@@ -5235,9 +5769,188 @@ pub unsafe fn adopt(slot: usize, made: &Made, ran: &[u32; 32], callees: &[Callee
     true
 }
 
+/// `Flow::flags` while the jumps bring different ones
+const MIXED: u16 = !0;
+
+/// Fills `FLOW` for the blocks of a page. All jumps that keep registers in locals go forward, so one
+/// way through the page is enough for each of the questions.
+unsafe fn flow(j: &Jit, ok: &[bool; 1024], next: &[bool; 1024]) {
+    let f = &mut *(&raw mut FLOW);
+    let block = |i: usize| i < 1024 && j.leader[i] == 2;
+    // where a jump that is no call goes in the page
+    let jump = |i: usize| {
+        let insn = j.word(i);
+        if decode(insn) == Op::Bl {
+            return None;
+        }
+        jump_target(insn, i).map(|t| if (0..1024).contains(&t) && block(t as usize) { t as usize } else { 1024 })
+    };
+    let ends = |i: usize| !next[i] || i == 1023 || !ok[i + 1] || j.leader[i + 1] != 0;
+    // what is read from an instruction on before it is written (in `need` for now), and the blocks
+    // that a jump back or the return of a call goes to
+    let (mut direct, mut outside) = ([0u32; 32], [0u32; 32]);
+    for i in (0..1024).rev().filter(|&i| ok[i]) {
+        let mut after = if next[i] && i < 1023 && ok[i + 1] { f.need[i + 1] } else { 0 };
+        if let Some(t) = jump(i) {
+            if t < 1024 && t > i {
+                after |= f.need[t];
+                direct[t >> 5] |= 1 << (t & 31);
+            } else if t < 1024 {
+                outside[t >> 5] |= 1 << (t & 31);
+            }
+        }
+        f.need[i] = f.reads[i] | after & !(f.writes[i] | f.lost[i]);
+        if i < 1023 && matches!(decode(j.word(i)), Op::Bl | Op::Blr) {
+            outside[(i + 1) >> 5] |= 1 << ((i + 1) & 31);
+        }
+    }
+    // what is in locals: in `keep` what all jumps to a block have
+    let mut covered = [0u32; 32];
+    let mut came = [0u32; 32];
+    f.keep = [!0; 1024];
+    f.stale = [0; 1024];
+    f.back = [0; 1024];
+    f.held = [0; 1024];
+    f.flags = [0; 1024];
+    f.saved = [true; 1024];
+    for l in (0..1024).filter(|&l| block(l)) {
+        let (own, _) = before_write(f, l, ends);
+        let far = !bit(&outside, l) && (bit(&direct, l) || !bit(&(*j.src).marks, l) || l > 0 && ok[l - 1] && next[l - 1]);
+        // a block that is entered from outside loads only what it reads itself
+        let want = if far { f.need[l] } else { own };
+        f.keep[l] = if bit(&came, l) { f.keep[l] & want } else { 0 };
+        let mut have = f.keep[l] | j.repeats(l, ends).map_or(0, |end| before_write(f, l, |i| i == end).0);
+        // a block that a jump back goes to finds the flags in memory
+        if !bit(&came, l) || bit(&outside, l) || !j.live[l] || f.flags[l] == MIXED {
+            f.flags[l] = 0;
+        }
+        let mut flags = f.flags[l];
+        let mut led = [0u16; 2];
+        let mut i = l;
+        loop {
+            let g = j.gl[i];
+            if g != 0 {
+                let w = mem_form(decode(j.word(i)), j.word(i)).is_some_and(|m| m.3) as usize;
+                if g as usize == i + 1 {
+                    led[w] = g;
+                } else if led[w] == g {
+                    covered[i >> 5] |= 1 << (i & 31);
+                }
+            }
+            have = have & !f.lost[i] | f.have[i];
+            let op = decode(j.word(i));
+            if flag_use(op).1 {
+                flags = f.sets[i];
+            } else if matches!(op, Op::Bl | Op::Blr) {
+                flags = 0;
+            }
+            let end = ends(i);
+            for t in [jump(i), (end && next[i]).then_some(i + 1)].into_iter().flatten() {
+                if t > i && block(t) {
+                    f.keep[t] &= have;
+                    f.flags[t] = if bit(&came, t) && f.flags[t] != flags || flags == 0 { MIXED } else { flags };
+                    came[t >> 5] |= 1 << (t & 31);
+                }
+            }
+            if end {
+                break;
+            }
+            i += 1;
+        }
+    }
+    // what has to be in memory: `all` for each way from here, `main` for the way through the block
+    for l in (0..1024).rev().filter(|&l| block(l)) {
+        let (own, last) = before_write(f, l, ends);
+        let to = |t: usize, i: usize, f: &Flow| if t > i && block(t) { f.mem[t] } else { !0 };
+        let (mut all, mut main, mut seen, mut lost) = (0, 0, 0, false);
+        for i in (l..=last).rev() {
+            let t = jump(i);
+            if i == last {
+                all = match t {
+                    _ if next[i] => to(i + 1, i, f),
+                    Some(t) => to(t, i, f),
+                    _ => !0,
+                };
+                main = all;
+            }
+            f.need[i] = main;
+            if t == Some(l) {
+                // a loop stores what it has to on its ways out: this one is one of them
+                main = 0;
+            }
+            if let Some(t) = t {
+                all |= to(t, i, f);
+            }
+            all &= !f.writes[i];
+            main &= !f.writes[i];
+            seen &= !f.writes[i];
+            if t.is_none() && f.looks[i] & O_EXIT != 0 {
+                all = !0;
+            }
+            if f.looks[i] & O_ALL != 0 {
+                (all, main, lost) = (!0, !0, true);
+            }
+            if f.looks[i] & O_BAIL != 0 && !bit(&covered, i) {
+                seen = !0;
+            }
+        }
+        f.mem[l] = all | (own | seen) & !f.keep[l];
+        if let Some(end) = j.repeats(l, ends) {
+            // what the loop writes is in locals from the start, and only its exits store it, unless a
+            // function in it reads the registers in memory
+            let writes = if lost { 0 } else { (l..=end).fold(0, |w, i| w | f.writes[i] & f.have[i]) };
+            f.held[l] = before_write(f, l, |i| i == end).0 | f.keep[l] | writes & (all | seen);
+            f.back[l] = if lost { all | seen } else { (all | seen) & !f.held[l] };
+        }
+    }
+}
+
+/// What the block at `l` reads before it writes it, up to the instruction that `end` names, and that
+/// instruction
+fn before_write(f: &Flow, l: usize, end: impl Fn(usize) -> bool) -> (Set, usize) {
+    let (mut reads, mut written) = (0, 0);
+    let mut i = l;
+    loop {
+        reads |= f.reads[i] & !written;
+        written |= f.writes[i];
+        if end(i) {
+            return (reads, i);
+        }
+        i += 1;
+    }
+}
+
+impl Jit {
+    /// the last instruction of the block at `l` that jumps to its start
+    unsafe fn repeats(&self, l: usize, ends: impl Fn(usize) -> bool) -> Option<usize> {
+        let (mut i, mut found) = (l, None);
+        loop {
+            if decode(self.word(i)) != Op::Bl && jump_target(self.word(i), i) == Some(l as i64) {
+                found = Some(i);
+            }
+            if ends(i) {
+                return found;
+            }
+            i += 1;
+        }
+    }
+}
+
 /// Makes a module of the blocks of instructions that ran.
 pub unsafe fn build(src: &Source) -> Made {
+    match make(src, KEEP) {
+        Some(made) => made,
+        None => {
+            WRONG += 1;
+            make(src, false).unwrap_or(NOTHING)
+        }
+    }
+}
+
+/// None: the code does not do what `flow` was told
+unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     let mut j = Jit::new(src);
+    FLOW.on = false;
     // the group of cells, found by 64 words of the page
     let mut h = 0x811c_9dc5u32;
     for i in 0..64 {
@@ -5247,9 +5960,7 @@ pub unsafe fn build(src: &Source) -> Made {
     j.cells = CELLS + (h >> 10) % CELL_GROUPS * NCELLS * 16;
     let mut dec = [false; 1024];
     let mut unsup = [false; 1024];
-    let mut xr = [0u32; 1024];
     let mut xw = [0u32; 1024];
-    let mut vr = [0u32; 1024];
     let mut next = [false; 1024];
     let mut ok = [false; 1024];
     for i in 0..1024 {
@@ -5281,13 +5992,22 @@ pub unsafe fn build(src: &Source) -> Made {
         j.vread = 0;
         j.vwritten = 0;
         j.vloaded = 0;
+        j.always = 0;
+        j.looks = 0;
+        j.fl = FL_MEM;
+        j.vcopy = (32, 32);
+        j.lanes = [crypto_code::NO_LANES; 2];
         let end = match op {
             Op::Udf => Done::Unsupported,
             _ => j.insn(insn),
         };
-        xr[i] = j.xread;
         xw[i] = j.xwritten;
-        vr[i] = j.vread;
+        FLOW.reads[i] = set_of(j.xread, j.vread);
+        FLOW.writes[i] = j.always;
+        FLOW.have[i] = set_of(j.loaded, j.vloaded);
+        FLOW.lost[i] = set_of(j.xwritten, j.vwritten) & !FLOW.have[i];
+        FLOW.looks[i] = j.looks;
+        FLOW.sets[i] = j.fl.form();
         next[i] = end == Done::Next;
         if end == Done::Unsupported {
             unsup[i] = true;
@@ -5320,7 +6040,7 @@ pub unsafe fn build(src: &Source) -> Made {
         run += 1;
     }
     if n == 0 {
-        return NOTHING;
+        return Some(NOTHING);
     }
     FINAL = false;
     // may the flags be read after they are here, before an instruction writes them? What is
@@ -5348,23 +6068,36 @@ pub unsafe fn build(src: &Source) -> Made {
             break;
         }
     }
+    for l in 0..1024 {
+        if j.leader[l] == 2 {
+            j.plan(l, &ok, &xw, &next);
+        }
+    }
+    if keep {
+        flow(&j, &ok, &next);
+    }
+    FLOW.on = keep;
+    // blocks that get registers in locals have a label for that beside the one of the dispatch
+    let two = |l: usize| keep && (FLOW.keep[l] != 0 || FLOW.flags[l] != 0);
+    let labels = n + (0..1024).filter(|&l| j.leader[l] == 2 && two(l)).count();
     #[cfg(feature = "prof")]
     crate::prof::begin(src.page);
     FINAL = true;
     j.ncells = 0;
     j.inlined = 0;
     j.fp = false;
+    j.fz = src.ask == FLUSH;
     j.lmap = [0; N_LOCALS];
     j.nloc = L_X as u8;
     j.p = BODY as *mut u8;
     j.extra = 0;
     // the loop around the dispatch, the blocks of the exits (a jump, a return, a call), the
-    // default block, one block per basic block, the dispatch
+    // default block, one or two blocks per basic block, the dispatch
     for o in [0x03u8, 0x02, 0x02, 0x02, 0x02] {
         j.b(o);
         j.b(0x40);
     }
-    for _ in 0..n {
+    for _ in 0..labels {
         j.b(0x02);
         j.b(0x40);
     }
@@ -5381,11 +6114,14 @@ pub unsafe fn build(src: &Source) -> Made {
         j.mem(0x2d, 0, MAPS_AT + m as u32 * 1024);
         j.b(0x0e);
         j.u(n as u32);
-        let mut k = 0;
+        let (mut k, mut label) = (0, 0);
         for i in lo..=hi {
             if j.leader[i] == 2 {
                 j.bidx[i] = k as u16;
-                j.u(k);
+                j.u(label);
+                label += two(i) as u32;
+                j.inner[i] = (labels as u32 - label) as u16;
+                label += 1;
                 k += 1;
             }
         }
@@ -5398,63 +6134,109 @@ pub unsafe fn build(src: &Source) -> Made {
         SIZE[11] += (hi - lo + 1) as u32;
         j.b(0x0e);
         j.u((hi - lo + 1) as u32);
-        let mut k = 0;
+        let (mut k, mut label) = (0, 0);
         for i in lo..=hi {
             if j.leader[i] == 2 {
                 j.bidx[i] = k as u16;
-                j.u(k);
+                j.u(label);
+                label += two(i) as u32;
+                j.inner[i] = (labels as u32 - label) as u16;
+                label += 1;
                 k += 1;
             } else {
-                j.u(n as u32);
+                j.u(labels as u32);
             }
         }
     }
-    j.u(n as u32);
+    j.u(labels as u32);
     let mut k = 0;
+    // does the block before go on here
+    let mut falls = false;
     for l in 0..1024 {
         if j.leader[l] != 2 {
             continue;
         }
+        let have = if keep { FLOW.keep[l] } else { 0 };
+        if two(l) {
+            if falls {
+                j.br(1);
+            }
+            // from the dispatch
+            j.b(0x0b);
+            if FLOW.flags[l] != 0 {
+                j.flags_from_memory(FLOW.flags[l], j.inner[l] as u32);
+            }
+            for n in 0..32 {
+                if have >> n & 1 != 0 {
+                    j.xload(n);
+                }
+                if have >> 32 >> n & 1 != 0 {
+                    j.vload(n);
+                }
+            }
+        }
+        falls = false;
         j.b(0x0b);
         j.cnt(4);
-        j.outer = (n - 1 - k) as u32;
+        j.outer = j.inner[l] as u32 - 1;
         j.k = k as u32;
-        j.fl = FL_MEM;
-        j.loaded = 0;
-        j.vloaded = 0;
+        j.left = if keep { FLOW.flags[l] } else { 0 };
+        j.fl = if j.left != 0 { Fl::of(j.left, FLOW.saved[l]) } else { FL_MEM };
+        j.loaded = have as u32;
+        j.vloaded = (have >> 32) as u32;
+        j.stale = if keep { FLOW.stale[l] } else { 0 };
         j.vcopy = (32, 32);
         j.lanes = [crypto_code::NO_LANES; 2];
         j.start = l;
         j.led = [0; 2];
-        j.plan(l, &ok, &xw, &next);
         // A block that jumps to its own start is a loop: what it reads is loaded before it.
-        let (mut i, mut end) = (l, None);
-        loop {
-            if decode(j.word(i)) != Op::Bl && jump_target(j.word(i), i) == Some(l as i64) {
-                end = Some(i);
+        let end = j.repeats(l, |i| !next[i] || i == 1023 || !ok[i + 1] || j.leader[i + 1] != 0);
+        j.in_loop = end.is_some();
+        (j.owing, j.owes, j.owe) = (0, 0, 0);
+        if keep {
+            // what the end of a loop may leave
+            j.turn = end.map_or(0, |end| (l..=end).fold(j.stale, |s, i| s | FLOW.writes[i] & !FLOW.back[l]));
+            let (mut old, mut owe, mut i) = (j.stale | j.turn, 0, l);
+            loop {
+                if FLOW.lost[i] & owe != 0 {
+                    owe = 0;
+                    j.owing += 1;
+                }
+                if FLOW.looks[i] & O_BAIL != 0 && old & !owe != 0 {
+                    owe |= old;
+                    j.owing += 1;
+                }
+                old = old & !FLOW.writes[i] | FLOW.writes[i] & !FLOW.need[i];
+                if jump_target(j.word(i), i) == Some(l as i64) {
+                    old &= !FLOW.need[i];
+                }
+                if !next[i] || i == 1023 || !ok[i + 1] || j.leader[i + 1] != 0 {
+                    break;
+                }
+                i += 1;
             }
-            i += 1;
-            if !next[i - 1] || i >= 1024 || !ok[i] || j.leader[i] != 0 {
-                break;
+            j.owing = j.owing.min(MAX_BLOCK);
+            if j.owing != 0 {
+                for _ in 0..=j.owing {
+                    j.b(0x02);
+                    j.b(0x40);
+                }
+                j.outer += j.owing as u32 + 1;
             }
         }
-        j.in_loop = end.is_some();
         if let Some(end) = end {
-            let (mut x, mut v) = (0, 0);
-            for i in l..=end {
-                x |= xr[i];
-                v |= vr[i];
-            }
+            let reads = if keep { FLOW.held[l] } else { before_write(&*(&raw const FLOW), l, |i| i == end).0 };
             for n in 0..32 {
-                if x & (1 << n) != 0 {
-                    j.xload(n);
+                if reads >> n & 1 != 0 {
+                    j.usex(n);
                 }
-                if v & (1 << n) != 0 {
-                    j.vload(n);
+                if reads >> 32 >> n & 1 != 0 {
+                    j.usev(n);
                 }
             }
-            j.loaded = x;
-            j.vloaded = v;
+            if keep {
+                j.stale = j.turn;
+            }
             j.b(0x03);
             j.b(0x40);
             j.outer += 1;
@@ -5465,9 +6247,8 @@ pub unsafe fn build(src: &Source) -> Made {
                 j.cur = i - 1;
                 j.count();
                 if i < 1024 && j.leader[i] == 2 {
-                    if j.live[i] {
-                        j.save_flags();
-                    }
+                    j.edge(i);
+                    falls = true;
                 } else {
                     j.goto(i, false);
                 }
@@ -5483,8 +6264,14 @@ pub unsafe fn build(src: &Source) -> Made {
             #[cfg(feature = "prof")]
             j.prof_add(Some(i as u32 * 8), 0);
             j.helped = 0;
+            j.looks = 0;
+            let old = j.stale;
             let _from = j.p as usize;
             let done = j.insn(insn);
+            j.wrong |= j.looks & O_ALL != 0 && old != 0;
+            if flag_use(op).1 {
+                j.left = j.fl.form();
+            }
             #[cfg(feature = "prof")]
             {
                 let fl = (i == l) as u8 | (j.in_loop as u8) << 2;
@@ -5500,10 +6287,17 @@ pub unsafe fn build(src: &Source) -> Made {
         }
         if j.in_loop {
             j.b(0x0b);
+            j.outer -= 1;
         }
+        j.pay(falls);
         k += 1;
+        if j.wrong && keep {
+            FINAL = false;
+            FLOW.on = false;
+            return None;
+        }
         if j.p as u32 > BODY_LIMIT {
-            return NOTHING;
+            return Some(NOTHING);
         }
     }
     // the default: the interpreter runs the instruction at idx
@@ -5541,7 +6335,7 @@ pub unsafe fn build(src: &Source) -> Made {
     SIZE[8] += len;
     SIZE[9] += (0..1024).filter(|&i| ok[i]).count() as u32;
     SIZE[10] += n as u32;
-    Made { start, len, fp: if j.fp { PAGE_FP } else { 0 }, map: map.map_or(0, |m| m as u32 + 1), inlined: j.inlined, starts }
+    Some(Made { start, len, fp: if j.fp { PAGE_FP | if j.fz { PAGE_FZ } else { 0 } } else { 0 }, map: map.map_or(0, |m| m as u32 + 1), inlined: j.inlined, starts })
 }
 
 /// Runs the module of a page from an instruction on that is one of its entries. Modules go on in

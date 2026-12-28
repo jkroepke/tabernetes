@@ -5,6 +5,7 @@
 
 use crate::fp::{self, Ctx, Fmt, F16, F32, F64, QC};
 use crate::{crypto, Regs};
+use core::arch::wasm32::*;
 
 type V = [u64; 2];
 
@@ -478,6 +479,21 @@ unsafe fn fp3(r: *mut Regs, insn: u32, scalar: bool, f: Fmt) -> bool {
         vw(r, rd, out);
         return true;
     }
+    if size == 1 && !scalar {
+        let (op, sign) = match key {
+            0x01 => (Some(None), 0),
+            0x09 => (Some(None), 0x8000_8000_8000_8000),
+            0x02 => (Some(Some(fp::OP_ADD)), 0),
+            0x0a => (Some(Some(fp::OP_SUB)), 0),
+            0x1a => (Some(Some(fp::OP_ABD)), 0),
+            0x13 => (Some(Some(fp::OP_MUL)), 0),
+            _ => (None, 0),
+        };
+        if let Some(v) = op.and_then(|op| half(r, op, d, x, [y[0] ^ sign, y[1] ^ sign], q)) {
+            vw(r, rd, v);
+            return true;
+        }
+    }
     for i in 0..n {
         let (p, s, z) = (ln(&x, size, i), ln(&y, size, i), ln(&d, size, i));
         let v = match key {
@@ -750,12 +766,17 @@ unsafe fn fp_misc(r: *mut Regs, insn: u32, scalar: bool, f: Fmt) -> bool {
         }
         // flush to zero of the source is FZ, also for a half precision result
         let mut half_v = 0u64;
-        let n = if scalar { 1 } else { 16 >> fs };
-        for i in 0..n {
-            let v = fp::convert(ln(&a, fs, i), from, to, &mut c);
-            half_v |= v << (i * (4 << fs));
+        let v = halves(u64x2(a[0], a[1]));
+        if fs == 2 && !fp::special(r) && u32x4_all_true(u32x4_lt(v128_and(v, u32x4_splat(0x7fff)), u32x4_splat(0x7c00))) {
+            half_v = u64x2_extract_lane::<0>(u16x8_narrow_i32x4(v, v));
+        } else {
+            let n = if scalar { 1 } else { 16 >> fs };
+            for i in 0..n {
+                let v = fp::convert(ln(&a, fs, i), from, to, &mut c);
+                half_v |= v << (i * (4 << fs));
+            }
+            c.done(r);
         }
-        c.done(r);
         out = if !scalar && q != 0 { [d[0], half_v] } else { [half_v, 0] };
         vw(r, rd, out);
         return true;
@@ -768,11 +789,17 @@ unsafe fn fp_misc(r: *mut Regs, insn: u32, scalar: bool, f: Fmt) -> bool {
         let (from, to, fs) = if size == 3 { (F32, F64, 2) } else { (F16, F32, 1) };
         let mut c = Ctx::conv(r);
         let src = a[q as usize];
-        for i in 0..(8 >> fs) {
-            let v = fp::convert((src >> (i * (8 << fs))) & from.mask(), from, to, &mut c);
-            set_ln(&mut out, fs + 1, i, v);
+        let v = u32x4_extend_low_u16x8(u64x2(src, 0));
+        if fs == 1 && !fp::special(r) && u32x4_all_true(u32x4_lt(v128_and(v, u32x4_splat(0x7fff)), u32x4_splat(0x7c00))) {
+            let v = singles(v);
+            out = [u64x2_extract_lane::<0>(v), u64x2_extract_lane::<1>(v)];
+        } else {
+            for i in 0..(8 >> fs) {
+                let v = fp::convert((src >> (i * (8 << fs))) & from.mask(), from, to, &mut c);
+                set_ln(&mut out, fs + 1, i, v);
+            }
+            c.done(r);
         }
-        c.done(r);
         vw(r, rd, out);
         return true;
     }
@@ -1138,6 +1165,71 @@ unsafe fn shift_imm(r: *mut Regs, insn: u32, scalar: bool) -> bool {
     true
 }
 
+/// The value of the low four halves of x (the others are 0) in single precision, which has all of them,
+/// subnormal ones too. Not for infinity and NaN.
+#[inline(always)]
+fn singles(x: v128) -> v128 {
+    let magnitude = f32x4_mul(u32x4_shl(v128_and(x, u32x4_splat(0x7fff)), 13), f32x4_splat(5.192_296_858_534_828e33)); // 2^112
+    v128_or(magnitude, u32x4_shl(v128_and(x, u32x4_splat(0x8000)), 16))
+}
+/// The halves next to four singles, in the low 16 bits of the lanes. One that is too large becomes 0x7c00 or more.
+#[inline(always)]
+fn halves(x: v128) -> v128 {
+    let bits = v128_and(x, u32x4_splat(0x7fff_ffff));
+    // to the nearest, to even: the addition of 0.5 does it for a subnormal result
+    let small = i32x4_sub(f32x4_add(bits, f32x4_splat(0.5)), f32x4_splat(0.5));
+    let odd = v128_and(u32x4_shr(bits, 13), u32x4_splat(1));
+    let normal = u32x4_shr(i32x4_add(i32x4_sub(bits, u32x4_splat((112 << 23) - 0xfff)), odd), 13);
+    let large = u32x4_min(normal, u32x4_splat(0x7fff));
+    v128_or(v128_bitselect(small, large, u32x4_lt(bits, u32x4_splat(113 << 23))), u32x4_shr(v128_and(x, u32x4_splat(0x8000_0000)), 16))
+}
+/// a + n * m of halves in single precision, to odd, so that it can be rounded once more: the product is exact
+#[inline(always)]
+fn fused(a: v128, n: v128, m: v128) -> v128 {
+    let p = f32x4_mul(n, m);
+    let s = f32x4_add(p, a);
+    // TwoSum: the error of the sum
+    let bb = f32x4_sub(s, p);
+    let err = f32x4_add(f32x4_sub(p, f32x4_sub(s, bb)), f32x4_sub(a, bb));
+    let one = u32x4_splat(1);
+    let wrong = v128_andnot(v128_and(f32x4_ne(err, f32x4_splat(0.0)), one), s);
+    // 1 away from zero if the error has the sign of the sum, else -1
+    let away = i32x4_shr(v128_xor(err, s), 31);
+    i32x4_add(s, i32x4_sub(v128_xor(wrong, away), away))
+}
+/// Half precision with the single precision of the host: a + n * m (FMLA), or an operation of `fp::arith`
+/// on n and m. None: a lane is infinite, not a number or too large, or FPCR is not 0.
+#[inline(never)]
+unsafe fn half(r: *const Regs, op: Option<u32>, a: V, n: V, m: V, q: u32) -> Option<V> {
+    if fp::special(r) || (*r).fpcr & fp::FPCR_FZ16 != 0 {
+        return None;
+    }
+    let v = |x: V| u64x2(x[0], if q == 0 { 0 } else { x[1] });
+    let (a, n, m) = (v(if op.is_none() { a } else { [0, 0] }), v(n), v(m));
+    let inf = u16x8_splat(0x7c00);
+    let finite = |x: v128| u16x8_lt(v128_and(x, u16x8_splat(0x7fff)), inf);
+    if !u16x8_all_true(v128_and(finite(a), v128_and(finite(n), finite(m)))) {
+        return None;
+    }
+    let part = |a: v128, n: v128, m: v128| {
+        let (a, n, m) = (singles(a), singles(n), singles(m));
+        halves(match op {
+            None => fused(a, n, m),
+            Some(fp::OP_ADD) => f32x4_add(n, m),
+            Some(fp::OP_SUB) => f32x4_sub(n, m),
+            Some(fp::OP_ABD) => f32x4_abs(f32x4_sub(n, m)),
+            _ => f32x4_mul(n, m),
+        })
+    };
+    let low = part(u32x4_extend_low_u16x8(a), u32x4_extend_low_u16x8(n), u32x4_extend_low_u16x8(m));
+    let high = if q == 0 { u32x4_splat(0) } else { part(u32x4_extend_high_u16x8(a), u32x4_extend_high_u16x8(n), u32x4_extend_high_u16x8(m)) };
+    let out = u16x8_narrow_i32x4(low, high);
+    if !u16x8_all_true(finite(out)) {
+        return None;
+    }
+    Some([u64x2_extract_lane::<0>(out), u64x2_extract_lane::<1>(out)])
+}
+
 /// vector or scalar times one element of a vector
 unsafe fn indexed(r: *mut Regs, insn: u32, scalar: bool) -> bool {
     let q = (insn >> 30) & 1;
@@ -1163,6 +1255,14 @@ unsafe fn indexed(r: *mut Regs, insn: u32, scalar: bool) -> bool {
             return false;
         }
         let e = ln(&vr(r, rm), fs, idx);
+        if size == 0 && !scalar && !(opcode == 9 && u) {
+            let sign = if opcode == 5 { 0x8000_8000_8000_8000 } else { 0 };
+            let m = [(e * 0x0001_0001_0001_0001) ^ sign; 2];
+            if let Some(v) = half(r, if opcode == 9 { Some(fp::OP_MUL) } else { None }, d, a, m, q) {
+                vw(r, rd, v);
+                return true;
+            }
+        }
         let n = if scalar { 1 } else { (8 << q) >> fs };
         for i in 0..n {
             let (x, z) = (ln(&a, fs, i), ln(&d, fs, i));

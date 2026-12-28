@@ -23,7 +23,7 @@ const IDLE = 300000; // ms without a question, until they go
 const ID = 0, SLOT = 1, ASK = 2, HASH = 3, CODE = 4, RAN = CODE + 1024, MARKS = RAN + 32, MAPS = MARKS + 32, CALLEES = MAPS + 1024;
 const CALLEE = CALLEES + 1, CALLEE_WORDS = 11, MOST_CALLEES = 128;
 const END = (source) => CALLEE + source[CALLEES] * CALLEE_WORDS;
-const THAT = 1, OWN = 2; // ASK: only the module that there is, one for this machine alone
+const THAT = 1, OWN = 2; // ASK: only the module that there is, one for this machine alone (and more)
 const LENGTH = 3; // of the module in bytes, of struct a64_made in ../cpu/include/a64_cpu.h
 const MADE = 39, ALL = 1, NONE = 2; // the words of ID, SLOT and struct a64_made, and then the kind
 const MADE_RAN = MADE + 1, MADE_CALLEES = MADE_RAN + 32;
@@ -123,7 +123,7 @@ export function library(compile, most = KEEP) {
       /** The answer to a page. */
       get(sent) {
         const page = new Uint32Array(sent.buffer, sent.byteOffset, sent.length >> 2);
-        if (page[ASK] === OWN) return compile(sent);
+        if (page[ASK] >= OWN) return compile(sent);
         const there = find(page, by);
         if (page[ASK] === THAT || (there && hasAll(there.source, page))) return answer(page, there);
         const source = there ? both(page, there) : page;

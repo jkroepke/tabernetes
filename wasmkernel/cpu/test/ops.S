@@ -39,12 +39,14 @@ _start:
     ldr x0, [sp, #24]
     bl number
     mov x19, x1
-    // floats from 1 on in v16 to v23, bytes in v24 to v27, small shifts in v28, memory at x21
+    // floats from 1 on in v16 to v23, bytes in v24 to v27, small shifts in v28, halves in v30
+    // and v31, memory at x21
     adrp x21, data
     add x21, x21, :lo12:data
     ld1 {v16.16b-v19.16b}, [x21], #64
     ld1 {v20.16b-v23.16b}, [x21], #64
     ld1 {v24.16b-v27.16b}, [x21], #64
+    ld1 {v30.16b, v31.16b}, [x21], #32
     mov v8.16b, v25.16b
     movi v28.8h, #2
     movi v29.16b, #0
@@ -101,6 +103,8 @@ OP "LD2, ST2", "ld2 {v0.16b, v1.16b}, [x21]", "ld2 {v2.4s, v3.4s}, [x21]", "st2 
 OP "LD3, ST3", "ld3 {v0.16b-v2.16b}, [x21]", "ld3 {v3.8b-v5.8b}, [x21]", "st3 {v0.16b-v2.16b}, [x21]", "st3 {v3.4s-v5.4s}, [x21]"
 OP "LD4, ST4", "ld4 {v0.16b-v3.16b}, [x21]", "ld4 {v4.8b-v7.8b}, [x21]", "st4 {v0.16b-v3.16b}, [x21]", "st4 {v4.8h-v7.8h}, [x21]"
 OP "MRS of FPCR", "mrs x0, fpcr", "mrs x1, fpsr", "mrs x2, fpcr", "mrs x3, fpcr"
+OP "FMLA, FADD of halves", "fmla v0.8h, v30.8h, v31.8h", "fmla v1.8h, v31.8h, v8.h[1]", "fadd v2.8h, v30.8h, v31.8h", "fmul v3.4h, v30.4h, v31.4h"
+OP "FCVTL, FCVTN of halves", "fcvtl v0.4s, v30.4h", "fcvtl2 v1.4s, v31.8h", "fcvtn v2.4h, v20.4s", "fcvtn2 v3.8h, v21.4s"
 
     .data
     .balign 64
@@ -109,4 +113,5 @@ data:
     .float 1.5, 2.25, 3.75, 4.5, 5.125, 6.5, 7.75, 8.25, 1.25, 2.5, 3.5, 4.75, 5.5, 6.25, 7.5, 8.75
     .hword 1, 200, 3000, 40, 5, 600, 70, 8, 11, 21, 310, 41, 51, 6100, 71, 81
     .hword 12, 22, 320, 42, 52, 620, 72, 82, 13, 23, 330, 43, 53, 630, 73, 83
+    .hword 0x3c00, 0x3e00, 0x4100, 0x2e66, 0xbc00, 0x3555, 0xb800, 0x3a00, 0x3800, 0xbe00, 0x3d00, 0x3111, 0x3c00, 0xb555, 0x2c00, 0x3b00
     .space 128

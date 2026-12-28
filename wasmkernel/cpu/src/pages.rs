@@ -23,7 +23,7 @@ pub struct Page {
     pub flags: u32,
 }
 
-/// the module of the page needs the default FPCR
+/// the module of the page has floats: it needs the default FPCR (`jit::fits`)
 pub const PAGE_FP: u32 = 1;
 /// the page was hot once: what the interpreter saw before was dropped
 pub const PAGE_SEEN: u32 = 2;
@@ -35,6 +35,10 @@ pub const PAGE_INL: u32 = 8;
 pub const PAGE_OWN: u32 = 16;
 /// `ahead.rs`: this page was asked for before it was hot, and no module came
 pub const PAGE_LATE: u32 = 32;
+/// the module of the page works with flush to zero, too (`FPCR.FZ`)
+pub const PAGE_FZ: u32 = 64;
+/// a program with flush to zero runs the page: its module has to be such a one
+pub const PAGE_FLUSH: u32 = 128;
 /// one module; the bits from here on count the ones that the page had
 pub const PAGE_MODULE: u32 = 256;
 

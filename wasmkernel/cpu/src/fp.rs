@@ -125,7 +125,11 @@ pub unsafe fn fpcr_changed(_r: *mut Regs) {}
 /// FPCR asks for something that the arithmetic of wasm does not do
 #[inline(always)]
 pub unsafe fn special(r: *const Regs) -> bool {
-    (*r).fpcr & (FPCR_RMODE | FPCR_FZ) != 0
+    special_fpcr((*r).fpcr)
+}
+#[inline(always)]
+pub fn special_fpcr(fpcr: u32) -> bool {
+    fpcr & (FPCR_RMODE | FPCR_FZ) != 0
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -908,6 +912,19 @@ fn finite32(x: f32) -> bool {
     x.to_bits() & 0x7f80_0000 != 0x7f80_0000
 }
 
+/// Does the arithmetic of wasm do for these operands? With flush to zero it does for zeroes and normal
+/// numbers, and then `exact` has to say yes to the result.
+#[inline(always)]
+unsafe fn plain(r: *const Regs, of: [u64; 3], f: Fmt) -> bool {
+    let min = 1 << f.mbits;
+    !special(r) || (*r).fpcr & FPCR_RMODE == 0 && of.iter().all(|x| x & !f.sign() == 0 || x & !f.sign() >= min)
+}
+/// Is the result the same with flush to zero? Not if it may have been too small before it was rounded.
+#[inline(always)]
+unsafe fn exact(r: *const Regs, v: u64, f: Fmt) -> bool {
+    !special(r) || v & !f.sign() == 0 || v & !f.sign() > 1 << f.mbits
+}
+
 /// Arithmetic on the bits of a value of format f (0 half, 1 single, 2 double)
 pub const OP_ADD: u32 = 0;
 pub const OP_SUB: u32 = 1;
@@ -948,7 +965,7 @@ pub unsafe fn arith_soft(r: *mut Regs, op: u32, a: u64, b: u64, f: Fmt) -> u64 {
 /// One operation on two values of a format, with the fast paths.
 #[inline(always)]
 pub unsafe fn arith(r: *mut Regs, op: u32, a: u64, b: u64, f: Fmt) -> u64 {
-    if !special(r) {
+    if plain(r, [a, b, 0], f) {
         if f.mbits == 52 {
             let (x, y) = (f64::from_bits(a), f64::from_bits(b));
             let v = match op {
@@ -960,7 +977,7 @@ pub unsafe fn arith(r: *mut Regs, op: u32, a: u64, b: u64, f: Fmt) -> u64 {
                 OP_ABD => f64::from_bits((x - y).to_bits() & !(1 << 63)),
                 _ => f64::NAN,
             };
-            if finite64(v) {
+            if finite64(v) && exact(r, v.to_bits(), f) {
                 return v.to_bits();
             }
         } else if f.mbits == 23 {
@@ -974,7 +991,7 @@ pub unsafe fn arith(r: *mut Regs, op: u32, a: u64, b: u64, f: Fmt) -> u64 {
                 OP_ABD => f32::from_bits((x - y).to_bits() & !(1 << 31)),
                 _ => f32::NAN,
             };
-            if finite32(v) {
+            if finite32(v) && exact(r, v.to_bits() as u64, f) {
                 return v.to_bits() as u64;
             }
         }
@@ -991,7 +1008,7 @@ pub unsafe fn sqrt_soft(r: *mut Regs, a: u64, f: Fmt) -> u64 {
 }
 #[inline(always)]
 pub unsafe fn fsqrt(r: *mut Regs, a: u64, f: Fmt) -> u64 {
-    if !special(r) {
+    if plain(r, [a, 0, 0], f) {
         if f.mbits == 52 {
             let v = sqrt64(f64::from_bits(a));
             if finite64(v) {
@@ -1019,7 +1036,7 @@ pub unsafe fn fma_soft(r: *mut Regs, a: u64, n: u64, m: u64, f: Fmt) -> u64 {
 /// the sum is rounded to odd there and then once to single precision.
 #[inline(always)]
 pub unsafe fn fmadd(r: *mut Regs, a: u64, n: u64, m: u64, f: Fmt) -> u64 {
-    if f.mbits == 23 && !special(r) {
+    if f.mbits == 23 && plain(r, [a, n, m], f) {
         let p = f32::from_bits(n as u32) as f64 * f32::from_bits(m as u32) as f64;
         let c = f32::from_bits(a as u32) as f64;
         let s = p + c;
@@ -1036,12 +1053,12 @@ pub unsafe fn fmadd(r: *mut Regs, a: u64, n: u64, m: u64, f: Fmt) -> u64 {
                 }
             }
             let v = f64::from_bits(bits) as f32;
-            if finite32(v) && (s != 0.0) {
+            if finite32(v) && s != 0.0 && exact(r, v.to_bits() as u64, f) {
                 return v.to_bits() as u64;
             }
         }
     }
-    if f.mbits == 52 && !special(r) {
+    if f.mbits == 52 && plain(r, [a, n, m], f) {
         // exponents in a range where neither the product, the sum nor their error
         // terms overflow or get subnormal; a zero addend is fine
         let e = |x: u64| ((x >> 52) & 0x7ff) as i32;
@@ -1078,7 +1095,7 @@ pub unsafe fn fmadd(r: *mut Regs, a: u64, n: u64, m: u64, f: Fmt) -> u64 {
                 }
             }
             let v = vh + f64::from_bits(bits);
-            if v != 0.0 {
+            if v != 0.0 && exact(r, v.to_bits(), f) {
                 return v.to_bits();
             }
         }

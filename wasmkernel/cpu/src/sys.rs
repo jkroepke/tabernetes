@@ -27,8 +27,10 @@ pub const HWCAP_ILRCPC: u64 = 1 << 26;
 /// Only what is complete.
 /// The crypto instructions pay only because the JIT has code for them (jit_crypto.rs): as a call of
 /// a helper, SHA was slower than the code that a program has for a CPU without it.
-pub const HWCAP: u64 = HWCAP_FP | HWCAP_ASIMD | HWCAP_AES | HWCAP_PMULL | HWCAP_SHA1 | HWCAP_SHA2 | HWCAP_SHA512 | HWCAP_CRC32 | HWCAP_ATOMICS | HWCAP_FPHP
-    | HWCAP_ASIMDHP | HWCAP_CPUID | HWCAP_ASIMDRDM | HWCAP_JSCVT | HWCAP_FCMA | HWCAP_LRCPC | HWCAP_ASIMDDP | HWCAP_ILRCPC;
+/// The arithmetic of half precision (FPHP, ASIMDHP) works, but it is not here: it is soft float
+/// (wasm has no f16), and libraries for neural networks have code for single precision, which is.
+pub const HWCAP: u64 = HWCAP_FP | HWCAP_ASIMD | HWCAP_AES | HWCAP_PMULL | HWCAP_SHA1 | HWCAP_SHA2 | HWCAP_SHA512 | HWCAP_CRC32 | HWCAP_ATOMICS
+    | HWCAP_CPUID | HWCAP_ASIMDRDM | HWCAP_JSCVT | HWCAP_FCMA | HWCAP_LRCPC | HWCAP_ASIMDDP | HWCAP_ILRCPC;
 pub const HWCAP2: u32 = 0;
 
 /// IminLine and DminLine 64 bytes, IDC (no DC CVAU needed), not DIC: code
