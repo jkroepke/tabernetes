@@ -11,9 +11,9 @@ runs the same program starts sooner. Images run unmodified, in their
 `linux/arm64` variant.
 
 Each pod gets a worker (`web/src/vm.js`, `web/src/vmworker.js`) and a VM
-(`wasmkernel/api/machine.mjs`). The kernel, the CPU, the devices and the
+(`vm/api/machine.mjs`). The kernel, the CPU, the devices and the
 runtime API are in
-[`wasmkernel/`](https://github.com/jkroepke/tabernetes/tree/main/wasmkernel);
+[`vm/`](https://github.com/jkroepke/tabernetes/tree/main/vm);
 its readme has the design and the measurements.
 
 ```mermaid
@@ -75,7 +75,7 @@ with the new image starts again.
 ## The image store
 
 The image store is the origin private file system (OPFS) of the browser
-(`wasmkernel/api/layers.mjs`): each layer is unpacked once, as the uncompressed tar
+(`vm/api/layers.mjs`): each layer is unpacked once, as the uncompressed tar
 plus an index with the path, metadata and offset of every entry. All pods and
 tabs share it, and it survives a reload. Without OPFS the layers stay in the
 memory of the worker.
@@ -164,7 +164,7 @@ console, the network and the files. Its options are what a container needs and
 little else.
 [`jkroepke/linux`](https://github.com/jkroepke/linux) builds and releases it:
 its branch `tabernetes/7.3-wasm` holds the changes and the configuration, and
-`wasmkernel/Dockerfile` pins one release by its checksum.
+`vm/Dockerfile` pins one release by its checksum.
 
 A system call can wait for the page in the middle of the kernel. That needs
 JavaScript Promise Integration (JSPI): Chrome 137, Firefox 153, Safari 27. In
@@ -213,7 +213,7 @@ it ran for a while, and the first pod would run on slow code.
 
 ## init: the pod sandbox
 
-The VM is the sandbox of the pod. PID 1 (`wasmkernel/init/init.c`, a static C
+The VM is the sandbox of the pod. PID 1 (`vm/init/init.c`, a static C
 program with musl) does what containerd and runc do: it mounts `/proc`, `/sys` and
 `/dev`, sets the hostname, and starts and stops the containers when the
 kubelet asks (`start <n>`, `kill <n> <signal>`). Each container gets the
@@ -308,7 +308,7 @@ that runs longer than its `activeDeadlineSeconds` fails with
 
 `kubectl port-forward` reaches the pod through the network card of the VM. So does the kubelet for `kubectl exec` and `attach`: init listens on port
 60250 and starts the command in the container, with a pty for `-t`
-(`wasmkernel/init/init.c`, `k8s/tabernetes/vmexec.go`). With `stdin` and `tty` in the
+(`vm/init/init.c`, `k8s/tabernetes/vmexec.go`). With `stdin` and `tty` in the
 pod (`kubectl run -it`), the entrypoint gets a pty, too, and `kubectl attach`
 connects to it. An attach right after the start begins with the output that
 `kubectl` has not seen yet, so `kubectl run --rm -it --restart=Never web --image=busybox -- date` shows it once,

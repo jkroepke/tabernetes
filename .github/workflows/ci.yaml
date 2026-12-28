@@ -55,13 +55,13 @@ jobs:
           key: wasm-${{ hashFiles('mise.toml', 'k8s/**', '!k8s/*.md') }}
 
       # The kernel (a release of jkroepke/linux), the CPU and init of the pods.
-      # The wasmkernel task rebuilds them (with docker) only when their
+      # The vm task rebuilds them (with docker) only when their
       # sources changed.
-      - name: Cache wasmkernel
+      - name: Cache vm
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: wasmkernel/dist
-          key: wasmkernel-${{ hashFiles('wasmkernel/Dockerfile', 'wasmkernel/.dockerignore', 'wasmkernel/cpu/**', 'wasmkernel/init/**', 'wasmkernel/smp.mjs') }}
+          path: vm/dist
+          key: vm-${{ hashFiles('vm/Dockerfile', 'vm/.dockerignore', 'vm/cpu/**', 'vm/init/**', 'vm/smp.mjs') }}
 
       # The compiled packages of Kubernetes, saved by the job go-tests on main
       - name: Restore Go build cache
@@ -158,7 +158,7 @@ jobs:
       - name: Tests of the backend
         run: mise run test-backend
 
-  wasmkernel-tests:
+  vm-tests:
     name: Pod kernel tests
     runs-on: ubuntu-26.04-arm
     permissions:
@@ -173,17 +173,17 @@ jobs:
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
 
       # The kernel (a release of jkroepke/linux), the CPU and init of the pods.
-      # The wasmkernel task rebuilds them (with docker) only when their
+      # The vm task rebuilds them (with docker) only when their
       # sources changed.
-      - name: Cache wasmkernel
+      - name: Cache vm
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: wasmkernel/dist
-          key: wasmkernel-${{ hashFiles('wasmkernel/Dockerfile', 'wasmkernel/.dockerignore', 'wasmkernel/cpu/**', 'wasmkernel/init/**', 'wasmkernel/smp.mjs') }}
+          path: vm/dist
+          key: vm-${{ hashFiles('vm/Dockerfile', 'vm/.dockerignore', 'vm/cpu/**', 'vm/init/**', 'vm/smp.mjs') }}
 
       # On this arm64 runner the test programs come from its own gcc.
       - name: Tests of the pod kernel
-        run: mise run test-wasmkernel
+        run: mise run test-vm
 
   # The required check of main. It runs always, because GitHub counts a skipped
   # check as passed.
@@ -193,13 +193,13 @@ jobs:
     needs:
       - bundle
       - go-tests
-      - wasmkernel-tests
+      - vm-tests
     runs-on: ubuntu-26.04
     permissions: {}
     steps:
       - name: All of them passed
         env:
-          PASSED: ${{ needs.bundle.result == 'success' && needs.go-tests.result == 'success' && needs.wasmkernel-tests.result == 'success' }}
+          PASSED: ${{ needs.bundle.result == 'success' && needs.go-tests.result == 'success' && needs.vm-tests.result == 'success' }}
         run: test "${PASSED}" = true
 
   image:

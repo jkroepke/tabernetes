@@ -30,7 +30,7 @@ sequenceDiagram
 ```
 
 The worker of the client does what conntrack does on a node
-(`wasmkernel/host/flows.mjs`):
+(`vm/host/flows.mjs`):
 
 - The server sees the IP and port of the client, the client sees the address
   that it asked. A pod that reaches itself through its Service sees the
@@ -55,7 +55,7 @@ The worker of the client does what conntrack does on a node
 A node from `join --here` is a complete node with flannel, and flannel sends
 what it does not know to the gateway of the node: the worker of its VM. That
 worker asks Go like the worker of a pod does and forwards the packets
-(`wasmkernel/host/router.mjs`). So the pods there reach the tab pods with TCP,
+(`vm/host/router.mjs`). So the pods there reach the tab pods with TCP,
 UDP and `ping` too, and each side sees the pod IP of the other one.
 
 ```mermaid

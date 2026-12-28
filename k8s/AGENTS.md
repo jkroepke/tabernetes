@@ -6,7 +6,7 @@ hold the design in detail, and what was tried and dropped. How to measure, and t
 [BENCH.md](BENCH.md); here is only the number that decided something. The
 rules of the repository and the decisions that concern all of it are in the
 [AGENTS.md](../AGENTS.md) at its root, the page is in [web/AGENTS.md](../web/AGENTS.md), and the
-kernel of the pods in [wasmkernel/AGENTS.md](../wasmkernel/AGENTS.md). Read the part that you
+kernel of the pods in [vm/AGENTS.md](../vm/AGENTS.md). Read the part that you
 are about to change or measure before you start, and add what you learn to it in the same pull
 request. Paths start at the root of the repository, or are names of files in `k8s/tabernetes`.
 
@@ -28,7 +28,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
 - **Image volumes** (`imagevol.go`, 2026-12-26): the page pulls them beside the
   images of the containers (`imageVolumes` of the start message, with an index
   from -2 down), and the machine mounts their layers like the root of a
-  container (`image` of a volume in `wasmkernel/api`). As upstream, the events
+  container (`image` of a volume in `vm/api`). As upstream, the events
   of the pull are the ones of the pod, a container that mounts the volume tells
   `ErrImagePull`, and no container is created before the volumes are there
   (`imagePull.hold`). An image that is not an index may be of any platform
@@ -48,7 +48,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   init container that makes the Secret for the next one, and one wrong image
   kept the others from running. The machine now starts with the containers that
   are ready, and the others come as they do for `kubectl debug` (`several` of
-  `wasmkernel/api`). A pod with one container starts as before. The images still
+  `vm/api`). A pod with one container starts as before. The images still
   pull at the same time: that is faster than one after the other as on a node,
   only the events come at their turn.
 - **Restart rules and pod conditions** (`restart.go`, `apply` in `tabpod.go`,
@@ -62,7 +62,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
 - **Memory of a pod** (`resize.go`, 2026-12-26): a pod without a limit had
   256 MiB, and the MySQL of the WordPress tutorial was killed for it. Now it has
   1 GiB, because the kernel hands out RAM only when the pod needs it
-  (`RAM_ON_DEMAND`, see `wasmkernel/AGENTS.md`): the size of the VM costs
+  (`RAM_ON_DEMAND`, see `vm/AGENTS.md`): the size of the VM costs
   neither time nor memory, one VM that waits at the prompt fits every limit up
   to 1 GiB, and a limit changes while the pod runs. `vmOverhead` is what the
   kernel and the emulator take, which a node does not count either. A container
@@ -100,7 +100,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   The node offers 4 GiB (`nodeStorage`): without a capacity, a pod that asks
   for ephemeral storage found no node.
 - **The VM is the pod sandbox** (2026-11-18): one VM per pod, and init
-  (`wasmkernel/init/init.c`) starts and stops its containers on command of the
+  (`vm/init/init.c`) starts and stops its containers on command of the
   kubelet side (`start <n>`, `kill <n> <sig>`, `add <n> <file>` on `/dev/hvc1`; it
   answers `user <n> <uid> <gid> <groups>` (who the program runs as, for the
   status of the pod), `started <n>`, `error <n> <msg>`, `exit <n> <code>`,
@@ -188,7 +188,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   its volumes lets go of the ones it got, else two pods that wait for
   each other would wait forever. Since 2026-12-25 a volume is a file of
   pages (`data`) and two index files that are written in turn
-  (`wasmkernel/api/volume.mjs`): the kernel reads a page when the pod needs
+  (`vm/api/volume.mjs`): the kernel reads a page when the pod needs
   it and writes changed pages at the sync, to slots that the index on disk
   does not name, and the new index comes last, so a sync that breaks off
   keeps the one before. Before, the worker read the whole volume into memory
@@ -234,7 +234,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   for Go (terminal, `proxy`, API server) alike. It starts 8 s after the
   controllers, like the provisioner, to stay out of the first pod.
 - **Pod network** (2026-11-15): the other end of the network card of a pod is
-  a TCP/IP stack in JavaScript (`wasmkernel/host/tcpip.mjs`, made from the
+  a TCP/IP stack in JavaScript (`vm/host/tcpip.mjs`, made from the
   fetch adapter of v86; its link loses nothing, but the kernel may drop a
   packet, so since 2026-12-27 it sends again what the pod does not
   acknowledge). `kubectl
@@ -266,7 +266,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   into one packet, like GRO. Host to pod in headless Chromium 328 -> 619
   MB/s, an MTU of 65000 gives 650 MB/s. Joe decided for the MTU of 1500: `ip
   addr` shows what a real network plugin has.
-  Numbers in `wasmkernel/AGENTS.md`.
+  Numbers in `vm/AGENTS.md`.
 - **Pod to pod, Services, cluster DNS** (`clusternet.go`, 2026-11-15; from
   worker to worker and with UDP since 2026-12-25): Go plays kube-proxy and
   CoreDNS for the tab pods. The worker of a pod holds the first packet of a
@@ -276,7 +276,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   and checks the policies (`route`). When that is another tab pod, it answers
   `forward`: `vm.js` gives the two workers a MessagePort to each other
   (`link`, once per pair of pods, also between two tabs), and the IP packets
-  go from kernel to kernel. `wasmkernel/host/flows.mjs` in the worker of the
+  go from kernel to kernel. `vm/host/flows.mjs` in the worker of the
   client is the conntrack of a node: NAT of the Service address, one endpoint
   per flow, UDP timeouts of 30 and 120 s, ICMP errors with the address that
   the client knows. Until then Go carried the bytes of every connection: two
@@ -322,7 +322,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   networks of the tabs and a data channel that carries IP packets: the link
   of a pod worker to a node. The tunnel of today is one byte stream per
   connection, for the API and the kubelet (`tunnel.go`). The rest is there: `Router`
-  (`wasmkernel/host/router.mjs`) and `nodeNet` (`nodenet.go`), see the next entry.
+  (`vm/host/router.mjs`) and `nodeNet` (`nodenet.go`), see the next entry.
 - **Tab pods and the pods of `join --here`** (`nodenet.go`, `web/src/links.js`, 2026-12-27): before,
   a tab pod reached them with TCP only, through the port-forward, and they reached no tab pod.
   The node needs no route and no TUN device: a pod IP that flannel does not know goes to the
@@ -337,7 +337,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   (about 0.4 s, as in every cluster with flannel).
   Test: `e2e/nodes.cjs`.
 - **Large transfers, and the way to Go** (2026-12-25). Details and dead ends of the first three points:
-  `wasmkernel/AGENTS.md`, "Network: large transfers".
+  `vm/AGENTS.md`, "Network: large transfers".
   - Pod to pod: the packets of one run of a kernel go to the other worker
     as one message, but only while a large transfer runs (`link` in
     `vmworker.js`); the buffer of a large frame is used again and comes back
@@ -387,7 +387,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   - It asks the kube-apiserver at its address, not at the Service. In the CI, a node in Docker had no policies
     after 35 s: the log ended before the first list, most likely because the first connection came before the rules
     of kube-proxy and waited for its timeout of 30 s, as CoreDNS once did in a tab ("The start of a node" in
-    `wasmkernel/AGENTS.md`).
+    `vm/AGENTS.md`).
   - Its variant `iptracker` with our etcd shim as the `kube-ip-tracker` (Joe's idea): not done, from
     its source. The image has 36 instead of 21 MB, it sends the first packet of every connection to the program, also
     without a policy, and it ends when the tracker is away. It saves a watch on the pods, and we have few.

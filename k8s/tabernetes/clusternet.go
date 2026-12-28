@@ -38,7 +38,7 @@ import (
 //     NodePort of any node go to a ready endpoint of the Service, at random,
 //     as kube-proxy in iptables mode does;
 //   - a pod on a tab node gets the packets straight from the VM of the
-//     client (web/src/vmworker.js, wasmkernel/host/flows.mjs): Go is out of
+//     client (web/src/vmworker.js, vm/host/flows.mjs): Go is out of
 //     the way after its answer, and the flow keeps its endpoint;
 //   - so does a pod on a node from join --here: its VM is one more end of
 //     such a link (nodenet.go), in both directions;
@@ -1251,5 +1251,5 @@ func (c *clusterCache) lookupPTR(q dnsmessage.Question, fqdn, rev string) (dnsme
 }
 
 // fetchAdapterIP is the address of every name outside the cluster: HTTP to it
-// goes out through fetch() (wasmkernel/host/http.mjs).
+// goes out through fetch() (vm/host/http.mjs).
 const fetchAdapterIP = "192.168.87.1"

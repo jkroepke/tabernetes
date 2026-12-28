@@ -17,7 +17,7 @@ import (
 )
 
 // The security context of a container, as the kubelet and containerd turn it
-// into what runc gets. init (wasmkernel/init) applies it.
+// into what runc gets. init (vm/init) applies it.
 
 // defaultCaps are the capabilities of a container that asks for none
 // (defaultUnixCaps of containerd).

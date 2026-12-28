@@ -16,6 +16,6 @@ indent_style = unset
 indent_size = unset
 
 # the same file as arch/wasm/include/asm/a64_cpu.h of the kernel
-[wasmkernel/cpu/include/a64_cpu.h]
+[vm/cpu/include/a64_cpu.h]
 indent_style = tab
 indent_size = 8

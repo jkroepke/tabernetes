@@ -62,7 +62,7 @@ export default [
     languageOptions: { sourceType: "commonjs", globals: { ...globals.node, ...globals.browser } },
   },
   {
-    files: ["wasmkernel/api/*.mjs", "wasmkernel/test/browser/worker.mjs", "wasmkernel/test/browser/cpuworker.mjs", "wasmkernel/test/browser/compileworker.mjs", "wasmkernel/test/browser/api-direct.mjs", "wasmkernel/cpu/test/bench-worker.mjs", "wasmkernel/cpu/test/bench-browser.mjs", "wasmkernel/cpu/test/ops-run.mjs", "wasmkernel/cpu/test/ops.mjs"],
+    files: ["vm/api/*.mjs", "vm/test/browser/worker.mjs", "vm/test/browser/cpuworker.mjs", "vm/test/browser/compileworker.mjs", "vm/test/browser/api-direct.mjs", "vm/cpu/test/bench-worker.mjs", "vm/cpu/test/bench-browser.mjs", "vm/cpu/test/ops-run.mjs", "vm/cpu/test/ops.mjs"],
     languageOptions: { globals: globals.worker },
   },
   {

@@ -11,7 +11,7 @@
 // gets its acknowledgements at once, and the internet sees the TCP of the server. Datagrams and pings
 // are packets of a flow (flows.mjs), as those to another pod are.
 import { PortSocket } from "./nodegateway.js";
-import { HOST, ICMP, PORT, UDP, checksum } from "../../wasmkernel/host/flows.mjs";
+import { HOST, ICMP, PORT, UDP, checksum } from "../../vm/host/flows.mjs";
 
 const PROTOCOL = "tabernetes-gateway.v1", TOKEN = "tabernetes-gateway.token.";
 const OPEN = 1, OPENED = 2, DATA = 3, END = 4, CLOSE = 5, WINDOW = 6, DNS = 7;
@@ -75,7 +75,7 @@ export class Gateway {
   /**
    * @param {{url: string, token: string} | (() => Promise<MessagePort | null>)} to of gatewayOption, or
    *   what makes a data channel to a node (nodegateway.js)
-   * @param {import("../../wasmkernel/host/tcpip.mjs").Network} [network] of the pod; DNS needs none
+   * @param {import("../../vm/host/tcpip.mjs").Network} [network] of the pod; DNS needs none
    */
   constructor(to, network) {
     this.node = typeof to === "function";

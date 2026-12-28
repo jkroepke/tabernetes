@@ -56,7 +56,7 @@ decided something.
   claims 100.80.0.1:6443, connects to port 10250, and IP packets between nodes
   go over a BroadcastChannel per cluster. Packets to tab pods go through the `Router` of the
   worker (`nodenet.go` in `k8s/AGENTS.md`). Numbers and what does not fit:
-  `wasmkernel/AGENTS.md`, "A real node". Test:
+  `vm/AGENTS.md`, "A real node". Test:
   `e2e/node.cjs`, with tab pods `nodes.cjs`. The page cannot pull from ghcr.io (no
   CORS), so the node image needs a mirror (the entry `ghcr.io` of `data-registry`). A
   built-in of the terminal cannot run a command line with `exec` while it runs
@@ -67,9 +67,9 @@ decided something.
   is a large Go program and takes three times as long on the emulated CPU (2026-12-27). containerd takes
   every layer from the image store of the page (`node/agent/snapshots.go`, 2026-12-27): before, all images
   were in the memory of the VM. The agent does ahead what the kubelet and flannel would wait for
-  ("The start of a node" in `wasmkernel/AGENTS.md`, 2026-12-27).
+  ("The start of a node" in `vm/AGENTS.md`, 2026-12-27).
 - **Several CPUs for a real node, and for pods that ask for them** (2026-12-26,
-  "Several CPUs" in `wasmkernel/AGENTS.md`): a node has one per core of the
+  "Several CPUs" in `vm/AGENTS.md`): a node has one per core of the
   computer, at most 4, and 4 GiB; a pod has the whole cores of its CPU limit, at
   most 8 (`podCPUs`). `join --here --cpus 8` gives a node more: on an M4, 8
   instead of 4 make programs with 8 busy threads 1.2 to 1.4 times as fast, but
@@ -83,7 +83,7 @@ decided something.
   has to allow the frame (`frame-src 'self'`), and on an Arm computer that is no
   Mac and has no Windows, the page cannot know whether several CPUs are safe: one
   CPU there, as in Firefox and Safari. The kernel of the fork,
-  `wasmkernel/smp.mjs`, the emulator and the host code change together.
+  `vm/smp.mjs`, the emulator and the host code change together.
 
 ## A node as the gateway of the pods
 

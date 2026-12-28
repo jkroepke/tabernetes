@@ -6,7 +6,7 @@
 //                  plane (hibernate.js, ~40 MB)
 //   /root          IndexedDB "tabernetes", store "home": a record per file of
 //                  the terminal (fs.js)
-//   the images     OPFS tabernetes/layers (wasmkernel/api/layers.mjs), their configs in the
+//   the images     OPFS tabernetes/layers (vm/api/layers.mjs), their configs in the
 //                  cache "tabernetes-images-arm64" (vmworker.js), and the
 //                  models of llm pods in the caches of WebLLM
 //
@@ -14,7 +14,7 @@
 // free disk. localStorage would hold a few MB of strings only. forget deletes
 // all of it.
 
-import { removeLayer } from "../../wasmkernel/api/layers.mjs";
+import { removeLayer } from "../../vm/api/layers.mjs";
 import { forgetVolumes, removeVolume, volumeNames } from "./volumes.js";
 
 // for the provisioner of the persistent volumes (k8s/tabernetes/provision.go),

@@ -197,7 +197,7 @@ func (n *tabNode) close() {
 	}
 }
 
-// nodeStorage is the disk of the node (IMAGE_FS of wasmkernel/api/layers.mjs).
+// nodeStorage is the disk of the node (IMAGE_FS of vm/api/layers.mjs).
 // Without it, a pod with an ephemeral-storage request finds no node, such as
 // the ones of the charts of Bitnami.
 const nodeStorage = 4 << 30

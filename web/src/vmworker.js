@@ -1,6 +1,6 @@
 // The worker of a pod on a tab node that runs a container image (vm.js,
 // k8s/tabernetes/vm.go): the side of the kubelet beside the kernel of the
-// pod. The runtime is wasmkernel/api: it pulls the linux/arm64 variant of an
+// pod. The runtime is vm/api: it pulls the linux/arm64 variant of an
 // image from the registry mirror into the image store of the browser
 // (images.mjs), and boots a machine (machine.mjs) that runs the containers
 // with the layers as their root file systems. This file knows what a pod is:
@@ -13,20 +13,20 @@
 // mirror is a pull-through cache of Docker Hub that does. The unpacked
 // layers stay in the browser: a second pull finds the image "already present
 // on machine", in every tab and after a reload.
-import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
-import { mirrorFor, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
-import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
-import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
+import { WebtuxError } from "../../vm/api/errors.mjs";
+import { mirrorFor, openImages, unpackLayerFor } from "../../vm/api/images.mjs";
+import { imageFSCapacity, layerFile } from "../../vm/api/layers.mjs";
+import { Machine, exercise } from "../../vm/api/machine.mjs";
 import { browserOf } from "./browser.js";
 import { Gateway } from "./gateway.js";
 import { podLinks } from "./links.js";
 import { nodeImages } from "./nodeimages.js";
 import { openVolume } from "./volumes.js";
 import { unpackStream } from "./zstd.js";
-import { compileFor } from "../../wasmkernel/host/ahead.mjs";
-import { HOST, ICMP, PORT, TCP, UDP } from "../../wasmkernel/host/flows.mjs";
-import { run as runCPU } from "../../wasmkernel/host/kernelworker.mjs";
-import { Router } from "../../wasmkernel/host/router.mjs";
+import { compileFor } from "../../vm/host/ahead.mjs";
+import { HOST, ICMP, PORT, TCP, UDP } from "../../vm/host/flows.mjs";
+import { run as runCPU } from "../../vm/host/kernelworker.mjs";
+import { Router } from "../../vm/host/router.mjs";
 
 // What this worker says goes to the one that runs vm.js: the tab, or the
 // shared worker of the control plane through a port of its own ("port"
@@ -570,7 +570,7 @@ const ip4 = (s) => new Uint8Array(s.split(".").map(Number));
 // flow or ping to a pod IP or a ClusterIP, and the DNS queries. Go says
 // where it goes. When that is another pod in a browser, the packets go on
 // from this worker to the one of that pod (link), without the page. The rest stays
-// with the network (HTTP through fetch(), wasmkernel/host/http.mjs). When the page has a gateway,
+// with the network (HTTP through fetch(), vm/host/http.mjs). When the page has a gateway,
 // Go decides about the addresses outside the cluster too, and the names have their real ones.
 // Without one, a node of join --docker is the gateway while it is connected (nodegateway.js).
 let internet = null, online = false, told = null;

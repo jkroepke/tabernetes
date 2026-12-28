@@ -35,11 +35,11 @@ export async function storage() {
   return { used: e.usage ?? 0, available: e.quota ?? 0, ...(d ? { images: d.fileSystem ?? 0, program: d.caches ?? 0, cluster: d.indexedDB ?? 0 } : {}) };
 }
 
-const EXEC_PORT = 60250; // of init (wasmkernel/init/init.c)
+const EXEC_PORT = 60250; // of init (vm/init/init.c)
 const OUT_STDOUT = 1, OUT_EXIT = 3;
 
 // machine tells what all of a machine (its handle, vm.js) uses, or null when its init does
-// not answer. The CPU time is the one of its worker (busy in wasmkernel/host/kernel.mjs), which
+// not answer. The CPU time is the one of its worker (busy in vm/host/kernel.mjs), which
 // answers before the init does.
 export async function machine(handle, name) {
   let cpu;

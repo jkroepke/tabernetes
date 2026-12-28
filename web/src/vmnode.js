@@ -9,7 +9,7 @@
 // (VXLAN of flannel, for example) goes from worker to worker over a
 // BroadcastChannel, also between tabs (nodeNetwork in vmworker.js).
 import { openShell } from "./nodeshell.js";
-import { mirrorEndpoint, mirrorsOf } from "../../wasmkernel/api/images.mjs";
+import { mirrorEndpoint, mirrorsOf } from "../../vm/api/images.mjs";
 import { vmAPI } from "./vm.js";
 
 // As much as a WebAssembly memory can have: the kernel takes it only when the node

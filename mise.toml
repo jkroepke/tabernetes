@@ -2,14 +2,14 @@
 #
 #   mise run build       build the WebAssembly binary and the terminal into dist/
 #   mise run web         rebuild only the terminal (needs .build/wasm_exec.js)
-#   mise run wasmkernel  build the kernel, the CPU and init of the pods on tab nodes (needs docker)
+#   mise run vm          build the kernel, the CPU and init of the pods on tab nodes (needs docker)
 #   mise run dist        pack dist/ into .build/tabernetes.tar.gz, the asset of a release
 #   mise run npm         pack the npm package from dist/: a build, or a release unpacked
 #                        (gh release download vX.Y.Z -p tabernetes.tar.gz -O - | tar -xz -C dist,
 #                        then TABERNETES_VERSION=vX.Y.Z mise run npm)
 #   mise run train       find out again which code a first visit needs (k8s/hot.txt)
 #   mise run test        run the etcd shim tests
-#   mise run test-wasmkernel  run the tests of the kernel, the CPU and init of the pods
+#   mise run test-vm     run the tests of the kernel, the CPU and init of the pods
 #   mise run test-backend  run the tests of the backend: mirror, index, relay, gateway and TURN
 #   mise run lint        run ESLint and Oxlint, and tsc for the types of the npm package
 #   mise run node-image  build the node image (tabernetes) for the local platform
@@ -110,7 +110,7 @@ node -e '
 
 [tasks.web]
 description = "Bundle the terminal into dist/"
-depends = ["wasmkernel"]
+depends = ["vm"]
 wait_for = ["wasm"]
 run = '''
 if [ ! -f .build/wasm_exec.js ] || [ ! -f .build/tabernetes.wasm.licenses ]; then mise run wasm; fi
@@ -129,11 +129,11 @@ version="${TABERNETES_VERSION:-dev}"
 # kubectl get nodes, the same as uname -r in a pod (7.3.11-jkroepke).
 rm -rf "$out/vm"
 mkdir -p "$out/vm"
-(cd wasmkernel/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/vm/"
+(cd vm/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/vm/"
   # the kernel of join --here, in the kernel releases from wasm.3 on
   if [ -d node ]; then cp -R node "$out/vm/"; fi)
 # a page needs no names of functions
-find "$out/vm" -name "*.wasm" -exec node wasmkernel/strip.mjs {} +
+find "$out/vm" -name "*.wasm" -exec node vm/strip.mjs {} +
 kernel="$(cat "$out/vm/licenses/linux-release.txt")"
 mise run wasm-exec
 cd web
@@ -166,15 +166,15 @@ cp proxy-frame.html "$out/proxy-frame.html"
 npx esbuild src/frame.js --bundle --minify --format=iife --target=es2022 --outfile="$out/proxy-frame.js"
 '''
 
-[tasks.wasmkernel]
-description = "Build the kernel, the CPU and init of the pods into wasmkernel/dist/"
+[tasks.vm]
+description = "Build the kernel, the CPU and init of the pods into vm/dist/"
 run = '''
-# docker builds it (wasmkernel/Dockerfile) only when its sources changed.
-out=wasmkernel/dist
-sum="$(find wasmkernel/Dockerfile wasmkernel/.dockerignore wasmkernel/cpu/Cargo.* wasmkernel/cpu/.cargo wasmkernel/cpu/src wasmkernel/cpu/build-smp.sh wasmkernel/cpu/anycpu.mjs wasmkernel/init wasmkernel/smp.mjs -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d" " -f1)"
+# docker builds it (vm/Dockerfile) only when its sources changed.
+out=vm/dist
+sum="$(find vm/Dockerfile vm/.dockerignore vm/cpu/Cargo.* vm/cpu/.cargo vm/cpu/src vm/cpu/build-smp.sh vm/cpu/anycpu.mjs vm/init vm/smp.mjs -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d" " -f1)"
 if [ "$(cat "$out/.sum" 2>/dev/null)" != "$sum" ]; then
   rm -rf "$out"
-  docker build --output "type=local,dest=$out" wasmkernel
+  docker build --output "type=local,dest=$out" vm
   echo "$sum" > "$out/.sum"
 fi
 '''
@@ -263,19 +263,19 @@ go test ./index
 go test -race . ./gateway ./mirror ./relay ./turn
 """
 
-[tasks.test-wasmkernel]
-description = "Test the kernel, the CPU and init of the pods (wasmkernel/) in Node.js"
-depends = ["wasmkernel"]
+[tasks.test-vm]
+description = "Test the kernel, the CPU and init of the pods (vm/) in Node.js"
+depends = ["vm"]
 run = '''
-wasmkernel/test/setup.sh .build/wasmkernel-test
-. .build/wasmkernel-test/env.sh
-export INIT="$PWD/wasmkernel/dist/init"
-node --test wasmkernel/test/*.test.mjs wasmkernel/cpu/test/*.test.mjs
+vm/test/setup.sh .build/vm-test
+. .build/vm-test/env.sh
+export INIT="$PWD/vm/dist/init"
+node --test vm/test/*.test.mjs vm/cpu/test/*.test.mjs
 # Another thread compiles the programs, as in a tab
-AHEAD=2 node --test wasmkernel/cpu/test/*.test.mjs
-AHEAD=1 node --test wasmkernel/test/containers.test.mjs wasmkernel/test/podnet.test.mjs wasmkernel/test/k3.test.mjs
+AHEAD=2 node --test vm/cpu/test/*.test.mjs
+AHEAD=1 node --test vm/test/containers.test.mjs vm/test/podnet.test.mjs vm/test/k3.test.mjs
 # The kernel of a node (join --here), with several CPUs and with one, and its CPU
-cd wasmkernel
+cd vm
 for n in 4 1; do
   CPUS=$n node --test test/containers.test.mjs test/fs.test.mjs test/merge.test.mjs test/volume.test.mjs test/podnet.test.mjs test/k3.test.mjs
 done

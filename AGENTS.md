@@ -19,7 +19,7 @@ Tabernetes ("Kubernetes in your tab") is a real Kubernetes control plane
 to `js/wasm` and running in a browser tab, plus a Docker node image that joins
 the cluster over WebRTC. It is the demo on <https://jkroepke.de/tabernetes/>.
 It was called "kwasm" until 2026-11-08; old commits, branches and notes use
-that name.
+that name. `vm/` was called `wasmkernel/` until 2026-12-28.
 
 ## Repository and release
 
@@ -88,8 +88,8 @@ part that you are about to change or measure before you start:
 | [web/AGENTS.md](web/AGENTS.md) | the page and its workers, hibernation, image pulls, `proxy`, the npm API |
 | [node/AGENTS.md](node/AGENTS.md) | the node image and its agent: join over WebRTC, paired nodes, a real node in the tab, several CPUs |
 | [backend/AGENTS.md](backend/AGENTS.md) | the optional server of a page: registry mirror, pods that start with parts of their image, relay, the gateway of the pods to the internet, TURN server |
-| [wasmkernel/AGENTS.md](wasmkernel/AGENTS.md) | the kernel of the pods, its hosts, init, the runtime API |
-| [wasmkernel/cpu/AGENTS.md](wasmkernel/cpu/AGENTS.md) | the CPU emulator and its JIT |
+| [vm/AGENTS.md](vm/AGENTS.md) | the kernel of the pods, its hosts, init, the runtime API |
+| [vm/cpu/AGENTS.md](vm/cpu/AGENTS.md) | the CPU emulator and its JIT |
 
 New numbers and dead ends go there, not into this file: agents load it in every session. Where a
 directory has a `BENCH.md` (`backend/` so far), it has how to measure and all results, and its
@@ -139,21 +139,21 @@ lines and links to `docs/`.
   `node-role.kubernetes.io/browser` instead. A PV of an older
   build selects `os=browser`, and the API does not let that change:
   `currentAffinity` rewrites it in the etcd snapshot of a saved cluster.
-- **The runtime API** (`wasmkernel/api`, 2026-12-25): machines, containers, processes, volumes, TCP and
+- **The runtime API** (`vm/api`, 2026-12-25): machines, containers, processes, volumes, TCP and
   the image store, without Kubernetes; it is meant to become the library webtux, whose repository is on
   hold (Joe). The worker of a pod uses it by function calls (`machine.mjs`); a page has the same over
   messages (`index.mjs`). What is Kubernetes (pull policies, the AtomicWriter layout, probes, Services)
-  stays in `web/src` and `k8s/`. Rules and costs: "The runtime API" in `wasmkernel/AGENTS.md`.
-- **Pods run on our own Linux, compiled to WebAssembly** (`wasmkernel/`,
+  stays in `web/src` and `k8s/`. Rules and costs: "The runtime API" in `vm/AGENTS.md`.
+- **Pods run on our own Linux, compiled to WebAssembly** (`vm/`,
   since 2026-12-24, the only runtime since 2026-12-25). `arch/wasm` of
   `jkroepke/linux` runs as Wasm; only the programs of `linux/arm64` images
-  are emulated, by our own CPU (`wasmkernel/cpu`, Rust, an interpreter and a
+  are emulated, by our own CPU (`vm/cpu`, Rust, an interpreter and a
   JIT to Wasm). Joe's goals: our own kernel, shaped for pods, no copy of
   another port and no PC (no PCI, no virtio; tabfs instead of 9p or a disk).
   Images stay unmodified, and functionality comes before speed. Design,
-  numbers and dead ends are in `wasmkernel/AGENTS.md` and
-  `wasmkernel/cpu/AGENTS.md`: read them before you change or measure
-  something there. After a change of `wasmkernel/`, `vmworker.js` or `vm.go`,
+  numbers and dead ends are in `vm/AGENTS.md` and
+  `vm/cpu/AGENTS.md`: read them before you change or measure
+  something there. After a change of `vm/`, `vmworker.js` or `vm.go`,
   run `e2e/check.cjs` in Chromium and Firefox (not in CI, it
   needs a registry; `release-checks.yaml` runs it).
 - **It needs JSPI**: Chrome 137, Firefox 153, Safari 27. Older browsers are
@@ -178,7 +178,7 @@ lines and links to `docs/`.
 - **The pod kernel comes from a fork, `jkroepke/linux`** (Joe, 2026-12-24):
   branch `tabernetes/<series>-wasm` (`tabernetes/7.3-wasm`), releases
   `v7.3.11-tabernetes-wasm.1` with `kernel.tar.gz` (`vmlinux.wasm` and its
-  license), which `wasmkernel/Dockerfile` pins by checksum. It was 7.4 until
+  license), which `vm/Dockerfile` pins by checksum. It was 7.4 until
   2026-12-27. 7.3 is a longterm series with fixes until October 2028 (Joe), and
   a normal one gets them for about three months. So `renovate.json` takes no
   other series.
@@ -187,17 +187,17 @@ lines and links to `docs/`.
   commits. The fork has no scheduled job on purpose (Joe): the maintenance
   skill merges new stable releases there, each push of a changed kernel makes
   a release, Renovate or the skill updates the pin, and
-  `mise run test-wasmkernel` decides. To try a kernel before its release, put
-  its `vmlinux.wasm` into `wasmkernel/dist/`.
-- **PID 1 of the VM is C** (`wasmkernel/init/init.c`, static, musl, compiled
-  by `zig cc -target aarch64-linux-musl` from pip in `wasmkernel/Dockerfile`).
+  `mise run test-vm` decides. To try a kernel before its release, put
+  its `vmlinux.wasm` into `vm/dist/`.
+- **PID 1 of the VM is C** (`vm/init/init.c`, static, musl, compiled
+  by `zig cc -target aarch64-linux-musl` from pip in `vm/Dockerfile`).
   It was Go until 2026-11-11: 77 KB instead of 3.1 MB, 0.2 MiB RSS and 1
   thread instead of 3.7 MiB and 5, and the pod starts ~80 ms sooner in the
   browser. Keep it one poll loop without threads, and keep the exec protocol
-  of `k8s/tabernetes/vmexec.go`. `wasmkernel/test/init.test.mjs` runs init on
+  of `k8s/tabernetes/vmexec.go`. `vm/test/init.test.mjs` runs init on
   the host (`TABERNETES_INIT_TEST`, no mounts, Linux only) and checks exec,
   attach, stdin acks, ttys and exit codes.
-- **Persistence**: image layers in OPFS (`wasmkernel/api/layers.mjs`: tar, index and
+- **Persistence**: image layers in OPFS (`vm/api/layers.mjs`: tar, index and
   the index for tabfs), cluster as an etcd snapshot in IndexedDB (`state.go`,
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB. `forget` deletes all
   of it.
@@ -290,7 +290,7 @@ lines and links to `docs/`.
   there. A shallow clone is enough. Delete the tree afterwards; sandbox disks
   are small.
 - Any image on the pod kernel in Node.js, without a browser or Docker:
-  `wasmkernel/test/pull.sh <image> <dir>`, then `test/app.mjs <dir>` (`--http
+  `vm/test/pull.sh <image> <dir>`, then `test/app.mjs <dir>` (`--http
   80/`, `PROF=x.cpuprofile`). `e2e/page.mjs` serves a build with the
   stand-in of the registry, `check.cjs` runs the list of pod features and
   `firstpod.cjs` measures the first pod, all with a stock Firefox too
@@ -337,8 +337,8 @@ lines and links to `docs/`.
 
 ## Parked ideas (do not reopen without new numbers)
 
-- **The pod kernel and its CPU**: the dead ends are in `wasmkernel/AGENTS.md`
-  ("Tried and dropped") and `wasmkernel/cpu/AGENTS.md`.
+- **The pod kernel and its CPU**: the dead ends are in `vm/AGENTS.md`
+  ("Tried and dropped") and `vm/cpu/AGENTS.md`.
 - **Splitting the control plane into more workers** (apiserver / controllers /
   kubelet roles of one binary): measured on 2026-11-11, no gain beyond noise,
   +150 MiB per tab. Parked.
@@ -353,7 +353,7 @@ lines and links to `docs/`.
   The `providerless` build tag of k0s/k3s is a no-op since v1.37.
 - **wasm-opt -Oz**: -0.6 % zst, no faster boot. Rejected.
   Again on 2026-12-28, also as a slower build only for releases: "`wasm-opt` only
-  in releases" in `wasmkernel/AGENTS.md`.
+  in releases" in `vm/AGENTS.md`.
 - **`GOWASM=satconv,signext`**: no-op, Go 1.27 always emits both.
 - **Eager Wasm compile** (no lazy compile): 2.9 s instead of 0.4 s.
 - **Leader/follower etcd replication between tabs**: moot with the

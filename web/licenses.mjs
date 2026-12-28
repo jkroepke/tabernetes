@@ -5,7 +5,7 @@
 //   node licenses.mjs <out.txt> <go licenses> <dist/vm> <esbuild metafile>...
 //
 // The Go part comes from k8s/build.sh (<binary>.licenses), the kernel part
-// from wasmkernel/Dockerfile (licenses/ in dist/vm), the npm packages are the
+// from vm/Dockerfile (licenses/ in dist/vm), the npm packages are the
 // ones that esbuild put into a bundle, and ../licenses holds the texts of
 // what the packages and the VM carry inside without a license file of their
 // own.

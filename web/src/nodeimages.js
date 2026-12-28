@@ -13,8 +13,8 @@
 
 /**
  * @param {object} o
- * @param {import("../../wasmkernel/api/images.mjs").Images} o.images
- * @param {import("../../wasmkernel/api/machine.mjs").Machine} o.machine
+ * @param {import("../../vm/api/images.mjs").Images} o.images
+ * @param {import("../../vm/api/machine.mjs").Machine} o.machine
  * @param {(image: object) => Promise<{layers: object[]}>} o.open opens the layers of an image for the machine
  * @param {(path: string) => Promise<Blob | null>} o.file a file of the late layers of the node image
  * @param {() => Promise<{layers: object[]}>} o.late these layers, once all of them are there

@@ -1,0 +1,57 @@
+<!doctype html><meta charset="utf-8"><title>vm pod</title><script type="module">
+// One tab: the page compiles the kernel and the CPU once and gives the modules to its workers.
+// ?wl=nginx&rounds=3            the workload (../workloads.mjs) and the number of pods
+// &workers=one|each             one worker for all pods, or a new one per pod
+// &read=opfs|memory|blob        layers in OPFS with read-only sync access handles (as tabernetes
+//                               keeps them), in memory, or OPFS files read as Blobs (promises)
+// &prewarm=1                    a VM that runs "warm" of init and is thrown away before round 0
+// &mem=512                      MiB of memory of the pod (default 256)
+// &keep=1                       the last pod stays (to look at the memory of the tab)
+// &jit=key=value,...            settings of the JIT (a64_jit_config), to compare them in one build
+// &heat=1                       the result has what the CPU did over time (../heat.mjs)
+// &cpu=name                     another build of the CPU, /dist/<name>.wasm, to compare builds
+// &init=name                    another build of init, /dist/<name>
+// &cpus=2                       the kernel of a node on so many CPUs, needs ISOLATE=1 of server.mjs
+// &compiler=0                   the thread of a pod compiles the hot code of its programs itself. Without
+//                               it, another one does it for all pods, as in tabernetes (../../host/ahead.mjs)
+// The result is window.result: {compile, rounds: [...], log}.
+const q = new URLSearchParams(location.search);
+const opts = { wl: q.get("wl") || "nginx", rounds: Number(q.get("rounds") || 3), read: q.get("read") || "opfs", prewarm: q.get("prewarm") === "1", keep: q.get("keep") === "1", jitConfig: (q.get("jit") ?? "").split(",").filter(Boolean).map((x) => x.split("=").map(Number)), memory: q.get("mem") ? Number(q.get("mem")) << 20 : undefined, heat: q.get("heat") === "1" };
+const log = [];
+const say = (s) => { log.push(s); console.log(s); };
+try {
+  const t0 = performance.now();
+  const cpus = Number(q.get("cpus") || 0), get = (f) => WebAssembly.compileStreaming(fetch(`/dist/${f}.wasm`));
+  // the file of that kernel has the module of its CPUs (../../smp.mjs)
+  const own = (kernel) => WebAssembly.compile(new Uint8Array(WebAssembly.Module.customSections(kernel, "cpus")[0], 4));
+  const [[vmlinux, cpu, smp], init] = await Promise.all([
+    cpus ? get("node/vmlinux").then(async (kernel) => [kernel, await own(kernel), { cpus }])
+      : Promise.all([get("vmlinux"), get(q.get("cpu") || "a64-cpu")]),
+    fetch(q.get("init") ? `/dist/${q.get("init")}` : "/init").then((r) => r.arrayBuffer()),
+  ]);
+  const compile = performance.now() - t0;
+  say(`modules compiled in ${compile.toFixed(0)} ms`);
+  const each = q.get("workers") === "each";
+  const compiler = cpus || q.get("compiler") === "0" ? null : new Worker("compileworker.mjs", { type: "module" });
+  const way = () => { const { port1, port2 } = new MessageChannel(); compiler.postMessage(port2, [port2]); return port1; };
+  const run = (o) => new Promise((resolve, reject) => {
+    const w = new Worker("worker.mjs", { type: "module" });
+    w.onerror = (e) => reject(new Error(e.message));
+    w.onmessage = ({ data }) => { if (data.progress) say(data.progress); else if (data.error) reject(new Error(data.error)); else resolve({ ...data, worker: w }); };
+    const ways = compiler ? Array.from({ length: opts.rounds + 1 }, way) : [];
+    w.postMessage({ cpu, vmlinux, init, smp, ways, ...opts, ...o }, ways);
+  });
+  let rounds = [], prewarm;
+  if (!each) ({ rounds, prewarm } = await run({}));
+  else {
+    if (opts.prewarm) { const r = await run({ rounds: 0 }); prewarm = r.prewarm; r.worker.terminate(); }
+    for (let i = 0; i < opts.rounds; i++) {
+      const last = i === opts.rounds - 1;
+      const r = await run({ rounds: 1, prewarm: false, first: i, keep: opts.keep && last });
+      rounds.push(...r.rounds);
+      if (!(opts.keep && last)) r.worker.terminate();
+    }
+  }
+  window.result = { compile, prewarm, rounds, log };
+} catch (e) { window.result = { error: String(e?.stack ?? e), log }; }
+</script>
