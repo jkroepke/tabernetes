@@ -1,8 +1,8 @@
 // The real node that another browser runs for the cluster (join --remote --kubelet real): the VM of
-// join --here (vmnode.js), whose connections go over the WebRTC connection of guest.ts.
+// join --here (vmnode.ts), whose connections go over the WebRTC connection of guest.ts.
 import type { NodeMessage, NodeState } from "./guest.ts";
 import { pipe } from "./tabs.ts";
-import { nodeVM } from "../../ntab/vmnode.js";
+import { nodeVM } from "../../ntab/vmnode.ts";
 import type { VMOptions } from "./types.ts";
 import type { Wire } from "./wire.ts";
 

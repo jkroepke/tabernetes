@@ -144,7 +144,7 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
         const node = await real(guest.pc);
         guest.name = node.name;
         if (guest.ended) { leave(guest.name); return; }
-        // The other nodes are in this browser, or behind another tab of it (nodeNetwork in nodenet.js).
+        // The other nodes are in this browser, or behind another tab of it (nodeNetwork in nodenet.ts).
         guest.nodes = new BroadcastChannel(`tabernetes-nodes-${node.cluster}`);
         const me = node.ip.split(".").reduce((n, b) => n * 256 + Number(b), 0);
         guest.nodes.onmessage = ({ data }) => { if (data.to === me && !guest.wire!.full) guest.wire!.send({ t: "packet", to: data.to, packet: data.packet }); };

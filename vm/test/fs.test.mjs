@@ -1,4 +1,4 @@
-// The root file system of a pod (tabfs, host/tabfs.mjs), checked from inside by user/fstest.c.
+// The root file system of a pod (tabfs, host/tabfs.ts), checked from inside by user/fstest.c.
 // Its tree of the image must be the one that tree.mjs merges from the layers. Skipped without its files:
 //   FSTEST   zig cc -target aarch64-linux-musl -static -O2 user/fstest.c
 //   INIT     the init of tabernetes
@@ -83,7 +83,7 @@ for (const read of ["sync", "async"]) {
 // What the page needs beside the root: layers with many whiteouts, a file of the image with
 // names in two directories, one with capabilities, and a volume whose tree the kernel hands over at a sync.
 test("tabfs: whiteouts, hard links, capabilities, the tree of a volume", { skip, timeout: 120000 }, async () => {
-  const { layerIndex, filesIndex } = await import("../host/tabfs.mjs");
+  const { layerIndex, filesIndex } = await import("../host/tabfs.ts");
   const kernel = await loadKernel();
   const image = loadImage(path.join(env.IMAGES, "nginx"), {});
   const data = new TextEncoder().encode("original\n");

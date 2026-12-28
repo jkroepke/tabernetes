@@ -14,5 +14,5 @@
     "lib": ["esnext", "dom", "dom.iterable", "dom.asynciterable"],
     "types": []
   },
-  "include": ["src/*.ts", "../ctab/*.ts"]
+  "include": ["src/*.ts", "../ctab/*.ts", "../ntab/*.ts", "../vm/api/*.ts", "../vm/host/*.ts"]
 }

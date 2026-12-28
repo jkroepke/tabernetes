@@ -1,9 +1,9 @@
 // The ways between the pods of the browsers, and between them and a real node.
 //
-// Two ends of a way are a pod (vm.ts) or a node of join (vmnode.js). Their workers exchange IP
+// Two ends of a way are a pod (vm.ts) or a node of join (vmnode.ts). Their workers exchange IP
 // packets over a MessagePort (podLinks, in the worker), and the kubelet side introduces them to each other
 // when the first packet goes from one to the other (peer).
-import { SPARE } from "../vm/host/tcpip.mjs";
+import { SPARE } from "../vm/host/tcpip.ts";
 import type { Bytes, PacketNetwork, Send } from "./types.ts";
 
 /** A pod or a node, for the others. */
@@ -82,7 +82,7 @@ export function nodePeer(port: MessagePort) {
 }
 
 // podLinks are the ways of one worker. network() is its Network (or Router, of a node), or
-// nothing yet. A port carries IP packets of the two kernels (vm/host/flows.mjs).
+// nothing yet. A port carries IP packets of the two kernels (vm/host/flows.ts).
 //
 // A message costs both threads some 40 us, more than the kernel needs for a
 // packet of 64 KiB. So a kernel in a large transfer sends the packets of a
@@ -93,7 +93,7 @@ export function nodePeer(port: MessagePort) {
 // the end of the run costs 10 % of the time of a small request, because
 // the two kernels then work one after the other.
 // A message is {f: buffers of the frames, n: their lengths, s: spare
-// buffers}: the buffer of a large frame is used again (tcpip.mjs, frame),
+// buffers}: the buffer of a large frame is used again (tcpip.ts, frame),
 // so the side that got more of them than it sent hands them back.
 const LINK_BATCH = 256 << 10, LINK_SPARES = 64, LINK_BULK = 96 << 10, LINK_SMALL = 16 << 10;
 export function podLinks(network: () => PacketNetwork | null | undefined) {

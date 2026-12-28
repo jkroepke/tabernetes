@@ -72,7 +72,7 @@ export function workerError(e: WorkerFailure) {
 }
 
 // compileWorker is the worker that compiles the hot code of the programs of all
-// pods of this tab (vm/host/ahead.mjs), so its memory (~8 MiB) does not
+// pods of this tab (vm/host/ahead.ts), so its memory (~8 MiB) does not
 // grow with each pod. It stays when a pod ends. Without it, a pod compiles its
 // code itself.
 let compiler: { worker: Worker; failed: Set<() => void> } | null = null; // {worker, failed: a function for each machine that uses it}
@@ -163,7 +163,7 @@ export function takeWorker(url: string) {
 }
 
 // severalWorker is the worker of a machine with more than one CPU: a node
-// (vmnode.js), or a pod that may use them. kernelURL is the kernel for that, which
+// (vmnode.ts), or a pod that may use them. kernelURL is the kernel for that, which
 // brings its CPUs. Its workers must be able to share memory: a page that is not
 // isolated has them in a frame that is (isolated.ts). Where that does not work, it is the
 // worker that usual() makes, and the machine has one CPU. The messages wait until the

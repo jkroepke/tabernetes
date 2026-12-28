@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Makes the kernel of a machine with several CPUs, which are instances of the same module in one
-// shared memory (host/kernel.mjs):
+// shared memory (host/kernel.ts):
 //
 //   smp.mjs <vmlinux.wasm with CONFIG_SMP> <cpu.wasm of cpu/anycpu.mjs> <out.wasm>
 //

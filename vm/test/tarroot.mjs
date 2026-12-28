@@ -1,5 +1,5 @@
 // The entries of a root file system in a tar (a minirootfs of Alpine, `docker export`), as
-// cpio() of host/cpio.mjs takes them: an initramfs of a whole distribution for tests.
+// cpio() of host/cpio.ts takes them: an initramfs of a whole distribution for tests.
 import fs from "node:fs";
 import zlib from "node:zlib";
 

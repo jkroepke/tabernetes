@@ -10,14 +10,16 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
 
 ## TypeScript
 
-`web/src/` and `ctab/` are TypeScript since 2026-12-28 (Joe), the code that runs in the browser and nothing else: tests,
-build scripts and `proxy-sw.js`, which is copied as it is, stay JavaScript.
+`web/src/`, `ctab/`, `ntab/`, `vm/api/` and `vm/host/` are TypeScript since 2026-12-28 (Joe), the code that runs in the
+browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in Node.js) and `proxy-sw.js`, which is copied as it is, stay JavaScript.
 
 - Node.js runs the files without a build (tests, `k8s/snapshot.mjs`, `k8s/train.mjs`): it only removes the
   types. So no `enum`, no parameter properties (`erasableSyntaxOnly`), and imports name the `.ts` file.
+- The servers of the browser tests of `vm/` send a `.ts` file without its types (`stripTypeScriptTypes` of Node.js).
 - `tsc` only checks (`mise run lint`), esbuild makes the bundles. A change that is only about types must leave
   the bundles as they are: build before and after without `--minify` and compare. (With it, esbuild picks other short
-  names, because it counts the letters of the types too.)
+  names, because it counts the letters of the types too.) `vm/api/index.ts` and `worker.ts` are in no bundle of the
+  page: build and compare them on their own.
 - esbuild adds `"use strict"` to a bundle that is no module when `tsconfig.json` has `strict`. The workers never had it,
   so `mise.toml` builds them with `--tsconfig-raw={}`.
 - ESLint reads the files without their types, which Node.js replaces by spaces (`web/eslint.config.mjs`). So it needs no
@@ -25,13 +27,13 @@ build scripts and `proxy-sw.js`, which is copied as it is, stay JavaScript.
 - **The types of the npm package are made from the code** (`web/npm/types.mjs`): the functions that `lib.ts`
   exports and all of `public.ts`, with their comments. What is exported but not part of the API has
   `@internal`. `web/npm/index.d.ts` is not in Git: `mise run lint` and `mise run npm` make it.
-- `web/src/types.ts` and `ctab/types.ts` have the types that several files share, such as what Go puts on `globalThis.tabernetes`, `globals.d.ts`
-  the globals.
+- `web/src/types.ts`, `ctab/types.ts` and `vm/host/types.ts` have the types that several files share, such as what Go puts on `globalThis.tabernetes`, `globals.d.ts`
+  the globals. `vm/api/public.ts` has the types of the runtime API, `vm/api/index.check.ts` uses them like a page does.
 
 ## The page and its workers
 
 - **Registries with the same images as another one** (`COPIES` in
-  `vm/api/images.mjs`, 2026-12-26): `public.ecr.aws/docker/...` (Argo
+  `vm/api/images.ts`, 2026-12-26): `public.ecr.aws/docker/...` (Argo
   CD) and `mirror.gcr.io` are Docker Hub, `reg.kyverno.io` is `ghcr.io`, with
   the same digests. They go through the mirror of the original, unless they have
   one of their own.
@@ -55,7 +57,7 @@ build scripts and `proxy-sw.js`, which is copied as it is, stay JavaScript.
   page load, with the control plane boot, it made the prompt of a reload
   later.
 - **One worker compiles the hot code of all pods of a tab** (`compileWorker`
-  in `vm.ts`, `vm/host/ahead.mjs`, 2026-12-27): a module of the JIT cost
+  in `vm.ts`, `vm/host/ahead.ts`, 2026-12-27): a module of the JIT cost
   the thread of the pod 0.5 ms (M4) or more, and the program stood still for it.
   Now it goes on in the interpreter meanwhile. One worker for all, because it
   takes 7 to 8 MiB and needs to know nothing of a pod. A pod compiles its code
@@ -109,7 +111,7 @@ build scripts and `proxy-sw.js`, which is copied as it is, stay JavaScript.
   of a `:latest` image asks the registry on every start); a manifest that an index chose for linux/arm64 downloads
   its layers while the config comes. The layers are not flushed (`flush()` is an fsync, ~80 ms per
   83 MB); `index()` checks the size of the tar instead. Without OPFS the layers unpack in the worker of the pod as before. They
-  are written in blocks of 1 MiB (`batched` in `layers.mjs`): the chunks of
+  are written in blocks of 1 MiB (`batched` in `layers.ts`): the chunks of
   gunzip are 16 KiB in Firefox, where a write to OPFS costs ~0.5 ms whatever
   its size (the largest layer of nginx: 2343 -> 98 ms). The layer workers and
   no flush took the start of the first nginx container from 1335 to 921 ms (2026-11-14). Tried without gain: reading the blob as fast as it comes and
@@ -210,7 +212,7 @@ build scripts and `proxy-sw.js`, which is copied as it is, stay JavaScript.
   of Tabernetes. The relay counts messages (ntfy.sh: per address and day), so a guest
   whose cluster is gone stops after five tries. Test: `e2e/guest.cjs`.
 - **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.ts`, Joe,
-  2026-12-28: a choice between the virtual and the real kubelet): the guest runs `nodeVM` of `vmnode.js`,
+  2026-12-28: a choice between the virtual and the real kubelet): the guest runs `nodeVM` of `vmnode.ts`,
   with the image and registry of the cluster, the files of its own page. For the cluster it is a Docker
   node: a data channel `api` for each connection to the kube-apiserver, one that the tab opens for each
   to the kubelet. The uplink (`nodeNet`) and the packets between nodes (the BroadcastChannel of
@@ -223,7 +225,7 @@ build scripts and `proxy-sw.js`, which is copied as it is, stay JavaScript.
   its CPU time nor its memory, so the control plane counts the time inside of Go (`go._resume`)
   and says how large its memory is, and each machine answers from `/proc`. It needs no shell, so
   it works while a command runs. The CPU time of a machine is the time in which its worker did not sleep (`busy` of
-  `kernel.mjs`), not the one of `/proc/stat`: that samples at the tick of 100 Hz, and a program that worked
+  `kernel.ts`), not the one of `/proc/stat`: that samples at the tick of 100 Hz, and a program that worked
   3 ms and slept 1 ms, again and again, had 10 % there while its worker had 64 % of a core (Joe saw 73 %
   beside 100 % in the task manager of Chrome, with Geekbench). The threads of V8 and the compile helper are not in it, 7 to 20 %
   of a core while a program starts.

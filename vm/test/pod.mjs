@@ -1,11 +1,11 @@
 // A pod on the wasm kernel, as the tests and the benchmarks start it: the image over tabfs, the
 // init of tabernetes (vm/init) in the initramfs, and the network.
 // No Node.js API in here: it also runs in a worker of a browser (test/browser).
-import { boot } from "../host/kernel.mjs";
-import { net } from "../host/net.mjs";
-import { podline } from "../host/podline.mjs";
-import { tabfs, layerIndex, filesIndex, modes } from "../host/tabfs.mjs";
-import { cpio } from "../host/cpio.mjs";
+import { boot } from "../host/kernel.ts";
+import { net } from "../host/net.ts";
+import { podline } from "../host/podline.ts";
+import { tabfs, layerIndex, filesIndex, modes } from "../host/tabfs.ts";
+import { cpio } from "../host/cpio.ts";
 
 export const IP = "192.168.86.100", GATEWAY = "192.168.86.1";
 export const PATH = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -28,11 +28,11 @@ export function podFiles(conf) {
 /**
  * Boots the kernel to the point where init waits for the pod ("ready"), then starts the pod.
  * @param {object} o
- * @param {object} o.kernel the modules for boot of host/kernel.mjs: {cpu, vmlinux}
+ * @param {object} o.kernel the modules for boot of host/kernel.ts: {cpu, vmlinux}
  * @param {Uint8Array} o.init the init of tabernetes
- * @param {object} o.tabfs the root file system: {mounts} for host/tabfs.mjs (tabfsRoot)
+ * @param {object} o.tabfs the root file system: {mounts} for host/tabfs.ts (tabfsRoot)
  * @param {number} [o.memory]
- * @param {number} [o.reserve] see boot of host/kernel.mjs
+ * @param {number} [o.reserve] see boot of host/kernel.ts
  * @param {(text: string) => void} [o.log] console output
  * @param {string} [o.cmdline]
  * @param {number} [o.mtu]
@@ -120,7 +120,7 @@ export async function startPod(o) {
 }
 
 /**
- * The root file system of a pod with one container for host/tabfs.mjs: the indexes of the layers, made
+ * The root file system of a pod with one container for host/tabfs.ts: the indexes of the layers, made
  * once per image and kept with it (as the page keeps them beside the layers), and the files of the pod
  * as the top layer.
  * @param image {indexes: [[id, entries of the tar index]], layers: Map(id -> {read, readInto})}, as loadImage of image.mjs makes it

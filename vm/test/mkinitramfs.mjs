@@ -2,7 +2,7 @@
 // An initramfs with a static busybox (linux/arm64) and an init script.
 //   mkinitramfs.mjs <busybox> <out.cpio> [init script file] [name=file ...]
 import fs from "node:fs";
-import { cpio } from "../host/cpio.mjs";
+import { cpio } from "../host/cpio.ts";
 
 const [busybox, out, initFile, ...extra] = process.argv.slice(2);
 const applets = ["sh", "ls", "cat", "echo", "true", "false", "mount", "ps", "uname", "sleep", "seq", "wc", "head", "sha256sum",

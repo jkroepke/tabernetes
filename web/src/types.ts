@@ -81,7 +81,7 @@ export interface LastJoin {
   paired?: boolean;
 }
 
-/** An end of a connection to a node: an RTCDataChannel, a channel of the VM (vmnode.js) or a MessagePort. */
+/** An end of a connection to a node: an RTCDataChannel, a channel of the VM (vmnode.ts) or a MessagePort. */
 export type Channel = RTCDataChannel | MessagePort;
 /** Opens a connection to a node. */
 export type OpenChannel = (label: string) => Promise<Channel>;

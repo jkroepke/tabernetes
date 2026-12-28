@@ -1,10 +1,10 @@
-// Layers in parts (api/parts.mjs) over a file system in memory, with a mirror that breaks.
+// Layers in parts (api/parts.ts) over a file system in memory, with a mirror that breaks.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import zlib from "node:zlib";
-import { indexFile, openStore, TarIndex } from "../api/layers.mjs";
-import { formatParts, linkBusy, Loader, parseParts, partBlob, tellFirst } from "../api/parts.mjs";
+import { indexFile, openStore, TarIndex } from "../api/layers.ts";
+import { formatParts, linkBusy, Loader, parseParts, partBlob, tellFirst } from "../api/parts.ts";
 
 const sha = (b) => "sha256:" + createHash("sha256").update(b).digest("hex");
 

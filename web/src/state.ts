@@ -6,7 +6,7 @@
 //                  plane (hibernate.ts, ~40 MB)
 //   /root          IndexedDB "tabernetes", store "home": a record per file of
 //                  the terminal (fs.ts)
-//   the images     OPFS tabernetes/layers (vm/api/layers.mjs), their configs in the
+//   the images     OPFS tabernetes/layers (vm/api/layers.ts), their configs in the
 //                  cache "tabernetes-images-arm64" (podworker.ts), and the
 //                  models of llm pods in the caches of WebLLM
 //
@@ -17,7 +17,7 @@
 import type { FileRecord } from "./fs.ts";
 import type { Image } from "./hibernate.ts";
 import type { SavedCluster } from "./types.ts";
-import { removeLayer } from "../../vm/api/layers.mjs";
+import { removeLayer } from "../../vm/api/layers.ts";
 import { forgetVolumes, removeVolume, volumeNames } from "../../ctab/volumes.ts";
 
 // for the provisioner of the persistent volumes (k8s/tabernetes/provision.go),
@@ -187,7 +187,7 @@ async function layersDir() {
 }
 
 async function layerNames(dir: FileSystemDirectoryHandle, ext?: string) {
-  const names = new Set();
+  const names = new Set<string>();
   for await (const name of dir.keys()) {
     const m = name.match(/^(.+)\.(tar|tabfs|json|used|forgotten)$/);
     if (m && (!ext || m[2] === ext)) names.add(m[1]);
