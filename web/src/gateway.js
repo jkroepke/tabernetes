@@ -1,7 +1,8 @@
 // The way of the pods to the internet, when the page has a gateway (the option gateway of
 // createCluster): backend/gateway/ is the server, which opens the TCP connections, UDP flows and pings for the
 // pods, and asks a name server for them. A page has no sockets, so they go there over a
-// WebSocket. backend/gateway/session.go describes the messages.
+// WebSocket. backend/gateway/session.go describes the messages. Without that option, a node of
+// join --docker does the same over a data channel (nodegateway.js).
 //
 // Every worker of a pod or a node has a WebSocket of its own, made for the first packet that goes
 // outside, so nothing of it passes another thread. The control plane has one for DNS.
@@ -9,6 +10,7 @@
 // TCP ends in this worker (TCPConnection of tcpip.mjs), and only the bytes travel: the pod
 // gets its acknowledgements at once, and the internet sees the TCP of the server. Datagrams and pings
 // are packets of a flow (flows.mjs), as those to another pod are.
+import { PortSocket } from "./nodegateway.js";
 import { HOST, ICMP, PORT, UDP, checksum } from "../../wasmkernel/host/flows.mjs";
 
 const PROTOCOL = "tabernetes-gateway.v1", TOKEN = "tabernetes-gateway.token.";
@@ -20,6 +22,8 @@ const CREDIT = 1 << 20;
 // Below that the window of the pod is closed. A pod sends up to 64 KiB more after that, and a
 // packet can have as much.
 const LOW = 192 << 10;
+// Bytes of TCP in one message: a data channel takes less than 64 KiB
+const CHUNK = 60 << 10;
 // Bytes that wait for the network. Above that, a datagram is lost, as in a router.
 const QUEUE = 1 << 20;
 // and messages that wait for the WebSocket to open
@@ -30,10 +34,11 @@ const TCP = 6, ECHO = 8, UNREACHABLE = 3, ETH = 14, IP = 20;
 
 /**
  * The gateway of the options of a page.
- * @param {string | URL | {url: string | URL, token?: string} | null | undefined} option
- * @returns {{url: string, token: string} | undefined}
+ * @param {string | URL | {url: string | URL, token?: string} | false | null | undefined} option
+ * @returns {{url: string, token: string} | false | undefined} false: also no node of join --docker
  */
 export function gatewayOption(option) {
+  if (option === false) return false;
   if (!option) return undefined;
   const { url: href, token = "" } = typeof option === "string" || option instanceof URL ? { url: option } : option;
   if (!href) throw new TypeError("gateway: url is required");
@@ -68,12 +73,14 @@ const base64url = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)
 /** The connection of one worker to the gateway. */
 export class Gateway {
   /**
-   * @param {{url: string, token: string}} o of gatewayOption
+   * @param {{url: string, token: string} | (() => Promise<MessagePort | null>)} to of gatewayOption, or
+   *   what makes a data channel to a node (nodegateway.js)
    * @param {import("../../wasmkernel/host/tcpip.mjs").Network} [network] of the pod; DNS needs none
    */
-  constructor({ url, token }, network) {
-    this.url = url;
-    this.protocols = protocols(token);
+  constructor(to, network) {
+    this.node = typeof to === "function";
+    this.dial = this.node ? () => new PortSocket(to()) : () => new WebSocket(to.url, protocols(to.token));
+    this.name = this.node ? "of the Docker node" : to.url;
     this.network = network;
     this.ws = null;
     this.waiting = []; // messages until the WebSocket is open
@@ -124,7 +131,7 @@ export class Gateway {
     };
     c.on("connect", () => {});
     c.on("data", (d) => {
-      this.#send(DATA, id, d);
+      for (let i = 0; i < d.length; i += CHUNK) this.#send(DATA, id, d.subarray(i, i + CHUNK));
       credit -= d.length;
       if (credit < LOW) c.pause();
     });
@@ -184,7 +191,7 @@ export class Gateway {
     if (performance.now() - this.failed < PAUSE) { queueMicrotask(() => { if (!this.ws) this.#gone(); }); return; }
     let ws, opened = false;
     try {
-      ws = new WebSocket(this.url, this.protocols);
+      ws = this.dial();
     } catch (e) { // a Content Security Policy, or ws: from a page with https:
       console.warn("tabernetes: gateway:", e);
       this.failed = performance.now();
@@ -205,8 +212,8 @@ export class Gateway {
       if (!opened) {
         this.failed = performance.now();
         // a browser does not tell a page more than that
-        console.warn(`tabernetes: the gateway ${this.url} did not open: it is not there, or it refuses the token or the origin of this page (its log says which)`);
-      } else if (code !== 1000) console.warn(`tabernetes: the gateway closed the connection (${code}${reason ? `, ${reason}` : ""})`);
+        console.warn(this.node ? "tabernetes: no Docker node opened a connection for the pods" : `tabernetes: the gateway ${this.name} did not open: it is not there, or it refuses the token or the origin of this page (its log says which)`);
+      } else if (code !== 1000) console.warn(`tabernetes: the gateway ${this.name} closed the connection (${code}${reason ? `, ${reason}` : ""})`);
       this.ws = null;
       this.#gone();
     };

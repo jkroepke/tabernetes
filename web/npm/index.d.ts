@@ -114,8 +114,11 @@ export interface ClusterOptions {
    * send UDP and ping outside the cluster, and names have their real addresses. So does the
    * node of `join --here`. Default: none, and a pod reaches only HTTP servers that allow the
    * page (CORS), through the `fetch` of the browser. There is no public server for it.
+   *
+   * Without this option, a node of `join` (Docker) is the gateway while it is connected. `false`
+   * turns that off.
    */
-  gateway?: string | URL | GatewayOptions;
+  gateway?: string | URL | GatewayOptions | false;
   /** An element for the status line: the nodes, the forwarded ports and the load balancers. */
   status?: HTMLElement;
   /** The host name of the prompt. Default: tabernetes. */

@@ -3,6 +3,7 @@ module github.com/jkroepke/tabernetes/node/agent
 go 1.27.5
 
 require (
+	github.com/jkroepke/tabernetes/backend v0.0.0
 	github.com/pion/ice/v4 v4.4.10
 	github.com/pion/webrtc/v4 v4.2.30
 	github.com/vishvananda/netlink v1.3.1
@@ -31,3 +32,5 @@ require (
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 )
+
+replace github.com/jkroepke/tabernetes/backend => ../../backend

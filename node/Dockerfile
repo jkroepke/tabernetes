@@ -5,7 +5,9 @@ ARG BASE_IMAGE=mirror.gcr.io/library/alpine:3.25
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS agent
 ARG TARGETOS TARGETARCH
-WORKDIR /src
+WORKDIR /src/node/agent
+# backend/ of the repository: the agent is a gateway for the pods in the browser too
+COPY --from=backend . /src/backend/
 COPY agent/go.mod agent/go.sum ./
 RUN go mod download
 COPY agent/ ./
@@ -78,7 +80,7 @@ RUN set -eux; \
 # them, and their downloads sometimes stall on Docker Desktop. The agent serves
 # them to containerd from this OCI image layout (agent/imagemirror.go). The images come
 # from the addon manifests of the control plane, so they always match:
-#   docker build --build-context addons=k8s/tabernetes/addons node
+#   docker build --build-context addons=k8s/tabernetes/addons --build-context backend=backend node
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS images
 ARG TARGETARCH
 ARG KUBERNETES_VERSION

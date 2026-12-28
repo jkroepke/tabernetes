@@ -6,6 +6,7 @@
 import { Gateway } from "./gateway.js";
 import { atomics } from "./isolated.js";
 import { peer } from "./links.js";
+import { nodeGateway } from "./nodegateway.js";
 import { machine } from "./usage.js";
 
 // The kernel waits for the host in the middle of a system call: that needs
@@ -220,9 +221,10 @@ async function frameWorker(url, kernelURL, isolated, failed) {
 // prepared worker of the first pod nor a spare one is for it.
 // isolated: what isolatedWorkers returned (isolated.js).
 // internet: the gateway for what the pods open outside the cluster, if the page has one (gatewayOption in
-// gateway.js).
+// gateway.js). Without it, a node of join --docker is one while it is connected (nodegateway.js), unless it is false.
+// tab: the tab that should carry the connections to that node.
 // noSpare: no VM ahead of the next pod, for a phone or tablet with little memory (guest.js).
-export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, internet, spawn, node, isolated, noSpare }) {
+export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, internet, tab, spawn, node, isolated, noSpare }) {
   const abs = (u) => new URL(u, location.href).href;
   const url = abs(workerURL), severalKernel = abs(severalURL);
   const files = { kernelURL: node ? severalKernel : abs(kernelURL), cpuURL: node ? undefined : abs(cpuURL), initURL: abs(initURL) };
@@ -248,6 +250,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
     if (spare || timer || node || noSpare) return;
     timer = setTimeout(() => { timer = 0; if (!spare) warmUp(); }, 2000);
   };
+  const byNode = internet === undefined;
+  const gateway = node || internet === false ? undefined : new Gateway(internet ?? (() => nodeGateway.connect(tab)));
   const stopping = new Set(); // promises of machines that write back their volumes
   const running = new Map(); // the handles of the VMs whose first container runs -> their name
   return {
@@ -259,7 +263,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
     unsupported, // why this browser runs no containers, or ""
     registry,
     // asks for the names outside the cluster (k8s/tabernetes/clusternet.go); without it, fetch() stands for them
-    internet: internet && !node ? new Gateway(internet) : undefined,
+    get internet() { return byNode && !nodeGateway.available ? undefined : gateway; },
 
     // start pulls the images and boots the VM. opts: containers (index, name,
     // image, pullPolicy, command, args, env as "NAME=value", workingDir, ...),
@@ -307,6 +311,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           }
           case "flushed": flushed?.(); break;
           case "cpu time": for (const f of asked.splice(0)) f(m.seconds); break;
+          case "gateway": void nodeGateway.connect(tab).then((port) => send({ type: "gateway", port }, port ? [port] : [])); break;
           case "dial": on.dial?.(m.id, m.proto, m.ip, m.port, m.via); break;
           case "dns": on.dns?.(m.query, (answer) => send({ type: "dns", id: m.id, answer })); break;
         }
@@ -316,13 +321,14 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         type: "start",
         ...opts,
         registry,
-        internet,
+        internet: byNode ? { node: nodeGateway.available } : internet,
         ...files,
       };
       // With spawn, the tab adds the Modules when it passes the message on.
       // Without, this is the tab: what follows waits for the start message.
       let order = spawn ? Promise.resolve(worker.postMessage(start)) : postStart(worker, start);
       const send = (m, transfer = []) => { order = order.then(() => worker.postMessage(m, transfer)); };
+      const unwatch = byNode ? nodeGateway.watch((available) => send({ type: "internet", available })) : () => {};
       // A TCP connection: write(data), end() sends a FIN, close() ends it,
       // read(n) tells that n bytes of onData are read (for a connection with
       // flow: the pod waits for a reader that falls behind). What Go writes
@@ -396,6 +402,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         stop() {
           const end = () => {
             running.delete(handle);
+            unwatch();
             handle.leave();
             worker.terminate();
             for (const c of conns.values()) c.onClose();

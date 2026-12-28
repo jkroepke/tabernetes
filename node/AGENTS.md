@@ -78,6 +78,14 @@ the repository.
   CPU there, as in Firefox and Safari. The kernel of the fork,
   `wasmkernel/smp.mjs`, the emulator and the host code change together.
 
+- **A gateway for the pods in the tabs** (Joe, 2026-12-28: "If a user starts a real kubelet on docker, can
+  we not re-use this as gateway?", and on by itself after the join): `gateway.go` runs the sessions of
+  `backend/gateway/` over data channels `gateway`, one per pod. The page says hello first: Chromium lost a message that the
+  agent sent right when the channel opened (2 of 24). The hello comes again every 30 s, because a tab that relays a
+  channel can close without a word. Private networks stay closed, `-gateway-allow` opens them. The page side is
+  `web/src/nodegateway.js`. Cloud, headless Chromium, agent on the same machine: 32 MiB to a pod at 31-36 MiB/s,
+  through pasta in Docker 21 MiB/s; the server with its WebSocket 52-62 MiB/s.
+
 ## Gotchas
 
 - containerd registry pulls are HTTP/1.1 only. Pulls stalled on Docker

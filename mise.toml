@@ -282,4 +282,4 @@ A64_WASM="$PWD/dist/node/vmlinux.wasm" node --test cpu/test/*.test.mjs
 
 [tasks.node-image]
 description = "Build the node image for the local platform"
-run = 'docker build --build-arg KUBERNETES_VERSION="$KUBERNETES_VERSION" --build-context addons=k8s/tabernetes/addons -t "$NODE_IMAGE:latest" node'
+run = 'docker build --build-arg KUBERNETES_VERSION="$KUBERNETES_VERSION" --build-context addons=k8s/tabernetes/addons --build-context backend=backend -t "$NODE_IMAGE:latest" node'

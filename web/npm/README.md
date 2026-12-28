@@ -271,6 +271,8 @@ backend: { url: "https://backend.example.com", token: "..." },
 
 Everyone who can open the page can read the token. [Internet for Pods](https://github.com/jkroepke/tabernetes/wiki/Internet-for-Pods) shows what limits it.
 
+Without the option, a Docker node that joined the cluster (`join`) is the gateway of the pods while it is connected. `gateway: false` turns that off.
+
 ## License
 
 `MIT AND GPL-2.0-only`: Tabernetes itself is MIT, and the Linux kernel of the pods in `assets/vm/` is GPL-2.0-only. The package also ships third-party software under other, mostly permissive licenses: see `THIRD-PARTY.md` and `assets/THIRD-PARTY-LICENSES.txt`.
