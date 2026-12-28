@@ -1,8 +1,9 @@
 // node pack.mjs <tabernetes.wasm> <dir of split.mjs> <tabernetes.wasm.zst>
 //
 // Packs the binaries of split.mjs into the file that the page downloads
-// (web/src/wasm.js). Node.js has zstd built in, and zstd -19 is about 40 %
-// smaller than gzip -9. The first binary is in independent frames of 32 MiB
+// (web/src/wasm.js). Node.js has zstd built in, and zstd is about 40 %
+// smaller than gzip -9. Level 22 instead of 19 takes 8 s more and saves 1.3 % of
+// the first binary. That one is in independent frames of 32 MiB
 // (0.6 % larger than one frame): the page unpacks each frame in a worker as
 // soon as it is downloaded, several in parallel. Each of the others is one
 // frame. The file starts with a frame that zstd skips. It says where the
@@ -11,7 +12,7 @@ import fs from "node:fs";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
 
-const [firstPath, coldDir, outPath, level = "19"] = process.argv.slice(2);
+const [firstPath, coldDir, outPath, level = "22"] = process.argv.slice(2);
 const FRAME = 32 << 20;
 const c = zlib.constants;
 const params = { [c.ZSTD_c_compressionLevel]: +level, [c.ZSTD_c_checksumFlag]: 1 };
