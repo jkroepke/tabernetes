@@ -22,7 +22,7 @@ function connection(handle, shown) {
 // bash, or sh in a node image without it
 const SHELL = ["/bin/sh", "-c", "command -v bash >/dev/null && exec bash -l; exec sh -l"];
 
-// openShell starts command in the terminal that openTerm (web/src/screen.js) puts into element. It resolves once the
+// openShell starts command in the terminal that openTerm (web/src/screen.ts) puts into element. It resolves once the
 // program runs, and rejects when the node cannot start it.
 export async function openShell(handle, element, { command = SHELL, openTerm }) {
   const ends = new AbortController();

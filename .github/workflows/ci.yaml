@@ -93,7 +93,7 @@ jobs:
             .build/tabernetes.tar.gz.sha256
           if-no-files-found: error
 
-      # The npm package: the API of web/src/lib.js with dist/ as its assets.
+      # The npm package: the API of web/src/lib.ts with dist/ as its assets.
       - name: Pack npm package
         run: mise run npm
 

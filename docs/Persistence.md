@@ -1,6 +1,6 @@
 # Persistence
 
-The cluster survives a reload (`k8s/tabernetes/state.go`, `web/src/state.js`).
+The cluster survives a reload (`k8s/tabernetes/state.go`, `web/src/state.ts`).
 
 ```mermaid
 flowchart LR
@@ -55,7 +55,7 @@ in `~` after its next reload.
 ## Hibernation
 
 The shared worker takes a snapshot of the running control plane when the last
-tab closes (`web/src/hibernate.js`): the linear memory, the Wasm globals, the
+tab closes (`web/src/hibernate.ts`): the linear memory, the Wasm globals, the
 in-memory file system and the JavaScript values that Go holds, the memory
 gzipped to about 40 MB in IndexedDB.
 

@@ -13,7 +13,7 @@ import (
 )
 
 // Tabernetes in several tabs. Where the browser has a SharedWorker, the
-// control plane runs in it (web/src/cluster.js), not in a tab. The worker
+// control plane runs in it (web/src/cluster.ts), not in a tab. The worker
 // lives as long as one tab of the page is open, so any tab may close.
 //
 // The shell, kubectl and the kubelet of every tab run in the worker, too: a

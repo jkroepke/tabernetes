@@ -22,7 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// proxyClient sends the requests of the proxy command (web/src/proxy.js) to
+// proxyClient sends the requests of the proxy command (web/src/proxy.ts) to
 // localhost in the in-process network, where kubectl port-forward listens, or
 // to an address of the cluster. Redirects go back to the browser tab, which
 // keeps them inside the proxy. It takes every certificate, like a visitor who
@@ -216,7 +216,7 @@ func gatewayFor(routes []httpRoute, gateways []gateway, host string) *gateway {
 	return found
 }
 
-// proxyURL returns the URL of a target of web/src/proxy.js: a port of
+// proxyURL returns the URL of a target of web/src/proxy.ts: a port of
 // localhost, <host>:<port> or https:<host>:<port>.
 func proxyURL(target, path string) string {
 	scheme := "http"

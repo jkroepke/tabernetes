@@ -55,7 +55,7 @@ connections to real nodes.
   in-memory implementation of the etcd v3 gRPC API (KV, Txn, Watch, Lease).
   It implements only what kube-apiserver uses. kube-apiserver calls it
   in-process, without gRPC.
-- **File system.** The browser has no file system. `web/src/fs.js` is an
+- **File system.** The browser has no file system. `web/src/fs.ts` is an
   in-memory file system with the Node.js callback API that Go's `syscall/js`
   expects.
 - **Shell.** The terminal runs [mvdan.cc/sh](https://github.com/mvdan/sh), a

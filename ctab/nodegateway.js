@@ -67,7 +67,7 @@ export const nodeGateway = {
 };
 
 /**
- * What Gateway (gateway.js) uses of a WebSocket, over the MessagePort of a data channel (pipe in tabs.js).
+ * What Gateway (gateway.js) uses of a WebSocket, over the MessagePort of a data channel (pipe in tabs.ts).
  * That gives ArrayBuffers, null for the end, and {full} when more waits than the channel takes.
  */
 export class PortSocket {

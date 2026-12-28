@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import zlib from "node:zlib";
-import { loadZstd, unpackFrame, unpackStream } from "./zstd.js";
+import { loadZstd, unpackFrame, unpackStream } from "./zstd.ts";
 
 const { fetch } = globalThis; // before the first test loads the decoder
 

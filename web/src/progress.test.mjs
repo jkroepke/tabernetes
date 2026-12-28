@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { progressLine } from "./progress.js";
+import { progressLine } from "./progress.ts";
 
 const plain = (s) => s.replace(/\x1b\[\d*[a-zA-Z]|\r/g, "");
 const what = ["downloading the node image", "downloading"], MB = 2 ** 20;

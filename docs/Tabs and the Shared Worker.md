@@ -1,7 +1,7 @@
 # Tabs and the shared worker
 
 Every tab is a node. The control plane runs in a shared worker
-(`web/src/cluster.js`, `k8s/tabernetes/tabs.go`) that all tabs of the page
+(`web/src/cluster.ts`, `k8s/tabernetes/tabs.go`) that all tabs of the page
 share, and it lives as long as one of them is open: open a second tab, and it
 joins as `tab-2`; close the first one, and the cluster keeps running.
 
@@ -47,7 +47,7 @@ and its last lines once it has ended.
 
 The tabs run no Go. The shell, kubectl and the kubelet of every tab run in the
 worker too, in a session of the tab (`k8s/tabernetes/session.go`,
-`web/src/bridge.js`). A tab only shows the terminal and does the line editing;
+`web/src/bridge.ts`). A tab only shows the terminal and does the line editing;
 the command lines, the keys of `vi` and the output go over one MessagePort per
 tab, and so do the built-ins of the terminal (`join`, `proxy`, `vnc`, ...),
 which the shell calls in the tab. So a tab that finds the worker running is at

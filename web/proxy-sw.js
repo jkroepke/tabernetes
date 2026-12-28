@@ -56,7 +56,7 @@ async function connect(page, { url, protocols }, port) {
 }
 
 // A "~" before the terminal: the pages run no scripts (open of the npm package,
-// web/src/open.js). The iframe has a sandbox, but a link that a visitor opens in a
+// web/src/open.ts). The iframe has a sandbox, but a link that a visitor opens in a
 // new tab leaves it, so the answers say it too.
 const NO_SCRIPTS = "sandbox allow-same-origin allow-forms allow-popups allow-downloads";
 
@@ -135,7 +135,7 @@ async function forward(req, { mark, host, target, origin, port }, path) {
     }
   }
   // An application that forbids frames (X-Frame-Options) means other sites, not
-  // the iframe of the page that runs it (web/src/open.js).
+  // the iframe of the page that runs it (web/src/open.ts).
   if (req.destination === "iframe") {
     headers.delete("x-frame-options");
     const csp = headers.get("content-security-policy");
@@ -260,7 +260,7 @@ function inPage(scope, scripts) {
   // JavaScript) does not know our path, so it starts with its own address, and
   // the browser shows that one. Once it changes the address itself, it stays so. A
   // page that does not gets ours back, for a reload with the button of the
-  // browser. In a frame, showPage (web/src/proxyhost.js) needs ours.
+  // browser. In a frame, showPage (web/src/proxyhost.ts) needs ours.
   if (self === window.top) {
     let router = false, busy = false;
     const show = (url) => {

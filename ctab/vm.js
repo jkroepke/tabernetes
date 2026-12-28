@@ -47,7 +47,7 @@ export function preload({ kernelURL, cpuURL }) {
 // postStart posts the message m (start or warm) to the worker of a pod, with
 // the Modules of the kernel and the CPU. Only a tab can do that: a shared
 // worker cannot post a Module (messageerror), so there the tab adds them
-// (relay in bridge.js).
+// (relay in bridge.ts).
 export async function postStart(worker, m, transfer = []) {
   const several = await worker.several; // severalWorker
   if (several) { worker.postMessage({ ...m, ...several }, transfer); return; }
@@ -137,7 +137,7 @@ function podWorker(url) {
 // kubelet runs in the shared worker: that one is busy for seconds after the
 // prompt, and a message to it and back made the worker 1-3 s late.
 // takeWorker hands it to the first pod: to vmAPI in this tab, or to relay
-// (bridge.js) when the shared worker asks for a worker.
+// (bridge.ts) when the shared worker asks for a worker.
 let prepared = null; // {url, worker}
 export function prepareWorker({ workerURL, kernelURL, cpuURL, initURL }) {
   if (prepared || unsupported) return;
@@ -214,16 +214,22 @@ async function frameWorker(url, kernelURL, isolated, failed) {
 }
 
 // spawn starts the worker. In the shared worker it is a worker of the tab
-// (bridge.js), since a shared worker cannot start workers.
+// (bridge.ts), since a shared worker cannot start workers.
 // severalURL: the kernel for more than one CPU, which brings its CPUs. several:
-// this browser may have them (lib.js).
+// this browser may have them (lib.ts).
 // node: the VM of a node (vmnode.js), always with that kernel: neither the
 // prepared worker of the first pod nor a spare one is for it.
 // isolated: what isolatedWorkers returned (isolated.js).
 // internet: the gateway for what the pods open outside the cluster, if the page has one (gatewayOption in
 // gateway.js). Without it, a node of join --docker is one while it is connected (nodegateway.js), unless it is false.
 // tab: the tab that should carry the connections to that node.
-// noSpare: no VM ahead of the next pod, for a phone or tablet with little memory (guest.js).
+// noSpare: no VM ahead of the next pod, for a phone or tablet with little memory (guest.ts).
+/**
+ * @param {{version: string, unsupported: string, workerURL: string, kernelURL: string, cpuURL: string, severalURL?: string,
+ *   several?: boolean, initURL: string, registry?: any, internet?: {url: string, token: string} | false, tab?: string,
+ *   spawn?: (url: string, options?: {direct?: boolean, several?: string}) => any, node?: boolean,
+ *   isolated?: ReturnType<typeof import("./isolated.js").isolatedWorkers>, noSpare?: boolean}} o
+ */
 export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, internet, tab, spawn, node, isolated, noSpare }) {
   const abs = (u) => new URL(u, location.href).href;
   const url = abs(workerURL), severalKernel = abs(severalURL);

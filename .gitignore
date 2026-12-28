@@ -3,6 +3,7 @@
 /.build/
 /web/node_modules/
 /web/src/wasm_exec.js
+/web/npm/index.d.ts
 
 /.idea/
 .DS_Store

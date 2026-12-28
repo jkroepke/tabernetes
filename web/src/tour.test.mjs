@@ -1,7 +1,7 @@
 // node --test web/src/tour.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { linkTo, linked } from "./tour.js";
+import { linkTo, linked } from "./tour.ts";
 
 test("a link brings its command lines", () => {
   const commands = [

@@ -23,7 +23,7 @@ import (
 
 // A paired node is a docker node from "join --keep": it stays in the
 // cluster when its tabs close and when the page reloads. The tabs find it
-// again through a relay (web/src/relay.js): they post a WebRTC offer to its
+// again through a relay (web/src/relay.ts): they post a WebRTC offer to its
 // topic, encrypted with its key, and the agent answers. The pairing is a
 // Secret in kube-system, so it lives in the etcd snapshot like the rest of
 // the cluster, and "forget" removes it with the cluster.

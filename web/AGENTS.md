@@ -8,6 +8,26 @@ concern all of it are in the [AGENTS.md](../AGENTS.md) at its root, and the Go s
 you start, and add what you learn to it in the same pull request. Paths start at the root of
 the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
 
+## TypeScript
+
+`web/src/` is TypeScript since 2026-12-28 (Joe), the code that runs in the browser and nothing else: tests,
+build scripts and `proxy-sw.js`, which is copied as it is, stay JavaScript.
+
+- Node.js runs the files without a build (tests, `k8s/snapshot.mjs`, `k8s/train.mjs`): it only removes the
+  types. So no `enum`, no parameter properties (`erasableSyntaxOnly`), and imports name the `.ts` file.
+- `tsc` only checks (`mise run lint`), esbuild makes the bundles. A change that is only about types must leave
+  the bundles as they are: build before and after without `--minify` and compare. (With it, esbuild picks other short
+  names, because it counts the letters of the types too.)
+- esbuild adds `"use strict"` to a bundle that is no module when `tsconfig.json` has `strict`. The workers never had it,
+  so `mise.toml` builds them with `--tsconfig-raw={}`.
+- ESLint reads the files without their types, which Node.js replaces by spaces (`web/eslint.config.mjs`). So it needs no
+  typescript-eslint, whose support for TypeScript 7 is experimental.
+- **The types of the npm package are made from the code** (`web/npm/types.mjs`): the functions that `lib.ts`
+  exports and all of `public.ts`, with their comments. What is exported but not part of the API has
+  `@internal`. `web/npm/index.d.ts` is not in Git: `mise run lint` and `mise run npm` make it.
+- `types.ts` has the types that several files share, such as what Go puts on `globalThis.tabernetes`, `globals.d.ts`
+  the globals.
+
 ## The page and its workers
 
 - **Registries with the same images as another one** (`COPIES` in
@@ -41,7 +61,7 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
   takes 7 to 8 MiB and needs to know nothing of a pod. A pod compiles its code
   itself when that worker is late or gone, so its end harms nobody. The design
   and the numbers: "Another thread compiles" in `vm/cpu/AGENTS.md` and `vm/cpu/BENCH.md`.
-- **Hibernation** (`web/src/hibernate.js`, `cluster.js`): when the last tab
+- **Hibernation** (`web/src/hibernate.ts`, `cluster.ts`): when the last tab
   closes, the worker copies memory, Wasm globals (the build exports them as
   `g<i>`), the fs and `go._values` in one JavaScript task, gzips the memory
   (~360 MiB -> ~40 MB, ~5 s, CompressionStream) and puts it into IndexedDB
@@ -61,17 +81,17 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
   tab closes, while the tabs are open: it drops their nodes, waits until the pods have
   written back their volumes, hibernates and closes. A tab that opens meanwhile must not void the
   image (`unhibernate`), it waits for the next worker.
-- **poweroff, shutdown, reboot** (`terminal.js`, `cluster.js`): stop the
+- **poweroff, shutdown, reboot** (`terminal.ts`, `cluster.ts`): stop the
   control plane of every tab. The worker broadcasts a wall(1)-like message,
   the tabs end their pods, and the worker runs `forget` (cluster, `/root`,
   images, VM states) and closes like after a crash. Joe wants a wiped
   cluster, like on the first visit, not a kept one (2026-11-12). reboot
   then boots a new cluster in the same tab,
-  in place (`restart` in `index.js`), not by a reload: the blog page sits
+  in place (`restart` in `index.ts`), not by a reload: the blog page sits
   behind a start button. The other tabs stay down until Enter. The tabs end
   the workers of their pods and close their WebRTC connections, so Docker
   nodes end too. A paired node does not end without a tab, so the worker
-  sends it "gone" through the relay first (`sayAllGone` in `relay.js`;
+  sends it "gone" through the relay first (`sayAllGone` in `relay.ts`;
   `unjoin` sends it too): the agent stops the kubelet, containerd and the
   pods and waits for `docker rm` (an exit would make Docker restart it),
   and a mark in its volume keeps it stopped after a restart. Without a
@@ -108,13 +128,13 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
   than 512 KiB are on the way (`waitOutput` in `tty.go`). With that and
   `seq` stopping at a failed write, Ctrl-C on `seq 1 100000000` gives the
   prompt back after 0.5 s (headless Chromium) instead of >120 s. The shared worker sends the
-  output of one Go run as one message (`out` in `bridge.js`), not one per
+  output of one Go run as one message (`out` in `bridge.ts`), not one per
   line. While `kubectl exec -t` owns the terminal, `convertEol` is off:
   the tty in the container adds the `\r` itself, and a lone `\n` of top
   or less means one line down. The WebGL renderer loads at the prompt
   (DOM without WebGL 2 or after a context loss); +36 KB gzip of
   `tabernetes.js` with the web links addon.
-- **Phones** (`web/src/touch.js`, 2026-12-26): a keyboard of Android composes
+- **Phones** (`web/src/touch.ts`, 2026-12-26): a keyboard of Android composes
   whole words, and xterm.js sends a word when it is finished. So the keys
   under the terminal are `keydown` events on the textarea of xterm.js, not
   `term.input`: xterm.js then sends the unfinished word first and knows the
@@ -126,7 +146,7 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
 
 ## Web applications of pods, and the npm API
 
-- **`proxy <address>`** (`proxy.go`, `web/src/proxy.js`, `web/proxy-sw.js`,
+- **`proxy <address>`** (`proxy.go`, `web/src/proxy.ts`, `web/proxy-sw.js`,
   2026-12-25): the target is part of the path
   (`/tabernetes-proxy/<terminal>/[https:][<host>:]<port>/...`), so one service
   worker serves all of them. The host of an Ingress or an HTTPRoute goes to
@@ -147,7 +167,7 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
   Tried with that: Headlamp, Argo CD, Grafana, Prometheus. What does not work: a
   reload with the button of the browser after the application changed the
   address (an address set in `beforeunload` comes too late).
-- **`cluster.fetch` and `cluster.open`** (`web/src/fetch.js`, `open.js`, `frame.js`,
+- **`cluster.fetch` and `cluster.open`** (`web/src/fetch.ts`, `open.ts`, `frame.ts`,
   2026-12-26): the npm API for what `proxy` does. Tried in Chromium 159: a
   frame with an opaque origin (`sandbox` without `allow-same-origin`, or the CSP
   header `sandbox` in the answer of the service worker) gets its scripts and
@@ -159,10 +179,10 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
   there: the routes without scripts (`~` in the path) also get the CSP `sandbox`
   from the service worker. Never put
   `allow-scripts` and `allow-same-origin` together on the origin of the page.
-- **`cluster.api`** (`web/src/api.js`, `apiJS` in `proxyport.go`, 2026-12-26): Joe wants
+- **`cluster.api`** (`web/src/api.ts`, `apiJS` in `proxyport.go`, 2026-12-26): Joe wants
   no Kubernetes client in the package, but a way for the page to reach the API. It is a
   `fetch` and not a URL, because a URL needs the service worker, which not every
-  page has, and which never sees a WebSocket: that is a class (`web/src/socket.js`). Go
+  page has, and which never sees a WebSocket: that is a class (`web/src/socket.ts`). Go
   adds the token of the admin. It is a call of its own (`tabernetes.api`)
   and not a target of `serve`: the scripts of the pods can send any request there
   with the option `frames`, and would be the admin. The guide shows plain requests
@@ -174,11 +194,11 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
   `writeChannel` splits it. Test: `e2e/kubeapi.cjs`.
 - **stdout and stderr of `cluster.exec`** (2026-12-26): only for `exec` of the package, not
   for the terminal, which needs one stream. Go says with each write which one it is
-  (`holdWriter.stderr`), and `bridge.js` keeps the order of both, so `output` is what the
+  (`holdWriter.stderr`), and `bridge.ts` keeps the order of both, so `output` is what the
   terminal would show.
-- **Another browser is a node** (`join --remote`, `web/src/guest.js`, Joe, 2026-12-27: "another
+- **Another browser is a node** (`join --remote`, `web/src/guest.ts`, Joe, 2026-12-27: "another
   device or browser", not only a phone): the session
-  of a thin tab, whose messages go over a data channel. `wire.js` carries MessagePorts, also
+  of a thin tab, whose messages go over a data channel. `wire.ts` carries MessagePorts, also
   those inside of messages (the ways between pods), so `vm.js` and `podworker.js` do not know
   about it. The tab of the cluster is the tab side of the session and passes on only
   `spawn`, so the guest reaches no shell and no API. It runs only the files of its own
@@ -189,7 +209,7 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
   (`link` in `podworker.js`) does not cross the wire. Both sides must have the same version
   of Tabernetes. The relay counts messages (ntfy.sh: per address and day), so a guest
   whose cluster is gone stops after five tries. Test: `e2e/guest.cjs`.
-- **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.js`, Joe,
+- **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.ts`, Joe,
   2026-12-28: a choice between the virtual and the real kubelet): the guest runs `nodeVM` of `vmnode.js`,
   with the image and registry of the cluster, the files of its own page. For the cluster it is a Docker
   node: a data channel `api` for each connection to the kube-apiserver, one that the tab opens for each
@@ -198,7 +218,7 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
   so `ownUplink` lets only those about flows through. The VM has a BroadcastChannel name of its own: a guest in the
   browser of the cluster would get each packet twice. Packets are dropped once the wire is 256 frames behind. A lost connection ends the VM, there is
   no pairing. Test: `e2e/remotenode.cjs`.
-- **`cluster.usage`** (`web/src/usage.js`, `session_usage` of init, 2026-12-27): for a meter on
+- **`cluster.usage`** (`web/src/usage.ts`, `session_usage` of init, 2026-12-27): for a meter on
   the page of the blog, which calls `tabernetesTerminal.usage()`. A browser tells a page neither
   its CPU time nor its memory, so the control plane counts the time inside of Go (`go._resume`)
   and says how large its memory is, and each machine answers from `/proc`. It needs no shell, so
@@ -209,7 +229,7 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
   of a core while a program starts.
 - **The page of the blog uses the API of the package** (Joe, 2026-12-27): `tabernetes.js`
   exports `createCluster`, and what the page had to read from the terminal, the status line
-  or a global became a call: `runningCluster` (`running.js`: a Web Lock of the shared worker,
+  or a global became a call: `runningCluster` (`running.ts`: a Web Lock of the shared worker,
   because looking for a shared worker starts it), `links`, `onNodes`, `onBusy`, `type`,
   `usage`. The `data-*` attributes stay until the blog has moved: Renovate bumps the
   release there on its own. `ready` of `join` asks the kube-apiserver and not `kubectl`, which

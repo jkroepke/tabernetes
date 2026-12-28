@@ -36,7 +36,7 @@ if (frames) {
   console.log(`tabernetes: wrote the files of the option frames to ${to}, for ${origins.join(" ")}`);
 } else {
   // Over the files of an older version: the names stay the same, the URLs
-  // of a new version differ by their ?v= (index.js).
+  // of a new version differ by their ?v= (index.ts).
   await cp(from, to, { recursive: true, force: true });
   console.log(`tabernetes: copied the assets to ${to}`);
 }

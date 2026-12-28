@@ -31,7 +31,7 @@ import (
 // showed the age of the release in a new cluster.
 
 // loadSeed returns the seed of the build (globalThis.tabernetesSeed, set by
-// web/src/wasm.js from the custom section "tabernetes.seed"), or nil.
+// web/src/wasm.ts from the custom section "tabernetes.seed"), or nil.
 func loadSeed() *savedState {
 	v := js.Global().Get("tabernetesSeed")
 	if v.Type() != js.TypeObject || v.Length() == 0 {

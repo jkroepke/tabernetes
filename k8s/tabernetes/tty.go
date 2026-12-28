@@ -32,7 +32,7 @@ type terminal struct {
 }
 
 // outputWindow is the output that may be on the way to the tab. xterm.js
-// shows it in ~50 ms; the tab acks every 64 KiB (terminal.js).
+// shows it in ~50 ms; the tab acks every 64 KiB (terminal.ts).
 const outputWindow = 512 << 10
 
 func newTerminal() *terminal { return &terminal{keys: make(chan string, 256)} }

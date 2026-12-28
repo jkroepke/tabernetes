@@ -11,7 +11,7 @@ import (
 )
 
 // doom starts KubeDoom (https://github.com/storax/kubedoom) on the node and
-// shows it with the VNC viewer of the terminal (web/src/vnc.js). The pods of
+// shows it with the VNC viewer of the terminal (web/src/vnc.ts). The pods of
 // the default namespace are the monsters.
 
 //go:embed doom/kubedoom.yaml

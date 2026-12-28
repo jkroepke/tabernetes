@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import zlib from "node:zlib";
-import { coldParts } from "./coldparts.js";
-import { instantiate, splitData, zstdFrames } from "./wasm.js";
+import { coldParts } from "./coldparts.ts";
+import { instantiate, splitData, zstdFrames } from "./wasm.ts";
 
 // A module like the ones Go writes: one exported memory "mem", a function
 // that reads a byte of it, a data count section and active data segments.
