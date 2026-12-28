@@ -11,7 +11,7 @@
 //   GET  /mounts/late                            the same for the late layers of the node image, once they are there
 //   GET  /<path>                                 a file of the late layers of the node image
 
-import type { Machine } from "../vm/api/machine.mjs";
+import type { Machine } from "../vm/api/machine.ts";
 import type { NodeHost } from "../ctab/podworker.ts";
 import type { MachineImage, PulledImage } from "../ctab/types.ts";
 

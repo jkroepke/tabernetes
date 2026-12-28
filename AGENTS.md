@@ -141,15 +141,15 @@ lines and links to `docs/`.
   `currentAffinity` rewrites it in the etcd snapshot of a saved cluster.
 - **The runtime API** (`vm/api`, 2026-12-25): machines, containers, processes, volumes, TCP and
   the image store, without Kubernetes; it is meant to become the library webtux, whose repository is on
-  hold (Joe). The worker of a pod uses it by function calls (`machine.mjs`); a page has the same over
-  messages (`index.mjs`). What is Kubernetes (pull policies, the AtomicWriter layout, probes, Services)
+  hold (Joe). The worker of a pod uses it by function calls (`machine.ts`); a page has the same over
+  messages (`index.ts`). What is Kubernetes (pull policies, the AtomicWriter layout, probes, Services)
   stays in `ctab/` and `k8s/`. Rules: "The runtime API" in `vm/AGENTS.md`.
 - **The JavaScript has layers** (Joe, 2026-12-28): `vm/` is the VM, `ctab/` runs the pods of a tab with it, `ntab/`
   the node of `join --here`, and `web/` is the API and the page above them. ESLint refuses an import from a layer
   above (`web/eslint.config.mjs`). `web/src/vmworker.ts` is the entry of the worker of a VM: it puts `ctab/`, `ntab/`
   and zstd, an npm package, together. All of it is one npm package.
-- **The code of the page is TypeScript** (Joe, 2026-12-28): `web/src/`, `ctab/` and `ntab/`, `vm/` last. Tests and
-  build scripts stay JavaScript. Rules and traps: "TypeScript" in `web/AGENTS.md`.
+- **The code of the page is TypeScript** (Joe, 2026-12-28): `web/src/`, `ctab/`, `ntab/`, `vm/api/` and
+  `vm/host/`. Tests and build scripts stay JavaScript. Rules and traps: "TypeScript" in `web/AGENTS.md`.
 - **Pods run on our own Linux, compiled to WebAssembly** (`vm/`,
   since 2026-12-24, the only runtime since 2026-12-25). `arch/wasm` of
   `jkroepke/linux` runs as Wasm; only the programs of `linux/arm64` images
@@ -203,7 +203,7 @@ lines and links to `docs/`.
   of `k8s/tabernetes/vmexec.go`. `vm/test/init.test.mjs` runs init on
   the host (`TABERNETES_INIT_TEST`, no mounts, Linux only) and checks exec,
   attach, stdin acks, ttys and exit codes.
-- **Persistence**: image layers in OPFS (`vm/api/layers.mjs`: tar, index and
+- **Persistence**: image layers in OPFS (`vm/api/layers.ts`: tar, index and
   the index for tabfs), cluster as an etcd snapshot in IndexedDB (`state.go`,
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB. `forget` deletes all
   of it.

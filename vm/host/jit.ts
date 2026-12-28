@@ -17,34 +17,32 @@ const TABLE = new Uint8Array([
   10, 5, 1, 3, 0, 0, 0x0b,
 ]);
 const SLOT_BASE = 4096;
-export const modulesTable = () => new WebAssembly.Instance(new WebAssembly.Module(TABLE)).exports.modules;
+export const modulesTable = () => new WebAssembly.Instance(new WebAssembly.Module(TABLE)).exports.modules as WebAssembly.Table;
 
 // Without modules every program still runs, 10 times slower: say it once.
 let warned = false;
-function warn(e) {
+function warn(e: unknown) {
   if (!warned) console.warn("vm: a module of the JIT failed:", e);
   warned = true;
 }
 
 /**
- * @param {WebAssembly.Memory} memory
- * @param {(error: Error, code: Uint8Array) => void} [onError] a module that could not be made
+ * @param onError a module that could not be made
  */
-export function jitHost(memory, onError = warn) {
+export function jitHost(memory: WebAssembly.Memory, onError: (error: unknown, code: Uint8Array) => void = warn) {
   const u8 = new Uint8Array(memory.buffer);
   // the bytes of a module must not be shared
   const shared = !(memory.buffer instanceof ArrayBuffer);
   const host = {
     modules: 0, bytes: 0,
     failed: onError,
-    /** @type {WebAssembly.Module | undefined} what jit() takes for code 0 (ahead.mjs) */
-    module: undefined,
-    /** @type {WebAssembly.Table} the table of the CPU, set before a64_init() */
-    table: undefined,
-    /** @type {(code: number, len: number, slot: number) => number} */
-    jit: (code, len, slot) => {
+    /** what jit() takes for code 0 (ahead.ts) */
+    module: undefined as WebAssembly.Module | undefined,
+    /** the table of the CPU, set before a64_init() */
+    table: undefined as unknown as WebAssembly.Table,
+    jit: (code: number, len: number, slot: number): number => {
       try {
-        const module = code ? new WebAssembly.Module(shared ? u8.slice(code, code + len) : u8.subarray(code, code + len)) : host.module;
+        const module = code ? new WebAssembly.Module(shared ? u8.slice(code, code + len) : u8.subarray(code, code + len)) : host.module!;
         const { exports: { f } } = new WebAssembly.Instance(module, { env });
         if (slot >= host.table.length) host.table.grow(slot + 1024 - host.table.length);
         host.table.set(slot, f);

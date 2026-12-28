@@ -1,16 +1,16 @@
 // The part of a node in the worker of its VM (podworker.ts, which runs it like a pod): its network, and the late
 // layers of its image. The page side is vmnode.ts.
-import { layerFile } from "../vm/api/layers.mjs";
-import { ip4, ip4u, qname } from "../vm/host/addr.mjs";
-import { ICMP, PORT, TCP, UDP } from "../vm/host/flows.mjs";
-import { Router } from "../vm/host/router.mjs";
+import { layerFile } from "../vm/api/layers.ts";
+import { ip4, ip4u, qname } from "../vm/host/addr.ts";
+import { ICMP, PORT, TCP, UDP } from "../vm/host/flows.ts";
+import { Router } from "../vm/host/router.ts";
 import { nodeImages, type Layers } from "./nodeimages.ts";
-import type { Machine } from "../vm/api/machine.mjs";
+import type { Machine } from "../vm/api/machine.ts";
 import type { NodeHost } from "../ctab/podworker.ts";
 import type { Flow, ImageConfig, PulledImage, StartMessage } from "../ctab/types.ts";
 
 type Late = NonNullable<PulledImage["late"]>;
-/** A mirror of a registry (mirrorEndpoint of vm/api/images.mjs). */
+/** A mirror of a registry (mirrorEndpoint of vm/api/images.ts). */
 type Mirrors = Record<string, { url: string; headers?: Record<string, string> }>;
 
 // The networks of the pods and of the nodes that are browsers (k8s/tabernetes/main.go), as
@@ -44,7 +44,7 @@ async function withLate<T>(host: NodeHost, m: StartMessage, image: PulledImage, 
 const lateFile = (host: NodeHost, m: StartMessage, image: PulledImage, path: string) => withLate<Blob | null>(host, m, image, async (late) => {
   for (const layer of late) {
     const { data } = await host.images.store.files((await layer).id);
-    const file = await layerFile(data.getFile ? await data.getFile() : data, path);
+    const file = await layerFile((data as FileSystemFileHandle).getFile ? await (data as FileSystemFileHandle).getFile() : data as Blob, path);
     if (file) return file;
   }
   return null;

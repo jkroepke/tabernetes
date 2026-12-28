@@ -8,7 +8,7 @@
 //             checksum: a write that breaks off (a tab that closes) leaves the other one.
 //
 // Nothing of a file is in memory. The kernel gets the tree at the mount (filesIndex of
-// ../host/tabfs.mjs) and reads a page when a program does, through `blob`. A page that the kernel
+// ../host/tabfs.ts) and reads a page when a program does, through `blob`. A page that the kernel
 // writes back comes to `store` and goes to a slot at once. commit() runs when the kernel hands
 // over the tree at a sync: it writes the tree of that moment, with the slots that the pages have
 // now.
@@ -20,7 +20,18 @@
 //
 // No Node.js API in here.
 
-import { modes } from "../host/tabfs.mjs";
+import { modes } from "../host/tabfs.ts";
+import type { ExportedFile, FileEntry, LayerBlob } from "../host/tabfs.ts";
+import type { VolumeFileHandle, VolumeFiles } from "./public.ts";
+
+/** An entry of the tree (see openVolume). "x": one that is not kept. */
+type TreeEntry = [path: string, kind: string, ...any[]];
+/** An index that load() has read. */
+/** A file of a tree. One that never came with a layer has no place in it. */
+export type TreeFile = Omit<ExportedFile, "blob" | "offset" | "backed"> & Partial<ExportedFile>;
+interface LoadedIndex { gen: number; files: TreeEntry[]; runs: Uint32Array; slots: number }
+/** A file of the index at the start: its place in the blob, in pages, and its runs (pgoff, slot, count). */
+interface OldFile { start: number; pages: number; size: number; runs: Uint32Array; gone: boolean }
 
 const PAGE = 4096;
 const MAGIC = 0x4c4f5654, VERSION = 1, HDR = 32; // "TVOL"
@@ -33,20 +44,20 @@ const OLD = 4; // of a file of the index at the start that is gone from the tree
 const enc = new TextEncoder(), dec = new TextDecoder();
 
 // FNV-1a over the bytes of an index behind its header
-function checksum(b, from) {
+function checksum(b: Uint8Array, from: number) {
   let h = 0x811c9dc5;
   for (let i = from; i < b.length; i++) h = Math.imul(h ^ b[i], 0x01000193);
   return h >>> 0;
 }
 
 /** Whether one of the two indexes can be read: false for a volume that was never saved. */
-export const isSaved = (index) => { try { return !!load(index); } catch { return false; } };
+export const isSaved = (index: VolumeFileHandle[]) => { try { return !!load(index); } catch { return false; } };
 
 // The newest index that is whole: {gen, files, runs}, or null for a new volume. The first index that
 // is ever written may break off; behind that one of the two is always whole, and when none is, the
 // volume stays as it is: with a new tree, its files would be gone for good.
-function load(handles) {
-  let best = null, broken = 0;
+function load(handles: VolumeFileHandle[]) {
+  let best: LoadedIndex | null = null, broken = 0;
   for (const h of handles) {
     const size = h.getSize();
     if (size) broken++;
@@ -69,14 +80,14 @@ function load(handles) {
 
 // the slots of the pages of one inode that the kernel wrote back
 class Pages {
-  chunks = new Map();
+  chunks = new Map<number, Int32Array>();
 
-  get(pgoff) {
+  get(pgoff: number) {
     const c = this.chunks.get(Math.floor(pgoff / CHUNK));
     return c ? c[pgoff % CHUNK] : -1;
   }
 
-  set(pgoff, slot) {
+  set(pgoff: number, slot: number) {
     const i = Math.floor(pgoff / CHUNK);
     let c = this.chunks.get(i);
     if (!c) this.chunks.set(i, c = new Int32Array(CHUNK).fill(-1));
@@ -85,30 +96,19 @@ class Pages {
 }
 
 /**
- * @typedef {object} FileHandle what a FileSystemSyncAccessHandle has
- * @property {(buffer: Uint8Array, options: {at: number}) => number} read
- * @property {(buffer: Uint8Array, options: {at: number}) => number} write
- * @property {(size: number) => void} truncate
- * @property {() => number} getSize
- * @property {() => void} flush
- * @property {() => void} close
- */
-
-/**
  * Opens a volume.
- * @param {{data: FileHandle, index: [FileHandle, FileHandle]}} handles its files; empty ones are a new volume
- * @param {object} [o]
- * @param {(message: string) => void} [o.onWarn] the volume cannot be written (the storage is full)
+ * @param handles its files; empty ones are a new volume
+ * @param o.onWarn the volume cannot be written (the storage is full)
  * @returns the volume:
  *   files     Map path -> entry for filesIndex(); the data of the files is in `blob`
  *   blob      the blob of that layer for tabfs
- *   store     where the kernel puts the pages that it writes back (a store of ../host/tabfs.mjs)
+ *   store     where the kernel puts the pages that it writes back (a store of ../host/tabfs.ts)
  *   commit(entries)   with the tree that the kernel hands over at a sync: writes the index. Returns
  *             false when nothing changed.
  *   close()   closes the handles
  *   stats     {slots, free, generation, commits, writes, reads}
  */
-export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } = {}) {
+export function openVolume({ data, index }: VolumeFiles, { onWarn = (m) => console.warn(m) }: { onWarn?: (message: string) => void } = {}) {
   const loaded = load(index);
   let gen = loaded?.gen ?? 0;
   let end = loaded ? Math.max(loaded.slots, Math.ceil(data.getSize() / PAGE)) : 0; // slots of the data file
@@ -120,10 +120,10 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
   // ---- the files of the index at the start: the kernel reads them through the blob ----
 
   // {start, pages: in the blob, in pages; size; runs: [pgoff, slot, count]...; gone}
-  const olds = [], byStart = new Map();
-  const files = new Map();
+  const olds: OldFile[] = [], byStart = new Map<number, OldFile>();
+  const files = new Map<string, FileEntry>();
   {
-    const firsts = []; // entry -> path, for the other names of a file
+    const firsts: string[] = []; // entry -> path, for the other names of a file
     let start = 0;
     // [path, "d", mode, uid, gid, mtime], and behind that: "l": the target, "h": the entry of the
     // first name of the file, "f": the size, its first run and how many it has
@@ -134,7 +134,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
       else if (kind === "l") files.set(path, { ...e, mode: modes.S_IFLNK | 0o777, target: x });
       else if (kind === "h") files.set(path, { ...e, mode: modes.S_IFREG | mode, link: firsts[x] });
       else if (kind === "f") {
-        const size = x, runs = loaded.runs.subarray(first * 3, (first + count) * 3), pages = Math.max(1, Math.ceil(size / PAGE));
+        const size = x, runs = loaded!.runs.subarray(first * 3, (first + count) * 3), pages = Math.max(1, Math.ceil(size / PAGE));
         const old = { start, pages, size, runs, gone: false };
         for (let i = 0; i < runs.length; i += 3) state.fill(USED, runs[i + 1], runs[i + 1] + runs[i + 2]);
         olds.push(old);
@@ -154,7 +154,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
   recount();
 
   // the run of an old file that has page k, or the one after it: its place in runs
-  const runOf = (runs, k) => {
+  const runOf = (runs: Uint32Array, k: number) => {
     let lo = 0, hi = runs.length / 3;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
@@ -165,7 +165,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
   };
 
   // Fills dest from a slot. What the file does not have (a volume that was cut short) is zero.
-  const readSlots = (dest, slot) => {
+  const readSlots = (dest: Uint8Array, slot: number) => {
     const got = data.read(dest, { at: slot * PAGE });
     if (got < dest.length) dest.fill(0, got);
     stats.reads++;
@@ -173,7 +173,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
 
   const blob = {
     /** bytes from `offset` of the blob, where a file of the index at the start has its pages */
-    readInto(offset, dest) {
+    readInto(offset: number, dest: Uint8Array) {
       let lo = 0, hi = olds.length - 1;
       const page = Math.floor(offset / PAGE);
       while (lo < hi) {
@@ -200,7 +200,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
       }
       return dest.length;
     },
-    read(offset, length) {
+    read(offset: number, length: number) {
       const out = new Uint8Array(length);
       this.readInto(offset, out);
       return Promise.resolve(out);
@@ -209,11 +209,11 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
 
   // ---- the pages that the kernel writes back ----
 
-  const live = new Map(); // inode -> Pages
-  const over = new Map(); // "inode:page" -> the page, when the data file took no more
+  const live = new Map<number, Pages>(); // inode -> Pages
+  const over = new Map<string, Uint8Array>(); // "inode:page" -> the page, when the data file took no more
   let dirty = false, lastTree = "", noRoom = "";
 
-  const release = (slot, what) => {
+  const release = (slot: number, what: number) => {
     if (!(state[slot] & what)) return;
     state[slot] &= ~what;
     if (!state[slot]) free++;
@@ -222,7 +222,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
   // A free slot: the one after the page before (a file that is written from its start is in one
   // run of the data file, and is read back with one read), else the next free one, else a new one
   // at the end.
-  const alloc = (want) => {
+  const alloc = (want: number) => {
     if (want >= 0 && want < end && !state[want]) { free--; return want; }
     if (free > 0) {
       for (let i = 0; i < end; i++) {
@@ -238,10 +238,10 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
     return end++;
   };
 
-  const full = (e, ino, pgoff, page) => {
+  const full = (e: unknown, ino: number, pgoff: number, page: Uint8Array) => {
     over.set(`${ino}:${pgoff}`, page.slice());
     if (!noRoom) {
-      noRoom = `the storage takes no more data (${e?.message || e}): what the containers write now stays in memory, and is lost when the machine ends before there is room again`;
+      noRoom = `the storage takes no more data (${(e as Error | undefined)?.message || e}): what the containers write now stays in memory, and is lost when the machine ends before there is room again`;
       onWarn(`volume: ${noRoom}`);
     }
   };
@@ -259,7 +259,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
 
   let slots = new Int32Array(64);
   const store = {
-    puts(ino, mem, addrs, pgoffs, n) {
+    puts(ino: number, mem: Uint8Array, addrs: ArrayLike<number>, pgoffs: ArrayLike<number>, n: number) {
       if (n > slots.length) slots = new Int32Array(n);
       let f = live.get(ino);
       if (!f) live.set(ino, f = new Pages());
@@ -294,7 +294,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
       }
       stats.slots = end; stats.free = free;
     },
-    gets(ino, mem, addrs, pgoffs, n, found) {
+    gets(ino: number, mem: Uint8Array, addrs: ArrayLike<number>, pgoffs: ArrayLike<number>, n: number, found: Uint8Array | number[]) {
       const f = live.get(ino);
       if (!f && !over.size) return;
       for (let i = 0; i < n;) {
@@ -303,25 +303,25 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
         const s = f ? f.get(pgoffs[i]) : -1;
         if (s < 0) { i++; continue; }
         let j = i + 1;
-        while (j < n && addrs[j] === addrs[j - 1] + PAGE && f.get(pgoffs[j]) === s + j - i && !(over.size && over.has(`${ino}:${pgoffs[j]}`))) j++;
+        while (j < n && addrs[j] === addrs[j - 1] + PAGE && f!.get(pgoffs[j]) === s + j - i && !(over.size && over.has(`${ino}:${pgoffs[j]}`))) j++;
         readSlots(mem.subarray(addrs[i], addrs[i] + (j - i) * PAGE), s);
         found.fill(1, i, j);
         i = j;
       }
     },
-    put(ino, pgoff, page) {
+    put(ino: number, pgoff: number, page: Uint8Array) {
       // one page of a view that is no memory of a kernel
       this.puts(ino, page, [0], [pgoff], 1);
     },
-    get(ino, pgoff, dest) {
+    get(ino: number, pgoff: number, dest: Uint8Array) {
       const found = [0];
       this.gets(ino, dest, [0], [pgoff], 1, found);
       return !!found[0];
     },
-    cut(ino, from, layer, offset) {
+    cut(ino: number, from: number, layer?: LayerBlob, offset?: number) {
       dirty = true;
       // the inode is gone, or empty: the kernel reads nothing more of the file that it was at the start
-      if (!from && layer === blob) { const old = byStart.get(offset / PAGE); if (old) old.gone = true; }
+      if (!from && layer === blob) { const old = byStart.get(offset! / PAGE); if (old) old.gone = true; }
       if (over.size) for (const key of over.keys()) { const [i, p] = key.split(":"); if (+i === ino && +p >= from) over.delete(key); }
       const f = live.get(ino);
       if (!f) return;
@@ -337,8 +337,8 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
   // ---- the index ----
 
   // the runs of a file of the tree: the pages that the kernel wrote back, else what the file had at the start
-  const runsOf = (e, old, out) => {
-    const f = live.get(e.ino), pages = Math.ceil(e.size / PAGE), backed = old ? Math.ceil(Math.min(e.backed, e.size) / PAGE) : 0;
+  const runsOf = (e: TreeFile, old: OldFile | undefined, out: number[]) => {
+    const f = live.get(e.ino), pages = Math.ceil(e.size / PAGE), backed = old ? Math.ceil(Math.min(e.backed!, e.size) / PAGE) : 0;
     const first = out.length;
     let r = 0, run = -1; // run: where the open run began in out
     for (let k = 0; k < pages; k++) {
@@ -348,7 +348,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
       }
       let s = f ? f.get(k) : -1;
       if (s < 0 && k < backed) {
-        const { runs } = old;
+        const { runs } = old!;
         if (!(r < runs.length && runs[r] <= k && k < runs[r] + runs[r + 2])) r = runOf(runs, k);
         if (r < runs.length && runs[r] <= k) s = runs[r + 1] + k - runs[r];
       }
@@ -361,13 +361,13 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
 
   /**
    * Writes the index of the tree that the kernel handed over: entries of {path, ino, mode, uid, gid,
-   * mtime, size, from, offset, backed, target} (tabfs_export of ../host/tabfs.mjs), in the same task, so
+   * mtime, size, from, offset, backed, target} (tabfs_export of ../host/tabfs.ts), in the same task, so
    * that no page comes between the tree and its slots. It throws when the storage does not take it: the
    * volume then stays as it was at the last one.
    */
-  const commit = (entries) => {
+  const commit = (entries: TreeFile[]) => {
     if (over.size && !retry()) throw new Error(noRoom);
-    const tree = [], runs = [], names = new Map(), kept = new Set();
+    const tree: (TreeEntry | null)[] = [], runs: number[] = [], names = new Map<number, number>(), kept = new Set<OldFile>();
     for (const e of entries) {
       const kind = e.mode & modes.S_IFMT, meta = [e.mode & 0o7777, e.uid, e.gid, e.mtime];
       if (kind === modes.S_IFDIR) tree.push([e.path, "d", ...meta]);
@@ -376,7 +376,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
         const first = names.get(e.ino);
         if (first !== undefined) { tree.push([e.path, "h", ...meta, first]); continue; }
         names.set(e.ino, tree.length);
-        const old = e.from === blob ? byStart.get(e.offset / PAGE) : undefined;
+        const old = e.from === blob ? byStart.get(e.offset! / PAGE) : undefined;
         if (old) kept.add(old);
         tree.push([e.path, "f", ...meta, e.size, ...runsOf(e, old, runs)]);
       } else tree.push(null); // a socket, a pipe: not kept, but the entry keeps the numbering of "h"

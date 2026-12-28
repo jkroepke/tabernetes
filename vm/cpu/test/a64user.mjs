@@ -3,8 +3,8 @@
 // CPU module, keeps page tables in the format of a64_cpu.h, pages programs in
 // on demand and answers the system calls that a static busybox needs. It is
 // what the wasm kernel does with the CPU, as small as possible. No fork.
-import { compiler } from "../../host/ahead.mjs";
-import { jitHost } from "../../host/jit.mjs";
+import { compiler } from "../../host/ahead.ts";
+import { jitHost } from "../../host/jit.ts";
 
 const latin1 = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 255);
 const fromLatin1 = (b) => { let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return s; };
@@ -32,7 +32,7 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: !!own });
   // the probes at a64_init may fail
   const jit = jitHost(memory, opts.jitError ?? ((e) => { if (cpu.x) console.error("jit:", e.message); }));
-  // opts.ahead, or AHEAD=<n>: another instance compiles, as on the thread of ../../host/ahead.mjs, and
+  // opts.ahead, or AHEAD=<n>: another instance compiles, as on the thread of ../../host/ahead.ts, and
   // a module is there when the CPU asks for it the nth time. opts.onPage gets both for each page.
   // opts.other: one instance for several CPUs, compiler() of that file.
   const late = own || opts.onModule ? 0 : Number(opts.ahead ?? globalThis.process?.env.AHEAD ?? 0), answers = [];

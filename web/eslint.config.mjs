@@ -71,7 +71,7 @@ export default [
     languageOptions: { sourceType: "commonjs", globals: { ...globals.node, ...globals.browser } },
   },
   {
-    files: ["vm/api/*.mjs", "vm/test/browser/worker.mjs", "vm/test/browser/cpuworker.mjs", "vm/test/browser/compileworker.mjs", "vm/test/browser/api-direct.mjs", "vm/cpu/test/bench-worker.mjs", "vm/cpu/test/bench-browser.mjs", "vm/cpu/test/ops-run.mjs", "vm/cpu/test/ops.mjs"],
+    files: ["vm/test/browser/worker.mjs", "vm/test/browser/cpuworker.mjs", "vm/test/browser/compileworker.mjs", "vm/test/browser/api-direct.mjs", "vm/cpu/test/bench-worker.mjs", "vm/cpu/test/bench-browser.mjs", "vm/cpu/test/ops-run.mjs", "vm/cpu/test/ops.mjs"],
     languageOptions: { globals: globals.worker },
   },
   {
@@ -79,9 +79,9 @@ export default [
     processor: withoutTypes,
   },
   {
-    // The page, its workers and what both share.
-    files: ["web/**/*.js", "web/**/*.ts", "ctab/*.ts", "ntab/*.ts"],
-    languageOptions: { globals: { ...globals.browser, ...globals.worker, ...globals.serviceworker, ...defines } },
+    // The page, its workers and what both share. The kernel of a pod also runs in Node.js, for the tests.
+    files: ["web/**/*.js", "web/**/*.ts", "ctab/*.ts", "ntab/*.ts", "vm/api/*.ts", "vm/host/*.ts"],
+    languageOptions: { globals: { ...globals.browser, ...globals.worker, ...globals.serviceworker, ...defines, setImmediate: "readonly" } },
   },
   // The layers: web/ uses all of them, ntab/ uses ctab/ and vm/, ctab/ only vm/, and vm/ none.
   ...[["vm", "ctab|ntab|web"], ["ctab", "ntab|web"], ["ntab", "web"]].map(([layer, above]) => ({

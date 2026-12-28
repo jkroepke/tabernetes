@@ -186,7 +186,7 @@ func vmMounts() error {
 
 // writeMirrors sends containerd to the page for the images of the registries
 // that have a mirror there. The page makes a fetch() of every request on port
-// 80 (host/http.mjs), and one to such a registry goes to its mirror
+// 80 (host/http.ts), and one to such a registry goes to its mirror
 // (nodeNetwork in ntab/nodenet.ts). So containerd asks the registry itself,
 // without TLS.
 func writeMirrors(dir, preloaded string, registries []string) error {

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert";
 import { test } from "node:test";
-import { compiler } from "../../host/ahead.mjs";
+import { compiler } from "../../host/ahead.ts";
 import { loadCPU, Kernel, runProgram } from "./a64user.mjs";
 import { data, workloads } from "./workloads.mjs";
 

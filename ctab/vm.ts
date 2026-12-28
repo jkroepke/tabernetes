@@ -72,7 +72,7 @@ export function workerError(e: WorkerFailure) {
 }
 
 // compileWorker is the worker that compiles the hot code of the programs of all
-// pods of this tab (vm/host/ahead.mjs), so its memory (~8 MiB) does not
+// pods of this tab (vm/host/ahead.ts), so its memory (~8 MiB) does not
 // grow with each pod. It stays when a pod ends. Without it, a pod compiles its
 // code itself.
 let compiler: { worker: Worker; failed: Set<() => void> } | null = null; // {worker, failed: a function for each machine that uses it}
