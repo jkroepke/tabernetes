@@ -196,7 +196,7 @@ pub unsafe fn init() {
         CTX[i].asid = NO_ASID;
         flush_ctx(i);
     }
-    CTX[0].asid = 0;
+    // no asid has a TLB yet, not even 0: set_space tells the other CPUs about the first one, too
     CUR_CTX = 0;
     *TLB = ctx_tlb(0);
     *XTLB = ctx_xtlb(0);
