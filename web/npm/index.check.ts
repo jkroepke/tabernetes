@@ -2,6 +2,7 @@
 import { assetFiles, createCluster, createNode, invited, runningCluster, type ClusterOptions, type ExecResult, type JoiningNode, type RemoteInvitation } from "./index.js";
 
 const options: ClusterOptions = {
+  terminal: document.body,
   assets: new URL("/tabernetes/", location.href),
   registry: "https://registry.example.com",
   files: { css: false },
@@ -11,7 +12,7 @@ const options: ClusterOptions = {
   gateway: { url: "wss://gateway.example.com", token: "a token of the page" },
   builtins: { hi: (args, { write }) => { write(args.join(" ")); return 0; } },
 };
-const cluster = createCluster(document.body, options);
+const cluster = createCluster(options);
 
 export async function lab(): Promise<string> {
   await cluster.ready;
@@ -62,7 +63,7 @@ export async function streams(script: string): Promise<string> {
   return exitCode ? stderr : stdout;
 }
 
-createCluster(document.body, { assets: "/tabernetes/", frames: "https://apps.example.net/tabernetes/" });
+createCluster({ terminal: document.body, assets: "/tabernetes/", frames: "https://apps.example.net/tabernetes/" });
 export async function load(ms: number): Promise<number> {
   const before = await cluster.usage();
   await new Promise((r) => setTimeout(r, ms));
@@ -71,20 +72,24 @@ export async function load(ms: number): Promise<number> {
 
 const other: { readonly tabs: number } | null = await runningCluster({ assets: "/tabernetes/" });
 console.log(other?.tabs);
-createCluster(document.body, { links: true, onNodes: (nodes) => { for (const n of nodes) if (n.state === "connected" && !n.here) console.log(n.name); } });
-createCluster(document.body, { gateway: "ws://localhost:8090" });
-createCluster(document.body, { gateway: false });
+createCluster({ links: true, onNodes: (nodes) => { for (const n of nodes) if (n.state === "connected" && !n.here) console.log(n.name); } });
+createCluster({ gateway: "ws://localhost:8090" });
+createCluster({ gateway: false });
 // @ts-expect-error: url is required
-createCluster(document.body, { gateway: { token: "a token" } });
-createCluster(document.body, { node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
+createCluster({ gateway: { token: "a token" } });
+createCluster({ node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
 
-if (invited()) createNode(document.body, { assets: "/tabernetes/" });
+if (invited()) createNode({ terminal: document.body, assets: "/tabernetes/" });
+// @ts-expect-error: a node needs an element, to ask before it joins
+if (invited()) createNode({ assets: "/tabernetes/" });
 const guest: RemoteInvitation = await cluster.join({ remote: true, onChange: ({ state, error }) => console.log(state, error) });
 const guestName: string = await guest.ready;
 console.log(guest.svg, guest.url, guestName);
 
+// @ts-expect-error: the element is the option terminal
+createCluster(document.body, { assets: "/tabernetes/" });
 // @ts-expect-error: assets, not asset
-createCluster(document.body, { asset: "/tabernetes/" });
+createCluster({ asset: "/tabernetes/" });
 // @ts-expect-error: a node in the tab is not paired
 cluster.join({ here: true, keep: true });
 // @ts-expect-error: keep, not kept

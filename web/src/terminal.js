@@ -32,6 +32,8 @@ function useWebGL(term) {
   } catch { /* the DOM renderer draws */ }
 }
 
+// startTerminal puts the terminal into el. Without el (createCluster without the option terminal) everything else is
+// the same. A cluster that does not start gives {term, restart, error}.
 export async function startTerminal(el, opts) {
   // the host name of the prompt and of the wall messages
   const host = opts.host || "tabernetes";
@@ -48,7 +50,7 @@ export async function startTerminal(el, opts) {
     resized.disconnect();
     ends.abort();
     term.dispose();
-    el.replaceChildren();
+    el?.replaceChildren();
     opts.restart();
   };
 
@@ -82,21 +84,27 @@ export async function startTerminal(el, opts) {
   globalThis.tabernetesCrash = crash;
   // poweroff in a tab without a shared worker reloaded the page: it stays
   // off until a key is pressed.
-  if (!cluster && takePoweroff()) {
+  const off = !cluster && takePoweroff();
+  if (off) {
     term.writeln("The control plane is powered off. Press Enter to start it.");
     await new Promise((resolve) => {
-      const keys = term.onData((d) => { if (/[\r\n]/.test(d)) { keys.dispose(); resolve(); } });
+      const keys = term.onData((d) => { if (/[\r\n]/.test(d)) start(); });
+      const start = () => { keys.dispose(); resolve(); };
+      opts.onOff?.(off, start);
     });
+    opts.onOff?.(null);
   }
   const started = cluster ? joinCluster(term, cluster, opts, crash) : bootHere(term, opts, logs, crash);
+  let error;
   const joined = await started.catch((e) => {
-    if (e) term.writeln(`\r\n\x1b[31mthe cluster did not start: ${e.message}\x1b[0m`);
+    error = e;
+    if (!e.shown) term.writeln(`\r\n\x1b[31mthe cluster did not start: ${e.message}\x1b[0m`);
     return null;
   });
   if (!joined) {
     // poweroff or reboot in another tab while this one still started
     term.onData((d) => { if (cluster?.ended?.off && /[\r\n]/.test(d)) restart(); });
-    return { term, restart };
+    return { term, restart, error };
   }
   steps.end();
   const { session } = joined;
@@ -109,7 +117,7 @@ export async function startTerminal(el, opts) {
   if (pods?.vm) setTimeout(() => prepareWorker(pods.vm), 0);
   // The WebGL renderer draws a lot of output faster than the DOM renderer.
   // It starts at the prompt, so the boot does not wait for it.
-  setTimeout(() => useWebGL(term), 0);
+  if (el) setTimeout(() => useWebGL(term), 0);
   void keepStorage();
   // tabernetes.shell for tests and the DevTools console, as before.
   globalThis.tabernetes ??= {};
@@ -309,7 +317,7 @@ export async function startTerminal(el, opts) {
     }
     broadcast(term, globalThis.tabernetesNode, false, host);
     await new Promise((r) => setTimeout(r, 2500)); // the next save of the cluster (state.go)
-    stayOff();
+    stayOff("shutdown");
     location.reload();
     return 0;
   }
@@ -325,7 +333,7 @@ export async function startTerminal(el, opts) {
     broadcast(term, globalThis.tabernetesNode, reboot, host);
     await sayAllGone();
     await forget().catch(() => {});
-    if (!reboot) stayOff();
+    if (!reboot) stayOff("poweroff");
     location.reload();
     return 0;
   }
@@ -471,7 +479,7 @@ export async function startTerminal(el, opts) {
   // Files dropped on the terminal go into the working directory. As in other
   // terminals, their names go into a command line that somebody has begun.
   const dropped = []; // what to say about them after the command line that runs
-  dropFiles(el, { session, signal: ends.signal, dir: () => cwd }, (names, lines) => {
+  if (el) dropFiles(el, { session, signal: ends.signal, dir: () => cwd }, (names, lines) => {
     if (submitting || completing || reader) { dropped.push(...lines); return; }
     const at = search ? line.length : cursor;
     search = null;
@@ -708,26 +716,26 @@ export async function startTerminal(el, opts) {
 // joinCluster joins the control plane in the shared worker: the session of
 // this tab runs there (bridge.js). The first tab downloads the binary for
 // the worker, which cannot start the workers that unpack it. It rejects
-// with null when the worker has said why already.
+// with an error that is shown when the terminal says why already.
 async function joinCluster(term, cluster, opts, crash) {
-  let ended = false;
+  let ended = null; // why
   // Another tab started the control plane: its boot steps are old news.
   if (cluster.state === "ready") globalThis.tabernetesStatus("the control plane runs in a shared worker that another tab started");
   else for (const s of cluster.status) globalThis.tabernetesStatus(s);
   cluster.on("status", ({ text }) => globalThis.tabernetesStatus(text));
   // The worker ends after both, so that a reload boots a new control plane
   // even while other tabs are still open.
-  const again = () => { ended = true; term.writeln(DIM("Reload the page to start the control plane again.")); };
+  const again = (why) => { ended = why; term.writeln(DIM("Reload the page to start the control plane again.")); };
   cluster.on("failed", ({ error }) => {
     term.writeln(`\r\n\x1b[31mthe control plane did not start: ${error}\x1b[0m`);
-    again();
+    again(`the control plane did not start: ${error}`);
   });
   // poweroff, shutdown or reboot in a tab (cluster.js): every tab gets the
   // broadcast, then the end of the control plane.
   cluster.on("shutdown", ({ by, reboot }) => broadcast(term, by, reboot, opts.host || "tabernetes"));
   cluster.on("exited", ({ why, crash: trace, off, by }) => {
     if (off) {
-      ended = true;
+      ended = "it was stopped";
       if (off === "reboot" && by === globalThis.tabernetesNode) return; // it reloads
       opts.onStop?.(off);
       term.writeln(DIM(off === "reboot"
@@ -743,7 +751,7 @@ async function joinCluster(term, cluster, opts, crash) {
       term.writeln(trace.split("\n").slice(0, 30).join("\n"));
       term.writeln(DIM("The full trace is in tabernetesCrash in the DevTools console."));
     }
-    again();
+    again(`the control plane exited${why ? `: ${why}` : ""}`);
   });
   if (cluster.needBinary) {
     // The worker compiles it while it arrives.
@@ -758,7 +766,7 @@ async function joinCluster(term, cluster, opts, crash) {
   try {
     joined = await cluster.openSession(opts.pods, { status: (s) => globalThis.tabernetesStatus(s), isolated: opts.isolated });
   } catch (e) {
-    throw ended ? null : e;
+    throw ended ? Object.assign(new Error(ended), { shown: true }) : e;
   }
   // proxy.js and vnc.js reach localhost of the Go through the session, api.js kube-apiserver.
   globalThis.tabernetes = { proxy: joined.session.proxy, serve: joined.session.serve, api: joined.session.api, dial: joined.session.dial };
@@ -826,7 +834,7 @@ async function bootHere(term, opts, logs, crash) {
     await saved.drop();
     term.writeln(`\r\n\x1b[31mthe cluster did not start: ${e.message}\x1b[0m`);
     term.writeln(DIM("The control plane logs are in tabernetesLogs in the DevTools console. Reload to try again."));
-    throw null; // eslint-disable-line no-throw-literal -- the terminal has the message already
+    throw Object.assign(e, { shown: true });
   }
   // The node of this tab runs its pods in workers of this tab.
   const p = opts.pods || {};
@@ -852,16 +860,16 @@ function broadcast(term, by, reboot, host) {
 // POWEROFF marks a tab without a shared worker that ran poweroff: the
 // reload after it does not boot until a key is pressed.
 const POWEROFF = "tabernetes-poweroff";
-function stayOff() {
-  try { sessionStorage.setItem(POWEROFF, "1"); } catch { /* no storage: it boots again */ }
+function stayOff(how) {
+  try { sessionStorage.setItem(POWEROFF, how); } catch { /* no storage: it boots again */ }
 }
 function takePoweroff() {
   try {
     const off = sessionStorage.getItem(POWEROFF);
     sessionStorage.removeItem(POWEROFF);
-    return !!off;
+    return off;
   } catch {
-    return false;
+    return null;
   }
 }
 

@@ -214,6 +214,8 @@ lines and links to `docs/`.
   (`globalThis.tabernetes*`) allow one cluster per page. `exec` runs
   through `capture` of `terminal.js`: the session has one shell at a time,
   so it waits for the command line of the terminal and the other way round.
+  The element is the option `terminal`, and without it the page has only the API (Joe, 2026-12-28): `terminal.js`
+  then runs the same boot and session with a terminal of xterm.js that is not on the page.
 - **Build tooling is mise** (`mise.toml` tasks), not a Makefile.
 - **Persistence rules**: the etcd snapshot is saved only after boot, and a
   change of lease keys alone does not trigger a save. A snapshot of another

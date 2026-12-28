@@ -20,7 +20,7 @@ go run .   # listens on 127.0.0.1:8090
 ```
 
 ```js
-createCluster(element, { assets: "/tabernetes/", backend: "http://localhost:8090" });
+createCluster({ terminal: element, assets: "/tabernetes/", backend: "http://localhost:8090" });
 ```
 
 `go run . -help` lists the options.

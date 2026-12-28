@@ -119,5 +119,36 @@ async function main() {
   const old = await openTab({ url: URL, query: "data" });
   await check("data-* attributes", async () => assert.match((await old.sh("kubectl get nodes")).out, /tab-1/));
   await old.close();
+  await withoutTerminal("api");
+  await withoutTerminal("api&own"); // the control plane in the tab
 }
+// createCluster without the option terminal
+async function withoutTerminal(query) {
+  const t = await openTab({ url: URL, query }), { page } = t, own = query.includes("own");
+  const check = async (what, f) => { await f(); console.log(`ok - no terminal${own ? ", no shared worker" : ""}: ${what}`); };
+  await check("nothing on the page, and the API works", async () => {
+    const r = await page.evaluate(async () => {
+      const { cluster } = globalThis;
+      await cluster.ready;
+      await cluster.apply({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "kept" }, data: { a: "b" } });
+      const typed = await cluster.type("ls").catch((e) => e.message);
+      return [(await cluster.get("configmap", "kept")).data.a, await cluster.exec("echo hi | tr h H; exit 3"), cluster.busy, cluster.terminal === undefined,
+        document.getElementById("tabernetes").childNodes.length, document.querySelectorAll(".xterm").length, typed, (await cluster.usage()).controlPlane.memory > 50e6];
+    });
+    assert.deepEqual(r, ["b", { output: "Hi\n", stdout: "Hi\n", stderr: "", exitCode: 3 }, false, true, 0, 0, "type needs a terminal: the option terminal of createCluster", true]);
+  });
+  await check("shutdown and start", async () => {
+    await page.evaluate(() => { void globalThis.cluster.shutdown(); }); // without a shared worker it reloads the page
+    for (let i = 0; i < 100 && !await page.evaluate(() => globalThis.lastStop).catch(() => null); i++) await wait(100);
+    const r = await page.evaluate(async () => {
+      const { cluster } = globalThis;
+      const down = await cluster.exec("true").catch((e) => e.message);
+      await cluster.start();
+      return [down, globalThis.lastStop, (await cluster.get("configmap", "kept")).data.a];
+    });
+    assert.deepEqual(r, ["the cluster is shut down", "shutdown", "b"]);
+  });
+  await t.close();
+}
+
 main().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });

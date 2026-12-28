@@ -57,7 +57,8 @@ const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "t
 const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
 
 // ?old: a browser without JSPI, ?phone: one whose main pointer is a finger, ?noframe: no frames,
-// ?data: the URLs in data-* attributes, the old way to configure tabernetes.js
+// ?data: the URLs in data-* attributes, the old way to configure tabernetes.js, ?api: without a terminal,
+// ?own: without a shared worker
 const page = (query) => `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -71,11 +72,14 @@ ${query.has("old") ? "<script>delete WebAssembly.Suspending</script>" : ""}
 ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedia = (q) => media(q.replace("(pointer: coarse)", "all")); }</script>' : ""}
 <script type="module">
 import { createCluster, createNode, invited } from "./tabernetes.js";
-if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(document.getElementById("tabernetes"), {
+const options = {
+  terminal: ${query.has("api") ? "undefined" : 'document.getElementById("tabernetes")'},
   assets: "/", css: false, registry: ${JSON.stringify(env.BACKEND ? undefined : mirrors())}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
-  onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; },
-});
+  onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; }, onStop: (how) => { globalThis.lastStop = how; },
+  ${query.has("own") ? "sharedWorker: false," : ""}
+};
+if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(options);
 </script>
 `;
 const dataAttributes = () => `
@@ -107,7 +111,7 @@ const npmPage = `<!doctype html>
 <script type="module">
 import { createCluster } from "/npm/index.js";
 const frames = new URLSearchParams(location.search).get("frames");
-globalThis.cluster = createCluster(document.getElementById("terminal"), { assets: "/npm/assets/", registry: location.origin, frames: frames ?? undefined });
+globalThis.cluster = createCluster({ terminal: document.getElementById("terminal"), assets: "/npm/assets/", registry: location.origin, frames: frames ?? undefined });
 </script>
 `;
 

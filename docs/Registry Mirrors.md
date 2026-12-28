@@ -124,7 +124,8 @@ change what a pod gets.
 The option `registry` takes any mirror, for all registries or for some of them. It wins over the backend:
 
 ```js
-createCluster(element, {
+createCluster({
+  terminal: element,
   registry: {
     "docker.io": "https://user:password@docker-io.mirror.example.com",
     "ghcr.io": {
