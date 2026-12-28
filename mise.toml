@@ -2,8 +2,7 @@
 #
 #   mise run build       build the WebAssembly binary and the terminal into dist/
 #   mise run web         rebuild only the terminal (needs .build/wasm_exec.js)
-#   mise run wasmkernel  build the kernel, the CPU and init of the pods on tab nodes (needs docker);
-#                        OPTIMIZE=1: smaller files, as in a release, 1-2 minutes more
+#   mise run wasmkernel  build the kernel, the CPU and init of the pods on tab nodes (needs docker)
 #   mise run dist        pack dist/ into .build/tabernetes.tar.gz, the asset of a release
 #   mise run npm         pack the npm package from dist/: a build, or a release unpacked
 #                        (gh release download vX.Y.Z -p tabernetes.tar.gz -O - | tar -xz -C dist,
@@ -133,6 +132,8 @@ mkdir -p "$out/vm"
 (cd wasmkernel/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/vm/"
   # the kernel of join --here, in the kernel releases from wasm.3 on
   if [ -d node ]; then cp -R node "$out/vm/"; fi)
+# a page needs no names of functions
+find "$out/vm" -name "*.wasm" -exec node wasmkernel/strip.mjs {} +
 kernel="$(cat "$out/vm/licenses/linux-release.txt")"
 mise run wasm-exec
 cd web
@@ -170,10 +171,10 @@ description = "Build the kernel, the CPU and init of the pods into wasmkernel/di
 run = '''
 # docker builds it (wasmkernel/Dockerfile) only when its sources changed.
 out=wasmkernel/dist
-sum="$(find wasmkernel/Dockerfile wasmkernel/.dockerignore wasmkernel/cpu/Cargo.* wasmkernel/cpu/.cargo wasmkernel/cpu/src wasmkernel/cpu/build-smp.sh wasmkernel/cpu/anycpu.mjs wasmkernel/init wasmkernel/smp.mjs wasmkernel/optimize.sh -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d" " -f1)${OPTIMIZE:+ optimized}"
+sum="$(find wasmkernel/Dockerfile wasmkernel/.dockerignore wasmkernel/cpu/Cargo.* wasmkernel/cpu/.cargo wasmkernel/cpu/src wasmkernel/cpu/build-smp.sh wasmkernel/cpu/anycpu.mjs wasmkernel/init wasmkernel/smp.mjs -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d" " -f1)"
 if [ "$(cat "$out/.sum" 2>/dev/null)" != "$sum" ]; then
   rm -rf "$out"
-  docker build --build-arg "OPTIMIZE=${OPTIMIZE:-}" --output "type=local,dest=$out" wasmkernel
+  docker build --output "type=local,dest=$out" wasmkernel
   echo "$sum" > "$out/.sum"
 fi
 '''

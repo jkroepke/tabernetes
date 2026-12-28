@@ -6,5 +6,4 @@
 !cpu/build-smp.sh
 !cpu/anycpu.mjs
 !init
-!optimize.sh
 !smp.mjs

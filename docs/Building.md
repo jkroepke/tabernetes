@@ -106,32 +106,13 @@ all nodes, browsers that join and the npm API. In Chromium only, it also checks
 the Kubernetes API of the page, images that start in parts, the update of a saved
 cluster from the last release and the [conformance tests](#conformance-tests).
 
-`wasmkernel/test/browser/ci.sh` runs one of these checks on your computer. Not
+`e2e/ci.sh` runs one of these checks on your computer. Not
 covered are Safari, real phones and the page of the blog with its mirrors.
-
-## Smaller files in a release
-
-The Wasm files of the pods go through `wasm-opt` in a release, and lose the names
-of their functions. That takes 1-2 minutes, so other builds skip it. On your
-computer:
-
-```bash
-OPTIMIZE=1 mise run build
-```
-
-CI does it for the run that creates a release (the input `release`, or a push to
-`main` while `RELEASES_ENABLED` is `true`) and for the run of the tag. To check
-exactly these files before a release, start CI on `main` with the input
-`optimize`, then the release checks: they take the newest bundle of the commit.
-
-```bash
-gh workflow run ci.yaml --ref main -f optimize=true
-```
 
 ## Conformance tests
 
 Kubernetes has a list of tests that a cluster has to pass to call itself
-conformant. `wasmkernel/test/browser/conformance.cjs` runs them against the
+conformant. `e2e/conformance.cjs` runs them against the
 page: a browser with four tabs, so four nodes, and `e2e.test` of the Kubernetes
 release, which comes in through `join --kubectl`. The first lines of the script
 say what it needs.

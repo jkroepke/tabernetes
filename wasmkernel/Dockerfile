@@ -3,7 +3,6 @@
 #
 #   docker build --output type=local,dest=out wasmkernel
 #
-# (with --build-arg OPTIMIZE=1 the smaller files of a release, 1-2 minutes more)
 # writes vmlinux.wasm, node/vmlinux.wasm (the kernel of join --here),
 # a64-cpu.wasm, init and licenses/ to out/ (mise run wasmkernel: to
 # wasmkernel/dist/).
@@ -18,7 +17,7 @@ ARG NODE_IMAGE=mirror.gcr.io/library/node:26-alpine
 #
 #   docker build --build-context kernel=<jkroepke/linux>/out/kernel ... wasmkernel
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS kernel-release
-ADD --checksum=sha256:bc35831af6ea1affba85dd71bfd81c4113b53b92b310d746ceaa1930fb74b231 https://github.com/jkroepke/linux/releases/download/v7.3.11-tabernetes-wasm.3/kernel.tar.gz /kernel.tar.gz
+ADD --checksum=sha256:23ca98d46fdf5cfbac64e0703feab141ca8e8f225842cdea8587f0d23376fdb2 https://github.com/jkroepke/linux/releases/download/v7.3.11-tabernetes-wasm.4/kernel.tar.gz /kernel.tar.gz
 RUN mkdir /out && tar -xzf /kernel.tar.gz -C /out
 
 FROM scratch AS kernel
@@ -51,24 +50,8 @@ COPY init/init.c /src/init.c
 RUN mkdir /out \
   && python -m ziglang cc -target aarch64-linux-musl -static -Os -s -Wall -Wextra -Werror -o /out/init /src/init.c
 
-FROM scratch AS files
+FROM scratch
 COPY --from=kernel / /
 COPY --from=node-kernel /vmlinux.wasm /node/vmlinux.wasm
 COPY --from=cpu /out/a64-cpu.wasm /a64-cpu.wasm
 COPY --from=init-build /out/init /init
-
-# A release has smaller files (OPTIMIZE in mise.toml, numbers in AGENTS.md, "Size"): without the
-# names of the functions, and through wasm-opt
-FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS optimized
-# renovate: npm=binaryen
-ARG BINARYEN_VERSION=134.0.0
-ARG OPTIMIZE=
-COPY optimize.sh /
-COPY --from=files / /out/
-RUN if [ -n "$OPTIMIZE" ]; then \
-    npm install --no-audit --no-fund --prefix /binaryen "binaryen@${BINARYEN_VERSION}" \
-    && PATH="/binaryen/node_modules/.bin:$PATH" sh /optimize.sh /out; \
-  fi
-
-FROM scratch
-COPY --from=optimized /out/ /
