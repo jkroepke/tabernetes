@@ -1,4 +1,4 @@
-# e2e: the browser tests
+# The browser tests
 
 These tests open the real page of Tabernetes in a browser and use it as a visitor does: start pods,
 join nodes, open a second tab, come back later.
