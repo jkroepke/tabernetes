@@ -316,9 +316,9 @@ Tried and dropped:
 - arm64 needs `CLONE_BACKWARDS`: without it `clone()` takes the TLS and the child tid the
   other way round. glibc uses `clone3` and Go sets no TLS, so only node crashed.
 - A test file of `mise run test-wasmkernel` that fails as a whole (`test/volume.test.mjs`, "test
-  failed", no failed test and no message) was a crash of Node.js 26.15.1 on the arm64 runners of
-  GitHub (2026-12-28): SIGILL in 2 of 430 runs of the five files with `CPUS=4`, none in 1674 runs
-  of the volume test alone. In both core dumps the instruction in memory was a valid one of
+  failed", no failed test and no message) is probably a crash of Node.js 26.15.1 on the arm64
+  runners of GitHub (2026-12-28): SIGILL in 2 of 430 runs of the five files with `CPUS=4`, none in
+  1674 runs of the volume test alone. In both core dumps the instruction in memory was a valid one of
   V8's compiled code, at the start of a cache line: the core ran older bytes from its instruction
   cache. Not our code; run the job again. Never seen in a browser, but there it would end the page.
 
