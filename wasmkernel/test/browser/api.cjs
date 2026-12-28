@@ -3,7 +3,7 @@
 // containers, processes, volumes and the network. Prints a line per check and exits with 1 if
 // one failed.
 //
-//   node page.mjs &                               serves the registry (Docker Hub with CORS)
+//   node ../../../e2e/page.mjs &                  serves the registry (Docker Hub with CORS)
 //   NODE_PATH=<playwright> node api.cjs [bench]   bench: measures streams and calls instead
 //
 // URL     of page.mjs (default http://127.0.0.1:8079)
@@ -12,7 +12,7 @@
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
-const { launch, cpu } = require("./tab.cjs");
+const { launch, cpu } = require("../../../e2e/tab.cjs");
 
 const root = path.resolve(__dirname, "../../..");
 const dist = path.resolve(process.env.WASMKERNEL_DIST ?? path.join(root, "wasmkernel/dist"));

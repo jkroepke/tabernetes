@@ -937,7 +937,7 @@ Tried and dropped (not in the code):
   447 / 415 ms, CPU 3.83 -> 4.07 s; Firefox 162: Python 4.87 -> 4.89 s. So 2-3 % of the
   main thread for programs with many calls, where a quiet machine can show it, for 3-4 %
   more CPU of the process, and nothing for the first pod. Not kept. The tests of the CPU
-  and `../test/browser/check.cjs` in Chromium and Firefox passed with it.
+  and `e2e/check.cjs` in Chromium and Firefox passed with it.
 - **The same for jumps** (B and BR to another page as a `return_call_indirect` at the
   place): Python on the Ryzen 3040 ms without, 2990 with the calls, 3125 with the calls
   and the jumps through a register, 3065 with all jumps; modules 4.14 / 4.51 / 4.53 / 4.96
@@ -1699,7 +1699,7 @@ All of it against `main` with PR #109, in the same run:
 | Node.js | 792 ms, 3.80 s | 559 ms, 3.15 s |
 | Python | 3207 ms, 7.16 s | 2860 ms, 6.46 s |
 
-The same in the real page (`../test/browser/firstpod.cjs`, the image from the same machine,
+The same in the real page (`e2e/firstpod.cjs`, the image from the same machine,
 `kubectl run` to the first HTTP answer of nginx, 11 visits in turns, medians): first visit
 1030 -> 994 ms and its second pod 337 -> 304 ms, return visit 445 -> 416 ms and its second pod
 285 -> 244 ms. The rest of a first visit is the pull of the image.

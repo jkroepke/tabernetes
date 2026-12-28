@@ -32,7 +32,7 @@ the repository.
   send: the tab closes it, and the agent sends the start of the connection
   again on a new one. And pion never uses the ID of a closed channel again, so
   after 32767 connections there was none: the agent picks the IDs in turn.
-- **A node in Docker has a test**: `wasmkernel/test/browser/docker.cjs`, which the CI runs. It
+- **A node in Docker has a test**: `e2e/docker.cjs`, which the CI runs. It
   needs a host with cgroup v2. In a cloud sandbox with v1 the node joins, but no pod starts.
 - **The nodes have 100.80.0.x, not 10.0.0.x** (Joe, 2026-12-27): a node has its IP and that of the
   kube-apiserver on `lo`. 10.0.0.2 is the DNS server of many VPCs of AWS (also of some runners of
@@ -50,7 +50,7 @@ the repository.
   go over a BroadcastChannel per cluster. Packets to tab pods go through the `Router` of the
   worker (`nodenet.go` in `k8s/AGENTS.md`). Numbers and what does not fit:
   `wasmkernel/AGENTS.md`, "A real node". Test:
-  `wasmkernel/test/browser/node.cjs`, with tab pods `nodes.cjs`. The page cannot pull from ghcr.io (no
+  `e2e/node.cjs`, with tab pods `nodes.cjs`. The page cannot pull from ghcr.io (no
   CORS), so the node image needs a mirror (the entry `ghcr.io` of `data-registry`). A
   built-in of the terminal cannot run a command line with `exec` while it runs
   in the shell of the shared worker (it waits forever), so the agent logs

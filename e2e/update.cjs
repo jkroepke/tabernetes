@@ -12,7 +12,7 @@
 const fs = require("node:fs"), http = require("node:http"), os = require("node:os"), path = require("node:path");
 const { openTab } = require("./tab.cjs");
 
-const old = path.resolve(process.argv[2]), now = path.resolve(process.env.DIST ?? path.join(__dirname, "../../../dist"));
+const old = path.resolve(process.argv[2]), now = path.resolve(process.env.DIST ?? path.join(__dirname, "../dist"));
 const upstream = process.env.URL ?? "http://127.0.0.1:8079";
 const types = { ".js": "text/javascript", ".wasm": "application/wasm", ".css": "text/css", ".html": "text/html" };
 let dist = old, failed = 0, updated = false;
