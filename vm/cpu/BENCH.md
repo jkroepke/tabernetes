@@ -1620,6 +1620,77 @@ uses singles, and as code of the JIT:
 Geekbench in Node.js on the cloud machine (its own numbers need the internet, so there are none): HDR 25 -> 630 million
 instructions per second. With two CPUs all 32 tests end, after 50 minutes.
 
+## Floats: one check for many instructions (2026-12-28)
+
+`test/ops.mjs --loops`, ns per call, a cloud machine with 4 cores (x86), headless Chromium 159, medians of 3 runs, before -> after:
+
+| loop | | |
+| --- | --- | --- |
+| distance of two image patches | 9471 -> 6566 | 1.44x |
+| weighted sum of four rows | 2385 -> 1920 | 1.24x |
+| matrix product, 4 by 4 floats | 1992 -> 1417 | 1.41x |
+| sum of products, floats | 749 -> 709 | 1.06x |
+| rays against spheres, floats | 3441 -> 2401 | 1.43x |
+| bodies that attract each other, doubles | 3597 -> 3039 | 1.18x |
+| a polynomial of each double | 3552 -> 2241 | 1.58x |
+| the largest of doubles, with a branch | 4722 -> 4462 | 1.06x |
+| requantize, one shift | 3281 -> 2350 | 1.40x |
+| requantize, a shift per channel | 24029 -> 4429 | 5.43x |
+| shifts left by a count per lane | 18171 -> 1685 | 10.8x |
+| sums of products of bytes | 189 -> 190 | the same |
+| fixed point of 16 bits | 695 -> 666 | the same |
+
+Chrome 159, headless, `main` and the new build in turns on two machines: thousands of calls per second of the loops, medians of 4 rounds; programs and
+first pods, medians of 5 to 16 rounds. The Ryzen 9 5900X runs Windows.
+
+| | M4 | | Ryzen | |
+| --- | --- | --- | --- | --- |
+| distance of two image patches | 235 -> 275 | +17 % | 121 -> 137 | +13 % |
+| the same with flush to zero | 118 -> 130 | +10 % | 67 -> 70 | +4 % |
+| weighted sum of four rows | 849 -> 1058 | +25 % | 338 -> 453 | +34 % |
+| the same with flush to zero | 545 -> 679 | +25 % | 280 -> 347 | +24 % |
+| matrix product | 1222 -> 1434 | +17 % | 517 -> 625 | +21 % |
+| sum of products, floats | 2002 -> 2108 | +5 % | 1138 -> 1216 | +7 % |
+| rays against spheres | 644 -> 763 | +19 % | 324 -> 380 | +17 % |
+| the same with flush to zero | 254 -> 256 | +1 % | 126 -> 139 | +10 % |
+| bodies, doubles | 702 -> 782 | +11 % | 274 -> 294 | +7 % |
+| a polynomial of each double | 669 -> 850 | +27 % | 371 -> 531 | +43 % |
+| the largest of doubles | 472 -> 520 | +10 % | 262 -> 279 | +6 % |
+| requantize, one shift | 1315 -> 1316 | the same | 670 -> 736 | +10 % |
+| requantize, a shift per channel | 106 -> 732 | 6.9x | 49 -> 278 | 5.7x |
+| shifts left by a count per lane | 141 -> 1388 | 9.8x | 59 -> 781 | 13x |
+| sums of products of bytes | 8258 -> 8322 | +1 % | 4449 -> 4484 | +1 % |
+| fixed point of 16 bits | 2454 -> 2574 | +5 % | 1555 -> 1561 | the same |
+| sysbench, its memory test (reads the clock all the time) | 1445 -> 2028 | +40 % | 620 -> 912 | +47 % |
+| sysbench, its CPU test | 4641 -> 4852 | +5 % | 2653 -> 3491 | +32 % |
+| stress-ng: sieve, explog, double | | +143, +42, +16 % | | +165, +13, +25 % |
+| stress-ng: float, fft, rgb | | +13, +12, +15 % | | +13, +25, +3 % |
+| Redis, GET and SET | | +15, +9 % | | +13, +9 % |
+| zstd -1, unpack | 301 -> 303 MB/s | +1 % | | +1 % |
+| first pod of nginx, ms | 81.0 -> 80.6 | the same | 164 -> 163 | the same |
+| of Python | 1101 -> 1099 | the same | 3205 -> 3218 | the same |
+| of Java | 923 -> 909 | -1 % | 2284 -> 2317 | +1 % |
+
+The CPU time of Chrome for these pods is the same on the M4 (2.06 / 4.53 / 4.99 s). The first 16 rounds of nginx on the Ryzen said +4 %.
+42 more, against two copies of `main`, say -0.2 % (95 %: -2.9 to +2.5 %), and the same CPU time: two copies of one build were 3 % apart. `rand` of stress-ng is 26 % slower on the Ryzen in each round, and the
+same on the M4 and in the cloud. The two modules in which it runs are byte for byte the ones of `main`, so this comes from where V8 puts their
+machine code.
+
+Geekbench 6.7, single core, seconds that a whole test runs (Node.js 26, cloud, both builds at the same time; the other tests are within 8 %):
+
+| test | before | after |
+| --- | ---: | ---: |
+| Object Remover | 224 | 181 |
+| Background Blur | 147 | 120 |
+| Asset Compression | 111 | 85 |
+| HDR | 94 | 82 |
+| Ray Tracer | 84 | 55 |
+| Structure from Motion | 80 | 66 |
+| Photo Library | 47 | 39 |
+| Object Detection | 44 | 36 |
+| Photo Filter | 42 | 37 |
+| all 16 | 1234 | 1067 |
+
 ## The price of a module (2026-12-27)
 
 What it is, and what was dropped: [AGENTS.md](AGENTS.md#the-price-of-a-module-2026-12-27).

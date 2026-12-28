@@ -192,8 +192,9 @@ Steps:
   system call -> vdso: `clock_gettime(CLOCK_MONOTONIC)` 222 -> 198 ns, `gettimeofday`
   233 -> 190 ns, `CLOCK_MONOTONIC_COARSE` 96 -> 64 ns; `getppid` is 104 ns. Reading the
   clock is the cost on both ways: `MRS CNTVCT_EL0` and `ktime_get()` are a call of
-  `performance.now()` in the host, ~120 ns in Node.js. A cheaper precise clock would have to
-  come from the CPU or the host. Pod starts did not change (M1, 3 alternating runs, first /
+  `performance.now()` in the host, ~120 ns in Node.js. Since 2026-12-28 the host keeps the object `performance` in a constant:
+  in headless Chromium, to get it from the global object took half of the time of a read (170 -> 82 ns, in Node.js 68 -> 53).
+  A cheaper precise clock would have to come from the CPU or the host. Pod starts did not change (M1, 3 alternating runs, first /
   later pod: nginx 180 / 124 -> 181 / 123 ms, busybox tools 201 / 130 -> 199 / 134 ms).
   `test/user/ktest.c` checks every clock against its system call (the vdso before and after
   it), `clock_getres`, `gettimeofday`, three threads and a child.

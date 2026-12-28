@@ -100,7 +100,8 @@ export async function run(d: CPUMessage, post: (message: CPUAnswer) => void) {
   const { memory, cpu: n } = d;
   const i32 = new Int32Array(memory.buffer), u8 = new Uint8Array(memory.buffer);
   let skew = 0;
-  const now = () => performance.now() + skew;
+  const timer = performance; // as in kernel.mjs
+  const now = () => timer.now() + skew;
   const jit = jitHost(memory);
   const cpu = (await WebAssembly.instantiate(d.cpuModule, { env: { memory, base: n * CPU_SIZE }, cpu: { now, jit: jit.jit, nap: naps(i32) } })).exports as Exports;
   jit.table = cpu.__indirect_function_table;
