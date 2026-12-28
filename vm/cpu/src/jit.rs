@@ -75,6 +75,8 @@ pub static mut VECTORS: bool = true;
 pub static mut WINDOWS: bool = true;
 /// set by a module that left at an instruction that the interpreter must run
 pub static mut BAIL: u32 = 0;
+/// so many instructions of a window run again behind the bail (`Window`)
+pub static mut REPEAT: u32 = 0;
 /// A module that bails takes this off the budget that it returns: no module goes on
 /// then, and none has to look at BAIL.
 const BAILED: u32 = 0x4000_0000;
@@ -214,7 +216,7 @@ type Module = extern "C" fn(*mut crate::Regs, u64, i32, u32) -> i32;
 unsafe fn module(slot: usize) -> Module {
     core::mem::transmute(SLOT_BASE as usize + slot)
 }
-pub const MAX_BLOCK: usize = 48;
+const MAX_BLOCK: usize = 48;
 /// cells of a page
 const NCELLS: u32 = 128;
 const CELL_GROUPS: u32 = (BLOCK_MAPS - CELLS) / (NCELLS * 16);
@@ -895,7 +897,8 @@ struct Jit {
 /// again. So nothing in between may write to memory. A register that was only in its local at the first
 /// instruction, and that the window writes before it reads it, is stored by the bail with the value that
 /// it has by then: the right one at a load that faults, and a later one before that. So the
-/// interpreter does not stop there (`run` in interp.rs), and SP never changes in a window.
+/// interpreter does not stop there (`REPEAT`), and SP never changes in a window. With several CPUs, no
+/// load of a window has an address that the window loaded: another CPU may change it in between.
 #[derive(Clone, Copy)]
 struct Window {
     on: bool,
@@ -1434,26 +1437,50 @@ impl Jit {
             _ => stays(op) || fam(op, Op::St8R, Op::Ls16wR).is_some_and(|k| k >= 4),
         }
     }
+    /// the registers with what a load read, None if it is no load
+    fn loads(op: Op, insn: u32, may: Set) -> Option<Set> {
+        if let Some((_, _, _, store, _, x)) = mem_form(op, insn) {
+            return (!store).then_some(set_of(x, 0));
+        }
+        match op {
+            // (an X register is the base that moves on)
+            Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR | Op::VPairOff | Op::VPairPost | Op::VPairPre | Op::VStruct => (insn & (1 << 22) != 0).then_some(may & set_of(0, !0)),
+            _ => fam(op, Op::St8R, Op::Ls16wR).is_some_and(|k| k >= 4).then_some(may),
+        }
+    }
     /// Finds the windows of the block at `l`: from an instruction with a check to the last one before
     /// something that must not run twice.
     unsafe fn look_for_windows(&mut self, l: usize, ends: impl Fn(usize) -> bool) {
         let (mut first, mut last, mut n) = (l, l, 0);
+        // registers with what the window loaded, or computed from it, and are the flags such a value?
+        let (mut loaded, mut flags): (Set, bool) = (0, false);
         let mut i = l;
         loop {
             let looks = FLOW.looks[i];
             let insn = self.word(i);
-            let passes = looks & (O_ALL | O_EXIT | O_WRITE) == 0 && FLOW.may[i] & set_of(1 << 31, 0) == 0 && Self::passes(decode(insn), insn);
-            if passes && looks & O_CHECK != 0 {
-                if n == 0 {
-                    first = i;
-                }
-                (last, n) = (i, n + 1);
-            }
-            if !passes || ends(i) {
+            let op = decode(insn);
+            let passes = looks & (O_ALL | O_EXIT | O_WRITE) == 0 && FLOW.may[i] & set_of(1 << 31, 0) == 0 && Self::passes(op, insn);
+            let load = Self::loads(op, insn, FLOW.may[i]);
+            let uses = FLOW.reads[i] & loaded != 0 || flags && flag_use(op).0;
+            // Another CPU may change a pointer before the interpreter loads it again. Then the load with it
+            // may be the first one that faults, where registers have values of a later instruction.
+            let ends_before = !passes || cfg!(feature = "smp") && load.is_some() && FLOW.reads[i] & loaded & set_of(!0, 0) != 0;
+            if ends_before {
                 if n > 1 {
                     self.windows[first] = last as u16 + 1;
                 }
-                n = 0;
+                (n, loaded, flags) = (0, 0, false);
+            }
+            loaded |= if uses { FLOW.may[i] } else { load.unwrap_or(0) };
+            flags = if flag_use(op).1 { uses } else { flags };
+            if passes && looks & O_CHECK != 0 {
+                if n == 0 {
+                    (first, loaded, flags) = (i, 0, false);
+                }
+                (last, n) = (i, n + 1);
+            }
+            if ends(i) && n > 1 {
+                self.windows[first] = last as u16 + 1;
             }
             if ends(i) {
                 break;
@@ -1775,8 +1802,14 @@ impl Jit {
         if self.always != self.grown.0 {
             self.grown = (self.always, self.grown.1 + 1);
         }
-        let at = if self.w.on { self.w.first } else { self.cur };
-        self.c32(at as u32 | ((at - self.start) as u32) << 10);
+        let (at, again) = if !self.w.on {
+            (self.cur, 0)
+        } else if self.w.kept == 0 {
+            (self.w.first, 0)
+        } else {
+            (self.w.first, self.w.last + 1 - self.w.first)
+        };
+        self.c32((at | (at - self.start) << 10 | again << 20) as u32);
         self.set(L_IDX);
         let label = self.owe();
         self.b(0x0d);
@@ -6765,6 +6798,18 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     let p0 = j.p;
     #[cfg(feature = "prof")]
     j.prof_add(None, 8192);
+    if j.windows.iter().any(|&w| w != 0) {
+        let repeat = &raw const REPEAT as u32;
+        j.own(repeat);
+        j.get(L_IDX);
+        j.c32(20);
+        j.b(0x76);
+        j.mem(0x36, 2, off(repeat));
+        j.get(L_IDX);
+        j.c32((1 << 20) - 1);
+        j.b(0x71);
+        j.set(L_IDX);
+    }
     j.get(L_LEFT);
     j.get(L_IDX);
     j.c32(10);

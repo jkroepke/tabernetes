@@ -2413,7 +2413,8 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
             if why == R_BAIL {
                 jit::BAIL = 0;
                 jit::STAT[1] += 1;
-                until = left - jit::MAX_BLOCK as i32;
+                until = left - jit::REPEAT as i32;
+                jit::REPEAT = 0;
             }
             if PHASE <= 0 {
                 // the page of the last instruction gets the heat of all since the last look

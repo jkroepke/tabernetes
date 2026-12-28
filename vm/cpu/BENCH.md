@@ -1640,7 +1640,7 @@ instructions per second. With two CPUs all 32 tests end, after 50 minutes.
 | sums of products of bytes | 189 -> 190 | the same |
 | fixed point of 16 bits | 695 -> 666 | the same |
 
-The distance of image patches with flush to zero, as in Geekbench: 1488 -> 935 ms (Node.js 26, the same machine, one run).
+The distance of image patches with flush to zero: 1488 -> 935 ms (Node.js 26, the same machine, one run).
 
 ## The price of a module (2026-12-27)
 

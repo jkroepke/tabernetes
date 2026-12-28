@@ -843,8 +843,10 @@ fast now, the integers up to 10 times ([BENCH.md](BENCH.md#floats-one-check-for-
   check for each instruction, and windows get most of that.
 - **Nobody may see the registers while the interpreter repeats a window.** Some have a later value by then, if they were only in
   locals and the window writes them before it reads them. At a load that faults they are right. For everything else
-  `run` in `src/interp.rs` does not stop for `MAX_BLOCK` instructions after a bail, not at the end of the budget and not for
-  an interrupt. A signal frame would be written over live data with a wrong SP, so a window never contains a write to SP.
+  `run` in `src/interp.rs` does not stop before the end of the window (`REPEAT`), not at the end of the budget and not for
+  an interrupt. (Not longer than that, and not after other bails: a stop between LDXR and STXR makes the store fail, and
+  the test of exclusives counts these.) With several CPUs, a window ends before a load whose address it loaded: another CPU could
+  change that pointer before the repetition, and the load that faults would be an earlier one. A signal frame would be written over live data with a wrong SP, so a window never contains a write to SP.
   (The review found this: a handler of SIGSEGV saw a register from later in the block.) To store all these registers at the start of the window is
   right, too, but costs a quarter of the time of a loop with many of them.
 - **What the code knows of a register**: how many of its low bytes are used (`low`), and if its lanes are finite numbers (`finite`).
@@ -854,7 +856,7 @@ fast now, the integers up to 10 times ([BENCH.md](BENCH.md#floats-one-check-for-
 - **Comparisons of vectors** (FCMGT, FACGE, ...) have no call for NaNs anymore: the result of Wasm is right, and only IOC has to be set.
 - **Flush to zero** has windows, too. The result of arithmetic is never too small for a normal number, so it is not flushed again
   as an operand (`normal`). And a sum that is about as small as the smallest normal number is exact, so only products and quotients need the
-  check for a result that was rounded to it (`exact`). Geekbench's hottest loop runs with it.
+  check for a result that was rounded to it (`exact`). HDR of Geekbench runs with it.
 - **SQRDMULH, SQDMULH, SSHL, USHL, SRSHL, URSHL** of 32-bit lanes without a call. Wasm shifts all lanes by the same count. With a count per lane they are
   multiplications by powers of two, which come from the exponent of a float; a count outside of -31 to 30 is a call.
 - `a64_jit_config(12, 0)` gives each float a check of its own again.
