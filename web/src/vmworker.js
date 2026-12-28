@@ -163,6 +163,7 @@ async function bootVM(m, memory) {
     modules: await modulesOf(m), memory, reserve: m.reserve, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu"), spawnCompiler,
     release: RELEASE, product: `tabernetes in ${browserOf()}`,
     onFail: (message) => { flushConsole(); post({ type: "error", message }); },
+    onVolumeError: (volume, e) => post({ type: "unsaved", volume, message: e.message }),
   }).boot();
 }
 
@@ -200,8 +201,10 @@ const hostsFile = (m) => `# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost
 const volumeStore = {
   async open(pv) {
     const files = await openVolume(pv).catch((e) => { throw new MountError(pv, e); });
-    const write = files.data.write.bind(files.data);
-    files.data.write = (...args) => { stillFlushing(); return write(...args); };
+    const { data } = files, write = data.write.bind(data), flush = data.flush.bind(data);
+    data.write = (...args) => { stillFlushing(); return write(...args); };
+    // nothing can be said meanwhile, and a slow disk may have much to write
+    data.flush = () => { if (flushing) post({ type: "flushing", ms: 60000 }); flush(); if (flushing) post({ type: "flushing" }); };
     return files;
   },
 };
@@ -219,8 +222,8 @@ async function flush() {
   const timer = setInterval(stillFlushing, 500);
   try {
     await vm?.sync();
-  } catch (e) {
-    console.warn("tabernetes: writing back the volumes:", e);
+  } catch {
+    // onVolumeError said it
   }
   clearInterval(timer);
   flushing = 0;

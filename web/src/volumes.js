@@ -10,7 +10,7 @@
 // file, read whole at the start of a pod and written back file by file.
 // openVolume turns such a volume into the new files.
 
-import { openVolume as open } from "../../vm/api/volume.mjs";
+import { isSaved, openVolume as open } from "../../vm/api/volume.mjs";
 
 async function volumesDir(create) {
   // Safari has the storage, but gives a private window none
@@ -132,7 +132,7 @@ async function convert(dir, files, vol) {
     } else continue;
     entries.push(e);
   }
-  if (!vol.commit(entries)) throw new Error("the storage of the browser has no room to convert the volume");
+  vol.commit(entries);
 }
 
 // openVolume opens the files of a volume for the machine of a pod (the
@@ -148,10 +148,13 @@ export async function openVolume(name) {
     if (names.length) {
       // The files of before go only when the new ones have the volume: a tab that closes in
       // between starts again from them.
-      let done = handles.index.some((h) => h.getSize());
+      let done = isSaved(handles.index);
       if (!done) {
         const old = await oldVolume(dir);
-        if (old) await convert(dir, old, open(handles));
+        if (old) {
+          for (const h of [...handles.index, handles.data]) h.truncate(0); // what such a tab left
+          await convert(dir, old, open(handles));
+        }
         // files without an index are a first write-back that broke off: the volume was empty
         else if (names.some((n) => n.startsWith("index-"))) throw new Error("the volume has no index that can be read");
         done = true;

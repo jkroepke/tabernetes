@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { batched, layerFile, openStore } from "../api/layers.mjs";
+import { batched, indexFile, layerFile, openIndex, openStore, TarIndex } from "../api/layers.mjs";
 
 async function collect(t, sizes, gc = (store) => store.gc()) {
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -96,4 +96,54 @@ test("layerFile finds a file of a tar, also one with a long name", async () => {
   assert.equal(await (await layerFile(tar, long)).text(), "long");
   assert.equal(await layerFile(tar, "images/b"), null);
   assert.equal(await layerFile(tar, "images/"), null);
+});
+
+test("an index of an older version is made again from the tar", async () => {
+  const header = (name, type, size, link = "") => {
+    const h = Buffer.alloc(512);
+    h.write(name, 0);
+    h.write("0000644\0", 100);
+    h.write(size.toString(8).padStart(11, "0") + "\0", 124);
+    h.write(type, 156);
+    h.write(link, 157);
+    h.write("ustar\0", 257);
+    return h;
+  };
+  // larger than one piece of the scan, which leaves out the data
+  const big = Buffer.alloc(5 << 20, header("wrong", "0", 0));
+  const tar = Buffer.concat([header("a/", "5", 0), header("a/big", "0", big.length), big, header("b", "1", 0, "a/big"), Buffer.alloc(1024)]);
+  const names = new TarIndex();
+  names.push(tar);
+  const now = indexFile({ entries: names.entries, size: tar.length });
+  const of = (version, length = now.length) => { const b = now.slice(0, length); new DataView(b.buffer).setUint32(4, version, true); return b; };
+  const read = async (source, t = new Blob([tar])) => { const i = await openIndex(source, t); if (!i) return null; const b = new Uint8Array(i.size); i.into(b); return Buffer.from(b); };
+  const want = Buffer.from(now.subarray(16));
+
+  // a file of the storage; open: a pod of another tab has it open
+  const file = (bytes, open = false) => ({
+    bytes,
+    async getFile() { return new Blob([this.bytes]); },
+    async createSyncAccessHandle(o) {
+      if (o || open) throw new Error("NoModificationAllowedError");
+      return {
+        write: (b, { at }) => { if (at + b.length > this.bytes.length) { const more = new Uint8Array(at + b.length); more.set(this.bytes); this.bytes = more; } this.bytes.set(b, at); return b.length; },
+        truncate: (n) => { this.bytes = this.bytes.slice(0, n); },
+        close() {},
+      };
+    },
+  });
+  const wrong = of(2);
+  wrong.fill(0xff, 48);
+  const old = file(wrong);
+  assert.deepEqual(await read(old), want);
+  assert.deepEqual(Buffer.from(old.bytes), Buffer.from(now), "it is kept");
+  const used = file(of(2), true);
+  assert.deepEqual(await read(used), want);
+  assert.equal(new DataView(used.bytes.buffer).getUint32(4, true), 2);
+  assert.deepEqual(await read(of(2), tar), want);
+  assert.deepEqual(await read(now, tar), want);
+  // and what is no index of this tar
+  assert.equal(await read(of(3, now.length - 10)), null, "written in part");
+  assert.equal(await read(of(2, 20)), null);
+  assert.equal(await read(now, tar.subarray(0, 4096)), null, "the tar is too short");
 });

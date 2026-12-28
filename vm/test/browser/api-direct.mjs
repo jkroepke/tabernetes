@@ -4,7 +4,7 @@ import { Machine } from "../../api/machine.mjs";
 import { openData, openIndex } from "../../api/layers.mjs";
 
 self.onmessage = async ({ data: { modules, image, out, input } }) => {
-  const layers = await Promise.all(image.layers.map(async (l) => ({ blob: await openData(l.data), index: await openIndex(l.index, (await l.data.getFile()).size) })));
+  const layers = await Promise.all(image.layers.map(async (l) => ({ blob: await openData(l.data), index: await openIndex(l.index, await l.data.getFile()) })));
   const m = await new Machine({ modules }).boot();
   m.configure({ hostname: "direct" });
   const c = m.create({ image: { config: image.config, layers }, args: ["sleep", "1000"] });

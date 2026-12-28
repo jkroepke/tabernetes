@@ -300,6 +300,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           case "memory": on.memory?.(m.bytes, m.message || ""); break;
           // without i: the pod (the VM) failed, or it did not get the persistent volume
           case "error": on.error(m.message, !!m.pull, !!m.never, m.i ?? -1, m.volume || ""); break;
+          case "unsaved": on.unsaved?.(m.volume, m.message); break;
           case "conn": {
             const c = conns.get(m.id);
             if (!c) break;
@@ -309,7 +310,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
             else { conns.delete(m.id); c.onClose(); }
             break;
           }
-          case "flushing": flushing?.(); break;
+          case "flushing": flushing?.(m.ms); break;
           case "flushed": flushed?.(); break;
           case "cpu time": for (const f of asked.splice(0)) f(m.seconds); break;
           case "gateway": void nodeGateway.connect(tab).then((port) => send({ type: "gateway", port }, port ? [port] : [])); break;
@@ -413,7 +414,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           const stopped = new Promise((resolve) => {
             let t;
             const done = () => { flushed = flushing = null; clearTimeout(t); end(); resolve(); };
-            flushing = () => { clearTimeout(t); t = setTimeout(done, 9000); };
+            flushing = (ms = 9000) => { clearTimeout(t); t = setTimeout(done, ms); };
             flushing();
             flushed = done;
             send({ type: "flush" });

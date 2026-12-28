@@ -337,11 +337,14 @@ export function memoryStore() {
  * @param {(id: number, entries: Array) => void} [o.onExport] a mount with the option `export` hands over its
  *   tree at every sync of the guest (a persistent volume): entries of {path, ino, mode, uid, gid, mtime,
  *   size, target} in the order of a walk, the root ("") first, and for a file that came with a layer
- *   {from: its blob, offset, backed: the bytes that it still has of it}; `file(entry)` of the device reads one
+ *   {from: its blob, offset, backed: the bytes that it still has of it}; `file(entry)` of the device reads one.
+ *   When it returns a number, that is the errno with which the sync failed (syncfs)
+ * @param {(id: number, errno: number) => void} [o.onExportFailed] the kernel could not hand over a tree: nothing
+ *   of what was written since the last one is in it
  * @returns the device for `devices` of boot() (kernel.mjs); its property `store` has the written pages
  *   that are in memory, `changed` the inodes that were written or cut since the embedder last replaced the set
  */
-export function tabfs({ mounts, stores = [], stats, onExport }) {
+export function tabfs({ mounts, stores = [], stats, onExport, onExportFailed }) {
   if (stats) Object.assign(stats, { reads: 0, later: 0, bytes: 0, stores: 0, loads: 0, drops: 0, ms: 0 });
   const blobs = [null], ids = new Map(); // the blobs by the number that the kernel knows; 0: a file that has none
   const inMemory = memoryStore();
@@ -363,6 +366,25 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
         const len = v.getUint32(i * 16 + 8, true);
         u8.set(src.subarray(at, at + len), v.getUint32(i * 16, true));
         at += len;
+      }
+    };
+    const trees = new Map(); // mount -> the entries of the tree that the kernel hands over right now
+    // the records of a part of a tree; a parent is one of the entries before, also of the parts before
+    const records = (entries, buf, len, n) => {
+      const v = new DataView(memory.buffer, buf >>> 0, len), u8 = new Uint8Array(memory.buffer, buf >>> 0, len);
+      const u64 = (at) => v.getUint32(at, true) + v.getUint32(at + 4, true) * 0x100000000;
+      for (let i = 0, at = 0; i < n; i++) {
+        const parent = v.getUint32(at, true), nl = v.getUint32(at + 56, true), namelen = nl & 0xffff, linklen = v.getUint32(at + 60, true);
+        const name = nameOf(u8.slice(at + 64, at + 64 + namelen));
+        const e = {
+          path: parent === 0xffffffff ? "" : entries[parent].path ? `${entries[parent].path}/${name}` : name,
+          ino: v.getUint32(at + 4, true), mode: v.getUint32(at + 8, true), uid: v.getUint32(at + 12, true), gid: v.getUint32(at + 16, true),
+          mtime: u64(at + 20), blob: v.getUint32(at + 28, true), offset: u64(at + 32), backed: u64(at + 40), size: u64(at + 48),
+        };
+        if (linklen) e.target = nameOf(u8.slice(at + 64 + namelen, at + 64 + namelen + linklen));
+        if (e.blob) e.from = blobs[e.blob];
+        entries.push(e);
+        at += 64 + ((namelen + linklen + 3) & ~3);
       }
     };
     // The pages of a readahead window mostly follow each other in the memory of the kernel too:
@@ -485,27 +507,25 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
         return 1;
       },
       tabfs_drop(ino, from) { cut(inMemory, ino, from >>> 0); },
-      // the tree of a mount with the option export, at a sync of the guest
-      tabfs_export(id, buf, len, n) {
-        const v = new DataView(memory.buffer, buf >>> 0, len), u8 = new Uint8Array(memory.buffer, buf >>> 0, len);
-        const u64 = (at) => v.getUint32(at, true) + v.getUint32(at + 4, true) * 0x100000000;
-        const entries = [];
-        for (let i = 0, at = 0; i < n; i++) {
-          const parent = v.getUint32(at, true), nl = v.getUint32(at + 56, true), namelen = nl & 0xffff, linklen = v.getUint32(at + 60, true);
-          const name = nameOf(u8.slice(at + 64, at + 64 + namelen));
-          const e = {
-            path: parent === 0xffffffff ? "" : entries[parent].path ? `${entries[parent].path}/${name}` : name,
-            ino: v.getUint32(at + 4, true), mode: v.getUint32(at + 8, true), uid: v.getUint32(at + 12, true), gid: v.getUint32(at + 16, true),
-            mtime: u64(at + 20), blob: v.getUint32(at + 28, true), offset: u64(at + 32), backed: u64(at + 40), size: u64(at + 48),
-          };
-          if (linklen) e.target = nameOf(u8.slice(at + 64 + namelen, at + 64 + namelen + linklen));
-          if (e.blob) e.from = blobs[e.blob];
-          entries.push(e);
-          at += 64 + ((namelen + linklen + 3) & ~3);
-        }
-        if (stats) stats.exports = (stats.exports || 0) + 1;
-        onExport?.(id, entries);
+      // The tree of a mount with the option export, at a sync of the guest: in parts, the last one with
+      // tabfs_export. A kernel of before v7.3.11-tabernetes-wasm.8 has only that one, with all of it.
+      tabfs_export_part(id, buf, len, n) {
+        let entries = trees.get(id);
+        if (!entries) trees.set(id, entries = []);
+        records(entries, buf, len, n);
         return 0;
+      },
+      tabfs_export(id, buf, len, n) {
+        const entries = trees.get(id) ?? [];
+        trees.delete(id);
+        records(entries, buf, len, n);
+        if (stats) stats.exports = (stats.exports || 0) + 1;
+        const errno = onExport?.(id, entries);
+        return typeof errno === "number" ? -errno : 0;
+      },
+      tabfs_export_fail(id, err) {
+        trees.delete(id);
+        onExportFailed?.(id, -err);
       },
     };
   };

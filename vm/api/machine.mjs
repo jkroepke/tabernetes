@@ -41,6 +41,10 @@ const EXEC_PORT = 60250;
 const WRITE_BACK_MS = 3000;
 // how long a write-back waits for a kernel that writes nothing
 const SYNC_WAIT_MS = 3000;
+// how often a volume that cannot be saved is reported
+const NOT_SAVED_MS = 60000;
+const EIO = 5, ENOMEM = 12;
+const exportError = (errno) => new Error(errno === ENOMEM ? "the machine has too little free memory to hand over the list of its files" : `the kernel could not hand over its files (errno ${errno})`);
 
 const utf8 = new TextDecoder();
 const bytesOf = (base64) => Uint8Array.from(atob(base64), (x) => x.charCodeAt(0));
@@ -210,6 +214,8 @@ export class Machine {
    * @param {(bytes: Uint8Array) => void} [o.onConsole] what the kernel writes, and the container
    *   with `console`
    * @param {(message: string) => void} [o.onFail] the machine failed after its boot
+   * @param {(volume: string, error: Error) => void} [o.onVolumeError] a volume with a store could not be saved.
+   *   The machine tries it again every few seconds, and calls this again after a minute, or for another reason
    */
   constructor(o) {
     this.options = o;
@@ -228,7 +234,7 @@ export class Machine {
     this.mounts = [];
     this.stores = new Map(); // mount -> the volume that has a store
     this.pageStores = []; // by mount: where the kernel writes the pages of such a volume back
-    this.tabfs = tabfs({ mounts: this.mounts, stores: this.pageStores, onExport: (id, entries) => this.#exported(id, entries) });
+    this.tabfs = tabfs({ mounts: this.mounts, stores: this.pageStores, onExport: (id, entries) => this.#exported(id, entries), onExportFailed: (id, errno) => this.#notSaved(id, exportError(errno)) });
     const card = net({ ip: "192.168.86.100", gateway: "192.168.86.1" });
     /** the other end of the network card (../host/tcpip.mjs), with hooks for connections and DNS */
     this.network = card.network;
@@ -470,7 +476,7 @@ export class Machine {
       const handles = await v.store.open(v.name ?? name);
       if (this.state === "closed") { for (const h of [handles.data, ...handles.index]) h.close(); return; }
       try {
-        v.opened = openVolume(handles, { onWarn: (m) => console.warn(`volume ${name}: ${m}`) });
+        v.opened = openVolume(handles, { onWarn: () => {} }); // the next write-back says it (#notSaved)
       } catch (e) {
         for (const h of [handles.data, ...handles.index]) h.close();
         throw Object.assign(e, { volume: v.name ?? name });
@@ -563,7 +569,7 @@ export class Machine {
   #writeBackSoon() {
     if (!this.stores.size || this.writeBackTimer) return;
     this.writeBackTimer = setTimeout(async () => {
-      await this.writeBack().catch((e) => console.warn("writing back the volumes:", e));
+      await this.writeBack().catch(() => {}); // #notSaved said it
       this.writeBackTimer = 0;
       if (this.state !== "closed") this.#writeBackSoon();
     }, WRITE_BACK_MS);
@@ -603,12 +609,27 @@ export class Machine {
   // wrote back are in the store of the volume, and the volume writes its index for this tree.
   #exported(id, entries) {
     const v = this.stores.get(id);
-    if (!v) return;
+    if (!v) return 0;
     try {
       v.opened.commit(entries);
+      v.failed = null;
+      return 0;
     } catch (e) {
-      this.failure = e;
+      this.#notSaved(id, e);
+      return EIO;
     }
+  }
+
+  // A volume could not be saved. The next write-back tries it again.
+  #notSaved(id, e) {
+    const v = this.stores.get(id);
+    if (!v) return;
+    this.failure = e;
+    if (v.failed?.message === e.message && Date.now() - v.failed.at < NOT_SAVED_MS) return;
+    v.failed = { message: e.message, at: Date.now() };
+    const name = v.name ?? [...this.volumes].find(([, spec]) => spec === v)[0];
+    console.warn(`the volume ${name} is not saved:`, e);
+    this.options.onVolumeError?.(name, e);
   }
 
   // ---- the rest ----
