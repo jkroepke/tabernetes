@@ -490,6 +490,13 @@ test("a long system call leaves the CPU to other programs, and the host its turn
   assert.ok(turns > ms / 50, `${turns} turns of the host in ${ms} ms`);
 });
 
+test("the rings of tcpdump work while the RAM is full of cached files", { skip: skip || (!env.KTEST_STATIC && "KTEST_STATIC is not set"), timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }], {}, { memory: 128 * MiB, files: { "ktest.bin/init": fs.readFileSync(env.KTEST_STATIC) } });
+  await exec(pod, 0, "sh", "-c", `${fill(300, "/big")}; cat /big > /dev/null`);
+  const { out } = await exec(pod, 0, "/ktest.bin/init", "packet-rings");
+  assert.match(out, /^ktest: all ok$/m, out);
+});
+
 test("a container cannot cut the line between init and the host", { skip, timeout: 30000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP }]);
   // the end of a session hangs its terminal up

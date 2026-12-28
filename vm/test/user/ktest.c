@@ -15,6 +15,7 @@
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -24,6 +25,8 @@
 #include <unistd.h>
 #include <elf.h>
 #include <linux/futex.h>
+#include <linux/if_ether.h>
+#include <linux/if_packet.h>
 
 static int failed;
 #define CHECK(name, cond, fmt, ...) do { \
@@ -731,6 +734,47 @@ static void free_memory(void)
   for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
 }
 
+// The rings of tcpdump, while the RAM is full of cached files: a ring that there is can be mapped, and its
+// memory comes back
+static long available(void)
+{
+  char line[128];
+  long kib = 0;
+  FILE *f = fopen("/proc/meminfo", "r");
+
+  while (fgets(line, sizeof(line), f))
+    if (sscanf(line, "MemAvailable: %ld", &kib) == 1) break;
+  fclose(f);
+  return kib;
+}
+
+static void packet_rings(void)
+{
+  int version = TPACKET_V2, rings = 0, unmapped = 0;
+  long before = available(), lost;
+
+  for (int i = 0; i < 40; i++) {
+    unsigned block = i & 1 ? 1 << 20 : 256 << 10, size = 16 << 20;
+    struct tpacket_req req = { .tp_block_size = block, .tp_block_nr = size / block, .tp_frame_size = 2048, .tp_frame_nr = size / 2048 };
+    int s = socket(AF_PACKET, SOCK_RAW, __builtin_bswap16(ETH_P_ALL));
+
+    setsockopt(s, SOL_PACKET, PACKET_VERSION, &version, sizeof(version));
+    // no memory for a ring is no error here
+    if (!setsockopt(s, SOL_PACKET, PACKET_RX_RING, &req, sizeof(req))) {
+      void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, s, 0);
+
+      rings++;
+      if (p == MAP_FAILED) unmapped++;
+      else munmap(p, size);
+    }
+    close(s);
+  }
+  lost = before - available();
+  CHECK("packet rings", rings > 0, "none of 40");
+  CHECK("packet rings can be mapped", !unmapped, "%d of %d not", unmapped, rings);
+  CHECK("packet rings give their memory back", lost < 1024, "%ld KiB lost", lost);
+}
+
 static double seconds(void)
 {
   struct timespec t;
@@ -793,6 +837,7 @@ int main(int argc, char **argv)
   if (!strcmp(which, "take-all-memory")) take_all_memory();
   if (!strcmp(which, "free-memory")) free_memory();
   if (!strcmp(which, "long-calls")) long_calls();
+  if (!strcmp(which, "packet-rings")) packet_rings();
   printf(failed ? "ktest: %d FAILED\n" : "ktest: all ok\n", failed);
   return failed != 0;
 }
