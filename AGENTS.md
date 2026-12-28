@@ -332,6 +332,7 @@ lines and links to `docs/`.
   page or in Node.js. Its categories are Joe's: synthetic, applications, real world. All tables come from `report` of `bench/results.mjs`. Its interface to a build is `createCluster` and the shell, and for Node.js `vm/test/{pod,image,smp}.mjs`
   of the tag, so old releases keep working: a change of these needs one in `bench/`. The images are pinned on purpose, and a test
   that changes gets a new name, or the history lies. Before a release, run it with `--save` on the M4.
+  All tests for two builds have to fit into about 15 minutes (Joe): a test that is added takes a second, or replaces another one.
 - Two builds of the same source are not the same binary: the heap snapshot
   freezes the random state of its build (map order, jitter of timers). The
   second pod of a return visit took 810 ms of CPU with one build of an

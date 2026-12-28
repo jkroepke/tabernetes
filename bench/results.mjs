@@ -9,53 +9,81 @@ const dir = path.join(work, "results");
 
 /**
  * One run in one place.
- * @typedef {{date: string, machine: string, in: string, version: string, rounds: number, load: number[], builds: string[],
- *   tests: Record<string, {category: string, unit: string, less?: boolean, values: Record<string, number[][]>}>,
- *   cpu: Record<string, {category: string, values: Record<string, number[][]>}>, failed: {pod: string, build: string, error: string}[]}} Run
- *   values: of each build, those of the first pass, and of the second one if there was one; cpu: ms of each pod
- * @typedef {{run: Run, build: string}} Side one build of a run
+ * @typedef {{date: string, machine: string, in: string, version: string, rounds: number, load: number[], builds: string[], commits: Record<string, string>,
+ *   pods: Record<string, {key: string, rounds: number}>, tests: Record<string, {category: string, pod: string, unit: string, less?: boolean, values: Record<string, number[][]>}>,
+ *   cpu: Record<string, {category: string, values: Record<string, number[][]>}>, memory: Run["cpu"], failed: {pod: string, build: string, error: string}[]}} Run
+ *   pods: what each pod was (`key` of tests.mjs); values: of each build, those of the first pass, and of the second one if there was one;
+ *   cpu: ms of each pod; memory: its peak in MiB
+ * @typedef {{name: string, commit?: string}} Who a build, by its name or its commit
  */
 
 /** @param {Run} run */
 export function write(run) {
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${run.date.slice(0, 19).replaceAll(":", "-")}-${run.in}.json`);
+  const file = path.join(dir, `${run.date.slice(0, 23).replaceAll(":", "-")}-${run.in}.json`);
   fs.writeFileSync(file, `${JSON.stringify(run)}\n`);
   return path.relative(process.cwd(), file);
 }
 
-const parse = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+export const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 /** @returns {Run[]} the newest one first */
-const all = () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort().reverse().map((f) => parse(path.join(dir, f))) : []);
+export const all = () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort().reverse().map((f) => read(path.join(dir, f))) : []);
+
+const named = (run, who) => run.builds.find((n) => n === who.name || who.commit && run.commits?.[n] === who.commit);
 
 /**
- * What `diff` compares, one pair for each place that has both.
- * @param {string[]} names two builds or files of results; none: the first and the last build of the last run
- * @param {string[]} [places]
- * @param {Run[]} [runs]
- * @returns {Side[][]}
+ * What earlier runs know about two builds: for each pod the newest run with both, or the newest one of each.
+ * @param {Run[]} runs the newest one first
+ * @param {{machine: string, in: string, version: string}} here only what was measured in the same place counts
+ * @param {Who[]} two
+ * @param {Record<string, {key: string, rounds: number}>} pods with this key, and at least so many rounds
+ * @returns {{found: Record<string, Run[]>, missing: Record<string, Who[]>}} by pod: the runs of both builds, or the builds without one
  */
-export function pairs(names, places, runs = all()) {
-  if (names.length !== 0 && names.length !== 2) throw new Error("diff needs two builds or two files of results, or nothing for the last run");
-  const known = runs.filter((r) => !places || places.includes(r.in));
-  if (!names.length) {
-    const last = known.find((r) => r.builds.length > 1);
-    if (!last) throw new Error("no run with two builds yet");
-    return [[{ run: last, build: last.builds[0] }, { run: last, build: last.builds.at(-1) }]];
+export function known(runs, here, two, pods) {
+  const place = runs.filter((r) => ["machine", "in", "version"].every((k) => r[k] === here[k]));
+  const found = {}, missing = {};
+  for (const [pod, { key, rounds }] of Object.entries(pods)) {
+    const has = (r, who) => {
+      const name = named(r, who);
+      return name && r.pods?.[pod]?.key === key && r.pods[pod].rounds >= rounds && !r.failed.some((f) => f.pod === pod && f.build === name)
+        && Object.values(r.tests).some((t) => t.pod === pod && t.values[name]);
+    };
+    const both = place.find((r) => two.every((w) => has(r, w))), each = both ? [both, both] : two.map((w) => place.find((r) => has(r, w)));
+    if (each.every(Boolean)) found[pod] = each;
+    else missing[pod] = two.filter((_, i) => !each[i]);
   }
-  const files = names.map((n) => (n.endsWith(".json") ? parse(n) : undefined));
-  // of a file with several builds, the last one: it is the new one
-  const found = [];
-  for (const where of new Set([...files.filter(Boolean), ...known].map((r) => r.in))) {
-    const here = known.filter((r) => r.in === where);
-    // The values of one run are better than those of two: both builds took turns. Two runs need tests in common.
-    const side = (i, run) => (files[i] ? run === files[i] && { run, build: run.builds.at(-1) } : run.builds.includes(names[i]) && { run, build: names[i] });
-    const of = (i) => (files[i] ? [files[i]] : here).map((run) => side(i, run)).filter(Boolean), all = of(1).flatMap((b) => of(0).map((a) => [a, b]));
-    const two = all.find(([a, b]) => a.run === b.run) ?? all.find(([a, b]) => Object.keys(a.run.tests).some((t) => t in b.run.tests));
-    if (two?.every((s) => s.run.in === where)) found.push(two);
+  return { found, missing };
+}
+
+/**
+ * One result of two builds from what `known` found.
+ * @param {Record<string, Run[]>} found
+ * @param {Who[]} two
+ * @returns {Run & {from: Run[], apart: string[]}} from: the runs in it; apart: the pods whose builds did not take turns
+ */
+export function merge(found, two) {
+  const from = [...new Set(Object.values(found).flat())], names = two.map((w) => w.name);
+  if (names[0] === names[1]) names[1] += "#2";
+  const run = { ...from[0], builds: names, tests: {}, cpu: {}, memory: {}, failed: from.flatMap((r) => r.failed.filter((f) => two.some((w) => named(r, w) === f.build) && found[f.pod]?.includes(r))), from, apart: [] };
+  for (const [pod, each] of Object.entries(found)) {
+    if (each[0] !== each[1]) run.apart.push(pod);
+    each.forEach((r, i) => {
+      const build = named(r, two[i]);
+      const add = (to, name, { values, ...more }) => { if (values[build]) (to[name] ??= { ...more, values: {} }).values[names[i]] = values[build]; };
+      for (const [name, t] of Object.entries(r.tests)) if (t.pod === pod) add(run.tests, name, t);
+      for (const kind of ["cpu", "memory"]) if (r[kind]?.[pod]) add(run[kind], pod, r[kind][pod]);
+    });
   }
-  if (!found.length) throw new Error(`no results of the same tests of ${names.join(" and ")} in the same place. There are: ${[...new Set(known.flatMap((r) => r.builds.map((b) => `${b} (${r.in})`)))].join(", ") || "none"}`);
-  return found;
+  return run;
+}
+
+/** Two files of results: of one with several builds, the last one, which is the new one. */
+export function files(names) {
+  const two = names.map(read), who = two.map((r) => ({ name: r.builds.at(-1) }));
+  const pods = two.map((r) => new Set(Object.values(r.tests).map((t) => t.pod)));
+  const both = [...pods[0]].filter((p) => pods[1].has(p));
+  if (!both.length) throw new Error("these two files have no tests in common");
+  return merge(Object.fromEntries(both.map((p) => [p, two])), who);
 }
 
 export const percent = (x) => `${x >= 1 ? "+" : ""}${((x - 1) * 100).toFixed(1)} %`;
@@ -68,21 +96,19 @@ export function table(rows) {
 }
 
 /**
- * The table. The first side is what the others are compared with.
- * @param {Side[]} sides
+ * The table. The first build is what the others are compared with.
+ * @param {Run & {from?: Run[], apart?: string[]}} run
  * @returns {{text: string, slower: string[]}}
  */
-export function report(sides) {
-  const [base, ...others] = sides, runs = [...new Set(sides.map((s) => s.run))], slower = new Set();
-  const head = (r) => `${r.version} on ${r.machine}, ${r.date.slice(0, 16).replace("T", " ")} UTC, ${r.rounds} rounds, load ${r.load.map((l) => l.toFixed(1)).join(" to ")}`;
-  const rows = [["", "", base.build, ...others.flatMap((s) => [s.build, "speed", ""]), "noise"]];
-  const tests = {};
-  for (const r of runs) for (const [name, t] of Object.entries(r.tests)) tests[name] ??= t;
+export function report(run) {
+  const [base, ...others] = run.builds, { from = [run], apart = [], tests } = run, slower = new Set();
+  const head = (r) => `${r.version} on ${r.machine}, ${r.date.slice(0, 16).replace("T", " ")} UTC, ${r.rounds} rounds, load ${r.load.map((l) => l.toFixed(1)).join(" to ")}${from.length > 1 ? `: ${r.builds.join(", ")}` : ""}`;
+  const rows = [["", "", base, ...others.flatMap((b) => [b, "speed", ""]), "noise"]];
   for (const category of categories.filter((c) => Object.values(tests).some((t) => t.category === c))) {
     const speeds = others.map(() => []);
     rows.push([], [category.toUpperCase()]);
-    for (const [name, { unit, less }] of Object.entries(tests).filter(([, t]) => t.category === category)) {
-      const of = sides.map((s) => s.run.tests[name]?.values[s.build]), [first] = of;
+    for (const [name, { unit, less, values }] of Object.entries(tests).filter(([, t]) => t.category === category)) {
+      const of = run.builds.map((b) => values[b]), [first] = of;
       const cells = [name, unit, first ? number(median(first.flat())) : "-"];
       of.slice(1).forEach((v, i) => {
         if (!v || !first) return cells.push(v ? number(median(v.flat())) : "-", "", "");
@@ -91,19 +117,20 @@ export function report(sides) {
         speeds[i].push(c.speed);
         cells.push(number(c.new), percent(c.speed), { slower: "SLOWER", faster: "faster", same: "" }[c.verdict]);
       });
-      const enough = of.filter(Boolean).map((v) => v.flat()).filter((v) => v.length > 3);
+      const enough = of.filter(Boolean).map((v) => v.flat()).filter((v) => v.length > 2);
       rows.push([...cells, enough.length ? `± ${(Math.max(...enough.map(noise)) * 100).toFixed(1)} %` : ""]);
     }
     if (others.length) rows.push(["mean", "", "", ...speeds.flatMap((s) => ["", s.length ? percent(geomean(s)) : "-", ""]), ""]);
-    // one run of each pod, only of the pods that every side has
-    const pods = Object.entries(base.run.cpu).filter(([pod, c]) => c.category === category && sides.every((s) => s.run.cpu[pod]?.values[s.build]));
-    if (pods.length) {
-      const [first, ...sums] = sides.map((s) => pods.reduce((a, [pod]) => a + median(s.run.cpu[pod].values[s.build].flat()), 0) / 1000);
-      rows.push(["CPU time", "s", number(first), ...sums.flatMap((x) => [number(x), percent(first / x), ""]), ""]);
+    // of the pods that every build has: the CPU time of one run of each, and the mean of their peaks
+    for (const [label, unit, all, size, mean] of [["CPU time", "s", run.cpu, 1000], ["peak memory", "MiB", run.memory ?? {}, 1, true]]) {
+      const pods = Object.values(all).filter((c) => c.category === category && run.builds.every((b) => c.values[b]));
+      if (!pods.length) continue;
+      const [first, ...more] = run.builds.map((b) => pods.reduce((a, c) => a + median(c.values[b].flat()), 0) / size / (mean ? pods.length : 1));
+      rows.push([label, unit, number(first), ...more.flatMap((x) => [number(x), percent(first / x), ""]), ""]);
     }
   }
-  const failed = sides.flatMap((s) => s.run.failed.filter((f) => f.build === s.build).map((f) => `FAILED  ${f.pod}, ${f.build}`));
-  const text = [...runs.map(head), ...(runs.length > 1 ? ["Not measured in turns: small differences can come from the computer"] : []),
-    `Medians. ${others.length ? `Speed against ${base.build}: + is faster, for times too` : "Of ms and s, less is better"}`, "", table(rows), ...new Set(failed)].join("\n");
+  const failed = run.failed.map((f) => `FAILED  ${f.pod}, ${f.build}`);
+  const text = [...from.map(head), ...(apart.length ? [`Not measured in turns, so small differences can come from the computer: ${apart.join(", ")}`] : []),
+    `Medians. ${others.length ? `Speed against ${base}: + is better, so less time and less memory too` : "Of ms, s and MiB, less is better"}`, "", table(rows), ...new Set(failed)].join("\n");
   return { text, slower: [...slower] };
 }
