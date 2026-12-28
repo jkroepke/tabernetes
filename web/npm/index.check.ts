@@ -6,6 +6,8 @@ const options: ClusterOptions = {
   registry: "https://registry.example.com",
   files: { css: false },
   backend: { url: "https://backend.example.com", token: "a token of the page", registries: ["docker.io"], features: ["mirror", "turn"] },
+  stun: "stun:stun.example.com:3478",
+  turn: { urls: "turn:turn.example.com:3478", username: "a user", credential: "a password" },
   gateway: { url: "wss://gateway.example.com", token: "a token of the page" },
   builtins: { hi: (args, { write }) => { write(args.join(" ")); return 0; } },
 };

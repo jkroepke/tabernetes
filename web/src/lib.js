@@ -7,7 +7,7 @@
 // the package), served by the page from one directory: assets is its URL.
 import "./wasm_exec.js";
 import { startTerminal } from "./terminal.js";
-import { DEFAULT_STUN, joinNodes } from "./join.js";
+import { joinNodes } from "./join.js";
 import { guestPage, invitation } from "./guest.js";
 import { realNode } from "./realnode.js";
 import { proxyBuiltins } from "./proxy.js";
@@ -15,6 +15,7 @@ import { proxyHost } from "./proxyhost.js";
 import { framesURL, opener } from "./open.js";
 import { isolatedWorkers } from "./isolated.js";
 import { withBackend } from "./backend.js";
+import { DEFAULT_STUN, turnOption } from "./relay.js";
 import { askForLocal, gatewayOption } from "./gateway.js";
 import { clusterFetch, clusterWebSocket } from "./fetch.js";
 import { API_SERVER, apiFetch, apiWebSocket } from "./api.js";
@@ -100,8 +101,6 @@ export function createNode(element, options = {}) {
   created = true;
 }
 
-const turnOf = ({ turn }) => (turn ? new URL(turn, location.href).href : undefined);
-
 // startNode is createNode after the checks, for index.js.
 export function startNode(element, options, url) {
   options = withBackend(options);
@@ -109,7 +108,7 @@ export function startNode(element, options, url) {
   let isolated; // made for a real node only: it needs the service worker of proxy
   guestPage(element, invitation(location.hash), {
     stun: options.stun ?? DEFAULT_STUN,
-    turn: turnOf(options),
+    turn: turnOption(options.turn),
     vm,
     realNode: (m, o) => realNode(m, { ...o, vm: { ...vm, isolated: (isolated ??= isolatedOf(proxyOf(options, url))) } }),
   });
@@ -141,6 +140,7 @@ const vmFiles = (url) => ({
 // start is createCluster after the checks; index.js calls it with the URLs
 // of the data-* attributes.
 export function start(element, options, url, size = 0) {
+  const turn = turnOption(options.turn);
   if (options.css !== false && url("css") && !document.querySelector("link[data-tabernetes]")) {
     const link = document.createElement("link");
     link.rel = "stylesheet";
@@ -215,7 +215,7 @@ export function start(element, options, url, size = 0) {
     const nodesOf = joinNodes({
       image: options.nodeImage || TABERNETES_IMAGE,
       stun: options.stun ?? undefined,
-      turn: turnOf(options),
+      turn,
       relay: options.relay || undefined,
       status: status && nodes,
       onNodes(list) { nodeList = list; options.onNodes?.(list); },

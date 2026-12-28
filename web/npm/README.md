@@ -240,6 +240,14 @@ backend: "https://backend.example.com",
 Pods then pull from Docker Hub, ghcr.io, quay.io and registry.k8s.io, and in Chrome they start
 before their whole image is there. It is also the relay of `join`, in place of ntfy.sh. There is no default.
 
+For nodes in other networks, `join` asks the STUN server of Google for the public address (option `stun`, `""` for
+none). The option `turn` adds a TURN server for those without a direct way:
+
+```js
+stun: "stun:stun.example.com:3478",
+turn: { urls: "turn:turn.example.com:3478", username: "user", credential: "password" },
+```
+
 You can bring mirrors of your own instead, as `registry`. A string is the
 mirror of Docker Hub; for more registries, give a map:
 

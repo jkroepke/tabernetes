@@ -176,14 +176,19 @@ export interface ClusterOptions {
    * registry of `nodeImage` in `registry`. Default: false.
    */
   node?: boolean | Omit<LocalJoinOptions, "here">;
-  /** The STUN server of `join`; an empty string for none. */
+  /**
+   * The STUN server of `join`, which tells both sides their public address. An empty string for none.
+   * Default: `stun:stun.l.google.com:19302`, the one of Google.
+   */
   stun?: string;
   /**
-   * A URL that answers with TURN servers and a login for them, `{ iceServers: RTCIceServer[] }`. `join` asks it
-   * before each connection. Through a TURN server, two computers without a direct way find each
-   * other. `false` for none. Default: the one of `backend`.
+   * The TURN server of `join`: two computers without a direct way reach each other through it. Either
+   * the server with its login, `{ urls: "turn:turn.example.com:3478", username, credential }`, or a list of
+   * them; everyone who can open the page can read that login. Or a URL that answers with servers and a
+   * login, `{ iceServers: RTCIceServer[] }`: `join` asks it before each connection. `false` for none.
+   * Default: the one of `backend`, else none.
    */
-  turn?: string | URL | false;
+  turn?: RTCIceServer | RTCIceServer[] | string | URL | false;
   /** The ntfy server that `join --keep` and `join --remote` signal through. Default: the one of `backend`, else https://ntfy.sh */
   relay?: string;
   /** The page that another browser opens (`join --remote`). Default: this one, without its query. */

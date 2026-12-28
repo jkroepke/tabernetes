@@ -319,4 +319,5 @@ the control plane, so a busy kubectl slows the cluster down.
   them.
 - **Both sides behind NAT.** WebRTC needs a port forward or TURN. A browser
   behind a symmetric NAT (mobile networks, some company networks) cannot reach
-  a node without TURN. The [backend](Backend#turn-server) can be the TURN server.
+  a node without TURN. The [backend](Backend#turn-server) can be the TURN server,
+  or any other one with the option `turn` of the [page](Embedding#npm-package).

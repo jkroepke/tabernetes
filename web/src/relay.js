@@ -7,6 +7,11 @@
 import { mirrorEndpoint } from "../../vm/api/images.mjs";
 
 export const DEFAULT_RELAY = "https://ntfy.sh";
+export const DEFAULT_STUN = "stun:stun.l.google.com:19302";
+
+// stunFlag gives a docker node the STUN server of the page; the node has the same default. TURN is of the
+// browser only: its address there is enough for both sides.
+export const stunFlag = (stun) => (stun === DEFAULT_STUN ? "" : ` --stun=${/^[\w:.-]*$/.test(stun) ? stun : `'${stun.replaceAll("'", "'\\''")}'`}`);
 
 export const b64url = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
@@ -23,12 +28,31 @@ export function gatheringComplete(pc, timeout) {
   });
 }
 
+// turnOption checks the option turn of the page: a list of servers, or the URL that connection asks for them. A
+// mistake throws here and not at the first join.
+export function turnOption(turn) {
+  if (!turn) return undefined;
+  if (typeof turn === "string" || turn instanceof URL) {
+    if (/^turns?:/i.test(turn)) throw new TypeError(`turn: a server needs a login: { urls: "${turn}", username, credential }`);
+    return new URL(turn, location.href).href;
+  }
+  const list = [turn].flat();
+  for (const { urls, username, credential } of list) {
+    const all = [urls ?? []].flat();
+    if (!all.length || !all.every((u) => /^(stun|turn)s?:/i.test(u))) throw new TypeError('turn: urls has to be like "turn:turn.example.com:3478"');
+    if (all.some((u) => /^turn/i.test(u)) && !(username && credential)) throw new TypeError(`turn: ${all[0]} needs username and credential`);
+  }
+  return list;
+}
+
 // connection makes an RTCPeerConnection, and described gives it its offer or answer with all addresses. stun is the URL
-// of a STUN server. turn is a URL that answers with more servers and a login for them (backend/turn):
-// {iceServers}. A login is short, so each connection asks for one. Without an answer it goes on without them.
+// of a STUN server. turn (of turnOption) has more servers, or it is a URL that answers with them and a login
+// (backend/turn): {iceServers}. Such a login is short, so each connection asks for one. Without an answer it goes on
+// without them.
 export function connection({ stun, turn } = {}) {
-  const pc = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] });
-  if (turn) asked.set(pc, addServers(pc, turn));
+  const own = Array.isArray(turn) ? turn : [];
+  const pc = new RTCPeerConnection({ iceServers: [...(stun ? [{ urls: stun }] : []), ...own] });
+  if (typeof turn === "string") asked.set(pc, addServers(pc, turn));
   return pc;
 }
 

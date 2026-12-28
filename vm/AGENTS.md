@@ -1100,6 +1100,12 @@ Threads of one process cannot work that way. Not built.
   were 60 % of a profile), and since the kernel did not return to the host, the worker
   of the pod took no message anymore. With it, `tail /dev/zero` in a pod of 160 MiB is
   killed after ~2 s (OOMKilled, exit code 137).
+  It was not enough (2026-12-28): an instruction needs a few pages at the same time, and reclaim
+  can drop one of them for the other one forever, so Python and a C program of 15 lines hung a pod at its
+  limit. `do_stuck` (`arch/wasm/kernel/traps.c`) calls the OOM killer after 1000 faults in a row
+  without a single instruction in between. Do not set `/sys/kernel/mm/lru_gen/min_ttl_ms` for this: files come at the
+  speed of memory here, so the whole cache of a small pod is younger than that. 1000 ms killed every pod
+  of 64 to 256 MiB that read or wrote a large file, 10 ms still Python with 32 MiB of data and a file in 72 MiB.
 - The first pod of a tab in the real page (`e2e/firstpod.cjs`, headless Chromium
   in a noisy sandbox, `kubectl run web --image=nginx` 3 s after the prompt to the first
   HTTP answer, medians of 6 alternating rounds, v86 with its shipped state and kernel JIT
