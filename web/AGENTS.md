@@ -1,8 +1,8 @@
 # AGENTS.md of web
 
 Notes for agents and humans who change the page: its workers, the terminal in it, the images
-that it pulls, `proxy` and the npm API. They hold the design in detail, what was measured
-and how, and what was tried and dropped. The rules of the repository and the decisions that
+that it pulls, `proxy` and the npm API. They hold the design in detail, and what was tried and dropped. How
+to measure, and the results, are in [BENCH.md](BENCH.md); here is only the number that decided something. The rules of the repository and the decisions that
 concern all of it are in the [AGENTS.md](../AGENTS.md) at its root, and the Go side is in
 [k8s/AGENTS.md](../k8s/AGENTS.md). Read the part that you are about to change or measure before
 you start, and add what you learn to it in the same pull request. Paths start at the root of
@@ -26,11 +26,8 @@ the repository, or are names of files in `web/src`.
   thrown away. Since 2026-12-25 it also starts a pod of its own in a child
   (`warm_pod`: the mount of tabfs, the namespaces, the first packet) and makes
   the system calls of servers: V8 compiles a Wasm function at its first call
-  on the thread of the pod, and the first pod compiled 533 functions of the
-  kernel itself (24 of ~300 ms of an nginx start in the bench page, now 68
-  and 3.7 ms; `go` to the end 231 -> 215 ms, headless Chromium, 16 browsers
-  each in turns; the real page varies by more than that, and its later pods
-  are the same: "Traces of a first pod" in `wasmkernel/AGENTS.md`). A pod
+  on the thread of the pod, and that took 24 of ~300 ms of an nginx start, now 3.7 ms
+  ("Traces of a first pod" in `wasmkernel/AGENTS.md`). A pod
   that starts meanwhile ends the warm-up. The tab makes
   the worker itself, not through the shared worker: that one is busy after
   the prompt, and its answer came 1-3 s late. Later spare workers do not
@@ -50,8 +47,7 @@ the repository, or are names of files in `web/src`.
   (~360 MiB -> ~40 MB, ~5 s, CompressionStream) and puts it into IndexedDB
   (`cluster` store, key `hibernated`). The next worker takes it (read and
   delete), unpacks it while the tab sends the binary, and resumes instead of
-  `runGo`: prompt ~3.4 s instead of ~9 s (Chromium, 2026-11-12). Measured
-  stable over 8 chained resumes and after a faked 30 h and 60 h gap.
+  `runGo`: prompt ~3.4 s instead of ~9 s (Chromium, 2026-11-12).
   Rules: the image matches only its build (`build` in the snapshot section);
   a joining tab voids it; the etcd saves pause while hibernated; a failed
   resume does not drop the etcd snapshot. Stand-ins of tab objects must stay
@@ -88,24 +84,15 @@ the repository, or are names of files in `web/src`.
   (`WaitForIsDebuggerRegistered`, seen in some first pods with gdb). `DecompressionStream`, `crypto.subtle.digest` (it blocks the
   calling thread in Chromium, ~55 ms for 32 MB) and the OPFS writes all run
   on the thread that reads the stream, so the two large layers of nginx
-  shared one thread before (~1.2 s for 64 MB: gunzip ~550 ms, writes
-  ~120 ms, two fsyncs ~170 ms, hashing ~110 ms). The workers start once a layer is
+  shared one thread before (~1.2 s for 64 MB). The workers start once a layer is
   missing, while the config comes (not for a complete image: `kubectl run`
   of a `:latest` image asks the registry on every start); a manifest that an index chose for linux/arm64 downloads
   its layers while the config comes. The layers are not flushed (`flush()` is an fsync, ~80 ms per
   83 MB); `index()` checks the size of the tar instead. Without OPFS the layers unpack in the worker of the pod as before. They
   are written in blocks of 1 MiB (`batched` in `layers.mjs`): the chunks of
   gunzip are 16 KiB in Firefox, where a write to OPFS costs ~0.5 ms whatever
-  its size (the largest layer of nginx: 2343 -> 98 ms). Measured 2026-11-14 in headless Chromium (nginx, fresh profile,
-  `kubectl run` 3 s after the prompt, 8 alternating rounds, medians), start
-  -> `started` of the first pod, layers from local disk (CPU bound):
-  workers 1335 -> 1054 ms, no flush -> 921 ms (first pod 2051 -> 1896 ->
-  1698 ms); early workers, layers before the config and the later restore
-  895 -> 861 ms (noise level). With 40 ms per request and a shared 50 MB/s
-  link: 2001 -> 1835 (workers, no flush) -> 1781 ms (all), first pod
-  2770 -> 2466 ms. Later pods unchanged. Per large layer a worker is still ~550 ms busy: gunzip
-  ~310 ms, OPFS writes ~85 ms, reads and copies ~65 ms; the tar index is
-  ~5 ms. Tried without gain: reading the blob as fast as it comes and
+  its size (the largest layer of nginx: 2343 -> 98 ms). The layer workers and
+  no flush took the start of the first nginx container from 1335 to 921 ms (2026-11-14). Tried without gain: reading the blob as fast as it comes and
   hashing it in the worker of the pod while the layer worker unpacks (start
   -> `started` +40-80 ms, more threads at once on 4 cores); a faster tar
   parser (not needed). A separate writer thread per layer could save
@@ -199,8 +186,7 @@ the repository, or are names of files in `web/src`.
   to 4 GB, more than iOS gives a page (about 1.5 GB), so it is an option
   since 2026-12-28 (`--kubelet real`, next entry), not the default. Phones and
   tablets (`handheld`) get no spare VM, 1 GiB and four pods, for their memory, and a pod reserves 512 MiB instead of 1 GiB: Safari on an iPhone 11 (4 GB of RAM) refuses the fifth Wasm memory of 1 GiB, also when nothing is written to them (Joe, 2026-12-27); a computer is like a tab. A spare buffer that a pod hands back to another one
-  (`link` in `vmworker.js`) does not cross the wire. 20 MB from a pod of the guest to a pod
-  of the tab: 21 to 25 MB/s (two headless Chromium on one machine). Both sides must have the same version
+  (`link` in `vmworker.js`) does not cross the wire. Both sides must have the same version
   of Tabernetes. The relay counts messages (ntfy.sh: per address and day), so a guest
   whose cluster is gone stops after five tries. Test: `e2e/guest.cjs`.
 - **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.js`, Joe,
@@ -210,16 +196,13 @@ the repository, or are names of files in `web/src`.
   to the kubelet. The uplink (`nodeNet`) and the packets between nodes (the BroadcastChannel of
   `nodeNetwork`, which ends at the browser) go over the wire. The worker of a VM takes many messages,
   so `ownUplink` lets only those about flows through. The VM has a BroadcastChannel name of its own: a guest in the
-  browser of the cluster would get each packet twice. Packets are dropped once the wire is 256 frames behind. Two
-  headless Chromium on one machine with 4 cores: Ready 11 s after the start of `join`, 8 MiB between a
-  pod there and one of the tab or of `join --here` in 0.6 to 0.9 s. A lost connection ends the VM, there is
+  browser of the cluster would get each packet twice. Packets are dropped once the wire is 256 frames behind. A lost connection ends the VM, there is
   no pairing. Test: `e2e/remotenode.cjs`.
 - **`cluster.usage`** (`web/src/usage.js`, `session_usage` of init, 2026-12-27): for a meter on
   the page of the blog, which calls `tabernetesTerminal.usage()`. A browser tells a page neither
   its CPU time nor its memory, so the control plane counts the time inside of Go (`go._resume`)
   and says how large its memory is, and each machine answers from `/proc`. It needs no shell, so
-  it works while a command runs. With one pod and one node a call takes 3 to 15 ms (headless
-  Chromium). The CPU time of a machine is the time in which its worker did not sleep (`busy` of
+  it works while a command runs. The CPU time of a machine is the time in which its worker did not sleep (`busy` of
   `kernel.mjs`), not the one of `/proc/stat`: that samples at the tick of 100 Hz, and a program that worked
   3 ms and slept 1 ms, again and again, had 10 % there while its worker had 64 % of a core (Joe saw 73 %
   beside 100 % in the task manager of Chrome, with Geekbench). The threads of V8 and the compile helper are not in it, 7 to 20 %
