@@ -2,7 +2,7 @@
 
 Notes for agents and humans who change the kernel of the pods, its hosts, init or the runtime
 API: the design in detail, what was measured and how, what was tried and dropped, and the pitfalls.
-The [readme](README.md) says what this is and how to build and run it; the rules of the
+[The VM](../docs/The%20VM.md) says what this is and how to build and run it; the rules of the
 repository are in the [AGENTS.md](../AGENTS.md) at its root. Read the part that you are about to
 change or measure before you start, and add what you learn to it in the same pull request.
 
@@ -830,7 +830,7 @@ a tab, 0.65 ms between two tabs.
 
 ## The runtime API
 
-What it is and an example are in the [readme](README.md#the-runtime-api). The rules behind it:
+What it is and an example are in the [wiki](../docs/The%20VM.md#the-runtime-api). The rules behind it:
 
 - **Two ways in.** `machine.mjs` is the machine as function calls in the worker of the kernel:
   tabernetes uses it, so the API adds no message to a pod. `index.mjs` is the same for a page,
@@ -1351,7 +1351,7 @@ Ready 42.1 / 38.2 -> 35.9 / 33.7 s.
 
 ### Popular images (2026-12-25)
 
-The table of the images that were tried is in the [readme](README.md#what-runs).
+The table of the images that were tried is in the [wiki](../docs/The%20VM.md#what-runs).
 
 The programs of the last three rows need 5 to more than 40 billion instructions, nearly all of
 them in user mode: the JVM servers and the Go compiler run at ~130-170 million instructions

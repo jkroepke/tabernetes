@@ -151,6 +151,10 @@ Whoever may use it acts from the network of the server, so everything is closed 
 - The page asks `/turn` before each connection. It always answers, with an empty list when it is off: the page need not know,
   and there is no error in its console.
 - One side with TURN is enough if the other one can send UDP. So the agent of the Docker node does not know of it.
+- **Open: the sixth join from one tab in Firefox** (162, 2026-12-28) fails when only TURN is allowed
+  (`iceTransportPolicy: "relay"`): the tab gets no address from the server. The first five worked in each of 3 runs, also with a
+  new server for every join and with the server from before the limits for strangers, so it is not a quota of ours. Not
+  tried with a direct way.
 
 ## Tests
 
