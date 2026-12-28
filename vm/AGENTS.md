@@ -858,6 +858,9 @@ What does not, or what it needs:
 - overlayfs makes device nodes in its upper directories, and tabfs has none. So `/var/lib/containerd` is
   a tmpfs, and what the containers write is in the memory of the VM (4 GiB, until 2026-12-26 3000 MiB). So
   were the images, until 2026-12-27 (below). `initrd` was placed wrong above 2 GiB of memory.
+- BPF arrays with `BPF_F_MMAPABLE` are refused with EINVAL, as by kernels before 5.5: their pages come from the flat
+  `vmalloc` and have no refcount. Until 2026-12-28 a program without privileges that mapped one stopped the kernel.
+  Ring buffers and arenas cannot be created either. libbpf and `cilium/ebpf` do without the flag for global data.
 - The MTU behind flannel is 1450: `host/tcpip.ts` must honour the MSS of the other side. Before,
   CoreDNS never got its first large answer of the kube-apiserver.
 - The kubelet and containerd are large Go programs, emulated, and share the CPU with the pods. Since

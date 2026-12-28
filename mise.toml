@@ -11,6 +11,7 @@
 #   mise run test        run the etcd shim tests
 #   mise run test-vm     run the tests of the kernel, the CPU and init of the pods
 #   mise run test-backend  run the tests of the backend: mirror, index, relay, gateway and TURN
+#   mise run bench       compare the speed of pods with the last release (docs/Benchmarks.md)
 #   mise run lint        run ESLint and Oxlint, and tsc for the types
 #   mise run node-image  build the node image (tabernetes) for the local platform
 #
@@ -287,6 +288,13 @@ for n in 4 1; do
 done
 A64_WASM="$PWD/dist/node/vmlinux.wasm" node --test cpu/test/*.test.mjs
 '''
+
+[tasks.bench]
+description = "Compare the speed of pods of two builds, in Chrome or --in node,firefox,safari,webkitgtk"
+run = [
+  'if [ ! -d bench/node_modules ]; then npm --prefix bench ci --no-audit --no-fund; fi',
+  'NODE_PATH="$PWD/bench/node_modules" node bench/bench.mjs',
+]
 
 [tasks.node-image]
 description = "Build the node image for the local platform"

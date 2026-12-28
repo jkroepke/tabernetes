@@ -146,7 +146,8 @@ struct a64_info {
  *            functions of the type of "f", which goes there too, at
  *            slot - 4096. a64_init() calls jit() with two modules that need
  *            relaxed SIMD and tail calls and may fail to compile: return 0
- *            then. host/jit.ts is all of this.
+ *            then. Bit 1 of the answer, beside bit 0: the modules must make
+ *            no tail calls. host/jit.ts is all of this.
  *            code 0: the module that came with the last answer of ready().
  *
  * Another thread can compile the pages that get hot (not for several CPUs;
