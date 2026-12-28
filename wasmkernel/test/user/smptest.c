@@ -192,6 +192,91 @@ static void check_code(void)
   with_threads(call, THREADS - 1, write_function);
 }
 
+/* A page with two functions, compiled by the CPU of the first thread. The CPU of the second one runs only
+   one of them, and takes the module from the first CPU, while the other function is written again. */
+static atomic_uint warm, take, written, warmed, took;
+static unsigned result;
+static void on_cpu(int cpu)
+{
+  cpu_set_t s;
+
+  CPU_ZERO(&s);
+  CPU_SET(cpu, &s);
+  sched_setaffinity(0, sizeof(s), &s);  /* fails with one CPU */
+}
+static int is_round(atomic_uint *a, unsigned round)
+{
+  while (*a != round) {
+    if (stop)
+      return 0;
+    sched_yield();
+  }
+  asm volatile("isb" ::: "memory");
+  return 1;
+}
+static void *take_module(void *arg)
+{
+  void (*loop)(unsigned long, unsigned long) = (void *)page;
+  unsigned (*f)(void) = (void *)(page + 64);
+  long me = (long)arg;
+
+  on_cpu(me + 1);
+  for (unsigned r = 1; is_round(me ? &take : &warm, r); r++) {
+    if (!me) {
+      for (int i = 0; i < 4000; i++) {
+        f();
+        loop(50, 0);
+      }
+      warmed = r;
+      continue;
+    }
+    loop(6000, 0);
+    while (written != r);
+    asm volatile("isb" ::: "memory");
+    result = f();
+    took = r;
+  }
+  return arg;
+}
+static void write_other_function(void)
+{
+  unsigned *code = (unsigned *)all + 128, seed = 1;
+
+  on_cpu(0);
+  for (unsigned r = 1; r < 32768 && now() < end + 4 * ms; r++) {
+    code[0] = 0x52800000 | (2 * r - 1) << 5;  /* mov w0, # */
+    __builtin___clear_cache((char *)(page + 64), (char *)(page + 64) + 4);
+    warm = r;
+    while (warmed != r)
+      sched_yield();
+    seed = seed * 1103515245 + 12345;
+    take = r;
+    for (volatile int i = (seed >> 8) % 4000; i > 0; i--);
+    code[0] = 0x52800000 | 2 * r << 5;
+    __builtin___clear_cache((char *)(page + 64), (char *)(page + 64) + 4);
+    written = r;
+    while (took != r)
+      sched_yield();
+    if (result != 2 * r)
+      wrong("a function that was written while a CPU took its module", result, 2 * r);
+    version = r;
+  }
+}
+static void check_modules(void)
+{
+  static const unsigned loop[] = { 0xf1000400, 0x91000421, 0x54ffffc1, 0xd65f03c0 };  /* 1: subs x0, x0, #1; add x1, x1, #1; b.ne 1b; ret */
+  static const unsigned f[] = { 0x52800000, 0x3400005f, 0xd503201f, 0xd65f03c0 };     /* mov w0, #0; cbz wzr, 1f; nop; 1: ret */
+  cpu_set_t before;
+
+  sched_getaffinity(0, sizeof(before), &before);
+  shared_pages(PROT_READ | PROT_EXEC);
+  memcpy(all, loop, sizeof(loop));
+  memcpy(all + 64, f, sizeof(f));
+  __builtin___clear_cache((char *)page, (char *)page + PAGE);
+  with_threads(take_module, 2, write_other_function);
+  sched_setaffinity(0, sizeof(before), &before);
+}
+
 /* Counters that all threads change: with the atomics of Armv8.1, in pairs, with LDXR and STXR, under a lock */
 static struct {
   unsigned long add __attribute__((aligned(64)));
@@ -626,7 +711,7 @@ static void check_spaces(void)
 }
 
 static const struct { const char *name; void (*f)(void); } checks[] = {
-  { "remap", check_remap }, { "protect", check_protect }, { "code", check_code },
+  { "remap", check_remap }, { "protect", check_protect }, { "code", check_code }, { "modules", check_modules },
   { "atomics", check_atomics }, { "pairs", check_pairs }, { "order", check_order }, { "clock", check_clock },
   { "signals", check_signals }, { "spaces", check_spaces },
 };

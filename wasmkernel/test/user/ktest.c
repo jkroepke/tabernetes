@@ -175,6 +175,37 @@ static void test_mm(void)
     CHECK("code in a new page", fn() == 45, "");
     munmap(code, PG);
   }
+  /* A JIT with one mapping to write and one to run: IC IVAU while the second one has no page table entry */
+  {
+    int fd = memfd_create("code", 0), a, b, c;
+
+    ftruncate(fd, PG);
+    uint32_t *code = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    char *x = mmap(NULL, PG, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+    code[0] = 0x52800540;	/* mov w0, #42 */
+    code[1] = 0xd65f03c0;	/* ret */
+    __builtin___clear_cache(x, x + 8);
+    a = ((int (*)(void))x)();
+    madvise(x, PG, MADV_DONTNEED);
+    code[0] = 0x52800560;	/* mov w0, #43 */
+    __builtin___clear_cache(x, x + 8);
+    b = ((int (*)(void))x)();
+    munmap(x, PG);
+    x = mmap(NULL, PG, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+    code[0] = 0x52800580;	/* mov w0, #44 */
+    __builtin___clear_cache(x, x + 8);
+    c = ((int (*)(void))x)();
+    CHECK("code through another mapping", a == 42 && b == 43 && c == 44, "%d %d %d", a, b, c);
+    pid = fork();
+    if (!pid) {
+      code[0] = 0x528005a0;	/* mov w0, #45 */
+      __builtin___clear_cache(x, x + 8);
+      _exit(((int (*)(void))x)());
+    }
+    waitpid(pid, &st, 0);
+    CHECK("code through another mapping, after fork", WEXITSTATUS(st) == 45, "%x", st);
+    munmap(code, PG); munmap(x, PG); close(fd);
+  }
 
   /* mremap and a big sparse mapping */
   {

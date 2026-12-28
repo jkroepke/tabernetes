@@ -53,6 +53,8 @@ test("precise faults, undefined instructions, alignment", async () => {
     { sig: 11, addr: Number(ro), access: 1 },
     { sig: 4 }, { sig: 4 },
     { sig: 11, addr: Number(hi), access: 1 },
+    { sig: 11, addr: Number(hi), access: 0 },
+    { sig: 7, addr: Number(lo) + 1 },
   ];
   assert.equal(seen.length, want.length);
   want.forEach((w, i) => { for (const key in w) assert.equal(seen[i][key], w[key], `fault ${i}: ${key}`); });
@@ -80,6 +82,20 @@ test("a tag in the top byte of a pointer: branches and exclusives", async () => 
     assert.equal(r.r, "exit", r.killed);
     assert.equal(r.out, `tag=${h(3000 * 21)}\nfailed=${h(0)}\ncell=${h(6000)}\n`, JSON.stringify(opts));
   }
+});
+
+test("jumps to addresses that are none, and exclusives that are not aligned, in compiled code", async () => {
+  const out = [];
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k } = await boot(opts);
+    let signals = 0;
+    k.onSignal = (t) => { signals++; k.setPc(t, k.reg(t, 30)); return true; };
+    const r = runProgram(k, elf, ["prog", "wild"]);
+    assert.equal(r.r, "exit", r.killed);
+    out.push(r.out);
+    assert.equal(r.out.split("\n")[0], `wild=${h(signals)}`, JSON.stringify(opts));
+  }
+  assert.equal(out[1], out[0]); assert.equal(out[2], out[0]);
 });
 
 test("exclusives and atomics", async () => {

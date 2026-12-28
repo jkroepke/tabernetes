@@ -101,6 +101,8 @@ static void fault(void)
   FAULT("", "mrs x0, ttbr0_el1");                                    // 12 not for EL0
   FAULT("", "msr daifset, #2");                                      // 13
   FAULT("sub x1, x10, #8", "dc zva, x1\n ldr x0, [x1, #-8]\n dc zva, x10"); // 14 the second ZVA faults
+  FAULT("", "ic ivau, x10");                                         // 15 the code of a page that is not there
+  FAULT("add x1, x9, #1\n ldxrb w0, [x1]", "stxrh w2, w0, [x1]");    // 16 the mark is of a smaller access
   u64 ran;
   __asm__ volatile("mov %0, x20" : "=r"(ran));
   hex("ran", ran);
@@ -600,6 +602,58 @@ static void flags(int live)
   hex("flags", live ? fl_live(4096 + 3000, m) : fl_dead(4096 + 3000, m));
 }
 
+// Jumps to addresses that are none, out of compiled code: each one is reported to the test as a signal,
+// which resumes at x30. The cells of the JIT (`mmu::XGEN`, `leaf_mark`) have more in them than an address:
+// the number of the address space in the bits 48 and up, and the number of a function that is in the
+// place of its call. An empty cell, an old one or the one of such a call must not fit. 100 functions
+// with a call and 140 with a jump: they share the 128 cells of the page.
+u64 wl_call(u64, u64), wl_jump(u64, u64), wl_first(u64, u64), wl_stx(u64, u64);
+__asm__(".pushsection .text.wild,\"ax\"\n.balign 4096\n"
+  ".globl wl_first\nwl_first:\n br x1\n br x1\n.globl wl_stx\nwl_stx:\n ldxrb w2, [x0]\n stxrh w1, w2, [x0]\n ret\n"
+  ".globl wl_call\nwl_call:\n.rept 100\n mov x13, x30\n blr x1\n ret x13\n.endr\n"
+  ".globl wl_jump\nwl_jump:\n.rept 140\n br x1\n.endr\n"
+  ".balign 4096\n.popsection\n");
+static u64 wl_go(u64 (*f)(u64, u64), u64 x0, u64 to)
+{
+  register u64 a __asm__("x0") = x0, b __asm__("x1") = to;
+  __asm__ volatile("blr %2" : "+r"(a), "+r"(b) : "r"(f) : "x2", "x13", "x30", "cc", "memory");
+  return a;
+}
+#define CALL(i) (u64 (*)(u64, u64))((u32 *)wl_call + 3 * ((i) % 100))
+#define JUMP(i) (u64 (*)(u64, u64))((u32 *)wl_jump + (i) % 140)
+static void wild(void)
+{
+  u32 *m = map(2 * 4096, 7), *c = m + 1024, hash = 0x811c9dc5;
+  u64 b = (u64)m, jumps = 0, sum = 0;
+  m[0] = 0x91000400; m[1] = 0xd65f03c0;                   // add x0, x0, #1; ret
+  for (int i = 0; i < 1024; i += 2) { c[i] = 0x91000800; c[i + 1] = 0xd65f03c0; }  // add x0, x0, #2; ret
+  __asm__ volatile("ic ivau, %0\n ic ivau, %1\n dsb ish\n isb" : : "r"(m), "r"(c));
+  for (int i = 0; i < 2; i++) { hash = (hash ^ m[i]) * 0x01000193; hash ^= hash >> 15; }  // `leaf_hash`
+  u64 mark = (u64)(hash << 5 | 2) << 16 | 1;
+  // cells that nobody wrote, and 0 is no address either
+  for (u64 k = 0; k < 10; k++) for (u64 n = 1; n < 300; n++, jumps++) wl_go((void *)((u32 *)wl_first + (n & 1)), 0, n << 48);
+  for (u64 r = 0; r < 60; r++) {
+    for (u64 i = 0; i < 140; i++) sum += wl_go(JUMP(i), i, (u64)c);
+    for (u64 i = 0; i < 100; i++) sum += wl_go(CALL(i), i, b);
+  }
+  for (u64 r = 0; r < 140; r++) {
+    // the cell of a call
+    for (u64 i = 0; i < 100; i++) sum += wl_go(CALL(i), i, b);
+    wl_go(JUMP(r), 0, b ^ mark); jumps++;
+    // the cell of a jump
+    for (u64 i = 0; i < 140; i++) sum += wl_go(JUMP(i), i, (u64)c);
+    wl_go(CALL(r), 0, (u64)c ^ mark); jumps++;
+  }
+  for (u64 n = 1; n < 256; n++) {
+    wl_go(JUMP(n), 0, (u64)c ^ n << 48); jumps++;
+    for (u64 i = 0; i < 100; i++) sum += wl_go(CALL(i), i, b);
+    wl_go(CALL(n), 0, b ^ n << 48); jumps++;
+  }
+  for (u64 i = 0; i < 3000; i++, jumps++) wl_go(wl_stx, (u64)&hash + 1, 0);  // not aligned
+  hex("wild", jumps);
+  hex("sum", sum);
+}
+
 int main(int argc, char **argv)
 {
   const char *m = argc > 1 ? argv[1] : "hello";
@@ -616,6 +670,7 @@ int main(int argc, char **argv)
   else if (eq(m, "stale")) stale(n);
   else if (eq(m, "gens")) gens();
   else if (eq(m, "bails")) bails();
+  else if (eq(m, "wild")) wild();
   else if (eq(m, "flags")) flags(n != 0);
   else if (eq(m, "mix")) mix(n);
   else if (eq(m, "undef")) undef();

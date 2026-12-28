@@ -487,6 +487,7 @@ impl Jit {
             self.vget(rn);
             if opcode == 0x16 {
                 self.simd(94);
+                self.flushed(false);
                 self.set(VT0);
                 if q {
                     self.vget(rd);

@@ -38,6 +38,8 @@ pub const PAGE_AT: u32 = BASE + 0x438;
 pub const XTLB_AT: u32 = BASE + 0x440;
 /// where the host has the memory for the decoded instructions
 pub const OPS_AT: u32 = BASE + 0x444;
+/// the number for the cells of calls (`mmu::LEAF_XGEN`)
+pub const LEAF_XGEN_AT: u32 = BASE + 0x448;
 /// a vector register that is always 0
 pub const VZERO_AT: u32 = BASE + 0x450;
 /// what modules flush to zero, four vectors (`jit::flush_to_zero`)
