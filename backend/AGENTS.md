@@ -1,0 +1,138 @@
+# AGENTS.md of the backend
+
+Notes for agents and humans who change the backend, or how the page uses it. The rules of the repository and
+the decisions that concern all of it are in the [AGENTS.md](../AGENTS.md) at its root. Read this before you
+change or measure something here, and add what you learn to it in the same pull request. Paths start at the
+root of the repository. How to measure, and all results, are in [BENCH.md](BENCH.md); here is only the number
+that decided something.
+
+## One server
+
+- **One program and one address** (Joe, 2026-12-28) for the mirror, the index, the relay and the gateway. Before, a page
+  needed a `registry:3` with a hostname and an index service for each registry, a proxy with the rules, and
+  the gateway. The page has one option, `backend` (`web/src/backend.js`), which only fills in `registry`,
+  `gateway` and `relay`: nothing behind them knows of a backend.
+- **Paths**: `/mirror/<registry>/v2/...` and `/index/<registry>/v2/...`. The page appends `/v2/...` to the URL of any
+  mirror, so a page of an older release works with them as `url` and `parts`.
+- **The origin of the page decides, there is no login.** The one of the old mirrors was in the source of the page, and cost
+  a request (`OPTIONS`) for each layer. `Origin` and `Sec-Fetch-Site` keep out other pages and `docker pull`.
+- **A flag is a variable of the environment too**, in capitals. The secrets are variables only.
+- **`backend/gateway` is a package for others**: the agent of the node image imports it. It must not import the
+  rest of `backend/` or the WebSocket library; `Conn` is what it needs of a connection.
+
+## Mirror
+
+- **It keeps nothing** (Joe, 2026-12-28): a layer goes from the registry to the page. So each pull counts for the
+  limits of Docker Hub. `REGISTRY_MIRROR=docker.io=http://registry:5000` puts a cache behind it.
+- **Only registries of the list**, or it would be an open proxy. The token server that a registry names in its 401 has to
+  have TLS, and a redirect to another host gets no login: Go would send it to subdomains
+  (`cdn.quay.io`).
+- **A login makes private images public.** The mirror cannot tell which ones are: the docs say to use a token that
+  reads public repositories only.
+
+## Index
+
+- **A pod starts with parts of its image** (`backend/index/`, `wasmkernel/api/parts.mjs`,
+  2026-12-26): off unless the page has `backend`, or its mirror in `registry` has `parts`, the URL of an
+  index. A first visitor waited for the download (nginx: 62 MB, 10 s at
+  50 Mbit/s), and a start reads a small part of it. Images stay unmodified, and
+  the index is made from the layer at its first pull, so nobody maintains
+  profiles.
+  - The index has the tar without the data of its files, and a place every 256
+    KiB from which the gzip file unpacks: `DecompressionStream` gets the 32 KiB
+    before the place as a small deflate stream (the prelude), the bytes of a
+    range request and an empty last block. 2-7 % of the layer.
+  - One loader worker per pod fetches what a read of tabfs waits for (the kernel
+    could already wait for a read), plus one part ahead, and the rest once
+    nobody asked for 100 ms. It ends with its pod, and the next pod with the
+    layer goes on. The pages share the file by `readwrite-unsafe` handles, which only
+    Chromium has: Firefox pulls whole layers, as without the index.
+  - The digest of the whole tar is checked at the end (`rootfs.diff_ids`), so a
+    pod runs on unchecked data until then. If it is wrong, the layer is not
+    kept, and the next pull takes the whole one.
+  - The server deletes what nobody asked for in a week (`-index-keep`). A page may have
+    kept the head of an index that is gone: the 404 for the preludes makes the
+    server make it again, and after the third one the page takes the layer from
+    its start.
+  - The index service learns the parts that a start reads first
+    (`backend/index/first.go`, 2026-12-26). A start reads ~25 places of nginx one after
+    the other, and each waited for a round trip. The reader tells the order once
+    its program read no new part of any layer for 3 s or ended (a layer alone is
+    quiet while the program waits for another one, so on a slow link the list of
+    it was one part long), if that differs from the list of the service, and the
+    loader of the next visitor gets these parts at once. The service keeps the
+    last 5 reports per image, because images share their base layer and read
+    other parts of it, and nobody maintains them.
+  - Range requests need `cache: "no-store"`: the HTTP cache of Chromium does
+    one request after the other for the same URL, whatever range each has.
+  - Without a list and with answers that take over 60 ms to begin, the background
+    goes on while a reader waits, behind the parts that were asked for last.
+  - All pods share the link, also those of other tabs (2026-12-27). A loader whose
+    program waits says so on a BroadcastChannel, and the others stop their background
+    (`#yield` in `parts.mjs`). A request of the background that is larger than what
+    comes in one round trip ends then, and the rest of it comes later. Before, a pod
+    waited for the rest of the image of the one before: HTTPD right behind nginx
+    takes 1650 instead of 2994 ms (M4, 50 Mbit/s and 30 ms). The price: both
+    images are whole a little later.
+  - A `registry:3` answers a range request with the whole layer (200) while the
+    layer is not in its cache, and keeps it only if somebody reads it to the
+    end: then the loader does that.
+  - What it brings: nginx starts in 3.7 instead of 10.5 s on a link of 50 Mbit/s,
+    and not sooner on an unlimited one. The whole image comes a little later and
+    costs more CPU time. Before the learned parts and `no-store`, parts were slower
+    than the whole image for a visitor far away (200 Mbit/s and 100 ms).
+  - No gain beyond the noise: places every 64 or 128 KiB, none or two parts
+    ahead, a read-ahead that grows (on a near link).
+  - Test: `e2e/parts.cjs`, with the backend.
+- **All registries share the files**, named by the digest of the layer. So the server checks the digest while it
+  makes an index: no registry can bring one for a layer of another.
+
+## Relay
+
+- **The part of ntfy that `join` uses**, in memory: two messages of ~700 bytes for each connection, sealed by the page. ntfy.sh
+  allows 250 messages a day for an address and blocks some networks. Only topics of
+  tabernetes, or it would be a free message service.
+- The nodes in Docker send no `Origin`, so the relay takes requests without one.
+- A backend on `localhost` is not the relay of its page: a phone does not reach it.
+
+## Gateway
+
+- **What it is for** (Joe, 2026-12-28): an optional server that opens TCP, UDP and ping for the pods. It is
+  off unless the server and the page (`backend` or `gateway`) have a token, the blog does not have it, and we run none. Without the option,
+  nothing of the network of the pods changes.
+- **Streams, no IP packets.** TCP of the pod ends in its worker (`TCPConnection` of `tcpip.mjs`), and the
+  server opens a socket of its own. So it needs no root, no TUN device and no NAT, runs in an empty container
+  on every OS, and the pod gets its acknowledgements without a round trip to the server. The
+  price: ICMP other than ping, and protocols other than TCP and UDP, do not work.
+- **A Docker node is a gateway too** (`node/agent/gateway.go`), with the same sessions over data channels. The page
+  sends an unknown message type (8) first there, so a session has to ignore those.
+- **One WebSocket per worker** (`web/src/gateway.js`), opened by the first packet that goes outside, so the data
+  passes no other thread. The session has one more, for DNS. The messages are in
+  `backend/gateway/session.go`. Each TCP stream has a window of 1 MiB per direction, so a slow reader does not stop
+  the other streams.
+- **Go decides, as for the other ways** (`k8s/tabernetes/internet.go`): the first packet of a flow goes to
+  `outbound`, which checks the NetworkPolicies with the real address and answers `outside`. Names outside the
+  cluster go to the name server of the gateway instead of `192.168.87.1`. AAAA is answered empty, because there is
+  no IPv6 in the pods.
+- **`join --here`** sends what is not for the cluster from its worker without Go
+  (kube-network-policies checks it in the node). Registries with a mirror and `node-image.tabernetes` stay with
+  `fetch()`.
+
+### Access
+
+Whoever may use it acts from the network of the server, so everything is closed by default.
+
+- The token travels as a subprotocol: a browser sets no headers for a WebSocket, and a URL ends up in the
+  logs of proxies. A page gives its token to everyone who opens it, so do not write that it protects a
+  public page.
+- The rules see the address, never the name, so DNS rebinding does not get around them. The addresses of the
+  interfaces of the server are denied too: a public one would be a way around its firewall.
+- `-gateway-deny` is stronger than `-gateway-allow`, and that stronger than the list of private networks (`rules.go`).
+- Chrome asks for a permission before a public page may connect to a private address (Local Network Access,
+  for WebSockets since 147). A shared worker cannot ask, and DNS comes from there, so the tab opens a
+  connection at the start (`askForLocal`).
+
+## Tests
+
+`mise run test-backend`, `web/src/backend.test.mjs` and `web/src/gateway.test.mjs`, and in a browser
+`e2e/backend.cjs` (its first lines say what it needs; `ci.sh backend` runs all of it) and `e2e/parts.cjs`.

@@ -40,14 +40,14 @@ export interface RegistryMirror {
   url: string;
   /** Sent with every request to the mirror and the index service. */
   headers?: Record<string, string>;
-  /** The URL of the index service next to the mirror (`indexer/` of the repository). */
+  /** The URL of the index service next to the mirror (`backend/` of the repository). */
   parts?: string;
 }
 
-/** A server of `backend/gateway/` of the repository, which gives the pods the internet. */
+/** The gateway of a backend (`backend/` of the repository), which gives the pods the internet. */
 export interface GatewayOptions {
   /**
-   * Its address, `wss://gateway.example.com`. A page with `https:` can use `ws:` only for
+   * Its address, `wss://backend.example.com/gateway`. A page with `https:` can use `ws:` only for
    * `localhost`. A relative URL is one on the server of the page.
    */
   url: string | URL;
@@ -56,6 +56,22 @@ export interface GatewayOptions {
    * reach with it what the server lets its clients reach.
    */
   token?: string;
+}
+
+/** A server of `backend/` of the repository. */
+export interface BackendOptions {
+  /** Its address, `https://backend.example.com`. A relative URL is one on the server of the page. */
+  url: string | URL;
+  /**
+   * The token of its gateway, which gives the pods the internet. Without it, the page does not use
+   * the gateway. Everyone who can open the page can read it.
+   */
+  token?: string;
+  /**
+   * The registries that the backend mirrors (its `REGISTRY_MIRROR`). Default: docker.io, ghcr.io,
+   * quay.io and registry.k8s.io, as in the backend.
+   */
+  registries?: string[];
 }
 
 export interface ClusterOptions {
@@ -67,6 +83,14 @@ export interface ClusterOptions {
   assets?: string | URL;
   /** Other URLs for single assets; `false` leaves an optional one out (css, proxyWorker). */
   files?: Partial<Record<AssetName, string | URL | false>>;
+  /**
+   * One server that you run for what a browser cannot do itself ("Backend" in the wiki): it passes on
+   * the images of registries, lets pods start before their whole image is there (in Chromium), is the
+   * relay of `join`, and with a `token` gives the pods the internet. It stands for the options
+   * `registry`, `relay` and `gateway`, and what they say wins. A backend on `localhost` is no relay,
+   * because other computers do not reach it. Default: none, and there is no public one.
+   */
+  backend?: string | URL | BackendOptions;
   /**
    * The pull-through mirror of each registry, by its name in an image:
    * `{ "docker.io": "https://...", "ghcr.io": "https://..." }`. A string is
@@ -85,13 +109,16 @@ export interface ClusterOptions {
    */
   registry?: string | Record<string, string | RegistryMirror>;
   /**
-   * Give the pods a way to the internet, through a server that you run (`backend/gateway/` of the
+   * Give the pods a way to the internet, through a server that you run (`backend/` of the
    * repository, "Internet for pods" in the wiki). Pods in the browser then open any TCP connection,
    * send UDP and ping outside the cluster, and names have their real addresses. So does the
    * node of `join --here`. Default: none, and a pod reaches only HTTP servers that allow the
    * page (CORS), through the `fetch` of the browser. There is no public server for it.
+   *
+   * Without this option, a node of `join` (Docker) is the gateway while it is connected. `false`
+   * turns that off.
    */
-  gateway?: string | URL | GatewayOptions;
+  gateway?: string | URL | GatewayOptions | false;
   /** An element for the status line: the nodes, the forwarded ports and the load balancers. */
   status?: HTMLElement;
   /** The host name of the prompt. Default: tabernetes. */
@@ -141,7 +168,7 @@ export interface ClusterOptions {
   node?: boolean | Omit<LocalJoinOptions, "here">;
   /** The STUN server of `join`; an empty string for none. */
   stun?: string;
-  /** The ntfy server that `join --keep` and `join --remote` signal through. Default: https://ntfy.sh */
+  /** The ntfy server that `join --keep` and `join --remote` signal through. Default: the one of `backend`, else https://ntfy.sh */
   relay?: string;
   /** The page that another browser opens (`join --remote`). Default: this one, without its query. */
   joinPage?: string | URL;

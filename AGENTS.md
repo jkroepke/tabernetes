@@ -87,13 +87,12 @@ part that you are about to change or measure before you start:
 | [k8s/AGENTS.md](k8s/AGENTS.md) | the kubelet of a tab, the network of the pods, terminal, helm, start and CPU time of the control plane |
 | [web/AGENTS.md](web/AGENTS.md) | the page and its workers, hibernation, image pulls, `proxy`, the npm API |
 | [node/AGENTS.md](node/AGENTS.md) | the node image and its agent: join over WebRTC, paired nodes, a real node in the tab, several CPUs |
-| [indexer/AGENTS.md](indexer/AGENTS.md) | pods that start with parts of their image |
-| [backend/gateway/AGENTS.md](backend/gateway/AGENTS.md) | the optional server that gives the pods TCP, UDP and ping to the internet |
+| [backend/AGENTS.md](backend/AGENTS.md) | the optional server of a page: registry mirror, pods that start with parts of their image, relay, the gateway of the pods to the internet |
 | [wasmkernel/AGENTS.md](wasmkernel/AGENTS.md) | the kernel of the pods, its hosts, init, the runtime API |
 | [wasmkernel/cpu/AGENTS.md](wasmkernel/cpu/AGENTS.md) | the CPU emulator and its JIT |
 
 New numbers and dead ends go there, not into this file: agents load it in every session. Where a
-directory has a `BENCH.md` (`indexer/` so far), it has how to measure and all results, and its
+directory has a `BENCH.md` (`backend/` so far), it has how to measure and all results, and its
 `AGENTS.md` only the number that decided something. A `README.md` is for end users: a few friendly
 lines and links to `docs/`.
 

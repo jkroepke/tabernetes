@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jkroepke/tabernetes/backend/gateway"
 	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 	"github.com/vishvananda/netlink"
@@ -102,6 +103,7 @@ func main() {
 	noKubelet := flag.Bool("no-kubelet", false, "only run the tunnel (for testing)")
 	advertise := flag.String("advertise", "127.0.0.1", "extra host ICE candidate addresses, comma separated (for docker -p port mappings), empty to disable")
 	listen := flag.String("listen", "", "kubectl: the address for kubectl (default :6443 in a container, else 127.0.0.1:6443)")
+	gatewayAllow := flag.String("gateway-allow", "", "private networks that the pods in the browser may reach through this node, CIDR[:port], comma separated")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: tabernetes [flags] join <token>\n       tabernetes [flags] kubectl <token>\n")
 		flag.PrintDefaults()
@@ -172,6 +174,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer m.close()
+	m.gateway = newGateway(*gatewayAllow)
 	if tok.paired() {
 		runPaired(ctx, m, tok, !*noKubelet)
 		return
@@ -429,6 +432,8 @@ type mesh struct {
 
 	// paired: the agent does not end without tabs (join --keep).
 	paired bool
+	// gateway opens the connections of the pods in the browsers (gateway.go), nil: this agent is none.
+	gateway *gateway.Config
 }
 
 func newMesh(ctx context.Context, cancel context.CancelFunc, tok offerToken, stun, advertise string) (*mesh, error) {
@@ -669,7 +674,8 @@ func (m *mesh) openAPI() io.ReadWriteCloser {
 }
 
 // onDataChannel takes the channels a tab opens: "kubelet:<port>" from the
-// kube-apiserver to the kubelet (logs, exec, port-forward), and "signal".
+// kube-apiserver to the kubelet (logs, exec, port-forward), "signal", and
+// "gateway" for a pod in a browser.
 func (m *mesh) onDataChannel(dc *webrtc.DataChannel) {
 	label := dc.Label()
 	switch label {
@@ -680,6 +686,17 @@ func (m *mesh) onDataChannel(dc *webrtc.DataChannel) {
 		dc.OnOpen(func() {
 			if raw, err := dc.Detach(); err == nil {
 				m.signal(raw)
+			}
+		})
+		return
+	case "gateway":
+		if m.gateway == nil {
+			dc.Close()
+			return
+		}
+		dc.OnOpen(func() {
+			if raw, err := dc.Detach(); err == nil {
+				m.serveGateway(raw)
 			}
 		})
 		return

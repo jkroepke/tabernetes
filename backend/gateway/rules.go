@@ -1,4 +1,12 @@
-package main
+// Package gateway gives the pods of a browser tab the internet: TCP, UDP, ping and DNS. A page has
+// no sockets, so the worker of a pod (web/src/gateway.js) sends what the pod opens over a connection that
+// carries messages (Conn), and this package opens it for the pod.
+//
+// Whoever may use it acts from the network of this computer. So private addresses are out of reach unless a
+// rule allows them. Who may connect is up to the caller.
+//
+// The agent of the node image uses it too: it imports nothing of the rest of backend/.
+package gateway
 
 import (
 	"fmt"
@@ -10,7 +18,7 @@ import (
 	"time"
 )
 
-// What a pod does not reach without -allow: everything that is not the public internet. Such an address
+// What a pod does not reach without a rule: everything that is not the public internet. Such an address
 // would lead into the network of this server: to other containers, to the router at home, or to
 // the metadata service of a cloud (169.254.169.254) with its credentials.
 var private = mustRules(
@@ -83,9 +91,9 @@ func matches(l []rule, to netip.AddrPort) bool {
 	return false
 }
 
-// rules decide where the pods may go: -deny, then -allow, then everything but private and the
+// Rules decide where the pods may go: the denied networks, then the allowed ones, then everything but private and the
 // addresses of this server.
-type rules struct {
+type Rules struct {
 	allow, deny []rule
 
 	mu    sync.Mutex
@@ -93,20 +101,21 @@ type rules struct {
 	until time.Time
 }
 
-func newRules(allow, deny []string) (*rules, error) {
+// NewRules returns the rules; allow and deny have networks as CIDR[:port].
+func NewRules(allow, deny []string) (*Rules, error) {
 	a, err := parseRules(allow)
 	if err != nil {
-		return nil, fmt.Errorf("-allow %w", err)
+		return nil, fmt.Errorf("allow: %w", err)
 	}
 	d, err := parseRules(deny)
 	if err != nil {
-		return nil, fmt.Errorf("-deny %w", err)
+		return nil, fmt.Errorf("deny: %w", err)
 	}
-	return &rules{allow: a, deny: d}, nil
+	return &Rules{allow: a, deny: d}, nil
 }
 
 // allows decides about to; its port is 0 for a ping.
-func (r *rules) allows(to netip.AddrPort) bool {
+func (r *Rules) allows(to netip.AddrPort) bool {
 	switch {
 	case matches(r.deny, to):
 		return false
@@ -117,7 +126,7 @@ func (r *rules) allows(to netip.AddrPort) bool {
 }
 
 // isOwn: a public address of this server is no way around its firewall to what listens here.
-func (r *rules) isOwn(a netip.Addr) bool {
+func (r *Rules) isOwn(a netip.Addr) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if now := time.Now(); now.After(r.until) {

@@ -1,4 +1,4 @@
-package main
+package index
 
 import (
 	"net/http"
@@ -13,7 +13,7 @@ import (
 
 func TestSweep(t *testing.T) {
 	const week = 7 * 24 * time.Hour
-	s := &server{dir: t.TempDir(), keep: week, slots: make(chan struct{}, 1), making: map[string]bool{}}
+	s := &Server{dir: t.TempDir(), keep: week, slots: make(chan struct{}, 1), making: map[string]bool{}}
 	name := func(c string) string { return strings.Repeat(c, 64) }
 	add := func(file string, age time.Duration) {
 		t.Helper()
@@ -47,7 +47,7 @@ func TestSweep(t *testing.T) {
 
 	for _, path := range []string{name("f"), name("0") + "/preludes"} {
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v2/library/nginx/index/sha256:"+path, nil))
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/docker.io/v2/library/nginx/index/sha256:"+path, nil))
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s: %d", path, w.Code)
 		}

@@ -1,8 +1,9 @@
-package main
+package index
 
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,13 +14,13 @@ import (
 )
 
 // indexed is a service that has the index of a layer.
-func indexed(t *testing.T) (*server, string) {
+func indexed(t *testing.T) (*Server, string) {
 	t.Helper()
 	var blob bytes.Buffer
 	z := gzip.NewWriter(&blob)
 	z.Write(layer(t))
 	z.Close()
-	s, digest := &server{dir: t.TempDir(), span: 256 << 10, making: map[string]bool{}}, strings.Repeat("a", 64)
+	s, digest := &Server{dir: t.TempDir(), span: 256 << 10, making: map[string]bool{}}, fmt.Sprintf("%x", sha256.Sum256(blob.Bytes()))
 	if _, err := s.write(&blob, digest); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,7 @@ func TestFirst(t *testing.T) {
 	image := "library/nginx"
 	ask := func(method, body string) (int, string) {
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, httptest.NewRequest(method, "/v2/"+image+"/index/sha256:"+digest+"/first", strings.NewReader(body)))
+		s.ServeHTTP(w, httptest.NewRequest(method, "/docker.io/v2/"+image+"/index/sha256:"+digest+"/first", strings.NewReader(body)))
 		return w.Code, w.Body.String()
 	}
 	want := func(want string) {
@@ -97,7 +98,7 @@ func TestFirst(t *testing.T) {
 	want("0")
 
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v2/library/nginx/index/sha256:"+digest, nil))
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/docker.io/v2/library/nginx/index/sha256:"+digest, nil))
 	if w.Code != http.StatusNotFound {
 		t.Errorf("POST for the head: %d", w.Code)
 	}

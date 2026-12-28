@@ -67,10 +67,8 @@ See `git help commit`:
 * `web/`: the terminal, the workers and the page side of Tabernetes.
 * `wasmkernel/`: what runs a pod: the build of the kernel, the AArch64 CPU,
   the devices in JavaScript, `init`, the runtime API and their tests.
-* `indexer/`: the index service next to a registry mirror, for pods that start
-  before their whole image is there.
-* `backend/gateway/`: the optional server that gives the pods TCP, UDP and ping to the
-  internet.
+* `backend/`: the optional server of a page: images of registries, their index for pods that
+  start before their whole image is there, the relay of `join`, and the gateway to the internet.
 * `node/`: the Docker node image and its agent.
 * `e2e/`: the browser tests of the whole page: pods, nodes, joining, the npm API,
   the conformance tests of Kubernetes.

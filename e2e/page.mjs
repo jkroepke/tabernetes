@@ -16,9 +16,9 @@
 // FRAMES_PORT   the other origin of its option frames (default 8078)
 // OUTSIDE_PORT  80: the same server there too, for pods that fetch http://<x>.localhost/outside
 // REGISTRY  a pull-through mirror that needs no token (default: Docker Hub)
-// INDEXER URL of indexer/ (its -upstream is this server): the page starts pods with parts of an image
+// INDEXER URL of the index of backend/ for docker.io (its mirror asks this server): the page starts pods with parts of an image
 // REGISTRIES  more registries that need no token, for example registry.k8s.io,quay.io
-// GATEWAY URL of backend/gateway/, with the token as its fragment: the pods reach the internet through it
+// BACKEND URL of backend/, with the token as its fragment: the page has the option backend and no other mirror
 // RATE    MB/s of all blobs together, the ranges and the indexes too (default: no limit)
 // LINK    1: the files of the page have the same link as the blobs
 // ISOLATED 1: the page is cross-origin isolated by its own headers
@@ -72,7 +72,7 @@ ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedi
 <script type="module">
 import { createCluster, createNode, invited } from "./tabernetes.js";
 if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(document.getElementById("tabernetes"), {
-  assets: "/", css: false, registry: ${JSON.stringify(mirrors())}, hostname: "test", links: true, proxy: {}, gateway: ${JSON.stringify(gateway())},
+  assets: "/", css: false, registry: ${JSON.stringify(env.BACKEND ? undefined : mirrors())}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
   onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; },
 });
@@ -84,8 +84,8 @@ const dataAttributes = () => `
   data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init" data-vm-node-kernel="vm/node/vmlinux.wasm"
   data-registry='${JSON.stringify(mirrors())}' data-hostname="test"`;
 
-function gateway() {
-  const [url, token] = (env.GATEWAY ?? "").split("#");
+function backend() {
+  const [url, token] = (env.BACKEND ?? "").split("#");
   return url && { url, token };
 }
 const mirrors = () => ({
@@ -164,7 +164,7 @@ async function registry(q, s, u) {
   }
   if (env.INDEXER && /\/index\/sha256:/.test(u)) {
     if (delay) await new Promise((r) => setTimeout(r, delay));
-    const r = await fetch(env.INDEXER + u, { method: q.method, headers: q.headers.range ? { range: q.headers.range } : {}, ...(q.method === "POST" ? { body: q, duplex: "half" } : {}) });
+    const r = await fetch(env.INDEXER + u, { method: q.method, headers: { "sec-fetch-site": "same-origin", ...(q.headers.range ? { range: q.headers.range } : {}) }, ...(q.method === "POST" ? { body: q, duplex: "half" } : {}) });
     s.writeHead(r.status, { ...cors, ...Object.fromEntries(["content-type", "content-length", "content-range", "cache-control"].filter((h) => r.headers.has(h)).map((h) => [h, r.headers.get(h)])) });
     if (!r.body) return s.end();
     const body = Readable.fromWeb(r.body);

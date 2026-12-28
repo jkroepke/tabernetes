@@ -1,66 +1,71 @@
-package main
+package gateway
 
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"io"
+	"log/slog"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
-const testToken = "a token for the tests"
+// pipe is a Conn in memory.
+type pipe struct {
+	in  <-chan []byte
+	out chan<- []byte
+}
+
+func (p pipe) Read(ctx context.Context) ([]byte, error) {
+	select {
+	case m := <-p.in:
+		return m, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (p pipe) Write(ctx context.Context, m []byte) error {
+	select {
+	case p.out <- bytes.Clone(m):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p pipe) Ping(context.Context) error { return nil }
 
 type client struct {
-	t  *testing.T
-	ws *websocket.Conn
+	t *testing.T
+	pipe
 }
 
-func start(t *testing.T, change func(*server)) string {
+// connect returns the client of a session.
+func connect(t *testing.T, change func(*Config)) *client {
 	t.Helper()
-	s, err := newServer(testToken, nil, []string{"127.0.0.1"}, []string{"127.0.0.1:9"})
+	rules, err := NewRules([]string{"127.0.0.1"}, []string{"127.0.0.1:9"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.maxStreams, s.clients = 4, make(chan struct{}, 1)
+	config := Config{Rules: rules, MaxStreams: 4}
 	if change != nil {
-		change(s)
+		change(&config)
 	}
-	srv := httptest.NewServer(s)
-	t.Cleanup(srv.Close)
-	return srv.URL
-}
-
-func dial(t *testing.T, url, token, origin string) (*websocket.Conn, *http.Response, error) {
-	t.Helper()
-	return websocket.Dial(t.Context(), url, &websocket.DialOptions{
-		HTTPHeader:   http.Header{"Origin": {origin}},
-		Subprotocols: []string{protocol, tokenPrefix + base64.RawURLEncoding.EncodeToString([]byte(token))},
-	})
-}
-
-func connect(t *testing.T, change func(*server)) *client {
-	t.Helper()
-	ws, _, err := dial(t, start(t, change), testToken, "http://localhost:1313")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ws.SetReadLimit(1 << 20)
-	t.Cleanup(func() { ws.CloseNow() })
-	return &client{t, ws}
+	up, down := make(chan []byte, 64), make(chan []byte, 64)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, pipe{up, down}, config, slog.Default()) }()
+	t.Cleanup(func() { cancel(); <-done })
+	return &client{t, pipe{down, up}}
 }
 
 func (c *client) send(typ byte, id uint32, p ...byte) {
 	c.t.Helper()
-	if err := c.ws.Write(c.t.Context(), websocket.MessageBinary, append(binary.BigEndian.AppendUint32([]byte{typ}, id), p...)); err != nil {
+	if err := c.Write(c.t.Context(), append(binary.BigEndian.AppendUint32([]byte{typ}, id), p...)); err != nil {
 		c.t.Fatal(err)
 	}
 }
@@ -74,7 +79,7 @@ func (c *client) read() (typ byte, id uint32, p []byte) {
 	c.t.Helper()
 	ctx, cancel := context.WithTimeout(c.t.Context(), 5*time.Second)
 	defer cancel()
-	_, m, err := c.ws.Read(ctx)
+	m, err := c.Read(ctx)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -115,51 +120,16 @@ func closedPort(t *testing.T) netip.AddrPort {
 	return l.Addr().(*net.TCPAddr).AddrPort()
 }
 
-func TestAccess(t *testing.T) {
-	url := start(t, func(s *server) { s.clients = make(chan struct{}, 9) })
-	lab := start(t, func(s *server) { s.origins = []string{"https://lab.example.com"} })
-	for _, x := range []struct {
-		url, token, origin string
-		status             int
-	}{
-		{url, testToken, "http://localhost:1313", 101},
-		{url, testToken, "http://127.0.0.1:8079", 101},
-		{url, "wrong", "http://localhost:1313", 401},
-		{url, "", "http://localhost:1313", 401},
-		{url, testToken, "https://evil.example.com", 403},
-		{url, testToken, "https://localhost.example.com", 403},
-		{url, testToken, "null", 403},
-		{lab, testToken, "https://lab.example.com", 101},
-		{lab, testToken, "https://lab.example.com:8443", 403},
-		{lab, testToken, "http://localhost:1313", 403},
-	} {
-		ws, r, err := dial(t, x.url, x.token, x.origin)
-		if r == nil {
-			t.Fatal(err)
-		}
-		if r.StatusCode != x.status {
-			t.Errorf("token %q, origin %s: status %d, want %d", x.token, x.origin, r.StatusCode, x.status)
-		}
-		if ws != nil {
-			ws.CloseNow()
-		}
-	}
-}
-
-func TestMaxClients(t *testing.T) {
-	url := start(t, nil)
-	ws, _, err := dial(t, url, testToken, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ws.CloseNow()
-	if _, r, _ := dial(t, url, testToken, ""); r == nil || r.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("a second client got %v", r)
+func TestProtocol(t *testing.T) {
+	up := make(chan []byte, 1)
+	up <- []byte("x")
+	if err := Serve(t.Context(), pipe{in: up}, Config{}, slog.Default()); err != ErrProtocol {
+		t.Error(err)
 	}
 }
 
 func TestRules(t *testing.T) {
-	r, err := newRules([]string{"192.168.1.5:5432", "10.1.0.0/16"}, []string{"10.1.2.0/24", "9.9.9.9:53"})
+	r, err := NewRules([]string{"192.168.1.5:5432", "10.1.0.0/16"}, []string{"10.1.2.0/24", "9.9.9.9:53"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +367,7 @@ func TestDNS(t *testing.T) {
 		b[1] += 3
 		conn.Write(append(b, "tcp"...))
 	}()
-	c := connect(t, func(s *server) { s.dns = udp.LocalAddr().String() })
+	c := connect(t, func(c *Config) { c.NameServer = udp.LocalAddr().String() })
 	c.send(msgDNS, 1, append([]byte{protoUDP}, query...)...)
 	c.want(msgDNS, 1, append(bytes.Clone(query), "udp"...)...)
 	c.send(msgDNS, 2, append([]byte{protoTCP}, query...)...)
@@ -408,7 +378,7 @@ func TestDNS(t *testing.T) {
 
 func TestNameServer(t *testing.T) {
 	for in, want := range map[string]string{"1.1.1.1": "1.1.1.1:53", "1.1.1.1:5353": "1.1.1.1:5353", "::1": "[::1]:53", "dns.example": ""} {
-		if got, err := nameServer(in); got != want || (err != nil) != (want == "") {
+		if got, err := NameServer(in); got != want || (err != nil) != (want == "") {
 			t.Errorf("%s: %q, %v", in, got, err)
 		}
 	}

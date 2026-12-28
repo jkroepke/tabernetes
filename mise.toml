@@ -10,8 +10,7 @@
 #   mise run train       find out again which code a first visit needs (k8s/hot.txt)
 #   mise run test        run the etcd shim tests
 #   mise run test-wasmkernel  run the tests of the kernel, the CPU and init of the pods
-#   mise run test-indexer  run the tests of the index service for registry mirrors
-#   mise run test-gateway  run the tests of the gateway of the pods to the internet
+#   mise run test-backend  run the tests of the backend: mirror, index, relay and gateway
 #   mise run lint        run ESLint and Oxlint, and tsc for the types of the npm package
 #   mise run node-image  build the node image (tabernetes) for the local platform
 #
@@ -254,20 +253,14 @@ GOOS=js GOARCH=wasm go test -trimpath -overlay=.tabernetes/overlay.json -exec="$
 GOOS=linux go -C {{config_root}}/node/agent vet ./...
 """
 
-[tasks.test-indexer]
-description = "Test the index service of the registry mirrors"
-dir = "{{config_root}}/indexer"
+[tasks.test-backend]
+description = "Test the backend: mirror, index, relay and gateway"
+dir = "{{config_root}}/backend"
 run = """
 go vet ./...
-go test ./...
-"""
-
-[tasks.test-gateway]
-description = "Test the gateway of the pods to the internet"
-dir = "{{config_root}}/backend/gateway"
-run = """
-go vet ./...
-go test -race ./...
+# the index takes a minute with -race, and has few goroutines
+go test ./index
+go test -race . ./gateway ./mirror ./relay
 """
 
 [tasks.test-wasmkernel]
@@ -291,4 +284,4 @@ A64_WASM="$PWD/dist/node/vmlinux.wasm" node --test cpu/test/*.test.mjs
 
 [tasks.node-image]
 description = "Build the node image for the local platform"
-run = 'docker build --build-arg KUBERNETES_VERSION="$KUBERNETES_VERSION" --build-context addons=k8s/tabernetes/addons -t "$NODE_IMAGE:latest" node'
+run = 'docker build --build-arg KUBERNETES_VERSION="$KUBERNETES_VERSION" --build-context addons=k8s/tabernetes/addons --build-context backend=backend -t "$NODE_IMAGE:latest" node'
