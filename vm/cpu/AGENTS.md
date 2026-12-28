@@ -892,6 +892,23 @@ What to know:
 - Not done: clean upper lanes at the entry of a loop. A sum of scalars over a loop has a move to a lane in each turn, because the block does
   not know what the turn before left there.
 
+## A loop stays one block (2026-12-29)
+
+`sysbench cpu` ran at one of two speeds, by chance, on an M4 4700 or 6400 events/s, and a pod kept its speed until its hot page got
+another module. The loop is seven instructions. When an interrupt came in the middle of it, the interpreter went on there, and that
+place counted as the target of a jump. So the next module had an entry there and the loop was two blocks: each turn went
+through the dispatch with all registers in memory, instead of staying in a Wasm loop. One bail or one page fault did the same.
+
+- `pages::entries` tells two kinds of places apart now: where a jump went (`JUMPED`), and where the interpreter only went on
+  (`CHANCE`): after an interrupt, a fault, a system call or a bail.
+- `jit::look` leaves out the second kind inside a loop that is one block (`in_loop`). Everywhere else both make an entry, as before.
+- A bail that comes again within 256 instructions of the modules (`SOON`) is no chance: there the entry pays, because without it the
+  interpreter runs the rest of each turn.
+- The price: where a loop bails now and then, its page may be compiled again to the same module. Each time costs twice the
+  interpreted instructions of the time before, so it ends soon.
+
+"A loop stays one block" in `test/run.test.mjs` counts the blocks.
+
 ## The price of a module (2026-12-27)
 
 A module pays when the program saves more time with it than it costs. For the thread of the pod it costs next to nothing

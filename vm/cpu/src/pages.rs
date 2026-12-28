@@ -78,7 +78,13 @@ pub unsafe fn ops(slot: usize) -> *mut Uop {
     (*OPS as usize + slot * PAGE_BYTES) as *mut Uop
 }
 
-/// one byte per instruction: a jump of the interpreter went here
+/// a jump went to the instruction
+pub const JUMPED: u8 = 1;
+/// the interpreter went on there by chance: after an interrupt or a fault, or because a module left it
+/// to it now and then. An entry there is of little use, and it would split a loop (`jit::look`).
+pub const CHANCE: u8 = 2;
+
+/// one byte per instruction: did the interpreter come here (JUMPED, CHANCE), and not from the one before?
 #[inline(always)]
 pub unsafe fn entries(slot: usize) -> *mut u8 {
     (PAGE_ENTRIES as usize + slot * 1024) as *mut u8

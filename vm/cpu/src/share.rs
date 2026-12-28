@@ -307,7 +307,9 @@ pub unsafe fn learn(slot: usize) {
             (*pages::meta(slot)).flags |= pages::PAGE_FLUSH;
         }
         for i in 0..1024 {
-            *ent.add(i) |= (r.starts[i >> 5] >> (i & 31) & 1) as u8;
+            if r.starts[i >> 5] >> (i & 31) & 1 != 0 {
+                *ent.add(i) = pages::JUMPED;
+            }
         }
     }
     let this = smp::number();
@@ -323,7 +325,10 @@ pub unsafe fn learn(slot: usize) {
         }
         for i in 0..1024 {
             ran[i >> 5] |= (((&raw const (*ops.add(i)).kind).read_volatile() != hot::k::Fresh) as u32) << (i & 31);
-            *ent.add(i) |= marks.add(i).read_volatile();
+            let mark = marks.add(i).read_volatile();
+            if *ent.add(i) == 0 || mark == pages::JUMPED {
+                *ent.add(i) = mark;
+            }
         }
     }
     // the instructions are read after this

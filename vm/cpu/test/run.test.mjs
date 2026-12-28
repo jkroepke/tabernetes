@@ -382,6 +382,44 @@ test("a page is compiled later, the more of it runs, and only with what still ru
   near((await compiled(990, 0, { threshold: 50_000 })).after, 62_500, 5000);
 });
 
+test("a loop stays one block after interrupts and rare bails, and not when jumps go into it", async () => {
+  const at = 0x10000000, loop = 16, turn = 10; // the loop is behind 16 instructions
+  const adds = () => { const w = new Uint32Array(1024).fill(0x91000400); w[loop + turn - 1] = 0x14000000 | (-(turn - 1) & 0x3ffffff); return w; }; // add x0, x0, #1; b
+  // the modules that the page gets in so many slices
+  const modules = async (words, budget, slices, x1 = 0) => {
+    const made = [], { k, cpu } = await boot({ onModule: (code) => made.push(code) }), t = k.exec(elf, ["prog", "hello"]);
+    made.length = 0;
+    t.space.map(at, 4096, 5, new Uint8Array(words.buffer));
+    t.space.map(at + 4096, 64 << 20, 3);
+    k.setPc(t, at);
+    k.setReg(t, 1, BigInt(x1));
+    assert.equal(k.run(t, budget, slices), "budget", t.killed);
+    return Object.assign(made.map((code) => createHash("sha256").update(code).digest("hex").slice(0, 16)), { blocks: cpu.x.a64_jit_stat(70) });
+  };
+  for (const budget of [10_000_000, 997, 1003, 1009]) {
+    const made = await modules(adds(), budget, Math.ceil(400_000 / budget));
+    assert.deepEqual([made.length, made.blocks], [1, 1], `interrupts after ${budget} instructions`);
+  }
+
+  // ldr x2, [x1], #64 in the middle: a page fault or a miss in the TLB every 64 turns
+  const load = adds();
+  load[loop + 5] = 0xf8440422;
+  const made = await modules(load, 600, 14_000, at + 4096);
+  assert(made.length >= 1);
+  assert.equal(made.blocks, made.length);
+
+  // ldr x2, [x1] over the end of a page: a bail in each turn, so the module gets an entry behind it
+  load[loop + 5] = 0xf9400022;
+  const crossing = await modules(load, 100_000, 100, at + 8188);
+  assert(crossing.blocks > crossing.length, `${crossing.blocks} blocks in ${crossing.length} modules`);
+
+  // each turn begins in the middle: br x1
+  const middle = adds();
+  middle[loop + turn - 1] = 0xd61f0020;
+  const [direct] = await modules(middle, 10_000_000, 1, at + 4 * loop), [inside] = await modules(middle, 10_000_000, 1, at + 4 * (loop + 5));
+  assert(direct && inside && direct !== inside);
+});
+
 test("a setting before the start of the CPU leaves the samples as they are", async () => {
   const [tick, set] = await Promise.all([{}, { jit: false }].map(async (opts) => (await boot(opts)).cpu.x.a64_jit_stat(16)));
   assert.equal(tick, 1024);
