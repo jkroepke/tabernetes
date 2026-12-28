@@ -69,6 +69,8 @@ check("lscpu", async () => {
   const lines = out.split("\n").map((l) => l.split(":").map((x) => x.trim()));
   const cpu = ["Vendor ID", "Model name", "Model"].map((name) => lines.filter(([k]) => k === name).map(([, v]) => v).join()).join(" ");
   assert(cpu === `jkroepke tabernetes ${release === "dev" ? 0 : release}`, out);
+  const product = await ok("kubectl exec web -- cat /sys/class/dmi/id/product_name");
+  assert(/^tabernetes in (Chrome|Firefox|Safari) [\d.]+ on \w+$/.test(product.trim()), product);
 });
 
 check("exec -i", async () => {
