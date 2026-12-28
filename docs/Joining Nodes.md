@@ -203,7 +203,7 @@ sequenceDiagram
 - **Volumes stay in the browser of the cluster.** A PersistentVolumeClaim of the class
   `standard` is in its storage, so the pod does not run in the other browser.
 - Two devices in the same network find each other directly. Between a mobile
-  network and a home network it may fail, because there is no TURN server.
+  network and a home network it may fail. A [TURN server](Backend#turn-server) helps then.
 - The public ntfy server limits the messages per day of an internet address, and blocks
   some networks. A page with a [backend](Backend) uses the relay of that instead, and
   `join --remote --relay <URL>` or the option `relay` takes another one.
@@ -319,4 +319,4 @@ the control plane, so a busy kubectl slows the cluster down.
   them.
 - **Both sides behind NAT.** WebRTC needs a port forward or TURN. A browser
   behind a symmetric NAT (mobile networks, some company networks) cannot reach
-  a node without TURN. There is no TURN server.
+  a node without TURN. The [backend](Backend#turn-server) can be the TURN server.

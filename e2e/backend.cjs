@@ -2,7 +2,7 @@
 // The option backend of createCluster, on the real page (page.mjs with BACKEND) with backend/: all images come through
 // its mirror and index, and the pods reach the outside of the cluster through its gateway: TCP, UDP,
 // ping and DNS, from a pod in the tab, one on a real node (join --here) and those of other browsers
-// (join --remote), which find the cluster through its relay. The outside is this machine, so it needs no
+// (join --remote), which find the cluster through its relay, one of them through its TURN server. The outside is this machine, so it needs no
 // internet. Takes about 90 seconds.
 //
 //   (cd ../backend && go build -o /tmp/backend .)
@@ -67,7 +67,7 @@ function outside() {
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "backend-"));
 function startBackend() {
-  const g = spawn(process.env.BACKEND_BIN, ["-gateway-dns", `127.0.0.1:${NS}`, "-gateway-allow", HOST, "-gateway-deny", `${HOST}:${DENIED}`, "-index-dir", dir,
+  const g = spawn(process.env.BACKEND_BIN, ["-features", "mirror,index,relay,gateway,turn", "-turn-ip", HOST, "-turn-host", HOST, "-turn-allow", HOST, "-gateway-dns", `127.0.0.1:${NS}`, "-gateway-allow", HOST, "-gateway-deny", `${HOST}:${DENIED}`, "-index-dir", dir,
     // the registries of page.mjs; the one of ghcr.io has a login
     "-registry-mirror", `docker.io=${url},ghcr.io=${url}/ghcr.io`], { env: { ...process.env, GATEWAY_TOKEN: "the-token-of-the-test", DOCKER_AUTH_CONFIG: JSON.stringify({ auths: { "ghcr.io": { auth: btoa("tabernetes:p@ss") } } }) }, stdio: ["ignore", "ignore", process.env.VERBOSE ? "inherit" : "pipe"] });
   g.stderr?.on("data", (d) => { for (const l of String(d).split("\n")) if (/ (WARN|ERROR) /.test(l)) console.log(`     backend: ${l}`); });
@@ -117,6 +117,13 @@ async function checkGuests(tab) {
   const guests = [];
   try {
     for (const kubelet of ["virtual", "real"]) {
+      // no direct way for the first one
+      await tab.page.evaluate((only) => {
+        const Direct = (globalThis.DirectRTC ??= globalThis.RTCPeerConnection);
+        globalThis.RTCPeerConnection = !only ? Direct : class extends Direct {
+          constructor(c) { super({ ...c, iceTransportPolicy: "relay" }); }
+        };
+      }, kubelet === "virtual");
       const link = await tab.page.evaluate(async ([via, k]) => (await globalThis.tabernetesTerminal.nodes.join({ remote: true, kubelet: k, relay: via }, async () => true)).url, ["http://127.0.0.1:8090/relay", kubelet]);
       const guest = await openGuest(link, () => {});
       guests.push(guest);
@@ -126,7 +133,7 @@ async function checkGuests(tab) {
       await tab.sh(`kubectl apply -f - <<'EOF'${pod(name, node)}\nEOF`);
       await tab.sh(`kubectl wait --for=condition=Ready pod ${name} --timeout=90s`);
       const r = await tab.until(`kubectl exec ${name} -- sh -c 'wget -T 5 -qO- http://${NAME}:${WEB}/ && ping -c 1 -W 2 ${NAME}'`, (x) => !x.code, 20000);
-      check(`another browser, ${kubelet} kubelet: HTTP by a name, ping`, r.ok && r.out.includes("hello from"), r.out);
+      check(`another browser, ${kubelet} kubelet${kubelet === "virtual" ? ", through TURN" : ""}: HTTP by a name, ping`, r.ok && r.out.includes("hello from"), r.out);
     }
   } finally {
     for (const g of guests) await g.close();

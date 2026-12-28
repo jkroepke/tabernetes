@@ -11,7 +11,7 @@ that decided something.
 - **One program and one address** (Joe, 2026-12-28) for the mirror, the index, the relay and the gateway. Before, a page
   needed a `registry:3` with a hostname and an index service for each registry, a proxy with the rules, and
   the gateway. The page has one option, `backend` (`web/src/backend.js`), which only fills in `registry`,
-  `gateway` and `relay`: nothing behind them knows of a backend.
+  `gateway`, `relay` and `turn`: nothing behind them knows of a backend.
 - **Paths**: `/mirror/<registry>/v2/...` and `/index/<registry>/v2/...`. The page appends `/v2/...` to the URL of any
   mirror, so a page of an older release works with them as `url` and `parts`.
 - **The origin of the page decides, there is no login.** The one of the old mirrors was in the source of the page, and cost
@@ -131,6 +131,22 @@ Whoever may use it acts from the network of the server, so everything is closed 
 - Chrome asks for a permission before a public page may connect to a private address (Local Network Access,
   for WebSockets since 147). A shared worker cannot ask, and DNS comes from there, so the tab opens a
   connection at the start (`askForLocal`).
+
+## TURN server
+
+- **What it is for** (Joe, 2026-12-28): two sides of `join` without a direct way. A part of the backend like the others, off
+  by default, because it carries all the traffic. `FEATURES` has the list of what runs.
+- **pion/turn, with filters around it** (`backend/turn/`). Its ports cannot go through HTTPS or a reverse proxy.
+- **A login keeps nobody out**: `/turn` answers whoever sends the right `Origin`. So `conn.go` makes the server useless for other things. It
+  passes on only STUN and DTLS, which is all that a data channel sends, and DTLS only to an address that has sent
+  STUN itself. A name server or a game server never does. Media (SRTP) would need a change there.
+- **Both sides on the same server** is the usual case, as both get the logins. A packet to a relay port of `TURN_IP` goes over
+  `127.0.0.1`, because many networks (Docker, clouds) do not lead back to the own public address.
+- pion checks the login at each refresh, so a login of ten minutes would end a connection. `auth` lets an old one
+  go on while it has an allocation.
+- The page asks `/turn` before each connection. It always answers, with an empty list when it is off: the page need not know,
+  and there is no error in its console.
+- One side with TURN is enough if the other one can send UDP. So the agent of the Docker node does not know of it.
 
 ## Tests
 

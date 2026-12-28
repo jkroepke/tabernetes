@@ -1,20 +1,26 @@
 // The option backend of createCluster: one server (backend/) for what a browser cannot do itself. This turns it
-// into the options registry, gateway and relay, which a page can also have without it.
+// into the options registry, gateway, relay and turn, which a page can also have without it.
 
 /** The registries of a backend without a list: the default of its REGISTRY_MIRROR. */
 export const REGISTRIES = ["docker.io", "ghcr.io", "quay.io", "registry.k8s.io"];
 
+/** What a backend can bring: the names of its FEATURES. */
+export const FEATURES = ["mirror", "index", "relay", "gateway", "turn"];
+
 /**
  * The options with what the backend brings. What the page sets itself wins.
- * @template {{backend?: string | URL | {url: string | URL, token?: string, registries?: string[]}, registry?: object | string, gateway?: any, relay?: string}} T
+ * @template {{backend?: string | URL | {url: string | URL, token?: string, registries?: string[], features?: string[]}, registry?: object | string, gateway?: any, relay?: string, turn?: string | URL | false}} T
  * @param {T} options
  * @returns {T}
  */
 export function withBackend(options) {
-  const { backend, registry, gateway, relay } = options;
+  const { backend, registry, gateway, relay, turn } = options;
   if (!backend) return options;
-  const { url: href, token, registries = REGISTRIES } = typeof backend === "string" || backend instanceof URL ? { url: backend } : backend;
+  const { url: href, token, registries = REGISTRIES, features = FEATURES } = typeof backend === "string" || backend instanceof URL ? { url: backend } : backend;
   if (!href) throw new TypeError("backend: url is required");
+  const unknown = features.filter((f) => !FEATURES.includes(f));
+  if (unknown.length) throw new TypeError(`backend: there is no feature ${unknown.join(", ")}, only ${FEATURES.join(", ")}`);
+  const has = (f) => features.includes(f);
   const url = new URL(href, globalThis.location?.href);
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new TypeError(`backend: ${url.protocol} is no protocol of a backend, use https:`);
   const base = `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
@@ -23,11 +29,13 @@ export function withBackend(options) {
   return {
     ...options,
     registry: {
-      ...Object.fromEntries(registries.map((name) => [name, { url: `${base}/mirror/${name}`, parts: `${base}/index/${name}` }])),
+      ...Object.fromEntries((has("mirror") ? registries : []).map((name) => [name, { url: `${base}/mirror/${name}`, ...(has("index") && { parts: `${base}/index/${name}` }) }])),
       ...(typeof registry === "string" ? { "docker.io": registry } : registry),
     },
     // without a token, the server has no gateway
-    gateway: gateway ?? (token ? { url: `${base}/gateway`, token } : undefined),
-    relay: relay ?? (local ? undefined : `${base}/relay`),
+    gateway: gateway ?? (token && has("gateway") ? { url: `${base}/gateway`, token } : undefined),
+    relay: relay ?? (local || !has("relay") ? undefined : `${base}/relay`),
+    // a backend without a TURN server answers that it has none
+    turn: turn ?? (has("turn") ? `${base}/turn` : undefined),
   };
 }

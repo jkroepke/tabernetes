@@ -7,6 +7,7 @@ cannot open a TCP connection. This small server helps with that. You run it your
 - **Fast starts**: a pod starts while its image still downloads. With a connection of 50 Mbit/s, nginx is up
   after about 4 seconds instead of 10. Chrome and Edge can do that.
 - **Joining**: another browser or a Docker node finds your cluster through it, without a public service.
+- **Connections**: if you turn it on, a TURN server connects browsers that find no direct way to each other.
 - **Internet**: if you want it, the pods open any connection, ping, and use real DNS.
 
 ## Try it

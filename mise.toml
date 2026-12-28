@@ -10,7 +10,7 @@
 #   mise run train       find out again which code a first visit needs (k8s/hot.txt)
 #   mise run test        run the etcd shim tests
 #   mise run test-wasmkernel  run the tests of the kernel, the CPU and init of the pods
-#   mise run test-backend  run the tests of the backend: mirror, index, relay and gateway
+#   mise run test-backend  run the tests of the backend: mirror, index, relay, gateway and TURN
 #   mise run lint        run ESLint and Oxlint, and tsc for the types of the npm package
 #   mise run node-image  build the node image (tabernetes) for the local platform
 #
@@ -132,6 +132,8 @@ mkdir -p "$out/vm"
 (cd wasmkernel/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/vm/"
   # the kernel of join --here, in the kernel releases from wasm.3 on
   if [ -d node ]; then cp -R node "$out/vm/"; fi)
+# a page needs no names of functions
+find "$out/vm" -name "*.wasm" -exec node wasmkernel/strip.mjs {} +
 kernel="$(cat "$out/vm/licenses/linux-release.txt")"
 mise run wasm-exec
 cd web
@@ -252,13 +254,13 @@ GOOS=linux go -C {{config_root}}/node/agent vet ./...
 """
 
 [tasks.test-backend]
-description = "Test the backend: mirror, index, relay and gateway"
+description = "Test the backend: mirror, index, relay, gateway and TURN server"
 dir = "{{config_root}}/backend"
 run = """
 go vet ./...
 # the index takes a minute with -race, and has few goroutines
 go test ./index
-go test -race . ./gateway ./mirror ./relay
+go test -race . ./gateway ./mirror ./relay ./turn
 """
 
 [tasks.test-wasmkernel]

@@ -87,7 +87,7 @@ part that you are about to change or measure before you start:
 | [k8s/AGENTS.md](k8s/AGENTS.md) | the kubelet of a tab, the network of the pods, terminal, helm, start and CPU time of the control plane |
 | [web/AGENTS.md](web/AGENTS.md) | the page and its workers, hibernation, image pulls, `proxy`, the npm API |
 | [node/AGENTS.md](node/AGENTS.md) | the node image and its agent: join over WebRTC, paired nodes, a real node in the tab, several CPUs |
-| [backend/AGENTS.md](backend/AGENTS.md) | the optional server of a page: registry mirror, pods that start with parts of their image, relay, the gateway of the pods to the internet |
+| [backend/AGENTS.md](backend/AGENTS.md) | the optional server of a page: registry mirror, pods that start with parts of their image, relay, the gateway of the pods to the internet, TURN server |
 | [wasmkernel/AGENTS.md](wasmkernel/AGENTS.md) | the kernel of the pods, its hosts, init, the runtime API |
 | [wasmkernel/cpu/AGENTS.md](wasmkernel/cpu/AGENTS.md) | the CPU emulator and its JIT |
 
@@ -352,6 +352,8 @@ lines and links to `docs/`.
 - **Trimming controllers or APIs**: rejected (-0.4 s boot only).
   The `providerless` build tag of k0s/k3s is a no-op since v1.37.
 - **wasm-opt -Oz**: -0.6 % zst, no faster boot. Rejected.
+  Again on 2026-12-28, also as a slower build only for releases: "`wasm-opt` only
+  in releases" in `wasmkernel/AGENTS.md`.
 - **`GOWASM=satconv,signext`**: no-op, Go 1.27 always emits both.
 - **Eager Wasm compile** (no lazy compile): 2.9 s instead of 0.4 s.
 - **Leader/follower etcd replication between tabs**: moot with the

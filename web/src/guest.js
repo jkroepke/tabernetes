@@ -22,7 +22,7 @@
 // reload. iOS stops the page when the phone is locked, so this happens often.
 import { relay as relayWorker } from "./bridge.js";
 import { browserOf } from "./browser.js";
-import { DEFAULT_RELAY, b64url, exchange, gatheringComplete, listen } from "./relay.js";
+import { DEFAULT_RELAY, b64url, connection, described, exchange, listen } from "./relay.js";
 import { preload, takeWorker, unsupported } from "./vm.js";
 import { wire } from "./wire.js";
 
@@ -31,7 +31,6 @@ const PARAM = "join";
 
 const newKey = () => b64url(crypto.getRandomValues(new Uint8Array(16)));
 const topicOf = async (key) => `tabernetes-${b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`browser ${key}`))).subarray(0, 18))}`;
-const rtc = (stun) => new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] });
 
 // joinLink is the link to page that makes the browser that opens it a node.
 export function joinLink(page, key, relay = DEFAULT_RELAY) {
@@ -58,7 +57,7 @@ export function invitation(hash) {
 // vmAPI, only what can go to the shared worker. real: for a guest with a real kubelet, in place of open:
 // real(pc) makes the node and resolves to {name, ip, cluster, start: what the guest needs for it, uplink}. changed({state, name, pc}) tells what happens:
 // "connecting", "joined", "gone" (it may come back), "removed" (close) or "refused" (with error). It resolves to {url, close} once the relay is there.
-export async function inviteGuest({ page, relay, stun, vm, open, real, leave, changed = () => {} }) {
+export async function inviteGuest({ page, relay, stun, turn, vm, open, real, leave, changed = () => {} }) {
   let stop = () => {}, closed = false, now = null; // the guest: {pc, wire, name}
   const end = (guest, state = "gone", bye = false, error = undefined) => {
     if (!guest || guest.ended) return;
@@ -127,7 +126,7 @@ export async function inviteGuest({ page, relay, stun, vm, open, real, leave, ch
   const answer = async (sdp) => {
     // one guest: another try of it replaces the one before
     end(now, "");
-    const pc = rtc(stun), guest = (now = { pc });
+    const pc = connection({ stun, turn }), guest = (now = { pc });
     changed({ state: "connecting" });
     pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" || pc.connectionState === "closed") end(guest); };
     pc.ondatachannel = ({ channel }) => {
@@ -144,9 +143,8 @@ export async function inviteGuest({ page, relay, stun, vm, open, real, leave, ch
       } });
     };
     await pc.setRemoteDescription({ type: "offer", sdp });
-    await pc.setLocalDescription(await pc.createAnswer());
-    await gatheringComplete(pc, 3000);
-    return guest.ended ? null : pc.localDescription.sdp;
+    const answer = await described(pc);
+    return guest.ended ? null : answer;
   };
 
   // wait listens for offers with key, and no longer for those with the key before.
@@ -193,7 +191,7 @@ export function ownFiles(files) {
 // "joined", "lost" (it tries again), "away" (it stopped trying, a relay counts the messages),
 // "failed" (it cannot join) and "left". real: {text, ready} of a real node, without pods. realNode is the one
 // of realnode.js. Returns {leave, retry}.
-export function guestNode({ key, relay }, { stun, vm, realNode, show }) {
+export function guestNode({ key, relay }, { stun, turn, vm, realNode, show }) {
   const files = { kernelURL: vm.kernelURL, cpuURL: vm.cpuURL, initURL: vm.initURL };
   const pods = new Map(); // worker -> {name, images}
   let name = "", state = "", error = "", pc = null, link = null, workers = new Set(), node = null, real = null, left = false, tries = 0, timer = 0, lock = null;
@@ -243,7 +241,7 @@ export function guestNode({ key, relay }, { stun, vm, realNode, show }) {
     clearTimeout(timer);
     // a hidden page of iOS stops in the middle of it: the next look at it tries again
     if (left || pc || handheld && document.hidden) return;
-    const own = (pc = rtc(stun)), dc = own.createDataChannel("node");
+    const own = (pc = connection({ stun, turn })), dc = own.createDataChannel("node");
     if (!name) tell("connecting");
     own.onconnectionstatechange = () => { if (own.connectionState === "failed") again("the connection failed"); };
     dc.onclose = () => { if (pc === own) again("the cluster closed the connection"); };
@@ -283,10 +281,9 @@ export function guestNode({ key, relay }, { stun, vm, realNode, show }) {
     };
     let slow = 0;
     try {
-      await own.setLocalDescription(await own.createOffer());
-      await gatheringComplete(own, 3000);
+      const offer = await described(own);
       if (!name) slow = setTimeout(() => { if (pc === own) tell("connecting", "no answer yet, the link may be used already"); }, 4000);
-      const sdp = await exchange({ name: "The cluster", relay, topic: await topicOf(key), key }, own.localDescription.sdp, 10000);
+      const sdp = await exchange({ name: "The cluster", relay, topic: await topicOf(key), key }, offer, 10000);
       if (pc === own) await own.setRemoteDescription({ type: "answer", sdp });
     } catch (e) {
       if (pc === own) again(e.message, e.refused);
@@ -318,7 +315,7 @@ export function guestNode({ key, relay }, { stun, vm, realNode, show }) {
 
 // guestPage shows the node in element. It asks first: a link must not make a browser run the
 // containers of somebody else. A page that iOS reloaded goes on by itself.
-export function guestPage(element, link, { stun, vm, realNode }) {
+export function guestPage(element, link, { stun, turn, vm, realNode }) {
   const SEEN = "tabernetes-guest";
   const el = (tag, text, css = "") => { const e = document.createElement(tag); e.textContent = text; e.style.cssText = css; return e; };
   const title = el("h2", "", "margin:0 0 .5em;font-size:1.3em"), text = el("p", "", "margin:0 0 1em"), list = el("ul", "", "margin:0 0 1em;padding-left:1.2em");
@@ -354,7 +351,7 @@ export function guestPage(element, link, { stun, vm, realNode }) {
     away = state === "away";
   };
   let node = null, away = false;
-  const join = () => { node = guestNode(link, { stun, vm, realNode, show }); };
+  const join = () => { node = guestNode(link, { stun, turn, vm, realNode, show }); };
   title.textContent = "Join a Kubernetes cluster";
   text.textContent = "This link makes this browser a node of a cluster that runs in another browser. The cluster then runs containers in this page, for as long as the page is open.";
   button.textContent = "Join with this browser";

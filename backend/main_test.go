@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -188,5 +189,21 @@ func TestToken(t *testing.T) {
 	t.Setenv(tokenEnv, "short")
 	if _, err := readToken(""); err == nil {
 		t.Error("a short token is no error")
+	}
+}
+
+func TestFeatures(t *testing.T) {
+	on, err := parseFeatures(defaultFeatures)
+	if err != nil || len(on) != 4 || on["turn"] {
+		t.Error(on, err)
+	}
+	if on, err := parseFeatures("relay, turn"); err != nil || len(on) != 2 || !on["turn"] {
+		t.Error(on, err)
+	}
+	if _, err := parseFeatures("mirror,cache"); err == nil {
+		t.Error("an unknown one is accepted")
+	}
+	if err := run([]string{"-features", "turn"}); err == nil || !strings.Contains(err.Error(), "-turn-ip") {
+		t.Error("turn without an address:", err)
 	}
 }
