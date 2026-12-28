@@ -149,8 +149,11 @@ async function checkGuests(tab) {
     await tab.sh(`kubectl apply -f - <<'EOF'${pod("tab", "tab-1")}${here ? pod("here", "node-1") : ""}\nEOF`);
     let r = await tab.sh("kubectl wait --for=condition=Ready pod --all --timeout=90s");
     check("the pods run", !r.code, r.out);
-    r = await tab.until("true", () => fs.readdirSync(dir).some((f) => f.endsWith(".head")), 10000);
-    check("the backend made an index of a layer", r.ok);
+    // only a browser that can start a pod with parts of its image asks for one (partsSupported)
+    if (!process.env.FIREFOX) {
+      r = await tab.until("true", () => fs.readdirSync(dir).some((f) => f.endsWith(".head")), 10000);
+      check("the backend made an index of a layer", r.ok);
+    }
     await checkPod(tab, "tab");
     if (here) await checkPod(tab, "here");
     if (here) await checkGuests(tab);
