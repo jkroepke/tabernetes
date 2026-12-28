@@ -4738,16 +4738,16 @@ impl Jit {
         } else {
             self.vget(n);
             match scale {
-                // as floats: on x86 a store of the register, not of a copy in a general one
+                // (as integers: with a store of an f64, zstd unpacks 4 % slower)
                 2 => {
-                    self.simd(31);
+                    self.simd(27);
                     self.b(0);
-                    self.mem(0x38, 0, off);
+                    self.mem(0x36, 0, off);
                 }
                 3 => {
-                    self.simd(33);
+                    self.simd(29);
                     self.b(0);
-                    self.mem(0x39, 0, off);
+                    self.mem(0x37, 0, off);
                 }
                 _ => {
                     self.b(0xfd);

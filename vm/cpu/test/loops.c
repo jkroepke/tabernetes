@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// loops <number> <rounds>: inner loops as programs have them, over arrays with fresh values, for
-// loops.mjs, which reads the names from the lines with LOOP.
+// loops <number> <rounds> [flush]: inner loops as programs have them, over arrays with fresh values, for
+// ops.mjs --loops, which reads the names from the lines with LOOP. flush: with flush to zero.
 #include <arm_neon.h>
 
 typedef unsigned long u64;
@@ -196,6 +196,7 @@ __attribute__((used)) static void run(long *sp)
         hx[i] = r >> 3;
         hy[i] = r >> 14;
     }
+    if (sp[0] > 3) asm volatile("msr fpcr, %0" : : "r"(1L << 24));
     void (*loop)(void) = loops[number(argv[1])];
     for (u64 n = number(argv[2]); n--;) loop();
     sys(93, 0);
