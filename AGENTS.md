@@ -92,7 +92,7 @@ part that you are about to change or measure before you start:
 | [vm/cpu/AGENTS.md](vm/cpu/AGENTS.md) | the CPU emulator and its JIT |
 
 New numbers and dead ends go there, not into this file: agents load it in every session. Where a
-directory has a `BENCH.md` (`backend/` so far), it has how to measure and all results, and its
+directory has a `BENCH.md`, it has how to measure and all results, and its
 `AGENTS.md` only the number that decided something. A `README.md` is for end users: a few friendly
 lines and links to `docs/`.
 
