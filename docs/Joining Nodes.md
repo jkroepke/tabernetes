@@ -208,6 +208,39 @@ sequenceDiagram
 
 `unjoin browser-1` removes it.
 
+### A real node in another browser
+
+`join --remote --kubelet real` makes a link for a whole node: the other browser runs the VM of
+[`join --here`](#a-node-in-the-tab), with the unmodified kubelet, containerd, kube-proxy and
+flannel.
+
+| | `--kubelet virtual` (default) | `--kubelet real` |
+| --- | --- | --- |
+| Name of the node | `browser-1` | `node-1` |
+| Kubelet | in the browser of the cluster | in the other browser |
+| Runtime | [`ctab`](Pods), a VM for each pod | containerd and crun, one VM for the node |
+| First download | the images of its pods | also the node image |
+| Memory there | per pod | about 1.5 GB, up to 4 GB |
+| Phones and tablets | yes | no, they are refused |
+
+```mermaid
+flowchart LR
+  subgraph a["Browser of the cluster"]
+    api["kube-apiserver"]
+    pods["pods of the tabs"]
+  end
+  subgraph b["Other browser"]
+    n1["node-1 (VM)<br/>kubelet, containerd,<br/>kube-proxy, flannel"]
+  end
+  n1 <== "WebRTC: a data channel<br/>for each connection" ==> api
+  n1 <-- "WebRTC: IP packets" --> pods
+```
+
+- The node has a token to join, as a Docker node has: its kubelet talks to the kube-apiserver itself.
+- Its pods reach those of the tabs, of other browsers and of the nodes from `join --here`. Docker
+  nodes are not in that network.
+- After a reload or a lost connection the VM starts again, and the browser joins as a new node.
+
 ## Paired nodes
 
 `join --keep` pairs the node instead (`k8s/tabernetes/paired.go`,

@@ -7,6 +7,11 @@
 //
 //   shared worker <-- MessagePorts --> tab of the cluster <-- WebRTC --> guest
 //
+// With a real kubelet (join --remote --kubelet real) the guest runs a whole node instead, the VM of
+// join --here (realnode.js), and is for it what the container of join --docker is: each connection
+// between the kubelet and the kube-apiserver has a data channel of its own. The packets
+// between nodes and for pods in a browser go over the wire.
+//
 // The guest gets only the workers of its pods to run. What it sends reaches
 // nothing but their ports: no shell, no API and no token of an admin.
 //
@@ -49,20 +54,22 @@ export function invitation(hash) {
 
 // inviteGuest waits for another browser, the guest. open(port, cfg) opens a session (serveTab in bridge.js) and
 // resolves to the name of its node, leave(name) removes the node. vm: the options of
-// vmAPI, only what can go to the shared worker. changed({state, name, pc}) tells what happens:
+// vmAPI, only what can go to the shared worker. real: for a guest with a real kubelet, in place of open:
+// real(pc) makes the node and resolves to {name, ip, cluster, start: what the guest needs for it, uplink}. changed({state, name, pc}) tells what happens:
 // "connecting", "joined", "gone" (it may come back), "removed" (close) or "refused" (with error). It resolves to {url, close} once the relay is there.
-export async function inviteGuest({ page, relay, stun, vm, open, leave, changed = () => {} }) {
+export async function inviteGuest({ page, relay, stun, vm, open, real, leave, changed = () => {} }) {
   let stop = () => {}, closed = false, now = null; // the guest: {pc, wire, name}
-  const end = (guest, state = "gone", bye = false) => {
+  const end = (guest, state = "gone", bye = false, error = undefined) => {
     if (!guest || guest.ended) return;
     guest.ended = true;
+    guest.nodes?.close();
     if (bye) guest.wire?.send({ t: "bye" });
     guest.wire?.close();
     if (bye) setTimeout(() => guest.pc.close(), 500); // the message is on its way
     else guest.pc.close();
     if (guest.name) leave(guest.name);
     if (now === guest) now = null;
-    if (state) changed({ state, name: guest.name });
+    if (state) changed({ state, name: guest.name, error });
   };
 
   // hello: the guest says what it is, and gets its session.
@@ -72,6 +79,26 @@ export async function inviteGuest({ page, relay, stun, vm, open, leave, changed 
     const refuse = (error) => { guest.wire.send({ t: "refused", error }); changed({ state: "refused", error }); };
     if (m.version !== VERSION) {
       refuse(`the page of this browser is Tabernetes ${m.version}, the one of the cluster ${VERSION}: reload both`);
+      return;
+    }
+    if (real) {
+      if (m.handheld === true) { refuse("a real kubelet needs up to 4 GB of memory, more than a phone or tablet gives a page. Make a link with the virtual kubelet for it"); return; }
+      try {
+        const node = await real(guest.pc);
+        guest.name = node.name;
+        if (guest.ended) { leave(guest.name); return; }
+        // The other nodes are in this browser, or behind another tab of it (nodeNetwork in vmworker.js).
+        guest.nodes = new BroadcastChannel(`tabernetes-nodes-${node.cluster}`);
+        const me = node.ip.split(".").reduce((n, b) => n * 256 + Number(b), 0);
+        guest.nodes.onmessage = ({ data }) => { if (data.to === me && !guest.wire.full) guest.wire.send({ t: "packet", to: data.to, packet: data.packet }); };
+        const key = newKey();
+        await wait(key);
+        guest.wire.send({ t: "joined", name: guest.name, key });
+        guest.wire.send({ t: "node", start: node.start, uplink: node.uplink });
+        changed({ state: "joined", name: guest.name, pc: guest.pc });
+      } catch (e) {
+        if (!guest.ended) refuse(e.message);
+      }
       return;
     }
     const { port1, port2 } = new MessageChannel();
@@ -103,9 +130,17 @@ export async function inviteGuest({ page, relay, stun, vm, open, leave, changed 
     changed({ state: "connecting" });
     pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" || pc.connectionState === "closed") end(guest); };
     pc.ondatachannel = ({ channel }) => {
-      if (guest.wire) { channel.close(); return; }
+      if (guest.wire) {
+        if (real && guest.name && channel.label === "api") real.api(channel);
+        else channel.close();
+        return;
+      }
       channel.onclose = () => end(guest);
-      guest.wire = wire(channel, { first: true, onMessage: (m) => { if (m?.t === "hello") void hello(guest, m); } });
+      guest.wire = wire(channel, { first: true, onMessage(m) {
+        if (m?.t === "hello") void hello(guest, m);
+        else if (m?.t === "packet" && m.packet instanceof Uint8Array) guest.nodes?.postMessage({ to: m.to, packet: m.packet });
+        else if (m?.t === "ended") end(guest, "gone", false, String(m.error).slice(0, 1000)); // its real node
+      } });
     };
     await pc.setRemoteDescription({ type: "offer", sdp });
     await pc.setLocalDescription(await pc.createAnswer());
@@ -164,12 +199,13 @@ export function ownFiles(files) {
 // guestNode makes this page the node that the link asked for. vm: the options of vmAPI,
 // with absolute URLs. show({state, name, pods, error}) gets every change: "connecting",
 // "joined", "lost" (it tries again), "away" (it stopped trying, a relay counts the messages),
-// "failed" (it cannot join) and "left". Returns {leave, retry}.
-export function guestNode({ key, relay }, { stun, vm, show }) {
+// "failed" (it cannot join) and "left". real: {text, ready} of a real node, without pods. realNode is the one
+// of realnode.js. Returns {leave, retry}.
+export function guestNode({ key, relay }, { stun, vm, realNode, show }) {
   const files = { kernelURL: vm.kernelURL, cpuURL: vm.cpuURL, initURL: vm.initURL };
   const pods = new Map(); // worker -> {name, images}
-  let name = "", state = "", error = "", pc = null, link = null, workers = new Set(), left = false, tries = 0, timer = 0, lock = null;
-  const tell = (to, why = "") => { state = to; error = why; show({ state, name, error, pods: [...pods.values()] }); };
+  let name = "", state = "", error = "", pc = null, link = null, workers = new Set(), node = null, real = null, left = false, tries = 0, timer = 0, lock = null;
+  const tell = (to, why = "") => { state = to; error = why; show({ state, name, error, real, pods: [...pods.values()] }); };
 
   // iOS stops a page once the screen is off
   const awake = async () => {
@@ -193,6 +229,8 @@ export function guestNode({ key, relay }, { stun, vm, show }) {
 
   const stop = () => {
     clearTimeout(timer);
+    node?.close();
+    node = real = null;
     link?.close();
     link = null;
     if (pc) { pc.onconnectionstatechange = null; pc.close(); }
@@ -222,6 +260,22 @@ export function guestNode({ key, relay }, { stun, vm, show }) {
         filter: ownFiles(files),
         onMessage(m) {
           if (m.t === "spawn") spawn(m);
+          else if (m.t === "packet") node?.packet(m);
+          else if (m.t === "node" && !node) {
+            const own = link;
+            real = { text: "It starts.", ready: false };
+            node = realNode(m, {
+              pc, link,
+              tell(now) { if (link === own) { real = { ready: false, ...now }; tell(state); } },
+              ended(why) {
+                if (link !== own) return;
+                own.send({ t: "ended", error: why });
+                tell("failed", why); // before the cluster closes the connection: it would try again
+                setTimeout(stop, 200); // the message is on its way
+              },
+            });
+            tell(state);
+          }
           else if (m.t === "joined") {
             ({ name, key } = m);
             tries = 0;
@@ -272,7 +326,7 @@ export function guestNode({ key, relay }, { stun, vm, show }) {
 
 // guestPage shows the node in element. It asks first: a link must not make a browser run the
 // containers of somebody else. A page that iOS reloaded goes on by itself.
-export function guestPage(element, link, { stun, vm }) {
+export function guestPage(element, link, { stun, vm, realNode }) {
   const SEEN = "tabernetes-guest";
   const el = (tag, text, css = "") => { const e = document.createElement(tag); e.textContent = text; e.style.cssText = css; return e; };
   const title = el("h2", "", "margin:0 0 .5em;font-size:1.3em"), text = el("p", "", "margin:0 0 1em"), list = el("ul", "", "margin:0 0 1em;padding-left:1.2em");
@@ -290,13 +344,13 @@ export function guestPage(element, link, { stun, vm }) {
     button.remove();
     return;
   }
-  const show = ({ state, name, error, pods }) => {
+  const show = ({ state, name, error, pods, real }) => {
     if (state === "joined") sessionStorage.setItem(SEEN, "1");
     if (state === "failed" || state === "left") sessionStorage.removeItem(SEEN);
     title.textContent = { connecting: "Connecting...", joined: `This browser is the node ${name}`, lost: "Connection lost, trying again...", away: "The cluster is gone", failed: "This browser is not in the cluster", left: "This browser left the cluster" }[state];
     text.textContent = {
       connecting: error ? `Still trying: ${error}.` : "This browser and the cluster find each other.",
-      joined: pods.length ? "Its pods run in this page:" : `It has no pods yet. Keep this page open${handheld ? " and the screen on" : ""}.`,
+      joined: real ? `${real.ready ? "It is Ready. " : real.text ? `${real.text} ` : ""}The real kubelet, containerd and the pods run in a Linux VM in this page, with up to 4 GB of memory. Keep this page open.` : pods.length ? "Its pods run in this page:" : `It has no pods yet. Keep this page open${handheld ? " and the screen on" : ""}.`,
       lost: `${name} is out of the cluster until this page reaches it again.`,
       away: `${name} was a node of its cluster. Is its page still open?`,
       failed: `${error.replace(/\.$/, "")}. ${name ? "To join again, make a new link on the page of the cluster." : "The link may be used already: it works for one browser, while the page of the cluster is open. Make a new one there."}`,
@@ -308,7 +362,7 @@ export function guestPage(element, link, { stun, vm }) {
     away = state === "away";
   };
   let node = null, away = false;
-  const join = () => { node = guestNode(link, { stun, vm, show }); };
+  const join = () => { node = guestNode(link, { stun, vm, realNode, show }); };
   title.textContent = "Join a Kubernetes cluster";
   text.textContent = "This link makes this browser a node of a cluster that runs in another browser. The cluster then runs containers in this page, for as long as the page is open.";
   button.textContent = "Join with this browser";

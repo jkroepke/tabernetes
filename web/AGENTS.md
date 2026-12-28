@@ -196,12 +196,24 @@ the repository, or are names of files in `web/src`.
   about it. The tab of the cluster is the tab side of the session and passes on only
   `spawn`, so the guest reaches no shell and no API. It runs only the files of its own
   page (`ownFiles`), and drops volumes of its own browser. The full node (`join --here`) needs 1.5
-  to 4 GB, more than iOS gives a page (about 1.5 GB), so it was no option. Phones and
+  to 4 GB, more than iOS gives a page (about 1.5 GB), so it is an option
+  since 2026-12-28 (`--kubelet real`, next entry), not the default. Phones and
   tablets (`handheld`) get no spare VM, 1 GiB and four pods, for their memory, and a pod reserves 512 MiB instead of 1 GiB: Safari on an iPhone 11 (4 GB of RAM) refuses the fifth Wasm memory of 1 GiB, also when nothing is written to them (Joe, 2026-12-27); a computer is like a tab. A spare buffer that a pod hands back to another one
   (`link` in `vmworker.js`) does not cross the wire. 20 MB from a pod of the guest to a pod
   of the tab: 21 to 25 MB/s (two headless Chromium on one machine). Both sides must have the same version
   of Tabernetes. The relay counts messages (ntfy.sh: per address and day), so a guest
   whose cluster is gone stops after five tries. Test: `e2e/guest.cjs`.
+- **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.js`, Joe,
+  2026-12-28: a choice between the virtual and the real kubelet): the guest runs `nodeVM` of `vmnode.js`,
+  with the image and registry of the cluster, the files of its own page. For the cluster it is a Docker
+  node: a data channel `api` for each connection to the kube-apiserver, one that the tab opens for each
+  to the kubelet. The uplink (`nodeNet`) and the packets between nodes (the BroadcastChannel of
+  `nodeNetwork`, which ends at the browser) go over the wire. The worker of a VM takes many messages,
+  so `ownUplink` lets only those about flows through. The VM has a BroadcastChannel name of its own: a guest in the
+  browser of the cluster would get each packet twice. Packets are dropped once the wire is 256 frames behind. Two
+  headless Chromium on one machine with 4 cores: Ready 11 s after the start of `join`, 8 MiB between a
+  pod there and one of the tab or of `join --here` in 0.6 to 0.9 s. A lost connection ends the VM, there is
+  no pairing. Test: `e2e/remotenode.cjs`.
 - **`cluster.usage`** (`web/src/usage.js`, `session_usage` of init, 2026-12-27): for a meter on
   the page of the blog, which calls `tabernetesTerminal.usage()`. A browser tells a page neither
   its CPU time nor its memory, so the control plane counts the time inside of Go (`go._resume`)

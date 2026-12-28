@@ -9,6 +9,7 @@ import "./wasm_exec.js";
 import { startTerminal } from "./terminal.js";
 import { DEFAULT_STUN, joinNodes } from "./join.js";
 import { guestPage, invitation } from "./guest.js";
+import { realNode } from "./realnode.js";
 import { proxyBuiltins } from "./proxy.js";
 import { proxyHost } from "./proxyhost.js";
 import { framesURL, opener } from "./open.js";
@@ -96,8 +97,26 @@ export function createNode(element, options = {}) {
 
 // startNode is createNode after the checks, for index.js.
 export function startNode(element, options, url) {
-  guestPage(element, invitation(location.hash), { stun: options.stun ?? DEFAULT_STUN, vm: vmFiles(url) });
+  const vm = vmFiles(url);
+  let isolated; // made for a real node only: it needs the service worker of proxy
+  guestPage(element, invitation(location.hash), {
+    stun: options.stun ?? DEFAULT_STUN,
+    vm,
+    realNode: (m, o) => realNode(m, { ...o, vm: { ...vm, isolated: (isolated ??= isolatedOf(proxyOf(options, url))) } }),
+  });
 }
+
+// proxyOf returns proxyHost for the options: undefined without proxy, null when the browser has no
+// service workers.
+const proxyOf = (options, url) => {
+  const proxy = options.proxy === false ? undefined
+    : options.proxy ?? (url("proxyWorker") && { worker: url("proxyWorker"), scope: new URL("proxy/", url("proxyWorker")).pathname });
+  return proxy ? proxyHost(proxy) : undefined;
+};
+
+// Where the machines with more than one CPU run. Only Chromium has such a frame, and only it has
+// userAgentData.
+const isolatedOf = (host) => (host && navigator.userAgentData ? isolatedWorkers(host) : undefined);
 
 // vmFiles are the files of the VMs of pods, for vmAPI.
 const vmFiles = (url) => ({
@@ -138,16 +157,12 @@ export function start(element, options, url, size = 0) {
   status?.append(nodes, ports);
   // proxy and vnc register listeners of the page: they are made once, not
   // per boot.
-  const proxy = options.proxy === false ? null
-    : options.proxy ?? (url("proxyWorker") && { worker: url("proxyWorker"), scope: new URL("proxy/", url("proxyWorker")).pathname });
-  const host = proxy && proxyHost(proxy);
-  // Where the machines with more than one CPU run. Only Chromium has such a frame, and only it has
-  // userAgentData.
-  const isolated = host && navigator.userAgentData ? isolatedWorkers(host) : undefined;
+  const host = proxyOf(options, url);
+  const isolated = isolatedOf(host);
   if (pods.vm) pods.vm.several = !!pods.vm.severalURL && (!!isolated || crossOriginIsolated);
   const open = opener({ host, frames: framesURL(options.frames) });
   pageBuiltins ??= {
-    ...(proxy ? proxyBuiltins({ host, status: status && ports }) : {}),
+    ...(host !== undefined ? proxyBuiltins({ host, status: status && ports }) : {}),
     ...vncBuiltins({ box: element.parentElement || element }),
   };
   const clusterURL = options.sharedWorker === false ? undefined : url("cluster");
