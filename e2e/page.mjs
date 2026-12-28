@@ -4,7 +4,7 @@
 // mirror (Docker Hub with CORS headers).
 //
 //   /                  the page; /?old: as in a browser without JavaScript Promise Integration,
-//                      /?noframe: its policy forbids frames (ctab/isolated.js)
+//                      /?noframe: its policy forbids frames (ctab/isolated.ts)
 //   /npm               the page with the npm package (open.cjs), if NPM has one
 //   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
 //                      and not asked again (REFRESH=1: tags are)

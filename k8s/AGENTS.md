@@ -121,7 +121,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   ended with `\r\n`, and `kubectl logs ... | grep 'x$'` found nothing. ConfigMaps,
   Secrets and the token are read while the images pull (`resolveConfig`,
   the worker waits for the `config` message). kubectl debug adds two mounts
-  to the running kernel (`add` in `podworker.js`).
+  to the running kernel (`add` in `podworker.ts`).
 - **Files of ConfigMaps in running pods** (`volumes.go`, 2026-12-25): the
   kubelet looks at every pod about once a minute, here an informer says when
   something changed (its objects are dropped down to the names; it starts
@@ -172,14 +172,14 @@ request. Paths start at the root of the repository, or are names of files in `k8
   the VMs at once. The worker starts the first containers itself (`start` of
   the start message), up to the first one with a postStart hook; Go starts the
   ones behind it (`startFrom`).
-- **PersistentVolumes in OPFS** (`provision.go`, `ctab/volumes.js`,
+- **PersistentVolumes in OPFS** (`provision.go`, `ctab/volumes.ts`,
   2026-11-27): the StorageClass `standard` (addons/storage.yaml, default,
   `WaitForFirstConsumer`) belongs to a provisioner in the control plane,
   like an external provisioner: it creates a `local` PV with a node
   affinity to the role `browser` (tab nodes come and go, OPFS is the
   same for all of them), and deletes a released one with its data. A volume
   is a mount of tabfs with the option `export`: the worker writes the changes
-  back every 3 s and on `flush` (vm.js `stop` waits for it, at most 9 s; a
+  back every 3 s and on `flush` (vm.ts `stop` waits for it, at most 9 s; a
   flush that comes while a write-back runs starts one more after it). For
   that, init answers `sync` with `synced` after sync(2), and the kernel hands
   over the tree of the volume. Only the control plane in the SharedWorker
@@ -240,7 +240,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   acknowledge). `kubectl
   port-forward`, `wget <pod IP>` and the kubelet (`exec`, port 60250) open
   TCP connections into the VM (`dial` in `vm.go`, `connect` in
-  `podworker.js`). Pods reach each other directly and Services and the cluster
+  `podworker.ts`). Pods reach each other directly and Services and the cluster
   DNS with the help of Go ("Pod to pod, Services, cluster DNS"); anything else goes out only as HTTP
   on port 80, through `fetch()`. What cost:
   the pod worker posted one message per TCP segment (1460 bytes) through
@@ -274,7 +274,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   (`clusterCIDRs` of the start message; the hooks `claimTCP` and `claimFlow`
   of the TCP/IP stack) and posts `dial`; Go picks a ready endpoint at random
   and checks the policies (`route`). When that is another tab pod, it answers
-  `forward`: `vm.js` gives the two workers a MessagePort to each other
+  `forward`: `vm.ts` gives the two workers a MessagePort to each other
   (`link`, once per pair of pods, also between two tabs), and the IP packets
   go from kernel to kernel. `vm/host/flows.mjs` in the worker of the
   client is the conntrack of a node: NAT of the Service address, one endpoint
@@ -323,7 +323,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   of a pod worker to a node. The tunnel of today is one byte stream per
   connection, for the API and the kubelet (`tunnel.go`). The rest is there: `Router`
   (`vm/host/router.mjs`) and `nodeNet` (`nodenet.go`), see the next entry.
-- **Tab pods and the pods of `join --here`** (`nodenet.go`, `ctab/links.js`, 2026-12-27): before,
+- **Tab pods and the pods of `join --here`** (`nodenet.go`, `ctab/links.ts`, 2026-12-27): before,
   a tab pod reached them with TCP only, through the port-forward, and they reached no tab pod.
   The node needs no route and no TUN device: a pod IP that flannel does not know goes to the
   default gateway, which is the worker of its VM, and with the pod IP as the source, because
@@ -340,20 +340,20 @@ request. Paths start at the root of the repository, or are names of files in `k8
   `vm/AGENTS.md`, "Network: large transfers".
   - Pod to pod: the packets of one run of a kernel go to the other worker
     as one message, but only while a large transfer runs (`link` in
-    `podworker.js`); the buffer of a large frame is used again and comes back
+    `podworker.ts`); the buffer of a large frame is used again and comes back
     over the link; and a pod has the TCP buffer limits of a node with a few
     GiB. That doubled the speed at the same CPU time. Two tabs gain little:
     two renderer processes, and the browser copies the bytes between them.
   - Terminal to pod (`wget <pod IP>`, `vmconn.go`): what the pod sent was
     one new slice per message, garbage of the size of the transfer, and the
     collector took 40 % of the time. Now one buffer per connection is used
-    again, Go writes take the bytes without a copy in `vm.js`, and the
+    again, Go writes take the bytes without a copy in `vm.ts`, and the
     reader says how much it has read (`read`): with 2 MiB on their way the
     worker closes the TCP window of the pod until 1 MiB is left (`wire` in
-    `podworker.js`). Before, what kubectl had not taken yet waited in the
+    `podworker.ts`). Before, what kubectl had not taken yet waited in the
     memory of Go without a limit.
   - The worker of a pod talks to the shared worker through a port of its
-    own (`remoteWorker` in `bridge.ts`, `port` in `podworker.js`). Before,
+    own (`remoteWorker` in `bridge.ts`, `port` in `podworker.ts`). Before,
     the tab passed on every message: two hops and a task of the main
     thread, 0.3 ms each way for the question about a new connection, of
     which Go takes 0.2 ms. Only `start` and `warm` still go through the
@@ -395,7 +395,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   connection, UDP flow and ping of a tab pod and sees its DNS queries, so it
   checks the policies there, at the dial
   (after the Service picked an endpoint, like after the DNAT of kube-proxy).
-  A denied packet is dropped (`drop` in `podworker.js` forgets the held
+  A denied packet is dropped (`drop` in `podworker.ts` forgets the held
   one, so the retransmission is checked again and a new policy works on the
   next try), not refused: the client times out as with Calico or Cilium. An
   open connection or flow stays, as with conntrack. DNS

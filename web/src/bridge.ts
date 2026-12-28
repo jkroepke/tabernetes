@@ -8,28 +8,20 @@
 //   worker -> tab   the output of the shell, calls of the builtins of the
 //                   terminal, status lines, and the workers of the pods
 //
-// A shared worker cannot start workers, so the VMs (podworker.js) and the
+// A shared worker cannot start workers, so the VMs (podworker.ts) and the
 // language models (gpuworker.ts) of the pods of a tab run in workers of the
 // tab. The worker asks the tab to start one ("spawn") and talks to it
-// through a MessagePort that the tab relays. vm.js and gpu.ts run in the
+// through a MessagePort that the tab relays. vm.ts and gpu.ts run in the
 // shared worker unchanged, with spawn in place of new Worker. The worker
 // of a pod gets a second MessagePort, which the tab hands to it: what the
 // two say to each other does not pass through the tab then.
 
-import { vmAPI, postStart, severalWorker, takeWorker, workerError } from "../../ctab/vm.js";
+import { vmAPI, postStart, severalWorker, takeWorker, workerError } from "../../ctab/vm.ts";
 import { gpuAPI } from "./gpu.ts";
 import { readFile, writeFile } from "./files.ts";
 import { controlPlane } from "./usage.ts";
+import type { PodWorker, Spawn } from "../../ctab/types.ts";
 import type { GoSession, GuestInfo, Isolated, OnOutput, Output, Pods, Proxy as TabProxy, SessionHost, ShellBuiltin, ShellContext } from "./types.ts";
-
-/** A Worker, as far as vm.js and gpu.ts use one: a real one, or one of the tab (remoteWorker). */
-export interface PageWorker {
-  onmessage: ((e: any) => void) | null;
-  onerror: ((e: any) => void) | null;
-  postMessage(m: any, transfer?: Transferable[]): void;
-  terminate(): void;
-}
-export type Spawn = (url: string, options?: { direct?: boolean; several?: string }) => PageWorker;
 
 /** A call that waits for its answer. */
 interface Call { resolve(v: any): void; reject(e: Error): void }
@@ -142,10 +134,10 @@ export async function serveTab(port: MessagePort, cfg: Pods & { guest?: GuestInf
   return session;
 }
 
-// remoteWorker is a Worker of the tab, as far as vm.js and gpu.ts use one:
+// remoteWorker is a Worker of the tab, as far as vm.ts and gpu.ts use one:
 // postMessage, onmessage, onerror and terminate.
 //
-// direct: the worker takes a port of its own (podworker.js "port"), and
+// direct: the worker takes a port of its own (podworker.ts "port"), and
 // only the messages that the tab has to add something to go through the
 // tab (relay): start and warm, which get the Modules there. Through the tab
 // a message took two hops and a task of the main thread, which is busy when
@@ -153,13 +145,13 @@ export async function serveTab(port: MessagePort, cfg: Pods & { guest?: GuestInf
 // direct port says after which number its next messages come ("after"), so
 // that none of them overtakes a start.
 // several: the URL of the kernel for more than one CPU, if the machine in it may
-// use them (severalWorker in vm.js).
-function remoteWorker(port: MessagePort, url: string, { direct, several }: { direct?: boolean; several?: string } = {}): PageWorker {
+// use them (severalWorker in vm.ts).
+function remoteWorker(port: MessagePort, url: string, { direct, several }: { direct?: boolean; several?: string } = {}): PodWorker {
   const ch = new MessageChannel(), own = direct ? new MessageChannel() : null;
   port.postMessage({ t: "spawn", url, several, p: ch.port2, d: own?.port2 }, own ? [ch.port2, own.port2] : [ch.port2]);
   const p = ch.port1, d = own?.port1;
   let seq = 0;
-  const w: PageWorker = {
+  const w: PodWorker = {
     onmessage: null,
     onerror: null,
     postMessage(m, transfer: Transferable[] = []) {
@@ -183,13 +175,13 @@ function remoteWorker(port: MessagePort, url: string, { direct, several }: { dir
 
 // tabSession is the session of this tab in the shared worker, over port.
 // The methods are those of session.go, but all return Promises. host has
-// status(text) and isolated (what isolatedWorkers of isolated.js returned).
+// status(text) and isolated (what isolatedWorkers of isolated.ts returned).
 export function tabSession(port: MessagePort, { status, isolated }: { status(text: string): void; isolated: Isolated }) {
   let seq = 0;
   const calls = new Map<number, Call>();
   let builtins: Record<string, ShellBuiltin> = {}; // of the command line that runs
   let write: OnOutput = () => {};
-  const workers = new Set<PageWorker>(); // of the pods of this tab, started for the worker
+  const workers = new Set<PodWorker>(); // of the pods of this tab, started for the worker
   const requests = new Set<() => void>(); // of fetch and WebSocket, that still run
   let stopped = false;
   const call = (m: string, a: unknown[], extra = {}, transfer: Transferable[] = []) => new Promise<any>((resolve, reject) => {
@@ -300,14 +292,14 @@ function gpuAdapter() {
 
 // relay passes the messages of a worker of this tab and the shared worker on.
 // workers holds it while it runs.
-export function relay(w: PageWorker, p: MessagePort, direct: MessagePort | undefined, workers: Set<PageWorker>) {
+export function relay(w: PodWorker, p: MessagePort, direct: MessagePort | undefined, workers: Set<PodWorker>) {
   workers.add(w);
   // from here on the worker of a pod talks to the shared worker itself
   if (direct) w.postMessage({ type: "port", port: direct }, [direct]);
   w.onmessage = ({ data }) => p.postMessage({ m: data }, buffers(data));
   w.onerror = (e) => { e.preventDefault(); p.postMessage({ error: workerError(e) }); };
   // The start message of a pod gets the Modules of the kernel and the CPU
-  // of this tab (postStart in vm.js). That takes a moment the first time: the messages
+  // of this tab (postStart in vm.ts). That takes a moment the first time: the messages
   // keep their order.
   let order: Promise<unknown> = Promise.resolve();
   p.onmessage = ({ data }) => {

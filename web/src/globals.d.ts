@@ -8,7 +8,6 @@ declare global {
   const KERNEL_VERSION: string;
   const TABERNETES_BUILD: string;
   const TABERNETES_IMAGE: string;
-  const TABERNETES_VERSION: string;
   const TABERNETES_WASM_SIZE: number;
 
   // of wasm_exec.js
@@ -38,7 +37,6 @@ declare global {
   interface Navigator {
     /** Chromium only */
     readonly deviceMemory?: number;
-    readonly userAgentData?: { readonly platform: string };
   }
   interface StorageEstimate {
     /** Chromium only */

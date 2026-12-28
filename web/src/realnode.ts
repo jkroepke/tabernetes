@@ -6,7 +6,7 @@ import { nodeVM } from "../../ntab/vmnode.js";
 import type { VMOptions } from "./types.ts";
 import type { Wire } from "./wire.ts";
 
-// What the control plane tells the VM of a real node about its flows (peer in links.js). Its worker
+// What the control plane tells the VM of a real node about its flows (peer in links.ts). Its worker
 // takes many more messages, which are not for a cluster in another browser.
 const FLOWS = new Set(["link", "unlink", "forward", "answer", "refuse", "drop"]);
 

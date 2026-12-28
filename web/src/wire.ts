@@ -63,7 +63,7 @@ export function decode(json: string, body: Uint8Array, port: (n: number) => Mess
 
 // slim leaves out what the other side does not need: the list of what a message
 // transfers (x, bridge.ts), which it makes itself, and of a message between two pods
-// (link in podworker.js) the spare buffers and what is behind a frame in its buffer.
+// (link in podworker.ts) the spare buffers and what is behind a frame in its buffer.
 function slim(m: any) {
   if (m?.x) return { ...m, x: [] };
   if (Array.isArray(m?.f) && Array.isArray(m.n)) return { ...m, f: m.f.map((b: ArrayBuffer, i: number) => (b.byteLength > m.n[i] ? b.slice(0, m.n[i]) : b)), s: [] };

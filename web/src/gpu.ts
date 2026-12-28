@@ -3,7 +3,7 @@
 // in it (gpuworker.ts). Stopping the pod ends the worker, which frees the GPU
 // memory for sure.
 
-import type { PageWorker, Spawn } from "./bridge.ts";
+import type { PodWorker, Spawn } from "../../ctab/types.ts";
 
 export interface GPUInfo {
   description: string;
@@ -15,7 +15,7 @@ export type GPU = ReturnType<typeof gpuAPI>;
 
 // In the shared worker, spawn starts the worker in the tab and adapter asks
 // the tab (bridge.ts).
-export function gpuAPI(workerURL: string, { spawn = (u) => new Worker(u) as PageWorker, adapter }: { spawn?: Spawn; adapter?: () => Promise<GPUInfo | null> } = {}) {
+export function gpuAPI(workerURL: string, { spawn = (u) => new Worker(u) as PodWorker, adapter }: { spawn?: Spawn; adapter?: () => Promise<GPUInfo | null> } = {}) {
   return {
     // adapter resolves to null without WebGPU.
     async adapter(): Promise<GPUInfo | null> {

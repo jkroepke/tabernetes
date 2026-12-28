@@ -8,14 +8,14 @@ import { mirrorsOf } from "../../vm/api/images.mjs";
 import { DEFAULT_RELAY, DEFAULT_STUN, connection, described, exchange, sayGone, stunFlag } from "./relay.ts";
 import { serveTab } from "./bridge.ts";
 import { inviteGuest } from "./guest.ts";
-import { nodePeer } from "../../ctab/links.js";
-import { nodeDown, nodeUp } from "../../ctab/nodegateway.js";
+import { nodePeer } from "../../ctab/links.ts";
+import { nodeDown, nodeUp } from "../../ctab/nodegateway.ts";
 import { pipe } from "./tabs.ts";
 import { qrLines, qrSVG } from "./qr.ts";
 import { progressLine } from "./progress.ts";
 import { openTerm } from "./screen.ts";
 import { MAX_CPUS, nodeVM } from "../../ntab/vmnode.js";
-import { unsupported } from "../../ctab/vm.js";
+import { unsupported } from "../../ctab/vm.ts";
 import type { NodeVM } from "../../ntab/vmnode.js";
 import type { Terminal } from "@xterm/xterm";
 import type { JoinedNode, JoiningNode, JoinOptions, LocalJoinOptions, LocalNode, NodeShell, Progress, RemoteChange, RemoteInvitation, RemoteJoinOptions, ShellOptions } from "./public.ts";
@@ -177,7 +177,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     dc.onclose = () => { clearTimeout(t); reject(new Error("data channel closed")); };
   });
 
-  // gatewayOf returns what makes a data channel to the node for the pods that it is a gateway for (nodegateway.js).
+  // gatewayOf returns what makes a data channel to the node for the pods that it is a gateway for (nodegateway.ts).
   const gatewayOf = (pc: RTCPeerConnection) => async () => {
     const { port1, port2 } = new MessageChannel();
     pipe(await channels(pc)("gateway"), port1, true);

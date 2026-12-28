@@ -1,7 +1,9 @@
 // Types that several files share: the calls of the Go program (k8s/tabernetes), and what the terminal
 // gives its commands.
 import type { Terminal } from "@xterm/xterm";
-import type { RegistryMirror } from "./public.ts";
+import type { MachineUse, VMOptions } from "../../ctab/types.ts";
+
+export type { Internet, Isolated, MachineUse, Registry, VMFiles, VMOptions } from "../../ctab/types.ts";
 
 /** The Go of wasm_exec.js, with the parts of its inside that a snapshot needs (wasm.ts, hibernate.ts). */
 export interface Go {
@@ -131,7 +133,7 @@ export interface ControlPlane {
 /** What the session of a tab can use of it (session.go). */
 export interface SessionHost {
   status(text: string): void;
-  vm?: ReturnType<typeof import("../../ctab/vm.js").vmAPI>;
+  vm?: ReturnType<typeof import("../../ctab/vm.ts").vmAPI>;
   gpu?: import("./gpu.ts").GPU;
   guest?: GuestInfo;
 }
@@ -168,14 +170,6 @@ export type TerminalBuiltin = (args: string[], ctx: BuiltinContext) => unknown;
 export type TerminalBuiltins = Record<string, TerminalBuiltin>;
 
 type Awaitable<T> = T | Promise<T>;
-
-export interface MachineUse {
-  name: string;
-  cpu: number;
-  memory: number;
-  received: number;
-  sent: number;
-}
 
 /**
  * The session of a tab (session.go): its shell, kubectl and its kubelet. In the shared worker, the calls of
@@ -226,33 +220,6 @@ export interface PartSink {
 export interface PartSource {
   take(n: number): Promise<BufferSource>;
 }
-
-export type Registry = string | Record<string, string | RegistryMirror>;
-
-/** The gateway of the options (gatewayOption in ctab/gateway.js). */
-export type Internet = { url: string; token: string } | false | undefined;
-
-/** The files of the VMs of the pods, and what the pods can use: the options of vmAPI (ctab/vm.js). */
-export interface VMFiles {
-  version: string;
-  unsupported: string;
-  workerURL: string;
-  kernelURL: string;
-  severalURL?: string;
-  cpuURL: string;
-  initURL: string;
-}
-export interface VMOptions extends VMFiles {
-  registry?: Registry;
-  internet?: Internet;
-  /** whether a machine may have more than one CPU */
-  several?: boolean;
-  noSpare?: boolean;
-  isolated?: Isolated;
-}
-
-/** Starts a worker in the isolated frame (isolatedWorkers in ctab/isolated.js). */
-export type Isolated = ReturnType<typeof import("../../ctab/isolated.js").isolatedWorkers> | undefined;
 
 /** What the pods of a tab run on. */
 export interface Pods {

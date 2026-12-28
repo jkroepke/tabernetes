@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// A node of join --docker is the gateway of the pods in the tabs (ctab/nodegateway.js, node/agent/gateway.go),
+// A node of join --docker is the gateway of the pods in the tabs (ctab/nodegateway.ts, node/agent/gateway.go),
 // on the real page (page.mjs, without GATEWAY). Only its agent runs here, without a kubelet, so this needs
 // no Docker; docker.cjs has the whole node. The outside is this machine. Takes about a minute.
 //

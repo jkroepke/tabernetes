@@ -3,7 +3,7 @@
 // Finds out which functions of the binary a visitor needs first, for
 // split.mjs. It runs the binary of snapshot.mjs in Node.js like the page does.
 // V8 compiles a function when it runs for the first time, so what it has
-// compiled is what ran. The pods run nowhere: a stand-in for ctab/vm.js
+// compiled is what ran. The pods run nowhere: a stand-in for ctab/vm.ts
 // answers as if they did.
 //
 // Without <out> it writes hot.txt: a first visit with the usual first commands

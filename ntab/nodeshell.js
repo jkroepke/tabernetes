@@ -5,7 +5,7 @@ import { openSession } from "../vm/api/session.mjs";
 
 const EXEC_PORT = 60250; // of init (vm/init/init.c)
 
-// connection is a connection of a VM (connect in vm.js) as session.mjs uses one.
+// connection is a connection of a VM (connect in vm.ts) as session.mjs uses one.
 // shown(fn) calls fn once the terminal has shown all that came: the node waits while the
 // terminal is behind.
 function connection(handle, shown) {

@@ -7,7 +7,7 @@ import { installFS } from "./fs.ts";
 import { clusterState, loadHome, saveHome, forget, sweepLayers, keepStorage } from "./state.ts";
 import { zstdFrames, instantiate, runGo } from "./wasm.ts";
 import { coldParts } from "./coldparts.ts";
-import { vmAPI, prepareWorker, unsupported } from "../../ctab/vm.js";
+import { vmAPI, prepareWorker, unsupported } from "../../ctab/vm.ts";
 import { gpuAPI } from "./gpu.ts";
 import { sayAllGone } from "./relay.ts";
 import { dropFiles, fileBuiltins, quote, readFile, writeFile } from "./files.ts";

@@ -333,7 +333,7 @@ What a large transfer between two pods cost was not the kernels but what is arou
   next packet. A device now gets `defer(fn)` from `boot()`: fn runs when the kernel gives its
   thread away (`idle`, `yield`), or 0.2 ms later while it stays busy (the kernel reads the
   clock all the time, and that looks at it). The page uses it to send the packets of one run
-  as one message (`link` in `ctab/podworker.js` of tabernetes), but only in a large
+  as one message (`link` in `ctab/podworker.ts` of tabernetes), but only in a large
   transfer: a request or an answer that waits for the end of the run made small requests
   10 % slower, because the two kernels then work one after the other.
 - **New memory per packet.** A frame was a new `Uint8Array`: the engine clears it, and the
@@ -478,7 +478,7 @@ after a rename replaced it, and an fcntl lock beside a flock.
 Against 9p, an nginx start makes 156 calls of the host instead of 908, and `cat` of every file of the Debian image takes
 578 instead of 1276 ms ([BENCH.md](BENCH.md#files)).
 
-In the page (`ctab/podworker.js`):
+In the page (`ctab/podworker.ts`):
 
 - **The index of a layer is a file of the image store** (`<digest>.tabfs` beside the tar
   and its JSON index, `api/layers.mjs`): written at the pull (in the layer worker; the
@@ -533,7 +533,7 @@ itself is not a cost in Chromium (a write of 4 KiB: 9 us, a flush: ~30 ms). Two 
 - **A persistent volume was a copy in memory.** The worker read every file of the volume
   into one blob at the start of the pod, written pages lived in the store in memory, and
   a changed file went to OPFS whole, every 3 s. Now a volume is three files of OPFS
-  (`api/volume.mjs`, opened by `ctab/volumes.js`): `data` is slots of one page, and
+  (`api/volume.mjs`, opened by `ctab/volumes.ts`): `data` is slots of one page, and
   `index-0` and `index-1` are written in turn (a header with a generation and a checksum,
   the tree as JSON, and per file the runs of its pages: page, slot, count). The kernel
   mounts the tree with a blob whose reads go to the slots, so a file is read when the pod
@@ -666,12 +666,12 @@ and the frame below has to come first ("Numbers"). What the kernel does differen
 **In the page.** A browser gives several workers one memory only in a page that is cross-origin isolated.
 That takes headers, which GitHub Pages does not send, and which would forbid the page around the
 terminal much of what it has. `Document-Isolation-Policy` isolates one frame without a reload,
-whatever the page around it is, and the service worker of `proxy` can send it (`ctab/isolated.js`,
+whatever the page around it is, and the service worker of `proxy` can send it (`ctab/isolated.ts`,
 `isolated` in `web/proxy-sw.js`). What to know:
 
 - Only Chrome and Edge have it, since 137. In Firefox and Safari (unless the page itself is isolated), in a
   page whose policy forbids the frame (`frame-src`), and without a service worker, a machine has one
-  CPU (`severalWorker` in `ctab/vm.js`). A pod has the kernel for one then, a node the same as elsewhere:
+  CPU (`severalWorker` in `ctab/vm.ts`). A pod has the kernel for one then, a node the same as elsewhere:
   Chromium 159 and Firefox 162 give one worker a shared memory without isolation. Not tried in Safari.
 - Chrome shows an error page in a frame that the policy forbids, and says `load`. Firefox says `error`: a node
   waited there forever at first. `node.cjs` has such a page for its second node.
@@ -687,7 +687,7 @@ whatever the page around it is, and the service worker of `proxy` can send it (`
 - **A computer with Arm needs LSE** for more than one CPU (Armv8.1): V8 compiles an atomic operation to
   LDAXR and STLXR without it, and that is no full barrier. Every Mac and every Arm computer with Windows 11 has
   it, a Raspberry Pi 4 has not, and a page cannot ask. So a node gets one CPU on an Arm computer with
-  another system (`atomics` in `ctab/isolated.js`). `navigator.platform` is "Linux x86_64" in Chromium on
+  another system (`atomics` in `ctab/isolated.ts`). `navigator.platform` is "Linux x86_64" in Chromium on
   every Linux, only `userAgentData` tells the architecture.
 
 **Tests.** `CPUS=<n>` runs the kernel tests on the kernel of a node with n CPUs, `test/user/smptest.c` checks what
@@ -764,7 +764,7 @@ Threads of one process cannot work that way. Not built.
 
 ## In tabernetes
 
-- The worker of a pod (`ctab/podworker.js`) uses the [runtime API](#the-runtime-api) by
+- The worker of a pod (`ctab/podworker.ts`) uses the [runtime API](#the-runtime-api) by
   function calls. Pull policies, the layout of ConfigMap volumes, exec and port-forward for
   the kubelet, the cluster network and the probes are above it.
 - The tab compiles `vmlinux.wasm` and `a64-cpu.wasm` once and posts the Modules with the
@@ -772,9 +772,9 @@ Threads of one process cannot work that way. Not built.
   first pod is made at the prompt and runs `warm` of init in a kernel that is thrown away
   (a page is compiled there after 10000 instructions). `warm` runs a program and starts a pod of its own, so that the
   first pod finds the code of both compiled ("The start of a pod"). One worker compiles the hot code of all
-  pods (`compileWorker` in `ctab/vm.js`).
+  pods (`compileWorker` in `ctab/vm.ts`).
 - Without JSPI no pod starts, and its event says which browser it needs
-  (`unsupported` in `ctab/vm.js`).
+  (`unsupported` in `ctab/vm.ts`).
 - `vm.halt()` of `host/kernel.mjs` ends a kernel: no call of the host returns anymore.
 - `e2e/page.mjs` serves `dist/` with a page and a stand-in of
   the registry mirror (with a cache on disk); `check.cjs [name ...]` runs the list of pod
@@ -800,7 +800,7 @@ Threads of one process cannot work that way. Not built.
 - Firefox 162 (headless, 2026-12-25) passes the same checks. The first pod took 6.8 s
   there at first: the layers were written to OPFS in chunks of 16 KiB (`batched` in
   `api/layers.mjs`), 2.5 s since then. And some first pods never started: Firefox can
-  freeze a worker that starts a worker (`podWorker` in `ctab/vm.js`), 4 of ~35 first
+  freeze a worker that starts a worker (`podWorker` in `ctab/vm.ts`), 4 of ~35 first
   visits before, none of 50 since the tab starts them.
 
 ### RAM on demand (2026-12-26)

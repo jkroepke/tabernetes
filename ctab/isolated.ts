@@ -6,6 +6,8 @@
 // 137. Firefox and Safari do not: a machine has one CPU there, unless the page itself is
 // isolated.
 
+import type { WorkerFailure } from "./types.ts";
+
 // how long the frame may take to say that it is there: once it is loaded, and in all
 const SILENT = 1000;
 const LATEST = 15000;
@@ -22,25 +24,25 @@ export async function atomics() {
   return /x86|mac|win/i.test(name);
 }
 
-// isolatedWorkers returns a function that starts a worker (podworker.js) in the isolated frame of this
+// isolatedWorkers returns a function that starts a worker (podworker.ts) in the isolated frame of this
 // page: (url, kernelURL, port, failed). The worker gets the port, which carries all of its messages,
 // and the kernel from the frame, which keeps it compiled for the next machine; failed(event) gets
 // its errors. It resolves to terminate(), or to null when the browser or the policy of the page
 // does not allow such a frame; the port is still there then.
-export function isolatedWorkers(host) {
-  let opening = null; // promise of what open returned
+export function isolatedWorkers(host: { scope: string; hello(): Promise<unknown> }) {
+  let opening: Promise<{ port: MessagePort; close(): void } | null> | null = null; // promise of what open returned
   let last = 0, timer = 0;
-  const workers = new Map(); // number -> failed
+  const workers = new Map<number, (e: WorkerFailure) => void>(); // number -> failed
 
   // open makes the frame: {port: to its script (inIsolated in proxy-sw.js), close()}, or null
-  async function open() {
+  async function open(): Promise<{ port: MessagePort; close(): void } | null> {
     const frame = document.createElement("iframe");
     // Not hidden: Chrome gives the process of a frame that it does not draw less CPU time.
     frame.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none";
     frame.tabIndex = -1;
     frame.ariaHidden = "true";
     const settled = new AbortController(), { signal } = settled;
-    const there = await new Promise((resolve) => { // {port, lock}, or null
+    const there = await new Promise<{ port: MessagePort; lock: string } | null>((resolve) => { // {port, lock}, or null
       // whatever happens to the frame, the machine starts, and the next one tries again
       setTimeout(() => { if (!signal.aborted) { opening = null; resolve(null); } }, LATEST);
       addEventListener("message", ({ source, data, ports }) => {
@@ -70,7 +72,7 @@ export function isolatedWorkers(host) {
     return { port, close };
   }
 
-  return async (url, kernelURL, port, failed) => {
+  return async (url: string, kernelURL: string, port: MessagePort, failed: (e: WorkerFailure) => void) => {
     clearTimeout(timer);
     const id = ++last;
     workers.set(id, failed);
