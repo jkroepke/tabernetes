@@ -463,6 +463,15 @@ test("a limit below what the programs use is refused, and no program dies for it
   assert.equal((await exec(pod, 0, "stat", "-c", "%s", "/dev/shm/x")).out, `${100 * MiB}\n`);
 });
 
+test("a limit above what the programs use is taken right after they gave back memory", { skip: skip || (!env.KTEST_STATIC && "KTEST_STATIC is not set"), timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }], {}, { memory: 1024 * MiB, reserve: 1024 * MiB, files: { "ktest.bin/init": fs.readFileSync(env.KTEST_STATIC) } });
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await exec(pod, 0, "/ktest.bin/init", "free-memory")).out, "ktest: all ok\n");
+    assert.equal(await setLimit(pod, 80), "");
+    assert.equal(await setLimit(pod, 1000), "");
+  }
+});
+
 test("a cache of files does not take the RAM that programs may have", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP }], {}, { memory: 1024 * MiB, reserve: 1024 * MiB });
   const { out } = await exec(pod, 0, "sh", "-c", `${fill(500, "/big")}; sync; dd if=/big of=/dev/null bs=1M 2>&1 | grep copied; grep ^Cached: /proc/meminfo; ${fill(300)}; stat -c %s /dev/shm/x`);

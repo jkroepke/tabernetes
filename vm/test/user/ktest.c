@@ -576,6 +576,22 @@ static void test_trace_calls(void)
   kill(pid, SIGKILL);
   while (waitpid(-1, &st, __WALL) > 0) ;
 
+  // from the exit of a call it runs the next instruction
+  pid = traced(write_a_byte, PTRACE_O_TRACESYSGOOD);
+  do {
+    step_to(pid, PTRACE_SYSCALL);
+    ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov);
+  } while (regs.regs[8] != SYS_write);
+  step_to(pid, PTRACE_SYSCALL);
+  ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov);
+  pc = regs.pc;
+  st = step_to(pid, PTRACE_SINGLESTEP);
+  ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov);
+  CHECK("ptrace single step from the exit of a call", WIFSTOPPED(st) && regs.pc != pc, "status %x, moved %lld", st, (long long)(regs.pc - pc));
+  kill(pid, SIGKILL);
+  while (waitpid(-1, &st, __WALL) > 0) ;
+  (void)!read(trace_pipe[0], &c, 1);
+
   // PTRACE_SYSEMU: the tracer does the call, the kernel must not
   c = 0;
   pid = traced(write_a_byte, 0);
@@ -695,6 +711,26 @@ static void test_misc(void)
   { long r = syscall(500, 0); CHECK("ENOSYS", r == -1 && errno == ENOSYS, "%ld %d", r, errno); }
 }
 
+// Each thread takes 100 MiB and gives them back: the free pages stay in the lists of its CPU
+static void *take_and_free(void *arg)
+{
+  size_t size = 100 << 20;
+  char *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+  for (size_t i = 0; p != MAP_FAILED && i < size; i += PG)
+    p[i] = 1;
+  munmap(p, size);
+  return arg;
+}
+
+static void free_memory(void)
+{
+  pthread_t t[4];
+
+  for (int i = 0; i < 4; i++) pthread_create(&t[i], NULL, take_and_free, NULL);
+  for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+}
+
 int main(int argc, char **argv)
 {
   const char *which = argc > 1 ? argv[1] : "all";
@@ -707,6 +743,7 @@ int main(int argc, char **argv)
   if (all || !strcmp(which, "threads")) test_threads();
   if (all || !strcmp(which, "ptrace")) { test_ptrace(); test_step_over_calls(); test_trace_calls(); }
   if (!strcmp(which, "take-all-memory")) take_all_memory();
+  if (!strcmp(which, "free-memory")) free_memory();
   printf(failed ? "ktest: %d FAILED\n" : "ktest: all ok\n", failed);
   return failed != 0;
 }
