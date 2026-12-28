@@ -51,18 +51,19 @@ const WASM_SIZE = typeof TABERNETES_WASM_SIZE === "number" ? TABERNETES_WASM_SIZ
 let created = false;
 let pageBuiltins = null;
 
-// check is what the calls that start something in element have in common.
-function check(who, name, element) {
-  if (!(element instanceof Element)) throw new TypeError(`${who}: ${name} must be a DOM element`);
+// terminalOf returns the option terminal, after the checks of the calls that start something.
+function terminalOf(who, options, needed) {
+  // until v2.4 the element was an argument of its own
+  if (options instanceof Element) throw new TypeError(`${who}: the element is an option now: ${who}({ terminal: element, ... })`);
+  const { terminal } = options;
+  // null is an element that the page did not find
+  if ((needed || terminal !== undefined) && !(terminal instanceof Element)) throw new TypeError(`${who}: terminal must be a DOM element`);
   if (created) throw new Error(`${who}: a page runs one cluster or node`);
+  return terminal;
 }
 
 export function createCluster(options = {}) {
-  // until v2.4 the element was an argument of its own
-  if (options instanceof Element) throw new TypeError("createCluster: the element is an option now: createCluster({ terminal: element, ... })");
-  const element = options.terminal;
-  // null is an element that the page did not find
-  check("createCluster", "terminal", element === undefined ? document.documentElement : element);
+  const element = terminalOf("createCluster", options);
   const url = urls(options);
   // these throw before anything starts
   framesURL(options.frames);
@@ -96,9 +97,9 @@ function urls({ files = {}, assets: base }) {
 export const invited = () => !!invitation(location.hash);
 
 // createNode makes this page a node of the cluster in the browser of another computer
-// (guest.js). It downloads no control plane.
-export function createNode(element, options = {}) {
-  check("createNode", "element", element);
+// (guest.js). It downloads no control plane, and shows in the element of terminal what it asks and does.
+export function createNode(options = {}) {
+  const element = terminalOf("createNode", options, true);
   if (!invited()) throw new Error("createNode: the address of the page has no invitation");
   startNode(element, options, urls(options));
   created = true;

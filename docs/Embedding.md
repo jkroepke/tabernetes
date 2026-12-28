@@ -34,6 +34,7 @@
 
 - `terminal` is the element for the terminal. Without it, the page has only the API and shows nothing
   itself. Until v2.4 the element was the first argument, `createCluster(element, options)`.
+  `createNode` below always needs it.
 - `files` has other URLs for single files, for example with a fingerprint in their
   names, and `size` is the size of `tabernetes.wasm.zst` in bytes, for the progress. Without
   `assets`, `files` must name all files, with `false` for those that you leave out.
@@ -141,8 +142,8 @@ call `createNode` there, with the same options:
 ```js
 import { createCluster, createNode, invited } from "/tabernetes/tabernetes.js";
 
-if (invited()) createNode(element, options);
-else createCluster({ terminal: element, ...options });
+if (invited()) createNode(options); // the element of terminal asks the visitor
+else createCluster(options);
 ```
 
 `createNode` asks before it joins, because the cluster of somebody else then runs its

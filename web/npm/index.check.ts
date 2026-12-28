@@ -79,7 +79,9 @@ createCluster({ gateway: false });
 createCluster({ gateway: { token: "a token" } });
 createCluster({ node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
 
-if (invited()) createNode(document.body, { assets: "/tabernetes/" });
+if (invited()) createNode({ terminal: document.body, assets: "/tabernetes/" });
+// @ts-expect-error: a node needs an element, to ask before it joins
+if (invited()) createNode({ assets: "/tabernetes/" });
 const guest: RemoteInvitation = await cluster.join({ remote: true, onChange: ({ state, error }) => console.log(state, error) });
 const guestName: string = await guest.ready;
 console.log(guest.svg, guest.url, guestName);

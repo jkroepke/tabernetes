@@ -12,7 +12,7 @@ Docker nodes join over WebRTC. See it on
 
 > [!WARNING]
 > The JavaScript API is experimental: it may change in a minor release. Until 2.4 the element of the
-> terminal was the first argument, `createCluster(element, options)`; now it is the option `terminal`.
+> terminal was the first argument, `createCluster(element, options)`; now it is the option `terminal`, also of `createNode`.
 
 ## Use
 
@@ -203,8 +203,8 @@ Another browser can be a node too, on a phone or a computer, like with `join --r
 It opens your page through a link or its QR code, and the page then calls `createNode` instead of `createCluster`:
 
 ```js
-if (invited()) createNode(element, options);
-else createCluster({ terminal: element, ...options });
+if (invited()) createNode(options); // the element of terminal asks the visitor
+else createCluster(options);
 
 const other = await cluster.join({ remote: true });
 box.innerHTML = other.svg; // the QR code of other.url, for one browser

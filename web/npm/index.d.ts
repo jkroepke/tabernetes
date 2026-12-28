@@ -609,11 +609,11 @@ export declare function createCluster(options?: ClusterOptions): Cluster;
 export declare function invited(): boolean;
 
 /**
- * Shows in `element` that this browser can be a node of a cluster in another
+ * Shows in the element of `terminal` that this browser can be a node of a cluster in another
  * browser, asks, and runs the pods. It takes the options of `createCluster` and uses
  * `assets`, `files`, `stun` and `turn` (or the one of `backend`). Throws when the page is not `invited()`.
  */
-export declare function createNode(element: HTMLElement, options?: ClusterOptions): void;
+export declare function createNode(options: ClusterOptions & { terminal: HTMLElement }): void;
 
 /**
  * Tells before `createCluster` whether it will boot a cluster (`null`) or join the

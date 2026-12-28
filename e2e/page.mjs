@@ -72,13 +72,14 @@ ${query.has("old") ? "<script>delete WebAssembly.Suspending</script>" : ""}
 ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedia = (q) => media(q.replace("(pointer: coarse)", "all")); }</script>' : ""}
 <script type="module">
 import { createCluster, createNode, invited } from "./tabernetes.js";
-const terminal = document.getElementById("tabernetes"), options = {
+const options = {
+  terminal: ${query.has("api") ? "undefined" : 'document.getElementById("tabernetes")'},
   assets: "/", css: false, registry: ${JSON.stringify(env.BACKEND ? undefined : mirrors())}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
   onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; }, onStop: (how) => { globalThis.lastStop = how; },
   ${query.has("own") ? "sharedWorker: false," : ""}
 };
-if (!${query.has("data")}) globalThis.cluster = invited() ? createNode(terminal, options) : createCluster({ ...options, terminal: ${query.has("api") ? "undefined" : "terminal"} });
+if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(options);
 </script>
 `;
 const dataAttributes = () => `
