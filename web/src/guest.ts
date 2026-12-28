@@ -25,6 +25,7 @@ import { browserOf } from "../../ctab/browser.ts";
 import { DEFAULT_RELAY, b64url, connection, described, exchange, listen } from "./relay.ts";
 import { preload, takeWorker, unsupported } from "../../ctab/vm.ts";
 import { wire, type Wire } from "./wire.ts";
+import { unpackFile } from "./unpacker.ts";
 import type { GuestConfig } from "./tabs.ts";
 import type { PodWorker } from "../../ctab/types.ts";
 import type { ICE, Pairing, Registry, VMFiles, VMOptions } from "./types.ts";
@@ -365,7 +366,7 @@ export function guestNode({ key, relay }: Invitation, { stun, turn, vm, realNode
   };
   document.addEventListener("visibilitychange", visible);
   addEventListener("pagehide", () => { if (!left) stop(); });
-  preload(vm);
+  preload(vm, unpackFile(vm.unzstdURL));
   void connect();
   return { leave, retry };
 }

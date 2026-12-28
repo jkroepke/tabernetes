@@ -25,6 +25,7 @@ import { preload, unsupported } from "../../ctab/vm.ts";
 import { linked } from "./tour.ts";
 import { running } from "./running.ts";
 import { storage } from "./usage.ts";
+import { unpackFile } from "./unpacker.ts";
 import type { AssetName, Cluster, ClusterOptions, JoinedNode, JoinOptions, LocalJoinOptions, LocalNode, RemoteJoinOptions } from "./public.ts";
 import type { ProxyHost } from "./proxyhost.ts";
 import type { Pods, TerminalBuiltins, VMFiles } from "./types.ts";
@@ -204,7 +205,7 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
     gpu: url("gpuWorker"),
     vm: vm ? { ...vmFiles(url), registry: options.registry || undefined, internet } : undefined,
   };
-  if (pods.vm) preload(pods.vm);
+  if (pods.vm) preload(pods.vm, unpackFile(pods.vm.unzstdURL));
   // The status line: the nodes, then the forwarded ports.
   const status = options.status;
   const nodes = document.createElement("span");

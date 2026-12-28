@@ -5,6 +5,7 @@
 import { WebglAddon } from "@xterm/addon-webgl";
 import { installFS } from "./fs.ts";
 import { clusterState, loadHome, saveHome, forget, sweepLayers, keepStorage } from "./state.ts";
+import { unpacker } from "./unpacker.ts";
 import { zstdFrames, instantiate, runGo } from "./wasm.ts";
 import { coldParts } from "./coldparts.ts";
 import { vmAPI, prepareWorker, unsupported } from "../../ctab/vm.ts";
@@ -1024,19 +1025,13 @@ function plainLength(resp: Response) {
 // Workers unpack each frame as soon as it is downloaded, several at once, and the
 // unpacked bytes go on to the compiler in order.
 function unzstd(frames: Iterable<Bytes> | AsyncIterable<Bytes>, workerURL: string) {
-  const workers = Array.from({ length: Math.min(4, navigator.hardwareConcurrency || 2) }, () => {
-    const w = new Worker(workerURL) as Worker & { unpack(frame: Bytes): Promise<Bytes> }, queue: { resolve(b: Bytes): void; reject(e: Error): void }[] = []; // a worker answers in order
-    w.onmessage = ({ data }) => { const q = queue.shift()!; data.error ? q.reject(new Error(data.error)) : q.resolve(data.out); };
-    w.onerror = (e) => { e.preventDefault(); queue.splice(0).forEach((q) => q.reject(new Error(`zstd worker: ${e.message}`))); };
-    w.unpack = (frame) => new Promise((resolve, reject) => { queue.push({ resolve, reject }); w.postMessage(frame, [frame.buffer]); });
-    return w;
-  });
+  const { unpack, end } = unpacker(workerURL, Math.min(4, navigator.hardwareConcurrency || 2));
   return new ReadableStream<Bytes>({
     async start(ctl) {
       try {
-        let n = 0, last: Promise<void> = Promise.resolve();
+        let last: Promise<void> = Promise.resolve();
         for await (const frame of frames) {
-          const out = workers[n++ % workers.length].unpack(frame);
+          const out = unpack(frame);
           last = last.then(() => out).then((b) => ctl.enqueue(b));
         }
         await last;
@@ -1044,7 +1039,7 @@ function unzstd(frames: Iterable<Bytes> | AsyncIterable<Bytes>, workerURL: strin
       } catch (e) {
         ctl.error(e);
       } finally {
-        workers.forEach((w) => w.terminate());
+        end();
       }
     },
   });
