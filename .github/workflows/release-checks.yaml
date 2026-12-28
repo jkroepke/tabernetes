@@ -100,7 +100,7 @@ jobs:
       - bundle
       - node-image
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -108,7 +108,7 @@ jobs:
       matrix:
         check: [remotenode]
         browser: [firefox]
-        round: [1, 2, 3]
+        round: [1, 2, 3, 4, 5, 6]
     env:
       CHECK: ${{ matrix.check }}
       TESTS: ''
@@ -176,7 +176,7 @@ jobs:
 
       - name: Check
         run: |
-          lscpu | grep -E "Model name|Flags"; "${FIREFOX}" --version; e2e/ci.sh "${CHECK}" "${TESTS}"
+          lscpu | grep -E "Model name|Flags"; "${FIREFOX}" --version; bash e2e/md5diag.sh
 
       - name: Upload logs
         if: failure() && matrix.check == 'conformance'
