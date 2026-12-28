@@ -2,7 +2,7 @@
 // origin private file system: tabernetes/volumes/<PV name>/ with the three
 // files of a volume of the runtime (vm/api/volume.mjs): `data` has
 // the pages of the files, `index-0` and `index-1` the tree, written in
-// turn. The worker of a pod (podworker.js) holds them open while the pod
+// turn. The worker of a pod (podworker.ts) holds them open while the pod
 // runs: the kernel reads a page from `data` when a program does, and writes
 // the pages that changed back to it.
 //
@@ -12,7 +12,17 @@
 
 import { isSaved, openVolume as open } from "../vm/api/volume.mjs";
 
-async function volumesDir(create) {
+/** The files of a volume that are open. */
+export interface VolumeFiles { data: FileSystemSyncAccessHandle; index: FileSystemSyncAccessHandle[] }
+
+/** The same with both files of the index. */
+type OpenFiles = Parameters<typeof open>[0];
+/** A file of a volume in the format of before. */
+interface OldFile { type: string; mode: number; uid?: number; gid?: number; mtime?: number; target?: string; blob?: string }
+/** What the index of a volume says about a file (vm/api/volume.mjs). */
+interface Entry { path: string; ino: number; mode: number; uid: number; gid: number; mtime: number; size: number; target?: string }
+
+async function volumesDir(create: boolean) {
   // Safari has the storage, but gives a private window none
   let root;
   try {
@@ -26,7 +36,7 @@ async function volumesDir(create) {
 
 // removeVolume deletes the data of a volume (the provisioner, when its
 // claim is gone).
-export async function removeVolume(name) {
+export async function removeVolume(name: string) {
   let dir;
   try {
     dir = await volumesDir(false);
@@ -38,15 +48,15 @@ export async function removeVolume(name) {
 
 // The files of a volume are open while its pod runs, and a moment longer:
 // the worker of the pod ends after it wrote back.
-async function remove(dir, name, wait = 5000) {
+async function remove(dir: FileSystemDirectoryHandle, name: string, wait = 5000) {
   const end = Date.now() + wait;
   for (;;) {
     try {
       await dir.removeEntry(name, { recursive: true });
       return;
     } catch (e) {
-      if (e?.name === "NotFoundError") return;
-      if (e?.name !== "NoModificationAllowedError" || Date.now() > end) throw e;
+      if ((e as Error | null)?.name === "NotFoundError") return;
+      if ((e as Error | null)?.name !== "NoModificationAllowedError" || Date.now() > end) throw e;
       await new Promise((r) => setTimeout(r, 200));
     }
   }
@@ -54,7 +64,7 @@ async function remove(dir, name, wait = 5000) {
 
 // volumeNames lists the volumes that have data.
 export async function volumeNames() {
-  const out = [];
+  const out: string[] = [];
   try {
     for await (const name of (await volumesDir(false)).keys()) out.push(name);
   } catch { /* none */ }
@@ -72,14 +82,14 @@ export async function forgetVolumes() {
 // before may still be there for a moment (Go starts the next one when the
 // first wrote back, the worker ends after that), so a handle that is taken
 // is asked for again for a while.
-async function handle(dir, name, wait = 8000) {
+async function handle(dir: FileSystemDirectoryHandle, name: string, wait = 8000): Promise<FileSystemSyncAccessHandle> {
   const file = await dir.getFileHandle(name, { create: true }), end = Date.now() + wait;
   for (;;) {
     try {
       return await file.createSyncAccessHandle();
     } catch (e) {
-      if (e?.name !== "NoModificationAllowedError" || Date.now() > end) {
-        throw e?.name === "NoModificationAllowedError" ? new Error("the volume is in use by another pod or tab") : e;
+      if ((e as Error | null)?.name !== "NoModificationAllowedError" || Date.now() > end) {
+        throw (e as Error | null)?.name === "NoModificationAllowedError" ? new Error("the volume is in use by another pod or tab") : e;
       }
       await new Promise((r) => setTimeout(r, 100));
     }
@@ -89,12 +99,12 @@ async function handle(dir, name, wait = 8000) {
 const OLD_FILE = /^(index-[01]\.json|b\d+)$/;
 
 // The files of a volume in the format of before: path -> entry, or null.
-async function oldVolume(dir) {
-  let index = null;
+async function oldVolume(dir: FileSystemDirectoryHandle): Promise<Record<string, OldFile> | null> {
+  let index: { gen: number; files: Record<string, OldFile> } | null = null;
   for (const slot of ["index-0.json", "index-1.json"]) {
     try {
       const i = JSON.parse(await (await (await dir.getFileHandle(slot)).getFile()).text());
-      if (i.files && !(index?.gen > i.gen)) index = i;
+      if (i.files && !(index?.gen! > i.gen)) index = i;
     } catch { /* no such slot, or a broken one */ }
   }
   return index?.files ?? null;
@@ -102,14 +112,14 @@ async function oldVolume(dir) {
 
 // Copies a volume of the format of before into the new files, as a kernel
 // would write it: page by page, then the tree.
-async function convert(dir, files, vol) {
-  const PAGE = 4096, BATCH = 256, entries = [];
-  const addrs = new Array(BATCH), pgoffs = new Array(BATCH);
+async function convert(dir: FileSystemDirectoryHandle, files: Record<string, OldFile>, vol: ReturnType<typeof open>) {
+  const PAGE = 4096, BATCH = 256, entries: Entry[] = [];
+  const addrs = new Array<number>(BATCH), pgoffs = new Array<number>(BATCH);
   let ino = 1;
   if (!files[""]) entries.push({ path: "", ino: ino++, mode: 0o040777, uid: 0, gid: 0, mtime: 0, size: 0 });
   // a directory comes before what is in it
   for (const [path, f] of Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const e = { path, ino: ino++, uid: f.uid ?? 0, gid: f.gid ?? 0, mtime: f.mtime ?? 0, size: 0 };
+    const e: Omit<Entry, "mode"> & { mode?: number } = { path, ino: ino++, uid: f.uid ?? 0, gid: f.gid ?? 0, mtime: f.mtime ?? 0, size: 0 };
     if (f.type === "dir" || !path) e.mode = 0o040000 | (f.mode & 0o7777);
     else if (f.type === "link") { e.mode = 0o120777; e.target = f.target; }
     else if (f.type === "file") {
@@ -117,7 +127,7 @@ async function convert(dir, files, vol) {
       const blob = f.blob ? await (await dir.getFileHandle(f.blob)).getFile().catch(() => null) : null;
       e.size = blob ? blob.size : 0;
       for (let at = 0; at < e.size; at += BATCH * PAGE) {
-        const part = new Uint8Array(await blob.slice(at, at + BATCH * PAGE).arrayBuffer()), n = Math.ceil(part.length / PAGE);
+        const part = new Uint8Array(await blob!.slice(at, at + BATCH * PAGE).arrayBuffer()), n = Math.ceil(part.length / PAGE);
         const pages = new Uint8Array(n * PAGE), words = new Uint32Array(pages.buffer);
         pages.set(part);
         // a page of zeroes stays a hole of the file
@@ -130,7 +140,7 @@ async function convert(dir, files, vol) {
         if (m) vol.store.puts(e.ino, pages, addrs, pgoffs, m);
       }
     } else continue;
-    entries.push(e);
+    entries.push(e as Entry);
   }
   vol.commit(entries);
 }
@@ -138,12 +148,12 @@ async function convert(dir, files, vol) {
 // openVolume opens the files of a volume for the machine of a pod (the
 // store of a volume of vm/api: {data, index}), and makes them first
 // when the volume is new or of the format of before.
-export async function openVolume(name) {
+export async function openVolume(name: string): Promise<VolumeFiles> {
   const dir = await (await volumesDir(true)).getDirectoryHandle(name, { create: true });
-  const handles = { data: await handle(dir, "data"), index: [] };
+  const handles: VolumeFiles = { data: await handle(dir, "data"), index: [] };
   try {
     for (const slot of ["index-0", "index-1"]) handles.index.push(await handle(dir, slot));
-    const names = [];
+    const names: string[] = [];
     for await (const n of dir.keys()) if (OLD_FILE.test(n)) names.push(n);
     if (names.length) {
       // The files of before go only when the new ones have the volume: a tab that closes in
@@ -153,7 +163,7 @@ export async function openVolume(name) {
         const old = await oldVolume(dir);
         if (old) {
           for (const h of [...handles.index, handles.data]) h.truncate(0); // what such a tab left
-          await convert(dir, old, open(handles));
+          await convert(dir, old, open(handles as OpenFiles));
         }
         // files without an index are a first write-back that broke off: the volume was empty
         else if (names.some((n) => n.startsWith("index-"))) throw new Error("the volume has no index that can be read");

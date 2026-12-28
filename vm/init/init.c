@@ -4,7 +4,7 @@
 //
 // The kernel starts it as /init of an initramfs, where it waits for the pod
 // (stage0): the page boots the VM of the next pod ahead of time
-// (ctab/podworker.js). The page then sends "go <unix time in ms> <random
+// (ctab/podworker.ts). The page then sends "go <unix time in ms> <random
 // bytes in hex>" on the control line, /dev/hvc1. init sets the clock and
 // mixes the bytes into the random numbers. Then it mounts the root file
 // system of the pod (tabfs), with the pod as /.tabernetes/config.json, sets
@@ -2265,7 +2265,7 @@ static void loop(void) {
 // ---- warm ----
 
 // The page sends "warm" instead of "go" to a VM that it throws away
-// afterwards (ctab/podworker.js). The browser optimises the code of the
+// afterwards (ctab/podworker.ts). The browser optimises the code of the
 // kernel and the CPU only after it ran for a while, and that code is shared
 // by all pods of a tab: the first pod of a tab ran on slow code. The work
 // here is what the start of a program does: fork, exec, page faults, files,
@@ -2930,7 +2930,7 @@ static int setup_pod(void) {
   if (pod.memory && set_memory(pod.memory) < 0) return -1; // before the tmpfs, which take half of it
 
   // what the kubelet does for every pod; /etc/hosts and /etc/resolv.conf
-  // come from the page (ctab/podworker.js)
+  // come from the page (ctab/podworker.ts)
   if (pod.hostname && *pod.hostname) (void)!sethostname(pod.hostname, strlen(pod.hostname));
   for (int i = 0; i < pod.sysctls.n; i++)
     if (set_sysctl(pod.sysctls.v[i]) < 0) return -1;

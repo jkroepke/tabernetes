@@ -4,20 +4,27 @@
 // closed.
 //
 // The shared worker has one list of these nodes, for the pods of all tabs. A tab has its own list for
-// its nodes (join --here), and for everything when there is no shared worker. vm.js uses the one of
+// its nodes (join --here), and for everything when there is no shared worker. vm.ts uses the one of
 // where it runs.
 
 // The first message, which the agent answers with the same, and it sends it again while the channel is open.
 // One of an older image closes the channel instead. The agent does not begin: Chromium loses a
 // message that comes right when the channel opens (2 of 24, 2026-12-28).
 export const HELLO = 8;
+
+/** Makes a data channel "gateway" to a node, through that tab if it can. */
+type Open = (tab?: string) => Promise<MessagePort>;
+type Watcher = (available: boolean) => void;
+/** What Gateway uses of a WebSocket. */
+export type Socket = Pick<PortSocket, "readyState" | "bufferedAmount" | "onopen" | "onmessage" | "onclose" | "send" | "close"> & { binaryType?: string };
+
 const TIMEOUT = 15000;
 // ms without a message after which the channel is gone: a tab that carried it closed without a word.
 // The agent says something every 30 s.
 const QUIET = 75000;
 
-const nodes = new Map(); // name -> {open, ok: its agent is a gateway}, in the order in which they came
-const listeners = new Set();
+const nodes = new Map<string, { open: Open; ok: boolean }>(); // name -> {open, ok: its agent is a gateway}, in the order in which they came
+const listeners = new Set<Watcher>();
 let available = false;
 function changed() {
   const now = [...nodes.values()].some((n) => n.ok);
@@ -26,18 +33,14 @@ function changed() {
   for (const fn of listeners) fn(now);
 }
 
-/**
- * The node is connected. It is a gateway if its agent says so.
- * @param {string} name
- * @param {(tab?: string) => Promise<MessagePort>} open makes a data channel "gateway", through that tab if it can
- */
-export async function nodeUp(name, open) {
+/** The node is connected. It is a gateway if its agent says so. */
+export async function nodeUp(name: string, open: Open) {
   const known = nodes.get(name);
   if (known) { known.open = open; return; }
   const node = { open, ok: false };
   nodes.set(name, node);
   const socket = new PortSocket(open());
-  node.ok = await new Promise((resolve) => {
+  node.ok = await new Promise<boolean>((resolve) => {
     const t = setTimeout(resolve, TIMEOUT, false);
     socket.onopen = () => { clearTimeout(t); resolve(true); };
     socket.onclose = () => { clearTimeout(t); resolve(false); };
@@ -49,16 +52,16 @@ export async function nodeUp(name, open) {
 }
 
 /** The node is gone. */
-export function nodeDown(name) {
+export function nodeDown(name: string) {
   if (nodes.delete(name)) changed();
 }
 
 export const nodeGateway = {
   get available() { return available; },
   /** fn(available) runs when that changes. Returns what ends it. */
-  watch(fn) { listeners.add(fn); return () => { listeners.delete(fn); }; },
+  watch(fn: Watcher) { listeners.add(fn); return () => { listeners.delete(fn); }; },
   /** Resolves to a MessagePort to the first node that answers, or null. */
-  async connect(tab) {
+  async connect(tab?: string): Promise<MessagePort | null> {
     for (const node of [...nodes.values()].filter((n) => n.ok)) {
       try { return await node.open(tab); } catch { /* the next node */ }
     }
@@ -67,15 +70,19 @@ export const nodeGateway = {
 };
 
 /**
- * What Gateway (gateway.js) uses of a WebSocket, over the MessagePort of a data channel (pipe in tabs.ts).
+ * What Gateway (gateway.ts) uses of a WebSocket, over the MessagePort of a data channel (pipe in tabs.ts).
  * That gives ArrayBuffers, null for the end, and {full} when more waits than the channel takes.
  */
 export class PortSocket {
-  #port = null;
-  #quiet = 0;
+  #port: MessagePort | null = null;
+  #quiet: ReturnType<typeof setTimeout> | 0 = 0;
+  declare readyState: number;
+  declare bufferedAmount: number;
+  declare onopen: (() => void) | null;
+  declare onmessage: ((e: { data: ArrayBuffer }) => void) | null;
+  declare onclose: ((e: { code: number; reason: string }) => void) | null;
 
-  /** @param {Promise<MessagePort | null>} port */
-  constructor(port) {
+  constructor(port: Promise<MessagePort | null>) {
     this.readyState = 0;
     this.bufferedAmount = 0;
     this.onopen = this.onmessage = this.onclose = null;
@@ -89,7 +96,7 @@ export class PortSocket {
     }, () => this.#end());
   }
 
-  send(b) { this.#port.postMessage(b.buffer, [b.buffer]); }
+  send(b: Uint8Array<ArrayBuffer>) { this.#port!.postMessage(b.buffer, [b.buffer]); }
 
   close() {
     this.readyState = 3;
@@ -107,7 +114,7 @@ export class PortSocket {
     this.#quiet = setTimeout(() => this.#end(), QUIET);
   }
 
-  #receive(data) {
+  #receive(data: ArrayBuffer | { full: boolean } | null) {
     if (data === null) { this.#end(); return; }
     if (!(data instanceof ArrayBuffer)) { this.bufferedAmount = data.full ? Infinity : 0; return; }
     if (new Uint8Array(data)[0] !== HELLO) { this.onmessage?.({ data }); return; }

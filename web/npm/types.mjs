@@ -10,11 +10,11 @@ const web = fileURLToPath(new URL("..", import.meta.url));
 const out = mkdtempSync(join(tmpdir(), "tabernetes-types-"));
 try {
   execFileSync(process.execPath, [join(web, "node_modules/typescript/bin/tsc"), "-p", web, "--noEmit", "false",
-    // tsc -p web checks the code; without its imports of JavaScript, there are declarations of web/src only
-    "--noCheck", "--allowJs", "false", "--rootDir", join(web, "src"),
+    // tsc -p web checks the code. With another rootDir, tsc writes what is above it beside the sources
+    "--noCheck", "--allowJs", "false", "--rootDir", join(web, ".."),
     "--declaration", "--emitDeclarationOnly", "--stripInternal", "--outDir", out], { stdio: "inherit" });
   // Without the comment of the file and the imports: all is in one file here.
-  const read = (name) => readFileSync(join(out, `${name}.d.ts`), "utf8")
+  const read = (name) => readFileSync(join(out, `web/src/${name}.d.ts`), "utf8")
     .replace(/^(\/\/.*\n)+/, "")
     .replace(/^(import|export type \*) .*;\n/gm, "");
   const types = `// Types of the API of tabernetes, made from web/src/lib.ts and public.ts (web/npm/types.mjs).

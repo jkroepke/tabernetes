@@ -1,5 +1,5 @@
 // The worker of a machine for a page that uses index.mjs: serve() answers its calls. An embedder
-// with code of its own beside the kernel (tabernetes: ctab/podworker.js) uses machine.mjs
+// with code of its own beside the kernel (tabernetes: ctab/podworker.ts) uses machine.mjs
 // directly, or passes options here.
 //
 // Calls come as {id, op, ...} and get {id, result} or {id, error}; what happens in the machine

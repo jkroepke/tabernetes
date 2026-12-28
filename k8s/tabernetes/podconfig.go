@@ -38,7 +38,7 @@ import (
 // Secrets, the downward API and the resources, and the Services; the volumes configMap,
 // secret, downwardAPI, projected (with the token of the service account)
 // and emptyDir. The page puts the files of the volumes into the root file
-// system of the VM (podworker.js), and init binds them into the containers
+// system of the VM (podworker.ts), and init binds them into the containers
 // (vm/init/init.c). volumes.go keeps the files up to date.
 
 // volDir is where the page puts the volume name in the VM.
@@ -105,7 +105,7 @@ func (f vmFile) equal(o vmFile) bool {
 	return f.path == o.path && f.fileAttr == o.fileAttr && bytes.Equal(f.data, o.data)
 }
 
-// configJS is cfg for the page (podworker.js): for each container its env
+// configJS is cfg for the page (podworker.ts): for each container its env
 // and its command and args with $(VAR) expanded, and the volumes.
 func (tp *tabPod) configJS(cfg *podConfig) js.Value {
 	strs := func(l []string) []any {
@@ -529,7 +529,7 @@ func (tp *tabPod) fieldValue(p string) (string, error) {
 }
 
 // allocatable is what a container without limits gets in the downward API:
-// the VM of a pod (podworker.js) and the one CPU of the tab.
+// the VM of a pod (podworker.ts) and the one CPU of the tab.
 func (tp *tabPod) allocatable() corev1.ResourceList {
 	l := corev1.ResourceList{
 		corev1.ResourceCPU:              resource.MustParse("1"),

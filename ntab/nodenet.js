@@ -1,4 +1,4 @@
-// The part of a node in the worker of its VM (podworker.js, which runs it like a pod): its network, and the late
+// The part of a node in the worker of its VM (podworker.ts, which runs it like a pod): its network, and the late
 // layers of its image. The page side is vmnode.js.
 import { layerFile } from "../vm/api/layers.mjs";
 import { ip4, ip4u, qname } from "../vm/host/addr.mjs";
@@ -7,7 +7,7 @@ import { Router } from "../vm/host/router.mjs";
 import { nodeImages } from "./nodeimages.js";
 
 /**
- * What podworker.js gives to the network of a node.
+ * What podworker.ts gives to the network of a node.
  * @typedef {object} Host
  * @property {import("../vm/api/images.mjs").Images} images
  * @property {(image: object) => Promise<object>} openLayers opens the layers of an image for the machine
@@ -16,10 +16,10 @@ import { nodeImages } from "./nodeimages.js";
  * @property {Map<number, object>} conns the connections and flows, by id
  * @property {(id: number, conn: object) => void} wire passes the events of a TCP connection to the page
  * @property {(option: object, net: object) => void} setInternet
- * @property {import("../ctab/gateway.js").Gateway} internet the way to the internet, while
+ * @property {import("../ctab/gateway.ts").Gateway} internet the way to the internet, while
  * @property {boolean} online says that there is one
  * @property {string} FETCH the address of what goes through fetch()
- * @property {Promise<MessagePort>} uplink the way to Go for the flows of the node, with nodePeer (links.js) at its other end
+ * @property {Promise<MessagePort>} uplink the way to Go for the flows of the node, with nodePeer (links.ts) at its other end
  */
 
 // The networks of the pods and of the nodes that are browsers (k8s/tabernetes/main.go), as

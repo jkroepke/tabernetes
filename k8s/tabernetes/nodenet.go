@@ -21,7 +21,7 @@ import (
 // nodeNet is the way of packets to a joined node.
 type nodeNet struct {
 	name, ip string
-	h        js.Value // nodePeer of ctab/links.js
+	h        js.Value // nodePeer of ctab/links.ts
 	dial     js.Func
 
 	mu   sync.Mutex

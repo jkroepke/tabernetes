@@ -79,7 +79,7 @@ export function toWire(f, mtu, out) {
   }
 }
 
-/** What podLinks (ctab/links.js) uses of a Network is here too: flows, spares, recycle, defer. */
+/** What podLinks (ctab/links.ts) uses of a Network is here too: flows, spares, recycle, defer. */
 export class Router {
   /**
    * @param {object} o

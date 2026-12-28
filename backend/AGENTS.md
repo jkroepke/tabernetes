@@ -106,7 +106,7 @@ that decided something.
   price: ICMP other than ping, and protocols other than TCP and UDP, do not work.
 - **A Docker node is a gateway too** (`node/agent/gateway.go`), with the same sessions over data channels. The page
   sends an unknown message type (8) first there, so a session has to ignore those.
-- **One WebSocket per worker** (`ctab/gateway.js`), opened by the first packet that goes outside, so the data
+- **One WebSocket per worker** (`ctab/gateway.ts`), opened by the first packet that goes outside, so the data
   passes no other thread. The session has one more, for DNS. The messages are in
   `backend/gateway/session.go`. Each TCP stream has a window of 1 MiB per direction, so a slow reader does not stop
   the other streams.

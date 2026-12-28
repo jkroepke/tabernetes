@@ -7,7 +7,7 @@
 //   /root          IndexedDB "tabernetes", store "home": a record per file of
 //                  the terminal (fs.ts)
 //   the images     OPFS tabernetes/layers (vm/api/layers.mjs), their configs in the
-//                  cache "tabernetes-images-arm64" (podworker.js), and the
+//                  cache "tabernetes-images-arm64" (podworker.ts), and the
 //                  models of llm pods in the caches of WebLLM
 //
 // IndexedDB, OPFS and the caches share the quota of the origin, a part of the
@@ -18,7 +18,7 @@ import type { FileRecord } from "./fs.ts";
 import type { Image } from "./hibernate.ts";
 import type { SavedCluster } from "./types.ts";
 import { removeLayer } from "../../vm/api/layers.mjs";
-import { forgetVolumes, removeVolume, volumeNames } from "../../ctab/volumes.js";
+import { forgetVolumes, removeVolume, volumeNames } from "../../ctab/volumes.ts";
 
 // for the provisioner of the persistent volumes (k8s/tabernetes/provision.go),
 // which runs where the control plane runs

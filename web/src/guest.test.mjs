@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { browserOf } from "../../ctab/browser.js";
+import { browserOf } from "../../ctab/browser.ts";
 import { invitation, joinLink, ownFiles } from "./guest.ts";
 
 test("the browser, for the OS image of a guest and the name of the computer in a pod", () => {

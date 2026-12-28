@@ -1,5 +1,5 @@
 // Package gateway gives the pods of a browser tab the internet: TCP, UDP, ping and DNS. A page has
-// no sockets, so the worker of a pod (ctab/gateway.js) sends what the pod opens over a connection that
+// no sockets, so the worker of a pod (ctab/gateway.ts) sends what the pod opens over a connection that
 // carries messages (Conn), and this package opens it for the pod.
 //
 // Whoever may use it acts from the network of this computer. So private addresses are out of reach unless a

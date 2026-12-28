@@ -1,5 +1,5 @@
 // What the control plane of a tab uses: cluster.usage() of the npm package, for a
-// meter on the page (the machines: ctab/usage.js). Nothing is measured until someone asks,
+// meter on the page (the machines: ctab/usage.ts). Nothing is measured until someone asks,
 // except for the time in Go, which is two readings of the clock each time that
 // Go runs.
 

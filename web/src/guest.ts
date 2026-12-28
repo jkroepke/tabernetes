@@ -20,12 +20,13 @@
 // made from it. The key is for one guest: once that joined, the tab forgets the key and
 // gives the guest a new one, with which it comes back after a lost connection or a
 // reload. iOS stops the page when the phone is locked, so this happens often.
-import { relay as relayWorker, type PageWorker } from "./bridge.ts";
-import { browserOf } from "../../ctab/browser.js";
+import { relay as relayWorker } from "./bridge.ts";
+import { browserOf } from "../../ctab/browser.ts";
 import { DEFAULT_RELAY, b64url, connection, described, exchange, listen } from "./relay.ts";
-import { preload, takeWorker, unsupported } from "../../ctab/vm.js";
+import { preload, takeWorker, unsupported } from "../../ctab/vm.ts";
 import { wire, type Wire } from "./wire.ts";
 import type { GuestConfig } from "./tabs.ts";
+import type { PodWorker } from "../../ctab/types.ts";
 import type { ICE, Pairing, Registry, VMFiles, VMOptions } from "./types.ts";
 
 /** What the link of join --remote has. */
@@ -232,7 +233,7 @@ const handheld = /iPhone|iPad|Android/.test(navigator.userAgent) || /Mac/.test(n
 
 // ownFiles makes the messages to the worker of a pod safe: the guest runs what the
 // other browser says, but only with the files of its own page, and a pod gets no volume
-// that a cluster of this browser keeps (volumes.js).
+// that a cluster of this browser keeps (volumes.ts).
 export function ownFiles(files: object) {
   return (value: any) => {
     const m = value?.m;
@@ -250,7 +251,7 @@ export function ownFiles(files: object) {
 export function guestNode({ key, relay }: Invitation, { stun, turn, vm, realNode, show }: GuestOptions & { show(view: GuestView): void }) {
   const files = { kernelURL: vm.kernelURL, cpuURL: vm.cpuURL, initURL: vm.initURL };
   const pods = new Map<object, GuestPod>(); // worker -> {name, images}
-  let name = "", state: GuestState = "", error = "", pc: RTCPeerConnection | null = null, link: Wire | null = null, workers = new Set<PageWorker>(), node: ReturnType<RealNode> | null = null, real: NodeState | null = null, left = false, tries = 0, timer: any = 0, lock: WakeLockSentinel | null = null;
+  let name = "", state: GuestState = "", error = "", pc: RTCPeerConnection | null = null, link: Wire | null = null, workers = new Set<PodWorker>(), node: ReturnType<RealNode> | null = null, real: NodeState | null = null, left = false, tries = 0, timer: any = 0, lock: WakeLockSentinel | null = null;
   const tell = (to: GuestState, why = "") => { state = to; error = why; show({ state, name, error, real, pods: [...pods.values()] }); };
 
   // iOS stops a page once the screen is off
@@ -260,7 +261,7 @@ export function guestNode({ key, relay }: Invitation, { stun, turn, vm, realNode
   };
 
   const spawn = ({ p, d }: { p: MessagePort; d?: MessagePort }) => {
-    const w: PageWorker = takeWorker(vm.workerURL);
+    const w: PodWorker = takeWorker(vm.workerURL);
     const post = w.postMessage.bind(w), terminate = w.terminate.bind(w);
     w.postMessage = (m, transfer?) => {
       if (m.type === "start") {

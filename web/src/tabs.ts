@@ -197,7 +197,7 @@ export async function connectCluster(url: string, tries = 0) {
       port.postMessage({ type: "guest", port: guestPort }, [guestPort]);
       return this.rpc("joinGuest", cfg);
     },
-    // nodeNetwork hands over the port for the flows of the node name (nodePeer in links.js).
+    // nodeNetwork hands over the port for the flows of the node name (nodePeer in links.ts).
     nodeNetwork(name: string, uplink: MessagePort) { port.postMessage({ type: "nodeNetwork", name, port: uplink }, [uplink]); },
     // close leaves a control plane that is gone (poweroff, reboot), before
     // the tab connects to the next one.
@@ -234,7 +234,7 @@ export async function connectCluster(url: string, tries = 0) {
 
 // pipe connects a data channel and a message port: ArrayBuffers, null ends
 // the connection (k8s/tabernetes/tunnel.go, portConn). tellFull: the port also gets {full} when messages
-// begin to wait here, and when none do anymore (nodegateway.js).
+// begin to wait here, and when none do anymore (nodegateway.ts).
 export function pipe(dc: RTCDataChannel, port: MessagePort, tellFull = false) {
   dc.binaryType = "arraybuffer";
   const queue: (ArrayBuffer | Uint8Array<ArrayBuffer>)[] = [];

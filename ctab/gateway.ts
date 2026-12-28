@@ -2,7 +2,7 @@
 // createCluster): backend/gateway/ is the server, which opens the TCP connections, UDP flows and pings for the
 // pods, and asks a name server for them. A page has no sockets, so they go there over a
 // WebSocket. backend/gateway/session.go describes the messages. Without that option, a node of
-// join --docker does the same over a data channel (nodegateway.js).
+// join --docker does the same over a data channel (nodegateway.ts).
 //
 // Every worker of a pod or a node has a WebSocket of its own, made for the first packet that goes
 // outside, so nothing of it passes another thread. The control plane has one for DNS.
@@ -10,8 +10,15 @@
 // TCP ends in this worker (TCPConnection of tcpip.mjs), and only the bytes travel: the pod
 // gets its acknowledgements at once, and the internet sees the TCP of the server. Datagrams and pings
 // are packets of a flow (flows.mjs), as those to another pod are.
-import { PortSocket } from "./nodegateway.js";
+import { PortSocket, type Socket } from "./nodegateway.ts";
 import { HOST, ICMP, PORT, UDP, checksum } from "../vm/host/flows.mjs";
+import type { Network, TCPConnection } from "../vm/host/tcpip.mjs";
+import type { Bytes, GatewayAddress, Internet, PacketNetwork } from "./types.ts";
+
+/** What gets the messages of a stream. CLOSE may have no payload. */
+type Receive = (type: number, payload?: Uint8Array) => void;
+/** A UDP flow or a ping of the pod (Flow in flows.mjs). */
+type Flow = ReturnType<Network["flows"]["open"]>;
 
 const PROTOCOL = "tabernetes-gateway.v1", TOKEN = "tabernetes-gateway.token.";
 const OPEN = 1, OPENED = 2, DATA = 3, END = 4, CLOSE = 5, WINDOW = 6, DNS = 7;
@@ -33,17 +40,15 @@ const PAUSE = 1000;
 const TCP = 6, ECHO = 8, UNREACHABLE = 3, ETH = 14, IP = 20;
 
 /**
- * The gateway of the options of a page.
- * @param {string | URL | {url: string | URL, token?: string} | false | null | undefined} option
- * @returns {{url: string, token: string} | false | undefined} false: also no node of join --docker
+ * The gateway of the options of a page. false: also no node of join --docker.
  */
-export function gatewayOption(option) {
+export function gatewayOption(option: string | URL | { url: string | URL; token?: string } | false | null | undefined): Internet {
   if (option === false) return false;
   if (!option) return undefined;
   const { url: href, token = "" } = typeof option === "string" || option instanceof URL ? { url: option } : option;
   if (!href) throw new TypeError("gateway: url is required");
   const url = new URL(href, globalThis.location?.href);
-  url.protocol = { "http:": "ws:", "https:": "wss:" }[url.protocol] ?? url.protocol;
+  url.protocol = ({ "http:": "ws:", "https:": "wss:" } as Record<string, string>)[url.protocol] ?? url.protocol;
   if (url.protocol !== "ws:" && url.protocol !== "wss:") throw new TypeError(`gateway: ${url.protocol} is no protocol of a WebSocket, use wss:`);
   url.hash = "";
   return { url: url.href, token: String(token) };
@@ -56,9 +61,8 @@ const LOCAL = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+$|\.local$/;
  * Lets the browser ask the visitor, when a public page has a gateway on their computer or in their
  * network: Chrome (147) allows such a WebSocket only with a permission. It asks for a window, but not
  * for the shared worker, which needs the gateway first (DNS) and would only fail.
- * @param {{url: string, token: string}} gateway
  */
-export function askForLocal({ url, token }) {
+export function askForLocal({ url, token }: GatewayAddress) {
   const host = new URL(url).hostname;
   if (!LOOPBACK.test(host) && !LOCAL.test(host) || LOOPBACK.test(location.hostname)) return;
   try {
@@ -67,20 +71,31 @@ export function askForLocal({ url, token }) {
   } catch { /* the first packet of a pod says why (#dial) */ }
 }
 
-const protocols = (token) => (token ? [PROTOCOL, TOKEN + base64url(token)] : [PROTOCOL]);
-const base64url = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const protocols = (token: string) => (token ? [PROTOCOL, TOKEN + base64url(token)] : [PROTOCOL]);
+const base64url = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 /** The connection of one worker to the gateway. */
 export class Gateway {
+  declare node: boolean;
+  declare dial: () => Socket;
+  declare name: string;
+  declare network: PacketNetwork | undefined;
+  declare ws: Socket | null;
+  declare waiting: Bytes[];
+  declare failed: number;
+  declare last: number;
+  declare streams: Map<number, Receive>;
+  declare packets: Map<string, number>;
+  declare link: (frame: Uint8Array) => void;
+
   /**
-   * @param {{url: string, token: string} | (() => Promise<MessagePort | null>)} to of gatewayOption, or
-   *   what makes a data channel to a node (nodegateway.js)
-   * @param {import("../vm/host/tcpip.mjs").Network} [network] of the pod; DNS needs none
+   * @param to of gatewayOption, or what makes a data channel to a node (nodegateway.ts)
+   * @param network of the pod; DNS needs none
    */
-  constructor(to, network) {
+  constructor(to: GatewayAddress | (() => Promise<MessagePort | null>), network?: PacketNetwork) {
     this.node = typeof to === "function";
-    this.dial = this.node ? () => new PortSocket(to()) : () => new WebSocket(to.url, protocols(to.token));
-    this.name = this.node ? "of the Docker node" : to.url;
+    this.dial = this.node ? () => new PortSocket((to as () => Promise<MessagePort | null>)()) : () => new WebSocket((to as GatewayAddress).url, protocols((to as GatewayAddress).token)) as Socket;
+    this.name = this.node ? "of the Docker node" : (to as GatewayAddress).url;
     this.network = network;
     this.ws = null;
     this.waiting = []; // messages until the WebSocket is open
@@ -93,9 +108,9 @@ export class Gateway {
   }
 
   /** Opens a connection of the pod, which waits for its answer (claimTCP of Network). */
-  connect(c) {
+  connect(c: TCPConnection) {
     let credit = CREDIT, owed = 0, busy = false, sentEnd = false, gotEnd = false, open = false;
-    const id = this.#open(TCP, u32(c.ip), c.port, (type, p) => {
+    const id: number = this.#open(TCP, u32(c.ip), c.port, (type, p) => {
       switch (type) {
         case OPENED:
           open = true;
@@ -103,11 +118,11 @@ export class Gateway {
           break;
         case DATA:
           c.write(p);
-          owed += p.length;
+          owed += p!.length;
           if (!busy) void took();
           break;
         case WINDOW:
-          credit += u32(p);
+          credit += u32(p!);
           if (credit >= LOW) c.resume();
           break;
         case END:
@@ -130,7 +145,7 @@ export class Gateway {
       owed = 0;
     };
     c.on("connect", () => {});
-    c.on("data", (d) => {
+    c.on("data", (d: Bytes) => {
       for (let i = 0; i < d.length; i += CHUNK) this.#send(DATA, id, d.subarray(i, i + CHUNK));
       credit -= d.length;
       if (credit < LOW) c.pause();
@@ -144,37 +159,37 @@ export class Gateway {
   }
 
   /** Sends the packets of a UDP flow or a ping of the pod there (claimFlow of Network). */
-  forward(flow) { flow.forward(flow.ip, flow.port, this.link); }
+  forward(flow: Flow) { flow.forward(flow.ip, flow.port, this.link); }
 
   /**
    * Asks the name server of the gateway.
-   * @param {Uint8Array} query a DNS message
-   * @param {boolean} [tcp] whether the pod asks over TCP: then the answer may have any size
-   * @returns {Promise<Uint8Array | null>} the answer, null without one
+   * @param query a DNS message
+   * @param tcp whether the pod asks over TCP: then the answer may have any size
+   * @returns the answer, null without one
    */
-  resolve(query, tcp = false) {
+  resolve(query: Uint8Array, tcp = false): Promise<Uint8Array | null> {
     return new Promise((resolve) => {
-      const id = this.#stream((type, p) => {
+      const id: number = this.#stream((type, p) => {
         this.streams.delete(id);
-        resolve(type === DNS && p.length ? p : null);
+        resolve(type === DNS && p!.length ? p! : null);
       });
       this.#send(DNS, id, query, tcp ? TCP : UDP);
     });
   }
 
-  #stream(receive) {
+  #stream(receive: Receive) {
     this.streams.set(++this.last, receive);
     return this.last;
   }
 
-  #open(proto, ip, port, receive) {
+  #open(proto: number, ip: number, port: number, receive: Receive) {
     const id = this.#stream(receive);
     this.#send(OPEN, id, Uint8Array.of(...bytes32(ip), port >>> 8, port & 255), proto);
     return id;
   }
 
   // first: a byte in front of the payload
-  #send(type, id, payload, first) {
+  #send(type: number, id: number, payload?: ArrayLike<number>, first?: number) {
     const at = first === undefined ? HEADER : HEADER + 1, b = new Uint8Array(at + (payload?.length ?? 0));
     b[0] = type;
     b.set(bytes32(id), 1);
@@ -189,7 +204,7 @@ export class Gateway {
 
   #dial() {
     if (performance.now() - this.failed < PAUSE) { queueMicrotask(() => { if (!this.ws) this.#gone(); }); return; }
-    let ws, opened = false;
+    let ws: Socket, opened = false;
     try {
       ws = this.dial();
     } catch (e) { // a Content Security Policy, or ws: from a page with https:
@@ -230,7 +245,7 @@ export class Gateway {
   }
 
   // A packet of a flow, with the addresses that the other side sees (Flow.send).
-  #packet(f) {
+  #packet(f: Uint8Array) {
     const v = new DataView(f.buffer, f.byteOffset, f.length), proto = f[23], at = ETH + (f[14] & 15) * 4, end = ETH + v.getUint16(16);
     const echo = proto === ICMP;
     // an answer of the pod to a ping, or an error about a datagram: nobody out there waits for it
@@ -241,29 +256,29 @@ export class Gateway {
     if (id === undefined) {
       id = this.#open(proto, to, echo ? 0 : toPort, (type, p) => {
         if (type === DATA) {
-          this.network.flows.receive(echo ? echoReply(to, from, port, p) : datagram(to, toPort, from, port, p), this.link);
+          this.network!.flows.receive(echo ? echoReply(to, from, port, p!) : datagram(to, toPort, from, port, p!), this.link);
           return;
         }
-        this.streams.delete(id);
+        this.streams.delete(id!);
         if (this.packets.get(key) === id) this.packets.delete(key);
         // The server has ended a quiet flow (0), or the target or the server refuses the packets. A
         // ping has no answer then.
-        if (p?.[0] && !echo) this.network.flows.receive(unreachable(p[0] === REFUSED ? PORT : HOST, from, port, to, toPort), this.link);
+        if (p?.[0] && !echo) this.network!.flows.receive(unreachable(p[0] === REFUSED ? PORT : HOST, from, port, to, toPort), this.link);
       });
       this.packets.set(key, id);
     }
     // of a ping, the sequence number and what follows
-    if (!(this.ws?.bufferedAmount > QUEUE) && this.waiting.length < WAITING) this.#send(DATA, id, f.subarray(echo ? at + 6 : at + 8, end));
-    this.network.recycle(f);
+    if (!(this.ws?.bufferedAmount! > QUEUE) && this.waiting.length < WAITING) this.#send(DATA, id, f.subarray(echo ? at + 6 : at + 8, end));
+    this.network!.recycle(f);
   }
 }
 
-const u32 = (b) => (b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]) >>> 0;
-const bytes32 = (n) => [n >>> 24, n >>> 16 & 255, n >>> 8 & 255, n & 255];
+const u32 = (b: Uint8Array) => (b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]) >>> 0;
+const bytes32 = (n: number) => [n >>> 24, n >>> 16 & 255, n >>> 8 & 255, n & 255];
 
 // packet is a frame with size bytes behind the header of IP. Flow.receive writes the addresses and
 // the checksum of that header.
-function packet(proto, from, to, size) {
+function packet(proto: number, from: number, to: number, size: number) {
   const f = new Uint8Array(ETH + IP + size), v = new DataView(f.buffer);
   f[12] = 8; // IPv4
   f[14] = 0x45;
@@ -275,7 +290,7 @@ function packet(proto, from, to, size) {
   return { f, v, at: ETH + IP };
 }
 
-function datagram(from, fromPort, to, toPort, data) {
+function datagram(from: number, fromPort: number, to: number, toPort: number, data: Uint8Array) {
   const { f, v, at } = packet(UDP, from, to, 8 + data.length);
   v.setUint16(at, fromPort);
   v.setUint16(at + 2, toPort);
@@ -284,7 +299,7 @@ function datagram(from, fromPort, to, toPort, data) {
   return f;
 }
 
-function echoReply(from, to, id, data) {
+function echoReply(from: number, to: number, id: number, data: Uint8Array) {
   const { f, v, at } = packet(ICMP, from, to, 6 + data.length);
   v.setUint16(at + 4, id);
   f.set(data, at + 6);
@@ -293,7 +308,7 @@ function echoReply(from, to, id, data) {
 }
 
 // unreachable is the ICMP error about a datagram of the pod: it has the header of that and 8 bytes more.
-function unreachable(code, from, port, to, toPort) {
+function unreachable(code: number, from: number, port: number, to: number, toPort: number) {
   const { f, v, at } = packet(ICMP, to, from, 8 + IP + 8), inner = at + 8, ports = inner + IP;
   f[at] = UNREACHABLE;
   f[at + 1] = code;

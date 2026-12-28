@@ -10,7 +10,7 @@
 // addresses outside of the scope.
 //
 // /tabernetes-proxy/isolated is no address of the cluster but a frame of the terminal
-// tab whose workers may share memory (ctab/isolated.js).
+// tab whose workers may share memory (ctab/isolated.ts).
 const scope = new URL(self.registration.scope).pathname; // "/tabernetes-proxy/"
 // A model in a tab may need minutes for an answer on the chat page of llm.
 // The terminal tab gives up a little earlier (k8s/tabernetes/proxy.go).
@@ -177,7 +177,7 @@ function allow(csp, nonce) {
   }).join(",");
 }
 
-// inIsolated runs in the isolated frame of a terminal tab (ctab/isolated.js), beside the pages: it starts
+// inIsolated runs in the isolated frame of a terminal tab (ctab/isolated.ts), beside the pages: it starts
 // the workers of machines there. A compiled kernel stays for the next one; the tab cannot give
 // one to the frame. The frame has a lock as long as it lives.
 function inIsolated() {

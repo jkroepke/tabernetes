@@ -1,6 +1,6 @@
 // A real node in this tab (join --here): the node image of join, with the
 // unmodified kubelet, containerd, crun, kube-proxy and flannel, runs in a VM
-// like a pod (vm.js, podworker.js), on a kernel that has what a node needs
+// like a pod (vm.ts, podworker.ts), on a kernel that has what a node needs
 // (cgroups, bridge, VXLAN, netfilter, overlayfs).
 //
 // There is no WebRTC. The network card of the VM ends in its worker: a
@@ -10,13 +10,13 @@
 // BroadcastChannel, also between tabs (nodeNetwork in nodenet.js).
 import { openShell } from "./nodeshell.js";
 import { mirrorEndpoint, mirrorsOf } from "../vm/api/images.mjs";
-import { vmAPI } from "../ctab/vm.js";
+import { vmAPI } from "../ctab/vm.ts";
 
 // As much as a WebAssembly memory can have: the kernel takes it only when the node
 // needs it. What the containers write is in there (overlayfs on a tmpfs), but not
 // their images (nodeimages.js).
 const MEMORY = 4 * 2 ** 30;
-// Where the browser allows it (isolated.js) and the computer has them. Each one costs memory
+// Where the browser allows it (isolated.ts) and the computer has them. Each one costs memory
 // and time all the while, so more than that are there for who asks.
 const CPUS = 4;
 /** how many a machine can have: the kernel is built for so many */
@@ -30,7 +30,7 @@ const KUBELET = 10250;
 // ready (the kubelet has the node Ready), error (why it ended) and open(label) for the connections to the kubelet.
 // onChannel(channel) gets the connections of the node to the kube-apiserver,
 // log(text) the output of the agent, progress({loaded, total}) the bytes of the image while it downloads.
-// uplink: a MessagePort for the flows between its pods and those of the tabs (nodePeer in links.js).
+// uplink: a MessagePort for the flows between its pods and those of the tabs (nodePeer in links.ts).
 /**
  * @typedef {object} NodeVM
  * @property {RTCPeerConnectionState} connectionState
@@ -137,7 +137,7 @@ function channel(label) {
     },
     opened() { ch.readyState = "open"; },
     data(bytes) {
-      // a segment may be a part of the buffer of its frame (wire in podworker.js)
+      // a segment may be a part of the buffer of its frame (wire in podworker.ts)
       const data = bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
       if (onmessage) onmessage({ data });
       else waiting.push(data);
