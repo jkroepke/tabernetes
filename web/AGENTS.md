@@ -27,7 +27,7 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
   (`warm_pod`: the mount of tabfs, the namespaces, the first packet) and makes
   the system calls of servers: V8 compiles a Wasm function at its first call
   on the thread of the pod, and that took 24 of ~300 ms of an nginx start, now 3.7 ms
-  ("Traces of a first pod" in `vm/AGENTS.md`). A pod
+  ("Traces of a first pod" in `vm/BENCH.md`). A pod
   that starts meanwhile ends the warm-up. The tab makes
   the worker itself, not through the shared worker: that one is busy after
   the prompt, and its answer came 1-3 s late. Later spare workers do not
@@ -40,7 +40,7 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
   Now it goes on in the interpreter meanwhile. One worker for all, because it
   takes 7 to 8 MiB and needs to know nothing of a pod. A pod compiles its code
   itself when that worker is late or gone, so its end harms nobody. The design
-  and the numbers: "Another thread compiles" in `vm/cpu/AGENTS.md`.
+  and the numbers: "Another thread compiles" in `vm/cpu/AGENTS.md` and `vm/cpu/BENCH.md`.
 - **Hibernation** (`web/src/hibernate.js`, `cluster.js`): when the last tab
   closes, the worker copies memory, Wasm globals (the build exports them as
   `g<i>`), the fs and `go._values` in one JavaScript task, gzips the memory

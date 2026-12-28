@@ -126,7 +126,7 @@ M4, Chrome 159, 8 rounds, mean (slowest) in ms.
 ## Network through Go
 
 nginx:alpine in a tab. How fast the kernels are among themselves is in
-[vm/AGENTS.md](../vm/AGENTS.md) ("Network: large transfers").
+[vm/BENCH.md](../vm/BENCH.md#network).
 
 ### Large transfers (2026-12-25)
 

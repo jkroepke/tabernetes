@@ -181,7 +181,7 @@ the JIT, and `vm/cpu/test/run.test.mjs` runs a test program and the busybox of A
 ## More to read
 
 - [AGENTS.md of `vm/`](https://github.com/jkroepke/tabernetes/blob/main/vm/AGENTS.md) and
-  [of `vm/cpu/`](https://github.com/jkroepke/tabernetes/blob/main/vm/cpu/AGENTS.md): the design in detail, what was
-  measured, and what was tried and dropped.
+  [of `vm/cpu/`](https://github.com/jkroepke/tabernetes/blob/main/vm/cpu/AGENTS.md): the design in detail, and what
+  was tried and dropped. All measurements are in the `BENCH.md` beside each of them.
 - [`jkroepke/linux`](https://github.com/jkroepke/linux/tree/tabernetes/7.3-wasm/tabernetes): the kernel, and how to
   build one.
