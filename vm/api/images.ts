@@ -1,5 +1,5 @@
 // Images: pulls the linux/arm64 variant of an image from a registry and unpacks the layers into
-// the store of the browser (layers.mjs). Optional: the machine (machine.mjs) takes layers from
+// the store of the browser (layers.ts). Optional: the machine (machine.ts) takes layers from
 // anywhere. It runs in a dedicated worker, best in the one of the kernel: what it returns is open
 // there already.
 //
@@ -7,10 +7,80 @@
 // mirror per registry that does. The messages of the errors are the ones of containerd.
 //
 // No Node.js API in here.
-import { WebtuxError, packError, unpackError } from "./errors.mjs";
-import { openStore } from "./layers.mjs";
-import { linkBusy, Loader, PARTS_MIN, partBlob, partsSupported, tellFirst } from "./parts.mjs";
-import { SHA256 } from "./sha256.mjs";
+import { WebtuxError, packError, unpackError } from "./errors.ts";
+import { openStore } from "./layers.ts";
+import { linkBusy, Loader, PARTS_MIN, partBlob, partsSupported, tellFirst } from "./parts.ts";
+import { SHA256 } from "./sha256.ts";
+import type { LayerBlob } from "../host/tabfs.ts";
+import type { LayerIndex, OPFSStore, Store, Unzstd } from "./layers.ts";
+import type { Pace } from "./parts.ts";
+import type { ImageConfig, ImageRef } from "./public.ts";
+
+/** A mirror. repository: of the image there, if it has another name. parts: the URL of the index service for parts of layers. */
+export interface MirrorEndpoint { url: string; headers?: Record<string, string>; repository?: string; parts?: string }
+export type Mirror = string | MirrorEndpoint;
+/** A mirror per registry (docker.io, ghcr.io, ...); a string is the one of docker.io. */
+export type Mirrors = string | Record<string, Mirror>;
+/** Where an image comes from. direct: the registry itself, because it has no mirror. */
+type Endpoint = MirrorEndpoint & { direct?: boolean };
+
+/** A layer or a config in a manifest. */
+interface LayerDescriptor { digest: string; size: number; mediaType?: string }
+/** A manifest of an image, or an index of them. */
+interface Manifest {
+  config: LayerDescriptor;
+  layers: LayerDescriptor[];
+  manifests?: { digest: string; platform?: { os: string; architecture: string } }[];
+}
+/** Hears how much of a layer came so far. */
+type OnBytes = (bytes: number) => void;
+/** A layer that is there in parts. */
+interface Part { index: LayerIndex; blob: LayerBlob }
+
+/** A layer of an image. blob: when it is still on its way (parts of pull). */
+export interface ImageLayer { id: string; index: LayerIndex; blob?: LayerBlob }
+/** An image in the store. */
+export interface PulledImage {
+  /** the digest of its config */
+  id: string;
+  name: string;
+  /** what the reference is at the registry */
+  digest: string;
+  /** nothing had to be downloaded */
+  present: boolean;
+  /** bytes to download, compressed */
+  size: number;
+  config: ImageConfig;
+  layers: ImageLayer[];
+  /** the layers that `later` of pull left out */
+  late: Promise<ImageLayer>[];
+}
+export interface PullOptions {
+  onDownload?: () => void;
+  onProgress?: (loaded: number, total: number) => void;
+  later?: (config: ImageConfig) => number;
+  anyPlatform?: boolean;
+  parts?: boolean;
+}
+interface UnpackOptions extends Omit<PullOptions, "onDownload"> { fetching?: () => void; matched?: boolean }
+/** A worker that calls unpackLayerFor for each message, or a port to one. broken: it did not start. */
+export interface Unpacker {
+  onmessage: ((e: any) => void) | null;
+  onerror: ((e?: any) => void) | null;
+  postMessage(message: any, transfer?: any): void;
+  terminate(): void;
+  broken?: boolean;
+}
+/** The options of openImages. */
+export interface ImagesOptions {
+  registry?: Mirrors | ((ref: ImageRef) => Mirror | undefined | Promise<Mirror | undefined>);
+  directory?: string;
+  cache?: string;
+  parallel?: number;
+  zstd?: Unzstd;
+  spawnUnpacker?: () => Unpacker | null;
+}
+
 
 const PLATFORM = { os: "linux", architecture: "arm64" };
 const INDEX_TYPES = ["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"];
@@ -20,7 +90,7 @@ const PULL_PARALLEL = 3;
 // A layer up to this size (compressed) is kept in memory while it streams
 // in and hashed by crypto.subtle at the end, which is native and runs off
 // the thread of the worker. Larger layers are hashed as they stream by, in
-// JavaScript (sha256.mjs). The JavaScript hash took ~400 ms of the ~1.3 s
+// JavaScript (sha256.ts). The JavaScript hash took ~400 ms of the ~1.3 s
 // pull of nginx (64 MB in 7 layers) on the only thread that also unpacks.
 const SUBTLE_HASH_MAX = 64 * 2 ** 20;
 // How often a worker tells how much of its layer came.
@@ -28,12 +98,12 @@ const PROGRESS_MS = 100;
 // A file up to this size unpacks here (Images.layer): sooner than a worker starts.
 const INLINE_MAX = 2 ** 20;
 
-const noPlatform = (ref, has) => new WebtuxError("no-matching-platform",
+const noPlatform = (ref: ImageRef, has: string) => new WebtuxError("no-matching-platform",
   `failed to pull and unpack image "${ref.name}": no match for platform in manifest: not found (the node runs ${PLATFORM.os}/${PLATFORM.architecture} images, ${has})`);
 
 // parseRef normalizes an image reference as Docker does: nginx is
 // docker.io/library/nginx:latest.
-export function parseRef(image) {
+export function parseRef(image: string): ImageRef {
   let rest = image, domain = "docker.io";
   const slash = rest.indexOf("/");
   if (slash > 0) {
@@ -58,19 +128,17 @@ export function parseRef(image) {
 
 /**
  * The mirrors by the domain of their registry; a string is the one of docker.io (mirrorOf).
- * @returns {Record<string, string | {url: string, headers?: object}>}
  */
-export function mirrorsOf(registry) {
+export function mirrorsOf(registry: Mirrors | undefined): Record<string, Mirror> {
   return typeof registry === "string" ? { "docker.io": registry } : registry ?? {};
 }
 
 /**
  * The mirror of a registry.
- * @param {string | Record<string, string | {url: string, headers?: object}>} [registry] a mirror per
+ * @param registry a mirror per
  *   registry (docker.io, ghcr.io, ...); a string is the one of docker.io
- * @param {string} domain
  */
-export function mirrorOf(registry, domain) {
+export function mirrorOf(registry: Mirrors | undefined, domain: string): Mirror | undefined {
   const mirrors = mirrorsOf(registry);
   return Object.hasOwn(mirrors, domain) ? mirrors[domain] : undefined;
 }
@@ -78,7 +146,7 @@ export function mirrorOf(registry, domain) {
 // Registries that have the same images, with the same digests, as another one:
 // the copy of Docker's official images on Amazon ECR Public, the cache of
 // Docker Hub at Google, and the name that Kyverno has for ghcr.io.
-const COPIES = {
+const COPIES: Record<string, { domain: string; prefix: string }> = {
   "public.ecr.aws": { domain: "docker.io", prefix: "docker/" },
   "mirror.gcr.io": { domain: "docker.io", prefix: "" },
   "reg.kyverno.io": { domain: "ghcr.io", prefix: "" },
@@ -86,11 +154,9 @@ const COPIES = {
 
 /**
  * The mirror for an image: the one of its registry, or of another registry that has the same image.
- * @param {string | Record<string, string | {url: string, headers?: object}>} [registry] as for mirrorOf
- * @param {{domain: string, repository: string}} ref
- * @returns {string | {url: string, headers?: object, repository?: string} | undefined}
+ * @param registry as for mirrorOf
  */
-export function mirrorFor(registry, { domain, repository }) {
+export function mirrorFor(registry: Mirrors | undefined, { domain, repository }: Pick<ImageRef, "domain" | "repository">): Mirror | undefined {
   const mirror = mirrorOf(registry, domain), copy = COPIES[domain];
   if (mirror || !copy || !repository.startsWith(copy.prefix)) return mirror;
   const other = mirrorOf(registry, copy.domain);
@@ -101,11 +167,9 @@ export function mirrorFor(registry, { domain, repository }) {
  * The URL and the headers for the requests to a mirror. fetch() refuses a URL with a login
  * (https://user:password@host), so the login becomes a header. The browser drops that header when
  * a redirect leads to another origin.
- * @param {string | {url: string, headers?: object, repository?: string}} mirror
- * @returns {{url: string, headers?: object, repository?: string}}
  */
-export function mirrorEndpoint(mirror) {
-  const { url, headers, ...rest } = typeof mirror === "string" ? { url: mirror } : mirror;
+export function mirrorEndpoint(mirror: Mirror): Endpoint {
+  const { url, headers, ...rest }: Endpoint = typeof mirror === "string" ? { url: mirror } : mirror;
   const m = url.match(/^(https?:\/\/)([^/?#]*)@/i);
   if (!m) return { url, headers, ...rest };
   const [user, ...password] = m[2].split(":");
@@ -114,7 +178,7 @@ export function mirrorEndpoint(mirror) {
 }
 
 // Where to pull an image from: the mirror, or the registry itself (direct) when it has none.
-function endpointOf(mirror, { domain, name }) {
+function endpointOf(mirror: Mirror | undefined, { domain, name }: ImageRef): Endpoint {
   if (mirror) return mirrorEndpoint(mirror);
   // Docker Hub is known to send no CORS headers: the request would only fail with less to say
   if (domain === "docker.io") {
@@ -124,17 +188,17 @@ function endpointOf(mirror, { domain, name }) {
   return { url: `${/^(localhost|127\.0\.0\.1)(:|$)/.test(domain) ? "http" : "https"}://${domain}`, direct: true };
 }
 
-const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-async function sha256(bytes) {
+async function sha256(bytes: BufferSource) {
   return "sha256:" + hex(await crypto.subtle.digest("SHA-256", bytes));
 }
 
 // checked streams the blob of a layer from open() and hashes it on the way. verify()
 // throws once the stream ended when the digest is wrong. size is the one
 // of the descriptor in the manifest. onBytes(at) hears how much came so far.
-function checked(digest, size, open, onBytes) {
-  // in memory and crypto.subtle, or streamed through sha256.mjs
+function checked(digest: string, size: number, open: () => Promise<ReadableStream<Uint8Array>>, onBytes?: OnBytes) {
+  // in memory and crypto.subtle, or streamed through sha256.ts
   let buf = crypto.subtle && size > 0 && size <= SUBTLE_HASH_MAX ? new Uint8Array(size) : null;
   let hash = buf ? null : new SHA256();
   let at = 0;
@@ -143,16 +207,16 @@ function checked(digest, size, open, onBytes) {
     // A broken connection fails the stream with a WebtuxError, so that the
     // pull does not report it as an unpack error.
     const body = (await open()).getReader();
-    return new ReadableStream({
+    return new ReadableStream<Uint8Array>({
       pull: async (c) => {
         let chunk;
         try {
           chunk = await body.read();
         } catch (e) {
-          throw new WebtuxError("registry-unreachable", `failed to copy: read ${digest}: ${e.message}`);
+          throw new WebtuxError("registry-unreachable", `failed to copy: read ${digest}: ${(e as Error).message}`);
         }
         if (chunk.done) {
-          got = "sha256:" + (buf ? hex(await crypto.subtle.digest("SHA-256", buf.subarray(0, at))) : hash.hex());
+          got = "sha256:" + (buf ? hex(await crypto.subtle.digest("SHA-256", buf.subarray(0, at))) : hash!.hex());
           buf = null;
           c.close();
           return;
@@ -164,7 +228,7 @@ function checked(digest, size, open, onBytes) {
           buf = null;
         }
         if (buf) buf.set(chunk.value, at);
-        else hash.update(chunk.value);
+        else hash!.update(chunk.value);
         at += chunk.value.length;
         onBytes?.(at);
         c.enqueue(chunk.value);
@@ -182,40 +246,45 @@ function checked(digest, size, open, onBytes) {
 // Cache Storage. endpoint ({url, headers, repository}) is set before anything asks the
 // registry.
 class Pull {
-  constructor(cacheName, ref) {
+  declare name: string;
+  declare endpoint: Endpoint | null;
+  declare ref: ImageRef;
+  declare cache: Promise<Cache | null>;
+
+  constructor(cacheName: string, ref: ImageRef) {
     this.name = cacheName;
     this.endpoint = null;
     this.ref = ref;
     this.cache = cacheName && globalThis.caches ? caches.open(cacheName).catch(() => null) : Promise.resolve(null);
   }
 
-  get(path, headers, base, signal) {
-    const { url, headers: more, repository = this.ref.repository } = this.endpoint;
+  get(path: string, headers?: Record<string, string>, base?: string, signal?: AbortSignal) {
+    const { url, headers: more, repository = this.ref.repository } = this.endpoint!;
     // The HTTP cache of Chromium does one request after the other for the same URL, also when each
     // asks for another range: a part would wait for the answers to all before it.
     const cache = headers?.Range ? "no-store" : "default";
     return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more }, cache, signal });
   }
 
-  tell(path, body, base) {
-    const { url, headers, repository = this.ref.repository } = this.endpoint;
+  tell(path: string, body: string, base?: string) {
+    const { url, headers, repository = this.ref.repository } = this.endpoint!;
     return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { method: "POST", headers, body, keepalive: true });
   }
 
   // The name in a message, as containerd writes it.
-  notFound(what) { return new WebtuxError("image-not-found", `failed to resolve reference "${this.ref.name}": ${what}`); }
+  notFound(what: string) { return new WebtuxError("image-not-found", `failed to resolve reference "${this.ref.name}": ${what}`); }
 
   // Why a request got no answer. The browser does not tell a page if it was the network or CORS.
   get unreachable() {
-    return this.endpoint.direct ? `the page has no registry mirror for ${this.ref.domain}, and it is unreachable or sends no CORS headers` : "registry mirror unreachable";
+    return this.endpoint!.direct ? `the page has no registry mirror for ${this.ref.domain}, and it is unreachable or sends no CORS headers` : "registry mirror unreachable";
   }
 
-  refused(r, what) {
+  refused(r: Response, what: string) {
     const code = r.status === 401 || r.status === 403 ? "registry-denied" : "registry-unreachable";
     return new WebtuxError(code, `${what} ${r.url}: ${r.status} ${r.statusText}`);
   }
 
-  async manifest(reference, types) {
+  async manifest(reference: string, types: string[]): Promise<{ digest: string; json: Manifest }> {
     const r = await this.get(`manifests/${reference}`, { Accept: types.join(",") }).catch((e) => {
       throw new WebtuxError("registry-unreachable", `failed to resolve reference "${this.ref.name}": ${e.message} (${this.unreachable})`);
     });
@@ -226,20 +295,20 @@ class Pull {
   }
 
   // cached tells whether the blob is in the Cache Storage.
-  async cached(digest) {
+  async cached(digest: string) {
     const c = await this.cache;
     return !!(c && (await c.match(this.blobURL(digest))));
   }
 
   // resolved returns what the last pull of this reference resolved it to:
   // the image ID and the manifest of the linux/arm64 variant, or null.
-  async resolved() {
+  async resolved(): Promise<{ imageID: string; manifest: Manifest } | null> {
     const c = await this.cache;
     const hit = c && (await c.match(this.refURL()).catch(() => null));
     return hit ? hit.json().catch(() => null) : null;
   }
 
-  async remember(imageID, manifest) {
+  async remember(imageID: string, manifest: Manifest) {
     const c = await this.cache;
     if (c) await c.put(this.refURL(), new Response(JSON.stringify({ imageID, manifest }))).catch(() => {});
   }
@@ -251,23 +320,23 @@ class Pull {
   // the URLs exist only in the Cache Storage
   get prefix() { return this.name.split("-")[0]; }
 
-  blobURL(digest) {
+  blobURL(digest: string) {
     // registry-independent, so that a new mirror finds the old blobs
     return new URL(`/${this.prefix}-blobs/${digest}`, self.location.href).href;
   }
 
-  layer(digest, size, onBytes) {
+  layer(digest: string, size: number, onBytes?: OnBytes) {
     return checked(digest, size, async () => {
       const r = await this.get(`blobs/${digest}`).catch((e) => {
         throw new WebtuxError("registry-unreachable", `failed to copy: httpReadSeeker: failed open: ${e.message} (${this.unreachable})`);
       });
       if (!r.ok) throw this.refused(r, "failed to copy: httpReadSeeker: failed open: unexpected status code");
-      return r.body;
+      return r.body!;
     }, onBytes);
   }
 
   // blob fetches a small blob (the config) through the Cache Storage.
-  async blob(digest) {
+  async blob(digest: string) {
     const c = await this.cache;
     const hit = c && (await c.match(this.blobURL(digest)));
     if (hit) return new Uint8Array(await hit.arrayBuffer());
@@ -284,10 +353,18 @@ class Pull {
  * The images of this browser. See openImages.
  */
 export class Images {
-  constructor(options) {
+  declare options: ImagesOptions;
+  declare cacheName: string;
+  declare store: Store;
+  declare opening: Promise<Store> | null;
+  declare parts: Promise<boolean> | undefined;
+  declare active: Map<string, Promise<Part | null>> | undefined;
+  declare pace: Pace | undefined;
+
+  constructor(options: ImagesOptions) {
     this.options = options;
     this.cacheName = options.cache ?? `${options.directory ?? "webtux"}-images`;
-    this.store = null; // layers.mjs, once it is open
+    this.store = null!; // layers.ts, once it is open
     this.opening = null;
   }
 
@@ -300,11 +377,9 @@ export class Images {
   /**
    * The image as the last pull of this reference left it, or null when something of it is missing.
    * It never asks the network.
-   * @param {string} image
-   * @param {object} [o]
-   * @param {boolean} [o.anyPlatform] see pull
+   * @param o.anyPlatform see pull
    */
-  async get(image, { anyPlatform } = {}) {
+  async get(image: string, { anyPlatform }: { anyPlatform?: boolean } = {}) {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     // the store and the last resolution of the reference, at once
     const [hit] = await Promise.all([p.resolved(), this.open()]);
@@ -313,36 +388,34 @@ export class Images {
 
   /**
    * Asks the registry what the reference is now and gets what is missing.
-   * @param {string} image
-   * @param {object} [o]
-   * @param {() => void} [o.onDownload] called when something of the image is missing
-   * @param {(loaded: number, total: number) => void} [o.onProgress] called while the missing layers
+   * @param o.onDownload called when something of the image is missing
+   * @param o.onProgress called while the missing layers
    *   download, with their compressed bytes. It leaves out the ones of `later` and those in `parts`
-   * @param {(config: object) => number} [o.later] how many of the last layers the caller does not
+   * @param o.later how many of the last layers the caller does not
    *   wait for. They download after the others: `late` has a promise for each, and `layers` and
    *   `size` leave them out
-   * @param {boolean} [o.anyPlatform] only the files of the image matter, no program of it runs: an
+   * @param o.anyPlatform only the files of the image matter, no program of it runs: an
    *   image that is not an index may be of another platform
-   * @param {boolean} [o.parts] a layer may still be on its way: it has a `blob`, for a machine in
+   * @param o.parts a layer may still be on its way: it has a `blob`, for a machine in
    *   this worker, and the store has it later. For a mirror with an index ("parts" of the endpoint)
    */
-  async pull(image, { onDownload = () => {}, onProgress, later, anyPlatform, parts } = {}) {
+  async pull(image: string, { onDownload = () => {}, onProgress, later, anyPlatform, parts }: PullOptions = {}) {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     const { registry } = this.options;
     p.endpoint = endpointOf(typeof registry === "function" ? await registry(ref) : mirrorFor(registry, ref), ref);
     await this.open();
-    return this.#fromRegistry(p, ref, onDownload, { onProgress, later, anyPlatform, parts });
+    return this.#fromRegistry(p, ref, onDownload, { onProgress, later, anyPlatform, parts }) as Promise<PulledImage>;
   }
 
   /**
    * A layer from a file that the caller has, unpacked into the store unless it is there. It comes as in the
    * layers of an image that pull returns.
-   * @param {string} digest the one of the file, which is its name in the store
-   * @param {() => Promise<Blob>} file its tar, packed or not
+   * @param digest the one of the file, which is its name in the store
+   * @param file its tar, packed or not
    */
-  async layer(digest, file) {
+  async layer(digest: string, file: () => Promise<Blob>): Promise<ImageLayer> {
     await this.open();
-    const { store } = this, l = { digest };
+    const { store } = this, l = { digest } as LayerDescriptor;
     await store.use(digest);
     let index = await store.index(digest);
     if (!index) {
@@ -350,11 +423,11 @@ export class Images {
       await (w ? this.#inWorker(w, null, l, blob) : unpackFile(store, l, blob)).finally(() => w?.terminate());
       index = await store.index(digest);
     }
-    return { id: digest, index };
+    return { id: digest, index: index! };
   }
 
   // Resolves the reference at the registry and pulls what is missing.
-  async #fromRegistry(p, ref, fetching, options) {
+  async #fromRegistry(p: Pull, ref: ImageRef, fetching: () => void, options: Omit<PullOptions, "onDownload">) {
     let { digest, json: m } = await p.manifest(ref.reference, [...INDEX_TYPES, ...MANIFEST_TYPES]);
     const imageID = `${ref.domain}/${ref.repository}@${digest}`;
     let matched = false; // the manifest of linux/arm64 in an index
@@ -376,19 +449,19 @@ export class Images {
   // Fetches and unpacks what is missing of the image with the manifest m.
   // Without fetching, it returns null if something is missing. matched tells
   // that an index chose m for linux/arm64.
-  async #unpackImage(p, ref, imageID, m, { fetching, onProgress, matched = false, later, anyPlatform = false, parts = false } = {}) {
+  async #unpackImage(p: Pull, ref: ImageRef, imageID: string, m: Manifest, { fetching, onProgress, matched = false, later, anyPlatform = false, parts = false }: UnpackOptions = {}): Promise<PulledImage | null> {
     const { store } = this, parallel = this.options.parallel ?? PULL_PARALLEL;
     await Promise.all(m.layers.map((l) => store.use(l.digest)));
     const indexes = await Promise.all(m.layers.map((l) => store.index(l.digest)));
     const present = (await p.cached(m.config.digest)) && indexes.every(Boolean);
-    // Layers that the pod can use before they are there (parts.mjs). One worker loads them.
+    // Layers that the pod can use before they are there (parts.ts). One worker loads them.
     const spawn = store.persistent && this.options.spawnUnpacker;
     const big = m.layers.map((l, i) => i).filter((i) => !indexes[i] && m.layers[i].size >= PARTS_MIN);
     const inParts = !present && fetching && parts && !later && spawn && p.endpoint?.parts && big.length > 0 && await this.#canParts();
     // The layer workers start while the config comes (~50 ms each). Not
     // for an image that is present: kubectl run of a :latest image asks the
     // registry on every start, and the workers would only cost CPU.
-    let pool = null;
+    let pool: (Unpacker | null)[] | null = null;
     if (!present) {
       if (!fetching) return null;
       fetching();
@@ -417,19 +490,19 @@ export class Images {
     // layers matters only for the root file system, not for the download.
     // Each of them unpacks in a worker of its own (see spawnUnpacker).
     let next = 0, failed = false;
-    const blobs = []; // of the layers that come in parts
+    const blobs: LayerBlob[] = []; // of the layers that come in parts
     const waited = missing.filter((i) => i < first && !(inParts && big.includes(i))), total = waited.reduce((n, i) => n + m.layers[i].size, 0);
-    const got = new Map(); // layer -> bytes; a layer that starts again counts from 0
-    const onBytes = (i) => onProgress && waited.includes(i) ? (n) => {
+    const got = new Map<number, number>(); // layer -> bytes; a layer that starts again counts from 0
+    const onBytes = (i: number): OnBytes | undefined => onProgress && waited.includes(i) ? (n) => {
       got.set(i, Math.min(n, m.layers[i].size));
       onProgress([...got.values()].reduce((a, b) => a + b, 0), total);
     } : undefined;
-    const coming = inParts ? this.#loadParts(p, big.map((i) => m.layers[i]), big.map((i) => config.then((c) => c.rootfs?.diff_ids?.[i])), spawn()) : new Map();
-    const layer = (i) => ({ id: m.layers[i].digest, index: indexes[i], blob: blobs[i] });
-    const late = m.layers.slice(first).map(() => Promise.withResolvers());
+    const coming = inParts ? this.#loadParts(p, big.map((i) => m.layers[i]), big.map((i) => config.then((c) => c.rootfs?.diff_ids?.[i])), spawn()!) : new Map();
+    const layer = (i: number): ImageLayer => ({ id: m.layers[i].digest, index: indexes[i]!, blob: blobs[i] });
+    const late = m.layers.slice(first).map(() => Promise.withResolvers<ImageLayer>());
     for (const l of late) l.promise.catch(() => {});
     // the missing layers before end, in their order
-    const take = (end, by) => Promise.all(by.map(async (w) => {
+    const take = (end: number, by: (Unpacker | null)[]) => Promise.all(by.map(async (w) => {
       while (!failed && next < missing.length && missing[next] < end) {
         const i = missing[next++];
         try {
@@ -462,20 +535,20 @@ export class Images {
   }
 
   #canParts() {
-    this.parts ??= partsSupported(this.store.dir);
+    this.parts ??= partsSupported((this.store as OPFSStore).dir);
     return this.parts;
   }
 
   // Starts a loader in the worker w (unpackLayerFor). It returns a promise per layer: its index and
   // blob, or null when it comes as a whole.
-  #loadParts(p, layers, diffIDs, w) {
-    const active = (this.active ??= new Map()), pace = (this.pace ??= { last: 0, waiting: 0 }), out = new Map(), mine = [];
+  #loadParts(p: Pull, layers: LayerDescriptor[], diffIDs: Promise<string | undefined>[], w: Unpacker) {
+    const active = (this.active ??= new Map()), pace = (this.pace ??= { last: 0, waiting: 0 }), out = new Map<string, Promise<Part | null>>(), mine: number[] = [];
     for (const [i, { digest }] of layers.entries()) {
       // another image of the pod has the layer too
       if (!active.has(digest)) {
-        const part = partBlob(this.store, digest, pace);
+        const part = partBlob(this.store as OPFSStore, digest, pace);
         active.set(digest, part);
-        part.then((l) => l && tellFirst(l.blob, (list) => p.tell(`index/${digest}/first`, list, p.endpoint.parts))).catch(() => {});
+        part.then((l) => l && tellFirst(l.blob, (list) => p.tell(`index/${digest}/first`, list, p.endpoint!.parts))).catch(() => {});
         mine.push(i);
       }
       out.set(digest, active.get(digest));
@@ -485,10 +558,10 @@ export class Images {
     w.onerror = () => {
       w.onerror = w.onmessage = null;
       w.terminate();
-      loadParts(this.store, p, mine.map((i) => layers[i].digest), Promise.all(mine.map((i) => diffIDs[i])))
+      loadParts(this.store as OPFSStore, p, mine.map((i) => layers[i].digest), Promise.all(mine.map((i) => diffIDs[i])))
         .catch((e) => console.warn(`the layers of ${p.ref.name} in parts: ${e?.message || e}`));
     };
-    w.onmessage = ({ data }) => { if (data.error) w.onerror(); else w.terminate(); };
+    w.onmessage = ({ data }) => { if (data.error) w.onerror!(); else w.terminate(); };
     w.postMessage({ endpoint: p.endpoint, image: p.ref.name, parts: mine.map((i) => layers[i].digest) });
     Promise.all(mine.map((i) => diffIDs[i])).then((ids) => w.postMessage({ diffIDs: ids }), () => {});
     return out;
@@ -496,8 +569,8 @@ export class Images {
 
   // Unpacks the layer l in the worker w, or here if w fails (a browser that
   // does not start it, for example). It comes from the registry (p), or from a file.
-  #inWorker(w, p, l, file, onBytes) {
-    return new Promise((resolve, reject) => {
+  #inWorker(w: Unpacker, p: Pull | null, l: LayerDescriptor, file?: Blob, onBytes?: OnBytes) {
+    return new Promise<void>((resolve, reject) => {
       w.onmessage = ({ data }) => {
         if (data.bytes !== undefined) onBytes?.(data.bytes);
         else if (data.error) reject(unpackError(data.error));
@@ -505,7 +578,7 @@ export class Images {
       };
       w.onerror = () => {
         w.onerror = w.onmessage = null;
-        (file ? unpackFile(this.store, l, file) : unpackLayer(this.store, p, l, onBytes)).then(resolve, reject);
+        (file ? unpackFile(this.store, l, file) : unpackLayer(this.store, p!, l, onBytes)).then(resolve, reject);
       };
       w.postMessage({ endpoint: p?.endpoint, image: p?.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType }, file, progress: !!onBytes });
     });
@@ -514,25 +587,24 @@ export class Images {
 
 /**
  * The images of this browser.
- * @param {object} options
- * @param {string | Record<string, string | {url: string, headers?: object}> | ((ref: object) => string | {url: string, headers?: object} | undefined | Promise)} [options.registry]
+ * @param options.registry
  *   the mirrors (mirrorFor), or a function that returns the one of an image and may throw. An
  *   image of a registry without a mirror comes from there directly
- * @param {string} [options.directory] of the layers in OPFS (default "webtux")
- * @param {string} [options.cache] of the configs in the Cache Storage
- * @param {number} [options.parallel] layers that download at once (default 3)
- * @param {Function} [options.zstd] unpacks layers with zstd (openStore of layers.mjs)
- * @param {() => object | null} [options.spawnUnpacker] makes a worker (or a port with
+ * @param options.directory of the layers in OPFS (default "webtux")
+ * @param options.cache of the configs in the Cache Storage
+ * @param options.parallel layers that download at once (default 3)
+ * @param options.zstd unpacks layers with zstd (openStore of layers.ts)
+ * @param options.spawnUnpacker makes a worker (or a port with
  *   onmessage, onerror, postMessage and terminate) that calls unpackLayerFor for each message. Without
  *   it, the layers unpack in this thread one after the other: the browser unpacks gzip on the
  *   thread that reads the stream, and hashing, writing to OPFS and the index of the tar run there
  *   too. A pull of nginx from a local mirror takes ~1.1 s of that thread.
  */
-export const openImages = (options = {}) => new Images(options);
+export const openImages = (options: ImagesOptions = {}) => new Images(options);
 
-function loadParts(store, p, digests, diffIDs) {
+function loadParts(store: OPFSStore, p: Pull, digests: string[], diffIDs: Promise<(string | undefined)[]>) {
   const loader = new Loader(store, (kind, path, range, signal) =>
-    p.get(`${kind}/${path}`, range && { Range: range }, kind === "index" ? p.endpoint.parts : undefined, signal));
+    p.get(`${kind}/${path}`, (range && { Range: range }) as { Range: string } | undefined, kind === "index" ? p.endpoint!.parts : undefined, signal));
   const layers = digests.map((d, i) => loader.load(d, diffIDs.then((ids) => ids[i])));
   void Promise.allSettled(layers).then(() => loader.close());
   return Promise.all(layers);
@@ -540,35 +612,33 @@ function loadParts(store, p, digests, diffIDs) {
 
 // unpackLayer fetches a layer, checks its digest and unpacks it into the
 // image store.
-async function unpackLayer(store, p, l, onBytes) {
-  const done = p.endpoint.parts && l.size >= PARTS_MIN ? linkBusy(store) : () => {};
+async function unpackLayer(store: Store, p: Pull, l: LayerDescriptor, onBytes?: OnBytes) {
+  const done = p.endpoint!.parts && l.size >= PARTS_MIN ? linkBusy(store as OPFSStore) : () => {};
   try { await unpack(store, l, () => p.layer(l.digest, l.size, onBytes)); } finally { done(); }
 }
-const unpackFile = (store, l, file) => unpack(store, l, () => checked(l.digest, file.size, async () => file.stream()));
-async function unpack(store, l, source, last = false) {
+const unpackFile = (store: Store, l: LayerDescriptor, file: Blob) => unpack(store, l, () => checked(l.digest, file.size, async () => file.stream()));
+async function unpack(store: Store, l: LayerDescriptor, source: () => ReturnType<typeof checked>, last = false): Promise<void> {
   const { fetch, verify } = source();
   try {
     await store.add(l.digest, fetch, verify, l.mediaType);
   } catch (e) {
     if (e instanceof WebtuxError) throw e;
-    const full = e?.name === "QuotaExceededError";
+    const full = (e as Error | undefined)?.name === "QuotaExceededError";
     if (full && !last && await store.makeRoom()) return unpack(store, l, source, true);
     throw new WebtuxError(full ? "no-space" : "bad-layer",
-      `failed to extract layer ${l.digest}: write /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs: ${full ? "no space left on device" : e?.message || String(e)}`);
+      `failed to extract layer ${l.digest}: write /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs: ${full ? "no space left on device" : (e as Error | undefined)?.message || String(e)}`);
   }
 }
 
-const diffIDsOf = new WeakMap(); // port of a loader -> takes the digests of the unpacked layers
+const diffIDsOf = new WeakMap<object, (ids: (string | undefined)[]) => void>(); // port of a loader -> takes the digests of the unpacked layers
 
 /**
  * The side of a worker of spawnUnpacker: unpacks the layer of one message and answers it, or loads
- * layers in parts (parts.mjs).
- * @param {{postMessage(m: object): void}} port
- * @param {object} m
- * @param {object} options directory and zstd, as for openImages
+ * layers in parts (parts.ts).
+ * @param options directory and zstd, as for openImages
  */
-export async function unpackLayerFor(port, m, options) {
-  if (m.diffIDs) { diffIDsOf.get(port)(m.diffIDs); return; }
+export async function unpackLayerFor(port: { postMessage(message: object): void }, m: any, options: Pick<ImagesOptions, "directory" | "zstd">) {
+  if (m.diffIDs) { diffIDsOf.get(port)!(m.diffIDs); return; }
   try {
     if (m.file) {
       await unpackFile(await openStore(options), m.layer, m.file);
@@ -578,13 +648,13 @@ export async function unpackLayerFor(port, m, options) {
     const p = new Pull("", parseRef(m.image));
     p.endpoint = m.endpoint;
     if (m.parts) {
-      const diffIDs = new Promise((resolve) => diffIDsOf.set(port, resolve));
-      await loadParts(await openStore(options), p, m.parts, diffIDs);
+      const diffIDs = new Promise<(string | undefined)[]>((resolve) => diffIDsOf.set(port, resolve));
+      await loadParts(await openStore(options) as OPFSStore, p, m.parts, diffIDs);
       port.postMessage({ done: true });
       return;
     }
     let told = 0;
-    const onBytes = m.progress ? (bytes) => {
+    const onBytes = m.progress ? (bytes: number) => {
       const now = Date.now();
       if (now - told < PROGRESS_MS && bytes < m.layer.size) return;
       told = now;
@@ -593,6 +663,6 @@ export async function unpackLayerFor(port, m, options) {
     await unpackLayer(await openStore(options), p, m.layer, onBytes);
     port.postMessage({});
   } catch (e) {
-    port.postMessage({ error: packError(e instanceof WebtuxError ? e : new Error(`failed to pull and unpack image "${m.image}": ${e?.message || e}`)) });
+    port.postMessage({ error: packError(e instanceof WebtuxError ? e : new Error(`failed to pull and unpack image "${m.image}": ${(e as Error | undefined)?.message || e}`)) });
   }
 }

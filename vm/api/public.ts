@@ -1,16 +1,13 @@
-// The API of the pod runtime: a Linux kernel in a worker that runs linux/arm64 images in the
+// The types of the API of the pod runtime: a Linux kernel in a worker that runs linux/arm64 images in the
 // browser. Experimental; tabernetes is its only user so far.
 //
-//   index.mjs    any thread of a page: load, boot, containers, processes, network, images
-//   worker.mjs   the worker of the kernel (worker.d.mts), with room for code of your own
-//   machine.mjs  the same machine without messages, for code that lives in that worker
+//   index.ts    any thread of a page: load, boot, containers, processes, network, images
+//   worker.ts   the worker of the kernel (serve), with room for code of your own
+//   machine.ts  the same machine without messages, for code that lives in that worker
 //
 // Bytes that arrive here are yours: nothing in this file is a view of the memory of a machine.
 
 // ---- once per page --------------------------------------------------------------------------
-
-/** What this browser lacks: a machine needs Chrome 137, Firefox 153 or Safari 27. */
-export function checkSupport(): { supported: true } | { supported: false; missing: string[] };
 
 /** The compiled modules. Load them once and use them for every machine, also in other threads. */
 export interface Modules {
@@ -18,15 +15,13 @@ export interface Modules {
   readonly cpu: WebAssembly.Module;
   readonly init: Uint8Array;
 }
-/** The URLs of vmlinux.wasm, a64-cpu.wasm and init, all of the same build. */
-export function load(urls: { kernel: string | URL; cpu: string | URL; init: string | URL }): Promise<Modules>;
 
 // ---- a machine: one kernel in one worker ----------------------------------------------------
 
 export interface BootOptions {
   modules: Modules;
   /**
-   * The worker for the kernel, or what starts one: worker-main.mjs, or a script of yours that calls serve().
+   * The worker for the kernel, or what starts one: worker-main.ts, or a script of yours that calls serve().
    * A function also starts one worker for all machines of the page, which compiles the hot code of their programs
    * while they go on.
    */
@@ -38,9 +33,6 @@ export interface BootOptions {
   /** Messages of the kernel. The output of containers is at their processes. */
   onKernelLog?: (text: string) => void;
 }
-
-/** Boots a kernel that waits for its first container. Boot early, decide later what runs in it. */
-export function boot(options: BootOptions): Promise<Machine>;
 
 export interface Machine extends AsyncDisposable {
   readonly network: Network;
@@ -220,7 +212,6 @@ export interface Connection {
   readonly closed: Promise<void>;
   abort(): void;
 }
-export function openConnection(port: MessagePort): Connection;
 
 // ---- images ---------------------------------------------------------------------------------
 
@@ -233,7 +224,7 @@ export interface Image {
 }
 export interface ImageConfig {
   Entrypoint?: string[] | null; Cmd?: string[] | null; Env?: string[] | null;
-  WorkingDir?: string; User?: string; StopSignal?: string;
+  WorkingDir?: string; User?: string; StopSignal?: string; Labels?: Record<string, string>;
 }
 /** The unpacked tar of a layer and the index of its files. The worker of the kernel opens them. */
 export interface Layer {
@@ -265,7 +256,6 @@ export interface ImageStoreOptions {
 export interface RegistryEndpoint { url: string; headers?: Record<string, string>; /** of the image there, if it has another name */ repository?: string }
 export interface ImageRef { domain: string; repository: string; /** a tag or a digest */ reference: string; name: string }
 
-export function openImageStore(options: ImageStoreOptions): Promise<ImageStore>;
 export interface ImageStore {
   /** The image as the last pull of this name left it, without a request; null when a part is missing. */
   get(image: string): Promise<StoredImage | null>;
@@ -297,12 +287,73 @@ export type ErrorCode =
   | "bad-layer" | "no-space" | "out-of-memory";
 /** Why a program did not start, by its name in errno(3). */
 export type Errno = "ENOENT" | "EACCES" | "EPERM" | "ENOEXEC" | "ENOTDIR" | "EISDIR" | "ELOOP" | "E2BIG" | "ENOMEM";
-export class WebtuxError extends Error {
-  constructor(code: ErrorCode, message: string, options?: ErrorOptions & { errno?: Errno });
-  readonly code: ErrorCode;
+
+// ---- the worker of a machine -----------------------------------------------------------------
+
+// worker-main.ts is serve() and nothing else; a script of your own can keep volumes and take connections
+// beside the kernel, without a message per byte.
+
+/** A file of a volume: what a FileSystemSyncAccessHandle of the origin private file system has. */
+export interface VolumeFileHandle {
+  read(buffer: Uint8Array, options: { at: number }): number;
+  write(buffer: Uint8Array, options: { at: number }): number;
+  truncate(size: number): void;
+  getSize(): number;
+  flush(): void;
+  close(): void;
+}
+/**
+ * The three files of a volume (volume.ts): `data` has the pages of its files, the two of `index`
+ * its tree, written in turn. Empty files are a new volume. The machine holds them until it closes.
+ */
+export interface VolumeFiles {
+  data: VolumeFileHandle;
+  index: [VolumeFileHandle, VolumeFileHandle];
+}
+/**
+ * Keeps volumes. The machine reads a page of a file when a program does, writes the pages that
+ * changed back as the kernel does, and the tree every few seconds while containers run and at
+ * sync(): nothing of a volume is in the memory of the worker.
+ */
+export interface VolumeStore {
+  open(name: string): Promise<VolumeFiles>;
+}
+
+/** A TCP connection of the machine in this thread (TCPConnection of ../host/tcpip.ts). */
+export interface GuestConnection {
+  /** The address and the port that the machine asked for. */
+  readonly ip: number[];
+  readonly port: number;
+  accept(): void;
+  reset(): void;
   /**
-   * With "exec-failed": "ENOENT" when the image has no such program (or no such cwd), "EACCES" when it
-   * is not executable. undefined for other reasons, such as a user that the image does not have.
+   * "data" gets a view: use it during the call and never post it, which would copy the memory of
+   * the machine. "shutdown": the machine sends no more. "close": the connection is gone.
    */
-  readonly errno?: Errno;
+  on(event: "data", listener: (view: Uint8Array) => void): void;
+  on(event: "connect" | "shutdown" | "close", listener: () => void): void;
+  /** Copies the data. */
+  write(data: Uint8Array): void;
+  /** Resolves when there is room for more. */
+  room(): Promise<void>;
+  /** The machine stops to send, and goes on. */
+  pause(): void;
+  resume(): void;
+  /** Ends this direction. */
+  close(): void;
+}
+
+export interface ServeOptions {
+  /** By the name in `store` of a volume. */
+  volumes?: Record<string, VolumeStore>;
+  /**
+   * Takes TCP connections of the machine before the routes of the page do. The function that it
+   * returns calls accept() or reset() of the connection.
+   */
+  onConnect?: (to: { ip: string; port: number }) => ((connection: GuestConnection) => void) | "refuse" | "drop" | undefined;
+  /**
+   * For pulls: a function that unpacks a layer with zstd (it may use the memory of a chunk again after
+   * write), and the name of the cache of the configurations.
+   */
+  images?: { zstd?: (chunks: AsyncIterable<Uint8Array>, write: (chunk: Uint8Array) => void) => Promise<void>; cache?: string };
 }

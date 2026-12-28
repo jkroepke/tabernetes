@@ -1,8 +1,8 @@
 // The other end of eth0 of a pod: a small TCP/IP stack in JavaScript. It answers ARP, ping,
 // DNS, NTP and UDP echo as the gateway, and ends the TCP connections of the pod here, because
-// a page has no sockets. Port 80 of every other address goes out through fetch() (http.mjs).
+// a page has no sockets. Port 80 of every other address goes out through fetch() (http.ts).
 // What goes into the cluster and DNS are for the page (claimTCP, claimFlow, resolveDNS): the
-// packets between two pods stay as their kernels made them (flows.mjs).
+// packets between two pods stay as their kernels made them (flows.ts).
 //
 // Made from src/browser/fake_network.js of v86 (https://github.com/copy/v86, with the changes
 // of https://github.com/jkroepke/v86): Copyright (c) 2012, The v86 contributors, BSD 2-Clause
@@ -11,13 +11,15 @@
 // The link to the kernel loses nothing and keeps the order, but the kernel may drop what it got: a
 // firewall rule, the first packets of a connection that conntrack did not see from its start, a
 // program that is late with accept(). So what the pod does not acknowledge goes out again (#again).
-// The kernel offloads checksums and TCP segmentation (net.mjs): a segment that comes in has any
+// The kernel offloads checksums and TCP segmentation (net.ts): a segment that comes in has any
 // size up to 64 KiB, and nobody looks at the checksums of TCP and UDP: what goes to the kernel
 // has none either.
 //
 // No Node.js API in here.
-import { Flows, ICMP, TCP, UDP, PORT, checksum, isError, sealIP } from "./flows.mjs";
-import { serveHTTP } from "./http.mjs";
+import { Flows, ICMP, TCP, UDP, PORT, checksum, isError, sealIP } from "./flows.ts";
+import { serveHTTP } from "./http.ts";
+import type { Flow } from "./flows.ts";
+import type { Bytes, Deliver, Link, Timer } from "./types.ts";
 
 const ETH_IPV4 = 0x0800, ETH_ARP = 0x0806;
 const ETH_HEADER = 14, IP_HEADER = 20, UDP_HEADER = 8, TCP_HEADER = 20;
@@ -49,13 +51,13 @@ const OUTSIDE = [192, 168, 87, 1];
 // seconds between 1900 (NTP) and 1970
 const NTP_EPOCH = 2208988800;
 
-const ip4 = (s) => (typeof s === "string" ? Uint8Array.from(s.split("."), Number) : Uint8Array.from(s));
-const u32 = (b) => (b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]) >>> 0;
+const ip4 = (s: string | ArrayLike<number>) => (typeof s === "string" ? Uint8Array.from(s.split("."), Number) : Uint8Array.from(s));
+const u32 = (b: ArrayLike<number>) => (b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]) >>> 0;
 // sequence numbers wrap around at 2^32: the distance from b to a
-const ahead = (a, b) => (a - b) | 0;
+const ahead = (a: number, b: number) => (a - b) | 0;
 
 // the MSS in the options of a SYN, 0 without one
-function mssOption(b, at, end) {
+function mssOption(b: Uint8Array, at: number, end: number) {
   while (at < end && b[at]) {
     if (b[at] === 1) { at++; continue; } // padding
     if (b[at] === 2) return b[at + 2] << 8 | b[at + 3];
@@ -66,13 +68,17 @@ function mssOption(b, at, end) {
 
 // Bytes that wait for room in the receive window of the pod.
 class SendBuffer {
+  declare buffer: Bytes;
+  declare tail: number;
+  declare length: number;
+
   constructor() {
     this.buffer = new Uint8Array(2048);
     this.tail = 0;
     this.length = 0;
   }
 
-  write(src) {
+  write(src: Uint8Array) {
     let { buffer } = this;
     const total = this.length + src.length;
     if (total > buffer.length) {
@@ -90,24 +96,37 @@ class SendBuffer {
   }
 
   // fills dest with the bytes from offset on: they must be there
-  peek(dest, offset) {
+  peek(dest: Uint8Array, offset: number) {
     const { buffer } = this, at = (this.tail + offset) % buffer.length, first = Math.min(dest.length, buffer.length - at);
     dest.set(buffer.subarray(at, at + first), 0);
     dest.set(buffer.subarray(0, dest.length - first), first);
   }
 
-  remove(n) {
+  remove(n: number) {
     this.tail = (this.tail + n) % this.buffer.length;
     this.length -= n;
   }
 }
 
 // The name of a connection; podIP as in TCPConnection.
-const keyOf = (podPort, ip, port, podIP) => `${podPort} ${ip.join(".")}:${port}${podIP ? ` ${podIP.join(".")}` : ""}`;
+const keyOf = (podPort: number, ip: Uint8Array, port: number, podIP: Uint8Array | null) => `${podPort} ${ip.join(".")}:${port}${podIP ? ` ${podIP.join(".")}` : ""}`;
 
 // The states of RFC 9293. There is no TIME-WAIT: a connection that is done is forgotten.
 const SYN_RECEIVED = "syn-received", SYN_SENT = "syn-sent", ESTABLISHED = "established", FIN_WAIT_1 = "fin-wait-1",
   FIN_WAIT_2 = "fin-wait-2", CLOSE_WAIT = "close-wait", CLOSING = "closing", LAST_ACK = "last-ack", CLOSED = "closed";
+
+/** A segment of the pod. */
+interface Segment { seq: number; ack: number; flags: number; window: number; /** 0 without the option */ mss: number; data: Uint8Array }
+/** What sendTCP takes beside the addresses. copy(dest) puts the size bytes of data into the frame. */
+interface SendOptions {
+  flags: number; seq: number; ack: number; window: number;
+  size?: number;
+  copy?: (dest: Uint8Array) => void;
+  podIP?: Uint8Array | null;
+}
+/** The events of a connection, and what their listeners get. */
+export interface ConnectionEvents { connect: undefined; data: Bytes; shutdown: undefined; close: undefined }
+type Listener<E extends keyof ConnectionEvents> = (this: TCPConnection, value: ConnectionEvents[E]) => void;
 
 /**
  * A TCP connection of the pod. on(event, fn), one listener per event:
@@ -117,12 +136,37 @@ const SYN_RECEIVED = "syn-received", SYN_SENT = "syn-sent", ESTABLISHED = "estab
  *   close      the pod reset the connection, or does not answer any more
  */
 export class TCPConnection {
+  declare net: Network;
+  declare key: string;
+  declare ip: Uint8Array;
+  declare port: number;
+  declare podPort: number;
+  declare podIP: Uint8Array | null;
+  declare state: string;
+  declare pending: boolean;
+  declare syn: Bytes | null;
+  declare listeners: { [E in keyof ConnectionEvents]?: Listener<E> };
+  declare out: SendBuffer;
+  declare inFlight: number;
+  declare seq: number;
+  declare ack: number;
+  declare podWindow: number;
+  declare segment: number;
+  declare synAgain: boolean;
+  declare closing: boolean;
+  declare finState: string;
+  declare unread: boolean;
+  declare waiting: (() => void) | null;
+  declare paused: boolean;
+  declare timer: Timer | null;
+  declare patience: number;
+  declare tries: number;
+
   /**
-   * @param {Network} net
-   * @param {{key: string, ip: Uint8Array, port: number, podPort: number, podIP?: Uint8Array | null}} o ip and port: the
+   * @param o ip and port: the
    *   side that is not the pod; podIP: an address of the pod other than its own, or one behind it
    */
-  constructor(net, { key, ip, port, podPort, podIP = null }) {
+  constructor(net: Network, { key, ip, port, podPort, podIP = null }: { key: string; ip: Uint8Array; port: number; podPort: number; podIP?: Uint8Array | null }) {
     this.net = net;
     this.key = key;
     this.ip = ip;
@@ -150,13 +194,13 @@ export class TCPConnection {
     this.tries = 0; // what went out again since the pod sent something
   }
 
-  on(event, fn) { this.listeners[event] = fn; }
-  #emit(event, value) { this.listeners[event]?.call(this, value); }
+  on<E extends keyof ConnectionEvents>(event: E, fn: Listener<E>) { this.listeners[event] = fn as (typeof this.listeners)[E]; }
+  #emit<E extends keyof ConnectionEvents>(event: E, value?: ConnectionEvents[E]) { this.listeners[event]?.call(this, value!); }
 
   // our FIN is out: it has the sequence number after the last byte
   get #finSent() { return this.closing && !this.finState; }
 
-  #send(flags, { seq = this.seq + this.inFlight + (this.#finSent ? 1 : 0), ack = this.ack, window = this.paused ? 0 : WINDOW, size, copy } = {}) {
+  #send(flags: number, { seq = this.seq + this.inFlight + (this.#finSent ? 1 : 0), ack = this.ack, window = this.paused ? 0 : WINDOW, size, copy }: Partial<Omit<SendOptions, "flags" | "podIP">> = {}) {
     this.net.sendTCP(this.ip, this.port, this.podPort, { flags, seq, ack, window, size, copy, podIP: this.podIP });
   }
 
@@ -186,7 +230,7 @@ export class TCPConnection {
   }
 
   #stopWatch() {
-    clearTimeout(this.timer);
+    clearTimeout(this.timer!);
     this.timer = null;
     this.patience = AGAIN;
   }
@@ -203,11 +247,11 @@ export class TCPConnection {
 
   /**
    * The other end of a connection that the pod opened is another pod: the kernels talk to each
-   * other from the SYN on. The parameters are those of Flow.forward (flows.mjs).
+   * other from the SYN on. The parameters are those of Flow.forward (flows.ts).
    */
-  forward(ip, port, link) {
+  forward(ip: string, port: number, link: Link | null) {
     this.release();
-    this.net.flows.open(TCP, this.podPort, u32(this.ip), this.port, this.syn).forward(ip, port, link);
+    this.net.flows.open(TCP, this.podPort, u32(this.ip), this.port, this.syn!).forward(ip, port, link);
   }
 
   /** answers the SYN of a connection that the pod opened */
@@ -222,10 +266,10 @@ export class TCPConnection {
 
   /**
    * Refuses a connection that the pod opened, or aborts one.
-   * @param {number} [code] HOST (flows.mjs): there is no such host
+   * @param code HOST (flows.ts): there is no such host
    */
   reset(code = PORT) {
-    if (this.pending && code !== PORT) this.net.refuse(this.syn, code);
+    if (this.pending && code !== PORT) this.net.refuse(this.syn!, code);
     else this.#send(RST | ACK, this.state === SYN_RECEIVED ? { seq: 0 } : {});
     this.pending = false;
     this.release();
@@ -241,7 +285,7 @@ export class TCPConnection {
   }
 
   /** The SYN of this connection once more? Then the pod did not get our answer. */
-  repeats(t) {
+  repeats(t: Segment) {
     if (this.state === SYN_SENT || ((t.seq + 1) >>> 0) !== this.ack) return false;
     if (!this.pending) this.#send(SYN | ACK, { seq: ISS });
     return true;
@@ -257,9 +301,8 @@ export class TCPConnection {
   /**
    * Resolves when the pod has taken most of what was written, or the connection is gone: a
    * writer with a lot of data waits for it. One writer at a time.
-   * @returns {Promise<void>}
    */
-  room() {
+  room(): Promise<void> {
     if (this.state === CLOSED || this.out.length < HIGH_WATER) return Promise.resolve();
     return new Promise((resolve) => { this.waiting = resolve; });
   }
@@ -280,7 +323,7 @@ export class TCPConnection {
   }
 
   // a SYN of the pod: accept(), forward() or reset() answers it
-  opened(t, frame) {
+  opened(t: Segment, frame: Bytes) {
     this.syn = frame;
     this.state = SYN_RECEIVED;
     this.ack = (t.seq + 1) >>> 0;
@@ -291,12 +334,12 @@ export class TCPConnection {
   // The other side may sit behind a link with a smaller MTU than eth0 (a pod of a node with
   // flannel), and nobody fragments on the way: then it gets single segments of the MSS that it
   // announced.
-  #limit(t) {
+  #limit(t: Segment) {
     if (t.mss && t.mss < this.net.mss) this.segment = t.mss;
   }
 
   /** a segment of the pod */
-  receive(t) {
+  receive(t: Segment) {
     this.podWindow = t.window;
     this.tries = 0;
     if (t.flags & RST) { this.lost(); return; }
@@ -349,7 +392,7 @@ export class TCPConnection {
       if (data.length && this.unread && this.#finSent) { this.reset(); return; }
       this.ack = (this.ack + data.length + (fin ? 1 : 0)) >>> 0;
       this.#send(ACK);
-      if (data.length && !this.unread) this.#emit("data", data);
+      if (data.length && !this.unread) this.#emit("data", data as Bytes);
       if (fin) this.#peerClosed();
     }
     this.#pump();
@@ -368,7 +411,7 @@ export class TCPConnection {
     this.#emit("shutdown");
   }
 
-  write(data) {
+  write(data: Uint8Array) {
     if (!this.closing) this.out.write(data);
     this.#pump();
   }
@@ -413,7 +456,7 @@ export class TCPConnection {
   }
 
   // sends the bytes of out between two offsets
-  #sendOut(from, to) {
+  #sendOut(from: number, to: number) {
     for (let size; from < to; from += size) {
       size = Math.min(this.segment, to - from);
       this.#send(from + size === this.out.length ? ACK | PSH : ACK, { seq: this.seq + from, size, copy: (dest) => this.out.peek(dest, from) });
@@ -423,14 +466,57 @@ export class TCPConnection {
 
 /** The network of one pod. */
 export class Network {
+  declare mac: Bytes;
+  declare podMAC: Bytes;
+  declare mss: number;
+  declare segment: number;
+  declare deliver: Deliver;
+  declare connections: Map<string, TCPConnection>; // "<pod port> <ip>:<port>" -> TCPConnection
+  /** the packets to and from other pods */
+  declare flows: Flows;
+  declare fragments: Map<string, { head: Uint8Array; parts: Uint8Array[]; size: number }>; // datagrams that are not complete
+  /** buffers of SPARE bytes that nobody uses */
+  declare spares: ArrayBuffer[];
+  declare nextPort: number;
+  declare nextID: number; // of IP packets that may be cut into fragments
+  declare ip: Bytes;
+  declare gateway: Bytes;
+  // ---- hooks of the page ----
   /**
-   * @param {object} o
-   * @param {string} o.ip of the pod
-   * @param {string} o.gateway our address
-   * @param {number} [o.mtu]
-   * @param {(frame: Uint8Array) => void} o.deliver takes a frame for the pod
+   * A connection that the pod opens (c.ip, c.port). True: the caller answers it later with
+   * c.accept(), c.forward(), c.reset() or c.drop(). Repeated SYNs are ignored meanwhile.
    */
-  constructor({ ip, gateway, mtu = 1500, deliver }) {
+  declare claimTCP: ((c: TCPConnection) => boolean) | null;
+  /**
+   * The first packet of the pod to an address and port with UDP, or a ping (flow.proto;
+   * flow.ip, flow.port). True: the caller answers it later with flow.forward(), flow.reset(),
+   * flow.drop() or, a ping, flow.accept(). The packets wait meanwhile.
+   */
+  declare claimFlow: ((flow: Flow) => boolean) | null;
+  /**
+   * A DNS query. A promise of the message of the answer, or undefined: every name is OUTSIDE.
+   */
+  declare resolveDNS: ((query: Bytes) => Promise<Uint8Array | null> | undefined) | null;
+  /**
+   * An IP packet to another address than the gateway, before anything here looks at it. True:
+   * the caller took it (a copy: the packet is a view of the frame) and brings it to another
+   * kernel, with inject() there. For nodes that are neighbours; its checksums are missing and it is as
+   * large as the kernel made it.
+   */
+  declare claimIP: ((packet: Uint8Array, to: Uint8Array) => boolean) | null;
+  declare fetch: typeof fetch;
+  /**
+   * Calls fn once the kernel of the pod gives its thread away, or a moment later while it stays
+   * busy (boot() of kernel.ts): what the pod sends in one run can go on in one piece.
+   */
+  declare defer: (fn: () => void) => void;
+
+  /**
+   * @param o.ip of the pod
+   * @param o.gateway our address
+   * @param o.deliver takes a frame for the pod
+   */
+  constructor({ ip, gateway, mtu = 1500, deliver }: { ip: string; gateway: string; mtu?: number; deliver: Deliver }) {
     this.mac = Uint8Array.of(0x52, 0x54, 0, 1, 2, 3);
     this.podMAC = new Uint8Array(6);
     this.mss = mtu - IP_HEADER - TCP_HEADER;
@@ -438,66 +524,34 @@ export class Network {
     // of a real network card hands them to the kernel.
     this.segment = this.mss * Math.floor((65535 - IP_HEADER - TCP_HEADER) / this.mss);
     this.deliver = deliver;
-    this.connections = new Map(); // "<pod port> <ip>:<port>" -> TCPConnection
-    /** the packets to and from other pods */
+    this.connections = new Map();
     this.flows = new Flows(this);
-    this.fragments = new Map(); // datagrams that are not complete
-    /** @type {ArrayBuffer[]} buffers of SPARE bytes that nobody uses */
+    this.fragments = new Map();
     this.spares = [];
     this.nextPort = Math.random() * PORTS | 0;
-    this.nextID = 0; // of IP packets that may be cut into fragments
-    // ---- hooks of the page ----
-    /**
-     * A connection that the pod opens (c.ip, c.port). True: the caller answers it later with
-     * c.accept(), c.forward(), c.reset() or c.drop(). Repeated SYNs are ignored meanwhile.
-     * @type {((c: TCPConnection) => boolean) | null}
-     */
+    this.nextID = 0;
     this.claimTCP = null;
-    /**
-     * The first packet of the pod to an address and port with UDP, or a ping (flow.proto;
-     * flow.ip, flow.port). True: the caller answers it later with flow.forward(), flow.reset(),
-     * flow.drop() or, a ping, flow.accept(). The packets wait meanwhile.
-     * @type {((flow: object) => boolean) | null}
-     */
     this.claimFlow = null;
-    /**
-     * A DNS query. A promise of the message of the answer, or undefined: every name is OUTSIDE.
-     * @type {((query: Uint8Array) => Promise<Uint8Array | null> | undefined) | null}
-     */
     this.resolveDNS = null;
-    /**
-     * An IP packet to another address than the gateway, before anything here looks at it. True:
-     * the caller took it (a copy: the packet is a view of the frame) and brings it to another
-     * kernel, with inject() there. For nodes that are neighbours; its checksums are missing and it is as
-     * large as the kernel made it.
-     * @type {((packet: Uint8Array, to: Uint8Array) => boolean) | null}
-     */
     this.claimIP = null;
-    /** @type {typeof fetch} */
     this.fetch = (...args) => fetch(...args);
-    /**
-     * Calls fn once the kernel of the pod gives its thread away, or a moment later while it stays
-     * busy (boot() of kernel.mjs): what the pod sends in one run can go on in one piece.
-     * @type {(fn: () => void) => void}
-     */
     this.defer = (fn) => queueMicrotask(fn);
     this.setAddress(ip, gateway);
   }
 
   /** Gives the pod another address (a kernel that booted before its pod was known). */
-  setAddress(ip, gateway) {
+  setAddress(ip?: string, gateway?: string) {
     if (ip) this.flows.address = u32(this.ip = ip4(ip));
     if (gateway) this.flows.gateway = u32(this.gateway = ip4(gateway));
   }
 
   /**
    * Opens a connection to a port of the pod.
-   * @param {number} podPort
-   * @param {string | Uint8Array} [from] the address that the pod sees, the gateway without it
-   * @param {string | Uint8Array} [to] an address of the pod other than its own: 127.0.0.1 is
+   * @param from the address that the pod sees, the gateway without it
+   * @param to an address of the pod other than its own: 127.0.0.1 is
    *   what listens for the pod alone. The kernel needs route_localnet for it (init.c).
    */
-  connect(podPort, from, to) {
+  connect(podPort: number, from?: string | Uint8Array, to?: string | Uint8Array) {
     const ip = from ? ip4(from) : this.gateway, podIP = to && u32(ip4(to)) !== this.flows.address ? ip4(to) : null;
     // One port after the other: the pod keeps a closed connection in TIME-WAIT for a minute,
     // and random ports hit one of them after ~150 connections.
@@ -514,7 +568,7 @@ export class Network {
   }
 
   /** A frame of the pod, in a buffer of its own that the network keeps. */
-  receive(f) {
+  receive(f: Bytes) {
     let v = new DataView(f.buffer, f.byteOffset, f.byteLength);
     if (f.length < ETH_HEADER + IP_HEADER) return;
     const type = v.getUint16(12);
@@ -523,7 +577,7 @@ export class Network {
     if (type !== ETH_IPV4 || f[14] >> 4 !== 4 || f[0] & 1) return;
     if (this.claimIP && v.getUint32(30) !== u32(this.gateway) && this.claimIP(f.subarray(ETH_HEADER, ETH_HEADER + v.getUint16(16)), f.subarray(30, 34))) { this.recycle(f); return; }
     if (v.getUint16(20) & 0x3fff) {
-      f = this.#reassemble(f, v);
+      f = this.#reassemble(f, v)!;
       if (!f) return;
       v = new DataView(f.buffer);
     }
@@ -539,7 +593,7 @@ export class Network {
 
   // The kernel sends a datagram that is larger than the MTU in fragments, in their order. The
   // whole one goes on: a kernel takes packets of any size.
-  #reassemble(f, v) {
+  #reassemble(f: Bytes, v: DataView) {
     const offset = (v.getUint16(20) & 0x1fff) * 8, more = v.getUint16(20) & 0x2000;
     const at = ETH_HEADER + (f[14] & 15) * 4, end = Math.min(ETH_HEADER + v.getUint16(16), f.length);
     const id = `${f[23]} ${v.getUint16(18)} ${v.getUint32(30)}`;
@@ -547,7 +601,7 @@ export class Network {
     if (!offset) {
       this.fragments.set(id, d = { head: f.subarray(0, at), parts: [], size: 0 });
       // one that the kernel did not send to its end
-      if (this.fragments.size > 64) this.fragments.delete(this.fragments.keys().next().value);
+      if (this.fragments.size > 64) this.fragments.delete(this.fragments.keys().next().value!);
     }
     if (!d || d.size !== offset) { this.fragments.delete(id); return null; }
     d.parts.push(f.subarray(at, end));
@@ -569,7 +623,7 @@ export class Network {
 
   // The gateway answers for every address but the one of the pod: the other pods of the node
   // are neighbours in its subnet.
-  #arp(f, v) {
+  #arp(f: Bytes, v: DataView) {
     if (v.getUint16(16) !== ETH_IPV4 || f.length < ETH_HEADER + 28) return;
     const from = v.getUint32(28), of = v.getUint32(38);
     // the pod may give its card another MAC address
@@ -595,23 +649,21 @@ export class Network {
 
   /**
    * A frame of n bytes; a large one is in a buffer that was used before, and is not cleared.
-   * @param {number} n
    */
-  frame(n) {
+  frame(n: number) {
     if (n <= LARGE || n > SPARE) return new Uint8Array(n);
     return new Uint8Array(this.spares.pop() ?? new ArrayBuffer(SPARE), 0, n);
   }
 
   /**
    * Nobody reads the frame anymore: the next large frame may use its buffer.
-   * @param {Uint8Array} frame
    */
-  recycle(frame) {
+  recycle(frame: Bytes) {
     if (frame.buffer.byteLength === SPARE && this.spares.length < SPARES) this.spares.push(frame.buffer);
   }
 
-  /** An IP packet from another kernel (claimIP) for this one. mayDrop: as deliver of net.mjs. */
-  inject(packet, mayDrop) {
+  /** An IP packet from another kernel (claimIP) for this one. mayDrop: as deliver of net.ts. */
+  inject(packet: Uint8Array, mayDrop?: boolean) {
     const b = new Uint8Array(ETH_HEADER + packet.length);
     b.set(this.podMAC, 0);
     b.set(this.mac, 6);
@@ -621,7 +673,7 @@ export class Network {
   }
 
   // Sends an IP packet to the pod: fill(frame, offset) writes its size bytes of payload.
-  #ip(proto, from, size, fill, to = this.ip) {
+  #ip(proto: number, from: ArrayLike<number>, size: number, fill: (frame: Bytes, offset: number, v: DataView) => void, to: Uint8Array = this.ip) {
     const b = this.frame(ETH_HEADER + IP_HEADER + size), v = new DataView(b.buffer);
     // the headers count on zeroes where they write nothing
     if (b.buffer.byteLength === SPARE) b.fill(0, 0, ETH_HEADER + IP_HEADER + TCP_HEADER + 4);
@@ -645,10 +697,9 @@ export class Network {
 
   /**
    * Answers a packet of the pod that nobody takes: a RST on TCP, else an ICMP error.
-   * @param {Uint8Array} f
-   * @param {number} code of "destination unreachable": HOST or PORT
+   * @param code of "destination unreachable": HOST or PORT
    */
-  refuse(f, code) {
+  refuse(f: Bytes, code: number) {
     const v = new DataView(f.buffer, f.byteOffset, f.length), at = ETH_HEADER + (f[14] & 15) * 4;
     if (f[23] === TCP && code === PORT) {
       this.sendTCP(f.subarray(30, 34), v.getUint16(at + 2), v.getUint16(at), { flags: RST | ACK, seq: 0, ack: v.getUint32(at + 4) + 1, window: 0, podIP: f.subarray(26, 30) });
@@ -665,7 +716,7 @@ export class Network {
   }
 
   // Hands a packet to its flow: one that is there, or a new one that the page claims.
-  #flow(proto, f, podPort, ip, port) {
+  #flow(proto: number, f: Bytes, podPort: number, ip: number, port: number) {
     let flow = this.flows.find(proto, podPort, ip, port);
     if (flow && (flow.pending || !flow.stale)) { flow.send(f); return true; }
     if (!this.claimFlow) return false;
@@ -676,7 +727,7 @@ export class Network {
     return false;
   }
 
-  #icmp(f, v, at) {
+  #icmp(f: Bytes, v: DataView, at: number) {
     const type = f[at], id = v.getUint16(at + 4), to = v.getUint32(30);
     if (isError(type)) { this.flows.sendError(f, v, at); return; }
     if (type === 0) { this.flows.find(ICMP, id, to, id)?.send(f); return; }
@@ -684,7 +735,7 @@ export class Network {
   }
 
   /** Answers a ping of the pod, from the address that it asked. */
-  pong(f) {
+  pong(f: Bytes) {
     const v = new DataView(f.buffer, f.byteOffset, f.length), at = ETH_HEADER + (f[14] & 15) * 4, end = Math.min(ETH_HEADER + v.getUint16(16), f.length);
     this.#ip(ICMP, f.subarray(30, 34), end - at, (b, o, r) => {
       b.set(f.subarray(at + 4, end), o + 4);
@@ -692,11 +743,11 @@ export class Network {
     }, f.subarray(26, 30));
   }
 
-  #udp(f, v, at, end) {
+  #udp(f: Bytes, v: DataView, at: number, end: number) {
     const from = v.getUint16(at), port = v.getUint16(at + 2), to = f.subarray(30, 34);
     if (this.#flow(UDP, f, from, v.getUint32(30), port)) return;
     const data = f.subarray(at + UDP_HEADER, end);
-    const reply = (answer) => this.#ip(UDP, to, UDP_HEADER + answer.length, (b, o, r) => {
+    const reply = (answer: Uint8Array) => this.#ip(UDP, to, UDP_HEADER + answer.length, (b, o, r) => {
       r.setUint16(o, port);
       r.setUint16(o + 2, from);
       r.setUint16(o + 4, UDP_HEADER + answer.length);
@@ -709,7 +760,7 @@ export class Network {
     else this.refuse(f, PORT); // nothing listens
   }
 
-  #tcp(f, v, at, end) {
+  #tcp(f: Bytes, v: DataView, at: number, end: number) {
     const podPort = v.getUint16(at), port = v.getUint16(at + 2), to = f.subarray(30, 34);
     // An answer goes to the address that asked. A node has pods behind it, and their packets come as
     // they are until a rule of flanneld gives them the address of the node.
@@ -747,7 +798,7 @@ export class Network {
   }
 
   // copy(dest) puts the size bytes of data into the frame
-  sendTCP(from, port, podPort, { flags, seq, ack, window, size = 0, copy, podIP }) {
+  sendTCP(from: ArrayLike<number>, port: number, podPort: number, { flags, seq, ack, window, size = 0, copy, podIP }: SendOptions) {
     // Without the MSS the pod sends segments of 536 bytes.
     const header = flags & SYN ? TCP_HEADER + 4 : TCP_HEADER;
     this.#ip(TCP, from, header + size, (b, o, v) => {
@@ -768,7 +819,7 @@ export class Network {
 }
 
 // Answers a DNS query without the page: every name has the address OUTSIDE.
-function outsideDNS(q) {
+function outsideDNS(q: Uint8Array) {
   if (q.length < 17) return null;
   let end = 12;
   while (q[end]) end += q[end] + 1;
@@ -782,9 +833,9 @@ function outsideDNS(q) {
   return r;
 }
 
-function ntp(q) {
+function ntp(q: Uint8Array) {
   const r = q.slice(0, 48), v = new DataView(r.buffer), now = Date.now();
-  const stamp = (at) => {
+  const stamp = (at: number) => {
     v.setUint32(at, now / 1000 + NTP_EPOCH);
     v.setUint32(at + 4, now % 1000 / 1000 * 2 ** 32);
   };

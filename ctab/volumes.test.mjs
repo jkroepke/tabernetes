@@ -2,7 +2,7 @@
 // A volume of before v2.3 becomes one of the new format, also when the tab closes in between.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openVolume as open } from "../vm/api/volume.mjs";
+import { openVolume as open } from "../vm/api/volume.ts";
 import { MemFile } from "../vm/test/memfile.mjs";
 import { openVolume } from "./volumes.ts";
 

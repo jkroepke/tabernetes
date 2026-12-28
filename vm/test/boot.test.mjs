@@ -7,8 +7,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boot } from "../host/kernel.mjs";
-import { cpio } from "../host/cpio.mjs";
+import { boot } from "../host/kernel.ts";
+import { cpio } from "../host/cpio.ts";
 
 // a page without cross-origin isolation (GitHub Pages) has none, and a pod with one CPU must run there
 delete globalThis.SharedArrayBuffer;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { batched, indexFile, layerFile, openIndex, openStore, TarIndex } from "../api/layers.mjs";
+import { batched, indexFile, layerFile, openIndex, openStore, TarIndex } from "../api/layers.ts";
 
 async function collect(t, sizes, gc = (store) => store.gc()) {
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");

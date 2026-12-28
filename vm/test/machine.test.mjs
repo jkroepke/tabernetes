@@ -1,4 +1,4 @@
-// The volumes of a Machine (../api/machine.mjs) on the kernel: storage that is slow, full, or broken.
+// The volumes of a Machine (../api/machine.ts) on the kernel: storage that is slow, full, or broken.
 // Skipped without its files:
 //   INIT     the init of tabernetes
 //   IMAGES   directory with the images of test/pull.sh (busybox)
@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { Machine } from "../api/machine.mjs";
-import { openVolume } from "../api/volume.mjs";
+import { Machine } from "../api/machine.ts";
+import { openVolume } from "../api/volume.ts";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { copy, handles } from "./memfile.mjs";
 import { cpus, dist } from "./smp.mjs";
@@ -29,7 +29,7 @@ async function start(h, script, onVolumeError) {
   const container = machine.create({ image: { config: image.config, layers }, args: ["sh", "-c", script], mounts: [{ volume: "vol", path: "/vol" }], onOutput: (b) => { text += new TextDecoder().decode(b); seen(); } });
   await machine.boot();
   const exited = new Promise((resolve) => (container.options.onExit = (code) => resolve(code)));
-  container.start();
+  void container.start();
   /** waits until the container has said that */
   const output = (re) => new Promise((resolve) => { seen = () => { if (re.test(text)) resolve(); }; seen(); });
   return { machine, container, exited, output };

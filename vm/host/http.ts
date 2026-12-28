@@ -7,25 +7,31 @@
 //
 // No Node.js API in here.
 
+import type { TCPConnection } from "./tcpip.ts";
+import type { Bytes } from "./types.ts";
+
+/** The head of a request. */
+interface Request { url: string; options: { method: string; headers: Headers; body?: Bytes }; length: number }
+
 const enc = new TextEncoder(), dec = new TextDecoder();
 
-function concat(a, b) {
+function concat(a: Uint8Array, b: Uint8Array) {
   const c = new Uint8Array(a.length + b.length);
   c.set(a);
   c.set(b, a.length);
   return c;
 }
 
-function headerEnd(b) {
+function headerEnd(b: Uint8Array) {
   for (let i = b.indexOf(13); i >= 0; i = b.indexOf(13, i + 1)) {
     if (b[i + 1] === 10 && b[i + 2] === 13 && b[i + 3] === 10) return i;
   }
   return -1;
 }
 
-const head = (status, text, headers) => enc.encode([`HTTP/1.1 ${status} ${text}`, ...[...headers].map(([k, v]) => `${k}: ${v}`)].join("\r\n") + "\r\n\r\n");
+const head = (status: number, text: string, headers: Iterable<[string, string | number]>) => enc.encode([`HTTP/1.1 ${status} ${text}`, ...[...headers].map(([k, v]) => `${k}: ${v}`)].join("\r\n") + "\r\n\r\n");
 
-function answer(c, status, text, body) {
+function answer(c: TCPConnection, status: number, text: string, body: string) {
   const b = enc.encode(body);
   c.write(head(status, text, [["content-type", "text/plain"], ["content-length", b.length], ["connection", "close"]]));
   c.write(b);
@@ -34,15 +40,13 @@ function answer(c, status, text, body) {
 
 /**
  * Serves the requests of a connection that the pod opened.
- * @param {import("./tcpip.mjs").TCPConnection} c
- * @param {{fetch: typeof fetch}} net
  */
-export function serveHTTP(c, net) {
-  let got = new Uint8Array(0), request = null; // what came of the next head, or the head that came
-  let body = null, at = 0; // of request: it has the length that the head names
+export function serveHTTP(c: TCPConnection, net: { fetch: typeof fetch }) {
+  let got = new Uint8Array(0), request: Request | null = null; // what came of the next head, or the head that came
+  let body: Bytes | null = null, at = 0; // of request: it has the length that the head names
   const gone = new AbortController(); // the pod does not want the rest of an answer
   c.on("close", () => gone.abort());
-  c.on("data", (d) => {
+  c.on("data", (d: Uint8Array) => {
     if (!request) {
       got = got.length ? concat(got, d) : d.slice();
       const end = headerEnd(got);
@@ -54,24 +58,24 @@ export function serveHTTP(c, net) {
         request = parse(lines);
         body = new Uint8Array(request.length);
       } catch (e) {
-        answer(c, 400, "Bad Request", `${e.message}\n`);
+        answer(c, 400, "Bad Request", `${(e as Error).message}\n`);
         return;
       }
       at = 0;
     }
-    const part = d.subarray(0, body.length - at);
-    body.set(part, at);
+    const part = d.subarray(0, body!.length - at);
+    body!.set(part, at);
     at += part.length;
-    if (at < body.length) return;
+    if (at < body!.length) return;
     const { url, options } = request;
-    if (options.method === "POST" || options.method === "PUT" || options.method === "PATCH") options.body = body;
+    if (options.method === "POST" || options.method === "PUT" || options.method === "PATCH") options.body = body!;
     request = body = null;
     void forward(c, net, url, { ...options, signal: gone.signal });
   });
 }
 
 // parse reads the head of a request.
-function parse(lines) {
+function parse(lines: string[]): Request {
   const [method, path] = lines[0].split(" ");
   // an absolute URL: the pod takes us for a proxy
   const url = new URL(/^https?:/.test(path) ? path : `http://host${path}`);
@@ -88,7 +92,7 @@ function parse(lines) {
   return { url: url.href, options: { method: method.toUpperCase(), headers }, length: Number(headers.get("content-length")) || 0 };
 }
 
-async function forward(c, net, url, options) {
+async function forward(c: TCPConnection, net: { fetch: typeof fetch }, url: string, options: Request["options"] & { signal: AbortSignal }) {
   let started = false;
   try {
     const r = await net.fetch(url, options);
@@ -110,6 +114,6 @@ async function forward(c, net, url, options) {
     if (options.signal.aborted) return;
     console.warn(`tabernetes: ${url}:`, e);
     if (started) c.reset();
-    else answer(c, 502, "Bad Gateway", `fetch() of the browser failed for ${url}: ${e?.message || e}\n`);
+    else answer(c, 502, "Bad Gateway", `fetch() of the browser failed for ${url}: ${(e as Error | undefined)?.message || e}\n`);
   }
 }

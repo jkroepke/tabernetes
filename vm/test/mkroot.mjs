@@ -2,7 +2,7 @@
 // An initramfs from the tar of a root file system, with an init script and extra files.
 //   mkroot.mjs <root.tar[.gz]> <out.cpio> <init script file> [name=file ...]
 import fs from "node:fs";
-import { cpio } from "../host/cpio.mjs";
+import { cpio } from "../host/cpio.ts";
 import { tarRoot } from "./tarroot.mjs";
 
 const [tar, out, initFile, ...extra] = process.argv.slice(2);

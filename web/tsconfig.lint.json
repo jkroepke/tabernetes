@@ -11,6 +11,6 @@
     "lib": ["esnext", "dom", "dom.iterable"],
     "types": []
   },
-  "include": ["../k8s/*.mjs", "../vm/**/*.mjs", "../vm/**/*.cjs", "../e2e/*.cjs", "../e2e/*.mjs", "../ctab/*", "../ntab/*", "../web/**/*.js", "../web/src/*.ts", "../web/**/*.mjs"],
+  "include": ["../k8s/*.mjs", "../vm/**/*.mjs", "../vm/**/*.ts", "../vm/**/*.cjs", "../e2e/*.cjs", "../e2e/*.mjs", "../ctab/*", "../ntab/*", "../web/**/*.js", "../web/src/*.ts", "../web/**/*.mjs"],
   "exclude": ["../**/node_modules"]
 }

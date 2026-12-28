@@ -2,7 +2,7 @@
 // k8s/tabernetes/vm.go): the side of the kubelet beside the kernel of the
 // pod. The runtime is vm/api: it pulls the linux/arm64 variant of an
 // image from the registry mirror into the image store of the browser
-// (images.mjs), and boots a machine (machine.mjs) that runs the containers
+// (images.ts), and boots a machine (machine.ts) that runs the containers
 // with the layers as their root file systems. This file knows what a pod is:
 // the pull policy, the files of its volumes, its messages to Go. It runs in
 // the worker of the kernel, so nothing of the pod passes one more thread.
@@ -13,39 +13,23 @@
 // mirror is a pull-through cache of Docker Hub that does. The unpacked
 // layers stay in the browser: a second pull finds the image "already present
 // on machine", in every tab and after a reload.
-import { WebtuxError } from "../vm/api/errors.mjs";
-import { mirrorFor, openImages, unpackLayerFor } from "../vm/api/images.mjs";
-import { imageFSCapacity } from "../vm/api/layers.mjs";
-import { Machine, exercise } from "../vm/api/machine.mjs";
+import { WebtuxError } from "../vm/api/errors.ts";
+import { mirrorFor, openImages, unpackLayerFor } from "../vm/api/images.ts";
+import { imageFSCapacity } from "../vm/api/layers.ts";
+import { Machine, exercise } from "../vm/api/machine.ts";
 import { browserOf } from "./browser.ts";
 import { Gateway } from "./gateway.ts";
 import { podLinks } from "./links.ts";
 import { openVolume } from "./volumes.ts";
-import { ip4, ip4u, qname } from "../vm/host/addr.mjs";
-import { compileFor } from "../vm/host/ahead.mjs";
-import { HOST, PORT, UDP } from "../vm/host/flows.mjs";
-import { run as runCPU } from "../vm/host/kernelworker.mjs";
-import type { Network, TCPConnection } from "../vm/host/tcpip.mjs";
+import { ip4, ip4u, qname } from "../vm/host/addr.ts";
+import { compileFor } from "../vm/host/ahead.ts";
+import { HOST, PORT, UDP } from "../vm/host/flows.ts";
+import { run as runCPU } from "../vm/host/kernelworker.ts";
+import type { FileSpec } from "../vm/api/public.ts";
+import type { Images, PullOptions } from "../vm/api/images.ts";
+import type { Unzstd } from "../vm/api/layers.ts";
+import type { Network, TCPConnection } from "../vm/host/tcpip.ts";
 import type { BootMessage, Bytes, ContainerSpec, Flow, ImageConfig, MachineImage, PacketNetwork, PulledImage, Send, StartMessage, Volume } from "./types.ts";
-
-/** The images of the browser. The types of vm/api say only a part of it. */
-interface Images {
-  open(): Promise<unknown>;
-  get(image: string, o?: { anyPlatform?: boolean }): Promise<PulledImage | null>;
-  pull(image: string, o?: PullOptions & { onDownload?: () => void; parts?: boolean }): Promise<PulledImage>;
-  /** a layer that is not of a registry: digest is its name in the store */
-  layer(digest: string, file: () => Promise<Blob>): Promise<PulledImage["layers"][number]>;
-  store: { layer(id: string): Promise<any>; files(id: string): Promise<{ data: any; index: any }>; gc(): Promise<unknown> };
-}
-interface PullOptions {
-  /** how many of the last layers may come later */
-  later?: (config: ImageConfig) => number;
-  /** for a volume: its files are only data */
-  anyPlatform?: boolean;
-  onProgress?: (loaded: number, total: number) => void;
-}
-/** What unpacks the layers that are zstd (openStore of vm/api/layers.mjs). */
-type Zstd = (chunks: AsyncIterable<Uint8Array>, write: (chunk: Uint8Array) => void) => Promise<void>;
 
 /** What the pod waits for, or a connection that is open. The types of a flow and a connection differ in what they take. */
 type PodConn = any;
@@ -118,13 +102,13 @@ const RELEASE = typeof TABERNETES_VERSION === "string" && /^v\d/.test(TABERNETES
 // ---- images ----
 
 let registry: StartMessage["registry"]; // the mirrors, from the start message
-let storage: { directory: string; zstd: Zstd }, images: Images, node: NodeParts; // from runWorker
+let storage: { directory: string; zstd: Unzstd }, images: Images, node: NodeParts; // from runWorker
 const openStore = () => openImages({
   ...storage,
   cache: "tabernetes-images-arm64", // the configs of the images, small JSON blobs
-  registry: (ref: any) => mirrorFor(registry, ref),
+  registry: (ref) => mirrorFor(registry, ref),
   spawnUnpacker: () => helper("layers"),
-}) as unknown as Images;
+});
 
 // The image is not there and the pull policy is Never.
 class NeverPullError extends Error {}
@@ -220,7 +204,7 @@ async function modulesOf(m: Omit<BootMessage, "kernelURL" | "initURL"> & { kerne
   if (frame?.module) m = { kernelModule: frame.module };
   else if (frame) console.warn("tabernetes: one CPU, without the kernel for several:", frame.error);
   const [init, kernel, cpu] = await Promise.all([initFile, m.kernelModule || load(m.kernelURL!), m.cpuModule || (m.cpuURL && load(m.cpuURL))]);
-  return { init, kernel, cpu };
+  return { init, kernel, cpu: cpu as WebAssembly.Module | Bytes }; // a frame's kernel brings its own
 }
 
 const spawnCompiler = () => helper("compile");
@@ -228,7 +212,7 @@ const spawnCompiler = () => helper("compile");
 // bootVM boots the kernel of the pod (~30 ms), without the files of the pod.
 async function bootVM(m: BootMessage, memory: number): Promise<Machine> {
   return new Machine({
-    modules: await modulesOf(m) as ConstructorParameters<typeof Machine>[0]["modules"], memory, reserve: m.reserve, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu") as unknown as Worker, spawnCompiler,
+    modules: await modulesOf(m), memory, reserve: m.reserve, cpus: Math.min(m.cpus || 1, navigator.hardwareConcurrency || 1), spawnCPU: () => helper("cpu") as unknown as Worker, spawnCompiler,
     release: RELEASE, product: `tabernetes in ${browserOf()}`,
     onFail: (message) => { flushConsole(); post({ type: "error", message }); },
     onVolumeError: (volume, e) => post({ type: "unsaved", volume, message: e.message }),
@@ -321,7 +305,7 @@ function nestedDirs({ files, dirs = [], fsGroup: gid }: VolumeWithFiles) {
 
 function atomicFiles({ files, fsGroup: gid }: VolumeWithFiles) {
   const stamp = `..${new Date().toISOString().replace(/[-:]/g, "_").replace("T", "_").replace("Z", "")}`;
-  const out: Record<string, object> = { [stamp]: { directory: true, gid }, "..data": { symlink: stamp } };
+  const out: Record<string, FileSpec> = { [stamp]: { directory: true, gid }, "..data": { symlink: stamp } };
   // with an fsGroup, the kubelet lets the group read them
   const read = gid === undefined ? 0 : 0o440;
   for (const f of files) {
@@ -372,7 +356,7 @@ function create(image: MachineImage, c: ContainerSpec, i: number) {
       const data = text.decode(bytes, { stream: true });
       if (data) post({ type: "log", i, data });
     },
-  } as Parameters<Machine["create"]>[0]);
+  });
 }
 
 // Images of containers whose turn comes later (behind the init containers) are
@@ -532,7 +516,7 @@ async function start(m: StartMessage) {
   const starts = new Set((m.start || []).map(Number));
   const make = (c: ContainerSpec, root: MachineImage) => {
     const container = create(root, c, c.index ?? 0);
-    if (starts.has(container.index)) container.start();
+    if (starts.has(container.index)) void container.start();
   };
   for (const { c, coming, root } of wanted) {
     if (root) make(c, root);
@@ -551,7 +535,7 @@ async function command(line: string) {
   const [word, i, signal] = line.split(" ");
   await adding.get(+i);
   const c = vm!.containers[i as unknown as number];
-  if (word === "start") c?.start({ clean: true });
+  if (word === "start") void c?.start({ clean: true });
   else if (word === "kill") c?.kill(Number(signal));
 }
 
@@ -576,7 +560,7 @@ async function add(c: ContainerSpec) {
   const added = Promise.all([openLayers(img), started]).then(([root]) => create(root, c, c.index!));
   adding.set(c.index!, added);
   const container = await added;
-  if (c.start) container.start();
+  if (c.start) void container.start();
 }
 
 // wire passes the events of a TCP connection of the network to the
@@ -597,7 +581,7 @@ function wire(id: number, c: TCPConnection, flow = false) {
   let parts: Bytes[] = [], size = 0;
   const flush = () => {
     if (!size) return;
-    // one segment: its frame goes on as it is, nobody else has it (tcpip.mjs)
+    // one segment: its frame goes on as it is, nobody else has it (tcpip.ts)
     const data = parts.length === 1 ? parts[0] : new Uint8Array(size);
     if (parts.length > 1) { let o = 0; for (const p of parts) { data.set(p, o); o += p.length; } }
     parts = []; size = 0;
@@ -639,7 +623,7 @@ function connect(id: number, port: number, flow: boolean, to?: string) {
 // flow or ping to a pod IP or a ClusterIP, and the DNS queries. Go says
 // where it goes. When that is another pod in a browser, the packets go on
 // from this worker to the one of that pod (link), without the page. The rest stays
-// with the network (HTTP through fetch(), vm/host/http.mjs). When the page has a gateway,
+// with the network (HTTP through fetch(), vm/host/http.ts). When the page has a gateway,
 // Go decides about the addresses outside the cluster too, and the names have their real ones.
 // Without one, a node of join --docker is the gateway while it is connected (nodegateway.ts).
 let internet: Gateway | null = null, online = false, told: boolean | null = null;
@@ -650,7 +634,7 @@ function setInternet(option: StartMessage["internet"], net: PacketNetwork) {
 }
 const channelWaits: ((port: MessagePort | null) => void)[] = [];
 const nodeChannel = () => new Promise<MessagePort | null>((resolve) => { channelWaits.push(resolve); post({ type: "gateway" }); });
-const FETCH = "192.168.87.1"; // fetchAdapterIP in clusternet.go, OUTSIDE in tcpip.mjs
+const FETCH = "192.168.87.1"; // fetchAdapterIP in clusternet.go, OUTSIDE in tcpip.ts
 let outbound = 0; // ids of what the pod opens: negative
 // may the pod reach names outside the cluster (a NetworkPolicy)? Go tells
 // it once the policies are known; until then it may.
@@ -781,7 +765,7 @@ function fromTab(m: any) {
 }
 
 /** Makes this worker the one of a pod or a node, or a helper of one, as its first message says. */
-export function runWorker(o: { zstd: Zstd; node: NodeParts }) {
+export function runWorker(o: { zstd: Unzstd; node: NodeParts }) {
   storage = { directory: "tabernetes", zstd: o.zstd };
   images = openStore();
   node = o.node;

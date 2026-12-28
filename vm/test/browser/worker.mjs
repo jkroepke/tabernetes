@@ -1,10 +1,10 @@
 // The worker of the pods of the page (index.html): it has the image layers (OPFS, as tabernetes
 // keeps them) and runs the pods one after the other on the wasm kernel.
 import { startPod, podConfig, podFiles, tabfsRoot } from "../pod.mjs";
-import { warmRoot } from "../../api/machine.mjs";
+import { warmRoot } from "../../api/machine.ts";
 import { workloads } from "../workloads.mjs";
 
-// the layers of an image: fetched once into OPFS, then read like api/layers.mjs does
+// the layers of an image: fetched once into OPFS, then read like api/layers.ts does
 async function loadImage(name, read) {
   const base = `/images/${name}/`;
   const manifest = await (await fetch(base + "manifest.json")).json();
@@ -61,7 +61,7 @@ onmessage = async ({ data: d }) => {
     let prewarm;
     if (d.prewarm) {
       const t = performance.now();
-      // as exercise of ../../api/machine.mjs: the root that the pod of "warm" starts in
+      // as exercise of ../../api/machine.ts: the root that the pod of "warm" starts in
       const pod = await startPod({ kernel: { ...kernel, compiler: d.ways.pop() }, init, tabfs: { mounts: [warmRoot(init)] }, memory: d.memory });
       pod.line.send("warm");
       await pod.wait("warmed", (l) => l === "warmed");

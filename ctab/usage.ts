@@ -5,7 +5,7 @@ const EXEC_PORT = 60250; // of init (vm/init/init.c)
 const OUT_STDOUT = 1, OUT_EXIT = 3;
 
 // machine tells what all of a machine (its handle, vm.ts) uses, or null when its init does
-// not answer. The CPU time is the one of its worker (busy in vm/host/kernel.mjs), which
+// not answer. The CPU time is the one of its worker (busy in vm/host/kernel.ts), which
 // answers before the init does.
 export async function machine(handle: Handle, name: string) {
   let cpu: number | undefined;

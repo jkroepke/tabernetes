@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
-import { Images, mirrorEndpoint, mirrorFor, parseRef } from "../api/images.mjs";
-import { layerFile } from "../api/layers.mjs";
+import { Images, mirrorEndpoint, mirrorFor, parseRef } from "../api/images.ts";
+import { layerFile } from "../api/layers.ts";
 
 // Where the manifest of an image is asked for with the mirrors of a page.
 function asked(registry, image) {

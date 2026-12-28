@@ -83,7 +83,7 @@ VM" are that runtime, in tabernetes v1.28. "Wasm kernel, i386" is the first vers
   [several CPUs](#several-cpus-2026-12-26), each of which has such a part); the RAM is the linear memory from 0,
   and the kernel reserves what is below the end of its image. Behind the RAM are 32 MiB that
   the kernel does not know: there the CPU keeps the instructions that it decoded
-  (`a64_tables()`, called by `host/kernel.mjs`). Only what is written takes memory.
+  (`a64_tables()`, called by `host/kernel.ts`). Only what is written takes memory.
 - **A stack of the engine per task.** `__switch_to` calls one import that suspends
   (JavaScript Promise Integration); the host resumes the stack of the next task or starts
   a new one in the export `wasm_task_entry`. Only `switch_to`, `idle` and `yield` suspend.
@@ -132,7 +132,7 @@ A boot is ~20 ms of kernel code plus the compiles of the engine at the first cal
 function, and the init of a pod comes on top. A snapshot
 starts a pod where its init waits. The memory is easy; the stacks are not: a task that
 does not run is suspended in `host.switch_to` on a stack of the engine, which cannot be
-saved. `arch/wasm/kernel/snapshot.c` and `host/kernel.mjs` (`onSnapshot`, `snapshot`) do
+saved. `arch/wasm/kernel/snapshot.c` and `host/kernel.ts` (`onSnapshot`, `snapshot`) do
 it like this, and `test/snapshot.test.mjs` starts three kernels from one snapshot:
 
 - **When.** A system call of our own (number 244, the first of the range for the
@@ -292,35 +292,35 @@ cross as 64-bit fields of a segment list (`{__le64 addr; __le32 len; __le32 pad}
 
 | driver | host module | what |
 | --- | --- | --- |
-| `fs/tabfs` | `host/tabfs.mjs` | all file systems of a pod: the metadata is in the kernel, file data goes straight into the pages of the page cache (its own section below) |
-| `drivers/net/wasm_net.c` (`eth0`) | `host/net.mjs` | transmit is one call with the fragments of the skb, checksum offload and TSO; receive through IRQ 3 and NAPI, a segment of TCP of up to 64 KiB in one packet, whatever the MTU is |
-| `drivers/tty/hvc/hvc_wasm_pod.c` (`/dev/hvc1`) | `host/podline.mjs` | the control line of `init/init.c` |
+| `fs/tabfs` | `host/tabfs.ts` | all file systems of a pod: the metadata is in the kernel, file data goes straight into the pages of the page cache (its own section below) |
+| `drivers/net/wasm_net.c` (`eth0`) | `host/net.ts` | transmit is one call with the fragments of the skb, checksum offload and TSO; receive through IRQ 3 and NAPI, a segment of TCP of up to 64 KiB in one packet, whatever the MTU is |
+| `drivers/tty/hvc/hvc_wasm_pod.c` (`/dev/hvc1`) | `host/podline.ts` | the control line of `init/init.c` |
 
-The other end of the network card is `host/tcpip.mjs`: ARP, DNS, ICMP and TCP for one pod in
-JavaScript, made from the network adapter of v86. `host/http.mjs` makes a `fetch()` of what
+The other end of the network card is `host/tcpip.ts`: ARP, DNS, ICMP and TCP for one pod in
+JavaScript, made from the network adapter of v86. `host/http.ts` makes a `fetch()` of what
 the pod sends to port 80 of a host outside. The page decides about the rest with hooks:
 `claimTCP` (a connection of the pod to a pod IP or a Service), `claimFlow` (the first packet of
 a UDP flow, or a ping), `resolveDNS`, and `connect()` for a connection into the pod. The link
-loses nothing: a frame that the kernel has no memory for stays in the queue of `net.mjs`, and a
+loses nothing: a frame that the kernel has no memory for stays in the queue of `net.ts`, and a
 writer with a lot of data waits for `room()`. But the kernel may drop a packet that it took: for a
 rule of its firewall, for a program that is late with `accept()`, or in conntrack ("A start that
-took 100 s" below). So `tcpip.mjs` sends again what the pod does not acknowledge, after 0.5 s and
+took 100 s" below). So `tcpip.ts` sends again what the pod does not acknowledge, after 0.5 s and
 then twice as long each time, and gives the pod up after two minutes.
 
 What goes to another pod ends nowhere in JavaScript: the page answers a claim with
 `forward(ip, port, link)`, and from the first packet on the kernels of the two pods talk to
-each other. `host/flows.mjs` does what the netfilter of a node does in between: it remembers
+each other. `host/flows.ts` does what the netfilter of a node does in between: it remembers
 the flow, writes the address of the endpoint into the packets and the address of the Service
 into the answers (also into the packet that an ICMP error quotes), takes another source port
 when two flows would look the same to the server, and forgets a flow with the timeouts of
 nf_conntrack. A link is a function that takes frames, a `MessagePort` between two workers in
 the page. TCP brings its own flow control: what is on the way is the receive window. UDP has
 none, so a pod that does not read loses datagrams after 1000 frames (`netdev_max_backlog`).
-The kernel cuts a datagram that is larger than the MTU into fragments; `tcpip.mjs` puts them
+The kernel cuts a datagram that is larger than the MTU into fragments; `tcpip.ts` puts them
 together, and the other kernel takes the whole one.
 
 The MTU stays 1500, as `ip addr` shows it with a real network plugin, although both
-directions carry up to 64 KiB per packet (`segment` in `tcpip.mjs`): 619 MB/s from the host to a pod, against 328 MB/s
+directions carry up to 64 KiB per packet (`segment` in `tcpip.ts`): 619 MB/s from the host to a pod, against 328 MB/s
 with packets of the MTU and 650 MB/s with an MTU of 65000.
 
 ### Network: large transfers (2026-12-25)
@@ -347,7 +347,7 @@ What a large transfer between two pods cost was not the kernels but what is arou
 - **The buffers of a TCP socket.** Linux sizes `tcp_rmem` and `tcp_wmem` by the memory of the
   machine, 1.9 MB at most for 256 MiB, and the receive window was full all the time. A pod
   has the limits of a node with a few GiB (6 MB and 4 MB, `sysctl.` arguments in the command
-  line of `api/machine.mjs`): they are limits, a socket takes the memory only while data
+  line of `api/machine.ts`): they are limits, a socket takes the memory only while data
   waits. In one session ~780 -> ~900 MB/s; the limit of the receiver is what counts.
 
 Together, a transfer through a Service went from 529 to 1034 MB/s, one to a pod IP from 676 to 1226 MB/s. Between the
@@ -362,9 +362,9 @@ between the workers needs a cross-origin isolated page, which GitHub Pages canno
 
 ### Network: bugs of the driver and its host (2026-12-28)
 
-From a bug hunt in `wasm_net.c`, `net.mjs`, `tcpip.mjs` and `router.mjs`. Rules that came out of it:
+From a bug hunt in `wasm_net.c`, `net.ts`, `tcpip.ts` and `router.ts`. Rules that came out of it:
 
-- **Checksums between two kernels are not there.** `net.mjs` does not compute what the sender leaves out.
+- **Checksums between two kernels are not there.** `net.ts` does not compute what the sender leaves out.
   The driver took such packets as checked, which is wrong as soon as this kernel passes them on: a node sent
   them to another node (VXLAN) or to a TUN device with a wrong checksum, and 3 of 3 SYNs were dropped there.
   Now `wasm_net.c` makes them `CHECKSUM_PARTIAL`, like those of a socket of the machine. `Router.toWire`
@@ -385,7 +385,7 @@ From a bug hunt in `wasm_net.c`, `net.mjs`, `tcpip.mjs` and `router.mjs`. Rules 
   (`defer`) has to run, too. Otherwise 4 of 50 packets to another pod waited for the next timer, up to 0.9 s.
 
 Tests: `net.test.mjs`, `router.test.mjs`, and `podnet.test.mjs` with `test/user/nettest.c`. No bug found with
-400 random connections between `tcpip.mjs` and the kernel (0 to 5 % of the packets lost, one CPU and four): no wrong
+400 random connections between `tcpip.ts` and the kernel (0 to 5 % of the packets lost, one CPU and four): no wrong
 byte, no hang. `head -c` and `wc -c` of busybox read byte by byte and look like a slow network (1 s for 16
 MiB): use `dd bs=64k`.
 
@@ -398,7 +398,7 @@ instead of 270 ms on an M1, a later one 125 instead of 237 ms.
   memory and a read with a sync access handle takes ~1 ms there.
 - **File data has to be there at once.** With Blobs instead of `readInto`, every read completes through the interrupt
   and the pod is idle ~320 times: nginx 374 -> 643 ms. Firefox has no shared sync access handles, so the first pod with a
-  layer takes the one handle of its file and later pods read Blobs (`openData` in `api/layers.mjs`). `FileReaderSync` is
+  layer takes the one handle of its file and later pods read Blobs (`openData` in `api/layers.ts`). `FileReaderSync` is
   no way out: 1.7 ms per read there.
 - **The interpreter is small in instructions and large in time**: 9-12 ns per instruction, about 2 ns in a module.
 - **V8 compiles on the thread of the pod**: a JIT module costs ~0.35 ms when it is made and ~1 ms at its first call. So a
@@ -425,7 +425,7 @@ the kernel lost 9p, netfs, erofs, overlayfs and the block layer.
 
 ### tabfs: the file systems of a pod without 9p (2026-12-24)
 
-`fs/tabfs` of the kernel and `host/tabfs.mjs`. A kernel that lives in the memory of its host
+`fs/tabfs` of the kernel and `host/tabfs.ts`. A kernel that lives in the memory of its host
 needs no protocol for names: the host copies an index per layer of the image into the
 memory of the kernel at mount (48 bytes per entry and the names; nginx 334 KiB, MySQL
 1.9 MiB), and that is all the metadata that ever crosses.
@@ -481,7 +481,7 @@ Against 9p, an nginx start makes 156 calls of the host instead of 908, and `cat`
 In the page (`ctab/podworker.ts`):
 
 - **The index of a layer is a file of the image store** (`<digest>.tabfs` beside the tar
-  and its JSON index, `api/layers.mjs`): written at the pull (in the layer worker; the
+  and its JSON index, `api/layers.ts`): written at the pull (in the layer worker; the
   entries of the tar index do not go to the worker of the pod anymore), or at the first use
   of a layer that has none. The kernel reads it through a read-only sync access handle
   straight into its memory (`{size, into}` instead of `index` in a layer of `mounts`), so
@@ -495,7 +495,7 @@ In the page (`ctab/podworker.ts`):
   `kubectl debug` pushes two more while the kernel runs (the image, and the JSON of the
   container; `mount <options> <path>` on the line of init).
 - **A persistent volume** is a mount with the option `export` whose store is a file
-  (`api/volume.mjs`, next section): at every `syncfs` of the mount (init does one every 3 s
+  (`api/volume.ts`, next section): at every `syncfs` of the mount (init does one every 3 s
   and at the stop of the pod) the kernel has written the dirty pages to the store and then
   hands over the tree of the mount (`tabfs_export`: path, mode, owner, time, size, inode
   and where the bytes are), which becomes the next index of the volume. A kernel that dies
@@ -523,7 +523,7 @@ Not done, and what to watch:
 - A directory of the image that has no entry of its own (some builders leave it out) and lies over a
   symbolic link of a lower layer hides the link. containerd would follow it. None of 32 popular images has that.
 - A name is a string in JavaScript. A byte that is not UTF-8 is a lone surrogate there (`nameOf` in
-  `host/tabfs.mjs`), so that two such names stay two.
+  `host/tabfs.ts`), so that two such names stay two.
 
 ### Volumes and written pages (2026-12-25)
 
@@ -533,7 +533,7 @@ itself is not a cost in Chromium (a write of 4 KiB: 9 us, a flush: ~30 ms). Two 
 - **A persistent volume was a copy in memory.** The worker read every file of the volume
   into one blob at the start of the pod, written pages lived in the store in memory, and
   a changed file went to OPFS whole, every 3 s. Now a volume is three files of OPFS
-  (`api/volume.mjs`, opened by `ctab/volumes.ts`): `data` is slots of one page, and
+  (`api/volume.ts`, opened by `ctab/volumes.ts`): `data` is slots of one page, and
   `index-0` and `index-1` are written in turn (a header with a generation and a checksum,
   the tree as JSON, and per file the runs of its pages: page, slot, count). The kernel
   mounts the tree with a blob whose reads go to the slots, so a file is read when the pod
@@ -597,9 +597,9 @@ emptyDir), which would take a write-heavy pod out of the memory of the tab;
 
 What it is and an example are in the [wiki](../docs/The%20VM.md#the-runtime-api). The rules behind it:
 
-- **Two ways in.** `machine.mjs` is the machine as function calls in the worker of the kernel:
-  tabernetes uses it, so the API adds no message to a pod. `index.mjs` is the same for a page,
-  over messages to `worker.mjs`.
+- **Two ways in.** `machine.ts` is the machine as function calls in the worker of the kernel:
+  tabernetes uses it, so the API adds no message to a pod. `index.ts` is the same for a page,
+  over messages to `worker.ts`.
 - **Who copies what.** File data goes from OPFS into the memory of the kernel, whoever pulled the
   image: the page only passes file handles. The output of a process and the data of a
   connection are views of the memory of the kernel (or of a frame) in the worker, and are copied
@@ -615,8 +615,8 @@ What it is and an example are in the [wiki](../docs/The%20VM.md#the-runtime-api)
 - **The main process** of a container starts with an attach (`start` in the request, `stream` in the
   config of init), so that the reader gets its output from the first byte.
 - **One more worker compiles** the hot code of the programs of all machines
-  ([why](cpu/AGENTS.md#another-thread-compiles-2026-12-27)): `spawnCompiler` of `machine.mjs` is the way to it, and
-  `boot()` of `index.mjs` starts it when `worker` is a function. A machine works without it.
+  ([why](cpu/AGENTS.md#another-thread-compiles-2026-12-27)): `spawnCompiler` of `machine.ts` is the way to it, and
+  `boot()` of `index.ts` starts it when `worker` is a function. A machine works without it.
 
 The page as the reader costs little: 256 MiB of output come at 139-169 MiB/s, in the worker at 172-206 MiB/s. The pods of
 tabernetes did not get slower with the API ([BENCH.md](BENCH.md#runtime-api)).
@@ -633,9 +633,9 @@ and the frame below has to come first ("Numbers"). What the kernel does differen
 [`cpu/AGENTS.md`](cpu/AGENTS.md#several-cpus-2026-12-26).
 
 - **A worker per CPU**, with an instance of the kernel and one of the emulator, all in one shared memory
-  (`host/kernelworker.mjs`; `smp` of `boot` and `new Machine`). CPU 0 is in the worker of the machine and has
+  (`host/kernelworker.ts`; `smp` of `boot` and `new Machine`). CPU 0 is in the worker of the machine and has
   the devices. A call of another CPU for one waits in a box until CPU 0 has run it (`serve` in
-  `host/kernel.mjs`). Arguments that are i64 are a BigInt there.
+  `host/kernel.ts`). Arguments that are i64 are a BigInt there.
 - **One file for a node** (`smp.mjs`, `dist/node/vmlinux.wasm`, 7.8 -> 8.3 MB, with gzip 2.8 -> 2.9): the kernel; its
   data in the custom section `data`, because every instance would write its data segments again; and the emulator
   in `cpus`, behind the number of CPUs that the image of the kernel leaves memory for. All CPUs are instances of
@@ -654,10 +654,10 @@ and the frame below has to come first ("Numbers"). What the kernel does differen
   its way to sleep may be a packet to which the page answers at once. Until 2026-12-27 that answer waited for
   the next timer: 11 of 50 transfers of 64 MiB to a pod had a pause of up to 0.5 s (Node.js, 4 CPUs), now none.
 - **Any CPU may end the machine.** CPU 0 then has to give up its timers and what it waits for, else
-  Node.js does not exit (`halt` in `host/kernel.mjs`).
+  Node.js does not exit (`halt` in `host/kernel.ts`).
 - **The memory of a node** is all that a Wasm memory can have, 4 GiB; its kernel takes it only when it needs
   it ("RAM on demand"). Its image starts at 128 MiB, behind eight CPUs of 16 MiB: with the same memory
-  it has 112 MiB less than the kernel for one CPU, so `Machine` adds them (`modulesOf` in `api/machine.mjs`).
+  it has 112 MiB less than the kernel for one CPU, so `Machine` adds them (`modulesOf` in `api/machine.ts`).
   A node has all 4 GiB already, and loses them.
 - **It has memory cgroups**, which the kernel of a pod has not: the OOM killer ends one process, as on a node.
   A task that is in the root cgroup counts as one of a container that is only a PID namespace, so
@@ -782,7 +782,7 @@ Threads of one process cannot work that way. Not built.
   pods (`compileWorker` in `ctab/vm.ts`).
 - Without JSPI no pod starts, and its event says which browser it needs
   (`unsupported` in `ctab/vm.ts`).
-- `vm.halt()` of `host/kernel.mjs` ends a kernel: no call of the host returns anymore.
+- `vm.halt()` of `host/kernel.ts` ends a kernel: no call of the host returns anymore.
 - `e2e/page.mjs` serves `dist/` with a page and a stand-in of
   the registry mirror (with a cache on disk); `check.cjs [name ...]` runs the list of pod
   features through the real page in headless Chromium, `firstpod.cjs [rounds] [URL ...]`
@@ -806,7 +806,7 @@ Threads of one process cannot work that way. Not built.
   ~41 instead of ~61 MiB per further nginx pod, and an idle pod costs no CPU that can be measured.
 - Firefox 162 (headless, 2026-12-25) passes the same checks. The first pod took 6.8 s
   there at first: the layers were written to OPFS in chunks of 16 KiB (`batched` in
-  `api/layers.mjs`), 2.5 s since then. And some first pods never started: Firefox can
+  `api/layers.ts`), 2.5 s since then. And some first pods never started: Firefox can
   freeze a worker that starts a worker (`podWorker` in `ctab/vm.ts`), 4 of ~35 first
   visits before, none of 50 since the tab starts them.
 
@@ -855,7 +855,7 @@ What does not, or what it needs:
 - overlayfs makes device nodes in its upper directories, and tabfs has none. So `/var/lib/containerd` is
   a tmpfs, and what the containers write is in the memory of the VM (4 GiB, until 2026-12-26 3000 MiB). So
   were the images, until 2026-12-27 (below). `initrd` was placed wrong above 2 GiB of memory.
-- The MTU behind flannel is 1450: `host/tcpip.mjs` must honour the MSS of the other side. Before,
+- The MTU behind flannel is 1450: `host/tcpip.ts` must honour the MSS of the other side. Before,
   CoreDNS never got its first large answer of the kube-apiserver.
 - The kubelet and containerd are large Go programs, emulated, and share the CPU with the pods. Since
   2026-12-26 a node has [several](#several-cpus-2026-12-26) in Chrome and Edge.
@@ -903,7 +903,7 @@ What is easy to break:
   containers would start again.
 - Pods start before kube-proxy and flanneld have their rules, which also give the packets of pods the address of the
   node. Until then the page answers for the Service kubernetes (`10.96.0.1:443`), and to the address that asked
-  (`tcpip.mjs`): the first connection of CoreDNS got no answer once and waited 30 s, on an M4 in 8 of 8 rounds. What a pod
+  (`tcpip.ts`): the first connection of CoreDNS got no answer once and waited 30 s, on an M4 in 8 of 8 rounds. What a pod
   sends to the cluster DNS, another Service or a pod is refused (`nodeNetwork` in `nodenet.ts`), or the page would
   answer it as the internet. To see this on every machine, let flanneld start later (`sleep 9` in front of it).
 
@@ -961,7 +961,7 @@ agent is the snapshotter of containerd (a proxy plugin, as stargz and nydus are)
 downloads a layer, it prepares a snapshot for it, and the agent asks the page
 (`http://node-image.tabernetes/layers/<digest>`). The page pulls the image into its store as for a tab pod, in
 parts if the mirror has an index, and containerd hears that the snapshot is there. The root of a container
-is an overlay: one mount of tabfs with all layers of the image (`share` in `api/machine.mjs` gives its
+is an overlay: one mount of tabfs with all layers of the image (`share` in `api/machine.ts` gives its
 number, `mount -t tabfs -o index=<n>`) and a directory in the tmpfs. When the page cannot get a layer (no room
 in the storage, or an older page), containerd downloads it into the tmpfs, as before.
 
@@ -983,7 +983,7 @@ on a cloud machine; with the fix 0 of 60. The first rule of the kubelet with `-m
 look at the packets, while the kubelet already has a connection to the kube-apiserver. When the next two
 packets of it come in one batch, each gets an entry of its own, and Linux drops the second one
 (`nf_ct_resolve_clash`, column `insert_failed` of `/proc/net/stat/nf_conntrack`). A real server sends it
-again, `tcpip.mjs` did not: the kubelet waited 47 s for its certificate, until HTTP/2 gave the connection
+again, `tcpip.ts` did not: the kubelet waited 47 s for its certificate, until HTTP/2 gave the connection
 up, and then up to 45 s in the back-off of its informers. One CPU does the same when two packets come
 together. Besides sending again, a node now takes its packets one by one (`net.core.gro_normal_batch=1` in
 `ntab/vmnode.ts`), so that this one is not lost: no difference for 64 MiB to a program (Node.js, 5

@@ -46,7 +46,7 @@ pub struct Queue {
     q: [Req; QLEN as usize],
 }
 
-/// at SMP_AREA of each CPU, the first line known to the host (cpuStats in host/kernel.mjs)
+/// at SMP_AREA of each CPU, the first line known to the host (cpuStats in host/kernel.ts)
 #[repr(C)]
 pub struct Ctl {
     pub magic: AtomicU32,   // 0: 'a64c' once the CPU is there

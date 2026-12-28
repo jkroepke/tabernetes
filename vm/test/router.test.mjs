@@ -1,9 +1,9 @@
-// host/router.mjs: a node with pods behind it, and a pod with a kernel of its own, without kernels.
+// host/router.ts: a node with pods behind it, and a pod with a kernel of its own, without kernels.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HOST, ICMP, TCP, UDP, checksum } from "../host/flows.mjs";
-import { Router, toWire } from "../host/router.mjs";
-import { Network } from "../host/tcpip.mjs";
+import { HOST, ICMP, TCP, UDP, checksum } from "../host/flows.ts";
+import { Router, toWire } from "../host/router.ts";
+import { Network } from "../host/tcpip.ts";
 
 const SYN = 2, PSH = 8, ACK = 16, FIN = 1;
 const POD = "10.244.0.5", BEHIND = "10.244.2.7", OTHER = "10.244.2.8", GATEWAY = "100.80.0.1";
