@@ -215,6 +215,35 @@ test("a module that leaves the middle of a block to the interpreter is entered a
   assert.equal(out[1], out[0]);
 });
 
+test("the high half of a product of 64 by 64 bits", async () => {
+  const signed = (v) => BigInt.asIntN(64, v), u64 = (v) => BigInt.asUintN(64, v);
+  const edges = [0n, 1n, 2n, 0x7fffffffn, 0xffffffffn, 0x100000000n, 0x7fffffffffffffffn, 0x8000000000000000n, 0x8000000000000001n, 0xffffffff00000000n, 0xfffffffffffffffen, 0xffffffffffffffffn];
+  for (const opts of [{ jit: false }, { forceJit: true }]) {
+    const { k, cpu } = await boot(opts), task = k.exec(elf, ["prog", "hello"]), CODE = 0x10000000;
+    for (let seed = 1n, round = 0; round < 300; round++) {
+      const random = (n) => { seed = u64(seed * 6364136223846793005n + 1442695040888963407n); return Number((seed >> 33n) % BigInt(n)); };
+      // x0 to x15 and xzr: edges and any numbers, and then what comes out. (A short program: a zero makes more of them.)
+      const x = Array.from({ length: 16 }, () => (random(2) ? edges[random(12)] : seed ^ seed >> 32n)), first = [...x], code = new Uint32Array(25);
+      for (let i = 0; i < 24; i++) {
+        const [d, n, m] = [0, 0, 0].map(() => (random(24) ? random(16) : 31)), a = x[n] ?? 0n, b = x[m] ?? 0n, kind = random(4);
+        const [insn, v] = [[0x9bc07c00, (a * b) >> 64n], [0x9b407c00, (signed(a) * signed(b)) >> 64n], [0x9b007c00, a * b], [0xca000000, a ^ b]][kind]; // UMULH, SMULH, MUL, EOR
+        code[i] = insn | (m << 16) | (n << 5) | d;
+        if (d < 16) x[d] = u64(v);
+      }
+      code[24] = 0xd4000001; // SVC
+      task.space.map(CODE, 4096, 5, new Uint8Array(code.buffer));
+      cpu.x.a64_set_space(task.space.pgd, task.space.asid);
+      first.forEach((v, i) => k.setReg(task, i, v));
+      k.setPc(task, CODE);
+      let ev;
+      while ((ev = cpu.x.a64_run(task.regs, 1e6, 0)) === EV.FAULT) assert(task.space.fault(CODE, 2));
+      assert.equal(ev, EV.SYSCALL);
+      assert.deepEqual(x.map((_, i) => h(k.reg(task, i))), x.map(h), `round ${round}, ${JSON.stringify(opts)}`);
+    }
+    if (opts.forceJit) assert(cpu.modules >= 300, `${cpu.modules} modules`);
+  }
+});
+
 test("floating point basics", async () => {
   for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
     const { k } = await boot(opts);
