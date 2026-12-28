@@ -14,6 +14,7 @@ import { proxyBuiltins } from "./proxy.js";
 import { proxyHost } from "./proxyhost.js";
 import { framesURL, opener } from "./open.js";
 import { isolatedWorkers } from "./isolated.js";
+import { askForLocal, gatewayOption } from "./gateway.js";
 import { clusterFetch, clusterWebSocket } from "./fetch.js";
 import { API_SERVER, apiFetch, apiWebSocket } from "./api.js";
 import { vncBuiltins } from "./vnc.js";
@@ -59,6 +60,7 @@ export function createCluster(element, options = {}) {
   check("createCluster", element);
   const url = urls(options);
   framesURL(options.frames);
+  gatewayOption(options.gateway); // throws before anything starts
   created = true;
   return start(element, options, url, options.size ?? (options.files?.wasm ? 0 : WASM_SIZE));
 }
@@ -145,9 +147,11 @@ export function start(element, options, url, size = 0) {
   // image from a mirror of its registry that sends CORS headers. Without a
   // mirror, a pod on a tab node fails to pull an image of Docker Hub.
   const vm = options.pods !== false && url("vmWorker");
+  const internet = gatewayOption(options.gateway);
+  if (internet && vm) askForLocal(internet);
   const pods = {
     gpu: url("gpuWorker"),
-    vm: vm ? { ...vmFiles(url), registry: options.registry || undefined } : undefined,
+    vm: vm ? { ...vmFiles(url), registry: options.registry || undefined, internet } : undefined,
   };
   if (pods.vm) preload(pods.vm);
   // The status line: the nodes, then the forwarded ports.

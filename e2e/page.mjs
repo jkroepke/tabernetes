@@ -18,6 +18,7 @@
 // REGISTRY  a pull-through mirror that needs no token (default: Docker Hub)
 // INDEXER URL of indexer/ (its -upstream is this server): the page starts pods with parts of an image
 // REGISTRIES  more registries that need no token, for example registry.k8s.io,quay.io
+// GATEWAY URL of backend/gateway/, with the token as its fragment: the pods reach the internet through it
 // RATE    MB/s of all blobs together, the ranges and the indexes too (default: no limit)
 // LINK    1: the files of the page have the same link as the blobs
 // ISOLATED 1: the page is cross-origin isolated by its own headers
@@ -71,7 +72,7 @@ ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedi
 <script type="module">
 import { createCluster, createNode, invited } from "./tabernetes.js";
 if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(document.getElementById("tabernetes"), {
-  assets: "/", css: false, registry: ${JSON.stringify(mirrors())}, hostname: "test", links: true, proxy: {},
+  assets: "/", css: false, registry: ${JSON.stringify(mirrors())}, hostname: "test", links: true, proxy: {}, gateway: ${JSON.stringify(gateway())},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
   onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; },
 });
@@ -83,6 +84,10 @@ const dataAttributes = () => `
   data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init" data-vm-node-kernel="vm/node/vmlinux.wasm"
   data-registry='${JSON.stringify(mirrors())}' data-hostname="test"`;
 
+function gateway() {
+  const [url, token] = (env.GATEWAY ?? "").split("#");
+  return url && { url, token };
+}
 const mirrors = () => ({
   "docker.io": hubMirror(), "ghcr.io": `http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io`,
   ...Object.fromEntries(registries.map((r) => [r, `http://127.0.0.1:${env.PORT || 8079}/x/${r}`])),

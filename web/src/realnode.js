@@ -19,7 +19,7 @@ function ownUplink(port) {
 // connection pc. tell({text, ready}) says how far it is, ended(error) that it is over. Returns
 // {close, packet(m): a packet of another node}.
 export function realNode(m, { pc, link, vm, tell, ended }) {
-  const { info, token, image, registry } = m.start;
+  const { info, token, image, registry, internet } = m.start;
   // A network of its own: the cluster may be in this browser too, and its nodes would get each packet twice.
   const cluster = `guest-${crypto.randomUUID()}`, nodes = new BroadcastChannel(`tabernetes-nodes-${cluster}`);
   nodes.onmessage = ({ data }) => { if (!link.full) link.send({ t: "packet", to: data.to, packet: data.packet }); };
@@ -32,7 +32,7 @@ export function realNode(m, { pc, link, vm, tell, ended }) {
     conn.then((ch) => pipe(ch, port2), () => { port2.postMessage(null); port2.close(); });
   };
   const node = nodeVM({
-    vm, image, registry, token, info: { ...info, caHash: cluster }, uplink: uplink.port,
+    vm: { ...vm, internet }, image, registry, token, info: { ...info, caHash: cluster }, uplink: uplink.port,
     onChannel: (ch) => connect(pc.createDataChannel("api"), Promise.resolve(ch)),
     log: () => { if (node.ready && !up) { up = true; tell({ text: "", ready: true }); } },
     progress: ({ loaded, total }) => tell({ text: `It downloads the node image: ${Math.round(loaded / 1e6)} of ${Math.round(total / 1e6)} MB.` }),

@@ -69,6 +69,8 @@ See `git help commit`:
   the devices in JavaScript, `init`, the runtime API and their tests.
 * `indexer/`: the index service next to a registry mirror, for pods that start
   before their whole image is there.
+* `backend/gateway/`: the optional server that gives the pods TCP, UDP and ping to the
+  internet.
 * `node/`: the Docker node image and its agent.
 * `e2e/`: the browser tests of the whole page: pods, nodes, joining, the npm API,
   the conformance tests of Kubernetes.

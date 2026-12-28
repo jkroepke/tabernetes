@@ -526,7 +526,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     open.pc = pc;
     const { info, token, uplink } = await nodeInTab(open);
     if (cluster) cluster.dataChannels.set(info.name, open);
-    return { name: info.name, ip: info.ip, cluster: info.caHash, uplink, start: { info: { name: info.name, ip: info.ip }, token, image, registry } };
+    return { name: info.name, ip: info.ip, cluster: info.caHash, uplink, start: { info: { name: info.name, ip: info.ip }, token, image, registry, internet: vm.internet } };
   };
   realGuest.api = (dc) => (cluster ? cluster.bridge(dc) : globalThis.tabernetes.attachChannel(dc));
 
@@ -548,7 +548,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     const abs = (u) => new URL(u, location.href).href;
     const invited = await inviteGuest({
       page: new URL(page ?? here, location.href).href, relay: href, stun,
-      vm: { registry, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
+      vm: { registry, internet: vm.internet, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
       open: async (port, cfg) => (cluster ? cluster.openGuest(port, cfg) : (await serveTab(port, cfg)).name),
       real: kubelet === "real" ? realGuest : undefined,
       leave(name) {

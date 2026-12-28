@@ -106,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [pods, node, nodes, guest, remotenode, embed]
+        check: [pods, node, nodes, guest, remotenode, embed, gateway]
         browser: [chromium, firefox]
         include:
           - { check: open, browser: chromium }
@@ -150,6 +150,8 @@ jobs:
           } >> "${GITHUB_ENV}"
           # the pods reach the outside at port 80 of this machine
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
+          # and the gateway pings for them
+          sudo sysctl -w net.ipv4.ping_group_range='0 2147483647'
 
       - name: Install the browser
         env:

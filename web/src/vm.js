@@ -3,6 +3,7 @@
 // worker (vmworker.js) with a Linux kernel in it. Stopping the pod ends the
 // worker, and with it the VM.
 
+import { Gateway } from "./gateway.js";
 import { atomics } from "./isolated.js";
 import { peer } from "./links.js";
 import { machine } from "./usage.js";
@@ -218,8 +219,10 @@ async function frameWorker(url, kernelURL, isolated, failed) {
 // node: the VM of a node (vmnode.js), always with that kernel: neither the
 // prepared worker of the first pod nor a spare one is for it.
 // isolated: what isolatedWorkers returned (isolated.js).
+// internet: the gateway for what the pods open outside the cluster, if the page has one (gatewayOption in
+// gateway.js).
 // noSpare: no VM ahead of the next pod, for a phone or tablet with little memory (guest.js).
-export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, spawn, node, isolated, noSpare }) {
+export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, internet, spawn, node, isolated, noSpare }) {
   const abs = (u) => new URL(u, location.href).href;
   const url = abs(workerURL), severalKernel = abs(severalURL);
   const files = { kernelURL: node ? severalKernel : abs(kernelURL), cpuURL: node ? undefined : abs(cpuURL), initURL: abs(initURL) };
@@ -255,6 +258,8 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
     stopped: () => Promise.all(stopping),
     unsupported, // why this browser runs no containers, or ""
     registry,
+    // asks for the names outside the cluster (k8s/tabernetes/clusternet.go); without it, fetch() stands for them
+    internet: internet && !node ? new Gateway(internet) : undefined,
 
     // start pulls the images and boots the VM. opts: containers (index, name,
     // image, pullPolicy, command, args, env as "NAME=value", workingDir, ...),
@@ -267,7 +272,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
     // error(message, pull, never: not present with the pull policy Never),
     // dial(id, proto, ip, port, via: the pod opens a TCP connection into the
     // cluster network, or sends the first packet of a UDP flow or a ping;
-    // answer with forward, accept, answer, refuse or drop. via: the
+    // answer with forward, outside, accept, answer, refuse or drop. via: the
     // "ip:port" where a UDP flow went until now), dns(query, reply(answer)).
     start(opts, on) {
       const worker = node || opts.cpus > 1 && several ? newSeveral() : spare || newWorker();
@@ -311,6 +316,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         type: "start",
         ...opts,
         registry,
+        internet,
         ...files,
       };
       // With spawn, the tab adds the Modules when it passes the message on.

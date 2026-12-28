@@ -1067,7 +1067,16 @@ func (v *vmPod) outbound(id int, proto corev1.Protocol, ip string, port int, via
 			v.h.Call("drop", id)
 			return
 		}
-		serveDNS(accept(), func(q []byte) []byte { return clusterDNS(v.tp.namespace, q) })
+		serveDNS(accept(), func(q []byte) []byte { return clusterDNS(v.tp.namespace, q, v.upstream(true)) })
+		return
+	}
+	if v.internet().Truthy() && !inCluster(ip) {
+		// the policies see the real address
+		if err := checkPolicy(ctx, proto, v.tp.ip, ip, port); err != nil {
+			answerFlow(v.h, id, hop{}, err)
+			return
+		}
+		v.h.Call("outside", id)
 		return
 	}
 	to, err := route(ctx, proto, v.tp.ip, ip, port, via)
@@ -1106,7 +1115,7 @@ func (v *vmPod) resolve(query []byte, reply js.Value) {
 		reply.Invoke(js.Null()) // dropped by a NetworkPolicy
 		return
 	}
-	answer := clusterDNS(v.tp.namespace, query)
+	answer := clusterDNS(v.tp.namespace, query, v.upstream(false))
 	if answer == nil {
 		reply.Invoke(js.Null())
 	} else {

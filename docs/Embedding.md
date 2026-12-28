@@ -164,6 +164,23 @@ Access-Control-Max-Age: 86400
 
 `*` as the allowed headers does not cover `Authorization`.
 
+### Internet for the pods
+
+The option `gateway` gives the pods TCP, UDP, ping and DNS to the outside, through a server
+that you run:
+
+```js
+createCluster(element, {
+  assets: "/tabernetes/",
+  registry: "https://registry-mirror.example.com",
+  gateway: { url: "wss://gateway.example.com", token: "..." },
+});
+```
+
+It is off by default, and there is no public server for it.
+[Internet for pods](Internet%20for%20Pods) shows how to run one, and who can
+reach what with it.
+
 ### The Kubernetes API
 
 `cluster.api` sends requests of the page to the kube-apiserver of the cluster.

@@ -37,6 +37,8 @@ export function peer(send) {
     // refuse resets it, as a host where nothing listens (an ICMP error for
     // UDP); noHost: as a router that finds no such host.
     refuse(id, noHost) { send({ type: "refuse", id, noHost: !!noHost }); },
+    // outside: it goes to the gateway of the page (gateway.js)
+    outside(id) { send({ type: "outside", id }); },
     // drop forgets it without an answer, as a NetworkPolicy drops the
     // packet; the pod may send the SYN again.
     drop(id) { send({ type: "drop", id }); },
