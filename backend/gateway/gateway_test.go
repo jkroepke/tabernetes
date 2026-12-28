@@ -154,7 +154,7 @@ func TestRules(t *testing.T) {
 		"9.9.9.9:53":         false,
 		"9.9.9.9:443":        true,
 	} {
-		if got := r.allows(netip.MustParseAddrPort(to)); got != want {
+		if got := r.Allows(netip.MustParseAddrPort(to)); got != want {
 			t.Errorf("%s: %v, want %v", to, got, want)
 		}
 	}

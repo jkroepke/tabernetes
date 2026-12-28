@@ -10,11 +10,21 @@ test("without a backend, the options stay", () => {
 });
 
 test("a URL has the mirror, the index and the relay", () => {
-  const { registry, gateway, relay } = withBackend({ backend: "https://backend.example.com/k8s/" });
+  const { registry, gateway, relay, turn } = withBackend({ backend: "https://backend.example.com/k8s/" });
   assert.deepEqual(Object.keys(registry), REGISTRIES);
   assert.deepEqual(registry["ghcr.io"], { url: "https://backend.example.com/k8s/mirror/ghcr.io", parts: "https://backend.example.com/k8s/index/ghcr.io" });
   assert.equal(gateway, undefined);
   assert.equal(relay, "https://backend.example.com/k8s/relay");
+  assert.equal(turn, "https://backend.example.com/k8s/turn");
+});
+
+test("only some features", () => {
+  const of = (...features) => withBackend({ backend: { url: "https://backend.example.com", token: "secret", features } });
+  assert.deepEqual(of("relay"), { ...of("relay"), registry: {}, gateway: undefined, relay: "https://backend.example.com/relay", turn: undefined });
+  assert.deepEqual(of("mirror").registry["docker.io"], { url: "https://backend.example.com/mirror/docker.io" });
+  assert.equal(of("mirror").relay, undefined);
+  assert.throws(() => of("cache"), /no feature cache/);
+  assert.equal(withBackend({ backend: "https://backend.example.com", turn: false }).turn, false);
 });
 
 test("a token brings the gateway", () => {

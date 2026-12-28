@@ -100,12 +100,16 @@ export function createNode(element, options = {}) {
   created = true;
 }
 
+const turnOf = ({ turn }) => (turn ? new URL(turn, location.href).href : undefined);
+
 // startNode is createNode after the checks, for index.js.
 export function startNode(element, options, url) {
+  options = withBackend(options);
   const vm = vmFiles(url);
   let isolated; // made for a real node only: it needs the service worker of proxy
   guestPage(element, invitation(location.hash), {
     stun: options.stun ?? DEFAULT_STUN,
+    turn: turnOf(options),
     vm,
     realNode: (m, o) => realNode(m, { ...o, vm: { ...vm, isolated: (isolated ??= isolatedOf(proxyOf(options, url))) } }),
   });
@@ -211,6 +215,7 @@ export function start(element, options, url, size = 0) {
     const nodesOf = joinNodes({
       image: options.nodeImage || TABERNETES_IMAGE,
       stun: options.stun ?? undefined,
+      turn: turnOf(options),
       relay: options.relay || undefined,
       status: status && nodes,
       onNodes(list) { nodeList = list; options.onNodes?.(list); },

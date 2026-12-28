@@ -4,6 +4,8 @@ services:
     build: https://github.com/jkroepke/tabernetes.git#main:backend
     env_file: .env
     volumes: ["index:/index"]
+    # for FEATURES with turn: 3478 for the pages, and a port for each connection
+    # ports: ["3478:3478/udp", "3478:3478/tcp", "49160-49259:49160-49259/udp"]
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]

@@ -114,8 +114,8 @@ func NewRules(allow, deny []string) (*Rules, error) {
 	return &Rules{allow: a, deny: d}, nil
 }
 
-// allows decides about to; its port is 0 for a ping.
-func (r *Rules) allows(to netip.AddrPort) bool {
+// Allows decides about to; its port is 0 for a ping.
+func (r *Rules) Allows(to netip.AddrPort) bool {
 	switch {
 	case matches(r.deny, to):
 		return false

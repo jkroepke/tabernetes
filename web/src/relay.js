@@ -21,6 +21,34 @@ export function gatheringComplete(pc, timeout) {
   });
 }
 
+// connection makes an RTCPeerConnection, and described gives it its offer or answer with all addresses. stun is the URL
+// of a STUN server. turn is a URL that answers with more servers and a login for them (backend/turn):
+// {iceServers}. A login is short, so each connection asks for one. Without an answer it goes on without them.
+export function connection({ stun, turn } = {}) {
+  const pc = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] });
+  if (turn) asked.set(pc, addServers(pc, turn));
+  return pc;
+}
+
+const asked = new WeakMap();
+async function addServers(pc, turn) {
+  try {
+    const res = await fetch(turn, { cache: "no-store", signal: AbortSignal.timeout(3000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { iceServers } = await res.json();
+    const config = pc.getConfiguration();
+    if (iceServers.length) pc.setConfiguration({ ...config, iceServers: [...config.iceServers, ...iceServers] });
+  } catch (e) { console.warn(`tabernetes: no TURN server from ${turn}:`, e); }
+}
+
+export async function described(pc) {
+  await asked.get(pc);
+  // the browser asks the servers from here on
+  await pc.setLocalDescription(pc.signalingState === "have-remote-offer" ? await pc.createAnswer() : await pc.createOffer());
+  await gatheringComplete(pc, 3000);
+  return pc.localDescription.sdp;
+}
+
 const keys = new Map();
 function importKey(key) {
   if (!keys.has(key)) keys.set(key, crypto.subtle.importKey("raw", unb64url(key), "AES-GCM", false, ["encrypt", "decrypt"]));

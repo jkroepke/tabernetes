@@ -45,4 +45,4 @@
   Docker network. flannel sends their packets from container to container,
   not through the browser.
 - WebRTC needs a port forward or TURN when both sides sit behind NAT, and
-  there is no TURN server. See [Joining nodes](Joining%20Nodes#where-the-node-runs).
+  there is no public TURN server. The [backend](Backend#turn-server) can be one. See [Joining nodes](Joining%20Nodes#where-the-node-runs).

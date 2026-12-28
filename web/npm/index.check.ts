@@ -5,7 +5,7 @@ const options: ClusterOptions = {
   assets: new URL("/tabernetes/", location.href),
   registry: "https://registry.example.com",
   files: { css: false },
-  backend: { url: "https://backend.example.com", token: "a token of the page", registries: ["docker.io"] },
+  backend: { url: "https://backend.example.com", token: "a token of the page", registries: ["docker.io"], features: ["mirror", "turn"] },
   gateway: { url: "wss://gateway.example.com", token: "a token of the page" },
   builtins: { hi: (args, { write }) => { write(args.join(" ")); return 0; } },
 };

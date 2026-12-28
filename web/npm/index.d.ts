@@ -72,6 +72,11 @@ export interface BackendOptions {
    * quay.io and registry.k8s.io, as in the backend.
    */
   registries?: string[];
+  /**
+   * The parts of the backend that the page uses, for one that runs without some of them (its
+   * `FEATURES`). Default: all. A backend without a TURN server or a gateway needs no change here.
+   */
+  features?: ("mirror" | "index" | "relay" | "gateway" | "turn")[];
 }
 
 export interface ClusterOptions {
@@ -86,8 +91,9 @@ export interface ClusterOptions {
   /**
    * One server that you run for what a browser cannot do itself ("Backend" in the wiki): it passes on
    * the images of registries, lets pods start before their whole image is there (in Chromium), is the
-   * relay of `join`, and with a `token` gives the pods the internet. It stands for the options
-   * `registry`, `relay` and `gateway`, and what they say wins. A backend on `localhost` is no relay,
+   * relay of `join`, and with a `token` gives the pods the internet. With a TURN server, `join` also connects
+   * computers that have no direct way. It stands for the options
+   * `registry`, `relay`, `gateway` and `turn`, and what they say wins. A backend on `localhost` is no relay,
    * because other computers do not reach it. Default: none, and there is no public one.
    */
   backend?: string | URL | BackendOptions;
@@ -168,6 +174,12 @@ export interface ClusterOptions {
   node?: boolean | Omit<LocalJoinOptions, "here">;
   /** The STUN server of `join`; an empty string for none. */
   stun?: string;
+  /**
+   * A URL that answers with TURN servers and a login for them, `{ iceServers: RTCIceServer[] }`. `join` asks it
+   * before each connection. Through a TURN server, two computers without a direct way find each
+   * other. `false` for none. Default: the one of `backend`.
+   */
+  turn?: string | URL | false;
   /** The ntfy server that `join --keep` and `join --remote` signal through. Default: the one of `backend`, else https://ntfy.sh */
   relay?: string;
   /** The page that another browser opens (`join --remote`). Default: this one, without its query. */
@@ -582,7 +594,7 @@ export declare function invited(): boolean;
 /**
  * Shows in `element` that this browser can be a node of a cluster in another
  * browser, asks, and runs the pods. It takes the options of `createCluster` and uses
- * `assets`, `files` and `stun`. Throws when the page is not `invited()`.
+ * `assets`, `files`, `stun` and `turn` (or the one of `backend`). Throws when the page is not `invited()`.
  */
 export declare function createNode(element: HTMLElement, options?: ClusterOptions): void;
 
