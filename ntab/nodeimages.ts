@@ -1,4 +1,4 @@
-// The images of a node in the tab (vmnode.js). The memory of its VM is too small for the images that containerd
+// The images of a node in the tab (vmnode.ts). The memory of its VM is too small for the images that containerd
 // pulls, and the image store of the browser has room for them: the layers are there once, for the pods of the tabs
 // and for the nodes. The agent of the node asks for them over HTTP (node/agent/snapshots.go), which ends here:
 //
@@ -11,29 +11,39 @@
 //   GET  /mounts/late                            the same for the late layers of the node image, once they are there
 //   GET  /<path>                                 a file of the late layers of the node image
 
-/**
- * @param {object} o
- * @param {import("../vm/api/images.mjs").Images} o.images
- * @param {import("../vm/api/machine.mjs").Machine} o.machine
- * @param {(image: object) => Promise<{layers: object[]}>} o.open opens the layers of an image for the machine
- * @param {(path: string) => Promise<Blob | null>} o.file a file of the late layers of the node image
- * @param {() => Promise<{layers: object[]}>} o.late these layers, once all of them are there
- * @returns {(url: URL, options: {body?: Uint8Array}) => Promise<Response>}
- */
-export function nodeImages({ images, machine, open, file, late }) {
-  const layers = new Map(); // digest -> what the machine reads
-  const pulls = new Map(); // image or digest -> promise
+import type { Machine } from "../vm/api/machine.mjs";
+import type { NodeHost } from "../ctab/podworker.ts";
+import type { MachineImage, PulledImage } from "../ctab/types.ts";
+
+type Layer = MachineImage["layers"][number];
+/** The layers of an image, without its config. */
+export type Layers = Pick<PulledImage, "layers">;
+
+interface NodeImagesOptions {
+  images: NodeHost["images"];
+  machine: Pick<Machine, "share">;
+  /** opens the layers of an image for the machine */
+  open(image: Layers): Promise<{ layers: Layer[] }>;
+  /** a file of the late layers of the node image */
+  file(path: string): Promise<Blob | null>;
+  /** these layers, once all of them are there */
+  late(): Promise<Layers>;
+}
+
+export function nodeImages({ images, machine, open, file, late }: NodeImagesOptions) {
+  const layers = new Map<string, Layer>(); // digest -> what the machine reads
+  const pulls = new Map<string, Promise<void>>(); // image or digest -> promise
   // A pull that failed is tried again at the next request.
-  const once = (key, pull) => {
+  const once = (key: string, pull: () => Promise<void>) => {
     if (!pulls.has(key)) pulls.set(key, pull().finally(() => pulls.delete(key)));
     return pulls.get(key);
   };
-  const keep = async (image) => {
+  const keep = async (image: Layers) => {
     const opened = await open(image);
     image.layers.forEach(({ id }, i) => layers.set(id, opened.layers[i]));
   };
 
-  async function layer(digest, { searchParams }, body) {
+  async function layer(digest: string, { searchParams }: URL, body?: BlobPart) {
     const image = searchParams.get("image"), path = searchParams.get("file");
     if (layers.has(digest)) return;
     if (image) {
@@ -42,14 +52,14 @@ export function nodeImages({ images, machine, open, file, late }) {
       return;
     }
     const own = async () => {
-      const f = path ? await file(path) : new Blob([body]);
+      const f = path ? await file(path) : new Blob([body!]);
       if (!f) throw new Error(`the node image has no ${path}`);
       return f;
     };
     await once(digest, async () => keep({ layers: [await images.layer(digest, own)] }));
   }
 
-  return async (url, { body } = {}) => {
+  return async (url: URL, { body }: { body?: any } = {}) => {
     const [, what, rest] = url.pathname.match(/^\/(layers|mounts)\/(.+)/) ?? [];
     try {
       if (what === "layers") {
@@ -59,12 +69,12 @@ export function nodeImages({ images, machine, open, file, late }) {
       if (what === "mounts") {
         const wanted = rest === "late" ? (await open(await late())).layers : rest.split(",").map((digest) => layers.get(digest));
         if (!wanted.every(Boolean)) throw new Error("a layer is not there");
-        return new Response(String(machine.share({ layers: wanted })));
+        return new Response(String(machine.share({ layers: wanted as Layer[] })));
       }
       const f = await file(url.pathname.slice(1));
       return f ? new Response(f) : new Response(null, { status: 404 });
     } catch (e) {
-      return new Response(`${e?.message || e}\n`, { status: 502 });
+      return new Response(`${(e as Error | null)?.message || e}\n`, { status: 502 });
     }
   };
 }

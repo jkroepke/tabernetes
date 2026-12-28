@@ -1,7 +1,7 @@
 // node --test ntab/nodeimages.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { nodeImages } from "./nodeimages.js";
+import { nodeImages } from "./nodeimages.ts";
 
 function node() {
   const log = [], own = new Map([["blobs/a", new Blob(["late a"])]]), registry = { "a@sha256:1": ["l1", "l2"], "b@sha256:2": ["l2", "l3"] };

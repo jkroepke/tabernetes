@@ -47,7 +47,7 @@ decided something.
 
 ## A node in the tab
 
-- **A real node in the tab** (`join --here`, `vmnode.js`, `nodeNetwork` in
+- **A real node in the tab** (`join --here`, `vmnode.ts`, `nodeNetwork` in
   `podworker.ts`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
   a browser for educational purposes, slow is fine. The unmodified node image
   runs like a pod (same worker, init and host code) on a second, larger

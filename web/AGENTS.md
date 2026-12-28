@@ -10,7 +10,7 @@ the repository, or are names of files in `web/src` or [`ctab/`](../ctab).
 
 ## TypeScript
 
-`web/src/` and `ctab/` are TypeScript since 2026-12-28 (Joe), the code that runs in the browser and nothing else: tests,
+`web/src/`, `ctab/` and `ntab/` are TypeScript since 2026-12-28 (Joe), the code that runs in the browser and nothing else: tests,
 build scripts and `proxy-sw.js`, which is copied as it is, stay JavaScript.
 
 - Node.js runs the files without a build (tests, `k8s/snapshot.mjs`, `k8s/train.mjs`): it only removes the
@@ -210,7 +210,7 @@ build scripts and `proxy-sw.js`, which is copied as it is, stay JavaScript.
   of Tabernetes. The relay counts messages (ntfy.sh: per address and day), so a guest
   whose cluster is gone stops after five tries. Test: `e2e/guest.cjs`.
 - **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.ts`, Joe,
-  2026-12-28: a choice between the virtual and the real kubelet): the guest runs `nodeVM` of `vmnode.js`,
+  2026-12-28: a choice between the virtual and the real kubelet): the guest runs `nodeVM` of `vmnode.ts`,
   with the image and registry of the cluster, the files of its own page. For the cluster it is a Docker
   node: a data channel `api` for each connection to the kube-apiserver, one that the tab opens for each
   to the kubelet. The uplink (`nodeNet`) and the packets between nodes (the BroadcastChannel of

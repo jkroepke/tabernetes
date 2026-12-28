@@ -26,13 +26,15 @@ import { compileFor } from "../vm/host/ahead.mjs";
 import { HOST, PORT, UDP } from "../vm/host/flows.mjs";
 import { run as runCPU } from "../vm/host/kernelworker.mjs";
 import type { Network, TCPConnection } from "../vm/host/tcpip.mjs";
-import type { BootMessage, Bytes, ContainerSpec, ImageConfig, MachineImage, PacketNetwork, PulledImage, Send, StartMessage, Volume } from "./types.ts";
+import type { BootMessage, Bytes, ContainerSpec, Flow, ImageConfig, MachineImage, PacketNetwork, PulledImage, Send, StartMessage, Volume } from "./types.ts";
 
 /** The images of the browser. The types of vm/api say only a part of it. */
 interface Images {
   open(): Promise<unknown>;
   get(image: string, o?: { anyPlatform?: boolean }): Promise<PulledImage | null>;
   pull(image: string, o?: PullOptions & { onDownload?: () => void; parts?: boolean }): Promise<PulledImage>;
+  /** a layer that is not of a registry: digest is its name in the store */
+  layer(digest: string, file: () => Promise<Blob>): Promise<PulledImage["layers"][number]>;
   store: { layer(id: string): Promise<any>; files(id: string): Promise<{ data: any; index: any }>; gc(): Promise<unknown> };
 }
 interface PullOptions {
@@ -45,8 +47,6 @@ interface PullOptions {
 /** What unpacks the layers that are zstd (openStore of vm/api/layers.mjs). */
 type Zstd = (chunks: AsyncIterable<Uint8Array>, write: (chunk: Uint8Array) => void) => Promise<void>;
 
-/** A UDP flow or a ping of the pod. */
-type Flow = ReturnType<Network["flows"]["open"]>;
 /** What the pod waits for, or a connection that is open. The types of a flow and a connection differ in what they take. */
 type PodConn = any;
 
@@ -65,7 +65,7 @@ interface EarlyPull { image: Promise<PulledImage>; downloads: boolean; onDownloa
 type PullError = Error & { container?: number; image?: string };
 type VolumeWithFiles = Volume & { files: NonNullable<Volume["files"]> };
 
-/** What podworker.ts gives to the network of a node (ntab/nodenet.js). */
+/** What podworker.ts gives to the network of a node (ntab/nodenet.ts). */
 export interface NodeHost {
   readonly images: Images;
   /** the way to the internet, while */
@@ -88,7 +88,7 @@ export interface NodeHost {
   /** the way to Go for the flows of the node, with nodePeer (links.ts) at its other end */
   uplink: Promise<MessagePort>;
 }
-/** What a node has beside a pod (ntab/nodenet.js). */
+/** What a node has beside a pod (ntab/nodenet.ts). */
 export interface NodeParts {
   lateLayers(config: ImageConfig): number;
   nodeNetwork(host: NodeHost, vm: Machine, m: StartMessage, image: PulledImage): PacketNetwork;
@@ -723,7 +723,7 @@ function outside(id: number) {
 }
 
 // The ways to the workers of other pods: vm.ts gives their other ends to those.
-let router: PacketNetwork | null = null; // of a node: its pods are behind it (nodenet.js)
+let router: PacketNetwork | null = null; // of a node: its pods are behind it (nodenet.ts)
 const links = podLinks(() => router ?? vm?.network);
 
 // answered takes what the pod waits for (clusterNetwork) out of conns.

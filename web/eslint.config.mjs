@@ -80,7 +80,7 @@ export default [
   },
   {
     // The page, its workers and what both share.
-    files: ["web/**/*.js", "web/**/*.ts", "ctab/*.ts", "ntab/*.js"],
+    files: ["web/**/*.js", "web/**/*.ts", "ctab/*.ts", "ntab/*.ts"],
     languageOptions: { globals: { ...globals.browser, ...globals.worker, ...globals.serviceworker, ...defines } },
   },
   // The layers: web/ uses all of them, ntab/ uses ctab/ and vm/, ctab/ only vm/, and vm/ none.

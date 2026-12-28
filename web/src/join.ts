@@ -3,7 +3,7 @@
 // "join --keep" pairs the node instead: it stays in the cluster, and the tabs
 // reach it again after a reload through a relay (relay.ts). "unjoin" ends
 // the pairing. "join --here" starts the node in this tab, in a VM
-// (vmnode.js). "join --remote" shows a link and its QR code, which make another browser a node (guest.ts). The npm package has the same as calls (api, lib.ts).
+// (vmnode.ts). "join --remote" shows a link and its QR code, which make another browser a node (guest.ts). The npm package has the same as calls (api, lib.ts).
 import { mirrorsOf } from "../../vm/api/images.mjs";
 import { DEFAULT_RELAY, DEFAULT_STUN, connection, described, exchange, sayGone, stunFlag } from "./relay.ts";
 import { serveTab } from "./bridge.ts";
@@ -14,9 +14,9 @@ import { pipe } from "./tabs.ts";
 import { qrLines, qrSVG } from "./qr.ts";
 import { progressLine } from "./progress.ts";
 import { openTerm } from "./screen.ts";
-import { MAX_CPUS, nodeVM } from "../../ntab/vmnode.js";
+import { MAX_CPUS, nodeVM } from "../../ntab/vmnode.ts";
 import { unsupported } from "../../ctab/vm.ts";
-import type { NodeVM } from "../../ntab/vmnode.js";
+import type { NodeVM } from "../../ntab/vmnode.ts";
 import type { Terminal } from "@xterm/xterm";
 import type { JoinedNode, JoiningNode, JoinOptions, LocalJoinOptions, LocalNode, NodeShell, Progress, RemoteChange, RemoteInvitation, RemoteJoinOptions, ShellOptions } from "./public.ts";
 import type { Cluster, OpenNode } from "./tabs.ts";
@@ -722,7 +722,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
   // The calls of the page (lib.ts). nodeReady(name) tells whether the node
   // is Ready in the cluster.
   const api = {
-    // a shell on a node in this tab (nodeshell.js)
+    // a shell on a node in this tab (nodeshell.ts)
     async shell(name: string, element: HTMLElement, options?: ShellOptions): Promise<NodeShell> {
       const n = nodes.find((x) => x.info.name === name && x.here);
       if (!n) throw new Error(`shell: ${name} is not a node in this tab`);
