@@ -163,6 +163,12 @@ static void truncate_sparse(void) {
   CHECK(posix_fallocate(fd, 0, 1 << 20) == 0);
   CHECK(fstat(fd, &st) == 0 && st.st_size == 1 << 20);
   CHECK(truncate("sparse", 0) == 0 && stat("sparse", &st) == 0 && st.st_size == 0);
+  // the number of a page above 8 TiB is negative for the host
+  CHECK(pwrite(fd, "near", 4, 0) == 4 && pwrite(fd, "far away", 8, 9LL << 40) == 8);
+  drop_caches();
+  CHECK(ftruncate(fd, (9LL << 40) + 3) == 0);
+  drop_caches();
+  CHECK(pread(fd, b, 5, 0) == 5 && !memcmp(b, "near", 5) && pread(fd, b, 8, 9LL << 40) == 3 && !memcmp(b, "far", 3));
   close(fd);
   CHECK(unlink("sparse") == 0);
 }
@@ -412,7 +418,7 @@ static void xattrs(void) {
   int fd = open("x", O_WRONLY);
   for (int i = 0; i < 2; i++) {
     CHECK(setxattr("x", "security.capability", caps, 20, 0) == 0 && getxattr("x", "security.capability", b, sizeof(b)) == 20 && !memcmp(b, caps, 20));
-    CHECK(write(fd, "2", 1) == 1 && getxattr("x", "security.capability", b, sizeof(b)) < 0 && errno == ENODATA);
+    CHECK((i ? fallocate(fd, 0, 0, 100) == 0 : write(fd, "2", 1) == 1) && getxattr("x", "security.capability", b, sizeof(b)) < 0 && errno == ENODATA);
   }
   close(fd);
   CHECK(unlink("x") == 0 && unlink("xl") == 0);
@@ -454,6 +460,12 @@ static void df(void) {
   drop_caches();
   // du: a file has its blocks also when it is not in memory
   CHECK(stat(access("/usr/sbin/nginx", F_OK) == 0 ? "/usr/sbin/nginx" : "/bin/busybox", &st) == 0 && st.st_blocks * 512 >= st.st_size);
+  int fd = open("blocks", O_RDWR | O_CREAT | O_TRUNC, 0644);
+  for (int i = 0; i < 64; i++) CHECK(write(fd, "0123456789abcdef", 16) == 16 && lseek(fd, 4080, SEEK_CUR) >= 0);
+  drop_caches();
+  // tar -S takes a file without blocks for a hole
+  CHECK(fstat(fd, &st) == 0 && st.st_size > 63 * 4096 && st.st_blocks * 512 >= st.st_size);
+  close(fd); unlink("blocks");
   CHECK(statfs("/", &sf) == 0 && sf.f_blocks > 0 && sf.f_bfree <= sf.f_blocks && sf.f_bsize > 0);
   printf("statfs: %llu MiB, %llu MiB used\n", (unsigned long long)sf.f_blocks * sf.f_bsize >> 20, (unsigned long long)(sf.f_blocks - sf.f_bfree) * sf.f_bsize >> 20);
 }

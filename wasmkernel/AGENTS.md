@@ -800,13 +800,23 @@ pod of 192 MiB 152 -> 100 ms and 170 -> 118 ms, 111k -> 66k pages. The first pod
 change (`firstpod.cjs`, 6 alternating rounds: fresh visitor 985 -> 999 ms and 2510 ->
 2420 ms of CPU, return visit 539 -> 548 ms and 1240 -> 1240 ms).
 
+**The tree at a sync is the volume of one moment** (2026-12-28). The next pod finds it after a crash of the tab,
+and programs count on the order of what they did: write a file, then rename it over the old one. Before,
+`tabfs_export()` walked the tree while programs went on. With 4 CPUs, about half of the syncs beside a program that
+renames files had lost one of them or had it twice, and a log could end with 17 MB of zeroes, because the size was
+newer than the pages. Now the directories are locked from the top down, then writes and truncates wait, then the tree
+goes to the host. That is the order of everybody else (directory, file, data): the other way round, a write, an
+`unlink` of the same file and a sync wait for each other. A sync of a volume with 10000 files takes 16 ms as before.
+
 The last sync of a pod takes as long as its storage needs: `sync()` of the machine waits while pages are still being
 written, and the worker tells the page once per second that it goes on, also from inside a write (the kernel does
 not give the thread away before it is done). Before, the page ended the worker after a fixed time.
 
 `test/volume.test.mjs`: the format against a model of the kernel (also random, with full storage and a
-"crash" after every sync), and three pods on the real kernel. `test/machine.test.mjs` has storage that is slow, full
-or broken.
+"crash" after every sync), and pods on the real kernel: `test/user/fsx.c` does random operations and checks each
+against a copy in memory, and with `busy` five programs write, rename and delete beside the syncs.
+`test/machine.test.mjs` has storage that is slow, full or broken. `test/merge.test.mjs` makes random layers and
+compares what the kernel shows with a model of containerd (`MERGE_CASES=400 MERGE_SEED=<n>` for more of them).
 
 Not done: a store in OPFS for the written pages of other mounts (the root of a pod, an
 emptyDir), which would take a write-heavy pod out of the memory of the tab;
