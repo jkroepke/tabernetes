@@ -10,8 +10,8 @@ the programs go on meanwhile. It keeps the compiled code, so a later pod that
 runs the same program starts sooner. Images run unmodified, in their
 `linux/arm64` variant.
 
-Each pod gets a worker (`ctab/vm.js`, `ctab/podworker.js`) and a VM
-(`vm/api/machine.mjs`). The kernel, the CPU, the devices and the
+Each pod gets a worker (`ctab/vm.ts`, `ctab/podworker.ts`) and a VM
+(`vm/api/machine.ts`). The kernel, the CPU, the devices and the
 runtime API are in
 [`vm/`](https://github.com/jkroepke/tabernetes/tree/main/vm);
 its readme has the design and the measurements.
@@ -75,7 +75,7 @@ with the new image starts again.
 ## The image store
 
 The image store is the origin private file system (OPFS) of the browser
-(`vm/api/layers.mjs`): each layer is unpacked once, as the uncompressed tar
+(`vm/api/layers.ts`): each layer is unpacked once, as the uncompressed tar
 plus an index with the path, metadata and offset of every entry. All pods and
 tabs share it, and it survives a reload. Without OPFS the layers stay in the
 memory of the worker.
@@ -395,7 +395,7 @@ No program of it runs, so an image for one platform may be of any platform.
 
 A PersistentVolumeClaim of the default StorageClass `standard` gets a volume
 in the storage of the browser (OPFS, `k8s/tabernetes/provision.go`,
-`ctab/volumes.js`).
+`ctab/volumes.ts`).
 
 ```mermaid
 flowchart LR

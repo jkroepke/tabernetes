@@ -34,7 +34,7 @@ that name. `vm/` was called `wasmkernel/` until 2026-12-28.
   The shortcode `layouts/_shortcodes/tabernetes.html` and the page
   `content/tabernetes/index.md` stay in the blog. The
   blog moves from the `data-*` attributes to `createCluster` of `tabernetes.js`
-  (Joe, 2026-12-27). Until that is live, `web/src/index.js` has to know both.
+  (Joe, 2026-12-27). Until that is live, `web/src/index.ts` has to know both.
 - Releases: semantic-release (`.releaserc.json`, commit analyzer only) runs on
   every push to `main` and creates the tag with `GITHUB_TOKEN`, then dispatches
   CI on the tag (a tag pushed with `GITHUB_TOKEN` triggers no workflow, a
@@ -107,7 +107,7 @@ lines and links to `docs/`.
   Go `js/wasm` has an in-process fake network (`net.Listen`/`net.Dial` match
   the exact address), so the components talk to each other unchanged. Bind to
   `127.0.0.1`, never `0.0.0.0`.
-- **Control plane in a SharedWorker** (`web/src/cluster.js`,
+- **Control plane in a SharedWorker** (`web/src/cluster.ts`,
   `k8s/tabernetes/tabs.go`). Every tab joins as node `tab-N` over
   MessagePorts; a Web Lock per tab is its liveness. A closed tab is taken over
   by the others (the `llm` Deployment prefers its tab but is not pinned).
@@ -116,7 +116,7 @@ lines and links to `docs/`.
   created with `extendedLifetime` (Chrome 148+), so it outlives the last tab
   by about 30 s and a reload joins the running cluster. `forget` closes it
   with the last tab.
-- **Thin tabs** (`k8s/tabernetes/session.go`, `web/src/bridge.js`): with the
+- **Thin tabs** (`k8s/tabernetes/session.go`, `web/src/bridge.ts`): with the
   SharedWorker, a tab runs no Go. The shell, kubectl and the kubelet of
   every tab are a session in the worker; the tab keeps xterm, the line
   editing, the built-ins in JS, WebRTC and the workers of its pods (a shared
@@ -141,13 +141,15 @@ lines and links to `docs/`.
   `currentAffinity` rewrites it in the etcd snapshot of a saved cluster.
 - **The runtime API** (`vm/api`, 2026-12-25): machines, containers, processes, volumes, TCP and
   the image store, without Kubernetes; it is meant to become the library webtux, whose repository is on
-  hold (Joe). The worker of a pod uses it by function calls (`machine.mjs`); a page has the same over
-  messages (`index.mjs`). What is Kubernetes (pull policies, the AtomicWriter layout, probes, Services)
+  hold (Joe). The worker of a pod uses it by function calls (`machine.ts`); a page has the same over
+  messages (`index.ts`). What is Kubernetes (pull policies, the AtomicWriter layout, probes, Services)
   stays in `ctab/` and `k8s/`. Rules: "The runtime API" in `vm/AGENTS.md`.
 - **The JavaScript has layers** (Joe, 2026-12-28): `vm/` is the VM, `ctab/` runs the pods of a tab with it, `ntab/`
   the node of `join --here`, and `web/` is the API and the page above them. ESLint refuses an import from a layer
-  above (`web/eslint.config.mjs`). `web/src/vmworker.js` is the entry of the worker of a VM: it puts `ctab/`, `ntab/`
+  above (`web/eslint.config.mjs`). `web/src/vmworker.ts` is the entry of the worker of a VM: it puts `ctab/`, `ntab/`
   and zstd, an npm package, together. All of it is one npm package.
+- **The code of the page is TypeScript** (Joe, 2026-12-28): `web/src/`, `ctab/`, `ntab/`, `vm/api/` and
+  `vm/host/`. Tests and build scripts stay JavaScript. Rules and traps: "TypeScript" in `web/AGENTS.md`.
 - **Pods run on our own Linux, compiled to WebAssembly** (`vm/`,
   since 2026-12-24, the only runtime since 2026-12-25). `arch/wasm` of
   `jkroepke/linux` runs as Wasm; only the programs of `linux/arm64` images
@@ -164,7 +166,7 @@ lines and links to `docs/`.
   not supported for pods (Joe, 2026-12-25: "Browsers too old we dont
   support"), there is no fallback. The cluster and kubectl run, and a pod
   gets a `FailedCreatePodSandBox` event with the versions (`unsupported` in
-  `vm.js`).
+  `vm.ts`).
 - **Before, pods ran in v86**, an x86 emulator (Joe's fork
   [jkroepke/v86](https://github.com/jkroepke/v86)), with an emulated i386
   kernel and `linux/386` images, until tabernetes v1.29. Why it went: half of
@@ -201,20 +203,20 @@ lines and links to `docs/`.
   of `k8s/tabernetes/vmexec.go`. `vm/test/init.test.mjs` runs init on
   the host (`TABERNETES_INIT_TEST`, no mounts, Linux only) and checks exec,
   attach, stdin acks, ttys and exit codes.
-- **Persistence**: image layers in OPFS (`vm/api/layers.mjs`: tar, index and
+- **Persistence**: image layers in OPFS (`vm/api/layers.ts`: tar, index and
   the index for tabfs), cluster as an etcd snapshot in IndexedDB (`state.go`,
   `etcdshim/snapshot.go`), files of `/root` in IndexedDB. `forget` deletes all
   of it.
-- **npm package** `@jkroepke/tabernetes` (`web/src/lib.js`, `web/npm`, 2026-12-24): `createCluster`
-  with `exec`, `kubectl`, `get`, `apply`, `join`, `unjoin`, `reset` and `type`, hand-written types, the assets
+- **npm package** `@jkroepke/tabernetes` (`web/src/lib.ts`, `web/npm`, 2026-12-24): `createCluster`
+  with `exec`, `kubectl`, `get`, `apply`, `join`, `unjoin`, `reset` and `type`, types made from the code (`web/src/public.ts`), the assets
   copied by the page (`tabernetes-assets`). It has the version of the
   release, and its API is marked experimental (Joe). No default
   registry mirror: library users bring their own (Joe). `tabernetes.js` of
-  a release (`index.js`) exports the same API. The globals
+  a release (`index.ts`) exports the same API. The globals
   (`globalThis.tabernetes*`) allow one cluster per page. `exec` runs
-  through `capture` of `terminal.js`: the session has one shell at a time,
+  through `capture` of `terminal.ts`: the session has one shell at a time,
   so it waits for the command line of the terminal and the other way round.
-  The element is the option `terminal`, and without it the page has only the API (Joe, 2026-12-28): `terminal.js`
+  The element is the option `terminal`, and without it the page has only the API (Joe, 2026-12-28): `terminal.ts`
   then runs the same boot and session with a terminal of xterm.js that is not on the page.
 - **Build tooling is mise** (`mise.toml` tasks), not a Makefile.
 - **Persistence rules**: the etcd snapshot is saved only after boot, and a

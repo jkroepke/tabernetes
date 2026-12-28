@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { wrap } from "./wrap.js";
+import { wrap } from "./wrap.ts";
 
 test("wrap breaks between words", () => {
   assert.deepEqual(wrap("one two three", 20), ["one two three"]);

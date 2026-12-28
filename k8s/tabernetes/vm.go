@@ -23,7 +23,7 @@ import (
 // linux/arm64, run on an emulated CPU; the kernel does not. The page pulls
 // the image from a pull-through mirror of Docker Hub (Docker Hub sends no CORS
 // headers), unpacks the layers into the image store of the browser and boots
-// the kernel with them as its root file system (ctab/vm.js, podworker.js,
+// the kernel with them as its root file system (ctab/vm.ts, podworker.ts,
 // vm/api). This VM is the sandbox of the pod: its PID 1
 // (vm/init) starts and stops its containers as runc would, on the
 // command of the kubelet here. The console of the VM is the log of the first
@@ -39,7 +39,7 @@ const vmName = "ctab"
 type vmPod struct {
 	tp    *tabPod
 	gen   int      // the run of the sandbox; events of an old one are dropped
-	h     js.Value // the handle of vm.js start()
+	h     js.Value // the handle of vm.ts start()
 	funcs []js.Func
 	ids   map[int]string // image IDs by container index
 	next  int            // the index of the next container (kubectl debug)
@@ -50,13 +50,13 @@ type vmPod struct {
 	udp     atomic.Bool   // it has sent UDP to a Service (recheckUDP)
 }
 
-// hasVM tells whether the tab can run container images (ctab/vm.js).
+// hasVM tells whether the tab can run container images (ctab/vm.ts).
 func (n *tabNode) hasVM() bool {
 	return n.host.Get("vm").Type() == js.TypeObject
 }
 
 // vmUnsupported is why the browser runs no container images although the page
-// has the files: it lacks a feature that the kernel needs (ctab/vm.js).
+// has the files: it lacks a feature that the kernel needs (ctab/vm.ts).
 func (n *tabNode) vmUnsupported() string {
 	return n.host.Get("vm").Get("unsupported").String()
 }
@@ -151,7 +151,7 @@ func (tp *tabPod) drain() []podEvent {
 	return evs
 }
 
-// vmContainer is a container for the page (podworker.js): what the image
+// vmContainer is a container for the page (podworker.ts): what the image
 // config of the image does not say.
 func (tp *tabPod) vmContainer(c *tabCtr, env []string) map[string]any {
 	strs := toAny[string]
@@ -445,7 +445,7 @@ func (v *vmPod) callbacks() map[string]any {
 			reply := a[1]
 			go v.resolve(q, reply)
 		}),
-		// a persistent volume could not be saved (volume.mjs): again after a minute, as long as it lasts
+		// a persistent volume could not be saved (volume.ts): again after a minute, as long as it lasts
 		"unsaved": fn(func(a []js.Value) {
 			tp.event(corev1.EventTypeWarning, "VolumeSaveFailed", fmt.Sprintf("Unable to save volume %q in the storage of the browser: %s. Changes since the last save are lost if the pod ends", a[0].String(), a[1].String()))
 		}),
@@ -493,7 +493,7 @@ func (v *vmPod) stop() {
 	v.stopped = true
 	close(v.gone)
 	removeVM(v)
-	// the worker writes the persistent volumes back first (vm.js), then the
+	// the worker writes the persistent volumes back first (vm.ts), then the
 	// volumes are free for the next sandbox or pod
 	release := sync.OnceFunc(func() { v.tp.releaseVolumes(v.gen) })
 	time.AfterFunc(10*time.Second, release) // a worker that is gone with its tab
@@ -1048,7 +1048,7 @@ func (v *vmPod) dialAddr(ip string, port int32) (net.Conn, error) {
 }
 
 // outbound answers the first packet of a TCP connection, a UDP flow or a
-// ping that the pod sent to ip:port in the cluster network (podworker.js holds
+// ping that the pod sent to ip:port in the cluster network (podworker.ts holds
 // it). Another VM gets it and what follows straight from this one. A TCP
 // connection to anything else ends here: it reaches the destination first and
 // then accepts the SYN. Without a destination the pod gets a reset or an ICMP
@@ -1089,7 +1089,7 @@ func (v *vmPod) outbound(id int, proto corev1.Protocol, ip string, port int, via
 	}
 }
 
-// answerFlow tells the peer h (ctab/links.js) what route has decided about its
+// answerFlow tells the peer h (ctab/links.ts) what route has decided about its
 // flow id. It returns false for a connection that ends in Go (to.conn).
 func answerFlow(h js.Value, id int, to hop, err error) bool {
 	switch {

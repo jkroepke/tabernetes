@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { Gateway, gatewayOption } from "./gateway.js";
-import { HELLO, PortSocket, nodeDown, nodeGateway, nodeUp } from "./nodegateway.js";
+import { Gateway, gatewayOption } from "./gateway.ts";
+import { HELLO, PortSocket, nodeDown, nodeGateway, nodeUp } from "./nodegateway.ts";
 
 const DNS = 7;
 
@@ -46,7 +46,7 @@ test("a node is a gateway while it is connected, and the next one takes over", a
   const a = agent("a"), b = agent("b");
   await nodeUp("a", a.open);
   await nodeUp("b", b.open);
-  await sleep(1001); // PAUSE of gateway.js
+  await sleep(1001); // PAUSE of gateway.ts
   assert.equal(await ask(gateway), "a");
   assert.equal(a.ports.at(-1).tab, "tab");
   nodeDown("a");

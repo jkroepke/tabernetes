@@ -129,7 +129,7 @@ have to be recorded again for every kernel.
 The MTU stays 1500, as `ip addr` shows it with a real network plugin, although both
 directions carry up to 64 KiB per packet. Host to pod in headless Chromium (256 MiB, a program
 that reads 64 KiB at a time, 5 alternating rounds): 328 MB/s with packets of the MTU, 619 MB/s
-with 44 segments in one (`segment` in `tcpip.mjs`), 650 MB/s with an MTU of 65000. Pod to host:
+with 44 segments in one (`segment` in `tcpip.ts`), 650 MB/s with an MTU of 65000. Pod to host:
 831, 765 and 767 MB/s, one packet of 64 KiB in all three.
 
 ### Large transfers between pods (2026-12-25)
@@ -233,7 +233,7 @@ OPFS reads cost what memory costs. Without `readInto` (Blobs) every read complet
 through the interrupt: nginx 374 -> 643 ms, the pod is idle ~320 times for a turn of the
 event loop. Firefox (162) has no shared sync access handles, so the first pod with a layer
 takes the one handle of its file and later pods read Blobs (`openData` in
-`api/layers.mjs`). The real page in Firefox, nginx, 5 alternating rounds: first pod of a
+`api/layers.ts`). The real page in Firefox, nginx, 5 alternating rounds: first pod of a
 fresh visitor 1215 -> 1113 ms (CPU 2730 -> 2510 ms), of a return visit 518 -> 499 ms (910
 -> 850 ms). `FileReaderSync` is no way out: 1.7 ms per read there.
 

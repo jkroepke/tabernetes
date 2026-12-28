@@ -1,5 +1,5 @@
-// The network between two pods (host/flows.mjs) with real kernels: UDP, TCP and ping to the
-// other pod and through a Service, as the page connects them (ctab/podworker.js and
+// The network between two pods (host/flows.ts) with real kernels: UDP, TCP and ping to the
+// other pod and through a Service, as the page connects them (ctab/podworker.ts and
 // k8s/tabernetes/clusternet.go, which this file stands in for).
 // Needs IMAGES (alpine of test/pull.sh), INIT, UDPTEST and NETTEST (test/user/udptest.c and nettest.c,
 // static, arm64).
@@ -11,7 +11,7 @@ import test, { afterEach } from "node:test";
 import { loadImage, tabfsRoot } from "./image.mjs";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 import { cpus, dist, kernel as loadKernel } from "./smp.mjs";
-import { HOST, UDP, checksum } from "../host/flows.mjs";
+import { HOST, UDP, checksum } from "../host/flows.ts";
 
 const env = process.env;
 const skip = !env.IMAGES || !env.UDPTEST || !env.NETTEST ? "IMAGES, UDPTEST or NETTEST is not set" : false;
@@ -206,7 +206,7 @@ udptest serve & until grep -q :1B58 /proc/net/udp; do sleep 0.01; done; echo rea
   await new Promise((resolve) => {
     let start;
     const next = () => { start = performance.now(); a.network.inject(datagram(B, 7, A, 7000)); };
-    // as the link to another pod in a large transfer (ctab/links.js)
+    // as the link to another pod in a large transfer (ctab/links.ts)
     const link = () => a.network.defer(() => {
       took.push(Math.round(performance.now() - start));
       if (took.length < 100) next(); else resolve();
@@ -252,7 +252,7 @@ ip link set veth1 netns $P; ip link set veth0 mtu 1450 up; ip addr add 10.99.0.1
 nsenter -t $P -n sh -c 'ip link set veth1 mtu 1450 up; ip addr add ${POD}/24 dev veth1; ip route add default via 10.99.0.1
 ping -c 1 -W 2 -s 1450 ${GATEWAY}; echo pinged; nc -l -p 80 | wc -c'`),
   ]);
-  // the switch between the nodes (nodeNetwork in web/src/vmworker.js)
+  // the switch between the nodes (nodeNetwork in web/src/vmworker.ts)
   for (const [from, to] of [[a, b], [b, a]]) {
     from.network.claimIP = (packet, ip) => {
       if (ip.join(".") === GATEWAY) return false;

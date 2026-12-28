@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { controlPlane, measure } from "./usage.js";
+import { controlPlane, measure } from "./usage.ts";
 
 test("the time in Go, once for a call in a call", (t) => {
   let now = 0;

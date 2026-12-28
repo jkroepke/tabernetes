@@ -11,8 +11,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { boot } from "../host/kernel.mjs";
-import { cpio } from "../host/cpio.mjs";
+import { boot } from "../host/kernel.ts";
+import { cpio } from "../host/cpio.ts";
 import { tarRoot } from "./tarroot.mjs";
 import { kernel } from "./smp.mjs";
 

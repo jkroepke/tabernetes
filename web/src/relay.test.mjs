@@ -1,7 +1,7 @@
 // node --test web/src/relay.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { connection, DEFAULT_STUN, stunFlag, turnOption } from "./relay.js";
+import { connection, DEFAULT_STUN, stunFlag, turnOption } from "./relay.ts";
 
 const server = { urls: "turn:turn.example.com:3478", username: "user", credential: "password" };
 

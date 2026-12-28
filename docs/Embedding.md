@@ -70,7 +70,7 @@ To try a local build on the blog, unpack `.build/tabernetes.tar.gz` into
 The package
 [`@jkroepke/tabernetes`](https://www.npmjs.com/package/@jkroepke/tabernetes)
 puts the terminal with its cluster into any page, with an API and TypeScript
-types (`web/src/lib.js`, `web/npm/index.d.ts`; the readme of the package is
+types (`web/src/lib.ts`, `web/src/public.ts`; the readme of the package is
 `web/npm/README.md`). The API is experimental.
 
 ```js
@@ -269,7 +269,7 @@ iframe. Without `frames` the service worker therefore forbids scripts too, with 
 
 Before `tabernetes.js` had `createCluster`, a page passed the URLs as `data-*`
 attributes of `<div id="tabernetes">`, and the cluster started as soon as the script ran. This
-still works (`web/src/index.js`), but use `createCluster` in a new page: the
+still works (`web/src/index.ts`), but use `createCluster` in a new page: the
 attributes get no new options, and a later major version removes them.
 
 | Attribute | What |

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bootLog } from "./bootlog.js";
+import { bootLog } from "./bootlog.ts";
 
 // what the terminal shows: \r and the clear of the line start a line again
 const screen = (out) => out.replace(/[^\n]*\r\x1b\[K/g, "").replace(/\x1b\[\d*m/g, "").split("\r\n");

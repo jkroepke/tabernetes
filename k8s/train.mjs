@@ -3,7 +3,7 @@
 // Finds out which functions of the binary a visitor needs first, for
 // split.mjs. It runs the binary of snapshot.mjs in Node.js like the page does.
 // V8 compiles a function when it runs for the first time, so what it has
-// compiled is what ran. The pods run nowhere: a stand-in for ctab/vm.js
+// compiled is what ran. The pods run nowhere: a stand-in for ctab/vm.ts
 // answers as if they did.
 //
 // Without <out> it writes hot.txt: a first visit with the usual first commands
@@ -220,8 +220,8 @@ const nodeProcess = process; // a page has none, see snapshot.mjs
 Object.defineProperty(globalThis, "process", { value: undefined, configurable: true, writable: true });
 vm.runInThisContext(fs.readFileSync(wasmExecPath, "utf8"), { filename: wasmExecPath });
 const load = (f) => import(pathToFileURL(path.resolve(web, f)).href);
-const { installFS } = await load("fs.js");
-const { instantiate, runGo } = await load("wasm.js");
+const { installFS } = await load("fs.ts");
+const { instantiate, runGo } = await load("wasm.ts");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const logs = [];
 const fail = (why) => {

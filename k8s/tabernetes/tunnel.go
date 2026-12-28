@@ -19,7 +19,7 @@ import (
 
 // What went into and out of the Wasm, in bytes: the connections of the nodes and
 // the kubectl outside of it, and what browserFetch gets. The components talk to each
-// other without a network, that does not count. For the meter of a page (web/src/usage.js).
+// other without a network, that does not count. For the meter of a page (web/src/usage.ts).
 var bytesReceived, bytesSent atomic.Int64
 
 // browserFetch is fetch() of the browser, counted.

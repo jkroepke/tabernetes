@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { machine } from "./usage.js";
+import { machine } from "./usage.ts";
 
 const frame = (type, text) => {
   const b = new TextEncoder().encode(text), f = new Uint8Array(5 + b.length);

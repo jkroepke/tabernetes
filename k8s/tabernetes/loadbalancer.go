@@ -24,7 +24,7 @@ import (
 // lbCIDR. What reaches the address goes to a ready endpoint of the Service:
 //
 //   - from a pod and from the terminal through route (clusternet.go);
-//   - from the browser through proxy <ip> (web/src/proxy.js). The status line
+//   - from the browser through proxy <ip> (web/src/proxy.ts). The status line
 //     under the terminal links the ports (forwards.go);
 //   - from a pod on a joined node through its kube-proxy, which knows the
 //     address from the status of the Service.

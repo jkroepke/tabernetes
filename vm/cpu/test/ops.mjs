@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { createRequire } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import { measure } from "./ops-run.mjs";
 
 const here = import.meta.dirname;
@@ -46,7 +46,7 @@ if (o.browser) {
   const server = http.createServer((req, res) => {
     const b = /^\/build(\d+)$/.exec(req.url), file = b ? builds[b[1]] : path.join(root, path.normalize(req.url));
     if (req.url === "/") return void res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html>");
-    fs.readFile(file, (err, body) => (err ? res.writeHead(404).end() : res.writeHead(200, { "content-type": file.endsWith(".mjs") ? "text/javascript" : "application/octet-stream" }).end(body)));
+    fs.readFile(file, (err, body) => (err ? res.writeHead(404).end() : res.writeHead(200, { "content-type": /\.(mjs|ts)$/.test(file) ? "text/javascript" : "application/octet-stream" }).end(file.endsWith(".ts") ? stripTypeScriptTypes(String(body)) : body)));
   });
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
   close = () => server.close();

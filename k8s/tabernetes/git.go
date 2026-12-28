@@ -32,7 +32,7 @@ import (
 // the protocol of git, but it does allow its API, which lists the files of a
 // commit, and its raw files. So a clone is that list: the files are there with
 // their size, and their content comes when something opens them (placeRemote in
-// fs.js). There is no history, and nothing goes back to GitHub.
+// fs.ts). There is no history, and nothing goes back to GitHub.
 
 func init() {
 	filesys.CloneGit = func(repo, ref string) (string, error) {

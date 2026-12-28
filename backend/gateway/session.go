@@ -13,7 +13,7 @@ import (
 
 // The protocol: every message starts with its type (1 byte) and
 // the number of a stream (4 bytes, big endian), which the client picks and never uses again.
-// ctab/gateway.js is the other end. A stream is a TCP connection, a UDP flow (one local and one
+// ctab/gateway.ts is the other end. A stream is a TCP connection, a UDP flow (one local and one
 // remote port), or a ping (one ID and one address).
 const (
 	msgOpen   = 1 // client: protocol number of IP (1 byte), IPv4 address (4), port (2; 0 for a ping)
@@ -55,7 +55,7 @@ const (
 )
 
 // idleTimeout ends a UDP flow or a ping without packets, as the client does (UDP_STREAM_TIMEOUT in
-// vm/host/flows.mjs).
+// vm/host/flows.ts).
 var idleTimeout = 120 * time.Second
 
 // stream is one of the open ones. The session calls it from one goroutine, which must not wait.

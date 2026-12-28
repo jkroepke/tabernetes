@@ -1,8 +1,8 @@
 // node --test web/src/fetch.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clusterFetch } from "./fetch.js";
-import { addressOf, parse } from "./proxyhost.js";
+import { clusterFetch } from "./fetch.ts";
+import { addressOf, parse } from "./proxyhost.ts";
 
 // a cluster that answers from a table, and keeps what it was asked
 function cluster(answers) {

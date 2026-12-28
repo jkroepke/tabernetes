@@ -1369,7 +1369,7 @@ medians of 8 visits, 6 of Java and PostgreSQL). The cloud machine only counted.
   the rest is the optimizer of V8 on the same two cores: an x86 processor with more cores,
   which nobody has measured, may want a limit between the two.
 
-  The warm-up machine of `../api/machine.mjs` compiled after 300 jumps. 300, 1600, 10000 and
+  The warm-up machine of `../api/machine.ts` compiled after 300 jumps. 300, 1600, 10000 and
   600000 instructions give the same first pods (nginx 148 / 146 / 143 / 145 ms), and 300 costs
   0.2 s of CPU at the prompt.
 

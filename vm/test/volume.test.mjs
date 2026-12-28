@@ -1,10 +1,10 @@
-// A persistent volume (api/volume.mjs) without a kernel: the test plays the kernel (pages that
+// A persistent volume (api/volume.ts) without a kernel: the test plays the kernel (pages that
 // are written back, truncates, the tree at a sync) over files in memory, ends the "tab" at any
 // moment, and opens the volume again. What it then has must be the tree of the last commit.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openVolume } from "../api/volume.mjs";
-import { filesIndex, modes, nameOf } from "../host/tabfs.mjs";
+import { openVolume } from "../api/volume.ts";
+import { filesIndex, modes, nameOf } from "../host/tabfs.ts";
 import { copy, handles } from "./memfile.mjs";
 
 const PAGE = 4096;

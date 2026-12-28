@@ -9,10 +9,10 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { loadImage, tabfsRoot } from "./image.mjs";
-import { filesIndex, modes } from "../host/tabfs.mjs";
+import { filesIndex, modes } from "../host/tabfs.ts";
 import { startPod, podConfig, podFiles, PATH } from "./pod.mjs";
 import { cpus, kernel as loadKernel } from "./smp.mjs";
-import { warmRoot } from "../api/machine.mjs";
+import { warmRoot } from "../api/machine.ts";
 
 const env = process.env;
 const skip = ["INIT", "IMAGES"].filter((n) => !env[n]).map((n) => n + " is not set").join(", ") || false;
@@ -102,7 +102,7 @@ async function start(t, cs, conf = {}, { files = {}, before, memory = 128 << 20,
     for (const l of [`mount index=${at} ${dir(i)}`, `mount index=${at + 1} /.tabernetes/add/${i}`, `add ${i} /.tabernetes/add/${i}/ctr.json`, `start ${i}`]) pod.line.send(l);
     return pod.wait(`start of ${i}`, (l) => l === `started ${i}` || l.startsWith(`error ${i} `));
   };
-  // starts container i again with the files of its image, as renew of ../api/machine.mjs does it
+  // starts container i again with the files of its image, as renew of ../api/machine.ts does it
   const roots = cs.map((_, i) => cs.length === 1 ? 0 : i + 1);
   pod.renew = async (i) => {
     roots[i] ||= mounts.push(tabfsRoot(image).mounts[0]) - 1;
@@ -110,7 +110,7 @@ async function start(t, cs, conf = {}, { files = {}, before, memory = 128 << 20,
     for (const l of [`renew ${i} index=${roots[i]} ${dir(i)}`, `start ${i}`]) pod.line.send(l);
     return pod.wait(`new start of ${i}`, (l) => l === `started ${i}` || l.startsWith(`error ${i} `));
   };
-  // new files for a volume, as updateVolume of ../api/machine.mjs sends them: a string is a file, {to} a link
+  // new files for a volume, as updateVolume of ../api/machine.ts sends them: a string is a file, {to} a link
   pod.update = async (volume, files) => {
     const at = mounts.length, entry = (f) => f === null ? { mode: modes.S_IFDIR | 0o755 }
       : f.to ? { mode: modes.S_IFLNK | 0o777, target: f.to } : { mode: modes.S_IFREG | 0o440, uid: 5, gid: 6, data: f };
@@ -139,7 +139,7 @@ async function ps(pod, i, { shared = false } = {}) {
   }
 }
 
-// "warm" goes to a machine that the page throws away (exercise of ../api/machine.mjs): init starts a pod
+// "warm" goes to a machine that the page throws away (exercise of ../api/machine.ts): init starts a pod
 // of its own there, in a child, so that the kernel has run the code of a pod start before the first pod.
 test("warm starts a pod of its own and leaves the machine as it was", { skip, timeout: 60000 }, async (t) => {
   const warm = async (pod) => { pod.line.send("warm"); await pod.wait("warmed", (l) => l === "warmed"); };

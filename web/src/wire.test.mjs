@@ -1,7 +1,7 @@
 // node --test web/src/wire.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decode, encode, wire } from "./wire.js";
+import { decode, encode, wire } from "./wire.ts";
 
 // two ends of a data channel, which keeps the order and copies what it sends
 function channel() {

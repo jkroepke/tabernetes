@@ -3,7 +3,7 @@
 <title>The runtime API</title>
 <script type="module">
 // api.cjs calls this: the API as a page uses it, from the sources of the checkout
-import * as webtux from "/vm/api/index.mjs";
+import * as webtux from "/vm/api/index.ts";
 globalThis.webtux = webtux;
-globalThis.worker = () => new Worker("/vm/api/worker-main.mjs", { type: "module" });
+globalThis.worker = () => new Worker("/vm/api/worker-main.ts", { type: "module" });
 </script>

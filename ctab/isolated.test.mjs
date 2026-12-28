@@ -1,7 +1,7 @@
 // node --test ctab/isolated.test.mjs
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { isolatedWorkers } from "./isolated.js";
+import { isolatedWorkers } from "./isolated.ts";
 
 // a page, whose frames do what does() says: "isolated", "load" without a word (the policy of the page
 // forbids the frame), or nothing

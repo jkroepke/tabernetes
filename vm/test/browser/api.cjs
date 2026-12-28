@@ -11,13 +11,14 @@
 // FIREFOX=<path of firefox>  takes a stock Firefox (needs puppeteer-core)
 const http = require("node:http");
 const fs = require("node:fs");
+const { stripTypeScriptTypes } = require("node:module");
 const path = require("node:path");
 const { launch, cpu } = require("../../../e2e/tab.cjs");
 
 const root = path.resolve(__dirname, "../../..");
 const dist = path.resolve(process.env.VM_DIST ?? path.join(root, "vm/dist"));
 const registry = process.env.URL ?? "http://127.0.0.1:8079";
-const types = { ".mjs": "text/javascript", ".html": "text/html", ".wasm": "application/wasm" };
+const types = { ".mjs": "text/javascript", ".ts": "text/javascript", ".html": "text/html", ".wasm": "application/wasm" };
 
 const server = http.createServer((q, s) => {
   const p = decodeURIComponent(new URL(q.url, "http://x").pathname);
@@ -25,7 +26,7 @@ const server = http.createServer((q, s) => {
   if (!file.startsWith(dist) && !file.startsWith(path.join(root, "vm"))) { s.writeHead(403); return s.end(); }
   fs.readFile(file, (e, b) => {
     s.writeHead(e ? 404 : 200, { "content-type": types[path.extname(file)] ?? "application/octet-stream" });
-    s.end(b);
+    s.end(!e && file.endsWith(".ts") ? stripTypeScriptTypes(String(b)) : b);
   });
 });
 

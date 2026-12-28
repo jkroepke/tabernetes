@@ -76,8 +76,8 @@ func podLimit(spec *corev1.PodSpec, r corev1.ResourceName, value func(*resource.
 const (
 	mib = 1 << 20
 	// a pod without a limit has this memory, and every VM reserves as much
-	// (DEFAULT_MEMORY of podworker.js, for a VM ahead of its pod, and of
-	// vm/api/machine.mjs). The kernel takes it only when the pod needs it.
+	// (DEFAULT_MEMORY of podworker.ts, for a VM ahead of its pod, and of
+	// vm/api/machine.ts). The kernel takes it only when the pod needs it.
 	vmDefaultMemory = 1024 * mib
 	// the same on a phone or tablet: Safari on an iPhone 11 lets a page reserve
 	// 4 GiB in all, which would be gone with handheldPods pods

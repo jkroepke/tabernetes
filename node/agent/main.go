@@ -214,7 +214,7 @@ func main() {
 }
 
 // bye tells the tabs that the node stops: a data channel "bye" to each.
-// The tab removes the node and its pods (join.js).
+// The tab removes the node and its pods (join.ts).
 func (m *mesh) bye() {
 	var wg sync.WaitGroup
 	for _, pc := range m.connected() {

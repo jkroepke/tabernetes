@@ -324,7 +324,7 @@ func (p *proxyPort) closed(code int, reason, err string) {
 	p.send(map[string]any{"close": true, "code": code, "reason": reason, "error": err})
 }
 
-// proxyDo sends a request to a target of web/src/proxy.js. The body may take
+// proxyDo sends a request to a target of web/src/proxy.ts. The body may take
 // longer than the timeout.
 func proxyDo(ctx context.Context, method, target, path string, header http.Header, body []byte) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(ctx)

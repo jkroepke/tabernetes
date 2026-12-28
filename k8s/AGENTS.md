@@ -121,7 +121,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   ended with `\r\n`, and `kubectl logs ... | grep 'x$'` found nothing. ConfigMaps,
   Secrets and the token are read while the images pull (`resolveConfig`,
   the worker waits for the `config` message). kubectl debug adds two mounts
-  to the running kernel (`add` in `podworker.js`).
+  to the running kernel (`add` in `podworker.ts`).
 - **Files of ConfigMaps in running pods** (`volumes.go`, 2026-12-25): the
   kubelet looks at every pod about once a minute, here an informer says when
   something changed (its objects are dropped down to the names; it starts
@@ -172,14 +172,14 @@ request. Paths start at the root of the repository, or are names of files in `k8
   the VMs at once. The worker starts the first containers itself (`start` of
   the start message), up to the first one with a postStart hook; Go starts the
   ones behind it (`startFrom`).
-- **PersistentVolumes in OPFS** (`provision.go`, `ctab/volumes.js`,
+- **PersistentVolumes in OPFS** (`provision.go`, `ctab/volumes.ts`,
   2026-11-27): the StorageClass `standard` (addons/storage.yaml, default,
   `WaitForFirstConsumer`) belongs to a provisioner in the control plane,
   like an external provisioner: it creates a `local` PV with a node
   affinity to the role `browser` (tab nodes come and go, OPFS is the
   same for all of them), and deletes a released one with its data. A volume
   is a mount of tabfs with the option `export`: the worker writes the changes
-  back every 3 s and on `flush` (vm.js `stop` waits for it, at most 9 s; a
+  back every 3 s and on `flush` (vm.ts `stop` waits for it, at most 9 s; a
   flush that comes while a write-back runs starts one more after it). For
   that, init answers `sync` with `synced` after sync(2), and the kernel hands
   over the tree of the volume. Only the control plane in the SharedWorker
@@ -188,7 +188,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   its volumes lets go of the ones it got, else two pods that wait for
   each other would wait forever. Since 2026-12-25 a volume is a file of
   pages (`data`) and two index files that are written in turn
-  (`vm/api/volume.mjs`): the kernel reads a page when the pod needs
+  (`vm/api/volume.ts`): the kernel reads a page when the pod needs
   it and writes changed pages at the sync, to slots that the index on disk
   does not name, and the new index comes last, so a sync that breaks off
   keeps the one before. Before, the worker read the whole volume into memory
@@ -234,13 +234,13 @@ request. Paths start at the root of the repository, or are names of files in `k8
   for Go (terminal, `proxy`, API server) alike. It starts 8 s after the
   controllers, like the provisioner, to stay out of the first pod.
 - **Pod network** (2026-11-15): the other end of the network card of a pod is
-  a TCP/IP stack in JavaScript (`vm/host/tcpip.mjs`, made from the
+  a TCP/IP stack in JavaScript (`vm/host/tcpip.ts`, made from the
   fetch adapter of v86; its link loses nothing, but the kernel may drop a
   packet, so since 2026-12-27 it sends again what the pod does not
   acknowledge). `kubectl
   port-forward`, `wget <pod IP>` and the kubelet (`exec`, port 60250) open
   TCP connections into the VM (`dial` in `vm.go`, `connect` in
-  `podworker.js`). Pods reach each other directly and Services and the cluster
+  `podworker.ts`). Pods reach each other directly and Services and the cluster
   DNS with the help of Go ("Pod to pod, Services, cluster DNS"); anything else goes out only as HTTP
   on port 80, through `fetch()`. What cost:
   the pod worker posted one message per TCP segment (1460 bytes) through
@@ -262,7 +262,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   to the apiserver, the apiserver to the kubelet of the tab) is ~40 % of it,
   WebSocket, SPDY and the garbage collector are the rest.
 - **Large segments, but an MTU of 1500** (2026-12-25): the kernel takes a TCP
-  packet of 64 KiB on `eth0` with any MTU, so `tcpip.mjs` puts 44 segments
+  packet of 64 KiB on `eth0` with any MTU, so `tcpip.ts` puts 44 segments
   into one packet, like GRO. Host to pod in headless Chromium 328 -> 619
   MB/s, an MTU of 65000 gives 650 MB/s. Joe decided for the MTU of 1500: `ip
   addr` shows what a real network plugin has.
@@ -274,9 +274,9 @@ request. Paths start at the root of the repository, or are names of files in `k8
   (`clusterCIDRs` of the start message; the hooks `claimTCP` and `claimFlow`
   of the TCP/IP stack) and posts `dial`; Go picks a ready endpoint at random
   and checks the policies (`route`). When that is another tab pod, it answers
-  `forward`: `vm.js` gives the two workers a MessagePort to each other
+  `forward`: `vm.ts` gives the two workers a MessagePort to each other
   (`link`, once per pair of pods, also between two tabs), and the IP packets
-  go from kernel to kernel. `vm/host/flows.mjs` in the worker of the
+  go from kernel to kernel. `vm/host/flows.ts` in the worker of the
   client is the conntrack of a node: NAT of the Service address, one endpoint
   per flow, UDP timeouts of 30 and 120 s, ICMP errors with the address that
   the client knows. Until then Go carried the bytes of every connection: two
@@ -299,7 +299,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   masquerades hairpin traffic). DNS: every query of a pod goes to Go, from
   informers of Services and EndpointSlices that start on the first use (a
   cluster without pod traffic does not pay). There is no upstream server:
-  names outside the cluster get `192.168.87.1`, which `host/http.mjs`
+  names outside the cluster get `192.168.87.1`, which `host/http.ts`
   takes for HTTP by the Host header; names that
   are meant relative to the search domains (`db-0.db`, `web.default`, a
   single label) get NXDOMAIN like from a real upstream, else busybox
@@ -322,8 +322,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
   networks of the tabs and a data channel that carries IP packets: the link
   of a pod worker to a node. The tunnel of today is one byte stream per
   connection, for the API and the kubelet (`tunnel.go`). The rest is there: `Router`
-  (`vm/host/router.mjs`) and `nodeNet` (`nodenet.go`), see the next entry.
-- **Tab pods and the pods of `join --here`** (`nodenet.go`, `ctab/links.js`, 2026-12-27): before,
+  (`vm/host/router.ts`) and `nodeNet` (`nodenet.go`), see the next entry.
+- **Tab pods and the pods of `join --here`** (`nodenet.go`, `ctab/links.ts`, 2026-12-27): before,
   a tab pod reached them with TCP only, through the port-forward, and they reached no tab pod.
   The node needs no route and no TUN device: a pod IP that flannel does not know goes to the
   default gateway, which is the worker of its VM, and with the pod IP as the source, because
@@ -340,20 +340,20 @@ request. Paths start at the root of the repository, or are names of files in `k8
   `vm/AGENTS.md`, "Network: large transfers".
   - Pod to pod: the packets of one run of a kernel go to the other worker
     as one message, but only while a large transfer runs (`link` in
-    `podworker.js`); the buffer of a large frame is used again and comes back
+    `podworker.ts`); the buffer of a large frame is used again and comes back
     over the link; and a pod has the TCP buffer limits of a node with a few
     GiB. That doubled the speed at the same CPU time. Two tabs gain little:
     two renderer processes, and the browser copies the bytes between them.
   - Terminal to pod (`wget <pod IP>`, `vmconn.go`): what the pod sent was
     one new slice per message, garbage of the size of the transfer, and the
     collector took 40 % of the time. Now one buffer per connection is used
-    again, Go writes take the bytes without a copy in `vm.js`, and the
+    again, Go writes take the bytes without a copy in `vm.ts`, and the
     reader says how much it has read (`read`): with 2 MiB on their way the
     worker closes the TCP window of the pod until 1 MiB is left (`wire` in
-    `podworker.js`). Before, what kubectl had not taken yet waited in the
+    `podworker.ts`). Before, what kubectl had not taken yet waited in the
     memory of Go without a limit.
   - The worker of a pod talks to the shared worker through a port of its
-    own (`remoteWorker` in `bridge.js`, `port` in `podworker.js`). Before,
+    own (`remoteWorker` in `bridge.ts`, `port` in `podworker.ts`). Before,
     the tab passed on every message: two hops and a task of the main
     thread, 0.3 ms each way for the question about a new connection, of
     which Go takes 0.2 ms. Only `start` and `warm` still go through the
@@ -395,7 +395,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   connection, UDP flow and ping of a tab pod and sees its DNS queries, so it
   checks the policies there, at the dial
   (after the Service picked an endpoint, like after the DNAT of kube-proxy).
-  A denied packet is dropped (`drop` in `podworker.js` forgets the held
+  A denied packet is dropped (`drop` in `podworker.ts` forgets the held
   one, so the retransmission is checked again and a new policy works on the
   next try), not refused: the client times out as with Calico or Cilium. An
   open connection or flow stays, as with conntrack. DNS
@@ -436,7 +436,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   that the reader gets when the command has ended (no pipes in the file
   system). A command line runs statement by statement, because the end of a
   file would run the EXIT trap. `/dev/null`, `zero` and `urandom` are nodes of
-  `web/src/fs.js`; a read of an endless one goes through the event loop now
+  `web/src/fs.ts`; a read of an endless one goes through the event loop now
   and then, else Ctrl-C would never arrive. A loop that never waits (`while :;
   do :; done`, or `until` around a kubectl) did the same, and no container
   started meanwhile: the interpreter gives JavaScript a turn before a statement
@@ -444,7 +444,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   (`history`, `join`) only exist in the terminal: `capture` and the npm
   package pass no functions, and calling one anyway ended the Go process with
   the whole cluster.
-- **`git clone` without Git** (`git.go`, `placeRemote` in `web/src/fs.js`,
+- **`git clone` without Git** (`git.go`, `placeRemote` in `web/src/fs.ts`,
   2026-12-26): GitHub sends no CORS headers for the protocol of Git and for
   its archives (codeload.github.com), but for its API and its raw files. So a
   clone is the list of the files of a commit (two requests of the API, which
@@ -483,7 +483,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
 - **Go heap snapshot** (`k8s/snapshot.mjs`, run by `k8s/build.sh`): Node.js
   runs the binary until `main` sleeps (`tabernetesSnapshot`), and the memory
   and Wasm globals become the data and globals of the shipped binary.
-  `runGo` in `web/src/wasm.js` rebuilds the JavaScript values that Go holds
+  `runGo` in `web/src/wasm.ts` rebuilds the JavaScript values that Go holds
   (8, all found by name: `Object`, `fs`, ...) and resumes. Saves ~0.9 s of
   package init per Go start (0.4 s init, 0.5 s lazy compile of init code),
   +0.6 MB zst. The build fails if init leaves a value that cannot be found
@@ -550,7 +550,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   built on the first request (patch.go), those two hooks try at once,
   the addons skip client-side validation, the data segments of the
   binary (the heap snapshot) bypass the streaming compiler (`splitData` in
-  `wasm.js`, ~0.3 s), and GOGC is 400 during the boot (~0.1-0.25 s, +35
+  `wasm.ts`, ~0.3 s), and GOGC is 400 during the boot (~0.1-0.25 s, +35
   MiB of memory). The prompt of a first visit came after 5.8 instead of 8.0 s. The cost moved: the
   first `kubectl apply` of a session takes ~1.15 s instead of ~0.15 s
   (it builds the v3 specs; not since 2026-12-25, see "kubectl apply does
@@ -574,7 +574,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   lets the binary go on in Node.js and boot the control plane (~5 s), and
   keeps the etcd data right after the addons, before the controllers ran,
   as the custom section `tabernetes.seed` of the binary (~165 KiB).
-  `wasm.js` hands it to Go as `globalThis.tabernetesSeed`; a visit without
+  `wasm.ts` hands it to Go as `globalThis.tabernetesSeed`; a visit without
   a saved cluster starts etcd from it, like a return visit, and skips the
   addons. It holds the bootstrap objects of kube-apiserver (RBAC,
   priority classes, flow control, namespaces, the kubernetes Service) and
@@ -699,7 +699,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   The output of `--help` of all kubectl commands, `explain`, `describe` and
   the templates was the same before and after.
 - **The page starts with a third of the code** (`k8s/train.mjs`, `k8s/split.mjs`,
-  `k8s/pack.mjs`, `k8s/_runtime`, `web/src/coldparts.js`, 2026-12-26): of
+  `k8s/pack.mjs`, `k8s/_runtime`, `web/src/coldparts.ts`, 2026-12-26): of
   131750 functions, 23500 run on a first visit with the usual commands. Their
   names are in `k8s/hot.txt`, and the build moves the others into nine Wasm
   modules at the end of `tabernetes.wasm.zst`. The page starts after 18 of 27
@@ -720,7 +720,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   calls through one table, so a function can live in another module that
   imports the memory, the table and the globals. A stub stands in for a
   function that was moved. Until its module is there, the stub parks the
-  goroutine (`coldpark`), and once Go is idle, `coldCode` in `wasm.js` loads
+  goroutine (`coldpark`), and once Go is idle, `coldCode` in `wasm.ts` loads
   the module that `want` names. An event of the page wakes the goroutines,
   which call again.
   Part 1 has what the second list of `train.mjs` ran (less usual commands), the
@@ -752,7 +752,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   all functions: names, lines and pointer maps (38 MB) and `findfunctab` (43 MB).
   Now it has them only for the functions in it, and for the names that the start
   looks up (`named` in `train.mjs`: client-go and go-restful ask `FuncForPC` for
-  the names of handlers; without them the prompt waited for part 0). `wasm.js`
+  the names of handlers; without them the prompt waited for part 0). `wasm.ts`
   loads part 0 as soon as it is there, and before any other part, so a cold
   function never runs without its tables. Until then its frame can only be the
   one on top of a parked goroutine: the unwinder skips it, and the stack is

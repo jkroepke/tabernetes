@@ -1,0 +1,178 @@
+// MessagePorts over a WebRTC data channel, for a node in a browser elsewhere (guest.ts).
+// The shared worker talks to the workers of the pods through MessagePorts
+// (bridge.ts). Here they reach another device: a port in a message becomes a
+// number on the way, and a port again on the other side, for as long as the
+// data channel is open. Every message is JSON with the bytes (typed arrays and
+// ArrayBuffers) behind it, in frames that every browser takes.
+
+const FRAME = 64 << 10; // every browser takes 256 KiB in a message
+const HIGH = 1 << 20; // bytes in the buffer of the channel; the rest waits here
+const MORE = 0, LAST = 1; // the first byte of a frame
+
+const VIEWS: Record<string, new (b: ArrayBuffer) => ArrayBufferView> = { Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, DataView };
+
+export type Wire = ReturnType<typeof wire>;
+
+// encode returns {json, parts}. port(p) is the number of a MessagePort. What JSON does
+// not have is {"$": [kind, ...]}.
+export function encode(value: unknown, port: (p: MessagePort) => number) {
+  const parts: Uint8Array[] = [];
+  const bytes = (kind: string, b: Uint8Array) => { parts.push(b); return { $: [kind, b.length] }; };
+  const pack = (v: any): unknown => {
+    if (v === undefined) return { $: ["undefined"] };
+    if (typeof v === "number" && !Number.isFinite(v)) return { $: ["number", String(v)] };
+    if (typeof v !== "object" || v === null) {
+      if (typeof v === "bigint" || typeof v === "function" || typeof v === "symbol") throw new TypeError(`wire: a ${typeof v} in a message`);
+      return v;
+    }
+    if (v instanceof MessagePort) return { $: ["port", port(v)] };
+    if (v instanceof ArrayBuffer) return bytes("ArrayBuffer", new Uint8Array(v));
+    if (ArrayBuffer.isView(v)) return bytes(v.constructor.name, new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+    if (Array.isArray(v)) return Array.from(v, pack);
+    const proto = Object.getPrototypeOf(v);
+    if (proto !== Object.prototype && proto !== null) throw new TypeError(`wire: a ${v.constructor?.name} in a message`);
+    const o = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, pack(x)]));
+    return "$" in o ? { $: ["object", o] } : o;
+  };
+  return { json: JSON.stringify(pack(value)), parts };
+}
+
+// decode is the other direction. port(n) makes the MessagePort of a number. transfer
+// gets the buffers and ports of the message, for postMessage.
+export function decode(json: string, body: Uint8Array, port: (n: number) => MessagePort, transfer: Transferable[] = []): any {
+  let at = 0;
+  const unpack = (v: any): any => {
+    if (typeof v !== "object" || v === null) return v;
+    if (Array.isArray(v)) return v.map(unpack);
+    if (!Object.hasOwn(v, "$")) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unpack(x)]));
+    const [kind, x] = v.$;
+    switch (kind) {
+      case "undefined": return undefined;
+      case "number": return Number(x);
+      case "object": return Object.fromEntries(Object.entries(x).map(([k, y]) => [k, unpack(y)]));
+      case "port": { const p = port(x); transfer.push(p); return p; }
+    }
+    if (kind !== "ArrayBuffer" && !Object.hasOwn(VIEWS, kind)) throw new TypeError(`wire: unknown ${kind}`);
+    if (!Number.isInteger(x) || x < 0 || at + x > body.length) throw new RangeError("wire: a message is cut off");
+    const b = body.slice(at, at += x).buffer as ArrayBuffer;
+    transfer.push(b);
+    return kind === "ArrayBuffer" ? b : new VIEWS[kind](b);
+  };
+  return unpack(JSON.parse(json));
+}
+
+// slim leaves out what the other side does not need: the list of what a message
+// transfers (x, bridge.ts), which it makes itself, and of a message between two pods
+// (link in podworker.ts) the spare buffers and what is behind a frame in its buffer.
+function slim(m: any) {
+  if (m?.x) return { ...m, x: [] };
+  if (Array.isArray(m?.f) && Array.isArray(m.n)) return { ...m, f: m.f.map((b: ArrayBuffer, i: number) => (b.byteLength > m.n[i] ? b.slice(0, m.n[i]) : b)), s: [] };
+  return m;
+}
+
+// wire runs over the data channel dc, which is open. first: one side has true, so
+// that the two never choose the same number for a port. onMessage(value) gets what the
+// other side gave to send(value). filter(value) may change or refuse (throw) a
+// message for a port before it gets there. close() ends the ports, not dc.
+export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }: { first?: boolean; onMessage(m: any): void; filter?(m: any): any }) {
+  const ports = new Map<number, { port: MessagePort; group: number }>(); // number -> {port, group}
+  let next = first ? 1 : 2, closed = false;
+
+  // ---- frames ----
+  const queue: Uint8Array<ArrayBuffer>[] = [];
+  const flush = () => {
+    while (queue.length && dc.readyState === "open" && dc.bufferedAmount < HIGH) dc.send(queue.shift()!);
+  };
+  dc.binaryType = "arraybuffer";
+  dc.bufferedAmountLowThreshold = HIGH / 4;
+  dc.onbufferedamountlow = flush;
+  const utf8 = new TextEncoder(), text = new TextDecoder();
+
+  // A message: the number of the port (0: send), the length of the JSON, the JSON, the bytes.
+  const post = (id: number, value: unknown, group: number) => {
+    if (closed) return;
+    const { json, parts } = encode(value, (p) => { const id = adopt(p, group); group ||= id; return id; });
+    const j = utf8.encode(json), head = new Uint8Array(8), v = new DataView(head.buffer);
+    v.setUint32(0, id);
+    v.setUint32(4, j.length);
+    const all = [head, j, ...parts];
+    let left = all.reduce((n, b) => n + b.length, 0), i = 0, from = 0;
+    while (left) {
+      const n = Math.min(left, FRAME - 1), frame = new Uint8Array(n + 1);
+      frame[0] = n === left ? LAST : MORE;
+      for (let to = 1; to <= n;) {
+        const b = all[i].subarray(from, from + n + 1 - to);
+        frame.set(b, to);
+        to += b.length;
+        from += b.length;
+        if (from === all[i].length) { i++; from = 0; }
+      }
+      queue.push(frame);
+      left -= n;
+    }
+    flush();
+  };
+
+  // ---- ports ----
+  const keep = (id: number, port: MessagePort, group: number) => {
+    ports.set(id, { port, group });
+    port.onmessage = ({ data }) => {
+      post(id, slim(data), group);
+      if (data?.end === true && id === group) drop(group);
+    };
+  };
+  // The ports that a worker gets belong to it (group), and go with it.
+  const drop = (group: number) => {
+    for (const [id, p] of ports) if (p.group === group) { p.port.close(); ports.delete(id); }
+  };
+  const adopt = (port: MessagePort, group: number) => {
+    const id = next;
+    next += 2;
+    keep(id, port, group || id);
+    return id;
+  };
+
+  let frames: Uint8Array[] = [];
+  dc.onmessage = ({ data }) => {
+    const f = new Uint8Array(data);
+    frames.push(f.subarray(1));
+    if (f[0] !== LAST) return;
+    let b = frames[0];
+    if (frames.length > 1) {
+      b = new Uint8Array(frames.reduce((n, x) => n + x.length, 0));
+      let at = 0;
+      for (const x of frames) { b.set(x, at); at += x.length; }
+    }
+    frames = [];
+    const v = new DataView(b.buffer, b.byteOffset, b.byteLength), id = v.getUint32(0), len = v.getUint32(4);
+    const to = ports.get(id);
+    if (closed || id && !to) return; // the port is closed already
+    const transfer: Transferable[] = [];
+    // two ports of one message (spawn) are one group: that of the first
+    let group = to?.group;
+    let value = decode(text.decode(b.subarray(8, 8 + len)), b.subarray(8 + len), (n) => {
+      const { port1, port2 } = new MessageChannel();
+      keep(n, port1, group ??= n);
+      return port2;
+    }, transfer);
+    if (!id) { onMessage(value); return; }
+    value = filter(value);
+    if (value?.x) value.x = transfer;
+    to!.port.postMessage(value, transfer);
+    if (value?.end === true && id === to!.group) drop(id);
+  };
+
+  return {
+    // send: value may hold MessagePorts. Those of one message belong together (the two
+    // of a worker), and end when {end: true} goes over the first one (bridge.ts).
+    send(value: unknown) { post(0, value, 0); },
+    // full: the other side is slower than we send. What may get lost (IP packets) should.
+    get full() { return queue.length > 256; },
+    close() {
+      closed = true;
+      for (const { port } of ports.values()) port.close();
+      ports.clear();
+      queue.length = 0;
+    },
+  };
+}

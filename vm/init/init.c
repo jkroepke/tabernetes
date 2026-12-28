@@ -4,7 +4,7 @@
 //
 // The kernel starts it as /init of an initramfs, where it waits for the pod
 // (stage0): the page boots the VM of the next pod ahead of time
-// (ctab/podworker.js). The page then sends "go <unix time in ms> <random
+// (ctab/podworker.ts). The page then sends "go <unix time in ms> <random
 // bytes in hex>" on the control line, /dev/hvc1. init sets the clock and
 // mixes the bytes into the random numbers. Then it mounts the root file
 // system of the pod (tabfs), with the pod as /.tabernetes/config.json, sets
@@ -50,7 +50,7 @@
 // kubectl exec and attach come in over the network: the kubelet connects to
 // port 60250 and sends one line of JSON (k8s/tabernetes/vmexec.go). After
 // that, both sides send frames: one byte type, four bytes big-endian length,
-// the payload. The runtime API (vm/api/session.mjs) uses the same port,
+// the payload. The runtime API (vm/api/session.ts) uses the same port,
 // also for the main process of a container with "stream": an attach with
 // "start" starts it, gets all of its output and holds it up when it is slow.
 
@@ -113,7 +113,7 @@ static int exec_port = EXEC_PORT;
 // The source of the root file system: / shows up as "overlay" in df and
 // /proc/mounts, like in a container of containerd or Docker.
 #define ROOT_TAG "overlay"
-// The line to the page: the second terminal of the host (vm/host/podline.mjs)
+// The line to the page: the second terminal of the host (vm/host/podline.ts)
 #define CONTROL "/dev/hvc1"
 #define DEFAULT_PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -1948,7 +1948,7 @@ static void ctr_start(int i) {
   report("started %d", i);
 }
 
-// mount_host mounts a file system of the host (vm/host/tabfs.mjs).
+// mount_host mounts a file system of the host (vm/host/tabfs.ts).
 static int mount_host(const char *path, const char *options) {
   mkdir_p(path);
   if (mount(ROOT_TAG, path, "tabfs", 0, options) < 0) return fail("mount %s (%s): %s", path, options, errtext(errno));
@@ -2265,7 +2265,7 @@ static void loop(void) {
 // ---- warm ----
 
 // The page sends "warm" instead of "go" to a VM that it throws away
-// afterwards (ctab/podworker.js). The browser optimises the code of the
+// afterwards (ctab/podworker.ts). The browser optimises the code of the
 // kernel and the CPU only after it ran for a while, and that code is shared
 // by all pods of a tab: the first pod of a tab ran on slow code. The work
 // here is what the start of a program does: fork, exec, page faults, files,
@@ -2585,7 +2585,7 @@ static const struct {
 // bind the ports below 1024 and ping, the kubelet allows overcommit, and
 // elasticsearch wants more maps than the default of the kernel. kubectl
 // port-forward connects to 127.0.0.1 in the pod: here such packets come in
-// on eth0 (connect() in host/tcpip.mjs), and nobody else can send them.
+// on eth0 (connect() in host/tcpip.ts), and nobody else can send them.
 static const char *const sysctls[][2] = {
     {"/proc/sys/net/ipv4/ip_unprivileged_port_start", "0"},
     {"/proc/sys/net/ipv4/ping_group_range", "0 2147483647"},
@@ -2930,7 +2930,7 @@ static int setup_pod(void) {
   if (pod.memory && set_memory(pod.memory) < 0) return -1; // before the tmpfs, which take half of it
 
   // what the kubelet does for every pod; /etc/hosts and /etc/resolv.conf
-  // come from the page (ctab/podworker.js)
+  // come from the page (ctab/podworker.ts)
   if (pod.hostname && *pod.hostname) (void)!sethostname(pod.hostname, strlen(pod.hostname));
   for (int i = 0; i < pod.sysctls.n; i++)
     if (set_sysctl(pod.sysctls.v[i]) < 0) return -1;

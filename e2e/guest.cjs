@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Another browser as a node (join --remote, web/src/guest.js): two browsers, one with the cluster and
+// Another browser as a node (join --remote, web/src/guest.ts): two browsers, one with the cluster and
 // one that opens the link of the QR code. The relay is a stand-in for ntfy in this process.
 //
 //   node page.mjs &

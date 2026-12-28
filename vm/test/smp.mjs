@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 // The modules that the tests boot, in Node.js: the kernel and the CPU of a pod, or with CPUS=<n>
 // the kernel of a node on that many CPUs. This file is also the script of the workers of its CPUs, and
-// with AHEAD=1 of the one that compiles for all machines (../host/ahead.mjs).
+// with AHEAD=1 of the one that compiles for all machines (../host/ahead.ts).
 import fs from "node:fs";
 import path from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { compileFor } from "../host/ahead.mjs";
-import { run } from "../host/kernelworker.mjs";
+import { compileFor } from "../host/ahead.ts";
+import { run } from "../host/kernelworker.ts";
 
 const SCRIPT = "a CPU of smp.mjs", COMPILER = "the compiler of smp.mjs";
 if (!isMainThread && workerData === SCRIPT) {
@@ -32,7 +32,7 @@ export function compiler() {
   return port1;
 }
 
-/** {cpu, vmlinux, compiler} for boot of host/kernel.mjs, and smp for a machine with several CPUs; room: see api/machine.mjs */
+/** {cpu, vmlinux, compiler} for boot of host/kernel.ts, and smp for a machine with several CPUs; room: see api/machine.ts */
 export async function kernel() {
   if (!cpus) return { compiler: compiler(), cpu: await compile(env.CPU ?? path.join(dist, "a64-cpu.wasm")), vmlinux: await compile(path.join(dist, "vmlinux.wasm")) };
   // one file has the kernel and the module of its CPUs (../smp.mjs)

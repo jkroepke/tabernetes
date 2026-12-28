@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { createRequire } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import { workloads } from "./workloads.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
@@ -19,8 +19,8 @@ const server = http.createServer((req, res) => {
   const file = url.startsWith("/dist/") ? path.join(root, "..", url) : path.join(root, url);
   fs.readFile(file, (err, body) => {
     if (err) { res.statusCode = 404; res.end(); return; }
-    res.setHeader("content-type", file.endsWith(".mjs") ? "text/javascript" : file.endsWith(".wasm") ? "application/wasm" : "application/octet-stream");
-    res.end(body);
+    res.setHeader("content-type", /\.(mjs|ts)$/.test(file) ? "text/javascript" : file.endsWith(".wasm") ? "application/wasm" : "application/octet-stream");
+    res.end(file.endsWith(".ts") ? stripTypeScriptTypes(String(body)) : body);
   });
 });
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));

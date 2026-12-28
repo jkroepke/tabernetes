@@ -1,7 +1,7 @@
 // node --test web/src/api.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { API_SERVER, apiFetch } from "./api.js";
+import { API_SERVER, apiFetch } from "./api.ts";
 
 const bytes = (s) => new TextEncoder().encode(s);
 

@@ -1,8 +1,8 @@
 // node --test web/src/socket.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { apiWebSocket } from "./api.js";
-import { clusterWebSocket } from "./fetch.js";
+import { apiWebSocket } from "./api.ts";
+import { clusterWebSocket } from "./fetch.ts";
 
 // a WebSocket class whose server echoes, and closes on "bye"
 function server() {

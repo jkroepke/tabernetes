@@ -25,7 +25,7 @@ import (
 // sides reach with outgoing HTTPS only. A tab posts an offer to the topic
 // of the node; the agent posts its answer to the reply topic of the offer.
 // Both are sealed with AES-GCM and the key of the token, so the relay sees
-// neither the SDP nor the addresses in it. web/src/relay.js is the other
+// neither the SDP nor the addresses in it. web/src/relay.ts is the other
 // side.
 
 // relayMsg is what a tab sends: its offer, the topic for the answer, and

@@ -15,7 +15,7 @@ import (
 
 // The gateway of the pods in the browsers. A page has no sockets, so the worker of a pod sends what the
 // pod opens over a data channel "gateway", and this node opens it (backend/gateway/, which the
-// backend runs over a WebSocket; ctab/nodegateway.js). The WebRTC connection says who may: only the tabs of
+// backend runs over a WebSocket; ctab/nodegateway.ts). The WebRTC connection says who may: only the tabs of
 // the cluster have one. Private networks are out of reach, also the one of this computer,
 // unless -gateway-allow names them.
 

@@ -467,7 +467,7 @@ func main() {
 	}
 
 	// This instance boots the control plane, in the SharedWorker
-	// (web/src/cluster.js) or in a tab without one. Every tab opens a session
+	// (web/src/cluster.ts) or in a tab without one. Every tab opens a session
 	// on it (openTab, session.go): its shell, kubectl and its node.
 	ready := promise(func() (any, error) {
 		// The boot allocates a lot of short-lived garbage. Collect less
@@ -574,7 +574,7 @@ func main() {
 		return nil
 	}))
 	// attachPort(port: MessagePort, label: string) for the data channels that
-	// a docker node opens: a tab bridges them to the shared worker (tabs.js).
+	// a docker node opens: a tab bridges them to the shared worker (tabs.ts).
 	api.Set("attachPort", js.FuncOf(func(this js.Value, a []js.Value) any {
 		attach(newPortConn(a[0]), a[1].String())
 		return nil

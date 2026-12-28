@@ -2,9 +2,9 @@
 // only messages and packets. backend/gateway/gateway_test.go has the server, e2e/backend.cjs both.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { HOST, ICMP, PORT, TCP, UDP, checksum } from "../vm/host/flows.mjs";
-import { Network } from "../vm/host/tcpip.mjs";
-import { Gateway, askForLocal, gatewayOption } from "./gateway.js";
+import { HOST, ICMP, PORT, TCP, UDP, checksum } from "../vm/host/flows.ts";
+import { Network } from "../vm/host/tcpip.ts";
+import { Gateway, askForLocal, gatewayOption } from "./gateway.ts";
 
 const OPEN = 1, OPENED = 2, DATA = 3, END = 4, CLOSE = 5, WINDOW = 6, DNS = 7;
 const FIN = 1, SYN = 2, RST = 4, ACK = 16;

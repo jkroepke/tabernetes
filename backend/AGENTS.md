@@ -10,7 +10,7 @@ that decided something.
 
 - **One program and one address** (Joe, 2026-12-28) for the mirror, the index, the relay and the gateway. Before, a page
   needed a `registry:3` with a hostname and an index service for each registry, a proxy with the rules, and
-  the gateway. The page has one option, `backend` (`web/src/backend.js`), which only fills in `registry`,
+  the gateway. The page has one option, `backend` (`web/src/backend.ts`), which only fills in `registry`,
   `gateway`, `relay` and `turn`: nothing behind them knows of a backend.
 - **Paths**: `/mirror/<registry>/v2/...` and `/index/<registry>/v2/...`. The page appends `/v2/...` to the URL of any
   mirror, so a page of an older release works with them as `url` and `parts`.
@@ -32,7 +32,7 @@ that decided something.
 
 ## Index
 
-- **A pod starts with parts of its image** (`backend/index/`, `vm/api/parts.mjs`,
+- **A pod starts with parts of its image** (`backend/index/`, `vm/api/parts.ts`,
   2026-12-26): off unless the page has `backend`, or its mirror in `registry` has `parts`, the URL of an
   index. A first visitor waited for the download (nginx: 62 MB, 10 s at
   50 Mbit/s), and a start reads a small part of it. Images stay unmodified, and
@@ -69,7 +69,7 @@ that decided something.
     goes on while a reader waits, behind the parts that were asked for last.
   - All pods share the link, also those of other tabs (2026-12-27). A loader whose
     program waits says so on a BroadcastChannel, and the others stop their background
-    (`#yield` in `parts.mjs`). A request of the background that is larger than what
+    (`#yield` in `parts.ts`). A request of the background that is larger than what
     comes in one round trip ends then, and the rest of it comes later. Before, a pod
     waited for the rest of the image of the one before: HTTPD right behind nginx
     takes 1650 instead of 2994 ms (M4, 50 Mbit/s and 30 ms). The price: both
@@ -100,13 +100,13 @@ that decided something.
 - **What it is for** (Joe, 2026-12-28): an optional server that opens TCP, UDP and ping for the pods. It is
   off unless the server and the page (`backend` or `gateway`) have a token, the blog does not have it, and we run none. Without the option,
   nothing of the network of the pods changes.
-- **Streams, no IP packets.** TCP of the pod ends in its worker (`TCPConnection` of `tcpip.mjs`), and the
+- **Streams, no IP packets.** TCP of the pod ends in its worker (`TCPConnection` of `tcpip.ts`), and the
   server opens a socket of its own. So it needs no root, no TUN device and no NAT, runs in an empty container
   on every OS, and the pod gets its acknowledgements without a round trip to the server. The
   price: ICMP other than ping, and protocols other than TCP and UDP, do not work.
 - **A Docker node is a gateway too** (`node/agent/gateway.go`), with the same sessions over data channels. The page
   sends an unknown message type (8) first there, so a session has to ignore those.
-- **One WebSocket per worker** (`ctab/gateway.js`), opened by the first packet that goes outside, so the data
+- **One WebSocket per worker** (`ctab/gateway.ts`), opened by the first packet that goes outside, so the data
   passes no other thread. The session has one more, for DNS. The messages are in
   `backend/gateway/session.go`. Each TCP stream has a window of 1 MiB per direction, so a slow reader does not stop
   the other streams.

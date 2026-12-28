@@ -29,7 +29,7 @@ import (
 )
 
 // The cluster network of the pods on the tab nodes. A pod VM has a network
-// card and no network behind it. podworker.js asks Go about the first packet
+// card and no network behind it. podworker.ts asks Go about the first packet
 // of each TCP connection, UDP flow or ping of a pod to an address of the
 // cluster (vmPod.outbound), and hands it the DNS queries (vmPod.resolve).
 // Go plays kube-proxy and CoreDNS for them:
@@ -38,7 +38,7 @@ import (
 //     NodePort of any node go to a ready endpoint of the Service, at random,
 //     as kube-proxy in iptables mode does;
 //   - a pod on a tab node gets the packets straight from the VM of the
-//     client (ctab/podworker.js, vm/host/flows.mjs): Go is out of
+//     client (ctab/podworker.ts, vm/host/flows.ts): Go is out of
 //     the way after its answer, and the flow keeps its endpoint;
 //   - so does a pod on a node from join --here: its VM is one more end of
 //     such a link (nodenet.go), in both directions;
@@ -1251,5 +1251,5 @@ func (c *clusterCache) lookupPTR(q dnsmessage.Question, fqdn, rev string) (dnsme
 }
 
 // fetchAdapterIP is the address of every name outside the cluster: HTTP to it
-// goes out through fetch() (vm/host/http.mjs).
+// goes out through fetch() (vm/host/http.ts).
 const fetchAdapterIP = "192.168.87.1"
