@@ -12,13 +12,11 @@
 // are packets of a flow (flows.mjs), as those to another pod are.
 import { PortSocket, type Socket } from "./nodegateway.ts";
 import { HOST, ICMP, PORT, UDP, checksum } from "../vm/host/flows.mjs";
-import type { Network, TCPConnection } from "../vm/host/tcpip.mjs";
-import type { Bytes, GatewayAddress, Internet, PacketNetwork } from "./types.ts";
+import type { TCPConnection } from "../vm/host/tcpip.mjs";
+import type { Bytes, Flow, GatewayAddress, Internet, PacketNetwork } from "./types.ts";
 
 /** What gets the messages of a stream. CLOSE may have no payload. */
 type Receive = (type: number, payload?: Uint8Array) => void;
-/** A UDP flow or a ping of the pod (Flow in flows.mjs). */
-type Flow = ReturnType<Network["flows"]["open"]>;
 
 const PROTOCOL = "tabernetes-gateway.v1", TOKEN = "tabernetes-gateway.token.";
 const OPEN = 1, OPENED = 2, DATA = 3, END = 4, CLOSE = 5, WINDOW = 6, DNS = 7;

@@ -1,5 +1,5 @@
 // The xterm.js terminal of the page: for the control plane (terminal.ts) and for
-// the shell of a node (nodeshell.js).
+// the shell of a node (nodeshell.ts).
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";

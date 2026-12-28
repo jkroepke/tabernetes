@@ -2,21 +2,27 @@
 // beside the kubelet and containerd, started by the init of the VM like kubectl
 // exec in a pod. It needs neither the control plane nor a ready node.
 import { openSession } from "../vm/api/session.mjs";
+import type { Terminal } from "@xterm/xterm";
+import type { Bytes, Handle } from "../ctab/types.ts";
+
+/** openTerm of web/src/screen.ts */
+type OpenTerm = (element: HTMLElement, signal: AbortSignal) => { term: Terminal; resized: { disconnect(): void } };
+export interface ShellOptions { command?: string[]; openTerm: OpenTerm }
 
 const EXEC_PORT = 60250; // of init (vm/init/init.c)
 
 // connection is a connection of a VM (connect in vm.ts) as session.mjs uses one.
 // shown(fn) calls fn once the terminal has shown all that came: the node waits while the
 // terminal is behind.
-function connection(handle, shown) {
-  const on = {};
-  const data = (b) => {
+function connection(handle: Handle, shown: (fn: () => void) => void) {
+  const on: Record<string, (data?: Bytes) => void> = {};
+  const data = (b: Bytes) => {
     const n = b.length;
     on.data(b);
     shown(() => conn.read(n));
   };
-  const conn = handle.connect(EXEC_PORT, () => on.connect(), data, () => on.shutdown(), () => on.close(), true);
-  return { on(event, fn) { on[event] = fn; }, write: (b) => conn.write(b), close: () => conn.close() };
+  const conn: ReturnType<Handle["connect"]> = handle.connect(EXEC_PORT, () => on.connect(), data, () => on.shutdown(), () => on.close(), true);
+  return { on(event: string, fn: (data?: Bytes) => void) { on[event] = fn; }, write: (b: Bytes) => conn.write(b), close: () => conn.close() };
 }
 
 // bash, or sh in a node image without it
@@ -24,7 +30,7 @@ const SHELL = ["/bin/sh", "-c", "command -v bash >/dev/null && exec bash -l; exe
 
 // openShell starts command in the terminal that openTerm (web/src/screen.ts) puts into element. It resolves once the
 // program runs, and rejects when the node cannot start it.
-export async function openShell(handle, element, { command = SHELL, openTerm }) {
+export async function openShell(handle: Handle, element: HTMLElement, { command = SHELL, openTerm }: ShellOptions) {
   const ends = new AbortController();
   const { term, resized } = openTerm(element, ends.signal);
   term.options.convertEol = false; // the tty of the program does that

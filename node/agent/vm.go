@@ -25,7 +25,7 @@ import (
 // to the kube-apiserver (100.80.0.1:6443) and opens those to the kubelet.
 
 // lateImages is the page: it starts the VM before it has the last layers of the
-// node image, and answers with their files (lateFile in ntab/nodenet.js).
+// node image, and answers with their files (lateFile in ntab/nodenet.ts).
 const lateImages = "http://node-image.tabernetes"
 
 // pullAhead pulls images before the kubelet asks for them: pause, which every
@@ -95,7 +95,7 @@ func linkLate(ctx context.Context, page layerSource, mount func(number, dir stri
 }
 
 // reportReady logs that the node is Ready: join --here waits for that line
-// (ntab/vmnode.js). It asks with the client certificate of the kubelet, and
+// (ntab/vmnode.ts). It asks with the client certificate of the kubelet, and
 // writes the files of flannel once the node has a pod CIDR.
 func reportReady(ctx context.Context, tok offerToken) {
 	var flannel sync.Once
@@ -187,7 +187,7 @@ func vmMounts() error {
 // writeMirrors sends containerd to the page for the images of the registries
 // that have a mirror there. The page makes a fetch() of every request on port
 // 80 (host/http.mjs), and one to such a registry goes to its mirror
-// (nodeNetwork in ntab/nodenet.js). So containerd asks the registry itself,
+// (nodeNetwork in ntab/nodenet.ts). So containerd asks the registry itself,
 // without TLS.
 func writeMirrors(dir, preloaded string, registries []string) error {
 	for _, r := range registries {

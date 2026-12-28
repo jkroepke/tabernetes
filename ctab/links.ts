@@ -1,6 +1,6 @@
 // The ways between the pods of the browsers, and between them and a real node.
 //
-// Two ends of a way are a pod (vm.ts) or a node of join (vmnode.js). Their workers exchange IP
+// Two ends of a way are a pod (vm.ts) or a node of join (vmnode.ts). Their workers exchange IP
 // packets over a MessagePort (podLinks, in the worker), and the kubelet side introduces them to each other
 // when the first packet goes from one to the other (peer).
 import { SPARE } from "../vm/host/tcpip.mjs";

@@ -10,6 +10,9 @@ export type Send = (message: object, transfer?: Transferable[]) => void;
 /** What the ways between the pods and the gateway use of a Network, and what a Router (of a node) has too. */
 export type PacketNetwork = Pick<Network, "spares" | "recycle" | "defer"> & { flows: Pick<Network["flows"], "receive" | "unlink"> };
 
+/** A UDP flow or a ping of the pod (Flow in vm/host/flows.mjs). */
+export type Flow = ReturnType<Network["flows"]["open"]>;
+
 /** The mirrors of the registries (the option registry of createCluster). */
 export type Registry = string | Record<string, string | { url: string; headers?: Record<string, string>; parts?: string }>;
 
@@ -61,7 +64,7 @@ export interface VMOptions extends VMFiles {
   /** The tab that should carry the connections to a node that is the gateway. */
   tab?: string;
   spawn?: Spawn;
-  /** The VM of a node (vmnode.js), always with the kernel for several CPUs: neither the prepared worker of the first pod nor a spare one is for it. */
+  /** The VM of a node (vmnode.ts), always with the kernel for several CPUs: neither the prepared worker of the first pod nor a spare one is for it. */
   node?: boolean;
 }
 
@@ -178,7 +181,7 @@ export interface StartOptions {
   /** what the volume .node has (nodeVolume in podconfig.go) */
   nodeFiles?: Record<string, any>;
   resolvConf?: string;
-  // of a node (vmnode.js)
+  // of a node (vmnode.ts)
   node?: boolean;
   cluster?: string;
   mirrors?: Record<string, unknown>;

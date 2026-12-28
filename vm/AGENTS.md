@@ -868,7 +868,7 @@ program waited for another one, for a timer or for the download. Now:
 1. The VM starts before the image is complete. What the kubelet does not need for its start is in the last layers, 94
    of 141 MB (and since 2026-12-27 the 21 MB of kube-network-policies): the images of kube-proxy, CoreDNS and flannel, `crictl` and `runc`. The label `io.tabernetes.late-layers` says
    how many these are. The image mirror of the agent asks the page for a blob that is not on its disk yet
-   (`http://node-image.tabernetes`, `lateFile` in `nodenet.js`), and once all are there, the agent mounts them for
+   (`http://node-image.tabernetes`, `lateFile` in `nodenet.ts`), and once all are there, the agent mounts them for
    `crictl` and `runc` (`linkLate` in `node/agent/vm.go`).
 2. containerd and the kubelet start at once. The kubelet needs containerd, but not in the half second before it reads
    its configuration. So that file is a pipe, and the agent writes to it when the socket of containerd is there
@@ -897,7 +897,7 @@ What is easy to break:
 - Pods start before kube-proxy and flanneld have their rules, which also give the packets of pods the address of the
   node. Until then the page answers for the Service kubernetes (`10.96.0.1:443`), and to the address that asked
   (`tcpip.mjs`): the first connection of CoreDNS got no answer once and waited 30 s, on an M4 in 8 of 8 rounds. What a pod
-  sends to the cluster DNS, another Service or a pod is refused (`nodeNetwork` in `nodenet.js`), or the page would
+  sends to the cluster DNS, another Service or a pod is refused (`nodeNetwork` in `nodenet.ts`), or the page would
   answer it as the internet. To see this on every machine, let flanneld start later (`sleep 9` in front of it).
 
 What is left on an M4, in seconds since the start of the agent: containerd listens at 0.24 (0.1 of it for the question
@@ -948,7 +948,7 @@ windows (9 of 20 s): one after the other, the same node takes 160 to 240 ms. Not
 - Timers that may be 4 ms late (`PR_SET_TIMERSLACK`), so that they fire together: 7 % less, but every process
   inherits it, and so the pods.
 
-**The images come from the store of the page** (2026-12-27, `node/agent/snapshots.go`, `ntab/nodeimages.js`).
+**The images come from the store of the page** (2026-12-27, `node/agent/snapshots.go`, `ntab/nodeimages.ts`).
 containerd unpacked every image into its tmpfs, also a layer that the page had for its own pods. Now the
 agent is the snapshotter of containerd (a proxy plugin, as stargz and nydus are). Before containerd
 downloads a layer, it prepares a snapshot for it, and the agent asks the page
@@ -979,7 +979,7 @@ packets of it come in one batch, each gets an entry of its own, and Linux drops 
 again, `tcpip.mjs` did not: the kubelet waited 47 s for its certificate, until HTTP/2 gave the connection
 up, and then up to 45 s in the back-off of its informers. One CPU does the same when two packets come
 together. Besides sending again, a node now takes its packets one by one (`net.core.gro_normal_batch=1` in
-`ntab/vmnode.js`), so that this one is not lost: no difference for 64 MiB to a program (Node.js, 5
+`ntab/vmnode.ts`), so that this one is not lost: no difference for 64 MiB to a program (Node.js, 5
 rounds, 813 -> 910 MB/s with one CPU, 823 -> 816 with 4).
 
 **Alpine instead of Debian** (2026-12-25): the system part of the image is ~6 instead of 26 MB, and the node is Ready

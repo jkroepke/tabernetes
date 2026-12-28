@@ -148,7 +148,7 @@ lines and links to `docs/`.
   the node of `join --here`, and `web/` is the API and the page above them. ESLint refuses an import from a layer
   above (`web/eslint.config.mjs`). `web/src/vmworker.ts` is the entry of the worker of a VM: it puts `ctab/`, `ntab/`
   and zstd, an npm package, together. All of it is one npm package.
-- **The code of the page is TypeScript** (Joe, 2026-12-28): `web/src/` and `ctab/`, then `ntab/` and `vm/`. Tests and
+- **The code of the page is TypeScript** (Joe, 2026-12-28): `web/src/`, `ctab/` and `ntab/`, `vm/` last. Tests and
   build scripts stay JavaScript. Rules and traps: "TypeScript" in `web/AGENTS.md`.
 - **Pods run on our own Linux, compiled to WebAssembly** (`vm/`,
   since 2026-12-24, the only runtime since 2026-12-25). `arch/wasm` of
