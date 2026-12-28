@@ -66,6 +66,7 @@ async function measure(where, builds, pods, run, pass) {
         }
       }
     }
+    run.version = where.version;
     write(run); // what is there already, if somebody stops it
   }
   process.stderr.write("\r\x1b[K");
