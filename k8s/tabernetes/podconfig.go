@@ -39,7 +39,7 @@ import (
 // secret, downwardAPI, projected (with the token of the service account)
 // and emptyDir. The page puts the files of the volumes into the root file
 // system of the VM (vmworker.js), and init binds them into the containers
-// (wasmkernel/init/init.c). volumes.go keeps the files up to date.
+// (vm/init/init.c). volumes.go keeps the files up to date.
 
 // volDir is where the page puts the volume name in the VM.
 func volDir(name string) string { return "/.tabernetes/v/" + name }

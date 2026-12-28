@@ -24,7 +24,7 @@ import (
 // metrics-server in a pod reads it. Nothing is measured until someone asks: the
 // kernel of a pod counts the CPU time and the memory of its processes anyway,
 // and init adds them up for each container (session_stats in
-// wasmkernel/init/init.c). The metrics for Prometheus are in kubeletmetrics.go.
+// vm/init/init.c). The metrics for Prometheus are in kubeletmetrics.go.
 
 type usage struct {
 	cpu    time.Duration // since the container started

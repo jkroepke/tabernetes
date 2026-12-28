@@ -91,7 +91,7 @@ flowchart LR
 - The control plane runs in a shared worker; every tab of the page joins it
   as a node.
 - Every pod has its own Linux 7.3, compiled to WebAssembly
-  ([`wasmkernel/`](wasmkernel)). Only the programs of the image are emulated,
+  ([`vm/`](vm)). Only the programs of the image are emulated,
   by an AArch64 CPU with a JIT compiler. Pods have Services, cluster DNS,
   NetworkPolicies and volumes in the storage of the browser.
 - The cluster survives a reload.
@@ -126,7 +126,7 @@ the CPU of the pods need Docker.
 ```bash
 mise run build       # everything into dist/
 mise run test        # etcd shim tests, shell tests, go vet of the agent
-mise run test-wasmkernel  # the kernel, the CPU and init of the pods
+mise run test-vm      # the kernel, the CPU and init of the pods
 mise run lint        # ESLint, and tsc for the types of the npm package
 ```
 

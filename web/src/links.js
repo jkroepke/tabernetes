@@ -3,7 +3,7 @@
 // Two ends of a way are a pod (vm.js) or a node of join (vmnode.js). Their workers exchange IP
 // packets over a MessagePort (podLinks, in the worker), and the kubelet side introduces them to each other
 // when the first packet goes from one to the other (peer).
-import { SPARE } from "../../wasmkernel/host/tcpip.mjs";
+import { SPARE } from "../../vm/host/tcpip.mjs";
 
 // peer is a pod or a node for the others. send(message, transfer) goes to its worker, which
 // asks about each flow with an id and gets one of the answers here.
@@ -64,7 +64,7 @@ export function nodePeer(port) {
 }
 
 // podLinks are the ways of one worker. network() is its Network (or Router, of a node), or
-// nothing yet. A port carries IP packets of the two kernels (wasmkernel/host/flows.mjs).
+// nothing yet. A port carries IP packets of the two kernels (vm/host/flows.mjs).
 //
 // A message costs both threads some 40 us, more than the kernel needs for a
 // packet of 64 KiB. So a kernel in a large transfer sends the packets of a

@@ -1,10 +1,10 @@
 // A shell on a node in this tab (join --here), in a terminal of its own: a program
 // beside the kubelet and containerd, started by the init of the VM like kubectl
 // exec in a pod. It needs neither the control plane nor a ready node.
-import { openSession } from "../../wasmkernel/api/session.mjs";
+import { openSession } from "../../vm/api/session.mjs";
 import { openTerm } from "./screen.js";
 
-const EXEC_PORT = 60250; // of init (wasmkernel/init/init.c)
+const EXEC_PORT = 60250; // of init (vm/init/init.c)
 
 // connection is a connection of a VM (connect in vm.js) as session.mjs uses one.
 // shown(fn) calls fn once the terminal has shown all that came: the node waits while the

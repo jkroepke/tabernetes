@@ -6,8 +6,8 @@ the CPU of the pods need Docker.
 ```bash
 mise run build       # everything into dist/
 mise run test        # etcd shim tests, shell tests, go vet of the agent
-mise run wasmkernel  # the kernel, the CPU and init of the pods (Docker)
-mise run test-wasmkernel  # their tests in Node.js, also with the kernel of a node on several CPUs
+mise run vm           # the kernel, the CPU and init of the pods (Docker)
+mise run test-vm      # their tests in Node.js, also with the kernel of a node on several CPUs
 mise run test-backend     # the server for images, joining and the internet (backend/)
 mise run lint        # ESLint, Oxlint for forgotten awaits, and tsc for the types of the npm package
 mise run dist        # dist/ packed into .build/tabernetes.tar.gz, the asset of a release
@@ -28,7 +28,7 @@ flowchart LR
   split --> zst["tabernetes.wasm.zst"]
   web["web/ (esbuild)"] --> js["tabernetes.js, workers"]
   linux["jkroepke/linux:<br/>release of the kernel"] --> wkd
-  cpu["wasmkernel/cpu (Rust),<br/>wasmkernel/init (C),<br/>wasmkernel/smp.mjs"] --> wkd["wasmkernel/Dockerfile"]
+  cpu["vm/cpu (Rust),<br/>vm/init (C),<br/>vm/smp.mjs"] --> wkd["vm/Dockerfile"]
   wkd --> wk["vm/: vmlinux.wasm,<br/>a64-cpu.wasm, init,<br/>node/vmlinux.wasm"]
   zst --> dist[("dist/")]
   js --> dist

@@ -25,7 +25,7 @@ export function withBackend(options) {
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new TypeError(`backend: ${url.protocol} is no protocol of a backend, use https:`);
   const base = `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
   // The login of a reverse proxy in front of it. An EventSource (relay) and a WebSocket (gateway) cannot send
-  // one, and the index gets the one of its mirror (mirrorEndpoint in wasmkernel/api/images.mjs).
+  // one, and the index gets the one of its mirror (mirrorEndpoint in vm/api/images.mjs).
   const withLogin = url.username || url.password ? base.replace("//", `//${url.username}:${url.password}@`) : base;
   // Another computer cannot reach a backend on this one, and the nodes of join --keep and --remote are there.
   const local = /^(localhost|.+\.localhost|127\.[\d.]+|\[::1\])$/.test(url.hostname);

@@ -20,7 +20,7 @@
       "enabled": false
     },
     {
-      "description": "The pod kernel (jkroepke/linux) stays on 7.3, a longterm series (AGENTS.md). Its releases merge when the tests (mise run test-wasmkernel) pass.",
+      "description": "The pod kernel (jkroepke/linux) stays on 7.3, a longterm series (AGENTS.md). Its releases merge when the tests (mise run test-vm) pass.",
       "matchPackageNames": [
         "jkroepke/linux"
       ],
@@ -35,9 +35,9 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "The pod kernel in wasmkernel/Dockerfile: a release of jkroepke/linux (v7.3.11-tabernetes-wasm.1) and the sha256 of its kernel.tar.gz. Releases of other architectures do not match the versioning.",
+      "description": "The pod kernel in vm/Dockerfile: a release of jkroepke/linux (v7.3.11-tabernetes-wasm.1) and the sha256 of its kernel.tar.gz. Releases of other architectures do not match the versioning.",
       "managerFilePatterns": [
-        "/(^|/)wasmkernel/Dockerfile$/"
+        "/(^|/)vm/Dockerfile$/"
       ],
       "matchStrings": [
         "ADD --checksum=sha256:(?<currentDigest>[a-f0-9]{64}) https://github\\.com/(?<depName>jkroepke/linux)/releases/download/(?<currentValue>v[^/]+)/"

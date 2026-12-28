@@ -1,6 +1,6 @@
 // Persistent volumes of the tab pods (k8s/tabernetes/provision.go) in the
 // origin private file system: tabernetes/volumes/<PV name>/ with the three
-// files of a volume of the runtime (wasmkernel/api/volume.mjs): `data` has
+// files of a volume of the runtime (vm/api/volume.mjs): `data` has
 // the pages of the files, `index-0` and `index-1` the tree, written in
 // turn. The worker of a pod (vmworker.js) holds them open while the pod
 // runs: the kernel reads a page from `data` when a program does, and writes
@@ -10,7 +10,7 @@
 // file, read whole at the start of a pod and written back file by file.
 // openVolume turns such a volume into the new files.
 
-import { openVolume as open } from "../../wasmkernel/api/volume.mjs";
+import { openVolume as open } from "../../vm/api/volume.mjs";
 
 async function volumesDir(create) {
   // Safari has the storage, but gives a private window none
@@ -136,7 +136,7 @@ async function convert(dir, files, vol) {
 }
 
 // openVolume opens the files of a volume for the machine of a pod (the
-// store of a volume of wasmkernel/api: {data, index}), and makes them first
+// store of a volume of vm/api: {data, index}), and makes them first
 // when the volume is new or of the format of before.
 export async function openVolume(name) {
   const dir = await (await volumesDir(true)).getDirectoryHandle(name, { create: true });

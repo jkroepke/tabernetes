@@ -42,7 +42,7 @@ func vmSize(spec *corev1.PodSpec) int64 {
 
 // podCPUs is how many CPUs the VM gets: as many whole ones as the CPU limit of the
 // pod has. A pod without a limit has one: its kernel and its programs
-// start faster with one (wasmkernel/AGENTS.md, "Several CPUs"). The computer may
+// start faster with one (vm/AGENTS.md, "Several CPUs"). The computer may
 // have fewer, and the kernel is built for eight.
 func podCPUs(spec *corev1.PodSpec) int64 {
 	return max(podLimit(spec, corev1.ResourceCPU, (*resource.Quantity).MilliValue)/1000, 1)
@@ -77,7 +77,7 @@ const (
 	mib = 1 << 20
 	// a pod without a limit has this memory, and every VM reserves as much
 	// (DEFAULT_MEMORY of vmworker.js, for a VM ahead of its pod, and of
-	// wasmkernel/api/machine.mjs). The kernel takes it only when the pod needs it.
+	// vm/api/machine.mjs). The kernel takes it only when the pod needs it.
 	vmDefaultMemory = 1024 * mib
 	// the same on a phone or tablet: Safari on an iPhone 11 lets a page reserve
 	// 4 GiB in all, which would be gone with handheldPods pods

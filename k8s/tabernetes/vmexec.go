@@ -19,7 +19,7 @@ import (
 )
 
 // kubectl exec and attach for a pod in a VM. Its init listens on
-// vmExecPort (wasmkernel/init/init.c), and the kubelet connects to it through the
+// vmExecPort (vm/init/init.c), and the kubelet connects to it through the
 // network card of the VM, as port-forward does. The kubelet sends one line of
 // JSON, then both sides send frames: one byte type, four bytes big-endian
 // length, the payload.

@@ -11,7 +11,7 @@ the repository, or are names of files in `web/src`.
 ## The page and its workers
 
 - **Registries with the same images as another one** (`COPIES` in
-  `wasmkernel/api/images.mjs`, 2026-12-26): `public.ecr.aws/docker/...` (Argo
+  `vm/api/images.mjs`, 2026-12-26): `public.ecr.aws/docker/...` (Argo
   CD) and `mirror.gcr.io` are Docker Hub, `reg.kyverno.io` is `ghcr.io`, with
   the same digests. They go through the mirror of the original, unless they have
   one of their own.
@@ -27,7 +27,7 @@ the repository, or are names of files in `web/src`.
   (`warm_pod`: the mount of tabfs, the namespaces, the first packet) and makes
   the system calls of servers: V8 compiles a Wasm function at its first call
   on the thread of the pod, and that took 24 of ~300 ms of an nginx start, now 3.7 ms
-  ("Traces of a first pod" in `wasmkernel/AGENTS.md`). A pod
+  ("Traces of a first pod" in `vm/AGENTS.md`). A pod
   that starts meanwhile ends the warm-up. The tab makes
   the worker itself, not through the shared worker: that one is busy after
   the prompt, and its answer came 1-3 s late. Later spare workers do not
@@ -35,12 +35,12 @@ the repository, or are names of files in `web/src`.
   page load, with the control plane boot, it made the prompt of a reload
   later.
 - **One worker compiles the hot code of all pods of a tab** (`compileWorker`
-  in `vm.js`, `wasmkernel/host/ahead.mjs`, 2026-12-27): a module of the JIT cost
+  in `vm.js`, `vm/host/ahead.mjs`, 2026-12-27): a module of the JIT cost
   the thread of the pod 0.5 ms (M4) or more, and the program stood still for it.
   Now it goes on in the interpreter meanwhile. One worker for all, because it
   takes 7 to 8 MiB and needs to know nothing of a pod. A pod compiles its code
   itself when that worker is late or gone, so its end harms nobody. The design
-  and the numbers: "Another thread compiles" in `wasmkernel/cpu/AGENTS.md`.
+  and the numbers: "Another thread compiles" in `vm/cpu/AGENTS.md`.
 - **Hibernation** (`web/src/hibernate.js`, `cluster.js`): when the last tab
   closes, the worker copies memory, Wasm globals (the build exports them as
   `g<i>`), the fs and `go._values` in one JavaScript task, gzips the memory
