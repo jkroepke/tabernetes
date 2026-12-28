@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // A node of join --docker is the gateway of the pods in the tabs (web/src/nodegateway.js, node/agent/gateway.go),
 // on the real page (page.mjs, without GATEWAY). Only its agent runs here, without a kubelet, so this needs
-// no Docker; docker.cjs has the whole node. The outside is this machine. Takes about 30 seconds.
+// no Docker; docker.cjs has the whole node. The outside is this machine. Takes about a minute.
 //
 //   (cd ../node/agent && go build -o /tmp/agent .)
 //   AGENT_BIN=/tmp/agent node nodegateway.cjs [URL of page.mjs]
-const crypto = require("node:crypto"), dgram = require("node:dgram"), http = require("node:http"), os = require("node:os");
+const crypto = require("node:crypto"), dgram = require("node:dgram"), http = require("node:http"), net = require("node:net"), os = require("node:os");
 const { spawn } = require("node:child_process");
 const { openTab } = require("./tab.cjs");
 
@@ -19,7 +19,7 @@ function check(name, ok, detail = "") {
 
 // An address of this machine that is not 127.0.0.1, which a pod takes for itself
 const HOST = Object.values(os.networkInterfaces()).flat().find((a) => a.family === "IPv4" && !a.internal).address;
-const WEB = 18080, UDP = 18082, DENIED = 18083;
+const WEB = 18080, UDP = 18082, DENIED = 18083, HELD = 18084;
 const file = crypto.randomBytes(32 << 20), sum = crypto.createHash("md5").update(file).digest("hex");
 
 const servers = [
@@ -30,9 +30,10 @@ const servers = [
     } else s.end(q.url === "/file" ? file : "hello");
   }).listen(WEB, "0.0.0.0"),
   http.createServer((q, s) => s.end("secret")).listen(DENIED, "0.0.0.0"),
+  net.createServer((c) => c.on("error", () => {}).resume()).listen(HELD, "0.0.0.0"),
   dgram.createSocket("udp4").bind(UDP, HOST), // so that its answers come from there
 ];
-servers[2].on("message", (m, from) => servers[2].send(m, from.port, from.address));
+servers.at(-1).on("message", (m, from) => servers.at(-1).send(m, from.port, from.address));
 
 const agents = [];
 // join connects an agent to the tab
@@ -42,7 +43,7 @@ async function join(tab) {
     (globalThis.joins ??= {})[j.name] = j;
     return { command: j.command, name: j.name };
   });
-  const agent = spawn(process.env.AGENT_BIN, ["-no-kubelet", "-stun", "", "-gateway-allow", [WEB, UDP].map((p) => `${HOST}:${p}`).join(), "join", command.split(" ").pop()], { stdio: ["ignore", "pipe", process.env.VERBOSE ? "inherit" : "ignore"] });
+  const agent = spawn(process.env.AGENT_BIN, ["-no-kubelet", "-stun", "", "-gateway-allow", [WEB, UDP, HELD].map((p) => `${HOST}:${p}`).join(), "join", command.split(" ").pop()], { stdio: ["ignore", "pipe", process.env.VERBOSE ? "inherit" : "ignore"] });
   agents.push(agent);
   const answer = await new Promise((resolve, reject) => {
     let out = "";
@@ -87,10 +88,24 @@ async function join(tab) {
 
     const second = await join(tab);
     await new Promise((res) => { setTimeout(res, 3000); });
+    // a connection that stays open: neither side ends it
+    const open = `:${HELD.toString(16).toUpperCase()} 01 `;
+    await run(`mkfifo /q; nc ${HOST} ${HELD} <>/q >/dev/null 2>&1 & sleep 1`);
+    r = await run("cat /proc/net/tcp");
+    check("a connection stays open when a second node comes", r.out.includes(open), r.out);
     first.kill();
+    r = await tab.until("kubectl exec p -- cat /proc/net/tcp", (x) => !x.code && !x.out.includes(open), 10000);
+    check("it ends when its node leaves", r.ok, r.out);
     r = await tab.until(`kubectl exec p -- ${get}`, (x) => x.out === "hello", 20000);
-    check("the next node takes over when the first one leaves", r.ok, r.out);
-    second.kill();
+    check("the next node takes over", r.ok, r.out);
+    const third = await join(tab);
+    await new Promise((res) => { setTimeout(res, 3000); });
+    // without a goodbye: the browser gives up on the connection after about 15 s
+    second.kill("SIGKILL");
+    t = Date.now();
+    r = await tab.until(`kubectl exec p -- ${get}`, (x) => x.out === "hello", 60000);
+    check(`a node that came back takes over ${((Date.now() - t) / 1000).toFixed(0)} s after a crash of the other one`, r.ok, r.out);
+    third.kill();
     r = await tab.until("kubectl exec p -- nslookup -type=a example.com", (x) => x.out.includes("192.168.87.1"), 20000);
     check("without a node, fetch() again", r.ok, r.out);
   } finally {

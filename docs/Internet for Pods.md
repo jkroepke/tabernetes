@@ -28,8 +28,13 @@ flowchart LR
 Type `join`, start the node, and the pods in the tab reach the internet, also
 those that ran before. The names have their real addresses then. When the node
 leaves, open connections end, and it is as before: only HTTP through the
-browser. With several nodes, the pods take the first one, and the next one when
-that leaves.
+browser.
+
+With several nodes, a pod uses one of them at a time, normally the one that came
+first. When that node stops, its open connections end, and new ones go through
+another node at once. When a node crashes or loses its network, the browser needs
+about 15 to 20 seconds to notice, and until then new connections of the pod fail. A
+node that comes back takes no pods away from the other one.
 
 The connections come from the computer of the node, with its address. There is no
 token: only the tabs of your cluster have a connection to the node. The pods in
