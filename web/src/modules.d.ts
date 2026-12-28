@@ -10,3 +10,6 @@ declare module "@novnc/novnc" {
     addEventListener(type: string, listener: (e: CustomEvent) => void): void;
   }
 }
+
+// Of Go, not in Git: mise run wasm-exec puts it here. It sets globalThis.Go (globals.d.ts).
+declare module "*/wasm_exec.js";
