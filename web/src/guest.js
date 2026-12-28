@@ -21,6 +21,7 @@
 // gives the guest a new one, with which it comes back after a lost connection or a
 // reload. iOS stops the page when the phone is locked, so this happens often.
 import { relay as relayWorker } from "./bridge.js";
+import { browserOf } from "./browser.js";
 import { DEFAULT_RELAY, b64url, exchange, gatheringComplete, listen } from "./relay.js";
 import { preload, takeWorker, unsupported } from "./vm.js";
 import { wire } from "./wire.js";
@@ -174,15 +175,6 @@ export async function inviteGuest({ page, relay, stun, vm, open, real, leave, ch
 // A guest or a tablet has little memory for a page, and stops it in the background. Safari
 // on an iPad says that it is a Mac.
 const handheld = /iPhone|iPad|Android/.test(navigator.userAgent) || /Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1;
-
-// browserOf is "Safari 27.3 on iPhone", for kubectl get nodes -o wide.
-export function browserOf({ userAgent: ua, userAgentData } = navigator) {
-  const system = userAgentData?.platform || (/iPhone|iPad|Android/.exec(ua) ?? /Windows|Mac|Linux/.exec(ua))?.[0];
-  // Edge names Chrome too, and Chrome names Safari
-  const [name, version] = [["Edge", /Edg(?:A|iOS)?\/(\d+)/], ["Firefox", /(?:Firefox|FxiOS)\/(\d+)/], ["Chrome", /(?:Chrome|CriOS)\/(\d+)/], ["Safari", /Version\/([\d.]+)/]]
-    .map(([n, re]) => [n, re.exec(ua)?.[1]]).find(([, v]) => v) ?? ["Browser", ""];
-  return [name, version, system && `on ${system === "Mac" ? "macOS" : system}`].filter(Boolean).join(" ");
-}
 
 // ownFiles makes the messages to the worker of a pod safe: the guest runs what the
 // other browser says, but only with the files of its own page, and a pod gets no volume

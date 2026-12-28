@@ -342,9 +342,9 @@ test("the CPU and the memory that each container uses", { skip, timeout: 60000 }
 
 // lscpu takes a vendor and a revision as arm64 has them ("CPU implementer", "CPU revision") beside these for another kind of CPU,
 // and gcc needs an implementer, else -march=native leaves the features out
-test("/proc/cpuinfo", { skip, timeout: 60000 }, async (t) => {
-  for (const release of ["", "1.2.3"]) {
-    const pod = await start(t, [{ args: SLEEP }], {}, { cmdline: `console=hvc0 quiet loglevel=3${release && ` wasm.release=${release}`}` });
+test("the names of the machine: /proc/cpuinfo, /sys/class/dmi/id", { skip, timeout: 60000 }, async (t) => {
+  for (const [release, product] of [["", ""], ["1.2.3", "tabernetes in Chrome 159 on macOS"]]) {
+    const pod = await start(t, [{ args: SLEEP }], {}, { cmdline: `console=hvc0 quiet loglevel=3${release && ` wasm.release=${release} wasm.product="${product}"`}` });
     const blocks = (await exec(pod, 0, "cat", "/proc/cpuinfo")).out.trim().split("\n\n").map((b) => b.split("\n").map((l) => l.split(/\s*: /)));
     assert.equal(blocks.length, Math.max(cpus, 1));
     for (const [i, b] of blocks.entries()) {
@@ -354,6 +354,9 @@ test("/proc/cpuinfo", { skip, timeout: 60000 }, async (t) => {
       assert.deepEqual([f.processor, f.vendor_id, f["model name"], f.revision ?? f["CPU revision"], f.implementer], [`${i}`, "jkroepke", "tabernetes", release || "0", "0x00"]);
       assert.match(f.Features, /^fp asimd .*atomics/);
     }
+    const { out } = await exec(pod, 0, "sh", "-c", "cd /sys/class/dmi/id && grep . *_*");
+    assert.deepEqual(out.trim().split("\n"), ["board_name:tabernetes", "board_vendor:jkroepke", `product_name:${product || "tabernetes"}`,
+      ...release ? [`product_version:${release}`] : [], "sys_vendor:jkroepke"]);
   }
 });
 

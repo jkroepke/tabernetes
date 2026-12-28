@@ -178,7 +178,9 @@ on a server. A real node in the tab runs on
 `kubectl get node -o wide` shows the kernel of a tab node (`7.3.11-jkroepke`)
 and its runtime with the version of Tabernetes (`ctab://2.3.0`). `lscpu` in a
 pod shows the emulated CPU: the vendor `jkroepke`, the model name `tabernetes`
-and, as the model, the version of Tabernetes.
+and, as the model, the version of Tabernetes. Programs that ask for the computer,
+such as Geekbench, find its names in `/sys/class/dmi/id`, with your browser and system:
+`tabernetes in Chrome 159 on macOS`.
 
 ## Start of a pod
 

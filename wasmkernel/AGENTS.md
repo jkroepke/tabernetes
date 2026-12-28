@@ -48,6 +48,13 @@ in the history of both repositories.
   without an implementer, so there is a line `implementer`, which `lscpu` does not know. Go
   programs read the revision as a number (gopsutil), so a build that is no release gives none.
   `MIDR_EL1` is still that of a Cortex-A76, because programs choose their code by it.
+- **The names of the computer** are in `/sys/class/dmi/id` (`sys_vendor`, `product_name`,
+  `product_version`, `board_vendor`, `board_name`; Joe, 2026-12-28): Geekbench showed "N/A" as its
+  model and mainboard. The page puts its browser into the product (`wasm.product="tabernetes in
+  Chrome 159 on macOS"`, `product` of `Machine`), so a pod can see which browser runs it. The vendor
+  stays `jkroepke`: programs find out by these files in which cloud they run. The files of upstream
+  need the tables of a firmware. `/sys/firmware/devicetree`, the other place on arm64, is hidden
+  from containers by containerd and Docker.
 - **A vdso with the clock** (`arch/wasm/kernel/vdso/`): the image is a program for arm64,
   built with the same clang (`--target=aarch64`) and the ELF linker of LLVM (`ld.lld`, in
   the package of `wasm-ld`), and mapped into every process after a page of data
