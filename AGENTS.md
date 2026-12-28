@@ -152,7 +152,7 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   numbers and dead ends are in `wasmkernel/AGENTS.md` and
   `wasmkernel/cpu/AGENTS.md`: read them before you change or measure
   something there. After a change of `wasmkernel/`, `vmworker.js` or `vm.go`,
-  run `wasmkernel/test/browser/check.cjs` in Chromium and Firefox (not in CI, it
+  run `e2e/check.cjs` in Chromium and Firefox (not in CI, it
   needs a registry; `release-checks.yaml` runs it).
 - **It needs JSPI**: Chrome 137, Firefox 153, Safari 27. Older browsers are
   not supported for pods (Joe, 2026-12-25: "Browsers too old we dont
@@ -289,7 +289,7 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   are small.
 - Any image on the pod kernel in Node.js, without a browser or Docker:
   `wasmkernel/test/pull.sh <image> <dir>`, then `test/app.mjs <dir>` (`--http
-  80/`, `PROF=x.cpuprofile`). `test/browser/page.mjs` serves a build with the
+  80/`, `PROF=x.cpuprofile`). `e2e/page.mjs` serves a build with the
   stand-in of the registry, `check.cjs` runs the list of pod features and
   `firstpod.cjs` measures the first pod, all with a stock Firefox too
   (`FIREFOX=<path>`).
@@ -306,8 +306,8 @@ New numbers and dead ends go there, not into this file: agents load it in every 
   should work with the same `WEBDRIVER`, not tried yet.
 - Before a release: the workflow `release-checks.yaml` runs the checks below on
   GitHub, started by hand or through the API (`docs/Building.md`, "Checks before a
-  release"). A new check of `test/browser` belongs into its matrix and `ci.sh`.
-- The conformance tests of Kubernetes: `wasmkernel/test/browser/conformance.cjs`
+  release"). A new check of `e2e/` belongs into its matrix and `ci.sh`.
+- The conformance tests of Kubernetes: `e2e/conformance.cjs`
   (its first lines say what it needs). Run it after a new Kubernetes minor and
   after larger changes of the kubelet of the tab or the pod network; the list
   of what fails by design is in `docs/Building.md`. Do not call the cluster

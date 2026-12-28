@@ -328,9 +328,9 @@ jobs:
           # docs/Node Container.md, "Linux hosts"
           sudo modprobe br_netfilter
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          node wasmkernel/test/browser/page.mjs &
-          node wasmkernel/test/browser/embed.cjs
-          node wasmkernel/test/browser/docker.cjs tabernetes-node:test
+          node e2e/page.mjs &
+          node e2e/embed.cjs
+          node e2e/docker.cjs tabernetes-node:test
 
   eslint:
     name: eslint

@@ -21,7 +21,7 @@ trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 page=(env OUTSIDE_PORT=80 "REGISTRIES=registry.k8s.io,quay.io")
 if [ "$check" = parts ]; then
   index="$(mktemp -d)"
-  (cd ../../../indexer && go build -o "$index/indexer" .)
+  (cd ../indexer && go build -o "$index/indexer" .)
   "$index/indexer" -dir "$index/data" -upstream http://127.0.0.1:8079 &
   pids+=("$!")
   # a link of 50 Mbit/s
@@ -31,7 +31,7 @@ if [ "$check" = gateway ]; then
   # gateway.cjs starts it, with rules for this machine
   GATEWAY_BIN="$(mktemp -d)/gateway"
   export GATEWAY_BIN
-  (cd ../../../gateway && go build -o "$GATEWAY_BIN" .)
+  (cd ../gateway && go build -o "$GATEWAY_BIN" .)
   page+=("GATEWAY=ws://127.0.0.1:8090#the-token-of-the-test")
 fi
 "${page[@]}" node page.mjs &

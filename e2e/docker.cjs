@@ -8,7 +8,7 @@ const { spawnSync } = require("node:child_process"), fs = require("node:fs"), pa
 const { openTab } = require("./tab.cjs");
 
 const [image, url = "http://127.0.0.1:8079"] = process.argv.slice(2);
-const flags = fs.readFileSync(path.join(__dirname, "../../../web/src/join.js"), "utf8").match(/NODE_FLAGS = "([^"]+)"/)[1].replace("--pull always", "");
+const flags = fs.readFileSync(path.join(__dirname, "../web/src/join.js"), "utf8").match(/NODE_FLAGS = "([^"]+)"/)[1].replace("--pull always", "");
 const t0 = Date.now();
 let failed = 0;
 function check(name, ok, detail = "") {

@@ -73,4 +73,4 @@ the repository.
     4.8), Redis 5.1 -> 2.7 (6.9 -> 5.0).
   - No gain beyond the noise: places every 64 or 128 KiB, none or two parts
     ahead, a read-ahead that grows (on a near link).
-  - Test: `wasmkernel/test/browser/parts.cjs`, with the indexer.
+  - Test: `e2e/parts.cjs`, with the indexer.

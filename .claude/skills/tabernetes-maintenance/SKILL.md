@@ -29,7 +29,7 @@ Repositories: `jkroepke/tabernetes` (product) and `jkroepke/linux` (the kernel o
 5. After a Kubernetes minor, or when the build says that too many names of `k8s/hot.txt` are gone, run `mise run train` (without mise: `TRAIN=1 k8s/build.sh ...`) and commit `k8s/hot.txt`.
 6. Run vet for `js/wasm`, the etcd shim tests and the shell tests (Wasm tests need `env -i`).
 7. Compare the browser start with the last release: the release tarball against the same tarball with the new binary, headless Chromium, alternating rounds, medians. Type `kubectl run` at the prompt, 3 s after it and 10 s after it. A prompt that comes sooner makes the 3 s case look slower, because the command then meets the start of the controller-manager.
-8. After a Kubernetes minor, run its conformance tests against the page (`wasmkernel/test/browser/conformance.cjs`), and update the count and the list of the tests that fail in `docs/Building.md`.
+8. After a Kubernetes minor, run its conformance tests against the page (`e2e/conformance.cjs`), and update the count and the list of the tests that fail in `docs/Building.md`.
 
 ## 3. Pod kernel
 
@@ -40,7 +40,7 @@ The kernel is Linux compiled to WebAssembly (`arch/wasm`), built and released in
 3. Push the branch. Every push of a changed kernel makes a release, `v<version>-tabernetes-wasm.<n>`, so collect the changes first. Never delete or move a tag there: it is the GPL source of a kernel that we shipped.
 4. Put the version and the sha256 of the new `kernel.tar.gz` (`SHA256SUMS` of the release) into `wasmkernel/Dockerfile`, or take the PR of Renovate if there is one.
 5. Stay on 7.3: it is a longterm series with fixes until October 2028, and a normal one gets them for about three months. For the next longterm series (<https://www.kernel.org/category/releases.html>), ask the maintainer, make a new branch from its tag and take our commits over. Then update the version in `docs/`, `AGENTS.md`, `README.md`, `wasmkernel/` and `allowedVersions` in `renovate.json`.
-6. Run the checks of the real page in Chromium and Firefox (`wasmkernel/test/browser/check.cjs`), and compare the first pod of the old and the new build with `firstpod.cjs`, several rounds in turns.
+6. Run the checks of the real page in Chromium and Firefox (`e2e/check.cjs`), and compare the first pod of the old and the new build with `firstpod.cjs`, several rounds in turns.
 
 ## 4. CPU of the pods
 

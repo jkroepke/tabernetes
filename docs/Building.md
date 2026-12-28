@@ -107,13 +107,13 @@ all nodes, browsers that join and the npm API. In Chromium only, it also checks
 the Kubernetes API of the page, images that start in parts, the update of a saved
 cluster from the last release and the [conformance tests](#conformance-tests).
 
-`wasmkernel/test/browser/ci.sh` runs one of these checks on your computer. Not
+`e2e/ci.sh` runs one of these checks on your computer. Not
 covered are Safari, real phones and the page of the blog with its mirrors.
 
 ## Conformance tests
 
 Kubernetes has a list of tests that a cluster has to pass to call itself
-conformant. `wasmkernel/test/browser/conformance.cjs` runs them against the
+conformant. `e2e/conformance.cjs` runs them against the
 page: a browser with four tabs, so four nodes, and `e2e.test` of the Kubernetes
 release, which comes in through `join --kubectl`. The first lines of the script
 say what it needs.

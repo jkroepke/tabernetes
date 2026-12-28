@@ -3,7 +3,7 @@
 // ping and DNS, from a pod in the tab and from one on a real node (join --here). The outside is this machine,
 // so it needs no internet. Takes about a minute.
 //
-//   (cd ../../../gateway && go build -o /tmp/gateway .)
+//   (cd ../gateway && go build -o /tmp/gateway .)
 //   GATEWAY=ws://127.0.0.1:8090#the-token-of-the-test node page.mjs &
 //   GATEWAY_BIN=/tmp/gateway node gateway.cjs [URL of page.mjs]
 //

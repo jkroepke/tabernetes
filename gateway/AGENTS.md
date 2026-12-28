@@ -43,4 +43,4 @@ Whoever may use it acts from the network of the server, so everything is closed 
 ## Tests
 
 `mise run test-gateway`, `web/src/gateway.test.mjs`, and in a browser
-`wasmkernel/test/browser/gateway.cjs` (its first lines say what it needs; `ci.sh gateway` runs all of it).
+`e2e/gateway.cjs` (its first lines say what it needs; `ci.sh gateway` runs all of it).
