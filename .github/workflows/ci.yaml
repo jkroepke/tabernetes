@@ -158,6 +158,9 @@ jobs:
       - name: Tests of the indexer
         run: mise run test-indexer
 
+      - name: Tests of the gateway
+        run: mise run test-gateway
+
   wasmkernel-tests:
     name: Pod kernel tests
     runs-on: ubuntu-26.04-arm

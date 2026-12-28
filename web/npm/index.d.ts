@@ -44,6 +44,20 @@ export interface RegistryMirror {
   parts?: string;
 }
 
+/** A server of `gateway/` of the repository, which gives the pods the internet. */
+export interface GatewayOptions {
+  /**
+   * Its address, `wss://gateway.example.com`. A page with `https:` can use `ws:` only for
+   * `localhost`. A relative URL is one on the server of the page.
+   */
+  url: string | URL;
+  /**
+   * The token that the server asks for. Everyone who can open the page can read it, and
+   * reach with it what the server lets its clients reach.
+   */
+  token?: string;
+}
+
 export interface ClusterOptions {
   /**
    * The URL of the directory with the assets of the package
@@ -70,6 +84,14 @@ export interface ClusterOptions {
    * needs a mirror for the registry of `nodeImage`, which is `ghcr.io`.
    */
   registry?: string | Record<string, string | RegistryMirror>;
+  /**
+   * Give the pods a way to the internet, through a server that you run (`gateway/` of the
+   * repository, "Internet for pods" in the wiki). Pods in the browser then open any TCP connection,
+   * send UDP and ping outside the cluster, and names have their real addresses. So does the
+   * node of `join --here`. Default: none, and a pod reaches only HTTP servers that allow the
+   * page (CORS), through the `fetch` of the browser. There is no public server for it.
+   */
+  gateway?: string | URL | GatewayOptions;
   /** An element for the status line: the nodes, the forwarded ports and the load balancers. */
   status?: HTMLElement;
   /** The host name of the prompt. Default: tabernetes. */

@@ -5,6 +5,7 @@ const options: ClusterOptions = {
   assets: new URL("/tabernetes/", location.href),
   registry: "https://registry.example.com",
   files: { css: false },
+  gateway: { url: "wss://gateway.example.com", token: "a token of the page" },
   builtins: { hi: (args, { write }) => { write(args.join(" ")); return 0; } },
 };
 const cluster = createCluster(document.body, options);
@@ -68,6 +69,9 @@ export async function load(ms: number): Promise<number> {
 const other: { readonly tabs: number } | null = await runningCluster({ assets: "/tabernetes/" });
 console.log(other?.tabs);
 createCluster(document.body, { links: true, onNodes: (nodes) => { for (const n of nodes) if (n.state === "connected" && !n.here) console.log(n.name); } });
+createCluster(document.body, { gateway: "ws://localhost:8090" });
+// @ts-expect-error: url is required
+createCluster(document.body, { gateway: { token: "a token" } });
 createCluster(document.body, { node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
 
 if (invited()) createNode(document.body, { assets: "/tabernetes/" });

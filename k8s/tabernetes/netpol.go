@@ -34,7 +34,8 @@ import (
 //     of the selector of kube-dns;
 //   - names outside the cluster (HTTP through fetch(), web/src/vmworker.js)
 //     stand for "the internet": only an ipBlock of 0.0.0.0/0 matches them,
-//     because the real address is not known.
+//     because the real address is not known. With a gateway (internet.go) it is
+//     known, and the rules see it.
 //
 // Not checked: traffic from the node (probes, port-forward, exec, the
 // terminal). Traffic between the pods of the nodes from join does not come

@@ -47,7 +47,8 @@ import (
 //   - DNS answers what the kubernetes plugin of CoreDNS answers: A records
 //     of Services, of the pods behind headless Services (hostname.subdomain
 //     of StatefulSet pods too) and of pods (1-2-3-4.ns.pod), SRV records of
-//     named ports, CNAME of ExternalName Services and PTR records.
+//     named ports, CNAME of ExternalName Services and PTR records. For other
+//     names it asks the gateway of the page, if there is one (internet.go).
 //
 // The Services and EndpointSlices come from informers, started on the first
 // use, so a cluster without pod traffic does not pay for them.
@@ -935,8 +936,9 @@ func serveDNS(c net.Conn, resolve func(query []byte) []byte) {
 }
 
 // clusterDNS answers a DNS query (the message) of a pod in namespace ns, or
-// returns nil when it cannot parse it.
-func clusterDNS(ns string, query []byte) []byte {
+// returns nil when it cannot parse it. up answers the names outside the cluster;
+// without it, fetch() stands for them.
+func clusterDNS(ns string, query []byte, up upstream) []byte {
 	var p dnsmessage.Parser
 	h, err := p.Start(query)
 	if err != nil {
@@ -951,11 +953,22 @@ func clusterDNS(ns string, query []byte) []byte {
 	defer cancel()
 	if c, err := clusterNet(ctx); err != nil {
 		rcode = dnsmessage.RCodeServerFailure
+	} else if up != nil && isExternalName(q.Name.String()) {
+		if q.Type == dnsmessage.TypeAAAA {
+			rcode = dnsmessage.RCodeSuccess // the pods have no IPv6
+		} else if answer := up(ctx, query); answer != nil {
+			return answer
+		} else {
+			rcode = dnsmessage.RCodeServerFailure
+		}
 	} else {
 		rcode, answers, extra = c.lookup(q)
+		if up != nil {
+			answers = realAddresses(ctx, up, answers)
+		}
 	}
 	name := strings.ToLower(q.Name.String())
-	authoritative := strings.HasSuffix(name, "."+clusterDomain+".") || strings.HasSuffix(name, ".in-addr.arpa.")
+	authoritative := strings.HasSuffix(name, "."+clusterDomain+".") || strings.HasSuffix(name, reverseZone+".")
 	b := dnsmessage.NewBuilder(make([]byte, 0, 512), dnsmessage.Header{
 		ID: h.ID, Response: true, Authoritative: authoritative, RecursionDesired: h.RecursionDesired, RecursionAvailable: true, RCode: rcode,
 	})
@@ -1039,8 +1052,8 @@ func (c *clusterCache) lookup(q dnsmessage.Question) (dnsmessage.RCode, []dnsmes
 	name := strings.ToLower(q.Name.String())
 	fqdn := name
 	name = strings.TrimSuffix(name, ".")
-	if strings.HasSuffix(name, ".in-addr.arpa") {
-		return c.lookupPTR(q, fqdn, strings.TrimSuffix(name, ".in-addr.arpa"))
+	if strings.HasSuffix(name, reverseZone) {
+		return c.lookupPTR(q, fqdn, strings.TrimSuffix(name, reverseZone))
 	}
 	zone := "." + clusterDomain
 	if name == clusterDomain || name == "svc"+zone || name == "pod"+zone {
@@ -1157,9 +1170,8 @@ func (c *clusterCache) lookup(q dnsmessage.Question) (dnsmessage.RCode, []dnsmes
 // real upstream: the resolver then tries the search domains, as busybox
 // nslookup and resolvers with a small ndots do.
 func (c *clusterCache) lookupExternal(q dnsmessage.Question, fqdn, name string) (dnsmessage.RCode, []dnsmessage.Resource, []dnsmessage.Resource) {
-	labels := strings.Split(name, ".")
-	last := labels[len(labels)-1]
-	if len(labels) == 1 || last == "svc" || last == "pod" || last == "local" || last == "cluster" {
+	last := name[strings.LastIndexByte(name, '.')+1:]
+	if isRelativeName(name) {
 		return dnsmessage.RCodeNameError, nil, nil
 	}
 	for _, o := range c.svcs.List() {
@@ -1209,12 +1221,7 @@ func (c *clusterCache) srv(svc *corev1.Service, eps []endpoint, fqdn, svcFQDN, p
 // lookupPTR answers a reverse lookup of a ClusterIP or of an endpoint of a
 // headless Service.
 func (c *clusterCache) lookupPTR(q dnsmessage.Question, fqdn, rev string) (dnsmessage.RCode, []dnsmessage.Resource, []dnsmessage.Resource) {
-	parts := strings.Split(rev, ".")
-	if len(parts) != 4 {
-		return dnsmessage.RCodeNameError, nil, nil
-	}
-	slices.Reverse(parts)
-	ip := net.ParseIP(strings.Join(parts, "."))
+	ip := reversed(rev)
 	if ip == nil || !inClusterNet(ip.String()) {
 		return dnsmessage.RCodeNameError, nil, nil
 	}

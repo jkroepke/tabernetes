@@ -17,6 +17,7 @@ import { WebtuxError } from "../../wasmkernel/api/errors.mjs";
 import { mirrorFor, openImages, unpackLayerFor } from "../../wasmkernel/api/images.mjs";
 import { imageFSCapacity, layerFile } from "../../wasmkernel/api/layers.mjs";
 import { Machine, exercise } from "../../wasmkernel/api/machine.mjs";
+import { Gateway } from "./gateway.js";
 import { podLinks } from "./links.js";
 import { nodeImages } from "./nodeimages.js";
 import { openVolume } from "./volumes.js";
@@ -539,7 +540,10 @@ const ip4 = (s) => new Uint8Array(s.split(".").map(Number));
 // flow or ping to a pod IP or a ClusterIP, and the DNS queries. Go says
 // where it goes. When that is another pod in a browser, the packets go on
 // from this worker to the one of that pod (link), without the page. The rest stays
-// with the network (HTTP through fetch(), wasmkernel/host/http.mjs).
+// with the network (HTTP through fetch(), wasmkernel/host/http.mjs). When the page has a gateway,
+// Go decides about the addresses outside the cluster too, and the names have their real ones.
+let internet = null;
+const FETCH = "192.168.87.1"; // fetchAdapterIP in clusternet.go, OUTSIDE in tcpip.mjs
 let outbound = 0; // ids of what the pod opens: negative
 // may the pod reach names outside the cluster (a NetworkPolicy)? Go tells
 // it once the policies are known; until then it may.
@@ -562,6 +566,9 @@ function clusterNetwork(net, m) {
   const inCluster = (a) => { const u = ip4u(a); return nets.some(([n, mask]) => ((u & mask) >>> 0) === n) || serviceIPs.has(a.join(".")); };
   // an egress message may have come before the network
   if (!egressSet && m.egress != null) egress = !!m.egress;
+  internet = m.internet ? new Gateway(m.internet, net) : null;
+  // what fetch() is there for
+  const byFetch = (ip) => !internet || ip === FETCH;
   const ask = (o, proto, ip, via) => {
     post({ type: "dial", id: outbound, proto, ip, port: o.port, via });
     return true;
@@ -571,16 +578,17 @@ function clusterNetwork(net, m) {
   const deny = (o) => { queueMicrotask(() => o.drop()); return true; };
   net.claimTCP = (c) => {
     // HTTP through fetch()
-    if (!inCluster(c.ip)) return egress ? false : deny(c);
+    const ip = c.ip.join(".");
+    if (!inCluster(c.ip) && byFetch(ip)) return egress ? false : deny(c);
     wire(--outbound, c);
-    return ask(c, "TCP", c.ip.join("."), "");
+    return ask(c, "TCP", ip, "");
   };
   net.claimFlow = (flow) => {
     // The gateway answers itself. DNS goes to resolveDNS below, but not the
     // one of another name server in the cluster.
     const dns = flow.proto === UDP && flow.port === 53, ip = ip4(flow.ip);
     if (flow.ip === m.gateway || (dns && flow.ip === m.clusterDNS)) return false;
-    if (!inCluster(ip)) return egress || dns ? false : deny(flow);
+    if (!inCluster(ip) && byFetch(flow.ip)) return egress || dns ? false : deny(flow);
     conns.set(--outbound, flow);
     return ask(flow, flow.proto === UDP ? "UDP" : "ICMP", flow.ip, flow.via);
   };
@@ -595,6 +603,15 @@ function clusterNetwork(net, m) {
       setTimeout(() => { if (dnsWaits.delete(id)) resolve(null); }, 5000);
     });
   };
+}
+
+// outside sends what the pod opened to the gateway.
+function outside(id) {
+  const c = conns.get(id), tcp = readers.has(id);
+  unwire(id);
+  if (!c || !internet) return;
+  if (tcp) internet.connect(c);
+  else internet.forward(c);
 }
 
 // The ways to the workers of other pods: vm.js gives their other ends to those.
@@ -657,17 +674,34 @@ function nodeNetwork(machine, m, image) {
     queueMicrotask(() => o.reset(PORT));
     return true;
   };
-  net.claimFlow = (flow) => elsewhere(flow, flow.ip);
+  internet = m.internet ? new Gateway(m.internet, net) : null;
+  const toGateway = (ip) => internet && ip !== FETCH && ip !== m.gateway;
+  net.claimFlow = (flow) => {
+    if (elsewhere(flow, flow.ip)) return true;
+    if (!toGateway(flow.ip)) return false;
+    queueMicrotask(() => internet.forward(flow));
+    return true;
+  };
   net.claimTCP = (c) => {
     // The Service kubernetes leaves the node only until kube-proxy has its
     // rules. Without an answer flannel, which starts first, ends and waits for
     // its restart.
     const ip = c.ip.join("."), to = `${ip}:${c.port}`;
-    if (to !== `${m.gateway}:6443` && to !== "10.96.0.1:443") return elsewhere(c, ip);
+    if (to !== `${m.gateway}:6443` && to !== "10.96.0.1:443") {
+      if (elsewhere(c, ip)) return true;
+      if (!toGateway(ip)) return false;
+      queueMicrotask(() => internet.connect(c));
+      return true;
+    }
     const id = --outbound;
     wire(id, c);
     post({ type: "dial", id, ip: m.gateway, port: 6443 });
     return true;
+  };
+  // The names that net.fetch below knows keep the address of fetch() (undefined), and there is no IPv6.
+  if (internet) net.resolveDNS = (q) => {
+    const name = qname(q), type = name === null ? 0 : q[name.length + 15];
+    return name === null || name === NODE_IMAGE || Object.hasOwn(m.mirrors, name) || type === AAAA ? undefined : internet.resolve(q);
   };
   // containerd asks the registries that have a mirror without TLS
   // (writeMirrors in node/agent/vm.go), and the request goes to the mirror.
@@ -717,6 +751,7 @@ function nodeNetwork(machine, m, image) {
 // The networks of the pods and of the nodes that are browsers (k8s/tabernetes/main.go), as
 // the start of a number.
 const PODS = 10 << 8 | 244, TABS = (100 << 16 | 80 << 8 | 1) >>> 0;
+const AAAA = 28; // a type of DNS records
 const PROTOCOLS = { [TCP]: "TCP", [UDP]: "UDP", [ICMP]: "ICMP" };
 
 // The way to Go for the flows of a node, a MessagePort with nodePeer (links.js) at its other end.
@@ -795,6 +830,7 @@ function receive(m) {
     case "refuse": answered(m.id)?.reset(m.noHost ? HOST : PORT); break;
     case "drop": answered(m.id)?.drop(); break;
     case "forward": answered(m.id)?.forward(m.ip, m.port, links.sender(m.link)); break;
+    case "outside": outside(m.id); break;
     case "link": links.add(m.link, m.port); break;
     case "unlink": links.remove(m.link); break;
     case "uplink": setUplink(m.port); break;

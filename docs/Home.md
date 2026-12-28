@@ -45,6 +45,8 @@ node with Docker.
   VM as pod sandbox, volumes and probes.
 - [Pod network](Pod%20Network): pod to pod, Services, load balancers,
   cluster DNS and NetworkPolicies.
+- [Internet for pods](Internet%20for%20Pods): an optional server that gives them
+  TCP, UDP and ping to the outside, and who can reach what with it.
 - [Add-ons](Add-ons): an Ingress controller, operators and what else runs.
 - [Registry mirrors](Registry%20Mirrors): caches of Docker Hub and ghcr.io with
   CORS headers, with a Compose file.

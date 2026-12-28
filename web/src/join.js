@@ -531,7 +531,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     const abs = (u) => new URL(u, location.href).href;
     const invited = await inviteGuest({
       page: new URL(page ?? here, location.href).href, relay: href, stun,
-      vm: { registry, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
+      vm: { registry, internet: vm.internet, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
       open: async (port, cfg) => (cluster ? cluster.openGuest(port, cfg) : (await serveTab(port, cfg)).name),
       leave(name) {
         if (cluster) cluster.rpc("nodeLeft", name).catch(() => {}); // or the cluster is gone

@@ -173,7 +173,10 @@ Go also answers the DNS queries that the pods send to the cluster DNS
 ## Outside the cluster
 
 Other names resolve to an address that goes out through `fetch()`, HTTP on
-port 80 only.
+port 80 only, and the server must allow other pages to read its answer (CORS).
+
+A page can have a gateway, a small server that opens TCP connections, UDP and
+pings for the pods: [Internet for pods](Internet%20for%20Pods).
 
 ## NetworkPolicies
 
@@ -189,7 +192,8 @@ that is open stays open when a policy changes.
   egress policy needs a rule for it, as in any cluster.
 - A name outside the cluster stands for the internet, because the page does
   not know its address: only an ipBlock of `0.0.0.0/0` (with or without
-  `except`) allows it.
+  `except`) allows it. With a [gateway](Internet%20for%20Pods) the names have
+  their real addresses, and the policies check those.
 - Traffic from the node is not checked: probes, `exec`, `port-forward`, the
   terminal, `proxy`, and the API server that calls a webhook.
 

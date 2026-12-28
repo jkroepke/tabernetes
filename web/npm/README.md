@@ -252,6 +252,16 @@ GET and HEAD does it. There is no default: without a mirror, a pod on a tab
 node with an image of Docker Hub fails with `ErrImagePull` and the rest of the cluster works. Docker
 nodes (`join`) pull as usual.
 
+### Internet for the pods
+
+Without more, a pod in the browser reaches only HTTP servers on port 80 that allow the page. With the option `gateway` it opens any TCP connection, sends UDP and ping, and names have their real addresses:
+
+```js
+gateway: { url: "wss://gateway.example.com", token: "..." },
+```
+
+It needs a small server that you run yourself, and there is no default. Everyone who can open the page can read the token. [Internet for Pods](https://github.com/jkroepke/tabernetes/wiki/Internet-for-Pods) shows how to run it and what limits it.
+
 ## License
 
 `MIT AND GPL-2.0-only`: Tabernetes itself is MIT, and the Linux kernel of the pods in `assets/vm/` is GPL-2.0-only. The package also ships third-party software under other, mostly permissive licenses: see `THIRD-PARTY.md` and `assets/THIRD-PARTY-LICENSES.txt`.

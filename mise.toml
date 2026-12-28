@@ -11,6 +11,7 @@
 #   mise run test        run the etcd shim tests
 #   mise run test-wasmkernel  run the tests of the kernel, the CPU and init of the pods
 #   mise run test-indexer  run the tests of the index service for registry mirrors
+#   mise run test-gateway  run the tests of the gateway of the pods to the internet
 #   mise run lint        run ESLint and Oxlint, and tsc for the types of the npm package
 #   mise run node-image  build the node image (tabernetes) for the local platform
 #
@@ -257,6 +258,14 @@ dir = "{{config_root}}/indexer"
 run = """
 go vet ./...
 go test ./...
+"""
+
+[tasks.test-gateway]
+description = "Test the gateway of the pods to the internet"
+dir = "{{config_root}}/gateway"
+run = """
+go vet ./...
+go test -race ./...
 """
 
 [tasks.test-wasmkernel]
