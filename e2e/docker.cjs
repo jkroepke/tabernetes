@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // join on the real page (page.mjs) with the node image in Docker on this machine, which must have
-// cgroup v2: a pod on the node, its logs, exec, a Service by its name and a memory limit, then the same with cluster.join. Takes
-// about a minute. Needs playwright (NODE_PATH).
+// cgroup v2: a pod on the node, its logs, exec, a Service by its name and a memory limit, then a second node with cluster.join, and which of
+// them is the gateway of a pod in the tab while they come and go. Takes about two minutes. Needs playwright (NODE_PATH).
 //
 //   node docker.cjs <node image> [URL of page.mjs]
-const { spawnSync } = require("node:child_process"), fs = require("node:fs"), path = require("node:path");
+const { spawnSync } = require("node:child_process"), dgram = require("node:dgram"), fs = require("node:fs"), net = require("node:net"), os = require("node:os"), path = require("node:path");
 const { openTab } = require("./tab.cjs");
 
 const [image, url = "http://127.0.0.1:8079"] = process.argv.slice(2);
 const flags = fs.readFileSync(path.join(__dirname, "../web/src/join.js"), "utf8").match(/NODE_FLAGS = "([^"]+)"/)[1].replace("--pull always", "");
+// what the pods in the tab reach through a node: this machine
+const HOST = Object.values(os.networkInterfaces()).flat().find((a) => a.family === "IPv4" && !a.internal).address;
+const TCP = 18080, UDP = 18082;
 const t0 = Date.now();
 let failed = 0;
 function check(name, ok, detail = "") {
@@ -25,12 +28,17 @@ function docker(...args) {
 (async () => {
   const tab = await openTab({ url });
   let container;
+  const containers = [];
+  const server = net.createServer((c) => c.on("error", () => {}).write("hello\n")).listen(TCP, "0.0.0.0");
+  const echo = dgram.createSocket("udp4").bind(UDP, HOST);
+  echo.on("message", (m, from) => echo.send(m, from.port, from.address));
   try {
     await tab.type("join\r");
     await tab.shows((t) => t.trimEnd().endsWith("accept line:"));
     const { token, port, name } = await tab.page.evaluate(() => globalThis.tabernetesLastJoin);
     const run = async (token, port) => {
-      container = docker("run", "-d", "-p", `127.0.0.1:${port}:${port}/udp`, ...flags.split(/\s+/).filter(Boolean), image, token).trim();
+      container = docker("run", "-d", "-p", `127.0.0.1:${port}:${port}/udp`, ...flags.split(/\s+/).filter(Boolean), image, "-gateway-allow", `${HOST}/32`, "join", token).trim();
+      containers.push(container);
       for (let i = 0; i < 60; i++) {
         const answer = docker("logs", container).match(/^accept \S+/m)?.[0];
         if (answer) return answer;
@@ -80,25 +88,60 @@ EOF`);
 EOF`);
     r = await tab.until("kubectl get pod hungry -o jsonpath='{.status.containerStatuses[0].state.terminated.reason}'", (x) => x.out.includes("OOMKilled"), 60000);
     check("a memory limit", r.ok, `${r.out}\n${(await tab.sh("kubectl describe pod hungry")).out}`);
-    docker("stop", "-t", "20", container);
-    r = await tab.until("kubectl get nodes --no-headers", (x) => !x.out.includes(name), 30000);
-    check("docker stop takes the node away", r.ok, r.out);
-    // the same with the calls for a page (cluster.join), as in a form
-    docker("rm", "-f", container);
-    const command = await tab.page.evaluate(async () => {
-      globalThis.joining = await globalThis.cluster.join({});
-      return globalThis.joining.command;
-    });
-    const line = await run(command.split(" ").pop(), command.match(/:(\d+)\/udp/)[1]);
+    // the same with the calls for a page (cluster.join), as in a form, while the first node runs
+    const first = container;
+    const joinByCall = async () => {
+      const command = await tab.page.evaluate(async () => {
+        globalThis.joining = await globalThis.cluster.join({});
+        return globalThis.joining.command;
+      });
+      return run(command.split(" ").pop(), command.match(/:(\d+)\/udp/)[1]);
+    };
     const nodes = await tab.page.evaluate(async (a) => {
       const { cluster, joining } = globalThis;
       const slow = new Promise((_, reject) => { setTimeout(() => reject(new Error("not Ready after 90 s")), 90000); });
       try { await Promise.race([joining.accept(a), slow]); } catch (e) { return `${e.message}: ${JSON.stringify(cluster.nodes)}`; }
       return cluster.nodes.filter((n) => n.name === joining.name).map((n) => n.state).join();
-    }, line);
-    check("cluster.join, accept and Ready", nodes === "connected", nodes);
-    const net = await tab.page.evaluate(async () => (await globalThis.cluster.usage()).controlPlane);
-    check("the network of the control plane", net.received > 10000 && net.sent > 10000, JSON.stringify(net));
+    }, await joinByCall());
+    check("cluster.join, accept and Ready, beside the first node", nodes === "connected", nodes);
+    const second = container;
+
+    // which node has the connections of the pod to this machine
+    const open = `:${TCP.toString(16).toUpperCase()} 01 `;
+    const has = (c) => docker("exec", c, "sh", "-c", "cat /proc/[0-9]*/net/tcp 2>/dev/null; true").includes(open);
+    const inside = (script) => tab.sh(`kubectl exec inside -- sh -c '${script}'`);
+    // a connection that stays open: the pod does not end its side
+    const hold = (n) => inside(`mkfifo /q${n}; nc ${HOST} ${TCP} <>/q${n} >/dev/null 2>&1 & sleep 2`);
+    const held = async () => (await inside("cat /proc/net/tcp")).out.includes(open);
+    const outside = async (through) => {
+      const tcp = await tab.until(`kubectl exec inside -- sh -c 'sleep 1 | nc -w 3 ${HOST} ${TCP}'`, (x) => x.out.includes("hello"), 40000);
+      check(`TCP ${through}`, tcp.ok, tcp.out);
+      const rest = await inside(`echo datagram | nc -u -w 2 ${HOST} ${UDP}; ping -c 2 -W 3 ${HOST}; nslookup -type=a example.com`);
+      check(`UDP, ping and DNS ${through}`, rest.out.includes("datagram") && rest.out.includes("2 packets received") && /Name:\s+example.com/.test(rest.out) && !rest.out.includes("192.168.87.1"), rest.out);
+    };
+    await outside("with two nodes");
+    await hold(1);
+    check("the pod goes through the node that came first", await held() && has(first) && !has(second), `${await held()} ${has(first)} ${has(second)}`);
+    docker("stop", "-t", "20", first);
+    r = await tab.until("kubectl exec inside -- cat /proc/net/tcp", (x) => !x.code && !x.out.includes(open), 10000);
+    check("its open connection ends when that node stops", r.ok, r.out);
+    await outside("through the second node");
+    r = await tab.until("kubectl get nodes --no-headers", (x) => !x.out.includes(name), 30000);
+    check("docker stop takes the node away", r.ok, r.out);
+    await hold(2);
+    const answered = await joinByCall();
+    // only its agent has to run for this, not its kubelet
+    await tab.page.evaluate((a) => { void globalThis.joining.accept(a).catch(() => {}); }, answered);
+    await new Promise((res) => { setTimeout(res, 5000); });
+    check("a node that comes back takes no connection away", await held() && has(second), `${await held()} ${has(second)}`);
+    // without a goodbye: the browser gives up on the connection after about 15 s
+    docker("kill", second);
+    const t = Date.now();
+    r = await tab.until(`kubectl exec inside -- sh -c 'sleep 1 | nc -w 3 ${HOST} ${TCP}'`, (x) => x.out.includes("hello"), 60000);
+    check(`TCP again ${((Date.now() - t) / 1000).toFixed(0)} s after a crash of the second node`, r.ok, r.out);
+    await outside("through the node that came back");
+    const usage = await tab.page.evaluate(async () => (await globalThis.cluster.usage()).controlPlane);
+    check("the network of the control plane", usage.received > 10000 && usage.sent > 10000, JSON.stringify(usage));
   } finally {
     if (failed && container) {
       console.log(docker("logs", "--tail", "40", container));
@@ -106,7 +149,9 @@ EOF`);
       docker("cp", `${container}:/var/log/containerd.log`, "/tmp/containerd.log");
       console.log(fs.readFileSync("/tmp/containerd.log", "utf8").split("\n").filter((l) => /level=(warning|error)|trying next host|fetch failed/.test(l)).slice(-20).join("\n"));
     }
-    if (container) docker("rm", "-f", container);
+    if (containers.length) docker("rm", "-f", ...containers);
+    server.close();
+    echo.close();
     await tab.close();
   }
   console.log(failed ? `${failed} failed` : "all passed");

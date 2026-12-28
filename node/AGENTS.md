@@ -85,6 +85,9 @@ the repository.
   channel can close without a word. Private networks stay closed, `-gateway-allow` opens them. The page side is
   `web/src/nodegateway.js`. Cloud, headless Chromium, agent on the same machine: 32 MiB to a pod at 31-36 MiB/s,
   through pasta in Docker 21 MiB/s; the server with its WebSocket 52-62 MiB/s.
+  With several nodes, a pod keeps the one it has until that is gone (`docker.cjs`, `nodegateway.cjs`). After a clean
+  stop the next connection works at once. After `SIGKILL` it takes 17-18 s in Chromium (cloud, 2026-12-28): that is
+  when WebRTC reports `failed`, and there is no faster sign that is also safe for a short loss of the network.
 
 ## Gotchas
 
