@@ -29,7 +29,8 @@ emulator is in it.
 
 ARMv8.0-A in user mode (EL0) with floating point and AdvSIMD, and these extensions: CRC32, AES,
 PMULL, SHA1, SHA2, SHA512, LSE atomics, RDM, DotProd, FP16, LRCPC, JSCVT and FCMA. A program sees
-exactly that in its hwcaps and in the ID registers.
+exactly that in its hwcaps and in the ID registers, except for FP16: Wasm has no halves, so a program
+that asks gets to use singles, which are much faster.
 
 Not there: SVE, SME, MTE, MOPS, SHA3, SM3 and SM4. Pointer
 authentication and BTI are NOPs. The inexact and underflow flags of the FPSR are not always set,

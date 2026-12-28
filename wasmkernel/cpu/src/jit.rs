@@ -838,6 +838,9 @@ struct Jit {
     owe: Set,
     /// what may be an old value in memory at the start of the loop
     turn: Set,
+    /// what the instruction wrote before its last bail, and how many of its bails found more than
+    /// the one before: a call that has the code of its target in its place is several instructions
+    grown: (Set, u8),
 }
 
 /// registers: X in the low half, V in the high half
@@ -865,6 +868,8 @@ struct Flow {
     have: [Set; 1024],
     lost: [Set; 1024],
     looks: [u8; 1024],
+    /// `Jit::grown`
+    more: [u8; 1024],
     /// what has to be in memory once the instruction wrote it
     need: [Set; 1024],
     /// For the first instruction of a block: what is in locals when a jump of the page comes here
@@ -889,6 +894,7 @@ static mut FLOW: Flow = Flow {
     have: [0; 1024],
     lost: [0; 1024],
     looks: [0; 1024],
+    more: [0; 1024],
     need: [0; 1024],
     keep: [0; 1024],
     mem: [0; 1024],
@@ -1501,6 +1507,9 @@ impl Jit {
     #[inline(never)]
     unsafe fn bail_if(&mut self) {
         self.looks |= O_BAIL;
+        if self.always != self.grown.0 {
+            self.grown = (self.always, self.grown.1 + 1);
+        }
         self.c32(self.cur as u32 | ((self.cur - self.start) as u32) << 10);
         self.set(L_IDX);
         let label = self.owe();
@@ -5993,6 +6002,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         j.vwritten = 0;
         j.vloaded = 0;
         j.always = 0;
+        j.grown = (0, 0);
         j.looks = 0;
         j.fl = FL_MEM;
         j.vcopy = (32, 32);
@@ -6007,6 +6017,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         FLOW.have[i] = set_of(j.loaded, j.vloaded);
         FLOW.lost[i] = set_of(j.xwritten, j.vwritten) & !FLOW.have[i];
         FLOW.looks[i] = j.looks;
+        FLOW.more[i] = j.grown.1;
         FLOW.sets[i] = j.fl.form();
         next[i] = end == Done::Next;
         if end == Done::Unsupported {
@@ -6206,6 +6217,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                     owe |= old;
                     j.owing += 1;
                 }
+                j.owing += FLOW.more[i] as usize;
                 old = old & !FLOW.writes[i] | FLOW.writes[i] & !FLOW.need[i];
                 if jump_target(j.word(i), i) == Some(l as i64) {
                     old &= !FLOW.need[i];

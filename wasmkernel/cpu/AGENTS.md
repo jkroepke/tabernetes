@@ -19,8 +19,8 @@ same pull request.
   address of each register. The flags, the pointer to the TLB and what else each module needs
   come right behind them: an address below 4096 is part of the load on Arm, any other one
   is an instruction or two of its own (compiled pages have about a fifth fewer Arm
-  instructions with it). A JIT module reads a register at its first use in a block and
-  writes it through.
+  instructions with it). A JIT module keeps the registers in locals from block to block, and
+  stores them where something reads them in memory: see "Registers stay in locals".
 - **TLB** (`src/mmu.rs`): 4 address spaces keep their TLB over a switch. The data TLB has
   16384 entries of 32 bytes, indexed by the low bits of the page number (a hash of it was
   a multiplication at every access of a module; the kernel puts stack, heap and mappings
@@ -81,12 +81,13 @@ same pull request.
   what ran in it, so the module has what still runs after that: code that ran once (the
   start of a program) is not in it. A conditional branch does not end a block: its taken
   side is an `if` in the block, so a block has one entry and many exits. A register is
-  read from memory at its first use in a block and written through, so nothing is loaded
-  or stored where modules and blocks begin and end: most visits of a module are ~30
-  instructions. A block that jumps to its own start is a Wasm loop with its registers
-  loaded before it. NZCV is not computed: the instruction that sets the flags leaves its
+  read from memory at its first use, not where a module or a block begins: most visits of a module
+  are ~30 instructions. It stays in its local for the later blocks of the page, and is stored only
+  where something may read it in memory (see "Registers stay in locals"). A block that jumps to its
+  own start is a Wasm loop with its registers loaded before it. NZCV is not computed: the instruction that sets the flags leaves its
   operands and its kind in locals and the condition is compiled from them (`b.lt` after
-  `cmp` is one signed compare). Where a block ends and something may still read the flags
+  `cmp` is one signed compare). They stay there for a later block of the page, if all jumps to it
+  bring the same kind. Where the module ends, or they differ, and something may still read the flags
   (known from the code of the page), the kind and the operands go to `FLAGS` in memory,
   and whoever needs the four bits builds them. The same before an instruction that may
   leave to the interpreter (a load, a store, a helper): the flags are stored only when
@@ -145,7 +146,8 @@ same pull request.
   MSR of FPSR and every FP and AdvSIMD instruction without code in the JIT call the
   function of the interpreter through the table (`helper`). FP in a module is the
   arithmetic of Wasm with a check that the result is finite (else bail: NaNs, infinities
-  and flags are the work of the soft float), and only while FPCR is 0. FMADD and FMLA use
+  and flags are the work of the soft float), and only while FPCR rounds to nearest. Flush to zero
+  has code of its own, see "Halves, and flush to zero". FMADD and FMLA use
   relaxed SIMD `madd` if a probe at `a64_init()` shows that it is fused, else they bail.
 - **Floating point** (`src/fp.rs`): a soft float for half, single and double precision
   with the semantics of Arm (NaN propagation, default NaN, flush to zero, the rounding
@@ -157,7 +159,7 @@ same pull request.
 
 ARMv8.0-A at EL0 with AdvSIMD, and CRC32, AES, PMULL, SHA1, SHA2, SHA512, LSE atomics, RDM,
 DotProd, FP16, LRCPC (and LDAPUR), JSCVT, FCMA. The hwcaps and the ID registers say exactly
-that.
+that, but for FP16: it works, and programs are not told, because they are faster with singles.
 
 Not there or different:
 
@@ -2131,6 +2133,78 @@ after the other, in this order:
 
 With 16 MiB, "again" was faster in every round for every program, and all pods together in every round than with 8. Three replicas of httpd at once
 took 270 instead of 268 ms, and 562 instead of 608 ms of CPU time (10 rounds, before).
+
+## Registers stay in locals (2026-12-27)
+
+Joe's measure was `stress-ng --cpu 4 --cpu-method matrixprod` in a pod. That method multiplies matrices of `long
+double`, which has 128 bits on arm64: it is the soft float of libgcc (`__multf3`, `__addtf3`), integer code with long
+carry chains and many short blocks, and no vector code. `--perf` prints nothing, the kernel of the pods has no counters.
+
+What changed, in this order. M4, Chrome 159, a pod with one CPU, bogo ops/s of matrixprod, medians of 6 rounds:
+
+| | ops/s | |
+| --- | ---: | ---: |
+| before | 35.1 | |
+| step 1 | 45.0 | +28 % |
+| steps 1 and 2 | 50.8 | +45 % |
+
+1. **Registers from block to block.** A jump to a later block of the page keeps the registers in their locals. Before, each
+   block read them from memory again and stored each one at every write.
+2. **Cheaper conditions**: an odd condition is the opposite comparison and not a comparison with 0 of one, the carry of a sum is
+   one comparison, `adds` and `cmn` with a constant are the subtraction of its negative, CSET is the comparison itself.
+3. **Flags from block to block**, like the registers, if all jumps to a block bring the same kind of them (`Fl::form`).
+4. **ADCS and SBCS** leave operands like ADDS and SUBS (`K_ADC`, with the carry in `CIN`), and the carry out is the only thing
+   that is computed at once: that is what the next one reads.
+5. **Stores only on the way out.** A register is not stored if each way from there writes it again before something looks at
+   the memory. A bail is such a look, but it is rare. So a bail jumps to code behind the block that stores what is
+   missing (`owe`, `pay`), and a loop stores nothing until it ends.
+
+`flow` finds out what may stay where, in one way forward and one back through the page, because only jumps forward keep
+something in locals. A jump back, a call and its return, and an entry from another module find everything in memory.
+**The rules for new code in the JIT:**
+
+- `make` compiles each instruction twice. The first time, alone, tells `flow` what it reads, always writes, writes only
+  to memory (a function of the interpreter does that), and if it may bail or leave. So these must not depend on what is around the instruction.
+- Read registers with `getx` and `vget`, write them with `setx` and `vset`. Call `observed` before a function that reads or
+  writes registers in memory (`helper` does it).
+- If the second time does something that the first one did not say, `wrong` is set, and the page is compiled again in the
+  old way (`a64_jit_config(11, 0)`: always). `a64_jit_stat(17)` counts these. It must stay 0: `test/fuzz.mjs`
+  counts it as a difference, and its loops (`loop()`) are there because they had most of the bugs.
+  `JITSTAT=1` of `../test/app.mjs` prints it for a program.
+
+Tried and dropped: when jumps to a block bring different kinds of flags, NZCV as the common kind. In `__addtf3` that saves a
+call of `flags_helper` (3.7 % of the time), but computing the bits before each such jump takes more (micro benchmark in
+Node.js, 512 -> 530 ms). The multiplication of 64 by 64 bits to 128 (`i64.mul_wide_u`) would help UMULH, but no browser has it yet
+(Chrome 159 and Node.js 26 refuse it).
+
+## Halves, and flush to zero (2026-12-28)
+
+Joe ran Geekbench 6 in a pod, and it seemed to hang in Background Blur. It was the interpreter's soft float, with 4 million
+instructions per second instead of 500 to 1000 million. The reason was one bit in the hwcaps: programs with neural networks have
+code for halves (`FMLA v.8h`), and take it if the CPU has FP16. Wasm has no halves (its proposal is in phase 2, Chrome
+159 refuses it).
+
+- **FPHP and ASIMDHP are not in the hwcaps** and not in ID_AA64PFR0. Such a program takes its code for singles then, as on
+  a Cortex-A72. The instructions still work, for a program that does not ask.
+- **They are calculated with singles** (`half` in `src/simd.rs`): FADD, FSUB, FMUL, FABD, FMLA and FMLS of vectors, FCVTL and
+  FCVTN. A sum or product of two halves in a single, rounded again, is right, because a single has more than twice the
+  bits. FMLA rounds once: the product is exact, and the sum is rounded to odd before the last step. Infinities, NaNs, an
+  overflow, FZ16 and other rounding modes are the work of the soft float. `ops.mjs`, Node.js, ns per instruction: a mix of
+  FMLA, FADD and FMUL 311 -> 57, FCVTL and FCVTN 77 -> 18. The JIT still calls the function.
+
+HDR, later in the same benchmark, did not end either: it sets FPCR.FZ, as each program does that GCC links with `-ffast-math` or
+`-Ofast`. Modules with floats were only for FPCR = 0. Now a page that runs with FZ gets a module that can do both:
+
+- `PAGE_FLUSH` says that a page wants it, `PAGE_FZ` that its module can do it. The other modules stay as they were, byte for byte.
+- Each operand and each result goes through `flushed`: a comparison with the smallest normal number, which lies in memory
+  (`FZ_AT`). `flush_to_zero` writes 0 there when a program without FZ runs, so the module is right for both.
+- Arm looks at a result before it rounds it. So a result that is exactly the smallest normal number may be one that has to
+  be 0: the module bails, and the soft float decides (`no_tie`).
+- An instruction with floats that has no code for this calls the function of the interpreter (`flushes_all`).
+- `test/flush.c` checks 76 instructions next to that limit against QEMU, random numbers do not find it.
+
+Geekbench in Node.js on the cloud machine (its own numbers need the internet, so there are none): HDR 25 -> 630 million instructions
+per second, and all tests end.
 
 ## The price of a module (2026-12-27)
 

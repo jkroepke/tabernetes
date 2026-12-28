@@ -121,6 +121,7 @@ test("small functions that are compiled in the place of their call", async () =>
   for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
     const { k, cpu } = await boot(opts);
     out.push(runProgram(k, elf, ["prog", "leaf"]).out);
+    assert.equal(cpu.x.a64_jit_stat(17), 0, "pages that were compiled again without registers in locals");
     if (opts.threshold) assert(cpu.x.a64_jit_stat(10) >= 8, `${cpu.x.a64_jit_stat(10)} calls compiled as their target`);
   }
   assert.match(out[0], /^leaf=[0-9a-f]{16}\n$/);
