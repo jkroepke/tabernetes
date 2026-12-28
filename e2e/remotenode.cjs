@@ -28,6 +28,8 @@ spec:
   - name: c
     image: busybox
     command: [sh, -c, "mkdir /w; echo hello-${name} | tee /w/index.html; head -c 8388608 /dev/urandom > /w/f; exec httpd -f -p 8080 -h /w"]
+    # the file is complete once httpd answers
+    readinessProbe: {httpGet: {port: 8080}, periodSeconds: 1}
 ---`;
 
 (async () => {
@@ -70,8 +72,6 @@ spec:
     for (const n of names) {
       ips[n] = (await tab.sh(`kubectl get pod ${n} -o jsonpath='{.status.podIP}'`)).out.trim();
       sums[n] = (await tab.sh(`kubectl exec ${n} -- md5sum /w/f`)).out.slice(0, 32);
-      const more = "for i in 1 2 3; do md5sum /w/f; done; sha1sum /w/f; sha256sum /w/f; cat /w/f | md5sum; wc -c /w/f; ls -l --full-time /w/f; date; cksum /w/f";
-      console.log("DIAG", n, "first", sums[n], (await tab.sh(`kubectl exec ${n} -- sh -c '${more}'`)).out);
     }
     for (const from of names) for (const to of names) {
       if (from === to) continue;
@@ -82,8 +82,6 @@ spec:
       check(`${from} -> ${to}, 8 MiB in ${Date.now() - t} ms`, r.ok && large.out.startsWith(sums[to]), `${r.out} ${large?.out}`);
     }
 
-    for (const n of names) console.log("DIAG later", n, (await tab.sh(`kubectl exec ${n} -- sh -c 'md5sum /w/f; sha1sum /w/f; sha256sum /w/f; cksum /w/f; wc -c /w/f'`)).out);
-    return;
     const next = await guest.page.evaluate(() => location.href);
     await guest.page.goto("about:blank");
     r = await tab.until("kubectl get nodes", (x) => !x.out.includes("node-1"), 15000);

@@ -14,6 +14,7 @@ import { proxyBuiltins } from "./proxy.js";
 import { proxyHost } from "./proxyhost.js";
 import { framesURL, opener } from "./open.js";
 import { isolatedWorkers } from "./isolated.js";
+import { withBackend } from "./backend.js";
 import { askForLocal, gatewayOption } from "./gateway.js";
 import { clusterFetch, clusterWebSocket } from "./fetch.js";
 import { API_SERVER, apiFetch, apiWebSocket } from "./api.js";
@@ -59,8 +60,10 @@ function check(who, element) {
 export function createCluster(element, options = {}) {
   check("createCluster", element);
   const url = urls(options);
+  // these throw before anything starts
   framesURL(options.frames);
-  gatewayOption(options.gateway); // throws before anything starts
+  options = withBackend(options);
+  gatewayOption(options.gateway);
   created = true;
   return start(element, options, url, options.size ?? (options.files?.wasm ? 0 : WASM_SIZE));
 }

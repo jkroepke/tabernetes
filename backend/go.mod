@@ -1,4 +1,4 @@
-module github.com/jkroepke/tabernetes/backend/gateway
+module github.com/jkroepke/tabernetes/backend
 
 go 1.27
 

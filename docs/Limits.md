@@ -32,7 +32,7 @@
   browsers, and those reach them with TCP only, not UDP. All other pods reach
   each other ([Pod network](Pod%20Network#pods-on-other-nodes)).
 - Pods in the tab reach the outside only with HTTP on port 80, unless the page
-  has a [gateway](Internet%20for%20Pods).
+  has a [gateway](Internet%20for%20Pods) or a Docker node is connected.
 - The address of a LoadBalancer Service and the node ports exist inside the
   cluster only, not in the network of your computer. The browser gets there
   with the link in the status line or [`proxy`](Terminal#proxy-and-vnc).

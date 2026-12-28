@@ -1,4 +1,4 @@
-package main
+package gateway
 
 import (
 	"context"
@@ -9,11 +9,9 @@ import (
 	"net/netip"
 	"sync"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
-// The protocol: every message of the WebSocket is binary and starts with its type (1 byte) and
+// The protocol: every message starts with its type (1 byte) and
 // the number of a stream (4 bytes, big endian), which the client picks and never uses again.
 // web/src/gateway.js is the other end. A stream is a TCP connection, a UDP flow (one local and one
 // remote port), or a ping (one ID and one address).
@@ -68,12 +66,41 @@ type stream interface {
 	close()
 }
 
-// session is one WebSocket: a pod, or the DNS of a cluster.
+// ErrProtocol is the end of a client that sends something else.
+var ErrProtocol = errors.New("no message of the gateway")
+
+// Conn carries whole messages between a client and this server, such as a WebSocket or a data channel.
+type Conn interface {
+	// Read returns the next message, which then belongs to the session.
+	Read(ctx context.Context) ([]byte, error)
+	// Write sends a message, and waits while the client does not read. It must not keep the message after
+	// it returned. Several goroutines call it.
+	Write(ctx context.Context, message []byte) error
+	// Ping returns when the client has answered. Nobody else tells that it is gone.
+	Ping(ctx context.Context) error
+}
+
+// MaxMessage is the size of the largest message of a client.
+const MaxMessage = header + 1 + 65535
+
+// Config is what the clients may do.
+type Config struct {
+	Rules      *Rules
+	NameServer string // IP:port (NameServer)
+	MaxStreams int    // of a client
+}
+
+// Serve opens what a client asks for, until it is gone or ctx ends. It does not close conn.
+func Serve(ctx context.Context, conn Conn, config Config, log *slog.Logger) error {
+	return newSession(ctx, conn, config, log).run()
+}
+
+// session is one client: a pod, or the DNS of a cluster.
 type session struct {
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
-	server  *server
-	ws      *websocket.Conn
+	config  Config
+	conn    Conn
 	log     *slog.Logger
 	queries chan struct{}
 
@@ -81,8 +108,8 @@ type session struct {
 	streams map[uint32]stream
 }
 
-func newSession(ctx context.Context, s *server, ws *websocket.Conn, log *slog.Logger) *session {
-	c := &session{server: s, ws: ws, log: log, queries: make(chan struct{}, maxQueries), streams: map[uint32]stream{}}
+func newSession(ctx context.Context, conn Conn, config Config, log *slog.Logger) *session {
+	c := &session{config: config, conn: conn, log: log, queries: make(chan struct{}, maxQueries), streams: map[uint32]stream{}}
 	c.ctx, c.cancel = context.WithCancelCause(ctx)
 	return c
 }
@@ -97,19 +124,17 @@ func (c *session) run() error {
 			st.close()
 		}
 	}()
-	c.ws.SetReadLimit(header + 1 + 65535)
 	go c.keepAlive()
 	for {
-		typ, m, err := c.ws.Read(c.ctx)
+		m, err := c.conn.Read(c.ctx)
 		if err != nil {
 			if cause := context.Cause(c.ctx); cause != nil {
 				err = cause
 			}
 			return err
 		}
-		if typ != websocket.MessageBinary || len(m) < header {
-			c.ws.Close(websocket.StatusProtocolError, "no message of "+protocol)
-			return errors.New("the client sent something else than " + protocol)
+		if len(m) < header {
+			return ErrProtocol
 		}
 		c.handle(m[0], binary.BigEndian.Uint32(m[1:]), m[header:])
 	}
@@ -127,7 +152,7 @@ func (c *session) keepAlive() {
 		case <-t.C:
 		}
 		ctx, cancel := context.WithTimeout(c.ctx, writeTimeout)
-		err := c.ws.Ping(ctx)
+		err := c.conn.Ping(ctx)
 		cancel()
 		if err != nil {
 			c.cancel(fmt.Errorf("no answer to a ping: %w", err))
@@ -172,17 +197,17 @@ func (c *session) handle(typ byte, id uint32, p []byte) {
 
 func (c *session) open(id uint32, proto byte, to netip.AddrPort) {
 	log := c.log.With("proto", proto, "to", to)
-	if !c.server.rules.allows(to) {
+	if !c.config.Rules.allows(to) {
 		log.Debug("denied")
 		c.sendClose(id, closeDenied)
 		return
 	}
 	c.mu.Lock()
 	_, taken := c.streams[id]
-	full := len(c.streams) >= c.server.maxStreams
+	full := len(c.streams) >= c.config.MaxStreams
 	c.mu.Unlock()
 	if taken || full {
-		log.Warn("not opened: too many streams (-max-streams), or a number that is in use")
+		log.Warn("not opened: too many streams, or a number that is in use")
 		c.sendClose(id, closeUnreachable)
 		return
 	}
@@ -224,7 +249,7 @@ func (c *session) dns(id uint32, proto byte, query []byte) {
 	}
 	go func() {
 		defer func() { <-c.queries }()
-		answer, err := resolve(c.ctx, c.server.dns, proto, query)
+		answer, err := resolve(c.ctx, c.config.NameServer, proto, query)
 		if err != nil {
 			c.log.Debug("no answer of the name server", "error", err)
 			answer = nil
@@ -250,7 +275,7 @@ func (c *session) sendFrame(typ byte, id uint32, b []byte) {
 	binary.BigEndian.PutUint32(b[1:], id)
 	ctx, cancel := context.WithTimeout(c.ctx, writeTimeout)
 	defer cancel()
-	if err := c.ws.Write(ctx, websocket.MessageBinary, b); err != nil {
+	if err := c.conn.Write(ctx, b); err != nil {
 		c.cancel(fmt.Errorf("write: %w", err))
 	}
 }

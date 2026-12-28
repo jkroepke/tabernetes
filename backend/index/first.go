@@ -1,4 +1,4 @@
-package main
+package index
 
 import (
 	"bufio"
@@ -110,7 +110,7 @@ func merge(lists [][]int) []int {
 }
 
 // parts returns the number of parts of a layer with an index.
-func (s *server) parts(digest string) (int, error) {
+func (s *Server) parts(digest string) (int, error) {
 	f, err := os.Open(filepath.Join(s.dir, digest+".head"))
 	if err != nil {
 		return 0, err
@@ -133,7 +133,7 @@ func (s *server) parts(digest string) (int, error) {
 	return len(h.Places) - 1, nil
 }
 
-func (s *server) reports(digest string) []string {
+func (s *Server) reports(digest string) []string {
 	b, err := os.ReadFile(filepath.Join(s.dir, digest+firstFiles))
 	if err != nil || len(b) == 0 {
 		return nil
@@ -163,7 +163,7 @@ func lists(lines []string, repo string, parts int) [][]int {
 	return all
 }
 
-func (s *server) first(w http.ResponseWriter, r *http.Request, repo, digest string) {
+func (s *Server) first(w http.ResponseWriter, r *http.Request, repo, digest string) {
 	w.Header().Set("Cache-Control", "no-store")
 	parts, err := s.parts(digest)
 	if err != nil {
@@ -196,7 +196,7 @@ func (s *server) first(w http.ResponseWriter, r *http.Request, repo, digest stri
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) report(digest, repo, list string) error {
+func (s *Server) report(digest, repo, list string) error {
 	lines := append(s.reports(digest), repo+" "+list)
 	own, size := 0, 0
 	keep := len(lines)

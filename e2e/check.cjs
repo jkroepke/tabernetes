@@ -211,7 +211,8 @@ spec: {rules: [{host: front.example.com, http: {paths: [{path: /, pathType: Pref
   const port = (await ok("kubectl get svc front -o jsonpath='{.spec.ports[0].nodePort}'")).trim();
   const node = (await ok("kubectl get pod front -o jsonpath='{.status.hostIP}'")).trim();
   const nginx = (out, what) => assert(out.includes("Welcome to nginx"), `${what}: ${out.slice(0, 300)}`);
-  nginx(await ok(`curl -sf ${ip}:8000`), "the terminal, load balancer");
+  // the EndpointSlice comes a moment after the pod is Ready
+  nginx(await until(`curl -sf ${ip}:8000`, (r) => !r.code, 10000), "the terminal, load balancer");
   nginx(await ok(`curl -sf ${node}:${port}`), "the terminal, NodePort");
   await ok("kubectl run visitor --image=busybox --restart=Never -- sleep 3600");
   await phase("visitor");

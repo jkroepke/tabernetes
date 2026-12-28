@@ -1,5 +1,5 @@
 // node --test web/src/gateway.test.mjs: the side of the page, with a WebSocket and a kernel that are
-// only messages and packets. backend/gateway/gateway_test.go has the server, e2e/gateway.cjs both.
+// only messages and packets. backend/gateway/gateway_test.go has the server, e2e/backend.cjs both.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HOST, ICMP, PORT, TCP, UDP, checksum } from "../../wasmkernel/host/flows.mjs";

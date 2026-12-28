@@ -26,7 +26,8 @@ import { controlPlane } from "./usage.js";
 // serveTab opens the session of a tab on port. cfg is what the tab can run:
 // cfg.vm (the options of vmAPI, with absolute URLs) and cfg.gpu (the URL of
 // gpuworker.js), both optional. cfg.guest: the pods run in a browser elsewhere (guest.js). It resolves to the session (session.go).
-export async function serveTab(port, cfg) {
+// tab: the id of the tab that has the workers of the pods, or the connection to the guest (cluster.js).
+export async function serveTab(port, cfg, tab) {
   let seq = 0;
   const calls = new Map(); // calls to the tab
   const builtinCalls = new Map(); // builtins of the terminal that run
@@ -37,7 +38,7 @@ export async function serveTab(port, cfg) {
   });
   const spawn = (url, options) => remoteWorker(port, url, options);
   const host = { status: (s) => port.postMessage({ t: "status", s }) };
-  if (cfg?.vm) host.vm = vmAPI({ ...cfg.vm, spawn });
+  if (cfg?.vm) host.vm = vmAPI({ ...cfg.vm, spawn, tab });
   if (cfg?.gpu) host.gpu = gpuAPI(cfg.gpu, { spawn, adapter: () => call("gpuAdapter") });
   if (cfg?.guest) host.guest = cfg.guest;
   const session = await globalThis.tabernetes.openTab(host);

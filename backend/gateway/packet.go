@@ -1,4 +1,4 @@
-package main
+package gateway
 
 import (
 	"encoding/binary"
@@ -41,8 +41,8 @@ func newUDP(c *session, id uint32, to netip.AddrPort) (stream, error) {
 	return &packetStream{c: c, id: id, conn: conn}, nil
 }
 
-// canPing returns why this server has no pings for the pods, or nil.
-func canPing() error {
+// CanPing returns why this server has no pings for the pods, or nil.
+func CanPing() error {
 	p, err := newPing(nil, 0, netip.IPv4Unspecified())
 	if err == nil {
 		p.close()
