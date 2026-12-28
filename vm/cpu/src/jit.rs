@@ -67,6 +67,8 @@ pub static mut FORCE: bool = false;
 pub static mut FUSED: u32 = 0;
 /// does the host have relaxed SIMD: i8x16.relaxed_swizzle is one instruction of x86 instead of two
 static mut RELAXED: bool = false;
+/// i64.mul_wide_u and i64.mul_wide_s: Firefox 155 has them, Chrome 162 and Safari 27 not
+pub static mut WIDE: bool = false;
 /// AES, SHA and PMULL as code of the module, not as calls
 pub static mut CRYPTO: bool = true;
 /// the vector instructions of `jit_simd.rs` as code of the module, not as calls
@@ -2486,6 +2488,11 @@ impl Jit {
             self.set(l);
         }
     }
+    /// the 128 bits of the product of the two values on the stack: the low half, then the high one
+    unsafe fn mul_wide(&mut self, signed: bool) {
+        self.b(0xfc);
+        self.b(if signed { 0x15 } else { 0x16 });
+    }
     /// the high 64 bits of T1 * T2 (unsigned) on the stack
     unsafe fn umulh(&mut self) {
         let m: u64 = 0xffff_ffff;
@@ -3000,6 +3007,14 @@ impl Jit {
                     self.b(0x7e);
                     self.b(if k == 5 || k == 8 { 0x7d } else { 0x7c });
                     self.wz(rd, true);
+                }
+                _ if WIDE => {
+                    self.rz(rn, true);
+                    self.rz(rm, true);
+                    self.mul_wide(k == 6);
+                    // the high half is on top
+                    self.wz(rd, true);
+                    self.b(0x1a);
                 }
                 _ => {
                     self.rz(rn, true);
@@ -5677,7 +5692,8 @@ extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
     }
 }
 
-/// Asks the host: is there a fused multiply-add in wasm (relaxed SIMD), are there tail calls, and may a module use them?
+/// Asks the host: is there a fused multiply-add in wasm (relaxed SIMD), a multiplication to 128 bits, are there tail calls,
+/// and may a module use them?
 pub unsafe fn init() {
     #[cfg(feature = "prof")]
     crate::prof::begin(0);
@@ -5711,6 +5727,26 @@ pub unsafe fn init() {
     if RELAXED {
         FUSED = module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) as u32;
     }
+    // -1 * -1: the high half is 0 with signs, and 2^64 - 2 without
+    j.p = BODY as *mut u8;
+    for signed in [true, false] {
+        j.c64(!0);
+        j.c64(!0);
+        j.mul_wide(signed);
+        j.set(1);
+        j.b(0x1a);
+        j.get(1);
+        if signed {
+            j.b(0x50);
+        } else {
+            j.c64(!1);
+            j.b(0x51);
+            j.b(0x71);
+        }
+    }
+    j.b(0x0b);
+    let (start, len) = j.assemble(false);
+    WIDE = crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0 && module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) == 1;
     // tail calls: a module with one that never runs must compile and run
     j.p = BODY as *mut u8;
     j.c32(0);

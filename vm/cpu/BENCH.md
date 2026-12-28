@@ -864,7 +864,7 @@ ms, 2838 -> 1957 ms and 9.8 -> 8.0 s. The instructions still run for a program t
 ask.
 
 Not built, from the research: wide arithmetic (`i64.mul_wide` for UMULH: not on by default
-in Chrome), relaxed SIMD (only for the vector code of crypto), and a profile-guided build of
+in Chrome; since 2026-12-28 for Firefox, see `AGENTS.md`), relaxed SIMD (only for the vector code of crypto), and a profile-guided build of
 the CPU: it moves blocks and decides about inlining in the interpreter and the helpers, V8
 lays the code out again, and the first pod neither got faster with 3 host instructions less
 per instruction nor slower with 6 more.

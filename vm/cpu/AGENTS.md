@@ -781,8 +781,13 @@ changed the CPU time by about 1 %, and matrixprod lost up to 4.7 %.
 
 Tried and dropped: when jumps to a block bring different kinds of flags, NZCV as the common kind. In `__addtf3` that saves a
 call of `flags_helper` (3.7 % of the time), but computing the bits before each such jump takes more (micro benchmark in
-Node.js, 512 -> 530 ms). The multiplication of 64 by 64 bits to 128 (`i64.mul_wide_u`) would help UMULH, but no browser has it yet
-(Chrome 159 and Node.js 26 refuse it).
+Node.js, 512 -> 530 ms).
+
+UMULH and SMULH are one `i64.mul_wide_u` or `i64.mul_wide_s` where the browser has them (`WIDE`, a probe in `init()`): Firefox since 155.
+Chrome 162, Safari 27 and Node.js 26 have not, and there the four products of 32 bits stay. In the shell of SpiderMonkey 162 (x86, cloud,
+medians of 5 to 7 rounds, 2026-12-28): 1000 times X25519 404 -> 336 ms, a loop that multiplies numbers of 128 bits 235 -> 151 ms,
+a chain of UMULH 148 -> 62 ms. As no CI runs this code in Node.js, run "the high half of a product" of `test/run.test.mjs` in that
+shell after a change there (`js -m`, bundled with esbuild).
 
 ## Halves, and flush to zero (2026-12-28)
 
