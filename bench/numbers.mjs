@@ -13,6 +13,12 @@ export function values(pod, { ms, console: text }) {
   return Object.keys(got).length ? got : { [pod]: { value: ms, unit: "ms", less: true } };
 }
 
+/** half of the range of the middle half of the values, as a share of the median */
+export function noise(a) {
+  const s = [...a].sort((x, y) => x - y), at = (q) => s[Math.round(q * (s.length - 1))];
+  return (at(0.75) - at(0.25)) / 2 / median(a);
+}
+
 /** less than this is not worth a word, however sure it is */
 const WORTH = 0.03;
 /** with fewer values of a build, chance decides too often */
@@ -21,17 +27,29 @@ const ENOUGH = 4;
 /**
  * @param {{less?: boolean, old: number[], new: number[]}} test less: less is better
  * @returns {{old: number, new: number, speed: number, noise: number, verdict: "slower" | "faster" | "same"}}
- *   the medians; speed: how many times as fast the new build is; noise: half of the middle half of the values of a build
+ *   the medians; speed: how many times as fast the new build is; noise: the larger one of both builds
  */
 export function compare(test) {
   const old = median(test.old), next = median(test.new), speed = test.less ? old / next : next / old;
-  const spread = (a, m) => { const s = [...a].sort((x, y) => x - y), at = (q) => s[Math.round(q * (s.length - 1))]; return (at(0.75) - at(0.25)) / 2 / m; };
   // of all pairs of an old and a new value, the share in which the new build is faster; the same value counts half
   let wins = 0;
   for (const a of test.old) for (const b of test.new) wins += a === b ? 0.5 : (test.less ? b < a : b > a) ? 1 : 0;
   const share = wins / (test.old.length * test.new.length);
   const verdict = Math.min(test.old.length, test.new.length) < ENOUGH ? "same" : speed < 1 - WORTH && share <= 0.1 ? "slower" : speed > 1 + WORTH && share >= 0.9 ? "faster" : "same";
-  return { old, new: next, speed, noise: Math.max(spread(test.old, old), spread(test.new, next)), verdict };
+  return { old, new: next, speed, noise: Math.max(noise(test.old), noise(test.new)), verdict };
+}
+
+/**
+ * Compares two sides of a result: the values of each pass, `[[1, 2, 3], [2, 3, 4]]`. With so many tests, one of them looks
+ * slower by chance now and then. So what looks slower gets a second pass, and has to be slower in each of them.
+ * @param {number[][]} old
+ * @param {number[][]} next
+ * @param {boolean} [less]
+ */
+export function judge(old, next, less) {
+  const c = compare({ less, old: old.flat(), new: next.flat() });
+  if (c.verdict === "slower" && old.length === next.length && !old.every((o, i) => compare({ less, old: o, new: next[i] }).verdict === "slower")) c.verdict = "same";
+  return c;
 }
 
 /**
