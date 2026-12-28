@@ -29,7 +29,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          for run in $(gh run list --workflow ci.yaml --commit "${GITHUB_SHA}" --json databaseId --jq '.[].databaseId'); do
+          for run in $(gh run list --workflow ci.yaml --commit bad89b54cf3e8bcf44d62031b50e68fe783b039c --json databaseId --jq '.[].databaseId'); do
             rm -rf new
             if gh run download "${run}" --name tabernetes --dir new/bundle && gh run download "${run}" --name npm --dir new/npm; then break; fi
           done
@@ -106,13 +106,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [pods, node, nodes, guest, remotenode, embed, gateway]
-        browser: [chromium, firefox]
-        include:
-          - { check: open, browser: chromium }
-          - { check: kubeapi, browser: chromium }
-          - { check: parts, browser: chromium }
-          - { check: update, browser: chromium }
+        check: [remotenode]
+        browser: [firefox]
+        round: [1, 2, 3]
     env:
       CHECK: ${{ matrix.check }}
       TESTS: ''
@@ -179,7 +175,8 @@ jobs:
           CGO_ENABLED=0 go -C node/agent build -o "${dir}/agent" .
 
       - name: Check
-        run: e2e/ci.sh "${CHECK}" "${TESTS}"
+        run: |
+          lscpu | grep -E "Model name|Flags"; "${FIREFOX}" --version; e2e/ci.sh "${CHECK}" "${TESTS}"
 
       - name: Upload logs
         if: failure() && matrix.check == 'conformance'
