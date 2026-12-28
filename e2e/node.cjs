@@ -54,10 +54,11 @@ const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
     r = await tab.until("kubectl exec p2 -- wget -T 5 -qO- http://p1", (x) => x.out.includes("hello-1"), 20000); // kube-proxy of the second node may be later
     check("and back", r.ok, r.out);
     // Before flannel has its routes, the packets go through the workers (nodenet.go). They are lost for the
-    // moment in which one node has its route and the other one has no VXLAN device yet.
+    // moment in which one node has its route and the other one has no VXLAN device yet. (-W: else ping waits
+    // 10 s for a lost packet, and there is no second try.)
     r = await tab.until("kubectl exec -n kube-flannel ds/kube-flannel-ds -c kube-flannel -- ip route", (x) => /dev flannel/.test(x.out), 20000);
     check("flannel has its routes", r.ok, r.out);
-    r = await tab.until("kubectl exec p1 -- ping -c 2 $(kubectl get pod p2 -o jsonpath='{.status.podIP}')", (x) => / 0% packet loss/.test(x.out), 10000);
+    r = await tab.until("kubectl exec p1 -- ping -c 2 -W 2 $(kubectl get pod p2 -o jsonpath='{.status.podIP}')", (x) => / 0% packet loss/.test(x.out), 10000);
     check("ping between the nodes (VXLAN)", r.ok, r.out);
     // kube-network-policies: p1 is on the other node, and near on the same one
     await tab.sh(`kubectl run near --image busybox ${on(2)} -- sleep 9999; kubectl wait --for=condition=Ready pod/near --timeout=60s`);
