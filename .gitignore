@@ -2,6 +2,7 @@
 /dist/
 /.build/
 /web/node_modules/
+/bench/node_modules/
 /web/src/wasm_exec.js
 /web/npm/index.d.ts
 

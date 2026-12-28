@@ -67,4 +67,5 @@ node with Docker.
 - [Kubernetes API](Kubernetes%20API): requests of your page to the kube-apiserver,
   with `fetch`.
 - [Building](Building): mise tasks, the patches of Kubernetes and its update.
+- [Benchmarks](Benchmarks): compare the speed of pods in two builds.
 - [Releasing](Releasing): semantic-release, the node image and npm.

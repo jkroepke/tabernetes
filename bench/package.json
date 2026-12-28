@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "What bench.mjs needs to drive Chrome and Firefox",
+  "dependencies": {
+    "puppeteer-core": "26.3.0"
+  }
+}
