@@ -7,7 +7,7 @@
 //   /root          IndexedDB "tabernetes", store "home": a record per file of
 //                  the terminal (fs.js)
 //   the images     OPFS tabernetes/layers (vm/api/layers.mjs), their configs in the
-//                  cache "tabernetes-images-arm64" (vmworker.js), and the
+//                  cache "tabernetes-images-arm64" (podworker.js), and the
 //                  models of llm pods in the caches of WebLLM
 //
 // IndexedDB, OPFS and the caches share the quota of the origin, a part of the
@@ -15,7 +15,7 @@
 // all of it.
 
 import { removeLayer } from "../../vm/api/layers.mjs";
-import { forgetVolumes, removeVolume, volumeNames } from "./volumes.js";
+import { forgetVolumes, removeVolume, volumeNames } from "../../ctab/volumes.js";
 
 // for the provisioner of the persistent volumes (k8s/tabernetes/provision.go),
 // which runs where the control plane runs

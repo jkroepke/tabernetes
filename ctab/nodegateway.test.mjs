@@ -1,4 +1,4 @@
-// node --test web/src/nodegateway.test.mjs: the list of the nodes that are gateways, with MessagePorts in
+// node --test ctab/nodegateway.test.mjs: the list of the nodes that are gateways, with MessagePorts in
 // place of data channels. e2e/nodegateway.cjs has the agent of a node.
 import assert from "node:assert/strict";
 import { test } from "node:test";

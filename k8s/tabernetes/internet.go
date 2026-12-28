@@ -14,7 +14,7 @@ import (
 // more, a name outside the cluster has the address fetchAdapterIP, and only HTTP
 // to it works. When the page has a gateway (the option gateway of createCluster,
 // backend/gateway/ is the server), the names have their real addresses, and the worker of a
-// pod sends TCP, UDP and pings there (web/src/gateway.js) once Go has checked the
+// pod sends TCP, UDP and pings there (ctab/gateway.js) once Go has checked the
 // NetworkPolicies.
 
 // upstream answers a DNS query (the message) about a name outside the cluster, with

@@ -22,7 +22,7 @@ export async function atomics() {
   return /x86|mac|win/i.test(name);
 }
 
-// isolatedWorkers returns a function that starts a worker (vmworker.js) in the isolated frame of this
+// isolatedWorkers returns a function that starts a worker (podworker.js) in the isolated frame of this
 // page: (url, kernelURL, port, failed). The worker gets the port, which carries all of its messages,
 // and the kernel from the frame, which keeps it compiled for the next machine; failed(event) gets
 // its errors. It resolves to terminate(), or to null when the browser or the policy of the page

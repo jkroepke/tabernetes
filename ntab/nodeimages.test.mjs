@@ -1,4 +1,4 @@
-// node --test web/src/nodeimages.test.mjs
+// node --test ntab/nodeimages.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { nodeImages } from "./nodeimages.js";

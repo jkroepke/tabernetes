@@ -2,7 +2,7 @@
 // origin private file system: tabernetes/volumes/<PV name>/ with the three
 // files of a volume of the runtime (vm/api/volume.mjs): `data` has
 // the pages of the files, `index-0` and `index-1` the tree, written in
-// turn. The worker of a pod (vmworker.js) holds them open while the pod
+// turn. The worker of a pod (podworker.js) holds them open while the pod
 // runs: the kernel reads a page from `data` when a program does, and writes
 // the pages that changed back to it.
 //
@@ -10,7 +10,7 @@
 // file, read whole at the start of a pod and written back file by file.
 // openVolume turns such a volume into the new files.
 
-import { isSaved, openVolume as open } from "../../vm/api/volume.mjs";
+import { isSaved, openVolume as open } from "../vm/api/volume.mjs";
 
 async function volumesDir(create) {
   // Safari has the storage, but gives a private window none

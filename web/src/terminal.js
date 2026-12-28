@@ -7,7 +7,7 @@ import { installFS } from "./fs.js";
 import { clusterState, loadHome, saveHome, forget, sweepLayers, keepStorage } from "./state.js";
 import { zstdFrames, instantiate, runGo } from "./wasm.js";
 import { coldParts } from "./coldparts.js";
-import { vmAPI, prepareWorker, unsupported } from "./vm.js";
+import { vmAPI, prepareWorker, unsupported } from "../../ctab/vm.js";
 import { gpuAPI } from "./gpu.js";
 import { sayAllGone } from "./relay.js";
 import { dropFiles, fileBuiltins, quote, readFile, writeFile } from "./files.js";

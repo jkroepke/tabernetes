@@ -1,6 +1,6 @@
 // The container side of the tab node (k8s/tabernetes/vm.go), as host.vm
 // of the session of a tab. Every pod with a container image gets its own
-// worker (vmworker.js) with a Linux kernel in it. Stopping the pod ends the
+// worker (podworker.js) with a Linux kernel in it. Stopping the pod ends the
 // worker, and with it the VM.
 
 import { Gateway } from "./gateway.js";
@@ -88,7 +88,7 @@ function compileWorker(url) {
 }
 
 // podWorker makes the worker of a pod. It answers its messages about helpers
-// (helper in vmworker.js), and nobody else sees them: the workers that unpack
+// (helper in podworker.js), and nobody else sees them: the workers that unpack
 // the layers of the image and the ones of further CPUs are workers of the tab
 // too, and end with the worker of the pod. The one that compiles does not.
 function podWorker(url) {
@@ -133,7 +133,7 @@ function podWorker(url) {
 // The first pod of a tab gets a worker that is made at the prompt
 // (prepareWorker): its VM is booted by then, like the VM of the spare worker
 // of later pods, and it has warmed the code of the kernel and the CPU
-// (vmworker.js "warm" with exercise). The tab makes it itself, also when the
+// (podworker.js "warm" with exercise). The tab makes it itself, also when the
 // kubelet runs in the shared worker: that one is busy for seconds after the
 // prompt, and a message to it and back made the worker 1-3 s late.
 // takeWorker hands it to the first pod: to vmAPI in this tab, or to relay
@@ -231,7 +231,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
   const newWorker = () => (spawn ? spawn(url, { direct: true }) : takeWorker(url));
   // the worker of a machine that may use more than one CPU
   const newSeveral = () => (spawn ? spawn(url, { direct: true, several: severalKernel }) : severalWorker(url, severalKernel, isolated, () => (node ? podWorker(url) : takeWorker(url))));
-  // A spare worker boots the VM of the next pod ahead of time (vmworker.js
+  // A spare worker boots the VM of the next pod ahead of time (podworker.js
   // "warm"): it is made 2 s after a pod of this tab has started, and the
   // next pod takes it. That saves the start of the worker and the boot of
   // the VM.

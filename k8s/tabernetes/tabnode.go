@@ -42,7 +42,7 @@ import (
 // model on the GPU with WebGPU (webllm.go; the tab provides host.gpu,
 // web/src/gpu.js), and every other image as a container: its linux/arm64
 // variant runs on a Linux kernel in WebAssembly (vm.go; the tab provides
-// host.vm, web/src/vm.js).
+// host.vm, ctab/vm.js).
 //
 // The node has the taint tabernetes.dev/tab with PreferNoSchedule: a pod
 // goes to a node from join if there is one, and to the tab if not. Its role

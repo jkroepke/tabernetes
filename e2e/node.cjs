@@ -89,6 +89,20 @@ EOF`);
     await tab.sh(`kubectl run mirrored --image ghcr.io/library/busybox ${on(1)} -- sleep 9999`);
     r = await tab.sh("kubectl wait --for=condition=Ready pod/mirrored --timeout=60s");
     check("an image through the mirror of ghcr.io", !r.code, r.out + (await tab.sh("kubectl describe pod mirrored | tail -5")).out);
+    // cluster.shell of the npm API: a terminal of its own
+    r = await tab.page.evaluate(async () => {
+      const el = document.body.appendChild(document.createElement("div"));
+      const sh = await globalThis.cluster.shell("node-1", el, { command: ["/bin/sh", "-c", "read x; echo got-$x; exit 3"] });
+      const b = sh.terminal.buffer.active;
+      sh.terminal.paste("it\r");
+      const code = await Promise.race([sh.exited, new Promise((f) => setTimeout(f, 10000, "no end"))]);
+      await new Promise((f) => sh.terminal.write("", f));
+      const text = Array.from({ length: b.length }, (_, y) => b.getLine(y).translateToString(true)).join("\n");
+      sh.close();
+      el.remove();
+      return { code, text };
+    }).catch((e) => ({ text: e.message }));
+    check("a shell on the node", r.code === 3 && r.text.includes("got-it"), JSON.stringify(r));
     r = await tab.sh("kubectl exec p1 -- wget -T 5 -qO- http://x.localhost/outside");
     check("HTTP to the outside", r.out.includes("outside-ok"), r.out);
     r = await tab.sh("kubectl exec p1 -- wget -T 5 -qO- http://10.244.99.1; kubectl exec p1 -- nslookup -timeout=2 kubernetes.default.svc.cluster.local 10.96.99.1");
