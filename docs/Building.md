@@ -9,6 +9,7 @@ mise run test        # etcd shim tests, shell tests, go vet of the agent
 mise run vm           # the kernel, the CPU and init of the pods (Docker)
 mise run test-vm      # their tests in Node.js, also with the kernel of a node on several CPUs
 mise run test-backend     # the server for images, joining and the internet (backend/)
+mise run bench       # the speed of pods against the last release, see Benchmarks
 mise run lint        # ESLint, Oxlint for forgotten awaits, and tsc for the types
 mise run dist        # dist/ packed into .build/tabernetes.tar.gz, the asset of a release
 mise run npm         # the npm package with dist/ as its assets, .build/jkroepke-tabernetes-<version>.tgz

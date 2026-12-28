@@ -2,7 +2,8 @@
 // page.mjs serves it. Needs playwright (NODE_PATH). FIREFOX=<path of firefox> takes a stock
 // Firefox instead, over WebDriver BiDi: needs puppeteer-core. WEBDRIVER=<url>[,<url>] takes the
 // browser of safaridriver or WebKitWebDriver (WEBDRIVER_CAPS: JSON with its capabilities): the
-// second one is for the checks that open one more browser.
+// second one is for the checks that open one more browser. CHROME=<path of chrome> takes an installed
+// Chrome with puppeteer-core instead of the Chromium of playwright.
 
 const fs = require("node:fs");
 const http = require("node:http");
@@ -16,7 +17,14 @@ async function launch(profile, options) {
     const browser = await require("puppeteer-core").launch({
       browser: "firefox", executablePath: process.env.FIREFOX, headless: true, userDataDir: profile,
       // the tabs that a command opens are no popups to block, as in headless Chromium
-      extraPrefsFirefox: { "dom.disable_open_during_load": false, ...(options?.userAgent && { "general.useragent.override": options.userAgent }), ...JSON.parse(process.env.FIREFOX_PREFS ?? "{}") }, protocolTimeout: 600000,
+      extraPrefsFirefox: { "dom.disable_open_during_load": false, ...(options?.userAgent && { "general.useragent.override": options.userAgent }), ...JSON.parse(process.env.FIREFOX_PREFS ?? "{}") }, protocolTimeout: 1800000,
+    });
+    return { page: (await browser.pages())[0] ?? await browser.newPage(), context: browser, close: () => browser.close() };
+  }
+  if (process.env.CHROME) {
+    const browser = await require("puppeteer-core").launch({
+      executablePath: process.env.CHROME, headless: true, userDataDir: profile, protocolTimeout: 1800000,
+      args: process.getuid?.() === 0 ? ["--no-sandbox"] : [],
     });
     return { page: (await browser.pages())[0] ?? await browser.newPage(), context: browser, close: () => browser.close() };
   }

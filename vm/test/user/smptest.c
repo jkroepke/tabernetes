@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -276,6 +277,76 @@ static void check_modules(void)
   memcpy(all + 64, f, sizeof(f));
   __builtin___clear_cache((char *)page, (char *)page + PAGE);
   with_threads(take_module, 2, write_other_function);
+  sched_setaffinity(0, sizeof(before), &before);
+}
+
+/* process_vm_writev() writes a function while the thread that calls it makes its page executable and runs the
+ * old one. When the page is made writable and executable again after that, the thread runs the new one. */
+#define COPIED 1024L  /* pages that one call pins before it copies the first */
+static unsigned *target;  /* the function, in the last page */
+static volatile unsigned long *first;
+static void *run_while_written(void *arg)
+{
+  unsigned (*f)(void) = (void *)target;
+
+  on_cpu(1);
+  for (unsigned r = 1; is_round(&warm, r); r++) {
+    warmed = r;
+    while (*first != r)
+      sched_yield();
+    mprotect(target, PAGE, PROT_READ | PROT_EXEC);
+    seen += f() != r;
+    while (written != r)
+      sched_yield();
+    mprotect(target, PAGE, PROT_READ | PROT_WRITE);
+    mprotect(target, PAGE, PROT_READ | PROT_EXEC);
+    result = f();
+    took = r;
+  }
+  return arg;
+}
+static void write_from_outside(void)
+{
+  size_t size = COPIED * PAGE;
+  char *to = (char *)first, *from = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  struct iovec local = { from, size }, remote = { to, size };
+
+  on_cpu(0);
+  memset(from, 1, size);
+  for (unsigned r = 1; r < 65536 && now() < end; r++) {
+    unsigned *code = (unsigned *)(from + size - PAGE);
+
+    code[0] = 0x52800000 | r << 5;  /* mov w0, #r */
+    code[1] = 0xd65f03c0;           /* ret */
+    *(unsigned long *)from = r;
+    mprotect(target, PAGE, PROT_READ | PROT_WRITE);
+    warm = r;
+    while (warmed != r)
+      sched_yield();
+    if (process_vm_writev(getpid(), &local, 1, &remote, 1, 0) != size)
+      wrong("process_vm_writev", errno, 0);
+    *first = r;  /* also after an error, for the other thread */
+    written = r;
+    while (took != r)
+      sched_yield();
+    if (result != r)
+      wrong("a function that process_vm_writev wrote", result, r);
+  }
+  munmap(from, size);
+}
+static void check_written(void)
+{
+  cpu_set_t before;
+
+  sched_getaffinity(0, sizeof(before), &before);
+  first = mmap(NULL, COPIED * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  target = (unsigned *)((char *)first + (COPIED - 1) * PAGE);
+  target[0] = 0x52800000;
+  target[1] = 0xd65f03c0;
+  __builtin___clear_cache((char *)target, (char *)target + 8);
+  warm = warmed = written = took = 0;
+  with_threads(run_while_written, 1, write_from_outside);
+  munmap((void *)first, COPIED * PAGE);
   sched_setaffinity(0, sizeof(before), &before);
 }
 
@@ -761,7 +832,7 @@ static void check_moves(void)
 
 static const struct { const char *name; void (*f)(void); } checks[] = {
   { "remap", check_remap }, { "protect", check_protect }, { "code", check_code }, { "modules", check_modules },
-  { "atomics", check_atomics }, { "pairs", check_pairs }, { "order", check_order }, { "clock", check_clock },
+  { "written", check_written }, { "atomics", check_atomics }, { "pairs", check_pairs }, { "order", check_order }, { "clock", check_clock },
   { "signals", check_signals }, { "spaces", check_spaces }, { "moves", check_moves },
 };
 

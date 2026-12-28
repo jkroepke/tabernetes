@@ -1667,7 +1667,7 @@ first pods, medians of 5 to 16 rounds. The Ryzen 9 5900X runs Windows.
 | stress-ng: float, fft, rgb | | +13, +12, +15 % | | +13, +25, +3 % |
 | Redis, GET and SET | | +15, +9 % | | +13, +9 % |
 | zstd -1, unpack | 301 -> 303 MB/s | +1 % | | +1 % |
-| first pod of nginx, ms | 81.0 -> 80.6 | the same | NGINX | |
+| first pod of nginx, ms | 81.0 -> 80.6 | the same | 160 -> 167 | +4 %, 12 of 16 rounds |
 | of Python | 1101 -> 1099 | the same | 3205 -> 3218 | the same |
 | of Java | 923 -> 909 | -1 % | 2284 -> 2317 | +1 % |
 

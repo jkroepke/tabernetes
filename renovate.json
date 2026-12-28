@@ -20,6 +20,13 @@
       "enabled": false
     },
     {
+      "description": "The benchmarks run the same programs for every release (docs/Benchmarks.md).",
+      "matchFileNames": [
+        "bench/image/**"
+      ],
+      "enabled": false
+    },
+    {
       "description": "The pod kernel (jkroepke/linux) stays on 7.3, a longterm series (AGENTS.md). Its releases merge when the tests (mise run test-vm) pass.",
       "matchPackageNames": [
         "jkroepke/linux"

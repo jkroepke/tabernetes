@@ -1,0 +1,61 @@
+// The arithmetic of the benchmarks.
+
+export const median = (a) => { const s = [...a].sort((x, y) => x - y), n = s.length; return (s[(n - 1) >> 1] + s[n >> 1]) / 2; };
+export const geomean = (a) => Math.exp(a.reduce((x, y) => x + Math.log(y), 0) / a.length);
+
+/** what a run of a pod says: the lines of tools.sh, or the time of the pod */
+export function values(pod, { ms, console: text }) {
+  const got = {};
+  for (const [line, name, value, unit] of text.matchAll(/^T (\S+) (\S*) (\S+)\r?$/gm)) {
+    if (!(Number(value) > 0)) throw new Error(`no number: ${line}\n${text.slice(-2000)}`);
+    got[name] = { value: Number(value), unit };
+  }
+  return Object.keys(got).length ? got : { [pod]: { value: ms, unit: "ms", less: true } };
+}
+
+/** less than this is not worth a word, however sure it is */
+const WORTH = 0.03;
+/** with fewer values of a build, chance decides too often */
+const ENOUGH = 4;
+
+/**
+ * @param {{less?: boolean, old: number[], new: number[]}} test less: less is better
+ * @returns {{old: number, new: number, speed: number, noise: number, verdict: "slower" | "faster" | "same"}}
+ *   the medians; speed: how many times as fast the new build is; noise: half of the middle half of the values of a build
+ */
+export function compare(test) {
+  const old = median(test.old), next = median(test.new), speed = test.less ? old / next : next / old;
+  const spread = (a, m) => { const s = [...a].sort((x, y) => x - y), at = (q) => s[Math.round(q * (s.length - 1))]; return (at(0.75) - at(0.25)) / 2 / m; };
+  // of all pairs of an old and a new value, the share in which the new build is faster; the same value counts half
+  let wins = 0;
+  for (const a of test.old) for (const b of test.new) wins += a === b ? 0.5 : (test.less ? b < a : b > a) ? 1 : 0;
+  const share = wins / (test.old.length * test.new.length);
+  const verdict = Math.min(test.old.length, test.new.length) < ENOUGH ? "same" : speed < 1 - WORTH && share <= 0.1 ? "slower" : speed > 1 + WORTH && share >= 0.9 ? "faster" : "same";
+  return { old, new: next, speed, noise: Math.max(spread(test.old, old), spread(test.new, next)), verdict };
+}
+
+/**
+ * The speed of each release against the first one. A computer is not equally fast every day, so values of
+ * different days say nothing. But the two builds of one run took turns, so their ratios can be multiplied.
+ * @param {{old: string, new: string, tests: Record<string, [number, number, "less"?]>}[]} runs the later one of two equal pairs counts
+ * @returns {{releases: string[], tests: Record<string, (number | undefined)[]>}}
+ */
+export function chained(runs) {
+  const releases = [runs[0].old], steps = new Map();
+  for (const r of runs) {
+    if (!releases.includes(r.old)) continue; // no way from the first release to this one
+    if (!releases.includes(r.new)) releases.push(r.new);
+    if (releases.indexOf(r.new) > releases.indexOf(r.old)) steps.set(r.new, r);
+  }
+  const tests = {};
+  for (const name of new Set([...steps.values()].flatMap((r) => Object.keys(r.tests)))) {
+    const speeds = [runs.find((r) => r.old === releases[0] && name in r.tests) && 1];
+    for (const release of releases.slice(1)) {
+      const { old, tests: { [name]: t } } = steps.get(release), from = releases.indexOf(old);
+      if (t) speeds[from] ??= 1; // a test that is newer than the first release starts at its first run
+      speeds.push(t && speeds[from] * (t[2] === "less" ? t[0] / t[1] : t[1] / t[0]));
+    }
+    tests[name] = speeds;
+  }
+  return { releases, tests };
+}

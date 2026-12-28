@@ -19,6 +19,17 @@ const TABLE = new Uint8Array([
 const SLOT_BASE = 4096;
 export const modulesTable = () => new WebAssembly.Instance(new WebAssembly.Module(TABLE)).exports.modules as WebAssembly.Table;
 
+/**
+ * May a module make a tail call into another one? Safari 27.0 to 27.2 on an iPhone or an iPad ends the page
+ * at one (https://bugs.webkit.org/show_bug.cgi?id=325447), and a test for it would do the same: only the
+ * version tells. An iPad says that it is a Mac, and a worker cannot ask for more, so Macs count too. The
+ * other browsers of iOS have the same engine, and some tell the version of iOS.
+ */
+export function tailCalls(agent = globalThis.navigator?.userAgent ?? ""): boolean {
+  if (!agent.includes("AppleWebKit/") || /Chrom(e|ium)\//.test(agent)) return true;
+  return [...agent.matchAll(/\b(?:Version\/|OS )(\d+)[._](\d+)/g)].some(([, major, minor]) => Number(major) * 100 + Number(minor) >= 2703);
+}
+
 // Without modules every program still runs, 10 times slower: say it once.
 let warned = false;
 function warn(e: unknown) {
@@ -31,6 +42,7 @@ function warn(e: unknown) {
  */
 export function jitHost(memory: WebAssembly.Memory, onError: (error: unknown, code: Uint8Array) => void = warn) {
   const u8 = new Uint8Array(memory.buffer);
+  const made = tailCalls() ? 1 : 3;
   // the bytes of a module must not be shared
   const shared = !(memory.buffer instanceof ArrayBuffer);
   const host = {
@@ -48,7 +60,7 @@ export function jitHost(memory: WebAssembly.Memory, onError: (error: unknown, co
         host.table.set(slot, f);
         env.modules.set(slot - SLOT_BASE, f);
         host.modules++; host.bytes += len;
-        return 1;
+        return made;
       }
       catch (e) {
         onError(e, u8.slice(code, code + len));

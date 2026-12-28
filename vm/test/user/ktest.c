@@ -15,6 +15,7 @@
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -23,7 +24,10 @@
 #include <ucontext.h>
 #include <unistd.h>
 #include <elf.h>
+#include <linux/bpf.h>
 #include <linux/futex.h>
+#include <linux/if_ether.h>
+#include <linux/if_packet.h>
 
 static int failed;
 #define CHECK(name, cond, fmt, ...) do { \
@@ -711,6 +715,47 @@ static void test_misc(void)
   { long r = syscall(500, 0); CHECK("ENOSYS", r == -1 && errno == ENOSYS, "%ld %d", r, errno); }
 }
 
+// BPF maps that a program can map: the kernel refuses them, or their pages survive the end of a
+// process that has them. Only the kernel of a node has BPF. A BPF array stopped the whole machine.
+static void test_bpf_maps(void)
+{
+  static const struct { const char *name; int type, key, value, entries, flags; } maps[] = {
+    { "array", BPF_MAP_TYPE_ARRAY, 4, PG, 16, BPF_F_MMAPABLE },
+    { "ring buffer", BPF_MAP_TYPE_RINGBUF, 0, 0, PG, 0 },
+    { "user ring buffer", BPF_MAP_TYPE_USER_RINGBUF, 0, 0, PG, 0 },
+    { "arena", 33 /* BPF_MAP_TYPE_ARENA, not in older headers */, 0, 0, 16, BPF_F_MMAPABLE },
+  };
+
+  for (int i = 0; i < sizeof(maps) / sizeof(maps[0]); i++) {
+    char name[64];
+    int bad = 0;
+
+    for (int round = 0; round < 3; round++) {
+      union bpf_attr attr = { .map_type = maps[i].type, .key_size = maps[i].key, .value_size = maps[i].value,
+        .max_entries = maps[i].entries, .map_flags = maps[i].flags };
+      int st = 0, fd = syscall(SYS_bpf, BPF_MAP_CREATE, &attr, sizeof(attr));
+      volatile char *p;
+
+      if (fd < 0)
+        continue;
+      p = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      if (p != MAP_FAILED) {
+        pid_t pid;
+
+        *p = 1;
+        if (!(pid = fork())) { *p = 2; _exit(0); }
+        waitpid(pid, &st, 0);
+        bad += st || *p != 2;
+        munmap((void *)p, PG);
+      }
+      close(fd);
+    }
+    usleep(20000);  // a worker of the kernel frees the maps
+    snprintf(name, sizeof(name), "bpf %s", maps[i].name);
+    CHECK(name, !bad, "%d of 3", bad);
+  }
+}
+
 // Each thread takes 100 MiB and gives them back: the free pages stay in the lists of its CPU
 static void *take_and_free(void *arg)
 {
@@ -729,6 +774,47 @@ static void free_memory(void)
 
   for (int i = 0; i < 4; i++) pthread_create(&t[i], NULL, take_and_free, NULL);
   for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+}
+
+// The rings of tcpdump, while the RAM is full of cached files: a ring that there is can be mapped, and its
+// memory comes back
+static long available(void)
+{
+  char line[128];
+  long kib = 0;
+  FILE *f = fopen("/proc/meminfo", "r");
+
+  while (fgets(line, sizeof(line), f))
+    if (sscanf(line, "MemAvailable: %ld", &kib) == 1) break;
+  fclose(f);
+  return kib;
+}
+
+static void packet_rings(void)
+{
+  int version = TPACKET_V2, rings = 0, unmapped = 0;
+  long before = available(), lost;
+
+  for (int i = 0; i < 40; i++) {
+    unsigned block = i & 1 ? 1 << 20 : 256 << 10, size = 16 << 20;
+    struct tpacket_req req = { .tp_block_size = block, .tp_block_nr = size / block, .tp_frame_size = 2048, .tp_frame_nr = size / 2048 };
+    int s = socket(AF_PACKET, SOCK_RAW, __builtin_bswap16(ETH_P_ALL));
+
+    setsockopt(s, SOL_PACKET, PACKET_VERSION, &version, sizeof(version));
+    // no memory for a ring is no error here
+    if (!setsockopt(s, SOL_PACKET, PACKET_RX_RING, &req, sizeof(req))) {
+      void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, s, 0);
+
+      rings++;
+      if (p == MAP_FAILED) unmapped++;
+      else munmap(p, size);
+    }
+    close(s);
+  }
+  lost = before - available();
+  CHECK("packet rings", rings > 0, "none of 40");
+  CHECK("packet rings can be mapped", !unmapped, "%d of %d not", unmapped, rings);
+  CHECK("packet rings give their memory back", lost < 1024, "%ld KiB lost", lost);
 }
 
 static double seconds(void)
@@ -789,10 +875,12 @@ int main(int argc, char **argv)
   if (all || !strcmp(which, "mm")) test_mm();
   if (all || !strcmp(which, "signals")) test_signals();
   if (all || !strcmp(which, "threads")) test_threads();
+  if (all || !strcmp(which, "bpf")) test_bpf_maps();
   if (all || !strcmp(which, "ptrace")) { test_ptrace(); test_step_over_calls(); test_trace_calls(); }
   if (!strcmp(which, "take-all-memory")) take_all_memory();
   if (!strcmp(which, "free-memory")) free_memory();
   if (!strcmp(which, "long-calls")) long_calls();
+  if (!strcmp(which, "packet-rings")) packet_rings();
   printf(failed ? "ktest: %d FAILED\n" : "ktest: all ok\n", failed);
   return failed != 0;
 }

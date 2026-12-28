@@ -84,8 +84,10 @@ const BAILED: u32 = 0x4000_0000;
 pub static mut STAT: [u64; 3] = [0; 3];
 /// how many modules it made, and their bytes
 pub static mut MODULES: [u32; 2] = [0; 2];
-/// a module calls the module of the next page itself (a tail call)
+/// a module calls the module of the page that a call of the program goes to
 pub static mut CHAIN: bool = false;
+/// and it goes on in the module of the page that a jump goes to (a tail call)
+pub static mut TAIL: bool = false;
 /// the last instructions that were not compiled (to see what is missing)
 pub static mut UNSUP: [u32; 64] = [0; 64];
 static mut UNSUP_N: usize = 0;
@@ -5820,7 +5822,7 @@ impl Jit {
         }
         // a jump
         self.b(0x0b);
-        if CHAIN {
+        if TAIL {
             self.dbg(4);
             self.b(0x02);
             self.b(0x40);
@@ -6062,7 +6064,7 @@ extern "C" fn crypto_helper(r: *mut crate::Regs, insn: u32, kind: i32) -> i32 {
     }
 }
 
-/// Asks the host: is there a fused multiply-add in wasm (relaxed SIMD), are there tail calls?
+/// Asks the host: is there a fused multiply-add in wasm (relaxed SIMD), are there tail calls, and may a module use them?
 pub unsafe fn init() {
     #[cfg(feature = "prof")]
     crate::prof::begin(0);
@@ -6111,10 +6113,10 @@ pub unsafe fn init() {
     j.c32(1);
     j.b(0x0b);
     let (start, len) = j.assemble(false);
-    CHAIN = false;
-    if crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0 {
-        CHAIN = module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) == 1;
-    }
+    let can = crate::jit(start, len, SLOT_BASE + PROBE_SLOT);
+    CHAIN = can != 0 && module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) == 1;
+    // they work, and the page ends at one that goes to another module: only the host knows
+    TAIL = CHAIN && can & 2 == 0;
 }
 
 /// The table has a new module of the page: the entries of the one before are gone, and the ones of

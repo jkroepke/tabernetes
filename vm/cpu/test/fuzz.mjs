@@ -281,6 +281,7 @@ const WAYS = {
   "modules": { opts: { forceJit: true } },
   "modules, small budgets": { small: true, opts: { forceJit: true } },
   "modules, each float with its own check": { config: [[12, 0]], opts: { forceJit: true } },
+  "modules without tail calls": { config: [[13, 0]], opts: { forceJit: true } },
   "both": { opts: { threshold: 3000 } },
 };
 

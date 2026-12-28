@@ -697,6 +697,13 @@ because it keeps loads and stores in order: the runner of CI is an arm64 machine
 not. To test how the kernel uses the numbers of address spaces again, set `ASID_BITS` in
 `arch/wasm/mm/tlb.c` to 4.
 
+**Memory of `vmalloc`, and `process_vm_writev`** (PR 19 of the kernel fork, 2026-12-28). Memory of the flat `vmalloc`
+has no refcount: it must not be mapped to user space or go to `free_pages()`. The rings of `tcpdump` did both when
+no large block was free (128 MiB, full of cached files: 5 to 7 of 40 rings not mapped, 10 to 20 MiB lost). And
+`process_vm_writev` marks its pages as changed after the copy, too: with 4 CPUs, one that ran a page before its
+copy kept the old code. Known and left: `wasm_sync_icache()` drops the code before it marks the page as clean, so
+a CPU that decodes it in between, by another mapping, can keep old code.
+
 **The kernel and this repository belong together**: the kernel of a node needs the host code, `smp.mjs`
 and the emulator of its time. `test-vm` runs the tests on it with 4 CPUs and with one, so that
 Renovate does not merge a release of the fork that does not fit. A change of what they share goes into both,
@@ -849,6 +856,9 @@ What does not, or what it needs:
 - overlayfs makes device nodes in its upper directories, and tabfs has none. So `/var/lib/containerd` is
   a tmpfs, and what the containers write is in the memory of the VM (4 GiB, until 2026-12-26 3000 MiB). So
   were the images, until 2026-12-27 (below). `initrd` was placed wrong above 2 GiB of memory.
+- BPF arrays with `BPF_F_MMAPABLE` are refused with EINVAL, as by kernels before 5.5: their pages come from the flat
+  `vmalloc` and have no refcount. Until 2026-12-28 a program without privileges that mapped one stopped the kernel.
+  Ring buffers and arenas cannot be created either. libbpf and `cilium/ebpf` do without the flag for global data.
 - The MTU behind flannel is 1450: `host/tcpip.ts` must honour the MSS of the other side. Before,
   CoreDNS never got its first large answer of the kube-apiserver.
 - The kubelet and containerd are large Go programs, emulated, and share the CPU with the pods. Since
