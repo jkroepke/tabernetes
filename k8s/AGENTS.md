@@ -350,9 +350,9 @@ request. Paths start at the root of the repository, or are names of files in `k8
   (about 0.4 s, as in every cluster with flannel).
   64 MiB from nginx, headless Chromium in the cloud, one run, before / after: a tab pod from the node
   21-31 / 129-235 MB/s, a small request 69-101 / 5-8 ms; a pod of the node from the tab
-  impossible / 84-104 MB/s, 4-12 ms. Test: `wasmkernel/test/browser/nodes.cjs`.
+  impossible / 84-104 MB/s, 4-12 ms. Test: `e2e/nodes.cjs`.
 - **Large transfers, and the way to Go** (2026-12-25, measured with
-  `wasmkernel/test/browser/netbench.cjs`: headless Chromium on 4 cores,
+  `e2e/netbench.cjs`: headless Chromium on 4 cores,
   nginx:alpine and `curl`, new browsers in 4 alternating rounds, medians,
   before -> after). Details and dead ends of the first three points:
   `wasmkernel/AGENTS.md`, "Network: large transfers".

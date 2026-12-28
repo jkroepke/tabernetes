@@ -70,6 +70,8 @@ See `git help commit`:
 * `indexer/`: the index service next to a registry mirror, for pods that start
   before their whole image is there.
 * `node/`: the Docker node image and its agent.
+* `e2e/`: the browser tests of the whole page: pods, nodes, joining, the npm API,
+  the conformance tests of Kubernetes.
 * `docs/`: the pages of the [wiki](https://github.com/jkroepke/tabernetes/wiki),
   published on every push to `main`.
 

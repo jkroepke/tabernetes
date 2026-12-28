@@ -1536,7 +1536,7 @@ spec:
 });
 
 check("kubectl top and the HorizontalPodAutoscaler, with metrics-server", async () => {
-  const yaml = fs.readFileSync(path.join(__dirname, "../../../examples/metrics-server.yaml"), "utf8");
+  const yaml = fs.readFileSync(path.join(__dirname, "../examples/metrics-server.yaml"), "utf8");
   await apply(`${yaml.replace(/initialDelaySeconds: 20\n +periodSeconds: 10/, "periodSeconds: 2")}
 ---
 apiVersion: apps/v1

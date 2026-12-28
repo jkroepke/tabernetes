@@ -408,7 +408,7 @@ What a large transfer between two pods cost was not the kernels but what is arou
   waits. In one session ~780 -> ~900 MB/s; the limit of the receiver is what counts.
 
 Headless Chromium on 4 cores, nginx:alpine and `curl`, 512 MiB from the page cache in pieces of
-64 MiB on one connection, 4 alternating rounds in new browsers (`test/browser/netbench.cjs`),
+64 MiB on one connection, 4 alternating rounds in new browsers (`e2e/netbench.cjs`),
 medians, before -> after: through a Service 529 -> 1034 MB/s, to the pod IP 676 -> 1226 MB/s,
 both at ~1.9 cores as before; a `fetch()` of the pod from outside 336 -> 393 MB/s. A small
 request on an open connection is 1.1 -> 1.0 ms. A transfer between the pods of two tabs gains
@@ -687,7 +687,7 @@ In the page (`web/src/vmworker.js`):
   hands over nothing more: the volume keeps what the last sync saw.
 - An inode of the image with several names is kept while it has a name. A directory may
   have any number of whiteouts.
-- `test/browser/check.cjs` has checks for it (the root is tabfs, a volume with
+- `e2e/check.cjs` has checks for it (the root is tabfs, a volume with
   deletes, renames, modes, owners and a file changed in place over three pods, an emptyDir
   shared by two containers with a 20 MiB file, a file of 192 MiB in a pod of 128 MiB);
   node, python, httpd, mongo, postgres and MySQL start in the page.
@@ -891,7 +891,7 @@ whatever the page around it is, and the service worker of `proxy` can send it (`
   every Linux, only `userAgentData` tells the architecture.
 
 **Tests.** `CPUS=<n>` runs the kernel tests on the kernel of a node with n CPUs, `test/user/smptest.c` checks what
-several CPUs share, `test/browser/node.cjs` the node in the page. x86 hides mistakes in the order of memory,
+several CPUs share, `e2e/node.cjs` the node in the page. x86 hides mistakes in the order of memory,
 because it keeps loads and stores in order: the runner of CI is an arm64 machine, a cloud machine mostly is
 not. To test how the kernel uses the numbers of address spaces again, set `ASID_BITS` in
 `arch/wasm/mm/tlb.c` to 4.
@@ -1040,7 +1040,7 @@ Threads of one process cannot work that way. Not built.
 - Without JSPI no pod starts, and its event says which browser it needs
   (`unsupported` in `web/src/vm.js`).
 - `vm.halt()` of `host/kernel.mjs` ends a kernel: no call of the host returns anymore.
-- `test/browser/page.mjs` serves `dist/` with a page and a stand-in of
+- `e2e/page.mjs` serves `dist/` with a page and a stand-in of
   the registry mirror (with a cache on disk); `check.cjs [name ...]` runs the list of pod
   features through the real page in headless Chromium, `firstpod.cjs [rounds] [URL ...]`
   measures the first pod of a tab, of several builds in turns. With `FIREFOX=<path of firefox>` both use a stock
@@ -1053,7 +1053,7 @@ Threads of one process cannot work that way. Not built.
   were 60 % of a profile), and since the kernel did not return to the host, the worker
   of the pod took no message anymore. With it, `tail /dev/zero` in a pod of 160 MiB is
   killed after ~2 s (OOMKilled, exit code 137).
-- The first pod of a tab in the real page (`test/browser/firstpod.cjs`, headless Chromium
+- The first pod of a tab in the real page (`e2e/firstpod.cjs`, headless Chromium
   in a noisy sandbox, `kubectl run web --image=nginx` 3 s after the prompt to the first
   HTTP answer, medians of 6 alternating rounds, v86 with its shipped state and kernel JIT
   modules -> the Wasm kernel with tabfs): a fresh visitor (the image is pulled from a local
@@ -1105,7 +1105,7 @@ Node.js: the same within the noise).
 
 `join --here` runs the node image (Alpine, kubelet 1.38, containerd 2.4, crun 1.31, the CNI
 plugins, kube-proxy, flannel, CoreDNS, all unmodified) on a kernel with
-`arch/wasm/configs/node.config` on top of `pod.config`. `test/browser/node.cjs` checks it with a
+`arch/wasm/configs/node.config` on top of `pod.config`. `e2e/node.cjs` checks it with a
 node in each of two tabs.
 
 What fits: cgroup v2 with the controllers `cpu`, `memory`, `pids` and `cpuset`, the device cgroup

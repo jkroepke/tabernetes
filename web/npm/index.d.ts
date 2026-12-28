@@ -265,6 +265,12 @@ export interface LocalNode {
 /** Another browser as a node, on a phone or a computer, like `join --remote`. */
 export interface RemoteJoinOptions {
   remote: true;
+  /**
+   * `virtual` (default): the kubelet stays in the browser of the cluster, and the other one runs only
+   * pods, also on a phone. `real`: the other browser runs a whole node like `here`, with the unmodified
+   * kubelet and containerd. That needs up to 4 GB of memory there, so a phone or tablet is refused.
+   */
+  kubelet?: "virtual" | "real";
   /** The page that the other browser opens, which calls `createNode`. Default: `joinPage` of the cluster. */
   page?: string | URL;
   /** The ntfy server to signal through. Default: `relay` of the cluster. */
