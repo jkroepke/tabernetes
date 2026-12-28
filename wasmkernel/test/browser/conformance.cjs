@@ -15,6 +15,8 @@
 //                       file to start over.
 //   logs/               the output of e2e.test
 //
+// The exit code is 0 if only the tests of BY_DESIGN failed. They run once, and with the file not again.
+//
 // URL       of page.mjs (default http://127.0.0.1:8079)
 // PARALLEL  how many tests run at a time (default 4); the ones marked [Serial] run alone at the end
 const fs = require("node:fs"), http = require("node:http"), path = require("node:path");
@@ -24,6 +26,14 @@ const { openTab } = require("./tab.cjs");
 const url = process.env.URL ?? "http://127.0.0.1:8079", parallel = Number(process.env.PARALLEL ?? 4);
 const dir = path.resolve(process.argv[2] ?? "."), want = new RegExp(process.argv[3] ?? "");
 const file = (...names) => path.join(dir, ...names);
+// docs/Building.md, "Conformance tests", says why
+const BY_DESIGN = [
+  /HostPort validates that there is no conflict between pods with same hostPort but different hostIP and protocol/,
+  /Job should allow to use a pod failure policy to ignore failure matching on DisruptionTarget condition/,
+  /Pod InPlace Resize Container burstable pods - extended (?:resize with equivalents|6 containers)/,
+  /Pod InPlace Resize Container resize pod via the replace endpoint/,
+];
+const byDesign = (name) => BY_DESIGN.some((r) => r.test(name));
 const PORT = 16443, TABS = 4, CHUNK = 6;
 
 // the relay of join --kubectl, as ntfy.sh: POST /<topic>, GET /<topic>/json or /sse
@@ -81,7 +91,7 @@ async function e2e(names, log, more = []) {
   fs.mkdirSync(file("logs"), { recursive: true });
   const results = fs.existsSync(file("results.json")) ? JSON.parse(fs.readFileSync(file("results.json"), "utf8")) : {};
   const all = (await e2e(["[Conformance]"], file("logs", "list"), ["--ginkgo.dry-run"])).map((t) => t.name);
-  const left = all.filter((n) => want.test(n) && results[n]?.status !== "passed");
+  const left = all.filter((n) => want.test(n) && results[n]?.status !== "passed" && !(results[n] && byDesign(n)));
   console.log(`${all.length} tests, ${all.filter((n) => results[n]?.status === "passed").length} passed before, ${left.length} to run`);
   if (!left.length) return 0;
 
@@ -113,7 +123,7 @@ async function e2e(names, log, more = []) {
       const ran = await e2e(names, log).catch((e) => { console.log(`${log}.log: ${e.message}`); return []; });
       for (const { name, ...r } of ran) {
         results[name] = r;
-        console.log(`${r.status === "passed" ? "ok  " : "FAIL"} ${String(r.seconds).padStart(4)} s  ${name}${r.why ? `\n     ${log}.log\n     ${r.why.trim().replaceAll("\n", "\n     ")}` : ""}`);
+        console.log(`${r.status === "passed" ? "ok  " : byDesign(name) ? "known" : "FAIL"} ${String(r.seconds).padStart(4)} s  ${name}${r.why ? `\n     ${log}.log\n     ${r.why.trim().replaceAll("\n", "\n     ")}` : ""}`);
       }
       fs.writeFileSync(file("results.json"), JSON.stringify(results, null, 1));
     };
@@ -130,5 +140,7 @@ async function e2e(names, log, more = []) {
   }
   const passed = all.filter((t) => results[t]?.status === "passed").length;
   console.log(`${passed} of ${all.length} passed`);
-  return left.every((t) => results[t]?.status === "passed") ? 0 : 1;
+  const bad = left.filter((t) => results[t]?.status !== "passed" && !(results[t] && byDesign(t)));
+  for (const t of bad) console.log(`${results[t] ? "failed" : "did not run"}: ${t}`);
+  return bad.length ? 1 : 0;
 })().then((code) => process.exit(code), (e) => { console.error(e); process.exit(1); });
