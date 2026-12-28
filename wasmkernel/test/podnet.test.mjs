@@ -1,7 +1,8 @@
 // The network between two pods (host/flows.mjs) with real kernels: UDP, TCP and ping to the
 // other pod and through a Service, as the page connects them (web/src/vmworker.js and
 // k8s/tabernetes/clusternet.go, which this file stands in for).
-// Needs IMAGES (alpine of test/pull.sh), INIT and UDPTEST (test/user/udptest.c, static, arm64).
+// Needs IMAGES (alpine of test/pull.sh), INIT, UDPTEST and NETTEST (test/user/udptest.c and nettest.c,
+// static, arm64).
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -13,7 +14,7 @@ import { cpus, dist, kernel as loadKernel } from "./smp.mjs";
 import { HOST, UDP, checksum } from "../host/flows.mjs";
 
 const env = process.env;
-const skip = !env.IMAGES || !env.UDPTEST ? "IMAGES or UDPTEST is not set" : false;
+const skip = !env.IMAGES || !env.UDPTEST || !env.NETTEST ? "IMAGES, UDPTEST or NETTEST is not set" : false;
 const kernel = skip ? null : await loadKernel();
 const image = skip ? null : loadImage(path.join(env.IMAGES, "alpine"));
 const GATEWAY = "10.244.0.1", A = "10.244.0.2", B = "10.244.0.3", SERVICE = "10.96.0.20", SELF = "10.96.0.21";
@@ -27,7 +28,7 @@ afterEach(() => { for (const p of running) p.vm.halt(); running.clear(); });
 
 async function pod(ip, script) {
   const conf = podConfig({ args: ["/bin/sh", "-c", script], env: [PATH], ip, gateway: GATEWAY });
-  const files = { ...podFiles(conf), "bin/udptest": fs.readFileSync(env.UDPTEST) };
+  const files = { ...podFiles(conf), "bin/udptest": fs.readFileSync(env.UDPTEST), "bin/nettest": fs.readFileSync(env.NETTEST) };
   const root = tabfsRoot(image, files);
   let out = "";
   const p = await startPod({ kernel, init: fs.readFileSync(env.INIT ?? path.join(dist, "init")), tabfs: root, ip, gateway: GATEWAY, log: (t) => { out += t; if (env.SHOW) process.stdout.write(`${ip} ${t}`); } });
@@ -217,6 +218,15 @@ udptest serve & until grep -q :1B58 /proc/net/udp; do sleep 0.01; done; echo rea
   assert.ok(took.filter((ms) => ms > 50).length < 3, `ms: ${took}`);
 });
 
+test("eth0 is up, and says when a datagram went out", { skip }, async () => {
+  const a = await pod(A, `cat /sys/class/net/eth0/operstate; nettest txtime ${GATEWAY}
+ip link set eth0 down; ip link set eth0 address 02:01:02:03:04:05; ip link set eth0 up; cat /sys/class/net/eth0/operstate
+ping -c 1 -W 2 ${GATEWAY}; echo end`);
+  await a.go();
+  await a.sees(/end/);
+  assert.match(a.out(), /up\ntxtime ok\nup\n[^]* 1 packets received/);
+});
+
 test("nobody reads what a program sends: it ends", { skip }, async () => {
   const a = await pod(A, `(yes | nc -l -p 8080; echo over) & ${LISTENS}; echo ready; wait`);
   await a.go();
@@ -227,6 +237,43 @@ test("nobody reads what a program sends: it ends", { skip }, async () => {
   await new Promise((r) => { setTimeout(r, 50); });
   c.end();
   await a.sees(/over/, 5000);
+});
+
+test("a node passes packets on to its pods and to other nodes", { skip: skip || (!cpus && "the kernel of a pod is no router") }, async () => {
+  const POD = "10.99.0.5", size = 8 << 20;
+  // B has a pod behind it with the MTU of flannel, and a program that takes packets, as a VPN has it
+  const [a, b] = await Promise.all([
+    pod(A, `head -c ${size} /dev/zero | nc -w 10 ${POD} 80; echo "sent=$?"`),
+    pod(B, `
+echo 1 > /proc/sys/net/ipv4/ip_forward
+nettest tun 10.98.0.1 & sleep 0.2
+ip link add type veth; unshare -n sleep 1000 & P=$!; sleep 0.2
+ip link set veth1 netns $P; ip link set veth0 mtu 1450 up; ip addr add 10.99.0.1/24 dev veth0
+nsenter -t $P -n sh -c 'ip link set veth1 mtu 1450 up; ip addr add ${POD}/24 dev veth1; ip route add default via 10.99.0.1
+ping -c 1 -W 2 -s 1450 ${GATEWAY}; echo pinged; nc -l -p 80 | wc -c'`),
+  ]);
+  // the switch between the nodes (nodeNetwork in web/src/vmworker.js)
+  for (const [from, to] of [[a, b], [b, a]]) {
+    from.network.claimIP = (packet, ip) => {
+      if (ip.join(".") === GATEWAY) return false;
+      const copy = packet.slice();
+      setImmediate(() => to.network.inject(copy));
+      return true;
+    };
+  }
+  await b.go();
+  await b.sees(/pinged/);
+  assert.match(b.out(), / 1 packets received/);
+  // a connection of the page, and a datagram of another pod
+  b.network.connect(80, undefined, "10.98.0.5");
+  b.network.inject(datagram(A, 5000, "10.98.0.5", 53));
+  await b.sees(/tun UDP/);
+  assert.match(b.out(), /tun TCP: \d+ bytes, checksum ok/);
+  assert.match(b.out(), /tun UDP: 33 bytes, checksum ok/);
+  // the segments fit the MTU of the pod
+  await a.go();
+  await a.sees(/sent=0/, 10000);
+  await b.sees(new RegExp(`^${size}$`, "m"), 5000);
 });
 
 test("a pod reaches itself through its Service", { skip }, async () => {

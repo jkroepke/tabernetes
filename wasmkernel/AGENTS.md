@@ -431,9 +431,7 @@ between the workers needs a cross-origin isolated page, which GitHub Pages canno
 
 ### Network: bugs of the driver and its host (2026-12-28)
 
-From a bug hunt in `wasm_net.c`, `net.mjs`, `tcpip.mjs` and `router.mjs`. The first two need the
-kernel release after `v7.3.11-tabernetes-wasm.5`; an older kernel ignores what the host writes. Rules that
-came out of it:
+From a bug hunt in `wasm_net.c`, `net.mjs`, `tcpip.mjs` and `router.mjs`. Rules that came out of it:
 
 - **Checksums between two kernels are not there.** `net.mjs` does not compute what the sender leaves out.
   The driver took such packets as checked, which is wrong as soon as this kernel passes them on: a node sent
@@ -455,7 +453,7 @@ came out of it:
 - **`idle` with several CPUs serves the other CPUs a last time before CPU 0 sleeps**, and what that puts off
   (`defer`) has to run, too. Otherwise 4 of 50 packets to another pod waited for the next timer, up to 0.9 s.
 
-Tests: `net.test.mjs`, `router.test.mjs` and `podnet.test.mjs`. No bug found with
+Tests: `net.test.mjs`, `router.test.mjs`, and `podnet.test.mjs` with `test/user/nettest.c`. No bug found with
 400 random connections between `tcpip.mjs` and the kernel (0 to 5 % of the packets lost, one CPU and four): no wrong
 byte, no hang. `head -c` and `wc -c` of busybox read byte by byte and look like a slow network (1 s for 16
 MiB): use `dd bs=64k`.
