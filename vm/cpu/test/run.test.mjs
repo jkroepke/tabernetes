@@ -7,6 +7,7 @@ import assert from "node:assert";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { loadCPU, Kernel, runProgram, EV, REGS } from "./a64user.mjs";
+import { tailCalls } from "../../host/jit.ts";
 
 const dir = import.meta.dirname;
 const wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm");
@@ -323,6 +324,30 @@ test("calls and returns of modules: deep, to another place, through a jump", asy
     if (jit) assert(cpu.modules >= (threshold ? 3 : 1), `${cpu.modules} modules`);
   }
   assert.deepEqual(res, [res[0], res[0], res[0], res[0]]);
+});
+
+test("no tail calls between modules in the versions of Safari that end the page at one", async (t) => {
+  const safari = (version, system = "iPhone; CPU iPhone OS 18_7 like Mac OS X") => `Mozilla/5.0 (${system}) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${version} Mobile/15E148 Safari/604.1`;
+  const other = (name, system = "18_7") => `Mozilla/5.0 (iPhone; CPU iPhone OS ${system} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) ${name} Mobile/15E148 Safari/604.1`;
+  for (const agent of [safari("27.0"), safari("27.2.1"), safari("27.1", "Macintosh; Intel Mac OS X 10_15_7"), other("CriOS/163.0.7000.10"), other("FxiOS/160.0", "27_2")])
+    assert.equal(tailCalls(agent), false, agent);
+  for (const agent of ["", "Node.js/26", safari("27.3"), safari("27.10"), safari("28.0", "Macintosh; Intel Mac OS X 10_15_7"), other("CriOS/163.0.7000.10", "27_3"),
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/162.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0"])
+    assert.equal(tailCalls(agent), true, agent);
+
+  const calls = new Uint8Array(fs.readFileSync(path.join(dir, "bin/calls")));
+  const run = async (userAgent) => {
+    t.mock.getter(globalThis, "navigator", () => ({ userAgent }));
+    const { k, cpu } = await boot();
+    t.mock.restoreAll();
+    cpu.x.a64_jit_config(1, 20);
+    const r = runProgram(k, calls, ["calls"]);
+    return { r: r.r, status: r.status, instructions: r.instructions, modules: cpu.modules, bytes: cpu.moduleBytes };
+  };
+  const all = await run(safari("27.3")), without = await run(safari("27.2"));
+  assert(without.bytes < all.bytes, `${without.bytes} and ${all.bytes} bytes`);
+  assert.deepEqual({ ...without, bytes: 0 }, { ...all, bytes: 0 });
 });
 
 test("busybox (Alpine, static, musl)", async () => {

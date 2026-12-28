@@ -184,7 +184,9 @@ pub unsafe extern "C" fn a64_code_changed(start: u32, end: u32) {
 /// with 0: modules return to `turns` instead of calling the next one (to measure), 6 with 0: the
 /// interpreter runs every instruction in its handler, 7 with 0: it does not join instructions
 /// (tests), 8 with 0: no code for the crypto instructions, 9 with 0: none for the ones of
-/// jit_simd.rs (both to compare). Drops all decoded and compiled code. Another thread that compiles
+/// jit_simd.rs (both to compare), 13 with 0: a jump to another page returns to `turns`, a call does not
+/// (as in Safari 27.0 to 27.2). a64_init() sets 3 and 13 again, so `JIT_CONFIG` of a pod cannot change them.
+/// Drops all decoded and compiled code. Another thread that compiles
 /// (`ahead.rs`) does not know the ones from 3 on.
 #[no_mangle]
 pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
@@ -194,7 +196,10 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
             jit::PRICE = if value != 0 { [value, 0] } else { jit::host_price() };
             jit::FORCE = key == 2 && value != 0;
         }
-        3 => jit::CHAIN &= value != 0,
+        3 => {
+            jit::CHAIN &= value != 0;
+            jit::TAIL &= jit::CHAIN;
+        }
         4 => jit::INLINE = value.min(jit::LEAF),
         5 => jit::DENSE = value != 0,
         6 => hot::NO_HOT = value == 0,
@@ -203,6 +208,7 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
         9 => jit::VECTORS = value != 0,
         10 => jit::PRICE[1] = value,
         11 => jit::KEEP = value != 0,
+        13 => jit::TAIL &= value != 0,
         20 => jit::COUNT = value != 0,
         _ => {}
     }
