@@ -39,7 +39,7 @@ func listen(t *testing.T, url string) func(text string) string {
 				return sc.Text()
 			}
 		}
-		t.Fatalf("no line with %q", text)
+		t.Fatalf("no line with %q: %v", text, sc.Err())
 		return ""
 	}
 }
