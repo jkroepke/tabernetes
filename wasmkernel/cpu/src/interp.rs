@@ -2325,7 +2325,7 @@ unsafe fn turns(r: *mut Regs, mut left: i32, mut jump: bool) -> i32 {
                 break if why == R_JIT { R_BUDGET } else { why };
             }
         }
-        if (*pages::meta(slot)).flags & pages::PAGE_FP != 0 && (*r).fpcr != 0 {
+        if !jit::fits(slot, (*r).fpcr) {
             (*r).pc = pc;
             break R_TABLE;
         }
@@ -2395,6 +2395,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
         if why != R_TABLE {
             if (*r).fpcr != jit::FPCR {
                 jit::FPCR = (*r).fpcr;
+                jit::flush_to_zero((*r).fpcr);
                 mmu::renew();
             }
             left = turns(r, left, why >= R_FAR);
@@ -2415,7 +2416,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                 }
                 // A page with a module is compiled again when a jump goes to an instruction
                 // that is no entry of it (R_HEAT), not for what the module leaves to `run`.
-                if jit::ENABLED && (*pm).flags & pages::PAGE_JIT == 0 {
+                if jit::ENABLED && jit::wanted((*pm).flags) {
                     compile_hot(slot, *PAGE);
                 }
             } else if why == R_HEAT {

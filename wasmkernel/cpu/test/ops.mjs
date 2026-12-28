@@ -25,7 +25,7 @@ while (args.length) {
 }
 if (!builds.length) builds.push(path.join(here, "../../dist/a64-cpu.wasm"));
 const age = (f) => fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-if (age(bin) < age(path.join(here, "ops.S"))) execFileSync(process.env.CC ?? "aarch64-linux-gnu-gcc", ["-static", "-nostdlib", "-march=armv8.2-a+dotprod", "-Wl,--build-id=none", "-o", bin, path.join(here, "ops.S")], { stdio: "inherit" });
+if (age(bin) < age(path.join(here, "ops.S"))) execFileSync(process.env.CC ?? "aarch64-linux-gnu-gcc", ["-static", "-nostdlib", "-march=armv8.2-a+dotprod+fp16", "-Wl,--build-id=none", "-o", bin, path.join(here, "ops.S")], { stdio: "inherit" });
 const names = [...fs.readFileSync(path.join(here, "ops.S"), "utf8").matchAll(/^OP "([^"]+)"/gm)].map((m) => m[1]);
 const only = new RegExp(o.only), ops = names.map((_, i) => i).filter((i) => only.test(names[i]));
 

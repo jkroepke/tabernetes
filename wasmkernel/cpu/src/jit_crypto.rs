@@ -174,8 +174,8 @@ impl Jit {
                         }
                     }
                 }
-                self.vset(rd);
                 self.cur += mix as usize;
+                self.vset(rd);
             }
             6 | 7 => {
                 self.vget(rn);
@@ -420,6 +420,7 @@ impl Jit {
             s = [h, a, b, c, d, e, f, g];
         }
         let [a, b, c, d, e, f, g, h] = s;
+        self.cur += both as usize;
         if !second {
             self.vector([a, b, c, d]);
             self.vset(rd);
@@ -431,7 +432,6 @@ impl Jit {
         if both {
             self.lanes = [(rd, [a, b, c, d]), (rn, [e, f, g, h])];
         }
-        self.cur += both as usize;
     }
     /// SHA1C, SHA1P, SHA1M: four rounds
     unsafe fn sha1(&mut self, insn: u32) {

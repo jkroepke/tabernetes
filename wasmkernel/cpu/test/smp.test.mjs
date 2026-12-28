@@ -9,6 +9,7 @@ import assert from "node:assert";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { encode, generate, runOurs } from "./difftest.mjs";
+import { loadCPU, Kernel, runProgram } from "./a64user.mjs";
 
 const wasm = process.env.A64_WASM || path.join(import.meta.dirname, "../../dist/a64-cpu.wasm");
 const module = new WebAssembly.Module(fs.readFileSync(wasm));
@@ -23,4 +24,12 @@ test("every CPU of a node makes the same modules", { skip: cpus < 2 && "this is 
   }
   assert(all[0].length > 900, `${all[0].length} modules`);
   for (const modules of all) assert.deepEqual(modules, all[0]);
+});
+
+// what a module compares with then lies in the memory of its CPU
+test("every CPU of a node flushes to zero", { skip: cpus < 2 && "this is the CPU of a pod" }, async () => {
+  const flush = new Uint8Array(fs.readFileSync(path.join(import.meta.dirname, "bin/flush")));
+  const run = async (opts) => runProgram(new Kernel(await loadCPU(wasm, 64 << 20, opts)), flush, ["flush"]).out;
+  const soft = await run({ jit: false });
+  for (let cpu = 0; cpu < cpus; cpu++) assert.equal(await run({ cpu }), soft, `CPU ${cpu}`);
 });

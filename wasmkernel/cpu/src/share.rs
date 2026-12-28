@@ -15,7 +15,7 @@
 use crate::hot;
 use crate::jit::Made;
 use crate::layout::*;
-use crate::pages::{self, PAGE_FP, PAGE_JIT, PAGE_SEEN, SLOTS};
+use crate::pages::{self, PAGE_FP, PAGE_FZ, PAGE_JIT, PAGE_SEEN, SLOTS};
 use crate::smp::{self, me, MAX_CPUS};
 use core::sync::atomic::{fence, AtomicU32, Ordering::SeqCst};
 
@@ -62,7 +62,7 @@ struct Rec {
     len: u32,
     /// the map of its blocks + 1
     map: u32,
-    /// PAGE_FP or 0
+    /// `jit::Made::fp`
     fp: u32,
     pad: [u32; 2],
     /// a bit per instruction: starts a block, is in the module
@@ -225,7 +225,8 @@ pub unsafe fn publish(slot: usize, seen: u32, &Made { start, len, fp, map, start
 pub unsafe fn take(slot: usize) -> bool {
     let pm = pages::meta(slot);
     let page = (*pm).key - 1;
-    if RING == 0 || !find(page).is_some_and(|r| r.len != 0 && r.version > *have(slot)) {
+    let flush = (*pm).flags & pages::PAGE_FLUSH != 0;
+    if RING == 0 || !find(page).is_some_and(|r| r.len != 0 && r.version > *have(slot) && !(flush && r.fp & (PAGE_FP | PAGE_FZ) == PAGE_FP)) {
         return false;
     }
     let (seen, len, version, map, fp, starts, ran);
@@ -302,6 +303,9 @@ pub unsafe fn learn(slot: usize) {
     let mut ran = [0u32; 32];
     if let Some(r) = find(page) {
         ran = r.ran;
+        if r.fp & PAGE_FZ != 0 {
+            (*pages::meta(slot)).flags |= pages::PAGE_FLUSH;
+        }
         for i in 0..1024 {
             *ent.add(i) |= (r.starts[i >> 5] >> (i & 31) & 1) as u8;
         }

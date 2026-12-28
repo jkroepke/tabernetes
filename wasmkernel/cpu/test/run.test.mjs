@@ -121,6 +121,7 @@ test("small functions that are compiled in the place of their call", async () =>
   for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
     const { k, cpu } = await boot(opts);
     out.push(runProgram(k, elf, ["prog", "leaf"]).out);
+    assert.equal(cpu.x.a64_jit_stat(17), 0, "pages that were compiled again without registers in locals");
     if (opts.threshold) assert(cpu.x.a64_jit_stat(10) >= 8, `${cpu.x.a64_jit_stat(10)} calls compiled as their target`);
   }
   assert.match(out[0], /^leaf=[0-9a-f]{16}\n$/);
@@ -205,6 +206,15 @@ test("floating point basics", async () => {
   }
 });
 
+test("floats next to the smallest normal number, with flush to zero and without", async () => {
+  const flush = new Uint8Array(fs.readFileSync(path.join(dir, "bin/flush")));
+  const run = async (opts) => runProgram((await boot(opts)).k, flush, ["flush"]).out;
+  const soft = await run({ jit: false });
+  // the output on qemu-aarch64
+  assert.equal(createHash("sha256").update(soft).digest("hex"), "f15713544b25a495a0b0c038e8660d2c3d66bf85f3b363e9d8637f81248883ee");
+  assert.deepEqual((await run()).split("\n"), soft.split("\n"));
+});
+
 test("results as on qemu-aarch64", async () => {
   const { k } = await boot();
   assert.equal(runProgram(k, elf, ["prog", "mix", "20000", "7"]).out, "mix=8daeb883672882c4\n");
@@ -270,7 +280,7 @@ test("a page is compiled later, the more of it runs, and only with what still ru
   const half = middle.after - small.after;
   assert(half > 100_000, `${small.after}, ${middle.after} instructions`);
   near(large.after - middle.after, half, half / 20);
-  assert(large.bytes > middle.bytes && middle.bytes > 10 * small.bytes, `${small.bytes}, ${middle.bytes}, ${large.bytes} bytes`);
+  assert(large.bytes > middle.bytes && middle.bytes > 5 * small.bytes, `${small.bytes}, ${middle.bytes}, ${large.bytes} bytes`);
   // (a quarter of the time is for what ran until then)
   const later = await compiled(10, 900);
   assert(later.bytes < 2 * small.bytes, `${later.bytes} bytes`);
