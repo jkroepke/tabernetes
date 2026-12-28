@@ -2205,7 +2205,8 @@ something in locals. A jump back, a call and its return, and an entry from anoth
   counts it as a difference, and its loops (`loop()`) are there because they had most of the bugs.
   `JITSTAT=1` of `../test/app.mjs` prints it for a program.
 
-Slower is only `correlate` of stress-ng, 960 -> 923 bogo ops/s (-4 %, M4, medians of 10 rounds), since steps 1 to 4. Cause unknown.
+Of the 62 values only `correlate` of stress-ng is clearly slower, 960 -> 923 bogo ops/s (-4 %, M4, medians of 10 rounds), since
+steps 1 to 4. The cause is unknown.
 
 Tried and dropped, for `correlate` and for the CPU time of first pods: registers that stay in locals for a shorter way. M4,
 against the CPU as it is, medians of 8 rounds (matrixprod 4, `correlate` 10):
