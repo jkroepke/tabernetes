@@ -44,6 +44,27 @@ export function changed(box, at, value) {
   return Atomics.load(box, at);
 }
 
+/** ms on one clock for all threads of the machine */
+export const clock = () => performance.timeOrigin + performance.now();
+/**
+ * How long a CPU sleeps, for busy() of kernel.mjs. The two numbers are in us: the sum, and since when it
+ * sleeps now (0: it does not). Another thread reads the second one first: in between it can only
+ * count too much sleep, never too little.
+ * @param {BigInt64Array} at
+ */
+export const sleeper = (at) => {
+  const us = () => BigInt(Math.round(clock() * 1000));
+  return {
+    sleep() { Atomics.store(at, 1, us()); },
+    wake() {
+      const since = Atomics.load(at, 1);
+      if (!since) return;
+      Atomics.add(at, 0, us() - since);
+      Atomics.store(at, 1, 0n);
+    },
+  };
+};
+
 /** a CPU that waits for another one gives its core back for a moment, unless the word at changed */
 export const naps = (i32) => (at, value) => { Atomics.wait(i32, at >> 2, value | 0, 0.05); };
 
@@ -65,7 +86,7 @@ export async function run(d, post) {
 
   // --- calls of the devices ---
   const box = new Int32Array(d.boxes, n * 256, 4), args = new Float64Array(d.boxes, n * 256 + 16, 16);
-  const idles = new Int32Array(d.boxes, n * 256 + 144, 1);
+  const idles = new Int32Array(d.boxes, n * 256 + 144, 1), rest = sleeper(new BigInt64Array(d.boxes, n * 256 + 152, 2));
   let flag = 0, pending = 0, pending0 = 0;
   const call = (index) => (...a) => {
     box[1] = index;
@@ -80,7 +101,9 @@ export async function run(d, post) {
     Atomics.store(i32, flag, 1);
     Atomics.store(i32, d.info0 >> 2, 1);
     Atomics.notify(i32, pending0);
+    rest.sleep();
     while (Atomics.load(box, 0) === 1) Atomics.wait(box, 0, 1);
+    rest.wake();
     return box[2] ? BigInt(args[15]) : args[15];
   };
 
@@ -107,7 +130,7 @@ export async function run(d, post) {
     switch_to: new WebAssembly.Suspending((prev, next) => new Promise((resolve) => { parked.set(prev, resolve); resume(next); })),
     switch_last: (next) => { resume(next); throw DEAD; },
     task_free: (task) => { parked.delete(task); },
-    idle: (ms) => { idles[0]++; Atomics.wait(i32, pending, 0, ms < 0 ? Infinity : ms); },
+    idle: (ms) => { idles[0]++; rest.sleep(); Atomics.wait(i32, pending, 0, ms < 0 ? Infinity : ms); rest.wake(); },
     yield: () => {},
   });
   const k = (await WebAssembly.instantiate(d.kernelModule, { env: { memory }, host, cpu })).exports;
@@ -116,7 +139,9 @@ export async function run(d, post) {
   pending = pending0 + n * 16;
   taskEntry = WebAssembly.promising(k.wasm_task_entry);
   post({ ready: true });
+  rest.sleep();
   Atomics.wait(box, 3, 0);
+  rest.wake();
   skew = clockSkew(box, args) + d.clockOffset;
   if (d.jit === false) cpu.a64_jit_config(0, 0);
   WebAssembly.promising(k.wasm_secondary)(n).catch(fail);

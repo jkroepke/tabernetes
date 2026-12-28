@@ -784,6 +784,7 @@ function receive(m) {
     case "config": gotConfig(m.config); break;
     case "command": void command(m.line); break;
     case "memory": void setMemory(m.bytes); break;
+    case "cpu time": post({ type: "cpu time", seconds: vm?.stats().cpu ?? 0 }); break;
     // a ConfigMap changed (k8s/tabernetes/volumes.go)
     case "update": started.then(() => vm.updateVolume(m.name, atomicFiles(m.volume))); break;
     case "add": add(m.container).catch((e) => post({ type: "error", i: m.container.index, message: String(e?.message || e) })); break;

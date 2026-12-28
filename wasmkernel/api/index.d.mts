@@ -59,7 +59,7 @@ export interface Machine extends AsyncDisposable {
    * Rejects with "out-of-memory" for more than that, and for less than what programs use.
    */
   setMemory(bytes: number): Promise<void>;
-  stats(): Promise<{ memory: number; /** of the programs, not of the kernel */ instructions: number }>;
+  stats(): Promise<{ memory: number; /** of the programs, not of the kernel */ instructions: number; /** seconds that its CPUs worked */ cpu: number }>;
   /** Writes the volumes back (unless sync is false) and ends the kernel. */
   close(options?: { sync?: boolean }): Promise<void>;
 }

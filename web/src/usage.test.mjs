@@ -12,7 +12,7 @@ const frame = (type, text) => {
 
 // a VM whose init answers with chunks
 const vm = (...chunks) => {
-  const h = { asked: "", closed: false };
+  const h = { asked: "", closed: false, cpuTime: async () => 2.5 };
   h.connect = (port, onConnect, onData, onEnd, onClose) => {
     assert.equal(port, 60250);
     queueMicrotask(onConnect);
@@ -27,7 +27,7 @@ const vm = (...chunks) => {
 test("the answer of init, in any pieces", async () => {
   const all = Buffer.concat([frame(1, "cpu 1500\nmem 2048\n"), frame(1, "net 10 1 0 0 20 2 0 0\n"), frame(3, "\0\0\0\0")]);
   const h = vm(...Array.from(all, (b) => Uint8Array.of(b)));
-  assert.deepEqual(await machine(h, "web"), { name: "web", cpu: 1.5, memory: 2097152, received: 10, sent: 20 });
+  assert.deepEqual(await machine(h, "web"), { name: "web", cpu: 2.5, memory: 2097152, received: 10, sent: 20 });
   assert.equal(h.asked, '{"usage":true}\n');
   assert.ok(h.closed);
 });
