@@ -741,9 +741,12 @@ Not done, and what to watch:
   page cache drops it before the other name is first used.
 - The dentries and inodes of a directory that was looked into stay in memory (~0.9 KiB
   per entry), like in ramfs; `find /` of the Debian image is ~5 MiB.
-- More than 256 whiteouts in one directory of one pod: the rest is ignored.
-- The link count of a directory is wrong when it was looked up before its parent was
-  listed (seen at the root of a volume).
+- The link count of a directory is 1 until somebody looks into it. The one of a file of the image
+  also counts names that an upper layer hides, as in overlayfs.
+- A directory of the image that has no entry of its own (some builders leave it out) and lies over a
+  symbolic link of a lower layer hides the link. containerd would follow it. None of 32 popular images has that.
+- A name is a string in JavaScript. A byte that is not UTF-8 is a lone surrogate there (`nameOf` in
+  `host/tabfs.mjs`), so that two such names stay two.
 
 ### Volumes and written pages (2026-12-25)
 
@@ -769,7 +772,8 @@ pieces of 256 KiB: 83 ms; a write of 4 KiB: 9 us; a flush: ~30 ms). Two things w
   gives its slots back at the commit after the kernel dropped the inode (`tabfs_cut` with
   the place where the file had its data); the free tail of `data` is cut off. A write
   that OPFS refuses (the quota) keeps the pages in memory and stops the commits, with one
-  warning in the log of the pod. Two names of one file stay one file. A volume in the
+  warning in the log of the pod, until a commit finds room for them. When neither index can be read,
+  the pod does not start: with a new tree, the files would be gone. Two names of one file stay one file. A volume in the
   format of before (`index-N.json` and one file per file) is taken over at its first use.
   The handles are exclusive: a volume has one pod at a time (Kubernetes side:
   `volumeUsers`), and a second one gets "the volume is in use by another pod or tab".
@@ -798,8 +802,13 @@ pod of 192 MiB 152 -> 100 ms and 170 -> 118 ms, 111k -> 66k pages. The first pod
 change (`firstpod.cjs`, 6 alternating rounds: fresh visitor 985 -> 999 ms and 2510 ->
 2420 ms of CPU, return visit 539 -> 548 ms and 1240 -> 1240 ms).
 
-`test/volume.test.mjs`: the format against a model of the kernel (also random, with a
-"crash" after every sync), and three pods on the real kernel.
+The last sync of a pod takes as long as its storage needs: `sync()` of the machine waits while pages are still being
+written, and the worker tells the page once per second that it goes on, also from inside a write (the kernel does
+not give the thread away before it is done). Before, the page ended the worker after a fixed time.
+
+`test/volume.test.mjs`: the format against a model of the kernel (also random, with full storage and a
+"crash" after every sync), and three pods on the real kernel. `test/machine.test.mjs` has storage that is slow, full
+or broken.
 
 Not done: a store in OPFS for the written pages of other mounts (the root of a pod, an
 emptyDir), which would take a write-heavy pod out of the memory of the tab;

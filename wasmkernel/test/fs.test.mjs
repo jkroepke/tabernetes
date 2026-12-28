@@ -89,7 +89,11 @@ test("tabfs: whiteouts, hard links, capabilities, the tree of a volume", { skip,
   const data = new TextEncoder().encode("original\n");
   const lower = [["wh/", "5", 0o755, 0, 0, 1, 0, 0, ""], ["hl1/", "5", 0o755, 0, 0, 1, 0, 0, ""], ["hl2/", "5", 0o755, 0, 0, 1, 0, 0, ""],
     ["hl1/a", "0", 0o644, 0, 0, 1, data.length, 0, ""], ["hl2/b", "1", 0o644, 0, 0, 1, 0, 0, "hl1/a"]];
-  const upper = [];
+  // a link that comes before its file in the index, a second name of a symlink
+  lower.push(["deep/er/", "5", 0o755, 0, 0, 1, 0, 0, ""], ["deep/er/f", "0", 0o644, 0, 0, 1, data.length, 0, ""], ["deep/s", "2", 0o777, 0, 0, 1, 0, 0, "er/f"],
+    ["name", "1", 0o644, 0, 0, 1, 0, 0, "deep/er/f"], ["name-s", "1", 0o777, 0, 0, 1, 0, 0, "deep/s"], ["again/", "5", 0o755, 0, 0, 1, 0, 0, ""], ["again/old", "0", 0o644, 0, 0, 1, data.length, 0, ""]);
+  // rm -r again && mkdir again in one layer
+  const upper = [[".wh.again", "0", 0o644, 0, 0, 1, 0, 0, ""], ["again/", "5", 0o755, 0, 0, 1, 0, 0, ""], ["again/new", "0", 0o644, 0, 0, 1, data.length, 0, ""]];
   for (let i = 0; i < 400; i++) {
     lower.push([`wh/f${i}`, "0", 0o644, 0, 0, 1, data.length, 0, ""]);
     if (i !== 333) upper.push([`wh/.wh.f${i}`, "0", 0o644, 0, 0, 1, 0, 0, ""]);
@@ -106,6 +110,7 @@ test("tabfs: whiteouts, hard links, capabilities, the tree of a volume", { skip,
     "for i in 0 1; do echo cap$i=$(setpriv --reuid 1000 --regid 1000 --clear-groups /cap$i /proc/self/status | grep CapEff); done",
     "cat /far0 /far1",
     "echo wh=$(ls /wh | tr '\\n' ' ')",
+    "echo names=$([ /name -ef /deep/er/f ] && stat -c %h /name) $(readlink /name-s) $(ls /again)",
     // changed through one name, which is gone before the other is looked at
     "echo changed > /hl1/a; chmod 600 /hl1/a; rm /hl1/a; echo hl=$(cat /hl2/b) $(stat -c %a:%h /hl2/b)",
     "cd /vol; mkdir -p d/e; echo data > d/e/f; ln -s d/e/f l; chmod 640 d/e/f; chown 7:8 d; rm old; mv x y; printf XY | dd of=keep bs=1 seek=5000 conv=notrunc 2>/dev/null; ln y y2",
@@ -126,6 +131,7 @@ test("tabfs: whiteouts, hard links, capabilities, the tree of a volume", { skip,
   await pod.wait("exit", (l) => l.startsWith("exit 0 ") || l.startsWith("halt "), 110000);
   const out = pod.console();
   assert.match(out, /^wh=f333\r?$/m, out.slice(-2000));
+  assert.match(out, /^names=2 er\/f new\r?$/m, out.slice(-2000));
   assert.match(out, /^cap0=CapEff: 0{12}2000\r?\ncap1=CapEff: 0{16}\r?$/m, out.slice(-2000));
   assert.match(out, /^far 0\r?\nfar 1\r?$/m, out.slice(-2000));
   assert.match(out, /^hl=changed 600:1\r?$/m, out.slice(-2000));

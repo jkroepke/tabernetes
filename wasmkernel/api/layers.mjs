@@ -29,7 +29,7 @@
 // layers go (makeRoom), as on a node with DiskPressure.
 //
 // No Node.js API in here.
-import { layerIndex } from "../host/tabfs.mjs";
+import { layerIndex, nameOf } from "../host/tabfs.mjs";
 
 // Not 4 << 30: JavaScript shifts in 32 bits, and that is 0.
 const IMAGE_FS = 4 * 2 ** 30;
@@ -144,7 +144,7 @@ const dec = new TextDecoder();
 function str(b, off, len) {
   let end = off;
   while (end < off + len && b[end] !== 0) end++;
-  return dec.decode(b.subarray(off, end));
+  return nameOf(b.subarray(off, end));
 }
 
 function oct(b, off, len) {
@@ -174,7 +174,7 @@ function pax(b) {
     const eq = rec.indexOf(0x3d);
     if (eq > 0) {
       const key = dec.decode(rec.subarray(0, eq)), value = rec.subarray(eq + 1);
-      out[key] = key === CAPABILITIES ? Array.from(value, (x) => x.toString(16).padStart(2, "0")).join("") : dec.decode(value);
+      out[key] = key === CAPABILITIES ? Array.from(value, (x) => x.toString(16).padStart(2, "0")).join("") : nameOf(value);
     }
     i += len;
   }

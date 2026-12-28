@@ -428,7 +428,8 @@ at its first use.
 
 - One pod at a time uses a volume (a second one waits with
   `Multi-Attach error`).
-- The size is not enforced.
+- The size is not enforced. When the storage of the browser is full, the pod
+  goes on, and what it writes is saved once there is room again.
 - The nodes from `join` cannot use these volumes.
 - Deleting the claim deletes the volume and its data (reclaim policy
   `Delete`).

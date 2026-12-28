@@ -39,12 +39,15 @@ function checksum(b, from) {
   return h >>> 0;
 }
 
-// The newest index that is whole: {gen, files, runs}, or null.
+// The newest index that is whole: {gen, files, runs}, or null for a new volume. The first index that
+// is ever written may break off; behind that one of the two is always whole, and when none is, the
+// volume stays as it is: with a new tree, its files would be gone for good.
 function load(handles) {
-  let best = null;
+  let best = null, broken = 0;
   for (const h of handles) {
+    const size = h.getSize();
+    if (size) broken++;
     try {
-      const size = h.getSize();
       if (size < HDR) continue;
       const b = new Uint8Array(size);
       if (h.read(b, { at: 0 }) !== size) continue;
@@ -57,6 +60,7 @@ function load(handles) {
       best = { gen, files: JSON.parse(dec.decode(b.subarray(HDR, HDR + json))), runs: new Uint32Array(b.buffer, at, count * 3), slots: v.getUint32(24, true) };
     } catch { /* a broken one */ }
   }
+  if (!best && broken === handles.length) throw new Error("the volume has no index that can be read");
   return best;
 }
 
@@ -233,8 +237,19 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
 
   const full = (e, ino, pgoff, page) => {
     over.set(`${ino}:${pgoff}`, page.slice());
-    if (!warned) onWarn(`volume: the storage takes no more data (${e?.message || e}): what the containers write now stays in memory and is lost when the machine ends`);
+    if (!warned) onWarn(`volume: the storage takes no more data (${e?.message || e}): what the containers write now stays in memory, and is lost when the machine ends before there is room again`);
     warned = true;
+  };
+
+  // The storage may have room again: the pages in memory go to slots now. True when none is left.
+  const retry = () => {
+    for (const [key, page] of [...over]) {
+      const [ino, pgoff] = key.split(":");
+      store.put(+ino, +pgoff, page);
+      if (over.has(key)) return false;
+    }
+    warned = false;
+    return true;
   };
 
   let slots = new Int32Array(64);
@@ -345,7 +360,7 @@ export function openVolume({ data, index }, { onWarn = (m) => console.warn(m) } 
    * that no page comes between the tree and its slots.
    */
   const commit = (entries) => {
-    if (over.size) return false;
+    if (over.size && !retry()) return false;
     const tree = [], runs = [], names = new Map(), kept = new Set();
     for (const e of entries) {
       const kind = e.mode & modes.S_IFMT, meta = [e.mode & 0o7777, e.uid, e.gid, e.mtime];

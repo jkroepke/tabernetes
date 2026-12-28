@@ -197,7 +197,36 @@ const hostsFile = (m) => `# Kubernetes-managed hosts file.\n127.0.0.1\tlocalhost
 // and each entry is a link through ..data. An emptyDir is an empty directory,
 // or a tmpfs (medium Memory). A persistent volume keeps its files in the
 // storage of the browser (volumes.js). An image volume has the layers of an image.
-const volumeStore = { open: (pv) => openVolume(pv).catch((e) => { throw new MountError(pv, e); }) };
+const volumeStore = {
+  async open(pv) {
+    const files = await openVolume(pv).catch((e) => { throw new MountError(pv, e); });
+    const write = files.data.write.bind(files.data);
+    files.data.write = (...args) => { stillFlushing(); return write(...args); };
+    return files;
+  },
+};
+
+// The page waits for the last write-back as long as it hears once per second that it goes on (stop in
+// vm.js). A timer alone cannot say it: the kernel may write for seconds without giving the thread away.
+let flushing = 0; // when the page heard it last, 0: no write-back that it waits for
+function stillFlushing() {
+  if (!flushing || performance.now() - flushing < 1000) return;
+  flushing = performance.now();
+  post({ type: "flushing" });
+}
+async function flush() {
+  flushing = performance.now();
+  const timer = setInterval(stillFlushing, 500);
+  try {
+    await vm?.sync();
+  } catch (e) {
+    console.warn("tabernetes: writing back the volumes:", e);
+  }
+  clearInterval(timer);
+  flushing = 0;
+  post({ type: "flushed" });
+}
+
 function volumeSpecs(volumes, images) {
   const specs = {};
   for (const [name, v] of Object.entries(volumes || {})) {
@@ -851,7 +880,7 @@ function receive(m) {
     // the endpoints of a Service with UDP changed
     case "recheck": vm?.network.flows.recheck(); break;
     // the pod stops: the persistent volumes go back first
-    case "flush": (vm ? vm.sync() : Promise.resolve()).catch((e) => console.warn("tabernetes: writing back the volumes:", e)).finally(() => post({ type: "flushed" })); break;
+    case "flush": void flush(); break;
     case "egress": setEgress(m.allowed); break;
     case "serviceIPs": serviceIPs = new Set(m.ips); break;
     case "write": conns.get(m.id)?.write(m.data); break;

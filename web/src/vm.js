@@ -286,7 +286,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
       let next = 1;
       // persistent volumes: the worker writes them back before it ends
       const hasPV = (c) => Object.values(c?.volumes || {}).some((v) => v.pv);
-      let pv = hasPV(opts.config), flushed = null;
+      let pv = hasPV(opts.config), flushed = null, flushing = null;
       worker.onmessage = ({ data: m }) => {
         switch (m.type) {
           // i: the container, by its index in opts.containers (or in add)
@@ -309,6 +309,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
             else { conns.delete(m.id); c.onClose(); }
             break;
           }
+          case "flushing": flushing?.(); break;
           case "flushed": flushed?.(); break;
           case "cpu time": for (const f of asked.splice(0)) f(m.seconds); break;
           case "gateway": void nodeGateway.connect(tab).then((port) => send({ type: "gateway", port }, port ? [port] : [])); break;
@@ -398,7 +399,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         // is its turn (opts.early named its image), one with a new image, kubectl debug
         add(c) { send({ type: "add", container: c }); },
         // stop ends the VM. It returns a promise: done once the persistent
-        // volumes are written back (at most 5 s).
+        // volumes are written back, or the worker says nothing for 9 s.
         stop() {
           const end = () => {
             running.delete(handle);
@@ -410,8 +411,10 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           };
           if (!pv) { end(); return Promise.resolve(); }
           const stopped = new Promise((resolve) => {
-            const done = () => { flushed = null; clearTimeout(t); end(); resolve(); };
-            const t = setTimeout(done, 9000); // the sync (3 s) and the writes
+            let t;
+            const done = () => { flushed = flushing = null; clearTimeout(t); end(); resolve(); };
+            flushing = () => { clearTimeout(t); t = setTimeout(done, 9000); };
+            flushing();
             flushed = done;
             send({ type: "flush" });
           });

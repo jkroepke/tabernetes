@@ -39,7 +39,7 @@ const EXEC_PORT = 60250;
 
 // The persistent volumes go back to their store this often while containers run.
 const WRITE_BACK_MS = 3000;
-// how long a write-back waits for the kernel
+// how long a write-back waits for a kernel that writes nothing
 const SYNC_WAIT_MS = 3000;
 
 const utf8 = new TextDecoder();
@@ -469,7 +469,12 @@ export class Machine {
       v.opening = true;
       const handles = await v.store.open(v.name ?? name);
       if (this.state === "closed") { for (const h of [handles.data, ...handles.index]) h.close(); return; }
-      v.opened = openVolume(handles, { onWarn: (m) => console.warn(`volume ${name}: ${m}`) });
+      try {
+        v.opened = openVolume(handles, { onWarn: (m) => console.warn(`volume ${name}: ${m}`) });
+      } catch (e) {
+        for (const h of [handles.data, ...handles.index]) h.close();
+        throw Object.assign(e, { volume: v.name ?? name });
+      }
     }));
   }
 
@@ -540,7 +545,7 @@ export class Machine {
       case "updated": this.mounts[rest] = null; break; // init has unmounted it
       case "oom": c.oom = true; break;
       case "memory": this.resizes.shift()?.(arg); break;
-      case "synced": for (const r of this.syncs.splice(0)) r(); break;
+      case "synced": this.syncs.shift()?.(); break; // one for each command, also when nobody waits for it anymore
       case "warmed": this.warmed?.(); break;
       case "fail": this.onFail(rest); break;
     }
@@ -578,13 +583,18 @@ export class Machine {
     return this.writing;
   }
 
-  // The volumes go back when the kernel hands over their trees at a sync (#exported). A kernel
-  // that does not answer (it died, or it is too busy) hands over nothing: what the last sync kept
-  // stays, at most a few seconds old.
+  // The volumes go back when the kernel hands over their trees at a sync (#exported). That may take
+  // long when a lot was written or the storage is slow. A kernel that does not answer and writes
+  // nothing (it died, or it is too busy) hands over nothing: what the last sync kept stays, at most
+  // a few seconds old.
   async #writeBackNow() {
     if (!this.stores.size || !this.vm) return;
     this.failure = null;
-    await Promise.race([this.#sync(), new Promise((r) => setTimeout(r, SYNC_WAIT_MS))]);
+    const synced = this.#sync().then(() => true);
+    const written = () => [...this.stores.values()].reduce((n, v) => n + (v.opened ? v.opened.stats.writes + v.opened.stats.commits : 0), 0);
+    for (let seen = -1, n; (n = written()) !== seen; seen = n) {
+      if (await Promise.race([synced, new Promise((r) => setTimeout(r, SYNC_WAIT_MS))])) break;
+    }
     const e = this.failure;
     if (e) { this.failure = null; throw e; }
   }
