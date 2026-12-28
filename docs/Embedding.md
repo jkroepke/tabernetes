@@ -9,7 +9,8 @@
 | `tabernetes.wasm.zst` | the binary in zstd frames of 32 MiB, then the code that is loaded when it is needed |
 | `tabernetes.js` | the terminal, an ES module |
 | `unzstd.js`, `cluster.js`, `gpuworker.js`, `vmworker.js` | the workers |
-| `vm/vmlinux.wasm`, `vm/a64-cpu.wasm`, `vm/init` | the kernel of the pods, their CPU and PID 1 |
+| `vm/vmlinux.wasm.zst`, `vm/a64-cpu.wasm`, `vm/init` | the kernel of the pods, their CPU and PID 1 |
+| `vm/vmlinux.wasm` | the same kernel without zstd, for a page that names it in `files.vmKernel` or `data-vm-kernel`. The other one is 18 % smaller than this one with gzip |
 | `vm/node/vmlinux.wasm` | the larger kernel of `join --here` and of pods with several CPU cores, loaded only by them |
 | `xterm.css` | the style of the terminal |
 | `proxy-sw.js` | the service worker of `proxy <port>`, served as `/tabernetes-proxy/sw.js` |

@@ -20,6 +20,7 @@ import { Machine, exercise } from "../vm/api/machine.ts";
 import { browserOf } from "./browser.ts";
 import { Gateway } from "./gateway.ts";
 import { podLinks } from "./links.ts";
+import { packed } from "./packed.ts";
 import { openVolume } from "./volumes.ts";
 import { ip4, ip4u, qname } from "../vm/host/addr.ts";
 import { compileFor } from "../vm/host/ahead.ts";
@@ -192,13 +193,18 @@ const fetchBytes = async (url: string) => {
   if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
   return new Uint8Array(await r.arrayBuffer());
 };
+async function fetchPacked(url: string) {
+  const parts: Bytes[] = [], file = await fetchBytes(url);
+  await storage.zstd((async function* () { yield file; })(), (b) => { parts.push(b.slice() as Bytes); });
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
+}
 let initFile: Promise<Bytes> | null = null; // the program, fetched once per worker
 
 // The tab compiled the kernel and the CPU (postStart in vm.ts); without its
 // Modules the worker loads the files. In an isolated frame, the frame compiled the
 // kernel for several CPUs, which brings them; if it could not, the machine has one CPU.
 async function modulesOf(m: Omit<BootMessage, "kernelURL" | "initURL"> & { kernelURL?: string; initURL?: string }) {
-  const load = (url: string) => WebAssembly.compileStreaming(fetch(url)).catch(() => fetchBytes(url));
+  const load = (url: string) => (packed(url) ? fetchPacked(url) : WebAssembly.compileStreaming(fetch(url)).catch(() => fetchBytes(url)));
   initFile ??= fetchBytes(m.initURL!);
   const frame = await frameKernel;
   if (frame?.module) m = { kernelModule: frame.module };

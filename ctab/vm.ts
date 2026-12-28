@@ -7,8 +7,9 @@ import { Gateway } from "./gateway.ts";
 import { atomics } from "./isolated.ts";
 import { peer, type Peer } from "./links.ts";
 import { nodeGateway } from "./nodegateway.ts";
+import { packed } from "./packed.ts";
 import { machine } from "./usage.ts";
-import type { Bytes, Conn, ConnEvents, Handle, MachineUse, PodConfig, PodEvents, PodWorker, Send, StartOptions, VMOptions, WorkerFailure } from "./types.ts";
+import type { Bytes, Conn, ConnEvents, Handle, MachineUse, PodConfig, PodEvents, PodWorker, Send, StartOptions, VMFiles, VMOptions, WorkerFailure } from "./types.ts";
 
 // The kernel waits for the host in the middle of a system call: that needs
 // JavaScript Promise Integration. Without it the cluster runs, but no pods
@@ -28,9 +29,10 @@ function wasmModule(url: string) {
   if (!modules.has(url)) {
     modules.set(url, (async () => {
       try {
+        if (packed(url)) return await WebAssembly.compile(await unpack(url));
         return await WebAssembly.compileStreaming(fetch(url));
       } catch {
-        // no streaming (the MIME type, an old browser): the worker loads the file
+        // no streaming (the MIME type, an old browser), or no decoder: the worker loads the file
         return undefined;
       }
     })());
@@ -38,9 +40,30 @@ function wasmModule(url: string) {
   return modules.get(url)!;
 }
 
+// unpack loads such a file. The worker that also unpacks the control plane (web/src/unzstd.ts) does it,
+// so the page does not wait.
+let unzstdURL: string | undefined;
+async function unpack(url: string) {
+  if (!unzstdURL) throw new Error("no decoder for zstd");
+  const worker = new Worker(unzstdURL);
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
+    const file = await r.arrayBuffer();
+    return await new Promise<Bytes>((resolve, reject) => {
+      worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data.out));
+      worker.onerror = (e) => { e.preventDefault(); reject(new Error(e.message)); };
+      worker.postMessage(new Uint8Array(file), [file]);
+    });
+  } finally {
+    worker.terminate();
+  }
+}
+
 // preload loads and compiles the kernel and the CPU ahead of the first pod.
-export function preload({ kernelURL, cpuURL }: { kernelURL: string; cpuURL: string }) {
+export function preload({ kernelURL, cpuURL, unzstdURL: decoder }: Pick<VMFiles, "kernelURL" | "cpuURL" | "unzstdURL">) {
   if (unsupported) return;
+  unzstdURL = decoder;
   void wasmModule(kernelURL);
   void wasmModule(cpuURL);
 }

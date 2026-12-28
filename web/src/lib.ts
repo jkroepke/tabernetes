@@ -20,6 +20,7 @@ import { clusterFetch, clusterWebSocket } from "./fetch.ts";
 import { API_SERVER, apiFetch, apiWebSocket } from "./api.ts";
 import { vncBuiltins } from "./vnc.ts";
 import { connectCluster } from "./tabs.ts";
+import { packed } from "../../ctab/packed.ts";
 import { preload, unsupported } from "../../ctab/vm.ts";
 import { linked } from "./tour.ts";
 import { running } from "./running.ts";
@@ -51,7 +52,7 @@ export const assetFiles: Readonly<{
   gpuWorker: "gpuworker.js",
   cluster: "cluster.js",
   vmWorker: "vmworker.js",
-  vmKernel: "vm/vmlinux.wasm",
+  vmKernel: "vm/vmlinux.wasm.zst",
   vmCPU: "vm/a64-cpu.wasm",
   vmInit: "vm/init",
   vmNodeKernel: "vm/node/vmlinux.wasm",
@@ -166,6 +167,7 @@ const isolatedOf = (host: ProxyHost | null | undefined) => (host && navigator.us
 
 // vmFiles are the files of the VMs of pods, for vmAPI.
 const vmFiles = (url: AssetURL): VMFiles => ({
+  unzstdURL: packed(url("vmKernel")!) ? url("unzstd") : undefined,
   version: KERNEL_VERSION,
   unsupported,
   workerURL: url("vmWorker")!,

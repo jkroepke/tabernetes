@@ -29,7 +29,7 @@ flowchart LR
   web["web/ (esbuild)"] --> js["tabernetes.js, workers"]
   linux["jkroepke/linux:<br/>release of the kernel"] --> wkd
   cpu["vm/cpu (Rust),<br/>vm/init (C),<br/>vm/smp.mjs"] --> wkd["vm/Dockerfile"]
-  wkd --> wk["vm/: vmlinux.wasm,<br/>a64-cpu.wasm, init,<br/>node/vmlinux.wasm"]
+  wkd --> wk["vm/: vmlinux.wasm (and .zst),<br/>a64-cpu.wasm, init,<br/>node/vmlinux.wasm"]
   zst --> dist[("dist/")]
   js --> dist
   wk --> dist
