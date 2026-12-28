@@ -2,7 +2,7 @@
 
 What was measured of the nodes that join a cluster, and how. The design is in [AGENTS.md](AGENTS.md). Add new
 results with the date, the machine, the browser and the number of rounds. The start of a node in the tab and
-the speed of its CPU are in [wasmkernel/AGENTS.md](../wasmkernel/AGENTS.md) ("A real node").
+the speed of its CPU are in [vm/AGENTS.md](../vm/AGENTS.md) ("A real node").
 
 ## How to measure
 

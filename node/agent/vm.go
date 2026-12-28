@@ -19,7 +19,7 @@ import (
 )
 
 // A token of the kind "vm" is for a node that is not a container: a VM in a
-// tab of the browser itself (Linux as WebAssembly, wasmkernel/ in the
+// tab of the browser itself (Linux as WebAssembly, vm/ in the
 // repository), with this image as its root file system. There is no WebRTC:
 // the network of the VM ends in the page, and the page takes the connections
 // to the kube-apiserver (100.80.0.1:6443) and opens those to the kubelet.

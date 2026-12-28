@@ -32,7 +32,7 @@ that decided something.
 
 ## Index
 
-- **A pod starts with parts of its image** (`backend/index/`, `wasmkernel/api/parts.mjs`,
+- **A pod starts with parts of its image** (`backend/index/`, `vm/api/parts.mjs`,
   2026-12-26): off unless the page has `backend`, or its mirror in `registry` has `parts`, the URL of an
   index. A first visitor waited for the download (nginx: 62 MB, 10 s at
   50 Mbit/s), and a start reads a small part of it. Images stay unmodified, and

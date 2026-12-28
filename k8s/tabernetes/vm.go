@@ -19,13 +19,13 @@ import (
 )
 
 // A container image on the tab node runs on a Linux kernel that is compiled
-// to WebAssembly (wasmkernel/), one per pod. The programs of the image,
+// to WebAssembly (vm/), one per pod. The programs of the image,
 // linux/arm64, run on an emulated CPU; the kernel does not. The page pulls
 // the image from a pull-through mirror of Docker Hub (Docker Hub sends no CORS
 // headers), unpacks the layers into the image store of the browser and boots
 // the kernel with them as its root file system (web/src/vm.js, vmworker.js,
-// wasmkernel/api). This VM is the sandbox of the pod: its PID 1
-// (wasmkernel/init) starts and stops its containers as runc would, on the
+// vm/api). This VM is the sandbox of the pod: its PID 1
+// (vm/init) starts and stops its containers as runc would, on the
 // command of the kubelet here. The console of the VM is the log of the first
 // container, port-forward reaches the ports of the pod through the network
 // card of the VM.
