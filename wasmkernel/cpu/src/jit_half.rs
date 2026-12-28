@@ -61,7 +61,7 @@ const fn exponent(e: i32) -> u64 {
 enum Do {
     Add,
     Sub,
-    Abd,
+    Distance,
     Mul,
     Div,
     Mla,
@@ -218,7 +218,7 @@ impl Jit {
                 (0, 1, 1) => Do::Mls,
                 (0, 0, 2) => Do::Add,
                 (0, 1, 2) => Do::Sub,
-                (1, 1, 2) => Do::Abd,
+                (1, 1, 2) => Do::Distance,
                 (1, 0, 3) => Do::Mul,
                 (1, 0, 7) => Do::Div,
                 _ => return false,
@@ -232,7 +232,7 @@ impl Jit {
         // 2^-97 of it, 1 in the last digit of the smallest one is still a single.
         let (up, factor) = match op {
             Do::Div => (0, 0),
-            Do::Add | Do::Sub | Do::Abd => (-112, 0),
+            Do::Add | Do::Sub | Do::Distance => (-112, 0),
             _ => (-97, 127),
         };
         self.vget(rn);
@@ -261,7 +261,7 @@ impl Jit {
             } else {
                 self.simd(match op {
                     Do::Add => FADD,
-                    Do::Sub | Do::Abd => FSUB,
+                    Do::Sub | Do::Distance => FSUB,
                     Do::Div => FDIV,
                     _ => FMUL,
                 });
@@ -299,7 +299,7 @@ impl Jit {
         self.simd(ANY);
         self.bail_if();
         self.get(P);
-        if op != Do::Abd {
+        if op != Do::Distance {
             self.signed();
         }
         self.vout(rd, q);

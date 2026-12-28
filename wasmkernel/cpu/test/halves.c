@@ -20,8 +20,8 @@ static u64 num(const char *s)
 #define OP(n, text)                                                                                       \
     case n:                                                                                               \
         asm volatile(".balign 64\n1: ldp q0, q1, [%0], #32\n ldr q2, [%0], #16\n " text                    \
-                     "\n str q0, [%1], #16\n subs %2, %2, #1\n b.ne 1b\n"                                  \
-                     : "+r"(p), "+r"(o), "+r"(left) : : "v0", "v1", "v2", "cc", "memory");                 \
+                      "\n str q0, [%1], #16\n subs %2, %2, #1\n b.ne 1b\n"                                \
+                      : "+r"(p), "+r"(o), "+r"(left) : : "v0", "v1", "v2", "cc", "memory");               \
         break;
 void go(u64 *sp)
 {

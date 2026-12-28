@@ -27,7 +27,7 @@ typedef unsigned int u32;
 #define CASE(insn) \
   case __COUNTER__: \
     asm volatile("ld1 {v1.16b-v3.16b}, [%3]\n mov v0.16b, v3.16b\n " insn "\n mov %0, v0.d[0]\n mov %1, v0.d[1]\n mrs %2, nzcv" \
-                 : "=&r"(r[0]), "=&r"(r[1]), "=&r"(r[2]) : "r"(v) : "v0", "v1", "v2", "v3", "x9", "cc", "memory"); \
+                  : "=&r"(r[0]), "=&r"(r[1]), "=&r"(r[2]) : "r"(v) : "v0", "v1", "v2", "v3", "x9", "cc", "memory"); \
     break;
 
 static const char *const names[] = {SINGLE(NAME) DOUBLE(NAME)};
