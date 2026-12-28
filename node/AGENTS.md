@@ -3,9 +3,10 @@
 Notes for agents and humans who change the node image, its agent, or how a node joins. The rules of the repository and the decisions that concern
 all of it are in the [AGENTS.md](../AGENTS.md) at its root. Read this before you change or measure
 something here, and add what you learn to it in the same pull request. Paths start at the root of
-the repository.
+the repository. How to measure, and the results, are in [BENCH.md](BENCH.md); here is only the number that
+decided something.
 
-## Design
+## Join over WebRTC
 
 - **Node join over WebRTC** with copy and paste signaling and STUN, one UDP mux per
   node. The node runs without `--privileged`: the agent re-execs into
@@ -32,6 +33,9 @@ the repository.
   send: the tab closes it, and the agent sends the start of the connection
   again on a new one. And pion never uses the ID of a closed channel again, so
   after 32767 connections there was none: the agent picks the IDs in turn.
+
+## A node in Docker
+
 - **A node in Docker has a test**: `e2e/docker.cjs`, which the CI runs. It
   needs a host with cgroup v2. In a cloud sandbox with v1 the node joins, but no pod starts.
 - **The nodes have 100.80.0.x, not 10.0.0.x** (Joe, 2026-12-27): a node has its IP and that of the
@@ -40,6 +44,9 @@ the repository.
   pull failed. The event says `not found`, because containerd prefers the 404 of our image mirror
   to the error of DNS; the real one is in `/var/log/containerd.log`. A DNS server on loopback
   (Docker networks that the user created) goes through pasta (`forwardDNS`).
+
+## A node in the tab
+
 - **A real node in the tab** (`join --here`, `vmnode.js`, `nodeNetwork` in
   `vmworker.js`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
   a browser for educational purposes, slow is fine. The unmodified node image
@@ -78,14 +85,15 @@ the repository.
   CPU there, as in Firefox and Safari. The kernel of the fork,
   `wasmkernel/smp.mjs`, the emulator and the host code change together.
 
+## A node as the gateway of the pods
+
 - **A gateway for the pods in the tabs** (Joe, 2026-12-28: a node with Docker should be
   the gateway too, on by itself after the join): `gateway.go` runs the sessions of
   `backend/gateway/` over data channels `gateway`, one per pod. The page says hello first: Chromium lost a message that the
   agent sent right when the channel opened (2 of 24). The hello comes again every 30 s, because a tab that relays a
   channel can close without a word. Private networks stay closed, `-gateway-allow` opens them. The page side is
-  `web/src/nodegateway.js`. Cloud, headless Chromium, agent on the same machine: 32 MiB to a pod at 31-36 MiB/s,
-  through pasta in Docker 21 MiB/s; the server with its WebSocket 52-62 MiB/s.
-  With several nodes, a pod keeps the one it has until that is gone (`docker.cjs`, `nodegateway.cjs`). After a clean
+  `web/src/nodegateway.js`. It has about half the speed of the WebSocket of `backend/`.
+- With several nodes, a pod keeps the one it has until that is gone (`docker.cjs`, `nodegateway.cjs`). After a clean
   stop the next connection works at once. After `SIGKILL` it takes 17-18 s in Chromium (cloud, 2026-12-28): that is
   when WebRTC reports `failed`, and there is no faster sign that is also safe for a short loss of the network.
 
