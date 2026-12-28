@@ -1,4 +1,4 @@
-// node --test web/src/isolated.test.mjs
+// node --test ctab/isolated.test.mjs
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { isolatedWorkers } from "./isolated.js";

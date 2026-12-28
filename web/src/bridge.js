@@ -8,7 +8,7 @@
 //   worker -> tab   the output of the shell, calls of the builtins of the
 //                   terminal, status lines, and the workers of the pods
 //
-// A shared worker cannot start workers, so the VMs (vmworker.js) and the
+// A shared worker cannot start workers, so the VMs (podworker.js) and the
 // language models (gpuworker.js) of the pods of a tab run in workers of the
 // tab. The worker asks the tab to start one ("spawn") and talks to it
 // through a MessagePort that the tab relays. vm.js and gpu.js run in the
@@ -16,7 +16,7 @@
 // of a pod gets a second MessagePort, which the tab hands to it: what the
 // two say to each other does not pass through the tab then.
 
-import { vmAPI, postStart, severalWorker, takeWorker, workerError } from "./vm.js";
+import { vmAPI, postStart, severalWorker, takeWorker, workerError } from "../../ctab/vm.js";
 import { gpuAPI } from "./gpu.js";
 import { readFile, writeFile } from "./files.js";
 import { controlPlane } from "./usage.js";
@@ -132,7 +132,7 @@ export async function serveTab(port, cfg, tab) {
 // remoteWorker is a Worker of the tab, as far as vm.js and gpu.js use one:
 // postMessage, onmessage, onerror and terminate.
 //
-// direct: the worker takes a port of its own (vmworker.js "port"), and
+// direct: the worker takes a port of its own (podworker.js "port"), and
 // only the messages that the tab has to add something to go through the
 // tab (relay): start and warm, which get the Modules there. Through the tab
 // a message took two hops and a task of the main thread, which is busy when

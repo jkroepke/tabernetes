@@ -48,7 +48,7 @@ decided something.
 ## A node in the tab
 
 - **A real node in the tab** (`join --here`, `vmnode.js`, `nodeNetwork` in
-  `vmworker.js`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
+  `podworker.js`, `node/agent/vm.go`, 2026-12-25): Joe wants the full stack in
   a browser for educational purposes, slow is fine. The unmodified node image
   runs like a pod (same worker, init and host code) on a second, larger
   kernel (`arch/wasm/configs/node.config` in `jkroepke/linux`, 9.3 instead of
@@ -79,7 +79,7 @@ decided something.
   tab takes 425 instead of 345 ms (M4), so a pod without such a limit keeps the
   kernel for one. Workers can share memory only in an isolated page, so these machines
   run in a frame with `Document-Isolation-Policy` that the service worker of
-  `proxy` serves (`web/src/isolated.js`): Chrome and Edge. The policy of the page
+  `proxy` serves (`ctab/isolated.js`): Chrome and Edge. The policy of the page
   has to allow the frame (`frame-src 'self'`), and on an Arm computer that is no
   Mac and has no Windows, the page cannot know whether several CPUs are safe: one
   CPU there, as in Firefox and Safari. The kernel of the fork,
@@ -92,7 +92,7 @@ decided something.
   `backend/gateway/` over data channels `gateway`, one per pod. The page says hello first: Chromium lost a message that the
   agent sent right when the channel opened (2 of 24). The hello comes again every 30 s, because a tab that relays a
   channel can close without a word. Private networks stay closed, `-gateway-allow` opens them. The page side is
-  `web/src/nodegateway.js`. It has about half the speed of the WebSocket of `backend/`.
+  `ctab/nodegateway.js`. It has about half the speed of the WebSocket of `backend/`.
 - With several nodes, a pod keeps the one it has until that is gone (`docker.cjs`, `nodegateway.cjs`). After a clean
   stop the next connection works at once. After `SIGKILL` it takes 17-18 s in Chromium (cloud, 2026-12-28): that is
   when WebRTC reports `failed`, and there is no faster sign that is also safe for a short loss of the network.

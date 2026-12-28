@@ -64,8 +64,10 @@ See `git help commit`:
 
 * `k8s/`: the Wasm binary (Kubernetes control plane, kubectl, the shell, the
   etcd shim) and the patches of the Kubernetes tree (`patch.go`, `_overlay`).
-* `web/`: the terminal, the workers and the page side of Tabernetes.
-* `vm/`: what runs a pod: the build of the kernel, the AArch64 CPU,
+* `web/`: the terminal, the workers, the npm API and the page side of Tabernetes.
+* `ctab/`: runs the pods of a tab: the JavaScript around the VM (images, volumes, network).
+* `ntab/`: runs the node of `join --here`, on top of `ctab/`.
+* `vm/`: the VM of the pods and of that node: the build of the kernel, the AArch64 CPU,
   the devices in JavaScript, `init`, the runtime API and their tests.
 * `backend/`: the optional server of a page: images of registries, their index for pods that
   start before their whole image is there, the relay of `join`, and the gateway to the internet.

@@ -21,9 +21,9 @@
 // gives the guest a new one, with which it comes back after a lost connection or a
 // reload. iOS stops the page when the phone is locked, so this happens often.
 import { relay as relayWorker } from "./bridge.js";
-import { browserOf } from "./browser.js";
+import { browserOf } from "../../ctab/browser.js";
 import { DEFAULT_RELAY, b64url, connection, described, exchange, listen } from "./relay.js";
-import { preload, takeWorker, unsupported } from "./vm.js";
+import { preload, takeWorker, unsupported } from "../../ctab/vm.js";
 import { wire } from "./wire.js";
 
 const VERSION = typeof TABERNETES_VERSION === "string" ? TABERNETES_VERSION : "dev";
@@ -87,7 +87,7 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
         const node = await real(guest.pc);
         guest.name = node.name;
         if (guest.ended) { leave(guest.name); return; }
-        // The other nodes are in this browser, or behind another tab of it (nodeNetwork in vmworker.js).
+        // The other nodes are in this browser, or behind another tab of it (nodeNetwork in nodenet.js).
         guest.nodes = new BroadcastChannel(`tabernetes-nodes-${node.cluster}`);
         const me = node.ip.split(".").reduce((n, b) => n * 256 + Number(b), 0);
         guest.nodes.onmessage = ({ data }) => { if (data.to === me && !guest.wire.full) guest.wire.send({ t: "packet", to: data.to, packet: data.packet }); };

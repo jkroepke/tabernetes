@@ -19,7 +19,7 @@ import (
 // changed ConfigMap or Secret, a new label or annotation in the downward API,
 // and a new token of the service account before the old one ends. The page
 // hands the new files to init, which puts them in place at once, like the
-// AtomicWriter of the kubelet (updateVolume in web/src/vmworker.js). A mount
+// AtomicWriter of the kubelet (updateVolume in ctab/podworker.js). A mount
 // with a subPath and the environment keep the old values, as on a node.
 //
 // The kubelet looks at a pod about once a minute; here it takes a moment.
@@ -181,7 +181,7 @@ func (tp *tabPod) updateVolumes(v *vmPod, last map[string]string) {
 // update replaces the files of a volume in the VM.
 func (v *vmPod) update(name string, vol vmVolume) { v.h.Call("update", name, js.ValueOf(vol.js())) }
 
-// js is the volume for the page (volumeSpecs in web/src/vmworker.js).
+// js is the volume for the page (volumeSpecs in ctab/podworker.js).
 func (v vmVolume) js() map[string]any {
 	bytesJS := func(b []byte) js.Value {
 		data := js.Global().Get("Uint8Array").New(len(b))

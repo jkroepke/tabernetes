@@ -8,13 +8,14 @@ import { mirrorsOf } from "../../vm/api/images.mjs";
 import { DEFAULT_RELAY, DEFAULT_STUN, connection, described, exchange, sayGone, stunFlag } from "./relay.js";
 import { serveTab } from "./bridge.js";
 import { inviteGuest } from "./guest.js";
-import { nodePeer } from "./links.js";
-import { nodeDown, nodeUp } from "./nodegateway.js";
+import { nodePeer } from "../../ctab/links.js";
+import { nodeDown, nodeUp } from "../../ctab/nodegateway.js";
 import { pipe } from "./tabs.js";
 import { qrLines, qrSVG } from "./qr.js";
 import { progressLine } from "./progress.js";
-import { MAX_CPUS, nodeVM } from "./vmnode.js";
-import { unsupported } from "./vm.js";
+import { openTerm } from "./screen.js";
+import { MAX_CPUS, nodeVM } from "../../ntab/vmnode.js";
+import { unsupported } from "../../ctab/vm.js";
 
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
@@ -686,7 +687,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       const n = nodes.find((x) => x.info.name === name && x.here);
       if (!n) throw new Error(`shell: ${name} is not a node in this tab`);
       if (n.pc.connectionState !== "connected") throw new Error(`shell: ${name} ${n.pc.connectionState === "failed" ? "ended" : "does not run yet"}`);
-      return n.pc.shell(element, options);
+      return n.pc.shell(element, { ...options, openTerm });
     },
     // what the nodes in this tab use (usage.js)
     usage: async () => (await Promise.all(nodes.filter((n) => n.here).map((n) => n.pc.usage()))).flat(),

@@ -580,7 +580,7 @@ func (s *snapshots) usage(name string) (size, inodes int64, err error) {
 	return size, inodes, err
 }
 
-// pageLayers asks the page (web/src/nodeimages.js).
+// pageLayers asks the page (ntab/nodeimages.js).
 type pageLayers struct {
 	url    string
 	mirror *imageMirror // the images that the node image brings
