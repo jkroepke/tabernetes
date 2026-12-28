@@ -37,14 +37,14 @@ const CPU_SIZE = 0x01000000; // of cpu/src/layout.rs
 
 // How far performance.now() of CPU 0 is ahead of the one here. Both are the same clock with another
 // start, and performance.timeOrigin tells the starts apart by some 5 us only: a program that goes from one
-// CPU to the other would see the time go back. So this asks CPU 0 (cpu_start in kernel.ts), and
+// CPU to the other would see the time go back. So this asks CPU 0 (tellTime in kernel.ts), and
 // what it answers lies between the time before and after that. In Chrome, where the clock has steps
 // of 5 us, one answer inside a step is exact. On a busy computer both threads may have the same core,
 // and the answers come late: it goes on until enough did not.
 function clockSkew(box: Int32Array, answer: Float64Array) {
   let lo = -Infinity, hi = Infinity;
   const start = performance.now();
-  for (let same = 0, before = start; hi - lo > 1e-6 && (same < 500 || hi - lo > 2e-3) && before - start < 500; same++) {
+  for (let same = 0, before = start; hi - lo > 1e-6 && (same < 50 || hi - lo > 2e-3) && before - start < 500; same++) {
     before = performance.now();
     say(box, 3, 2);
     changed(box, 3, 2);
@@ -171,5 +171,9 @@ export async function run(d: CPUMessage, post: (message: CPUAnswer) => void) {
   rest.wake();
   skew = clockSkew(box, args) + d.clockOffset;
   if (d.jit === false) cpu.a64_jit_config(0, 0);
+  // until the kernel starts this CPU (cpu_start in kernel.ts)
+  rest.sleep();
+  for (let at = 4; at !== 5; at = Atomics.load(box, 3)) Atomics.wait(box, 3, at);
+  rest.wake();
   WebAssembly.promising(k.wasm_secondary)(n).catch(fail);
 }

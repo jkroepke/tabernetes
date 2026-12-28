@@ -104,11 +104,9 @@ interface InitConfig {
 }
 
 // The console is /dev/hvc0. The clock of the kernel is performance.now().
-// The kernel sizes the largest buffer of a TCP socket by its memory, as if a machine of 1 GiB
-// were a node. A pod has the limits of a node with a few GiB: between two pods, sender and
-// receiver wait for each other less (vm/AGENTS.md, "Network: large transfers").
-const CMDLINE = "console=hvc0 quiet loglevel=3"
-  + ' sysctl.net.ipv4.tcp_rmem="4096 131072 6291456" sysctl.net.ipv4.tcp_wmem="4096 16384 4194304"';
+// No sysctl.* here: the kernel mounts /proc for them, and with several CPUs it waits for all of
+// them when it unmounts it. Init sets them (sysctls in init/init.c).
+const CMDLINE = "console=hvc0 quiet loglevel=3";
 // The kernel takes RAM only when a program needs it, and the browser backs only what was written.
 const DEFAULT_MEMORY = 2 ** 30;
 const CPU_SIZE = 16 << 20; // of ../cpu/src/layout.rs

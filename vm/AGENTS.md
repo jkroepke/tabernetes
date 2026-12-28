@@ -356,8 +356,7 @@ What a large transfer between two pods cost was not the kernels but what is arou
   GiB.
 - **The buffers of a TCP socket.** Linux sizes `tcp_rmem` and `tcp_wmem` by the memory of the
   machine, 1.9 MB at most for 256 MiB, and the receive window was full all the time. A pod
-  has the limits of a node with a few GiB (6 MB and 4 MB, `sysctl.` arguments in the command
-  line of `api/machine.ts`): they are limits, a socket takes the memory only while data
+  has the limits of a node with a few GiB (6 MB and 4 MB, `sysctls` in `init/init.c`): they are limits, a socket takes the memory only while data
   waits. In one session ~780 -> ~900 MB/s; the limit of the receiver is what counts.
 
 Together, a transfer through a Service went from 529 to 1034 MB/s, one to a pod IP from 676 to 1226 MB/s. Between the
@@ -656,8 +655,8 @@ and the frame below has to come first ("Numbers"). What the kernel does differen
   workqueue starts again on the CPU of its pool. Without the second one, 2 of 36 runs of the network
   tests on a busy computer crashed or stood still.
 - **One clock.** `performance.now()` of two workers has two starts, and `performance.timeOrigin` tells them
-  apart by some 5 us only: a program that moves would see the time go back. Each CPU asks CPU 0 at
-  its start (`clockSkew`). On a busy computer both threads may have the same core: 200 questions took 4 s
+  apart by some 5 us only: a program that moves would see the time go back. Each CPU asks CPU 0 before
+  the kernel starts (`clockSkew`). On a busy computer both threads may have the same core: 200 questions took 4 s
   then, and the clocks were up to 0.15 ms apart. So the threads sleep when an answer takes long, and ask until
   the time is known to 2 us (0.5 s at most).
 - **CPU 0 looks for interrupts after the last call**, not only before it: the call of another CPU that it runs on

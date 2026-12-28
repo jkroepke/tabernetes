@@ -351,16 +351,10 @@ export async function boot(o: BootOptions) {
   if (several) {
     boxes = new SharedArrayBuffer(4096);
     for (let n = 1; n < cpus; n++) slept.push(new BigInt64Array(boxes, n * 256 + 152, 2));
-    // The worker goes on, and first asks for the time until it knows how far its clock is off.
     host.cpu_start = (n: number) => {
-      const box = new Int32Array(boxes, n * 256, 4), answer = new Float64Array(boxes, n * 256 + 16, 1);
-      let said = 1;
-      Atomics.store(box, 3, said);
+      const box = new Int32Array(boxes, n * 256, 4);
+      Atomics.store(box, 3, 5);
       Atomics.notify(box, 3);
-      while (changed(box, 3, said) !== 4) {
-        answer[0] = performance.now();
-        say(box, 3, said = 3);
-      }
     };
     // the calls of devices, for which the others wait
     host.serve = () => {
@@ -375,6 +369,18 @@ export async function boot(o: BootOptions) {
         box[2] = typeof r === "bigint" ? 1 : 0;
         Atomics.store(box, 0, 0);
         Atomics.notify(box, 0);
+      }
+    };
+    // Each worker asks for the time until it knows how far its clock is off (clockSkew). All of them are there
+    // before the first one asks: while their threads start, they take the cores, and the answers come late.
+    const tellTime = (n: number) => {
+      const box = new Int32Array(boxes, n * 256, 4), answer = new Float64Array(boxes, n * 256 + 16, 1);
+      let said = 1;
+      Atomics.store(box, 3, said);
+      Atomics.notify(box, 3);
+      while (changed(box, 3, said) !== 4) {
+        answer[0] = performance.now();
+        say(box, 3, said = 3);
       }
     };
     await Promise.all(Array.from({ length: cpus - 1 }, async (_, i) => {
@@ -394,6 +400,7 @@ export async function boot(o: BootOptions) {
       w.postMessage({ memory, cpuModule, kernelModule, cpu: i + 1, tables: tablesOf(i + 1), shared: tablesOf(cpus), boxes, imports: importNames, info0: cpu.a64_info(), jit: o.jit, clockOffset });
       await ready;
     }));
+    for (let n = 1; n < cpus; n++) tellTime(n);
   }
 
   // The data of a kernel with CONFIG_SMP is not in segments, which every instance would write
