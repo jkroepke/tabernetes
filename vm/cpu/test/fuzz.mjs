@@ -237,6 +237,7 @@ const WAYS = {
   "the loop, small budgets": { small: true, opts: { jit: false } },
   "modules": { opts: { forceJit: true } },
   "modules, small budgets": { small: true, opts: { forceJit: true } },
+  "modules without tail calls": { config: [[13, 0]], opts: { forceJit: true } },
   "both": { opts: { threshold: 3000 } },
 };
 

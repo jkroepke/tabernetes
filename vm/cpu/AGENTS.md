@@ -141,6 +141,12 @@ same pull request.
   bail takes 2^30 off the budget that the module returns, so no module reads a flag for
   it. When there is no module, or on a host without tail calls (a probe at
   `a64_init()`), the module returns to `turns`.
+  Safari 27.0 to 27.2 has tail calls, but on an iPhone or an iPad the page ends without an error at one that
+  goes into another instance ([WebKit bug 325447](https://bugs.webkit.org/show_bug.cgi?id=325447); 27.2.1 has it and 27.3 not, says
+  [its duplicate](https://bugs.webkit.org/show_bug.cgi?id=330158)). `tailCalls()` of `../host/jit.ts` knows these versions, and `jit()`
+  says it with bit 1 of its answer: then only calls go from module to module, and a jump returns to `turns`
+  (2026-12-28, not tried on a device). A program that does nothing but jump from page to page took 69 ms with tail
+  calls, 163 without them, and 234 when calls return as well (Node.js in the cloud, median of 5).
 - **Crypto** (`src/jit_crypto.rs`): AES, PMULL, SHA1, SHA2 and SHA512 have code of their own in a
   module, see "Code for the crypto instructions".
 - **The rest of FP and AdvSIMD that programs use** (`src/jit_simd.rs`): see "Code for the vector
