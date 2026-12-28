@@ -1,0 +1,86 @@
+// The volumes of a Machine (../api/machine.mjs) on the kernel: storage that is slow, full, or broken.
+// Skipped without its files:
+//   INIT     the init of tabernetes
+//   IMAGES   directory with the images of test/pull.sh (busybox)
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { Machine } from "../api/machine.mjs";
+import { openVolume } from "../api/volume.mjs";
+import { loadImage, tabfsRoot } from "./image.mjs";
+import { copy, handles } from "./memfile.mjs";
+import { cpus, dist } from "./smp.mjs";
+
+const env = process.env;
+const skip = ["INIT", "IMAGES"].filter((n) => !env[n]).map((n) => n + " is not set").join(", ") || (cpus > 0 && "the machine has one CPU here") || false;
+
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// a machine whose container has the volume h at /vol and runs the script
+async function start(h, script) {
+  const read = (f) => fs.readFileSync(f);
+  const machine = new Machine({ modules: { kernel: read(path.join(dist, "vmlinux.wasm")), cpu: read(path.join(dist, "a64-cpu.wasm")), init: read(env.INIT) }, memory: 128 << 20 });
+  machine.configure({ hostname: "test", volumes: { vol: { store: { open: async () => h } } } });
+  await machine.openVolumes();
+  const image = loadImage(path.join(env.IMAGES, "busybox"), {});
+  const layers = tabfsRoot(image, {}).mounts[0].slice(1).reverse().map(({ index, blob }) => ({ index: { size: index.length, into: (dest) => dest.set(index) }, blob }));
+  let text = "", seen = () => {};
+  const container = machine.create({ image: { config: image.config, layers }, args: ["sh", "-c", script], mounts: [{ volume: "vol", path: "/vol" }], onOutput: (b) => { text += new TextDecoder().decode(b); seen(); } });
+  await machine.boot();
+  const exited = new Promise((resolve) => (container.options.onExit = (code) => resolve(code)));
+  container.start();
+  /** waits until the container has said that */
+  const output = (re) => new Promise((resolve) => { seen = () => { if (re.test(text)) resolve(); }; seen(); });
+  return { machine, container, exited, output };
+}
+
+test("machine: the last write-back of slow storage is complete", { skip, timeout: 60000 }, async () => {
+  const h = handles(), write = h.data.write;
+  let slow = false;
+  // at least 192 writes of 256 KiB
+  h.data.write = function (...a) { if (slow) sleep(20); return write.apply(this, a); };
+  // programs that go on: the timers of the host get a turn before the sync of init is done
+  const { machine, output } = await start(h, "dd if=/dev/zero of=/vol/big bs=1M count=48 2>/dev/null; echo end > /vol/end; echo written; for i in 1 2; do while :; do :; done & done; wait");
+  await output(/written/);
+  slow = true;
+  const t = performance.now();
+  await machine.sync();
+  const ms = performance.now() - t;
+  machine.close();
+  assert.ok(ms > 3000, `the storage was slow: ${ms} ms`);
+  const { files } = openVolume(h);
+  assert.deepEqual([files.get("big")?.size, files.get("end")?.size], [48 << 20, 4]);
+});
+
+test("machine: storage that was full for a while", { skip, timeout: 60000 }, async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const h = handles();
+  h.data.limit = 1 << 20;
+  const { machine, container, exited, output } = await start(h, "head -c 3000000 /dev/urandom > /vol/a; echo written; exec sleep 1000");
+  await output(/written/);
+  await machine.sync();
+  assert.equal(console.warn.mock.callCount(), 1);
+  assert.match(console.warn.mock.calls[0].arguments[0], /takes no more data/);
+  assert.equal(openVolume(copy(h)).files.has("a"), false, "the disk keeps the last tree that it could take");
+  h.data.limit = Infinity;
+  container.kill(9);
+  await exited;
+  await machine.sync();
+  machine.close();
+  const { files, blob } = openVolume(h), a = files.get("a"), data = new Uint8Array(a.size);
+  blob.readInto(a.offset, data);
+  assert.equal(data.length, 3000000);
+  assert.ok(data.subarray(-1000).some((x) => x), "the pages that waited in memory are there");
+});
+
+test("machine: a volume whose index cannot be read stays as it is", { skip }, async () => {
+  const h = handles();
+  for (const f of [h.data, ...h.index]) f.write(new Uint8Array(5000).fill(7), { at: 0 });
+  const before = copy(h);
+  let closed = 0;
+  for (const f of [h.data, ...h.index]) f.close = () => closed++;
+  await assert.rejects(start(h, "true"), { message: "the volume has no index that can be read", volume: "vol" });
+  assert.equal(closed, 3);
+  assert.deepEqual([h.data, ...h.index].map((f) => f.size), [before.data, ...before.index].map((f) => f.size));
+});

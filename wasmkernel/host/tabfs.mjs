@@ -19,9 +19,52 @@ const PAGE = 4096, CHUNK_PAGES = 16;
 
 const WHITEOUT = ".wh.", OPAQUE = ".wh..wh..opq";
 const OPAQUE_FLAG = 1, IMPLICIT_FLAG = 2;
-const enc = new TextEncoder(), dec = new TextDecoder();
+const enc = new TextEncoder(), dec = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * The name of a file, or the target of a link, as a string. For Linux it is bytes, and not always
+ * UTF-8: a byte that is not part of any becomes a surrogate of its own, U+DC80 to U+DCFF (the
+ * "surrogateescape" of Python), so two names stay two, and putName gives the bytes back.
+ * @param {Uint8Array} b
+ * @returns {string}
+ */
+export function nameOf(b) {
+  try { return dec.decode(b); } catch { /* below */ }
+  let s = "";
+  for (let i = 0; i < b.length;) {
+    const n = b[i] < 0x80 ? 1 : b[i] < 0xe0 ? 2 : b[i] < 0xf0 ? 3 : 4;
+    try {
+      s += dec.decode(b.subarray(i, i + n));
+      i += n;
+    } catch {
+      s += String.fromCharCode(0xdc00 + b[i++]);
+    }
+  }
+  return s;
+}
+
+// the bytes of a name of nameOf into b: how many
+function putName(s, b) {
+  if (s.isWellFormed()) return enc.encodeInto(s, b).written;
+  let at = 0;
+  for (const c of s) {
+    const x = c.codePointAt(0);
+    if (x >= 0xdc80 && x <= 0xdcff) b[at++] = x - 0xdc00;
+    else at += enc.encodeInto(c, b.subarray(at)).written;
+  }
+  return at;
+}
 
 const dir = (name, e, implicit) => ({ name, e, kids: new Map(), flags: implicit ? IMPLICIT_FLAG : 0 });
+
+// Puts a directory where the layer has nothing yet, or something else: a whiteout, or a file that it
+// replaces. What the layers below have there is gone then, so the directory is opaque.
+function putDir(parent, name, e, implicit) {
+  const d = dir(name, e, implicit);
+  if (parent.kids.has(name)) d.flags = OPAQUE_FLAG;
+  parent.kids.set(name, d);
+  return d;
+}
 
 // the directory of a path in the tree of nodes, made on the way (as "implicit": no entry of its own)
 function parentOf(root, path) {
@@ -33,13 +76,15 @@ function parentOf(root, path) {
     from = slash + 1;
     if (!name || name === ".") continue;
     let k = d.kids.get(name);
-    if (!k || !k.kids) d.kids.set(name, k = dir(name, { mode: S_IFDIR | 0o755, uid: 0, gid: 0, mtime: 0 }, true));
+    if (!k?.kids) k = putDir(d, name, { mode: S_IFDIR | 0o755, uid: 0, gid: 0, mtime: 0 }, true);
     d = k;
   }
 }
 
 // The index of a tree of nodes {name, e: {mode, uid, gid, mtime, size, offset, target, caps}, kids, flags, link}:
-// breadth first, so that the children of a directory are a range of entries.
+// breadth first, so that the children of a directory are a range of entries. link is one object for all
+// names of a file (newLink).
+const newLink = () => ({ count: 0, first: 0 });
 function encode(root, size = 0) {
   let count = 0, nameBytes = 1;
   const queue = [root];
@@ -48,6 +93,7 @@ function encode(root, size = 0) {
     for (const k of d.kids.values()) {
       nameBytes += k.name.length * 3 + 1 + (k.e.target ? k.e.target.length * 3 + 1 : 0) + (k.e.caps ? k.e.caps.length + 1 : 0);
       if (k.kids) queue.push(k);
+      if (k.link) k.link.count++;
     }
     count += d.kids.size;
   }
@@ -57,7 +103,7 @@ function encode(root, size = 0) {
   let at = names + 1, next = 1, bytes = 0; // string 0 is empty
   const str = (s) => {
     const off = at - names;
-    at += enc.encodeInto(s, buf.subarray(at)).written + 1;
+    at += putName(s, buf.subarray(at)) + 1;
     return off;
   };
   const put = (i, node) => {
@@ -76,14 +122,12 @@ function encode(root, size = 0) {
       v.setUint32(o + 20, node.flags, true);
       v.setUint32(o + 28, node.kids.size, true); // the first child: when its children are written
     } else if (fmt === S_IFREG) {
-      const first = node.link?.[0];
-      if (first && first !== node) {
-        // one more name of a file
-        v.setUint32(o + 44, (first.at - HDR) / ENT + 1, true);
-        v.setUint32(first.at + 44, (first.at - HDR) / ENT + 1, true);
-        e.offset = first.e.offset; e.size = first.e.size;
-      } else bytes += e.size;
-      v.setUint32(o + 20, node.link ? node.link.length : 1, true);
+      const { link } = node;
+      // all names of a file have the number of the first one here, which may be another than in
+      // the tar: a directory comes before the ones below it
+      if (!link?.first) bytes += e.size;
+      if (link?.count > 1) v.setUint32(o + 44, link.first ||= i + 1, true);
+      v.setUint32(o + 20, link ? link.count : 1, true);
       if (e.caps) v.setUint32(o + 24, str(e.caps), true);
       v.setUint32(o + 28, e.offset % 0x100000000, true);
       v.setUint32(o + 32, Math.floor(e.offset / 0x100000000), true);
@@ -138,7 +182,9 @@ export function layerIndex(entries) {
     if (name === OPAQUE) { parent.flags |= OPAQUE_FLAG; continue; }
     if (name.startsWith(WHITEOUT)) {
       const gone = name.slice(WHITEOUT.length);
-      if (!parent.kids.has(gone)) parent.kids.set(gone, { name: gone, e: { mode: 0, uid: 0, gid: 0, mtime: 0 } });
+      const own = parent.kids.get(gone);
+      if (!own) parent.kids.set(gone, { name: gone, e: { mode: 0, uid: 0, gid: 0, mtime: 0 } });
+      else if (own.kids) own.flags = OPAQUE_FLAG; // the directory of this layer is a new one
       continue;
     }
     const meta = { uid, gid, mtime };
@@ -148,9 +194,10 @@ export function layerIndex(entries) {
         break;
       case "1": { // one more name of a file of this layer
         const target = find(link);
-        if (!target || target.kids || (target.e.mode & S_IFMT) !== S_IFREG) break;
-        const node = { name, e: { ...target.e }, link: target.link ??= [target] };
-        target.link.push(node);
+        if (!target?.e.mode || target.kids) break;
+        // the names of a symlink or a pipe are inodes of their own here
+        const node = { name, e: { ...target.e } };
+        if ((target.e.mode & S_IFMT) === S_IFREG) node.link = target.link ??= newLink();
         parent.kids.set(name, node);
         break;
       }
@@ -160,7 +207,7 @@ export function layerIndex(entries) {
       case "5": {
         const old = parent.kids.get(name);
         if (old?.kids) { old.e = { ...meta, mode: S_IFDIR | perm }; old.flags &= ~IMPLICIT_FLAG; }
-        else parent.kids.set(name, dir(name, { ...meta, mode: S_IFDIR | perm }));
+        else putDir(parent, name, { ...meta, mode: S_IFDIR | perm });
         break;
       }
       case "6":
@@ -205,9 +252,7 @@ export function filesIndex(files, size = 0) {
       // one more name of a file that came before
       const [dir1, name1] = parentOf(root, f.link), first = dir1.kids.get(name1);
       if (first && !first.kids && (first.e.mode & S_IFMT) === S_IFREG) {
-        const node = { name, e: { ...first.e }, link: first.link ??= [first] };
-        first.link.push(node);
-        parent.kids.set(name, node);
+        parent.kids.set(name, { name, e: { ...first.e }, link: first.link ??= newLink() });
         continue;
       }
       e.offset = 0; e.size = 0;
@@ -424,7 +469,7 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
         const s = storeOf(id);
         if (s === inMemory) device.changed.add(ino);
         if (stats) stats.drops++;
-        s.cut(ino, from, blob ? blobs[blob] : undefined, (lo >>> 0) + (hi >>> 0) * 0x100000000);
+        s.cut(ino, from >>> 0, blob ? blobs[blob] : undefined, (lo >>> 0) + (hi >>> 0) * 0x100000000);
         return 0;
       },
       // a kernel of before tabfs_put: it does not say which mount an inode is of
@@ -439,7 +484,7 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
         if (stats) stats.loads++;
         return 1;
       },
-      tabfs_drop(ino, from) { cut(inMemory, ino, from); },
+      tabfs_drop(ino, from) { cut(inMemory, ino, from >>> 0); },
       // the tree of a mount with the option export, at a sync of the guest
       tabfs_export(id, buf, len, n) {
         const v = new DataView(memory.buffer, buf >>> 0, len), u8 = new Uint8Array(memory.buffer, buf >>> 0, len);
@@ -447,13 +492,13 @@ export function tabfs({ mounts, stores = [], stats, onExport }) {
         const entries = [];
         for (let i = 0, at = 0; i < n; i++) {
           const parent = v.getUint32(at, true), nl = v.getUint32(at + 56, true), namelen = nl & 0xffff, linklen = v.getUint32(at + 60, true);
-          const name = dec.decode(u8.slice(at + 64, at + 64 + namelen));
+          const name = nameOf(u8.slice(at + 64, at + 64 + namelen));
           const e = {
             path: parent === 0xffffffff ? "" : entries[parent].path ? `${entries[parent].path}/${name}` : name,
             ino: v.getUint32(at + 4, true), mode: v.getUint32(at + 8, true), uid: v.getUint32(at + 12, true), gid: v.getUint32(at + 16, true),
             mtime: u64(at + 20), blob: v.getUint32(at + 28, true), offset: u64(at + 32), backed: u64(at + 40), size: u64(at + 48),
           };
-          if (linklen) e.target = dec.decode(u8.slice(at + 64 + namelen, at + 64 + namelen + linklen));
+          if (linklen) e.target = nameOf(u8.slice(at + 64 + namelen, at + 64 + namelen + linklen));
           if (e.blob) e.from = blobs[e.blob];
           entries.push(e);
           at += 64 + ((namelen + linklen + 3) & ~3);

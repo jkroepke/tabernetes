@@ -4,54 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openVolume } from "../api/volume.mjs";
-import { filesIndex, modes } from "../host/tabfs.mjs";
+import { filesIndex, modes, nameOf } from "../host/tabfs.mjs";
+import { copy, handles } from "./memfile.mjs";
 
 const PAGE = 4096;
-
-class MemFile {
-  bytes = new Uint8Array(1 << 16);
-  size = 0;
-  flushes = 0;
-  limit = Infinity;
-
-  read(buf, { at }) {
-    const n = Math.max(0, Math.min(buf.length, this.size - at));
-    buf.set(this.bytes.subarray(at, at + n));
-    return n;
-  }
-
-  write(buf, { at }) {
-    if (at + buf.length > this.limit) throw new Error("QuotaExceededError");
-    if (at + buf.length > this.bytes.length) {
-      const more = new Uint8Array(Math.max(this.bytes.length * 2, at + buf.length));
-      more.set(this.bytes.subarray(0, this.size));
-      this.bytes = more;
-    }
-    if (at > this.size) this.bytes.fill(0, this.size, at);
-    this.bytes.set(buf, at);
-    this.size = Math.max(this.size, at + buf.length);
-    return buf.length;
-  }
-
-  truncate(size) {
-    if (size > this.size) this.write(new Uint8Array(size - this.size), { at: this.size });
-    this.size = size;
-  }
-
-  getSize() { return this.size; }
-  flush() { this.flushes++; }
-  close() {}
-
-  clone() {
-    const f = new MemFile();
-    f.bytes = this.bytes.slice(0, this.size);
-    f.size = this.size;
-    return f;
-  }
-}
-
-const handles = () => ({ data: new MemFile(), index: [new MemFile(), new MemFile()] });
-const copy = (h) => ({ data: h.data.clone(), index: h.index.map((f) => f.clone()) });
 
 // The kernel of the test: the files of a mount, their inodes and which pages are in the store.
 class Kernel {
@@ -224,6 +180,11 @@ test("volume: an index that was written in part", () => {
   const fresh = new Kernel(none);
   assert.deepEqual(Object.keys(fresh.tree()), [""]);
   assert.equal(none.data.size, 0);
+  // both broken: that is no new volume, and its data stays
+  const broken = copy(h);
+  for (const f of broken.index) f.bytes[f.size - 1] ^= 0xff;
+  assert.throws(() => openVolume(broken), /no index that can be read/);
+  assert.equal(broken.data.size, h.data.size);
 });
 
 test("volume: a file that is deleted while it is open", () => {
@@ -266,9 +227,21 @@ test("volume: the storage is full", () => {
   assert.equal(k.sync(), false);
   assert.deepEqual(new Kernel(copy(h)).tree().a.pages, [1]);
   h.data.limit = Infinity;
-  k.write("a", [[0, 5], [1, 6], [2, 7]]);
+  k.write("a", [[1, 6]]);
+  // there is room again: the pages that waited in memory go to the disk too
   assert.equal(k.sync(), true);
-  assert.deepEqual(new Kernel(copy(h)).tree().a.pages, [5, 6, 7]);
+  assert.deepEqual(new Kernel(copy(h)).tree().a.pages, [2, 6, 4]);
+});
+
+test("volume: names that are not UTF-8", () => {
+  const h = handles(), k = new Kernel(h);
+  const names = [[0xff], [0xfe], [0xc3, 0x28], [0x61, 0xe2, 0x82], [0xef, 0xbb, 0xbf, 0x61], [0x61], [0xc3, 0xa4], [0xf0, 0x9f, 0x90, 0xa7]].map((b) => nameOf(Uint8Array.from(b)));
+  assert.equal(new Set(names).size, 8);
+  assert.deepEqual(names.slice(5), ["a", "ä", "🐧"]);
+  for (const [i, name] of names.entries()) { k.create(name); k.write(name, [[0, i + 1]]); }
+  k.sync();
+  const after = new Kernel(copy(h)).tree();
+  assert.deepEqual(names.map((n) => after[n]?.pages), names.map((_, i) => [i + 1]));
 });
 
 // a small generator, so that a failure can be repeated by its seed
@@ -285,7 +258,7 @@ test("volume: random writes, truncates, deletes and ends of the tab", () => {
     for (let step = 0; step < 400; step++) {
       const paths = [...k.files].filter(([, i]) => i.kind === modes.S_IFREG).map(([p]) => p);
       const path = paths[rnd(paths.length)];
-      switch (paths.length ? rnd(12) : 0) {
+      switch (paths.length ? rnd(13) : 0) {
         case 0: case 1: k.create(`f${n++}`); break;
         case 2: case 3: case 4: case 5: {
           const first = rnd(40), count = 1 + rnd(12), fill = 1 + rnd(250);
@@ -298,10 +271,11 @@ test("volume: random writes, truncates, deletes and ends of the tab", () => {
         case 8: if (!k.files.has(`${path}.l`)) k.files.set(`${path}.l`, k.files.get(path)); break;
         case 9: if (open.length) k.evict(open.splice(rnd(open.length), 1)[0]); break;
         case 10: {
-          k.sync();
-          committed = k.tree();
+          // false: nothing changed, or the storage is full and keeps the tree that it has
+          if (k.sync()) committed = k.tree();
           break;
         }
+        case 12: h.data.limit = h.data.limit === Infinity ? h.data.size : Infinity; break;
         case 11: {
           // the tab ends: what the files of the volume have now is all there is
           if (rnd(3)) break;
@@ -317,6 +291,7 @@ test("volume: random writes, truncates, deletes and ends of the tab", () => {
       // the machine reads what it wrote, whatever the index has
       if (step % 50 === 49) k.tree();
     }
+    h.data.limit = Infinity;
     k.sync();
     const last = k.tree();
     assert.deepEqual(new Kernel(copy(h)).tree(), last, `seed ${seed}, at the end`);
