@@ -26,7 +26,7 @@
 
   const cluster = createCluster(document.getElementById("terminal"), {
     assets: "/tabernetes/",
-    registry: { "docker.io": "https://registry-mirror.example.com" },
+    backend: "https://backend.example.com",
   });
 </script>
 ```
@@ -74,7 +74,7 @@ import { createCluster } from "@jkroepke/tabernetes";
 
 const cluster = createCluster(document.getElementById("terminal"), {
   assets: "/tabernetes/", // npx tabernetes-assets public/tabernetes
-  registry: "https://registry-mirror.example.com", // no default
+  backend: "https://backend.example.com", // no default, for the images of the pods
 });
 await cluster.ready;
 await cluster.apply(yaml);
@@ -94,7 +94,7 @@ the node answers through the relay, as with `join --keep`, and
 Docker, with a `name` and `ready`. The option `node: true` of `createCluster`
 starts one at the first prompt, and `cluster.node` is a promise of it. With
 `cpus: 8` (`node: { cpus: 8 }`) it has up to eight CPU cores instead of four. Both need
-a mirror for `ghcr.io` in `registry`, and about 1.5 GB of memory in every tab.
+a `backend`, or a mirror for `ghcr.io` in `registry`, and about 1.5 GB of memory in every tab.
 
 `cluster.shell(name, element)` opens a shell on such a node in a terminal of its own, also while
 the node is not Ready yet: `ps`, `crictl ps` and the logs in `/var/log` show how it starts.
@@ -141,10 +141,25 @@ origin. The CPU time and
 the bytes only grow, so the difference of two calls is the load between them. The memory
 of a pod is that of its whole VM, so it is more than what `kubectl top` shows.
 
-There is no default registry mirror: the mirror of the blog sends CORS
-headers only to the blog. Bring your own pull-through mirror of Docker Hub
-with CORS headers: [Registry mirrors](Registry%20Mirrors) has a Compose file. For more registries,
-`registry` takes a map from the name of the registry to its mirror
+### Images, and the internet for the pods
+
+A browser cannot read from Docker Hub, and it has no sockets. The option `backend` is the address of a small
+server that you run for that:
+
+```js
+createCluster(element, {
+  assets: "/tabernetes/",
+  backend: "https://backend.example.com", // or { url, token }
+});
+```
+
+With it, the pods pull from Docker Hub, ghcr.io, quay.io and registry.k8s.io, and `join --keep` and
+`join --remote` need no `ntfy.sh`. With a `token`, the pods get TCP, UDP, ping and DNS to the outside.
+[Backend](Backend) shows how to run it and who can use it. There is no default and no public one: without it, or a
+mirror of your own, pods start only images that are present.
+
+The option `registry` takes a mirror of your own: the URL of one for Docker Hub, or a map from
+the name of the registry to its mirror
 (`{ "docker.io": "https://...", "ghcr.io": "https://..." }`). A mirror must have the
 `linux/arm64` variants of the images.
 
@@ -163,23 +178,6 @@ Access-Control-Max-Age: 86400
 ```
 
 `*` as the allowed headers does not cover `Authorization`.
-
-### Internet for the pods
-
-The option `gateway` gives the pods TCP, UDP, ping and DNS to the outside, through a server
-that you run:
-
-```js
-createCluster(element, {
-  assets: "/tabernetes/",
-  registry: "https://registry-mirror.example.com",
-  gateway: { url: "wss://gateway.example.com", token: "..." },
-});
-```
-
-It is off by default, and there is no public server for it.
-[Internet for pods](Internet%20for%20Pods) shows how to run one, and who can
-reach what with it.
 
 ### The Kubernetes API
 
@@ -258,7 +256,7 @@ attributes get no new options, and a later major version removes them.
 | `data-worker`, `data-cluster`, `data-gpu-worker`, `data-vm-worker` | the workers |
 | `data-vm-kernel`, `data-vm-cpu`, `data-vm-init` | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm` and `vm/init` |
 | `data-vm-node-kernel` | `vm/node/vmlinux.wasm`, the kernel of `join --here` and of pods with several CPU cores |
-| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. A mirror can also be an object, `{"url": "https://...", "parts": "https://..."}`, with an [index service](Registry%20Mirrors) for a faster first pod. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
+| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. A mirror can also be an object, `{"url": "https://...", "parts": "https://..."}`, with the index of a [backend](Backend) for a faster first pod. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
 | `data-image` | the node image that `join` prints |
 | `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
 | `data-hostname` | the hostname in the prompt |

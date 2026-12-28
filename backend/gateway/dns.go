@@ -1,4 +1,4 @@
-package main
+package gateway
 
 import (
 	"bufio"
@@ -17,12 +17,12 @@ import (
 
 const dnsTimeout = 4 * time.Second // the pod waits 5
 
-// nameServer returns the address of the name server: s, or the one of this computer.
-func nameServer(s string) (string, error) {
+// NameServer returns the address of the name server: s, or the one of this computer.
+func NameServer(s string) (string, error) {
 	if s == "" {
 		f, err := os.Open("/etc/resolv.conf")
 		if err != nil {
-			return "", fmt.Errorf("no name server, set -dns: %w", err)
+			return "", fmt.Errorf("no name server is set: %w", err)
 		}
 		defer f.Close()
 		for sc := bufio.NewScanner(f); sc.Scan(); {
@@ -32,14 +32,14 @@ func nameServer(s string) (string, error) {
 			}
 		}
 		if s == "" {
-			return "", errors.New("/etc/resolv.conf has no name server, set -dns")
+			return "", errors.New("/etc/resolv.conf has no name server")
 		}
 	}
 	if a, err := netip.ParseAddr(s); err == nil {
 		return netip.AddrPortFrom(a, 53).String(), nil
 	}
 	if _, err := netip.ParseAddrPort(s); err != nil {
-		return "", fmt.Errorf("-dns %q: want IP[:port]", s)
+		return "", fmt.Errorf("name server %q: want IP[:port]", s)
 	}
 	return s, nil
 }

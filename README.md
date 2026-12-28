@@ -43,7 +43,7 @@ import { createCluster } from "@jkroepke/tabernetes";
 
 const cluster = createCluster(document.getElementById("cluster"), {
   assets: "/tabernetes/",
-  registry: "https://registry.example.com", // a Docker Hub mirror that sends CORS headers
+  backend: "https://backend.example.com", // a small server that you run, for the images of the pods
 });
 await cluster.ready;
 await cluster.apply(yaml);
@@ -51,8 +51,8 @@ const pods = await cluster.get("pods");
 ```
 
 The assets must come from the origin of the page. There is no default
-registry: Docker Hub sends no CORS headers, so pods pull through a mirror
-that you run. See [Embedding](https://github.com/jkroepke/tabernetes/wiki/Embedding)
+registry: Docker Hub sends no CORS headers, so pods pull through a small server
+that you run, the [backend](https://github.com/jkroepke/tabernetes/wiki/Backend). See [Embedding](https://github.com/jkroepke/tabernetes/wiki/Embedding)
 for all options, `exec`, `kubectl`, `reset` and the CSP.
 
 ## How it works

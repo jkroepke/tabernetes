@@ -1,0 +1,20 @@
+# The backend with a certificate of Let's Encrypt. The values are in the file .env beside it, see docs/Backend.md.
+services:
+  backend:
+    build: https://github.com/jkroepke/tabernetes.git#main:backend
+    env_file: .env
+    volumes: ["index:/index"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+
+  caddy:
+    image: caddy:2
+    command: caddy reverse-proxy --from ${BACKEND_HOST:?} --to backend:8090
+    ports: ["80:80", "443:443"]
+    volumes: ["caddy:/data"]
+    restart: unless-stopped
+
+volumes:
+  index:
+  caddy:

@@ -25,7 +25,7 @@ node with Docker.
 | Add a real machine to the cluster | [Joining nodes](Joining%20Nodes) |
 | Put Tabernetes on your own page | [Embedding](Embedding) |
 | Use the Kubernetes API from your page | [Kubernetes API](Kubernetes%20API) |
-| Let pods pull images on your own page | [Registry mirrors](Registry%20Mirrors) |
+| Let pods pull images on your own page | [Backend](Backend) |
 | Build or change Tabernetes | [Building](Building) |
 
 ## In the tab
@@ -45,11 +45,12 @@ node with Docker.
   VM as pod sandbox, volumes and probes.
 - [Pod network](Pod%20Network): pod to pod, Services, load balancers,
   cluster DNS and NetworkPolicies.
-- [Internet for pods](Internet%20for%20Pods): an optional server that gives them
-  TCP, UDP and ping to the outside, and who can reach what with it.
+- [Internet for pods](Internet%20for%20Pods): TCP, UDP and ping to the outside, and who
+  can reach what with it.
 - [Add-ons](Add-ons): an Ingress controller, operators and what else runs.
-- [Registry mirrors](Registry%20Mirrors): caches of Docker Hub and ghcr.io with
-  CORS headers, with a Compose file.
+- [Backend](Backend): the optional server for images, joining and the internet, with a Compose file.
+- [Registry mirrors](Registry%20Mirrors): how the images get into the browser, the limits of
+  Docker Hub, and pods that start before their image is there.
 - [Language models](Language%20Models): `llm` on the GPU of a tab.
 
 ## Real nodes

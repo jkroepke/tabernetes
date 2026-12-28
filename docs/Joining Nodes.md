@@ -174,7 +174,7 @@ tablet up to four.
 sequenceDiagram
   participant W as Shared worker
   participant T as Tab of the cluster
-  participant R as ntfy relay
+  participant R as Relay
   participant B as Page in the other browser
 
   T->>R: wait on a topic made from the key in the link
@@ -202,7 +202,8 @@ sequenceDiagram
 - Two devices in the same network find each other directly. Between a mobile
   network and a home network it may fail, because there is no TURN server.
 - The public ntfy server limits the messages per day of an internet address, and blocks
-  some networks. `join --remote --relay <URL>` or the option `relay` takes another one.
+  some networks. A page with a [backend](Backend) uses the relay of that instead, and
+  `join --remote --relay <URL>` or the option `relay` takes another one.
 - The other browser opens the page that you have open. A page on `localhost` works only for
   a browser on the same computer.
 
@@ -247,14 +248,14 @@ flowchart LR
 `web/src/relay.js`, `node/agent/relay.go`). The node stays in the cluster when
 its tabs close and when the page reloads, and nothing is pasted back.
 
-Signaling goes through a relay that both sides reach with outgoing HTTPS: an
-[ntfy](https://ntfy.sh) server, `https://ntfy.sh` by default
+Signaling goes through a relay that both sides reach with outgoing HTTPS: the relay of the [backend](Backend), or an
+[ntfy](https://ntfy.sh) server, by default `https://ntfy.sh`
 (`join --relay <URL>` or the option `relay` for another one).
 
 ```mermaid
 sequenceDiagram
   participant T as Tab
-  participant R as ntfy relay
+  participant R as Relay
   participant A as Node agent
 
   A->>R: subscribe to the node topic (offers of the last 30 s too)

@@ -27,7 +27,7 @@ import { createCluster } from "@jkroepke/tabernetes";
 const cluster = createCluster(document.getElementById("terminal"), {
   assets: "/tabernetes/",
   // optional, see "Container images" below
-  registry: "https://registry-mirror.example.com",
+  backend: "https://backend.example.com",
 });
 await cluster.ready;
 
@@ -156,8 +156,8 @@ await node.accept(line); // the "accept ..." line that the node prints; resolves
 
 With `join({ keep: true })` there is nothing to paste back, and the node
 stays in the cluster after a reload. Node and page find each other through
-an ntfy server (option `relay`, end-to-end encrypted, `https://ntfy.sh` by
-default):
+the relay of the backend or an ntfy server (option `relay`, end-to-end encrypted, `https://ntfy.sh`
+without a backend):
 
 ```js
 const node = await cluster.join({ keep: true });
@@ -230,8 +230,17 @@ Pods of the tab nodes need Chrome 137, Firefox 153 or Safari 27, or newer. In
 an older browser everything else works.
 
 They pull `linux/arm64` images. Docker Hub and the other large registries
-send no CORS headers, so the browser cannot read from them: the page needs a
-pull-through mirror that adds them, given as `registry`. A string is the
+send no CORS headers, so the browser cannot read from them. The page needs a small
+server that you run, the [backend](https://github.com/jkroepke/tabernetes/wiki/Backend):
+
+```js
+backend: "https://backend.example.com",
+```
+
+Pods then pull from Docker Hub, ghcr.io, quay.io and registry.k8s.io, and in Chrome they start
+before their whole image is there. It is also the relay of `join`, in place of ntfy.sh. There is no default.
+
+You can bring mirrors of your own instead, as `registry`. A string is the
 mirror of Docker Hub; for more registries, give a map:
 
 ```js
@@ -241,10 +250,6 @@ registry: {
 },
 ```
 
-A mirror can also be an object, `{ url, headers, parts }`. `parts` is the URL of
-an index service: in Chrome, a pod then starts before its whole image is there.
-See [Registry Mirrors](https://github.com/jkroepke/tabernetes/wiki/Registry-Mirrors).
-
 An image of another registry without a mirror comes from there directly,
 which works only if it sends CORS headers and needs no login. A mirror may
 have a login, `https://user:password@hub-mirror.example.com` (Basic auth). It
@@ -252,19 +257,19 @@ keeps bots away but is no secret, because everyone who can open the page can
 read it. The mirror must answer the `OPTIONS` requests without the login, and
 allow the header `Authorization` by name (`*` does not cover it). A `registry:3` in
 proxy mode with a proxy in front that adds `Access-Control-Allow-Origin` for
-GET and HEAD does it. There is no default: without a mirror, a pod on a tab
+GET and HEAD does it. Without a mirror, a pod on a tab
 node with an image of Docker Hub fails with `ErrImagePull` and the rest of the cluster works. Docker
 nodes (`join`) pull as usual.
 
 ### Internet for the pods
 
-Without more, a pod in the browser reaches only HTTP servers on port 80 that allow the page. With the option `gateway` it opens any TCP connection, sends UDP and ping, and names have their real addresses:
+Without more, a pod in the browser reaches only HTTP servers on port 80 that allow the page. With the token of a backend it opens any TCP connection, sends UDP and ping, and names have their real addresses:
 
 ```js
-gateway: { url: "wss://gateway.example.com", token: "..." },
+backend: { url: "https://backend.example.com", token: "..." },
 ```
 
-It needs a small server that you run yourself, and there is no default. Everyone who can open the page can read the token. [Internet for Pods](https://github.com/jkroepke/tabernetes/wiki/Internet-for-Pods) shows how to run it and what limits it.
+Everyone who can open the page can read the token. [Internet for Pods](https://github.com/jkroepke/tabernetes/wiki/Internet-for-Pods) shows what limits it.
 
 ## License
 

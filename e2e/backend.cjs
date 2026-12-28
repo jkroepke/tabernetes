@@ -1,20 +1,24 @@
 #!/usr/bin/env node
-// Pods reach the outside of the cluster through backend/gateway/, on the real page (page.mjs with GATEWAY): TCP, UDP,
+// The option backend of createCluster, on the real page (page.mjs with BACKEND) with backend/: all images come through
+// its mirror and index, and the pods reach the outside of the cluster through its gateway: TCP, UDP,
 // ping and DNS, from a pod in the tab, one on a real node (join --here) and those of other browsers
-// (join --remote). The outside is this machine, so it needs no internet. Takes about 90 seconds.
+// (join --remote), which find the cluster through its relay. The outside is this machine, so it needs no
+// internet. Takes about 90 seconds.
 //
-//   (cd ../backend/gateway && go build -o /tmp/gateway .)
-//   GATEWAY=ws://127.0.0.1:8090#the-token-of-the-test node page.mjs &
-//   GATEWAY_BIN=/tmp/gateway node gateway.cjs [URL of page.mjs]
+//   (cd ../backend && go build -o /tmp/backend .)
+//   BACKEND=http://127.0.0.1:8090#the-token-of-the-test node page.mjs &
+//   BACKEND_BIN=/tmp/backend node backend.cjs [URL of page.mjs]
 //
 // ONLY=tab leaves the nodes out: a real one needs its image, as node.cjs does.
 const crypto = require("node:crypto");
 const dgram = require("node:dgram");
 const http = require("node:http");
 const net = require("node:net");
+const fs = require("node:fs");
 const os = require("node:os");
+const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { ntfy, openGuest, openTab } = require("./tab.cjs");
+const { openGuest, openTab } = require("./tab.cjs");
 
 const url = process.argv[2] ?? "http://127.0.0.1:8079";
 const t0 = Date.now();
@@ -61,10 +65,13 @@ function outside() {
   servers.push(echo, ns);
 }
 
-function startGateway() {
-  const g = spawn(process.env.GATEWAY_BIN, ["-dns", `127.0.0.1:${NS}`, "-allow", HOST, "-deny", `${HOST}:${DENIED}`], { env: { ...process.env, TABERNETES_GATEWAY_TOKEN: "the-token-of-the-test" }, stdio: ["ignore", "ignore", process.env.VERBOSE ? "inherit" : "pipe"] });
-  g.stderr?.on("data", (d) => { for (const l of String(d).split("\n")) if (/ (WARN|ERROR) /.test(l)) console.log(`     gateway: ${l}`); });
-  g.on("error", (e) => { console.error(`GATEWAY_BIN: ${e.message}`); process.exit(1); });
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "backend-"));
+function startBackend() {
+  const g = spawn(process.env.BACKEND_BIN, ["-gateway-dns", `127.0.0.1:${NS}`, "-gateway-allow", HOST, "-gateway-deny", `${HOST}:${DENIED}`, "-index-dir", dir,
+    // the registries of page.mjs; the one of ghcr.io has a login
+    "-registry-mirror", `docker.io=${url},ghcr.io=${url}/ghcr.io`], { env: { ...process.env, GATEWAY_TOKEN: "the-token-of-the-test", DOCKER_AUTH_CONFIG: JSON.stringify({ auths: { "ghcr.io": { auth: btoa("tabernetes:p@ss") } } }) }, stdio: ["ignore", "ignore", process.env.VERBOSE ? "inherit" : "pipe"] });
+  g.stderr?.on("data", (d) => { for (const l of String(d).split("\n")) if (/ (WARN|ERROR) /.test(l)) console.log(`     backend: ${l}`); });
+  g.on("error", (e) => { console.error(`BACKEND_BIN: ${e.message}`); process.exit(1); });
   return g;
 }
 
@@ -107,10 +114,10 @@ async function checkPod(tab, name) {
 
 // The pods of other browsers (join --remote), which get the gateway from the cluster
 async function checkGuests(tab) {
-  const relay = await ntfy(), guests = [];
+  const guests = [];
   try {
     for (const kubelet of ["virtual", "real"]) {
-      const link = await tab.page.evaluate(async ([via, k]) => (await globalThis.tabernetesTerminal.nodes.join({ remote: true, kubelet: k, relay: via }, async () => true)).url, [relay.url, kubelet]);
+      const link = await tab.page.evaluate(async ([via, k]) => (await globalThis.tabernetesTerminal.nodes.join({ remote: true, kubelet: k, relay: via }, async () => true)).url, ["http://127.0.0.1:8090/relay", kubelet]);
       const guest = await openGuest(link, () => {});
       guests.push(guest);
       await guest.press();
@@ -123,13 +130,12 @@ async function checkGuests(tab) {
     }
   } finally {
     for (const g of guests) await g.close();
-    relay.close();
   }
 }
 
 (async () => {
   outside();
-  let gateway = startGateway();
+  let gateway = startBackend();
   const tab = await openTab({ url, log: process.env.VERBOSE && console.log });
   try {
     const here = process.env.ONLY !== "tab";
@@ -143,6 +149,8 @@ async function checkGuests(tab) {
     await tab.sh(`kubectl apply -f - <<'EOF'${pod("tab", "tab-1")}${here ? pod("here", "node-1") : ""}\nEOF`);
     let r = await tab.sh("kubectl wait --for=condition=Ready pod --all --timeout=90s");
     check("the pods run", !r.code, r.out);
+    r = await tab.until("true", () => fs.readdirSync(dir).some((f) => f.endsWith(".head")), 10000);
+    check("the backend made an index of a layer", r.ok);
     await checkPod(tab, "tab");
     if (here) await checkPod(tab, "here");
     if (here) await checkGuests(tab);
@@ -179,13 +187,14 @@ EOF`);
     check("it ends with the gateway", r.ok, r.out);
     r = await tab.sh(`kubectl exec tab -- wget -T 5 -qO- http://${HOST}:${WEB}/`);
     check("no gateway: no route", /No route to host|unreachable/i.test(r.out), r.out);
-    gateway = startGateway();
+    gateway = startBackend();
     r = await tab.until(`kubectl exec tab -- wget -T 5 -qO- http://${NAME}:${WEB}/`, (x) => x.out.includes("hello from"), 15000);
     check("and it is back", r.ok, r.out);
   } finally {
     await tab.close();
     gateway.kill();
     for (const s of servers) s.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log(failed ? `${failed} failed` : "all passed");
   process.exit(failed ? 1 : 0);

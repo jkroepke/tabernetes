@@ -155,11 +155,8 @@ jobs:
           path: ~/.cache/go-build
           key: go-${{ hashFiles('mise.toml') }}-${{ hashFiles('k8s/patch.go', 'k8s/_overlay/**', 'k8s/_runtime/**') }}
 
-      - name: Tests of the indexer
-        run: mise run test-indexer
-
-      - name: Tests of the gateway
-        run: mise run test-gateway
+      - name: Tests of the backend
+        run: mise run test-backend
 
   wasmkernel-tests:
     name: Pod kernel tests

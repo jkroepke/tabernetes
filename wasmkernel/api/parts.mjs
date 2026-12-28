@@ -1,7 +1,7 @@
 // Layers that a pod uses while they are still on their way: the pod starts with the names of all
 // files, gets the parts of the layer that it reads first, and the rest comes in the background.
 //
-// It needs an index of the layer next to the registry mirror (indexer/), made from the layer
+// It needs an index of the layer next to the registry mirror (backend/index/), made from the layer
 // itself: the tar without the data of its files, and places in the gzip file from which the
 // browser can unpack. Without the index, or in a browser that does not let two workers open a
 // file (all but Chromium), the pull waits for the whole layer.

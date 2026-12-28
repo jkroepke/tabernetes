@@ -3,8 +3,8 @@
 // headless Chromium: several pods at once, a pod that ends before its image is there, a tab that
 // closes, a broken link, a second tab. Prints a line per check and exits with 1 if one failed.
 //
-//   (cd indexer && go run . -dir /tmp/index -upstream http://127.0.0.1:8079) &
-//   INDEXER=http://127.0.0.1:5001 RATE=6 DELAY=30 node page.mjs &       a link of 50 Mbit/s
+//   (cd backend && go run . -index-dir /tmp/index -registry-mirror docker.io=http://127.0.0.1:8079) &
+//   INDEXER=http://127.0.0.1:8090/index/docker.io RATE=6 DELAY=30 node page.mjs &       a link of 50 Mbit/s
 //   NODE_PATH=<playwright> node parts.cjs [name of a check ...]
 //
 // URL   of page.mjs (default http://127.0.0.1:8079)

@@ -1,4 +1,4 @@
-# Benchmarks of indexer
+# Benchmarks of the backend
 
 How fast pods start with parts of their image, and how to measure it. The design is in
 [AGENTS.md](AGENTS.md). Add new results with the date, the machine, the browser and the number of
@@ -10,8 +10,8 @@ rounds.
 `DELAY` in ms for each request. With `INDEXER`, the page starts pods with parts of an image.
 
 ```sh
-(cd indexer && go run . -dir /tmp/index -upstream http://127.0.0.1:8079) &
-INDEXER=http://127.0.0.1:5001 RATE=6 DELAY=30 node e2e/page.mjs &
+(cd backend && go run . -index-dir /tmp/index -registry-mirror docker.io=http://127.0.0.1:8079) &
+INDEXER=http://127.0.0.1:8090/index/docker.io RATE=6 DELAY=30 node e2e/page.mjs &
 PORT=8089 FRAMES_PORT=8088 RATE=6 DELAY=30 node e2e/page.mjs &   # without parts
 NODE_PATH=<playwright> node e2e/firstpod.cjs 5 http://127.0.0.1:8079 http://127.0.0.1:8089
 ```
