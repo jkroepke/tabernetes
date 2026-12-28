@@ -193,7 +193,7 @@ static void check_code(void)
 }
 
 /* A page with two functions, compiled by the CPU of the first thread. The CPU of the second one runs only
-   one of them, and takes the module from the first CPU, while the other function is written again. */
+ * one of them, and takes the module from the first CPU, while the other function is written again. */
 static atomic_uint warm, take, written, warmed, took;
 static unsigned result;
 static void on_cpu(int cpu)
