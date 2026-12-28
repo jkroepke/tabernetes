@@ -83,7 +83,7 @@ function sample() {
     await send(sessionId, "Runtime.runIfWaitingForDebugger");
   });
   await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
-  await cdp.send("Tracing.start", { transferMode: "ReturnAsStream", traceConfig: { includedCategories: ["v8.wasm", "disabled-by-default-v8.wasm.detailed", "disabled-by-default-v8.gc"] } });
+  await cdp.send("Tracing.start", { transferMode: "ReturnAsStream", traceConfig: { includedCategories: ["blink.user_timing", "v8.wasm", "disabled-by-default-v8.wasm.detailed", "disabled-by-default-v8.gc"] } });
   const timer = setInterval(sample, 20);
   const start = mono();
   // keep=1: the worker of the pod stays, with its profile

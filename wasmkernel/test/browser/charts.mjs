@@ -29,7 +29,9 @@ const r1 = (x) => Math.round(x * 10) / 10, r2 = (x) => Math.round(x * 100) / 100
 const inWindow = (e) => e.ts / 1000 - go >= w0 && e.ts / 1000 - go <= w1;
 const count = new Map();
 for (const e of trace) if (e.ph === "X" && inWindow(e) && (e.name === "wasm.SyncCompile" || e.name === "wasm.CompileLazy")) count.set(e.tid, (count.get(e.tid) ?? 0) + 1);
-let podTid = [...count].sort((a, b) => b[1] - a[1])[0]?.[0];
+// the worker of the pod names itself (worker.mjs), the last one is the pod after "warm". An old record has no mark
+let podTid = trace.filter((e) => e.name === "wasmkernel-pod").sort((a, b) => a.ts - b.ts).at(-1)?.tid;
+podTid ??= [...count].sort((a, b) => b[1] - a[1])[0]?.[0];
 if (podTid === undefined) podTid = th.threads.filter((t) => t.name.startsWith("DedicatedWorker")).at(-1).tid;
 const podPid = th.threads.find((t) => t.tid === podTid)?.pid;
 
