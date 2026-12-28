@@ -18,7 +18,7 @@
 // REGISTRY  a pull-through mirror that needs no token (default: Docker Hub)
 // INDEXER URL of indexer/ (its -upstream is this server): the page starts pods with parts of an image
 // REGISTRIES  more registries that need no token, for example registry.k8s.io,quay.io
-// GATEWAY URL of gateway/, with the token as its fragment: the pods reach the internet through it
+// GATEWAY URL of backend/gateway/, with the token as its fragment: the pods reach the internet through it
 // RATE    MB/s of all blobs together, the ranges and the indexes too (default: no limit)
 // LINK    1: the files of the page have the same link as the blobs
 // ISOLATED 1: the page is cross-origin isolated by its own headers

@@ -1,20 +1,20 @@
 #!/usr/bin/env node
-// Pods reach the outside of the cluster through gateway/, on the real page (page.mjs with GATEWAY): TCP, UDP,
-// ping and DNS, from a pod in the tab and from one on a real node (join --here). The outside is this machine,
-// so it needs no internet. Takes about a minute.
+// Pods reach the outside of the cluster through backend/gateway/, on the real page (page.mjs with GATEWAY): TCP, UDP,
+// ping and DNS, from a pod in the tab, one on a real node (join --here) and those of other browsers
+// (join --remote). The outside is this machine, so it needs no internet. Takes about 90 seconds.
 //
-//   (cd ../gateway && go build -o /tmp/gateway .)
+//   (cd ../backend/gateway && go build -o /tmp/gateway .)
 //   GATEWAY=ws://127.0.0.1:8090#the-token-of-the-test node page.mjs &
 //   GATEWAY_BIN=/tmp/gateway node gateway.cjs [URL of page.mjs]
 //
-// ONLY=tab leaves the node out: that one needs its image, as node.cjs does.
+// ONLY=tab leaves the nodes out: a real one needs its image, as node.cjs does.
 const crypto = require("node:crypto");
 const dgram = require("node:dgram");
 const http = require("node:http");
 const net = require("node:net");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
-const { openTab } = require("./tab.cjs");
+const { ntfy, openGuest, openTab } = require("./tab.cjs");
 
 const url = process.argv[2] ?? "http://127.0.0.1:8079";
 const t0 = Date.now();
@@ -62,7 +62,8 @@ function outside() {
 }
 
 function startGateway() {
-  const g = spawn(process.env.GATEWAY_BIN, ["-dns", `127.0.0.1:${NS}`, "-allow", HOST, "-deny", `${HOST}:${DENIED}`], { env: { ...process.env, TABERNETES_GATEWAY_TOKEN: "the-token-of-the-test" }, stdio: ["ignore", "ignore", process.env.VERBOSE ? "inherit" : "ignore"] });
+  const g = spawn(process.env.GATEWAY_BIN, ["-dns", `127.0.0.1:${NS}`, "-allow", HOST, "-deny", `${HOST}:${DENIED}`], { env: { ...process.env, TABERNETES_GATEWAY_TOKEN: "the-token-of-the-test" }, stdio: ["ignore", "ignore", process.env.VERBOSE ? "inherit" : "pipe"] });
+  g.stderr?.on("data", (d) => { for (const l of String(d).split("\n")) if (/ (WARN|ERROR) /.test(l)) console.log(`     gateway: ${l}`); });
   g.on("error", (e) => { console.error(`GATEWAY_BIN: ${e.message}`); process.exit(1); });
   return g;
 }
@@ -104,6 +105,28 @@ async function checkPod(tab, name) {
   check(`${name}: the names of the cluster`, r.out.includes("10.96.0.1"), r.out);
 }
 
+// The pods of other browsers (join --remote), which get the gateway from the cluster
+async function checkGuests(tab) {
+  const relay = await ntfy(), guests = [];
+  try {
+    for (const kubelet of ["virtual", "real"]) {
+      const link = await tab.page.evaluate(async ([via, k]) => (await globalThis.tabernetesTerminal.nodes.join({ remote: true, kubelet: k, relay: via }, async () => true)).url, [relay.url, kubelet]);
+      const guest = await openGuest(link, () => {});
+      guests.push(guest);
+      await guest.press();
+      const node = /is the node ([\w-]+)/.exec(await guest.shows(/is the node [\w-]+/))[1], name = `remote-${kubelet}`;
+      await tab.until(`kubectl get node ${node} --no-headers`, (x) => / Ready /.test(x.out), 90000);
+      await tab.sh(`kubectl apply -f - <<'EOF'${pod(name, node)}\nEOF`);
+      await tab.sh(`kubectl wait --for=condition=Ready pod ${name} --timeout=90s`);
+      const r = await tab.until(`kubectl exec ${name} -- sh -c 'wget -T 5 -qO- http://${NAME}:${WEB}/ && ping -c 1 -W 2 ${NAME}'`, (x) => !x.code, 20000);
+      check(`another browser, ${kubelet} kubelet: HTTP by a name, ping`, r.ok && r.out.includes("hello from"), r.out);
+    }
+  } finally {
+    for (const g of guests) await g.close();
+    relay.close();
+  }
+}
+
 (async () => {
   outside();
   let gateway = startGateway();
@@ -122,6 +145,7 @@ async function checkPod(tab, name) {
     check("the pods run", !r.code, r.out);
     await checkPod(tab, "tab");
     if (here) await checkPod(tab, "here");
+    if (here) await checkGuests(tab);
 
     await tab.sh(`kubectl apply -f - <<'EOF'
 apiVersion: v1

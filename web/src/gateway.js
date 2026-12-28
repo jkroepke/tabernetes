@@ -1,7 +1,7 @@
 // The way of the pods to the internet, when the page has a gateway (the option gateway of
-// createCluster): gateway/ is the server, which opens the TCP connections, UDP flows and pings for the
+// createCluster): backend/gateway/ is the server, which opens the TCP connections, UDP flows and pings for the
 // pods, and asks a name server for them. A page has no sockets, so they go there over a
-// WebSocket. gateway/session.go describes the messages.
+// WebSocket. backend/gateway/session.go describes the messages.
 //
 // Every worker of a pod or a node has a WebSocket of its own, made for the first packet that goes
 // outside, so nothing of it passes another thread. The control plane has one for DNS.
@@ -15,7 +15,7 @@ const PROTOCOL = "tabernetes-gateway.v1", TOKEN = "tabernetes-gateway.token.";
 const OPEN = 1, OPENED = 2, DATA = 3, END = 4, CLOSE = 5, WINDOW = 6, DNS = 7;
 const REFUSED = 1; // why a stream is gone: nothing listens there
 const HEADER = 5;
-// Bytes of a TCP connection that may be on their way in one direction (window in gateway/session.go)
+// Bytes of a TCP connection that may be on their way in one direction (window in backend/gateway/session.go)
 const CREDIT = 1 << 20;
 // Below that the window of the pod is closed. A pod sends up to 64 KiB more after that, and a
 // packet can have as much.

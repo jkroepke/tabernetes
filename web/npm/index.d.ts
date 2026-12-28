@@ -44,7 +44,7 @@ export interface RegistryMirror {
   parts?: string;
 }
 
-/** A server of `gateway/` of the repository, which gives the pods the internet. */
+/** A server of `backend/gateway/` of the repository, which gives the pods the internet. */
 export interface GatewayOptions {
   /**
    * Its address, `wss://gateway.example.com`. A page with `https:` can use `ws:` only for
@@ -85,7 +85,7 @@ export interface ClusterOptions {
    */
   registry?: string | Record<string, string | RegistryMirror>;
   /**
-   * Give the pods a way to the internet, through a server that you run (`gateway/` of the
+   * Give the pods a way to the internet, through a server that you run (`backend/gateway/` of the
    * repository, "Internet for pods" in the wiki). Pods in the browser then open any TCP connection,
    * send UDP and ping outside the cluster, and names have their real addresses. So does the
    * node of `join --here`. Default: none, and a pod reaches only HTTP servers that allow the
@@ -287,6 +287,12 @@ export interface LocalNode {
 /** Another browser as a node, on a phone or a computer, like `join --remote`. */
 export interface RemoteJoinOptions {
   remote: true;
+  /**
+   * `virtual` (default): the kubelet stays in the browser of the cluster, and the other one runs only
+   * pods, also on a phone. `real`: the other browser runs a whole node like `here`, with the unmodified
+   * kubelet and containerd. That needs up to 4 GB of memory there, so a phone or tablet is refused.
+   */
+  kubelet?: "virtual" | "real";
   /** The page that the other browser opens, which calls `createNode`. Default: `joinPage` of the cluster. */
   page?: string | URL;
   /** The ntfy server to signal through. Default: `relay` of the cluster. */

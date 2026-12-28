@@ -41,6 +41,15 @@ func newUDP(c *session, id uint32, to netip.AddrPort) (stream, error) {
 	return &packetStream{c: c, id: id, conn: conn}, nil
 }
 
+// canPing returns why this server has no pings for the pods, or nil.
+func canPing() error {
+	p, err := newPing(nil, 0, netip.IPv4Unspecified())
+	if err == nil {
+		p.close()
+	}
+	return err
+}
+
 func newPing(c *session, id uint32, to netip.Addr) (stream, error) {
 	p := &pingConn{id: rand.IntN(1 << 16)}
 	var err error

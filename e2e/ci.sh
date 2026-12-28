@@ -2,7 +2,7 @@
 # Runs one of the browser checks against dist/, with its page and what else it needs. For
 # .github/workflows/release-checks.yaml, and the same command works on a computer:
 #
-#   ci.sh pods|node|nodes|guest|embed|open|kubeapi|gateway|parts|update|conformance [regular expression]
+#   ci.sh pods|node|nodes|guest|remotenode|embed|open|kubeapi|gateway|parts|update|conformance [regular expression]
 #
 # NODE_PATH        a node_modules with playwright (and puppeteer-core for FIREFOX)
 # FIREFOX          the program: the check runs in it and not in Chromium
@@ -12,6 +12,8 @@
 #
 # The pods reach the outside at port 80 of this machine. Without root on Linux:
 # sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
+# and for the pings of the check gateway:
+# sudo sysctl -w net.ipv4.ping_group_range='0 2147483647'
 set -euo pipefail
 cd "$(dirname "$0")"
 check="$1" want="${2:-}"
@@ -31,7 +33,7 @@ if [ "$check" = gateway ]; then
   # gateway.cjs starts it, with rules for this machine
   GATEWAY_BIN="$(mktemp -d)/gateway"
   export GATEWAY_BIN
-  (cd ../gateway && go build -o "$GATEWAY_BIN" .)
+  (cd ../backend/gateway && go build -o "$GATEWAY_BIN" .)
   page+=("GATEWAY=ws://127.0.0.1:8090#the-token-of-the-test")
 fi
 "${page[@]}" node page.mjs &
@@ -41,7 +43,7 @@ curl -sSf --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null http://127
 case "$check" in
 pods) node check.cjs ;;
 node | nodes | embed | open | kubeapi | gateway) node "$check.cjs" ;;
-guest) GUEST="${FIREFOX:+firefox}" node guest.cjs ;;
+guest | remotenode) GUEST="${FIREFOX:+firefox}" node "$check.cjs" ;;
 parts)
   # the service makes an index at the first pull, and a pod starts sooner only with one
   node parts.cjs "a pod starts before its image is there" >/dev/null || true

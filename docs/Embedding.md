@@ -114,7 +114,8 @@ containerd of the node log.
 `cluster.join({ remote: true })` is `join --remote`: it returns the link (`url`), its QR
 code (`svg`), `ready` with the name of the node, and `close`. Another browser, on a phone or
 a computer, opens the page of the cluster (or the option `joinPage`) with `#join=...` in
-the address. The page must
+the address. With `kubelet: "real"` it runs a
+[whole node](Joining%20Nodes#a-real-node-in-another-browser). The page must
 call `createNode` there, with the same options:
 
 ```js

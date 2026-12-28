@@ -200,6 +200,10 @@ box.innerHTML = other.svg; // the QR code of other.url, for one browser
 await other.ready; // "browser-1"
 ```
 
+It runs only pods, and their kubelet stays in the browser of the cluster. With
+`join({ remote: true, kubelet: "real" })` it runs a whole node, like `join({ here: true })`, for a
+computer with up to 4 GB of memory to spare.
+
 TypeScript types come with the package (`index.d.ts`), with every option.
 
 ## What the page needs

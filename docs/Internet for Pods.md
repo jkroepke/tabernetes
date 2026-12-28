@@ -25,7 +25,7 @@ flowchart LR
 You need Go and a checkout of the repository:
 
 ```bash
-cd gateway
+cd backend/gateway
 TABERNETES_GATEWAY_TOKEN=a-long-random-token go run .
 ```
 
@@ -96,7 +96,7 @@ in front of the gateway. There is no image of it to pull yet. Compose builds it:
 ```yaml
 services:
   gateway:
-    build: https://github.com/jkroepke/tabernetes.git#main:gateway
+    build: https://github.com/jkroepke/tabernetes.git#main:backend/gateway
     command:
       - -origin=https://lab.example.com
     environment:
@@ -142,7 +142,7 @@ visitor, Chrome asks the visitor for permission (since Chrome 147).
 - The pods of the tabs, and the node of [`join --here`](Joining%20Nodes#a-node-in-the-tab)
   with its pods.
 - The pods of [another browser](Joining%20Nodes#another-browser)
-  (`join --remote`). That browser gets the address and the token of the gateway and connects
+  (`join --remote`), also of a real node there (`--kubelet real`). That browser gets the address and the token of the gateway and connects
   itself, so `ws://localhost:8090` does not work for a phone.
 - Not the nodes with Docker: they have the network of their computer.
 - Not the commands of the terminal (`curl`, `git clone`, `helm`): they use the
@@ -161,4 +161,4 @@ There is no IPv6. A pod gets no IPv6 addresses for a name, so programs use IPv4.
 | `refused: the origin is not allowed` in its log | add the page with `-origin` |
 | `refused: wrong token` | the token of the page is another one |
 | `No route to host` | the rules of the gateway deny the address, or nothing is there. `-verbose` shows which |
-| ping has no answer, TCP works | the server allows no ping sockets to the gateway. On Linux, set the sysctl `net.ipv4.ping_group_range` to `0 2147483647`. Docker does that for its containers |
+| ping has no answer, TCP works | the server allows no ping sockets to the gateway, and the gateway says so at its start. On Linux, set the sysctl `net.ipv4.ping_group_range` to `0 2147483647`. Docker does that for its containers |

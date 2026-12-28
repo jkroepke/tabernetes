@@ -88,7 +88,7 @@ part that you are about to change or measure before you start:
 | [web/AGENTS.md](web/AGENTS.md) | the page and its workers, hibernation, image pulls, `proxy`, the npm API |
 | [node/AGENTS.md](node/AGENTS.md) | the node image and its agent: join over WebRTC, paired nodes, a real node in the tab, several CPUs |
 | [indexer/AGENTS.md](indexer/AGENTS.md) | pods that start with parts of their image |
-| [gateway/AGENTS.md](gateway/AGENTS.md) | the optional server that gives the pods TCP, UDP and ping to the internet |
+| [backend/gateway/AGENTS.md](backend/gateway/AGENTS.md) | the optional server that gives the pods TCP, UDP and ping to the internet |
 | [wasmkernel/AGENTS.md](wasmkernel/AGENTS.md) | the kernel of the pods, its hosts, init, the runtime API |
 | [wasmkernel/cpu/AGENTS.md](wasmkernel/cpu/AGENTS.md) | the CPU emulator and its JIT |
 

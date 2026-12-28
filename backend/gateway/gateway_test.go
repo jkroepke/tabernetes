@@ -216,8 +216,12 @@ func TestTCP(t *testing.T) {
 	c.want(msgClose, 4, closeDenied)
 
 	// the target resets the connection
-	c.open(5, protoTCP, listen(t, func(conn *net.TCPConn) { conn.SetLinger(0) }))
+	c.open(5, protoTCP, listen(t, func(conn *net.TCPConn) {
+		conn.Read(make([]byte, 1)) // not before the gateway has the connection
+		conn.SetLinger(0)
+	}))
 	c.want(msgOpened, 5)
+	c.send(msgData, 5, 1)
 	c.want(msgClose, 5, closeDone)
 
 	// the client closes: the target sees it

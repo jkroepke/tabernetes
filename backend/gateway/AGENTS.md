@@ -1,7 +1,7 @@
 # AGENTS.md of gateway
 
 Notes for agents and humans who change the gateway of the pods, or how the page uses it. The rules
-of the repository and the decisions that concern all of it are in the [AGENTS.md](../AGENTS.md) at
+of the repository and the decisions that concern all of it are in the [AGENTS.md](../../AGENTS.md) at
 its root. Read this before you change something here, and add what you learn to it in the same pull
 request. Paths start at the root of the repository.
 
@@ -16,7 +16,7 @@ request. Paths start at the root of the repository.
   price: ICMP other than ping, and protocols other than TCP and UDP, do not work.
 - **One WebSocket per worker** (`web/src/gateway.js`), opened by the first packet that goes outside, so the data
   passes no other thread. The session has one more, for DNS. The messages are in
-  `gateway/session.go`. Each TCP stream has a window of 1 MiB per direction, so a slow reader does not stop
+  `backend/gateway/session.go`. Each TCP stream has a window of 1 MiB per direction, so a slow reader does not stop
   the other streams.
 - **Go decides, as for the other ways** (`k8s/tabernetes/internet.go`): the first packet of a flow goes to
   `outbound`, which checks the NetworkPolicies with the real address and answers `outside`. Names outside the

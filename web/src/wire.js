@@ -164,6 +164,8 @@ export function wire(dc, { first, onMessage, filter = (m) => m }) {
     // send: value may hold MessagePorts. Those of one message belong together (the two
     // of a worker), and end when {end: true} goes over the first one (bridge.js).
     send(value) { post(0, value, 0); },
+    // full: the other side is slower than we send. What may get lost (IP packets) should.
+    get full() { return queue.length > 256; },
     close() {
       closed = true;
       for (const { port } of ports.values()) port.close();

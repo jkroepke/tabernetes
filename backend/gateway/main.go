@@ -111,6 +111,9 @@ func run(args []string) error {
 		slog.Info("no token is set, so this one is valid until the next start", "token", token)
 	}
 	slog.Info("the gateway listens", "address", *listen, "origins", s.origins, "dns", s.dns)
+	if err := canPing(); err != nil {
+		slog.Warn("the pods cannot ping", "error", err)
+	}
 	srv := &http.Server{Addr: *listen, Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	if *cert != "" {
 		return srv.ListenAndServeTLS(*cert, *key)

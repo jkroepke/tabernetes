@@ -9,7 +9,7 @@ mise run test        # etcd shim tests, shell tests, go vet of the agent
 mise run wasmkernel  # the kernel, the CPU and init of the pods (Docker)
 mise run test-wasmkernel  # their tests in Node.js, also with the kernel of a node on several CPUs
 mise run test-indexer     # the index service for registry mirrors (indexer/)
-mise run test-gateway     # the gateway of the pods to the internet (gateway/)
+mise run test-gateway     # the gateway of the pods to the internet (backend/gateway/)
 mise run lint        # ESLint, Oxlint for forgotten awaits, and tsc for the types of the npm package
 mise run dist        # dist/ packed into .build/tabernetes.tar.gz, the asset of a release
 mise run npm         # the npm package with dist/ as its assets, .build/jkroepke-tabernetes-<version>.tgz
