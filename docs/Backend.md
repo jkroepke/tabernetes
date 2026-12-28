@@ -9,6 +9,7 @@ has no sockets. The backend is one small server for that. You run it yourself, a
 | `/index/<registry>/` | lets a pod start [before its whole image is there](Registry%20Mirrors#start-a-pod-before-its-whole-image-is-there) | Chrome or Edge |
 | `/relay/` | helps [other browsers and paired nodes](Joining%20Nodes#paired-nodes) to find the cluster, in place of `ntfy.sh` | |
 | `/gateway` | gives the pods [the internet](Internet%20for%20Pods): TCP, UDP, ping and DNS | a token |
+| `/turn` | [connects two browsers](#turn-server) that find no direct way to each other | to be turned on |
 
 ```mermaid
 flowchart LR
@@ -21,6 +22,7 @@ flowchart LR
     mirror["/mirror, /index"]
     relay["/relay"]
     gateway["/gateway"]
+    turn["TURN server"]
   end
   page -- "images" --> mirror
   page <-- "how to connect" --> relay
@@ -28,7 +30,8 @@ flowchart LR
   pod -- "WebSocket" --> gateway
   mirror --> registries["docker.io, ghcr.io, ..."]
   gateway --> internet["Internet"]
-  page <== "WebRTC, not through the backend" ==> phone
+  page <== "WebRTC, the direct way" ==> phone
+  page <-. "WebRTC, if there is no direct way" .-> turn <-.-> phone
 ```
 
 ## Try it on your computer
@@ -97,6 +100,55 @@ HTTP/2 200
 | `429` | The registry got too many requests from your server, see [Limits of Docker Hub](Registry%20Mirrors#limits-of-docker-hub). |
 | `502` | The registry does not answer. The log of the backend says more. |
 
+## Turn parts on and off
+
+`FEATURES` is the list of the parts that run. The default is all but the TURN server:
+
+```shell
+FEATURES=mirror,index,relay,gateway
+```
+
+Leave out what you do not want, or add `turn`. The gateway also needs its token. If you turn off a part that is
+in the default, tell the page, or it asks for it in vain:
+
+```js
+backend: { url: "https://backend.example.com", features: ["mirror", "index"] },
+```
+
+## TURN server
+
+[`join`](Joining%20Nodes) connects browsers and nodes directly, with WebRTC. Some networks do not allow that: mobile
+networks, companies, or routers that change the port for each connection. Then `join` fails, unless a TURN
+server stands in the middle and passes the data on. The backend can be one:
+
+```shell
+FEATURES=mirror,index,relay,gateway,turn
+TURN_IP=203.0.113.7
+```
+
+`TURN_IP` is the public IPv4 address of your server. The TURN server does not go through HTTPS, so
+it needs ports of its own. Open them in the firewall, and remove the `#` before `ports` of the backend in
+`compose.yaml`:
+
+| Port | For |
+| --- | --- |
+| 3478, UDP and TCP | the browsers |
+| 49160 to 49259, UDP | the connections, one or more for each |
+
+If the name of the backend does not lead to your server itself, for example with Cloudflare in front, set
+`TURN_HOST` to a name or an address that does.
+
+The page needs no change: with the option `backend`, `join` asks for the TURN server before each connection.
+The browser takes the direct way if there is one, and the TURN server only if not.
+
+- **It costs traffic.** Everything between the two sides goes through your server, so it is off by default. A connection gets
+  20 Mbit/s in each direction (`TURN_MAX_RATE`).
+- **It cannot read the data**, which is encrypted from one side to the other.
+- **It is no open relay.** The pages get a login that is good for ten minutes. The server passes on only WebRTC, only to
+  somebody who takes part in the connection, and not into private networks. `TURN_ALLOW` opens
+  one, if the other side is in the same network as the server.
+- A network that allows nothing but HTTPS on port 443 blocks it too.
+
 ## Settings
 
 Each is a variable of the environment, or a flag: `REGISTRY_MIRROR` is `-registry-mirror`. Lists have commas
@@ -104,6 +156,7 @@ in between.
 
 | Variable | What | Default |
 | --- | --- | --- |
+| `FEATURES` | [the parts that run](#turn-parts-on-and-off): `mirror`, `index`, `relay`, `gateway`, `turn` | `mirror,index,relay,gateway` |
 | `ORIGIN` | the pages that may use the backend, such as `https://www.example.com`; `*` is every page | pages on `localhost` |
 | `LISTEN` | the address of the server | `127.0.0.1:8090`, in the container `:8090` |
 | `REGISTRY_MIRROR` | the registries that pages may pull from. `name=URL` asks another server, such as [a cache](Registry%20Mirrors#a-cache) | `docker.io,ghcr.io,quay.io,registry.k8s.io` |
@@ -115,6 +168,11 @@ in between.
 | `GATEWAY_ALLOW`, `GATEWAY_DENY` | `CIDR[:port]` that the pods reach, or not | see [Who can reach what](Internet%20for%20Pods#who-can-reach-what) |
 | `GATEWAY_DNS` | the name server of the pods, `IP[:port]` | the one of the server |
 | `GATEWAY_MAX_CLIENTS`, `GATEWAY_MAX_STREAMS` | how many pods can be connected, and how many connections each can have | `100`, `256` |
+| `TURN_IP` | the public IPv4 address of the server, for the TURN server | none |
+| `TURN_HOST` | the name of the TURN server for the pages | the one of the backend |
+| `TURN_LISTEN`, `TURN_PORTS` | its address for UDP and TCP, and the UDP ports of the connections | `:3478`, `49160-49259` |
+| `TURN_MAX_RATE` | Mbit/s for a connection, in each direction | `20` |
+| `TURN_ALLOW` | `CIDR[:port]` that it reaches although it is private | none |
 | `TLS_CERT`, `TLS_KEY` | the files of a certificate, without a reverse proxy | none |
 | `VERBOSE` | `true` logs every connection of the pods and the requests of other pages | `false` |
 
@@ -124,7 +182,7 @@ If you change `REGISTRY_MIRROR`, tell the page the names too:
 backend: { url: "https://backend.example.com", registries: ["docker.io", "public.ecr.aws"] },
 ```
 
-The options `registry`, `gateway` and `relay` of the page win over the backend, so you can have one of them
+The options `registry`, `gateway`, `relay` and `turn` of the page win over the backend, so you can have one of them
 elsewhere.
 
 ## Who can use it

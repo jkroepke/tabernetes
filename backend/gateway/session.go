@@ -197,7 +197,7 @@ func (c *session) handle(typ byte, id uint32, p []byte) {
 
 func (c *session) open(id uint32, proto byte, to netip.AddrPort) {
 	log := c.log.With("proto", proto, "to", to)
-	if !c.config.Rules.allows(to) {
+	if !c.config.Rules.Allows(to) {
 		log.Debug("denied")
 		c.sendClose(id, closeDenied)
 		return

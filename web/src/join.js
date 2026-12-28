@@ -5,7 +5,7 @@
 // the pairing. "join --here" starts the node in this tab, in a VM
 // (vmnode.js). "join --remote" shows a link and its QR code, which make another browser a node (guest.js). The npm package has the same as calls (api, lib.js).
 import { mirrorsOf } from "../../wasmkernel/api/images.mjs";
-import { DEFAULT_RELAY, exchange, gatheringComplete, sayGone } from "./relay.js";
+import { DEFAULT_RELAY, connection, described, exchange, sayGone } from "./relay.js";
 import { serveTab } from "./bridge.js";
 import { inviteGuest } from "./guest.js";
 import { nodePeer } from "./links.js";
@@ -64,7 +64,7 @@ function dockerRun({ image, info, port, token, keep, publish, advertise }) {
 // for nodes; registry: the mirrors of the registries (mirrorOf in
 // wasmkernel/api/images.mjs), the node image comes through the one of its own.
 // joinPage: the page that another browser opens (join --remote), this one by default.
-export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, status, onNodes, cluster, vm, registry, joinPage }) {
+export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RELAY, status, onNodes, cluster, vm, registry, joinPage }) {
   const nodes = [];
   let pending = null;
   let seq = 0;
@@ -179,7 +179,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
   const meshConnect = async (name) => {
     if (nodes.some((n) => n.info.name === name && alive(n.pc))) return;
     drop(name);
-    const pc = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] });
+    const pc = connection({ stun, turn });
     const entry = { pc, info: { name } };
     nodes.push(entry);
     pc.createDataChannel("ctl");
@@ -190,9 +190,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     watch(pc, name);
     render();
     try {
-      await pc.setLocalDescription(await pc.createOffer());
-      await gatheringComplete(pc, 3000);
-      const sdp = await cluster.rpc("meshOffer", name, pc.localDescription.sdp);
+      const sdp = await cluster.rpc("meshOffer", name, await described(pc));
       await pc.setRemoteDescription({ type: "answer", sdp });
     } catch (e) {
       console.warn(`tabernetes: connecting to ${name}:`, e);
@@ -247,7 +245,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     if (cur && cur.pc.connectionState !== "disconnected") return true;
     if (cur) { cur.pc.close(); nodeDown(p.name); }
     drop(p.name);
-    const pc = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] });
+    const pc = connection({ stun, turn });
     const entry = { pc, info: { name: p.name } };
     nodes.push(entry);
     pc.createDataChannel("ctl");
@@ -257,9 +255,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     watch(pc, p.name);
     render();
     try {
-      await pc.setLocalDescription(await pc.createOffer());
-      await gatheringComplete(pc, 3000);
-      const sdp = await exchange(p, pc.localDescription.sdp);
+      const sdp = await exchange(p, await described(pc));
       await pc.setRemoteDescription({ type: "answer", sdp });
       if (cluster) cluster.dataChannels.set(p.name, open);
       else {
@@ -337,7 +333,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
   // offer prepares a node that joins by copy and paste: the token carries
   // the offer of the connection pc.
   const offer = async () => {
-    const pc = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] });
+    const pc = connection({ stun, turn });
     pc.createDataChannel("ctl");
     // With the control plane in the shared worker, the data channels go on there.
     let joining = "";
@@ -350,8 +346,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
       cluster.dataChannels.set(info.name, open);
     } else info = await globalThis.tabernetes.prepareJoin(open);
     joining = info.name;
-    await pc.setLocalDescription(await pc.createOffer());
-    await gatheringComplete(pc, 3000);
+    await described(pc);
     // One port per node: the names are unique in the cluster, a counter of
     // this tab is not, and two containers cannot publish the same port.
     const port = 50000 + ((Number(info.name.replace(/^\D+/, "")) || ++seq) % 10000);
@@ -560,7 +555,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     };
     const abs = (u) => new URL(u, location.href).href;
     const invited = await inviteGuest({
-      page: new URL(page ?? here, location.href).href, relay: href, stun,
+      page: new URL(page ?? here, location.href).href, relay: href, stun, turn,
       vm: { registry, internet: vm.internet, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
       open: async (port, cfg) => (cluster ? cluster.openGuest(port, cfg) : (await serveTab(port, cfg)).name),
       real: kubelet === "real" ? realGuest : undefined,

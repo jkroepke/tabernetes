@@ -6,7 +6,10 @@
 //	                      its whole image is there (index/)
 //	/relay/               how a page and a node find each other, instead of https://ntfy.sh (relay/)
 //	/gateway              TCP, UDP, ping and DNS for the pods, over a WebSocket (gateway/)
+//	/turn                 logins for the TURN server, which has ports of its own: it carries the connections
+//	                      between browsers that find no direct way (turn/)
 //
+// -features says which of them run.
 // Every flag can be a variable of the environment too: -registry-mirror is REGISTRY_MIRROR.
 package main
 
@@ -16,8 +19,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +30,13 @@ import (
 	"github.com/jkroepke/tabernetes/backend/index"
 	"github.com/jkroepke/tabernetes/backend/mirror"
 	"github.com/jkroepke/tabernetes/backend/relay"
+	"github.com/jkroepke/tabernetes/backend/turn"
+)
+
+// The parts of the backend. TURN is not in the default: it carries all the traffic of a connection.
+var (
+	allFeatures     = []string{"mirror", "index", "relay", "gateway", "turn"}
+	defaultFeatures = "mirror,index,relay,gateway"
 )
 
 // The secrets are no flags, because everybody on a computer sees those of a program.
@@ -58,7 +70,8 @@ func (l *list) Set(s string) error {
 
 func run(args []string) error {
 	fs := flag.NewFlagSet("backend", flag.ContinueOnError)
-	var allowed, allow, deny list
+	var allowed, allow, deny, turnAllow list
+	features := fs.String("features", defaultFeatures, "the parts that run: "+strings.Join(allFeatures, ", "))
 	listen := fs.String("listen", "127.0.0.1:8090", "the address of the server")
 	fs.Var(&allowed, "origin", "origin of a page that may use the server, such as https://lab.example.com; * for every page (default: pages on localhost)")
 	registries := fs.String("registry-mirror", "docker.io,ghcr.io,quay.io,registry.k8s.io", "the registries that pages may pull from; name=URL asks another server for one, such as a cache")
@@ -70,6 +83,12 @@ func run(args []string) error {
 	maxClients := fs.Int("gateway-max-clients", 100, "how many pods can be connected")
 	maxStreams := fs.Int("gateway-max-streams", 256, "how many connections and flows a pod can have")
 	tokenFile := fs.String("gateway-token-file", "", "file with the token of the gateway (default: the variable "+tokenEnv+"; without one there is no gateway)")
+	turnListen := fs.String("turn-listen", ":3478", "the address of the TURN server, for UDP and TCP")
+	turnIP := fs.String("turn-ip", "", "the public IPv4 address of this server, for the TURN server")
+	turnHost := fs.String("turn-host", "", "the name of the TURN server for the pages (default: the one of the backend)")
+	turnPorts := fs.String("turn-ports", "49160-49259", "the UDP ports of the TURN server for the connections, one or more for each")
+	turnRate := fs.Int("turn-max-rate", 20, "Mbit/s that a connection through the TURN server can have")
+	fs.Var(&turnAllow, "turn-allow", "CIDR[:port] that the TURN server reaches although it is private, such as 192.168.1.0/24")
 	cert := fs.String("tls-cert", "", "certificate file, for https: without a reverse proxy")
 	key := fs.String("tls-key", "", "key file of -tls-cert")
 	verbose := fs.Bool("verbose", false, "log every connection of the pods, and the requests of other pages")
@@ -87,34 +106,54 @@ func run(args []string) error {
 		return err
 	}
 
+	on, err := parseFeatures(*features)
+	if err != nil {
+		return err
+	}
+
 	mux := http.NewServeMux()
 	images, err := mirror.New(*registries, os.Getenv(dockerConfigEnv))
 	if err != nil {
 		return err
 	}
-	if len(images.Names()) > 0 {
+	if on["mirror"] && len(images.Names()) > 0 {
 		mux.Handle("/mirror/", pages.cors(false, http.StripPrefix("/mirror", images)))
 		slog.Info("mirror", "registries", images.Names())
-		if *indexDir != "" {
-			ix, err := index.New(index.Options{Dir: *indexDir, Keep: *indexKeep, Parallel: 2, Open: images.Blob})
-			if err != nil {
-				return err
-			}
-			mux.Handle("/index/{registry}/", pages.cors(false, only(images.Has, http.StripPrefix("/index", ix))))
-			slog.Info("index", "directory", *indexDir, "keep", *indexKeep)
+	}
+	if on["index"] && len(images.Names()) > 0 && *indexDir != "" {
+		ix, err := index.New(index.Options{Dir: *indexDir, Keep: *indexKeep, Parallel: 2, Open: images.Blob})
+		if err != nil {
+			return err
 		}
+		mux.Handle("/index/{registry}/", pages.cors(false, only(images.Has, http.StripPrefix("/index", ix))))
+		slog.Info("index", "directory", *indexDir, "keep", *indexKeep)
 	}
 
-	// the nodes in Docker use it too, which have no origin
-	mux.Handle("/relay/", pages.cors(true, http.StripPrefix("/relay", relay.New())))
+	if on["relay"] {
+		// the nodes in Docker use it too, which have no origin
+		mux.Handle("/relay/", pages.cors(true, http.StripPrefix("/relay", relay.New())))
+		slog.Info("relay")
+	}
+
+	var ts *turn.Server // nil answers a page that there is none
+	if on["turn"] {
+		if ts, err = startTURN(turn.Config{Listen: *turnListen, Host: *turnHost, Rate: *turnRate * 1e6 / 8}, *turnIP, *turnPorts, turnAllow); err != nil {
+			return err
+		}
+		defer ts.Close()
+		slog.Info("turn", "address", *turnListen, "ip", *turnIP, "ports", *turnPorts)
+	}
+	mux.Handle("/turn", pages.cors(false, ts))
 
 	token, err := readToken(*tokenFile)
 	if err != nil {
 		return err
 	}
-	if token == "" {
+	switch {
+	case !on["gateway"]:
+	case token == "":
 		slog.Info("no gateway: it needs a token (" + tokenEnv + ")")
-	} else {
+	default:
 		g := newGateway(token, pages, *maxClients)
 		g.config.MaxStreams = *maxStreams
 		if g.config.Rules, err = gateway.NewRules(allow, deny); err != nil {
@@ -136,6 +175,43 @@ func run(args []string) error {
 		return srv.ListenAndServeTLS(*cert, *key)
 	}
 	return srv.ListenAndServe()
+}
+
+// parseFeatures returns the parts that run.
+func parseFeatures(s string) (map[string]bool, error) {
+	var l list
+	_ = l.Set(s)
+	on := map[string]bool{}
+	for _, name := range l {
+		if !slices.Contains(allFeatures, name) {
+			return nil, fmt.Errorf("-features: there is no %q, only %s", name, strings.Join(allFeatures, ", "))
+		}
+		on[name] = true
+	}
+	return on, nil
+}
+
+func startTURN(cfg turn.Config, ip, ports string, allow []string) (*turn.Server, error) {
+	var err error
+	if cfg.IP, err = netip.ParseAddr(ip); err != nil {
+		return nil, fmt.Errorf("-turn-ip %q: the TURN server needs the public IPv4 address of this server", ip)
+	}
+	if cfg.MinPort, cfg.MaxPort, err = turn.ParsePorts(ports); err != nil {
+		return nil, fmt.Errorf("-turn-ports: %w", err)
+	}
+	if cfg.Rate <= 0 {
+		return nil, errors.New("-turn-max-rate: want more than 0")
+	}
+	rules, err := gateway.NewRules(allow, nil)
+	if err != nil {
+		return nil, fmt.Errorf("-turn-allow: %w", err)
+	}
+	cfg.Allows = rules.Allows
+	s, err := turn.Start(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("the TURN server: %w", err)
+	}
+	return s, nil
 }
 
 // cacheDir is where the indexes are by default.
