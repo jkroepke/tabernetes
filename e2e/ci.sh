@@ -21,7 +21,7 @@ trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 page=(env OUTSIDE_PORT=80 "REGISTRIES=registry.k8s.io,quay.io")
 if [ "$check" = parts ]; then
   index="$(mktemp -d)"
-  (cd ../../../indexer && go build -o "$index/indexer" .)
+  (cd ../indexer && go build -o "$index/indexer" .)
   "$index/indexer" -dir "$index/data" -upstream http://127.0.0.1:8079 &
   pids+=("$!")
   # a link of 50 Mbit/s
