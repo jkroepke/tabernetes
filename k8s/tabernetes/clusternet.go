@@ -29,7 +29,7 @@ import (
 )
 
 // The cluster network of the pods on the tab nodes. A pod VM has a network
-// card and no network behind it. vmworker.js asks Go about the first packet
+// card and no network behind it. podworker.js asks Go about the first packet
 // of each TCP connection, UDP flow or ping of a pod to an address of the
 // cluster (vmPod.outbound), and hands it the DNS queries (vmPod.resolve).
 // Go plays kube-proxy and CoreDNS for them:
@@ -38,7 +38,7 @@ import (
 //     NodePort of any node go to a ready endpoint of the Service, at random,
 //     as kube-proxy in iptables mode does;
 //   - a pod on a tab node gets the packets straight from the VM of the
-//     client (web/src/vmworker.js, vm/host/flows.mjs): Go is out of
+//     client (ctab/podworker.js, vm/host/flows.mjs): Go is out of
 //     the way after its answer, and the flow keeps its endpoint;
 //   - so does a pod on a node from join --here: its VM is one more end of
 //     such a link (nodenet.go), in both directions;

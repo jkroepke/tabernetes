@@ -13,7 +13,7 @@ import (
 // The packets between the pods of the browsers (tab nodes) and those of a
 // joined node. flannel connects the joined nodes with each other, but the
 // kubelet of a tab has none. So the node sends what is for such a pod to its
-// default gateway, the worker of its VM (nodeNetwork in web/src/vmworker.js). That
+// default gateway, the worker of its VM (nodeNetwork in ntab/nodenet.js). That
 // asks Go about each flow, like the worker of a pod does (vmPod.outbound), and
 // the packets go from worker to worker. In the other direction, reach in
 // clusternet.go finds the node.
@@ -21,7 +21,7 @@ import (
 // nodeNet is the way of packets to a joined node.
 type nodeNet struct {
 	name, ip string
-	h        js.Value // nodePeer of web/src/links.js
+	h        js.Value // nodePeer of ctab/links.js
 	dial     js.Func
 
 	mu   sync.Mutex

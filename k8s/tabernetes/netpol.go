@@ -32,7 +32,7 @@ import (
 //     pod with a default-deny egress policy needs a rule for it, as in a
 //     cluster. Without CoreDNS pods the rule is matched against the labels
 //     of the selector of kube-dns;
-//   - names outside the cluster (HTTP through fetch(), web/src/vmworker.js)
+//   - names outside the cluster (HTTP through fetch(), ctab/podworker.js)
 //     stand for "the internet": only an ipBlock of 0.0.0.0/0 matches them,
 //     because the real address is not known. With a gateway (internet.go) it is
 //     known, and the rules see it.
@@ -324,7 +324,7 @@ func dnsAllowed(ctx context.Context, proto corev1.Protocol, src string) bool {
 }
 
 // The pods reach names outside the cluster through fetch() in the worker of
-// the pod (web/src/vmworker.js), without Go. So Go tells each VM whether its
+// the pod (ctab/podworker.js), without Go. So Go tells each VM whether its
 // pod may. The informers start 2 s after the first pod of the session started
 // (vm.go), or at the first connection or DNS query of a pod, so that the
 // first pod does not wait for them; until they synced, the pods may.
@@ -341,7 +341,7 @@ func addVM(v *vmPod) {
 	egressSoon()
 }
 
-// callVMs calls a method of the handle (web/src/vm.js) of every VM.
+// callVMs calls a method of the handle (ctab/vm.js) of every VM.
 func callVMs(name string, args ...any) {
 	vmsMu.Lock()
 	defer vmsMu.Unlock()

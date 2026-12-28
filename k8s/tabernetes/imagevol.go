@@ -10,7 +10,7 @@ import (
 
 // Image volumes: the files of an image, read-only. The page pulls them beside
 // the images of the containers, and the VM mounts their layers like the root of
-// a container (volumeSpecs in web/src/vmworker.js). The kubelet pulls them
+// a container (volumeSpecs in ctab/podworker.js). The kubelet pulls them
 // before it creates a container, and tells their events on the pod.
 
 // imageVol is an image volume of the pod. The page knows it by an index below

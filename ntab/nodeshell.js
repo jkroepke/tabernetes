@@ -1,8 +1,7 @@
 // A shell on a node in this tab (join --here), in a terminal of its own: a program
 // beside the kubelet and containerd, started by the init of the VM like kubectl
 // exec in a pod. It needs neither the control plane nor a ready node.
-import { openSession } from "../../vm/api/session.mjs";
-import { openTerm } from "./screen.js";
+import { openSession } from "../vm/api/session.mjs";
 
 const EXEC_PORT = 60250; // of init (vm/init/init.c)
 
@@ -23,9 +22,9 @@ function connection(handle, shown) {
 // bash, or sh in a node image without it
 const SHELL = ["/bin/sh", "-c", "command -v bash >/dev/null && exec bash -l; exec sh -l"];
 
-// openShell starts command in the terminal that it puts into element. It resolves once the
+// openShell starts command in the terminal that openTerm (web/src/screen.js) puts into element. It resolves once the
 // program runs, and rejects when the node cannot start it.
-export async function openShell(handle, element, { command = SHELL } = {}) {
+export async function openShell(handle, element, { command = SHELL, openTerm }) {
   const ends = new AbortController();
   const { term, resized } = openTerm(element, ends.signal);
   term.options.convertEol = false; // the tty of the program does that

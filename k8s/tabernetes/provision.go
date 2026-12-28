@@ -36,7 +36,7 @@ import (
 // nodes from join cannot reach it, and neither can a browser elsewhere (join --remote), which has the role
 // too (guestLabel). The pod worker loads the files at the
 // start and writes back what changed every few seconds and when the pod
-// stops (web/src/vmworker.js).
+// stops (ctab/podworker.js).
 
 const (
 	provisionerName = "tabernetes.dev/opfs"

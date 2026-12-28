@@ -143,7 +143,11 @@ lines and links to `docs/`.
   the image store, without Kubernetes; it is meant to become the library webtux, whose repository is on
   hold (Joe). The worker of a pod uses it by function calls (`machine.mjs`); a page has the same over
   messages (`index.mjs`). What is Kubernetes (pull policies, the AtomicWriter layout, probes, Services)
-  stays in `web/src` and `k8s/`. Rules and costs: "The runtime API" in `vm/AGENTS.md`.
+  stays in `ctab/` and `k8s/`. Rules and costs: "The runtime API" in `vm/AGENTS.md`.
+- **The JavaScript has layers** (Joe, 2026-12-28): `vm/` is the VM, `ctab/` runs the pods of a tab with it, `ntab/`
+  the node of `join --here`, and `web/` is the API and the page above them. ESLint refuses an import from a layer
+  above (`web/eslint.config.mjs`). `web/src/vmworker.js` is the entry of the worker of a VM: it puts `ctab/`, `ntab/`
+  and zstd, an npm package, together. All of it is one npm package.
 - **Pods run on our own Linux, compiled to WebAssembly** (`vm/`,
   since 2026-12-24, the only runtime since 2026-12-25). `arch/wasm` of
   `jkroepke/linux` runs as Wasm; only the programs of `linux/arm64` images
@@ -153,7 +157,7 @@ lines and links to `docs/`.
   Images stay unmodified, and functionality comes before speed. Design,
   numbers and dead ends are in `vm/AGENTS.md` and
   `vm/cpu/AGENTS.md`: read them before you change or measure
-  something there. After a change of `vm/`, `vmworker.js` or `vm.go`,
+  something there. After a change of `vm/`, `ctab/` or `vm.go`,
   run `e2e/check.cjs` in Chromium and Firefox (not in CI, it
   needs a registry; `release-checks.yaml` runs it).
 - **It needs JSPI**: Chrome 137, Firefox 153, Safari 27. Older browsers are

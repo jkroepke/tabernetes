@@ -1,5 +1,5 @@
 // The network between two pods (host/flows.mjs) with real kernels: UDP, TCP and ping to the
-// other pod and through a Service, as the page connects them (web/src/vmworker.js and
+// other pod and through a Service, as the page connects them (ctab/podworker.js and
 // k8s/tabernetes/clusternet.go, which this file stands in for).
 // Needs IMAGES (alpine of test/pull.sh), INIT and UDPTEST (test/user/udptest.c, static, arm64).
 import fs from "node:fs";
@@ -205,7 +205,7 @@ udptest serve & until grep -q :1B58 /proc/net/udp; do sleep 0.01; done; echo rea
   await new Promise((resolve) => {
     let start;
     const next = () => { start = performance.now(); a.network.inject(datagram(B, 7, A, 7000)); };
-    // as the link to another pod in a large transfer (web/src/links.js)
+    // as the link to another pod in a large transfer (ctab/links.js)
     const link = () => a.network.defer(() => {
       took.push(Math.round(performance.now() - start));
       if (took.length < 100) next(); else resolve();

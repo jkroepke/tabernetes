@@ -1284,7 +1284,7 @@ check("the worker that compiles for all pods ends", async () => {
 });
 
 check("a CPU limit of 2: two cores, memory, files and network, the end of its process", async () => {
-  // in Chromium only (web/src/isolated.js), else it has one core
+  // in Chromium only (ctab/isolated.js), else it has one core
   const several = await tab.page.evaluate(() => !!navigator.userAgentData && navigator.hardwareConcurrency > 1);
   const pod = (name, cpu) => `---
 apiVersion: v1

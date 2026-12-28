@@ -13,8 +13,8 @@ import { coldParts } from "./coldparts.js";
 import { instantiate, runGo } from "./wasm.js";
 import { unpackFrame } from "./zstd.js";
 import { serveTab } from "./bridge.js";
-import { nodePeer } from "./links.js";
-import { nodeDown, nodeUp } from "./nodegateway.js";
+import { nodePeer } from "../../ctab/links.js";
+import { nodeDown, nodeUp } from "../../ctab/nodegateway.js";
 import { sayAllGone } from "./relay.js";
 import { clusterLock } from "./running.js";
 
