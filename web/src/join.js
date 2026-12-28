@@ -5,7 +5,7 @@
 // the pairing. "join --here" starts the node in this tab, in a VM
 // (vmnode.js). "join --remote" shows a link and its QR code, which make another browser a node (guest.js). The npm package has the same as calls (api, lib.js).
 import { mirrorsOf } from "../../wasmkernel/api/images.mjs";
-import { DEFAULT_RELAY, connection, described, exchange, sayGone } from "./relay.js";
+import { DEFAULT_RELAY, DEFAULT_STUN, connection, described, exchange, sayGone, stunFlag } from "./relay.js";
 import { serveTab } from "./bridge.js";
 import { inviteGuest } from "./guest.js";
 import { nodePeer } from "./links.js";
@@ -18,7 +18,6 @@ import { unsupported } from "./vm.js";
 
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
-export const DEFAULT_STUN = "stun:stun.l.google.com:19302";
 const USAGE = "usage: join [[--docker] [--keep] | --remote [--kubelet virtual|real] | --here [--cpus <n>] [--verbose] | --kubectl] [--relay <ntfy URL>]";
 
 // Instead of --privileged. See docs/Node Container.md (the wiki) for why each flag is needed.
@@ -47,8 +46,8 @@ const STATES = {
   closed: ["closed", "#8b949e"],
 };
 
-// dockerRun is the command that starts a node, in one line. publish: docker
-// runs on another machine than the browser, the port is on all interfaces.
+// dockerRun is the command that starts a node, in one line. image: with its flags.
+// publish: docker runs on another machine than the browser, the port is on all interfaces.
 function dockerRun({ image, info, port, token, keep, publish, advertise }) {
   return [
     `docker run ${keep ? "-d --restart unless-stopped" : "--rm -it"}`,
@@ -66,6 +65,7 @@ function dockerRun({ image, info, port, token, keep, publish, advertise }) {
 // joinPage: the page that another browser opens (join --remote), this one by default.
 export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RELAY, status, onNodes, cluster, vm, registry, joinPage }) {
   const nodes = [];
+  const container = image + stunFlag(stun); // the end of a docker run, before other flags
   let pending = null;
   let seq = 0;
   // The paired nodes this tab dials (join --keep): name -> {p, delay, timer}.
@@ -424,7 +424,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     term.writeln("");
     term.writeln(B(`${run(`-p ${port}:${port}/udp`)} \\`));
     term.writeln(B(`  ${NODE_FLAGS} \\`));
-    term.writeln(B(`  ${image} \\`));
+    term.writeln(B(`  ${container} \\`));
     term.writeln(B(`  ${token}`));
     term.writeln("");
     term.writeln(`On the machine of this browser, publish the port on ${B(`127.0.0.1:${port}:${port}/udp`)} only.`);
@@ -432,7 +432,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     term.writeln(`${B(`unjoin ${info.name}`)} removes the node again.`);
     term.writeln("");
     if (navigator.clipboard?.writeText) {
-      const cmd = dockerRun({ image, info, port, token, keep: true, publish: true });
+      const cmd = dockerRun({ image: container, info, port, token, keep: true, publish: true });
       await navigator.clipboard.writeText(cmd).then(() => term.writeln(DIM("(the docker command was copied to your clipboard)")), () => {});
     }
     keep(p, true);
@@ -637,12 +637,12 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
 
   // showKubectl prints the docker run of join --kubectl and waits for it.
   const showKubectl = async (info, p, port, token, { term, active }) => {
-    const cmd = `docker run -d --restart unless-stopped -p 127.0.0.1:6443:6443 -p 127.0.0.1:${port}:${port}/udp --name tabernetes-${info.name} ${image} kubectl ${token}`;
+    const cmd = `docker run -d --restart unless-stopped -p 127.0.0.1:6443:6443 -p 127.0.0.1:${port}:${port}/udp --name tabernetes-${info.name} ${container} kubectl ${token}`;
     term.writeln(`Run kubectl on this machine against the cluster in this browser. With docker:`);
     term.writeln("");
     term.writeln(B(`docker run -d --restart unless-stopped -p 127.0.0.1:6443:6443 \\`));
     term.writeln(B(`  -p 127.0.0.1:${port}:${port}/udp --name tabernetes-${info.name} \\`));
-    term.writeln(B(`  ${image} kubectl \\`));
+    term.writeln(B(`  ${container} kubectl \\`));
     term.writeln(B(`  ${token}`));
     term.writeln(B(`docker logs tabernetes-${info.name} 2>/dev/null > tabernetes.kubeconfig`));
     term.writeln(B(`KUBECONFIG=tabernetes.kubeconfig kubectl get nodes`));
@@ -744,7 +744,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       let accepted = false;
       return {
         name,
-        command: dockerRun({ image, info, port, token, keep: keepIt, publish: publish ?? (keepIt || !!advertise), advertise }),
+        command: dockerRun({ image: container, info, port, token, keep: keepIt, publish: publish ?? (keepIt || !!advertise), advertise }),
         ready,
         async accept(answer) {
           if (keepIt) throw new Error("accept: a node of join({ keep: true }) answers through the relay");
@@ -838,17 +838,17 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       term.writeln("");
       term.writeln(B(`docker run --rm -it -p 127.0.0.1:${port}:${port}/udp --name tabernetes-${info.name} \\`));
       term.writeln(B(`  ${NODE_FLAGS} \\`));
-      term.writeln(B(`  ${image} \\`));
+      term.writeln(B(`  ${container} \\`));
       term.writeln(B(`  ${token}`));
       term.writeln("");
       term.writeln(`Docker on another machine? Publish the port on all interfaces: ${B(`-p ${port}:${port}/udp`)}.`);
       term.writeln(`- A server with a public IP needs nothing else, not even a firewall rule: the node`);
       term.writeln(`  sends to the browser too, so the firewall of the server lets the browser in.`);
       term.writeln(`- In your network, add ${B("--advertise <LAN IP of that machine>")} before the token:`);
-      term.writeln(DIM(`  docker run ... -p ${port}:${port}/udp ... ${image} --advertise 192.168.x.y <token>`));
+      term.writeln(DIM(`  docker run ... -p ${port}:${port}/udp ... ${container} --advertise 192.168.x.y <token>`));
       term.writeln("");
       if (navigator.clipboard?.writeText) {
-        const cmd = dockerRun({ image, info, port, token });
+        const cmd = dockerRun({ image: container, info, port, token });
         await navigator.clipboard.writeText(cmd).then(() => term.writeln(DIM("(the docker command was copied to your clipboard)")), () => {});
       }
       term.writeln(`The node prints an ${B("accept ...")} line. Paste it here, or press Ctrl-C and run ${B("accept ...")} later.`);

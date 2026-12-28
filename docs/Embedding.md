@@ -90,6 +90,21 @@ line of a new node (`command`), takes the `accept ...` line of the node
 the node answers through the relay, as with `join --keep`, and
 `cluster.unjoin(name)` removes a node. See [Joining nodes](Joining%20Nodes).
 
+Two computers in different networks find each other with a STUN server, and without a direct way only
+through a TURN server. Both are options:
+
+```js
+createCluster(element, {
+  stun: "stun:stun.example.com:3478", // default: the one of Google; "" for none
+  turn: { urls: "turn:turn.example.com:3478", username: "user", credential: "password" }, // default: none
+});
+```
+
+Everyone who can open the page can read this login. `turn` can also be a URL that answers with
+`{ "iceServers": [...] }` and a login that ends soon; the page asks it before each connection. The
+[TURN server of the backend](Backend#turn-server) works like that, and with the option `backend` you need no `turn`.
+A node in Docker gets the STUN server of the page with its command. Pass both options to `createNode` too.
+
 `cluster.join({ here: true })` is `join --here`: a real node in the tab, without
 Docker, with a `name` and `ready`. The option `node: true` of `createCluster`
 starts one at the first prompt, and `cluster.node` is a promise of it. With
