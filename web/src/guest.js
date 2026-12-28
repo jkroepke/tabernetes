@@ -270,7 +270,8 @@ export function guestNode({ key, relay }, { stun, vm, realNode, show }) {
               ended(why) {
                 if (link !== own) return;
                 own.send({ t: "ended", error: why });
-                setTimeout(() => { stop(); tell("failed", why); }, 200); // the message is on its way
+                tell("failed", why); // before the cluster closes the connection: it would try again
+                setTimeout(stop, 200); // the message is on its way
               },
             });
             tell(state);

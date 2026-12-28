@@ -90,6 +90,19 @@ spec:
     r = await isReady(name);
     check("a reload joins again", r.ok, r.out);
 
+    // a node that ends by itself: its agent stops
+    const second = await openGuest(await invite(), say);
+    await second.press();
+    await second.shows(/is the node node-\d/);
+    const ends = /is the node (node-\d)/.exec(await second.text())[1];
+    await isReady(ends);
+    await tab.sh(`kubectl run kill --image=busybox --restart=Never --overrides='{"spec":{"nodeName":"${ends}","hostPID":true,"containers":[{"name":"kill","image":"busybox","securityContext":{"privileged":true},"command":["sh","-c","kill 1; sleep 60"]}]}}'`);
+    const over = await second.shows(/is not in the cluster/, 30000).then(() => "", (e) => e.message);
+    check("the page tells when the node ends", !over, `${over} ${(await tab.sh("kubectl get pods -o wide; kubectl logs kill")).out}`);
+    r = await tab.until("kubectl get nodes", (x) => !x.out.includes(ends), 10000);
+    check("and the node leaves the cluster", r.ok, r.out);
+    await second.close();
+
     phone = await openGuest(await invite(), say, { options: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1" } });
     await phone.press();
     const no = await phone.shows(/more than a phone or tablet gives a page/).then(() => "", (e) => e.message);
