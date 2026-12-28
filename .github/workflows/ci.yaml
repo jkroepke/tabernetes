@@ -23,8 +23,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
-    name: Build & Test
+  # Build and tests run side by side: the tests of a tab's node need the bundle,
+  # and nothing needs to wait for the other tests. "build" below sums them up.
+  bundle:
+    name: Bundle
     runs-on: ubuntu-26.04-arm
     permissions:
       contents: read
@@ -61,27 +63,23 @@ jobs:
           path: wasmkernel/dist
           key: wasmkernel-${{ hashFiles('wasmkernel/Dockerfile', 'wasmkernel/.dockerignore', 'wasmkernel/cpu/**', 'wasmkernel/init/**', 'wasmkernel/smp.mjs') }}
 
+      # The compiled packages of Kubernetes, saved by the job go-tests on main
+      - name: Restore Go build cache
+        if: steps.cache-wasm.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-${{ hashFiles('mise.toml') }}-${{ hashFiles('k8s/patch.go', 'k8s/_overlay/**', 'k8s/_runtime/**') }}
+          restore-keys: go-${{ hashFiles('mise.toml') }}-
+
       - name: Build
         run: mise run "${TARGET}"
         env:
           # on a cache hit only the (cheap) web part is rebuilt
           TARGET: ${{ steps.cache-wasm.outputs.cache-hit == 'true' && 'web' || 'build' }}
 
-      # The control plane tests need the Kubernetes checkout, which is
-      # prepared when wasm is rebuilt. The other tests also run on cache hits.
-      - name: Test
-        if: steps.cache-wasm.outputs.cache-hit != 'true'
-        run: mise run test
-
-      - name: Tests of the indexer
-        run: mise run test-indexer
-
       - name: Web tests
         run: npm --prefix web test
-
-      # On this arm64 runner the test programs come from its own gcc.
-      - name: Tests of the pod kernel
-        run: mise run test-wasmkernel
 
       - name: Pack
         run: mise run dist
@@ -107,6 +105,102 @@ jobs:
           # a pattern does not match in a hidden directory (.build) without it
           include-hidden-files: true
           if-no-files-found: error
+
+  go-tests:
+    name: Go tests
+    runs-on: ubuntu-26.04-arm
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+
+      # A file that says that the tests passed with these sources. It is not the
+      # cache of the binary: that one is there even if the tests failed.
+      - name: Cache test result
+        id: passed
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/go-tests-passed
+          key: go-tests-${{ hashFiles('mise.toml', 'k8s/**', '!k8s/AGENTS.md') }}
+
+      - name: Restore Go build cache
+        id: go-cache
+        if: steps.passed.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-${{ hashFiles('mise.toml') }}-${{ hashFiles('k8s/patch.go', 'k8s/_overlay/**', 'k8s/_runtime/**') }}
+          restore-keys: go-${{ hashFiles('mise.toml') }}-
+
+      - name: Test
+        if: steps.passed.outputs.cache-hit != 'true'
+        run: |
+          mise run test
+          touch .build/go-tests-passed
+
+      # About 1 GB, so only main writes it, and only for a new Kubernetes or patch
+      - name: Save Go build cache
+        if: >-
+          github.ref == 'refs/heads/main'
+          && steps.passed.outputs.cache-hit != 'true'
+          && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-${{ hashFiles('mise.toml') }}-${{ hashFiles('k8s/patch.go', 'k8s/_overlay/**', 'k8s/_runtime/**') }}
+
+      - name: Tests of the indexer
+        run: mise run test-indexer
+
+  wasmkernel-tests:
+    name: Pod kernel tests
+    runs-on: ubuntu-26.04-arm
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+
+      # The kernel (a release of jkroepke/linux), the CPU and init of the pods.
+      # The wasmkernel task rebuilds them (with docker) only when their
+      # sources changed.
+      - name: Cache wasmkernel
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: wasmkernel/dist
+          key: wasmkernel-${{ hashFiles('wasmkernel/Dockerfile', 'wasmkernel/.dockerignore', 'wasmkernel/cpu/**', 'wasmkernel/init/**', 'wasmkernel/smp.mjs') }}
+
+      # On this arm64 runner the test programs come from its own gcc.
+      - name: Tests of the pod kernel
+        run: mise run test-wasmkernel
+
+  # The required check of main. It runs always, because GitHub counts a skipped
+  # check as passed.
+  build:
+    name: Build & Test
+    if: always()
+    needs:
+      - bundle
+      - go-tests
+      - wasmkernel-tests
+    runs-on: ubuntu-26.04
+    permissions: {}
+    steps:
+      - name: All of them passed
+        env:
+          PASSED: ${{ needs.bundle.result == 'success' && needs.go-tests.result == 'success' && needs.wasmkernel-tests.result == 'success' }}
+        run: test "${PASSED}" = true
 
   image:
     name: Node image
@@ -182,7 +276,7 @@ jobs:
   docker-node:
     name: Node in Docker
     runs-on: ubuntu-26.04
-    needs: build
+    needs: bundle
     permissions:
       contents: read
     steps:
