@@ -200,13 +200,18 @@ Steps:
 - **ethtool for `eth0`** (`wasm_net`: driver name, link, six counters): mongod warned at
   every start that it cannot get the driver information of the interface.
 
-`vmlinux.wasm` is 4.70 MB (1.69 MB gzip; 5.24 and 1.90 MB with 9p, netfs, erofs, overlayfs
+`vmlinux.wasm` is 4.19 MB (1.53 MB gzip; before the end of 2026-12-28 4.72 and 1.70 MB, 5.24 and 1.90 MB with 9p, netfs, erofs, overlayfs
 and the block layer). Most of the code is networking (`net/ipv4`, `net/core` and `net/ipv6`
 1.3 MB), `fs`, `mm`, `lib` and `kernel` are 0.2-0.4 MB each, `arch/wasm` 17 KiB, the names
 of the functions 0.4 MB. `WebAssembly.compile` of it takes ~20 ms (Node.js 24: the functions
 are compiled at their first call), so its size is a matter of the download only.
-`strip.mjs` drops the names from the copy in `dist/vm` (1.69 -> 1.56 MB gzip, the kernel of a
-node 2.86 -> 2.65); `vm/dist` keeps them, because a profile needs them.
+`strip.mjs` drops the names from the copy in `dist/vm` (1.53 -> 1.41 MB gzip; the kernel of a
+node with its CPUs has 2.51 MB then); `vm/dist` keeps them, because a profile needs them.
+
+`link.sh` of the kernel takes out the functions that nothing calls (`--remove-unused-module-elements`
+of Binaryen, since `wasm.16`): 2864 of 13314 in the kernel of a pod. The code of the others is the same as
+before, so it cost nothing on the M4 (Chrome 159, 16 alternating rounds: first nginx pod 322 ms, +4 +- 4 ms;
+CPU time up to 3 s after the prompt 5400 ms, -21 +- 20 ms).
 
 Tried and dropped:
 
