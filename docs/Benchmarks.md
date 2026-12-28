@@ -40,7 +40,8 @@ Docker also builds the image with the test programs, once. The builds, the image
 - **Programs**: CoreMark, sysbench, LuaJIT, SQLite, Python, Redis.
 - **Numbers**: methods of `stress-ng --cpu`, for example matrices, floats and a sieve.
 - **Kernel**: starting processes, and data through a pipe.
-- **Cores**: four busy processes in a pod with four CPUs.
+- **Cores**: four busy processes in a pod with four CPUs. Left out in WebKitGTK, which has no
+  shared memory for them.
 
 Every run is a new browser (or a new Node.js process) with one pod.
 

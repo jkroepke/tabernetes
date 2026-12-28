@@ -165,9 +165,10 @@ async function page(b, isolated = false) {
 }
 
 /**
+ * run() resolves with null if this place cannot run the pod at all.
  * @param {string} name one of places
  * @param {Record<string, object>} builds that will run there
- * @returns {Promise<{version: string, run(b: object, pod: object): Promise<{ms: number, cpu?: number, console: string}>}>}
+ * @returns {Promise<{version: string, run(b: object, pod: object): Promise<{ms: number, cpu?: number, console: string} | null>}>}
  */
 export async function place(name, builds) {
   if (name === "node") {
@@ -270,6 +271,8 @@ function inBrowser(name, env) {
       const tab = await openTab({ url, query: query(b), profile: profile?.dir });
       try {
         version = await tab.context.version?.() ?? `${name} ${(await tab.page.evaluate(() => navigator.userAgent)).match(/Version\/([\d.]+)/)?.[1]}`;
+        // WebKitGTK has no SharedArrayBuffer, not even in an isolated page
+        if (pod.cpus > 1 && !await tab.page.evaluate(() => typeof SharedArrayBuffer !== "undefined")) return null;
         if (!profile) await pull(tab, pod.image);
         await sleep(3000); // what the page does after its prompt
         const wait = pod.http ? `ip=; until [ -n "$ip" ]; do ip=$(kubectl get pod bench -o jsonpath='{.status.podIP}'); done; until wget -qO- $ip:${pod.http} > /dev/null 2>&1; do sleep 0.01; done` : done("bench");

@@ -47,14 +47,18 @@ function printHistory() {
 /** runs the pods and returns {test: {unit, less, old: [], new: []}} */
 async function measure(where, builds, pods, rounds, raw) {
   const tests = {}, cpu = {}, failed = [];
-  for (const [name, pod] of Object.entries(pods)) {
+  pods: for (const [name, pod] of Object.entries(pods)) {
     for (let r = 0; r < rounds * (pod.more ?? 1); r++) {
       // each build goes first equally often: the second one of a pair is a little faster
       for (const side of r % 2 ? ["new", "old"] : ["old", "new"]) {
         const b = builds[side];
         process.stderr.write(`\r\x1b[K${name}, round ${r + 1} of ${rounds * (pod.more ?? 1)}, ${side}: ${b.name}`);
         let result, got;
-        try { got = values(name, result = await where.run(b, pod)); } catch (e) {
+        try {
+          result = await where.run(b, pod);
+          if (!result) { console.log(`\r\x1b[Kleft out: ${name}, ${where.version} has no shared memory here`); continue pods; }
+          got = values(name, result);
+        } catch (e) {
           failed.push(name);
           console.log(`\r\x1b[KFAILED  ${name}, ${b.name}: ${e.message}`);
           continue;
@@ -91,7 +95,7 @@ async function runIn(name, builds, pods, rounds) {
   const verdict = (t) => (slower.includes(t) ? "SLOWER" : compare(tests[t]).verdict === "faster" ? "faster" : "");
   table([["", builds.old.name, builds.new.name, "", "speed", "", "noise"], ...Object.entries(tests).map(([t, x]) => {
     const c = compare(x);
-    return [t, number(c.old), number(c.new), x.unit, percent(c.speed), verdict(t), `± ${(c.noise * 100).toFixed(1)} %`];
+    return [t, number(c.old), number(c.new), x.unit, percent(c.speed), verdict(t), Math.min(x.old.length, x.new.length) < 4 ? "" : `± ${(c.noise * 100).toFixed(1)} %`];
   })]);
   const rows = Object.entries(tests);
   if (rows.length > 1) console.log(`\nall tests together: ${percent(geomean(rows.map(([, x]) => compare(x).speed)))}`);
