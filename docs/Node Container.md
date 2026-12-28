@@ -28,6 +28,13 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
   command allows it for all programs of the host until the next boot. Or use
   [capabilities instead](#capabilities-instead).
 
+[NetworkPolicies](Pod%20Network#networkpolicies) need the modules `nft_queue` and
+`nfnetlink_queue`, which most distributions have and which the kernel loads by
+itself. The kernel of Docker Desktop contains them. Without them the node works, but no
+policy holds between its pods, and
+`kubectl logs -n kube-system ds/kube-network-policies` repeats an error of
+netlink.
+
 ## User namespace
 
 Without `CAP_SYS_ADMIN`, the agent starts itself again in new user, mount,
@@ -89,7 +96,7 @@ Podman.
 ## Images of the node
 
 The node image also brings the images that every join needs: pause,
-kube-proxy, flannel and CoreDNS. The `images` stage of `node/Dockerfile` takes
+kube-proxy, flannel, CoreDNS and kube-network-policies. The `images` stage of `node/Dockerfile` takes
 the list from the addon manifests in `k8s/tabernetes/addons/` and the pause
 image from containerd, so an update needs no extra step. The agent serves them
 to containerd from a read-only registry on 127.0.0.1

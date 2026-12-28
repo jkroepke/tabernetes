@@ -74,9 +74,9 @@ RUN set -eux; \
     for f in passt passt.avx2 pasta pasta.avx2; do if [ -e "$f" ]; then cp -d "$f" /out/usr/local/bin/; fi; done; \
     /out/usr/local/bin/pasta --version
 
-# pause, kube-proxy, flannel and CoreDNS: every join needs them, and their
-# downloads sometimes stall on Docker Desktop. The agent serves them to
-# containerd from this OCI image layout (agent/imagemirror.go). The images come
+# pause, kube-proxy, flannel, CoreDNS and kube-network-policies: every join needs
+# them, and their downloads sometimes stall on Docker Desktop. The agent serves
+# them to containerd from this OCI image layout (agent/imagemirror.go). The images come
 # from the addon manifests of the control plane, so they always match:
 #   docker build --build-context addons=k8s/tabernetes/addons node
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS images
@@ -100,7 +100,7 @@ RUN set -eux; \
     crane export --platform "linux/${TARGETARCH}" "$(grep /flannel-cni-plugin: /images)" - | tar -xf - -C "${plugin}" flannel; \
     # The large blobs become layers of their own: join --here starts the node
     # before it has them.
-    for name in flannel-cni-plugin kube-proxy coredns flannel; do \
+    for name in flannel-cni-plugin kube-proxy coredns flannel kube-network-policies; do \
       late="/late/${name}/usr/share/tabernetes/images/blobs/sha256"; \
       mkdir -p "${late}"; \
       grep "/${name}:" /images | xargs -n 1 crane manifest --platform "linux/${TARGETARCH}" | grep -o 'sha256:[0-9a-f]*' | cut -d: -f2 | while read -r blob; do \
@@ -126,13 +126,14 @@ COPY --from=agent /tabernetes /usr/local/bin/tabernetes
 RUN ln -s tabernetes /usr/local/bin/tabernetes-runc
 COPY crictl.yaml /etc/crictl.yaml
 # The last layers, as many as the label says, in the order in which a node in a
-# browser needs them: for Services and DNS, for the pods of other nodes, and for
-# its user (crictl, and runc, which only a node in Docker uses).
-LABEL io.tabernetes.late-layers="5"
+# browser needs them: for Services and DNS, for the pods of other nodes, for
+# NetworkPolicies, and for its user (crictl, and runc, which only a node in Docker uses).
+LABEL io.tabernetes.late-layers="6"
 COPY --from=images /late/kube-proxy/ /
 COPY --from=images /late/coredns/ /
 COPY --from=images /late/flannel-cni-plugin/ /
 COPY --from=images /late/flannel/ /
+COPY --from=images /late/kube-network-policies/ /
 COPY --from=download /out/late/ /
 # containerd needs a real file system for its overlayfs snapshots
 VOLUME ["/var/lib/containerd"]

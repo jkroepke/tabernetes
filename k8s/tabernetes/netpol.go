@@ -37,8 +37,9 @@ import (
 //     because the real address is not known.
 //
 // Not checked: traffic from the node (probes, port-forward, exec, the
-// terminal), and traffic between the pods of the nodes from join (flannel has
-// no policies). Between them and tab pods it is (nodenet.go).
+// terminal). Traffic between the pods of the nodes from join does not come
+// here: kube-network-policies runs on those nodes (addons). Between them and
+// tab pods both check (nodenet.go).
 
 // errDropped is the answer to a connection that a policy does not allow.
 var errDropped = errors.New("dropped by a NetworkPolicy")

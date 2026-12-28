@@ -59,6 +59,20 @@ const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
     check("flannel has its routes", r.ok, r.out);
     r = await tab.until("kubectl exec p1 -- ping -c 2 $(kubectl get pod p2 -o jsonpath='{.status.podIP}')", (x) => / 0% packet loss/.test(x.out), 10000);
     check("ping between the nodes (VXLAN)", r.ok, r.out);
+    // kube-network-policies: p1 is on the other node, and near on the same one
+    await tab.sh(`kubectl run near --image busybox ${on(2)} -- sleep 9999; kubectl wait --for=condition=Ready pod/near --timeout=60s`);
+    const policy = (from) => tab.sh(`kubectl apply -f - <<'EOF'
+{apiVersion: networking.k8s.io/v1, kind: NetworkPolicy, metadata: {name: p2}, spec: {podSelector: {matchLabels: {run: p2}}, ingress: [
+{from: [{podSelector: {matchLabels: {run: ${from}}}}]}]}}
+EOF`);
+    for (const [from, other] of [["p1", "near"], ["near", "p1"]]) {
+      await policy(from);
+      r = await tab.until(`kubectl exec ${other} -- wget -T 2 -qO- http://p2`, (x) => x.out.includes("timed out"), 20000);
+      check(`a NetworkPolicy blocks a pod on the ${other === "p1" ? "other" : "same"} node`, r.ok, r.out);
+      r = await tab.until(`kubectl exec ${from} -- wget -T 2 -qO- http://p2`, (x) => x.out.includes("hello-2"), 20000);
+      check("and lets the other one through", r.ok, r.out);
+    }
+    await tab.sh("kubectl delete networkpolicy p2; kubectl delete pod near --now");
     await tab.sh("kubectl expose pod p2 --port 80 --name lb --type LoadBalancer");
     r = await tab.until("kubectl get service lb -o jsonpath='{.status.loadBalancer.ingress[0].ip}:{.spec.ports[0].nodePort}'", (x) => /^10\.0\.2\.\d+:\d+/.test(x.out), 20000);
     const [lb, nodePort] = r.out.trim().split(":");

@@ -191,6 +191,18 @@ that is open stays open when a policy changes.
   not know its address: only an ipBlock of `0.0.0.0/0` (with or without
   `except`) allows it.
 - Traffic from the node is not checked: probes, `exec`, `port-forward`, the
-  terminal, `proxy`, and the API server that calls a webhook. Traffic between
-  the pods of real nodes (`join --here`, `join --docker`) is not checked either
-  (flannel has no policies). Between a pod of `join --here` and a tab pod it is.
+  terminal, `proxy`, and the API server that calls a webhook.
+
+On a real node (`join --here`, `join --docker`),
+[kube-network-policies](https://github.com/kubernetes-sigs/kube-network-policies)
+of SIG Network checks the policies, as a DaemonSet in `kube-system`: flannel has
+none. The kernel gives it the first packet of a connection of each pod that a
+policy selects. Two things differ from the tab:
+
+- A change of a policy also ends open connections that it forbids, within 30
+  seconds.
+- `kubectl logs -n kube-system ds/kube-network-policies` shows what it dropped.
+
+It lets everything through while it does not run, for example in the first
+seconds of a node, and on a computer whose kernel
+[has no queue](Node%20Container#linux-hosts).
