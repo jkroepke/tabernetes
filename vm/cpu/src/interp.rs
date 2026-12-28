@@ -2413,7 +2413,8 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
             if why == R_BAIL {
                 jit::BAIL = 0;
                 jit::STAT[1] += 1;
-                until = left - jit::REPEAT as i32;
+                // (an older repetition may still be under way)
+                until = until.min(left - jit::REPEAT as i32);
                 jit::REPEAT = 0;
             }
             if PHASE <= 0 {
