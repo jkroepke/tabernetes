@@ -214,7 +214,7 @@ type Module = extern "C" fn(*mut crate::Regs, u64, i32, u32) -> i32;
 unsafe fn module(slot: usize) -> Module {
     core::mem::transmute(SLOT_BASE as usize + slot)
 }
-const MAX_BLOCK: usize = 48;
+pub const MAX_BLOCK: usize = 48;
 /// cells of a page
 const NCELLS: u32 = 128;
 const CELL_GROUPS: u32 = (BLOCK_MAPS - CELLS) / (NCELLS * 16);
@@ -283,9 +283,11 @@ const VF: u32 = VT0 + 7;
 /// eight more for the code for half precision
 const VH: u32 = VT0 + 8;
 /// behind the vectors: the locals of the code for crypto (8 of 32 bits, 8 of 64 bits)
-const VT_END: u32 = VH + 10;
+const VT_END: u32 = VH + 11;
 /// what is left to check of a window: sums of singles, of doubles
 const SUM: u32 = VH + 8;
+/// lanes of results of a window that were rounded to the smallest normal number (`no_tie`)
+const TIE: u32 = VH + 10;
 const N_LOCALS: usize = (VT_END + 16) as usize;
 /// A call of the program is a call of the module of its target up to this depth, so that
 /// the return is a return: the engine and the CPU predict it, and the caller has its
@@ -811,6 +813,10 @@ struct Jit {
     /// as singles, as doubles?
     low: [u8; 32],
     finite: [u32; 2],
+    /// `flush_done`
+    normal: [u32; 2],
+    /// The result of this instruction is not rounded if it is about as small as the smallest normal number.
+    exact: bool,
     /// V registers whose four words are in locals too (the register, 32: none, the locals)
     lanes: [(u32, [u32; 4]); 2],
     /// the block is a loop: a jump to its start is a jump to the label around it
@@ -886,14 +892,16 @@ struct Jit {
 /// result that is no finite number makes the ones that are computed from it the same, so most of them
 /// need no look at all. Until the check, the registers in memory and the flags in FLAGS stay what they
 /// are at the first instruction, and each bail goes back to that one: the interpreter runs all of them
-/// again. So nothing in between may write to memory. Registers that the window writes before it reads
-/// them can have an old value in memory then, for the few instructions until they are written again.
+/// again. So nothing in between may write to memory. A register that was only in its local at the first
+/// instruction, and that the window writes before it reads it, is stored by the bail with the value that
+/// it has by then: the right one at a load that faults, and a later one before that. So the
+/// interpreter does not stop there (`run` in interp.rs), and SP never changes in a window.
 #[derive(Clone, Copy)]
 struct Window {
     on: bool,
     first: usize,
     last: usize,
-    /// registers that are only in locals at the first instruction, and that the window does not write
+    /// registers that are only in locals at the first instruction
     kept: Set,
     /// registers that have to be in memory behind it
     due: Set,
@@ -905,12 +913,14 @@ struct Window {
     sum: [bool; 2],
     /// does a sum have more than the first lane?
     wide: bool,
+    /// is there something in TIE?
+    tie: bool,
     /// what the instruction hands on to its result: registers, how many of their bytes, and are they
     /// floats of the other size
     on_to: (u32, u8),
     other: bool,
 }
-const NO_WINDOW: Window = Window { on: false, first: 0, last: 0, kept: 0, due: 0, renew: false, open: [0; 2], sum: [false; 2], wide: false, on_to: (0, 0), other: false };
+const NO_WINDOW: Window = Window { on: false, first: 0, last: 0, kept: 0, due: 0, renew: false, open: [0; 2], sum: [false; 2], wide: false, tie: false, on_to: (0, 0), other: false };
 
 /// registers: X in the low half, V in the high half
 type Set = u64;
@@ -1065,6 +1075,7 @@ struct State {
     wrong: bool,
     low: [u8; 32],
     finite: [u32; 2],
+    normal: [u32; 2],
 }
 
 impl Jit {
@@ -1081,6 +1092,7 @@ impl Jit {
             wrong: self.wrong,
             low: self.low,
             finite: self.finite,
+            normal: self.normal,
         }
     }
     fn back(&mut self, s: &State) {
@@ -1088,7 +1100,7 @@ impl Jit {
         [self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded] = s.regs;
         [self.stale, self.always, self.owe] = s.sets;
         (self.owes, self.wrong) = (s.owes, s.wrong);
-        (self.low, self.finite) = (s.low, s.finite);
+        (self.low, self.finite, self.normal) = (s.low, s.finite, s.normal);
     }
     fn new(src: *const Source) -> Jit {
         // SAFETY: a value of zeroes is one of every field
@@ -1430,7 +1442,7 @@ impl Jit {
         loop {
             let looks = FLOW.looks[i];
             let insn = self.word(i);
-            let passes = looks & (O_ALL | O_EXIT | O_WRITE) == 0 && Self::passes(decode(insn), insn);
+            let passes = looks & (O_ALL | O_EXIT | O_WRITE) == 0 && FLOW.may[i] & set_of(1 << 31, 0) == 0 && Self::passes(decode(insn), insn);
             if passes && looks & O_CHECK != 0 {
                 if n == 0 {
                     first = i;
@@ -1454,7 +1466,7 @@ impl Jit {
         let (read, written) = uses(first, last);
         // what it reads and writes has to be there for the way back
         self.flush(read & written);
-        self.w = Window { on: true, first, last, kept: self.stale & !written, renew: self.owe & written != 0, ..NO_WINDOW };
+        self.w = Window { on: true, first, last, kept: self.stale, renew: self.owe & read & written != 0, ..NO_WINDOW };
     }
     /// The check of all that the window computed
     unsafe fn close_window(&mut self) {
@@ -1475,7 +1487,7 @@ impl Jit {
                 continue;
             }
             if self.w.wide {
-                self.not_finite(l, dbl != 0);
+                self.overflown(l, dbl != 0);
             } else {
                 self.get(l);
                 self.not_finite_lane(dbl != 0);
@@ -1484,6 +1496,11 @@ impl Jit {
                 self.b(0x72);
             }
             first = false;
+        }
+        if self.w.tie {
+            self.get(TIE);
+            self.simd(83);
+            self.b(0x72);
         }
         self.bail_if();
         let due = self.w.due;
@@ -1511,8 +1528,22 @@ impl Jit {
             }
         }
         self.get(VT0);
+        self.flushed(dbl);
         self.vset(rd);
+        self.flush_done(rd, dbl);
         self.w.open[dbl as usize] |= 1 << rd;
+        if self.fz && !self.exact {
+            self.get(VF);
+            self.simd(if dbl { 236 } else { 224 });
+            self.fz_cell(dbl, 1);
+            self.simd(if dbl { 71 } else { 65 });
+            if self.w.tie {
+                self.get(TIE);
+                self.simd(80);
+            }
+            self.set(TIE);
+            self.w.tie = true;
+        }
     }
     /// The result of this instruction is no finite number in a lane if one of these registers is none
     /// there. Its lanes have so many bytes together.
@@ -1619,7 +1650,7 @@ impl Jit {
             self.vcopy = (32, 32);
         }
         self.low[n as usize] = 16;
-        for f in &mut self.finite {
+        for f in self.finite.iter_mut().chain(&mut self.normal) {
             *f &= !(1 << n);
         }
         for l in &mut self.lanes {
@@ -4310,8 +4341,7 @@ impl Jit {
     }
     /// the scalar in the low bits of V n, an operand of arithmetic
     unsafe fn farg(&mut self, n: u32, dbl: bool) {
-        self.vget(n);
-        self.flushed(dbl);
+        self.varg(n, dbl);
         self.simd(if dbl { 33 } else { 31 });
         self.b(0);
     }
@@ -4361,6 +4391,9 @@ impl Jit {
                 self.flushed(dbl);
             }
             self.vset(rd);
+            if check {
+                self.flush_done(rd, dbl);
+            }
         }
         self.known(rd, 4 << dbl as u8, check.then_some(dbl));
     }
@@ -4414,10 +4447,24 @@ impl Jit {
         }
         self.known(rd, 4 << dbl as u8, Some(dbl));
     }
-    /// an operand of arithmetic for a scalar operation of vectors
+    /// V n as an operand of arithmetic
     unsafe fn varg(&mut self, n: u32, dbl: bool) {
         self.vget(n);
-        self.flushed(dbl);
+        self.flushes = true;
+        if !self.normal(&[n], dbl) {
+            self.flushed(dbl);
+        }
+    }
+    /// are these registers as `flush_done` says?
+    fn normal(&self, regs: &[u32], dbl: bool) -> bool {
+        regs.iter().all(|&n| self.normal[dbl as usize] >> n & 1 != 0)
+    }
+    /// V n is the result of arithmetic, so none of its lanes is too small for a normal number, or
+    /// the program does not flush these to zero.
+    fn flush_done(&mut self, n: u32, dbl: bool) {
+        if self.extra == 0 {
+            self.normal[dbl as usize] |= 1 << n;
+        }
     }
 
     unsafe fn fpsimd(&mut self, op: Op, insn: u32) -> Done {
@@ -4611,9 +4658,12 @@ impl Jit {
                 self.b(0x1c);
                 self.b(1);
                 self.b(0x7b);
-                let finite = self.finite(&[rn, rm], dbl);
+                let (finite, normal) = (self.finite(&[rn, rm], dbl), self.normal(&[rn, rm], dbl));
                 self.scalar(rd, dbl, &[rn, rm]);
                 self.known(rd, 4 << dbl as u8, finite.then_some(dbl));
+                if normal {
+                    self.flush_done(rd, dbl);
+                }
                 Done::Next
             }
             _ => self.simd_op(insn),
@@ -4694,6 +4744,7 @@ impl Jit {
                     self.varg(rm, dbl);
                     self.simd(if dbl { 240 } else { 228 } + [2, 0, 0, 1][opcode as usize & 3]);
                     self.hands_on(&[rn, rm], 4 << dbl as u8);
+                    self.exact = matches!(opcode, 2 | 3);
                     if opcode == 8 {
                         self.negate(dbl, &[rn, rm]);
                         self.fresult(rd, dbl, &[]);
@@ -4723,7 +4774,7 @@ impl Jit {
                 match (insn >> 15) & 63 {
                     k @ 0..=2 => {
                         // FMOV, FABS, FNEG
-                        let (finite, from) = (self.finite(&[rn], dbl), &[rn]);
+                        let (finite, normal, from) = (self.finite(&[rn], dbl), self.normal(&[rn], dbl), &[rn]);
                         self.vget(rn);
                         if k == 1 {
                             self.simd(if dbl { 236 } else { 224 });
@@ -4733,11 +4784,15 @@ impl Jit {
                         }
                         self.scalar(rd, dbl, if k == 2 { &[] } else { from });
                         self.known(rd, 4 << dbl as u8, finite.then_some(dbl));
+                        if normal {
+                            self.flush_done(rd, dbl);
+                        }
                     }
                     3 => {
                         self.varg(rn, dbl);
                         self.simd(if dbl { 239 } else { 227 });
                         self.hands_on(&[rn], 4 << dbl as u8);
+                        self.exact = true;
                         self.fresult(rd, dbl, &[rn]);
                     }
                     // the conversions to the other size
@@ -4755,6 +4810,7 @@ impl Jit {
                         self.cut((!self.clean(&[rn], 4)).then_some(&LOW64));
                         self.hands_on(&[rn], 4);
                         self.w.other = true;
+                        self.exact = true;
                         self.fresult(rd, true, &[]);
                     }
                     _ => return Done::Unsupported,
@@ -4776,6 +4832,7 @@ impl Jit {
                 self.vconst(&v);
                 self.vset(rd);
                 self.known(rd, 4 << dbl as u8, Some(dbl));
+                self.flush_done(rd, dbl);
                 return Done::Next;
             }
             if insn & 0x7f20_fc00 == 0x1e20_0000 {
@@ -4794,6 +4851,7 @@ impl Jit {
                         self.set(f0);
                         self.fput(rd, dbl, false);
                         self.known(rd, 4 << dbl as u8, Some(dbl));
+                        self.flush_done(rd, dbl);
                     }
                     k @ (0x18 | 0x19) => {
                         // FCVTZS, FCVTZU; out of range and NaN: the interpreter
@@ -4861,8 +4919,7 @@ impl Jit {
             let ra = (insn >> 10) & 31;
             let (o1, o0) = (insn & (1 << 21) != 0, insn & 0x8000 != 0);
             for r in [rn, rm, ra] {
-                self.vget(r);
-                self.flushed(dbl);
+                self.varg(r, dbl);
             }
             if o1 {
                 // (the operand, not the result: 6 - 2 * 3 is +0 in all four)
@@ -4933,6 +4990,7 @@ impl Jit {
             self.simd(if dbl { 241 } else { 229 });
             self.simd(if dbl { 236 } else { 224 });
             self.hands_on(&[rn, rm], 4 << dbl as u8);
+            self.exact = true;
             self.fresult(rd, dbl, &[rn, rm]);
             return Done::Next;
         }
@@ -5191,13 +5249,10 @@ impl Jit {
                 _ => return Done::Unsupported,
             };
             self.fp = true;
-            self.vget(rn);
-            self.flushed(dbl);
-            self.vget(rm);
-            self.flushed(dbl);
+            self.varg(rn, dbl);
+            self.varg(rm, dbl);
             if o == 0 {
-                self.vget(rd);
-                self.flushed(dbl);
+                self.varg(rd, dbl);
                 self.simd(if dbl { 0x107 } else { 0x105 } + a as u32);
             } else {
                 self.simd(o);
@@ -5215,6 +5270,7 @@ impl Jit {
             } else if o == base + 3 {
                 self.hands_on(&[rn], bytes);
             }
+            self.exact = o != 0 && o != base + 2 && o != base + 3;
             self.settle_finite(rd, dbl);
             self.known(rd, bytes, Some(dbl));
             return Done::Next;
@@ -6343,7 +6399,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         // that is made below: an instruction does the same in both.
         if run == 0 || run >= MAX_BLOCK || j.leader[i] != 0 {
             run = 0;
-            (j.low, j.finite) = ([16; 32], [0; 2]);
+            (j.low, j.finite, j.normal) = ([16; 32], [0; 2], [0; 2]);
         }
         run += 1;
         j.start = i;
@@ -6359,6 +6415,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         j.always = 0;
         j.grown = (0, 0);
         j.looks = 0;
+        j.exact = false;
         j.w = NO_WINDOW;
         j.fl = FL_MEM;
         j.vcopy = (32, 32);
@@ -6442,7 +6499,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             j.plan(l, &ok, &xw, &next);
         }
         // (flush to zero looks at each result for more than that)
-        if j.leader[l] == 2 && keep && WINDOWS && !j.fz {
+        if j.leader[l] == 2 && keep && WINDOWS {
             let leader = j.leader;
             j.look_for_windows(l, |i| !next[i] || i == 1023 || !ok[i + 1] || leader[i + 1] != 0);
         }
@@ -6560,7 +6617,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         j.stale = if keep { FLOW.stale[l] } else { 0 };
         j.vcopy = (32, 32);
         j.lanes = [crypto_code::NO_LANES; 2];
-        (j.low, j.finite) = ([16; 32], [0; 2]);
+        (j.low, j.finite, j.normal) = ([16; 32], [0; 2], [0; 2]);
         j.start = l;
         j.led = [0; 2];
         // A block that jumps to its own start is a loop: what it reads is loaded before it.
@@ -6578,8 +6635,8 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                     last = j.windows[i] as usize - 1;
                     let (read, written) = uses(i, last);
                     old &= !(read & written);
-                    kept = old & !written;
-                    if owe & written != 0 {
+                    kept = old;
+                    if owe & read & written != 0 && kept != 0 {
                         owe = 0;
                         j.owing += 1;
                     }
@@ -6656,6 +6713,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             j.prof_add(Some(i as u32 * 8), 0);
             j.helped = 0;
             j.looks = 0;
+            j.exact = false;
             if j.windows[i] != 0 {
                 j.open_window(j.windows[i] as usize - 1);
             }

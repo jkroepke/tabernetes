@@ -148,21 +148,22 @@ impl Jit {
             self.delay(rd, dbl);
             return;
         }
-        self.not_finite(VT0, dbl);
+        if self.fz && !self.exact {
+            self.all_finite(VT0, dbl);
+            self.b(0x45);
+        } else {
+            self.overflown(VT0, dbl);
+        }
         self.bail_if();
         self.get(VT0);
         self.flushed(dbl);
         self.vset(rd);
+        self.flush_done(rd, dbl);
     }
     /// Is a lane of l an infinity or a NaN? x - x is a NaN for these and 0 for all others.
-    pub(super) unsafe fn not_finite(&mut self, l: u32, dbl: bool) {
-        if self.fz {
-            self.all_finite(l, dbl);
-            self.b(0x45);
-        } else {
-            self.op2(l, l, if dbl { 241 } else { 229 });
-            self.simd(ANY);
-        }
+    pub(super) unsafe fn overflown(&mut self, l: u32, dbl: bool) {
+        self.op2(l, l, if dbl { 241 } else { 229 });
+        self.simd(ANY);
     }
     /// is every lane of l a finite number?
     unsafe fn all_finite(&mut self, l: u32, dbl: bool) {
@@ -285,17 +286,17 @@ impl Jit {
                 }
                 let both = [rn, rd];
                 self.fp = true;
-                self.vget(rn);
-                self.flushed(dbl);
+                self.varg(rn, dbl);
                 self.vget((insn >> 16) & 31);
                 self.vget((insn >> 16) & 31);
                 self.shuffle(&if dbl { splat(h, 8) } else { splat(h << 1 | l, 4) });
-                self.flushed(dbl);
+                if !self.normal(&[(insn >> 16) & 31], dbl) {
+                    self.flushed(dbl);
+                }
                 if opcode == 9 {
                     self.simd(if dbl { 242 } else { 230 });
                 } else {
-                    self.vget(rd);
-                    self.flushed(dbl);
+                    self.varg(rd, dbl);
                     self.simd(if dbl { 0x107 } else { 0x105 } + (opcode == 5) as u32);
                 }
                 self.cut(width(scalar, q, 2 + dbl as u32));
@@ -344,10 +345,8 @@ impl Jit {
         match key {
             // FMAXNM, FMINNM, FMULX, FABD
             0x00 | 0x08 | 0x03 | 0x1a => {
-                self.vget(rn);
-                self.flushed(dbl);
-                self.vget(rm);
-                self.flushed(dbl);
+                self.varg(rn, dbl);
+                self.varg(rm, dbl);
                 self.simd(match key {
                     0x00 => max,
                     0x08 => min,
@@ -363,6 +362,7 @@ impl Jit {
                     self.fp = true;
                     if key == 0x1a {
                         self.hands_on(&[rn, rm], kept(scalar, q, 2 + dbl as u32));
+                        self.exact = true;
                     }
                     self.settle_finite(insn & 31, dbl);
                     self.known(insn & 31, kept(scalar, q, 2 + dbl as u32), Some(dbl));
@@ -372,8 +372,7 @@ impl Jit {
             // FCMEQ, FCMGE, FCMGT, FACGE, FACGT
             0x04 | 0x14 | 0x1c | 0x15 | 0x1d => {
                 for (r, l) in [(rn, VA), (rm, VB)] {
-                    self.vget(r);
-                    self.flushed(dbl);
+                    self.varg(r, dbl);
                     if key & 7 == 5 {
                         self.simd(base - 4);
                     }
@@ -396,7 +395,9 @@ impl Jit {
                         }
                     }
                     self.shuffle(&s);
-                    self.flushed(dbl);
+                    if !self.normal(&[rn, rm], dbl) {
+                        self.flushed(dbl);
+                    }
                 }
                 self.simd(match key {
                     0x12 => base,
@@ -408,6 +409,7 @@ impl Jit {
                 if key == 0x12 {
                     self.fp = true;
                     self.hands_on(&[rn, rm], kept(false, q, 0));
+                    self.exact = true;
                     self.settle_finite(insn & 31, dbl);
                     self.known(insn & 31, kept(scalar, q, 2 + dbl as u32), Some(dbl));
                     return true;
@@ -482,6 +484,7 @@ impl Jit {
             self.settle(insn);
         }
         self.known(rd, bytes, finite.then_some(dbl));
+        self.flush_done(rd, dbl);
     }
 
     /// two-register miscellaneous
@@ -608,8 +611,7 @@ impl Jit {
         match (opcode, hi) {
             // FCMGT, FCMGE, FCMEQ, FCMLE, FCMLT with zero
             (0x0c..=0x0e, true) if !(opcode == 0x0e && u) => {
-                self.vget(rn);
-                self.flushed(dbl);
+                self.varg(rn, dbl);
                 self.set(VA);
                 self.vconst(&[0; 16]);
                 self.set(VB);
@@ -625,30 +627,32 @@ impl Jit {
             }
             // FABS, FNEG
             (0x0f, true) if !scalar => {
-                let finite = self.finite(&[rn], dbl);
+                let (finite, normal) = (self.finite(&[rn], dbl), self.normal(&[rn], dbl));
                 self.vget(rn);
                 self.simd(base - 4 + u as u32);
                 self.vout(rd, q);
                 self.known(rd, kept(false, q, 0), finite.then_some(dbl));
+                if normal {
+                    self.flush_done(rd, dbl);
+                }
                 return true;
             }
             // FSQRT
             (0x1f, true) if !scalar && u => {
-                self.vget(rn);
-                self.flushed(dbl);
+                self.varg(rn, dbl);
                 self.simd(base - 1);
                 self.cut(m);
                 self.set(VT0);
                 self.fp = true;
                 self.hands_on(&[rn], kept(false, q, 0));
+                self.exact = true;
                 self.settle_finite(rd, dbl);
                 self.known(rd, kept(false, q, 0), Some(dbl));
                 return true;
             }
             // FRINTN, FRINTM, FRINTP, FRINTZ, FRINTA, FRINTX, FRINTI (while FPCR is 0)
             (0x18 | 0x19, _) if !scalar && !(opcode == 0x18 && hi && u) => {
-                self.vget(rn);
-                self.flushed(dbl);
+                self.varg(rn, dbl);
                 self.rounded(match (opcode, hi, u) {
                     (0x18, false, true) => Round::Away,
                     (0x18, true, _) => Round::Up,
@@ -672,8 +676,7 @@ impl Jit {
             }
             // FCVTNS, FCVTMS, FCVTAS, FCVTPS, FCVTZS and the unsigned ones
             (0x1a..=0x1c, _) if !(opcode == 0x1c && hi) => {
-                self.vget(rn);
-                self.flushed(dbl);
+                self.varg(rn, dbl);
                 self.to_int(match (opcode, hi) {
                     (0x1a, false) => Round::Near,
                     (0x1b, false) => Round::Down,
@@ -766,8 +769,7 @@ impl Jit {
                 12 => Round::Away,
                 _ => return false,
             };
-            self.vget(rn);
-            self.flushed(dbl);
+            self.varg(rn, dbl);
             self.rounded(how, dbl);
             self.cut(m);
             self.set(VT0);
@@ -775,10 +777,8 @@ impl Jit {
             return true;
         }
         if insn & 0xff20_ec00 == 0x1e20_6800 {
-            self.vget(rn);
-            self.flushed(dbl);
-            self.vget(rm);
-            self.flushed(dbl);
+            self.varg(rn, dbl);
+            self.varg(rm, dbl);
             self.simd(if dbl { 245 } else { 233 } - ((insn >> 12) & 1));
             self.cut(m);
             self.set(VT0);
@@ -818,8 +818,7 @@ impl Jit {
                 _ => return false,
             };
             self.fp = true;
-            self.vget(rn);
-            self.flushed(dbl);
+            self.varg(rn, dbl);
             self.rounded(how, dbl);
             self.simd(if dbl { 33 } else { 31 });
             self.b(0);
@@ -1413,8 +1412,7 @@ impl Jit {
                 _ => base + 4,
             };
             self.fp = true;
-            self.vget(rn);
-            self.flushed(dbl);
+            self.varg(rn, dbl);
             self.set(VT0);
             let turns: &[usize] = match (scalar, dbl) {
                 (false, _) => &[8, 4],
@@ -1432,6 +1430,7 @@ impl Jit {
             self.set(VT0);
             if opcode == 0x0d {
                 self.hands_on(&[rn], 8 << dbl as u8);
+                self.exact = true;
                 self.settle_finite(rd, dbl);
                 self.known(rd, 4 << dbl as u8, Some(dbl));
             } else {

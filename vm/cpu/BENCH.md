@@ -1620,6 +1620,28 @@ uses singles, and as code of the JIT:
 Geekbench in Node.js on the cloud machine (its own numbers need the internet, so there are none): HDR 25 -> 630 million
 instructions per second. With two CPUs all 32 tests end, after 50 minutes.
 
+## Floats: one check for many instructions (2026-12-28)
+
+`test/ops.mjs --loops`, ns per call, a cloud machine with 4 cores (x86), headless Chromium 159, medians of 3 runs, before -> after:
+
+| loop | | |
+| --- | --- | --- |
+| distance of two image patches | 9471 -> 6566 | 1.44x |
+| weighted sum of four rows | 2385 -> 1920 | 1.24x |
+| matrix product, 4 by 4 floats | 1992 -> 1417 | 1.41x |
+| sum of products, floats | 749 -> 709 | 1.06x |
+| rays against spheres, floats | 3441 -> 2401 | 1.43x |
+| bodies that attract each other, doubles | 3597 -> 3039 | 1.18x |
+| a polynomial of each double | 3552 -> 2241 | 1.58x |
+| the largest of doubles, with a branch | 4722 -> 4462 | 1.06x |
+| requantize, one shift | 3281 -> 2350 | 1.40x |
+| requantize, a shift per channel | 24029 -> 4429 | 5.43x |
+| shifts left by a count per lane | 18171 -> 1685 | 10.8x |
+| sums of products of bytes | 189 -> 190 | the same |
+| fixed point of 16 bits | 695 -> 666 | the same |
+
+The distance of image patches with flush to zero, as in Geekbench: 1488 -> 935 ms (Node.js 26, the same machine, one run).
+
 ## The price of a module (2026-12-27)
 
 What it is, and what was dropped: [AGENTS.md](AGENTS.md#the-price-of-a-module-2026-12-27).
