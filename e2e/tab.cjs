@@ -16,7 +16,7 @@ async function launch(profile, options) {
     const browser = await require("puppeteer-core").launch({
       browser: "firefox", executablePath: process.env.FIREFOX, headless: true, userDataDir: profile,
       // the tabs that a command opens are no popups to block, as in headless Chromium
-      extraPrefsFirefox: { "dom.disable_open_during_load": false, ...JSON.parse(process.env.FIREFOX_PREFS ?? "{}") }, protocolTimeout: 600000,
+      extraPrefsFirefox: { "dom.disable_open_during_load": false, ...(options?.userAgent && { "general.useragent.override": options.userAgent }), ...JSON.parse(process.env.FIREFOX_PREFS ?? "{}") }, protocolTimeout: 600000,
     });
     return { page: (await browser.pages())[0] ?? await browser.newPage(), context: browser, close: () => browser.close() };
   }

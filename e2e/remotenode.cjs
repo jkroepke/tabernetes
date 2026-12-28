@@ -28,6 +28,8 @@ spec:
   - name: c
     image: busybox
     command: [sh, -c, "mkdir /w; echo hello-${name} | tee /w/index.html; head -c 8388608 /dev/urandom > /w/f; exec httpd -f -p 8080 -h /w"]
+    # the file is complete once httpd answers
+    readinessProbe: {httpGet: {port: 8080}, periodSeconds: 1}
 ---`;
 
 (async () => {
