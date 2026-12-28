@@ -116,7 +116,7 @@ export async function run(d, post) {
   };
   const resume = (next) => {
     const go = parked.get(next);
-    if (go) { parked.delete(next); go(); }
+    if (go) { parked.delete(next); go.resolve(); }
     else queueMicrotask(() => taskEntry().catch(fail));
   };
   const host = {};
@@ -127,9 +127,12 @@ export async function run(d, post) {
     random: (ptr, len) => { ptr >>>= 0; for (let i = 0; i < len; i += 65536) u8.set(crypto.getRandomValues(new Uint8Array(Math.min(len - i, 65536))), ptr + i); },
     exit: (how) => { throw new Exit(how); },
     serve: () => {},
-    switch_to: new WebAssembly.Suspending((prev, next) => new Promise((resolve) => { parked.set(prev, resolve); resume(next); })),
+    switch_to: new WebAssembly.Suspending((prev, next) => new Promise((resolve, reject) => { parked.set(prev, { resolve, reject }); resume(next); })),
     switch_last: (next) => { resume(next); throw DEAD; },
-    task_free: (task) => { parked.delete(task); },
+    task_free: (task) => { // as in kernel.mjs
+      const left = parked.get(task);
+      if (left) { parked.delete(task); left.reject(DEAD); }
+    },
     idle: (ms) => { idles[0]++; rest.sleep(); Atomics.wait(i32, pending, 0, ms < 0 ? Infinity : ms); rest.wake(); },
     yield: () => {},
   });

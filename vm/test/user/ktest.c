@@ -486,6 +486,109 @@ static void test_step_over_calls(void)
   CHECK("ptrace single step over system calls", steps == 7 && !wrong, "%d steps, %d wrong", steps, wrong);
 }
 
+// A child that waits for its tracer in SIGSTOP and then runs fn
+static pid_t traced(int (*fn)(void), long options)
+{
+  int st;
+  pid_t pid = fork();
+
+  if (!pid) {
+    ptrace(PTRACE_TRACEME, 0, 0, 0);
+    raise(SIGSTOP);
+    _exit(fn());
+  }
+  waitpid(pid, &st, 0);
+  ptrace(PTRACE_SETOPTIONS, pid, 0, options | PTRACE_O_EXITKILL);
+  return pid;
+}
+
+static int step_to(pid_t pid, int request)
+{
+  int st = 0;
+
+  ptrace(request, pid, 0, 0);
+  waitpid(pid, &st, __WALL);
+  return st;
+}
+
+static int trace_pipe[2];
+static int write_to_100(void) { return write(100, "x", 1) == 1 ? 0 : errno; }
+static int fork_and_wait(void)
+{
+  pid_t q = fork();
+
+  if (!q)
+    _exit(0);
+  waitpid(q, NULL, 0);
+  return 0;
+}
+static int write_a_byte(void) { return write(trace_pipe[1], "y", 1) == 1 ? 0 : 5; }
+
+// What a tracer sees at a system call and may change there: strace, proot, sandboxes
+static void test_trace_calls(void)
+{
+  struct user_regs_struct regs;
+  struct iovec iov = { &regs, sizeof(regs) };
+  struct __ptrace_syscall_info info;
+  unsigned long child = 0;
+  uint64_t seen = 0, pc;
+  int st;
+  char c = 0;
+  pid_t pid;
+
+  if (pipe2(trace_pipe, O_NONBLOCK))
+    return;
+  // x0 at the entry is the first argument, and a new one counts
+  pid = traced(write_to_100, PTRACE_O_TRACESYSGOOD);
+  while (WIFSTOPPED(st = step_to(pid, PTRACE_SYSCALL))) {
+    ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov);
+    if (regs.regs[8] == SYS_write && !regs.regs[7] && !seen) {
+      seen = regs.regs[0];
+      regs.regs[0] = trace_pipe[1];
+      ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov);
+    }
+  }
+  CHECK("ptrace first argument of a system call", seen == 100 && read(trace_pipe[0], &c, 1) == 1 && c == 'x',
+        "x0 %llx, byte %d, status %x", (unsigned long long)seen, c, st);
+
+  // from an event in the middle of a call: its exit is next, and a step ends there, too
+  pid = traced(fork_and_wait, PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK);
+  st = step_to(pid, PTRACE_CONT);
+  ptrace(PTRACE_GETEVENTMSG, pid, 0, &child);
+  memset(&info, 0, sizeof(info));
+  step_to(pid, PTRACE_SYSCALL);
+  ptrace(PTRACE_GET_SYSCALL_INFO, pid, sizeof(info), &info);
+  CHECK("ptrace exit of a call after its event", st >> 16 == PTRACE_EVENT_FORK && info.op == PTRACE_SYSCALL_INFO_EXIT &&
+        info.exit.rval == (int64_t)child, "event %d, op %d, result %lld", st >> 16, info.op, (long long)info.exit.rval);
+  kill(child, SIGKILL);
+  kill(pid, SIGKILL);
+  while (waitpid(-1, &st, __WALL) > 0) ;
+
+  pid = traced(fork_and_wait, PTRACE_O_TRACEFORK);
+  step_to(pid, PTRACE_CONT);
+  ptrace(PTRACE_GETEVENTMSG, pid, 0, &child);
+  ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov);
+  pc = regs.pc;
+  st = step_to(pid, PTRACE_SINGLESTEP);
+  ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov);
+  CHECK("ptrace single step from an event", WIFSTOPPED(st) && regs.pc == pc, "status %x, moved %lld", st, (long long)(regs.pc - pc));
+  kill(child, SIGKILL);
+  kill(pid, SIGKILL);
+  while (waitpid(-1, &st, __WALL) > 0) ;
+
+  // PTRACE_SYSEMU: the tracer does the call, the kernel must not
+  c = 0;
+  pid = traced(write_a_byte, 0);
+  st = step_to(pid, PTRACE_SYSEMU);
+  ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov);
+  regs.regs[0] = 1;
+  ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov);
+  CHECK("ptrace PTRACE_SYSEMU", WIFSTOPPED(st) && !step_to(pid, PTRACE_CONT) && regs.regs[8] == SYS_write && read(trace_pipe[0], &c, 1) < 0,
+        "status %x, call %llu, byte %d", st, (unsigned long long)regs.regs[8], c);
+  close(trace_pipe[0]);
+  close(trace_pipe[1]);
+}
+
 /* --- no memory left --- */
 /* The load in look() needs two pages of this file at the same time: its own, and the one that it reads.
  * When there is only one page left for both, the OOM killer has to end the program. */
@@ -602,7 +705,7 @@ int main(int argc, char **argv)
   if (all || !strcmp(which, "mm")) test_mm();
   if (all || !strcmp(which, "signals")) test_signals();
   if (all || !strcmp(which, "threads")) test_threads();
-  if (all || !strcmp(which, "ptrace")) { test_ptrace(); test_step_over_calls(); }
+  if (all || !strcmp(which, "ptrace")) { test_ptrace(); test_step_over_calls(); test_trace_calls(); }
   if (!strcmp(which, "take-all-memory")) take_all_memory();
   printf(failed ? "ktest: %d FAILED\n" : "ktest: all ok\n", failed);
   return failed != 0;

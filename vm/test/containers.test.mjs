@@ -427,15 +427,16 @@ const MiB = 2 ** 20;
 // a file of n MiB in a tmpfs takes RAM until it is deleted
 const fill = (n, file = "/dev/shm/x") => `dd if=/dev/zero of=${file} bs=1M count=${n} 2>/dev/null`;
 const total = async (pod) => Number(/^MemTotal: +(\d+) kB$/m.exec((await exec(pod, 0, "cat", "/proc/meminfo")).out)[1]) / 1024;
+const setLimit = async (pod, mib) => {
+  const bytes = mib * MiB + pod.room;
+  pod.control.length = 0;
+  pod.line.send(`memory ${bytes}`);
+  return (await pod.wait("memory", (l) => l.startsWith(`memory ${bytes}`))).split(" ").slice(2).join(" ");
+};
 
 test("the kernel takes RAM when a program needs it, and the limit changes while it runs", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP }], { memory: 512 * MiB }, { memory: 1024 * MiB, reserve: 1024 * MiB });
-  const limit = async (mib) => {
-    const bytes = mib * MiB + pod.room;
-    pod.control.length = 0;
-    pod.line.send(`memory ${bytes}`);
-    return (await pod.wait("memory", (l) => l.startsWith(`memory ${bytes}`))).split(" ").slice(2).join(" ");
-  };
+  const limit = (mib) => setLimit(pod, mib);
   // the kernel of a node is larger
   const near = async (mib) => { const got = await total(pod); assert.ok(got > mib * 0.85 - (cpus ? 4 : 0) && got <= mib, `MemTotal ${got} of ${mib} MiB`); };
   await near(512);
@@ -452,6 +453,14 @@ test("the kernel takes RAM when a program needs it, and the limit changes while 
     await near(mib);
   }
   assert.equal((await exec(pod, 0, "sh", "-c", `${fill(400)}; stat -c %s /dev/shm/x`)).out, `${400 * MiB}\n`);
+});
+
+test("a limit below what the programs use is refused, and no program dies for it", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: ["sh", "-c", `${fill(100)}; for i in 1 2 3; do while ${fill(2, "/dev/shm/$i")}; do rm /dev/shm/$i; done & done; echo ready; wait`] }],
+    {}, { memory: 300 * MiB, reserve: 300 * MiB });
+  await pod.wait("ready", () => /ready/.test(pod.console()));
+  for (let i = 0; i < 100; i++) assert.match(await setLimit(pod, 60), /busy/i);
+  assert.equal((await exec(pod, 0, "stat", "-c", "%s", "/dev/shm/x")).out, `${100 * MiB}\n`);
 });
 
 test("a cache of files does not take the RAM that programs may have", { skip, timeout: 60000 }, async (t) => {
