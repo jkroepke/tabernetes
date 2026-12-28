@@ -713,3 +713,53 @@ test("pause closes the window of the pod, resume opens it", () => {
   pod.run();
   assert.ok(pod.segments.at(-1).window > 0);
 });
+
+test("a connection that nobody reads any more", () => {
+  const { pod, c, send } = claimed(100, 1000);
+  c.accept();
+  let got = 0;
+  c.on("data", (d) => { got += d.length; });
+  c.write(new Uint8Array(1500));
+  c.pause();
+  pod.run();
+  pod.segments.length = 0;
+  c.end();
+  pod.run();
+  assert.ok(pod.segments.at(-1).window > 0); // else the pod waits forever
+  // it gets what was written for it, whatever it sends meanwhile
+  send({ seq: 101, ack: 1338 + 1000, flags: ACK, data: [1, 2, 3] });
+  pod.run();
+  assert.equal(pod.segments.splice(0).reduce((n, s) => n + s.data.length, 0), 500);
+  send({ seq: 104, ack: 1338 + 1500, flags: ACK });
+  pod.run();
+  assert.ok(pod.segments.splice(0).at(-1).flags & FIN);
+  send({ seq: 104, ack: 1338 + 1501, flags: ACK, data: [4] });
+  pod.run();
+  assert.ok(pod.segments.at(-1).flags & RST);
+  assert.deepEqual([got, c.state, pod.net.connections.size], [0, "closed", 0]);
+});
+
+test("ARP: the gateway has all addresses but the ones that the pod takes, and learns its MAC", () => {
+  const { net, frames } = new Pod(), mac = [2, 1, 2, 3, 4, 5];
+  const arp = (from, of) => {
+    net.receive(Uint8Array.from([255, 255, 255, 255, 255, 255, ...mac, 8, 6, 0, 1, 8, 0, 6, 4, 0, 1, ...mac, ...from, 0, 0, 0, 0, 0, 0, ...of]));
+    return frames.splice(0).map((f) => [...f.subarray(28, 32)]);
+  };
+  const other = [10, 244, 0, 9];
+  assert.deepEqual(arp([0, 0, 0, 0], other), []); // has somebody this address?
+  assert.deepEqual(arp(other, other), []); // I have it now
+  assert.notDeepEqual([...net.podMAC], mac);
+  assert.deepEqual(arp(POD, GATEWAY), [GATEWAY]);
+  assert.deepEqual([...net.podMAC], mac);
+  assert.deepEqual(arp(POD, POD), []);
+  assert.deepEqual(arp(POD, other), [other]);
+});
+
+test("a large answer to a ping may be cut on its way to a pod of a node, TCP not", () => {
+  const pod = new Pod(), flags = [];
+  const { deliver } = pod.net;
+  pod.net.deliver = (f) => { flags.push(f[20]); deliver(f); };
+  pod.ip("10.0.0.1", 1, [8, 0, 0, 0, 0, 1, 0, 1, ...new Uint8Array(1450)]);
+  pod.tcp("10.0.0.1", 40001, 81, { seq: 7, flags: SYN });
+  assert.deepEqual(flags, [0, 0x40]);
+});

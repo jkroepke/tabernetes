@@ -858,7 +858,8 @@ function receive(m) {
     case "read": took(m.id, m.n); break;
     // a FIN to the pod; it may still send
     case "end": conns.get(m.id)?.close(); break;
-    case "close": conns.get(m.id)?.close(); unwire(m.id); break;
+    // nobody reads what the pod still sends
+    case "close": conns.get(m.id)?.end(); unwire(m.id); break;
     case "dns": { const r = dnsWaits.get(m.id); if (r) { dnsWaits.delete(m.id); r(m.answer ? new Uint8Array(m.answer) : null); } break; }
   }
 }

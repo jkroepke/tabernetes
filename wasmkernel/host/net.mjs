@@ -9,6 +9,10 @@ const IRQ_NET = 3;
 // a pod that sends UDP faster than the other takes it. TCP is never dropped.
 const BACKLOG = 1000;
 
+// of the flags of net_tx: several segments of TCP, and how large they are in the upper 16 bits
+const TSO = 2;
+const URG = 32; // of TCP
+
 const num = (x) => (typeof x === "bigint" ? Number(x) : x >>> 0);
 
 /**
@@ -53,8 +57,11 @@ export function net(o) {
         new DataView(memory.buffer).setUint32(num(mtuPtr), mtu, true);
         return 0;
       },
-      // the kernel leaves the checksums and the segmentation to us: the network needs neither
-      net_tx(segs, n) {
+      // The kernel leaves the checksums and the segmentation to us: the network needs neither. But the kernel
+      // that gets several segments of TCP in one packet must know how large they are, when it passes them on
+      // to a network with a smaller MTU (the pods of a node). That stays in the urgent pointer, which means
+      // nothing without the flag URG; wasm_net.c takes it out again.
+      net_tx(segs, n, flags, tcp) {
         const parts = pieces(segs, n), u8 = new Uint8Array(memory.buffer);
         let len = 0;
         for (const p of parts) len += p[1];
@@ -62,6 +69,10 @@ export function net(o) {
         const frame = network.frame(len);
         let at = 0;
         for (const [addr, l] of parts) { frame.set(u8.subarray(addr, addr + l), at); at += l; }
+        if (flags & TSO && !(frame[tcp + 13] & URG)) {
+          frame[tcp + 18] = flags >>> 24;
+          frame[tcp + 19] = flags >>> 16;
+        }
         stats.tx++;
         stats.txBytes += len;
         network.receive(frame);

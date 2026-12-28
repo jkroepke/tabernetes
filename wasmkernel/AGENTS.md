@@ -429,6 +429,37 @@ instead of one per wait (no difference); reno instead of cubic (none). A `Shared
 between the workers needs a cross-origin isolated page, which GitHub Pages cannot be. BIG TCP
 (packets above 64 KiB) is out with the decision for 64 KiB.
 
+### Network: bugs of the driver and its host (2026-12-28)
+
+From a bug hunt in `wasm_net.c`, `net.mjs`, `tcpip.mjs` and `router.mjs`. The first two need the
+kernel release after `v7.3.11-tabernetes-wasm.5`; an older kernel ignores what the host writes. Rules that
+came out of it:
+
+- **Checksums between two kernels are not there.** `net.mjs` does not compute what the sender leaves out.
+  The driver took such packets as checked, which is wrong as soon as this kernel passes them on: a node sent
+  them to another node (VXLAN) or to a TUN device with a wrong checksum, and 3 of 3 SYNs were dropped there.
+  Now `wasm_net.c` makes them `CHECKSUM_PARTIAL`, like those of a socket of the machine. `Router.toWire`
+  still writes full checksums, that costs little for packets of 1450 bytes.
+- **The size of the segments in a large packet travels in the urgent pointer**, which means nothing without
+  the flag `URG`: `net_tx` writes it, `net_rx` of the other kernel reads and clears it, and so does `toWire`.
+  Before, the receiver took its own MTU. A node could not cut such packets for its pods (MTU 1450): 4 MB to a
+  pod were not done after 20 s, with 237 times "fragmentation needed"; 32 MB in both directions take 6 s now.
+  The checksum field was the first idea, but a packet below the MTU can have a real one there.
+- **Only TCP has DF.** An answer of the page to a UDP packet or a ping above 1422 bytes never reached a pod
+  behind a node.
+- **A connection that nobody reads any more ends with `end()`, not `close()`.** `close()` is only our FIN: the
+  program in the pod went on to send (35 MB in the 2 s after the end of a `kubectl port-forward`), or it hung
+  on a closed window. After `end()` its next data gets a RST, as from Linux.
+- **ARP**: the gateway answers for all addresses but the one of the pod, also not for a probe of it (`arping -D`
+  always found a duplicate), and it learns a new MAC address of `eth0`.
+- **`idle` with several CPUs serves the other CPUs a last time before CPU 0 sleeps**, and what that puts off
+  (`defer`) has to run, too. Otherwise 4 of 50 packets to another pod waited for the next timer, up to 0.9 s.
+
+Tests: `net.test.mjs`, `router.test.mjs` and `podnet.test.mjs`. No bug found with
+400 random connections between `tcpip.mjs` and the kernel (0 to 5 % of the packets lost, one CPU and four): no wrong
+byte, no hang. `head -c` and `wc -c` of busybox read byte by byte and look like a slow network (1 s for 16
+MiB): use `dd bs=64k`.
+
     test/pull.sh nginx $IMAGES/nginx                # layers from Docker Hub, no Docker
     IMAGES=... INIT=dist/init node test/pod-bench.mjs nginx 4
     IMAGES=... INIT=... node test/app.mjs $IMAGES/nginx --http 80/      # any image

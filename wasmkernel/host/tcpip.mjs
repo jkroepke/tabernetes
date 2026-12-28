@@ -142,6 +142,7 @@ export class TCPConnection {
     this.synAgain = false;
     this.closing = false; // close() was called
     this.finState = ""; // the state after the FIN, which waits until everything is acknowledged
+    this.unread = false; // end() was called
     this.waiting = null; // room() that is not there yet
     this.paused = false; // pause(): the window is closed
     this.timer = null; // runs while the pod has to acknowledge something
@@ -344,9 +345,11 @@ export class TCPConnection {
       if (data.length || (t.flags & FIN) || ahead(this.ack, t.seq) === 1) this.#send(ACK);
     } else if (data.length || (t.flags & FIN)) {
       const fin = t.flags & FIN;
+      // nobody reads it (end), and the pod has all that was written for it
+      if (data.length && this.unread && this.#finSent) { this.reset(); return; }
       this.ack = (this.ack + data.length + (fin ? 1 : 0)) >>> 0;
       this.#send(ACK);
-      if (data.length) this.#emit("data", data);
+      if (data.length && !this.unread) this.#emit("data", data);
       if (fin) this.#peerClosed();
     }
     this.#pump();
@@ -379,6 +382,17 @@ export class TCPConnection {
     else if (this.state === CLOSE_WAIT) this.finState = LAST_ACK;
     else { this.release(); return; }
     this.#pump();
+  }
+
+  /**
+   * As close(), and nobody reads what the pod still sends: once everything that was written is there, data of
+   * the pod gets a RST, as from a kernel whose program has closed the socket. Else the pod would send on for
+   * nobody, or wait forever for a closed window.
+   */
+  end() {
+    this.unread = true;
+    this.resume();
+    this.close();
   }
 
   // Sends what the window of the pod takes, not one segment per acknowledgement: the pod
@@ -431,6 +445,7 @@ export class Network {
     /** @type {ArrayBuffer[]} buffers of SPARE bytes that nobody uses */
     this.spares = [];
     this.nextPort = Math.random() * PORTS | 0;
+    this.nextID = 0; // of IP packets that may be cut into fragments
     // ---- hooks of the page ----
     /**
      * A connection that the pod opens (c.ip, c.port). True: the caller answers it later with
@@ -555,7 +570,13 @@ export class Network {
   // The gateway answers for every address but the one of the pod: the other pods of the node
   // are neighbours in its subnet.
   #arp(f, v) {
-    if (v.getUint16(20) !== 1 || v.getUint16(16) !== ETH_IPV4 || u32(f.subarray(38, 42)) === u32(this.ip)) return;
+    if (v.getUint16(16) !== ETH_IPV4 || f.length < ETH_HEADER + 28) return;
+    const from = v.getUint32(28), of = v.getUint32(38);
+    // the pod may give its card another MAC address
+    if (from === this.flows.address) this.podMAC.set(f.subarray(22, 28));
+    // Before a kernel or a program takes an address for the pod, it asks whether somebody has it (from
+    // 0.0.0.0), and then tells it to all, as a question about itself (RFC 5227): nobody else has it.
+    if (v.getUint16(20) !== 1 || !from || of === from || of === this.flows.address) return;
     const b = new Uint8Array(ETH_HEADER + 28), r = new DataView(b.buffer);
     b.set(f.subarray(6, 12), 0);
     b.set(this.mac, 6);
@@ -609,7 +630,10 @@ export class Network {
     v.setUint16(12, ETH_IPV4);
     b[14] = 0x45;
     v.setUint16(16, IP_HEADER + size);
-    b[20] = 0x40; // do not fragment
+    // Do not fragment. But a pod behind a node has a smaller MTU than eth0, and nothing else tells that an answer
+    // over UDP or to a ping is too large for it.
+    if (proto === TCP) b[20] = 0x40;
+    else v.setUint16(18, this.nextID = this.nextID + 1 & 0xffff);
     b[22] = 64;
     b[23] = proto;
     b.set(from, 26);

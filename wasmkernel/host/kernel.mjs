@@ -253,8 +253,9 @@ export async function boot(o) {
         host.serve();
         if (Atomics.load(i32, irqPending >> 2)) return undefined;
         watch();
-        // a call that came before the wait: it may have raised an interrupt
+        // a call that came before the wait: it may have raised an interrupt, or put something off
         host.serve();
+        if (later.length) runLater();
         if (Atomics.load(i32, irqPending >> 2)) return undefined;
       }
       // short waits: one turn of the event loop, timers of the host are too coarse
