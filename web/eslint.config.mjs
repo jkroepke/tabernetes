@@ -1,8 +1,9 @@
-// ESLint for all JavaScript of the repository (mise run lint). It looks for
+// ESLint for all JavaScript and TypeScript of the repository (mise run lint). It looks for
 // bugs, not for style. Oxlint runs beside it for one rule that needs types, a
 // promise that nobody awaits (.oxlintrc.json): typescript-eslint finds the same,
 // but its support for TypeScript 7 is experimental, needs TypeScript 6 beside it,
 // and takes 3 s longer (8.77, December 2026).
+import { stripTypeScriptTypes } from "node:module";
 import js from "@eslint/js";
 import regexp from "eslint-plugin-regexp";
 import globals from "globals";
@@ -21,8 +22,16 @@ const regexpBugs = Object.fromEntries(Object.entries(regexp.rules)
   .filter(([, rule]) => rule.meta.docs.category === "Possible Errors")
   .map(([name]) => [`regexp/${name}`, "error"]));
 
+// ESLint checks a TypeScript file without its types: Node.js puts spaces there, so every line and column stays.
+// tsc checks the types.
+const withoutTypes = {
+  meta: { name: "without-types" },
+  preprocess: (text) => [stripTypeScriptTypes(text)],
+  postprocess: ([messages]) => messages,
+};
+
 export default [
-  { ignores: ["**/node_modules/", ".build/", "dist/", "web/src/wasm_exec.js"] }, // wasm_exec.js: of Go
+  { ignores: ["**/node_modules/", ".build/", "dist/", "**/*.d.ts", "**/*.check.ts", "web/src/wasm_exec.js"] }, // of tsc, and of Go
   js.configs.recommended,
   {
     linterOptions: { reportUnusedDisableDirectives: "error" },
@@ -66,8 +75,12 @@ export default [
     languageOptions: { globals: globals.worker },
   },
   {
+    files: ["**/*.ts"],
+    processor: withoutTypes,
+  },
+  {
     // The page, its workers and what both share.
-    files: ["web/**/*.js", "ctab/*.js", "ntab/*.js"],
+    files: ["web/**/*.js", "web/**/*.ts", "ctab/*.js", "ntab/*.js"],
     languageOptions: { globals: { ...globals.browser, ...globals.worker, ...globals.serviceworker, ...defines } },
   },
   // The layers: web/ uses all of them, ntab/ uses ctab/ and vm/, ctab/ only vm/, and vm/ none.

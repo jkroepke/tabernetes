@@ -9,7 +9,7 @@ import (
 
 // warmFlag marks the worker (or the tab) that is warm. It is a property of
 // the global object and not a variable of Go: a hibernated control plane
-// (web/src/hibernate.js) goes on in a new worker, without the compiled code.
+// (web/src/hibernate.ts) goes on in a new worker, without the compiled code.
 const warmFlag = "tabernetesWarm"
 
 // warmUp runs the code of a pod start before the user does. The browser
@@ -17,7 +17,7 @@ const warmFlag = "tabernetesWarm"
 // first `kubectl run` of a visit runs thousands of functions that the boot
 // did not need: kubectl itself, the validation and the admission of a pod,
 // the token of its service account. The tab asks for it at the first key
-// (web/src/terminal.js), so it is done before the command line is. The
+// (web/src/terminal.ts), so it is done before the command line is. The
 // commands change nothing: dry runs, and a token that nobody gets.
 func (s *session) warmUp() {
 	if js.Global().Get(warmFlag).Truthy() {

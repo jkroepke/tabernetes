@@ -8,7 +8,7 @@ const { spawnSync } = require("node:child_process"), dgram = require("node:dgram
 const { openTab } = require("./tab.cjs");
 
 const [image, url = "http://127.0.0.1:8079"] = process.argv.slice(2);
-const flags = fs.readFileSync(path.join(__dirname, "../web/src/join.js"), "utf8").match(/NODE_FLAGS = "([^"]+)"/)[1].replace("--pull always", "");
+const flags = fs.readFileSync(path.join(__dirname, "../web/src/join.ts"), "utf8").match(/NODE_FLAGS = "([^"]+)"/)[1].replace("--pull always", "");
 // what the pods in the tab reach through a node: this machine
 const HOST = Object.values(os.networkInterfaces()).flat().find((a) => a.family === "IPv4" && !a.internal).address;
 const TCP = 18080, UDP = 18082;

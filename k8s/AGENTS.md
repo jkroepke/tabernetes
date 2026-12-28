@@ -353,7 +353,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
     `podworker.js`). Before, what kubectl had not taken yet waited in the
     memory of Go without a limit.
   - The worker of a pod talks to the shared worker through a port of its
-    own (`remoteWorker` in `bridge.js`, `port` in `podworker.js`). Before,
+    own (`remoteWorker` in `bridge.ts`, `port` in `podworker.js`). Before,
     the tab passed on every message: two hops and a task of the main
     thread, 0.3 ms each way for the question about a new connection, of
     which Go takes 0.2 ms. Only `start` and `warm` still go through the
@@ -436,7 +436,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   that the reader gets when the command has ended (no pipes in the file
   system). A command line runs statement by statement, because the end of a
   file would run the EXIT trap. `/dev/null`, `zero` and `urandom` are nodes of
-  `web/src/fs.js`; a read of an endless one goes through the event loop now
+  `web/src/fs.ts`; a read of an endless one goes through the event loop now
   and then, else Ctrl-C would never arrive. A loop that never waits (`while :;
   do :; done`, or `until` around a kubectl) did the same, and no container
   started meanwhile: the interpreter gives JavaScript a turn before a statement
@@ -444,7 +444,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   (`history`, `join`) only exist in the terminal: `capture` and the npm
   package pass no functions, and calling one anyway ended the Go process with
   the whole cluster.
-- **`git clone` without Git** (`git.go`, `placeRemote` in `web/src/fs.js`,
+- **`git clone` without Git** (`git.go`, `placeRemote` in `web/src/fs.ts`,
   2026-12-26): GitHub sends no CORS headers for the protocol of Git and for
   its archives (codeload.github.com), but for its API and its raw files. So a
   clone is the list of the files of a commit (two requests of the API, which
@@ -483,7 +483,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
 - **Go heap snapshot** (`k8s/snapshot.mjs`, run by `k8s/build.sh`): Node.js
   runs the binary until `main` sleeps (`tabernetesSnapshot`), and the memory
   and Wasm globals become the data and globals of the shipped binary.
-  `runGo` in `web/src/wasm.js` rebuilds the JavaScript values that Go holds
+  `runGo` in `web/src/wasm.ts` rebuilds the JavaScript values that Go holds
   (8, all found by name: `Object`, `fs`, ...) and resumes. Saves ~0.9 s of
   package init per Go start (0.4 s init, 0.5 s lazy compile of init code),
   +0.6 MB zst. The build fails if init leaves a value that cannot be found
@@ -550,7 +550,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   built on the first request (patch.go), those two hooks try at once,
   the addons skip client-side validation, the data segments of the
   binary (the heap snapshot) bypass the streaming compiler (`splitData` in
-  `wasm.js`, ~0.3 s), and GOGC is 400 during the boot (~0.1-0.25 s, +35
+  `wasm.ts`, ~0.3 s), and GOGC is 400 during the boot (~0.1-0.25 s, +35
   MiB of memory). The prompt of a first visit came after 5.8 instead of 8.0 s. The cost moved: the
   first `kubectl apply` of a session takes ~1.15 s instead of ~0.15 s
   (it builds the v3 specs; not since 2026-12-25, see "kubectl apply does
@@ -574,7 +574,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   lets the binary go on in Node.js and boot the control plane (~5 s), and
   keeps the etcd data right after the addons, before the controllers ran,
   as the custom section `tabernetes.seed` of the binary (~165 KiB).
-  `wasm.js` hands it to Go as `globalThis.tabernetesSeed`; a visit without
+  `wasm.ts` hands it to Go as `globalThis.tabernetesSeed`; a visit without
   a saved cluster starts etcd from it, like a return visit, and skips the
   addons. It holds the bootstrap objects of kube-apiserver (RBAC,
   priority classes, flow control, namespaces, the kubernetes Service) and
@@ -699,7 +699,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   The output of `--help` of all kubectl commands, `explain`, `describe` and
   the templates was the same before and after.
 - **The page starts with a third of the code** (`k8s/train.mjs`, `k8s/split.mjs`,
-  `k8s/pack.mjs`, `k8s/_runtime`, `web/src/coldparts.js`, 2026-12-26): of
+  `k8s/pack.mjs`, `k8s/_runtime`, `web/src/coldparts.ts`, 2026-12-26): of
   131750 functions, 23500 run on a first visit with the usual commands. Their
   names are in `k8s/hot.txt`, and the build moves the others into nine Wasm
   modules at the end of `tabernetes.wasm.zst`. The page starts after 18 of 27
@@ -720,7 +720,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   calls through one table, so a function can live in another module that
   imports the memory, the table and the globals. A stub stands in for a
   function that was moved. Until its module is there, the stub parks the
-  goroutine (`coldpark`), and once Go is idle, `coldCode` in `wasm.js` loads
+  goroutine (`coldpark`), and once Go is idle, `coldCode` in `wasm.ts` loads
   the module that `want` names. An event of the page wakes the goroutines,
   which call again.
   Part 1 has what the second list of `train.mjs` ran (less usual commands), the
@@ -752,7 +752,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   all functions: names, lines and pointer maps (38 MB) and `findfunctab` (43 MB).
   Now it has them only for the functions in it, and for the names that the start
   looks up (`named` in `train.mjs`: client-go and go-restful ask `FuncForPC` for
-  the names of handlers; without them the prompt waited for part 0). `wasm.js`
+  the names of handlers; without them the prompt waited for part 0). `wasm.ts`
   loads part 0 as soon as it is there, and before any other part, so a cold
   function never runs without its tables. Until then its frame can only be the
   one on top of a parked goroutine: the unwinder skips it, and the stack is

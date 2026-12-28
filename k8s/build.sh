@@ -33,7 +33,7 @@ rm "$OUT.deps"
 # Save the heap after package init into the binary (snapshot.mjs): the page
 # skips ~0.9 s of init in every tab and in the shared worker.
 EXEC="$(go env GOROOT)/lib/wasm/wasm_exec.js"
-node "$HERE/snapshot.mjs" "$OUT" "$EXEC" "$HERE/../web/src/fs.js"
+node "$HERE/snapshot.mjs" "$OUT" "$EXEC" "$HERE/../web/src/fs.ts"
 # Take the functions out that a first visit does not run. hot.txt has the ones
 # that it runs. "mise run train" finds them again, which takes about a minute. A
 # visit up to the first pod (a few seconds) adds what is newer than hot.txt.

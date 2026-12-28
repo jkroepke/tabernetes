@@ -13,20 +13,20 @@ import (
 
 // A session is one terminal tab: its shell, its terminal, its jobs and its
 // node (tab-<n>). Where the browser has a SharedWorker, the control plane
-// runs there (web/src/cluster.js), and so do the sessions of all tabs: a tab
+// runs there (web/src/cluster.ts), and so do the sessions of all tabs: a tab
 // then runs no Go at all. It only shows the terminal, runs the VMs of its
 // pods (a shared worker cannot start workers) and holds the WebRTC
 // connections. Without a SharedWorker, the tab runs the control plane and
 // its one session itself.
 //
 // host is what the tab gives the session, in the tab itself or as stubs in
-// the worker that post to the tab (web/src/bridge.js):
+// the worker that post to the tab (web/src/bridge.ts):
 //
 //	status(text)   a status line in the terminal of the tab
 //	vm             the container runtime, ctab/vm.js (optional)
-//	gpu            WebGPU for llm, web/src/gpu.js (optional)
+//	gpu            WebGPU for llm, web/src/gpu.ts (optional)
 //	guest          the pods run in a browser elsewhere, which joined over
-//	               WebRTC (web/src/guest.js): {browser, cpus, memory,
+//	               WebRTC (web/src/guest.ts): {browser, cpus, memory,
 //	               handheld} of it (optional)
 type session struct {
 	name, ip string
@@ -64,7 +64,7 @@ func termFrom(ctx context.Context) *terminal {
 }
 
 // openTab adds a tab: it gets the lowest free name and address and a shell.
-// A hibernated control plane (web/src/hibernate.js) lives on over many
+// A hibernated control plane (web/src/hibernate.ts) lives on over many
 // visits and would run out of numbers with a counter. A number is free once
 // the node of its last tab is deleted: a reload must not get the name of the
 // node that is just being removed.
@@ -187,7 +187,7 @@ func droppingNodes() int {
 	return len(droppingTabs)
 }
 
-// api is the session for JavaScript (web/src/terminal.js, bridge.js).
+// api is the session for JavaScript (web/src/terminal.ts, bridge.ts).
 func (s *session) api() js.Value {
 	api := js.Global().Get("Object").New()
 	set := func(name string, f func(a []js.Value) any) {
@@ -208,7 +208,7 @@ func (s *session) api() js.Value {
 		return promise(func() (any, error) { return s.sh.run(src, out, builtins, stdin), nil })
 	})
 	// These two are Promises because they call code that may have to load first
-	// (coldCode in web/src/wasm.js): a plain function has no result then.
+	// (coldCode in web/src/wasm.ts): a plain function has no result then.
 	//
 	// incomplete(src): Promise<boolean>, true while src needs more lines
 	set("incomplete", func(a []js.Value) any {

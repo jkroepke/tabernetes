@@ -25,12 +25,29 @@ const KUBELET = 10250;
 
 // nodeVM starts a node. info: name and ip of prepareJoin, token: for the
 // agent (node/agent/vm.go), cpus: how many CPUs it may use, verbose: whether
-// the agent shows all that the kubelet and containerd log. It returns an object that join.js uses in place of
+// the agent shows all that the kubelet and containerd log. It returns an object that join.ts uses in place of
 // an RTCPeerConnection: connectionState, onconnectionstatechange, close(),
 // ready (the kubelet has the node Ready), error (why it ended) and open(label) for the connections to the kubelet.
 // onChannel(channel) gets the connections of the node to the kube-apiserver,
 // log(text) the output of the agent, progress({loaded, total}) the bytes of the image while it downloads.
 // uplink: a MessagePort for the flows between its pods and those of the tabs (nodePeer in links.js).
+/**
+ * @typedef {object} NodeVM
+ * @property {RTCPeerConnectionState} connectionState
+ * @property {string} error
+ * @property {boolean} ready
+ * @property {(() => void) | null} onconnectionstatechange
+ * @property {(label?: string) => Promise<any>} open
+ * @property {() => void} close
+ * @property {() => Promise<{name: string, cpu: number, memory: number, received: number, sent: number}[]>} usage
+ * @property {(element: HTMLElement, options: {command?: string[], openTerm: Function}) => Promise<{terminal: any, exited: Promise<number>, close: () => void}>} shell
+ */
+/**
+ * @param {{vm: any, image: string, registry?: any, info: {name: string, ip: string, caHash: string}, token: string, cpus?: number,
+ *   verbose?: boolean, uplink: MessagePort, onChannel: (channel: any) => void, log: (text: string) => void,
+ *   progress?: (p: {loaded: number, total: number}) => void, pulled?: (m: {present: boolean, size: number, ms: number}) => void}} o
+ * @returns {NodeVM}
+ */
 export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, verbose = false, uplink, onChannel, log, progress, pulled }) {
   const node = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close, usage: () => api.usage(), shell: (element, options) => openShell(handle, element, options) };
   let tail = "";
@@ -98,7 +115,7 @@ export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, verbose 
   return node;
 }
 
-// channel is a TCP connection of the VM as far as pipe (tabs.js) and dcConn
+// channel is a TCP connection of the VM as far as pipe (tabs.ts) and dcConn
 // (k8s/tabernetes/tunnel.go) use an RTCDataChannel. What comes before
 // onmessage is set waits.
 function channel(label) {

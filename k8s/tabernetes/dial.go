@@ -11,7 +11,7 @@ import (
 // the page to localhost:<port> of the in-process network, where kubectl
 // port-forward listens. It returns a Promise of {send(Uint8Array), close()}.
 // onData gets each chunk as a Uint8Array, onClose is called once at the end.
-// The VNC viewer (web/src/vnc.js) speaks RFB over it.
+// The VNC viewer (web/src/vnc.ts) speaks RFB over it.
 func dialJS(a []js.Value) js.Value {
 	port, onData, onClose := a[0].Int(), a[1], a[2]
 	return promise(func() (any, error) {

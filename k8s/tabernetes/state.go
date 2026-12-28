@@ -20,7 +20,7 @@ import (
 )
 
 // The cluster survives a reload: the page keeps it in the IndexedDB of the
-// browser (web/src/state.js, globalThis.tabernetesState). It is what a
+// browser (web/src/state.ts, globalThis.tabernetesState). It is what a
 // control plane node keeps on its disk: the files of the PKI, the tokens and
 // kubeconfigs in dataDir, and the data of etcd (a snapshot, etcdshim).
 //

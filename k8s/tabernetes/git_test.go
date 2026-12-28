@@ -34,7 +34,7 @@ func TestParseGitURL(t *testing.T) {
 }
 
 // fakeGitHub serves the commits ref -> files of the repository o/r, and gives
-// the fs of Node.js what fs.js has for the files of a clone.
+// the fs of Node.js what fs.ts has for the files of a clone.
 func fakeGitHub(t *testing.T, commits map[string]map[string]string) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:8098")

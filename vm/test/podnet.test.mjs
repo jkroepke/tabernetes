@@ -252,7 +252,7 @@ ip link set veth1 netns $P; ip link set veth0 mtu 1450 up; ip addr add 10.99.0.1
 nsenter -t $P -n sh -c 'ip link set veth1 mtu 1450 up; ip addr add ${POD}/24 dev veth1; ip route add default via 10.99.0.1
 ping -c 1 -W 2 -s 1450 ${GATEWAY}; echo pinged; nc -l -p 80 | wc -c'`),
   ]);
-  // the switch between the nodes (nodeNetwork in web/src/vmworker.js)
+  // the switch between the nodes (nodeNetwork in web/src/vmworker.ts)
   for (const [from, to] of [[a, b], [b, a]]) {
     from.network.claimIP = (packet, ip) => {
       if (ip.join(".") === GATEWAY) return false;

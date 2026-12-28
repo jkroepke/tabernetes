@@ -203,7 +203,7 @@ func (s *shell) run(src string, out, builtins js.Value, stdin io.Reader) int {
 	countTurn()
 	s.sess.term.setOutput(jsWriter{fn: out, t: s.sess.term})
 	// exec of the npm package passes no builtins (or none of them, through
-	// bridge.js), and its output is no terminal: ls and jq then write no
+	// bridge.ts), and its output is no terminal: ls and jq then write no
 	// colors, and nobody reads about jobs.
 	hw := holdWriter{t: s.sess.term, capture: !isFunc(builtins, "history")}
 	stderr := hw

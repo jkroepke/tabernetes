@@ -26,7 +26,7 @@ It runs the pods bound to it and serves logs, exec and port-forward on
 ## WebLLM images
 
 An image `huggingface.co/mlc-ai/<model>` is a [WebLLM](https://webllm.mlc.ai)
-model ID (`k8s/tabernetes/webllm.go`). A worker (`web/src/gpuworker.js`) loads
+model ID (`k8s/tabernetes/webllm.go`). A worker (`web/src/gpuworker.ts`) loads
 the weights from that repository on Hugging Face, which allows CORS, and keeps
 them in the Cache Storage.
 

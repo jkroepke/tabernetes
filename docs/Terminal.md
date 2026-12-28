@@ -108,7 +108,7 @@ any command that somebody else gives you.
 `share 'kubectl get nodes' 'kubectl get pods -A'` prints such a link, and
 `share` alone one with your last command line. A link on the page of the
 terminal itself works, too, while the cluster runs
-(`web/src/tour.js`).
+(`web/src/tour.ts`).
 
 ## Files of your computer
 
@@ -122,7 +122,7 @@ other terminals. So type `kubectl apply -f`, drop a manifest and press Enter.
 
 The files stay in the browser. Those in `~` are still there after a reload.
 One file can have up to 256 MB, because the file system is in memory
-(`web/src/files.js`).
+(`web/src/files.ts`).
 
 ## On a phone or a tablet
 
@@ -132,7 +132,7 @@ of keys under the terminal: Tab completes, `^C` stops a command such as
 of the clipboard, the browser may ask for permission first. One finger scrolls
 the terminal, and in `vi` it moves the cursor. The font gets smaller on a
 narrow screen, so that the tables of kubectl have more room
-(`web/src/touch.js`).
+(`web/src/touch.ts`).
 
 ## History and jobs
 

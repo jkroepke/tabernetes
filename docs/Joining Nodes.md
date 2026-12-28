@@ -248,7 +248,7 @@ flowchart LR
 ## Paired nodes
 
 `join --keep` pairs the node instead (`k8s/tabernetes/paired.go`,
-`web/src/relay.js`, `node/agent/relay.go`). The node stays in the cluster when
+`web/src/relay.ts`, `node/agent/relay.go`). The node stays in the cluster when
 its tabs close and when the page reloads, and nothing is pasted back.
 
 Signaling goes through a relay that both sides reach with outgoing HTTPS: the relay of the [backend](Backend), or an

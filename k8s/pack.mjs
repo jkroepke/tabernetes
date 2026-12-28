@@ -1,7 +1,7 @@
 // node pack.mjs <tabernetes.wasm> <dir of split.mjs> <tabernetes.wasm.zst>
 //
 // Packs the binaries of split.mjs into the file that the page downloads
-// (web/src/wasm.js). Node.js has zstd built in, and zstd is about 40 %
+// (web/src/wasm.ts). Node.js has zstd built in, and zstd is about 40 %
 // smaller than gzip -9. Level 22 instead of 19 takes 8 s more and saves 1.3 % of
 // the first binary. That one is in independent frames of 32 MiB
 // (0.6 % larger than one frame): the page unpacks each frame in a worker as

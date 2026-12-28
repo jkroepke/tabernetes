@@ -220,8 +220,8 @@ const nodeProcess = process; // a page has none, see snapshot.mjs
 Object.defineProperty(globalThis, "process", { value: undefined, configurable: true, writable: true });
 vm.runInThisContext(fs.readFileSync(wasmExecPath, "utf8"), { filename: wasmExecPath });
 const load = (f) => import(pathToFileURL(path.resolve(web, f)).href);
-const { installFS } = await load("fs.js");
-const { instantiate, runGo } = await load("wasm.js");
+const { installFS } = await load("fs.ts");
+const { instantiate, runGo } = await load("wasm.ts");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const logs = [];
 const fail = (why) => {

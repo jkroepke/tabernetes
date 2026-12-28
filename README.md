@@ -128,7 +128,7 @@ the CPU of the pods need Docker.
 mise run build       # everything into dist/
 mise run test        # etcd shim tests, shell tests, go vet of the agent
 mise run test-vm      # the kernel, the CPU and init of the pods
-mise run lint        # ESLint, and tsc for the types of the npm package
+mise run lint        # ESLint, and tsc for the types
 ```
 
 See [Building](https://github.com/jkroepke/tabernetes/wiki/Building) for the

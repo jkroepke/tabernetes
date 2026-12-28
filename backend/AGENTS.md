@@ -10,7 +10,7 @@ that decided something.
 
 - **One program and one address** (Joe, 2026-12-28) for the mirror, the index, the relay and the gateway. Before, a page
   needed a `registry:3` with a hostname and an index service for each registry, a proxy with the rules, and
-  the gateway. The page has one option, `backend` (`web/src/backend.js`), which only fills in `registry`,
+  the gateway. The page has one option, `backend` (`web/src/backend.ts`), which only fills in `registry`,
   `gateway`, `relay` and `turn`: nothing behind them knows of a backend.
 - **Paths**: `/mirror/<registry>/v2/...` and `/index/<registry>/v2/...`. The page appends `/v2/...` to the URL of any
   mirror, so a page of an older release works with them as `url` and `parts`.

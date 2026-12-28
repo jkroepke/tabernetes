@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Another browser as a node with a real kubelet (join --remote --kubelet real, web/src/realnode.js), on
+// Another browser as a node with a real kubelet (join --remote --kubelet real, web/src/realnode.ts), on
 // the real page (page.mjs, as for node.cjs): the connections of its kubelet, its pods and those of the tab
 // and of a real node in the tab (join --here), a reload of the other browser, a phone and unjoin.
 // Takes about two minutes and 4 GB of memory.

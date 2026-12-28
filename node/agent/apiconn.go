@@ -32,7 +32,7 @@ func (m *mesh) apiChannel(pc *webrtc.PeerConnection) (dc *webrtc.DataChannel, er
 // apiConn is a connection to the kube-apiserver. For one in some thousands of
 // channels, Chrome tells the page "connecting" for good although the channel is
 // open, and the page cannot send on it: the tab closes it (pipe in
-// web/src/tabs.js), and apiConn starts again on a new channel with what it has sent.
+// web/src/tabs.ts), and apiConn starts again on a new channel with what it has sent.
 // Before the first answer, that is the first message of the TLS handshake.
 type apiConn struct {
 	open func() io.ReadWriteCloser // nil: no tab is there

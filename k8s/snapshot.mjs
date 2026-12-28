@@ -1,4 +1,4 @@
-// node snapshot.mjs <tabernetes.wasm> <wasm_exec.js> <fs.js>
+// node snapshot.mjs <tabernetes.wasm> <wasm_exec.js> <fs.ts>
 //
 // Saves the Go heap after package init into the binary itself, like the
 // saved VM states of the pods (web/src/vmstate.js). The init of all the
@@ -13,7 +13,7 @@
 // holds. This script runs the binary in Node.js up to that point and writes
 // a new binary: the memory becomes its data, the globals start with their
 // saved values, and a custom section "tabernetes.snapshot" says how
-// web/src/wasm.js rebuilds the JavaScript side and resumes the program.
+// web/src/wasm.ts rebuilds the JavaScript side and resumes the program.
 //
 // Then the program goes on and boots the control plane, and the binary
 // gets the etcd data of that cluster as the custom section "tabernetes.seed"
@@ -31,7 +31,7 @@ import { custom, dataSection, HEADER, name, readLEB, readSLEB, section, sections
 
 const [wasmPath, wasmExecPath, fsPath] = process.argv.slice(2);
 const SECTION = "tabernetes.snapshot", SEED = "tabernetes.seed";
-// Must be the env of web/src/terminal.js and web/src/cluster.js: Go reads it
+// Must be the env of web/src/terminal.ts and web/src/cluster.ts: Go reads it
 // during init, and its strings point into the memory of the snapshot.
 const ENV = { HOME: "/root", USER: "root", PATH: "/usr/bin" };
 // The names under which Go finds the values it holds, in this order.
@@ -61,7 +61,7 @@ const gsec = secs.find((s) => s.id === 6);
 const types = globals(gsec.body);
 
 // Every global is exported as g<i>: this script reads them here, and the
-// page reads and sets them to hibernate the control plane (web/src/hibernate.js).
+// page reads and sets them to hibernate the control plane (web/src/hibernate.ts).
 const exports = (() => {
   const s = secs.find((s) => s.id === 7);
   const [n, p] = readLEB(s.body, 0);
@@ -71,7 +71,7 @@ const exports = (() => {
 const write = (s, body = s.body) => (s.id === 0 ? custom(s.name, body) : section(s.id, body));
 const probe = Buffer.concat([HEADER, ...secs.map((s) => write(s, s.id === 7 ? exports : s.body))]);
 
-// A page has no process object: wasm_exec.js puts a stub there and fs.js
+// A page has no process object: wasm_exec.js puts a stub there and fs.ts
 // adds to it. Node's own process is read-only in parts, so hide it.
 const nodeProcess = process;
 Object.defineProperty(globalThis, "process", { value: undefined, configurable: true, writable: true });
@@ -134,7 +134,7 @@ const meta = {
   nextTimeout: go._nextCallbackTimeoutID,
   env: ENV,
   constants,
-  // A hibernated control plane (web/src/hibernate.js) resumes only in the
+  // A hibernated control plane (web/src/hibernate.ts) resumes only in the
   // binary that it ran in.
   build: crypto.createHash("sha256").update(wasm).digest("hex").slice(0, 16),
 };

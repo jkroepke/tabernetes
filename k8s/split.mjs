@@ -5,7 +5,7 @@
 // the functions run until the first pods are up. The others are a third of the
 // download, and the page needs none of them for the prompt: it starts the first
 // binary as soon as it is there, and instantiates one of the others when
-// somebody needs a function of it (web/src/wasm.js), with the memory, the table
+// somebody needs a function of it (web/src/wasm.ts), with the memory, the table
 // and the globals of the first.
 //
 // All of the rest at once would take 1 s and 3 s of CPU time (the browser

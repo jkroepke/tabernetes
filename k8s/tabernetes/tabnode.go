@@ -40,7 +40,7 @@ import (
 // tabkubelet.go) runs in the same Go as the control plane, in the shared
 // worker or in the tab. It runs huggingface.co/mlc-ai/<model> as a language
 // model on the GPU with WebGPU (webllm.go; the tab provides host.gpu,
-// web/src/gpu.js), and every other image as a container: its linux/arm64
+// web/src/gpu.ts), and every other image as a container: its linux/arm64
 // variant runs on a Linux kernel in WebAssembly (vm.go; the tab provides
 // host.vm, ctab/vm.js).
 //
@@ -50,7 +50,7 @@ import (
 // nodes, and it keeps kube-proxy, flannel, CoreDNS and kube-network-policies away. For everything else
 // it is a Linux node: many manifests select kubernetes.io/os=linux.
 //
-// A browser elsewhere (join --remote, web/src/guest.js) is the same kind of
+// A browser elsewhere (join --remote, web/src/guest.ts) is the same kind of
 // node, browser-<n>: its kubelet runs here too, and only the VMs of its pods run
 // over there. It has the label tabernetes.dev/guest.
 
