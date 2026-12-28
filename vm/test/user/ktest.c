@@ -24,6 +24,7 @@
 #include <ucontext.h>
 #include <unistd.h>
 #include <elf.h>
+#include <linux/bpf.h>
 #include <linux/futex.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
@@ -714,6 +715,47 @@ static void test_misc(void)
   { long r = syscall(500, 0); CHECK("ENOSYS", r == -1 && errno == ENOSYS, "%ld %d", r, errno); }
 }
 
+// BPF maps that a program can map: the kernel refuses them, or their pages survive the end of a
+// process that has them. Only the kernel of a node has BPF. A BPF array stopped the whole machine.
+static void test_bpf_maps(void)
+{
+  static const struct { const char *name; int type, key, value, entries, flags; } maps[] = {
+    { "array", BPF_MAP_TYPE_ARRAY, 4, PG, 16, BPF_F_MMAPABLE },
+    { "ring buffer", BPF_MAP_TYPE_RINGBUF, 0, 0, PG, 0 },
+    { "user ring buffer", BPF_MAP_TYPE_USER_RINGBUF, 0, 0, PG, 0 },
+    { "arena", 33 /* BPF_MAP_TYPE_ARENA, not in older headers */, 0, 0, 16, BPF_F_MMAPABLE },
+  };
+
+  for (int i = 0; i < sizeof(maps) / sizeof(maps[0]); i++) {
+    char name[64];
+    int bad = 0;
+
+    for (int round = 0; round < 3; round++) {
+      union bpf_attr attr = { .map_type = maps[i].type, .key_size = maps[i].key, .value_size = maps[i].value,
+        .max_entries = maps[i].entries, .map_flags = maps[i].flags };
+      int st = 0, fd = syscall(SYS_bpf, BPF_MAP_CREATE, &attr, sizeof(attr));
+      volatile char *p;
+
+      if (fd < 0)
+        continue;
+      p = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      if (p != MAP_FAILED) {
+        pid_t pid;
+
+        *p = 1;
+        if (!(pid = fork())) { *p = 2; _exit(0); }
+        waitpid(pid, &st, 0);
+        bad += st || *p != 2;
+        munmap((void *)p, PG);
+      }
+      close(fd);
+    }
+    usleep(20000);  // a worker of the kernel frees the maps
+    snprintf(name, sizeof(name), "bpf %s", maps[i].name);
+    CHECK(name, !bad, "%d of 3", bad);
+  }
+}
+
 // Each thread takes 100 MiB and gives them back: the free pages stay in the lists of its CPU
 static void *take_and_free(void *arg)
 {
@@ -833,6 +875,7 @@ int main(int argc, char **argv)
   if (all || !strcmp(which, "mm")) test_mm();
   if (all || !strcmp(which, "signals")) test_signals();
   if (all || !strcmp(which, "threads")) test_threads();
+  if (all || !strcmp(which, "bpf")) test_bpf_maps();
   if (all || !strcmp(which, "ptrace")) { test_ptrace(); test_step_over_calls(); test_trace_calls(); }
   if (!strcmp(which, "take-all-memory")) take_all_memory();
   if (!strcmp(which, "free-memory")) free_memory();
