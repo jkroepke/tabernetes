@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The kernel and the CPU in small steps, with an initramfs of a static busybox and
-// user/kbench.c. Node.js 24+.
+// user/kbench.c. Node.js 24.20+.
 //
 //   bench.mjs [rounds] [dist ...]   alternating rounds in new processes, prints medians
 //   bench.mjs one <dist>            one run, prints JSON

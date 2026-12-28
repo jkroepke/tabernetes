@@ -2,7 +2,7 @@
 // emulator, cpu/) and vmlinux.wasm into it and gives the kernel what a machine would: a
 // console, clocks, interrupts, and a stack per task (JavaScript Promise Integration).
 //
-// Runs in Node.js 24+ and in a worker of a browser; no Node.js API in here.
+// Runs in Node.js 24.20+ and in a worker of a browser; no Node.js API in here.
 
 import { aheadHost } from "./ahead.mjs";
 import { jitHost } from "./jit.mjs";

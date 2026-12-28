@@ -12,7 +12,7 @@ Open <https://jkroepke.de/tabernetes/> and type in its terminal:
 kubectl run -it linux --image debian -- bash
 ```
 
-Or run an image without a browser, in Node.js 24 or newer (the build needs Docker):
+Or run an image without a browser, in Node.js 24.20 or newer (the build needs Docker):
 
 ```sh
 mise run vm                                # the kernel, the CPU and init, into vm/dist/

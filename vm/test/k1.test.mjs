@@ -1,5 +1,5 @@
 // The kernel alone: it boots without a CPU of user mode until it starts /init.
-//   node --test vm/test/k1.test.mjs      (Node.js 24+; VM_DIST or ../dist)
+//   node --test vm/test/k1.test.mjs      (Node.js 24.20+; VM_DIST or ../dist)
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
