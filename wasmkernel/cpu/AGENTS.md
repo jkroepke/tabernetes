@@ -171,7 +171,7 @@ Not there or different:
 - No alignment check of SP, of LDAR/STLR and of the LSE atomics; a cache instruction for
   an address that is not mapped does nothing.
 - The JIT does not compile: SVC, MSR (but FPSR), MRS of NZCV, exclusive pairs, CASP and
-  the signed and unsigned maximum and minimum of the LSE atomics. FP16 arithmetic,
+  the signed and unsigned maximum and minimum of the LSE atomics. FP16 arithmetic of scalars,
   PMULL of bytes, CLZ and CLS of vectors, SUQADD and USQADD, FRECPE and FRSQRTE, shifts by a register with a
   count per element, and the other rare FP and AdvSIMD instructions without code are a call
   of the interpreter's function (15-150 ns), which is fine for one of them in a function but not for a loop of them. A block ends before an instruction that is not compiled and the interpreter
@@ -2186,11 +2186,39 @@ code for halves (`FMLA v.8h`), and take it if the CPU has FP16. Wasm has no halv
 
 - **FPHP and ASIMDHP are not in the hwcaps** and not in ID_AA64PFR0. Such a program takes its code for singles then, as on
   a Cortex-A72. The instructions still work, for a program that does not ask.
-- **They are calculated with singles** (`half` in `src/simd.rs`): FADD, FSUB, FMUL, FABD, FMLA and FMLS of vectors, FCVTL and
-  FCVTN. A sum or product of two halves in a single, rounded again, is right, because a single has more than twice the
-  bits. FMLA rounds once: the product is exact, and the sum is rounded to odd before the last step. Infinities, NaNs, an
-  overflow, FZ16 and other rounding modes are the work of the soft float. `ops.mjs`, Node.js, ns per instruction: a mix of
-  FMLA, FADD and FMUL 311 -> 57, FCVTL and FCVTN 77 -> 18. The JIT still calls the function.
+- **They are calculated with singles**, in the interpreter (`half` in `src/simd.rs`) and as code of the JIT
+  (`src/jit_half.rs`): FADD, FSUB, FABD, FMUL, FDIV, FMLA and FMLS of vectors, the last three by element, FCVTL, FCVTN and
+  FCVT. A sum, product or quotient of two halves in a single, rounded again, is right, because a single has more than twice
+  the digits. FMLA rounds once: that is wrong only if the single is exactly in the middle of two halves and was rounded
+  itself, and then the sign of the error decides (`fused`, about 1 in 1000 vectors of random numbers). Infinities, NaNs, a result
+  that is too large, FZ16 and other rounding modes are the work of the soft float.
+- The conversions matter most. They are ARMv8.0, so programs use them without FP16.
+
+ns for 8 numbers in loops over arrays, headless Chromium, cloud (Xeon 2.1 GHz), one run: before, with calls of the function that
+uses singles, and as code of the JIT:
+
+| loop | before | calls | code |
+| --- | ---: | ---: | ---: |
+| FP16 to FP32 | 137 | 32 | 4.8 |
+| FP32 to FP16 | 136 | 38 | 6.5 |
+| sum of x y, halves in memory, FP32 code | 281 | 66 | 12.7 |
+| y += a x, FP16 instructions | 351 | 38 | 11.2 |
+| the same, all FP32 | 6.9 | 6.4 | 6.9 |
+| matrix product, FP16 (8 FMLA by element) | 3165 | 267 | 72 |
+| the same with FP32 (16 FMLA) | 34 | 35 | 34 |
+
+So FP32 is still twice as fast in a matrix product, and FP16 stays hidden. How the code works:
+
+- **Unpack**: `h << 13` and `(h >>s 3) & 0x8fff` are the two words of the single with the value times 2^-112, also for zero and
+  subnormal halves. Sums use these numbers as they are, products need one factor 2^127.
+- **Round**: add 1.5 * 2^(e + 13), with e the exponent of the single, at least the one of the smallest normal half. The last digit
+  of that sum is the one of the half, so the addition of Wasm rounds to even, and the lower 16 bits are the digits.
+- **Checks**: an operand or a result from the cell `HALF_AT` on (0x7c00) leaves the module before a register is written, and FCVTL
+  and FCVTN call the function (`settle`). With FZ16 the cell is 0, so everything leaves.
+- `test/halves.test.mjs` compares numbers that are hard to round with the interpreter, with `QEMU=1` with QEMU. The loops of
+  `ops.mjs` flatter this code: they calculate the same numbers again, and V8 leaves that out.
+- BF16 is hidden, too: BFDOT and BFMMLA round each sum to odd and flush subnormals, 3.7 ns against 0.44 ns for
+  the FP32 code that programs use instead.
 
 HDR, later in the same benchmark, did not end either: it sets FPCR.FZ, as each program does that GCC links with `-ffast-math` or
 `-Ofast`. Modules with floats were only for FPCR = 0. Now a page that runs with FZ gets a module that can do both:
@@ -2203,8 +2231,9 @@ HDR, later in the same benchmark, did not end either: it sets FPCR.FZ, as each p
 - An instruction with floats that has no code for this calls the function of the interpreter (`flushes_all`).
 - `test/flush.c` checks 76 instructions next to that limit against QEMU, random numbers do not find it.
 
-Geekbench in Node.js on the cloud machine (its own numbers need the internet, so there are none): HDR 25 -> 630 million instructions
-per second, and all tests end.
+Geekbench in Node.js on the cloud machine, one CPU (its own numbers need the internet, so there are none): HDR 25 -> 630 million
+instructions per second. All 16 tests of the single-core part end, after 23 minutes. The multi-core part was in its sixth
+test when the run was stopped after 40 minutes.
 
 ## The price of a module (2026-12-27)
 

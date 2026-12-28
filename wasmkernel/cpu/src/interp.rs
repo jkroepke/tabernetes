@@ -2395,7 +2395,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
         if why != R_TABLE {
             if (*r).fpcr != jit::FPCR {
                 jit::FPCR = (*r).fpcr;
-                jit::flush_to_zero((*r).fpcr & crate::fp::FPCR_FZ != 0);
+                jit::flush_to_zero((*r).fpcr);
                 mmu::renew();
             }
             left = turns(r, left, why >= R_FAR);

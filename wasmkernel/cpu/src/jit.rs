@@ -273,8 +273,10 @@ const L_V: u32 = 70;
 const VT0: u32 = 102;
 /// what `flush` looks at
 const VF: u32 = VT0 + 7;
+/// eight more for the code for half precision
+const VH: u32 = VT0 + 8;
 /// behind the vectors: the locals of the code for crypto (8 of 32 bits, 8 of 64 bits)
-const VT_END: u32 = VT0 + 8;
+const VT_END: u32 = VH + 8;
 const N_LOCALS: usize = (VT_END + 16) as usize;
 /// A call of the program is a call of the module of its target up to this depth, so that
 /// the return is a return: the engine and the CPU predict it, and the caller has its
@@ -5559,7 +5561,12 @@ pub fn wanted(flags: u32) -> bool {
 /// What a module with PAGE_FZ compares floats with, singles and then doubles. A smaller one is flushed to
 /// zero: the smallest normal number, or 0. And a result that may have been smaller before it was
 /// rounded is the work of the interpreter: that number, or a NaN, which nothing is equal to.
-pub unsafe fn flush_to_zero(on: bool) {
+///
+/// And what the code for half precision (`jit_half.rs`) leaves to the interpreter: a half as large as
+/// infinity, or all if they are flushed to zero.
+pub unsafe fn flush_to_zero(fpcr: u32) {
+    let on = fpcr & fp::FPCR_FZ != 0;
+    *(crate::layout::HALF_AT as *mut [u16; 8]) = [if fpcr & fp::FPCR_FZ16 != 0 { 0 } else { 0x7c00 }; 8];
     let at = crate::layout::FZ_AT as *mut u64;
     let (single, double) = (f32::MIN_POSITIVE.to_bits() as u64 * 0x1_0000_0001, f64::MIN_POSITIVE.to_bits());
     for (i, v) in (if on { [single, single, double, double] } else { [0, !0, 0, !0] }).into_iter().enumerate() {
@@ -5645,7 +5652,7 @@ pub unsafe fn init() {
     if PRICE[0] == 0 {
         PRICE = host_price();
     }
-    flush_to_zero(false);
+    flush_to_zero(0);
     let mut j = Jit::new(core::ptr::null());
     let x = (1.0f64 + 1.0 / (1u64 << 30) as f64).to_le_bytes();
     let y = (-(1.0f64 + 1.0 / (1u64 << 29) as f64)).to_le_bytes();

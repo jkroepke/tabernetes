@@ -12,6 +12,9 @@
 
 use super::*;
 
+#[path = "jit_half.rs"]
+mod half_code;
+
 // v128
 const VA: u32 = VT0 + 2;
 const VB: u32 = VT0 + 3;
@@ -166,6 +169,9 @@ impl Jit {
 
     /// The vectors of `insn` that have code here. False: not one of them.
     pub(super) unsafe fn vectors(&mut self, insn: u32) -> bool {
+        if self.half(insn) {
+            return true;
+        }
         if insn & 0x7f00_0000 == 0x1e00_0000 {
             return self.scalar_float(insn);
         }

@@ -42,6 +42,8 @@ pub const OPS_AT: u32 = BASE + 0x444;
 pub const VZERO_AT: u32 = BASE + 0x450;
 /// what modules flush to zero, four vectors (`jit::flush_to_zero`)
 pub const FZ_AT: u32 = BASE + 0x460;
+/// from which half on modules leave an instruction to the interpreter, in eight lanes
+pub const HALF_AT: u32 = BASE + 0x4a0;
 /// the tables of `crypto`, 25 of 16 bytes
 pub const TABLES_AT: u32 = BASE + 0x500;
 /// the vector registers in `Regs`
