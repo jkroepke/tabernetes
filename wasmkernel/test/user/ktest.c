@@ -459,6 +459,49 @@ static void test_ptrace(void)
   CHECK("ptrace exit", WIFEXITED(st) && WEXITSTATUS(st) == 23, "%x", st);
 }
 
+/* A step over a system call ends behind it, not behind the next instruction */
+void three_calls(void);
+extern const char three_calls_end[];
+__asm__(".text\n.global three_calls, three_calls_end\n"
+        "three_calls: mov x8, #173\n svc #0\n mov x9, #1\n svc #0\n svc #0\n mov x9, #2\nthree_calls_end: ret\n");
+static void test_step_over_calls(void)
+{
+  struct user_regs_struct regs;
+  struct iovec iov = { &regs, sizeof(regs) };
+  int st, steps = 0, wrong = 0;
+  pid_t pid = fork();
+
+  if (!pid) {
+    ptrace(PTRACE_TRACEME, 0, 0, 0);
+    raise(SIGSTOP);
+    three_calls();
+    _exit(0);
+  }
+  waitpid(pid, &st, 0);
+  while (!ptrace(PTRACE_SINGLESTEP, pid, 0, 0) && waitpid(pid, &st, 0) == pid && WIFSTOPPED(st)) {
+    ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov);
+    if (regs.pc >= (uintptr_t)three_calls && regs.pc <= (uintptr_t)three_calls_end)
+      wrong += regs.pc != (uintptr_t)three_calls + 4 * steps++;
+  }
+  CHECK("ptrace single step over system calls", steps == 7 && !wrong, "%d steps, %d wrong", steps, wrong);
+}
+
+/* --- no memory left --- */
+/* The load in look() needs two pages of this file at the same time: its own, and the one that it reads.
+ * When there is only one page left for both, the OOM killer has to end the program. */
+#define MIB (1 << 20)
+static const unsigned char far_away[MIB] __attribute__((aligned(4096))) = { [MIB / 2] = 1 };
+__attribute__((noinline, aligned(4096))) static int look(const volatile unsigned char *p) { return *p; }
+static void take_all_memory(void)
+{
+  for (;;) {
+    char *p = mmap(NULL, MIB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+    if (p == MAP_FAILED) return;
+    for (int i = 0; i < MIB; i += 4096) p[i] = look(far_away + MIB / 2);
+  }
+}
+
 /* --- the vdso: the clock without a system call --- */
 static long long ts_ns(const struct timespec *t) { return t->tv_sec * 1000000000LL + t->tv_nsec; }
 
@@ -559,7 +602,8 @@ int main(int argc, char **argv)
   if (all || !strcmp(which, "mm")) test_mm();
   if (all || !strcmp(which, "signals")) test_signals();
   if (all || !strcmp(which, "threads")) test_threads();
-  if (all || !strcmp(which, "ptrace")) test_ptrace();
+  if (all || !strcmp(which, "ptrace")) { test_ptrace(); test_step_over_calls(); }
+  if (!strcmp(which, "take-all-memory")) take_all_memory();
   printf(failed ? "ktest: %d FAILED\n" : "ktest: all ok\n", failed);
   return failed != 0;
 }

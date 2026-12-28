@@ -2,6 +2,7 @@
 // namespace. Skipped without its files:
 //   INIT     the init of tabernetes
 //   IMAGES   directory with the images of test/pull.sh (busybox)
+//   KTEST_STATIC  aarch64-linux-gnu-gcc -O2 -pthread -static user/ktest.c (for one test)
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -474,4 +475,11 @@ test("out of memory ends the container, the others go on", { skip, timeout: 6000
   pod.line.send("kill 0 9");
   assert.equal(await pod.wait("exit 0", (l) => l.startsWith("exit 0 ")), "exit 0 137");
   assert.ok(!pod.control.includes("oom 0"));
+});
+
+test("out of memory ends a program whose own pages are the last ones", { skip: skip || (!env.KTEST_STATIC && "KTEST_STATIC is not set"), timeout: 30000 }, async (t) => {
+  // two pages of its file take the place of each other: the kernel hung, and no message came through
+  const pod = await start(t, [{ args: ["/ktest.bin/init", "take-all-memory"] }], {}, { files: { "ktest.bin/init": fs.readFileSync(env.KTEST_STATIC) } });
+  assert.equal(await pod.wait("exit 0", (l) => l.startsWith("exit 0 "), 20000), "exit 0 137");
+  assert.ok(pod.control.includes("oom 0"), pod.control.join("|"));
 });
