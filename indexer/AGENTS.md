@@ -3,9 +3,10 @@
 Notes for agents and humans who change the index service, or how the page uses it. The rules of the repository and the decisions that concern
 all of it are in the [AGENTS.md](../AGENTS.md) at its root. Read this before you change or measure
 something here, and add what you learn to it in the same pull request. Paths start at the root of
-the repository.
+the repository. How to measure, and all results, are in [BENCH.md](BENCH.md); here is only the number
+that decided something.
 
-## Design and numbers
+## Design
 
 - **A pod starts with parts of its image** (`indexer/`, `wasmkernel/api/parts.mjs`,
   2026-12-26): off unless the mirror in `registry` has `parts`, the URL of an
@@ -46,31 +47,16 @@ the repository.
     program waits says so on a BroadcastChannel, and the others stop their background
     (`#yield` in `parts.mjs`). A request of the background that is larger than what
     comes in one round trip ends then, and the rest of it comes later. Before, a pod
-    waited for the rest of the image of the one before. HTTPD right behind nginx,
-    M4, 6 rounds, medians: 2994 -> 1650 ms with 50 Mbit/s and 30 ms, 2134 -> 1374
-    ms with 200 Mbit/s and 100 ms, on a real node 5.9 -> 3.1 s. The price: both
-    images are whole later, 2 % on the first link and 10 % on the second.
+    waited for the rest of the image of the one before: HTTPD right behind nginx
+    takes 1650 instead of 2994 ms (M4, 50 Mbit/s and 30 ms). The price: both
+    images are whole a little later.
   - A `registry:3` answers a range request with the whole layer (200) while the
     layer is not in its cache, and keeps it only if somebody reads it to the
     end: then the loader does that.
-  - Headless Chromium, 4 cloud cores, 50 Mbit/s and 30 ms, first visit, 5
-    alternating rounds, medians, `kubectl run` until the program is up (CPU of
-    all processes until then): nginx 10.5 -> 3.7 s (4.2 -> 2.8), httpd 7.9 ->
-    2.7 (3.6 -> 2.2), Node.js 14.0 -> 7.3 (11.2 -> 7.1), Python 11.1 -> 8.4
-    (13.4 -> 12.9), Java 19.1 -> 4.8 (13.0 -> 4.9), Redis 10.1 -> 5.9 s (7.6 ->
-    5.4). The whole image of nginx is there after 11.3 instead of 10.5 s, for 5.4
-    instead of 4.2 s of CPU. On an unlimited link nginx does not start sooner
-    (1034 against 1058 ms, 2 rounds), and a second pod right behind it took
-    371 instead of 231 ms.
-  - With `no-store` and the learned parts, the same but 2-3 rounds, first nginx
-    whole / in parts before / without a list / with one: 50 Mbit/s and 30 ms
-    11.1 / 3.9 / 4.0 / 3.9 s, 100 ms 11.2 / 7.1 / 6.1 / 4.2 s, 250 ms 11.7 /
-    13.4 / 9.2 / 5.9 s; 200 Mbit/s and 30 ms 3.2 / 2.4 / 2.3 / 1.4 s, 100 ms 3.4
-    / 5.7 / 3.4 / 2.3 s. Before, parts were slower than the whole image for a
-    visitor far away. 100 Mbit/s and 40 ms, before -> with a list (CPU): nginx
-    3.3 -> 1.7 s (3.6 -> 3.0), httpd 2.3 -> 1.3 (2.5 -> 2.1), Node.js 6.1 -> 3.6
-    (8.4 -> 6.5), Python 7.5 -> 5.3 (15.3 -> 13.2), Java 4.3 -> 2.8 (6.4 ->
-    4.8), Redis 5.1 -> 2.7 (6.9 -> 5.0).
+  - What it brings: nginx starts in 3.7 instead of 10.5 s on a link of 50 Mbit/s,
+    and not sooner on an unlimited one. The whole image comes a little later and
+    costs more CPU time. Before the learned parts and `no-store`, parts were slower
+    than the whole image for a visitor far away (200 Mbit/s and 100 ms).
   - No gain beyond the noise: places every 64 or 128 KiB, none or two parts
     ahead, a read-ahead that grows (on a near link).
-  - Test: `wasmkernel/test/browser/parts.cjs`, with the indexer.
+  - Test: `e2e/parts.cjs`, with the indexer.

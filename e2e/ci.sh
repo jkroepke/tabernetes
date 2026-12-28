@@ -2,7 +2,7 @@
 # Runs one of the browser checks against dist/, with its page and what else it needs. For
 # .github/workflows/release-checks.yaml, and the same command works on a computer:
 #
-#   ci.sh pods|node|nodes|guest|embed|open|kubeapi|parts|update|conformance [regular expression]
+#   ci.sh pods|node|nodes|guest|remotenode|embed|open|kubeapi|parts|update|conformance [regular expression]
 #
 # NODE_PATH        a node_modules with playwright (and puppeteer-core for FIREFOX)
 # FIREFOX          the program: the check runs in it and not in Chromium
@@ -21,7 +21,7 @@ trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 page=(env OUTSIDE_PORT=80 "REGISTRIES=registry.k8s.io,quay.io")
 if [ "$check" = parts ]; then
   index="$(mktemp -d)"
-  (cd ../../../indexer && go build -o "$index/indexer" .)
+  (cd ../indexer && go build -o "$index/indexer" .)
   "$index/indexer" -dir "$index/data" -upstream http://127.0.0.1:8079 &
   pids+=("$!")
   # a link of 50 Mbit/s
@@ -34,7 +34,7 @@ curl -sSf --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null http://127
 case "$check" in
 pods) node check.cjs ;;
 node | nodes | embed | open | kubeapi) node "$check.cjs" ;;
-guest) GUEST="${FIREFOX:+firefox}" node guest.cjs ;;
+guest | remotenode) GUEST="${FIREFOX:+firefox}" node "$check.cjs" ;;
 parts)
   # the service makes an index at the first pull, and a pod starts sooner only with one
   node parts.cjs "a pod starts before its image is there" >/dev/null || true

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { browserOf, invitation, joinLink, ownFiles } from "./guest.js";
+import { browserOf } from "./browser.js";
+import { invitation, joinLink, ownFiles } from "./guest.js";
 
-test("the browser of a guest, for the OS image of its node", () => {
+test("the browser, for the OS image of a guest and the name of the computer in a pod", () => {
   const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)", win = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
   for (const [want, userAgent, platform] of [
     ["Safari 27.0 on macOS", `${mac} Version/27.0 Safari/605.1.15`],

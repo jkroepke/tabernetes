@@ -9,10 +9,10 @@
 //   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
 //                      and not asked again (REFRESH=1: tags are)
 //
-// DIST    dist/ of `mise run build` (default: ../../../dist)
+// DIST    dist/ of `mise run build` (default: ../dist)
 // CACHE   directory for manifests and blobs (default: $TMPDIR/tabernetes-registry)
 // PORT    default 8079
-// NPM     the unpacked npm package (default: ../../../.build/npm of `mise run npm`)
+// NPM     the unpacked npm package (default: ../.build/npm of `mise run npm`)
 // FRAMES_PORT   the other origin of its option frames (default 8078)
 // OUTSIDE_PORT  80: the same server there too, for pods that fetch http://<x>.localhost/outside
 // REGISTRY  a pull-through mirror that needs no token (default: Docker Hub)
@@ -31,7 +31,7 @@ import { Readable } from "node:stream";
 import { spawn, execFileSync } from "node:child_process";
 
 const env = process.env;
-const dist = path.resolve(env.DIST ?? path.join(import.meta.dirname, "../../../dist"));
+const dist = path.resolve(env.DIST ?? path.join(import.meta.dirname, "../dist"));
 const cache = path.resolve(env.CACHE ?? path.join(os.tmpdir(), "tabernetes-registry"));
 const delay = Number(env.DELAY ?? 0);
 const registries = (env.REGISTRIES ?? "").split(",").filter(Boolean);
@@ -92,7 +92,7 @@ function hubMirror() {
   return env.INDEXER ? { url, parts: url } : url;
 }
 
-const npm = path.resolve(env.NPM ?? path.join(import.meta.dirname, "../../../.build/npm"));
+const npm = path.resolve(env.NPM ?? path.join(import.meta.dirname, "../.build/npm"));
 const framesPort = Number(env.FRAMES_PORT ?? 8078);
 const npmPage = `<!doctype html>
 <meta charset="utf-8">

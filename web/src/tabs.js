@@ -192,7 +192,7 @@ export async function connectCluster(url, tries = 0) {
 
 // pipe connects a data channel and a message port: ArrayBuffers, null ends
 // the connection (k8s/tabernetes/tunnel.go, portConn).
-function pipe(dc, port) {
+export function pipe(dc, port) {
   dc.binaryType = "arraybuffer";
   const queue = [];
   let closing = false, used = false;

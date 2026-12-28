@@ -13,7 +13,7 @@ not as emulated instructions.
 | `host/` | the page side in JavaScript: `kernel.mjs` (boot, stacks, interrupts), `ahead.mjs` (the thread that compiles hot code), `tabfs.mjs` (files), `net.mjs`, `tcpip.mjs`, `flows.mjs` (pod to pod) and `http.mjs` (network), `podline.mjs` (the control line of init) |
 | `api/` | the [runtime API](#the-runtime-api): machines, containers, images |
 | `init/` | PID 1 of a pod, in C |
-| `test/` | tests and benchmarks in Node.js, `test/browser/` with the real page |
+| `test/` | tests and benchmarks in Node.js, `test/browser/` with the VM in a browser |
 | `Dockerfile` | puts the released kernel, the CPU and init into `dist/` |
 
 It is our own port. The other ports of Linux to Wasm run programs that were compiled to Wasm;
@@ -116,8 +116,8 @@ INIT=wasmkernel/dist/init node wasmkernel/test/app.mjs /tmp/nginx --http 80/
 console. `--mem` sets the memory in MiB, `--env K=V` adds a variable, `--until` ends the run at a
 line of the console. `REGISTRY` of `pull.sh` names a mirror that needs no token.
 
-In a browser, `test/browser/page.mjs` serves a build of tabernetes with a stand-in for the registry
-mirror, and `test/browser/check.cjs` runs the list of what a pod must do, in Chromium or Firefox.
+In a browser, `e2e/page.mjs` serves a build of tabernetes with a stand-in for the registry
+mirror, and `e2e/check.cjs` runs the list of what a pod must do, in Chromium or Firefox.
 
 ## The runtime API
 

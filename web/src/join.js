@@ -17,7 +17,7 @@ import { unsupported } from "./vm.js";
 const B = (s) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s) => `\x1b[2m${s}\x1b[0m`;
 export const DEFAULT_STUN = "stun:stun.l.google.com:19302";
-const USAGE = "usage: join [[--docker] [--keep] | --remote | --here [--cpus <n>] [--verbose] | --kubectl] [--relay <ntfy URL>]";
+const USAGE = "usage: join [[--docker] [--keep] | --remote [--kubelet virtual|real] | --here [--cpus <n>] [--verbose] | --kubectl] [--relay <ntfy URL>]";
 
 // Instead of --privileged. See docs/Node Container.md (the wiki) for why each flag is needed.
 const NODE_FLAGS = "--pull always --memory 2g --pids-limit 4096 --security-opt seccomp=unconfined --security-opt systempaths=unconfined --security-opt apparmor=unconfined --device /dev/net/tun";
@@ -438,6 +438,21 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     }
   };
 
+  // nodeInTab prepares a node in a VM, of this tab or of another browser. open(label) connects to its
+  // kubelet. uplink: its pods reach those of the tabs over it, and the other way round.
+  const nodeInTab = async (open) => {
+    const info = cluster ? await cluster.rpc("prepareJoin") : await globalThis.tabernetes.prepareJoin(open);
+    const token = await encodeToken({
+      v: 1, kind: "vm", n: info.name, ip: info.ip, t: info.token, ca: info.ca,
+      m: Object.keys(mirrorsOf(registry)), // for the containerd of the node
+      f: info.flannel,
+    });
+    const { port1: uplink, port2 } = new MessageChannel();
+    if (cluster) cluster.nodeNetwork(info.name, port2);
+    else globalThis.tabernetes.nodeNetwork(info.name, nodePeer(port2));
+    return { info, token, uplink };
+  };
+
   // here starts a node in this tab. log(text) gets the output of its agent.
   const here = async (log, { cpus, verbose, progress, pulled } = {}) => {
     if (unsupported) throw new Error(unsupported);
@@ -445,16 +460,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     if (!vm?.kernelURL) throw new Error("this page has no kernel for a node in the browser");
     let node = null;
     const open = (label) => (node ? node.open(label) : Promise.reject(new Error("the node starts")));
-    const info = cluster ? await cluster.rpc("prepareJoin") : await globalThis.tabernetes.prepareJoin(open);
-    const token = await encodeToken({
-      v: 1, kind: "vm", n: info.name, ip: info.ip, t: info.token, ca: info.ca,
-      m: Object.keys(mirrorsOf(registry)), // for the containerd of the node
-      f: info.flannel,
-    });
-    // its pods reach those of the tabs, and the other way round
-    const { port1: uplink, port2 } = new MessageChannel();
-    if (cluster) cluster.nodeNetwork(info.name, port2);
-    else globalThis.tabernetes.nodeNetwork(info.name, nodePeer(port2));
+    const { info, token, uplink } = await nodeInTab(open);
     node = nodeVM({
       vm, image, registry, info, token, cpus, verbose, uplink, log, progress, pulled,
       onChannel: (ch) => (cluster ? cluster.bridge(ch) : globalThis.tabernetes.attachChannel(ch)),
@@ -514,9 +520,20 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     if (bar) term.writeln("");
   };
 
+  // realGuest makes the node of a browser elsewhere with a real kubelet, whose VM runs there (realnode.js).
+  const realGuest = async (pc) => {
+    const open = channels(pc);
+    open.pc = pc;
+    const { info, token, uplink } = await nodeInTab(open);
+    if (cluster) cluster.dataChannels.set(info.name, open);
+    return { name: info.name, ip: info.ip, cluster: info.caHash, uplink, start: { info: { name: info.name, ip: info.ip }, token, image, registry } };
+  };
+  realGuest.api = (dc) => (cluster ? cluster.bridge(dc) : globalThis.tabernetes.attachChannel(dc));
+
   // guest prepares the link for one browser elsewhere, with its QR code. on gets every change
   // ({state, name, error}, inviteGuest in guest.js).
-  const guest = async ({ page = joinPage, relay: via = relay, on = () => {} } = {}) => {
+  const guest = async ({ page = joinPage, relay: via = relay, kubelet = "virtual", on = () => {} } = {}) => {
+    if (!["virtual", "real"].includes(kubelet)) throw new TypeError("join: kubelet is virtual or real");
     if (!vm) throw new Error("this page runs no pods, so another browser cannot run them for it either");
     const href = relayURL(via);
     if (!href) throw new TypeError(`join: ${BAD_RELAY}`);
@@ -533,7 +550,9 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
       page: new URL(page ?? here, location.href).href, relay: href, stun,
       vm: { registry, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
       open: async (port, cfg) => (cluster ? cluster.openGuest(port, cfg) : (await serveTab(port, cfg)).name),
+      real: kubelet === "real" ? realGuest : undefined,
       leave(name) {
+        cluster?.dataChannels.delete(name);
         if (cluster) cluster.rpc("nodeLeft", name).catch(() => {}); // or the cluster is gone
         else globalThis.tabernetes.dropNode(name);
       },
@@ -553,18 +572,19 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
   };
 
   // joinGuest is join --remote.
-  const joinGuest = async (via, { term, active }) => {
+  const joinGuest = async (via, kubelet, { term, active }) => {
     let last = null, told = false;
-    const p = await guest({ relay: via, on: (c) => { last = c; } });
+    const p = await guest({ relay: via, kubelet, on: (c) => { last = c; } });
     for (const l of qrLines(p.url)) term.writeln(l);
     term.writeln("");
     term.writeln(`Scan it with a phone, or open the link in any browser: ${p.url}`);
-    term.writeln(DIM("That browser runs pods of this cluster, as long as its page and this tab are open. The link is for one browser."));
+    term.writeln(DIM(`That browser runs ${kubelet === "real" ? "a real node" : "pods"} of this cluster, as long as its page and this tab are open. The link is for one browser.`));
+    if (kubelet === "real") term.writeln(DIM("It is for a computer: the node needs up to 4 GB of memory there."));
     if (/^(localhost|127\.|\[::1\])/.test(new URL(p.url).hostname)) term.writeln(`Only a browser on this computer can open ${new URL(p.url).hostname}. Another device needs a page with https in your network or on the internet.`);
     term.writeln("Waiting for the browser... Ctrl-C drops the link.");
     while (active()) {
       if (last?.state === "joined") {
-        term.writeln(`${last.name} joined. ${B("kubectl get nodes")} shows it, and ${B(`unjoin ${last.name}`)} removes it.`);
+        term.writeln(`${last.name} joined. ${B("kubectl get nodes")} shows it${kubelet === "real" ? " once its kubelet runs" : ""}, and ${B(`unjoin ${last.name}`)} removes it.`);
         return 0;
       }
       if (last?.state === "connecting" && !told) { told = true; term.writeln("A browser opened the link, connecting..."); }
@@ -594,7 +614,8 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
       `                ${B("--verbose")} shows all that the kubelet and containerd log.`,
       `${B("join --remote")}   another browser as a node, on a phone or a computer: scan the QR code or`,
       `                open the link. It needs Chrome 137, Firefox 153 or Safari 27 (iOS 27).`,
-      `                ${B("unjoin browser-<n>")} removes it.`,
+      `                ${B("unjoin browser-<n>")} removes it. With ${B("--kubelet real")} that browser runs`,
+      `                a whole node like ${B("--here")}, for a computer: it needs up to 4 GB of memory.`,
       `${B("join --kubectl")}  run kubectl outside the browser: the same node image forwards`,
       `                127.0.0.1:6443 to the cluster and prints a kubeconfig.`,
       `                ${B("unjoin kubectl-<n>")} takes the access back.`,
@@ -661,9 +682,9 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     },
     // what the nodes in this tab use (usage.js)
     usage: async () => (await Promise.all(nodes.filter((n) => n.here).map((n) => n.pc.usage()))).flat(),
-    async join({ here: inTab = false, cpus, verbose, log = () => {}, onProgress, keep: keepIt = false, relay: via = relay, docker, publish, advertise, remote: aGuest = false, page, onChange } = {}, nodeReady) {
+    async join({ here: inTab = false, cpus, verbose, log = () => {}, onProgress, keep: keepIt = false, relay: via = relay, docker, publish, advertise, remote: aGuest = false, kubelet, page, onChange } = {}, nodeReady) {
       if (aGuest) {
-        if (inTab || keepIt || docker || publish || advertise !== undefined) throw new TypeError("join: remote is another browser, it goes with page, relay and onChange only (for a docker node on another machine: publish)");
+        if (inTab || keepIt || docker || publish || advertise !== undefined) throw new TypeError("join: remote is another browser, it goes with kubelet, page, relay and onChange only (for a docker node on another machine: publish)");
         let joined;
         const ready = new Promise((resolve, reject) => {
           joined = async (c) => {
@@ -674,9 +695,10 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
           };
         });
         ready.catch(() => {}); // the caller may never await it
-        const p = await guest({ page, relay: via, on: (c) => { joined(c).catch(() => {}); onChange?.(c); } });
+        const p = await guest({ page, relay: via, kubelet, on: (c) => { joined(c).catch(() => {}); onChange?.(c); } });
         return { url: p.url, svg: qrSVG(p.url), ready, close: p.close };
       }
+      if (kubelet !== undefined) throw new TypeError("join: kubelet goes with remote only, the other nodes have a real one");
       if (inTab) {
         if (keepIt || docker || publish || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without docker, keep, publish and advertise");
         const { info, node } = await here(log, { cpus, verbose, progress: onProgress, pulled: (m) => log(`${pulledText(m)}\n`) });
@@ -750,7 +772,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
 
   const builtins = {
     async join(args, { term, ask, active }) {
-      let keepIt = false, kubectl = false, inTab = false, aGuest = false, docker = false, verbose = false, cpus, via = relay;
+      let keepIt = false, kubectl = false, inTab = false, aGuest = false, docker = false, kubelet = "virtual", verbose = false, cpus, via = relay;
       for (let i = 0; i < args.length; i++) {
         if (args[i] === "--help" || args[i] === "-h") { help(term); return; }
         if (args[i] === "--keep") keepIt = true;
@@ -758,6 +780,8 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
         else if (args[i] === "--here") inTab = true;
         else if (args[i] === "--remote") aGuest = true;
         else if (args[i] === "--docker") docker = true;
+        else if (args[i] === "--kubelet" && args[i + 1]) { aGuest = true; kubelet = args[++i]; }
+        else if (args[i].startsWith("--kubelet=")) { aGuest = true; kubelet = args[i].slice(10); }
         else if (args[i] === "--verbose") inTab = verbose = true;
         else if (args[i] === "--cpus" && args[i + 1]) { inTab = true; cpus = Number(args[++i]); }
         else if (args[i].startsWith("--cpus=")) { inTab = true; cpus = Number(args[i].slice(7)); }
@@ -779,7 +803,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
         }
       }
       if (aGuest) {
-        try { return await joinGuest(via, { term, active }); } catch (e) {
+        try { return await joinGuest(via, kubelet, { term, active }); } catch (e) {
           term.writeln(`join: ${e.message}`);
           return 1;
         }

@@ -69,6 +69,8 @@ check("lscpu", async () => {
   const lines = out.split("\n").map((l) => l.split(":").map((x) => x.trim()));
   const cpu = ["Vendor ID", "Model name", "Model"].map((name) => lines.filter(([k]) => k === name).map(([, v]) => v).join()).join(" ");
   assert(cpu === `jkroepke tabernetes ${release === "dev" ? 0 : release}`, out);
+  const product = await ok("kubectl exec web -- cat /sys/class/dmi/id/product_name");
+  assert(/^tabernetes in (Chrome|Firefox|Safari) [\d.]+ on \w+$/.test(product.trim()), product);
 });
 
 check("exec -i", async () => {
@@ -1534,7 +1536,7 @@ spec:
 });
 
 check("kubectl top and the HorizontalPodAutoscaler, with metrics-server", async () => {
-  const yaml = fs.readFileSync(path.join(__dirname, "../../../examples/metrics-server.yaml"), "utf8");
+  const yaml = fs.readFileSync(path.join(__dirname, "../examples/metrics-server.yaml"), "utf8");
   await apply(`${yaml.replace(/initialDelaySeconds: 20\n +periodSeconds: 10/, "periodSeconds: 2")}
 ---
 apiVersion: apps/v1
