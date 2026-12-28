@@ -93,9 +93,13 @@ VM" are that runtime, in tabernetes v1.28. "Wasm kernel, i386" is the first vers
   `a64_run(regs, budget)`, handle the event (system call, fault, undefined instruction,
   `brk`, step), signals, rescheduling. A slice is 100000 instructions; then the clock
   and the interrupts are polled. Every 5 ms the host gets a turn of its event loop (a
-  MessageChannel, not `setTimeout`).
+  MessageChannel, not `setTimeout`). A system call counts as 500 instructions, but some take milliseconds. So since
+  2026-12-28 the clock ends a slice, too, and gives the host its turn, also inside a long call (`cond_resched()`): with
+  two `cp` of 100 MB, network and terminal waited up to 172 ms before.
 - **Interrupts are polled.** The host sets bits of `wasm_irq_pending`; the kernel looks at
-  them at the end of a slice, in the idle task and in `cpu_relax()`. The clock is
+  them at the end of a slice, in the idle task, in `cpu_relax()`, where interrupts are enabled, and in
+  `need_resched()` and `cond_resched()`. A loop in the kernel that has none of these holds the CPU until it ends, and
+  soon the others: one read of 1 GiB from `/dev/urandom` did it for 2.2 s until 2026-12-28. The clock is
   `performance.now()`, the timer a deadline that is compared with it. The polled tick
   passes registers (`set_irq_regs`): without them `tick_nohz_handler()` skips
   `update_process_times()`, and a task that never sleeps saw no timer wheel, no scheduler
