@@ -132,6 +132,8 @@ mkdir -p "$out/vm"
 (cd wasmkernel/dist && cp -R vmlinux.wasm a64-cpu.wasm init licenses "$out/vm/"
   # the kernel of join --here, in the kernel releases from wasm.3 on
   if [ -d node ]; then cp -R node "$out/vm/"; fi)
+# a page needs no names of functions
+find "$out/vm" -name "*.wasm" -exec node wasmkernel/strip.mjs {} +
 kernel="$(cat "$out/vm/licenses/linux-release.txt")"
 mise run wasm-exec
 cd web

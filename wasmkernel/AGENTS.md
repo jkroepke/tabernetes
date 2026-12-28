@@ -249,7 +249,8 @@ and the block layer). Most of the code is networking (`net/ipv4`, `net/core` and
 1.3 MB), `fs`, `mm`, `lib` and `kernel` are 0.2-0.4 MB each, `arch/wasm` 17 KiB, the names
 of the functions 0.4 MB. `WebAssembly.compile` of it takes ~20 ms (Node.js 24: the functions
 are compiled at their first call), so its size is a matter of the download only.
-`wasm-opt --strip-debug` drops the names (-8 %), but then a profile has no function names.
+`strip.mjs` drops the names from the copy in `dist/vm` (1.69 -> 1.56 MB gzip, the kernel of a
+node 2.86 -> 2.65); `wasmkernel/dist` keeps them, because a profile needs them.
 
 Tried and dropped:
 
@@ -291,6 +292,12 @@ Tried and dropped:
   5.05 -> 5.24 and 9.14 -> 9.21 s. The module grows from 4.74 to 5.26 MB. `wasm-opt -O3`:
   nginx 442 -> 449 ms, script 391 -> 482 ms and 4.17 -> 4.89 s of CPU. A profile would also
   have to be recorded again for every kernel.
+- **`wasm-opt` only in releases** (2026-12-28, Binaryen 134, v2.3.0): kernels with `-O2`, CPU
+  with `-O3`, without names: gzip 1.69 -> 1.37 MB, the kernel of a node 2.86 -> 2.41, the CPU 132
+  -> 123 KB, 75 s more in CI. All tests pass, but on the M4 (Chrome 159, the real page, 12
+  alternating rounds) the first nginx pod takes 928 -> 948 ms of CPU, more in 11 of 12 rounds, at
+  the same wall time (325 -> 324 ms). 0.2 MB beyond `strip.mjs` are not worth that. The first
+  module of the control plane through `-O2` takes 5.6 minutes, and its download stays 14.36 MB.
 - Faster copies of a few bytes (`get_user`, `put_user`) and names compared a word at a time
   (`DCACHE_WORD_ACCESS`) were not built: all of these functions together are < 0.3 % of an
   nginx start and ~1 % of the shell script and of the file reader (same profiles).

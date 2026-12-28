@@ -352,6 +352,8 @@ lines and links to `docs/`.
 - **Trimming controllers or APIs**: rejected (-0.4 s boot only).
   The `providerless` build tag of k0s/k3s is a no-op since v1.37.
 - **wasm-opt -Oz**: -0.6 % zst, no faster boot. Rejected.
+  Again on 2026-12-28, also as a slower build only for releases: "`wasm-opt` only
+  in releases" in `wasmkernel/AGENTS.md`.
 - **`GOWASM=satconv,signext`**: no-op, Go 1.27 always emits both.
 - **Eager Wasm compile** (no lazy compile): 2.9 s instead of 0.4 s.
 - **Leader/follower etcd replication between tabs**: moot with the
