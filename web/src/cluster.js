@@ -14,6 +14,7 @@ import { instantiate, runGo } from "./wasm.js";
 import { unpackFrame } from "./zstd.js";
 import { serveTab } from "./bridge.js";
 import { nodePeer } from "./links.js";
+import { nodeDown, nodeUp } from "./nodegateway.js";
 import { sayAllGone } from "./relay.js";
 import { clusterLock } from "./running.js";
 
@@ -277,10 +278,16 @@ function open(id, label, extra = {}) {
 }
 
 // openNode opens a data channel to a docker node through one of the tabs that
-// are connected to it, or else through the tab that ran join.
-function openNode(name, label, fallback) {
-  const id = [...(peers.get(name) || [])].find((id) => tabs.has(id)) ?? fallback;
+// are connected to it, or else through the tab that ran join. tab: the one to take if it can.
+function openNode(name, label, fallback, tab) {
+  const id = peers.get(name)?.has(tab) && tabs.has(tab) ? tab : [...(peers.get(name) || [])].find((id) => tabs.has(id)) ?? fallback;
   return open(id, label, { dc: name });
+}
+
+// forgetNode: no tab is connected to the docker node name anymore.
+function forgetNode(name) {
+  peers.delete(name);
+  nodeDown(name);
 }
 
 // signal hands the offer of a tab to a docker node and returns its answer,
@@ -312,7 +319,7 @@ async function signal(from, name, sdp) {
 function leave(id, joined) {
   for (const [name, ids] of peers) {
     if (ids.delete(id) && !ids.size) {
-      peers.delete(name);
+      forgetNode(name);
       globalThis.tabernetes?.dropNode(name);
     }
   }
@@ -327,7 +334,7 @@ const methods = {
     await ready;
     const tab = tabs.get(id);
     if (!tab?.session) throw new Error("the tab has no session port");
-    const session = await serveTab(tab.session, cfg);
+    const session = await serveTab(tab.session, cfg, id);
     tab.stopped = session.stopped;
     if (tabs.get(id)) tab.nodes.push(session.name);
     else globalThis.tabernetes.dropNode(session.name); // closed meanwhile
@@ -339,7 +346,7 @@ const methods = {
     await ready;
     const tab = tabs.get(id), port = tab?.guests?.shift();
     if (!port) throw new Error("the browser has no session port");
-    const { name } = await serveTab(port, cfg);
+    const { name } = await serveTab(port, cfg, id);
     if (tabs.get(id)) tab.nodes.push(name);
     else globalThis.tabernetes.dropNode(name); // closed meanwhile
     return name;
@@ -360,6 +367,7 @@ const methods = {
   meshUp(id, name) {
     if (!peers.has(name)) peers.set(name, new Set());
     peers.get(name).add(id);
+    void nodeUp(name, (tab) => openNode(name, "gateway", id, tab));
     for (const [other, port] of tabs) if (other !== id) port.postMessage({ type: "mesh", name });
   },
   // meshDown: the connection of the tab to the node failed. A failed
@@ -370,7 +378,7 @@ const methods = {
   meshDown(id, name) {
     const ids = peers.get(name);
     if (!ids?.delete(id) || ids.size) return;
-    peers.delete(name);
+    forgetNode(name);
     globalThis.tabernetes?.dropNode(name);
   },
   // prepareKubectl is join --kubectl: a paired kubectl outside the browser.
@@ -387,12 +395,12 @@ const methods = {
   async unjoin(id, name) {
     await ready;
     await globalThis.tabernetes.unjoin(name);
-    peers.delete(name);
+    forgetNode(name);
   },
   // nodeLeft: a docker node said goodbye (join.js): it and its pods go.
   // A paired node stays (dropNode in tabs.go).
   nodeLeft(id, name) {
-    peers.delete(name);
+    forgetNode(name);
     // the name of a guest is free then, and the next one may join through another tab
     const tab = tabs.get(id);
     if (tab) tab.nodes = tab.nodes.filter((n, i) => i === 0 || n !== name);

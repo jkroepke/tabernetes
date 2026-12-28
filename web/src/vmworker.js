@@ -543,7 +543,15 @@ const ip4 = (s) => new Uint8Array(s.split(".").map(Number));
 // from this worker to the one of that pod (link), without the page. The rest stays
 // with the network (HTTP through fetch(), wasmkernel/host/http.mjs). When the page has a gateway,
 // Go decides about the addresses outside the cluster too, and the names have their real ones.
-let internet = null;
+// Without one, a node of join --docker is the gateway while it is connected (nodegateway.js).
+let internet = null, online = false, told = null;
+// setInternet: option is what vm.js sends, a gateway or {node: whether one is connected}
+function setInternet(option, net) {
+  online = !!option && (told ?? option.node !== false); // a message may have come before the network
+  internet = option ? new Gateway("node" in option ? nodeChannel : option, net) : null;
+}
+const channelWaits = [];
+const nodeChannel = () => new Promise((resolve) => { channelWaits.push(resolve); post({ type: "gateway" }); });
 const FETCH = "192.168.87.1"; // fetchAdapterIP in clusternet.go, OUTSIDE in tcpip.mjs
 let outbound = 0; // ids of what the pod opens: negative
 // may the pod reach names outside the cluster (a NetworkPolicy)? Go tells
@@ -567,9 +575,9 @@ function clusterNetwork(net, m) {
   const inCluster = (a) => { const u = ip4u(a); return nets.some(([n, mask]) => ((u & mask) >>> 0) === n) || serviceIPs.has(a.join(".")); };
   // an egress message may have come before the network
   if (!egressSet && m.egress != null) egress = !!m.egress;
-  internet = m.internet ? new Gateway(m.internet, net) : null;
+  setInternet(m.internet, net);
   // what fetch() is there for
-  const byFetch = (ip) => !internet || ip === FETCH;
+  const byFetch = (ip) => !online || ip === FETCH;
   const ask = (o, proto, ip, via) => {
     post({ type: "dial", id: outbound, proto, ip, port: o.port, via });
     return true;
@@ -610,8 +618,9 @@ function clusterNetwork(net, m) {
 function outside(id) {
   const c = conns.get(id), tcp = readers.has(id);
   unwire(id);
-  if (!c || !internet) return;
-  if (tcp) internet.connect(c);
+  if (!c) return;
+  if (!online) c.reset(HOST); // the node left meanwhile
+  else if (tcp) internet.connect(c);
   else internet.forward(c);
 }
 
@@ -675,8 +684,8 @@ function nodeNetwork(machine, m, image) {
     queueMicrotask(() => o.reset(PORT));
     return true;
   };
-  internet = m.internet ? new Gateway(m.internet, net) : null;
-  const toGateway = (ip) => internet && ip !== FETCH && ip !== m.gateway;
+  setInternet(m.internet, net);
+  const toGateway = (ip) => online && ip !== FETCH && ip !== m.gateway;
   net.claimFlow = (flow) => {
     if (elsewhere(flow, flow.ip)) return true;
     if (!toGateway(flow.ip)) return false;
@@ -700,7 +709,8 @@ function nodeNetwork(machine, m, image) {
     return true;
   };
   // The names that net.fetch below knows keep the address of fetch() (undefined), and there is no IPv6.
-  if (internet) net.resolveDNS = (q) => {
+  net.resolveDNS = (q) => {
+    if (!online) return undefined;
     const name = qname(q), type = name === null ? 0 : q[name.length + 15];
     return name === null || name === NODE_IMAGE || Object.hasOwn(m.mirrors, name) || type === AAAA ? undefined : internet.resolve(q);
   };
@@ -834,6 +844,9 @@ function receive(m) {
     case "outside": outside(m.id); break;
     case "link": links.add(m.link, m.port); break;
     case "unlink": links.remove(m.link); break;
+    // a node that is a gateway came, or the last one left; and the answer to nodeChannel
+    case "internet": online = told = m.available; break;
+    case "gateway": channelWaits.shift()?.(m.port); break;
     case "uplink": setUplink(m.port); break;
     // the endpoints of a Service with UDP changed
     case "recheck": vm?.network.flows.recheck(); break;

@@ -84,7 +84,7 @@ export async function connectCluster(url, tries = 0) {
         // The kube-apiserver to the kubelet of a docker node: a data channel.
         const openDC = dataChannels.get(data.dc);
         if (!openDC) { data.port.postMessage(null); break; }
-        openDC(data.label).then((dc) => pipe(dc, data.port), () => data.port.postMessage(null));
+        openDC(data.label).then((dc) => pipe(dc, data.port, data.label === "gateway"), () => data.port.postMessage(null));
         break;
       }
     }
@@ -191,11 +191,12 @@ export async function connectCluster(url, tries = 0) {
 }
 
 // pipe connects a data channel and a message port: ArrayBuffers, null ends
-// the connection (k8s/tabernetes/tunnel.go, portConn).
-export function pipe(dc, port) {
+// the connection (k8s/tabernetes/tunnel.go, portConn). tellFull: the port also gets {full} when messages
+// begin to wait here, and when none do anymore (nodegateway.js).
+export function pipe(dc, port, tellFull = false) {
   dc.binaryType = "arraybuffer";
   const queue = [];
-  let closing = false, used = false;
+  let closing = false, used = false, full = false;
   const flush = () => {
     // Chrome may report the states of a channel that a node opens in the wrong
     // order: "open", then "connecting" for good (1 of ~8000 channels). A message
@@ -203,6 +204,7 @@ export function pipe(dc, port) {
     // another channel (node/agent/apiconn.go).
     if (used && dc.readyState === "connecting") { dc.close(); return; }
     while (queue.length && dc.readyState === "open" && dc.bufferedAmount < 4 << 20) dc.send(queue.shift());
+    if (tellFull && full !== queue.length > 0) port.postMessage({ full: full = !full });
     if (closing && !queue.length) dc.close();
   };
   dc.bufferedAmountLowThreshold = 1 << 20;

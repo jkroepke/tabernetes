@@ -71,6 +71,7 @@ const other: { readonly tabs: number } | null = await runningCluster({ assets: "
 console.log(other?.tabs);
 createCluster(document.body, { links: true, onNodes: (nodes) => { for (const n of nodes) if (n.state === "connected" && !n.here) console.log(n.name); } });
 createCluster(document.body, { gateway: "ws://localhost:8090" });
+createCluster(document.body, { gateway: false });
 // @ts-expect-error: url is required
 createCluster(document.body, { gateway: { token: "a token" } });
 createCluster(document.body, { node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });

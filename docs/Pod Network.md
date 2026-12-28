@@ -176,7 +176,7 @@ Other names resolve to an address that goes out through `fetch()`, HTTP on
 port 80 only, and the server must allow other pages to read its answer (CORS).
 
 A page can have a gateway, a part of the [backend](Backend) that opens TCP connections, UDP and
-pings for the pods: [Internet for pods](Internet%20for%20Pods).
+pings for the pods. A connected Docker node is one, too: [Internet for pods](Internet%20for%20Pods).
 
 ## NetworkPolicies
 

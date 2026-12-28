@@ -56,6 +56,10 @@ function docker(...args) {
     r = await tab.sh(`kubectl run visitor --image busybox ${on} --restart=Never -- sh -c 'wget -qO- -T 10 http://web'`);
     r = await tab.until("kubectl logs visitor", (x) => x.out.includes("Welcome to nginx"), 60000);
     check("a Service by its name", r.ok, r.out);
+    // the node is the gateway of the pods in the tab (web/src/nodegateway.js)
+    await tab.sh(`kubectl run inside --image busybox --overrides '{"spec":{"nodeName":"tab-1"}}' -- sleep 9999; kubectl wait --for=condition=Ready pod/inside --timeout=60s`);
+    r = await tab.until("kubectl exec inside -- sh -c 'sleep 3 | nc -w 5 github.com 22'", (x) => x.out.startsWith("SSH-2.0"), 30000);
+    check("a pod in the tab reaches the internet through the node", r.ok, `${r.out}\n${(await tab.sh("kubectl exec inside -- nslookup github.com")).out}`);
     // the queue of nftables in the user namespace of the node
     const policy = (from) => tab.sh(`kubectl apply -f - <<'EOF'
 {apiVersion: networking.k8s.io/v1, kind: NetworkPolicy, metadata: {name: web}, spec: {podSelector: {matchLabels: {run: web}}, ingress: [

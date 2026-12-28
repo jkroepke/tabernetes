@@ -45,6 +45,9 @@ offer through the worker and a tab that is already connected (a data channel
 port. The node lives as long as one of these tabs is open; once none is left,
 the worker deletes the node, and the agent exits 30 seconds later.
 
+While the node is connected, the pods in the tab reach the internet through it:
+[Internet for pods](Internet%20for%20Pods#through-a-docker-node).
+
 A node of `join` leaves the cluster with its pods when its agent stops
 (Ctrl-C, `docker stop`): before it ends, it opens a data channel `bye` to
 every tab, and the tab drops the node.

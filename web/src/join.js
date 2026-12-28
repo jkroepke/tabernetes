@@ -9,6 +9,8 @@ import { DEFAULT_RELAY, exchange, gatheringComplete, sayGone } from "./relay.js"
 import { serveTab } from "./bridge.js";
 import { inviteGuest } from "./guest.js";
 import { nodePeer } from "./links.js";
+import { nodeDown, nodeUp } from "./nodegateway.js";
+import { pipe } from "./tabs.js";
 import { qrLines, qrSVG } from "./qr.js";
 import { progressLine } from "./progress.js";
 import { MAX_CPUS, nodeVM } from "./vmnode.js";
@@ -120,6 +122,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     if (cluster) cluster.rpc("nodeLeft", n).catch(() => {});
     else globalThis.tabernetes.dropNode(n);
     pc.close();
+    nodeDown(n);
     drop(n);
     render();
   };
@@ -133,6 +136,13 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     dc.onclose = () => { clearTimeout(t); reject(new Error("data channel closed")); };
   });
 
+  // gatewayOf returns what makes a data channel to the node for the pods that it is a gateway for (nodegateway.js).
+  const gatewayOf = (pc) => async () => {
+    const { port1, port2 } = new MessageChannel();
+    pipe(await channels(pc)("gateway"), port1, true);
+    return port2;
+  };
+
   // watch follows the connection of a node. With the control plane in the
   // shared worker, every tab connects to every docker node; the worker learns
   // which tabs it can reach the node through.
@@ -140,6 +150,8 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     let up = false;
     pc.onconnectionstatechange = () => {
       render();
+      if (pc.connectionState === "connected") void nodeUp(name, gatewayOf(pc));
+      else if (pc.connectionState === "failed") nodeDown(name);
       if (!cluster) {
         // A failed connection never recovers: free it and its data channels.
         // The node goes too, as with the shared worker (meshDown in
@@ -201,7 +213,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
       for (const s of paired.values()) clearTimeout(s.timer);
       paired.clear();
       dropGuests();
-      for (const n of nodes) n.pc?.close();
+      for (const n of nodes) { n.pc?.close(); nodeDown(n.info.name); }
       nodes.length = 0;
       tell();
     });
@@ -211,7 +223,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     // connections, so that the docker nodes end like after the last tab.
     const down = () => {
       dropGuests();
-      for (const { pc } of nodes) pc.close();
+      for (const { pc, info } of nodes) { pc.close(); nodeDown(info.name); }
       pending = null;
       render();
     };
@@ -233,7 +245,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     // dial it anew. The old peer would fail only after half a minute.
     const cur = nodes.find((n) => n.info.name === p.name && alive(n.pc));
     if (cur && cur.pc.connectionState !== "disconnected") return true;
-    cur?.pc.close();
+    if (cur) { cur.pc.close(); nodeDown(p.name); }
     drop(p.name);
     const pc = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] });
     const entry = { pc, info: { name: p.name } };
@@ -306,6 +318,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, relay = DEFAULT_RELAY, s
     clearTimeout(s.timer);
     paired.delete(name);
     for (const n of nodes) if (n.info.name === name) n.pc?.close();
+    nodeDown(name);
     for (let i = nodes.length - 1; i >= 0; i--) if (nodes[i].info.name === name) nodes.splice(i, 1);
     render();
   };

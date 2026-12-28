@@ -104,6 +104,8 @@ that decided something.
   server opens a socket of its own. So it needs no root, no TUN device and no NAT, runs in an empty container
   on every OS, and the pod gets its acknowledgements without a round trip to the server. The
   price: ICMP other than ping, and protocols other than TCP and UDP, do not work.
+- **A Docker node is a gateway too** (`node/agent/gateway.go`), with the same sessions over data channels. The page
+  sends an unknown message type (8) first there, so a session has to ignore those.
 - **One WebSocket per worker** (`web/src/gateway.js`), opened by the first packet that goes outside, so the data
   passes no other thread. The session has one more, for DNS. The messages are in
   `backend/gateway/session.go`. Each TCP stream has a window of 1 MiB per direction, so a slow reader does not stop

@@ -6,8 +6,46 @@ but outside the cluster only HTTP servers on port 80 that allow the page
 the tab have a real way out: any TCP connection (HTTPS, databases, SSH), UDP,
 ping, and DNS with the real addresses.
 
-The gateway is a part of the [backend](Backend), a small server that you run yourself. It is off
-without a token, and there is no public one.
+There are two kinds of gateway:
+
+- **A node with Docker** ([`join --docker`](Joining%20Nodes#join---docker)) is one as
+  soon as it is connected. You do not set up anything.
+- **The [backend](Backend)**, a small server that you run yourself, for a page that has
+  the internet for its pods without a node. It is off without a token, and there
+  is no public one.
+
+## Through a Docker node
+
+```mermaid
+flowchart LR
+  subgraph browser["Browser tab"]
+    dpod["Pod"] --> dworker["Worker of the pod"]
+  end
+  dworker -- "WebRTC connection of the node" --> agent["Agent in the node container"]
+  agent -- "TCP, UDP, ping, DNS" --> net["Internet"]
+```
+
+Type `join`, start the node, and the pods in the tab reach the internet, also
+those that ran before. The names have their real addresses then. When the node
+leaves, open connections end, and it is as before: only HTTP through the
+browser. With several nodes, the pods take the first one, and the next one when
+that leaves.
+
+The connections come from the computer of the node, with its address. There is no
+token: only the tabs of your cluster have a connection to the node. The pods in
+the tab reach less than the pods on the node. [Private networks](#who-can-reach-what),
+such as the one of your home, are closed for them. To open one, start the
+node with `-gateway-allow`, in front of the token:
+
+```bash
+docker run ... ghcr.io/jkroepke/tabernetes:latest -gateway-allow 192.168.1.0/24 join <token>
+```
+
+A page turns this off with the option `gateway: false`. A page that has a server
+as its gateway uses that one, not the node. A node with an image from before this
+feature is no gateway, and nothing else of it changes.
+
+## Through the backend
 
 ```mermaid
 flowchart LR
@@ -20,7 +58,7 @@ flowchart LR
   gw -- "TCP, UDP, ping, DNS" --> net["Internet"]
 ```
 
-## Turn it on
+### Turn it on
 
 Give the backend a token, on your computer:
 
@@ -54,6 +92,9 @@ A page that has its images from elsewhere can use the gateway alone:
 
 ## Who can reach what
 
+This is about the backend. Points 3 and 5 hold for a Docker node too, but it has no limit
+of 100 pods.
+
 The connections of the pods come from the gateway. So whoever may use it acts
 with the address of your server and from its network. Five things limit that:
 
@@ -70,6 +111,7 @@ with the address of your server and from its network. Five things limit that:
    `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`, multicast,
    the other reserved networks, and the metadata service of a cloud
    (`169.254.169.254`). They do not reach the addresses of the server itself
+   (in a container, it knows only those of the container: deny a public address of the computer with `GATEWAY_DENY`)
    and, against spam, port 25. The gateway checks the address of each connection, so a name that
    points to a private address is no way around it.
 4. **Your rules.** `GATEWAY_ALLOW` opens a private network or one port in it, and
@@ -98,7 +140,9 @@ visitor, Chrome asks the visitor for permission (since Chrome 147).
 - The pods of [another browser](Joining%20Nodes#another-browser)
   (`join --remote`), also of a real node there (`--kubelet real`). That browser gets the address and the token of the gateway and connects
   itself, so a backend on `localhost` does not work for a phone.
-- Not the nodes with Docker: they have the network of their computer.
+- Through a Docker node: only the pods of the tabs, the node of `join --here` in a tab, and the
+  pods of another browser without a real node.
+- Not the pods on nodes with Docker: they have the network of their computer.
 - Not the commands of the terminal (`curl`, `git clone`, `helm`): they use the
   `fetch()` of the browser as before.
 - Not the images of the pods in the tab: the browser loads them, from the

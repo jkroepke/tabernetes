@@ -248,6 +248,7 @@ jobs:
           # the images of the addons are preloaded into the node image
           build-contexts: |
             addons=k8s/tabernetes/addons
+            backend=backend
           platforms: linux/amd64,linux/arm64
           # zstd layers are about 20 % smaller than gzip and unpack faster.
           # Docker 23+, containerd 1.5+ and Podman pull them.
@@ -304,6 +305,7 @@ jobs:
           context: node
           build-contexts: |
             addons=k8s/tabernetes/addons
+            backend=backend
           load: true
           tags: tabernetes-node:test
           build-args: |
