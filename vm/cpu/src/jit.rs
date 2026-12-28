@@ -71,6 +71,8 @@ static mut RELAXED: bool = false;
 pub static mut CRYPTO: bool = true;
 /// the vector instructions of `jit_simd.rs` as code of the module, not as calls
 pub static mut VECTORS: bool = true;
+/// one check for the results of several float instructions (`Window`)
+pub static mut WINDOWS: bool = true;
 /// set by a module that left at an instruction that the interpreter must run
 pub static mut BAIL: u32 = 0;
 /// A module that bails takes this off the budget that it returns: no module goes on
@@ -267,16 +269,23 @@ const SITE: u32 = 59;
 const L_IDX: u32 = 60;
 const F0: u32 = 64;
 const F1: u32 = 65;
-const S0: u32 = 67;
-const S1: u32 = 68;
-const L_V: u32 = 70;
-const VT0: u32 = 102;
+/// operands of the last FCMP of the block: of doubles, and two more for singles
+const DA: u32 = 66;
+const DB: u32 = 67;
+const S0: u32 = 68;
+const S1: u32 = 69;
+const SA: u32 = 70;
+const SB: u32 = 71;
+const L_V: u32 = 72;
+const VT0: u32 = 104;
 /// what `flush` looks at
 const VF: u32 = VT0 + 7;
 /// eight more for the code for half precision
 const VH: u32 = VT0 + 8;
 /// behind the vectors: the locals of the code for crypto (8 of 32 bits, 8 of 64 bits)
-const VT_END: u32 = VH + 8;
+const VT_END: u32 = VH + 10;
+/// what is left to check of a window: sums of singles, of doubles
+const SUM: u32 = VH + 8;
 const N_LOCALS: usize = (VT_END + 16) as usize;
 /// A call of the program is a call of the module of its target up to this depth, so that
 /// the return is a return: the engine and the CPU predict it, and the caller has its
@@ -315,15 +324,17 @@ struct Fl {
     imm: Option<u32>,
     /// they are in FLAGS too
     saved: bool,
+    /// an FCMP of this block: of singles (1), doubles (2), whose operands are in locals
+    float: u8,
 }
-const FL_MEM: Fl = Fl { kind: K_MEM, sf: false, imm: None, saved: true };
+const FL_MEM: Fl = Fl { kind: K_MEM, sf: false, imm: None, saved: true, float: 0 };
 impl Fl {
-    /// without `saved`, as a number: 0 if they are only in FLAGS
+    /// without `saved` and `float`, as a number: 0 if they are only in FLAGS
     fn form(&self) -> u16 {
         self.kind as u16 | (self.sf as u16) << 3 | self.imm.map_or(0, |imm| 16 | (imm >> 28 << 5) as u16)
     }
     fn of(form: u16, saved: bool) -> Fl {
-        Fl { kind: (form & 7) as u8, sf: form & 8 != 0, imm: (form & 16 != 0).then_some((form as u32 >> 5) << 28), saved }
+        Fl { kind: (form & 7) as u8, sf: form & 8 != 0, imm: (form & 16 != 0).then_some((form as u32 >> 5) << 28), saved, float: 0 }
     }
 }
 
@@ -796,6 +807,10 @@ struct Jit {
     vloaded: u32,
     /// the last move between V registers of this block (to, from), if both still have the value
     vcopy: (u32, u32),
+    /// So many bytes of a V register may not be zero, and is each of its lanes a finite number,
+    /// as singles, as doubles?
+    low: [u8; 32],
+    finite: [u32; 2],
     /// V registers whose four words are in locals too (the register, 32: none, the locals)
     lanes: [(u32, [u32; 4]); 2],
     /// the block is a loop: a jump to its start is a jump to the label around it
@@ -847,6 +862,9 @@ struct Jit {
     stale: Set,
     /// registers that the instruction writes on each of its ways
     always: Set,
+    /// where a window starts: its last instruction + 1, else 0
+    windows: [u16; 1024],
+    w: Window,
     /// something is not as `Flow` says: no module like this
     wrong: bool,
     /// The bails of a block that have to store registers go to labels at its end. The code behind one
@@ -864,6 +882,36 @@ struct Jit {
     grown: (Set, u8),
 }
 
+/// Float instructions of a block, and what is between them, with one check for all of their results. A
+/// result that is no finite number makes the ones that are computed from it the same, so most of them
+/// need no look at all. Until the check, the registers in memory and the flags in FLAGS stay what they
+/// are at the first instruction, and each bail goes back to that one: the interpreter runs all of them
+/// again. So nothing in between may write to memory. Registers that the window writes before it reads
+/// them can have an old value in memory then, for the few instructions until they are written again.
+#[derive(Clone, Copy)]
+struct Window {
+    on: bool,
+    first: usize,
+    last: usize,
+    /// registers that are only in locals at the first instruction, and that the window does not write
+    kept: Set,
+    /// registers that have to be in memory behind it
+    due: Set,
+    /// the labels of `Jit::owed` before it store registers that it writes
+    renew: bool,
+    /// V registers with results that nothing has checked yet, of singles, of doubles, and is there
+    /// something in SUM
+    open: [u32; 2],
+    sum: [bool; 2],
+    /// does a sum have more than the first lane?
+    wide: bool,
+    /// what the instruction hands on to its result: registers, how many of their bytes, and are they
+    /// floats of the other size
+    on_to: (u32, u8),
+    other: bool,
+}
+const NO_WINDOW: Window = Window { on: false, first: 0, last: 0, kept: 0, due: 0, renew: false, open: [0; 2], sum: [false; 2], wide: false, on_to: (0, 0), other: false };
+
 /// registers: X in the low half, V in the high half
 type Set = u64;
 const fn set_of(x: u32, v: u32) -> Set {
@@ -877,6 +925,11 @@ const O_EXIT: u8 = 2;
 /// what is not in memory yet (`Jit::owed`).
 const O_BAIL: u8 = 4;
 
+/// It writes to memory before its end, a register or the flags of FPSR
+const O_WRITE: u8 = 8;
+/// Its last step is the check of a result that has to be finite.
+const O_CHECK: u8 = 16;
+
 /// Where the registers are, from block to block. A jump to a later block of the page keeps the
 /// registers in their locals, and a register is not stored when each way from there writes it again
 /// before something looks at the memory.
@@ -889,6 +942,8 @@ struct Flow {
     have: [Set; 1024],
     lost: [Set; 1024],
     looks: [u8; 1024],
+    /// what it may write
+    may: [Set; 1024],
     /// `Jit::grown`
     more: [u8; 1024],
     /// what has to be in memory once the instruction wrote it
@@ -915,6 +970,7 @@ static mut FLOW: Flow = Flow {
     have: [0; 1024],
     lost: [0; 1024],
     looks: [0; 1024],
+    may: [0; 1024],
     more: [0; 1024],
     need: [0; 1024],
     keep: [0; 1024],
@@ -1007,6 +1063,8 @@ struct State {
     sets: [Set; 3],
     owes: usize,
     wrong: bool,
+    low: [u8; 32],
+    finite: [u32; 2],
 }
 
 impl Jit {
@@ -1021,6 +1079,8 @@ impl Jit {
             sets: [self.stale, self.always, self.owe],
             owes: self.owes,
             wrong: self.wrong,
+            low: self.low,
+            finite: self.finite,
         }
     }
     fn back(&mut self, s: &State) {
@@ -1028,6 +1088,7 @@ impl Jit {
         [self.xread, self.xwritten, self.loaded, self.vread, self.vwritten, self.vloaded] = s.regs;
         [self.stale, self.always, self.owe] = s.sets;
         (self.owes, self.wrong) = (s.owes, s.wrong);
+        (self.low, self.finite) = (s.low, s.finite);
     }
     fn new(src: *const Source) -> Jit {
         // SAFETY: a value of zeroes is one of every field
@@ -1245,9 +1306,16 @@ impl Jit {
     unsafe fn later(&mut self, r: Set) -> bool {
         // behind an if, memory has what it had before, or this value
         if self.extra != 0 {
+            self.looks |= O_WRITE;
+            self.wrong |= self.w.on;
             return false;
         }
         self.always |= r;
+        if self.w.on {
+            self.stale |= r;
+            self.w.due = self.w.due & !r | FLOW.need[self.cur] & r;
+            return true;
+        }
         if FLOW.on && FLOW.need[self.cur] & r == 0 {
             self.stale |= r;
             true
@@ -1286,10 +1354,13 @@ impl Jit {
     /// Where a bail goes that finds these registers with old values in memory: how many labels it
     /// leaves inside the ones of the exits.
     fn owe(&mut self) -> u32 {
-        let (old, here) = (self.stale, set_of(self.loaded, self.vloaded));
+        let (old, here) = (if self.w.on { self.w.kept } else { self.stale }, set_of(self.loaded, self.vloaded));
         self.wrong |= old & !here != 0;
+        if self.w.on && old == 0 {
+            return 0;
+        }
         // what a function wrote is newer in memory by now
-        let again = self.owe & !here != 0;
+        let again = self.owe & !here != 0 || self.w.renew;
         if again || old & !self.owe != 0 {
             if self.owes == self.owing {
                 self.wrong = true;
@@ -1298,6 +1369,7 @@ impl Jit {
             if again {
                 self.owe = 0;
             }
+            self.w.renew = false;
             self.owed[self.owes] = (old & !self.owe, again);
             self.owes += 1;
             self.owe |= old;
@@ -1338,6 +1410,116 @@ impl Jit {
         self.outer -= 1;
         self.owing = 0;
     }
+    // --- windows ---
+    /// Does the window go on over this instruction? It writes registers and nothing else.
+    unsafe fn passes(op: Op, insn: u32) -> bool {
+        if let Some((_, _, _, store, _, _)) = mem_form(op, insn) {
+            return !store;
+        }
+        match op {
+            Op::Simd | Op::Fcmp | Op::Fcsel => true,
+            Op::VU | Op::VN | Op::VPo | Op::VPr | Op::VR | Op::VPairOff | Op::VPairPost | Op::VPairPre | Op::VStruct => insn & (1 << 22) != 0,
+            _ => stays(op) || fam(op, Op::St8R, Op::Ls16wR).is_some_and(|k| k >= 4),
+        }
+    }
+    /// Finds the windows of the block at `l`: from an instruction with a check to the last one before
+    /// something that must not run twice.
+    unsafe fn look_for_windows(&mut self, l: usize, ends: impl Fn(usize) -> bool) {
+        let (mut first, mut last, mut n) = (l, l, 0);
+        let mut i = l;
+        loop {
+            let looks = FLOW.looks[i];
+            let insn = self.word(i);
+            let passes = looks & (O_ALL | O_EXIT | O_WRITE) == 0 && Self::passes(decode(insn), insn);
+            if passes && looks & O_CHECK != 0 {
+                if n == 0 {
+                    first = i;
+                }
+                (last, n) = (i, n + 1);
+            }
+            if !passes || ends(i) {
+                if n > 1 {
+                    self.windows[first] = last as u16 + 1;
+                }
+                n = 0;
+            }
+            if ends(i) {
+                break;
+            }
+            i += 1;
+        }
+    }
+    unsafe fn open_window(&mut self, last: usize) {
+        let first = self.cur;
+        let (read, written) = uses(first, last);
+        // what it reads and writes has to be there for the way back
+        self.flush(read & written);
+        self.w = Window { on: true, first, last, kept: self.stale & !written, renew: self.owe & written != 0, ..NO_WINDOW };
+    }
+    /// The check of all that the window computed
+    unsafe fn close_window(&mut self) {
+        let one = self.w.open[0].count_ones() + self.w.open[1].count_ones() == 1 && self.w.sum == [false; 2];
+        let mut first = true;
+        for dbl in 0..2 {
+            let open = self.w.open[dbl];
+            let mut l = SUM + dbl as u32;
+            for n in (0..32).filter(|&n| open >> n & 1 != 0) {
+                if one {
+                    l = L_V + n;
+                    self.w.wide = self.low[n as usize] > 4 << dbl;
+                } else {
+                    self.add_up(n, dbl);
+                }
+            }
+            if !self.w.sum[dbl] && !(one && open != 0) {
+                continue;
+            }
+            if self.w.wide {
+                self.not_finite(l, dbl != 0);
+            } else {
+                self.get(l);
+                self.not_finite_lane(dbl != 0);
+            }
+            if !first {
+                self.b(0x72);
+            }
+            first = false;
+        }
+        self.bail_if();
+        let due = self.w.due;
+        self.w = NO_WINDOW;
+        self.flush(due);
+    }
+    /// V n leaves the window without a check: its lanes go into a sum
+    unsafe fn add_up(&mut self, n: u32, dbl: usize) {
+        self.w.open[dbl] &= !(1 << n);
+        self.w.wide |= self.low[n as usize] > 4 << dbl;
+        self.get(L_V + n);
+        if self.w.sum[dbl] {
+            self.get(SUM + dbl as u32);
+            self.simd([228, 240][dbl]);
+        }
+        self.set(SUM + dbl as u32);
+        self.w.sum[dbl] = true;
+    }
+    /// V rd = VT0, for a later check
+    unsafe fn delay(&mut self, rd: u32, dbl: bool) {
+        let (from, bytes) = self.w.on_to;
+        for n in (0..32).filter(|&n| from >> n & 1 != 0) {
+            if self.low[n] <= bytes {
+                self.w.open[(dbl != self.w.other) as usize] &= !(1 << n);
+            }
+        }
+        self.get(VT0);
+        self.vset(rd);
+        self.w.open[dbl as usize] |= 1 << rd;
+    }
+    /// The result of this instruction is no finite number in a lane if one of these registers is none
+    /// there. Its lanes have so many bytes together.
+    fn hands_on(&mut self, regs: &[u32], bytes: u8) {
+        self.w.on_to = (regs.iter().fold(0, |s, r| s | 1 << r), bytes);
+    }
+
     /// a jump of the page to the later block at `t`, or to the start of this one
     unsafe fn edge(&mut self, t: usize) {
         if self.live[t] {
@@ -1408,6 +1590,11 @@ impl Jit {
         }
     }
     unsafe fn vset(&mut self, n: u32) {
+        for dbl in 0..2 {
+            if self.w.open[dbl] >> n & 1 != 0 {
+                self.add_up(n, dbl);
+            }
+        }
         self.set(L_V + n);
         self.moved(n);
         self.vwritten |= 1 << n;
@@ -1431,11 +1618,34 @@ impl Jit {
         if self.vcopy.0 == n || self.vcopy.1 == n {
             self.vcopy = (32, 32);
         }
+        self.low[n as usize] = 16;
+        for f in &mut self.finite {
+            *f &= !(1 << n);
+        }
         for l in &mut self.lanes {
             if l.0 == n {
                 l.0 = 32;
             }
         }
+    }
+    /// All that is not zero in V n is in its low bytes, and `finite`: its lanes are finite numbers of
+    /// this size. (Singles that are no NaN and no infinity are none as doubles either.)
+    fn known(&mut self, n: u32, bytes: u8, finite: Option<bool>) {
+        if self.extra == 0 {
+            self.low[n as usize] = bytes;
+            if let Some(dbl) = finite {
+                self.finite[1] |= 1 << n;
+                self.finite[0] |= (!dbl as u32) << n;
+            }
+        }
+    }
+    /// has none of these registers an infinity or a NaN?
+    fn finite(&self, regs: &[u32], dbl: bool) -> bool {
+        regs.iter().all(|&n| self.finite[dbl as usize] >> n & 1 != 0)
+    }
+    /// are these registers zero above their low bytes?
+    fn clean(&self, regs: &[u32], bytes: u8) -> bool {
+        regs.iter().all(|&n| self.low[n as usize] <= bytes)
     }
     unsafe fn vload(&mut self, n: u32) {
         self.cnt(7);
@@ -1530,10 +1740,12 @@ impl Jit {
     #[inline(never)]
     unsafe fn bail_if(&mut self) {
         self.looks |= O_BAIL;
+        self.wrong |= FLOW.on && FLOW.looks[self.cur] & O_BAIL == 0;
         if self.always != self.grown.0 {
             self.grown = (self.always, self.grown.1 + 1);
         }
-        self.c32(self.cur as u32 | ((self.cur - self.start) as u32) << 10);
+        let at = if self.w.on { self.w.first } else { self.cur };
+        self.c32(at as u32 | ((at - self.start) as u32) << 10);
         self.set(L_IDX);
         let label = self.owe();
         self.b(0x0d);
@@ -1961,7 +2173,7 @@ impl Jit {
     }
     /// NZCV is from now on what FA and FB (GA and GB) say
     unsafe fn lazy(&mut self, kind: u8, sf: bool) {
-        self.fl = Fl { kind, sf, imm: None, saved: false };
+        self.fl = Fl { kind, sf, imm: None, saved: false, float: 0 };
     }
     /// NZCV is from now on the value of NZ, which the caller set
     unsafe fn eager(&mut self) {
@@ -1969,7 +2181,7 @@ impl Jit {
     }
     /// The flags leave the block: writes them to FLAGS.
     unsafe fn save_flags(&mut self) {
-        let Fl { kind, sf, imm, saved } = self.fl;
+        let Fl { kind, sf, imm, saved, .. } = self.fl;
         if saved {
             return;
         }
@@ -2139,7 +2351,7 @@ impl Jit {
     /// Makes NZ the flags. A flag operation of 32 bits is the one of 64 bits with the
     /// operands shifted up by 32.
     unsafe fn need_nz(&mut self) {
-        let Fl { kind, sf, imm, saved } = self.fl;
+        let Fl { kind, sf, imm, saved, .. } = self.fl;
         match kind {
             K_NZ => return,
             K_MEM => self.need_nz_of_memory(),
@@ -2194,7 +2406,7 @@ impl Jit {
             }
         }
         if self.extra == 0 {
-            self.fl = Fl { kind: K_NZ, sf: true, imm: None, saved };
+            self.fl = Fl { kind: K_NZ, sf: true, imm: None, saved, float: 0 };
         }
     }
     /// Pushes 1 if the condition holds for the operands of the last flag operation, if that
@@ -2202,6 +2414,25 @@ impl Jit {
     unsafe fn simple(&mut self, kind: u8, sf: bool, cond: u32) -> bool {
         let (a, b) = if sf { (FA, FB) } else { (GA, GB) };
         match kind {
+            // an FCMP, not of a NaN
+            K_SUB if self.fl.float != 0 => {
+                let dbl = self.fl.float == 2;
+                let op = match cond {
+                    0 => 0x5b,
+                    1 => 0x5c,
+                    3 | 4 | 11 => 0x5d,
+                    8 | 12 => 0x5e,
+                    9 | 13 => 0x5f,
+                    2 | 5 | 10 => 0x60,
+                    _ => {
+                        self.c32(cond - 6);
+                        return true;
+                    }
+                };
+                self.get(if dbl { DA } else { SA });
+                self.get(if dbl { DB } else { SB });
+                self.b(if dbl { op + 6 } else { op });
+            }
             K_SUB if cond != 6 && cond != 7 => {
                 self.get(a);
                 self.get(b);
@@ -4024,12 +4255,6 @@ impl Jit {
             self.b(x);
         }
     }
-    /// the scalar in the low bits of V n
-    unsafe fn fget(&mut self, n: u32, dbl: bool) {
-        self.vget(n);
-        self.simd(if dbl { 33 } else { 31 });
-        self.b(0);
-    }
     /// Does the code of the instruction do what the module needs? `fp`: there were floats before it.
     fn flushes_all(&mut self, fp: bool) -> bool {
         let all = !self.fz || !self.fp || self.flushes;
@@ -4077,7 +4302,13 @@ impl Jit {
         self.u(3);
         self.u(off(FZ_AT) + dbl as u32 * 32 + tie * 16);
     }
-    /// `fget` of an operand of arithmetic
+    /// the scalar in the vector on the stack with the other sign, and zeroes above it
+    unsafe fn negate(&mut self, dbl: bool, from: &[u32]) {
+        self.cut((!self.clean(from, 4 << dbl as u8)).then_some(if dbl { &LOW64 } else { &LOW32 }));
+        self.vconst(&core::array::from_fn(|i| if i == (4 << dbl as usize) - 1 { 0x80 } else { 0 }));
+        self.simd(81);
+    }
+    /// the scalar in the low bits of V n, an operand of arithmetic
     unsafe fn farg(&mut self, n: u32, dbl: bool) {
         self.vget(n);
         self.flushed(dbl);
@@ -4089,24 +4320,15 @@ impl Jit {
     unsafe fn fput(&mut self, rd: u32, dbl: bool, check: bool) {
         let l = if dbl { F0 } else { S0 };
         if check {
+            self.looks |= O_CHECK;
+        }
+        if check && !self.w.on {
             self.fp = true;
-            self.get(l);
-            if dbl {
-                self.b(0x99);
-                self.b(0x44);
-                for x in f64::INFINITY.to_le_bytes() {
-                    self.b(x);
-                }
-                self.b(0x63);
-            } else {
-                self.b(0x8b);
-                self.b(0x43);
-                for x in f32::INFINITY.to_le_bytes() {
-                    self.b(x);
-                }
-                self.b(0x5d);
-            }
             if self.fz {
+                self.get(l);
+                self.b(if dbl { 0x99 } else { 0x8b });
+                self.number(f64::INFINITY, dbl);
+                self.b(if dbl { 0x63 } else { 0x5d });
                 // rounded to the smallest normal number: was it one before?
                 self.get(l);
                 self.b(if dbl { 0x99 } else { 0x8b });
@@ -4116,6 +4338,13 @@ impl Jit {
                 self.u(off(FZ_AT) + 16 + dbl as u32 * 32);
                 self.b(if dbl { 0x62 } else { 0x5c });
                 self.b(0x71);
+            } else {
+                // x - x is 0, or a NaN for infinities and NaNs
+                self.get(l);
+                self.get(l);
+                self.b(if dbl { 0xa1 } else { 0x93 });
+                self.number(0.0, dbl);
+                self.b(if dbl { 0x66 } else { 0x60 });
             }
             self.b(0x45);
             self.bail_if();
@@ -4124,10 +4353,71 @@ impl Jit {
         self.get(l);
         self.simd(if dbl { 34 } else { 32 });
         self.b(0);
-        if check {
-            self.flushed(dbl);
+        if check && self.w.on {
+            self.set(VT0);
+            self.delay(rd, dbl);
+        } else {
+            if check {
+                self.flushed(dbl);
+            }
+            self.vset(rd);
+        }
+        self.known(rd, 4 << dbl as u8, check.then_some(dbl));
+    }
+    /// Is the first lane of the vector on the stack an infinity or a NaN?
+    unsafe fn not_finite_lane(&mut self, dbl: bool) {
+        let l = if dbl { F0 } else { S0 };
+        self.simd(if dbl { 33 } else { 31 });
+        self.b(0);
+        self.tee(l);
+        self.get(l);
+        self.b(if dbl { 0xa1 } else { 0x93 });
+        self.number(0.0, dbl);
+        self.b(if dbl { 0x66 } else { 0x60 });
+        self.b(0x45);
+    }
+    unsafe fn low_lane(&mut self, dbl: bool) {
+        let l = if dbl { F0 } else { S0 };
+        self.simd(if dbl { 33 } else { 31 });
+        self.b(0);
+        self.set(l);
+        self.vconst(&[0; 16]);
+        self.get(l);
+        self.simd(if dbl { 34 } else { 32 });
+        self.b(0);
+    }
+    /// V rd = the scalar in the vector on the stack, which is zero above it if these registers are
+    unsafe fn scalar(&mut self, rd: u32, dbl: bool, from: &[u32]) {
+        if !self.clean(from, 4 << dbl as u8) {
+            self.low_lane(dbl);
         }
         self.vset(rd);
+        self.known(rd, 4 << dbl as u8, None);
+    }
+    /// The same for the result of arithmetic, like `fput` with a check
+    unsafe fn fresult(&mut self, rd: u32, dbl: bool, from: &[u32]) {
+        if !self.clean(from, 4 << dbl as u8) {
+            self.low_lane(dbl);
+        }
+        self.fp = true;
+        self.set(VT0);
+        if !self.fz && !self.w.on {
+            // the comparison of vectors is longer
+            self.looks |= O_CHECK;
+            self.get(VT0);
+            self.not_finite_lane(dbl);
+            self.bail_if();
+            self.get(VT0);
+            self.vset(rd);
+        } else {
+            self.settle_finite(rd, dbl);
+        }
+        self.known(rd, 4 << dbl as u8, Some(dbl));
+    }
+    /// an operand of arithmetic for a scalar operation of vectors
+    unsafe fn varg(&mut self, n: u32, dbl: bool) {
+        self.vget(n);
+        self.flushed(dbl);
     }
 
     unsafe fn fpsimd(&mut self, op: Op, insn: u32) -> Done {
@@ -4272,48 +4562,41 @@ impl Jit {
                     1 => true,
                     _ => return Done::Unsupported,
                 };
-                let (a, b) = if dbl { (F0, F1) } else { (S0, S1) };
-                let (eq, lt, ne) = if dbl { (0x61, 0x63, 0x62) } else { (0x5b, 0x5d, 0x5c) };
+                let (a, b) = if dbl { (DA, DB) } else { (SA, SB) };
+                let (ne, lt, gt) = if dbl { (0x62, 0x63, 0x64) } else { (0x5c, 0x5d, 0x5e) };
+                let zero = insn & 8 != 0;
                 self.fp = true;
+                let nan = [(a, rn), (b, rm)].map(|(l, r)| !(l == b && zero || self.finite(&[r], dbl)));
                 self.farg(rn, dbl);
                 self.set(a);
-                if insn & 8 != 0 {
-                    if dbl {
-                        self.b(0x44);
-                        for _ in 0..8 {
-                            self.b(0);
-                        }
-                    } else {
-                        self.b(0x43);
-                        for _ in 0..4 {
-                            self.b(0);
-                        }
-                    }
+                if zero {
+                    self.number(0.0, dbl);
                 } else {
                     self.farg(rm, dbl);
                 }
                 self.set(b);
-                self.get(a);
-                self.get(a);
-                self.b(ne);
-                self.get(b);
-                self.get(b);
-                self.b(ne);
-                self.b(0x72);
-                self.bail_if();
-                self.c32(0x8000_0000);
-                self.c32(0x6000_0000);
-                self.c32(0x2000_0000);
-                self.get(a);
-                self.get(b);
-                self.b(eq);
-                self.b(0x1b);
-                self.get(a);
-                self.get(b);
-                self.b(lt);
-                self.b(0x1b);
-                self.set(NZ);
-                self.eager();
+                for (l, check) in [(a, nan[0]), (b, nan[1])] {
+                    if check {
+                        self.get(l);
+                        self.get(l);
+                        self.b(ne);
+                    }
+                }
+                if nan == [true; 2] {
+                    self.b(0x72);
+                }
+                if nan != [false; 2] {
+                    self.bail_if();
+                }
+                // greater - less has the flags of the comparison
+                for (l, op) in [(GA, gt), (GB, lt)] {
+                    self.get(a);
+                    self.get(b);
+                    self.b(op);
+                    self.set(l);
+                }
+                self.lazy(K_SUB, false);
+                self.fl.float = 1 + dbl as u8;
                 Done::Next
             }
             Op::Fcsel => {
@@ -4328,9 +4611,9 @@ impl Jit {
                 self.b(0x1c);
                 self.b(1);
                 self.b(0x7b);
-                self.vconst(if dbl { &LOW64 } else { &LOW32 });
-                self.simd(78);
-                self.vset(rd);
+                let finite = self.finite(&[rn, rm], dbl);
+                self.scalar(rd, dbl, &[rn, rm]);
+                self.known(rd, 4 << dbl as u8, finite.then_some(dbl));
                 Done::Next
             }
             _ => self.simd_op(insn),
@@ -4349,6 +4632,7 @@ impl Jit {
                 self.simd(if scale == 0 { 23 } else { 26 });
                 self.b(0);
                 self.vset(n);
+                self.known(n, 1 << scale, None);
             } else {
                 self.vget(n);
                 self.simd(if scale == 0 { 22 } else { 25 });
@@ -4367,18 +4651,20 @@ impl Jit {
             self.u(0);
             self.u(off);
             self.vset(n);
+            self.known(n, 1 << scale, None);
         } else {
             self.vget(n);
             match scale {
+                // as floats: on x86 a store of the register, not of a copy in a general one
                 2 => {
-                    self.simd(27);
+                    self.simd(31);
                     self.b(0);
-                    self.mem(0x36, 0, off);
+                    self.mem(0x38, 0, off);
                 }
                 3 => {
-                    self.simd(29);
+                    self.simd(33);
                     self.b(0);
-                    self.mem(0x37, 0, off);
+                    self.mem(0x39, 0, off);
                 }
                 _ => {
                     self.b(0xfd);
@@ -4401,11 +4687,23 @@ impl Jit {
             if insn & 0xff20_0c00 == 0x1e20_0800 {
                 // two sources
                 let opcode = (insn >> 12) & 15;
+                if matches!(opcode, 0 | 2 | 3 | 8) {
+                    // Lanes of zeroes stay zeroes, so the registers are not taken apart: on arm64 a
+                    // move to or from a lane takes as long as half of the operation.
+                    self.varg(rn, dbl);
+                    self.varg(rm, dbl);
+                    self.simd(if dbl { 240 } else { 228 } + [2, 0, 0, 1][opcode as usize & 3]);
+                    self.hands_on(&[rn, rm], 4 << dbl as u8);
+                    if opcode == 8 {
+                        self.negate(dbl, &[rn, rm]);
+                        self.fresult(rd, dbl, &[]);
+                    } else {
+                        self.fresult(rd, dbl, &[rn, rm]);
+                    }
+                    return Done::Next;
+                }
                 let o = match opcode {
-                    0 | 8 => 0xa2,
                     1 => 0xa3,
-                    2 => 0xa0,
-                    3 => 0xa1,
                     4 => 0xa5,
                     5 => 0xa4,
                     _ => return Done::Unsupported,
@@ -4414,47 +4712,50 @@ impl Jit {
                 self.farg(rm, dbl);
                 self.b(if dbl { o } else { o - 14 });
                 self.set(f0);
-                if opcode == 8 {
-                    self.fput(rd, dbl, true);
-                    self.fget(rd, dbl);
-                    self.b(if dbl { 0x9a } else { 0x8c });
-                    self.set(f0);
-                    self.fput(rd, dbl, false);
-                } else {
-                    self.fput(rd, dbl, true);
+                if opcode == 1 {
+                    self.hands_on(&[rn], 4 << dbl as u8);
                 }
+                self.fput(rd, dbl, true);
                 return Done::Next;
             }
             if insn & 0xff20_7c00 == 0x1e20_4000 {
                 // one source
                 match (insn >> 15) & 63 {
-                    0 => {
+                    k @ 0..=2 => {
+                        // FMOV, FABS, FNEG
+                        let (finite, from) = (self.finite(&[rn], dbl), &[rn]);
                         self.vget(rn);
-                        self.vconst(if dbl { &LOW64 } else { &LOW32 });
-                        self.simd(78);
-                        self.vset(rd);
-                    }
-                    k @ 1..=3 => {
-                        if k == 3 {
-                            self.farg(rn, dbl);
-                        } else {
-                            self.fget(rn, dbl);
+                        if k == 1 {
+                            self.simd(if dbl { 236 } else { 224 });
                         }
-                        self.b([0x99, 0x9a, 0x9f][k as usize - 1] - if dbl { 0 } else { 14 });
-                        self.set(f0);
-                        self.fput(rd, dbl, k == 3);
+                        if k == 2 {
+                            self.negate(dbl, &[rn]);
+                        }
+                        self.scalar(rd, dbl, if k == 2 { &[] } else { from });
+                        self.known(rd, 4 << dbl as u8, finite.then_some(dbl));
                     }
+                    3 => {
+                        self.varg(rn, dbl);
+                        self.simd(if dbl { 239 } else { 227 });
+                        self.hands_on(&[rn], 4 << dbl as u8);
+                        self.fresult(rd, dbl, &[rn]);
+                    }
+                    // the conversions to the other size
                     4 if dbl => {
-                        self.farg(rn, true);
-                        self.b(0xb6);
-                        self.set(S0);
-                        self.fput(rd, false, true);
+                        self.varg(rn, true);
+                        self.simd(94);
+                        self.cut((!self.clean(&[rn], 8)).then_some(&LOW32));
+                        self.hands_on(&[rn], 8);
+                        self.w.other = true;
+                        self.fresult(rd, false, &[]);
                     }
                     5 if !dbl => {
-                        self.farg(rn, false);
-                        self.b(0xbb);
-                        self.set(F0);
-                        self.fput(rd, true, true);
+                        self.varg(rn, false);
+                        self.simd(95);
+                        self.cut((!self.clean(&[rn], 4)).then_some(&LOW64));
+                        self.hands_on(&[rn], 4);
+                        self.w.other = true;
+                        self.fresult(rd, true, &[]);
                     }
                     _ => return Done::Unsupported,
                 }
@@ -4474,6 +4775,7 @@ impl Jit {
                 }
                 self.vconst(&v);
                 self.vset(rd);
+                self.known(rd, 4 << dbl as u8, Some(dbl));
                 return Done::Next;
             }
             if insn & 0x7f20_fc00 == 0x1e20_0000 {
@@ -4491,6 +4793,7 @@ impl Jit {
                         } + (k - 2) as u8);
                         self.set(f0);
                         self.fput(rd, dbl, false);
+                        self.known(rd, 4 << dbl as u8, Some(dbl));
                     }
                     k @ (0x18 | 0x19) => {
                         // FCVTZS, FCVTZU; out of range and NaN: the interpreter
@@ -4542,6 +4845,7 @@ impl Jit {
                         self.simd(if sf { 30 } else { 28 });
                         self.b(0);
                         self.vset(rd);
+                        self.known(rd, 4 << dbl as u8, None);
                     }
                     _ => return Done::Unsupported,
                 }
@@ -4565,10 +4869,14 @@ impl Jit {
                 self.simd(if dbl { 237 } else { 225 });
             }
             self.simd(if dbl { 0x107 } else { 0x105 } + (o0 != o1) as u32);
-            self.simd(if dbl { 33 } else { 31 });
-            self.b(0);
-            self.set(f0);
-            self.fput(rd, dbl, true);
+            self.hands_on(&[rn, rm, ra], 4 << dbl as u8);
+            if o1 && !o0 {
+                // -0 * 0 - 0 is -0
+                self.cut(Some(if dbl { &LOW64 } else { &LOW32 }));
+                self.fresult(rd, dbl, &[]);
+            } else {
+                self.fresult(rd, dbl, &[rn, rm, ra]);
+            }
             return Done::Next;
         }
         // SCVTF, UCVTF, FCVTZS, FCVTZU of a scalar in a vector register
@@ -4584,6 +4892,7 @@ impl Jit {
                 self.b(if dbl { 0xb9 } else { 0xb2 } + u as u8);
                 self.set(f0);
                 self.fput(rd, dbl, false);
+                self.known(rd, 4 << dbl as u8, Some(dbl));
             } else {
                 if u {
                     return Done::Unsupported;
@@ -4619,13 +4928,12 @@ impl Jit {
         // FABD of scalars
         if insn & 0xffa0_fc00 == 0x7ea0_d400 {
             let dbl = insn & (1 << 22) != 0;
-            let f0 = if dbl { F0 } else { S0 };
-            self.farg(rn, dbl);
-            self.farg(rm, dbl);
-            self.b(if dbl { 0xa1 } else { 0x93 });
-            self.b(if dbl { 0x99 } else { 0x8b });
-            self.set(f0);
-            self.fput(rd, dbl, true);
+            self.varg(rn, dbl);
+            self.varg(rm, dbl);
+            self.simd(if dbl { 241 } else { 229 });
+            self.simd(if dbl { 236 } else { 224 });
+            self.hands_on(&[rn, rm], 4 << dbl as u8);
+            self.fresult(rd, dbl, &[rn, rm]);
             return Done::Next;
         }
         // ADDHN, SUBHN: the high halves of the lanes of a sum or a difference
@@ -4894,30 +5202,21 @@ impl Jit {
             } else {
                 self.simd(o);
             }
-            if !q {
-                self.vconst(&LOW64);
-                self.simd(78);
+            // (0 / 0 is no zero)
+            if !q && (o == base + 3 || !self.clean(&[rn, rm, if o == 0 { rd } else { rn }], 8)) {
+                self.cut(Some(&LOW64));
             }
-            self.tee(VT0);
-            self.simd(if dbl { 236 } else { 224 });
-            let mut inf = [0u8; 16];
-            if dbl {
-                inf[..8].copy_from_slice(&f64::INFINITY.to_le_bytes());
-                inf[8..].copy_from_slice(&f64::INFINITY.to_le_bytes());
-            } else {
-                for i in 0..4 {
-                    inf[4 * i..4 * i + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
-                }
+            self.set(VT0);
+            let bytes = if q { 16 } else { 8 };
+            if o == 0 {
+                self.hands_on(&[rn, rm, rd], bytes);
+            } else if o < base + 3 {
+                self.hands_on(&[rn, rm], bytes);
+            } else if o == base + 3 {
+                self.hands_on(&[rn], bytes);
             }
-            self.vconst(&inf);
-            self.simd(if dbl { 73 } else { 67 });
-            self.no_tie(VT0, dbl);
-            self.simd(if dbl { 195 } else { 163 });
-            self.b(0x45);
-            self.bail_if();
-            self.get(VT0);
-            self.flushed(dbl);
-            self.vset(rd);
+            self.settle_finite(rd, dbl);
+            self.known(rd, bytes, Some(dbl));
             return Done::Next;
         }
         // SQADD, UQADD, SQSUB, UQSUB of vectors and of scalars, 8 and 16 bits
@@ -5966,6 +6265,12 @@ fn before_write(f: &Flow, l: usize, end: impl Fn(usize) -> bool) -> (Set, usize)
     }
 }
 
+/// What a window reads before it writes it, and what it writes
+unsafe fn uses(first: usize, last: usize) -> (Set, Set) {
+    let (read, _) = before_write(&*(&raw const FLOW), first, |i| i == last);
+    (read, (first..=last).fold(0, |w, i| w | FLOW.may[i]))
+}
+
 impl Jit {
     /// the last instruction of the block at `l` that jumps to its start
     unsafe fn repeats(&self, l: usize, ends: impl Fn(usize) -> bool) -> Option<usize> {
@@ -6016,20 +6321,31 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     }
     // leaders: where a jump went, the targets of jumps, what comes after a jump or after
     // an instruction that is not compiled
-    for i in 0..1024 {
-        if !dec[i] {
-            continue;
-        }
+    for i in (0..1024).filter(|&i| dec[i]) {
         if bit(&src.marks, i) {
             j.leader[i] = 1;
         }
-        let insn = j.word(i);
-        let op = decode(insn);
-        if let Some(t) = jump_target(insn, i) {
+        if let Some(t) = jump_target(j.word(i), i) {
             if (0..1024).contains(&t) && dec[t as usize] {
                 j.leader[t as usize] = 1;
             }
         }
+    }
+    let mut run = 0;
+    for i in 0..1024 {
+        if !dec[i] {
+            run = 0;
+            continue;
+        }
+        let insn = j.word(i);
+        let op = decode(insn);
+        // What is known of the values of V registers holds up to the end of a block, here as in the code
+        // that is made below: an instruction does the same in both.
+        if run == 0 || run >= MAX_BLOCK || j.leader[i] != 0 {
+            run = 0;
+            (j.low, j.finite) = ([16; 32], [0; 2]);
+        }
+        run += 1;
         j.start = i;
         j.cur = i;
         j.p = BODY as *mut u8;
@@ -6043,6 +6359,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         j.always = 0;
         j.grown = (0, 0);
         j.looks = 0;
+        j.w = NO_WINDOW;
         j.fl = FL_MEM;
         j.vcopy = (32, 32);
         j.lanes = [crypto_code::NO_LANES; 2];
@@ -6056,11 +6373,13 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         FLOW.have[i] = set_of(j.loaded, j.vloaded);
         FLOW.lost[i] = set_of(j.xwritten, j.vwritten) & !FLOW.have[i];
         FLOW.looks[i] = j.looks;
+        FLOW.may[i] = set_of(j.xwritten, j.vwritten) | j.always;
         FLOW.more[i] = j.grown.1;
         FLOW.sets[i] = j.fl.form();
         next[i] = end == Done::Next;
         if end == Done::Unsupported {
             unsup[i] = true;
+            run = 0;
             if !FORCE && !UNSUP.contains(&insn) {
                 UNSUP[UNSUP_N & 63] = insn;
                 UNSUP_N += 1;
@@ -6121,6 +6440,11 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     for l in 0..1024 {
         if j.leader[l] == 2 {
             j.plan(l, &ok, &xw, &next);
+        }
+        // (flush to zero looks at each result for more than that)
+        if j.leader[l] == 2 && keep && WINDOWS && !j.fz {
+            let leader = j.leader;
+            j.look_for_windows(l, |i| !next[i] || i == 1023 || !ok[i + 1] || leader[i + 1] != 0);
         }
     }
     if keep {
@@ -6236,6 +6560,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         j.stale = if keep { FLOW.stale[l] } else { 0 };
         j.vcopy = (32, 32);
         j.lanes = [crypto_code::NO_LANES; 2];
+        (j.low, j.finite) = ([16; 32], [0; 2]);
         j.start = l;
         j.led = [0; 2];
         // A block that jumps to its own start is a loop: what it reads is loaded before it.
@@ -6246,17 +6571,33 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             // what the end of a loop may leave
             j.turn = end.map_or(0, |end| (l..=end).fold(j.stale, |s, i| s | FLOW.writes[i] & !FLOW.back[l]));
             let (mut old, mut owe, mut i) = (j.stale | j.turn, 0, l);
+            // the last instruction of a window, and what its bails store
+            let (mut last, mut kept) = (0, 0);
             loop {
+                if j.windows[i] != 0 {
+                    last = j.windows[i] as usize - 1;
+                    let (read, written) = uses(i, last);
+                    old &= !(read & written);
+                    kept = old & !written;
+                    if owe & written != 0 {
+                        owe = 0;
+                        j.owing += 1;
+                    }
+                }
                 if FLOW.lost[i] & owe != 0 {
                     owe = 0;
                     j.owing += 1;
                 }
-                if FLOW.looks[i] & O_BAIL != 0 && old & !owe != 0 {
-                    owe |= old;
+                let find = if last != 0 { kept } else { old };
+                if FLOW.looks[i] & O_BAIL != 0 && find & !owe != 0 {
+                    owe |= find;
                     j.owing += 1;
                 }
                 j.owing += FLOW.more[i] as usize;
                 old = old & !FLOW.writes[i] | FLOW.writes[i] & !FLOW.need[i];
+                if last == i {
+                    last = 0;
+                }
                 if jump_target(j.word(i), i) == Some(l as i64) {
                     old &= !FLOW.need[i];
                 }
@@ -6307,7 +6648,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             j.cur = i;
             let insn = j.word(i);
             let op = decode(insn);
-            if j.live[i] && !stays(op) && !matches!(op, Op::B | Op::Bcond | Op::Cbz32 | Op::Cbnz32 | Op::Cbz64 | Op::Cbnz64 | Op::Tbz | Op::Tbnz) {
+            if j.live[i] && !j.w.on && !stays(op) && !matches!(op, Op::B | Op::Bcond | Op::Cbz32 | Op::Cbnz32 | Op::Cbz64 | Op::Cbnz64 | Op::Tbz | Op::Tbnz) {
                 // the interpreter may go on here
                 j.save_flags();
             }
@@ -6315,10 +6656,20 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             j.prof_add(Some(i as u32 * 8), 0);
             j.helped = 0;
             j.looks = 0;
+            if j.windows[i] != 0 {
+                j.open_window(j.windows[i] as usize - 1);
+            }
             let old = j.stale;
             let _from = j.p as usize;
             let done = j.insn(insn);
             j.wrong |= j.looks & O_ALL != 0 && old != 0;
+            if j.w.on {
+                j.wrong |= j.looks & (O_ALL | O_EXIT | O_WRITE) != 0;
+                (j.w.on_to, j.w.other) = ((0, 0), false);
+                if j.cur >= j.w.last {
+                    j.close_window();
+                }
+            }
             if flag_use(op).1 {
                 j.left = j.fl.form();
             }

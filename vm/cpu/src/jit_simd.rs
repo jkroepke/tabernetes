@@ -93,7 +93,7 @@ impl Jit {
         self.c32(n);
         self.simd(op);
     }
-    unsafe fn cut(&mut self, m: Mask) {
+    pub(super) unsafe fn cut(&mut self, m: Mask) {
         if let Some(m) = m {
             self.vconst(m);
             self.simd(AND);
@@ -107,6 +107,7 @@ impl Jit {
     }
     /// QC is set if the i32 on the stack is not zero
     pub(super) unsafe fn qc_if(&mut self) {
+        self.looks |= O_WRITE;
         self.if_();
         self.regs();
         self.regs();
@@ -141,16 +142,30 @@ impl Jit {
     /// instruction: a call in the code of a matrix multiplication makes it a quarter slower,
     /// because the engine keeps no register over one.
     #[inline(never)]
-    unsafe fn settle_finite(&mut self, rd: u32, dbl: bool) {
-        self.finite(VT0, dbl);
-        self.b(0x45);
+    pub(super) unsafe fn settle_finite(&mut self, rd: u32, dbl: bool) {
+        self.looks |= O_CHECK;
+        if self.w.on {
+            self.delay(rd, dbl);
+            return;
+        }
+        self.not_finite(VT0, dbl);
         self.bail_if();
         self.get(VT0);
         self.flushed(dbl);
         self.vset(rd);
     }
+    /// Is a lane of l an infinity or a NaN? x - x is a NaN for these and 0 for all others.
+    pub(super) unsafe fn not_finite(&mut self, l: u32, dbl: bool) {
+        if self.fz {
+            self.all_finite(l, dbl);
+            self.b(0x45);
+        } else {
+            self.op2(l, l, if dbl { 241 } else { 229 });
+            self.simd(ANY);
+        }
+    }
     /// is every lane of l a finite number?
-    unsafe fn finite(&mut self, l: u32, dbl: bool) {
+    unsafe fn all_finite(&mut self, l: u32, dbl: bool) {
         self.get(l);
         self.simd(if dbl { 236 } else { 224 });
         self.vconst(&if dbl { lanes(f64::INFINITY.to_bits(), 8) } else { lanes(f32::INFINITY.to_bits() as u64, 4) });
@@ -268,6 +283,7 @@ impl Jit {
                 if (dbl && (l != 0 || (!q && !scalar))) || (opcode != 9 && FUSED == 0) {
                     return false;
                 }
+                let both = [rn, rd];
                 self.fp = true;
                 self.vget(rn);
                 self.flushed(dbl);
@@ -284,7 +300,10 @@ impl Jit {
                 }
                 self.cut(width(scalar, q, 2 + dbl as u32));
                 self.set(VT0);
+                let bytes = kept(scalar, q, 2 + dbl as u32);
+                self.hands_on(&both[..1 + (opcode != 9) as usize], bytes);
                 self.settle_finite(rd, dbl);
+                self.known(rd, bytes, Some(dbl));
                 true
             }
             0xc | 0xd if !u && !scalar && matches!(size, 1 | 2) => {
@@ -342,10 +361,13 @@ impl Jit {
                 self.set(VT0);
                 if key & 7 != 0 {
                     self.fp = true;
+                    if key == 0x1a {
+                        self.hands_on(&[rn, rm], kept(scalar, q, 2 + dbl as u32));
+                    }
                     self.settle_finite(insn & 31, dbl);
+                    self.known(insn & 31, kept(scalar, q, 2 + dbl as u32), Some(dbl));
                     return true;
                 }
-                self.ordered(VT0, dbl);
             }
             // FCMEQ, FCMGE, FCMGT, FACGE, FACGT
             0x04 | 0x14 | 0x1c | 0x15 | 0x1d => {
@@ -357,7 +379,9 @@ impl Jit {
                     }
                     self.set(l);
                 }
-                self.compare(dbl, if key == 4 { 0 } else if key & 8 != 0 { 3 } else { 5 }, m, rn != rm);
+                let from = [(rn, VA), (rm, VB)].map(|(r, l)| (!self.finite(&[r], dbl) && !(rn == rm && l == VB)).then_some(l));
+                self.compare(insn & 31, dbl, if key == 4 { 0 } else if key & 8 != 0 { 3 } else { 5 }, m, from);
+                return true;
             }
             // FADDP, FMAXP, FMINP, FMAXNMP, FMINNMP
             0x10 | 0x18 | 0x12 | 0x16 | 0x1e => {
@@ -383,31 +407,81 @@ impl Jit {
                 self.set(VT0);
                 if key == 0x12 {
                     self.fp = true;
+                    self.hands_on(&[rn, rm], kept(false, q, 0));
                     self.settle_finite(insn & 31, dbl);
+                    self.known(insn & 31, kept(scalar, q, 2 + dbl as u32), Some(dbl));
                     return true;
                 }
-                self.ordered(VT0, dbl);
             }
             _ => return false,
         }
-        self.fp = true;
-        self.settle(insn);
+        self.settle_ordered(insn, &[rn, rm], dbl, kept(scalar, q, 2 + dbl as u32));
         true
     }
-    /// VT0 = VA (op) VB: eq 0, ne 1, lt 2, gt 3, le 4, ge 5; leaves if no lane is a NaN
-    unsafe fn compare(&mut self, dbl: bool, op: u32, m: Mask, both: bool) {
+    /// V rd = VA (op) VB: eq 0, ne 1, lt 2, gt 3, le 4, ge 5. `from`: registers that these are from and
+    /// that may have a NaN. For one, the result is right, and only the flag of FPSR is missing.
+    unsafe fn compare(&mut self, rd: u32, dbl: bool, op: u32, m: Mask, from: [Option<u32>; 2]) {
         let eq = if dbl { 71 } else { 65 };
+        self.fp = true;
         self.op2(VA, VB, eq + op);
         self.cut(m);
         self.set(VT0);
-        self.op2(VA, VA, eq + 1);
-        if both {
-            self.op2(VB, VB, eq + 1);
-            self.simd(OR);
+        let mut some = false;
+        for l in from.into_iter().flatten() {
+            self.op2(l, l, eq + 1);
+            if some {
+                self.simd(OR);
+            }
+            some = true;
         }
-        self.cut(m);
-        self.simd(ANY);
-        self.b(0x45);
+        if some {
+            self.looks |= O_WRITE;
+            self.cut(m);
+            self.tee(VC);
+            self.simd(ANY);
+            self.if_();
+            self.regs();
+            self.regs();
+            self.mem(0x28, 2, 284);
+            if op == 0 {
+                // FCMEQ: only one that signals
+                self.vconst(&[0; 16]);
+                for l in from.into_iter().flatten() {
+                    self.op2(l, l, eq + 1);
+                    self.get(l);
+                    self.vconst(&if dbl { lanes(1 << 51, 8) } else { lanes(1 << 22, 4) });
+                    self.simd(AND);
+                    self.vconst(&[0; 16]);
+                    self.simd(LANES[2 + dbl as usize][EQ]);
+                    self.simd(AND);
+                    self.simd(OR);
+                }
+                self.cut(m);
+                self.simd(ANY);
+            } else {
+                self.c32(1);
+            }
+            self.b(0x72);
+            self.mem(0x36, 2, 284);
+            self.end();
+        }
+        self.get(VT0);
+        self.vset(rd);
+    }
+    /// V rd = VT0, what a minimum, a maximum or a rounding gives. The interpreter does it if there is a
+    /// NaN in the result.
+    unsafe fn settle_ordered(&mut self, insn: u32, from: &[u32], dbl: bool, bytes: u8) {
+        let rd = insn & 31;
+        self.fp = true;
+        let finite = self.finite(from, dbl);
+        if finite {
+            self.get(VT0);
+            self.vset(rd);
+        } else {
+            self.ordered(VT0, dbl);
+            self.settle(insn);
+        }
+        self.known(rd, bytes, finite.then_some(dbl));
     }
 
     /// two-register miscellaneous
@@ -485,22 +559,28 @@ impl Jit {
         if !hi && dbl && !scalar && !u && matches!(opcode, 0x16 | 0x17) {
             self.fp = true;
             self.vget(rn);
+            if opcode == 0x16 && !q {
+                self.flushed(true);
+                self.simd(94);
+                self.set(VT0);
+                self.hands_on(&[rn], 16);
+                self.w.other = true;
+                self.settle_finite(rd, false);
+                self.known(rd, 8, Some(false));
+                return true;
+            }
             if opcode == 0x16 {
                 self.simd(94);
                 self.flushed(false);
                 self.set(VT0);
-                if q {
-                    self.vget(rd);
-                    self.get(VT0);
-                    self.shuffle(&LOWS);
-                }
+                self.vget(rd);
+                self.get(VT0);
+                self.shuffle(&LOWS);
                 // the half that this instruction writes decides
-                self.finite(VT0, false);
-                if q {
-                    self.set(I2);
-                    self.set(VT0);
-                    self.get(I2);
-                }
+                self.all_finite(VT0, false);
+                self.set(I2);
+                self.set(VT0);
+                self.get(I2);
             } else {
                 if q {
                     self.vget(rn);
@@ -509,6 +589,12 @@ impl Jit {
                 self.flushed(false);
                 self.simd(95);
                 self.set(VT0);
+                if self.finite(&[rn], false) {
+                    self.get(VT0);
+                    self.vset(rd);
+                    self.known(rd, 16, Some(true));
+                    return true;
+                }
                 self.ordered(VT0, true);
             }
             self.settle(insn);
@@ -527,19 +613,23 @@ impl Jit {
                 self.set(VA);
                 self.vconst(&[0; 16]);
                 self.set(VB);
-                self.compare(dbl, match (opcode, u) {
+                let from = [(!self.finite(&[rn], dbl)).then_some(VA), None];
+                self.compare(rd, dbl, match (opcode, u) {
                     (0x0c, false) => 3,
                     (0x0c, true) => 5,
                     (0x0d, false) => 0,
                     (0x0d, true) => 4,
                     _ => 2,
-                }, m, false);
+                }, m, from);
+                return true;
             }
             // FABS, FNEG
             (0x0f, true) if !scalar => {
+                let finite = self.finite(&[rn], dbl);
                 self.vget(rn);
                 self.simd(base - 4 + u as u32);
                 self.vout(rd, q);
+                self.known(rd, kept(false, q, 0), finite.then_some(dbl));
                 return true;
             }
             // FSQRT
@@ -550,7 +640,9 @@ impl Jit {
                 self.cut(m);
                 self.set(VT0);
                 self.fp = true;
+                self.hands_on(&[rn], kept(false, q, 0));
                 self.settle_finite(rd, dbl);
+                self.known(rd, kept(false, q, 0), Some(dbl));
                 return true;
             }
             // FRINTN, FRINTM, FRINTP, FRINTZ, FRINTA, FRINTX, FRINTI (while FPCR is 0)
@@ -566,7 +658,8 @@ impl Jit {
                 }, dbl);
                 self.cut(m);
                 self.set(VT0);
-                self.ordered(VT0, dbl);
+                self.settle_ordered(insn, &[rn], dbl, kept(false, q, 0));
+                return true;
             }
             // SCVTF, UCVTF of 64 bits
             (0x1d, false) if dbl && !scalar => {
@@ -678,9 +771,7 @@ impl Jit {
             self.rounded(how, dbl);
             self.cut(m);
             self.set(VT0);
-            self.ordered(VT0, dbl);
-            self.fp = true;
-            self.settle(insn);
+            self.settle_ordered(insn, &[rn], dbl, 4 << dbl as u8);
             return true;
         }
         if insn & 0xff20_ec00 == 0x1e20_6800 {
@@ -691,9 +782,7 @@ impl Jit {
             self.simd(if dbl { 245 } else { 233 } - ((insn >> 12) & 1));
             self.cut(m);
             self.set(VT0);
-            self.ordered(VT0, dbl);
-            self.fp = true;
-            self.settle(insn);
+            self.settle_ordered(insn, &[rn, rm], dbl, 4 << dbl as u8);
             return true;
         }
         let f0 = if dbl { F0 } else { S0 };
@@ -760,7 +849,7 @@ impl Jit {
         false
     }
     /// a constant f64 or f32
-    unsafe fn number(&mut self, x: f64, dbl: bool) {
+    pub(super) unsafe fn number(&mut self, x: f64, dbl: bool) {
         if dbl {
             self.b(0x44);
             for b in x.to_le_bytes() {
@@ -884,59 +973,44 @@ impl Jit {
                     self.simd(t[if opcode == 0 { ADD } else { SUB }]);
                 }
             }
-            // SSHL, USHL, SRSHL, URSHL: one count for all lanes, less than their bits
+            // SSHL, USHL, SRSHL, URSHL: one count for all lanes, less than their bits, and any
+            // counts for lanes of 32 bits
             8 | 10 => {
-                let bits = 8u32 << size;
+                let m = width(scalar, q, size as u32);
                 self.vget(rn);
                 self.set(VA);
                 self.vget(rm);
                 self.set(VB);
-                self.get(VB);
-                self.simd(21);
-                self.b(0);
-                self.set(I2);
-                let count = |j: &mut Jit, minus: u32| {
-                    j.c32(minus);
-                    j.get(I2);
-                    j.b(0x6b);
-                };
-                self.get(VA);
-                self.get(I2);
-                self.simd(SHL[size]);
-                self.get(VA);
-                count(self, 0);
-                self.simd(shr);
-                if opcode == 10 {
-                    self.get(VA);
-                    count(self, !0);
-                    self.simd(SHL[size] + 2);
-                    self.vconst(&lanes(1, 1 << size));
-                    self.simd(AND);
-                    self.simd(t[ADD]);
-                }
-                self.get(I2);
-                self.c32(0);
-                self.b(0x4e);
-                self.b(0x1c);
-                self.b(1);
-                self.b(0x7b);
-                let m = width(scalar, q, size as u32);
-                self.cut(m);
-                self.set(VT0);
-                self.get(I2);
-                self.c32(bits - 1);
-                self.b(0x6a);
-                self.c32(2 * bits - 1);
-                self.b(0x49);
                 if !scalar {
                     self.get(VB);
                     self.mix(VB, VB, &splat(0, 1 << size));
                     self.simd(t[NE]);
                     self.cut(m);
                     self.simd(ANY);
+                    if size == 2 {
+                        self.if_();
+                        self.shift_lanes(u, opcode == 10, m);
+                        self.set(I2);
+                        self.b(0x05);
+                        self.shift_all(size, u, opcode == 10);
+                        self.set(I2);
+                        self.end();
+                        self.get(VT0);
+                        self.cut(m);
+                        self.set(VT0);
+                        self.get(I2);
+                        self.settle(insn);
+                        return true;
+                    }
                     self.b(0x45);
+                }
+                self.shift_all(size, u, opcode == 10);
+                if !scalar {
                     self.b(0x71);
                 }
+                self.get(VT0);
+                self.cut(m);
+                self.set(VT0);
                 self.settle(insn);
                 return true;
             }
@@ -1020,49 +1094,142 @@ impl Jit {
     /// SQDMULH and SQRDMULH of V rn and VB
     unsafe fn high_mul(&mut self, insn: u32, size: u32, round: bool) {
         let rd = insn & 31;
-        let q = insn & (1 << 30) != 0;
-        let m = width(false, q, 0);
+        let m = width(false, insn & (1 << 30) != 0, 0);
         self.vget((insn >> 5) & 31);
         self.set(VA);
-        let extmul = [0, 188, 220][size as usize];
-        if size == 1 && round {
+        // only the product of the two smallest numbers saturates
+        let least = lanes(1 << ((8 << size) - 1), 1 << size);
+        if size == 2 {
+            self.high_words(VA, VB, false, round);
+            self.cut(m);
+            // it is the only one that ends as the smallest number here
+            self.tee(VT0);
+            self.vconst(&least);
+            self.simd(LANES[2][EQ]);
+            self.tee(VC);
+            self.simd(ANY);
+            self.qc_if();
+            self.op2(VT0, VC, XOR);
+            self.vset(rd);
+            return;
+        }
+        if round {
             self.op2(VA, VB, 130);
         } else {
             for high in 0..2 {
-                self.op2(VA, VB, extmul + high);
-                if round {
-                    self.vconst(&lanes(1 << 30, 8));
-                    self.simd(206);
-                }
-                self.shift([0, 172, 204][size as usize], if size == 1 { 15 } else { 31 });
+                self.op2(VA, VB, 188 + high);
+                self.shift(172, 15);
             }
-            if size == 1 {
-                self.simd(133);
-            } else {
-                self.shuffle(&unzip(4, 0));
-            }
+            self.simd(133);
         }
         self.cut(m);
         self.set(VT0);
-        // only the product of the two smallest numbers saturates
-        let least = lanes(1 << ((8 << size) - 1), 1 << size);
-        self.get(VA);
-        self.vconst(&least);
-        self.simd(LANES[size as usize][EQ]);
-        self.get(VB);
-        self.vconst(&least);
-        self.simd(LANES[size as usize][EQ]);
+        for l in [VA, VB] {
+            self.get(l);
+            self.vconst(&least);
+            self.simd(LANES[1][EQ]);
+        }
         self.simd(AND);
         self.cut(m);
         self.simd(ANY);
-        if size == 1 {
-            self.qc_if();
-            self.get(VT0);
-            self.vset(rd);
-        } else {
-            self.b(0x45);
-            self.settle(insn);
+        self.qc_if();
+        self.get(VT0);
+        self.vset(rd);
+    }
+    /// The high words of the doubled products of the 32-bit lanes of a and b
+    unsafe fn high_words(&mut self, a: u32, b: u32, u: bool, round: bool) {
+        for high in 0..2 {
+            self.op2(a, b, 220 + 2 * u as u32 + high);
+            self.shift(SHL[3], 1);
+            if round {
+                self.vconst(&lanes(1 << 31, 8));
+                self.simd(206);
+            }
         }
+        self.shuffle(&unzip(4, 1));
+    }
+    /// VT0 = the lanes of VA shifted by the signed byte in the first lane of VB; leaves if it is
+    /// less than their bits
+    unsafe fn shift_all(&mut self, size: usize, u: bool, round: bool) {
+        let bits = 8u32 << size;
+        let count = |j: &mut Jit, minus: u32| {
+            j.c32(minus);
+            j.get(I2);
+            j.b(0x6b);
+        };
+        self.get(VB);
+        self.simd(21);
+        self.b(0);
+        self.set(I2);
+        self.get(VA);
+        self.get(I2);
+        self.simd(SHL[size]);
+        self.get(VA);
+        count(self, 0);
+        self.simd(SHL[size] + 1 + u as u32);
+        if round {
+            self.get(VA);
+            count(self, !0);
+            self.simd(SHL[size] + 2);
+            self.vconst(&lanes(1, 1 << size));
+            self.simd(AND);
+            self.simd(LANES[size][ADD]);
+        }
+        self.get(I2);
+        self.c32(0);
+        self.b(0x4e);
+        self.b(0x1c);
+        self.b(1);
+        self.b(0x7b);
+        self.set(VT0);
+        self.get(I2);
+        self.c32(bits - 1);
+        self.b(0x6a);
+        self.c32(2 * bits - 1);
+        self.b(0x49);
+    }
+    /// VT0 = the 32-bit lanes of VA shifted by the signed bytes in the lanes of VB; leaves if all
+    /// counts (of the lanes in m) are in -31..=30. Wasm shifts all lanes by one count, so these
+    /// are multiplications.
+    unsafe fn shift_lanes(&mut self, u: bool, round: bool, m: Mask) {
+        let power = |j: &mut Jit, exponent: u32| {
+            // 2^(count + exponent) from the exponent of a float
+            j.shift(SHL[2], 23);
+            j.vconst(&lanes(((127 + exponent) << 23) as u64, 4));
+            j.simd(174);
+            j.simd(248);
+        };
+        self.get(VB);
+        self.shift(SHL[2], 24);
+        self.shift(SHL[2] + 1, 24);
+        self.set(VB);
+        self.get(VA);
+        self.get(VB);
+        self.vconst(&[0; 16]);
+        self.simd(184);
+        power(self, 0);
+        self.simd(181);
+        self.set(VT0);
+        self.get(VB);
+        self.shift(SHL[2] + 1, 31);
+        self.tee(VC);
+        self.simd(ANY);
+        self.if_();
+        self.get(VB);
+        power(self, 31);
+        self.set(VD);
+        self.high_words(VA, VD, u, round);
+        self.op2(VT0, VC, 82);
+        self.set(VT0);
+        self.end();
+        self.get(VB);
+        self.vconst(&lanes(31, 4));
+        self.simd(174);
+        self.vconst(&lanes(61, 4));
+        self.simd(60);
+        self.cut(m);
+        self.simd(ANY);
+        self.b(0x45);
     }
 
     /// SDOT and UDOT of V rn and VB
@@ -1264,10 +1431,11 @@ impl Jit {
             self.cut(width(true, false, 2 + dbl as u32));
             self.set(VT0);
             if opcode == 0x0d {
+                self.hands_on(&[rn], 8 << dbl as u8);
                 self.settle_finite(rd, dbl);
+                self.known(rd, 4 << dbl as u8, Some(dbl));
             } else {
-                self.ordered(VT0, dbl);
-                self.settle(insn);
+                self.settle_ordered(insn, &[rn], dbl, 4 << dbl as u8);
             }
             return true;
         }
@@ -1521,4 +1689,8 @@ fn width(scalar: bool, q: bool, size: u32) -> Mask {
     } else {
         Some(&LOW64)
     }
+}
+/// so many bytes of a result may not be zero
+fn kept(scalar: bool, q: bool, size: u32) -> u8 {
+    if scalar { 1 << size } else { 8 << q as u8 }
 }
