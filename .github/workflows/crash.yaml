@@ -1,0 +1,47 @@
+# Temporary: finds out why the process of volume.test.mjs died once. Not for main.
+name: Crash of the volume test
+on:
+  push:
+    branches: [feat/project-thread-ow8nzh]
+permissions: {}
+jobs:
+  loop:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: wasmkernel/dist
+          key: wasmkernel-${{ hashFiles('wasmkernel/Dockerfile', 'wasmkernel/.dockerignore', 'wasmkernel/cpu/**', 'wasmkernel/init/**', 'wasmkernel/smp.mjs') }}
+      - name: Loop
+        run: |
+          mise run wasmkernel
+          sudo apt-get install -y -q gdb >/dev/null
+          sudo sysctl -w kernel.core_pattern=/tmp/core.%p
+          export IMAGES=/tmp/images INIT="$PWD/wasmkernel/dist/init" CPUS=4 NODE; NODE="$(mise which node)"
+          mkdir -p /tmp/runs; REGISTRY=https://mirror.gcr.io wasmkernel/test/pull.sh nginx:1.29 /tmp/images/nginx >/dev/null
+          cd wasmkernel
+          cat > /tmp/one.sh <<'S'
+          ulimit -c unlimited
+          "$NODE" test/volume.test.mjs > /tmp/runs/$1.log 2>&1; r=$?
+          echo "$r" >> /tmp/runs/res
+          if [ $r != 0 ]; then echo "== run $1 ends with $r"; tail -30 /tmp/runs/$1.log | cut -c1-400; fi
+          S
+          seq 1 100000 | timeout 1200 xargs -P 4 -I{} bash /tmp/one.sh {} || true
+          sort /tmp/runs/res | uniq -c
+          ls -la /tmp/core.* 2>/dev/null || exit 0
+          for c in $(ls /tmp/core.* | head -3); do
+            echo "== $c"; gdb -batch -ex 'info threads' -ex bt -ex 'info registers' -ex 'x/6i $pc-12' "$NODE" "$c" 2>&1 | grep -v "^\[New LWP" | cut -c1-300 | head -150
+          done
