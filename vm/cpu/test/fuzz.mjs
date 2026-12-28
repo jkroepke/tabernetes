@@ -173,14 +173,14 @@ export function program(seed, count = 40000, share = 2, flush = 0) {
       () => pick([0x1e220000, 0x9e220000, 0x1e230000]) + size() + rn(any()) + v(), () => two(0x4e21d800), // scvtf, ucvtf
     ])();
     const one = () => pick([
-      ...Array(scalar ? 1 : 6).fill(() => { const t = size(); return three(pick([0x0e20d400, 0x0ea0d400, 0x2e20dc00, 0x0e20cc00, 0x0ea0cc00, 0x2e20d400, 0x2ea0d400, 0x2e20fc00, 0x0e20f400, 0x0ea0f400]) + whole(t)); }),
+      ...Array(scalar ? 1 : 6).fill(() => { const t = size(); return three(pick([0x0e20d400, 0x0ea0d400, 0x2e20dc00, 0x0e20cc00, 0x0ea0cc00, 0x2e20d400, 0x2ea0d400, 0x2e20fc00, 0x0e20f400, 0x0ea0f400, 0x0e20fc00, 0x0ea0fc00]) + whole(t)); }),
       () => { const t = size(); return three(pick([0x0f801000, 0x0f805000, 0x0f809000]) + pick([0x40000000, 0x50000000]) + t + rnd(2) * 2 ** 11 + (t ? 0 : rnd(2) * 2 ** 21)); },
       ...Array(scalar ? 6 : 1).fill(() => three(0x1e200800 + size() + pick([0, 0, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8]) * 2 ** 12)),
       ...Array(scalar ? 4 : 1).fill(() => three(0x1f000000 + size() + rnd(2) * 2 ** 21 + rnd(2) * 2 ** 15 + ra(v()))),
       () => { const t = size(); return two(pick([0x2ea1f800, 0x0ea0f800, 0x2ea0f800]) + whole(t)); },
       ...Array(scalar ? 1 : 2).fill(() => { const t = size(); return three(pick([0x0e20e400, 0x2e20e400, 0x2ea0e400, 0x2e20ec00, 0x2ea0ec00, 0x0e20c400, 0x0ea0c400, 0x2e20f400, 0x2ea0c400]) + whole(t)); }), // fcmeq ... facgt, fmaxnm
-      () => { const t = size(); return two(pick([0x0ea0c800, 0x2ea0c800, 0x0ea0d800, 0x2ea0d800, 0x0ea0e800, 0x0e219800, 0x0e218800, 0x2e218800, 0x0ea18800, 0x0ea19800, 0x0ea1b800, 0x0e21d800]) + whole(t)); }, // ... with 0, frint
-      () => pick([() => three(0x1e206800 + size() + rnd(2) * 2 ** 12), () => two(pick([0x1e244000, 0x1e254000, 0x1e264000]) + size()), () => two(pick([0x6e30f800, 0x6eb0f800, 0x6e30c800])), () => three(pick([0x4e201c00, 0x6e201c00, 0x6e601c00]))])(),
+      () => { const t = size(); return two(pick([0x0ea0c800, 0x2ea0c800, 0x0ea0d800, 0x2ea0d800, 0x0ea0e800, 0x0e219800, 0x0e218800, 0x2e218800, 0x0ea18800, 0x0ea19800, 0x0ea1b800, 0x0e21d800, 0x0ea1d800, 0x2ea1d800]) + whole(t)); }, // ... with 0, frint, frecpe, frsqrte
+      () => pick([() => three(0x1e206800 + size() + rnd(2) * 2 ** 12), () => two(pick([0x1e244000, 0x1e254000, 0x1e264000]) + size()), () => two(pick([0x6e30f800, 0x6eb0f800, 0x6e30c800])), () => two(pick([0x5ea1d800, 0x7ea1d800]) + size()), () => three(pick([0x5e20fc00, 0x5ea0fc00]) + size()), () => three(pick([0x4e201c00, 0x6e201c00, 0x6e601c00]))])(),
       () => two(pick([0x1e204000, 0x1e20c000, 0x1e214000, 0x1e21c000]) + size()), () => two(pick([0x1e22c000, 0x1e624000, 0x7e30d800, 0x7e70d800, 0x0e617800, 0x0e616800])),
       () => pick([0x1e202000, 0x1e202008]) + size() + rm(v()) + rn(v()), () => three(0x1e200c00 + size() + cond()), () => pick([0x1e380000, 0x9e380000]) + size() + rn(v()) + other(base),
       () => three(pick([0x4e040400, 0x4ea01c00, 0x4ea08400]) - rm(0)), () => [0x91000400, 0xf1000400][rnd(2)] + rn(reg()) + other(base), number,

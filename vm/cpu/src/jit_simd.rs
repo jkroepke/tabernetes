@@ -336,7 +336,7 @@ impl Jit {
             return false;
         }
         let key = ((insn >> 29) & 1) << 4 | ((insn >> 23) & 1) << 3 | (insn >> 11) & 7;
-        if scalar && !matches!(key, 0x03 | 0x04 | 0x14 | 0x15 | 0x1a | 0x1c | 0x1d) {
+        if scalar && !matches!(key, 0x03 | 0x04 | 0x07 | 0x0f | 0x14 | 0x15 | 0x1a | 0x1c | 0x1d) {
             return false;
         }
         let base = if dbl { 240 } else { 228 };
@@ -368,6 +368,26 @@ impl Jit {
                     self.known(insn & 31, kept(scalar, q, 2 + dbl as u32), Some(dbl));
                     return true;
                 }
+            }
+            // FRECPS: 2 - a * b, and FRSQRTS: (3 - a * b) / 2, both rounded once: a half of the result is
+            // exact, because it is never that small. (An infinity times zero is a NaN here and a number for Arm.)
+            0x07 | 0x0f if FUSED != 0 => {
+                self.varg(rn, dbl);
+                self.varg(rm, dbl);
+                self.fconst(if key == 0x07 { 2.0 } else { 3.0 }, dbl);
+                self.simd(if dbl { 0x108 } else { 0x106 });
+                if key == 0x0f {
+                    self.fconst(0.5, dbl);
+                    self.simd(base + 2);
+                }
+                self.cut(m);
+                self.set(VT0);
+                self.fp = true;
+                self.hands_on(&[rn, rm], kept(scalar, q, 2 + dbl as u32));
+                self.exact = true;
+                self.settle_finite(insn & 31, dbl);
+                self.known(insn & 31, kept(scalar, q, 2 + dbl as u32), Some(dbl));
+                return true;
             }
             // FCMEQ, FCMGE, FCMGT, FACGE, FACGT
             0x04 | 0x14 | 0x1c | 0x15 | 0x1d => {
@@ -650,6 +670,18 @@ impl Jit {
                 self.known(rd, kept(false, q, 0), Some(dbl));
                 return true;
             }
+            // FRECPE, FRSQRTE
+            (0x1d, true) => {
+                self.estimate(rn, u, dbl, kept(scalar, q, 2 + dbl as u32));
+                self.cut(m);
+                self.set(VT0);
+                (self.fp, self.flushes) = (true, true);
+                self.hands_on(&[rn], kept(scalar, q, 2 + dbl as u32));
+                self.exact = true;
+                self.settle_finite(rd, dbl);
+                self.known(rd, kept(scalar, q, 2 + dbl as u32), Some(dbl));
+                return true;
+            }
             // FRINTN, FRINTM, FRINTP, FRINTZ, FRINTA, FRINTX, FRINTI (while FPCR is 0)
             (0x18 | 0x19, _) if !scalar && !(opcode == 0x18 && hi && u) => {
                 self.varg(rn, dbl);
@@ -690,6 +722,50 @@ impl Jit {
         self.fp = true;
         self.settle(insn);
         true
+    }
+    /// The estimate of 1 / V rn, or of its square root, on the stack. Arm has a table for the first 8 bits of the
+    /// fraction (7 for the root): the exact result for the middle of the numbers that have these bits, rounded to
+    /// 8 bits. It is never near the middle of two, so dividing and rounding in two steps gives the same ("estimates of" in
+    /// `test/run.test.mjs` tries all). A lane is a NaN if its number or the result is too small for a normal one, or it has no result.
+    unsafe fn estimate(&mut self, rn: u32, root: bool, dbl: bool, kept: u8) {
+        let (bytes, base, digits) = if dbl { (8, 240, 52) } else { (4, 228, 23) };
+        let t = &LANES[2 + dbl as usize];
+        let (sign, smallest) = (1u64 << (8 * bytes - 1), 1u64 << digits);
+        let half = |bits: u32| 1u64 << (digits - bits - 1);
+        let above = |bits: u32| !(2 * half(bits) - 1);
+        self.vget(rn);
+        self.tee(VA);
+        self.vconst(&lanes(above(8 - root as u32), bytes));
+        self.simd(AND);
+        // (1 in the lanes that are not used: the inverse of nearly zero takes x86 50 ns)
+        let (used, one) = (lanes(half(8 - root as u32), bytes), lanes(if dbl { 1f64.to_bits() } else { 1f32.to_bits() as u64 }, bytes));
+        self.vconst(&core::array::from_fn(|i| if i < kept as usize { used[i] } else { one[i] }));
+        self.simd(OR);
+        if root {
+            self.simd(base - 1);
+        }
+        self.set(VT0);
+        self.fconst(1.0, dbl);
+        self.get(VT0);
+        self.simd(base + 3);
+        self.vconst(&lanes(half(8), bytes));
+        self.simd(t[ADD]);
+        self.vconst(&lanes(above(8), bytes));
+        self.simd(AND);
+        self.get(VA);
+        if root {
+            self.vconst(&lanes(smallest, bytes));
+            self.simd(if dbl { 73 } else { 67 });
+        } else {
+            // without the sign, from the smallest normal number on, and less than a quarter of the largest power of two
+            let end = ((if dbl { 2045u64 } else { 253 }) - 1) * 2 * smallest;
+            self.shift(SHL[2 + dbl as usize], 1);
+            self.vconst(&lanes(sign.wrapping_sub(2 * smallest), bytes));
+            self.simd(t[ADD]);
+            self.vconst(&lanes(sign.wrapping_add(end - 1), bytes));
+            self.simd(t[GT_S]);
+        }
+        self.simd(OR);
     }
     /// the two integers of 64 bits in VA as doubles
     unsafe fn from_int64(&mut self, u: bool) {
