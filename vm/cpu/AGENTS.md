@@ -186,7 +186,7 @@ Not there or different:
   crashed in 7 of 18 runs.
 - The JIT does not compile: SVC, MSR (but FPSR), MRS of NZCV, exclusive pairs, CASP and
   the signed and unsigned maximum and minimum of the LSE atomics. FP16 arithmetic of scalars,
-  PMULL of bytes, CLZ and CLS of vectors, SUQADD and USQADD, FRECPE and FRSQRTE, shifts by a register with a
+  PMULL of bytes, CLZ and CLS of vectors, SUQADD and USQADD, URECPE and URSQRTE, shifts by a register with a
   count per element (but for the ones of 32 bits), and the other rare FP and AdvSIMD instructions without code are a call
   of the interpreter's function (15-150 ns), which is fine for one of them in a function but not for a loop of them. A block ends before an instruction that is not compiled and the interpreter
   runs it and what follows up to the next entry of a block, so one of them in a loop
@@ -538,6 +538,11 @@ On an M4, a NumPy program went from 13.0 to 2.8 s, Pillow from 9.0 to 6.3 s and 
   matrix product took 20-30 % longer. With bails everywhere, comparisons over an array with NaNs took 3.0
   instead of 1.8 ms and `nanmax` 2.9 instead of 2.3 ms (Node.js, 3 runs in turns). So arithmetic bails, and minimum and maximum, rounding and
   conversions call: NaNs are normal data there. Comparisons do neither since 2026-12-28: only the flag IOC depends on a NaN.
+- **FRECPE, FRSQRTE, FRECPS, FRSQRTS** (2026-12-28): the table of Arm is the exact result for the middle of an interval, rounded to 8 bits, so
+  it is a division and a rounding here (`estimate`). Numbers whose result is no normal one, and zero, bail. A turn of a loop with
+  one estimate and two steps, Node.js in the cloud, x86: 1/sqrt(x) of four floats 1144 -> 16 ns, 1/x of one 174 -> 12 ns. FSQRT and FDIV
+  take 4 ns for the same, but programs for Arm use the estimates, because these are fast there. The lanes that a scalar does not
+  use need a 1: x86 takes 50 ns for the inverse of a number that is nearly zero.
 - LD3 and ST3 need two shuffles per register, the others are pairs of `interleaved`.
 - No address of a table is in the code, so a module has the same bytes on every CPU.
 - Checks: `test/difftest.mjs --jit force` against QEMU, 48 classes of FP and AdvSIMD, 1500 cases each with two seeds: no
