@@ -74,6 +74,7 @@ See `git help commit`:
 * `node/`: the Docker node image and its agent.
 * `e2e/`: the browser tests of the whole page: pods, nodes, joining, the npm API,
   the conformance tests of Kubernetes.
+* `bench/`: compares the speed of pods in two builds (`mise run bench`).
 * `docs/`: the pages of the [wiki](https://github.com/jkroepke/tabernetes/wiki),
   published on every push to `main`.
 
@@ -113,7 +114,8 @@ release.
 A change that claims to be faster must say how it was measured: the
 workload, before and after, and how many rounds. Run-to-run variance is
 about one second, so measure in several alternating rounds and report
-medians. Put the numbers in the PR description.
+medians. Put the numbers in the PR description. For pods, `mise run bench`
+does this ([Benchmarks](https://github.com/jkroepke/tabernetes/wiki/Benchmarks)).
 
 ### AI Guidance
 

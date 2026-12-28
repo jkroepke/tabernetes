@@ -34,4 +34,5 @@
 - [Embedding](Embedding)
 - [Kubernetes API](Kubernetes%20API)
 - [Building](Building)
+- [Benchmarks](Benchmarks)
 - [Releasing](Releasing)

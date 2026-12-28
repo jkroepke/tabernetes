@@ -5,7 +5,7 @@
   "description": "Browser terminal for the Tabernetes Kubernetes control plane",
   "scripts": {
     "lint": "cd .. && web/node_modules/.bin/eslint -c web/eslint.config.mjs . && web/node_modules/.bin/oxlint --type-aware --tsconfig web/tsconfig.lint.json -c .oxlintrc.json --deny-warnings . && web/node_modules/.bin/tsc -p web && node web/npm/types.mjs && web/node_modules/.bin/tsc -p web/npm && web/node_modules/.bin/tsc -p vm/api",
-    "test": "cd .. && node --test \"{web,web/src,ctab,ntab}/*.test.mjs\""
+    "test": "cd .. && node --test \"{web,web/src,ctab,ntab,bench}/*.test.mjs\""
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
