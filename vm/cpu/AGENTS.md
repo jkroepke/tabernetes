@@ -833,8 +833,9 @@ HDR went from 25 to 630 million instructions per second, and with two CPUs all 3
 ## Floats: one check for many instructions (2026-12-28)
 
 Profiles of Geekbench 6 had three kinds of slow code: loops with floats (2.1 to 2.9 ns per instruction, the average was 1.2),
-neural networks with integers (5.8 ns), and scalars. The loops of `test/loops.c` are made like these. They run 1.6 times as
-fast now, the integers up to 10 times ([BENCH.md](BENCH.md#floats-one-check-for-many-instructions-2026-12-28)).
+neural networks with integers (5.8 ns), and scalars. The loops of `test/loops.c` are made like these. On an M4 they run 1.4 times as
+fast now (geometric mean), the integers up to 10 times, and Geekbench needs 14 % less time in the cloud. First pods did not change
+([BENCH.md](BENCH.md#floats-one-check-for-many-instructions-2026-12-28)).
 
 - **Windows** (`struct Window` in `src/jit.rs`). An infinity or a NaN stays one in what is computed from it. So from the first float
   instruction of a block to the last one before a store, a call or a system register, only results that no later one uses are
@@ -866,6 +867,12 @@ What to know:
 - The sum of two finite results can be infinite: two of them above 1.7e38 in the same lane of a window cost a bail, about
   250 ns, in each turn of a loop. No program that does this was seen.
 - A mask or a constant for each scalar was slower on x86 than the moves that it saved: V8 loads each constant again.
+- One loop of Geekbench's Background Blur (32 SDOT by element, no floats) is 1.2 times slower in the cloud (x86) in each new build, 4 of
+  1234 s in all. Its Wasm is the same, and a program with only this loop is as fast as before. So it is probably the register allocation of
+  V8 for the rest of that page.
+- An earlier build of this change unpacked zstd 4.5 % slower than before on the M4, in 11 of 11 rounds, and the final one does not (+1 %). The
+  cause was not found. Most modules of zstd are the same in both, so it may be in the code of the CPU itself (`run`, `hot`, a tenth of the
+  time of zstd). Measure zstd after a change there. How the low 8 bytes of a vector are stored (as an integer, a double, or a lane) makes no difference.
 - Not done: clean upper lanes at the entry of a loop. A sum of scalars over a loop has a move to a lane in each turn, because the block does
   not know what the turn before left there.
 

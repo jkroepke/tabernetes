@@ -4738,7 +4738,6 @@ impl Jit {
         } else {
             self.vget(n);
             match scale {
-                // (as integers: with a store of an f64, zstd unpacks 4 % slower)
                 2 => {
                     self.simd(27);
                     self.b(0);
