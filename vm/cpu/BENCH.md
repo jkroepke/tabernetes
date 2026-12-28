@@ -1667,11 +1667,12 @@ first pods, medians of 5 to 16 rounds. The Ryzen 9 5900X runs Windows.
 | stress-ng: float, fft, rgb | | +13, +12, +15 % | | +13, +25, +3 % |
 | Redis, GET and SET | | +15, +9 % | | +13, +9 % |
 | zstd -1, unpack | 301 -> 303 MB/s | +1 % | | +1 % |
-| first pod of nginx, ms | 81.0 -> 80.6 | the same | 160 -> 167 | +4 %, 12 of 16 rounds |
+| first pod of nginx, ms | 81.0 -> 80.6 | the same | 164 -> 163 | the same |
 | of Python | 1101 -> 1099 | the same | 3205 -> 3218 | the same |
 | of Java | 923 -> 909 | -1 % | 2284 -> 2317 | +1 % |
 
-The CPU time of Chrome for these pods is the same on the M4 (2.06 / 4.53 / 4.99 s). `rand` of stress-ng is 26 % slower on the Ryzen in each round, and the
+The CPU time of Chrome for these pods is the same on the M4 (2.06 / 4.53 / 4.99 s). The first 16 rounds of nginx on the Ryzen said +4 %.
+42 more, against two copies of `main`, say -0.2 % (95 %: -2.9 to +2.5 %), and the same CPU time: two copies of one build were 3 % apart. `rand` of stress-ng is 26 % slower on the Ryzen in each round, and the
 same on the M4 and in the cloud. The two modules in which it runs are byte for byte the ones of `main`, so this comes from where V8 puts their
 machine code.
 
