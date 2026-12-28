@@ -2,7 +2,8 @@
 
 Notes for agents and humans who change the Go side of Tabernetes: the control plane, the kubelet
 of a tab, the network of the pods, the terminal, and how the binary is built and starts. They
-hold the design in detail, what was measured and how, and what was tried and dropped. The
+hold the design in detail, and what was tried and dropped. How to measure, and the results, are in
+[BENCH.md](BENCH.md); here is only the number that decided something. The
 rules of the repository and the decisions that concern all of it are in the
 [AGENTS.md](../AGENTS.md) at its root, the page is in [web/AGENTS.md](../web/AGENTS.md), and the
 kernel of the pods in [wasmkernel/AGENTS.md](../wasmkernel/AGENTS.md). Read the part that you
@@ -252,19 +253,11 @@ request. Paths start at the root of the repository, or are names of files in `k8
   pods on nodes with Docker keep the port-forward). In the adapter
   (2026-11-15): the SYN carries an MSS (Linux sent 536-byte segments), the
   guest offloads checksums and TCP segmentation (TSO, 64 KiB per segment),
-  and the adapter sends a window instead of one segment per ACK. Headless
-  Chromium, nginx:alpine, 4 MiB file, fresh profile, 3 alternating rounds,
-  before / after the Go and JS part / with the new adapter (in v86): `wget <pod IP>`
-  2.6-3.2 / 17-21 / 59-72 MB/s, a small file 96-99 / 4.6-6 / 4.7-6 ms;
-  through `kubectl port-forward` 2.7-3.3 / 18.5-26.5 / 30-35 MB/s (TLS of
-  kubectl and apiserver in Go is now the cost), a small file 5-8 ms; an
-  upload with `kubectl exec -i ... < file` 0.6 / 0.6 / 4.5-5.3 MB/s. The
-  first pod (`kubectl run` -> Ready) unchanged. Not measured: nodes over
-  WebRTC (`tunnel.go`). Since 2026-12-25 the kubelet side collects stdin
+  and the adapter sends a window instead of one segment per ACK. `wget <pod IP>` went from ~3 to 59-72 MB/s.
+  Not measured: nodes over WebRTC (`tunnel.go`). Since 2026-12-25 the kubelet side collects stdin
   while init works on the frame before (`stdinPipe` in `vmexec.go`): one
   frame of 32 KiB per round trip of ~2.4 ms left the shared worker idle for a
-  third of the time; 4.9 / 7.2 -> 8.6 / 11.1 MB/s (two alternating pairs of
-  pages). Now exec, attach and port-forward (10-17 MB/s) are limited by Go
+  third of the time. Now exec, attach and port-forward (10-17 MB/s) are limited by Go
   in the shared worker: ChaCha20-Poly1305 of the two TLS connections (kubectl
   to the apiserver, the apiserver to the kubelet of the tab) is ~40 % of it,
   WebSocket, SPDY and the garbage collector are the rest.
@@ -315,14 +308,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
   Busybox `nslookup kubernetes.default` fails as in every cluster (busybox
   does not use the search list for names with a dot); `wget` and other
   programs do. A DNS query to the IP of another pod or Service is plain UDP,
-  so a CoreDNS pod works. Headless Chromium, nginx:alpine and busybox, 32 MiB
-  through a Service, two alternating pairs of pages, medians of 3 rounds,
-  through Go -> from worker to worker: same tab 49 / 66 -> 305 / 373 MB/s,
-  two tabs 58 / 82 -> 152 / 197 MB/s, a small request including the start of
-  wget 14.5 / 10.5 -> 10.5 / 9 ms, in two tabs 17.5 / 13 -> 13 / 10.5 ms. UDP
-  round trip 0.2-0.3 ms, two tabs 0.65 ms. Firefox 134 and 129 MB/s. The first
-  pod did not change (`firstpod.cjs`, 8 alternating rounds): fresh visitor
-  3032 -> 2930 ms, return visit 1306 -> 1298 ms. The traffic policies, source
+  so a CoreDNS pod works. From worker to worker is about six times as
+  fast as through Go in one tab, and the first pod starts as before. The traffic policies, source
   ranges and the session affinity of a Service follow the rules of kube-proxy
   (`backends`). A client without a node (the API server, the browser) is not
   bound by `internalTrafficPolicy: Local`: on a real control plane node the
@@ -348,23 +335,15 @@ request. Paths start at the root of the repository, or are names of files in `k8
   Two nodes from `join --here` use this way too until flannel has its routes, so their pods reach each
   other sooner. A packet is lost while one of them has its route and the other one has no VXLAN device yet
   (about 0.4 s, as in every cluster with flannel).
-  64 MiB from nginx, headless Chromium in the cloud, one run, before / after: a tab pod from the node
-  21-31 / 129-235 MB/s, a small request 69-101 / 5-8 ms; a pod of the node from the tab
-  impossible / 84-104 MB/s, 4-12 ms. Test: `e2e/nodes.cjs`.
-- **Large transfers, and the way to Go** (2026-12-25, measured with
-  `e2e/netbench.cjs`: headless Chromium on 4 cores,
-  nginx:alpine and `curl`, new browsers in 4 alternating rounds, medians,
-  before -> after). Details and dead ends of the first three points:
+  Test: `e2e/nodes.cjs`.
+- **Large transfers, and the way to Go** (2026-12-25). Details and dead ends of the first three points:
   `wasmkernel/AGENTS.md`, "Network: large transfers".
   - Pod to pod: the packets of one run of a kernel go to the other worker
     as one message, but only while a large transfer runs (`link` in
     `vmworker.js`); the buffer of a large frame is used again and comes back
     over the link; and a pod has the TCP buffer limits of a node with a few
-    GiB. Through a Service 529 -> 1034 MB/s, to the pod IP 676 -> 1226
-    MB/s, at the same ~1.9 cores; a request on an open connection 1.1 ->
-    1.0 ms. Two tabs gain little (308 -> 377 MB/s, as much as the rounds
-    differ): two renderer processes, and the browser copies the bytes
-    between them.
+    GiB. That doubled the speed at the same CPU time. Two tabs gain little:
+    two renderer processes, and the browser copies the bytes between them.
   - Terminal to pod (`wget <pod IP>`, `vmconn.go`): what the pod sent was
     one new slice per message, garbage of the size of the transfer, and the
     collector took 40 % of the time. Now one buffer per connection is used
@@ -372,16 +351,13 @@ request. Paths start at the root of the repository, or are names of files in `k8
     reader says how much it has read (`read`): with 2 MiB on their way the
     worker closes the TCP window of the pod until 1 MiB is left (`wire` in
     `vmworker.js`). Before, what kubectl had not taken yet waited in the
-    memory of Go without a limit. 136 -> 385 MB/s at the same 1.6 cores.
+    memory of Go without a limit.
   - The worker of a pod talks to the shared worker through a port of its
     own (`remoteWorker` in `bridge.js`, `port` in `vmworker.js`). Before,
     the tab passed on every message: two hops and a task of the main
     thread, 0.3 ms each way for the question about a new connection, of
     which Go takes 0.2 ms. Only `start` and `warm` still go through the
     tab, which adds the Modules; a number keeps the order of the two paths.
-    The connect of a pod to a Service 1.2 -> 0.9 ms, a DNS lookup 2.0 ->
-    1.6 ms, a small file with `wget <pod IP>` 2.5 -> 1.8 ms and through a
-    port-forward 4.7 -> 3.7 ms.
   - `wc` of the terminal kept its whole input in memory: 1 GiB through
     `kubectl exec ... | wc -c` grew the Go heap to 3.8 GiB for good (Wasm
     memory does not shrink). It counts piece by piece now.
@@ -396,9 +372,6 @@ request. Paths start at the root of the repository, or are names of files in `k8
     would save ~1 ms of a repeated lookup, but a name would stay for 5 s
     after its Service is gone and a new NetworkPolicy would not see the
     queries; CoreDNS caches the same way, so it is a choice, not a bug.
-  - First pod unchanged (`firstpod.cjs`, 8 alternating rounds): fresh
-    visitor 1306 -> 1208 ms, return visit 604 -> 607 ms, second pods 321 ->
-    344 and 377 -> 350 ms.
 - **NetworkPolicies on real nodes** (`addons/kube-network-policies.yaml`, 2026-12-27): Joe chose
   kube-network-policies of SIG Network, not the controller of kube-router that k3s has (it needs ipset). It is
   on every real node, because it costs little: 21 MB of the node image, in the late layers. `join --here`,
@@ -524,12 +497,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
   to 1.27 compiles every jump inside a function to a branch back to the
   loop at its top, and V8 charges its tier-up budget at loop back edges: a
   function that ran a few times looked hot, and TurboFan compiled it on
-  other threads. 1.28 branches forward where the code does. Headless
-  Chromium, 5 alternating rounds, medians, 1.27.5 -> 1.28rc1: prompt of a
-  first visit 7075 -> 5705 ms, of a return visit 7404 -> 5250 ms; first
-  pod 2415 -> 1966 ms and 1052 -> 962 ms, second pod of a first visit 679
-  -> 489 ms (its CPU time 1660 -> 1020 ms). Renderer CPU to the prompt 12.9
-  -> 9.3 s, `tabernetes.wasm.zst` 30.2 -> 28.2 MB. Heap snapshot, seed and
+  other threads. 1.28 branches forward where the code does. The prompt of a first visit came after
+  5.7 instead of 7.1 s. Heap snapshot, seed and
   hibernation work as before.
 - **From `kubectl run` to the start message** (2026-11-14): measured with
   marks in the Go code (apiserver requests, scheduler, etcd writes, tab
@@ -547,12 +516,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
   kubelet), the scheduler starts first and the controller-manager waits
   for its `/readyz` (~0.3 s), and the controller-manager builds and runs
   the node IPAM controller before the others (patch.go): the pod CIDR comes
-  ~0.1 s after its start. Headless Chromium, nginx, fresh profile, 16
-  alternating rounds (8 for 1.5 s), medians, before -> after: run -> start
-  message at the prompt 2.8-3.2 s -> 0.83-0.88 s, 1.5 s after it 1.64 ->
-  1.25 s, 3 s after it 121-140 -> 90 ms, later pods 66-77 -> 50 ms; run ->
-  HTTP of the first pod at the prompt 4.36-4.84 -> 3.21-3.31 s, 3 s after
-  it 1.65 s (unchanged within the noise); prompt and later pods unchanged.
+  ~0.1 s after its start. At the prompt, a pod starts after ~0.9
+  instead of ~3 s.
   What is left: Go in Wasm returns to the JavaScript event loop only when
   no goroutine can run, so while the controller-manager starts (~2.2 s of
   CPU, ~0.3-2.4 s after the prompt) no message of a tab reaches the worker,
@@ -562,11 +527,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   Not kept. `--controller-start-interval=20ms` is kept: the controller
   manager sleeps 20-40 ms between two controllers, Go goes idle and the
   messages of the tabs get through, and all controllers still run ~1.2 s
-  after the start. Headless Chromium, nginx, fresh profile, 14 alternating
-  rounds, medians, before -> after: first pod (`kubectl run` -> HTTP) at
-  the prompt 3588 -> 3206 ms, 1.5 s after it 2102 -> 1610 ms (run -> start
-  message 789 -> 396 ms), 3 s after it 1538 -> 1574 ms (noise); prompt and
-  later pods unchanged.
+  after the start: a first pod in the 1.5 s after the prompt came 0.4 to 0.5 s sooner.
 - **The code of the first `kubectl run` is compiled while it is typed**
   (`warm.go`, 2026-12-25): V8 compiles a Wasm function at its first call,
   and the first `kubectl run` of a visit took ~140 ms longer than the
@@ -575,11 +536,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
   plane runs `kubectl run` as a dry run (client, then server), asks for a
   token that nobody gets, and runs `kubectl get pods` (0.3-0.5 s
   together). Before each of the four it waits until Go is quiet, and it
-  stops when a command line runs. Headless Chromium with the Wasm pod
-  runtime, nginx, typed at 70 ms per key 2 s after the prompt, 8
-  alternating rounds, medians: return visit, Enter to the first HTTP
-  answer 1036 -> 916 ms (pod IP 708 -> 527 ms); first visit 2226 -> 2160
-  ms, within the noise. What did not work: the same steps without the wait
+  stops when a command line runs. On a return visit the first pod answers 0.12 s
+  sooner. What did not work: the same steps without the wait
   made a first visit slower (2341 -> 2523 ms), because the controllers
   still start then and Go has one thread. Started by itself once Go was
   quiet, it met the real command 4 s after the prompt (2344 -> 2430 ms).
@@ -588,26 +546,12 @@ request. Paths start at the root of the repository, or are names of files in `k8
 - **Time to the prompt** (2026-11-14): the shared worker is busy all the
   time from the first chunk of the binary to the prompt; nothing waits on
   the network or a timer except the one-second `wait.Poll` of two hooks.
-  Split of a first visit (Go marks, `tmark` in a patched tree, read over
-  CDP; page ms): binary sent and compiled ~1.2 s (the worker fed the
-  streaming compiler ~0.75 s), PKI and etcd 0.1 s, kube-apiserver
-  `NewConfig` 0.5 s, `CreateServerChain` 1.25 s, `PrepareRun` 1.4 s
-  (OpenAPI v2 and v3 of kube-apiserver 0.75 s, v3 discovery of the
-  aggregator 0.55 s), post-start hooks to `/readyz` 2.4 s (1 s of it the
-  first wait of rbac/bootstrap-roles and the priority classes; the type
-  converter of MutatingAdmissionPolicy fetched /openapi/v3 at once, which
-  built and hashed every v3 spec, ~0.7 s), addons 1.05 s (kubectl
-  validated them against /openapi/v3). A return visit had the same
-  apiserver part (~5.2 s) without the addons. Now: OpenAPI specs are
+  Split of a first visit: BENCH.md. Now: OpenAPI specs are
   built on the first request (patch.go), those two hooks try at once,
   the addons skip client-side validation, the data segments of the
   binary (the heap snapshot) bypass the streaming compiler (`splitData` in
   `wasm.js`, ~0.3 s), and GOGC is 400 during the boot (~0.1-0.25 s, +35
-  MiB of memory). Headless Chromium, `kubectl run` nginx 3 s after the
-  prompt, 8 alternating rounds, medians, before -> after: prompt of a
-  first visit 7960 -> 5793 ms, of a return visit 6209 -> 4477 ms; first
-  pod 1619 -> 1620 ms (first visit) and 990 -> 1028 ms (return), run ->
-  start message 84 -> 82 / 152 -> 150 ms (noise). The cost moved: the
+  MiB of memory). The prompt of a first visit came after 5.8 instead of 8.0 s. The cost moved: the
   first `kubectl apply` of a session takes ~1.15 s instead of ~0.15 s
   (it builds the v3 specs; not since 2026-12-25, see "kubectl apply does
   not read the OpenAPI documents"), the first `kubectl explain` ~0.33
@@ -622,8 +566,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   part 0.6-0.9 s shorter, but the compile 2.9 s longer). Tried without
   gain: holding the first etcd snapshot back for 2 s (its encode is
   ~0.1 s before the prompt; a return visit then often found no
-  snapshot). GOGC 400 alone, 8 rounds: 6385 / 4782 -> 6145 / 4668 ms.
-  Not tried: a code cache of the compiled Wasm (needs the unpacked
+  snapshot). Not tried: a code cache of the compiled Wasm (needs the unpacked
   binary in Cache Storage, ~300 MB), shorter `/readyz` polling (each
   poll costs a request of the apiserver).
 - **A first visit starts from a seed** (`k8s/tabernetes/seed.go`, since
@@ -645,11 +588,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   `kubectl get ds -A` showed the age of the binary in a new cluster, also
   after `reboot`, and looked like a cluster that `forget` had not wiped.
   The seed must come from the same build (version and addons), else Go
-  ignores it and boots as before. Measured in headless Chromium (nginx,
-  `kubectl run` 3 s after the prompt, 2 pods, 8 alternating rounds,
-  medians): prompt of a first visit 5925 -> 4338 ms (a return visit:
-  4567 ms); first pod 1469 -> 1526 ms, later pods 594 -> 645 ms; return
-  visits unchanged. The pods are a bit slower because the command comes
+  ignores it and boots as before. The prompt of a first visit came after 4.3 instead of 5.9 s. The pods are a bit slower because the command comes
   sooner after the start of the controller-manager (next point).
 - **The controller-manager after the prompt**: the shared worker is busy
   for ~3 s after the prompt while the controllers start (CPU profile of the
@@ -665,13 +604,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
   the controller-manager (`--use-service-account-credentials=false`, the
   binding `tabernetes:kube-controller-manager` to `cluster-admin` in
   `addons/bootstrap.yaml`) instead of a service account, a token and a
-  client with its own TLS connection each (~40). Headless Chromium, nginx,
-  first visit, 2 pods, medians, before -> after: `kubectl run` 1.5 s after
-  the prompt, run -> start message 1409 -> 292 ms and 1416 -> 841 ms (6 and
-  8 rounds), first pod 3160 -> 1861 and 2972 -> 2200 ms; at the prompt
-  2792 -> 2092 ms and 2.4 -> 2.2 s (that case is bimodal: sometimes kubectl
-  runs before the controllers start); 3 s after the prompt and the prompt
-  unchanged. `kubectl get sa -n kube-system` no longer lists a service
+  client with its own TLS connection each (~40): 1.5 s after the prompt, the first pod came 0.8 to
+  1.3 s sooner. `kubectl get sa -n kube-system` no longer lists a service
   account per controller. Profiles of the worker over CDP overstate the
   console: with DevTools attached, `console.debug` of each log line looked
   like ~1 s; without it, no gain from dropping it (6 rounds).
@@ -682,9 +616,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   work queue updates its metrics twice per second. The feature gate is off
   now, which is what 1.37 did (a watch that falls too far behind ends and
   the client starts again), and the metrics come every 30 s (patch.go).
-  Headless Chromium, 12 s after the prompt, CPU per second: the shared
-  worker 81 -> 32 ms, all processes 134 -> 85 ms, 76 wake-ups. The first
-  pod (4 alternating rounds) and the prompt (9) are unchanged. What
+  The shared worker takes 32 instead of 81 ms of CPU per second. What
   is left are the timers of the watch caches for bookmarks, once per second
   and resource: kept, watches that start with a list wait for them.
 - **Half of the small pods started up to 0.1 s later than the others** (2026-12-27).
@@ -697,15 +629,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   event or a status was written. Our etcd sends the notification with its answer
   now (`tellCaches` in `etcdshim/store.go`). kube-apiserver counts these waits
   (`apiserver_watch_cache_read_wait_seconds` in `kubectl get --raw /metrics`).
-
-  | M4, Chrome 159, 8 rounds, mean (slowest) | before | now |
-  | --- | --- | --- |
-  | a small pod, until it has ended | 188 (241) ms | 150 (237) ms |
-  | 6 at once | 1263 (1319) ms | 750 (802) ms |
-  | a Deployment with 3 replicas | 178 (265) ms | 100 (126) ms |
-  | its rolling update | 465 (475) ms | 179 (228) ms |
-  | the first nginx pod of a return visit | 194 ms | 166 ms |
-
+  On an M4, 6 pods at once took 750 instead of 1263 ms.
   The first pod of a new visitor, the prompt, single kubectl commands, the CPU
   time and an idle cluster stay as they are. Tried and dropped:
   - The feature gate off gives the same times, but lists still wait. With 1
@@ -732,9 +656,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
     each byte: kubectl to kube-apiserver, and that to the kubelet of the tab.
     Both dial a listener without TLS now (`streaming/pkg/inprocess`). There is
     no check of the certificate on that way: kubectl asked for the pod before.
-    nginx:alpine, 32 MiB, 3 alternating rounds, medians (`netbench.cjs`):
-    port-forward 18 -> 122 MB/s, the output of exec 20 -> 34 MB/s (33-69); its
-    input (~5 MB/s) and the time of a short exec (~60 ms) are something else.
+    A port-forward went from 18 to 122 MB/s. The input of exec (~5 MB/s) and the time of a short
+    exec (~60 ms) are something else.
   - Every kubectl left ~0.7 MiB behind: cobra keeps the completion functions
     of the flags in a global map, and they point to the whole command
     (`ForgetCompletions`, tested by `TestKubectlLeavesNoMemory`). 40 kubectl
@@ -747,9 +670,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
     The first one after the boot came after 10-30 MiB of commands, in some
     builds in the middle of the first `kubectl run`. Now it runs once the
     controllers have started and the worker is idle (`collectWhenIdle`), if
-    there is no pod yet: first nginx pod (`kubectl run` 3 s after the prompt
-    until HTTP, headless Chromium on an M1, 6 rounds in turns, medians) 780
-    -> 693 ms, and 692 ms in a build where it came later. A command typed in
+    there is no pod yet: the first pod came ~90 ms sooner. A command typed in
     that moment (~1.4 s after the prompt) waits ~80 ms.
   - `registerResourceHandlers` was one function of 130 KB of Wasm that only
     runs at the start. V8 took it for hot and spent 0.3-0.7 s of CPU on it.
@@ -763,10 +684,6 @@ request. Paths start at the root of the repository, or are names of files in `k8
     `-d=pgoinlinecdfthreshold=80` it did not, but three series of kubectl
     work gave +7, -9 and +1 % CPU.
 
-  How to measure this: rounds one after the other vary by 15 % and more. Open
-  one tab per build and send each job round the tabs, so that a slow minute
-  hits all of them, and repeat with other tabs: a tab with a collection in the
-  job shows twice the time.
 - **No method is called by its name** (2026-12-25): while one reachable
   function does that, the linker keeps every exported method of every type.
   The only one was in text/template (`{{.Method}}`), which none of our
@@ -844,10 +761,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   is gone from the memory: the number is the index into `ftab`. The page starts
   after 14.0 instead of 17.9 MB, and the first module has 111 instead of 162 MB;
   the whole file is 27.6 MB.
-  Both changes on the M4 in Chrome 159, medians, before -> after: 10 visits on
-  a fast link, prompt 1053 -> 1033 ms, CPU to the prompt 3660 -> 3460 ms, first
-  pod to HTTP 321 -> 324 ms; 6 visits at 50 Mbit/s, prompt 6136 -> 4914 ms, CPU
-  6280 -> 6210 ms, first pod 10331 -> 10308 ms.
+  At 50 Mbit/s, the prompt came after 4.9 instead of 6.1 s (M4, both changes).
 - **kube-apiserver calls the etcd shim without gRPC**
   (`etcdshim/client.go`, `factory/inprocess.go` in `k8s/_overlay`,
   2026-11-14): the storage of kube-apiserver made one etcd client with its
@@ -859,11 +773,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   clients that call the shim like `v3client` of an embedded etcd (the
   adapters of `grpcproxy/adapter`). Writes are copied (`copyWrites`),
   answers hold the records of the store, which never change. The gRPC
-  server still listens on 2379. Headless Chromium, nginx, 2 pods, `kubectl
-  run` 3 s after the prompt, 8 alternating rounds, medians, before ->
-  after: prompt of a first visit 4354 -> 3802 ms, of a return visit 4585
-  -> 4111 ms; pods unchanged within the noise (first pod 1471 -> 1512 /
-  801 -> 795 ms). The boot of the seed in Node.js 5.4 -> 4.2 s.
+  server still listens on 2379. The prompt came ~0.5 s sooner.
 - **More of the OpenAPI work on the first request** (patch.go,
   2026-11-14): apiextensions-apiserver and the kube-aggregator still built
   their OpenAPI v2 spec at boot (~0.15 s); patch.go made them lazy until
@@ -872,9 +782,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   tables that package init fills (so the heap snapshot holds them). Most
   of what is left of it (~0.1 s) is V8 compiling the 1500 `schema_*`
   functions on their first call, which kube-apiserver needs at boot for
-  the type converter of managed fields. Headless Chromium, nginx, first
-  visit, medians, before -> after: prompt 3923 -> 3740 ms (18 rounds),
-  return visit 4013 -> 3902 ms (8 rounds); first pod 1516 -> 1395 ms.
+  the type converter of managed fields. The prompt came 0.1 to 0.2 s sooner.
   Tested: `kubectl explain`, `/openapi/v2` and `/openapi/v3`, and a CRD
   that appears in `/openapi/v2` and in `kubectl explain`.
 - **kubectl apply does not read the OpenAPI documents** (2026-12-25,
@@ -890,8 +798,5 @@ request. Paths start at the root of the repository, or are names of files in `k8
   memory of kube-apiserver, one index per group version for the process.
   Custom resources keep their hashes, and what they need is parsed once.
   Compared for all group versions: the index and the merge keys from memory
-  and from the JSON are the same. Headless Chromium, a Deployment and a
-  Service, 3 alternating rounds, medians, before -> after: the first apply of
-  a tab 1436 -> 445 ms (CPU of all processes 2.29 -> 1.05 s), another new
-  object 554 -> 305 ms, the first apply without a change 818 -> 157 ms, the
-  next one 343 -> 69 ms. `kubectl explain` still reads the JSON.
+  and from the JSON are the same. The first apply of a tab took 445 instead of 1436 ms.
+  `kubectl explain` still reads the JSON.
