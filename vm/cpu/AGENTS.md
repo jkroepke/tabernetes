@@ -1,7 +1,7 @@
 # AGENTS.md of a64-cpu
 
 Notes for agents and humans who change the CPU of the pods: the design in detail, every step of
-the JIT with its numbers, what was tried and dropped, and how to measure. The [readme](README.md)
+the JIT with its numbers, what was tried and dropped, and how to measure. [The VM](../../docs/The%20VM.md#the-cpu)
 says what this is and how to build and test it; the notes about the kernel around it are in
 [`../AGENTS.md`](../AGENTS.md), the rules of the repository in the AGENTS.md at its root. Read the
 part that you are about to change or measure before you start, and add what you learn to it in the

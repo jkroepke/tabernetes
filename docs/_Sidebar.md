@@ -16,6 +16,7 @@
 **Pods**
 
 - [Pods in the tab](Pods)
+- [The VM](The%20VM)
 - [Pod network](Pod%20Network)
 - [Backend](Backend)
 - [Internet for pods](Internet%20for%20Pods)

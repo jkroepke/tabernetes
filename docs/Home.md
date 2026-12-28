@@ -43,6 +43,7 @@ node with Docker.
 
 - [Pods in the tab](Pods): image pulls, the image store, the kernel, the
   VM as pod sandbox, volumes and probes.
+- [The VM](The%20VM): Linux compiled to WebAssembly, the CPU for the programs of an image, which images run.
 - [Pod network](Pod%20Network): pod to pod, Services, load balancers,
   cluster DNS and NetworkPolicies.
 - [Internet for pods](Internet%20for%20Pods): TCP, UDP and ping to the outside, and who
