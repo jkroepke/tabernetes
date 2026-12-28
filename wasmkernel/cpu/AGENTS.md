@@ -1944,6 +1944,11 @@ module: a pod does not pay for it.
   CPUs.
 - **A page that changes** while another CPU compiles it or takes its module: `CHANGES` counts the changes of a
   page, and whoever made or took a module looks at the number again at the end.
+- **Say that you have it, a fence, then read the code.** The CPU that changes code writes it first and looks then who has
+  it (`ran_on`). Whoever keeps something of the code marks that first and reads the code again behind a fence, as
+  `hot::decoded` and `share::know` do. `inline_helper` marked its page (`PAGE_INL`) after it had compared the function: a
+  change between the two reached nobody, and the CPU went on with the old function in the place of its call. That window is some
+  nanoseconds: not seen in 1.3 million changes in Node.js, and at the first one when the CPU waits there for the change.
 - **The order of memory.** A load or a store without an order is one of Wasm without an order. x86 keeps
   those in order, on an Arm computer they are what the program expects of one. LDAR, STLR, LDAPR, the
   exclusives and the LSE atomics are atomic accesses, which are sequentially consistent in Wasm; DMB, DSB and
