@@ -60,7 +60,11 @@ export interface GatewayOptions {
 
 /** A server of `backend/` of the repository. */
 export interface BackendOptions {
-  /** Its address, `https://backend.example.com`. A relative URL is one on the server of the page. */
+  /**
+   * Its address, `https://backend.example.com`. A relative URL is one on the server of the page. A login of the
+   * reverse proxy in front of it, `https://user:password@backend.example.com`, goes to the mirror, the index
+   * and `/turn`; the relay and the gateway cannot send one. Everyone who can open the page can read it.
+   */
   url: string | URL;
   /**
    * The token of its gateway, which gives the pods the internet. Without it, the page does not use

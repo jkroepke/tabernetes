@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { REGISTRIES, withBackend } from "./backend.js";
 import { gatewayOption } from "./gateway.js";
+import { mirrorEndpoint } from "../../wasmkernel/api/images.mjs";
 
 test("without a backend, the options stay", () => {
   const options = { registry: "https://hub.example.com" };
@@ -16,6 +17,15 @@ test("a URL has the mirror, the index and the relay", () => {
   assert.equal(gateway, undefined);
   assert.equal(relay, "https://backend.example.com/k8s/relay");
   assert.equal(turn, "https://backend.example.com/k8s/turn");
+});
+
+test("a login goes to the mirror and the TURN server only", () => {
+  const { registry, gateway, relay, turn } = withBackend({ backend: { url: "https://me:p%40ss@backend.example.com/k8s", token: "secret" } });
+  assert.deepEqual(registry["quay.io"], { url: "https://me:p%40ss@backend.example.com/k8s/mirror/quay.io", parts: "https://backend.example.com/k8s/index/quay.io" });
+  assert.deepEqual(mirrorEndpoint(registry["quay.io"]).headers, { Authorization: `Basic ${btoa("me:p@ss")}` });
+  assert.equal(turn, "https://me:p%40ss@backend.example.com/k8s/turn");
+  assert.equal(relay, "https://backend.example.com/k8s/relay");
+  assert.equal(gateway.url, "https://backend.example.com/k8s/gateway");
 });
 
 test("only some features", () => {
