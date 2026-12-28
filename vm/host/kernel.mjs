@@ -2,7 +2,7 @@
 // emulator, cpu/) and vmlinux.wasm into it and gives the kernel what a machine would: a
 // console, clocks, interrupts, and a stack per task (JavaScript Promise Integration).
 //
-// Runs in Node.js 24+ and in a worker of a browser; no Node.js API in here.
+// Runs in Node.js 24.20+ and in a worker of a browser; no Node.js API in here.
 
 import { aheadHost } from "./ahead.mjs";
 import { jitHost } from "./jit.mjs";
@@ -149,7 +149,7 @@ export async function boot(o) {
   for (const [key, value] of o.jitConfig ?? []) cpu.a64_jit_config?.(key, value);
 
   // --- tasks: one stack of the engine per task ---
-  const parked = new Map();  // task -> resolve of its switch_to
+  const parked = new Map();  // task -> resolve and reject of its switch_to
   let died;                  // rejects the promise of boot()'s result
   const fail = (e) => { if (e !== DEAD) died(e); };
   const input = [];          // console input
@@ -194,7 +194,7 @@ export async function boot(o) {
   let taskEntry; // eslint-disable-line prefer-const -- set once the kernel is there
   const resume = (next) => {
     const go = parked.get(next);
-    if (go) { parked.delete(next); go(); }
+    if (go) { parked.delete(next); go.resolve(); }
     else {
       stats.tasks++;
       // on a stack of its own, after the caller is suspended. The engine may have no memory for
@@ -233,9 +233,9 @@ export async function boot(o) {
       o.onSnapshot?.({ memory: ramEnd, clock: now(), pages: new Uint32Array(pages), data });
       throw new Exit("snapshot");
     },
-    switch_to: new WebAssembly.Suspending((prev, next) => halted ? never() : new Promise((resolve) => {
+    switch_to: new WebAssembly.Suspending((prev, next) => halted ? never() : new Promise((resolve, reject) => {
       stats.switches++;
-      parked.set(prev, resolve);
+      parked.set(prev, { resolve, reject });
       resume(next);
     })),
     // the caller has exited: its stack ends here, and the engine can use it for another task
@@ -244,7 +244,11 @@ export async function boot(o) {
       resume(next);
       throw DEAD;
     },
-    task_free: (task) => { parked.delete(task); },
+    // a stack that waits stays in the engine for ever, also when nobody can resume it: it has to unwind
+    task_free: (task) => {
+      const left = parked.get(task);
+      if (left) { parked.delete(task); left.reject(DEAD); }
+    },
     idle: new WebAssembly.Suspending((ms) => {
       stats.idles++;
       if (halted) return never();

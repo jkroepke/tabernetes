@@ -427,15 +427,16 @@ const MiB = 2 ** 20;
 // a file of n MiB in a tmpfs takes RAM until it is deleted
 const fill = (n, file = "/dev/shm/x") => `dd if=/dev/zero of=${file} bs=1M count=${n} 2>/dev/null`;
 const total = async (pod) => Number(/^MemTotal: +(\d+) kB$/m.exec((await exec(pod, 0, "cat", "/proc/meminfo")).out)[1]) / 1024;
+const setLimit = async (pod, mib) => {
+  const bytes = mib * MiB + pod.room;
+  pod.control.length = 0;
+  pod.line.send(`memory ${bytes}`);
+  return (await pod.wait("memory", (l) => l.startsWith(`memory ${bytes}`))).split(" ").slice(2).join(" ");
+};
 
 test("the kernel takes RAM when a program needs it, and the limit changes while it runs", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP }], { memory: 512 * MiB }, { memory: 1024 * MiB, reserve: 1024 * MiB });
-  const limit = async (mib) => {
-    const bytes = mib * MiB + pod.room;
-    pod.control.length = 0;
-    pod.line.send(`memory ${bytes}`);
-    return (await pod.wait("memory", (l) => l.startsWith(`memory ${bytes}`))).split(" ").slice(2).join(" ");
-  };
+  const limit = (mib) => setLimit(pod, mib);
   // the kernel of a node is larger
   const near = async (mib) => { const got = await total(pod); assert.ok(got > mib * 0.85 - (cpus ? 4 : 0) && got <= mib, `MemTotal ${got} of ${mib} MiB`); };
   await near(512);
@@ -454,6 +455,23 @@ test("the kernel takes RAM when a program needs it, and the limit changes while 
   assert.equal((await exec(pod, 0, "sh", "-c", `${fill(400)}; stat -c %s /dev/shm/x`)).out, `${400 * MiB}\n`);
 });
 
+test("a limit below what the programs use is refused, and no program dies for it", { skip, timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: ["sh", "-c", `${fill(100)}; for i in 1 2 3; do while ${fill(2, "/dev/shm/$i")}; do rm /dev/shm/$i; done & done; echo ready; wait`] }],
+    {}, { memory: 300 * MiB, reserve: 300 * MiB });
+  await pod.wait("ready", () => /ready/.test(pod.console()));
+  for (let i = 0; i < 100; i++) assert.match(await setLimit(pod, 60), /busy/i);
+  assert.equal((await exec(pod, 0, "stat", "-c", "%s", "/dev/shm/x")).out, `${100 * MiB}\n`);
+});
+
+test("a limit above what the programs use is taken right after they gave back memory", { skip: skip || (!env.KTEST_STATIC && "KTEST_STATIC is not set"), timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }], {}, { memory: 1024 * MiB, reserve: 1024 * MiB, files: { "ktest.bin/init": fs.readFileSync(env.KTEST_STATIC) } });
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await exec(pod, 0, "/ktest.bin/init", "free-memory")).out, "ktest: all ok\n");
+    assert.equal(await setLimit(pod, 80), "");
+    assert.equal(await setLimit(pod, 1000), "");
+  }
+});
+
 test("a cache of files does not take the RAM that programs may have", { skip, timeout: 60000 }, async (t) => {
   const pod = await start(t, [{ args: SLEEP }], {}, { memory: 1024 * MiB, reserve: 1024 * MiB });
   const { out } = await exec(pod, 0, "sh", "-c", `${fill(500, "/big")}; sync; dd if=/big of=/dev/null bs=1M 2>&1 | grep copied; grep ^Cached: /proc/meminfo; ${fill(300)}; stat -c %s /dev/shm/x`);
@@ -461,6 +479,23 @@ test("a cache of files does not take the RAM that programs may have", { skip, ti
   assert.ok(read.startsWith(`${500 * MiB} bytes`), read);
   assert.equal(shm, `${300 * MiB}`);
   assert.ok(Number(cached.match(/\d+/)[0]) < 256 * 1024, cached);
+});
+
+test("a long system call leaves the CPU to other programs, and the host its turns", { skip: skip || (!env.KTEST_STATIC && "KTEST_STATIC is not set"), timeout: 60000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }], {}, { files: { "ktest.bin/init": fs.readFileSync(env.KTEST_STATIC) } });
+  const before = pod.vm.stats.yields, t0 = performance.now();
+  const { out } = await exec(pod, 0, "/ktest.bin/init", "long-calls");
+  const turns = pod.vm.stats.yields - before, ms = performance.now() - t0;
+  assert.match(out, /^ktest: all ok$/m, out);
+  assert.ok(turns > ms / 50, `${turns} turns of the host in ${ms} ms`);
+});
+
+test("a container cannot cut the line between init and the host", { skip, timeout: 30000 }, async (t) => {
+  const pod = await start(t, [{ args: SLEEP }]);
+  // the end of a session hangs its terminal up
+  await exec(pod, 0, "setsid", "sh", "-c", "exec 3</dev/hvc1");
+  pod.line.send("kill 0 9");
+  assert.equal(await pod.wait("exit 0", (l) => l.startsWith("exit 0 "), 10000), "exit 0 137");
 });
 
 test("out of memory ends the container, the others go on", { skip, timeout: 60000 }, async (t) => {

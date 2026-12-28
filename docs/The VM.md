@@ -4,7 +4,7 @@ Each pod in a tab, and the node of `join --here`, runs on a Linux kernel that is
 in the directory [`vm/`](https://github.com/jkroepke/tabernetes/tree/main/vm) of the repository, and works without
 Kubernetes too. How a pod uses it is in [Pods in the tab](Pods#the-vm).
 
-It needs a browser with JavaScript Promise Integration (Chrome 137, Firefox 153 or Safari 27), or Node.js 24 for the
+It needs a browser with JavaScript Promise Integration (Chrome 137, Firefox 153 or Safari 27), or Node.js 24.20 for the
 tests and to try an image without a browser. A page needs no cross-origin isolation for a machine with one CPU.
 
 The other ports of Linux to Wasm run programs that were compiled to Wasm. This one has the user ABI of arm64, so
@@ -143,7 +143,7 @@ BUSYBOX=<busybox> node --test vm/test/k1.test.mjs vm/test/boot.test.mjs \
     vm/test/k3.test.mjs vm/test/snapshot.test.mjs
 ```
 
-Node.js 24 or newer (JSPI). `vm/test/init.test.mjs` runs init on the host (exec, attach, stdin,
+Node.js 24.20 or newer (JSPI; from 24.0 with `--experimental-wasm-jspi`). `vm/test/init.test.mjs` runs init on the host (exec, attach, stdin,
 ttys, exit codes), `vm/test/containers.test.mjs` the containers of a pod on the kernel (PID namespaces),
 `vm/test/net.test.mjs` the TCP/IP of the page without a kernel, `vm/test/podnet.test.mjs` the network
 between two kernels and

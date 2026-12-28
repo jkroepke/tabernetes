@@ -1,5 +1,5 @@
 // Boots the kernel with a busybox initramfs and checks what a pod needs first: a shell,
-// fork, exec, wait, pipes, /proc. Run with Node.js 24+:
+// fork, exec, wait, pipes, /proc. Run with Node.js 24.20+:
 //   BUSYBOX=<static linux/arm64 busybox> node --test vm/test/
 // The kernel and the CPU (a64-cpu.wasm) come from vm/dist (mise run
 // vm), or VM_DIST.

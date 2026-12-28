@@ -87,13 +87,19 @@ VM" are that runtime, in tabernetes v1.28. "Wasm kernel, i386" is the first vers
 - **A stack of the engine per task.** `__switch_to` calls one import that suspends
   (JavaScript Promise Integration); the host resumes the stack of the next task or starts
   a new one in the export `wasm_task_entry`. Only `switch_to`, `idle` and `yield` suspend.
+  The engine keeps a suspended stack for good, also when nothing can resume it anymore. So `task_free` rejects the
+  promise of a stack that waits: a thread that changed its CPU left one of 984 KiB (addresses) behind (2026-12-28).
 - **User mode is a loop** (`wasm_user_loop` in `arch/wasm/kernel/traps.c`):
   `a64_run(regs, budget)`, handle the event (system call, fault, undefined instruction,
   `brk`, step), signals, rescheduling. A slice is 100000 instructions; then the clock
   and the interrupts are polled. Every 5 ms the host gets a turn of its event loop (a
-  MessageChannel, not `setTimeout`).
+  MessageChannel, not `setTimeout`). A system call counts as 500 instructions, but some take milliseconds. So since
+  2026-12-28 the clock ends a slice, too, and gives the host its turn, also inside a long call (`cond_resched()`): with
+  two `cp` of 100 MB, network and terminal waited up to 172 ms before.
 - **Interrupts are polled.** The host sets bits of `wasm_irq_pending`; the kernel looks at
-  them at the end of a slice, in the idle task and in `cpu_relax()`. The clock is
+  them at the end of a slice, in the idle task, in `cpu_relax()`, where interrupts are enabled, and in
+  `need_resched()` and `cond_resched()`. A loop in the kernel that has none of these holds the CPU until it ends, and
+  soon the others: one read of 1 GiB from `/dev/urandom` did it for 2.2 s until 2026-12-28. The clock is
   `performance.now()`, the timer a deadline that is compared with it. The polled tick
   passes registers (`set_irq_regs`): without them `tick_nohz_handler()` skips
   `update_process_times()`, and a task that never sleeps saw no timer wheel, no scheduler
@@ -714,6 +720,10 @@ The tables are in [BENCH.md](BENCH.md#several-cpus). What they decided:
   CPUs, 1200 pipelines in each at once, 485 / 4107 -> 480 / 4015 ms, everything else the same (Chrome, 6 rounds, medians).
   A test-and-set lock in place of the ticket lock of the kernel, as other guests of a hypervisor have it, brought
   nothing on top of that.
+  The ticket lock is fair, so three or more CPUs in its row waited for each other's 50 us: four threads that take
+  signals at once got 7,000 per second (2026-12-28; one thread 1 million). Since then an unlock wakes who sleeps
+  (`asm/spinlock.h`), and a nap comes after 2000 looks instead of 1000: ~900,000, and four machines at once are as fast as
+  before. Longer looks alone (20,000) were as good for the lock, but took 25 % more time with four machines at once.
 - 30 pods of a node on 4 CPUs made 1808 JIT modules when each CPU compiled its own, and 404 since they share
   them (48 -> 37 s of CPU; one CPU: 30 s).
 - A request to flush the translations of another CPU takes ~40 us, to wake its worker ~25 us.
@@ -808,7 +818,10 @@ Node.js: the same within the noise).
 - `ram=` on the command line and the sysctl `vm.ram_limit` (bytes) say how much of the RAM the
   kernel may use. init sets it for `memory <bytes>` and tells `memory <bytes> [<error>]`.
   A lower limit takes free pages back from the allocator (`ram_take`, like a balloon) and
-  drops cache for it. It fails with EBUSY when the programs use more.
+  drops cache for it. It fails with EBUSY when the programs use more, and looks for that first (2026-12-28): it took
+  the last free page before, and the OOM killer ended the pod. Free pages in the lists of the CPUs do not count as
+  free, so it empties these once. A higher limit is not checked; it can only fail when other CPUs take the last pages
+  in the moment when a block that was too large goes back.
 - The browser never gets RAM back. A cache of files would take all of it in time, so above
   256 MiB the kernel drops cache that nobody maps while that is more than half of its RAM.
   The limits for dirty pages count the same way (`ram_on_demand_cache_left`).
