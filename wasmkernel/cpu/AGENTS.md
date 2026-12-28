@@ -2145,13 +2145,46 @@ Joe's measure was `stress-ng --cpu 4 --cpu-method matrixprod` in a pod. That met
 double`, which has 128 bits on arm64: it is the soft float of libgcc (`__multf3`, `__addtf3`), integer code with long
 carry chains and many short blocks, and no vector code. `--perf` prints nothing, the kernel of the pods has no counters.
 
-What changed, in this order. M4, Chrome 159, a pod with one CPU, bogo ops/s of matrixprod, medians of 6 rounds:
+What changed, in this order. M4, Chrome 159, bogo ops/s of matrixprod in a pod, medians of 6 rounds with one CPU (10 s) and of 3
+or 4 with four (15 s for steps 1 and 2, else 60 s):
 
-| | ops/s | |
+| | 1 CPU | | 4 CPUs | |
+| --- | ---: | ---: | ---: | ---: |
+| before | 35.1, 35.6 | | 102, 95.3 | |
+| step 1 | 45.0 | +28 % | | |
+| steps 1 and 2 | 50.8 | +45 % | 140.0 | +37 % |
+| steps 1 to 4 | 50.6 | +42 % | 136.6 | +43 % |
+| all five | 50.9 | +43 % | 140.2 | +47 % |
+
+The later steps are for other programs. The same pod with one CPU, M4, medians of 3 or 4 rounds, against the CPU before:
+
+| | steps 1 to 4 | all five |
 | --- | ---: | ---: |
-| before | 35.1 | |
-| step 1 | 45.0 | +28 % |
-| steps 1 and 2 | 50.8 | +45 % |
+| 62 values below, geometric mean | +21 % | +24 % |
+| OpenSSL: ChaCha20-Poly1305 / MD5 / SHA-512 | +187 / +60 / +9 % | +209 / +60 / +10 % |
+| AES-128-GCM, SHA-256 (instructions of their own) | +3 / +2 % | +4 / +2 % |
+| RSA-2048 sign / ECDSA P-256 verify / Ed25519 verify | +64 / +101 / +20 % | +64 / +101 / +42 % |
+| 7-Zip compress / decompress | +9 / +61 % | +11 / +61 % |
+| zstd -1 compress / decompress | +26 / +3 % | +32 / +7 % |
+| LZ4 compress / decompress | +14 / +21 % | +14 / +21 % |
+| CoreMark / `sysbench cpu` | +10 / -2 % | +14 / +5 % |
+| Python (4 programs), SQLite, Redis | 0 to +5 % | 0 to +5 % |
+| 29 methods of stress-ng, geometric mean | +18 % | +21 % |
+
+First pods, medians of 6 to 16 rounds, time / CPU time of all processes of Chrome in ms. The times of nginx and Java scatter more
+than they differ:
+
+| | before | all five | |
+| --- | ---: | ---: | ---: |
+| nginx | 80 / 2150 | 81 / 2180 | +1 / +2 % |
+| Python | 1121 / 4320 | 1098 / 4470 | -2 / +4 % |
+| Node.js | 270 / 2520 | 267 / 2550 | -1 / +1 % |
+| Java | 904 / 4690 | 913 / 4980 | +1 / +6 % |
+| PostgreSQL, first start | 2266 / 6370 | 2219 / 6570 | -2 / +3 % |
+
+The CPU time is TurboFan's register allocation: a register that stays in a local from block to block is a longer live range.
+Node.js on the cloud machine, `--turbo-stats-wasm`, first Java pod: 809 -> 1054 ms of 2240 -> 2571. Our own compiler takes
+15 ms there instead of 8, although it goes through each page twice.
 
 1. **Registers from block to block.** A jump to a later block of the page keeps the registers in their locals. Before, each
    block read them from memory again and stored each one at every write.
@@ -2176,6 +2209,19 @@ something in locals. A jump back, a call and its return, and an entry from anoth
   old way (`a64_jit_config(11, 0)`: always). `a64_jit_stat(17)` counts these. It must stay 0: `test/fuzz.mjs`
   counts it as a difference, and its loops (`loop()`) are there because they had most of the bugs.
   `JITSTAT=1` of `../test/app.mjs` prints it for a program.
+
+Of the 62 values only `correlate` of stress-ng is clearly slower, 960 -> 923 bogo ops/s (-4 %, M4, medians of 10 rounds), since
+steps 1 to 4. The cause is unknown.
+
+Tried and dropped, for `correlate` and for the CPU time of first pods: registers that stay in locals for a shorter way. M4,
+against the CPU as it is, medians of 8 rounds (matrixprod 4, `correlate` 10):
+
+| in locals, if read | stores wait | CPU time, Java / Python | matrixprod | `correlate` |
+| --- | --- | ---: | ---: | ---: |
+| in the block itself | for later blocks, too | +0.7 / -0.4 % | -4.7 % | -0.6 % |
+| in the block itself | in the block and its loop | +0.9 / -0.8 % | -4.4 % | +2.6 % |
+| there or in the next block | in the block and its loop | +0.2 / -1.0 % | -0.9 % | |
+| anywhere later in the page | in the block and its loop | +1.2 / -0.9 % | +0.5 % | |
 
 Tried and dropped: when jumps to a block bring different kinds of flags, NZCV as the common kind. In `__addtf3` that saves a
 call of `flags_helper` (3.7 % of the time), but computing the bits before each such jump takes more (micro benchmark in
@@ -2222,6 +2268,10 @@ So FP32 is still twice as fast in a matrix product, and FP16 stays hidden. How t
   and FCVTN call the function (`settle`). With FZ16 the cell is 0, so everything leaves.
 - `test/halves.test.mjs` compares numbers that are hard to round with the interpreter, with `QEMU=1` with QEMU. The loops of
   `ops.mjs` flatter this code: they calculate the same numbers again, and V8 leaves that out.
+- A subnormal half costs about 40 ns more on that Xeon, because its single is subnormal, too, when it is multiplied. Code that
+  avoids this was 3 to 9 operations longer for all numbers.
+- Left out, because FP16 is hidden: to remember that a register has only finite halves (2 of about 55 operations per operand),
+  and to keep an operand of several FMLA unpacked (about a third of a matrix product).
 - BF16 is hidden, too: BFDOT and BFMMLA round each sum to odd and flush subnormals, 3.7 ns against 0.44 ns for
   the FP32 code that programs use instead.
 
@@ -2236,9 +2286,8 @@ HDR, later in the same benchmark, did not end either: it sets FPCR.FZ, as each p
 - An instruction with floats that has no code for this calls the function of the interpreter (`flushes_all`).
 - `test/flush.c` checks 76 instructions next to that limit against QEMU, random numbers do not find it.
 
-Geekbench in Node.js on the cloud machine, one CPU (its own numbers need the internet, so there are none): HDR 25 -> 630 million
-instructions per second. All 16 tests of the single-core part end, after 23 minutes. The multi-core part was in its sixth
-test when the run was stopped after 40 minutes.
+Geekbench in Node.js on the cloud machine (its own numbers need the internet, so there are none): HDR 25 -> 630 million
+instructions per second. With two CPUs all 32 tests end, after 50 minutes.
 
 ## The price of a module (2026-12-27)
 
