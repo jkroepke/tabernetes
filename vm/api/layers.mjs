@@ -59,7 +59,8 @@ export const unpackLock = (name, digest) => `${name}-layer-${digest}`;
 // <store>/layers, file the name of the files without extension.
 export async function removeLayer(store, dir, file) {
   const rm = async () => {
-    for (const ext of ["json", "tar", "used", "forgotten", "parts", "have", "tabfs"]) await dir.removeEntry(`${file}.${ext}`).catch(() => {});
+    // the index first: the rest without it is no layer
+    for (const ext of ["tabfs", "json", "tar", "used", "forgotten", "parts", "have"]) await dir.removeEntry(`${file}.${ext}`).catch(() => {});
     return true;
   };
   if (!navigator.locks) return rm();
@@ -159,13 +160,14 @@ export async function openData(source) {
  * An index of an older version is made again from the tar.
  * @param {FileSystemFileHandle | Blob | Uint8Array} source
  * @param {Blob | Uint8Array} tar
+ * @param {() => Promise<boolean>} [whole] whether the tar has all of its data (default yes)
  */
-export async function openIndex(source, tar) {
+export async function openIndex(source, tar, whole = async () => true) {
   const file = source instanceof Uint8Array || source instanceof Blob ? source : await source.getFile();
   const head = await slice(file, 0, HEAD + TOTAL + 4);
   const version = versionOf(new DataView(head.buffer, head.byteOffset, head.length), lengthOf(file), lengthOf(tar));
   if (!version) return null;
-  if (version !== VERSION) return reindex(source, tar);
+  if (version !== VERSION) return await whole() ? reindex(source, tar) : null;
   if (file instanceof Uint8Array) return indexBytes(file);
   if (file !== source) {
     try {
@@ -450,7 +452,9 @@ class OPFSStore {
   async index(digest) {
     try {
       const { data, index } = await this.files(digest);
-      return await openIndex(index, await data.getFile());
+      // a layer that comes in parts (parts.mjs) has a tar of its full size from the start
+      const whole = () => this.dir.getFileHandle(fileName(digest) + ".parts").then((f) => f.getFile()).then((f) => !f.size, () => true);
+      return await openIndex(index, await data.getFile(), whole);
     } catch {
       return null;
     }

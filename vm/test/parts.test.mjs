@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import zlib from "node:zlib";
-import { openStore } from "../api/layers.mjs";
+import { indexFile, openStore, TarIndex } from "../api/layers.mjs";
 import { formatParts, linkBusy, Loader, parseParts, partBlob, tellFirst } from "../api/parts.mjs";
 
 const sha = (b) => "sha256:" + createHash("sha256").update(b).digest("hex");
@@ -135,6 +135,29 @@ test("a reader gets what it asks for first, then the layer is one of the store",
   await new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID));
   assert.equal(await again, null);
   assert.equal(m.asked.length, n);
+});
+
+test("an index that was left without its tar", async (t) => {
+  for (const version of [2, 3]) {
+    const { dir, store } = await setup(t), l = layer(), names = new TarIndex(), stop = Promise.withResolvers();
+    names.push(l.tar);
+    const index = indexFile({ entries: names.entries, size: l.tar.length });
+    new DataView(index.buffer).setUint32(4, version, true);
+    (await dir.getFileHandle(name(l) + ".tabfs", { create: true })).data = index;
+    (await dir.getFileHandle(name(l) + ".tar", { create: true })).data = new Uint8Array(l.tar.subarray(0, 4096));
+    assert.equal(await store.index(l.digest), null);
+    // the tab closes when a part is there: the tar has its full size, and is no whole layer
+    const first = mirror(l, async (kind, range, n) => (n > 2 ? stop.promise : undefined));
+    void new Loader(store, first.get).load(l.digest, Promise.resolve(l.diffID));
+    await until(() => first.asked.length > 2);
+    assert.equal(dir.files.get(name(l) + ".tar").data.length, l.tar.length);
+    assert.equal(await store.index(l.digest), null, `version ${version}`);
+    // also with an index that an older release left there
+    dir.files.delete(name(l) + ".tabfs");
+    new DataView(index.buffer).setUint32(4, 2, true);
+    (await dir.getFileHandle(name(l) + ".tabfs", { create: true })).data = index;
+    assert.equal(await store.index(l.digest), null);
+  }
 });
 
 test("no index: the pull takes the whole layer", async (t) => {

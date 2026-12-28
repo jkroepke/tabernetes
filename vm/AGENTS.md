@@ -810,7 +810,7 @@ newer than the pages. Now the directories are locked from the top down, then wri
 goes to the host. That is the order of everybody else (directory, file, data): the other way round, a write, an
 `unlink` of the same file and a sync wait for each other. A sync of a volume with 10000 files takes 16 ms as before.
 
-**The tree goes to the host in parts of 32 KiB** (`tabfs_export_part`, the last one with `tabfs_export`, 2026-12-28), and
+**The tree goes to the host in parts of 8 KiB** (`tabfs_export_part`, the last one with `tabfs_export`, 2026-12-28), and
 the list of its dentries is in small pieces too (genradix). In one block, a volume with many files was silently no
 longer saved: the memory of a pod in use has no large block. 8,000 files in a pod of 64 MiB with a used page cache
 were enough, and 30,000 in 256 MiB. 30,003 entries take about 50 ms per save. A tree that still cannot go ends with
@@ -819,6 +819,9 @@ the pod gets the event `VolumeSaveFailed`, again every minute while it lasts.
 
 **An index whose flush failed may be on the disk** all the same, as the newest one. So its slots stay as they are, like
 those of the one before it, until a later index is written.
+
+The buffer of the tree is allocated at the mount. With 32 KiB per sync, a pod whose free memory is in single pages
+(35 MB, no page cache) lost a program to the OOM killer: the kernel has no compaction, and a sync comes every 3 s.
 
 The last sync of a pod takes as long as its storage needs: `sync()` of the machine waits while pages are still being
 written, and the worker tells the page once per second that it goes on, also from inside a write (the kernel does
