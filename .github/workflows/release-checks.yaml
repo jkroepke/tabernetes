@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       conformance:
-        description: 'Conformance tests of Kubernetes, too (about an hour)'
+        description: 'Conformance tests of Kubernetes, too (about 25 minutes)'
         type: boolean
         default: true
 
