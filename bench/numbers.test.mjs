@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { chained, compare, judge, values } from "./numbers.mjs";
-import { pairs, report } from "./results.mjs";
-import { select } from "./tests.mjs";
+import { files, known, merge, report } from "./results.mjs";
+import { key, select } from "./tests.mjs";
 
-test("values: the lines of tools.sh, or the time of the pod", () => {
-  assert.deepEqual(values("x", { ms: 5, console: "noise\nT a 1.5 MB/s\r\nT b 2e+3 /s\n" }), { a: { value: 1.5, unit: "MB/s" }, b: { value: 2000, unit: "/s" } });
-  assert.deepEqual(values("start", { ms: 5, console: "done\n" }), { start: { value: 5, unit: "ms", less: true } });
-  assert.throws(() => values("x", { ms: 5, console: "T a  MB/s\n" }), /no number: T a/);
-  assert.throws(() => values("x", { ms: 5, console: "T a 0.00 MB/s\n" }), /no number/);
+test("values: the lines of tools.sh, or the time of each step", () => {
+  const pod = { tools: ["x"] };
+  assert.deepEqual(values(pod, { ms: 5, console: "noise\nT a 1.5 MB/s\r\nT b 2e+3 /s\n" }), { a: { value: 1.5, unit: "MB/s" }, b: { value: 2000, unit: "/s" } });
+  assert.deepEqual(values({ steps: { one: {}, two: {} } }, { ms: [5, 6], console: "" }), { one: { value: 5, unit: "ms", less: true }, two: { value: 6, unit: "ms", less: true } });
+  assert.throws(() => values(pod, { ms: 5, console: "T a  MB/s\n" }), /no number: T a/);
+  assert.throws(() => values(pod, { ms: 5, console: "T a 0.00 MB/s\n" }), /no number/);
+  assert.throws(() => values(pod, { ms: 5, console: "killed\n" }), /no numbers: killed/);
 });
 
 test("compare: slower only if it is clear", () => {
@@ -41,29 +46,42 @@ test("judge: slower only if it is slower in each pass", () => {
   assert.equal(judge([old, bad], [bad, bad]).verdict, "same");
 });
 
-const run = (date, place, builds) => ({
-  date, machine: "M", in: place, version: "V", rounds: 5, load: [1, 2], builds: Object.keys(builds), failed: [], cpu: {},
-  tests: { a: { category: "synthetic", unit: "/s", values: Object.fromEntries(Object.entries(builds).map(([b, v]) => [b, [Array(5).fill(v)]])) } },
-});
-const runs = [run("2026-12-28T10:00", "node", { v3: 90 }), run("2026-12-28T09:00", "node", { v1: 100, v2: 120 }), run("2026-12-28T08:00", "chrome", { v1: 10, v2: 5 })];
+// two pods with one test each, "a" and "b"
+const run = (date, place, builds, more) => {
+  const values = Object.fromEntries(Object.entries(builds).map(([b, v]) => [b, [Array(5).fill(v)]]));
+  return {
+    date, machine: "M", in: place, version: "V", rounds: 5, load: [1, 2], builds: Object.keys(builds), commits: { v1: "c1" }, failed: [], cpu: { pa: { category: "synthetic", values } }, memory: {},
+    pods: { pa: { key: "k", rounds: 5 }, pb: { key: "k", rounds: 5 } },
+    tests: { a: { category: "synthetic", pod: "pa", unit: "/s", values }, b: { category: "applications", pod: "pb", unit: "ms", less: true, values } }, ...more,
+  };
+};
+const runs = [run("2026-12-28T10:00", "node", { v3: 90 }), run("2026-12-28T09:00", "node", { v1: 100, v2: 120 }), run("2026-12-28T08:00", "node", { v1: 1, v2: 1 })];
+const here = { machine: "M", in: "node", version: "V" }, pods = { pa: { key: "k", rounds: 5 } };
 
-test("pairs: the run that has both builds, or two runs", () => {
-  const names = (...a) => pairs(...a, runs).map((p) => p.map((s) => `${s.build} ${s.run.in} ${s.run.date.slice(11, 13)}`));
-  assert.deepEqual(names([], undefined), [["v1 node 09", "v2 node 09"]]);
-  assert.deepEqual(names(["v2", "v1"], undefined), [["v2 node 09", "v1 node 09"], ["v2 chrome 08", "v1 chrome 08"]]);
-  assert.deepEqual(names(["v2", "v1"], ["chrome"]), [["v2 chrome 08", "v1 chrome 08"]]);
-  assert.deepEqual(names(["v1", "v3"], undefined), [["v1 node 09", "v3 node 10"]]);
-  assert.throws(() => names(["v1", "v9"], undefined), /no results of the same tests of v1 and v9.*There are: v3 \(node\)/);
+test("known: the newest run with both builds, or one of each, or what is missing", () => {
+  const find = (a, b, more) => { const { found, missing } = known(more?.runs ?? runs, more?.here ?? here, [a, b].map((name) => ({ name })), more?.pods ?? pods); return found.pa?.map((r) => r.date.slice(11, 13)) ?? missing.pa.map((w) => w.name); };
+  assert.deepEqual(find("v1", "v2"), ["09", "09"]);
+  assert.deepEqual(find("v1", "v3"), ["09", "10"]);
+  assert.deepEqual(find("v1", "v9"), ["v9"]);
+  assert.deepEqual(find("v1", "v2", { here: { ...here, version: "newer" } }), ["v1", "v2"], "another browser");
+  assert.deepEqual(find("v1", "v2", { pods: { pa: { key: "other", rounds: 5 } } }), ["v1", "v2"], "the test has changed");
+  assert.deepEqual(find("v1", "v2", { pods: { pa: { key: "k", rounds: 6 } } }), ["v1", "v2"], "too few rounds");
+  assert.deepEqual(find("v1", "v2", { runs: [run("2026-12-28T11:00", "node", { v1: 1, v2: 1 }, { failed: [{ pod: "pa", build: "v2" }] })] }), ["v2"], "a failure is no result");
+  assert.deepEqual(known(runs, here, [{ name: "v1.0-tagged-later", commit: "c1" }, { name: "v3" }], pods).found.pa.length, 2, "by the commit");
 });
 
-test("report: the same table for one build, two and more", () => {
-  const all = runs.flatMap((r) => r.builds.map((build) => ({ run: r, build })));
-  assert.match(report([all[0]]).text, /\na +\/s +90\.00 +± 0\.0 %/);
-  assert.match(report([all[1], all[2]]).text, /\na +\/s +100\.0 +120\.0 +\+20\.0 % +faster +± 0\.0 %/);
-  const { text, slower } = report([all[2], all[1], all[0]]);
-  assert.match(text, /Not measured in turns/);
-  assert.match(text, /\nmean +-16\.7 % +-25\.0 %/);
-  assert.deepEqual(slower, ["a"]);
+test("merge and report: the same table for one build, two and more", () => {
+  const text = (r) => report(r).text;
+  assert.match(text(runs[0]), /\na +\/s +90\.00 +± 0\.0 %\n/);
+  assert.match(text(runs[1]), /\na +\/s +100\.0 +120\.0 +\+20\.0 % +faster +± 0\.0 %\n/);
+  const two = [{ name: "tagged", commit: "c1" }, { name: "v3" }], both = merge(known(runs, here, two, { ...pods, pb: { key: "k", rounds: 5 } }).found, two), r = report(both);
+  assert.deepEqual(both.builds, ["tagged", "v3"]);
+  assert.match(r.text, /Not measured in turns.*: pa, pb\n/);
+  assert.match(r.text, /\na +\/s +100\.0 +90\.00 +-10\.0 % +SLOWER/);
+  assert.match(r.text, /\nCPU time +s +0\.1000 +0\.09000 +\+11\.1 %/);
+  assert.deepEqual(r.slower, ["a"]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-test-")), file = (i) => { const f = path.join(dir, `${i}.json`); fs.writeFileSync(f, JSON.stringify(runs[i])); return f; };
+  try { assert.match(report(files([file(1), file(0)])).text, /v2 +v3[^]*\na +\/s +120\.0 +90\.00 +-25\.0 %/); } finally { fs.rmSync(dir, { recursive: true }); }
 });
 
 test("select: a category, a pod, or only some of its tools", () => {
@@ -71,8 +89,16 @@ test("select: a category, a pod, or only some of its tools", () => {
   assert.deepEqual([...new Set(Object.values(all).map((p) => p.category))], ["synthetic", "applications", "real world"]);
   assert.deepEqual(Object.keys(select(["synthetic"], "")), Object.keys(all).filter((n) => all[n].category === "synthetic"));
   const some = select(["java-start", "zstd", "stress-fft"], "class");
-  assert.deepEqual(Object.keys(some), ["stress", "compression", "java-start"]);
-  assert.equal(some["java-start"].command.at(-1), "class");
+  assert.deepEqual(Object.keys(some), ["stress", "compression", "starts"]);
+  assert.equal(some.starts.steps["java-start"].command.at(-1), "class");
+  assert.deepEqual(some.starts, select(undefined, "class").starts, "a step alone would be another test");
   assert.deepEqual(some.compression.command.slice(3), ["tools.sh", "zstd"]);
   assert.throws(() => select(["nothing"], ""), /--only nothing/);
+});
+
+test("key: another one if the pod or its image changes", () => {
+  const pod = select(["sqlite"], "").sqlite;
+  assert.equal(key(pod, "sum"), key({ ...pod }, "sum"));
+  assert.notEqual(key(pod, "sum"), key(pod, "other"));
+  assert.notEqual(key(pod, "sum"), key({ ...pod, memory: 1 }, "sum"));
 });

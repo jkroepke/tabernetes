@@ -9,12 +9,13 @@ mise run bench v2.4.0 v2.5.0                    # two releases, nothing to build
 mise run bench --in node,firefox v2.5.0 .       # this checkout as it was built last, in Node.js and in Firefox
 mise run bench --only nginx-start,zstd          # only some of the tests
 mise run bench --only "real world"              # or a category of them
-mise run bench --rounds 10                      # more rounds, less noise (default: 5)
-mise run bench diff v2.4.0 v2.5.0               # the table again, for two builds that were measured before
+mise run bench --rounds 10                      # more rounds, less noise (default: 4)
+mise run bench diff v2.5.0 .                    # takes results from before, and measures only what is missing
 ```
 
 A build is the tag of a release, a checkout with its `dist/`, or a directory with an unpacked `tabernetes.tar.gz`. All tests
-in one browser take about an hour. Close other programs, and connect a laptop to power.
+in one browser take about 15 minutes for two builds, plus the download of the images the first time. Close other programs, and
+connect a laptop to power.
 
 ## Where it runs
 
@@ -48,7 +49,9 @@ database, or the end of a small program for Python and Java. The other tests are
 or compiling Python files. The image is already in the browser. WordPress has SQLite instead of a second pod for
 its database. The test with four CPUs is left out in WebKitGTK, which has no shared memory for them.
 
-Every run is a new browser (or a new Node.js process) with one pod.
+All starts of a round run one after the other in a new browser. So `nginx-start` is the first pod of a visitor, and the others
+find a kernel that the browser has already compiled, but not their programs. The rounds of the other tests are new pods in one tab, and
+the first one does not count: there the browser still compiles. In Node.js every pod has a new process.
 
 ## Reading the table
 
@@ -60,11 +63,16 @@ nginx-start     ms   80.00   72.00  +11.1 %  faster  ± 1.2 %
 nginx-requests  /s    5000    5050   +1.0 %          ± 0.8 %
 mean                                 +5.9 %
 CPU time         s   3.200   3.100   +3.2 %
+peak memory    MiB    1020    1000   +2.0 %
 ```
 
-(The numbers are made up.) The columns are the medians of the builds, and the speed against the first one: `+10 %` is
-faster, for times too. The noise is half of the range of the middle half of the values. The CPU time is that of all processes
-of the browser, for one run of each pod; only Chrome and Node.js say it.
+(The numbers are made up.) The columns are the medians of the builds, and the speed against the first one: `+` is
+better, so less time and less memory too. The noise is half of the range of the middle half of the values. The last two lines have
+all processes of the browser:
+
+- **CPU time** of one round. Only Chrome and Node.js say it.
+- **Peak memory**, the mean of the pods, with the page and the cluster. It is the resident memory twice a second, so it counts memory that
+  processes share more than once, and it misses short peaks. Not in Safari and WebKitGTK, and not on Windows.
 
 A test counts as slower if its median is more than 3 % worse, and if the new build loses at least 90 % of all pairs of an
 old and a new value. With this many tests, one of them looks slower by chance now and then. So `bench` runs what looks slower
@@ -72,19 +80,24 @@ again, and only what is slower both times gets `SLOWER`. The command then ends w
 
 GitHub's machines vary too much for this, so CI does not run it.
 
-## Comparing results later
+## Not measuring twice
 
-Every run is kept with all its values in `.build/bench/results`, and `diff` prints the same table from them:
+Every run is kept with all its values in `.build/bench/results`. `diff` prints the same table as `run`, but takes what is there and
+measures only the rest:
 
 ```bash
-mise run bench diff                             # the first and the last build of the last run
-mise run bench diff v2.4.0 v2.5.0               # two builds by their names in the table, in every place that has both
-mise run bench diff --in firefox v2.4.0 v2.5.0  # only in Firefox
+mise run bench diff                             # the last release and this checkout, which is built first
+mise run bench diff v2.5.0 .                    # a release and this checkout as it was built last
+mise run bench diff v2.5.0 HEAD~1               # a revision that was measured before
+mise run bench diff --only sqlite v2.4.0 v2.5.0 # only some of the tests
 mise run bench diff a.json b.json               # two files of results
 ```
 
-If both builds were in one run, `diff` takes that run. Otherwise it takes the newest run of each and says so: the
-computer may have been slower on one of the days, so do not trust small differences then.
+A result belongs to the tag of a release or to a commit. For a checkout with changes it belongs to the files in `dist/`. `diff` takes a
+result only if the computer, the version of the browser and the test are still the same, and if it has enough rounds.
+
+A computer is not equally fast every day. So if the two results come from different runs, `diff` says so, and it measures what
+looks slower again, with both builds in turns. What looks faster is not measured again: use `run` if a small gain matters.
 
 ## From release to release
 

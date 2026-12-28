@@ -3,14 +3,16 @@
 export const median = (a) => { const s = [...a].sort((x, y) => x - y), n = s.length; return (s[(n - 1) >> 1] + s[n >> 1]) / 2; };
 export const geomean = (a) => Math.exp(a.reduce((x, y) => x + Math.log(y), 0) / a.length);
 
-/** what a run of a pod says: the lines of tools.sh, or the time of the pod */
-export function values(pod, { ms, console: text }) {
+/** what a run of a pod says: the time of each step, or the lines of tools.sh */
+export function values({ steps }, { ms, console: text }) {
+  if (steps) return Object.fromEntries(Object.keys(steps).map((name, i) => [name, { value: ms[i], unit: "ms", less: true }]));
   const got = {};
   for (const [line, name, value, unit] of text.matchAll(/^T (\S+) (\S*) (\S+)\r?$/gm)) {
     if (!(Number(value) > 0)) throw new Error(`no number: ${line}\n${text.slice(-2000)}`);
     got[name] = { value: Number(value), unit };
   }
-  return Object.keys(got).length ? got : { [pod]: { value: ms, unit: "ms", less: true } };
+  if (!Object.keys(got).length) throw new Error(`no numbers: ${text.slice(-2000)}`);
+  return got;
 }
 
 /** half of the range of the middle half of the values, as a share of the median */
@@ -22,7 +24,7 @@ export function noise(a) {
 /** less than this is not worth a word, however sure it is */
 const WORTH = 0.03;
 /** with fewer values of a build, chance decides too often */
-const ENOUGH = 4;
+const ENOUGH = 3;
 
 /**
  * @param {{less?: boolean, old: number[], new: number[]}} test less: less is better
