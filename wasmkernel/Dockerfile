@@ -3,6 +3,7 @@
 #
 #   docker build --output type=local,dest=out wasmkernel
 #
+# (with --build-arg OPTIMIZE=1 the smaller files of a release, 1-2 minutes more)
 # writes vmlinux.wasm, node/vmlinux.wasm (the kernel of join --here),
 # a64-cpu.wasm, init and licenses/ to out/ (mise run wasmkernel: to
 # wasmkernel/dist/).
@@ -50,8 +51,24 @@ COPY init/init.c /src/init.c
 RUN mkdir /out \
   && python -m ziglang cc -target aarch64-linux-musl -static -Os -s -Wall -Wextra -Werror -o /out/init /src/init.c
 
-FROM scratch
+FROM scratch AS files
 COPY --from=kernel / /
 COPY --from=node-kernel /vmlinux.wasm /node/vmlinux.wasm
 COPY --from=cpu /out/a64-cpu.wasm /a64-cpu.wasm
 COPY --from=init-build /out/init /init
+
+# A release has smaller files (OPTIMIZE in mise.toml, numbers in AGENTS.md, "Size"): without the
+# names of the functions, and through wasm-opt
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS optimized
+# renovate: npm=binaryen
+ARG BINARYEN_VERSION=134.0.0
+ARG OPTIMIZE=
+COPY optimize.sh /
+COPY --from=files / /out/
+RUN if [ -n "$OPTIMIZE" ]; then \
+    npm install --no-audit --no-fund --prefix /binaryen "binaryen@${BINARYEN_VERSION}" \
+    && PATH="/binaryen/node_modules/.bin:$PATH" sh /optimize.sh /out; \
+  fi
+
+FROM scratch
+COPY --from=optimized /out/ /

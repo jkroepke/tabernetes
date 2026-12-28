@@ -7,6 +7,10 @@ on:
         description: 'Create a release from main'
         type: boolean
         default: false
+      optimize:
+        description: 'Build the smaller files of a release, to check them before it'
+        type: boolean
+        default: false
   pull_request:
   push:
     tags:
@@ -15,6 +19,11 @@ on:
       - main
 
 permissions: {}
+
+# A release has smaller files from a slower build (wasmkernel/optimize.sh): the run that creates
+# its tag, so that the tests see them, and the run of the tag, which takes them from the cache.
+env:
+  OPTIMIZE: ${{ (github.ref_type == 'tag' || inputs.release || inputs.optimize || (github.ref_name == 'main' && vars.RELEASES_ENABLED == 'true')) && '1' || '' }}
 
 # A new push to a pull request cancels its older run. Pushes to main and tags
 # run side by side: only the release job is serialised (create-tag below).
@@ -61,7 +70,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: wasmkernel/dist
-          key: wasmkernel-${{ hashFiles('wasmkernel/Dockerfile', 'wasmkernel/.dockerignore', 'wasmkernel/cpu/**', 'wasmkernel/init/**', 'wasmkernel/smp.mjs') }}
+          key: wasmkernel-${{ env.OPTIMIZE && 'optimized-' }}${{ hashFiles('wasmkernel/Dockerfile', 'wasmkernel/.dockerignore', 'wasmkernel/cpu/**', 'wasmkernel/init/**', 'wasmkernel/smp.mjs', 'wasmkernel/optimize.sh') }}
 
       # The compiled packages of Kubernetes, saved by the job go-tests on main
       - name: Restore Go build cache
@@ -179,7 +188,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: wasmkernel/dist
-          key: wasmkernel-${{ hashFiles('wasmkernel/Dockerfile', 'wasmkernel/.dockerignore', 'wasmkernel/cpu/**', 'wasmkernel/init/**', 'wasmkernel/smp.mjs') }}
+          key: wasmkernel-${{ env.OPTIMIZE && 'optimized-' }}${{ hashFiles('wasmkernel/Dockerfile', 'wasmkernel/.dockerignore', 'wasmkernel/cpu/**', 'wasmkernel/init/**', 'wasmkernel/smp.mjs', 'wasmkernel/optimize.sh') }}
 
       # On this arm64 runner the test programs come from its own gcc.
       - name: Tests of the pod kernel
