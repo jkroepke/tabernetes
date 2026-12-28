@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -53,9 +54,11 @@ type Server struct {
 	port   string
 	secret []byte
 	turn   *turn.Server
+	ports  *generator
 
 	mu            sync.Mutex
 	logins, addrs map[string]int // allocations
+	clients       map[string]*source
 }
 
 // ParsePorts reads a range of ports, "49160-49259".
@@ -83,11 +86,11 @@ func Start(cfg Config) (*Server, error) {
 		udp.Close()
 		return nil, err
 	}
-	s := &Server{cfg: cfg, secret: []byte(rand.Text()), logins: map[string]int{}, addrs: map[string]int{}}
+	s := &Server{cfg: cfg, secret: []byte(rand.Text()), logins: map[string]int{}, addrs: map[string]int{}, clients: map[string]*source{}}
 	_, s.port, _ = net.SplitHostPort(udp.LocalAddr().String())
-	ports := &generator{RelayAddressGeneratorPortRange: turn.RelayAddressGeneratorPortRange{
+	s.ports = &generator{RelayAddressGeneratorPortRange: turn.RelayAddressGeneratorPortRange{
 		RelayAddress: cfg.IP.AsSlice(), Address: "0.0.0.0", MinPort: cfg.MinPort, MaxPort: cfg.MaxPort, MaxRetries: 50,
-	}, cfg: &s.cfg}
+	}, cfg: &s.cfg, conns: map[uint16]*conn{}}
 	logs := logging.NewDefaultLoggerFactory()
 	logs.DefaultLogLevel = logging.LogLevelDisabled // it logs every wrong login as an error
 	s.turn, err = turn.NewServer(turn.ServerConfig{
@@ -96,8 +99,8 @@ func Start(cfg Config) (*Server, error) {
 		AuthHandler:       s.auth,
 		QuotaHandler:      s.quota,
 		EventHandler:      turn.EventHandler{OnAllocationCreated: s.created, OnAllocationDeleted: s.deleted},
-		PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: udp, RelayAddressGenerator: ports, PermissionHandler: s.permit}},
-		ListenerConfigs:   []turn.ListenerConfig{{Listener: tcp, RelayAddressGenerator: ports, PermissionHandler: s.permit}},
+		PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: udp, RelayAddressGenerator: s.ports, PermissionHandler: s.permit}},
+		ListenerConfigs:   []turn.ListenerConfig{{Listener: tcp, RelayAddressGenerator: s.ports, PermissionHandler: s.permit}},
 	})
 	if err != nil {
 		udp.Close()
@@ -176,6 +179,20 @@ func (s *Server) quota(user, _ string, from net.Addr) bool {
 func (s *Server) created(from, _ net.Addr, protocol, user, _ string, relay net.Addr, _ int) {
 	slog.Debug("turn: connected", "client", from, "protocol", protocol, "relay", relay)
 	s.count(user, from, 1)
+	s.ports.belongs(relay, s.clientAt(ipOf(from)))
+}
+
+// clientAt keeps a client for a moment after its last allocation, or a new one would have a full bucket.
+func (s *Server) clientAt(ip string) *source {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.DeleteFunc(s.clients, func(at string, c *source) bool { return at != ip && s.addrs[at] == 0 && c.full() })
+	c := s.clients[ip]
+	if c == nil {
+		c = &source{checks: bucket{rate: clientCheckRate, most: clientCheckRate}}
+		s.clients[ip] = c
+	}
+	return c
 }
 
 func (s *Server) deleted(from, _ net.Addr, protocol, user, _ string) {

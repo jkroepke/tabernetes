@@ -147,6 +147,8 @@ The browser takes the direct way if there is one, and the TURN server only if no
 - **It is no open relay.** The pages get a login that is good for ten minutes. The server passes on only WebRTC, only to
   somebody who takes part in the connection, and not into private networks. `TURN_ALLOW` opens
   one, if the other side is in the same network as the server.
+- **It is of little use for an attack.** An address that has not asked for the connection gets at most 8 kB per second
+  from a client.
 - A network that allows nothing but HTTPS on port 443 blocks it too.
 
 ## Settings
