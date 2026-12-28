@@ -89,7 +89,7 @@ part that you are about to change or measure before you start:
 | [node/AGENTS.md](node/AGENTS.md) | the node image and its agent: join over WebRTC, paired nodes, a real node in the tab, several CPUs |
 | [backend/AGENTS.md](backend/AGENTS.md) | the optional server of a page: registry mirror, pods that start with parts of their image, relay, the gateway of the pods to the internet, TURN server |
 | [vm/AGENTS.md](vm/AGENTS.md) | the kernel of the pods, its hosts, init, the runtime API |
-| [vm/cpu/AGENTS.md](vm/cpu/AGENTS.md) | the CPU emulator and its JIT |
+| [vm/cpu/AGENTS.md](vm/cpu/AGENTS.md) | the CPU emulator and its JIT, and what was tried for them |
 
 New numbers and dead ends go there, not into this file: agents load it in every session. Where a
 directory has a `BENCH.md`, it has how to measure and all results, and its
@@ -143,7 +143,7 @@ lines and links to `docs/`.
   the image store, without Kubernetes; it is meant to become the library webtux, whose repository is on
   hold (Joe). The worker of a pod uses it by function calls (`machine.mjs`); a page has the same over
   messages (`index.mjs`). What is Kubernetes (pull policies, the AtomicWriter layout, probes, Services)
-  stays in `ctab/` and `k8s/`. Rules and costs: "The runtime API" in `vm/AGENTS.md`.
+  stays in `ctab/` and `k8s/`. Rules: "The runtime API" in `vm/AGENTS.md`.
 - **The JavaScript has layers** (Joe, 2026-12-28): `vm/` is the VM, `ctab/` runs the pods of a tab with it, `ntab/`
   the node of `join --here`, and `web/` is the API and the page above them. ESLint refuses an import from a layer
   above (`web/eslint.config.mjs`). `web/src/vmworker.js` is the entry of the worker of a VM: it puts `ctab/`, `ntab/`

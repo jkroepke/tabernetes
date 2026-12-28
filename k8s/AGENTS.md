@@ -266,7 +266,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
   into one packet, like GRO. Host to pod in headless Chromium 328 -> 619
   MB/s, an MTU of 65000 gives 650 MB/s. Joe decided for the MTU of 1500: `ip
   addr` shows what a real network plugin has.
-  Numbers in `vm/AGENTS.md`.
+  Numbers in `vm/BENCH.md`.
 - **Pod to pod, Services, cluster DNS** (`clusternet.go`, 2026-11-15; from
   worker to worker and with UDP since 2026-12-25): Go plays kube-proxy and
   CoreDNS for the tab pods. The worker of a pod holds the first packet of a
