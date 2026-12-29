@@ -6,6 +6,10 @@ on:
 permissions: {}
 jobs:
   docker:
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [udpflows, dockernode]
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
@@ -51,4 +55,4 @@ jobs:
           node e2e/page.mjs > /tmp/page.log 2>&1 &
           sleep 3
           node tmp-resilience/mkimage.mjs http://127.0.0.1:8079 /tmp/cache /tmp/probe.arm64
-          timeout 1200 node tmp-resilience/udpflows.cjs tabernetes-node:test
+          timeout 1200 node tmp-resilience/${{ matrix.test }}.cjs tabernetes-node:test

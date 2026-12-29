@@ -57,11 +57,11 @@ const dpod = (name, node) => pod(name, node).replace("image: probe,", "image: bu
   try {
     await start("a", false); await start("b", true);
     let r = await tab.until("kubectl get pods -A --no-headers", (x) => x.out.trim() && !/ 0\/1 /.test(x.out), 90000); say("system pods", r.ok);
-    say(docker("exec", nodes.a.c, "pasta", "--version").split("\n")[0]);
+    say(docker("exec", nodes.a.c, "pasta", "--version").split("\n")[0], sh("sh", "-c", "ps ax -o args | grep '[p]asta.*8472\\|passt.*8472'"));
     const capture = async (l, where, dev, filter, secs) => { const p = where === "in" ? await inner(nodes[l]) : pidOf(nodes[l]); const f = `/tmp/cap-${l}-${where}-${dev}`; const c = spawn("sudo", ["nsenter", "-t", p, "-n", "timeout", String(secs), "tcpdump", "-nni", dev, "-tt", ...filter.split(" ")], { stdio: ["ignore", fs.openSync(f, "w"), "ignore"] }); await new Promise((ok) => { c.on("exit", ok); }); return fs.readFileSync(f, "utf8").trim().split("\n"); };
     const inNode = async (l, where, ...cmd) => sh("sudo", "nsenter", "-t", where === "in" ? await inner(nodes[l]) : pidOf(nodes[l]), "-n", ...cmd);
     let shown = 0;
-    for (let round = 1; round <= 7 && shown < 2; round++) {
+    for (let round = 1; round <= 4 && shown < 2; round++) {
       if (round > 1) {
         docker("rm", "-f", nodes.a.c); const old = nodes.a.name;
         await tab.until("kubectl get nodes --no-headers", (x) => !x.out.includes(`${old} `), 60000); await tab.sh("kubectl delete pod a b --now --ignore-not-found"); await start("a", false);
