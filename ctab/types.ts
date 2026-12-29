@@ -16,8 +16,8 @@ export type Flow = ReturnType<Network["flows"]["open"]>;
 
 /** A mirror per registry. */
 export type Registry = Record<string, Mirror>;
-/** The ways to the images in their order (outgoing of createCluster): mirrors, the browser extension, or a node of join --docker. The registry itself is the last one. */
-export type ImageWays = (Registry | "extension" | "node")[];
+/** The connections to the images in their order (outgoing of createCluster): mirrors, the browser extension, or a node of join --docker. The registry itself is the last one. */
+export type ImageConnections = (Registry | "extension" | "node")[];
 /** A browser extension that gets images for the page. */
 export interface Extension {
   readonly name: string;
@@ -64,7 +64,7 @@ export interface VMFiles {
 }
 /** The options of vmAPI (vm.ts). */
 export interface VMOptions extends VMFiles {
-  images?: ImageWays;
+  images?: ImageConnections;
   /** The gateway for what the pods open outside the cluster. */
   internet?: Internet;
   /** Whether a machine may have more than one CPU (lib.ts). */
@@ -266,7 +266,7 @@ export type { PulledImage } from "../vm/api/images.ts";
 
 /** The start message of the worker: what start of vmAPI got, and what vm.ts and postStart add. */
 export interface StartMessage extends StartOptions, Omit<BootMessage, "cpus"> {
-  images?: ImageWays;
+  images?: ImageConnections;
   internet?: Internet;
   /** whether a node is connected that is a gateway */
   nodeOnline?: boolean;

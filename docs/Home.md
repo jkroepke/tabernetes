@@ -46,7 +46,7 @@ node with Docker.
 - [The VM](The%20VM): Linux compiled to WebAssembly, the CPU for the programs of an image, which images run.
 - [Pod network](Pod%20Network): pod to pod, Services, load balancers,
   cluster DNS and NetworkPolicies.
-- [Outgoing connections](Outgoing%20Connections): the ways of images and pods out of the browser, and
+- [Outgoing connections](Outgoing%20Connections): how images and pods get out of the browser, and
   how to choose them.
 - [Internet for pods](Internet%20for%20Pods): TCP, UDP and ping to the outside, and who
   can reach what with it.

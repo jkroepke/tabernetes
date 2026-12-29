@@ -7,7 +7,7 @@ import { mirrorEndpoint } from "../../vm/api/images.ts";
 const backend = "https://backend.example.com", worker = "https://lab.workers.dev";
 const basic = { Authorization: `Basic ${btoa("me:p@ss")}` };
 
-test("without options, the extension and a Docker node are the ways", () => {
+test("without options, the extension and a Docker node are the connections", () => {
   assert.deepEqual(connections({}), { images: ["extension", "node"], internet: { server: undefined, node: true }, relay: undefined, turn: undefined });
 });
 
@@ -64,7 +64,7 @@ test("servers and mirrors of other registries", () => {
   assert.deepEqual(connections({ backend, outgoing: { images: [] } }).images, []);
 });
 
-test("the way of the pods", () => {
+test("the connection of the pods", () => {
   const of = (...pods) => connections({ backend: { url: backend, token: "secret" }, outgoing: { pods } }).internet;
   const server = { url: "wss://backend.example.com/gateway", token: "secret" };
   assert.deepEqual(connections({ backend: { url: backend, token: "secret" } }).internet, { server, node: false });

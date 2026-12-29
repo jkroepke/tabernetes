@@ -1,7 +1,7 @@
 # Cloudflare Worker
 
 Pods in the tab need a [mirror](Registry%20Mirrors) for their images, because registries do not let a web page
-read from them. If you have no server, a Cloudflare Worker can be the mirror. It is a small program
+read from them. If you have no server, a Cloudflare Worker can be the CORS proxy. It is a small program
 that Cloudflare runs for you, and the free plan is enough for a small lab.
 
 ```mermaid
@@ -39,7 +39,7 @@ npx wrangler deploy --var ORIGIN:https://www.example.com
 ```
 
 Cloudflare shows the address of the Worker at the end. The page gets it as
-a [way for the images](Outgoing%20Connections#images):
+a [connection for the images](Outgoing%20Connections#images):
 
 ```js
 createCluster({

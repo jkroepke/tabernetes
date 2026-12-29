@@ -4,7 +4,7 @@ Pods in the tab pull their images with `fetch()`, so the rules of the browser
 apply: a registry must send CORS headers, or the page cannot read its answer.
 Docker Hub and ghcr.io send none. A mirror under your control solves this: it
 gets an image from the original registry and answers with the CORS headers.
-[Outgoing connections](Outgoing%20Connections) shows all ways and their order.
+[Outgoing connections](Outgoing%20Connections) shows all connections and their order.
 Without a server, a [Docker node](#through-a-docker-node) does it while it is connected, or the
 [browser extension](Browser%20Extension) of the visitor.
 
@@ -41,7 +41,7 @@ flowchart LR
   agent --> registries["docker.io, ghcr.io, quay.io, ..."]
 ```
 
-By default, the node is the last way: it gets the images that the backend and the [browser
+By default, the node comes last: it gets the images that the backend and the [browser
 extension](Browser%20Extension) do not have or cannot get. The
 option [`outgoing`](Outgoing%20Connections#images) changes the order:
 
@@ -159,9 +159,11 @@ first. It keeps the last five lists per image and layer and uses the parts that 
 least half of them have. A wrong list can make a start slower, but it cannot
 change what a pod gets.
 
-## Another mirror
+## CORS proxy
 
-The list `images` of the option [`outgoing`](Outgoing%20Connections#images) takes any mirror, by its registry:
+The list `images` of the option [`outgoing`](Outgoing%20Connections#images) takes any CORS proxy, by its registry. That is
+a server that passes the requests on to the registry and adds the CORS headers. It can also keep the images, as
+`registry:3` does:
 
 ```js
 createCluster({
@@ -180,9 +182,9 @@ createCluster({
 
 If the backend has an index, the pods use it for these images too.
 
-A login in the URL (Basic auth) goes only to that mirror, as `Authorization` header. It keeps bots away but
+A login in the URL (Basic auth) goes only to that proxy, as `Authorization` header. It keeps bots away but
 is no secret, because everybody can read it in the source of the page.
-[Embedding](Embedding#images-and-the-internet-for-the-pods) lists the headers that a mirror must send. The attribute `data-registry` takes the
+[Embedding](Embedding#images-and-the-internet-for-the-pods) lists the headers that it must send. The attribute `data-registry` takes the
 same map as JSON.
 
 ### From the setup with Traefik

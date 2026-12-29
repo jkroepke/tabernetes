@@ -131,7 +131,7 @@ A node in Docker gets the STUN server of the page with its command. Pass both op
 Docker, with a `name` and `ready`. The option `node: true` of `createCluster`
 starts one at the first prompt, and `cluster.node` is a promise of it. With
 `cpus: 8` (`node: { cpus: 8 }`) it has up to eight CPU cores instead of four. Both need
-a `backend`, or another [way to the images](Outgoing%20Connections#images) of `ghcr.io`, and about 1.5 GB of memory in every tab.
+a `backend`, or another [connection for the images](Outgoing%20Connections#images) of `ghcr.io`, and about 1.5 GB of memory in every tab.
 
 `cluster.shell(name, element)` opens a shell on such a node in a terminal of its own, also while
 the node is not Ready yet: `ps`, `crictl ps` and the logs in `/var/log` show how it starts.
@@ -198,8 +198,8 @@ With it, the pods pull from Docker Hub, ghcr.io, quay.io and registry.k8s.io, an
 mirror of your own, pods start only images that are present, until a Docker node is connected or the visitor has the
 [browser extension](Browser%20Extension).
 
-A connected [Docker node](Registry%20Mirrors#through-a-docker-node) is a way for both, too. The option `outgoing` says
-which ways the images and the pods take, and in which order. It also takes mirrors of your own:
+A connected [Docker node](Registry%20Mirrors#through-a-docker-node) works for both, too. The option `outgoing` says
+which connections the images and the pods use, and in which order. It also takes CORS proxies of your own:
 
 ```js
 outgoing: {
@@ -324,7 +324,7 @@ The option [`outgoing`](Outgoing%20Connections) says how the images and the pods
 | `gateway: "wss://..."` | `outgoing: { pods: [new URL("wss://...")] }` |
 | `gateway: false` | `outgoing: { pods: [] }` |
 
-New is also that the page asks the next way when a mirror fails: the browser extension, for example.
+New is also that the page asks the next connection when a mirror fails: the browser extension, for example.
 The method `apply` rejects now when `kubectl apply` fails.
 
 ## From 1.x to 2.0

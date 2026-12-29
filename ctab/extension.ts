@@ -1,7 +1,7 @@
 // The browser extension (contrib/extension/, docs/Browser Extension.md) as a mirror of the registries. The browser lets its
 // frame in this page read the answers of the registries, which send no CORS headers. A port to that frame carries the
 // requests: each one brings a port of its own, which goes to the worker that wants the answer (vm/api/fromextension.ts).
-import type { Extension, ImageWays } from "./types.ts";
+import type { Extension, ImageConnections } from "./types.ts";
 
 const NAME = "tabernetes-sidecar", VERSION = 1;
 // ms until findExtension knows that there is none: the frame has to load
@@ -30,9 +30,9 @@ function connect() {
   }));
 }
 
-/** Looks for the extension from now on, if it is one of the ways. */
-export function useExtension(ways: ImageWays) {
-  if (ways.includes("extension")) void connect();
+/** Looks for the extension from now on, if it is one of the connections. */
+export function useExtension(connections: ImageConnections) {
+  if (connections.includes("extension")) void connect();
 }
 
 // findExtension is the one of the npm package (lib.ts).

@@ -10,7 +10,7 @@
 // BroadcastChannel, also between tabs (nodeNetwork in nodenet.ts).
 import { openShell, type ShellOptions } from "./nodeshell.ts";
 import { mirrorEndpoint } from "../vm/api/images.ts";
-import { mirrorsIn } from "../ctab/ways.ts";
+import { mirrorsIn } from "../ctab/connections.ts";
 import { vmAPI } from "../ctab/vm.ts";
 import type { Bytes, Conn, Handle, MachineUse, VMOptions } from "../ctab/types.ts";
 
