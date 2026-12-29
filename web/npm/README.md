@@ -369,7 +369,7 @@ nodes (`join`) pull as usual.
 [Outgoing connections](https://github.com/jkroepke/tabernetes/wiki/Outgoing-Connections) has all of it.
 
 A visitor with the [browser extension](https://github.com/jkroepke/tabernetes/wiki/Browser-Extension) needs no mirror and
-no node for Docker Hub, ghcr.io, quay.io and registry.k8s.io. It is
+no node for Docker Hub, gcr.io, ghcr.io, quay.io and registry.k8s.io. It is
 `"extension"` in the list, and `findExtension()` tells you whether there is one:
 
 ```js

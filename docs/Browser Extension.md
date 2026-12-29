@@ -8,7 +8,7 @@ the hosts that the user allowed. It works in Chrome, Edge (from version 137) and
 
 | Works | Does not work |
 | --- | --- |
-| Images of Docker Hub, `ghcr.io`, `quay.io` and `registry.k8s.io`, and the copies of Docker Hub on `public.ecr.aws/docker` and `mirror.gcr.io` | Private images, logins and other registries |
+| Images of Docker Hub, `gcr.io`, `ghcr.io`, `quay.io` and `registry.k8s.io`, and the copies of Docker Hub on `public.ecr.aws/docker` and `mirror.gcr.io` | Private images, logins and other registries |
 | Any page with `https://`, and `http://localhost` or `http://127.0.0.1` on every port | TCP, UDP and ping for the pods: an extension cannot open connections. See [Internet for pods](Internet%20for%20Pods) |
 
 ## For visitors
@@ -21,7 +21,8 @@ The page does not have to be loaded again: a pod that waits with `ImagePullBackO
 **Remove this site** in the same place takes it back.
 
 The pulls count for the [limits of Docker Hub](Registry%20Mirrors#limits-of-docker-hub) of your own address, not
-of an address that all visitors share.
+of an address that all visitors share. When Docker Hub says that there were too many, the extension asks `mirror.gcr.io`, a
+copy of the popular images at Google.
 
 ### Before it is in the stores
 
@@ -128,8 +129,9 @@ of Tabernetes. For a registry more, add it to `registries.js`, and its hosts to 
 ## Privacy
 
 The extension collects nothing and sends nothing to its developer. It stores the list of the sites that you allowed, only
-in your browser. When an allowed page needs an image, the extension asks the registry of that image for it. The registry sees
-your IP address and the name of the image, as with `docker pull`, but not the page.
+in your browser. When an allowed page needs an image, the extension asks the registry of that image for it, or
+Google's copy of Docker Hub when you have reached the limit there. The registry sees your IP address and the name of the
+image, as with `docker pull`, but not the page.
 
 ## Limits
 
