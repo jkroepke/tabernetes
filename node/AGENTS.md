@@ -59,6 +59,20 @@ decided something.
     container `install-cni` writes a configuration with the bridge there.
   - An address of the node's subnet that no pod has goes to the default gateway now. In a tab, the page refuses it
     (`outbound` in `nodenet.go`). Traced in the code, not measured.
+- **iptables until Kubernetes 1.40** (2026-12-29): kube-proxy and flannel on nftables work with `join --here`, but
+  gain nothing. Kubernetes 1.40 makes nftables the default of kube-proxy; until then nodes show the rules that people
+  know from other clusters. Headless Chromium in the cloud, 4 alternating rounds, means of iptables / nftables: node
+  Ready 4.4 / 4.3 s, a Service answers after 13.0 / 12.3 s, CPU time until then 34.3 / 33.4 s, idle 194 / 200 ms per
+  second. Not tried in Docker, where the kernel of the host needs nftables.
+  - The switch: `mode: nftables` in `addons/kube-proxy.yaml` and `"EnableNFTables": true` in `addons/flannel.yaml`.
+    kube-proxy also needs `nodePortAddresses: ["0.0.0.0/0"]`, or a pod gets no NodePort at the address of its gateway.
+    `node.cjs` passes with all three. The feature gate `NFTablesProxyMode` of older guides is gone.
+  - flannel v0.29.0 calls it experimental, and does not put back rules that somebody deleted: the check of
+    `--iptables-resync` is only in its iptables code.
+  - NetworkPolicies are the same in both. `nft list ruleset`: kube-proxy translates the address of a Service at
+    `dstnat` (-100), kube-network-policies looks at `srcnat - 5` (95), masquerading is at `srcnat` (100). So a policy
+    sees the pod behind the Service, and the client before it is hidden. Only the NodePort of another node hides the
+    client, as in every cluster: a policy blocks also a pod that it allows.
 
 ## A node in the tab
 
