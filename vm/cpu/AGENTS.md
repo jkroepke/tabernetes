@@ -514,11 +514,14 @@ for AES, but Wasm has none for them, so a round stays about 30 vector instructio
   only what reads the sum in another way reduces it (`reduce`). A factor with up to four bits, the constant of the
   reduction, is a few shifts (`few_bits`). What could still pay on x86: tables for the key of GHASH; not built, about the same on Arm.
 - **A register that is not in its local**: `Jit::kept` says in which form its value is, `make` makes the value of it. Every
-  read goes through `usev`, `vstore` or `edge`, and these call it. A bail makes the values that it has to store in code of its
+  read goes through `usev`, `vstore` or `edge`, and these call it. So it runs in the middle of the code of any instruction, and has
+  locals of its own (`MA`, `MW`, ...): with the ones of the other code it overwrote the first operand of SHADD, ST2 and more. A bail makes the values that it has to store in code of its
   own before it leaves, so the registers are right at each fault. To leave out the values that nothing reads after a fault
   would save 3 % of the instructions of the GCM loop; not done, because the fuzzer could not check the registers at faults any more.
 - **Blocks with AES or PMULL have up to 240 instructions** (`LONG_BLOCK`), not 48: the loop of AES-GCM in OpenSSL has 175,
-  and all that is kept ends with the block.
+  and all that is kept ends with the block. A PMULL is about 760 bytes, and with eleven sums that wait each load has 6 KB, for its bail.
+  So `BODY_LIMIT` is checked behind each instruction, not only behind a block: a page that is too large wrote over the memory
+  behind the CPU (`test/crypto.test.mjs`).
 - **SHA-1 and SHA-256**: the four rounds on 32-bit locals. Two things made more of it (SHA-256 157 ->
   252 -> 303 MB/s, Node.js): SHA256H and the SHA256H2 behind it do the same rounds, so with the move
   between them (`vcopy`) they are compiled once; and the words of the state stay in locals from
@@ -529,7 +532,8 @@ for AES, but Wasm has none for them, so a round stays about 30 vector instructio
   (1200 MB/s, cloud), so it is fast enough. But it takes a whole message and answers later, and the CPU sees single rounds. It would
   need a profile of the functions of each library. The other way is a driver of the kernel, for programs with kernel TLS or `AF_ALG` only.
 - Checks: `test/difftest.mjs --class '^(aes|sha2|sha3|sha512.*|v3diff)$'` against QEMU, and
-  `crypto()` and `rounds()` of `test/fuzz.mjs` for the pairs, what stays in locals and faults between rounds.
+  `crypto()` and `rounds()` of `test/fuzz.mjs` for the pairs, what stays in locals and faults between rounds
+  (`--steps 3000 --rounds 60`: most of the program).
   `arm_host` decides one instruction of the code, so run the fuzzer with a build that has it fixed to `true`, too.
   `a64_jit_config(8, 0)` gives the
   calls back. Speed in a browser: the workload `crypto` of `../test/browser/run.cjs`.
