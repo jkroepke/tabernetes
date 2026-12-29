@@ -1,13 +1,13 @@
 // Runs in the pages of the allowed sites and does one thing: it gives a page that asks the frame of the extension.
 (() => {
   // the one from before an update of the extension
-  globalThis.tabernetesImages?.abort();
-  const { signal } = globalThis.tabernetesImages = new AbortController();
+  globalThis.tabernetesSidecar?.abort();
+  const { signal } = globalThis.tabernetesSidecar = new AbortController();
   // The browser runs this for every port of a host, and also in a page whose site was removed after it was loaded.
   const allowed = async () => (await chrome.storage.local.get({ sites: [] })).sites.includes(location.origin);
   let frame;
   addEventListener("message", async ({ source, data }) => {
-    if (source !== window || data?.type !== "tabernetes-images:connect" || data.version !== 1 || !await allowed()) return;
+    if (source !== window || data?.type !== "tabernetes-sidecar:connect" || data.version !== 1 || !await allowed()) return;
     frame?.remove();
     frame = document.createElement("iframe");
     // Not hidden: Chrome gives the process of a frame that it does not draw less CPU time.
@@ -19,5 +19,5 @@
     document.documentElement.append(frame);
   }, { signal });
   // for a page that was open before the user allowed it
-  void allowed().then((yes) => { if (yes) postMessage({ type: "tabernetes-images:available", version: 1 }, location.origin); });
+  void allowed().then((yes) => { if (yes) postMessage({ type: "tabernetes-sidecar:available", version: 1 }, location.origin); });
 })();

@@ -3,7 +3,7 @@
 // requests: each one brings a port of its own, which goes to the worker that wants the answer (vm/api/fromextension.ts).
 import type { Extension, ExtensionMirror } from "./types.ts";
 
-const NAME = "tabernetes-images", VERSION = 1;
+const NAME = "tabernetes-sidecar", VERSION = 1;
 // ms until findExtension knows that there is none: the frame has to load
 const LATEST = 1000;
 

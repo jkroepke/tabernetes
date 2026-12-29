@@ -1,6 +1,6 @@
 # Browser Extension
 
-The extension **Tabernetes Images** gets public container images for the pods in the tab, through the browser of
+The extension **Tabernetes Sidecar** gets public container images for the pods in the tab, through the browser of
 the visitor. A lab then needs no server at all: no [backend](Backend) and no [registry mirror](Registry%20Mirrors).
 
 Registries send no CORS headers, so a page cannot read their answers. A browser lets an extension read them, for
@@ -77,9 +77,9 @@ These messages are on the `window` of the page. All have `version: 1`:
 
 | `type` | From | Meaning |
 | --- | --- | --- |
-| `tabernetes-images:available` | extension | It works on this page from now on. The page may answer with `connect`. |
-| `tabernetes-images:connect` | page | Asks for a connection. Nobody answers on a site that is not allowed. |
-| `tabernetes-images:connected` | frame of the extension | Has `extension: { name, version, registries }` and one `MessagePort`. The page takes it only from an origin with `chrome-extension:` or `moz-extension:`. |
+| `tabernetes-sidecar:available` | extension | It works on this page from now on. The page may answer with `connect`. |
+| `tabernetes-sidecar:connect` | page | Asks for a connection. Nobody answers on a site that is not allowed. |
+| `tabernetes-sidecar:connected` | frame of the extension | Has `extension: { name, version, registries }` and one `MessagePort`. The page takes it only from an origin with `chrome-extension:` or `moz-extension:`. |
 
 Each request has a `MessagePort` of its own. The page sends one end over the port of `connected`, and then one message on
 the other end:

@@ -33,7 +33,7 @@ async function chromium() {
   // Chromium shows the id of the extension only here
   const page = await context.newPage();
   await page.goto("chrome://extensions");
-  const id = await page.evaluate(() => new Promise((resolve) => { globalThis.chrome.management.getAll((all) => resolve(all.find((e) => e.name === "Tabernetes Images").id)); }));
+  const id = await page.evaluate(() => new Promise((resolve) => { globalThis.chrome.management.getAll((all) => resolve(all.find((e) => e.name === "Tabernetes Sidecar").id)); }));
   // else it turns an unpacked extension off that reloads
   await page.evaluate(() => globalThis.chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
   await page.close();
@@ -126,8 +126,8 @@ async function main() {
     // what a page could try
     const tries = await tab.evaluate(async () => {
       const port = await new Promise((resolve) => {
-        addEventListener("message", ({ data, ports }) => { if (data?.type === "tabernetes-images:connected") resolve(ports[0]); });
-        postMessage({ type: "tabernetes-images:connect", version: 1 }, location.origin);
+        addEventListener("message", ({ data, ports }) => { if (data?.type === "tabernetes-sidecar:connected") resolve(ports[0]); });
+        postMessage({ type: "tabernetes-sidecar:connect", version: 1 }, location.origin);
       });
       const ask = (request) => new Promise((resolve) => {
         const { port1, port2 } = new MessageChannel();
@@ -150,7 +150,7 @@ async function main() {
     const seen = await neighbour.evaluate(async () => {
       const heard = [];
       addEventListener("message", ({ data }) => { if (!data?.type?.endsWith(":connect")) heard.push(data?.type); });
-      postMessage({ type: "tabernetes-images:connect", version: 1 }, location.origin);
+      postMessage({ type: "tabernetes-sidecar:connect", version: 1 }, location.origin);
       await new Promise((resolve) => { setTimeout(resolve, 1000); });
       return [...heard, ...[...document.querySelectorAll("iframe")].map((f) => f.src)];
     });
@@ -159,7 +159,7 @@ async function main() {
     other.close();
 
     // The browser forgets the registered script with an update, and the frame ends.
-    await tab.evaluate(() => { globalThis.back = new Promise((resolve) => { addEventListener("message", ({ data }) => { if (data?.type === "tabernetes-images:connected") resolve(true); }); }); });
+    await tab.evaluate(() => { globalThis.back = new Promise((resolve) => { addEventListener("message", ({ data }) => { if (data?.type === "tabernetes-sidecar:connected") resolve(true); }); }); });
     await popup.evaluate(() => { setTimeout(() => globalThis.chrome.runtime.reload(), 100); });
     check("an update of the extension: the open page finds it again", await tab.evaluate(() => Promise.race([globalThis.back, new Promise((resolve) => { setTimeout(resolve, 10000, false); })])));
     await popup.close().catch(() => {});
@@ -171,8 +171,8 @@ async function main() {
     check("and so does a new one", !!await tab.evaluate(() => globalThis.findExtension()));
     await tab.evaluate(async () => {
       const port = await new Promise((resolve) => {
-        addEventListener("message", ({ data, ports }) => { if (data?.type === "tabernetes-images:connected") resolve(ports[0]); });
-        postMessage({ type: "tabernetes-images:connect", version: 1 }, location.origin);
+        addEventListener("message", ({ data, ports }) => { if (data?.type === "tabernetes-sidecar:connected") resolve(ports[0]); });
+        postMessage({ type: "tabernetes-sidecar:connect", version: 1 }, location.origin);
       });
       globalThis.ask = (request) => new Promise((resolve) => {
         const { port1, port2 } = new MessageChannel();

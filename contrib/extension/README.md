@@ -1,4 +1,4 @@
-# Tabernetes Images
+# Tabernetes Sidecar
 
 A browser extension for Chrome, Edge and Firefox. It gets public container images for
 [Tabernetes](https://github.com/jkroepke/tabernetes), so that a Kubernetes lab in the browser needs no server.

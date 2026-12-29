@@ -15,7 +15,7 @@ if (origin) {
     if (port) port.onmessage = ({ data }) => { port.onmessage = null; void answer(port, data); };
   };
   const { name, version } = chrome.runtime.getManifest();
-  parent.postMessage({ type: "tabernetes-images:connected", version: 1, extension: { name, version, registries: REGISTRIES } }, origin, [port2]);
+  parent.postMessage({ type: "tabernetes-sidecar:connected", version: 1, extension: { name, version, registries: REGISTRIES } }, origin, [port2]);
 }
 
 async function answer(port, request) {
