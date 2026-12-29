@@ -51,7 +51,7 @@ const dpod = (name, node) => pod(name, node).replace("image: probe,", "image: bu
   const setup = async () => {
     const have = (await tab.sh("kubectl get pods -o name")).out;
     const want = [["tab", "tab-1"], ["a", nodes.a.name], ["b", nodes.b.name]].filter(([n]) => !have.includes(`pod/${n}\n`));
-    await apply(tab, want.map(([n, node]) => (n === "tab" ? pod : dpod)(n, node)).join(""));
+    if (want.length) await apply(tab, want.map(([n, node]) => (n === "tab" ? pod : dpod)(n, node)).join(""));
     ips = await ready(tab, ["tab", "a", "b"]); await sleep(3000); await watch(); await sleep(3000);
   };
   try {
@@ -59,6 +59,15 @@ const dpod = (name, node) => pod(name, node).replace("image: probe,", "image: bu
     let r = await tab.until("kubectl get pods -A --no-headers", (x) => x.out.trim() && !/ 0\/1 /.test(x.out), 90000); say("system pods", r.ok);
     await setup(); say(JSON.stringify(ips), await state());
     const all = ["tab", "a", "b"];
+    // UDP from b to a had no answer in the run before
+    const nc = async (from, to, n = 3) => (await tab.sh(`kubectl exec ${from} -- sh -c 'for i in $(seq 1 ${n}); do echo m$i | nc -u -w 1 ${ips[to]} 9000 || echo none; done'`)).out.trim().replace(/\n/g, " ");
+    const udp = async (pod) => (await tab.sh(`kubectl exec ${pod} -- grep Udp: /proc/net/snmp`)).out.trim().split("\n").pop();
+    for (const [f, t] of [["a", "b"], ["b", "a"]]) { const x = await udp(t); say(`nc -u ${f} -> ${t}: ${await nc(f, t)} | Udp of ${t}: ${x} -> ${await udp(t)}`); }
+    const dump = (l, dev, filter) => { const f = `/tmp/dump-${l}-${dev}.txt`; return inner(nodes[l]).then((p) => { const c = spawn("sudo", ["nsenter", "-t", p, "-n", "timeout", "6", "tcpdump", "-nvvi", dev, "-c", "12", ...filter.split(" ")], { stdio: ["ignore", fs.openSync(f, "w"), fs.openSync(f + ".err", "w")] }); return new Promise((ok) => { c.on("exit", () => ok(`--- ${l} ${dev}\n${fs.readFileSync(f, "utf8")}${fs.readFileSync(f + ".err", "utf8").split("\n").slice(-5).join("\n")}`)); }); }); };
+    const dumps = [dump("a", "flannel.1", "udp and port 9000"), dump("b", "flannel.1", "udp and port 9000"), dump("a", "eth0", "udp and port 8472"), dump("b", "eth0", "udp and port 8472")]; await sleep(1500); await nc("b", "a", 2); say((await Promise.all(dumps)).join("\n"));
+    for (const l of ["a", "b"]) say(`conntrack ${l}`, sh("sudo", "nsenter", "-t", await inner(nodes[l]), "-n", "conntrack", "-L", "-p", "udp").split("\n").filter((x) => /9000/.test(x)).slice(0, 8).join("\n"));
+    // new connections from the tab to a pod on a Docker node
+    { const t = Date.now(); const x = await tab.sh(`kubectl exec tab -- sh -c 'for i in $(seq 1 40); do (echo hi | timeout 20 nc -w 3 ${ips.a} 9000 >/dev/null 2>&1; echo $?) & done; wait'`); say(`40 connections at once tab -> a: ${Date.now() - t} ms`, x.out.replace(/\n/g, "")); }
     let t0 = Date.now(); await sleep(10000); await report("baseline", t0, all);
     const cutFor = async (n, s, more) => { t0 = Date.now(); cut(n, true); await sleep(s * 1000); say("during:", await state()); cut(n, false); await sleep(more); };
     await cutFor(nodes.b, 8, 10000); await report("b (keep) cut from the browser for 8 s", t0, all);

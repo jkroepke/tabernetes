@@ -39,15 +39,21 @@ var (
 )
 
 func podNetClient() (*rest.Config, *kubernetes.Clientset, error) {
-	podNetOnce.Do(func() {
-		podNetCfg, podNetErr = clientcmd.BuildConfigFromFlags("", p("admin.kubeconfig"))
-		if podNetErr != nil {
-			return
-		}
-		podNetCfg.UserAgent = "tabernetes/wget"
-		podNetCS, podNetErr = kubernetes.NewForConfig(podNetCfg)
-	})
+	podNetOnce.Do(func() { podNetCfg, podNetCS, podNetErr = newPodNetClient(p("admin.kubeconfig")) })
 	return podNetCfg, podNetCS, podNetErr
+}
+
+func newPodNetClient(kubeconfig string) (*rest.Config, *kubernetes.Clientset, error) {
+	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg.UserAgent = "tabernetes/wget"
+	// Every connection to a pod on a node with Docker asks for the pod. The limit of
+	// client-go (5 per second) would be one for new connections.
+	cfg.QPS = -1
+	cs, err := kubernetes.NewForConfig(cfg)
+	return cfg, cs, err
 }
 
 // inNet tells whether ip is in cidr.

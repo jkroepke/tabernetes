@@ -34,9 +34,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PLAYWRIGHT_VERSION: 1.63.0
         run: |
-          gh run download 52558919152 --name tabernetes --dir .build
+          for i in $(seq 1 60); do
+            run=$(gh run list --workflow ci.yaml --commit "${GITHUB_SHA}" --json databaseId --jq '.[0].databaseId // ""')
+            if [ -n "${run}" ] && gh run download "${run}" --name tabernetes --dir .build 2>/dev/null; then break; fi
+            sleep 10
+          done
           mkdir -p dist && tar -xzf .build/tabernetes.tar.gz -C dist
-          sudo apt-get update -qq && sudo apt-get install -qqy gcc-aarch64-linux-gnu socat >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -qqy gcc-aarch64-linux-gnu socat tcpdump conntrack >/dev/null
           gcc -static -O2 -o /tmp/probe.amd64 tmp-resilience/probe.c && aarch64-linux-gnu-gcc -static -O2 -o /tmp/probe.arm64 tmp-resilience/probe.c
           npm install --prefix "${RUNNER_TEMP}/playwright" "playwright@${PLAYWRIGHT_VERSION}"
           export NODE_PATH="${RUNNER_TEMP}/playwright/node_modules" CACHE=/tmp/cache
