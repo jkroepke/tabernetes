@@ -21,3 +21,29 @@ test("boots to Run /init", async () => {
   assert.match(out, /Run \/init as init process/);
   assert.doesNotMatch(out, /WARNING|BUG:/);
 });
+
+// Firefox reports what nobody catches when a worker ends, and a task that exits rejects with DEAD: its promise
+// must have a handler before another task runs
+test("the promise of a task has its catch at once", async () => {
+  const { promising } = WebAssembly;
+  let tasks = 0, late = 0;
+  WebAssembly.promising = (f) => {
+    const run = promising(f);
+    return (...args) => {
+      const p = run(...args), then = p.then;
+      let caught = false;
+      p.then = (...handlers) => { caught = true; return then.apply(p, handlers); };
+      tasks++;
+      queueMicrotask(() => { if (!caught) late++; });
+      return p;
+    };
+  };
+  try {
+    const vm = await boot({ vmlinux: fs.readFileSync(path.join(dist, "vmlinux.wasm")), memory: 128 << 20, cmdline: "console=hvc0", write: () => {} });
+    await vm.done;
+  } finally {
+    WebAssembly.promising = promising;
+  }
+  assert.ok(tasks > 10, `${tasks} tasks`);
+  assert.equal(late, 0, `of ${tasks} tasks`);
+});

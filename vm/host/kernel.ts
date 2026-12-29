@@ -246,8 +246,9 @@ export async function boot(o: BootOptions) {
     else {
       stats.tasks++;
       // on a stack of its own, after the caller is suspended. The engine may have no memory for
-      // the stack: that throws here, and does not reject the promise of the call
-      Promise.resolve().then(taskEntry).catch(fail);
+      // the stack: that throws here, and does not reject the promise of the call. That promise needs its
+      // catch at once: a microtask later the next task runs, and a worker that ends in it leaves DEAD uncaught
+      void Promise.resolve().then(() => taskEntry().catch(fail)).catch(fail);
     }
   };
   // Pointers are i32 here: the kernel is wasm64 lowered to a 32-bit memory, and it casts them
