@@ -335,6 +335,10 @@ request. Paths start at the root of the repository, or are names of files in `k8
   Two nodes from `join --here` use this way too until flannel has its routes, so their pods reach each
   other sooner. A packet is lost while one of them has its route and the other one has no VXLAN device yet
   (about 0.4 s, as in every cluster with flannel).
+  A flow of ICMP has the id of the ping in place of a port. flannel masquerades with `--random-fully`, so a pod there that
+  pings a node address has a random one, and 4 % of them are in the range of the node ports: `route` looked for
+  a Service and dropped the ping (22 of 600, none after the fix; the lost ping of `e2e/nodes.cjs`, 2026-12-29).
+  Killing kube-proxy, flanneld, containerd, the kubelet or the policy agent of a node breaks no connection, new ones neither.
   Test: `e2e/nodes.cjs`.
 - **Large transfers, and the way to Go** (2026-12-25). Details and dead ends of the first three points:
   `vm/AGENTS.md`, "Network: large transfers".

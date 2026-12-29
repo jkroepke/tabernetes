@@ -76,6 +76,21 @@ flowchart LR
 
 Pods on a node with Docker do not reach the tab pods.
 
+## When a connection breaks
+
+The pods of your own browser (tabs and `join --here`) talk inside of the browser. No network is
+involved, so nothing of it can fail. Only a connection to another browser or to Docker can break:
+
+| What happens | Pods in another browser (`join --remote`) |
+| --- | --- |
+| 2 % of the packets get lost | nothing breaks, answers take up to half a second longer |
+| No network for less than about 15 seconds, or another Wi-Fi | open connections go on, and nothing is lost: it arrives a second after the network is back |
+| No network for longer | the node leaves the cluster with its pods, and joins again within seconds of the return of the network. A Deployment starts its pods on other nodes, a pod without a controller is gone. |
+| The other page reloads | the same: the node comes back after about 3 seconds, without pods |
+| The tab with the link closes or reloads | the node is gone. The other browser needs a new link. |
+| The computer of the cluster sleeps | like no network. The tabs and the node of `join --here` go on where they were, with their open connections. |
+| The relay is away | nothing, it only matters when a browser joins |
+
 ## LoadBalancer Services and NodePorts
 
 The page plays the cloud provider: the service controller of the upstream
