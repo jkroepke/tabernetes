@@ -52,6 +52,7 @@ node with Docker.
 - [Backend](Backend): the optional server for images, joining and the internet, with a Compose file.
 - [Registry mirrors](Registry%20Mirrors): how the images get into the browser, the limits of
   Docker Hub, and pods that start before their image is there.
+- [Browser extension](Browser%20Extension): images without any server, for labs, and its protocol.
 - [Language models](Language%20Models): `llm` on the GPU of a tab.
 
 ## Real nodes

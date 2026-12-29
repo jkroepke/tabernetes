@@ -597,7 +597,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     const abs = (u: string) => new URL(u, location.href).href;
     const invited = await inviteGuest({
       page: new URL(page ?? here, location.href).href, relay: href, stun, turn,
-      vm: { registry, internet: vm.internet, nodeMirror: vm.nodeMirror, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
+      vm: { registry, internet: vm.internet, nodeMirror: vm.nodeMirror, extension: vm.extension, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
       open: async (port, cfg) => (cluster ? cluster.openGuest(port, cfg) : (await serveTab(port, cfg)).name),
       real: kubelet === "real" ? realGuest : undefined,
       leave(name) {

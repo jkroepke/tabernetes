@@ -16,6 +16,7 @@ import { isolatedWorkers } from "../../ctab/isolated.ts";
 import { withBackend } from "./backend.ts";
 import { DEFAULT_STUN, turnOption } from "./relay.ts";
 import { askForLocal, gatewayOption } from "../../ctab/gateway.ts";
+import { extensionOption, findExtension as find, useExtension } from "../../ctab/extension.ts";
 import { nodeMirrorOption } from "../../ctab/nodegateway.ts";
 import { clusterFetch, clusterWebSocket } from "./fetch.ts";
 import { API_SERVER, apiFetch, apiWebSocket } from "./api.ts";
@@ -27,7 +28,7 @@ import { linked } from "./tour.ts";
 import { running } from "./running.ts";
 import { storage } from "./usage.ts";
 import { unpackFile } from "./unpacker.ts";
-import type { AssetName, Cluster, ClusterOptions, JoinedNode, JoinOptions, LocalJoinOptions, LocalNode, RemoteJoinOptions } from "./public.ts";
+import type { AssetName, Cluster, ClusterOptions, Extension, JoinedNode, JoinOptions, LocalJoinOptions, LocalNode, RemoteJoinOptions } from "./public.ts";
 import type { ProxyHost } from "./proxyhost.ts";
 import type { Pods, TerminalBuiltins, VMFiles } from "./types.ts";
 export type * from "./public.ts";
@@ -97,6 +98,7 @@ export function createCluster(options: ClusterOptions = {}): Cluster {
   options = withBackend(options);
   gatewayOption(options.gateway);
   nodeMirrorOption(options.nodeMirror);
+  extensionOption(options.extension);
   created = true;
   return start(element, options, url, options.size ?? (options.files?.wasm ? 0 : WASM_SIZE));
 }
@@ -109,6 +111,13 @@ export function createCluster(options: ClusterOptions = {}): Cluster {
 export async function runningCluster(options: ClusterOptions = {}): Promise<{ readonly tabs: number } | null> {
   return options.sharedWorker === false ? null : running(urls(options)("cluster"));
 }
+
+/**
+ * The browser extension that gets images for this page, or `null` without one: it is not installed, or the visitor did
+ * not allow this site in it. With `wait: true` it resolves once there is one, for a page that asks
+ * the visitor to install it. It works before `createCluster` too.
+ */
+export const findExtension = (options: { wait?: boolean } = {}): Promise<Extension | null> => find(options);
 
 // urls returns the URL of an asset by its name.
 function urls({ files = {}, assets: base }: ClusterOptions): AssetURL {
@@ -146,6 +155,7 @@ export function createNode(options: ClusterOptions = {}) {
 /** createNode after the checks, for index.ts. @internal */
 export function startNode(element: HTMLElement, options: ClusterOptions, url: AssetURL) {
   options = withBackend(options);
+  useExtension(extensionOption(options.extension));
   const vm = vmFiles(url);
   let isolated: ReturnType<typeof isolatedOf>; // made for a real node only: it needs the service worker of proxy
   guestPage(element, invitation(location.hash)!, {
@@ -201,11 +211,12 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
   // image from a mirror of its registry that sends CORS headers. Without a
   // mirror, a pod on a tab node fails to pull an image of Docker Hub.
   const vm = options.pods !== false && url("vmWorker");
-  const internet = gatewayOption(options.gateway), nodeMirror = nodeMirrorOption(options.nodeMirror);
+  const internet = gatewayOption(options.gateway), nodeMirror = nodeMirrorOption(options.nodeMirror), extension = extensionOption(options.extension);
+  if (vm) useExtension(extension);
   if (internet && vm) askForLocal(internet);
   const pods: Pods = {
     gpu: url("gpuWorker"),
-    vm: vm ? { ...vmFiles(url), registry: options.registry || undefined, internet, nodeMirror } : undefined,
+    vm: vm ? { ...vmFiles(url), registry: options.registry || undefined, internet, nodeMirror, extension } : undefined,
   };
   if (pods.vm) preload(pods.vm, unpackFile(pods.vm.unzstdURL));
   // The status line: the nodes, then the forwarded ports.

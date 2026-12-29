@@ -14,7 +14,7 @@
 // layers stay in the browser: a second pull finds the image "already present
 // on machine", in every tab and after a reload.
 import { WebtuxError } from "../vm/api/errors.ts";
-import { mirrorFor, openImages, unpackLayerFor } from "../vm/api/images.ts";
+import { mirrorFor, openImages, originalOf, unpackLayerFor } from "../vm/api/images.ts";
 import { imageFSCapacity } from "../vm/api/layers.ts";
 import { Machine, exercise } from "../vm/api/machine.ts";
 import { browserOf } from "./browser.ts";
@@ -102,19 +102,34 @@ const RELEASE = typeof TABERNETES_VERSION === "string" && /^v\d/.test(TABERNETES
 
 // ---- images ----
 
-let registry: StartMessage["registry"], nodeMirror: StartMessage["nodeMirror"]; // the mirrors, from the start message
+let registry: StartMessage["registry"], nodeMirror: StartMessage["nodeMirror"], extension: StartMessage["extension"]; // the mirrors, from the start message
 const mirrorWaits: ((port: MessagePort | null) => void)[] = [];
 // nodeRegistry is a node of join --docker as the mirror of any registry (nodegateway.ts).
 const nodeRegistry = (domain: string): Mirror => ({
   url: `https://${domain}`,
   connect: () => new Promise((resolve) => { mirrorWaits.push(resolve); post({ type: "mirror" }); }),
 });
+// byExtension is the browser extension as the mirror of a registry (extension.ts). It asks the tab itself, which has the
+// frame of the extension.
+function byExtension(ref: Pick<ImageRef, "domain" | "repository">): Mirror {
+  const { domain, repository } = originalOf(ref);
+  return {
+    url: `https://${domain}`, repository, extension: domain,
+    async connect() {
+      const { port1, port2 } = new MessageChannel();
+      toTab({ type: "extension", registry: domain, port: port2 }, [port2]);
+      return port1;
+    },
+  };
+}
 // mirrorsFor returns what to ask for an image, one after the other. undefined is the registry itself.
 function mirrorsFor(ref: Pick<ImageRef, "domain" | "repository">) {
   const mirror = mirrorFor(registry, ref);
   // the node cannot reach a registry on the computer of the browser
-  const byNode = nodeMirror !== false && (!mirror || nodeMirror === "first") && !/^(localhost|127\.[\d.]+)(:|$)/.test(ref.domain);
-  return byNode ? [nodeRegistry(ref.domain), mirror] : [mirror];
+  const wanted = (option: typeof extension) => option !== false && (!mirror || option === "first");
+  const byNode = wanted(nodeMirror) && !/^(localhost|127\.[\d.]+)(:|$)/.test(ref.domain);
+  // the extension first: it is on this computer
+  return [...(wanted(extension) ? [byExtension(ref)] : []), ...(byNode ? [nodeRegistry(ref.domain)] : []), mirror];
 }
 let storage: { directory: string; zstd: Unzstd }, images: Images, node: NodeParts; // from runWorker
 const openStore = () => openImages({
@@ -463,7 +478,7 @@ let gotConfig: (c: StartMessage["config"]) => void = () => {};
 async function start(m: StartMessage) {
   const t0 = Date.now();
   exercising?.stop();
-  ({ registry, nodeMirror } = m);
+  ({ registry, nodeMirror, extension } = m);
   started = new Promise((r) => (podSettled = r));
   const memory = m.memory || DEFAULT_MEMORY;
   const configReady = m.config !== undefined ? Promise.resolve(m.config) : new Promise<StartMessage["config"]>((r) => (gotConfig = r));

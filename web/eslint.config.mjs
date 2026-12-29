@@ -83,6 +83,10 @@ export default [
     files: ["web/**/*.js", "web/**/*.ts", "ctab/*.ts", "ntab/*.ts", "vm/api/*.ts", "vm/host/*.ts"],
     languageOptions: { globals: { ...globals.browser, ...globals.worker, ...globals.serviceworker, ...defines, setImmediate: "readonly" } },
   },
+  {
+    files: ["extension/*.js"],
+    languageOptions: { globals: { ...globals.browser, ...globals.webextensions } },
+  },
   // The layers: web/ uses all of them, ntab/ uses ctab/ and vm/, ctab/ only vm/, and vm/ none.
   ...[["vm", "ctab|ntab|web"], ["ctab", "ntab|web"], ["ntab", "web"]].map(([layer, above]) => ({
     files: [`${layer}/**/*.js`, `${layer}/**/*.mjs`, `${layer}/**/*.ts`],

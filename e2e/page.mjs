@@ -4,7 +4,8 @@
 // mirror (Docker Hub with CORS headers).
 //
 //   /                  the page; /?old: as in a browser without JavaScript Promise Integration,
-//                      /?noframe: its policy forbids frames (ctab/isolated.ts)
+//                      /?noframe: its policy forbids frames (ctab/isolated.ts), /?nomirror: without a mirror,
+//                      /?extension=<value>: the option extension
 //   /npm               the page with the npm package (open.cjs), if NPM has one
 //   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
 //                      and not asked again (REFRESH=1: tags are)
@@ -71,15 +72,17 @@ ${query.has("noframe") ? '<meta http-equiv="Content-Security-Policy" content="fr
 ${query.has("old") ? "<script>delete WebAssembly.Suspending</script>" : ""}
 ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedia = (q) => media(q.replace("(pointer: coarse)", "all")); }</script>' : ""}
 <script type="module">
-import { createCluster, createNode, invited } from "./tabernetes.js";
+import { createCluster, createNode, findExtension, invited } from "./tabernetes.js";
 const options = {
   terminal: ${query.has("api") ? "undefined" : 'document.getElementById("tabernetes")'},
-  assets: "/", css: false, registry: ${JSON.stringify(env.BACKEND ? undefined : { ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) })}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
+  assets: "/", css: false, registry: ${JSON.stringify(env.BACKEND || query.has("nomirror") ? undefined : { ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) })}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
   onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; }, onStop: (how) => { globalThis.lastStop = how; },
+  ${query.has("extension") ? `extension: ${JSON.stringify(query.get("extension") === "false" ? false : query.get("extension"))},` : ""}
   ${query.has("nodeMirror") ? `nodeMirror: ${JSON.stringify(query.get("nodeMirror") === "false" ? false : query.get("nodeMirror"))},` : ""}
   ${query.has("own") ? "sharedWorker: false," : ""}
 };
+globalThis.findExtension = findExtension;
 if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(options);
 </script>
 `;

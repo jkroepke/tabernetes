@@ -110,7 +110,7 @@ export function invitation(hash: string): Invitation | null {
 export async function inviteGuest({ page, relay, stun, turn, vm, open, real, leave, changed = () => {} }: ICE & {
   page: string;
   relay: string;
-  vm: Omit<VMFiles, "version" | "unsupported"> & Pick<VMOptions, "registry" | "internet" | "nodeMirror">;
+  vm: Omit<VMFiles, "version" | "unsupported"> & Pick<VMOptions, "registry" | "internet" | "nodeMirror" | "extension">;
   open(port: MessagePort, cfg: GuestConfig): Promise<string>;
   real?: Real;
   leave(name: string): void;
