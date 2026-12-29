@@ -38,6 +38,11 @@ decided something.
 
 - **A node in Docker has a test**: `e2e/docker.cjs`, which the CI runs. It
   needs a host with cgroup v2. In a cloud sandbox with v1 the node joins, but no pod starts.
+- **`hostPID` in the user namespace** (`kubectl debug node`, 2026-12-29): `runc.go` binds the `/proc` of the node and
+  drops the PID namespace from the spec, because the one of Docker belongs to another user namespace: `mount` of a new
+  proc and `setns` both end with EPERM. A PID namespace for the whole node would allow both, but the agent in it cannot move
+  the outer agent and pasta out of the root cgroup (`setupCgroups`), since it does not see their PIDs. What runc does in
+  such a namespace can be tried without Docker: `unshare -r -m -n -C -u -i runc run` with a spec without cgroups.
 - **The nodes have 100.80.0.x, not 10.0.0.x** (Joe, 2026-12-27): a node has its IP and that of the
   kube-apiserver on `lo`. 10.0.0.2 is the DNS server of many VPCs of AWS (also of some runners of
   GitHub) and 10.0.0.1 the router of many homes, so a node there asked itself for DNS and every

@@ -75,6 +75,9 @@ flowchart TB
 - Docker's `/sys` is read-only, and in a user namespace the kernel allows only
   read-only `sysfs` mounts. containerd calls runc through the agent
   (`agent/runc.go`), which marks the `sysfs` mounts of containers read-only.
+- Pods with `hostPID: true`, also those of `kubectl debug node/...`, get the `/proc` of the
+  node as a bind mount. A new `proc` mount is not allowed there, because Docker made the
+  PID namespace outside of the user namespace. `agent/runc.go` does this, too.
 - `/dev/kmsg` links to `/dev/null`, so the kubelet's OOM watcher starts. OOM
   kills still show up as `OOMKilled` in the pod status.
 
