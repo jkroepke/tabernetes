@@ -127,6 +127,7 @@ export interface ControlPlane {
   attachChannel(channel: Channel): void;
   attachPort(port: MessagePort, label: string): void;
   dropNode(name: string): void;
+  nodeAway(name: string, out: boolean): void;
   /** of the page: runs a command line outside of the terminal (capture in terminal.ts) */
   shell?: Capture;
 }

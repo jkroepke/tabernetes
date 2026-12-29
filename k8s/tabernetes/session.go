@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall/js"
 	"time"
 )
@@ -40,6 +41,7 @@ type session struct {
 
 	nodeMu sync.Mutex
 	node   *tabNode
+	out    atomic.Bool // its browser elsewhere does not answer (setAway)
 	closed bool
 }
 
@@ -164,7 +166,20 @@ func (s *session) startNode(ctx context.Context) (*tabNode, error) {
 		return nil, err
 	}
 	s.node = n
+	n.setAway(s.out.Load())
 	return n, nil
+}
+
+// setAway tells the node that its browser does not answer (out), or does again (tabnode.go).
+func (s *session) setAway(out bool) {
+	s.out.Store(out)
+	go func() { // startNode may take a while
+		s.nodeMu.Lock()
+		defer s.nodeMu.Unlock()
+		if s.node != nil {
+			s.node.setAway(s.out.Load())
+		}
+	}()
 }
 
 // close ends the session of a tab that is gone: its jobs (a port-forward

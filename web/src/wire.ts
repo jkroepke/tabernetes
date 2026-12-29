@@ -2,13 +2,20 @@
 // The shared worker talks to the workers of the pods through MessagePorts
 // (bridge.ts). Here they reach another device: a port in a message becomes a
 // number on the way, and a port again on the other side, for as long as the
-// data channel is open. Every message is JSON with the bytes (typed arrays and
+// node is there. Every message is JSON with the bytes (typed arrays and
 // ArrayBuffers) behind it, in frames that every browser takes.
+//
+// A wire outlives its data channel: both sides count the frames, keep what the other one has not
+// confirmed yet, and send it again over the next channel (resume, accept). So an outage loses and
+// doubles nothing.
 
 const FRAME = 64 << 10; // every browser takes 256 KiB in a message
 const HIGH = 1 << 20; // bytes in the buffer of the channel; the rest waits here
 const FULL = 2 << 20, FULL_FRAMES = 256; // bytes and frames of IP packets that wait here, until more get lost
-const MORE = 0, LAST = 1; // the first byte of a frame
+const MORE = 0, LAST = 1, ACK = 2, RESUME = 3; // the first byte of a frame. Behind ACK and RESUME: how many frames came so far
+const ACK_FRAMES = 64, ACK_BYTES = 256 << 10, ACK_EVERY = 250; // when to confirm: frames, bytes or ms since the last time
+const STALLED = 3000; // ms without a confirmation after which the other side is out of reach
+const KEPT = 64 << 20; // bytes that wait for the next channel at most
 
 const VIEWS: Record<string, new (b: ArrayBuffer) => ArrayBufferView> = { Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, DataView };
 
@@ -74,32 +81,53 @@ function slim(m: any) {
   return m;
 }
 
+// counted is a frame ACK or RESUME, and countOf reads it: null for another frame.
+const counted = (kind: number, n: number) => {
+  const f = new Uint8Array(9);
+  f[0] = kind;
+  new DataView(f.buffer).setFloat64(1, n);
+  return f;
+};
+const countOf = (kind: number, data: unknown) => (data instanceof ArrayBuffer && data.byteLength === 9 && new Uint8Array(data)[0] === kind ? new DataView(data).getFloat64(1) : null);
+
+/** How many frames the other side has, if data, the first message of a channel, asks to go on with its wire (accept). */
+export const resumes = (data: unknown) => countOf(RESUME, data);
+/** The answer to a side that wants to go on with a wire that is not there any more. */
+export const refuseResume = (dc: RTCDataChannel) => dc.send(counted(RESUME, -1));
+
 // wire runs over the data channel dc, which is open. first: one side has true, so
 // that the two never choose the same number for a port. onMessage(value) gets what the
 // other side gave to send(value). filter(value) may change or refuse (throw) a
-// message for a port before it gets there. close() ends the ports, not dc.
-export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }: { first?: boolean; onMessage(m: any): void; filter?(m: any): any }) {
+// message for a port before it gets there. reached(false) says that the other side does not
+// answer, or that the channel is lost, and reached(true) that it is back. overflow() says that too much waits
+// meanwhile. close() ends the ports, not dc.
+export function wire(channel: RTCDataChannel, { first, onMessage, filter = (m) => m, reached, overflow }: {
+  first?: boolean; onMessage(m: any): void; filter?(m: any): any; reached?(there: boolean): void; overflow?(): void;
+}) {
   const ports = new Map<number, { port: MessagePort; group: number }>(); // number -> {port, group}
   let next = first ? 1 : 2, closed = false;
+  let dc: RTCDataChannel | null = null; // null: lost
 
   // ---- frames ----
-  const queue: { frame: Uint8Array<ArrayBuffer>; packets: boolean }[] = [];
+  interface Frame { frame: Uint8Array<ArrayBuffer>; packets: boolean }
+  const queue: Frame[] = [];
+  let kept: Frame[] = [], confirmed = 0; // sent, but not confirmed yet, and the number of those before them
+  let bytes = 0; // of queue and kept
   let waiting = 0, waitingFrames = 0; // of the packets in queue. A download beside them must not count
-  const count = ({ frame, packets }: (typeof queue)[0], n: 1 | -1) => {
+  const count = ({ frame, packets }: Frame, n: 1 | -1) => {
     if (!packets) return;
     waiting += n * frame.length;
     waitingFrames += n;
   };
   const flush = () => {
-    while (queue.length && dc.readyState === "open" && dc.bufferedAmount < HIGH) {
+    while (queue.length && dc?.readyState === "open" && dc.bufferedAmount < HIGH) {
       const next = queue.shift()!;
       count(next, -1);
+      kept.push(next);
       dc.send(next.frame);
     }
+    if (kept.length) watch();
   };
-  dc.binaryType = "arraybuffer";
-  dc.bufferedAmountLowThreshold = HIGH / 4;
-  dc.onbufferedamountlow = flush;
   const full = () => waiting > FULL || waitingFrames > FULL_FRAMES;
   const utf8 = new TextEncoder(), text = new TextDecoder();
 
@@ -125,9 +153,42 @@ export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }
       const next = { frame, packets };
       queue.push(next);
       count(next, 1);
+      bytes += n;
       left -= n;
     }
     flush();
+    if (!there && bytes > KEPT) overflow?.();
+  };
+
+  // ---- what came, and what the other side has ----
+  let got = 0, told = 0, gotBytes = 0, toldAt = 0, telling: ReturnType<typeof setTimeout> | 0 = 0;
+  const tell = () => {
+    clearTimeout(telling);
+    telling = 0;
+    if (dc?.readyState !== "open" || told === got) return;
+    dc.send(counted(ACK, told = got));
+    gotBytes = 0;
+    toldAt = performance.now();
+  };
+  const came = (n: number) => {
+    got++;
+    gotBytes += n;
+    const wait = toldAt + ACK_EVERY - performance.now();
+    if (wait <= 0 || got - told >= ACK_FRAMES || gotBytes >= ACK_BYTES) tell();
+    else telling ||= setTimeout(tell, wait);
+  };
+  let there = true, watching: ReturnType<typeof setTimeout> | 0 = 0;
+  const reach = (now: boolean) => { if (there !== now && !closed) reached?.(there = now); };
+  // watch waits for the confirmation of what is on the way
+  const watch = () => { watching ||= setTimeout(() => { watching = 0; reach(false); }, STALLED); };
+  const confirm = (n: number) => {
+    if (n <= confirmed) return;
+    for (const { frame } of kept.splice(0, n - confirmed)) bytes -= frame.length - 1;
+    confirmed = n;
+    clearTimeout(watching);
+    watching = 0;
+    if (kept.length) watch();
+    reach(true);
   };
 
   // ---- ports ----
@@ -154,8 +215,11 @@ export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }
   };
 
   let frames: Uint8Array[] = [];
-  dc.onmessage = ({ data }) => {
+  const receive = (data: ArrayBuffer) => {
     const f = new Uint8Array(data);
+    if (f[0] === ACK) { confirm(Math.min(countOf(ACK, data) ?? 0, confirmed + kept.length)); return; }
+    if (f[0] > LAST) return;
+    came(f.length);
     frames.push(f.subarray(1));
     if (f[0] !== LAST) return;
     let b = frames[0];
@@ -183,14 +247,72 @@ export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }
     if (value?.end === true && id === to!.group) drop(id);
   };
 
+  // ---- the channel ----
+  const lost = () => {
+    if (!dc) return;
+    dc.onmessage = dc.onbufferedamountlow = null;
+    dc = null;
+    clearTimeout(watching);
+    clearTimeout(telling);
+    watching = telling = 0;
+    reach(false);
+  };
+  // use goes on over ch. has: how many frames the other side has
+  const use = (ch: RTCDataChannel, has: number) => {
+    confirm(has);
+    dc = ch;
+    dc.binaryType = "arraybuffer";
+    dc.bufferedAmountLowThreshold = HIGH / 4;
+    dc.onbufferedamountlow = flush;
+    dc.onmessage = ({ data }) => receive(data);
+    told = got; // RESUME said it
+    for (const f of kept) count(f, 1);
+    queue.unshift(...kept);
+    kept = [];
+    reach(true);
+    flush();
+  };
+  const knows = (has: number) => Number.isInteger(has) && has >= confirmed && has <= confirmed + kept.length;
+  use(channel, 0);
+
   return {
     // send: value may hold MessagePorts. Those of one message belong together (the two
     // of a worker), and end when {end: true} goes over the first one (bridge.ts).
     send(value: any) { post(0, value, 0, value?.t === "packet"); },
     // full: the other side takes the IP packets ({t: "packet"}, and those of the pods) slower than we send them. More should get lost.
     get full() { return full(); },
+    /** The channel is gone. What is sent from now on waits for the next one. */
+    lost,
+    /**
+     * resume asks the other side to go on over ch, which is open. It resolves to false if that has no such wire
+     * any more: ch is free for a new one then.
+     */
+    resume(ch: RTCDataChannel) {
+      lost();
+      ch.binaryType = "arraybuffer";
+      return new Promise<boolean>((resolve) => {
+        ch.onmessage = ({ data }) => {
+          const has = resumes(data);
+          if (has === null) return;
+          ch.onmessage = null;
+          const ok = !closed && knows(has);
+          if (ok) use(ch, has);
+          resolve(ok);
+        };
+        ch.send(counted(RESUME, got));
+      });
+    },
+    /** accept goes on over ch, whose first message was the resume of the other side: it has that many frames. */
+    accept(ch: RTCDataChannel, has: number) {
+      lost();
+      if (closed || !knows(has)) return false;
+      ch.send(counted(RESUME, got));
+      use(ch, has);
+      return true;
+    },
     close() {
       closed = true;
+      lost();
       for (const { port } of ports.values()) port.close();
       ports.clear();
       queue.length = 0;

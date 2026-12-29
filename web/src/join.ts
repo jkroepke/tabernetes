@@ -576,11 +576,11 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
 
   // realGuest makes the node of a browser elsewhere with a real kubelet, whose VM runs there (realnode.ts).
   const realGuest = async (pc: RTCPeerConnection) => {
-    const open = channels(pc);
-    open.pc = pc;
+    let to = channels(pc);
+    const open: OpenNode = (label) => to(label), use = (now: RTCPeerConnection) => { to = channels(now); };
     const { info, token, uplink } = await nodeInTab(open);
     if (cluster) cluster.dataChannels.set(info.name, open);
-    return { name: info.name, ip: info.ip, cluster: info.caHash, uplink, start: { info: { name: info.name, ip: info.ip }, token, image, images, internet: vm!.internet } };
+    return { name: info.name, ip: info.ip, cluster: info.caHash, uplink, use, start: { info: { name: info.name, ip: info.ip }, token, image, images, internet: vm!.internet } };
   };
   realGuest.api = (dc: RTCDataChannel) => (cluster ? cluster.bridge(dc) : globalThis.tabernetes.attachChannel(dc));
 
@@ -610,7 +610,17 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
         if (cluster) cluster.rpc("nodeLeft", name).catch(() => {}); // or the cluster is gone
         else globalThis.tabernetes.dropNode(name);
       },
+      away(name, out) {
+        if (cluster) cluster.rpc("nodeAway", name, out).catch(() => {});
+        else globalThis.tabernetes.nodeAway(name, out);
+      },
       changed(c) {
+        if (c.state === "moved") {
+          if (entry) entry.pc = c.pc!;
+          c.pc!.addEventListener("connectionstatechange", render);
+          render();
+          return;
+        }
         if (c.state === "joined") {
           gone();
           nodes.push(entry = { pc: c.pc!, info: { name: c.name! }, guest: () => p.close() });

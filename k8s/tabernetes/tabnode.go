@@ -114,6 +114,7 @@ type tabNode struct {
 	mu     sync.Mutex
 	pods   map[types.UID]*tabPod
 	nextIP int
+	back   chan struct{} // closed once the browser of the node answers again, nil while it does (setAway)
 
 	certsOnce sync.Once
 	certs     *podcertificate.IssuingManager // certs.go
@@ -435,12 +436,55 @@ func (n *tabNode) updateStatus(ctx context.Context) error {
 	})
 }
 
+// setAway says that the browser elsewhere that runs the pods of the node does not answer (web/src/guest.ts), or
+// that it does again. Its kubelet runs here and would not notice. As with a machine without network, the
+// lease ends, so the node becomes NotReady after a while, and the pods run on.
+func (n *tabNode) setAway(out bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if out == (n.back != nil) {
+		return
+	}
+	if out {
+		n.back = make(chan struct{})
+		return
+	}
+	close(n.back)
+	n.back = nil
+}
+
+// away returns nil while the browser of the node answers, or a channel that is closed once it does again.
+func (n *tabNode) away() <-chan struct{} {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.back
+}
+
+// returned makes the node Ready again. The node lifecycle controller has marked its pods as not ready together
+// with the node, and leaves it to the kubelet to take that back.
+func (n *tabNode) returned(ctx context.Context) {
+	if err := n.updateStatus(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "tab node: status:", err)
+	}
+	for _, tp := range n.allPods() {
+		go tp.update()
+	}
+}
+
 // heartbeat renews the node lease and the status for as long as the tab is
 // open. It runs where the control plane runs: in the shared worker, whose
 // timers do not slow down with a hidden tab, or in the tab itself.
 func (n *tabNode) heartbeat() {
 	ctx := context.Background()
 	for i := 0; ; i++ {
+		if back := n.away(); back != nil {
+			select {
+			case <-n.stop:
+				return
+			case <-back:
+				n.returned(ctx)
+			}
+		}
 		if err := renewLease(ctx, n.cs, n.name); err != nil && !apierrors.IsNotFound(err) {
 			fmt.Fprintln(os.Stderr, "tab node: lease:", err)
 		}
