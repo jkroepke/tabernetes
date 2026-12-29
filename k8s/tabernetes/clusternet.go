@@ -41,9 +41,11 @@ import (
 //     client (ctab/podworker.ts, vm/host/flows.ts): Go is out of
 //     the way after its answer, and the flow keeps its endpoint;
 //   - so does a pod on a node from join --here: its VM is one more end of
-//     such a link (nodenet.go), in both directions;
-//   - a TCP connection to a pod on a node with Docker goes through the
-//     port-forward of the apiserver (podnet.go). There is no way for UDP;
+//     such a link (nodenet.go), in both directions. A node with Docker has
+//     its end in this worker (web/src/nodepods.ts);
+//   - when that node has an older image, a TCP connection to its pods goes
+//     through the port-forward of the apiserver (podnet.go). There is no way
+//     for UDP;
 //   - DNS answers what the kubernetes plugin of CoreDNS answers: A records
 //     of Services, of the pods behind headless Services (hostname.subdomain
 //     of StatefulSet pods too) and of pods (1-2-3-4.ns.pod), SRV records of

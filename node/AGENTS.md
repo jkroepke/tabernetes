@@ -50,6 +50,62 @@ decided something.
   to the error of DNS; the real one is in `/var/log/containerd.log`. A DNS server on loopback
   (Docker networks that the user created) goes through pasta (`forwardDNS`).
 
+- **No bridge between the pods** (`ptp` in `addons/flannel.yaml`, 2026-12-29): with the default of flannel, a
+  Service whose pod is on the same node needs `br_netfilter`, or the answer goes past the rules of kube-proxy.
+  Linux removes that module in 2027, and 7.4, 7.3.11 and 6.18.71 already have none in a user namespace, so in
+  this node. flannel v0.28.10 ended there (tried in a user namespace on our 7.3.11 kernel), v0.29.0 only warns.
+  With `ptp`, the kernel routes between the pods. `docker.cjs` runs without the module in the CI.
+  - A saved cluster gets the new addons, but its paired nodes keep their old image, which has no `ptp`. So the init
+    container `install-cni` writes a configuration with the bridge there.
+  - An address of the node's subnet that no pod has goes to the default gateway now. In a tab, the page refuses it
+    (`outbound` in `nodenet.go`). Traced in the code, not measured.
+- **iptables until Kubernetes 1.40** (2026-12-29): kube-proxy and flannel on nftables work with `join --here`, but
+  gain nothing. Kubernetes 1.40 makes nftables the default of kube-proxy; until then nodes show the rules that people
+  know from other clusters. Headless Chromium in the cloud, 4 alternating rounds, means of iptables / nftables: node
+  Ready 4.4 / 4.3 s, a Service answers after 13.0 / 12.3 s, CPU time until then 34.3 / 33.4 s, idle 194 / 200 ms per
+  second. Not tried in Docker, where the kernel of the host needs nftables.
+  - The switch: `mode: nftables` in `addons/kube-proxy.yaml` and `"EnableNFTables": true` in `addons/flannel.yaml`.
+    kube-proxy also needs `nodePortAddresses: ["0.0.0.0/0"]`, or a pod gets no NodePort at the address of its gateway.
+    `node.cjs` passes with all three. The feature gate `NFTablesProxyMode` of older guides is gone.
+  - flannel v0.29.0 calls it experimental, and does not put back rules that somebody deleted: the check of
+    `--iptables-resync` is only in its iptables code.
+  - NetworkPolicies are the same in both. `nft list ruleset`: kube-proxy translates the address of a Service at
+    `dstnat` (-100), kube-network-policies looks at `srcnat - 5` (95), masquerading is at `srcnat` (100). So a policy
+    sees the pod behind the Service, and the client before it is hidden. Only the NodePort of another node hides the
+    client, as in every cluster: a policy blocks also a pod that it allows.
+
+## The pods of a node in Docker and those in browsers
+
+- **Plain IP packets over a data channel** (`podnet.go`, `web/src/nodepods.ts`; Joe, 2026-12-29). Not VXLAN: the tabs have no flannel, so the page
+  would have to pack and unpack it for them. Not IPIP: pasta does not pass it, so the nodes in Docker would lose each other.
+- The agent has a TUN device with the routes `10.244.0.0/16` and `100.80.0.0/23`. flannel has a longer prefix for each node that it knows,
+  so the nodes in Docker keep their VXLAN.
+- **flannel also has routes for the nodes of `join --here`**, whose VXLAN address (100.80.0.x) exists in the browser only. The kernel sends
+  VXLAN out of `eth0` whatever the routes say. So the agent looks into the FDB of `flannel.1` and takes the network of such a node with two /25
+  routes, which win over the /24. In the other direction, the worker of the node in the tab unpacks the VXLAN packets for
+  a node in Docker (`unpacked` in `ntab/nodenet.ts`).
+- Node to node (`100.80.0.x`) uses the BroadcastChannel of the nodes in the tab. Their kernels leave the checksums and the cutting of large TCP segments
+  to the host, and between two of them nobody misses that. So `#sendWhole` in `nodepods.ts` does it for the kernel here. Ping works without it, which hid the bug.
+- The channel is reliable and ordered: an outage then costs open connections nothing but time, as with other browsers. When it is full, packets get lost,
+  which is how TCP in the pods learns the speed. At most 1 MiB waits in the page: more only makes every packet late.
+  TCP leaves room in the queues for UDP and ping (five downloads at once: 1 of 180 large pings lost -> 0 of 180).
+- **The MTU of the TUN device is 32000**, not the 1450 of flannel: the pods here have 65470, from pasta. With 1450, a pod had to learn the smaller MTU for each address,
+  and its first datagram of 4000 bytes got lost each time (`nodes.cjs`). TCP keeps to the MSS of the other side anyway.
+- **What the page may send** (`incoming`): only to the pods of the node and to the node, never something that the kernel would route on, to the
+  internet or the LAN. No IP options (source routes). With the network of the host (`--network host` and `--privileged`) not to the node either, because its
+  addresses are those of the host there. The browsers of other people (`join --remote`) send packets this way, too.
+- **The VXLAN port of the node is closed to the page** (`forNode`): the kernel unpacks what comes there and routes the packet inside anywhere, so
+  a pod in a browser got UDP to the LAN with it (found in the review, 2026-12-29).
+- **`rp_filter` of `flannel.1` is 1**, and `all` is 0: another container on the Docker network could send a packet with VXLAN as a pod
+  of this node, and the page trusts that address. With 2, the value of Ubuntu that a new network namespace takes over, it got through. With
+  the network of the host, `all` stays as it is.
+- **Who sends a packet** is checked in the page: each end of a link knows the addresses of the other one (`from` of a peer, set by Go, `sentBy` in
+  `ctab/links.ts`), as Go sees the first packet of a flow only. The NetworkPolicies of the node trust the address.
+- The routes stay without a tab, so that open connections wait for it. An address of the own subnet without a pod is `unreachable`.
+- Headless Chromium in the cloud, the agent beside it without a kubelet: 45 MB/s in each direction, ping 1.4 to 1.8 ms, a new HTTP connection
+  2 to 3.5 ms. A transfer went on when the tab that carried it closed.
+- Test: `e2e/docker.cjs` (CI), and with all kinds of nodes `e2e/nodes.cjs` with `DOCKER_IMAGE`.
+
 ## A node in the tab
 
 - **A real node in the tab** (`join --here`, `vmnode.ts`, `nodeNetwork` in

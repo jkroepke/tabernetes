@@ -132,7 +132,7 @@ export async function connectCluster(url: string, tries = 0) {
         // The kube-apiserver to the kubelet of a docker node: a data channel.
         const openDC = dataChannels.get(data.dc);
         if (!openDC) { data.port.postMessage(null); break; }
-        openDC(data.label).then((dc) => pipe(dc, data.port, data.label === "gateway"), () => data.port.postMessage(null));
+        openDC(data.label).then((dc) => pipe(dc, data.port, data.label), () => data.port.postMessage(null));
         break;
       }
     }
@@ -257,9 +257,12 @@ export async function connectCluster(url: string, tries = 0) {
 }
 
 // pipe connects a data channel and a message port: ArrayBuffers, null ends
-// the connection (k8s/tabernetes/tunnel.go, portConn). tellFull: the port also gets {full} when messages
-// begin to wait here, and when none do anymore (nodegateway.ts).
-export function pipe(dc: RTCDataChannel, port: MessagePort, tellFull = false) {
+// the connection (k8s/tabernetes/tunnel.go, portConn). label: with that of a "gateway" (nodegateway.ts) or
+// "pods" (nodepods.ts), the port also gets {full} when messages begin to wait here, and when none do anymore.
+export function pipe(dc: RTCDataChannel, port: MessagePort, label = "") {
+  const tellFull = label === "gateway" || label === "pods";
+  // The TCP of the pods has its own window, and a long queue only makes every packet late.
+  const most = label === "pods" ? 1 << 20 : 4 << 20;
   dc.binaryType = "arraybuffer";
   const queue: (ArrayBuffer | Uint8Array<ArrayBuffer>)[] = [];
   let closing = false, used = false, full = false;
@@ -269,11 +272,11 @@ export function pipe(dc: RTCDataChannel, port: MessagePort, tellFull = false) {
     // came, so it was open, but nothing can be sent: the agent starts again on
     // another channel (node/agent/apiconn.go).
     if (used && dc.readyState === "connecting") { dc.close(); return; }
-    while (queue.length && dc.readyState === "open" && dc.bufferedAmount < 4 << 20) dc.send(queue.shift()! as ArrayBuffer);
+    while (queue.length && dc.readyState === "open" && dc.bufferedAmount < most) dc.send(queue.shift()! as ArrayBuffer);
     if (tellFull && full !== queue.length > 0) port.postMessage({ full: full = !full });
     if (closing && !queue.length) dc.close();
   };
-  dc.bufferedAmountLowThreshold = 1 << 20;
+  dc.bufferedAmountLowThreshold = most >> 2;
   dc.onbufferedamountlow = dc.onopen = flush;
   port.onmessage = ({ data }) => {
     if (data == null) { closing = true; port.close(); } else queue.push(data);

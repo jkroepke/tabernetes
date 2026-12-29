@@ -114,7 +114,7 @@ flowchart LR
   kube-apiserver, and the kube-apiserver reaches the kubelet on port 10250.
 - Nodes in several tabs form one network: packets to another node go from
   worker to worker, so flannel builds its VXLAN between them. Nodes with Docker
-  are not in that network.
+  get their packets through the page, over WebRTC ([Pod network](Pod%20Network#a-node-with-docker)).
 - The pods of the node and those of `tab-N` and `browser-N` reach each other
   directly, with TCP and UDP ([Pod network](Pod%20Network#pods-on-other-nodes)).
 - The images come through the registry mirrors of the page, like those of tab
@@ -150,7 +150,7 @@ Some commands to look around there:
 | `ps` | all processes of the node |
 | `crictl ps`, `crictl images` | the containers and images of containerd (`crictl` comes with the end of the node image, a few seconds after the node is Ready) |
 | `tail /var/log/kubelet.log` | the log of the kubelet; `containerd.log` is beside it |
-| `ip -br addr` | `eth0`, `flannel.1` (VXLAN), the bridge `cni0` and a veth per pod |
+| `ip -br addr` | `eth0`, `flannel.1` (VXLAN) and a veth per pod |
 | `cat /run/flannel/subnet.env` | the pod network that flannel has for this node |
 | `iptables -t nat -L KUBE-SERVICES -n` | the rules of kube-proxy for the Services |
 | `dmesg` | the log of the kernel |
@@ -245,8 +245,8 @@ flowchart LR
 ```
 
 - The node has a token to join, as a Docker node has: its kubelet talks to the kube-apiserver itself.
-- Its pods reach those of the tabs, of other browsers and of the nodes from `join --here`. Docker
-  nodes are not in that network.
+- Its pods reach those of the tabs, of other browsers, of the nodes from `join --here` and of nodes with Docker
+  ([Pod network](Pod%20Network#pods-on-other-nodes)).
 - After a reload the VM starts again, and the browser joins as a new node. A lost connection is like one of any
   other browser, but `kubectl exec`, `logs -f` and `port-forward` to its pods end.
 

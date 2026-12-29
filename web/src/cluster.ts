@@ -14,7 +14,7 @@ import { instantiate, runGo } from "./wasm.ts";
 import { unpackFrame } from "./zstd.ts";
 import { serveTab } from "./bridge.ts";
 import { nodePeer } from "../../ctab/links.ts";
-import { nodeDown, nodeUp } from "../../ctab/nodegateway.ts";
+import { nodeConnected, nodeLost, nodeMoved } from "./nodepods.ts";
 import { sayAllGone } from "./relay.ts";
 import { clusterLock } from "./running.ts";
 import type { ClusterState, GuestConfig } from "./tabs.ts";
@@ -334,7 +334,7 @@ function openNode(name: string, label: string, fallback?: string, tab?: string) 
 // forgetNode: no tab is connected to the docker node name anymore.
 function forgetNode(name: string) {
   peers.delete(name);
-  nodeDown(name);
+  nodeLost(name);
 }
 
 // signal hands the offer of a tab to a docker node and returns its answer,
@@ -365,10 +365,10 @@ async function signal(from: string, name: string, sdp: string): Promise<string> 
 // tab is gone: its agent ends.
 function leave(id: string, joined: string[]) {
   for (const [name, ids] of peers) {
-    if (ids.delete(id) && !ids.size) {
-      forgetNode(name);
-      globalThis.tabernetes?.dropNode(name);
-    }
+    if (!ids.delete(id)) continue;
+    if (ids.size) { nodeMoved(name); continue; }
+    forgetNode(name);
+    globalThis.tabernetes?.dropNode(name);
   }
   for (const name of joined) if (!peers.has(name)) globalThis.tabernetes?.dropNode(name);
 }
@@ -420,7 +420,7 @@ const methods: Record<string, (id: string, ...args: any[]) => unknown> = {
   meshUp(id, name: string) {
     if (!peers.has(name)) peers.set(name, new Set());
     peers.get(name)!.add(id);
-    void nodeUp(name, (label, tab) => openNode(name, label, id, tab));
+    void nodeConnected(name, (label, tab) => openNode(name, label, id, tab));
     for (const [other, port] of tabs) if (other !== id) port.postMessage({ type: "mesh", name });
   },
   // meshDown: the connection of the tab to the node failed. A failed
@@ -430,7 +430,8 @@ const methods: Record<string, (id: string, ...args: any[]) => unknown> = {
   // paired node stays (dropNode in tabs.go); its tabs dial it again.
   meshDown(id, name: string) {
     const ids = peers.get(name);
-    if (!ids?.delete(id) || ids.size) return;
+    if (!ids?.delete(id)) return;
+    if (ids.size) { nodeMoved(name); return; }
     forgetNode(name);
     globalThis.tabernetes?.dropNode(name);
   },

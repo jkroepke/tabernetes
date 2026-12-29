@@ -181,6 +181,20 @@ jobs:
           chmod +x "${dir}/kubectl"
           CGO_ENABLED=0 go -C node/agent build -o "${dir}/agent" .
 
+      - name: Set up Docker Buildx
+        if: matrix.check == 'nodes'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # beside the nodes in the browser, one in Docker on this machine
+      - name: Node image for Docker
+        if: matrix.check == 'nodes'
+        run: |
+          docker buildx build --load --tag tabernetes-node:test --cache-from type=gha,scope=node-image \
+            --build-context addons=k8s/tabernetes/addons --build-context backend=backend \
+            --build-arg "KUBERNETES_VERSION=$(sed -n 's/^KUBERNETES_VERSION = "\(.*\)"$/\1/p' mise.toml)" node
+          echo "DOCKER_IMAGE=tabernetes-node:test" >> "${GITHUB_ENV}"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Check
         run: e2e/ci.sh "${CHECK}" "${TESTS}"
 

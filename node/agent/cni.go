@@ -84,7 +84,7 @@ func subnetEnv(conf, podCIDR, iface string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// the subnet has the address of the bridge, and VXLAN takes 50 bytes of a packet
+	// the first address of the subnet is the gateway of the pods, and VXLAN takes 50 bytes of a packet
 	return fmt.Sprintf("FLANNEL_NETWORK=%s\nFLANNEL_SUBNET=%s/%d\nFLANNEL_MTU=%d\nFLANNEL_IPMASQ=true\n",
 		c.Network, subnet.Masked().Addr().Next(), subnet.Bits(), i.MTU-50), nil
 }

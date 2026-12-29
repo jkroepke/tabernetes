@@ -66,9 +66,11 @@ data:
       "plugins": [
         {
           "type": "flannel",
+          "ipam": {
+            "routes": [{"dst": "0.0.0.0/0"}]
+          },
           "delegate": {
-            "hairpinMode": true,
-            "isDefaultGateway": true
+            "type": "ptp"
           }
         },
         {
@@ -151,7 +153,7 @@ spec:
           value: "5000"
         - name: CONT_WHEN_CACHE_NOT_READY
           value: "false"
-        image: ghcr.io/flannel-io/flannel:v0.28.10
+        image: ghcr.io/flannel-io/flannel:v0.29.0
         name: kube-flannel
         resources:
           requests:
@@ -178,20 +180,30 @@ spec:
         - /opt/cni/bin/flannel
         command:
         - cp
-        image: ghcr.io/flannel-io/flannel-cni-plugin:v1.9.1-flannel3
+        image: ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1
         name: install-cni-plugin
         volumeMounts:
         - mountPath: /opt/cni/bin
           name: cni-plugin
+      # a paired node of an older release has no ptp in its image: it keeps its bridge
       - args:
-        - -f
-        - /etc/kube-flannel/cni-conf.json
-        - /etc/cni/net.d/10-flannel.conflist
+        - |
+          set -e
+          conf=/etc/cni/net.d/10-flannel.conflist
+          if [ -e /opt/cni/bin/ptp ]; then
+            cp -f /etc/kube-flannel/cni-conf.json "$conf"
+          else
+            sed 's/"type": "ptp"/"type": "bridge", "hairpinMode": true/' /etc/kube-flannel/cni-conf.json > "$conf"
+          fi
         command:
-        - cp
-        image: ghcr.io/flannel-io/flannel:v0.28.10
+        - sh
+        - -c
+        image: ghcr.io/flannel-io/flannel:v0.29.0
         name: install-cni
         volumeMounts:
+        - mountPath: /opt/cni/bin
+          name: cni-plugin
+          readOnly: true
         - mountPath: /etc/cni/net.d
           name: cni
         - mountPath: /etc/kube-flannel/

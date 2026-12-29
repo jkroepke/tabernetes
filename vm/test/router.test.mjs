@@ -173,3 +173,19 @@ test("addresses without a flow are forgotten", async () => {
   }
   assert.ok(router.nets.size <= 64, `${router.nets.size}`);
 });
+
+test("the other side of a link cannot fill the memory with flows", () => {
+  const router = new Router({ gateway: GATEWAY, deliver() {}, claim() {} }), link = () => {}, other = () => {};
+  const flows = () => [...router.nets.values()].reduce((n, net) => n + net.flows.flows.size, 0);
+  const open = (n, l) => {
+    for (const to of [BEHIND, OTHER]) for (let port = 0; port < n; port++) router.flows.receive(frame(packet(UDP, POD, to, udp(port, l === link ? 53 : 54, []))), l);
+  };
+  open(40000, link);
+  assert.equal(flows(), 65536);
+  open(10, other);
+  assert.equal(flows(), 65556);
+  router.flows.unlink(link);
+  assert.equal(flows(), 20);
+  open(10, link);
+  assert.equal(flows(), 40);
+});

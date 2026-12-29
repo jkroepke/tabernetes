@@ -22,7 +22,9 @@ export const HOST = 1, PORT = 3;
 // The timeouts of nf_conntrack, in ms: a UDP flow without an answer, one with answers for
 // more than UDP_NEW, and a TCP connection that nobody answers or that both sides closed.
 const UDP_TIMEOUT = 30000, UDP_STREAM_TIMEOUT = 120000, UDP_NEW = 2000, TCP_TIME_WAIT = 120000;
-const SWEEP = 10000;
+export const SWEEP = 10000;
+// the flows that one other side may open: one that floods this side with them fills its memory
+const MAX_FROM = 65536;
 // bytes that wait for the decision of the page, per flow (unres_qlen_bytes of Linux)
 const HELD = 212992;
 
@@ -73,6 +75,8 @@ export class Flow {
   declare closed: number;
   declare nextIn: number | null;
   declare nextOut: number | null;
+  /** the link that opened it */
+  declare opener: Link | null;
 
   /**
    * @param ip the other side, as the pod sees it (`port` too)
@@ -101,6 +105,7 @@ export class Flow {
     this.answered = false;
     this.closed = 0; // the sides of a TCP connection that sent a FIN: 1 the pod, 2 the other
     this.nextIn = this.nextOut = null; // the sequence numbers after the last segment
+    this.opener = null;
   }
 
   /** the address that the pod sent to */
@@ -110,7 +115,7 @@ export class Flow {
 
   get expired() {
     const idle = now() - this.used;
-    if (this.proto === TCP) return (this.closed === 3 || !this.answered) && idle > TCP_TIME_WAIT;
+    if (this.proto === TCP) return (this.closed === 3 || !this.answered || this.nextOut === null) && idle > TCP_TIME_WAIT;
     return idle > (this.answered && this.used - this.started > UDP_NEW ? UDP_STREAM_TIMEOUT : UDP_TIMEOUT);
   }
 
@@ -206,6 +211,7 @@ export class Flows {
   declare net: Network;
   declare flows: Map<string, Flow>; // key as the pod sees it -> Flow
   declare peers: Map<string, Flow>; // key as the other side sees it -> Flow
+  declare opened: WeakMap<Link, number>; // how many flows the other side of a link has opened here
   declare nextSweep: number;
   declare address: number; // of the pod (Network.setAddress)
   declare gateway: number;
@@ -215,6 +221,7 @@ export class Flows {
     this.net = net;
     this.flows = new Map(); // key as the pod sees it -> Flow
     this.peers = new Map(); // key as the other side sees it -> Flow
+    this.opened = new WeakMap();
     this.nextSweep = 0;
     this.address = this.gateway = 0; // of the pod (Network.setAddress)
   }
@@ -255,7 +262,7 @@ export class Flows {
    * A new flow of the pod: the page decides, and the frame waits for it.
    */
   open(proto: number, podPort: number, ip: number, port: number, frame: Bytes) {
-    this.#sweep();
+    this.sweep();
     const flow = new Flow(this, proto, podPort, ip, port);
     this.flows.set(flow.key, flow);
     flow.hold(frame);
@@ -286,11 +293,12 @@ export class Flows {
   taken(proto: number, podPort: number, ip: number, port: number) { return this.flows.has(key(proto, podPort, ip, port)); }
 
   forget(flow: Flow) {
-    if (this.flows.get(flow.key) === flow) this.flows.delete(flow.key);
+    if (this.flows.get(flow.key) === flow && this.flows.delete(flow.key) && flow.opener) this.opened.set(flow.opener, this.opened.get(flow.opener)! - 1);
     if (this.peers.get(flow.peerKey) === flow) this.peers.delete(flow.peerKey);
   }
 
-  #sweep() {
+  /** forgets the flows that timed out, now and then */
+  sweep() {
     const t = now();
     if (t < this.nextSweep) return;
     this.nextSweep = t + SWEEP;
@@ -331,13 +339,18 @@ export class Flows {
     // a new connection on the ports of one that ended
     if (flow && proto === TCP && flow.closed && (f[at + 13] & (SYN | ACK)) === SYN) { this.forget(flow); flow = undefined; }
     if (!flow) {
-      this.#sweep();
+      this.sweep();
       // The page of the other side has allowed it. Both sides may start at the same time: then
       // what the pod sends is an answer already.
       flow = this.flows.get(key(proto, podPort, ip, port));
       if (flow?.pending) flow.forward(dotted(ip), port, link);
       else {
+        if (flow) this.forget(flow);
+        const opened = link && this.opened.get(link) || 0;
+        if (opened >= MAX_FROM) return;
         flow = new Flow(this, proto, podPort, ip, port);
+        flow.opener = link;
+        if (link) this.opened.set(link, opened + 1);
         this.flows.set(flow.key, flow);
         this.bind(flow, ip, port, link);
       }
