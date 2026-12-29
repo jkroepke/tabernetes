@@ -14,19 +14,20 @@ The node container runs a kubelet, containerd and runc, but it needs neither
 
 ## Linux hosts
 
-A Linux host may need two settings that a container cannot change:
+Ubuntu needs a setting that a container cannot change:
 
 ```bash
-sudo modprobe br_netfilter
 sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 ```
 
-- Without the module `br_netfilter`, flannel stops with `Failed to check
-  br_netfilter`, and no pod of the node starts.
-- Ubuntu does not let programs without a profile use a user namespace. The
-  container then ends with `user namespace: ... permission denied`. The second
-  command allows it for all programs of the host until the next boot. Or use
-  [capabilities instead](#capabilities-instead).
+It does not let programs without a profile use a user namespace. The
+container then ends with `user namespace: ... permission denied`. The
+command allows it for all programs of the host until the next boot. Or use
+[capabilities instead](#capabilities-instead).
+
+The module `br_netfilter` is not needed: the pods of a node have no bridge
+between them. Flannel does not know that and logs one warning,
+`br_netfilter check failed`, where the module is missing.
 
 [NetworkPolicies](Pod%20Network#networkpolicies) need the modules `nft_queue` and
 `nfnetlink_queue`, which most distributions have and which the kernel loads by

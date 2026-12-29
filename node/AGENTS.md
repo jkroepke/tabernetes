@@ -45,6 +45,12 @@ decided something.
   to the error of DNS; the real one is in `/var/log/containerd.log`. A DNS server on loopback
   (Docker networks that the user created) goes through pasta (`forwardDNS`).
 
+- **No bridge between the pods** (`ptp` in `addons/flannel.yaml`, 2026-12-29): with the default of flannel, a
+  Service whose pod is on the same node needs `br_netfilter`, or the answer goes past the rules of kube-proxy.
+  Linux removes that module in 2027, and 7.4, 7.3.11 and 6.18.71 already have none in a user namespace, so in
+  this node. flannel v0.28.10 ended there (tried in a user namespace on our 7.3.11 kernel), v0.29.0 only warns.
+  With `ptp`, the kernel routes between the pods. `docker.cjs` runs without the module in the CI.
+
 ## A node in the tab
 
 - **A real node in the tab** (`join --here`, `vmnode.ts`, `nodeNetwork` in
