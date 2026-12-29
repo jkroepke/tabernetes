@@ -92,6 +92,12 @@ EOF`);
 EOF`);
     r = await tab.until("kubectl get pod hungry -o jsonpath='{.status.containerStatuses[0].state.terminated.reason}'", (x) => x.out.includes("OOMKilled"), 60000);
     check("a memory limit", r.ok, `${r.out}\n${(await tab.sh("kubectl describe pod hungry")).out}`);
+    // a container in the PID namespace of the node (node/agent/runc.go)
+    r = await tab.sh(`kubectl debug node/${name} --image=busybox --profile=sysadmin -- sleep 9999`);
+    const debug = /debugging pod (\S+)/.exec(r.out)?.[1];
+    await tab.sh(`kubectl wait --for=condition=Ready pod/${debug} --timeout=60s`);
+    r = await tab.sh(`kubectl exec ${debug} -- chroot /host ps`);
+    check("kubectl debug node", r.out.includes("containerd") && r.out.includes("kubelet"), `${r.out}\n${(await tab.sh(`kubectl describe pod ${debug}`)).out}`);
     // the same with the calls for a page (cluster.join), as in a form, while the first node runs
     const first = container;
     const joinByCall = async () => {

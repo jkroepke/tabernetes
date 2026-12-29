@@ -30,9 +30,7 @@ func runRuncWrapper(args []string) {
 			out = append(out, "--no-new-keyring", "--no-pivot")
 		}
 		if runningInUserNS() {
-			// Docker mounts the container's /sys read-only, so in a user
-			// namespace the kernel allows only read-only sysfs mounts.
-			if err := readOnlySysfs(bundleDir(args[i+1:])); err != nil {
+			if err := adaptBundle(bundleDir(args[i+1:]), "/proc/self/ns/pid"); err != nil {
 				log.Printf("tabernetes-runc: %v", err)
 			}
 		}
@@ -57,8 +55,9 @@ func bundleDir(args []string) string {
 	return "."
 }
 
-// readOnlySysfs adds "ro" to the sysfs mounts of the bundle's config.json.
-func readOnlySysfs(bundle string) error {
+// adaptBundle changes the config.json of the bundle to what the kernel allows in
+// the user namespace of the node. nodePID is the PID namespace of the node.
+func adaptBundle(bundle, nodePID string) error {
 	path := filepath.Join(bundle, "config.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -70,6 +69,23 @@ func readOnlySysfs(bundle string) error {
 	if err := dec.Decode(&spec); err != nil {
 		return err
 	}
+	changed := readOnlySysfs(spec)
+	if hostPID(spec, nodePID) {
+		changed = bindProc(spec) || changed
+	}
+	if !changed {
+		return nil
+	}
+	data, err = json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}
+
+// readOnlySysfs adds "ro" to the sysfs mounts: Docker mounts the /sys of the
+// node read-only, so in a user namespace the kernel allows no other ones.
+func readOnlySysfs(spec map[string]any) bool {
 	mounts, _ := spec["mounts"].([]any)
 	changed := false
 	for _, m := range mounts {
@@ -94,14 +110,57 @@ func readOnlySysfs(bundle string) error {
 		mount["options"] = opts
 		changed = true
 	}
-	if !changed {
-		return nil
+	return changed
+}
+
+// hostPID reports whether the container runs in the PID namespace of the node
+// (hostPID, kubectl debug node). The sandbox of such a pod has no PID namespace
+// in its spec, and its containers have the path of the one of the sandbox, which
+// is that of the node. Docker made it outside of our user namespace, so runc may
+// not join it. It is in there anyway: hostPID removes the entry.
+func hostPID(spec map[string]any, nodePID string) bool {
+	linux, _ := spec["linux"].(map[string]any)
+	namespaces, _ := linux["namespaces"].([]any)
+	for i, n := range namespaces {
+		namespace, _ := n.(map[string]any)
+		if namespace["type"] != "pid" {
+			continue
+		}
+		path, _ := namespace["path"].(string)
+		if path == "" {
+			return false // a new one
+		}
+		joined, err := os.Stat(path)
+		if err != nil {
+			return false
+		}
+		node, err := os.Stat(nodePID)
+		if err != nil || !os.SameFile(joined, node) {
+			return false
+		}
+		linux["namespaces"] = append(namespaces[:i:i], namespaces[i+1:]...)
+		return true
 	}
-	data, err = json.Marshal(spec)
-	if err != nil {
-		return err
+	return true
+}
+
+// bindProc gives the container the /proc of the node: the kernel mounts a new
+// one only for a PID namespace that belongs to our user namespace.
+func bindProc(spec map[string]any) bool {
+	mounts, _ := spec["mounts"].([]any)
+	changed := false
+	for _, m := range mounts {
+		mount, _ := m.(map[string]any)
+		if mount["type"] != "proc" {
+			continue
+		}
+		mount["type"] = "bind"
+		mount["source"] = "/proc"
+		opts, _ := mount["options"].([]any)
+		mount["options"] = append([]any{"rbind"}, opts...)
+		changed = true
 	}
-	return os.WriteFile(path, data, 0o644)
+	return changed
 }
 
 // runningInUserNS reports whether this process runs in a user namespace
