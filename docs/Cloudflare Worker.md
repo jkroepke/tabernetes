@@ -51,7 +51,7 @@ createCluster({
 ```
 
 For [`git clone`](Outgoing%20Connections#git) after the limit of GitHub, add
-`git: [new URL("https://tabernetes.example.workers.dev")]` to `outgoing`. A Worker from before version 3.1 has to be
+`git: [new URL("https://tabernetes.example.workers.dev")]` to `outgoing`. A Worker from before version 3.0 has to be
 deployed again for it.
 
 The [browser extension](Browser%20Extension) of the visitor or a connected
