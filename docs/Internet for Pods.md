@@ -46,8 +46,8 @@ node with `-gateway-allow`, in front of the token:
 docker run ... ghcr.io/jkroepke/tabernetes:latest -gateway-allow 192.168.1.0/24 join <token>
 ```
 
-A page turns this off with the option `gateway: false`. A page that has a server
-as its gateway uses that one, not the node. A node with an image from before this
+A page turns this off with the option [`outgoing: { pods: [] }`](Outgoing%20Connections#pods). A page that has a
+server as its gateway uses that one, not the node, unless the list says `["node", "backend"]`. A node with an image from before this
 feature is no gateway, and nothing else of it changes.
 
 ## Through the backend
@@ -94,7 +94,7 @@ ping -c 3 example.com
 ```
 
 A page that has its images from elsewhere can use the gateway alone:
-`gateway: { url: "wss://backend.example.com/gateway", token: "..." }`.
+`outgoing: { pods: [{ url: "wss://backend.example.com/gateway", token: "..." }] }`.
 
 ## Who can reach what
 
@@ -153,7 +153,7 @@ visitor, Chrome asks the visitor for permission (since Chrome 147).
   `fetch()` of the browser as before.
 - Not the images of the pods in the tab: the browser loads them, from the
   [registry mirrors](Registry%20Mirrors). A Docker node also gets images for it, but
-  [in another way](Registry%20Mirrors#through-a-docker-node) with an option of its own.
+  [in another way](Registry%20Mirrors#through-a-docker-node) with [a list of its own](Outgoing%20Connections#images).
 
 The way goes out only: nobody on the internet can open a connection to a pod.
 There is no IPv6. A pod gets no IPv6 addresses for a name, so programs use IPv4.

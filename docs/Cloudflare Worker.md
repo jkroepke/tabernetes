@@ -39,22 +39,26 @@ npx wrangler deploy --var ORIGIN:https://www.example.com
 ```
 
 Cloudflare shows the address of the Worker at the end. The page gets it as
-a `backend` that has only a mirror:
+a [way for the images](Outgoing%20Connections#images):
 
 ```js
 createCluster({
   terminal: document.getElementById("terminal"),
   assets: "/tabernetes/",
-  backend: { url: "https://tabernetes-mirror.example.workers.dev", features: ["mirror"] },
+  outgoing: { images: [new URL("https://tabernetes.example.workers.dev"), "extension", "node"] },
 });
 ```
+
+The [browser extension](Browser%20Extension) of the visitor or a connected
+[Docker node](Registry%20Mirrors#through-a-docker-node) then brings the images that the Worker does not give, for example
+when its requests of the day are used up.
 
 If the page has a Content Security Policy, its `connect-src` needs this address too.
 
 Check it with the header that a browser sends:
 
 ```console
-$ curl -i -H 'Origin: https://www.example.com' https://tabernetes-mirror.example.workers.dev/mirror/docker.io/v2/library/nginx/manifests/alpine
+$ curl -i -H 'Origin: https://www.example.com' https://tabernetes.example.workers.dev/mirror/docker.io/v2/library/nginx/manifests/alpine
 HTTP/2 200
 ```
 
@@ -74,7 +78,7 @@ npm ci
 npm run dev # http://localhost:8787
 ```
 
-Set `url` of the `backend` to `http://localhost:8787` in the development build of your page.
+Put `http://localhost:8787` into `outgoing` in the development build of your page.
 
 ## Settings
 
@@ -85,8 +89,8 @@ Set `url` of the `backend` to `http://localhost:8787` in the development build o
 | `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` | a login for Docker Hub, as secrets | none |
 
 Set the first two in `wrangler.jsonc` or with `--var`: a deployment replaces what you change in the dashboard. Secrets
-stay. If you change `REGISTRY_MIRROR`, tell the page the names too, with
-[`registries`](Backend#settings).
+stay. If you change `REGISTRY_MIRROR`, tell the page the names too:
+`{ url: "https://tabernetes.example.workers.dev", registries: ["docker.io", "gcr.io"] }`.
 
 ## Limits
 
@@ -126,22 +130,17 @@ Each deployment starts with an empty cache, so a change of `ORIGIN` or `REGISTRY
 ## Together with a backend
 
 The Worker can bring the images, and a [backend](Backend) on your server the rest: the index, the relay and so on.
-Your server then has less traffic, and pods still start before their whole image is there. The option
-`registry` wins over the backend, one registry at a time:
+Your server then has less traffic, and pods still start before their whole image is there. Put the Worker
+before the backend, which then brings the images only when the Worker does not:
 
 ```js
 createCluster({
   terminal: element,
   assets: "/tabernetes/",
   backend: "https://backend.example.com",
-  registry: {
-    "docker.io": {
-      url: "https://tabernetes-mirror.example.workers.dev/mirror/docker.io",
-      parts: "https://backend.example.com/index/docker.io",
-    },
-  },
+  outgoing: { images: [new URL("https://tabernetes.example.workers.dev"), "backend", "extension", "node"] },
 });
 ```
 
-The backend reads each layer once itself to make the index, so its `REGISTRY_MIRROR` needs the same registries. This does
-not work with a login in front of the backend: the page would send it to the Worker too.
+The backend reads each layer once itself to make the index, so its `REGISTRY_MIRROR` needs the same registries.
+A login of the backend never goes to the Worker.

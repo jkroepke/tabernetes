@@ -4,6 +4,7 @@ Pods in the tab pull their images with `fetch()`, so the rules of the browser
 apply: a registry must send CORS headers, or the page cannot read its answer.
 Docker Hub and ghcr.io send none. A mirror under your control solves this: it
 gets an image from the original registry and answers with the CORS headers.
+[Outgoing connections](Outgoing%20Connections) shows all ways and their order.
 Without a server, a [Docker node](#through-a-docker-node) does it while it is connected, or the
 [browser extension](Browser%20Extension) of the visitor.
 
@@ -40,22 +41,17 @@ flowchart LR
   agent --> registries["docker.io, ghcr.io, quay.io, ..."]
 ```
 
-By default, the node gets only the images of registries that have no mirror on the page. The option
-`nodeMirror` changes that:
+By default, the node is the last way: it gets the images that the backend and the [browser
+extension](Browser%20Extension) do not have or cannot get. The
+option [`outgoing`](Outgoing%20Connections#images) changes the order:
 
 ```js
 createCluster({
   terminal: element,
-  registry: { "docker.io": "https://hub-mirror.example.com" },
-  nodeMirror: "first",
+  backend: "https://backend.example.com",
+  outgoing: { images: ["node", "backend", "extension"] },
 });
 ```
-
-| Value | Images through the node |
-| --- | --- |
-| `"fallback"` (default) | those of registries that have no mirror in `registry` or `backend` |
-| `"first"` | all. The mirrors serve what the node cannot get, and everything when no node is connected |
-| `false` | none |
 
 - It helps only after the join. A pod that waits with `ImagePullBackOff` gets its image at the next try of the
   kubelet.
@@ -65,8 +61,8 @@ createCluster({
 - The node has no logins, so it gets only public images. It reaches no registry in a
   [private network](Internet%20for%20Pods#who-can-reach-what), unless it runs with `-gateway-allow`, and none
   without TLS.
-- The image of `join --here` comes this way too, when the page has no mirror for `ghcr.io`.
-- `gateway: false` does not turn it off. A node with an image from before this feature gets no images for the page.
+- The image of `join --here` comes this way too, when no mirror of the page gives it.
+- A node with an image from before this feature gets no images for the page.
 
 ## Limits of Docker Hub
 
@@ -165,24 +161,28 @@ change what a pod gets.
 
 ## Another mirror
 
-The option `registry` takes any mirror, for all registries or for some of them. It wins over the backend:
+The list `images` of the option [`outgoing`](Outgoing%20Connections#images) takes any mirror, by its registry:
 
 ```js
 createCluster({
   terminal: element,
-  registry: {
-    "docker.io": "https://user:password@docker-io.mirror.example.com",
-    "ghcr.io": {
-      url: "https://backend.example.com/mirror/ghcr.io",
-      parts: "https://backend.example.com/index/ghcr.io",
-    },
+  backend: "https://backend.example.com",
+  outgoing: {
+    images: [
+      { "docker.io": "https://user:password@docker-io.mirror.example.com" },
+      "backend",
+      "extension",
+      "node",
+    ],
   },
 });
 ```
 
-A login in the URL (Basic auth) goes to that mirror and its `parts`, as `Authorization` header. It keeps bots away but
+If the backend has an index, the pods use it for these images too.
+
+A login in the URL (Basic auth) goes only to that mirror, as `Authorization` header. It keeps bots away but
 is no secret, because everybody can read it in the source of the page.
-[Embedding](Embedding#npm-package) lists the headers that a mirror must send. The attribute `data-registry` takes the
+[Embedding](Embedding#images-and-the-internet-for-the-pods) lists the headers that a mirror must send. The attribute `data-registry` takes the
 same map as JSON.
 
 ### From the setup with Traefik

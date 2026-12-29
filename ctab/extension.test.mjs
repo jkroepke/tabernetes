@@ -6,7 +6,6 @@ import { get } from "../contrib/extension/registries.js";
 import { patternOf } from "../contrib/extension/sites.js";
 import { fetchFromExtension } from "../vm/api/fromextension.ts";
 import { NoPort } from "../vm/api/overport.ts";
-import { extensionOption } from "./extension.ts";
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
 const image = { registry: "docker.io", repository: "library/nginx", kind: "manifests", reference: "alpine" };
@@ -84,9 +83,4 @@ test("a pod gets an answer over the port", async () => {
   // so the next mirror gets the request
   await assert.rejects(ask(null), NoPort);
   await assert.rejects(ask(undefined), NoPort); // the user removed the extension
-});
-
-test("the option", () => {
-  assert.equal(extensionOption(undefined), "fallback");
-  assert.throws(() => extensionOption(true), TypeError);
 });

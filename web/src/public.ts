@@ -34,10 +34,60 @@ export type Builtin = (
 /** A pull-through mirror of a registry. */
 export interface RegistryMirror {
   url: string;
-  /** Sent with every request to the mirror and the index service. */
+  /** Sent with every request to the mirror. */
   headers?: Record<string, string>;
-  /** The URL of the index service next to the mirror (`backend/` of the repository). */
-  parts?: string;
+}
+
+/** A server that has mirrors at `/mirror/<registry>/`, as a backend has them (`backend/` of the repository). */
+export interface MirrorServer {
+  /** Its address. A login in it, `https://user:password@host`, goes only there. */
+  url: string | URL;
+  /** The registries that it mirrors. Default: docker.io, ghcr.io, quay.io and registry.k8s.io. */
+  registries?: string[];
+}
+
+/**
+ * A way to the images of the pods (`outgoing.images`):
+ *
+ * - `"backend"`: the server of the option `backend`.
+ * - `"extension"`: the browser extension of Tabernetes, or another one with the same protocol ("Browser Extension" in the
+ *   wiki), if the visitor has it and allowed this site in it. It asks the registry itself. `findExtension` tells
+ *   whether there is one.
+ * - `"node"`: a node of `join` (Docker) while one is connected. It asks the registry itself, and the pulls
+ *   count for the limits of its address.
+ * - a `URL`, or `{ url, registries }`: another server with the paths of a backend.
+ * - mirrors by the name of their registry in an image, `{ "docker.io": "https://..." }`: any pull-through mirror
+ *   that sends CORS headers, such as `registry:3` behind a proxy that adds them.
+ */
+export type ImageWay = "backend" | "extension" | "node" | URL | MirrorServer | Record<string, string | URL | RegistryMirror>;
+
+/**
+ * A way of the pods to the internet (`outgoing.pods`):
+ *
+ * - `"backend"`: the gateway of the option `backend`, if that has a `token`.
+ * - `"node"`: a node of `join` (Docker) while one is connected.
+ * - a `URL`, or `{ url, token }`: another gateway.
+ */
+export type PodWay = "backend" | "node" | URL | GatewayOptions;
+
+/** The ways out of the page, in the order in which it takes them. A way that is not there is left out. */
+export interface OutgoingOptions {
+  /**
+   * The ways to the images of the pods in the browser. When one does not give an image, the next one is asked,
+   * unless the registry says that there is no such image. The last one is always the registry itself: that works
+   * only if it sends CORS headers and needs no login, and Docker Hub sends none.
+   *
+   * With an index in the `backend`, pods start before their whole image is there (in Chromium), also when a
+   * mirror of this list brings the image. Default: `["backend", "extension", "node"]`.
+   */
+  images?: readonly ImageWay[];
+  /**
+   * The ways of the pods in the browser to the internet: any TCP connection, UDP, ping, and names with their real
+   * addresses. The node of `join --here` has them too. The pods use the first way that is there: a server always
+   * is, a node only while it is connected. Without one, a pod reaches only HTTP servers that allow the page
+   * (CORS), through the `fetch` of the browser. Default: `["backend", "node"]`.
+   */
+  pods?: readonly PodWay[];
 }
 
 /** A browser extension that gets images for the page (`findExtension`). */
@@ -100,57 +150,17 @@ export interface ClusterOptions {
    * One server that you run for what a browser cannot do itself ("Backend" in the wiki): it passes on
    * the images of registries, lets pods start before their whole image is there (in Chromium), is the
    * relay of `join`, and with a `token` gives the pods the internet. With a TURN server, `join` also connects
-   * computers that have no direct way. It stands for the options
-   * `registry`, `relay`, `gateway` and `turn`, and what they say wins. A backend on `localhost` is no relay,
+   * computers that have no direct way. `relay` and `turn` win over it. A backend on `localhost` is no relay,
    * because other computers do not reach it. Default: none, and there is no public one.
    */
   backend?: string | URL | BackendOptions;
   /**
-   * The pull-through mirror of each registry, by its name in an image:
-   * `{ "docker.io": "https://...", "ghcr.io": "https://..." }`. A string is
-   * the mirror of docker.io. A mirror sends CORS headers, such as
-   * `registry:3` behind a proxy that adds them. Docker Hub sends none, so
-   * without a mirror pods on the tab nodes start only images of it that are
-   * present, or that a Docker node gets (`nodeMirror`). An image of another registry without a mirror
-   * and without such a node comes from there directly, which works only if it sends CORS headers and needs no login.
-   * A mirror may have a login, `https://user:password@host` (Basic auth). It
-   * is no secret: everyone who can open the page can read it. The mirror must
-   * then allow the header `Authorization` by name, `*` does not cover it.
-   * A mirror with an index service (`parts`) starts pods before their whole
-   * image is there, in Chromium.
-   * Docker nodes (`join`) pull as usual; `join --here` (a real node in the tab)
-   * needs a mirror for the registry of `nodeImage`, which is `ghcr.io`.
+   * Which ways the images and the pods take out of the page, and in which order ("Outgoing connections" in the
+   * wiki): `{ images: [new URL("https://mirror.example.com"), "backend", "extension", "node"], pods: ["node"] }`. Everyone who
+   * can open the page can read a login or a token in it. Docker nodes (`join`) use the network of their
+   * computer. Default: first the `backend`, then the browser extension (only images), then a Docker node.
    */
-  registry?: string | Record<string, string | RegistryMirror>;
-  /**
-   * Give the pods a way to the internet, through a server that you run (`backend/` of the
-   * repository, "Internet for pods" in the wiki). Pods in the browser then open any TCP connection,
-   * send UDP and ping outside the cluster, and names have their real addresses. So does the
-   * node of `join --here`. Default: none, and a pod reaches only HTTP servers that allow the
-   * page (CORS), through the `fetch` of the browser. There is no public server for it.
-   *
-   * Without this option, a node of `join` (Docker) is the gateway while it is connected. `false`
-   * turns that off.
-   */
-  gateway?: string | URL | GatewayOptions | false;
-  /**
-   * Which images the pods in the browser get through a node of `join` (Docker) while one is connected. The node
-   * asks the registry itself, so no mirror is needed.
-   *
-   * - `"fallback"`: those of registries that have no mirror in `registry` or `backend`.
-   * - `"first"`: all, and the mirrors serve what the node cannot get, or when no node is connected.
-   * - `false`: none.
-   *
-   * The pulls count for the limits of the address of the node. Default: `"fallback"`.
-   */
-  nodeMirror?: "fallback" | "first" | false;
-  /**
-   * Which images the pods in the browser get through the browser extension of Tabernetes, or another one with the same
-   * protocol ("Browser Extension" in the wiki), if the visitor has it and allowed this site in it. The
-   * extension asks the registry itself, so no mirror is needed. The values are the ones of `nodeMirror`, and the extension
-   * comes before a node. `findExtension` tells whether there is one. Default: `"fallback"`.
-   */
-  extension?: "fallback" | "first" | false;
+  outgoing?: OutgoingOptions;
   /**
    * The element that gets the terminal of the cluster (xterm.js); give it a height. Without it the page
    * has only the API: `exec`, `kubectl`, `api`, `join` and the others work the same, and
@@ -200,8 +210,8 @@ export interface ClusterOptions {
    * that the first pods would like to have. It has up to four CPU cores in Chrome and
    * Edge, if the policy of the page allows `frame-src 'self'`, else one; `{ cpus: 8 }`
    * instead of `true` allows more. Every tab of the page starts one, and
-   * `reset` a new one. Needs a browser that runs pods, and a mirror for the
-   * registry of `nodeImage` in `registry`. Default: false.
+   * `reset` a new one. Needs a browser that runs pods, and a way to
+   * its image in `outgoing.images`. Default: false.
    */
   node?: boolean | Omit<LocalJoinOptions, "here">;
   /**

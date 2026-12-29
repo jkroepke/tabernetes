@@ -1,6 +1,7 @@
 // Types that several files of ctab/ share.
 import type { isolatedWorkers } from "./isolated.ts";
 import type { Peer } from "./links.ts";
+import type { Mirror } from "../vm/api/images.ts";
 import type { Network } from "../vm/host/tcpip.ts";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
@@ -13,13 +14,10 @@ export type PacketNetwork = Pick<Network, "spares" | "recycle" | "defer"> & { fl
 /** A UDP flow or a ping of the pod (Flow in vm/host/flows.ts). */
 export type Flow = ReturnType<Network["flows"]["open"]>;
 
-/** The mirrors of the registries (the option registry of createCluster). */
-export type Registry = string | Record<string, string | { url: string; headers?: Record<string, string>; parts?: string }>;
-
-/** Which images come through a node of join --docker while one is connected: of registries without a mirror, all, or none. */
-export type NodeMirror = "fallback" | "first" | false;
-/** Which images come through the browser extension while there is one, as for NodeMirror. */
-export type ExtensionMirror = "fallback" | "first" | false;
+/** A mirror per registry. */
+export type Registry = Record<string, Mirror>;
+/** The ways to the images in their order (outgoing of createCluster): mirrors, the browser extension, or a node of join --docker. The registry itself is the last one. */
+export type ImageWays = (Registry | "extension" | "node")[];
 /** A browser extension that gets images for the page. */
 export interface Extension {
   readonly name: string;
@@ -29,8 +27,8 @@ export interface Extension {
 }
 /** A gateway to the internet (gatewayOption in gateway.ts). */
 export interface GatewayAddress { url: string; token: string }
-/** false: also no node of join --docker */
-export type Internet = GatewayAddress | false | undefined;
+/** The way of the pods to the internet: a server, a node of join --docker while one is connected, that and else the server, or none. */
+export interface Internet { server?: GatewayAddress; node?: boolean }
 
 /** An error of a worker, as far as it can be passed on. */
 export type WorkerFailure = Partial<Pick<ErrorEvent, "message" | "filename" | "lineno" | "colno">>;
@@ -66,11 +64,9 @@ export interface VMFiles {
 }
 /** The options of vmAPI (vm.ts). */
 export interface VMOptions extends VMFiles {
-  registry?: Registry;
-  /** The gateway for what the pods open outside the cluster. Without it, a node of join --docker is one while it is connected (nodegateway.ts), unless it is false. */
+  images?: ImageWays;
+  /** The gateway for what the pods open outside the cluster. */
   internet?: Internet;
-  nodeMirror?: NodeMirror;
-  extension?: ExtensionMirror;
   /** Whether a machine may have more than one CPU (lib.ts). */
   several?: boolean;
   /** No VM ahead of the next pod, for a phone or tablet with little memory (guest.ts). */
@@ -270,10 +266,10 @@ export type { PulledImage } from "../vm/api/images.ts";
 
 /** The start message of the worker: what start of vmAPI got, and what vm.ts and postStart add. */
 export interface StartMessage extends StartOptions, Omit<BootMessage, "cpus"> {
-  registry?: Registry;
-  internet?: GatewayAddress | { node: boolean } | false;
-  nodeMirror?: NodeMirror;
-  extension?: ExtensionMirror;
+  images?: ImageWays;
+  internet?: Internet;
+  /** whether a node is connected that is a gateway */
+  nodeOnline?: boolean;
 }
 /** What a VM boots with. */
 export interface BootMessage {

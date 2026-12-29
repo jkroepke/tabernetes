@@ -16,7 +16,7 @@ import (
 )
 
 // The images of the pods in the browsers. No large registry lets a page read its answers, so a page needs a
-// mirror. This node is one, for the registries that the page has none for (the option nodeMirror of createCluster): the
+// mirror. This node is one, for the registries in outgoing.images of createCluster, "node": the
 // page sends a request over a data channel "mirror", and backend/mirror/ gets the answer. The rules of the
 // gateway say what is out of reach.
 //

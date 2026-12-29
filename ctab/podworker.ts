@@ -14,11 +14,12 @@
 // layers stay in the browser: a second pull finds the image "already present
 // on machine", in every tab and after a reload.
 import { WebtuxError } from "../vm/api/errors.ts";
-import { mirrorFor, openImages, originalOf, unpackLayerFor } from "../vm/api/images.ts";
+import { openImages, originalOf, unpackLayerFor } from "../vm/api/images.ts";
 import { imageFSCapacity } from "../vm/api/layers.ts";
 import { Machine, exercise } from "../vm/api/machine.ts";
 import { browserOf } from "./browser.ts";
 import { Gateway } from "./gateway.ts";
+import { waysTo } from "./ways.ts";
 import { podLinks } from "./links.ts";
 import { packed } from "./packed.ts";
 import { openVolume } from "./volumes.ts";
@@ -30,7 +31,7 @@ import type { FileSpec, ImageRef } from "../vm/api/public.ts";
 import type { Images, Mirror, PullOptions } from "../vm/api/images.ts";
 import type { Unzstd } from "../vm/api/layers.ts";
 import type { Network, TCPConnection } from "../vm/host/tcpip.ts";
-import type { BootMessage, Bytes, ContainerSpec, Flow, ImageConfig, MachineImage, PacketNetwork, PulledImage, Send, StartMessage, Volume } from "./types.ts";
+import type { BootMessage, Bytes, ContainerSpec, Flow, ImageConfig, ImageWays, MachineImage, PacketNetwork, PulledImage, Send, StartMessage, Volume } from "./types.ts";
 
 /** What the pod waits for, or a connection that is open. The types of a flow and a connection differ in what they take. */
 type PodConn = any;
@@ -53,10 +54,8 @@ type VolumeWithFiles = Volume & { files: NonNullable<Volume["files"]> };
 /** What podworker.ts gives to the network of a node (ntab/nodenet.ts). */
 export interface NodeHost {
   readonly images: Images;
-  /** the way to the internet, while */
+  /** the way to the internet, while there is one */
   readonly internet: Gateway | null;
-  /** says that there is one */
-  readonly online: boolean;
   /** the id of a connection that the node opens */
   nextID(): number;
   /** opens the layers of an image for the machine */
@@ -67,7 +66,7 @@ export interface NodeHost {
   conns: Map<number, PodConn>;
   /** passes the events of a TCP connection to the page */
   wire(id: number, c: TCPConnection, flow?: boolean): void;
-  setInternet(option: StartMessage["internet"], net: PacketNetwork): void;
+  setInternet(m: StartMessage, net: PacketNetwork): void;
   /** the address of what goes through fetch() */
   FETCH: string;
   /** the way to Go for the flows of the node, with nodePeer (links.ts) at its other end */
@@ -102,7 +101,7 @@ const RELEASE = typeof TABERNETES_VERSION === "string" && /^v\d/.test(TABERNETES
 
 // ---- images ----
 
-let registry: StartMessage["registry"], nodeMirror: StartMessage["nodeMirror"], extension: StartMessage["extension"]; // the mirrors, from the start message
+let ways: ImageWays = []; // to the images, from the start message
 const mirrorWaits: ((port: MessagePort | null) => void)[] = [];
 // nodeRegistry is a node of join --docker as the mirror of any registry (nodegateway.ts).
 const nodeRegistry = (domain: string): Mirror => ({
@@ -122,20 +121,11 @@ function byExtension(ref: Pick<ImageRef, "domain" | "repository">): Mirror {
     },
   };
 }
-// mirrorsFor returns what to ask for an image, one after the other. undefined is the registry itself.
-function mirrorsFor(ref: Pick<ImageRef, "domain" | "repository">) {
-  const mirror = mirrorFor(registry, ref);
-  // the node cannot reach a registry on the computer of the browser
-  const wanted = (option: typeof extension) => option !== false && (!mirror || option === "first");
-  const byNode = wanted(nodeMirror) && !/^(localhost|127\.[\d.]+)(:|$)/.test(ref.domain);
-  // the extension first: it is on this computer
-  return [...(wanted(extension) ? [byExtension(ref)] : []), ...(byNode ? [nodeRegistry(ref.domain)] : []), mirror];
-}
 let storage: { directory: string; zstd: Unzstd }, images: Images, node: NodeParts; // from runWorker
 const openStore = () => openImages({
   ...storage,
   cache: "tabernetes-images-arm64", // the configs of the images, small JSON blobs
-  registry: mirrorsFor,
+  registry: (ref) => waysTo(ways, ref, { node: () => nodeRegistry(ref.domain), extension: () => byExtension(ref) }),
   spawnUnpacker: () => helper("layers"),
 });
 
@@ -478,7 +468,7 @@ let gotConfig: (c: StartMessage["config"]) => void = () => {};
 async function start(m: StartMessage) {
   const t0 = Date.now();
   exercising?.stop();
-  ({ registry, nodeMirror, extension } = m);
+  ways = m.images ?? [];
   started = new Promise((r) => (podSettled = r));
   const memory = m.memory || DEFAULT_MEMORY;
   const configReady = m.config !== undefined ? Promise.resolve(m.config) : new Promise<StartMessage["config"]>((r) => (gotConfig = r));
@@ -659,12 +649,13 @@ function connect(id: number, port: number, flow: boolean, to?: string) {
 // from this worker to the one of that pod (link), without the page. The rest stays
 // with the network (HTTP through fetch(), vm/host/http.ts). When the page has a gateway,
 // Go decides about the addresses outside the cluster too, and the names have their real ones.
-// Without one, a node of join --docker is the gateway while it is connected (nodegateway.ts).
-let internet: Gateway | null = null, online = false, told: boolean | null = null;
-// setInternet: option is what vm.ts sends, a gateway or {node: whether one is connected}
-function setInternet(option: StartMessage["internet"], net: PacketNetwork) {
-  online = !!option && (told ?? (option as { node?: boolean }).node !== false); // a message may have come before the network
-  internet = option ? new Gateway("node" in option ? nodeChannel : option, net) : null;
+// A node of join --docker is one while it is connected (nodegateway.ts).
+let server: Gateway | null = null, viaNode: Gateway | null = null, told: boolean | null = null; // told: whether such a node is there
+const internet = () => (told ? viaNode : null) ?? server;
+function setInternet(m: StartMessage, net: PacketNetwork) {
+  told ??= !!m.nodeOnline; // a message may have come before the network
+  server = m.internet?.server ? new Gateway(m.internet.server, net) : null;
+  viaNode = m.internet?.node ? new Gateway(nodeChannel, net) : null;
 }
 const channelWaits: ((port: MessagePort | null) => void)[] = [];
 const nodeChannel = () => new Promise<MessagePort | null>((resolve) => { channelWaits.push(resolve); post({ type: "gateway" }); });
@@ -691,9 +682,9 @@ function clusterNetwork(net: Network, m: StartMessage) {
   const inCluster = (a: Uint8Array) => { const u = ip4u(a); return nets.some(([n, mask]) => ((u & mask) >>> 0) === n) || serviceIPs!.has(a.join(".")); };
   // an egress message may have come before the network
   if (!egressSet && m.egress != null) egress = !!m.egress;
-  setInternet(m.internet, net);
+  setInternet(m, net);
   // what fetch() is there for
-  const byFetch = (ip: string) => !online || ip === FETCH;
+  const byFetch = (ip: string) => !internet() || ip === FETCH;
   const ask = (o: { port: number }, proto: string, ip: string, via: string) => {
     post({ type: "dial", id: outbound, proto, ip, port: o.port, via });
     return true;
@@ -735,9 +726,10 @@ function outside(id: number) {
   const c = conns.get(id), tcp = readers.has(id);
   unwire(id);
   if (!c) return;
-  if (!online) c.reset(HOST); // the node left meanwhile
-  else if (tcp) internet!.connect(c);
-  else internet!.forward(c);
+  const way = internet();
+  if (!way) c.reset(HOST); // the node left meanwhile
+  else if (tcp) way.connect(c);
+  else way.forward(c);
 }
 
 // The ways to the workers of other pods: vm.ts gives their other ends to those.
@@ -760,8 +752,7 @@ const uplink = new Promise<MessagePort>((r) => {
 // What the network of a node needs of this worker.
 const nodeHost: NodeHost = {
   get images() { return images; },
-  get internet() { return internet; },
-  get online() { return online; },
+  get internet() { return internet(); },
   nextID: () => --outbound,
   openLayers, post, conns, wire, setInternet, FETCH, uplink,
 };
@@ -832,7 +823,7 @@ function receive(m: any) {
     case "link": links.add(m.link, m.port); break;
     case "unlink": links.remove(m.link); break;
     // a node that is a gateway came, or the last one left; and the answer to nodeChannel
-    case "internet": online = told = m.available; break;
+    case "internet": told = m.available; break;
     case "gateway": channelWaits.shift()?.(m.port); break;
     case "mirror": mirrorWaits.shift()?.(m.port); break;
     case "uplink": setUplink(m.port); break;

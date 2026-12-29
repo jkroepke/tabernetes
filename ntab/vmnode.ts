@@ -9,9 +9,10 @@
 // (VXLAN of flannel, for example) goes from worker to worker over a
 // BroadcastChannel, also between tabs (nodeNetwork in nodenet.ts).
 import { openShell, type ShellOptions } from "./nodeshell.ts";
-import { mirrorEndpoint, mirrorsOf } from "../vm/api/images.ts";
+import { mirrorEndpoint } from "../vm/api/images.ts";
+import { mirrorsIn } from "../ctab/ways.ts";
 import { vmAPI } from "../ctab/vm.ts";
-import type { Bytes, Conn, Handle, MachineUse, Registry, VMOptions } from "../ctab/types.ts";
+import type { Bytes, Conn, Handle, MachineUse, VMOptions } from "../ctab/types.ts";
 
 // As much as a WebAssembly memory can have: the kernel takes it only when the node
 // needs it. What the containers write is in there (overlayfs on a tmpfs), but not
@@ -41,7 +42,6 @@ export interface NodeVM {
 export interface NodeOptions {
   vm: VMOptions;
   image: string;
-  registry?: Registry;
   /** of prepareJoin */
   info: { name: string; ip: string; caHash: string };
   /** for the agent (node/agent/vm.go) */
@@ -62,7 +62,7 @@ export interface NodeOptions {
 }
 
 /** Starts a node. */
-export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, verbose = false, uplink, onChannel, log, progress, pulled }: NodeOptions): NodeVM {
+export function nodeVM({ vm, image, info, token, cpus = CPUS, verbose = false, uplink, onChannel, log, progress, pulled }: NodeOptions): NodeVM {
   const node: NodeVM = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close, usage: () => api.usage(), shell: (element, options) => openShell(handle, element, options) };
   let tail = "";
   const state = (s: RTCPeerConnectionState) => {
@@ -92,9 +92,9 @@ export function nodeVM({ vm, image, registry, info, token, cpus = CPUS, verbose 
     void handle.stop();
   }
 
-  const api = vmAPI({ ...vm, registry, node: true });
+  const api = vmAPI({ ...vm, node: true });
   const handle: Handle = api.start({
-    node: true, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(mirrorsOf(registry)).map(([domain, m]) => [domain, mirrorEndpoint(m)])),
+    node: true, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(mirrorsIn(vm.images)).map(([domain, m]) => [domain, mirrorEndpoint(m)])),
     hostname: info.name, ip: info.ip, gateway: "100.80.0.1", memory: MEMORY, cpus,
     resolvConf: "nameserver 100.80.0.1\n",
     hosts: `127.0.0.1\tlocalhost\n${info.ip}\t${info.name}\n`,

@@ -252,3 +252,10 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   `usage`. The `data-*` attributes stay until the blog has moved: Renovate bumps the
   release there on its own. `ready` of `join` asks the kube-apiserver and not `kubectl`, which
   waits for the command line of the terminal. Test: `e2e/embed.cjs`.
+- **One option for the ways out of the page** (`outgoing`, `web/src/outgoing.ts`, Joe, 2026-12-29): an ordered list
+  for the images and one for the pods, in place of an option for each way (`registry`, `gateway`, and a `nodeMirror` that was in no release). A new way
+  is a new word or object in a list, not a new option. Plain strings are only the fixed words, a server is a
+  `URL` object or `{ url }`, so `tsc` finds a typo, and options that come as JSON still work.
+  The browser's own `fetch()` is always the last way and has no word. `join` (relay, STUN, TURN) is not part of it, and the terminal has no choice.
+  The browser extension is `"extension"`, only for images. The images ask the next way after a failure (`ctab/ways.ts`, `Pull.get`), but not after a 404 for a manifest. The pods do not: a
+  server counts as there, a node while it is connected. `helm` and the containerd of `join --here` know one mirror per registry, the first one.

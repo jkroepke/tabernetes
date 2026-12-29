@@ -131,7 +131,7 @@ A node in Docker gets the STUN server of the page with its command. Pass both op
 Docker, with a `name` and `ready`. The option `node: true` of `createCluster`
 starts one at the first prompt, and `cluster.node` is a promise of it. With
 `cpus: 8` (`node: { cpus: 8 }`) it has up to eight CPU cores instead of four. Both need
-a `backend`, or a mirror for `ghcr.io` in `registry`, and about 1.5 GB of memory in every tab.
+a `backend`, or another [way to the images](Outgoing%20Connections#images) of `ghcr.io`, and about 1.5 GB of memory in every tab.
 
 `cluster.shell(name, element)` opens a shell on such a node in a terminal of its own, also while
 the node is not Ready yet: `ps`, `crictl ps` and the logs in `/var/log` show how it starts.
@@ -198,17 +198,19 @@ With it, the pods pull from Docker Hub, ghcr.io, quay.io and registry.k8s.io, an
 mirror of your own, pods start only images that are present, until a Docker node is connected or the visitor has the
 [browser extension](Browser%20Extension).
 
-The option `registry` takes a mirror of your own: the URL of one for Docker Hub, or a map from
-the name of the registry to its mirror
-(`{ "docker.io": "https://...", "ghcr.io": "https://..." }`). A mirror must have the
-`linux/arm64` variants of the images.
+A connected [Docker node](Registry%20Mirrors#through-a-docker-node) is a way for both, too. The option `outgoing` says
+which ways the images and the pods take, and in which order. It also takes mirrors of your own:
 
-A connected [Docker node](Registry%20Mirrors#through-a-docker-node) gets the images of registries without a
-mirror. The option `nodeMirror` lets it get all images (`"first"`) or none (`false`). The option `extension` has the
-same values, for the [browser extension](Browser%20Extension), which comes before a node.
+```js
+outgoing: {
+  images: [{ "docker.io": "https://hub-mirror.example.com" }, "backend", "extension", "node"],
+  pods: ["backend", "node"],
+},
+```
 
-A mirror may have a login (Basic auth): `https://user:password@mirror.example.com`,
-in the map or as the only mirror. It keeps bots away, but it is no secret:
+[Outgoing connections](Outgoing%20Connections) has all of it. A mirror must have the `linux/arm64` variants of the images.
+
+A mirror may have a login (Basic auth): `https://user:password@mirror.example.com`. It keeps bots away, but it is no secret:
 everyone who can open the page can read it. The page sends it to that mirror
 only, as the header `Authorization`. So the browser asks the mirror with
 `OPTIONS` before every request that is new to it. The mirror must answer that
@@ -300,12 +302,30 @@ attributes get no new options, and a later major version removes them.
 | `data-worker`, `data-cluster`, `data-gpu-worker`, `data-vm-worker` | the workers |
 | `data-vm-kernel`, `data-vm-cpu`, `data-vm-init` | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm` and `vm/init` |
 | `data-vm-node-kernel` | `vm/node/vmlinux.wasm`, the kernel of `join --here` and of pods with several CPU cores |
-| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. A mirror can also be an object, `{"url": "https://...", "parts": "https://..."}`, with the index of a [backend](Backend) for a faster first pod. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
+| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. A mirror can also be an object, `{"url": "https://...", "parts": "https://..."}`, with the index of a [backend](Backend) for a faster first pod. An index on another server than the mirror needs its login in its own URL. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
 | `data-image` | the node image that `join` prints |
 | `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
 | `data-hostname` | the hostname in the prompt |
 
 The element `#tabernetes-status`, if there is one, gets the status line.
+
+## From 2.x to 3.0
+
+The option [`outgoing`](Outgoing%20Connections) says how the images and the pods get out of the page. It replaces
+`registry` and `gateway`, and `createCluster` throws an error for these. A page that has only `backend` needs no change.
+
+| 2.x | 3.0 |
+| --- | --- |
+| `registry: "https://hub.example.com"` | `outgoing: { images: [{ "docker.io": "https://hub.example.com" }, "extension", "node"] }` |
+| `registry: { "docker.io": "https://...", ... }` | `outgoing: { images: [{ "docker.io": "https://...", ... }, "extension", "node"] }` |
+| the same beside a `backend` | `outgoing: { images: [{ "docker.io": "https://...", ... }, "backend", "extension", "node"] }` |
+| `parts` of a mirror, the URL of its index | the index of the option `backend` |
+| `gateway: { url: "wss://...", token }` | `outgoing: { pods: [{ url: "wss://...", token }] }` |
+| `gateway: "wss://..."` | `outgoing: { pods: [new URL("wss://...")] }` |
+| `gateway: false` | `outgoing: { pods: [] }` |
+
+New is also that the page asks the next way when a mirror fails: the browser extension, for example.
+The method `apply` rejects now when `kubectl apply` fails.
 
 ## From 1.x to 2.0
 

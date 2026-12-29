@@ -1,15 +1,14 @@
 // Uses the API like a page does: tsc checks index.d.ts with it (mise run lint).
-import { assetFiles, createCluster, createNode, findExtension, invited, runningCluster, type Cluster, type ClusterOptions, type CommandError, type ExecResult, type Extension, type JoiningNode, type RemoteInvitation } from "./index.js";
+import { assetFiles, createCluster, createNode, findExtension, invited, runningCluster, Way, type Cluster, type ClusterOptions, type CommandError, type ExecResult, type Extension, type JoiningNode, type RemoteInvitation } from "./index.js";
 
 const options: ClusterOptions = {
   terminal: document.body,
   assets: new URL("/tabernetes/", location.href),
-  registry: "https://registry.example.com",
+  outgoing: { images: [new URL("https://mirror.example.com"), "backend", "node"], pods: ["node", { url: "wss://gateway.example.com", token: "a token of the page" }] },
   files: { css: false },
   backend: { url: "https://backend.example.com", token: "a token of the page", registries: ["docker.io"], features: ["mirror", "turn"] },
   stun: "stun:stun.example.com:3478",
   turn: { urls: "turn:turn.example.com:3478", username: "a user", credential: "a password" },
-  gateway: { url: "wss://gateway.example.com", token: "a token of the page" },
   builtins: { hi: (args, { write }) => { write(args.join(" ")); return 0; } },
   doom: true,
   llm: false,
@@ -101,15 +100,15 @@ export async function load(ms: number): Promise<number> {
 const other: { readonly tabs: number } | null = await runningCluster({ assets: "/tabernetes/" });
 console.log(other?.tabs);
 createCluster({ links: true, onNodes: (nodes) => { for (const n of nodes) if (n.state === "connected" && !n.here) console.log(n.name); } });
-createCluster({ gateway: "ws://localhost:8090" });
-createCluster({ gateway: false });
-createCluster({ nodeMirror: "first" });
-createCluster({ nodeMirror: false });
+createCluster({ outgoing: { pods: [new URL("ws://localhost:8090")] } });
+createCluster({ outgoing: { images: [], pods: [] } });
+createCluster({ outgoing: { images: [new URL("https://mirror.example.com"), Way.Backend, Way.Extension, Way.Node], pods: [Way.Node] } });
+createCluster({ outgoing: { images: [{ url: "https://mirror.example.com", registries: ["gcr.io"] }] } });
 // @ts-expect-error
-createCluster({ nodeMirror: true });
+createCluster({ outgoing: { images: ["https://mirror.example.com"] } });
 // @ts-expect-error: url is required
-createCluster({ gateway: { token: "a token" } });
-createCluster({ node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
+createCluster({ outgoing: { pods: [{ token: "a token" }] } });
+createCluster({ node: true, outgoing: { images: [{ "docker.io": "https://hub.example.com", "ghcr.io": { url: "https://ghcr.example.com", headers: { A: "b" } } }] } });
 
 if (invited()) createNode({ terminal: document.body, assets: "/tabernetes/" });
 // @ts-expect-error: a node needs an element, to ask before it joins

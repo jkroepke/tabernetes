@@ -267,10 +267,7 @@ with the cluster, and `cluster.join({ here: true })` later:
 const cluster = createCluster({
   terminal: element,
   node: true,
-  registry: {
-    "docker.io": "https://hub-mirror.example.com",
-    "ghcr.io": "https://ghcr-mirror.example.com", // has the node image
-  },
+  backend: "https://backend.example.com", // brings the node image, from ghcr.io
 });
 await cluster.ready; // the prompt
 const node = await cluster.node;
@@ -342,33 +339,38 @@ stun: "stun:stun.example.com:3478",
 turn: { urls: "turn:turn.example.com:3478", username: "user", credential: "password" },
 ```
 
-You can bring mirrors of your own instead, as `registry`. A string is the
-mirror of Docker Hub; for more registries, give a map:
+A Docker node that joined the cluster gets images for the pods in the browser too, while it is connected. The option
+`outgoing` has the ways in their order. This is the default:
 
 ```js
-registry: {
-  "docker.io": "https://hub-mirror.example.com",
-  "ghcr.io": "https://ghcr-mirror.example.com",
+outgoing: { images: ["backend", "extension", "node"], pods: ["backend", "node"] },
+```
+
+When one way does not give an image, the page asks the next one. You can add mirrors of your own, by the name of their
+registry, or a `URL` object of a server with the paths of the backend:
+
+```js
+outgoing: {
+  images: [{ "docker.io": "https://hub-mirror.example.com" }, new URL("https://mirror.example.com"), "extension", "node"],
 },
 ```
 
-An image of another registry without a mirror comes from there directly,
+The last way is always the registry itself,
 which works only if it sends CORS headers and needs no login. A mirror may
 have a login, `https://user:password@hub-mirror.example.com` (Basic auth). It
 keeps bots away but is no secret, because everyone who can open the page can
 read it. The mirror must answer the `OPTIONS` requests without the login, and
 allow the header `Authorization` by name (`*` does not cover it). A `registry:3` in
 proxy mode with a proxy in front that adds `Access-Control-Allow-Origin` for
-GET and HEAD does it. Without a mirror, a pod on a tab
+GET and HEAD does it. Without any way, a pod on a tab
 node with an image of Docker Hub fails with `ErrImagePull` and the rest of the cluster works. Docker
 nodes (`join`) pull as usual.
 
-While a Docker node is connected, it also gets the images of registries that have no mirror for the pods in
-the browser. `nodeMirror: "first"` lets it get all images, and `nodeMirror: false` none.
+[Outgoing connections](https://github.com/jkroepke/tabernetes/wiki/Outgoing-Connections) has all of it.
 
 A visitor with the [browser extension](https://github.com/jkroepke/tabernetes/wiki/Browser-Extension) needs no mirror and
-no node for Docker Hub, gcr.io, ghcr.io, quay.io and registry.k8s.io. The option `extension` has the same values as `nodeMirror`, and
-`findExtension()` tells you whether there is one:
+no node for Docker Hub, gcr.io, ghcr.io, quay.io and registry.k8s.io. It is
+`"extension"` in the list, and `findExtension()` tells you whether there is one:
 
 ```js
 if (!(await findExtension())) showInstallHint();
@@ -385,7 +387,7 @@ backend: { url: "https://backend.example.com", token: "..." },
 
 Everyone who can open the page can read the token. [Internet for Pods](https://github.com/jkroepke/tabernetes/wiki/Internet-for-Pods) shows what limits it.
 
-Without the option, a Docker node that joined the cluster (`join`) is the gateway of the pods while it is connected. `gateway: false` turns that off.
+Without the token, a Docker node that joined the cluster (`join`) is the gateway of the pods while it is connected. `outgoing: { pods: [] }` turns that off.
 
 ## License
 

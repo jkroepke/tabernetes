@@ -10,8 +10,8 @@ that decided something.
 
 - **One program and one address** (Joe, 2026-12-28) for the mirror, the index, the relay and the gateway. Before, a page
   needed a `registry:3` with a hostname and an index service for each registry, a proxy with the rules, and
-  the gateway. The page has one option, `backend` (`web/src/backend.ts`), which only fills in `registry`,
-  `gateway`, `relay` and `turn`: nothing behind them knows of a backend.
+  the gateway. The page has one option, `backend`. `web/src/outgoing.ts` makes mirrors, a gateway, a
+  relay and a TURN server of it: nothing behind them knows of a backend.
 - **Paths**: `/mirror/<registry>/v2/...` and `/index/<registry>/v2/...`. The page appends `/v2/...` to the URL of any
   mirror, so a page of an older release works with them as `url` and `parts`.
 - **The origin of the page decides, there is no login.** The one of the old mirrors was in the source of the page, and cost
@@ -33,8 +33,8 @@ that decided something.
 ## Index
 
 - **A pod starts with parts of its image** (`backend/index/`, `vm/api/parts.ts`,
-  2026-12-26): off unless the page has `backend`, or its mirror in `registry` has `parts`, the URL of an
-  index. A first visitor waited for the download (nginx: 62 MB, 10 s at
+  2026-12-26): off unless the page has `backend`. The index is by the digest of a layer, so it serves
+  the images of every mirror in `outgoing.images` (2026-12-29), with a login of its own (`partsHeaders`). A first visitor waited for the download (nginx: 62 MB, 10 s at
   50 Mbit/s), and a start reads a small part of it. Images stay unmodified, and
   the index is made from the layer at its first pull, so nobody maintains
   profiles.
@@ -98,7 +98,7 @@ that decided something.
 ## Gateway
 
 - **What it is for** (Joe, 2026-12-28): an optional server that opens TCP, UDP and ping for the pods. It is
-  off unless the server and the page (`backend` or `gateway`) have a token, the blog does not have it, and we run none. Without the option,
+  off unless the server and the page (`backend` or `outgoing.pods`) have a token, the blog does not have it, and we run none. Without the option,
   nothing of the network of the pods changes.
 - **Streams, no IP packets.** TCP of the pod ends in its worker (`TCPConnection` of `tcpip.ts`), and the
   server opens a socket of its own. So it needs no root, no TUN device and no NAT, runs in an empty container

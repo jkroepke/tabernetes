@@ -18,6 +18,7 @@
 - [Pods in the tab](Pods)
 - [The VM](The%20VM)
 - [Pod network](Pod%20Network)
+- [Outgoing connections](Outgoing%20Connections)
 - [Backend](Backend)
 - [Cloudflare Worker](Cloudflare%20Worker)
 - [Internet for pods](Internet%20for%20Pods)

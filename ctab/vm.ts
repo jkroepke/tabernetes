@@ -7,7 +7,8 @@ import { Gateway } from "./gateway.ts";
 import { toExtension } from "./extension.ts";
 import { atomics } from "./isolated.ts";
 import { peer, type Peer } from "./links.ts";
-import { nodeGateway, nodeMirror as mirrors } from "./nodegateway.ts";
+import { nodeGateway, nodeMirror } from "./nodegateway.ts";
+import { mirrorsIn } from "./ways.ts";
 import { packed } from "./packed.ts";
 import { machine } from "./usage.ts";
 import type { Bytes, Conn, ConnEvents, Handle, MachineUse, PodConfig, PodEvents, PodWorker, Send, StartOptions, VMOptions, WorkerFailure } from "./types.ts";
@@ -231,7 +232,7 @@ async function frameWorker(url: string, kernelURL: string, isolated: VMOptions["
 
 // vmAPI is the container runtime of a tab. spawn starts the worker: in the shared worker it is a worker of the tab
 // (bridge.ts), since a shared worker cannot start workers.
-export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, internet, nodeMirror, extension, tab, spawn, node, isolated, noSpare }: VMOptions) {
+export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, images, internet, tab, spawn, node, isolated, noSpare }: VMOptions) {
   const abs = (u: string) => new URL(u, location.href).href;
   const url = abs(workerURL), severalKernel = abs(severalURL!);
   const files = { kernelURL: node ? severalKernel : abs(kernelURL), cpuURL: node ? undefined : abs(cpuURL), initURL: abs(initURL) };
@@ -257,8 +258,9 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
     if (spare || timer || node || noSpare) return;
     timer = setTimeout(() => { timer = 0; if (!spare) warmUp(); }, 2000);
   };
-  const byNode = internet === undefined;
-  const gateway = node || internet === false ? undefined : new Gateway(internet ?? (() => nodeGateway.connect(tab)));
+  // for the names that Go asks for; each worker has its own
+  const server = !node && internet?.server ? new Gateway(internet.server) : undefined;
+  const byNode = !node && internet?.node ? new Gateway(() => nodeGateway.connect(tab)) : undefined;
   const stopping = new Set<Promise<void>>(); // promises of machines that write back their volumes
   const running = new Map<Handle, string>(); // the handles of the VMs whose first container runs -> their name
   const machines = new Set<() => void>(); // what ends each machine at once
@@ -274,12 +276,13 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
       spare?.terminate();
       spare = null;
       for (const end of machines) end();
-      gateway?.close();
+      server?.close();
+      byNode?.close();
     },
     unsupported, // why this browser runs no containers, or ""
-    registry,
+    registry: mirrorsIn(images), // for helm
     // asks for the names outside the cluster (k8s/tabernetes/clusternet.go); without it, fetch() stands for them
-    get internet() { return byNode && !nodeGateway.available ? undefined : gateway; },
+    get internet() { return byNode && nodeGateway.available ? byNode : server; },
 
     // start pulls the images and boots the VM.
     start(opts: StartOptions, on: PodEvents): Handle {
@@ -318,7 +321,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           case "flushed": flushed?.(); break;
           case "cpu time": for (const f of asked.splice(0)) f(m.seconds); break;
           case "gateway": void nodeGateway.connect(tab).then((port) => send({ type: "gateway", port }, port ? [port] : [])); break;
-          case "mirror": void mirrors.connect(tab).then((port) => send({ type: "mirror", port }, port ? [port] : [])); break;
+          case "mirror": void nodeMirror.connect(tab).then((port) => send({ type: "mirror", port }, port ? [port] : [])); break;
           case "dial": on.dial?.(m.id, m.proto, m.ip, m.port, m.via); break;
           case "dns": on.dns?.(m.query, (answer) => send({ type: "dns", id: m.id, answer })); break;
         }
@@ -327,17 +330,16 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
       const start = {
         type: "start",
         ...opts,
-        registry,
-        internet: byNode ? { node: nodeGateway.available } : internet,
-        nodeMirror,
-        extension,
+        images,
+        internet,
+        nodeOnline: nodeGateway.available,
         ...files,
       };
       // With spawn, the tab adds the Modules when it passes the message on.
       // Without, this is the tab: what follows waits for the start message.
       let order: Promise<unknown> = spawn ? Promise.resolve(worker.postMessage(start)) : postStart(worker, start);
       const send: Send = (m, transfer = []) => { order = order.then(() => worker.postMessage(m, transfer)); };
-      const unwatch = byNode ? nodeGateway.watch((available) => send({ type: "internet", available })) : () => {};
+      const unwatch = internet?.node ? nodeGateway.watch((available) => send({ type: "internet", available })) : () => {};
       // A TCP connection: write(data), end() sends a FIN, close() ends it,
       // read(n) tells that n bytes of onData are read (for a connection with
       // flow: the pod waits for a reader that falls behind). What Go writes

@@ -60,7 +60,7 @@ const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.
 
 // ?old: a browser without JSPI, ?phone: one whose main pointer is a finger, ?noframe: no frames,
 // ?data: the URLs in data-* attributes, the old way to configure tabernetes.js, ?api: without a terminal,
-// ?own: without a shared worker, ?nodeMirror=first|false&broken=<registry>: that option, and a mirror of a registry that answers nothing
+// ?own: without a shared worker, ?images=node,mirrors&broken=<registry>: the ways to the images in that order, and a mirror of a registry that answers nothing
 const page = (query) => `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -76,11 +76,9 @@ ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedi
 import { createCluster, createNode, findExtension, invited } from "./tabernetes.js";
 const options = {
   terminal: ${query.has("api") ? "undefined" : 'document.getElementById("tabernetes")'},
-  assets: "/", css: false, registry: ${JSON.stringify(registryOption(query))}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
+  assets: "/", css: false, ${env.BACKEND || query.has("nomirror") ? "" : env.MIRROR ? `outgoing: ${JSON.stringify({ images: [{ url: env.MIRROR }, "extension", "node"] })},` : waysTo({ ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) }, query.get("images"))} hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
   onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; }, onStop: (how) => { globalThis.lastStop = how; },
-  ${query.has("extension") ? `extension: ${JSON.stringify(query.get("extension") === "false" ? false : query.get("extension"))},` : ""}
-  ${query.has("nodeMirror") ? `nodeMirror: ${JSON.stringify(query.get("nodeMirror") === "false" ? false : query.get("nodeMirror"))},` : ""}
   ${query.has("own") ? "sharedWorker: false," : ""}
 };
 globalThis.options = options;
@@ -94,15 +92,16 @@ const dataAttributes = () => `
   data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init" data-vm-node-kernel="vm/node/vmlinux.wasm"
   data-registry='${JSON.stringify(mirrors())}' data-hostname="test"`;
 
+// The option for the mirrors. A build before v3 has another one (bench/ and update.cjs run these).
+function waysTo(mirrors, images) {
+  if (!fs.readFileSync(path.join(dist, "tabernetes.js"), "utf8").includes("outgoing.images")) return `registry: ${JSON.stringify(mirrors)},`;
+  return `outgoing: ${JSON.stringify({ images: (images ?? "mirrors,extension,node").split(",").map((way) => (way === "mirrors" ? mirrors : way)) })},`;
+}
+
 function backend() {
   const [url, token] = (env.BACKEND ?? "").split("#");
-  if (env.MIRROR) return { url: env.MIRROR, features: ["mirror"] };
+  if (env.MIRROR) return env.INDEXER && { url: new URL(env.INDEXER).origin, features: ["index"], registries: ["docker.io"] };
   return url && { url, token };
-}
-function registryOption(query) {
-  if (env.MIRROR && env.INDEXER) return { "docker.io": { url: `${env.MIRROR}/mirror/docker.io`, parts: env.INDEXER } };
-  if (env.BACKEND || env.MIRROR || query.has("nomirror")) return undefined;
-  return { ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) };
 }
 const mirrors = () => ({
   "docker.io": hubMirror(), "ghcr.io": `http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io`,
@@ -123,7 +122,7 @@ const npmPage = `<!doctype html>
 <script type="module">
 import { createCluster } from "/npm/index.js";
 const frames = new URLSearchParams(location.search).get("frames");
-globalThis.cluster = createCluster({ terminal: document.getElementById("terminal"), assets: "/npm/assets/", registry: location.origin, frames: frames ?? undefined });
+globalThis.cluster = createCluster({ terminal: document.getElementById("terminal"), assets: "/npm/assets/", outgoing: { images: [{ "docker.io": location.origin }] }, frames: frames ?? undefined });
 </script>
 `;
 

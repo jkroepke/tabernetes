@@ -3,7 +3,7 @@
 import type { Terminal } from "@xterm/xterm";
 import type { MachineUse, VMOptions } from "../../ctab/types.ts";
 
-export type { Internet, Isolated, MachineUse, Registry, VMFiles, VMOptions } from "../../ctab/types.ts";
+export type { ImageWays, Internet, Isolated, MachineUse, VMFiles, VMOptions } from "../../ctab/types.ts";
 
 /** The Go of wasm_exec.js, with the parts of its inside that a snapshot needs (wasm.ts, hibernate.ts). */
 export interface Go {

@@ -48,13 +48,13 @@ if (!(await findExtension())) {
 }
 ```
 
-The option `extension` of `createCluster` says which images come through it:
+The extension is the way `"extension"` for the images in the option [`outgoing`](Outgoing%20Connections). By default, it comes
+after the `backend` and before a Docker node, so it gets what the backend does not have or cannot get. The list changes that:
 
-| Value | Images through the extension |
-| --- | --- |
-| `"fallback"` (default) | those of registries that have no mirror in `registry` or `backend` |
-| `"first"` | all of its registries. The others serve what it cannot get |
-| `false` | none |
+```js
+outgoing: { images: ["extension", "backend", "node"] }, // the extension first
+outgoing: { images: ["backend", "node"] },              // not at all
+```
 
 `findExtension` returns `{ name, version, registries }`, or `null` when there is no extension or the visitor did not allow the page.
 The page cannot tell these two apart, so the hint should name both steps.

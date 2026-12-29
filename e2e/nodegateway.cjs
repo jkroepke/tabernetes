@@ -74,21 +74,21 @@ const IMAGE = `${HOST}:${REGISTRY}/library/nginx:alpine`;
 const start = (tab, name) => tab.sh(`kubectl run ${name} --image ${IMAGE} --overrides '{"spec":{"nodeName":"tab-1"}}'`);
 const NO_MIRROR = "the page has no registry mirror for";
 
-// option: the values of nodeMirror that are not the default, with a mirror of the registry that does not work
-async function option() {
-  for (const value of ["first", "false"]) {
-    const tab = await openTab({ url, query: `nodeMirror=${value}&broken=${HOST}:${REGISTRY}`, log: process.env.VERBOSE ? console.log : undefined });
+// order: the ways to the images, with a mirror of the registry that does not work
+async function order() {
+  for (const images of ["mirrors,node", "node,mirrors", "mirrors"]) {
+    const tab = await openTab({ url, query: `images=${images}&broken=${HOST}:${REGISTRY}`, log: process.env.VERBOSE ? console.log : undefined });
     try {
       await join(tab);
       await new Promise((res) => { setTimeout(res, 3000); });
       const before = pulls;
       await start(tab, "image");
-      if (value === "first") {
-        const r = await tab.sh("kubectl wait --for=condition=Ready pod/image --timeout=60s");
-        check("nodeMirror: first, the node comes before the mirror", !r.code && pulls > before, r.out);
-      } else {
+      if (images === "mirrors") {
         const r = await tab.until("kubectl describe pod image", (x) => x.out.includes("ErrImagePull"), 30000);
-        check("nodeMirror: false, no image through the node", r.ok && pulls === before, r.out);
+        check("only mirrors: no image through the node", r.ok && pulls === before, r.out);
+      } else {
+        const r = await tab.sh("kubectl wait --for=condition=Ready pod/image --timeout=60s");
+        check(`${images}: the image comes through the node`, !r.code && pulls > before, r.out);
       }
     } finally {
       for (const a of agents.splice(0)) a.kill();
@@ -167,7 +167,7 @@ async function option() {
     for (const a of agents.splice(0)) a.kill();
     await tab.close();
   }
-  await option();
+  await order();
   for (const s of servers) s.close();
   fs.rmSync(tmp, { recursive: true });
   console.log(failed ? `${failed} failed` : "all passed");

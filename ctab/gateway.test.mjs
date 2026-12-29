@@ -82,7 +82,6 @@ async function connected(t) {
 test("the option", () => {
   assert.deepEqual(gatewayOption({ url: "wss://gw.example.com", token: "x" }), { url: "wss://gw.example.com/", token: "x" });
   assert.deepEqual(gatewayOption("http://localhost:8090"), { url: "ws://localhost:8090/", token: "" });
-  assert.equal(gatewayOption(undefined), undefined);
   for (const wrong of [{ token: "x" }, "ftp://gw.example.com"]) assert.throws(() => gatewayOption(wrong), TypeError);
 });
 

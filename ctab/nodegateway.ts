@@ -1,4 +1,4 @@
-// The nodes of join --docker as gateways, and as mirrors of the registries (nodeMirror below): the agent of such a node opens the connections of the
+// The nodes of join --docker as gateways, and as mirrors of the registries (nodeMirror below, "node" in the option outgoing): the agent of such a node opens the connections of the
 // pods in the browsers, as backend/gateway/ does, over data channels "gateway" of the WebRTC
 // connection that it has anyway. So nobody runs a server or sets a token, and private networks stay
 // closed.
@@ -6,7 +6,6 @@
 // The shared worker has one list of these nodes, for the pods of all tabs. A tab has its own list for
 // its nodes (join --here), and for everything when there is no shared worker. vm.ts uses the one of
 // where it runs.
-import type { NodeMirror } from "./types.ts";
 
 // The first message, which the agent answers with the same, and it sends it again while the channel is open.
 // One of an older image closes the channel instead. The agent does not begin: Chromium loses a
@@ -68,12 +67,6 @@ export const nodeGateway = {
   /** Resolves to a MessagePort to the first node that answers, or null. */
   connect: (tab?: string) => connect("gateway", (n) => n.ok, tab),
 };
-
-/** The option nodeMirror of createCluster. */
-export function nodeMirrorOption(option: NodeMirror = "fallback"): NodeMirror {
-  if (option !== false && option !== "fallback" && option !== "first") throw new TypeError(`nodeMirror: ${JSON.stringify(option)} is not "fallback", "first" or false`);
-  return option;
-}
 
 /** The nodes as mirrors: a request for an image goes over a channel of its own (vm/api/overport.ts, node/agent/mirror.go). */
 export const nodeMirror = {
