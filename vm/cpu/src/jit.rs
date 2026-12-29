@@ -557,6 +557,9 @@ extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, n: i32) -> i32 {
     }
 }
 
+/// answers of `next_helper`: the next page has the rest of the loop, or something else
+pub static mut NEXT: [u32; 2] = [0; 2];
+
 /// Does the page behind the one of the pc have the `n` instructions at NEXT_AT, which the module has as the rest of a
 /// loop? Then the cell gets the address of the loop. If the page has others, the interpreter runs the loop, until there
 /// is a module without them.
@@ -565,8 +568,8 @@ extern "C" fn next_helper(r: *mut crate::Regs, cell: u32, n: i32) -> i32 {
         let pc = (*r).pc;
         let page = (pc >> 12) + 1;
         let e = (*mmu::XTLB).add(page as usize & mmu::XTLB_MASK);
-        if (*e).x != page {
-            // it is there when the interpreter has been there
+        if (*e).x != page && (page >> 36 != 0 || mmu::walk(page << 12, crate::ACC_EXEC).is_null()) {
+            // it is not mapped: the interpreter gets the fault, if the loop comes to it
             return 0;
         }
         let words = crate::layout::NEXT_AT as *const u32;
@@ -579,10 +582,14 @@ extern "C" fn next_helper(r: *mut crate::Regs, cell: u32, n: i32) -> i32 {
             #[cfg(feature = "smp")]
             core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
             if !cfg!(feature = "smp") || same() {
+                // a new mapping of the next page alone makes it invalid, too
+                mmu::cell_for(page << 12, true);
                 *(cell as *mut u64) = mmu::cell_for(pc, true) ^ leaf_mark(words, n as u32);
+                NEXT[0] = NEXT[0].wrapping_add(1);
                 return 1;
             }
         }
+        NEXT[1] = NEXT[1].wrapping_add(1);
         if let Some(slot) = find(r, pc) {
             let (pm, i) = (pages::meta(slot), (pc as usize & 0xffc) >> 2);
             (*pm).flags |= pages::PAGE_ALONE | pages::PAGE_OWN;
@@ -920,6 +927,9 @@ struct Jit {
     fl: Fl,
     /// may the flags be read before they are written, from an instruction on
     live: [bool; PLACES],
+    /// The same at the start of a loop that goes on in the next page, for its jumps back. In front of it they always may be:
+    /// the next page can have other instructions (`ask_next_page`).
+    turn_live: bool,
     fp: bool,
     /// the module is for programs with flush to zero, too, and this instruction does what that needs
     fz: bool,
@@ -1680,9 +1690,14 @@ impl Jit {
         self.w.on_to = (regs.iter().fold(0, |s, r| s | 1 << r), bytes);
     }
 
+    /// May the flags be read behind a jump of this block to the one at `t`?
+    unsafe fn live_to(&self, t: usize) -> bool {
+        let src = &*self.src;
+        if src.tail != 0 && t == src.head as usize && self.start == t { self.turn_live } else { self.live[t] }
+    }
     /// a jump of the page to the later block at `t`, or to the start of this one
     unsafe fn edge(&mut self, t: usize) {
-        if self.live[t] {
+        if self.live_to(t) {
             if FLOW.on && FLOW.flags[t] != 0 {
                 self.wrong |= FLOW.flags[t] != self.left;
                 FLOW.saved[t] &= self.fl.saved;
@@ -1979,7 +1994,7 @@ impl Jit {
                 self.b(0x4c);
                 self.if_();
                 if again {
-                    if self.live[t] {
+                    if self.live_to(t) {
                         self.save_flags();
                     }
                     self.flush(!0);
@@ -6639,8 +6654,9 @@ pub unsafe fn build(src: &mut Source) -> Made {
     let mut keep = KEEP;
     loop {
         match make(src, keep) {
-            Ok(made) => return made,
-            Err(Why::Split) => src.tail = 0,
+            Ok(made) if made.len != 0 || src.tail == 0 => return made,
+            // the page alone may have room
+            Ok(_) | Err(Why::Split) => src.tail = 0,
             Err(Why::Wrong) if keep => {
                 WRONG += 1;
                 keep = false;
@@ -6778,6 +6794,7 @@ unsafe fn make(src: &Source, keep: bool) -> Result<Made, Why> {
         return Err(Why::Split);
     }
     FINAL = false;
+    let mut asked = false;
     // may the flags be read after they are here, before an instruction writes them? What is
     // not in this module may read them.
     loop {
@@ -6787,7 +6804,7 @@ unsafe fn make(src: &Source, keep: bool) -> Result<Made, Why> {
                 continue;
             }
             let after = if i + 1 < places { !ok[i + 1] || j.live[i + 1] } else { true };
-            let at = |t: i64| !(0..1024).contains(&t) || !ok[t as usize] || j.live[t as usize];
+            let at = |t: i64| !(0..1024).contains(&t) || !ok[t as usize] || if asked && t == src.head as i64 && i as i64 >= t { j.turn_live } else { j.live[t as usize] };
             let insn = j.word(i);
             let op = decode(insn);
             let (reads, writes) = flag_use(op);
@@ -6801,6 +6818,13 @@ unsafe fn make(src: &Source, keep: bool) -> Result<Made, Why> {
             changed |= j.live[i];
         }
         if !changed {
+            if src.tail != 0 && !asked {
+                (j.turn_live, asked) = (j.live[src.head as usize], true);
+                if !j.turn_live {
+                    j.live[src.head as usize] = true;
+                    continue;
+                }
+            }
             break;
         }
     }

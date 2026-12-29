@@ -517,6 +517,10 @@ for AES, but Wasm has none for them, so a round stays about 30 vector instructio
   of GHASH are added before they are reduced: PMULL leaves 18 numbers (`L_SUM`), an EOR of two such sums adds them, and
   only what reads the sum in another way reduces it (`reduce`). A factor with up to four bits, the constant of the
   reduction, is a few shifts (`few_bits`). What could still pay on x86: tables for the key of GHASH; not built, about the same on Arm.
+  Dropped on 2026-12-29: PMULL kept only its factors, and all products of a sum were computed one after the other where the sum was
+  read. The loop of AES-256-GCM went from 3295 to 2597 Arm instructions per 64 bytes (V8 moved 500 numbers less to memory and back), and
+  got 9.6 % slower on the M4 (six tabs of each, no overlap). Probably the CPU does multiplications beside the shuffles of AES when they are
+  spread over the loop, and has nothing for its vector units when they are in one place. So do not count instructions there, measure.
 - **A register that is not in its local**: `Jit::kept` says in which form its value is, `make` makes the value of it. Every
   read goes through `usev`, `vstore` or `edge`, and these call it. So it runs in the middle of the code of any instruction, and has
   locals of its own (`MA`, `MW`, ...): with the ones of the other code it overwrote the first operand of SHADD, ST2 and more. A bail makes the values that it has to store in code of its
@@ -949,13 +953,19 @@ once more, so it had two speeds.
   other jump goes into it, no call, and not more instructions than a block may have. If `make` sees that it is more blocks, it makes the page alone (`Why::Split`).
 - The next page can change, or be another one at another address. So the module asks before the loop (`ask_next_page`): a cell for the
   address of the loop, as for a small function of another page, or `next_helper`, which compares all instructions and marks the page `PAGE_INL`. This is before the
-  loop and not in it, and an interrupt leaves the module, so each way back into the loop asks again.
+  loop and not in it, and an interrupt leaves the module, so each way back into the loop asks again. A review found three mistakes there:
+  - A flush of the next page alone has to make the cell invalid, too (`cell_for` for both pages). Else the loop ran on after `munmap`.
+  - What the flags are before the loop has to be in memory when the module leaves there, although no instruction of the loop reads them: the
+    new instructions of the next page may (`turn_live`).
+  - After a flush of all pages, a loop that always ends in its first page never brings the next one into the TLB of the code. So `next_helper`
+    looks it up itself (`mmu::walk`), or there is a bail each time.
 - When the next page has other instructions, the page gets a module without them, for good (`PAGE_ALONE`), and only for this machine (`PAGE_OWN`).
 - The numbers of instructions in `L_IDX` have 11 bits, and the pc of an instruction is a sum with `PBASE`, no longer an OR.
 - `Source` has the same fields in `vm/host/ahead.ts` (`REST`).
 
-Tests: "a loop that goes on in the next page" in `test/run.test.mjs`, and the one with another next page in `test/ahead.test.mjs`. The fuzzer has
-such loops, too: 5 to 11 in 600 steps with `--rounds 60`.
+Tests: "a loop that goes on in the next page" in `test/run.test.mjs`, and the one with another next page in `test/ahead.test.mjs`.
+`atEnd()` of `test/fuzz.mjs` puts loops there (`--ends 60`), but it does not change code while it runs. `a64_jit_stat` 18 and 19 count how often the next page had
+the rest of a loop, and something else.
 
 ## A loop that looks ahead (2026-12-29, not kept)
 

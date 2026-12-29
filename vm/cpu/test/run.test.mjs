@@ -482,6 +482,57 @@ test("a loop that goes on in the next page: the module of the first one has it a
   }
 });
 
+test("a loop that goes on in the next page: a flush of that page alone, and flags that only its new code reads", async () => {
+  const at = 0x10000000, head = 1000, back = (n, bits) => ((head - 1024 - n) & (2 ** bits - 1)), bytes = (words) => new Uint8Array(words.buffer);
+  // 0: svc; 1: sub x4, x4, #1; cbz x4, 0; mov x3, #1; b head
+  // head: sub x3, x3, #1; cbz x3, 1; add x0, x0, #1 up to 1023; in the next page add x0, x0, #by; b head
+  const first = new Uint32Array(1024).fill(0x91000400), second = (by) => new Uint32Array(1024).fill(0xd4200000).fill(0x91000000 + by * 1024, 0, 1).fill(0x14000000 | back(1, 26), 1, 2);
+  first.set([0xd4000001, 0xd1000484, 0xb4ffffc4, 0xd2800023, 0x14000000 + head - 4]); first.set([0xd1000463, 0xb4000003 | (-head & 0x7ffff) << 5], head);
+  // cmp x0, x1; head: add x2, x2, #1 ...; in the next page subs x3, x3, #1; b.ne head; svc. Then it has cset x5, eq; svc
+  const flags = new Uint32Array(1024).fill(0x91000442), turn = Uint32Array.of(0xf1000463, 0x54000001 | back(1, 19) << 5, 0xd4000001), reads = Uint32Array.of(0x9a9f17e5, 0xd4000001);
+  flags[head - 1] = 0xeb01001f;
+  for (const opts of [{ jit: false }, { threshold: 300 }, { threshold: 300, ahead: 1 }]) {
+    const { k, cpu } = await boot(opts), t = k.exec(elf, ["prog", "hello"]), { space } = t, what = JSON.stringify(opts);
+    const run = (from, regs) => {
+      regs.forEach((v, i) => k.setReg(t, i, BigInt(v))); k.setPc(t, at + 4 * from);
+      cpu.x.a64_set_space(space.pgd, space.asid);
+      for (;;) {
+        const ev = cpu.x.a64_run(t.regs, 5000, 0), va = Number(cpu.dv.getBigUint64(cpu.info + 8, true));
+        if (ev === EV.SYSCALL) return Number(k.reg(t, 0));
+        if (ev === EV.FAULT && !space.fault(va, cpu.dv.getUint32(cpu.info + 4, true))) return `no page at ${va.toString(16)}`;
+        assert(ev === EV.FAULT || ev === EV.BUDGET, `${what}, ${ev}`);
+      }
+    };
+    // its old page keeps the old code, as after a copy on write
+    k.freePage = () => {};
+    space.map(at, 4096, 5, bytes(first));
+    for (const by of [1, 3, 1]) {
+      space.map(at + 4096, 4096, 5, bytes(second(by)));
+      assert.equal(run(head, [0, 0, 0, 5001, 1]), 5000 * (22 + by), `another page, ${what}`);
+      if (by === 3 || !opts.threshold) continue;
+      if (cpu.x.a64_jit_stat(19)) continue; // the module of the first page has no longer the rest of the loop
+      assert(cpu.x.a64_jit_stat(18) > 0, `the module has no loop over the end of its page, ${what}`);
+      // the loop never comes to the next page, after a flush of all: no bail for each time
+      for (let i = 0; i < 2; i++) { run(head, [0, 0, 0, 5001, 1]); run(head, [0, 0, 0, 1, 20_000]); }
+      cpu.x.a64_flush_asid(space.asid);
+      const bails = cpu.x.a64_jit_stat(4);
+      run(head, [0, 0, 0, 1, 1000]);
+      assert(cpu.x.a64_jit_stat(4) - bails < 100, `${cpu.x.a64_jit_stat(4) - bails} bails, ${what}`);
+    }
+    space.unmap(at + 4096, 4096);
+    assert.equal(run(head, [0, 0, 0, 5001, 1]), "no page at 10001000", what);
+    space.map(at, 4096, 5, bytes(flags)); space.map(at + 4096, 4096, 5, bytes(turn));
+    for (let i = 0; i < 100; i++) run(head - 1, [1, 2, 0, 20]);
+    const pa = space.phys(at + 4096, false);
+    cpu.u8.set(bytes(reads), pa);
+    cpu.x.a64_code_changed(pa, pa + 4096);
+    for (const [x1, equal] of [[8, 0n], [7, 1n], [8, 0n]]) {
+      run(head - 1, [7, x1, 0, 1]);
+      assert.equal(k.reg(t, 5), equal, `the flags of 7 and ${x1}, ${what}`);
+    }
+  }
+});
+
 test("a setting before the start of the CPU leaves the samples as they are", async () => {
   const [tick, set] = await Promise.all([{}, { jit: false }].map(async (opts) => (await boot(opts)).cpu.x.a64_jit_stat(16)));
   assert.equal(tick, 1024);

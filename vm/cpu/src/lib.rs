@@ -236,6 +236,7 @@ pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
         20..=29 => jit::DBG[key as usize - 20],
         10 => jit::INLINED,
         17 => jit::WRONG,
+        18..=19 => jit::NEXT[key as usize - 18],
         #[cfg(not(feature = "smp"))]
         12..=15 => ahead::STAT[key as usize - 12],
         16 => interp::TICK as u32,

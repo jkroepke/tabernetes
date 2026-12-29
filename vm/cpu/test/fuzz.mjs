@@ -7,10 +7,11 @@
 // or the loop evaluates without the flags, jumps into the middle of something, faults, the way from the
 // interpreter to a module and back.
 //
-//   fuzz.mjs [--seed 1] [--count 1] [--steps 40000] [--floats 2] [--rounds 0] [--flush 1] [--arrays 4]
+//   fuzz.mjs [--seed 1] [--count 1] [--steps 40000] [--floats 2] [--rounds 0] [--flush 1] [--arrays 4] [--ends 4]
 //
 // --floats: how many percent of the steps compute with floats. --rounds: the same for rounds of AES and GHASH. --flush: with flush to zero, and with numbers
-// next to the smallest normal one. --arrays: how many of 1000 steps are loops over arrays.
+// next to the smallest normal one. --arrays: how many of 1000 steps are loops over arrays, --ends:
+// how many are loops that begin in one page and go on in the next one.
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -40,7 +41,7 @@ const VECTORS = /^(v3|s3|v2|s2|across|pairwise|vshift|sshift|vcvt|scvt|vindexed|
 const INTEGER = /^(addsub|logic|movw|bitfield|extr|adr|adc|ccmp|csel|dp|mul|ldst|ldapr|ldapur|v_ldst|hint|msr_nzcv|ld_literal)/;
 
 // The words of a program: three rounds through `count` steps of one to four instructions each.
-export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0, arrays = 4) {
+export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0, arrays = 4, ends = 4) {
   const next = rng(Math.imul(seed, 7919) + 13), rnd = (n) => next() % n, pick = (list) => list[rnd(list.length)];
   const all = generate(120, seed).filter((c) => !NOT.test(c.cls) && !((c.flags >>> 20) & 31));      // FPCR stays 0
   const integer = generate(480, seed + 1).filter((c) => INTEGER.test(c.cls)), vectors = all.filter((c) => VECTORS.test(c.cls)), together = all.filter((c) => /^(v3|v2|across|vshift|vcvt|vindexed|tbl)/.test(c.cls));
@@ -306,8 +307,18 @@ export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0, ar
   };
 
   const steps = [];
+  let counted = 0, length = 0; // so many steps have so many instructions
+  // a loop over the end of a page, with a jump to it and nothing else in front of it
+  const atEnd = () => {
+    while (counted < steps.length) length += steps[counted++].length;
+    // the page begins with the instruction `first` of it
+    const body = loop(crypt && rnd(2) ? rounds : undefined), first = 1 + rnd(body.length - 1), gap = 1023 - (length + first) % 1024;
+    body[0] = movz(TURNS, 1 + rnd(400));
+    return [0x14000001 + gap, ...Array(gap).fill(0xd503201f), ...body];
+  };
   while (steps.length < count) {
     if (rnd(1000) < arrays) { steps.push(strides()); continue; }
+    if (rnd(1000) < ends) { steps.push(atEnd()); continue; }
     if (rnd(100) < share) { steps.push(rnd(4) ? floats() : loop(floats)); continue; }
     if (crypt && rnd(100) < crypt) { steps.push(rnd(3) ? loop(rounds) : rounds()); continue; }
     const what = rnd(100);
@@ -344,6 +355,7 @@ const WAYS = {
   "modules, each float with its own check": { config: [[12, 0]], opts: { forceJit: true } },
   "modules without tail calls": { config: [[13, 0]], opts: { forceJit: true } },
   "both": { opts: { threshold: 3000 } },
+  "both, small budgets": { small: true, opts: { threshold: 300 } },
 };
 
 async function run(wasm, p, { step = 0, small = false, config = [], opts }, patch = false) {
@@ -381,24 +393,24 @@ async function run(wasm, p, { step = 0, small = false, config = [], opts }, patc
   for (let i = 0; i < 32; i++) state[`x${i}`] = k.reg(t, i).toString(16);
   state.vectors = hash(cpu.u8.subarray(t.regs + REGS.v, t.regs + REGS.v + 512));
   state.data = hash(k.copyIn(t.space, DATA, DATA_SIZE));
-  return { state, undefined_, modules: cpu.modules, again: cpu.x.a64_jit_stat(17) };
+  return { state, undefined_, modules: cpu.modules, again: cpu.x.a64_jit_stat(17), ends: cpu.x.a64_jit_stat(18) };
 }
 
 // Runs the program of a seed in every way. differences: what is not as with one instruction at a time.
-export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps, floats, flush, rounds, arrays } = {}) {
-  const p = program(seed, steps, floats, flush, rounds, arrays), ways = Object.entries(WAYS), differences = [];
+export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps, floats, flush, rounds, arrays, ends } = {}) {
+  const p = program(seed, steps, floats, flush, rounds, arrays, ends), ways = Object.entries(WAYS), differences = [];
   // random words may be undefined instructions: take them out (a load from the code sees that, so once is not enough)
   let undefined_ = 0;
   for (let n = 1; n; undefined_ += n) n = (await run(wasm, p, WAYS["the loop"], true)).undefined_;
-  let want, modules = 0;
+  let want, modules = 0, over = 0;
   for (const [name, way] of ways) {
     const r = await run(wasm, p, way);
-    want ??= r.state; modules = Math.max(modules, r.modules);
+    want ??= r.state; modules = Math.max(modules, r.modules); over = Math.max(over, r.ends);
     // the JIT saw that a module does not do what it was planned to do, and made it without the plan
     if (r.again) differences.push(`${name}: ${r.again} modules were made again`);
     for (const key in want) if (r.state[key] !== want[key]) differences.push(`${name}: ${key} is ${r.state[key]}, not ${want[key]}`);
   }
-  return { differences, words: p.words.length, undefined_, modules, ...want };
+  return { differences, words: p.words.length, undefined_, modules, over, ...want };
 }
 
 if (process.argv[1] === import.meta.filename) {
@@ -406,8 +418,8 @@ if (process.argv[1] === import.meta.filename) {
   const first = arg("seed", 1);
   let bad = 0;
   for (let seed = first; seed < first + arg("count", 1); seed++) {
-    const r = await fuzz(seed, { steps: arg("steps", undefined), floats: arg("floats", undefined), flush: arg("flush", undefined), rounds: arg("rounds", undefined), arrays: arg("arrays", undefined) });
-    console.log(`seed ${seed}: ${r.words} instructions, ${r.undefined_} undefined ones taken out, ${r.instructions} executed, ${r.faults} faults, ${r.modules} modules, ${r.ended === EV.SYSCALL ? "" : `ended early with ${r.ended}, `}${r.differences.length} differences`);
+    const r = await fuzz(seed, { steps: arg("steps", undefined), floats: arg("floats", undefined), flush: arg("flush", undefined), rounds: arg("rounds", undefined), arrays: arg("arrays", undefined), ends: arg("ends", undefined) });
+    console.log(`seed ${seed}: ${r.words} instructions, ${r.undefined_} undefined ones taken out, ${r.instructions} executed, ${r.faults} faults, ${r.modules} modules, ${r.over} loops over the end of a page, ${r.ended === EV.SYSCALL ? "" : `ended early with ${r.ended}, `}${r.differences.length} differences`);
     for (const d of r.differences) console.log("  " + d);
     bad += r.differences.length;
   }
