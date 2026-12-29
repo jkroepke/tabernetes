@@ -1710,7 +1710,9 @@ new pod, both have ~10300. The Ryzen has no two speeds there: ~4250 with and wit
 | first pod of Java, time | 949 and 897 (two copies of `main`) -> 922 ms | +0.7 % |
 
 The CPU time of the first pods is the same on both. SHA-256 of OpenSSL lost 8 % on the M4 in this measurement (417 -> 384 MB/s). Since then,
-loops of more than 48 instructions keep their entries, and its module is byte for byte the one of `main` again.
+loops of more than 48 instructions keep their entries, and its module is byte for byte the one of `main` again. The final build on the M4:
+421 and 422 MB/s for two copies of `main`, 422 with the change, and `sysbench cpu` fast in 4 of 4 pods (`main`: 3 of 8). The other rows are
+from the build before.
 
 ## The price of a module (2026-12-27)
 
