@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   // The project in the dashboard of Cloudflare must have the same name
-  "name": "tabernetes-mirror",
+  "name": "tabernetes",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
