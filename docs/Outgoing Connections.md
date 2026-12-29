@@ -14,8 +14,8 @@ several connections to the outside:
 
 The backend and a CORS proxy are not the same:
 
-- The **backend** is the server of Tabernetes. It has the images, an index with which pods start before their
-  whole image is there, the internet for pods, and the relay of `join`.
+- The **backend** is the server of Tabernetes. It gets the images, has an index with which pods
+  start before their whole image is there, and brings the internet for pods and the relay of `join`.
 - A **CORS proxy** only passes requests for images on to a registry and adds the CORS headers to the answers, so that
   the page can read them. It knows nothing of Tabernetes.
 
