@@ -132,5 +132,19 @@ decided something.
   serial pulls plus back-off made the start take ~3 min. Parked alternatives:
   Netavark (Podman only), RootlessKit (same as `userns.go`),
   gvisor-tap-vsock, bypass4netns.
+- **pasta needs `-a`** (2026-12-29). Without it, pasta forwards new flows to the source address that it saw last from the
+  node (`addr_seen`). A pod that sends to a tab pod has no route and is not masqueraded (flannel leaves 10.244.0.0/16
+  alone), so its packet leaves `eth0` with the IP of the pod, and VXLAN flows of other nodes that start then go to
+  that pod. TCP came through with a retry (a new hash, so another source port of VXLAN), a UDP flow never did: 5 and 9 of
+  64 between two nodes, 0 of 256 with `-a`.
+- **When the way to a Docker node breaks** (2026-12-29, GitHub runner, one node of `join`, one of `join --keep`, TCP, UDP
+  and ping between all pods):
+  - Pods of two Docker nodes do not notice that the browser is away. A paused node is back within 0.1 s, with its connections.
+  - `join`: a cut of 8 s is over after 9 s and open connections go on. After 16.5 s the node is out for good.
+  - `join --keep`: the tab dials again as soon as the connection is `disconnected`, and that closes the old one. So open
+    connections from the browser break after 7 to 11 s, where those of `join` hold up to 16 s. The node answers 2 to 4 s after
+    the end of a cut or pause of 40 s, 14 s after `docker restart`, 3.6 s after a reload of the page, 18 s after the relay is back.
+  - Once, after a reload of the page, a new node and the old one did not reach each other for about 30 s: probably flannel
+    on the old node, whose watch waits longer after each failure, as in every cluster.
 - LAN join: publish the UDP port on all interfaces and pass
   `--advertise <LAN IP>` (the browser hides its IPs behind mDNS).

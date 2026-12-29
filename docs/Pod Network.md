@@ -76,6 +76,24 @@ flowchart LR
 
 Pods on a node with Docker do not reach the tab pods.
 
+## When a connection breaks
+
+The pods of your own browser (tabs and `join --here`) talk inside of the browser. No network is
+involved, so nothing of it can fail. Only a connection to another browser or to Docker can break:
+
+| What happens | Pods in another browser (`join --remote`) | Pods on a node with Docker |
+| --- | --- | --- |
+| 2 % of the packets get lost | nothing breaks, answers take up to half a second longer | the same |
+| No network for less than about 15 seconds, or another Wi-Fi | open connections go on, and nothing is lost: it arrives a second after the network is back | the same with `join --docker`. With `join --keep`, open connections from the browser break after 7 to 11 seconds. |
+| No network for longer | the node leaves the cluster with its pods, and joins again within seconds of the return of the network. A Deployment starts its pods on other nodes, a pod without a controller is gone. | `join --keep`: the node becomes `NotReady`, its pods go on, and it is back when the network is. `join --docker`: the node leaves for good. |
+| The page of the other browser reloads, or the container restarts | the node comes back after about 3 seconds, without pods | `join --keep`: back after about 15 seconds, the pods start again |
+| The tab with the link closes or reloads | the node is gone. The other browser needs a new link. | `join --keep`: back about 3 seconds after a reload, its pods go on. `join --docker`: the node is gone. |
+| The computer of the cluster sleeps | like no network. The tabs and the node of `join --here` go on where they were, with their open connections. | like no network |
+| The relay is away | nothing, it only matters when a browser joins | nothing, until a node of `join --keep` has to connect again |
+
+The pods of two Docker nodes on the same Docker network talk without the browser, so they do not
+notice when it is away.
+
 ## LoadBalancer Services and NodePorts
 
 The page plays the cloud provider: the service controller of the upstream

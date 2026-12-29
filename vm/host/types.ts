@@ -16,7 +16,7 @@ export type Device = (context: DeviceContext) => object;
 
 /** Takes a frame for a kernel. mayDrop: the queue may be too long for it. */
 export type Deliver = (frame: Bytes, mayDrop?: boolean) => void;
-/** The way to another pod: takes frames for it, loses nothing and keeps the order. */
+/** The way to another pod: takes frames for it and keeps the order. Only one to another browser may lose some. */
 export type Link = (frame: Bytes) => void;
 
 /** A timer of the browser, or one of Node.js, which can let the process end. */

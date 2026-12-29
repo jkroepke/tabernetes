@@ -307,6 +307,21 @@ func TestBackends(t *testing.T) {
 
 // TestServicePolicies: which endpoints a client gets with the traffic policies,
 // the source ranges and the affinity of a Service.
+func TestRoutePing(t *testing.T) {
+	// what a ping has in place of a port is its id. flannel masquerades the pods of a real
+	// node with a random one, so it may look like a node port
+	for _, id := range []int{1, 30000, 31234, 32767} {
+		if h, err := route(t.Context(), protocolICMP, "", "100.80.1.7", id, ""); err != nil || !h.answer {
+			t.Errorf("a ping of a node with the id %d: %+v, %v", id, h, err)
+		}
+	}
+	for _, ip := range []string{"10.96.0.20", "10.0.2.1"} {
+		if h, err := route(t.Context(), protocolICMP, "", ip, 1, ""); !errors.Is(err, errDropped) {
+			t.Errorf("a ping of the Service address %s: %+v, %v", ip, h, err)
+		}
+	}
+}
+
 func TestServicePolicies(t *testing.T) {
 	c := testClusterCache(t)
 	c.nodeAt = func(ip string) string {

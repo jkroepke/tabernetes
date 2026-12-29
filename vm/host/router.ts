@@ -144,15 +144,17 @@ export class Router {
 
   /** An IP packet of the node (a view: it is copied). */
   receive(packet: Uint8Array) {
-    if (packet.length < 28) return;
+    // the last fragment of a datagram may have a single byte of data
+    if (packet.length < 21 || packet.length < 28 && !((packet[6] & 0x1f) << 8 | packet[7])) return;
     const f = Network.prototype.frame.call(this, ETH_HEADER + packet.length), v = new DataView(f.buffer);
     f.fill(0, 0, ETH_HEADER);
     f[12] = 8; // IPv4
     f.set(packet, ETH_HEADER);
     let from = v.getUint32(26);
     // An error may come from the node itself, about a packet to one of its pods: it is for the flow of that pod.
-    const at = ETH_HEADER + (f[14] & 15) * 4;
-    if (f[23] === ICMP && isError(f[at]) && f.length >= at + 28) from = v.getUint32(at + 24);
+    // A later fragment of a large ping has data there.
+    const at = ETH_HEADER + (f[14] & 15) * 4, first = !(v.getUint16(20) & 0x1fff);
+    if (f[23] === ICMP && first && isError(f[at]) && f.length >= at + 28) from = v.getUint32(at + 24);
     this.#net(from).receive(f);
   }
 }

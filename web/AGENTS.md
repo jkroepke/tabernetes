@@ -227,6 +227,20 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   (`link` in `podworker.ts`) does not cross the wire. Both sides must have the same version
   of Tabernetes. The relay counts messages (ntfy.sh: per address and day), so a guest
   whose cluster is gone stops after five tries. Test: `e2e/guest.cjs`.
+- **When the way to another browser breaks** (2026-12-29, headless Chromium 159, a link of two TUN devices with delay, loss
+  and cuts between the browsers; TCP, UDP and ping between all pairs of pods):
+  - Packets between pods get lost once 256 frames or 2 MiB of them wait (`full` in `wire.ts`). Without that, a UDP
+    flood of 5 s on a link with 20 Mbit/s put 1.5 GiB into the queue, `kubectl exec` timed out, and the liveness probe
+    killed a pod that had no part in it. With it, `exec` takes 2 to 3 s during the flood. Only packets count and only they get
+    lost: a download over the same wire must not push them out, and everything else has no one who sends it again.
+    TCP is as fast as before: 100 MiB at 157 to 197 Mbit/s, before and after (12 runs).
+  - One ordered channel carries everything, so a lost packet holds up all of it: 50 ms and 2 % loss give peaks of
+    0.4 to 0.7 s, 10 % give 1.1 to 1.4 s. Two pods of the same guest talk over the wire and back, twice the way.
+  - A cut of 3 or 8 s, or another address of the guest: open connections go on, all data arrives, 1 to 3 s after the return.
+    Chromium says `failed` after 16.5 s, Firefox after 22 s: then the guest is out, and joins again without its pods.
+  - The key of the link is in the tab that made it. When that one closes or reloads, the guest calls nobody.
+  - Not built: an ICE restart. After a cut of 60 s and `failed` on both sides, an offer with `iceRestart` brought the same data
+    channel back with all 642 messages of that time, so the pods could stay.
 - **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.ts`, Joe,
   2026-12-28: a choice between the virtual and the real kubelet): the guest runs `nodeVM` of `vmnode.ts`,
   with the image and registry of the cluster, the files of its own page. For the cluster it is a Docker
@@ -234,7 +248,7 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   to the kubelet. The uplink (`nodeNet`) and the packets between nodes (the BroadcastChannel of
   `nodeNetwork`, which ends at the browser) go over the wire. The worker of a VM takes many messages,
   so `ownUplink` lets only those about flows through. The VM has a BroadcastChannel name of its own: a guest in the
-  browser of the cluster would get each packet twice. Packets are dropped once the wire is 256 frames behind. A lost connection ends the VM, there is
+  browser of the cluster would get each packet twice. Packets are dropped when too many wait (`full` in `wire.ts`). A lost connection ends the VM, there is
   no pairing. Test: `e2e/remotenode.cjs`.
 - **`cluster.usage`** (`web/src/usage.ts`, `session_usage` of init, 2026-12-27): for a meter on
   the page of the blog, which calls `tabernetesTerminal.usage()`. A browser tells a page neither
