@@ -136,6 +136,8 @@ export interface SessionHost {
   vm?: ReturnType<typeof import("../../ctab/vm.ts").vmAPI>;
   gpu?: import("./gpu.ts").GPU;
   guest?: GuestInfo;
+  /** the commands doom and llm, if the page turned them on */
+  extras?: string[];
 }
 
 /** A browser elsewhere that runs pods (join --remote). */
@@ -226,6 +228,9 @@ export interface Pods {
   gpu?: string;
   vm?: VMOptions;
 }
+
+/** What the tab tells the session in the shared worker. */
+export type TabConfig = Pods & Pick<SessionHost, "extras">;
 
 /** The servers for WebRTC (connection in relay.ts). */
 export interface ICE {

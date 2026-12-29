@@ -304,6 +304,7 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
         ...pageBuiltins,
         ...options.builtins,
       },
+      extras: (["doom", "llm"] as const).filter((name) => options[name]),
     });
     globalThis.tabernetesTerminal = t;
     if (t.capture) setBusy(false);

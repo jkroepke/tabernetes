@@ -45,6 +45,9 @@
   cluster" instead of "Boot the cluster".
 - `cluster.type(command)` runs a command in the terminal for a button of the page, and
   `cluster.busy` (`onBusy`) tells whether one runs there already.
+- `doom: true` and `llm: true` turn on two commands of the terminal that are off by default:
+  `doom` plays [KubeDoom](Terminal#proxy-and-vnc) against the pods of the namespace `default`, and
+  `llm` runs a [language model](Language%20Models) on the GPU of the visitor. Until v2.4 both were always on.
 - `status` is an element for the status line, and `onNodes` gets the nodes and their
   connections, for a page that draws them itself.
 
@@ -270,7 +273,7 @@ iframe. Without `frames` the service worker therefore forbids scripts too, with 
 
 Before `tabernetes.js` had `createCluster`, a page passed the URLs as `data-*`
 attributes of `<div id="tabernetes">`, and the cluster started as soon as the script ran. This
-still works (`web/src/index.ts`), but use `createCluster` in a new page: the
+still works (`web/src/index.ts`), with `doom` and `llm` turned on, but use `createCluster` in a new page: the
 attributes get no new options, and a later major version removes them.
 
 | Attribute | What |

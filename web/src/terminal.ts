@@ -47,6 +47,8 @@ export interface TerminalOptions {
   wasmSize: number;
   restart?: (() => void) | null;
   builtins?: TerminalBuiltins;
+  /** the commands doom and llm, if the page turned them on */
+  extras: string[];
 }
 
 /** The terminal of a cluster that runs, and what lib.ts puts beside it. */
@@ -207,7 +209,7 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
   globalThis.tabernetes.shell = capture;
   globalThis.tabernetesSession = session;
   term.writeln("");
-  say(`New here? Type ${"\x1b[1m"}tour${"\x1b[0m"} for a walk through the cluster. Or try ${"\x1b[1m"}k version${"\x1b[0m"}, ${"\x1b[1m"}join${"\x1b[0m"}, ${"\x1b[1m"}doom${"\x1b[0m"}, ${"\x1b[1m"}llm${"\x1b[0m"} or ${"\x1b[1m"}help${"\x1b[0m"}.`);
+  say(`New here? Type ${"\x1b[1m"}tour${"\x1b[0m"} for a walk through the cluster. Or try ${["k version", "join", ...opts.extras].map((c) => `\x1b[1m${c}\x1b[0m`).join(", ")} or ${"\x1b[1m"}help${"\x1b[0m"}.`);
 
   // ---- shell ----
   // output shows what the shell writes (jsWriter, tty.go): bytes, which
@@ -281,8 +283,8 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
         "  proxy <name>[:port]      the same for a Service (web, web.<namespace>), the host of an Ingress or",
         "                           HTTPRoute, or an address of the cluster",
         "  vnc <port> [password]    show the VNC server on localhost:<port> on top of the terminal",
-        "  doom                     KubeDoom on the node: shoot the pods of the default namespace",
-        "  llm [model]              deploys a language model to the GPU of a tab (WebGPU)",
+        ...(opts.extras.includes("doom") ? ["  doom                     KubeDoom on the node: shoot the pods of the default namespace"] : []),
+        ...(opts.extras.includes("llm") ? ["  llm [model]              deploys a language model to the GPU of a tab (WebGPU)"] : []),
         "  logs [n]                 the last n lines of the control plane logs",
         "  upload [directory]       put files of your computer into ~ (or drop them on the terminal)",
         "  download <file>...       save files of the shell to your computer",
@@ -523,7 +525,7 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
     }
     tour = null;
     if (commands) return false;
-    for (const l of tourSteps.outro()) say(l);
+    for (const l of tourSteps.outro(opts.extras)) say(l);
     let answer = "";
     try { answer = await ask(tourSteps.joinQuestion); } catch { /* Ctrl-C: no */ }
     if (/^y(es)?$/i.test(answer.trim())) {
@@ -823,7 +825,7 @@ async function joinCluster(term: Terminal, cluster: Cluster, opts: TerminalOptio
   }
   let joined;
   try {
-    joined = await cluster.openSession(opts.pods!, { status: (s) => globalThis.tabernetesStatus(s), isolated: opts.isolated });
+    joined = await cluster.openSession({ ...opts.pods, extras: opts.extras }, { status: (s) => globalThis.tabernetesStatus(s), isolated: opts.isolated });
   } catch (e) {
     throw ended ? Object.assign(new Error(ended), { shown: true }) : e;
   }
@@ -901,6 +903,7 @@ async function bootHere(term: Terminal, opts: TerminalOptions, logs: string[], c
     status: (s) => globalThis.tabernetesStatus(s),
     vm: p.vm ? vmAPI({ ...p.vm, isolated: opts.isolated }) : undefined,
     gpu: p.gpu ? gpuAPI(p.gpu) : undefined,
+    extras: opts.extras,
   };
   const session = await globalThis.tabernetes.openTab(host);
   Object.assign(session, { readFile: async (...a: Parameters<typeof readFile>) => readFile(...a), writeFile: async (...a: Parameters<typeof writeFile>) => writeFile(...a),
