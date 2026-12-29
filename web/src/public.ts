@@ -557,8 +557,8 @@ export interface Cluster {
   /**
    * Deletes the cluster with all its objects, the files in `~` and the
    * images, like the command `reboot`, and boots a new one in this page.
-   * Resolves at the new prompt. Every tab of the page boots again. Needs the
-   * SharedWorker (rejects without one).
+   * Resolves at the new prompt. Every tab of the page boots again. Without a
+   * SharedWorker it is the cluster of this tab, and the page does not reload.
    */
   reset(): Promise<void>;
   /**

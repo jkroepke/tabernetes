@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import zlib from "node:zlib";
 import { coldParts } from "./coldparts.ts";
-import { instantiate, splitData, zstdFrames } from "./wasm.ts";
+import { instantiate, splitData, stopGo, zstdFrames } from "./wasm.ts";
 
 // A module like the ones Go writes: one exported memory "mem", a function
 // that reads a byte of it, a data count section and active data segments.
@@ -180,4 +180,17 @@ test("coldParts: from the tab, and from the file when the tab is gone", async (t
   assert.equal(fetch.mock.callCount(), 1);
   await assert.rejects(read(3), /does not have it/);
   assert.equal(await read(0), "part 0"); // again, after an error
+});
+
+test("stopGo: timers and events do nothing anymore", async () => {
+  let runs = 0;
+  const go = { _scheduledTimeouts: new Map(), _values: [1], _resume() { runs++; } };
+  go._scheduledTimeouts.set(1, setTimeout(() => { go._resume(); runs++; }, 1));
+  const event = () => go._resume(); // like a function of js.FuncOf
+  event();
+  stopGo(go);
+  event();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(runs, 1);
+  assert.deepEqual([go.exited, go._scheduledTimeouts.size, go._values], [true, 0, []]);
 });

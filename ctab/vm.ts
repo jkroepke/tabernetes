@@ -252,12 +252,21 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
   const gateway = node || internet === false ? undefined : new Gateway(internet ?? (() => nodeGateway.connect(tab)));
   const stopping = new Set<Promise<void>>(); // promises of machines that write back their volumes
   const running = new Map<Handle, string>(); // the handles of the VMs whose first container runs -> their name
+  const machines = new Set<() => void>(); // what ends each machine at once
   return {
     version, // of the kernel, for the node
     /** what each of the machines uses (usage.ts) */
     usage: async () => (await Promise.all([...running].map(([handle, name]) => machine(handle, name)))).filter(Boolean) as MachineUse[],
     /** resolves once the machines that were told to stop have written back their volumes */
     stopped: () => Promise.all(stopping),
+    /** ends all machines at once, without a write-back: the cluster is gone, and its volumes too */
+    close() {
+      clearTimeout(timer);
+      spare?.terminate();
+      spare = null;
+      for (const end of machines) end();
+      gateway?.close();
+    },
     unsupported, // why this browser runs no containers, or ""
     registry,
     // asks for the names outside the cluster (k8s/tabernetes/clusternet.go); without it, fetch() stands for them
@@ -366,14 +375,6 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         command(line) { send({ type: "command", line }); },
         add(c) { send({ type: "add", container: c }); },
         stop() {
-          const end = () => {
-            running.delete(handle);
-            unwatch();
-            handle.leave();
-            worker.terminate();
-            for (const c of conns.values()) c.onClose();
-            conns.clear();
-          };
           if (!pv) { end(); return Promise.resolve(); }
           const stopped = new Promise<void>((resolve) => {
             let t: ReturnType<typeof setTimeout> | undefined;
@@ -388,6 +389,16 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           return stopped;
         },
       } satisfies Omit<Handle, keyof Peer>);
+      const end = () => {
+        machines.delete(end);
+        running.delete(handle);
+        unwatch();
+        handle.leave();
+        worker.terminate();
+        for (const c of conns.values()) c.onClose();
+        conns.clear();
+      };
+      machines.add(end);
       return handle;
     },
   };
