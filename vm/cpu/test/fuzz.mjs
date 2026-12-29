@@ -7,9 +7,9 @@
 // or the loop evaluates without the flags, jumps into the middle of something, faults, the way from the
 // interpreter to a module and back.
 //
-//   fuzz.mjs [--seed 1] [--count 1] [--steps 40000] [--floats 2] [--flush 1]
+//   fuzz.mjs [--seed 1] [--count 1] [--steps 40000] [--floats 2] [--rounds 0] [--flush 1]
 //
-// --floats: how many percent of the steps compute with floats. --flush: with flush to zero, and with numbers
+// --floats: how many percent of the steps compute with floats. --rounds: the same for rounds of AES and GHASH. --flush: with flush to zero, and with numbers
 // next to the smallest normal one.
 import fs from "node:fs";
 import path from "node:path";
@@ -40,10 +40,10 @@ const VECTORS = /^(v3|s3|v2|s2|across|pairwise|vshift|sshift|vcvt|scvt|vindexed|
 const INTEGER = /^(addsub|logic|movw|bitfield|extr|adr|adc|ccmp|csel|dp|mul|ldst|ldapr|ldapur|v_ldst|hint|msr_nzcv|ld_literal)/;
 
 // The words of a program: three rounds through `count` steps of one to four instructions each.
-export function program(seed, count = 40000, share = 2, flush = 0) {
+export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0) {
   const next = rng(Math.imul(seed, 7919) + 13), rnd = (n) => next() % n, pick = (list) => list[rnd(list.length)];
   const all = generate(120, seed).filter((c) => !NOT.test(c.cls) && !((c.flags >>> 20) & 31));      // FPCR stays 0
-  const integer = generate(480, seed + 1).filter((c) => INTEGER.test(c.cls)), vectors = all.filter((c) => VECTORS.test(c.cls));
+  const integer = generate(480, seed + 1).filter((c) => INTEGER.test(c.cls)), vectors = all.filter((c) => VECTORS.test(c.cls)), together = all.filter((c) => /^(v3|v2|across|vshift|vcvt|vindexed|tbl)/.test(c.cls));
 
   const reg = () => rnd(26), any = () => (rnd(12) ? reg() : 31), vec = () => rnd(32);
   const other = (...not) => { let r = reg(); while (not.includes(r)) r = reg(); return r; };
@@ -162,7 +162,13 @@ export function program(seed, count = 40000, share = 2, flush = 0) {
     const sum = () => { const p = pick([p1, p2]), s = pick([s1, s2, s3]); return [pmull(p, pick([d1, d2]), pick([h1, h2])), ...(rnd(4) ? round() : []), eor(s, s, p)]; };
     const start = () => pmull(pick([s1, s2, s3]), pick([d1, d2]), pick([h1, h2]));
     const constant = () => [0x0f06e440 + rnd(2) * 2 ** 30 + rnd(2) * 2 ** 16 + m1, 0x5f405400 + (rnd(3) ? 56 : rnd(64)) * 2 ** 16 + rn(m1) + m1, pmull(p1, pick([s1, s2, s3]), m1)];
+    // what else reads or writes them: an instruction may have one operand in a local when it takes the next one
+    const own = () => pick([a, b, c, k1, h1, d1, s1, s2, p1, p2, m1].filter((r) => r !== undefined));
+    const simd = () => { const { cls, insn } = pick(together); return [insn - (insn & 1023) - (cls.startsWith("v3") ? insn & 31 * 2 ** 16 : 0) + (cls.startsWith("v3") ? rm(own()) : 0) + rn(own()) + own()]; };
+    const several = () => [pick([0x4c008000, 0x4c000000, 0x4c004000, 0x4c408000, 0x4c400000, 0x4c404000]) + rnd(4) * 2 ** 10 + rn(base) + own()];
+    const sha = () => [pick([0xce608000, 0xce608400, 0xce608800, 0x5e004000, 0x5e005000, 0x5e006000, 0x5e000000, 0x5e002000]) + rm(own()) + rn(own()) + own()];
     const between = () => pick([
+      simd, simd, simd, simd, several, several, sha, sha,
       () => [0x3dc00000 + rnd(200) * 2 ** 10 + rn(base) + pick([d1, d2, h1, k1, k2])], () => [0x3d800000 + rnd(200) * 2 ** 10 + rn(base) + pick([s1, p1, a, b, d1])],
       () => [0x3dc00000 + rn(gone) + vec()], () => [0x4ea01c00 + rm(a) + rn(a) + b], () => [eor(s1, s2, s3)], () => [eor(p1, s1, p2)], () => [eor(pick(blocks), pick(blocks), k1)],
       () => [0x6e004000 + rm(s1) + rn(s1) + s2], () => [0x4e081c00 + rn(reg()) + pick([a, b, c, d1])], () => [0x54000000 + rnd(16) + 64], constant,
@@ -267,6 +273,7 @@ export function program(seed, count = 40000, share = 2, flush = 0) {
   const steps = [];
   while (steps.length < count) {
     if (rnd(100) < share) { steps.push(rnd(4) ? floats() : loop(floats)); continue; }
+    if (crypt && rnd(100) < crypt) { steps.push(rnd(3) ? loop(rounds) : rounds()); continue; }
     const what = rnd(100);
     const step = what < 3 ? loop() : what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 57 ? special() : what < 60 ? pick([crypto, crypto, rounds])() : what < 65 ? chain() : what < 85 ? random(pick(what < 77 ? integer : all)) : real();
     if (step.length) steps.push(step);
@@ -342,8 +349,8 @@ async function run(wasm, p, { step = 0, small = false, config = [], opts }, patc
 }
 
 // Runs the program of a seed in every way. differences: what is not as with one instruction at a time.
-export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps, floats, flush } = {}) {
-  const p = program(seed, steps, floats, flush), ways = Object.entries(WAYS), differences = [];
+export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps, floats, flush, rounds } = {}) {
+  const p = program(seed, steps, floats, flush, rounds), ways = Object.entries(WAYS), differences = [];
   // random words may be undefined instructions: take them out (a load from the code sees that, so once is not enough)
   let undefined_ = 0;
   for (let n = 1; n; undefined_ += n) n = (await run(wasm, p, WAYS["the loop"], true)).undefined_;
@@ -363,7 +370,7 @@ if (process.argv[1] === import.meta.filename) {
   const first = arg("seed", 1);
   let bad = 0;
   for (let seed = first; seed < first + arg("count", 1); seed++) {
-    const r = await fuzz(seed, { steps: arg("steps", undefined), floats: arg("floats", undefined), flush: arg("flush", undefined) });
+    const r = await fuzz(seed, { steps: arg("steps", undefined), floats: arg("floats", undefined), flush: arg("flush", undefined), rounds: arg("rounds", undefined) });
     console.log(`seed ${seed}: ${r.words} instructions, ${r.undefined_} undefined ones taken out, ${r.instructions} executed, ${r.faults} faults, ${r.modules} modules, ${r.ended === EV.SYSCALL ? "" : `ended early with ${r.ended}, `}${r.differences.length} differences`);
     for (const d of r.differences) console.log("  " + d);
     bad += r.differences.length;
