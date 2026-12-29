@@ -19,6 +19,7 @@
 // INDEXER URL of the index of backend/ for docker.io (its mirror asks this server): the page starts pods with parts of an image
 // REGISTRIES  more registries that need no token, for example registry.k8s.io,quay.io
 // BACKEND URL of backend/, with the token as its fragment: the page has the option backend and no other mirror
+// MIRROR  URL of the Worker in contrib/cloudflare/: the images come from there. With INDEXER, pods start with parts of an image
 // RATE    MB/s of all blobs together, the ranges and the indexes too (default: no limit)
 // LINK    1: the files of the page have the same link as the blobs
 // ISOLATED 1: the page is cross-origin isolated by its own headers
@@ -74,7 +75,7 @@ ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedi
 import { createCluster, createNode, invited } from "./tabernetes.js";
 const options = {
   terminal: ${query.has("api") ? "undefined" : 'document.getElementById("tabernetes")'},
-  assets: "/", css: false, registry: ${JSON.stringify(env.BACKEND ? undefined : { ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) })}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
+  assets: "/", css: false, registry: ${JSON.stringify(registryOption(query))}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
   onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; }, onStop: (how) => { globalThis.lastStop = how; },
   ${query.has("nodeMirror") ? `nodeMirror: ${JSON.stringify(query.get("nodeMirror") === "false" ? false : query.get("nodeMirror"))},` : ""}
@@ -92,7 +93,13 @@ const dataAttributes = () => `
 
 function backend() {
   const [url, token] = (env.BACKEND ?? "").split("#");
+  if (env.MIRROR) return { url: env.MIRROR, features: ["mirror"] };
   return url && { url, token };
+}
+function registryOption(query) {
+  if (env.MIRROR && env.INDEXER) return { "docker.io": { url: `${env.MIRROR}/mirror/docker.io`, parts: env.INDEXER } };
+  if (env.BACKEND || env.MIRROR) return undefined;
+  return { ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) };
 }
 const mirrors = () => ({
   "docker.io": hubMirror(), "ghcr.io": `http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io`,
