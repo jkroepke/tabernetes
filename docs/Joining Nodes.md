@@ -194,12 +194,15 @@ sequenceDiagram
 - **The link is for one browser.** Its key is in the part of the link that no server
   sees. Once a browser has joined, the link is worthless, and that browser gets a new
   key, with which it comes back after a reload or a lost connection.
+- **A lost connection ends nothing for five minutes.** The pods run on, the node becomes `NotReady`
+  as every node without network, and once the two browsers find each other again, even open connections go
+  on where they were ([details](Pod%20Network#when-a-connection-breaks)). After a reload the pods are gone.
 - **The other browser gets no access to the cluster**, only its pods with their Secrets
   and ServiceAccount tokens, like every node.
 - **Keep the page open**, on a phone also the screen. The page keeps the screen on where
-  the browser allows it. iOS stops a page in the background: the node goes a moment later,
-  a Deployment starts its pods elsewhere, and the phone joins again when you come back to
-  the page.
+  the browser allows it. iOS stops a page in the background: the node becomes `NotReady`, and goes on
+  when you come back to the page within five minutes. Later, the node is gone, a Deployment starts its pods elsewhere, and the
+  phone joins again without them.
 - **The tab with the link stays open.** The connection ends in that tab.
 - **Volumes stay in the browser of the cluster.** A PersistentVolumeClaim of the class
   `standard` is in its storage, so the pod does not run in the other browser.
@@ -244,7 +247,8 @@ flowchart LR
 - The node has a token to join, as a Docker node has: its kubelet talks to the kube-apiserver itself.
 - Its pods reach those of the tabs, of other browsers and of the nodes from `join --here`. Docker
   nodes are not in that network.
-- After a reload or a lost connection the VM starts again, and the browser joins as a new node.
+- After a reload the VM starts again, and the browser joins as a new node. A lost connection is like one of any
+  other browser, but `kubectl exec`, `logs -f` and `port-forward` to its pods end.
 
 ## Paired nodes
 
@@ -283,9 +287,14 @@ the paired nodes (the other nodes of the last visit go), and every tab dials
 them, every 5 s while the node is unreachable, then less often (up to once a
 minute). A node with no tab is `NotReady`, its pods stay.
 
+After an outage, the tab offers the connection that it had once more, with the addresses that both sides have now (an
+ICE restart). So the TCP connections between the pods of the browser and those of the node go on, if it was no longer than
+five minutes. A node image older than the page, and Firefox after about 20 seconds, make a new connection instead,
+and only the pods go on.
+
 The container runs with `--restart unless-stopped` and without `--rm`, so
 after a restart the kubelet keeps its certificate; the tabs see the connection
-drop and dial again (about 12 s). A paired node sends no goodbye, because a
+drop and dial again (about 15 s). A paired node sends no goodbye, because a
 `docker stop` or a reboot of the host is no reason to leave. `unjoin <node>`
 removes the pairing, the node and its pods.
 
