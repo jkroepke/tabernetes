@@ -495,25 +495,43 @@ Base -> with it, first pods, JOK-PC:
 An instruction of AES, SHA or PMULL was a call of the interpreter's function, ~15 ns for the work of
 a nanosecond. Wasm has nothing like them, but the code for one fits into a module
 (`src/jit_crypto.rs`). On an M4, AES-128-GCM went from 97 to 324 MB/s and SHA-256 from 160 to 387; the start of nginx did
-not change ([BENCH.md](BENCH.md#code-for-the-crypto-instructions-2026-12-26)).
+not change ([BENCH.md](BENCH.md#code-for-the-crypto-instructions-2026-12-26)). The processor of the host has instructions
+for AES, but Wasm has none for them, so a round stays about 30 vector instructions.
 
 - **AES**: the S-box is an inversion in GF(2^8), and with nibbles of a tower field that is a few
   byte shuffles with tables of 16 bytes (`crypto::tables` computes them, the interpreter uses the same).
   AESE and the AESMC behind it are one step, with tables that have the result already multiplied. The
   tables are below address 4096, so a load of one is one instruction of Arm. `relaxed_swizzle` where
   the host has it: every index is below 16 or has bit 7, where it gives the same on every CPU.
-- **PMULL**: 32 multiplications of numbers with three empty bits between any two, 16 for the
-  low half and 16 with all bits in the other order for the high one. ~15 ns on the Xeon, and more
-  than half of AES-GCM now. What could still pay on x86: tables for the operand that stays the
-  same at a place in the code (the key of GHASH), ~50 instead of ~120 instructions; not built.
+- **Between two rounds** (2026-12-29) a state stays in the form that the S-box takes (`T_ENC_KEEP`), and the
+  keys get that form once per block, or before the loop (`before_loop`). ShiftRows is part of the shuffles of
+  MixColumns. On Arm, V8 makes the mask of a shuffle with constants out of about 10 instructions each time, unless
+  it is a pattern that Arm has (`rev32`, `rev64`, `ext`, `zip`, `dup`), and there were three or four in a round. So a
+  shuffle is one of those, or a swizzle with a table that is in a local for the whole block (`table`).
+- **PMULL**: numbers with three empty bits between any two are multiplied as integers. Karatsuba, twice, makes 9
+  multiplications of 16 for the low half, and 9 more with all bits in the other order for the high one. The products
+  of GHASH are added before they are reduced: PMULL leaves 18 numbers (`L_SUM`), an EOR of two such sums adds them, and
+  only what reads the sum in another way reduces it (`reduce`). A factor with up to four bits, the constant of the
+  reduction, is a few shifts (`few_bits`). What could still pay on x86: tables for the key of GHASH; not built, about the same on Arm.
+- **A register that is not in its local**: `Jit::kept` says in which form its value is, `make` makes the value of it. Every
+  read goes through `usev`, `vstore` or `edge`, and these call it. A bail makes the values that it has to store in code of its
+  own before it leaves, so the registers are right at each fault. To leave out the values that nothing reads after a fault
+  would save 3 % of the instructions of the GCM loop; not done, because the fuzzer could not check the registers at faults any more.
+- **Blocks with AES or PMULL have up to 240 instructions** (`LONG_BLOCK`), not 48: the loop of AES-GCM in OpenSSL has 175,
+  and all that is kept ends with the block.
 - **SHA-1 and SHA-256**: the four rounds on 32-bit locals. Two things made more of it (SHA-256 157 ->
   252 -> 303 MB/s, Node.js): SHA256H and the SHA256H2 behind it do the same rounds, so with the move
   between them (`vcopy`) they are compiled once; and the words of the state stay in locals from
   one instruction to the next (`lanes`), because each round waits for the one before and the way
   through a vector costs a few cycles.
 - **SHA-512**: the same on 64-bit locals, two rounds. It is reported now. SHA3 is not: OpenSSL does not use it here.
+- **Web Crypto is no way out** (2026-12-29): a call from a worker of Chrome takes 4 us, and 14 us for 16 KiB of AES-128-GCM
+  (1200 MB/s, cloud), so it is fast enough. But it takes a whole message and answers later, and the CPU sees single rounds. It would
+  need a profile of the functions of each library. The other way is a driver of the kernel, for programs with kernel TLS or `AF_ALG` only.
 - Checks: `test/difftest.mjs --class '^(aes|sha2|sha3|sha512.*|v3diff)$'` against QEMU, and
-  `crypto()` of `test/fuzz.mjs` for the pairs and what stays in locals. `a64_jit_config(8, 0)` gives the
+  `crypto()` and `rounds()` of `test/fuzz.mjs` for the pairs, what stays in locals and faults between rounds.
+  `arm_host` decides one instruction of the code, so run the fuzzer with a build that has it fixed to `true`, too.
+  `a64_jit_config(8, 0)` gives the
   calls back. Speed in a browser: the workload `crypto` of `../test/browser/run.cjs`.
 
 ## Code for the vector instructions of numeric code (2026-12-26)

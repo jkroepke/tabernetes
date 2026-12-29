@@ -26,65 +26,101 @@ const XOR: u32 = 81;
 const AND: u32 = 78;
 const OR: u32 = 80;
 
-/// ShiftRows and its inverse
-const SHIFT: [u8; 16] = [0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11];
-const UNSHIFT: [u8; 16] = [0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3];
-/// each word of 32 bits rotated right by n bytes
-const fn ror(n: u8) -> [u8; 16] {
-    let mut m = [0; 16];
-    let mut i = 0;
-    while i < 16 {
-        m[i] = (i as u8 & 12) | (i as u8 + n) & 3;
-        i += 1;
-    }
-    m
+/// What a V register is whose value is not in its local: a state of AES as k + i * z (`crypto::T_ENC_KEEP`), of the
+/// inverse, or 3 + the number of a sum of products
+pub(super) const L_ENC: u8 = 1;
+pub(super) const L_DEC: u8 = 2;
+pub(super) const L_SUM: u8 = 3;
+/// v128: the states, keys in that form (for AESE, for AESD), the tables, registers with the bits of each half in the other order
+const STATE: u32 = VT_END + 16;
+const KEY: u32 = STATE + 32;
+const TAB: u32 = KEY + 64;
+const REV: u32 = TAB + crypto::N_TABLES as u32;
+/// i64: the parts of two factors, and sums of products: nine for the low half of the result, nine for the high one
+const X0: u32 = REV + 32;
+const Y0: u32 = X0 + 9;
+const SUMS: u32 = Y0 + 9;
+const NSUMS: u32 = 12;
+/// every fourth bit
+const FOURTH: u32 = SUMS + 18 * NSUMS;
+pub(super) const LOCALS: u32 = FOURTH + 1;
+/// the type of these locals
+pub(super) const fn local_type(l: u32) -> u8 {
+    if l < X0 { 0x7b } else { 0x7e }
+}
+
+/// Is it AESE, AESD, AESMC, AESIMC or a PMULL of 64 bits?
+pub(super) fn is_long(insn: u32) -> bool {
+    insn & 0xffff_cc00 == 0x4e28_4800 || insn & 0xbfe0_fc00 == 0x0ee0_e000
 }
 
 impl Jit {
-    /// a constant of `crypto::tables`
+    /// a constant of `crypto::tables`: loaded once in a block
     #[inline(never)]
     unsafe fn table(&mut self, n: usize) {
+        if self.tabs >> n & 1 != 0 {
+            return self.get(TAB + n as u32);
+        }
         self.own(TABLES_AT);
         self.simd(0);
         self.u(4);
         self.u(off(TABLES_AT) + 16 * n as u32);
+        if self.extra == 0 {
+            self.tee(TAB + n as u32);
+            self.tabs |= 1 << n;
+        }
     }
     /// the bytes of table n that the vector in `l` selects: 0 for a byte with bit 7
     #[inline(never)]
     unsafe fn look(&mut self, n: usize, l: u32) {
         self.table(n);
         self.get(l);
+        self.swizzle();
+    }
+    unsafe fn swizzle(&mut self) {
         self.simd(if RELAXED { 0x100 } else { 14 });
     }
-    /// the bytes of `l` in the order of m
+    /// the bytes of `l` in the order of table n
     #[inline(never)]
-    unsafe fn order(&mut self, l: u32, m: &[u8; 16]) {
+    unsafe fn order(&mut self, l: u32, n: usize) {
         self.get(l);
-        self.get(l);
-        self.shuffle(m);
+        self.table(n);
+        self.swizzle();
+    }
+    /// the bytes on the stack in the order of table n
+    unsafe fn in_order(&mut self, n: usize) {
+        self.table(n);
+        self.swizzle();
     }
     /// the low and the high halves of the bytes on the stack to two locals
     #[inline(never)]
     unsafe fn nibbles(&mut self, lo: u32, hi: u32) {
         self.tee(lo);
         self.c32(4);
-        self.simd(141);
-        self.table(crypto::T_LOW);
-        self.simd(AND);
+        if arm_host() {
+            self.simd(109);
+        } else {
+            // x86 has no shift of bytes
+            self.simd(141);
+            self.table(crypto::T_LOW);
+            self.simd(AND);
+        }
         self.set(hi);
         self.get(lo);
         self.table(crypto::T_LOW);
         self.simd(AND);
         self.set(lo);
     }
-    /// The bytes on the stack are the input of the S-box (`dec`: of the inverse one). VA and VB
-    /// are what the tables of the results take then.
-    unsafe fn sbox(&mut self, dec: bool) {
-        let t = if dec { crypto::T_DEC } else { crypto::T_ENC };
+    /// a byte as k + i * z: the tables at `t` for its halves
+    unsafe fn split(&mut self, t: usize, high: usize) {
         self.nibbles(VA, VB);
         self.look(t, VA);
-        self.look(t + 1, VB);
+        self.look(high, VB);
         self.simd(XOR);
+    }
+    /// The bytes on the stack are the input of the S-box (or of the inverse one) as k + i * z. VA and VB
+    /// are what the tables of the results take then.
+    unsafe fn sbox(&mut self) {
         self.nibbles(VA, VB); // k, i
         self.get(VA);
         self.get(VB);
@@ -128,54 +164,67 @@ impl Jit {
             4 | 5 => {
                 let dec = op == 5;
                 let mix = self.followed_by(insn & !(31 << 5 | 31 << 12) | rd << 5 | (op + 2) << 12);
-                self.vget(rd);
-                self.vget(rn);
-                self.simd(XOR);
-                self.set(VA);
-                self.order(VA, if dec { &UNSHIFT } else { &SHIFT });
-                self.sbox(dec);
-                match (dec, mix) {
-                    (false, false) => {
-                        self.result(crypto::T_ENC + 2);
-                        self.table(crypto::T_63);
-                        self.simd(XOR);
-                    }
-                    (true, false) => self.result(crypto::T_DEC + 2),
-                    (false, true) => {
-                        // 2a ^ 3a of the next row ^ a of the ones after it
-                        self.result(crypto::T_ENC + 2);
-                        self.set(VC);
-                        self.result(crypto::T_ENC + 4);
-                        self.set(VD);
-                        self.order(VC, &ror(1));
-                        self.set(VE);
-                        self.get(VD);
-                        self.order(VD, &ror(1));
-                        self.simd(XOR);
-                        self.get(VE);
-                        self.simd(XOR);
-                        self.get(VC);
-                        self.get(VE);
-                        self.simd(XOR);
-                        self.set(VE);
-                        self.order(VE, &ror(2));
-                        self.simd(XOR);
-                        self.table(crypto::T_63);
-                        self.simd(XOR);
-                    }
-                    (true, true) => {
+                let kind = if dec { L_DEC } else { L_ENC };
+                let first = if dec { crypto::T_DEC } else { crypto::T_ENC };
+                if self.kept[rd as usize] == kind && rn != rd {
+                    self.key(rn, dec);
+                    self.get(STATE + rd);
+                    self.simd(XOR);
+                } else {
+                    self.vget(rd);
+                    self.vget(rn);
+                    self.simd(XOR);
+                    self.split(first, first + 1);
+                }
+                // does the next round follow?
+                let keep = mix && self.may_keep() && self.next_use(rd, 2).is_some_and(|w| w & !(31 << 5) == insn & !(31 << 5));
+                if dec {
+                    self.in_order(crypto::T_UNSHIFT);
+                    self.sbox();
+                    let t = if keep { crypto::T_DEC_KEEP } else { crypto::T_DEC + 4 };
+                    if mix {
                         // 14a ^ 11a of the next row ^ 13a ^ 9a
-                        self.result(crypto::T_DEC + 4);
-                        for i in 1..4u8 {
-                            self.result(crypto::T_DEC + 4 + 2 * i as usize);
-                            self.set(VC);
-                            self.order(VC, &ror(i));
+                        self.result(t + 6);
+                        for i in (0..3).rev() {
+                            self.in_order(crypto::T_ROR1);
+                            self.result(t + 2 * i);
                             self.simd(XOR);
                         }
+                    } else {
+                        self.result(crypto::T_DEC + 2);
+                    }
+                } else {
+                    self.sbox();
+                    if mix {
+                        // 2a ^ 3a of the next row ^ a of the ones after it
+                        let t = if keep { crypto::T_ENC_KEEP } else { crypto::T_ENC + 2 };
+                        self.result(t);
+                        self.set(VC);
+                        self.result(t + 2);
+                        self.in_order(crypto::T_SHIFT);
+                        self.order(VC, crypto::T_SHIFT1);
+                        self.simd(XOR);
+                        self.tee(VD);
+                        self.order(VC, crypto::T_SHIFT3);
+                        self.simd(XOR);
+                        self.order(VD, crypto::T_ROR1);
+                        self.simd(XOR);
+                    } else {
+                        self.result(crypto::T_ENC + 2);
+                        self.in_order(crypto::T_SHIFT);
+                    }
+                    if !keep {
+                        self.table(crypto::T_63);
+                        self.simd(XOR);
                     }
                 }
                 self.cur += mix as usize;
-                self.vset(rd);
+                if keep {
+                    self.set(STATE + rd);
+                    self.keep(rd, kind);
+                } else {
+                    self.vset(rd);
+                }
             }
             6 | 7 => {
                 self.vget(rn);
@@ -184,14 +233,14 @@ impl Jit {
                     // the same after a ^= 4 * (a ^ a of the row after the next)
                     self.get(VC);
                     self.get(VC);
-                    self.order(VC, &ror(2));
+                    self.order2(VC);
                     self.simd(XOR);
                     self.xtime();
                     self.xtime();
                     self.simd(XOR);
                     self.set(VC);
                 }
-                self.order(VC, &ror(1));
+                self.order(VC, crypto::T_ROR1);
                 self.set(VE);
                 self.get(VC);
                 self.get(VE);
@@ -200,7 +249,7 @@ impl Jit {
                 self.xtime();
                 self.get(VE);
                 self.simd(XOR);
-                self.order(VC, &ror(2));
+                self.order2(VC);
                 self.simd(XOR);
                 self.vset(rd);
             }
@@ -222,82 +271,363 @@ impl Jit {
         self.simd(XOR);
     }
 
+    /// the words of `l` rotated by two bytes: one instruction of Arm
+    unsafe fn order2(&mut self, l: u32) {
+        self.get(l);
+        self.get(l);
+        self.shuffle(&[2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13]);
+    }
+
+    // --- values that are not in the local of their register ---
+    // A round of AES and a product of GHASH give a value that only the next round, or the next sum, reads. In
+    // the form that this one takes it costs about half. `kept` says what the register is, `make` makes the
+    // value of it. Like the other registers it may be missing in memory (`later`): a bail makes
+    // it on its way out.
+
+    /// may the result of this instruction be such a value?
+    unsafe fn may_keep(&self) -> bool {
+        FINAL && FLOW.on && self.extra == 0 && !self.w.on
+    }
+    /// is this instruction the last one of the block?
+    unsafe fn last_at(&self, i: usize) -> bool {
+        i >= 1023 || self.leader[i + 1] != 0 || !bit(&(*self.src).ran, i + 1) || jump_target(self.word(i), i).is_some() || matches!(decode(self.word(i)), Op::Br | Op::Blr | Op::Ret)
+    }
+    /// The next instruction of the block, `from` behind this one or later, that reads V n. None: the value may
+    /// be read elsewhere, or by nothing.
+    unsafe fn next_use(&self, n: u32, from: usize) -> Option<u32> {
+        let mut i = self.cur;
+        while !self.last_at(i) {
+            i += 1;
+            if i >= self.cur + from {
+                if FLOW.reads[i] >> 32 >> n & 1 != 0 {
+                    return Some(self.word(i));
+                }
+                if FLOW.may[i] >> 32 >> n & 1 != 0 {
+                    return None;
+                }
+            }
+        }
+        None
+    }
+    /// V n has a value of this kind now, as `vset`.
+    unsafe fn keep(&mut self, n: u32, kind: u8) {
+        self.moved(n);
+        self.vwritten |= 1 << n;
+        self.vloaded |= 1 << n;
+        self.kept[n as usize] = kind;
+        if !self.later(1 << 32 << n) {
+            self.vstore(n);
+        }
+    }
+    /// The value of V n into its local, if it is not there
+    #[inline(never)]
+    pub(super) unsafe fn make(&mut self, n: u32) {
+        match self.kept[n as usize] {
+            0 => return,
+            k @ (L_ENC | L_DEC) => {
+                let t = if k == L_ENC { crypto::T_ENC_BACK } else { crypto::T_DEC_BACK };
+                self.get(STATE + n);
+                self.split(t, t + 1);
+            }
+            k => self.reduce((k - L_SUM) as u32),
+        }
+        self.set(L_V + n);
+        // behind an if, the way beside it has not done this
+        if self.extra == 0 {
+            self.kept[n as usize] = 0;
+        }
+    }
+    /// all of these registers
+    pub(super) unsafe fn make_all(&mut self, which: Set) {
+        for n in 0..32 {
+            if which >> 32 >> n & 1 != 0 {
+                self.make(n);
+            }
+        }
+    }
+    /// The registers of the set whose value a bail has to make first
+    pub(super) unsafe fn unsettled(&self, which: Set) -> Set {
+        (0..32).filter(|&n| which >> 32 >> n & 1 != 0 && self.kept[n as usize] != 0).fold(0, |s, n| s | 1 << 32 << n)
+    }
+    /// the key in V n in the form of a state
+    unsafe fn key(&mut self, n: u32, dec: bool) {
+        self.usev(n);
+        let l = KEY + 32 * dec as u32 + n;
+        if self.keys[dec as usize] >> n & 1 != 0 {
+            return self.get(l);
+        }
+        self.get(L_V + n);
+        let t = if dec { crypto::T_DEC } else { crypto::T_ENC };
+        self.split(if dec { t } else { crypto::T_ENC_KEY }, t + 1);
+        if self.extra == 0 {
+            self.tee(l);
+            self.keys[dec as usize] |= 1 << n;
+        }
+    }
+
     /// PMULL and PMULL2 of 64 bits. The integer product of numbers that have only every fourth
     /// bit has the carries in the bits between them. That gives the low half, and the low half
     /// of the product with the bits in the other order is the high one.
     unsafe fn pmull(&mut self, insn: u32) {
         let (rd, rn, rm) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31);
-        let q = insn & (1 << 30) != 0;
-        self.vget(rn);
-        self.vget(rm);
-        let h = q as u8 * 8;
-        let mut m = [0u8; 16];
-        for i in 0..8 {
-            m[i as usize] = h + i;
-            m[8 + i as usize] = 16 + h + i;
+        let lane = (insn >> 30 & 1) as u8;
+        if lane == 0 && FINAL {
+            for (x, c) in [(rn, rm), (rm, rn)] {
+                if let Some(c) = self.constant(c, self.cur).filter(|c| c.count_ones() <= 4 && *c != 0) {
+                    self.usev(rm);
+                    self.usev(rn);
+                    self.few_bits(x, c);
+                    return self.vset(rd);
+                }
+            }
         }
-        self.shuffle(&m);
-        self.set(VC);
-        self.holes(VC);
+        let sum = self.may_keep().then(|| self.free_sum()).flatten().filter(|_| self.next_use(rd, 1).is_some_and(|w| w & 0xffe0_fc00 == 0x6e20_1c00));
+        self.usev(rn);
+        self.usev(rm);
+        let to = sum.unwrap_or(NSUMS - 1);
+        for half in 0..2 {
+            for (n, at) in [(rn, X0), (rm, Y0)] {
+                self.parts(n, lane, half != 0, at);
+            }
+            for i in 0..9 {
+                self.get(X0 + i);
+                self.get(Y0 + i);
+                self.b(0x7e);
+                self.set(SUMS + 18 * to + 9 * half + i);
+            }
+        }
+        if sum.is_some() {
+            self.keep(rd, L_SUM + to as u8);
+        } else {
+            self.reduce(to);
+            self.vset(rd);
+        }
+    }
+    /// EOR of two sums of products. False: they are something else.
+    unsafe fn add_sums(&mut self, insn: u32) -> bool {
+        let (rd, rn, rm) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31);
+        let (a, b) = (self.kept[rn as usize], self.kept[rm as usize]);
+        if a < L_SUM || b < L_SUM || !self.may_keep() || !self.next_use(rd, 1).is_some_and(|w| w & 0xffe0_fc00 == 0x6e20_1c00) {
+            return false;
+        }
+        // the place of V d is free, also for the result: each number is read before it is written
+        let old = core::mem::replace(&mut self.kept[rd as usize], 0);
+        let Some(to) = self.free_sum() else {
+            self.kept[rd as usize] = old;
+            return false;
+        };
+        for i in 0..18 {
+            self.get(SUMS + 18 * (a - L_SUM) as u32 + i);
+            self.get(SUMS + 18 * (b - L_SUM) as u32 + i);
+            self.b(0x85);
+            self.set(SUMS + 18 * to + i);
+        }
+        self.keep(rd, L_SUM + to as u8);
+        true
+    }
+    /// a place for a sum; the last one is for products that are reduced at once
+    fn free_sum(&self) -> Option<u32> {
+        (0..NSUMS - 1).find(|&s| !self.kept.contains(&(L_SUM + s as u8)))
+    }
+    /// Every fourth bit of the number on the stack. The mask comes from memory: an engine makes one
+    /// instruction of Arm of a shift and an AND, but not when the AND has a constant.
+    #[inline(never)]
+    unsafe fn fourth(&mut self) {
+        if self.tabs >> crypto::T_FOURTH & 1 != 0 {
+            self.get(FOURTH);
+        } else {
+            self.own(TABLES_AT);
+            self.mem(0x29, 3, off(TABLES_AT) + 16 * crypto::T_FOURTH as u32);
+            if self.extra == 0 {
+                self.tee(FOURTH);
+                self.tabs |= 1 << crypto::T_FOURTH;
+            }
+        }
+        self.b(0x83);
+    }
+    /// The nine numbers of one factor in the locals at `at`: X n, or its bits in the other order. Its four parts
+    /// have every fourth bit, moved to the same places, and nine products of sums of two or four of them
+    /// are enough for the sixteen of all parts (Karatsuba, twice).
+    #[inline(never)]
+    unsafe fn parts(&mut self, n: u32, lane: u8, reversed: bool, at: u32) {
+        const L: u32 = W0;
+        if reversed {
+            self.reversed(n);
+        } else {
+            self.get(L_V + n);
+        }
+        self.simd(29);
+        self.b(lane);
+        self.set(L);
+        // 0 1 3 4 are the parts, 2 and 5 their sums, 6 7 8 the sums of the two halves
+        for (i, to) in [0, 1, 3, 4].into_iter().enumerate() {
+            self.get(L);
+            if i != 0 {
+                self.c64(i as u64);
+                self.b(0x88);
+            }
+            self.fourth();
+            self.set(at + to);
+        }
+        for (a, b, to) in [(0, 1, 2), (3, 4, 5), (0, 3, 6), (1, 4, 7), (2, 5, 8)] {
+            self.get(at + a);
+            self.get(at + b);
+            self.b(0x85);
+            self.set(at + to);
+        }
+    }
+    /// the product of a sum of products as a vector on the stack
+    #[inline(never)]
+    unsafe fn reduce(&mut self, sum: u32) {
+        for half in 0..2 {
+            let p = |i: u32| SUMS + 18 * sum + 9 * half + i;
+            // which products are in the parts of the result, the second list 4 bits further up
+            const PARTS: [(&[u32], &[u32]); 4] = [
+                (&[0], &[3, 1, 4, 7]),
+                (&[0, 1, 2], &[3, 4, 5]),
+                (&[1, 0, 3, 6], &[4]),
+                (&[0, 1, 2, 3, 4, 5, 6, 7, 8], &[]),
+            ];
+            for (r, (low, high)) in PARTS.into_iter().enumerate() {
+                for (i, &k) in low.iter().enumerate() {
+                    self.get(p(k));
+                    if i != 0 {
+                        self.b(0x85);
+                    }
+                }
+                for (i, &k) in high.iter().enumerate() {
+                    self.get(p(k));
+                    if i != 0 {
+                        self.b(0x85);
+                    }
+                }
+                if !high.is_empty() {
+                    self.c64(4);
+                    self.b(0x86);
+                    self.b(0x85);
+                }
+                self.fourth();
+                if r != 0 {
+                    self.c64(r as u64);
+                    self.b(0x86);
+                    self.b(0x84);
+                }
+            }
+            self.set(W0 + half);
+        }
+        self.get(W0);
         self.simd(18);
-        self.set(VD);
-        self.reversed(VC);
-        self.set(VC);
-        self.holes(VC);
-        self.simd(18);
-        self.set(VC);
-        self.reversed(VC);
+        self.get(W0 + 1);
+        self.simd(30);
+        self.b(1);
+        self.tee(VC);
+        self.get(VC);
+        self.reverse();
         // the product has 127 bits
         self.c32(1);
         self.simd(205);
-        self.set(VC);
-        self.get(VD);
-        self.get(VC);
         self.shuffle(&[0, 1, 2, 3, 4, 5, 6, 7, 24, 25, 26, 27, 28, 29, 30, 31]);
-        self.vset(rd);
     }
-    /// the bits of both halves of `l` in the other order
-    #[inline(never)]
-    unsafe fn reversed(&mut self, l: u32) {
-        self.get(l);
-        self.nibbles(VA, VB);
-        self.look(crypto::T_REV, VA);
-        self.c32(4);
-        self.simd(139);
-        self.look(crypto::T_REV, VB);
-        self.simd(OR);
-        self.set(VA);
-        self.order(VA, &[7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8]);
-    }
-    /// the low half of the product of the halves of `l`
-    #[inline(never)]
-    unsafe fn holes(&mut self, l: u32) {
-        const M: u64 = 0x1111_1111_1111_1111;
-        for h in 0..2 {
-            for i in 0..4 {
-                self.get(l);
-                self.simd(29);
-                self.b(h);
-                self.c64(M << i);
-                self.b(0x83);
-                self.set(W0 + 4 * h as u32 + i);
+    /// V n with the bits of both halves in the other order
+    unsafe fn reversed(&mut self, n: u32) {
+        if self.reversed >> n & 1 == 0 {
+            self.get(L_V + n);
+            self.reverse();
+            self.set(REV + n);
+            if self.extra == 0 {
+                self.reversed |= 1 << n;
             }
         }
-        for r in 0..4 {
-            for i in 0..4 {
-                self.get(W0 + i);
-                self.get(W0 + 4 + ((r + 4 - i) & 3));
-                self.b(0x7e);
-                if i != 0 {
-                    self.b(0x85);
+        self.get(REV + n);
+    }
+    /// Before a loop from `first` to `last`: the forms of the registers that it does not write.
+    pub(super) unsafe fn before_loop(&mut self, first: usize, last: usize) {
+        if !FLOW.on || !CRYPTO || !(first..=last).any(|i| is_long(self.word(i))) {
+            return;
+        }
+        let written = (first..=last).fold(0, |w, i| w | FLOW.may[i]) >> 32;
+        // states that are past their first round
+        let mut states = 0u32;
+        for i in first..=last {
+            let w = self.word(i);
+            let (rd, rn, rm) = (w & 31, w >> 5 & 31, w >> 16 & 31);
+            if w & 0xffff_ec00 == 0x4e28_4800 {
+                if states >> rd & 1 != 0 && written >> rn & 1 == 0 && self.vloaded >> rn & 1 != 0 {
+                    self.key(rn, w & 0x1000 != 0);
+                    self.b(0x1a);
+                }
+                states |= 1 << rd;
+            } else if w & 0xbfe0_fc00 == 0x0ee0_e000 {
+                for n in [rn, rm] {
+                    if written >> n & 1 == 0 && self.vloaded >> n & 1 != 0 {
+                        self.reversed(n);
+                        self.b(0x1a);
+                    }
                 }
             }
-            self.c64(M << r);
-            self.b(0x83);
-            if r != 0 {
-                self.b(0x84);
+        }
+        // and the constants
+        for n in [crypto::T_AK, crypto::T_INV, crypto::T_LOW] {
+            self.table(n);
+            self.b(0x1a);
+        }
+    }
+    /// the bits of both halves of the vector on the stack in the other order
+    #[inline(never)]
+    unsafe fn reverse(&mut self) {
+        self.nibbles(VA, VB);
+        self.look(crypto::T_REV4, VA);
+        self.look(crypto::T_REV, VB);
+        self.simd(OR);
+        self.tee(VA);
+        self.get(VA);
+        self.shuffle(&[7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8]);
+    }
+    /// The low half of V n if the block makes it a constant before the instruction at `i`: MOVI of bytes, and SHL
+    unsafe fn constant(&self, n: u32, mut i: usize) -> Option<u64> {
+        while i > self.start {
+            i -= 1;
+            if FLOW.may[i] >> 32 >> n & 1 != 0 {
+                let w = self.word(i);
+                if w & 0xbff8_fc1f == 0x0f00_e400 | n {
+                    return Some((w >> 11 & 0xe0 | w >> 5 & 31) as u64 * 0x0101_0101_0101_0101);
+                }
+                if w & 0xffc0_fc00 == 0x5f40_5400 || w & 0xffc0_fc00 == 0x4f40_5400 {
+                    return Some(self.constant(w >> 5 & 31, i)? << (w >> 16 & 63));
+                }
+                return None;
             }
         }
+        None
+    }
+    /// the product of the low half of V n and a number with a few bits, as a vector on the stack
+    unsafe fn few_bits(&mut self, n: u32, c: u64) {
+        self.get(L_V + n);
+        self.get(L_V + n);
+        self.shuffle(&[0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7]);
+        self.set(VC);
+        // the parts below bit 64, then the ones above it
+        for high in [false, true] {
+            let mut first = true;
+            for at in (0..64).filter(|&at| c >> at & 1 != 0) {
+                self.get(VC);
+                if !high {
+                    self.c32(at);
+                    self.simd(203);
+                } else if at != 0 {
+                    self.c32(64 - at);
+                    self.simd(205);
+                } else {
+                    self.vconst(&[0; 16]);
+                    self.simd(AND);
+                }
+                if !first {
+                    self.simd(XOR);
+                }
+                first = false;
+            }
+        }
+        self.shuffle(&[0, 1, 2, 3, 4, 5, 6, 7, 24, 25, 26, 27, 28, 29, 30, 31]);
     }
 
     /// The locals with the words of the V registers, the first of them below G0 + `pool`. The
@@ -601,6 +931,9 @@ impl Jit {
         let (rd, rn, rm) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31);
         if insn & 0xffff_cc00 == 0x4e28_4800 {
             return self.aes(insn);
+        }
+        if insn & 0xffe0_fc00 == 0x6e20_1c00 {
+            return self.add_sums(insn);
         }
         if insn & 0xbfe0_fc00 == 0x0ee0_e000 {
             self.pmull(insn);

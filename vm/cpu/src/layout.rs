@@ -48,7 +48,7 @@ pub const FZ_AT: u32 = BASE + 0x460;
 pub const HALF_AT: u32 = BASE + 0x4a0;
 /// the instructions that `jit::inline_helper` compares, 32 bytes
 pub const LEAF_AT: u32 = BASE + 0x4c0;
-/// the tables of `crypto`, 25 of 16 bytes
+/// the tables of `crypto`, 48 of 16 bytes
 pub const TABLES_AT: u32 = BASE + 0x500;
 /// the vector registers in `Regs`
 pub const V_AT: u32 = REGS + 288;

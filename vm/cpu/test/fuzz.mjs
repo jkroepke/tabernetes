@@ -153,6 +153,24 @@ export function program(seed, count = 40000, share = 2, flush = 0) {
     ])();
   };
 
+  // Rounds of AES on a few blocks and sums of products of GHASH, one step of each after the other as in the loops of
+  // OpenSSL. The JIT keeps them in a form of its own, and between them something reads or writes the registers, or faults.
+  const rounds = () => {
+    const base = reg(), gone = other(base), [a, b, c, k1, k2, h1, h2, d1, d2, s1, s2, s3, p1, p2, m1] = Array.from({ length: 32 }, (_, i) => i).sort(() => rnd(3) - 1), blocks = [a, b, c].slice(rnd(3));
+    const eor = (d, n, m) => 0x6e201c00 + rm(m) + rn(n) + d, pmull = (d, n, m) => pick([0x0ee0e000, 0x4ee0e000]) + rm(m) + rn(n) + d, dec = rnd(3) ? 0 : 0x1000;
+    const round = () => { const x = pick(blocks), op = rnd(20) ? dec : 0x1000 - dec; return [0x4e284800 + op + rn(pick([k1, k2])) + x, ...(rnd(12) ? [0x4e286800 + op + rn(x) + x] : [])]; };
+    const sum = () => { const p = pick([p1, p2]), s = pick([s1, s2, s3]); return [pmull(p, pick([d1, d2]), pick([h1, h2])), ...(rnd(4) ? round() : []), eor(s, s, p)]; };
+    const start = () => pmull(pick([s1, s2, s3]), pick([d1, d2]), pick([h1, h2]));
+    const constant = () => [0x0f06e440 + rnd(2) * 2 ** 30 + rnd(2) * 2 ** 16 + m1, 0x5f405400 + (rnd(3) ? 56 : rnd(64)) * 2 ** 16 + rn(m1) + m1, pmull(p1, pick([s1, s2, s3]), m1)];
+    const between = () => pick([
+      () => [0x3dc00000 + rnd(200) * 2 ** 10 + rn(base) + pick([d1, d2, h1, k1, k2])], () => [0x3d800000 + rnd(200) * 2 ** 10 + rn(base) + pick([s1, p1, a, b, d1])],
+      () => [0x3dc00000 + rn(gone) + vec()], () => [0x4ea01c00 + rm(a) + rn(a) + b], () => [eor(s1, s2, s3)], () => [eor(p1, s1, p2)], () => [eor(pick(blocks), pick(blocks), k1)],
+      () => [0x6e004000 + rm(s1) + rn(s1) + s2], () => [0x4e081c00 + rn(reg()) + pick([a, b, c, d1])], () => [0x54000000 + rnd(16) + 64], constant,
+    ])();
+    const body = Array.from({ length: 4 + rnd(30) }, () => { const n = rnd(20); return n < 11 ? round() : n < 16 ? sum() : n < 17 ? [start()] : between(); }).flat();
+    return [point(base), movz(gone, rnd(400)), start(), ...body, 0xd503201f]; // (a jump over the last one goes behind the nop)
+  };
+
   // vector and float instructions in a row that go on with the results of each other
   const chain = () => {
     const few = Array.from({ length: 3 }, vec);
@@ -240,7 +258,7 @@ export function program(seed, count = 40000, share = 2, flush = 0) {
 
   // a loop of a few turns, now and then with a way out in the middle
   const loop = (inside) => {
-    const part = inside ?? (() => pick([plain, plain, special, chain, comparison, ...(share ? [floats] : []), () => random(pick(all))])());
+    const part = inside ?? (() => pick([plain, plain, special, rounds, chain, comparison, ...(share ? [floats] : []), () => random(pick(all))])());
     const body = [...part(), ...(rnd(3) ? [] : jump().filter((w) => w.unit === 32 && w.op < 2 ** 32 && (w.op & 0x1f000000) !== 0x10000000)), ...part(), ...(rnd(2) ? part() : [])];
     const back = ((-(body.length + 1) & 0x7ffff) << 5) >>> 0;
     return [movz(TURNS, 1 + rnd(9)), ...body, ...(rnd(2) ? [0xd1000400 + rn(TURNS) + TURNS, 0xb5000000 + back + TURNS] : [0xf1000400 + rn(TURNS) + TURNS, 0x54000001 + back])];
@@ -250,7 +268,7 @@ export function program(seed, count = 40000, share = 2, flush = 0) {
   while (steps.length < count) {
     if (rnd(100) < share) { steps.push(rnd(4) ? floats() : loop(floats)); continue; }
     const what = rnd(100);
-    const step = what < 3 ? loop() : what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 57 ? special() : what < 60 ? crypto() : what < 65 ? chain() : what < 85 ? random(pick(what < 77 ? integer : all)) : real();
+    const step = what < 3 ? loop() : what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 57 ? special() : what < 60 ? pick([crypto, crypto, rounds])() : what < 65 ? chain() : what < 85 ? random(pick(what < 77 ? integer : all)) : real();
     if (step.length) steps.push(step);
   }
   const start = [0];

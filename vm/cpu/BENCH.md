@@ -1440,6 +1440,20 @@ The same on an Arm host (M4, headless Chrome 159, medians of 5 runs of each buil
 There too the start of nginx does not change (14 runs: first pod 87 -> 83 ms, second 76 -> 75 ms, CPU
 2.23 -> 2.25 s), nor do the glibc text tools (6 runs: 372 -> 356 ms, CPU 2.38 -> 2.36 s).
 
+### A state stays in the form of the S-box between two rounds (2026-12-29)
+
+What was built: "Between two rounds" and the points behind it in [AGENTS.md](AGENTS.md#code-for-the-crypto-instructions-2026-12-26). `openssl speed`
+of Debian with 16 KiB in MB/s, Node.js 26 on the cloud machine (4 Xeon cores), two runs of each build in turns:
+
+| | AES-128-GCM | AES-128-CTR | AES-128-CBC | SHA-256 |
+| --- | --- | --- | --- | --- |
+| before | 163, 172 | 339, 341 | 237, 237 | 308, 308 |
+| after | 247, 249 | 488, 490 | 292, 293 | 305, 271 |
+
+The loop of AES-GCM (four blocks) in the machine code of V8 for Arm: 4716 -> 3353 instructions, 2028 -> 1317 of them with vectors. V8 takes less
+time to compile the modules of that run (TurboFan, all of them, 120 -> 54 ms), because the blocks have less code; the longest one takes 24 ms, not 15.
+a64-cpu.wasm 507 -> 530 KB.
+
 ## Code for the vector instructions of numeric code (2026-12-26)
 
 After the crypto instructions: what else is a call of the interpreter's function (15-150 ns), or the
