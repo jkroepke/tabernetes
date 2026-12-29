@@ -217,6 +217,7 @@ lines and links to `docs/`.
   (`globalThis.tabernetes*`) allow one cluster per page. `exec` runs
   through `capture` of `terminal.ts`: the session has one shell at a time,
   so it waits for the command line of the terminal and the other way round.
+  The commands `doom` and `llm` are off by default (options, Joe, 2026-12-29), and on for the `data-*` attributes.
   The element is the option `terminal`, and without it the page has only the API (Joe, 2026-12-28): `terminal.ts`
   then runs the same boot and session with a terminal of xterm.js that is not on the page.
 - **Build tooling is mise** (`mise.toml` tasks), not a Makefile.

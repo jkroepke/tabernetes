@@ -44,8 +44,11 @@
   tab has booted the control plane: `null`, or `{ tabs }`. So a button can say "Join the
   cluster" instead of "Boot the cluster".
 - `cluster.type(command)` runs a command in the terminal for a button of the page, and
-  `cluster.busy` (`onBusy`) tells whether one runs there already.
-- `status` is an element for the status line, and `onNodes` gets the nodes and their
+  `cluster.busy` (the event `busy`) tells whether one runs there already.
+- `doom: true` and `llm: true` turn on two commands of the terminal that are off by default:
+  `doom` plays [KubeDoom](Terminal#proxy-and-vnc) against the pods of the namespace `default`, and
+  `llm` runs a [language model](Language%20Models) on the GPU of the visitor. Until v2.6 both were always on.
+- `status` is an element for the status line, and the event `nodes` has the nodes and their
   connections, for a page that draws them itself.
 
 The page also needs `'wasm-unsafe-eval'` in the `script-src` of its CSP.
@@ -83,12 +86,24 @@ const cluster = createCluster({
   backend: "https://backend.example.com", // no default, for the images of the pods
 });
 await cluster.ready;
-await cluster.apply(yaml);
+await cluster.apply(yaml); // rejects when it fails, as get does
+await cluster.wait("deployment/web", "Available"); // or a function: (web) => web.spec.replicas > 2
 const { stdout, stderr, exitCode } = await cluster.kubectl("get", "pods", "-o", "json");
 await cluster.exec("kubectl exec -i web -- sh", { stdin: script });
 ```
 
-`output` of a result has stdout and stderr in one, as the terminal shows them.
+`output` of a result has stdout and stderr in one, as the terminal shows them. The option `signal` of `exec`
+and `wait` ends them, for example `AbortSignal.timeout(60_000)`. `wait` watches the kube-apiserver, so the
+terminal stays free.
+
+`cluster.addCommand(name, async (args, { write, ask, exec, stdin, signal }) => { ... })` adds a command to the
+shell, such as `check` for a lab. It can call the cluster, too.
+
+`cluster.on("nodes" | "busy" | "stop" | "progress", listener)` returns the function that ends it.
+
+`cluster.destroy()` takes the cluster off the page, for a component of React or Vue that goes, and `createCluster` works
+again at once. The cluster is kept as when the tab closes. Without another tab, the control plane runs
+on for half a minute and then gives its memory back.
 
 `cluster.join()` is the command `join` for a page: it returns the `docker run`
 line of a new node (`command`), takes the `accept ...` line of the node
@@ -123,9 +138,9 @@ the node is not Ready yet: `ps`, `crictl ps` and the logs in `/var/log` show how
 
 `cluster.shutdown()` stops the cluster in every tab and keeps it for `cluster.start()` or the next
 visit; `cluster.shutdown({ purge: true })` deletes the cluster, the files and the images too. The
-option `onStop` tells every tab of the page.
+event `stop` tells every tab of the page.
 
-For a bar while the first visit downloads, the option `onProgress` of `createCluster` gets
+For a bar while the first visit downloads, the event `progress` (or the option `onProgress`) has
 `{ loaded, total, cached }` in bytes for the control plane, and `join({ here: true, onProgress })`
 gets `{ loaded, total }` for the node image.
 
@@ -273,7 +288,7 @@ iframe. Without `frames` the service worker therefore forbids scripts too, with 
 
 Before `tabernetes.js` had `createCluster`, a page passed the URLs as `data-*`
 attributes of `<div id="tabernetes">`, and the cluster started as soon as the script ran. This
-still works (`web/src/index.ts`), but use `createCluster` in a new page: the
+still works (`web/src/index.ts`), with `doom` and `llm` turned on, but use `createCluster` in a new page: the
 attributes get no new options, and a later major version removes them.
 
 | Attribute | What |

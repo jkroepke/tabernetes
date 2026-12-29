@@ -89,7 +89,7 @@ function dockerRun({ image, info, port, token, keep, publish, advertise }: Docke
 }
 
 // joinNodes connects docker nodes. It returns the commands join, unjoin and
-// accept (builtins), and the same for the page (api). status is an element
+// accept (builtins), the same for the page (api), and close. status is an element
 // that shows every node and the state of its WebRTC connection.
 // vm: the files of the VM of a node in this tab (join --here), with the kernel
 // for nodes; registry: the mirrors of the registries (mirrorOf in
@@ -245,17 +245,21 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
   const guests = new Set<{ close(): void }>();
   const dropGuests = () => { for (const p of guests) p.close(); };
 
+  // poweroff and reboot: this cluster is gone, and the next boot makes new
+  // builtins. These stop dialing and close their connections.
+  let closed = false;
+  const close = () => {
+    closed = true;
+    for (const s of paired.values()) clearTimeout(s.timer);
+    paired.clear();
+    dropGuests();
+    for (const n of nodes) { n.pc?.close(); nodeDown(n.info.name); }
+    nodes.length = 0;
+    tell();
+  };
+
   if (cluster) {
-    // poweroff and reboot: this cluster is gone, and the next boot makes new
-    // builtins. These stop dialing and close their connections.
-    cluster.on("closed", () => {
-      for (const s of paired.values()) clearTimeout(s.timer);
-      paired.clear();
-      dropGuests();
-      for (const n of nodes) { n.pc?.close(); nodeDown(n.info.name); }
-      nodes.length = 0;
-      tell();
-    });
+    cluster.on("closed", close);
     cluster.on("mesh", ({ name }) => meshConnect(name));
     cluster.rpc("meshNodes").then((names) => names.forEach(meshConnect), () => {});
     // The control plane is gone (poweroff, reboot, a crash): close the
@@ -364,8 +368,10 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     let list: Pairing[];
     if (cluster) list = await cluster.rpc("pairedNodes");
     else {
-      while (!globalThis.tabernetes?.ready) await new Promise((r) => setTimeout(r, 500));
+      while (!closed && !globalThis.tabernetes?.ready) await new Promise((r) => setTimeout(r, 500));
+      if (closed) return;
       await globalThis.tabernetes.ready;
+      if (closed) return;
       list = globalThis.tabernetes.pairedNodes();
     }
     list.forEach(keep as (p: Pairing) => void);
@@ -933,5 +939,5 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       await finish(args[0], term);
     },
   };
-  return { builtins, api };
+  return { builtins, api, close };
 }

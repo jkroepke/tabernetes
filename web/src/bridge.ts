@@ -21,7 +21,7 @@ import { gpuAPI } from "./gpu.ts";
 import { readFile, writeFile } from "./files.ts";
 import { controlPlane } from "./usage.ts";
 import type { PodWorker, Spawn } from "../../ctab/types.ts";
-import type { GoSession, GuestInfo, Isolated, OnOutput, Output, Pods, Proxy as TabProxy, SessionHost, ShellBuiltin, ShellContext } from "./types.ts";
+import type { GoSession, GuestInfo, Isolated, OnOutput, Output, Proxy as TabProxy, SendRequest, SessionHost, ShellBuiltin, ShellContext, TabConfig } from "./types.ts";
 
 /** A call that waits for its answer. */
 interface Call { resolve(v: any): void; reject(e: Error): void }
@@ -32,10 +32,11 @@ interface Call { resolve(v: any): void; reject(e: Error): void }
 // cfg.vm (the options of vmAPI, with absolute URLs) and cfg.gpu (the URL of
 // gpuworker.ts), both optional. cfg.guest: the pods run in a browser elsewhere (guest.ts). It resolves to the session (session.go).
 // tab: the id of the tab that has the workers of the pods, or the connection to the guest (cluster.ts).
-export async function serveTab(port: MessagePort, cfg: Pods & { guest?: GuestInfo }, tab?: string) {
+export async function serveTab(port: MessagePort, cfg: TabConfig & { guest?: GuestInfo }, tab?: string) {
   let seq = 0;
   const calls = new Map<number, Call>(); // calls to the tab
-  const builtinCalls = new Map<number, Call & Pick<ShellContext, "write">>(); // builtins of the terminal that run
+  const builtinCalls = new Map<number, Call & Pick<ShellContext, "write" | "exec">>(); // builtins of the terminal that run
+  const lines = new Map<number, () => void>(); // command lines of these builtins -> what ends them
   let next = 0;
   const call = (m: string, ...a: unknown[]) => new Promise<any>((resolve, reject) => {
     calls.set(++seq, { resolve, reject });
@@ -46,6 +47,7 @@ export async function serveTab(port: MessagePort, cfg: Pods & { guest?: GuestInf
   if (cfg?.vm) host.vm = vmAPI({ ...cfg.vm, spawn, tab });
   if (cfg?.gpu) host.gpu = gpuAPI(cfg.gpu, { spawn, adapter: () => call("gpuAdapter") });
   if (cfg?.guest) host.guest = cfg.guest;
+  if (cfg?.extras) host.extras = cfg.extras;
   const session = await globalThis.tabernetes.openTab(host) as GoSession & { stopped(): Promise<unknown> | undefined };
 
   // out sends the output of the shell (bytes, or true/false/null for the tty
@@ -94,7 +96,7 @@ export async function serveTab(port: MessagePort, cfg: Pods & { guest?: GuestInf
         for (const name of d.names) {
           builtins[name] = (args, ctx) => new Promise((resolve, reject) => {
             const id = ++next;
-            builtinCalls.set(id, { resolve, reject, write: ctx.write });
+            builtinCalls.set(id, { resolve, reject, write: ctx.write, exec: ctx.exec });
             flush(); // the output before the builtin comes first
             port.postMessage({ t: "bi", id, name, args: [...args], stdin: ctx.stdin, dir: ctx.dir });
           });
@@ -103,6 +105,17 @@ export async function serveTab(port: MessagePort, cfg: Pods & { guest?: GuestInf
         break;
       }
       case "biw": builtinCalls.get(d.id)?.write(d.s); break;
+      case "bix": {
+        // a command line that the builtin d.id runs
+        const fail = (e: any) => port.postMessage({ t: "bixr", run: d.run, e: String(e?.message ?? e) });
+        const c = builtinCalls.get(d.id);
+        if (!c) { fail("the command has ended"); break; }
+        const { done, cancel } = c.exec(d.src, d.capture ? (s, e) => port.postMessage({ t: "bixo", run: d.run, s, e }) : undefined, d.stdin);
+        lines.set(d.run, cancel);
+        done.finally(() => lines.delete(d.run)).then((v) => { flush(); port.postMessage({ t: "bixr", run: d.run, v }); }, fail);
+        break;
+      }
+      case "bic": lines.get(d.run)?.(); break;
       case "ack": session.ack(d.n); break;
       case "bir": {
         const c = builtinCalls.get(d.id);
@@ -173,6 +186,27 @@ function remoteWorker(port: MessagePort, url: string, { direct, several }: { dir
 
 // ---- the tab ----
 
+// openRequests knows the requests of fetch and WebSocket that still run: a MessagePort does not
+// tell that the control plane has ended, so end calls their gone.
+export function openRequests() {
+  const open = new Set<() => void>();
+  let ended = false;
+  return {
+    /** send, whose requests end with the control plane. It returns what forgets the request. */
+    track: (send: (r: object, p: MessagePort) => void): SendRequest => (r, p, gone) => {
+      if (ended && gone) { queueMicrotask(gone); return undefined; }
+      if (gone) open.add(gone);
+      send(r, p);
+      return () => open.delete(gone!);
+    },
+    end() {
+      ended = true;
+      for (const gone of open) gone();
+      open.clear();
+    },
+  };
+}
+
 // tabSession is the session of this tab in the shared worker, over port.
 // The methods are those of session.go, but all return Promises. host has
 // status(text) and isolated (what isolatedWorkers of isolated.ts returned).
@@ -181,9 +215,15 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
   const calls = new Map<number, Call>();
   let builtins: Record<string, ShellBuiltin> = {}; // of the command line that runs
   let write: OnOutput = () => {};
+  const lines = new Map<number, Call & { out?: OnOutput }>(); // command lines that the builtins run
+  const execOf = (id: number): ShellContext["exec"] => (src, out, stdin) => {
+    const run = ++seq;
+    const done = new Promise<number>((resolve, reject) => { lines.set(run, { resolve, reject, out }); });
+    port.postMessage({ t: "bix", id, run, src, capture: !!out, stdin });
+    return { done, cancel: () => port.postMessage({ t: "bic", run }) };
+  };
   const workers = new Set<PodWorker>(); // of the pods of this tab, started for the worker
-  const requests = new Set<() => void>(); // of fetch and WebSocket, that still run
-  let stopped = false;
+  const requests = openRequests();
   const call = (m: string, a: unknown[], extra = {}, transfer: Transferable[] = []) => new Promise<any>((resolve, reject) => {
     calls.set(++seq, { resolve, reject });
     port.postMessage({ t: "call", seq, m, a, ...extra }, transfer);
@@ -204,11 +244,18 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
       case "status": status(d.s); break;
       case "bi": {
         const fn = builtins[d.name];
-        const ctx = { stdin: d.stdin, dir: d.dir, write: (s: string) => port.postMessage({ t: "biw", id: d.id, s: String(s) }) };
+        const ctx = { stdin: d.stdin, dir: d.dir, exec: execOf(d.id), write: (s: string) => port.postMessage({ t: "biw", id: d.id, s: String(s) }) };
         Promise.resolve().then(() => fn(d.args, ctx)).then(
           (v) => port.postMessage({ t: "bir", id: d.id, v: typeof v === "number" ? v : undefined }),
           (e) => port.postMessage({ t: "bir", id: d.id, e: String(e?.message ?? e) }),
         );
+        break;
+      }
+      case "bixo": lines.get(d.run)?.out?.(d.s, d.e); break;
+      case "bixr": {
+        const c = lines.get(d.run);
+        lines.delete(d.run);
+        if (c) "e" in d ? c.reject(new Error(d.e)) : c.resolve(d.v);
         break;
       }
       case "hcall":
@@ -219,14 +266,6 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
     }
   };
   const method = (m: string) => (...a: any[]) => call(m, a);
-  // A port does not tell that the worker has ended, so stop calls gone, if there is one.
-  // Returns what forgets it.
-  const request = (t: "serve" | "api", r: object, p: MessagePort, gone?: () => void) => {
-    if (stopped && gone) { queueMicrotask(gone); return undefined; }
-    if (gone) requests.add(gone);
-    port.postMessage({ t, r, p }, [p]);
-    return () => requests.delete(gone!);
-  };
   return {
     shell(src: string, out: OnOutput, fns: Record<string, ShellBuiltin> = {}, stdin: Uint8Array | undefined = undefined): Promise<number> {
       builtins = fns;
@@ -252,15 +291,13 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
     stop() {
       for (const w of workers) w.terminate();
       workers.clear();
-      stopped = true;
-      for (const gone of requests) gone();
-      requests.clear();
+      requests.end();
     },
     proxy: (...a: Parameters<TabProxy>) => call("proxy", a),
     // a request of the proxy command or fetch.ts: the worker answers on p itself
-    serve: (r: object, p: MessagePort, gone?: () => void) => request("serve", r, p, gone),
+    serve: requests.track((r, p) => port.postMessage({ t: "serve", r, p }, [p])),
     // a request to kube-apiserver (api.ts), answered the same way
-    api: (r: object, p: MessagePort, gone?: () => void) => request("api", r, p, gone),
+    api: requests.track((r, p) => port.postMessage({ t: "api", r, p }, [p])),
     // the files of the shell (files.ts): bytes, and the directory of a relative path
     readFile: (dir: string, path: string) => call("readFile", [dir, path]),
     writeFile: (dir: string, path: string, data: Uint8Array<ArrayBuffer>) => call("writeFile", [dir, path, data], {}, [data.buffer]),

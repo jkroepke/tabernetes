@@ -97,7 +97,12 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   `unjoin` sends it too): the agent stops the kubelet, containerd and the
   pods and waits for `docker rm` (an exit would make Docker restart it),
   and a mark in its volume keeps it stopped after a restart. Without a
-  SharedWorker, poweroff and reboot reload the page.
+  SharedWorker, poweroff reloads the page. reboot does not (`rebootHere` in
+  `terminal.ts`, 2026-12-29): a page that embeds the cluster waits for its
+  `cluster.reset()`. Nothing ends a Go program from outside, so `stopGo`
+  (`wasm.ts`) takes its `_resume`, timers and memory away: what still calls
+  into it does nothing. Whatever Go started in the page has to end there
+  too (`end` in `bootHere`). Test: `e2e/reset.cjs`.
 - **Image pulls** download and unpack up to 3 layers at once, like
   containerd's `max_concurrent_downloads`, each in a layer worker of the
   tab (`podWorker` in `vm.ts`, `layerWorker` in `podworker.ts`, the same
@@ -181,6 +186,17 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   there: the routes without scripts (`~` in the path) also get the CSP `sandbox`
   from the service worker. Never put
   `allow-scripts` and `allow-same-origin` together on the origin of the page.
+- **`cluster.destroy`** (`lib.ts`, `leave` in `tabs.ts` and `cluster.ts`, 2026-12-29): for a component that comes and
+  goes. A shared worker lives as long as the page that made it, not as its port, so the worker ends by itself
+  30 s after the last tab left, and tells the page its next name (Firefox, see `GENERATION`). To stop it at once and
+  hibernate took 4.5 s, and a new cluster after that 6.7 s; now 0.2 s (headless Chromium). It hibernates only
+  after 3 s: each hibernation that a returning component made void still compressed for 4 s. Without a shared worker,
+  it waits 2.5 s for the next save. What a cluster adds to the page needs the signal `gone`. Test: `e2e/lab.cjs`.
+- **`cluster.wait`** (`wait.ts`, 2026-12-29) is a watch and not `kubectl wait`: the session has one shell, and a lab
+  waits for what the visitor types there.
+- **Commands of the page** (`addCommand`, `pageCommands` in `terminal.ts`, `execJS` in `shell.go`, 2026-12-29): the shell
+  holds its lock while it waits for such a command, so `exec` of a command, and `cluster.get` in it, waited forever. They run in a
+  child of the shell now, like `sh -c`.
 - **`cluster.api`** (`web/src/api.ts`, `apiJS` in `proxyport.go`, 2026-12-26): Joe wants
   no Kubernetes client in the package, but a way for the page to reach the API. It is a
   `fetch` and not a URL, because a URL needs the service worker, which not every

@@ -47,6 +47,8 @@ func (m *mesh) serveMirror(raw io.ReadWriteCloser) {
 	ctx, cancel := context.WithCancel(m.ctx)
 	defer cancel()
 
+	idle := time.AfterFunc(mirrorIdle, func() { raw.Close() })
+	defer idle.Stop()
 	buf := make([]byte, gateway.MaxMessage)
 	n, err := raw.Read(buf)
 	if err != nil {
@@ -74,8 +76,6 @@ func (m *mesh) serveMirror(raw io.ReadWriteCloser) {
 		r.Header.Set(k, v)
 	}
 
-	idle := time.AfterFunc(mirrorIdle, func() { raw.Close() })
-	defer idle.Stop()
 	w := newChannelWriter(raw)
 	go func() {
 		defer func() {
@@ -87,7 +87,9 @@ func (m *mesh) serveMirror(raw io.ReadWriteCloser) {
 			}
 		}()
 		m.mirror.ServeHTTP(w, r)
-		w.end()
+		if ctx.Err() == nil { // else it may have only a part
+			w.end()
+		}
 	}()
 	// What it has read, until it closes the channel: it does that when it has all, or wants no more.
 	for {

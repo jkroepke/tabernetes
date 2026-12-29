@@ -5,17 +5,27 @@ import type { assetFiles } from "./lib.ts";
 export type AssetName = keyof typeof assetFiles;
 
 /**
- * A command of the terminal, written in JavaScript. It gets the arguments
- * and writes its output with `write`; its result is the exit status.
+ * A command of the shell, written in JavaScript (`addCommand`, `builtins`). It gets the arguments
+ * and writes its output with `write`; its result is the exit status, 0 without one. When it throws, the
+ * shell shows the message and the exit status is 1. It can call the cluster, such as `cluster.get`.
  */
 export type Builtin = (
   args: string[],
   ctx: {
     write(text: string): void;
-    /** Runs a command line in the terminal and resolves to its exit status. */
+    /**
+     * Runs a command line as a part of this command: its output goes where the one of `write` goes. Resolves to
+     * its exit status. `cluster.exec` gives you the output instead.
+     */
     exec(command: string): Promise<number>;
-    /** Reads a line from the keyboard. Rejects on Ctrl-C. */
+    /** Reads a line from the keyboard. Rejects on Ctrl-C, and when the command does not run in the terminal. */
     ask(prompt: string): Promise<string>;
+    /** What the command reads, such as the output of the command before it in a pipe. */
+    readonly stdin: string;
+    /** The working directory. */
+    readonly dir: string;
+    /** Aborts on Ctrl-C: for `fetch`, `cluster.exec` and `cluster.wait`. */
+    readonly signal: AbortSignal;
     /** Whether the command line of this call still runs (Ctrl-C ends it). */
     active(): boolean;
   },
@@ -219,22 +229,37 @@ export interface ClusterOptions {
    * visitor presses Enter. They leave the address of the page. Default: false.
    */
   links?: boolean;
-  /** Gets `Cluster.nodes` each time that one of them has changed. */
+  /** The first listener of the event `nodes` of `Cluster.on`. */
   onNodes?: (nodes: readonly JoinedNode[]) => void;
-  /**
-   * Gets the progress of the binary of the control plane (~15 MB) while it downloads or comes from the
-   * cache of the browser, often: for a bar. It is not called when another tab has booted the cluster.
-   */
+  /** The first listener of the event `progress`. */
   onProgress?: (progress: Progress & { readonly cached: boolean }) => void;
-  /** Gets `Cluster.busy` each time that it has changed: for a button that calls `type`. */
+  /** The first listener of the event `busy`. */
   onBusy?: (busy: boolean) => void;
-  /**
-   * The cluster was stopped, here or in another tab: `shutdown` keeps it for the next start,
-   * `poweroff` and `reboot` deleted it. After `reboot` in another tab, that one boots a new cluster.
-   * `Cluster.start` or Enter in the terminal starts it again in this tab.
-   */
+  /** The first listener of the event `stop`. */
   onStop?: (how: "shutdown" | "poweroff" | "reboot") => void;
-  /** More commands of the terminal, by name. */
+  /**
+   * The command `doom` of the terminal: the game [KubeDoom](https://github.com/storax/kubedoom), in which every
+   * monster is a pod of the namespace `default`. **Shooting a monster deletes its pod.** The command creates the
+   * namespace `kubedoom` and a Deployment `monsters` with five pods to shoot at, and shows the game on top of the
+   * terminal.
+   *
+   * It needs the option `terminal` and a real node, from `join` or the option `node`: the game (a 126 MB image)
+   * does not run on the tab nodes. `false`: the terminal has no such command, and `help`, the greeting, the tour
+   * and the completion do not name it. Default: false.
+   */
+  doom?: boolean;
+  /**
+   * The command `llm [model]` of the terminal: runs a language model on the GPU of the visitor, with
+   * [WebLLM](https://webllm.mlc.ai). It creates the Deployment `llm`, whose pod serves the chat API of OpenAI on
+   * port 8000, and `kubectl exec -it deploy/llm -- chat` talks to the model. No server is involved.
+   *
+   * It needs WebGPU (Chrome or Edge on a machine with a GPU) and the asset `gpuWorker`. The first start downloads
+   * the model from huggingface.co, about 1 GB for the default one (Qwen2.5 1.5B), and the browser keeps it until
+   * `forget` or `reset`. `false`: the terminal has no such command, and `help`, the greeting, the tour and the
+   * completion do not name it. Default: false.
+   */
+  llm?: boolean;
+  /** The first commands of `Cluster.addCommand`, by name. */
   builtins?: Record<string, Builtin>;
 }
 
@@ -245,10 +270,44 @@ export interface Progress {
   readonly total: number;
 }
 
+/** What `Cluster.on` tells, by the name of the event. */
+export interface ClusterEvents {
+  /** `Cluster.nodes`, each time that one of them has changed. */
+  nodes: readonly JoinedNode[];
+  /**
+   * The progress of the binary of the control plane (~15 MB) while it downloads or comes from the
+   * cache of the browser, often: for a bar. There is none when another tab has booted the cluster.
+   */
+  progress: Progress & { readonly cached: boolean };
+  /** `Cluster.busy`, each time that it has changed: for a button that calls `type`. */
+  busy: boolean;
+  /**
+   * The cluster was stopped, here or in another tab: `shutdown` keeps it for the next start,
+   * `poweroff` and `reboot` deleted it. After `reboot` in another tab, that one boots a new cluster.
+   * `Cluster.start` or Enter in the terminal starts it again in this tab.
+   */
+  stop: "shutdown" | "poweroff" | "reboot";
+}
+
 export interface ExecOptions {
   /** What the commands read from stdin. Default: nothing. */
   stdin?: string | Uint8Array;
+  /**
+   * Ends the command line, like Ctrl-C, and `exec` rejects with the reason of the signal at once. One that still waits for
+   * the terminal does not start.
+   */
+  signal?: AbortSignal;
 }
+
+export interface WaitOptions {
+  /** The namespace of the object. Default: `default`. */
+  namespace?: string;
+  /** Stops waiting. There is no limit without it: `AbortSignal.timeout(60_000)` is one of a minute. */
+  signal?: AbortSignal;
+}
+
+/** Why `get` or `apply` rejects: the message is the one of kubectl. */
+export interface CommandError extends Error, ExecResult {}
 
 export interface ExecResult {
   /** stdout and stderr of the command line in one, as the terminal would show them. */
@@ -496,6 +555,19 @@ export interface Usage {
 }
 
 export interface Cluster {
+  /** Calls `listener` at each event, until the function that it returns is called. */
+  on<E extends keyof ClusterEvents>(event: E, listener: (data: ClusterEvents[E]) => void): () => void;
+  /**
+   * Adds a command to the shell, for the terminal and `exec`, or replaces the one that the page added with this name. The commands
+   * that the shell has itself, such as `kubectl` and `ls`, come first. It stays after `reset`. Returns a function that removes it.
+   */
+  addCommand(name: string, command: Builtin): () => void;
+  /**
+   * Takes the cluster off the page, for a component of React or Vue that goes: its terminal, listeners, pods and
+   * nodes in this tab. What still runs in this object rejects. The browser keeps the cluster as when the tab closes, and other tabs go
+   * on with it. `createCluster` works again at once and waits for the rest itself; the promise resolves when all has ended.
+   */
+  destroy(): Promise<void>;
   /** Resolves when commands can run (the first prompt); rejects with the reason when the cluster did not start. */
   readonly ready: Promise<void>;
   /** The terminal, once it was created; undefined without the option `terminal`. */
@@ -509,13 +581,25 @@ export interface Cluster {
   exec(command: string, options?: ExecOptions): Promise<ExecResult>;
   /** kubectl with these arguments, each one word. */
   kubectl(...args: string[]): Promise<ExecResult>;
-  /** kubectl apply of YAML or JSON text, or of an object. */
+  /**
+   * kubectl apply of YAML or JSON text, or of an object. Rejects with a `CommandError` when it fails; of several
+   * objects, those in its `stdout` are applied.
+   */
   apply(manifest: string | object): Promise<ExecResult>;
   /**
    * `kubectl get <args> -o json`, parsed: a list without a name, the object
-   * with one. Rejects with the message of kubectl when it fails.
+   * with one. Rejects with a `CommandError` when it fails.
    */
   get<T = any>(...args: string[]): Promise<T>;
+  /** Resolves once the object is deleted, or at once if there is none. */
+  wait(object: string, condition: "delete", options?: WaitOptions): Promise<void>;
+  /**
+   * Waits for an object, `<type>/<name>` with the types of kubectl, and resolves to it. The condition is the name of
+   * one in its status, such as `Available` of a Deployment or `Ready=False` of a pod, or a function
+   * that gets the object after each change and tells whether it is right. The object need not exist yet. The terminal stays free
+   * meanwhile. Rejects when the cluster has no such type, or stops.
+   */
+  wait<T = any>(object: string, condition: string | ((object: T) => boolean | Promise<boolean>), options?: WaitOptions): Promise<T>;
   /**
    * `fetch` for an address of the cluster: the host of an Ingress or an
    * HTTPRoute, the address of a Service, a pod or a node port, or
@@ -583,8 +667,8 @@ export interface Cluster {
   /**
    * Deletes the cluster with all its objects, the files in `~` and the
    * images, like the command `reboot`, and boots a new one in this page.
-   * Resolves at the new prompt. Every tab of the page boots again. Needs the
-   * SharedWorker (rejects without one).
+   * Resolves at the new prompt. Every tab of the page boots again. Without a
+   * SharedWorker it is the cluster of this tab, and the page does not reload.
    */
   reset(): Promise<void>;
   /**

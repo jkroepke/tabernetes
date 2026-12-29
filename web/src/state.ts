@@ -71,8 +71,10 @@ let forgotten = false;
 // clusterState is globalThis.tabernetesState for the control plane: load()
 // and save(bytes). A save while the last one still runs waits for it, a
 // newer one replaces a waiting one. drop() deletes a cluster that did not
-// boot, so that the next reload starts a new one.
+// boot, so that the next reload starts a new one. Each control plane asks for its own:
+// after forget, a new one in the same page (reset without a shared worker) saves again.
 export function clusterState(): SavedCluster {
+  forgotten = false;
   let running: Promise<void> | null = null, next: Uint8Array | null = null, dropped = false, paused = false;
   const write = async () => {
     while (next && !paused) {

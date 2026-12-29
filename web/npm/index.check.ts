@@ -1,5 +1,5 @@
 // Uses the API like a page does: tsc checks index.d.ts with it (mise run lint).
-import { assetFiles, createCluster, createNode, findExtension, invited, runningCluster, type ClusterOptions, type ExecResult, type Extension, type JoiningNode, type RemoteInvitation } from "./index.js";
+import { assetFiles, createCluster, createNode, findExtension, invited, runningCluster, type Cluster, type ClusterOptions, type CommandError, type ExecResult, type Extension, type JoiningNode, type RemoteInvitation } from "./index.js";
 
 const options: ClusterOptions = {
   terminal: document.body,
@@ -11,6 +11,8 @@ const options: ClusterOptions = {
   turn: { urls: "turn:turn.example.com:3478", username: "a user", credential: "a password" },
   gateway: { url: "wss://gateway.example.com", token: "a token of the page" },
   builtins: { hi: (args, { write }) => { write(args.join(" ")); return 0; } },
+  doom: true,
+  llm: false,
 };
 const cluster = createCluster(options);
 
@@ -18,10 +20,36 @@ export async function lab(): Promise<string> {
   await cluster.ready;
   cluster.terminal?.focus();
   const applied: ExecResult = await cluster.apply({ kind: "ConfigMap" });
-  if (applied.exitCode) throw new Error(applied.output);
+  console.log(applied.stdout);
   const svc = await cluster.get<{ spec: { selector: Record<string, string> } }>("service", "web");
   await cluster.reset();
   return svc.spec.selector.app + assetFiles.wasm;
+}
+
+export async function solve(show: (text: string) => void): Promise<number> {
+  await cluster.apply("kind: Nonsense").catch((e: CommandError) => show(e.stderr));
+  const web = await cluster.wait<{ status: { replicas: number } }>("deployment/web", "Available", { namespace: "lab", signal: AbortSignal.timeout(60_000) });
+  await cluster.wait("service/web", (svc) => svc.spec.selector.app === "web");
+  const gone: void = await cluster.wait("pod/old", "delete");
+  await cluster.exec("sleep 100", { signal: AbortSignal.timeout(1000) }).catch(() => {});
+  return web.status.replicas + Number(gone ?? 0);
+}
+
+// a component that comes and goes
+export function mount(terminal: HTMLElement, show: (names: string[]) => void): () => Promise<void> {
+  const own: Cluster = createCluster({ terminal, assets: "/tabernetes/" });
+  const off = own.on("nodes", (nodes) => show(nodes.map((n) => n.name)));
+  own.on("stop", (how) => { if (how === "poweroff") off(); });
+  const remove = own.addCommand("check", async (args, { write, exec, stdin, signal }) => {
+    const svc = await own.get("service", args[0] ?? "web");
+    await own.wait("pod/web", "Ready", { signal });
+    write(`${svc.spec.clusterIP} ${stdin}\n`);
+    return exec("kubectl get pods");
+  });
+  own.on("busy", (busy) => { if (busy) remove(); });
+  // @ts-expect-error: nodes, not node
+  own.on("node", () => {});
+  return () => own.destroy();
 }
 
 export async function join(line: string): Promise<void> {

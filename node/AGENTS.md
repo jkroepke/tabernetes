@@ -105,7 +105,8 @@ decided something.
 - One data channel `mirror` per request (`vm/api/overport.ts`), so that the worker of a layer gets a port of its own, and the page
   reads each layer at its own speed: at most 4 MiB are ahead. TLS over the gateway was no option: a page would need TLS in JavaScript.
 - The answer to the hello of the gateway has a byte behind it with what the agent can do. An older agent has none, and a page asks it for no image.
-- When the node has no answer, the next in the list gets the request: the mirror, or the registry itself. Not after a 404.
+- When the node does not give a manifest or a blob, the next in the list gets the request: the mirror, or the registry itself. Not after a 404 for a manifest.
+- A port is for one request. The worker of a layer asks for it when it needs it: one that is made ahead stays open when another pod unpacked the layer meanwhile.
 - Debian nginx (62 MB) from a registry on the same machine: 2.3 to 3.0 s, over `fetch()` 1.1 to 1.2 s (headless Chromium, cloud,
   2 rounds, 2026-12-29). A real registry is mostly slower than both.
 - Not there: charts of `helm` from OCI registries still need a mirror of the page.

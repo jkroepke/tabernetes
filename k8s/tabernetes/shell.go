@@ -357,9 +357,9 @@ func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		defer survive(hc.Stderr, name, &err)
 		switch {
 		case name == "tabernetes-help":
-			return s.callJS(ctx, hc, "help", args[1:])
+			return s.callJS(ctx, hc, "help", args[1:], self)
 		case name == "tabernetes-history":
-			return s.callJS(ctx, hc, "history", args[1:])
+			return s.callJS(ctx, hc, "history", args[1:], self)
 		case name == "tabernetes-complete":
 			return s.completeCmd(hc, args[1:])
 		case name == "helm":
@@ -368,9 +368,9 @@ func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 			return s.kubectl(ctx, hc, args[1:])
 		case name == "kustomize":
 			return s.kustomize(ctx, hc, args[1:])
-		case name == "doom":
+		case name == "doom" && s.sess.hasExtra(name):
 			return doomCmd(ctx, hc, args[1:], self)
-		case name == "llm":
+		case name == "llm" && s.sess.hasExtra(name):
 			return llmCmd(ctx, hc, args[1:])
 		case interp.IsBuiltin(name):
 			return runBuiltin(ctx, hc, args)
@@ -379,7 +379,7 @@ func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		case strings.Contains(name, "/"):
 			return runFile(ctx, hc, args, self)
 		case isFunc(s.jsBuiltins, name):
-			return s.callJS(ctx, hc, name, args[1:])
+			return s.callJS(ctx, hc, name, args[1:], self)
 		}
 		hint := `try "help"`
 		if h := missing[name]; h != "" {
@@ -540,8 +540,8 @@ func isFunc(o js.Value, name string) bool {
 	return o.Type() == js.TypeObject && o.Get(name).Type() == js.TypeFunction
 }
 
-// callJS runs a builtin of the terminal: fn(args, {write, stdin, dir}) -> Promise.
-func (s *shell) callJS(ctx context.Context, hc interp.HandlerContext, name string, args []string) error {
+// callJS runs a builtin of the terminal: fn(args, {write, stdin, dir, exec}) -> Promise.
+func (s *shell) callJS(ctx context.Context, hc interp.HandlerContext, name string, args []string, exec interp.ExecHandlerFunc) error {
 	if !isFunc(s.jsBuiltins, name) { // exec of the npm package has no terminal
 		fmt.Fprintf(hc.Stderr, "tabernetes: %s: works only in the terminal\n", name)
 		return interp.ExitStatus(127)
@@ -572,9 +572,12 @@ func (s *shell) callJS(ctx context.Context, hc interp.HandlerContext, name strin
 	c.Set("write", write)
 	c.Set("stdin", stdin)
 	c.Set("dir", hc.Dir)
+	run := s.execJS(ctx, hc, exec)
+	c.Set("exec", run)
 	v, err := await(ctx, s.jsBuiltins.Get(name).Invoke(js.ValueOf(jsArgs), c))
 	if !errors.Is(err, context.Canceled) {
 		write.Release() // a canceled builtin may still write
+		run.Release()
 	}
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -586,6 +589,36 @@ func (s *shell) callJS(ctx context.Context, hc interp.HandlerContext, name strin
 		return exitCode(v.Int())
 	}
 	return nil
+}
+
+// execJS runs command lines for a builtin that is itself a command of the shell, which
+// is busy with it: exec(src, out, stdin) -> {done: Promise<number>, cancel()}. They run in a
+// child of the shell. Without out, they are a part of the command: their output goes
+// where its own goes, and Ctrl-C ends them. With out(chunk, isError), they belong to a call of
+// the page (exec of the npm package), which has a cancel of its own.
+func (s *shell) execJS(ctx context.Context, hc interp.HandlerContext, exec interp.ExecHandlerFunc) js.Func {
+	return js.FuncOf(func(_ js.Value, a []js.Value) any {
+		std, parent := stdio{strings.NewReader(""), hc.Stdout, hc.Stderr}, ctx
+		if len(a) > 1 && a[1].Type() == js.TypeFunction {
+			std.out, std.err = jsWriter{fn: a[1]}, jsWriter{fn: a[1], stderr: true}
+			parent = context.WithValue(context.Background(), sessionKey{}, s.sess)
+		}
+		if len(a) > 2 && a[2].Truthy() {
+			std.in = bytes.NewReader(bytesOf(a[2]))
+		}
+		src := a[0].String()
+		ctx, cancel := context.WithCancel(parent)
+		stop := js.FuncOf(func(js.Value, []js.Value) any { cancel(); return nil })
+		done := promise(func() (any, error) {
+			defer cancel()
+			code, err := childStatus(child{name: "tabernetes", src: src, params: []string{"--"}, stdio: std}.run(ctx, hc, exec))
+			if ctx.Err() != nil {
+				return 130, nil
+			}
+			return code, err
+		})
+		return map[string]any{"done": done, "cancel": stop}
+	})
 }
 
 func exitCode(code int) error {
