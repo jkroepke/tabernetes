@@ -84,7 +84,7 @@ export default [
     languageOptions: { globals: { ...globals.browser, ...globals.worker, ...globals.serviceworker, ...defines, setImmediate: "readonly" } },
   },
   {
-    files: ["extension/*.js"],
+    files: ["contrib/extension/*.js"],
     languageOptions: { globals: { ...globals.browser, ...globals.webextensions } },
   },
   // The layers: web/ uses all of them, ntab/ uses ctab/ and vm/, ctab/ only vm/, and vm/ none.

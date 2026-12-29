@@ -1,4 +1,4 @@
-// The browser extension (extension/, docs/Browser Extension.md) as a mirror of the registries. The browser lets its
+// The browser extension (contrib/extension/, docs/Browser Extension.md) as a mirror of the registries. The browser lets its
 // frame in this page read the answers of the registries, which send no CORS headers. A port to that frame carries the
 // requests: each one brings a port of its own, which goes to the worker that wants the answer (vm/api/fromextension.ts).
 import type { Extension, ExtensionMirror } from "./types.ts";

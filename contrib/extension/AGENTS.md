@@ -1,4 +1,4 @@
-# AGENTS.md of extension/
+# AGENTS.md of contrib/extension/
 
 The user docs and the protocol are in `docs/Browser Extension.md`. Joe wants it small, secure and modern, with Manifest
 V3 only (2026-12-29), and publishes it himself: agents prepare packages and texts, and never upload.

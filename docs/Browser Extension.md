@@ -25,7 +25,7 @@ of an address that all visitors share.
 
 ### Before it is in the stores
 
-Get the folder [`extension/`](https://github.com/jkroepke/tabernetes/tree/main/extension) of the repository.
+Get the folder [`contrib/extension/`](https://github.com/jkroepke/tabernetes/tree/main/contrib/extension) of the repository.
 
 - **Chrome, Edge:** open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the folder.
 - **Firefox:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on** and choose `manifest.json`.
@@ -98,7 +98,7 @@ port1.postMessage({ registry: "docker.io", repository: "library/nginx", kind: "m
 
 ### An extension of your own
 
-The folder [`extension/`](https://github.com/jkroepke/tabernetes/tree/main/extension) is the reference. It has
+The folder [`contrib/extension/`](https://github.com/jkroepke/tabernetes/tree/main/contrib/extension) is the reference. It has
 no build step: copy it, change the name, the icons and the `id` for Firefox in `manifest.json`, and it works with every page
 of Tabernetes. For a registry more, add it to `registries.js`, and its hosts to `host_permissions` and `connect-src` in
 `manifest.json`. A registry often sends the layers from another host.

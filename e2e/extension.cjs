@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The browser extension (extension/) gets the images for the pods, on the real page (page.mjs) without a mirror. It asks
+// The browser extension (contrib/extension/) gets the images for the pods, on the real page (page.mjs) without a mirror. It asks
 // the real registries, because the addresses in its manifest have to fit them. Takes about a minute.
 //
 //   node extension.cjs [URL of page.mjs]
@@ -10,7 +10,7 @@ const fs = require("node:fs"), os = require("node:os"), path = require("node:pat
 const { prompt } = require("./tab.cjs");
 
 const url = process.argv[2] ?? "http://127.0.0.1:8079";
-const source = path.join(__dirname, "../extension"), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extension-"));
+const source = path.join(__dirname, "../contrib/extension"), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extension-"));
 const proxy = process.env.HTTPS_PROXY; // of a sandbox
 const t0 = Date.now();
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });

@@ -1,9 +1,9 @@
-// node --test ctab/extension.test.mjs: what the browser extension asks the registries (extension/registries.js), and how a
+// node --test ctab/extension.test.mjs: what the browser extension asks the registries (contrib/extension/registries.js), and how a
 // pod gets the answer. e2e/extension.cjs has the real extension in a browser.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { get } from "../extension/registries.js";
-import { patternOf } from "../extension/sites.js";
+import { get } from "../contrib/extension/registries.js";
+import { patternOf } from "../contrib/extension/sites.js";
 import { fetchFromExtension } from "../vm/api/fromextension.ts";
 import { NoPort } from "../vm/api/overport.ts";
 import { extensionOption } from "./extension.ts";
