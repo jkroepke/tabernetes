@@ -343,7 +343,7 @@ A Docker node that joined the cluster gets images for the pods in the browser to
 `outgoing` has the ways in their order. This is the default:
 
 ```js
-outgoing: { images: ["backend", "node"], pods: ["backend", "node"] },
+outgoing: { images: ["backend", "extension", "node"], pods: ["backend", "node"] },
 ```
 
 When one way does not give an image, the page asks the next one. You can add mirrors of your own, by the name of their
@@ -351,7 +351,7 @@ registry, or a `URL` object of a server with the paths of the backend:
 
 ```js
 outgoing: {
-  images: [{ "docker.io": "https://hub-mirror.example.com" }, new URL("https://mirror.example.com"), "node"],
+  images: [{ "docker.io": "https://hub-mirror.example.com" }, new URL("https://mirror.example.com"), "extension", "node"],
 },
 ```
 
@@ -367,6 +367,15 @@ node with an image of Docker Hub fails with `ErrImagePull` and the rest of the c
 nodes (`join`) pull as usual.
 
 [Outgoing connections](https://github.com/jkroepke/tabernetes/wiki/Outgoing-Connections) has all of it.
+
+A visitor with the [browser extension](https://github.com/jkroepke/tabernetes/wiki/Browser-Extension) needs no mirror and
+no node for Docker Hub, ghcr.io, quay.io and registry.k8s.io. It is
+`"extension"` in the list, and `findExtension()` tells you whether there is one:
+
+```js
+if (!(await findExtension())) showInstallHint();
+await findExtension({ wait: true }); // installed, and allowed for this page
+```
 
 ### Internet for the pods
 

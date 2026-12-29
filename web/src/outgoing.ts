@@ -11,7 +11,7 @@ export const REGISTRIES = ["docker.io", "ghcr.io", "quay.io", "registry.k8s.io"]
 /** What a backend can bring: the names of its FEATURES. */
 export const FEATURES: NonNullable<BackendOptions["features"]> = ["mirror", "index", "relay", "gateway", "turn"];
 
-const IMAGES: ImageWay[] = ["backend", "node"], PODS: PodWay[] = ["backend", "node"];
+const IMAGES: ImageWay[] = ["backend", "extension", "node"], PODS: PodWay[] = ["backend", "node"];
 
 export interface Connections {
   /** to the images of the pods */
@@ -63,10 +63,10 @@ function backendOf(option: string | URL | BackendOptions): Backend {
 
 function imageWays(ways: readonly ImageWay[], backend?: Backend): ImageWays {
   if (!Array.isArray(ways)) throw new TypeError("outgoing.images: a list is required");
-  const all = ways.map((way): Registry | "node" | undefined => {
-    if (way === "node") return way;
+  const all = ways.map((way): ImageWays[number] | undefined => {
+    if (way === "extension" || way === "node") return way;
     if (way === "backend") return backend?.images;
-    if (typeof way !== "object" || !way) throw unknownWay("images", way);
+    if (typeof way !== "object" || !way) throw unknownWay("images", way, '"backend", "extension", "node"');
     if (way instanceof URL) return mirrors(address("outgoing.images", way).withLogin);
     if (isServer(way)) return mirrors(address("outgoing.images", way.url).withLogin, way.registries);
     return Object.fromEntries(Object.entries(way as Record<string, string | URL | RegistryMirror>).map(([name, m]) => [name, mirrorOf(name, m)]));
@@ -75,7 +75,7 @@ function imageWays(ways: readonly ImageWay[], backend?: Backend): ImageWays {
   const withIndex = (name: string, m: MirrorEndpoint): MirrorEndpoint =>
     (backend?.index && !m.parts && backend.registries.includes(name) ? { ...m, parts: `${backend.index}/${name}`, partsHeaders: {} } : m);
   return all.filter((way) => way !== undefined)
-    .map((way) => (way === "node" ? way : Object.fromEntries(Object.entries(way).map(([name, m]) => [name, withIndex(name, m as MirrorEndpoint)]))));
+    .map((way) => (typeof way === "string" ? way : Object.fromEntries(Object.entries(way).map(([name, m]) => [name, withIndex(name, m as MirrorEndpoint)]))));
 }
 
 // The pods use one way at a time: a server is always there, a node only while it is connected. So what comes after a server never has its turn.
@@ -84,7 +84,7 @@ function podWays(ways: readonly PodWay[], backend?: Backend): Internet {
   const all = ways.map((way) => {
     if (way === "node") return way;
     if (way === "backend") return backend?.gateway;
-    if (typeof way !== "object" || !way) throw unknownWay("pods", way);
+    if (typeof way !== "object" || !way) throw unknownWay("pods", way, '"backend", "node"');
     return gatewayOption(way);
   }).filter((way) => way !== undefined);
   const server = all.find((way) => way !== "node"), node = all.indexOf("node");
@@ -92,7 +92,7 @@ function podWays(ways: readonly PodWay[], backend?: Backend): Internet {
 }
 
 const isServer = (way: object): way is { url: string | URL; registries?: string[] } => "url" in way;
-const unknownWay = (list: string, way: unknown) => new TypeError(`outgoing.${list}: ${JSON.stringify(way)} is not "backend", "node" or an object; a server is a URL object or { url: "https://..." }`);
+const unknownWay = (list: string, way: unknown, words: string) => new TypeError(`outgoing.${list}: ${JSON.stringify(way)} is not ${words} or an object; a server is a URL object or { url: "https://..." }`);
 
 // The mirrors of a server with the paths of a backend.
 const mirrors = (server: string, registries = REGISTRIES): Registry => Object.fromEntries(registries.map((name) => [name, { url: `${server}/mirror/${name}` }]));

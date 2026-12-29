@@ -1,10 +1,12 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   // The project in the dashboard of Cloudflare must have the same name
-  "name": "tabernetes-mirror",
+  "name": "tabernetes",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+  // No second address for each version
+  "preview_urls": false,
   "vars": {
     // The pages that may use the mirror, such as https://www.example.com, with commas in between.
     // Empty: only pages on localhost
@@ -13,5 +15,6 @@
   },
   // Cloudflare keeps the images. Each version of the Worker has a cache of its own
   "cache": { "enabled": true },
-  "observability": { "enabled": true }
+  // No logs: they have the IP address and the place of each visitor. The metrics in the dashboard do not need them
+  "observability": { "enabled": false }
 }

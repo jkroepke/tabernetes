@@ -108,7 +108,7 @@ test("the worker of a layer gets a port for each request", async () => {
 });
 
 test("a node after a mirror that gives only the manifest", async (t) => {
-  const list = JSON.stringify({ manifests: [{ digest: sha("m"), platform: { os: "linux", architecture: "arm64" } }] });
+  const list = JSON.stringify({ manifests: [{ digest: sha(manifest), platform: { os: "linux", architecture: "arm64" } }] });
   const n = node(registry);
   // an index, so the layer and the config come at the same time
   t.mock.method(globalThis, "fetch", async (url) => (url.endsWith("/latest") ? new Response(list) : url.includes("/manifests/") ? new Response(manifest) : new Response("", { status: 502 })));

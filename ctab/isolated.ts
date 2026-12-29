@@ -6,6 +6,7 @@
 // 137. Firefox and Safari do not: a machine has one CPU there, unless the page itself is
 // isolated.
 
+import { toExtension } from "./extension.ts";
 import type { WorkerFailure } from "./types.ts";
 
 // how long the frame may take to say that it is there: once it is loaded, and in all
@@ -61,7 +62,7 @@ export function isolatedWorkers(host: { scope: string; hello(): Promise<unknown>
     if (!there) { frame.remove(); return null; }
     const { port, lock } = there, life = new AbortController();
     const close = () => { opening = null; life.abort(); port.close(); frame.remove(); };
-    port.onmessage = ({ data }) => workers.get(data.id)?.(data.error);
+    port.onmessage = ({ data }) => (data.extension ? toExtension(data.extension.registry, data.extension.port) : workers.get(data.id)?.(data.error));
     // We get the lock when the process of the frame is gone, for example for lack of memory. The event
     // close of the port does not come then (Chromium 159).
     navigator.locks.request(lock, { signal: life.signal }, () => {

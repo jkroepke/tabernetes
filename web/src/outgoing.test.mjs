@@ -7,15 +7,15 @@ import { mirrorEndpoint } from "../../vm/api/images.ts";
 const backend = "https://backend.example.com", worker = "https://lab.workers.dev";
 const basic = { Authorization: `Basic ${btoa("me:p@ss")}` };
 
-test("without options, a Docker node is the way", () => {
-  assert.deepEqual(connections({}), { images: ["node"], internet: { server: undefined, node: true }, relay: undefined, turn: undefined });
+test("without options, the extension and a Docker node are the ways", () => {
+  assert.deepEqual(connections({}), { images: ["extension", "node"], internet: { server: undefined, node: true }, relay: undefined, turn: undefined });
 });
 
 test("a backend has the mirror, the index, the relay and the TURN server", () => {
   const { images, internet, relay, turn } = connections({ backend: `${backend}/k8s/` });
   assert.deepEqual(Object.keys(images[0]), REGISTRIES);
   assert.deepEqual(mirrorEndpoint(images[0]["ghcr.io"]), { url: `${backend}/k8s/mirror/ghcr.io`, headers: undefined, parts: `${backend}/k8s/index/ghcr.io`, partsHeaders: {} });
-  assert.equal(images[1], "node");
+  assert.deepEqual(images.slice(1), ["extension", "node"]);
   assert.deepEqual(internet, { server: undefined, node: true });
   assert.equal(relay, `${backend}/k8s/relay`);
   assert.equal(turn, `${backend}/k8s/turn`);
@@ -32,7 +32,7 @@ test("a login goes to the mirror, the index and the TURN server only", () => {
 
 test("only some features", () => {
   const of = (...features) => connections({ backend: { url: backend, token: "secret", features } });
-  assert.deepEqual(of("relay"), { images: ["node"], internet: { server: undefined, node: true }, relay: `${backend}/relay`, turn: undefined });
+  assert.deepEqual(of("relay"), { images: ["extension", "node"], internet: { server: undefined, node: true }, relay: `${backend}/relay`, turn: undefined });
   assert.equal(of("mirror").images[0]["docker.io"].parts, undefined);
   assert.throws(() => of("cache"), /no feature cache/);
   assert.equal(connections({ backend, turn: false }).turn, false);

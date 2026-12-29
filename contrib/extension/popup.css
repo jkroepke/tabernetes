@@ -1,0 +1,6 @@
+:root { color-scheme: light dark; }
+body { width: 19rem; margin: 1rem; font: 14px/1.45 system-ui, sans-serif; }
+h1 { margin: 0 0 .5rem; font-size: 1rem; }
+p { margin: 0 0 .75rem; overflow-wrap: anywhere; }
+button { width: 100%; margin: 0 0 .75rem; padding: .5rem; font: inherit; cursor: pointer; }
+.more { margin: 0; font-size: .8rem; opacity: .75; }

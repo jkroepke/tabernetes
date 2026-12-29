@@ -1,5 +1,5 @@
 // Uses the API like a page does: tsc checks index.d.ts with it (mise run lint).
-import { assetFiles, createCluster, createNode, invited, runningCluster, Way, type Cluster, type ClusterOptions, type CommandError, type ExecResult, type JoiningNode, type RemoteInvitation } from "./index.js";
+import { assetFiles, createCluster, createNode, findExtension, invited, runningCluster, Way, type Cluster, type ClusterOptions, type CommandError, type ExecResult, type Extension, type JoiningNode, type RemoteInvitation } from "./index.js";
 
 const options: ClusterOptions = {
   terminal: document.body,
@@ -102,7 +102,7 @@ console.log(other?.tabs);
 createCluster({ links: true, onNodes: (nodes) => { for (const n of nodes) if (n.state === "connected" && !n.here) console.log(n.name); } });
 createCluster({ outgoing: { pods: [new URL("ws://localhost:8090")] } });
 createCluster({ outgoing: { images: [], pods: [] } });
-createCluster({ outgoing: { images: [new URL("https://mirror.example.com"), Way.Backend, Way.Node], pods: [Way.Node] } });
+createCluster({ outgoing: { images: [new URL("https://mirror.example.com"), Way.Backend, Way.Extension, Way.Node], pods: [Way.Node] } });
 createCluster({ outgoing: { images: [{ url: "https://mirror.example.com", registries: ["gcr.io"] }] } });
 // @ts-expect-error
 createCluster({ outgoing: { images: ["https://mirror.example.com"] } });
@@ -128,3 +128,8 @@ cluster.join({ kept: true });
 cluster.join({ docker: true, keep: true, publish: false });
 // @ts-expect-error: a browser runs no Docker
 cluster.join({ remote: true, keep: true });
+
+export async function hint(): Promise<string> {
+  const found: Extension | null = await findExtension() ?? await findExtension({ wait: true });
+  return found ? `${found.name} ${found.version}: ${found.registries.join()}` : "";
+}

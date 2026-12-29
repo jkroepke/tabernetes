@@ -16,6 +16,7 @@ import { isolatedWorkers } from "../../ctab/isolated.ts";
 import { DEFAULT_STUN, turnOption } from "./relay.ts";
 import { askForLocal } from "../../ctab/gateway.ts";
 import { connections } from "./outgoing.ts";
+import { findExtension as find, useExtension } from "../../ctab/extension.ts";
 import { clusterFetch, clusterWebSocket } from "./fetch.ts";
 import { API_SERVER, apiFetch, apiWebSocket } from "./api.ts";
 import { vncBuiltins } from "./vnc.ts";
@@ -27,7 +28,7 @@ import { running } from "./running.ts";
 import { storage } from "./usage.ts";
 import { waitFor } from "./wait.ts";
 import { unpackFile } from "./unpacker.ts";
-import type { AssetName, Builtin, Cluster, ClusterEvents, ClusterOptions, ExecResult, JoinedNode, JoinOptions, LocalJoinOptions, LocalNode, RemoteJoinOptions, WaitOptions } from "./public.ts";
+import type { AssetName, Builtin, Cluster, ClusterEvents, ClusterOptions, ExecResult, Extension, JoinedNode, JoinOptions, LocalJoinOptions, LocalNode, RemoteJoinOptions, WaitOptions } from "./public.ts";
 import type { ProxyHost } from "./proxyhost.ts";
 import type { Pods, VMFiles } from "./types.ts";
 export type * from "./public.ts";
@@ -91,6 +92,8 @@ function terminalOf(who: string, options: ClusterOptions, needed?: boolean) {
 export const Way = Object.freeze({
   /** The server of the option `backend`. */
   Backend: "backend",
+  /** The browser extension of the visitor, only for images. */
+  Extension: "extension",
   /** A node of `join` (Docker) while one is connected. */
   Node: "node",
 } as const);
@@ -118,6 +121,13 @@ export function createCluster(options: ClusterOptions = {}): Cluster {
 export async function runningCluster(options: ClusterOptions = {}): Promise<{ readonly tabs: number } | null> {
   return options.sharedWorker === false ? null : running(urls(options)("cluster"));
 }
+
+/**
+ * The browser extension that gets images for this page, or `null` without one: it is not installed, or the visitor did
+ * not allow this site in it. With `wait: true` it resolves once there is one, for a page that asks
+ * the visitor to install it. It works before `createCluster` too.
+ */
+export const findExtension = (options: { wait?: boolean } = {}): Promise<Extension | null> => find(options);
 
 // urls returns the URL of an asset by its name.
 function urls({ files = {}, assets: base }: ClusterOptions): AssetURL {
@@ -154,7 +164,8 @@ export function createNode(options: ClusterOptions = {}) {
 
 /** createNode after the checks, for index.ts. @internal */
 export function startNode(element: HTMLElement, options: ClusterOptions, url: AssetURL) {
-  const { turn } = connections(options);
+  const { turn, images } = connections(options);
+  useExtension(images);
   const vm = vmFiles(url);
   let isolated: ReturnType<typeof isolatedOf>; // made for a real node only: it needs the service worker of proxy
   guestPage(element, invitation(location.hash)!, {
@@ -212,6 +223,7 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
   // image from a mirror of its registry that sends CORS headers. Without a
   // mirror, a pod on a tab node fails to pull an image of Docker Hub.
   const vm = options.pods !== false && url("vmWorker");
+  if (vm) useExtension(images);
   if (internet.server && vm) askForLocal(internet.server);
   const pods: Pods = {
     gpu: url("gpuWorker"),

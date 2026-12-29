@@ -4,12 +4,12 @@ import { test } from "node:test";
 import { mirrorsIn, waysTo } from "./ways.ts";
 
 const A = { "docker.io": "https://a.example.com" }, B = { "docker.io": "https://b.example.com", "ghcr.io": "https://ghcr.example.com" };
-const node = (domain) => `node:${domain}`;
-const to = (ways, domain, repository = "library/nginx") => waysTo(ways, { domain, repository }, node);
+const to = (ways, domain, repository = "library/nginx") => waysTo(ways, { domain, repository }, { node: () => `node:${domain}`, extension: () => `extension:${domain}` });
 
 test("the ways keep their order, and the registry itself is the last one", () => {
   assert.deepEqual(to([A, "node", B], "docker.io"), ["https://a.example.com", "node:docker.io", "https://b.example.com", undefined]);
   assert.deepEqual(to([A, "node", B], "ghcr.io"), ["node:ghcr.io", "https://ghcr.example.com", undefined]);
+  assert.deepEqual(to([A, "extension", "node"], "ghcr.io"), ["extension:ghcr.io", "node:ghcr.io", undefined]);
   assert.deepEqual(to([], "quay.io"), [undefined]);
 });
 
@@ -23,6 +23,6 @@ test("a registry with the images of another one", () => {
 });
 
 test("one mirror for each registry", () => {
-  assert.deepEqual(mirrorsIn(["node", A, B]), { "docker.io": "https://a.example.com", "ghcr.io": "https://ghcr.example.com" });
+  assert.deepEqual(mirrorsIn(["extension", "node", A, B]), { "docker.io": "https://a.example.com", "ghcr.io": "https://ghcr.example.com" });
   assert.deepEqual(mirrorsIn(), {});
 });

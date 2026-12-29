@@ -50,13 +50,16 @@ export interface MirrorServer {
  * A way to the images of the pods (`outgoing.images`):
  *
  * - `"backend"`: the server of the option `backend`.
+ * - `"extension"`: the browser extension of Tabernetes, or another one with the same protocol ("Browser Extension" in the
+ *   wiki), if the visitor has it and allowed this site in it. It asks the registry itself. `findExtension` tells
+ *   whether there is one.
  * - `"node"`: a node of `join` (Docker) while one is connected. It asks the registry itself, and the pulls
  *   count for the limits of its address.
  * - a `URL`, or `{ url, registries }`: another server with the paths of a backend.
  * - mirrors by the name of their registry in an image, `{ "docker.io": "https://..." }`: any pull-through mirror
  *   that sends CORS headers, such as `registry:3` behind a proxy that adds them.
  */
-export type ImageWay = "backend" | "node" | URL | MirrorServer | Record<string, string | URL | RegistryMirror>;
+export type ImageWay = "backend" | "extension" | "node" | URL | MirrorServer | Record<string, string | URL | RegistryMirror>;
 
 /**
  * A way of the pods to the internet (`outgoing.pods`):
@@ -75,7 +78,7 @@ export interface OutgoingOptions {
    * only if it sends CORS headers and needs no login, and Docker Hub sends none.
    *
    * With an index in the `backend`, pods start before their whole image is there (in Chromium), also when a
-   * mirror of this list brings the image. Default: `["backend", "node"]`.
+   * mirror of this list brings the image. Default: `["backend", "extension", "node"]`.
    */
   images?: readonly ImageWay[];
   /**
@@ -85,6 +88,14 @@ export interface OutgoingOptions {
    * (CORS), through the `fetch` of the browser. Default: `["backend", "node"]`.
    */
   pods?: readonly PodWay[];
+}
+
+/** A browser extension that gets images for the page (`findExtension`). */
+export interface Extension {
+  readonly name: string;
+  readonly version: string;
+  /** The registries that it knows: `["docker.io", "ghcr.io", ...]`. */
+  readonly registries: readonly string[];
 }
 
 /** The gateway of a backend (`backend/` of the repository), which gives the pods the internet. */
@@ -145,9 +156,9 @@ export interface ClusterOptions {
   backend?: string | URL | BackendOptions;
   /**
    * Which ways the images and the pods take out of the page, and in which order ("Outgoing connections" in the
-   * wiki): `{ images: [new URL("https://mirror.example.com"), "backend", "node"], pods: ["node"] }`. Everyone who
+   * wiki): `{ images: [new URL("https://mirror.example.com"), "backend", "extension", "node"], pods: ["node"] }`. Everyone who
    * can open the page can read a login or a token in it. Docker nodes (`join`) use the network of their
-   * computer. Default: first the `backend`, then a Docker node.
+   * computer. Default: first the `backend`, then the browser extension (only images), then a Docker node.
    */
   outgoing?: OutgoingOptions;
   /**

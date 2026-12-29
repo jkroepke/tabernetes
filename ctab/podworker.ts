@@ -14,7 +14,7 @@
 // layers stay in the browser: a second pull finds the image "already present
 // on machine", in every tab and after a reload.
 import { WebtuxError } from "../vm/api/errors.ts";
-import { openImages, unpackLayerFor } from "../vm/api/images.ts";
+import { openImages, originalOf, unpackLayerFor } from "../vm/api/images.ts";
 import { imageFSCapacity } from "../vm/api/layers.ts";
 import { Machine, exercise } from "../vm/api/machine.ts";
 import { browserOf } from "./browser.ts";
@@ -27,7 +27,7 @@ import { ip4, ip4u, qname } from "../vm/host/addr.ts";
 import { compileFor } from "../vm/host/ahead.ts";
 import { HOST, PORT, UDP } from "../vm/host/flows.ts";
 import { run as runCPU } from "../vm/host/kernelworker.ts";
-import type { FileSpec } from "../vm/api/public.ts";
+import type { FileSpec, ImageRef } from "../vm/api/public.ts";
 import type { Images, Mirror, PullOptions } from "../vm/api/images.ts";
 import type { Unzstd } from "../vm/api/layers.ts";
 import type { Network, TCPConnection } from "../vm/host/tcpip.ts";
@@ -108,11 +108,24 @@ const nodeRegistry = (domain: string): Mirror => ({
   url: `https://${domain}`,
   connect: () => new Promise((resolve) => { mirrorWaits.push(resolve); post({ type: "mirror" }); }),
 });
+// byExtension is the browser extension as the mirror of a registry (extension.ts). It asks the tab itself, which has the
+// frame of the extension.
+function byExtension(ref: Pick<ImageRef, "domain" | "repository">): Mirror {
+  const { domain, repository } = originalOf(ref);
+  return {
+    url: `https://${domain}`, repository, extension: domain,
+    async connect() {
+      const { port1, port2 } = new MessageChannel();
+      toTab({ type: "extension", registry: domain, port: port2 }, [port2]);
+      return port1;
+    },
+  };
+}
 let storage: { directory: string; zstd: Unzstd }, images: Images, node: NodeParts; // from runWorker
 const openStore = () => openImages({
   ...storage,
   cache: "tabernetes-images-arm64", // the configs of the images, small JSON blobs
-  registry: (ref) => waysTo(ways, ref, nodeRegistry),
+  registry: (ref) => waysTo(ways, ref, { node: () => nodeRegistry(ref.domain), extension: () => byExtension(ref) }),
   spawnUnpacker: () => helper("layers"),
 });
 

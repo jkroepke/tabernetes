@@ -8,6 +8,7 @@ needs a way out, and there are several:
 | --- | --- | --- |
 | the browser itself | `fetch()`, to servers that send CORS headers | nothing |
 | `"backend"` | the [backend](Backend), a small server for everything here | a server |
+| `"extension"` | the [browser extension](Browser%20Extension), only for images | a visitor who installs it |
 | `"node"` | a [node with Docker](Joining%20Nodes#join---docker), while it is connected | a computer with Docker |
 | another server | a [Cloudflare Worker](Cloudflare%20Worker), or a server with [mirrors of registries](Registry%20Mirrors#another-mirror) | that server, or an account at Cloudflare |
 
@@ -20,16 +21,19 @@ flowchart LR
   end
   backend["Backend"]
   server["Another mirror"]
+  extension["Browser extension"]
   node["Docker node"]
   net["Registries and the internet"]
   images -- "HTTPS" --> backend
   images -- "HTTPS" --> server
+  images -- "messages" --> extension
   images -- "WebRTC" --> node
   pods -- "WebSocket" --> backend
   pods -- "WebRTC" --> node
   terminal -- "fetch()" --> net
   backend --> net
   server --> net
+  extension --> net
   node --> net
 ```
 
@@ -37,7 +41,7 @@ flowchart LR
 
 | What goes out | Ways, in their default order | At the end |
 | --- | --- | --- |
-| [Images](Registry%20Mirrors) of the pods in the tab | `"backend"`, `"node"` | the registry itself, if it sends CORS headers and needs no login |
+| [Images](Registry%20Mirrors) of the pods in the tab | `"backend"`, `"extension"`, `"node"` | the registry itself, if it sends CORS headers and needs no login |
 | [TCP, UDP, ping and DNS](Internet%20for%20Pods) of these pods | `"backend"` with a token, `"node"` | only HTTP on port 80, to servers that send CORS headers |
 | Charts of `helm` from OCI registries | the first mirror of the registry in the list of the images | the registry itself |
 | `curl`, `wget`, `git clone`, `helm repo`, `kubectl apply -f https://...` | always the browser itself | |
@@ -47,7 +51,7 @@ is a topic of its own: [Joining nodes](Joining%20Nodes).
 
 ## Set it up
 
-Most pages need one line, or none if a Docker node is enough:
+Most pages need one line, or none if the browser extension or a Docker node is enough:
 
 ```js
 createCluster({
@@ -67,13 +71,13 @@ createCluster({
   assets: "/tabernetes/",
   backend: "https://backend.example.com",
   outgoing: {
-    images: [new URL("https://mirror.example.com"), Way.Backend, Way.Node],
+    images: [new URL("https://mirror.example.com"), Way.Backend, Way.Extension, Way.Node],
     pods: [Way.Node],
   },
 });
 ```
 
-`Way.Backend` is the string `"backend"` and `Way.Node` is `"node"`, and you can write these too, for example in JSON.
+`Way.Backend` is the string `"backend"`, `Way.Extension` is `"extension"` and `Way.Node` is `"node"`. You can write these too, for example in JSON.
 A list replaces the default. A way that is not there is left out, such as `"backend"` without the option `backend`.
 
 ### Images
@@ -81,6 +85,7 @@ A list replaces the default. A way that is not there is left out, such as `"back
 | In the list | The images come from |
 | --- | --- |
 | `"backend"` | the server of the option `backend` |
+| `"extension"` | the [browser extension](Browser%20Extension) of the visitor, which asks the registry itself. Without it, the page asks the next way |
 | `"node"` | a connected Docker node, which asks the registry itself |
 | `new URL("https://mirror.example.com")` | a server with the paths of the backend, `/mirror/<registry>/`, such as the [Cloudflare Worker](Cloudflare%20Worker) |
 | `{ url: "https://mirror.example.com", registries: ["docker.io", "gcr.io"] }` | the same, with the registries that it has. Default: docker.io, ghcr.io, quay.io and registry.k8s.io |
@@ -90,7 +95,7 @@ A list replaces the default. A way that is not there is left out, such as `"back
   allows it no more pulls. If the registry says that there is no such image, that is the answer.
 - With the index of a `backend`, a pod starts [before its whole image is
   there](Registry%20Mirrors#start-a-pod-before-its-whole-image-is-there), also when another mirror of the
-  list brings the image. It does not work for images through a Docker node, and a layer that has begun this way
+  list brings the image. It does not work for images through the extension or a Docker node, and a layer that has begun this way
   comes only from the servers of the list.
 - `images: []` leaves only the registry itself.
 
@@ -111,6 +116,6 @@ A list replaces the default. A way that is not there is left out, such as `"back
 - Everyone who can open the page can read its options, also a login or a token in them.
 - A server or a node that brings images knows which ones. The page checks their digests, so it cannot change
   them. Only a pod that starts before its whole image is there runs on data that is not checked yet.
-- Docker Hub counts the pulls for the address that asks: the one of your server, or the one of the node.
+- Docker Hub counts the pulls for the address that asks: the one of your server, of the visitor with the extension, or of the node.
 - [Who can reach what](Internet%20for%20Pods#who-can-reach-what) has the rules for the connections of the pods.
 - If the page has a Content Security Policy, its `connect-src` needs every server of the lists.

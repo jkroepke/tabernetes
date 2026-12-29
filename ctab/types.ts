@@ -16,8 +16,15 @@ export type Flow = ReturnType<Network["flows"]["open"]>;
 
 /** A mirror per registry. */
 export type Registry = Record<string, Mirror>;
-/** The ways to the images in their order (outgoing of createCluster): mirrors, or a node of join --docker. The registry itself is the last one. */
-export type ImageWays = (Registry | "node")[];
+/** The ways to the images in their order (outgoing of createCluster): mirrors, the browser extension, or a node of join --docker. The registry itself is the last one. */
+export type ImageWays = (Registry | "extension" | "node")[];
+/** A browser extension that gets images for the page. */
+export interface Extension {
+  readonly name: string;
+  readonly version: string;
+  /** The registries that it knows: `["docker.io", "ghcr.io", ...]`. */
+  readonly registries: readonly string[];
+}
 /** A gateway to the internet (gatewayOption in gateway.ts). */
 export interface GatewayAddress { url: string; token: string }
 /** The way of the pods to the internet: a server, a node of join --docker while one is connected, that and else the server, or none. */

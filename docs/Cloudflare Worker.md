@@ -45,12 +45,13 @@ a [way for the images](Outgoing%20Connections#images):
 createCluster({
   terminal: document.getElementById("terminal"),
   assets: "/tabernetes/",
-  outgoing: { images: [new URL("https://tabernetes.example.workers.dev"), "node"] },
+  outgoing: { images: [new URL("https://tabernetes.example.workers.dev"), "extension", "node"] },
 });
 ```
 
-With `"node"`, a connected [Docker node](Registry%20Mirrors#through-a-docker-node) brings the images that the Worker does
-not give, for example when its requests of the day are used up.
+The [browser extension](Browser%20Extension) of the visitor or a connected
+[Docker node](Registry%20Mirrors#through-a-docker-node) then brings the images that the Worker does not give, for example
+when its requests of the day are used up.
 
 If the page has a Content Security Policy, its `connect-src` needs this address too.
 
@@ -121,6 +122,9 @@ The Worker only reads, only from the registries of its list, and only for the pa
 the address of the page by itself, and a page cannot change it. This is no login: a program can send any address, and
 then use up your requests of the day.
 
+The Worker keeps no logs of your visitors: `observability` is off in `wrangler.jsonc`, because the logs of Cloudflare
+contain IP addresses. Requests, errors and CPU time are still in the dashboard.
+
 Each deployment starts with an empty cache, so a change of `ORIGIN` or `REGISTRY_MIRROR` counts at once.
 
 ## Together with a backend
@@ -134,7 +138,7 @@ createCluster({
   terminal: element,
   assets: "/tabernetes/",
   backend: "https://backend.example.com",
-  outgoing: { images: [new URL("https://tabernetes.example.workers.dev"), "backend", "node"] },
+  outgoing: { images: [new URL("https://tabernetes.example.workers.dev"), "backend", "extension", "node"] },
 });
 ```
 

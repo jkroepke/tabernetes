@@ -55,6 +55,7 @@ node with Docker.
 - [Cloudflare Worker](Cloudflare%20Worker): the images for a page without a server.
 - [Registry mirrors](Registry%20Mirrors): how the images get into the browser, the limits of
   Docker Hub, and pods that start before their image is there.
+- [Browser extension](Browser%20Extension): images without any server, for labs, and its protocol.
 - [Language models](Language%20Models): `llm` on the GPU of a tab.
 
 ## Real nodes

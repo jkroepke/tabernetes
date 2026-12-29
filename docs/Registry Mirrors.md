@@ -5,7 +5,8 @@ apply: a registry must send CORS headers, or the page cannot read its answer.
 Docker Hub and ghcr.io send none. A mirror under your control solves this: it
 gets an image from the original registry and answers with the CORS headers.
 [Outgoing connections](Outgoing%20Connections) shows all ways and their order.
-Without a server, a [Docker node](#through-a-docker-node) does it while it is connected.
+Without a server, a [Docker node](#through-a-docker-node) does it while it is connected, or the
+[browser extension](Browser%20Extension) of the visitor.
 
 The [backend](Backend) has a mirror for all registries of its list. Set it up as described there, and the page
 needs one option:
@@ -40,14 +41,15 @@ flowchart LR
   agent --> registries["docker.io, ghcr.io, quay.io, ..."]
 ```
 
-By default, the node comes after the backend: it gets the images that the backend does not have or cannot get. The
+By default, the node is the last way: it gets the images that the backend and the [browser
+extension](Browser%20Extension) do not have or cannot get. The
 option [`outgoing`](Outgoing%20Connections#images) changes the order:
 
 ```js
 createCluster({
   terminal: element,
   backend: "https://backend.example.com",
-  outgoing: { images: ["node", "backend"] },
+  outgoing: { images: ["node", "backend", "extension"] },
 });
 ```
 
@@ -169,6 +171,7 @@ createCluster({
     images: [
       { "docker.io": "https://user:password@docker-io.mirror.example.com" },
       "backend",
+      "extension",
       "node",
     ],
   },

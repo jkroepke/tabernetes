@@ -9,6 +9,7 @@
 // No Node.js API in here.
 import { WebtuxError, packError, unpackError } from "./errors.ts";
 import { openStore } from "./layers.ts";
+import { fetchFromExtension } from "./fromextension.ts";
 import { NoPort, fetchOver } from "./overport.ts";
 import { linkBusy, Loader, PARTS_MIN, partBlob, partsSupported, tellFirst } from "./parts.ts";
 import { SHA256 } from "./sha256.ts";
@@ -17,8 +18,8 @@ import type { LayerIndex, OPFSStore, Store, Unzstd } from "./layers.ts";
 import type { Pace } from "./parts.ts";
 import type { ImageConfig, ImageRef } from "./public.ts";
 
-/** A mirror. repository: of the image there, if it has another name. parts: the URL of the index service for parts of layers, which gets the headers of the mirror unless it has its own (partsHeaders, or a login in its URL). connect: in place of fetch(), opens a port to it for one request (overport.ts), or null when there is none. */
-export interface MirrorEndpoint { url: string; headers?: Record<string, string>; repository?: string; parts?: string; partsHeaders?: Record<string, string>; connect?: () => Promise<MessagePort | null> }
+/** A mirror. repository: of the image there, if it has another name. parts: the URL of the index service for parts of layers, which gets the headers of the mirror unless it has its own (partsHeaders, or a login in its URL). connect: in place of fetch(), opens a port to it for one request (overport.ts), or null when there is none. extension: the port goes to a browser extension (fromextension.ts), which knows the registry by this name. */
+export interface MirrorEndpoint { url: string; headers?: Record<string, string>; repository?: string; parts?: string; partsHeaders?: Record<string, string>; connect?: () => Promise<MessagePort | null>; extension?: string }
 export type Mirror = string | MirrorEndpoint;
 /** A mirror per registry (docker.io, ghcr.io, ...); a string is the one of docker.io. */
 export type Mirrors = string | Record<string, Mirror>;
@@ -155,15 +156,21 @@ const COPIES: Record<string, { domain: string; prefix: string }> = {
   "reg.kyverno.io": { domain: "ghcr.io", prefix: "" },
 };
 
+/** The registry that others are a copy of, and the name that the image has there; the image itself for all others. */
+export function originalOf({ domain, repository }: Pick<ImageRef, "domain" | "repository">): Pick<ImageRef, "domain" | "repository"> {
+  const copy = COPIES[domain];
+  return copy && repository.startsWith(copy.prefix) ? { domain: copy.domain, repository: repository.slice(copy.prefix.length) } : { domain, repository };
+}
+
 /**
  * The mirror for an image: the one of its registry, or of another registry that has the same image.
  * @param registry as for mirrorOf
  */
-export function mirrorFor(registry: Mirrors | undefined, { domain, repository }: Pick<ImageRef, "domain" | "repository">): Mirror | undefined {
-  const mirror = mirrorOf(registry, domain), copy = COPIES[domain];
-  if (mirror || !copy || !repository.startsWith(copy.prefix)) return mirror;
-  const other = mirrorOf(registry, copy.domain);
-  return other && { ...(typeof other === "string" ? { url: other } : other), repository: repository.slice(copy.prefix.length) };
+export function mirrorFor(registry: Mirrors | undefined, ref: Pick<ImageRef, "domain" | "repository">): Mirror | undefined {
+  const mirror = mirrorOf(registry, ref.domain), { domain, repository } = originalOf(ref);
+  if (mirror || domain === ref.domain) return mirror;
+  const other = mirrorOf(registry, domain);
+  return other && { ...(typeof other === "string" ? { url: other } : other), repository };
 }
 
 /**
@@ -306,8 +313,9 @@ class Pull {
 
   async #ask(e: Endpoint, path: string, headers?: Record<string, string>, base?: string, signal?: AbortSignal) {
     if (e.none) throw new WebtuxError("registry-unreachable", e.none);
-    const { url, headers: own, partsHeaders, repository = this.ref.repository, connect } = e, more = base ? partsHeaders ?? own : own;
+    const { url, headers: own, partsHeaders, repository = this.ref.repository, connect, extension } = e, more = base ? partsHeaders ?? own : own;
     try {
+      if (connect && extension) return await fetchFromExtension(connect, extension, repository, path);
       if (connect) return await fetchOver(connect, `${url}/v2/${repository}/${path}`, { ...headers, ...more });
       // The HTTP cache of Chromium does one request after the other for the same URL, also when each
       // asks for another range: a part would wait for the answers to all before it.
@@ -316,7 +324,8 @@ class Pull {
     } catch (error) {
       if (signal?.aborted || error instanceof NoPort) throw error;
       // The browser does not tell a page if it was the network or CORS.
-      const why = connect ? "a connected node is the registry mirror"
+      const why = extension ? "the browser extension is the registry mirror"
+        : connect ? "a connected node is the registry mirror"
         : e.direct ? `the page has no registry mirror for ${this.ref.domain}, and it is unreachable or sends no CORS headers` : "registry mirror unreachable";
       throw new Error(`${(error as Error).message} (${why})`, { cause: error });
     }
@@ -343,7 +352,10 @@ class Pull {
     if (r.status === 404) throw this.notFound(`${this.ref.name}: not found`);
     if (!r.ok) throw this.refused(r, `failed to resolve reference "${this.ref.name}": unexpected status from GET request to`);
     const body = await r.arrayBuffer();
-    return { digest: r.headers.get("Docker-Content-Digest") || (await sha256(body)), json: JSON.parse(new TextDecoder().decode(body)) };
+    // not the one of the header Docker-Content-Digest: a mirror could say anything there
+    const digest = await sha256(body);
+    if (reference.includes(":") && digest !== reference) throw new WebtuxError("digest-mismatch", `failed to resolve reference "${this.ref.name}": unexpected digest ${digest}, expected ${reference}`);
+    return { digest, json: JSON.parse(new TextDecoder().decode(body)) };
   }
 
   // cached tells whether the blob is in the Cache Storage.

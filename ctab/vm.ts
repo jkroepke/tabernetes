@@ -4,6 +4,7 @@
 // worker, and with it the VM.
 
 import { Gateway } from "./gateway.ts";
+import { toExtension } from "./extension.ts";
 import { atomics } from "./isolated.ts";
 import { peer, type Peer } from "./links.ts";
 import { nodeGateway, nodeMirror } from "./nodegateway.ts";
@@ -96,7 +97,7 @@ function compileWorker(url: string) {
 }
 
 // podWorker makes the worker of a pod. It answers its messages about helpers
-// (helper in podworker.ts), and nobody else sees them: the workers that unpack
+// (helper in podworker.ts) and to the browser extension, and nobody else sees them: the workers that unpack
 // the layers of the image and the ones of further CPUs are workers of the tab
 // too, and end with the worker of the pod. The one that compiles does not.
 function podWorker(url: string) {
@@ -124,6 +125,8 @@ function podWorker(url: string) {
     } else if (m.type === "helperEnd") {
       helpers.get(m.id)?.terminate();
       helpers.delete(m.id);
+    } else if (m.type === "extension") {
+      toExtension(m.registry, m.port);
     } else {
       return;
     }

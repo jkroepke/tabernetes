@@ -257,5 +257,5 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   is a new word or object in a list, not a new option. Plain strings are only the fixed words, a server is a
   `URL` object or `{ url }`, so `tsc` finds a typo, and options that come as JSON still work.
   The browser's own `fetch()` is always the last way and has no word. `join` (relay, STUN, TURN) is not part of it, and the terminal has no choice.
-  The images ask the next way after a failure (`ctab/ways.ts`, `Pull.get`), but not after a 404 for a manifest. The pods do not: a
+  The browser extension is `"extension"`, only for images. The images ask the next way after a failure (`ctab/ways.ts`, `Pull.get`), but not after a 404 for a manifest. The pods do not: a
   server counts as there, a node while it is connected. `helm` and the containerd of `join --here` know one mirror per registry, the first one.

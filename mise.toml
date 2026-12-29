@@ -7,6 +7,7 @@
 #   mise run npm         pack the npm package from dist/: a build, or a release unpacked
 #                        (gh release download vX.Y.Z -p tabernetes.tar.gz -O - | tar -xz -C dist,
 #                        then TABERNETES_VERSION=vX.Y.Z mise run npm)
+#   mise run extension   pack the browser extension (contrib/extension/) for the stores
 #   mise run train       find out again which code a first visit needs (k8s/hot.txt)
 #   mise run test        run the etcd shim tests
 #   mise run test-vm     run the tests of the kernel, the CPU and init of the pods
@@ -239,6 +240,14 @@ node -e '
   fs.writeFileSync(f, JSON.stringify(p, null, 2) + "\n");
 ' "$out/package.json" "$version"
 (cd "$out" && npm pack --pack-destination ..)
+'''
+
+[tasks.extension]
+description = "Pack the browser extension into .build/tabernetes-extension.zip, for the stores"
+run = '''
+mkdir -p .build
+rm -f .build/tabernetes-extension.zip
+cd contrib/extension && zip -qrX ../../.build/tabernetes-extension.zip . -x "*.md"
 '''
 
 [tasks.lint]

@@ -195,14 +195,15 @@ With it, the pods pull from Docker Hub, ghcr.io, quay.io and registry.k8s.io, an
 `join --remote` need no `ntfy.sh`. With a `token`, the pods get TCP, UDP, ping and DNS to the outside.
 [Backend](Backend) shows how to run it and who can use it. The images can also come from a
 [Cloudflare Worker](Cloudflare%20Worker), which needs no server. There is no default and no public one: without it, or a
-mirror of your own, pods start only images that are present, until a Docker node is connected.
+mirror of your own, pods start only images that are present, until a Docker node is connected or the visitor has the
+[browser extension](Browser%20Extension).
 
 A connected [Docker node](Registry%20Mirrors#through-a-docker-node) is a way for both, too. The option `outgoing` says
 which ways the images and the pods take, and in which order. It also takes mirrors of your own:
 
 ```js
 outgoing: {
-  images: [{ "docker.io": "https://hub-mirror.example.com" }, "backend", "node"],
+  images: [{ "docker.io": "https://hub-mirror.example.com" }, "backend", "extension", "node"],
   pods: ["backend", "node"],
 },
 ```
@@ -315,15 +316,15 @@ The option [`outgoing`](Outgoing%20Connections) says how the images and the pods
 
 | 2.x | 3.0 |
 | --- | --- |
-| `registry: "https://hub.example.com"` | `outgoing: { images: [{ "docker.io": "https://hub.example.com" }, "node"] }` |
-| `registry: { "docker.io": "https://...", ... }` | `outgoing: { images: [{ "docker.io": "https://...", ... }, "node"] }` |
-| the same beside a `backend` | `outgoing: { images: [{ "docker.io": "https://...", ... }, "backend", "node"] }` |
+| `registry: "https://hub.example.com"` | `outgoing: { images: [{ "docker.io": "https://hub.example.com" }, "extension", "node"] }` |
+| `registry: { "docker.io": "https://...", ... }` | `outgoing: { images: [{ "docker.io": "https://...", ... }, "extension", "node"] }` |
+| the same beside a `backend` | `outgoing: { images: [{ "docker.io": "https://...", ... }, "backend", "extension", "node"] }` |
 | `parts` of a mirror, the URL of its index | the index of the option `backend` |
 | `gateway: { url: "wss://...", token }` | `outgoing: { pods: [{ url: "wss://...", token }] }` |
 | `gateway: "wss://..."` | `outgoing: { pods: [new URL("wss://...")] }` |
 | `gateway: false` | `outgoing: { pods: [] }` |
 
-New is also that the page asks the next way when a mirror fails: a connected Docker node, for example.
+New is also that the page asks the next way when a mirror fails: the browser extension, for example.
 The method `apply` rejects now when `kubectl apply` fails.
 
 ## From 1.x to 2.0

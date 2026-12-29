@@ -28,7 +28,10 @@ Notes for agents and humans who change the Worker. The rules of the repository a
 - **Helm charts** are OCI manifests, which the fixed `Accept` covers. Checked with charts from ghcr.io, docker.io and quay.io.
 - **Requests** (Chromium, 2026-12-29, first nginx pod): 2 manifests and 8 blobs, and with the index of a backend 2 and 59 to 78.
   Each manifest has one `OPTIONS` more, because its `Accept` is longer than the 128 bytes that need none.
-- Not measured yet: the CPU time and the speed at Cloudflare itself.
+- **At Cloudflare** (free plan, 2026-12-29): digest, length and a range of every layer are right for images of all four
+  registries, and the cache answers the second request, ranges too. CPU time of 19 requests that the cache could not answer:
+  half of them under 4.0 ms, the slowest 9.3 ms of the 10 ms of the plan. A layer of 20 MB from a data center in the US, three rounds: 0.24 to 0.40 s from the cache.
+- **No logs**: Workers Logs keep the address and the place of each visitor. The metrics have CPU time and errors without them.
 
 Tests: `npm test` runs `test/` with stand-ins for the registries, `npm run check` is tsc. The workflow
 `.github/workflows/cloudflare.yaml` runs both and bundles the Worker, only when something in this directory changes. It
