@@ -30,12 +30,12 @@ const DOCKER_HUB_COPY = "https://mirror.gcr.io";
 const DIGEST = "sha256:[0-9a-f]{64}|sha512:[0-9a-f]{128}";
 const ROUTE = new RegExp(`^/mirror/([a-z0-9][a-z0-9.-]*(?::[0-9]+)?)/v2/(?:([a-z0-9._/-]+)/(manifests|blobs|tags)/(${DIGEST}|[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}))?$`);
 const REPOSITORY = /^[a-z0-9]+(?:(?:\.|_|__|-+|\/)[a-z0-9]+)*$/;
-// Always the same, whatever the page accepts: so Cloudflare keeps one answer for each manifest.
+// Always the same, whatever the page accepts: so Cloudflare keeps one answer for each manifest. A Helm chart has
+// an OCI manifest too.
 const MANIFESTS = [
   "application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json",
   "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json",
 ].join(", ");
-const AGENT = { "User-Agent": "tabernetes-mirror" };
 const ANSWER_HEADERS = ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Docker-Content-Digest", "ETag", "Link", "Retry-After"];
 
 /** Whether the page with this Origin may use the mirror. */
@@ -58,7 +58,7 @@ class Refused extends Error {
 const tokens = new Map<string, Token>();
 
 /** Answers the challenge of a registry with a token of its token server, which public images need too. */
-async function authorize(challenge: string, login: string): Promise<Token> {
+async function authorize(challenge: string, login: string, agent: string): Promise<Token> {
   if (!/^bearer /i.test(challenge)) throw new Refused("the registry wants a login", 401);
   const p = Object.fromEntries([...challenge.matchAll(/([a-z_]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
   const realm = URL.parse(p.realm ?? "");
@@ -68,7 +68,7 @@ async function authorize(challenge: string, login: string): Promise<Token> {
   if (login && realm.origin !== DOCKER_HUB_TOKENS) throw new Refused("the registry has another token server than expected", 502);
   const now = Date.now();
   // no redirect: it would take the login along
-  const r = await fetch(realm, { headers: { ...AGENT, ...(login && { Authorization: login }) }, redirect: "manual" });
+  const r = await fetch(realm, { headers: { "User-Agent": agent, ...(login && { Authorization: login }) }, redirect: "manual" });
   if (!r.ok) {
     await r.body?.cancel();
     throw new Refused(`the token server ${realm.host} says ${r.status}`, [401, 403, 429].includes(r.status) ? r.status : 502);
@@ -114,7 +114,7 @@ async function get(base: string, repository: string, path: string, method: strin
   const r = await send(url, method, headers, known && known.until > Date.now() ? known.value : undefined);
   if (r.status !== 401) return r;
   await r.body?.cancel();
-  const token = await authorize(r.headers.get("WWW-Authenticate") ?? "", login);
+  const token = await authorize(r.headers.get("WWW-Authenticate") ?? "", login, headers["User-Agent"]);
   for (const [k, t] of tokens) if (t.until < Date.now()) tokens.delete(k);
   tokens.set(key, token);
   return send(url, method, headers, token.value);
@@ -153,7 +153,8 @@ async function mirror(request: Request, env: Env): Promise<Response> {
   // A query is a part of the key of the cache: ?1, ?2, ... would be a new pull each
   if (request.url.includes("?") && !(kind === "tags" && /^\?(n|last)=[\w.-]+(&(n|last)=[\w.-]+)?$/.test(url.search))) throw new Refused("not found", 404);
 
-  const headers: Record<string, string> = { ...AGENT, "Accept-Encoding": "identity" };
+  // The registry sees the browser of the visitor
+  const headers: Record<string, string> = { "User-Agent": request.headers.get("User-Agent") ?? "tabernetes-mirror", "Accept-Encoding": "identity" };
   if (kind === "manifests") headers.Accept = MANIFESTS;
   const range = request.headers.get("Range"); // only without Workers Caching
   if (range && kind === "blobs") headers.Range = range;

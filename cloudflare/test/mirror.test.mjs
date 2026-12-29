@@ -81,6 +81,12 @@ test("a layer comes from another host, which gets no token", async () => {
   assert.equal(await part.text(), "234");
 });
 
+test("the registry sees the browser of the visitor", async () => {
+  await ask(image(`blobs/${digest}`), { headers: { "User-Agent": "Chrome/159" } });
+  assert.deepEqual(new Set(asked.map((a) => new URL(a.url).host)), new Set(["registry-1.docker.io", "auth.docker.io", "cdn.example.net"]));
+  assert.ok(asked.every((a) => a.headers.get("User-Agent") === "Chrome/159"));
+});
+
 test("the login goes to the token server only", async () => {
   await ask(image(`blobs/${digest}`), { env: { DOCKERHUB_USERNAME: "joe", DOCKERHUB_TOKEN: "secret" } });
   const basic = `Basic ${btoa("joe:secret")}`;

@@ -23,6 +23,9 @@ Notes for agents and humans who change the Worker. The rules of the repository a
   2026-12-29 in `wrangler dev` with images of all four registries: digest, `Content-Length` and a range.
 - **Redirects by hand**: the servers of the layers must not get the token of the registry, nor ask for one, and a
   token server that redirects must not take the login along. The login goes to `auth.docker.io` only.
+- **The `User-Agent` is the one of the visitor** (Joe, 2026-12-29). It is not in the key of the cache, so a registry sees only
+  the browser that asked first.
+- **Helm charts** are OCI manifests, which the fixed `Accept` covers. Checked with charts from ghcr.io, docker.io and quay.io.
 - **Requests** (Chromium, 2026-12-29, first nginx pod): 2 manifests and 8 blobs, and with the index of a backend 2 and 59 to 78.
   Each manifest has one `OPTIONS` more, because its `Accept` is longer than the 128 bytes that need none.
 - Not measured yet: the CPU time and the speed at Cloudflare itself.
