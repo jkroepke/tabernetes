@@ -20,6 +20,7 @@
 - [Pod network](Pod%20Network)
 - [Outgoing connections](Outgoing%20Connections)
 - [Backend](Backend)
+- [Cloudflare Worker](Cloudflare%20Worker)
 - [Internet for pods](Internet%20for%20Pods)
 - [Add-ons](Add-ons)
 - [Registry mirrors](Registry%20Mirrors)

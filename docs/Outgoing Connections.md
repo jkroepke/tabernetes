@@ -9,7 +9,7 @@ needs a way out, and there are several:
 | the browser itself | `fetch()`, to servers that send CORS headers | nothing |
 | `"backend"` | the [backend](Backend), a small server for everything here | a server |
 | `"node"` | a [node with Docker](Joining%20Nodes#join---docker), while it is connected | a computer with Docker |
-| another server | a server with [mirrors of registries](Registry%20Mirrors#another-mirror) | that server |
+| another server | a [Cloudflare Worker](Cloudflare%20Worker), or a server with [mirrors of registries](Registry%20Mirrors#another-mirror) | that server, or an account at Cloudflare |
 
 ```mermaid
 flowchart LR
@@ -82,7 +82,7 @@ A list replaces the default. A way that is not there is left out, such as `"back
 | --- | --- |
 | `"backend"` | the server of the option `backend` |
 | `"node"` | a connected Docker node, which asks the registry itself |
-| `new URL("https://mirror.example.com")` | a server with the paths of the backend, `/mirror/<registry>/` |
+| `new URL("https://mirror.example.com")` | a server with the paths of the backend, `/mirror/<registry>/`, such as the [Cloudflare Worker](Cloudflare%20Worker) |
 | `{ url: "https://mirror.example.com", registries: ["docker.io", "gcr.io"] }` | the same, with the registries that it has. Default: docker.io, ghcr.io, quay.io and registry.k8s.io |
 | `{ "docker.io": "https://hub-mirror.example.com" }` | [any mirror](Registry%20Mirrors#another-mirror), by its registry |
 
