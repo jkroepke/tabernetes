@@ -8,7 +8,7 @@ import { toExtension } from "./extension.ts";
 import { atomics } from "./isolated.ts";
 import { peer, type Peer } from "./links.ts";
 import { nodeGateway, nodeMirror } from "./nodegateway.ts";
-import { mirrorsIn } from "./ways.ts";
+import { mirrorsIn } from "./connections.ts";
 import { packed } from "./packed.ts";
 import { machine } from "./usage.ts";
 import type { Bytes, Conn, ConnEvents, Handle, MachineUse, PodConfig, PodEvents, PodWorker, Send, StartOptions, VMOptions, WorkerFailure } from "./types.ts";

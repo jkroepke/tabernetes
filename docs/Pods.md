@@ -49,10 +49,10 @@ flowchart TB
 
 The worker pulls the `linux/arm64` variant of the image and verifies the blobs.
 Docker Hub and the other large registries send no CORS headers, so the page
-takes another way: a [mirror](Registry%20Mirrors) that does, the
+uses something else: a [mirror](Registry%20Mirrors) that does, the
 [browser extension](Browser%20Extension) of the visitor, or a connected
 [Docker node](Registry%20Mirrors#through-a-docker-node). [Outgoing connections](Outgoing%20Connections) has
-their order. The last way is the registry itself, which works only if it sends CORS headers and needs no login.
+their order. The last one is the registry itself, which works only if it sends CORS headers and needs no login.
 Up to 3 layers download and unpack at once, each in a worker of its own. An
 image without a `linux/arm64` variant fails with `ErrImagePull`.
 

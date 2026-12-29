@@ -185,7 +185,7 @@ If you change `REGISTRY_MIRROR`, tell the page the names too:
 backend: { url: "https://backend.example.com", registries: ["docker.io", "public.ecr.aws"] },
 ```
 
-The images and the connections of the pods can also take other ways, before or after the backend:
+The images and the pods can also use other connections, before or after the backend:
 [Outgoing connections](Outgoing%20Connections). The options `relay` and `turn` of the page win over the backend.
 
 ## Who can use it
