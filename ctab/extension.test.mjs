@@ -39,6 +39,29 @@ test("the extension asks for images only", async (t) => {
   assert.equal(asked.length, 0);
 });
 
+test("Docker Hub has a limit", async (t) => {
+  const asked = [];
+  let hub, tokens, copy;
+  t.mock.method(globalThis, "fetch", async (url, { headers }) => {
+    const { host } = new URL(url);
+    asked.push(host);
+    if (host === "auth.docker.io") return tokens === 200 ? Response.json({ token: "T" }) : new Response("", { status: tokens });
+    if (host === "mirror.gcr.io") { assert.equal(headers.Authorization, undefined); return new Response("copy", { status: copy }); }
+    return new Response("hub", { status: hub });
+  });
+  const ask = async (repository, how) => {
+    ({ hub = 200, tokens = 200, copy = 200 } = how);
+    asked.length = 0;
+    const r = await get({ ...image, repository });
+    return [r.status, await r.text(), ...asked];
+  };
+  assert.deepEqual(await ask("a/a", { hub: 429 }), [200, "copy", "auth.docker.io", "registry-1.docker.io", "mirror.gcr.io"]);
+  assert.deepEqual(await ask("a/b", { hub: 429, copy: 404 }), [429, "hub", "auth.docker.io", "registry-1.docker.io", "mirror.gcr.io"]);
+  assert.deepEqual(await ask("a/c", { tokens: 429 }), [200, "copy", "auth.docker.io", "mirror.gcr.io"]);
+  assert.deepEqual(await ask("a/c", {}), [200, "hub", "auth.docker.io", "registry-1.docker.io"]); // the next time
+  assert.deepEqual(await ask("a/d", { hub: 404 }), [404, "hub", "auth.docker.io", "registry-1.docker.io"]);
+});
+
 test("only https and this computer", () => {
   assert.equal(patternOf("https://lab.example.com:8443"), "https://lab.example.com/*");
   assert.equal(patternOf("http://localhost:1313"), "http://localhost/*");
