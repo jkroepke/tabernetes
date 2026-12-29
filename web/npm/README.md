@@ -280,6 +280,9 @@ GET and HEAD does it. Without a mirror, a pod on a tab
 node with an image of Docker Hub fails with `ErrImagePull` and the rest of the cluster works. Docker
 nodes (`join`) pull as usual.
 
+While a Docker node is connected, it also gets the images of registries that have no mirror for the pods in
+the browser. `nodeMirror: "first"` lets it get all images, and `nodeMirror: false` none.
+
 ### Internet for the pods
 
 Without more, a pod in the browser reaches only HTTP servers on port 80 that allow the page. With the token of a backend it opens any TCP connection, sends UDP and ping, and names have their real addresses:

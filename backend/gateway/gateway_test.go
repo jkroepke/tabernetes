@@ -383,3 +383,28 @@ func TestNameServer(t *testing.T) {
 		}
 	}
 }
+
+func TestDial(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for _, x := range []struct {
+		allow []string
+		ok    bool
+	}{{nil, false}, {[]string{"127.0.0.1:1"}, false}, {[]string{l.Addr().String()}, true}} {
+		r, err := NewRules(x.allow, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, port, _ := net.SplitHostPort(l.Addr().String())
+		c, err := r.Dial(t.Context(), "tcp", "localhost:"+port) // a name is no way around the rules
+		if (err == nil) != x.ok {
+			t.Errorf("allow %v: %v", x.allow, err)
+		}
+		if err == nil {
+			c.Close()
+		}
+	}
+}

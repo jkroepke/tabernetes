@@ -385,7 +385,7 @@ const methods: Record<string, (id: string, ...args: any[]) => unknown> = {
   meshUp(id, name: string) {
     if (!peers.has(name)) peers.set(name, new Set());
     peers.get(name)!.add(id);
-    void nodeUp(name, (tab) => openNode(name, "gateway", id, tab));
+    void nodeUp(name, (label, tab) => openNode(name, label, id, tab));
     for (const [other, port] of tabs) if (other !== id) port.postMessage({ type: "mesh", name });
   },
   // meshDown: the connection of the tab to the node failed. A failed

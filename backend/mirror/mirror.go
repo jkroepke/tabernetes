@@ -1,5 +1,6 @@
 // Package mirror passes the requests for images on to their registries, which send no CORS headers. It keeps
-// nothing. Only the registries of its list are there: it is no open proxy.
+// nothing. Only the registries of its list are there: it is no open proxy. The agent of the node image has one for
+// all registries (Open), because only the tabs of its cluster can ask it.
 //
 //	GET /<registry>/v2/<repository>/manifests/<tag or digest>
 //	GET /<registry>/v2/<repository>/blobs/<digest>
@@ -12,17 +13,22 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Mirror is the handler of the paths above.
 type Mirror struct {
 	registries map[string]*registry
+
+	client *http.Client // of Open, else nil
+	mu     sync.Mutex   // for registries of Open
 }
 
 const digests = `sha256:[0-9a-f]{64}|sha512:[0-9a-f]{128}`
@@ -57,10 +63,7 @@ func New(list, dockerConfig string) (*Mirror, error) {
 			return nil, fmt.Errorf("%q is no name of a registry, such as docker.io", name)
 		}
 		if name = canonical(name); !other {
-			base = "https://" + name
-			if name == dockerHub {
-				base = "https://registry-1.docker.io"
-			}
+			base = baseOf(name)
 		}
 		u, err := url.Parse(base)
 		if err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" || u.User != nil || u.RawQuery != "" {
@@ -70,9 +73,41 @@ func New(list, dockerConfig string) (*Mirror, error) {
 		if ok && login == "" {
 			return nil, fmt.Errorf("the Docker config has no user and password for %s, maybe because they are in a credential helper", name)
 		}
-		m.registries[name] = newRegistry(strings.TrimRight(base, "/"), login)
+		m.registries[name] = newRegistry(strings.TrimRight(base, "/"), login, newClient(nil))
 	}
 	return m, nil
+}
+
+// Open makes a mirror of every registry with TLS, without logins. dial opens its connections, also those to the
+// token servers and to where the layers are, so it decides what is out of reach.
+func Open(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *Mirror {
+	return &Mirror{registries: map[string]*registry{}, client: newClient(dial)}
+}
+
+func (m *Mirror) registry(name string) *registry {
+	if m.client == nil {
+		return m.registries[name]
+	}
+	if !host.MatchString(name) {
+		return nil
+	}
+	name = canonical(name)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.registries[name]
+	if r == nil {
+		r = newRegistry(baseOf(name), "", m.client)
+		m.registries[name] = r
+	}
+	return r
+}
+
+// baseOf is where the registry name answers.
+func baseOf(name string) string {
+	if name == dockerHub {
+		return "https://registry-1.docker.io"
+	}
+	return "https://" + name
 }
 
 // Names returns the registries of the mirror.
@@ -117,7 +152,7 @@ func (m *Mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, repo, path := match[1], match[2], match[3]
-	reg := m.registries[name]
+	reg := m.registry(name)
 	if reg == nil {
 		http.Error(w, name+" is not in the list of the mirror (REGISTRY_MIRROR)", http.StatusForbidden)
 		return

@@ -97,6 +97,19 @@ decided something.
   stop the next connection works at once. After `SIGKILL` it takes 17-18 s in Chromium (cloud, 2026-12-28): that is
   when WebRTC reports `failed`, and there is no faster sign that is also safe for a short loss of the network.
 
+## A node as the mirror of the registries
+
+- **A connected node gets images for the page** (Joe, 2026-12-29): on by default for registries without a mirror on the
+  page, `nodeMirror` of `createCluster` changes that. `mirror.go` runs `backend/mirror/` for all registries (`mirror.Open`), with the
+  rules of the gateway in its dialer, which look at the address after DNS: a name, a redirect or a token server is no way into a private network.
+- One data channel `mirror` per request (`vm/api/overport.ts`), so that the worker of a layer gets a port of its own, and the page
+  reads each layer at its own speed: at most 4 MiB are ahead. TLS over the gateway was no option: a page would need TLS in JavaScript.
+- The answer to the hello of the gateway has a byte behind it with what the agent can do. An older agent has none, and a page asks it for no image.
+- When the node has no answer, the next in the list gets the request: the mirror, or the registry itself. Not after a 404.
+- Debian nginx (62 MB) from a registry on the same machine: 2.3 to 3.0 s, over `fetch()` 1.1 to 1.2 s (headless Chromium, cloud,
+  2 rounds, 2026-12-29). A real registry is mostly slower than both.
+- Not there: charts of `helm` from OCI registries still need a mirror of the page.
+
 ## Gotchas
 
 - containerd registry pulls are HTTP/1.1 only. Pulls stalled on Docker

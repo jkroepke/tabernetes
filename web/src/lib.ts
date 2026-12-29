@@ -16,6 +16,7 @@ import { isolatedWorkers } from "../../ctab/isolated.ts";
 import { withBackend } from "./backend.ts";
 import { DEFAULT_STUN, turnOption } from "./relay.ts";
 import { askForLocal, gatewayOption } from "../../ctab/gateway.ts";
+import { nodeMirrorOption } from "../../ctab/nodegateway.ts";
 import { clusterFetch, clusterWebSocket } from "./fetch.ts";
 import { API_SERVER, apiFetch, apiWebSocket } from "./api.ts";
 import { vncBuiltins } from "./vnc.ts";
@@ -95,6 +96,7 @@ export function createCluster(options: ClusterOptions = {}): Cluster {
   framesURL(options.frames);
   options = withBackend(options);
   gatewayOption(options.gateway);
+  nodeMirrorOption(options.nodeMirror);
   created = true;
   return start(element, options, url, options.size ?? (options.files?.wasm ? 0 : WASM_SIZE));
 }
@@ -199,11 +201,11 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
   // image from a mirror of its registry that sends CORS headers. Without a
   // mirror, a pod on a tab node fails to pull an image of Docker Hub.
   const vm = options.pods !== false && url("vmWorker");
-  const internet = gatewayOption(options.gateway);
+  const internet = gatewayOption(options.gateway), nodeMirror = nodeMirrorOption(options.nodeMirror);
   if (internet && vm) askForLocal(internet);
   const pods: Pods = {
     gpu: url("gpuWorker"),
-    vm: vm ? { ...vmFiles(url), registry: options.registry || undefined, internet } : undefined,
+    vm: vm ? { ...vmFiles(url), registry: options.registry || undefined, internet, nodeMirror } : undefined,
   };
   if (pods.vm) preload(pods.vm, unpackFile(pods.vm.unzstdURL));
   // The status line: the nodes, then the forwarded ports.

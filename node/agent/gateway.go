@@ -25,6 +25,8 @@ const (
 	msgHello = 8
 	// maxGatewayStreams is how many connections and flows a pod can have.
 	maxGatewayStreams = 256
+	// featureMirror is behind the hello of this agent: it also gets images for the page (mirror.go).
+	featureMirror = 1
 )
 
 // channelConn carries the messages of a session over a detached data channel.
@@ -50,7 +52,7 @@ func (c *channelConn) Write(ctx context.Context, b []byte) error {
 }
 
 func (c *channelConn) Ping(ctx context.Context) error {
-	return c.Write(ctx, []byte{msgHello, 0, 0, 0, 0})
+	return c.Write(ctx, []byte{msgHello, 0, 0, 0, 0, featureMirror})
 }
 
 // newGateway returns the gateway of this node, or nil when it cannot be one. allow: the flag -gateway-allow.

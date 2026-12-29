@@ -75,6 +75,10 @@ console.log(other?.tabs);
 createCluster({ links: true, onNodes: (nodes) => { for (const n of nodes) if (n.state === "connected" && !n.here) console.log(n.name); } });
 createCluster({ gateway: "ws://localhost:8090" });
 createCluster({ gateway: false });
+createCluster({ nodeMirror: "first" });
+createCluster({ nodeMirror: false });
+// @ts-expect-error
+createCluster({ nodeMirror: true });
 // @ts-expect-error: url is required
 createCluster({ gateway: { token: "a token" } });
 createCluster({ node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });

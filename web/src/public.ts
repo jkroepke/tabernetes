@@ -93,8 +93,8 @@ export interface ClusterOptions {
    * the mirror of docker.io. A mirror sends CORS headers, such as
    * `registry:3` behind a proxy that adds them. Docker Hub sends none, so
    * without a mirror pods on the tab nodes start only images of it that are
-   * present. An image of another registry without a mirror comes from there
-   * directly, which works only if it sends CORS headers and needs no login.
+   * present, or that a Docker node gets (`nodeMirror`). An image of another registry without a mirror
+   * and without such a node comes from there directly, which works only if it sends CORS headers and needs no login.
    * A mirror may have a login, `https://user:password@host` (Basic auth). It
    * is no secret: everyone who can open the page can read it. The mirror must
    * then allow the header `Authorization` by name, `*` does not cover it.
@@ -115,6 +115,17 @@ export interface ClusterOptions {
    * turns that off.
    */
   gateway?: string | URL | GatewayOptions | false;
+  /**
+   * Which images the pods in the browser get through a node of `join` (Docker) while one is connected. The node
+   * asks the registry itself, so no mirror is needed.
+   *
+   * - `"fallback"`: those of registries that have no mirror in `registry` or `backend`.
+   * - `"first"`: all, and the mirrors serve what the node cannot get, or when no node is connected.
+   * - `false`: none.
+   *
+   * The pulls count for the limits of the address of the node. Default: `"fallback"`.
+   */
+  nodeMirror?: "fallback" | "first" | false;
   /**
    * The element that gets the terminal of the cluster (xterm.js); give it a height. Without it the page
    * has only the API: `exec`, `kubectl`, `api`, `join` and the others work the same, and
