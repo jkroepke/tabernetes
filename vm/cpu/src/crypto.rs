@@ -53,7 +53,7 @@ const fn gmul(mut a: u8, mut b: u8) -> u8 {
 //
 // the inverse of the byte is a sum of a function of io and one of jo. Every step is a table of 16
 // entries. 1/0 is 0x80, which selects a 0 in the next one, and that makes the cases with a 0 right.
-/// 0x0f, 0x63 and 0x1b in every byte; the four bits of a nibble in the other order
+/// 0x0f, 0x63 and 0x1b in every byte; the four bits of a nibble in the other order (`T_REV4`: in the high half)
 pub const T_LOW: usize = 0;
 pub const T_63: usize = 1;
 pub const T_1B: usize = 2;
@@ -66,7 +66,26 @@ pub const T_AK: usize = 5;
 pub const T_ENC: usize = 6;
 /// for the inverse S-box: the same, the result and 14, 11, 13 and 9 times the result
 pub const T_DEC: usize = 12;
-const N_TABLES: usize = T_DEC + 12;
+/// For a state that stays in the form k + i * z from round to round (`jit_crypto.rs`): the tables of io and
+/// jo for the result and for twice the result in that form, a key to it (its low nibbles, the other table is
+/// the one of the S-box), and the way back (with the 0x63)
+pub const T_ENC_KEEP: usize = 24;
+pub const T_ENC_KEY: usize = 28;
+pub const T_ENC_BACK: usize = 29;
+/// The same for the inverse S-box: 14, 11, 13 and 9 times the result (its tables for a key are the ones of a byte)
+pub const T_DEC_KEEP: usize = 31;
+pub const T_DEC_BACK: usize = 39;
+/// ShiftRows, the same and each column rotated by one and by three bytes, only rotated by one, and the
+/// inverse of ShiftRows. An engine makes ten instructions of Arm for the constant of a byte shuffle.
+pub const T_SHIFT: usize = 41;
+pub const T_SHIFT1: usize = 42;
+pub const T_SHIFT3: usize = 43;
+pub const T_ROR1: usize = 44;
+pub const T_UNSHIFT: usize = 45;
+pub const T_REV4: usize = 46;
+/// every fourth bit
+pub const T_FOURTH: usize = 47;
+pub const N_TABLES: usize = 48;
 const TABLES: [[u8; 16]; N_TABLES] = tables();
 
 const fn tables() -> [[u8; 16]; N_TABLES] {
@@ -120,7 +139,17 @@ const fn tables() -> [[u8; 16]; N_TABLES] {
         t[T_LOW][n] = 0x0f;
         t[T_63][n] = 0x63;
         t[T_1B][n] = 0x1b;
+        t[T_FOURTH][n] = 0x11;
         t[T_REV][n] = (n as u8).reverse_bits() >> 4;
+        t[T_REV4][n] = (n as u8).reverse_bits();
+        // row r of column c comes from column c + r (ShiftRows) or c - r
+        t[T_SHIFT][n] = (n as u8 * 5) & 15;
+        t[T_UNSHIFT][n] = (n as u8 * 13) & 15;
+        let next = n as u8 & 12 | (n as u8 + 1) & 3;
+        let last = n as u8 & 12 | (n as u8 + 3) & 3;
+        t[T_ROR1][n] = next;
+        t[T_SHIFT1][n] = (next * 5) & 15;
+        t[T_SHIFT3][n] = (last * 5) & 15;
         let x = inv[sub[n] as usize];
         t[T_INV][n] = if n == 0 { 0x80 } else { nib[x as usize] };
         t[T_AK][n] = if n == 0 { 0x80 } else { nib[gmul(a, x) as usize] };
@@ -128,6 +157,14 @@ const fn tables() -> [[u8; 16]; N_TABLES] {
         t[T_ENC + 1][n] = split[n << 4];
         t[T_DEC][n] = split[unaffine(n as u8 ^ 0x63) as usize];
         t[T_DEC + 1][n] = split[unaffine((n as u8) << 4) as usize];
+        // The constants of both sides are in the key. A state for the S-box is the byte xor 0x63, one for the
+        // inverse S-box is unaffine(the byte), so that the results of the tables above need no constant.
+        t[T_ENC_KEY][n] = split[n ^ 0x63];
+        let (low, high) = (sub[n], gmul(sub[n], z));
+        t[T_ENC_BACK][n] = low ^ 0x63;
+        t[T_ENC_BACK + 1][n] = high;
+        t[T_DEC_BACK][n] = affine(low);
+        t[T_DEC_BACK + 1][n] = affine(high);
         // With u = 1/io, v = 1/jo and the norm N of the byte: k/N = (u + v)/a, i/N = (u + k/N)/a,
         // and the inverse is (k + a*i)/N + z * i/N = u + z * i/N
         let u = gmul(x, 1 ^ gmul(z, gmul(ia, 1 ^ ia)));
@@ -142,6 +179,13 @@ const fn tables() -> [[u8; 16]; N_TABLES] {
             t[T_DEC + 6 + p][n] = gmul(y, 11);
             t[T_DEC + 8 + p][n] = gmul(y, 13);
             t[T_DEC + 10 + p][n] = gmul(y, 9);
+            t[T_ENC_KEEP + p][n] = split[affine(y) as usize];
+            t[T_ENC_KEEP + 2 + p][n] = split[gmul(affine(y), 2) as usize];
+            let mut c = 0;
+            while c < 4 {
+                t[T_DEC_KEEP + 2 * c + p][n] = split[unaffine(gmul(y, [14, 11, 13, 9][c])) as usize];
+                c += 1;
+            }
             p += 1;
         }
         n += 1;

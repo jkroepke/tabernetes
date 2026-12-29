@@ -223,6 +223,15 @@ unsafe fn module(slot: usize) -> Module {
     core::mem::transmute(SLOT_BASE as usize + slot)
 }
 const MAX_BLOCK: usize = 48;
+/// A block with AES or PMULL is longer: the loops of AES-GCM have 175 instructions, and what a register
+/// is between two rounds (`Jit::kept`) ends with the block.
+const LONG_BLOCK: usize = 240;
+/// labels for bails in a block (`Jit::owed`)
+const MAX_OWED: usize = 64;
+/// Does a block of `n` instructions end before the instruction at `i`?
+unsafe fn full(src: &Source, n: usize, i: usize) -> bool {
+    n >= MAX_BLOCK && (n >= LONG_BLOCK || !(i.saturating_sub(24)..(i + 8).min(1024)).any(|k| bit(&src.ran, k) && crypto_code::is_long(src.code[k])))
+}
 /// cells of a page
 const NCELLS: u32 = 128;
 const CELL_GROUPS: u32 = (BLOCK_MAPS - CELLS) / (NCELLS * 16);
@@ -296,7 +305,7 @@ const VT_END: u32 = VH + 11;
 const SUM: u32 = VH + 8;
 /// lanes of results of a window that were rounded to the smallest normal number (`no_tie`)
 const TIE: u32 = VH + 10;
-const N_LOCALS: usize = (VT_END + 16) as usize;
+const N_LOCALS: usize = crypto_code::LOCALS as usize;
 /// A call of the program is a call of the module of its target up to this depth, so that
 /// the return is a return: the engine and the CPU predict it, and the caller has its
 /// instance and its memory at hand again. Deeper calls are jumps, and they are counted, so
@@ -744,7 +753,7 @@ unsafe fn in_loop(src: &Source, jumps: &[u32; 32], i: usize) -> bool {
     }
     let first = (0..i).rfind(|&k| starts(k)).unwrap_or(0);
     // (a longer one is several blocks anyway)
-    let last = (i + 1..1024.min(first + MAX_BLOCK)).find(|&k| !bit(&src.ran, k) || starts(k)).unwrap_or(1024.min(first + MAX_BLOCK));
+    let last = (i + 1..1024).find(|&k| !bit(&src.ran, k) || starts(k) || full(src, k - first, k)).unwrap_or(1024);
     (i..last).any(|k| decode(src.code[k]) != Op::Bl && jump_target(src.code[k], k) == Some(first as i64))
 }
 
@@ -780,6 +789,14 @@ struct Jit {
     exact: bool,
     /// V registers whose four words are in locals too (the register, 32: none, the locals)
     lanes: [(u32, [u32; 4]); 2],
+    /// V registers whose value is not in their local but in another form (`crypto_code::L_*`, 0: it is there)
+    kept: [u8; 32],
+    /// V registers that are in locals as a key of AESE and of AESD, and with the bits of each half reversed. A local
+    /// has one meaning in a block, because what is there before a loop is there in each turn.
+    keys: [u32; 2],
+    reversed: u32,
+    /// tables of `crypto` that are in locals
+    tabs: u64,
     /// the block is a loop: a jump to its start is a jump to the label around it
     in_loop: bool,
     /// first instruction of the block and the instruction that is compiled now
@@ -812,9 +829,9 @@ struct Jit {
     ncells: u32,
     /// the local of the module for each local of the JIT (0: not used yet), the types of
     /// the locals of the module and their number with the parameters
-    lmap: [u8; N_LOCALS],
+    lmap: [u16; N_LOCALS],
     ltype: [u8; N_LOCALS],
-    nloc: u8,
+    nloc: u16,
     /// calls that are compiled as the instructions of their target
     inlined: u32,
     /// the instruction that is compiled now calls a function of the CPU (2), the function
@@ -837,7 +854,7 @@ struct Jit {
     /// The bails of a block that have to store registers go to labels at its end. The code behind one
     /// stores what its bails need more than the ones before them, and goes on with the code of those:
     /// so a register is stored in one place, not after each of its writes.
-    owed: [(Set, bool); MAX_BLOCK],
+    owed: [(Set, bool); MAX_OWED],
     /// labels that are open, that are in use, and all registers that their code stores
     owing: usize,
     owes: usize,
@@ -1038,6 +1055,7 @@ struct State {
     low: [u8; 32],
     finite: [u32; 2],
     normal: [u32; 2],
+    kept: ([u8; 32], [u32; 2], u32, u64),
 }
 
 impl Jit {
@@ -1055,6 +1073,7 @@ impl Jit {
             low: self.low,
             finite: self.finite,
             normal: self.normal,
+            kept: (self.kept, self.keys, self.reversed, self.tabs),
         }
     }
     fn back(&mut self, s: &State) {
@@ -1063,6 +1082,7 @@ impl Jit {
         [self.stale, self.always, self.owe] = s.sets;
         (self.owes, self.wrong) = (s.owes, s.wrong);
         (self.low, self.finite, self.normal) = (s.low, s.finite, s.normal);
+        (self.kept, self.keys, self.reversed, self.tabs) = s.kept;
     }
     fn new(src: *const Source) -> Jit {
         // SAFETY: a value of zeroes is one of every field
@@ -1071,7 +1091,7 @@ impl Jit {
         j.src = src;
         j.fl = FL_MEM;
         j.cells = CELLS;
-        j.nloc = L_X as u8;
+        j.nloc = L_X as u16;
         j
     }
     #[inline(always)]
@@ -1124,8 +1144,10 @@ impl Jit {
                 0x7b
             } else if l < VT_END + 8 {
                 0x7f
-            } else {
+            } else if l < VT_END + 16 {
                 0x7e
+            } else {
+                crypto_code::local_type(l)
             };
             self.nloc += 1;
         }
@@ -1359,6 +1381,8 @@ impl Jit {
         if self.owing == 0 {
             return;
         }
+        // the bails have settled what they need
+        self.kept = [0; 32];
         if falls {
             self.br(self.owing as u32);
         }
@@ -1448,6 +1472,7 @@ impl Jit {
         }
     }
     unsafe fn open_window(&mut self, last: usize) {
+        self.make_all(!0);
         let first = self.cur;
         let (read, written) = uses(first, last);
         // what it reads and writes has to be there for the way back
@@ -1547,6 +1572,9 @@ impl Jit {
                 self.save_flags();
             }
         }
+        if FLOW.on {
+            self.make_all(FLOW.keep[t] | FLOW.held[t] | self.stale);
+        }
         if FLOW.on && self.in_loop && t == self.start {
             self.flush(FLOW.back[t]);
             self.wrong |= FLOW.held[t] & !set_of(self.loaded, self.vloaded) | self.stale & !(self.turn | FLOW.back[t]) != 0;
@@ -1596,6 +1624,7 @@ impl Jit {
         self.get(L_V + n);
     }
     unsafe fn usev(&mut self, n: u32) {
+        self.make(n);
         let bit = 1 << n;
         if self.vloaded & bit == 0 {
             self.vread |= bit;
@@ -1623,6 +1652,7 @@ impl Jit {
         }
     }
     unsafe fn vstore(&mut self, n: u32) {
+        self.make(n);
         self.cnt(8);
         self.regs();
         self.get(L_V + n);
@@ -1636,6 +1666,9 @@ impl Jit {
             self.vcopy = (32, 32);
         }
         self.low[n as usize] = 16;
+        self.kept[n as usize] = 0;
+        self.keys = self.keys.map(|k| k & !(1 << n));
+        self.reversed &= !(1 << n);
         for f in self.finite.iter_mut().chain(&mut self.normal) {
             *f &= !(1 << n);
         }
@@ -1768,9 +1801,21 @@ impl Jit {
         } else {
             (self.w.first, self.w.last + 1 - self.w.first)
         };
+        let label = self.owe();
+        // registers that these labels store, whose value is still to be made
+        let late = if label == 0 { 0 } else { self.unsettled(self.owe) };
+        if late != 0 {
+            self.if_();
+            self.make_all(late);
+        }
         self.c32((at | (at - self.start) << 10 | again << 20) as u32);
         self.set(L_IDX);
-        let label = self.owe();
+        if late != 0 {
+            let d = self.extra + self.in_loop as u32 + self.owing as u32 - label;
+            self.br(d);
+            self.end();
+            return;
+        }
         self.b(0x0d);
         let d = self.extra + if label == 0 { self.outer } else { self.in_loop as u32 + self.owing as u32 - label };
         self.u(d);
@@ -6443,7 +6488,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         let op = decode(insn);
         // What is known of the values of V registers holds up to the end of a block, here as in the code
         // that is made below: an instruction does the same in both.
-        if run == 0 || run >= MAX_BLOCK || j.leader[i] != 0 {
+        if run == 0 || full(src, run, i) || j.leader[i] != 0 {
             run = 0;
             (j.low, j.finite, j.normal) = ([16; 32], [0; 2], [0; 2]);
         }
@@ -6466,6 +6511,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         j.fl = FL_MEM;
         j.vcopy = (32, 32);
         j.lanes = [crypto_code::NO_LANES; 2];
+        (j.kept, j.keys, j.reversed, j.tabs) = ([0; 32], [0; 2], 0, 0);
         let end = match op {
             Op::Udf => Done::Unsupported,
             _ => j.insn(insn),
@@ -6482,6 +6528,8 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         next[i] = end == Done::Next;
         if end == Done::Unsupported {
             unsup[i] = true;
+            // for `next_use`: it ends the block
+            FLOW.reads[i] = !0;
             run = 0;
             if !FORCE && !UNSUP.contains(&insn) {
                 UNSUP[UNSUP_N & 63] = insn;
@@ -6501,7 +6549,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             continue;
         }
         ok[i] = true;
-        if run == 0 || run >= MAX_BLOCK {
+        if run == 0 || full(src, run, i) {
             j.leader[i] = 1;
         }
         if j.leader[i] != 0 {
@@ -6564,7 +6612,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     j.inlined = 0;
     j.fp = false;
     j.lmap = [0; N_LOCALS];
-    j.nloc = L_X as u8;
+    j.nloc = L_X as u16;
     j.p = BODY as *mut u8;
     j.extra = 0;
     // the loop around the dispatch, the blocks of the exits (a jump, a return, a call), the
@@ -6663,6 +6711,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         j.stale = if keep { FLOW.stale[l] } else { 0 };
         j.vcopy = (32, 32);
         j.lanes = [crypto_code::NO_LANES; 2];
+        (j.kept, j.keys, j.reversed, j.tabs) = ([0; 32], [0; 2], 0, 0);
         (j.low, j.finite, j.normal) = ([16; 32], [0; 2], [0; 2]);
         j.start = l;
         j.led = [0; 2];
@@ -6709,7 +6758,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                 }
                 i += 1;
             }
-            j.owing = j.owing.min(MAX_BLOCK);
+            j.owing = j.owing.min(MAX_OWED);
             if j.owing != 0 {
                 for _ in 0..=j.owing {
                     j.b(0x02);
@@ -6731,6 +6780,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             if keep {
                 j.stale = j.turn;
             }
+            j.before_loop(l, end);
             j.b(0x03);
             j.b(0x40);
             j.outer += 1;
