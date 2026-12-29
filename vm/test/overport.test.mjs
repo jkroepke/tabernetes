@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test, { after } from "node:test";
 import { gzipSync } from "node:zlib";
-import { Images } from "../api/images.ts";
+import { Images, unpackLayerFor } from "../api/images.ts";
 import { NoPort, fetchOver } from "../api/overport.ts";
 
 const HEAD = 1, DATA = 2, END = 3;
@@ -81,17 +81,28 @@ test("of several mirrors, the next one when one does not give the image", async 
   assert.equal(page.mock.callCount(), 12);
 });
 
-test("a worker that unpacks a layer gets a port for it", async (t) => {
-  t.mock.method(globalThis, "fetch", async () => { throw new Error("not over HTTP"); });
-  const n = node(registry), messages = [];
-  const images = new Images({
-    registry: () => ({ url: "https://quay.io", connect: n.connect }),
-    spawnUnpacker: () => ({ onmessage: null, onerror: null, terminate() {}, postMessage(m, transfer) { messages.push([structuredClone({ ...m, port: null }), m.port === transfer[0]]); this.onerror(); } }),
-  });
+test("a node that gives the manifest, but not the blobs", async (t) => {
+  const page = t.mock.method(globalThis, "fetch", async (url) => new Response(registry(url)[1]));
+  const n = node((url) => (url.includes("/manifests/") ? [200, manifest] : [502]));
+  const mirror = { url: "https://docker.io", connect: n.connect };
+  assert.equal((await new Images({ registry: () => [mirror, "https://hub.example.com"] }).pull("app")).layers.length, 1);
+  assert.equal(page.mock.callCount(), 2);
+  await assert.rejects(new Images({ registry: () => [mirror, undefined] }).pull("app"), /https:\/\/docker\.io.*blobs.*: 502/);
+});
+
+// the worker of a layer, in this thread
+function unpacker() {
+  const w = { onmessage: null, onerror: null, terminate() {} }, port = { postMessage: (data) => queueMicrotask(() => w.onmessage({ data })) };
+  w.postMessage = (m) => { void unpackLayerFor(port, m, {}); };
+  return w;
+}
+
+test("the worker of a layer gets a port for each request", async () => {
+  const n = node(registry), images = new Images({ registry: () => ({ url: "https://quay.io", connect: n.connect }), spawnUnpacker: unpacker });
   await images.open();
   Object.defineProperty(images.store, "persistent", { value: true });
-  await images.pull("quay.io/a/b");
-  assert.equal(messages.length, 1);
-  assert.equal(messages[0][0].endpoint.url, "https://quay.io");
-  assert.ok(messages[0][1]);
+  // the layer goes to the store of the worker, which is another one in Node.js
+  await assert.rejects(images.pull("quay.io/a/b"), /is gone/);
+  assert.equal(n.asked.filter((u) => u.endsWith(sha(file))).length, 1);
+  assert.equal(n.ports.length, n.asked.length, "no port without a request");
 });

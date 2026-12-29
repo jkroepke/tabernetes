@@ -24,8 +24,8 @@ export type Mirror = string | MirrorEndpoint;
 export type Mirrors = string | Record<string, Mirror>;
 /** What to ask for an image. Of several, the next one when one does not give it. undefined: the registry itself. */
 export type MirrorChoice = Mirror | undefined | (Mirror | undefined)[];
-/** Where an image comes from. direct: the registry itself, because it has no mirror. */
-type Endpoint = MirrorEndpoint & { direct?: boolean };
+/** Where an image comes from. direct: the registry itself, because it has no mirror. none: it cannot, for that reason. */
+type Endpoint = MirrorEndpoint & { direct?: boolean; none?: string };
 
 /** A layer or a config in a manifest. */
 interface LayerDescriptor { digest: string; size: number; mediaType?: string }
@@ -185,7 +185,7 @@ function endpointOf(mirror: Mirror | undefined, { domain, name }: ImageRef): End
   if (mirror) return mirrorEndpoint(mirror);
   // Docker Hub is known to send no CORS headers: the request would only fail with less to say
   if (domain === "docker.io") {
-    throw new WebtuxError("registry-unreachable", `failed to resolve reference "${name}": the page has no registry mirror for docker.io, which sends no CORS headers`);
+    return { url: "", direct: true, none: `failed to resolve reference "${name}": the page has no registry mirror for docker.io, which sends no CORS headers` };
   }
   // as containerd: a registry on this machine has no TLS
   return { url: `${/^(localhost|127\.0\.0\.1)(:|$)/.test(domain) ? "http" : "https"}://${domain}`, direct: true };
@@ -246,28 +246,64 @@ function checked(digest: string, size: number, open: () => Promise<ReadableStrea
 }
 
 // Pull fetches the manifests and blobs of one image, the config through the
-// Cache Storage. endpoint ({url, headers, repository}) is set before anything asks the
-// registry.
+// Cache Storage. endpoints ({url, headers, repository}) is set before anything asks the
+// registry: when one does not give something, the next one is asked.
 class Pull {
   declare name: string;
-  declare endpoint: Endpoint | null;
+  declare endpoints: Endpoint[];
   declare ref: ImageRef;
   declare cache: Promise<Cache | null>;
 
   constructor(cacheName: string, ref: ImageRef) {
     this.name = cacheName;
-    this.endpoint = null;
+    this.endpoints = [];
     this.ref = ref;
     this.cache = cacheName && globalThis.caches ? caches.open(cacheName).catch(() => null) : Promise.resolve(null);
   }
 
-  get(path: string, headers?: Record<string, string>, base?: string, signal?: AbortSignal) {
-    const { url, headers: more, repository = this.ref.repository, connect } = this.endpoint!;
-    if (connect) return fetchOver(connect, `${url}/v2/${repository}/${path}`, { ...headers, ...more });
-    // The HTTP cache of Chromium does one request after the other for the same URL, also when each
-    // asks for another range: a part would wait for the answers to all before it.
-    const cache = headers?.Range ? "no-store" : "default";
-    return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more }, cache, signal });
+  get endpoint(): Endpoint | undefined { return this.endpoints[0]; }
+
+  // The answer of the first endpoint that has one. The others before it are not asked again.
+  async get(path: string, headers?: Record<string, string>, base?: string, signal?: AbortSignal): Promise<Response> {
+    const failed = new Set<Endpoint>();
+    let kept: (() => Response) | undefined; // how the first one failed that said something
+    for (const [i, e] of this.endpoints.entries()) {
+      let end: () => Response;
+      try {
+        const r = await this.#ask(e, path, headers, base, signal);
+        if (r.ok || r.status === 404 && path.startsWith("manifests/")) {
+          this.endpoints = this.endpoints.filter((x) => !failed.has(x));
+          return r;
+        }
+        end = () => r;
+      } catch (error) {
+        end = () => { throw error; };
+        if (error instanceof NoPort && i < this.endpoints.length - 1) { failed.add(e); continue; }
+      }
+      failed.add(e);
+      // A mirror says more than the registry itself, which only lacks CORS headers mostly.
+      if (i === this.endpoints.length - 1) return e.direct && kept ? kept() : end();
+      kept ??= end;
+    }
+    throw new Error("no registry");
+  }
+
+  async #ask(e: Endpoint, path: string, headers?: Record<string, string>, base?: string, signal?: AbortSignal) {
+    if (e.none) throw new WebtuxError("registry-unreachable", e.none);
+    const { url, headers: more, repository = this.ref.repository, connect } = e;
+    try {
+      if (connect) return await fetchOver(connect, `${url}/v2/${repository}/${path}`, { ...headers, ...more });
+      // The HTTP cache of Chromium does one request after the other for the same URL, also when each
+      // asks for another range: a part would wait for the answers to all before it.
+      const cache = headers?.Range ? "no-store" : "default";
+      return await fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { headers: { ...headers, ...more }, cache, signal });
+    } catch (error) {
+      if (signal?.aborted || error instanceof NoPort) throw error;
+      // The browser does not tell a page if it was the network or CORS.
+      const why = connect ? "a connected node is the registry mirror"
+        : e.direct ? `the page has no registry mirror for ${this.ref.domain}, and it is unreachable or sends no CORS headers` : "registry mirror unreachable";
+      throw new Error(`${(error as Error).message} (${why})`, { cause: error });
+    }
   }
 
   tell(path: string, body: string, base?: string) {
@@ -278,12 +314,6 @@ class Pull {
   // The name in a message, as containerd writes it.
   notFound(what: string) { return new WebtuxError("image-not-found", `failed to resolve reference "${this.ref.name}": ${what}`); }
 
-  // Why a request got no answer. The browser does not tell a page if it was the network or CORS.
-  get unreachable() {
-    if (this.endpoint!.connect) return "a connected node is the registry mirror";
-    return this.endpoint!.direct ? `the page has no registry mirror for ${this.ref.domain}, and it is unreachable or sends no CORS headers` : "registry mirror unreachable";
-  }
-
   refused(r: Response, what: string) {
     const code = r.status === 401 || r.status === 403 ? "registry-denied" : "registry-unreachable";
     return new WebtuxError(code, `${what} ${r.url}: ${r.status} ${r.statusText}`);
@@ -291,7 +321,7 @@ class Pull {
 
   async manifest(reference: string, types: string[]): Promise<{ digest: string; json: Manifest }> {
     const r = await this.get(`manifests/${reference}`, { Accept: types.join(",") }).catch((e) => {
-      throw e instanceof NoPort ? e : new WebtuxError("registry-unreachable", `failed to resolve reference "${this.ref.name}": ${e.message} (${this.unreachable})`);
+      throw e instanceof WebtuxError ? e : new WebtuxError("registry-unreachable", `failed to resolve reference "${this.ref.name}": ${e.message}`);
     });
     if (r.status === 404) throw this.notFound(`${this.ref.name}: not found`);
     if (!r.ok) throw this.refused(r, `failed to resolve reference "${this.ref.name}": unexpected status from GET request to`);
@@ -333,7 +363,7 @@ class Pull {
   layer(digest: string, size: number, onBytes?: OnBytes) {
     return checked(digest, size, async () => {
       const r = await this.get(`blobs/${digest}`).catch((e) => {
-        throw new WebtuxError("registry-unreachable", `failed to copy: httpReadSeeker: failed open: ${e.message} (${this.unreachable})`);
+        throw new WebtuxError("registry-unreachable", `failed to copy: httpReadSeeker: failed open: ${e.message}`);
       });
       if (!r.ok) throw this.refused(r, "failed to copy: httpReadSeeker: failed open: unexpected status code");
       return r.body!;
@@ -408,25 +438,9 @@ export class Images {
     const ref = parseRef(image), p = new Pull(this.cacheName, ref);
     const { registry } = this.options;
     const choice = typeof registry === "function" ? await registry(ref) : mirrorFor(registry, ref);
-    const [resolved] = await Promise.all([this.#resolve(p, ref, Array.isArray(choice) ? choice : [choice]), this.open()]);
-    return this.#fromRegistry(p, ref, resolved, onDownload, { onProgress, later, anyPlatform, parts }) as Promise<PulledImage>;
-  }
-
-  // Asks one mirror after the other what the reference is. The first one that knows it is the endpoint of p.
-  async #resolve(p: Pull, ref: ImageRef, mirrors: (Mirror | undefined)[]) {
-    let first: unknown; // why a mirror did not give it
-    for (const [i, mirror] of mirrors.entries()) {
-      try {
-        p.endpoint = endpointOf(mirror, ref);
-        return await p.manifest(ref.reference, [...INDEX_TYPES, ...MANIFEST_TYPES]);
-      } catch (e) {
-        if (e instanceof WebtuxError && e.code === "image-not-found") throw e;
-        // The mirror says more than the registry itself, which only lacks CORS headers mostly.
-        if (i === mirrors.length - 1) throw mirror ? e : first ?? e;
-        if (!(e instanceof NoPort)) first ??= e;
-      }
-    }
-    throw first;
+    p.endpoints = (Array.isArray(choice) ? choice : [choice]).map((mirror) => endpointOf(mirror, ref));
+    await this.open();
+    return this.#fromRegistry(p, ref, onDownload, { onProgress, later, anyPlatform, parts }) as Promise<PulledImage>;
   }
 
   /**
@@ -448,8 +462,9 @@ export class Images {
     return { id: digest, index: index! };
   }
 
-  // Pulls what is missing of what the reference is at the registry.
-  async #fromRegistry(p: Pull, ref: ImageRef, { digest, json: m }: { digest: string; json: Manifest }, fetching: () => void, options: Omit<PullOptions, "onDownload">) {
+  // Resolves the reference at the registry and pulls what is missing.
+  async #fromRegistry(p: Pull, ref: ImageRef, fetching: () => void, options: Omit<PullOptions, "onDownload">) {
+    let { digest, json: m } = await p.manifest(ref.reference, [...INDEX_TYPES, ...MANIFEST_TYPES]);
     const imageID = `${ref.domain}/${ref.repository}@${digest}`;
     let matched = false; // the manifest of linux/arm64 in an index
     if (m.manifests) {
@@ -583,7 +598,7 @@ export class Images {
         .catch((e) => console.warn(`the layers of ${p.ref.name} in parts: ${e?.message || e}`));
     };
     w.onmessage = ({ data }) => { if (data.error) w.onerror!(); else w.terminate(); };
-    w.postMessage({ endpoint: p.endpoint, image: p.ref.name, parts: mine.map((i) => layers[i].digest) });
+    w.postMessage({ endpoints: [p.endpoint], image: p.ref.name, parts: mine.map((i) => layers[i].digest) });
     Promise.all(mine.map((i) => diffIDs[i])).then((ids) => w.postMessage({ diffIDs: ids }), () => {});
     return out;
   }
@@ -593,7 +608,9 @@ export class Images {
   #inWorker(w: Unpacker, p: Pull | null, l: LayerDescriptor, file?: Blob, onBytes?: OnBytes) {
     return new Promise<void>((resolve, reject) => {
       w.onmessage = ({ data }) => {
-        if (data.bytes !== undefined) onBytes?.(data.bytes);
+        if (data.connect !== undefined) {
+          void p!.endpoints[data.connect].connect!().catch(() => null).then((port) => w.postMessage({ port }, port ? [port] : []));
+        } else if (data.bytes !== undefined) onBytes?.(data.bytes);
         else if (data.error) reject(unpackError(data.error));
         else resolve();
       };
@@ -601,10 +618,9 @@ export class Images {
         w.onerror = w.onmessage = null;
         (file ? unpackFile(this.store, l, file) : unpackLayer(this.store, p!, l, onBytes)).then(resolve, reject);
       };
-      const { connect, ...endpoint } = p?.endpoint ?? {};
-      const start = (port?: MessagePort | null) => w.postMessage({ endpoint: p && endpoint, port, image: p?.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType }, file, progress: !!onBytes }, port ? [port] : []);
-      if (connect) connect().then(start, reject);
-      else start();
+      // a function cannot go there: the worker asks for a port (unpackLayerFor)
+      const endpoints = p?.endpoints.map((e) => (e.connect ? { ...e, connect: true } : e));
+      w.postMessage({ endpoints, image: p?.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType }, file, progress: !!onBytes });
     });
   }
 }
@@ -654,6 +670,7 @@ async function unpack(store: Store, l: LayerDescriptor, source: () => ReturnType
   }
 }
 
+const portOf = new WeakMap<object, (port: MessagePort | null) => void>(); // port of a layer -> takes the port for its next request
 const diffIDsOf = new WeakMap<object, (ids: (string | undefined)[]) => void>(); // port of a loader -> takes the digests of the unpacked layers
 
 /**
@@ -662,6 +679,7 @@ const diffIDsOf = new WeakMap<object, (ids: (string | undefined)[]) => void>(); 
  * @param options directory and zstd, as for openImages
  */
 export async function unpackLayerFor(port: { postMessage(message: object): void }, m: any, options: Pick<ImagesOptions, "directory" | "zstd">) {
+  if (m.port !== undefined) { portOf.get(port)!(m.port); return; }
   if (m.diffIDs) { diffIDsOf.get(port)!(m.diffIDs); return; }
   try {
     if (m.file) {
@@ -670,8 +688,7 @@ export async function unpackLayerFor(port: { postMessage(message: object): void 
       return;
     }
     const p = new Pull("", parseRef(m.image));
-    // port: the one of connect, for this layer
-    p.endpoint = m.port === undefined ? m.endpoint : { ...m.endpoint, connect: async () => m.port };
+    p.endpoints = m.endpoints.map((e: Endpoint, i: number) => (e.connect ? { ...e, connect: () => new Promise((resolve) => { portOf.set(port, resolve); port.postMessage({ connect: i }); }) } : e));
     if (m.parts) {
       const diffIDs = new Promise<(string | undefined)[]>((resolve) => diffIDsOf.set(port, resolve));
       await loadParts(await openStore(options) as OPFSStore, p, m.parts, diffIDs);

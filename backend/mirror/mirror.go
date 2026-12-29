@@ -84,6 +84,9 @@ func Open(dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	return &Mirror{registries: map[string]*registry{}, client: newClient(dial)}
 }
 
+// maxOpen is how many registries a mirror of Open remembers.
+const maxOpen = 100
+
 func (m *Mirror) registry(name string) *registry {
 	if m.client == nil {
 		return m.registries[name]
@@ -96,6 +99,9 @@ func (m *Mirror) registry(name string) *registry {
 	defer m.mu.Unlock()
 	r := m.registries[name]
 	if r == nil {
+		if len(m.registries) >= maxOpen {
+			clear(m.registries) // only their tokens are lost
+		}
 		r = newRegistry(baseOf(name), "", m.client)
 		m.registries[name] = r
 	}
