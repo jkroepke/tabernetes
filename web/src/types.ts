@@ -3,7 +3,7 @@
 import type { Terminal } from "@xterm/xterm";
 import type { MachineUse, VMOptions } from "../../ctab/types.ts";
 
-export type { ImageWays, Internet, Isolated, MachineUse, VMFiles, VMOptions } from "../../ctab/types.ts";
+export type { ImageConnections, Internet, Isolated, MachineUse, VMFiles, VMOptions } from "../../ctab/types.ts";
 
 /** The Go of wasm_exec.js, with the parts of its inside that a snapshot needs (wasm.ts, hibernate.ts). */
 export interface Go {
@@ -139,6 +139,8 @@ export interface SessionHost {
   guest?: GuestInfo;
   /** the commands doom and llm, if the page turned them on */
   extras?: string[];
+  /** servers with archives of repositories (outgoing.git), for git clone */
+  git?: string[];
 }
 
 /** A browser elsewhere that runs pods (join --remote). */
@@ -244,7 +246,7 @@ export interface Pods {
 }
 
 /** What the tab tells the session in the shared worker. */
-export type TabConfig = Pods & Pick<SessionHost, "extras">;
+export type TabConfig = Pods & Pick<SessionHost, "extras" | "git">;
 
 /** The servers for WebRTC (connection in relay.ts). */
 export interface ICE {

@@ -48,7 +48,7 @@ if (!(await findExtension())) {
 }
 ```
 
-The extension is the way `"extension"` for the images in the option [`outgoing`](Outgoing%20Connections). By default, it comes
+The extension is `"extension"` for the images in the option [`outgoing`](Outgoing%20Connections). By default, it comes
 after the `backend` and before a Docker node, so it gets what the backend does not have or cannot get. The list changes that:
 
 ```js

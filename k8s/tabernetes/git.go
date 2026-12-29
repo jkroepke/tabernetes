@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/tar"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"crypto/sha1" // #nosec G505 -- the name of a blob in git
 	"encoding/json"
@@ -33,6 +35,9 @@ import (
 // commit, and its raw files. So a clone is that list: the files are there with
 // their size, and their content comes when something opens them (placeRemote in
 // fs.ts). There is no history, and nothing goes back to GitHub.
+//
+// The API allows few requests per hour. After that, a server of the page
+// (outgoing.git) gives the archive of the commit, which has all files at once.
 
 func init() {
 	filesys.CloneGit = func(repo, ref string) (string, error) {
@@ -59,7 +64,25 @@ func init() {
 const (
 	gitState   = ".git/tabernetes.json"
 	maxGitTree = 20000 // files: each one costs a record in IndexedDB
+	// bytes of the files of an archive: all of them are in memory
+	maxGitArchive = 64 << 20
 )
+
+// gitServers are the URLs of the servers that have archives of repositories
+// (outgoing.git, /git of backend/). They are the ones of the page, not of a
+// session: kustomize has none when it clones.
+var gitServers []string
+
+func setGitServers(l js.Value) {
+	if l.Type() != js.TypeObject {
+		return
+	}
+	servers := make([]string, l.Length())
+	for i := range servers {
+		servers[i] = l.Index(i).String()
+	}
+	gitServers = servers
+}
 
 // where GitHub is, for the tests
 var githubAPI, githubRaw = "https://api.github.com", "https://raw.githubusercontent.com"
@@ -85,6 +108,9 @@ type gitTree struct {
 	Commit  string             `json:"commit"`
 	Subject string             `json:"-"`
 	Files   map[string]gitFile `json:"files"`
+
+	// the files, if they came with an archive: else GitHub has them
+	content map[string][]byte
 }
 
 type gitFile struct {
@@ -95,8 +121,173 @@ type gitFile struct {
 
 var errNoRef = errors.New("no such branch, tag or commit")
 
-// tree asks GitHub for the files of ref: a branch, a tag, a commit or HEAD.
+// limitError says that GitHub answers no more requests from this address for now.
+type limitError struct {
+	repo  githubRepo
+	reset time.Time // zero: GitHub did not say
+}
+
+func (e limitError) Error() string {
+	when := "later"
+	if !e.reset.IsZero() {
+		when = "at " + e.reset.Format("15:04")
+	}
+	return fmt.Sprintf("unable to access '%s/': GitHub answers again %s, it had too many requests from your address", e.repo, when)
+}
+
+// tree finds the files of ref: a branch, a tag, a commit or HEAD.
 func (r githubRepo) tree(ctx context.Context, ref string) (*gitTree, error) {
+	t, err := r.apiTree(ctx, ref)
+	if _, limited := errors.AsType[limitError](err); !limited {
+		return t, err
+	}
+	for _, server := range gitServers {
+		t, archiveErr := r.archive(ctx, server, ref)
+		_, notFound := errors.AsType[notFoundError](archiveErr)
+		if archiveErr == nil || notFound || errors.Is(archiveErr, errNoRef) || errors.Is(archiveErr, errTooLarge) {
+			return t, archiveErr
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return nil, err
+}
+
+type notFoundError struct{ repo githubRepo }
+
+func (e notFoundError) Error() string {
+	return fmt.Sprintf("repository '%s/' not found (or it is private)", e.repo)
+}
+
+var errTooLarge = errors.New("the repository does not fit in the tab")
+
+// archive gets the files of ref from a server, as the tar.gz that GitHub makes of a commit.
+func (r githubRepo) archive(ctx context.Context, server, ref string) (*gitTree, error) {
+	u, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+	login := u.User
+	u.User = nil // fetch() refuses such a URL
+	u = u.JoinPath("github.com", r.owner, r.name, "tar.gz", (&url.URL{Path: ref}).EscapedPath())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if login != nil {
+		req.Header.Set("Authorization", basicAuth(login))
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return r.untar(resp.Body, ref)
+	case http.StatusUnprocessableEntity: // a 404 is a server without archives
+		if ref == "HEAD" {
+			return nil, notFoundError{r}
+		}
+		return nil, errNoRef
+	}
+	return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+}
+
+// untar reads the archive of a commit. Its files are in one directory, and its
+// first header has the commit as a comment (git get-tar-commit-id).
+func (r githubRepo) untar(body io.Reader, ref string) (*gitTree, error) {
+	z, err := gzip.NewReader(body)
+	if err != nil {
+		return nil, err
+	}
+	t := &gitTree{Repo: r.String(), Ref: ref, Files: map[string]gitFile{}, content: map[string][]byte{}}
+	left := int64(maxGitArchive)
+	for a := tar.NewReader(z); ; {
+		h, err := a.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			t.Commit = cmp.Or(t.Commit, h.PAXRecords["comment"])
+			continue
+		}
+		_, name, _ := strings.Cut(h.Name, "/")
+		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeSymlink || !filepath.IsLocal(name) || strings.HasPrefix(name, ".git/") {
+			continue
+		}
+		if left -= h.Size; left < 0 || len(t.Files) == maxGitTree {
+			return nil, fmt.Errorf("%s: %w", r, errTooLarge)
+		}
+		mode, b := "120000", []byte(h.Linkname)
+		if h.Typeflag == tar.TypeReg {
+			if mode = "100644"; h.Mode&0o100 != 0 {
+				mode = "100755"
+			}
+			if b, err = io.ReadAll(a); err != nil {
+				return nil, err
+			}
+		}
+		t.Files[name] = gitFile{SHA: blobName(b), Mode: mode, Size: int64(len(b))}
+		t.content[name] = b
+	}
+	if !commitID.MatchString(t.Commit) {
+		return nil, errors.New("the archive has no commit")
+	}
+	for d := range t.dirs() {
+		// it may be a link to somewhere else
+		if _, ok := t.Files[d]; ok {
+			return nil, fmt.Errorf("the archive has files below the file %s", d)
+		}
+	}
+	return t, nil
+}
+
+// dirs are the directories of the files.
+func (t *gitTree) dirs() map[string]bool {
+	dirs := map[string]bool{}
+	for name := range t.Files {
+		for d := path.Dir(name); d != "." && !dirs[d]; d = path.Dir(d) {
+			dirs[d] = true
+		}
+	}
+	return dirs
+}
+
+// keepIgnored takes the files of old over that an archive may only leave out:
+// .gitattributes marks files with export-ignore, itself too. Else a pull would
+// delete them.
+func (t *gitTree) keepIgnored(old *gitTree) {
+	if t.content == nil {
+		return
+	}
+	ignores := false
+	for name := range old.Files {
+		_, ok := t.Files[name]
+		ignores = ignores || !ok && path.Base(name) == ".gitattributes"
+	}
+	for name, b := range t.content {
+		ignores = ignores || path.Base(name) == ".gitattributes" && strings.Contains(string(b), "export-ignore")
+	}
+	if !ignores && t.Commit != old.Commit {
+		return
+	}
+	dirs := t.dirs()
+	for name, f := range old.Files {
+		if _, ok := t.Files[name]; !ok && !dirs[name] {
+			t.Files[name] = gitFile{SHA: f.SHA, Mode: f.Mode}
+		}
+	}
+}
+
+var commitID = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
+
+// apiTree asks the API of GitHub.
+func (r githubRepo) apiTree(ctx context.Context, ref string) (*gitTree, error) {
 	var c struct {
 		SHA    string `json:"sha"`
 		Commit struct {
@@ -147,15 +338,19 @@ func (r githubRepo) api(ctx context.Context, p string, v any) error {
 	case http.StatusOK:
 		return json.NewDecoder(resp.Body).Decode(v)
 	case http.StatusNotFound:
-		return fmt.Errorf("repository '%s/' not found (or it is private)", r)
+		return notFoundError{r}
 	case http.StatusConflict:
 		return fmt.Errorf("repository '%s/' is empty", r)
 	case http.StatusUnprocessableEntity:
 		return errNoRef
 	case http.StatusForbidden, http.StatusTooManyRequests:
 		// without a login, 60 requests per hour and address
-		if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && resp.Header.Get("X-RateLimit-Remaining") == "0" {
-			return fmt.Errorf("unable to access '%s/': GitHub answers again at %s, it had too many requests from your address", r, time.Unix(reset, 0).Format("15:04"))
+		if resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.StatusCode == http.StatusTooManyRequests {
+			limit := limitError{repo: r}
+			if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+				limit.reset = time.Unix(reset, 0)
+			}
+			return limit
 		}
 	}
 	return fmt.Errorf("unable to access '%s/': The requested URL returned error: %d", r, resp.StatusCode)
@@ -228,6 +423,12 @@ func (t *gitTree) update(ctx context.Context, dir string, old *gitTree) error {
 		if err != nil {
 			return fmt.Errorf("%s: mode %q", name, f.Mode)
 		}
+		if b, ok := t.content[name]; ok {
+			if err := place(filepath.Join(dir, name), b, f.Mode == "120000", fs.FileMode(mode&0o777)); err != nil {
+				return err
+			}
+			continue
+		}
 		if f.Mode == "120000" {
 			links[name] = t.url(name)
 			continue
@@ -240,6 +441,21 @@ func (t *gitTree) update(ctx context.Context, dir string, old *gitTree) error {
 	}
 	jsFS.Call("placeRemote", dir, js.Global().Get("JSON").Call("parse", string(b)))
 	return symlinks(ctx, dir, links)
+}
+
+// place writes a file of an archive.
+func place(p string, b []byte, link bool, mode fs.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	// not into the target of a link that was here, and the mode is for a new file only
+	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if link {
+		return os.Symlink(string(b), p)
+	}
+	return os.WriteFile(p, b, mode)
 }
 
 // symlinks makes the links of a repository: the content of a link is its target.
@@ -299,7 +515,11 @@ func blobSHA(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%x", sha1.Sum(append(fmt.Appendf(nil, "blob %d\x00", len(b)), b...))), nil // #nosec G401
+	return blobName(b), nil
+}
+
+func blobName(b []byte) string {
+	return fmt.Sprintf("%x", sha1.Sum(append(fmt.Appendf(nil, "blob %d\x00", len(b)), b...))) // #nosec G401
 }
 
 // save writes what a clone has to remember to its .git.
@@ -450,6 +670,7 @@ func gitUpdate(ctx context.Context, hc interp.HandlerContext, cmd, ref string, q
 	if err != nil {
 		return err
 	}
+	t.keepIgnored(old)
 	err = t.update(ctx, dir, old)
 	if c := (conflict)(nil); errors.As(err, &c) {
 		what := map[bool]string{true: "merge", false: "checkout"}[cmd == "pull"]
@@ -461,7 +682,7 @@ func gitUpdate(ctx context.Context, hc interp.HandlerContext, cmd, ref string, q
 	switch {
 	case quiet:
 	case cmd != "pull":
-		fmt.Fprintf(hc.Stderr, "HEAD is now at %.7s %s\n", t.Commit, t.Subject)
+		fmt.Fprintf(hc.Stderr, "%s\n", strings.TrimSpace(fmt.Sprintf("HEAD is now at %.7s %s", t.Commit, t.Subject))) // an archive has no subject
 	case t.Commit == old.Commit:
 		fmt.Fprintln(hc.Stdout, "Already up to date.")
 	default:

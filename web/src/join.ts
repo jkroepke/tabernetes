@@ -4,7 +4,7 @@
 // reach it again after a reload through a relay (relay.ts). "unjoin" ends
 // the pairing. "join --here" starts the node in this tab, in a VM
 // (vmnode.ts). "join --remote" shows a link and its QR code, which make another browser a node (guest.ts). The npm package has the same as calls (api, lib.ts).
-import { mirrorsIn } from "../../ctab/ways.ts";
+import { mirrorsIn } from "../../ctab/connections.ts";
 import { DEFAULT_RELAY, DEFAULT_STUN, connection, described, exchange, sayGone, stunFlag } from "./relay.ts";
 import { serveTab } from "./bridge.ts";
 import { inviteGuest } from "./guest.ts";
@@ -20,7 +20,7 @@ import type { NodeVM } from "../../ntab/vmnode.ts";
 import type { Terminal } from "@xterm/xterm";
 import type { JoinedNode, JoiningNode, JoinOptions, LocalJoinOptions, LocalNode, NodeShell, Progress, RemoteChange, RemoteInvitation, RemoteJoinOptions, ShellOptions } from "./public.ts";
 import type { Cluster, OpenNode } from "./tabs.ts";
-import type { BuiltinContext, ICE, ImageWays, Isolated, JoinInfo, MachineUse, OpenChannel, Pairing, TerminalBuiltins, VMOptions } from "./types.ts";
+import type { BuiltinContext, ICE, ImageConnections, Isolated, JoinInfo, MachineUse, OpenChannel, Pairing, TerminalBuiltins, VMOptions } from "./types.ts";
 
 /** A node that this tab knows: of docker, in this tab, or another browser. */
 interface NodeEntry {
@@ -92,7 +92,7 @@ function dockerRun({ image, info, port, token, keep, publish, advertise }: Docke
 // accept (builtins), the same for the page (api), and close. status is an element
 // that shows every node and the state of its WebRTC connection.
 // vm: the files of the VM of a node in this tab (join --here), with the kernel
-// for nodes; images: the ways to the images (ctab/ways.ts), also to the node image.
+// for nodes; images: the connections to the images (ctab/connections.ts), also to the node image.
 // joinPage: the page that another browser opens (join --remote), this one by default.
 export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RELAY, status, onNodes, cluster, vm, images, joinPage }: ICE & {
   image: string;
@@ -101,7 +101,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
   onNodes?(nodes: readonly JoinedNode[]): void;
   cluster: Cluster | null;
   vm?: VMOptions & { isolated: Isolated };
-  images?: ImageWays;
+  images?: ImageConnections;
   joinPage?: string | URL;
 }) {
   const nodes: NodeEntry[] = [];

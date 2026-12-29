@@ -48,6 +48,7 @@ export async function serveTab(port: MessagePort, cfg: TabConfig & { guest?: Gue
   if (cfg?.gpu) host.gpu = gpuAPI(cfg.gpu, { spawn, adapter: () => call("gpuAdapter") });
   if (cfg?.guest) host.guest = cfg.guest;
   if (cfg?.extras) host.extras = cfg.extras;
+  if (cfg?.git) host.git = cfg.git;
   const session = await globalThis.tabernetes.openTab(host) as GoSession & { stopped(): Promise<unknown> | undefined };
 
   // out sends the output of the shell (bytes, or true/false/null for the tty

@@ -19,7 +19,7 @@ import { imageFSCapacity } from "../vm/api/layers.ts";
 import { Machine, exercise } from "../vm/api/machine.ts";
 import { browserOf } from "./browser.ts";
 import { Gateway } from "./gateway.ts";
-import { waysTo } from "./ways.ts";
+import { connectionsFor } from "./connections.ts";
 import { podLinks } from "./links.ts";
 import { packed } from "./packed.ts";
 import { openVolume } from "./volumes.ts";
@@ -31,7 +31,7 @@ import type { FileSpec, ImageRef } from "../vm/api/public.ts";
 import type { Images, Mirror, PullOptions } from "../vm/api/images.ts";
 import type { Unzstd } from "../vm/api/layers.ts";
 import type { Network, TCPConnection } from "../vm/host/tcpip.ts";
-import type { BootMessage, Bytes, ContainerSpec, Flow, ImageConfig, ImageWays, MachineImage, PacketNetwork, PulledImage, Send, StartMessage, Volume } from "./types.ts";
+import type { BootMessage, Bytes, ContainerSpec, Flow, ImageConfig, ImageConnections, MachineImage, PacketNetwork, PulledImage, Send, StartMessage, Volume } from "./types.ts";
 
 /** What the pod waits for, or a connection that is open. The types of a flow and a connection differ in what they take. */
 type PodConn = any;
@@ -101,7 +101,7 @@ const RELEASE = typeof TABERNETES_VERSION === "string" && /^v\d/.test(TABERNETES
 
 // ---- images ----
 
-let ways: ImageWays = []; // to the images, from the start message
+let connections: ImageConnections = []; // to the images, from the start message
 const mirrorWaits: ((port: MessagePort | null) => void)[] = [];
 // nodeRegistry is a node of join --docker as the mirror of any registry (nodegateway.ts).
 const nodeRegistry = (domain: string): Mirror => ({
@@ -125,7 +125,7 @@ let storage: { directory: string; zstd: Unzstd }, images: Images, node: NodePart
 const openStore = () => openImages({
   ...storage,
   cache: "tabernetes-images-arm64", // the configs of the images, small JSON blobs
-  registry: (ref) => waysTo(ways, ref, { node: () => nodeRegistry(ref.domain), extension: () => byExtension(ref) }),
+  registry: (ref) => connectionsFor(connections, ref, { node: () => nodeRegistry(ref.domain), extension: () => byExtension(ref) }),
   spawnUnpacker: () => helper("layers"),
 });
 
@@ -468,7 +468,7 @@ let gotConfig: (c: StartMessage["config"]) => void = () => {};
 async function start(m: StartMessage) {
   const t0 = Date.now();
   exercising?.stop();
-  ways = m.images ?? [];
+  connections = m.images ?? [];
   started = new Promise((r) => (podSettled = r));
   const memory = m.memory || DEFAULT_MEMORY;
   const configReady = m.config !== undefined ? Promise.resolve(m.config) : new Promise<StartMessage["config"]>((r) => (gotConfig = r));

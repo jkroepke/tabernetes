@@ -4,7 +4,7 @@
 // starts in it at once. That is the old way (docs/Embedding.md).
 import { invited, start, startNode } from "./lib.ts";
 
-export { assetFiles, createCluster, createNode, findExtension, invited, runningCluster, Way } from "./lib.ts";
+export { assetFiles, createCluster, createNode, findExtension, invited, runningCluster, Outgoing } from "./lib.ts";
 import type { AssetName, ClusterOptions } from "./public.ts";
 
 const el = document.getElementById("tabernetes");

@@ -86,10 +86,10 @@ function terminalOf(who: string, options: ClusterOptions, needed?: boolean) {
 }
 
 /**
- * The fixed words of the lists in the option `outgoing`: `{ images: [Way.Backend, Way.Node] }` is
+ * The fixed words of the lists in the option `outgoing`: `{ images: [Outgoing.Backend, Outgoing.Node] }` is
  * `{ images: ["backend", "node"] }`.
  */
-export const Way = Object.freeze({
+export const Outgoing = Object.freeze({
   /** The server of the option `backend`. */
   Backend: "backend",
   /** The browser extension of the visitor, only for images. */
@@ -205,7 +205,7 @@ const vmFiles = (url: AssetURL): VMFiles => ({
  * Without element the terminal is not on the page. @internal
  */
 export function start(element: HTMLElement | undefined, options: ClusterOptions, url: AssetURL, size = 0): Cluster {
-  const { images, internet, relay, ...out } = connections(options), turn = turnOption(out.turn);
+  const { images, internet, git, relay, ...out } = connections(options), turn = turnOption(out.turn);
   const before = left;
   const gone = new AbortController(); // destroy
   const addCSS = () => {
@@ -368,6 +368,7 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
         ...pageBuiltins,
       },
       extras: (["doom", "llm"] as const).filter((name) => options[name]),
+      git,
     });
     gone.signal.throwIfAborted();
     globalThis.tabernetesTerminal = t;

@@ -150,7 +150,7 @@ visitor, Chrome asks the visitor for permission (since Chrome 147).
   pods of another browser without a real node.
 - Not the pods on nodes with Docker: they have the network of their computer.
 - Not the commands of the terminal (`curl`, `git clone`, `helm`): they use the
-  `fetch()` of the browser as before.
+  `fetch()` of the browser as before, and [servers of their own](Outgoing%20Connections#git) after a limit.
 - Not the images of the pods in the tab: the browser loads them, from the
   [registry mirrors](Registry%20Mirrors). A Docker node also gets images for it, but
   [in another way](Registry%20Mirrors#through-a-docker-node) with [a list of its own](Outgoing%20Connections#images).
