@@ -12,6 +12,8 @@ needs one option:
 backend: "https://backend.example.com",
 ```
 
+Without a server, a [Cloudflare Worker](Cloudflare%20Worker) can be the mirror.
+
 ```mermaid
 flowchart LR
   tab["Pod worker in the tab"] -- "fetch() with Origin" --> backend["Backend<br/>/mirror/docker.io, /mirror/ghcr.io, ..."]

@@ -185,6 +185,13 @@ If you change `REGISTRY_MIRROR`, tell the page the names too:
 backend: { url: "https://backend.example.com", registries: ["docker.io", "public.ecr.aws"] },
 ```
 
+The images and the index can come from other servers than the rest, with `mirror` and `index`. A
+[Cloudflare Worker](Cloudflare%20Worker) can be the mirror:
+
+```js
+backend: { url: "https://backend.example.com", mirror: "https://images.example.com" },
+```
+
 The options `registry`, `gateway`, `relay` and `turn` of the page win over the backend, so you can have one of them
 elsewhere.
 

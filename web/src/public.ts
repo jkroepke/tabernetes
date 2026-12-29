@@ -26,7 +26,10 @@ export interface RegistryMirror {
   url: string;
   /** Sent with every request to the mirror and the index service. */
   headers?: Record<string, string>;
-  /** The URL of the index service next to the mirror (`backend/` of the repository). */
+  /**
+   * The URL of the index service (`backend/` of the repository). With a login in it,
+   * `https://user:password@host`, it gets that one and not the `headers`.
+   */
   parts?: string;
 }
 
@@ -51,7 +54,17 @@ export interface BackendOptions {
    * reverse proxy in front of it, `https://user:password@backend.example.com`, goes to the mirror, the index
    * and `/turn`; the relay and the gateway cannot send one. Everyone who can open the page can read it.
    */
-  url: string | URL;
+  url?: string | URL;
+  /**
+   * Another server for the images: a backend, or the Cloudflare Worker in `cloudflare/` of the repository. The
+   * images come from `<mirror>/mirror/<registry>/`. With `mirror` alone, `url` is not needed. Default: `url`.
+   */
+  mirror?: string | URL;
+  /**
+   * Another backend for the index, which lets pods start before their whole image is there:
+   * `<index>/index/<registry>/`. Default: `url`.
+   */
+  index?: string | URL;
   /**
    * The token of its gateway, which gives the pods the internet. Without it, the page does not use
    * the gateway. Everyone who can open the page can read it.
@@ -63,7 +76,7 @@ export interface BackendOptions {
    */
   registries?: string[];
   /**
-   * The parts of the backend that the page uses, for one that runs without some of them (its
+   * The parts of the backend at `url` that the page uses, for one that runs without some of them (its
    * `FEATURES`). Default: all. A backend without a TURN server or a gateway needs no change here.
    */
   features?: ("mirror" | "index" | "relay" | "gateway" | "turn")[];

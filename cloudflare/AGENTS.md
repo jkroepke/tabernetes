@@ -1,0 +1,30 @@
+# AGENTS.md of the Cloudflare Worker
+
+Notes for agents and humans who change the Worker. The rules of the repository are in the
+[AGENTS.md](../AGENTS.md) at its root.
+
+- **What it is for** (Joe, 2026-12-29): the mirror of the blog, and a template for people who build labs and have no
+  server. Only the mirror: the index stays in `backend/`. A free Worker has 10 ms of CPU time for a request, too little to
+  unpack a layer.
+- **This directory stands alone.** The "Deploy to Cloudflare" button copies it into a new repository, so it must not import
+  from the rest of this one. The paths are the ones of `backend/mirror`, and a change of the rules there
+  (`ROUTE`, headers, tokens) probably belongs here too.
+- **Workers Caching** is in front of the Worker, and does the work: it strips `Range`, asks for the whole layer and
+  cuts out the part, keeps layers in two tiers and joins requests for the same one. So the Worker must answer `200`
+  with the whole layer. It passes a `Range` on only where the cache is off (`wrangler dev`).
+  - The key has the path, the query and the headers in `Vary`, not the host. So `Vary: Origin` is part of the check of
+    the origin: without it, another page would get what the cache has. It has to be in every answer.
+  - Anything else that a client can vary makes a new pull at Docker Hub. So a query is refused, and `Accept` is always
+    the same, not the one of the page.
+  - An answer without `Cache-Control` is kept too, also a `404`. Errors say `no-store`.
+  - `cross_version_cache`: without it, each deployment starts with an empty cache.
+- **The bytes stay as they are**: `encodeResponseBody: "manual"`, `Accept-Encoding: identity` and `no-transform`. Checked on
+  2026-12-29 in `wrangler dev` with images of all four registries: digest, `Content-Length` and a range.
+- **Redirects by hand**: the servers of the layers must not get the token of the registry, and a token server that
+  redirects must not take the login along.
+- **Requests** (Chromium, 2026-12-29, first nginx pod): 2 manifests and 8 blobs, and with the index of a backend 2 and 59.
+  Each manifest has one `OPTIONS` more, because its `Accept` is longer than the 128 bytes that need none.
+- Not measured yet: the CPU time and the speed at Cloudflare itself.
+
+Tests: `npm --prefix web test` runs `test/` with stand-ins for the registries, `npm run check` is tsc. In a browser:
+`npm run dev -- --var ORIGIN:http://127.0.0.1:8079`, and `MIRROR=http://127.0.0.1:8787` for `e2e/page.mjs`.

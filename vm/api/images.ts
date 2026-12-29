@@ -16,8 +16,11 @@ import type { LayerIndex, OPFSStore, Store, Unzstd } from "./layers.ts";
 import type { Pace } from "./parts.ts";
 import type { ImageConfig, ImageRef } from "./public.ts";
 
-/** A mirror. repository: of the image there, if it has another name. parts: the URL of the index service for parts of layers. */
-export interface MirrorEndpoint { url: string; headers?: Record<string, string>; repository?: string; parts?: string }
+/**
+ * A mirror. repository: of the image there, if it has another name. parts: the URL of the index service for parts
+ * of layers, which gets the headers of the mirror unless it has its own (partsHeaders, or a login in its URL).
+ */
+export interface MirrorEndpoint { url: string; headers?: Record<string, string>; repository?: string; parts?: string; partsHeaders?: Record<string, string> }
 export type Mirror = string | MirrorEndpoint;
 /** A mirror per registry (docker.io, ghcr.io, ...); a string is the one of docker.io. */
 export type Mirrors = string | Record<string, Mirror>;
@@ -169,12 +172,18 @@ export function mirrorFor(registry: Mirrors | undefined, { domain, repository }:
  * a redirect leads to another origin.
  */
 export function mirrorEndpoint(mirror: Mirror): Endpoint {
-  const { url, headers, ...rest }: Endpoint = typeof mirror === "string" ? { url: mirror } : mirror;
+  const { url: href, headers, parts: index, ...rest }: Endpoint = typeof mirror === "string" ? { url: mirror } : mirror;
+  const [url, login] = splitLogin(href), [parts, partsLogin] = splitLogin(index ?? "");
+  return { url, headers: login ? { ...login, ...headers } : headers, ...rest, ...(parts && { parts }), ...(partsLogin && { partsHeaders: { ...partsLogin, ...rest.partsHeaders } }) };
+}
+
+// A URL without its login, and the login as a header.
+function splitLogin(url: string): [string, { Authorization: string }?] {
   const m = url.match(/^(https?:\/\/)([^/?#]*)@/i);
-  if (!m) return { url, headers, ...rest };
+  if (!m) return [url];
   const [user, ...password] = m[2].split(":");
   const login = new TextEncoder().encode(`${decodeURIComponent(user)}:${decodeURIComponent(password.join(":"))}`);
-  return { url: m[1] + url.slice(m[0].length), headers: { Authorization: `Basic ${btoa(String.fromCharCode(...login))}`, ...headers }, ...rest };
+  return [m[1] + url.slice(m[0].length), { Authorization: `Basic ${btoa(String.fromCharCode(...login))}` }];
 }
 
 // Where to pull an image from: the mirror, or the registry itself (direct) when it has none.
@@ -259,7 +268,7 @@ class Pull {
   }
 
   get(path: string, headers?: Record<string, string>, base?: string, signal?: AbortSignal) {
-    const { url, headers: more, repository = this.ref.repository } = this.endpoint!;
+    const { url, headers: own, partsHeaders, repository = this.ref.repository } = this.endpoint!, more = base ? partsHeaders ?? own : own;
     // The HTTP cache of Chromium does one request after the other for the same URL, also when each
     // asks for another range: a part would wait for the answers to all before it.
     const cache = headers?.Range ? "no-store" : "default";
@@ -267,8 +276,8 @@ class Pull {
   }
 
   tell(path: string, body: string, base?: string) {
-    const { url, headers, repository = this.ref.repository } = this.endpoint!;
-    return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { method: "POST", headers, body, keepalive: true });
+    const { url, headers, partsHeaders, repository = this.ref.repository } = this.endpoint!;
+    return fetch(`${(base ?? url).replace(/\/+$/, "")}/v2/${repository}/${path}`, { method: "POST", headers: base ? partsHeaders ?? headers : headers, body, keepalive: true });
   }
 
   // The name in a message, as containerd writes it.
