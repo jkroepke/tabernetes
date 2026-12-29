@@ -1010,6 +1010,24 @@ windows (9 of 20 s): one after the other, the same node takes 160 to 240 ms. Not
 - Timers that may be 4 ms late (`PR_SET_TIMERSLACK`), so that they fire together: 7 % less, but every process
   inherits it, and so the pods.
 
+Again on 2026-12-29 (v2.5.0, cloud machine, nodes side by side): flanneld started iptables about 4 times per second to
+check its rules. With a check every 60 instead of 5 s (`--iptables-resync` in `addons/flannel.yaml`) the browser takes
+9 % less on an M4, 122 -> 111 ms per second (means of 18 windows of 20 s, lower in 14), and 15 to 17 % less on the cloud
+machine (two windows of 50 s, without the drawing of the page). Rules that somebody deletes come back after up to a minute. What is left, in ms of guest time per second:
+kubelet 40 to 49, containerd 15 to 18, CoreDNS 4 to 6. The loops of the kubelet have fixed periods: its volume manager looks at all pods 10 times
+per second (17 % of its profile), the garbage collector of Go takes 12 %, the eviction manager 10 %, the list of the
+cgroups of all pods every 2 s 10 %, cAdvisor 10 %, the list of all containers every second 8 %. Not kept:
+
+- CoreDNS asked for its readiness every 10 instead of 2 s, and without its plugin `health`, which asks itself every
+  second: no difference.
+- Timers of the kubelet alone that may be 4 ms late: 0 and 2 % less for the browser (two windows of 40 s), noise.
+
+To see what runs: `kubectl get --raw "/api/v1/nodes/node-1/proxy/debug/pprof/profile?seconds=50"` for the kubelet (`trace?seconds=10`
+shows every goroutine), and for containerd `[plugins.'io.containerd.server.v1.debug']` with `address = '127.0.0.1:6061'`. The CPU
+time of programs that end at once is in that of their parent only (`cutime` in `/proc/<pid>/stat`). In a browser without a
+GPU, the page takes 35 ms per second to draw the blinking cursor of the terminal, which has nothing to do with the node.
+On the M4 (headless) a cursor that does not blink made no difference.
+
 **The images come from the store of the page** (2026-12-27, `node/agent/snapshots.go`, `ntab/nodeimages.ts`).
 containerd unpacked every image into its tmpfs, also a layer that the page had for its own pods. Now the
 agent is the snapshotter of containerd (a proxy plugin, as stargz and nydus are). Before containerd
