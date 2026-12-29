@@ -902,10 +902,12 @@ through the dispatch with all registers in memory, instead of staying in a Wasm 
 - `pages::entries` tells two kinds of places apart now: where a jump went (`JUMPED`), and where the interpreter only went on
   (`CHANCE`): after an interrupt, a fault, a system call or a bail.
 - `jit::look` leaves out the second kind inside a loop that is one block (`in_loop`). Everywhere else both make an entry, as before.
-- A bail that comes again within 256 instructions of the modules (`SOON`) is no chance: there the entry pays, because without it the
-  interpreter runs the rest of each turn.
+- Bails that come again and again within 96 instructions of the modules (`SOON`, `OFTEN`) are no chance: there the entry pays,
+  because without it the interpreter runs the rest of each turn. Bails of a loop that writes to new pages are further apart. Two in a
+  row are not enough, because a page fault at an entry is two bails. When another thread compiles, such a page
+  gets its old module again: `hasAll` of `../host/ahead.ts` compares what ran, not the entries. That was so before.
 - The price: where a loop bails now and then, its page may be compiled again to the same module. Each time costs twice the
-  interpreted instructions of the time before, so it ends soon.
+  interpreted instructions of the time before, up to 256 times the price, so it gets rare.
 
 "A loop stays one block" in `test/run.test.mjs` counts the blocks.
 

@@ -2283,10 +2283,14 @@ static mut WHY: u32 = 0;
 /// for R_HEAT: why the interpreter came to the pc
 static mut CAME: u32 = 0;
 
-/// The last bails at some places: the operation there, and how many instructions had run in modules.
-static mut BAILS: [(u32, u32); 16] = [(0, 0); 16];
-/// A bail this soon after the last one of the same place is no chance: probably each turn of a loop has it.
-const SOON: u32 = 256;
+/// The last bails at some places: the operation there, how many instructions had run in modules, and how
+/// many bails in a row came soon after the one before.
+static mut BAILS: [(u32, u32, u32); 16] = [(0, 0, 0); 16];
+/// A loop that is one block (`jit::MAX_BLOCK`) and bails in each turn does it again after so many
+/// instructions. A loop that writes to new pages does not: 4 instructions for 64 bytes are 256 for a page.
+const SOON: u32 = 96;
+/// So many in a row are no chance. A page fault at an entry is two: the module misses the TLB again after it.
+const OFTEN: u32 = 3;
 
 /// The interpreter goes on at an instruction that is no entry of a module, which may become one.
 #[inline(always)]
@@ -2302,9 +2306,9 @@ unsafe fn came_to(mark: *mut u8, why: u32) {
 unsafe fn bailed_to(mark: *mut u8, p: *const hot::Uop) {
     let (at, now) = (p as u32, jit::STAT[2] as u32);
     let last = &mut *(&raw mut BAILS[at as usize >> 3 & 15]);
-    let often = last.0 == at && now.wrapping_sub(last.1) < SOON;
-    *last = (at, now);
-    came_to(mark, if often { R_FAR } else { R_BAIL });
+    let soon = last.0 == at && now.wrapping_sub(last.1) < SOON;
+    *last = (at, now, if soon { last.2 + 1 } else { 0 });
+    came_to(mark, if last.2 >= OFTEN { R_FAR } else { R_BAIL });
 }
 
 /// The interpreter and the modules in turns, for as long as nothing else is to do: the way that
