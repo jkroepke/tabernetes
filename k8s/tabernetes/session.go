@@ -99,6 +99,7 @@ func openTab(host js.Value) (*session, error) {
 			s.extras = append(s.extras, a.Index(i).String())
 		}
 	}
+	setGitServers(host.Get("git"))
 	s.sh = newShell(s)
 	sessions[s.name] = s
 	sessionsMu.Unlock()

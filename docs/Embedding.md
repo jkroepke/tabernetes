@@ -55,7 +55,8 @@ The page also needs `'wasm-unsafe-eval'` in the `script-src` of its CSP.
 
 With a Content Security Policy, `git clone` in the terminal needs two hosts in
 the `connect-src`: `https://api.github.com` for the list of the files and
-`https://raw.githubusercontent.com` for their content.
+`https://raw.githubusercontent.com` for their content. The servers of
+[`outgoing.git`](Outgoing%20Connections#git) have to be there too.
 
 `join --here` and pods with a [CPU limit](Pods#the-vm) of 2 or more get several
 CPU cores only with `'self'` in the `frame-src` (or in the `default-src` without

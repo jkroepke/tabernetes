@@ -219,13 +219,15 @@ func (t chartRegistry) mirror(domain string) (*url.URL, map[string]string, error
 	if err != nil {
 		return nil, nil, fmt.Errorf("registry mirror for %s: %w", domain, err)
 	}
-	if u.User != nil {
-		if _, ok := headers["Authorization"]; !ok {
-			password, _ := u.User.Password()
-			headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+password))
-		}
+	if _, ok := headers["Authorization"]; !ok && u.User != nil {
+		headers["Authorization"] = basicAuth(u.User)
 	}
 	return u, headers, nil
+}
+
+func basicAuth(login *url.Userinfo) string {
+	password, _ := login.Password()
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(login.Username()+":"+password))
 }
 
 // fetchManifest is fetch(), with the digest of a manifest: a page only sees

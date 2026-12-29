@@ -8,7 +8,7 @@ that Cloudflare runs for you, and the free plan is enough for a small lab.
 flowchart LR
   tab["Pod in the tab"] -- "images" --> cache["Cache of Cloudflare"]
   cache -- "if it is not there" --> worker["Worker"]
-  worker --> registries["docker.io, ghcr.io, quay.io, registry.k8s.io"]
+  worker --> registries["docker.io, ghcr.io, quay.io, registry.k8s.io, github.com"]
 ```
 
 ## Which mirror to take
@@ -17,6 +17,7 @@ flowchart LR
 | --- | --- | --- |
 | You need | a Cloudflare account | a server with Docker |
 | Images | yes | yes |
+| [`git clone`](Outgoing%20Connections#git) after the limit of GitHub | yes | yes |
 | Pods start [before their whole image is there](Registry%20Mirrors#start-a-pod-before-its-whole-image-is-there) | no | yes |
 | Relay of `join`, internet for pods, TURN server | no | yes |
 
@@ -48,6 +49,10 @@ createCluster({
   outgoing: { images: [new URL("https://tabernetes.example.workers.dev"), "extension", "node"] },
 });
 ```
+
+For [`git clone`](Outgoing%20Connections#git) after the limit of GitHub, add
+`git: [new URL("https://tabernetes.example.workers.dev")]` to `outgoing`. A Worker from before version 3.1 has to be
+deployed again for it.
 
 The [browser extension](Browser%20Extension) of the visitor or a connected
 [Docker node](Registry%20Mirrors#through-a-docker-node) then brings the images that the Worker does not give, for example
@@ -118,7 +123,7 @@ stay. If you change `REGISTRY_MIRROR`, tell the page the names too:
 
 ## Who can use it
 
-The Worker only reads, only from the registries of its list, and only for the pages in `ORIGIN`. A browser adds
+The Worker only reads, only from the registries of its list and public repositories of GitHub, and only for the pages in `ORIGIN`. A browser adds
 the address of the page by itself, and a page cannot change it. This is no login: a program can send any address, and
 then use up your requests of the day.
 

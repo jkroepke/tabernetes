@@ -8,7 +8,7 @@ that decided something.
 
 ## One server
 
-- **One program and one address** (Joe, 2026-12-28) for the mirror, the index, the relay and the gateway. Before, a page
+- **One program and one address** (Joe, 2026-12-28) for the mirror, the index, the relay, the gateway and the archives for `git clone`. Before, a page
   needed a `registry:3` with a hostname and an index service for each registry, a proxy with the rules, and
   the gateway. The page has one option, `backend`. `web/src/outgoing.ts` makes mirrors, a gateway, a
   relay and a TURN server of it: nothing behind them knows of a backend.
@@ -19,6 +19,14 @@ that decided something.
 - **A flag is a variable of the environment too**, in capitals. The secrets are variables only.
 - **`backend/gateway` is a package for others**: the agent of the node image imports it. It must not import the
   rest of `backend/` or the WebSocket library; `Conn` is what it needs of a connection.
+
+## Archives for git clone
+
+- **`/git/github.com/...`** (`backend/archive`, Joe, 2026-12-29) is for `git clone` when the API of GitHub has no more answers for the
+  visitor. Only archives of codeload.github.com, which needs no login. Nothing else of GitHub:
+  release files were built and dropped the same day (Joe).
+- **A 404 of GitHub is a 422**, as in its API. A 404 tells the page that this backend is older than the path.
+- An archive over 128 MB ends in the middle, with an error for the page. The page uses 64 MB unpacked.
 
 ## Mirror
 

@@ -40,6 +40,10 @@ beforeEach((t) => {
       }
       case "mirror.gcr.io":
         return url.pathname.includes("rare") ? new Response("", { status: 404 }) : new Response("copy");
+      case "codeload.github.com":
+        if (url.pathname.endsWith("/none")) return new Response("404: Not Found", { status: 404 });
+        if (url.pathname.endsWith("/moved")) return new Response(null, { status: 302, headers: { Location: "https://example.net/" } });
+        return new Response("archive", { headers: { "Set-Cookie": "a=b", "Access-Control-Allow-Origin": "https://render.githubusercontent.com" } });
       case "ghcr.io":
         return new Response("ghcr");
     }
@@ -178,6 +182,28 @@ test("no open proxy", async () => {
   assert.deepEqual(asked.map((a) => a.url), ["https://ghcr.io/v2/a/b/tags/list?n=2&last=x"]);
   assert.equal((await ask("/mirror/ghcr.io/v2/a/b/manifests/latest", { method: "PUT", body: "x" })).status, 405);
   assert.equal((await ask("/mirror/docker.io/v2/", { env: { REGISTRY_MIRROR: "ghcr.io" } })).status, 403);
+});
+
+test("an archive of GitHub", async () => {
+  const r = await ask("/git/github.com/o/.github/tar.gz/feat/a+b", { headers: { Authorization: "Basic x", Cookie: "c=d" } });
+  assert.equal(await r.text(), "archive");
+  assert.equal(r.headers.get("Access-Control-Allow-Origin"), page);
+  assert.equal(r.headers.get("Set-Cookie"), null);
+  assert.match(r.headers.get("Cloudflare-CDN-Cache-Control"), /max-age=300/);
+  assert.equal(asked[0].url, "https://codeload.github.com/o/.github/tar.gz/feat/a+b");
+  assert.equal(asked[0].headers.get("Authorization"), null);
+  for (const [ref, status] of [["none", 422], ["moved", 502]]) {
+    const bad = await ask(`/git/github.com/o/r/tar.gz/${ref}`);
+    assert.equal(bad.status, status);
+    assert.equal(bad.headers.get("Cache-Control"), "no-store");
+  }
+  assert.equal((await ask("/git/github.com/o/r/tar.gz/HEAD", { headers: { Origin: "https://evil.example.com" } })).status, 403);
+  assert.equal((await ask("/git/github.com/o/r/tar.gz/HEAD", { method: "POST" })).status, 405);
+  asked = [];
+  for (const path of ["o/r/zip/HEAD", "o/r/tar.gz/", "o/r/tar.gz/HEAD?1", "o/r/tar.gz/HEAD?", "o/%2e%2e/tar.gz/HEAD", "o/r/tar.gz/a%2fb", "o/r/tar.gz/.git", "o/r/tar.gz/a%0ab"]) {
+    assert.equal((await ask(`/git/github.com/${path}`)).status, 404, path);
+  }
+  assert.equal(asked.length, 0);
 });
 
 test("errors are not kept", async () => {

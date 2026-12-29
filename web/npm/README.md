@@ -343,7 +343,7 @@ A Docker node that joined the cluster gets images for the pods in the browser to
 `outgoing` has the connections in their order. This is the default:
 
 ```js
-outgoing: { images: ["backend", "extension", "node"], pods: ["backend", "node"] },
+outgoing: { images: ["backend", "extension", "node"], pods: ["backend", "node"], git: ["backend"] },
 ```
 
 When one does not give an image, the page asks the next one. You can add CORS proxies of your own, by the name of their

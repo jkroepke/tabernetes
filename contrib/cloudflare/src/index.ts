@@ -1,10 +1,11 @@
-// A mirror of container registries for the pods of a page, as a Cloudflare Worker: it passes on what they ask
-// for, with the CORS headers that registries do not send. It only reads, only from the registries of its
-// list, and only for the pages in ORIGIN. The paths are the ones of the mirror in backend/:
+// A CORS proxy for a page with Tabernetes, as a Cloudflare Worker: it passes on what the pods ask registries for,
+// and what git clone asks GitHub for, with the CORS headers that these do not send. It only reads, only from the
+// registries of its list and the archives of GitHub, and only for the pages in ORIGIN. The paths are the ones of the mirror in backend/:
 //
 //   GET /mirror/<registry>/v2/<repository>/manifests/<tag or digest>
 //   GET /mirror/<registry>/v2/<repository>/blobs/<digest>
 //   GET /mirror/<registry>/v2/<repository>/tags/list
+//   GET /git/github.com/<owner>/<repository>/tar.gz/<branch, tag, commit or HEAD>
 //
 // Workers Caching ("cache" in wrangler.jsonc) stands in front of it. A Range request comes here without its
 // Range then: Cloudflare keeps the whole layer and cuts the part out itself.
@@ -29,6 +30,8 @@ const DOCKER_HUB_COPY = "https://mirror.gcr.io";
 
 const DIGEST = "sha256:[0-9a-f]{64}|sha512:[0-9a-f]{128}";
 const ROUTE = new RegExp(`^/mirror/([a-z0-9][a-z0-9.-]*(?::[0-9]+)?)/v2/(?:([a-z0-9._/-]+)/(manifests|blobs|tags)/(${DIGEST}|[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}))?$`);
+// <owner>/<repository>/tar.gz/<ref>, no part of which starts with a dot
+const ARCHIVE = /^[A-Za-z0-9-]+\/(?!\.{1,2}\/)[\w.-]+\/tar\.gz\/[\w+@-][\w.+@-]*(?:\/[\w+@-][\w.+@-]*)*$/;
 const REPOSITORY = /^[a-z0-9]+(?:(?:\.|_|__|-+|\/)[a-z0-9]+)*$/;
 // Always the same, whatever the page accepts: so Cloudflare keeps one answer for each manifest. A Helm chart has
 // an OCI manifest too.
@@ -184,6 +187,27 @@ async function mirror(request: Request, env: Env): Promise<Response> {
   return new Response(r.body, { status: r.status, headers: answer });
 }
 
+/** The archive of a public repository, for git clone. The same rules as in backend/archive. */
+async function archive(request: Request): Promise<Response> {
+  const path = new URL(request.url).pathname.slice("/git/github.com/".length);
+  if (!ARCHIVE.test(path) || request.url.includes("?")) throw new Refused("not found", 404);
+  if (request.method !== "GET" && request.method !== "HEAD") throw new Refused("only reading is possible", 405);
+  const r = await fetch(`https://codeload.github.com/${path}`, {
+    method: request.method,
+    redirect: "manual",
+    headers: { "User-Agent": request.headers.get("User-Agent") ?? "tabernetes-mirror", "Accept-Encoding": "identity" },
+    encodeResponseBody: "manual",
+  });
+  if (r.status !== 200) {
+    await r.body?.cancel();
+    // 422 as in the API of GitHub: a 404 is a server without this path
+    if (r.status === 404) throw new Refused("no such repository, branch, tag or commit", 422);
+    throw new Refused(`GitHub says ${r.status}`, r.status === 429 ? 429 : 502);
+  }
+  // The browser asks each time, because a branch moves. Cloudflare answers itself for five minutes.
+  return new Response(r.body, { headers: { "Content-Type": "application/gzip", "Cache-Control": "no-cache, no-transform", "Cloudflare-CDN-Cache-Control": "public, max-age=300" } });
+}
+
 function refusal(message: string, status: number) {
   return new Response(`${message}\n`, { status, headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
 }
@@ -203,10 +227,10 @@ export default {
     } else if (request.method === "OPTIONS") {
       response = new Response(null, { status: 204, headers: PREFLIGHT });
     } else {
-      response = await mirror(request, env).catch((e) => {
+      response = await (new URL(request.url).pathname.startsWith("/git/github.com/") ? archive(request) : mirror(request, env)).catch((e) => {
         if (e instanceof Refused && ![401, 502].includes(e.status)) return refusal(e.message, e.status);
         console.error(`${new URL(request.url).pathname}: ${(e as Error).message}`);
-        return e instanceof Refused ? refusal(e.message, e.status) : refusal("the registry does not answer", 502);
+        return e instanceof Refused ? refusal(e.message, e.status) : refusal("the server behind it does not answer", 502);
       });
     }
     const h = response.headers;

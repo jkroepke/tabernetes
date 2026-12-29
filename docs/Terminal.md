@@ -55,7 +55,7 @@ GNU tools print, so the commands and scripts of most guides work as they are:
   newest files. The files show up at once, and the content of each one comes
   when a program opens it. There is no history and no `git commit`. GitHub
   allows 60 requests per hour and address without a login, and a clone takes
-  two.
+  two. After that, a [backend or a CORS proxy](Outgoing%20Connections#git) of the page gets the files.
 - **Scripts**: `sh script.sh`, `sh -c '...'`, `curl ... | sh`, and
   `./script.sh` after `chmod +x`. `sh` and `bash` are the same shell, with the
   arrays and `[[ ]]` of Bash. Binaries do not run here, programs run in pods.

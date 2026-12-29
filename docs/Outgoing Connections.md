@@ -10,13 +10,13 @@ several connections to the outside:
 | `"backend"` | the [backend](Backend), the server of Tabernetes, for everything here | a server |
 | `"extension"` | the [browser extension](Browser%20Extension), only for images | a visitor who installs it |
 | `"node"` | a [node with Docker](Joining%20Nodes#join---docker), while it is connected | a computer with Docker |
-| a CORS proxy | a [Cloudflare Worker](Cloudflare%20Worker), or [one of your own](Registry%20Mirrors#cors-proxy), only for images | that server, or an account at Cloudflare |
+| a CORS proxy | a [Cloudflare Worker](Cloudflare%20Worker), or [one of your own](Registry%20Mirrors#cors-proxy), for images and `git clone` | that server, or an account at Cloudflare |
 
 The backend and a CORS proxy are not the same:
 
 - The **backend** is the server of Tabernetes. It gets the images, has an index with which pods
   start before their whole image is there, and brings the internet for pods and the relay of `join`.
-- A **CORS proxy** only passes requests for images on to a registry and adds the CORS headers to the answers, so that
+- A **CORS proxy** only passes requests on to a registry or to GitHub and adds the CORS headers to the answers, so that
   the page can read them. It knows nothing of Tabernetes.
 
 ```mermaid
@@ -38,6 +38,7 @@ flowchart LR
   pods -- "WebSocket" --> backend
   pods -- "WebRTC" --> node
   terminal -- "fetch()" --> net
+  terminal -. "git clone, after the limit of GitHub" .-> backend & server
   backend --> net
   server --> net
   extension --> net
@@ -51,7 +52,8 @@ flowchart LR
 | [Images](Registry%20Mirrors) of the pods in the tab | `"backend"`, `"extension"`, `"node"` | the registry itself, if it sends CORS headers and needs no login |
 | [TCP, UDP, ping and DNS](Internet%20for%20Pods) of these pods | `"backend"` with a token, `"node"` | only HTTP on port 80, to servers that send CORS headers |
 | Charts of `helm` from OCI registries | the first mirror or CORS proxy of the registry in the list of the images | the registry itself |
-| `curl`, `wget`, `git clone`, `helm repo`, `kubectl apply -f https://...` | always the browser itself | |
+| `git clone`, `git pull` and bases of kustomize on GitHub | the browser itself, and `"backend"` after the limit of GitHub | |
+| `curl`, `wget`, `helm repo`, `kubectl apply -f https://...` | always the browser itself | |
 
 Nodes with Docker and their pods use the network of their computer. How nodes and browsers find each other
 is a topic of its own: [Joining nodes](Joining%20Nodes).
@@ -80,6 +82,7 @@ createCluster({
   outgoing: {
     images: [new URL("https://mirror.example.com"), Outgoing.Backend, Outgoing.Extension, Outgoing.Node],
     pods: [Outgoing.Node],
+    git: [new URL("https://mirror.example.com"), Outgoing.Backend],
   },
 });
 ```
@@ -118,11 +121,26 @@ A list replaces the default. A connection that is not there is left out, such as
   never used. With `["node", "backend"]`, the pods use the node while one is connected, and the backend otherwise.
 - `pods: []` leaves only HTTP through the browser.
 
+### Git
+
+The API of GitHub answers a web page itself, but only 60 requests per hour from one address, and a
+[`git clone`](Terminal) takes two. In a company or a classroom, everyone may have the same address. After the
+limit, `git clone` asks the servers of this list, which get the whole repository as one archive:
+
+| In the list | The archive comes from |
+| --- | --- |
+| `"backend"` | the server of the option `backend` |
+| `new URL("https://mirror.example.com")`, or `{ url: "..." }` | the [Cloudflare Worker](Cloudflare%20Worker), or another server with the path `/git` of the backend |
+
+- Only public repositories on github.com, and up to 64 MB of files.
+- `git: []` turns it off: `git clone` then says when GitHub answers again.
+
 ## Who sees what
 
 - Everyone who can open the page can read its options, also a login or a token in them.
 - A server or a node that brings images knows which ones. The page checks their digests, so it cannot change
   them. Only a pod that starts before its whole image is there runs on data that is not checked yet.
+- A server that brings an archive knows the repository, and the page cannot check the files as it does with images.
 - Docker Hub counts the pulls for the address that asks: the one of your server, of the visitor with the extension, or of the node.
 - [Who can reach what](Internet%20for%20Pods#who-can-reach-what) has the rules for the connections of the pods.
 - If the page has a Content Security Policy, its `connect-src` needs every server of the lists.
