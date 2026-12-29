@@ -367,7 +367,7 @@ While a Docker node is connected, it also gets the images of registries that hav
 the browser. `nodeMirror: "first"` lets it get all images, and `nodeMirror: false` none.
 
 A visitor with the [browser extension](https://github.com/jkroepke/tabernetes/wiki/Browser-Extension) needs no mirror and
-no node for Docker Hub, ghcr.io, quay.io and registry.k8s.io. The option `extension` has the same values as `nodeMirror`, and
+no node for Docker Hub, gcr.io, ghcr.io, quay.io and registry.k8s.io. The option `extension` has the same values as `nodeMirror`, and
 `findExtension()` tells you whether there is one:
 
 ```js

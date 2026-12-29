@@ -7,6 +7,9 @@ V3 only (2026-12-29), and publishes it himself: agents prepare packages and text
   of labs read what runs. ESLint checks it.
 - **A page names an image, never a URL.** Chrome's docs warn of extensions that fetch what a page asks for. Do not add a
   kind of request that takes a URL. The hosts are in three places: `registries.js`, `host_permissions` and `connect-src`.
+- **Docker Hub's limit** (Joe, 2026-12-29): on a 429 of the registry or its token server, `mirror.gcr.io` is asked, like in
+  `contrib/cloudflare/`. It has only popular images and says 429 for others too, so then the page gets the first answer.
+  `mirror.gcr.io` and `gcr.io` send their layers from their own host.
 - **Why a frame**: only messages between windows can carry a `ReadableStream` and ports. The messages of the extension
   API are JSON, so the background script cannot send a layer.
 - **Who the page is** says the browser (`sender.tab.url` in `background.js`), not the page. The second argument of

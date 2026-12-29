@@ -107,7 +107,7 @@ async function main() {
     check("the open page finds it", found?.registries.includes("docker.io"), JSON.stringify(found));
     if (!found) return; // nothing below works
 
-    const images = { hub: "nginx:alpine", copy: "public.ecr.aws/docker/library/busybox:latest", ghcr: "ghcr.io/stefanprodan/podinfo:6.9.2", quay: "quay.io/prometheus/busybox:latest", k8s: "registry.k8s.io/pause:3.10" };
+    const images = { hub: "nginx:alpine", copy: "public.ecr.aws/docker/library/busybox:latest", gcr: "gcr.io/distroless/static-debian12:latest", ghcr: "ghcr.io/stefanprodan/podinfo:6.9.2", quay: "quay.io/prometheus/busybox:latest", k8s: "registry.k8s.io/pause:3.10" };
     // one after the other: five pods at once were too much for Firefox in a small container
     for (const [name, image] of Object.entries(images)) {
       await sh(tab, `kubectl run ${name} --image ${image}`);
@@ -119,6 +119,9 @@ async function main() {
       }
       await sh(tab, `kubectl delete pod ${name} --now`);
     }
+    // nobody can make Docker Hub say that there were too many pulls: ctab/extension.test.mjs has that part
+    const copy = await popup.evaluate(async () => (await fetch("https://mirror.gcr.io/v2/library/nginx/manifests/alpine", { headers: { Accept: "application/vnd.oci.image.index.v1+json" } })).status).catch(String);
+    check("reaches the copy of Docker Hub", copy === 200, copy);
     await sh(tab, "kubectl run gone --image nginx:no-such-tag");
     const gone = await until(tab, "kubectl describe pod gone", (out) => out.includes("ErrImagePull"));
     check("a tag that does not exist is not found", gone.ok && gone.out.includes("not found"), gone.out);
