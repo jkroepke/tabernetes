@@ -3,6 +3,8 @@ package main
 import (
 	"net"
 	"testing"
+
+	"github.com/vishvananda/netlink"
 )
 
 func TestUDPForwards(t *testing.T) {
@@ -18,6 +20,47 @@ func TestUDPForwards(t *testing.T) {
 	} {
 		if got := udpForwards(c.port, c.container); got != c.want {
 			t.Errorf("udpForwards(%d, %v) = %q, want %q", c.port, c.container, got, c.want)
+		}
+	}
+}
+
+// Without -a, a pod that sends to an address without a route takes over the
+// traffic of other nodes to this one.
+func TestContainerAddress(t *testing.T) {
+	cidr := func(s string) *net.IPNet {
+		ip, n, err := net.ParseCIDR(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &net.IPNet{IP: ip, Mask: n.Mask}
+	}
+	lan := netlink.Route{LinkIndex: 2, Dst: cidr("172.17.0.0/16")}
+	for _, c := range []struct {
+		name   string
+		routes []netlink.Route
+		addrs  []string
+		want   string
+	}{
+		{"bridge", []netlink.Route{{LinkIndex: 2, Dst: cidr("0.0.0.0/0")}, lan}, []string{"172.17.0.4/16"}, "172.17.0.4/16"},
+		{"default route without a destination", []netlink.Route{lan, {LinkIndex: 2}}, []string{"172.17.0.4/16"}, "172.17.0.4/16"},
+		{"two addresses", []netlink.Route{{LinkIndex: 2}}, []string{"172.17.0.4/16", "172.17.0.5/16"}, ""},
+		{"no address", []netlink.Route{{LinkIndex: 2}}, nil, ""},
+		{"two default routes", []netlink.Route{{LinkIndex: 2}, {LinkIndex: 3}}, []string{"172.17.0.4/16"}, ""},
+		{"no default route", []netlink.Route{lan}, []string{"172.17.0.4/16"}, ""},
+	} {
+		got := containerAddress(
+			func(netlink.Link, int) ([]netlink.Route, error) { return c.routes, nil },
+			func(l netlink.Link, _ int) (addrs []netlink.Addr, _ error) {
+				if l.Attrs().Index != 2 {
+					t.Errorf("%s: addresses of link %d", c.name, l.Attrs().Index)
+				}
+				for _, a := range c.addrs {
+					addrs = append(addrs, netlink.Addr{IPNet: cidr(a)})
+				}
+				return addrs, nil
+			})
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 }

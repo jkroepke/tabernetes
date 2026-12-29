@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
@@ -78,6 +79,9 @@ func runInUserNS(udpPort int) int {
 	udp := udpForwards(udpPort, onContainerNetwork(interfaces, interfaceDriver))
 	args := []string{"--runas", "0", "--config-net", "--quiet",
 		"-u", udp, "-t", "none", "-T", "none", "-U", "none"}
+	if addr := containerAddress(netlink.RouteList, netlink.AddrList); addr != "" {
+		args = append(args, "-a", addr)
+	}
 	resolv, _ := os.ReadFile(resolvConf)
 	if _, server := forwardDNS(string(resolv)); server != "" {
 		args = append(args, "--dns-forward", dnsForward, "--dns-host", server)
@@ -160,6 +164,41 @@ func mountResolvConf() error {
 
 // vxlanPort is where flannel takes the packets of the pods on other nodes.
 const vxlanPort = 8472
+
+// containerAddress is the -a of pasta: the address of the interface with the
+// default route. Without -a, pasta forwards to the source address that it saw
+// last. A pod that sends to an address without a route (the one of a tab pod)
+// is not masqueraded, so new flows to this node (VXLAN, WebRTC) went to the
+// address of that pod and got lost.
+// With -a, the namespace gets only this address, so it is left out if there are
+// more.
+func containerAddress(
+	routeList func(netlink.Link, int) ([]netlink.Route, error),
+	addrList func(netlink.Link, int) ([]netlink.Addr, error),
+) string {
+	routes, err := routeList(nil, netlink.FAMILY_V4)
+	if err != nil {
+		log.Printf("routes: %v", err)
+	}
+	link := 0
+	for _, r := range routes {
+		if r.Dst != nil && !r.Dst.IP.IsUnspecified() {
+			continue
+		}
+		if r.LinkIndex == 0 || link != 0 && link != r.LinkIndex {
+			return "" // several, pasta chooses
+		}
+		link = r.LinkIndex
+	}
+	if link == 0 {
+		return ""
+	}
+	addrs, err := addrList(&netlink.Device{LinkAttrs: netlink.LinkAttrs{Index: link}}, netlink.FAMILY_V4)
+	if err != nil || len(addrs) != 1 {
+		return ""
+	}
+	return addrs[0].IPNet.String()
+}
 
 // udpForwards is the -u of pasta: the WebRTC port and, for other nodes on the
 // same Docker network, the one of flannel. VXLAN has no authentication, so
