@@ -981,6 +981,17 @@ of a pod are there (upstream constants). nginx runs at 2.6 and CoreDNS at 2.9. N
 
 On an M4 with 4 CPUs, a node is Ready after 1.3 instead of 7.7 s, and after 1.0 s at a second visit.
 
+**The start of a pod in a node** (2026-12-29, M4, Chrome, a node that is idle, images there, from the creation to the first answer or
+to `Completed`, 3 rounds): nginx 0.6 to 0.9 s, Node.js 0.7, Redis 1.1 to 1.3, Python 2.2 to 2.9. In a pod of the tab, nginx takes 0.2.
+30 to 70 % of that are waits of the kubelet, where nothing runs:
+
+- 0.3 s, sometimes 0.6, until it looks again whether the volumes are there (`podAttachAndMountRetryInterval`; the mount takes 5 to
+  40 ms). Every pod has one, for its ServiceAccount.
+- 0.3 to 0.6 s after the program has ended, until it looks at all containers again (`genericPlegRelistPeriod`, see above).
+
+Both are constants without an option, so only a kubelet of our own would be faster, and that is not worth it. The rest is the
+program. The CNI plugins, the shim and crun take 90 ms together (flannel with bridge and host-local 46, portmap 12, shim 17, crun 8).
+
 **crun starts the containers** (2026-12-27), as in CRI-O, and runc only on nodes in Docker. runc is a Go program of
 8 MB, and a container takes four starts of it (`create`, `init` in the container, `start`, `delete`). On the cloud
 machine, a start of such a program takes 13 ms before it does anything, one of crun 3 to 5 ms, and `run` of a small

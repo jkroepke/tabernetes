@@ -73,7 +73,9 @@ ${query.has("noframe") ? '<meta http-equiv="Content-Security-Policy" content="fr
 ${query.has("old") ? "<script>delete WebAssembly.Suspending</script>" : ""}
 ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedia = (q) => media(q.replace("(pointer: coarse)", "all")); }</script>' : ""}
 <script type="module">
-import { createCluster, createNode, findExtension, invited } from "./tabernetes.js";
+import * as tabernetes from "./tabernetes.js";
+// (releases before v3 have no findExtension, and the benchmark opens them, too)
+const { createCluster, createNode, findExtension, invited } = tabernetes;
 const options = {
   terminal: ${query.has("api") ? "undefined" : 'document.getElementById("tabernetes")'},
   assets: "/", css: false, ${env.BACKEND || query.has("nomirror") ? "" : env.MIRROR ? `outgoing: ${JSON.stringify({ images: [{ url: env.MIRROR }, "extension", "node"] })},` : waysTo({ ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) }, query.get("images"))} hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
