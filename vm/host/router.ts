@@ -151,8 +151,9 @@ export class Router {
     f.set(packet, ETH_HEADER);
     let from = v.getUint32(26);
     // An error may come from the node itself, about a packet to one of its pods: it is for the flow of that pod.
-    const at = ETH_HEADER + (f[14] & 15) * 4;
-    if (f[23] === ICMP && isError(f[at]) && f.length >= at + 28) from = v.getUint32(at + 24);
+    // A later fragment of a large ping has data there.
+    const at = ETH_HEADER + (f[14] & 15) * 4, first = !(v.getUint16(20) & 0x1fff);
+    if (f[23] === ICMP && first && isError(f[at]) && f.length >= at + 28) from = v.getUint32(at + 24);
     this.#net(from).receive(f);
   }
 }

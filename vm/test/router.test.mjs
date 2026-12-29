@@ -143,6 +143,18 @@ test("an ICMP error of the node about one of its pods", async () => {
   assert.deepEqual([proto, to, body[0], body[1], [...body.subarray(20, 28)]], [ICMP, POD, 3, HOST, [...bytes(POD), ...bytes(BEHIND)]]);
 });
 
+test("a large ping in fragments, with any data", async () => {
+  // the second fragment begins with 3, as an ICMP error does
+  const { pod, router } = connected(allow), ping = new Uint8Array(3008).fill(3);
+  ping.set([8, 0, 0, 0, 0, 7, 0, 1]);
+  const sum = checksum(ping, 0, ping.length);
+  ping.set([sum >> 8, sum & 255], 2);
+  toWire(frame(packet(ICMP, BEHIND, POD, ping)), 1450, (p) => router.receive(p.slice()));
+  await turn();
+  assert.equal(pod.length, 1);
+  assert.deepEqual([parse(pod[0]).from, parse(pod[0]).body.length], [BEHIND, 3008]);
+});
+
 test("the other pod is gone: its connections end", async () => {
   const { node, router, toPod } = connected(allow);
   router.receive(packet(TCP, BEHIND, POD, tcp(4000, 80, { seq: 1, flags: SYN })));

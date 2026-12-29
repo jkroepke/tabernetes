@@ -667,8 +667,10 @@ type hop struct {
 // ip:port, an address of a pod, a Service or a node.
 func route(ctx context.Context, proto corev1.Protocol, src, ip string, port int, via string) (h hop, err error) {
 	to := []backend{{endpoint: endpoint{ip: ip}, port: port}}
-	if inNet(ip, serviceCIDR) || inNet(ip, lbCIDR) || isNodePort(ip, port) || isOtherIP(ip) || onNode(proto, ip, port) {
-		if proto == protocolICMP {
+	// a ping has no port, only an id, which may look like a node port
+	ping := proto == protocolICMP
+	if inNet(ip, serviceCIDR) || inNet(ip, lbCIDR) || isOtherIP(ip) || !ping && (isNodePort(ip, port) || onNode(proto, ip, port)) {
+		if ping {
 			return h, errDropped // kube-proxy has no rule for it
 		}
 		c, err := clusterNet(ctx)

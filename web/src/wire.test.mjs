@@ -83,6 +83,25 @@ test("ports, in messages of ports too, and their end", async (t) => {
   assert.equal(a.sent, before);
 });
 
+test("packets get lost when the other side is slower, the rest does not", async (t) => {
+  const { a, left, pair, next } = ends(t);
+  const link = pair(), exec = pair();
+  left.send({ link: link.port2, exec: exec.port2 });
+  const far = await next();
+  a.bufferedAmount = 1 << 30; // the connection takes nothing
+  const small = { f: [new ArrayBuffer(1400)], n: [1400], s: [] }, large = { f: [new ArrayBuffer(65000)], n: [65000], s: [] };
+  for (let i = 0; i < 1000; i++) link.port1.postMessage(i < 100 ? large : small);
+  exec.port1.postMessage({ command: "date" });
+  await new Promise((r) => { setTimeout(r, 50); });
+  let packets = 0, bytes = 0;
+  far.link.onmessage = ({ data }) => { packets++; bytes += data.n[0]; };
+  const got = message(far.exec);
+  a.bufferedAmount = 0;
+  a.onbufferedamountlow();
+  assert.deepEqual(await got, { command: "date" });
+  assert.ok(packets < 260 && bytes > 2 << 20 && bytes < 2.2 * (1 << 20), `${packets} packets, ${bytes} bytes`);
+});
+
 test("the filter sees what goes to a port", async (t) => {
   const { left, pair, next } = ends(t, (m) => ({ ...m, seen: true }));
   const p = pair();

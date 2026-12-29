@@ -7,6 +7,7 @@
 
 const FRAME = 64 << 10; // every browser takes 256 KiB in a message
 const HIGH = 1 << 20; // bytes in the buffer of the channel; the rest waits here
+const FULL = 2 << 20, FULL_FRAMES = 256; // what waits here, until packets get lost
 const MORE = 0, LAST = 1; // the first byte of a frame
 
 const VIEWS: Record<string, new (b: ArrayBuffer) => ArrayBufferView> = { Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, DataView };
@@ -61,12 +62,15 @@ export function decode(json: string, body: Uint8Array, port: (n: number) => Mess
   return unpack(JSON.parse(json));
 }
 
+// isPackets: a message of IP packets from one pod to another (podLinks in links.ts)
+const isPackets = (m: any) => Array.isArray(m?.f) && Array.isArray(m.n);
+
 // slim leaves out what the other side does not need: the list of what a message
 // transfers (x, bridge.ts), which it makes itself, and of a message between two pods
 // (link in podworker.ts) the spare buffers and what is behind a frame in its buffer.
 function slim(m: any) {
   if (m?.x) return { ...m, x: [] };
-  if (Array.isArray(m?.f) && Array.isArray(m.n)) return { ...m, f: m.f.map((b: ArrayBuffer, i: number) => (b.byteLength > m.n[i] ? b.slice(0, m.n[i]) : b)), s: [] };
+  if (isPackets(m)) return { ...m, f: m.f.map((b: ArrayBuffer, i: number) => (b.byteLength > m.n[i] ? b.slice(0, m.n[i]) : b)), s: [] };
   return m;
 }
 
@@ -80,12 +84,18 @@ export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }
 
   // ---- frames ----
   const queue: Uint8Array<ArrayBuffer>[] = [];
+  let waiting = 0; // bytes in queue
   const flush = () => {
-    while (queue.length && dc.readyState === "open" && dc.bufferedAmount < HIGH) dc.send(queue.shift()!);
+    while (queue.length && dc.readyState === "open" && dc.bufferedAmount < HIGH) {
+      const frame = queue.shift()!;
+      waiting -= frame.length;
+      dc.send(frame);
+    }
   };
   dc.binaryType = "arraybuffer";
   dc.bufferedAmountLowThreshold = HIGH / 4;
   dc.onbufferedamountlow = flush;
+  const full = () => waiting > FULL || queue.length > FULL_FRAMES;
   const utf8 = new TextEncoder(), text = new TextDecoder();
 
   // A message: the number of the port (0: send), the length of the JSON, the JSON, the bytes.
@@ -108,6 +118,7 @@ export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }
         if (from === all[i].length) { i++; from = 0; }
       }
       queue.push(frame);
+      waiting += frame.length;
       left -= n;
     }
     flush();
@@ -117,6 +128,9 @@ export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }
   const keep = (id: number, port: MessagePort, group: number) => {
     ports.set(id, { port, group });
     port.onmessage = ({ data }) => {
+      // A pod that sends more than the connection takes (UDP) loses packets, as in every network. In
+      // the queue they would fill the memory, and kubectl exec and the probes would wait behind them.
+      if (isPackets(data) && full()) return;
       post(id, slim(data), group);
       if (data?.end === true && id === group) drop(group);
     };
@@ -167,7 +181,7 @@ export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }
     // of a worker), and end when {end: true} goes over the first one (bridge.ts).
     send(value: unknown) { post(0, value, 0); },
     // full: the other side is slower than we send. What may get lost (IP packets) should.
-    get full() { return queue.length > 256; },
+    get full() { return full(); },
     close() {
       closed = true;
       for (const { port } of ports.values()) port.close();
