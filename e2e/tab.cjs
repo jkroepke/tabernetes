@@ -55,7 +55,10 @@ async function openTab(o = {}) {
   const url = `${o.url ?? "http://127.0.0.1:8079"}/${o.query ? "?" + o.query : ""}`;
   const { page, context, close } = await launch(o.profile);
   page.on("console", (m) => o.log?.(`[${m.type()}] ${m.text()}`));
-  page.on("pageerror", (e) => o.log?.(`[pageerror] ${e.message}`));
+  // Firefox 162 says this about a worker that was ended while a function of WebAssembly.promising ran for the first
+  // time: the promise is not even returned yet, so nothing can catch it. The page gets no event.
+  const ended = (e) => process.env.FIREFOX && e.message === "uncaught exception: undefined";
+  page.on("pageerror", (e) => { if (!ended(e)) o.log?.(`[pageerror] ${e.message}`); });
   page.on("worker", (w) => w.on("console", (m) => o.log?.(`[worker ${m.type()}] ${m.text()}`)));
   const t0 = Date.now();
   await page.goto(url);

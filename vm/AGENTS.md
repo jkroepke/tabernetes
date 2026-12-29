@@ -296,6 +296,12 @@ Tried and dropped:
   1674 runs of the volume test alone. In both core dumps the instruction in memory was a valid one of
   V8's compiled code, at the start of a cache line: the core ran older bytes from its instruction
   cache. Not our code; run the job again. Never seen in a browser, but there it would end the page.
+- **`uncaught exception` in Firefox when the worker of a pod ends** (`terminate()`, 2026-12-29, Firefox 162): the worker
+  stops anywhere, and Firefox reports each promise that was rejected and had no handler by then. `Object { dead }` was
+  ours: `.then(taskEntry).catch(fail)` gives the promise of a task its handler a microtask late, and the next task runs
+  before that. `undefined` is Firefox: a function of `WebAssembly.promising` was in its first run, up to its first
+  suspension, so nobody has its promise yet (20 of 20 with an endless loop of Wasm and nothing else). The page gets no
+  event of either, only the console and the `pageerror` of a test shows them; `e2e/tab.cjs` leaves out the second one.
 
 ## State
 
