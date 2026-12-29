@@ -7,6 +7,7 @@ import { Gateway } from "./gateway.ts";
 import { atomics } from "./isolated.ts";
 import { peer, type Peer } from "./links.ts";
 import { nodeGateway } from "./nodegateway.ts";
+import { packed } from "./packed.ts";
 import { machine } from "./usage.ts";
 import type { Bytes, Conn, ConnEvents, Handle, MachineUse, PodConfig, PodEvents, PodWorker, Send, StartOptions, VMOptions, WorkerFailure } from "./types.ts";
 
@@ -28,9 +29,10 @@ function wasmModule(url: string) {
   if (!modules.has(url)) {
     modules.set(url, (async () => {
       try {
+        if (packed(url)) return await WebAssembly.compile(await unpack!(url));
         return await WebAssembly.compileStreaming(fetch(url));
       } catch {
-        // no streaming (the MIME type, an old browser): the worker loads the file
+        // no streaming (the MIME type, an old browser), or no decoder: the worker loads the file
         return undefined;
       }
     })());
@@ -38,9 +40,13 @@ function wasmModule(url: string) {
   return modules.get(url)!;
 }
 
+// unpack loads such a file and unpacks it in a worker of the page (web/src/unpacker.ts).
+let unpack: ((url: string) => Promise<Bytes>) | undefined;
+
 // preload loads and compiles the kernel and the CPU ahead of the first pod.
-export function preload({ kernelURL, cpuURL }: { kernelURL: string; cpuURL: string }) {
+export function preload({ kernelURL, cpuURL }: { kernelURL: string; cpuURL: string }, unpackFile: typeof unpack) {
   if (unsupported) return;
+  unpack = unpackFile;
   void wasmModule(kernelURL);
   void wasmModule(cpuURL);
 }

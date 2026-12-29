@@ -50,6 +50,8 @@ export interface VMFiles {
   severalURL?: string;
   cpuURL: string;
   initURL: string;
+  /** the worker that unpacks a kernel with zstd (.zst) */
+  unzstdURL?: string;
 }
 /** The options of vmAPI (vm.ts). */
 export interface VMOptions extends VMFiles {

@@ -785,6 +785,13 @@ Threads of one process cannot work that way. Not built.
 - The worker of a pod (`ctab/podworker.ts`) uses the [runtime API](#the-runtime-api) by
   function calls. Pull policies, the layout of ConfigMap volumes, exec and port-forward for
   the kubelet, the cluster network and the probes are above it.
+- The page loads `vmlinux.wasm.zst` (`pack.mjs`, 1.16 MB; gzip 1.41), because no browser has zstd in
+  `DecompressionStream` (Chrome 159). It has to compile the unpacked bytes, so the browser keeps no code of the
+  kernel in its cache for the next visit.
+  M4, Chrome 159, 20 alternating rounds against gzip: the first nginx pod takes as long (327 -> 330 ms), and the CPU
+  time up to 3 s after the prompt is not higher, if the workers that unpack the control plane unpack the kernel too
+  (`web/src/unpacker.ts`). A worker of its own cost ~40 ms more than that. The first pod of a third visit takes
+  ~15 ms more CPU time.
 - The tab compiles `vmlinux.wasm` and `a64-cpu.wasm` once and posts the Modules with the
   start message of every pod. A pod boots the kernel (no saved state). The worker of the
   first pod is made at the prompt and runs `warm` of init in a kernel that is thrown away
