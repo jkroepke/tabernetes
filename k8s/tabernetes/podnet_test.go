@@ -59,9 +59,11 @@ func TestFindPodManyTimes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	oldCache, oldDone := clusterCacheV, clusterCacheDone
-	defer func() { clusterCacheV, clusterCacheDone = oldCache, oldDone }()
-	clusterCacheV, clusterCacheDone = &clusterCache{pods: pods}, make(chan struct{})
+	// a test before this one may have started it, and it ends without a cluster
+	_, _ = clusterNet(t.Context())
+	oldCache, oldErr, oldDone := clusterCacheV, clusterCacheErr, clusterCacheDone
+	defer func() { clusterCacheV, clusterCacheErr, clusterCacheDone = oldCache, oldErr, oldDone }()
+	clusterCacheV, clusterCacheErr, clusterCacheDone = &clusterCache{pods: pods}, nil, make(chan struct{})
 	close(clusterCacheDone)
 	asked = 0
 	find("10.244.1.4", "known")
