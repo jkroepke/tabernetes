@@ -3,6 +3,7 @@
 **Start**
 
 - [Home](Home)
+- [When to use Tabernetes](When%20to%20Use%20Tabernetes)
 - [How it works](Architecture)
 - [Limits](Limits)
 
