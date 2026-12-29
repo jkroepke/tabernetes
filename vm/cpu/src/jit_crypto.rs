@@ -27,7 +27,7 @@ const AND: u32 = 78;
 const OR: u32 = 80;
 
 /// What a V register is whose value is not in its local: a state of AES as k + i * z (`crypto::T_ENC_KEEP`), of the
-/// inverse, or a sum of products, `Jit::sums`
+/// inverse, or 3 + the number of a sum of products
 pub(super) const L_ENC: u8 = 1;
 pub(super) const L_DEC: u8 = 2;
 pub(super) const L_SUM: u8 = 3;
@@ -36,16 +36,13 @@ const STATE: u32 = VT_END + 16;
 const KEY: u32 = STATE + 32;
 const TAB: u32 = KEY + 64;
 const REV: u32 = TAB + crypto::N_TABLES as u32;
-/// v128: the products that wait for their sum. Four for each: its factors, and both with the bits in the other order
-const PROD: u32 = REV + 32;
-const NPROD: u32 = 16;
-/// i64: a sum of the nine numbers of each product, the four parts of two factors, sums of parts, a factor
-const ACC: u32 = PROD + 4 * NPROD;
-const PART: u32 = ACC + 9;
-const PSUM: u32 = PART + 8;
-const FACTOR: u32 = PSUM + 4;
+/// i64: the parts of two factors, and sums of products: nine for the low half of the result, nine for the high one
+const X0: u32 = REV + 32;
+const Y0: u32 = X0 + 9;
+const SUMS: u32 = Y0 + 9;
+const NSUMS: u32 = 12;
 /// every fourth bit
-const FOURTH: u32 = FACTOR + 1;
+const FOURTH: u32 = SUMS + 18 * NSUMS;
 /// What `make` computes with, and nothing else: it runs where an instruction reads a register, and the
 /// instruction may have its other operands in the locals above by then. Two i64, three v128
 const MW: u32 = FOURTH + 1;
@@ -55,50 +52,12 @@ const MC: u32 = MA + 2;
 pub(super) const LOCALS: u32 = MA + 3;
 /// the type of these locals
 pub(super) const fn local_type(l: u32) -> u8 {
-    if l < ACC || l >= MA { 0x7b } else { 0x7e }
+    if l < X0 || l >= MA { 0x7b } else { 0x7e }
 }
 
 /// Is it AESE, AESD, AESMC, AESIMC or a PMULL of 64 bits?
 pub(super) fn is_long(insn: u32) -> bool {
     insn & 0xffff_cc00 == 0x4e28_4800 || insn & 0xbfe0_fc00 == 0x0ee0_e000
-}
-
-fn is_eor(insn: u32) -> bool {
-    insn & 0xffe0_fc00 == 0x6e20_1c00
-}
-
-/// The sums of products that a bail left to `settle`: the factors, how many registers, the half of the factors that each
-/// product takes, and for each register its number and its products
-#[repr(C)]
-struct Due {
-    factors: [[[u64; 2]; 2]; NPROD as usize],
-    n: u32,
-    lanes: u32,
-    regs: [u32; 32],
-}
-static mut DUE: Due = unsafe { core::mem::zeroed() };
-
-/// After a bail: the registers whose value the module had no code for
-#[inline(always)]
-pub(super) unsafe fn settle(r: *mut crate::Regs) {
-    if DUE.n != 0 {
-        sums_due(r);
-    }
-}
-#[cold]
-#[inline(never)]
-unsafe fn sums_due(r: *mut crate::Regs) {
-    let due = &mut *(&raw mut DUE);
-    for w in &due.regs[..due.n as usize] {
-        let mut v = [0; 2];
-        for p in (0..NPROD).filter(|p| w >> p & 1 != 0) {
-            let ([x, y], lane) = (due.factors[p as usize], (due.lanes >> p & 1) as usize);
-            let z = crypto::pmull64(x[lane], y[lane]);
-            v = [v[0] ^ z[0], v[1] ^ z[1]];
-        }
-        (*r).v[(w >> 16) as usize] = v;
-    }
-    due.n = 0;
 }
 
 impl Jit {
@@ -376,7 +335,7 @@ impl Jit {
                 self.get(STATE + n);
                 self.split(t, t + 1);
             }
-            _ => self.reduce(self.sums[n as usize]),
+            k => self.reduce((k - L_SUM) as u32),
         }
         self.set(L_V + n);
         // behind an if, the way beside it has not done this
@@ -428,97 +387,53 @@ impl Jit {
                 }
             }
         }
-        let sum = self.may_keep().then(|| self.free()).flatten().filter(|_| self.next_use(rd, 1).is_some_and(is_eor));
-        let p = sum.unwrap_or(NPROD - 1);
-        for (i, n) in [rn, rm].into_iter().enumerate() {
-            self.usev(n);
-            self.get(L_V + n);
-            self.set(PROD + 4 * p + i as u32);
-            self.reversed(n);
-            self.set(PROD + 4 * p + 2 + i as u32);
+        let sum = self.may_keep().then(|| self.free_sum()).flatten().filter(|_| self.next_use(rd, 1).is_some_and(|w| w & 0xffe0_fc00 == 0x6e20_1c00));
+        self.usev(rn);
+        self.usev(rm);
+        let to = sum.unwrap_or(NSUMS - 1);
+        for half in 0..2 {
+            for (n, at) in [(rn, X0), (rm, Y0)] {
+                self.parts(n, lane, half != 0, at);
+            }
+            for i in 0..9 {
+                self.get(X0 + i);
+                self.get(Y0 + i);
+                self.b(0x7e);
+                self.set(SUMS + 18 * to + 9 * half + i);
+            }
         }
-        self.lanes_of = self.lanes_of & !(1 << p) | (lane as u16) << p;
         if sum.is_some() {
-            self.sums[rd as usize] = 1 << p;
-            self.keep(rd, L_SUM);
+            self.keep(rd, L_SUM + to as u8);
         } else {
-            self.reduce(1 << p);
+            self.reduce(to);
             self.vset(rd);
         }
     }
-    /// EOR of two sums of products. False: they are something else, or are read again. Then both are made, so that no
-    /// product is computed twice.
+    /// EOR of two sums of products. False: they are something else.
     unsafe fn add_sums(&mut self, insn: u32) -> bool {
         let (rd, rn, rm) = (insn & 31, (insn >> 5) & 31, (insn >> 16) & 31);
-        if [rn, rm].iter().any(|&n| self.kept[n as usize] != L_SUM || n != rd && !self.dead(n)) || !self.may_keep() {
+        let (a, b) = (self.kept[rn as usize], self.kept[rm as usize]);
+        if a < L_SUM || b < L_SUM || !self.may_keep() || !self.next_use(rd, 1).is_some_and(|w| w & 0xffe0_fc00 == 0x6e20_1c00) {
             return false;
         }
-        let sum = self.sums[rn as usize] ^ self.sums[rm as usize];
-        if self.next_use(rd, 1).is_some_and(is_eor) {
-            self.sums[rd as usize] = sum;
-            self.keep(rd, L_SUM);
-        } else {
-            self.reduce(sum);
-            self.vset(rd);
+        // the place of V d is free, also for the result: each number is read before it is written
+        let old = core::mem::replace(&mut self.kept[rd as usize], 0);
+        let Some(to) = self.free_sum() else {
+            self.kept[rd as usize] = old;
+            return false;
+        };
+        for i in 0..18 {
+            self.get(SUMS + 18 * (a - L_SUM) as u32 + i);
+            self.get(SUMS + 18 * (b - L_SUM) as u32 + i);
+            self.b(0x85);
+            self.set(SUMS + 18 * to + i);
         }
+        self.keep(rd, L_SUM + to as u8);
         true
     }
-    /// Does the block write V n behind this instruction before it reads it?
-    unsafe fn dead(&self, n: u32) -> bool {
-        let mut i = self.cur;
-        while !self.last_at(i) {
-            i += 1;
-            if FLOW.reads[i] >> 32 >> n & 1 != 0 {
-                return false;
-            }
-            if FLOW.writes[i] >> 32 >> n & 1 != 0 {
-                return true;
-            }
-        }
-        false
-    }
-    /// the products that registers wait for
-    fn waiting(&self, which: Set) -> u16 {
-        (0..32).filter(|&n| which >> 32 >> n & 1 != 0 && self.kept[n] == L_SUM).fold(0, |s, n| s | self.sums[n])
-    }
-    /// a place for a product; the last one is for those that are computed at once
-    fn free(&self) -> Option<u32> {
-        let used = self.waiting(!0);
-        (0..NPROD - 1).find(|p| used >> p & 1 == 0)
-    }
-    /// The values of these registers, for a bail: here or by `settle`
-    pub(super) unsafe fn make_later(&mut self, which: Set) {
-        if self.waiting(which) != 0 {
-            self.leave_sums(which);
-        }
-        let sums = (0..32).filter(|&n| self.kept[n] == L_SUM).fold(0, |s, n| s | 1 << 32 << n);
-        self.make_all(which & !sums);
-    }
-    /// A bail leaves the products to `settle`, with the registers that wait for them: their code would be the
-    /// larger part of a loop of GHASH.
-    unsafe fn leave_sums(&mut self, which: Set) {
-        let products = self.waiting(which);
-        let at = &raw const DUE as u32;
-        for p in (0..NPROD).filter(|p| products >> p & 1 != 0) {
-            for i in 0..2 {
-                self.own(at);
-                self.get(PROD + 4 * p + i);
-                self.simd(11);
-                self.u(3);
-                self.u(off(at) + 32 * p + 16 * i);
-            }
-        }
-        let mut words = [0; 34];
-        words[1] = self.lanes_of as u32;
-        for n in (0..32).filter(|&n| which >> 32 >> n & 1 != 0 && self.kept[n] == L_SUM) {
-            words[2 + words[0] as usize] = (n as u32) << 16 | self.sums[n] as u32;
-            words[0] += 1;
-        }
-        for k in 0..2 + words[0] {
-            self.own(at);
-            self.c32(words[k as usize]);
-            self.mem(0x36, 2, off(at) + 32 * NPROD + 4 * k);
-        }
+    /// a place for a sum; the last one is for products that are reduced at once
+    fn free_sum(&self) -> Option<u32> {
+        (0..NSUMS - 1).find(|&s| !self.kept.contains(&(L_SUM + s as u8)))
     }
     /// Every fourth bit of the number on the stack. The mask comes from memory: an engine makes one
     /// instruction of Arm of a shift and an AND, but not when the AND has a constant.
@@ -536,67 +451,42 @@ impl Jit {
         }
         self.b(0x83);
     }
-    /// The XOR of some products as a vector on the stack. A factor is four parts that have every fourth bit, moved to the
-    /// same places, and nine products of sums of two or four of them are enough for the sixteen of all parts (Karatsuba,
-    /// twice). One product after the other, and only the sum of the nine numbers stays in locals: V8 has a register of Arm
-    /// for each of them. When each PMULL made its own nine numbers, it moved 500 of them per turn to memory and back.
+    /// The nine numbers of one factor in the locals at `at`: X n, or its bits in the other order. Its four parts
+    /// have every fourth bit, moved to the same places, and nine products of sums of two or four of them
+    /// are enough for the sixteen of all parts (Karatsuba, twice).
     #[inline(never)]
-    unsafe fn reduce(&mut self, products: u16) {
-        if products == 0 {
-            return self.vconst(&[0; 16]);
+    unsafe fn parts(&mut self, n: u32, lane: u8, reversed: bool, at: u32) {
+        const L: u32 = W0;
+        if reversed {
+            self.reversed(n);
+        } else {
+            self.get(L_V + n);
         }
-        for half in 0..2 {
-            let mut first = true;
-            for p in (0..NPROD).filter(|p| products >> p & 1 != 0) {
-                for i in 0..2 {
-                    self.get(PROD + 4 * p + 2 * half + i);
-                    self.simd(29);
-                    self.b((self.lanes_of >> p & 1) as u8);
-                    self.set(FACTOR);
-                    for k in 0..4 {
-                        self.get(FACTOR);
-                        if k != 0 {
-                            self.c64(k as u64);
-                            self.b(0x88);
-                        }
-                        self.fourth();
-                        self.set(PART + 4 * i + k);
-                    }
-                }
-                // parts 0 1 2 3; the number is the place in the sum, and what the two factors of it are the sum of
-                let (x, s) = (PART, PSUM);
-                for (to, a, b) in [
-                    (0, x, 0),
-                    (1, x + 1, 0),
-                    (2, x, x + 1),
-                    (3, x + 2, 0),
-                    (4, x + 3, 0),
-                    (5, x + 2, x + 3),
-                    (6, x, x + 2),
-                    (7, x + 1, x + 3),
-                    (8, s, s + 1),
-                ] {
-                    for i in 0..2 {
-                        let step = if a == s { 2 } else { 4 };
-                        self.get(a + step * i);
-                        if b != 0 {
-                            self.get(b + step * i);
-                            self.b(0x85);
-                        }
-                        if to == 6 || to == 7 {
-                            self.tee(s + 2 * i + to - 6);
-                        }
-                    }
-                    self.b(0x7e);
-                    if !first {
-                        self.get(ACC + to);
-                        self.b(0x85);
-                    }
-                    self.set(ACC + to);
-                }
-                first = false;
+        self.simd(29);
+        self.b(lane);
+        self.set(L);
+        // 0 1 3 4 are the parts, 2 and 5 their sums, 6 7 8 the sums of the two halves
+        for (i, to) in [0, 1, 3, 4].into_iter().enumerate() {
+            self.get(L);
+            if i != 0 {
+                self.c64(i as u64);
+                self.b(0x88);
             }
-            let p = |i: u32| ACC + i;
+            self.fourth();
+            self.set(at + to);
+        }
+        for (a, b, to) in [(0, 1, 2), (3, 4, 5), (0, 3, 6), (1, 4, 7), (2, 5, 8)] {
+            self.get(at + a);
+            self.get(at + b);
+            self.b(0x85);
+            self.set(at + to);
+        }
+    }
+    /// the product of a sum of products as a vector on the stack
+    #[inline(never)]
+    unsafe fn reduce(&mut self, sum: u32) {
+        for half in 0..2 {
+            let p = |i: u32| SUMS + 18 * sum + 9 * half + i;
             // which products are in the parts of the result, the second list 4 bits further up
             const PARTS: [(&[u32], &[u32]); 4] = [
                 (&[0], &[3, 1, 4, 7]),
