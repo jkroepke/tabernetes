@@ -513,16 +513,20 @@ for AES, but Wasm has none for them, so a round stays about 30 vector instructio
   shuffle is one of those, or a swizzle with a table that is in a local for the whole block (`table`).
 - **PMULL**: numbers with three empty bits between any two are multiplied as integers. Karatsuba, twice, makes 9
   multiplications of 16 for the low half, and 9 more with all bits in the other order for the high one. The products
-  of GHASH are added before they are reduced: PMULL leaves 18 numbers (`L_SUM`), an EOR of two such sums adds them, and
-  only what reads the sum in another way reduces it (`reduce`). A factor with up to four bits, the constant of the
-  reduction, is a few shifts (`few_bits`). What could still pay on x86: tables for the key of GHASH; not built, about the same on Arm.
+  of GHASH are added before they are reduced, and computed only then: PMULL keeps its factors (`L_SUM`, `Jit::sums`), an EOR of
+  two such registers puts their products together, and what reads the sum in another way computes them, one after the other
+  (`reduce`). When each PMULL left its 18 numbers in locals, V8 moved 500 of them to memory and back in each turn of the loop of
+  AES-128-GCM (Arm code, 3671 -> 3191 instructions for 64 bytes, 3295 -> 2597 in a loop inside one page; 2026-12-29). A bail
+  leaves the factors to `settle`, which the CPU runs before the interpreter goes on: code for it was 6 KB per load.
+  A factor with up to four bits, the constant of the reduction, is a few shifts (`few_bits`). What could still pay on x86: tables
+  for the key of GHASH; not built, about the same on Arm.
 - **A register that is not in its local**: `Jit::kept` says in which form its value is, `make` makes the value of it. Every
   read goes through `usev`, `vstore` or `edge`, and these call it. So it runs in the middle of the code of any instruction, and has
   locals of its own (`MA`, `MW`, ...): with the ones of the other code it overwrote the first operand of SHADD, ST2 and more. A bail makes the values that it has to store in code of its
   own before it leaves, so the registers are right at each fault. To leave out the values that nothing reads after a fault
   would save 3 % of the instructions of the GCM loop; not done, because the fuzzer could not check the registers at faults any more.
 - **Blocks with AES or PMULL have up to 240 instructions** (`LONG_BLOCK`), not 48: the loop of AES-GCM in OpenSSL has 175,
-  and all that is kept ends with the block. A PMULL is about 760 bytes, and with eleven sums that wait each load has 6 KB, for its bail.
+  and all that is kept ends with the block. A PMULL is about 760 bytes, so a page can be larger than the memory for a module.
   So `BODY_LIMIT` is checked behind each instruction, not only behind a block: a page that is too large wrote over the memory
   behind the CPU (`test/crypto.test.mjs`).
 - **SHA-1 and SHA-256**: the four rounds on 32-bit locals. Two things made more of it (SHA-256 157 ->

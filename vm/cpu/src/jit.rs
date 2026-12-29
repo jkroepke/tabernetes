@@ -812,6 +812,9 @@ struct Jit {
     lanes: [(u32, [u32; 4]); 2],
     /// V registers whose value is not in their local but in another form (`crypto_code::L_*`, 0: it is there)
     kept: [u8; 32],
+    /// for `L_SUM`: the products, a bit for each, and the half of the factors that they take
+    sums: [u16; 32],
+    lanes_of: u16,
     /// V registers that are in locals as a key of AESE and of AESD, and with the bits of each half reversed. A local
     /// has one meaning in a block, because what is there before a loop is there in each turn.
     keys: [u32; 2],
@@ -1077,6 +1080,7 @@ struct State {
     finite: [u32; 2],
     normal: [u32; 2],
     kept: ([u8; 32], [u32; 2], u32, u64),
+    sums: ([u16; 32], u16),
 }
 
 impl Jit {
@@ -1095,6 +1099,7 @@ impl Jit {
             finite: self.finite,
             normal: self.normal,
             kept: (self.kept, self.keys, self.reversed, self.tabs),
+            sums: (self.sums, self.lanes_of),
         }
     }
     fn back(&mut self, s: &State) {
@@ -1104,6 +1109,7 @@ impl Jit {
         (self.owes, self.wrong) = (s.owes, s.wrong);
         (self.low, self.finite, self.normal) = (s.low, s.finite, s.normal);
         (self.kept, self.keys, self.reversed, self.tabs) = s.kept;
+        (self.sums, self.lanes_of) = s.sums;
     }
     fn new(src: *const Source) -> Jit {
         // SAFETY: a value of zeroes is one of every field
@@ -1830,7 +1836,7 @@ impl Jit {
         let late = if label == 0 { 0 } else { self.unsettled(self.owe) };
         if late != 0 {
             self.if_();
-            self.make_all(late);
+            self.make_later(late);
         }
         self.c32((at | (at - self.start) << 10 | again << 20) as u32);
         self.set(L_IDX);
@@ -6992,6 +6998,7 @@ pub unsafe fn enter(r: *mut crate::Regs, slot: usize, pc: u64, before: i32) -> i
     if left < -(BAILED as i32 / 2) {
         left += BAILED as i32;
         BAIL = 1;
+        crypto_code::settle(r);
     }
     STAT[0] += 1;
     STAT[2] += (before - left) as u64;
