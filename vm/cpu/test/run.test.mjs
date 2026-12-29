@@ -403,12 +403,12 @@ test("a loop stays one block after interrupts and rare bails, and not when jumps
     assert.deepEqual([made.length, made.blocks], [1, 1], `interrupts after ${budget} instructions`);
   }
 
-  // rounds of AES (aese v0.16b, v1.16b; aesmc v0.16b, v0.16b) from one page to the next one: a block in each of them
+  // rounds of AES (aese v0.16b, v1.16b; aesmc v0.16b, v0.16b) from one page to the next one: a block of the first one
   const rounds = Uint32Array.from({ length: 2048 }, (_, i) => (i & 1 ? 0x4e286800 : 0x4e284820));
   rounds[1024 + 39] = 0x14000000 | (-79 & 0x3ffffff);
   for (const budget of [997, 1003, 1009]) {
     const made = await modules(rounds, budget, Math.ceil(400_000 / budget), 0, 1, at + 4 * 984);
-    assert.deepEqual([made.length, made.blocks], [2, 2], `rounds with interrupts after ${budget} instructions`);
+    assert.deepEqual([made.length, made.blocks], [1, 1], `rounds with interrupts after ${budget} instructions`);
   }
 
   // ldr x2, [x1], #64 in the middle: a page fault or a miss in the TLB every 64 turns
@@ -435,6 +435,51 @@ test("a loop stays one block after interrupts and rare bails, and not when jumps
   middle[loop + turn - 1] = 0xd61f0020;
   const [direct] = await modules(middle, 10_000_000, 1, at + 4 * loop), [inside] = await modules(middle, 10_000_000, 1, at + 4 * (loop + 5));
   assert(direct && inside && direct !== inside);
+});
+
+test("a loop that goes on in the next page: the module of the first one has it all, until that page has other code", async () => {
+  const at = 0x10000000, other = 0x20000000, head = 1000, tail = 7;
+  // add x0, x0, #1 up to 1023, and in the next page add x0, x0, #by; subs x3, x3, #1; b.ne head; b .
+  const first = () => new Uint32Array(1024).fill(0x91000400);
+  const second = (by, n = tail) => { const w = new Uint32Array(1024).fill(0x14000000); w.fill(0x91000000 + by * 1024, 0, n - 2); w[n - 2] = 0xf1000463; w[n - 1] = 0x54000001 | ((head - 1024 - n + 1) & 0x7ffff) << 5; return w; };
+  const bytes = (words) => new Uint8Array(words.buffer), sum = (turns, by, n = tail) => BigInt(turns) * BigInt(1024 - head + by * (n - 2));
+  for (const opts of [{ jit: false }, { threshold: 3000 }, { threshold: 3000, ahead: 1 }]) {
+    for (const budget of [1_000_000, 997]) {
+      const { k, cpu } = await boot(opts), t = k.exec(elf, ["prog", "hello"]), { space } = t;
+      const run = (page, turns) => {
+        k.setReg(t, 0, 0n); k.setReg(t, 3, BigInt(turns)); k.setPc(t, page + 4 * head);
+        assert.equal(k.run(t, budget, Math.ceil(turns * 60 / budget) + 100), "budget", t.killed);
+        return k.reg(t, 0);
+      };
+      const what = `${JSON.stringify(opts)}, slices of ${budget}`;
+      space.map(at, 4096, 5, bytes(first())); space.map(at + 4096, 4096, 5, bytes(second(1)));
+      assert.equal(run(at, 20_000), sum(20_000, 1), what);
+      // the program writes the next page
+      const pa = space.phys(at + 4096, false);
+      cpu.u8.set(bytes(second(3)), pa);
+      cpu.x.a64_code_changed(pa, pa + 4096);
+      assert.equal(run(at, 20_000), sum(20_000, 3), `written, ${what}`);
+      // another page there, and then one where the loop is longer
+      space.map(at + 4096, 4096, 5, bytes(second(2)));
+      assert.equal(run(at, 20_000), sum(20_000, 2), `mapped, ${what}`);
+      space.map(at + 4096, 4096, 5, bytes(second(2, 30)));
+      assert.equal(run(at, 20_000), sum(20_000, 2, 30), `mapped, longer, ${what}`);
+      // the first page at a second address, with another page behind it, and both in turns
+      const entry = space.pteAddr(at, false), alias = space.pteAddr(other, true);
+      cpu.u32[alias >> 2] = cpu.u32[entry >> 2];
+      space.map(other + 4096, 4096, 5, bytes(second(5)));
+      for (let i = 0; i < 6; i++) {
+        assert.equal(run(other, 3000), sum(3000, 5), `at the second address, ${what}`);
+        assert.equal(run(at, 3000), sum(3000, 2, 30), `at the first address, ${what}`);
+      }
+      // no page there
+      space.unmap(at + 4096, 4096);
+      k.setReg(t, 0, 0n); k.setReg(t, 3, 5000n); k.setPc(t, at + 4 * head);
+      k.run(t, budget, 400);
+      assert.match(t.killed ?? "", /SIGSEGV at 10001000 \(access 2\), pc 10001000/, what);
+      assert.equal(k.reg(t, 0), BigInt(1024 - head), what);
+    }
+  }
 });
 
 test("a setting before the start of the CPU leaves the samples as they are", async () => {

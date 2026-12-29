@@ -50,6 +50,8 @@ pub const HALF_AT: u32 = BASE + 0x4a0;
 pub const LEAF_AT: u32 = BASE + 0x4c0;
 /// the tables of `crypto`, 48 of 16 bytes
 pub const TABLES_AT: u32 = BASE + 0x500;
+/// the instructions that `jit::next_helper` compares, up to 240
+pub const NEXT_AT: u32 = BASE + 0x800;
 /// the vector registers in `Regs`
 pub const V_AT: u32 = REGS + 288;
 pub const STATICS_END: u32 = 0x0010_0000;

@@ -24,9 +24,11 @@ interface Page { source: Uint32Array; callees: Uint32Array; answer: Uint32Array<
 
 // What the CPU sends of a page, and what it gets, in words of 32 bits: struct Source of
 // ../cpu/src/jit.rs and struct Answer of ../cpu/src/ahead.rs. RAN is a bit per instruction that ran,
-// MARKS one per instruction that a jump went to. A call of a small function in another page is
-// CALLEE: the instruction that calls it, how many instructions the function has, and these.
-const ID = 0, SLOT = 1, ASK = 2, HASH = 3, CODE = 4, RAN = CODE + 1024, MARKS = RAN + 32, MAPS = MARKS + 32, CALLEES = MAPS + 1024;
+// MARKS one per instruction that a jump went to. REST: the rest of a loop that goes on in the next page:
+// where it begins, how many instructions of that page belong to it (0: there is no such loop), and these.
+// A call of a small function in another page is CALLEE: the instruction that calls it, how many
+// instructions the function has, and these.
+const ID = 0, SLOT = 1, ASK = 2, HASH = 3, CODE = 4, RAN = CODE + 1024, MARKS = RAN + 32, REST = MARKS + 32, MAPS = REST + 2 + 240, CALLEES = MAPS + 1024;
 const CALLEE = CALLEES + 1, CALLEE_WORDS = 10, MOST_CALLEES = 128;
 const END = (source: Uint32Array) => CALLEE + source[CALLEES] * CALLEE_WORDS;
 const THAT = 1, OWN = 2; // ASK: only the module that there is, one for this machine alone (and more)
@@ -151,7 +153,9 @@ export function library(compile: Compile, most = KEEP) {
 
 /** Is all that ran in the page in the module of the source, and each place where a jump went an entry of it? */
 function hasAll(source: Uint32Array, page: Uint32Array) {
-  for (let i = RAN; i < MAPS; i++) if (page[i] & ~source[i]) return false;
+  for (let i = RAN; i < REST; i++) if (page[i] & ~source[i]) return false;
+  // a module asks itself if the next page has the rest of its loop
+  for (let i = REST; i < MAPS && page[REST + 1]; i++) if (page[i] !== source[i]) return false;
   return true;
 }
 
@@ -159,7 +163,8 @@ function hasAll(source: Uint32Array, page: Uint32Array) {
 function both(page: Uint32Array, { source: old, callees }: Page) {
   const source = new Uint32Array(CALLEE + MOST_CALLEES * CALLEE_WORDS);
   source.set(page);
-  for (let i = RAN; i < MAPS; i++) source[i] |= old[i];
+  for (let i = RAN; i < REST; i++) source[i] |= old[i];
+  if (!page[REST + 1]) source.set(old.subarray(REST, MAPS), REST);
   for (let at = 0; at < callees.length && source[CALLEES] < MOST_CALLEES; at += CALLEE_WORDS) {
     const callee = callees.subarray(at, at + CALLEE_WORDS);
     // a call has one function

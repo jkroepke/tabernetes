@@ -929,15 +929,32 @@ through the dispatch with all registers in memory, instead of staying in a Wasm 
   row are not enough, because a page fault at an entry is two bails.
 - A loop of more than 48 instructions (`MAX_BLOCK`) is several blocks anyway, so its entries stay. Without them the borders of its
   blocks moved, and SHA-256 of OpenSSL was 8 % slower on the M4.
-- Code with AES or PMULL gets no entry by chance at all (`in_rounds`). Its blocks are long, and an entry ends what they keep. The loop
-  of AES-128-GCM in the libcrypto of Debian 13 goes over the end of a page (the one of AES-256-GCM does not, so it is faster). For
-  `in_loop` that is no loop, and in Chrome its first part got up to four entries more, other ones in each tab.
 - On x86, `dither` of stress-ng is 12 % slower as one block (M4: -1.6 %), although it does less in each turn. There, this loop is
   faster when its registers do not stay in locals (`a64_jit_config(11, 0)`), so it is probably V8's register allocation. Left as it is.
 - The price: where a loop bails now and then, its page may be compiled again to the same module. Each time costs twice the
   interpreted instructions of the time before, up to 256 times the price, so it gets rare.
 
 Numbers: [BENCH.md](BENCH.md#a-loop-stays-one-block-2026-12-29). "A loop stays one block" in `test/run.test.mjs` counts the blocks.
+
+## A loop that goes on in the next page (2026-12-29)
+
+A module has one page, so a loop over the end of a page was two blocks of two modules. Each turn stored all registers, went through
+two cells, and loaded them again, and nothing of `before_loop` or `Jit::kept` lasted from one turn to the next. Any loop can be there
+by chance. The one of AES-128-GCM in the libcrypto of Debian 13 is (the one of AES-256-GCM is not), and in Chrome each interrupt could cut it
+once more, so it had two speeds.
+
+- `find_tail` puts the rest of such a loop into the `Source`: the instructions of the next page up to the jump back to a block of this
+  page (`head`, `tail`, `next`). In `build` they have the numbers from 1024 on. Only a loop that is one block counts: all of it ran, no
+  other jump goes into it, no call, and not more instructions than a block may have. If `make` sees that it is more blocks, it makes the page alone (`Why::Split`).
+- The next page can change, or be another one at another address. So the module asks before the loop (`ask_next_page`): a cell for the
+  address of the loop, as for a small function of another page, or `next_helper`, which compares all instructions and marks the page `PAGE_INL`. This is before the
+  loop and not in it, and an interrupt leaves the module, so each way back into the loop asks again.
+- When the next page has other instructions, the page gets a module without them, for good (`PAGE_ALONE`), and only for this machine (`PAGE_OWN`).
+- The numbers of instructions in `L_IDX` have 11 bits, and the pc of an instruction is a sum with `PBASE`, no longer an OR.
+- `Source` has the same fields in `vm/host/ahead.ts` (`REST`).
+
+Tests: "a loop that goes on in the next page" in `test/run.test.mjs`, and the one with another next page in `test/ahead.test.mjs`. The fuzzer has
+such loops, too: 5 to 11 in 600 steps with `--rounds 60`.
 
 ## The price of a module (2026-12-27)
 

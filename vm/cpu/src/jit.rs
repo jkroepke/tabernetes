@@ -226,15 +226,16 @@ const MAX_BLOCK: usize = 48;
 /// A block with AES or PMULL is longer: the loops of AES-GCM have 175 instructions, and what a register
 /// is between two rounds (`Jit::kept`) ends with the block.
 const LONG_BLOCK: usize = 240;
+/// A loop over the end of a page is one block of the module of its first page: so many instructions of the
+/// next page are part of it (`find_tail`).
+const REST: usize = 240;
+/// what the tables of `Jit` have a place for
+const PLACES: usize = 1024 + REST;
 /// labels for bails in a block (`Jit::owed`)
 const MAX_OWED: usize = 64;
 /// Does a block of `n` instructions end before the instruction at `i`?
 unsafe fn full(src: &Source, n: usize, i: usize) -> bool {
-    n >= MAX_BLOCK && (n >= LONG_BLOCK || !has_rounds(src, i))
-}
-/// Is there AES or PMULL near the instruction at `i`?
-unsafe fn has_rounds(src: &Source, i: usize) -> bool {
-    (i.saturating_sub(24)..(i + 8).min(1024)).any(|k| bit(&src.ran, k) && crypto_code::is_long(src.code[k]))
+    n >= MAX_BLOCK && (n >= LONG_BLOCK || !(i.saturating_sub(24)..(i + 8).min(src.end())).any(|k| src.ran(k) && crypto_code::is_long(src.word(k))))
 }
 /// cells of a page
 const NCELLS: u32 = 128;
@@ -255,6 +256,9 @@ const L_LEFT: u32 = 2;
 /// of the program above them that were jumps
 const L_DEPTH: u32 = 3;
 const L_X: u32 = 4;
+/// The number of an instruction that a bail puts there has so many bits. Behind it: how many of the block ran, ten
+/// bits, and how many run again
+const IDX_BITS: usize = 11;
 /// how many parameters a module has: these four, and L_IDX, the block where it starts
 const PARAMS: u32 = 5;
 const T0: u32 = 36;
@@ -553,6 +557,44 @@ extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, n: i32) -> i32 {
     }
 }
 
+/// Does the page behind the one of the pc have the `n` instructions at NEXT_AT, which the module has as the rest of a
+/// loop? Then the cell gets the address of the loop. If the page has others, the interpreter runs the loop, until there
+/// is a module without them.
+extern "C" fn next_helper(r: *mut crate::Regs, cell: u32, n: i32) -> i32 {
+    unsafe {
+        let pc = (*r).pc;
+        let page = (pc >> 12) + 1;
+        let e = (*mmu::XTLB).add(page as usize & mmu::XTLB_MASK);
+        if (*e).x != page {
+            // it is there when the interpreter has been there
+            return 0;
+        }
+        let words = crate::layout::NEXT_AT as *const u32;
+        let host = ((page << 12) as u32).wrapping_add((*e).addend);
+        let same = || (0..n as usize).all(|k| (host as *const u32).add(k).read_volatile() == *words.add(k));
+        if same() {
+            // as in `inline_helper`
+            let s = pages::get(host);
+            (*pages::meta(s)).flags |= pages::PAGE_INL;
+            #[cfg(feature = "smp")]
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            if !cfg!(feature = "smp") || same() {
+                *(cell as *mut u64) = mmu::cell_for(pc, true) ^ leaf_mark(words, n as u32);
+                return 1;
+            }
+        }
+        if let Some(slot) = find(r, pc) {
+            let (pm, i) = (pages::meta(slot), (pc as usize & 0xffc) >> 2);
+            (*pm).flags |= pages::PAGE_ALONE | pages::PAGE_OWN;
+            (*pm).hot = u32::MAX / 2;
+            *(pages::ops(slot).add(i) as *mut u64) = hot::prepare(*(((*pm).key - 1) as *const u32).add(i), i as u32);
+            hot::join(pages::ops(slot), 0, 1024);
+            mmu::renew();
+        }
+        0
+    }
+}
+
 /// An instruction that cannot bail and is no jump
 fn stays(op: Op) -> bool {
     matches!(op, Op::Nop | Op::Adr | Op::Adrp | Op::Extr32 | Op::Extr64)
@@ -622,6 +664,10 @@ pub struct Source {
     /// a bit per instruction: it ran (the others are not compiled), a jump went there
     ran: [u32; 32],
     marks: [u32; 32],
+    /// The rest of a loop that begins at `head` and goes on in the next page: `tail` instructions, 0: there is none
+    head: u32,
+    tail: u32,
+    next: [u32; REST],
     #[cfg(not(feature = "smp"))]
     maps: [u32; MAPS],
     /// the address of the page
@@ -639,6 +685,16 @@ impl Source {
     /// the bytes of it that say something
     pub fn len(&self) -> usize {
         core::mem::size_of::<Source>() - (CALLEES - self.callees as usize) * core::mem::size_of::<Callee>()
+    }
+    /// The instructions have numbers from 0 to this one: the ones of the page, and from 1024 on the rest of the loop
+    fn end(&self) -> usize {
+        1024 + self.tail as usize
+    }
+    fn word(&self, i: usize) -> u32 {
+        if i < 1024 { self.code[i] } else { self.next[i - 1024] }
+    }
+    fn ran(&self, i: usize) -> bool {
+        if i < 1024 { bit(&self.ran, i) } else { i < self.end() }
     }
 }
 
@@ -660,7 +716,7 @@ pub struct Made {
 }
 pub const NOTHING: Made = Made { start: 0, len: 0, fp: 0, map: 0, inlined: 0, starts: [0; 32] };
 
-fn bit(bits: &[u32; 32], i: usize) -> bool {
+fn bit(bits: &[u32], i: usize) -> bool {
     bits[i >> 5] >> (i & 31) & 1 != 0
 }
 
@@ -731,13 +787,54 @@ pub unsafe fn look(slot: usize, va: u64, src: &mut Source) -> bool {
         n += 1;
     }
     src.callees = n as u32;
+    let jumps = jumps_to(src);
+    find_tail(slot, va, src, &jumps);
     if chance {
-        let jumps = jumps_to(src);
         for i in (0..1024).filter(|&i| *marks.add(i) == pages::CHANCE && bit(&src.ran, i)) {
-            src.marks[i >> 5] |= ((!in_loop(src, &jumps, i) && !in_rounds(src, &jumps, i)) as u32) << (i & 31);
+            src.marks[i >> 5] |= (!in_loop(src, &jumps, i) as u32) << (i & 31);
         }
     }
     src.ran != [0; 32]
+}
+
+/// Does the page end in the middle of a loop that can be one block? Then the source gets the rest of it.
+unsafe fn find_tail(slot: usize, va: u64, src: &mut Source, jumps: &[u32; 32]) {
+    (src.head, src.tail, src.next) = (0, 0, [0; REST]);
+    if !read_tail(slot, va, src, jumps) {
+        // the same page gives the same source
+        (src.head, src.tail, src.next) = (0, 0, [0; REST]);
+    }
+}
+unsafe fn read_tail(slot: usize, va: u64, src: &mut Source, jumps: &[u32; 32]) -> bool {
+    let e = (*mmu::XTLB).add(((va >> 12) + 1) as usize & mmu::XTLB_MASK);
+    if (*pages::meta(slot)).flags & pages::PAGE_ALONE != 0 || !bit(&src.ran, 1023) || (*e).x != (va >> 12) + 1 {
+        return false;
+    }
+    let host = (va as u32 & !0xfff).wrapping_add(4096).wrapping_add((*e).addend);
+    let Some(ops) = pages::find(host).map(|s| pages::ops(s)) else {
+        return false;
+    };
+    for k in 0..REST {
+        let insn = (host as *const u32).add(k).read_volatile();
+        if (*ops.add(k)).kind == hot::k::Fresh {
+            return false;
+        }
+        src.next[k] = insn;
+        let op = decode(insn);
+        match jump_target(insn, 1024 + k) {
+            Some(t) if op != Op::Bl && (0..1024).contains(&t) => {
+                let head = t as usize;
+                (src.head, src.tail) = (head as u32, k as u32 + 1);
+                return bit(&src.ran, head)
+                    && (head + 1..1024).all(|i| bit(&src.ran, i) && !starts(src, jumps, i))
+                    && (head + 1..src.end()).all(|i| !full(src, i - head, i));
+            }
+            None if !matches!(op, Op::Blr | Op::Br | Op::Ret | Op::Svc | Op::Udf) => {}
+            Some(_) if !matches!(op, Op::B | Op::Bl) => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Where the jumps in the page go, a bit per instruction: the ones that are seen in its code, and `marks`
@@ -756,16 +853,13 @@ unsafe fn starts(src: &Source, jumps: &[u32; 32], i: usize) -> bool {
     i == 0 || bit(jumps, i) || !bit(&src.ran, i - 1) || matches!(decode(src.code[i - 1]), Op::B | Op::Bl | Op::Blr | Op::Br | Op::Ret | Op::Svc | Op::Udf)
 }
 
-/// Is the instruction in the middle of a block with AES or PMULL? An entry there is the end of all that
-/// `Jit::kept` has, also in a loop that goes on in the next page, which `in_loop` does not see.
-unsafe fn in_rounds(src: &Source, jumps: &[u32; 32], i: usize) -> bool {
-    !starts(src, jumps, i) && has_rounds(src, i)
-}
-
 /// Is the instruction in the middle of a loop that is one block? With an entry there it would be two: each
 /// turn would go through the dispatch, with all registers in memory. Without one, the interpreter runs the
 /// rest of a turn when it comes here.
 unsafe fn in_loop(src: &Source, jumps: &[u32; 32], i: usize) -> bool {
+    if src.tail != 0 && i > src.head as usize {
+        return true;
+    }
     let starts = |i| starts(src, jumps, i);
     if starts(i) {
         return false;
@@ -825,12 +919,12 @@ struct Jit {
     cur: usize,
     fl: Fl,
     /// may the flags be read before they are written, from an instruction on
-    live: [bool; 1024],
+    live: [bool; PLACES],
     fp: bool,
     /// the module is for programs with flush to zero, too, and this instruction does what that needs
     fz: bool,
     flushes: bool,
-    leader: [u8; 1024],
+    leader: [u8; PLACES],
     /// the number of the block that starts at an instruction, and of the one compiled now
     bidx: [u16; 1024],
     k: u32,
@@ -838,9 +932,9 @@ struct Jit {
     inner: [u16; 1024],
     /// groups of accesses: the instruction with the check of the group + 1 (0: none), the
     /// offset of the access from the lowest byte of the group, the bytes of the group
-    gl: [u16; 1024],
-    gd: [i16; 1024],
-    gh: [u16; 1024],
+    gl: [u16; PLACES],
+    gd: [i16; PLACES],
+    gh: [u16; PLACES],
     /// the last group whose check was compiled in this block, for reads and for writes
     led: [u16; 2],
     /// the jump that is compiled now is a call
@@ -868,7 +962,7 @@ struct Jit {
     /// registers that the instruction writes on each of its ways
     always: Set,
     /// where a window starts: its last instruction + 1, else 0
-    windows: [u16; 1024],
+    windows: [u16; PLACES],
     w: Window,
     /// something is not as `Flow` says: no module like this
     wrong: bool,
@@ -947,50 +1041,50 @@ struct Flow {
     on: bool,
     /// What an instruction reads before it writes it, what it always writes, what is in locals after
     /// it if nothing was before, and what it writes but leaves in memory only
-    reads: [Set; 1024],
-    writes: [Set; 1024],
-    have: [Set; 1024],
-    lost: [Set; 1024],
-    looks: [u8; 1024],
+    reads: [Set; PLACES],
+    writes: [Set; PLACES],
+    have: [Set; PLACES],
+    lost: [Set; PLACES],
+    looks: [u8; PLACES],
     /// what it may write
-    may: [Set; 1024],
+    may: [Set; PLACES],
     /// `Jit::grown`
-    more: [u8; 1024],
+    more: [u8; PLACES],
     /// what has to be in memory once the instruction wrote it
-    need: [Set; 1024],
+    need: [Set; PLACES],
     /// For the first instruction of a block: what is in locals when a jump of the page comes here
     /// (all of these jumps come from before it), and what has to be in memory then
-    keep: [Set; 1024],
-    mem: [Set; 1024],
+    keep: [Set; PLACES],
+    mem: [Set; PLACES],
     /// The same for the jump back of a loop, and what is in locals then
-    back: [Set; 1024],
-    held: [Set; 1024],
+    back: [Set; PLACES],
+    held: [Set; PLACES],
     /// what may be an old value in memory when such a jump comes
-    stale: [Set; 1024],
+    stale: [Set; PLACES],
     /// The flags (`Fl::form`) that an instruction leaves, 0 if it does not write them; the ones that
     /// all jumps of the page bring to a block, 0 if they are in FLAGS; and are they there too
-    sets: [u16; 1024],
-    flags: [u16; 1024],
-    saved: [bool; 1024],
+    sets: [u16; PLACES],
+    flags: [u16; PLACES],
+    saved: [bool; PLACES],
 }
 static mut FLOW: Flow = Flow {
     on: false,
-    reads: [0; 1024],
-    writes: [0; 1024],
-    have: [0; 1024],
-    lost: [0; 1024],
-    looks: [0; 1024],
-    may: [0; 1024],
-    more: [0; 1024],
-    need: [0; 1024],
-    keep: [0; 1024],
-    mem: [0; 1024],
-    back: [0; 1024],
-    held: [0; 1024],
-    stale: [0; 1024],
-    sets: [0; 1024],
-    flags: [0; 1024],
-    saved: [false; 1024],
+    reads: [0; PLACES],
+    writes: [0; PLACES],
+    have: [0; PLACES],
+    lost: [0; PLACES],
+    looks: [0; PLACES],
+    may: [0; PLACES],
+    more: [0; PLACES],
+    need: [0; PLACES],
+    keep: [0; PLACES],
+    mem: [0; PLACES],
+    back: [0; PLACES],
+    held: [0; PLACES],
+    stale: [0; PLACES],
+    sets: [0; PLACES],
+    flags: [0; PLACES],
+    saved: [false; PLACES],
 };
 /// `a64_jit_config(11, 0)`: each block loads and stores its registers
 pub static mut KEEP: bool = true;
@@ -1832,7 +1926,7 @@ impl Jit {
             self.if_();
             self.make_all(late);
         }
-        self.c32((at | (at - self.start) << 10 | again << 20) as u32);
+        self.c32((at | (at - self.start) << IDX_BITS | again << (IDX_BITS + 10)) as u32);
         self.set(L_IDX);
         if late != 0 {
             let d = self.extra + self.in_loop as u32 + self.owing as u32 - label;
@@ -1867,7 +1961,7 @@ impl Jit {
         self.set(L_LEFT);
         sized(7, p0, self.p);
     }
-    /// goes on at the instruction `t` of the page (may be 1024: the next page)
+    /// goes on at the instruction `t` of the page (from 1024 on: the next page)
     unsafe fn goto(&mut self, t: usize, check: bool) {
         if t < 1024 && self.leader[t] == 2 {
             let again = self.in_loop && t == self.start;
@@ -2123,6 +2217,47 @@ impl Jit {
             return Some(Done::End);
         }
         Some(Done::Next)
+    }
+    /// Before a loop that goes on in the next page: are its instructions there? A cell says so for the address of the
+    /// loop, or `next_helper`. If not, the interpreter goes on.
+    unsafe fn ask_next_page(&mut self) {
+        let src = &*self.src;
+        let (n, words) = (src.tail, src.next.as_ptr());
+        let site = (self.ncells % NCELLS) * 16;
+        self.ncells += 1;
+        self.page_pc(self.start);
+        self.cell(site, 0x29, 3, 0);
+        self.own(LEAF_XGEN_AT);
+        self.mem(0x29, 3, off(LEAF_XGEN_AT));
+        self.b(0x85);
+        self.get(NPC);
+        self.b(0x85);
+        self.c64(leaf_mark(words, n));
+        self.b(0x52);
+        self.if_();
+        self.regs();
+        self.get(NPC);
+        self.mem(0x37, 3, 256);
+        for k in 0..n.div_ceil(2) {
+            self.own(NEXT_AT);
+            self.c64(*words.add(2 * k as usize) as u64 | (if 2 * k + 1 < n { *words.add(2 * k as usize + 1) } else { 0 } as u64) << 32);
+            self.mem(0x37, 3, off(NEXT_AT) + 8 * k);
+        }
+        self.regs();
+        self.own_ptr(self.cells + site);
+        self.c32(n);
+        self.cpu_call(next_helper);
+        self.b(0x45);
+        self.if_();
+        if self.live[self.start] {
+            self.save_flags();
+        }
+        self.flush(!0);
+        self.c32(self.start as u32);
+        self.set(L_IDX);
+        self.br(self.extra + self.outer);
+        self.end();
+        self.end();
     }
     /// loads a field of the cell of a site
     unsafe fn cell(&mut self, site: u32, op: u8, align: u32, field: u32) {
@@ -2926,7 +3061,7 @@ fn imm19(insn: u32) -> i64 {
 
 impl Jit {
     unsafe fn word(&self, i: usize) -> u32 {
-        (&(*self.src).code)[i]
+        (*self.src).word(i)
     }
 
     unsafe fn insn(&mut self, insn: u32) -> Done {
@@ -3274,7 +3409,7 @@ impl Jit {
             match (sf, kind) {
                 (_, 0) => {
                     // RBIT; with CLZ of the result after it, it counts trailing zeros
-                    let next = if self.cur + 1 < 1024 { self.word(self.cur + 1) } else { 0 };
+                    let next = if self.cur + 1 < (*self.src).end() { self.word(self.cur + 1) } else { 0 };
                     let clz = if sf { 0xdac0_1000 } else { 0x5ac0_1000 };
                     if next & 0xffff_fc00 == clz && (next >> 5) & 31 == rd && next & 31 == rd && self.leader[self.cur + 1] == 0 && rd != 31 {
                         self.rz(rn, sf);
@@ -5906,7 +6041,7 @@ impl Jit {
     }
     /// Finds the groups of accesses in the block that starts at `l`. `xw` has the registers
     /// that an instruction writes, `next` if the block goes on after it.
-    unsafe fn plan(&mut self, l: usize, ok: &[bool; 1024], xw: &[u32; 1024], next: &[bool; 1024]) {
+    unsafe fn plan(&mut self, l: usize, ok: &[bool; PLACES], xw: &[u32; PLACES], next: &[bool; PLACES]) {
         const NONE: Group = Group { reg: 0, write: false, leader: 0, adj: 0, min: 0, max: 0, n: 0 };
         let mut gs = [NONE; 4];
         let mut i = l;
@@ -5963,7 +6098,7 @@ impl Jit {
                 }
             }
             i += 1;
-            if !next[i - 1] || i >= 1024 || !ok[i] || self.leader[i] != 0 {
+            if !next[i - 1] || i >= (*self.src).end() || !ok[i] || self.leader[i] != 0 {
                 break;
             }
         }
@@ -6326,7 +6461,8 @@ const MIXED: u16 = !0;
 
 /// Fills `FLOW` for the blocks of a page. All jumps that keep registers in locals go forward, so one
 /// way through the page is enough for each of the questions.
-unsafe fn flow(j: &Jit, ok: &[bool; 1024], next: &[bool; 1024]) {
+unsafe fn flow(j: &Jit, ok: &[bool; PLACES], next: &[bool; PLACES]) {
+    let last = (*j.src).end() - 1;
     let f = &mut *(&raw mut FLOW);
     let block = |i: usize| i < 1024 && j.leader[i] == 2;
     // where a jump that is no call goes in the page
@@ -6337,12 +6473,12 @@ unsafe fn flow(j: &Jit, ok: &[bool; 1024], next: &[bool; 1024]) {
         }
         jump_target(insn, i).map(|t| if (0..1024).contains(&t) && block(t as usize) { t as usize } else { 1024 })
     };
-    let ends = |i: usize| !next[i] || i == 1023 || !ok[i + 1] || j.leader[i + 1] != 0;
+    let ends = |i: usize| !next[i] || i == last || !ok[i + 1] || j.leader[i + 1] != 0;
     // what is read from an instruction on before it is written (in `need` for now), and the blocks
     // that a jump back or the return of a call goes to
     let (mut direct, mut outside) = ([0u32; 32], [0u32; 32]);
-    for i in (0..1024).rev().filter(|&i| ok[i]) {
-        let mut after = if next[i] && i < 1023 && ok[i + 1] { f.need[i + 1] } else { 0 };
+    for i in (0..=last).rev().filter(|&i| ok[i]) {
+        let mut after = if next[i] && i < last && ok[i + 1] { f.need[i + 1] } else { 0 };
         if let Some(t) = jump(i) {
             if t < 1024 && t > i {
                 after |= f.need[t];
@@ -6352,19 +6488,19 @@ unsafe fn flow(j: &Jit, ok: &[bool; 1024], next: &[bool; 1024]) {
             }
         }
         f.need[i] = f.reads[i] | after & !(f.writes[i] | f.lost[i]);
-        if i < 1023 && matches!(decode(j.word(i)), Op::Bl | Op::Blr) {
+        if i < last && matches!(decode(j.word(i)), Op::Bl | Op::Blr) {
             outside[(i + 1) >> 5] |= 1 << ((i + 1) & 31);
         }
     }
     // what is in locals: in `keep` what all jumps to a block have
-    let mut covered = [0u32; 32];
+    let mut covered = [0u32; PLACES.div_ceil(32)];
     let mut came = [0u32; 32];
-    f.keep = [!0; 1024];
-    f.stale = [0; 1024];
-    f.back = [0; 1024];
-    f.held = [0; 1024];
-    f.flags = [0; 1024];
-    f.saved = [true; 1024];
+    f.keep = [!0; PLACES];
+    f.stale = [0; PLACES];
+    f.back = [0; PLACES];
+    f.held = [0; PLACES];
+    f.flags = [0; PLACES];
+    f.saved = [true; PLACES];
     for l in (0..1024).filter(|&l| block(l)) {
         let (own, _) = before_write(f, l, ends);
         let far = !bit(&outside, l) && (bit(&direct, l) || !bit(&(*j.src).marks, l) || l > 0 && ok[l - 1] && next[l - 1]);
@@ -6446,6 +6582,10 @@ unsafe fn flow(j: &Jit, ok: &[bool; 1024], next: &[bool; 1024]) {
                 seen = !0;
             }
         }
+        if (*j.src).tail != 0 && l == (*j.src).head as usize {
+            // it may leave before its first instruction (`ask_next_page`)
+            seen = !0;
+        }
         f.mem[l] = all | (own | seen) & !f.keep[l];
         if let Some(end) = j.repeats(l, ends) {
             // what the loop writes is in locals from the start, and only its exits store it, unless a
@@ -6495,19 +6635,31 @@ impl Jit {
 }
 
 /// Makes a module of the blocks of instructions that ran.
-pub unsafe fn build(src: &Source) -> Made {
-    match make(src, KEEP) {
-        Some(made) => made,
-        None => {
-            WRONG += 1;
-            make(src, false).unwrap_or(NOTHING)
+pub unsafe fn build(src: &mut Source) -> Made {
+    let mut keep = KEEP;
+    loop {
+        match make(src, keep) {
+            Ok(made) => return made,
+            Err(Why::Split) => src.tail = 0,
+            Err(Why::Wrong) if keep => {
+                WRONG += 1;
+                keep = false;
+            }
+            _ => return NOTHING,
         }
     }
 }
 
-/// None: the code does not do what `flow` was told
-unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
+/// Why there is no module: the code does not do what `flow` was told, or the loop that goes on in the next page is not one
+/// block
+enum Why {
+    Wrong,
+    Split,
+}
+
+unsafe fn make(src: &Source, keep: bool) -> Result<Made, Why> {
     let mut j = Jit::new(src);
+    let places = src.end();
     // before the first look at the instructions, which tells `flow` what their code does
     j.fz = src.ask == FLUSH;
     FLOW.on = false;
@@ -6518,18 +6670,18 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         h ^= h >> 15;
     }
     j.cells = CELLS + (h >> 10) % CELL_GROUPS * NCELLS * 16;
-    let mut dec = [false; 1024];
-    let mut unsup = [false; 1024];
-    let mut xw = [0u32; 1024];
-    let mut next = [false; 1024];
-    let mut ok = [false; 1024];
-    for i in 0..1024 {
-        dec[i] = bit(&src.ran, i);
+    let mut dec = [false; PLACES];
+    let mut unsup = [false; PLACES];
+    let mut xw = [0u32; PLACES];
+    let mut next = [false; PLACES];
+    let mut ok = [false; PLACES];
+    for i in 0..places {
+        dec[i] = src.ran(i);
     }
     // leaders: where a jump went, the targets of jumps, what comes after a jump or after
     // an instruction that is not compiled
-    for i in (0..1024).filter(|&i| dec[i]) {
-        if bit(&src.marks, i) {
+    for i in (0..places).filter(|&i| dec[i]) {
+        if i < 1024 && bit(&src.marks, i) {
             j.leader[i] = 1;
         }
         if let Some(t) = jump_target(j.word(i), i) {
@@ -6539,7 +6691,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         }
     }
     let mut run = 0;
-    for i in 0..1024 {
+    for i in 0..places {
         if !dec[i] {
             run = 0;
             continue;
@@ -6596,13 +6748,13 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                 UNSUP_N += 1;
             }
         }
-        if (end != Done::Next || matches!(op, Op::Bl | Op::Blr)) && i + 1 < 1024 && dec[i + 1] {
+        if (end != Done::Next || matches!(op, Op::Bl | Op::Blr)) && i + 1 < places && dec[i + 1] {
             j.leader[i + 1] = 1;
         }
     }
     // no block is longer than MAX_BLOCK: the budget is counted per block
     let (mut n, mut run) = (0usize, 0usize);
-    for i in 0..1024 {
+    for i in 0..places {
         if !dec[i] || unsup[i] {
             j.leader[i] = 0;
             run = 0;
@@ -6620,17 +6772,21 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         run += 1;
     }
     if n == 0 {
-        return Some(NOTHING);
+        return Ok(NOTHING);
+    }
+    if src.tail != 0 && (src.head as usize + 1..places).any(|i| j.leader[i] != 0 || !ok[i]) {
+        return Err(Why::Split);
     }
     FINAL = false;
     // may the flags be read after they are here, before an instruction writes them? What is
     // not in this module may read them.
     loop {
         let mut changed = false;
-        for i in (0..1024usize).rev() {
+        for i in (0..places).rev() {
             if !ok[i] || j.live[i] {
                 continue;
             }
+            let after = if i + 1 < places { !ok[i + 1] || j.live[i + 1] } else { true };
             let at = |t: i64| !(0..1024).contains(&t) || !ok[t as usize] || j.live[t as usize];
             let insn = j.word(i);
             let op = decode(insn);
@@ -6640,7 +6796,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                     && match op {
                         Op::Bl | Op::Blr | Op::Br | Op::Ret => true,
                         Op::B => jump_target(insn, i).is_some_and(at),
-                        _ => jump_target(insn, i).is_some_and(at) || at(i as i64 + 1),
+                        _ => jump_target(insn, i).is_some_and(at) || after,
                     };
             changed |= j.live[i];
         }
@@ -6655,7 +6811,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         // (flush to zero looks at each result for more than that)
         if j.leader[l] == 2 && keep && WINDOWS {
             let leader = j.leader;
-            j.look_for_windows(l, |i| !next[i] || i == 1023 || !ok[i + 1] || leader[i + 1] != 0);
+            j.look_for_windows(l, |i| !next[i] || i + 1 == places || !ok[i + 1] || leader[i + 1] != 0);
         }
     }
     if keep {
@@ -6776,7 +6932,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         j.start = l;
         j.led = [0; 2];
         // A block that jumps to its own start is a loop: what it reads is loaded before it.
-        let end = j.repeats(l, |i| !next[i] || i == 1023 || !ok[i + 1] || j.leader[i + 1] != 0);
+        let end = j.repeats(l, |i| !next[i] || i + 1 == places || !ok[i + 1] || j.leader[i + 1] != 0);
         j.in_loop = end.is_some();
         (j.owing, j.owes, j.owe) = (0, 0, 0);
         if keep {
@@ -6813,7 +6969,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                 if jump_target(j.word(i), i) == Some(l as i64) {
                     old &= !FLOW.need[i];
                 }
-                if !next[i] || i == 1023 || !ok[i + 1] || j.leader[i + 1] != 0 {
+                if !next[i] || i + 1 == places || !ok[i + 1] || j.leader[i + 1] != 0 {
                     break;
                 }
                 i += 1;
@@ -6826,6 +6982,9 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                 }
                 j.outer += j.owing as u32 + 1;
             }
+        }
+        if src.tail != 0 && l == src.head as usize {
+            j.ask_next_page();
         }
         if let Some(end) = end {
             let reads = if keep { FLOW.held[l] } else { before_write(&*(&raw const FLOW), l, |i| i == end).0 };
@@ -6847,7 +7006,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         }
         let mut i = l;
         loop {
-            if i >= 1024 || !ok[i] || (i != l && j.leader[i] != 0) {
+            if i >= places || !ok[i] || (i != l && j.leader[i] != 0) {
                 j.cur = i - 1;
                 j.count();
                 if i < 1024 && j.leader[i] == 2 {
@@ -6866,7 +7025,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                 j.save_flags();
             }
             #[cfg(feature = "prof")]
-            j.prof_add(Some(i as u32 * 8), 0);
+            j.prof_add(Some((i as u32 & 1023) * 8), 0);
             j.helped = 0;
             j.looks = 0;
             j.exact = false;
@@ -6890,9 +7049,9 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             #[cfg(feature = "prof")]
             {
                 let fl = (i == l) as u8 | (j.in_loop as u8) << 2;
-                crate::prof::entry(i, op as u16, j.helped, fl, j.p as usize - _from, insn);
+                crate::prof::entry(i & 1023, op as u16, j.helped, fl, j.p as usize - _from, insn);
                 for f in i + 1..=j.cur {
-                    crate::prof::entry(f, decode(j.word(f)) as u16, j.helped, 2 | (j.in_loop as u8) << 2, 0, j.word(f));
+                    crate::prof::entry(f & 1023, decode(j.word(f)) as u16, j.helped, 2 | (j.in_loop as u8) << 2, 0, j.word(f));
                 }
             }
             // A block can be much longer than what is free behind the limit, an instruction and the end of a
@@ -6900,7 +7059,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             if j.p as u32 > BODY_LIMIT {
                 FINAL = false;
                 FLOW.on = false;
-                return Some(NOTHING);
+                return Ok(NOTHING);
             }
             match done {
                 Done::Next => i = j.cur + 1,
@@ -6916,12 +7075,12 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         if j.wrong && keep {
             FINAL = false;
             FLOW.on = false;
-            return None;
+            return Err(Why::Wrong);
         }
         if j.p as u32 > BODY_LIMIT {
             FINAL = false;
             FLOW.on = false;
-            return Some(NOTHING);
+            return Ok(NOTHING);
         }
     }
     // no block starts where the dispatch should go
@@ -6943,17 +7102,17 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         let repeat = &raw const REPEAT as u32;
         j.own(repeat);
         j.get(L_IDX);
-        j.c32(20);
+        j.c32(IDX_BITS as u32 + 10);
         j.b(0x76);
         j.mem(0x36, 2, off(repeat));
         j.get(L_IDX);
-        j.c32((1 << 20) - 1);
+        j.c32((1 << (IDX_BITS + 10)) - 1);
         j.b(0x71);
         j.set(L_IDX);
     }
     j.get(L_LEFT);
     j.get(L_IDX);
-    j.c32(10);
+    j.c32(IDX_BITS as u32);
     j.b(0x76);
     j.c32(BAILED);
     j.b(0x6a);
@@ -6961,12 +7120,12 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     j.set(L_LEFT);
     j.get(PBASE);
     j.get(L_IDX);
-    j.c32(1023);
+    j.c32((1 << IDX_BITS) - 1);
     j.b(0x71);
     j.c32(2);
     j.b(0x74);
     j.b(0xad);
-    j.b(0x84);
+    j.b(0x7c);
     j.set(NPC);
     j.to_cpu();
     j.exits();
@@ -6980,7 +7139,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     SIZE[8] += len;
     SIZE[9] += (0..1024).filter(|&i| ok[i]).count() as u32;
     SIZE[10] += n as u32;
-    Some(Made { start, len, fp: if j.fp { PAGE_FP | if j.fz { PAGE_FZ } else { 0 } } else { 0 }, map: map.map_or(0, |m| m as u32 + 1), inlined: j.inlined, starts })
+    Ok(Made { start, len, fp: if j.fp { PAGE_FP | if j.fz { PAGE_FZ } else { 0 } } else { 0 }, map: map.map_or(0, |m| m as u32 + 1), inlined: j.inlined, starts })
 }
 
 /// Runs the module of a page from an instruction on that is one of its entries. Modules go on in
