@@ -19,6 +19,7 @@ if (origin) {
 }
 
 async function answer(port, request) {
+  port.postMessage({ accepted: true }); // the page then knows that the extension is still there
   try {
     // again, because the user may have taken it back
     if (!await isAllowed(origin)) throw new Error("the site is not allowed any more");

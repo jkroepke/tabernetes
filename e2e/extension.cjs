@@ -131,7 +131,7 @@ async function main() {
       });
       const ask = (request) => new Promise((resolve) => {
         const { port1, port2 } = new MessageChannel();
-        port1.onmessage = ({ data }) => resolve(data.error ?? data.status);
+        port1.onmessage = ({ data }) => { if (!data.accepted) resolve(data.error ?? data.status); };
         port.postMessage(null, [port2]);
         port1.postMessage(request);
       });
@@ -176,7 +176,7 @@ async function main() {
       });
       globalThis.ask = (request) => new Promise((resolve) => {
         const { port1, port2 } = new MessageChannel();
-        port1.onmessage = ({ data }) => resolve(data.error ?? data.status);
+        port1.onmessage = ({ data }) => { if (!data.accepted) resolve(data.error ?? data.status); };
         port.postMessage(null, [port2]);
         port1.postMessage(request);
       });

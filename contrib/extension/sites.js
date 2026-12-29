@@ -21,11 +21,8 @@ export async function isAllowed(origin) {
   return (await sites()).includes(origin);
 }
 
-export async function addSite(origin) {
-  const all = await sites();
-  if (!all.includes(origin)) await chrome.storage.local.set({ sites: [...all, origin] });
-}
+// one after the other: the popup and background.js may both change the list
+const change = (f) => navigator.locks.request("sites", async () => chrome.storage.local.set({ sites: f(await sites()) }));
 
-export async function removeSite(origin) {
-  await chrome.storage.local.set({ sites: (await sites()).filter((s) => s !== origin) });
-}
+export const addSite = (origin) => change((all) => [...new Set([...all, origin])]);
+export const removeSite = (origin) => change((all) => all.filter((s) => s !== origin));

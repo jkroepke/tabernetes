@@ -47,7 +47,15 @@ if (!(await findExtension())) {
 }
 ```
 
-It returns `{ name, version, registries }`, or `null` when there is no extension or the visitor did not allow the page.
+The option `extension` of `createCluster` says which images come through it:
+
+| Value | Images through the extension |
+| --- | --- |
+| `"fallback"` (default) | those of registries that have no mirror in `registry` or `backend` |
+| `"first"` | all of its registries. The others serve what it cannot get |
+| `false` | none |
+
+`findExtension` returns `{ name, version, registries }`, or `null` when there is no extension or the visitor did not allow the page.
 The page cannot tell these two apart, so the hint should name both steps.
 
 ## The protocol
@@ -67,6 +75,7 @@ sequenceDiagram
   frame->>page: connected, with a MessagePort
   loop each request, on a port of its own
     page->>frame: { registry, repository, kind, reference }
+    frame-->>page: { accepted: true }
     frame->>registry: GET, without cookies and logins
     registry-->>frame: 200
     frame-->>page: { status, headers, body }
@@ -87,10 +96,11 @@ the other end:
 ```js
 const { port1, port2 } = new MessageChannel();
 connection.postMessage(null, [port2]);
-port1.onmessage = ({ data }) => console.log(data); // { status: 200, headers, body: ReadableStream } or { error }
+port1.onmessage = ({ data }) => console.log(data); // { accepted: true }, then { status: 200, headers, body } or { error }
 port1.postMessage({ registry: "docker.io", repository: "library/nginx", kind: "manifests", reference: "alpine" });
 ```
 
+- `accepted` comes at once. Without it, the page takes the next source after 3 seconds: the extension is gone.
 - `kind` is `manifests`, with a tag or a digest as `reference`, or `blobs`, with a digest.
 - `headers` has `content-type`, `content-length`, `docker-content-digest` and `retry-after`, if the registry sent them.
 - `body` is a stream that moves to the page, so a large layer is never in memory as a whole.

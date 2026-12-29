@@ -50,7 +50,7 @@ test("a pod gets an answer over the port", async () => {
   const connect = (answer) => async () => {
     const { port1, port2 } = new MessageChannel();
     if (answer === null) port1.postMessage(null);
-    port1.onmessage = ({ data }) => { requests.push(data); if (answer) port1.postMessage(answer, answer.body ? [answer.body] : []); port1.close(); };
+    port1.onmessage = ({ data }) => { requests.push(data); if (answer) port1.postMessage({ accepted: true }); if (answer) port1.postMessage(answer, answer.body ? [answer.body] : []); port1.close(); };
     return port2;
   };
   const ask = (answer) => fetchFromExtension(connect(answer), "docker.io", "library/nginx", `blobs/${DIGEST}`);
@@ -58,7 +58,9 @@ test("a pod gets an answer over the port", async () => {
   assert.deepEqual([r.status, r.headers.get("content-type"), await r.text()], [200, "a/b", "layer"]);
   assert.deepEqual(requests[0], { registry: "docker.io", repository: "library/nginx", kind: "blobs", reference: DIGEST });
   await assert.rejects(ask({ error: "no valid reference" }), /no valid reference/);
-  await assert.rejects(ask(null), NoPort); // so the next mirror gets the request
+  // so the next mirror gets the request
+  await assert.rejects(ask(null), NoPort);
+  await assert.rejects(ask(undefined), NoPort); // the user removed the extension
 });
 
 test("the option", () => {

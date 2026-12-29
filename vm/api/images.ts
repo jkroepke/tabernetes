@@ -337,7 +337,7 @@ class Pull {
     const body = await r.arrayBuffer();
     // not the one of the header Docker-Content-Digest: a mirror could say anything there
     const digest = await sha256(body);
-    if (reference.startsWith("sha256:") && digest !== reference) throw new WebtuxError("digest-mismatch", `failed to resolve reference "${this.ref.name}": unexpected digest ${digest}, expected ${reference}`);
+    if (reference.includes(":") && digest !== reference) throw new WebtuxError("digest-mismatch", `failed to resolve reference "${this.ref.name}": unexpected digest ${digest}, expected ${reference}`);
     return { digest, json: JSON.parse(new TextDecoder().decode(body)) };
   }
 

@@ -2,6 +2,7 @@
 import { addSite, isAllowed, patternOf, removeSite, sites } from "./sites.js";
 
 const text = document.getElementById("text"), button = document.getElementById("button");
+await chrome.storage.local.remove("asked"); // of a popup that was closed by the question
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const origin = URL.parse(tab?.url)?.origin ?? "", pattern = patternOf(origin);
 

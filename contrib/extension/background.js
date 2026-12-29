@@ -42,6 +42,7 @@ chrome.permissions.onRemoved.addListener(() => inOrder(dropRefused));
 // The popup may be closed by the question of the browser. asked: the site that it was for
 chrome.permissions.onAdded.addListener(() => inOrder(async () => {
   const { asked } = await chrome.storage.local.get("asked");
+  await chrome.storage.local.remove("asked");
   if (asked && await chrome.permissions.contains({ origins: [patternOf(asked)] })) await addSite(asked);
 }));
 chrome.storage.local.onChanged.addListener(({ sites: change }) => {
