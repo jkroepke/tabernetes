@@ -14,8 +14,8 @@ mise run bench diff v2.5.0 .                    # takes results from before, and
 ```
 
 A build is the tag of a release, a checkout with its `dist/`, or a directory with an unpacked `tabernetes.tar.gz`. All tests
-in one browser take about 15 minutes for two builds, plus the download of the images the first time. Close other programs, and
-connect a laptop to power.
+in one browser take about 15 minutes for two builds (13:39 on an M4), plus the download of the images the first time, and a second
+run of what looks different. Close other programs, and connect a laptop to power.
 
 ## Where it runs
 
@@ -67,16 +67,21 @@ peak memory    MiB    1020    1000   +2.0 %
 ```
 
 (The numbers are made up.) The columns are the medians of the builds, and the speed against the first one: `+` is
-better, so less time and less memory too. The noise is half of the range of the middle half of the values. The last two lines have
-all processes of the browser:
+better, so less time and less memory too. The noise is half of the range of the middle half of the values, or of all of
+them if there are at most four. The last two lines have all processes of the browser:
 
 - **CPU time** of one round. Only Chrome and Node.js say it.
 - **Peak memory**, the mean of the pods, with the page and the cluster. It is the resident memory twice a second, so it counts memory that
   processes share more than once, and it misses short peaks. Not in Safari and WebKitGTK, and not on Windows.
 
 A test counts as slower if its median is more than 3 % worse, and if the new build loses at least 90 % of all pairs of an
-old and a new value. With this many tests, one of them looks slower by chance now and then. So `bench` runs what looks slower
-again, and only what is slower both times gets `SLOWER`. The command then ends with exit code 1.
+old and a new value. The same goes for faster. But one tab can be a little faster than the next one for as long as it is open, and
+the noise does not show that, because it has the values of one tab. So `bench` runs what looks different again in new tabs, and
+only what is slower both times gets `SLOWER`, and only what is faster both times gets `faster`. With a slower test the command ends
+with exit code 1.
+
+Less than 3 % in one test means nothing: a release against itself differs by up to 2.5 % in many of them. Short starts, as the one
+of Redis, sometimes take a third longer, with every build, which moves the mean of the real world by up to 2 %.
 
 GitHub's machines vary too much for this, so CI does not run it.
 
@@ -97,7 +102,7 @@ A result belongs to the tag of a release or to a commit. For a checkout with cha
 result only if the computer, the version of the browser and the test are still the same, and if it has enough rounds.
 
 A computer is not equally fast every day. So if the two results come from different runs, `diff` says so, and it measures what
-looks slower again, with both builds in turns. What looks faster is not measured again: use `run` if a small gain matters.
+looks different again, with both builds in turns.
 
 ## From release to release
 
