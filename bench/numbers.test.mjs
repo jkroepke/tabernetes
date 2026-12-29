@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { chained, compare, judge, values } from "./numbers.mjs";
+import { chained, compare, judge, noise, values } from "./numbers.mjs";
 import { files, known, merge, report } from "./results.mjs";
 import { key, select } from "./tests.mjs";
 
@@ -28,6 +28,13 @@ test("compare: slower only if it is clear", () => {
   assert.equal(time.speed, 0.5);
 });
 
+test("noise: one value of four that jumps is part of it", () => {
+  assert.equal(noise([100, 100, 100]), 0);
+  assert.equal(noise([99, 100, 101]), 0.01);
+  assert.equal(noise([150, 100, 100, 100]), 0.25);
+  assert.equal(noise([200, 100, 101, 99, 100]), 0.005);
+});
+
 test("chained: ratios of runs of different days are multiplied", () => {
   const { releases, tests } = chained([
     { old: "v1", new: "v2", tests: { a: [100, 150], ms: [100, 50, "less"] } },
@@ -39,11 +46,14 @@ test("chained: ratios of runs of different days are multiplied", () => {
   assert.deepEqual(tests.later, [undefined, 1, 2]);
 });
 
-test("judge: slower only if it is slower in each pass", () => {
+test("judge: slower or faster only if it is so in each pass", () => {
   const old = [100, 101, 99, 100, 102], bad = [80, 81, 79, 80, 80];
   assert.equal(judge([old], [bad]).verdict, "slower");
   assert.equal(judge([old, old], [bad, bad]).verdict, "slower");
   assert.equal(judge([old, bad], [bad, bad]).verdict, "same");
+  assert.equal(judge([bad, bad], [old, old]).verdict, "faster");
+  assert.equal(judge([bad, old], [old, old]).verdict, "same");
+  assert.equal(judge([old, bad], [bad, old]).verdict, "same");
 });
 
 // two pods with one test each, "a" and "b"

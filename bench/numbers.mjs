@@ -15,10 +15,10 @@ export function values({ steps }, { ms, console: text }) {
   return got;
 }
 
-/** half of the range of the middle half of the values, as a share of the median */
+/** half of the range of the middle half of the values, as a share of the median. Of up to four values: of all of them */
 export function noise(a) {
-  const s = [...a].sort((x, y) => x - y), at = (q) => s[Math.round(q * (s.length - 1))];
-  return (at(0.75) - at(0.25)) / 2 / median(a);
+  const s = [...a].sort((x, y) => x - y), last = s.length - 1;
+  return (s[Math.ceil(0.75 * last)] - s[Math.floor(0.25 * last)]) / 2 / median(a);
 }
 
 /** less than this is not worth a word, however sure it is */
@@ -42,15 +42,16 @@ export function compare(test) {
 }
 
 /**
- * Compares two sides of a result: the values of each pass, `[[1, 2, 3], [2, 3, 4]]`. With so many tests, one of them looks
- * slower by chance now and then. So what looks slower gets a second pass, and has to be slower in each of them.
+ * Compares two sides of a result: the values of each pass, `[[1, 2, 3], [2, 3, 4]]`. A tab can be faster than the next one for
+ * as long as it is open (lz4 by 8 % with the same build), and the values of one pass come from one tab. So what looks different
+ * gets a second pass, and has to be slower, or faster, in each of them.
  * @param {number[][]} old
  * @param {number[][]} next
  * @param {boolean} [less]
  */
 export function judge(old, next, less) {
   const c = compare({ less, old: old.flat(), new: next.flat() });
-  if (c.verdict === "slower" && old.length === next.length && !old.every((o, i) => compare({ less, old: o, new: next[i] }).verdict === "slower")) c.verdict = "same";
+  if (old.length === next.length && !old.every((o, i) => compare({ less, old: o, new: next[i] }).verdict === c.verdict)) c.verdict = "same";
   return c;
 }
 

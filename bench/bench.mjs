@@ -74,12 +74,12 @@ async function measure(where, builds, pods, run, pass) {
   process.stderr.write("\r\x1b[K");
 }
 
-/** what looks slower than the first build */
-const slow = ({ builds: [base, ...others], tests }) => Object.entries(tests)
-  .filter(([, { values: v, less }]) => v[base] && others.some((n) => v[n] && judge(v[base], v[n], less).verdict === "slower"));
+/** what looks slower or faster than the first build */
+const different = ({ builds: [base, ...others], tests }) => Object.entries(tests)
+  .filter(([, { values: v, less }]) => v[base] && others.some((n) => v[n] && judge(v[base], v[n], less).verdict !== "same"));
 const some = (pods, names) => Object.fromEntries(Object.entries(pods).filter(([n]) => names.includes(n)));
 
-/** measures the pods with the builds in turns and keeps the result; again: what looks slower runs once more */
+/** measures the pods with the builds in turns and keeps the result; again: what looks different runs once more */
 async function record(where, builds, pods, rounds, again) {
   builds.forEach(where.check); // says at once if one cannot run there
   const load = () => os.loadavg()[0];
@@ -89,10 +89,10 @@ async function record(where, builds, pods, rounds, again) {
     pods: Object.fromEntries(Object.entries(pods).map(([n, p]) => [n, { key: p.key, rounds }])), tests: {}, cpu: {}, memory: {}, failed: [],
   };
   await measure(where, builds, pods, run, 0);
-  const slower = again ? slow(run) : [];
-  if (slower.length) {
-    console.log(`again, because they looked slower: ${slower.map(([t]) => t).join(", ")}`);
-    await measure(where, builds, some(pods, slower.map(([, t]) => t.pod)), run, 1);
+  const tests = again ? different(run) : [];
+  if (tests.length) {
+    console.log(`again, because they looked different: ${tests.map(([t]) => t).join(", ")}`);
+    await measure(where, builds, some(pods, tests.map(([, t]) => t.pod)), run, 1);
   }
   run.load.push(load());
   console.log(`kept in ${write(run)}`);
@@ -160,11 +160,11 @@ async function diff(names, places, rounds) {
     }
     let { found } = get();
     if (!Object.keys(found).length) throw new Error("every pod failed");
-    // A computer is not equally fast every day. So what looks slower counts only if it is slower in turns too
-    const { apart, ...first } = merge(found, two), slower = [...new Set(slow(first).map(([, t]) => t.pod))].filter((pod) => apart.includes(pod));
-    if (slower.length) {
-      console.log(`both builds in turns, because they looked slower: ${slower.join(", ")}`);
-      await record(where, [await build(two[0].what), await build(two[1].what)], some(pods, slower), rounds, false);
+    // A computer is not equally fast every day. So what looks different counts only if it is so in turns too
+    const { apart, ...first } = merge(found, two), again = [...new Set(different(first).map(([, t]) => t.pod))].filter((pod) => apart.includes(pod));
+    if (again.length) {
+      console.log(`both builds in turns, because they looked different: ${again.join(", ")}`);
+      await record(where, [await build(two[0].what), await build(two[1].what)], some(pods, again), rounds, false);
       ({ found } = get());
     }
     print(merge(found, two));
