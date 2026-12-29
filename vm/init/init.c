@@ -2590,6 +2590,12 @@ static const char *const sysctls[][2] = {
     {"/proc/sys/net/ipv4/ip_unprivileged_port_start", "0"},
     {"/proc/sys/net/ipv4/ping_group_range", "0 2147483647"},
     {"/proc/sys/net/ipv4/conf/all/route_localnet", "1"},
+    // The kernel sizes the largest buffer of a TCP socket by its memory. A
+    // pod has the limits of a node with a few GiB: between two pods, sender
+    // and receiver wait for each other less (AGENTS.md, "Network: large
+    // transfers"). A new network namespace copies them.
+    {"/proc/sys/net/ipv4/tcp_rmem", "4096 131072 6291456"},
+    {"/proc/sys/net/ipv4/tcp_wmem", "4096 16384 4194304"},
     {"/proc/sys/vm/overcommit_memory", "1"},
     {"/proc/sys/vm/max_map_count", "1048576"},
     // Programs get the same addresses at every start. The mappings go up from
