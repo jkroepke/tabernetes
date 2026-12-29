@@ -7,14 +7,17 @@ several connections to the outside:
 | Connection | What it is | You need |
 | --- | --- | --- |
 | the browser itself | `fetch()`, to servers that send CORS headers | nothing |
-| `"backend"` | the [backend](Backend), a small server for everything here | a server |
+| `"backend"` | the [backend](Backend), the server of Tabernetes, for everything here | a server |
 | `"extension"` | the [browser extension](Browser%20Extension), only for images | a visitor who installs it |
 | `"node"` | a [node with Docker](Joining%20Nodes#join---docker), while it is connected | a computer with Docker |
 | a CORS proxy | a [Cloudflare Worker](Cloudflare%20Worker), or [one of your own](Registry%20Mirrors#cors-proxy), only for images | that server, or an account at Cloudflare |
 
-A CORS proxy is a server that passes the requests of the page on to a registry and adds the CORS headers to the
-answers, so that the page can read them. The backend does the same for images, and more: the internet for pods, and an
-index with which pods start before their whole image is there.
+The backend and a CORS proxy are not the same:
+
+- The **backend** is the server of Tabernetes. It has the images, an index with which pods start before their
+  whole image is there, the internet for pods, and the relay of `join`.
+- A **CORS proxy** only passes requests for images on to a registry and adds the CORS headers to the answers, so that
+  the page can read them. It knows nothing of Tabernetes.
 
 ```mermaid
 flowchart LR
