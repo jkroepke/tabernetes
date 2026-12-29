@@ -23,6 +23,7 @@ interface Token { value: string; until: number }
 
 const REGISTRIES = "docker.io,ghcr.io,quay.io,registry.k8s.io";
 const DOCKER_HUB = "docker.io";
+const DOCKER_HUB_TOKENS = "https://auth.docker.io";
 // The copy of Docker Hub at Google: no login, the same digests, but only the popular images.
 const DOCKER_HUB_COPY = "https://mirror.gcr.io";
 
@@ -40,8 +41,9 @@ const ANSWER_HEADERS = ["Content-Type", "Content-Length", "Content-Range", "Acce
 /** Whether the page with this Origin may use the mirror. */
 function allowed(origin: string, list = ""): boolean {
   const pages = list.split(",").map((o) => o.trim().replace(/\/+$/, "").toLowerCase()).filter(Boolean);
-  if (pages.length) return pages.includes(origin.toLowerCase());
-  return /^https?:\/\/(localhost|[a-z0-9.-]+\.localhost|127(\.\d{1,3}){3}|\[::1\])(:\d+)?$/i.test(origin);
+  // a browser sends it in lower case; the cache takes another case for another page
+  if (pages.length) return pages.includes(origin);
+  return /^https?:\/\/(localhost|[a-z0-9.-]+\.localhost|127(\.\d{1,3}){3}|\[::1\])(:\d+)?$/.test(origin);
 }
 
 class Refused extends Error {
@@ -62,6 +64,8 @@ async function authorize(challenge: string, login: string): Promise<Token> {
   const realm = URL.parse(p.realm ?? "");
   if (realm?.protocol !== "https:") throw new Refused("the registry has a token server without TLS", 502);
   for (const k of ["service", "scope"]) if (p[k]) realm.searchParams.set(k, p[k]);
+  // the login is for Docker Hub, whatever the challenge says
+  if (login && realm.origin !== DOCKER_HUB_TOKENS) throw new Refused("the registry has another token server than expected", 502);
   const now = Date.now();
   // no redirect: it would take the login along
   const r = await fetch(realm, { headers: { ...AGENT, ...(login && { Authorization: login }) }, redirect: "manual" });
@@ -87,7 +91,15 @@ async function send(url: URL, method: string, headers: Record<string, string>, t
       encodeResponseBody: "manual",
     });
     const to = r.headers.get("Location");
-    if (![301, 302, 303, 307, 308].includes(r.status) || !to) return r;
+    if (![301, 302, 303, 307, 308].includes(r.status) || !to) {
+      // Only the registry itself may ask for a token
+      const refused = r.status === 401 && url.origin !== origin;
+      // Packed on its way, although nobody asked for that: the page could not tell, and the cache would keep it
+      const packed = (r.headers.get("Content-Encoding") ?? "identity") !== "identity";
+      if (!refused && !packed) return r;
+      await r.body?.cancel();
+      throw new Refused(refused ? "the server of the layers wants a login" : "the registry packs its answers", 502);
+    }
     await r.body?.cancel();
     url = new URL(to, url);
     if (url.protocol !== "https:") throw new Refused("the registry leads to a server without TLS", 502);
@@ -108,24 +120,24 @@ async function get(base: string, repository: string, path: string, method: strin
   return send(url, method, headers, token.value);
 }
 
-/** Docker Hub, or its copy at Google while Docker Hub says that there were too many pulls. */
-async function dockerHub(repository: string, path: string, method: string, headers: Record<string, string>, env: Env): Promise<Response> {
+/** Docker Hub, or its copy at Google while Docker Hub says that there were too many pulls. The copy has not all tags. */
+async function dockerHub(repository: string, path: string, method: string, headers: Record<string, string>, env: Env): Promise<{ r: Response; copied?: boolean }> {
   const { DOCKERHUB_USERNAME: user, DOCKERHUB_TOKEN: password } = env;
   const login = user && password ? `Basic ${btoa(`${user}:${password}`)}` : "";
   let limit: Response | Refused;
   try {
     limit = await get("https://registry-1.docker.io", repository, path, method, headers, login);
-    if (limit.status !== 429) return limit;
+    if (limit.status !== 429 || path.startsWith("tags/")) return { r: limit };
   } catch (e) {
-    if (!(e instanceof Refused) || e.status !== 429) throw e;
+    if (!(e instanceof Refused) || e.status !== 429 || path.startsWith("tags/")) throw e;
     limit = e;
   }
   const copy = await get(DOCKER_HUB_COPY, repository, path, method, headers).catch(() => null);
   console.warn(`Docker Hub: too many pulls, ${DOCKER_HUB_COPY} says ${copy?.status ?? "nothing"} for ${repository}/${path}`);
-  if (copy?.ok) return copy;
+  if (copy?.ok) return { r: copy, copied: true };
   await copy?.body?.cancel();
   if (limit instanceof Refused) throw limit;
-  return limit;
+  return { r: limit };
 }
 
 async function mirror(request: Request, env: Env): Promise<Response> {
@@ -139,16 +151,16 @@ async function mirror(request: Request, env: Env): Promise<Response> {
   const digest = reference.includes(":");
   if (!REPOSITORY.test(repository) || (kind === "blobs" && !digest) || (kind === "tags" && reference !== "list")) throw new Refused("not found", 404);
   // A query is a part of the key of the cache: ?1, ?2, ... would be a new pull each
-  if (![...url.searchParams.keys()].every((k) => kind === "tags" && (k === "n" || k === "last"))) throw new Refused("not found", 404);
+  if (request.url.includes("?") && !(kind === "tags" && /^\?(n|last)=[\w.-]+(&(n|last)=[\w.-]+)?$/.test(url.search))) throw new Refused("not found", 404);
 
   const headers: Record<string, string> = { ...AGENT, "Accept-Encoding": "identity" };
   if (kind === "manifests") headers.Accept = MANIFESTS;
   const range = request.headers.get("Range"); // only without Workers Caching
   if (range && kind === "blobs") headers.Range = range;
-  const path = `${kind}/${reference}${url.searchParams.size ? `?${url.searchParams}` : ""}`;
-  const r = await (registry === DOCKER_HUB
-    ? dockerHub(repository, path, request.method, headers, env)
-    : get(`https://${registry}`, repository, path, request.method, headers));
+  const path = `${kind}/${reference}${url.search}`;
+  const { r, copied } = registry === DOCKER_HUB
+    ? await dockerHub(repository, path, request.method, headers, env)
+    : { r: await get(`https://${registry}`, repository, path, request.method, headers) };
 
   const answer = new Headers();
   for (const h of ANSWER_HEADERS) {
@@ -163,9 +175,10 @@ async function mirror(request: Request, env: Env): Promise<Response> {
     answer.set("Cache-Control", "public, max-age=31536000, immutable, no-transform");
   } else {
     // The browser asks each time. Cloudflare answers for an hour itself, and for a day more while it asks the
-    // registry behind that: each question for a tag counts for the limit of Docker Hub.
+    // registry behind that, or has no answer: each question for a tag counts for the limit of Docker Hub. The
+    // tags of the copy may be older.
     answer.set("Cache-Control", "no-cache");
-    answer.set("Cloudflare-CDN-Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
+    answer.set("Cloudflare-CDN-Cache-Control", copied ? "public, max-age=300, stale-if-error=0" : "public, max-age=3600, stale-while-revalidate=86400, stale-if-error=86400");
   }
   return new Response(r.body, { status: r.status, headers: answer });
 }
@@ -200,7 +213,7 @@ export default {
       h.set("Access-Control-Allow-Origin", origin);
       h.set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Docker-Content-Digest, Link, Retry-After");
     }
-    // The cache keeps an answer for each origin, so a page that is not allowed never gets one from there
+    // The cache keeps an answer for each origin, so a page that is not allowed does not get the one of another
     h.set("Vary", "Origin");
     // an image can have any bytes, which must be no page on the origin of the Worker
     h.set("X-Content-Type-Options", "nosniff");

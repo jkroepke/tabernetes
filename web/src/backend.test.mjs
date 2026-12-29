@@ -37,24 +37,6 @@ test("only some features", () => {
   assert.equal(withBackend({ backend: "https://backend.example.com", turn: false }).turn, false);
 });
 
-test("images and index from other servers", () => {
-  // only a mirror, such as the Cloudflare Worker: the page asks it for nothing else
-  const alone = withBackend({ backend: { mirror: "https://lab.workers.dev/" } });
-  assert.deepEqual(alone.registry["ghcr.io"], { url: "https://lab.workers.dev/mirror/ghcr.io" });
-  assert.deepEqual([alone.relay, alone.turn, alone.gateway], [undefined, undefined, undefined]);
-
-  const { registry, relay } = withBackend({ backend: { url: "https://me:secret@backend.example.com", mirror: "https://lab.workers.dev" } });
-  assert.equal(relay, "https://backend.example.com/relay");
-  const e = mirrorEndpoint(registry["docker.io"]);
-  assert.deepEqual([e.url, e.headers, e.parts, e.partsHeaders], ["https://lab.workers.dev/mirror/docker.io", undefined, "https://backend.example.com/index/docker.io", { Authorization: `Basic ${btoa("me:secret")}` }]);
-
-  // the login of the mirror is not for the other server
-  const other = mirrorEndpoint(withBackend({ backend: { mirror: "https://me:secret@a.example.com", index: "https://b.example.com" } }).registry["docker.io"]);
-  assert.deepEqual([other.headers, other.parts, other.partsHeaders], [{ Authorization: `Basic ${btoa("me:secret")}` }, "https://b.example.com/index/docker.io", {}]);
-  assert.equal(withBackend({ backend: { url: "https://backend.example.com", features: ["relay"], mirror: "https://lab.workers.dev" } }).registry["docker.io"].parts, undefined);
-  assert.throws(() => withBackend({ backend: { index: "https://b.example.com" } }), /or mirror/);
-});
-
 test("a token brings the gateway", () => {
   const { gateway } = withBackend({ backend: { url: new URL("https://backend.example.com"), token: "secret" } });
   assert.deepEqual(gatewayOption(gateway), { url: "wss://backend.example.com/gateway", token: "secret" });

@@ -138,7 +138,7 @@ createCluster({
 });
 ```
 
-A login in the URL (Basic auth) goes only to that mirror, as `Authorization` header. It keeps bots away but
+A login in the URL (Basic auth) goes to that mirror and its `parts`, as `Authorization` header. It keeps bots away but
 is no secret, because everybody can read it in the source of the page.
 [Embedding](Embedding#npm-package) lists the headers that a mirror must send. The attribute `data-registry` takes the
 same map as JSON.

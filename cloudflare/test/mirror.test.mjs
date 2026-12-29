@@ -33,6 +33,7 @@ beforeEach((t) => {
         if (url.pathname.endsWith("/none")) return new Response("{}", { status: 404 });
         return new Response("manifest", { headers: { "Content-Type": "application/vnd.oci.image.index.v1+json", "Docker-Content-Digest": digest, "Set-Cookie": "a=b" } });
       case "cdn.example.net": {
+        if (hub.cdn) return hub.cdn();
         const range = headers.get("Range")?.match(/(\d+)-(\d+)/);
         return range ? new Response("0123456789".slice(+range[1], +range[2] + 1), { status: 206, headers: { "Content-Range": `bytes ${range[1]}-${range[2]}/10` } })
           : new Response("0123456789", { headers: { "Content-Type": "text/html" } });
@@ -87,6 +88,24 @@ test("the login goes to the token server only", async () => {
   assert.deepEqual(asked.filter((a) => a.headers.get("Authorization") === basic).map((a) => new URL(a.url).host), ["auth.docker.io"]);
 });
 
+test("the login does not go where a challenge leads", async () => {
+  const env = { DOCKERHUB_USERNAME: "joe", DOCKERHUB_TOKEN: "secret" };
+  const challenge = () => new Response("", { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="https://evil.example/token"' } });
+  hub.realm = "https://evil.example/token";
+  assert.equal((await ask(image("manifests/latest"), { env })).status, 502);
+  hub.realm = undefined;
+  hub.cdn = challenge;
+  assert.equal((await ask(image(`blobs/${digest}`), { env })).status, 502);
+  assert.ok(asked.every((a) => !a.url.includes("evil")));
+});
+
+test("a packed answer is refused", async () => {
+  hub.cdn = () => new Response("x", { headers: { "Content-Encoding": "gzip" } });
+  const r = await ask(image(`blobs/${digest}`));
+  assert.equal(r.status, 502);
+  assert.equal(r.headers.get("Cache-Control"), "no-store");
+});
+
 test("nothing without TLS", async () => {
   hub.location = "http://cdn.example.net/layer";
   assert.equal((await ask(image(`blobs/${digest}`))).status, 502);
@@ -98,7 +117,10 @@ test("nothing without TLS", async () => {
 
 test("the copy of docker hub when there were too many pulls", async () => {
   hub.answer = () => new Response("", { status: 429, headers: { "Retry-After": "60" } });
-  assert.equal(await (await ask(image("manifests/latest"))).text(), "copy");
+  const copy = await ask(image("manifests/latest"));
+  assert.equal(await copy.text(), "copy");
+  assert.match(copy.headers.get("Cloudflare-CDN-Cache-Control"), /max-age=300,/);
+  assert.equal((await ask(image("tags/list"))).status, 429);
   const rare = await ask(`/mirror/docker.io/v2/me/rare/manifests/latest`);
   assert.equal(rare.status, 429);
   assert.equal(rare.headers.get("Retry-After"), "60");
@@ -119,7 +141,7 @@ test("only the pages in ORIGIN", async () => {
   const path = `/mirror/ghcr.io/v2/a/b/manifests/latest`;
   for (const [origin, list, ok] of [
     [page, page, true], [page, `https://a.example, ${page}/`, true], [page, "", false], [page, "*", false],
-    ["https://www.example.com.evil.example", page, false], ["http://www.example.com", page, false], ["null", page, false], ["null", "", false],
+    ["https://WWW.example.com", page, false], ["https://www.example.com.evil.example", page, false], ["http://www.example.com", page, false], ["null", page, false], ["null", "", false],
     ["http://localhost:1313", "", true], ["http://127.0.0.1:8080", "", true], ["http://lab.localhost", "", true],
     ["http://localhost.evil.example", "", false], ["http://localhost:1313", page, false],
   ]) {
@@ -145,7 +167,7 @@ test("no open proxy", async () => {
     "/mirror/ghcr.io/v2/a//b/manifests/latest": 404,
     "/mirror/ghcr.io/v2/a/..%2fb/manifests/latest": 404, "/mirror/ghcr.io/token": 404,
     "/mirror/ghcr.io/v2/a/b/blobs/latest": 404, "/mirror/ghcr.io/v2/a/b/blobs/uploads/": 404, "/mirror/ghcr.io/v2/a/b/tags/other": 404,
-    "/mirror/ghcr.io/v2/a/b/manifests/latest?1": 404, "/mirror/ghcr.io/v2/a/b/tags/list?n=2&last=x": 200, "/mirror/ghcr.io/v2/a/b/tags/list?x=2": 404,
+    "/mirror/ghcr.io/v2/a/b/manifests/latest?1": 404, "/mirror/ghcr.io/v2/a/b/manifests/latest?": 404, "/mirror/ghcr.io/v2/a/b/tags/list?&": 404, "/mirror/ghcr.io/v2/a/b/tags/list?n=2&last=x": 200, "/mirror/ghcr.io/v2/a/b/tags/list?x=2": 404,
   })) assert.equal((await ask(path)).status, status, path);
   assert.deepEqual(asked.map((a) => a.url), ["https://ghcr.io/v2/a/b/tags/list?n=2&last=x"]);
   assert.equal((await ask("/mirror/ghcr.io/v2/a/b/manifests/latest", { method: "PUT", body: "x" })).status, 405);

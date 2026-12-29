@@ -9,7 +9,7 @@ enough for a small lab.
 Set `ORIGIN` to the address of your page. Then tell the page about the Worker:
 
 ```js
-createCluster({ terminal: element, assets: "/tabernetes/", backend: { mirror: "https://tabernetes-mirror.<you>.workers.dev" } });
+createCluster({ terminal: element, assets: "/tabernetes/", backend: { url: "https://tabernetes-mirror.<you>.workers.dev", features: ["mirror"] } });
 ```
 
 ## Try it on your computer

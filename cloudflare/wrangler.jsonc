@@ -11,7 +11,7 @@
     "ORIGIN": "",
     "REGISTRY_MIRROR": "docker.io,ghcr.io,quay.io,registry.k8s.io"
   },
-  // Cloudflare keeps the images, also when a new version of the Worker comes
-  "cache": { "enabled": true, "cross_version_cache": true },
+  // Cloudflare keeps the images. Each version of the Worker has a cache of its own
+  "cache": { "enabled": true },
   "observability": { "enabled": true }
 }

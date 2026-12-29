@@ -38,13 +38,14 @@ npm ci
 npx wrangler deploy --var ORIGIN:https://www.example.com
 ```
 
-Cloudflare shows the address of the Worker at the end. The page gets it as `mirror`:
+Cloudflare shows the address of the Worker at the end. The page gets it as
+a `backend` that has only a mirror:
 
 ```js
 createCluster({
   terminal: document.getElementById("terminal"),
   assets: "/tabernetes/",
-  backend: { mirror: "https://tabernetes-mirror.example.workers.dev" },
+  backend: { url: "https://tabernetes-mirror.example.workers.dev", features: ["mirror"] },
 });
 ```
 
@@ -74,7 +75,7 @@ stay. If you change `REGISTRY_MIRROR`, tell the page the names too, with
 ## Limits
 
 - **100,000 requests per day** on the [free plan](https://developers.cloudflare.com/workers/platform/limits/). The
-  first nginx pod of a visitor makes about 12, and about 60 with the index of a backend. After that, the Worker
+  first nginx pod of a visitor makes about 12, and up to 80 with the index of a backend. After that, the Worker
   answers with an error until midnight UTC, and costs nothing.
 - **Docker Hub** counts pulls by address, and Workers share theirs with other customers of Cloudflare. Three
   things help:
@@ -101,17 +102,27 @@ The Worker only reads, only from the registries of its list, and only for the pa
 the address of the page by itself, and a page cannot change it. This is no login: a program can send any address, and
 then use up your requests of the day.
 
+Each deployment starts with an empty cache, so a change of `ORIGIN` or `REGISTRY_MIRROR` counts at once.
+
 ## Together with a backend
 
 The Worker can bring the images, and a [backend](Backend) on your server the rest: the index, the relay and so on.
-Your server then has less traffic, and pods still start before their whole image is there:
+Your server then has less traffic, and pods still start before their whole image is there. The option
+`registry` wins over the backend, one registry at a time:
 
 ```js
-backend: {
-  url: "https://backend.example.com",
-  mirror: "https://tabernetes-mirror.example.workers.dev",
-},
+createCluster({
+  terminal: element,
+  assets: "/tabernetes/",
+  backend: "https://backend.example.com",
+  registry: {
+    "docker.io": {
+      url: "https://tabernetes-mirror.example.workers.dev/mirror/docker.io",
+      parts: "https://backend.example.com/index/docker.io",
+    },
+  },
+});
 ```
 
-The backend reads each layer once itself to make the index, so its `REGISTRY_MIRROR` needs the same registries.
-With `index` in place of `url`, the page uses nothing but the index of the backend.
+The backend reads each layer once itself to make the index, so its `REGISTRY_MIRROR` needs the same registries. This does
+not work with a login in front of the backend: the page would send it to the Worker too.
