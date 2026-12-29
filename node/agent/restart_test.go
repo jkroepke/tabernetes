@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +38,9 @@ func TestRestart(t *testing.T) {
 		sdp, err := answer(tab.LocalDescription().SDP)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if !strings.Contains(sdp, "a=candidate") {
+			t.Fatal("the answer has no addresses")
 		}
 		if err := tab.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: sdp}); err != nil {
 			t.Fatal(err)

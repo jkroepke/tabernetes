@@ -141,9 +141,18 @@ decided something.
   and ping between all pods):
   - Pods of two Docker nodes do not notice that the browser is away. A paused node is back within 0.1 s, with its connections.
   - `join`: a cut of 8 s is over after 9 s and open connections go on. After 16.5 s the node is out for good.
-  - `join --keep`: the tab dials again as soon as the connection is `disconnected`, and that closes the old one. So open
-    connections from the browser break after 7 to 11 s, where those of `join` hold up to 16 s. The node answers 2 to 4 s after
-    the end of a cut or pause of 40 s, 14 s after `docker restart`, 3.6 s after a reload of the page, 18 s after the relay is back.
+  - `join --keep`: the tab offers the same connection again with an ICE restart (`restart` in `web/src/join.ts`, `peerOf` in
+    `node/agent/main.go`), and both sides keep it for 5 minutes (Joe, 2026-12-29). Before, it dialed anew as soon as the connection was
+    `disconnected`, and open connections from the browser broke after 7 to 11 s. Now all data of the open TCP connections
+    arrived after cuts of 8, 40, 100 and 130 s and a pause of 40 s, 0.1 to 2.5 s after the end, or 13 s if the relay was away for 100 s too. A
+    tab that was there before the node joined does the same. The node answers 13 s after `docker restart`, 4 s after a reload of the page.
+  - Each side knows the connection by the fingerprint of the other certificate, which is new for each connection. So an older node image
+    makes a new connection, and an older page gets one.
+  - The offer of an ICE restart needs `gatheringComplete(…, again)`: the state is still `complete` in Chromium, and without waiting it had no
+    addresses. The tests did not show it, because there the browser reaches the port of the node by itself.
+  - Firefox closes the data channels when a connection fails, about 20 s after the cut. Then it dials anew.
+  - SCTP waits up to 60 s between two tries (`SetSCTPRTOMax`: 5 s), and the stream of the relay may be dead after an outage without an
+    error, because pasta answers for it: the agent subscribes again when a tab is lost, and when nothing came for 2 minutes (`renew`).
   - Once, after a reload of the page, a new node and the old one did not reach each other for about 30 s: probably flannel
     on the old node, whose watch waits longer after each failure, as in every cluster.
 - LAN join: publish the UDP port on all interfaces and pass

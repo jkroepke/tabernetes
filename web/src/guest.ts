@@ -197,6 +197,7 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
   // joined tells the guest its name and its new key. Until it has that, it calls with the one before.
   const joined = async (guest: Guest) => {
     const key = newKey(), forget = await wait(key);
+    if (guest.ended) return;
     guest.wire.send({ t: "joined", name: guest.name, key });
     void guest.wire.settled().then(forget);
     changed({ state: "joined", name: guest.name, pc: guest.pc });

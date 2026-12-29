@@ -247,11 +247,13 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   - An ICE restart instead (tried first): Firefox closes the data channels when the connection fails, so it has only about 20 s.
     For the Docker nodes it is used, see `node/AGENTS.md`.
   - Who ends on purpose closes the data channel while the connection works (`works`): then the other side ends at once. A closed tab does that
-    too (`pagehide`). A crash looks like an outage, so the node stays `NotReady` for 5 minutes.
+    too (`pagehide`). So a guest closes its old connection only after the cluster has taken the new one: the old one may have come back there. A crash looks like an outage, so the node stays `NotReady` for 5 minutes.
   - The kubelet of a guest runs in the control plane and does not notice an outage. `nodeAway` tells it (`setAway` in
     `tabnode.go`): no lease, so the node is `NotReady` after about 50 s, and failed probes do not count. A wire that gets no confirmation for
     3 s says so before the browser does: a liveness probe with a period of 1 s and three tries would kill the container first.
+    One that gives up sooner still does.
     Afterwards the kubelet writes the status of the pods again: the node lifecycle controller has marked them as not ready, and never takes that back.
+  - At most 64 MiB wait for the other side (`KEPT` in `wire.ts`), then the guest is out: a pod that logs 1 MB/s has a minute, not five.
   - The key of the link is in the tab that made it. When that one closes or reloads, the guest calls nobody.
 - **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.ts`, Joe,
   2026-12-28: a choice between the virtual and the real kubelet): the guest runs `nodeVM` of `vmnode.ts`,
