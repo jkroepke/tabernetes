@@ -1789,6 +1789,37 @@ and its return 110 to 160. What did not pay:
 - **Functions of up to 16 instructions with branches in the place of their call**: WordPress and SQLite leave their modules
   as often as before, because most of their small calls were stubs of the PLT.
 
+## A jump hands over the block (2026-12-29)
+
+Until then every module looked up in its map which block starts at the pc, at its start and at each jump of its own. Now who enters it
+says the number ("Design" in [AGENTS.md](AGENTS.md)). `mise run bench` in Chrome 159 on an M4, medians, against the build before it:
+
+| | before | after | |
+| --- | ---: | ---: | ---: |
+| PostgreSQL, reads and writes, tx/s | 6036, 1605 | 6441, 1681 | +6.7, +4.7 % |
+| nginx, requests/s | 6710 | 7129 | +6.2 % |
+| WordPress, pages/s | 2.962 | 3.028 | +2.2 % |
+| Redis, SET/s and GET/s | 130700, 143500 | 132700, 147100 | +1.5, +2.5 % |
+| Node.js, requests/s | 2357 | 2413 | +2.4 % |
+| SQLite, 1/s | 1.410 | 1.427 | +1.1 % |
+| CoreMark | 15580 | 14870 | -4.6 % |
+| starts of nginx, Python, Node.js, ms | 185, 1194, 215 | 189, 1185, 214 | -2.2, +0.8, +0.5 % |
+| starts of Java, PostgreSQL, WordPress, ms | 1039, 3773, 2344 | 1023, 3656, 2310 | +1.6, +3.2, +1.5 % |
+
+CPU time: nginx -5 %, Redis and SQLite -4 %, the starts -1.5 %, CoreMark +6 %. With 2 CPUs and in a node, CoreMark loses 1 %.
+
+CoreMark runs 4 % fewer Arm instructions than before and takes the dispatch as often, about once per 14 instructions of the program, and is slower
+all the same. In a second run (two browsers, 8 values of the build before it, CoreMark within 1 % between tabs) two other forms were no better:
+
+| | CoreMark | nginx |
+| --- | ---: | ---: |
+| as it is | -3.4 % | +8.6 % |
+| a jump inside a page looks the number up | -3.9 % | +5.8 % |
+| a module looks its first block up itself | -6.1 % | +5.8 % |
+
+One tab per build is one sample, however many values it has: `luajit-loop` was 14 % apart in two tabs with the same files, and always
+within 1 % in one tab.
+
 ## The first numbers (2026-12-24)
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this
