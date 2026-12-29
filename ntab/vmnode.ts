@@ -1,7 +1,7 @@
 // A real node in this tab (join --here): the node image of join, with the
 // unmodified kubelet, containerd, crun, kube-proxy and flannel, runs in a VM
 // like a pod (vm.ts, podworker.ts), on a kernel that has what a node needs
-// (cgroups, bridge, VXLAN, netfilter, overlayfs).
+// (cgroups, veth, VXLAN, netfilter, overlayfs).
 //
 // There is no WebRTC. The network card of the VM ends in its worker: a
 // connection to 100.80.0.1:6443 goes to the kube-apiserver, the kube-apiserver

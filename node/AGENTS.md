@@ -50,6 +50,10 @@ decided something.
   Linux removes that module in 2027, and 7.4, 7.3.11 and 6.18.71 already have none in a user namespace, so in
   this node. flannel v0.28.10 ended there (tried in a user namespace on our 7.3.11 kernel), v0.29.0 only warns.
   With `ptp`, the kernel routes between the pods. `docker.cjs` runs without the module in the CI.
+  - A saved cluster gets the new addons, but its paired nodes keep their old image, which has no `ptp`. So the init
+    container `install-cni` writes a configuration with the bridge there.
+  - An address of the node's subnet that no pod has goes to the default gateway now. In a tab, the page refuses it
+    (`outbound` in `nodenet.go`). Traced in the code, not measured.
 
 ## A node in the tab
 
