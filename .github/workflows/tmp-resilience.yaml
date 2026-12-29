@@ -44,7 +44,7 @@ jobs:
             sleep 10
           done
           mkdir -p dist && tar -xzf .build/tabernetes.tar.gz -C dist
-          (cd web && npm ci --silent && kernel="$(cat ../dist/vm/licenses/linux-release.txt)" &&
+          cp tmp-resilience/wasm_exec.js.txt web/src/wasm_exec.js; (cd web && npm ci --silent && kernel="$(cat ../dist/vm/licenses/linux-release.txt)" &&
           npx esbuild src/index.ts --bundle --minify --format=esm --target=es2022 --define:TABERNETES_IMAGE='"jkroepke/tabernetes:latest"' --define:TABERNETES_VERSION='"dev"' --define:KERNEL_VERSION="\"$kernel\"" --outfile=../dist/tabernetes.js --log-level=warning &&
           npx esbuild src/cluster.ts --bundle --minify --format=iife "--tsconfig-raw={}" --target=es2022 --define:TABERNETES_VERSION='"dev"' --outfile=../dist/cluster.js --log-level=warning &&
           npx esbuild src/vmworker.ts --bundle --minify --format=iife "--tsconfig-raw={}" --target=es2022 --define:TABERNETES_VERSION='"dev"' --outfile=../dist/vmworker.js --log-level=warning)

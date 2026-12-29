@@ -110,7 +110,7 @@ export function wire(channel: RTCDataChannel, { first, onMessage, filter = (m) =
 
   // ---- frames ----
   interface Frame { frame: Uint8Array<ArrayBuffer>; packets: boolean }
-  const queue: Frame[] = [];
+  let queue: Frame[] = [];
   let kept: Frame[] = [], confirmed = 0; // sent, but not confirmed yet, and the number of those before them
   let bytes = 0; // of queue and kept
   let waiting = 0, waitingFrames = 0; // of the packets in queue. A download beside them must not count
@@ -267,7 +267,7 @@ export function wire(channel: RTCDataChannel, { first, onMessage, filter = (m) =
     dc.onmessage = ({ data }) => receive(data);
     told = got; // RESUME said it
     for (const f of kept) count(f, 1);
-    queue.unshift(...kept);
+    queue = kept.concat(queue);
     kept = [];
     reach(true);
     flush();
