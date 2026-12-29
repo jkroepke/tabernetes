@@ -28,9 +28,10 @@
 - A private window has little room for images: Chrome gives it 5 to 7 % of the
   memory of your computer. A pod whose image does not fit says `no space left on
   device`.
-- The pods of a node with Docker (`join --docker`) do not reach the pods in
-  browsers, and those reach them with TCP only, not UDP. All other pods reach
-  each other ([Pod network](Pod%20Network#pods-on-other-nodes)).
+- The pods of a node with Docker (`join --docker`) and those in browsers reach each
+  other only with a node image of the same release as the page, or a newer one
+  ([Pod network](Pod%20Network#a-node-with-docker)). With an older one, pods in browsers reach
+  them with TCP only, and not the other way round.
 - Pods in the tab reach the outside only with HTTP on port 80, unless the page
   has a [gateway](Internet%20for%20Pods) or a Docker node is connected.
 - The address of a LoadBalancer Service and the node ports exist inside the

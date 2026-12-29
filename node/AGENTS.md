@@ -60,6 +60,27 @@ decided something.
   - An address of the node's subnet that no pod has goes to the default gateway now. In a tab, the page refuses it
     (`outbound` in `nodenet.go`). Traced in the code, not measured.
 
+## The pods of a node in Docker and those in browsers
+
+- **Plain IP packets over a data channel** (`podnet.go`, `web/src/nodepods.ts`; Joe, 2026-12-29). Not VXLAN: the tabs have no flannel, so the page
+  would have to pack and unpack it for them. Not IPIP: pasta does not pass it, so the nodes in Docker would lose each other.
+- The agent has a TUN device with the routes `10.244.0.0/16` and `100.80.0.0/23`. flannel has a longer prefix for each node that it knows,
+  so the nodes in Docker keep their VXLAN.
+- **flannel also has routes for the nodes of `join --here`**, whose VXLAN address (100.80.0.x) exists in the browser only. The kernel sends
+  VXLAN out of `eth0` whatever the routes say. So the agent looks into the FDB of `flannel.1` and takes the network of such a node with two /25
+  routes, which win over the /24. In the other direction, the worker of the node in the tab unpacks the VXLAN packets for
+  a node in Docker (`unpacked` in `ntab/nodenet.ts`).
+- Node to node (`100.80.0.x`) uses the BroadcastChannel of the nodes in the tab.
+- The channel is reliable and ordered: an outage then costs open connections nothing but time, as with other browsers. When it is full, packets get lost,
+  which is how TCP in the pods learns the speed. At most 1 MiB waits in the page: more only makes every packet late.
+- **What the page may send** (`incoming`): only to the pods of the node and to the node, never something that the kernel would route on, to the
+  internet or the LAN. No IP options (source routes). With the network of the host (`--network host` and `--privileged`) not to the node either, because its
+  addresses are those of the host there. The browsers of other people (`join --remote`) send packets this way, too.
+- The routes stay without a tab, so that open connections wait for it. An address of the own subnet without a pod is `unreachable`.
+- Headless Chromium in the cloud, the agent beside it without a kubelet: 45 MB/s in each direction, ping 1.4 to 1.8 ms, a new HTTP connection
+  2 to 3.5 ms. A transfer went on when the tab that carried it closed.
+- Test: `e2e/docker.cjs` (CI), and with all kinds of nodes `e2e/nodes.cjs` with `DOCKER_IMAGE`.
+
 ## A node in the tab
 
 - **A real node in the tab** (`join --here`, `vmnode.ts`, `nodeNetwork` in

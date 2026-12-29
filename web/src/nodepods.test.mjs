@@ -1,0 +1,139 @@
+// node --test web/src/nodepods.test.mjs: the way to the pods of a node of join --docker, with MessagePorts in place of data
+// channels. e2e/docker.cjs has the agent of a node.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { checksum } from "../../vm/host/flows.ts";
+import { NodePods, nodeConnected, nodeLost, nodeMoved } from "./nodepods.ts";
+
+const HELLO = 8, PACKETS = 9, UDP = 17;
+const NODE = "100.80.0.3", POD = "10.244.2.7", TAB_POD = "10.244.1.4";
+
+function udp(from, to, port, toPort, data) {
+  const b = new Uint8Array(28 + data.length), v = new DataView(b.buffer);
+  b[0] = 0x45;
+  v.setUint16(2, b.length);
+  b[8] = 64;
+  b[9] = UDP;
+  b.set(from.split("."), 12);
+  b.set(to.split("."), 16);
+  v.setUint16(20, port);
+  v.setUint16(22, toPort);
+  v.setUint16(24, 8 + data.length);
+  b.set(data, 28);
+  v.setUint16(10, checksum(b, 0, 20));
+  return b;
+}
+const shown = (p) => { const v = new DataView(p.buffer, p.byteOffset); return [p.subarray(12, 16).join("."), p.subarray(16, 20).join("."), v.getUint16(20), v.getUint16(22), p[28]]; };
+
+// an agent with its channels: features as behind its hello, got has the packets of each message
+function agent(features = 2) {
+  const channels = [], got = [];
+  const open = async (label) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.label = label;
+    port1.onmessage = ({ data }) => {
+      if (data === null) { port1.ended = true; port1.close(); return; }
+      const b = new Uint8Array(data);
+      if (b[0] === HELLO) port1.postMessage((label === "gateway" ? Uint8Array.of(HELLO, 0, 0, 0, 0, features) : Uint8Array.of(HELLO)).buffer);
+      if (b[0] !== PACKETS) return;
+      const m = [];
+      for (let at = 1; at < b.length; at += b[at + 2] << 8 | b[at + 3]) m.push(shown(b.subarray(at)));
+      got.push([channels.indexOf(port1), m]);
+    };
+    if (label === "pods") channels.push(port1);
+    return port2;
+  };
+  const send = (n, ...packets) => channels[n].postMessage(Uint8Array.from([PACKETS, ...packets.flatMap((p) => [...p])]).buffer);
+  return { channels, got, open, send };
+}
+
+// Go: it sends every flow to the pod of a tab, which has a port for its packets
+function control(t) {
+  const asked = [], pod = [], peers = [], links = [];
+  globalThis.tabernetes = {
+    nodeNetwork(name, me) {
+      peers.push(me);
+      const other = { ended: false, link(_, port) { links.push(port); port.onmessage = ({ data }) => pod.push(...data.f.map((f, i) => shown(new Uint8Array(f, 14, data.n[i] - 14)))); }, unlink() {} };
+      me.ondial = (id, proto, from, ip, port) => { asked.push([proto, from, ip, port]); me.forward(id, ip, port, other); };
+      return { ip: NODE, cluster: "test" };
+    },
+  };
+  t.after(() => { for (const p of peers) p.close(); for (const l of links) l.close(); delete globalThis.tabernetes; });
+  const answer = (...packets) => {
+    const f = packets.map((p) => { const b = new Uint8Array(14 + p.length); b[12] = 8; b.set(p, 14); return b; });
+    links.at(-1).postMessage({ f: f.map((b) => b.buffer), n: f.map((b) => b.length), s: [] });
+  };
+  return { asked, pod, peers, answer };
+}
+
+test("the packets of a node go to the pod, and the answers come back in one message", async (t) => {
+  const a = agent(), go = control(t);
+  await nodeConnected("node-1", a.open);
+  await sleep(20);
+  a.send(0, udp(POD, TAB_POD, 4000, 53, [1]), udp(POD, TAB_POD, 4000, 53, [2]), udp(POD, "192.168.1.1", 4000, 53, [3]));
+  await sleep(20);
+  assert.deepEqual(go.asked, [["UDP", POD, TAB_POD, 53]], "one flow, and nothing outside of the cluster");
+  assert.deepEqual(go.pod, [[POD, TAB_POD, 4000, 53, 1], [POD, TAB_POD, 4000, 53, 2]]);
+  go.answer(udp(TAB_POD, POD, 53, 4000, [8]), udp(TAB_POD, POD, 53, 4000, [9]));
+  await sleep(20);
+  assert.deepEqual(a.got, [[0, [[TAB_POD, POD, 53, 4000, 8], [TAB_POD, POD, 53, 4000, 9]]]]);
+});
+
+test("a flow goes on over the channel of another tab", async (t) => {
+  const a = agent(), go = control(t);
+  await nodeConnected("node-2", a.open);
+  await sleep(20);
+  a.send(0, udp(POD, TAB_POD, 4000, 53, [1]));
+  await sleep(20);
+  nodeMoved("node-2");
+  await sleep(20);
+  assert.equal(a.channels.length, 2);
+  assert.ok(a.channels[0].ended);
+  a.send(1, udp(POD, TAB_POD, 4000, 53, [2]));
+  await sleep(20);
+  go.answer(udp(TAB_POD, POD, 53, 4000, [9]));
+  await sleep(20);
+  assert.equal(go.asked.length, 1);
+  assert.equal(go.pod.length, 2);
+  assert.deepEqual(a.got.map(([n]) => n), [1]);
+  // the last tab is away, and the node comes back
+  nodeLost("node-2");
+  a.channels[1].postMessage(null);
+  await sleep(20);
+  assert.equal(a.channels.length, 2);
+  await nodeConnected("node-2", a.open);
+  await sleep(20);
+  a.send(2, udp(POD, TAB_POD, 4000, 53, [3]));
+  await sleep(20);
+  assert.equal(go.asked.length, 1);
+  assert.equal(go.pod.length, 3);
+  // the node leaves the cluster, and its name comes again
+  go.peers[0].close();
+  await sleep(20);
+  assert.ok(a.channels[2].ended);
+  await nodeConnected("node-2", a.open);
+  assert.equal(go.peers.length, 2);
+});
+
+test("an older agent gets no such channel", async (t) => {
+  const a = agent(1), go = control(t);
+  await nodeConnected("node-3", a.open);
+  await sleep(20);
+  assert.deepEqual([a.channels.length, go.peers.length], [0, 0]);
+});
+
+test("the nodes in the browser reach the node over their switch", async (t) => {
+  const a = agent(), way = new NodePods(), nodes = new BroadcastChannel("tabernetes-nodes-switch"), seen = [];
+  t.after(() => { way.close(); nodes.close(); });
+  nodes.onmessage = ({ data }) => seen.push([data.to, shown(data.packet)]);
+  way.start(NODE, "switch");
+  way.up(a.open);
+  await sleep(20);
+  a.send(0, udp(NODE, "100.80.0.2", 1, 2, [1]));
+  nodes.postMessage({ to: (100 << 24 | 80 << 16 | 3) >>> 0, packet: udp("100.80.0.2", NODE, 2, 1, [2]) });
+  nodes.postMessage({ to: (100 << 24 | 80 << 16 | 4) >>> 0, packet: udp("100.80.0.2", "100.80.0.4", 2, 1, [3]) });
+  await sleep(20);
+  assert.deepEqual(seen, [[(100 << 24 | 80 << 16 | 2) >>> 0, [NODE, "100.80.0.2", 1, 2, 1]]]);
+  assert.deepEqual(a.got, [[0, [["100.80.0.2", NODE, 2, 1, 2]]]]);
+});

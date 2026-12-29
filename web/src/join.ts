@@ -10,6 +10,7 @@ import { serveTab } from "./bridge.ts";
 import { inviteGuest } from "./guest.ts";
 import { nodePeer } from "../../ctab/links.ts";
 import { nodeDown, nodeUp } from "../../ctab/nodegateway.ts";
+import { nodeConnected, nodeLost } from "./nodepods.ts";
 import { pipe } from "./tabs.ts";
 import { qrLines, qrSVG } from "./qr.ts";
 import { progressLine } from "./progress.ts";
@@ -113,6 +114,8 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
   joinPage?: string | URL;
 }) {
   const nodes: NodeEntry[] = [];
+  // the shared worker has the way to the pods of a node
+  const nodeThere = cluster ? nodeUp : nodeConnected, nodeGone = cluster ? nodeDown : nodeLost;
   const container = image + stunFlag(stun); // the end of a docker run, before other flags
   let pending: Pending | null = null;
   let seq = 0;
@@ -170,7 +173,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     if (cluster) cluster.rpc("nodeLeft", n).catch(() => {});
     else globalThis.tabernetes.dropNode(n);
     pc.close();
-    nodeDown(n);
+    nodeGone(n);
     drop(n);
     render();
   };
@@ -187,7 +190,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
   // portsOf returns what makes a data channel to the node for the pods that it is a gateway or mirror for (nodegateway.ts).
   const portsOf = (pc: RTCPeerConnection) => async (label: string) => {
     const { port1, port2 } = new MessageChannel();
-    pipe(await channels(pc)(label), port1, label === "gateway");
+    pipe(await channels(pc)(label), port1, label);
     return port2;
   };
 
@@ -201,14 +204,14 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       if (entry && connectionState === "connected") entry.lost = undefined;
       render();
       if (connectionState === "connected") {
-        void nodeUp(name, portsOf(pc));
+        void nodeThere(name, portsOf(pc));
         if (cluster && !up) {
           cluster.dataChannels.set(name, open);
           void cluster.rpc("meshUp", name);
         }
         up = true;
       } else if (connectionState === "failed") {
-        nodeDown(name);
+        nodeGone(name);
         // The connection to a paired node may come back, and keep ends it if not. Any other is over: free it and
         // its data channels. The node goes too (meshDown in cluster.ts): its agent ends without a connection.
         if (!paired.has(name)) pc.close();
@@ -260,7 +263,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     for (const s of paired.values()) clearTimeout(s.timer);
     paired.clear();
     dropGuests();
-    for (const n of nodes) { n.pc?.close(); nodeDown(n.info.name); }
+    for (const n of nodes) { n.pc?.close(); nodeGone(n.info.name); }
     nodes.length = 0;
     tell();
   };
@@ -273,7 +276,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     // connections, so that the docker nodes end like after the last tab.
     const down = () => {
       dropGuests();
-      for (const { pc, info } of nodes) { pc!.close(); nodeDown(info.name); }
+      for (const { pc, info } of nodes) { pc!.close(); nodeGone(info.name); }
       pending = null;
       render();
     };
@@ -336,7 +339,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       // A lost peer may come back by itself, but not over other addresses, and a restarted node never does.
       if (!["disconnected", "failed"].includes(cur.pc!.connectionState) || await restart(p, cur)) return true;
       cur.pc!.close();
-      nodeDown(p.name);
+      nodeGone(p.name);
     }
     drop(p.name);
     const pc = connection({ stun, turn });
@@ -399,7 +402,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     clearTimeout(s.timer);
     paired.delete(name);
     for (const n of nodes) if (n.info.name === name) n.pc?.close();
-    nodeDown(name);
+    nodeGone(name);
     for (let i = nodes.length - 1; i >= 0; i--) if (nodes[i].info.name === name) nodes.splice(i, 1);
     render();
   };

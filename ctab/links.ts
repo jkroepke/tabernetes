@@ -96,7 +96,9 @@ export function nodePeer(port: MessagePort) {
 // buffers}: the buffer of a large frame is used again (tcpip.ts, frame),
 // so the side that got more of them than it sent hands them back.
 const LINK_BATCH = 256 << 10, LINK_SPARES = 64, LINK_BULK = 96 << 10, LINK_SMALL = 16 << 10;
-export function podLinks(network: () => PacketNetwork | null | undefined) {
+// short: the runs of this network are short, so all packets of a run go in one message
+// (web/src/nodepods.ts).
+export function podLinks(network: () => PacketNetwork | null | undefined, short = false) {
   const links = new Map(); // number (peer) -> {port, send}
   return {
     // add opens the way with the number n to the worker at the other end of port.
@@ -104,7 +106,7 @@ export function podLinks(network: () => PacketNetwork | null | undefined) {
       let f: ArrayBuffer[] = [], sizes: number[] = [], size = 0, owed = 0;
       // The bytes that this run of the kernel sent and got, whether its end is asked for, and
       // whether the run before was part of a large transfer.
-      let run = 0, got = 0, asked = false, busy = false;
+      let run = 0, got = 0, asked = false, busy = short;
       const flush = () => {
         if (!f.length) return;
         const net = network()!, s = owed > 0 ? net.spares.splice(-owed) : [];
@@ -116,7 +118,7 @@ export function podLinks(network: () => PacketNetwork | null | undefined) {
         port.postMessage(m, s.length ? m.f.concat(s) : m.f);
       };
       const endRun = () => {
-        busy = run + got > (busy ? LINK_SMALL : LINK_BULK);
+        busy = short || run + got > (busy ? LINK_SMALL : LINK_BULK);
         run = got = 0;
         asked = false;
         flush();

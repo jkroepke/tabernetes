@@ -14,6 +14,8 @@ export const HELLO = 8;
 
 // What the agent can do besides, in a byte behind its hello. An older one says nothing there.
 const MIRROR = 1;
+/** its pods reach those in the browsers with IP packets, over a data channel "pods" (web/src/nodepods.ts) */
+export const PODS = 2;
 
 /** Makes a data channel to a node, "gateway" or "mirror", through that tab if it can. */
 type Open = (label: "gateway" | "mirror", tab?: string) => Promise<MessagePort>;
@@ -26,7 +28,7 @@ const TIMEOUT = 15000;
 // The agent says something every 30 s.
 const QUIET = 75000;
 
-const nodes = new Map<string, { open: Open; ok: boolean; mirror: boolean }>(); // name -> {open, ok: its agent is a gateway, mirror: and gets images}, in the order in which they came
+const nodes = new Map<string, { open: Open; ok: boolean; mirror: boolean; features: Promise<number> }>(); // name -> {open, ok: its agent is a gateway, mirror: and gets images}, in the order in which they came
 const listeners = new Set<Watcher>();
 let available = false;
 function changed() {
@@ -36,11 +38,12 @@ function changed() {
   for (const fn of listeners) fn(now);
 }
 
-/** The node is connected. It is a gateway if its agent says so. */
-export async function nodeUp(name: string, open: Open) {
+/** The node is connected. It is a gateway if its agent says so. Resolves to what the agent can do besides. */
+export async function nodeUp(name: string, open: Open): Promise<number> {
   const known = nodes.get(name);
-  if (known) { known.open = open; return; }
-  const node = { open, ok: false, mirror: false };
+  if (known) { known.open = open; return known.features; }
+  const features = Promise.withResolvers<number>();
+  const node = { open, ok: false, mirror: false, features: features.promise };
   nodes.set(name, node);
   const socket = new PortSocket(open("gateway"));
   node.ok = await new Promise<boolean>((resolve) => {
@@ -50,9 +53,12 @@ export async function nodeUp(name: string, open: Open) {
   });
   node.mirror = (socket.features & MIRROR) !== 0;
   socket.close();
-  if (nodes.get(name) !== node) return; // gone meanwhile
-  if (!node.ok) nodes.delete(name); // the next connection asks again
-  changed();
+  if (nodes.get(name) === node) {
+    if (!node.ok) nodes.delete(name); // the next connection asks again
+    changed();
+  } // else it is gone meanwhile
+  features.resolve(socket.features);
+  return socket.features;
 }
 
 /** The node is gone. */

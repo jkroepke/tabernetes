@@ -50,6 +50,15 @@ const lateFile = (host: NodeHost, m: StartMessage, image: PulledImage, path: str
   return null;
 });
 
+const VXLAN = 8472; // the port of flannel
+
+// unpacked returns the IP packet in a VXLAN packet of flannel, or null for any other packet.
+export function unpacked(p: Uint8Array) {
+  const udp = (p[0] & 15) * 4, inner = udp + 8 + 8 + 14; // the headers of UDP, VXLAN and Ethernet
+  if (p[9] !== UDP || (p[6] & 0x3f) << 8 | p[7] || p.length < inner + 20 || (p[udp + 2] << 8 | p[udp + 3]) !== VXLAN) return null;
+  return p[inner - 2] === 8 && p[inner - 1] === 0 ? p.subarray(inner) : null; // IPv4
+}
+
 // nodeNetwork is the network of a node (vmnode.ts): the kube-apiserver is
 // 100.80.0.1:6443, which the page connects, and the other addresses of
 // 100.80.0.0/24 are the nodes in this and other tabs. Their IP packets go from
@@ -134,6 +143,13 @@ export function nodeNetwork(host: NodeHost, machine: Machine, m: StartMessage, i
     if (net24 === me >>> 8) { // another node
       if (u === me) return false;
       nodes.postMessage({ to: u, packet: packet.slice() });
+      return true;
+    }
+    // flannel sends what is for the pods of a node in Docker to the address that the node has there. This
+    // is not its network, so the packet goes on like the one for the pod of a tab.
+    const inner = unpacked(packet);
+    if (inner && (inner[16] << 8 | inner[17]) === PODS) {
+      router.receive(inner);
       return true;
     }
     if (u >>> 16 !== PODS && net24 !== TABS) return false;

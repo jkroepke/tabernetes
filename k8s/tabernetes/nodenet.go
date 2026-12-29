@@ -17,6 +17,10 @@ import (
 // asks Go about each flow, like the worker of a pod does (vmPod.outbound), and
 // the packets go from worker to worker. In the other direction, reach in
 // clusternet.go finds the node.
+//
+// A node in Docker sends them to its agent, and they come over WebRTC to a router
+// in this worker (web/src/nodepods.ts). An agent of an older image cannot do that:
+// then the node has no nodeNet, and only TCP gets to its pods, through the kubelet.
 
 // nodeNet is the way of packets to a joined node.
 type nodeNet struct {
@@ -28,14 +32,15 @@ type nodeNet struct {
 	cidr string // of its pods, once it is known
 }
 
-// setNodeNetwork is called from JS with the peer of a node.
-func setNodeNetwork(name string, h js.Value) {
+// setNodeNetwork is called from JS with the peer of a node. It returns the address of the node, or ""
+// when the node is gone.
+func setNodeNetwork(name string, h js.Value) string {
 	nodesMu.Lock()
 	jn := nodes[name]
 	nodesMu.Unlock()
 	if jn == nil {
 		h.Call("close")
-		return
+		return ""
 	}
 	n := &nodeNet{name: name, ip: jn.ip, h: h}
 	n.dial = js.FuncOf(func(_ js.Value, a []js.Value) any {
@@ -45,6 +50,7 @@ func setNodeNetwork(name string, h js.Value) {
 	})
 	h.Set("ondial", n.dial)
 	jn.setNet(n)
+	return jn.ip
 }
 
 // setNet replaces the way to the node. Its connections end with the old one.

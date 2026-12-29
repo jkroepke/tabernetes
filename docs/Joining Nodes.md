@@ -245,8 +245,8 @@ flowchart LR
 ```
 
 - The node has a token to join, as a Docker node has: its kubelet talks to the kube-apiserver itself.
-- Its pods reach those of the tabs, of other browsers and of the nodes from `join --here`. Docker
-  nodes are not in that network.
+- Its pods reach those of the tabs, of other browsers, of the nodes from `join --here` and of nodes with Docker
+  ([Pod network](Pod%20Network#pods-on-other-nodes)).
 - After a reload the VM starts again, and the browser joins as a new node. A lost connection is like one of any
   other browser, but `kubectl exec`, `logs -f` and `port-forward` to its pods end.
 

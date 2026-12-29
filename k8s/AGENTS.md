@@ -342,6 +342,10 @@ request. Paths start at the root of the repository, or are names of files in `k8
   Each new connection to a pod on a node with Docker looks for the pod. That was a request with the limit of client-go (5 per
   second), so a ping took 2 s. Now the informer answers (`knownPod`), because a UDP flow without a way asks once per packet.
   Test: `e2e/nodes.cjs`.
+- **Tab pods and the pods of a node in Docker** (`nodenet.go`, `web/src/nodepods.ts`, `node/agent/podnet.go`, 2026-12-29): the same
+  `Router`, but in the shared worker, because no worker belongs to such a node. It shares the thread with Go, and the
+  port-forward that it replaces went through Go too. So its flows outlive the tab that carries the packets. The
+  numbers and the side of the node: "The pods of a node in Docker" in `node/AGENTS.md`.
 - **Large transfers, and the way to Go** (2026-12-25). Details and dead ends of the first three points:
   `vm/AGENTS.md`, "Network: large transfers".
   - Pod to pod: the packets of one run of a kernel go to the other worker
