@@ -45,7 +45,7 @@ a [way for the images](Outgoing%20Connections#images):
 createCluster({
   terminal: document.getElementById("terminal"),
   assets: "/tabernetes/",
-  outgoing: { images: [new URL("https://tabernetes-mirror.example.workers.dev"), "node"] },
+  outgoing: { images: [new URL("https://tabernetes.example.workers.dev"), "node"] },
 });
 ```
 
@@ -57,7 +57,7 @@ If the page has a Content Security Policy, its `connect-src` needs this address 
 Check it with the header that a browser sends:
 
 ```console
-$ curl -i -H 'Origin: https://www.example.com' https://tabernetes-mirror.example.workers.dev/mirror/docker.io/v2/library/nginx/manifests/alpine
+$ curl -i -H 'Origin: https://www.example.com' https://tabernetes.example.workers.dev/mirror/docker.io/v2/library/nginx/manifests/alpine
 HTTP/2 200
 ```
 
@@ -89,7 +89,7 @@ Put `http://localhost:8787` into `outgoing` in the development build of your pag
 
 Set the first two in `wrangler.jsonc` or with `--var`: a deployment replaces what you change in the dashboard. Secrets
 stay. If you change `REGISTRY_MIRROR`, tell the page the names too:
-`{ url: "https://tabernetes-mirror.example.workers.dev", registries: ["docker.io", "gcr.io"] }`.
+`{ url: "https://tabernetes.example.workers.dev", registries: ["docker.io", "gcr.io"] }`.
 
 ## Limits
 
@@ -134,7 +134,7 @@ createCluster({
   terminal: element,
   assets: "/tabernetes/",
   backend: "https://backend.example.com",
-  outgoing: { images: [new URL("https://tabernetes-mirror.example.workers.dev"), "backend", "node"] },
+  outgoing: { images: [new URL("https://tabernetes.example.workers.dev"), "backend", "node"] },
 });
 ```
 
