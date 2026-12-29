@@ -38,6 +38,7 @@ interface Calls {
   forget(): number;
   poweroff(reboot: boolean): void;
   shutdown(): void;
+  leave(): void;
   logs(lines: number): string;
 }
 
@@ -59,6 +60,11 @@ const workerName = () => {
   } catch {
     return "tabernetes";
   }
+};
+
+const keepName = (next?: string) => {
+  if (!next) return;
+  try { localStorage.setItem(GENERATION, next); } catch { /* the old name: a retry gets the new worker */ }
 };
 
 export async function connectCluster(url: string, tries = 0) {
@@ -84,7 +90,8 @@ export async function connectCluster(url: string, tries = 0) {
   let hello!: (m: Hello) => void;
   let ended: Ended | null = null; // the message of the control plane that failed or exited
   let session: ReturnType<typeof tabSession> | null = null; // of this tab, once opened
-  const gone = () => new Error(ended!.type === "failed" ? ended!.error : `the control plane exited${ended!.why ? `: ${ended!.why}` : ""}`);
+  let left = false; // close was called
+  const gone = () => new Error(!ended ? "the tab left the cluster" : ended!.type === "failed" ? ended!.error : `the control plane exited${ended!.why ? `: ${ended!.why}` : ""}`);
   const greeted = new Promise<Hello>((resolve, reject) => {
     hello = resolve;
     worker.onerror = (e) => reject(new Error(`the shared worker failed: ${e.message || "no details"}`));
@@ -106,9 +113,7 @@ export async function connectCluster(url: string, tries = 0) {
           // The worker closes in a moment: nothing answers a call anymore,
           // and the pods of this tab have no kubelet left.
           ended = data;
-          if (data.next) {
-            try { localStorage.setItem(GENERATION, data.next); } catch { /* the old name: a retry gets the new worker */ }
-          }
+          keepName(data.next);
           for (const call of calls.values()) call.reject(gone());
           calls.clear();
           session?.stop();
@@ -199,11 +204,29 @@ export async function connectCluster(url: string, tries = 0) {
     },
     // nodeNetwork hands over the port for the flows of the node name (nodePeer in links.ts).
     nodeNetwork(name: string, uplink: MessagePort) { port.postMessage({ type: "nodeNetwork", name, port: uplink }, [uplink]); },
+    // leave takes the tab out of the cluster while the page stays (destroy in lib.ts). The pods write back
+    // their volumes first. Without another tab the control plane ends half a minute later (cluster.ts), and
+    // the page has to know its next name: the port stays for that.
+    async leave() {
+      if (!ended) await Promise.race([this.rpc("leave").catch(() => {}), new Promise((r) => { setTimeout(r, 20000); })]);
+      const stays = !ended;
+      this.close(stays);
+      if (stays) {
+        port.onmessage = ({ data }) => {
+          if (data.type !== "failed" && data.type !== "exited") return;
+          keepName(data.next);
+          port.close();
+        };
+      }
+    },
     // close leaves a control plane that is gone (poweroff, reboot), before
     // the tab connects to the next one.
-    close() {
+    close(keepPort = false) {
+      left = true;
+      for (const call of calls.values()) call.reject(gone());
+      calls.clear();
       session?.stop();
-      port.close();
+      if (!keepPort) port.close();
       release();
       listeners.closed.forEach((fn) => (fn as () => void)());
     },
@@ -211,7 +234,7 @@ export async function connectCluster(url: string, tries = 0) {
     get ended() { return ended; },
     rpc<M extends keyof Calls>(method: M, ...args: Parameters<Calls[M]>): Promise<ReturnType<Calls[M]>> {
       return new Promise((resolve, reject) => {
-        if (ended) { reject(gone()); return; }
+        if (ended || left) { reject(gone()); return; }
         calls.set(++seq, { resolve, reject });
         port.postMessage({ type: "rpc", seq, method, args });
       });

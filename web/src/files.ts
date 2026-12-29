@@ -2,7 +2,7 @@
 // on the terminal, "upload" (a file picker) and "download". That is also the
 // way for a manifest that fetch() cannot read, because its server sends no
 // CORS headers, such as the files of a GitHub release.
-import type { ShellContext, TabSession } from "./types.ts";
+import type { CommandContext, TabSession } from "./types.ts";
 
 const DIM = (s: string) => `\x1b[2m${s}\x1b[0m`;
 
@@ -83,7 +83,7 @@ export function dropFiles(el: HTMLElement, { session, signal, dir }: { session: 
 
 export function fileBuiltins(session: TabSession) {
   return {
-    async upload(args: string[], { write, dir }: ShellContext) {
+    async upload(args: string[], { write, dir }: CommandContext) {
       if (args.length > 1 || args[0]?.startsWith("-")) {
         write("usage: upload [directory]\nPicks files of your computer and puts them into the working directory. Dropping them on the terminal does the same.\n");
         return 2;
@@ -107,7 +107,7 @@ export function fileBuiltins(session: TabSession) {
       write(`${lines.join("\n")}\n`);
       return failed ? 1 : 0;
     },
-    async download(args: string[], { write, dir }: ShellContext) {
+    async download(args: string[], { write, dir }: CommandContext) {
       if (!args.length || args[0].startsWith("-")) {
         write("usage: download <file>...\nSaves files of the shell to your computer.\n");
         return 2;

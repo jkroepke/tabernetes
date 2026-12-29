@@ -34,9 +34,29 @@ interface TabPort extends MessagePort {
   guests?: MessagePort[];
   /** resolves once its pods have written back their volumes */
   stopped?: () => Promise<unknown> | undefined;
+  /** settles once joinTab has its session */
+  opening?: Promise<void>;
 }
 
 const tabs = new Map<string, TabPort>(); // tab id -> MessagePort
+// The ports of pages that are open without a cluster (leave). This worker lives as long as they do, also
+// without a tab: it ends by itself then, after the time that a browser gives it when the last page
+// closes (extendedLifetime in tabs.ts). They keep the name of the next worker.
+const left = new Set<TabPort>();
+const LEFT = 30000;
+let unused: ReturnType<typeof setTimeout> | undefined;
+// unusedSoon hibernates a moment later than after the last page: a component often comes back at once, and
+// the compression would take 4 s of CPU for nothing.
+function unusedSoon() {
+  clearTimeout(unused);
+  unused = setTimeout(() => {
+    const saving = hibernate();
+    unused = setTimeout(async () => {
+      await saving;
+      if (!tabs.size && !stopping) end("exited", "no tab is left", { next: crypto.randomUUID().slice(0, 8) });
+    }, LEFT);
+  }, 3000);
+}
 // The docker nodes from join: every tab connects to each of them over WebRTC
 // (web/src/join.ts), and the node lives as long as one of these connections.
 const peers = new Map<string, Set<string>>(); // node name -> Set of tab ids with a connected peer
@@ -195,6 +215,7 @@ async function hibernate() {
 function unhibernate() {
   if (stopping) return; // the tab waits for the next worker (tabs.ts)
   hibernation++;
+  clearTimeout(unused);
   saved.pause(false);
   if (imaged) void dropHibernated();
   imaged = false;
@@ -248,18 +269,24 @@ function shutdown(id: string) {
     const by = tabs.get(id)?.nodes[0] ?? "";
     broadcast({ type: "shutdown", keep: true, by });
     if (wasReady) {
-      const all = [...tabs];
-      for (const [tab, port] of all) {
-        for (const name of port.nodes) globalThis.tabernetes.dropNode(name);
-        leave(tab, port.joined);
-      }
-      for (let i = 0; i < 50 && globalThis.tabernetes.dropping(); i++) await new Promise((r) => setTimeout(r, 100));
-      await Promise.all(all.map(([, port]) => port.stopped?.()));
+      await dropTabs([...tabs]);
       await hibernate();
     }
     end("exited", "shut down", { off: "shutdown", by, next: crypto.randomUUID().slice(0, 8) });
   })();
   return stopping;
+}
+
+// dropTabs takes the nodes of tabs that are still open out of the cluster. It resolves
+// once their pods have written back their volumes.
+async function dropTabs(which: [id: string, port: TabPort][]) {
+  await Promise.allSettled(which.map(([, port]) => port.opening)); // its node has a name then
+  for (const [id, port] of which) {
+    for (const name of port.nodes) globalThis.tabernetes.dropNode(name);
+    leave(id, port.joined);
+  }
+  for (let i = 0; i < 50 && globalThis.tabernetes.dropping(); i++) await new Promise((r) => setTimeout(r, 100));
+  await Promise.all(which.map(([, port]) => port.stopped?.()));
 }
 
 // end is the end of this control plane: it did not start, or it exited. The
@@ -278,7 +305,9 @@ function end(how: "failed" | "exited", why: string, extra = {}) {
   down?.();
   // The tabs keep the last lines of the logs: "logs" cannot ask for them anymore.
   const last = logs.join("").split("\n").slice(-500).join("\n");
-  broadcast(how === "failed" ? { type: "failed", error: why, logs: last } : { type: "exited", why, crash: crash.join(""), logs: last, ...extra });
+  const message = how === "failed" ? { type: "failed", error: why, logs: last } : { type: "exited", why, crash: crash.join(""), logs: last, ...extra };
+  broadcast(message);
+  for (const port of left) port.postMessage(message);
   rejectReady(new Error(how === "failed" ? why : `the control plane exited${why ? `: ${why}` : ""}`));
   // after the answers to the tabs that wait in joinTab, and after the drop
   const close = () => setTimeout(() => self.close(), 1000);
@@ -344,19 +373,25 @@ function leave(id: string, joined: string[]) {
   for (const name of joined) if (!peers.has(name)) globalThis.tabernetes?.dropNode(name);
 }
 
+async function openSession(id: string, tab: TabPort, cfg: Pods) {
+  await ready;
+  if (!tab.session) throw new Error("the tab has no session port");
+  const session = await serveTab(tab.session, cfg, id);
+  tab.stopped = session.stopped;
+  if (tabs.get(id)) tab.nodes.push(session.name);
+  else globalThis.tabernetes.dropNode(session.name); // closed meanwhile
+  return { name: session.name, ip: session.ip, forwards };
+}
+
 const methods: Record<string, (id: string, ...args: any[]) => unknown> = {
   // joinTab opens the session of the tab, with its node, on the port of the
   // "session" message. cfg: what the tab runs (bridge.ts). The tab is
   // removed once it is closed.
   async joinTab(id, cfg: Pods) {
-    await ready;
-    const tab = tabs.get(id);
-    if (!tab?.session) throw new Error("the tab has no session port");
-    const session = await serveTab(tab.session, cfg, id);
-    tab.stopped = session.stopped;
-    if (tabs.get(id)) tab.nodes.push(session.name);
-    else globalThis.tabernetes.dropNode(session.name); // closed meanwhile
-    return { name: session.name, ip: session.ip, forwards };
+    const tab = tabs.get(id)!;
+    const joined = Promise.withResolvers<void>();
+    tab.opening = joined.promise;
+    try { return await openSession(id, tab, cfg); } finally { joined.resolve(); }
   },
   // joinGuest opens the session of a browser that joined through the tab (guest.ts),
   // on the port of the "guest" message. The guest goes with the tab.
@@ -448,6 +483,20 @@ const methods: Record<string, (id: string, ...args: any[]) => unknown> = {
   shutdown(id) {
     return shutdown(id);
   },
+  // leave: the cluster leaves the page of the tab, which stays open (destroy in lib.ts). The tab gives
+  // its lock back after the answer.
+  async leave(id) {
+    if (stopping) return stopping;
+    if (state === "new" || feed) return; // nothing runs yet: the end of the lock is enough
+    await ready.catch(() => {});
+    const port = tabs.get(id);
+    if (!port || state !== "ready") return stopping;
+    await dropTabs([[id, port]]);
+    // the names are free now, and the end of the lock must not drop the next tab that has them
+    port.nodes = [];
+    port.joined = [];
+    left.add(port);
+  },
   // logs: the last n lines of the control plane logs, for "logs" in a tab.
   logs(id, n: number) {
     return logs.join("").split("\n").slice(-n - 1).join("\n");
@@ -472,7 +521,7 @@ self.onconnect = (e) => {
           // Its node, and the docker nodes that no other tab is connected to.
           for (const name of port.nodes) globalThis.tabernetes?.dropNode(name);
           leave(id, port.joined);
-          if (!tabs.size && state === "ready") void hibernate();
+          if (!tabs.size && state === "ready") left.size ? unusedSoon() : void hibernate();
           if (id !== binary) return;
           parts?.end();
           if (!feed && state !== "new") return;

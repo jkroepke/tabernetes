@@ -79,6 +79,7 @@ const options = {
   onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; }, onStop: (how) => { globalThis.lastStop = how; },
   ${query.has("own") ? "sharedWorker: false," : ""}
 };
+globalThis.options = options;
 if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(options);
 </script>
 `;

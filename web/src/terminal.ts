@@ -22,9 +22,9 @@ import * as tourSteps from "./tour.ts";
 import type { Terminal } from "@xterm/xterm";
 import type { PodWorker } from "../../ctab/types.ts";
 import type { joinNodes } from "./join.ts";
-import type { Progress, Usage } from "./public.ts";
+import type { Builtin, Progress, Usage } from "./public.ts";
 import type { Cluster } from "./tabs.ts";
-import type { Capture, ControlPlane, GoExports, Isolated, Output, PartSink, Pods, SessionHost, ShellBuiltin, TabSession, TerminalBuiltin, TerminalBuiltins } from "./types.ts";
+import type { Capture, ControlPlane, GoExports, GoSession, Isolated, Output, PartSink, Pods, SessionHost, ShellBuiltin, ShellContext, TabSession, TerminalBuiltin, TerminalBuiltins } from "./types.ts";
 
 type Bytes = Uint8Array<ArrayBuffer>;
 type Stopped = "shutdown" | "poweroff" | "reboot";
@@ -52,6 +52,12 @@ export interface TerminalOptions {
   /** closes the nodes of join, without a shared worker: with one, joinNodes hears of the end itself */
   closeNodes(): void;
   builtins?: TerminalBuiltins;
+  /** the commands of the page (addCommand in lib.ts), which come and go */
+  custom: ReadonlyMap<string, Builtin>;
+  /** the cluster leaves the page (destroy in lib.ts) */
+  signal: AbortSignal;
+  /** gets what ends the control plane of this tab, without a shared worker, as soon as it starts */
+  onHere(stop: () => Promise<void>): void;
 }
 
 /** The terminal of a cluster that runs, and what lib.ts puts beside it. */
@@ -110,19 +116,23 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
   const { term, resized } = openTerm(el, ends.signal);
   // bootAgain leaves this terminal, whose control plane is gone, for a new one in this page (lib.ts).
   let restarting = false;
-  const bootAgain = () => {
-    if (restarting) return;
-    restarting = true;
+  const leave = () => {
     resized.disconnect();
     ends.abort();
     term.dispose();
     el?.replaceChildren();
+  };
+  opts.signal.addEventListener("abort", leave, { signal: ends.signal });
+  const bootAgain = () => {
+    if (restarting || opts.signal.aborted) return;
+    restarting = true;
+    leave();
     opts.restart();
   };
   // restart boots again after poweroff or reboot: in this page when the
   // control plane runs in the shared worker, else by a reload,
   // which ends the control plane of this tab.
-  const restart = () => { if (cluster) bootAgain(); else location.reload(); };
+  const restart = () => { if (cluster) bootAgain(); else if (!opts.signal.aborted) location.reload(); };
 
   // say shows a text of the page itself and breaks its lines between words.
   const say = (text: string) => { for (const l of wrap(text, Math.min(term.cols, 100))) term.writeln(l); };
@@ -161,7 +171,9 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
       const keys = term.onData((d) => { if (/[\r\n]/.test(d)) start(); });
       const start = () => { keys.dispose(); resolve(); };
       opts.onOff?.(off, start);
+      opts.signal.addEventListener("abort", start, { signal: ends.signal });
     });
+    opts.signal.throwIfAborted();
     opts.onOff?.(null);
   }
   const started = cluster ? joinCluster(term, cluster, opts, crash) : bootHere(term, opts, logs, crash);
@@ -171,6 +183,7 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
     if (!e.shown) term.writeln(`\r\n\x1b[31mthe cluster did not start: ${e.message}\x1b[0m`);
     return null;
   });
+  opts.signal.throwIfAborted(); // lib.ts ends what runs already
   if (!joined) {
     // poweroff or reboot in another tab while this one still started
     term.onData((d) => { if (cluster?.ended?.off && /[\r\n]/.test(d)) restart(); });
@@ -184,10 +197,10 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
   // The worker of the first pod, with its VM and warm code. Not earlier:
   // while the control plane boots, the work made the prompt later.
   const { pods } = opts;
-  if (pods?.vm) setTimeout(() => prepareWorker(pods.vm!), 0);
+  if (pods?.vm) setTimeout(() => { if (!opts.signal.aborted) prepareWorker(pods.vm!); }, 0);
   // The WebGL renderer draws a lot of output faster than the DOM renderer.
   // It starts at the prompt, so the boot does not wait for it.
-  if (el) setTimeout(() => useWebGL(term), 0);
+  if (el) setTimeout(() => { if (!ends.signal.aborted) useWebGL(term); }, 0);
   void keepStorage();
   // tabernetes.shell for tests and the DevTools console, as before.
   globalThis.tabernetes ??= {} as ControlPlane;
@@ -197,24 +210,74 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
   // lib.ts): its output goes to write, not to the screen. The session has
   // one shell at a time, so it waits for the command line of the terminal,
   // and a command line typed meanwhile waits for it (submit). write gets the text and
-  // whether it is stderr. stdin is a Uint8Array.
+  // whether it is stderr. stdin is a Uint8Array. signal ends the command line; the next one
+  // starts once it has ended. While a command of the page runs, the shell only waits for
+  // it, and a call of the page may come from there: it runs in a child of the shell.
   let busy = false; // a command line of the terminal runs
   const idle: ((v?: unknown) => void)[] = [];
-  const capture: Capture = (src, write, fns, stdin) => {
+  const capture: Capture = async (src, write, fns, stdin, signal) => {
+    const text = [new TextDecoder(), new TextDecoder()];
+    const got = (chunk: Output, isError?: boolean) => chunk instanceof Uint8Array && write?.(text[isError ? 1 : 0].decode(chunk, { stream: true }), !!isError);
+    signal?.throwIfAborted();
+    const inside = within.at(-1);
+    if (inside) {
+      const { done, cancel } = inside.exec(src, got, stdin);
+      return stoppable(done, cancel, signal);
+    }
     const run = gate.then(async () => {
       while (busy) await new Promise((r) => idle.push(r));
-      const text = [new TextDecoder(), new TextDecoder()];
-      return session.shell(src, (chunk, isError) => {
+      signal?.throwIfAborted();
+      const own = pageCommands(signal ?? new AbortController().signal);
+      delete own.history; // it tells Go that the output goes to the terminal
+      return stoppable(session.shell(src, (chunk, isError) => {
         if (!(chunk instanceof Uint8Array)) return;
         shown += chunk.length;
         session.ack(shown);
-        write?.(text[isError ? 1 : 0].decode(chunk, { stream: true }), !!isError);
-      }, fns, stdin);
+        got(chunk, isError);
+      }, fns ?? own, stdin), () => session.cancel(), signal);
     });
     gate = run.catch(() => {});
     return run;
   };
   let gate: Promise<unknown> = Promise.resolve();
+  // stoppable calls cancel when signal aborts, until done settles: Go takes no cancel before the command line runs.
+  const stoppable = async (done: Promise<number>, cancel: () => unknown, signal?: AbortSignal) => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const stop = () => {
+      cancel();
+      timer = setInterval(() => { if (ends.signal.aborted) clearInterval(timer); else cancel(); }, 250);
+    };
+    signal?.addEventListener("abort", stop);
+    try { return await done; } finally {
+      signal?.removeEventListener("abort", stop);
+      clearInterval(timer);
+    }
+  };
+  // The commands of the page. within has those that run now.
+  const within: ShellContext[] = [];
+  const pageCommands = (signal: AbortSignal, more?: { ask(text: string): Promise<string>; active(): boolean }): Record<string, ShellBuiltin> =>
+    Object.fromEntries([...opts.custom].map(([name, fn]) => [name, async (args, ctx) => {
+      const leaves = () => { const i = within.indexOf(ctx); if (i >= 0) within.splice(i, 1); };
+      let over = false;
+      within.push(ctx);
+      signal.addEventListener("abort", leaves);
+      try {
+        return await fn(args, {
+          write: ctx.write, stdin: ctx.stdin, dir: ctx.dir, signal,
+          exec: async (command) => {
+            signal.throwIfAborted();
+            if (over) throw new Error(`${name} has ended`);
+            return ctx.exec(command).done;
+          },
+          ask: more?.ask ?? (() => Promise.reject(new Error("there is no keyboard outside of the terminal"))),
+          active: more?.active ?? (() => !over && !signal.aborted),
+        });
+      } finally {
+        over = true;
+        leaves();
+        signal.removeEventListener("abort", leaves);
+      }
+    }]));
   globalThis.tabernetes.shell = capture;
   globalThis.tabernetesSession = session;
   term.writeln("");
@@ -268,7 +331,7 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
         return [...out, row];
       };
       const { tools, builtins: shell } = await session.commands();
-      const terminal = Object.keys(builtins).filter((n) => n !== "help").sort();
+      const terminal = [...new Set([...Object.keys(builtins), ...opts.custom.keys()])].filter((n) => n !== "help").sort();
       const version = typeof TABERNETES_VERSION === "string" ? TABERNETES_VERSION : "dev";
       write([
         `Tabernetes ${version} by Jan-Otto Kröpke, MIT licensed, https://github.com/jkroepke/tabernetes`,
@@ -456,14 +519,19 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
   // whether it still belongs to the running command line, and ask() rejects
   // when it does not, so a canceled join cannot take the keys later.
   let run = 0;
-  const shellBuiltins: Record<string, ShellBuiltin> = Object.fromEntries(Object.entries(builtins).map(([name, fn]) => [name, (args, ctx) => {
-    const id = run, active = () => busy && id === run;
+  let interrupt = new AbortController(); // Ctrl-C, one for each command line
+  const shellBuiltins = (): Record<string, ShellBuiltin> => {
+    const id = run, { signal } = interrupt, active = () => busy && id === run;
     const askActive = (text: string) => (active() ? ask(text) : Promise.reject(new Error("cancelled")));
-    return fn(args, { term, exec, ask: askActive, active, write: ctx.write, stdin: ctx.stdin, dir: ctx.dir });
-  }]));
+    return {
+      ...Object.fromEntries(Object.entries(builtins).map(([name, fn]): [string, ShellBuiltin] => [name, (args, ctx) =>
+        fn(args, { term, exec: (command) => ctx.exec(command).done, ask: askActive, active, signal, write: ctx.write, stdin: ctx.stdin, dir: ctx.dir })])),
+      ...pageCommands(signal, { ask: askActive, active }),
+    };
+  };
 
   // exec runs a command line in the shell and resolves to its exit status.
-  const exec = (src: string) => Promise.resolve(session.shell(src, output, shellBuiltins))
+  const exec = (src: string) => Promise.resolve(session.shell(src, output, shellBuiltins()))
     .finally(async () => { cwd = await session.cwd(); });
 
   const prompt = () => {
@@ -515,6 +583,7 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
       await gate; // a command line of the API (capture)
       busy = true;
       run++;
+      interrupt = new AbortController();
       try {
         const done = exec(src);
         if (early) keyOfCommand(takeEarly());
@@ -633,6 +702,7 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
       early = "";
       if (!busy || id !== run) return;
       run++;
+      interrupt.abort(new Error("cancelled"));
       session.cancel();
       term.write("^C\r\n");
     });
@@ -710,7 +780,7 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
   async function complete() {
     completing = true;
     try {
-      const { word, items, noSpace } = await session.complete(line.slice(0, cursor), Object.keys(shellBuiltins));
+      const { word, items, noSpace } = await session.complete(line.slice(0, cursor), [...Object.keys(builtins), ...opts.custom.keys()]);
       if (!items.length) return term.write("\x07");
       let insert = items[0];
       if (items.length === 1) insert += noSpace ? "" : " ";
@@ -841,6 +911,7 @@ async function joinCluster(term: Terminal, cluster: Cluster, opts: TerminalOptio
     // The worker compiles it while it arrives.
     const parts = cluster.sendParts(new URL(opts.wasmURL, location.href).href);
     const { stream, cached } = await fetchBinary(term, opts, parts);
+    opts.signal.throwIfAborted();
     void cluster.sendBinary(stream).then(() => {
       term.writeln("");
       globalThis.tabernetesStatus(cached ? "read WebAssembly from the browser cache" : "downloaded WebAssembly");
@@ -892,13 +963,35 @@ async function bootHere(term: Terminal, opts: TerminalOptions, logs: string[], c
   const go = new globalThis.Go();
   go.env = { HOME: "/root", USER: "root", PATH: "/usr/bin" };
   const instance = await instantiate(stream, go, parts);
+  opts.signal.throwIfAborted(); // nothing to end yet
   term.writeln("");
   globalThis.tabernetesStatus(cached ? "compiled WebAssembly from the browser cache" : "downloaded and compiled WebAssembly");
   // The "free" command reads the size of the linear memory from here.
   globalThis.tabernetesMemory = (instance.exports as GoExports).mem;
+  const models = new Set<Worker>(); // of the llm pods
+  const requests = openRequests();
+  let vm: SessionHost["vm"], opened: (GoSession & TabSession) | undefined;
+  // end is what the end of the shared worker is elsewhere: the calls of Go do nothing from here.
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    stopGo(go);
+    vm?.close();
+    for (const w of models) w.terminate();
+    requests.end();
+    if (globalThis.tabernetes) (globalThis.tabernetes as Partial<ControlPlane>).ready = undefined; // joinNodes waits for the one of the next control plane
+    if (!opened) return;
+    opened.shell = () => Promise.reject(new Error("the control plane is gone"));
+    opened.cwd = () => "/root";
+  };
   // "uname -r" reads the release (TABERNETES_VERSION of the build).
   globalThis.tabernetesVersion = typeof TABERNETES_VERSION === "string" ? TABERNETES_VERSION : "dev";
   let booted = false;
+  opts.onHere(async () => {
+    if (booted && !ended) await new Promise((r) => { setTimeout(r, 2500); }); // the next save of the cluster (state.go)
+    end();
+    opts.closeNodes();
+  });
   runGo(go, instance).then(() => exited(), (e: any) => exited(e?.message ?? String(e)));
   function exited(why?: string) {
     // A saved cluster that crashes the control plane while it boots would
@@ -923,30 +1016,19 @@ async function bootHere(term: Terminal, opts: TerminalOptions, logs: string[], c
   }
   // The node of this tab runs its pods in workers of this tab.
   const p = opts.pods || {};
-  const models = new Set<Worker>(); // of the llm pods
   const host: SessionHost = {
     status: (s) => globalThis.tabernetesStatus(s),
     vm: p.vm ? vmAPI({ ...p.vm, isolated: opts.isolated }) : undefined,
     gpu: p.gpu ? gpuAPI(p.gpu, { spawn: (url) => { const w = new Worker(url); models.add(w); return w as PodWorker; } }) : undefined,
   };
-  const { tabernetes } = globalThis, requests = openRequests();
+  const { tabernetes } = globalThis;
   tabernetes.serve = requests.track(tabernetes.serve);
   tabernetes.api = requests.track(tabernetes.api);
-  const session = await globalThis.tabernetes.openTab(host);
+  vm = host.vm;
+  const session = opened = await globalThis.tabernetes.openTab(host) as GoSession & TabSession;
   Object.assign(session, { readFile: async (...a: Parameters<typeof readFile>) => readFile(...a), writeFile: async (...a: Parameters<typeof writeFile>) => writeFile(...a),
     usage: async () => ({ controlPlane: controlPlane(), machines: await host.vm?.usage() ?? [] }) });
-  // end is what the end of the shared worker is elsewhere: the calls of Go do nothing from here.
-  const end = () => {
-    ended = true;
-    stopGo(go);
-    host.vm?.close();
-    for (const w of models) w.terminate();
-    requests.end();
-    (tabernetes as Partial<ControlPlane>).ready = undefined; // joinNodes waits for the one of the next control plane
-    session.shell = () => Promise.reject(new Error("the control plane is gone"));
-    session.cwd = () => "/root";
-  };
-  return { session: session as typeof session & TabSession, name: session.name, ip: session.ip, end };
+  return { session, name: session.name, ip: session.ip, end };
 }
 
 // broadcast prints what systemd sends to every terminal with wall(1) on
@@ -979,7 +1061,7 @@ function takePoweroff(): Stopped | null {
 // while the control plane starts (coldparts.ts).
 async function fetchBinary(term: Terminal, opts: TerminalOptions, parts: PartSink) {
   // Download, decompression (in a worker) and compilation run at the same time.
-  const dl = await download(opts.wasmURL);
+  const dl = await download(opts.wasmURL, opts.signal);
   const { body, cached } = dl;
   // The page knows the exact size of the file (the option size), the header only maybe.
   const size = opts.wasmSize || dl.total;
@@ -1016,7 +1098,7 @@ async function fetchBinary(term: Terminal, opts: TerminalOptions, parts: PartSin
       let n = 0;
       for await (const { frame } of frames) parts.add(n++, frame);
     } catch (e) {
-      console.warn("tabernetes: the download of the binary:", e);
+      if (!opts.signal.aborted) console.warn("tabernetes: the download of the binary:", e);
     } finally {
       parts.end();
     }
@@ -1031,7 +1113,7 @@ const escape = (s: string) => /^\x1b(?:\[[0-9;?]*[@-~]|O.|[^]?)/.exec(s)![0];
 // download fetches the binary, from the Cache Storage when it is there. The
 // file name has a hash of the content (Hugo fingerprint), so a cached copy is
 // always current. GitHub Pages sends max-age=600 and nothing longer.
-async function download(url: string) {
+async function download(url: string, signal: AbortSignal) {
   let cache: Cache | null = null;
   try {
     cache = await caches.open("tabernetes");
@@ -1040,14 +1122,14 @@ async function download(url: string) {
   } catch { /* no Cache Storage (http, private mode) */ }
   const hit = await cache?.match(url).catch(() => null);
   if (hit) return { body: hit.body!, total: plainLength(hit), cached: true };
-  const resp = await fetch(url);
+  const resp = await fetch(url, { signal });
   if (!resp.ok) throw new Error(`download failed: ${resp.status}`);
   if (cache) {
     const href = new URL(url, location.href).href;
     cache.put(url, resp.clone())
       .then(() => cache!.keys())
       .then((keys) => Promise.all(keys.filter((k) => k.url !== href).map((k) => cache!.delete(k))))
-      .catch((e) => console.warn("tabernetes: caching the binary failed:", e));
+      .catch((e) => { if (!signal.aborted) console.warn("tabernetes: caching the binary failed:", e); });
   }
   return { body: resp.body!, total: plainLength(resp), cached: false };
 }
