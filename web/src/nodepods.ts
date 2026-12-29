@@ -18,7 +18,7 @@ const PACKETS = 9; // the type of a message
 const BATCH = 32 << 10; // bytes in a message
 const HELD = 256 << 10; // bytes of TCP that wait for a full channel
 const TIMEOUT = 15000;
-const MTU = 1450; // of the TUN device of the agent
+const MTU = 1450; // of the pods of a node, with flannel
 const QUIET = 75000; // the agent says hello every 30 s
 const RETRY = 1000, RETRY_MAX = 30000;
 // the networks of the pods and of the nodes (k8s/tabernetes/main.go), as the start of a number

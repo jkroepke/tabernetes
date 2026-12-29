@@ -30,8 +30,10 @@ import (
 // (join --remote): they get to the pods of this node and to the node, and no further (podNet.incoming).
 
 const (
-	podNetDevice  = "tabernetes0"
-	podNetMTU     = 1450 // that of the pods: flannel takes 50 bytes for VXLAN
+	podNetDevice = "tabernetes0"
+	// Nothing on this way needs small packets, and flannel gives the pods here nearly the 64 KiB of pasta. With less, the first
+	// large datagram to each address gets lost, until the pod knows. It fits into a message behind a full batch.
+	podNetMTU     = 32000
 	flannelDevice = "flannel.1"
 
 	// msgPackets is the type of a message with IP packets, one behind the other.
