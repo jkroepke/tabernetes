@@ -27,6 +27,7 @@ Notes for agents and humans who change the Worker. The rules of the repository a
   Each manifest has one `OPTIONS` more, because its `Accept` is longer than the 128 bytes that need none.
 - Not measured yet: the CPU time and the speed at Cloudflare itself.
 
-Tests: `npm --prefix web test` runs `test/` with stand-ins for the registries, `npm run check` is tsc. In a browser:
+Tests: `npm --prefix web test` runs `test/` with stand-ins for the registries, `npm run check` is tsc,
+which CI does not run: the types of Cloudflare are not installed there. In a browser:
 `npm run dev -- --var ORIGIN:http://127.0.0.1:8079`, and `MIRROR=http://127.0.0.1:8787` for
 `e2e/page.mjs`.
