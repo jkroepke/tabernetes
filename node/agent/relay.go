@@ -52,6 +52,23 @@ type relay struct {
 	seen  map[string]bool // the reply topics of the offers answered
 	// gone is called when a tab says that the cluster is gone.
 	gone func()
+	// again ends the stream of the subscription, and serve makes a new one: the connection to a tab broke, so that to
+	// the relay may be dead too. Nothing tells that: pasta answers the keepalives of TCP itself.
+	again chan struct{}
+}
+
+// How long the relay may take to answer a subscription, and to send something: ntfy sends a keepalive every 45 s.
+const (
+	relayAnswers = 10 * time.Second
+	relayQuiet   = 2 * time.Minute
+)
+
+// renew asks for a new stream.
+func (r *relay) renew() {
+	select {
+	case r.again <- struct{}{}:
+	default:
+	}
 }
 
 func newRelay(url, topic, key string) (*relay, error) {
@@ -70,7 +87,7 @@ func newRelay(url, topic, key string) (*relay, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &relay{url: strings.TrimRight(url, "/"), topic: topic, aead: aead, http: &http.Client{}, seen: map[string]bool{}}, nil
+	return &relay{url: strings.TrimRight(url, "/"), topic: topic, aead: aead, http: &http.Client{}, seen: map[string]bool{}, again: make(chan struct{}, 1)}, nil
 }
 
 // seal deflates and encrypts v: base64url(nonce | ciphertext).
@@ -130,7 +147,7 @@ func (r *relay) publish(ctx context.Context, topic, msg string) error {
 // serve waits for offers on the topic of the node and answers each one
 // with answer. It subscribes again when the stream ends.
 func (r *relay) serve(ctx context.Context, answer func(sdp string) (string, error)) {
-	backoff := time.Second
+	backoff, last := time.Second, time.Now()
 	for ctx.Err() == nil {
 		start := time.Now()
 		err := r.subscribe(ctx, answer)
@@ -138,22 +155,43 @@ func (r *relay) serve(ctx context.Context, answer func(sdp string) (string, erro
 			return
 		}
 		if time.Since(start) > time.Minute {
-			backoff = time.Second
+			backoff, last = time.Second, time.Now()
 		}
+		r.http.CloseIdleConnections() // HTTP/2 would go on over the same one
 		log.Printf("relay: %v, again in %s", err, backoff)
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(backoff):
 		}
-		backoff = min(2*backoff, time.Minute)
+		// The tabs keep a lost connection only so long: be there in time for their offers after an outage.
+		most := time.Minute
+		if time.Since(last) < peerTimeout {
+			most = 5 * time.Second
+		}
+		backoff = min(2*backoff, most)
 	}
 }
 
 func (r *relay) subscribe(ctx context.Context, answer func(sdp string) (string, error)) error {
 	// since=30s: the offers of the last seconds too. A tab may have sent
 	// one while this container started, and it waits 20 s for the answer.
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.url+"/"+r.topic+"/json?since=30s", nil)
+	stream, end := context.WithCancel(ctx)
+	defer end()
+	select {
+	case <-r.again: // this is a new one
+	default:
+	}
+	quiet := time.AfterFunc(relayAnswers, end)
+	defer quiet.Stop()
+	go func() {
+		select {
+		case <-r.again:
+			end()
+		case <-stream.Done():
+		}
+	}()
+	req, err := http.NewRequestWithContext(stream, http.MethodGet, r.url+"/"+r.topic+"/json?since=30s", nil)
 	if err != nil {
 		return err
 	}
@@ -167,7 +205,7 @@ func (r *relay) subscribe(ctx context.Context, answer func(sdp string) (string, 
 	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
-	for sc.Scan() {
+	for quiet.Reset(relayQuiet); sc.Scan(); quiet.Reset(relayQuiet) {
 		var ev struct {
 			Event   string `json:"event"`
 			Message string `json:"message"`

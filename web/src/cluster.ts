@@ -459,6 +459,8 @@ const methods: Record<string, (id: string, ...args: any[]) => unknown> = {
     if (tab) tab.nodes = tab.nodes.filter((n, i) => i === 0 || n !== name);
     globalThis.tabernetes?.dropNode(name);
   },
+  // nodeAway: the tab that carries the guest name does not reach it (out), or does again.
+  nodeAway(id, name: string, out: boolean) { globalThis.tabernetes?.nodeAway(name, out); },
   // meshNodes: the docker nodes a new tab connects to.
   meshNodes() {
     return [...peers].filter(([, ids]) => ids.size).map(([name]) => name);

@@ -30,6 +30,10 @@ interface NodeEntry {
   here?: true;
   /** ends another browser */
   guest?: () => void;
+  /** a data channel that is open as long as the connection may come back */
+  ctl?: RTCDataChannel;
+  /** when the connection was lost */
+  lost?: number;
 }
 /** One that waits for the accept line. */
 interface Pending extends NodeEntry { pc: RTCPeerConnection }
@@ -47,6 +51,10 @@ interface DockerRun { image: string; info: JoinInfo; port: number; token: string
 type AnyJoinOptions = Omit<JoinOptions, "docker"> & { docker?: boolean } & Partial<Omit<LocalJoinOptions, "here">> & Partial<Omit<RemoteJoinOptions, "remote">> & { here?: boolean; remote?: boolean };
 
 type Shown = Pick<BuiltinContext, "term" | "active">;
+
+const LOST = 5 * 60000; // ms that a paired node keeps a lost connection (peerTimeout in node/agent/main.go)
+// Who is at the other end: each connection has a certificate of its own there.
+const fingerprint = (sdp = "") => /^a=fingerprint:(.+)$/m.exec(sdp)?.[1].trim();
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s: string) => `\x1b[2m${s}\x1b[0m`;
@@ -186,30 +194,29 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
   // watch follows the connection of a node. With the control plane in the
   // shared worker, every tab connects to every docker node; the worker learns
   // which tabs it can reach the node through.
-  const watch = (pc: RTCPeerConnection, name: string) => {
+  const watch = (pc: RTCPeerConnection, name: string, open: OpenNode) => {
     let up = false;
     pc.onconnectionstatechange = () => {
+      const { connectionState } = pc, entry = nodes.find((n) => n.pc === pc);
+      if (entry && connectionState === "connected") entry.lost = undefined;
       render();
-      if (pc.connectionState === "connected") void nodeUp(name, portsOf(pc));
-      else if (pc.connectionState === "failed") nodeDown(name);
-      if (!cluster) {
-        // A failed connection never recovers: free it and its data channels.
-        // The node goes too, as with the shared worker (meshDown in
-        // cluster.ts): its agent ends without a connection.
-        if (pc.connectionState === "failed") {
-          pc.close();
-          if (up) globalThis.tabernetes.dropNode(name);
-        } else if (pc.connectionState === "connected") up = true;
-        return;
-      }
-      if (pc.connectionState === "connected" && !up) {
+      if (connectionState === "connected") {
+        void nodeUp(name, portsOf(pc));
+        if (cluster && !up) {
+          cluster.dataChannels.set(name, open);
+          void cluster.rpc("meshUp", name);
+        }
         up = true;
-        void cluster.rpc("meshUp", name);
-      } else if (pc.connectionState === "failed") {
-        if (up) void cluster.rpc("meshDown", name);
+      } else if (connectionState === "failed") {
+        nodeDown(name);
+        // The connection to a paired node may come back, and keep ends it if not. Any other is over: free it and
+        // its data channels. The node goes too (meshDown in cluster.ts): its agent ends without a connection.
+        if (!paired.has(name)) pc.close();
+        if (cluster) {
+          if (up) void cluster.rpc("meshDown", name);
+          if (cluster.dataChannels.get(name)?.pc === pc) cluster.dataChannels.delete(name);
+        } else if (up) globalThis.tabernetes.dropNode(name);
         up = false;
-        pc.close();
-        if (cluster.dataChannels.get(name)?.pc === pc) cluster.dataChannels.delete(name);
       }
     };
   };
@@ -217,18 +224,19 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
   // meshConnect connects this tab to a docker node that joined through
   // another tab: the offer goes there through the shared worker.
   const meshConnect = async (name: string) => {
-    if (nodes.some((n) => n.info.name === name && alive(n.pc))) return;
+    if (nodes.some((n) => n.info.name === name && stays(n))) return;
     drop(name);
     const pc = connection({ stun, turn });
-    const entry: NodeEntry = { pc, info: { name } };
+    const entry: NodeEntry = { pc, info: { name }, ctl: pc.createDataChannel("ctl") };
     nodes.push(entry);
-    pc.createDataChannel("ctl");
     pc.ondatachannel = incoming(pc, () => name);
     const open = channels(pc);
     open.pc = pc;
     cluster!.dataChannels.set(name, open);
-    watch(pc, name);
+    watch(pc, name, open);
     render();
+    // This tab may be older than the pairing.
+    cluster!.rpc("pairedNodes").then((all) => all.filter((p) => p.name === name).forEach((p) => { if (!closed) keep(p); }), () => {});
     try {
       const sdp = await cluster!.rpc("meshOffer", name, await described(pc));
       await pc.setRemoteDescription({ type: "answer", sdp });
@@ -275,28 +283,69 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
 
   // A connection that may still come up, or is up.
   const alive = (pc: NodeEntry["pc"]) => pc && !["failed", "closed"].includes(pc.connectionState);
+  // The same for a node. The connection to a paired one may come back after it failed (restart).
+  const stays = ({ pc, info }: NodeEntry) => alive(pc) || pc?.connectionState === "failed" && paired.has(info.name);
   // drop removes the entries of a node whose connections ended.
   const drop = (name: string) => {
-    for (let i = nodes.length - 1; i >= 0; i--) if (nodes[i].info.name === name && !alive(nodes[i].pc) && nodes[i] !== pending) nodes.splice(i, 1);
+    for (let i = nodes.length - 1; i >= 0; i--) if (nodes[i].info.name === name && !stays(nodes[i]) && nodes[i] !== pending) nodes.splice(i, 1);
+  };
+
+  // connected resolves once pc is, and rejects if it fails. failed: it did so before, and gets another try.
+  const connected = (pc: RTCPeerConnection, name: string, timeout = 30000, failed = false) => new Promise<void>((resolve, reject) => {
+    const done = (e?: Error) => {
+      clearTimeout(timer);
+      pc.removeEventListener("connectionstatechange", check);
+      if (e) reject(e); else resolve();
+    };
+    const check = () => {
+      if (pc.connectionState === "connected") done();
+      else if (["failed", "closed"].includes(pc.connectionState) && !failed) done(new Error(`the connection to ${name} failed`));
+      failed = false;
+    };
+    const timer = setTimeout(() => done(new Error(`the connection to ${name} does not come up`)), timeout);
+    pc.addEventListener("connectionstatechange", check);
+    check();
+  });
+
+  // restart brings the lost connection of the paired node p back over the addresses that both sides have now. Its data
+  // channels go on, and with them the TCP connections to the pods. It resolves to false if that is over: the
+  // node has started again or takes every offer for a new connection (an older one), the channels are closed (Firefox does
+  // that when the connection fails), or it took too long.
+  const restart = async (p: Pairing, entry: NodeEntry) => {
+    const pc = entry.pc as RTCPeerConnection, node = fingerprint(pc.remoteDescription?.sdp);
+    entry.lost ??= Date.now();
+    if (!node || entry.ctl?.readyState !== "open" || Date.now() - entry.lost > LOST) return false;
+    try {
+      const sdp = await exchange(p, await described(pc, { iceRestart: true }));
+      if (fingerprint(sdp) !== node) return false;
+      await pc.setRemoteDescription({ type: "answer", sdp });
+      await connected(pc, p.name, 10000, true);
+    } catch (e) {
+      // it may have come back by itself meanwhile, over the old addresses
+      if (pc.signalingState === "have-local-offer") await pc.setLocalDescription({ type: "rollback" }).catch(() => {});
+      if (pc.connectionState !== "connected") throw e;
+    }
+    return true;
   };
 
   // dial connects this tab to the paired node p through the relay. It
   // resolves true once the node is connected, or when it was already.
   const dial = async (p: Pairing) => {
-    // A disconnected peer may come back, but a restarted node does not:
-    // dial it anew. The old peer would fail only after half a minute.
-    const cur = nodes.find((n) => n.info.name === p.name && alive(n.pc));
-    if (cur && cur.pc!.connectionState !== "disconnected") return true;
-    if (cur) { cur.pc!.close(); nodeDown(p.name); }
+    const cur = nodes.find((n) => n.info.name === p.name && stays(n));
+    if (cur) {
+      // A lost peer may come back by itself, but not over other addresses, and a restarted node never does.
+      if (!["disconnected", "failed"].includes(cur.pc!.connectionState) || await restart(p, cur)) return true;
+      cur.pc!.close();
+      nodeDown(p.name);
+    }
     drop(p.name);
     const pc = connection({ stun, turn });
-    const entry = { pc, info: { name: p.name } };
+    const entry: NodeEntry = { pc, info: { name: p.name }, ctl: pc.createDataChannel("ctl") };
     nodes.push(entry);
-    pc.createDataChannel("ctl");
     pc.ondatachannel = incoming(pc, () => p.name);
     const open = channels(pc);
     open.pc = pc;
-    watch(pc, p.name);
+    watch(pc, p.name, open);
     render();
     try {
       const sdp = await exchange(p, await described(pc));
@@ -306,16 +355,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
         const err = globalThis.tabernetes.restoreNode(p.name, open);
         if (err) throw err;
       }
-      await new Promise<void>((resolve, reject) => {
-        const check = () => {
-          if (pc.connectionState === "connected") resolve();
-          else if (!alive(pc)) reject(new Error(`the connection to ${p.name} failed`));
-          else return;
-          pc.removeEventListener("connectionstatechange", check);
-        };
-        pc.addEventListener("connectionstatechange", check);
-        check();
-      });
+      await connected(pc, p.name);
       return true;
     } catch (e) {
       pc.close();
@@ -347,7 +387,8 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       if (paired.get(p.name) !== s) return;
       tell();
       if (ok) s.eager = false;
-      s.delay = ok ? 5000 : Math.min(s.delay * 2, 60000);
+      // a lost connection waits for its node only so long (LOST)
+      s.delay = ok || nodes.some((n) => n.info.name === p.name && n.lost && stays(n)) ? 5000 : Math.min(s.delay * 2, 60000);
       s.timer = setTimeout(attempt, ok ? 5000 : s.eager ? 2000 : s.delay);
     };
     void attempt();
@@ -399,7 +440,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     const token = await encodeToken({
       v: 1, n: info.name, ip: info.ip, t: info.token, ca: info.ca, sdp: pc.localDescription!.sdp, p: port,
     });
-    return { pc, info, port, token };
+    return { pc, open, info, port, token };
   };
 
   // answerSDP is the SDP in the "accept ..." line of a node, or null.
@@ -576,11 +617,11 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
 
   // realGuest makes the node of a browser elsewhere with a real kubelet, whose VM runs there (realnode.ts).
   const realGuest = async (pc: RTCPeerConnection) => {
-    const open = channels(pc);
-    open.pc = pc;
+    let to = channels(pc);
+    const open: OpenNode = (label) => to(label), use = (now: RTCPeerConnection) => { to = channels(now); };
     const { info, token, uplink } = await nodeInTab(open);
     if (cluster) cluster.dataChannels.set(info.name, open);
-    return { name: info.name, ip: info.ip, cluster: info.caHash, uplink, start: { info: { name: info.name, ip: info.ip }, token, image, images, internet: vm!.internet } };
+    return { name: info.name, ip: info.ip, cluster: info.caHash, uplink, use, start: { info: { name: info.name, ip: info.ip }, token, image, images, internet: vm!.internet } };
   };
   realGuest.api = (dc: RTCDataChannel) => (cluster ? cluster.bridge(dc) : globalThis.tabernetes.attachChannel(dc));
 
@@ -610,7 +651,17 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
         if (cluster) cluster.rpc("nodeLeft", name).catch(() => {}); // or the cluster is gone
         else globalThis.tabernetes.dropNode(name);
       },
+      away(name, out) {
+        if (cluster) cluster.rpc("nodeAway", name, out).catch(() => {});
+        else globalThis.tabernetes.nodeAway(name, out);
+      },
       changed(c) {
+        if (c.state === "moved") {
+          if (entry) entry.pc = c.pc!;
+          c.pc!.addEventListener("connectionstatechange", render);
+          render();
+          return;
+        }
         if (c.state === "joined") {
           gone();
           nodes.push(entry = { pc: c.pc!, info: { name: c.name! }, guest: () => p.close() });
@@ -768,11 +819,11 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       if (advertise !== undefined && !/^[\w.:-]+(,[\w.:-]+)*$/.test(advertise)) throw new TypeError("join: advertise must be an IP address");
       const href = keepIt && relayURL(via);
       if (keepIt && !href) throw new TypeError(`join: ${BAD_RELAY}`);
-      const { pc, info, p, port, token } = (keepIt ? await pair(href as string) : await offer()) as Awaited<ReturnType<typeof offer>> & Pick<Awaited<ReturnType<typeof pair>>, "p">;
+      const { pc, open, info, p, port, token } = (keepIt ? await pair(href as string) : await offer()) as Awaited<ReturnType<typeof offer>> & Pick<Awaited<ReturnType<typeof pair>>, "p">;
       const { name } = info;
       if (keepIt) keep(p, true);
       else {
-        watch(pc, name);
+        watch(pc, name, open);
         nodes.push({ pc, info });
         render();
       }
@@ -872,9 +923,9 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
         pending = null;
         render();
       }
-      const { pc, info, port, token } = await offer();
+      const { pc, open, info, port, token } = await offer();
       if (!active()) { pc.close(); return; } // Ctrl-C while preparing
-      watch(pc, info.name);
+      watch(pc, info.name, open);
       pending = { pc, info };
       globalThis.tabernetesLastJoin = { token, port, name: info.name };
       nodes.push(pending);

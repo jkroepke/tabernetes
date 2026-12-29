@@ -236,11 +236,25 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
     TCP is as fast as before: 100 MiB at 157 to 197 Mbit/s, before and after (12 runs).
   - One ordered channel carries everything, so a lost packet holds up all of it: 50 ms and 2 % loss give peaks of
     0.4 to 0.7 s, 10 % give 1.1 to 1.4 s. Two pods of the same guest talk over the wire and back, twice the way.
-  - A cut of 3 or 8 s, or another address of the guest: open connections go on, all data arrives, 1 to 3 s after the return.
-    Chromium says `failed` after 16.5 s, Firefox after 22 s: then the guest is out, and joins again without its pods.
+  - A short cut heals by itself: a connection is `disconnected` after 5 to 10 s, and `failed` after 16.5 s in Chromium and 22 s in
+    Firefox. Until 2026-12-29 the guest was out then, and joined again without its pods.
+  - Now both sides keep everything for 5 minutes (`LOST` in `guest.ts`, Joe, 2026-12-29: "Yes, for up to 5 minutes"), and the guest
+    goes on over a new WebRTC connection: `wire.ts` counts the frames, keeps what the other side has not confirmed, and sends it again
+    (`resume`, `accept`). The new connection is a normal offer through the relay with the key of the guest; its first message says whether it
+    goes on (`RESUME`) or begins (a reload has lost its pods). The old one stays until then, because it may come back
+    by itself, also without a relay. With cuts of 13, 45, 75 and 131 s, all open TCP connections between pods of both
+    browsers went on 1 to 8 s after the network was back, with Chromium and Firefox on either side.
+  - An ICE restart instead (tried first): Firefox closes the data channels when the connection fails, so it has only about 20 s.
+    For the Docker nodes it is used, see `node/AGENTS.md`.
+  - Who ends on purpose closes the data channel while the connection works (`works`): then the other side ends at once. A closed tab does that
+    too (`pagehide`). So a guest closes its old connection only after the cluster has taken the new one: the old one may have come back there. A crash looks like an outage, so the node stays `NotReady` for 5 minutes.
+  - The kubelet of a guest runs in the control plane and does not notice an outage. `nodeAway` tells it (`setAway` in
+    `tabnode.go`): no lease, so the node is `NotReady` after about 50 s, and failed probes do not count. A wire that gets no confirmation for
+    3 s says so before the browser does: a liveness probe with a period of 1 s and three tries would kill the container first.
+    One that gives up sooner still does.
+    Afterwards the kubelet writes the status of the pods again: the node lifecycle controller has marked them as not ready, and never takes that back.
+  - At most 64 MiB wait for the other side (`KEPT` in `wire.ts`), then the guest is out: a pod that logs 1 MB/s has a minute, not five.
   - The key of the link is in the tab that made it. When that one closes or reloads, the guest calls nobody.
-  - Not built: an ICE restart. After a cut of 60 s and `failed` on both sides, an offer with `iceRestart` brought the same data
-    channel back with all 642 messages of that time, so the pods could stay.
 - **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.ts`, Joe,
   2026-12-28: a choice between the virtual and the real kubelet): the guest runs `nodeVM` of `vmnode.ts`,
   with the image and registry of the cluster, the files of its own page. For the cluster it is a Docker
@@ -248,8 +262,8 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   to the kubelet. The uplink (`nodeNet`) and the packets between nodes (the BroadcastChannel of
   `nodeNetwork`, which ends at the browser) go over the wire. The worker of a VM takes many messages,
   so `ownUplink` lets only those about flows through. The VM has a BroadcastChannel name of its own: a guest in the
-  browser of the cluster would get each packet twice. Packets are dropped when too many wait (`full` in `wire.ts`). A lost connection ends the VM, there is
-  no pairing. Test: `e2e/remotenode.cjs`.
+  browser of the cluster would get each packet twice. Packets are dropped when too many wait (`full` in `wire.ts`). After an outage the VM goes on over another connection
+  like the pods of any guest (`use`), only the data channels between kubelet and kube-apiserver end, and both make new ones. Test: `e2e/remotenode.cjs`.
 - **`cluster.usage`** (`web/src/usage.ts`, `session_usage` of init, 2026-12-27): for a meter on
   the page of the blog, which calls `tabernetesTerminal.usage()`. A browser tells a page neither
   its CPU time nor its memory, so the control plane counts the time inside of Go (`go._resume`)

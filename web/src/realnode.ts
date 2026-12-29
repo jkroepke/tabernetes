@@ -20,7 +20,8 @@ function ownUplink(port: MessagePort) {
 
 // realNode runs the real node that the cluster gave this page (m: "node" of inviteGuest) on the
 // connection pc. tell({text, ready}) says how far it is, ended(error) that it is over. Returns
-// {close, packet(m): a packet of another node}.
+// {close, packet(m): a packet of another node, use(pc): it goes on over another connection}. The connections
+// between the kubelet and the kube-apiserver end with a connection, and both make new ones.
 export function realNode(m: NodeMessage, { pc, link, vm, tell, ended }: { pc: RTCPeerConnection; link: Wire; vm: VMOptions; tell: (state: NodeState) => void; ended: (error: string) => void }) {
   const { info, token, image, images, internet } = m.start;
   // A network of its own: the cluster may be in this browser too, and its nodes would get each packet twice.
@@ -36,15 +37,24 @@ export function realNode(m: NodeMessage, { pc, link, vm, tell, ended }: { pc: RT
   };
   const node = nodeVM({
     vm: { ...vm, images, internet }, image, token, info: { ...info, caHash: cluster }, uplink: uplink.port,
-    onChannel: (ch: RTCDataChannel) => connect(pc.createDataChannel("api"), Promise.resolve(ch)),
+    onChannel(ch: RTCDataChannel) {
+      let dc;
+      try { dc = pc.createDataChannel("api"); } catch { ch.close(); return; } // closed, and the next one is not there yet
+      connect(dc, Promise.resolve(ch));
+    },
     log: () => { if (node.ready && !up) { up = true; tell({ text: "", ready: true }); } },
     progress: ({ loaded, total }: { loaded: number; total: number }) => tell({ text: `It downloads the node image: ${Math.round(loaded / 1e6)} of ${Math.round(total / 1e6)} MB.` }),
     pulled: () => tell({ text: "It starts." }),
   });
-  pc.ondatachannel = ({ channel }) => connect(channel, node.open(channel.label));
+  const use = (now: RTCPeerConnection) => {
+    pc = now;
+    pc.ondatachannel = ({ channel }) => connect(channel, node.open(channel.label));
+  };
+  use(pc);
   node.onconnectionstatechange = () => { if (!closed && node.connectionState === "failed") ended(node.error || "the node ended"); };
   return {
     packet: ({ to, packet }: { to: number; packet: Uint8Array }) => nodes.postMessage({ to, packet }),
+    use,
     close() { closed = true; node.close(); nodes.close(); uplink.close(); },
   };
 }

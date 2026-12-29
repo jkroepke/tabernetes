@@ -1,7 +1,7 @@
 // node --test web/src/wire.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decode, encode, wire } from "./wire.ts";
+import { decode, encode, refuseResume, resumes, wire } from "./wire.ts";
 
 // two ends of a data channel, which keeps the order and copies what it sends
 function channel() {
@@ -14,7 +14,7 @@ function channel() {
       const copy = b.slice().buffer;
       setImmediate(() => {
         dc.bufferedAmount -= copy.byteLength;
-        ends[1 - i].onmessage({ data: copy });
+        ends[1 - i].onmessage?.({ data: copy });
         dc.onbufferedamountlow?.();
       });
     };
@@ -121,4 +121,121 @@ test("the filter sees what goes to a port", async (t) => {
   const got = message(far.p);
   p.port1.postMessage({ a: 1 });
   assert.deepEqual(await got, { a: 1, seen: true });
+});
+
+// ---- another channel ----
+
+// sever ends a channel: what is on the way is lost, and nothing comes any more
+const sever = (...dcs) => { for (const dc of dcs) { dc.readyState = "closed"; dc.onmessage = () => {}; } };
+// resumed connects two wires with another channel, as guest.ts does. It resolves to what resume says
+const resumed = (left, right, [a, b] = channel()) => {
+  b.onmessage = ({ data }) => { if (!right.accept(b, resumes(data))) refuseResume(b); };
+  return left.resume(a);
+};
+const tick = (ms = 0) => new Promise((r) => { setTimeout(r, ms); });
+
+test("another channel goes on, and nothing gets lost or comes twice", async (t) => {
+  let [a, b] = channel();
+  const got = { left: [], right: [] }, wires = {};
+  wires.left = wire(a, { first: true, onMessage: (m) => got.left.push(m) });
+  wires.right = wire(b, { onMessage: (m) => got.right.push(m) });
+  t.after(() => { wires.left.close(); wires.right.close(); });
+  const { port1, port2 } = new MessageChannel(), sums = [];
+  t.after(() => port1.close());
+  wires.left.send({ port: port2 });
+  await tick(5);
+  got.right[0].port.onmessage = ({ data }) => sums.push(data);
+  t.after(() => got.right[0].port.close());
+  let n = 0;
+  for (let round = 0; round < 20; round++) {
+    // large ones are cut in the middle, in several frames
+    for (let i = 0; i < 10; i++) {
+      const big = new Uint8Array(round % 3 ? 10 : 300000).fill(n);
+      wires.left.send({ n, big });
+      wires.right.send({ n, big });
+      port1.postMessage(n++);
+    }
+    for (let i = 0; i < round; i++) await new Promise((r) => { setImmediate(r); });
+    sever(a, b);
+    if (round % 2) wires.left.lost();
+    wires.left.send({ n, big: new Uint8Array(1) }); // nobody has noticed, or it waits
+    wires.right.send({ n: n++, big: new Uint8Array(1) });
+    [a, b] = channel();
+    if (round % 5 === 4) { // the answer to the first try gets lost
+      const [c, d] = channel();
+      d.onmessage = ({ data }) => { d.send = () => {}; wires.right.accept(d, resumes(data)); };
+      void wires.left.resume(c);
+      await tick(5);
+      sever(c, d);
+    }
+    assert.equal(await resumed(wires.left, wires.right, [a, b]), true);
+  }
+  await tick(100);
+  assert.deepEqual(got.left.map((m) => m.n), [...Array(n).keys()]);
+  assert.deepEqual(got.right.slice(1).map((m) => m.n), [...Array(n).keys()]);
+  for (const m of got.left) assert.ok(m.big.every((x) => x === m.big[0]));
+  assert.equal(sums.length, 200);
+  assert.deepEqual(sums, [...sums].sort((x, y) => x - y));
+});
+
+test("a side that has begun again does not go on", async (t) => {
+  const [a, b] = channel(), left = wire(a, { first: true, onMessage() {} }), right = wire(b, { onMessage() {} });
+  t.after(() => { left.close(); right.close(); });
+  for (let i = 0; i < 3; i++) left.send(i);
+  let settled = 0;
+  void left.settled().then(() => settled++);
+  await tick(5);
+  assert.equal(settled, 0);
+  await tick(300); // the confirmation
+  assert.equal(settled, 1);
+  const fresh = wire(channel()[1], { onMessage() {} });
+  t.after(() => fresh.close());
+  assert.equal(await resumed(left, fresh), false, "it has nothing of what the other one had");
+  for (const n of [NaN, 1.5, -1, 99]) assert.equal(right.accept(channel()[0], n), false);
+  right.close();
+  assert.equal(await resumed(left, right), false);
+});
+
+test("reached and overflow", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const [a, b] = channel(), seen = [];
+  const left = wire(a, { first: true, onMessage() {}, reached: (there) => seen.push(there), overflow: () => seen.push("overflow") }), right = wire(b, { onMessage() {} });
+  t.after(() => { left.close(); right.close(); });
+  const turn = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => { setImmediate(r); }); };
+  left.send(1);
+  await turn();
+  t.mock.timers.tick(250); // the confirmation of the second one waits for more
+  await turn();
+  t.mock.timers.tick(10000);
+  assert.deepEqual(seen, []);
+  sever(a, b);
+  a.readyState = "open"; // it has not noticed
+  left.send(2);
+  t.mock.timers.tick(2900);
+  assert.deepEqual(seen, []);
+  t.mock.timers.tick(200);
+  assert.deepEqual(seen, [false]);
+  left.send(3); // waits for the next one
+  const [c, d] = channel();
+  assert.equal(await resumed(left, right, [c, d]), true);
+  await turn();
+  assert.deepEqual(seen, [false, true]);
+  t.mock.timers.tick(250);
+  await turn();
+  // a slow connection: much comes, and the confirmation stands behind it
+  d.send = (send => (f) => { if (f[0] !== 2) send.call(d, f); })(d.send);
+  left.send(4);
+  for (let i = 0; i < 5; i++) {
+    right.send(i);
+    await turn();
+    t.mock.timers.tick(1000);
+  }
+  assert.deepEqual(seen, [false, true]);
+  t.mock.timers.tick(2100);
+  assert.deepEqual(seen, [false, true, false]);
+  seen.length = 2;
+  left.lost();
+  left.send(new Uint8Array(40 << 20));
+  left.send(new Uint8Array(40 << 20));
+  assert.deepEqual(seen, [false, true, "overflow"]);
 });

@@ -84,12 +84,13 @@ involved, so nothing of it can fail. Only a connection to another browser or to 
 | What happens | Pods in another browser (`join --remote`) | Pods on a node with Docker |
 | --- | --- | --- |
 | 2 % of the packets get lost | nothing breaks, answers take up to half a second longer | the same |
-| No network for less than about 15 seconds, or another Wi-Fi | open connections go on, and nothing is lost: it arrives a second after the network is back | the same with `join --docker`. With `join --keep`, open connections from the browser break after 7 to 11 seconds. |
-| No network for longer | the node leaves the cluster with its pods, and joins again within seconds of the return of the network. A Deployment starts its pods on other nodes, a pod without a controller is gone. | `join --keep`: the node becomes `NotReady`, its pods go on, and it is back when the network is. `join --docker`: the node leaves for good. |
+| No network for up to five minutes, or another Wi-Fi | open connections go on, and nothing is lost (up to 64 MiB). After about 50 seconds the node is `NotReady`, as every node without network, and its pods run on. | the same with `join --keep`. In Firefox, open connections from the browser break after about 20 seconds. With `join --docker`, the node leaves after about 15 seconds. |
+| No network for longer | the node leaves the cluster with its pods. A Deployment starts its pods on other nodes, a pod without a controller is gone. The other browser joins again when you press "Try again" or come back to its page. | `join --keep`: the pods go on, and the node is back when the network is, but open connections from the browser are gone |
+| The other browser closes without a word (a crash, a phone that stops the page) | like no network: the node is `NotReady` and leaves after five minutes | |
 | The page of the other browser reloads, or the container restarts | the node comes back after about 3 seconds, without pods | `join --keep`: back after about 15 seconds, the pods start again |
 | The tab with the link closes or reloads | the node is gone. The other browser needs a new link. | `join --keep`: back about 3 seconds after a reload, its pods go on. `join --docker`: the node is gone. |
 | The computer of the cluster sleeps | like no network. The tabs and the node of `join --here` go on where they were, with their open connections. | like no network |
-| The relay is away | nothing, it only matters when a browser joins | nothing, until a node of `join --keep` has to connect again |
+| The relay is away | nothing, it only matters when a browser joins or comes back after an outage | the same |
 
 The pods of two Docker nodes on the same Docker network talk without the browser, so they do not
 notice when it is away.
