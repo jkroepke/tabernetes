@@ -27,7 +27,7 @@ You can also use [both](#together-with-a-backend).
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jkroepke/tabernetes/tree/main/cloudflare)
 
 The button copies the directory
-[cloudflare](https://github.com/jkroepke/tabernetes/tree/main/cloudflare) into a repository of yours and deploys it.
+[`cloudflare/`](https://github.com/jkroepke/tabernetes/tree/main/cloudflare) into a repository of yours and deploys it.
 Set `ORIGIN` to the address of your page, such as `https://www.example.com`.
 
 Or do it from a checkout, with Node.js:
