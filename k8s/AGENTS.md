@@ -457,7 +457,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
   servers of `outgoing.git`: `/git` of the backend or of the Cloudflare Worker, which get it from
   codeload.github.com. The API stays first: it needs no server, and the files come one by one.
   - The commit is the comment of the pax header, and the SHA of each file is computed, so `git pull` works between
-    the two. `.gitattributes` can change that: `export-ignore` files are not in the archive.
+    the two. `.gitattributes` can change that: `export-ignore` files are not in the archive
+    (composer/composer: README.md, tests), so `keepIgnored` does not take them for deleted.
   - The servers say 422 for a missing repository or ref, as the API does. A 404 is a server
     without the path (before 3.1), and the next one is asked.
   - All files are in memory and then in IndexedDB, so 64 MB is the limit.

@@ -125,7 +125,7 @@ A list replaces the default. A connection that is not there is left out, such as
 
 The API of GitHub answers a web page itself, but only 60 requests per hour from one address, and a
 [`git clone`](Terminal) takes two. In a company or a classroom, everyone may have the same address. After the
-limit, `git clone` asks the servers of this list, which get the whole repository as one archive:
+limit, `git clone` asks the servers of this list, which get the repository as one archive:
 
 | In the list | The archive comes from |
 | --- | --- |
@@ -133,6 +133,7 @@ limit, `git clone` asks the servers of this list, which get the whole repository
 | `new URL("https://mirror.example.com")`, or `{ url: "..." }` | the [Cloudflare Worker](Cloudflare%20Worker), or another server with the path `/git` of the backend |
 
 - Only public repositories on github.com, and up to 64 MB of files.
+- An archive lacks the files that the repository marks with `export-ignore`, often tests and documents.
 - `git: []` turns it off: `git clone` then says when GitHub answers again.
 
 ## Who sees what

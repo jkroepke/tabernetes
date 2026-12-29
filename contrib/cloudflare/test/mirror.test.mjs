@@ -189,7 +189,7 @@ test("an archive of GitHub", async () => {
   assert.equal(await r.text(), "archive");
   assert.equal(r.headers.get("Access-Control-Allow-Origin"), page);
   assert.equal(r.headers.get("Set-Cookie"), null);
-  assert.match(r.headers.get("Cloudflare-CDN-Cache-Control"), /max-age=300/);
+  assert.match(r.headers.get("Cloudflare-CDN-Cache-Control"), /max-age=60/);
   assert.equal(asked[0].url, "https://codeload.github.com/o/.github/tar.gz/feat/a+b");
   assert.equal(asked[0].headers.get("Authorization"), null);
   for (const [ref, status] of [["none", 422], ["moved", 502]]) {

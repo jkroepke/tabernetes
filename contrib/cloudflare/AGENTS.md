@@ -10,7 +10,7 @@ Notes for agents and humans who change the Worker. The rules of the repository a
   from the rest of this one. The paths are the ones of `backend/mirror`, and a change of the rules there
   (`ROUTE`, headers, tokens) probably belongs here too.
 - **Archives** (`/git`, rules of `backend/archive`): only codeload.github.com, no login, no redirect. A 404 of GitHub is a 422, because
-  a 404 tells the page that this server has no archives. A branch moves, so Cloudflare keeps an archive for five minutes.
+  a 404 tells the page that this server has no archives. A branch moves, so Cloudflare keeps an archive for a minute.
 - **Workers Caching** is in front of the Worker, and does the work: it strips `Range`, asks for the whole layer and
   cuts out the part, keeps layers in two tiers and joins requests for the same one. So the Worker must answer `200`
   with the whole layer. It passes a `Range` on only where the cache is off (`wrangler dev`).

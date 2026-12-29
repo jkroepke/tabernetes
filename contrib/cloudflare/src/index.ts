@@ -204,8 +204,8 @@ async function archive(request: Request): Promise<Response> {
     if (r.status === 404) throw new Refused("no such repository, branch, tag or commit", 422);
     throw new Refused(`GitHub says ${r.status}`, r.status === 429 ? 429 : 502);
   }
-  // The browser asks each time, because a branch moves. Cloudflare answers itself for five minutes.
-  return new Response(r.body, { headers: { "Content-Type": "application/gzip", "Cache-Control": "no-cache, no-transform", "Cloudflare-CDN-Cache-Control": "public, max-age=300" } });
+  // The browser asks each time, because a branch moves. Cloudflare answers itself for a minute.
+  return new Response(r.body, { headers: { "Content-Type": "application/gzip", "Cache-Control": "no-cache, no-transform", "Cloudflare-CDN-Cache-Control": "public, max-age=60" } });
 }
 
 function refusal(message: string, status: number) {

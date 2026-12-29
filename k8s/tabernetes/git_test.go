@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -216,6 +217,50 @@ func TestGitArchive(t *testing.T) {
 	defer os.RemoveAll(dir)
 	if b, err := os.ReadFile(filepath.Join(dir, "k8s/web.yaml")); err != nil || string(b) != "web 2\n" {
 		t.Errorf("%q, %v", b, err)
+	}
+}
+
+// An archive leaves out what .gitattributes marks with export-ignore. A pull must not delete these files.
+func TestKeepIgnored(t *testing.T) {
+	file := func(s string) gitFile { return gitFile{SHA: blobName([]byte(s)), Mode: "100644"} }
+	old := &gitTree{Commit: "1", Files: map[string]gitFile{"a": file("a"), "README.md": file("r"), ".gitattributes": file("x"), "d": file("d")}}
+	for _, c := range []struct {
+		commit  string
+		content map[string][]byte
+		want    int
+	}{
+		{"1", map[string][]byte{"a": nil}, 4},                                                       // the same commit
+		{"2", map[string][]byte{"a": nil}, 4},                                                       // .gitattributes is left out too
+		{"2", map[string][]byte{"a": nil, ".gitattributes": []byte("/README.md export-ignore")}, 4}, // it says so
+		{"2", map[string][]byte{"a": nil, ".gitattributes": []byte("*.go text")}, 2},                // deleted
+		{"2", map[string][]byte{"d/new": nil}, 4},                                                   // d is a directory now
+		{"2", nil, 0}, // the API has all files
+	} {
+		n := &gitTree{Commit: c.commit, Files: map[string]gitFile{}, content: c.content}
+		for name := range c.content {
+			n.Files[name] = file("new")
+		}
+		n.keepIgnored(old)
+		if _, ok := n.Files["d"]; len(n.Files) != c.want || ok && n.dirs()["d"] {
+			t.Errorf("%s %q: %d files, want %d", c.commit, c.content, len(n.Files), c.want)
+		}
+	}
+}
+
+func TestUntarBelowLink(t *testing.T) {
+	r, w := io.Pipe()
+	go func() {
+		z := gzip.NewWriter(w)
+		a := tar.NewWriter(z)
+		a.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "g", PAXRecords: map[string]string{"comment": strings.Repeat("a", 40)}})
+		a.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: "r/a", Linkname: "/root"})
+		a.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "r/a/b/x"})
+		a.Close()
+		z.Close()
+		w.Close()
+	}()
+	if _, err := (githubRepo{"o", "r"}).untar(r, "HEAD"); err == nil {
+		t.Error("a file below a link is no error")
 	}
 }
 

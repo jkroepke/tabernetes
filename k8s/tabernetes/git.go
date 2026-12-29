@@ -217,7 +217,7 @@ func (r githubRepo) untar(body io.Reader, ref string) (*gitTree, error) {
 			continue
 		}
 		_, name, _ := strings.Cut(h.Name, "/")
-		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeSymlink || !filepath.IsLocal(name) {
+		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeSymlink || !filepath.IsLocal(name) || strings.HasPrefix(name, ".git/") {
 			continue
 		}
 		if left -= h.Size; left < 0 || len(t.Files) == maxGitTree {
@@ -238,7 +238,50 @@ func (r githubRepo) untar(body io.Reader, ref string) (*gitTree, error) {
 	if !commitID.MatchString(t.Commit) {
 		return nil, errors.New("the archive has no commit")
 	}
+	for d := range t.dirs() {
+		// it may be a link to somewhere else
+		if _, ok := t.Files[d]; ok {
+			return nil, fmt.Errorf("the archive has files below the file %s", d)
+		}
+	}
 	return t, nil
+}
+
+// dirs are the directories of the files.
+func (t *gitTree) dirs() map[string]bool {
+	dirs := map[string]bool{}
+	for name := range t.Files {
+		for d := path.Dir(name); d != "." && !dirs[d]; d = path.Dir(d) {
+			dirs[d] = true
+		}
+	}
+	return dirs
+}
+
+// keepIgnored takes the files of old over that an archive may only leave out:
+// .gitattributes marks files with export-ignore, itself too. Else a pull would
+// delete them.
+func (t *gitTree) keepIgnored(old *gitTree) {
+	if t.content == nil {
+		return
+	}
+	ignores := false
+	for name := range old.Files {
+		_, ok := t.Files[name]
+		ignores = ignores || !ok && path.Base(name) == ".gitattributes"
+	}
+	for name, b := range t.content {
+		ignores = ignores || path.Base(name) == ".gitattributes" && strings.Contains(string(b), "export-ignore")
+	}
+	if !ignores && t.Commit != old.Commit {
+		return
+	}
+	dirs := t.dirs()
+	for name, f := range old.Files {
+		if _, ok := t.Files[name]; !ok && !dirs[name] {
+			t.Files[name] = gitFile{SHA: f.SHA, Mode: f.Mode}
+		}
+	}
 }
 
 var commitID = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
@@ -627,6 +670,7 @@ func gitUpdate(ctx context.Context, hc interp.HandlerContext, cmd, ref string, q
 	if err != nil {
 		return err
 	}
+	t.keepIgnored(old)
 	err = t.update(ctx, dir, old)
 	if c := (conflict)(nil); errors.As(err, &c) {
 		what := map[bool]string{true: "merge", false: "checkout"}[cmd == "pull"]
