@@ -5,8 +5,8 @@ import { test } from "node:test";
 import { fuzz } from "./fuzz.mjs";
 import { EV } from "./a64user.mjs";
 
-// the last two compute with floats most of the time, one of them with flush to zero
-for (const [seed, options, faults] of [[1, { floats: 0 }, 500], [2, { floats: 0 }, 500], [3, { floats: 0 }, 500], [4, { steps: 1000, floats: 90 }, 500], [5, { steps: 1000, floats: 90, flush: 1 }, 500]]) test(`random program ${seed}: the interpreter and the modules agree`, async () => {
+// two compute with floats most of the time, one of them with flush to zero, and the last one with AES and GHASH
+for (const [seed, options, faults] of [[1, { floats: 0 }, 500], [2, { floats: 0 }, 500], [3, { floats: 0 }, 500], [4, { steps: 1000, floats: 90 }, 500], [5, { steps: 1000, floats: 90, flush: 1 }, 500], [6, { steps: 3000, rounds: 60 }, 500]]) test(`random program ${seed}: the interpreter and the modules agree`, async () => {
   const r = await fuzz(seed, options);
   assert.deepEqual(r.differences, []);
   assert.equal(r.ended, EV.SYSCALL);

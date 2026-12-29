@@ -2,7 +2,6 @@
 // in the shared worker, and runs a shell. The shell (mvdan.cc/sh) and
 // kubectl live in the wasm binary, in the shared worker or in this tab. This
 // file only does the line editing and the builtins that need the browser.
-import { WebglAddon } from "@xterm/addon-webgl";
 import { installFS } from "./fs.ts";
 import { clusterState, loadHome, saveHome, forget, sweepLayers, keepStorage } from "./state.ts";
 import { unpacker } from "./unpacker.ts";
@@ -101,16 +100,6 @@ const DIM = (s: string) => `\x1b[2m${s}\x1b[0m`;
 // The terminal tells Go every ACK bytes that it has shown the output.
 const ACK = 64 << 10;
 
-// useWebGL switches the terminal to the WebGL renderer. Without WebGL 2, or
-// when the browser takes the GPU context away, the DOM renderer stays.
-function useWebGL(term: Terminal) {
-  try {
-    const webgl = new WebglAddon();
-    webgl.onContextLoss(() => webgl.dispose());
-    term.loadAddon(webgl);
-  } catch { /* the DOM renderer draws */ }
-}
-
 // startTerminal puts the terminal into el. Without el (createCluster without the option terminal) everything else is
 // the same. A cluster that does not start gives {term, restart, error}.
 export async function startTerminal(el: HTMLElement | undefined, opts: TerminalOptions): Promise<RunningTerminal> {
@@ -202,9 +191,6 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
   // while the control plane boots, the work made the prompt later.
   const { pods } = opts;
   if (pods?.vm) setTimeout(() => { if (!opts.signal.aborted) prepareWorker(pods.vm!); }, 0);
-  // The WebGL renderer draws a lot of output faster than the DOM renderer.
-  // It starts at the prompt, so the boot does not wait for it.
-  if (el) setTimeout(() => { if (!ends.signal.aborted) useWebGL(term); }, 0);
   void keepStorage();
   // tabernetes.shell for tests and the DevTools console, as before.
   globalThis.tabernetes ??= {} as ControlPlane;

@@ -43,10 +43,16 @@ const SUMS: u32 = Y0 + 9;
 const NSUMS: u32 = 12;
 /// every fourth bit
 const FOURTH: u32 = SUMS + 18 * NSUMS;
-pub(super) const LOCALS: u32 = FOURTH + 1;
+/// What `make` computes with, and nothing else: it runs where an instruction reads a register, and the
+/// instruction may have its other operands in the locals above by then. Two i64, three v128
+const MW: u32 = FOURTH + 1;
+const MA: u32 = MW + 2;
+const MB: u32 = MA + 1;
+const MC: u32 = MA + 2;
+pub(super) const LOCALS: u32 = MA + 3;
 /// the type of these locals
 pub(super) const fn local_type(l: u32) -> u8 {
-    if l < X0 { 0x7b } else { 0x7e }
+    if l < X0 || l >= MA { 0x7b } else { 0x7e }
 }
 
 /// Is it AESE, AESD, AESMC, AESIMC or a PMULL of 64 bits?
@@ -113,9 +119,9 @@ impl Jit {
     }
     /// a byte as k + i * z: the tables at `t` for its halves
     unsafe fn split(&mut self, t: usize, high: usize) {
-        self.nibbles(VA, VB);
-        self.look(t, VA);
-        self.look(high, VB);
+        self.nibbles(MA, MB);
+        self.look(t, MA);
+        self.look(high, MB);
         self.simd(XOR);
     }
     /// The bytes on the stack are the input of the S-box (or of the inverse one) as k + i * z. VA and VB
@@ -513,15 +519,15 @@ impl Jit {
                     self.b(0x84);
                 }
             }
-            self.set(W0 + half);
+            self.set(MW + half);
         }
-        self.get(W0);
+        self.get(MW);
         self.simd(18);
-        self.get(W0 + 1);
+        self.get(MW + 1);
         self.simd(30);
         self.b(1);
-        self.tee(VC);
-        self.get(VC);
+        self.tee(MC);
+        self.get(MC);
         self.reverse();
         // the product has 127 bits
         self.c32(1);
@@ -575,12 +581,12 @@ impl Jit {
     /// the bits of both halves of the vector on the stack in the other order
     #[inline(never)]
     unsafe fn reverse(&mut self) {
-        self.nibbles(VA, VB);
-        self.look(crypto::T_REV4, VA);
-        self.look(crypto::T_REV, VB);
+        self.nibbles(MA, MB);
+        self.look(crypto::T_REV4, MA);
+        self.look(crypto::T_REV, MB);
         self.simd(OR);
-        self.tee(VA);
-        self.get(VA);
+        self.tee(MA);
+        self.get(MA);
         self.shuffle(&[7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8]);
     }
     /// The low half of V n if the block makes it a constant before the instruction at `i`: MOVI of bytes, and SHL

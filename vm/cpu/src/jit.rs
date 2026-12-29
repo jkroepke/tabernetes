@@ -5519,8 +5519,9 @@ impl Jit {
     /// self.p: (start, length) of the module.
     unsafe fn assemble(&mut self, locals: bool) -> (u32, u32) {
         let body_end = self.p;
-        // the code first: it may use more locals
-        const CODE: u32 = JIT_BUF + 0x400;
+        // the code first: it may use more locals. The list of these goes below it, two bytes for each at most
+        const CODE: u32 = JIT_BUF + 0x1000;
+        const _: () = assert!(N_LOCALS * 2 + 8 < 0x1000);
         self.p = CODE as *mut u8;
         if locals {
             // where it leaves if the number is none of a block
@@ -6881,6 +6882,13 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                     crate::prof::entry(f, decode(j.word(f)) as u16, j.helped, 2 | (j.in_loop as u8) << 2, 0, j.word(f));
                 }
             }
+            // A block can be much longer than what is free behind the limit, an instruction and the end of a
+            // block are not
+            if j.p as u32 > BODY_LIMIT {
+                FINAL = false;
+                FLOW.on = false;
+                return Some(NOTHING);
+            }
             match done {
                 Done::Next => i = j.cur + 1,
                 _ => break,
@@ -6898,6 +6906,8 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             return None;
         }
         if j.p as u32 > BODY_LIMIT {
+            FINAL = false;
+            FLOW.on = false;
             return Some(NOTHING);
         }
     }
