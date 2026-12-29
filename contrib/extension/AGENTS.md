@@ -16,6 +16,8 @@ V3 only (2026-12-29), and publishes it himself: agents prepare packages and text
   `postMessage` in `frame.js` makes sure that the parent of the frame is that page.
 - **The background script** exists because browsers forget registered content scripts with every update of the
   extension, and because a frame in a web page has no `chrome.permissions` in Firefox. It holds no state.
+- **Two packages** (`mise run extension`): Edge's store refuses `background.scripts`, which Firefox needs, and Firefox only
+  warns about `service_worker`. Everything but the manifest is the same.
 - `credentialless` of the frame: without it, Chromium refuses the frame in a cross-origin isolated page. The keys
   `cross_origin_*_policy` of the manifest did not help.
 - The frame has a size of 1px and is not hidden: Chrome gives frames that it does not draw less CPU time.
