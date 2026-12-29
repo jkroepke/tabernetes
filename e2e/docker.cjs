@@ -75,8 +75,8 @@ function check(name, ok, detail = "") {
         (x) => x.out.split(`hello-${to}`).length === 3 && x.out.includes("datagram") && x.out.includes("2 packets received"), 20000);
       check(`TCP, UDP, ping and a Service: ${from} -> ${to}`, r.ok, r.out);
     }
-    r = await tab.sh(`kubectl exec intab -- sh -c 'nc -w 2 ${await ip("indocker")} 81; echo $?'; kubectl exec indocker -- sh -c 'nc -w 2 ${await ip("intab")} 81; echo $?'`);
-    check("a closed port on both sides", r.out.split("refused").length === 3, r.out);
+    r = await tab.sh(`kubectl exec intab -- wget -T 5 -qO- http://${await ip("indocker")}:81/; kubectl exec indocker -- wget -T 5 -qO- http://${await ip("intab")}:81/`);
+    check("a closed port on both sides", r.out.split("Connection refused").length === 3, r.out);
     // the queue of nftables in the user namespace of the node
     const policy = (from) => tab.sh(`kubectl apply -f - <<'EOF'
 {apiVersion: networking.k8s.io/v1, kind: NetworkPolicy, metadata: {name: web}, spec: {podSelector: {matchLabels: {run: web}}, ingress: [

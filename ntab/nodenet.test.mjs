@@ -10,6 +10,8 @@ test("the IP packet in a VXLAN packet", () => {
   p[6] = 0x40; // do not fragment
   p[9] = 17;
   v.setUint16(22, 8472);
+  p[28] = 8; // there is a VNI
+  p[34] = 1;
   v.setUint16(48, 0x0800);
   p.set(inner, 50);
   assert.deepEqual(unpacked(p), inner);
@@ -19,5 +21,7 @@ test("the IP packet in a VXLAN packet", () => {
   assert.equal(other((b) => { b[6] = 0x20; }), null, "a fragment");
   assert.equal(other((b) => { b[7] = 1; }), null, "a later fragment");
   assert.equal(other((b) => { b[48] = 0x86; }), null, "no IPv4");
+  assert.equal(other((b) => { b[28] = 0; }), null, "no VNI");
+  assert.equal(other((b) => { b[34] = 2; }), null, "another VNI");
   assert.equal(unpacked(p.subarray(0, 60)), null, "too short");
 });

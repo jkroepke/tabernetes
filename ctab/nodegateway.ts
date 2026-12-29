@@ -28,7 +28,7 @@ const TIMEOUT = 15000;
 // The agent says something every 30 s.
 const QUIET = 75000;
 
-const nodes = new Map<string, { open: Open; ok: boolean; mirror: boolean; features: Promise<number> }>(); // name -> {open, ok: its agent is a gateway, mirror: and gets images}, in the order in which they came
+const nodes = new Map<string, { open: Open; ok: boolean; mirror: boolean; features: Promise<number | null> }>(); // name -> {open, ok: its agent is a gateway, mirror: and gets images}, in the order in which they came
 const listeners = new Set<Watcher>();
 let available = false;
 function changed() {
@@ -38,11 +38,11 @@ function changed() {
   for (const fn of listeners) fn(now);
 }
 
-/** The node is connected. It is a gateway if its agent says so. Resolves to what the agent can do besides. */
-export async function nodeUp(name: string, open: Open): Promise<number> {
+/** The node is connected. It is a gateway if its agent says so. Resolves to what the agent can do besides, or null when it does not say. */
+export async function nodeUp(name: string, open: Open): Promise<number | null> {
   const known = nodes.get(name);
   if (known) { known.open = open; return known.features; }
-  const features = Promise.withResolvers<number>();
+  const features = Promise.withResolvers<number | null>();
   const node = { open, ok: false, mirror: false, features: features.promise };
   nodes.set(name, node);
   const socket = new PortSocket(open("gateway"));
@@ -57,8 +57,8 @@ export async function nodeUp(name: string, open: Open): Promise<number> {
     if (!node.ok) nodes.delete(name); // the next connection asks again
     changed();
   } // else it is gone meanwhile
-  features.resolve(socket.features);
-  return socket.features;
+  features.resolve(node.ok ? socket.features : null);
+  return features.promise;
 }
 
 /** The node is gone. */

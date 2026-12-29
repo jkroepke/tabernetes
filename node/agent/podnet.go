@@ -125,7 +125,8 @@ func setupTUN(ip netip.Addr) (netlink.Link, error) {
 		return nil, err
 	}
 	for _, to := range []netip.Prefix{podsPrefix, nodesPrefix} {
-		if err := netlink.RouteReplace(podNetRoute(link, to, ip)); err != nil {
+		// Not in place of another one: with the network of the host, that is the one of another cluster there.
+		if err := netlink.RouteAdd(podNetRoute(link, to, ip)); err != nil {
 			return nil, fmt.Errorf("route to %s: %w", to, err)
 		}
 	}
@@ -159,6 +160,7 @@ func (n *podNet) follow(ctx context.Context, link netlink.Link) {
 		}
 		select {
 		case <-ctx.Done():
+			n.closeSubnet()
 			return
 		case _, ok := <-changes:
 			if !ok {
@@ -181,14 +183,50 @@ func (n *podNet) sync(link netlink.Link) error {
 		return err
 	}
 	if subnet, ok := flannelSubnet(string(env)); ok {
-		if old := n.subnet.Swap(&subnet); old == nil || *old != subnet {
+		if old := n.subnet.Load(); old == nil || *old != subnet {
+			n.closeSubnet()
 			// Nobody has the other addresses of the pods here. Without this, the packets for them would go to the page.
-			if err := netlink.RouteReplace(&netlink.Route{Dst: ipNet(subnet), Type: unix.RTN_UNREACHABLE, Priority: 4096}); err != nil {
+			if err := netlink.RouteReplace(unreachable(subnet)); err != nil {
 				return fmt.Errorf("route for %s: %w", subnet, err)
 			}
+			n.subnet.Store(&subnet)
 		}
 	}
-	return syncBrowserNodes(link, n.ip)
+	return errors.Join(n.checkSources(), syncBrowserNodes(link, n.ip))
+}
+
+func unreachable(subnet netip.Prefix) *netlink.Route {
+	return &netlink.Route{Dst: ipNet(subnet), Type: unix.RTN_UNREACHABLE, Priority: 4096}
+}
+
+// closeSubnet removes the route that no device takes along when it goes.
+func (n *podNet) closeSubnet() {
+	if old := n.subnet.Swap(nil); old != nil {
+		_ = netlink.RouteDel(unreachable(*old))
+	}
+}
+
+// checkSources makes the kernel drop what comes with VXLAN from an address that is not there. Another container on the Docker network
+// could send packets as a pod of this node to the browsers otherwise (podNet.outgoing sees no difference).
+func (n *podNet) checkSources() error {
+	const conf = "/proc/sys/net/ipv4/conf/"
+	var errs []error
+	set := func(name, want string) {
+		now, err := os.ReadFile(conf + name + "/rp_filter")
+		if err == nil && strings.TrimSpace(string(now)) != want {
+			err = os.WriteFile(conf+name+"/rp_filter", []byte(want), 0o644)
+		}
+		if !errors.Is(err, os.ErrNotExist) { // flannel has not started
+			errs = append(errs, err)
+		}
+	}
+	set(flannelDevice, "1")
+	if n.local {
+		// The larger one of the two counts, and a new network namespace has "all" from the host: 2 on Ubuntu, which only
+		// asks whether there is a route to the address. The devices keep their own value.
+		set("all", "0")
+	}
+	return errors.Join(errs...)
 }
 
 // flannelSubnet is the network of the pods of this node in subnet.env.
@@ -305,9 +343,24 @@ func (n *podNet) incoming(p []byte) bool {
 	}
 	// The first two addresses of the subnet are the node: that of flannel.1 and the gateway of the pods.
 	if first := subnet.Addr(); dst == n.ip || dst == first || dst == first.Next() {
-		return n.local
+		return n.local && forNode(p)
 	}
 	return subnet.Contains(dst)
+}
+
+// forNode tells whether the node itself takes the packet. Not the VXLAN of flannel: the kernel would unpack it and route what is
+// inside, anywhere. Between the browsers and this node, there is none.
+func forNode(p []byte) bool {
+	switch p[9] {
+	case unix.IPPROTO_ICMP, unix.IPPROTO_TCP:
+		return true
+	case unix.IPPROTO_UDP:
+		if binary.BigEndian.Uint16(p[6:])&0x1fff != 0 {
+			return true // a later fragment is nothing without the first one, which has the whole header of UDP
+		}
+		return len(p) >= 28 && binary.BigEndian.Uint16(p[22:]) != vxlanPort
+	}
+	return false
 }
 
 // outgoing tells whether a packet comes from here: another node on the Docker network could send one with VXLAN.

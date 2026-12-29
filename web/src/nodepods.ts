@@ -6,7 +6,7 @@
 // This runs where the control plane does, in the shared worker. So the connections of the pods outlive the tab whose
 // WebRTC connection carries them, and an outage.
 import { HELLO, PODS, nodeDown, nodeUp } from "../../ctab/nodegateway.ts";
-import { peer, podLinks, type NodePeer } from "../../ctab/links.ts";
+import { peer, podLinks, ranges, type NodePeer } from "../../ctab/links.ts";
 import { ICMP, TCP, UDP, number } from "../../vm/host/flows.ts";
 import { Router, type NewFlow } from "../../vm/host/router.ts";
 
@@ -17,6 +17,7 @@ type Open = (label: string, tab?: string) => Promise<MessagePort>;
 const PACKETS = 9; // the type of a message
 const BATCH = 32 << 10; // bytes in a message
 const TIMEOUT = 15000;
+const MTU = 1500; // of a node in the browser
 const QUIET = 75000; // the agent says hello every 30 s
 const RETRY = 1000, RETRY_MAX = 30000;
 // the networks of the pods and of the nodes (k8s/tabernetes/main.go), as the start of a number
@@ -32,8 +33,14 @@ const connected = new Set<string>();
 export async function nodeConnected(name: string, open: Open) {
   connected.add(name);
   const features = await nodeUp(name, open);
-  if (!(features & PODS) || !connected.has(name)) return;
+  if (features === null || !connected.has(name)) return;
   let way = ways.get(name);
+  if (!(features & PODS)) {
+    // The node came back with an older image. Go closes the way and takes the one through the kubelet again.
+    if (way && !way.closed) globalThis.tabernetes?.nodeNetwork(name, null);
+    ways.delete(name);
+    return;
+  }
   if (!way || way.closed) {
     way = new NodePods();
     // Go does not know the node anymore if there is nothing
@@ -54,6 +61,13 @@ export function nodeLost(name: string) {
 
 /** A tab that was connected to the node is not anymore, another one is: it may have carried the packets. */
 export function nodeMoved(name: string) { ways.get(name)?.renew(); }
+
+// Whether that is one whole packet from another node to this one. A browser of somebody else may send anything (web/src/guest.ts).
+function fromNode(p: unknown, me: number) {
+  if (!(p instanceof Uint8Array) || p.length < 28 || p.length > MTU || p[0] !== 0x45 || (p[2] << 8 | p[3]) !== p.length) return false;
+  const v = new DataView(p.buffer, p.byteOffset), from = v.getUint32(12);
+  return v.getUint32(16) === me && from !== me && from >>> 8 === NODE_NET && (from & 255) !== 1;
+}
 
 export class NodePods {
   closed = false; // by Go: the node left the cluster
@@ -87,11 +101,23 @@ export class NodePods {
         else queueMicrotask(() => answered(id)?.drop());
       },
     });
+    // Go decides about a flow to this node, but the other side sends the packets as it likes, also a browser of somebody
+    // else: nothing goes to an address that the node does not have (podLinks looks at the one it comes from).
+    const { receive, unlink } = router.flows;
+    let mine: ReturnType<typeof ranges> | null = null;
+    router.flows = {
+      unlink,
+      receive: (f, link) => {
+        mine ??= this.peer.from ? ranges(this.peer.from) : null;
+        const to = (f[30] << 24 | f[31] << 16 | f[32] << 8 | f[33]) >>> 0;
+        if (mine?.some(([first, last]) => to >= first && to <= last)) receive(f, link);
+      },
+    };
     // What arrives in a message is through at once, so nothing waits when it goes on as one message.
     const links = podLinks(() => router, true);
     this.peer = Object.assign(peer((m: any) => {
       switch (m.type) {
-        case "link": links.add(m.link, m.port); break;
+        case "link": links.add(m.link, m.port, m.from ?? []); break;
         case "unlink": links.remove(m.link); break;
         case "forward": answered(m.id)?.forward(m.ip, m.port, links.sender(m.link)); break;
         case "refuse": answered(m.id)?.reset(m.noHost ? 1 : 3); break;
@@ -105,7 +131,7 @@ export class NodePods {
   start(ip: string, cluster: string) {
     this.#me = number(ip);
     this.#nodes = new BroadcastChannel(`tabernetes-nodes-${cluster}`);
-    this.#nodes.onmessage = ({ data }) => { if (data.to === this.#me) this.#send(data.packet); };
+    this.#nodes.onmessage = ({ data }) => { if (data.to === this.#me && fromNode(data.packet, this.#me)) this.#send(data.packet); };
   }
 
   up(open: Open) {
@@ -172,7 +198,8 @@ export class NodePods {
       this.#port = null;
       clearTimeout(this.#quiet);
       port.close();
-      this.renew();
+      // not at once: what ended it may do that again
+      if (this.#open && !this.closed) this.#retry = setTimeout(() => this.renew(), RETRY);
       return;
     }
     if (!(data instanceof ArrayBuffer)) { this.#full = data.full; return; }

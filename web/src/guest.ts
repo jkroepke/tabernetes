@@ -28,6 +28,8 @@
 import { relay as relayWorker } from "./bridge.ts";
 import { browserOf } from "../../ctab/browser.ts";
 import { DEFAULT_RELAY, b64url, connection, described, exchange, listen } from "./relay.ts";
+import { ip4u } from "../../vm/host/addr.ts";
+import { number } from "../../vm/host/flows.ts";
 import { preload, takeWorker, unsupported } from "../../ctab/vm.ts";
 import { refuseResume, resumes, wire, type Wire } from "./wire.ts";
 import { unpackFile } from "./unpacker.ts";
@@ -76,6 +78,8 @@ interface Guest {
   away?: boolean;
   /** of one with a real kubelet: goes on over another connection */
   use?(pc: RTCPeerConnection): void;
+  /** of its node, a number */
+  address?: number;
   /** the other nodes, of one with a real kubelet */
   nodes?: BroadcastChannel;
 }
@@ -223,7 +227,7 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
         if (guest.pc !== first) node.use(guest.pc);
         // The other nodes are in this browser, or behind another tab of it (nodeNetwork in nodenet.ts).
         guest.nodes = new BroadcastChannel(`tabernetes-nodes-${node.cluster}`);
-        const me = node.ip.split(".").reduce((n, b) => n * 256 + Number(b), 0);
+        const me = guest.address = number(node.ip);
         guest.nodes.onmessage = ({ data }) => { if (data.to === me && !guest.wire.full) guest.wire.send({ t: "packet", to: data.to, packet: data.packet }); };
         await joined(guest);
         guest.wire.send({ t: "node", start: node.start, uplink: node.uplink });
@@ -276,7 +280,10 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
           first: true,
           onMessage(m) {
             if (m?.t === "hello") void hello(guest, m);
-            else if (m?.t === "packet" && m.packet instanceof Uint8Array) guest.nodes?.postMessage({ to: m.to, packet: m.packet });
+            else if (m?.t === "packet" && m.packet instanceof Uint8Array) {
+              // with its own address only: the other nodes trust it
+              if (m.packet.length >= 28 && ip4u(m.packet.subarray(12, 16)) === guest.address) guest.nodes?.postMessage({ to: m.to, packet: m.packet });
+            }
             else if (m?.t === "ended") end(guest, "gone", false, String(m.error).slice(0, 1000)); // its real node
           },
           reached(there) { guest.silent = !there; follow(guest); },

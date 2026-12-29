@@ -76,6 +76,13 @@ decided something.
 - **What the page may send** (`incoming`): only to the pods of the node and to the node, never something that the kernel would route on, to the
   internet or the LAN. No IP options (source routes). With the network of the host (`--network host` and `--privileged`) not to the node either, because its
   addresses are those of the host there. The browsers of other people (`join --remote`) send packets this way, too.
+- **The VXLAN port of the node is closed to the page** (`forNode`): the kernel unpacks what comes there and routes the packet inside anywhere, so
+  a pod in a browser got UDP to the LAN with it (found in the review, 2026-12-29).
+- **`rp_filter` of `flannel.1` is 1**, and `all` is 0: another container on the Docker network could send a packet with VXLAN as a pod
+  of this node, and the page trusts that address. With 2, the value of Ubuntu that a new network namespace takes over, it got through. With
+  the network of the host, `all` stays as it is.
+- **Who sends a packet** is checked in the page: each end of a link knows the addresses of the other one (`from` of a peer, set by Go, `sentBy` in
+  `ctab/links.ts`), as Go sees the first packet of a flow only. The NetworkPolicies of the node trust the address.
 - The routes stay without a tab, so that open connections wait for it. An address of the own subnet without a pod is `unreachable`.
 - Headless Chromium in the cloud, the agent beside it without a kubelet: 45 MB/s in each direction, ping 1.4 to 1.8 ms, a new HTTP connection
   2 to 3.5 ms. A transfer went on when the tab that carried it closed.

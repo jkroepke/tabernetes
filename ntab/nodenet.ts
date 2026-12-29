@@ -56,7 +56,9 @@ const VXLAN = 8472; // the port of flannel
 export function unpacked(p: Uint8Array) {
   const udp = (p[0] & 15) * 4, inner = udp + 8 + 8 + 14; // the headers of UDP, VXLAN and Ethernet
   if (p[9] !== UDP || (p[6] & 0x3f) << 8 | p[7] || p.length < inner + 20 || (p[udp + 2] << 8 | p[udp + 3]) !== VXLAN) return null;
-  return p[inner - 2] === 8 && p[inner - 1] === 0 ? p.subarray(inner) : null; // IPv4
+  // the flag "there is a VNI", the VNI of flannel, and IPv4 inside
+  const [flags, , , , vni2, vni1, vni0] = p.subarray(udp + 8);
+  return flags === 8 && !vni2 && !vni1 && vni0 === 1 && p[inner - 2] === 8 && p[inner - 1] === 0 ? p.subarray(inner) : null;
 }
 
 // nodeNetwork is the network of a node (vmnode.ts): the kube-apiserver is

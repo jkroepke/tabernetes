@@ -32,12 +32,19 @@ type nodeNet struct {
 	cidr string // of its pods, once it is known
 }
 
-// setNodeNetwork is called from JS with the peer of a node. It returns the address of the node, or ""
-// when the node is gone.
+// setNodeNetwork is called from JS with the peer of a node, or with null when it has none anymore. It returns
+// the address of the node, or "" when the node is gone.
 func setNodeNetwork(name string, h js.Value) string {
 	nodesMu.Lock()
 	jn := nodes[name]
 	nodesMu.Unlock()
+	if h.IsNull() {
+		if jn == nil {
+			return ""
+		}
+		jn.setNet(nil)
+		return jn.ip
+	}
 	if jn == nil {
 		h.Call("close")
 		return ""
@@ -133,21 +140,33 @@ func (n *nodeNet) outbound(id int, proto corev1.Protocol, from, ip string, port 
 // owns tells whether from is an address of the node or of its pods: the
 // policies for the other pods trust it.
 func (n *nodeNet) owns(ctx context.Context, from string) bool {
-	if from == n.ip {
-		return true
-	}
+	return n.learn(ctx) && (from == n.ip || inNet(from, n.cidr))
+}
+
+// known is learn for who has no context.
+func (n *nodeNet) known() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return n.learn(ctx)
+}
+
+// learn gets the network of the pods of the node, and tells the peer: the other side of a link takes
+// packets from its addresses only (podLinks in ctab/links.ts).
+func (n *nodeNet) learn(ctx context.Context) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.cidr == "" {
-		_, cs, err := podNetClient()
-		if err != nil {
-			return false
-		}
-		node, err := cs.CoreV1().Nodes().Get(ctx, n.name, metav1.GetOptions{})
-		if err != nil {
-			return false
-		}
-		n.cidr = node.Spec.PodCIDR
+	if n.cidr != "" {
+		return true
 	}
-	return inNet(from, n.cidr)
+	_, cs, err := podNetClient()
+	if err != nil {
+		return false
+	}
+	node, err := cs.CoreV1().Nodes().Get(ctx, n.name, metav1.GetOptions{})
+	if err != nil || node.Spec.PodCIDR == "" {
+		return false
+	}
+	n.cidr = node.Spec.PodCIDR
+	n.h.Set("from", js.ValueOf([]any{n.ip, n.cidr}))
+	return true
 }

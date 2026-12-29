@@ -53,8 +53,10 @@ function control(t) {
   const asked = [], pod = [], peers = [], links = [];
   globalThis.tabernetes = {
     nodeNetwork(name, me) {
+      if (!me) { peers.at(-1).close(); return null; }
       peers.push(me);
-      const other = { ended: false, link(_, port) { links.push(port); port.onmessage = ({ data }) => pod.push(...data.f.map((f, i) => shown(new Uint8Array(f, 14, data.n[i] - 14)))); }, unlink() {} };
+      me.from = [NODE, "10.244.2.0/24"];
+      const other = { ended: false, from: [TAB_POD], link(_, port) { links.push(port); port.onmessage = ({ data }) => pod.push(...data.f.map((f, i) => shown(new Uint8Array(f, 14, data.n[i] - 14)))); }, unlink() {} };
       me.ondial = (id, proto, from, ip, port) => { asked.push([proto, from, ip, port]); me.forward(id, ip, port, other); };
       return { ip: NODE, cluster: "test" };
     },
@@ -136,4 +138,44 @@ test("the nodes in the browser reach the node over their switch", async (t) => {
   await sleep(20);
   assert.deepEqual(seen, [[(100 << 24 | 80 << 16 | 2) >>> 0, [NODE, "100.80.0.2", 1, 2, 1]]]);
   assert.deepEqual(a.got, [[0, [["100.80.0.2", NODE, 2, 1, 2]]]]);
+});
+
+test("a pod in a browser sends with its own address, and to this node only", async (t) => {
+  const a = agent(), go = control(t);
+  await nodeConnected("node-4", a.open);
+  await sleep(20);
+  a.send(0, udp(POD, TAB_POD, 4000, 53, [1]));
+  await sleep(20);
+  const short = udp(TAB_POD, POD, 53, 4000, [4]), tcp = udp(TAB_POD, POD, 53, 4000, [5]);
+  short[3] = 200; // longer than the frame
+  tcp[9] = 6; // without the rest of the header
+  go.answer(udp("10.244.9.9", POD, 53, 22, [1]), udp(TAB_POD, "10.244.3.7", 53, 22, [2]), udp(TAB_POD, "192.168.1.1", 53, 22, [3]), short, tcp,
+    new Uint8Array(3), udp(TAB_POD, POD, 53, 4000, [9]));
+  await sleep(20);
+  assert.deepEqual(a.got, [[0, [[TAB_POD, POD, 53, 4000, 9]]]]);
+});
+
+test("the switch of the nodes takes only packets for the node, from a node", async (t) => {
+  const a = agent(), way = new NodePods(), nodes = new BroadcastChannel("tabernetes-nodes-filter");
+  t.after(() => { way.close(); nodes.close(); });
+  way.start(NODE, "filter");
+  way.up(a.open);
+  await sleep(20);
+  const to = (100 << 24 | 80 << 16 | 3) >>> 0, good = udp("100.80.0.2", NODE, 2, 1, [9]), cut = udp("100.80.0.2", NODE, 2, 1, [1]);
+  cut[3]--;
+  for (const packet of [udp("100.80.0.2", POD, 2, 1, [1]), udp(TAB_POD, NODE, 2, 1, [2]), udp(NODE, NODE, 2, 1, [3]), udp("100.80.0.1", NODE, 2, 1, [4]),
+    udp("100.80.0.2", NODE, 2, 1, new Uint8Array(20000)), cut, new Uint8Array(200000), "text", null, good]) nodes.postMessage({ to, packet });
+  await sleep(20);
+  assert.deepEqual(a.got, [[0, [["100.80.0.2", NODE, 2, 1, 9]]]]);
+});
+
+test("a node that comes back with an older image has no such way anymore", async (t) => {
+  const a = agent(), older = agent(1), go = control(t);
+  await nodeConnected("node-5", a.open);
+  await sleep(20);
+  nodeLost("node-5");
+  await nodeConnected("node-5", older.open);
+  await sleep(20);
+  assert.ok(go.peers[0].ended);
+  assert.equal(older.channels.length, 0);
 });

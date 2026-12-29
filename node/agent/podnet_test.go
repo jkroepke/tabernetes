@@ -16,7 +16,7 @@ import (
 
 func ipv4(from, to string, data ...byte) []byte {
 	b := make([]byte, 20, 20+len(data))
-	b[0] = 0x45
+	b[0], b[9] = 0x45, 1 // ICMP
 	binary.BigEndian.PutUint16(b[2:], uint16(20+len(data)))
 	src, dst := netip.MustParseAddr(from).As4(), netip.MustParseAddr(to).As4()
 	copy(b[12:], src[:])
@@ -72,6 +72,25 @@ func TestPodNetIncoming(t *testing.T) {
 		if n.incoming(p) {
 			t.Errorf("% x came in", p)
 		}
+	}
+	// to the node: no VXLAN, which the kernel would unpack and route on, and nothing else with a packet inside
+	udp := func(to string, port uint16) []byte {
+		p := ipv4(pod, to, 0x10, 0, byte(port>>8), byte(port), 0, 8, 0, 0)
+		p[9] = 17
+		return p
+	}
+	for _, to := range []string{"100.80.0.3", "10.244.2.0", "10.244.2.1"} {
+		ipip := ipv4(pod, to, make([]byte, 20)...)
+		ipip[9] = 4
+		if n.incoming(udp(to, 8472)) || n.incoming(udp(to, 8472)[:24]) || n.incoming(ipip) {
+			t.Errorf("a tunnel to %s", to)
+		}
+		if !n.incoming(udp(to, 53)) {
+			t.Errorf("no UDP to %s", to)
+		}
+	}
+	if !n.incoming(udp("10.244.2.7", 8472)) {
+		t.Error("a pod may have that port")
 	}
 	n.subnet.Store(nil)
 	if n.incoming(ipv4(pod, "10.244.2.7")) {

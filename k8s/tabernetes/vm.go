@@ -308,6 +308,7 @@ func (tp *tabPod) startVM(gen int) *vmPod {
 		opts["egress"] = allowed
 	}
 	v.h = host.Call("start", js.ValueOf(opts), js.ValueOf(v.callbacks()))
+	v.h.Set("from", js.ValueOf([]any{tp.ip})) // the other pods take packets with this address from it
 	addVM(v)
 	if pending {
 		go tp.resolveConfig(v)
@@ -1101,6 +1102,8 @@ func answerFlow(h js.Value, id int, to hop, err error) bool {
 		h.Call("refuse", id, errors.Is(err, errNoRoute))
 	case to.vm != nil:
 		h.Call("forward", id, to.vm.tp.ip, to.port, to.vm.h)
+	case to.node != nil && !to.node.known():
+		h.Call("drop", id) // the next packet asks again
 	case to.node != nil:
 		h.Call("forward", id, to.ip, to.port, to.node.h)
 	case to.answer:

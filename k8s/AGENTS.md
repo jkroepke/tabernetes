@@ -346,6 +346,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
   `Router`, but in the shared worker, because no worker belongs to such a node. It shares the thread with Go, and the
   port-forward that it replaces went through Go too. So its flows outlive the tab that carries the packets. The
   numbers and the side of the node: "The pods of a node in Docker" in `node/AGENTS.md`.
+- **The other end of a link is not trusted** (2026-12-29): it may be the browser of somebody else. `podLinks` drops packets from an address that Go did not
+  name for that peer (`from`), and one side opens at most 65536 flows (`MAX_FROM` in `vm/host/flows.ts`).
 - **Large transfers, and the way to Go** (2026-12-25). Details and dead ends of the first three points:
   `vm/AGENTS.md`, "Network: large transfers".
   - Pod to pod: the packets of one run of a kernel go to the other worker
