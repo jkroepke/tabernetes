@@ -6,7 +6,7 @@
 //! not once per CPU, and the engine, which finds the code of a module by its bytes, has compiled
 //! it already. For that the bytes are the same for all CPUs: what is in the memory of a CPU is
 //! addressed through a parameter (`Jit::own`), and what a module names by a constant address is
-//! here, once for all: the maps of its blocks and the list of small functions (`jit::Leaves`).
+//! here, once for all: the maps of its blocks.
 //!
 //! A module is here only while its instructions are the ones in the memory: the CPU that hears of
 //! a change takes it away before it tells the others (`changed`). `CHANGES` counts them, so that a

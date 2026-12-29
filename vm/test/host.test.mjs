@@ -153,13 +153,13 @@ test("a module of the thread that compiles: the machine takes a turn for it only
 });
 
 test("the thread that compiles keeps the modules for all machines", () => {
-  // a call: [the instruction, the place of the function, its only word]
+  // a call: [the instruction, the only word of the function]
   const page = (id, hash, code, ran, { ask = 0, calls = [] } = {}) => {
-    const words = new Uint32Array(4 + 1024 + 32 + 32 + 1024 + 1 + 11 * calls.length);
+    const words = new Uint32Array(4 + 1024 + 32 + 32 + 1024 + 1 + 10 * calls.length);
     words.set([id, 5, ask, hash, code]);
     words[1028] = ran;
     words[2116] = calls.length;
-    calls.forEach(([from, at, word], i) => words.set([from, at, 1, word], 2117 + 11 * i));
+    calls.forEach(([from, word], i) => words.set([from, 1, word], 2117 + 10 * i));
     return new Uint8Array(words.buffer);
   };
   const compiled = [];
@@ -172,24 +172,24 @@ test("the thread that compiles keeps the modules for all machines", () => {
   const say = ({ made, module }) => { const words = new Uint32Array(made.buffer); return [words[0], ["its own", "for all", "none"][words[39]], module]; };
   const { machine } = library(compile), a = machine(), b = machine();
 
-  assert.deepEqual(say(a.get(page(1, 77, 9, 1, { calls: [[3, 10, 100]] }))), [1, "its own", "9: 1"]);
+  assert.deepEqual(say(a.get(page(1, 77, 9, 1, { calls: [[3, 100]] }))), [1, "its own", "9: 1"]);
   assert.deepEqual([[...b.news()], [...b.news()], [...machine().news()]], [[77], [], [77]]);
   assert.deepEqual(say(b.get(page(8, 77, 9, 0, { ask: 1 }))), [8, "for all", "9: 1"]);
   // the same number, but other code
   assert.deepEqual(say(b.get(page(9, 77, 8, 0, { ask: 1 }))), [9, "none", undefined]);
   // more of the page ran there: the next module has the code and the calls of both
-  assert.deepEqual(say(b.get(page(10, 77, 9, 2, { calls: [[3, 10, 100], [4, 11, 101], [5, 10, 100]] }))), [10, "for all", "9: 3"]);
+  assert.deepEqual(say(b.get(page(10, 77, 9, 2, { calls: [[3, 100], [4, 101], [5, 100]] }))), [10, "for all", "9: 3"]);
   assert.deepEqual(say(a.get(page(2, 77, 9, 3))), [2, "for all", "9: 3"]);
   assert.deepEqual(compiled, [[1, 1], [3, 3]]);
-  // a call has one function, and so has a place
-  a.get(page(3, 78, 7, 1, { calls: [[3, 10, 100], [4, 11, 101], [5, 12, 102]] }));
-  b.get(page(11, 78, 7, 2, { calls: [[3, 13, 103], [6, 11, 104]] }));
-  assert.deepEqual(compiled.slice(2), [[1, 3], [3, 3]]);
+  // a call has one function, the one that it went to last
+  a.get(page(3, 78, 7, 1, { calls: [[3, 100], [4, 101], [5, 102]] }));
+  b.get(page(11, 78, 7, 2, { calls: [[3, 103], [6, 104]] }));
+  assert.deepEqual(compiled.slice(2), [[1, 3], [3, 4]]);
   // a module for one machine alone
   assert.deepEqual(say(a.get(page(4, 77, 9, 1, { ask: 2 }))), [4, "its own", "9: 1"]);
 
   // room for 4 pages: what the oldest machine used last makes room, but nothing that the machine used itself
-  const { machine: small, forget } = library(compile, 4 * 5660), old = small(), young = small();
+  const { machine: small, forget } = library(compile, 4 * 5656), old = small(), young = small();
   for (let i = 1; i < 6; i++) old.get(page(i, i, i, 1));
   assert.deepEqual([[...old.news()], [...small().news()]], [[1, 2, 3, 4], [1, 2, 3, 4]]);
   young.get(page(6, 4, 4, 1));
