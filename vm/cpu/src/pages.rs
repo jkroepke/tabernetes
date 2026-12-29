@@ -146,7 +146,6 @@ pub unsafe fn flush() {
     EPOCH = EPOCH.wrapping_add(1);
     crate::mmu::forget_slots();
     crate::mmu::renew();
-    crate::jit::LEAVES_OLD = true;
 }
 
 unsafe fn insert(page: u32, s: usize) {

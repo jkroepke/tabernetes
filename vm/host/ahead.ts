@@ -21,19 +21,19 @@ const IDLE = 300000; // ms without a question, until they go
 interface Made { made: Uint8Array<ArrayBuffer>; module?: WebAssembly.Module; ms: number }
 type Compile = (page: Uint8Array<ArrayBuffer>) => Made;
 /** A module that the library keeps. source: without the maps and callees. by: the number of the last machine that used it. */
-interface Page { source: Uint32Array; answer: Uint32Array<ArrayBuffer>; module: WebAssembly.Module; by: number; bytes: number }
+interface Page { source: Uint32Array; callees: Uint32Array; answer: Uint32Array<ArrayBuffer>; module: WebAssembly.Module; by: number; bytes: number }
 
 // What the CPU sends of a page, and what it gets, in words of 32 bits: struct Source of
 // ../cpu/src/jit.rs and struct Answer of ../cpu/src/ahead.rs. RAN is a bit per instruction that ran,
 // MARKS one per instruction that a jump went to. A call of a small function in another page is
-// CALLEE: the instruction that calls it, the place of the function, how many instructions, and these.
+// CALLEE: the instruction that calls it, how many instructions the function has, and these.
 const ID = 0, SLOT = 1, ASK = 2, HASH = 3, CODE = 4, RAN = CODE + 1024, MARKS = RAN + 32, MAPS = MARKS + 32, CALLEES = MAPS + 1024;
-const CALLEE = CALLEES + 1, CALLEE_WORDS = 11, MOST_CALLEES = 128;
+const CALLEE = CALLEES + 1, CALLEE_WORDS = 10, MOST_CALLEES = 128;
 const END = (source: Uint32Array) => CALLEE + source[CALLEES] * CALLEE_WORDS;
 const THAT = 1, OWN = 2; // ASK: only the module that there is, one for this machine alone (and more)
 const LENGTH = 3; // of the module in bytes, of struct a64_made in ../cpu/include/a64_cpu.h
 const MADE = 39, ALL = 1, NONE = 2; // the words of ID, SLOT and struct a64_made, and then the kind
-const MADE_RAN = MADE + 1, MADE_CALLEES = MADE_RAN + 32;
+const MADE_RAN = MADE + 1, MADE_END = MADE_RAN + 32;
 
 /**
  * The compiler of that thread.
@@ -82,8 +82,7 @@ export async function compiler(cpu: WebAssembly.Module) {
 
 /** The modules of all machines: {machine: adds one, {get, news}; forget: gives all modules up}. */
 export function library(compile: Compile, most = KEEP) {
-  // by HASH, the ones that were used last at the end: {source (without the maps and callees), answer, module, bytes,
-  // by: the number of the last machine that used it}
+  // by HASH, the ones that were used last at the end
   const pages = new Map<number, Page>();
   const hashes: number[] = []; // of all pages that came, in turn
   let bytes = 0, machines = 0;
@@ -135,8 +134,8 @@ export function library(compile: Compile, most = KEEP) {
         const source = there ? both(page, there) : page;
         const { made, module, ms } = compile(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
         if (!module) return { made, module, ms };
-        const now = { source: source.slice(0, MAPS), answer: answerOf(source, made), module, by } as Page;
-        now.bytes = new Uint32Array(made.buffer)[LENGTH] + now.source.byteLength + now.answer.byteLength;
+        const now = { source: source.slice(0, MAPS), callees: source.slice(CALLEE, END(source)), answer: answerOf(source, made), module, by } as Page;
+        now.bytes = new Uint32Array(made.buffer)[LENGTH] + now.source.byteLength + now.callees.byteLength + now.answer.byteLength;
         const kept = keep(page[HASH], now, there);
         if (there) return answer(page, now, ms);
         if (kept) hashes.push(page[HASH]);
@@ -160,19 +159,16 @@ function hasAll(source: Uint32Array, page: Uint32Array) {
 }
 
 /** The source of a module that has what ran in the page and what is in the module that is there. */
-function both(page: Uint32Array, { source: old, answer }: Page) {
+function both(page: Uint32Array, { source: old, callees }: Page) {
   const source = new Uint32Array(CALLEE + MOST_CALLEES * CALLEE_WORDS);
   source.set(page);
   for (let i = RAN; i < MAPS; i++) source[i] |= old[i];
-  for (let at = MADE_CALLEES + 1; at < answer.length && source[CALLEES] < MOST_CALLEES; at += CALLEE_WORDS) {
-    const callee = answer.subarray(at, at + CALLEE_WORDS);
-    // a call has one function, and a place too
-    let fits = true;
-    for (let k = CALLEE; k < END(source); k += CALLEE_WORDS) {
-      const place = source[k + 1] === callee[1], other = callee.some((word, i) => i > 1 && word !== source[k + i]);
-      if (source[k] === callee[0] || (place && other)) fits = false;
-    }
-    if (fits) {
+  for (let at = 0; at < callees.length && source[CALLEES] < MOST_CALLEES; at += CALLEE_WORDS) {
+    const callee = callees.subarray(at, at + CALLEE_WORDS);
+    // a call has one function
+    let there = false;
+    for (let k = CALLEE; k < END(source); k += CALLEE_WORDS) there ||= source[k] === callee[0];
+    if (!there) {
       source.set(callee, END(source));
       source[CALLEES]++;
     }
@@ -182,11 +178,10 @@ function both(page: Uint32Array, { source: old, answer }: Page) {
 
 /** struct Answer for all machines */
 function answerOf(source: Uint32Array, made: Uint8Array<ArrayBuffer>) {
-  const out = new Uint32Array(MADE_CALLEES + END(source) - CALLEES);
+  const out = new Uint32Array(MADE_END);
   out.set(new Uint32Array(made.buffer));
   out[MADE] = ALL;
   out.set(source.subarray(RAN, MARKS), MADE_RAN);
-  out.set(source.subarray(CALLEES, END(source)), MADE_CALLEES);
   return out;
 }
 

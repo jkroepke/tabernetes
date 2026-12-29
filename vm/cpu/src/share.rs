@@ -41,9 +41,7 @@ pub const NPAIRS: u32 = 4096;
 const _: () = assert!(PAIRS + NPAIRS <= SHARE + 0x8000);
 /// the hash of a map of BLOCK_MAPS (0: free)
 const MAP_KEY: *mut u32 = (SHARE + 0x8000) as *mut u32;
-pub const LEAVES: u32 = SHARE + 0x1_0000;
-const _: () = assert!(core::mem::size_of::<crate::jit::Leaves>() <= 0x5_0000);
-const RECS_AT: u32 = SHARE + 0x6_0000;
+const RECS_AT: u32 = SHARE + 0x1_0000;
 const RECS: *mut Rec = RECS_AT as *mut Rec;
 const NRECS: usize = 4096;
 const WAYS: usize = 4;

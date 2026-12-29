@@ -506,7 +506,7 @@ static void leaf(void)
 
 // A small function of another page that a module has in the place of its call, and that changes
 // then: the program writes it (IC IVAU), or its address gets a new mapping. Two functions whose
-// instructions give `leaf_hash` of the JIT the same number (mode 0, 2, 3) and two that do not.
+// instructions had the same number in the JIT until v3.0 (mode 0, 2, 3) and two that had not.
 u64 st_fn(void);
 __asm__(".pushsection .stale,\"awx\"\n.balign 4096\n"
   ".globl st_fn\nst_fn:\n movz x0, #127\n add x0, x0, #1\n ret\n"
@@ -634,13 +634,13 @@ static u64 wl_go(u64 (*f)(u64, u64), u64 x0, u64 to)
 #define JUMP(i) (u64 (*)(u64, u64))((u32 *)wl_jump + (i) % 140)
 static void wild(void)
 {
-  u32 *m = map(2 * 4096, 7), *c = m + 1024, hash = 0x811c9dc5;
+  u32 *m = map(2 * 4096, 7), *c = m + 1024;
+  u64 mark = 0xcbf29ce484222325 ^ 2;
   u64 b = (u64)m, jumps = 0, sum = 0;
   m[0] = 0x91000400; m[1] = 0xd65f03c0;                   // add x0, x0, #1; ret
   for (int i = 0; i < 1024; i += 2) { c[i] = 0x91000800; c[i + 1] = 0xd65f03c0; }  // add x0, x0, #2; ret
   __asm__ volatile("ic ivau, %0\n ic ivau, %1\n dsb ish\n isb" : : "r"(m), "r"(c));
-  for (int i = 0; i < 2; i++) { hash = (hash ^ m[i]) * 0x01000193; hash ^= hash >> 15; }  // `leaf_hash`
-  u64 mark = (u64)(hash << 5 | 2) << 16 | 1;
+  for (int i = 0; i < 2; i++) { mark = (mark ^ m[i]) * 0x9e3779b97f4a7c15; mark ^= mark >> 29; }  // `leaf_mark`
   // cells that nobody wrote, and 0 is no address either
   for (u64 k = 0; k < 10; k++) for (u64 n = 1; n < 300; n++, jumps++) wl_go((void *)((u32 *)wl_first + (n & 1)), 0, n << 48);
   for (u64 r = 0; r < 60; r++) {
@@ -660,7 +660,7 @@ static void wild(void)
     for (u64 i = 0; i < 100; i++) sum += wl_go(CALL(i), i, b);
     wl_go(CALL(n), 0, b ^ n << 48); jumps++;
   }
-  for (u64 i = 0; i < 3000; i++, jumps++) wl_go(wl_stx, (u64)&hash + 1, 0);  // not aligned
+  for (u64 i = 0; i < 3000; i++, jumps++) wl_go(wl_stx, (u64)&mark + 1, 0);  // not aligned
   hex("wild", jumps);
   hex("sum", sum);
 }

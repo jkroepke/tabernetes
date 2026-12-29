@@ -113,8 +113,8 @@ same pull request.
   BLR the interpreter notes where each call went the last time (`jit::CALLS`). Code of
   another page is behind a cell of its own, which holds the address xor `LEAF_XGEN` xor a
   number made of the instructions: `inline_helper` compares the instructions at the
-  address with the ones that the module has (`jit::LEAVES`, the list of these functions;
-  the number alone is not enough, see "A function in the place of its call that changes")
+  address with the ones that the module has (the number alone is not enough, see
+  "A function in the place of its call that changes")
   and fills it, a change of that page (`PAGE_INL`) gives both a new number, and
   a call that goes to other functions 64 times is a call from then on. A bail inside makes
   the interpreter run the call and the function again, so `leaf` takes only functions
@@ -319,25 +319,20 @@ on with the old one: 4449 came back instead of 13378, from the second call on. I
 release since v1.30.0. The pair of the report is `movz x0, #127; add x0, x0, #1; ret` and the
 same with `#26490`, called through BL: 128 came back instead of 26491.
 
-Now the JIT keeps the instructions of every such function in a list (`jit::LEAVES`, 64 KiB:
-the number, then the instructions), a module passes the place in the list, and the helper
-compares the instructions themselves. The number stays what a cell tells functions apart
-by, so the list takes no second function with the number of one that it has: that one stays
-a call. The path of a call that fits its cell did not change, so nothing was measured. The
-list starts again after all pages were dropped (`pages::flush`), at the next compile: no
-module of before is entered then, and none runs. When it is full, new functions of other
-pages stay calls. A start has few of them (Node.js, `JITSTAT=1` of `../test/app.mjs`):
-Python 1, `node -e` 16, PostgreSQL 57, a Java hello 105; the list has room for 3072.
+Now the helper compares the instructions themselves. The module has them: before it asks, it writes them to
+`LEAF_AT`, so the path of a call that fits its cell did not change. Until 2026-12-29 they were in a list of
+the machine (2048 places, 8192 for several CPUs), and a module passed the place. With the stubs of the PLT
+that list was too short: WordPress alone has 761 functions, and from the 16th of 26 programs with 400 stubs
+each on, no call was compiled as its target any more. A place that had another function also made the module of
+another machine useless here.
 
 Two calls that share a cell (modules share a group of cells by chance) could still take the
 address of the other for theirs when the two addresses differ by exactly the xor of the two
-numbers. A program that looks for such a pair got a wrong result (2026-12-28). The number was in
-the bits 1 to 32, where the addresses of two functions differ as well, so 27 bits had to fit by
-chance. It is in the bits 16 to 47 now (`leaf_mark`), where the addresses of one library hardly
-differ: about 46 bits. A second field in the cell would close it for one load and one compare
-more at every such call; not done. An exit took such a cell for its own, too, when a program
-jumped to the odd address that fitted: the cells of calls have a random number of their own now
-(`mmu::LEAF_XGEN`).
+numbers. A program that looks for such a pair got a wrong result (2026-12-28). The number has 64 bits now
+(`leaf_mark`), so by accident this does not happen, and a program that wants it only fools itself. A second field in the
+cell would close it for one load and one compare more at every such call; not done. An exit took such a cell for
+its own, too, when a program jumped to the odd address that fitted: the cells of calls have a random number of
+their own now (`mmu::LEAF_XGEN`).
 
 ## An input denormal beside a NaN, words that are no instruction, pointers with a tag (2026-12-26)
 
@@ -591,7 +586,7 @@ module: a pod does not pay for it.
   code again by the bytes. **So a module must have the same bytes on every CPU.** What is in the memory
   of one CPU (registers, flags, cells, the TLB, the table of CRC32) is addressed through the first parameter:
   `Jit::own(at)`, and `off(at)` as the offset of the access. What a module names by a constant is in the part that all of
-  them share (`SHARE`: the maps of blocks, `LEAVES`). A new static that compiled code reads belongs into one of
+  them share (`SHARE`: the maps of blocks). A new static that compiled code reads belongs into one of
   the two, else a CPU runs a module with the address of another one: `test/smp.test.mjs` compares the modules of all
   CPUs.
 - **A page that changes** while another CPU compiles it or takes its module: `CHANGES` counts the changes of a
@@ -726,10 +721,8 @@ code: a second pod, the replicas of a Deployment, a container that starts again.
   the program gets warm, at its first look (a quarter of the [price](#the-price-of-a-module-2026-12-27)): if the number is known, the
   machine asks for what there is (`THAT`), and has it after a turn of the event loop, nearly always before it would be hot.
 - **A module fits every machine.** Its code has no address of a program, and the tables of the CPU are at the same place in every
-  machine. Two things are of the machine. The map of the blocks (`BLOCK_MAPS`) goes by the hashes of the page, and `claim` looks whether
-  the place is free. The small functions of other pages (`LEAVES`) have a place by their own number now, one of 4 in a row, so
-  that it is the same in nearly every machine (`adopt` puts them there). When a place has something else, the machine gets a
-  module of its own (`OWN`): 7 of the 480 of PostgreSQL.
+  machine. One thing is of the machine: the map of the blocks (`BLOCK_MAPS`) goes by the hashes of the page, and `claim` looks whether
+  the place is free. When it has something else, the machine gets a module of its own (`OWN`).
 - **The module has what ran in any machine.** When a page gets hot because its module lacks something, the next module has both, and
   all machines get that one from then on.
 - **The first pod does not change**: its questions, its modules and their order are the same as without the library.

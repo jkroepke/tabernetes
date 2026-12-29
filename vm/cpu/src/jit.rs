@@ -492,121 +492,40 @@ fn leaf_use(op: Op, insn: u32) -> Option<(u64, u64, bool, bool)> {
     None
 }
 
-/// A number for the instructions of a function that is compiled in the place of its call;
-/// how many they are is in its low bits.
-unsafe fn leaf_hash(words: *const u32, n: u32) -> u32 {
-    let mut h = 0x811c_9dc5u32;
+/// A number for the instructions of a function that is compiled in the place of its call. The cell of the
+/// call has it beside the address: so two calls that share a cell do not take the other's.
+unsafe fn leaf_mark(words: *const u32, n: u32) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64 ^ n as u64;
     for k in 0..n as usize {
-        h = (h ^ *words.add(k)).wrapping_mul(0x0100_0193);
-        h ^= h >> 15;
+        h = (h ^ *words.add(k) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        h ^= h >> 29;
     }
-    h << 5 | n
-}
-/// What the cell of a call has beside the address if the function there is in the place of the call.
-/// Two calls that share a cell must not take the other's: the addresses of two functions of a
-/// program mostly differ in the lower half of their bits, so the number is in the upper half.
-fn leaf_mark(h: u32) -> u64 {
-    (h as u64) << 16
+    h
 }
 
-/// The functions of other pages that modules have in the place of a call: the number of each
-/// (`leaf_hash`, 0: a free place) and then its instructions. A module names its function by the place
-/// in this list, so that `inline_helper` compares the instructions themselves: two functions can have
-/// the same number (`mov w0, #4449; ret` and `mov w0, #13378; ret` do), and a module went on
-/// with the first one after the program had written the second one to its address.
-///
-/// The number says where a function goes. So it has the same place in nearly every machine, and a
-/// module can go to all of them (`ahead.rs`).
-#[repr(C)]
-pub struct Leaves {
-    pub count: u32,
-    at: [[u32; 1 + LEAF as usize]; LEAF_PLACES],
-}
-/// so many places in a row can be the one of a function
-const LEAF_WAYS: usize = 4;
-#[cfg(not(feature = "smp"))]
-const LEAF_PLACES: usize = 2048;
-/// one list for all CPUs, which never starts again
-#[cfg(feature = "smp")]
-const LEAF_PLACES: usize = 8192;
-#[cfg(not(feature = "smp"))]
-static mut LIST: Leaves = Leaves { count: 0, at: [[0; 1 + LEAF as usize]; LEAF_PLACES] };
-#[cfg(not(feature = "smp"))]
-pub const LEAVES: *mut Leaves = &raw mut LIST;
-#[cfg(feature = "smp")]
-pub const LEAVES: *mut Leaves = crate::share::LEAVES as *mut Leaves;
-/// All pages were dropped (`pages::flush`), so no module of before is entered again: the next
-/// compile starts the list again. Not at once: a module may still run.
-pub static mut LEAVES_OLD: bool = false;
-
-/// The place of a function in `LEAVES`; with `at`, whether that is one. None when there is no room,
-/// and for a function with the number of another one in the list: the cells tell functions apart by
-/// their numbers.
-unsafe fn leaf_place(words: *const u32, n: u32, at: Option<u32>) -> Option<u32> {
-    let l = &mut *LEAVES;
-    #[cfg(not(feature = "smp"))]
-    if LEAVES_OLD {
-        LEAVES_OLD = false;
-        l.count = 0;
-        l.at = [[0; 1 + LEAF as usize]; LEAF_PLACES];
-    }
-    #[cfg(feature = "smp")]
-    let _held = crate::share::Lock::new();
-    let h = leaf_hash(words, n);
-    let (mut free, mut there) = (None, None);
-    for k in 0..LEAF_WAYS {
-        let i = ((h >> 5) as usize + k) % LEAF_PLACES;
-        let e = &l.at[i];
-        let wanted = at.is_none_or(|at| at as usize == i);
-        if e[0] == h {
-            if (0..n as usize).any(|k| e[1 + k] != *words.add(k)) {
-                return None;
-            }
-            if wanted {
-                there = there.or(Some(i as u32));
-            }
-        } else if e[0] == 0 && wanted {
-            free = free.or(Some(i));
-        }
-    }
-    if there.is_some() {
-        return there;
-    }
-    let i = free?;
-    for k in 0..n as usize {
-        l.at[i][1 + k] = *words.add(k);
-    }
-    l.at[i][0] = h;
-    l.count += 1;
-    Some(i as u32)
-}
-
-/// Are the instructions at the pc of the registers the ones that a module has in the place
-/// of a call (`at` is their place in `LEAVES`)? Then the cell gets the address. If not, the
-/// cell counts it: after INLINE_MISSES times the module does not ask any more.
-extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, at: i32) -> i32 {
+/// Are the instructions at the pc of the registers the `n` ones at LEAF_AT, which a module has in the
+/// place of a call? Then the cell gets the address. If not, the cell counts it: after INLINE_MISSES
+/// times the module does not ask any more.
+extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, n: i32) -> i32 {
     unsafe {
         let pc = (*r).pc;
         let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
-        if (*e).x == pc >> 12 && pc & 3 == 0 && (at as usize) < LEAF_PLACES {
-            let leaf = (&raw const (*LEAVES).at[at as usize]) as *const u32;
-            let (h, n) = (*leaf, *leaf & 31);
+        if (*e).x == pc >> 12 && pc & 3 == 0 {
+            let leaf = crate::layout::LEAF_AT as *const u32;
             let host = (pc as u32).wrapping_add((*e).addend);
-            if n != 0 && (host & 0xfff) + n * 4 <= 4096 {
-                let same = || (0..n as usize).all(|k| (host as *const u32).add(k).read_volatile() == *leaf.add(1 + k));
-                if same() {
-                    // a change of that page makes the cells invalid
-                    let s = pages::get(host & !0xfff);
-                    (*pages::meta(s)).flags |= pages::PAGE_INL;
-                    // A CPU that changes the code writes it first and looks then who has it (`pages::ran_on`): what
-                    // is the same after the fence is what the memory has, or its change is one of this CPU too.
-                    #[cfg(feature = "smp")]
-                    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-                    if !cfg!(feature = "smp") || same() {
-                        *(cell as *mut u64) = mmu::cell_for(pc, true) ^ leaf_mark(h);
-                        *((cell + 12) as *mut u32) = 0;
-                        return 1;
-                    }
+            let same = || (0..n as usize).all(|k| (host as *const u32).add(k).read_volatile() == *leaf.add(k));
+            if (host & 0xfff) + n as u32 * 4 <= 4096 && same() {
+                // a change of that page makes the cells invalid
+                let s = pages::get(host & !0xfff);
+                (*pages::meta(s)).flags |= pages::PAGE_INL;
+                // A CPU that changes the code writes it first and looks then who has it (`pages::ran_on`): what
+                // is the same after the fence is what the memory has, or its change is one of this CPU too.
+                #[cfg(feature = "smp")]
+                core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                if !cfg!(feature = "smp") || same() {
+                    *(cell as *mut u64) = mmu::cell_for(pc, true) ^ leaf_mark(leaf, n as u32);
+                    *((cell + 12) as *mut u32) = 0;
+                    return 1;
                 }
             }
         }
@@ -663,10 +582,8 @@ unsafe fn leaf(words: *const u32, room: usize, reg: Option<u32>) -> Option<u32> 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Callee {
-    /// the instruction that calls it
+    /// the instruction that calls it, and how many the function has
     from: u32,
-    /// its place in `LEAVES`, and how many instructions it has
-    at: u32,
     n: u32,
     words: [u32; LEAF as usize],
 }
@@ -789,12 +706,10 @@ pub unsafe fn look(slot: usize, va: u64, src: &mut Source) -> bool {
         let Some(len) = leaf(words, room, reg) else {
             continue;
         };
-        if let Some(at) = leaf_place(words, len, None) {
-            let c = &mut src.callee[n];
-            (c.from, c.at, c.n) = (i as u32, at, len);
-            c.words[..len as usize].copy_from_slice(core::slice::from_raw_parts(words, len as usize));
-            n += 1;
-        }
+        let c = &mut src.callee[n];
+        (c.from, c.n) = (i as u32, len);
+        c.words[..len as usize].copy_from_slice(core::slice::from_raw_parts(words, len as usize));
+        n += 1;
     }
     src.callees = n as u32;
     if chance {
@@ -2013,9 +1928,9 @@ impl Jit {
         self.b(0x7c);
     }
     /// The function that the current instruction calls, if it can be compiled here: its
-    /// instructions, how many, and its place in `LEAVES` if a cell has to say that they are the ones
-    /// at the target. `off`: the distance of a BL.
-    unsafe fn callee(&self, off: Option<i64>) -> Option<(*const u32, u32, Option<u32>)> {
+    /// instructions, how many, and whether a cell has to say that they are the ones at the target.
+    /// `off`: the distance of a BL.
+    unsafe fn callee(&self, off: Option<i64>) -> Option<(*const u32, u32, bool)> {
         let src = &*self.src;
         if self.cur >= 1023 || self.noinl[self.cur] {
             return None;
@@ -2025,19 +1940,18 @@ impl Jit {
             let words = src.code.as_ptr().add(t as usize);
             let n = leaf(words, 1024 - t as usize, None)?;
             // the page drops its module when code changes that ran in it
-            return (t as usize..t as usize + n as usize).all(|i| bit(&src.ran, i)).then_some((words, n, None));
+            return (t as usize..t as usize + n as usize).all(|i| bit(&src.ran, i)).then_some((words, n, false));
         }
         let c = src.callee[..src.callees as usize].iter().find(|c| c.from as usize == self.cur)?;
-        Some((c.words.as_ptr(), c.n, Some(c.at)))
+        Some((c.words.as_ptr(), c.n, true))
     }
     /// The code of a call whose target is the function `words`: its instructions in the
     /// place of the call (X30 is written; the target of a BLR is in NPC). For another page
     /// a cell says that the address has these instructions (`inline_helper`); if not, the
     /// call is a call. None: they cannot be compiled, and Done::End if they end with a jump.
-    unsafe fn inline(&mut self, to: Option<i64>, words: *const u32, n: u32, at: Option<u32>) -> Option<Done> {
+    unsafe fn inline(&mut self, to: Option<i64>, words: *const u32, n: u32, ask: bool) -> Option<Done> {
         let (before, cells0) = (self.state(), self.ncells);
-        if let Some(at) = at {
-            let h = leaf_hash(words, n);
+        if ask {
             let site = (self.ncells % NCELLS) * 16;
             self.ncells += 1;
             if let Some(off) = to {
@@ -2050,7 +1964,7 @@ impl Jit {
             self.b(0x85);
             self.get(NPC);
             self.b(0x85);
-            self.c64(leaf_mark(h));
+            self.c64(leaf_mark(words, n));
             self.b(0x52);
             self.if_();
             // not the address of the last time: ask, unless this call goes to other
@@ -2064,9 +1978,15 @@ impl Jit {
             self.regs();
             self.get(NPC);
             self.mem(0x37, 3, 256);
+            for k in 0..n.div_ceil(2) {
+                let word = |k: u32| if k < n { *words.add(k as usize) as u64 } else { 0 };
+                self.own(LEAF_AT);
+                self.c64(word(2 * k) | word(2 * k + 1) << 32);
+                self.mem(0x37, 3, off(LEAF_AT) + 8 * k);
+            }
             self.regs();
             self.own_ptr(self.cells + site);
-            self.c32(at);
+            self.c32(n);
             self.cpu_call(inline_helper);
             self.b(0x45);
             self.set(INL);
@@ -3571,8 +3491,8 @@ impl Jit {
                 if op == Op::Bl {
                     self.pcrel(4);
                     self.wz(30, true);
-                    if let Some((words, n, at)) = self.callee(Some(off)) {
-                        if let Some(done) = self.inline(Some(off), words, n, at) {
+                    if let Some((words, n, ask)) = self.callee(Some(off)) {
+                        if let Some(done) = self.inline(Some(off), words, n, ask) {
                             return done;
                         }
                     }
@@ -3612,13 +3532,13 @@ impl Jit {
             }
             Op::Br | Op::Blr | Op::Ret => {
                 if op == Op::Blr {
-                    if let Some((words, n, at)) = self.callee(None) {
+                    if let Some((words, n, ask)) = self.callee(None) {
                         let before = self.state();
                         self.rz(rn, true);
                         self.set(NPC);
                         self.pcrel(4);
                         self.wz(30, true);
-                        if let Some(done) = self.inline(None, words, n, at) {
+                        if let Some(done) = self.inline(None, words, n, ask) {
                             return done;
                         }
                         self.back(&before);
@@ -6276,11 +6196,11 @@ pub unsafe fn put(slot: usize, made: &Made) -> bool {
     true
 }
 
-/// A module that was made for another machine too: `ran` is in it, and the functions of other pages
-/// `callees`. False: it names a place that has something else here.
+/// A module that was made for another machine too: `ran` is in it. False: it names a map that is another
+/// one here.
 #[cfg(not(feature = "smp"))]
-pub unsafe fn adopt(slot: usize, made: &Made, ran: &[u32; 32], callees: &[Callee]) -> bool {
-    if made.map != 0 && !claim(made.map as usize - 1, &made.starts) || !callees.iter().all(|c| leaf_place(c.words.as_ptr(), c.n, Some(c.at)).is_some()) {
+pub unsafe fn adopt(slot: usize, made: &Made, ran: &[u32; 32]) -> bool {
+    if made.map != 0 && !claim(made.map as usize - 1, &made.starts) {
         return false;
     }
     // They count as ones that ran, so that a change of them is one of the module.
