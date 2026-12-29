@@ -313,7 +313,10 @@ lines and links to `docs/`.
   `WEBDRIVER_CAPS` (`webkitgtk:browserOptions`). It has no OPFS: off by
   default, and with it on, `createSyncAccessHandle` always fails on Linux. So
   the checks with a PersistentVolumeClaim fail there. `safaridriver` on a Mac
-  should work with the same `WEBDRIVER`, not tried yet.
+  works with `tab.cjs` too: `mise run bench --in safari` passed with Safari
+  27.3.1 on an M4 (2026-12-29), `check.cjs` was not tried yet. v2.5.0 there
+  against Chrome 159, one value per test: synthetic 0.79 times as fast,
+  applications 0.71, real world 0.68, SQLite only 0.16.
 - Before a release: the workflow `release-checks.yaml` runs the checks below on
   GitHub, started by hand or through the API (`docs/Building.md`, "Checks before a
   release"). A new check of `e2e/` belongs into its matrix and `ci.sh`.
