@@ -120,6 +120,10 @@ same pull request.
   the interpreter run the call and the function again, so `leaf` takes only functions
   where that gives the same: nothing that they (or the BLR) read is written before an
   instruction that can bail, no store comes before one, X30 is not used.
+- **A stub of the PLT is such a function, too** (2026-12-29): a few instructions that end with `BR x16` or `BR x17`.
+  Each call of a function in another library goes through one, so a program entered two modules for one call, and
+  the stubs of all functions share a page. Now the call has the stub in its place and goes to the function
+  itself, with a cell of its own. Only for a BL: what comes back is the return of this call.
 - **Calls between modules**: a module calls the module of the next page itself, with the
   pc, the budget and the depth as parameters. A jump is a tail call
   (`return_call_indirect`), a call of the program (BL, BLR, also inside the page) is a
@@ -904,8 +908,7 @@ through the dispatch with all registers in memory, instead of staying in a Wasm 
 - `jit::look` leaves out the second kind inside a loop that is one block (`in_loop`). Everywhere else both make an entry, as before.
 - Bails that come again and again within 96 instructions of the modules (`SOON`, `OFTEN`) are no chance: there the entry pays,
   because without it the interpreter runs the rest of each turn. Bails of a loop that writes to new pages are further apart. Two in a
-  row are not enough, because a page fault at an entry is two bails. When another thread compiles, such a page
-  gets its old module again: `hasAll` of `../host/ahead.ts` compares what ran, not the entries. That was so before.
+  row are not enough, because a page fault at an entry is two bails.
 - A loop of more than 48 instructions (`MAX_BLOCK`) is several blocks anyway, so its entries stay. Without them the borders of its
   blocks moved, and SHA-256 of OpenSSL was 8 % slower on the M4.
 - On x86, `dither` of stress-ng is 12 % slower as one block (M4: -1.6 %), although it does less in each turn. There, this loop is
@@ -932,6 +935,13 @@ interpreted instructions that grows with what its module will have (`worth` in `
 - **Each module that a page had doubles the price of the next one.** What a module lacks goes on in the interpreter, and once
   that is worth it, the page gets a new module with all that ran. Some instructions run only in the interpreter: without this
   rule they would have their page compiled for good.
+- **A module that has an entry which the last one lacks does not raise it above four times the price** (2026-12-29, `entries` in
+  `src/jit.rs`). An entry comes only once, so this ends. Until then, a page of which more and more ran had soon a price that no program
+  pays, and the thread that compiles gave a page its old module again when only an entry was missing (`hasAll` of `../host/ahead.ts` compared
+  what ran). SQLite spent 10 % of its instructions in the interpreter, now 6 %.
+
+With both, and with the stubs of the PLT in the place of their call, SQLite is 14 % faster on the M4, pages of WordPress 8 % and requests to
+nginx and Node.js 4 to 5 %. Starts take as long as before ([BENCH.md](BENCH.md#pages-that-lack-an-entry-and-stubs-of-the-plt-2026-12-29)).
 
 Before, the number was the same for every page (260000 and 600000). In the real page, against no other thread and the fixed
 number, all pods together take 4.5 % less time and 1.2 % less CPU time on an M4, and 2.9 % less time on a Ryzen

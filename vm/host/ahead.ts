@@ -153,9 +153,9 @@ export function library(compile: Compile, most = KEEP) {
   return { machine, forget() { pages.clear(); bytes = 0; } };
 }
 
-/** Is all that ran in the page in the module of the source? */
+/** Is all that ran in the page in the module of the source, and each place where a jump went an entry of it? */
 function hasAll(source: Uint32Array, page: Uint32Array) {
-  for (let i = RAN; i < MARKS; i++) if (page[i] & ~source[i]) return false;
+  for (let i = RAN; i < MAPS; i++) if (page[i] & ~source[i]) return false;
   return true;
 }
 

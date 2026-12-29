@@ -43,6 +43,8 @@ pub fn host_price() -> [u32; 2] {
 pub unsafe fn price(n: u32) -> u32 {
     PRICE[0] + PRICE[1] * n
 }
+/// So many modules of a page count for the price of the next one if that one gets a new entry (`entries`).
+const MADE_BEFORE: u32 = 2;
 /// The first look at a page
 pub unsafe fn first() -> u32 {
     (price(0) / 4).max(1)
@@ -622,10 +624,11 @@ fn stays(op: Op) -> bool {
 }
 
 /// Can the function at `words` be compiled in the place of its call: a few instructions without a
-/// jump and a RET? How many they are with it. `room`: how many are in its page, `reg`: the register
-/// of a BLR. A bail in the middle of them makes the interpreter run the call and all of them again,
-/// so nothing that they read may be written before an instruction that can bail, and no store may
-/// come before one.
+/// jump, and a RET? Or, for a BL, a jump through X16 or X17: that is a stub of the PLT, which looks up
+/// where a function of another library is. How many they are with it. `room`: how many are in its page,
+/// `reg`: the register of a BLR. A bail in the middle of them makes the interpreter run the call and all
+/// of them again, so nothing that they read may be written before an instruction that can bail, and no
+/// store may come before one.
 unsafe fn leaf(words: *const u32, room: usize, reg: Option<u32>) -> Option<u32> {
     // the interpreter reads the register of a BLR again, too
     let (mut written, mut livein, mut stored) = (0u64, reg.map_or(0, |r| 1u64 << r), false);
@@ -634,6 +637,9 @@ unsafe fn leaf(words: *const u32, room: usize, reg: Option<u32>) -> Option<u32> 
         let op = decode(insn);
         if op == Op::Ret {
             return ((insn >> 5) & 31 == 30).then_some(k as u32 + 1);
+        }
+        if op == Op::Br {
+            return (reg.is_none() && matches!((insn >> 5) & 31, 16 | 17)).then_some(k as u32 + 1);
         }
         if reg.is_some() && matches!(op, Op::Adr | Op::Adrp) {
             return None;
@@ -2027,8 +2033,8 @@ impl Jit {
     /// The code of a call whose target is the function `words`: its instructions in the
     /// place of the call (X30 is written; the target of a BLR is in NPC). For another page
     /// a cell says that the address has these instructions (`inline_helper`); if not, the
-    /// call is a call.
-    unsafe fn inline(&mut self, to: Option<i64>, words: *const u32, n: u32, at: Option<u32>) -> bool {
+    /// call is a call. None: they cannot be compiled, and Done::End if they end with a jump.
+    unsafe fn inline(&mut self, to: Option<i64>, words: *const u32, n: u32, at: Option<u32>) -> Option<Done> {
         let (before, cells0) = (self.state(), self.ncells);
         if let Some(at) = at {
             let h = leaf_hash(words, n);
@@ -2095,7 +2101,7 @@ impl Jit {
                 self.back(&before);
                 self.ncells = cells0;
                 self.noinl[self.cur] = true;
-                return false;
+                return None;
             }
         }
         self.inlined += 1;
@@ -2107,7 +2113,16 @@ impl Jit {
         for _ in 0..n {
             self.prof_add(Some(self.cur as u32 * 8), 0);
         }
-        true
+        let last = *words.add(n as usize - 1);
+        if decode(last) == Op::Br {
+            // the call itself: the function there returns behind it
+            self.save_flags();
+            self.count();
+            self.rz((last >> 5) & 31, true);
+            self.goto_dyn(Op::Blr);
+            return Some(Done::End);
+        }
+        Some(Done::Next)
     }
     /// loads a field of the cell of a site
     unsafe fn cell(&mut self, site: u32, op: u8, align: u32, field: u32) {
@@ -3557,8 +3572,8 @@ impl Jit {
                     self.pcrel(4);
                     self.wz(30, true);
                     if let Some((words, n, at)) = self.callee(Some(off)) {
-                        if self.inline(Some(off), words, n, at) {
-                            return Done::Next;
+                        if let Some(done) = self.inline(Some(off), words, n, at) {
+                            return done;
                         }
                     }
                 }
@@ -3603,8 +3618,8 @@ impl Jit {
                         self.set(NPC);
                         self.pcrel(4);
                         self.wz(30, true);
-                        if self.inline(None, words, n, at) {
-                            return Done::Next;
+                        if let Some(done) = self.inline(None, words, n, at) {
+                            return done;
                         }
                         self.back(&before);
                     }
@@ -6193,8 +6208,10 @@ pub unsafe fn init() {
 /// this one, a bit for each instruction, lead into it. `fp` is the one of `Made`.
 pub unsafe fn entries(slot: usize, starts: &[u32; 32], fp: u32) {
     let (pm, ops) = (pages::meta(slot), pages::ops(slot));
+    let mut new = false;
     for i in 0..1024 {
         if bit(starts, i) {
+            new |= (*ops.add(i)).kind != hot::k::Jit;
             (*ops.add(i)).kind = hot::k::Jit;
         } else if (*ops.add(i)).kind == hot::k::Jit {
             *(ops.add(i) as *mut u64) = hot::prepare(*(((*pm).key - 1) as *const u32).add(i), i as u32);
@@ -6205,7 +6222,10 @@ pub unsafe fn entries(slot: usize, starts: &[u32; 32], fp: u32) {
         // the cells that lead here did not look at FPCR
         mmu::renew();
     }
-    (*pm).flags = ((*pm).flags & !(PAGE_FP | PAGE_FZ) | pages::PAGE_SEEN | pages::PAGE_JIT | fp) + pages::PAGE_MODULE;
+    // Each module doubles the price of the next one, so that a page is not compiled for good for instructions
+    // that only the interpreter runs. A module with a new entry is another case: an entry comes only once.
+    let more = if new && (*pm).flags / pages::PAGE_MODULE >= MADE_BEFORE { 0 } else { pages::PAGE_MODULE };
+    (*pm).flags = ((*pm).flags & !(PAGE_FP | PAGE_FZ) | pages::PAGE_SEEN | pages::PAGE_JIT | fp) + more;
     hot::join(ops, 0, 1024);
 }
 

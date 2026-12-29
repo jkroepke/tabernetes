@@ -65,6 +65,18 @@ test("a CPU gets the modules of the programs that ran on another one", { skip },
   }
 });
 
+test("a page with a new entry gets a module that has it", { skip }, async () => {
+  const pages = [], other = await compiler(module), [prog, argv] = workloads.shloop;
+  (await boot({ ahead: 1, threshold: 20000, onPage: (cpu, by, page) => pages.push(page.slice()) })).run(prog, argv);
+  // where a page has its bits (struct Source), and an answer the entries of the module (struct Answer)
+  const RAN = 4 + 1024, MARKS = RAN + 32, bit = (words, i) => words[i >> 5] >>> (i & 31) & 1;
+  const ask = (page) => new Uint32Array(other.machine().get(page).made.buffer).slice(7, 7 + 32);
+  const page = pages[0], words = new Uint32Array(page.buffer), starts = ask(page);
+  const i = Array.from({ length: 1024 }, (_, i) => i).find((i) => bit(words.subarray(RAN), i) && !bit(starts, i));
+  words[MARKS + (i >> 5)] |= 1 << (i & 31);
+  assert(bit(ask(page), i), `no entry at ${i}`);
+});
+
 test("a module of another CPU: the code of its page may have changed", { skip }, async () => {
   const want = {};
   for (const ahead of [1, 2, 7, 40]) {
