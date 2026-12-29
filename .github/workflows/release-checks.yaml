@@ -196,6 +196,9 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Check
+        env:
+          # git clone in the page: the machines of GitHub Actions share the limit of requests without a login
+          GITHUB_API_TOKEN: ${{ matrix.check == 'pods' && secrets.GITHUB_TOKEN || '' }}
         run: e2e/ci.sh "${CHECK}" "${TESTS}"
 
       - name: Upload logs

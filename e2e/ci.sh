@@ -8,6 +8,7 @@
 # FIREFOX          the program: the check runs in it and not in Chromium
 # CACHE            of page.mjs. join --here takes the node image of nodeimage.mjs from it
 # OLD_DIST         update: the unpacked bundle of the last release
+# GITHUB_API_TOKEN of page.mjs, optional: pods clones from GitHub. Only page.mjs gets it
 # CONFORMANCE_DIR  conformance: the programs and results of conformance.cjs
 #
 # The pods reach the outside at port 80 of this machine. Without root on Linux:
@@ -17,6 +18,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 check="$1" want="${2:-}"
+github_token="${GITHUB_API_TOKEN:-}"
+unset GITHUB_API_TOKEN
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 
@@ -41,7 +44,10 @@ if [ "$check" = nodegateway ]; then
   export AGENT_BIN
   (cd ../node/agent && go build -o "$AGENT_BIN" .)
 fi
-"${page[@]}" node page.mjs &
+(
+  if [ -n "$github_token" ]; then export GITHUB_API_TOKEN="$github_token"; fi
+  exec "${page[@]}" node page.mjs
+) &
 pids+=("$!")
 curl -sSf --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8079/
 
