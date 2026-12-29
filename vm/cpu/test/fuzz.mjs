@@ -398,7 +398,9 @@ async function run(wasm, p, { step = 0, small = false, config = [], opts }, patc
 
 // Runs the program of a seed in every way. differences: what is not as with one instruction at a time.
 export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps, floats, flush, rounds, arrays, ends } = {}) {
-  const p = program(seed, steps, floats, flush, rounds, arrays, ends), ways = Object.entries(WAYS), differences = [];
+  const p = program(seed, steps, floats, flush, rounds, arrays, ends), differences = [];
+  // the last way takes long, and only finds what goes wrong at the end of a page
+  const ways = Object.entries(WAYS).slice(0, ends > 4 ? undefined : -1);
   // random words may be undefined instructions: take them out (a load from the code sees that, so once is not enough)
   let undefined_ = 0;
   for (let n = 1; n; undefined_ += n) n = (await run(wasm, p, WAYS["the loop"], true)).undefined_;

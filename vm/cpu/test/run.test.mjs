@@ -396,7 +396,7 @@ test("a loop stays one block after interrupts and rare bails, and not when jumps
       k.setReg(t, 1, BigInt(x1));
       assert.equal(k.run(t, budget, slices), "budget", t.killed);
     }
-    return Object.assign(made.map((code) => createHash("sha256").update(code).digest("hex").slice(0, 16)), { blocks: cpu.x.a64_jit_stat(70) });
+    return Object.assign(made.map((code) => createHash("sha256").update(code).digest("hex").slice(0, 16)), { blocks: cpu.x.a64_jit_stat(70), loops: cpu.x.a64_jit_stat(18) });
   };
   for (const budget of [10_000_000, 997, 1003, 1009]) {
     const made = await modules(adds(), budget, Math.ceil(400_000 / budget));
@@ -407,8 +407,10 @@ test("a loop stays one block after interrupts and rare bails, and not when jumps
   const rounds = Uint32Array.from({ length: 2048 }, (_, i) => (i & 1 ? 0x4e286800 : 0x4e284820));
   rounds[1024 + 39] = 0x14000000 | (-79 & 0x3ffffff);
   for (const budget of [997, 1003, 1009]) {
-    const made = await modules(rounds, budget, Math.ceil(400_000 / budget), 0, 1, at + 4 * 984);
-    assert.deepEqual([made.length, made.blocks], [1, 1], `rounds with interrupts after ${budget} instructions`);
+    const [few, many] = await Promise.all([400_000, 1_600_000].map((n) => modules(rounds, budget, Math.ceil(n / budget), 0, 1, at + 4 * 984)));
+    // on Arm, where a module has a lower price, the second page gets its own before the first one has the loop
+    assert(few.length <= 2 && few.loops === 1, `rounds with interrupts after ${budget} instructions: ${few.length} modules, ${few.loops} loops`);
+    assert.deepEqual([many.length, many.blocks], [few.length, few.blocks], `more rounds with interrupts after ${budget} instructions`);
   }
 
   // ldr x2, [x1], #64 in the middle: a page fault or a miss in the TLB every 64 turns
