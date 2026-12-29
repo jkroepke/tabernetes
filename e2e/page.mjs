@@ -59,7 +59,7 @@ const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.
 
 // ?old: a browser without JSPI, ?phone: one whose main pointer is a finger, ?noframe: no frames,
 // ?data: the URLs in data-* attributes, the old way to configure tabernetes.js, ?api: without a terminal,
-// ?own: without a shared worker
+// ?own: without a shared worker, ?nodeMirror=first|false&broken=<registry>: that option, and a mirror of a registry that answers nothing
 const page = (query) => `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -75,11 +75,13 @@ ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedi
 import { createCluster, createNode, invited } from "./tabernetes.js";
 const options = {
   terminal: ${query.has("api") ? "undefined" : 'document.getElementById("tabernetes")'},
-  assets: "/", css: false, registry: ${JSON.stringify(env.MIRROR && env.INDEXER ? { "docker.io": { url: `${env.MIRROR}/mirror/docker.io`, parts: env.INDEXER } } : env.BACKEND || env.MIRROR ? undefined : mirrors())}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
+  assets: "/", css: false, registry: ${JSON.stringify(registry(query))}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
   onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; }, onStop: (how) => { globalThis.lastStop = how; },
+  ${query.has("nodeMirror") ? `nodeMirror: ${JSON.stringify(query.get("nodeMirror") === "false" ? false : query.get("nodeMirror"))},` : ""}
   ${query.has("own") ? "sharedWorker: false," : ""}
 };
+globalThis.options = options;
 if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(options);
 </script>
 `;
@@ -93,6 +95,11 @@ function backend() {
   const [url, token] = (env.BACKEND ?? "").split("#");
   if (env.MIRROR) return { url: env.MIRROR, features: ["mirror"] };
   return url && { url, token };
+}
+function registry(query) {
+  if (env.MIRROR && env.INDEXER) return { "docker.io": { url: `${env.MIRROR}/mirror/docker.io`, parts: env.INDEXER } };
+  if (env.BACKEND || env.MIRROR) return undefined;
+  return { ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) };
 }
 const mirrors = () => ({
   "docker.io": hubMirror(), "ghcr.io": `http://tabernetes:p%40ss@mirror.localhost:${env.PORT || 8079}/ghcr.io`,

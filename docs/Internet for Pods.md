@@ -152,7 +152,8 @@ visitor, Chrome asks the visitor for permission (since Chrome 147).
 - Not the commands of the terminal (`curl`, `git clone`, `helm`): they use the
   `fetch()` of the browser as before.
 - Not the images of the pods in the tab: the browser loads them, from the
-  [registry mirrors](Registry%20Mirrors).
+  [registry mirrors](Registry%20Mirrors). A Docker node also gets images for it, but
+  [in another way](Registry%20Mirrors#through-a-docker-node) with an option of its own.
 
 The way goes out only: nobody on the internet can open a connection to a pod.
 There is no IPv6. A pod gets no IPv6 addresses for a name, so programs use IPv4.

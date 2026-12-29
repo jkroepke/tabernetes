@@ -16,6 +16,8 @@ export type Flow = ReturnType<Network["flows"]["open"]>;
 /** The mirrors of the registries (the option registry of createCluster). */
 export type Registry = string | Record<string, string | { url: string; headers?: Record<string, string>; parts?: string }>;
 
+/** Which images come through a node of join --docker while one is connected: of registries without a mirror, all, or none. */
+export type NodeMirror = "fallback" | "first" | false;
 /** A gateway to the internet (gatewayOption in gateway.ts). */
 export interface GatewayAddress { url: string; token: string }
 /** false: also no node of join --docker */
@@ -58,6 +60,7 @@ export interface VMOptions extends VMFiles {
   registry?: Registry;
   /** The gateway for what the pods open outside the cluster. Without it, a node of join --docker is one while it is connected (nodegateway.ts), unless it is false. */
   internet?: Internet;
+  nodeMirror?: NodeMirror;
   /** Whether a machine may have more than one CPU (lib.ts). */
   several?: boolean;
   /** No VM ahead of the next pod, for a phone or tablet with little memory (guest.ts). */
@@ -259,6 +262,7 @@ export type { PulledImage } from "../vm/api/images.ts";
 export interface StartMessage extends StartOptions, Omit<BootMessage, "cpus"> {
   registry?: Registry;
   internet?: GatewayAddress | { node: boolean } | false;
+  nodeMirror?: NodeMirror;
 }
 /** What a VM boots with. */
 export interface BootMessage {

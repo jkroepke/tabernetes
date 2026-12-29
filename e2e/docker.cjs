@@ -68,6 +68,10 @@ function docker(...args) {
     await tab.sh(`kubectl run inside --image busybox --overrides '{"spec":{"nodeName":"tab-1"}}' -- sleep 9999; kubectl wait --for=condition=Ready pod/inside --timeout=60s`);
     r = await tab.until("kubectl exec inside -- sh -c 'sleep 3 | nc -w 5 github.com 22'", (x) => x.out.startsWith("SSH-2.0"), 30000);
     check("a pod in the tab reaches the internet through the node", r.ok, `${r.out}\n${(await tab.sh("kubectl exec inside -- nslookup github.com")).out}`);
+    // and gets the images of registries without a mirror for it (node/agent/mirror.go)
+    await tab.sh(`kubectl run pulled --image quay.io/prometheus/busybox --overrides '{"spec":{"nodeName":"tab-1"}}' -- sleep 9999`);
+    r = await tab.sh("kubectl wait --for=condition=Ready pod/pulled --timeout=60s");
+    check("an image of quay.io for the tab through the node", !r.code, `${r.out}\n${(await tab.sh("kubectl describe pod pulled")).out}`);
     // the queue of nftables in the user namespace of the node
     const policy = (from) => tab.sh(`kubectl apply -f - <<'EOF'
 {apiVersion: networking.k8s.io/v1, kind: NetworkPolicy, metadata: {name: web}, spec: {podSelector: {matchLabels: {run: web}}, ingress: [

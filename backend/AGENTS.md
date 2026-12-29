@@ -24,7 +24,7 @@ that decided something.
 
 - **It keeps nothing** (Joe, 2026-12-28): a layer goes from the registry to the page. So each pull counts for the
   limits of Docker Hub. `REGISTRY_MIRROR=docker.io=http://registry:5000` puts a cache behind it.
-- **Only registries of the list**, or it would be an open proxy. The token server that a registry names in its 401 has to
+- **Only registries of the list**, or it would be an open proxy. (The agent of a Docker node has no list, see `node/AGENTS.md`.) The token server that a registry names in its 401 has to
   have TLS, and a redirect to another host gets no login: Go would send it to subdomains
   (`cdn.quay.io`).
 - **A login makes private images public.** The mirror cannot tell which ones are: the docs say to use a token that
