@@ -70,7 +70,8 @@ decided something.
   VXLAN out of `eth0` whatever the routes say. So the agent looks into the FDB of `flannel.1` and takes the network of such a node with two /25
   routes, which win over the /24. In the other direction, the worker of the node in the tab unpacks the VXLAN packets for
   a node in Docker (`unpacked` in `ntab/nodenet.ts`).
-- Node to node (`100.80.0.x`) uses the BroadcastChannel of the nodes in the tab.
+- Node to node (`100.80.0.x`) uses the BroadcastChannel of the nodes in the tab. Their kernels leave the checksums and the cutting of large TCP segments
+  to the host, and between two of them nobody misses that. So `#sendWhole` in `nodepods.ts` does it for the kernel here. Ping works without it, which hid the bug.
 - The channel is reliable and ordered: an outage then costs open connections nothing but time, as with other browsers. When it is full, packets get lost,
   which is how TCP in the pods learns the speed. At most 1 MiB waits in the page: more only makes every packet late.
 - **What the page may send** (`incoming`): only to the pods of the node and to the node, never something that the kernel would route on, to the

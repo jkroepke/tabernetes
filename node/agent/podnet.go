@@ -160,7 +160,6 @@ func (n *podNet) follow(ctx context.Context, link netlink.Link) {
 		}
 		select {
 		case <-ctx.Done():
-			n.closeSubnet()
 			return
 		case _, ok := <-changes:
 			if !ok {
@@ -184,10 +183,15 @@ func (n *podNet) sync(link netlink.Link) error {
 	}
 	if subnet, ok := flannelSubnet(string(env)); ok {
 		if old := n.subnet.Load(); old == nil || *old != subnet {
-			n.closeSubnet()
-			// Nobody has the other addresses of the pods here. Without this, the packets for them would go to the page.
-			if err := netlink.RouteReplace(unreachable(subnet)); err != nil {
-				return fmt.Errorf("route for %s: %w", subnet, err)
+			// Nobody has the other addresses of the pods here. Without this, the packets for them go to the page, which refuses them.
+			// Not on the host: this route belongs to no device, so it would stay there after us.
+			if n.local {
+				if old != nil {
+					_ = netlink.RouteDel(unreachable(*old))
+				}
+				if err := netlink.RouteReplace(unreachable(subnet)); err != nil {
+					return fmt.Errorf("route for %s: %w", subnet, err)
+				}
 			}
 			n.subnet.Store(&subnet)
 		}
@@ -197,13 +201,6 @@ func (n *podNet) sync(link netlink.Link) error {
 
 func unreachable(subnet netip.Prefix) *netlink.Route {
 	return &netlink.Route{Dst: ipNet(subnet), Type: unix.RTN_UNREACHABLE, Priority: 4096}
-}
-
-// closeSubnet removes the route that no device takes along when it goes.
-func (n *podNet) closeSubnet() {
-	if old := n.subnet.Swap(nil); old != nil {
-		_ = netlink.RouteDel(unreachable(*old))
-	}
 }
 
 // checkSources makes the kernel drop what comes with VXLAN from an address that is not there. Another container on the Docker network

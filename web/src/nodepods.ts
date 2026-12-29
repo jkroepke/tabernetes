@@ -8,7 +8,7 @@
 import { HELLO, PODS, nodeDown, nodeUp } from "../../ctab/nodegateway.ts";
 import { peer, podLinks, ranges, type NodePeer } from "../../ctab/links.ts";
 import { ICMP, TCP, UDP, number } from "../../vm/host/flows.ts";
-import { Router, type NewFlow } from "../../vm/host/router.ts";
+import { Router, toWire, type NewFlow } from "../../vm/host/router.ts";
 
 type Bytes = Uint8Array<ArrayBuffer>;
 /** Makes a data channel to the node, through that tab if it can. */
@@ -17,7 +17,7 @@ type Open = (label: string, tab?: string) => Promise<MessagePort>;
 const PACKETS = 9; // the type of a message
 const BATCH = 32 << 10; // bytes in a message
 const TIMEOUT = 15000;
-const MTU = 1500; // of a node in the browser
+const MTU = 1450; // of the TUN device of the agent
 const QUIET = 75000; // the agent says hello every 30 s
 const RETRY = 1000, RETRY_MAX = 30000;
 // the networks of the pods and of the nodes (k8s/tabernetes/main.go), as the start of a number
@@ -64,7 +64,9 @@ export function nodeMoved(name: string) { ways.get(name)?.renew(); }
 
 // Whether that is one whole packet from another node to this one. A browser of somebody else may send anything (web/src/guest.ts).
 function fromNode(p: unknown, me: number) {
-  if (!(p instanceof Uint8Array) || p.length < 28 || p.length > MTU || p[0] !== 0x45 || (p[2] << 8 | p[3]) !== p.length) return false;
+  // the last fragment of a datagram may have a single byte of data
+  const least = !(p instanceof Uint8Array) ? Infinity : (p[6] & 0x1f) << 8 | p[7] ? 21 : p[9] === TCP ? 40 : 28;
+  if (!(p instanceof Uint8Array) || p.length < least || p[0] !== 0x45 || (p[2] << 8 | p[3]) !== p.length) return false;
   const v = new DataView(p.buffer, p.byteOffset), from = v.getUint32(12);
   return v.getUint32(16) === me && from !== me && from >>> 8 === NODE_NET && (from & 255) !== 1;
 }
@@ -131,7 +133,7 @@ export class NodePods {
   start(ip: string, cluster: string) {
     this.#me = number(ip);
     this.#nodes = new BroadcastChannel(`tabernetes-nodes-${cluster}`);
-    this.#nodes.onmessage = ({ data }) => { if (data.to === this.#me && fromNode(data.packet, this.#me)) this.#send(data.packet); };
+    this.#nodes.onmessage = ({ data }) => { if (data.to === this.#me && fromNode(data.packet, this.#me)) this.#sendWhole(data.packet); };
   }
 
   up(open: Open) {
@@ -219,6 +221,15 @@ export class NodePods {
     if (net24 === NODE_NET) { // a node of join --here, or another one of docker
       if (to !== this.#me) this.#nodes?.postMessage({ to, packet: packet.slice() });
     } else if (to >>> 16 === POD_NET || net24 === TAB_NET) this.#router.receive(packet);
+  }
+
+  // The kernel of a node in the browser leaves the checksums to its host, and gives it TCP segments of up to 64 KiB. Only
+  // what it has cut into fragments itself is complete.
+  #sendWhole(packet: Uint8Array) {
+    if ((packet[6] & 0x3f) << 8 | packet[7]) { this.#send(packet); return; }
+    const frame = new Uint8Array(14 + packet.length);
+    frame.set(packet, 14);
+    toWire(frame, MTU, (p) => this.#send(p));
   }
 
   // The packets of one task go in one message. Without a channel, or when it is slower than the pods, they get lost.

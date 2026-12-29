@@ -22,7 +22,7 @@ export const HOST = 1, PORT = 3;
 // The timeouts of nf_conntrack, in ms: a UDP flow without an answer, one with answers for
 // more than UDP_NEW, and a TCP connection that nobody answers or that both sides closed.
 const UDP_TIMEOUT = 30000, UDP_STREAM_TIMEOUT = 120000, UDP_NEW = 2000, TCP_TIME_WAIT = 120000;
-const SWEEP = 10000;
+export const SWEEP = 10000;
 // the flows that one other side may open: one that floods this side with them fills its memory
 const MAX_FROM = 65536;
 // bytes that wait for the decision of the page, per flow (unres_qlen_bytes of Linux)
@@ -262,7 +262,7 @@ export class Flows {
    * A new flow of the pod: the page decides, and the frame waits for it.
    */
   open(proto: number, podPort: number, ip: number, port: number, frame: Bytes) {
-    this.#sweep();
+    this.sweep();
     const flow = new Flow(this, proto, podPort, ip, port);
     this.flows.set(flow.key, flow);
     flow.hold(frame);
@@ -297,7 +297,8 @@ export class Flows {
     if (this.peers.get(flow.peerKey) === flow) this.peers.delete(flow.peerKey);
   }
 
-  #sweep() {
+  /** forgets the flows that timed out, now and then */
+  sweep() {
     const t = now();
     if (t < this.nextSweep) return;
     this.nextSweep = t + SWEEP;
@@ -338,15 +339,15 @@ export class Flows {
     // a new connection on the ports of one that ended
     if (flow && proto === TCP && flow.closed && (f[at + 13] & (SYN | ACK)) === SYN) { this.forget(flow); flow = undefined; }
     if (!flow) {
-      this.#sweep();
+      this.sweep();
       // The page of the other side has allowed it. Both sides may start at the same time: then
       // what the pod sends is an answer already.
       flow = this.flows.get(key(proto, podPort, ip, port));
       if (flow?.pending) flow.forward(dotted(ip), port, link);
       else {
+        if (flow) this.forget(flow);
         const opened = link && this.opened.get(link) || 0;
         if (opened >= MAX_FROM) return;
-        if (flow) this.forget(flow);
         flow = new Flow(this, proto, podPort, ip, port);
         flow.opener = link;
         if (link) this.opened.set(link, opened + 1);

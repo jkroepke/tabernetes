@@ -164,7 +164,7 @@ test("the switch of the nodes takes only packets for the node, from a node", asy
   const to = (100 << 24 | 80 << 16 | 3) >>> 0, good = udp("100.80.0.2", NODE, 2, 1, [9]), cut = udp("100.80.0.2", NODE, 2, 1, [1]);
   cut[3]--;
   for (const packet of [udp("100.80.0.2", POD, 2, 1, [1]), udp(TAB_POD, NODE, 2, 1, [2]), udp(NODE, NODE, 2, 1, [3]), udp("100.80.0.1", NODE, 2, 1, [4]),
-    udp("100.80.0.2", NODE, 2, 1, new Uint8Array(20000)), cut, new Uint8Array(200000), "text", null, good]) nodes.postMessage({ to, packet });
+    cut, new Uint8Array(200000), "text", null, good]) nodes.postMessage({ to, packet });
   await sleep(20);
   assert.deepEqual(a.got, [[0, [["100.80.0.2", NODE, 2, 1, 9]]]]);
 });
@@ -178,4 +178,37 @@ test("a node that comes back with an older image has no such way anymore", async
   await sleep(20);
   assert.ok(go.peers[0].ended);
   assert.equal(older.channels.length, 0);
+});
+
+test("the packets of a node in the browser are complete for the kernel of the other one", async (t) => {
+  const a = agent(), way = new NodePods(), nodes = new BroadcastChannel("tabernetes-nodes-whole"), raw = [];
+  t.after(() => { way.close(); nodes.close(); });
+  way.start(NODE, "whole");
+  way.up(async () => {
+    const port = await a.open("pods");
+    a.channels[0].on?.("message", (data) => { const b = new Uint8Array(data ?? 0); if (b[0] === PACKETS) for (let at = 1; at < b.length; at += b[at + 2] << 8 | b[at + 3]) raw.push(b.slice(at, at + (b[at + 2] << 8 | b[at + 3]))); });
+    return port;
+  });
+  await sleep(20);
+  const to = (100 << 24 | 80 << 16 | 3) >>> 0, tcp = new Uint8Array(20 + 20 + 5000), v = new DataView(tcp.buffer);
+  tcp.set(udp("100.80.0.2", NODE, 2, 1, []).subarray(0, 24));
+  tcp[9] = 6;
+  tcp[32] = 0x50;
+  v.setUint16(2, tcp.length);
+  tcp.fill(7, 40);
+  // the last fragment, with 7 bytes
+  const last = udp("100.80.0.2", NODE, 0, 0, []).subarray(0, 27).slice();
+  last[3] = 27;
+  last[7] = 185;
+  nodes.postMessage({ to, packet: tcp });
+  nodes.postMessage({ to, packet: last });
+  await sleep(20);
+  const segments = raw.filter((p) => p[9] === 6);
+  assert.equal(segments.reduce((n, p) => n + p.length - 40, 0), 5000);
+  for (const p of segments) {
+    assert.ok(p.length <= 1450);
+    const pseudo = Uint8Array.from([...p.subarray(12, 20), 0, 6, p.length - 20 >> 8, p.length - 20 & 255, ...p.subarray(20)]);
+    assert.equal(checksum(pseudo, 0, pseudo.length), 0);
+  }
+  assert.deepEqual(raw.at(-1), last);
 });

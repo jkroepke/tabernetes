@@ -11,7 +11,7 @@
 // it gets them as from a real network: with their checksums, and none is larger than the MTU.
 //
 // No Node.js API in here.
-import { ICMP, TCP, UDP, checksum, dotted, isError, sealIP } from "./flows.ts";
+import { ICMP, SWEEP, TCP, UDP, checksum, dotted, isError, sealIP } from "./flows.ts";
 import { Network } from "./tcpip.ts";
 import type { Flow } from "./flows.ts";
 import type { TCPConnection } from "./tcpip.ts";
@@ -104,6 +104,9 @@ export class Router {
   declare deliver: Deliver;
   declare spares: ArrayBuffer[];
   declare nets: Map<number, Network>;
+  /** how many flows the other side of a link has opened, to all addresses (Flows) */
+  declare opened: WeakMap<Link, number>;
+  declare nextSweep: number;
   /** the packets of the other pods */
   declare flows: { receive(frame: Bytes, link: Link): void; unlink(link: Link): void };
   /** Calls fn once what comes from the node now is through. */
@@ -118,14 +121,24 @@ export class Router {
     };
     this.spares = [];
     this.nets = new Map(); // address of the node, a number -> Network
+    this.opened = new WeakMap();
+    this.nextSweep = 0;
     this.flows = {
-      receive: (f, link) => this.#net(new DataView(f.buffer, f.byteOffset, f.length).getUint32(30)).flows.receive(f, link),
+      receive: (f, link) => { this.#sweep(); this.#net(new DataView(f.buffer, f.byteOffset, f.length).getUint32(30)).flows.receive(f, link); },
       unlink: (link) => { for (const net of this.nets.values()) net.flows.unlink(link); },
     };
     this.defer = (fn) => queueMicrotask(fn);
   }
 
   recycle(frame: Bytes) { Network.prototype.recycle.call(this, frame); }
+
+  // An address where nothing happens anymore does not do it itself.
+  #sweep() {
+    const now = performance.now();
+    if (now < this.nextSweep) return;
+    this.nextSweep = now + SWEEP;
+    for (const net of this.nets.values()) net.flows.sweep();
+  }
 
   #net(address: number) {
     let net = this.nets.get(address);
@@ -136,6 +149,7 @@ export class Router {
     const from = dotted(address);
     net = new Network({ ip: from, gateway: this.gateway, deliver: this.deliver });
     net.spares = this.spares;
+    net.flows.opened = this.opened;
     net.claimTCP = (c) => { this.claim(c, TCP, from); return true; };
     net.claimFlow = (flow) => { this.claim(flow, flow.proto, from); return true; };
     this.nets.set(address, net);

@@ -282,7 +282,7 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
             if (m?.t === "hello") void hello(guest, m);
             else if (m?.t === "packet" && m.packet instanceof Uint8Array) {
               // with its own address only: the other nodes trust it
-              if (m.packet.length >= 28 && ip4u(m.packet.subarray(12, 16)) === guest.address) guest.nodes?.postMessage({ to: m.to, packet: m.packet });
+              if (m.packet.length >= 20 && ip4u(m.packet.subarray(12, 16)) === guest.address) guest.nodes?.postMessage({ to: m.to, packet: m.packet });
             }
             else if (m?.t === "ended") end(guest, "gone", false, String(m.error).slice(0, 1000)); // its real node
           },
