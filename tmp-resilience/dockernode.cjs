@@ -15,7 +15,7 @@ const dpod = (name, node) => pod(name, node).replace("image: probe,", "image: bu
   const forward = (n) => { const p = spawn("sudo", ["nsenter", "-t", pidOf(n), "-n", "socat", "TCP-LISTEN:8099,bind=127.0.0.1,fork,reuseaddr", "TCP:172.17.0.1:8099"], { stdio: "ignore" }); n.forward = p; };
   const start = async (letter, keep) => {
     await tab.type(keep ? "join --keep --relay http://127.0.0.1:8099\r" : "join\r");
-    await tab.shows((t) => (keep ? /tabernetes-node-\d+[\s\S]*token|unless-stopped/.test(t) : t.trimEnd().endsWith("accept line:")));
+    await tab.shows((t) => (keep ? /Waiting for node/.test(t) : t.trimEnd().endsWith("accept line:")));
     await sleep(500);
     const { token, port, name } = await tab.page.evaluate(() => globalThis.tabernetesLastJoin);
     const c = docker("run", "-d", ...(keep ? ["--restart", "unless-stopped"] : []), "-p", `127.0.0.1:${port}:${port}/udp`, ...flags, image, "join", token).trim();
@@ -27,6 +27,7 @@ const dpod = (name, node) => pod(name, node).replace("image: probe,", "image: bu
       await tab.type(`${answer}\r`);
     }
     const r = await tab.until(`kubectl wait --for=condition=Ready node/${name} --timeout=1s`, (x) => !x.code, 90000);
+    if (!r.ok) throw new Error(`node ${letter} is not Ready`);
     say(`node ${letter} ${name} keep=${!!keep} ready=${r.ok}`, r.ok ? "" : r.out + docker("logs", "--tail", "20", c));
   };
   const cut = (n, on) => { for (const [chain, what] of [["INPUT", "--dport"], ["OUTPUT", "--sport"]]) sh("sudo", "nsenter", "-t", pidOf(n), "-n", "iptables", on ? "-I" : "-D", chain, "-p", "udp", what, String(n.port), "-j", "DROP"); };

@@ -12,8 +12,15 @@ function relay(port = 8099) {
   const topics = new Map();
   const server = http.createServer((q, s) => {
     const [, topic, sse] = q.url.split("/"), head = { "Access-Control-Allow-Origin": "*" };
-    if (sse) { if (!topics.has(topic)) topics.set(topic, new Set()); topics.get(topic).add(s); s.writeHead(200, { ...head, "Content-Type": "text/event-stream" }); s.write(`event: open\ndata: {"event":"open"}\n\n`); q.on("close", () => topics.get(topic).delete(s)); return; }
-    let message = ""; q.on("data", (b) => { message += b; }); q.on("end", () => { r.seen.push({ t: Date.now(), topic, n: message.length }); for (const to of topics.get(topic) ?? []) to.write(`data: ${JSON.stringify({ event: "message", message })}\n\n`); s.writeHead(200, head).end("{}"); });
+    if (sse) { // ntfy: /sse for a page, /json?since=30s for the agent
+      const json = sse.startsWith("json");
+      s.line = (o) => s.write(json ? `${JSON.stringify(o)}\n` : `event: ${o.event}\ndata: ${JSON.stringify(o)}\n\n`.replace("event: message\n", ""));
+      if (!topics.has(topic)) topics.set(topic, new Set());
+      topics.get(topic).add(s); s.writeHead(200, { ...head, "Content-Type": json ? "application/x-ndjson" : "text/event-stream" }); s.line({ event: "open" });
+      if (json) for (const m of r.seen) if (m.topic === topic && Date.now() - m.t < 30000) s.line({ event: "message", message: m.message });
+      q.on("close", () => topics.get(topic).delete(s)); return;
+    }
+    let message = ""; q.on("data", (b) => { message += b; }); q.on("end", () => { r.seen.push({ t: Date.now(), topic, message }); for (const to of topics.get(topic) ?? []) to.line({ event: "message", message }); s.writeHead(200, head).end("{}"); });
   });
   const r = { url: `http://127.0.0.1:${port}`, seen: [], topics, close: () => new Promise((ok) => { server.close(ok); server.closeAllConnections(); }) };
   return new Promise((resolve) => { server.listen(port, "0.0.0.0", () => resolve(r)); });
