@@ -75,7 +75,7 @@ ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedi
 import { createCluster, createNode, invited } from "./tabernetes.js";
 const options = {
   terminal: ${query.has("api") ? "undefined" : 'document.getElementById("tabernetes")'},
-  assets: "/", css: false, registry: ${JSON.stringify(registry(query))}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
+  assets: "/", css: false, registry: ${JSON.stringify(registryOption(query))}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
   onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; }, onStop: (how) => { globalThis.lastStop = how; },
   ${query.has("nodeMirror") ? `nodeMirror: ${JSON.stringify(query.get("nodeMirror") === "false" ? false : query.get("nodeMirror"))},` : ""}
@@ -96,7 +96,7 @@ function backend() {
   if (env.MIRROR) return { url: env.MIRROR, features: ["mirror"] };
   return url && { url, token };
 }
-function registry(query) {
+function registryOption(query) {
   if (env.MIRROR && env.INDEXER) return { "docker.io": { url: `${env.MIRROR}/mirror/docker.io`, parts: env.INDEXER } };
   if (env.BACKEND || env.MIRROR) return undefined;
   return { ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) };
