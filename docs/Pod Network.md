@@ -50,7 +50,7 @@ The worker of the client does what conntrack does on a node
 | --- | --- |
 | a pod in another tab, or in another browser (`join --remote`) | worker to worker, over WebRTC to another browser |
 | a pod on a node from `join --here` | the packets go to the worker of the node, and back the same way |
-| a pod on a node with Docker (`join --docker`) | TCP only, through Go and the port-forward of the apiserver |
+| a pod on a node with Docker (`join --docker`) | IP packets over WebRTC, through a router in the shared worker |
 
 A node from `join --here` is a complete node with flannel, and flannel sends
 what it does not know to the gateway of the node: the worker of its VM. That
@@ -74,7 +74,32 @@ flowchart LR
   w1 <-- "WebRTC" --> w2
 ```
 
-Pods on a node with Docker do not reach the tab pods.
+### A node with Docker
+
+The pods of such a node reach the ones in browsers too, with TCP, UDP and `ping`, and each side sees
+the pod IP of the other one:
+
+```mermaid
+flowchart LR
+  subgraph docker["join --docker"]
+    p["Pod"] --- k["routes,<br/>kube-proxy"] --- t["tabernetes0<br/>(TUN device of the agent)"]
+  end
+  subgraph browser["Your browser"]
+    r["Shared worker<br/>(router)"] --- w["Pod worker"] --- q["Pod"]
+  end
+  t <-- "IP packets over WebRTC" --> r
+```
+
+- flannel connects the nodes with Docker to each other, with VXLAN. The agent of the node routes only
+  what is for a pod in a browser to its own device.
+- The page checks the NetworkPolicies of both pods for each new connection, as between two tab pods.
+- The node takes packets for its own pods and for itself, and drops all others. So a pod in a browser does not get from
+  there to your computer or your network. That is what the [gateway](Internet%20for%20Pods) is for, with its own rules.
+- A second tab takes over when the one that carries the packets closes. Open connections go on.
+- One connection moves about 45 MB/s in each direction, and a `ping` takes about 1.5 ms (headless Chromium
+  and the agent on the same computer).
+- A node image from before this way existed has none: pods in browsers reach its pods with TCP only, through the
+  API server and the kubelet, and those do not reach the browser.
 
 ## When a connection breaks
 

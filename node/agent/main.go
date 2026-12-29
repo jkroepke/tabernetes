@@ -177,6 +177,11 @@ func main() {
 		log.Fatal(err)
 	}
 	defer m.close()
+	if !*noKubelet {
+		if m.pods, err = startPodNet(ctx, tok.IP); err != nil {
+			log.Printf("the pods here and those in browsers do not reach each other: %v", err)
+		}
+	}
 	if m.gateway = newGateway(*gatewayAllow); m.gateway != nil {
 		m.mirror = mirror.Open(m.gateway.Rules.Dial)
 	}
@@ -452,6 +457,8 @@ type mesh struct {
 	gateway *gateway.Config
 	// mirror gets images for the page (mirror.go). It is there when gateway is.
 	mirror http.Handler
+	// pods is the way to the pods in the browsers (podnet.go), nil: there is none.
+	pods *podNet
 }
 
 func newMesh(ctx context.Context, cancel context.CancelFunc, tok offerToken, stun, advertise string) (*mesh, error) {
@@ -728,7 +735,7 @@ func (m *mesh) openAPI() io.ReadWriteCloser {
 
 // onDataChannel takes the channels a tab opens: "kubelet:<port>" from the
 // kube-apiserver to the kubelet (logs, exec, port-forward), "signal", and
-// "gateway" for a pod in a browser, and "mirror" for a request of its image.
+// "gateway" for a pod in a browser, "mirror" for a request of its image, and "pods" for the packets between the pods.
 func (m *mesh) onDataChannel(dc *webrtc.DataChannel) {
 	label := dc.Label()
 	switch label {
@@ -758,6 +765,14 @@ func (m *mesh) onDataChannel(dc *webrtc.DataChannel) {
 		dc.OnOpen(func() {
 			if raw, err := dc.Detach(); err == nil {
 				m.serveMirror(raw)
+			}
+		})
+		return
+	}
+	if label == "pods" && m.pods != nil {
+		dc.OnOpen(func() {
+			if raw, err := dc.Detach(); err == nil {
+				m.pods.serve(m.ctx, raw)
 			}
 		})
 		return

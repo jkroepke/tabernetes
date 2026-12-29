@@ -558,10 +558,13 @@ func main() {
 		}
 		return nil
 	}))
-	// nodeNetwork(name, peer): the way of packets to a joined node (nodenet.go).
+	// nodeNetwork(name, peer): {ip, cluster} or null. The way of packets to a joined node (nodenet.go).
 	api.Set("nodeNetwork", js.FuncOf(func(this js.Value, a []js.Value) any {
-		setNodeNetwork(a[0].String(), a[1])
-		return nil
+		ip := setNodeNetwork(a[0].String(), a[1])
+		if ip == "" {
+			return nil
+		}
+		return js.ValueOf(map[string]any{"ip": ip, "cluster": current.ca.caHash()})
 	}))
 	// unjoin(name): Promise removes a paired node, its pairing and its pods.
 	api.Set("unjoin", js.FuncOf(func(this js.Value, a []js.Value) any {

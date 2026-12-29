@@ -3,12 +3,15 @@
 // Two ends of a way are a pod (vm.ts) or a node of join (vmnode.ts). Their workers exchange IP
 // packets over a MessagePort (podLinks, in the worker), and the kubelet side introduces them to each other
 // when the first packet goes from one to the other (peer).
+import { ICMP, TCP, UDP, isError, number } from "../vm/host/flows.ts";
 import { SPARE } from "../vm/host/tcpip.ts";
 import type { Bytes, PacketNetwork, Send } from "./types.ts";
 
 /** A pod or a node, for the others. */
 export interface Peer {
   ended: boolean;
+  /** its addresses and networks, from Go: the others take no packet from it with another one */
+  from?: string[];
   link(other: Peer, port: MessagePort): void;
   unlink(other: Peer): void;
   forward(id: number, ip: string, port: number, other: Peer): void;
@@ -33,7 +36,7 @@ export function peer(send: Send): Peer {
     ended: false,
     link(other, port) {
       links.set(other, ++last);
-      send({ type: "link", link: last, port }, [port]);
+      send({ type: "link", link: last, port, from: other.from }, [port]);
     },
     unlink(other) {
       const link = links.get(other);
@@ -81,6 +84,25 @@ export function nodePeer(port: MessagePort) {
   return me;
 }
 
+type Range = [first: number, last: number];
+/** The addresses of a Peer (from) for sentBy. */
+export const ranges = (from: string[]) => from.map((s): Range => {
+  const [ip, bits = "32"] = s.split("/"), size = 2 ** (32 - Number(bits)), first = Math.floor(number(ip) / size) * size;
+  return [first, first + size - 1];
+});
+const within = (ip: number, r: Range[]) => r.some(([first, last]) => ip >= first && ip <= last);
+
+// sentBy tells whether a frame has a whole packet from one of these addresses. The other end of a way may be the browser of
+// somebody else, and the NetworkPolicies trust the address. An ICMP error may come from a router on the way: then
+// the packet in it went to one of them.
+export function sentBy(f: Uint8Array, may: Range[]) {
+  if (f.length < 42 || f[14] >> 4 !== 4) return false;
+  const v = new DataView(f.buffer, f.byteOffset, f.length), at = 14 + (f[14] & 15) * 4, end = 14 + v.getUint16(16), proto = f[23];
+  if (at < 34 || end > f.length || end < at + (proto === TCP ? 20 : 8) || v.getUint16(20) & 0x3fff) return false;
+  if (proto === ICMP && isError(f[at])) return end >= at + 28 && within(v.getUint32(at + 24), may);
+  return (proto === TCP || proto === UDP || proto === ICMP) && within(v.getUint32(26), may);
+}
+
 // podLinks are the ways of one worker. network() is its Network (or Router, of a node), or
 // nothing yet. A port carries IP packets of the two kernels (vm/host/flows.ts).
 //
@@ -96,15 +118,18 @@ export function nodePeer(port: MessagePort) {
 // buffers}: the buffer of a large frame is used again (tcpip.ts, frame),
 // so the side that got more of them than it sent hands them back.
 const LINK_BATCH = 256 << 10, LINK_SPARES = 64, LINK_BULK = 96 << 10, LINK_SMALL = 16 << 10;
-export function podLinks(network: () => PacketNetwork | null | undefined) {
+// short: the runs of this network are short, so all packets of a run go in one message
+// (web/src/nodepods.ts).
+export function podLinks(network: () => PacketNetwork | null | undefined, short = false) {
   const links = new Map(); // number (peer) -> {port, send}
   return {
-    // add opens the way with the number n to the worker at the other end of port.
-    add(n: number, port: MessagePort) {
+    // add opens the way with the number n to the worker at the other end of port. from: the addresses of that side.
+    add(n: number, port: MessagePort, from?: string[]) {
+      const may = from && ranges(from);
       let f: ArrayBuffer[] = [], sizes: number[] = [], size = 0, owed = 0;
       // The bytes that this run of the kernel sent and got, whether its end is asked for, and
       // whether the run before was part of a large transfer.
-      let run = 0, got = 0, asked = false, busy = false;
+      let run = 0, got = 0, asked = false, busy = short;
       const flush = () => {
         if (!f.length) return;
         const net = network()!, s = owed > 0 ? net.spares.splice(-owed) : [];
@@ -116,7 +141,7 @@ export function podLinks(network: () => PacketNetwork | null | undefined) {
         port.postMessage(m, s.length ? m.f.concat(s) : m.f);
       };
       const endRun = () => {
-        busy = run + got > (busy ? LINK_SMALL : LINK_BULK);
+        busy = short || run + got > (busy ? LINK_SMALL : LINK_BULK);
         run = got = 0;
         asked = false;
         flush();
@@ -138,7 +163,8 @@ export function podLinks(network: () => PacketNetwork | null | undefined) {
         for (let i = 0; i < m.f.length; i++) {
           if (m.f[i].byteLength === SPARE && owed < LINK_SPARES) owed++;
           got += m.n[i];
-          net.flows.receive(new Uint8Array(m.f[i], 0, m.n[i]), send as (frame: Uint8Array) => void);
+          const f = new Uint8Array(m.f[i], 0, m.n[i]);
+          if (!may || sentBy(f, may)) net.flows.receive(f, send as (frame: Uint8Array) => void);
         }
       };
       links.set(n, { port, send });

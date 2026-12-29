@@ -70,6 +70,8 @@ flowchart TB
   `docker run` does not publish the port, and the agent leaves it closed with
   `--network host` and on macvlan and ipvlan networks. Do not publish it
   yourself.
+- The agent makes the TUN device `tabernetes0` in the new network namespace, for the packets between the pods here and those in
+  browsers ([Pod network](Pod%20Network#a-node-with-docker)).
 - A new `cgroup2` mount gives the kubelet a writable cgroup tree.
 - The kubelet runs with the feature gate `KubeletInUserNamespace`.
   containerd runs with `restrict_oom_score_adj` and without AppArmor.

@@ -820,7 +820,7 @@ function receive(m: any) {
     case "drop": answered(m.id)?.drop(); break;
     case "forward": answered(m.id)?.forward(m.ip, m.port, links.sender(m.link)); break;
     case "outside": outside(m.id); break;
-    case "link": links.add(m.link, m.port); break;
+    case "link": links.add(m.link, m.port, m.from ?? []); break;
     case "unlink": links.remove(m.link); break;
     // a node that is a gateway came, or the last one left; and the answer to nodeChannel
     case "internet": told = m.available; break;

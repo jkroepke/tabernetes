@@ -122,7 +122,7 @@ export interface ControlPlane {
   prepareKubectl(relay: string): Promise<JoinInfo>;
   pairedNodes(): Pairing[];
   restoreNode(name: string, open: OpenChannel): Error | null | undefined;
-  nodeNetwork(name: string, peer: object): void;
+  nodeNetwork(name: string, peer: object | null): { ip: string; cluster: string } | null;
   unjoin(name: string): Promise<void>;
   attachChannel(channel: Channel): void;
   attachPort(port: MessagePort, label: string): void;

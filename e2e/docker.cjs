@@ -4,11 +4,11 @@
 // them is the gateway of a pod in the tab while they come and go. Takes about two minutes. Needs playwright (NODE_PATH).
 //
 //   node docker.cjs <node image> [URL of page.mjs]
-const { spawnSync } = require("node:child_process"), dgram = require("node:dgram"), fs = require("node:fs"), net = require("node:net"), os = require("node:os"), path = require("node:path");
+const dgram = require("node:dgram"), fs = require("node:fs"), net = require("node:net"), os = require("node:os");
+const { docker, startNode } = require("./dockernode.cjs");
 const { openTab } = require("./tab.cjs");
 
 const [image, url = "http://127.0.0.1:8079"] = process.argv.slice(2);
-const flags = fs.readFileSync(path.join(__dirname, "../web/src/join.ts"), "utf8").match(/NODE_FLAGS = "([^"]+)"/)[1].replace("--pull always", "");
 // what the pods in the tab reach through a node: this machine
 const HOST = Object.values(os.networkInterfaces()).flat().find((a) => a.family === "IPv4" && !a.internal).address;
 const TCP = 18080, UDP = 18082;
@@ -18,13 +18,6 @@ function check(name, ok, detail = "") {
   if (!ok) failed++;
   console.log(`${ok ? "ok  " : "FAIL"} ${((Date.now() - t0) / 1000).toFixed(0).padStart(4)} s  ${name}${ok ? "" : `: ${String(detail).trim().slice(-1500)}`}`);
 }
-function docker(...args) {
-  const r = spawnSync("docker", args, { encoding: "utf8" });
-  if (r.status) throw new Error(`docker ${args[0]}: ${r.stderr}`);
-  // the log of the agent is on both streams, and docker run shows its download on the second one
-  return args[0] === "run" ? r.stdout : r.stdout + r.stderr;
-}
-
 (async () => {
   const tab = await openTab({ url });
   let container;
@@ -37,13 +30,9 @@ function docker(...args) {
     await tab.shows((t) => t.trimEnd().endsWith("accept line:"));
     const { token, port, name } = await tab.page.evaluate(() => globalThis.tabernetesLastJoin);
     const run = async (token, port) => {
-      container = docker("run", "-d", "-p", `127.0.0.1:${port}:${port}/udp`, ...flags.split(/\s+/).filter(Boolean), image, "-gateway-allow", `${HOST}/32`, "join", token).trim();
-      containers.push(container);
-      for (let i = 0; i < 60; i++) {
-        const answer = docker("logs", container).match(/^accept \S+/m)?.[0];
-        if (answer) return answer;
-        await new Promise((r) => setTimeout(r, 500));
-      }
+      const node = await startNode(image, { token, port }, "-gateway-allow", `${HOST}/32`);
+      containers.push(container = node.container);
+      return node.answer;
     };
     const answer = await run(token, port);
     check("the node answers", answer, docker("ps", "-a"));
@@ -75,6 +64,19 @@ function docker(...args) {
     await tab.sh(`kubectl run pulled --image quay.io/prometheus/busybox --overrides '{"spec":{"nodeName":"tab-1"}}' -- sleep 9999`);
     r = await tab.sh("kubectl wait --for=condition=Ready pod/pulled --timeout=60s");
     check("an image of quay.io for the tab through the node", !r.code, `${r.out}\n${(await tab.sh("kubectl describe pod pulled")).out}`);
+    // the packets between the pods here and in the tab (node/agent/podnet.go, web/src/nodepods.ts). e2e/nodes.cjs has all kinds of nodes.
+    const server = (n, where) => `{apiVersion: v1, kind: Pod, metadata: {name: ${n}, labels: {run: ${n}}}, spec: {nodeName: ${where}, containers: [{name: c, image: busybox, command: [sh, -c, "mkdir /w; echo hello-${n} > /w/index.html; udpsvd -E 0 7000 cat & exec httpd -f -p 80 -h /w"]}]}}\n---\n`;
+    await tab.sh(`kubectl apply -f - <<'EOF'\n${server("intab", "tab-1")}${server("indocker", name)}\nEOF`);
+    await tab.sh("kubectl wait --for=condition=Ready pod/intab pod/indocker --timeout=60s; kubectl expose pod intab --port 80; kubectl expose pod indocker --port 80");
+    const ip = async (pod) => (await tab.sh(`kubectl get pod ${pod} -o jsonpath='{.status.podIP}'`)).out;
+    for (const [from, to] of [["indocker", "intab"], ["intab", "indocker"]]) {
+      const at = await ip(to);
+      r = await tab.until(`kubectl exec ${from} -- sh -c 'wget -T 3 -qO- http://${at}; echo datagram | nc -u -w 1 ${at} 7000; ping -c 2 -s 4000 -W 2 ${at}; wget -T 3 -qO- http://${to}'`,
+        (x) => x.out.split(`hello-${to}`).length === 3 && x.out.includes("datagram") && x.out.includes("2 packets received"), 20000);
+      check(`TCP, UDP, ping and a Service: ${from} -> ${to}`, r.ok, r.out);
+    }
+    r = await tab.sh(`kubectl exec intab -- wget -T 5 -qO- http://${await ip("indocker")}:81/; kubectl exec indocker -- wget -T 5 -qO- http://${await ip("intab")}:81/`);
+    check("a closed port on both sides", r.out.split("Connection refused").length === 3, r.out);
     // the queue of nftables in the user namespace of the node
     const policy = (from) => tab.sh(`kubectl apply -f - <<'EOF'
 {apiVersion: networking.k8s.io/v1, kind: NetworkPolicy, metadata: {name: web}, spec: {podSelector: {matchLabels: {run: web}}, ingress: [
@@ -88,6 +90,11 @@ EOF`);
     await policy("client");
     r = await tab.until(get, (x) => x.out.includes("Welcome to nginx"), 20000);
     check("and lets one through", r.ok, r.out);
+    await policy("intab");
+    r = await tab.until("kubectl exec intab -- wget -qO- -T 2 http://web", (x) => x.out.includes("Welcome to nginx"), 20000);
+    check("and a pod of the tab, whose IP it sees", r.ok, r.out);
+    r = await tab.until("kubectl exec inside -- wget -qO- -T 2 http://web", (x) => x.out.includes("timed out"), 20000);
+    check("but not another one there", r.ok, r.out);
     await tab.sh("kubectl delete networkpolicy web");
     await tab.sh(`kubectl apply -f - <<'EOF'
 {apiVersion: v1, kind: Pod, metadata: {name: hungry}, spec: {nodeName: ${name}, restartPolicy: Never, containers: [

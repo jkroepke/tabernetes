@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Pods on every kind of node in a browser reach each other, on the real page (page.mjs, as for node.cjs): one
-// in the tab, one in another browser (join --remote) and one on a real node (join --here).
+// in the tab, one in another browser (join --remote), one on a real node (join --here), and with DOCKER_IMAGE (the node
+// image for this machine) one on a node in Docker.
 // TCP, UDP, ping, a Service and 8 MiB in every direction, the host network, a NetworkPolicy and the
 // end of a pod. Takes about a minute and 4 GB of memory.
 //
 //   node nodes.cjs [URL of page.mjs]
 //
 // The node image must have the agent of this tree, as for node.cjs.
+const { docker, startNode } = require("./dockernode.cjs");
 const { ntfy, openGuest, openTab } = require("./tab.cjs");
 
 const url = process.argv[2] ?? "http://127.0.0.1:8079";
@@ -41,7 +43,7 @@ spec:
 (async () => {
   const relay = await ntfy();
   const tab = await openTab({ url });
-  let guest;
+  let guest, container;
   try {
     const link = await tab.page.evaluate(async (via) => (await globalThis.tabernetesTerminal.nodes.join({ remote: true, relay: via }, async () => true)).url, relay.url);
     guest = await openGuest(link, () => {});
@@ -51,16 +53,28 @@ spec:
     const shown = await tab.shows((t) => /is Ready after|ended:|join: /.test(t), 120000).catch((e) => e.message);
     check("a browser and a real node join", /is Ready after/.test(shown), shown);
 
-    const nodes = { tab: "tab-1", remote: "browser-1", here: "node-1" }, names = Object.keys(nodes);
-    await tab.sh(`kubectl apply -f - <<'EOF'${names.map((n) => pod(n, nodes[n])).join("")}${pod("hosttab", "tab-1", "hostNetwork: true")}${pod("hosthere", "node-1", "hostNetwork: true")}\nEOF`);
+    const nodes = { tab: "tab-1", remote: "browser-1", here: "node-1" };
+    if (process.env.DOCKER_IMAGE) {
+      await tab.type("join\r");
+      await tab.shows((t) => t.trimEnd().endsWith("accept line:"));
+      const token = await tab.page.evaluate(() => globalThis.tabernetesLastJoin), node = await startNode(process.env.DOCKER_IMAGE, token);
+      container = node.container;
+      await tab.type(`${node.answer}\r`);
+      nodes.docker = token.name;
+      const ready = await tab.until(`kubectl wait --for=condition=Ready node/${token.name} --timeout=1s`, (x) => !x.code, 90000);
+      check("a node in Docker joins", ready.ok, ready.out);
+    }
+    const names = Object.keys(nodes), hosts = names.filter((n) => n !== "remote").map((n) => `host${n}`);
+    await tab.sh(`kubectl apply -f - <<'EOF'${names.map((n) => pod(n, nodes[n])).join("")}${hosts.map((n) => pod(n, nodes[n.slice(4)], "hostNetwork: true")).join("")}\nEOF`);
     let r = await tab.sh("kubectl wait --for=condition=Ready pod --all --timeout=90s");
     check("a pod on each", !r.code, r.out);
     const ips = {};
     for (const line of (await tab.sh("kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name} {.status.podIP}{\"\\n\"}{end}'")).out.trim().split("\n")) { const [n, ip] = line.split(" "); ips[n] = ip; }
     // the rules of kube-proxy and flannel come a moment after the node is Ready
     await tab.until("kubectl exec here -- wget -T 2 -qO- http://hosthere", (x) => x.out.includes("hello-hosthere"), 30000);
+    if (nodes.docker) await tab.until("kubectl exec docker -- wget -T 2 -qO- http://hostdocker", (x) => x.out.includes("hello-hostdocker"), 30000);
 
-    const all = [...names, "hosttab", "hosthere"];
+    const all = [...names, ...hosts];
     for (const from of names) {
       const others = all.filter((n) => n.replace("host", "") !== from); // not on the same node
       // each line starts with what it is, so that one command does it all
@@ -82,8 +96,10 @@ echo "large ${to} $(wget -T 20 -qO- http://${ips[to]}:8080/f | md5sum)") &`).joi
 
     r = await tab.sh(`kubectl exec here -- sh -c 'wget -T 5 -qO- http://${ips.tab}:81; echo x | nc -u -w 1 ${ips.tab} 7001; wget -T 5 -qO- http://10.244.99.1'`);
     check("a closed port and an address without a pod, from the real node", /refused/.test(r.out) && /No route to host|unreachable/i.test(r.out), r.out);
-    r = await tab.sh("kubectl exec hosthere -- wget -T 5 -qO- http://$(kubectl get service tab -o jsonpath='{.spec.clusterIP}')");
-    check("the real node itself reaches a pod of the tab", r.out.includes("hello-tab"), r.out);
+    for (const n of hosts.slice(1)) {
+      r = await tab.sh(`kubectl exec ${n} -- wget -T 5 -qO- http://$(kubectl get service tab -o jsonpath='{.spec.clusterIP}')`);
+      check(`the node itself reaches a pod of the tab: ${n}`, r.out.includes("hello-tab"), r.out);
+    }
 
     await tab.sh(`kubectl apply -f - <<'EOF'
 apiVersion: networking.k8s.io/v1
@@ -107,6 +123,10 @@ EOF`);
     r = await tab.until(open, (x) => /^0/.test(x.out), 5000);
     check("and ends with the pod at its other end", r.ok, r.out);
   } finally {
+    if (container) {
+      if (failed) console.log(docker("exec", container, "sh", "-c", "cat /proc/net/route /run/flannel/subnet.env"), docker("logs", "--tail", "40", container));
+      docker("rm", "-f", container);
+    }
     await guest?.close();
     await tab.close();
     relay.close();

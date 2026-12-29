@@ -31,8 +31,9 @@ const (
 
 // channelConn carries the messages of a session over a detached data channel.
 type channelConn struct {
-	rwc io.ReadWriteCloser
-	buf []byte
+	rwc      io.ReadWriteCloser
+	buf      []byte
+	features byte // behind the hello
 }
 
 func (c *channelConn) Read(context.Context) ([]byte, error) {
@@ -52,7 +53,7 @@ func (c *channelConn) Write(ctx context.Context, b []byte) error {
 }
 
 func (c *channelConn) Ping(ctx context.Context) error {
-	return c.Write(ctx, []byte{msgHello, 0, 0, 0, 0, featureMirror})
+	return c.Write(ctx, []byte{msgHello, 0, 0, 0, 0, c.features})
 }
 
 // newGateway returns the gateway of this node, or nil when it cannot be one. allow: the flag -gateway-allow.
@@ -78,7 +79,10 @@ func newGateway(allow string) *gateway.Config {
 // serveGateway serves one pod until it closes the channel.
 func (m *mesh) serveGateway(raw io.ReadWriteCloser) {
 	defer raw.Close()
-	c := &channelConn{rwc: raw, buf: make([]byte, gateway.MaxMessage)}
+	c := &channelConn{rwc: raw, buf: make([]byte, gateway.MaxMessage), features: featureMirror}
+	if m.pods != nil {
+		c.features |= featurePods
+	}
 	stop := context.AfterFunc(m.ctx, func() { raw.Close() })
 	defer stop()
 	if b, err := c.Read(m.ctx); err != nil || len(b) == 0 || b[0] != msgHello {
