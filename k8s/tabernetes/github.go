@@ -3,8 +3,10 @@ package main
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall/js"
 )
 
 // The files of a GitHub release have no CORS headers, and many projects have
@@ -15,11 +17,19 @@ import (
 
 var githubBackend atomic.Pointer[url.URL] // one for all tabs: they have the same page
 
-func setGitHubBackend(raw string) {
-	if u, err := url.Parse(raw); err == nil && u.Host != "" {
-		githubBackend.Store(u)
+func setGitHubBackend(v js.Value) {
+	var b *url.URL
+	if v.Type() == js.TypeString {
+		if u, err := url.Parse(v.String()); err == nil && u.Host != "" {
+			b = u
+		}
 	}
+	githubBackend.Store(b)
 }
+
+// listsFiles marks the context of the two requests of git clone to the API
+// (git.go). The backend knows no others.
+type listsFiles struct{}
 
 // viaBackend is the request to the backend for what r asks of GitHub, or nil.
 // It has no headers of r, which may be a login of GitHub.
@@ -28,11 +38,10 @@ func viaBackend(r *http.Request) *http.Request {
 	if b == nil || r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return nil
 	}
-	p := r.URL.EscapedPath()
-	if !strings.HasPrefix(r.URL.String(), githubAPI+"/repos/") && !isRelease(r.URL) {
+	if r.Context().Value(listsFiles{}) == nil && !isRelease(r.URL) {
 		return nil
 	}
-	u := b.JoinPath(p)
+	u := b.JoinPath(r.URL.EscapedPath())
 	u.User = nil
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, u.String(), nil)
 	if err != nil {
@@ -47,6 +56,10 @@ func viaBackend(r *http.Request) *http.Request {
 
 // isRelease tells whether u is a file of a GitHub release.
 func isRelease(u *url.URL) bool {
+	// with dots it could be another path of the backend
+	if slices.ContainsFunc(strings.Split(u.Path, "/"), func(s string) bool { return s == "." || s == ".." }) {
+		return false
+	}
 	p := strings.Split(strings.TrimPrefix(u.EscapedPath(), "/"), "/")
 	return u.Hostname() == "github.com" && len(p) > 5 && p[2] == "releases" && (p[3] == "download" || p[3] == "latest" && p[4] == "download")
 }

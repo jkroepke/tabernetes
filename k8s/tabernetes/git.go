@@ -106,7 +106,7 @@ func (r githubRepo) tree(ctx context.Context, ref string) (*gitTree, error) {
 			} `json:"tree"`
 		} `json:"commit"`
 	}
-	if err := r.api(ctx, "commits/"+(&url.URL{Path: ref}).EscapedPath(), &c); err != nil {
+	if err := r.api(ctx, "commits/"+url.PathEscape(ref), &c); err != nil {
 		return nil, err
 	}
 	var l struct {
@@ -138,7 +138,7 @@ func (r githubRepo) tree(ctx context.Context, ref string) (*gitTree, error) {
 }
 
 func (r githubRepo) api(ctx context.Context, p string, v any) error {
-	resp, err := gitGet(ctx, fmt.Sprintf("%s/repos/%s/%s/%s", githubAPI, r.owner, r.name, p))
+	resp, err := gitGet(context.WithValue(ctx, listsFiles{}, true), fmt.Sprintf("%s/repos/%s/%s/%s", githubAPI, r.owner, r.name, p))
 	if err != nil {
 		return fmt.Errorf("unable to access '%s/': %w", r, err)
 	}

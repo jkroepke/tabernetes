@@ -29,7 +29,7 @@ const timeout = 30 * time.Second // until an answer begins
 
 var (
 	release = regexp.MustCompile(`^/[\w.-]+/[\w.-]+/releases/(?:download/.+|latest/download)/[^/]+$`)
-	commit  = regexp.MustCompile(`^/repos/[\w.-]+/[\w.-]+/commits/.+$`)
+	commit  = regexp.MustCompile(`^/repos/[\w.-]+/[\w.-]+/commits/[^/]+$`) // a / in the name of a branch is %2F: more parts are other requests
 	tree    = regexp.MustCompile(`^/repos/[\w.-]+/[\w.-]+/git/trees/[0-9a-f]{40,64}$`)
 )
 
@@ -71,7 +71,7 @@ func upstream(u *url.URL) *url.URL {
 	switch {
 	case release.MatchString(u.Path):
 		to.Host = "github.com"
-	case commit.MatchString(u.Path):
+	case commit.MatchString(u.EscapedPath()):
 	case tree.MatchString(u.Path):
 		to.RawQuery = "recursive=1"
 	default:

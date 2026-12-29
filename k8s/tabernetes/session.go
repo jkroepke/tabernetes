@@ -78,8 +78,8 @@ func openTab(host js.Value) (*session, error) {
 	if host.Get("guest").Type() == js.TypeObject {
 		kind = "browser"
 	}
-	if u := host.Get("github"); u.Type() == js.TypeString {
-		setGitHubBackend(u.String())
+	if kind == "tab" { // a guest is a browser elsewhere, without the options of the page
+		setGitHubBackend(host.Get("github"))
 	}
 	sessionsMu.Lock()
 	name, ip, ok := freeName(kind)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall/js"
 	"testing"
 )
 
@@ -35,7 +36,7 @@ func fakeBackend(t *testing.T) {
 				t.Error("the backend gets the headers of the visitor")
 			}
 			fmt.Fprintf(w, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: release\n")
-		case "/repos/o/busy/commits/v1":
+		case "/repos/o/busy/commits/feat%2Fv1":
 			fmt.Fprint(w, `{"sha": "c1", "commit": {"tree": {"sha": "t1"}}}`)
 		case "/repos/o/busy/git/trees/t1":
 			fmt.Fprint(w, `{"tree": [{"path": "a/b.yaml", "type": "blob", "mode": "100644", "sha": "1", "size": 0}]}`)
@@ -50,9 +51,9 @@ func fakeBackend(t *testing.T) {
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(l)
 	http.DefaultClient.Transport = viaFetch{} // fakeGitHub puts the old one back
-	setGitHubBackend("http://me:p%40ss@127.0.0.1:8097/b/github")
+	setGitHubBackend(js.ValueOf("http://me:p%40ss@127.0.0.1:8097/b/github"))
 	t.Cleanup(func() {
-		githubBackend.Store(nil)
+		setGitHubBackend(js.Undefined())
 		srv.Close()
 	})
 }
@@ -66,9 +67,11 @@ func TestGitHubBackend(t *testing.T) {
 	}{
 		{"curl -s -H 'X-Mine: 1' " + release + "download/x%2Fv1/cm.yaml | head -n 2", "apiVersion: v1\nkind: ConfigMap\n", 0},
 		{"wget -qO- " + release + "latest/download/cm.yaml | tail -n 1", "  name: release\n", 0},
-		{"git clone -q -b v1 https://github.com/o/busy && ls busy", "a\n", 0},
+		{"git clone -q -b feat/v1 https://github.com/o/busy && ls busy", "a\n", 0},
 		{"git clone -q -b none https://github.com/o/busy", "fatal: Remote branch none not found in upstream origin\n", 128},
 		{"git clone -q -b limit https://github.com/o/busy 2>&1 | grep -c 'GitHub answers again at'", "1\n", 0},
+		// only git clone goes on there, other requests get the answer of GitHub
+		{"curl -s -o /dev/null -w '%{http_code}' " + githubAPI + "/repos/o/busy/commits/none", "403", 0},
 		// what GitHub answers itself does not go to the backend
 		{"git clone -q https://github.com/o/r && cat r/README.md", "read me\n", 0},
 	} {
@@ -94,14 +97,16 @@ func TestKustomizeGitHub(t *testing.T) {
 
 func TestIsRelease(t *testing.T) {
 	for raw, want := range map[string]bool{
-		"https://github.com/o/r/releases/download/v1/a.yaml":        true,
-		"https://github.com/o/r/releases/download/a/v1/a.yaml":      true,
-		"https://github.com/o/r/releases/latest/download/a.yaml":    true,
-		"https://github.com/o/r/releases/tag/v1/a":                  false,
-		"https://github.com/o/r/releases/latest":                    false,
-		"https://github.com/o/r":                                    false,
-		"https://gitlab.com/o/r/releases/download/v1/a.yaml":        false,
-		"https://github.com.example.com/o/r/releases/download/v1/a": false,
+		"https://github.com/o/r/releases/download/v1/a.yaml":                         true,
+		"https://github.com/o/r/releases/download/a/v1/a.yaml":                       true,
+		"https://github.com/o/r/releases/latest/download/a.yaml":                     true,
+		"https://github.com/o/r/releases/download/../../../../mirror/docker.io/v2/x": false,
+		"https://github.com/o/r/releases/download/%2e%2e/%2e%2e/x":                   false,
+		"https://github.com/o/r/releases/tag/v1/a":                                   false,
+		"https://github.com/o/r/releases/latest":                                     false,
+		"https://github.com/o/r":                                                     false,
+		"https://gitlab.com/o/r/releases/download/v1/a.yaml":                         false,
+		"https://github.com.example.com/o/r/releases/download/v1/a":                  false,
 	} {
 		if u, _ := url.Parse(raw); isRelease(u) != want {
 			t.Errorf("%s: %v", raw, !want)
