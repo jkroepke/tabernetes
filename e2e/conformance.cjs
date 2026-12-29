@@ -28,6 +28,7 @@ const dir = path.resolve(process.argv[2] ?? "."), want = new RegExp(process.argv
 const file = (...names) => path.join(dir, ...names);
 // docs/Building.md, "Conformance tests", says why
 const BY_DESIGN = [
+  /EmptyDir wrapper volumes should not cause race condition when used for configmaps/, // passes when it picks three different tabs
   /HostPort validates that there is no conflict between pods with same hostPort but different hostIP and protocol/,
   /Job should allow to use a pod failure policy to ignore failure matching on DisruptionTarget condition/,
   /Pod InPlace Resize Container burstable pods - extended (?:resize with equivalents|6 containers)/,

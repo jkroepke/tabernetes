@@ -1073,7 +1073,7 @@ k8s.io_api_apps_v1.__DaemonSetStatus_. DeepCopyInto MarshalToSizedBuffer Size Un
 k8s.io_api_apps_v1.__DaemonSetUpdateStrategy_. DeepCopyInto MarshalToSizedBuffer Size Unmarshal
 k8s.io_api_apps_v1.__DaemonSet_. APILifecycleIntroduced DeepCopyInto DeepCopyObject MarshalToSizedBuffer OpenAPIModelName Reset Size Unmarshal
 k8s.io_api_apps_v1.__DeploymentCondition_. MarshalToSizedBuffer Size Unmarshal
-k8s.io_api_apps_v1.__DeploymentList_. OpenAPIModelName
+k8s.io_api_apps_v1.__DeploymentList_. OpenAPIModelName Reset Unmarshal
 k8s.io_api_apps_v1.__DeploymentSpec_. DeepCopyInto MarshalToSizedBuffer Size Unmarshal
 k8s.io_api_apps_v1.__DeploymentStatus_. DeepCopyInto MarshalToSizedBuffer Size Unmarshal
 k8s.io_api_apps_v1.__DeploymentStrategy_. DeepCopyInto MarshalToSizedBuffer Size Unmarshal
@@ -3093,12 +3093,12 @@ k8s.io_client_go_kubernetes_typed_apps_v1. NewForConfig NewForConfigAndClient ne
 k8s.io_client_go_kubernetes_typed_apps_v1.__AppsV1Client_. ControllerRevisions DaemonSets Deployments ReplicaSets StatefulSets
 k8s.io_client_go_kubernetes_typed_apps_v1.__controllerRevisions_. Create Watch
 k8s.io_client_go_kubernetes_typed_apps_v1.__daemonSets_. UpdateStatus Watch
-k8s.io_client_go_kubernetes_typed_apps_v1.__deployments_. Create Get UpdateStatus Watch
+k8s.io_client_go_kubernetes_typed_apps_v1.__deployments_. Create Get List UpdateStatus Watch
 k8s.io_client_go_kubernetes_typed_apps_v1.__replicaSets_. Create List Update UpdateStatus Watch
 k8s.io_client_go_kubernetes_typed_apps_v1.__statefulSets_. Watch
 k8s.io_client_go_kubernetes_typed_apps_v1.newControllerRevisions. func1
 k8s.io_client_go_kubernetes_typed_apps_v1.newDaemonSets. func1
-k8s.io_client_go_kubernetes_typed_apps_v1.newDeployments. func1
+k8s.io_client_go_kubernetes_typed_apps_v1.newDeployments. func1 func2
 k8s.io_client_go_kubernetes_typed_apps_v1.newReplicaSets. func1 func2
 k8s.io_client_go_kubernetes_typed_apps_v1beta1. NewForConfigAndClient setConfigDefaults
 k8s.io_client_go_kubernetes_typed_apps_v1beta2. NewForConfigAndClient setConfigDefaults

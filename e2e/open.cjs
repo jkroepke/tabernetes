@@ -42,7 +42,8 @@ const manifest = {
   apiVersion: "v1", kind: "List", items: [
     { apiVersion: "v1", kind: "ConfigMap", metadata: { name: "web" }, data: { "default.conf": NGINX, "index.html": INDEX, "about.html": "<h1>about</h1><script>history.pushState(null, '', 'about?pushed')</script>", "style.css": "h1 { color: rgb(1, 2, 3) }", "app.js": APP } },
     { apiVersion: "v1", kind: "Pod", metadata: { name: "web", labels: { app: "web" } }, spec: {
-      containers: [{ name: "c", image: "nginx:alpine", volumeMounts: [{ name: "v", mountPath: "/app" }, { name: "v", mountPath: "/etc/nginx/conf.d" }] }],
+      // Ready once nginx listens, and not once it runs
+      containers: [{ name: "c", image: "nginx:alpine", readinessProbe: { tcpSocket: { port: 80 }, periodSeconds: 1 }, volumeMounts: [{ name: "v", mountPath: "/app" }, { name: "v", mountPath: "/etc/nginx/conf.d" }] }],
       volumes: [{ name: "v", configMap: { name: "web" } }] } },
     { apiVersion: "v1", kind: "Service", metadata: { name: "web" }, spec: { type: "LoadBalancer", selector: { app: "web" }, ports: [{ port: 80 }] } },
     { apiVersion: "networking.k8s.io/v1", kind: "Ingress", metadata: { name: "web" }, spec: { rules: [{ host: "web.example.com", http: { paths: [{ path: "/", pathType: "Prefix", backend: { service: { name: "web", port: { number: 80 } } } }] } }] } },
@@ -206,10 +207,13 @@ else printf "HTTP/1.0 200 OK\r\n\r\n"; i=0; while echo "line $i"; do i=$((i+1));
   ]);
   await check("open: no scripts in a new tab either", async () => {
     const f = await open(page, "http://web.example.com/about-tab");
-    await f.locator("h1").waitFor();
-    const [tab] = await Promise.all([context.waitForEvent("page", { timeout: 5000 }), f.locator("a").click({ modifiers: ["ControlOrMeta"] })]);
+    // The click that a visitor makes, but the tab is ours: in 1 of 20 runs on GitHub, Playwright did not notice that a tab
+    // of the browser had loaded its page, and waited for it until the timeout.
+    await f.evaluate(() => addEventListener("click", (e) => e.preventDefault()));
+    await f.locator("a").click({ modifiers: ["ControlOrMeta"] });
+    const tab = await context.newPage();
+    await tab.goto(await f.locator("a").evaluate((e) => e.href));
     await tab.locator("h1", { hasText: "app" }).waitFor();
-    await tab.waitForLoadState();
     assert(await tab.locator("h1").evaluate((e) => getComputedStyle(e).color) === "rgb(1, 2, 3)", "no style");
     assert(await tab.locator("body").getAttribute("data-script") === null, "a script ran on the origin of the page");
     await tab.close();

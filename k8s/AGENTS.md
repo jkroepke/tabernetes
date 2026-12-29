@@ -738,6 +738,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
   functions out of 34 new ones did that. So every build runs up to the first pod
   (5 s, `QUICK` in `train.mjs`) and adds what is not in the list. It also fails
   when the control plane cannot start a pod.
+  It does not start from a saved cluster, so new code for a return visit (`dropOldNodes`) needs its names by hand:
+  two missing ones cost 0.6 s of each such start (2026-12-29).
   How it works: Go keeps the stack of a goroutine in the linear memory, and
   calls through one table, so a function can live in another module that
   imports the memory, the table and the globals. A stub stands in for a

@@ -13,10 +13,16 @@ import (
 	"syscall/js"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/component-base/version"
 
 	"k8s.io/kubernetes/cmd/tabernetes/etcdshim"
+	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
+	deploymentutil "k8s.io/kubernetes/pkg/controller/deployment/util"
 )
 
 // The cluster survives a reload: the page keeps it in the IndexedDB of the
@@ -187,6 +193,68 @@ func dropOldNodes(ctx context.Context) error {
 	}
 	for _, n := range nodes.Items {
 		dropNode(n.Name)
+	}
+	// The cluster is worth more than its status: a webhook of the visitor may refuse the change,
+	// or its pod is gone and nothing answers.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := staleDeployments(ctx, cs); err != nil {
+		fmt.Fprintln(os.Stderr, "tabernetes: the status of the Deployments:", err)
+	}
+	return nil
+}
+
+// staleDeployments takes the pods that went with their nodes out of the status of
+// their ReplicaSets and Deployments, as the controllers do. They start only
+// after the cluster is ready, and until then `kubectl wait --for=condition=Available`
+// would see the status of the last visit and return before a pod runs.
+func staleDeployments(ctx context.Context, cs kubernetes.Interface) error {
+	pods, err := cs.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	ready := map[types.UID]int32{} // of a ReplicaSet or a Deployment
+	for _, pod := range pods.Items {
+		if o := metav1.GetControllerOf(&pod); o != nil && podutil.IsPodReady(&pod) {
+			ready[o.UID]++
+		}
+	}
+	sets, err := cs.AppsV1().ReplicaSets("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	for _, rs := range sets.Items {
+		n := ready[rs.UID]
+		if o := metav1.GetControllerOf(&rs); o != nil {
+			ready[o.UID] += n
+		}
+		if rs.Status.ReadyReplicas <= n {
+			continue
+		}
+		rs.Status.ReadyReplicas, rs.Status.AvailableReplicas = n, min(rs.Status.AvailableReplicas, n)
+		if _, err := cs.AppsV1().ReplicaSets(rs.Namespace).UpdateStatus(ctx, &rs, metav1.UpdateOptions{}); err != nil {
+			return err
+		}
+	}
+	deployments, err := cs.AppsV1().Deployments("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	for _, d := range deployments.Items {
+		n, s := ready[d.UID], &d.Status
+		if s.ReadyReplicas <= n {
+			continue
+		}
+		s.ReadyReplicas, s.AvailableReplicas = n, min(s.AvailableReplicas, n)
+		s.UnavailableReplicas = max(s.Replicas-s.AvailableReplicas, 0)
+		if s.AvailableReplicas < *d.Spec.Replicas-deploymentutil.MaxUnavailable(d) {
+			// the reason and the message of the deployment controller
+			deploymentutil.SetDeploymentCondition(s, *deploymentutil.NewDeploymentCondition(appsv1.DeploymentAvailable, corev1.ConditionFalse,
+				deploymentutil.MinimumReplicasUnavailable, "Deployment does not have minimum availability."))
+		}
+		if _, err := cs.AppsV1().Deployments(d.Namespace).UpdateStatus(ctx, &d, metav1.UpdateOptions{}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

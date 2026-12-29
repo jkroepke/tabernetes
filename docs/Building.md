@@ -131,7 +131,7 @@ tab does not have:
   `cgroup2`. The resize works, but `/sys/fs/cgroup` is a directory with the
   limits here, because the kernel of a pod has no cgroups.
 
-A test that fails now and then is `EmptyDir wrapper volumes should not cause race
+One of the 462 passes only with luck: `EmptyDir wrapper volumes should not cause race
 condition ...`. It starts three times five pods, each time on a node that it picks
-at random, and a tab takes 8 pods. Run it again with a part of its name as the
-second argument of the script.
+at random, and a tab takes 8 pods. The script shows it as `known` when it fails, like the five above.
+To run it again, use a part of its name as the second argument of the script.

@@ -332,6 +332,9 @@ lines and links to `docs/`.
 - `pages()` of a browser that Playwright reached over CDP has the newest tab
   first. A command in the wrong tab waits for the one that runs there, which
   looks like a hang of all terminals.
+- Playwright misses the page of a tab that the browser itself opens (a click on a link with Ctrl) in 1 of 20 runs on
+  GitHub's machines: no event `page`, or `about:blank` for ever, although the tab has loaded. Open the address in a
+  tab of `newPage()` instead.
 - Measure performance in several rounds: run-to-run variance is about one
   second.
 - `mise run bench` (`bench/`, `docs/Benchmarks.md`, 2026-12-28) compares builds with a fixed list of programs, in the real
