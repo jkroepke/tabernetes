@@ -183,3 +183,5 @@ async function main() {
 
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { stop(); process.exit(130); });
 await main().catch((e) => { console.error(e.message); process.exitCode = 2; }).finally(stop);
+// Chrome can start its updater, which keeps running and would keep this process open
+process.exit();

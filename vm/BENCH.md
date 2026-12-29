@@ -122,6 +122,11 @@ ms, script 453 -> 472 ms, file reader 821 -> 858 ms; CPU of all processes 8.65 -
 nginx 442 -> 449 ms, script 391 -> 482 ms and 4.17 -> 4.89 s of CPU. A profile would also
 have to be recorded again for every kernel.
 
+Measured again on 2026-12-29 with the whole benchmark suite on an M4 (kernel 7.3.11, `-O2` with a profile of seven workloads, no
+split): no gain, the numbers are in [cpu/BENCH.md](cpu/BENCH.md), "A profile-guided build". The file grows from 4.23 to 4.38 MB. To
+record: clang 20 writes the address of the counters + 16 into the records of the profile on Wasm, where the format has the
+distance from the record.
+
 ## Network
 
 ### Packets of 64 KiB with an MTU of 1500

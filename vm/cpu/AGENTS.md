@@ -286,7 +286,7 @@ Tried or counted, and dropped:
 | Only the blocks that ran often in a module | 12-20 % less code, three times the exits | eighth |
 | The next kinds read ahead in the old interpreter | Python 8470 -> 8930 ms | tenth |
 | `wasm-opt`, partial inlining | noise | tenth, second run |
-| A profile-guided build (PGO) of the Rust code | pods not faster, 5 % more CPU in Chromium, 14 % larger | A profile-guided build |
+| A profile-guided build (PGO) of the Rust code | nothing beyond the noise on an M4, also not with one of the kernel; 14 % larger | A profile-guided build |
 | Branch hints, in the modules and in the Rust build | noise | eleventh |
 | Multi-value results, registers in mutable globals | noise, and slower | eleventh |
 | A direct segment instead of the TLB check | bound ~10 % of Python, needs other memory management in the kernel; not built | tenth |
