@@ -246,6 +246,19 @@ Tried and dropped:
   alternating rounds) the first nginx pod takes 928 -> 948 ms of CPU, more in 11 of 12 rounds, at
   the same wall time (325 -> 324 ms). 0.2 MB beyond `strip.mjs` are not worth that. The first
   module of the control plane through `-O2` takes 5.6 minutes, and its download stays 14.36 MB.
+- **A newer clang for the kernel** (2026-12-28, kernel of `v7.3.11-tabernetes-wasm.16`; speed in Node.js 26 in the cloud,
+  not on the M4). It stays at LLVM 20: 22.1.8, 23.1.8 and a snapshot of 24 build it and pass the tests of the pods, but
+  the code grows by 7 % (gzip without names 1.41 -> 1.45 MB). 23 builds as fast as 20, and an nginx start takes the same
+  time (116 ms); `mmap` + `munmap` takes 1515 -> 1614 ns. The kernel of a node was only built (20 and 23), not run. Why:
+  the kernel has `-fno-strict-overflow`, which stands for `-fwrapv-pointer` too. LLVM 20 still marks the address of a
+  struct field as one that does not overflow, newer ones do not, so its offset is an `i64.add` of its own and not a part
+  of the load. If LLVM 20 has to go: `wasm-opt --low-memory-unused --optimize-added-constants` before the lowering in
+  `link.sh` takes 4 s and brings most of it back (1.43 MB, 1546 ns), and assumes only that nothing uses the first KiB.
+  `-fno-wrapv-pointer` makes it smaller than today (1.40 MB, 1506 ns), but lets clang drop checks for an overflow of
+  pointers, which upstream does not want.
+- **A patched wasm-ld with linker scripts** (2026-12-29): not taken. `sections.h` does that with the stock linker, and
+  the other thing such patches repair, weak functions with another prototype than the real one, does not occur: no kernel
+  has a `signature_mismatch` stub. We would have to build LLVM ourselves, and nothing in it makes the code smaller.
 - Faster copies of a few bytes (`get_user`, `put_user`) and names compared a word at a time
   (`DCACHE_WORD_ACCESS`) were not built: all of these functions together are < 0.3 % of an
   nginx start and ~1 % of the shell script and of the file reader (same profiles).
