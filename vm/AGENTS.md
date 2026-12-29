@@ -777,6 +777,14 @@ dropped. With 128 a node was Ready ~107 ms later than with 32, with 64 the 1200 
 176 ms (slower in all rounds).
 Python, Node.js, Java, PostgreSQL and httpd gained nothing clear with either.
 
+**A CPU that looks for work for a moment before it sleeps**, because it takes ~25 us to wake its worker, was measured and
+dropped. It did so only if work had come that soon the last times, as the haltpoll governor of Linux (M4, headless Chrome
+159, medians, 2026-12-29). For up to 0.1 ms (6 rounds in turns): 500 MB from `dd` to `cat` 183 -> 87 ms, but httpd took 7.7 %
+and pgbench with 4 clients 4.7 % more CPU time in all rounds and were not clearly faster. For up to 0.04 ms (10 rounds): the pipe
+204 -> 77 ms and httpd as before, but pgbench with 4 clients that write took 719 -> 872 ms of CPU, more in all rounds. Short
+pipelines of a shell and a node gained nothing clear with either, nor did Python, Node.js and Java with the first. Why pgbench
+pays for it is not known.
+
 **Not done.** One CPU less than cores, for the shared worker and the compiler of the engine.
 
 ### The prototype (2026-12-25)
