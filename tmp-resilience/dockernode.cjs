@@ -3,6 +3,8 @@ const { spawnSync, spawn } = require("node:child_process"), fs = require("node:f
 const { cluster, relay, sleep, apply, ready, probes, logs, pod } = require("./lib.cjs"), summary = require("./sum.cjs");
 const image = process.argv[2], T0 = Date.now();
 const flags = fs.readFileSync(path.join(__dirname, "../web/src/join.ts"), "utf8").match(/NODE_FLAGS = "([^"]+)"/)[1].replace("--pull always", "").split(/\s+/).filter(Boolean);
+// not the gateway of Docker: pasta maps that to the container itself
+const HOST = Object.values(require("node:os").networkInterfaces()).flat().find((a) => a.family === "IPv4" && !a.internal && !a.address.startsWith("172.17.")).address;
 const sh = (cmd, ...a) => { const r = spawnSync(cmd, a, { encoding: "utf8" }); if (r.status) console.log(`! ${cmd} ${a.join(" ")}: ${r.stderr.trim()}`); return cmd === "docker" && a[0] === "run" ? r.stdout : r.stdout + r.stderr; };
 const docker = (...a) => sh("docker", ...a);
 const say = (...a) => console.log(`[${((Date.now() - T0) / 1000).toFixed(0)}s]`, ...a);
@@ -22,7 +24,7 @@ const dpod = (name, node) => pod(name, node).replace("image: probe,", "image: bu
     }
     throw new Error("no namespace of the agent");
   };
-  const forward = async (n) => { const p = await inner(n); await sleep(1500); n.forward = spawn("sudo", ["nsenter", "-t", p, "-n", "socat", "TCP-LISTEN:8099,bind=127.0.0.1,fork,reuseaddr", "TCP:172.17.0.1:8099"], { stdio: ["ignore", "inherit", "inherit"] }); };
+  const forward = async (n) => { const p = await inner(n); await sleep(1500); n.forward = spawn("sudo", ["nsenter", "-t", p, "-n", "socat", "TCP-LISTEN:8099,bind=127.0.0.1,fork,reuseaddr", `TCP:${HOST}:8099`], { stdio: ["ignore", "inherit", "inherit"] }); };
   const start = async (letter, keep) => {
     await tab.type(keep ? "join --keep --relay http://127.0.0.1:8099\r" : "join\r");
     await tab.shows((t) => (keep ? /Waiting for node/.test(t) : t.trimEnd().endsWith("accept line:")));
