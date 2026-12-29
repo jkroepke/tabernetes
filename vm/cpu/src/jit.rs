@@ -744,7 +744,7 @@ pub unsafe fn look(slot: usize, va: u64, src: &mut Source) -> bool {
         (*pm).flags |= PAGE_FLUSH;
     }
     src.ask = if (*pm).flags & PAGE_FLUSH != 0 { FLUSH } else { 0 };
-    let mut n = 0;
+    let (mut n, mut chance) = (0, false);
     for i in 0..1024 {
         let insn = *code.add(i);
         src.code[i] = insn;
@@ -752,7 +752,8 @@ pub unsafe fn look(slot: usize, va: u64, src: &mut Source) -> bool {
             continue;
         }
         src.ran[i >> 5] |= 1 << (i & 31);
-        src.marks[i >> 5] |= ((*marks.add(i) != 0) as u32) << (i & 31);
+        src.marks[i >> 5] |= ((*marks.add(i) == pages::JUMPED) as u32) << (i & 31);
+        chance |= *marks.add(i) == pages::CHANCE;
         // where a call goes: out of the page, or where the interpreter saw it go
         let (to, reg) = match decode(insn) {
             Op::Bl => match jump_target(insn, i) {
@@ -790,7 +791,40 @@ pub unsafe fn look(slot: usize, va: u64, src: &mut Source) -> bool {
         }
     }
     src.callees = n as u32;
+    if chance {
+        let jumps = jumps_to(src);
+        for i in (0..1024).filter(|&i| *marks.add(i) == pages::CHANCE && bit(&src.ran, i)) {
+            src.marks[i >> 5] |= (!in_loop(src, &jumps, i) as u32) << (i & 31);
+        }
+    }
     src.ran != [0; 32]
+}
+
+/// Where the jumps in the page go, a bit per instruction: the ones that are seen in its code, and `marks`
+unsafe fn jumps_to(src: &Source) -> [u32; 32] {
+    let mut to = src.marks;
+    for i in (0..1024).filter(|&i| bit(&src.ran, i)) {
+        if let Some(t) = jump_target(src.code[i], i).filter(|t| (0..1024).contains(t)) {
+            to[t as usize >> 5] |= 1 << (t & 31);
+        }
+    }
+    to
+}
+
+/// Is the instruction in the middle of a loop that is one block? With an entry there it would be two: each
+/// turn would go through the dispatch, with all registers in memory. Without one, the interpreter runs the
+/// rest of a turn when it comes here.
+unsafe fn in_loop(src: &Source, jumps: &[u32; 32], i: usize) -> bool {
+    let starts = |i: usize| {
+        i == 0 || bit(jumps, i) || !bit(&src.ran, i - 1) || matches!(decode(src.code[i - 1]), Op::B | Op::Bl | Op::Blr | Op::Br | Op::Ret | Op::Svc | Op::Udf)
+    };
+    if starts(i) {
+        return false;
+    }
+    let first = (0..i).rfind(|&k| starts(k)).unwrap_or(0);
+    // (a longer one is several blocks anyway)
+    let last = (i + 1..1024.min(first + MAX_BLOCK)).find(|&k| !bit(&src.ran, k) || starts(k)).unwrap_or(1024.min(first + MAX_BLOCK));
+    (i..last).any(|k| decode(src.code[k]) != Op::Bl && jump_target(src.code[k], k) == Some(first as i64))
 }
 
 struct Jit {
@@ -6235,7 +6269,9 @@ pub unsafe fn adopt(slot: usize, made: &Made, ran: &[u32; 32], callees: &[Callee
         if bit(ran, i) && (*ops.add(i)).kind == hot::k::Fresh {
             *(ops.add(i) as *mut u64) = hot::prepare(*words.add(i), i as u32);
         }
-        *marks.add(i) |= bit(&made.starts, i) as u8;
+        if bit(&made.starts, i) {
+            *marks.add(i) = pages::JUMPED;
+        }
     }
     true
 }

@@ -2276,15 +2276,48 @@ unsafe fn go() -> u32 {
 const R_HEAT: u32 = 5;
 /// `turns` came back because a module left the instruction at the pc to the interpreter
 const R_BAIL: u32 = 6;
+/// `run` begins, or goes on after an interrupt, a fault or a system call
+const R_START: u32 = 7;
 /// why `turns` came back
 static mut WHY: u32 = 0;
+/// for R_HEAT: why the interpreter came to the pc
+static mut CAME: u32 = 0;
+
+/// The last bails at some places: the operation there, how many instructions had run in modules, and how
+/// many bails in a row came soon after the one before.
+static mut BAILS: [(u32, u32, u32); 16] = [(0, 0, 0); 16];
+/// A loop that is one block (`jit::MAX_BLOCK`) and bails in each turn does it again after so many
+/// instructions. A loop that writes to new pages does not: 4 instructions for 64 bytes are 256 for a page.
+const SOON: u32 = 96;
+/// So many in a row are no chance. A page fault at an entry is two: the module misses the TLB again after it.
+const OFTEN: u32 = 3;
+
+/// The interpreter goes on at an instruction that is no entry of a module, which may become one.
+#[inline(always)]
+unsafe fn came_to(mark: *mut u8, why: u32) {
+    if why == R_FAR {
+        *mark = pages::JUMPED;
+    } else if *mark == 0 {
+        *mark = pages::CHANCE;
+    }
+}
+
+/// The same after a bail; `p` is the operation there.
+unsafe fn bailed_to(mark: *mut u8, p: *const hot::Uop) {
+    let (at, now) = (p as u32, jit::STAT[2] as u32);
+    let last = &mut *(&raw mut BAILS[at as usize >> 3 & 15]);
+    let soon = last.0 == at && now.wrapping_sub(last.1) < SOON;
+    *last = (at, now, if soon { last.2 + 1 } else { 0 });
+    came_to(mark, if last.2 >= OFTEN { R_FAR } else { R_BAIL });
+}
 
 /// The interpreter and the modules in turns, for as long as nothing else is to do: the way that
 /// programs go most of the time, a few hundred instructions per turn. The page of the pc is in
-/// the code TLB. `jump`: a jump goes to the pc. Returns what is left of the budget; the pc is in
+/// the code TLB. `came`: why the pc is the next one, a jump goes there (R_FAR), R_START, R_BAIL or
+/// something less. Returns what is left of the budget; the pc is in
 /// the registers.
 #[inline(never)]
-unsafe fn turns(r: *mut Regs, mut left: i32, mut jump: bool) -> i32 {
+unsafe fn turns(r: *mut Regs, mut left: i32, mut came: u32) -> i32 {
     let mut pc = (*r).pc;
     WHY = loop {
         let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
@@ -2295,12 +2328,17 @@ unsafe fn turns(r: *mut Regs, mut left: i32, mut jump: bool) -> i32 {
         let mut p = (*e).ops.add(i);
         let mut slot = (*e).slot as usize - 1;
         if (*p).kind != hot::k::Jit {
-            if jump {
+            if came >= R_FAR {
                 // an entry for the JIT, and the page gets hotter
-                *(*e).marks.add(i) = 1;
+                if came == R_BAIL {
+                    bailed_to((*e).marks.add(i), p);
+                } else {
+                    came_to((*e).marks.add(i), came);
+                }
                 let pm = pages::meta(slot);
                 (*pm).hot += ARRIVAL_HEAT;
                 if (*pm).hot >= (*pm).limit && jit::ENABLED {
+                    CAME = came;
                     break R_HEAT;
                 }
             }
@@ -2334,7 +2372,7 @@ unsafe fn turns(r: *mut Regs, mut left: i32, mut jump: bool) -> i32 {
         }
         left = jit::enter(r, slot, pc, left);
         pc = (*r).pc;
-        jump = true;
+        came = R_FAR;
         if jit::BAIL != 0 {
             break R_BAIL;
         }
@@ -2353,7 +2391,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
         crate::ahead::arrived();
     }
     // why the instruction at the pc is the next one
-    let mut why = if step { R_TABLE } else { R_FAR };
+    let mut why = if step { R_TABLE } else { R_START };
     // Behind a bail, registers may have values of a later instruction (`Window` in jit.rs). Nobody may see
     // them, so it goes on, whatever comes, until so much of the budget is left.
     let mut until = start;
@@ -2397,7 +2435,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
         if why == R_BAIL && kind == hot::k::Jit {
             if i + 1 < 1024 {
                 // the next instruction becomes an entry, so that the next module goes on there
-                *pages::entries(slot).add(i + 1) = 1;
+                bailed_to(pages::entries(slot).add(i + 1), (*e).ops.add(i + 1));
                 (*pm).hot += ARRIVAL_HEAT;
             }
             why = R_TABLE;
@@ -2408,7 +2446,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                 jit::flush_to_zero((*r).fpcr);
                 mmu::renew();
             }
-            left = turns(r, left, why >= R_FAR);
+            left = turns(r, left, why);
             why = WHY;
             if why == R_BAIL {
                 jit::BAIL = 0;
@@ -2436,7 +2474,7 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
                 let pc = (*r).pc;
                 let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
                 compile_hot((*e).slot as usize - 1, pc);
-                *(*e).marks.add((pc as usize & 0xffc) >> 2) = 1;
+                came_to((*e).marks.add((pc as usize & 0xffc) >> 2), CAME);
                 why = R_BUDGET;
             }
             continue;
