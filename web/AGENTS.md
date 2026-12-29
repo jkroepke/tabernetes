@@ -138,18 +138,18 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   output of one Go run as one message (`out` in `bridge.ts`), not one per
   line. While `kubectl exec -t` owns the terminal, `convertEol` is off:
   the tty in the container adds the `\r` itself, and a lone `\n` of top
-  or less means one line down. The WebGL renderer loads at the prompt
-  (DOM without WebGL 2 or after a context loss); +36 KB gzip of
-  `tabernetes.js` with the web links addon.
+  or less means one line down. The DOM renderer of xterm.js draws, always.
+  Until 2026-12-29 the WebGL addon took over at the prompt. It rounds the
+  width of a letter down to whole device pixels: 14 px Consolas has 7.7 px
+  and got 7, so on Windows the text moved together at the prompt and looked
+  like another font. 50,000 colored lines take the DOM renderer 0.57 s
+  (headless Chromium), and `tabernetes.js` is 36 KB gzip smaller without the addon.
 - **Phones** (`web/src/touch.ts`, 2026-12-26): a keyboard of Android composes
   whole words, and xterm.js sends a word when it is finished. So the keys
   under the terminal are `keydown` events on the textarea of xterm.js, not
   `term.input`: xterm.js then sends the unfinished word first and knows the
   application cursor mode. xterm.js 6.0 does not scroll with a finger; 6.1
-  (beta in 2026-11) has `handleTouchScroll`, `touchScroll` can go then. Playwright's
-  device emulation with WebGL draws the terminal several times too large
-  (the size of the canvas in device pixels is wrong there): test with
-  `--disable-3d-apis`. Not tested on a real phone.
+  (beta in 2026-11) has `handleTouchScroll`, `touchScroll` can go then. Not tested on a real phone.
 
 ## Web applications of pods, and the npm API
 
