@@ -60,6 +60,22 @@ HTTP/2 200
 
 A `403` says that the page is not in `ORIGIN`, or the registry not in `REGISTRY_MIRROR`.
 
+Helm charts from these registries (`oci://...`) come through the Worker too. A chart repository with an `index.yaml`
+does not.
+
+## Local development
+
+Do not add `localhost` to the `ORIGIN` of a public Worker: every page on anyone's `localhost` could use it. Run the
+Worker on your computer instead. Without `ORIGIN`, it lets in pages on `localhost`:
+
+```bash
+cd cloudflare
+npm ci
+npm run dev # http://localhost:8787
+```
+
+Set `url` of the `backend` to `http://localhost:8787` in the development build of your page.
+
 ## Settings
 
 | Variable | What | Default |
