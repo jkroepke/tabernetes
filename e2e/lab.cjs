@@ -139,8 +139,8 @@ async function lab(query) {
   });
   await check("a pod runs in it", async () => {
     await evaluate(() => globalThis.cluster.wait("deployment/web", "Available", { signal: AbortSignal.timeout(100000) }));
-    // the status is that of the last cluster until the kubelet has started the pod again
-    assert.ok((await t.until("kubectl exec deploy/web -- echo hi", (x) => x.out === "hi\n", 20000)).ok);
+    // at once: the status must not be the one of the last cluster, whose pods are gone (staleDeployments in state.go)
+    assert.equal((await t.sh("kubectl exec deploy/web -- echo hi")).out, "hi\n");
   });
   await check("destroy while it boots, and after shutdown", async () => {
     for (const ms of own ? [300, 1500] : [50, 300, 700, 1500]) {
