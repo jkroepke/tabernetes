@@ -1691,6 +1691,27 @@ Geekbench 6.7, single core, seconds that a whole test runs (Node.js 26, cloud, b
 | Photo Filter | 42 | 37 |
 | all 16 | 1234 | 1067 |
 
+## A loop stays one block (2026-12-29)
+
+What it is: [AGENTS.md](AGENTS.md#a-loop-stays-one-block-2026-12-29). The real page in Chrome, medians. The Ryzen is a 5900X with Windows.
+
+`sysbench cpu` in a pod that ran CoreMark before, on the M4: `main` 4950 events/s in 17 of 18 runs, with the change 10100 in 9 of 9. Alone in a
+new pod, both have ~10300. The Ryzen has no two speeds there: ~4250 with and without the change.
+
+| | M4 | Ryzen |
+| --- | ---: | ---: |
+| `correlate` of stress-ng | +11 % | +37 to +57 % |
+| `dither` of stress-ng | -1.6 % | -12 to -13 % |
+| LZ4, unpack | +4.8 % | |
+| ECDSA P-384 | +3 to +4 % | |
+| 67 programs, four rounds | | +2.6, +0.2, +2.6, -0.6 % |
+| first pod of nginx | the same (18 rounds) | -1.7 % time (40 rounds, 95 %: -4.8 to +1.3 %) |
+| first pod of Python, time | the same | -0.7 % |
+| first pod of Java, time | 949 and 897 (two copies of `main`) -> 922 ms | +0.7 % |
+
+The CPU time of the first pods is the same on both. SHA-256 of OpenSSL lost 8 % on the M4 in this measurement (417 -> 384 MB/s). Since then,
+loops of more than 48 instructions keep their entries, and its module is byte for byte the one of `main` again.
+
 ## The price of a module (2026-12-27)
 
 What it is, and what was dropped: [AGENTS.md](AGENTS.md#the-price-of-a-module-2026-12-27).
