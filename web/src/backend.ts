@@ -6,10 +6,10 @@ import type { BackendOptions, ClusterOptions } from "./public.ts";
 export const REGISTRIES = ["docker.io", "ghcr.io", "quay.io", "registry.k8s.io"];
 
 /** What a backend can bring: the names of its FEATURES. */
-export const FEATURES: NonNullable<BackendOptions["features"]> = ["mirror", "index", "relay", "gateway", "turn"];
+export const FEATURES: NonNullable<BackendOptions["features"]> = ["mirror", "index", "github", "relay", "gateway", "turn"];
 
 /** The options with what the backend brings. What the page sets itself wins. */
-export function withBackend<T extends Pick<ClusterOptions, "backend" | "registry" | "gateway" | "relay" | "turn">>(options: T): T {
+export function withBackend<T extends Pick<ClusterOptions, "backend" | "registry" | "gateway" | "relay" | "turn">>(options: T): T & { /** where the terminal gets the files of GitHub releases */ github?: string } {
   const { backend, registry, gateway, relay, turn } = options;
   if (!backend) return options;
   const { url: href, token, registries = REGISTRIES, features = FEATURES }: BackendOptions = typeof backend === "string" || backend instanceof URL ? { url: backend } : backend;
@@ -34,6 +34,7 @@ export function withBackend<T extends Pick<ClusterOptions, "backend" | "registry
     // without a token, the server has no gateway
     gateway: gateway ?? (token && has("gateway") ? { url: `${base}/gateway`, token } : undefined),
     relay: relay ?? (local || !has("relay") ? undefined : `${base}/relay`),
+    github: has("github") ? `${withLogin}/github` : undefined,
     // a backend without a TURN server answers that it has none
     turn: turn ?? (has("turn") ? `${withLogin}/turn` : undefined),
   };

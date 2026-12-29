@@ -473,6 +473,10 @@ var TabernetesTurn = func() {}
 		"func ClonerUsingGitExec(repoSpec *RepoSpec) error {\n\tif filesys.CloneGit != nil { // tabernetes\n\t\tdir, err := filesys.CloneGit(repoSpec.CloneSpec(), repoSpec.Ref)\n\t\trepoSpec.Dir = filesys.ConfirmedDir(dir)\n\t\treturn err\n\t}\n",
 	)
 
+	// The files that a kustomization names by their URL come the way of kubectl
+	// apply -f https://... (viaFetch in tabernetes/coreutils.go).
+	edit("vendor/sigs.k8s.io/kustomize/api/internal/loader/fileloader.go", "hc = &http.Client{}", "hc = http.DefaultClient")
+
 	// "command -v" and "type" ask the PATH. The commands of the terminal are
 	// functions, without files (tabernetes/script.go).
 	edit("vendor/mvdan.cc/sh/v3/interp/handler.go",

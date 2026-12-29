@@ -55,7 +55,7 @@ GNU tools print, so the commands and scripts of most guides work as they are:
   newest files. The files show up at once, and the content of each one comes
   when a program opens it. There is no history and no `git commit`. GitHub
   allows 60 requests per hour and address without a login, and a clone takes
-  two.
+  two. After that, the [backend](Backend#files-of-github) of the page asks, if it has one.
 - **Scripts**: `sh script.sh`, `sh -c '...'`, `curl ... | sh`, and
   `./script.sh` after `chmod +x`. `sh` and `bash` are the same shell, with the
   arrays and `[[ ]]` of Bash. Binaries do not run here, programs run in pods.
@@ -81,7 +81,7 @@ A chart can come from three places:
 - **A chart repository.** The browser downloads the index and the chart, so
   the server must allow other pages to read them (CORS). GitHub Pages does.
   Many repositories have their index there, but their charts in GitHub
-  releases, which do not allow it.
+  releases, which work only if the page has a [backend](Backend#files-of-github).
 - **An OCI registry**, such as
   `helm install web oci://ghcr.io/stefanprodan/charts/podinfo`. This goes
   through the [registry mirrors](Registry%20Mirrors) of the page, like the
@@ -150,7 +150,8 @@ narrow screen, so that the tables of kubectl have more room
   `fetch()` of the browser, so they only work for servers that allow CORS, for
   example `raw.githubusercontent.com`. The examples of the Kubernetes
   documentation work too: `https://k8s.io/examples/...` is the same file there.
-  For the files of a GitHub release, see [Add-ons](Add-ons#manifests).
+  The files of a GitHub release come through the [backend](Backend#files-of-github)
+  of the page. If it has none, see [Add-ons](Add-ons#manifests).
 - `wget` knows `-q`, `-O`, `-P`, `-S`, `-T`, `-t`, `-U`, `--header`,
   `--post-data` and `--spider`.
 - `curl` (`k8s/tabernetes/curl.go`) knows the common flags: `-X`, `-d`,

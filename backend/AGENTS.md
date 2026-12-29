@@ -87,6 +87,18 @@ that decided something.
 - **All registries share the files**, named by the digest of the layer. So the server checks the digest while it
   makes an index: no registry can bring one for a layer of another.
 
+## GitHub
+
+- **What it is for** (Joe, 2026-12-29): `kubectl apply -f` and `-k` with links to GitHub releases, which many install guides
+  have (`backend/github/`, `k8s/tabernetes/github.go`). GitHub sends no CORS headers for them.
+- **A few paths, no URL**: the files of releases, and the two requests of the API that `git.go` makes. The server follows
+  redirects only to GitHub itself, and stops at 32 MiB: releases have programs and disk images too.
+- **The page asks the API itself first**, and the backend only after a 403 or 429: the limit of the visitor's address is free,
+  and the one of the server is shared by all.
+- **The token is `GITHUB_API_TOKEN`**, not `GITHUB_TOKEN`: that one is on many computers, for private repositories, and
+  the visitors could list them.
+- The page sends none of the headers of the command to the backend: `curl -H` may have a login of GitHub.
+
 ## Relay
 
 - **The part of ntfy that `join` uses**, in memory: two messages of ~700 bytes for each connection, sealed by the page. ntfy.sh

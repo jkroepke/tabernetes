@@ -901,6 +901,7 @@ async function bootHere(term: Terminal, opts: TerminalOptions, logs: string[], c
     status: (s) => globalThis.tabernetesStatus(s),
     vm: p.vm ? vmAPI({ ...p.vm, isolated: opts.isolated }) : undefined,
     gpu: p.gpu ? gpuAPI(p.gpu) : undefined,
+    github: p.github,
   };
   const session = await globalThis.tabernetes.openTab(host);
   Object.assign(session, { readFile: async (...a: Parameters<typeof readFile>) => readFile(...a), writeFile: async (...a: Parameters<typeof writeFile>) => writeFile(...a),

@@ -35,17 +35,19 @@ A tab runs at most 8 pods. Open the page in a second tab for more.
 `kubectl apply -f https://...` downloads with the `fetch()` of the browser, so
 the server must allow other pages to read the file (CORS).
 `raw.githubusercontent.com` does, and the examples of the Kubernetes
-documentation (`https://k8s.io/examples/...`) come from there too. The files of
-a GitHub release (`github.com/.../releases/download/...`) do not. Many
-projects have the same manifest in their repository. If not, as with
-cert-manager and Envoy Gateway, download the file and
-[drop it on the terminal](Terminal#files-of-your-computer):
+documentation (`https://k8s.io/examples/...`) come from there too.
+
+The files of a GitHub release do not allow it. They work if the page has a
+[backend](Backend#files-of-github), which gets them:
 
 ```sh
-kubectl apply -f cert-manager.yaml
+kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.22.0/cert-manager.yaml
 ```
 
-A directory of a GitHub repository works without a download, with kustomize or
+Without a backend, take the same manifest from the repository of the project, or
+download the file and [drop it on the terminal](Terminal#files-of-your-computer).
+
+A directory of a GitHub repository works without a backend, with kustomize or
 with [`git clone`](Terminal#tools):
 
 ```sh
@@ -123,12 +125,11 @@ proxy http://web.example.com
 ## The Gateway API
 
 [Envoy Gateway](https://gateway.envoyproxy.io) with its official manifest, which
-has the Gateway API in it. Download
-[`install.yaml`](https://github.com/envoyproxy/gateway/releases/download/v1.10.1/install.yaml),
-[drop it on the terminal](Terminal#files-of-your-computer), and then:
+has the Gateway API in it. The page needs a [backend](Backend#files-of-github) for this link; without one, download the file and
+[drop it on the terminal](Terminal#files-of-your-computer):
 
 ```sh
-kubectl apply --server-side -f install.yaml
+kubectl apply --server-side -f https://github.com/envoyproxy/gateway/releases/download/v1.10.1/install.yaml
 kubectl -n envoy-gateway-system rollout status deployment/envoy-gateway
 ```
 

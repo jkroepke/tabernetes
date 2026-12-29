@@ -45,6 +45,7 @@ export async function serveTab(port: MessagePort, cfg: Pods & { guest?: GuestInf
   const host: SessionHost = { status: (s) => port.postMessage({ t: "status", s }) };
   if (cfg?.vm) host.vm = vmAPI({ ...cfg.vm, spawn, tab });
   if (cfg?.gpu) host.gpu = gpuAPI(cfg.gpu, { spawn, adapter: () => call("gpuAdapter") });
+  if (cfg?.github) host.github = cfg.github;
   if (cfg?.guest) host.guest = cfg.guest;
   const session = await globalThis.tabernetes.openTab(host) as GoSession & { stopped(): Promise<unknown> | undefined };
 

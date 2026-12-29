@@ -452,7 +452,9 @@ request. Paths start at the root of the repository, or are names of files in `k8
   something opens it: `open` waits for it, `stat` knows the size. GitHub
   limits the raw files too (since May 2025), without a number: 454 files in
   2 s were fine. kustomize clones through the same code (`filesys.CloneGit`,
-  patch.go).
+  patch.go). Once GitHub refuses the address, and for the files of releases, the
+  requests go to the backend of the page (`github.go`, 2026-12-29). `viaFetch`
+  does it, so kustomize loads its URLs with `http.DefaultClient` too (patch.go).
 - **helm in the terminal** (`vendorHelm` in `k8s/patch.go`,
   `k8s/tabernetes/helm.go`, 2026-12-26): the real Helm 4, vendored next to
   kubectl, a call in the process of the control plane.
@@ -468,7 +470,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
     methods there.
   - Chart repositories need CORS, OCI registries go through the mirrors of the
     page. Of 21 popular repositories (2026-12-26), the charts of 7 can be read;
-    the others keep them in GitHub releases or send no CORS headers.
+    the others keep them in GitHub releases, which need a backend, or send no
+    CORS headers.
   - Everything that package init allocates is in the heap snapshot, which a
     first visit loads. The JSON schema library compiled all metaschemas there,
     and govalidator 57 regular expressions: they do it on the first use now.

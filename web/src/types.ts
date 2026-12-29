@@ -135,6 +135,7 @@ export interface SessionHost {
   status(text: string): void;
   vm?: ReturnType<typeof import("../../ctab/vm.ts").vmAPI>;
   gpu?: import("./gpu.ts").GPU;
+  github?: string;
   guest?: GuestInfo;
 }
 
@@ -225,6 +226,8 @@ export interface PartSource {
 export interface Pods {
   gpu?: string;
   vm?: VMOptions;
+  /** The part of the backend for GitHub (withBackend), for the terminal (k8s/tabernetes/github.go). */
+  github?: string;
 }
 
 /** The servers for WebRTC (connection in relay.ts). */

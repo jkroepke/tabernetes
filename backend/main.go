@@ -4,6 +4,7 @@
 //	/mirror/<registry>/   the images of a registry, with the CORS headers that it does not send (mirror/)
 //	/index/<registry>/    where the files are in the layers of these images, so that a pod starts before
 //	                      its whole image is there (index/)
+//	/github/              the files of releases on GitHub, which have no CORS headers either (github/)
 //	/relay/               how a page and a node find each other, instead of https://ntfy.sh (relay/)
 //	/gateway              TCP, UDP, ping and DNS for the pods, over a WebSocket (gateway/)
 //	/turn                 logins for the TURN server, which has ports of its own: it carries the connections
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/jkroepke/tabernetes/backend/gateway"
+	"github.com/jkroepke/tabernetes/backend/github"
 	"github.com/jkroepke/tabernetes/backend/index"
 	"github.com/jkroepke/tabernetes/backend/mirror"
 	"github.com/jkroepke/tabernetes/backend/relay"
@@ -35,14 +37,15 @@ import (
 
 // The parts of the backend. TURN is not in the default: it carries all the traffic of a connection.
 var (
-	allFeatures     = []string{"mirror", "index", "relay", "gateway", "turn"}
-	defaultFeatures = "mirror,index,relay,gateway"
+	allFeatures     = []string{"mirror", "index", "github", "relay", "gateway", "turn"}
+	defaultFeatures = "mirror,index,github,relay,gateway"
 )
 
 // The secrets are no flags, because everybody on a computer sees those of a program.
 const (
 	dockerConfigEnv = "DOCKER_AUTH_CONFIG" // as GitLab CI calls it
 	tokenEnv        = "GATEWAY_TOKEN"
+	githubTokenEnv  = "GITHUB_API_TOKEN" // not GITHUB_TOKEN, which many computers have for gh, with private repositories
 )
 
 func main() {
@@ -127,6 +130,12 @@ func run(args []string) error {
 		}
 		mux.Handle("/index/{registry}/", pages.cors(false, only(images.Has, http.StripPrefix("/index", ix))))
 		slog.Info("index", "directory", *indexDir, "keep", *indexKeep)
+	}
+
+	if on["github"] {
+		token := os.Getenv(githubTokenEnv)
+		mux.Handle("/github/", pages.cors(false, http.StripPrefix("/github", github.New(token))))
+		slog.Info("github", "token", token != "")
 	}
 
 	if on["relay"] {

@@ -147,7 +147,7 @@ func (chartRepository) RoundTrip(r *http.Request) (*http.Response, error) {
 	if inWasm(r.URL.Hostname()) {
 		return wasmClient.Transport.RoundTrip(r)
 	}
-	resp, err := browserFetch(r)
+	resp, err := githubFetch(r)
 	if err != nil && r.Context().Err() == nil {
 		err = fmt.Errorf("%w (%s must allow CORS requests; if it does not, use the chart from an OCI registry, or download it and drop it on the terminal)", err, r.URL.Host)
 	}

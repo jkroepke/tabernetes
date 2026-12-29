@@ -1,4 +1,4 @@
-# The backend of a page: mirror, index, relay, gateway and TURN server, see docs/Backend.md.
+# The backend of a page: mirror, index, files of GitHub, relay, gateway and TURN server, see docs/Backend.md.
 ARG GO_IMAGE=mirror.gcr.io/library/golang:1.27-trixie
 
 FROM ${GO_IMAGE} AS build

@@ -48,8 +48,8 @@ export interface GatewayOptions {
 export interface BackendOptions {
   /**
    * Its address, `https://backend.example.com`. A relative URL is one on the server of the page. A login of the
-   * reverse proxy in front of it, `https://user:password@backend.example.com`, goes to the mirror, the index
-   * and `/turn`; the relay and the gateway cannot send one. Everyone who can open the page can read it.
+   * reverse proxy in front of it, `https://user:password@backend.example.com`, goes to the mirror, the index,
+   * `/github/` and `/turn`; the relay and the gateway cannot send one. Everyone who can open the page can read it.
    */
   url: string | URL;
   /**
@@ -66,7 +66,7 @@ export interface BackendOptions {
    * The parts of the backend that the page uses, for one that runs without some of them (its
    * `FEATURES`). Default: all. A backend without a TURN server or a gateway needs no change here.
    */
-  features?: ("mirror" | "index" | "relay" | "gateway" | "turn")[];
+  features?: ("mirror" | "index" | "github" | "relay" | "gateway" | "turn")[];
 }
 
 export interface ClusterOptions {
@@ -80,8 +80,8 @@ export interface ClusterOptions {
   files?: Partial<Record<AssetName, string | URL | false>>;
   /**
    * One server that you run for what a browser cannot do itself ("Backend" in the wiki): it passes on
-   * the images of registries, lets pods start before their whole image is there (in Chromium), is the
-   * relay of `join`, and with a `token` gives the pods the internet. With a TURN server, `join` also connects
+   * the images of registries, lets pods start before their whole image is there (in Chromium), gets
+   * the files of GitHub releases for the terminal (`kubectl apply -f https://github.com/...`), is the relay of `join`, and with a `token` gives the pods the internet. With a TURN server, `join` also connects
    * computers that have no direct way. It stands for the options
    * `registry`, `relay`, `gateway` and `turn`, and what they say wins. A backend on `localhost` is no relay,
    * because other computers do not reach it. Default: none, and there is no public one.

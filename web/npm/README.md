@@ -249,7 +249,8 @@ backend: "https://backend.example.com",
 ```
 
 Pods then pull from Docker Hub, ghcr.io, quay.io and registry.k8s.io, and in Chrome they start
-before their whole image is there. It is also the relay of `join`, in place of ntfy.sh. There is no default.
+before their whole image is there. In the terminal, `kubectl apply -f`, `kubectl apply -k` and `helm` can take files
+of GitHub releases. It is also the relay of `join`, in place of ntfy.sh. There is no default.
 
 For nodes in other networks, `join` asks the STUN server of Google for the public address (option `stun`, `""` for
 none). The option `turn` adds a TURN server for those without a direct way:

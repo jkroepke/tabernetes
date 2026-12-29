@@ -715,7 +715,7 @@ func (viaFetch) RoundTrip(r *http.Request) (*http.Response, error) {
 		r = r.Clone(r.Context())
 		r.URL, r.Host = u, ""
 	}
-	resp, err := browserFetch(r)
+	resp, err := githubFetch(r)
 	if err != nil && r.Context().Err() == nil && !inWasm(r.URL.Hostname()) {
 		err = fmt.Errorf("%w (%s must allow CORS requests; if it does not, download the file and drop it on the terminal)", err, r.URL.Host)
 	}

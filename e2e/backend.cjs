@@ -9,7 +9,7 @@
 //   BACKEND=http://127.0.0.1:8090#the-token-of-the-test node page.mjs &
 //   BACKEND_BIN=/tmp/backend node backend.cjs [URL of page.mjs]
 //
-// ONLY=tab leaves the nodes out: a real one needs its image, as node.cjs does.
+// The files of a GitHub release are the exception, they come from GitHub. ONLY=tab leaves the nodes out: a real one needs its image, as node.cjs does.
 const crypto = require("node:crypto");
 const dgram = require("node:dgram");
 const http = require("node:http");
@@ -67,7 +67,7 @@ function outside() {
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "backend-"));
 function startBackend() {
-  const g = spawn(process.env.BACKEND_BIN, ["-features", "mirror,index,relay,gateway,turn", "-turn-ip", HOST, "-turn-host", HOST, "-turn-allow", HOST, "-gateway-dns", `127.0.0.1:${NS}`, "-gateway-allow", HOST, "-gateway-deny", `${HOST}:${DENIED}`, "-index-dir", dir,
+  const g = spawn(process.env.BACKEND_BIN, ["-features", "mirror,index,github,relay,gateway,turn", "-turn-ip", HOST, "-turn-host", HOST, "-turn-allow", HOST, "-gateway-dns", `127.0.0.1:${NS}`, "-gateway-allow", HOST, "-gateway-deny", `${HOST}:${DENIED}`, "-index-dir", dir,
     // the registries of page.mjs; the one of ghcr.io has a login
     "-registry-mirror", `docker.io=${url},ghcr.io=${url}/ghcr.io`], { env: { ...process.env, GATEWAY_TOKEN: "the-token-of-the-test", DOCKER_AUTH_CONFIG: JSON.stringify({ auths: { "ghcr.io": { auth: btoa("tabernetes:p@ss") } } }) }, stdio: ["ignore", "ignore", process.env.VERBOSE ? "inherit" : "pipe"] });
   g.stderr?.on("data", (d) => { for (const l of String(d).split("\n")) if (/ (WARN|ERROR) /.test(l)) console.log(`     backend: ${l}`); });
@@ -110,6 +110,17 @@ async function checkPod(tab, name) {
   check(`${name}: what the gateway denies`, (r.out.match(/No route to host|unreachable/gi) ?? []).length === 2 && !r.out.includes("secret"), r.out);
   r = await run("nslookup kubernetes.default.svc.cluster.local");
   check(`${name}: the names of the cluster`, r.out.includes("10.96.0.1"), r.out);
+}
+
+// The files of a release, which GitHub does not let a page read
+async function checkGitHub(tab) {
+  const release = "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml";
+  let r = await tab.sh(`kubectl apply --server-side -f ${release}`);
+  check("kubectl apply -f with a file of a GitHub release", r.code === 0 && r.out.includes("httproutes.gateway.networking.k8s.io serverside-applied"), r.out);
+  r = await tab.sh(`mkdir -p k && printf 'resources: ["${release}"]\\n' > k/kustomization.yaml && kubectl delete -k k`);
+  check("and kubectl -k with one", r.code === 0 && r.out.includes('"httproutes.gateway.networking.k8s.io" deleted'), r.out);
+  r = await tab.sh(`curl -sf ${release.replace("v1.7.1", "v0.0.0")}`);
+  check("a release that is not there", r.code === 22, `${r.code} ${r.out}`);
 }
 
 // The pods of other browsers (join --remote), which get the gateway from the cluster
@@ -164,6 +175,7 @@ async function checkGuests(tab) {
     await checkPod(tab, "tab");
     if (here) await checkPod(tab, "here");
     if (here) await checkGuests(tab);
+    await checkGitHub(tab);
 
     await tab.sh(`kubectl apply -f - <<'EOF'
 apiVersion: v1

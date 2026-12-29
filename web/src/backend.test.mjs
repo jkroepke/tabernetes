@@ -11,7 +11,8 @@ test("without a backend, the options stay", () => {
 });
 
 test("a URL has the mirror, the index and the relay", () => {
-  const { registry, gateway, relay, turn } = withBackend({ backend: "https://backend.example.com/k8s/" });
+  const { registry, gateway, github, relay, turn } = withBackend({ backend: "https://backend.example.com/k8s/" });
+  assert.equal(github, "https://backend.example.com/k8s/github");
   assert.deepEqual(Object.keys(registry), REGISTRIES);
   assert.deepEqual(registry["ghcr.io"], { url: "https://backend.example.com/k8s/mirror/ghcr.io", parts: "https://backend.example.com/k8s/index/ghcr.io" });
   assert.equal(gateway, undefined);
@@ -19,8 +20,9 @@ test("a URL has the mirror, the index and the relay", () => {
   assert.equal(turn, "https://backend.example.com/k8s/turn");
 });
 
-test("a login goes to the mirror and the TURN server only", () => {
-  const { registry, gateway, relay, turn } = withBackend({ backend: { url: "https://me:p%40ss@backend.example.com/k8s", token: "secret" } });
+test("a login goes to the mirror, GitHub and the TURN server only", () => {
+  const { registry, gateway, github, relay, turn } = withBackend({ backend: { url: "https://me:p%40ss@backend.example.com/k8s", token: "secret" } });
+  assert.equal(github, "https://me:p%40ss@backend.example.com/k8s/github");
   assert.deepEqual(registry["quay.io"], { url: "https://me:p%40ss@backend.example.com/k8s/mirror/quay.io", parts: "https://backend.example.com/k8s/index/quay.io" });
   assert.deepEqual(mirrorEndpoint(registry["quay.io"]).headers, { Authorization: `Basic ${btoa("me:p@ss")}` });
   assert.equal(turn, "https://me:p%40ss@backend.example.com/k8s/turn");

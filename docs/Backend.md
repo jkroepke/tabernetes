@@ -7,6 +7,7 @@ has no sockets. The backend is one small server for that. You run it yourself, a
 | --- | --- | --- |
 | `/mirror/<registry>/` | passes on the images of a [registry](Registry%20Mirrors), with the headers that a browser asks for | |
 | `/index/<registry>/` | lets a pod start [before its whole image is there](Registry%20Mirrors#start-a-pod-before-its-whole-image-is-there) | Chrome or Edge |
+| `/github/` | gets [the files of GitHub releases](#files-of-github) for `kubectl apply -f`, kustomize, `curl` and `helm` | |
 | `/relay/` | helps [other browsers and paired nodes](Joining%20Nodes#paired-nodes) to find the cluster, in place of `ntfy.sh` | |
 | `/gateway` | gives the pods [the internet](Internet%20for%20Pods): TCP, UDP, ping and DNS | a token |
 | `/turn` | [connects two browsers](#turn-server) that find no direct way to each other | to be turned on |
@@ -20,15 +21,18 @@ flowchart LR
   phone["Phone, Docker node"]
   subgraph backend["Backend"]
     mirror["/mirror, /index"]
+    github["/github"]
     relay["/relay"]
     gateway["/gateway"]
     turn["TURN server"]
   end
   page -- "images" --> mirror
+  page -- "manifests" --> github
   page <-- "how to connect" --> relay
   phone <-- "how to connect" --> relay
   pod -- "WebSocket" --> gateway
   mirror --> registries["docker.io, ghcr.io, ..."]
+  github --> gh["github.com"]
   gateway --> internet["Internet"]
   page <== "WebRTC, the direct way" ==> phone
   page <-. "WebRTC, if there is no direct way" .-> turn <-.-> phone
@@ -106,7 +110,7 @@ HTTP/2 200
 `FEATURES` is the list of the parts that run. The default is all but the TURN server:
 
 ```shell
-FEATURES=mirror,index,relay,gateway
+FEATURES=mirror,index,github,relay,gateway
 ```
 
 Leave out what you do not want, or add `turn`. The gateway also needs its token. If you turn off a part that is
@@ -116,6 +120,31 @@ in the default, tell the page, or it asks for it in vain:
 backend: { url: "https://backend.example.com", features: ["mirror", "index"] },
 ```
 
+## Files of GitHub
+
+Many projects have their manifest in a GitHub release, and GitHub does not let a page read it from there. With the option
+`backend`, this works in the terminal:
+
+```sh
+kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml
+```
+
+So do such links in the `resources` of a `kustomization.yaml`, and `helm` with charts that are in a release.
+
+`git clone` and `kubectl apply -k github.com/...` ask the API of GitHub for the list of the files. It answers 60 requests per hour
+to an address, which all visitors in one office or school share, and each clone takes two. After that, the page
+asks the backend, and the limit of your server counts. A token raises it to 5000:
+
+```shell
+GITHUB_API_TOKEN=github_pat_...
+```
+
+Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) with "Public repositories" and no
+permissions. **Do not take one that can read private repositories**: every visitor could list their files.
+
+The backend passes on only files of releases, up to 32 MiB each, and these lists. The content of the files of a repository comes
+from GitHub directly.
+
 ## TURN server
 
 [`join`](Joining%20Nodes) connects browsers and nodes directly, with WebRTC. Some networks do not allow that: mobile
@@ -123,7 +152,7 @@ networks, companies, or routers that change the port for each connection. Then `
 server stands in the middle and passes the data on. The backend can be one:
 
 ```shell
-FEATURES=mirror,index,relay,gateway,turn
+FEATURES=mirror,index,github,relay,gateway,turn
 TURN_IP=203.0.113.7
 ```
 
@@ -159,13 +188,14 @@ in between.
 
 | Variable | What | Default |
 | --- | --- | --- |
-| `FEATURES` | [the parts that run](#turn-parts-on-and-off): `mirror`, `index`, `relay`, `gateway`, `turn` | `mirror,index,relay,gateway` |
+| `FEATURES` | [the parts that run](#turn-parts-on-and-off): `mirror`, `index`, `github`, `relay`, `gateway`, `turn` | `mirror,index,github,relay,gateway` |
 | `ORIGIN` | the pages that may use the backend, such as `https://www.example.com`; `*` is every page | pages on `localhost` |
 | `LISTEN` | the address of the server | `127.0.0.1:8090`, in the container `:8090` |
 | `REGISTRY_MIRROR` | the registries that pages may pull from. `name=URL` asks another server, such as [a cache](Registry%20Mirrors#a-cache) | `docker.io,ghcr.io,quay.io,registry.k8s.io` |
 | `DOCKER_AUTH_CONFIG` | logins for the registries, as the text of a `config.json` of Docker | none |
 | `INDEX_DIR` | the directory for the index files | `tabernetes-index` in the cache directory of the user, in the container the volume `/index` |
 | `INDEX_KEEP` | when an index that nobody asked for goes; `0` keeps all | `168h` |
+| `GITHUB_API_TOKEN` | a token for [the API of GitHub](#files-of-github), for more requests | none |
 | `GATEWAY_TOKEN` | the token of the gateway. Without it there is no gateway | none |
 | `GATEWAY_TOKEN_FILE` | a file with the token instead | none |
 | `GATEWAY_ALLOW`, `GATEWAY_DENY` | `CIDR[:port]` that the pods reach, or not | see [Who can reach what](Internet%20for%20Pods#who-can-reach-what) |
@@ -196,14 +226,14 @@ get `403`.
 
 This is no login. A program can send any header, and everyone who can open your page can use the backend. So:
 
-- **Do not give it a login that can read private images.** It would hand them to every visitor.
+- **Do not give it a login that can read private images, or a token for private repositories.** It would hand them to every visitor.
 - **Think twice about the gateway on a public page.** Its token is in the page, and with it a visitor acts from the network of your server.
   [Internet for pods](Internet%20for%20Pods#who-can-reach-what) says what limits that.
 - **It has no rate limit.** If you need one, set it in the reverse proxy in front of it. A pod makes up to
   about 80 requests for a large image, so do not set it too low.
 - **A login in front of it** keeps out programs that do not know it. Set it in the reverse proxy (Basic auth) and give it to the page:
   `backend: "https://user:password@backend.example.com"`. Everyone who can open the page can read it there.
-  - It works for `/mirror/`, `/index/` and `/turn`. Let `/relay/` and `/gateway` through without one, because a
+  - It works for `/mirror/`, `/index/`, `/github/` and `/turn`. Let `/relay/` and `/gateway` through without one, because a
     browser cannot send it there. The gateway has its token.
   - Let requests with the method `OPTIONS` through without one. A browser asks with them first whether it may send
     the login.

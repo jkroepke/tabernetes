@@ -182,7 +182,7 @@ const vmFiles = (url: AssetURL): VMFiles => ({
  * createCluster after the checks; index.ts calls it with the URLs of the data-* attributes.
  * Without element the terminal is not on the page. @internal
  */
-export function start(element: HTMLElement | undefined, options: ClusterOptions, url: AssetURL, size = 0): Cluster {
+export function start(element: HTMLElement | undefined, options: ClusterOptions & { github?: string }, url: AssetURL, size = 0): Cluster {
   const turn = turnOption(options.turn);
   const addCSS = () => {
     if (options.css === false || !url("css") || document.querySelector("link[data-tabernetes]")) return;
@@ -204,6 +204,7 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
   const pods: Pods = {
     gpu: url("gpuWorker"),
     vm: vm ? { ...vmFiles(url), registry: options.registry || undefined, internet } : undefined,
+    github: options.github,
   };
   if (pods.vm) preload(pods.vm, unpackFile(pods.vm.unzstdURL));
   // The status line: the nodes, then the forwarded ports.
