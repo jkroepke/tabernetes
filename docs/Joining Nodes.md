@@ -150,7 +150,7 @@ Some commands to look around there:
 | `ps` | all processes of the node |
 | `crictl ps`, `crictl images` | the containers and images of containerd (`crictl` comes with the end of the node image, a few seconds after the node is Ready) |
 | `tail /var/log/kubelet.log` | the log of the kubelet; `containerd.log` is beside it |
-| `ip -br addr` | `eth0`, `flannel.1` (VXLAN), the bridge `cni0` and a veth per pod |
+| `ip -br addr` | `eth0`, `flannel.1` (VXLAN) and a veth per pod |
 | `cat /run/flannel/subnet.env` | the pod network that flannel has for this node |
 | `iptables -t nat -L KUBE-SERVICES -n` | the rules of kube-proxy for the Services |
 | `dmesg` | the log of the kernel |

@@ -49,7 +49,7 @@ RUN set -eux; \
     mv "/tmp/runc.${TARGETARCH}" late/usr/local/bin/runc; \
     url="https://github.com/containernetworking/plugins/releases/download/${CNI_PLUGINS_VERSION}/cni-plugins-linux-${TARGETARCH}-${CNI_PLUGINS_VERSION}.tgz"; \
     get "${url}" "${url}.sha256"; \
-    tar -xzf "/tmp/${url##*/}" -C cni/opt/cni/bin ./bridge ./host-local ./loopback ./portmap; \
+    tar -xzf "/tmp/${url##*/}" -C cni/opt/cni/bin ./host-local ./loopback ./portmap ./ptp; \
     url="https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VERSION}/crictl-${CRICTL_VERSION}-linux-${TARGETARCH}.tar.gz"; \
     get "${url}" "${url}.sha256"; \
     tar -xzf "/tmp/${url##*/}" -C late/usr/local/bin crictl; \

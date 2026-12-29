@@ -49,6 +49,11 @@ const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
     check("and is Ready soon after its start", ready - started < 20000, r.out);
     r = await tab.sh("kubectl get pods -A -o jsonpath='{range .items[*]}{.metadata.name}={.status.containerStatuses[0].restartCount} {end}'");
     check("no container restarted", r.out.includes("flannel") && !/=[1-9]/.test(r.out), r.out);
+    await tab.sh(`kubectl run beside --image busybox ${on(1)} -- sleep 9999; kubectl wait --for=condition=Ready pod/beside --timeout=60s`);
+    r = await tab.until("kubectl exec beside -- wget -T 5 -qO- http://p1", (x) => x.out.includes("hello-1"), 20000);
+    check("Service on the same node, by name", r.ok, r.out);
+    r = await tab.until("kubectl exec p1 -- wget -T 5 -qO- http://p1", (x) => x.out.includes("hello-1"), 20000);
+    check("a pod reaches itself through its Service", r.ok, r.out);
     r = await tab.until("kubectl exec p1 -- wget -T 5 -qO- http://p2", (x) => x.out.includes("hello-2"), 20000);
     check("Service on the other node, by name", r.ok, r.out);
     r = await tab.until("kubectl exec p2 -- wget -T 5 -qO- http://p1", (x) => x.out.includes("hello-1"), 20000); // kube-proxy of the second node may be later

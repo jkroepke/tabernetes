@@ -325,7 +325,9 @@ jobs:
           export NODE_PATH="${RUNNER_TEMP}/playwright/node_modules"
           node "${NODE_PATH}/playwright/cli.js" install --with-deps --only-shell chromium
           # docs/Node Container.md, "Linux hosts"
-          sudo modprobe br_netfilter
+          # new kernels have no br_netfilter in a user namespace, and it goes away in 2027
+          sudo modprobe -r br_netfilter
+          test ! -e /proc/sys/net/bridge
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           node e2e/page.mjs &
           node e2e/embed.cjs

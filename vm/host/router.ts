@@ -1,4 +1,4 @@
-// The way between the pods of a real node (a kernel with a bridge and pods behind it) and the pods
+// The way between the pods of a real node (a kernel with pods behind it) and the pods
 // that have a kernel each. For the kernel of the node, this is its default gateway: a packet
 // for a pod that is on none of the nodes of flannel comes here (receive), and what the other
 // pods send goes to the node as a packet from the wire (deliver).
