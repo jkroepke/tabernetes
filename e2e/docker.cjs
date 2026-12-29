@@ -64,6 +64,9 @@ function docker(...args) {
     r = await tab.sh(`kubectl run visitor --image busybox ${on} --restart=Never -- sh -c 'wget -qO- -T 10 http://web'`);
     r = await tab.until("kubectl logs visitor", (x) => x.out.includes("Welcome to nginx"), 60000);
     check("a Service by its name", r.ok, r.out);
+    // the check above needs br_netfilter if the pods are on a bridge, and the host has none (addons/flannel.yaml)
+    r = await tab.until("kubectl exec web -- curl -sS -m 5 http://web", (x) => x.out.includes("Welcome to nginx"), 20000);
+    check("a pod reaches itself through its Service", r.ok, r.out);
     // the node is the gateway of the pods in the tab (ctab/nodegateway.ts)
     await tab.sh(`kubectl run inside --image busybox --overrides '{"spec":{"nodeName":"tab-1"}}' -- sleep 9999; kubectl wait --for=condition=Ready pod/inside --timeout=60s`);
     r = await tab.until("kubectl exec inside -- sh -c 'sleep 3 | nc -w 5 github.com 22'", (x) => x.out.startsWith("SSH-2.0"), 30000);
