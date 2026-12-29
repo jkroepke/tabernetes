@@ -864,10 +864,8 @@ ms, 2838 -> 1957 ms and 9.8 -> 8.0 s. The instructions still run for a program t
 ask.
 
 Not built, from the research: wide arithmetic (`i64.mul_wide` for UMULH: not on by default
-in Chrome; since 2026-12-28 for Firefox, see `AGENTS.md`), relaxed SIMD (only for the vector code of crypto), and a profile-guided build of
-the CPU: it moves blocks and decides about inlining in the interpreter and the helpers, V8
-lays the code out again, and the first pod neither got faster with 3 host instructions less
-per instruction nor slower with 6 more.
+in Chrome; since 2026-12-28 for Firefox, see `AGENTS.md`), and relaxed SIMD (only for the vector code of crypto). A profile-guided
+build of the CPU was built later, see "A profile-guided build".
 
 ### The second round of the research: other designs
 
@@ -1819,6 +1817,29 @@ all the same. In a second run (two browsers, 8 values of the build before it, Co
 
 One tab per build is one sample, however many values it has: `luajit-loop` was 14 % apart in two tabs with the same files, and always
 within 1 % in one tab.
+
+## A profile-guided build (2026-12-29)
+
+Not kept. `-Cprofile-generate` of rustc 1.97 works for Wasm without the runtime of LLVM (`RUSTC_BOOTSTRAP=1`,
+`-Zno-profiler-runtime`, `-Cllvm-args=-disable-vp`): the crate minicov writes the counters into the memory, and its version
+must fit the LLVM of rustc (0.3.8 for LLVM 22; with 0.3.9 it traps). The profile came from one start each of nginx, the glibc
+text tools, Python, `warm`, `cpu` and `tiny`. "split" has `-hot-cold-split` too. The file grows from 508 to 581 KB (gzip 141
+to 148 KB). A second copy of the build of today shows the noise.
+
+Cloud machine, alternating rounds, medians. Headless Chromium with `prewarm=1`, first pod / later pods / CPU of all processes
+(nginx 10 rounds, Python only 3 or 4):
+
+| build | nginx, ms | CPU, s | Python, ms | CPU, s |
+| --- | --- | --- | --- | --- |
+| today | 316 / 274 | 3.39 | 3648 / 2740 | 11.75 |
+| today, again | 325 / 279 | 3.44 | 3714 / 2834 | 11.51 |
+| profile | 328 / 278 | 3.59 | 3693 / 2645 | 11.94 |
+| profile and split | 337 / 272 | 3.56 | 3618 / 2728 | 11.58 |
+
+Node.js, nginx (10 rounds): first pod 182, 183, 183 and 188 ms, later pods 120, 122, 123 and 121 ms (in the order of the
+table), and the CPU time of the process for a later pod 213, 212, 263 and 255 ms. The main thread needs the same time, so the
+rest is probably V8, which has more code to compile. Without the JIT (`JIT=0`, 6 rounds) a later nginx pod takes 125, 124, 124
+and 125 ms: the interpreter itself does not get faster either. Not measured on the M4, because nothing here was faster.
 
 ## The first numbers (2026-12-24)
 
