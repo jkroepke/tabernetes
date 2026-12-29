@@ -156,6 +156,9 @@ export class Gateway {
     c.on("close", () => { if (this.streams.delete(id)) this.#send(CLOSE, id); });
   }
 
+  /** Closes the connection, once no pod uses it anymore. */
+  close() { this.ws?.close(); }
+
   /** Sends the packets of a UDP flow or a ping of the pod there (claimFlow of Network). */
   forward(flow: Flow) { flow.forward(flow.ip, flow.port, this.link); }
 

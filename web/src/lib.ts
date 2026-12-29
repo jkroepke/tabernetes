@@ -294,11 +294,12 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
       wasmURL: url("wasm")!,
       workerURL: url("unzstd")!,
       wasmSize: size,
-      restart: cluster && (() => {
-        cluster.close();
+      closeNodes: nodesOf.close,
+      restart: () => {
+        cluster?.close();
         globalThis.tabernetesForwards?.([]); // of the cluster that is gone
         void run();
-      }),
+      },
       builtins: {
         ...nodesOf.builtins,
         ...pageBuiltins,
@@ -433,10 +434,10 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
     },
     // reset deletes the cluster with all objects, the files in ~ and the
     // images, like the command reboot, and boots a new one in this page. It
-    // resolves at the new prompt. Every tab of the page boots again.
+    // resolves at the new prompt. Every tab of the page boots again, or only this
+    // one without the shared worker.
     async reset() {
       const t = await up();
-      if (!t.reboot) throw new Error("reset needs the shared worker: the browser has none, or sharedWorker is false");
       await t.reboot();
       await up();
     },
