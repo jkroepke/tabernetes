@@ -386,13 +386,13 @@ test("a loop stays one block after interrupts and rare bails, and not when jumps
   const at = 0x10000000, loop = 16, turn = 10; // the loop is behind 16 instructions
   const adds = () => { const w = new Uint32Array(1024).fill(0x91000400); w[loop + turn - 1] = 0x14000000 | (-(turn - 1) & 0x3ffffff); return w; }; // add x0, x0, #1; b
   // the modules that the page gets in so many slices
-  const modules = async (words, budget, slices, x1 = 0, times = 1) => {
+  const modules = async (words, budget, slices, x1 = 0, times = 1, from = at) => {
     const made = [], { k, cpu } = await boot({ onModule: (code) => made.push(code) }), t = k.exec(elf, ["prog", "hello"]);
     made.length = 0;
-    t.space.map(at, 4096, 5, new Uint8Array(words.buffer));
-    k.setPc(t, at);
+    t.space.map(at, words.byteLength, 5, new Uint8Array(words.buffer));
+    k.setPc(t, from);
     for (let i = 0; i < times; i++) {
-      t.space.map(at + 4096, 64 << 20, 3);
+      t.space.map(at + words.byteLength, 64 << 20, 3);
       k.setReg(t, 1, BigInt(x1));
       assert.equal(k.run(t, budget, slices), "budget", t.killed);
     }
@@ -401,6 +401,14 @@ test("a loop stays one block after interrupts and rare bails, and not when jumps
   for (const budget of [10_000_000, 997, 1003, 1009]) {
     const made = await modules(adds(), budget, Math.ceil(400_000 / budget));
     assert.deepEqual([made.length, made.blocks], [1, 1], `interrupts after ${budget} instructions`);
+  }
+
+  // rounds of AES (aese v0.16b, v1.16b; aesmc v0.16b, v0.16b) from one page to the next one: a block in each of them
+  const rounds = Uint32Array.from({ length: 2048 }, (_, i) => (i & 1 ? 0x4e286800 : 0x4e284820));
+  rounds[1024 + 39] = 0x14000000 | (-79 & 0x3ffffff);
+  for (const budget of [997, 1003, 1009]) {
+    const made = await modules(rounds, budget, Math.ceil(400_000 / budget), 0, 1, at + 4 * 984);
+    assert.deepEqual([made.length, made.blocks], [2, 2], `rounds with interrupts after ${budget} instructions`);
   }
 
   // ldr x2, [x1], #64 in the middle: a page fault or a miss in the TLB every 64 turns

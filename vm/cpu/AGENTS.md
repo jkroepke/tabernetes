@@ -926,6 +926,9 @@ through the dispatch with all registers in memory, instead of staying in a Wasm 
   row are not enough, because a page fault at an entry is two bails.
 - A loop of more than 48 instructions (`MAX_BLOCK`) is several blocks anyway, so its entries stay. Without them the borders of its
   blocks moved, and SHA-256 of OpenSSL was 8 % slower on the M4.
+- Code with AES or PMULL gets no entry by chance at all (`in_rounds`). Its blocks are long, and an entry ends what they keep. The loop
+  of AES-128-GCM in the libcrypto of Debian 13 goes over the end of a page (the one of AES-256-GCM does not, so it is faster). For
+  `in_loop` that is no loop, and in Chrome its first part got up to four entries more, other ones in each tab.
 - On x86, `dither` of stress-ng is 12 % slower as one block (M4: -1.6 %), although it does less in each turn. There, this loop is
   faster when its registers do not stay in locals (`a64_jit_config(11, 0)`), so it is probably V8's register allocation. Left as it is.
 - The price: where a loop bails now and then, its page may be compiled again to the same module. Each time costs twice the

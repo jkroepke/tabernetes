@@ -230,7 +230,11 @@ const LONG_BLOCK: usize = 240;
 const MAX_OWED: usize = 64;
 /// Does a block of `n` instructions end before the instruction at `i`?
 unsafe fn full(src: &Source, n: usize, i: usize) -> bool {
-    n >= MAX_BLOCK && (n >= LONG_BLOCK || !(i.saturating_sub(24)..(i + 8).min(1024)).any(|k| bit(&src.ran, k) && crypto_code::is_long(src.code[k])))
+    n >= MAX_BLOCK && (n >= LONG_BLOCK || !has_rounds(src, i))
+}
+/// Is there AES or PMULL near the instruction at `i`?
+unsafe fn has_rounds(src: &Source, i: usize) -> bool {
+    (i.saturating_sub(24)..(i + 8).min(1024)).any(|k| bit(&src.ran, k) && crypto_code::is_long(src.code[k]))
 }
 /// cells of a page
 const NCELLS: u32 = 128;
@@ -724,7 +728,7 @@ pub unsafe fn look(slot: usize, va: u64, src: &mut Source) -> bool {
     if chance {
         let jumps = jumps_to(src);
         for i in (0..1024).filter(|&i| *marks.add(i) == pages::CHANCE && bit(&src.ran, i)) {
-            src.marks[i >> 5] |= (!in_loop(src, &jumps, i) as u32) << (i & 31);
+            src.marks[i >> 5] |= ((!in_loop(src, &jumps, i) && !in_rounds(src, &jumps, i)) as u32) << (i & 31);
         }
     }
     src.ran != [0; 32]
@@ -741,13 +745,22 @@ unsafe fn jumps_to(src: &Source) -> [u32; 32] {
     to
 }
 
+/// Does a block start here, whatever the interpreter marks?
+unsafe fn starts(src: &Source, jumps: &[u32; 32], i: usize) -> bool {
+    i == 0 || bit(jumps, i) || !bit(&src.ran, i - 1) || matches!(decode(src.code[i - 1]), Op::B | Op::Bl | Op::Blr | Op::Br | Op::Ret | Op::Svc | Op::Udf)
+}
+
+/// Is the instruction in the middle of a block with AES or PMULL? An entry there is the end of all that
+/// `Jit::kept` has, also in a loop that goes on in the next page, which `in_loop` does not see.
+unsafe fn in_rounds(src: &Source, jumps: &[u32; 32], i: usize) -> bool {
+    !starts(src, jumps, i) && has_rounds(src, i)
+}
+
 /// Is the instruction in the middle of a loop that is one block? With an entry there it would be two: each
 /// turn would go through the dispatch, with all registers in memory. Without one, the interpreter runs the
 /// rest of a turn when it comes here.
 unsafe fn in_loop(src: &Source, jumps: &[u32; 32], i: usize) -> bool {
-    let starts = |i: usize| {
-        i == 0 || bit(jumps, i) || !bit(&src.ran, i - 1) || matches!(decode(src.code[i - 1]), Op::B | Op::Bl | Op::Blr | Op::Br | Op::Ret | Op::Svc | Op::Udf)
-    };
+    let starts = |i| starts(src, jumps, i);
     if starts(i) {
         return false;
     }
