@@ -27,6 +27,9 @@ step (nodes, a Deployment from Docker Hub, a Service with cluster DNS,
 command on the prompt, and Enter runs it. At the end it offers to join a
 real node with Docker.
 
+Is it the right tool for you, or is kind, a hosted lab or a cloud cluster? See
+[When to use Tabernetes](https://github.com/jkroepke/tabernetes/wiki/When-to-Use-Tabernetes).
+
 ## Use it in your page
 
 [`@jkroepke/tabernetes`](https://www.npmjs.com/package/@jkroepke/tabernetes)

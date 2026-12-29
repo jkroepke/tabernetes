@@ -18,6 +18,7 @@ node with Docker.
 
 | Goal | Start with |
 | --- | --- |
+| Choose between Tabernetes, kind, a hosted lab and a cloud cluster | [When to use Tabernetes](When%20to%20Use%20Tabernetes) |
 | Understand the design | [How it works](Architecture) |
 | Know what does not work | [Limits](Limits) |
 | Run images in the tab | [Pods in the tab](Pods) |
