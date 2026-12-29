@@ -1736,6 +1736,35 @@ turns, a Ryzen 9 5900X with Windows 10 rounds; do not compare the two, the page 
 On the M4 that is less time in all 8 rounds and less CPU time in 7 of them. On the Ryzen it is less time in 7 of 10 rounds, and the
 CPU time is noise (less in 4 of 10). The browser takes 2 to 3 % more memory on the M4 (1099 -> 1136 MiB).
 
+## Pages that lack an entry, and stubs of the PLT (2026-12-29)
+
+What was built: "Small functions in the place of their call" and "The price of a module" in [AGENTS.md](AGENTS.md). `mise run bench` in
+Chrome 159 on an M4, v2.6.0 against the same with both changes, 4 rounds in turns, medians:
+
+| | before | after | |
+| --- | ---: | ---: | ---: |
+| SQLite, 1/s | 1.264 | 1.441 | +14.0 % |
+| WordPress, pages/s | 2.746 | 2.965 | +8.0 % |
+| nginx, requests/s | 6385 | 6684 | +4.7 % |
+| Node.js, requests/s | 2259 | 2350 | +4.0 % |
+| Redis, SET/s and GET/s | 129310, 143198 | 132743, 148148 | +2.7, +3.5 % |
+| PostgreSQL, reads and writes, tx/s | 6005, 1587 | 6129, 1631 | +2.1, +2.8 % |
+| Python, strings, fannkuch and nbody, 1/s | 1.489, 5.525, 3.248 | 1.541, 5.353, 3.200 | +3.5, -3.1, -1.5 % |
+| CoreMark | 15385 | 15464 | +0.5 % |
+| starts of nginx, Python, Node.js, ms | 185, 1206, 213 | 185, 1185, 211 | +0.1, +1.8, +0.8 % |
+| starts of Java, PostgreSQL, WordPress, ms | 1039, 3788, 2395 | 1107, 3766, 2379 | -6.1, +0.6, +0.7 % |
+
+The values of Java overlap (noise 6 %). CPU time: SQLite -10 %, WordPress -4 %, Node.js -3 %, PostgreSQL +1 %, the starts +1 %.
+
+A Node.js for arm64 under qemu-user compiles a dumped module and prints its machine code (`--no-liftoff --no-wasm-lazy-compilation
+--print-wasm-code`), so what V8 makes for an Arm computer can be read without one. A jump to another module is about 80 instructions there, a call
+and its return 110 to 160. What did not pay:
+
+- **A shorter check of an address** (9 instead of 11 Arm instructions: `ubfx` for the index, `eor` and `cbnz` for the compare):
+  CoreMark -3.5 %, SQLite -1 %, others +1 to +2 %. Fewer instructions, but no shorter chain.
+- **Functions of up to 16 instructions with branches in the place of their call**: WordPress and SQLite leave their modules
+  as often as before, because most of their small calls were stubs of the PLT.
+
 ## The first numbers (2026-12-24)
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this

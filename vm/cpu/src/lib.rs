@@ -235,7 +235,6 @@ pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
         9 => pages::CHANGES[1],
         20..=29 => jit::DBG[key as usize - 20],
         10 => jit::INLINED,
-        11 => (*jit::LEAVES).count,
         17 => jit::WRONG,
         #[cfg(not(feature = "smp"))]
         12..=15 => ahead::STAT[key as usize - 12],

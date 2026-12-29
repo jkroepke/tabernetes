@@ -6,7 +6,7 @@
 //! not once per CPU, and the engine, which finds the code of a module by its bytes, has compiled
 //! it already. For that the bytes are the same for all CPUs: what is in the memory of a CPU is
 //! addressed through a parameter (`Jit::own`), and what a module names by a constant address is
-//! here, once for all: the maps of its blocks and the list of small functions (`jit::Leaves`).
+//! here, once for all: the maps of its blocks.
 //!
 //! A module is here only while its instructions are the ones in the memory: the CPU that hears of
 //! a change takes it away before it tells the others (`changed`). `CHANGES` counts them, so that a
@@ -41,9 +41,7 @@ pub const NPAIRS: u32 = 4096;
 const _: () = assert!(PAIRS + NPAIRS <= SHARE + 0x8000);
 /// the hash of a map of BLOCK_MAPS (0: free)
 const MAP_KEY: *mut u32 = (SHARE + 0x8000) as *mut u32;
-pub const LEAVES: u32 = SHARE + 0x1_0000;
-const _: () = assert!(core::mem::size_of::<crate::jit::Leaves>() <= 0x5_0000);
-const RECS_AT: u32 = SHARE + 0x6_0000;
+const RECS_AT: u32 = SHARE + 0x1_0000;
 const RECS: *mut Rec = RECS_AT as *mut Rec;
 const NRECS: usize = 4096;
 const WAYS: usize = 4;

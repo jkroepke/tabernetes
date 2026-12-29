@@ -8,7 +8,7 @@
 //! work for all machines of a browser tab, and this CPU can compile a page itself whenever that is
 //! better.
 
-use crate::jit::{self, Callee, Made, Source, CALLEES, FLUSH};
+use crate::jit::{self, Made, Source, FLUSH};
 use crate::pages::{self, PAGE_FLUSH, PAGE_JIT, PAGE_LATE, PAGE_OWN, SLOTS};
 
 /// So many pages are on their way at most. With more, this thread compiles the next one: the other
@@ -32,8 +32,6 @@ struct Answer {
     /// 2: there is none.
     kind: u32,
     ran: [u32; 32],
-    callees: u32,
-    callee: [Callee; CALLEES],
 }
 
 /// Is there another thread?
@@ -167,7 +165,7 @@ pub unsafe fn arrived() {
         OPEN -= 1;
         // code 0: the module that came with the answer
         (*a).made.start = 0;
-        let Answer { id, slot, made, kind, ran, callees, callee } = &*a;
+        let Answer { id, slot, made, kind, ran } = &*a;
         let slot = *slot as usize;
         if WAITS[slot] != *id {
             continue;
@@ -184,7 +182,7 @@ pub unsafe fn arrived() {
         if *kind == 1 && CHANGED >> (*id & 63) & 1 != 0 {
             continue;
         }
-        if *kind == 1 && !jit::adopt(slot, made, ran, &callee[..*callees as usize]) {
+        if *kind == 1 && !jit::adopt(slot, made, ran) {
             (*pm).flags |= PAGE_OWN;
             STAT[3] += 1;
         } else if jit::put(slot, made) {
