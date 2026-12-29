@@ -280,7 +280,7 @@ run = """
 go vet ./...
 # the index takes a minute with -race, and has few goroutines
 go test ./index
-go test -race . ./gateway ./mirror ./relay ./turn
+go test -race . ./archive ./gateway ./mirror ./relay ./turn
 """
 
 [tasks.test-vm]

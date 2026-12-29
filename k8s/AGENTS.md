@@ -453,6 +453,16 @@ request. Paths start at the root of the repository, or are names of files in `k8
   limits the raw files too (since May 2025), without a number: 454 files in
   2 s were fine. kustomize clones through the same code (`filesys.CloneGit`,
   patch.go).
+- **After the limit of the API**, `git clone` takes an archive (`archive` in `git.go`, Joe, 2026-12-29) from the
+  servers of `outgoing.git`: `/git` of the backend or of the Cloudflare Worker, which get it from
+  codeload.github.com. The API stays first: it needs no server, and the files come one by one.
+  - The commit is the comment of the pax header, and the SHA of each file is computed, so `git pull` works between
+    the two. `.gitattributes` can change that: `export-ignore` files are not in the archive
+    (composer/composer: README.md, tests), so `keepIgnored` does not take them for deleted.
+  - The servers say 422 for a missing repository or ref, as the API does. A 404 is a server
+    without the path (before 3.1), and the next one is asked.
+  - All files are in memory and then in IndexedDB, so 64 MB is the limit.
+  - The list is one for the process, not for the session: kustomize has none.
 - **helm in the terminal** (`vendorHelm` in `k8s/patch.go`,
   `k8s/tabernetes/helm.go`, 2026-12-26): the real Helm 4, vendored next to
   kubectl, a call in the process of the control plane.

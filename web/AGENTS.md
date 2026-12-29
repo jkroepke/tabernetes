@@ -256,6 +256,6 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   for the images and one for the pods, in place of an option for each (`registry`, `gateway`, and a `nodeMirror` that was in no release). A new connection
   is a new word or object in a list, not a new option. Plain strings are only the fixed words, a server is a
   `URL` object or `{ url }`, so `tsc` finds a typo, and options that come as JSON still work.
-  The browser's own `fetch()` is always the last one and has no word. `join` (relay, STUN, TURN) is not part of it, and the terminal has no choice.
+  The browser's own `fetch()` is always the last one and has no word. `join` (relay, STUN, TURN) is not part of it, and the terminal has a choice only for `git clone` after the limit of GitHub (`git`).
   The browser extension is `"extension"`, only for images. The images ask the next one after a failure (`ctab/connections.ts`, `Pull.get`), but not after a 404 for a manifest. The pods do not: a
   server counts as there, a node while it is connected. `helm` and the containerd of `join --here` know one mirror per registry, the first one.

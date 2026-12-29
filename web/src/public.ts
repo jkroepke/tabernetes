@@ -70,6 +70,14 @@ export type ImageConnection = "backend" | "extension" | "node" | URL | MirrorSer
  */
 export type PodConnection = "backend" | "node" | URL | GatewayOptions;
 
+/**
+ * A connection of `git clone` to the archives of GitHub (`outgoing.git`):
+ *
+ * - `"backend"`: the server of the option `backend`.
+ * - a `URL`, or `{ url }`: a CORS proxy with the path `/git` of a backend, such as the Cloudflare Worker of Tabernetes.
+ */
+export type GitConnection = "backend" | URL | { url: string | URL };
+
 /** The connections out of the page, in the order in which it uses them. One that is not there is left out. */
 export interface OutgoingOptions {
   /**
@@ -88,6 +96,12 @@ export interface OutgoingOptions {
    * (CORS), through the `fetch` of the browser. Default: `["backend", "node"]`.
    */
   pods?: readonly PodConnection[];
+  /**
+   * What `git clone`, `git pull` and kustomize in the terminal use when GitHub has no more answers for the visitor:
+   * its API allows 60 requests per hour and address, and a clone takes two. Before that, the browser always asks
+   * GitHub itself. Only public repositories of github.com. Default: `["backend"]`.
+   */
+  git?: readonly GitConnection[];
 }
 
 /** A browser extension that gets images for the page (`findExtension`). */
@@ -134,7 +148,7 @@ export interface BackendOptions {
    * The parts of the backend that the page uses, for one that runs without some of them (its
    * `FEATURES`). Default: all. A backend without a TURN server or a gateway needs no change here.
    */
-  features?: ("mirror" | "index" | "relay" | "gateway" | "turn")[];
+  features?: ("mirror" | "index" | "relay" | "gateway" | "turn" | "git")[];
 }
 
 export interface ClusterOptions {

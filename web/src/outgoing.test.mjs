@@ -8,7 +8,7 @@ const backend = "https://backend.example.com", worker = "https://lab.workers.dev
 const basic = { Authorization: `Basic ${btoa("me:p@ss")}` };
 
 test("without options, the extension and a Docker node are the connections", () => {
-  assert.deepEqual(connections({}), { images: ["extension", "node"], internet: { server: undefined, node: true }, relay: undefined, turn: undefined });
+  assert.deepEqual(connections({}), { images: ["extension", "node"], git: [], internet: { server: undefined, node: true }, relay: undefined, turn: undefined });
 });
 
 test("a backend has the mirror, the index, the relay and the TURN server", () => {
@@ -32,7 +32,7 @@ test("a login goes to the mirror, the index and the TURN server only", () => {
 
 test("only some features", () => {
   const of = (...features) => connections({ backend: { url: backend, token: "secret", features } });
-  assert.deepEqual(of("relay"), { images: ["extension", "node"], internet: { server: undefined, node: true }, relay: `${backend}/relay`, turn: undefined });
+  assert.deepEqual(of("relay"), { images: ["extension", "node"], git: [], internet: { server: undefined, node: true }, relay: `${backend}/relay`, turn: undefined });
   assert.equal(of("mirror").images[0]["docker.io"].parts, undefined);
   assert.throws(() => of("cache"), /no feature cache/);
   assert.equal(connections({ backend, turn: false }).turn, false);
@@ -72,6 +72,16 @@ test("the connection of the pods", () => {
   assert.deepEqual(of("node"), { server: undefined, node: true });
   assert.deepEqual(of(), { server: undefined, node: false });
   assert.deepEqual(of(new URL("wss://gateway.example.com"), "backend"), { server: { url: "wss://gateway.example.com/", token: "" }, node: false });
+});
+
+test("archives for git clone", () => {
+  assert.deepEqual(connections({}).git, []);
+  assert.deepEqual(connections({ backend: "https://user:pw@backend.example.com/" }).git, ["https://user:pw@backend.example.com/git"]);
+  assert.deepEqual(connections({ backend: { url: "https://backend.example.com", features: ["mirror"] } }).git, []);
+  assert.deepEqual(connections({ backend: "https://backend.example.com", outgoing: { git: [] } }).git, []);
+  assert.deepEqual(connections({ backend: "https://backend.example.com", outgoing: { git: [new URL("https://proxy.example.com"), { url: "http://localhost:8787/" }, "backend"] } }).git,
+    ["https://proxy.example.com/git", "http://localhost:8787/git", "https://backend.example.com/git"]);
+  for (const item of ["node", "https://proxy.example.com", null, {}]) assert.throws(() => connections({ outgoing: { git: [item] } }), /outgoing.git: .* is not "backend"/);
 });
 
 test("a wrong option throws", () => {

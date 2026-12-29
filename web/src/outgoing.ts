@@ -3,21 +3,23 @@
 import { gatewayOption } from "../../ctab/gateway.ts";
 import type { GatewayAddress, ImageConnections, Internet, Registry } from "../../ctab/types.ts";
 import type { MirrorEndpoint } from "../../vm/api/images.ts";
-import type { BackendOptions, ClusterOptions, ImageConnection, PodConnection, RegistryMirror } from "./public.ts";
+import type { BackendOptions, ClusterOptions, GitConnection, ImageConnection, PodConnection, RegistryMirror } from "./public.ts";
 
 /** The registries of a server without a list: the default of the REGISTRY_MIRROR of a backend. */
 export const REGISTRIES = ["docker.io", "ghcr.io", "quay.io", "registry.k8s.io"];
 
 /** What a backend can bring: the names of its FEATURES. */
-export const FEATURES: NonNullable<BackendOptions["features"]> = ["mirror", "index", "relay", "gateway", "turn"];
+export const FEATURES: NonNullable<BackendOptions["features"]> = ["mirror", "index", "relay", "gateway", "turn", "git"];
 
-const IMAGES: ImageConnection[] = ["backend", "extension", "node"], PODS: PodConnection[] = ["backend", "node"];
+const IMAGES: ImageConnection[] = ["backend", "extension", "node"], PODS: PodConnection[] = ["backend", "node"], GIT: GitConnection[] = ["backend"];
 
 export interface Connections {
   /** to the images of the pods */
   images: ImageConnections;
   /** of the pods to the internet */
   internet: Internet;
+  /** servers with archives of repositories, for git clone when the API of GitHub has its limit reached */
+  git: string[];
   relay?: string;
   turn?: ClusterOptions["turn"];
 }
@@ -29,16 +31,17 @@ export function connections(options: Pick<ClusterOptions, "backend" | "outgoing"
     if ((options as Record<string, unknown>)[old] !== undefined) throw new TypeError(`${old} is not an option anymore: use ${now}`);
   }
   const { outgoing = {}, relay, turn } = options, backend = options.backend ? backendOf(options.backend) : undefined;
-  const { images = IMAGES, pods = PODS } = outgoing;
+  const { images = IMAGES, pods = PODS, git = GIT } = outgoing;
   return {
     images: imageConnections(images, backend),
     internet: podConnections(pods, backend),
+    git: gitConnections(git, backend),
     relay: relay ?? backend?.relay,
     turn: turn ?? backend?.turn,
   };
 }
 
-interface Backend { images?: Registry; index?: string; registries: string[]; gateway?: GatewayAddress; relay?: string; turn?: string }
+interface Backend { images?: Registry; index?: string; registries: string[]; gateway?: GatewayAddress; relay?: string; turn?: string; git?: string }
 
 function backendOf(option: string | URL | BackendOptions): Backend {
   const { url, token, registries = REGISTRIES, features = FEATURES }: BackendOptions = typeof option === "string" || option instanceof URL ? { url: option } : option;
@@ -58,6 +61,7 @@ function backendOf(option: string | URL | BackendOptions): Backend {
     relay: local || !has("relay") ? undefined : `${base}/relay`,
     // a backend without a TURN server answers that it has none
     turn: has("turn") ? `${withLogin}/turn` : undefined,
+    git: has("git") ? `${withLogin}/git` : undefined,
   };
 }
 
@@ -89,6 +93,15 @@ function podConnections(list: readonly PodConnection[], backend?: Backend): Inte
   }).filter((item) => item !== undefined);
   const server = all.find((item) => item !== "node"), node = all.indexOf("node");
   return { server, node: node >= 0 && (!server || node < all.indexOf(server)) };
+}
+
+function gitConnections(list: readonly GitConnection[], backend?: Backend): string[] {
+  if (!Array.isArray(list)) throw new TypeError("outgoing.git: a list is required");
+  return list.map((item) => {
+    if (item === "backend") return backend?.git;
+    if (typeof item !== "object" || !item || !(item instanceof URL || item.url)) throw unknownItem("git", item, '"backend"');
+    return `${address("outgoing.git", item instanceof URL ? item : item.url).withLogin}/git`;
+  }).filter((url) => url !== undefined);
 }
 
 const isServer = (item: object): item is { url: string | URL; registries?: string[] } => "url" in item;

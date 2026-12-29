@@ -60,6 +60,8 @@ export interface TerminalOptions {
   onHere(stop: () => Promise<void>): void;
   /** the commands doom and llm, if the page turned them on */
   extras: string[];
+  /** servers with archives of repositories, for git clone */
+  git: string[];
 }
 
 /** The terminal of a cluster that runs, and what lib.ts puts beside it. */
@@ -921,7 +923,7 @@ async function joinCluster(term: Terminal, cluster: Cluster, opts: TerminalOptio
   }
   let joined;
   try {
-    joined = await cluster.openSession({ ...opts.pods, extras: opts.extras }, { status: (s) => globalThis.tabernetesStatus(s), isolated: opts.isolated });
+    joined = await cluster.openSession({ ...opts.pods, extras: opts.extras, git: opts.git }, { status: (s) => globalThis.tabernetesStatus(s), isolated: opts.isolated });
   } catch (e) {
     throw ended ? Object.assign(new Error(ended), { shown: true }) : e;
   }
@@ -1023,6 +1025,7 @@ async function bootHere(term: Terminal, opts: TerminalOptions, logs: string[], c
     vm: p.vm ? vmAPI({ ...p.vm, isolated: opts.isolated }) : undefined,
     gpu: p.gpu ? gpuAPI(p.gpu, { spawn: (url) => { const w = new Worker(url); models.add(w); return w as PodWorker; } }) : undefined,
     extras: opts.extras,
+    git: opts.git,
   };
   const { tabernetes } = globalThis;
   tabernetes.serve = requests.track(tabernetes.serve);
