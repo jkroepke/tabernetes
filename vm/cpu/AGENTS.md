@@ -894,7 +894,7 @@ What to know:
 
 ## A loop stays one block (2026-12-29)
 
-`sysbench cpu` ran at one of two speeds, by chance, on an M4 4700 or 6400 events/s, and a pod kept its speed until its hot page got
+`sysbench cpu` ran at one of two speeds, by chance, on an M4 4950 or 10100 events/s, and a pod kept its speed until its hot page got
 another module. The loop is seven instructions. When an interrupt came in the middle of it, the interpreter went on there, and that
 place counted as the target of a jump. So the next module had an entry there and the loop was two blocks: each turn went
 through the dispatch with all registers in memory, instead of staying in a Wasm loop. One bail or one page fault did the same.
@@ -906,10 +906,14 @@ through the dispatch with all registers in memory, instead of staying in a Wasm 
   because without it the interpreter runs the rest of each turn. Bails of a loop that writes to new pages are further apart. Two in a
   row are not enough, because a page fault at an entry is two bails. When another thread compiles, such a page
   gets its old module again: `hasAll` of `../host/ahead.ts` compares what ran, not the entries. That was so before.
+- A loop of more than 48 instructions (`MAX_BLOCK`) is several blocks anyway, so its entries stay. Without them the borders of its
+  blocks moved, and SHA-256 of OpenSSL was 8 % slower on the M4.
+- On x86, `dither` of stress-ng is 12 % slower as one block (M4: -1.6 %), although it does less in each turn. There, this loop is
+  faster when its registers do not stay in locals (`a64_jit_config(11, 0)`), so it is probably V8's register allocation. Left as it is.
 - The price: where a loop bails now and then, its page may be compiled again to the same module. Each time costs twice the
   interpreted instructions of the time before, up to 256 times the price, so it gets rare.
 
-"A loop stays one block" in `test/run.test.mjs` counts the blocks.
+Numbers: [BENCH.md](BENCH.md#a-loop-stays-one-block-2026-12-29). "A loop stays one block" in `test/run.test.mjs` counts the blocks.
 
 ## The price of a module (2026-12-27)
 

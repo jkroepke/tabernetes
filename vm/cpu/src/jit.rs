@@ -822,7 +822,8 @@ unsafe fn in_loop(src: &Source, jumps: &[u32; 32], i: usize) -> bool {
         return false;
     }
     let first = (0..i).rfind(|&k| starts(k)).unwrap_or(0);
-    let last = (i + 1..1024).find(|&k| !bit(&src.ran, k) || starts(k)).unwrap_or(1024);
+    // (a longer one is several blocks anyway)
+    let last = (i + 1..1024.min(first + MAX_BLOCK)).find(|&k| !bit(&src.ran, k) || starts(k)).unwrap_or(1024.min(first + MAX_BLOCK));
     (i..last).any(|k| decode(src.code[k]) != Op::Bl && jump_target(src.code[k], k) == Some(first as i64))
 }
 
