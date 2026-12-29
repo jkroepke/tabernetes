@@ -103,7 +103,7 @@ gh workflow run release-checks.yaml --ref main -f conformance=false
 
 It takes the bundle that CI built for the commit, so CI has to finish first. In
 Chromium and Firefox it checks pods, real nodes in the tab, the network between
-all nodes, browsers that join and the npm API. In Chromium only, it also checks
+all nodes, browsers that join, the npm API and the [browser extension](Browser%20Extension). In Chromium only, it also checks
 the Kubernetes API of the page, images that start in parts, the update of a saved
 cluster from the last release and the [conformance tests](#conformance-tests).
 

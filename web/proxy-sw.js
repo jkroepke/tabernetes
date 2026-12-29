@@ -192,6 +192,8 @@ function inIsolated() {
     const worker = new Worker(url);
     workers.set(id, worker);
     worker.onerror = ({ message, filename, lineno, colno }) => tab.postMessage({ id, error: { message, filename, lineno, colno } });
+    // the frame of the browser extension is in the page (ctab/extension.ts)
+    worker.onmessage = ({ data: m }) => { if (m.type === "extension") tab.postMessage({ extension: m }, [m.port]); };
     worker.postMessage({ type: "port", port, alone: true }, [port]);
     if (!kernels.has(kernelURL)) kernels.set(kernelURL, WebAssembly.compileStreaming(fetch(kernelURL)));
     kernels.get(kernelURL).then((module) => worker.postMessage({ type: "kernel", module }), (e) => {

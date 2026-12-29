@@ -40,6 +40,14 @@ export interface RegistryMirror {
   parts?: string;
 }
 
+/** A browser extension that gets images for the page (`findExtension`). */
+export interface Extension {
+  readonly name: string;
+  readonly version: string;
+  /** The registries that it knows: `["docker.io", "ghcr.io", ...]`. */
+  readonly registries: readonly string[];
+}
+
 /** The gateway of a backend (`backend/` of the repository), which gives the pods the internet. */
 export interface GatewayOptions {
   /**
@@ -136,6 +144,13 @@ export interface ClusterOptions {
    * The pulls count for the limits of the address of the node. Default: `"fallback"`.
    */
   nodeMirror?: "fallback" | "first" | false;
+  /**
+   * Which images the pods in the browser get through the browser extension of Tabernetes, or another one with the same
+   * protocol ("Browser Extension" in the wiki), if the visitor has it and allowed this site in it. The
+   * extension asks the registry itself, so no mirror is needed. The values are the ones of `nodeMirror`, and the extension
+   * comes before a node. `findExtension` tells whether there is one. Default: `"fallback"`.
+   */
+  extension?: "fallback" | "first" | false;
   /**
    * The element that gets the terminal of the cluster (xterm.js); give it a height. Without it the page
    * has only the API: `exec`, `kubectl`, `api`, `join` and the others work the same, and

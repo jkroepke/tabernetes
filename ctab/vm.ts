@@ -4,6 +4,7 @@
 // worker, and with it the VM.
 
 import { Gateway } from "./gateway.ts";
+import { toExtension } from "./extension.ts";
 import { atomics } from "./isolated.ts";
 import { peer, type Peer } from "./links.ts";
 import { nodeGateway, nodeMirror as mirrors } from "./nodegateway.ts";
@@ -95,7 +96,7 @@ function compileWorker(url: string) {
 }
 
 // podWorker makes the worker of a pod. It answers its messages about helpers
-// (helper in podworker.ts), and nobody else sees them: the workers that unpack
+// (helper in podworker.ts) and to the browser extension, and nobody else sees them: the workers that unpack
 // the layers of the image and the ones of further CPUs are workers of the tab
 // too, and end with the worker of the pod. The one that compiles does not.
 function podWorker(url: string) {
@@ -123,6 +124,8 @@ function podWorker(url: string) {
     } else if (m.type === "helperEnd") {
       helpers.get(m.id)?.terminate();
       helpers.delete(m.id);
+    } else if (m.type === "extension") {
+      toExtension(m.registry, m.port);
     } else {
       return;
     }
@@ -228,7 +231,7 @@ async function frameWorker(url: string, kernelURL: string, isolated: VMOptions["
 
 // vmAPI is the container runtime of a tab. spawn starts the worker: in the shared worker it is a worker of the tab
 // (bridge.ts), since a shared worker cannot start workers.
-export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, internet, nodeMirror, tab, spawn, node, isolated, noSpare }: VMOptions) {
+export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, internet, nodeMirror, extension, tab, spawn, node, isolated, noSpare }: VMOptions) {
   const abs = (u: string) => new URL(u, location.href).href;
   const url = abs(workerURL), severalKernel = abs(severalURL!);
   const files = { kernelURL: node ? severalKernel : abs(kernelURL), cpuURL: node ? undefined : abs(cpuURL), initURL: abs(initURL) };
@@ -327,6 +330,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         registry,
         internet: byNode ? { node: nodeGateway.available } : internet,
         nodeMirror,
+        extension,
         ...files,
       };
       // With spawn, the tab adds the Modules when it passes the message on.

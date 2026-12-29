@@ -23,6 +23,7 @@
 - [Internet for pods](Internet%20for%20Pods)
 - [Add-ons](Add-ons)
 - [Registry mirrors](Registry%20Mirrors)
+- [Browser extension](Browser%20Extension)
 - [Language models](Language%20Models)
 
 **Real nodes**

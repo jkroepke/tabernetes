@@ -4,7 +4,8 @@ Pods in the tab pull their images with `fetch()`, so the rules of the browser
 apply: a registry must send CORS headers, or the page cannot read its answer.
 Docker Hub and ghcr.io send none. A mirror under your control solves this: it
 gets an image from the original registry and answers with the CORS headers.
-Without a server, a [Docker node](#through-a-docker-node) does it while it is connected.
+Without a server, a [Docker node](#through-a-docker-node) does it while it is connected, or the
+[browser extension](Browser%20Extension) of the visitor.
 
 The [backend](Backend) has a mirror for all registries of its list. Set it up as described there, and the page
 needs one option:

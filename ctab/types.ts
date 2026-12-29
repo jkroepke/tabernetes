@@ -18,6 +18,15 @@ export type Registry = string | Record<string, string | { url: string; headers?:
 
 /** Which images come through a node of join --docker while one is connected: of registries without a mirror, all, or none. */
 export type NodeMirror = "fallback" | "first" | false;
+/** Which images come through the browser extension while there is one, as for NodeMirror. */
+export type ExtensionMirror = "fallback" | "first" | false;
+/** A browser extension that gets images for the page. */
+export interface Extension {
+  readonly name: string;
+  readonly version: string;
+  /** The registries that it knows: `["docker.io", "ghcr.io", ...]`. */
+  readonly registries: readonly string[];
+}
 /** A gateway to the internet (gatewayOption in gateway.ts). */
 export interface GatewayAddress { url: string; token: string }
 /** false: also no node of join --docker */
@@ -61,6 +70,7 @@ export interface VMOptions extends VMFiles {
   /** The gateway for what the pods open outside the cluster. Without it, a node of join --docker is one while it is connected (nodegateway.ts), unless it is false. */
   internet?: Internet;
   nodeMirror?: NodeMirror;
+  extension?: ExtensionMirror;
   /** Whether a machine may have more than one CPU (lib.ts). */
   several?: boolean;
   /** No VM ahead of the next pod, for a phone or tablet with little memory (guest.ts). */
@@ -263,6 +273,7 @@ export interface StartMessage extends StartOptions, Omit<BootMessage, "cpus"> {
   registry?: Registry;
   internet?: GatewayAddress | { node: boolean } | false;
   nodeMirror?: NodeMirror;
+  extension?: ExtensionMirror;
 }
 /** What a VM boots with. */
 export interface BootMessage {

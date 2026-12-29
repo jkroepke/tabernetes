@@ -366,6 +366,15 @@ nodes (`join`) pull as usual.
 While a Docker node is connected, it also gets the images of registries that have no mirror for the pods in
 the browser. `nodeMirror: "first"` lets it get all images, and `nodeMirror: false` none.
 
+A visitor with the [browser extension](https://github.com/jkroepke/tabernetes/wiki/Browser-Extension) needs no mirror and
+no node for Docker Hub, ghcr.io, quay.io and registry.k8s.io. The option `extension` has the same values as `nodeMirror`, and
+`findExtension()` tells you whether there is one:
+
+```js
+if (!(await findExtension())) showInstallHint();
+await findExtension({ wait: true }); // installed, and allowed for this page
+```
+
 ### Internet for the pods
 
 Without more, a pod in the browser reaches only HTTP servers on port 80 that allow the page. With the token of a backend it opens any TCP connection, sends UDP and ping, and names have their real addresses:

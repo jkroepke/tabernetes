@@ -52,7 +52,7 @@ Docker Hub and the other large registries send no CORS headers, so the page
 pulls through a pull-through mirror that does, one per registry
 (the option `registry`, see [Embedding](Embedding) and
 [Registry mirrors](Registry%20Mirrors)). An image of a
-registry without a mirror comes through a [Docker node](Registry%20Mirrors#through-a-docker-node) when one is
+registry without a mirror comes through the [browser extension](Browser%20Extension) or a [Docker node](Registry%20Mirrors#through-a-docker-node) when one is
 connected, else from there directly, which works only if it
 sends CORS headers and needs no login.
 Up to 3 layers download and unpack at once, each in a worker of its own. An

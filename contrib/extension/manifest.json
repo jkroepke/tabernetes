@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "Tabernetes Sidecar",
+  "version": "1.0.0",
+  "description": "Gets public container images from Docker Hub, ghcr.io, quay.io and registry.k8s.io for the Kubernetes labs that you allow.",
+  "homepage_url": "https://github.com/jkroepke/tabernetes/wiki/Browser-Extension",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": { "default_popup": "popup.html", "default_title": "Tabernetes Sidecar" },
+  "background": { "service_worker": "background.js", "scripts": ["background.js"], "type": "module" },
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": [
+    "https://registry-1.docker.io/*",
+    "https://auth.docker.io/*",
+    "https://production.cloudfront.docker.com/*",
+    "https://production.cloudflare.docker.com/*",
+    "https://docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com/*",
+    "https://ghcr.io/*",
+    "https://pkg-containers.githubusercontent.com/*",
+    "https://quay.io/*",
+    "https://cdn.quay.io/*",
+    "https://cdn01.quay.io/*",
+    "https://cdn02.quay.io/*",
+    "https://cdn03.quay.io/*",
+    "https://cdn04.quay.io/*",
+    "https://cdn05.quay.io/*",
+    "https://cdn06.quay.io/*",
+    "https://registry.k8s.io/*",
+    "https://cdn.registry.k8s.io/*",
+    "https://*.pkg.dev/*"
+  ],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "web_accessible_resources": [
+    { "resources": ["frame.html"], "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"], "use_dynamic_url": true }
+  ],
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://registry-1.docker.io https://auth.docker.io https://production.cloudfront.docker.com https://production.cloudflare.docker.com https://docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com https://ghcr.io https://pkg-containers.githubusercontent.com https://quay.io https://*.quay.io https://registry.k8s.io https://cdn.registry.k8s.io https://*.pkg.dev"
+  },
+  "minimum_chrome_version": "137",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tabernetes-sidecar@jkroepke.de",
+      "strict_min_version": "153.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  }
+}

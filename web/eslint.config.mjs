@@ -84,6 +84,10 @@ export default [
     languageOptions: { globals: { ...globals.browser, ...globals.worker, ...globals.serviceworker, ...defines, setImmediate: "readonly" } },
   },
   {
+    files: ["contrib/extension/*.js"],
+    languageOptions: { globals: { ...globals.browser, ...globals.webextensions } },
+  },
+  {
     files: ["contrib/cloudflare/src/*.ts"],
     languageOptions: { globals: globals.worker },
   },
