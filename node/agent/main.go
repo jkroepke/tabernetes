@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -321,9 +322,15 @@ users:
 `, port, ca, tok.Name, tok.Name, tok.Token)
 }
 
-// answerRelay answers an offer from the relay with a new peer.
+// answerRelay answers an offer from the relay: with a new peer, or with the one that the offer belongs to. After an
+// outage a tab offers its connection again (ICE restart, restart in web/src/join.ts), and the data channels go on.
 func (m *mesh) answerRelay(ctx context.Context) func(string) (string, error) {
 	return func(offer string) (string, error) {
+		if pc := m.peerOf(offer); pc != nil {
+			m.restarts.Lock() // the next offer of an impatient tab waits
+			defer m.restarts.Unlock()
+			return answerOffer(ctx, pc, offer)
+		}
 		pc, err := m.newPeer()
 		if err != nil {
 			return "", err
@@ -434,6 +441,8 @@ type mesh struct {
 
 	streams atomic.Uint32 // the channels to the kube-apiserver so far
 
+	restarts sync.Mutex // answerRelay
+
 	// paired: the agent does not end without tabs (join --keep).
 	paired bool
 	// gateway opens the connections of the pods in the browsers (gateway.go), nil: this agent is none.
@@ -448,16 +457,19 @@ func newMesh(ctx context.Context, cancel context.CancelFunc, tok offerToken, stu
 	// The ICE checks start with the answer, but the browser only joins them
 	// once the "accept" line is pasted. pion gives up after 30s by default;
 	// wait as long as for the browser in main. Through the relay, the tab
-	// has the answer at once, and a peer that fails is gone sooner.
+	// has the answer at once. A peer that lost its tab waits as long as the tab does
+	// (LOST in web/src/join.ts): the TCP connections to the pods go on when it is back.
 	failed := 10 * time.Minute
 	if m.paired {
-		failed = 30 * time.Second
+		failed = 5 * time.Minute
 	}
 	se.SetICETimeouts(10*time.Second, failed, 2*time.Second)
 	se.DetachDataChannels()
 	// Writes wait until SCTP has sent what is queued. Without it a fast
 	// sender (kubectl logs -f, kubectl cp) queues without limit in memory.
 	se.EnableDataChannelBlockWrite(true)
+	// SCTP tries again after 1, 2, 4... up to 60 s. That long after an outage nothing would come.
+	se.SetSCTPRTOMax(5 * time.Second)
 	if tok.Port > 0 {
 		// One socket for host and STUN candidates on the fixed port that
 		// `docker run -p` publishes. A port range of one port would make every
@@ -489,6 +501,32 @@ func newMesh(ctx context.Context, cancel context.CancelFunc, tok offerToken, stu
 
 func (m *mesh) newPeer() (*webrtc.PeerConnection, error) {
 	return m.api.NewPeerConnection(m.cfg)
+}
+
+var fingerprintRE = regexp.MustCompile(`(?m)^a=fingerprint:(.+)$`)
+
+// fingerprint is that of the certificate in sdp. A browser makes one for each connection.
+func fingerprint(sdp string) string {
+	if f := fingerprintRE.FindStringSubmatch(sdp); f != nil {
+		return strings.TrimSpace(f[1])
+	}
+	return ""
+}
+
+// peerOf returns the peer that offer is a further one for, or nil.
+func (m *mesh) peerOf(offer string) *webrtc.PeerConnection {
+	f := fingerprint(offer)
+	if f == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for pc := range m.peers {
+		if r := pc.RemoteDescription(); r != nil && fingerprint(r.SDP) == f {
+			return pc
+		}
+	}
+	return nil
 }
 
 // add watches pc: onConnected runs once it is connected, and the agent ends
