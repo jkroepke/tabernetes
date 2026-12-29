@@ -16,6 +16,7 @@ type Open = (label: string, tab?: string) => Promise<MessagePort>;
 
 const PACKETS = 9; // the type of a message
 const BATCH = 32 << 10; // bytes in a message
+const HELD = 256 << 10; // bytes of TCP that wait for a full channel
 const TIMEOUT = 15000;
 const MTU = 1450; // of the TUN device of the agent
 const QUIET = 75000; // the agent says hello every 30 s
@@ -164,6 +165,7 @@ export class NodePods {
       this.#heard();
       port.onmessage = ({ data }) => this.#receive(port, data);
       if (old) hangUp(old);
+      this.#flush();
       if (this.#again) this.renew();
     }, () => {
       this.#trying = false;
@@ -204,7 +206,11 @@ export class NodePods {
       if (this.#open && !this.closed) this.#retry = setTimeout(() => this.renew(), RETRY);
       return;
     }
-    if (!(data instanceof ArrayBuffer)) { this.#full = data.full; return; }
+    if (!(data instanceof ArrayBuffer)) {
+      this.#full = data.full;
+      this.#flush();
+      return;
+    }
     this.#heard();
     const b = new Uint8Array(data);
     if (b[0] !== PACKETS) return;
@@ -232,25 +238,29 @@ export class NodePods {
     toWire(frame, MTU, (p) => this.#send(p));
   }
 
-  // The packets of one task go in one message. Without a channel, or when it is slower than the pods, they get lost.
+  // The packets of one task go in messages together. Without a channel they get lost. When it is slower than the pods, some wait
+  // here, and TCP, which learns the speed from a lost packet, leaves room for the others: a ping has nobody who sends it again.
   #send(packet: Uint8Array) {
-    if (!this.#port || this.#full) return;
-    if (this.#size + packet.length > BATCH) this.#flush();
+    if (!this.#port || this.#full && this.#size + packet.length > (packet[9] === TCP ? HELD : 2 * HELD)) return;
     if (!this.#out.length) queueMicrotask(() => this.#flush());
     // a packet may be a view of a frame that is used again
     this.#out.push(packet.slice());
     this.#size += packet.length;
+    if (this.#size >= BATCH) this.#flush();
   }
 
   #flush() {
-    if (!this.#out.length) return;
-    const m = new Uint8Array(1 + this.#size);
-    m[0] = PACKETS;
-    let at = 1;
-    for (const p of this.#out) { m.set(p, at); at += p.length; }
+    if (!this.#port || this.#full) return;
+    for (let i = 0; i < this.#out.length;) {
+      let size = 1, end = i;
+      while (end < this.#out.length && (end === i || size + this.#out[end].length <= BATCH)) size += this.#out[end++].length;
+      const m = new Uint8Array(size);
+      m[0] = PACKETS;
+      for (let at = 1; i < end; at += this.#out[i++].length) m.set(this.#out[i], at);
+      this.#port.postMessage(m.buffer, [m.buffer]);
+    }
     this.#out = [];
     this.#size = 0;
-    this.#port?.postMessage(m.buffer, [m.buffer]);
   }
 
   close() {

@@ -212,3 +212,26 @@ test("the packets of a node in the browser are complete for the kernel of the ot
   }
   assert.deepEqual(raw.at(-1), last);
 });
+
+test("a full channel: TCP leaves room for a ping, and what waits goes on in its order", async (t) => {
+  const a = agent(), way = new NodePods(), nodes = new BroadcastChannel("tabernetes-nodes-full");
+  t.after(() => { way.close(); nodes.close(); });
+  way.start(NODE, "full");
+  way.up(a.open);
+  await sleep(20);
+  const to = (100 << 24 | 80 << 16 | 3) >>> 0, tcp = udp("100.80.0.2", NODE, 1, 2, new Uint8Array(1372));
+  tcp[9] = 6;
+  tcp[32] = 0x50;
+  a.channels[0].postMessage({ full: true });
+  await sleep(10);
+  for (let i = 0; i < 1000; i++) nodes.postMessage({ to, packet: tcp });
+  nodes.postMessage({ to, packet: udp("100.80.0.2", NODE, 7, 8, [9]) });
+  await sleep(50);
+  assert.equal(a.got.length, 0);
+  a.channels[0].postMessage({ full: false });
+  await sleep(50);
+  const got = a.got.flatMap(([, m]) => m);
+  assert.equal(got.length, Math.floor((256 << 10) / tcp.length) + 1);
+  assert.equal(got.at(-1)[2], 7);
+  assert.ok(a.got.length > 5);
+});

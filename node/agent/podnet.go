@@ -383,9 +383,14 @@ func (n *podNet) send(tun io.Reader) {
 		}
 		n.mu.Lock()
 		if len(n.ways) > 0 {
-			select {
-			case n.ways[len(n.ways)-1].out <- slices.Clone(b[:size]):
-			default: // it is slower than the pods, whose TCP sees that by the loss
+			// When the channel is slower than the pods, their TCP sees that by the loss. It leaves room for the
+			// others: nobody sends a ping again.
+			out, most := n.ways[len(n.ways)-1].out, podNetQueue
+			if b[9] == unix.IPPROTO_TCP {
+				most = podNetQueue * 3 / 4
+			}
+			if len(out) < most { // only this goroutine puts something in
+				out <- slices.Clone(b[:size])
 			}
 		}
 		n.mu.Unlock()

@@ -74,6 +74,7 @@ decided something.
   to the host, and between two of them nobody misses that. So `#sendWhole` in `nodepods.ts` does it for the kernel here. Ping works without it, which hid the bug.
 - The channel is reliable and ordered: an outage then costs open connections nothing but time, as with other browsers. When it is full, packets get lost,
   which is how TCP in the pods learns the speed. At most 1 MiB waits in the page: more only makes every packet late.
+  TCP leaves room in the queues for UDP and ping: with five downloads at once, `nodes.cjs` lost one of two large pings to three of the pods.
 - **What the page may send** (`incoming`): only to the pods of the node and to the node, never something that the kernel would route on, to the
   internet or the LAN. No IP options (source routes). With the network of the host (`--network host` and `--privileged`) not to the node either, because its
   addresses are those of the host there. The browsers of other people (`join --remote`) send packets this way, too.
