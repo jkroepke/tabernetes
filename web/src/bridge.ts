@@ -21,7 +21,7 @@ import { gpuAPI } from "./gpu.ts";
 import { readFile, writeFile } from "./files.ts";
 import { controlPlane } from "./usage.ts";
 import type { PodWorker, Spawn } from "../../ctab/types.ts";
-import type { GoSession, GuestInfo, Isolated, OnOutput, Output, Proxy as TabProxy, SessionHost, ShellBuiltin, ShellContext, TabConfig } from "./types.ts";
+import type { GoSession, GuestInfo, Isolated, OnOutput, Output, Proxy as TabProxy, SendRequest, SessionHost, ShellBuiltin, ShellContext, TabConfig } from "./types.ts";
 
 /** A call that waits for its answer. */
 interface Call { resolve(v: any): void; reject(e: Error): void }
@@ -174,6 +174,27 @@ function remoteWorker(port: MessagePort, url: string, { direct, several }: { dir
 
 // ---- the tab ----
 
+// openRequests knows the requests of fetch and WebSocket that still run: a MessagePort does not
+// tell that the control plane has ended, so end calls their gone.
+export function openRequests() {
+  const open = new Set<() => void>();
+  let ended = false;
+  return {
+    /** send, whose requests end with the control plane. It returns what forgets the request. */
+    track: (send: (r: object, p: MessagePort) => void): SendRequest => (r, p, gone) => {
+      if (ended && gone) { queueMicrotask(gone); return undefined; }
+      if (gone) open.add(gone);
+      send(r, p);
+      return () => open.delete(gone!);
+    },
+    end() {
+      ended = true;
+      for (const gone of open) gone();
+      open.clear();
+    },
+  };
+}
+
 // tabSession is the session of this tab in the shared worker, over port.
 // The methods are those of session.go, but all return Promises. host has
 // status(text) and isolated (what isolatedWorkers of isolated.ts returned).
@@ -183,8 +204,7 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
   let builtins: Record<string, ShellBuiltin> = {}; // of the command line that runs
   let write: OnOutput = () => {};
   const workers = new Set<PodWorker>(); // of the pods of this tab, started for the worker
-  const requests = new Set<() => void>(); // of fetch and WebSocket, that still run
-  let stopped = false;
+  const requests = openRequests();
   const call = (m: string, a: unknown[], extra = {}, transfer: Transferable[] = []) => new Promise<any>((resolve, reject) => {
     calls.set(++seq, { resolve, reject });
     port.postMessage({ t: "call", seq, m, a, ...extra }, transfer);
@@ -220,14 +240,6 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
     }
   };
   const method = (m: string) => (...a: any[]) => call(m, a);
-  // A port does not tell that the worker has ended, so stop calls gone, if there is one.
-  // Returns what forgets it.
-  const request = (t: "serve" | "api", r: object, p: MessagePort, gone?: () => void) => {
-    if (stopped && gone) { queueMicrotask(gone); return undefined; }
-    if (gone) requests.add(gone);
-    port.postMessage({ t, r, p }, [p]);
-    return () => requests.delete(gone!);
-  };
   return {
     shell(src: string, out: OnOutput, fns: Record<string, ShellBuiltin> = {}, stdin: Uint8Array | undefined = undefined): Promise<number> {
       builtins = fns;
@@ -253,15 +265,13 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
     stop() {
       for (const w of workers) w.terminate();
       workers.clear();
-      stopped = true;
-      for (const gone of requests) gone();
-      requests.clear();
+      requests.end();
     },
     proxy: (...a: Parameters<TabProxy>) => call("proxy", a),
     // a request of the proxy command or fetch.ts: the worker answers on p itself
-    serve: (r: object, p: MessagePort, gone?: () => void) => request("serve", r, p, gone),
+    serve: requests.track((r, p) => port.postMessage({ t: "serve", r, p }, [p])),
     // a request to kube-apiserver (api.ts), answered the same way
-    api: (r: object, p: MessagePort, gone?: () => void) => request("api", r, p, gone),
+    api: requests.track((r, p) => port.postMessage({ t: "api", r, p }, [p])),
     // the files of the shell (files.ts): bytes, and the directory of a relative path
     readFile: (dir: string, path: string) => call("readFile", [dir, path]),
     writeFile: (dir: string, path: string, data: Uint8Array<ArrayBuffer>) => call("writeFile", [dir, path, data], {}, [data.buffer]),

@@ -79,4 +79,6 @@ on to the worker over MessagePorts. See [Joining nodes](Joining%20Nodes).
 ## Without a shared worker
 
 Without SharedWorker or Web Locks, the tab runs the control plane and its
-session itself.
+session itself. `reboot` (and `cluster.reset()` of the npm package) then ends
+both and boots a new cluster in the same page. `poweroff` and `shutdown --keep`
+reload the page.

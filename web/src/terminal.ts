@@ -6,10 +6,11 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { installFS } from "./fs.ts";
 import { clusterState, loadHome, saveHome, forget, sweepLayers, keepStorage } from "./state.ts";
 import { unpacker } from "./unpacker.ts";
-import { zstdFrames, instantiate, runGo } from "./wasm.ts";
+import { zstdFrames, instantiate, runGo, stopGo } from "./wasm.ts";
 import { coldParts } from "./coldparts.ts";
 import { vmAPI, prepareWorker, unsupported } from "../../ctab/vm.ts";
 import { gpuAPI } from "./gpu.ts";
+import { openRequests } from "./bridge.ts";
 import { sayAllGone } from "./relay.ts";
 import { dropFiles, fileBuiltins, quote, readFile, writeFile } from "./files.ts";
 import { progressLine } from "./progress.ts";
@@ -19,6 +20,7 @@ import { controlPlane } from "./usage.ts";
 import { bootLog } from "./bootlog.ts";
 import * as tourSteps from "./tour.ts";
 import type { Terminal } from "@xterm/xterm";
+import type { PodWorker } from "../../ctab/types.ts";
 import type { joinNodes } from "./join.ts";
 import type { Progress, Usage } from "./public.ts";
 import type { Cluster } from "./tabs.ts";
@@ -45,7 +47,10 @@ export interface TerminalOptions {
   /** of unzstd.ts */
   workerURL: string;
   wasmSize: number;
-  restart?: (() => void) | null;
+  /** boots again in this page */
+  restart(): void;
+  /** closes the nodes of join, without a shared worker: with one, joinNodes hears of the end itself */
+  closeNodes(): void;
   builtins?: TerminalBuiltins;
   /** the commands doom and llm, if the page turned them on */
   extras: string[];
@@ -61,8 +66,7 @@ export interface StartedTerminal {
   power(reboot: boolean): Promise<number>;
   shutdown(): Promise<number>;
   restart(): void;
-  /** null without a shared worker */
-  reboot: (() => Promise<number>) | null;
+  reboot(): Promise<number>;
   nodes: ReturnType<typeof joinNodes>["api"];
   usage(): Promise<Usage>;
 }
@@ -70,7 +74,13 @@ export interface StartedTerminal {
 export type RunningTerminal = Pick<StartedTerminal, "term" | "restart"> & Partial<StartedTerminal> & { error?: Error };
 
 /** What the commands of this file get; those of the page get only what is in the types of the package. */
-interface Joined { session: TabSession; name: string; ip: string }
+interface Joined {
+  session: TabSession;
+  name: string;
+  ip: string;
+  /** ends the control plane of this tab and its pods; not there with a shared worker */
+  end?(): void;
+}
 
 /** The command lines that wait on the prompt: of the tour, or of a link. */
 interface Tour { step: number; start: boolean; commands?: string[] }
@@ -100,20 +110,21 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
   const host = opts.host || "tabernetes";
   const ends = new AbortController(); // ends the listeners on el
   const { term, resized } = openTerm(el, ends.signal);
-  // restart boots again after poweroff or reboot: in this page when the
-  // control plane runs in the shared worker (index.ts), else by a reload,
-  // which ends the control plane of this tab.
+  // bootAgain leaves this terminal, whose control plane is gone, for a new one in this page (lib.ts).
   let restarting = false;
-  const restart = () => {
+  const bootAgain = () => {
     if (restarting) return;
     restarting = true;
-    if (!opts.restart) { location.reload(); return; }
     resized.disconnect();
     ends.abort();
     term.dispose();
     el?.replaceChildren();
     opts.restart();
   };
+  // restart boots again after poweroff or reboot: in this page when the
+  // control plane runs in the shared worker, else by a reload,
+  // which ends the control plane of this tab.
+  const restart = () => { if (cluster) bootAgain(); else location.reload(); };
 
   // say shows a text of the page itself and breaks its lines between words.
   const say = (text: string) => { for (const l of wrap(text, Math.min(term.cols, 100))) term.writeln(l); };
@@ -390,12 +401,27 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
       if (reboot) restart();
       return 0;
     }
+    if (reboot) return rebooting ??= rebootHere();
     // The control plane runs in this tab: a reload ends it.
-    broadcast(term, globalThis.tabernetesNode, reboot, host);
+    broadcast(term, globalThis.tabernetesNode, false, host);
     await sayAllGone();
     await forget().catch(() => {});
-    if (!reboot) stayOff("poweroff");
+    stayOff("poweroff");
     location.reload();
+    return 0;
+  }
+  // rebootHere is reboot for the control plane of this tab. No reload: the page may be more than this
+  // terminal, and the reset of lib.ts resolves in it.
+  let rebooting: Promise<number> | null = null;
+  async function rebootHere() {
+    broadcast(term, globalThis.tabernetesNode, true, host);
+    await sayAllGone();
+    joined!.end!();
+    opts.closeNodes();
+    // The workers of the pods give back their Web Locks a moment later, and with them the layers (cluster.ts).
+    await new Promise((r) => setTimeout(r, 500));
+    await forget().catch(() => {});
+    bootAgain();
     return 0;
   }
   // ask reads one line from the keyboard while a builtin runs (join waits for
@@ -769,9 +795,8 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
   }
   term.focus();
   // reboot wipes the cluster and boots a new one in this page, like the
-  // command reboot (the API of lib.ts). Without a shared worker, reboot
-  // reloads the page: the API has none then.
-  return { term, exec, capture, session, offer, power, shutdown, restart, reboot: opts.restart && cluster ? () => power(true) : null };
+  // command reboot (the API of lib.ts).
+  return { term, exec, capture, session, offer, power, shutdown, restart, reboot: () => power(true) };
 }
 
 // joinCluster joins the control plane in the shared worker: the session of
@@ -845,8 +870,9 @@ async function bootHere(term: Terminal, opts: TerminalOptions, logs: string[], c
   // A crash trace is kept apart from the rotating log buffer, which would drop
   // its beginning while the runtime prints thousands of goroutines.
   let crashing = false;
-  // The files of /root from the last visit (state.ts).
-  const home = { records: await loadHome(), save: saveHome };
+  // The files of /root from the last visit (state.ts). After the end, a late save would bring old files into the new cluster.
+  let ended = false;
+  const home = { records: await loadHome(), save: async (...a: Parameters<typeof saveHome>) => { if (!ended) await saveHome(...a); } };
   installFS((fd, s) => {
     if (crashing || /^(panic:|fatal error:)/m.test(s)) {
       crashing = true;
@@ -899,16 +925,31 @@ async function bootHere(term: Terminal, opts: TerminalOptions, logs: string[], c
   }
   // The node of this tab runs its pods in workers of this tab.
   const p = opts.pods || {};
+  const models = new Set<Worker>(); // of the llm pods
   const host: SessionHost = {
     status: (s) => globalThis.tabernetesStatus(s),
     vm: p.vm ? vmAPI({ ...p.vm, isolated: opts.isolated }) : undefined,
-    gpu: p.gpu ? gpuAPI(p.gpu) : undefined,
+    gpu: p.gpu ? gpuAPI(p.gpu, { spawn: (url) => { const w = new Worker(url); models.add(w); return w as PodWorker; } }) : undefined,
     extras: opts.extras,
   };
+  const { tabernetes } = globalThis, requests = openRequests();
+  tabernetes.serve = requests.track(tabernetes.serve);
+  tabernetes.api = requests.track(tabernetes.api);
   const session = await globalThis.tabernetes.openTab(host);
   Object.assign(session, { readFile: async (...a: Parameters<typeof readFile>) => readFile(...a), writeFile: async (...a: Parameters<typeof writeFile>) => writeFile(...a),
     usage: async () => ({ controlPlane: controlPlane(), machines: await host.vm?.usage() ?? [] }) });
-  return { session: session as typeof session & TabSession, name: session.name, ip: session.ip };
+  // end is what the end of the shared worker is elsewhere: the calls of Go do nothing from here.
+  const end = () => {
+    ended = true;
+    stopGo(go);
+    host.vm?.close();
+    for (const w of models) w.terminate();
+    requests.end();
+    (tabernetes as Partial<ControlPlane>).ready = undefined; // joinNodes waits for the one of the next control plane
+    session.shell = () => Promise.reject(new Error("the control plane is gone"));
+    session.cwd = () => "/root";
+  };
+  return { session: session as typeof session & TabSession, name: session.name, ip: session.ip, end };
 }
 
 // broadcast prints what systemd sends to every terminal with wall(1) on

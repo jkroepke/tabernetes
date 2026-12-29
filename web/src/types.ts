@@ -18,6 +18,7 @@ export interface Go {
   _ids: Map<unknown, number>;
   _idPool: number[];
   _nextCallbackTimeoutID: number;
+  _scheduledTimeouts: Map<number, ReturnType<typeof setTimeout>>;
   _exitPromise: Promise<void>;
   _resume(): void;
   _makeFuncWrapper(id: number): (...args: any[]) => any;

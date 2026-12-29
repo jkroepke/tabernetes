@@ -88,8 +88,8 @@ await cluster.reset(); // a new cluster, like the first visit (~5 s)
 ```
 
 `reset` deletes the cluster, the files in `~` and the images, like the
-command `reboot`, and every tab of the page boots again. It needs the
-`SharedWorker` (Chrome, Edge, Firefox, Safari 16+).
+command `reboot`, and every tab of the page boots again. With
+`sharedWorker: false` it is the cluster of this tab only.
 
 ### The Kubernetes API
 

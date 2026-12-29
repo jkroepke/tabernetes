@@ -97,7 +97,12 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   `unjoin` sends it too): the agent stops the kubelet, containerd and the
   pods and waits for `docker rm` (an exit would make Docker restart it),
   and a mark in its volume keeps it stopped after a restart. Without a
-  SharedWorker, poweroff and reboot reload the page.
+  SharedWorker, poweroff reloads the page. reboot does not (`rebootHere` in
+  `terminal.ts`, 2026-12-29): a page that embeds the cluster waits for its
+  `cluster.reset()`. Nothing ends a Go program from outside, so `stopGo`
+  (`wasm.ts`) takes its `_resume`, timers and memory away: what still calls
+  into it does nothing. Whatever Go started in the page has to end there
+  too (`end` in `bootHere`). Test: `e2e/reset.cjs`.
 - **Image pulls** download and unpack up to 3 layers at once, like
   containerd's `max_concurrent_downloads`, each in a layer worker of the
   tab (`podWorker` in `vm.ts`, `layerWorker` in `podworker.ts`, the same

@@ -107,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [pods, node, nodes, guest, remotenode, embed, backend, nodegateway]
+        check: [pods, node, nodes, guest, remotenode, embed, reset, backend, nodegateway]
         browser: [chromium, firefox]
         include:
           - { check: open, browser: chromium }
