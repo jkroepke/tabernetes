@@ -6,7 +6,7 @@
 import { Gateway } from "./gateway.ts";
 import { atomics } from "./isolated.ts";
 import { peer, type Peer } from "./links.ts";
-import { nodeGateway } from "./nodegateway.ts";
+import { nodeGateway, nodeMirror as mirrors } from "./nodegateway.ts";
 import { packed } from "./packed.ts";
 import { machine } from "./usage.ts";
 import type { Bytes, Conn, ConnEvents, Handle, MachineUse, PodConfig, PodEvents, PodWorker, Send, StartOptions, VMOptions, WorkerFailure } from "./types.ts";
@@ -222,7 +222,7 @@ async function frameWorker(url: string, kernelURL: string, isolated: VMOptions["
 
 // vmAPI is the container runtime of a tab. spawn starts the worker: in the shared worker it is a worker of the tab
 // (bridge.ts), since a shared worker cannot start workers.
-export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, internet, tab, spawn, node, isolated, noSpare }: VMOptions) {
+export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, severalURL, several, initURL, registry, internet, nodeMirror, tab, spawn, node, isolated, noSpare }: VMOptions) {
   const abs = (u: string) => new URL(u, location.href).href;
   const url = abs(workerURL), severalKernel = abs(severalURL!);
   const files = { kernelURL: node ? severalKernel : abs(kernelURL), cpuURL: node ? undefined : abs(cpuURL), initURL: abs(initURL) };
@@ -309,6 +309,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           case "flushed": flushed?.(); break;
           case "cpu time": for (const f of asked.splice(0)) f(m.seconds); break;
           case "gateway": void nodeGateway.connect(tab).then((port) => send({ type: "gateway", port }, port ? [port] : [])); break;
+          case "mirror": void mirrors.connect(tab).then((port) => send({ type: "mirror", port }, port ? [port] : [])); break;
           case "dial": on.dial?.(m.id, m.proto, m.ip, m.port, m.via); break;
           case "dns": on.dns?.(m.query, (answer) => send({ type: "dns", id: m.id, answer })); break;
         }
@@ -319,6 +320,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
         ...opts,
         registry,
         internet: byNode ? { node: nodeGateway.available } : internet,
+        nodeMirror,
         ...files,
       };
       // With spawn, the tab adds the Modules when it passes the message on.

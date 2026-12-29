@@ -18,6 +18,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/jkroepke/tabernetes/backend/gateway"
+	"github.com/jkroepke/tabernetes/backend/mirror"
 	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 	"github.com/vishvananda/netlink"
@@ -174,7 +176,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer m.close()
-	m.gateway = newGateway(*gatewayAllow)
+	if m.gateway = newGateway(*gatewayAllow); m.gateway != nil {
+		m.mirror = mirror.Open(m.gateway.Rules.Dial)
+	}
 	if tok.paired() {
 		runPaired(ctx, m, tok, !*noKubelet)
 		return
@@ -434,6 +438,8 @@ type mesh struct {
 	paired bool
 	// gateway opens the connections of the pods in the browsers (gateway.go), nil: this agent is none.
 	gateway *gateway.Config
+	// mirror gets images for the page (mirror.go). It is there when gateway is.
+	mirror http.Handler
 }
 
 func newMesh(ctx context.Context, cancel context.CancelFunc, tok offerToken, stun, advertise string) (*mesh, error) {
@@ -675,7 +681,7 @@ func (m *mesh) openAPI() io.ReadWriteCloser {
 
 // onDataChannel takes the channels a tab opens: "kubelet:<port>" from the
 // kube-apiserver to the kubelet (logs, exec, port-forward), "signal", and
-// "gateway" for a pod in a browser.
+// "gateway" for a pod in a browser, and "mirror" for a request of its image.
 func (m *mesh) onDataChannel(dc *webrtc.DataChannel) {
 	label := dc.Label()
 	switch label {
@@ -697,6 +703,14 @@ func (m *mesh) onDataChannel(dc *webrtc.DataChannel) {
 		dc.OnOpen(func() {
 			if raw, err := dc.Detach(); err == nil {
 				m.serveGateway(raw)
+			}
+		})
+		return
+	}
+	if label == "mirror" && m.mirror != nil {
+		dc.OnOpen(func() {
+			if raw, err := dc.Detach(); err == nil {
+				m.serveMirror(raw)
 			}
 		})
 		return

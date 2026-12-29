@@ -1,11 +1,16 @@
 package mirror
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -187,5 +192,37 @@ func TestNew(t *testing.T) {
 		if err == nil && x.config != "" && m.Has("docker.io") && m.registries["docker.io"].login != auth {
 			t.Errorf("%q: login %q", x.config, m.registries["docker.io"].login)
 		}
+	}
+}
+
+// A mirror of every registry: dial decides what is out of reach.
+func TestOpen(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, r.Host+r.URL.Path)
+	}))
+	defer srv.Close()
+	var dialed []string
+	m := Open(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		if strings.HasPrefix(addr, "private.") {
+			return nil, errors.New("denied")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	})
+	m.client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	for path, want := range map[string]int{
+		"/docker.io/v2/library/nginx/manifests/latest":      200,
+		"/registry.example.com:5000/v2/a/b/manifests/1":     200,
+		"/private.example.com/v2/a/b/manifests/1":           502,
+		"/user@registry.example.com/v2/a/b/manifests/1":     403,
+		"/registry.example.com/v2/../../etc/manifests/pass": 404,
+	} {
+		if w := get(m, path); w.Code != want {
+			t.Errorf("%s: got %d, want %d", path, w.Code, want)
+		}
+	}
+	slices.Sort(dialed)
+	if want := []string{"private.example.com:443", "registry-1.docker.io:443", "registry.example.com:5000"}; !slices.Equal(dialed, want) {
+		t.Errorf("dialed %v, want %v", dialed, want)
 	}
 }

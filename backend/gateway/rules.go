@@ -9,12 +9,14 @@
 package gateway
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -123,6 +125,22 @@ func (r *Rules) Allows(to netip.AddrPort) bool {
 		return true
 	}
 	return !matches(private, to) && !r.isOwn(to.Addr())
+}
+
+// Dial opens a TCP connection, for a host or an address that the rules allow. They look at the address that the name
+// has at that moment.
+func (r *Rules) Dial(ctx context.Context, _, addr string) (net.Conn, error) {
+	d := net.Dialer{Timeout: dialTimeout, Control: func(_, address string, _ syscall.RawConn) error {
+		to, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return err
+		}
+		if !r.Allows(to) {
+			return fmt.Errorf("the rules deny %s", to)
+		}
+		return nil
+	}}
+	return d.DialContext(ctx, "tcp4", addr) // the rules are for IPv4
 }
 
 // isOwn: a public address of this server is no way around its firewall to what listens here.

@@ -177,10 +177,10 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     dc.onclose = () => { clearTimeout(t); reject(new Error("data channel closed")); };
   });
 
-  // gatewayOf returns what makes a data channel to the node for the pods that it is a gateway for (nodegateway.ts).
-  const gatewayOf = (pc: RTCPeerConnection) => async () => {
+  // portsOf returns what makes a data channel to the node for the pods that it is a gateway or mirror for (nodegateway.ts).
+  const portsOf = (pc: RTCPeerConnection) => async (label: string) => {
     const { port1, port2 } = new MessageChannel();
-    pipe(await channels(pc)("gateway"), port1, true);
+    pipe(await channels(pc)(label), port1, label === "gateway");
     return port2;
   };
 
@@ -191,7 +191,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     let up = false;
     pc.onconnectionstatechange = () => {
       render();
-      if (pc.connectionState === "connected") void nodeUp(name, gatewayOf(pc));
+      if (pc.connectionState === "connected") void nodeUp(name, portsOf(pc));
       else if (pc.connectionState === "failed") nodeDown(name);
       if (!cluster) {
         // A failed connection never recovers: free it and its data channels.
@@ -599,7 +599,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     const abs = (u: string) => new URL(u, location.href).href;
     const invited = await inviteGuest({
       page: new URL(page ?? here, location.href).href, relay: href, stun, turn,
-      vm: { registry, internet: vm.internet, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
+      vm: { registry, internet: vm.internet, nodeMirror: vm.nodeMirror, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
       open: async (port, cfg) => (cluster ? cluster.openGuest(port, cfg) : (await serveTab(port, cfg)).name),
       real: kubelet === "real" ? realGuest : undefined,
       leave(name) {

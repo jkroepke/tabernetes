@@ -26,8 +26,8 @@ import { ip4, ip4u, qname } from "../vm/host/addr.ts";
 import { compileFor } from "../vm/host/ahead.ts";
 import { HOST, PORT, UDP } from "../vm/host/flows.ts";
 import { run as runCPU } from "../vm/host/kernelworker.ts";
-import type { FileSpec } from "../vm/api/public.ts";
-import type { Images, PullOptions } from "../vm/api/images.ts";
+import type { FileSpec, ImageRef } from "../vm/api/public.ts";
+import type { Images, Mirror, PullOptions } from "../vm/api/images.ts";
 import type { Unzstd } from "../vm/api/layers.ts";
 import type { Network, TCPConnection } from "../vm/host/tcpip.ts";
 import type { BootMessage, Bytes, ContainerSpec, Flow, ImageConfig, MachineImage, PacketNetwork, PulledImage, Send, StartMessage, Volume } from "./types.ts";
@@ -102,12 +102,25 @@ const RELEASE = typeof TABERNETES_VERSION === "string" && /^v\d/.test(TABERNETES
 
 // ---- images ----
 
-let registry: StartMessage["registry"]; // the mirrors, from the start message
+let registry: StartMessage["registry"], nodeMirror: StartMessage["nodeMirror"]; // the mirrors, from the start message
+const mirrorWaits: ((port: MessagePort | null) => void)[] = [];
+// nodeRegistry is a node of join --docker as the mirror of any registry (nodegateway.ts).
+const nodeRegistry = (domain: string): Mirror => ({
+  url: `https://${domain}`,
+  connect: () => new Promise((resolve) => { mirrorWaits.push(resolve); post({ type: "mirror" }); }),
+});
+// mirrorsFor returns what to ask for an image, one after the other. undefined is the registry itself.
+function mirrorsFor(ref: Pick<ImageRef, "domain" | "repository">) {
+  const mirror = mirrorFor(registry, ref);
+  // the node cannot reach a registry on the computer of the browser
+  const byNode = nodeMirror !== false && (!mirror || nodeMirror === "first") && !/^(localhost|127\.[\d.]+)(:|$)/.test(ref.domain);
+  return byNode ? [nodeRegistry(ref.domain), mirror] : [mirror];
+}
 let storage: { directory: string; zstd: Unzstd }, images: Images, node: NodeParts; // from runWorker
 const openStore = () => openImages({
   ...storage,
   cache: "tabernetes-images-arm64", // the configs of the images, small JSON blobs
-  registry: (ref) => mirrorFor(registry, ref),
+  registry: mirrorsFor,
   spawnUnpacker: () => helper("layers"),
 });
 
@@ -450,7 +463,7 @@ let gotConfig: (c: StartMessage["config"]) => void = () => {};
 async function start(m: StartMessage) {
   const t0 = Date.now();
   exercising?.stop();
-  registry = m.registry;
+  ({ registry, nodeMirror } = m);
   started = new Promise((r) => (podSettled = r));
   const memory = m.memory || DEFAULT_MEMORY;
   const configReady = m.config !== undefined ? Promise.resolve(m.config) : new Promise<StartMessage["config"]>((r) => (gotConfig = r));
@@ -806,6 +819,7 @@ function receive(m: any) {
     // a node that is a gateway came, or the last one left; and the answer to nodeChannel
     case "internet": online = told = m.available; break;
     case "gateway": channelWaits.shift()?.(m.port); break;
+    case "mirror": mirrorWaits.shift()?.(m.port); break;
     case "uplink": setUplink(m.port); break;
     // the endpoints of a Service with UDP changed
     case "recheck": vm?.network.flows.recheck(); break;

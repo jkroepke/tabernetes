@@ -182,12 +182,15 @@ createCluster({
 With it, the pods pull from Docker Hub, ghcr.io, quay.io and registry.k8s.io, and `join --keep` and
 `join --remote` need no `ntfy.sh`. With a `token`, the pods get TCP, UDP, ping and DNS to the outside.
 [Backend](Backend) shows how to run it and who can use it. There is no default and no public one: without it, or a
-mirror of your own, pods start only images that are present.
+mirror of your own, pods start only images that are present, until a Docker node is connected.
 
 The option `registry` takes a mirror of your own: the URL of one for Docker Hub, or a map from
 the name of the registry to its mirror
 (`{ "docker.io": "https://...", "ghcr.io": "https://..." }`). A mirror must have the
 `linux/arm64` variants of the images.
+
+A connected [Docker node](Registry%20Mirrors#through-a-docker-node) gets the images of registries without a
+mirror. The option `nodeMirror` lets it get all images (`"first"`) or none (`false`).
 
 A mirror may have a login (Basic auth): `https://user:password@mirror.example.com`,
 in the map or as the only mirror. It keeps bots away, but it is no secret:

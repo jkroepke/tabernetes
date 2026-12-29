@@ -4,6 +4,7 @@ Pods in the tab pull their images with `fetch()`, so the rules of the browser
 apply: a registry must send CORS headers, or the page cannot read its answer.
 Docker Hub and ghcr.io send none. A mirror under your control solves this: it
 gets an image from the original registry and answers with the CORS headers.
+Without a server, a [Docker node](#through-a-docker-node) does it while it is connected.
 
 The [backend](Backend) has a mirror for all registries of its list. Set it up as described there, and the page
 needs one option:
@@ -23,6 +24,46 @@ flowchart LR
 Some registries have copies of the images of another one. They need no mirror:
 the mirror of `docker.io` also serves `public.ecr.aws/docker/...` and
 `mirror.gcr.io/...`, and the one of `ghcr.io` serves `reg.kyverno.io/...`.
+
+## Through a Docker node
+
+A node with Docker ([`join --docker`](Joining%20Nodes#join---docker)) gets images for the pods in the
+tab too, over the connection that it has with the page. You do not set up anything: type `join`, start the
+node, and a pod in the tab can use an image of any public registry.
+
+```mermaid
+flowchart LR
+  tab["Pod worker in the tab"] -- "WebRTC connection of the node" --> agent["Agent in the node container"]
+  agent --> registries["docker.io, ghcr.io, quay.io, ..."]
+```
+
+By default, the node gets only the images of registries that have no mirror on the page. The option
+`nodeMirror` changes that:
+
+```js
+createCluster({
+  terminal: element,
+  registry: { "docker.io": "https://hub-mirror.example.com" },
+  nodeMirror: "first",
+});
+```
+
+| Value | Images through the node |
+| --- | --- |
+| `"fallback"` (default) | those of registries that have no mirror in `registry` or `backend` |
+| `"first"` | all. The mirrors serve what the node cannot get, and everything when no node is connected |
+| `false` | none |
+
+- It helps only after the join. A pod that waits with `ImagePullBackOff` gets its image at the next try of the
+  kubelet.
+- Large images can take longer than from a mirror, and a pod does not start [before its whole image is
+  there](#start-a-pod-before-its-whole-image-is-there).
+- The pulls count for the [limits of Docker Hub](#limits-of-docker-hub) of the address of the node.
+- The node has no logins, so it gets only public images. It reaches no registry in a
+  [private network](Internet%20for%20Pods#who-can-reach-what), unless it runs with `-gateway-allow`, and none
+  without TLS.
+- The image of `join --here` comes this way too, when the page has no mirror for `ghcr.io`.
+- `gateway: false` does not turn it off. A node with an image from before this feature gets no images for the page.
 
 ## Limits of Docker Hub
 

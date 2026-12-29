@@ -23,7 +23,7 @@ func TestGateway(t *testing.T) {
 
 	buf := make([]byte, 100)
 	for _, x := range []struct{ send, want []byte }{
-		{[]byte{msgHello, 0, 0, 0, 0}, []byte{msgHello, 0, 0, 0, 0}},
+		{[]byte{msgHello, 0, 0, 0, 0}, []byte{msgHello, 0, 0, 0, 0, featureMirror}},
 		// open stream 1: TCP to 192.168.1.1:80; closed: denied
 		{[]byte{1, 0, 0, 0, 1, 6, 192, 168, 1, 1, 0, 80}, []byte{5, 0, 0, 0, 1, 3}},
 	} {
