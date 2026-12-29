@@ -194,7 +194,7 @@ func TestToken(t *testing.T) {
 
 func TestFeatures(t *testing.T) {
 	on, err := parseFeatures(defaultFeatures)
-	if err != nil || len(on) != 4 || on["turn"] {
+	if err != nil || len(on) != 5 || on["turn"] {
 		t.Error(on, err)
 	}
 	if on, err := parseFeatures("relay, turn"); err != nil || len(on) != 2 || !on["turn"] {

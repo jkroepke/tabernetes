@@ -13,6 +13,7 @@ Docker nodes join over WebRTC. See it on
 > [!WARNING]
 > The JavaScript API is experimental: it may change in a minor release. Until 2.4 the element of the
 > terminal was the first argument, `createCluster(element, options)`; now it is the option `terminal`, also of `createNode`.
+> `apply` rejects now when it fails. Until 2.6 it resolved with an `exitCode` that was not 0.
 
 ## Use
 
@@ -50,6 +51,13 @@ of the terminal (`xterm.css` of the assets) is added to the page, unless
 `css: false`. The terminal works without the API: a visitor types `tour`,
 `kubectl`, `join` and the rest of `help`.
 
+Two commands are off until your page turns them on:
+
+- `doom: true`: the command `doom` starts [KubeDoom](https://github.com/storax/kubedoom), a game in which every
+  monster is a pod of the namespace `default`. Shooting one deletes the pod. It needs a real node (`join`).
+- `llm: true`: the command `llm` runs a language model on the GPU of the visitor. It needs WebGPU, and
+  downloads about 1 GB from huggingface.co the first time.
+
 Leave `terminal` out if your page needs only the API. Nothing is on the page then, and all calls but `type` work:
 
 ```js
@@ -68,21 +76,96 @@ what the commands read:
 const { stdout, stderr } = await cluster.exec("kubectl exec -i web -- sh -c 'cat > /tmp/data'", { stdin: data });
 ```
 
-For labs and tutorials: `apply` loads a scenario (YAML, several documents
-too, or an object), `get` checks the state from your code, and `reset`
-starts over with an empty cluster.
+A `signal` ends the command line, as in `fetch`. Without one, a command that hangs holds up the terminal and the next `exec`:
 
 ```js
-await cluster.apply(scenarioYAML);
-// ... the visitor fixes it in the terminal ...
-const svc = await cluster.get("service", "web"); // kubectl get -o json, parsed
-const solved = svc.spec.selector.app === "web";
+await cluster.exec("kubectl logs -f web", { signal: AbortSignal.timeout(10_000) }); // rejects after 10 s
+```
+
+### Labs and tutorials
+
+`apply` loads a scenario (YAML, several documents too, or an object), `wait` waits until an object is as
+you want it, `get` reads the state, and `reset` starts over with an empty cluster.
+
+```js
+await cluster.apply(scenarioYAML); // rejects with the message of kubectl
+await cluster.wait("deployment/web", "Available"); // a condition of its status
+
+// ... the visitor fixes it in the terminal, which stays free ...
+await cluster.wait("service/web", (svc) => svc.spec.selector.app === "web");
+show("Solved!");
+
 await cluster.reset(); // a new cluster, like the first visit (~5 s)
 ```
 
+The object of `wait` need not exist yet, `"delete"` waits until it is gone, and the options are `namespace`
+and `signal`. It has no time limit of its own: `signal: AbortSignal.timeout(60_000)` sets one.
+
+`apply` and `get` reject with an error that also has `stdout`, `stderr` and `exitCode`. `exec` and `kubectl` resolve
+with any `exitCode`.
+
+### Your own commands
+
+`addCommand` adds a command to the shell, written in JavaScript. The visitor types it in the terminal, with Tab, pipes and
+Ctrl-C, and `exec` runs it too:
+
+```js
+const remove = cluster.addCommand("check", async (args, { write, ask, exec, signal }) => {
+  const svc = await cluster.get("service", "web");
+  if (svc.spec.selector.app !== "web") {
+    write("Not yet: look at the selector of the Service.\n");
+    return 1; // the exit status
+  }
+  await exec("kubectl get endpointslices"); // its output is a part of this command
+  write("Solved!\n");
+});
+```
+
+`ask` reads a line from the keyboard, `stdin` is the input of a pipe, `dir` the working directory, and `signal`
+aborts on Ctrl-C. An error that the function throws is shown, with the exit status 1. The commands that the shell has itself, such
+as `kubectl` and `ls`, come first. The option `builtins` takes commands by their names at the start.
+
+### Events
+
+`on` listens until you call the function that it returns:
+
+```js
+const off = cluster.on("nodes", (nodes) => draw(nodes));
+```
+
+| Event | What the listener gets |
+| --- | --- |
+| `nodes` | `cluster.nodes`, when one of them has changed |
+| `busy` | `cluster.busy`: whether the terminal has no prompt |
+| `stop` | `"shutdown"`, `"poweroff"` or `"reboot"`, also from another tab |
+| `progress` | `{ loaded, total, cached }` of the download |
+
+The options `onNodes`, `onBusy`, `onStop` and `onProgress` are the same from the start on.
+
+### React, Vue and other components
+
+`destroy` takes the cluster off the page: the terminal, the pods and nodes in this tab, and all listeners. The browser keeps the
+cluster, as when the tab closes, and other tabs go on with it. You can call `createCluster` again at once:
+
+```jsx
+function Kubernetes() {
+  const box = useRef(null);
+  useEffect(() => {
+    const cluster = createCluster({ terminal: box.current, assets: "/tabernetes/" });
+    return () => { cluster.destroy(); };
+  }, []);
+  return <div ref={box} style={{ height: "70vh" }} />;
+}
+```
+
+Within half a minute, the same cluster is back almost at once. After that its memory is free, and it starts as on
+the next visit. To delete it, call `await cluster.shutdown({ purge: true })` before.
+
+### Start over
+
 `reset` deletes the cluster, the files in `~` and the images, like the
-command `reboot`, and every tab of the page boots again. It needs the
-`SharedWorker` (Chrome, Edge, Firefox, Safari 16+).
+command `reboot`, and every tab of the page boots again. With
+`sharedWorker: false` it is the cluster of this tab only.
 
 ### The Kubernetes API
 
@@ -184,10 +267,7 @@ with the cluster, and `cluster.join({ here: true })` later:
 const cluster = createCluster({
   terminal: element,
   node: true,
-  registry: {
-    "docker.io": "https://hub-mirror.example.com",
-    "ghcr.io": "https://ghcr-mirror.example.com", // has the node image
-  },
+  backend: "https://backend.example.com", // brings the node image, from ghcr.io
 });
 await cluster.ready; // the prompt
 const node = await cluster.node;
@@ -223,7 +303,7 @@ TypeScript types come with the package (`index.d.ts`), with every option.
   control plane runs in a `SharedWorker`, so that every tab of the page is a
   node of one cluster. Bundlers can copy them, for example with
   `vite-plugin-static-copy` from `node_modules/@jkroepke/tabernetes/assets`.
-- **One cluster per page.** `createCluster` throws the second time.
+- **One cluster per page at a time.** `createCluster` throws while there is one that is not [destroyed](#react-vue-and-other-components).
 - **CSP.** WebAssembly needs `script-src 'wasm-unsafe-eval'`.
 - **Storage.** The browser keeps the cluster, the files in `~` and the
   images for the next visit (IndexedDB, OPFS, Cache Storage). The command
@@ -259,26 +339,43 @@ stun: "stun:stun.example.com:3478",
 turn: { urls: "turn:turn.example.com:3478", username: "user", credential: "password" },
 ```
 
-You can bring mirrors of your own instead, as `registry`. A string is the
-mirror of Docker Hub; for more registries, give a map:
+A Docker node that joined the cluster gets images for the pods in the browser too, while it is connected. The option
+`outgoing` has the connections in their order. This is the default:
 
 ```js
-registry: {
-  "docker.io": "https://hub-mirror.example.com",
-  "ghcr.io": "https://ghcr-mirror.example.com",
+outgoing: { images: ["backend", "extension", "node"], pods: ["backend", "node"], git: ["backend"] },
+```
+
+When one does not give an image, the page asks the next one. You can add CORS proxies of your own, by the name of their
+registry, or a `URL` object of a server with the paths of the backend:
+
+```js
+outgoing: {
+  images: [{ "docker.io": "https://hub-mirror.example.com" }, new URL("https://mirror.example.com"), "extension", "node"],
 },
 ```
 
-An image of another registry without a mirror comes from there directly,
+The last one is always the registry itself,
 which works only if it sends CORS headers and needs no login. A mirror may
 have a login, `https://user:password@hub-mirror.example.com` (Basic auth). It
 keeps bots away but is no secret, because everyone who can open the page can
 read it. The mirror must answer the `OPTIONS` requests without the login, and
 allow the header `Authorization` by name (`*` does not cover it). A `registry:3` in
 proxy mode with a proxy in front that adds `Access-Control-Allow-Origin` for
-GET and HEAD does it. Without a mirror, a pod on a tab
+GET and HEAD does it. Without any of them, a pod on a tab
 node with an image of Docker Hub fails with `ErrImagePull` and the rest of the cluster works. Docker
 nodes (`join`) pull as usual.
+
+[Outgoing connections](https://github.com/jkroepke/tabernetes/wiki/Outgoing-Connections) has all of it.
+
+A visitor with the [browser extension](https://github.com/jkroepke/tabernetes/wiki/Browser-Extension) needs no mirror and
+no node for Docker Hub, gcr.io, ghcr.io, quay.io and registry.k8s.io. It is
+`"extension"` in the list, and `findExtension()` tells you whether there is one:
+
+```js
+if (!(await findExtension())) showInstallHint();
+await findExtension({ wait: true }); // installed, and allowed for this page
+```
 
 ### Internet for the pods
 
@@ -290,7 +387,7 @@ backend: { url: "https://backend.example.com", token: "..." },
 
 Everyone who can open the page can read the token. [Internet for Pods](https://github.com/jkroepke/tabernetes/wiki/Internet-for-Pods) shows what limits it.
 
-Without the option, a Docker node that joined the cluster (`join`) is the gateway of the pods while it is connected. `gateway: false` turns that off.
+Without the token, a Docker node that joined the cluster (`join`) is the gateway of the pods while it is connected. `outgoing: { pods: [] }` turns that off.
 
 ## License
 

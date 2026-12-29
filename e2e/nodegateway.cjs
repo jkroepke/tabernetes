@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// A node of join --docker is the gateway of the pods in the tabs (ctab/nodegateway.ts, node/agent/gateway.go),
+// A node of join --docker is the gateway of the pods in the tabs (ctab/nodegateway.ts, node/agent/gateway.go) and the
+// mirror for their images (node/agent/mirror.go),
 // on the real page (page.mjs, without GATEWAY). Only its agent runs here, without a kubelet, so this needs
-// no Docker; docker.cjs has the whole node. The outside is this machine. Takes about a minute.
+// no Docker; docker.cjs has the whole node. The outside is this machine, also the registry: Docker Hub of page.mjs, with TLS.
+// Takes about two minutes. Needs openssl.
 //
 //   (cd ../node/agent && go build -o /tmp/agent .)
 //   AGENT_BIN=/tmp/agent node nodegateway.cjs [URL of page.mjs]
-const crypto = require("node:crypto"), dgram = require("node:dgram"), http = require("node:http"), net = require("node:net"), os = require("node:os");
-const { spawn } = require("node:child_process");
+const crypto = require("node:crypto"), dgram = require("node:dgram"), fs = require("node:fs"), http = require("node:http"), https = require("node:https"), net = require("node:net"), os = require("node:os"), path = require("node:path");
+const { execFileSync, spawn } = require("node:child_process");
 const { openTab } = require("./tab.cjs");
 
 const url = process.argv[2] ?? "http://127.0.0.1:8079";
@@ -19,10 +21,23 @@ function check(name, ok, detail = "") {
 
 // An address of this machine that is not 127.0.0.1, which a pod takes for itself
 const HOST = Object.values(os.networkInterfaces()).flat().find((a) => a.family === "IPv4" && !a.internal).address;
-const WEB = 18080, UDP = 18082, DENIED = 18083, HELD = 18084;
+const WEB = 18080, UDP = 18082, DENIED = 18083, HELD = 18084, REGISTRY = 18443;
 const file = crypto.randomBytes(32 << 20), sum = crypto.createHash("md5").update(file).digest("hex");
 
+// The registry has no CORS headers, and the certificate is one that only the agent trusts.
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nodegateway-")), cert = path.join(tmp, "cert.pem"), key = path.join(tmp, "key.pem");
+execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-subj", "/CN=registry", "-addext", `subjectAltName=IP:${HOST}`, "-keyout", key, "-out", cert], { stdio: "ignore" });
+let pulls = 0;
+const registry = (q, s) => {
+  pulls++;
+  http.get(url + q.url, { headers: { accept: q.headers.accept ?? "*/*" } }, (r) => {
+    const headers = Object.fromEntries(Object.entries(r.headers).filter(([k]) => !k.startsWith("access-control-")));
+    r.pipe(s.writeHead(r.statusCode, headers));
+  }).on("error", () => s.destroy());
+};
+
 const servers = [
+  https.createServer({ cert: fs.readFileSync(cert), key: fs.readFileSync(key) }, registry).listen(REGISTRY, "0.0.0.0"),
   http.createServer((q, s) => {
     if (q.method === "POST") {
       const h = crypto.createHash("md5");
@@ -43,7 +58,7 @@ async function join(tab) {
     (globalThis.joins ??= {})[j.name] = j;
     return { command: j.command, name: j.name };
   });
-  const agent = spawn(process.env.AGENT_BIN, ["-no-kubelet", "-stun", "", "-gateway-allow", [WEB, UDP, HELD].map((p) => `${HOST}:${p}`).join(), "join", command.split(" ").pop()], { stdio: ["ignore", "pipe", process.env.VERBOSE ? "inherit" : "ignore"] });
+  const agent = spawn(process.env.AGENT_BIN, ["-no-kubelet", "-stun", "", "-gateway-allow", [WEB, UDP, HELD, REGISTRY].map((p) => `${HOST}:${p}`).join(), "join", command.split(" ").pop()], { env: { ...process.env, SSL_CERT_FILE: cert }, stdio: ["ignore", "pipe", process.env.VERBOSE ? "inherit" : "ignore"] });
   agents.push(agent);
   const answer = await new Promise((resolve, reject) => {
     let out = "";
@@ -53,6 +68,33 @@ async function join(tab) {
   // It is never Ready without a kubelet, so nothing waits for that.
   await tab.page.evaluate(([n, a]) => { void globalThis.joins[n].accept(a).catch(() => {}); }, [name, answer]);
   return agent;
+}
+
+const IMAGE = `${HOST}:${REGISTRY}/library/nginx:alpine`;
+const start = (tab, name) => tab.sh(`kubectl run ${name} --image ${IMAGE} --overrides '{"spec":{"nodeName":"tab-1"}}'`);
+const NO_MIRROR = "the page has no registry mirror for";
+
+// order: the ways to the images, with a mirror of the registry that does not work
+async function order() {
+  for (const images of ["mirrors,node", "node,mirrors", "mirrors"]) {
+    const tab = await openTab({ url, query: `images=${images}&broken=${HOST}:${REGISTRY}`, log: process.env.VERBOSE ? console.log : undefined });
+    try {
+      await join(tab);
+      await new Promise((res) => { setTimeout(res, 3000); });
+      const before = pulls;
+      await start(tab, "image");
+      if (images === "mirrors") {
+        const r = await tab.until("kubectl describe pod image", (x) => x.out.includes("ErrImagePull"), 30000);
+        check("only mirrors: no image through the node", r.ok && pulls === before, r.out);
+      } else {
+        const r = await tab.sh("kubectl wait --for=condition=Ready pod/image --timeout=60s");
+        check(`${images}: the image comes through the node`, !r.code && pulls > before, r.out);
+      }
+    } finally {
+      for (const a of agents.splice(0)) a.kill();
+      await tab.close();
+    }
+  }
 }
 
 (async () => {
@@ -68,12 +110,25 @@ async function join(tab) {
     r = await run("nslookup -type=a example.com");
     check("and a name stands for fetch()", r.out.includes("192.168.87.1"), r.out);
 
+    await start(tab, "image");
+    r = await tab.until("kubectl describe pod image", (x) => x.out.includes(NO_MIRROR), 30000);
+    check("no image of a registry without a mirror", r.ok, r.out);
+
     const first = await join(tab);
     r = await tab.until(`kubectl exec p -- ${get}`, (x) => x.out === "hello", 30000);
     check("TCP through the node, from a pod that ran before it came", r.ok, r.out);
     r = await run("nslookup -type=a example.com");
     check("a name does not stand for fetch() anymore", !r.out.includes("192.168.87.1"), r.out);
     let t = Date.now();
+    await start(tab, "image2");
+    r = await tab.sh("kubectl wait --for=condition=Ready pod/image2 --timeout=60s");
+    check(`an image through the node, ${Date.now() - t} ms to a pod that is Ready`, !r.code && pulls > 0, r.out);
+    r = await tab.sh("kubectl run none --image " + IMAGE.replace("nginx:alpine", "nginx:no-such-tag"));
+    r = await tab.until("kubectl describe pod none", (x) => x.out.includes("ErrImagePull"), 30000);
+    check("the error of the registry", r.ok && r.out.includes("not found") && !r.out.includes(NO_MIRROR), r.out);
+    r = await tab.sh("kubectl wait --for=condition=Ready pod/image --timeout=90s");
+    check("the kubelet tries again for the pod from before the node", !r.code, r.out);
+    t = Date.now();
     r = await run(`wget -T 20 -qO- http://${HOST}:${WEB}/file | md5sum`);
     check(`32 MiB from outside, ${(32000 / (Date.now() - t)).toFixed(0)} MiB/s`, r.out.startsWith(sum), r.out);
     t = Date.now();
@@ -109,9 +164,11 @@ async function join(tab) {
     r = await tab.until("kubectl exec p -- nslookup -type=a example.com", (x) => x.out.includes("192.168.87.1"), 20000);
     check("without a node, fetch() again", r.ok, r.out);
   } finally {
-    for (const a of agents) a.kill();
-    for (const s of servers) s.close();
+    for (const a of agents.splice(0)) a.kill();
     await tab.close();
   }
+  await order();
+  for (const s of servers) s.close();
+  fs.rmSync(tmp, { recursive: true });
   console.log(failed ? `${failed} failed` : "all passed");
 })().then(() => process.exit(failed ? 1 : 0), (e) => { console.error(e); process.exit(2); });

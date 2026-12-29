@@ -9,6 +9,7 @@ has no sockets. The backend is one small server for that. You run it yourself, a
 | `/index/<registry>/` | lets a pod start [before its whole image is there](Registry%20Mirrors#start-a-pod-before-its-whole-image-is-there) | Chrome or Edge |
 | `/relay/` | helps [other browsers and paired nodes](Joining%20Nodes#paired-nodes) to find the cluster, in place of `ntfy.sh` | |
 | `/gateway` | gives the pods [the internet](Internet%20for%20Pods): TCP, UDP, ping and DNS | a token |
+| `/git/github.com/` | gets a repository for [`git clone`](Outgoing%20Connections#git) when GitHub has no more answers for the visitor | |
 | `/turn` | [connects two browsers](#turn-server) that find no direct way to each other | to be turned on |
 
 ```mermaid
@@ -106,7 +107,7 @@ HTTP/2 200
 `FEATURES` is the list of the parts that run. The default is all but the TURN server:
 
 ```shell
-FEATURES=mirror,index,relay,gateway
+FEATURES=mirror,index,relay,gateway,git
 ```
 
 Leave out what you do not want, or add `turn`. The gateway also needs its token. If you turn off a part that is
@@ -123,7 +124,7 @@ networks, companies, or routers that change the port for each connection. Then `
 server stands in the middle and passes the data on. The backend can be one:
 
 ```shell
-FEATURES=mirror,index,relay,gateway,turn
+FEATURES=mirror,index,relay,gateway,git,turn
 TURN_IP=203.0.113.7
 ```
 
@@ -159,7 +160,7 @@ in between.
 
 | Variable | What | Default |
 | --- | --- | --- |
-| `FEATURES` | [the parts that run](#turn-parts-on-and-off): `mirror`, `index`, `relay`, `gateway`, `turn` | `mirror,index,relay,gateway` |
+| `FEATURES` | [the parts that run](#turn-parts-on-and-off): `mirror`, `index`, `relay`, `gateway`, `git`, `turn` | `mirror,index,relay,gateway,git` |
 | `ORIGIN` | the pages that may use the backend, such as `https://www.example.com`; `*` is every page | pages on `localhost` |
 | `LISTEN` | the address of the server | `127.0.0.1:8090`, in the container `:8090` |
 | `REGISTRY_MIRROR` | the registries that pages may pull from. `name=URL` asks another server, such as [a cache](Registry%20Mirrors#a-cache) | `docker.io,ghcr.io,quay.io,registry.k8s.io` |
@@ -185,8 +186,8 @@ If you change `REGISTRY_MIRROR`, tell the page the names too:
 backend: { url: "https://backend.example.com", registries: ["docker.io", "public.ecr.aws"] },
 ```
 
-The options `registry`, `gateway`, `relay` and `turn` of the page win over the backend, so you can have one of them
-elsewhere.
+The images and the pods can also use other connections, before or after the backend:
+[Outgoing connections](Outgoing%20Connections). The options `relay` and `turn` of the page win over the backend.
 
 ## Who can use it
 

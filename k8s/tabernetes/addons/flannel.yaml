@@ -135,6 +135,9 @@ spec:
       - args:
         - --ip-masq
         - --kube-subnet-mgr
+        # it starts iptables several times for each check, every 5 s by default:
+        # a tenth of the CPU time of an idle node in a tab
+        - --iptables-resync=60
         command:
         - /opt/bin/flanneld
         env:

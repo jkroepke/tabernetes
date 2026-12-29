@@ -13,22 +13,24 @@ import { proxyBuiltins } from "./proxy.ts";
 import { proxyHost } from "./proxyhost.ts";
 import { framesURL, opener } from "./open.ts";
 import { isolatedWorkers } from "../../ctab/isolated.ts";
-import { withBackend } from "./backend.ts";
 import { DEFAULT_STUN, turnOption } from "./relay.ts";
-import { askForLocal, gatewayOption } from "../../ctab/gateway.ts";
+import { askForLocal } from "../../ctab/gateway.ts";
+import { connections } from "./outgoing.ts";
+import { findExtension as find, useExtension } from "../../ctab/extension.ts";
 import { clusterFetch, clusterWebSocket } from "./fetch.ts";
 import { API_SERVER, apiFetch, apiWebSocket } from "./api.ts";
 import { vncBuiltins } from "./vnc.ts";
 import { connectCluster } from "./tabs.ts";
 import { packed } from "../../ctab/packed.ts";
-import { preload, unsupported } from "../../ctab/vm.ts";
+import { dropWorker, preload, unsupported } from "../../ctab/vm.ts";
 import { linked } from "./tour.ts";
 import { running } from "./running.ts";
 import { storage } from "./usage.ts";
+import { waitFor } from "./wait.ts";
 import { unpackFile } from "./unpacker.ts";
-import type { AssetName, Cluster, ClusterOptions, JoinedNode, JoinOptions, LocalJoinOptions, LocalNode, RemoteJoinOptions } from "./public.ts";
+import type { AssetName, Builtin, Cluster, ClusterEvents, ClusterOptions, ExecResult, Extension, JoinedNode, JoinOptions, LocalJoinOptions, LocalNode, RemoteJoinOptions, WaitOptions } from "./public.ts";
 import type { ProxyHost } from "./proxyhost.ts";
-import type { Pods, TerminalBuiltins, VMFiles } from "./types.ts";
+import type { Pods, VMFiles } from "./types.ts";
 export type * from "./public.ts";
 
 /** the URL of an asset, undefined for one that the page leaves out */
@@ -70,7 +72,7 @@ const WASM_SIZE = typeof TABERNETES_WASM_SIZE === "number" ? TABERNETES_WASM_SIZ
 // The globals of the control plane (globalThis.tabernetes*) are one per
 // page, and so is the cluster.
 let created = false;
-let pageBuiltins: TerminalBuiltins | null = null;
+let left: Promise<void> = Promise.resolve(); // the end of the cluster that the page had before (destroy)
 
 // terminalOf returns the option terminal, after the checks of the calls that start something.
 function terminalOf(who: string, options: ClusterOptions, needed?: boolean) {
@@ -79,22 +81,34 @@ function terminalOf(who: string, options: ClusterOptions, needed?: boolean) {
   const { terminal } = options;
   // null is an element that the page did not find
   if ((needed || terminal !== undefined) && !(terminal instanceof Element)) throw new TypeError(`${who}: terminal must be a DOM element`);
-  if (created) throw new Error(`${who}: a page runs one cluster or node`);
+  if (created) throw new Error(`${who}: a page runs one cluster or node at a time (destroy of the cluster ends it)`);
   return terminal as HTMLElement | undefined;
 }
 
 /**
+ * The fixed words of the lists in the option `outgoing`: `{ images: [Outgoing.Backend, Outgoing.Node] }` is
+ * `{ images: ["backend", "node"] }`.
+ */
+export const Outgoing = Object.freeze({
+  /** The server of the option `backend`. */
+  Backend: "backend",
+  /** The browser extension of the visitor, only for images. */
+  Extension: "extension",
+  /** A node of `join` (Docker) while one is connected. */
+  Node: "node",
+} as const);
+
+/**
  * Boots the cluster (or joins the one that another tab of the page runs)
  * and puts its terminal into the element of the option `terminal`, if there is one.
- * A page runs one cluster.
+ * A page runs one cluster at a time: `destroy` ends it.
  */
 export function createCluster(options: ClusterOptions = {}): Cluster {
   const element = terminalOf("createCluster", options);
   const url = urls(options);
   // these throw before anything starts
   framesURL(options.frames);
-  options = withBackend(options);
-  gatewayOption(options.gateway);
+  connections(options);
   created = true;
   return start(element, options, url, options.size ?? (options.files?.wasm ? 0 : WASM_SIZE));
 }
@@ -107,6 +121,13 @@ export function createCluster(options: ClusterOptions = {}): Cluster {
 export async function runningCluster(options: ClusterOptions = {}): Promise<{ readonly tabs: number } | null> {
   return options.sharedWorker === false ? null : running(urls(options)("cluster"));
 }
+
+/**
+ * The browser extension that gets images for this page, or `null` without one: it is not installed, or the visitor did
+ * not allow this site in it. With `wait: true` it resolves once there is one, for a page that asks
+ * the visitor to install it. It works before `createCluster` too.
+ */
+export const findExtension = (options: { wait?: boolean } = {}): Promise<Extension | null> => find(options);
 
 // urls returns the URL of an asset by its name.
 function urls({ files = {}, assets: base }: ClusterOptions): AssetURL {
@@ -143,12 +164,13 @@ export function createNode(options: ClusterOptions = {}) {
 
 /** createNode after the checks, for index.ts. @internal */
 export function startNode(element: HTMLElement, options: ClusterOptions, url: AssetURL) {
-  options = withBackend(options);
+  const { turn, images } = connections(options);
+  useExtension(images);
   const vm = vmFiles(url);
   let isolated: ReturnType<typeof isolatedOf>; // made for a real node only: it needs the service worker of proxy
   guestPage(element, invitation(location.hash)!, {
     stun: options.stun ?? DEFAULT_STUN,
-    turn: turnOption(options.turn),
+    turn: turnOption(turn),
     vm,
     realNode: (m, o) => realNode(m, { ...o, vm: { ...vm, isolated: (isolated ??= isolatedOf(proxyOf(options, url))) } }),
   });
@@ -156,10 +178,10 @@ export function startNode(element: HTMLElement, options: ClusterOptions, url: As
 
 // proxyOf returns proxyHost for the options: undefined without proxy, null when the browser has no
 // service workers.
-const proxyOf = (options: ClusterOptions, url: AssetURL) => {
+const proxyOf = (options: ClusterOptions, url: AssetURL, signal?: AbortSignal) => {
   const proxy = options.proxy === false ? undefined
     : options.proxy ?? (url("proxyWorker") && { worker: url("proxyWorker"), scope: new URL("proxy/", url("proxyWorker")!).pathname });
-  return proxy ? proxyHost(proxy) : undefined;
+  return proxy ? proxyHost({ ...proxy, signal }) : undefined;
 };
 
 // Where the machines with more than one CPU run. Only Chromium has such a frame, and only it has
@@ -183,7 +205,9 @@ const vmFiles = (url: AssetURL): VMFiles => ({
  * Without element the terminal is not on the page. @internal
  */
 export function start(element: HTMLElement | undefined, options: ClusterOptions, url: AssetURL, size = 0): Cluster {
-  const turn = turnOption(options.turn);
+  const { images, internet, git, relay, ...out } = connections(options), turn = turnOption(out.turn);
+  const before = left;
+  const gone = new AbortController(); // destroy
   const addCSS = () => {
     if (options.css === false || !url("css") || document.querySelector("link[data-tabernetes]")) return;
     const link = document.createElement("link");
@@ -199,11 +223,11 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
   // image from a mirror of its registry that sends CORS headers. Without a
   // mirror, a pod on a tab node fails to pull an image of Docker Hub.
   const vm = options.pods !== false && url("vmWorker");
-  const internet = gatewayOption(options.gateway);
-  if (internet && vm) askForLocal(internet);
+  if (vm) useExtension(images);
+  if (internet.server && vm) askForLocal(internet.server);
   const pods: Pods = {
     gpu: url("gpuWorker"),
-    vm: vm ? { ...vmFiles(url), registry: options.registry || undefined, internet } : undefined,
+    vm: vm ? { ...vmFiles(url), images, internet } : undefined,
   };
   if (pods.vm) preload(pods.vm, unpackFile(pods.vm.unzstdURL));
   // The status line: the nodes, then the forwarded ports.
@@ -213,11 +237,11 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
   status?.append(nodes, ports);
   // proxy and vnc register listeners of the page: they are made once, not
   // per boot.
-  const host = proxyOf(options, url);
+  const host = proxyOf(options, url, gone.signal);
   const isolated = isolatedOf(host);
   if (pods.vm) pods.vm.several = !!pods.vm.severalURL && (!!isolated || crossOriginIsolated);
-  const open = opener({ host, frames: framesURL(options.frames) });
-  pageBuiltins ??= {
+  const open = opener({ host, frames: framesURL(options.frames), signal: gone.signal });
+  const pageBuiltins = {
     ...(host !== undefined ? proxyBuiltins({ host, status: status && ports }) : {}),
     ...(element ? vncBuiltins({ box: element.parentElement || element }) : {}),
   };
@@ -236,40 +260,75 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
     addEventListener("hashchange", () => {
       const c = linkCommands();
       if (c.length) void globalThis.tabernetesTerminal?.offer?.(c);
-    });
+    }, { signal: gone.signal });
   }
+
+  const listeners: { [E in keyof ClusterEvents]: Set<{ fn(data: ClusterEvents[E]): void }> } = { nodes: new Set(), progress: new Set(), busy: new Set(), stop: new Set() };
+  const on: Cluster["on"] = (event, fn) => {
+    if (!Object.hasOwn(listeners, event)) throw new TypeError(`on: there is no event "${event}"`);
+    const l = { fn };
+    listeners[event].add(l);
+    return () => { listeners[event].delete(l); };
+  };
+  // tell calls the listeners. An error of one is the error of the page, not of the cluster.
+  const tell = <E extends keyof ClusterEvents>(event: E, data: ClusterEvents[E]) => {
+    if (gone.signal.aborted) return;
+    for (const { fn } of [...listeners[event]]) try { fn(data); } catch (e) { reportError(e); }
+  };
+  if (options.onNodes) on("nodes", options.onNodes);
+  if (options.onProgress) on("progress", options.onProgress);
+  if (options.onBusy) on("busy", options.onBusy);
+  if (options.onStop) on("stop", options.onStop);
+
+  const custom = new Map<string, Builtin>(); // the commands of the page
+  const addCommand: Cluster["addCommand"] = (name, fn) => {
+    if (!/^[\w.-]+$/.test(name) || typeof fn !== "function") throw new TypeError("addCommand: takes a name of letters, digits, _, . and -, and a function");
+    custom.set(name, fn);
+    return () => { if (custom.get(name) === fn) custom.delete(name); };
+  };
+  for (const [name, fn] of Object.entries(options.builtins ?? {})) addCommand(name, fn);
 
   let nodeList: readonly JoinedNode[] = []; // of join.ts
   let busy = true; // the terminal has no prompt: it boots, or a command line runs
   const setBusy = (now: boolean) => {
     if (busy === now) return;
     busy = now;
-    options.onBusy?.(now);
+    tell("busy", now);
   };
   let stopped = false; // shut down or powered off, in this tab or another one
   let powerOn: (() => void) | null | undefined = null; // of terminal.ts: the boot waits after a shutdown without a shared worker
   let readLogs: ((lines: number) => Promise<string>) | null = null; // of terminal.ts, once the boot started
   let current!: Promise<RunningTerminal>; // the terminal of the running boot: Promise<{term, exec, capture}>
+  let life = new AbortController(); // of the running control plane: ends the calls that wait for it
+  const over = () => life.abort(new Error("the control plane is gone"));
+  let link: ReturnType<typeof connectCluster> | null = null; // to the shared worker
+  let stopHere: (() => Promise<void>) | null = null; // ends the control plane of this tab
   // boot connects to the control plane and starts the terminal. reboot, and
   // Enter after a poweroff, boot again in this page (restart): the page may
   // sit behind a start button, which a reload would show again.
   const boot = async (): Promise<RunningTerminal> => {
-    stopped = false;
+    stopped = false; // before the first await: start asks for it right after restart
     setBusy(true);
-    const cluster = clusterURL
-      ? await connectCluster(clusterURL).catch((e) => { console.warn("tabernetes:", e); return null; })
-      : null;
+    life = new AbortController();
+    stopHere = null;
+    await before;
+    gone.signal.throwIfAborted();
+    link = clusterURL ? connectCluster(clusterURL).catch((e) => { console.warn("tabernetes:", e); return null; }) : null;
+    const cluster = await link;
+    gone.signal.throwIfAborted();
+    cluster?.on("exited", over);
+    cluster?.on("failed", over);
     const nodesOf = joinNodes({
       image: options.nodeImage || TABERNETES_IMAGE,
       stun: options.stun ?? undefined,
       turn,
-      relay: options.relay || undefined,
+      relay: relay || undefined,
       status: status && nodes,
-      onNodes(list) { nodeList = list; options.onNodes?.(list); },
+      onNodes(list) { nodeList = list; tell("nodes", list); },
       cluster,
       // join --here: a node in this tab
       vm: pods.vm && { ...pods.vm, isolated },
-      registry: options.registry || undefined,
+      images,
       joinPage: options.joinPage,
     });
     const t: RunningTerminal = await startTerminal(element, {
@@ -279,32 +338,39 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
       host: options.hostname,
       commands,
       onBusy: setBusy,
-      onProgress: options.onProgress,
+      onProgress: (p) => tell("progress", p),
+      custom,
+      signal: gone.signal,
+      onHere(stop) { stopHere = stop; },
       onLogs(read) { readLogs = read; },
       onOff(how, go) {
         stopped = !!how;
         powerOn = go;
-        if (how) options.onStop?.(how);
+        if (how) tell("stop", how);
       },
       onStop(how) {
         stopped = true;
         setBusy(true);
-        options.onStop?.(how);
+        tell("stop", how);
       },
       wasmURL: url("wasm")!,
       workerURL: url("unzstd")!,
       wasmSize: size,
-      restart: cluster && (() => {
-        cluster.close();
+      closeNodes: nodesOf.close,
+      restart: () => {
+        over();
+        cluster?.close();
         globalThis.tabernetesForwards?.([]); // of the cluster that is gone
         void run();
-      }),
+      },
       builtins: {
         ...nodesOf.builtins,
         ...pageBuiltins,
-        ...options.builtins,
       },
+      extras: (["doom", "llm"] as const).filter((name) => options[name]),
+      git,
     });
+    gone.signal.throwIfAborted();
     globalThis.tabernetesTerminal = t;
     if (t.capture) setBusy(false);
     t.nodes = nodesOf.api;
@@ -322,17 +388,19 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
   let node: Cluster["node"]; // the one of the option node: Promise<{name, ready}>
   const run = () => {
     node = undefined;
-    current = boot().catch((e) => {
+    current = until(boot(), gone.signal).catch((e) => {
+      if (gone.signal.aborted) throw e;
       if (element) element.textContent = "Tabernetes failed to start: " + e;
       console.error(e);
       throw e;
     });
+    current.catch(() => {}); // it is in the console
     if (options.node) {
       node = current.then((t) => {
         return started(t).nodes.join({ ...(options.node === true ? {} : options.node), here: true }) as Promise<LocalNode>;
       });
       // the cluster runs without it, and the page may never ask for it
-      node.catch((e) => console.warn("tabernetes: the node in this tab:", e));
+      node.catch((e) => { if (!gone.signal.aborted) console.warn("tabernetes: the node in this tab:", e); });
     }
     return current;
   };
@@ -341,37 +409,77 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
 
   // up is the terminal of the running cluster, once it has a prompt.
   const up = async () => {
+    gone.signal.throwIfAborted();
     if (stopped) throw new Error("the cluster is shut down");
     const t = await current;
     if (stopped) throw new Error("the cluster is shut down");
     return started(t);
   };
-  const exec: Cluster["exec"] = async (command, { stdin } = {}) => {
-    const t = await up();
+  const exec: Cluster["exec"] = async (command, { stdin, signal } = {}) => {
+    const t = await until(up(), signal);
     let output = "", stdout = "", stderr = "";
-    const exitCode = await t.capture(command, (s, isError) => {
+    const exitCode = await until(t.capture(command, (s, isError) => {
       output += s;
       if (isError) stderr += s;
       else stdout += s;
-    }, undefined, typeof stdin === "string" ? new TextEncoder().encode(stdin) : stdin);
+    }, undefined, typeof stdin === "string" ? new TextEncoder().encode(stdin) : stdin, signal), life.signal, signal);
+    signal?.throwIfAborted(); // it ended the command line
     return { output, stdout, stderr, exitCode };
+  };
+  // checked rejects with what a command said when it failed.
+  const checked = async (command: string, stdin?: string): Promise<ExecResult> => {
+    const r = await exec(command, { stdin });
+    if (r.exitCode) throw Object.assign(new Error(r.stderr.trim() || `${command}: exit status ${r.exitCode}`), r);
+    return r;
+  };
+  let ending: Promise<unknown> | null = null; // of a control plane that this page stops
+  let destroying: Promise<void> | null = null;
+  // The page is free at once, and the next cluster waits for the end of this one (left).
+  const destroy = () => {
+    if (destroying) return destroying;
+    created = false;
+    const reason = new Error("the cluster was destroyed");
+    gone.abort(reason);
+    life.abort(reason);
+    nodes.remove();
+    ports.remove();
+    globalThis.tabernetesTerminal = globalThis.tabernetesForwards = undefined;
+    nodeList = [];
+    dropWorker();
+    left = destroying = (async () => {
+      await before;
+      await ending?.catch(() => {});
+      const shared = await link;
+      if (shared) await shared.leave();
+      else await stopHere?.();
+      dropWorker(); // a pod may have ended in between
+    })().catch((e) => console.warn("tabernetes: the end of the cluster:", e));
+    return destroying;
   };
   return {
     ready,
-    get terminal() { return element && globalThis.tabernetesTerminal?.term; },
+    get terminal() { return element && !destroying ? globalThis.tabernetesTerminal?.term : undefined; },
     get node() { return node; },
     get nodes() { return nodeList; },
     get busy() { return busy; },
     exec,
     kubectl: (...args: string[]) => exec(["kubectl", ...args.map(quote)].join(" ")),
-    apply: (manifest: string | object) => exec("kubectl apply -f -", { stdin: typeof manifest === "string" ? manifest : JSON.stringify(manifest) }),
+    // apply and get throw with the message of kubectl when it fails.
+    apply: (manifest: string | object) => checked("kubectl apply -f -", typeof manifest === "string" ? manifest : JSON.stringify(manifest)),
     // get is kubectl get as JSON: a list without a name, the object with
-    // one. It throws with the message of kubectl when it fails.
+    // one.
     async get(...args: string[]) {
-      const r = await exec(["kubectl", "get", ...args.map(quote), "-o", "json"].join(" "));
-      if (r.exitCode) throw Object.assign(new Error(r.stderr.trim()), r);
-      return JSON.parse(r.stdout);
+      return JSON.parse((await checked(["kubectl", "get", ...args.map(quote), "-o", "json"].join(" "))).stdout);
     },
+    // wait does not need the terminal, which the visitor may use meanwhile.
+    async wait(object: string, condition: string | ((o: any) => unknown), { namespace, signal }: WaitOptions = {}): Promise<any> {
+      await until(up(), signal);
+      const both = AbortSignal.any([life.signal, ...(signal ? [signal] : [])]);
+      return until(waitFor((path, init) => apiFetch(globalThis.tabernetes.api, path, init), object, condition, { namespace, signal: both }), both);
+    },
+    on,
+    addCommand,
+    destroy,
     // fetch is the fetch of the browser for an address of the cluster.
     async fetch(input: string | URL | Request, init?: RequestInit) {
       await up();
@@ -433,21 +541,22 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
     },
     // reset deletes the cluster with all objects, the files in ~ and the
     // images, like the command reboot, and boots a new one in this page. It
-    // resolves at the new prompt. Every tab of the page boots again.
+    // resolves at the new prompt. Every tab of the page boots again, or only this
+    // one without the shared worker.
     async reset() {
       const t = await up();
-      if (!t.reboot) throw new Error("reset needs the shared worker: the browser has none, or sharedWorker is false");
-      await t.reboot();
+      await (ending = t.reboot());
       await up();
     },
     // shutdown stops the control plane and the pods of every tab, like the command
     // shutdown --keep. With purge it deletes the cluster too, like poweroff.
     async shutdown({ purge = false }: { purge?: boolean } = {}) {
       const t = await up();
-      await (purge ? t.power(false) : t.shutdown());
+      await (ending = purge ? t.power(false) : t.shutdown());
     },
     // start boots the cluster again after a shutdown, like Enter in the terminal.
     async start() {
+      gone.signal.throwIfAborted();
       powerOn?.();
       const t = await current;
       if (stopped) t.restart();
@@ -460,6 +569,17 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
       t.term.paste((busy ? "" : "\x05\x15") + command.replace(/\n?$/, "\r"));
     },
   };
+}
+
+// until settles like p, or rejects as soon as one of the signals aborts.
+function until<T>(p: Promise<T>, ...signals: (AbortSignal | undefined)[]): Promise<T> {
+  const signal = AbortSignal.any(signals.filter((s) => s !== undefined));
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    signal.addEventListener("abort", abort);
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 // quote makes one shell word of s.

@@ -25,7 +25,8 @@ const tests = {
   synthetic: {
     coremark: run("coremark"),
     loops: run("patches rows product dot rays bodies polynomial largest requantize channels left bytes fixed patches-fz rows-fz rays-fz".replace(/\S+/g, "loop-$&")),
-    stress: run("crc16 double fft int64 longdouble matrixprod queens trig".replace(/\S+/g, "stress-$&")),
+    // the last two are the ones that a change of how the JIT cuts loops moved most, one up and one down
+    stress: run("crc16 double fft int64 longdouble matrixprod queens trig dither correlate".replace(/\S+/g, "stress-$&")),
     kernel: run("processes pipe"),
     cores: run("cores-matrixprod", { cpus: 4 }),
   },

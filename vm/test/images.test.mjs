@@ -92,3 +92,13 @@ test("a pull tells how much of the missing layers came", async (t) => {
   assert.deepEqual(seen.at(-1), [total, total]);
   assert.ok(seen.every(([n, all], i) => all === total && n >= (seen[i - 1]?.[0] ?? 0)));
 });
+
+test("the login of a mirror stays with its server", () => {
+  const login = { Authorization: `Basic ${btoa("me:secret")}` }, headers = { "X-Token": "abc" };
+  const of = (parts, more) => mirrorEndpoint({ url: "https://me:secret@hub.example.com", parts, ...more });
+  assert.equal(of("https://hub.example.com/index").partsHeaders, undefined); // the same as the mirror
+  assert.deepEqual(of("https://index.example.com", { headers }).partsHeaders, headers);
+  assert.deepEqual(of("https://index.example.com").headers, login);
+  assert.deepEqual(of("https://me:secret@index.example.com", { partsHeaders: {} }).partsHeaders, login);
+  assert.equal(of("https://me:secret@index.example.com").parts, "https://index.example.com");
+});

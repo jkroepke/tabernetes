@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall/js"
 	"time"
 )
@@ -28,14 +30,18 @@ import (
 //	guest          the pods run in a browser elsewhere, which joined over
 //	               WebRTC (web/src/guest.ts): {browser, cpus, memory,
 //	               handheld} of it (optional)
+//	extras         the commands that are off by default and that the page of
+//	               the tab turned on: doom, llm (optional)
 type session struct {
 	name, ip string
 	host     js.Value
+	extras   []string // of host
 	term     *terminal
 	sh       *shell
 
 	nodeMu sync.Mutex
 	node   *tabNode
+	out    atomic.Bool // its browser elsewhere does not answer (setAway)
 	closed bool
 }
 
@@ -90,6 +96,12 @@ func openTab(host js.Value) (*session, error) {
 		host: host,
 		term: newTerminal(),
 	}
+	if a := host.Get("extras"); a.Type() == js.TypeObject {
+		for i := range a.Length() {
+			s.extras = append(s.extras, a.Index(i).String())
+		}
+	}
+	setGitServers(host.Get("git"))
 	s.sh = newShell(s)
 	sessions[s.name] = s
 	sessionsMu.Unlock()
@@ -115,6 +127,10 @@ func freeName(kind string) (name, ip string, ok bool) {
 	}
 	return name, ip, name != "" && ip != ""
 }
+
+// hasExtra tells whether the page of the tab turned the command name on. It is
+// a setting of the session: the tabs of one cluster may be different pages.
+func (s *session) hasExtra(name string) bool { return slices.Contains(s.extras, name) }
 
 // status writes a line to the status of the tab.
 func (s *session) status(text string) {
@@ -150,7 +166,20 @@ func (s *session) startNode(ctx context.Context) (*tabNode, error) {
 		return nil, err
 	}
 	s.node = n
+	n.setAway(s.out.Load())
 	return n, nil
+}
+
+// setAway tells the node that its browser does not answer (out), or does again (tabnode.go).
+func (s *session) setAway(out bool) {
+	s.out.Store(out)
+	go func() { // startNode may take a while
+		s.nodeMu.Lock()
+		defer s.nodeMu.Unlock()
+		if s.node != nil {
+			s.node.setAway(s.out.Load())
+		}
+	}()
 }
 
 // close ends the session of a tab that is gone: its jobs (a port-forward

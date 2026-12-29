@@ -246,6 +246,19 @@ Tried and dropped:
   alternating rounds) the first nginx pod takes 928 -> 948 ms of CPU, more in 11 of 12 rounds, at
   the same wall time (325 -> 324 ms). 0.2 MB beyond `strip.mjs` are not worth that. The first
   module of the control plane through `-O2` takes 5.6 minutes, and its download stays 14.36 MB.
+- **A newer clang for the kernel** (2026-12-28, kernel of `v7.3.11-tabernetes-wasm.16`; speed in Node.js 26 in the cloud,
+  not on the M4). It stays at LLVM 20: 22.1.8, 23.1.8 and a snapshot of 24 build it and pass the tests of the pods, but
+  the code grows by 7 % (gzip without names 1.41 -> 1.45 MB). 23 builds as fast as 20, and an nginx start takes the same
+  time (116 ms); `mmap` + `munmap` takes 1515 -> 1614 ns. The kernel of a node was only built (20 and 23), not run. Why:
+  the kernel has `-fno-strict-overflow`, which stands for `-fwrapv-pointer` too. LLVM 20 still marks the address of a
+  struct field as one that does not overflow, newer ones do not, so its offset is an `i64.add` of its own and not a part
+  of the load. If LLVM 20 has to go: `wasm-opt --low-memory-unused --optimize-added-constants` before the lowering in
+  `link.sh` takes 4 s and brings most of it back (1.43 MB, 1546 ns), and assumes only that nothing uses the first KiB.
+  `-fno-wrapv-pointer` makes it smaller than today (1.40 MB, 1506 ns), but lets clang drop checks for an overflow of
+  pointers, which upstream does not want.
+- **A patched wasm-ld with linker scripts** (2026-12-29): not taken. `sections.h` does that with the stock linker, and
+  the other thing such patches repair, weak functions with another prototype than the real one, does not occur: no kernel
+  has a `signature_mismatch` stub. We would have to build LLVM ourselves, and nothing in it makes the code smaller.
 - Faster copies of a few bytes (`get_user`, `put_user`) and names compared a word at a time
   (`DCACHE_WORD_ACCESS`) were not built: all of these functions together are < 0.3 % of an
   nginx start and ~1 % of the shell script and of the file reader (same profiles).
@@ -283,6 +296,12 @@ Tried and dropped:
   1674 runs of the volume test alone. In both core dumps the instruction in memory was a valid one of
   V8's compiled code, at the start of a cache line: the core ran older bytes from its instruction
   cache. Not our code; run the job again. Never seen in a browser, but there it would end the page.
+- **`uncaught exception` in Firefox when the worker of a pod ends** (`terminate()`, 2026-12-29, Firefox 162): the worker
+  stops anywhere, and Firefox reports each promise that was rejected and had no handler by then. `Object { dead }` was
+  ours: `.then(taskEntry).catch(fail)` gives the promise of a task its handler a microtask late, and the next task runs
+  before that. `undefined` is Firefox: a function of `WebAssembly.promising` was in its first run, up to its first
+  suspension, so nobody has its promise yet (20 of 20 with an endless loop of Wasm and nothing else). The page gets no
+  event of either, only the console and the `pageerror` of a test shows them; `e2e/tab.cjs` leaves out the second one.
 
 ## State
 
@@ -996,6 +1015,24 @@ windows (9 of 20 s): one after the other, the same node takes 160 to 240 ms. Not
 - All programs on one CPU: 192 -> 186 ms, noise.
 - Timers that may be 4 ms late (`PR_SET_TIMERSLACK`), so that they fire together: 7 % less, but every process
   inherits it, and so the pods.
+
+Again on 2026-12-29 (v2.5.0, cloud machine, nodes side by side): flanneld started iptables about 4 times per second to
+check its rules. With a check every 60 instead of 5 s (`--iptables-resync` in `addons/flannel.yaml`) the browser takes
+9 % less on an M4, 122 -> 111 ms per second (means of 18 windows of 20 s, lower in 14), and 15 to 17 % less on the cloud
+machine (two windows of 50 s, without the drawing of the page). Rules that somebody deletes come back after up to a minute. What is left, in ms of guest time per second:
+kubelet 40 to 49, containerd 15 to 18, CoreDNS 4 to 6. The loops of the kubelet have fixed periods: its volume manager looks at all pods 10 times
+per second (17 % of its profile), the garbage collector of Go takes 12 %, the eviction manager 10 %, the list of the
+cgroups of all pods every 2 s 10 %, cAdvisor 10 %, the list of all containers every second 8 %. Not kept:
+
+- CoreDNS asked for its readiness every 10 instead of 2 s, and without its plugin `health`, which asks itself every
+  second: no difference.
+- Timers of the kubelet alone that may be 4 ms late: 0 and 2 % less for the browser (two windows of 40 s), noise.
+
+To see what runs: `kubectl get --raw "/api/v1/nodes/node-1/proxy/debug/pprof/profile?seconds=50"` for the kubelet (`trace?seconds=10`
+shows every goroutine), and for containerd `[plugins.'io.containerd.server.v1.debug']` with `address = '127.0.0.1:6061'`. The CPU
+time of programs that end at once is in that of their parent only (`cutime` in `/proc/<pid>/stat`). In a browser without a
+GPU, the page takes 35 ms per second to draw the blinking cursor of the terminal, which has nothing to do with the node.
+On the M4 (headless) a cursor that does not blink made no difference.
 
 **The images come from the store of the page** (2026-12-27, `node/agent/snapshots.go`, `ntab/nodeimages.ts`).
 containerd unpacked every image into its tmpfs, also a layer that the page had for its own pods. Now the

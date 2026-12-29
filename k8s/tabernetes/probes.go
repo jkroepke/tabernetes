@@ -119,6 +119,17 @@ func (tp *tabPod) probeLoop(ctx context.Context, v *vmPod, c *tabCtr, name strin
 			return
 		}
 		good := res != probe.Failure
+		if back := tp.n.away(); !good && back != nil {
+			// The browser of the node does not answer. That says nothing about the container, and on another
+			// machine the kubelet would still reach it.
+			select {
+			case <-ctx.Done():
+				return
+			case <-back:
+			}
+			ok, failed = 0, 0
+			continue
+		}
 		if res == probe.Warning {
 			c.event(corev1.EventTypeWarning, "ProbeWarning", name+" probe warning: "+out)
 		}

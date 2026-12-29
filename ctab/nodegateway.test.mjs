@@ -3,22 +3,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { Gateway, gatewayOption } from "./gateway.ts";
-import { HELLO, PortSocket, nodeDown, nodeGateway, nodeUp } from "./nodegateway.ts";
+import { Gateway } from "./gateway.ts";
+import { HELLO, PortSocket, nodeDown, nodeGateway, nodeMirror, nodeUp } from "./nodegateway.ts";
 
 const DNS = 7;
 
 // an agent: it answers hello, and DNS with its name
-function agent(name) {
+function agent(name, features) {
   const ports = [];
-  const open = async (tab) => {
+  const open = async (label, tab) => {
     const { port1, port2 } = new MessageChannel();
-    port1.tab = tab;
+    Object.assign(port1, { label, tab });
     ports.push(port1);
     port1.onmessage = ({ data }) => {
       if (data === null) { port1.close(); return; }
       const b = new Uint8Array(data);
-      if (b[0] === HELLO) port1.postMessage(data);
+      if (b[0] === HELLO) port1.postMessage(features === undefined ? data : Uint8Array.of(...b, features).buffer);
       if (b[0] === DNS) port1.postMessage(Uint8Array.of(...b.subarray(0, 5), ...new TextEncoder().encode(name)).buffer);
     };
     return port2;
@@ -82,4 +82,17 @@ test("a full channel looks like a full WebSocket", async () => {
   port1.close();
 });
 
-test("gateway: false", () => assert.equal(gatewayOption(false), false));
+test("a node gets images if its agent says so", async () => {
+  const older = agent("older"), newer = agent("newer", 1);
+  assert.equal(await nodeMirror.connect(), null);
+  await nodeUp("older", older.open);
+  assert.equal(await nodeMirror.connect(), null);
+  await nodeUp("newer", newer.open);
+  (await nodeMirror.connect("tab")).close();
+  assert.equal(newer.ports.at(-1).label, "mirror");
+  assert.equal(newer.ports.at(-1).tab, "tab");
+  nodeDown("older");
+  nodeDown("newer");
+  assert.equal(await nodeMirror.connect(), null);
+  for (const p of [...older.ports, ...newer.ports]) p.close();
+});

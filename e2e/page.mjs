@@ -4,7 +4,8 @@
 // mirror (Docker Hub with CORS headers).
 //
 //   /                  the page; /?old: as in a browser without JavaScript Promise Integration,
-//                      /?noframe: its policy forbids frames (ctab/isolated.ts)
+//                      /?noframe: its policy forbids frames (ctab/isolated.ts), /?nomirror: without a mirror,
+//                      /?extension=<value>: the option extension
 //   /npm               the page with the npm package (open.cjs), if NPM has one
 //   /v2/...            Docker Hub through curl, with CORS; what it sent is kept in CACHE
 //                      and not asked again (REFRESH=1: tags are)
@@ -19,6 +20,7 @@
 // INDEXER URL of the index of backend/ for docker.io (its mirror asks this server): the page starts pods with parts of an image
 // REGISTRIES  more registries that need no token, for example registry.k8s.io,quay.io
 // BACKEND URL of backend/, with the token as its fragment: the page has the option backend and no other mirror
+// MIRROR  URL of the Worker in contrib/cloudflare/: the images come from there. With INDEXER, pods start with parts of an image
 // RATE    MB/s of all blobs together, the ranges and the indexes too (default: no limit)
 // LINK    1: the files of the page have the same link as the blobs
 // ISOLATED 1: the page is cross-origin isolated by its own headers
@@ -58,7 +60,7 @@ const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.
 
 // ?old: a browser without JSPI, ?phone: one whose main pointer is a finger, ?noframe: no frames,
 // ?data: the URLs in data-* attributes, the old way to configure tabernetes.js, ?api: without a terminal,
-// ?own: without a shared worker
+// ?own: without a shared worker, ?images=node,mirrors&broken=<registry>: the ways to the images in that order, and a mirror of a registry that answers nothing
 const page = (query) => `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -71,14 +73,16 @@ ${query.has("noframe") ? '<meta http-equiv="Content-Security-Policy" content="fr
 ${query.has("old") ? "<script>delete WebAssembly.Suspending</script>" : ""}
 ${query.has("phone") ? '<script>{ const media = matchMedia; globalThis.matchMedia = (q) => media(q.replace("(pointer: coarse)", "all")); }</script>' : ""}
 <script type="module">
-import { createCluster, createNode, invited } from "./tabernetes.js";
+import { createCluster, createNode, findExtension, invited } from "./tabernetes.js";
 const options = {
   terminal: ${query.has("api") ? "undefined" : 'document.getElementById("tabernetes")'},
-  assets: "/", css: false, registry: ${JSON.stringify(env.BACKEND ? undefined : mirrors())}, hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
+  assets: "/", css: false, ${env.BACKEND || query.has("nomirror") ? "" : env.MIRROR ? `outgoing: ${JSON.stringify({ images: [{ url: env.MIRROR }, "extension", "node"] })},` : waysTo({ ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) }, query.get("images"))} hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
   onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; }, onStop: (how) => { globalThis.lastStop = how; },
   ${query.has("own") ? "sharedWorker: false," : ""}
 };
+globalThis.options = options;
+globalThis.findExtension = findExtension;
 if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(options);
 </script>
 `;
@@ -88,8 +92,15 @@ const dataAttributes = () => `
   data-vm-kernel="vm/vmlinux.wasm" data-vm-cpu="vm/a64-cpu.wasm" data-vm-init="vm/init" data-vm-node-kernel="vm/node/vmlinux.wasm"
   data-registry='${JSON.stringify(mirrors())}' data-hostname="test"`;
 
+// The option for the mirrors. A build before v3 has another one (bench/ and update.cjs run these).
+function waysTo(mirrors, images) {
+  if (!fs.readFileSync(path.join(dist, "tabernetes.js"), "utf8").includes("outgoing.images")) return `registry: ${JSON.stringify(mirrors)},`;
+  return `outgoing: ${JSON.stringify({ images: (images ?? "mirrors,extension,node").split(",").map((way) => (way === "mirrors" ? mirrors : way)) })},`;
+}
+
 function backend() {
   const [url, token] = (env.BACKEND ?? "").split("#");
+  if (env.MIRROR) return env.INDEXER && { url: new URL(env.INDEXER).origin, features: ["index"], registries: ["docker.io"] };
   return url && { url, token };
 }
 const mirrors = () => ({
@@ -111,7 +122,7 @@ const npmPage = `<!doctype html>
 <script type="module">
 import { createCluster } from "/npm/index.js";
 const frames = new URLSearchParams(location.search).get("frames");
-globalThis.cluster = createCluster({ terminal: document.getElementById("terminal"), assets: "/npm/assets/", registry: location.origin, frames: frames ?? undefined });
+globalThis.cluster = createCluster({ terminal: document.getElementById("terminal"), assets: "/npm/assets/", outgoing: { images: [{ "docker.io": location.origin }] }, frames: frames ?? undefined });
 </script>
 `;
 

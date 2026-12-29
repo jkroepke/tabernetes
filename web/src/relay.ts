@@ -18,9 +18,10 @@ export const b64url = (u8: Uint8Array) => btoa(String.fromCharCode(...u8)).repla
 const unb64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 const stream = (bytes: BlobPart, t: CompressionStream | DecompressionStream) => new Response(new Blob([bytes]).stream().pipeThrough(t)).arrayBuffer();
 
-// gatheringComplete waits until the offer or answer of pc has its addresses, at most timeout ms.
-export function gatheringComplete(pc: RTCPeerConnection, timeout: number) {
-  if (pc.iceGatheringState === "complete") return Promise.resolve();
+// gatheringComplete waits until the offer or answer of pc has its addresses, at most timeout ms. again: call it before an
+// ICE restart. The state is still "complete" then, in Chromium even after setLocalDescription.
+export function gatheringComplete(pc: RTCPeerConnection, timeout: number, again = false) {
+  if (pc.iceGatheringState === "complete" && !again) return Promise.resolve();
   return new Promise<void>((resolve) => {
     const t = setTimeout(resolve, timeout);
     pc.addEventListener("icegatheringstatechange", () => {
@@ -51,29 +52,36 @@ export function turnOption(turn: RTCIceServer | RTCIceServer[] | string | URL | 
 // (backend/turn): {iceServers}. Such a login is short, so each connection asks for one. Without an answer it goes on
 // without them.
 export function connection({ stun, turn }: ICE = {}) {
-  const own = Array.isArray(turn) ? turn : [];
-  const pc = new RTCPeerConnection({ iceServers: [...(stun ? [{ urls: stun }] : []), ...own] });
-  if (typeof turn === "string") asked.set(pc, addServers(pc, turn));
+  const iceServers = [...(stun ? [{ urls: stun }] : []), ...(Array.isArray(turn) ? turn : [])];
+  const pc = new RTCPeerConnection({ iceServers });
+  if (typeof turn === "string") {
+    const ask = () => addServers(pc, turn, iceServers);
+    asked.set(pc, { ask, answered: ask() });
+  }
   return pc;
 }
 
-const asked = new WeakMap<RTCPeerConnection, Promise<void>>();
-async function addServers(pc: RTCPeerConnection, turn: string) {
+const asked = new WeakMap<RTCPeerConnection, { ask(): Promise<void>; answered: Promise<void> }>();
+async function addServers(pc: RTCPeerConnection, turn: string, own: RTCIceServer[]) {
   const { url, headers } = mirrorEndpoint(turn); // a login in the URL becomes a header
   try {
     const res = await fetch(url, { headers: headers as Record<string, string>, cache: "no-store", signal: AbortSignal.timeout(3000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const { iceServers } = await res.json();
-    const config = pc.getConfiguration();
-    if (iceServers.length) pc.setConfiguration({ ...config, iceServers: [...config.iceServers!, ...iceServers] });
+    if (iceServers.length) pc.setConfiguration({ ...pc.getConfiguration(), iceServers: [...own, ...iceServers] });
   } catch (e) { console.warn(`tabernetes: no TURN server from ${url}:`, e); }
 }
 
-export async function described(pc: RTCPeerConnection) {
-  await asked.get(pc);
+// iceRestart: the offer is for a connection that was lost (restart in join.ts). The login of the TURN server may be over then.
+export async function described(pc: RTCPeerConnection, { iceRestart = false } = {}) {
+  const turn = asked.get(pc);
+  if (turn && iceRestart) turn.answered = turn.ask();
+  await turn?.answered;
   // the browser asks the servers from here on
-  await pc.setLocalDescription(pc.signalingState === "have-remote-offer" ? await pc.createAnswer() : await pc.createOffer());
-  await gatheringComplete(pc, 3000);
+  const sdp = pc.signalingState === "have-remote-offer" ? await pc.createAnswer() : await pc.createOffer({ iceRestart });
+  const gathered = gatheringComplete(pc, 3000, iceRestart);
+  await pc.setLocalDescription(sdp);
+  await gathered;
   return pc.localDescription!.sdp;
 }
 

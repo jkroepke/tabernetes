@@ -1,8 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
 )
 
 func TestLogBuffer(t *testing.T) {
@@ -57,5 +63,101 @@ func TestLogBufferFinish(t *testing.T) {
 	}
 	if _, err := b.Write([]byte("late output")); err == nil {
 		t.Fatal("accepted output after the container ended")
+	}
+}
+
+// The browser of a node does not answer for a while: its probes say nothing about the containers, and the node and
+// its pods are ready again afterwards.
+func TestAway(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "1"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "a"}}}}
+	n, _ := fakeNode(t, pod)
+	n.setAway(false)
+	if n.away() != nil {
+		t.Fatal("away from the start")
+	}
+	n.setAway(true)
+	n.setAway(true)
+	back := n.away()
+	if back == nil {
+		t.Fatal("not away")
+	}
+
+	tp := n.newPod(pod)
+	failed := make(chan bool, 1)
+	go tp.probeLoop(ctx, nil, tp.ctrs[0], "Liveness", &corev1.Probe{PeriodSeconds: 1, FailureThreshold: 2}, func(ok bool) bool { // a probe without a handler fails
+		failed <- ok
+		return true
+	})
+	select {
+	case <-failed:
+		t.Fatal("a probe counted while the browser did not answer")
+	case <-time.After(2500 * time.Millisecond):
+	}
+	n.setAway(false)
+	select {
+	case <-back:
+	default:
+		t.Fatal("nobody was told that it is back")
+	}
+	start := time.Now()
+	select {
+	case <-failed:
+		if time.Since(start) < 900*time.Millisecond {
+			t.Error("a failure from before counts")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the probes do not go on")
+	}
+}
+
+func TestReturned(t *testing.T) {
+	ctx := t.Context()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "1"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "a"}}}}
+	n, _ := fakeNode(t, pod)
+	node := n.node()
+	for i := range node.Status.Conditions {
+		node.Status.Conditions[i].Status = corev1.ConditionUnknown
+	}
+	if _, err := n.cs.CoreV1().Nodes().Create(ctx, node, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	tp := n.newPod(pod)
+	n.pods["1"] = tp
+	tp.phase = corev1.PodRunning
+	tp.setRunning(tp.ctrs[0], "", "vm")
+	ready := func() corev1.ConditionStatus {
+		p, err := n.cs.CoreV1().Pods("default").Get(ctx, "web", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, c := podutil.GetPodCondition(&p.Status, corev1.PodReady)
+		return c.Status
+	}
+	if ready() != corev1.ConditionTrue {
+		t.Fatal("the pod is not ready")
+	}
+	// as the node lifecycle controller does
+	p, _ := n.cs.CoreV1().Pods("default").Get(ctx, "web", metav1.GetOptions{})
+	_, c := podutil.GetPodCondition(&p.Status, corev1.PodReady)
+	c.Status = corev1.ConditionFalse
+	if _, err := n.cs.CoreV1().Pods("default").UpdateStatus(ctx, p, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	n.returned(ctx)
+	for end := time.Now().Add(3 * time.Second); ready() != corev1.ConditionTrue; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the pod is still not ready")
+		}
+	}
+	got, err := n.cs.CoreV1().Nodes().Get(ctx, n.name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range got.Status.Conditions {
+		if c.Type == corev1.NodeReady && c.Status != corev1.ConditionTrue {
+			t.Errorf("the node is not ready: %v", c)
+		}
 	}
 }

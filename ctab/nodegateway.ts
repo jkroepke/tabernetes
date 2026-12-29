@@ -1,4 +1,4 @@
-// The nodes of join --docker as gateways: the agent of such a node opens the connections of the
+// The nodes of join --docker as gateways, and as mirrors of the registries (nodeMirror below, "node" in the option outgoing): the agent of such a node opens the connections of the
 // pods in the browsers, as backend/gateway/ does, over data channels "gateway" of the WebRTC
 // connection that it has anyway. So nobody runs a server or sets a token, and private networks stay
 // closed.
@@ -12,8 +12,11 @@
 // message that comes right when the channel opens (2 of 24, 2026-12-28).
 export const HELLO = 8;
 
-/** Makes a data channel "gateway" to a node, through that tab if it can. */
-type Open = (tab?: string) => Promise<MessagePort>;
+// What the agent can do besides, in a byte behind its hello. An older one says nothing there.
+const MIRROR = 1;
+
+/** Makes a data channel to a node, "gateway" or "mirror", through that tab if it can. */
+type Open = (label: "gateway" | "mirror", tab?: string) => Promise<MessagePort>;
 type Watcher = (available: boolean) => void;
 /** What Gateway uses of a WebSocket. */
 export type Socket = Pick<PortSocket, "readyState" | "bufferedAmount" | "onopen" | "onmessage" | "onclose" | "send" | "close"> & { binaryType?: string };
@@ -23,7 +26,7 @@ const TIMEOUT = 15000;
 // The agent says something every 30 s.
 const QUIET = 75000;
 
-const nodes = new Map<string, { open: Open; ok: boolean }>(); // name -> {open, ok: its agent is a gateway}, in the order in which they came
+const nodes = new Map<string, { open: Open; ok: boolean; mirror: boolean }>(); // name -> {open, ok: its agent is a gateway, mirror: and gets images}, in the order in which they came
 const listeners = new Set<Watcher>();
 let available = false;
 function changed() {
@@ -37,14 +40,15 @@ function changed() {
 export async function nodeUp(name: string, open: Open) {
   const known = nodes.get(name);
   if (known) { known.open = open; return; }
-  const node = { open, ok: false };
+  const node = { open, ok: false, mirror: false };
   nodes.set(name, node);
-  const socket = new PortSocket(open());
+  const socket = new PortSocket(open("gateway"));
   node.ok = await new Promise<boolean>((resolve) => {
     const t = setTimeout(resolve, TIMEOUT, false);
     socket.onopen = () => { clearTimeout(t); resolve(true); };
     socket.onclose = () => { clearTimeout(t); resolve(false); };
   });
+  node.mirror = (socket.features & MIRROR) !== 0;
   socket.close();
   if (nodes.get(name) !== node) return; // gone meanwhile
   if (!node.ok) nodes.delete(name); // the next connection asks again
@@ -61,13 +65,21 @@ export const nodeGateway = {
   /** fn(available) runs when that changes. Returns what ends it. */
   watch(fn: Watcher) { listeners.add(fn); return () => { listeners.delete(fn); }; },
   /** Resolves to a MessagePort to the first node that answers, or null. */
-  async connect(tab?: string): Promise<MessagePort | null> {
-    for (const node of [...nodes.values()].filter((n) => n.ok)) {
-      try { return await node.open(tab); } catch { /* the next node */ }
-    }
-    return null;
-  },
+  connect: (tab?: string) => connect("gateway", (n) => n.ok, tab),
 };
+
+/** The nodes as mirrors: a request for an image goes over a channel of its own (vm/api/overport.ts, node/agent/mirror.go). */
+export const nodeMirror = {
+  /** As connect of nodeGateway, for one request. */
+  connect: (tab?: string) => connect("mirror", (n) => n.mirror, tab),
+};
+
+async function connect(label: "gateway" | "mirror", can: (node: { ok: boolean; mirror: boolean }) => boolean, tab?: string): Promise<MessagePort | null> {
+  for (const node of [...nodes.values()].filter(can)) {
+    try { return await node.open(label, tab); } catch { /* the next node */ }
+  }
+  return null;
+}
 
 /**
  * What Gateway (gateway.ts) uses of a WebSocket, over the MessagePort of a data channel (pipe in tabs.ts).
@@ -78,6 +90,8 @@ export class PortSocket {
   #quiet: ReturnType<typeof setTimeout> | 0 = 0;
   declare readyState: number;
   declare bufferedAmount: number;
+  /** of the agent, once the socket is open */
+  declare features: number;
   declare onopen: (() => void) | null;
   declare onmessage: ((e: { data: ArrayBuffer }) => void) | null;
   declare onclose: ((e: { code: number; reason: string }) => void) | null;
@@ -85,6 +99,7 @@ export class PortSocket {
   constructor(port: Promise<MessagePort | null>) {
     this.readyState = 0;
     this.bufferedAmount = 0;
+    this.features = 0;
     this.onopen = this.onmessage = this.onclose = null;
     port.then((p) => {
       if (!p) { this.#end(); return; }
@@ -120,6 +135,7 @@ export class PortSocket {
     if (new Uint8Array(data)[0] !== HELLO) { this.onmessage?.({ data }); return; }
     this.#heard();
     if (this.readyState === 1) return;
+    this.features = new Uint8Array(data)[5] ?? 0;
     this.readyState = 1;
     this.onopen?.();
   }

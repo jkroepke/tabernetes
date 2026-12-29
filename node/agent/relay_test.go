@@ -18,9 +18,10 @@ import (
 // fakeNtfy is enough of an ntfy server for the relay: POST /<topic> and a
 // streamed GET /<topic>/json.
 type fakeNtfy struct {
-	mu   sync.Mutex
-	subs map[string][]chan string
-	msgs map[string][]string
+	mu      sync.Mutex
+	subs    map[string][]chan string
+	msgs    map[string][]string
+	streams int
 }
 
 func (f *fakeNtfy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -39,6 +40,7 @@ func (f *fakeNtfy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c := make(chan string, 16)
 		f.mu.Lock()
 		f.subs[parts[0]] = append(f.subs[parts[0]], c)
+		f.streams++
 		old := f.msgs[parts[0]]
 		f.mu.Unlock()
 		fmt.Fprintln(w, `{"event":"open"}`)
@@ -113,6 +115,22 @@ func TestRelay(t *testing.T) {
 		t.Fatalf("answered %q too", got)
 	case <-time.After(300 * time.Millisecond):
 	}
+	// A tab is lost: the next stream has each offer once too.
+	node.renew()
+	send(tab, relayMsg{SDP: "offer-2", Reply: "tabernetes-r4", Time: now})
+	select {
+	case got := <-answered:
+		if got != "offer-2" {
+			t.Fatalf("answered %q after renew", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no offer after renew")
+	}
+	f.mu.Lock()
+	if f.streams != 2 {
+		t.Errorf("%d streams, want 2", f.streams)
+	}
+	f.mu.Unlock()
 	// The answer is on the reply topic, sealed with the key.
 	deadline := time.Now().Add(5 * time.Second)
 	for {

@@ -43,6 +43,8 @@ pub fn host_price() -> [u32; 2] {
 pub unsafe fn price(n: u32) -> u32 {
     PRICE[0] + PRICE[1] * n
 }
+/// So many modules of a page count for the price of the next one if that one gets a new entry (`entries`).
+const MADE_BEFORE: u32 = 2;
 /// The first look at a page
 pub unsafe fn first() -> u32 {
     (price(0) / 4).max(1)
@@ -221,6 +223,15 @@ unsafe fn module(slot: usize) -> Module {
     core::mem::transmute(SLOT_BASE as usize + slot)
 }
 const MAX_BLOCK: usize = 48;
+/// A block with AES or PMULL is longer: the loops of AES-GCM have 175 instructions, and what a register
+/// is between two rounds (`Jit::kept`) ends with the block.
+const LONG_BLOCK: usize = 240;
+/// labels for bails in a block (`Jit::owed`)
+const MAX_OWED: usize = 64;
+/// Does a block of `n` instructions end before the instruction at `i`?
+unsafe fn full(src: &Source, n: usize, i: usize) -> bool {
+    n >= MAX_BLOCK && (n >= LONG_BLOCK || !(i.saturating_sub(24)..(i + 8).min(1024)).any(|k| bit(&src.ran, k) && crypto_code::is_long(src.code[k])))
+}
 /// cells of a page
 const NCELLS: u32 = 128;
 const CELL_GROUPS: u32 = (BLOCK_MAPS - CELLS) / (NCELLS * 16);
@@ -294,7 +305,7 @@ const VT_END: u32 = VH + 11;
 const SUM: u32 = VH + 8;
 /// lanes of results of a window that were rounded to the smallest normal number (`no_tie`)
 const TIE: u32 = VH + 10;
-const N_LOCALS: usize = (VT_END + 16) as usize;
+const N_LOCALS: usize = crypto_code::LOCALS as usize;
 /// A call of the program is a call of the module of its target up to this depth, so that
 /// the return is a return: the engine and the CPU predict it, and the caller has its
 /// instance and its memory at hand again. Deeper calls are jumps, and they are counted, so
@@ -490,121 +501,40 @@ fn leaf_use(op: Op, insn: u32) -> Option<(u64, u64, bool, bool)> {
     None
 }
 
-/// A number for the instructions of a function that is compiled in the place of its call;
-/// how many they are is in its low bits.
-unsafe fn leaf_hash(words: *const u32, n: u32) -> u32 {
-    let mut h = 0x811c_9dc5u32;
+/// A number for the instructions of a function that is compiled in the place of its call. The cell of the
+/// call has it beside the address: so two calls that share a cell do not take the other's.
+unsafe fn leaf_mark(words: *const u32, n: u32) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64 ^ n as u64;
     for k in 0..n as usize {
-        h = (h ^ *words.add(k)).wrapping_mul(0x0100_0193);
-        h ^= h >> 15;
+        h = (h ^ *words.add(k) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        h ^= h >> 29;
     }
-    h << 5 | n
-}
-/// What the cell of a call has beside the address if the function there is in the place of the call.
-/// Two calls that share a cell must not take the other's: the addresses of two functions of a
-/// program mostly differ in the lower half of their bits, so the number is in the upper half.
-fn leaf_mark(h: u32) -> u64 {
-    (h as u64) << 16
+    h
 }
 
-/// The functions of other pages that modules have in the place of a call: the number of each
-/// (`leaf_hash`, 0: a free place) and then its instructions. A module names its function by the place
-/// in this list, so that `inline_helper` compares the instructions themselves: two functions can have
-/// the same number (`mov w0, #4449; ret` and `mov w0, #13378; ret` do), and a module went on
-/// with the first one after the program had written the second one to its address.
-///
-/// The number says where a function goes. So it has the same place in nearly every machine, and a
-/// module can go to all of them (`ahead.rs`).
-#[repr(C)]
-pub struct Leaves {
-    pub count: u32,
-    at: [[u32; 1 + LEAF as usize]; LEAF_PLACES],
-}
-/// so many places in a row can be the one of a function
-const LEAF_WAYS: usize = 4;
-#[cfg(not(feature = "smp"))]
-const LEAF_PLACES: usize = 2048;
-/// one list for all CPUs, which never starts again
-#[cfg(feature = "smp")]
-const LEAF_PLACES: usize = 8192;
-#[cfg(not(feature = "smp"))]
-static mut LIST: Leaves = Leaves { count: 0, at: [[0; 1 + LEAF as usize]; LEAF_PLACES] };
-#[cfg(not(feature = "smp"))]
-pub const LEAVES: *mut Leaves = &raw mut LIST;
-#[cfg(feature = "smp")]
-pub const LEAVES: *mut Leaves = crate::share::LEAVES as *mut Leaves;
-/// All pages were dropped (`pages::flush`), so no module of before is entered again: the next
-/// compile starts the list again. Not at once: a module may still run.
-pub static mut LEAVES_OLD: bool = false;
-
-/// The place of a function in `LEAVES`; with `at`, whether that is one. None when there is no room,
-/// and for a function with the number of another one in the list: the cells tell functions apart by
-/// their numbers.
-unsafe fn leaf_place(words: *const u32, n: u32, at: Option<u32>) -> Option<u32> {
-    let l = &mut *LEAVES;
-    #[cfg(not(feature = "smp"))]
-    if LEAVES_OLD {
-        LEAVES_OLD = false;
-        l.count = 0;
-        l.at = [[0; 1 + LEAF as usize]; LEAF_PLACES];
-    }
-    #[cfg(feature = "smp")]
-    let _held = crate::share::Lock::new();
-    let h = leaf_hash(words, n);
-    let (mut free, mut there) = (None, None);
-    for k in 0..LEAF_WAYS {
-        let i = ((h >> 5) as usize + k) % LEAF_PLACES;
-        let e = &l.at[i];
-        let wanted = at.is_none_or(|at| at as usize == i);
-        if e[0] == h {
-            if (0..n as usize).any(|k| e[1 + k] != *words.add(k)) {
-                return None;
-            }
-            if wanted {
-                there = there.or(Some(i as u32));
-            }
-        } else if e[0] == 0 && wanted {
-            free = free.or(Some(i));
-        }
-    }
-    if there.is_some() {
-        return there;
-    }
-    let i = free?;
-    for k in 0..n as usize {
-        l.at[i][1 + k] = *words.add(k);
-    }
-    l.at[i][0] = h;
-    l.count += 1;
-    Some(i as u32)
-}
-
-/// Are the instructions at the pc of the registers the ones that a module has in the place
-/// of a call (`at` is their place in `LEAVES`)? Then the cell gets the address. If not, the
-/// cell counts it: after INLINE_MISSES times the module does not ask any more.
-extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, at: i32) -> i32 {
+/// Are the instructions at the pc of the registers the `n` ones at LEAF_AT, which a module has in the
+/// place of a call? Then the cell gets the address. If not, the cell counts it: after INLINE_MISSES
+/// times the module does not ask any more.
+extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, n: i32) -> i32 {
     unsafe {
         let pc = (*r).pc;
         let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
-        if (*e).x == pc >> 12 && pc & 3 == 0 && (at as usize) < LEAF_PLACES {
-            let leaf = (&raw const (*LEAVES).at[at as usize]) as *const u32;
-            let (h, n) = (*leaf, *leaf & 31);
+        if (*e).x == pc >> 12 && pc & 3 == 0 {
+            let leaf = crate::layout::LEAF_AT as *const u32;
             let host = (pc as u32).wrapping_add((*e).addend);
-            if n != 0 && (host & 0xfff) + n * 4 <= 4096 {
-                let same = || (0..n as usize).all(|k| (host as *const u32).add(k).read_volatile() == *leaf.add(1 + k));
-                if same() {
-                    // a change of that page makes the cells invalid
-                    let s = pages::get(host & !0xfff);
-                    (*pages::meta(s)).flags |= pages::PAGE_INL;
-                    // A CPU that changes the code writes it first and looks then who has it (`pages::ran_on`): what
-                    // is the same after the fence is what the memory has, or its change is one of this CPU too.
-                    #[cfg(feature = "smp")]
-                    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-                    if !cfg!(feature = "smp") || same() {
-                        *(cell as *mut u64) = mmu::cell_for(pc, true) ^ leaf_mark(h);
-                        *((cell + 12) as *mut u32) = 0;
-                        return 1;
-                    }
+            let same = || (0..n as usize).all(|k| (host as *const u32).add(k).read_volatile() == *leaf.add(k));
+            if (host & 0xfff) + n as u32 * 4 <= 4096 && same() {
+                // a change of that page makes the cells invalid
+                let s = pages::get(host & !0xfff);
+                (*pages::meta(s)).flags |= pages::PAGE_INL;
+                // A CPU that changes the code writes it first and looks then who has it (`pages::ran_on`): what
+                // is the same after the fence is what the memory has, or its change is one of this CPU too.
+                #[cfg(feature = "smp")]
+                core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                if !cfg!(feature = "smp") || same() {
+                    *(cell as *mut u64) = mmu::cell_for(pc, true) ^ leaf_mark(leaf, n as u32);
+                    *((cell + 12) as *mut u32) = 0;
+                    return 1;
                 }
             }
         }
@@ -622,10 +552,11 @@ fn stays(op: Op) -> bool {
 }
 
 /// Can the function at `words` be compiled in the place of its call: a few instructions without a
-/// jump and a RET? How many they are with it. `room`: how many are in its page, `reg`: the register
-/// of a BLR. A bail in the middle of them makes the interpreter run the call and all of them again,
-/// so nothing that they read may be written before an instruction that can bail, and no store may
-/// come before one.
+/// jump, and a RET? Or, for a BL, a jump through X16 or X17: that is a stub of the PLT, which looks up
+/// where a function of another library is. How many they are with it. `room`: how many are in its page,
+/// `reg`: the register of a BLR. A bail in the middle of them makes the interpreter run the call and all
+/// of them again, so nothing that they read may be written before an instruction that can bail, and no
+/// store may come before one.
 unsafe fn leaf(words: *const u32, room: usize, reg: Option<u32>) -> Option<u32> {
     // the interpreter reads the register of a BLR again, too
     let (mut written, mut livein, mut stored) = (0u64, reg.map_or(0, |r| 1u64 << r), false);
@@ -634,6 +565,9 @@ unsafe fn leaf(words: *const u32, room: usize, reg: Option<u32>) -> Option<u32> 
         let op = decode(insn);
         if op == Op::Ret {
             return ((insn >> 5) & 31 == 30).then_some(k as u32 + 1);
+        }
+        if op == Op::Br {
+            return (reg.is_none() && matches!((insn >> 5) & 31, 16 | 17)).then_some(k as u32 + 1);
         }
         if reg.is_some() && matches!(op, Op::Adr | Op::Adrp) {
             return None;
@@ -657,10 +591,8 @@ unsafe fn leaf(words: *const u32, room: usize, reg: Option<u32>) -> Option<u32> 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Callee {
-    /// the instruction that calls it
+    /// the instruction that calls it, and how many the function has
     from: u32,
-    /// its place in `LEAVES`, and how many instructions it has
-    at: u32,
     n: u32,
     words: [u32; LEAF as usize],
 }
@@ -783,12 +715,10 @@ pub unsafe fn look(slot: usize, va: u64, src: &mut Source) -> bool {
         let Some(len) = leaf(words, room, reg) else {
             continue;
         };
-        if let Some(at) = leaf_place(words, len, None) {
-            let c = &mut src.callee[n];
-            (c.from, c.at, c.n) = (i as u32, at, len);
-            c.words[..len as usize].copy_from_slice(core::slice::from_raw_parts(words, len as usize));
-            n += 1;
-        }
+        let c = &mut src.callee[n];
+        (c.from, c.n) = (i as u32, len);
+        c.words[..len as usize].copy_from_slice(core::slice::from_raw_parts(words, len as usize));
+        n += 1;
     }
     src.callees = n as u32;
     if chance {
@@ -823,7 +753,7 @@ unsafe fn in_loop(src: &Source, jumps: &[u32; 32], i: usize) -> bool {
     }
     let first = (0..i).rfind(|&k| starts(k)).unwrap_or(0);
     // (a longer one is several blocks anyway)
-    let last = (i + 1..1024.min(first + MAX_BLOCK)).find(|&k| !bit(&src.ran, k) || starts(k)).unwrap_or(1024.min(first + MAX_BLOCK));
+    let last = (i + 1..1024).find(|&k| !bit(&src.ran, k) || starts(k) || full(src, k - first, k)).unwrap_or(1024);
     (i..last).any(|k| decode(src.code[k]) != Op::Bl && jump_target(src.code[k], k) == Some(first as i64))
 }
 
@@ -859,6 +789,14 @@ struct Jit {
     exact: bool,
     /// V registers whose four words are in locals too (the register, 32: none, the locals)
     lanes: [(u32, [u32; 4]); 2],
+    /// V registers whose value is not in their local but in another form (`crypto_code::L_*`, 0: it is there)
+    kept: [u8; 32],
+    /// V registers that are in locals as a key of AESE and of AESD, and with the bits of each half reversed. A local
+    /// has one meaning in a block, because what is there before a loop is there in each turn.
+    keys: [u32; 2],
+    reversed: u32,
+    /// tables of `crypto` that are in locals
+    tabs: u64,
     /// the block is a loop: a jump to its start is a jump to the label around it
     in_loop: bool,
     /// first instruction of the block and the instruction that is compiled now
@@ -891,9 +829,9 @@ struct Jit {
     ncells: u32,
     /// the local of the module for each local of the JIT (0: not used yet), the types of
     /// the locals of the module and their number with the parameters
-    lmap: [u8; N_LOCALS],
+    lmap: [u16; N_LOCALS],
     ltype: [u8; N_LOCALS],
-    nloc: u8,
+    nloc: u16,
     /// calls that are compiled as the instructions of their target
     inlined: u32,
     /// the instruction that is compiled now calls a function of the CPU (2), the function
@@ -916,7 +854,7 @@ struct Jit {
     /// The bails of a block that have to store registers go to labels at its end. The code behind one
     /// stores what its bails need more than the ones before them, and goes on with the code of those:
     /// so a register is stored in one place, not after each of its writes.
-    owed: [(Set, bool); MAX_BLOCK],
+    owed: [(Set, bool); MAX_OWED],
     /// labels that are open, that are in use, and all registers that their code stores
     owing: usize,
     owes: usize,
@@ -1117,6 +1055,7 @@ struct State {
     low: [u8; 32],
     finite: [u32; 2],
     normal: [u32; 2],
+    kept: ([u8; 32], [u32; 2], u32, u64),
 }
 
 impl Jit {
@@ -1134,6 +1073,7 @@ impl Jit {
             low: self.low,
             finite: self.finite,
             normal: self.normal,
+            kept: (self.kept, self.keys, self.reversed, self.tabs),
         }
     }
     fn back(&mut self, s: &State) {
@@ -1142,6 +1082,7 @@ impl Jit {
         [self.stale, self.always, self.owe] = s.sets;
         (self.owes, self.wrong) = (s.owes, s.wrong);
         (self.low, self.finite, self.normal) = (s.low, s.finite, s.normal);
+        (self.kept, self.keys, self.reversed, self.tabs) = s.kept;
     }
     fn new(src: *const Source) -> Jit {
         // SAFETY: a value of zeroes is one of every field
@@ -1150,7 +1091,7 @@ impl Jit {
         j.src = src;
         j.fl = FL_MEM;
         j.cells = CELLS;
-        j.nloc = L_X as u8;
+        j.nloc = L_X as u16;
         j
     }
     #[inline(always)]
@@ -1203,8 +1144,10 @@ impl Jit {
                 0x7b
             } else if l < VT_END + 8 {
                 0x7f
-            } else {
+            } else if l < VT_END + 16 {
                 0x7e
+            } else {
+                crypto_code::local_type(l)
             };
             self.nloc += 1;
         }
@@ -1438,6 +1381,8 @@ impl Jit {
         if self.owing == 0 {
             return;
         }
+        // the bails have settled what they need
+        self.kept = [0; 32];
         if falls {
             self.br(self.owing as u32);
         }
@@ -1527,6 +1472,7 @@ impl Jit {
         }
     }
     unsafe fn open_window(&mut self, last: usize) {
+        self.make_all(!0);
         let first = self.cur;
         let (read, written) = uses(first, last);
         // what it reads and writes has to be there for the way back
@@ -1626,6 +1572,9 @@ impl Jit {
                 self.save_flags();
             }
         }
+        if FLOW.on {
+            self.make_all(FLOW.keep[t] | FLOW.held[t] | self.stale);
+        }
         if FLOW.on && self.in_loop && t == self.start {
             self.flush(FLOW.back[t]);
             self.wrong |= FLOW.held[t] & !set_of(self.loaded, self.vloaded) | self.stale & !(self.turn | FLOW.back[t]) != 0;
@@ -1675,6 +1624,7 @@ impl Jit {
         self.get(L_V + n);
     }
     unsafe fn usev(&mut self, n: u32) {
+        self.make(n);
         let bit = 1 << n;
         if self.vloaded & bit == 0 {
             self.vread |= bit;
@@ -1702,6 +1652,7 @@ impl Jit {
         }
     }
     unsafe fn vstore(&mut self, n: u32) {
+        self.make(n);
         self.cnt(8);
         self.regs();
         self.get(L_V + n);
@@ -1715,6 +1666,9 @@ impl Jit {
             self.vcopy = (32, 32);
         }
         self.low[n as usize] = 16;
+        self.kept[n as usize] = 0;
+        self.keys = self.keys.map(|k| k & !(1 << n));
+        self.reversed &= !(1 << n);
         for f in self.finite.iter_mut().chain(&mut self.normal) {
             *f &= !(1 << n);
         }
@@ -1847,9 +1801,21 @@ impl Jit {
         } else {
             (self.w.first, self.w.last + 1 - self.w.first)
         };
+        let label = self.owe();
+        // registers that these labels store, whose value is still to be made
+        let late = if label == 0 { 0 } else { self.unsettled(self.owe) };
+        if late != 0 {
+            self.if_();
+            self.make_all(late);
+        }
         self.c32((at | (at - self.start) << 10 | again << 20) as u32);
         self.set(L_IDX);
-        let label = self.owe();
+        if late != 0 {
+            let d = self.extra + self.in_loop as u32 + self.owing as u32 - label;
+            self.br(d);
+            self.end();
+            return;
+        }
         self.b(0x0d);
         let d = self.extra + if label == 0 { self.outer } else { self.in_loop as u32 + self.owing as u32 - label };
         self.u(d);
@@ -2007,9 +1973,9 @@ impl Jit {
         self.b(0x7c);
     }
     /// The function that the current instruction calls, if it can be compiled here: its
-    /// instructions, how many, and its place in `LEAVES` if a cell has to say that they are the ones
-    /// at the target. `off`: the distance of a BL.
-    unsafe fn callee(&self, off: Option<i64>) -> Option<(*const u32, u32, Option<u32>)> {
+    /// instructions, how many, and whether a cell has to say that they are the ones at the target.
+    /// `off`: the distance of a BL.
+    unsafe fn callee(&self, off: Option<i64>) -> Option<(*const u32, u32, bool)> {
         let src = &*self.src;
         if self.cur >= 1023 || self.noinl[self.cur] {
             return None;
@@ -2019,19 +1985,18 @@ impl Jit {
             let words = src.code.as_ptr().add(t as usize);
             let n = leaf(words, 1024 - t as usize, None)?;
             // the page drops its module when code changes that ran in it
-            return (t as usize..t as usize + n as usize).all(|i| bit(&src.ran, i)).then_some((words, n, None));
+            return (t as usize..t as usize + n as usize).all(|i| bit(&src.ran, i)).then_some((words, n, false));
         }
         let c = src.callee[..src.callees as usize].iter().find(|c| c.from as usize == self.cur)?;
-        Some((c.words.as_ptr(), c.n, Some(c.at)))
+        Some((c.words.as_ptr(), c.n, true))
     }
     /// The code of a call whose target is the function `words`: its instructions in the
     /// place of the call (X30 is written; the target of a BLR is in NPC). For another page
     /// a cell says that the address has these instructions (`inline_helper`); if not, the
-    /// call is a call.
-    unsafe fn inline(&mut self, to: Option<i64>, words: *const u32, n: u32, at: Option<u32>) -> bool {
+    /// call is a call. None: they cannot be compiled, and Done::End if they end with a jump.
+    unsafe fn inline(&mut self, to: Option<i64>, words: *const u32, n: u32, ask: bool) -> Option<Done> {
         let (before, cells0) = (self.state(), self.ncells);
-        if let Some(at) = at {
-            let h = leaf_hash(words, n);
+        if ask {
             let site = (self.ncells % NCELLS) * 16;
             self.ncells += 1;
             if let Some(off) = to {
@@ -2044,7 +2009,7 @@ impl Jit {
             self.b(0x85);
             self.get(NPC);
             self.b(0x85);
-            self.c64(leaf_mark(h));
+            self.c64(leaf_mark(words, n));
             self.b(0x52);
             self.if_();
             // not the address of the last time: ask, unless this call goes to other
@@ -2058,9 +2023,15 @@ impl Jit {
             self.regs();
             self.get(NPC);
             self.mem(0x37, 3, 256);
+            for k in 0..n.div_ceil(2) {
+                let word = |k: u32| if k < n { *words.add(k as usize) as u64 } else { 0 };
+                self.own(LEAF_AT);
+                self.c64(word(2 * k) | word(2 * k + 1) << 32);
+                self.mem(0x37, 3, off(LEAF_AT) + 8 * k);
+            }
             self.regs();
             self.own_ptr(self.cells + site);
-            self.c32(at);
+            self.c32(n);
             self.cpu_call(inline_helper);
             self.b(0x45);
             self.set(INL);
@@ -2095,7 +2066,7 @@ impl Jit {
                 self.back(&before);
                 self.ncells = cells0;
                 self.noinl[self.cur] = true;
-                return false;
+                return None;
             }
         }
         self.inlined += 1;
@@ -2107,7 +2078,16 @@ impl Jit {
         for _ in 0..n {
             self.prof_add(Some(self.cur as u32 * 8), 0);
         }
-        true
+        let last = *words.add(n as usize - 1);
+        if decode(last) == Op::Br {
+            // the call itself: the function there returns behind it
+            self.save_flags();
+            self.count();
+            self.rz((last >> 5) & 31, true);
+            self.goto_dyn(Op::Blr);
+            return Some(Done::End);
+        }
+        Some(Done::Next)
     }
     /// loads a field of the cell of a site
     unsafe fn cell(&mut self, site: u32, op: u8, align: u32, field: u32) {
@@ -3556,9 +3536,9 @@ impl Jit {
                 if op == Op::Bl {
                     self.pcrel(4);
                     self.wz(30, true);
-                    if let Some((words, n, at)) = self.callee(Some(off)) {
-                        if self.inline(Some(off), words, n, at) {
-                            return Done::Next;
+                    if let Some((words, n, ask)) = self.callee(Some(off)) {
+                        if let Some(done) = self.inline(Some(off), words, n, ask) {
+                            return done;
                         }
                     }
                 }
@@ -3597,14 +3577,14 @@ impl Jit {
             }
             Op::Br | Op::Blr | Op::Ret => {
                 if op == Op::Blr {
-                    if let Some((words, n, at)) = self.callee(None) {
+                    if let Some((words, n, ask)) = self.callee(None) {
                         let before = self.state();
                         self.rz(rn, true);
                         self.set(NPC);
                         self.pcrel(4);
                         self.wz(30, true);
-                        if self.inline(None, words, n, at) {
-                            return Done::Next;
+                        if let Some(done) = self.inline(None, words, n, ask) {
+                            return done;
                         }
                         self.back(&before);
                     }
@@ -5515,8 +5495,9 @@ impl Jit {
     /// self.p: (start, length) of the module.
     unsafe fn assemble(&mut self, locals: bool) -> (u32, u32) {
         let body_end = self.p;
-        // the code first: it may use more locals
-        const CODE: u32 = JIT_BUF + 0x400;
+        // the code first: it may use more locals. The list of these goes below it, two bytes for each at most
+        const CODE: u32 = JIT_BUF + 0x1000;
+        const _: () = assert!(N_LOCALS * 2 + 8 < 0x1000);
         self.p = CODE as *mut u8;
         if locals {
             self.get(L_PC);
@@ -6193,8 +6174,10 @@ pub unsafe fn init() {
 /// this one, a bit for each instruction, lead into it. `fp` is the one of `Made`.
 pub unsafe fn entries(slot: usize, starts: &[u32; 32], fp: u32) {
     let (pm, ops) = (pages::meta(slot), pages::ops(slot));
+    let mut new = false;
     for i in 0..1024 {
         if bit(starts, i) {
+            new |= (*ops.add(i)).kind != hot::k::Jit;
             (*ops.add(i)).kind = hot::k::Jit;
         } else if (*ops.add(i)).kind == hot::k::Jit {
             *(ops.add(i) as *mut u64) = hot::prepare(*(((*pm).key - 1) as *const u32).add(i), i as u32);
@@ -6205,7 +6188,10 @@ pub unsafe fn entries(slot: usize, starts: &[u32; 32], fp: u32) {
         // the cells that lead here did not look at FPCR
         mmu::renew();
     }
-    (*pm).flags = ((*pm).flags & !(PAGE_FP | PAGE_FZ) | pages::PAGE_SEEN | pages::PAGE_JIT | fp) + pages::PAGE_MODULE;
+    // Each module doubles the price of the next one, so that a page is not compiled for good for instructions
+    // that only the interpreter runs. A module with a new entry is another case: an entry comes only once.
+    let more = if new && (*pm).flags / pages::PAGE_MODULE >= MADE_BEFORE { 0 } else { pages::PAGE_MODULE };
+    (*pm).flags = ((*pm).flags & !(PAGE_FP | PAGE_FZ) | pages::PAGE_SEEN | pages::PAGE_JIT | fp) + more;
     hot::join(ops, 0, 1024);
 }
 
@@ -6256,11 +6242,11 @@ pub unsafe fn put(slot: usize, made: &Made) -> bool {
     true
 }
 
-/// A module that was made for another machine too: `ran` is in it, and the functions of other pages
-/// `callees`. False: it names a place that has something else here.
+/// A module that was made for another machine too: `ran` is in it. False: it names a map that is another
+/// one here.
 #[cfg(not(feature = "smp"))]
-pub unsafe fn adopt(slot: usize, made: &Made, ran: &[u32; 32], callees: &[Callee]) -> bool {
-    if made.map != 0 && !claim(made.map as usize - 1, &made.starts) || !callees.iter().all(|c| leaf_place(c.words.as_ptr(), c.n, Some(c.at)).is_some()) {
+pub unsafe fn adopt(slot: usize, made: &Made, ran: &[u32; 32]) -> bool {
+    if made.map != 0 && !claim(made.map as usize - 1, &made.starts) {
         return false;
     }
     // They count as ones that ran, so that a change of them is one of the module.
@@ -6503,7 +6489,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         let op = decode(insn);
         // What is known of the values of V registers holds up to the end of a block, here as in the code
         // that is made below: an instruction does the same in both.
-        if run == 0 || run >= MAX_BLOCK || j.leader[i] != 0 {
+        if run == 0 || full(src, run, i) || j.leader[i] != 0 {
             run = 0;
             (j.low, j.finite, j.normal) = ([16; 32], [0; 2], [0; 2]);
         }
@@ -6526,6 +6512,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         j.fl = FL_MEM;
         j.vcopy = (32, 32);
         j.lanes = [crypto_code::NO_LANES; 2];
+        (j.kept, j.keys, j.reversed, j.tabs) = ([0; 32], [0; 2], 0, 0);
         let end = match op {
             Op::Udf => Done::Unsupported,
             _ => j.insn(insn),
@@ -6542,6 +6529,8 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         next[i] = end == Done::Next;
         if end == Done::Unsupported {
             unsup[i] = true;
+            // for `next_use`: it ends the block
+            FLOW.reads[i] = !0;
             run = 0;
             if !FORCE && !UNSUP.contains(&insn) {
                 UNSUP[UNSUP_N & 63] = insn;
@@ -6561,7 +6550,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             continue;
         }
         ok[i] = true;
-        if run == 0 || run >= MAX_BLOCK {
+        if run == 0 || full(src, run, i) {
             j.leader[i] = 1;
         }
         if j.leader[i] != 0 {
@@ -6624,7 +6613,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     j.inlined = 0;
     j.fp = false;
     j.lmap = [0; N_LOCALS];
-    j.nloc = L_X as u8;
+    j.nloc = L_X as u16;
     j.p = BODY as *mut u8;
     j.extra = 0;
     // the loop around the dispatch, the blocks of the exits (a jump, a return, a call), the
@@ -6723,6 +6712,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         j.stale = if keep { FLOW.stale[l] } else { 0 };
         j.vcopy = (32, 32);
         j.lanes = [crypto_code::NO_LANES; 2];
+        (j.kept, j.keys, j.reversed, j.tabs) = ([0; 32], [0; 2], 0, 0);
         (j.low, j.finite, j.normal) = ([16; 32], [0; 2], [0; 2]);
         j.start = l;
         j.led = [0; 2];
@@ -6769,7 +6759,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                 }
                 i += 1;
             }
-            j.owing = j.owing.min(MAX_BLOCK);
+            j.owing = j.owing.min(MAX_OWED);
             if j.owing != 0 {
                 for _ in 0..=j.owing {
                     j.b(0x02);
@@ -6791,6 +6781,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             if keep {
                 j.stale = j.turn;
             }
+            j.before_loop(l, end);
             j.b(0x03);
             j.b(0x40);
             j.outer += 1;
@@ -6845,6 +6836,13 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                     crate::prof::entry(f, decode(j.word(f)) as u16, j.helped, 2 | (j.in_loop as u8) << 2, 0, j.word(f));
                 }
             }
+            // A block can be much longer than what is free behind the limit, an instruction and the end of a
+            // block are not
+            if j.p as u32 > BODY_LIMIT {
+                FINAL = false;
+                FLOW.on = false;
+                return Some(NOTHING);
+            }
             match done {
                 Done::Next => i = j.cur + 1,
                 _ => break,
@@ -6862,6 +6860,8 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             return None;
         }
         if j.p as u32 > BODY_LIMIT {
+            FINAL = false;
+            FLOW.on = false;
             return Some(NOTHING);
         }
     }

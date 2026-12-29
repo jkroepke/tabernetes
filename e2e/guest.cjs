@@ -7,10 +7,18 @@
 //   RELAY=<url>               a real ntfy server instead of the stand-in
 //   GUEST=firefox|webdriver   the guest is the browser of FIREFOX or WEBDRIVER (tab.cjs), the
 //                             cluster stays in Chromium
+const { execFileSync } = require("node:child_process");
 const { ntfy, openGuest, openTab } = require("./tab.cjs");
 
 const url = process.env.URL ?? "http://127.0.0.1:8079";
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+// the processes that parent has started, and theirs
+const processes = (parent) => {
+  const all = execFileSync("ps", ["-eo", "pid=,ppid="], { encoding: "utf8" }).trim().split("\n").map((l) => l.trim().split(/\s+/).map(Number));
+  const of = (parent) => all.filter(([, ppid]) => ppid === parent).flatMap(([pid]) => [pid, ...of(pid)]);
+  return of(parent);
+};
+let guestProcesses = () => [];
 
 (async () => {
   const log = [], relay = process.env.RELAY ? { url: process.env.RELAY, seen: null, close() {} } : await ntfy();
@@ -51,7 +59,9 @@ const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
       must(/#join=[\w-]{22}&relay=/.test(link), `the link: ${link || text.slice(-600)}`);
     });
     await check("the guest asks before it joins", async () => {
+      const before = processes(process.pid);
       guest = await openGuest(link, say);
+      guestProcesses = () => processes(process.pid).filter((pid) => !before.includes(pid));
       await guest.shows(/Join with this browser/);
       await sleep(500);
       must(!relay.seen?.length, "it sent something");
@@ -96,6 +106,22 @@ const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
       const r = await tab.sh(`kubectl exec local -- sh -c 'wget -qO- http://${ip}/big | md5sum'`);
       must(r.out.startsWith(sum) && sum.length === 32, `${r.out} is not ${sum}`);
       return `${(20000 / (Date.now() - t0)).toFixed(1)} MB/s`;
+    });
+    // Its browser stops, as a computer that sleeps. Without an answer the connection fails after 16 to 22 s.
+    if (process.env.GUEST !== "webdriver") await check("the guest is away for 30 s, and its pods and an open connection go on", async () => {
+      await tab.sh("kubectl exec web -- sh -c 'nc -lk -p 7000 -e cat >/dev/null 2>&1 &'");
+      const talk = tab.sh(`kubectl exec local -- sh -c '(echo one; sleep 38; echo two; sleep 2) | nc ${ip} 7000'`);
+      await sleep(3000);
+      const all = guestProcesses();
+      must(all.length > 1, "no processes of its browser");
+      const to = (signal) => { for (const pid of all) try { process.kill(pid, signal); } catch { /* it has ended */ } };
+      to("SIGSTOP");
+      try { await sleep(30000); } finally { to("SIGCONT"); }
+      const r = await talk;
+      must(r.out.trim().split(/\s+/).join() === "one,two", `the connection: ${r.code} ${r.out}`);
+      await guest.shows(/is the node browser-1/, 15000);
+      const pod = (await tab.sh("kubectl get pod web -o jsonpath='{.status.podIP} {.status.containerStatuses[0].restartCount}'")).out;
+      must(pod === `${ip} 0`, pod);
     });
     await check("a ConfigMap reaches a pod of the guest", async () => {
       await tab.sh("kubectl create configmap c --from-literal=a=hello");

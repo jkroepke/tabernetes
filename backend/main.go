@@ -4,6 +4,7 @@
 //	/mirror/<registry>/   the images of a registry, with the CORS headers that it does not send (mirror/)
 //	/index/<registry>/    where the files are in the layers of these images, so that a pod starts before
 //	                      its whole image is there (index/)
+//	/git/github.com/      archives of public repositories, for git clone (archive/)
 //	/relay/               how a page and a node find each other, instead of https://ntfy.sh (relay/)
 //	/gateway              TCP, UDP, ping and DNS for the pods, over a WebSocket (gateway/)
 //	/turn                 logins for the TURN server, which has ports of its own: it carries the connections
@@ -26,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jkroepke/tabernetes/backend/archive"
 	"github.com/jkroepke/tabernetes/backend/gateway"
 	"github.com/jkroepke/tabernetes/backend/index"
 	"github.com/jkroepke/tabernetes/backend/mirror"
@@ -35,8 +37,8 @@ import (
 
 // The parts of the backend. TURN is not in the default: it carries all the traffic of a connection.
 var (
-	allFeatures     = []string{"mirror", "index", "relay", "gateway", "turn"}
-	defaultFeatures = "mirror,index,relay,gateway"
+	allFeatures     = []string{"mirror", "index", "relay", "gateway", "turn", "git"}
+	defaultFeatures = "mirror,index,relay,gateway,git"
 )
 
 // The secrets are no flags, because everybody on a computer sees those of a program.
@@ -127,6 +129,11 @@ func run(args []string) error {
 		}
 		mux.Handle("/index/{registry}/", pages.cors(false, only(images.Has, http.StripPrefix("/index", ix))))
 		slog.Info("index", "directory", *indexDir, "keep", *indexKeep)
+	}
+
+	if on["git"] {
+		mux.Handle("/git/", pages.cors(false, http.StripPrefix("/git", archive.New())))
+		slog.Info("git: archives of github.com")
 	}
 
 	if on["relay"] {

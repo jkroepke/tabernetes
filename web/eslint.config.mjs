@@ -31,7 +31,7 @@ const withoutTypes = {
 };
 
 export default [
-  { ignores: ["**/node_modules/", ".build/", "dist/", "**/*.d.ts", "**/*.check.ts", "web/src/wasm_exec.js"] }, // of tsc, and of Go
+  { ignores: ["**/node_modules/", "**/.wrangler/", ".build/", "dist/", "**/*.d.ts", "**/*.check.ts", "web/src/wasm_exec.js"] }, // of tsc, and of Go
   js.configs.recommended,
   {
     linterOptions: { reportUnusedDisableDirectives: "error" },
@@ -82,6 +82,14 @@ export default [
     // The page, its workers and what both share. The kernel of a pod also runs in Node.js, for the tests.
     files: ["web/**/*.js", "web/**/*.ts", "ctab/*.ts", "ntab/*.ts", "vm/api/*.ts", "vm/host/*.ts"],
     languageOptions: { globals: { ...globals.browser, ...globals.worker, ...globals.serviceworker, ...defines, setImmediate: "readonly" } },
+  },
+  {
+    files: ["contrib/extension/*.js"],
+    languageOptions: { globals: { ...globals.browser, ...globals.webextensions } },
+  },
+  {
+    files: ["contrib/cloudflare/src/*.ts"],
+    languageOptions: { globals: globals.worker },
   },
   // The layers: web/ uses all of them, ntab/ uses ctab/ and vm/, ctab/ only vm/, and vm/ none.
   ...[["vm", "ctab|ntab|web"], ["ctab", "ntab|web"], ["ntab", "web"]].map(([layer, above]) => ({

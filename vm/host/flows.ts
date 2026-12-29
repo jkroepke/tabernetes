@@ -6,7 +6,7 @@
 // the packets, and the address of the Service into the answers.
 //
 // Every pod has an object of this kind, and a link to each pod that it talks to: a function that
-// takes frames for the other side. A link loses nothing and keeps the order.
+// takes frames for the other side. A link keeps the order, and loses nothing inside of a browser.
 //
 // No Node.js API in here.
 import type { Network } from "./tcpip.ts";

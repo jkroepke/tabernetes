@@ -97,7 +97,12 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   `unjoin` sends it too): the agent stops the kubelet, containerd and the
   pods and waits for `docker rm` (an exit would make Docker restart it),
   and a mark in its volume keeps it stopped after a restart. Without a
-  SharedWorker, poweroff and reboot reload the page.
+  SharedWorker, poweroff reloads the page. reboot does not (`rebootHere` in
+  `terminal.ts`, 2026-12-29): a page that embeds the cluster waits for its
+  `cluster.reset()`. Nothing ends a Go program from outside, so `stopGo`
+  (`wasm.ts`) takes its `_resume`, timers and memory away: what still calls
+  into it does nothing. Whatever Go started in the page has to end there
+  too (`end` in `bootHere`). Test: `e2e/reset.cjs`.
 - **Image pulls** download and unpack up to 3 layers at once, like
   containerd's `max_concurrent_downloads`, each in a layer worker of the
   tab (`podWorker` in `vm.ts`, `layerWorker` in `podworker.ts`, the same
@@ -133,18 +138,18 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   output of one Go run as one message (`out` in `bridge.ts`), not one per
   line. While `kubectl exec -t` owns the terminal, `convertEol` is off:
   the tty in the container adds the `\r` itself, and a lone `\n` of top
-  or less means one line down. The WebGL renderer loads at the prompt
-  (DOM without WebGL 2 or after a context loss); +36 KB gzip of
-  `tabernetes.js` with the web links addon.
+  or less means one line down. The DOM renderer of xterm.js draws, always.
+  Until 2026-12-29 the WebGL addon took over at the prompt. It rounds the
+  width of a letter down to whole device pixels: 14 px Consolas has 7.7 px
+  and got 7, so on Windows the text moved together at the prompt and looked
+  like another font. 50,000 colored lines take the DOM renderer 0.57 s
+  (headless Chromium), and `tabernetes.js` is 36 KB gzip smaller without the addon.
 - **Phones** (`web/src/touch.ts`, 2026-12-26): a keyboard of Android composes
   whole words, and xterm.js sends a word when it is finished. So the keys
   under the terminal are `keydown` events on the textarea of xterm.js, not
   `term.input`: xterm.js then sends the unfinished word first and knows the
   application cursor mode. xterm.js 6.0 does not scroll with a finger; 6.1
-  (beta in 2026-11) has `handleTouchScroll`, `touchScroll` can go then. Playwright's
-  device emulation with WebGL draws the terminal several times too large
-  (the size of the canvas in device pixels is wrong there): test with
-  `--disable-3d-apis`. Not tested on a real phone.
+  (beta in 2026-11) has `handleTouchScroll`, `touchScroll` can go then. Not tested on a real phone.
 
 ## Web applications of pods, and the npm API
 
@@ -181,6 +186,17 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   there: the routes without scripts (`~` in the path) also get the CSP `sandbox`
   from the service worker. Never put
   `allow-scripts` and `allow-same-origin` together on the origin of the page.
+- **`cluster.destroy`** (`lib.ts`, `leave` in `tabs.ts` and `cluster.ts`, 2026-12-29): for a component that comes and
+  goes. A shared worker lives as long as the page that made it, not as its port, so the worker ends by itself
+  30 s after the last tab left, and tells the page its next name (Firefox, see `GENERATION`). To stop it at once and
+  hibernate took 4.5 s, and a new cluster after that 6.7 s; now 0.2 s (headless Chromium). It hibernates only
+  after 3 s: each hibernation that a returning component made void still compressed for 4 s. Without a shared worker,
+  it waits 2.5 s for the next save. What a cluster adds to the page needs the signal `gone`. Test: `e2e/lab.cjs`.
+- **`cluster.wait`** (`wait.ts`, 2026-12-29) is a watch and not `kubectl wait`: the session has one shell, and a lab
+  waits for what the visitor types there.
+- **Commands of the page** (`addCommand`, `pageCommands` in `terminal.ts`, `execJS` in `shell.go`, 2026-12-29): the shell
+  holds its lock while it waits for such a command, so `exec` of a command, and `cluster.get` in it, waited forever. They run in a
+  child of the shell now, like `sh -c`.
 - **`cluster.api`** (`web/src/api.ts`, `apiJS` in `proxyport.go`, 2026-12-26): Joe wants
   no Kubernetes client in the package, but a way for the page to reach the API. It is a
   `fetch` and not a URL, because a URL needs the service worker, which not every
@@ -211,6 +227,34 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   (`link` in `podworker.ts`) does not cross the wire. Both sides must have the same version
   of Tabernetes. The relay counts messages (ntfy.sh: per address and day), so a guest
   whose cluster is gone stops after five tries. Test: `e2e/guest.cjs`.
+- **When the way to another browser breaks** (2026-12-29, headless Chromium 159, a link of two TUN devices with delay, loss
+  and cuts between the browsers; TCP, UDP and ping between all pairs of pods):
+  - Packets between pods get lost once 256 frames or 2 MiB of them wait (`full` in `wire.ts`). Without that, a UDP
+    flood of 5 s on a link with 20 Mbit/s put 1.5 GiB into the queue, `kubectl exec` timed out, and the liveness probe
+    killed a pod that had no part in it. With it, `exec` takes 2 to 3 s during the flood. Only packets count and only they get
+    lost: a download over the same wire must not push them out, and everything else has no one who sends it again.
+    TCP is as fast as before: 100 MiB at 157 to 197 Mbit/s, before and after (12 runs).
+  - One ordered channel carries everything, so a lost packet holds up all of it: 50 ms and 2 % loss give peaks of
+    0.4 to 0.7 s, 10 % give 1.1 to 1.4 s. Two pods of the same guest talk over the wire and back, twice the way.
+  - A short cut heals by itself: a connection is `disconnected` after 5 to 10 s, and `failed` after 16.5 s in Chromium and 22 s in
+    Firefox. Until 2026-12-29 the guest was out then, and joined again without its pods.
+  - Now both sides keep everything for 5 minutes (`LOST` in `guest.ts`, Joe, 2026-12-29: "Yes, for up to 5 minutes"), and the guest
+    goes on over a new WebRTC connection: `wire.ts` counts the frames, keeps what the other side has not confirmed, and sends it again
+    (`resume`, `accept`). The new connection is a normal offer through the relay with the key of the guest; its first message says whether it
+    goes on (`RESUME`) or begins (a reload has lost its pods). The old one stays until then, because it may come back
+    by itself, also without a relay. With cuts of 13, 45, 75 and 131 s, all open TCP connections between pods of both
+    browsers went on 1 to 8 s after the network was back, with Chromium and Firefox on either side.
+  - An ICE restart instead (tried first): Firefox closes the data channels when the connection fails, so it has only about 20 s.
+    For the Docker nodes it is used, see `node/AGENTS.md`.
+  - Who ends on purpose closes the data channel while the connection works (`works`): then the other side ends at once. A closed tab does that
+    too (`pagehide`). So a guest closes its old connection only after the cluster has taken the new one: the old one may have come back there. A crash looks like an outage, so the node stays `NotReady` for 5 minutes.
+  - The kubelet of a guest runs in the control plane and does not notice an outage. `nodeAway` tells it (`setAway` in
+    `tabnode.go`): no lease, so the node is `NotReady` after about 50 s, and failed probes do not count. A wire that gets no confirmation for
+    3 s says so before the browser does: a liveness probe with a period of 1 s and three tries would kill the container first.
+    One that gives up sooner still does.
+    Afterwards the kubelet writes the status of the pods again: the node lifecycle controller has marked them as not ready, and never takes that back.
+  - At most 64 MiB wait for the other side (`KEPT` in `wire.ts`), then the guest is out: a pod that logs 1 MB/s has a minute, not five.
+  - The key of the link is in the tab that made it. When that one closes or reloads, the guest calls nobody.
 - **A real kubelet in another browser** (`join --remote --kubelet real`, `web/src/realnode.ts`, Joe,
   2026-12-28: a choice between the virtual and the real kubelet): the guest runs `nodeVM` of `vmnode.ts`,
   with the image and registry of the cluster, the files of its own page. For the cluster it is a Docker
@@ -218,8 +262,8 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   to the kubelet. The uplink (`nodeNet`) and the packets between nodes (the BroadcastChannel of
   `nodeNetwork`, which ends at the browser) go over the wire. The worker of a VM takes many messages,
   so `ownUplink` lets only those about flows through. The VM has a BroadcastChannel name of its own: a guest in the
-  browser of the cluster would get each packet twice. Packets are dropped once the wire is 256 frames behind. A lost connection ends the VM, there is
-  no pairing. Test: `e2e/remotenode.cjs`.
+  browser of the cluster would get each packet twice. Packets are dropped when too many wait (`full` in `wire.ts`). After an outage the VM goes on over another connection
+  like the pods of any guest (`use`), only the data channels between kubelet and kube-apiserver end, and both make new ones. Test: `e2e/remotenode.cjs`.
 - **`cluster.usage`** (`web/src/usage.ts`, `session_usage` of init, 2026-12-27): for a meter on
   the page of the blog, which calls `tabernetesTerminal.usage()`. A browser tells a page neither
   its CPU time nor its memory, so the control plane counts the time inside of Go (`go._resume`)
@@ -236,3 +280,10 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   `usage`. The `data-*` attributes stay until the blog has moved: Renovate bumps the
   release there on its own. `ready` of `join` asks the kube-apiserver and not `kubectl`, which
   waits for the command line of the terminal. Test: `e2e/embed.cjs`.
+- **One option for the connections out of the page** (`outgoing`, `web/src/outgoing.ts`, Joe, 2026-12-29): an ordered list
+  for the images and one for the pods, in place of an option for each (`registry`, `gateway`, and a `nodeMirror` that was in no release). A new connection
+  is a new word or object in a list, not a new option. Plain strings are only the fixed words, a server is a
+  `URL` object or `{ url }`, so `tsc` finds a typo, and options that come as JSON still work.
+  The browser's own `fetch()` is always the last one and has no word. `join` (relay, STUN, TURN) is not part of it, and the terminal has a choice only for `git clone` after the limit of GitHub (`git`).
+  The browser extension is `"extension"`, only for images. The images ask the next one after a failure (`ctab/connections.ts`, `Pull.get`), but not after a 404 for a manifest. The pods do not: a
+  server counts as there, a node while it is connected. `helm` and the containerd of `join --here` know one mirror per registry, the first one.

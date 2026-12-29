@@ -44,15 +44,19 @@
   tab has booted the control plane: `null`, or `{ tabs }`. So a button can say "Join the
   cluster" instead of "Boot the cluster".
 - `cluster.type(command)` runs a command in the terminal for a button of the page, and
-  `cluster.busy` (`onBusy`) tells whether one runs there already.
-- `status` is an element for the status line, and `onNodes` gets the nodes and their
+  `cluster.busy` (the event `busy`) tells whether one runs there already.
+- `doom: true` and `llm: true` turn on two commands of the terminal that are off by default:
+  `doom` plays [KubeDoom](Terminal#proxy-and-vnc) against the pods of the namespace `default`, and
+  `llm` runs a [language model](Language%20Models) on the GPU of the visitor. Until v2.6 both were always on.
+- `status` is an element for the status line, and the event `nodes` has the nodes and their
   connections, for a page that draws them itself.
 
 The page also needs `'wasm-unsafe-eval'` in the `script-src` of its CSP.
 
 With a Content Security Policy, `git clone` in the terminal needs two hosts in
 the `connect-src`: `https://api.github.com` for the list of the files and
-`https://raw.githubusercontent.com` for their content.
+`https://raw.githubusercontent.com` for their content. The servers of
+[`outgoing.git`](Outgoing%20Connections#git) have to be there too.
 
 `join --here` and pods with a [CPU limit](Pods#the-vm) of 2 or more get several
 CPU cores only with `'self'` in the `frame-src` (or in the `default-src` without
@@ -83,12 +87,24 @@ const cluster = createCluster({
   backend: "https://backend.example.com", // no default, for the images of the pods
 });
 await cluster.ready;
-await cluster.apply(yaml);
+await cluster.apply(yaml); // rejects when it fails, as get does
+await cluster.wait("deployment/web", "Available"); // or a function: (web) => web.spec.replicas > 2
 const { stdout, stderr, exitCode } = await cluster.kubectl("get", "pods", "-o", "json");
 await cluster.exec("kubectl exec -i web -- sh", { stdin: script });
 ```
 
-`output` of a result has stdout and stderr in one, as the terminal shows them.
+`output` of a result has stdout and stderr in one, as the terminal shows them. The option `signal` of `exec`
+and `wait` ends them, for example `AbortSignal.timeout(60_000)`. `wait` watches the kube-apiserver, so the
+terminal stays free.
+
+`cluster.addCommand(name, async (args, { write, ask, exec, stdin, signal }) => { ... })` adds a command to the
+shell, such as `check` for a lab. It can call the cluster, too.
+
+`cluster.on("nodes" | "busy" | "stop" | "progress", listener)` returns the function that ends it.
+
+`cluster.destroy()` takes the cluster off the page, for a component of React or Vue that goes, and `createCluster` works
+again at once. The cluster is kept as when the tab closes. Without another tab, the control plane runs
+on for half a minute and then gives its memory back.
 
 `cluster.join()` is the command `join` for a page: it returns the `docker run`
 line of a new node (`command`), takes the `accept ...` line of the node
@@ -116,16 +132,16 @@ A node in Docker gets the STUN server of the page with its command. Pass both op
 Docker, with a `name` and `ready`. The option `node: true` of `createCluster`
 starts one at the first prompt, and `cluster.node` is a promise of it. With
 `cpus: 8` (`node: { cpus: 8 }`) it has up to eight CPU cores instead of four. Both need
-a `backend`, or a mirror for `ghcr.io` in `registry`, and about 1.5 GB of memory in every tab.
+a `backend`, or another [connection for the images](Outgoing%20Connections#images) of `ghcr.io`, and about 1.5 GB of memory in every tab.
 
 `cluster.shell(name, element)` opens a shell on such a node in a terminal of its own, also while
 the node is not Ready yet: `ps`, `crictl ps` and the logs in `/var/log` show how it starts.
 
 `cluster.shutdown()` stops the cluster in every tab and keeps it for `cluster.start()` or the next
 visit; `cluster.shutdown({ purge: true })` deletes the cluster, the files and the images too. The
-option `onStop` tells every tab of the page.
+event `stop` tells every tab of the page.
 
-For a bar while the first visit downloads, the option `onProgress` of `createCluster` gets
+For a bar while the first visit downloads, the event `progress` (or the option `onProgress`) has
 `{ loaded, total, cached }` in bytes for the control plane, and `join({ here: true, onProgress })`
 gets `{ loaded, total }` for the node image.
 
@@ -178,16 +194,24 @@ createCluster({
 
 With it, the pods pull from Docker Hub, ghcr.io, quay.io and registry.k8s.io, and `join --keep` and
 `join --remote` need no `ntfy.sh`. With a `token`, the pods get TCP, UDP, ping and DNS to the outside.
-[Backend](Backend) shows how to run it and who can use it. There is no default and no public one: without it, or a
-mirror of your own, pods start only images that are present.
+[Backend](Backend) shows how to run it and who can use it. The images can also come from a
+[Cloudflare Worker](Cloudflare%20Worker), which needs no server. There is no default and no public one: without it, or a
+mirror of your own, pods start only images that are present, until a Docker node is connected or the visitor has the
+[browser extension](Browser%20Extension).
 
-The option `registry` takes a mirror of your own: the URL of one for Docker Hub, or a map from
-the name of the registry to its mirror
-(`{ "docker.io": "https://...", "ghcr.io": "https://..." }`). A mirror must have the
-`linux/arm64` variants of the images.
+A connected [Docker node](Registry%20Mirrors#through-a-docker-node) works for both, too. The option `outgoing` says
+which connections the images and the pods use, and in which order. It also takes CORS proxies of your own:
 
-A mirror may have a login (Basic auth): `https://user:password@mirror.example.com`,
-in the map or as the only mirror. It keeps bots away, but it is no secret:
+```js
+outgoing: {
+  images: [{ "docker.io": "https://hub-mirror.example.com" }, "backend", "extension", "node"],
+  pods: ["backend", "node"],
+},
+```
+
+[Outgoing connections](Outgoing%20Connections) has all of it. A mirror must have the `linux/arm64` variants of the images.
+
+A mirror may have a login (Basic auth): `https://user:password@mirror.example.com`. It keeps bots away, but it is no secret:
 everyone who can open the page can read it. The page sends it to that mirror
 only, as the header `Authorization`. So the browser asks the mirror with
 `OPTIONS` before every request that is new to it. The mirror must answer that
@@ -270,7 +294,7 @@ iframe. Without `frames` the service worker therefore forbids scripts too, with 
 
 Before `tabernetes.js` had `createCluster`, a page passed the URLs as `data-*`
 attributes of `<div id="tabernetes">`, and the cluster started as soon as the script ran. This
-still works (`web/src/index.ts`), but use `createCluster` in a new page: the
+still works (`web/src/index.ts`), with `doom` and `llm` turned on, but use `createCluster` in a new page: the
 attributes get no new options, and a later major version removes them.
 
 | Attribute | What |
@@ -279,12 +303,30 @@ attributes get no new options, and a later major version removes them.
 | `data-worker`, `data-cluster`, `data-gpu-worker`, `data-vm-worker` | the workers |
 | `data-vm-kernel`, `data-vm-cpu`, `data-vm-init` | `vm/vmlinux.wasm`, `vm/a64-cpu.wasm` and `vm/init` |
 | `data-vm-node-kernel` | `vm/node/vmlinux.wasm`, the kernel of `join --here` and of pods with several CPU cores |
-| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. A mirror can also be an object, `{"url": "https://...", "parts": "https://..."}`, with the index of a [backend](Backend) for a faster first pod. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
+| `data-registry` | the pull-through mirror of Docker Hub with CORS headers, or JSON with a mirror per registry: `{"docker.io": "https://...", "ghcr.io": "https://..."}`. A mirror can also be an object, `{"url": "https://...", "parts": "https://..."}`, with the index of a [backend](Backend) for a faster first pod. An index on another server than the mirror needs its login in its own URL. The `connect-src` of the CSP must allow them. `join --here` pulls the node image through the mirror of its registry (`ghcr.io`) |
 | `data-image` | the node image that `join` prints |
 | `data-stun`, `data-relay` | the STUN server and the ntfy relay of `join --keep` |
 | `data-hostname` | the hostname in the prompt |
 
 The element `#tabernetes-status`, if there is one, gets the status line.
+
+## From 2.x to 3.0
+
+The option [`outgoing`](Outgoing%20Connections) says how the images and the pods get out of the page. It replaces
+`registry` and `gateway`, and `createCluster` throws an error for these. A page that has only `backend` needs no change.
+
+| 2.x | 3.0 |
+| --- | --- |
+| `registry: "https://hub.example.com"` | `outgoing: { images: [{ "docker.io": "https://hub.example.com" }, "extension", "node"] }` |
+| `registry: { "docker.io": "https://...", ... }` | `outgoing: { images: [{ "docker.io": "https://...", ... }, "extension", "node"] }` |
+| the same beside a `backend` | `outgoing: { images: [{ "docker.io": "https://...", ... }, "backend", "extension", "node"] }` |
+| `parts` of a mirror, the URL of its index | the index of the option `backend` |
+| `gateway: { url: "wss://...", token }` | `outgoing: { pods: [{ url: "wss://...", token }] }` |
+| `gateway: "wss://..."` | `outgoing: { pods: [new URL("wss://...")] }` |
+| `gateway: false` | `outgoing: { pods: [] }` |
+
+New is also that the page asks the next connection when a mirror fails: the browser extension, for example.
+The method `apply` rejects now when `kubectl apply` fails.
 
 ## From 1.x to 2.0
 

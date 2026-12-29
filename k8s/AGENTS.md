@@ -335,6 +335,12 @@ request. Paths start at the root of the repository, or are names of files in `k8
   Two nodes from `join --here` use this way too until flannel has its routes, so their pods reach each
   other sooner. A packet is lost while one of them has its route and the other one has no VXLAN device yet
   (about 0.4 s, as in every cluster with flannel).
+  A flow of ICMP has the ID of the ping in place of a port. flannel masquerades with `--random-fully`, so a pod there that
+  pings a node address has a random one, and 4 % of them are in the range of the node ports: `route` looked for
+  a Service and dropped the ping (22 of 600, none after the fix; the lost ping of `e2e/nodes.cjs`, 2026-12-29).
+  Killing kube-proxy, flanneld, containerd, the kubelet or the policy agent of a node breaks no connection, new ones neither.
+  Each new connection to a pod on a node with Docker looks for the pod. That was a request with the limit of client-go (5 per
+  second), so a ping took 2 s. Now the informer answers (`knownPod`), because a UDP flow without a way asks once per packet.
   Test: `e2e/nodes.cjs`.
 - **Large transfers, and the way to Go** (2026-12-25). Details and dead ends of the first three points:
   `vm/AGENTS.md`, "Network: large transfers".
@@ -453,6 +459,16 @@ request. Paths start at the root of the repository, or are names of files in `k8
   limits the raw files too (since May 2025), without a number: 454 files in
   2 s were fine. kustomize clones through the same code (`filesys.CloneGit`,
   patch.go).
+- **After the limit of the API**, `git clone` takes an archive (`archive` in `git.go`, Joe, 2026-12-29) from the
+  servers of `outgoing.git`: `/git` of the backend or of the Cloudflare Worker, which get it from
+  codeload.github.com. The API stays first: it needs no server, and the files come one by one.
+  - The commit is the comment of the pax header, and the SHA of each file is computed, so `git pull` works between
+    the two. `.gitattributes` can change that: `export-ignore` files are not in the archive
+    (composer/composer: README.md, tests), so `keepIgnored` does not take them for deleted.
+  - The servers say 422 for a missing repository or ref, as the API does. A 404 is a server
+    without the path (before 3.0), and the next one is asked.
+  - All files are in memory and then in IndexedDB, so 64 MB is the limit.
+  - The list is one for the process, not for the session: kustomize has none.
 - **helm in the terminal** (`vendorHelm` in `k8s/patch.go`,
   `k8s/tabernetes/helm.go`, 2026-12-26): the real Helm 4, vendored next to
   kubectl, a call in the process of the control plane.

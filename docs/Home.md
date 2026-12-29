@@ -18,6 +18,7 @@ node with Docker.
 
 | Goal | Start with |
 | --- | --- |
+| Choose between Tabernetes, kind, a hosted lab and a cloud cluster | [When to use Tabernetes](When%20to%20Use%20Tabernetes) |
 | Understand the design | [How it works](Architecture) |
 | Know what does not work | [Limits](Limits) |
 | Run images in the tab | [Pods in the tab](Pods) |
@@ -25,7 +26,7 @@ node with Docker.
 | Add a real machine to the cluster | [Joining nodes](Joining%20Nodes) |
 | Put Tabernetes on your own page | [Embedding](Embedding) |
 | Use the Kubernetes API from your page | [Kubernetes API](Kubernetes%20API) |
-| Let pods pull images on your own page | [Backend](Backend) |
+| Let pods pull images on your own page | [Backend](Backend), or without a server a [Cloudflare Worker](Cloudflare%20Worker) |
 | Build or change Tabernetes | [Building](Building) |
 
 ## In the tab
@@ -46,12 +47,16 @@ node with Docker.
 - [The VM](The%20VM): Linux compiled to WebAssembly, the CPU for the programs of an image, which images run.
 - [Pod network](Pod%20Network): pod to pod, Services, load balancers,
   cluster DNS and NetworkPolicies.
+- [Outgoing connections](Outgoing%20Connections): how images and pods get out of the browser, and
+  how to choose them.
 - [Internet for pods](Internet%20for%20Pods): TCP, UDP and ping to the outside, and who
   can reach what with it.
 - [Add-ons](Add-ons): an Ingress controller, operators and what else runs.
 - [Backend](Backend): the optional server for images, joining and the internet, with a Compose file.
+- [Cloudflare Worker](Cloudflare%20Worker): the images for a page without a server.
 - [Registry mirrors](Registry%20Mirrors): how the images get into the browser, the limits of
   Docker Hub, and pods that start before their image is there.
+- [Browser extension](Browser%20Extension): images without any server, for labs, and its protocol.
 - [Language models](Language%20Models): `llm` on the GPU of a tab.
 
 ## Real nodes

@@ -1,16 +1,17 @@
 // Uses the API like a page does: tsc checks index.d.ts with it (mise run lint).
-import { assetFiles, createCluster, createNode, invited, runningCluster, type ClusterOptions, type ExecResult, type JoiningNode, type RemoteInvitation } from "./index.js";
+import { assetFiles, createCluster, createNode, findExtension, invited, runningCluster, Outgoing, type Cluster, type ClusterOptions, type CommandError, type ExecResult, type Extension, type JoiningNode, type RemoteInvitation } from "./index.js";
 
 const options: ClusterOptions = {
   terminal: document.body,
   assets: new URL("/tabernetes/", location.href),
-  registry: "https://registry.example.com",
+  outgoing: { images: [new URL("https://mirror.example.com"), "backend", "node"], pods: ["node", { url: "wss://gateway.example.com", token: "a token of the page" }] },
   files: { css: false },
   backend: { url: "https://backend.example.com", token: "a token of the page", registries: ["docker.io"], features: ["mirror", "turn"] },
   stun: "stun:stun.example.com:3478",
   turn: { urls: "turn:turn.example.com:3478", username: "a user", credential: "a password" },
-  gateway: { url: "wss://gateway.example.com", token: "a token of the page" },
   builtins: { hi: (args, { write }) => { write(args.join(" ")); return 0; } },
+  doom: true,
+  llm: false,
 };
 const cluster = createCluster(options);
 
@@ -18,10 +19,36 @@ export async function lab(): Promise<string> {
   await cluster.ready;
   cluster.terminal?.focus();
   const applied: ExecResult = await cluster.apply({ kind: "ConfigMap" });
-  if (applied.exitCode) throw new Error(applied.output);
+  console.log(applied.stdout);
   const svc = await cluster.get<{ spec: { selector: Record<string, string> } }>("service", "web");
   await cluster.reset();
   return svc.spec.selector.app + assetFiles.wasm;
+}
+
+export async function solve(show: (text: string) => void): Promise<number> {
+  await cluster.apply("kind: Nonsense").catch((e: CommandError) => show(e.stderr));
+  const web = await cluster.wait<{ status: { replicas: number } }>("deployment/web", "Available", { namespace: "lab", signal: AbortSignal.timeout(60_000) });
+  await cluster.wait("service/web", (svc) => svc.spec.selector.app === "web");
+  const gone: void = await cluster.wait("pod/old", "delete");
+  await cluster.exec("sleep 100", { signal: AbortSignal.timeout(1000) }).catch(() => {});
+  return web.status.replicas + Number(gone ?? 0);
+}
+
+// a component that comes and goes
+export function mount(terminal: HTMLElement, show: (names: string[]) => void): () => Promise<void> {
+  const own: Cluster = createCluster({ terminal, assets: "/tabernetes/" });
+  const off = own.on("nodes", (nodes) => show(nodes.map((n) => n.name)));
+  own.on("stop", (how) => { if (how === "poweroff") off(); });
+  const remove = own.addCommand("check", async (args, { write, exec, stdin, signal }) => {
+    const svc = await own.get("service", args[0] ?? "web");
+    await own.wait("pod/web", "Ready", { signal });
+    write(`${svc.spec.clusterIP} ${stdin}\n`);
+    return exec("kubectl get pods");
+  });
+  own.on("busy", (busy) => { if (busy) remove(); });
+  // @ts-expect-error: nodes, not node
+  own.on("node", () => {});
+  return () => own.destroy();
 }
 
 export async function join(line: string): Promise<void> {
@@ -73,11 +100,15 @@ export async function load(ms: number): Promise<number> {
 const other: { readonly tabs: number } | null = await runningCluster({ assets: "/tabernetes/" });
 console.log(other?.tabs);
 createCluster({ links: true, onNodes: (nodes) => { for (const n of nodes) if (n.state === "connected" && !n.here) console.log(n.name); } });
-createCluster({ gateway: "ws://localhost:8090" });
-createCluster({ gateway: false });
+createCluster({ outgoing: { pods: [new URL("ws://localhost:8090")] } });
+createCluster({ outgoing: { images: [], pods: [] } });
+createCluster({ outgoing: { images: [new URL("https://mirror.example.com"), Outgoing.Backend, Outgoing.Extension, Outgoing.Node], pods: [Outgoing.Node] } });
+createCluster({ outgoing: { images: [{ url: "https://mirror.example.com", registries: ["gcr.io"] }] } });
+// @ts-expect-error
+createCluster({ outgoing: { images: ["https://mirror.example.com"] } });
 // @ts-expect-error: url is required
-createCluster({ gateway: { token: "a token" } });
-createCluster({ node: true, registry: { "docker.io": "https://hub.example.com", "ghcr.io": "https://ghcr.example.com" } });
+createCluster({ outgoing: { pods: [{ token: "a token" }] } });
+createCluster({ node: true, outgoing: { images: [{ "docker.io": "https://hub.example.com", "ghcr.io": { url: "https://ghcr.example.com", headers: { A: "b" } } }] } });
 
 if (invited()) createNode({ terminal: document.body, assets: "/tabernetes/" });
 // @ts-expect-error: a node needs an element, to ask before it joins
@@ -97,3 +128,8 @@ cluster.join({ kept: true });
 cluster.join({ docker: true, keep: true, publish: false });
 // @ts-expect-error: a browser runs no Docker
 cluster.join({ remote: true, keep: true });
+
+export async function hint(): Promise<string> {
+  const found: Extension | null = await findExtension() ?? await findExtension({ wait: true });
+  return found ? `${found.name} ${found.version}: ${found.registries.join()}` : "";
+}

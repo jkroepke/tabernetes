@@ -173,7 +173,7 @@ func runFile(ctx context.Context, hc interp.HandlerContext, args []string, exec 
 // toolPath is the path that "which" gives for a command of tabernetes, or "".
 // There is no such file: the commands are functions.
 func toolPath(name string) string {
-	others := []string{"kubectl", "k", "helm", "kustomize", "doom", "llm", "echo", "printf", "true", "false", "test", "pwd"}
+	others := []string{"kubectl", "k", "helm", "kustomize", "echo", "printf", "true", "false", "test", "pwd"}
 	if coreutils[name] == nil && !slices.Contains(others, name) {
 		return ""
 	}

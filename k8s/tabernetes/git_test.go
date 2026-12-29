@@ -1,8 +1,11 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -72,6 +75,43 @@ func fakeGitHub(t *testing.T, commits map[string]map[string]string) {
 		w.Header().Set("X-RateLimit-Reset", "1800000000")
 		w.WriteHeader(http.StatusForbidden)
 	})
+	mux.HandleFunc("/repos/o/limit/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTooManyRequests) })
+	mux.HandleFunc("/repos/o/gone/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTooManyRequests) })
+	// a server of outgoing.git, with a login
+	mux.HandleFunc("/git/github.com/o/{repo}/tar.gz/{ref...}", func(w http.ResponseWriter, r *http.Request) {
+		if user, password, _ := r.BasicAuth(); user != "user" || password != "p@ss" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		ref := r.PathValue("ref")
+		if ref == "HEAD" {
+			ref = "main"
+		}
+		if r.PathValue("repo") != "limit" || commits[ref] == nil {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		z := gzip.NewWriter(w)
+		a := tar.NewWriter(z)
+		commit := (fmt.Sprintf("%x", ref) + strings.Repeat("0", 40))[:40]
+		a.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": commit}})
+		a.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: "limit-1/", Mode: 0o775})
+		for name, content := range commits[ref] {
+			if n, ok := strings.CutSuffix(name, "@"); ok {
+				a.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: "limit-1/" + n, Linkname: content, Mode: 0o777})
+				continue
+			}
+			mode := int64(0o664)
+			if strings.HasSuffix(name, ".sh") {
+				mode = 0o775
+			}
+			a.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "limit-1/" + name, Size: int64(len(content)), Mode: mode})
+			a.Write([]byte(content))
+		}
+		a.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "limit-1/../../evil", Mode: 0o644})
+		a.Close()
+		z.Close()
+	})
 	mux.HandleFunc("/raw/o/r/{ref}/{path...}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, commits[r.PathValue("ref")][r.PathValue("path")+"@"])
 	})
@@ -138,6 +178,89 @@ func TestGit(t *testing.T) {
 		if got, code := sh(t, c.script); got != c.want || code != c.code {
 			t.Errorf("%s\n got %d %q\nwant %d %q", c.script, code, got, c.code, c.want)
 		}
+	}
+}
+
+// When GitHub answers no more, a server of the page has the archive.
+func TestGitArchive(t *testing.T) {
+	fakeGitHub(t, map[string]map[string]string{
+		"main":  {"README.md": "read me\n", "k8s/web.yaml": "web 2\n", "run.sh": "echo ran\n", "link@": "k8s/web.yaml"},
+		"f/one": {"README.md": "read me\n", "k8s/web.yaml": "web 1\n", "link": "a file\n"},
+	})
+	t.Cleanup(func() { gitServers = nil })
+	const good = "http://user:p%40ss@127.0.0.1:8098/git"
+	const clone = "git clone -q https://github.com/o/limit && cd limit && "
+	for _, c := range []struct {
+		servers      []string
+		script, want string
+		code         int
+	}{
+		{nil, "git clone -q https://github.com/o/limit", "fatal: unable to access 'https://github.com/o/limit/': GitHub answers again later, it had too many requests from your address\n", 128},
+		// an older server, and one that refuses
+		{[]string{"http://127.0.0.1:8098/old", "http://127.0.0.1:8098/git"}, "git clone -q https://github.com/o/limit 2>&1 | grep -c 'GitHub answers again'", "1\n", 0},
+		{[]string{"http://127.0.0.1:8098/old", good}, clone + "ls . k8s && cat link && ./run.sh; ls ..", ".:\nREADME.md\nk8s\nlink\nrun.sh\n\nk8s:\nweb.yaml\nweb 2\nran\nlimit\n", 0},
+		{[]string{good}, clone + "git checkout f/one && ls && cat link k8s/web.yaml && git checkout -q main && cat link", "HEAD is now at 662f6f6\nREADME.md\nk8s\nlink\na file\nweb 1\nweb 2\n", 0},
+		{[]string{good}, clone + "git pull; echo mine > k8s/web.yaml; git checkout f/one", "Already up to date.\nerror: Your local changes to the following files would be overwritten by checkout:\n\tk8s/web.yaml\nAborting\n", 1},
+		{[]string{good}, "git clone -q -b nope https://github.com/o/limit", "fatal: Remote branch nope not found in upstream origin\n", 128},
+		{[]string{good}, "git clone -q https://github.com/o/gone", "fatal: repository 'https://github.com/o/gone/' not found (or it is private)\n", 128},
+	} {
+		gitServers = c.servers
+		if got, code := sh(t, c.script); got != c.want || code != c.code {
+			t.Errorf("%s\n got %d %q\nwant %d %q", c.script, code, got, c.code, c.want)
+		}
+	}
+	gitServers = []string{good}
+	dir, err := filesys.CloneGit("https://github.com/o/limit", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	if b, err := os.ReadFile(filepath.Join(dir, "k8s/web.yaml")); err != nil || string(b) != "web 2\n" {
+		t.Errorf("%q, %v", b, err)
+	}
+}
+
+// An archive leaves out what .gitattributes marks with export-ignore. A pull must not delete these files.
+func TestKeepIgnored(t *testing.T) {
+	file := func(s string) gitFile { return gitFile{SHA: blobName([]byte(s)), Mode: "100644"} }
+	old := &gitTree{Commit: "1", Files: map[string]gitFile{"a": file("a"), "README.md": file("r"), ".gitattributes": file("x"), "d": file("d")}}
+	for _, c := range []struct {
+		commit  string
+		content map[string][]byte
+		want    int
+	}{
+		{"1", map[string][]byte{"a": nil}, 4},                                                       // the same commit
+		{"2", map[string][]byte{"a": nil}, 4},                                                       // .gitattributes is left out too
+		{"2", map[string][]byte{"a": nil, ".gitattributes": []byte("/README.md export-ignore")}, 4}, // it says so
+		{"2", map[string][]byte{"a": nil, ".gitattributes": []byte("*.go text")}, 2},                // deleted
+		{"2", map[string][]byte{"d/new": nil}, 4},                                                   // d is a directory now
+		{"2", nil, 0}, // the API has all files
+	} {
+		n := &gitTree{Commit: c.commit, Files: map[string]gitFile{}, content: c.content}
+		for name := range c.content {
+			n.Files[name] = file("new")
+		}
+		n.keepIgnored(old)
+		if _, ok := n.Files["d"]; len(n.Files) != c.want || ok && n.dirs()["d"] {
+			t.Errorf("%s %q: %d files, want %d", c.commit, c.content, len(n.Files), c.want)
+		}
+	}
+}
+
+func TestUntarBelowLink(t *testing.T) {
+	r, w := io.Pipe()
+	go func() {
+		z := gzip.NewWriter(w)
+		a := tar.NewWriter(z)
+		a.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "g", PAXRecords: map[string]string{"comment": strings.Repeat("a", 40)}})
+		a.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: "r/a", Linkname: "/root"})
+		a.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "r/a/b/x"})
+		a.Close()
+		z.Close()
+		w.Close()
+	}()
+	if _, err := (githubRepo{"o", "r"}).untar(r, "HEAD"); err == nil {
+		t.Error("a file below a link is no error")
 	}
 }
 

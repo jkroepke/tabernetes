@@ -5,6 +5,9 @@ Deployment `llm` and returns, as `kubectl create deployment` would. The
 scheduler prefers the tab that ran `llm`; when that tab closes, the pod moves
 to another tab with WebGPU.
 
+The command is off by default in a page that uses `createCluster`: the option
+`llm: true` turns it on ([Embedding](Embedding)).
+
 ## The tab node
 
 The tab node (`k8s/tabernetes/tabnode.go`) is not the upstream kubelet. It is

@@ -586,6 +586,16 @@ func main() {
 		go dropNode(name)
 		return nil
 	}))
+	// nodeAway(name: string, out: boolean): the browser elsewhere that is this node does not answer, or does again.
+	api.Set("nodeAway", js.FuncOf(func(this js.Value, a []js.Value) any {
+		sessionsMu.Lock()
+		s := sessions[a[0].String()]
+		sessionsMu.Unlock()
+		if s != nil {
+			s.setAway(a[1].Bool())
+		}
+		return nil
+	}))
 
 	select {}
 }

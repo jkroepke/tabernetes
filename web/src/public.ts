@@ -5,17 +5,27 @@ import type { assetFiles } from "./lib.ts";
 export type AssetName = keyof typeof assetFiles;
 
 /**
- * A command of the terminal, written in JavaScript. It gets the arguments
- * and writes its output with `write`; its result is the exit status.
+ * A command of the shell, written in JavaScript (`addCommand`, `builtins`). It gets the arguments
+ * and writes its output with `write`; its result is the exit status, 0 without one. When it throws, the
+ * shell shows the message and the exit status is 1. It can call the cluster, such as `cluster.get`.
  */
 export type Builtin = (
   args: string[],
   ctx: {
     write(text: string): void;
-    /** Runs a command line in the terminal and resolves to its exit status. */
+    /**
+     * Runs a command line as a part of this command: its output goes where the one of `write` goes. Resolves to
+     * its exit status. `cluster.exec` gives you the output instead.
+     */
     exec(command: string): Promise<number>;
-    /** Reads a line from the keyboard. Rejects on Ctrl-C. */
+    /** Reads a line from the keyboard. Rejects on Ctrl-C, and when the command does not run in the terminal. */
     ask(prompt: string): Promise<string>;
+    /** What the command reads, such as the output of the command before it in a pipe. */
+    readonly stdin: string;
+    /** The working directory. */
+    readonly dir: string;
+    /** Aborts on Ctrl-C: for `fetch`, `cluster.exec` and `cluster.wait`. */
+    readonly signal: AbortSignal;
     /** Whether the command line of this call still runs (Ctrl-C ends it). */
     active(): boolean;
   },
@@ -24,10 +34,82 @@ export type Builtin = (
 /** A pull-through mirror of a registry. */
 export interface RegistryMirror {
   url: string;
-  /** Sent with every request to the mirror and the index service. */
+  /** Sent with every request to the mirror. */
   headers?: Record<string, string>;
-  /** The URL of the index service next to the mirror (`backend/` of the repository). */
-  parts?: string;
+}
+
+/** A server that has mirrors at `/mirror/<registry>/`, as a backend has them (`backend/` of the repository). */
+export interface MirrorServer {
+  /** Its address. A login in it, `https://user:password@host`, goes only there. */
+  url: string | URL;
+  /** The registries that it mirrors. Default: docker.io, ghcr.io, quay.io and registry.k8s.io. */
+  registries?: string[];
+}
+
+/**
+ * A connection to the images of the pods (`outgoing.images`):
+ *
+ * - `"backend"`: the server of the option `backend`.
+ * - `"extension"`: the browser extension of Tabernetes, or another one with the same protocol ("Browser Extension" in the
+ *   wiki), if the visitor has it and allowed this site in it. It asks the registry itself. `findExtension` tells
+ *   whether there is one.
+ * - `"node"`: a node of `join` (Docker) while one is connected. It asks the registry itself, and the pulls
+ *   count for the limits of its address.
+ * - a `URL`, or `{ url, registries }`: another server with the paths of a backend.
+ * - mirrors by the name of their registry in an image, `{ "docker.io": "https://..." }`: any CORS proxy or
+ *   pull-through mirror that sends CORS headers, such as `registry:3` behind a proxy that adds them.
+ */
+export type ImageConnection = "backend" | "extension" | "node" | URL | MirrorServer | Record<string, string | URL | RegistryMirror>;
+
+/**
+ * A connection of the pods to the internet (`outgoing.pods`):
+ *
+ * - `"backend"`: the gateway of the option `backend`, if that has a `token`.
+ * - `"node"`: a node of `join` (Docker) while one is connected.
+ * - a `URL`, or `{ url, token }`: another gateway.
+ */
+export type PodConnection = "backend" | "node" | URL | GatewayOptions;
+
+/**
+ * A connection of `git clone` to the archives of GitHub (`outgoing.git`):
+ *
+ * - `"backend"`: the server of the option `backend`.
+ * - a `URL`, or `{ url }`: a CORS proxy with the path `/git` of a backend, such as the Cloudflare Worker of Tabernetes.
+ */
+export type GitConnection = "backend" | URL | { url: string | URL };
+
+/** The connections out of the page, in the order in which it uses them. One that is not there is left out. */
+export interface OutgoingOptions {
+  /**
+   * The connections to the images of the pods in the browser. When one does not give an image, the next one is asked,
+   * unless the registry says that there is no such image. The last one is always the registry itself: that works
+   * only if it sends CORS headers and needs no login, and Docker Hub sends none.
+   *
+   * With an index in the `backend`, pods start before their whole image is there (in Chromium), also when a
+   * mirror of this list brings the image. Default: `["backend", "extension", "node"]`.
+   */
+  images?: readonly ImageConnection[];
+  /**
+   * The connections of the pods in the browser to the internet: any TCP connection, UDP, ping, and names with their real
+   * addresses. The node of `join --here` has them too. The pods use the first one that is there: a server always
+   * is, a node only while it is connected. Without one, a pod reaches only HTTP servers that allow the page
+   * (CORS), through the `fetch` of the browser. Default: `["backend", "node"]`.
+   */
+  pods?: readonly PodConnection[];
+  /**
+   * What `git clone`, `git pull` and kustomize in the terminal use when GitHub has no more answers for the visitor:
+   * its API allows 60 requests per hour and address, and a clone takes two. Before that, the browser always asks
+   * GitHub itself. Only public repositories of github.com. Default: `["backend"]`.
+   */
+  git?: readonly GitConnection[];
+}
+
+/** A browser extension that gets images for the page (`findExtension`). */
+export interface Extension {
+  readonly name: string;
+  readonly version: string;
+  /** The registries that it knows: `["docker.io", "ghcr.io", ...]`. */
+  readonly registries: readonly string[];
 }
 
 /** The gateway of a backend (`backend/` of the repository), which gives the pods the internet. */
@@ -66,7 +148,7 @@ export interface BackendOptions {
    * The parts of the backend that the page uses, for one that runs without some of them (its
    * `FEATURES`). Default: all. A backend without a TURN server or a gateway needs no change here.
    */
-  features?: ("mirror" | "index" | "relay" | "gateway" | "turn")[];
+  features?: ("mirror" | "index" | "relay" | "gateway" | "turn" | "git")[];
 }
 
 export interface ClusterOptions {
@@ -82,39 +164,17 @@ export interface ClusterOptions {
    * One server that you run for what a browser cannot do itself ("Backend" in the wiki): it passes on
    * the images of registries, lets pods start before their whole image is there (in Chromium), is the
    * relay of `join`, and with a `token` gives the pods the internet. With a TURN server, `join` also connects
-   * computers that have no direct way. It stands for the options
-   * `registry`, `relay`, `gateway` and `turn`, and what they say wins. A backend on `localhost` is no relay,
+   * computers that have no direct way. `relay` and `turn` win over it. A backend on `localhost` is no relay,
    * because other computers do not reach it. Default: none, and there is no public one.
    */
   backend?: string | URL | BackendOptions;
   /**
-   * The pull-through mirror of each registry, by its name in an image:
-   * `{ "docker.io": "https://...", "ghcr.io": "https://..." }`. A string is
-   * the mirror of docker.io. A mirror sends CORS headers, such as
-   * `registry:3` behind a proxy that adds them. Docker Hub sends none, so
-   * without a mirror pods on the tab nodes start only images of it that are
-   * present. An image of another registry without a mirror comes from there
-   * directly, which works only if it sends CORS headers and needs no login.
-   * A mirror may have a login, `https://user:password@host` (Basic auth). It
-   * is no secret: everyone who can open the page can read it. The mirror must
-   * then allow the header `Authorization` by name, `*` does not cover it.
-   * A mirror with an index service (`parts`) starts pods before their whole
-   * image is there, in Chromium.
-   * Docker nodes (`join`) pull as usual; `join --here` (a real node in the tab)
-   * needs a mirror for the registry of `nodeImage`, which is `ghcr.io`.
+   * Which connections the images and the pods use out of the page, and in which order ("Outgoing connections" in the
+   * wiki): `{ images: [new URL("https://mirror.example.com"), "backend", "extension", "node"], pods: ["node"] }`. Everyone who
+   * can open the page can read a login or a token in it. Docker nodes (`join`) use the network of their
+   * computer. Default: first the `backend`, then the browser extension (only images), then a Docker node.
    */
-  registry?: string | Record<string, string | RegistryMirror>;
-  /**
-   * Give the pods a way to the internet, through a server that you run (`backend/` of the
-   * repository, "Internet for pods" in the wiki). Pods in the browser then open any TCP connection,
-   * send UDP and ping outside the cluster, and names have their real addresses. So does the
-   * node of `join --here`. Default: none, and a pod reaches only HTTP servers that allow the
-   * page (CORS), through the `fetch` of the browser. There is no public server for it.
-   *
-   * Without this option, a node of `join` (Docker) is the gateway while it is connected. `false`
-   * turns that off.
-   */
-  gateway?: string | URL | GatewayOptions | false;
+  outgoing?: OutgoingOptions;
   /**
    * The element that gets the terminal of the cluster (xterm.js); give it a height. Without it the page
    * has only the API: `exec`, `kubectl`, `api`, `join` and the others work the same, and
@@ -164,8 +224,8 @@ export interface ClusterOptions {
    * that the first pods would like to have. It has up to four CPU cores in Chrome and
    * Edge, if the policy of the page allows `frame-src 'self'`, else one; `{ cpus: 8 }`
    * instead of `true` allows more. Every tab of the page starts one, and
-   * `reset` a new one. Needs a browser that runs pods, and a mirror for the
-   * registry of `nodeImage` in `registry`. Default: false.
+   * `reset` a new one. Needs a browser that runs pods, and a way to
+   * its image in `outgoing.images`. Default: false.
    */
   node?: boolean | Omit<LocalJoinOptions, "here">;
   /**
@@ -193,22 +253,37 @@ export interface ClusterOptions {
    * visitor presses Enter. They leave the address of the page. Default: false.
    */
   links?: boolean;
-  /** Gets `Cluster.nodes` each time that one of them has changed. */
+  /** The first listener of the event `nodes` of `Cluster.on`. */
   onNodes?: (nodes: readonly JoinedNode[]) => void;
-  /**
-   * Gets the progress of the binary of the control plane (~15 MB) while it downloads or comes from the
-   * cache of the browser, often: for a bar. It is not called when another tab has booted the cluster.
-   */
+  /** The first listener of the event `progress`. */
   onProgress?: (progress: Progress & { readonly cached: boolean }) => void;
-  /** Gets `Cluster.busy` each time that it has changed: for a button that calls `type`. */
+  /** The first listener of the event `busy`. */
   onBusy?: (busy: boolean) => void;
-  /**
-   * The cluster was stopped, here or in another tab: `shutdown` keeps it for the next start,
-   * `poweroff` and `reboot` deleted it. After `reboot` in another tab, that one boots a new cluster.
-   * `Cluster.start` or Enter in the terminal starts it again in this tab.
-   */
+  /** The first listener of the event `stop`. */
   onStop?: (how: "shutdown" | "poweroff" | "reboot") => void;
-  /** More commands of the terminal, by name. */
+  /**
+   * The command `doom` of the terminal: the game [KubeDoom](https://github.com/storax/kubedoom), in which every
+   * monster is a pod of the namespace `default`. **Shooting a monster deletes its pod.** The command creates the
+   * namespace `kubedoom` and a Deployment `monsters` with five pods to shoot at, and shows the game on top of the
+   * terminal.
+   *
+   * It needs the option `terminal` and a real node, from `join` or the option `node`: the game (a 126 MB image)
+   * does not run on the tab nodes. `false`: the terminal has no such command, and `help`, the greeting, the tour
+   * and the completion do not name it. Default: false.
+   */
+  doom?: boolean;
+  /**
+   * The command `llm [model]` of the terminal: runs a language model on the GPU of the visitor, with
+   * [WebLLM](https://webllm.mlc.ai). It creates the Deployment `llm`, whose pod serves the chat API of OpenAI on
+   * port 8000, and `kubectl exec -it deploy/llm -- chat` talks to the model. No server is involved.
+   *
+   * It needs WebGPU (Chrome or Edge on a machine with a GPU) and the asset `gpuWorker`. The first start downloads
+   * the model from huggingface.co, about 1 GB for the default one (Qwen2.5 1.5B), and the browser keeps it until
+   * `forget` or `reset`. `false`: the terminal has no such command, and `help`, the greeting, the tour and the
+   * completion do not name it. Default: false.
+   */
+  llm?: boolean;
+  /** The first commands of `Cluster.addCommand`, by name. */
   builtins?: Record<string, Builtin>;
 }
 
@@ -219,10 +294,44 @@ export interface Progress {
   readonly total: number;
 }
 
+/** What `Cluster.on` tells, by the name of the event. */
+export interface ClusterEvents {
+  /** `Cluster.nodes`, each time that one of them has changed. */
+  nodes: readonly JoinedNode[];
+  /**
+   * The progress of the binary of the control plane (~15 MB) while it downloads or comes from the
+   * cache of the browser, often: for a bar. There is none when another tab has booted the cluster.
+   */
+  progress: Progress & { readonly cached: boolean };
+  /** `Cluster.busy`, each time that it has changed: for a button that calls `type`. */
+  busy: boolean;
+  /**
+   * The cluster was stopped, here or in another tab: `shutdown` keeps it for the next start,
+   * `poweroff` and `reboot` deleted it. After `reboot` in another tab, that one boots a new cluster.
+   * `Cluster.start` or Enter in the terminal starts it again in this tab.
+   */
+  stop: "shutdown" | "poweroff" | "reboot";
+}
+
 export interface ExecOptions {
   /** What the commands read from stdin. Default: nothing. */
   stdin?: string | Uint8Array;
+  /**
+   * Ends the command line, like Ctrl-C, and `exec` rejects with the reason of the signal at once. One that still waits for
+   * the terminal does not start.
+   */
+  signal?: AbortSignal;
 }
+
+export interface WaitOptions {
+  /** The namespace of the object. Default: `default`. */
+  namespace?: string;
+  /** Stops waiting. There is no limit without it: `AbortSignal.timeout(60_000)` is one of a minute. */
+  signal?: AbortSignal;
+}
+
+/** Why `get` or `apply` rejects: the message is the one of kubectl. */
+export interface CommandError extends Error, ExecResult {}
 
 export interface ExecResult {
   /** stdout and stderr of the command line in one, as the terminal would show them. */
@@ -470,6 +579,19 @@ export interface Usage {
 }
 
 export interface Cluster {
+  /** Calls `listener` at each event, until the function that it returns is called. */
+  on<E extends keyof ClusterEvents>(event: E, listener: (data: ClusterEvents[E]) => void): () => void;
+  /**
+   * Adds a command to the shell, for the terminal and `exec`, or replaces the one that the page added with this name. The commands
+   * that the shell has itself, such as `kubectl` and `ls`, come first. It stays after `reset`. Returns a function that removes it.
+   */
+  addCommand(name: string, command: Builtin): () => void;
+  /**
+   * Takes the cluster off the page, for a component of React or Vue that goes: its terminal, listeners, pods and
+   * nodes in this tab. What still runs in this object rejects. The browser keeps the cluster as when the tab closes, and other tabs go
+   * on with it. `createCluster` works again at once and waits for the rest itself; the promise resolves when all has ended.
+   */
+  destroy(): Promise<void>;
   /** Resolves when commands can run (the first prompt); rejects with the reason when the cluster did not start. */
   readonly ready: Promise<void>;
   /** The terminal, once it was created; undefined without the option `terminal`. */
@@ -483,13 +605,25 @@ export interface Cluster {
   exec(command: string, options?: ExecOptions): Promise<ExecResult>;
   /** kubectl with these arguments, each one word. */
   kubectl(...args: string[]): Promise<ExecResult>;
-  /** kubectl apply of YAML or JSON text, or of an object. */
+  /**
+   * kubectl apply of YAML or JSON text, or of an object. Rejects with a `CommandError` when it fails; of several
+   * objects, those in its `stdout` are applied.
+   */
   apply(manifest: string | object): Promise<ExecResult>;
   /**
    * `kubectl get <args> -o json`, parsed: a list without a name, the object
-   * with one. Rejects with the message of kubectl when it fails.
+   * with one. Rejects with a `CommandError` when it fails.
    */
   get<T = any>(...args: string[]): Promise<T>;
+  /** Resolves once the object is deleted, or at once if there is none. */
+  wait(object: string, condition: "delete", options?: WaitOptions): Promise<void>;
+  /**
+   * Waits for an object, `<type>/<name>` with the types of kubectl, and resolves to it. The condition is the name of
+   * one in its status, such as `Available` of a Deployment or `Ready=False` of a pod, or a function
+   * that gets the object after each change and tells whether it is right. The object need not exist yet. The terminal stays free
+   * meanwhile. Rejects when the cluster has no such type, or stops.
+   */
+  wait<T = any>(object: string, condition: string | ((object: T) => boolean | Promise<boolean>), options?: WaitOptions): Promise<T>;
   /**
    * `fetch` for an address of the cluster: the host of an Ingress or an
    * HTTPRoute, the address of a Service, a pod or a node port, or
@@ -557,8 +691,8 @@ export interface Cluster {
   /**
    * Deletes the cluster with all its objects, the files in `~` and the
    * images, like the command `reboot`, and boots a new one in this page.
-   * Resolves at the new prompt. Every tab of the page boots again. Needs the
-   * SharedWorker (rejects without one).
+   * Resolves at the new prompt. Every tab of the page boots again. Without a
+   * SharedWorker it is the cluster of this tab, and the page does not reload.
    */
   reset(): Promise<void>;
   /**

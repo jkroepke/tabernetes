@@ -1,0 +1,28 @@
+{
+  "name": "tabernetes-mirror",
+  "description": "A mirror of container registries for Tabernetes, as a Cloudflare Worker",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "tsc",
+    "test": "node --test test/*.test.mjs"
+  },
+  "cloudflare": {
+    "bindings": {
+      "ORIGIN": {
+        "description": "The address of your page, such as `https://www.example.com`. Only pages from there can use the mirror. Empty: pages on `localhost`."
+      },
+      "REGISTRY_MIRROR": {
+        "description": "The registries that pods can pull from."
+      }
+    }
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261225.1",
+    "typescript": "7.1.2",
+    "wrangler": "4.177.0"
+  }
+}

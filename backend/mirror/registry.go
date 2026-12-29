@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -31,12 +32,21 @@ type token struct {
 	until time.Time
 }
 
-func newRegistry(base, login string) *registry {
+func newRegistry(base, login string, client *http.Client) *registry {
+	return &registry{base: base, login: login, tokens: map[string]token{}, client: client}
+}
+
+// newClient makes the client for registries. dial: of Open, or nil.
+func newClient(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DisableCompression = true // the bytes as they are, for ranges and digests
 	t.ResponseHeaderTimeout = dialTimeout
 	t.MaxIdleConnsPerHost = 16
-	return &registry{base: base, login: login, tokens: map[string]token{}, client: &http.Client{Transport: t, CheckRedirect: redirect}}
+	if dial != nil {
+		t.DialContext = dial
+		t.Proxy = nil // it would connect in place of dial
+	}
+	return &http.Client{Transport: t, CheckRedirect: redirect}
 }
 
 // redirect follows a registry to where its layers are. That is another host mostly, which gets no login, also

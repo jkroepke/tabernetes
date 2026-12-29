@@ -86,8 +86,10 @@ part that you are about to change or measure before you start:
 | --- | --- |
 | [k8s/AGENTS.md](k8s/AGENTS.md) | the kubelet of a tab, the network of the pods, terminal, helm, start and CPU time of the control plane |
 | [web/AGENTS.md](web/AGENTS.md) | the page and its workers, hibernation, image pulls, `proxy`, the npm API |
+| [contrib/extension/AGENTS.md](contrib/extension/AGENTS.md) | the browser extension that gets images without a mirror: why it is built like this, traps of the browsers, its stores |
 | [node/AGENTS.md](node/AGENTS.md) | the node image and its agent: join over WebRTC, paired nodes, a real node in the tab, several CPUs |
 | [backend/AGENTS.md](backend/AGENTS.md) | the optional server of a page: registry mirror, pods that start with parts of their image, relay, the gateway of the pods to the internet, TURN server |
+| [contrib/cloudflare/AGENTS.md](contrib/cloudflare/AGENTS.md) | the mirror as a Cloudflare Worker, for pages without a server |
 | [vm/AGENTS.md](vm/AGENTS.md) | the kernel of the pods, its hosts, init, the runtime API |
 | [vm/cpu/AGENTS.md](vm/cpu/AGENTS.md) | the CPU emulator and its JIT, and what was tried for them |
 
@@ -216,6 +218,7 @@ lines and links to `docs/`.
   (`globalThis.tabernetes*`) allow one cluster per page. `exec` runs
   through `capture` of `terminal.ts`: the session has one shell at a time,
   so it waits for the command line of the terminal and the other way round.
+  The commands `doom` and `llm` are off by default (options, Joe, 2026-12-29), and on for the `data-*` attributes.
   The element is the option `terminal`, and without it the page has only the API (Joe, 2026-12-28): `terminal.ts`
   then runs the same boot and session with a terminal of xterm.js that is not on the page.
 - **Build tooling is mise** (`mise.toml` tasks), not a Makefile.
@@ -313,7 +316,10 @@ lines and links to `docs/`.
   `WEBDRIVER_CAPS` (`webkitgtk:browserOptions`). It has no OPFS: off by
   default, and with it on, `createSyncAccessHandle` always fails on Linux. So
   the checks with a PersistentVolumeClaim fail there. `safaridriver` on a Mac
-  should work with the same `WEBDRIVER`, not tried yet.
+  works with `tab.cjs` too: `mise run bench --in safari` passed with Safari
+  27.3.1 on an M4 (2026-12-29), `check.cjs` was not tried yet. v2.5.0 there
+  against Chrome 159, one value per test: synthetic 0.79 times as fast,
+  applications 0.71, real world 0.68, SQLite only 0.16.
 - Before a release: the workflow `release-checks.yaml` runs the checks below on
   GitHub, started by hand or through the API (`docs/Building.md`, "Checks before a
   release"). A new check of `e2e/` belongs into its matrix and `ci.sh`.

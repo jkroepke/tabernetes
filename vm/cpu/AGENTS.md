@@ -113,13 +113,17 @@ same pull request.
   BLR the interpreter notes where each call went the last time (`jit::CALLS`). Code of
   another page is behind a cell of its own, which holds the address xor `LEAF_XGEN` xor a
   number made of the instructions: `inline_helper` compares the instructions at the
-  address with the ones that the module has (`jit::LEAVES`, the list of these functions;
-  the number alone is not enough, see "A function in the place of its call that changes")
+  address with the ones that the module has (the number alone is not enough, see
+  "A function in the place of its call that changes")
   and fills it, a change of that page (`PAGE_INL`) gives both a new number, and
   a call that goes to other functions 64 times is a call from then on. A bail inside makes
   the interpreter run the call and the function again, so `leaf` takes only functions
   where that gives the same: nothing that they (or the BLR) read is written before an
   instruction that can bail, no store comes before one, X30 is not used.
+- **A stub of the PLT is such a function, too** (2026-12-29): a few instructions that end with `BR x16` or `BR x17`.
+  Each call of a function in another library goes through one, so a program entered two modules for one call, and
+  the stubs of all functions share a page. Now the call has the stub in its place and goes to the function
+  itself, with a cell of its own. Only for a BL: what comes back is the return of this call.
 - **Calls between modules**: a module calls the module of the next page itself, with the
   pc, the budget and the depth as parameters. A jump is a tail call
   (`return_call_indirect`), a call of the program (BL, BLR, also inside the page) is a
@@ -315,25 +319,20 @@ on with the old one: 4449 came back instead of 13378, from the second call on. I
 release since v1.30.0. The pair of the report is `movz x0, #127; add x0, x0, #1; ret` and the
 same with `#26490`, called through BL: 128 came back instead of 26491.
 
-Now the JIT keeps the instructions of every such function in a list (`jit::LEAVES`, 64 KiB:
-the number, then the instructions), a module passes the place in the list, and the helper
-compares the instructions themselves. The number stays what a cell tells functions apart
-by, so the list takes no second function with the number of one that it has: that one stays
-a call. The path of a call that fits its cell did not change, so nothing was measured. The
-list starts again after all pages were dropped (`pages::flush`), at the next compile: no
-module of before is entered then, and none runs. When it is full, new functions of other
-pages stay calls. A start has few of them (Node.js, `JITSTAT=1` of `../test/app.mjs`):
-Python 1, `node -e` 16, PostgreSQL 57, a Java hello 105; the list has room for 3072.
+Now the helper compares the instructions themselves. The module has them: before it asks, it writes them to
+`LEAF_AT`, so the path of a call that fits its cell did not change. Until 2026-12-29 they were in a list of
+the machine (2048 places, 8192 for several CPUs), and a module passed the place. With the stubs of the PLT
+that list was too short: WordPress alone has 761 functions, and from the 16th of 26 programs with 400 stubs
+each on, no call was compiled as its target any more. A place that had another function also made the module of
+another machine useless here.
 
 Two calls that share a cell (modules share a group of cells by chance) could still take the
 address of the other for theirs when the two addresses differ by exactly the xor of the two
-numbers. A program that looks for such a pair got a wrong result (2026-12-28). The number was in
-the bits 1 to 32, where the addresses of two functions differ as well, so 27 bits had to fit by
-chance. It is in the bits 16 to 47 now (`leaf_mark`), where the addresses of one library hardly
-differ: about 46 bits. A second field in the cell would close it for one load and one compare
-more at every such call; not done. An exit took such a cell for its own, too, when a program
-jumped to the odd address that fitted: the cells of calls have a random number of their own now
-(`mmu::LEAF_XGEN`).
+numbers. A program that looks for such a pair got a wrong result (2026-12-28). The number has 64 bits now
+(`leaf_mark`), so by accident this does not happen, and a program that wants it only fools itself. A second field in the
+cell would close it for one load and one compare more at every such call; not done. An exit took such a cell for
+its own, too, when a program jumped to the odd address that fitted: the cells of calls have a random number of
+their own now (`mmu::LEAF_XGEN`).
 
 ## An input denormal beside a NaN, words that are no instruction, pointers with a tag (2026-12-26)
 
@@ -496,25 +495,47 @@ Base -> with it, first pods, JOK-PC:
 An instruction of AES, SHA or PMULL was a call of the interpreter's function, ~15 ns for the work of
 a nanosecond. Wasm has nothing like them, but the code for one fits into a module
 (`src/jit_crypto.rs`). On an M4, AES-128-GCM went from 97 to 324 MB/s and SHA-256 from 160 to 387; the start of nginx did
-not change ([BENCH.md](BENCH.md#code-for-the-crypto-instructions-2026-12-26)).
+not change ([BENCH.md](BENCH.md#code-for-the-crypto-instructions-2026-12-26)). The processor of the host has instructions
+for AES, but Wasm has none for them, so a round stays about 30 vector instructions.
 
 - **AES**: the S-box is an inversion in GF(2^8), and with nibbles of a tower field that is a few
   byte shuffles with tables of 16 bytes (`crypto::tables` computes them, the interpreter uses the same).
   AESE and the AESMC behind it are one step, with tables that have the result already multiplied. The
   tables are below address 4096, so a load of one is one instruction of Arm. `relaxed_swizzle` where
   the host has it: every index is below 16 or has bit 7, where it gives the same on every CPU.
-- **PMULL**: 32 multiplications of numbers with three empty bits between any two, 16 for the
-  low half and 16 with all bits in the other order for the high one. ~15 ns on the Xeon, and more
-  than half of AES-GCM now. What could still pay on x86: tables for the operand that stays the
-  same at a place in the code (the key of GHASH), ~50 instead of ~120 instructions; not built.
+- **Between two rounds** (2026-12-29) a state stays in the form that the S-box takes (`T_ENC_KEEP`), and the
+  keys get that form once per block, or before the loop (`before_loop`). ShiftRows is part of the shuffles of
+  MixColumns. On Arm, V8 makes the mask of a shuffle with constants out of about 10 instructions each time, unless
+  it is a pattern that Arm has (`rev32`, `rev64`, `ext`, `zip`, `dup`), and there were three or four in a round. So a
+  shuffle is one of those, or a swizzle with a table that is in a local for the whole block (`table`).
+- **PMULL**: numbers with three empty bits between any two are multiplied as integers. Karatsuba, twice, makes 9
+  multiplications of 16 for the low half, and 9 more with all bits in the other order for the high one. The products
+  of GHASH are added before they are reduced: PMULL leaves 18 numbers (`L_SUM`), an EOR of two such sums adds them, and
+  only what reads the sum in another way reduces it (`reduce`). A factor with up to four bits, the constant of the
+  reduction, is a few shifts (`few_bits`). What could still pay on x86: tables for the key of GHASH; not built, about the same on Arm.
+- **A register that is not in its local**: `Jit::kept` says in which form its value is, `make` makes the value of it. Every
+  read goes through `usev`, `vstore` or `edge`, and these call it. So it runs in the middle of the code of any instruction, and has
+  locals of its own (`MA`, `MW`, ...): with the ones of the other code it overwrote the first operand of SHADD, ST2 and more. A bail makes the values that it has to store in code of its
+  own before it leaves, so the registers are right at each fault. To leave out the values that nothing reads after a fault
+  would save 3 % of the instructions of the GCM loop; not done, because the fuzzer could not check the registers at faults any more.
+- **Blocks with AES or PMULL have up to 240 instructions** (`LONG_BLOCK`), not 48: the loop of AES-GCM in OpenSSL has 175,
+  and all that is kept ends with the block. A PMULL is about 760 bytes, and with eleven sums that wait each load has 6 KB, for its bail.
+  So `BODY_LIMIT` is checked behind each instruction, not only behind a block: a page that is too large wrote over the memory
+  behind the CPU (`test/crypto.test.mjs`).
 - **SHA-1 and SHA-256**: the four rounds on 32-bit locals. Two things made more of it (SHA-256 157 ->
   252 -> 303 MB/s, Node.js): SHA256H and the SHA256H2 behind it do the same rounds, so with the move
   between them (`vcopy`) they are compiled once; and the words of the state stay in locals from
   one instruction to the next (`lanes`), because each round waits for the one before and the way
   through a vector costs a few cycles.
 - **SHA-512**: the same on 64-bit locals, two rounds. It is reported now. SHA3 is not: OpenSSL does not use it here.
+- **Web Crypto is no way out** (2026-12-29): a call from a worker of Chrome takes 4 us, and 14 us for 16 KiB of AES-128-GCM
+  (1200 MB/s, cloud), so it is fast enough. But it takes a whole message and answers later, and the CPU sees single rounds. It would
+  need a profile of the functions of each library. The other way is a driver of the kernel, for programs with kernel TLS or `AF_ALG` only.
 - Checks: `test/difftest.mjs --class '^(aes|sha2|sha3|sha512.*|v3diff)$'` against QEMU, and
-  `crypto()` of `test/fuzz.mjs` for the pairs and what stays in locals. `a64_jit_config(8, 0)` gives the
+  `crypto()` and `rounds()` of `test/fuzz.mjs` for the pairs, what stays in locals and faults between rounds
+  (`--steps 3000 --rounds 60`: most of the program).
+  `arm_host` decides one instruction of the code, so run the fuzzer with a build that has it fixed to `true`, too.
+  `a64_jit_config(8, 0)` gives the
   calls back. Speed in a browser: the workload `crypto` of `../test/browser/run.cjs`.
 
 ## Code for the vector instructions of numeric code (2026-12-26)
@@ -587,7 +608,7 @@ module: a pod does not pay for it.
   code again by the bytes. **So a module must have the same bytes on every CPU.** What is in the memory
   of one CPU (registers, flags, cells, the TLB, the table of CRC32) is addressed through the first parameter:
   `Jit::own(at)`, and `off(at)` as the offset of the access. What a module names by a constant is in the part that all of
-  them share (`SHARE`: the maps of blocks, `LEAVES`). A new static that compiled code reads belongs into one of
+  them share (`SHARE`: the maps of blocks). A new static that compiled code reads belongs into one of
   the two, else a CPU runs a module with the address of another one: `test/smp.test.mjs` compares the modules of all
   CPUs.
 - **A page that changes** while another CPU compiles it or takes its module: `CHANGES` counts the changes of a
@@ -722,10 +743,8 @@ code: a second pod, the replicas of a Deployment, a container that starts again.
   the program gets warm, at its first look (a quarter of the [price](#the-price-of-a-module-2026-12-27)): if the number is known, the
   machine asks for what there is (`THAT`), and has it after a turn of the event loop, nearly always before it would be hot.
 - **A module fits every machine.** Its code has no address of a program, and the tables of the CPU are at the same place in every
-  machine. Two things are of the machine. The map of the blocks (`BLOCK_MAPS`) goes by the hashes of the page, and `claim` looks whether
-  the place is free. The small functions of other pages (`LEAVES`) have a place by their own number now, one of 4 in a row, so
-  that it is the same in nearly every machine (`adopt` puts them there). When a place has something else, the machine gets a
-  module of its own (`OWN`): 7 of the 480 of PostgreSQL.
+  machine. One thing is of the machine: the map of the blocks (`BLOCK_MAPS`) goes by the hashes of the page, and `claim` looks whether
+  the place is free. When it has something else, the machine gets a module of its own (`OWN`).
 - **The module has what ran in any machine.** When a page gets hot because its module lacks something, the next module has both, and
   all machines get that one from then on.
 - **The first pod does not change**: its questions, its modules and their order are the same as without the library.
@@ -904,8 +923,7 @@ through the dispatch with all registers in memory, instead of staying in a Wasm 
 - `jit::look` leaves out the second kind inside a loop that is one block (`in_loop`). Everywhere else both make an entry, as before.
 - Bails that come again and again within 96 instructions of the modules (`SOON`, `OFTEN`) are no chance: there the entry pays,
   because without it the interpreter runs the rest of each turn. Bails of a loop that writes to new pages are further apart. Two in a
-  row are not enough, because a page fault at an entry is two bails. When another thread compiles, such a page
-  gets its old module again: `hasAll` of `../host/ahead.ts` compares what ran, not the entries. That was so before.
+  row are not enough, because a page fault at an entry is two bails.
 - A loop of more than 48 instructions (`MAX_BLOCK`) is several blocks anyway, so its entries stay. Without them the borders of its
   blocks moved, and SHA-256 of OpenSSL was 8 % slower on the M4.
 - On x86, `dither` of stress-ng is 12 % slower as one block (M4: -1.6 %), although it does less in each turn. There, this loop is
@@ -932,6 +950,13 @@ interpreted instructions that grows with what its module will have (`worth` in `
 - **Each module that a page had doubles the price of the next one.** What a module lacks goes on in the interpreter, and once
   that is worth it, the page gets a new module with all that ran. Some instructions run only in the interpreter: without this
   rule they would have their page compiled for good.
+- **A module that has an entry which the last one lacks does not raise it above four times the price** (2026-12-29, `entries` in
+  `src/jit.rs`). An entry comes only once, so this ends. Until then, a page of which more and more ran had soon a price that no program
+  pays, and the thread that compiles gave a page its old module again when only an entry was missing (`hasAll` of `../host/ahead.ts` compared
+  what ran). SQLite spent 10 % of its instructions in the interpreter, now 6 %.
+
+With both, and with the stubs of the PLT in the place of their call, SQLite is 14 % faster on the M4, pages of WordPress 8 % and requests to
+nginx and Node.js 4 to 5 %. Starts take as long as before ([BENCH.md](BENCH.md#pages-that-lack-an-entry-and-stubs-of-the-plt-2026-12-29)).
 
 Before, the number was the same for every page (260000 and 600000). In the real page, against no other thread and the fixed
 number, all pods together take 4.5 % less time and 1.2 % less CPU time on an M4, and 2.9 % less time on a Ryzen

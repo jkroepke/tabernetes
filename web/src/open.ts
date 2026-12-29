@@ -22,7 +22,7 @@ export function framesURL(frames: string | URL | undefined) {
   return url;
 }
 
-export function opener({ host, frames }: { host: ProxyHost | null | undefined; frames: URL | null }) {
+export function opener({ host, frames, signal: end }: { host: ProxyHost | null | undefined; frames: URL | null; signal: AbortSignal }) {
   const opened = new WeakMap<HTMLIFrameElement, AbortController>(); // iframe -> AbortController
   return async function open(iframe: HTMLIFrameElement, address: string | URL, { onNavigate }: OpenOptions = {}): Promise<void> {
     if (!(iframe instanceof HTMLIFrameElement) || !iframe.isConnected) throw new TypeError("open: the first argument must be an iframe in the document");
@@ -31,7 +31,7 @@ export function opener({ host, frames }: { host: ProxyHost | null | undefined; f
     if (!frames && !host) throw new Error("open needs the service worker of proxy: the browser has none here, or proxy is false");
     opened.get(iframe)?.abort();
     const control = new AbortController();
-    const { signal } = control;
+    const signal = AbortSignal.any([control.signal, end]);
     opened.set(iframe, control);
     // before the navigation: that is when a sandbox takes effect
     iframe.setAttribute("sandbox", frames ? `${SANDBOX} allow-scripts allow-modals` : SANDBOX);

@@ -18,10 +18,12 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +31,7 @@ import (
 	"time"
 
 	"github.com/jkroepke/tabernetes/backend/gateway"
+	"github.com/jkroepke/tabernetes/backend/mirror"
 	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 	"github.com/vishvananda/netlink"
@@ -174,7 +177,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer m.close()
-	m.gateway = newGateway(*gatewayAllow)
+	if m.gateway = newGateway(*gatewayAllow); m.gateway != nil {
+		m.mirror = mirror.Open(m.gateway.Rules.Dial)
+	}
 	if tok.paired() {
 		runPaired(ctx, m, tok, !*noKubelet)
 		return
@@ -293,6 +298,7 @@ func runKubectl(ctx context.Context, cancel context.CancelFunc, tok offerToken, 
 	}
 	go m.serve(ctx, l)
 	r.gone = func() { clusterGone(tok) }
+	m.lost = r.renew
 	fmt.Print(kubeconfig(tok, l.Addr().(*net.TCPAddr).Port))
 	log.Printf("%s forwards %s to the kube-apiserver in the browser, offers come through %s", tok.Name, listen, tok.Relay)
 	r.serve(ctx, m.answerRelay(ctx))
@@ -317,9 +323,15 @@ users:
 `, port, ca, tok.Name, tok.Name, tok.Token)
 }
 
-// answerRelay answers an offer from the relay with a new peer.
+// answerRelay answers an offer from the relay: with a new peer, or with the one that the offer belongs to. After an
+// outage a tab offers its connection again (ICE restart, restart in web/src/join.ts), and the data channels go on.
 func (m *mesh) answerRelay(ctx context.Context) func(string) (string, error) {
 	return func(offer string) (string, error) {
+		if pc := m.peerOf(offer); pc != nil {
+			m.restarts.Lock() // the next offer of an impatient tab waits
+			defer m.restarts.Unlock()
+			return answerOffer(ctx, pc, offer)
+		}
 		pc, err := m.newPeer()
 		if err != nil {
 			return "", err
@@ -345,6 +357,7 @@ func runPaired(ctx context.Context, m *mesh, tok offerToken, kubelet bool) {
 	// idleGone ends the pods.
 	nodeCtx, stopNode := context.WithCancel(ctx)
 	defer stopNode()
+	m.lost = r.renew
 	r.gone = func() {
 		stopNode()
 		clusterGone(tok)
@@ -430,10 +443,15 @@ type mesh struct {
 
 	streams atomic.Uint32 // the channels to the kube-apiserver so far
 
+	restarts sync.Mutex // answerRelay
+	lost     func()     // a tab is out of reach, nil: nobody wants to know
+
 	// paired: the agent does not end without tabs (join --keep).
 	paired bool
 	// gateway opens the connections of the pods in the browsers (gateway.go), nil: this agent is none.
 	gateway *gateway.Config
+	// mirror gets images for the page (mirror.go). It is there when gateway is.
+	mirror http.Handler
 }
 
 func newMesh(ctx context.Context, cancel context.CancelFunc, tok offerToken, stun, advertise string) (*mesh, error) {
@@ -442,16 +460,19 @@ func newMesh(ctx context.Context, cancel context.CancelFunc, tok offerToken, stu
 	// The ICE checks start with the answer, but the browser only joins them
 	// once the "accept" line is pasted. pion gives up after 30s by default;
 	// wait as long as for the browser in main. Through the relay, the tab
-	// has the answer at once, and a peer that fails is gone sooner.
+	// has the answer at once. A peer that lost its tab waits for it: the TCP connections to the
+	// pods go on when it is back.
 	failed := 10 * time.Minute
 	if m.paired {
-		failed = 30 * time.Second
+		failed = peerTimeout
 	}
 	se.SetICETimeouts(10*time.Second, failed, 2*time.Second)
 	se.DetachDataChannels()
 	// Writes wait until SCTP has sent what is queued. Without it a fast
 	// sender (kubectl logs -f, kubectl cp) queues without limit in memory.
 	se.EnableDataChannelBlockWrite(true)
+	// SCTP tries again after 1, 2, 4... up to 60 s. That long after an outage nothing would come.
+	se.SetSCTPRTOMax(5 * time.Second)
 	if tok.Port > 0 {
 		// One socket for host and STUN candidates on the fixed port that
 		// `docker run -p` publishes. A port range of one port would make every
@@ -485,6 +506,35 @@ func (m *mesh) newPeer() (*webrtc.PeerConnection, error) {
 	return m.api.NewPeerConnection(m.cfg)
 }
 
+// peerTimeout is how long a paired node keeps a peer without its tab: LOST in web/src/join.ts.
+const peerTimeout = 5 * time.Minute
+
+var fingerprintRE = regexp.MustCompile(`(?m)^a=fingerprint:(.+)$`)
+
+// fingerprint is that of the certificate in sdp. A browser makes one for each connection.
+func fingerprint(sdp string) string {
+	if f := fingerprintRE.FindStringSubmatch(sdp); f != nil {
+		return strings.TrimSpace(f[1])
+	}
+	return ""
+}
+
+// peerOf returns the peer that offer is a further one for, or nil.
+func (m *mesh) peerOf(offer string) *webrtc.PeerConnection {
+	f := fingerprint(offer)
+	if f == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for pc := range m.peers {
+		if r := pc.RemoteDescription(); r != nil && fingerprint(r.SDP) == f {
+			return pc
+		}
+	}
+	return nil
+}
+
 // add watches pc: onConnected runs once it is connected, and the agent ends
 // when the last peer fails or closes.
 func (m *mesh) add(pc *webrtc.PeerConnection, onConnected func()) {
@@ -512,6 +562,9 @@ func (m *mesh) add(pc *webrtc.PeerConnection, onConnected func()) {
 			// gives up on it after minutes. Without any connected tab for
 			// a while, the browser is gone.
 			m.peers[pc] = false
+			if m.lost != nil {
+				m.lost()
+			}
 			if !m.paired {
 				go m.orphaned()
 			}
@@ -675,7 +728,7 @@ func (m *mesh) openAPI() io.ReadWriteCloser {
 
 // onDataChannel takes the channels a tab opens: "kubelet:<port>" from the
 // kube-apiserver to the kubelet (logs, exec, port-forward), "signal", and
-// "gateway" for a pod in a browser.
+// "gateway" for a pod in a browser, and "mirror" for a request of its image.
 func (m *mesh) onDataChannel(dc *webrtc.DataChannel) {
 	label := dc.Label()
 	switch label {
@@ -697,6 +750,14 @@ func (m *mesh) onDataChannel(dc *webrtc.DataChannel) {
 		dc.OnOpen(func() {
 			if raw, err := dc.Detach(); err == nil {
 				m.serveGateway(raw)
+			}
+		})
+		return
+	}
+	if label == "mirror" && m.mirror != nil {
+		dc.OnOpen(func() {
+			if raw, err := dc.Detach(); err == nil {
+				m.serveMirror(raw)
 			}
 		})
 		return

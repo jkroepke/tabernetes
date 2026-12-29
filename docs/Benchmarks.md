@@ -112,4 +112,5 @@ mise run bench history                          # the speed of all releases agai
 ```
 
 A computer is not equally fast every day, so the values of two days cannot be compared. The history compares each release with
-the one before it, both measured in turns on the same day, and multiplies the results.
+the one before it, both measured in turns on the same day, and multiplies the results. A test that is newer than the first release starts
+with +0.0 % at the older one of the two builds that it first ran with.

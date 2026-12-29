@@ -4,6 +4,9 @@ Pods in the tab pull their images with `fetch()`, so the rules of the browser
 apply: a registry must send CORS headers, or the page cannot read its answer.
 Docker Hub and ghcr.io send none. A mirror under your control solves this: it
 gets an image from the original registry and answers with the CORS headers.
+[Outgoing connections](Outgoing%20Connections) shows all connections and their order.
+Without a server, a [Docker node](#through-a-docker-node) does it while it is connected, or the
+[browser extension](Browser%20Extension) of the visitor.
 
 The [backend](Backend) has a mirror for all registries of its list. Set it up as described there, and the page
 needs one option:
@@ -11,6 +14,8 @@ needs one option:
 ```js
 backend: "https://backend.example.com",
 ```
+
+Without a server, a [Cloudflare Worker](Cloudflare%20Worker) can be the mirror.
 
 ```mermaid
 flowchart LR
@@ -23,6 +28,41 @@ flowchart LR
 Some registries have copies of the images of another one. They need no mirror:
 the mirror of `docker.io` also serves `public.ecr.aws/docker/...` and
 `mirror.gcr.io/...`, and the one of `ghcr.io` serves `reg.kyverno.io/...`.
+
+## Through a Docker node
+
+A node with Docker ([`join --docker`](Joining%20Nodes#join---docker)) gets images for the pods in the
+tab too, over the connection that it has with the page. You do not set up anything: type `join`, start the
+node, and a pod in the tab can use an image of any public registry.
+
+```mermaid
+flowchart LR
+  tab["Pod worker in the tab"] -- "WebRTC connection of the node" --> agent["Agent in the node container"]
+  agent --> registries["docker.io, ghcr.io, quay.io, ..."]
+```
+
+By default, the node comes last: it gets the images that the backend and the [browser
+extension](Browser%20Extension) do not have or cannot get. The
+option [`outgoing`](Outgoing%20Connections#images) changes the order:
+
+```js
+createCluster({
+  terminal: element,
+  backend: "https://backend.example.com",
+  outgoing: { images: ["node", "backend", "extension"] },
+});
+```
+
+- It helps only after the join. A pod that waits with `ImagePullBackOff` gets its image at the next try of the
+  kubelet.
+- Large images can take longer than from a mirror, and a pod does not start [before its whole image is
+  there](#start-a-pod-before-its-whole-image-is-there).
+- The pulls count for the [limits of Docker Hub](#limits-of-docker-hub) of the address of the node.
+- The node has no logins, so it gets only public images. It reaches no registry in a
+  [private network](Internet%20for%20Pods#who-can-reach-what), unless it runs with `-gateway-allow`, and none
+  without TLS.
+- The image of `join --here` comes this way too, when no mirror of the page gives it.
+- A node with an image from before this feature gets no images for the page.
 
 ## Limits of Docker Hub
 
@@ -119,26 +159,32 @@ first. It keeps the last five lists per image and layer and uses the parts that 
 least half of them have. A wrong list can make a start slower, but it cannot
 change what a pod gets.
 
-## Another mirror
+## CORS proxy
 
-The option `registry` takes any mirror, for all registries or for some of them. It wins over the backend:
+The list `images` of the option [`outgoing`](Outgoing%20Connections#images) takes any CORS proxy, by its registry. That is
+a server that passes the requests on to the registry and adds the CORS headers. It can also keep the images, as
+`registry:3` does:
 
 ```js
 createCluster({
   terminal: element,
-  registry: {
-    "docker.io": "https://user:password@docker-io.mirror.example.com",
-    "ghcr.io": {
-      url: "https://backend.example.com/mirror/ghcr.io",
-      parts: "https://backend.example.com/index/ghcr.io",
-    },
+  backend: "https://backend.example.com",
+  outgoing: {
+    images: [
+      { "docker.io": "https://user:password@docker-io.mirror.example.com" },
+      "backend",
+      "extension",
+      "node",
+    ],
   },
 });
 ```
 
-A login in the URL (Basic auth) goes only to that mirror, as `Authorization` header. It keeps bots away but
+If the backend has an index, the pods use it for these images too.
+
+A login in the URL (Basic auth) goes only to that proxy, as `Authorization` header. It keeps bots away but
 is no secret, because everybody can read it in the source of the page.
-[Embedding](Embedding#npm-package) lists the headers that a mirror must send. The attribute `data-registry` takes the
+[Embedding](Embedding#images-and-the-internet-for-the-pods) lists the headers that it must send. The attribute `data-registry` takes the
 same map as JSON.
 
 ### From the setup with Traefik

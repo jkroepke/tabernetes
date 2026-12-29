@@ -12,7 +12,7 @@ import (
 
 // The way of the tab pods to the internet. A page has no sockets, so without
 // more, a name outside the cluster has the address fetchAdapterIP, and only HTTP
-// to it works. When the page has a gateway (the option gateway of createCluster,
+// to it works. When the page has a gateway (outgoing.pods of createCluster,
 // backend/gateway/ is the server), the names have their real addresses, and the worker of a
 // pod sends TCP, UDP and pings there (ctab/gateway.ts) once Go has checked the
 // NetworkPolicies.

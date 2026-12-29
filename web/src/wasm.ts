@@ -267,3 +267,15 @@ export async function runGo(go: Go, instance: WebAssembly.Instance) {
   go._resume();
   return go._exitPromise;
 }
+
+// stopGo ends the program from outside, for a control plane in the page (bootHere in terminal.ts):
+// nothing else ends it there but a reload. Its functions may still be called, by a timer or an event,
+// and do nothing then. The memory goes, although some of them are still referenced.
+export function stopGo(go: Go) {
+  go._resume = () => {};
+  go.exited = true;
+  // a timer whose event Go does not take would call _resume without end
+  for (const t of go._scheduledTimeouts.values()) clearTimeout(t);
+  go._scheduledTimeouts.clear();
+  Object.assign(go, { _inst: null, mem: null, _values: [], _goRefCounts: [], _ids: new Map(), _idPool: [] });
+}

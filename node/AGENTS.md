@@ -38,6 +38,11 @@ decided something.
 
 - **A node in Docker has a test**: `e2e/docker.cjs`, which the CI runs. It
   needs a host with cgroup v2. In a cloud sandbox with v1 the node joins, but no pod starts.
+- **`hostPID` in the user namespace** (`kubectl debug node`, 2026-12-29): `runc.go` binds the `/proc` of the node and
+  drops the PID namespace from the spec, because the one of Docker belongs to another user namespace: `mount` of a new
+  proc and `setns` both end with EPERM. A PID namespace for the whole node would allow both, but the agent in it cannot move
+  the outer agent and pasta out of the root cgroup (`setupCgroups`), since it does not see their PIDs. What runc does in
+  such a namespace can be tried without Docker: `unshare -r -m -n -C -u -i runc run` with a spec without cgroups.
 - **The nodes have 100.80.0.x, not 10.0.0.x** (Joe, 2026-12-27): a node has its IP and that of the
   kube-apiserver on `lo`. 10.0.0.2 is the DNS server of many VPCs of AWS (also of some runners of
   GitHub) and 10.0.0.1 the router of many homes, so a node there asked itself for DNS and every
@@ -107,6 +112,20 @@ decided something.
   stop the next connection works at once. After `SIGKILL` it takes 17-18 s in Chromium (cloud, 2026-12-28): that is
   when WebRTC reports `failed`, and there is no faster sign that is also safe for a short loss of the network.
 
+## A node as the mirror of the registries
+
+- **A connected node gets images for the page** (Joe, 2026-12-29): by default after the mirrors of the
+  page, `outgoing.images` of `createCluster` changes that. `mirror.go` runs `backend/mirror/` for all registries (`mirror.Open`), with the
+  rules of the gateway in its dialer, which look at the address after DNS: a name, a redirect or a token server is no way into a private network.
+- One data channel `mirror` per request (`vm/api/overport.ts`), so that the worker of a layer gets a port of its own, and the page
+  reads each layer at its own speed: at most 4 MiB are ahead. TLS over the gateway was no option: a page would need TLS in JavaScript.
+- The answer to the hello of the gateway has a byte behind it with what the agent can do. An older agent has none, and a page asks it for no image.
+- When the node does not give a manifest or a blob, the next in the list gets the request: the mirror, or the registry itself. Not after a 404 for a manifest.
+- A port is for one request. The worker of a layer asks for it when it needs it: one that is made ahead stays open when another pod unpacked the layer meanwhile.
+- Debian nginx (62 MB) from a registry on the same machine: 2.3 to 3.0 s, over `fetch()` 1.1 to 1.2 s (headless Chromium, cloud,
+  2 rounds, 2026-12-29). A real registry is mostly slower than both.
+- Not there: charts of `helm` from OCI registries still need a mirror of the page.
+
 ## Gotchas
 
 - containerd registry pulls are HTTP/1.1 only. Pulls stalled on Docker
@@ -128,5 +147,28 @@ decided something.
   serial pulls plus back-off made the start take ~3 min. Parked alternatives:
   Netavark (Podman only), RootlessKit (same as `userns.go`),
   gvisor-tap-vsock, bypass4netns.
+- **pasta needs `-a`** (2026-12-29). Without it, pasta forwards new flows to the source address that it saw last from the
+  node (`addr_seen`). A pod that sends to a tab pod has no route and is not masqueraded (flannel leaves 10.244.0.0/16
+  alone), so its packet leaves `eth0` with the IP of the pod, and VXLAN flows of other nodes that start then go to
+  that pod. TCP came through with a retry (a new hash, so another source port of VXLAN), a UDP flow never did: 5 and 9 of
+  64 between two nodes, 0 of 256 with `-a`.
+- **When the way to a Docker node breaks** (2026-12-29, GitHub runner, one node of `join`, one of `join --keep`, TCP, UDP
+  and ping between all pods):
+  - Pods of two Docker nodes do not notice that the browser is away. A paused node is back within 0.1 s, with its connections.
+  - `join`: a cut of 8 s is over after 9 s and open connections go on. After 16.5 s the node is out for good.
+  - `join --keep`: the tab offers the same connection again with an ICE restart (`restart` in `web/src/join.ts`, `peerOf` in
+    `node/agent/main.go`), and both sides keep it for 5 minutes (Joe, 2026-12-29). Before, it dialed anew as soon as the connection was
+    `disconnected`, and open connections from the browser broke after 7 to 11 s. Now all data of the open TCP connections
+    arrived after cuts of 8, 40, 100 and 130 s and a pause of 40 s, 0.1 to 2.5 s after the end, or 13 s if the relay was away for 100 s too. A
+    tab that was there before the node joined does the same. The node answers 13 s after `docker restart`, 4 s after a reload of the page.
+  - Each side knows the connection by the fingerprint of the other certificate, which is new for each connection. So an older node image
+    makes a new connection, and an older page gets one.
+  - The offer of an ICE restart needs `gatheringComplete(…, again)`: the state is still `complete` in Chromium, and without waiting it had no
+    addresses. The tests did not show it, because there the browser reaches the port of the node by itself.
+  - Firefox closes the data channels when a connection fails, about 20 s after the cut. Then it dials anew.
+  - SCTP waits up to 60 s between two tries (`SetSCTPRTOMax`: 5 s), and the stream of the relay may be dead after an outage without an
+    error, because pasta answers for it: the agent subscribes again when a tab is lost, and when nothing came for 2 minutes (`renew`).
+  - Once, after a reload of the page, a new node and the old one did not reach each other for about 30 s: probably flannel
+    on the old node, whose watch waits longer after each failure, as in every cluster.
 - LAN join: publish the UDP port on all interfaces and pass
   `--advertise <LAN IP>` (the browser hides its IPs behind mDNS).
