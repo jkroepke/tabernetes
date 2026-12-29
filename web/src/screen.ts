@@ -11,6 +11,8 @@ import { touchKeys, touchScroll } from "./touch.ts";
 export function openTerm(el: HTMLElement | null | undefined, signal: AbortSignal) {
   if (!el) return { term: new Terminal({ convertEol: true, scrollback: 0 }), resized: { disconnect() {} } };
   const touch = touchKeys(el, signal);
+  // The DOM renderer draws, not the WebGL addon: that one rounds the width of a letter down to
+  // whole pixels, so the text moves together (web/AGENTS.md, "Terminal output").
   const term = new Terminal({
     convertEol: true,
     cursorBlink: true,
