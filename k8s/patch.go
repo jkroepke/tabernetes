@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 //go:embed all:_overlay all:_runtime all:tabernetes
@@ -739,15 +740,7 @@ func coldTables(symtab, traceback string) {
 // SQL database.
 func vendorHelm() {
 	version := os.Getenv("HELM_VERSION")
-	out, err := exec.Command("go", "mod", "download", "-json", "helm.sh/helm/v4@"+version).Output()
-	if err != nil {
-		fail("helm: %v", err)
-	}
-	var mod struct {
-		Dir, GoMod string
-		Origin     struct{ Hash string }
-	}
-	must(json.Unmarshal(out, &mod))
+	mod := download("helm.sh/helm/v4", version)
 	versions := map[string]string{}
 	for _, m := range regexp.MustCompile(`(?m)^\t(\S+) (v\S+)`).FindAllStringSubmatch(read(mod.GoMod), -1) {
 		versions[m[1]] = m[2]
@@ -909,6 +902,36 @@ func ownProcess(path string) {
 	}
 }
 
+type module struct {
+	Dir, GoMod, Sum, GoModSum, Error string
+	Origin                           struct{ Hash string }
+}
+
+// download gets a module. The go command asks the module proxy only once, so a
+// short fault of the network would end the build: this one tries it again.
+func download(path, version string) module {
+	for try := 1; ; try++ {
+		cmd := exec.Command("go", "mod", "download", "-json", path+"@"+version)
+		cmd.Dir = os.TempDir()
+		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+		cmd.Stderr = os.Stderr
+		out, err := cmd.Output()
+		var mod module
+		if jsonErr := json.Unmarshal(out, &mod); err == nil {
+			err = jsonErr
+		}
+		if err == nil {
+			return mod
+		}
+		reason := strings.TrimSpace(err.Error() + ": " + mod.Error) // the go command has it in the JSON, not on stderr
+		if try == 3 {
+			fail("go mod download %s@%s: %s", path, version, reason)
+		}
+		fmt.Fprintf(os.Stderr, "patch: go mod download %s@%s, trying again: %s\n", path, version, reason)
+		time.Sleep(time.Duration(try) * 5 * time.Second)
+	}
+}
+
 // vendorPackages adds more packages of a module that Kubernetes vendors.
 func vendorPackages(path string, pkgs ...string) {
 	modules := read("vendor/modules.txt")
@@ -916,15 +939,7 @@ func vendorPackages(path string, pkgs ...string) {
 	if m == nil {
 		fail("vendor %s: not in modules.txt", path)
 	}
-	cmd := exec.Command("go", "mod", "download", "-json", path+"@"+modules[m[2]:m[3]])
-	cmd.Dir = os.TempDir()
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	out, err := cmd.Output()
-	if err != nil {
-		fail("vendor %s: go mod download: %v", path, err)
-	}
-	var mod struct{ Dir string }
-	must(json.Unmarshal(out, &mod))
+	mod := download(path, modules[m[2]:m[3]])
 	entry := ""
 	for _, p := range pkgs {
 		entry += pathpkg.Join(path, p) + "\n"
@@ -941,18 +956,7 @@ func vendorModule(path, version string, pkgs ...string) (dir string) {
 	if version == "" {
 		fail("vendor %s: no version set", path)
 	}
-	cmd := exec.Command("go", "mod", "download", "-json", path+"@"+version)
-	cmd.Dir = os.TempDir()
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	cmd.Stderr = os.Stderr
-	out, err := cmd.Output()
-	if err != nil {
-		fail("vendor %s: go mod download: %v", path, err)
-	}
-	var mod struct{ Dir, GoMod, Sum, GoModSum string }
-	if err := json.Unmarshal(out, &mod); err != nil {
-		fail("vendor %s: %v", path, err)
-	}
+	mod := download(path, version)
 	explicit := "## explicit"
 	if v := regexp.MustCompile(`(?m)^go (\S+)`).FindStringSubmatch(read(mod.GoMod)); v != nil {
 		explicit += "; go " + v[1]
