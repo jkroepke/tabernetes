@@ -163,7 +163,7 @@ jobs:
           npm install --prefix "${RUNNER_TEMP}/browser" "playwright@${PLAYWRIGHT_VERSION}" "puppeteer-core@${PUPPETEER_VERSION}"
           node "${NODE_PATH}/playwright/cli.js" install --with-deps --only-shell chromium
           # the shell has no extensions
-          if [ "${CHECK}" = extension ]; then node "${NODE_PATH}/playwright/cli.js" install --no-shell chromium; fi
+          if [ "${CHECK}-${BROWSER}" = extension-chromium ]; then node "${NODE_PATH}/playwright/cli.js" install --no-shell chromium; fi
           if [ "${BROWSER}" = firefox ]; then
             node "${NODE_PATH}/playwright/cli.js" install-deps firefox
             # the stock one: the Firefox of Playwright is patched

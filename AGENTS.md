@@ -89,6 +89,7 @@ part that you are about to change or measure before you start:
 | [contrib/extension/AGENTS.md](contrib/extension/AGENTS.md) | the browser extension that gets images without a mirror: why it is built like this, traps of the browsers, its stores |
 | [node/AGENTS.md](node/AGENTS.md) | the node image and its agent: join over WebRTC, paired nodes, a real node in the tab, several CPUs |
 | [backend/AGENTS.md](backend/AGENTS.md) | the optional server of a page: registry mirror, pods that start with parts of their image, relay, the gateway of the pods to the internet, TURN server |
+| [contrib/cloudflare/AGENTS.md](contrib/cloudflare/AGENTS.md) | the mirror as a Cloudflare Worker, for pages without a server |
 | [vm/AGENTS.md](vm/AGENTS.md) | the kernel of the pods, its hosts, init, the runtime API |
 | [vm/cpu/AGENTS.md](vm/cpu/AGENTS.md) | the CPU emulator and its JIT, and what was tried for them |
 

@@ -4,5 +4,5 @@
   "rules": {
     "typescript/no-floating-promises": ["error", { "ignoreIIFE": true }]
   },
-  "ignorePatterns": ["web/src/wasm_exec.js", "**/*.d.ts", "**/*.check.ts"]
+  "ignorePatterns": ["contrib/cloudflare/", "web/src/wasm_exec.js", "**/*.d.ts", "**/*.check.ts"]
 }

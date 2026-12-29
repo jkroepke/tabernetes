@@ -193,7 +193,8 @@ createCluster({
 
 With it, the pods pull from Docker Hub, ghcr.io, quay.io and registry.k8s.io, and `join --keep` and
 `join --remote` need no `ntfy.sh`. With a `token`, the pods get TCP, UDP, ping and DNS to the outside.
-[Backend](Backend) shows how to run it and who can use it. There is no default and no public one: without it, or a
+[Backend](Backend) shows how to run it and who can use it. The images can also come from a
+[Cloudflare Worker](Cloudflare%20Worker), which needs no server. There is no default and no public one: without it, or a
 mirror of your own, pods start only images that are present, until a Docker node is connected or the visitor has the
 [browser extension](Browser%20Extension).
 
