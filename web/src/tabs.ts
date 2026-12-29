@@ -3,7 +3,7 @@
 // Locks: the tab then runs the control plane itself.
 import { tabSession } from "./bridge.ts";
 import { tabLock } from "./running.ts";
-import type { Forward, GuestInfo, Isolated, JoinInfo, Pairing, PartSink, Pods, VMOptions } from "./types.ts";
+import type { Forward, GuestInfo, Isolated, JoinInfo, Pairing, PartSink, Pods, TabConfig, VMOptions } from "./types.ts";
 
 /** open of join.ts: a data channel to a node, on the connection pc if there is one. */
 export type OpenNode = ((label: string) => Promise<RTCDataChannel>) & { pc?: RTCPeerConnection };
@@ -181,10 +181,10 @@ export async function connectCluster(url: string, tries = 0) {
     },
     // openSession opens the session of this tab in the worker: its shell,
     // kubectl and its node (bridge.ts). cfg says what the tab can run (the
-    // VMs and models of its pods), host what the session needs of the tab
-    // (tabSession). It resolves to {session, name, ip, forwards} once the
+    // VMs and models of its pods, the commands doom and llm), host what the
+    // session needs of the tab (tabSession). It resolves to {session, name, ip, forwards} once the
     // control plane is ready.
-    async openSession(cfg: Pods, host: { status(text: string): void; isolated: Isolated }) {
+    async openSession(cfg: TabConfig, host: { status(text: string): void; isolated: Isolated }) {
       const ch = new MessageChannel();
       port.postMessage({ type: "session", port: ch.port2 }, [ch.port2]);
       session = tabSession(ch.port1, host);

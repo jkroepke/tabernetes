@@ -21,7 +21,7 @@ import { gpuAPI } from "./gpu.ts";
 import { readFile, writeFile } from "./files.ts";
 import { controlPlane } from "./usage.ts";
 import type { PodWorker, Spawn } from "../../ctab/types.ts";
-import type { GoSession, GuestInfo, Isolated, OnOutput, Output, Pods, Proxy as TabProxy, SendRequest, SessionHost, ShellBuiltin, ShellContext } from "./types.ts";
+import type { GoSession, GuestInfo, Isolated, OnOutput, Output, Proxy as TabProxy, SendRequest, SessionHost, ShellBuiltin, ShellContext, TabConfig } from "./types.ts";
 
 /** A call that waits for its answer. */
 interface Call { resolve(v: any): void; reject(e: Error): void }
@@ -32,7 +32,7 @@ interface Call { resolve(v: any): void; reject(e: Error): void }
 // cfg.vm (the options of vmAPI, with absolute URLs) and cfg.gpu (the URL of
 // gpuworker.ts), both optional. cfg.guest: the pods run in a browser elsewhere (guest.ts). It resolves to the session (session.go).
 // tab: the id of the tab that has the workers of the pods, or the connection to the guest (cluster.ts).
-export async function serveTab(port: MessagePort, cfg: Pods & { guest?: GuestInfo }, tab?: string) {
+export async function serveTab(port: MessagePort, cfg: TabConfig & { guest?: GuestInfo }, tab?: string) {
   let seq = 0;
   const calls = new Map<number, Call>(); // calls to the tab
   const builtinCalls = new Map<number, Call & Pick<ShellContext, "write">>(); // builtins of the terminal that run
@@ -46,6 +46,7 @@ export async function serveTab(port: MessagePort, cfg: Pods & { guest?: GuestInf
   if (cfg?.vm) host.vm = vmAPI({ ...cfg.vm, spawn, tab });
   if (cfg?.gpu) host.gpu = gpuAPI(cfg.gpu, { spawn, adapter: () => call("gpuAdapter") });
   if (cfg?.guest) host.guest = cfg.guest;
+  if (cfg?.extras) host.extras = cfg.extras;
   const session = await globalThis.tabernetes.openTab(host) as GoSession & { stopped(): Promise<unknown> | undefined };
 
   // out sends the output of the shell (bytes, or true/false/null for the tty

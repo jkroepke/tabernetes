@@ -51,6 +51,9 @@ func (s *shell) complete(line string, builtins []string) completion {
 	}
 	switch {
 	case len(words) == 1 && !strings.Contains(word, "/"):
+		if s.sess != nil {
+			builtins = slices.Concat(builtins, s.sess.extras)
+		}
 		c.items = commandNames(word, builtins)
 	case name == "kubectl" || name == "k":
 		return s.completeCobra(words[1:], func(ctx context.Context, args []string, out io.Writer) {
@@ -95,7 +98,7 @@ func withPrefix(names []string, prefix string) []string {
 }
 
 func commandNames(prefix string, builtins []string) []string {
-	names := append([]string{"kubectl", "k", "helm", "kustomize", "doom", "llm"}, builtins...)
+	names := append([]string{"kubectl", "k", "helm", "kustomize"}, builtins...)
 	for name := range coreutils {
 		names = append(names, name)
 	}

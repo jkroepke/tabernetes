@@ -88,10 +88,13 @@ const more = [
   `${B("More to try")}`,
   `  ${C("kubectl port-forward deploy/<name> 8080:80 &")} then ${C("proxy 8080")}  opens a port of a pod in a new tab`,
   `  ${C("kubectl apply -f https://...")}  many add-ons run as they are, for example Traefik and CloudNativePG`,
-  `  ${C("llm")}   a language model on the GPU of this tab (WebGPU), as a Deployment`,
-  `  ${C("doom")}  KubeDoom: shoot the pods of the default namespace`,
-  `  ${C("help")}  all commands`,
 ];
+
+// The commands that a page turns on (extras in terminal.ts).
+const extra: Record<string, string> = {
+  llm: `  ${C("llm")}   a language model on the GPU of this tab (WebGPU), as a Deployment`,
+  doom: `  ${C("doom")}  KubeDoom: shoot the pods of the default namespace`,
+};
 
 // intro returns the lines that open the step i.
 export function intro(i: number) {
@@ -106,11 +109,13 @@ export function intro(i: number) {
 
 const DIMMED = (s: string) => `\x1b[2m${s}\x1b[0m`;
 
-// outro returns the lines after the last step.
-export function outro() {
+// outro returns the lines after the last step. extras: the commands doom and llm, if they are on.
+export function outro(extras: string[]) {
   return [
     "",
     ...more,
+    ...extras.map((name) => extra[name]),
+    `  ${C("help")}  all commands`,
     "",
     `${B("Join a real node")}`,
     DIMMED("join prints a docker run command. The container joins this cluster over WebRTC as a real " +
