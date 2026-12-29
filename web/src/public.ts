@@ -211,6 +211,28 @@ export interface ClusterOptions {
   onBusy?: (busy: boolean) => void;
   /** The first listener of the event `stop`. */
   onStop?: (how: "shutdown" | "poweroff" | "reboot") => void;
+  /**
+   * The command `doom` of the terminal: the game [KubeDoom](https://github.com/storax/kubedoom), in which every
+   * monster is a pod of the namespace `default`. **Shooting a monster deletes its pod.** The command creates the
+   * namespace `kubedoom` and a Deployment `monsters` with five pods to shoot at, and shows the game on top of the
+   * terminal.
+   *
+   * It needs the option `terminal` and a real node, from `join` or the option `node`: the game (a 126 MB image)
+   * does not run on the tab nodes. `false`: the terminal has no such command, and `help`, the greeting, the tour
+   * and the completion do not name it. Default: false.
+   */
+  doom?: boolean;
+  /**
+   * The command `llm [model]` of the terminal: runs a language model on the GPU of the visitor, with
+   * [WebLLM](https://webllm.mlc.ai). It creates the Deployment `llm`, whose pod serves the chat API of OpenAI on
+   * port 8000, and `kubectl exec -it deploy/llm -- chat` talks to the model. No server is involved.
+   *
+   * It needs WebGPU (Chrome or Edge on a machine with a GPU) and the asset `gpuWorker`. The first start downloads
+   * the model from huggingface.co, about 1 GB for the default one (Qwen2.5 1.5B), and the browser keeps it until
+   * `forget` or `reset`. `false`: the terminal has no such command, and `help`, the greeting, the tour and the
+   * completion do not name it. Default: false.
+   */
+  llm?: boolean;
   /** The first commands of `Cluster.addCommand`, by name. */
   builtins?: Record<string, Builtin>;
 }

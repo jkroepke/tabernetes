@@ -51,6 +51,13 @@ of the terminal (`xterm.css` of the assets) is added to the page, unless
 `css: false`. The terminal works without the API: a visitor types `tour`,
 `kubectl`, `join` and the rest of `help`.
 
+Two commands are off until your page turns them on:
+
+- `doom: true`: the command `doom` starts [KubeDoom](https://github.com/storax/kubedoom), a game in which every
+  monster is a pod of the namespace `default`. Shooting one deletes the pod. It needs a real node (`join`).
+- `llm: true`: the command `llm` runs a language model on the GPU of the visitor. It needs WebGPU, and
+  downloads about 1 GB from huggingface.co the first time.
+
 Leave `terminal` out if your page needs only the API. Nothing is on the page then, and all calls but `type` work:
 
 ```js

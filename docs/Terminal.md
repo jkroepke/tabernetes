@@ -233,7 +233,9 @@ A page that embeds the terminal has the same as an API: `cluster.fetch` and
 network. `doom` uses it: it starts
 [KubeDoom](https://github.com/storax/kubedoom) on the node with a Deployment
 of five pause pods (`k8s/tabernetes/doom/kubedoom.yaml`), and every pod of the
-default namespace is a monster. Shoot one, and KubeDoom deletes the pod.
+default namespace is a monster. Shoot one, and KubeDoom deletes the pod. `doom` is
+off by default in a page that uses `createCluster`: the option `doom: true` turns it
+on ([Embedding](Embedding)).
 
 ## A tty for kubectl
 

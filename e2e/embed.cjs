@@ -5,7 +5,7 @@
 //   DIST=<dir> node page.mjs & node embed.cjs
 
 const assert = require("node:assert/strict");
-const { openTab } = require("./tab.cjs");
+const { openTab, prompt } = require("./tab.cjs");
 
 const URL = process.env.URL ?? "http://127.0.0.1:8079";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -50,6 +50,29 @@ async function main() {
     assert.match(await screen(other), /\$ kubectl get nodes\s*$/);
     assert.equal(other.url(), `${URL}/`);
     assert.deepEqual(await running(page), { tabs: 2 });
+    await other.close();
+  });
+  // Each tab has its own setting, also in one shared worker. The old way (?data) has both commands.
+  await check("doom and llm are off by default, and a tab of the same cluster has them", async () => {
+    const other = await t.context.newPage();
+    await other.goto(`${URL}/?data`);
+    await prompt(other);
+    assert.deepEqual(await running(page), { tabs: 2 });
+    const commands = (p) => p.evaluate(async () => {
+      const { tabernetesTerminal: { capture, exec, term }, tabernetesSession: s } = globalThis;
+      const codes = [await capture("doom --help"), await capture("llm --help")];
+      const { items } = await s.complete("", []);
+      await exec("help");
+      await new Promise((res) => term.write("", res));
+      return [codes, items.filter((n) => n === "doom" || n === "llm")];
+    });
+    for (const [p, on] of [[page, false], [other, true]]) {
+      assert.deepEqual(await commands(p), on ? [[2, 2], ["doom", "llm"]] : [[127, 127], []]);
+      const s = await screen(p);
+      assert.match(s, /New here\?/);
+      assert.match(s, /vnc <port>/);
+      assert.equal(/\b(doom|llm|KubeDoom)\b/.test(s), on, s);
+    }
     await other.close();
   });
   await check("logs of the control plane", async () => {

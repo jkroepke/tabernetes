@@ -368,9 +368,9 @@ func (s *shell) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 			return s.kubectl(ctx, hc, args[1:])
 		case name == "kustomize":
 			return s.kustomize(ctx, hc, args[1:])
-		case name == "doom":
+		case name == "doom" && s.sess.hasExtra(name):
 			return doomCmd(ctx, hc, args[1:], self)
-		case name == "llm":
+		case name == "llm" && s.sess.hasExtra(name):
 			return llmCmd(ctx, hc, args[1:])
 		case interp.IsBuiltin(name):
 			return runBuiltin(ctx, hc, args)

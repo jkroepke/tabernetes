@@ -286,12 +286,12 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
   // Enter after a poweroff, boot again in this page (restart): the page may
   // sit behind a start button, which a reload would show again.
   const boot = async (): Promise<RunningTerminal> => {
-    await before;
-    gone.signal.throwIfAborted();
-    stopped = false;
+    stopped = false; // before the first await: start asks for it right after restart
     setBusy(true);
     life = new AbortController();
     stopHere = null;
+    await before;
+    gone.signal.throwIfAborted();
     link = clusterURL ? connectCluster(clusterURL).catch((e) => { console.warn("tabernetes:", e); return null; }) : null;
     const cluster = await link;
     gone.signal.throwIfAborted();
@@ -346,6 +346,7 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
         ...nodesOf.builtins,
         ...pageBuiltins,
       },
+      extras: (["doom", "llm"] as const).filter((name) => options[name]),
     });
     gone.signal.throwIfAborted();
     globalThis.tabernetesTerminal = t;

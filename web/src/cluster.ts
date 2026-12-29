@@ -19,7 +19,7 @@ import { sayAllGone } from "./relay.ts";
 import { clusterLock } from "./running.ts";
 import type { ClusterState, GuestConfig } from "./tabs.ts";
 import type { MemoryFS } from "./fs.ts";
-import type { Forward, Go, GoExports, PartSink, PartSource, Pods } from "./types.ts";
+import type { Forward, Go, GoExports, PartSink, PartSource, TabConfig } from "./types.ts";
 
 declare const self: WorkerGlobalScope & { location: Location; onconnect: (e: MessageEvent) => void; close(): void };
 
@@ -373,7 +373,7 @@ function leave(id: string, joined: string[]) {
   for (const name of joined) if (!peers.has(name)) globalThis.tabernetes?.dropNode(name);
 }
 
-async function openSession(id: string, tab: TabPort, cfg: Pods) {
+async function openSession(id: string, tab: TabPort, cfg: TabConfig) {
   await ready;
   if (!tab.session) throw new Error("the tab has no session port");
   const session = await serveTab(tab.session, cfg, id);
@@ -387,7 +387,7 @@ const methods: Record<string, (id: string, ...args: any[]) => unknown> = {
   // joinTab opens the session of the tab, with its node, on the port of the
   // "session" message. cfg: what the tab runs (bridge.ts). The tab is
   // removed once it is closed.
-  async joinTab(id, cfg: Pods) {
+  async joinTab(id, cfg: TabConfig) {
     const tab = tabs.get(id)!;
     const joined = Promise.withResolvers<void>();
     tab.opening = joined.promise;

@@ -32,6 +32,9 @@ if (el?.dataset.wasm) {
     stun: d.stun,
     relay: d.relay,
     links: true,
+    // off by default in createCluster, but these pages always had them
+    doom: true,
+    llm: true,
   };
   const url = (name: AssetName) => attrs[name] && new URL(attrs[name], location.href).href;
   // a browser that opened the link of join --remote (guest.ts)

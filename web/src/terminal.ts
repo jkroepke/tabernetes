@@ -58,6 +58,8 @@ export interface TerminalOptions {
   signal: AbortSignal;
   /** gets what ends the control plane of this tab, without a shared worker, as soon as it starts */
   onHere(stop: () => Promise<void>): void;
+  /** the commands doom and llm, if the page turned them on */
+  extras: string[];
 }
 
 /** The terminal of a cluster that runs, and what lib.ts puts beside it. */
@@ -281,7 +283,7 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
   globalThis.tabernetes.shell = capture;
   globalThis.tabernetesSession = session;
   term.writeln("");
-  say(`New here? Type ${"\x1b[1m"}tour${"\x1b[0m"} for a walk through the cluster. Or try ${"\x1b[1m"}k version${"\x1b[0m"}, ${"\x1b[1m"}join${"\x1b[0m"}, ${"\x1b[1m"}doom${"\x1b[0m"}, ${"\x1b[1m"}llm${"\x1b[0m"} or ${"\x1b[1m"}help${"\x1b[0m"}.`);
+  say(`New here? Type ${"\x1b[1m"}tour${"\x1b[0m"} for a walk through the cluster. Or try ${["k version", "join", ...opts.extras].map((c) => `\x1b[1m${c}\x1b[0m`).join(", ")} or ${"\x1b[1m"}help${"\x1b[0m"}.`);
 
   // ---- shell ----
   // output shows what the shell writes (jsWriter, tty.go): bytes, which
@@ -355,8 +357,8 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
         "  proxy <name>[:port]      the same for a Service (web, web.<namespace>), the host of an Ingress or",
         "                           HTTPRoute, or an address of the cluster",
         "  vnc <port> [password]    show the VNC server on localhost:<port> on top of the terminal",
-        "  doom                     KubeDoom on the node: shoot the pods of the default namespace",
-        "  llm [model]              deploys a language model to the GPU of a tab (WebGPU)",
+        ...(opts.extras.includes("doom") ? ["  doom                     KubeDoom on the node: shoot the pods of the default namespace"] : []),
+        ...(opts.extras.includes("llm") ? ["  llm [model]              deploys a language model to the GPU of a tab (WebGPU)"] : []),
         "  logs [n]                 the last n lines of the control plane logs",
         "  upload [directory]       put files of your computer into ~ (or drop them on the terminal)",
         "  download <file>...       save files of the shell to your computer",
@@ -618,7 +620,7 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
     }
     tour = null;
     if (commands) return false;
-    for (const l of tourSteps.outro()) say(l);
+    for (const l of tourSteps.outro(opts.extras)) say(l);
     let answer = "";
     try { answer = await ask(tourSteps.joinQuestion); } catch { /* Ctrl-C: no */ }
     if (/^y(es)?$/i.test(answer.trim())) {
@@ -919,7 +921,7 @@ async function joinCluster(term: Terminal, cluster: Cluster, opts: TerminalOptio
   }
   let joined;
   try {
-    joined = await cluster.openSession(opts.pods!, { status: (s) => globalThis.tabernetesStatus(s), isolated: opts.isolated });
+    joined = await cluster.openSession({ ...opts.pods, extras: opts.extras }, { status: (s) => globalThis.tabernetesStatus(s), isolated: opts.isolated });
   } catch (e) {
     throw ended ? Object.assign(new Error(ended), { shown: true }) : e;
   }
@@ -970,19 +972,19 @@ async function bootHere(term: Terminal, opts: TerminalOptions, logs: string[], c
   globalThis.tabernetesMemory = (instance.exports as GoExports).mem;
   const models = new Set<Worker>(); // of the llm pods
   const requests = openRequests();
-  let vm: SessionHost["vm"], opened: (GoSession & TabSession) | undefined;
+  const open: { vm?: SessionHost["vm"]; session?: GoSession & TabSession } = {}; // what end closes
   // end is what the end of the shared worker is elsewhere: the calls of Go do nothing from here.
   const end = () => {
     if (ended) return;
     ended = true;
     stopGo(go);
-    vm?.close();
+    open.vm?.close();
     for (const w of models) w.terminate();
     requests.end();
     if (globalThis.tabernetes) (globalThis.tabernetes as Partial<ControlPlane>).ready = undefined; // joinNodes waits for the one of the next control plane
-    if (!opened) return;
-    opened.shell = () => Promise.reject(new Error("the control plane is gone"));
-    opened.cwd = () => "/root";
+    if (!open.session) return;
+    open.session.shell = () => Promise.reject(new Error("the control plane is gone"));
+    open.session.cwd = () => "/root";
   };
   // "uname -r" reads the release (TABERNETES_VERSION of the build).
   globalThis.tabernetesVersion = typeof TABERNETES_VERSION === "string" ? TABERNETES_VERSION : "dev";
@@ -1020,12 +1022,13 @@ async function bootHere(term: Terminal, opts: TerminalOptions, logs: string[], c
     status: (s) => globalThis.tabernetesStatus(s),
     vm: p.vm ? vmAPI({ ...p.vm, isolated: opts.isolated }) : undefined,
     gpu: p.gpu ? gpuAPI(p.gpu, { spawn: (url) => { const w = new Worker(url); models.add(w); return w as PodWorker; } }) : undefined,
+    extras: opts.extras,
   };
   const { tabernetes } = globalThis;
   tabernetes.serve = requests.track(tabernetes.serve);
   tabernetes.api = requests.track(tabernetes.api);
-  vm = host.vm;
-  const session = opened = await globalThis.tabernetes.openTab(host) as GoSession & TabSession;
+  open.vm = host.vm;
+  const session = open.session = await globalThis.tabernetes.openTab(host) as GoSession & TabSession;
   Object.assign(session, { readFile: async (...a: Parameters<typeof readFile>) => readFile(...a), writeFile: async (...a: Parameters<typeof writeFile>) => writeFile(...a),
     usage: async () => ({ controlPlane: controlPlane(), machines: await host.vm?.usage() ?? [] }) });
   return { session, name: session.name, ip: session.ip, end };
