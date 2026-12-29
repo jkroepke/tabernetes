@@ -84,22 +84,33 @@ test("ports, in messages of ports too, and their end", async (t) => {
 });
 
 test("packets get lost when the other side is slower, the rest does not", async (t) => {
-  const { a, left, pair, next } = ends(t);
+  const { a, left, pair, next } = ends(t), wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
   const link = pair(), exec = pair();
   left.send({ link: link.port2, exec: exec.port2 });
   const far = await next();
-  a.bufferedAmount = 1 << 30; // the connection takes nothing
-  const small = { f: [new ArrayBuffer(1400)], n: [1400], s: [] }, large = { f: [new ArrayBuffer(65000)], n: [65000], s: [] };
-  for (let i = 0; i < 1000; i++) link.port1.postMessage(i < 100 ? large : small);
-  exec.port1.postMessage({ command: "date" });
-  await new Promise((r) => { setTimeout(r, 50); });
-  let packets = 0, bytes = 0;
+  let packets = 0, bytes = 0, rest = 0;
   far.link.onmessage = ({ data }) => { packets++; bytes += data.n[0]; };
-  const got = message(far.exec);
-  a.bufferedAmount = 0;
-  a.onbufferedamountlow();
-  assert.deepEqual(await got, { command: "date" });
-  assert.ok(packets < 260 && bytes > 2 << 20 && bytes < 2.2 * (1 << 20), `${packets} packets, ${bytes} bytes`);
+  far.exec.onmessage = () => { rest++; };
+  // what arrives of count packets, while the connection takes nothing and other data waits as well
+  const flood = async (size, count, others = 1) => {
+    packets = bytes = rest = 0;
+    a.bufferedAmount = 1 << 30;
+    for (let i = 0; i < others; i++) exec.port1.postMessage({ m: new Uint8Array(1 << 20) });
+    await wait(20);
+    for (let i = 0; i < count; i++) link.port1.postMessage({ f: [new ArrayBuffer(size)], n: [size], s: [] });
+    await wait(50);
+    a.bufferedAmount = 0;
+    for (let i = 0; i < 100 && (rest < others || !i); i++) { a.onbufferedamountlow(); await wait(5); }
+    await wait(20);
+    assert.equal(rest, others);
+  };
+  await flood(65000, 100);
+  assert.ok(bytes > 2 << 20 && bytes < 2.2 * (1 << 20), `${bytes} bytes`);
+  await flood(100, 1000);
+  assert.equal(packets, 257);
+  // the queue is empty again, and a download beside the packets does not push them out
+  await flood(1400, 100, 8);
+  assert.equal(packets, 100);
 });
 
 test("the filter sees what goes to a port", async (t) => {

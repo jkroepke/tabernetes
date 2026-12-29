@@ -7,7 +7,7 @@
 
 const FRAME = 64 << 10; // every browser takes 256 KiB in a message
 const HIGH = 1 << 20; // bytes in the buffer of the channel; the rest waits here
-const FULL = 2 << 20, FULL_FRAMES = 256; // what waits here, until packets get lost
+const FULL = 2 << 20, FULL_FRAMES = 256; // bytes and frames of IP packets that wait here, until more get lost
 const MORE = 0, LAST = 1; // the first byte of a frame
 
 const VIEWS: Record<string, new (b: ArrayBuffer) => ArrayBufferView> = { Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, DataView };
@@ -83,23 +83,28 @@ export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }
   let next = first ? 1 : 2, closed = false;
 
   // ---- frames ----
-  const queue: Uint8Array<ArrayBuffer>[] = [];
-  let waiting = 0; // bytes in queue
+  const queue: { frame: Uint8Array<ArrayBuffer>; packets: boolean }[] = [];
+  let waiting = 0, waitingFrames = 0; // of the packets in queue. A download beside them must not count
+  const count = ({ frame, packets }: (typeof queue)[0], n: 1 | -1) => {
+    if (!packets) return;
+    waiting += n * frame.length;
+    waitingFrames += n;
+  };
   const flush = () => {
     while (queue.length && dc.readyState === "open" && dc.bufferedAmount < HIGH) {
-      const frame = queue.shift()!;
-      waiting -= frame.length;
-      dc.send(frame);
+      const next = queue.shift()!;
+      count(next, -1);
+      dc.send(next.frame);
     }
   };
   dc.binaryType = "arraybuffer";
   dc.bufferedAmountLowThreshold = HIGH / 4;
   dc.onbufferedamountlow = flush;
-  const full = () => waiting > FULL || queue.length > FULL_FRAMES;
+  const full = () => waiting > FULL || waitingFrames > FULL_FRAMES;
   const utf8 = new TextEncoder(), text = new TextDecoder();
 
   // A message: the number of the port (0: send), the length of the JSON, the JSON, the bytes.
-  const post = (id: number, value: unknown, group: number) => {
+  const post = (id: number, value: unknown, group: number, packets = false) => {
     if (closed) return;
     const { json, parts } = encode(value, (p) => { const id = adopt(p, group); group ||= id; return id; });
     const j = utf8.encode(json), head = new Uint8Array(8), v = new DataView(head.buffer);
@@ -117,8 +122,9 @@ export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }
         from += b.length;
         if (from === all[i].length) { i++; from = 0; }
       }
-      queue.push(frame);
-      waiting += frame.length;
+      const next = { frame, packets };
+      queue.push(next);
+      count(next, 1);
       left -= n;
     }
     flush();
@@ -130,8 +136,9 @@ export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }
     port.onmessage = ({ data }) => {
       // A pod that sends more than the connection takes (UDP) loses packets, as in every network. In
       // the queue they would fill the memory, and kubectl exec and the probes would wait behind them.
-      if (isPackets(data) && full()) return;
-      post(id, slim(data), group);
+      const packets = isPackets(data);
+      if (packets && full()) return;
+      post(id, slim(data), group, packets);
       if (data?.end === true && id === group) drop(group);
     };
   };
@@ -179,8 +186,8 @@ export function wire(dc: RTCDataChannel, { first, onMessage, filter = (m) => m }
   return {
     // send: value may hold MessagePorts. Those of one message belong together (the two
     // of a worker), and end when {end: true} goes over the first one (bridge.ts).
-    send(value: unknown) { post(0, value, 0); },
-    // full: the other side is slower than we send. What may get lost (IP packets) should.
+    send(value: any) { post(0, value, 0, value?.t === "packet"); },
+    // full: the other side takes the IP packets ({t: "packet"}, and those of the pods) slower than we send them. More should get lost.
     get full() { return full(); },
     close() {
       closed = true;

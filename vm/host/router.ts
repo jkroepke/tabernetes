@@ -144,7 +144,8 @@ export class Router {
 
   /** An IP packet of the node (a view: it is copied). */
   receive(packet: Uint8Array) {
-    if (packet.length < 28) return;
+    // the last fragment of a datagram may have a single byte of data
+    if (packet.length < 21 || packet.length < 28 && !((packet[6] & 0x1f) << 8 | packet[7])) return;
     const f = Network.prototype.frame.call(this, ETH_HEADER + packet.length), v = new DataView(f.buffer);
     f.fill(0, 0, ETH_HEADER);
     f[12] = 8; // IPv4
