@@ -4,7 +4,7 @@
 // starts in it at once. That is the old way (docs/Embedding.md).
 import { invited, start, startNode } from "./lib.ts";
 
-export { assetFiles, createCluster, createNode, invited, runningCluster } from "./lib.ts";
+export { assetFiles, createCluster, createNode, invited, runningCluster, Way } from "./lib.ts";
 import type { AssetName, ClusterOptions } from "./public.ts";
 
 const el = document.getElementById("tabernetes");
@@ -24,7 +24,8 @@ if (el?.dataset.wasm) {
   // a URL (docker.io), or JSON: {"docker.io": URL, "ghcr.io": URL}
   const mirrors = d.registry && (d.registry.trim().startsWith("{") ? JSON.parse(d.registry) : { "docker.io": d.registry });
   const options: ClusterOptions = {
-    outgoing: mirrors ? { images: [mirrors, "node"] } : undefined,
+    // without the ones that a template left empty
+    outgoing: mirrors ? { images: [Object.fromEntries(Object.entries(mirrors as Record<string, string>).filter(([, m]) => m)), "node"] } : undefined,
     status: document.getElementById("tabernetes-status") ?? undefined,
     // the service worker of proxy: /tabernetes-proxy/sw.js (proxy.ts)
     proxy: {},

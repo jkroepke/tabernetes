@@ -264,6 +264,7 @@ function checked(digest: string, size: number, open: () => Promise<ReadableStrea
 class Pull {
   declare name: string;
   declare endpoints: Endpoint[];
+  declare index: Endpoint | undefined; // whose parts is the index, also when that endpoint gives no blobs
   declare ref: ImageRef;
   declare cache: Promise<Cache | null>;
 
@@ -277,11 +278,11 @@ class Pull {
   get endpoint(): Endpoint | undefined { return this.endpoints[0]; }
 
   // The answer of the first endpoint that has one. The others before it are not asked again.
-  // base: another server that belongs to the first endpoint (its index), so no other one can stand in for it.
+  // base: the index, which only its endpoint knows how to ask.
   async get(path: string, headers?: Record<string, string>, base?: string, signal?: AbortSignal): Promise<Response> {
     const failed = new Set<Endpoint>();
     let kept: (() => Response) | undefined; // how the first one failed that said something
-    const endpoints = base ? this.endpoints.slice(0, 1) : this.endpoints;
+    const endpoints = base ? [this.index!] : this.endpoints;
     for (const [i, e] of endpoints.entries()) {
       let end: () => Response;
       try {
@@ -321,8 +322,9 @@ class Pull {
     }
   }
 
-  // Tells the index of the endpoint something.
-  tell({ parts, headers, partsHeaders = headers, repository = this.ref.repository }: Endpoint, path: string, body: string) {
+  // Tells the index something.
+  tell(path: string, body: string) {
+    const { parts, headers, partsHeaders = headers, repository = this.ref.repository } = this.index!;
     return fetch(`${parts!.replace(/\/+$/, "")}/v2/${repository}/${path}`, { method: "POST", headers: partsHeaders, body, keepalive: true });
   }
 
@@ -594,13 +596,16 @@ export class Images {
   // blob, or null when it comes as a whole.
   #loadParts(p: Pull, layers: LayerDescriptor[], diffIDs: Promise<string | undefined>[], w: Unpacker) {
     const active = (this.active ??= new Map()), pace = (this.pace ??= { last: 0, waiting: 0 }), out = new Map<string, Promise<Part | null>>(), mine: number[] = [];
-    const endpoint = p.endpoint!; // a later failure can take it out of p
+    // The blobs may come from the next mirrors too. A node has no parts, and a registry itself is asked only for a whole layer.
+    const index = p.endpoint!, q = new Pull("", p.ref);
+    q.index = index;
+    q.endpoints = p.endpoints.filter((e) => !e.connect && !e.direct);
     for (const [i, { digest }] of layers.entries()) {
       // another image of the pod has the layer too
       if (!active.has(digest)) {
         const part = partBlob(this.store as OPFSStore, digest, pace);
         active.set(digest, part);
-        part.then((l) => l && tellFirst(l.blob, (list) => p.tell(endpoint, `index/${digest}/first`, list))).catch(() => {});
+        part.then((l) => l && tellFirst(l.blob, (list) => q.tell(`index/${digest}/first`, list))).catch(() => {});
         mine.push(i);
       }
       out.set(digest, active.get(digest));
@@ -610,11 +615,11 @@ export class Images {
     w.onerror = () => {
       w.onerror = w.onmessage = null;
       w.terminate();
-      loadParts(this.store as OPFSStore, p, mine.map((i) => layers[i].digest), Promise.all(mine.map((i) => diffIDs[i])))
+      loadParts(this.store as OPFSStore, q, mine.map((i) => layers[i].digest), Promise.all(mine.map((i) => diffIDs[i])))
         .catch((e) => console.warn(`the layers of ${p.ref.name} in parts: ${e?.message || e}`));
     };
     w.onmessage = ({ data }) => { if (data.error) w.onerror!(); else w.terminate(); };
-    w.postMessage({ endpoints: [endpoint], image: p.ref.name, parts: mine.map((i) => layers[i].digest) });
+    w.postMessage({ endpoints: q.endpoints, index, image: p.ref.name, parts: mine.map((i) => layers[i].digest) });
     Promise.all(mine.map((i) => diffIDs[i])).then((ids) => w.postMessage({ diffIDs: ids }), () => {});
     return out;
   }
@@ -622,10 +627,11 @@ export class Images {
   // Unpacks the layer l in the worker w, or here if w fails (a browser that
   // does not start it, for example). It comes from the registry (p), or from a file.
   #inWorker(w: Unpacker, p: Pull | null, l: LayerDescriptor, file?: Blob, onBytes?: OnBytes) {
+    const sent = p?.endpoints ?? []; // p gets another list when one of them fails meanwhile
     return new Promise<void>((resolve, reject) => {
       w.onmessage = ({ data }) => {
         if (data.connect !== undefined) {
-          void p!.endpoints[data.connect].connect!().catch(() => null).then((port) => w.postMessage({ port }, port ? [port] : []));
+          void sent[data.connect].connect!().catch(() => null).then((port) => w.postMessage({ port }, port ? [port] : []));
         } else if (data.bytes !== undefined) onBytes?.(data.bytes);
         else if (data.error) reject(unpackError(data.error));
         else resolve();
@@ -635,7 +641,7 @@ export class Images {
         (file ? unpackFile(this.store, l, file) : unpackLayer(this.store, p!, l, onBytes)).then(resolve, reject);
       };
       // a function cannot go there: the worker asks for a port (unpackLayerFor)
-      const endpoints = p?.endpoints.map((e) => (e.connect ? { ...e, connect: true } : e));
+      const endpoints = p && sent.map((e) => (e.connect ? { ...e, connect: true } : e));
       w.postMessage({ endpoints, image: p?.ref.name, layer: { digest: l.digest, size: l.size, mediaType: l.mediaType }, file, progress: !!onBytes });
     });
   }
@@ -660,7 +666,7 @@ export const openImages = (options: ImagesOptions = {}) => new Images(options);
 
 function loadParts(store: OPFSStore, p: Pull, digests: string[], diffIDs: Promise<(string | undefined)[]>) {
   const loader = new Loader(store, (kind, path, range, signal) =>
-    p.get(`${kind}/${path}`, (range && { Range: range }) as { Range: string } | undefined, kind === "index" ? p.endpoint!.parts : undefined, signal));
+    p.get(`${kind}/${path}`, (range && { Range: range }) as { Range: string } | undefined, kind === "index" ? p.index!.parts : undefined, signal));
   const layers = digests.map((d, i) => loader.load(d, diffIDs.then((ids) => ids[i])));
   void Promise.allSettled(layers).then(() => loader.close());
   return Promise.all(layers);
@@ -706,6 +712,7 @@ export async function unpackLayerFor(port: { postMessage(message: object): void 
     const p = new Pull("", parseRef(m.image));
     p.endpoints = m.endpoints.map((e: Endpoint, i: number) => (e.connect ? { ...e, connect: () => new Promise((resolve) => { portOf.set(port, resolve); port.postMessage({ connect: i }); }) } : e));
     if (m.parts) {
+      p.index = m.index;
       const diffIDs = new Promise<(string | undefined)[]>((resolve) => diffIDsOf.set(port, resolve));
       await loadParts(await openStore(options) as OPFSStore, p, m.parts, diffIDs);
       port.postMessage({ done: true });

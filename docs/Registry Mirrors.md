@@ -57,7 +57,7 @@ createCluster({
 - The node has no logins, so it gets only public images. It reaches no registry in a
   [private network](Internet%20for%20Pods#who-can-reach-what), unless it runs with `-gateway-allow`, and none
   without TLS.
-- The image of `join --here` comes this way too, when the page has no mirror for `ghcr.io`.
+- The image of `join --here` comes this way too, when no mirror of the page gives it.
 - A node with an image from before this feature gets no images for the page.
 
 ## Limits of Docker Hub

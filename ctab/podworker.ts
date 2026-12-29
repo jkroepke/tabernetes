@@ -54,9 +54,8 @@ type VolumeWithFiles = Volume & { files: NonNullable<Volume["files"]> };
 /** What podworker.ts gives to the network of a node (ntab/nodenet.ts). */
 export interface NodeHost {
   readonly images: Images;
-  /** the way to the internet, while */
+  /** the way to the internet, while there is one */
   readonly internet: Gateway | null;
-  /** says that there is one */
   /** the id of a connection that the node opens */
   nextID(): number;
   /** opens the layers of an image for the machine */

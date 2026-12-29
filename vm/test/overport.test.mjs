@@ -106,3 +106,17 @@ test("the worker of a layer gets a port for each request", async () => {
   assert.equal(n.asked.filter((u) => u.endsWith(sha(file))).length, 1);
   assert.equal(n.ports.length, n.asked.length, "no port without a request");
 });
+
+test("a node after a mirror that gives only the manifest", async (t) => {
+  const list = JSON.stringify({ manifests: [{ digest: sha("m"), platform: { os: "linux", architecture: "arm64" } }] });
+  const n = node(registry);
+  // an index, so the layer and the config come at the same time
+  t.mock.method(globalThis, "fetch", async (url) => (url.endsWith("/latest") ? new Response(list) : url.includes("/manifests/") ? new Response(manifest) : new Response("", { status: 502 })));
+  // the worker begins after the config came through the node
+  const late = () => { const w = unpacker(), send = w.postMessage; w.postMessage = (m) => { if (m.layer) setTimeout(send, 50, m); else send(m); }; return w; };
+  const images = new Images({ registry: () => ["https://hub.example.com", { url: "https://docker.io", connect: n.connect }, undefined], spawnUnpacker: late });
+  await images.open();
+  Object.defineProperty(images.store, "persistent", { value: true });
+  await assert.rejects(images.pull("app"), /is gone/); // as above: the layer is in another store
+  assert.equal(n.asked.filter((u) => u.endsWith(sha(file))).length, 1);
+});

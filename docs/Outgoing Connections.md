@@ -60,17 +60,20 @@ createCluster({
 The option `outgoing` changes which ways there are, and their order:
 
 ```js
+import { createCluster, Way } from "@jkroepke/tabernetes";
+
 createCluster({
   terminal: element,
   assets: "/tabernetes/",
   backend: "https://backend.example.com",
   outgoing: {
-    images: [new URL("https://mirror.example.com"), "backend", "node"],
-    pods: ["node"],
+    images: [new URL("https://mirror.example.com"), Way.Backend, Way.Node],
+    pods: [Way.Node],
   },
 });
 ```
 
+`Way.Backend` is the string `"backend"` and `Way.Node` is `"node"`, and you can write these too, for example in JSON.
 A list replaces the default. A way that is not there is left out, such as `"backend"` without the option `backend`.
 
 ### Images
@@ -87,7 +90,8 @@ A list replaces the default. A way that is not there is left out, such as `"back
   allows it no more pulls. If the registry says that there is no such image, that is the answer.
 - With the index of a `backend`, a pod starts [before its whole image is
   there](Registry%20Mirrors#start-a-pod-before-its-whole-image-is-there), also when another mirror of the
-  list brings the image. It does not work for images through a Docker node.
+  list brings the image. It does not work for images through a Docker node, and a layer that has begun this way
+  comes only from the servers of the list.
 - `images: []` leaves only the registry itself.
 
 ### Pods

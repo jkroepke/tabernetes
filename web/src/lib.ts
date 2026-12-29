@@ -85,6 +85,17 @@ function terminalOf(who: string, options: ClusterOptions, needed?: boolean) {
 }
 
 /**
+ * The fixed words of the lists in the option `outgoing`: `{ images: [Way.Backend, Way.Node] }` is
+ * `{ images: ["backend", "node"] }`.
+ */
+export const Way = Object.freeze({
+  /** The server of the option `backend`. */
+  Backend: "backend",
+  /** A node of `join` (Docker) while one is connected. */
+  Node: "node",
+} as const);
+
+/**
  * Boots the cluster (or joins the one that another tab of the page runs)
  * and puts its terminal into the element of the option `terminal`, if there is one.
  * A page runs one cluster at a time: `destroy` ends it.
