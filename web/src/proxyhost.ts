@@ -61,13 +61,13 @@ const REQUESTS = ["tabernetes-proxy", "tabernetes-socket"];
 export const isRequest = (message: any): message is ProxyRequest => REQUESTS.includes(message?.type);
 
 // proxyHost registers the service worker, which hands the requests of the
-// pages below scope to onRequest. It returns null where the browser has none.
-export function proxyHost({ worker = "/tabernetes-proxy/sw.js", scope = "/tabernetes-proxy/", onRequest = answer }: { worker?: string; scope?: string; onRequest?: (request: ProxyRequest, reply: MessagePort) => unknown } = {}) {
+// pages below scope to onRequest. It returns null where the browser has none. signal ends it.
+export function proxyHost({ worker = "/tabernetes-proxy/sw.js", scope = "/tabernetes-proxy/", onRequest = answer, signal }: { worker?: string; scope?: string; onRequest?: (request: ProxyRequest, reply: MessagePort) => unknown; signal?: AbortSignal } = {}) {
   const sw = navigator.serviceWorker;
   if (!sw) return null;
   sw.addEventListener("message", (e) => {
     if (isRequest(e.data)) void onRequest(e.data, e.ports[0]);
-  });
+  }, { signal });
   sw.startMessages();
 
   // The worker only serves the terminal tabs of this page. Every tab that
@@ -75,10 +75,12 @@ export function proxyHost({ worker = "/tabernetes-proxy/sw.js", scope = "/tabern
   // gone. Tabs it still controls keep it until they close.
   let last: ServiceWorker | null = null;
   let id: string | null = null;
-  addEventListener("pagehide", () => {
+  const bye = () => {
     last?.postMessage({ type: "tabernetes-bye" });
     last = null;
-  });
+  };
+  addEventListener("pagehide", bye, { signal });
+  signal?.addEventListener("abort", bye);
   // Register each time: the worker may have unregistered in the meantime.
   async function activeWorker(): Promise<ServiceWorker> {
     const reg = await sw.register(worker, { scope });

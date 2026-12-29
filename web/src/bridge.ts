@@ -35,7 +35,8 @@ interface Call { resolve(v: any): void; reject(e: Error): void }
 export async function serveTab(port: MessagePort, cfg: TabConfig & { guest?: GuestInfo }, tab?: string) {
   let seq = 0;
   const calls = new Map<number, Call>(); // calls to the tab
-  const builtinCalls = new Map<number, Call & Pick<ShellContext, "write">>(); // builtins of the terminal that run
+  const builtinCalls = new Map<number, Call & Pick<ShellContext, "write" | "exec">>(); // builtins of the terminal that run
+  const lines = new Map<number, () => void>(); // command lines of these builtins -> what ends them
   let next = 0;
   const call = (m: string, ...a: unknown[]) => new Promise<any>((resolve, reject) => {
     calls.set(++seq, { resolve, reject });
@@ -95,7 +96,7 @@ export async function serveTab(port: MessagePort, cfg: TabConfig & { guest?: Gue
         for (const name of d.names) {
           builtins[name] = (args, ctx) => new Promise((resolve, reject) => {
             const id = ++next;
-            builtinCalls.set(id, { resolve, reject, write: ctx.write });
+            builtinCalls.set(id, { resolve, reject, write: ctx.write, exec: ctx.exec });
             flush(); // the output before the builtin comes first
             port.postMessage({ t: "bi", id, name, args: [...args], stdin: ctx.stdin, dir: ctx.dir });
           });
@@ -104,6 +105,17 @@ export async function serveTab(port: MessagePort, cfg: TabConfig & { guest?: Gue
         break;
       }
       case "biw": builtinCalls.get(d.id)?.write(d.s); break;
+      case "bix": {
+        // a command line that the builtin d.id runs
+        const fail = (e: any) => port.postMessage({ t: "bixr", run: d.run, e: String(e?.message ?? e) });
+        const c = builtinCalls.get(d.id);
+        if (!c) { fail("the command has ended"); break; }
+        const { done, cancel } = c.exec(d.src, d.capture ? (s, e) => port.postMessage({ t: "bixo", run: d.run, s, e }) : undefined, d.stdin);
+        lines.set(d.run, cancel);
+        done.finally(() => lines.delete(d.run)).then((v) => { flush(); port.postMessage({ t: "bixr", run: d.run, v }); }, fail);
+        break;
+      }
+      case "bic": lines.get(d.run)?.(); break;
       case "ack": session.ack(d.n); break;
       case "bir": {
         const c = builtinCalls.get(d.id);
@@ -203,6 +215,13 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
   const calls = new Map<number, Call>();
   let builtins: Record<string, ShellBuiltin> = {}; // of the command line that runs
   let write: OnOutput = () => {};
+  const lines = new Map<number, Call & { out?: OnOutput }>(); // command lines that the builtins run
+  const execOf = (id: number): ShellContext["exec"] => (src, out, stdin) => {
+    const run = ++seq;
+    const done = new Promise<number>((resolve, reject) => { lines.set(run, { resolve, reject, out }); });
+    port.postMessage({ t: "bix", id, run, src, capture: !!out, stdin });
+    return { done, cancel: () => port.postMessage({ t: "bic", run }) };
+  };
   const workers = new Set<PodWorker>(); // of the pods of this tab, started for the worker
   const requests = openRequests();
   const call = (m: string, a: unknown[], extra = {}, transfer: Transferable[] = []) => new Promise<any>((resolve, reject) => {
@@ -225,11 +244,18 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
       case "status": status(d.s); break;
       case "bi": {
         const fn = builtins[d.name];
-        const ctx = { stdin: d.stdin, dir: d.dir, write: (s: string) => port.postMessage({ t: "biw", id: d.id, s: String(s) }) };
+        const ctx = { stdin: d.stdin, dir: d.dir, exec: execOf(d.id), write: (s: string) => port.postMessage({ t: "biw", id: d.id, s: String(s) }) };
         Promise.resolve().then(() => fn(d.args, ctx)).then(
           (v) => port.postMessage({ t: "bir", id: d.id, v: typeof v === "number" ? v : undefined }),
           (e) => port.postMessage({ t: "bir", id: d.id, e: String(e?.message ?? e) }),
         );
+        break;
+      }
+      case "bixo": lines.get(d.run)?.out?.(d.s, d.e); break;
+      case "bixr": {
+        const c = lines.get(d.run);
+        lines.delete(d.run);
+        if (c) "e" in d ? c.reject(new Error(d.e)) : c.resolve(d.v);
         break;
       }
       case "hcall":

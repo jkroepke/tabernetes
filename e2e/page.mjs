@@ -80,6 +80,7 @@ const options = {
   ${query.has("nodeMirror") ? `nodeMirror: ${JSON.stringify(query.get("nodeMirror") === "false" ? false : query.get("nodeMirror"))},` : ""}
   ${query.has("own") ? "sharedWorker: false," : ""}
 };
+globalThis.options = options;
 if (!${query.has("data")}) globalThis.cluster = (invited() ? createNode : createCluster)(options);
 </script>
 `;

@@ -159,6 +159,12 @@ export function prepareWorker({ workerURL, kernelURL, cpuURL, initURL }: { worke
   }
 }
 
+/** ends the prepared worker: the cluster leaves the page (destroy in web/src/lib.ts) */
+export function dropWorker() {
+  prepared?.worker.terminate();
+  prepared = null;
+}
+
 // takeWorker returns the prepared worker of url, or a new worker.
 export function takeWorker(url: string) {
   const p = prepared;

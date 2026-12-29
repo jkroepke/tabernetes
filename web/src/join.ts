@@ -247,7 +247,9 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
 
   // poweroff and reboot: this cluster is gone, and the next boot makes new
   // builtins. These stop dialing and close their connections.
+  let closed = false;
   const close = () => {
+    closed = true;
     for (const s of paired.values()) clearTimeout(s.timer);
     paired.clear();
     dropGuests();
@@ -366,8 +368,10 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     let list: Pairing[];
     if (cluster) list = await cluster.rpc("pairedNodes");
     else {
-      while (!globalThis.tabernetes?.ready) await new Promise((r) => setTimeout(r, 500));
+      while (!closed && !globalThis.tabernetes?.ready) await new Promise((r) => setTimeout(r, 500));
+      if (closed) return;
       await globalThis.tabernetes.ready;
+      if (closed) return;
       list = globalThis.tabernetes.pairedNodes();
     }
     list.forEach(keep as (p: Pairing) => void);

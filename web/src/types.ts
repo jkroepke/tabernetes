@@ -154,20 +154,33 @@ export type Output = Uint8Array | boolean | null;
 export type OnOutput = (chunk: Output, isError?: boolean) => void;
 
 /** What Go gives a command that is written in JavaScript. */
-export interface ShellContext {
+export interface CommandContext {
   write(text: string): void;
   stdin: string;
   dir: string;
+}
+export interface ShellContext extends CommandContext {
+  /**
+   * Runs a command line in a child of the shell, which waits for this command (execJS in shell.go). Without
+   * out, its output goes where the one of this command goes, and Ctrl-C ends it too.
+   */
+  exec(src: string, out?: OnOutput, stdin?: Uint8Array): Running;
+}
+/** A command line of exec above. */
+export interface Running {
+  done: Promise<number>;
+  cancel(): void;
 }
 /** Its result is the exit status. */
 export type ShellBuiltin = (args: string[], ctx: ShellContext) => unknown;
 
 /** What the terminal gives it (terminal.ts). */
-export interface BuiltinContext extends ShellContext {
+export interface BuiltinContext extends CommandContext {
   term: Terminal;
   exec(command: string): Promise<number>;
   ask(prompt: string): Promise<string>;
   active(): boolean;
+  signal: AbortSignal;
 }
 export type TerminalBuiltin = (args: string[], ctx: BuiltinContext) => unknown;
 export type TerminalBuiltins = Record<string, TerminalBuiltin>;
@@ -205,7 +218,7 @@ export interface TabSession extends Session {
 }
 
 /** Runs a command line outside of the terminal, and resolves to its exit status. */
-export type Capture = (src: string, write?: (text: string, isError: boolean) => void, builtins?: Record<string, ShellBuiltin>, stdin?: Uint8Array) => Promise<number>;
+export type Capture = (src: string, write?: (text: string, isError: boolean) => void, builtins?: Record<string, ShellBuiltin>, stdin?: Uint8Array, signal?: AbortSignal) => Promise<number>;
 
 /** What the control plane saves in the browser (clusterState in state.ts). */
 export interface SavedCluster {

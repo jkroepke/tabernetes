@@ -13,6 +13,7 @@ Docker nodes join over WebRTC. See it on
 > [!WARNING]
 > The JavaScript API is experimental: it may change in a minor release. Until 2.4 the element of the
 > terminal was the first argument, `createCluster(element, options)`; now it is the option `terminal`, also of `createNode`.
+> `apply` rejects now when it fails. Until 2.6 it resolved with an `exitCode` that was not 0.
 
 ## Use
 
@@ -75,17 +76,92 @@ what the commands read:
 const { stdout, stderr } = await cluster.exec("kubectl exec -i web -- sh -c 'cat > /tmp/data'", { stdin: data });
 ```
 
-For labs and tutorials: `apply` loads a scenario (YAML, several documents
-too, or an object), `get` checks the state from your code, and `reset`
-starts over with an empty cluster.
+A `signal` ends the command line, as in `fetch`. Without one, a command that hangs holds up the terminal and the next `exec`:
 
 ```js
-await cluster.apply(scenarioYAML);
-// ... the visitor fixes it in the terminal ...
-const svc = await cluster.get("service", "web"); // kubectl get -o json, parsed
-const solved = svc.spec.selector.app === "web";
+await cluster.exec("kubectl logs -f web", { signal: AbortSignal.timeout(10_000) }); // rejects after 10 s
+```
+
+### Labs and tutorials
+
+`apply` loads a scenario (YAML, several documents too, or an object), `wait` waits until an object is as
+you want it, `get` reads the state, and `reset` starts over with an empty cluster.
+
+```js
+await cluster.apply(scenarioYAML); // rejects with the message of kubectl
+await cluster.wait("deployment/web", "Available"); // a condition of its status
+
+// ... the visitor fixes it in the terminal, which stays free ...
+await cluster.wait("service/web", (svc) => svc.spec.selector.app === "web");
+show("Solved!");
+
 await cluster.reset(); // a new cluster, like the first visit (~5 s)
 ```
+
+The object of `wait` need not exist yet, `"delete"` waits until it is gone, and the options are `namespace`
+and `signal`. It has no time limit of its own: `signal: AbortSignal.timeout(60_000)` sets one.
+
+`apply` and `get` reject with an error that also has `stdout`, `stderr` and `exitCode`. `exec` and `kubectl` resolve
+with any `exitCode`.
+
+### Your own commands
+
+`addCommand` adds a command to the shell, written in JavaScript. The visitor types it in the terminal, with Tab, pipes and
+Ctrl-C, and `exec` runs it too:
+
+```js
+const remove = cluster.addCommand("check", async (args, { write, ask, exec, signal }) => {
+  const svc = await cluster.get("service", "web");
+  if (svc.spec.selector.app !== "web") {
+    write("Not yet: look at the selector of the Service.\n");
+    return 1; // the exit status
+  }
+  await exec("kubectl get endpointslices"); // its output is a part of this command
+  write("Solved!\n");
+});
+```
+
+`ask` reads a line from the keyboard, `stdin` is the input of a pipe, `dir` the working directory, and `signal`
+aborts on Ctrl-C. An error that the function throws is shown, with the exit status 1. The commands that the shell has itself, such
+as `kubectl` and `ls`, come first. The option `builtins` takes commands by their names at the start.
+
+### Events
+
+`on` listens until you call the function that it returns:
+
+```js
+const off = cluster.on("nodes", (nodes) => draw(nodes));
+```
+
+| Event | What the listener gets |
+| --- | --- |
+| `nodes` | `cluster.nodes`, when one of them has changed |
+| `busy` | `cluster.busy`: whether the terminal has no prompt |
+| `stop` | `"shutdown"`, `"poweroff"` or `"reboot"`, also from another tab |
+| `progress` | `{ loaded, total, cached }` of the download |
+
+The options `onNodes`, `onBusy`, `onStop` and `onProgress` are the same from the start on.
+
+### React, Vue and other components
+
+`destroy` takes the cluster off the page: the terminal, the pods and nodes in this tab, and all listeners. The browser keeps the
+cluster, as when the tab closes, and other tabs go on with it. You can call `createCluster` again at once:
+
+```jsx
+function Kubernetes() {
+  const box = useRef(null);
+  useEffect(() => {
+    const cluster = createCluster({ terminal: box.current, assets: "/tabernetes/" });
+    return () => { cluster.destroy(); };
+  }, []);
+  return <div ref={box} style={{ height: "70vh" }} />;
+}
+```
+
+Within half a minute, the same cluster is back almost at once. After that its memory is free, and it starts as on
+the next visit. To delete it, call `await cluster.shutdown({ purge: true })` before.
+
+### Start over
 
 `reset` deletes the cluster, the files in `~` and the images, like the
 command `reboot`, and every tab of the page boots again. With
@@ -230,7 +306,7 @@ TypeScript types come with the package (`index.d.ts`), with every option.
   control plane runs in a `SharedWorker`, so that every tab of the page is a
   node of one cluster. Bundlers can copy them, for example with
   `vite-plugin-static-copy` from `node_modules/@jkroepke/tabernetes/assets`.
-- **One cluster per page.** `createCluster` throws the second time.
+- **One cluster per page at a time.** `createCluster` throws while there is one that is not [destroyed](#react-vue-and-other-components).
 - **CSP.** WebAssembly needs `script-src 'wasm-unsafe-eval'`.
 - **Storage.** The browser keeps the cluster, the files in `~` and the
   images for the next visit (IndexedDB, OPFS, Cache Storage). The command
