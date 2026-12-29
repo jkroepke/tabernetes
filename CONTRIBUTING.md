@@ -71,7 +71,7 @@ See `git help commit`:
   the devices in JavaScript, `init`, the runtime API and their tests.
 * `backend/`: the optional server of a page: images of registries, their index for pods that
   start before their whole image is there, the relay of `join`, and the gateway to the internet.
-* `cloudflare/`: the mirror for the images as a Cloudflare Worker, for pages without a server.
+* `contrib/`: templates that Tabernetes itself does not need. `contrib/cloudflare/`: the mirror for the images as a Cloudflare Worker, for pages without a server.
 * `node/`: the Docker node image and its agent.
 * `e2e/`: the browser tests of the whole page: pods, nodes, joining, the npm API,
   the conformance tests of Kubernetes.

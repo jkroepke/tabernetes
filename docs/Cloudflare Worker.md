@@ -24,16 +24,16 @@ You can also use [both](#together-with-a-backend).
 
 ## Set it up
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jkroepke/tabernetes/tree/main/cloudflare)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jkroepke/tabernetes/tree/main/contrib/cloudflare)
 
 The button copies the directory
-[`cloudflare/`](https://github.com/jkroepke/tabernetes/tree/main/cloudflare) into a repository of yours and deploys it.
+[`contrib/cloudflare/`](https://github.com/jkroepke/tabernetes/tree/main/contrib/cloudflare) into a repository of yours and deploys it.
 Set `ORIGIN` to the address of your page, such as `https://www.example.com`.
 
 Or do it from a checkout, with Node.js:
 
 ```bash
-cd cloudflare
+cd contrib/cloudflare
 npm ci
 npx wrangler deploy --var ORIGIN:https://www.example.com
 ```
@@ -69,7 +69,7 @@ Do not add `localhost` to the `ORIGIN` of a public Worker: every page on anyone'
 Worker on your computer instead. Without `ORIGIN`, it lets in pages on `localhost`:
 
 ```bash
-cd cloudflare
+cd contrib/cloudflare
 npm ci
 npm run dev # http://localhost:8787
 ```

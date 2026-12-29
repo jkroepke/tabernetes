@@ -19,7 +19,7 @@
 // INDEXER URL of the index of backend/ for docker.io (its mirror asks this server): the page starts pods with parts of an image
 // REGISTRIES  more registries that need no token, for example registry.k8s.io,quay.io
 // BACKEND URL of backend/, with the token as its fragment: the page has the option backend and no other mirror
-// MIRROR  URL of the Worker in cloudflare/: the images come from there. With INDEXER, pods start with parts of an image
+// MIRROR  URL of the Worker in contrib/cloudflare/: the images come from there. With INDEXER, pods start with parts of an image
 // RATE    MB/s of all blobs together, the ranges and the indexes too (default: no limit)
 // LINK    1: the files of the page have the same link as the blobs
 // ISOLATED 1: the page is cross-origin isolated by its own headers

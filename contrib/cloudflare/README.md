@@ -4,7 +4,7 @@ Pods in a browser tab cannot read from Docker Hub. This small Cloudflare Worker 
 images of Docker Hub, ghcr.io, quay.io and registry.k8s.io to your page. The free plan of Cloudflare is
 enough for a small lab.
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jkroepke/tabernetes/tree/main/cloudflare)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jkroepke/tabernetes/tree/main/contrib/cloudflare)
 
 Set `ORIGIN` to the address of your page. Then tell the page about the Worker:
 
