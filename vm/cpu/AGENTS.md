@@ -937,6 +937,27 @@ through the dispatch with all registers in memory, instead of staying in a Wasm 
 
 Numbers: [BENCH.md](BENCH.md#a-loop-stays-one-block-2026-12-29). "A loop stays one block" in `test/run.test.mjs` counts the blocks.
 
+## A loop that looks ahead (2026-12-29, not kept)
+
+Without any check of addresses, small loops would be 1.6 to 2.8 times as fast (Node.js, x86 in the cloud). Most of their accesses go
+through an array: the address moves by the same distance in each turn. So a loop that is one block looked the pages of up to 4 accesses
+up at the start of a turn, counted for how many more turns none of them leaves its page, and had no check in these turns. It worked, and
+it is not worth its code on the M4:
+
+- Loops that do little else than read arrays gained 14 to 26 %. In the cloud it was up to twice the speed. The M4 seems to run the
+  checks beside the work of the loop, so there is less to save.
+- No real program gained. Loops of one or two turns pay for the look ahead (about 1 ns), and `memcpy` and LZ4 have many of them:
+  sysbench-memory, zstd and lz4 lost 1 to 3 %.
+- `loop-rays` lost 5.5 %, although its own loop did not look ahead. With up to 16 accesses, `loop-bodies` lost 14 % too.
+- It was 280 lines in the JIT, and a review found three ways to a wrong result that the fuzzer had missed: a second jump back to the
+  start, accesses of LD1 to LD4 that write their address back, and the size of LD3 and LD4 of one lane. So `strides()` of
+  `test/fuzz.mjs` makes loops over arrays now (`--arrays 300`): it finds each of the three with every seed.
+
+Also slower: a look ahead only from the second or third turn on, and an access that remembers its last page and compares the address
+with it instead of asking the TLB (1.0 to 1.25 times as slow, as many instructions as the look into the TLB).
+
+Open: x86 on a real computer was not measured. Numbers: [BENCH.md](BENCH.md#a-loop-that-looks-ahead-2026-12-29-not-kept).
+
 ## The price of a module (2026-12-27)
 
 A module pays when the program saves more time with it than it costs. For the thread of the pod it costs next to nothing
