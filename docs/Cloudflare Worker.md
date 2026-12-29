@@ -118,6 +118,9 @@ The Worker only reads, only from the registries of its list, and only for the pa
 the address of the page by itself, and a page cannot change it. This is no login: a program can send any address, and
 then use up your requests of the day.
 
+The Worker keeps no logs of your visitors: `observability` is off in `wrangler.jsonc`, because the logs of Cloudflare
+contain IP addresses. Requests, errors and CPU time are still in the dashboard.
+
 Each deployment starts with an empty cache, so a change of `ORIGIN` or `REGISTRY_MIRROR` counts at once.
 
 ## Together with a backend
