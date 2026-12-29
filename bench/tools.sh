@@ -68,7 +68,7 @@ for tool; do
     t sysbench-cpu "$(sysbench cpu --time=1 run | awk '/events per/{print $4}')" ev/s
     t sysbench-memory "$(sysbench memory --memory-total-size=1000G --time=1 run | awk -F'[( ]+' '/MiB\/sec/{print $4}')" MiB/s
     ;;
-  hash) for c in sha256 aes-128-gcm chacha20-poly1305; do openssl speed -seconds 1 -bytes 16384 -mr -evp $c 2>/dev/null | awk -F: -v c=$c '/^\+F:/{print "T openssl-"c,$NF/1e6,"MB/s"}'; done ;;
+  hash) for c in sha256 aes-128-gcm aes-256-gcm aes-128-cbc chacha20-poly1305; do openssl speed -seconds 1 -bytes 16384 -mr -evp $c 2>/dev/null | awk -F: -v c=$c '/^\+F:/{print "T openssl-"c,$NF/1e6,"MB/s"}'; done ;;
   sign) openssl speed -seconds 1 -mr rsa2048 ecdsap256 ed25519 2>/dev/null | awk -F: '/^\+F2:/{n="rsa2048"} /^\+F4:/{n="ecdsa-p" $3} /^\+F6:/{n="ed25519"} /^\+F[246]:/{r=/^\+F2:/; print "T openssl-" n "-sign",$(r?4:NF-1),"/s"; print "T openssl-" n "-verify",$(r?5:NF),"/s"}' ;;
   zstd) zstd -q -b3 -i1 /bench/data 2>&1 | grep MB/s | awk -v p=zstd "$mbs" ;;
   lz4) lz4 -b1 -i1 /bench/data 2>&1 | tr '\r' '\n' | grep 'MB/s.*MB/s' | tail -1 | awk -v p=lz4 "$mbs" ;;
