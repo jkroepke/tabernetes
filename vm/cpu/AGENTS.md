@@ -67,12 +67,15 @@ same pull request.
   check of an instruction, and in `hot` a check that fails just returns 0.
 - **JIT** (`src/jit.rs`): once the interpreter ran so many instructions of a page that a module is worth
   [its price](#the-price-of-a-module-2026-12-27) (counted by samples: every 1024 instructions, the
-  page that runs gets them all) the page becomes one Wasm module with one function `f(regs, pc, budget, depth)`: a
+  page that runs gets them all) the page becomes one Wasm module with one function `f(regs, pc, budget, depth, block)`: a
   `br_table` over its blocks, then the blocks in the order of the page. The number of the
   block that an instruction starts comes out of a map in memory, a byte per instruction
   (`BLOCK_MAPS`, 1024 maps; modules with the same blocks share one, and a module with more
   than 255 blocks or without a free map has a table over all instructions between its first
   and its last block, as every module had until the tenth session; `a64_jit_config(5, 0)`).
+  A module does not read its map: who enters it hands over the number (`number` in `src/jit.rs`), and its own
+  jumps and returns have it as a constant. An address without a block has a number without one (255 in a map), and
+  the interpreter goes on there.
   The maps lie between the cells and the buffer of the JIT, and they belong to the modules.
   It did not at first, and a program that changed FPCR 16000 times jumped to wrong blocks
   (the test `gens` of `prog.c`). Only blocks that start at an instruction the interpreter entered, or that a
@@ -125,16 +128,16 @@ same pull request.
   the stubs of all functions share a page. Now the call has the stub in its place and goes to the function
   itself, with a cell of its own. Only for a BL: what comes back is the return of this call.
 - **Calls between modules**: a module calls the module of the next page itself, with the
-  pc, the budget and the depth as parameters. A jump is a tail call
+  pc, the budget, the depth and the number of the block as parameters. A jump is a tail call
   (`return_call_indirect`), a call of the program (BL, BLR, also inside the page) is a
   call of the module of its target up to 32 deep, and RET returns from the module; the
   caller goes on if the pc is the instruction after its call, else it returns too.
   Deeper calls are jumps and are counted, so that their returns are jumps as well. Which
-  module that is says a cell of the exit: the address where it went the last time and the
-  slot of its module. The address is stored xor the number of the state of the address
-  space (`mmu::XGEN`); a flush of a page with cells, a change of a page with a module and
-  a change of FPCR give the state a new number, so one compare is the check of all of
-  it. The number is a random one of 64 bits, because a program can jump to any 64 bits: until
+  module that is says a cell of the exit: the address where it went the last time, the
+  slot of its module and the number of the block there. The address is stored xor the number of the state of the address
+  space (`mmu::XGEN`); a flush of a page with cells, a change of a page with a module, a new module for a page
+  that has one (its blocks have other numbers) and a change of FPCR give the state a new number, so one compare is the check
+  of all of it. The number is a random one of 64 bits, because a program can jump to any 64 bits: until
   2026-12-28 it was a small one in the bits 48 and up, `n << 48` fitted an empty cell, and any
   program could end its machine that way. A look at those bits at every exit closed that as
   well, and made a jump between two modules slower (120 million of them, Node.js in the cloud,

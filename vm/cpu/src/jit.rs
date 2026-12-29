@@ -217,7 +217,7 @@ const PROBE_SLOT: u32 = 4096;
 /// size of the table of the modules: the slots and that one
 const TABLE: u32 = PROBE_SLOT + 1;
 
-type Module = extern "C" fn(*mut crate::Regs, u64, i32, u32) -> i32;
+type Module = extern "C" fn(*mut crate::Regs, u64, i32, u32, u32) -> i32;
 #[inline(always)]
 unsafe fn module(slot: usize) -> Module {
     core::mem::transmute(SLOT_BASE as usize + slot)
@@ -246,7 +246,7 @@ const X_JUMP: u32 = 3;
 const BODY: u32 = JIT_BUF + 0x2000;
 const BODY_LIMIT: u32 = JIT_BUF_END - 0x1_0000;
 
-// Locals: the four parameters (0, the address of the registers, is not used), then what a
+// Locals: the five parameters (0, the address of the registers, is not used), then what a
 // module uses.
 /// the address where the module starts
 const L_PC: u32 = 1;
@@ -255,6 +255,8 @@ const L_LEFT: u32 = 2;
 /// of the program above them that were jumps
 const L_DEPTH: u32 = 3;
 const L_X: u32 = 4;
+/// how many parameters a module has: these four, and L_IDX, the block where it starts
+const PARAMS: u32 = 5;
 const T0: u32 = 36;
 const T1: u32 = 37;
 const T2: u32 = 38;
@@ -282,10 +284,10 @@ const GB: u32 = 55;
 const CC: u32 = 56;
 /// host address of the lowest byte of a group of reads, of writes
 const HG: u32 = 57;
-/// An exit to another module: its cell * 16, and for a call the index of the instruction
-/// after it from bit 16.
+/// An exit to another module: its cell * 16, and for a call the index of the instruction after it from
+/// bit 11 and what the dispatch takes for the block there from bit 21.
 const SITE: u32 = 59;
-/// the instruction where the dispatch goes; at a bail the instruction to interpret, with
+/// where the dispatch goes (`Jit::block_at`); at a bail the instruction to interpret, with
 /// the number of instructions of the block before it from bit 10
 const L_IDX: u32 = 60;
 const F0: u32 = 64;
@@ -320,7 +322,9 @@ const INL: u32 = 61;
 /// the carry that the last ADCS or SBCS added
 const CIN: u32 = 62;
 /// so often in a row, and such a call is a call
-const INLINE_MISSES: u32 = 64;
+const INLINE_MISSES: u32 = NO_MISSES + 64;
+/// The count starts here: an exit that shares the cell has the number of a block in its place.
+const NO_MISSES: u32 = 1024;
 
 /// Accesses of a block through the same base register are checked once, as one access of
 /// all their bytes, if those are not more than this (the stack pointer, another register).
@@ -542,7 +546,9 @@ extern "C" fn inline_helper(r: *mut crate::Regs, cell: u32, n: i32) -> i32 {
                 }
             }
         }
-        *((cell + 12) as *mut u32) += 1;
+        *(cell as *mut u64) = 0;
+        let misses = (cell + 12) as *mut u32;
+        *misses = (*misses).max(NO_MISSES) + 1;
         0
     }
 }
@@ -782,6 +788,8 @@ struct Jit {
     extra: u32,
     /// labels between the code of this block and the label of the default block
     outer: u32,
+    /// the map of the blocks, if the module has one
+    map: Option<usize>,
     /// X and V registers that were read, that were written (to look at an instruction)
     xread: u32,
     xwritten: u32,
@@ -1104,7 +1112,7 @@ impl Jit {
         j.src = src;
         j.fl = FL_MEM;
         j.cells = CELLS;
-        j.nloc = L_X as u16;
+        j.nloc = PARAMS as u16;
         j
     }
     #[inline(always)]
@@ -1142,6 +1150,9 @@ impl Jit {
     unsafe fn local(&mut self, l: u32) -> u32 {
         if l < L_X {
             return l;
+        }
+        if l == L_IDX {
+            return L_X;
         }
         if self.lmap[l as usize] == 0 {
             self.lmap[l as usize] = self.nloc;
@@ -1892,7 +1903,7 @@ impl Jit {
                 let d = self.extra + self.outer - self.inner[t] as u32;
                 self.br(d);
             } else {
-                self.c32(t as u32);
+                self.c32(self.block_at(t));
                 self.set(L_IDX);
                 self.br_top();
             }
@@ -1901,6 +1912,14 @@ impl Jit {
             self.page_pc(t);
             self.flush(!0);
             self.leave(if self.call { X_CALL } else { X_JUMP });
+        }
+    }
+    /// what the dispatch takes for the block at the instruction `t`; if there is none, a number that no block has
+    fn block_at(&self, t: usize) -> u32 {
+        match self.map {
+            Some(_) if self.leader[t] == 2 => self.bidx[t] as u32,
+            Some(_) => 1023,
+            None => t as u32,
         }
     }
     unsafe fn page_pc(&mut self, t: usize) {
@@ -1931,7 +1950,7 @@ impl Jit {
         let mut kind = kind;
         if kind == X_CALL {
             if self.cur + 1 < 1024 {
-                site |= (self.cur as u32 + 1) << 16;
+                site |= (self.cur as u32 + 1) << 11 | self.block_at(self.cur + 1) << 21;
             } else {
                 // it returns to the next page: a jump, and its return is one
                 self.get(L_DEPTH);
@@ -1969,6 +1988,9 @@ impl Jit {
             self.b(0x76);
             self.c32(1023);
             self.b(0x71);
+            if let Some(m) = self.map {
+                self.mem(0x2d, 0, MAPS_AT + m as u32 * 1024);
+            }
             self.set(L_IDX);
             self.br_top();
             self.end();
@@ -2323,7 +2345,7 @@ impl Jit {
     }
     /// The flags of FLAGS in the locals of a form. If they cannot have it, the interpreter runs the
     /// first instruction of the block. `depth`: the label for that.
-    unsafe fn flags_from_memory(&mut self, form: u16, depth: u32) {
+    unsafe fn flags_from_memory(&mut self, l: usize, form: u16, depth: u32) {
         let Fl { kind, sf, imm, .. } = Fl::of(form, true);
         if kind == K_NZ {
             self.need_nz_of_memory();
@@ -2336,6 +2358,8 @@ impl Jit {
         self.b(0x47);
         self.b(0x04);
         self.b(0x40);
+        self.c32(l as u32);
+        self.set(L_IDX);
         self.c32(0);
         self.c32(kind as u32 * 2 - !sf as u32);
         self.c32(0);
@@ -5513,17 +5537,13 @@ impl Jit {
         const _: () = assert!(N_LOCALS * 2 + 8 < 0x1000);
         self.p = CODE as *mut u8;
         if locals {
+            // where it leaves if the number is none of a block
+            self.get(L_PC);
+            self.set(NPC);
             self.get(L_PC);
             self.c64(!0xfff);
             self.b(0x83);
             self.set(PBASE);
-            self.get(L_PC);
-            self.b(0xa7);
-            self.c32(2);
-            self.b(0x76);
-            self.c32(1023);
-            self.b(0x71);
-            self.set(L_IDX);
             if self.lmap[TLB as usize] != 0 {
                 self.own(TLB_AT);
                 self.mem(0x28, 2, off(TLB_AT));
@@ -5532,7 +5552,7 @@ impl Jit {
         }
         let code_end = self.p as u32;
         self.p = JIT_BUF as *mut u8;
-        let (mut groups, mut i) = (0, L_X as usize);
+        let (mut groups, mut i) = (0, PARAMS as usize);
         while i < self.nloc as usize {
             groups += 1;
             let t = self.ltype[i];
@@ -5541,7 +5561,7 @@ impl Jit {
             }
         }
         self.u(groups);
-        i = L_X as usize;
+        i = PARAMS as usize;
         while i < self.nloc as usize {
             let (t, from) = (self.ltype[i], i);
             while i < self.nloc as usize && self.ltype[i] == t {
@@ -5557,10 +5577,10 @@ impl Jit {
         let func = pro + (body_end as u32 - BODY);
         let leb = |v: u32| (32 - (v | 1).leading_zeros() + 6) / 7;
         #[cfg(feature = "prof")]
-        const HEAD: [u8; 98] = [
+        const HEAD: [u8; 99] = [
             0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
-            1, 16, 2,
-            0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f,
+            1, 17, 2,
+            0x60, 5, 0x7f, 0x7e, 0x7f, 0x7f, 0x7f, 1, 0x7f,
             0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f,
             2, 49, 3,
             3, b'e', b'n', b'v', 7, b'm', b'o', b'd', b'u', b'l', b'e', b's', 1, 0x64, 0, 1,
@@ -5573,10 +5593,10 @@ impl Jit {
             10,
         ];
         #[cfg(not(any(feature = "smp", feature = "prof")))]
-        const HEAD: [u8; 90] = [
+        const HEAD: [u8; 91] = [
             0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // magic, version
-            1, 16, 2, // types
-            0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f, // 0: a module, (i32, i64, i32, i32) -> i32
+            1, 17, 2, // types
+            0x60, 5, 0x7f, 0x7e, 0x7f, 0x7f, 0x7f, 1, 0x7f, // 0: a module, (i32, i64, i32, i32, i32) -> i32
             0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, // 1: a function of the CPU, (i32, i32, i32) -> i32
             2, 50, 3, // imports
             3, b'e', b'n', b'v', 7, b'm', b'o', b'd', b'u', b'l', b'e', b's', 1, 0x64, 0, 1, // env.modules: a table of (ref 0)
@@ -5588,10 +5608,10 @@ impl Jit {
             10, // code
         ];
         #[cfg(all(feature = "smp", not(feature = "prof")))]
-        const HEAD: [u8; 92] = [
+        const HEAD: [u8; 93] = [
             0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // magic, version
-            1, 16, 2, // types
-            0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f, // 0: a module, (i32, i64, i32, i32) -> i32
+            1, 17, 2, // types
+            0x60, 5, 0x7f, 0x7e, 0x7f, 0x7f, 0x7f, 1, 0x7f, // 0: a module, (i32, i64, i32, i32, i32) -> i32
             0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, // 1: a function of the CPU, (i32, i32, i32) -> i32
             2, 52, 3, // imports
             3, b'e', b'n', b'v', 7, b'm', b'o', b'd', b'u', b'l', b'e', b's', 1, 0x64, 0, 1, // env.modules: a table of (ref 0)
@@ -5751,6 +5771,8 @@ impl Jit {
             self.b(0x6a);
         }
         self.get(E);
+        self.mem(0x28, 2, cells + 12);
+        self.get(E);
         self.mem(0x28, 2, cells + 8);
     }
     /// The code behind the exits: what `turns` does between two modules. A jump of
@@ -5792,15 +5814,19 @@ impl Jit {
             self.get(L_LEFT);
             self.b(0x0f);
             self.end();
+            self.get(SITE);
+            self.c32(21);
+            self.b(0x76);
+            self.set(L_IDX);
             self.regs();
             self.mem(0x29, 3, 256);
+            self.tee(NPC);
             self.get(PBASE);
             self.get(SITE);
-            self.c32(16);
+            self.c32(9);
             self.b(0x76);
-            self.tee(L_IDX);
-            self.c32(2);
-            self.b(0x74);
+            self.c32(0xffc);
+            self.b(0x71);
             self.b(0xad);
             self.b(0x84);
             self.b(0x52);
@@ -5971,10 +5997,26 @@ extern "C" fn find_helper(r: *mut crate::Regs, cell: u32, _: i32) -> i32 {
             Some(slot) => {
                 *(cell as *mut u64) = mmu::cell_for(pc, false);
                 *((cell + 8) as *mut u32) = slot as u32;
+                *((cell + 12) as *mut u32) = number(slot, pc);
                 1
             }
             None => 0,
         }
+    }
+}
+
+/// What the module of the slot takes for the block at the pc (`Jit::block_at`)
+#[inline(always)]
+unsafe fn number(slot: usize, pc: u64) -> u32 {
+    let i = (pc as u32 >> 2) & 1023;
+    #[cfg(feature = "smp")]
+    let map = crate::share::map_at(slot);
+    #[cfg(not(feature = "smp"))]
+    let map = MAP_OF[slot] as u32;
+    if map == 0 {
+        i
+    } else {
+        *((MAPS_AT + (map - 1) * 1024 + i) as *const u8) as u32
     }
 }
 
@@ -6140,7 +6182,7 @@ pub unsafe fn init() {
     FUSED = 0;
     RELAXED = crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0;
     if RELAXED {
-        FUSED = module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) as u32;
+        FUSED = module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0, 0) as u32;
     }
     // -1 * -1: the high half is 0 with signs, and 2^64 - 2 without
     j.p = BODY as *mut u8;
@@ -6161,12 +6203,12 @@ pub unsafe fn init() {
     }
     j.b(0x0b);
     let (start, len) = j.assemble(false);
-    WIDE = crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0 && module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) == 1;
+    WIDE = crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0 && module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0, 0) == 1;
     // tail calls: a module with one that never runs must compile and run
     j.p = BODY as *mut u8;
     j.c32(0);
     j.if_();
-    for l in 0..4 {
+    for l in [0, 1, 2, 3, L_IDX] {
         j.get(l);
     }
     j.c32(PROBE_SLOT);
@@ -6178,7 +6220,7 @@ pub unsafe fn init() {
     j.b(0x0b);
     let (start, len) = j.assemble(false);
     let can = crate::jit(start, len, SLOT_BASE + PROBE_SLOT);
-    CHAIN = can != 0 && module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0) == 1;
+    CHAIN = can != 0 && module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0, 0) == 1;
     // they work, and the page ends at one that goes to another module: only the host knows
     TAIL = CHAIN && can & 2 == 0;
 }
@@ -6188,6 +6230,10 @@ pub unsafe fn init() {
 pub unsafe fn entries(slot: usize, starts: &[u32; 32], fp: u32) {
     let (pm, ops) = (pages::meta(slot), pages::ops(slot));
     let mut new = false;
+    if (*pm).flags & pages::PAGE_JIT != 0 {
+        // the cells have the numbers of the blocks of the module before
+        mmu::renew();
+    }
     for i in 0..1024 {
         if bit(starts, i) {
             new |= (*ops.add(i)).kind != hot::k::Jit;
@@ -6626,12 +6672,12 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     j.inlined = 0;
     j.fp = false;
     j.lmap = [0; N_LOCALS];
-    j.nloc = L_X as u16;
+    j.nloc = PARAMS as u16;
     j.p = BODY as *mut u8;
     j.extra = 0;
     // the loop around the dispatch, the blocks of the exits (a jump, a return, a call), the
-    // default block, one or two blocks per basic block, the dispatch
-    for o in [0x03u8, 0x02, 0x02, 0x02, 0x02] {
+    // default block, the one before it, one or two blocks per basic block, the dispatch
+    for o in [0x03u8, 0x02, 0x02, 0x02, 0x02, 0x02] {
         j.b(o);
         j.b(0x40);
     }
@@ -6646,10 +6692,10 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     let mut starts = [0; 32];
     (0..1024).filter(|&i| j.leader[i] == 2).for_each(|i| starts[i >> 5] |= 1 << (i & 31));
     let map = block_map(src, &starts, n);
-    if let Some(m) = map {
-        // the number of the block comes out of the map: a table of n entries
+    j.map = map;
+    if map.is_some() {
+        // the number of the block: a table of n entries
         SIZE[11] += n as u32;
-        j.mem(0x2d, 0, MAPS_AT + m as u32 * 1024);
         j.b(0x0e);
         j.u(n as u32);
         let (mut k, mut label) = (0, 0);
@@ -6658,7 +6704,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                 j.bidx[i] = k as u16;
                 j.u(label);
                 label += two(i) as u32;
-                j.inner[i] = (labels as u32 - label) as u16;
+                j.inner[i] = (labels as u32 + 1 - label) as u16;
                 label += 1;
                 k += 1;
             }
@@ -6678,7 +6724,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
                 j.bidx[i] = k as u16;
                 j.u(label);
                 label += two(i) as u32;
-                j.inner[i] = (labels as u32 - label) as u16;
+                j.inner[i] = (labels as u32 + 1 - label) as u16;
                 label += 1;
                 k += 1;
             } else {
@@ -6702,7 +6748,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             // from the dispatch
             j.b(0x0b);
             if FLOW.flags[l] != 0 {
-                j.flags_from_memory(FLOW.flags[l], j.inner[l] as u32);
+                j.flags_from_memory(l, FLOW.flags[l], j.inner[l] as u32);
             }
             for n in 0..32 {
                 if have >> n & 1 != 0 {
@@ -6878,6 +6924,15 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             return Some(NOTHING);
         }
     }
+    // no block starts where the dispatch should go
+    j.b(0x0b);
+    j.get(NPC);
+    j.b(0xa7);
+    j.c32(2);
+    j.b(0x76);
+    j.c32(1023);
+    j.b(0x71);
+    j.set(L_IDX);
     // the default: the interpreter runs the instruction at idx
     j.b(0x0b);
     j.extra = 0;
@@ -6933,7 +6988,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
 /// the instruction at the pc is one for the interpreter.
 #[inline(always)]
 pub unsafe fn enter(r: *mut crate::Regs, slot: usize, pc: u64, before: i32) -> i32 {
-    let mut left = module(slot)(r, pc, before, 0);
+    let mut left = module(slot)(r, pc, before, 0, number(slot, pc));
     if left < -(BAILED as i32 / 2) {
         left += BAILED as i32;
         BAIL = 1;

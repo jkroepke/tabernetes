@@ -240,6 +240,17 @@ test("a user that is not root", { skip: !linux || process.getuid() !== 0 }, asyn
   assert.deepEqual(out.join("").trim().split("\n").toSorted(), ["65534", "err", "out"]);
 });
 
+test("a working directory that is closed to the user", { skip: !linux || process.getuid() !== 0 }, async (t) => {
+  // goldpinger: the home of its image has 0700 and the pod sets another runAsUser
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "tabernetes-cwd-"));
+  t.after(() => fs.rmdirSync(cwd));
+  const vm = await start({ args: ["sh", "-c", "id -u; pwd; ls 2>/dev/null || echo closed"], user: "65534", cwd, console: false });
+  t.after(vm.stop);
+  await until(() => vm.lines.some((l) => l.startsWith("exit ")));
+  const out = vm.lines.filter((l) => l.startsWith("log 0 ")).map((l) => Buffer.from(l.split(" ")[2], "base64").toString());
+  assert.equal(out.join(""), `65534\n${cwd}\nclosed\n`, vm.lines.join("\n"));
+});
+
 test("attach", { skip: !linux }, async (t) => {
   const main = ["sh", "-c", "while read l; do echo got:$l; done; echo bye; exit 4"];
 
@@ -341,6 +352,10 @@ test("start errors", { skip: !linux }, async (t) => {
   t.after(vm.stop);
   await until(() => vm.lines.length >= 2);
   assert.deepEqual(vm.lines, ['error 0 exec: "does-not-exist": executable file not found in $PATH', "exit 0 128"]);
+  const dir = await start({ args: ["true"], cwd: "/does-not-exist" });
+  t.after(dir.stop);
+  await until(() => dir.lines.length >= 2);
+  assert.deepEqual(dir.lines, ['error 0 chdir to cwd ("/does-not-exist") set in config.json failed: no such file or directory', "exit 0 128"]);
 });
 
 test("exit code of the main process", { skip: !linux }, async (t) => {

@@ -13,7 +13,6 @@ import { jitHost, modulesTable } from "./jit.ts";
 import type { CompilerPort, Exports } from "./types.ts";
 
 const PAGES = 256; // the memory of a CPU, in pages of Wasm
-const BLOCK_MAPS = 0xe20000; // of ../cpu/src/layout.rs
 const KEEP = 16 << 20; // bytes of the modules that are kept, and of what they were made of
 const IDLE = 300000; // ms without a question, until they go
 
@@ -50,13 +49,11 @@ export async function compiler(cpu: WebAssembly.Module) {
   // V8 compiles a function at its first call, so each module runs once, in a memory of its own: from
   // an instruction that is no entry it leaves at once. The machine gets the module with its code.
   const env = { memory: new WebAssembly.Memory({ initial: PAGES }), table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }), modules: modulesTable() };
-  const maps = new Uint8Array(env.memory.buffer, BLOCK_MAPS, 1024 * 1024);
   const run = (module: WebAssembly.Module, map: number, starts: Uint32Array) => {
     const w = starts.findIndex((bits) => bits !== 0xffffffff);
     if (w < 0) return;
     const i = 32 * w + 31 - Math.clz32(~starts[w]);
-    if (map) maps[(map - 1) * 1024 + i] = 255; // no block
-    (new WebAssembly.Instance(module, { env }).exports.f as (...args: unknown[]) => unknown)(0, BigInt(4 * i), 1, 0);
+    (new WebAssembly.Instance(module, { env }).exports.f as (...args: unknown[]) => unknown)(0, BigInt(4 * i), 1, 0, map ? 255 : i);
   };
 
   // page: the bytes of a Source. made: the ones of an Answer, for this machine alone

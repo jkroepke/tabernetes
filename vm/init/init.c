@@ -1030,12 +1030,15 @@ static int proc_start(proc_t *p, ctr_t *c, char **argv, int exec, int tty, int w
       const char *dir = c->cwd && *c->cwd ? c->cwd : "/";
       if (cred.set) own_stdio(cred.uid);
       for (int i = 0; i < c->groups.n; i++) add_group(&cred, atol(c->groups.v[i]));
+      // As runc: enter the directory as root, because it may be closed to the user (a home with
+      // 0700 and another runAsUser), and again as the user only where root may not.
+      int dir_err = chdir(dir) < 0 ? errno : 0, again = dir_err == EACCES || dir_err == EPERM;
       restrict_caps(c->caps);
       if (c->no_new_privs) prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
       if (cred.set && (setgroups(cred.ngroups, cred.groups) < 0 || setgid(cred.gid) < 0 || setuid(cred.uid) < 0)) {
         fail("%s", errtext(errno));
-      } else if (chdir(dir) < 0) {
-        fail("chdir to cwd (\"%s\") set in config.json failed: %s", dir, errtext(errno));
+      } else if (dir_err && (!again || chdir(dir) < 0)) {
+        fail("chdir to cwd (\"%s\") set in config.json failed: %s", dir, errtext(again ? errno : dir_err));
       } else {
         if (cred.set) tell_identity(errp[1], &cred);
         execve(path, argv, env.v);
