@@ -99,6 +99,10 @@ unsafe fn map_of(area: u32, slot: usize) -> *mut u16 {
     ((area + 0x4000) as *mut u16).add(slot)
 }
 #[inline(always)]
+pub unsafe fn map_at(slot: usize) -> u32 {
+    *map_of(SMP_AREA, slot) as u32
+}
+#[inline(always)]
 unsafe fn have(slot: usize) -> *mut u32 {
     ((SMP_AREA + 0x6000) as *mut u32).add(slot)
 }
