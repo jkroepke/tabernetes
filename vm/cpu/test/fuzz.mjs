@@ -7,10 +7,10 @@
 // or the loop evaluates without the flags, jumps into the middle of something, faults, the way from the
 // interpreter to a module and back.
 //
-//   fuzz.mjs [--seed 1] [--count 1] [--steps 40000] [--floats 2] [--rounds 0] [--flush 1]
+//   fuzz.mjs [--seed 1] [--count 1] [--steps 40000] [--floats 2] [--rounds 0] [--flush 1] [--arrays 4]
 //
 // --floats: how many percent of the steps compute with floats. --rounds: the same for rounds of AES and GHASH. --flush: with flush to zero, and with numbers
-// next to the smallest normal one.
+// next to the smallest normal one. --arrays: how many of 1000 steps are loops over arrays.
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -40,7 +40,7 @@ const VECTORS = /^(v3|s3|v2|s2|across|pairwise|vshift|sshift|vcvt|scvt|vindexed|
 const INTEGER = /^(addsub|logic|movw|bitfield|extr|adr|adc|ccmp|csel|dp|mul|ldst|ldapr|ldapur|v_ldst|hint|msr_nzcv|ld_literal)/;
 
 // The words of a program: three rounds through `count` steps of one to four instructions each.
-export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0) {
+export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0, arrays = 4) {
   const next = rng(Math.imul(seed, 7919) + 13), rnd = (n) => next() % n, pick = (list) => list[rnd(list.length)];
   const all = generate(120, seed).filter((c) => !NOT.test(c.cls) && !((c.flags >>> 20) & 31));      // FPCR stays 0
   const integer = generate(480, seed + 1).filter((c) => INTEGER.test(c.cls)), vectors = all.filter((c) => VECTORS.test(c.cls)), together = all.filter((c) => /^(v3|v2|across|vshift|vcvt|vindexed|tbl)/.test(c.cls));
@@ -270,8 +270,44 @@ export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0) {
     return [movz(TURNS, 1 + rnd(9)), ...body, ...(rnd(2) ? [0xd1000400 + rn(TURNS) + TURNS, 0xb5000000 + back + TURNS] : [0xf1000400 + rn(TURNS) + TURNS, 0x54000001 + back])];
   };
 
+  // a loop over arrays: pointers that move by the same distance in each turn, a counter as an index, and accesses of all
+  // kinds, over the ends of many pages, sometimes also over the end of the data
+  const strides = () => {
+    const [p, q, i, t, ...rest] = Array.from({ length: 26 }, (_, r) => r).sort(() => rnd(3) - 1), x = () => pick(rest), few = Array.from({ length: 5 }, vec), v = () => pick(few);
+    const imm9 = (n) => (n & 511) * 2 ** 12, unit = pick([1, 4, 8, 16, 16, 32, 64, 200, 1000]), step = () => (rnd(8) ? unit : pick([0, 1, 3, 24, 255, 1040])) * (rnd(4) ? 1 : -1);
+    const move = (r, by = step()) => (rnd(12) ? 0x91000000 : 0x11000000) + (by < 0 ? 2 ** 30 : 0) + Math.abs(by) * 2 ** 10 + rn(r) + r;
+    // a load or a store of 2 ** size bytes: what all of its forms have in common
+    const one = () => { const size = rnd(5), load = rnd(3) ? 2 ** 22 : 0; return size === 4 || rnd(2) ? { size, w: (size & 3) * 2 ** 30 + (size === 4 ? 2 ** 23 : 0) + 2 ** 26 + load + v() } : { size, w: size * 2 ** 30 + load + x() }; };
+    const two = () => (rnd(2) ? 0xac000000 + ra(v()) + v() : pick([0x28000000, 0xa8000000]) + ra(x()) + x()) + (rnd(3) ? 2 ** 22 : 0) + ((rnd(8) - 4) & 127) * 2 ** 15;
+    const indexed = (r, k = pick([3, 3, 3, 3, 2, 6, 7])) => { const { w } = one(); return [0x38200800 + w + rm(r) + k * 2 ** 13 + rnd(2) * 2 ** 12 + rn(pick([p, q]))]; };
+    const access = () => pick([
+      () => { const { w } = one(); return [0x39000000 + w + imm12(pick([4, 300])) + rn(pick([p, q]))]; },
+      () => [0x38000000 + one().w + imm9(rnd(64) - 32) + rn(pick([p, q]))],
+      () => [pick([0x38000400, 0x38000c00]) + one().w + imm9(step()) + rn(pick([p, q]))],
+      () => indexed(i), () => indexed(i),
+      () => [pick([0x01000000, 0x01000000, 0x00800000, 0x01800000]) + two() + rn(pick([p, q]))],
+      () => [pick([0x0c000000, 0x0c9f0000]) + rnd(2) * 2 ** 30 + rnd(2) * 2 ** 22 + pick([7, 10, 6, 2, 7, 10, 6, 2, 8, 4, 0]) * 2 ** 12 + rnd(4) * 2 ** 10 + rn(pick([p, q])) + v()], // LD1 to LD4
+      () => [pick([0x0d000000, 0x0d9f0000]) + rnd(2) * 2 ** 30 + rnd(4) * 2 ** 21 + rnd(64) * 2 ** 10 + rn(pick([p, q])) + v()],                                                // of one lane, LD1R
+      () => [0x8b000000 + rm(i) + rnd(5) * 2 ** 10 + rn(pick([p, q])) + t, 0x39000000 + one().w + imm12(4) + rn(t)],
+      () => { const k = 1 + rnd(4); return [0xd3400000 + (64 - k) * 2 ** 16 + (63 - k) * 2 ** 10 + rn(i) + t, ...indexed(t)]; },
+      () => [0xaa0003e0 + rm(pick([p, q])) + t, 0x39000000 + one().w + imm12(4) + rn(t)],
+    ])();
+    const between = () => pick([
+      () => [], () => [], () => [move(pick([p, q, i]))], () => [pick(VECTOR) + rm(v()) + rn(v()) + v()], () => [0x8b000000 + rm(x()) + rn(x()) + x()],
+      () => (rnd(4) ? [] : plain()), () => (rnd(3) ? [] : jump().filter((w) => w.unit === 32 && w.op < 2 ** 32 && (w.op & 0x1f000000) !== 0x10000000)),
+    ])();
+    const part = () => Array.from({ length: 1 + rnd(4) }, () => [...access(), ...between()]).flat(), body = part(), twice = !rnd(4);
+    // some turns end in the middle: until a bit of the count is 1
+    if (twice) body.push(0xd1000400 + rn(TURNS) + TURNS, 0x36000000 + rnd(3) * 2 ** 19 + ((-(body.length + 1) & 0x3fff) << 5) + TURNS);
+    body.push(...part(), move(i, rnd(3) ? 1 : step()), ...(rnd(2) ? [move(pick([p, q]))] : []));
+    const far = (r) => [pick([0x91400000, 0x91400000, 0xd1400000]) + rnd(32) * 2 ** 10 + rn(BASE) + r, 0x91000000 + (rnd(4) ? rnd(256) * 16 : rnd(4096)) * 2 ** 10 + rn(r) + r];
+    const back = ((-(body.length + 1) & 0x7ffff) << 5) >>> 0;
+    return [...far(p), ...far(q), movz(i, rnd(64)), movz(TURNS, 1 + rnd(pick([8, 300]))), ...body, ...(twice ? [0xf1000400 + rn(TURNS) + TURNS, 0x5400000c + back] : rnd(2) ? [0xd1000400 + rn(TURNS) + TURNS, 0xb5000000 + back + TURNS] : [0xf1000400 + rn(TURNS) + TURNS, 0x54000001 + back])];
+  };
+
   const steps = [];
   while (steps.length < count) {
+    if (rnd(1000) < arrays) { steps.push(strides()); continue; }
     if (rnd(100) < share) { steps.push(rnd(4) ? floats() : loop(floats)); continue; }
     if (crypt && rnd(100) < crypt) { steps.push(rnd(3) ? loop(rounds) : rounds()); continue; }
     const what = rnd(100);
@@ -349,8 +385,8 @@ async function run(wasm, p, { step = 0, small = false, config = [], opts }, patc
 }
 
 // Runs the program of a seed in every way. differences: what is not as with one instruction at a time.
-export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps, floats, flush, rounds } = {}) {
-  const p = program(seed, steps, floats, flush, rounds), ways = Object.entries(WAYS), differences = [];
+export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps, floats, flush, rounds, arrays } = {}) {
+  const p = program(seed, steps, floats, flush, rounds, arrays), ways = Object.entries(WAYS), differences = [];
   // random words may be undefined instructions: take them out (a load from the code sees that, so once is not enough)
   let undefined_ = 0;
   for (let n = 1; n; undefined_ += n) n = (await run(wasm, p, WAYS["the loop"], true)).undefined_;
@@ -370,7 +406,7 @@ if (process.argv[1] === import.meta.filename) {
   const first = arg("seed", 1);
   let bad = 0;
   for (let seed = first; seed < first + arg("count", 1); seed++) {
-    const r = await fuzz(seed, { steps: arg("steps", undefined), floats: arg("floats", undefined), flush: arg("flush", undefined), rounds: arg("rounds", undefined) });
+    const r = await fuzz(seed, { steps: arg("steps", undefined), floats: arg("floats", undefined), flush: arg("flush", undefined), rounds: arg("rounds", undefined), arrays: arg("arrays", undefined) });
     console.log(`seed ${seed}: ${r.words} instructions, ${r.undefined_} undefined ones taken out, ${r.instructions} executed, ${r.faults} faults, ${r.modules} modules, ${r.ended === EV.SYSCALL ? "" : `ended early with ${r.ended}, `}${r.differences.length} differences`);
     for (const d of r.differences) console.log("  " + d);
     bad += r.differences.length;
