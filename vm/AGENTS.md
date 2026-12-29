@@ -356,8 +356,8 @@ What a large transfer between two pods cost was not the kernels but what is arou
   GiB.
 - **The buffers of a TCP socket.** Linux sizes `tcp_rmem` and `tcp_wmem` by the memory of the
   machine, 1.9 MB at most for 256 MiB, and the receive window was full all the time. A pod
-  has the limits of a node with a few GiB (6 MB and 4 MB, `sysctls` in `init/init.c`): they are limits, a socket takes the memory only while data
-  waits. In one session ~780 -> ~900 MB/s; the limit of the receiver is what counts.
+  has the limits of a node with a few GiB (6 MB and 4 MB, `sysctls` in `init/init.c`): they are
+  limits, a socket takes the memory only while data waits. In one session ~780 -> ~900 MB/s; the limit of the receiver is what counts.
 
 Together, a transfer through a Service went from 529 to 1034 MB/s, one to a pod IP from 676 to 1226 MB/s. Between the
 pods of two tabs it gains little (308 -> 377 MB/s): they are two renderer processes, and the browser copies the bytes
@@ -764,6 +764,18 @@ idle CPU only in two places: its last CPU and the one that wakes it. A kernel wi
 in turns, medians, 2026-12-27): Python, Node.js, Java and PostgreSQL in pods with 4 CPUs 0.4 to 1.3 % sooner, which is
 noise. On a node: Ready 1083 -> 1214 ms and the first nginx 3046 -> 3157 ms, both later in all rounds, CoreDNS 3929 ->
 3677 ms, sooner in all rounds, 6 nginx pods at once 1347 -> 1372 ms. An idle node costs the same.
+
+**The boot** (#220; M4, headless Chrome, 6 rounds in turns, medians, 2026-12-29), from the first line of the kernel until
+init: a node 74.5 -> 37.3 ms, a pod with 4 CPUs 22.3 -> 7.6 ms, and nginx in it answers after 204 instead of 223.5 ms. A
+node is Ready after 1260 instead of 1269 ms: it waits for other things. No `sysctl.` argument belongs on the command line
+of the kernel: it mounts `/proc` for them, and the unmount waits for all CPUs. These numbers include a kernel that starts
+its CPUs side by side (`HOTPLUG_PARALLEL`), which was dropped: with it and #220, that step took 1.7 instead of 2.5 ms on a node
+and 1.3 instead of 1.9 ms in a pod.
+
+**Cache lines of 64 or 128 bytes** in the kernel (`L1_CACHE_SHIFT`, now 32 bytes) were measured in the same runs and
+dropped. With 128 a node was Ready ~107 ms later than with 32, with 64 the 1200 pipelines of a shell took 186 instead of
+176 ms (slower in all rounds).
+Python, Node.js, Java, PostgreSQL and httpd gained nothing clear with either.
 
 **Not done.** One CPU less than cores, for the shared worker and the compiler of the engine.
 
