@@ -433,8 +433,10 @@ static void helper(void)
 // Small functions without a jump: the JIT compiles their instructions in the place of the
 // call. In a page of their own, called with BL and BLR; a load or a store in them misses the
 // TLB (new pages), one writes what it read before its load (that one stays a call), one reads
-// relative to its pc, and the flags of the caller go through one that leaves them alone.
+// relative to its pc, and the flags of the caller go through one that leaves them alone. One is
+// a stub of the PLT: it jumps to a function whose address the program changes now and then.
 unsigned int lf_word = 0x1234567;
+u64 (*volatile lf_got[2])(u64, u64);
 u64 lf_get(u64 *p);
 u64 lf_add(u64 a, u64 b);
 u64 lf_put(u64 *p, u64 v);
@@ -445,6 +447,9 @@ u64 lf_adr(void);
 u64 lf_flags(u64 a, u64 b);
 u64 lf_near(u64 a);
 u64 lf_reg(u64 *p);
+u64 lf_plt(u64 a, u64 b);
+u64 lf_other(u64 a, u64 b);
+u64 lf_lib(u64 a, u64 b);
 __asm__(".pushsection .text.leaf,\"ax\"\n.balign 4096\n"
   ".globl lf_get\nlf_get:\n nop\n ldr x0, [x0, #8]\n ret\n"
   ".globl lf_add\nlf_add:\n add x0, x0, x1\n ret\n"
@@ -453,9 +458,13 @@ __asm__(".pushsection .text.leaf,\"ax\"\n.balign 4096\n"
   ".globl lf_two\nlf_two:\n ldr x2, [x0]\n ldr x0, [x2, x1, lsl #3]\n ret\n"
   ".globl lf_inc\nlf_inc:\n add x0, x0, #8\n ldr x0, [x0]\n ret\n"
   ".globl lf_adr\nlf_adr:\n adrp x0, lf_word\n ldr w0, [x0, :lo12:lf_word]\n ret\n"
+  ".globl lf_plt\nlf_plt:\n adrp x16, lf_got + 8\n ldr x17, [x16, :lo12:lf_got + 8]\n add x16, x16, :lo12:lf_got + 8\n br x17\n"
   ".balign 4096\n"
+  ".globl lf_lib\nlf_lib:\n mov x9, x30\n cmp x0, x1\n bl lf_plt\n csel x0, x0, x1, lt\n cinc x0, x0, hi\n sub x16, x16, x17\n add x0, x0, x16\n"
+  " sub x10, x30, x9\n add x0, x0, x10\n ret x9\n"
   ".globl lf_flags\nlf_flags:\n mov x9, x30\n cmp x0, x1\n bl lf_add\n csel x0, x0, x1, lt\n cinc x0, x0, hi\n ret x9\n"
   ".globl lf_reg\nlf_reg:\n mov x9, x30\n adr x8, 2f\n blr x8\n ret x9\n2: mov x8, #5\n ldr x0, [x0, #8]\n ret\n"
+  ".globl lf_other\nlf_other:\n sub x0, x1, x0, lsl #2\n ret\n"
   ".globl lf_near\nlf_near:\n mov x9, x30\n bl 1f\n bl 1f\n ret x9\n1: add x0, x0, #3\n ret\n"
   ".balign 4096\n.popsection\n");
 static void leaf(void)
@@ -476,6 +485,8 @@ static void leaf(void)
     acc += lf_two(tab, (i / 6) * 512 + (i & 1)) + lf_inc(p) + lf_adr();
     acc += lf_flags(i, acc & 0xffff) + lf_near(i);
     if (i % 100 == 99) f = f == lf_add ? lf_lt : lf_add;
+    lf_got[1] = i % 700 < 500 ? lf_add : lf_other;
+    acc += lf_plt(i, acc & 0xffff) + lf_lib(i, acc & 0xfff);
     acc += f(i, acc & 0xff);
     c[(i / 6) * 512] = i;
     e[1] = 111 + i; e[2] = 222 + i;
@@ -495,7 +506,7 @@ static void leaf(void)
 
 // A small function of another page that a module has in the place of its call, and that changes
 // then: the program writes it (IC IVAU), or its address gets a new mapping. Two functions whose
-// instructions give `leaf_hash` of the JIT the same number (mode 0, 2, 3) and two that do not.
+// instructions had the same number in the JIT until v3.0 (mode 0, 2, 3) and two that had not.
 u64 st_fn(void);
 __asm__(".pushsection .stale,\"awx\"\n.balign 4096\n"
   ".globl st_fn\nst_fn:\n movz x0, #127\n add x0, x0, #1\n ret\n"
@@ -623,13 +634,13 @@ static u64 wl_go(u64 (*f)(u64, u64), u64 x0, u64 to)
 #define JUMP(i) (u64 (*)(u64, u64))((u32 *)wl_jump + (i) % 140)
 static void wild(void)
 {
-  u32 *m = map(2 * 4096, 7), *c = m + 1024, hash = 0x811c9dc5;
+  u32 *m = map(2 * 4096, 7), *c = m + 1024;
+  u64 mark = 0xcbf29ce484222325 ^ 2;
   u64 b = (u64)m, jumps = 0, sum = 0;
   m[0] = 0x91000400; m[1] = 0xd65f03c0;                   // add x0, x0, #1; ret
   for (int i = 0; i < 1024; i += 2) { c[i] = 0x91000800; c[i + 1] = 0xd65f03c0; }  // add x0, x0, #2; ret
   __asm__ volatile("ic ivau, %0\n ic ivau, %1\n dsb ish\n isb" : : "r"(m), "r"(c));
-  for (int i = 0; i < 2; i++) { hash = (hash ^ m[i]) * 0x01000193; hash ^= hash >> 15; }  // `leaf_hash`
-  u64 mark = (u64)(hash << 5 | 2) << 16 | 1;
+  for (int i = 0; i < 2; i++) { mark = (mark ^ m[i]) * 0x9e3779b97f4a7c15; mark ^= mark >> 29; }  // `leaf_mark`
   // cells that nobody wrote, and 0 is no address either
   for (u64 k = 0; k < 10; k++) for (u64 n = 1; n < 300; n++, jumps++) wl_go((void *)((u32 *)wl_first + (n & 1)), 0, n << 48);
   for (u64 r = 0; r < 60; r++) {
@@ -649,7 +660,7 @@ static void wild(void)
     for (u64 i = 0; i < 100; i++) sum += wl_go(CALL(i), i, b);
     wl_go(CALL(n), 0, b ^ n << 48); jumps++;
   }
-  for (u64 i = 0; i < 3000; i++, jumps++) wl_go(wl_stx, (u64)&hash + 1, 0);  // not aligned
+  for (u64 i = 0; i < 3000; i++, jumps++) wl_go(wl_stx, (u64)&mark + 1, 0);  // not aligned
   hex("wild", jumps);
   hex("sum", sum);
 }
