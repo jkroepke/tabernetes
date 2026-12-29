@@ -43,6 +43,7 @@ func TestContainerAddress(t *testing.T) {
 	}{
 		{"bridge", []netlink.Route{{LinkIndex: 2, Dst: cidr("0.0.0.0/0")}, lan}, []string{"172.17.0.4/16"}, "172.17.0.4/16"},
 		{"default route without a destination", []netlink.Route{lan, {LinkIndex: 2}}, []string{"172.17.0.4/16"}, "172.17.0.4/16"},
+		{"half of all addresses on a VPN", []netlink.Route{{LinkIndex: 3, Dst: cidr("0.0.0.0/1")}, {LinkIndex: 2, Dst: cidr("0.0.0.0/0")}}, []string{"172.17.0.4/16"}, "172.17.0.4/16"},
 		{"two addresses", []netlink.Route{{LinkIndex: 2}}, []string{"172.17.0.4/16", "172.17.0.5/16"}, ""},
 		{"no address", []netlink.Route{{LinkIndex: 2}}, nil, ""},
 		{"two default routes", []netlink.Route{{LinkIndex: 2}, {LinkIndex: 3}}, []string{"172.17.0.4/16"}, ""},

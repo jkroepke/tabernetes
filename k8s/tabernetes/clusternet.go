@@ -722,7 +722,7 @@ func (b backend) reach(ctx context.Context, proto corev1.Protocol, src string) (
 		if n := nodeNetOf(cmp.Or(b.node, nodeOfPod(b.ip))); n != nil && src != "" {
 			return hop{node: n, ip: b.ip, port: b.port}, nil
 		}
-		if b.pod != nil && b.pod.Kind == "Pod" {
+		if b.pod != nil && b.pod.Kind == "Pod" && (host || knownPod(b.ip) == nil) {
 			pod, err = cs.CoreV1().Pods(b.pod.Namespace).Get(ctx, b.pod.Name, metav1.GetOptions{})
 		} else {
 			pod, err = findPod(ctx, cs, b.ip)

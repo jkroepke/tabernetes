@@ -182,8 +182,10 @@ func containerAddress(
 	}
 	link := 0
 	for _, r := range routes {
-		if r.Dst != nil && !r.Dst.IP.IsUnspecified() {
-			continue
+		if r.Dst != nil {
+			if ones, _ := r.Dst.Mask.Size(); ones != 0 {
+				continue
+			}
 		}
 		if r.LinkIndex == 0 || link != 0 && link != r.LinkIndex {
 			return "" // several, pasta chooses

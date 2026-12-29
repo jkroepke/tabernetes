@@ -49,9 +49,9 @@ func newPodNetClient(kubeconfig string) (*rest.Config, *kubernetes.Clientset, er
 		return nil, nil, err
 	}
 	cfg.UserAgent = "tabernetes/wget"
-	// Every connection to a pod on a node with Docker asks for the pod. The limit of
-	// client-go (5 per second) would be one for new connections.
-	cfg.QPS = -1
+	// The limits of kubectl. With those of client-go (5 per second), connections to
+	// pods that the informer does not know yet wait.
+	cfg.QPS, cfg.Burst = 50, 300
 	cs, err := kubernetes.NewForConfig(cfg)
 	return cfg, cs, err
 }
@@ -257,6 +257,9 @@ func tabPodOf(pod *corev1.Pod) *tabPod {
 
 // findPod finds the running pod with the pod IP ip.
 func findPod(ctx context.Context, cs *kubernetes.Clientset, ip string) (*corev1.Pod, error) {
+	if pod := knownPod(ip); pod != nil {
+		return pod, nil
+	}
 	pods, err := cs.CoreV1().Pods("").List(ctx, metav1.ListOptions{FieldSelector: "status.podIP=" + ip})
 	if err != nil {
 		return nil, err
@@ -267,6 +270,19 @@ func findPod(ctx context.Context, cs *kubernetes.Clientset, ip string) (*corev1.
 		}
 	}
 	return nil, fmt.Errorf("dial tcp %s: connect: %w (no running pod has this IP)", ip, errNoRoute)
+}
+
+// knownPod returns the running pod with an IP that the informer knows, or nil.
+// Every new connection to a pod on a node with Docker needs the pod, and every
+// packet of a UDP flow that goes nowhere: too often for the API server.
+func knownPod(ip string) *corev1.Pod {
+	if !clusterNetReady() {
+		return nil
+	}
+	if p := clusterCacheV.podByIP(ip); p != nil && p.Status.Phase == corev1.PodRunning {
+		return p
+	}
+	return nil
 }
 
 func ptrOr[T any](p *T, def T) T {
