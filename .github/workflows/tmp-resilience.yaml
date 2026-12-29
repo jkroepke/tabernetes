@@ -35,7 +35,7 @@ jobs:
           PLAYWRIGHT_VERSION: 1.63.0
         run: |
           for i in $(seq 1 60); do
-            run=$(gh run list --workflow ci.yaml --commit "${GITHUB_SHA}" --json databaseId --jq '.[0].databaseId // ""')
+            run=52561926317
             if [ -n "${run}" ] && gh run download "${run}" --name tabernetes --dir .build 2>/dev/null; then break; fi
             sleep 10
           done
@@ -51,4 +51,4 @@ jobs:
           node e2e/page.mjs > /tmp/page.log 2>&1 &
           sleep 3
           node tmp-resilience/mkimage.mjs http://127.0.0.1:8079 /tmp/cache /tmp/probe.arm64
-          timeout 1200 node tmp-resilience/dockernode.cjs tabernetes-node:test
+          timeout 1200 node tmp-resilience/udpflows.cjs tabernetes-node:test
