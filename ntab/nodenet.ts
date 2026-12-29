@@ -68,8 +68,8 @@ export function nodeNetwork(host: NodeHost, machine: Machine, m: StartMessage, i
     queueMicrotask(() => o.reset(PORT));
     return true;
   };
-  host.setInternet(m.internet, net);
-  const toGateway = (ip: string) => host.online && ip !== host.FETCH && ip !== m.gateway;
+  host.setInternet(m, net);
+  const toGateway = (ip: string) => host.internet && ip !== host.FETCH && ip !== m.gateway;
   net.claimFlow = ((flow: Flow) => {
     if (elsewhere(flow, flow.ip)) return true;
     if (!toGateway(flow.ip)) return false;
@@ -94,7 +94,7 @@ export function nodeNetwork(host: NodeHost, machine: Machine, m: StartMessage, i
   };
   // The names that net.fetch below knows keep the address of fetch() (undefined), and there is no IPv6.
   net.resolveDNS = (q) => {
-    if (!host.online) return undefined;
+    if (!host.internet) return undefined;
     const name = qname(q), type = name === null ? 0 : q[name.length + 15];
     return name === null || name === NODE_IMAGE || Object.hasOwn(m.mirrors!, name) || type === AAAA ? undefined : host.internet!.resolve(q);
   };

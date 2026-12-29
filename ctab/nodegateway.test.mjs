@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { Gateway, gatewayOption } from "./gateway.ts";
-import { HELLO, PortSocket, nodeDown, nodeGateway, nodeMirror, nodeMirrorOption, nodeUp } from "./nodegateway.ts";
+import { Gateway } from "./gateway.ts";
+import { HELLO, PortSocket, nodeDown, nodeGateway, nodeMirror, nodeUp } from "./nodegateway.ts";
 
 const DNS = 7;
 
@@ -82,8 +82,6 @@ test("a full channel looks like a full WebSocket", async () => {
   port1.close();
 });
 
-test("gateway: false", () => assert.equal(gatewayOption(false), false));
-
 test("a node gets images if its agent says so", async () => {
   const older = agent("older"), newer = agent("newer", 1);
   assert.equal(await nodeMirror.connect(), null);
@@ -97,11 +95,4 @@ test("a node gets images if its agent says so", async () => {
   nodeDown("newer");
   assert.equal(await nodeMirror.connect(), null);
   for (const p of [...older.ports, ...newer.ports]) p.close();
-});
-
-test("the values of nodeMirror", () => {
-  assert.equal(nodeMirrorOption(), "fallback");
-  assert.equal(nodeMirrorOption("first"), "first");
-  assert.equal(nodeMirrorOption(false), false);
-  assert.throws(() => nodeMirrorOption(true), TypeError);
 });

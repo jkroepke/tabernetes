@@ -99,8 +99,8 @@ decided something.
 
 ## A node as the mirror of the registries
 
-- **A connected node gets images for the page** (Joe, 2026-12-29): on by default for registries without a mirror on the
-  page, `nodeMirror` of `createCluster` changes that. `mirror.go` runs `backend/mirror/` for all registries (`mirror.Open`), with the
+- **A connected node gets images for the page** (Joe, 2026-12-29): by default after the mirrors of the
+  page, `outgoing.images` of `createCluster` changes that. `mirror.go` runs `backend/mirror/` for all registries (`mirror.Open`), with the
   rules of the gateway in its dialer, which look at the address after DNS: a name, a redirect or a token server is no way into a private network.
 - One data channel `mirror` per request (`vm/api/overport.ts`), so that the worker of a layer gets a port of its own, and the page
   reads each layer at its own speed: at most 4 MiB are ahead. TLS over the gateway was no option: a page would need TLS in JavaScript.

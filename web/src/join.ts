@@ -4,7 +4,7 @@
 // reach it again after a reload through a relay (relay.ts). "unjoin" ends
 // the pairing. "join --here" starts the node in this tab, in a VM
 // (vmnode.ts). "join --remote" shows a link and its QR code, which make another browser a node (guest.ts). The npm package has the same as calls (api, lib.ts).
-import { mirrorsOf } from "../../vm/api/images.ts";
+import { mirrorsIn } from "../../ctab/ways.ts";
 import { DEFAULT_RELAY, DEFAULT_STUN, connection, described, exchange, sayGone, stunFlag } from "./relay.ts";
 import { serveTab } from "./bridge.ts";
 import { inviteGuest } from "./guest.ts";
@@ -20,7 +20,7 @@ import type { NodeVM } from "../../ntab/vmnode.ts";
 import type { Terminal } from "@xterm/xterm";
 import type { JoinedNode, JoiningNode, JoinOptions, LocalJoinOptions, LocalNode, NodeShell, Progress, RemoteChange, RemoteInvitation, RemoteJoinOptions, ShellOptions } from "./public.ts";
 import type { Cluster, OpenNode } from "./tabs.ts";
-import type { BuiltinContext, ICE, Isolated, JoinInfo, MachineUse, OpenChannel, Pairing, Registry, TerminalBuiltins, VMOptions } from "./types.ts";
+import type { BuiltinContext, ICE, ImageWays, Isolated, JoinInfo, MachineUse, OpenChannel, Pairing, TerminalBuiltins, VMOptions } from "./types.ts";
 
 /** A node that this tab knows: of docker, in this tab, or another browser. */
 interface NodeEntry {
@@ -92,17 +92,16 @@ function dockerRun({ image, info, port, token, keep, publish, advertise }: Docke
 // accept (builtins), the same for the page (api), and close. status is an element
 // that shows every node and the state of its WebRTC connection.
 // vm: the files of the VM of a node in this tab (join --here), with the kernel
-// for nodes; registry: the mirrors of the registries (mirrorOf in
-// vm/api/images.ts), the node image comes through the one of its own.
+// for nodes; images: the ways to the images (ctab/ways.ts), also to the node image.
 // joinPage: the page that another browser opens (join --remote), this one by default.
-export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RELAY, status, onNodes, cluster, vm, registry, joinPage }: ICE & {
+export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RELAY, status, onNodes, cluster, vm, images, joinPage }: ICE & {
   image: string;
   relay?: string;
   status?: HTMLElement;
   onNodes?(nodes: readonly JoinedNode[]): void;
   cluster: Cluster | null;
   vm?: VMOptions & { isolated: Isolated };
-  registry?: Registry;
+  images?: ImageWays;
   joinPage?: string | URL;
 }) {
   const nodes: NodeEntry[] = [];
@@ -499,7 +498,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     const info = cluster ? await cluster.rpc("prepareJoin") : await globalThis.tabernetes.prepareJoin(open);
     const token = await encodeToken({
       v: 1, kind: "vm", n: info.name, ip: info.ip, t: info.token, ca: info.ca,
-      m: Object.keys(mirrorsOf(registry)), // for the containerd of the node
+      m: Object.keys(mirrorsIn(images)), // for the containerd of the node
       f: info.flannel,
     });
     const { port1: uplink, port2 } = new MessageChannel();
@@ -517,7 +516,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     const open = (label: string) => (node ? node.open(label) : Promise.reject(new Error("the node starts")));
     const { info, token, uplink } = await nodeInTab(open);
     node = nodeVM({
-      vm, image, registry, info, token, cpus, verbose, uplink, log, progress, pulled,
+      vm, image, info, token, cpus, verbose, uplink, log, progress, pulled,
       onChannel: (ch: RTCDataChannel) => (cluster ? cluster.bridge(ch) : globalThis.tabernetes.attachChannel(ch)),
     });
     if (cluster) cluster.dataChannels.set(info.name, open);
@@ -581,7 +580,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     open.pc = pc;
     const { info, token, uplink } = await nodeInTab(open);
     if (cluster) cluster.dataChannels.set(info.name, open);
-    return { name: info.name, ip: info.ip, cluster: info.caHash, uplink, start: { info: { name: info.name, ip: info.ip }, token, image, registry, internet: vm!.internet } };
+    return { name: info.name, ip: info.ip, cluster: info.caHash, uplink, start: { info: { name: info.name, ip: info.ip }, token, image, images, internet: vm!.internet } };
   };
   realGuest.api = (dc: RTCDataChannel) => (cluster ? cluster.bridge(dc) : globalThis.tabernetes.attachChannel(dc));
 
@@ -603,7 +602,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     const abs = (u: string) => new URL(u, location.href).href;
     const invited = await inviteGuest({
       page: new URL(page ?? here, location.href).href, relay: href, stun, turn,
-      vm: { registry, internet: vm.internet, nodeMirror: vm.nodeMirror, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
+      vm: { images, internet: vm.internet, workerURL: abs(vm.workerURL), kernelURL: abs(vm.kernelURL), cpuURL: abs(vm.cpuURL), severalURL: abs(vm.severalURL ?? vm.kernelURL), initURL: abs(vm.initURL) },
       open: async (port, cfg) => (cluster ? cluster.openGuest(port, cfg) : (await serveTab(port, cfg)).name),
       real: kubelet === "real" ? realGuest : undefined,
       leave(name) {

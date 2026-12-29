@@ -1,7 +1,7 @@
-// The way of the pods to the internet, when the page has a gateway (the option gateway of
+// The way of the pods to the internet, when the page has a gateway (outgoing.pods of
 // createCluster): backend/gateway/ is the server, which opens the TCP connections, UDP flows and pings for the
 // pods, and asks a name server for them. A page has no sockets, so they go there over a
-// WebSocket. backend/gateway/session.go describes the messages. Without that option, a node of
+// WebSocket. backend/gateway/session.go describes the messages. A node of
 // join --docker does the same over a data channel (nodegateway.ts).
 //
 // Every worker of a pod or a node has a WebSocket of its own, made for the first packet that goes
@@ -13,7 +13,7 @@
 import { PortSocket, type Socket } from "./nodegateway.ts";
 import { HOST, ICMP, PORT, UDP, checksum } from "../vm/host/flows.ts";
 import type { TCPConnection } from "../vm/host/tcpip.ts";
-import type { Bytes, Flow, GatewayAddress, Internet, PacketNetwork } from "./types.ts";
+import type { Bytes, Flow, GatewayAddress, PacketNetwork } from "./types.ts";
 
 /** What gets the messages of a stream. CLOSE may have no payload. */
 type Receive = (type: number, payload?: Uint8Array) => void;
@@ -37,12 +37,8 @@ const WAITING = 1000;
 const PAUSE = 1000;
 const TCP = 6, ECHO = 8, UNREACHABLE = 3, ETH = 14, IP = 20;
 
-/**
- * The gateway of the options of a page. false: also no node of join --docker.
- */
-export function gatewayOption(option: string | URL | { url: string | URL; token?: string } | false | null | undefined): Internet {
-  if (option === false) return false;
-  if (!option) return undefined;
+/** The gateway that a page names. */
+export function gatewayOption(option: string | URL | { url: string | URL; token?: string }): GatewayAddress {
   const { url: href, token = "" } = typeof option === "string" || option instanceof URL ? { url: option } : option;
   if (!href) throw new TypeError("gateway: url is required");
   const url = new URL(href, globalThis.location?.href);

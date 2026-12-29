@@ -21,9 +21,10 @@ if (el?.dataset.wasm) {
     vmInit: d.vmInit,
     vmNodeKernel: d.vmNodeKernel,
   };
+  // a URL (docker.io), or JSON: {"docker.io": URL, "ghcr.io": URL}
+  const mirrors = d.registry && (d.registry.trim().startsWith("{") ? JSON.parse(d.registry) : { "docker.io": d.registry });
   const options: ClusterOptions = {
-    // a URL (docker.io), or JSON: {"docker.io": URL, "ghcr.io": URL}
-    registry: d.registry?.trim().startsWith("{") ? JSON.parse(d.registry) : d.registry,
+    outgoing: mirrors ? { images: [mirrors, "node"] } : undefined,
     status: document.getElementById("tabernetes-status") ?? undefined,
     // the service worker of proxy: /tabernetes-proxy/sw.js (proxy.ts)
     proxy: {},

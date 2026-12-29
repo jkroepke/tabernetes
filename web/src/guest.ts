@@ -28,7 +28,7 @@ import { wire, type Wire } from "./wire.ts";
 import { unpackFile } from "./unpacker.ts";
 import type { GuestConfig } from "./tabs.ts";
 import type { PodWorker } from "../../ctab/types.ts";
-import type { ICE, Pairing, Registry, VMFiles, VMOptions } from "./types.ts";
+import type { ICE, Pairing, VMFiles, VMOptions } from "./types.ts";
 
 /** What the link of join --remote has. */
 export type Invitation = Pick<Pairing, "key" | "relay">;
@@ -38,7 +38,7 @@ interface NodeStart {
   info: { name: string; ip: string };
   token: string;
   image: string;
-  registry?: Registry;
+  images?: VMOptions["images"];
   internet?: VMOptions["internet"];
 }
 export interface NodeMessage { start: NodeStart; uplink: MessagePort }
@@ -110,7 +110,7 @@ export function invitation(hash: string): Invitation | null {
 export async function inviteGuest({ page, relay, stun, turn, vm, open, real, leave, changed = () => {} }: ICE & {
   page: string;
   relay: string;
-  vm: Omit<VMFiles, "version" | "unsupported"> & Pick<VMOptions, "registry" | "internet" | "nodeMirror">;
+  vm: Omit<VMFiles, "version" | "unsupported"> & Pick<VMOptions, "images" | "internet">;
   open(port: MessagePort, cfg: GuestConfig): Promise<string>;
   real?: Real;
   leave(name: string): void;

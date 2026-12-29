@@ -13,10 +13,9 @@ import { proxyBuiltins } from "./proxy.ts";
 import { proxyHost } from "./proxyhost.ts";
 import { framesURL, opener } from "./open.ts";
 import { isolatedWorkers } from "../../ctab/isolated.ts";
-import { withBackend } from "./backend.ts";
 import { DEFAULT_STUN, turnOption } from "./relay.ts";
-import { askForLocal, gatewayOption } from "../../ctab/gateway.ts";
-import { nodeMirrorOption } from "../../ctab/nodegateway.ts";
+import { askForLocal } from "../../ctab/gateway.ts";
+import { connections } from "./outgoing.ts";
 import { clusterFetch, clusterWebSocket } from "./fetch.ts";
 import { API_SERVER, apiFetch, apiWebSocket } from "./api.ts";
 import { vncBuiltins } from "./vnc.ts";
@@ -95,9 +94,7 @@ export function createCluster(options: ClusterOptions = {}): Cluster {
   const url = urls(options);
   // these throw before anything starts
   framesURL(options.frames);
-  options = withBackend(options);
-  gatewayOption(options.gateway);
-  nodeMirrorOption(options.nodeMirror);
+  connections(options);
   created = true;
   return start(element, options, url, options.size ?? (options.files?.wasm ? 0 : WASM_SIZE));
 }
@@ -146,12 +143,12 @@ export function createNode(options: ClusterOptions = {}) {
 
 /** createNode after the checks, for index.ts. @internal */
 export function startNode(element: HTMLElement, options: ClusterOptions, url: AssetURL) {
-  options = withBackend(options);
+  const { turn } = connections(options);
   const vm = vmFiles(url);
   let isolated: ReturnType<typeof isolatedOf>; // made for a real node only: it needs the service worker of proxy
   guestPage(element, invitation(location.hash)!, {
     stun: options.stun ?? DEFAULT_STUN,
-    turn: turnOption(options.turn),
+    turn: turnOption(turn),
     vm,
     realNode: (m, o) => realNode(m, { ...o, vm: { ...vm, isolated: (isolated ??= isolatedOf(proxyOf(options, url))) } }),
   });
@@ -186,7 +183,7 @@ const vmFiles = (url: AssetURL): VMFiles => ({
  * Without element the terminal is not on the page. @internal
  */
 export function start(element: HTMLElement | undefined, options: ClusterOptions, url: AssetURL, size = 0): Cluster {
-  const turn = turnOption(options.turn);
+  const { images, internet, relay, ...out } = connections(options), turn = turnOption(out.turn);
   const before = left;
   const gone = new AbortController(); // destroy
   const addCSS = () => {
@@ -204,11 +201,10 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
   // image from a mirror of its registry that sends CORS headers. Without a
   // mirror, a pod on a tab node fails to pull an image of Docker Hub.
   const vm = options.pods !== false && url("vmWorker");
-  const internet = gatewayOption(options.gateway), nodeMirror = nodeMirrorOption(options.nodeMirror);
-  if (internet && vm) askForLocal(internet);
+  if (internet.server && vm) askForLocal(internet.server);
   const pods: Pods = {
     gpu: url("gpuWorker"),
-    vm: vm ? { ...vmFiles(url), registry: options.registry || undefined, internet, nodeMirror } : undefined,
+    vm: vm ? { ...vmFiles(url), images, internet } : undefined,
   };
   if (pods.vm) preload(pods.vm, unpackFile(pods.vm.unzstdURL));
   // The status line: the nodes, then the forwarded ports.
@@ -303,13 +299,13 @@ export function start(element: HTMLElement | undefined, options: ClusterOptions,
       image: options.nodeImage || TABERNETES_IMAGE,
       stun: options.stun ?? undefined,
       turn,
-      relay: options.relay || undefined,
+      relay: relay || undefined,
       status: status && nodes,
       onNodes(list) { nodeList = list; tell("nodes", list); },
       cluster,
       // join --here: a node in this tab
       vm: pods.vm && { ...pods.vm, isolated },
-      registry: options.registry || undefined,
+      images,
       joinPage: options.joinPage,
     });
     const t: RunningTerminal = await startTerminal(element, {
