@@ -1,0 +1,71 @@
+// what a cut, a pause, a restart and a kill of Docker nodes do to connections of pods
+const { spawnSync, spawn } = require("node:child_process"), fs = require("node:fs"), path = require("node:path");
+const { cluster, relay, sleep, apply, ready, probes, logs, pod } = require("./lib.cjs"), summary = require("./sum.cjs");
+const image = process.argv[2], T0 = Date.now();
+const flags = fs.readFileSync(path.join(__dirname, "../web/src/join.ts"), "utf8").match(/NODE_FLAGS = "([^"]+)"/)[1].replace("--pull always", "").split(/\s+/).filter(Boolean);
+const sh = (cmd, ...a) => { const r = spawnSync(cmd, a, { encoding: "utf8" }); if (r.status) console.log(`! ${cmd} ${a.join(" ")}: ${r.stderr.trim()}`); return cmd === "docker" && a[0] === "run" ? r.stdout : r.stdout + r.stderr; };
+const docker = (...a) => sh("docker", ...a);
+const say = (...a) => console.log(`[${((Date.now() - T0) / 1000).toFixed(0)}s]`, ...a);
+const dpod = (name, node) => pod(name, node).replace("image: probe,", "image: busybox, volumeMounts: [{name: p, mountPath: /probe}],").replace("  containers:", "  volumes: [{name: p, hostPath: {path: /probe}}]\n  containers:");
+(async () => {
+  const via = await relay(8099), tab = await cluster();
+  const nodes = {}; // letter -> {c, port, name}
+  const pidOf = (n) => docker("inspect", "-f", "{{.State.Pid}}", n.c).trim();
+  // the relay is on this machine: 127.0.0.1:8099 in the network of the container
+  const forward = (n) => { const p = spawn("sudo", ["nsenter", "-t", pidOf(n), "-n", "socat", "TCP-LISTEN:8099,bind=127.0.0.1,fork,reuseaddr", "TCP:172.17.0.1:8099"], { stdio: "ignore" }); n.forward = p; };
+  const start = async (letter, keep) => {
+    await tab.type(keep ? "join --keep --relay http://127.0.0.1:8099\r" : "join\r");
+    await tab.shows((t) => (keep ? /tabernetes-node-\d+[\s\S]*token|unless-stopped/.test(t) : t.trimEnd().endsWith("accept line:")));
+    await sleep(500);
+    const { token, port, name } = await tab.page.evaluate(() => globalThis.tabernetesLastJoin);
+    const c = docker("run", "-d", ...(keep ? ["--restart", "unless-stopped"] : []), "-p", `127.0.0.1:${port}:${port}/udp`, ...flags, image, "join", token).trim();
+    const n = nodes[letter] = { c, port, name };
+    docker("cp", "/tmp/probe.amd64", `${c}:/probe`);
+    if (keep) forward(n);
+    else {
+      let answer; for (let i = 0; i < 60 && !answer; i++) { answer = docker("logs", c).match(/^accept \S+/m)?.[0]; await sleep(500); }
+      await tab.type(`${answer}\r`);
+    }
+    const r = await tab.until(`kubectl wait --for=condition=Ready node/${name} --timeout=1s`, (x) => !x.code, 90000);
+    say(`node ${letter} ${name} keep=${!!keep} ready=${r.ok}`, r.ok ? "" : r.out + docker("logs", "--tail", "20", c));
+  };
+  const cut = (n, on) => { for (const [chain, what] of [["INPUT", "--dport"], ["OUTPUT", "--sport"]]) sh("sudo", "nsenter", "-t", pidOf(n), "-n", "iptables", on ? "-I" : "-D", chain, "-p", "udp", what, String(n.port), "-j", "DROP"); };
+  const state = async () => (await tab.sh("kubectl get nodes,pods -o wide --no-headers")).out.trim().split("\n").map((l) => l.trim().split(/\s+/).slice(0, 5).join(" ")).join("; ");
+  let ips = {};
+  const watch = async () => { const have = (await tab.sh("kubectl get pods -o name")).out; const names = ["tab", "a", "b"].filter((n) => have.includes(`pod/${n}\n`)); await probes(tab, ips, names); return names; };
+  const report = async (name, t0, from) => { say(`== ${name}\n${await summary(logs, tab, from, t0)}\nstate: ${await state()}`); };
+  const setup = async () => {
+    const have = (await tab.sh("kubectl get pods -o name")).out;
+    const want = [["tab", "tab-1"], ["a", nodes.a.name], ["b", nodes.b.name]].filter(([n]) => !have.includes(`pod/${n}\n`));
+    await apply(tab, want.map(([n, node]) => (n === "tab" ? pod : dpod)(n, node)).join(""));
+    ips = await ready(tab, ["tab", "a", "b"]); await sleep(3000); await watch(); await sleep(3000);
+  };
+  try {
+    await start("a", false); await start("b", true);
+    let r = await tab.until("kubectl get pods -A --no-headers", (x) => x.out.trim() && !/ 0\/1 /.test(x.out), 90000); say("system pods", r.ok);
+    await setup(); say(JSON.stringify(ips), await state());
+    const all = ["tab", "a", "b"];
+    let t0 = Date.now(); await sleep(10000); await report("baseline", t0, all);
+    const cutFor = async (n, s, more) => { t0 = Date.now(); cut(n, true); await sleep(s * 1000); say("during:", await state()); cut(n, false); await sleep(more); };
+    await cutFor(nodes.b, 8, 10000); await report("b (keep) cut from the browser for 8 s", t0, all);
+    await cutFor(nodes.b, 40, 0); r = await tab.until(`kubectl exec b -- true`, (x) => !x.code, 60000); say(`b answers ${((Date.now() - t0) / 1000).toFixed(1)} s after the start of the cut`); await sleep(6000); await report("b (keep) cut for 40 s", t0, all);
+    await setup();
+    t0 = Date.now(); docker("pause", nodes.b.c); await sleep(10000); docker("unpause", nodes.b.c); await sleep(8000); await report("b paused for 10 s", t0, all);
+    t0 = Date.now(); docker("pause", nodes.b.c); await sleep(40000); docker("unpause", nodes.b.c); r = await tab.until(`kubectl exec b -- true`, (x) => !x.code, 60000); say(`b answers ${((Date.now() - t0) / 1000).toFixed(1)} s after the pause began`); await sleep(6000); await report("b paused for 40 s", t0, all);
+    await setup();
+    // the relay is away while the node has to come back
+    t0 = Date.now(); await via.close(); cut(nodes.b, true); await sleep(35000); cut(nodes.b, false); await sleep(10000); say("without a relay:", (await tab.sh("kubectl exec b -- true")).out.slice(0, 200)); const back = await relay(8099);
+    const t1 = Date.now(); r = await tab.until(`kubectl exec b -- true`, (x) => !x.code, 90000); say(`b answers ${r.ok} ${((Date.now() - t1) / 1000).toFixed(1)} s after the relay came back`);
+    t0 = Date.now(); docker("restart", "-t", "5", nodes.b.c); docker("cp", "/tmp/probe.amd64", `${nodes.b.c}:/probe`); forward(nodes.b);
+    r = await tab.until(`kubectl exec b -- true`, (x) => !x.code, 90000); say(`b answers ${r.ok} ${((Date.now() - t0) / 1000).toFixed(1)} s after docker restart`, await state());
+    t0 = Date.now(); await tab.page.reload(); await require("./lib.cjs").prompt(tab.page); r = await tab.until(`kubectl exec b -- true`, (x) => !x.code, 90000); say(`b answers ${r.ok} ${((Date.now() - t0) / 1000).toFixed(1)} s after a reload of the page`, await state());
+    // the node without --keep is gone with the reload: a new one, then a cut
+    docker("rm", "-f", nodes.a.c); await start("a", false); await setup();
+    await cutFor(nodes.a, 8, 10000); await report("a cut for 8 s", t0, all);
+    t0 = Date.now(); cut(nodes.a, true); r = await tab.until("kubectl get nodes --no-headers", (x) => !x.out.includes(nodes.a.name), 40000); say(`a left after ${((Date.now() - t0) / 1000).toFixed(1)} s`); cut(nodes.a, false); await sleep(20000); await report("a cut for good", t0, ["tab", "b"]);
+    say("container a:", docker("inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", nodes.a.c).trim(), docker("logs", "--tail", "3", nodes.a.c));
+    await back.close();
+  } catch (e) { say("ERR", e.stack ?? e, await state().catch(() => "")); for (const n of Object.values(nodes)) say(docker("logs", "--tail", "30", n.c)); process.exitCode = 1; }
+  for (const n of Object.values(nodes)) { n.forward?.kill(); docker("rm", "-f", n.c); }
+  await tab.close(); process.exit();
+})();
