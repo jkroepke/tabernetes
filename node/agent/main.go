@@ -298,6 +298,7 @@ func runKubectl(ctx context.Context, cancel context.CancelFunc, tok offerToken, 
 	}
 	go m.serve(ctx, l)
 	r.gone = func() { clusterGone(tok) }
+	m.lost = r.renew
 	fmt.Print(kubeconfig(tok, l.Addr().(*net.TCPAddr).Port))
 	log.Printf("%s forwards %s to the kube-apiserver in the browser, offers come through %s", tok.Name, listen, tok.Relay)
 	r.serve(ctx, m.answerRelay(ctx))
@@ -356,6 +357,7 @@ func runPaired(ctx context.Context, m *mesh, tok offerToken, kubelet bool) {
 	// idleGone ends the pods.
 	nodeCtx, stopNode := context.WithCancel(ctx)
 	defer stopNode()
+	m.lost = r.renew
 	r.gone = func() {
 		stopNode()
 		clusterGone(tok)
@@ -442,6 +444,7 @@ type mesh struct {
 	streams atomic.Uint32 // the channels to the kube-apiserver so far
 
 	restarts sync.Mutex // answerRelay
+	lost     func()     // a tab is out of reach, nil: nobody wants to know
 
 	// paired: the agent does not end without tabs (join --keep).
 	paired bool
@@ -457,11 +460,11 @@ func newMesh(ctx context.Context, cancel context.CancelFunc, tok offerToken, stu
 	// The ICE checks start with the answer, but the browser only joins them
 	// once the "accept" line is pasted. pion gives up after 30s by default;
 	// wait as long as for the browser in main. Through the relay, the tab
-	// has the answer at once. A peer that lost its tab waits as long as the tab does
-	// (LOST in web/src/join.ts): the TCP connections to the pods go on when it is back.
+	// has the answer at once. A peer that lost its tab waits for it: the TCP connections to the
+	// pods go on when it is back.
 	failed := 10 * time.Minute
 	if m.paired {
-		failed = 5 * time.Minute
+		failed = peerTimeout
 	}
 	se.SetICETimeouts(10*time.Second, failed, 2*time.Second)
 	se.DetachDataChannels()
@@ -502,6 +505,9 @@ func newMesh(ctx context.Context, cancel context.CancelFunc, tok offerToken, stu
 func (m *mesh) newPeer() (*webrtc.PeerConnection, error) {
 	return m.api.NewPeerConnection(m.cfg)
 }
+
+// peerTimeout is how long a paired node keeps a peer without its tab: LOST in web/src/join.ts.
+const peerTimeout = 5 * time.Minute
 
 var fingerprintRE = regexp.MustCompile(`(?m)^a=fingerprint:(.+)$`)
 
@@ -556,6 +562,9 @@ func (m *mesh) add(pc *webrtc.PeerConnection, onConnected func()) {
 			// gives up on it after minutes. Without any connected tab for
 			// a while, the browser is gone.
 			m.peers[pc] = false
+			if m.lost != nil {
+				m.lost()
+			}
 			if !m.paired {
 				go m.orphaned()
 			}

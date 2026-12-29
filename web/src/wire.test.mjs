@@ -182,16 +182,22 @@ test("a side that has begun again does not go on", async (t) => {
   const [a, b] = channel(), left = wire(a, { first: true, onMessage() {} }), right = wire(b, { onMessage() {} });
   t.after(() => { left.close(); right.close(); });
   for (let i = 0; i < 3; i++) left.send(i);
+  let settled = 0;
+  void left.settled().then(() => settled++);
   await tick(5);
+  assert.equal(settled, 0);
+  await tick(300); // the confirmation
+  assert.equal(settled, 1);
   const fresh = wire(channel()[1], { onMessage() {} });
   t.after(() => fresh.close());
   assert.equal(await resumed(left, fresh), false, "it has nothing of what the other one had");
+  for (const n of [NaN, 1.5, -1, 99]) assert.equal(right.accept(channel()[0], n), false);
   right.close();
   assert.equal(await resumed(left, right), false);
 });
 
 test("reached and overflow", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const [a, b] = channel(), seen = [];
   const left = wire(a, { first: true, onMessage() {}, reached: (there) => seen.push(there), overflow: () => seen.push("overflow") }), right = wire(b, { onMessage() {} });
   t.after(() => { left.close(); right.close(); });
@@ -209,13 +215,27 @@ test("reached and overflow", async (t) => {
   assert.deepEqual(seen, []);
   t.mock.timers.tick(200);
   assert.deepEqual(seen, [false]);
+  left.send(3); // waits for the next one
   const [c, d] = channel();
   assert.equal(await resumed(left, right, [c, d]), true);
   await turn();
   assert.deepEqual(seen, [false, true]);
+  t.mock.timers.tick(250);
+  await turn();
+  // a slow connection: much comes, and the confirmation stands behind it
+  d.send = (send => (f) => { if (f[0] !== 2) send.call(d, f); })(d.send);
+  left.send(4);
+  for (let i = 0; i < 5; i++) {
+    right.send(i);
+    await turn();
+    t.mock.timers.tick(1000);
+  }
+  assert.deepEqual(seen, [false, true]);
+  t.mock.timers.tick(2100);
+  assert.deepEqual(seen, [false, true, false]);
+  seen.length = 2;
   left.lost();
   left.send(new Uint8Array(40 << 20));
-  assert.deepEqual(seen, [false, true, false]);
   left.send(new Uint8Array(40 << 20));
-  assert.deepEqual(seen, [false, true, false, "overflow"]);
+  assert.deepEqual(seen, [false, true, "overflow"]);
 });

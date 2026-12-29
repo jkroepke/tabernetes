@@ -52,7 +52,7 @@ type AnyJoinOptions = Omit<JoinOptions, "docker"> & { docker?: boolean } & Parti
 
 type Shown = Pick<BuiltinContext, "term" | "active">;
 
-const LOST = 5 * 60000; // ms that a paired node keeps a lost connection (iceTimeout in node/agent/main.go)
+const LOST = 5 * 60000; // ms that a paired node keeps a lost connection (peerTimeout in node/agent/main.go)
 // Who is at the other end: each connection has a certificate of its own there.
 const fingerprint = (sdp = "") => /^a=fingerprint:(.+)$/m.exec(sdp)?.[1].trim();
 
@@ -235,6 +235,8 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     cluster!.dataChannels.set(name, open);
     watch(pc, name, open);
     render();
+    // This tab may be older than the pairing.
+    cluster!.rpc("pairedNodes").then((all) => all.filter((p) => p.name === name).forEach((p) => { if (!closed) keep(p); }), () => {});
     try {
       const sdp = await cluster!.rpc("meshOffer", name, await described(pc));
       await pc.setRemoteDescription({ type: "answer", sdp });
@@ -289,7 +291,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
   };
 
   // connected resolves once pc is, and rejects if it fails. failed: it did so before, and gets another try.
-  const connected = (pc: RTCPeerConnection, name: string, failed = false) => new Promise<void>((resolve, reject) => {
+  const connected = (pc: RTCPeerConnection, name: string, timeout = 30000, failed = false) => new Promise<void>((resolve, reject) => {
     const done = (e?: Error) => {
       clearTimeout(timer);
       pc.removeEventListener("connectionstatechange", check);
@@ -300,7 +302,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       else if (["failed", "closed"].includes(pc.connectionState) && !failed) done(new Error(`the connection to ${name} failed`));
       failed = false;
     };
-    const timer = setTimeout(() => done(new Error(`the connection to ${name} does not come up`)), 30000);
+    const timer = setTimeout(() => done(new Error(`the connection to ${name} does not come up`)), timeout);
     pc.addEventListener("connectionstatechange", check);
     check();
   });
@@ -317,7 +319,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       const sdp = await exchange(p, await described(pc, { iceRestart: true }));
       if (fingerprint(sdp) !== node) return false;
       await pc.setRemoteDescription({ type: "answer", sdp });
-      await connected(pc, p.name, true);
+      await connected(pc, p.name, 10000, true);
     } catch (e) {
       // it may have come back by itself meanwhile, over the old addresses
       if (pc.signalingState === "have-local-offer") await pc.setLocalDescription({ type: "rollback" }).catch(() => {});
@@ -385,7 +387,8 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       if (paired.get(p.name) !== s) return;
       tell();
       if (ok) s.eager = false;
-      s.delay = ok ? 5000 : Math.min(s.delay * 2, 60000);
+      // a lost connection waits for its node only so long (LOST)
+      s.delay = ok || nodes.some((n) => n.info.name === p.name && n.lost && stays(n)) ? 5000 : Math.min(s.delay * 2, 60000);
       s.timer = setTimeout(attempt, ok ? 5000 : s.eager ? 2000 : s.delay);
     };
     void attempt();

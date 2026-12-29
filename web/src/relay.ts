@@ -18,9 +18,10 @@ export const b64url = (u8: Uint8Array) => btoa(String.fromCharCode(...u8)).repla
 const unb64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 const stream = (bytes: BlobPart, t: CompressionStream | DecompressionStream) => new Response(new Blob([bytes]).stream().pipeThrough(t)).arrayBuffer();
 
-// gatheringComplete waits until the offer or answer of pc has its addresses, at most timeout ms.
-export function gatheringComplete(pc: RTCPeerConnection, timeout: number) {
-  if (pc.iceGatheringState === "complete") return Promise.resolve();
+// gatheringComplete waits until the offer or answer of pc has its addresses, at most timeout ms. again: call it before an
+// ICE restart. The state is still "complete" then, in Chromium even after setLocalDescription.
+export function gatheringComplete(pc: RTCPeerConnection, timeout: number, again = false) {
+  if (pc.iceGatheringState === "complete" && !again) return Promise.resolve();
   return new Promise<void>((resolve) => {
     const t = setTimeout(resolve, timeout);
     pc.addEventListener("icegatheringstatechange", () => {
@@ -77,8 +78,10 @@ export async function described(pc: RTCPeerConnection, { iceRestart = false } = 
   if (turn && iceRestart) turn.answered = turn.ask();
   await turn?.answered;
   // the browser asks the servers from here on
-  await pc.setLocalDescription(pc.signalingState === "have-remote-offer" ? await pc.createAnswer() : await pc.createOffer({ iceRestart }));
-  await gatheringComplete(pc, 3000);
+  const sdp = pc.signalingState === "have-remote-offer" ? await pc.createAnswer() : await pc.createOffer({ iceRestart });
+  const gathered = gatheringComplete(pc, 3000, iceRestart);
+  await pc.setLocalDescription(sdp);
+  await gathered;
   return pc.localDescription!.sdp;
 }
 

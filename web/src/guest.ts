@@ -137,7 +137,8 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
   away?(name: string, out: boolean): void;
   changed?(change: GuestChange): void;
 }) {
-  let stop = () => {}, closed = false, now: Guest | null = null; // the guest
+  let closed = false, now: Guest | null = null; // the guest
+  let stops: (() => void)[] = []; // of the keys that a guest may call with (wait)
   let coming: RTCPeerConnection | null = null; // the answer to its last offer, until its data channel is there
   const end = (guest: Guest | null, state: GuestChange["state"] | "" = "gone", bye = false, error: string | undefined = undefined) => {
     if (!guest || guest.ended) return;
@@ -153,21 +154,19 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
     if (state) changed({ state, name: guest.name, error });
   };
 
-  // look tells the cluster whether the guest is out of reach.
-  const look = (guest: Guest) => {
-    const out = !!guest.timer || !!guest.silent;
-    if (guest.ended || !guest.name || !!guest.away === out) return;
-    guest.away = out;
-    away(guest.name, out);
-  };
-  // follow sees whether the connection of the guest works. One that is lost may still come back, or the guest makes another.
+  // follow sees whether the guest is in reach, and tells the cluster. A lost connection may still come back, or the guest
+  // makes another. One that works is not enough: the page behind it may hang.
   const follow = (guest: Guest) => {
     if (guest.ended) return;
-    if (works(guest.pc)) {
+    const out = !works(guest.pc) || !!guest.silent;
+    if (out) guest.timer ??= setTimeout(() => end(guest), LOST);
+    else {
       clearTimeout(guest.timer);
       guest.timer = undefined;
-    } else guest.timer ??= setTimeout(() => end(guest), LOST);
-    look(guest);
+    }
+    if (!guest.name || !!guest.away === out) return;
+    guest.away = out;
+    away(guest.name, out);
   };
   // use makes pc and its data channel those of the guest.
   const use = (guest: Guest, pc: RTCPeerConnection, channel: RTCDataChannel) => {
@@ -195,6 +194,15 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
     changed({ state: "moved", name: guest.name, pc });
   };
 
+  // joined tells the guest its name and its new key. Until it has that, it calls with the one before.
+  const joined = async (guest: Guest) => {
+    const key = newKey(), forget = await wait(key);
+    guest.wire.send({ t: "joined", name: guest.name, key });
+    void guest.wire.settled().then(forget);
+    changed({ state: "joined", name: guest.name, pc: guest.pc });
+    follow(guest);
+  };
+
   // hello: the guest says what it is, and gets its session.
   const hello = async (guest: Guest, m: any) => {
     if (guest.greeted) return;
@@ -216,12 +224,8 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
         guest.nodes = new BroadcastChannel(`tabernetes-nodes-${node.cluster}`);
         const me = node.ip.split(".").reduce((n, b) => n * 256 + Number(b), 0);
         guest.nodes.onmessage = ({ data }) => { if (data.to === me && !guest.wire.full) guest.wire.send({ t: "packet", to: data.to, packet: data.packet }); };
-        const key = newKey();
-        await wait(key);
-        guest.wire.send({ t: "joined", name: guest.name, key });
+        await joined(guest);
         guest.wire.send({ t: "node", start: node.start, uplink: node.uplink });
-        changed({ state: "joined", name: guest.name, pc: guest.pc });
-        look(guest);
       } catch (e) {
         if (!guest.ended) refuse((e as Error).message);
       }
@@ -239,11 +243,7 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
         guest: { cpus: Math.min(Math.max(Math.trunc(m.cpus) || 1, 1), 64), memory: Math.min(Math.trunc(m.memory) || 4, 8), handheld: m.handheld === true, browser: String(m.browser).slice(0, 80) },
       });
       if (guest.ended) { leave(guest.name); return; }
-      const key = newKey();
-      await wait(key);
-      guest.wire.send({ t: "joined", name: guest.name, key });
-      changed({ state: "joined", name: guest.name, pc: guest.pc });
-      look(guest);
+      await joined(guest);
     } catch (e) {
       if (guest.ended) return;
       refuse((e as Error).message);
@@ -251,6 +251,7 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
   };
 
   const answer = async (sdp: string) => {
+    if (closed) return null;
     // one guest: another try of it replaces the one before
     coming?.close();
     const pc = (coming = connection({ stun, turn }));
@@ -261,6 +262,7 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
       // The first message says whether the guest goes on or begins: a reload has lost its pods.
       channel.onmessage = (e) => {
         if (coming === pc) coming = null;
+        if (closed) { pc.close(); return; }
         const has = resumes(e.data);
         if (has !== null) {
           if (now?.wire.accept(channel, has)) move(now, pc, channel);
@@ -276,28 +278,38 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
             else if (m?.t === "packet" && m.packet instanceof Uint8Array) guest.nodes?.postMessage({ to: m.to, packet: m.packet });
             else if (m?.t === "ended") end(guest, "gone", false, String(m.error).slice(0, 1000)); // its real node
           },
-          reached(there) { guest.silent = !there; look(guest); },
-          overflow() { if (!works(guest.pc)) end(guest); },
+          reached(there) { guest.silent = !there; follow(guest); },
+          overflow() { end(guest); },
         });
         use(guest, pc, channel);
         now = guest;
         channel.onmessage!(e);
       };
     };
-    await pc.setRemoteDescription({ type: "offer", sdp });
-    const answer = await described(pc);
-    return pc.signalingState === "closed" ? null : answer;
+    try {
+      await pc.setRemoteDescription({ type: "offer", sdp });
+      const answer = await described(pc);
+      return pc.signalingState === "closed" ? null : answer;
+    } catch (e) {
+      pc.close();
+      if (coming !== pc) return null; // closed by the next one, or by close
+      coming = null;
+      throw e;
+    }
   };
 
-  // wait listens for offers with key, and no longer for those with the key before.
+  // wait listens for offers with key. It resolves to a function that ends this for the keys before.
   const wait = async (key: string) => {
-    const next = await listen({ relay, topic: await topicOf(key), key }, answer, (e) => {
-      coming?.close();
+    const stop = await listen({ relay, topic: await topicOf(key), key }, answer, (e) => {
       if (!now) changed({ state: "refused", error: e.message }); // else the guest tries again
     });
-    stop();
-    stop = next;
     if (closed) stop();
+    const before = stops;
+    stops = [...before, stop];
+    return () => {
+      for (const s of before) s();
+      stops = stops.filter((s) => !before.includes(s));
+    };
   };
 
   const key = newKey();
@@ -307,7 +319,7 @@ export async function inviteGuest({ page, relay, stun, turn, vm, open, real, lea
     close() {
       if (closed) return;
       closed = true;
-      stop();
+      for (const s of stops) s();
       coming?.close();
       end(now, "removed", true);
     },
@@ -342,6 +354,7 @@ export function guestNode({ key, relay }: Invitation, { stun, turn, vm, realNode
   const pods = new Map<object, GuestPod>(); // worker -> {name, images}
   let name = "", state: GuestState = "", error = "", link: Wire | null = null, workers = new Set<PodWorker>(), node: ReturnType<RealNode> | null = null, real: NodeState | null = null, left = false, tries = 0, timer: any = 0, lock: WakeLockSentinel | null = null;
   let pc: RTCPeerConnection | null = null; // the connection of link
+  let over = false; // pc is only there until the next one works: link asks to go on over that
   let next: RTCPeerConnection | null = null; // the one that it makes
   let lost = false, waited = 0; // the connection of link does not work, for so many ms already
   let soon: any = 0;
@@ -371,7 +384,7 @@ export function guestNode({ key, relay }: Invitation, { stun, turn, vm, realNode
   const drop = () => {
     clearTimeout(soon);
     soon = 0;
-    lost = false;
+    lost = over = false;
     node?.close();
     node = real = null;
     link?.close();
@@ -395,7 +408,7 @@ export function guestNode({ key, relay }: Invitation, { stun, turn, vm, realNode
     if (lost && waited < LOST) {
       const wait = Math.min(1000 * 2 ** tries++, 5000);
       waited += wait;
-      tell("lost", why);
+      tell(name ? "lost" : "connecting", why);
       timer = setTimeout(connect, wait);
       return;
     }
@@ -418,7 +431,7 @@ export function guestNode({ key, relay }: Invitation, { stun, turn, vm, realNode
       waited = tries = 0;
       again("the connection failed");
     };
-    if (!pc) return;
+    if (!pc || over) return;
     if (works(pc)) back();
     else if (pc.connectionState === "failed") gone();
     else soon = setTimeout(gone, 3000);
@@ -428,7 +441,7 @@ export function guestNode({ key, relay }: Invitation, { stun, turn, vm, realNode
     lost = false;
     tries = 0;
     cancel();
-    tell("joined");
+    tell(name ? "joined" : "connecting");
     void awake();
   };
 
@@ -437,10 +450,11 @@ export function guestNode({ key, relay }: Invitation, { stun, turn, vm, realNode
     const old = pc;
     pc = own;
     next = null;
+    over = false;
     old?.close();
     own.onconnectionstatechange = () => { if (pc === own) follow(); };
     dc.onclose = () => {
-      if (pc !== own) return;
+      if (pc !== own || over) return;
       if (works(own)) { drop(); again("the cluster closed the connection"); return; }
       link?.lost();
       follow(); // Firefox closes it when the connection failed
@@ -452,7 +466,6 @@ export function guestNode({ key, relay }: Invitation, { stun, turn, vm, realNode
     link = wire(dc, {
       filter: ownFiles(files),
       overflow() {
-        if (!lost) return;
         lost = false;
         tries = 0;
         again("too much waited for the connection");
@@ -505,9 +518,7 @@ export function guestNode({ key, relay }: Invitation, { stun, turn, vm, realNode
     dc.onopen = async () => {
       if (next !== own) return;
       if (link) {
-        const old = pc; // it must not come back now
-        pc = null;
-        old?.close();
+        over = true; // but still open: a close says that this node leaves, until the cluster has the new one
         if (await link.resume(dc)) {
           if (next !== own) return;
           use(own, dc);

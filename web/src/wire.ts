@@ -14,7 +14,7 @@ const HIGH = 1 << 20; // bytes in the buffer of the channel; the rest waits here
 const FULL = 2 << 20, FULL_FRAMES = 256; // bytes and frames of IP packets that wait here, until more get lost
 const MORE = 0, LAST = 1, ACK = 2, RESUME = 3; // the first byte of a frame. Behind ACK and RESUME: how many frames came so far
 const ACK_FRAMES = 64, ACK_BYTES = 256 << 10, ACK_EVERY = 250; // when to confirm: frames, bytes or ms since the last time
-const STALLED = 3000; // ms without a confirmation after which the other side is out of reach
+const STALLED = 3000; // ms without a confirmation or anything else after which the other side is out of reach
 const KEPT = 64 << 20; // bytes that wait for the next channel at most
 
 const VIEWS: Record<string, new (b: ArrayBuffer) => ArrayBufferView> = { Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, DataView };
@@ -177,10 +177,17 @@ export function wire(channel: RTCDataChannel, { first, onMessage, filter = (m) =
     if (wait <= 0 || got - told >= ACK_FRAMES || gotBytes >= ACK_BYTES) tell();
     else telling ||= setTimeout(tell, wait);
   };
-  let there = true, watching: ReturnType<typeof setTimeout> | 0 = 0;
+  let there = true, watching: ReturnType<typeof setTimeout> | 0 = 0, heard = 0;
   const reach = (now: boolean) => { if (there !== now && !closed) reached?.(there = now); };
-  // watch waits for the confirmation of what is on the way
-  const watch = () => { watching ||= setTimeout(() => { watching = 0; reach(false); }, STALLED); };
+  // watch waits for the confirmation of what is on the way. On a slow connection it may stand behind much else that comes.
+  const watch = (ms = STALLED) => {
+    if (dc) watching ||= setTimeout(() => {
+      watching = 0;
+      const more = heard + STALLED - Date.now();
+      if (more > 0) watch(Math.min(more, STALLED)); else reach(false);
+    }, ms);
+  };
+  let marks: { n: number; resolve(): void }[] = []; // settled
   const confirm = (n: number) => {
     if (n <= confirmed) return;
     for (const { frame } of kept.splice(0, n - confirmed)) bytes -= frame.length - 1;
@@ -189,6 +196,8 @@ export function wire(channel: RTCDataChannel, { first, onMessage, filter = (m) =
     watching = 0;
     if (kept.length) watch();
     reach(true);
+    for (const m of marks) if (m.n <= n) m.resolve();
+    marks = marks.filter((m) => m.n > n);
   };
 
   // ---- ports ----
@@ -217,7 +226,12 @@ export function wire(channel: RTCDataChannel, { first, onMessage, filter = (m) =
   let frames: Uint8Array[] = [];
   const receive = (data: ArrayBuffer) => {
     const f = new Uint8Array(data);
-    if (f[0] === ACK) { confirm(Math.min(countOf(ACK, data) ?? 0, confirmed + kept.length)); return; }
+    heard = Date.now();
+    if (f[0] === ACK) {
+      const n = countOf(ACK, data);
+      if (Number.isInteger(n)) confirm(Math.min(n!, confirmed + kept.length));
+      return;
+    }
     if (f[0] > LAST) return;
     came(f.length);
     frames.push(f.subarray(1));
@@ -266,6 +280,7 @@ export function wire(channel: RTCDataChannel, { first, onMessage, filter = (m) =
     dc.onbufferedamountlow = flush;
     dc.onmessage = ({ data }) => receive(data);
     told = got; // RESUME said it
+    toldAt = performance.now(); // a page of an older version does not know ACK: the refusal of its hello has to come first
     for (const f of kept) count(f, 1);
     queue = kept.concat(queue);
     kept = [];
@@ -281,6 +296,11 @@ export function wire(channel: RTCDataChannel, { first, onMessage, filter = (m) =
     send(value: any) { post(0, value, 0, value?.t === "packet"); },
     // full: the other side takes the IP packets ({t: "packet"}, and those of the pods) slower than we send them. More should get lost.
     get full() { return full(); },
+    /** settled resolves once the other side has all that was sent so far. */
+    settled() {
+      const n = confirmed + kept.length + queue.length;
+      return new Promise<void>((resolve) => { if (n <= confirmed) resolve(); else marks.push({ n, resolve }); });
+    },
     /** The channel is gone. What is sent from now on waits for the next one. */
     lost,
     /**
@@ -304,8 +324,8 @@ export function wire(channel: RTCDataChannel, { first, onMessage, filter = (m) =
     },
     /** accept goes on over ch, whose first message was the resume of the other side: it has that many frames. */
     accept(ch: RTCDataChannel, has: number) {
-      lost();
       if (closed || !knows(has)) return false;
+      lost();
       ch.send(counted(RESUME, got));
       use(ch, has);
       return true;

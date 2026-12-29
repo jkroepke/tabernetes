@@ -50,11 +50,16 @@ const dpod = (name, node) => pod(name, node).replace("image: probe,", "image: bu
   const report = async (name, t0, from) => { say(`== ${name}\n${await summary(logs, tab, from, t0)}\nstate: ${await state()}`); };
   const setup = async () => {
     const have = (await tab.sh("kubectl get pods -o name")).out;
-    const want = [["tab", "tab-1"], ["b", nodes.b.name]].filter(([n]) => !have.includes(`pod/${n}\n`));
+    const want = [["tab", home], ["b", nodes.b.name]].filter(([n]) => !have.includes(`pod/${n}\n`));
     if (want.length) await apply(tab, want.map(([n, node]) => (n === "tab" ? pod : dpod)(n, node)).join(""));
     ips = await ready(tab, ["tab", "b"]); await sleep(3000); await watch(); await sleep(3000);
   };
+  const home = process.argv[3] === "tabs" ? "tab-2" : "tab-1";
   try {
+    if (home === "tab-2") { // a tab that was there before the node
+      const page2 = await tab.page.context().newPage(); await page2.goto(tab.page.url()); await require("./lib.cjs").prompt(page2);
+      say("second tab", (await tab.until("kubectl wait --for=condition=Ready node/tab-2 --timeout=1s", (x) => !x.code, 60000)).ok);
+    }
     await start("b", true);
     let r = await tab.until("kubectl get pods -A --no-headers", (x) => x.out.trim() && !/ 0\/1 /.test(x.out), 90000); say("system pods", r.ok);
     await setup(); say(JSON.stringify(ips), await state());
@@ -63,21 +68,23 @@ const dpod = (name, node) => pod(name, node).replace("image: probe,", "image: bu
     let t0 = Date.now(), closed = null;
     const cutFor = async (s, relayToo, after = 15000) => {
       t0 = Date.now(); const seen = via2.seen.length;
-      if (relayToo) { sh("sudo", "pkill", "-STOP", "-f", "TCP-LISTEN:8099"); }
+      if (relayToo) { sh("sudo", "pkill", "-STOP", "-f", "[T]CP-LISTEN:8099"); }
       cut(nodes.b, true);
       for (let i = 0; i < s; i += 5) { await sleep(5000); if (i % 30 === 25) say("during:", await state()); }
-      if (relayToo) { sh("sudo", "pkill", "-CONT", "-f", "TCP-LISTEN:8099"); }
+      if (relayToo) { sh("sudo", "pkill", "-CONT", "-f", "[T]CP-LISTEN:8099"); }
       cut(nodes.b, false); const t1 = Date.now();
       r = await tab.until("kubectl exec b -- true", (x) => !x.code, 60000, 200); say(`b answers ${r.ok} ${((Date.now() - t1) / 1000).toFixed(1)} s after the end of the cut`);
       await sleep(after); await report(`cut for ${s} s${relayToo ? ", the relay too" : ""}, ${via2.seen.length - seen} messages`, t0, all); say(agentLog(t0));
     };
     if (part === "short") {
-      await cutFor(8); await cutFor(40); await cutFor(40, true); await cutFor(130);
+      await cutFor(40, true); await cutFor(130);
       t0 = Date.now(); docker("pause", nodes.b.c); await sleep(40000); docker("unpause", nodes.b.c); await sleep(12000); await report("b paused for 40 s", t0, all);
       await setup();
       t0 = Date.now(); docker("restart", "-t", "5", nodes.b.c); docker("cp", "/tmp/probe.amd64", `${nodes.b.c}:/probe`); await forward(nodes.b);
       r = await tab.until(`kubectl exec b -- true`, (x) => !x.code, 90000); say(`b answers ${r.ok} ${((Date.now() - t0) / 1000).toFixed(1)} s after docker restart`, await state()); say(agentLog(t0));
       t0 = Date.now(); await tab.page.reload(); await require("./lib.cjs").prompt(tab.page); r = await tab.until(`kubectl exec b -- true`, (x) => !x.code, 90000); say(`b answers ${r.ok} ${((Date.now() - t0) / 1000).toFixed(1)} s after a reload of the page`, await state());
+    } else if (part === "tabs") {
+      await cutFor(40); await cutFor(100, true);
     } else {
       await cutFor(270, true, 25000); await setup(); await cutFor(330, false, 25000);
       say("containers:", docker("ps", "-a", "--format", "{{.Names}} {{.Status}}").trim());
