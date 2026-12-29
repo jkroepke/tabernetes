@@ -27,7 +27,6 @@ jobs:
           mkdir -p dist .build/npm
           tar -xzf new/tabernetes.tar.gz -C dist
           tar -xzf new/*.tgz -C .build/npm --strip-components=1
-          python3 e2e/tmp-patch.py .build/npm/assets/proxy-sw.js
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
           npm install --prefix "${RUNNER_TEMP}/browser" playwright@1.63.0
           node "${RUNNER_TEMP}/browser/node_modules/playwright/cli.js" install --with-deps --only-shell chromium
@@ -40,6 +39,6 @@ jobs:
           bad=0 end=$((SECONDS + 480)) n=0
           while [ $SECONDS -lt $end ]; do
             n=$((n + 1))
-            MS=1 timeout 90 node e2e/tmp-open.cjs > out.log 2>&1 || { bad=$((bad + 1)); echo "=== run $n"; cat out.log; }
+            timeout 90 node e2e/open.cjs > out.log 2>&1 || { bad=$((bad + 1)); echo "=== run $n"; cat out.log; }
           done
           echo "RESULT $bad of $n failed"
