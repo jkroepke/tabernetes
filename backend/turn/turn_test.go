@@ -13,9 +13,11 @@ import (
 	"github.com/pion/turn/v5"
 )
 
+// The ports of the relay are none that the system gives to a socket (from 32768 on Linux): conn takes what comes from one of
+// them on this machine for another allocation.
 func start(t *testing.T, rate int) *Server {
 	t.Helper()
-	s, err := Start(Config{Listen: "127.0.0.1:0", IP: netip.MustParseAddr("203.0.113.7"), MinPort: 42000, MaxPort: 42099, Rate: rate,
+	s, err := Start(Config{Listen: "127.0.0.1:0", IP: netip.MustParseAddr("203.0.113.7"), MinPort: 22000, MaxPort: 22099, Rate: rate,
 		Allows: func(a netip.AddrPort) bool { return a.Addr().IsLoopback() }})
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +102,7 @@ func send(t *testing.T, p net.PacketConn, b []byte, to net.Addr) {
 func TestBothSidesHere(t *testing.T) {
 	s := start(t, 1e6)
 	a, b := allocate(t, s), allocate(t, s)
-	if ip := a.LocalAddr().(*net.UDPAddr); ip.IP.String() != "203.0.113.7" || ip.Port < 42000 || ip.Port > 42099 {
+	if ip := a.LocalAddr().(*net.UDPAddr); ip.IP.String() != "203.0.113.7" || ip.Port < 22000 || ip.Port > 22099 {
 		t.Error(ip)
 	}
 	// each side has to let the other one in first
