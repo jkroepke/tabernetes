@@ -47,7 +47,7 @@
   `cluster.busy` (`onBusy`) tells whether one runs there already.
 - `doom: true` and `llm: true` turn on two commands of the terminal that are off by default:
   `doom` plays [KubeDoom](Terminal#proxy-and-vnc) against the pods of the namespace `default`, and
-  `llm` runs a [language model](Language%20Models) on the GPU of the visitor. Until v2.4 both were always on.
+  `llm` runs a [language model](Language%20Models) on the GPU of the visitor. Until v2.6 both were always on.
 - `status` is an element for the status line, and `onNodes` gets the nodes and their
   connections, for a page that draws them itself.
 
