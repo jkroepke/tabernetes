@@ -70,9 +70,14 @@ func runVM(ctx context.Context, tok offerToken) error {
 // linkLate puts crictl and runc in their place. They are for the user of the
 // node only (crun starts the containers), so they are in the last of the late
 // layers, and the files of the root cannot change anymore: the late layers are a
-// mount of their own.
+// mount of their own. If the browser had the whole image before the start, there are
+// no late layers, and the programs are in the root already.
 func linkLate(ctx context.Context, page layerSource, mount func(number, dir string) error, root string) {
 	const dir = "/run/tabernetes/image"
+	// a link of a former agent leads nowhere: its mount is gone
+	if _, err := os.Stat(filepath.Join(root, "usr/local/bin/runc")); err == nil {
+		return
+	}
 	for ; ctx.Err() == nil; time.Sleep(10 * time.Second) {
 		number, err := page.number(ctx, []string{"late"})
 		if err == nil {
