@@ -332,6 +332,53 @@ test("two tasks that take turns give the results of one task alone", async () =>
   assert(switches > 50);
 });
 
+test("more address spaces than the CPU keeps, with other code and data at the same addresses", async () => {
+  const CODE = 0x10000000, DATA = 0x20000000, ROUNDS = 40;
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+    const { k, cpu } = await boot(opts);
+    let seed = 7;
+    const random = (n) => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0, (seed >>> 16) % n);
+    // two pages that jump to each other, so that the cells of the JIT lead from one to the other
+    const fill = (s) => {
+      s.n = 1 + random(1000);
+      const code = new Uint32Array(1030);
+      code.set([0xd2800000 | s.n << 5, 0x14000000 | 0xffc >> 2]); // x0 = n, jump to the other page
+      code.set([0x8b000063, 0x91000063 | s.n << 10, 0xf9400041, 0xf1000484, 0x54000001 | (-0x1010 >> 2 & 0x7ffff) << 5, 0xd4000001], 1024); // x3 += x0 + n, x1 = data, x4 -= 1, back
+      s.task.space.map(CODE, 8192, 5, new Uint8Array(code.buffer));
+      s.task.space.map(DATA, 4096, 3, new Uint8Array(BigUint64Array.of(BigInt(s.n)).buffer));
+    };
+    // the first ones have the CPU to themselves for a while, then there are more and more
+    const all = Array.from({ length: 24 }, () => ({ task: k.exec(elf, ["prog", "hello"]) }));
+    all.forEach(fill);
+    const run = ({ task }) => {
+      for (let faults = 0; ; faults++) {
+        const ev = cpu.x.a64_run(task.regs, 1e6, 0), at = Number(cpu.dv.getBigUint64(cpu.info + 8, true));
+        if (ev !== EV.FAULT || at < 4096) return ev;
+        assert(faults < 10 && task.space.fault(at, cpu.dv.getUint32(cpu.info + 4, true)), `fault at ${at.toString(16)}`);
+      }
+    };
+    // a TLB that nobody used yet has no entry of the page at 0 either
+    for (const { task } of all) {
+      cpu.x.a64_set_space(task.space.pgd, task.space.asid);
+      k.setPc(task, CODE + 4096 + 8);
+      k.setReg(task, 2, 8n);
+      assert.equal(run({ task }), EV.FAULT);
+    }
+    let last = all[0];
+    for (let turn = 0; turn < 1500; turn++) {
+      const s = all[random(3 + turn * 21 / 1500 | 0)], { task } = s;
+      if (!random(20)) fill(s); // a program that replaces its pages, or
+      if (!random(8)) cpu.x.a64_flush_asid(last.task.space.asid); // all is flushed, as when a process ends: the next one gets its TLB
+      last = s;
+      cpu.x.a64_set_space(task.space.pgd, task.space.asid);
+      k.setPc(task, CODE);
+      [[2, DATA], [3, 0], [4, ROUNDS]].forEach(([r, v]) => k.setReg(task, r, BigInt(v)));
+      assert.equal(run(s), EV.SYSCALL);
+      assert.deepEqual([k.reg(task, 1), k.reg(task, 3)].map(Number), [s.n, 2 * s.n * ROUNDS], `turn ${turn}, ${JSON.stringify(opts)}`);
+    }
+  }
+});
+
 test("pending ends a run, a budget is kept, single step", async () => {
   const { k, cpu } = await boot();
   const t = k.exec(elf, ["prog", "work", "1000000", "1"]);

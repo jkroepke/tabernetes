@@ -21,7 +21,8 @@ same pull request.
   is an instruction or two of its own (compiled pages have about a fifth fewer Arm
   instructions with it). A JIT module keeps the registers in locals from block to block, and
   stores them where something reads them in memory: see "Registers stay in locals".
-- **TLB** (`src/mmu.rs`): 4 address spaces keep their TLB over a switch. The data TLB has
+- **TLB** (`src/mmu.rs`): 13 address spaces keep their TLB over a switch, 4 for each CPU of a machine with
+  several ("Programs with several processes"). The data TLB has
   16384 entries of 32 bytes, indexed by the low bits of the page number (a hash of it was
   a multiplication at every access of a module; the kernel puts stack, heap and mappings
   at random pages, so they rarely share entries). One tag per kind of
@@ -270,6 +271,7 @@ Kept, and why it is so:
 | Small functions in the place of their call | Python -7 to -15 % on x86, nothing on an M1 | eighth |
 | CRC32 with 8 tables in the module | 268 -> 1108 MB/s | CRC32 |
 | The table at the top of a module has an entry per block | glibc tools 1597 -> 1469 ms, less CPU | tenth |
+| The TLBs and jump cells of 13 processes, not of 4 | PostgreSQL with 4 clients +16 % | Programs with several processes |
 | An instruction that is no entry takes the mark of a bail back | a shell script 1302 -> 1213 ms | eleventh |
 | 64 tries for a block map, not 8 | none of 954 modules of MySQL without one, before 48 | eleventh |
 
@@ -687,6 +689,20 @@ every module at the start of a page, so on Apple computers all of them share a f
 cache. 256 to 504 empty functions in front of the one of a module move its optimized code to another place. That
 made everything slower: nginx 83 -> 91 ms, Python 1198 -> 1237, Node.js 292 -> 302, PostgreSQL 2407 -> 2486, Java
 1044 -> 1110 ms.
+
+## Programs with several processes (2026-12-30)
+
+An address space that takes over the TLB of another one empties it, and its jump cells (`XGEN`) are gone, too. There were 4 places
+for that, and `pgbench` with 4 clients has more processes than that: a third of its switches (5,200 of 16,400 in 6 s) started
+with nothing, and searched about 1,200 modules again. Now a machine with one CPU has 13, in the 4.5 MiB that only machines with
+several CPUs use (`SHARE` in `src/layout.rs`). No code of a module changed. On the M4 PostgreSQL reads and writes 16 and 17 % faster,
+and nothing else moved: [BENCH.md](BENCH.md), "Programs with several processes".
+
+- A place is written when it gets its first address space: a pod with few processes does not touch the memory.
+- The next address space takes a place without entries first (the kernel flushes the one of a process that ends), then the oldest.
+- A CPU of a machine with several still has 4: CPU 0 has the shared code there. Not measured with more.
+- Dropped: cells of its own for each address space, which adds two operations to each exit. PostgreSQL gained 3 % more, and nginx, Node.js, SQLite,
+  WordPress and Python lost 3 to 13 % (M4).
 
 ## Another thread compiles (2026-12-27)
 
