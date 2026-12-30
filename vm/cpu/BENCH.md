@@ -1957,6 +1957,34 @@ Where the time of a start goes, on the thread of the pod (M4, main, medians of 3
 | PostgreSQL | 4028 | 3797 | 1022.7 | 2575.4 | 132.3 | 69.0 | 2.8 |
 | WordPress | 2632 | 2432 | 631.4 | 1575.7 | 131.2 | 88.6 | 6.4 |
 
+## Programs with several processes (2026-12-30)
+
+The TLBs and jump cells of 13 address spaces instead of 4, and also with cells of its own for each address space (dropped).
+`mise run bench` in Chrome 159 on an M4, medians of two runs of 3 rounds, in opposite order; "again" is the same build as main:
+
+| test | main | again | 13 | 13, own cells |
+| --- | ---: | ---: | ---: | ---: |
+| postgres-read, tx/s | 6546 | 6484 | 7534 | 7789 |
+| postgres-write, tx/s | 1714 | 1728 | 2014 | 2070 |
+| nginx-requests, /s | 7263 | 7138 | 7378 | 6860 |
+| node-requests, /s | 2587 | 2537 | 2530 | 2450 |
+| redis-set, /s | 132600 | 132450 | 129870 | 127800 |
+| redis-get, /s | 145120 | 147420 | 146880 | 138420 |
+| sqlite, 1/s | 1.435 | 1.432 | 1.439 | 1.301 |
+| wordpress-pages, /s | 3.066 | 3.056 | 3.065 | 2.919 |
+| nginx-start, ms | 187 | 177 | 179 | 190 |
+| node-start, ms | 211 | 208 | 209 | 209 |
+| python-start, ms | 1160 | 1163 | 1168 | 1194 |
+| java-start, ms | 1001 | 1000 | 1009 | 1005 |
+| redis-start, ms | 212 | 172 | 176 | 234 |
+| postgres-start, ms | 3637 | 3605 | 3622 | 3708 |
+| wordpress-start, ms | 2291 | 2269 | 2263 | 2334 |
+
+The slowest postgres-read with 13 is 7384 tx/s and the fastest of main 6668. CPU time is the same within 1 %, and so is the memory.
+
+`pgbench` alone, 6 s in Node.js (x86 in the cloud, counters): 16,400 switches, 5,200 of them to an address space without a TLB; with 13
+none. 17 million calls of `find_helper`, 4 million of them for code without a module.
+
 ## The first numbers (2026-12-24)
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this

@@ -56,6 +56,15 @@ pub const STATICS_END: u32 = 0x0010_0000;
 /// 4 TLBs of 16384 entries of 32 bytes
 pub const TLB_BASE: u32 = BASE + 0x0010_0000;
 pub const TLB_END: u32 = BASE + 0x0030_0000;
+/// and 9 more, in the memory that several CPUs share (SHARE)
+#[cfg(not(feature = "smp"))]
+pub const TLB2_BASE: u32 = 0x0070_0000;
+#[cfg(not(feature = "smp"))]
+pub const TLB2_END: u32 = 0x00b8_0000;
+#[cfg(feature = "smp")]
+pub const TLB2_BASE: u32 = 0;
+#[cfg(feature = "smp")]
+pub const TLB2_END: u32 = 0;
 pub const CPU_END: u32 = BASE + 0x0100_0000;
 /// jump targets: 4096 pages of 1024 bytes
 pub const PAGE_ENTRIES: u32 = BASE + 0x0030_0000;

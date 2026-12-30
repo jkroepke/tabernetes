@@ -9,8 +9,8 @@
 //! address (top byte set) and for a write to a page that is not dirty yet.
 //! Everything else is the slow path here.
 //!
-//! There are 4 TLBs (`NCTX`). An address space (asid) gets one on its first use and
-//! keeps it until another asid needs it, so a switch flushes nothing.
+//! There are 13 TLBs, and 4 for each CPU of a machine with several (`NCTX`). An address space (asid)
+//! gets one on its first use and keeps it until another asid needs it, so a switch flushes nothing.
 
 use crate::layout::*;
 use crate::{ACC_EXEC, ACC_READ, ACC_WRITE, INFO};
@@ -37,7 +37,9 @@ pub fn tlb_index(vpage: u64) -> usize {
     vpage as usize & TLB_MASK
 }
 const TLB_BYTES: usize = TLB_SIZE * 32;
-const NCTX: usize = if TLB_BITS < 12 { 16 } else { ((TLB_END - TLB_BASE) as usize) / TLB_BYTES };
+/// So many address spaces keep their TLBs and their cells of the JIT over a switch
+const NCTX: usize = NCTX_1 + ((TLB2_END - TLB2_BASE) as usize) / TLB_BYTES;
+const NCTX_1: usize = ((TLB_END - TLB_BASE) as usize) / TLB_BYTES;
 const NO_ASID: u32 = !0;
 
 /// An access waits for `addend` and not for the compare of a tag, and on arm64 a field at 0
@@ -72,6 +74,8 @@ const NO_TAG: u64 = !0;
 struct Ctx {
     asid: u32,
     used: bool,
+    /// its TLBs were written once: a pod with few processes does not touch the memory of the others
+    filled: bool,
     age: u32,
     /// see XGEN
     gen: [u64; 2],
@@ -80,7 +84,7 @@ struct Ctx {
 }
 const CODE_WORDS: usize = 256;
 
-static mut CTX: [Ctx; NCTX] = [const { Ctx { asid: NO_ASID, used: true, age: 0, gen: [0; 2], code: [0; CODE_WORDS] } }; NCTX];
+static mut CTX: [Ctx; NCTX] = [const { Ctx { asid: NO_ASID, used: false, filled: false, age: 0, gen: [0; 2], code: [0; CODE_WORDS] } }; NCTX];
 
 /// The cells of the JIT have the address where an exit of a module went the last time, and
 /// they are valid as long as that address has the same module: in this address space, and
@@ -113,7 +117,10 @@ unsafe fn new_gen(i: usize) {
 /// No cell of the JIT is valid any more.
 pub unsafe fn renew() {
     for i in 0..NCTX {
-        new_gen(i);
+        // (one without entries has no cells: `cell_for` comes after a walk)
+        if CTX[i].used {
+            new_gen(i);
+        }
     }
 }
 
@@ -149,7 +156,8 @@ fn ctx_xtlb(i: usize) -> *mut CodeEntry {
 
 #[inline(always)]
 fn ctx_tlb(i: usize) -> *mut TlbEntry {
-    (TLB_BASE as usize + i * TLB_BYTES) as *mut TlbEntry
+    let (base, n) = if i < NCTX_1 { (TLB_BASE, i) } else { (TLB2_BASE, i - NCTX_1) };
+    (base as usize + n * TLB_BYTES) as *mut TlbEntry
 }
 
 /// Slots of pages of code were given up: the entries of the code TLBs forget theirs. An
@@ -189,16 +197,24 @@ unsafe fn flush_ctx(i: usize) {
     }
 }
 
+unsafe fn fill_ctx(i: usize) {
+    if !CTX[i].filled {
+        CTX[i].filled = true;
+        core::ptr::write_bytes(ctx_tlb(i) as *mut u8, 0xff, TLB_BYTES);
+        core::ptr::write_bytes(ctx_xtlb(i) as *mut u8, 0xff, XTLB_SIZE * 32);
+    }
+}
+
 pub unsafe fn init() {
     RANDOM = crate::now().to_bits();
     for i in 0..NCTX {
-        core::ptr::write_bytes(ctx_tlb(i) as *mut u8, 0xff, TLB_BYTES);
-        core::ptr::write_bytes(ctx_xtlb(i) as *mut u8, 0xff, XTLB_SIZE * 32);
         USED[i].fill(0);
-        CTX[i].used = true;
+        CTX[i].used = false;
+        CTX[i].filled = false;
         CTX[i].asid = NO_ASID;
-        flush_ctx(i);
+        new_gen(i);
     }
+    fill_ctx(0);
     // no asid has a TLB yet, not even 0: set_space tells the other CPUs about the first one, too
     CUR_CTX = 0;
     *TLB = ctx_tlb(0);
@@ -222,17 +238,14 @@ pub unsafe fn set_space(pgd: u32, asid: u32) {
             found = true;
             break;
         }
-        // the oldest; one that was never used is older than all
-        if CTX[i].asid == NO_ASID && CTX[best].asid != NO_ASID {
-            best = i;
-        } else if (CTX[i].asid == NO_ASID) == (CTX[best].asid == NO_ASID)
-            && CLOCK.wrapping_sub(CTX[i].age) > CLOCK.wrapping_sub(CTX[best].age)
-        {
+        // the first one without entries (the kernel flushes the ones of a process that ends), or the oldest
+        if CTX[best].used && (!CTX[i].used || CLOCK.wrapping_sub(CTX[i].age) > CLOCK.wrapping_sub(CTX[best].age)) {
             best = i;
         }
     }
     if !found {
         flush_ctx(best);
+        fill_ctx(best);
         #[cfg(feature = "smp")]
         {
             crate::smp::asid_gone(CTX[best].asid);
