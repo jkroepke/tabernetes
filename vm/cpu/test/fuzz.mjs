@@ -34,6 +34,9 @@ const code = (() => {
   }
 })();
 
+// the kinds of the instructions that the interpreter runs in one step
+const JOINED = [...fs.readFileSync(path.join(dir, "../src/seqs.rs"), "utf8").matchAll(/^\s+S\d+: \d ([A-Z][^,]*),$/gm)].map(([, kinds]) => kinds.split(" "));
+
 // what cannot stand anywhere in a program: jumps (jump() makes them), and what the state cannot compare; crypto() has the others
 const NOT = /^(exclusive|br|b|bcond|cbz|tbz|aes|sha2|sha3|sha512|sha512su0|mrs)$/;
 const VECTORS = /^(v3|s3|v2|s2|across|pairwise|vshift|sshift|vcvt|scvt|vindexed|sindexed|copy|tbl|fccmp|fcvt|fp1|fp2)/;
@@ -305,13 +308,33 @@ export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0, ar
     return [...far(p), ...far(q), movz(i, rnd(64)), movz(TURNS, 1 + rnd(pick([8, 300]))), ...body, ...(twice ? [0xf1000400 + rn(TURNS) + TURNS, 0x5400000c + back] : rnd(2) ? [0xd1000400 + rn(TURNS) + TURNS, 0xb5000000 + back + TURNS] : [0xf1000400 + rn(TURNS) + TURNS, 0x54000001 + back])];
   };
 
+  // one of the steps that the interpreter joins, with registers that often are the same
+  const joined = () => {
+    const [b, m, to, ...rest] = Array.from({ length: 26 }, (_, r) => r).sort(() => rnd(3) - 1), few = rest.slice(0, 3), over = 1 + rnd(OVER);
+    const x = () => (rnd(30) ? pick(few) : b), z = () => (rnd(8) ? x() : 31), mem = (op) => op + imm12(64) + rn(b), pair = (op) => op + ((rnd(8) - 4) & 127) * 2 ** 15 + ra(few[0]) + rn(b) + few[1 + rnd(2)];
+    const near = (op) => ({ op, unit: 32, over }), far = (op) => ({ op, unit: 32, over: 400 }), conditions = () => pick([2, 3, 8, 9, 10, 11, 12, 13]);
+    const KIND = {
+      Ax: () => pick([() => 0x91000000 + imm12(4096) + rn(x()) + x(), () => 0xd1000000 + imm12(64) + rn(x()) + x(), () => 0xaa0003e0 + rm(z()) + x(), () => movz(x(), rnd(65536)), () => 0x91000000 + rnd(4) * 2 ** 14 + rn(b) + b, () => 0x10000000 + rnd(64) * 32 + x()])(),
+      Aw: () => pick([() => 0x11000000 + imm12(4096) + rn(x()) + x(), () => 0x2a0003e0 + rm(z()) + x(), () => 0x52800000 + rnd(65536) * 32 + x()])(),
+      Ar: () => pick([0x8b000000, 0xcb000000]) + rm(x()) + (rnd(2) ? imm12(32) : 0) + rn(x()) + x(),
+      C64: () => (rnd(2) ? 0xf100001f + imm12(rnd(2) ? 4096 : 2) : 0xeb00001f + rm(x())) + rn(x()), C32: () => (rnd(2) ? 0x7100001f + imm12(rnd(2) ? 4096 : 2) : 0x6b00001f + rm(x())) + rn(x()),
+      Ubfm: () => 0xd3400000 + rnd(64) * 2 ** 16 + imm12(64) + rn(x()) + x(), Movk64: () => 0xf2800000 + rnd(4) * 2 ** 21 + rnd(65536) * 32 + x(),
+      Ld8: () => mem(0x39400000) + x(), Ld32: () => mem(0xb9400000) + x(), Ld64: () => mem(0xf9400000) + x(), St32: () => mem(0xb9000000) + z(), St64: () => mem(0xf9000000) + z(),
+      Ld64Rx: () => 0xf8606800 + rnd(2) * 2 ** 12 + rm(m) + rn(b) + x(), Lp: () => pair(pick([0xa9400000, 0xa9400000, 0xa8c00000])), Sp: () => pair(pick([0xa9000000, 0xa9000000, 0xa9800000])),
+      Cz: () => near(rnd(2) ? sf() + pick([0x34000000, 0x35000000]) + x() : pick([0x36000000, 0x37000000]) + sf() + rnd(32) * 2 ** 19 + x()),
+      Be: () => near(0x54000000 + rnd(2)), Bc: () => near(0x54000000 + conditions()), BcFar: () => far(0x54000000 + conditions()),
+      BNear: () => ({ op: 0x14000000, unit: 1, over }), Bl: () => ({ op: 0x94000000, unit: 1, over }), Br: () => pick([0xd65f0000, 0xd61f0000]) + rn(to), Blr: () => 0xd63f0000 + rn(to),
+    };
+    return [point(b, !rnd(8)), movz(m, rnd(400)), { op: 0x10000000 + to, unit: 32, over }, ...pick(JOINED).map((kind) => KIND[kind]())];
+  };
+
   const steps = [];
   while (steps.length < count) {
     if (rnd(1000) < arrays) { steps.push(strides()); continue; }
     if (rnd(100) < share) { steps.push(rnd(4) ? floats() : loop(floats)); continue; }
     if (crypt && rnd(100) < crypt) { steps.push(rnd(3) ? loop(rounds) : rounds()); continue; }
     const what = rnd(100);
-    const step = what < 3 ? loop() : what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 57 ? special() : what < 60 ? pick([crypto, crypto, rounds])() : what < 65 ? chain() : what < 85 ? random(pick(what < 77 ? integer : all)) : real();
+    const step = what < 3 ? loop() : what < 15 ? jump() : what < 25 ? comparison() : what < 45 ? plain() : what < 57 ? special() : what < 60 ? pick([crypto, crypto, rounds])() : what < 65 ? chain() : what < 85 ? random(pick(what < 77 ? integer : all)) : what < 95 ? real() : joined();
     if (step.length) steps.push(step);
   }
   const start = [0];

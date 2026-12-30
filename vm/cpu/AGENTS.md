@@ -426,7 +426,7 @@ Joe asked for other designs instead of small steps, measured on his PC (JOK-PC, 
   Node.js and Apache, which had no say in it. It has no code of a program or a libc, only
   which kinds of instructions follow each other. A step does 1.5 instructions. With 120 and 200
   sequences there are fewer steps and no gain (Node.js 556 / 544 / 552 ms, on the M4 273 / 269 ms
-  with 60 / 120).
+  with 60 / 120). Tried again with 240: ["More steps in one"](#more-steps-in-one-2026-12-30-not-kept).
 - **The registers at fixed low addresses**, with the flags and the pointer to the TLB, for the
   loop and the modules: Python 2989 -> 2925 ms, Node.js 711 -> 684 ms.
 - **The addend first in an entry of the TLB**: an instruction less on Arm for each access.
@@ -956,7 +956,26 @@ it is not worth its code on the M4:
 Also slower: a look ahead only from the second or third turn on, and an access that remembers its last page and compares the address
 with it instead of asking the TLB (1.0 to 1.25 times as slow, as many instructions as the look into the TLB).
 
-Open: x86 on a real computer was not measured. Numbers: [BENCH.md](BENCH.md#a-loop-that-looks-ahead-2026-12-29-not-kept).
+On a Ryzen 9 5900X only `loop-dot` (+53 %) and `loop-bytes` (+32 %) gained more than the noise there, which is up to 10 %, and
+no real program did. Numbers: [BENCH.md](BENCH.md#a-loop-that-looks-ahead-2026-12-29-not-kept).
+
+## More steps in one (2026-12-30, not kept)
+
+The loop of the interpreter is 52 % of the time that the thread of the pod is busy in a start of Node.js, 42 % with Java and Redis, 39 %
+with nginx and about 20 % with Python, PostgreSQL and WordPress (Chrome on the M4). V8 itself, with its compilers, is less than 1 % of
+that thread. Two ideas for the loop, and one for fewer interpreted instructions:
+
+- **One `match`.** A sequence costs two jumps through a table, because the `match` with the sequences is in the last arm of the one with the
+  single operations. With one `match` for both, the machine code gets 1 KB smaller, and no start gets faster by more than the noise.
+- **120 and 240 sequences**, on top of the one `match`, chosen from new counts as the 60 were. With 240, a program start takes 13 to 18 %
+  fewer steps, and the machine code grows from 27 to 62 KB. On the M4 the loop takes 4 to 12 % less time, but only Java starts sooner (4 %).
+  The Ryzen has 32 KB of instruction cache: Java starts 4 % and nginx 2 % later there, and the CPU time of all starts grows by 1 %.
+- **More modules**, made after 1/4 and 1/8 of the instructions, also with a V8 that keeps them in its baseline compiler: Java runs 84 and 89 %
+  of its instructions in modules instead of 65 %, and starts no sooner (2.96 / 2.98 / 2.94 s in Node.js, x86 in the cloud) for 38 and 47 %
+  more CPU time. The code of the baseline compiler is hardly faster than the interpreter.
+
+What stays is `joined()` of `test/fuzz.mjs`: it makes the sequences of `src/seqs.rs`, and its programs run each of the 60 at least 100
+times. Without it, 14 of the 240 never ran. Numbers: [BENCH.md](BENCH.md#more-steps-in-one-2026-12-30-not-kept).
 
 ## The price of a module (2026-12-27)
 

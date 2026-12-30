@@ -1883,6 +1883,47 @@ tab of its own:
 The other loops and `stress-*` moved no more than the build before it did against itself. In Node.js on x86 in the cloud: loop-dot 1.98
 times as fast, product 1.39, rows 1.24, bytes 1.22, fixed 1.17, patches 1.15, bodies 1.02, rays 0.99.
 
+## More steps in one (2026-12-30, not kept)
+
+60 (main), 120 and 240 joined steps in the loop of the interpreter, "one" is main with a single `match` (the design is in
+[AGENTS.md](AGENTS.md)). Starts of `mise run bench` in Chrome 159 on an M4, medians in ms of two runs of 6 rounds. The first run had slow
+phases that hit some builds more than others. "again" is the same build as main:
+
+| start | main | again | one | 120 | 240 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nginx | 209, 188 | 194, 188 | 216, 190 | 200, 197 | 200, 186 |
+| Node.js | 277, 213 | 215, 217 | 281, 216 | 281, 211 | 242, 215 |
+| Python | 1204, 1186 | 1180, 1184 | 1186, 1192 | 1208, 1175 | 1176, 1184 |
+| Java | 1074, 1028 | 1017, 1014 | 1040, 997 | 1009, 1006 | 1003, 976 |
+| Redis | 236, 224 | 241, 239 | 269, 189 | 263, 203 | 189, 205 |
+| PostgreSQL | 3798, 3677 | 3692, 3676 | 3715, 3657 | 3787, 3689 | 3741, 3641 |
+| WordPress | 2595, 2318 | 2296, 2330 | 2534, 2362 | 2657, 2287 | 2348, 2292 |
+
+Time in the loop (`hot`), CPU profiles of 3 starts, medians in ms:
+
+| start | M4: main | again | one | 120 | 240 | Ryzen: main | again | 240 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node.js | 100.6 | 106.2 | 97.9 | 92.2 | 92.6 | 194.2 | 200.9 | 198.3 |
+| Java | 422.7 | 426.5 | 397.1 | 394.1 | 376.2 | 935.8 | 929.4 | 969.3 |
+| Redis | 53.1 | 51.9 | 51.2 | 48.8 | 49.2 | 107.2 | 107.5 | 111.9 |
+| Python | 235.9 | 238.0 | 228.8 | 239.6 | 225.9 | 554.9 | 542.5 | 569.2 |
+
+On the Ryzen 9 5900X (Chrome on Windows), 12 rounds against the mean of both main in the same round, with the 95 % range, only what
+excludes zero: 240: Java +3.8 % (1.3 to 6.4), nginx +2.2 % (0.4 to 4.0), CPU time +1.3 % (0.1 to 2.6). 120: Java +4.7 % (1.7 to 7.7),
+PostgreSQL +2.8 % (1.2 to 4.3), CPU time +1.4 % (0.6 to 2.2). One: WordPress +2.4 % (0.5 to 4.4). Longer is worse.
+
+Where the time of a start goes, on the thread of the pod (M4, main, medians of 3 in ms):
+
+| start | total | busy | CPU (the loop and its helpers) | modules | kernel | JavaScript | V8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| nginx | 171 | 67 | 39.8 | 8.8 | 8.2 | 11.9 | 0.6 |
+| Node.js | 306 | 194 | 130.7 | 36.0 | 8.8 | 18.4 | 0.4 |
+| Python | 1276 | 1118 | 323.9 | 752.9 | 15.6 | 29.3 | 0.9 |
+| Java | 1162 | 981 | 617.5 | 320.4 | 18.4 | 36.7 | 2.2 |
+| Redis | 335 | 121 | 72.7 | 19.6 | 14.3 | 15.9 | 0.2 |
+| PostgreSQL | 4028 | 3797 | 1022.7 | 2575.4 | 132.3 | 69.0 | 2.8 |
+| WordPress | 2632 | 2432 | 631.4 | 1575.7 | 131.2 | 88.6 | 6.4 |
+
 ## The first numbers (2026-12-24)
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this
