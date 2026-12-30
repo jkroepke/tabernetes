@@ -31,7 +31,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 )
 
 //go:embed all:_overlay all:_runtime all:tabernetes
@@ -907,29 +906,20 @@ type module struct {
 	Origin                           struct{ Hash string }
 }
 
-// download gets a module. The go command asks the module proxy only once, so a
-// short fault of the network would end the build: this one tries it again.
-func download(path, version string) module {
-	for try := 1; ; try++ {
-		cmd := exec.Command("go", "mod", "download", "-json", path+"@"+version)
-		cmd.Dir = os.TempDir()
-		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-		cmd.Stderr = os.Stderr
-		out, err := cmd.Output()
-		var mod module
-		if jsonErr := json.Unmarshal(out, &mod); err == nil {
-			err = jsonErr
-		}
-		if err == nil {
-			return mod
-		}
-		reason := strings.TrimSpace(err.Error() + ": " + mod.Error) // the go command has it in the JSON, not on stderr
-		if try == 3 {
-			fail("go mod download %s@%s: %s", path, version, reason)
-		}
-		fmt.Fprintf(os.Stderr, "patch: go mod download %s@%s, trying again: %s\n", path, version, reason)
-		time.Sleep(time.Duration(try) * 5 * time.Second)
+// download gets a module.
+func download(path, version string) (mod module) {
+	cmd := exec.Command("go", "mod", "download", "-json", path+"@"+version)
+	cmd.Dir = os.TempDir()
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if jsonErr := json.Unmarshal(out, &mod); err == nil {
+		err = jsonErr
 	}
+	if err != nil {
+		fail("go mod download: %v: %s", err, mod.Error) // the go command has the reason in the JSON, not on stderr
+	}
+	return mod
 }
 
 // vendorPackages adds more packages of a module that Kubernetes vendors.
