@@ -283,6 +283,8 @@ lines and links to `docs/`.
   (`kubectl logs` says so): the host has to give the CPU memory for its decoded
   instructions. Until then a stale one ran without the JIT (one warning in the
   console): pods worked, and everything was 5-10x slower.
+  The same happens with one from before 2026-12-30 beside a newer page and the other way round
+  (the table of the modules has another size), for the 10 minutes that a browser keeps files.
 
 ## Testing without the maintainer's hosts
 

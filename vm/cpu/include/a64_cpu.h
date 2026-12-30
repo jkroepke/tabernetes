@@ -142,7 +142,7 @@ struct a64_info {
  *            imports "env" "memory", "env" "table" and "env" "modules". The
  *            table is the export __indirect_function_table of the CPU; the
  *            slots are 4096 and up, so the host grows the table first when it
- *            is too short (table.grow). The modules are a table of 4097
+ *            is too short (table.grow). The modules are a table of 4096
  *            functions of the type of "f", which goes there too, at
  *            slot - 4096. a64_init() calls jit() with two modules that need
  *            relaxed SIMD and tail calls and may fail to compile: return 0
