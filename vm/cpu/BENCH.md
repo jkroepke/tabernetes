@@ -2014,10 +2014,15 @@ A node (`join --here`) in headless Chrome 159 on an M4, medians of 5 rounds in t
 With one CPU, all three of pgbench were faster in 5 of 5 rounds, in wall time and in CPU time (-10 to -16 %). With 4 CPUs, the CPU time of
 "4 clients write" is the same, so that gain is not sure.
 
+On x86 (JOK-PC, Chrome, two runs, medians of 4 values, `mise run bench`), pods with one CPU, in percent against main, in brackets main against itself:
+PostgreSQL reads +15.0 (-0.9) and writes +14.3 (-1.2). nginx, Node.js, Redis, SQLite and WordPress are within 2 to 3 % of the second main, the starts and
+the CPU time without a clear change. Memory was not measured.
+
 ### Processes that share their jumps (2026-12-30)
 
-`mise run bench` in Chrome 159 on an M4, medians of two runs of 6 rounds in opposite order (12 values, 24 of main, which ran as two builds). "Always a
-list" is the first version, in a run of its own against the main of then (6 values and 12). The upper bound is one number for all address spaces, which is wrong (dpkg fails):
+`mise run bench` in Chrome 159 on an M4, medians of two runs of 6 rounds in opposite order (10 values, because the first round
+does not count, and 20 of main, which ran as two builds). "Always a list" is the first version, in a run of its own against the main of then (4 values and 8). The upper bound
+(8 values and 16) is one number for all address spaces, which is wrong (dpkg fails):
 
 | test | upper bound | always a list | now | now, lowest and highest | main |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -2033,7 +2038,7 @@ list" is the first version, in a run of its own against the main of then (6 valu
 postgres-connect (a connection for each query) and dpkg are not in the suite. CPU time and memory are the same. The table for jumps (`TARGETS`) came between the
 first version and this one, so their columns have different builds of main below them.
 
-Starts and other servers, the same way (12 values for each build; "again" is the same build as main):
+Starts and other servers, the same way (12 values of the starts and 10 of the rest for each build; "again" is the same build as main):
 
 | test | main | again | now |
 | --- | ---: | ---: | ---: |
@@ -2200,6 +2205,70 @@ In the start of Python, compiled pages are 59 % of the instructions and 76 % of 
 V8 starts the optimized function of nearly every page at the same offset of a memory page, so pages of 16 KB (macOS) could let them fight for the same
 sets: the model said 6 instead of 0.75 misses for SQLite. The M4 does not show it. With space of a random size between the functions, SQLite, Lua and Python were as fast
 as before, or 1 % slower.
+
+## Less code in compiled pages (2026-12-30)
+
+Large programs are limited by the instruction cache, so this round looked for code that a page does not need. Counted first, per 100 instructions of the
+program in modules (Node.js, x86 in the cloud):
+
+| | SQLite | Python | start of PostgreSQL | WordPress |
+| --- | ---: | ---: | ---: | ---: |
+| address checks | 25.9 | 26.2 | 25.0 | 33.7 |
+| of these: the same register was checked in an earlier block, near enough for one group | 1.5 | 1.9 | 2.1 | 4.0 |
+| stores of registers | 45 to 49 | | | |
+| of these: the register was stored before in this visit of the page | 6.9 | 13.2 | 15.7 | 14.2 |
+| of these: only jumps forward between the two | 4.2 | 7.1 | 6.7 | 8.8 |
+
+So registers that stay in locals until the page is left, and groups over several blocks, are worth about 1 % each. Four prototypes, none of them kept:
+
+- **ent**: a block that only jumps forward of its own page reach, or the block before it, has no place in the dispatch and no code that loads its registers.
+- **word**: an entry of the TLB has page and host address in one word: 8 instead of 9 Arm instructions for a check, and one load less.
+- **groups**: on top of ent, a group of accesses goes on in later blocks and through copies of its register, and a load can use the check of a store.
+- **split**: a place where a group on the stack crossed a page 8192 times gets no group, and its page is compiled again at once. "split2": after 2048 times.
+
+Arm instructions per instruction of the program (arm64 Node.js in QEMU):
+
+| | main | ent | word |
+| --- | ---: | ---: | ---: |
+| Lua | 9.76 | 9.45 | 9.59 |
+| SQLite | 10.34 | 10.25 | 10.16 |
+
+groups takes away 2 to 3 % of the address checks of Python, PostgreSQL and WordPress, but only 0.5 to 0.6 % of all instructions of SQLite and Lua, for 250 lines. It was
+not measured further.
+
+`mise run bench` in Chrome 159 on an M4, medians of two runs in opposite order (4 values, 8 of main, which ran as two builds; 6 and 12 for starts), in percent
+against main, plus is faster:
+
+| test | ent | word | split | split2 |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite | +0.3 | -3.4 | -11.1 | -12.2 |
+| wordpress-pages | +0.5 | +1.1 | -3.5 | -4.4 |
+| python-compile | +0.3 | 0.0 | -3.9 | -5.1 |
+| python-fannkuch | +0.6 | -3.0 | +1.3 | +2.1 |
+| node-requests | +0.9 | -1.3 | -2.7 | -2.0 |
+| postgres-read | -0.1 | -1.7 | -1.9 | +0.2 |
+| nginx-requests | +2.4 | +1.5 | +0.7 | +2.5 |
+| CPU time of all real programs, the two runs | +2.3, +1.7 | -0.7, 0.0 | -1.5, -0.6 | -2.9, -3.0 |
+
+**Stack frames across a page.** With another length of the environment the stack of a program lies elsewhere. SQLite left its modules 3.4 million times in one place
+and 22,000 times in another, and was 27 % faster there (x86 in the cloud). The M4 shows much less: of 8 places one is 13 % slower for SQLite, of 4 one is 10 % slower
+for WordPress, Redis does not change. split took 6 of 7 such exits away and made SQLite up to 14 % faster in the cloud. On the M4 it is slower at all places, also at the good ones.
+Why was not looked into: this was the third form of the same idea, after "a group split where it keeps crossing a page" and "onward".
+
+**CoreMark decided about ent.** A second run on the M4, on main with "Processes that share their jumps", with three tabs for each build in three orders (6 counted values
+for a tab, 18 for a build; the rest 12 for programs and 18 for starts):
+
+| | main | ent |
+| --- | ---: | ---: |
+| CoreMark, lowest and highest | 14577 to 14911 | 13538 to 13850 (-7.2 %) |
+| its instructions, cycles | | +3.8 %, +6.1 % |
+| CPU time of the starts | | -2.1 %, no overlap |
+| CPU time of Node.js, SQLite, PostgreSQL | | -2.3, -1.3, -0.4 % |
+| node-requests, SQLite, postgres-read, wordpress-pages | | +2.1, +1.4, +1.4, +0.7 %, inside the spread of the tabs |
+
+The starts take as long as before. Why CoreMark gets more instructions in Chrome on the M4 is open: it takes the dispatch as often, has as many blocks and address checks,
+and arm64 Node.js in QEMU runs 1 % fewer instructions with ent, not more. Whoever finds the cause can take ent up again. Its review found one trap: when modules do not call
+each other (`a64_jit_config(3, 0)`), a call back inside the page goes through the dispatch, so its target needs an entry.
 
 ## The first numbers (2026-12-24)
 

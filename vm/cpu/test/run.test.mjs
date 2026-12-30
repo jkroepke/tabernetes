@@ -133,6 +133,21 @@ test("accesses that the JIT checks as a group, across the end of a page", async 
   assert.equal(out[1], out[0]); assert.equal(out[2], out[0]);
 });
 
+test("a call back to a function that the one before it falls into, when modules do not call each other", async () => {
+  // f: cbz x5, g; add x0, x0, #1; g: 20 times add x1, x1, #1; ret; the program: add x2, x2, #1; bl g; add x3, x3, #1; b .
+  const at = 0x10000000, words = new Uint32Array(1024);
+  words.set([0xb4000045, 0x91000400, ...new Array(20).fill(0x91000421), 0xd65f03c0, 0x91000442, 0x97ffffea, 0x91000463, 0x14000000]);
+  for (const [opts, config] of [[{ jit: false }, []], [{ forceJit: true }, []], [{ forceJit: true }, [[3, 0]]], [{ forceJit: true }, [[3, 0], [5, 0]]]]) {
+    const { k, cpu } = await boot(opts), t = k.exec(elf, ["prog", "hello"]);
+    for (const [key, value] of config) cpu.x.a64_jit_config(key, value);
+    t.space.map(at, 4096, 5, new Uint8Array(words.buffer));
+    for (let i = 0; i < 6; i++) k.setReg(t, i, 0n);
+    k.setPc(t, at + 23 * 4);
+    assert.equal(k.run(t, 1000, 3), "budget", t.killed);
+    assert.deepEqual([0, 1, 2, 3].map((i) => k.regN(t, i)), [0, 20, 1, 1], JSON.stringify(config));
+  }
+});
+
 test("small functions that are compiled in the place of their call", async () => {
   const out = [];
   for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {

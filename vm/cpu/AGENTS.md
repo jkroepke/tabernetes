@@ -312,6 +312,10 @@ Tried or counted, and dropped:
 | Calls or jumps of modules at the place of the call, again, for hot pages only | calls 0 to 1.4 %, jumps through a register -3 % (Lua, M4) | What warm programs pay for |
 | One check for a load and a store through the same register | 0.2 to 0.8 % fewer instructions | What warm programs pay for |
 | Empty space between the compiled pages, so that they share fewer sets of the instruction cache | nothing on the M4 | What warm programs pay for |
+| No place in the dispatch for blocks that only jumps forward of their page reach | CPU time of starts -2 %, programs 0 to +2 %, but CoreMark -7 % (M4), cause not known | Less code in compiled pages |
+| A TLB entry in one word, 8 instead of 9 Arm instructions for a check | SQLite and a Python loop -3 % (M4) | Less code in compiled pages |
+| Groups of accesses that go on in later blocks and through copies of the register | 0.5 % fewer instructions for 250 lines | Less code in compiled pages |
+| A group on the stack split where it crossed a page 8192 times, page compiled at once | up to +14 % in the cloud, SQLite -11 % on the M4 | Less code in compiled pages |
 | Smaller or no groups of accesses through SP | fewer bails, pods 1-3 % slower | third run |
 | A group split where it keeps crossing a page | nothing faster, Python +7 % with a compile at once | fifth review |
 | A page compiled again when one missing entry gets hot | PostgreSQL -2 %, Python +1-2 % and more CPU | fourth run |
