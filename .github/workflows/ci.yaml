@@ -2,11 +2,6 @@ name: CI
 
 on:
   workflow_dispatch:
-    inputs:
-      release:
-        description: 'Create a release from main'
-        type: boolean
-        default: false
   pull_request:
   push:
     tags:
@@ -21,11 +16,12 @@ env:
   # module from its repository instead. The same proxy twice is no retry, Go remembers the error.
   GOPROXY: https://proxy.golang.org|direct
 
-# A new push to a pull request cancels its older run. Pushes to main and tags
+# A new push to a pull request cancels its older run, and so does a new state of the
+# release pull request (the job release starts its run). Pushes to main and tags
 # run side by side: only the release job is serialised (create-tag below).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.ref_name == 'semrel/release-main') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_name == 'semrel/release-main' }}
 
 jobs:
   # Build and tests run side by side: the tests of a tab's node need the bundle,
@@ -378,6 +374,8 @@ jobs:
           ENABLE_GITHUB_PULL_REQUEST_SUMMARY_COMMENT: false
           SAVE_SUPER_LINTER_SUMMARY: true
           VALIDATE_ALL_CODEBASE: false
+          # semrel writes it from the titles of the pull requests
+          FILTER_REGEX_EXCLUDE: .*/CHANGELOG\.md$
           VALIDATE_BASH: true
           VALIDATE_BASH_EXEC: true
           VALIDATE_EDITORCONFIG: true
@@ -393,19 +391,17 @@ jobs:
           VALIDATE_SPELL_CODESPELL: true
           VALIDATE_YAML: true
 
-  # Creates a release on every push to main when the repository variable
-  # RELEASES_ENABLED is true (Settings, Secrets and variables, Actions,
-  # Variables). Without it, main can take changes that should not be released
-  # yet, and a manual run on main with the input release creates the release.
+  # Releases with semrel in release PR mode (.semrel.yaml, docs/Releasing.md): every push to
+  # main opens or updates one pull request with the next version. The push that merges it
+  # creates the tag.
   release:
     if: >-
       github.repository_owner == 'jkroepke'
-      && github.ref_name == 'main'
-      && (vars.RELEASES_ENABLED == 'true' || inputs.release)
+      && github.ref == 'refs/heads/main'
     name: Release
     runs-on: ubuntu-26.04
     # One release at a time. A newer push waits here, and an even newer one
-    # replaces the waiting job: its release includes the commits of both.
+    # replaces the waiting job: its run includes the commits of both.
     concurrency:
       group: create-tag
       cancel-in-progress: false
@@ -417,35 +413,81 @@ jobs:
     permissions:
       actions: write
       contents: write
+      pull-requests: write
+    env:
+      # renovate: go=github.com/SemRels/semrel
+      SEMREL_VERSION: v0.32.1
+      # renovate: go=github.com/SemRels/provider-github
+      SEMREL_GITHUB_VERSION: v0.8.2
     steps:
+      # The branch and not the commit of the run: a job that waited must not put
+      # the pull request back to an older state.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
 
-      # Creates the next tag from the conventional commits since the last one
-      # (.releaserc.json).
+      # Built from source, checked by the checksum database of Go. The action of semrel
+      # has no release PR mode and takes its plugins from a registry of its own.
+      - name: Install semrel
+        env:
+          GOBIN: ${{ runner.temp }}/semrel
+        run: |
+          go install "github.com/SemRels/semrel/cmd/semrel@${SEMREL_VERSION}"
+          go install "github.com/SemRels/provider-github/cmd/plugin@${SEMREL_GITHUB_VERSION}"
+          mv "${GOBIN}/plugin" "${GOBIN}/semrel-plugin-provider-github"
+          echo "${GOBIN}" >> "${GITHUB_PATH}"
+
+      - name: Configure Git
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
+
+      # Creates the tag when the release pull request was merged, else does nothing
       - name: Release
+        id: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx -y semantic-release
+        run: semrel release --github-output
 
       # A tag created with GITHUB_TOKEN does not trigger the tag push run of CI,
       # but a workflow_dispatch does. Dispatch CI on the new tag, so it runs
       # exactly once without a GitHub App token (same as tag.yaml). The tag run
       # publishes the release.
       - name: Dispatch CI on the new tag
+        if: steps.release.outputs.released == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          for tag in $(git tag --points-at HEAD --list 'v*'); do
-            gh workflow run ci.yaml --ref "$tag"
-          done
+          TAG: ${{ steps.release.outputs.tag }}
+        run: gh workflow run ci.yaml --ref "${TAG}"
+
+      - name: Open or update the release pull request
+        id: pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: semrel release-pr --github-output
+
+      # The same goes for a pull request of GITHUB_TOKEN: its checks would wait for an
+      # approval. The checks of this run count for it, because they belong to its commit.
+      - name: Dispatch CI on the release pull request
+        if: contains(fromJSON('["created", "updated", "unchanged"]'), steps.pr.outputs.action)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.pr.outputs.branch }}
+        run: gh workflow run ci.yaml --ref "${BRANCH}"
 
   publish:
     name: Publish release
