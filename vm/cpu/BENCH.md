@@ -1985,6 +1985,35 @@ The slowest postgres-read with 13 is 7384 tx/s and the fastest of main 6668. CPU
 `pgbench` alone, 6 s in Node.js (x86 in the cloud, counters): 16,400 switches, 5,200 of them to an address space without a TLB; with 13
 none. 17 million calls of `find_helper`, 4 million of them for code without a module.
 
+**The CPUs of a node** kept 4 until then, too. How many of the switches went to an address space that had been on this CPU before and had lost its
+place (Chromium in the cloud, one run each; the numbers for 13 are computed from how many others ran in between):
+
+| in the node | 1 CPU, 4 places | 1 CPU, 13 | 4 CPUs, 4 places | 4 CPUs, 13 |
+| --- | ---: | ---: | ---: | ---: |
+| from Ready until the first nginx pod is | 7 % | 0.1 % | 4 % | 0.1 % |
+| pgbench, 4 clients | 34 % | 0.2 % | 1 % | 0.1 % |
+| 6 nginx pods at once | 20 % | 0.5 % | 5 % | 0.6 % |
+| 10 s idle | 12 % | 3 % | 7 % | 1 % |
+
+A pod with 4 CPUs: 0.2 % with PostgreSQL, none with Node.js and WordPress.
+
+A node (`join --here`) in headless Chrome 159 on an M4, medians of 5 rounds in turns, ms; "again" is the same build as 4 places:
+
+| | 1 CPU, 4 places | again | 13 | 4 CPUs, 4 places | again | 13 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| pgbench, 4 clients read | 2222 | 2188 | 1927 | 980 | 1002 | 934 |
+| pgbench, 16 clients read | 2466 | 2465 | 2215 | 785 | 741 | 740 |
+| pgbench, 4 clients write | 2194 | 2207 | 1833 | 1060 | 988 | 887 |
+| node Ready | 2595 | 2583 | 2582 | 1363 | 1270 | 1324 |
+| first nginx answers | 5285 | 5159 | 5251 | 3050 | 3074 | 3073 |
+| 6 nginx pods at once | 2058 | 2112 | 1923 | 1252 | 1403 | 1279 |
+| 1200 pipelines of a shell | 759 | 760 | 751 | 247 | 244 | 248 |
+| first start of PostgreSQL | 2971 | 3059 | 2983 | 3190 | 2925 | 3245 |
+| memory of Chrome, MiB | 1937 | 1955 | 1971 | 2173 | 2186 | 2206 |
+
+With one CPU, all three of pgbench were faster in 5 of 5 rounds, in wall time and in CPU time (-10 to -16 %). With 4 CPUs, the CPU time of
+"4 clients write" is the same, so that gain is not sure.
+
 ## Servers under load (2026-12-30)
 
 Where the time goes on the thread of the pod, CPU profiles in Chrome 159 on an M4 before the 13 processes, medians of 3 in ms. "nginx-server" is

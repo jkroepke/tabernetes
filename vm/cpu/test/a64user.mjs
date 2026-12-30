@@ -24,9 +24,10 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   let module = await WebAssembly.compile(typeof wasmPath === "string" ? (await import("node:fs")).readFileSync(wasmPath) : wasmPath);
   const n = opts.cpu ?? 0, [own] = WebAssembly.Module.customSections(module, "cpus");
   if (own) module = await WebAssembly.compile(new Uint8Array(own, 4));
-  // each CPU has its statics in 16 MiB of its own, and the memory of the programs begins behind them
-  const end = CPU_END * (n + 1);
-  memBytes += CPU_END * n;
+  // each CPU has its statics in 16 MiB of its own, and the memory of the programs begins behind all of them: the
+  // first one uses some of the last one's
+  const cpus = own ? new Uint32Array(own, 0, 1)[0] : 1, end = CPU_END * cpus;
+  memBytes += CPU_END * (cpus - 1);
   // the decoded instructions come behind the memory of the programs, and then the code that CPUs share
   const pages = (memBytes + TABLES * (own ? n + 2 : 1)) >>> 16;
   const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: !!own });

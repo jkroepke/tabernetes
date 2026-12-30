@@ -13,8 +13,8 @@ pub const BASE: u32 = CPU_SIZE * ((env!("A64_CPU").as_bytes()[0] - b'0') as u32)
 /// the last 192 KiB: what a CPU shows the others (smp.rs)
 #[cfg(feature = "smp")]
 pub const SMP_AREA: u32 = BASE + 0x00fd_0000;
-/// 4.5 MiB that a CPU has no use for: in the memory of CPU 0 they have what all of them share of
-/// their compiled code (share.rs)
+/// 4.5 MiB: in the memory of CPU 0 they have what all of them share of their compiled code
+/// (share.rs), in that of the others more TLBs
 #[cfg(feature = "smp")]
 pub const SHARE: u32 = 0x0070_0000;
 #[cfg(feature = "smp")]
@@ -56,15 +56,15 @@ pub const STATICS_END: u32 = 0x0010_0000;
 /// 4 TLBs of 16384 entries of 32 bytes
 pub const TLB_BASE: u32 = BASE + 0x0010_0000;
 pub const TLB_END: u32 = BASE + 0x0030_0000;
-/// and 9 more, in the memory that several CPUs share (SHARE)
+/// and 9 more. With several CPUs, CPU 0 has SHARE there, and takes the ones of the last CPU (mmu::init)
 #[cfg(not(feature = "smp"))]
 pub const TLB2_BASE: u32 = 0x0070_0000;
 #[cfg(not(feature = "smp"))]
 pub const TLB2_END: u32 = 0x00b8_0000;
 #[cfg(feature = "smp")]
-pub const TLB2_BASE: u32 = 0;
+pub const TLB2_BASE: u32 = BASE + SHARE;
 #[cfg(feature = "smp")]
-pub const TLB2_END: u32 = 0;
+pub const TLB2_END: u32 = BASE + SHARE_END;
 pub const CPU_END: u32 = BASE + 0x0100_0000;
 /// jump targets: 4096 pages of 1024 bytes
 pub const PAGE_ENTRIES: u32 = BASE + 0x0030_0000;
