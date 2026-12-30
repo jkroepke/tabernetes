@@ -219,7 +219,7 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
 
 /// 0 modules compiled, 1 their bytes, 2 a fused multiply-add was found, 3 calls of
 /// modules, 4 bails, 5 instructions that ran in modules / 1024, 12 to 15 answers of the other thread
-/// (`STAT` in ahead.rs), 16 instructions between two samples
+/// (`STAT` in ahead.rs), 16 instructions between two samples, 18 how often an address space began to share its cells
 #[no_mangle]
 pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
     match key {
@@ -236,6 +236,7 @@ pub unsafe extern "C" fn a64_jit_stat(key: u32) -> u32 {
         20..=29 => jit::DBG[key as usize - 20],
         10 => jit::INLINED,
         17 => jit::WRONG,
+        18 => mmu::JOINED,
         #[cfg(not(feature = "smp"))]
         12..=15 => ahead::STAT[key as usize - 12],
         16 => interp::TICK as u32,
