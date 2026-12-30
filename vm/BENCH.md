@@ -400,6 +400,17 @@ A record has the header of the answer, too, so an answer is a little longer than
 browser: 192 ms with the kernel before, 194 ms with this one (10 each), which is 43 KB larger (gzip).
 In Firefox 162 on a cloud machine the file has 65 -> 233 MB/s.
 
+The release has a limit of 2 KiB, and a busy program gives the host more turns for its answers (`WASM_OWED_NS`). The file
+of 128 MiB with it, AES-128-GCM, 6 passes of 6 rounds per kernel, in turns. Why all of them are faster than the 1215 MB/s
+above, was not looked into:
+
+| extra turns, every 500 us | MB/s | ms of CPU per MB |
+| --- | --- | --- |
+| none | 1489 (1287 to 1607) | 1.04 |
+| always while an answer is on the way (another run, 12 rounds, none: 1459, 1.04) | 1394 (1270 to 1506) | 1.11 |
+| only when another task than the one that asked runs (the release) | 1505 (1283 to 1598) | 1.04 |
+| TLS in nginx | 298 | 3.52 |
+
 ## Runtime API
 
 ### Costs of the API (2026-12-25)

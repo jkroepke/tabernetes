@@ -227,17 +227,18 @@ nginx over HTTPS with AES-128-GCM in Chrome on a Mac with an M4:
 
 | Answer | without | with kernel TLS |
 | --- | --- | --- |
-| a file of 128 MiB | 301 MB/s | 1215 MB/s |
+| a file of 128 MiB | 300 MB/s | 1,500 MB/s |
 | 128 KiB | 2,100 requests/s | 6,900 |
 | 16 KiB | 10,300 requests/s | 19,500 |
 | 4 KiB | 20,000 requests/s | 23,600 |
 | 1 KiB | 26,000 requests/s | 24,900 |
 
-- It works with the images as they are. The OpenSSL 3 of Debian and Alpine
-  has kernel TLS built in.
+- It works with the images as they are: the OpenSSL 3 of Debian and Alpine
+  knows kernel TLS.
 - Other programs can use it when they let OpenSSL send and receive, such as
-  Python with its module `ssl`. Point the variable `OPENSSL_CONF` to a file
-  that turns it on:
+  Python with the sockets of its module `ssl` (not with `asyncio`). Point the
+  variable `OPENSSL_CONF` to a file that turns it on. It takes the place of the
+  `openssl.cnf` of the image, so copy the settings that you need from there:
 
   ```ini
   openssl_conf = init
@@ -252,7 +253,7 @@ nginx over HTTPS with AES-128-GCM in Chrome on a Mac with an M4:
   Do not set it for PostgreSQL 17 and older, or for programs with its library
   libpq: they lose every TLS connection with it. PostgreSQL 18 works.
 
-- Node.js and curl have OpenSSL, but send and receive the encrypted data
+- Node.js and `curl` have OpenSSL, but send and receive the encrypted data
   themselves, and Go programs have TLS of their own. They gain nothing.
 - It is for AES-GCM with TLS 1.2 and 1.3, which most clients choose. Other ciphers
   stay in the program.

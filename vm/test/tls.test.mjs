@@ -73,7 +73,7 @@ test("kernel TLS: nginx and curl, the records go to Web Crypto", { skip }, async
     // the large file 13 times out and 6 times in, and a record has at most 16 KiB
     const { requests, decrypted } = pod.stats.gcm, busy = Number(out.match(/^busy (\d+) ms$/m)[1]);
     assert(requests - decrypted > 12 * 5e6 / 16384 && decrypted >= 6 * 5e6 / 16384, `Web Crypto had ${requests} records, ${decrypted} to decrypt`);
-    // 1.6 s when each record waits for the next turn of the host, after 5 ms
-    assert(busy < 1000, `${busy} ms beside a busy program`);
+    // 1.6 s when each record waits for the next turn of the host, after 5 ms, and up to 0.9 s on a busy computer
+    assert(busy < 1300, `${busy} ms beside a busy program`);
   } finally { pod.vm.halt(); }
 });

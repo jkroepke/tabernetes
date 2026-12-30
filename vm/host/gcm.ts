@@ -5,7 +5,7 @@
 import type { DeviceContext, Pointer } from "./types.ts";
 
 const IRQ_GCM = 7;
-const ENOKEY = 126, EBADMSG = 74, EINVAL = 22, ENODEV = 19;
+const ENOKEY = 126, EBADMSG = 74, EINVAL = 22, ENODEV = 19, EIO = 5;
 const IV = 12;
 
 const num = (x: Pointer) => (typeof x === "bigint" ? Number(x) : x >>> 0);
@@ -58,7 +58,7 @@ export function gcm(stats: Partial<GcmStats> = {}) {
           let i = 0;
           for (const [addr, l] of to) { mem.set(from.subarray(i, i + l), addr); i += l; }
           finish(0);
-        }, () => finish(known.key ? -EBADMSG : -ENOKEY));
+        }, () => finish(!known.key ? -ENOKEY : encrypt ? -EIO : -EBADMSG));
         return 0;
       },
       // the next request that is done: its address, and its error
