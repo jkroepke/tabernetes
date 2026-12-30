@@ -1970,7 +1970,7 @@ The TLBs and jump cells of 13 address spaces instead of 4, and also with cells o
 | node-requests, /s | 2587 | 2537 | 2530 | 2450 |
 | redis-set, /s | 132600 | 132450 | 129870 | 127800 |
 | redis-get, /s | 145120 | 147420 | 146880 | 138420 |
-| sqlite, 1/s | 1.435 | 1.432 | 1.439 | 1.301 |
+| SQLite, 1/s | 1.435 | 1.432 | 1.439 | 1.301 |
 | wordpress-pages, /s | 3.066 | 3.056 | 3.065 | 2.919 |
 | nginx-start, ms | 187 | 177 | 179 | 190 |
 | node-start, ms | 211 | 208 | 209 | 209 |
