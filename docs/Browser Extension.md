@@ -13,7 +13,7 @@ the hosts that the user allowed. It works in Chrome, Edge (from version 137) and
 
 ## For visitors
 
-1. Install the extension: in Edge [from its store](https://microsoftedge.microsoft.com/addons/detail/tabernetes-sidecar/finahdefkaknfjlogdcciahcalbljjel), in Chrome and Firefox [by hand](#install-by-hand).
+1. Install the extension from the store of [Chrome](https://chromewebstore.google.com/detail/tabernetes-sidecar/pbpeckhiikhabncppkhbfmdmbpbilalb) or [Edge](https://microsoftedge.microsoft.com/addons/detail/tabernetes-sidecar/finahdefkaknfjlogdcciahcalbljjel). In Firefox, install it [by hand](#install-by-hand).
 2. Open the page of the lab and click the button of the extension in the toolbar.
 3. Click **Allow this site** and confirm the question of the browser.
 
@@ -26,9 +26,9 @@ copy of the popular images at Google.
 
 ### Install by hand
 
-The extension is not in the stores of Chrome and Firefox yet. Until then, get the folder [`contrib/extension/`](https://github.com/jkroepke/tabernetes/tree/main/contrib/extension) of the repository.
+The extension is not in the store of Firefox yet. Until then, or to try a change, get the folder [`contrib/extension/`](https://github.com/jkroepke/tabernetes/tree/main/contrib/extension) of the repository.
 
-- **Chrome:** open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the folder.
+- **Chrome, Edge:** open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the folder.
 - **Firefox:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on** and choose `manifest.json`.
   Firefox removes it when it closes.
 

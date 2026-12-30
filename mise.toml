@@ -243,15 +243,17 @@ node -e '
 '''
 
 [tasks.extension]
-description = "Pack the browser extension into .build/tabernetes-extension.zip, and without the keys of Firefox into .build/tabernetes-extension-edge.zip"
+description = "Pack the browser extension into .build/tabernetes-extension-chrome-edge.zip and .build/tabernetes-extension-firefox.zip"
 run = '''
 rm -rf .build/tabernetes-extension*
-mkdir -p .build/tabernetes-extension-edge
-(cd contrib/extension && zip -qrX ../../.build/tabernetes-extension.zip . -x "*.md")
-cd .build/tabernetes-extension-edge
-unzip -q ../tabernetes-extension.zip
+mkdir -p .build/tabernetes-extension-chrome-edge
+(cd contrib/extension && zip -qrX ../../.build/tabernetes-extension-firefox.zip . -x "*.md")
+cd .build/tabernetes-extension-chrome-edge
+unzip -q ../tabernetes-extension-firefox.zip
 jq 'del(.background.scripts, .browser_specific_settings)' ../../contrib/extension/manifest.json > manifest.json
-zip -qrX ../tabernetes-extension-edge.zip .
+zip -qrX ../tabernetes-extension-chrome-edge.zip .
+echo "Chrome and Edge: .build/tabernetes-extension-chrome-edge.zip"
+echo "Firefox:         .build/tabernetes-extension-firefox.zip"
 '''
 
 [tasks.lint]
