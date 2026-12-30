@@ -2092,6 +2092,75 @@ columns have 12 values, the last one comes from another run with 6, for Node.js 
 Constants alone: Node.js 2587 and 3400, WordPress 3.026. All starts are the same. Redis starts in about 170 or 238 ms with every build; 42 starts
 with the walk had the slow one 24 times, 84 of main 35 times. In 30 more rounds made only to check that, it was 15 of 30 against 25 of 60, which is chance.
 
+## What warm programs pay for (2026-12-30)
+
+`mise run bench` on an M4 (Chrome 159), two runs of 3 rounds in opposite order, medians of 4 (starts: 6). "targets": the table of the last targets of all
+exits, and the address of the TLB as a parameter of the modules. "short": that and the shorter address checks, which is what was merged.
+
+| test | main | again | targets | short |
+| --- | ---: | ---: | ---: | ---: |
+| python-fannkuch, 1/s | 5.42 | 5.39 | 5.77 | 5.78 |
+| python-nbody, 1/s | 3.28 | 3.25 | 3.53 | 3.49 |
+| python-strings, 1/s | 1.57 | 1.55 | 1.62 | 1.63 |
+| SQLite, 1/s | 1.43 | 1.42 | 1.48 | 1.47 |
+| python-compile, files/s | 63.1 | 63.2 | 63.4 | 65.2 |
+| node-requests, /s | 2586 | 2595 | 2606 | 2677 |
+| node-requests-warm, /s | 3540 | 3610 | 3617 | 3721 |
+| wordpress-pages, /s | 3.05 | 3.05 | 3.09 | 3.17 |
+| postgres-read, tx/s | 7768 | 7851 | 7864 | 7931 |
+| postgres-write, tx/s | 2103 | 2098 | 2079 | 2086 |
+| nginx-requests, /s | 7242 | 7325 | 7298 | 7319 |
+| redis-get, /s | 147059 | 143369 | 145120 | 147059 |
+| CoreMark, it/s | 14874 | 14837 | 14985 | 14881 |
+| nginx-start, ms | 163 | 167 | 163 | 165 |
+| python-start, ms | 1174 | 1174 | 1174 | 1156 |
+| node-start, ms | 212 | 211 | 206 | 211 |
+| java-start, ms | 1029 | 1018 | 1017 | 988 |
+| postgres-start, ms | 3611 | 3607 | 3632 | 3578 |
+| wordpress-start, ms | 2290 | 2293 | 2258 | 2267 |
+| all starts, s of CPU | 19.2 | 19.4 | 19.4 | 19.3 |
+
+Instructions and cycles of all processes of Chrome against main, in percent, means of 6:
+
+| pod | targets | short |
+| --- | ---: | ---: |
+| Python loops | -5.1, -2.7 | -8.6, -2.6 |
+| SQLite | -4.9, -1.9 | -7.6, -1.9 |
+| WordPress | -4.3, -0.9 | -8.4, -2.8 |
+| python-compile | -0.8, +0.2 | -3.6, -1.4 |
+| Node.js | -1.3, -0.3 | -2.9, -0.7 |
+| PostgreSQL | -2.8, -0.4 | -4.1, +0.2 |
+
+What did not help, in Node.js 26 on the same M4, SQLite and Lua alone, ns per instruction of the program:
+
+| | SQLite | Lua |
+| --- | ---: | ---: |
+| main | 0.411 | 0.371 |
+| targets | 0.401 | 0.363 |
+| short | 0.400 | 0.363 |
+| short, calls between pages at their place | 0.395 | 0.361 |
+| and jumps through a register at their place | 0.394 | 0.372 |
+
+Bounds, measured with builds that are wrong on purpose: without any address check 12 to 15 % less time; every exit with twice its code +8 to +15 %; each store of a
+register twice +9 to +11 %, each load of one twice nothing.
+
+**The caches.** The cloud has no M4 with counters, so a plugin of QEMU ran arm64 Node.js with a model of its caches: 192 KB of
+instruction cache with 6 ways, 128 KB for data, branch predictors. The thread of the pod, per 1000 instructions of the host:
+
+| | misses of code | misses of data | wrong branches | wrong indirect branches |
+| --- | ---: | ---: | ---: | ---: |
+| start of Python | 7.4 | 2.0 | 2.5 | 0.9 |
+| start of PostgreSQL | 8.1 | | | |
+| SQLite alone | 0.75 | | | |
+| Lua alone | 0.10 | | | |
+
+In the start of Python, compiled pages are 59 % of the instructions and 76 % of the misses of code. 1.5 MB of their code ran 1000 times or more, 0.7 MB
+10,000 times. About half of the instructions in it are address checks, 17 % loads and stores of registers, 6 % constants.
+
+V8 starts the optimized function of nearly every page at the same offset of a memory page, so pages of 16 KB (macOS) could let them fight for the same
+sets: the model said 6 instead of 0.75 misses for SQLite. The M4 does not show it. With space of a random size between the functions, SQLite, Lua and Python were as fast
+as before, or 1 % slower.
+
 ## The first numbers (2026-12-24)
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this

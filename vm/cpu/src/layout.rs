@@ -75,8 +75,11 @@ pub const PAGE_META: u32 = BASE + 0x00b8_0000;
 pub const PAGE_HT: u32 = BASE + 0x00b9_0000;
 /// 16 TLBs for code of 1024 entries of 32 bytes
 pub const XTLB_BASE: u32 = BASE + 0x00ba_0000;
-/// 1024 x 128 cells of 16 bytes of the JIT: where an exit of a module went the last time
+/// 992 x 128 cells of 16 bytes of the JIT: where an exit of a module went the last time
 pub const CELLS: u32 = BASE + 0x00c2_0000;
+/// 4096 copies of cells, by the address of the target: for an exit that went somewhere else the last time (the jump
+/// of an interpreter to its next handler, a function with many callers that returns with a jump)
+pub const TARGETS: u32 = BASE + 0x00e1_0000;
 /// 1024 maps of 1024 bytes of the JIT: the block of a module that an instruction starts
 pub const BLOCK_MAPS: u32 = BASE + 0x00e2_0000;
 /// where the JIT writes a module

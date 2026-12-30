@@ -4,7 +4,7 @@
 //! writes it through, a memory access checks the TLB inline with one compare, and whatever
 //! is not the fast path leaves the module ("bail"): the interpreter runs that instruction.
 //!
-//!   f(regs, pc, budget, depth) -> budget left
+//!   f(tlb, pc, budget, depth, block) -> budget left
 //!
 //! A module calls the module of the next page itself. The pc is a parameter there and is
 //! only stored where the interpreter or a caller needs it, and the flags are left in FLAGS
@@ -49,6 +49,8 @@ const MADE_BEFORE: u32 = 2;
 pub unsafe fn first() -> u32 {
     (price(0) / 4).max(1)
 }
+/// Address checks as on an Arm host (tests)
+pub static mut ARM: bool = false;
 /// 0 / 0 is a NaN with the sign bit on x86 and without it on Arm, and the engines hand it on.
 fn arm_host() -> bool {
     let zero = core::hint::black_box(0f64);
@@ -213,11 +215,12 @@ pub static mut INLINED: u32 = 0;
 /// first slot of the modules in the table of the CPU
 pub const SLOT_BASE: u32 = 4096;
 /// slot of the modules of `init`
-const PROBE_SLOT: u32 = 4096;
+const PROBE_SLOT: u32 = 4095;
 /// size of the table of the modules: the slots and that one
 const TABLE: u32 = PROBE_SLOT + 1;
 
-type Module = extern "C" fn(*mut crate::Regs, u64, i32, u32, u32) -> i32;
+/// The first argument is the TLB, or with several CPUs the start of the memory of this one.
+type Module = extern "C" fn(u32, u64, i32, u32, u32) -> i32;
 #[inline(always)]
 unsafe fn module(slot: usize) -> Module {
     core::mem::transmute(SLOT_BASE as usize + slot)
@@ -234,7 +237,7 @@ unsafe fn full(src: &Source, n: usize, i: usize) -> bool {
 }
 /// cells of a page
 const NCELLS: u32 = 128;
-const CELL_GROUPS: u32 = (BLOCK_MAPS - CELLS) / (NCELLS * 16);
+const CELL_GROUPS: u32 = (TARGETS - CELLS) / (NCELLS * 16);
 /// the exits of a module, as labels around the default block
 const X_CALL: u32 = 1;
 const X_RET: u32 = 2;
@@ -242,7 +245,7 @@ const X_JUMP: u32 = 3;
 const BODY: u32 = JIT_BUF + 0x2000;
 const BODY_LIMIT: u32 = JIT_BUF_END - 0x1_0000;
 
-// Locals: the five parameters (0, the address of the registers, is not used), then what a
+// Locals: the five parameters (0: `Module`), then what a
 // module uses.
 /// the address where the module starts
 const L_PC: u32 = 1;
@@ -280,8 +283,9 @@ const GB: u32 = 55;
 const CC: u32 = 56;
 /// host address of the lowest byte of a group of reads, of writes
 const HG: u32 = 57;
-/// An exit to another module: its cell * 16, and for a call the index of the instruction after it from
-/// bit 11 and what the dispatch takes for the block there from bit 21.
+/// An exit to another module. A jump or a return: the address of its cell (several CPUs: in the memory of the CPU). A call:
+/// the number of the cell * 16, the index of the instruction after it from bit 11 and what the dispatch takes for
+/// the block there from bit 21.
 const SITE: u32 = 59;
 /// where the dispatch goes (`Jit::block_at`); at a bail the instruction to interpret, with
 /// the number of instructions of the block before it from bit 10
@@ -835,6 +839,9 @@ struct Jit {
     /// the 128 cells of the page, and how many exits have one
     cells: u32,
     ncells: u32,
+    /// the branches of the exits that the engine is told about: the place in the body, and is it likely
+    hints: [(u32, u8); 8],
+    nhints: usize,
     /// the local of the module for each local of the JIT (0: not used yet), the types of
     /// the locals of the module and their number with the parameters
     lmap: [u16; N_LOCALS],
@@ -1218,6 +1225,12 @@ impl Jit {
     unsafe fn simd(&mut self, op: u32) {
         self.b(0xfd);
         self.u(op);
+    }
+    /// The next instruction is a branch that is mostly (not) taken. Without it the engine keeps what lives
+    /// across the call of a helper on the stack, for the usual way around the call, too.
+    unsafe fn hint(&mut self, likely: bool) {
+        self.hints[self.nhints] = (self.p as u32 - BODY, likely as u8);
+        self.nhints += 1;
     }
     unsafe fn if_(&mut self) {
         self.b(0x04);
@@ -1947,6 +1960,9 @@ impl Jit {
                 kind = X_JUMP;
             }
         }
+        if kind != X_CALL {
+            site += self.cells - BASE;
+        }
         self.c32(site);
         self.set(SITE);
         self.br_exit(kind);
@@ -2188,13 +2204,25 @@ impl Jit {
     unsafe fn access_at(&mut self, a: u32, size: u32, write: bool) {
         self.cnt(2);
         let p0 = self.p;
-        self.get(TLB);
+        self.get(if cfg!(feature = "smp") { TLB } else { 0 });
         self.get(a);
         self.b(0xa7);
-        self.c32(12 - 5);
-        self.b(0x76);
-        self.c32((mmu::TLB_MASK as u32) << 5);
-        self.b(0x71);
+        // On Arm, V8 takes a field out of a register in one instruction and shifts it in the addition, and it compares an
+        // exclusive or with 0 in one: 10 instructions for a check, not 12. On x86 the first form is the shorter one.
+        let arm = ARM || arm_host();
+        if arm {
+            self.c32(12);
+            self.b(0x76);
+            self.c32(mmu::TLB_MASK as u32);
+            self.b(0x71);
+            self.c32(5);
+            self.b(0x74);
+        } else {
+            self.c32(12 - 5);
+            self.b(0x76);
+            self.c32((mmu::TLB_MASK as u32) << 5);
+            self.b(0x71);
+        }
         self.b(0x6a);
         self.tee(E);
         self.mem(0x29, 3, if write { offset_of!(mmu::TlbEntry, w) } else { offset_of!(mmu::TlbEntry, r) } as u32);
@@ -2205,6 +2233,10 @@ impl Jit {
         }
         self.c64(12);
         self.b(0x88);
+        if arm {
+            self.b(0x85);
+            self.c64(0);
+        }
         self.b(0x52);
         self.bail_if();
         if COUNT {
@@ -5531,6 +5563,7 @@ impl Jit {
             self.c64(!0xfff);
             self.b(0x83);
             self.set(PBASE);
+            #[cfg(feature = "smp")]
             if self.lmap[TLB as usize] != 0 {
                 self.own(TLB_AT);
                 self.mem(0x28, 2, off(TLB_AT));
@@ -5609,12 +5642,36 @@ impl Jit {
             7, 5, 1, 1, b'f', 0, 0, // export "f"
             10, // code
         ];
-        let hlen = HEAD.len() as u32 + leb(1 + leb(func) + func) + 1 + leb(func);
+        // the hints, as a section in front of the code
+        const HINTS: &[u8] = b"\x19metadata.code.branch_hint\x01\0";
+        let mut hints = 0;
+        for i in 0..self.nhints {
+            hints += leb(self.hints[i].0 + pro) + 2;
+        }
+        if hints != 0 {
+            hints += HINTS.len() as u32 + 1;
+        }
+        let hlen = HEAD.len() as u32 + if hints != 0 { 1 + leb(hints) + hints } else { 0 } + leb(1 + leb(func) + func) + 1 + leb(func);
         let start = BODY - pro - hlen;
         self.p = start as *mut u8;
-        for x in HEAD {
+        for &x in &HEAD[..HEAD.len() - 1] {
             self.b(x);
         }
+        if hints != 0 {
+            self.b(0);
+            self.u(hints);
+            for &x in HINTS {
+                self.b(x);
+            }
+            self.b(self.nhints as u8);
+            for i in 0..self.nhints {
+                let (at, likely) = self.hints[i];
+                self.u(at + pro);
+                self.b(1);
+                self.b(likely);
+            }
+        }
+        self.b(HEAD[HEAD.len() - 1]);
         self.u(1 + leb(func) + func);
         self.b(1);
         self.u(func);
@@ -5711,7 +5768,7 @@ impl Jit {
     /// Puts the arguments of the next module and its index in the table on the stack.
     /// Branches to the enclosing block if there is no budget (a bail makes it negative) or
     /// no module for NPC.
-    unsafe fn next_module(&mut self, deeper: u32) {
+    unsafe fn next_module(&mut self, call: bool) {
         self.get(L_LEFT);
         self.c32(0);
         self.b(0x4c);
@@ -5719,13 +5776,14 @@ impl Jit {
         self.u(0);
         // is the next pc the one of the cell?
         self.get(SITE);
-        self.c32((NCELLS - 1) * 16);
-        self.b(0x71);
-        let mut cells = self.cells;
+        let mut cells = 0;
+        if call {
+            self.cell_of_call();
+            cells = (self.cells - BASE) & 0xfff;
+        }
         if cfg!(feature = "smp") {
             self.get(0);
             self.b(0x6a);
-            cells -= BASE;
         }
         self.tee(E);
         self.mem(0x29, 3, cells);
@@ -5734,33 +5792,81 @@ impl Jit {
         self.b(0x85);
         self.get(NPC);
         self.b(0x52);
+        self.hint(false);
         self.if_();
         self.dbg(5);
+        self.target_of();
+        self.if_();
+        self.get(E);
+        self.get(I0);
+        self.simd(0);
+        self.u(3);
+        self.u(TARGETS - BASE);
+        self.simd(11);
+        self.u(3);
+        self.u(cells);
+        self.b(0x05);
         self.regs();
         self.get(NPC);
         self.mem(0x37, 3, 256);
         self.regs();
         self.get(E);
-        self.c32(cells);
-        self.b(0x6a);
+        if cells != 0 {
+            self.c32(cells);
+            self.b(0x6a);
+        }
         self.c32(0);
         self.cpu_call(find_helper);
         self.b(0x45);
         self.b(0x0d);
-        self.u(1);
+        self.u(2);
         self.end();
-        self.regs();
+        self.end();
+        self.get(0);
         self.get(NPC);
         self.get(L_LEFT);
         self.get(L_DEPTH);
-        if deeper != 0 {
-            self.c32(deeper);
+        if call {
+            self.c32(1);
             self.b(0x6a);
         }
         self.get(E);
         self.mem(0x28, 2, cells + 12);
         self.get(E);
         self.mem(0x28, 2, cells + 8);
+    }
+    /// An i32 on the stack that is not zero if TARGETS has the module for NPC. The place of its entry is in I0.
+    unsafe fn target_of(&mut self) {
+        self.get(NPC);
+        self.b(0xa7);
+        self.tee(I0);
+        self.get(I0);
+        self.c32(12);
+        self.b(0x76);
+        self.b(0x73);
+        self.c32(2);
+        self.b(0x74);
+        self.c32(0xfff0);
+        self.b(0x71);
+        if cfg!(feature = "smp") {
+            self.get(0);
+            self.b(0x6a);
+        }
+        self.tee(I0);
+        self.mem(0x29, 3, TARGETS - BASE);
+        self.own(XGEN_AT);
+        self.mem(0x29, 3, off(XGEN_AT));
+        self.b(0x85);
+        self.get(NPC);
+        self.b(0x51);
+    }
+    /// SITE of a call on the stack: the address of the cell without its low 12 bits. They are the offset of the
+    /// accesses, because on arm64 the rest is one instruction then.
+    unsafe fn cell_of_call(&mut self) {
+        self.c32((NCELLS - 1) * 16);
+        self.b(0x71);
+        self.c32((self.cells - BASE) & !0xfff);
+        self.b(0x6a);
     }
     /// The code behind the exits: what `turns` does between two modules. A jump of
     /// the program calls the module of its target as a tail call, a call calls it, and a
@@ -5789,7 +5895,7 @@ impl Jit {
                 self.cpu_call(callee_helper);
                 self.b(0x1a);
             }
-            self.next_module(1);
+            self.next_module(true);
             self.b(0x11);
             self.u(0);
             self.u(0);
@@ -5855,6 +5961,12 @@ impl Jit {
             self.b(0x6a);
             self.set(L_DEPTH);
         }
+        // too many callers: it goes on as a jump
+        self.get(SITE);
+        self.cell_of_call();
+        self.c32((self.cells - BASE) & 0xfff);
+        self.b(0x6a);
+        self.set(SITE);
         self.br(1);
         // a return: the module that called checks where it went
         self.b(0x0b);
@@ -5882,7 +5994,7 @@ impl Jit {
             self.dbg(4);
             self.b(0x02);
             self.b(0x40);
-            self.next_module(0);
+            self.next_module(false);
             self.b(0x13);
             self.u(0);
             self.u(0);
@@ -5976,6 +6088,12 @@ impl Jit {
     }
 }
 
+/// the place of a target in TARGETS, as in `Jit::target_of`
+fn target_of(pc: u64) -> u32 {
+    let pc = pc as u32;
+    TARGETS + ((pc ^ pc >> 12) << 2 & 0xfff0)
+}
+
 /// Finds the module for the pc of the registers and puts it into a cell; 0 if there is none.
 extern "C" fn find_helper(r: *mut crate::Regs, cell: u32, _: i32) -> i32 {
     unsafe {
@@ -5985,6 +6103,7 @@ extern "C" fn find_helper(r: *mut crate::Regs, cell: u32, _: i32) -> i32 {
                 *(cell as *mut u64) = mmu::cell_for(pc, false);
                 *((cell + 8) as *mut u32) = slot as u32;
                 *((cell + 12) as *mut u32) = number(slot, pc);
+                *(target_of(pc) as *mut [u64; 2]) = *(cell as *const [u64; 2]);
                 1
             }
             None => 0,
@@ -6175,7 +6294,7 @@ pub unsafe fn init() {
     FUSED = 0;
     RELAXED = crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0;
     if RELAXED {
-        FUSED = module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0, 0) as u32;
+        FUSED = module(PROBE_SLOT as usize)(0, 0, 0, 0, 0) as u32;
     }
     // -1 * -1: the high half is 0 with signs, and 2^64 - 2 without
     j.p = BODY as *mut u8;
@@ -6196,7 +6315,7 @@ pub unsafe fn init() {
     }
     j.b(0x0b);
     let (start, len) = j.assemble(false);
-    WIDE = crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0 && module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0, 0) == 1;
+    WIDE = crate::jit(start, len, SLOT_BASE + PROBE_SLOT) != 0 && module(PROBE_SLOT as usize)(0, 0, 0, 0, 0) == 1;
     // tail calls: a module with one that never runs must compile and run
     j.p = BODY as *mut u8;
     j.c32(0);
@@ -6213,7 +6332,7 @@ pub unsafe fn init() {
     j.b(0x0b);
     let (start, len) = j.assemble(false);
     let can = crate::jit(start, len, SLOT_BASE + PROBE_SLOT);
-    CHAIN = can != 0 && module(PROBE_SLOT as usize)(core::ptr::null_mut(), 0, 0, 0, 0) == 1;
+    CHAIN = can != 0 && module(PROBE_SLOT as usize)(0, 0, 0, 0, 0) == 1;
     // they work, and the page ends at one that goes to another module: only the host knows
     TAIL = CHAIN && can & 2 == 0;
 }
@@ -6549,6 +6668,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         j.start = i;
         j.cur = i;
         j.p = BODY as *mut u8;
+        j.nhints = 0;
         j.extra = 0;
         j.xread = 0;
         j.xwritten = 0;
@@ -6667,6 +6787,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     j.lmap = [0; N_LOCALS];
     j.nloc = PARAMS as u16;
     j.p = BODY as *mut u8;
+    j.nhints = 0;
     j.extra = 0;
     // the loop around the dispatch, the blocks of the exits (a jump, a return, a call), the
     // default block, the one before it, one or two blocks per basic block, the dispatch
@@ -6981,7 +7102,8 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
 /// the instruction at the pc is one for the interpreter.
 #[inline(always)]
 pub unsafe fn enter(r: *mut crate::Regs, slot: usize, pc: u64, before: i32) -> i32 {
-    let mut left = module(slot)(r, pc, before, 0, number(slot, pc));
+    let first = if cfg!(feature = "smp") { r as u32 } else { *mmu::TLB as u32 };
+    let mut left = module(slot)(first, pc, before, 0, number(slot, pc));
     if left < -(BAILED as i32 / 2) {
         left += BAILED as i32;
         BAIL = 1;

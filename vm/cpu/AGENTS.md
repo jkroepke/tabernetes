@@ -68,7 +68,7 @@ same pull request.
   check of an instruction, and in `hot` a check that fails just returns 0.
 - **JIT** (`src/jit.rs`): once the interpreter ran so many instructions of a page that a module is worth
   [its price](#the-price-of-a-module-2026-12-27) (counted by samples: every 1024 instructions, the
-  page that runs gets them all) the page becomes one Wasm module with one function `f(regs, pc, budget, depth, block)`: a
+  page that runs gets them all) the page becomes one Wasm module with one function `f(tlb, pc, budget, depth, block)`: a
   `br_table` over its blocks, then the blocks in the order of the page. The number of the
   block that an instruction starts comes out of a map in memory, a byte per instruction
   (`BLOCK_MAPS`, 1024 maps; modules with the same blocks share one, and a module with more
@@ -142,7 +142,9 @@ same pull request.
   2026-12-28 it was a small one in the bits 48 and up, `n << 48` fitted an empty cell, and any
   program could end its machine that way. A look at those bits at every exit closed that as
   well, and made a jump between two modules slower (120 million of them, Node.js in the cloud,
-  median of 6: 667 -> 828 ms); the random number costs nothing there. A cell that does not fit calls `find_helper`, which looks into the code TLB. The
+  median of 6: 667 -> 828 ms); the random number costs nothing there. A cell that does not fit
+  looks into `TARGETS`, a table of copies of cells by the address of the target, which all exits share, and copies the entry
+  (since 2026-12-30). Only then it calls `find_helper`, which looks into the code TLB and fills both. The
   modules are in a table of their own with a fixed size whose entries are typed function
   references that are never null (`../host/jit.ts`), so the engine does not check the
   type (V8 still compares the bounds). A module has the code of its exits once, not at every exit. A
@@ -230,13 +232,18 @@ Not there or different:
   there: the scalar half precision FCVTZ with a fixed point, flags of FCMLA by element
   on half precision with Q=0, FJCVTZS of a denormal with FZ.
 - `test/fuzz.mjs`: random programs of random instructions, with jumps, calls, loops, faults and
-  pieces of the code of busybox in them. Each one runs in nine ways: one instruction at a
+  pieces of the code of busybox in them. Each one runs in ten ways: one instruction at a
   time, the handlers alone, `hot` without sequences, `hot`, only modules, modules without windows, both with a low
   limit, and two of these with budgets of 1 to 200 instructions. All must end with the same
   registers, flags and memory and have the same faults at the same places, with the same registers there.
-  `--floats 90 --steps 3000` computes with floats most of the time, `--flush 1` with flush to zero. After a change of
+  `--floats 90 --steps 3000` computes with floats most of the time, `--flush 1` with flush to zero, and `--far 150 --steps 4000`
+  calls functions in 48 other pages, which call and jump on through a table. After a change of
   `hot.rs`, `interp.rs` or `jit.rs`: `node test/fuzz.mjs --seed 1 --count 20`. `node --test` runs
-  three programs.
+  eight programs.
+- `test/jumps.mjs`: small functions at random addresses that jump to and call each other, while a kernel maps other pages, takes pages
+  away, writes code, changes the address space and FPCR, and flushes. It is for the cells of the exits: `node test/jumps.mjs --count 20` after a change
+  of them, of `XGEN` or of `flush_range`. It finds each of four planted bugs (no number of the address space in `TARGETS`, a flush or a change of FPCR that keeps
+  the cells, a compare of 32 bits), and `run.test.mjs` only one.
 - `test/ops.mjs [--n 3] [--only regex] [--browser] [build ...]`: ns per instruction for each group of vector and
   float instructions (`test/ops.S`), one column per build. For a new group, add a line there first. With `--loops`: ns
   per call of inner loops as programs have them (`test/loops.c`). An instruction can be fast in a row of itself and slow there.
@@ -271,6 +278,8 @@ Kept, and why it is so:
 | Small functions in the place of their call | Python -7 to -15 % on x86, nothing on an M1 | eighth |
 | CRC32 with 8 tables in the module | 268 -> 1108 MB/s | CRC32 |
 | The table at the top of a module has an entry per block | glibc tools 1597 -> 1469 ms, less CPU | tenth |
+| A table of the last targets of all exits, for an exit that goes somewhere else than the last time | Python loops +7 %, SQLite +4 % (M4) | What warm programs pay for |
+| Address checks of 10 instructions on Arm, not 12 | WordPress, Node.js and compiling in Python +3 % (M4) | What warm programs pay for |
 | The TLBs and jump cells of 13 processes, not of 4 | PostgreSQL with 4 clients +16 % | Programs with several processes |
 | An instruction that is no entry takes the mark of a bail back | a shell script 1302 -> 1213 ms | eleventh |
 | 64 tries for a block map, not 8 | none of 954 modules of MySQL without one, before 48 | eleventh |
@@ -300,6 +309,9 @@ Tried or counted, and dropped:
 | A cache of 4096 targets in `find_helper` | PostgreSQL -4 % (M4) | Servers under load |
 | Loads of constants beside the code in the loop of the interpreter | WordPress -1.3 %, Node.js 0 to 3 % (M4) | Servers under load |
 | A cell for each target of an exit | nginx, Node.js and WordPress -4 to -8 %, SQLite -13 % (M4) | Servers under load |
+| Calls or jumps of modules at the place of the call, again, for hot pages only | calls 0 to 1.4 %, jumps through a register -3 % (Lua, M4) | What warm programs pay for |
+| One check for a load and a store through the same register | 0.2 to 0.8 % fewer instructions | What warm programs pay for |
+| Empty space between the compiled pages, so that they share fewer sets of the instruction cache | nothing on the M4 | What warm programs pay for |
 | Smaller or no groups of accesses through SP | fewer bails, pods 1-3 % slower | third run |
 | A group split where it keeps crossing a page | nothing faster, Python +7 % with a compile at once | fifth review |
 | A page compiled again when one missing entry gets hot | PostgreSQL -2 %, Python +1-2 % and more CPU | fourth run |
@@ -695,6 +707,23 @@ Profiles and numbers are in [BENCH.md](BENCH.md#servers-under-load-2026-12-30). 
   With two operations for them in the loop, Node.js gained nothing alone, 3 % more on top of the walk, and pages of WordPress lost 1.3 to 1.6 %. Not kept.
 - **Exits with several targets** call `find_helper` about 100 times per request of nginx and 800 times per request of Node.js. That is under 2 % of the time of
   nginx and Node.js on the M4, and both ways to call it less often made other programs slower.
+
+## What warm programs pay for (2026-12-30)
+
+Warm programs run almost only compiled code, 5 to 11 times slower than Docker. The numbers are in [BENCH.md](BENCH.md#what-warm-programs-pay-for-2026-12-30).
+
+- **An exit with several targets** called `find_helper` nearly every time: the jump of an interpreter to its next handler, a function with many callers
+  that returns with a jump. Earlier tries gave each exit more cells (more work at every exit) or put a table into `find_helper` (the call
+  itself is the cost). Now the exit looks into `TARGETS` when its cell does not fit, in the module, and only then calls. Three of four such exits end there.
+- **An address check is half of the compiled code that runs often**: 12 Arm instructions, about 4 checks per 100 instructions of the
+  program. A check that costs nothing would make the programs 12 to 15 % faster (measured by leaving them out). Two instructions
+  less each came from forms that V8 has a single instruction for (`Jit::access_at`).
+- **Loops gain from fewer instructions, large programs from less code.** Loops run 5.5 instructions per
+  cycle on the M4, large programs 3.5. A model of the caches (QEMU) says why: 7 to 8 of 1000 instructions of a Python or PostgreSQL start miss
+  the instruction cache of 192 KB, three of four of them in compiled pages, where 0.7 MB run often. So an idea that adds code to each
+  page has to win more than it looks like in a loop: calls at their place gave Lua 0.4 % and add 8 % misses.
+- The shorter check did nothing in SQLite and Lua alone in Node.js. Only the whole suite showed what it is good for.
+- `test/jumps.mjs` checks the cells and `TARGETS`.
 
 ## A flush of the TLB writes only what is in it (2026-12-27)
 
