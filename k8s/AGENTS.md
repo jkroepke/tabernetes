@@ -717,6 +717,9 @@ request. Paths start at the root of the repository, or are names of files in `k8
   - One garbage collection, 65-90 ms, almost all of it idle marking: Go returns to JavaScript only when it is
     done, so the messages of the pod wait. The slow Redis starts of `mise run bench` were that. Less garbage
     of kubectl moves it to another pod of the suite (Python), it does not go away.
+    Tried and dropped: later collections in a quiet moment too, once half of the garbage is there (headless Chromium
+    in the cloud, 2.5 s between the pods, 4 rounds). With cheaper kubectls the collection hit only 1 of 12 short
+    starts anyway, and there were 17 instead of 12 collections.
 
 - **No method is called by its name** (2026-12-25): while one reachable
   function does that, the linker keeps every exported method of every type.
