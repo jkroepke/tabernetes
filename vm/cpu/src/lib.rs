@@ -186,6 +186,7 @@ pub unsafe extern "C" fn a64_code_changed(start: u32, end: u32) {
 /// (tests), 8 with 0: no code for the crypto instructions, 9 with 0: none for the ones of
 /// jit_simd.rs (both to compare), 13 with 0: a jump to another page returns to `turns`, a call does not
 /// (as in Safari 27.0 to 27.2), 14 with 1: address checks as on an Arm host (tests). a64_init() sets 3 and 13 again, so `JIT_CONFIG` of a pod cannot change them.
+/// 15 after how many cells an address space looks for others with the same code (tests, `mmu::look_for_group`).
 /// Drops all decoded and compiled code. Another thread that compiles
 /// (`ahead.rs`) does not know the ones from 3 on.
 #[no_mangle]
@@ -211,6 +212,7 @@ pub unsafe extern "C" fn a64_jit_config(key: u32, value: u32) {
         12 => jit::WINDOWS = value != 0,
         13 => jit::TAIL &= value != 0,
         14 => jit::ARM = value != 0,
+        15 => mmu::wait(value as i32),
         20 => jit::COUNT = value != 0,
         _ => {}
     }

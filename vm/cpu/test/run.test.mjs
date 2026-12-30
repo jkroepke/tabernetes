@@ -385,6 +385,7 @@ test("processes that run the same pages of code, and then not the same any more"
   const CODE = 0x10000000, PAGES = 64, SPACES = 6;
   for (const opts of [{ jit: false }, { threshold: 20 }]) {
     const { k, cpu } = await boot(opts), { u32 } = cpu;
+    cpu.x.a64_jit_config(15, 800);
     let seed = 11, ended = 0;
     const random = (n) => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0, (seed >>> 16) % n);
     // three versions of each page: x3 += a number, and on to the next page. The last one goes back x4 times.

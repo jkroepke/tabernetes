@@ -88,20 +88,23 @@ struct Ctx {
     age: u32,
     /// the one of GROUPS that it is in
     group: usize,
-    /// cells made since it looked for a group the last time, and how many it takes to look again
-    made: u32,
-    wait: u32,
+    /// how many cells it makes until it looks for a group (again), below 0, and how many it takes the next time
+    made: i32,
+    wait: i32,
     /// the last question of its group that it looked at
     answered: u32,
 }
 
-static mut CTX: [Ctx; NCTX] = [const { Ctx { asid: NO_ASID, used: false, filled: false, age: 0, group: 0, made: 0, wait: WAIT, answered: 0 } }; NCTX];
+static mut CTX: [Ctx; NCTX] = [const { Ctx { asid: NO_ASID, used: false, filled: false, age: 0, group: 0, made: 0, wait: 0, answered: 0 } }; NCTX];
 
 /// Processes that run the same code (the ones of a server that forks) share their cells. They are a group:
 /// each page that has a cell of its number is mapped, to the same memory, in all of its address spaces. An address
 /// space looks that up in its page tables when it joins, and for a page that is new when it runs the next time
 /// (`ASKED`): never in the ones of another, which may have ended without a word. A flush of such a page, or of
 /// everything, makes it leave. So an exit of a module has nothing more to check than without groups.
+///
+/// A list of its pages is work for each cell, so an address space begins one only after many cells, and if
+/// others run beside it (`look_for_group`). A program that is alone never has one.
 struct Group {
     /// see XGEN
     gen: [u64; 2],
@@ -110,8 +113,10 @@ struct Group {
     /// the pages that have cells of `gen`: a hash of their number, and how many are in LISTS
     code: [u32; CODE_WORDS],
     n: usize,
-    /// more than the list has room for: nobody can join
-    full: bool,
+    /// there is a cell
+    cells: bool,
+    /// it has a list, and the list has room: others can join. Else `code` alone says which pages have cells
+    lists: bool,
     /// cells that were not made because another address space of the group did not say yet that it has the page
     refused: u32,
     /// pages that got no cell for that reason, by the hash of their number, and the last of QUESTIONS (0: none)
@@ -127,20 +132,41 @@ struct Asked {
 }
 const ASKED: usize = 256;
 static mut QUESTIONS: u32 = 0;
+/// `made` and the group of the current address space
+static mut MADE: i32 = 0;
+static mut GROUP: *mut Group = &raw mut GROUPS as *mut Group;
+
+/// The current address space has another group, or is another one.
+unsafe fn set_group() {
+    GROUP = &raw mut GROUPS[CTX[CUR_CTX].group];
+    [*XGEN, *LEAF_XGEN] = (*GROUP).gen;
+}
 const NOTHING: Asked = Asked { page: 0, has: 0 };
 const CODE_WORDS: usize = 256;
-static mut GROUPS: [Group; NCTX] = [const { Group { gen: [0; 2], members: 0, code: [0; CODE_WORDS], n: 0, full: false, refused: 0, asked: [NOTHING; ASKED], questions: 0 } }; NCTX];
+static mut GROUPS: [Group; NCTX] = [const { Group { gen: [0; 2], members: 0, code: [0; CODE_WORDS], n: 0, cells: false, lists: false, refused: 0, asked: [NOTHING; ASKED], questions: 0 } }; NCTX];
 /// Only a machine with one CPU has groups of several address spaces
 const SHARES: bool = cfg!(not(feature = "smp"));
 /// A hash table for each group: the number of a page and the one of its memory, or 0
 static mut LISTS: [[u64; LIST]; if SHARES { NCTX } else { 1 }] = [[0; LIST]; if SHARES { NCTX } else { 1 }];
 const LIST: usize = 1024;
 const LIST_MAX: usize = LIST / 4 * 3;
-/// An address space looks for a group after so many cells: most processes of a script end before
-const WAIT: u32 = 2048;
+/// An address space looks for a group after so many cells: most processes of a script end before, and so do
+/// the ones that a server starts for a short connection
+static mut WAIT: i32 = 16384;
 /// So many cells are refused until the address space that lacks a page has to leave, and if it did not run
 /// for so many switches: most of these have ended
 const REFUSE: u32 = 4096;
+/// it looks again at least after so many cells
+const WAIT_MAX: i32 = 1 << 20;
+
+/// how many cells it makes until it looks for a group with a list that is new
+unsafe fn soon(i: usize) {
+    CTX[i].wait = WAIT;
+    CTX[i].made = -(WAIT / 8);
+    if i == CUR_CTX {
+        MADE = CTX[i].made;
+    }
+}
 const REFUSE_IDLE: u32 = 64;
 const IDLE: u32 = 12;
 
@@ -183,15 +209,13 @@ unsafe fn renumber(g: usize) {
         LISTS[g] = [0; LIST];
     }
     group.n = 0;
-    group.full = false;
+    group.cells = false;
     group.refused = 0;
     if group.questions != 0 {
         group.asked = [NOTHING; ASKED];
         group.questions = 0;
     }
-    if g == CTX[CUR_CTX].group {
-        [*XGEN, *LEAF_XGEN] = GROUPS[g].gen;
-    }
+    set_group();
 }
 
 /// The cells of an address space are not valid any more: it leaves the others of its group.
@@ -206,14 +230,26 @@ unsafe fn new_gen(i: usize) {
         let free = (0..NCTX).find(|&g| GROUPS[g].members == 0).unwrap_or(0);
         GROUPS[free].members = 1;
         CTX[i].group = free;
+        GROUPS[free].lists = true;
+        soon(i);
     }
     renumber(CTX[i].group);
+}
+
+/// The address spaces look for a group after `cells` (tests).
+pub unsafe fn wait(cells: i32) {
+    WAIT = cells;
+    for ctx in &mut CTX {
+        ctx.made = -cells;
+        ctx.wait = cells;
+    }
+    MADE = -cells;
 }
 
 /// No cell of the JIT is valid any more.
 pub unsafe fn renew() {
     for g in 0..NCTX {
-        if GROUPS[g].n != 0 {
+        if GROUPS[g].cells {
             renumber(g);
         }
     }
@@ -222,22 +258,21 @@ pub unsafe fn renew() {
 /// A cell for this address is made: the one of an exit, or of a call with the function in its place. Its page is
 /// in the TLB for code. If another process of the group lacks the page, the cell gets what fits no jump: it is good for
 /// this one, and the next one asks again.
+#[inline(always)]
 pub unsafe fn cell_for(pc: u64, leaf: bool) -> u64 {
     let vpage = pc >> 12;
     if SHARES {
-        let me = &mut CTX[CUR_CTX];
-        me.made += 1;
-        if me.made >= me.wait {
+        MADE += 1;
+        if MADE >= 0 {
             look_for_group();
         }
-        if !on_list(CTX[CUR_CTX].group, vpage) && !enlist(vpage) {
+        if (*GROUP).lists && !on_list(CTX[CUR_CTX].group, vpage) && !enlist(vpage) {
             return pc ^ NEVER;
         }
-    } else {
-        GROUPS[CTX[CUR_CTX].group].n = 1;
     }
     let (w, bit) = code_bit(vpage);
-    GROUPS[CTX[CUR_CTX].group].code[w] |= bit;
+    (*GROUP).cells = true;
+    (*GROUP).code[w] |= bit;
     pc ^ if leaf { *LEAF_XGEN } else { *XGEN }
 }
 
@@ -255,10 +290,10 @@ unsafe fn place(g: usize, vpage: u64) -> *mut u64 {
     }
 }
 
-/// Can the page have cells of the group? (All pages if there are too many for the list.)
-#[inline(always)]
+/// Can the page have cells of the group, which has a list?
+#[inline(never)]
 unsafe fn on_list(g: usize, vpage: u64) -> bool {
-    !SHARES || GROUPS[g].full || *place(g, vpage) != 0
+    *place(g, vpage) != 0
 }
 
 /// The page gets its first cell: all address spaces of the group must have it, or it gets none.
@@ -293,7 +328,7 @@ unsafe fn enlist(vpage: u64) -> bool {
     let group = &mut GROUPS[g];
     group.refused = 0;
     if group.n == LIST_MAX {
-        group.full = true;
+        group.lists = false;
     } else {
         *place(g, vpage) = entry;
         group.n += 1;
@@ -326,13 +361,26 @@ unsafe fn has_page(e: u64) -> bool {
 /// Is there a group with the code of the current address space, which is alone?
 #[inline(never)]
 unsafe fn look_for_group() {
-    CTX[CUR_CTX].made = 0;
+    let wait = CTX[CUR_CTX].wait;
     let own = CTX[CUR_CTX].group;
+    MADE = -wait;
     if GROUPS[own].members > 1 {
         return;
     }
+    if !GROUPS[own].lists {
+        // (one with too many pages comes here again and again, but not often)
+        if (0..NCTX).any(|i| i != CUR_CTX && CTX[i].used && !idle(i)) {
+            GROUPS[own].lists = true;
+            renumber(own);
+            soon(CUR_CTX);
+        } else {
+            CTX[CUR_CTX].wait = wait.saturating_mul(2).min(WAIT_MAX);
+        }
+        return;
+    }
+    let mut others = false;
     for g in 0..NCTX {
-        if g == own || GROUPS[g].members == 0 || GROUPS[g].full || GROUPS[g].n < 32 || !(0..NCTX).any(|i| CTX[i].group == g && !idle(i)) {
+        if g == own || GROUPS[g].members == 0 || !GROUPS[g].lists || GROUPS[g].n < 32 || !(0..NCTX).any(|i| CTX[i].group == g && !idle(i)) {
             continue;
         }
         let (mut seen, mut same) = (0, 0);
@@ -346,8 +394,8 @@ unsafe fn look_for_group() {
                 }
             }
         }
-        // (not for one that is new: the group would begin again for each connection of a server)
-        if same < if CTX[CUR_CTX].wait > 2 * WAIT { GROUPS[g].n / 4 * 3 } else { GROUPS[g].n } {
+        if same < GROUPS[g].n / 4 * 3 {
+            others = true;
             continue;
         }
         if same < GROUPS[g].n {
@@ -360,10 +408,13 @@ unsafe fn look_for_group() {
         JOINED = JOINED.wrapping_add(1);
         CTX[CUR_CTX].group = g;
         CTX[CUR_CTX].answered = 0;
-        [*XGEN, *LEAF_XGEN] = GROUPS[g].gen;
+        set_group();
         return;
     }
-    CTX[CUR_CTX].wait = CTX[CUR_CTX].wait.saturating_mul(2);
+    // The lists of other programs were read for nothing: not so often
+    if others {
+        CTX[CUR_CTX].wait = wait.saturating_mul(2).min(WAIT_MAX);
+    }
 }
 
 /// The memory of a page of code in an address space, as `walk` finds it for a jump
@@ -440,9 +491,13 @@ unsafe fn flush_ctx(i: usize) {
             }
         }
         CTX[i].used = false;
-        CTX[i].made = 0;
+        CTX[i].made = -WAIT;
         CTX[i].wait = WAIT;
+        if i == CUR_CTX {
+            MADE = -WAIT;
+        }
         new_gen(i);
+        GROUPS[CTX[i].group].lists = false;
     }
 }
 
@@ -470,9 +525,10 @@ pub unsafe fn init() {
         CTX[i].filled = false;
         CTX[i].asid = NO_ASID;
         CTX[i].group = i;
-        CTX[i].made = 0;
+        CTX[i].made = -WAIT;
         CTX[i].wait = WAIT;
         GROUPS[i].members = 1;
+        GROUPS[i].lists = false;
         renumber(i);
     }
     NEVER = random();
@@ -481,7 +537,8 @@ pub unsafe fn init() {
     CUR_CTX = 0;
     *TLB = ctx_tlb(0);
     *XTLB = ctx_xtlb(0);
-    [*XGEN, *LEAF_XGEN] = GROUPS[0].gen;
+    MADE = -WAIT;
+    set_group();
     PGD = 0;
 }
 
@@ -516,10 +573,12 @@ pub unsafe fn set_space(pgd: u32, asid: u32) {
         CTX[best].asid = asid;
     }
     CTX[best].age = CLOCK;
+    CTX[CUR_CTX].made = MADE;
     CUR_CTX = best;
+    MADE = CTX[best].made;
     *TLB = ctx_tlb(best);
     *XTLB = ctx_xtlb(best);
-    [*XGEN, *LEAF_XGEN] = GROUPS[CTX[best].group].gen;
+    set_group();
     if SHARES {
         answer();
     }
@@ -561,7 +620,7 @@ pub unsafe fn flush_range(asid: u32, start: u64, end: u64) {
             (*e).tag = NO_TAG;
             let (w, bit) = code_bit(p);
             let g = CTX[i].group;
-            if GROUPS[g].code[w] & bit != 0 && on_list(g, p) {
+            if GROUPS[g].code[w] & bit != 0 && (!GROUPS[g].lists || on_list(g, p)) {
                 new_gen(i);
             } else if GROUPS[g].questions != 0 {
                 let a = &mut GROUPS[g].asked[asked_at(p)];
