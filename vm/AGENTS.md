@@ -72,8 +72,9 @@ VM" are that runtime, in tabernetes v1.28. "Wasm kernel, i386" is the first vers
   own format (4 levels, 4 KiB pages, 48 bits: `TASK_SIZE` is 2^48 as tcmalloc expects),
   and the CPU walks them (its TLB, its accessed and dirty bits). Address spaces have
   ASIDs (`arch/wasm/mm/tlb.c`): a task switch flushes nothing, and an address space that
-  dies is not flushed page by page. Code is invalidated like on arm64: `set_ptes` tells
-  the CPU about an executable page once (`PG_arch_1`). The kernel is not mapped in the
+  dies is not flushed page by page (`tlb_flush`: only without `mm_users`, because the
+  generic code sets `fullmm` for two overlapping unmaps of a living process as well).
+  Code is invalidated like on arm64: `set_ptes` tells the CPU about an executable page once (`PG_arch_1`). The kernel is not mapped in the
   page tables: physical addresses are addresses of the linear memory (`PAGE_OFFSET` 0),
   `vmalloc` is `kmalloc` (`CONFIG_VMALLOC_FLAT`), and `copy_from_user` and friends walk
   the page tables in software and call `handle_mm_fault` where the entry does not allow
