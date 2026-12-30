@@ -869,8 +869,68 @@ static void check_moves(void)
   ms = before;
 }
 
+/* A CPU runs a long function for the first time while another one writes an instruction of it. What it ran then
+ * may be old or new, but from the next time on it is the new one. */
+#define LONG 900
+static void *run_first(void *arg)
+{
+  unsigned (*f)(void) = (void *)page;
+
+  on_cpu(1);
+  for (unsigned r = 1; is_round(&warm, r); r++) {
+    warmed = r;
+    seen += f() == 2 * r;
+    while (written != r);
+    asm volatile("isb" ::: "memory");
+    result = f();
+    took = r;
+  }
+  return arg;
+}
+static void write_while_new(void)
+{
+  unsigned *code = (unsigned *)all, seed = 1;
+
+  on_cpu(0);
+  for (unsigned r = 1; r < 32768 && now() < end; r++) {
+    unsigned at = r * 37 % (LONG - 1);
+
+    code[at] = 0x52800000 | (2 * r - 1) << 5;  /* mov w0, # */
+    __builtin___clear_cache((char *)page, (char *)page + PAGE);
+    seed = seed * 1103515245 + 12345;
+    warm = r;
+    while (warmed != r);
+    for (volatile int i = (seed >> 8) % 1000; i > 0; i--);
+    code[at] = 0x52800000 | 2 * r << 5;
+    __builtin___clear_cache((char *)page + 4 * at, (char *)page + 4 * at + 4);
+    written = r;
+    while (took != r)
+      sched_yield();
+    if (result != 2 * r)
+      wrong("a function that was written while it ran for the first time", result, 2 * r);
+    code[at] = 0xd503201f;
+    version = r;
+  }
+}
+static void check_first(void)
+{
+  cpu_set_t before;
+
+  if (sysconf(_SC_NPROCESSORS_ONLN) < 2)
+    return;
+  sched_getaffinity(0, sizeof(before), &before);
+  shared_pages(PROT_READ | PROT_EXEC);
+  for (int i = 0; i < LONG; i++)
+    ((unsigned *)all)[i] = 0xd503201f;  /* nop */
+  ((unsigned *)all)[LONG - 1] = 0xd65f03c0;  /* ret */
+  __builtin___clear_cache((char *)page, (char *)page + PAGE);
+  warm = warmed = written = took = 0;
+  with_threads(run_first, 1, write_while_new);
+  sched_setaffinity(0, sizeof(before), &before);
+}
+
 static const struct { const char *name; void (*f)(void); } checks[] = {
-  { "remap", check_remap }, { "overlap", check_overlap }, { "protect", check_protect }, { "code", check_code }, { "modules", check_modules },
+  { "remap", check_remap }, { "overlap", check_overlap }, { "protect", check_protect }, { "code", check_code }, { "modules", check_modules }, { "first", check_first },
   { "written", check_written }, { "atomics", check_atomics }, { "pairs", check_pairs }, { "order", check_order }, { "clock", check_clock },
   { "signals", check_signals }, { "spaces", check_spaces }, { "moves", check_moves },
 };

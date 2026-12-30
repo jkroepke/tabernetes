@@ -276,7 +276,7 @@ unsafe fn know(slot: usize, ran: &[u32; 32]) {
             had[i] = !words.add(i).read_volatile();
         }
     }
-    // as `hot::decoded`: what is read after the fence is what the memory has, or its change is one
+    // as `hot::read_again`: what is read after the fence is what the memory has, or its change is one
     // of this CPU
     loop {
         let mut same = true;

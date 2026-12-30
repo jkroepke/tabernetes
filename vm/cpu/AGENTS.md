@@ -654,9 +654,12 @@ module: a pod does not pay for it.
   page, none of 9268 after it; the check `modules` of `../test/user/smptest.c`).
 - **Say that you have it, a fence, then read the code.** The CPU that changes code writes it first and looks then who has
   it (`ran_on`). Whoever keeps something of the code marks that first and reads the code again behind a fence, as
-  `hot::decoded` and `share::know` do. `inline_helper` marked its page (`PAGE_INL`) after it had compared the function: a
+  `hot::read_again` and `share::know` do. `inline_helper` marked its page (`PAGE_INL`) after it had compared the function: a
   change between the two reached nobody, and the CPU went on with the old function in the place of its call. That window is some
   nanoseconds: not seen in 1.3 million changes in Node.js, and at the first one when the CPU waits there for the change.
+  One fence is enough for all instructions that `hot::first_run` decodes at once, 4.9 on average (2026-12-31): it is 15 ns on x86, and a node
+  decodes 9.6 million until its first pod answers. The second look is a single one: a loop until nothing changed held a CPU up for 67 ms and more
+  while another one wrote to the page.
 - **The order of memory.** A load or a store without an order is one of Wasm without an order. x86 keeps
   those in order, on an Arm computer they are what the program expects of one. LDAR, STLR, LDAPR, the
   exclusives and the LSE atomics are atomic accesses, which are sequentially consistent in Wasm; DMB, DSB and
@@ -693,6 +696,15 @@ module: a pod does not pay for it.
   5.00 / 6.77, Java 5.75 / 15.5 -> 5.59 / 16.5 (Node.js on 4 cloud cores, 5 rounds), and an idle node takes 178 -> 184 ms
   of CPU per second (Chromium, two nodes side by side, 7 windows of 20 s). A page is compiled once its interpretation
   cost as much as the compile, so a bit sooner or later is the same.
+- **Seven ideas from reading the code, counted and dropped** (2026-12-31, cloud machine, x86; the node: `join --here` with 4 CPUs for 50 s, with
+  nginx, PostgreSQL, `pgbench` and six more pods). Each would save less than 0.1 % of the time:
+  - `flush_range` leaves the entries of other pages alone: 26,400 of code and 7,200 of data in the node were lost for nothing, one walk each.
+  - A CPU that waits for another one is woken instead of napping: 2,260 waits in the node came to a nap, which ends 0.06 ms late on average: 0.13 s for 4 CPUs in 50 s.
+  - No look at all 4096 records of `share::room` once the ring went round: 9 to 14 us per module, and the node filled only 17 of its 32 MiB.
+  - More places in `PAIRS`: no program of the node and of six images changed a pair of 16 bytes.
+  - The library of `../host/ahead.ts` tells machines what it dropped: a machine asks for such a page once, a new machine never.
+  - No look for a module of another CPU until there is a new one: 6 to 7 ns, 224,000 times in a start of Java (4 CPUs).
+  - `jit::entries` goes over the places that changed only: 7 to 18 us per module in all.
 
 Tests: `A64_WASM=<dist/node/vmlinux.wasm>` runs all tests of this directory on CPU 0 of the module for
 several CPUs (difftest 86300 cases against QEMU 8.2 and `fuzz.mjs --count 20`: no difference). What only shows with more than
