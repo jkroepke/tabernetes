@@ -7,6 +7,7 @@ package main
 // to the container's network and forwards the WebRTC and VXLAN UDP ports.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -67,7 +68,7 @@ func runInUserNS(udpPort int) int {
 		GidMappings:                ids,
 		GidMappingsEnableSetgroups: true,
 	}
-	if err := cmd.Start(); err != nil {
+	if err := startOwn(cmd); err != nil {
 		log.Fatalf("user namespace: %v (needs --security-opt seccomp=unconfined)", err)
 	}
 	r.Close()
@@ -104,7 +105,8 @@ func runInUserNS(udpPort int) int {
 			_ = cmd.Process.Signal(s)
 		}
 	}()
-	if err := cmd.Wait(); err != nil {
+	reapOrphans(context.Background()) // pasta has started, and nothing else will
+	if err := waitOwn(cmd); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			return exit.ExitCode()

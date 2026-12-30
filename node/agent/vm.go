@@ -57,6 +57,7 @@ func runVM(ctx context.Context, tok offerToken) error {
 		return err
 	}
 	log.Printf("joining as %s (%s)", tok.Name, tok.IP)
+	reapOrphans(ctx)
 	if err := runNode(ctx, tok); err != nil {
 		return err
 	}

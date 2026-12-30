@@ -171,6 +171,7 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	reapOrphans(ctx)
 
 	m, err := newMesh(ctx, cancel, tok, *stun, *advertise)
 	if err != nil {
@@ -1077,7 +1078,7 @@ func supervise(ctx context.Context, name, bin string, args ...string) {
 		cmd := exec.CommandContext(ctx, bin, args...)
 		out, _ := cmd.StdoutPipe()
 		cmd.Stderr = cmd.Stdout
-		if err := cmd.Start(); err != nil {
+		if err := startOwn(cmd); err != nil {
 			log.Printf("%s: %v", name, err)
 			time.Sleep(2 * time.Second)
 			continue
@@ -1099,7 +1100,7 @@ func supervise(ctx context.Context, name, bin string, args ...string) {
 			log.Printf("%s: %v, no more of its output until it restarts", name, err)
 			_, _ = io.Copy(io.Discard, out)
 		}
-		err := cmd.Wait()
+		err := waitOwn(cmd)
 		if logFile != nil {
 			logFile.Close()
 		}

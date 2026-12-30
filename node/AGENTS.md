@@ -174,6 +174,9 @@ decided something.
 
 ## Gotchas
 
+- **The agent is PID 1 and reaps orphans** (`reap.go`, 2026-12-30): the shim of containerd starts itself again and its parent
+  ends, so each pod that ended left a zombie, 639 after 640 pods. They cost no CPU that could be measured. The reaper
+  must not take the exit codes that `exec.Cmd` waits for: start every process of the agent with `startOwn`.
 - containerd registry pulls are HTTP/1.1 only. Pulls stalled on Docker
   Desktop/WSL2 (bytes stop arriving in the netns; not pasta, not containerd).
   Mitigations in place: `use_local_image_pull = true`, pull progress timeout
