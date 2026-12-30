@@ -180,9 +180,10 @@ const ago = (t: number) => {
 // worker lives about 30 s after the last tab (extendedLifetime, Chrome 148+);
 // browsers that end it at once get no image and boot as before.
 //
-// The etcd snapshot (state.go) stops at the same moment: the image is the
-// newer cluster, and a cluster that goes on without tabs only changes what
-// the next visit drops anyway (nodes, leases, events).
+// The etcd snapshot (state.go) gets the last changes before that: a visit after
+// an update of the page starts from it, because the image runs only in its own
+// build. Then the saves stop, a cluster that goes on without tabs only changes
+// what the next visit drops anyway (nodes, leases, events).
 async function hibernate() {
   const gen = ++hibernation;
   // a shutdown has tabs that are still open, but their nodes and shells are gone
@@ -192,6 +193,8 @@ async function hibernate() {
   // no half-deleted node.
   const api = globalThis.tabernetes;
   for (let i = 0; i < 100 && (api.sessions() || api.dropping()); i++) await new Promise((r) => setTimeout(r, 100));
+  if (awake()) return;
+  await Promise.race([api.saveCluster().then(() => saved.written()), new Promise((r) => setTimeout(r, 5000))]);
   await new Promise((r) => setTimeout(r, 0)); // a task of its own: Go is paused
   if (awake()) return;
   try {

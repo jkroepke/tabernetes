@@ -84,6 +84,10 @@ are rebuilt from their parts, and objects of the closed tabs (MessagePorts,
 data channels) become stand-ins that are closed at once, so the goroutines
 that used them end.
 
+The image runs only in the build that wrote it. After an update of the page, the next
+visit boots from the snapshot of the etcd shim instead, so the worker saves that one, too,
+right before the image.
+
 The image is good for one start: the next visit deletes it as it reads it, and
 a tab that joins the running worker deletes it too. Only Chrome 148+ keeps the
 worker alive after the last tab (`extendedLifetime`), long enough to write the

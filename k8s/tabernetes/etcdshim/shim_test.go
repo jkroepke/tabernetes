@@ -355,3 +355,43 @@ func TestClient(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A change right after a save is in the next one with Flush, long before the Interval ends.
+func TestFlush(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var last []byte // Flush returns after Save, so there is no race
+	srv, err := Start(l, Options{Save: func(b []byte) { last = b }, Interval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Flush()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := srv.Client().Put(ctx, "/a/x", "1"); err != nil {
+		t.Fatal(err)
+	}
+	srv.Flush()
+	restored := newStore()
+	if err := restored.restore(last); err != nil {
+		t.Fatal(err)
+	}
+	if kv := restored.current("/a/x"); kv == nil || string(kv.Value) != "1" {
+		t.Fatalf("the snapshot has %v", kv)
+	}
+
+	last = nil
+	srv.Flush()
+	if last != nil {
+		t.Fatal("saved without a change")
+	}
+
+	without, err := Start(l, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	without.Flush() // does not block
+}

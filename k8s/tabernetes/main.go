@@ -143,6 +143,7 @@ func boot() (*cluster, error) {
 	}
 	shim, err := etcdshim.Start(l, opts)
 	must(err)
+	flushState = shim.Flush
 	go func() { must(shim.Serve(l)) }()
 	// kube-apiserver calls the shim directly instead of over gRPC (one
 	// connection per resource, ~0.5 s of the boot).
@@ -502,6 +503,13 @@ func main() {
 	api.Set("sessions", js.FuncOf(func(js.Value, []js.Value) any { return openSessions() }))
 	// dropping(): the number of nodes of closed tabs that are still being deleted
 	api.Set("dropping", js.FuncOf(func(js.Value, []js.Value) any { return droppingNodes() }))
+	// saveCluster(): Promise saves the last changes for the next visit now
+	api.Set("saveCluster", js.FuncOf(func(js.Value, []js.Value) any {
+		return promise(func() (any, error) {
+			flushState()
+			return nil, nil
+		})
+	}))
 	// traffic(): the bytes that the control plane received and sent
 	api.Set("traffic", js.FuncOf(func(js.Value, []js.Value) any {
 		return []any{bytesReceived.Load(), bytesSent.Load()}

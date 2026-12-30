@@ -55,9 +55,21 @@ func Start(l net.Listener, o Options) (*Server, error) {
 		if o.Interval <= 0 {
 			o.Interval = 2 * time.Second
 		}
+		s.flush = make(chan chan struct{})
 		go s.saveLoop(o.Save, o.Interval, o.Ready)
 	}
 	return newServer(l, s), nil
+}
+
+// Flush saves what has changed since the last snapshot now, not at the end of the
+// Interval. It returns once Save has. Without Save it does nothing.
+func (s *Server) Flush() {
+	if s.s.flush == nil {
+		return
+	}
+	done := make(chan struct{})
+	s.s.flush <- done
+	<-done
 }
 
 func (s *store) saveLoop(save func([]byte), every time.Duration, ready <-chan struct{}) {
@@ -68,6 +80,7 @@ func (s *store) saveLoop(save func([]byte), every time.Duration, ready <-chan st
 	// saved, or was restored from a snapshot of another time.
 	saved := int64(-1)
 	var cache map[*mvccpb.KeyValue][]byte
+	var flushed chan struct{} // of the Flush that waits for this round
 	for {
 		s.mu.Lock()
 		var st *snapState
@@ -81,7 +94,14 @@ func (s *store) saveLoop(save func([]byte), every time.Duration, ready <-chan st
 			b, cache = st.encode(cache)
 			save(b)
 		}
-		time.Sleep(every)
+		if flushed != nil {
+			close(flushed)
+			flushed = nil
+		}
+		select {
+		case <-time.After(every):
+		case flushed = <-s.flush:
+		}
 	}
 }
 

@@ -112,6 +112,8 @@ export interface ControlPlane {
   /** open sessions of tabs, and nodes that go: numbers */
   sessions(): number;
   dropping(): number;
+  /** saves the last changes of the cluster now, it is resolved once Go gave them to SavedCluster.save */
+  saveCluster(): Promise<void>;
   /** bytes from and to the nodes and the internet */
   traffic?(): [number, number];
   proxy: Proxy;
@@ -227,6 +229,7 @@ export type Capture = (src: string, write?: (text: string, isError: boolean) => 
 export interface SavedCluster {
   load(): Promise<Uint8Array | null>;
   save(bytes: Uint8Array): Promise<void>;
+  written(): Promise<void>;
   pause(on: boolean): void;
   drop(): Promise<void>;
 }
