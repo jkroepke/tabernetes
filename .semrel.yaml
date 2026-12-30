@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://registry.semrel.io/schemas/core/v1.json
+#
+# Releases with https://www.semrel.io in release PR mode, see docs/Releasing.md.
+# The job "release" of .github/workflows/ci.yaml runs it.
+schemaVersion: 1
+branches:
+  - name: main
+tagPrefix: v
+rules:
+  - type: feat
+    bump: minor
+  - type: fix
+    bump: patch
+  - type: perf
+    bump: patch
+  - type: revert
+    bump: patch
+release_pr:
+  enabled: true
+  # keeps the request out of the notes of the release (.github/release.yml)
+  labels:
+    - chore
+  signoff: true
+  provider:
+    # built from source by ci.yaml, so nothing comes from the plugin registry
+    path: semrel-plugin-provider-github

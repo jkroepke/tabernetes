@@ -51,7 +51,7 @@ See `git help commit`:
   ([Conventional Commits](https://www.conventionalcommits.org/), checked by
   `pr-check.yaml`).
 * **Squash merge only**: the PR title becomes the commit message on `main`,
-  and semantic-release creates the next release from it. Add new commits when
+  and semrel calculates the next release from it. Add new commits when
   you address review feedback instead of squashing your history.
 * **Force push**: ask the maintainer before you force push a branch that is
   under review.
