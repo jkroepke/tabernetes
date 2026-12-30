@@ -172,7 +172,7 @@ func main() {
 		"import (\n", "import (\n\t\"runtime\"\n",
 	)
 	// kubectl's discovery cache: all commands run in one process, so what the
-	// ~25 files say is parsed once and not by every command (a third of the
+	// ~25 files say is parsed once and not by every command (half of the Go
 	// time of a "kubectl get"). A file that changed is read again. As with the
 	// memory cache of client-go, nobody may change the lists.
 	const cachedDiscovery = "staging/src/k8s.io/client-go/discovery/cached/disk/cached_discovery.go"
