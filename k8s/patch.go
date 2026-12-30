@@ -739,15 +739,7 @@ func coldTables(symtab, traceback string) {
 // SQL database.
 func vendorHelm() {
 	version := os.Getenv("HELM_VERSION")
-	out, err := exec.Command("go", "mod", "download", "-json", "helm.sh/helm/v4@"+version).Output()
-	if err != nil {
-		fail("helm: %v", err)
-	}
-	var mod struct {
-		Dir, GoMod string
-		Origin     struct{ Hash string }
-	}
-	must(json.Unmarshal(out, &mod))
+	mod := download("helm.sh/helm/v4", version)
 	versions := map[string]string{}
 	for _, m := range regexp.MustCompile(`(?m)^\t(\S+) (v\S+)`).FindAllStringSubmatch(read(mod.GoMod), -1) {
 		versions[m[1]] = m[2]
@@ -909,6 +901,27 @@ func ownProcess(path string) {
 	}
 }
 
+type module struct {
+	Dir, GoMod, Sum, GoModSum, Error string
+	Origin                           struct{ Hash string }
+}
+
+// download gets a module.
+func download(path, version string) (mod module) {
+	cmd := exec.Command("go", "mod", "download", "-json", path+"@"+version)
+	cmd.Dir = os.TempDir()
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if jsonErr := json.Unmarshal(out, &mod); err == nil {
+		err = jsonErr
+	}
+	if err != nil {
+		fail("go mod download: %v: %s", err, mod.Error) // the go command has the reason in the JSON, not on stderr
+	}
+	return mod
+}
+
 // vendorPackages adds more packages of a module that Kubernetes vendors.
 func vendorPackages(path string, pkgs ...string) {
 	modules := read("vendor/modules.txt")
@@ -916,15 +929,7 @@ func vendorPackages(path string, pkgs ...string) {
 	if m == nil {
 		fail("vendor %s: not in modules.txt", path)
 	}
-	cmd := exec.Command("go", "mod", "download", "-json", path+"@"+modules[m[2]:m[3]])
-	cmd.Dir = os.TempDir()
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	out, err := cmd.Output()
-	if err != nil {
-		fail("vendor %s: go mod download: %v", path, err)
-	}
-	var mod struct{ Dir string }
-	must(json.Unmarshal(out, &mod))
+	mod := download(path, modules[m[2]:m[3]])
 	entry := ""
 	for _, p := range pkgs {
 		entry += pathpkg.Join(path, p) + "\n"
@@ -941,18 +946,7 @@ func vendorModule(path, version string, pkgs ...string) (dir string) {
 	if version == "" {
 		fail("vendor %s: no version set", path)
 	}
-	cmd := exec.Command("go", "mod", "download", "-json", path+"@"+version)
-	cmd.Dir = os.TempDir()
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	cmd.Stderr = os.Stderr
-	out, err := cmd.Output()
-	if err != nil {
-		fail("vendor %s: go mod download: %v", path, err)
-	}
-	var mod struct{ Dir, GoMod, Sum, GoModSum string }
-	if err := json.Unmarshal(out, &mod); err != nil {
-		fail("vendor %s: %v", path, err)
-	}
+	mod := download(path, version)
 	explicit := "## explicit"
 	if v := regexp.MustCompile(`(?m)^go (\S+)`).FindStringSubmatch(read(mod.GoMod)); v != nil {
 		explicit += "; go " + v[1]

@@ -24,6 +24,8 @@
 // RATE    MB/s of all blobs together, the ranges and the indexes too (default: no limit)
 // LINK    1: the files of the page have the same link as the blobs
 // ISOLATED 1: the page is cross-origin isolated by its own headers
+// GITHUB_API_TOKEN  git clone asks the API of GitHub through this server, with this login: without one, GitHub
+//         answers 60 requests per hour and address, and the machines of GitHub Actions share theirs
 // DELAY   ms that every request of the registry waits (a slow link)
 import http from "node:http";
 import fs from "node:fs";
@@ -34,6 +36,8 @@ import { Readable } from "node:stream";
 import { spawn, execFileSync } from "node:child_process";
 
 const env = process.env;
+const githubToken = env.GITHUB_API_TOKEN;
+delete env.GITHUB_API_TOKEN; // not for the programs that this one starts
 const dist = path.resolve(env.DIST ?? path.join(import.meta.dirname, "../dist"));
 const cache = path.resolve(env.CACHE ?? path.join(os.tmpdir(), "tabernetes-registry"));
 const delay = Number(env.DELAY ?? 0);
@@ -170,6 +174,21 @@ function upstream(repo, kind, ref, file) {
   return fetching.get(file);
 }
 
+// --- the API of GitHub, for git clone: the control plane asks this server, which has the token ---
+const githubFetch = `{
+  const { fetch } = globalThis, api = "https://api.github.com/";
+  globalThis.fetch = (url, ...rest) => fetch(String(url).startsWith(api) ? location.origin + "/github/" + String(url).slice(api.length) : url, ...rest);
+}
+`;
+async function github(q, s, url) {
+  // only what git clone reads
+  if (q.method !== "GET" || !/^\/github\/repos\/[\w.-]+\/[\w.-]+\/(commits|git\/trees)\/.+$/.test(url.pathname)) { s.writeHead(403); return s.end(); }
+  const r = await fetch("https://api.github.com" + url.pathname.slice("/github".length) + url.search, { headers: { authorization: `Bearer ${githubToken}` } });
+  const body = Buffer.from(await r.arrayBuffer());
+  s.writeHead(r.status, Object.fromEntries(["content-type", "x-ratelimit-remaining", "x-ratelimit-reset"].filter((h) => r.headers.has(h)).map((h) => [h, r.headers.get(h)])));
+  s.end(body);
+}
+
 async function registry(q, s, u) {
   const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "Docker-Content-Digest", "access-control-allow-headers": "Authorization, Accept, Range", "access-control-max-age": "7200" };
   if (q.method === "OPTIONS") { s.writeHead(204, cors); return s.end(); } // the Accept of a pull is too long for a request without a preflight
@@ -249,6 +268,8 @@ const server = http.createServer((q, s) => {
   if (x) { registry(q, s, u.replace(`/x/${x}/v2/`, `/v2/x/${x}/`)).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
   if (/^(\/ghcr\.io)?\/v2\//.test(u)) { registry(q, s, u.replace("/ghcr.io/", "/")).catch((e) => { console.error(e); s.writeHead(502); s.end(); }); return; }
   if (u === "/") { s.writeHead(200, { "content-type": "text/html" }); return s.end(page(url.searchParams)); }
+  if (githubToken && u.startsWith("/github/")) { github(q, s, url).catch((e) => { console.error("github:", e.message); s.writeHead(502); s.end(); }); return; }
+  if (githubToken && u === "/cluster.js") { s.writeHead(200, { "content-type": "text/javascript" }); return s.end(githubFetch + fs.readFileSync(path.join(dist, u), "utf8")); }
   if (u === "/npm") { s.writeHead(200, { "content-type": "text/html" }); return s.end(npmPage); }
   if (u.startsWith("/npm/")) return send(s, npm, u.slice(4));
   // the service worker of "proxy <port>", where the page of the blog has it

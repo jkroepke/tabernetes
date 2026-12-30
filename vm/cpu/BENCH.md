@@ -1839,7 +1839,21 @@ Cloud machine, alternating rounds, medians. Headless Chromium with `prewarm=1`, 
 Node.js, nginx (10 rounds): first pod 182, 183, 183 and 188 ms, later pods 120, 122, 123 and 121 ms (in the order of the
 table), and the CPU time of the process for a later pod 213, 212, 263 and 255 ms. The main thread needs the same time, so the
 rest is probably V8, which has more code to compile. Without the JIT (`JIT=0`, 6 rounds) a later nginx pod takes 125, 124, 124
-and 125 ms: the interpreter itself does not get faster either. Not measured on the M4, because nothing here was faster.
+and 125 ms: the interpreter itself does not get faster either.
+
+`mise run bench` in Chrome 159 on an M4 (4 rounds) with this profile, with one of the pod kernel (its profile is in
+[../BENCH.md](../BENCH.md), "Other builds of the same kernel"), and with both. The mean speed against the build of today, and the
+last column is that build once more:
+
+| | CPU | kernel | both | today, again |
+| --- | ---: | ---: | ---: | ---: |
+| synthetic | 0.0 % | +0.6 % | +0.4 % | +0.3 % |
+| applications | +0.2 % | +0.1 % | -0.3 % | +0.6 % |
+| real world | +0.2 % | 0.0 % | +0.2 % | +2.1 % |
+| CPU time, real world | -0.6 % | -0.3 % | -0.2 % | +0.6 % |
+
+The first nginx pod took 197 ms, 192 with the CPU, 190 with the kernel, 206 with both, and 179 with the build of today again. So
+nothing here is more than the noise.
 
 ## A loop that looks ahead (2026-12-29, not kept)
 
