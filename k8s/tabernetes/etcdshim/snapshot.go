@@ -28,7 +28,8 @@ var magic = []byte("tbs1")
 type Options struct {
 	// Snapshot to start from, nil for an empty store.
 	Snapshot []byte
-	// Save gets a snapshot every Interval while the store changes.
+	// Save gets a snapshot one Interval after the first change since the last
+	// one, with all changes until then. Without a change nothing wakes up.
 	Save     func([]byte)
 	Interval time.Duration
 	// Ready, if set, holds the saves back until it is closed: a snapshot of a
@@ -83,6 +84,12 @@ func (s *store) saveLoop(save func([]byte), every time.Duration, ready <-chan st
 	var flushed chan struct{} // of the Flush that waits for this round
 	for {
 		s.mu.Lock()
+		// This round has every write until here. A later one, also during the
+		// encode below, sets dirty again and gets a round of its own.
+		select {
+		case <-s.dirty:
+		default:
+		}
 		var st *snapState
 		if s.durable != saved {
 			saved = s.durable
@@ -99,7 +106,11 @@ func (s *store) saveLoop(save func([]byte), every time.Duration, ready <-chan st
 			flushed = nil
 		}
 		select {
-		case <-time.After(every):
+		case <-s.dirty:
+			select {
+			case <-time.After(every):
+			case flushed = <-s.flush:
+			}
 		case flushed = <-s.flush:
 		}
 	}

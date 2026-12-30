@@ -48,6 +48,8 @@ type store struct {
 	// that is not volatile (snapshot.go).
 	durable  int64
 	volatile []string
+	// dirty holds a token while there is a change that saveLoop has not seen.
+	dirty chan struct{}
 	// flush asks saveLoop to save now, nil without one. It closes what it gets once it has.
 	flush chan chan struct{}
 	// caches are the watchers that want progress notifications (the watch
@@ -67,6 +69,7 @@ func emptyStore() *store {
 		rev:       1,
 		keys:      map[string][]record{},
 		notify:    make(chan struct{}),
+		dirty:     make(chan struct{}, 1),
 		leases:    map[int64]*lease{},
 		nextLease: 0x1000,
 		caches:    map[string][]*watcher{},
@@ -117,7 +120,8 @@ func (s *store) getAt(key string, rev int64) *mvccpb.KeyValue {
 
 func (s *store) current(key string) *mvccpb.KeyValue { return s.getAt(key, s.rev) }
 
-// changed notes a write to key at rev for the next save.
+// changed notes a write to key at rev for the next save. It must be called
+// with mu held.
 func (s *store) changed(rev int64, key string) {
 	for _, p := range s.volatile {
 		if strings.HasPrefix(key, p) {
@@ -125,6 +129,10 @@ func (s *store) changed(rev int64, key string) {
 		}
 	}
 	s.durable = rev
+	select {
+	case s.dirty <- struct{}{}:
+	default:
+	}
 }
 
 // inRange reports whether key is within [start, end) using etcd semantics.

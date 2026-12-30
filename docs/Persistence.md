@@ -12,10 +12,10 @@ flowchart LR
 
 ## The cluster
 
-Once the boot is complete, and then every second in which something other
-than a heartbeat lease changed, the control plane saves a snapshot of the shim
-(the newest revision of every key and the leases, `etcdshim/snapshot.go`)
-together with the PKI, the tokens and the kubeconfigs to IndexedDB.
+Once the boot is complete, and then one second after something other than a
+heartbeat lease changed, the control plane saves a snapshot of the shim (the
+newest revision of every key and the leases, `etcdshim/snapshot.go`), with all
+changes of that second, together with the PKI, the tokens and the kubeconfigs to IndexedDB.
 
 The next boot starts from it:
 
