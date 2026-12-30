@@ -62,8 +62,6 @@ macro_rules! kinds {
         Madd64 Madd32 Msub64 Msub32 Smaddl Umaddl Umulh Smulh
         // a = [b + imm]
         Ld8 Ld16 Ld32 Ld64 Ls8x Ls16x Ls32x Ls8w Ls16w
-        // a = [the page + imm]
-        LdLit32 LdLit64
         // a = [b + n], b += m
         Ld8W Ld16W Ld32W Ld64W
         // a = [b + (c << d)], c of 64 bits, of 32 without and with sign
@@ -373,8 +371,6 @@ pub unsafe fn prepare(insn: u32, i: u32) -> u64 {
                 return imm(k::Adr, rd, 0, v as i32);
             }
         }
-        // (V8 has the constants of its code behind it)
-        Op::LdLit32 | Op::LdLit64 if rd != 31 => return imm(if op == Op::LdLit64 { k::LdLit64 } else { k::LdLit32 }, rd, 0, i as i32 * 4 + off19),
         Op::AddI32 | Op::SubI32 | Op::AddI64 | Op::SubI64 | Op::AddsI32 | Op::SubsI32 | Op::AddsI64 | Op::SubsI64 => {
             let sub = matches!(op, Op::SubI32 | Op::SubI64 | Op::SubsI32 | Op::SubsI64);
             let v = (((insn >> 10) & 0xfff) << (((insn >> 22) & 1) * 12)) as i32;
@@ -1506,8 +1502,6 @@ pub unsafe fn hot() -> u32 {
                             kw::Movk64 => set!(x!(a!()) & !(0xffff << (b!() & 63)) | (imm!() as u32 as u64) << (b!() & 63)),
                             kw::Movk32 => set!((w!(a!()) & !(0xffff << (b!() & 31)) | (imm!() as u32) << (b!() & 31)) as u64),
                             kw::Adr => set!((*PAGE).wrapping_add(simm!())),
-                            kw::LdLit32 => ld!(u32, (*PAGE).wrapping_add(simm!()), |v| v as u64),
-                            kw::LdLit64 => ld!(u64, (*PAGE).wrapping_add(simm!()), |v| v),
                             kw::SubsI64 => {
                                 flags!(jit::F_SUB64, x!(b!()), simm!());
                                 set!(fa.wrapping_sub(fb))
