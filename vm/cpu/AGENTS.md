@@ -236,7 +236,7 @@ Not there or different:
   time, the handlers alone, `hot` without sequences, `hot`, only modules, modules without windows, both with a low
   limit, and two of these with budgets of 1 to 200 instructions. All must end with the same
   registers, flags and memory and have the same faults at the same places, with the same registers there.
-  `--floats 90 --steps 3000` computes with floats most of the time, `--flush 1` with flush to zero, and `--far 300 --steps 1500`
+  `--floats 90 --steps 3000` computes with floats most of the time, `--flush 1` with flush to zero, and `--far 150 --steps 4000`
   calls functions in 48 other pages, which call and jump on through a table. After a change of
   `hot.rs`, `interp.rs` or `jit.rs`: `node test/fuzz.mjs --seed 1 --count 20`. `node --test` runs
   eight programs.
