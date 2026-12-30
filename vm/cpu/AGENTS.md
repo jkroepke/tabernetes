@@ -296,6 +296,9 @@ Tried or counted, and dropped:
 | A second way for the code TLB, cell groups per module, another index of the BLR cache | counts too small; not built | second review |
 | No second lookup after one that failed | noise | second review |
 | A TLB index with the bits above folded in | a shell script +6 %, Python +4 % | third run |
+| What a module leaves to the interpreter goes on without a return of all callers | nginx +8 %, starts of Python, PostgreSQL and WordPress 2 % later, CPU time +2 % (M4) | Servers under load |
+| A cache of 4096 targets in `find_helper` | PostgreSQL -4 % (M4) | Servers under load |
+| A cell for each target of an exit | nginx, Node.js and WordPress -4 to -8 %, SQLite -13 % (M4) | Servers under load |
 | Smaller or no groups of accesses through SP | fewer bails, pods 1-3 % slower | third run |
 | A group split where it keeps crossing a page | nothing faster, Python +7 % with a compile at once | fifth review |
 | A page compiled again when one missing entry gets hot | PostgreSQL -2 %, Python +1-2 % and more CPU | fourth run |
@@ -672,6 +675,18 @@ Tests: `A64_WASM=<dist/node/vmlinux.wasm>` runs all tests of this directory on C
 several CPUs (difftest 86300 cases against QEMU 8.2 and `fuzz.mjs --count 20`: no difference). What only shows with more than
 one is in `../test/user/smptest.c`, which `../test/k3.test.mjs` runs: two threads that miss the write of
 each other (DMB did nothing in `hot` at first), pairs whose half another CPU changes, code and mappings that change.
+
+## Servers under load (2026-12-30)
+
+nginx alone does 58 % of the requests that it does in Docker on the same M4, Node.js 9 to 10 %. The `nginx-requests` of the suite are mostly `curl` (19 %).
+Profiles and numbers are in [BENCH.md](BENCH.md#servers-under-load-2026-12-30). What costs nginx here, and what is left of it:
+
+- **A stack frame that lies across two pages** fails the one TLB check of its group, and the module returns through all of its callers, at the same places
+  in each request (29 times). Where the stack is depends on the environment variables: 29,000 to 37,000 requests per second (x86 in the cloud), and up to 9 % on the M4.
+  Going on without the return gains 8 % for nginx, but starts pay for the additional code in each module. Another look is worth it only if a page gets that
+  code after it ran long enough.
+- **Exits with several targets** call `find_helper` about 100 times per request of nginx and 800 times per request of Node.js. That is under 2 % of the time of
+  nginx and Node.js on the M4, and both ways to call it less often made other programs slower.
 
 ## A flush of the TLB writes only what is in it (2026-12-27)
 
