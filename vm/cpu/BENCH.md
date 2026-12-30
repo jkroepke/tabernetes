@@ -2014,6 +2014,29 @@ A node (`join --here`) in headless Chrome 159 on an M4, medians of 5 rounds in t
 With one CPU, all three of pgbench were faster in 5 of 5 rounds, in wall time and in CPU time (-10 to -16 %). With 4 CPUs, the CPU time of
 "4 clients write" is the same, so that gain is not sure.
 
+### Processes that share their jumps (2026-12-30)
+
+`mise run bench` in Chrome 159 on an M4, medians of two runs of 6 rounds in opposite order (12 values, 24 of main, which ran as two builds). "Always a
+list" is the first version, in a run of its own against the main of then (6 values and 12). The upper bound is one number for all address spaces, which is wrong (dpkg fails):
+
+| test | upper bound | always a list | now | now, lowest and highest | main |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| postgres-read, tx/s | +15.8 % | +10.5 % | +16.6 % | 9034 to 9253 | 7747 to 8005 |
+| postgres-write, tx/s | +12.4 % | +8.6 % | +9.0 % | 2202 to 2300 | 1990 to 2091 |
+| postgres-connect, tx/s | | -4.7 % | +0.6 % | 308.5 to 319.6 | 302.2 to 322.2 |
+| dpkg, /s | | -2.1 % | +0.5 % | | |
+| node-requests, /s | | -2.7 % | +2.2 % | 2543 to 2703 | 2367 to 2717 |
+| sqlite, 1/s | | -2.5 % | -0.1 % | 1.466 to 1.495 | 1.460 to 1.517 |
+| processes, /s | +3.5 % | -2.4 % | -0.2 % | | |
+| pipe, MB/s | +12.7 % | +8.2 % | -1.1 % | | |
+
+postgres-connect (a connection for each query) and dpkg are not in the suite. CPU time and memory are the same. The table for jumps (`TARGETS`) came between the
+first version and this one, so their columns have different builds of main below them.
+
+How many lookups of `find_helper` found a module that another process had used last at that place, with the same target (Node.js, x86 in
+the cloud, counters, before `TARGETS`): `/bin/true` in a loop 83 %, a script like `configure` 65 %, `pgbench` 65 %, Python 7 %, dpkg 6 %.
+With `TARGETS`, `pgbench` with 4 clients makes 2.2 to 3.0 million cells in 2 s, and 0.1 to 0.5 million with groups.
+
 ## Servers under load (2026-12-30)
 
 Where the time goes on the thread of the pod, CPU profiles in Chrome 159 on an M4 before the 13 processes, medians of 3 in ms. "nginx-server" is

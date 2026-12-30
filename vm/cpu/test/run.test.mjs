@@ -447,6 +447,44 @@ test("processes that run the same pages of code, and then not the same any more"
   }
 });
 
+test("a process that leaves the ones it shares jumps with, and comes back with another page", async () => {
+  const CODE = 0x10000000, LAST = 39;
+  const { k, cpu } = await boot({ threshold: 20 }), { u32 } = cpu, joined = () => cpu.x.a64_jit_stat(18);
+  if (WebAssembly.Module.customSections(new WebAssembly.Module(fs.readFileSync(wasm)), "cpus").length) return; // several CPUs share none
+  cpu.x.a64_jit_config(15, 800);
+  const page = (...words) => { const phys = k.allocPage(); u32.set(words, phys >> 2); cpu.x.a64_code_changed(phys, phys + 4096); return phys; };
+  // pages 0 to 39: x3 += 1, x4 times. Then page 40, which has two versions, x5 times: x3 += n
+  const common = Array.from({ length: LAST }, () => page(0x91000463, 0x14000000 | 0xffc >> 2));
+  common.push(page(0x91000463, 0xf1000484, 0x54000001 | (-(LAST * 4096 + 8) >> 2 & 0x7ffff) << 5, 0xb5000005 | 0xff4 >> 2 << 5, 0xd4000001));
+  const extra = [1000, 2000].map((n) => page(0x91000063 | n << 10, 0xd10004a5, 0x14000000 | (-0xffc >> 2 & 0x3ffffff)));
+  const set = (task, i, phys, flush) => {
+    const p = task.space.pteAddr(CODE + i * 4096, true);
+    u32[p >> 2] = phys ? phys | 1 | 4 : 0; u32[(p >> 2) + 1] = 0;
+    if (flush) cpu.x.a64_flush_range(task.space.asid, BigInt(CODE + i * 4096), BigInt(CODE + (i + 1) * 4096));
+  };
+  const run = (task, version, times) => {
+    cpu.x.a64_set_space(task.space.pgd, task.space.asid);
+    k.setPc(task, CODE); k.setReg(task, 3, 0n); k.setReg(task, 4, 2n); k.setReg(task, 5, BigInt(times));
+    assert.equal(cpu.x.a64_run(task.regs, 1e6, 0), EV.SYSCALL);
+    assert.equal(Number(k.reg(task, 3)), 2 * (LAST + 1) + times * 1000 * version);
+  };
+  const together = (n, ...tasks) => { for (let i = 0; i < 2000 && joined() < n; i++) for (const t of tasks) run(t, 0, 0); assert.equal(joined(), n); };
+  const [a, b, c] = Array.from({ length: 3 }, () => { const t = k.exec(elf, ["prog", "hello"]); common.forEach((phys, i) => set(t, i, phys)); return t; });
+  together(2, a, b, c);
+  // two of them have the page, the third not yet: no cell
+  for (const t of [a, b]) { set(t, LAST + 1, extra[0]); run(t, 1, 500); }
+  // (their modules are made now, and that dropped all cells: again)
+  for (let i = 0; i < 20; i++) for (const t of [a, b, c]) run(t, 0, 0);
+  for (const t of [a, b]) run(t, 1, 3);
+  // one leaves, gets the other version, and comes back
+  set(b, 5, 0, true); set(b, 5, common[5]);
+  set(b, LAST + 1, extra[1], true);
+  together(3, a, b);
+  // now the third has the page as well
+  set(c, LAST + 1, extra[0]);
+  for (let i = 0; i < 5; i++) { run(c, 1, 500); run(a, 1, 3); run(b, 2, 3); }
+});
+
 test("pending ends a run, a budget is kept, single step", async () => {
   const { k, cpu } = await boot();
   const t = k.exec(elf, ["prog", "work", "1000000", "1"]);
