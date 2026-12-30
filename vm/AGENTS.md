@@ -957,6 +957,13 @@ What does not, or what it needs:
 With one CPU and before the work below, a node was Ready after 30-34 s on a cloud machine
 ([BENCH.md](BENCH.md#a-real-node-in-the-tab)).
 
+**Does a node cost more CPU after hours? No** (2026-12-30, headless Chromium, cloud). A node with nginx, probes, a logger
+and a CronJob every minute took 1074 ms per second after 12.1 hours, a fresh one beside it 1060. Its clock ran 6 times as
+fast: a few lines in front of `cluster.js`, `vmworker.js` and `tabernetes.js` scale `Date`, `performance`, the timers and
+the timeout of `Atomics.wait`. After 640 pods that came and went, an idle node took 172 ms, an untouched one 181 (real
+time). An open shell, `top` in it and `usage()` every 2 s cost nothing that could be measured. Compare with a fresh node
+at the same time: the machine alone made one node 8 % dearer within three hours, and cheaper again later.
+
 **The start of a node** (2026-12-25 to 2026-12-27). Most of the time until a node is Ready, nothing ran: one
 program waited for another one, for a timer or for the download. Now:
 
