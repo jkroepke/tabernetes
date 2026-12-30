@@ -532,6 +532,10 @@ for AES, but Wasm has none for them, so a round stays about 30 vector instructio
   one instruction to the next (`lanes`), because each round waits for the one before and the way
   through a vector costs a few cycles.
 - **SHA-512**: the same on 64-bit locals, two rounds. It is reported now. SHA3 is not: OpenSSL does not use it here.
+- **The products of GHASH computed together, not kept** (2026-12-29): PMULL kept only its factors, and all products of a sum were
+  computed where the sum was read. The loop of AES-256-GCM went from 3295 to 2597 Arm instructions per 64 bytes, and got 9.6 % slower on
+  the M4 (six tabs of each, no overlap). Probably the CPU does multiplications beside the shuffles of AES when they are spread over the
+  loop. So do not count instructions there, measure.
 - **Web Crypto is no way out** (2026-12-29): a call from a worker of Chrome takes 4 us, and 14 us for 16 KiB of AES-128-GCM
   (1200 MB/s, cloud), so it is fast enough. But it takes a whole message and answers later, and the CPU sees single rounds. It would
   need a profile of the functions of each library. The other way is a driver of the kernel, for programs with kernel TLS or `AF_ALG` only.
@@ -958,6 +962,34 @@ with it instead of asking the TLB (1.0 to 1.25 times as slow, as many instructio
 
 On a Ryzen 9 5900X only `loop-dot` (+53 %) and `loop-bytes` (+32 %) gained more than the noise there, which is up to 10 %, and
 no real program did. Numbers: [BENCH.md](BENCH.md#a-loop-that-looks-ahead-2026-12-29-not-kept).
+
+## A loop that goes on in the next page (2026-12-30, not kept)
+
+A module has one page, so a loop over the end of a page is two blocks of two modules: each turn stores all registers, goes through two
+cells and loads them again. The loop of AES-128-GCM in the libcrypto of Debian 13 is there by chance, the one of AES-256-GCM is not. With
+the rest of the loop in the module of its first page, AES-128-GCM went from 388 to 450 MB/s on the M4 in every tab (+16 %), and nothing else gained.
+PostgreSQL lost, in three versions:
+
+| version | PostgreSQL, read / write |
+| --- | --- |
+| every loop that is one block | -4.6 / -4.7 % |
+| only loops with AES or PMULL, the modules of other pages as before | -3.9 / -4.4 % |
+| the same, and `find` inline in `find_helper` again | -1.3 / -1.3 % and -2.1 / -2.2 % (two runs) |
+| the same, and no work for pages without AES when they are compiled | -2.1 / -1.9 % |
+
+- **Most of the loss was `find`**: the new code called it, too, so the compiler no longer put it into `find_helper`. Main with only that
+  change loses 3.9 and 4.0 %. PostgreSQL gets there about 3 million times a second (`pgbench` with 4 clients, Node.js in the cloud), two
+  thirds of it because another process used the cell last, with the same target: the cells of a page belong to all processes, and
+  each address space has its own `XGEN`. So `find` is `inline(always)` now, and a look at the sizes of the functions belongs to each
+  change of the CPU.
+- The cause of the last 2 % is not known: the modules of PostgreSQL had the same code as with main, except for addresses.
+- The next page can change, so the module has to ask before the loop. A review found three mistakes there: a flush of the next page alone
+  has to make the cell of that question invalid, the flags have to be in memory when the module leaves in front of the loop, and
+  `find_helper` alone does not bring the next page into the TLB of the code.
+
+The code with its tests is in the commits of [PR 257](https://github.com/jkroepke/tabernetes/pull/257), up to 0c6c0a4. It can be worth
+another look when jumps between modules no longer come through `find_helper` that often.
+Numbers: [BENCH.md](BENCH.md#a-loop-that-goes-on-in-the-next-page-2026-12-30-not-kept).
 
 ## More steps in one (2026-12-30, not kept)
 

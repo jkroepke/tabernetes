@@ -1883,6 +1883,39 @@ tab of its own:
 The other loops and `stress-*` moved no more than the build before it did against itself. In Node.js on x86 in the cloud: loop-dot 1.98
 times as fast, product 1.39, rows 1.24, bytes 1.22, fixed 1.17, patches 1.15, bodies 1.02, rays 0.99.
 
+## A loop that goes on in the next page (2026-12-30, not kept)
+
+The versions are in [AGENTS.md](AGENTS.md#a-loop-that-goes-on-in-the-next-page-2026-12-30-not-kept). `mise run bench` in Chrome 159 on an M4, 3 rounds
+in each new tab, the order of the builds changed. Medians; "again" is a copy of main.
+
+Six tabs of each build:
+
+| | main | every loop | only loops with AES |
+| --- | ---: | ---: | ---: |
+| AES-128-GCM, MB/s | 387.6 | 449.8 | 450.3 |
+| PostgreSQL, read, tx/s | 6533 | 6230 | 6280 |
+| PostgreSQL, write | 1728 | 1647 | 1652 |
+| SQLite, 1/s | 1.441 | 1.399 | 1.407 |
+
+Four tabs of each build, and one with OpenSSL. In main (`find` called), only that function is no longer inlined:
+
+| | main | main (`find` called) | only loops with AES, `find` inline |
+| --- | ---: | ---: | ---: |
+| AES-128-GCM, MB/s | 385.6 | | 444.9 |
+| PostgreSQL, read, tx/s | 6522 | 6269 | 6440 |
+| PostgreSQL, write | 1728 | 1658 | 1706 |
+
+Four tabs of each build, and one with OpenSSL:
+
+| | main | again | only loops with AES, `find` inline | the same, no work for other pages |
+| --- | ---: | ---: | ---: | ---: |
+| AES-128-GCM, MB/s | 389.7 | | | 450.1 |
+| PostgreSQL, read, tx/s | 6564 | 6530 | 6426 | 6427 |
+| PostgreSQL, write | 1731 | 1734 | 1693 | 1697 |
+| SQLite, 1/s | 1.436 | 1.435 | 1.440 | 1.441 |
+
+AES-256-GCM, CTR, CBC and SHA-256 are the same with all of them.
+
 ## More steps in one (2026-12-30, not kept)
 
 60 (main), 120 and 240 joined steps in the loop of the interpreter, "one" is main with a single `match` (the design is in
