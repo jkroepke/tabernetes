@@ -298,6 +298,7 @@ Tried or counted, and dropped:
 | A TLB index with the bits above folded in | a shell script +6 %, Python +4 % | third run |
 | What a module leaves to the interpreter goes on without a return of all callers | nginx +8 %, starts of Python, PostgreSQL and WordPress 2 % later, CPU time +2 % (M4) | Servers under load |
 | A cache of 4096 targets in `find_helper` | PostgreSQL -4 % (M4) | Servers under load |
+| Loads of constants beside the code in the loop of the interpreter | WordPress -1.3 %, Node.js 0 to 3 % (M4) | Servers under load |
 | A cell for each target of an exit | nginx, Node.js and WordPress -4 to -8 %, SQLite -13 % (M4) | Servers under load |
 | Smaller or no groups of accesses through SP | fewer bails, pods 1-3 % slower | third run |
 | A group split where it keeps crossing a page | nothing faster, Python +7 % with a compile at once | fifth review |
@@ -685,6 +686,13 @@ Profiles and numbers are in [BENCH.md](BENCH.md#servers-under-load-2026-12-30). 
   in each request (29 times). Where the stack is depends on the environment variables: 29,000 to 37,000 requests per second (x86 in the cloud), and up to 9 % on the M4.
   Going on without the return gains 8 % for nginx, but starts pay for the additional code in each module. Another look is worth it only if a page gets that
   code after it ran long enough.
+- **A warm Node.js runs in modules**: the interpreter has 19 % of the instructions of the first 4,000 requests (x86, 13 % with the prices of an
+  Arm host), and 0.5 to 5 % from then on. Nothing in its modules is special either: counts per instruction are those of Python and WordPress.
+- **A page that lost its place in the TLB for code** (1024 entries; the code of Node.js alone has 10,700 pages) made the module and all of its
+  callers return, 40 % of all returns in a warm server. Since 2026-12-30 `find` walks the page tables itself (`mmu::code_entry`): PostgreSQL
+  +4 %, Node.js 1 to 2 % (M4). Such a walk still comes about 370 times per request; all of them together take 1 % of the time.
+- **Loads of constants beside the code** (`LDR` literal, V8) are 60 % of what the loop of the interpreter leaves to the handlers in Node.js.
+  With two operations for them in the loop, Node.js gained nothing alone, 3 % more on top of the walk, and pages of WordPress lost 1.3 to 1.6 %. Not kept.
 - **Exits with several targets** call `find_helper` about 100 times per request of nginx and 800 times per request of Node.js. That is under 2 % of the time of
   nginx and Node.js on the M4, and both ways to call it less often made other programs slower.
 

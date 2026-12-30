@@ -600,3 +600,27 @@ test("random code gives the state of a single step", async () => {
   assert(states[0].n > 100000);
   assert.deepEqual(states[0], states[1]);
 });
+
+// Three pages of code with one place in the TLB for code, as in a program with more than 4 MiB of it. A module that
+// jumps to a page that lost its place goes on in the module of that page, and does not return to the interpreter.
+test("modules call each other when their pages share a place in the TLB for code", async () => {
+  const { k, cpu } = await boot({ jit: true }), t = k.exec(elf, ["prog", "hello"]), N = 200000;
+  const page = (at, words) => { const code = new Uint32Array(1024); code.set(words); t.space.map(at, 4096, 7, new Uint8Array(code.buffer)); };
+  // loop: eor x5, x5, 1; ldr x4, [x6, x5, lsl 3]; blr x4; subs x3, x3, 1; b.ne loop; svc
+  page(0x100000, [0xd24000a5, 0xf86578c4, 0xd63f0080, 0xf1000463, 0x54ffff81, 0xd4000001]);
+  // add x0, x0, 1 or 3, ten times (too long for the place of its call); ret
+  page(0x500000, [...Array(10).fill(0x91000400), 0xd65f03c0]);
+  page(0x900000, [...Array(10).fill(0x91000c00), 0xd65f03c0]);
+  t.space.map(0x800000, 16, 3, new Uint8Array(new BigUint64Array([0x500000n, 0x900000n]).buffer));
+  k.setReg(t, 0, 0n); k.setReg(t, 3, BigInt(N)); k.setReg(t, 5, 0n); k.setReg(t, 6, 0x800000n); k.setPc(t, 0x100000);
+  cpu.x.a64_set_space(t.space.pgd, t.space.asid);
+  let ev;
+  do {
+    ev = cpu.x.a64_run(t.regs, 1e6, 0);
+    if (ev === EV.FAULT) assert(t.space.fault(Number(cpu.dv.getBigUint64(cpu.info + 8, true)), cpu.dv.getUint32(cpu.info + 4, true)));
+  } while (ev === EV.FAULT || ev === EV.BUDGET);
+  assert.equal(ev, EV.SYSCALL);
+  assert.equal(k.reg(t, 0), BigInt(N * 20));
+  const entered = cpu.x.a64_jit_stat(3) >>> 0;
+  assert(entered < N / 10, `${entered} times into a module from the interpreter`);
+});

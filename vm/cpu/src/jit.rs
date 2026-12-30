@@ -6010,8 +6010,13 @@ unsafe fn number(slot: usize, pc: u64) -> u32 {
 /// The slot of the module that has a block at the pc. As a call of its own in `find_helper` it cost PostgreSQL 4 %.
 #[inline(always)]
 unsafe fn find(r: *mut crate::Regs, pc: u64) -> Option<usize> {
-    let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
-    if (*e).x != pc >> 12 || pc & 3 != 0 {
+    if pc & 3 != 0 {
+        return None;
+    }
+    // A large program (Node.js) has more pages of code than the TLB has entries. Leaving the module only to get
+    // one makes all of its callers return, too.
+    let e = mmu::code_entry(pc);
+    if e.is_null() {
         return None;
     }
     let host = (pc as u32 & !0xfff).wrapping_add((*e).addend);

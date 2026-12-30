@@ -2069,6 +2069,29 @@ tables of 13 processes in all builds. nginx-server gains, but the starts and the
 | wordpress-start, ms | 2268 | 2281 | 2325 |
 | java-start, ms | 982 | 987 | 999 |
 
+### Pages without a place in the TLB for code (2026-12-30)
+
+`node-requests` in blocks of 4,000 requests, Node.js 26 in the cloud (x86), one run: 612, 492, 506, 427, 535, 416, 404 and 398 thousand instructions
+per request, of which 19.1, 5.0, 3.6, 0.8, 3.0, 0.9, 0.6 and 0.5 % ran in the interpreter. Native Node.js compiles its functions at about the same
+requests. So the 1356 ms of the loop in the profile above are mostly the warm-up.
+
+Why modules returned to the interpreter in requests 12,000 to 16,000, per 1000 instructions: an instruction that the module leaves to it 0.51, a page without
+a place in the TLB for code 0.42, a page without a module 0.06, no entry 0.04. With the walk in `find`, the second one is 0.
+
+`mise run bench` on an M4 (Chrome 159), medians: "walk" and "constants" (the loop of the interpreter loads constants itself, too). The first three
+columns have 12 values, the last one comes from another run with 6, for Node.js 14, in which main had the numbers in brackets:
+
+| test | main | again | walk | walk and constants |
+| --- | ---: | ---: | ---: | ---: |
+| node-requests, /s | 2548 | 2580 | 2588 | 2671 (2561) |
+| node-requests-warm, /s | 3467 | 3485 | 3544 | 3628 (3456) |
+| postgres-read, tx/s | 7534 | 7622 | 7914 | 7890 (7549) |
+| postgres-write, tx/s | 2032 | 2056 | 2125 | 2116 (2042) |
+| wordpress-pages, /s | 3.061 | 3.064 | 3.048 | 3.017 (3.059) |
+
+Constants alone: Node.js 2587 and 3400, WordPress 3.026. All starts are the same. Redis starts in about 170 or 238 ms with every build; 42 starts
+with the walk had the slow one 24 times, 84 of main 35 times. In 30 more rounds made only to check that, it was 15 of 30 against 25 of 60, which is chance.
+
 ## The first numbers (2026-12-24)
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this
