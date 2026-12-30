@@ -69,13 +69,14 @@ same pull request.
 - **JIT** (`src/jit.rs`): once the interpreter ran so many instructions of a page that a module is worth
   [its price](#the-price-of-a-module-2026-12-27) (counted by samples: every 1024 instructions, the
   page that runs gets them all) the page becomes one Wasm module with one function `f(tlb, pc, budget, depth, block)`: a
-  `br_table` over its blocks, then the blocks in the order of the page. The number of the
+  `br_table` over its blocks, then the blocks in the order of the page. A block that only jumps forward of the page
+  reach, or the block before it, is not in that table, and has no code that loads its registers (`Flow::entry`). The number of the
   block that an instruction starts comes out of a map in memory, a byte per instruction
   (`BLOCK_MAPS`, 1024 maps; modules with the same blocks share one, and a module with more
-  than 255 blocks or without a free map has a table over all instructions between its first
+  than 255 of them or without a free map has a table over all instructions between its first
   and its last block, as every module had until the tenth session; `a64_jit_config(5, 0)`).
   A module does not read its map: who enters it hands over the number (`number` in `src/jit.rs`), and its own
-  jumps and returns have it as a constant. An address without a block has a number without one (255 in a map), and
+  jumps and returns have it as a constant. An address without a block has a number without one (in a map how many entries there are), and
   the interpreter goes on there.
   The maps lie between the cells and the buffer of the JIT, and they belong to the modules.
   It did not at first, and a program that changed FPCR 16000 times jumped to wrong blocks
@@ -264,6 +265,8 @@ nothing. What the numbers say together:
 - **A bail is cheap** on an M4: Java lost 95 % of its bails with another TLB index and did not get faster (third run).
 - **More Wasm costs more than it saves**, because V8 compiles it again: lower thresholds, larger modules and copies of code all
   lose there.
+- **The order of the code decides which registers V8 takes.** A few moves at each jump back cost CoreMark 7 %, and the Wasm did not
+  show them. d8 of the V8 of Chrome under QEMU does, also for Arm: "What V8 makes of a module" in BENCH.md.
 - A call of a module and its return cost ~110 x86 instructions, 18 ns on a Ryzen and 1.6 ns on an M1.
 
 Kept, and why it is so:
@@ -281,6 +284,8 @@ Kept, and why it is so:
 | A table of the last targets of all exits, for an exit that goes somewhere else than the last time | Python loops +7 %, SQLite +4 % (M4) | What warm programs pay for |
 | Address checks of 10 instructions on Arm, not 12 | WordPress, Node.js and compiling in Python +3 % (M4) | What warm programs pay for |
 | The TLBs and jump cells of 13 processes, not of 4 | PostgreSQL with 4 clients +16 % | Programs with several processes |
+| No place in the dispatch for blocks that only jumps forward of their page reach | SQLite, nginx, Node.js and PostgreSQL writes +2 to +4 %, CPU time of starts -3 % (M4) | What V8 makes of a module |
+| After a call, a module reads the memory and `PBASE` before `SITE` | CoreMark -7 % -> +1.6 % with the line above (M4) | What V8 makes of a module |
 | An instruction that is no entry takes the mark of a bail back | a shell script 1302 -> 1213 ms | eleventh |
 | 64 tries for a block map, not 8 | none of 954 modules of MySQL without one, before 48 | eleventh |
 
@@ -312,7 +317,8 @@ Tried or counted, and dropped:
 | Calls or jumps of modules at the place of the call, again, for hot pages only | calls 0 to 1.4 %, jumps through a register -3 % (Lua, M4) | What warm programs pay for |
 | One check for a load and a store through the same register | 0.2 to 0.8 % fewer instructions | What warm programs pay for |
 | Empty space between the compiled pages, so that they share fewer sets of the instruction cache | nothing on the M4 | What warm programs pay for |
-| No place in the dispatch for blocks that only jumps forward of their page reach | CPU time of starts -2 %, programs 0 to +2 %, but CoreMark -7 % (M4), cause not known | Less code in compiled pages |
+| A loop of several blocks as a loop of Wasm, without the dispatch | bound ~5 % of CoreMark, under 0.5 % of real programs; not built | What V8 makes of a module |
+| An exit of its own for the end of the budget, so that `SITE` is not alive in a loop | noise in the number of instructions | What V8 makes of a module |
 | A TLB entry in one word, 8 instead of 9 Arm instructions for a check | SQLite and a Python loop -3 % (M4) | Less code in compiled pages |
 | Groups of accesses that go on in later blocks and through copies of the register | 0.5 % fewer instructions for 250 lines | Less code in compiled pages |
 | A group on the stack split where it crossed a page 8192 times, page compiled at once | up to +14 % in the cloud, SQLite -11 % on the M4 | Less code in compiled pages |

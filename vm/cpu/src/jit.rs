@@ -120,8 +120,8 @@ static mut MAP_OF: [u16; pages::SLOTS] = [0; pages::SLOTS];
 use crate::share::BLOCK_MAPS as MAPS_AT;
 #[cfg(not(feature = "smp"))]
 use crate::layout::BLOCK_MAPS as MAPS_AT;
-/// The map of a module: for each instruction of the page the number of the block that it starts,
-/// or how many blocks there are. And its hash.
+/// The map of a module: for each instruction of the page the number of the block that it starts, among the ones
+/// with `Flow::entry`, or how many these are. And its hash.
 fn map(starts: &[u32; 32]) -> ([u8; 1024], u32) {
     let mut m = [starts.iter().map(|w| w.count_ones()).sum::<u32>() as u8; 1024];
     let (mut k, mut h) = (0u8, 0x811c_9dc5u32);
@@ -226,6 +226,8 @@ unsafe fn module(slot: usize) -> Module {
     core::mem::transmute(SLOT_BASE as usize + slot)
 }
 const MAX_BLOCK: usize = 48;
+/// what the dispatch takes for the default block
+const NO_ENTRY: u16 = 1023;
 /// A block with AES or PMULL is longer: the loops of AES-GCM have 175 instructions, and what a register
 /// is between two rounds (`Jit::kept`) ends with the block.
 const LONG_BLOCK: usize = 240;
@@ -655,7 +657,7 @@ pub struct Made {
     pub map: u32,
     /// calls that are compiled as the instructions of their target
     pub inlined: u32,
-    /// a bit per instruction: a block starts there
+    /// a bit per instruction: a block starts there that the dispatch goes to (`Flow::entry`)
     pub starts: [u32; 32],
 }
 pub const NOTHING: Made = Made { start: 0, len: 0, fp: 0, map: 0, inlined: 0, starts: [0; 32] };
@@ -825,6 +827,8 @@ struct Jit {
     /// the number of the block that starts at an instruction, and of the one compiled now
     bidx: [u16; 1024],
     k: u32,
+    /// the same among the blocks that the dispatch goes to, `NO_ENTRY` for the others (`Flow::entry`)
+    num: [u16; 1024],
     /// for a block that jumps of the page can go to: the open blocks around its label for them
     inner: [u16; 1024],
     /// groups of accesses: the instruction with the check of the group + 1 (0: none), the
@@ -966,6 +970,10 @@ struct Flow {
     sets: [u16; 1024],
     flags: [u16; 1024],
     saved: [bool; 1024],
+    /// For the first instruction of a block: may something else than a jump forward of the page, or the block
+    /// before it, come here? If not, the block has no place in the dispatch and no code that gets its registers from memory.
+    /// After a bail, the interpreter goes on to the next one that has.
+    entry: [bool; 1024],
 }
 static mut FLOW: Flow = Flow {
     on: false,
@@ -985,6 +993,7 @@ static mut FLOW: Flow = Flow {
     sets: [0; 1024],
     flags: [0; 1024],
     saved: [false; 1024],
+    entry: [false; 1024],
 };
 /// `a64_jit_config(11, 0)`: each block loads and stores its registers
 pub static mut KEEP: bool = true;
@@ -1917,8 +1926,8 @@ impl Jit {
     /// what the dispatch takes for the block at the instruction `t`; if there is none, a number that no block has
     fn block_at(&self, t: usize) -> u32 {
         match self.map {
-            Some(_) if self.leader[t] == 2 => self.bidx[t] as u32,
-            Some(_) => 1023,
+            Some(_) if self.leader[t] == 2 => self.num[t] as u32,
+            Some(_) => NO_ENTRY as u32,
             None => t as u32,
         }
     }
@@ -5907,21 +5916,23 @@ impl Jit {
             self.get(L_LEFT);
             self.b(0x0f);
             self.end();
-            self.get(SITE);
-            self.c32(21);
-            self.b(0x76);
-            self.set(L_IDX);
+            // The memory and PBASE first: V8 gives them the registers of the dispatch again then. With SITE first, it
+            // took one of them in every fifth module, and each jump back exchanged two registers twice.
             self.regs();
             self.mem(0x29, 3, 256);
             self.tee(NPC);
             self.get(PBASE);
+            self.b(0x85);
+            self.get(SITE);
+            self.c32(21);
+            self.b(0x76);
+            self.set(L_IDX);
             self.get(SITE);
             self.c32(9);
             self.b(0x76);
             self.c32(0xffc);
             self.b(0x71);
             self.b(0xad);
-            self.b(0x84);
             self.b(0x52);
             self.if_();
             self.dbg(3);
@@ -6464,6 +6475,10 @@ unsafe fn flow(j: &Jit, ok: &[bool; 1024], next: &[bool; 1024]) {
             }
         }
         f.need[i] = f.reads[i] | after & !(f.writes[i] | f.lost[i]);
+        if let (Op::Bl, false, Some(t @ 0..1024)) = (decode(j.word(i)), CHAIN, jump_target(j.word(i), i)) {
+            // a call that is a jump in the page (`Jit::jump`)
+            outside[t as usize >> 5] |= 1 << (t & 31);
+        }
         if i < 1023 && matches!(decode(j.word(i)), Op::Bl | Op::Blr) {
             outside[(i + 1) >> 5] |= 1 << ((i + 1) & 31);
         }
@@ -6483,6 +6498,7 @@ unsafe fn flow(j: &Jit, ok: &[bool; 1024], next: &[bool; 1024]) {
         // a block that is entered from outside loads only what it reads itself
         let want = if far { f.need[l] } else { own };
         f.keep[l] = if bit(&came, l) { f.keep[l] & want } else { 0 };
+        f.entry[l] = !bit(&came, l) || bit(&outside, l) || bit(&(*j.src).marks, l) || l > 0 && (*j.src).ran[(l - 1) >> 5] >> ((l - 1) & 31) & 1 != 0 && !ok[l - 1];
         let mut have = f.keep[l] | j.repeats(l, ends).map_or(0, |end| before_write(f, l, |i| i == end).0);
         // a block that a jump back goes to finds the flags in memory
         if !bit(&came, l) || bit(&outside, l) || !j.live[l] || f.flags[l] == MIXED {
@@ -6771,12 +6787,13 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
             j.look_for_windows(l, |i| !next[i] || i == 1023 || !ok[i + 1] || leader[i + 1] != 0);
         }
     }
+    FLOW.entry = [true; 1024];
     if keep {
         flow(&j, &ok, &next);
     }
     FLOW.on = keep;
     // blocks that get registers in locals have a label for that beside the one of the dispatch
-    let two = |l: usize| keep && (FLOW.keep[l] != 0 || FLOW.flags[l] != 0);
+    let two = |l: usize| keep && FLOW.entry[l] && (FLOW.keep[l] != 0 || FLOW.flags[l] != 0);
     let labels = n + (0..1024).filter(|&l| j.leader[l] == 2 && two(l)).count();
     #[cfg(feature = "prof")]
     crate::prof::begin(src.page);
@@ -6803,20 +6820,26 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     let hi = (0..1024).rfind(|&i| j.leader[i] == 2).unwrap_or(0);
     j.cnt(5);
     j.get(L_IDX);
-    let mut starts = [0; 32];
-    (0..1024).filter(|&i| j.leader[i] == 2).for_each(|i| starts[i >> 5] |= 1 << (i & 31));
-    let map = block_map(src, &starts, n);
+    let mut starts = [0u32; 32];
+    (0..1024).filter(|&i| j.leader[i] == 2 && FLOW.entry[i]).for_each(|i| starts[i >> 5] |= 1 << (i & 31));
+    let entries = starts.iter().map(|w| w.count_ones()).sum::<u32>();
+    let map = block_map(src, &starts, entries as usize);
     j.map = map;
     if map.is_some() {
-        // the number of the block: a table of n entries
-        SIZE[11] += n as u32;
+        // the number of the block: a table of the entries
+        SIZE[11] += entries;
         j.b(0x0e);
-        j.u(n as u32);
-        let (mut k, mut label) = (0, 0);
+        j.u(entries);
+        let (mut k, mut num, mut label) = (0, 0, 0);
         for i in lo..=hi {
             if j.leader[i] == 2 {
                 j.bidx[i] = k as u16;
-                j.u(label);
+                j.num[i] = NO_ENTRY;
+                if FLOW.entry[i] {
+                    j.num[i] = num;
+                    num += 1;
+                    j.u(label);
+                }
                 label += two(i) as u32;
                 j.inner[i] = (labels as u32 + 1 - label) as u16;
                 label += 1;
@@ -6836,7 +6859,7 @@ unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
         for i in lo..=hi {
             if j.leader[i] == 2 {
                 j.bidx[i] = k as u16;
-                j.u(label);
+                j.u(if FLOW.entry[i] { label } else { labels as u32 });
                 label += two(i) as u32;
                 j.inner[i] = (labels as u32 + 1 - label) as u16;
                 label += 1;
