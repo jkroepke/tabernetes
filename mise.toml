@@ -149,6 +149,7 @@ npx esbuild src/index.ts --metafile=../.build/meta-index.json --bundle --minify 
   --define:TABERNETES_IMAGE="\"$image\"" \
   --define:TABERNETES_VERSION="\"$version\"" \
   --define:KERNEL_VERSION="\"$kernel\"" \
+  --define:KUBERNETES_VERSION="\"$KUBERNETES_VERSION\"" \
   --outfile="$out/tabernetes.js"
 # The zstd decoder runs in a worker, so that the page does not freeze.
 npx esbuild src/unzstd.ts --metafile=../.build/meta-unzstd.json --bundle --minify --format=iife "$sloppy" --target=es2022 --outfile="$out/unzstd.js"

@@ -6,6 +6,7 @@ import type { RunningTerminal } from "./terminal.ts";
 
 declare global {
   const KERNEL_VERSION: string;
+  const KUBERNETES_VERSION: string;
   const TABERNETES_BUILD: string;
   const TABERNETES_IMAGE: string;
   const TABERNETES_WASM_SIZE: number;

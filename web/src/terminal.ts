@@ -17,6 +17,7 @@ import { openTerm } from "./screen.ts";
 import { wrap } from "./wrap.ts";
 import { controlPlane } from "./usage.ts";
 import { bootLog } from "./bootlog.ts";
+import { kitty } from "./kitty.ts";
 import * as tourSteps from "./tour.ts";
 import type { Terminal } from "@xterm/xterm";
 import type { PodWorker } from "../../ctab/types.ts";
@@ -270,6 +271,15 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
     }]));
   globalThis.tabernetes.shell = capture;
   globalThis.tabernetesSession = session;
+  term.writeln("");
+  const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
+  const release = typeof TABERNETES_VERSION === "string" ? TABERNETES_VERSION : "dev";
+  const kubernetes = typeof KUBERNETES_VERSION === "string" ? `, Kubernetes ${KUBERNETES_VERSION}` : "";
+  for (const line of kitty([
+    { label: "Ready", text: `in ${B(((performance.now() - t0) / 1000).toFixed(1))} s, this tab is node ${B(joined.name)}` },
+    { label: "Version", text: `Tabernetes ${release}${kubernetes}` },
+    { label: "Source", text: "https://github.com/jkroepke/tabernetes" },
+  ], term.cols)) term.writeln(line);
   term.writeln("");
   say(`New here? Type ${"\x1b[1m"}tour${"\x1b[0m"} for a walk through the cluster. Or try ${["k version", "join", ...opts.extras].map((c) => `\x1b[1m${c}\x1b[0m`).join(", ")} or ${"\x1b[1m"}help${"\x1b[0m"}.`);
 
