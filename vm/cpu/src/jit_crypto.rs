@@ -160,7 +160,7 @@ impl Jit {
     }
     /// is the next instruction this one, and part of the same block?
     unsafe fn followed_by(&self, insn: u32) -> bool {
-        FINAL && self.cur + 1 < (*self.src).end() && self.leader[self.cur + 1] == 0 && self.word(self.cur + 1) == insn
+        FINAL && self.cur + 1 < 1024 && self.leader[self.cur + 1] == 0 && self.word(self.cur + 1) == insn
     }
 
     unsafe fn aes(&mut self, insn: u32) -> bool {
@@ -296,7 +296,7 @@ impl Jit {
     }
     /// is this instruction the last one of the block?
     unsafe fn last_at(&self, i: usize) -> bool {
-        i + 1 >= (*self.src).end() || self.leader[i + 1] != 0 || !(*self.src).ran(i + 1) || jump_target(self.word(i), i).is_some() || matches!(decode(self.word(i)), Op::Br | Op::Blr | Op::Ret)
+        i >= 1023 || self.leader[i + 1] != 0 || !bit(&(*self.src).ran, i + 1) || jump_target(self.word(i), i).is_some() || matches!(decode(self.word(i)), Op::Br | Op::Blr | Op::Ret)
     }
     /// The next instruction of the block, `from` behind this one or later, that reads V n. None: the value may
     /// be read elsewhere, or by nothing.

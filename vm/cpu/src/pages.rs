@@ -39,10 +39,8 @@ pub const PAGE_LATE: u32 = 32;
 pub const PAGE_FZ: u32 = 64;
 /// a program with flush to zero runs the page: its module has to be such a one
 pub const PAGE_FLUSH: u32 = 128;
-/// the next page does not have the rest of the loop that the module of this one had: no module has it any more
-pub const PAGE_ALONE: u32 = 256;
 /// one module; the bits from here on count the ones that the page had
-pub const PAGE_MODULE: u32 = 512;
+pub const PAGE_MODULE: u32 = 256;
 
 /// slots that were used at least once
 static mut USED: usize = 0;
@@ -202,7 +200,7 @@ unsafe fn evict() {
     }
 }
 
-pub unsafe fn find(page: u32) -> Option<usize> {
+unsafe fn find(page: u32) -> Option<usize> {
     let ht = PAGE_HT as *mut u16;
     let mut h = hash(page);
     loop {

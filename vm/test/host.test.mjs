@@ -153,22 +153,20 @@ test("a module of the thread that compiles: the machine takes a turn for it only
 });
 
 test("the thread that compiles keeps the modules for all machines", () => {
-  // the words before the calls: the page, what ran, the marks, the rest of a loop, the maps
-  const CALLEES = 4 + 1024 + 32 + 32 + (2 + 240) + 1024;
   // a call: [the instruction, the only word of the function]
   const page = (id, hash, code, ran, { ask = 0, calls = [] } = {}) => {
-    const words = new Uint32Array(CALLEES + 1 + 10 * calls.length);
+    const words = new Uint32Array(4 + 1024 + 32 + 32 + 1024 + 1 + 10 * calls.length);
     words.set([id, 5, ask, hash, code]);
     words[1028] = ran;
-    words[CALLEES] = calls.length;
-    calls.forEach(([from, word], i) => words.set([from, 1, word], CALLEES + 1 + 10 * i));
+    words[2116] = calls.length;
+    calls.forEach(([from, word], i) => words.set([from, 1, word], 2117 + 10 * i));
     return new Uint8Array(words.buffer);
   };
   const compiled = [];
   const compile = (sent) => {
     const words = new Uint32Array(sent.buffer, sent.byteOffset), made = new Uint32Array(40);
     made.set([words[0], words[1], 0, 1000]);
-    compiled.push([words[1028], words[CALLEES]]);
+    compiled.push([words[1028], words[2116]]);
     return { made: new Uint8Array(made.buffer), module: `${words[4]}: ${words[1028]}`, ms: 1 };
   };
   const say = ({ made, module }) => { const words = new Uint32Array(made.buffer); return [words[0], ["its own", "for all", "none"][words[39]], module]; };
@@ -191,7 +189,7 @@ test("the thread that compiles keeps the modules for all machines", () => {
   assert.deepEqual(say(a.get(page(4, 77, 9, 1, { ask: 2 }))), [4, "its own", "9: 1"]);
 
   // room for 4 pages: what the oldest machine used last makes room, but nothing that the machine used itself
-  const { machine: small, forget } = library(compile, 4 * 6624), old = small(), young = small();
+  const { machine: small, forget } = library(compile, 4 * 5656), old = small(), young = small();
   for (let i = 1; i < 6; i++) old.get(page(i, i, i, 1));
   assert.deepEqual([[...old.news()], [...small().news()]], [[1, 2, 3, 4], [1, 2, 3, 4]]);
   young.get(page(6, 4, 4, 1));

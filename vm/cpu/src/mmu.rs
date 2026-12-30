@@ -301,7 +301,7 @@ unsafe fn fault(va: u64, access: u32) -> u32 {
 /// ACCESSED and DIRTY, fills the TLB entry. Returns the entry (of code: a CodeEntry, only to
 /// compare with null) or null.
 #[inline(never)]
-pub unsafe fn walk(va: u64, access: u32) -> *mut TlbEntry {
+unsafe fn walk(va: u64, access: u32) -> *mut TlbEntry {
     let mut table = PGD as u64;
     let mut shift = 39;
     let mut pte_p;

@@ -212,7 +212,7 @@ pub unsafe extern "C" fn a64_source() -> u32 {
 /// Makes a module of the page there. Returns where the answer is, see a64_cpu.h.
 #[no_mangle]
 pub unsafe extern "C" fn a64_compile() -> u32 {
-    let src = &mut *(&raw mut jit::SOURCE);
+    let src = &*(&raw const jit::SOURCE);
     let a = &mut *(&raw mut ANSWER);
     (a.id, a.slot, a.made) = (src.id, src.slot, jit::build(src));
     &raw const ANSWER as u32

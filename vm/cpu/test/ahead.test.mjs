@@ -92,22 +92,6 @@ test("a module of another CPU: the code of its page may have changed", { skip },
   }
 });
 
-test("a module of another CPU has the rest of a loop from the next page, which is another one here", { skip }, async () => {
-  const at = 0x10000000, head = 1000, other = await compiler(module), ran = [];
-  for (const by of [1, 1, 2, 3, 1]) {
-    // add x0, x0, #1 up to 1023; in the next page add x0, x0, #by twice; subs x3, x3, #1; b.ne head; b .
-    const words = new Uint32Array(2048).fill(0x91000400, 0, 1024).fill(0x14000000, 1024);
-    words.set([0x91000000 + by * 1024, 0x91000000 + by * 1024, 0xf1000463, 0x54000001 | ((head - 1027) & 0x7ffff) << 5], 1024);
-    const cpu = await loadCPU(wasm, 64 << 20, { ahead: 1, other, threshold: 3000 }), k = new Kernel(cpu), t = k.exec(read("prog"), ["prog", "hello"]);
-    t.space.map(at, 8192, 5, new Uint8Array(words.buffer));
-    k.setReg(t, 0, 0n); k.setReg(t, 3, 30_000n); k.setPc(t, at + 4 * head);
-    assert.equal(k.run(t, 10_000, 200), "budget");
-    assert.equal(k.reg(t, 0), 30_000n * BigInt(1024 - head + 2 * by));
-    ran.push({ by, own: cpu.x.a64_jit_stat(12), all: cpu.x.a64_jit_stat(13) });
-  }
-  assert(ran[1].all > 0, JSON.stringify(ran));
-});
-
 test("the CPU compiles a page itself when no module comes", { skip }, async () => {
   let ms = 0;
   const [prog, argv] = workloads.shloop;
