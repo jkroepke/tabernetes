@@ -384,6 +384,9 @@ Together, a transfer through a Service went from 529 to 1034 MB/s, one to a pod 
 pods of two tabs it gains little (308 -> 377 MB/s): they are two renderer processes, and the browser copies the bytes
 between them. Now the receiver is the limit: its worker is busy all the time.
 
+Not worth it (2026-12-30, Node.js, cloud): remembering the last flow, to save the string that is its key (`flows.ts`). A lookup takes 0.18 us,
+that is 0.3 % of a core at 1226 MB/s and about as much with 2000 small requests per second.
+
 Tried and dropped: every packet waits for the end of the run (small requests +10 %); only a
 lone first packet of a run goes at once (the same); one timer for the idle task that stays
 instead of one per wait (no difference); reno instead of cubic (none). A `SharedArrayBuffer`
@@ -644,6 +647,10 @@ against a copy in memory, and with `busy` five programs write, rename and delete
 `test/machine.test.mjs` has storage that is slow, full or broken. `test/merge.test.mjs` makes random layers and
 compares what the kernel shows with a model of containerd (`MERGE_CASES=400 MERGE_SEED=<n>` for more of them).
 
+**A sync of a volume that nobody changed** (2026-12-30, Node.js, cloud, ms of CPU, one every 3 s): 0.8 with 100 files, 2.4 with
+1000, 18 with 10000, so below 0.1 % of a core for a database. Not worth a counter of changes in the kernel, where a change that it
+misses (`mmap`, metadata) would be lost data.
+
 Not done: a store in OPFS for the written pages of other mounts (the root of a pod, an
 emptyDir), which would take a write-heavy pod out of the memory of the tab;
 `sync_file_range` (PostgreSQL) still starts a writeback into the store in memory.
@@ -708,6 +715,8 @@ and the frame below has to come first ("Numbers"). What the kernel does differen
 - **CPU 0 looks for interrupts after the last call**, not only before it: the call of another CPU that it runs on
   its way to sleep may be a packet to which the page answers at once. Until 2026-12-27 that answer waited for
   the next timer: 11 of 50 transfers of 64 MiB to a pod had a pause of up to 0.5 s (Node.js, 4 CPUs), now none.
+- **What costs nothing** (2026-12-30): new typed arrays for the box of each CPU in `serve`. A node had at most 300 calls per second at its
+  start, and two arrays take 28 ns.
 - **Any CPU may end the machine.** CPU 0 then has to give up its timers and what it waits for, else
   Node.js does not exit (`halt` in `host/kernel.ts`).
 - **The memory of a node** is all that a Wasm memory can have, 4 GiB; its kernel takes it only when it needs
@@ -984,6 +993,9 @@ program waited for another one, for a timer or for the download. Now:
    of the join). The node is Ready. The agent of k3s writes these files too. Before, a node waited for two init
    containers and for flanneld, which looks once per second whether it has the list of the nodes.
 5. One second after its start, the kubelet asks for its pods. That is what is left, and the start of the programs.
+
+Two waits were timers (2026-12-30): the agent looked every 50 ms whether there is a configuration of the network, also for its own one,
+and the promise `ready` of `cluster.join({ here: true })` looked every 250 ms for the line of the agent. Now both are told.
 
 What is easy to break:
 

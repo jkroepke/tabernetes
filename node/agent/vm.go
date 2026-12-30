@@ -112,7 +112,9 @@ func reportReady(ctx context.Context, tok offerToken) {
 			}
 			if err := tok.Flannel.write("/", cidr); err != nil {
 				log.Printf("the node waits for the pod of flannel: %v", err)
+				return
 			}
+			cniWritten <- struct{}{}
 		})
 	}
 	for ctx.Err() == nil {

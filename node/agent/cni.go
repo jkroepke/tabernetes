@@ -89,6 +89,9 @@ func subnetEnv(conf, podCIDR, iface string) (string, error) {
 		c.Network, subnet.Masked().Addr().Next(), subnet.Bits(), i.MTU-50), nil
 }
 
+// cniWritten tells syncCNI that the agent has written a configuration.
+var cniWritten = make(chan struct{}, 1)
+
 // syncCNI keeps cniReadyDir up to date.
 func syncCNI(ctx context.Context) {
 	wait := 50 * time.Millisecond
@@ -99,7 +102,11 @@ func syncCNI(ctx context.Context) {
 		case n > 0:
 			wait = 5 * time.Second // another plugin may still come
 		}
-		time.Sleep(wait)
+		select {
+		case <-cniWritten:
+		case <-time.After(wait):
+		case <-ctx.Done():
+		}
 	}
 }
 
