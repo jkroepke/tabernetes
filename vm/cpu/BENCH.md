@@ -1441,15 +1441,16 @@ There too the start of nginx does not change (14 runs: first pod 87 -> 83 ms, se
 ### A state stays in the form of the S-box between two rounds (2026-12-29)
 
 What was built: "Between two rounds" and the points behind it in [AGENTS.md](AGENTS.md#code-for-the-crypto-instructions-2026-12-26). `mise run bench`
-in Chrome 159 on an M4, v2.6.0 against the same with this code, 4 rounds in turns, medians of 6 values from two tabs, OpenSSL with 16 KiB in MB/s:
+in Chrome 159 on an M4, v2.6.0 against the same with this code, medians of 12 values from six tabs, OpenSSL with 16 KiB in MB/s:
 
 | | AES-128-GCM | AES-256-GCM | AES-128-CTR | AES-256-CTR | AES-128-CBC | SHA-256 |
 | --- | --- | --- | --- | --- | --- | --- |
-| before | 381 | 315 | 608 | 429 | 172 | 430 |
-| after | 420 | 464 | 789 | 548 | 250 | 402 |
+| before | 381 | 316 | 606 | 429 | 174 | 444 |
+| after | 386 | 463 | 792 | 550 | 254 | 446 |
 
-AES-128-GCM has two speeds, 388 to 391 in one tab and 448 to 449 in the other. SHA-256 has two speeds without the change, 413 to 417 and 442 to 446,
-and 400 to 404 with it. CoreMark, RSA, ECDSA, Ed25519, ChaCha20, the starts of nginx, Python and Node.js, CPU time and memory: within 3 %.
+AES-128-GCM runs at 441 to 449 MB/s in one of six tabs: its loop in the libcrypto of Debian goes on in the next page, and an interrupt can cut it once
+more. SHA-256 has two speeds with every build, about 445 and 410, so one tab per build says nothing about it.
+CoreMark, RSA, ECDSA, Ed25519, ChaCha20, the starts of nginx, Python and Node.js, CPU time and memory: within 3 %.
 
 The same on an x86 host, Node.js 26 on the cloud machine (4 Xeon cores), two runs of each build in turns:
 
