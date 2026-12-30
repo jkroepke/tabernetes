@@ -324,6 +324,7 @@ cross as 64-bit fields of a segment list (`{__le64 addr; __le32 len; __le32 pad}
 | `fs/tabfs` | `host/tabfs.ts` | all file systems of a pod: the metadata is in the kernel, file data goes straight into the pages of the page cache (its own section below) |
 | `drivers/net/wasm_net.c` (`eth0`) | `host/net.ts` | transmit is one call with the fragments of the skb, checksum offload and TSO; receive through IRQ 3 and NAPI, a segment of TCP of up to 64 KiB in one packet, whatever the MTU is |
 | `drivers/tty/hvc/hvc_wasm_pod.c` (`/dev/hvc1`) | `host/podline.ts` | the control line of `init/init.c` |
+| `drivers/crypto/wasm_gcm.c` | `host/gcm.ts` | AES-GCM by Web Crypto, for kernel TLS ("Kernel TLS" below) |
 
 The other end of the network card is `host/tcpip.ts`: ARP, DNS, ICMP and TCP for one pod in
 JavaScript, made from the network adapter of v86. `host/http.ts` makes a `fetch()` of what
@@ -416,6 +417,31 @@ Tests: `net.test.mjs`, `router.test.mjs`, and `podnet.test.mjs` with `test/user/
 400 random connections between `tcpip.ts` and the kernel (0 to 5 % of the packets lost, one CPU and four): no wrong
 byte, no hang. `head -c` and `wc -c` of busybox read byte by byte and look like a slow network (1 s for 16
 MiB): use `dd bs=64k`.
+
+### Kernel TLS (2026-12-30)
+
+A program with OpenSSL that turns `KTLS` on gives its connections to `net/tls` of the kernel, and
+`wasm_gcm.c` gives the records to Web Crypto. For users: "Faster HTTPS" in
+[Pod network](../docs/Pod%20Network.md); numbers: "Kernel TLS" in [BENCH.md](BENCH.md).
+
+- **Why the kernel, and not the CPU**: Web Crypto takes whole messages and answers later. The CPU sees
+  single AES instructions, and to know the functions of OpenSSL we would have to follow its versions. The
+  kernel has whole records and can wait. So only programs that turn kernel TLS on gain.
+- The driver is asynchronous: `gcm_crypt` copies the message, the promise writes the answer into the memory of the
+  kernel and raises IRQ 7, and `gcm_done` tells which requests are done. The memory cannot go away in between:
+  `net/tls` waits for its requests before it frees anything.
+- **Shorter messages than 2 KiB** (`wasm_gcm.min`, also in `/sys/module/wasm_gcm/parameters`) stay in the kernel, as do
+  AES-192 (Chrome has none) and what the host refuses. Without a secure context there is no Web Crypto and
+  no driver, and the AES code of the kernel does all.
+- **An answer needs a turn of the event loop.** While requests are on the way (`wasm_host_owes`), a program that keeps the
+  CPU busy gives one every 500 us, not every 5 ms: nginx waits for each record of an answer that it writes, and 8 MB took
+  2.6 s beside an endless loop in Firefox, now 0.65 s. In Chrome the promise is done in a microtask, so one CPU never had
+  this. Not the task that asked itself (`wasm_host_asker`): the extra turns cost a lone nginx 4 % with a large file on the M4. A turn in Node.js is `setImmediate`, because Node.js handles up to 1000 messages of a `MessageChannel` first, and
+  the answers came after 5 s.
+- `test/tls.test.mjs`: nginx sends and receives, also beside a busy program. Of the self-tests of the kernel,
+  `CONFIG_CRYPTO_SELFTESTS_FULL` with `wasm_gcm.min=1` tests the driver, and `tools/testing/selftests/net/tls.c` tests
+  `net/tls`. One of its tests fails with `min=1` (`12_aes_gcm.bad_in_large_read`): after a forged record
+  `recv()` drops the good ones before it, as with every asynchronous cipher.
 
 ### The start of a pod
 

@@ -1,6 +1,7 @@
 // A pod on the wasm kernel, as the tests and the benchmarks start it: the image over tabfs, the
 // init of tabernetes (vm/init) in the initramfs, and the network.
 // No Node.js API in here: it also runs in a worker of a browser (test/browser).
+import { gcm } from "../host/gcm.ts";
 import { boot } from "../host/kernel.ts";
 import { net } from "../host/net.ts";
 import { podline } from "../host/podline.ts";
@@ -71,7 +72,7 @@ export async function startPod(o) {
       { name: "init", mode: 0o755, data: o.init }]),
     cmdline: o.cmdline ?? "console=hvc0 quiet loglevel=3",
     write: (bytes) => { const text = dec.decode(bytes); con += text; o.log?.(text); },
-    devices: [files, card, line],
+    devices: [files, card, line, gcm(stats.gcm = {})],
   });
   const times = { boot: performance.now() - t0 };
   vm.done.then((how) => { lines.push(`halt ${how}`); for (const w of waiting.splice(0)) w(); }, (e) => { lines.push(`halt ${e?.stack ?? e}`); for (const w of waiting.splice(0)) w(); });

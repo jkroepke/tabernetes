@@ -16,6 +16,7 @@
 import { boot } from "../host/kernel.ts";
 import { cpio } from "../host/cpio.ts";
 import { net } from "../host/net.ts";
+import { gcm } from "../host/gcm.ts";
 import { podline } from "../host/podline.ts";
 import { filesIndex, modes, tabfs } from "../host/tabfs.ts";
 import { WebtuxError } from "./errors.ts";
@@ -361,7 +362,7 @@ export class Machine {
     /** the other end of the network card (../host/tcpip.ts), with hooks for connections and DNS */
     this.network = card.network;
     this.line = podline((l) => this.#line(l));
-    this.devices = [this.tabfs, card, this.line];
+    this.devices = [this.tabfs, card, this.line, gcm()];
     this.settings = {};
     this.first = []; // the containers that start with "go"
     this.queue = []; // commands until then

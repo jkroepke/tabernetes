@@ -370,6 +370,36 @@ pod of 192 MiB 152 -> 100 ms and 170 -> 118 ms, 111k -> 66k pages. The first pod
 change (`firstpod.cjs`, 6 alternating rounds: fresh visitor 985 -> 999 ms and 2510 ->
 2420 ms of CPU, return visit 539 -> 548 ms and 1240 -> 1240 ms).
 
+## Kernel TLS
+
+nginx 1.29 in a pod with one CPU, HTTP/1.1 on one connection, TLS 1.3, the client is JavaScript that counts the bytes and does
+not decrypt them. Headless Chrome 159 on an M4, 2026-12-30, medians. "OpenSSL" is TLS in the program, "kernel" is
+kernel TLS with Web Crypto.
+
+5 rounds, records of 1 KiB and more go to Web Crypto:
+
+| | HTTP | OpenSSL, AES-128 / 256 | kernel, AES-128 / 256 |
+| --- | --- | --- | --- |
+| file of 128 MiB, MB/s | 6046 | 301 / 274 | 1215 / 1308 |
+| the same, ms of CPU per MB | 0.25 | 3.50 / 3.85 | 1.14 / 1.15 |
+| 128 KiB, requests/s | 21645 | 2091 / 1943 | 6909 / 6760 |
+| 16 KiB | 34247 | 10331 / 10135 | 19531 / 19405 |
+| 4 KiB | 46440 | 18496 / 18029 | 20979 / 21127 |
+| 1 KiB | 46875 | 26042 / 23885 | 22523 / 21676 |
+
+From which size on Web Crypto is worth it: AES-128-GCM, 3 rounds of 6000 requests, two passes, requests/s:
+
+| answer | OpenSSL | from 1 KiB | from 2 KiB | from 4 KiB | from 8 KiB |
+| --- | --- | --- | --- | --- | --- |
+| 1 KiB | 25800 | 25381, 23557 | 24896, 24661 | 24480, 25359 | 25773, 25795 |
+| 2 KiB | 24000 | 24019, 23943 | 23392, 23041 | 22198, 21794 | 21614, 21231 |
+| 4 KiB | 19950 | 23015, 24370 | 23603, 23392 | 23247, 22497 | 17794, 17704 |
+| 8 KiB | 16030 | 22582, 21583 | 23594, 22091 | 22684, 23015 | 22280, 22116 |
+
+A record has the header of the answer, too, so an answer is a little longer than its file. The first answer of nginx in a new
+browser: 192 ms with the kernel before, 194 ms with this one (10 each), which is 43 KB larger (gzip).
+In Firefox 162 on a cloud machine the file has 65 -> 233 MB/s.
+
 ## Runtime API
 
 ### Costs of the API (2026-12-25)

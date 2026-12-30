@@ -199,6 +199,64 @@ kubelet of the tab, as in every cluster. Both connections stay inside the
 page, so they are not encrypted. A pod that writes faster than its reader
 takes the data waits, as with every TCP connection.
 
+## Faster HTTPS
+
+The programs of a pod run on an emulated CPU, and so does their encryption.
+But the kernel of the pod can encrypt a TLS connection, too
+([kernel TLS](https://docs.kernel.org/networking/tls.html)), and it lets the
+browser do that with the
+[Web Crypto API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Crypto_API),
+which uses the AES instructions of your computer:
+
+```mermaid
+flowchart LR
+  nginx["nginx with OpenSSL"] -- "handshake, then plain data" --> kernel["kernel of the pod"]
+  kernel -- "records of 2 KiB and more" --> crypto["Web Crypto of the browser"]
+  crypto -- "encrypted" --> kernel
+  kernel --> network["pod network"]
+```
+
+A program has to turn it on. For nginx that is one line, in the `http` or the
+`server` block:
+
+```nginx
+ssl_conf_command Options KTLS;
+```
+
+nginx over HTTPS with AES-128-GCM in Chrome on a Mac with an M4:
+
+| Answer | without | with kernel TLS |
+| --- | --- | --- |
+| a file of 128 MiB | 301 MB/s | 1215 MB/s |
+| 128 KiB | 2,100 requests/s | 6,900 |
+| 16 KiB | 10,300 requests/s | 19,500 |
+| 4 KiB | 20,000 requests/s | 23,600 |
+| 1 KiB | 26,000 requests/s | 24,900 |
+
+- It works with the images as they are. The OpenSSL 3 of Debian and Alpine
+  has kernel TLS built in.
+- Other programs can use it when they let OpenSSL send and receive, such as
+  Python with its module `ssl`. Point the variable `OPENSSL_CONF` to a file
+  that turns it on:
+
+  ```ini
+  openssl_conf = init
+  [init]
+  ssl_conf = ssl
+  [ssl]
+  system_default = tls
+  [tls]
+  Options = KTLS
+  ```
+
+  Do not set it for PostgreSQL 17 and older, or for programs with its library
+  libpq: they lose every TLS connection with it. PostgreSQL 18 works.
+
+- Node.js and curl have OpenSSL, but send and receive the encrypted data
+  themselves, and Go programs have TLS of their own. They gain nothing.
+- It is for AES-GCM with TLS 1.2 and 1.3, which most clients choose. Other ciphers
+  stay in the program.
+
 ## DNS
 
 Go also answers the DNS queries that the pods send to the cluster DNS

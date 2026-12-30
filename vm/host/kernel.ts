@@ -213,18 +213,16 @@ export async function boot(o: BootOptions) {
     else u32[irqPending >> 2] |= 1 << irq;
     if (wake) { const w = wake; wake = null; w(); }
   };
-  const channel = new MessageChannel();
+  // a turn of the event loop. Node.js handles up to 1000 messages before it looks at anything else, such as
+  // Web Crypto or what another thread sent
   let turn: (() => void) | null = null;
-  // an open MessageChannel keeps Node.js alive: only while a turn is awaited
-  const turned = () => { const t = turn; turn = null; channel.port1.unref?.(); t?.(); };
-  channel.port1.onmessage = turned;
-  channel.port1.unref?.();
+  const turned = () => { const t = turn; turn = null; t?.(); };
+  const channel = globalThis.setImmediate ? null : new MessageChannel();
+  if (channel) channel.port1.onmessage = turned;
   const nextTurn = () => new Promise<void>((resolve) => {
     turn = resolve;
-    // Node.js reads what another thread sent only once the messages of this one are done
-    if (ahead && globalThis.setImmediate) { setImmediate!(turned); return; }
-    channel.port1.ref?.();
-    channel.port2.postMessage(0);
+    if (channel) channel.port2.postMessage(0);
+    else setImmediate!(turned);
   });
 
   // CPU 0 waits in the event loop: another CPU wakes it with an interrupt, or with a call of a device
@@ -442,7 +440,7 @@ export async function boot(o: BootOptions) {
       later.length = 0;
       laterAt = Infinity;
       parked.clear();
-      channel.port1.close();
+      channel?.port1.close();
     },
     /** console input */
     input(bytes: Uint8Array) { input.push(bytes); raise(IRQ_CONSOLE); },
