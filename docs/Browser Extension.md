@@ -17,6 +17,10 @@ the hosts that the user allowed. It works in Chrome, Edge (from version 137) and
 2. Open the page of the lab and click the button of the extension in the toolbar.
 3. Click **Allow this site** and confirm the question of the browser.
 
+Chrome with **Enhanced Safe Browsing** warns at the installation that it does not trust the extension. It says that about
+extensions of new developers: Google [trusts them only after a few months](https://security.googleblog.com/2021/06/new-protections-for-enhanced-safe.html)
+in its store. What the extension may do, and what it does not, is under [Security](#security).
+
 The page does not have to be loaded again: a pod that waits with `ImagePullBackOff` gets its image at its next try.
 **Remove this site** in the same place takes it back.
 
