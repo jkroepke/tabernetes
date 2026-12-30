@@ -149,6 +149,9 @@ func nodeNameAt(ip string) string {
 	if n := tabNodeByIP(ip); n != nil {
 		return n.name
 	}
+	if name := joinedNodeAt(ip); name != "" {
+		return name
+	}
 	_, cs, err := podNetClient()
 	if err != nil {
 		return ""
@@ -162,6 +165,19 @@ func nodeNameAt(ip string) string {
 	for _, n := range l.Items {
 		if slices.ContainsFunc(n.Status.Addresses, func(a corev1.NodeAddress) bool { return a.Address == ip }) {
 			return n.Name
+		}
+	}
+	return ""
+}
+
+// joinedNodeAt returns the name of the joined node with the address ip, or "". A
+// node that joined before a reload, and did not come back yet, is not there.
+func joinedNodeAt(ip string) string {
+	nodesMu.Lock()
+	defer nodesMu.Unlock()
+	for name, jn := range nodes {
+		if jn.ip == ip {
+			return name
 		}
 	}
 	return ""

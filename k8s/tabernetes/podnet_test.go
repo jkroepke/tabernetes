@@ -75,3 +75,24 @@ func TestFindPodManyTimes(t *testing.T) {
 		t.Errorf("%d requests for a pod that was not running yet, want 40", asked)
 	}
 }
+
+// The name of a joined node comes without a request to the API server.
+func TestJoinedNodeAt(t *testing.T) {
+	nodesMu.Lock()
+	old := nodes
+	nodes = map[string]*joinedNode{"node-1": {name: "node-1", ip: "100.80.0.2"}, "node-2": {name: "node-2", ip: "100.80.0.3"}}
+	nodesMu.Unlock()
+	defer func() {
+		nodesMu.Lock()
+		nodes = old
+		nodesMu.Unlock()
+	}()
+	for ip, want := range map[string]string{"100.80.0.2": "node-1", "100.80.0.3": "node-2", "100.80.0.4": ""} {
+		if got := joinedNodeAt(ip); got != want {
+			t.Errorf("node at %s: %q, want %q", ip, got, want)
+		}
+	}
+	if got := nodeNameAt("100.80.0.3"); got != "node-2" {
+		t.Errorf("nodeNameAt: %q", got)
+	}
+}

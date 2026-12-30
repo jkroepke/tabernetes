@@ -223,12 +223,11 @@ func (s *store) restore(b []byte) error {
 	defer s.mu.Unlock()
 	rev := int64(next())
 	s.nextLease = int64(next())
-	now := time.Now()
 	for n := next(); n > 0 && b != nil; n-- {
 		id, ttl := int64(next()), int64(next())
 		// The clock stood still while nobody had the page open: every lease
 		// gets its full TTL again.
-		s.leases[id] = &lease{id: id, ttl: ttl, expiry: now.Add(time.Duration(ttl) * time.Second), keys: map[string]struct{}{}}
+		s.addLease(id, ttl)
 	}
 	for n := next(); n > 0 && b != nil; n-- {
 		size := next()

@@ -476,6 +476,7 @@ func (n *tabNode) returned(ctx context.Context) {
 // timers do not slow down with a hidden tab, or in the tab itself.
 func (n *tabNode) heartbeat() {
 	ctx := context.Background()
+	var lease *coordinationv1.Lease
 	for i := 0; ; i++ {
 		if back := n.away(); back != nil {
 			select {
@@ -485,8 +486,12 @@ func (n *tabNode) heartbeat() {
 				n.returned(ctx)
 			}
 		}
-		if err := renewLease(ctx, n.cs, n.name); err != nil && !apierrors.IsNotFound(err) {
-			fmt.Fprintln(os.Stderr, "tab node: lease:", err)
+		var err error
+		if lease, err = renewLease(ctx, n.cs, n.name, lease); err != nil {
+			lease = nil
+			if !apierrors.IsNotFound(err) {
+				fmt.Fprintln(os.Stderr, "tab node: lease:", err)
+			}
 		}
 		if i%30 == 29 {
 			if err := n.updateStatus(ctx); err != nil {
@@ -501,18 +506,27 @@ func (n *tabNode) heartbeat() {
 	}
 }
 
-// renewLease renews the lease of a tab node, or creates it.
-func renewLease(ctx context.Context, cs kubernetes.Interface, name string) error {
+// renewLease renews the lease of a tab node, or creates it. last is what it
+// returned the last time, or nil. Like the kubelet, it reads the lease only when
+// somebody else changed or deleted it.
+func renewLease(ctx context.Context, cs kubernetes.Interface, name string, last *coordinationv1.Lease) (*coordinationv1.Lease, error) {
 	leases := cs.CoordinationV1().Leases(corev1.NamespaceNodeLease)
 	now := metav1.NewMicroTime(time.Now())
+	if last != nil {
+		last = last.DeepCopy()
+		last.Spec.RenewTime = &now
+		if l, err := leases.Update(ctx, last, metav1.UpdateOptions{}); err == nil {
+			return l, nil
+		}
+	}
 	l, err := leases.Get(ctx, name, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
 		node, err := cs.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		_, err = leases.Create(ctx, &coordinationv1.Lease{
+		return leases.Create(ctx, &coordinationv1.Lease{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:            name,
 				Namespace:       corev1.NamespaceNodeLease,
@@ -524,13 +538,11 @@ func renewLease(ctx context.Context, cs kubernetes.Interface, name string) error
 				RenewTime:            &now,
 			},
 		}, metav1.CreateOptions{})
-		return err
 	case err != nil:
-		return err
+		return nil, err
 	}
 	l.Spec.RenewTime = &now
-	_, err = leases.Update(ctx, l, metav1.UpdateOptions{})
-	return err
+	return leases.Update(ctx, l, metav1.UpdateOptions{})
 }
 
 // watchPods runs the pods the scheduler binds to the tab.
