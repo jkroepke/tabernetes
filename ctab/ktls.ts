@@ -76,10 +76,17 @@ export function withKTLS(text: string): string | null {
 }
 
 // a character per byte: the file may have any encoding
-const textOf = (b: Uint8Array) => { let s = ""; for (const x of b) s += String.fromCharCode(x); return s; };
+const textOf = (b: Uint8Array) => {
+  let s = "";
+  for (let i = 0; i < b.length; i += 4096) s += String.fromCharCode(...b.subarray(i, i + 4096));
+  return s;
+};
 const changed = (file: Uint8Array) => {
   const text = withKTLS(textOf(file));
-  return text === null ? file : Uint8Array.from(text, (c) => c.charCodeAt(0));
+  if (text === null) return file;
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < out.length; i++) out[i] = text.charCodeAt(i);
+  return out;
 };
 
 type Layer = MachineImage["layers"][number];
