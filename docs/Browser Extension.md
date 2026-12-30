@@ -13,9 +13,13 @@ the hosts that the user allowed. It works in Chrome, Edge (from version 137) and
 
 ## For visitors
 
-1. Install the extension: in Edge [from its store](https://microsoftedge.microsoft.com/addons/detail/tabernetes-sidecar/finahdefkaknfjlogdcciahcalbljjel), in Chrome and Firefox [by hand](#install-by-hand).
+1. Install the extension from the store of [Chrome](https://chromewebstore.google.com/detail/tabernetes-sidecar/pbpeckhiikhabncppkhbfmdmbpbilalb) or [Edge](https://microsoftedge.microsoft.com/addons/detail/tabernetes-sidecar/finahdefkaknfjlogdcciahcalbljjel). In Firefox, install it [by hand](#install-by-hand).
 2. Open the page of the lab and click the button of the extension in the toolbar.
 3. Click **Allow this site** and confirm the question of the browser.
+
+Chrome with **Enhanced Safe Browsing** warns at the installation that it does not trust the extension. It says that about
+extensions of new developers: Google [trusts them only after a few months](https://security.googleblog.com/2021/06/new-protections-for-enhanced-safe.html)
+in its store. What the extension may do, and what it does not, is under [Security](#security).
 
 The page does not have to be loaded again: a pod that waits with `ImagePullBackOff` gets its image at its next try.
 **Remove this site** in the same place takes it back.
@@ -26,9 +30,9 @@ copy of the popular images at Google.
 
 ### Install by hand
 
-The extension is not in the stores of Chrome and Firefox yet. Until then, get the folder [`contrib/extension/`](https://github.com/jkroepke/tabernetes/tree/main/contrib/extension) of the repository.
+The extension is not in the store of Firefox yet. Until then, or to try a change, get the folder [`contrib/extension/`](https://github.com/jkroepke/tabernetes/tree/main/contrib/extension) of the repository.
 
-- **Chrome:** open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the folder.
+- **Chrome, Edge:** open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the folder.
 - **Firefox:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on** and choose `manifest.json`.
   Firefox removes it when it closes.
 
