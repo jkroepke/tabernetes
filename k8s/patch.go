@@ -164,6 +164,59 @@ func main() {
 		"return syscallExec(executablePath,",
 	)
 	dropUnusedImport("staging/src/k8s.io/kubectl/pkg/cmd/plugin.go", "syscall")
+	// Nor can there be a plugin: every command looked for them in the PATH, for
+	// the text of --help.
+	edit("staging/src/k8s.io/kubectl/pkg/cmd/plugin/plugin_completion.go",
+		"\tuserDefinedCommands := []*cobra.Command{}\n",
+		"\tif runtime.GOOS == \"js\" {\n\t\treturn nil\n\t}\n\tuserDefinedCommands := []*cobra.Command{}\n",
+		"import (\n", "import (\n\t\"runtime\"\n",
+	)
+	// kubectl's discovery cache: all commands run in one process, so what the
+	// ~25 files say is parsed once and not by every command (a third of the
+	// time of a "kubectl get"). A file that changed is read again. As with the
+	// memory cache of client-go, nobody may change the lists.
+	const cachedDiscovery = "staging/src/k8s.io/client-go/discovery/cached/disk/cached_discovery.go"
+	edit(cachedDiscovery,
+		"\tcachedBytes, err := d.getCachedFile(filename)\n", "\tcachedBytes, parsed, err := d.getCachedFile(filename)\n",
+		"\tif err == nil {\n\t\tcachedResources := &metav1.APIResourceList{}\n",
+		"\tif list, ok := parsed.obj.(*metav1.APIResourceList); ok && err == nil {\n\t\treturn list, nil\n\t}\n\tif err == nil {\n\t\tcachedResources := &metav1.APIResourceList{}\n",
+		"\t\t\treturn cachedResources, nil\n", "\t\t\tparsed.keep(filename, cachedResources)\n\t\t\treturn cachedResources, nil\n",
+		"\tif err == nil {\n\t\tcachedGroups := &metav1.APIGroupList{}\n",
+		"\tif list, ok := parsed.obj.(*metav1.APIGroupList); ok && err == nil {\n\t\treturn list, nil\n\t}\n\tif err == nil {\n\t\tcachedGroups := &metav1.APIGroupList{}\n",
+		"\t\t\treturn cachedGroups, nil\n", "\t\t\tparsed.keep(filename, cachedGroups)\n\t\t\treturn cachedGroups, nil\n",
+		"getCachedFile(filename string) ([]byte, error) {", "getCachedFile(filename string) ([]byte, parsedFile, error) {",
+		"\t\treturn nil, errors.New(\"cache invalidated\")", "\t\treturn nil, parsedFile{}, errors.New(\"cache invalidated\")",
+		"\t\treturn nil, errors.New(\"cache expired\")", "\t\treturn nil, parsedFile{}, errors.New(\"cache expired\")",
+		`	file, err := os.Open(filename)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	fileInfo, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+`, `	fileInfo, err := os.Stat(filename)
+	if err != nil {
+		return nil, parsedFile{}, err
+	}
+`,
+		`	cachedBytes, err := io.ReadAll(file)
+	if err != nil {
+		return nil, err
+	}
+`, `	parsed := parsedFileOf(filename, fileInfo)
+	var cachedBytes []byte
+	if parsed.obj == nil {
+		if cachedBytes, err = os.ReadFile(filename); err != nil {
+			return nil, parsedFile{}, err
+		}
+	}
+`,
+		"\treturn cachedBytes, nil\n", "\treturn cachedBytes, parsed, nil\n",
+		"\t\"io\"\n", "",
+	)
 	// kubectl translations: the first i18n.T() call, in the package init of
 	// kubectl/pkg/cmd/options, zips the .po and .mo files and parses them
 	// (~0.1 s in Wasm). The terminal sets no LANG, so kubectl always speaks

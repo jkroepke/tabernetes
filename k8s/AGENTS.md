@@ -706,6 +706,18 @@ request. Paths start at the root of the repository, or are names of files in `k8
     `-d=pgoinlinecdfthreshold=80` it did not, but three series of kubectl
     work gave +7, -9 and +1 % CPU.
 
+- **What a start of a pod waited for in Go** (2026-12-30), from time stamps in kubectl, the control plane and the
+  workers, on the M4 (numbers in [BENCH.md](BENCH.md)):
+  - Code that was not in `hot.txt`: 12-26 ms for each part, twice in the first `kubectl create -f`, and once for a
+    pod whose command has a `$`. `FIRST` in `train.mjs` has such a pod now, and `LATER` one with most fields.
+  - Each kubectl read and parsed the ~25 files of its discovery cache, half of the Go time of a `kubectl get`. The
+    commands share one process, so `disk/parsed.go` in `k8s/_overlay` keeps what they say until a file changes
+    (time or size). Nobody may change these lists, as with the memory cache of client-go. Kubectl also
+    looked through the PATH for plugins each time, which cannot run here.
+  - One garbage collection, 65-90 ms, almost all of it idle marking: Go returns to JavaScript only when it is
+    done, so the messages of the pod wait. The slow Redis starts of `mise run bench` were that. Less garbage
+    of kubectl moves it to another pod of the suite (Python), it does not go away.
+
 - **No method is called by its name** (2026-12-25): while one reachable
   function does that, the linker keeps every exported method of every type.
   The only one was in text/template (`{{.Method}}`), which none of our

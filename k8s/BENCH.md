@@ -102,6 +102,22 @@ M4, Chrome 159, 8 rounds, mean (slowest) in ms.
 | Its rolling update | 465 (475) | 179 (228) |
 | The first nginx pod of a return visit | 194 | 166 |
 
+### Code in the first part, and a discovery cache that is parsed once (2026-12-30)
+
+M4, Chrome 159, `mise run bench --only starts`, medians of 12 rounds in ms. The same build twice differed by up to 1.2 %.
+
+| | Before | Now |
+| --- | --- | --- |
+| nginx, the first pod | 189 | 166 |
+| Python (the garbage collection moved here) | 1118 | 1143 |
+| Node.js | 209 | 207 |
+| Java | 1003 | 979 |
+| Redis | 242 | 137 |
+| PostgreSQL | 3611 | 3598 |
+| WordPress | 2282 | 2255 |
+| CPU time of all, s | 19.3 | 17.5 |
+| Go time of a `kubectl get pod` | 10.4 | 4.5 |
+
 ## CPU time
 
 | What | Date | Before -> after |
