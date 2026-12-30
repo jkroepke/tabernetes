@@ -32,6 +32,8 @@ export interface NodeVM {
   error: string;
   /** the kubelet has the node Ready */
   ready: boolean;
+  /** resolves with `ready`, and rejects when the node ends before */
+  whenReady: Promise<void>;
   onconnectionstatechange: (() => void) | null;
   /** a connection to the kubelet */
   open(label?: string): Promise<RTCDataChannel>;
@@ -63,11 +65,15 @@ export interface NodeOptions {
 
 /** Starts a node. */
 export function nodeVM({ vm, image, info, token, cpus = CPUS, verbose = false, uplink, onChannel, log, progress, pulled }: NodeOptions): NodeVM {
-  const node: NodeVM = { connectionState: "new", error: "", ready: false, onconnectionstatechange: null, open, close, usage: () => api.usage(), shell: (element, options) => openShell(handle, element, options) };
+  let isReady!: () => void, isOver!: (e: Error) => void;
+  const whenReady = new Promise<void>((resolve, reject) => { isReady = resolve; isOver = reject; });
+  whenReady.catch(() => {}); // the caller may never await it
+  const node: NodeVM = { connectionState: "new", error: "", ready: false, whenReady, onconnectionstatechange: null, open, close, usage: () => api.usage(), shell: (element, options) => openShell(handle, element, options) };
   let tail = "";
   const state = (s: RTCPeerConnectionState) => {
     if (node.connectionState === "closed" || node.connectionState === s) return;
     node.connectionState = s;
+    if (s === "failed" || s === "closed") isOver(new Error(`${info.name} ended: ${node.error || "it was removed"}`));
     node.onconnectionstatechange?.();
   };
   const failed = (why: string) => {
@@ -111,8 +117,9 @@ export function nodeVM({ vm, image, info, token, cpus = CPUS, verbose = false, u
     pulled: (i, m) => { state("connecting"); pulled?.(m); },
     started: () => state("connected"),
     console(text) {
-      tail = (tail + text).slice(-1000);
-      node.ready ||= tail.includes(`${info.name} is Ready`); // reportReady in vm.go
+      tail += text; // with verbose, one piece may have more than what stays
+      if (!node.ready && tail.includes(`${info.name} is Ready`)) { node.ready = true; isReady(); } // reportReady in vm.go
+      tail = tail.slice(-1000);
       log(text);
     },
     log: () => {},
