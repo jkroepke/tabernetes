@@ -99,6 +99,8 @@ export function clusterState(): SavedCluster {
       running ??= write().finally(() => { running = null; });
       return running;
     },
+    // written() waits until all saves so far are in the database.
+    written: () => running ?? Promise.resolve(),
     // pause(true) holds the saves back while the control plane is
     // hibernated (cluster.ts); pause(false) writes the last one held back.
     pause(on) {

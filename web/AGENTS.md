@@ -71,7 +71,8 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   delete), unpacks it while the tab sends the binary, and resumes instead of
   `runGo`: prompt ~3.4 s instead of ~9 s (Chromium, 2026-11-12).
   Rules: the image matches only its build (`build` in the snapshot section);
-  a joining tab voids it; the etcd saves pause while hibernated; a failed
+  a joining tab voids it; the etcd snapshot is saved right before the image (`saveCluster`),
+  or a visit after an update misses the changes of the last second, and the saves pause while hibernated; a failed
   resume does not drop the etcd snapshot. Stand-ins of tab objects must stay
   recognisable (`standIns`): a Proxy looked like a plain object to the next
   capture, and the second resume of a chain crashed on `postMessage`. On

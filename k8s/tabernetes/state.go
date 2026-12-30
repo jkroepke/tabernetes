@@ -161,6 +161,9 @@ func stateFiles() map[string][]byte {
 	return files
 }
 
+// flushState saves the last changes of the cluster now (etcdshim.Server.Flush).
+var flushState = func() {}
+
 // stateSaver returns the function that etcdshim calls with a snapshot, or
 // nil where nothing is kept.
 func stateSaver(files map[string][]byte) func([]byte) {

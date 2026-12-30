@@ -48,6 +48,8 @@ type store struct {
 	// that is not volatile (snapshot.go).
 	durable  int64
 	volatile []string
+	// flush asks saveLoop to save now, nil without one. It closes what it gets once it has.
+	flush chan chan struct{}
 	// caches are the watchers that want progress notifications (the watch
 	// caches of kube-apiserver), by prefix without the slash at its end.
 	caches map[string][]*watcher
