@@ -2026,7 +2026,7 @@ list" is the first version, in a run of its own against the main of then (6 valu
 | postgres-connect, tx/s | | -4.7 % | +0.6 % | 308.5 to 319.6 | 302.2 to 322.2 |
 | dpkg, /s | | -2.1 % | +0.5 % | | |
 | node-requests, /s | | -2.7 % | +2.2 % | 2543 to 2703 | 2367 to 2717 |
-| sqlite, 1/s | | -2.5 % | -0.1 % | 1.466 to 1.495 | 1.460 to 1.517 |
+| SQLite, 1/s | | -2.5 % | -0.1 % | 1.466 to 1.495 | 1.460 to 1.517 |
 | processes, /s | +3.5 % | -2.4 % | -0.2 % | | |
 | pipe, MB/s | +12.7 % | +8.2 % | -1.1 % | | |
 
