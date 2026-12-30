@@ -719,6 +719,45 @@ static void check_signals(void)
   pthread_join(t, NULL);
 }
 
+/* A page is given back while another thread gives back a large area around it: it is empty at once */
+#define AREA (4ul << 30)
+#define TABLE (2ul << 20)
+static char *area;
+static void *give_back(void *arg)
+{
+  while (!stop) {
+    for (size_t i = 0; i < AREA; i += TABLE)
+      area[i] = 1;
+    madvise(area, AREA, MADV_DONTNEED);
+  }
+  return arg;
+}
+static void give_back_one(void)
+{
+  /* not in the entries of the TLB that the other thread uses */
+  volatile unsigned long *p = (void *)(area + AREA / 2 + 37 * PAGE);
+
+  for (unsigned long k = 1; now() < end; k++) {
+    *p = k;
+    for (int i = 0; i < 100; i++)
+      (void)*p;
+    madvise((void *)p, PAGE, MADV_DONTNEED);
+    if (*p)
+      wrong("a page that was given back", *p, 0);
+    version = k;
+  }
+}
+static void check_overlap(void)
+{
+  area = mmap(NULL, AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (area == MAP_FAILED) {
+    wrong("mmap", 0, 1);
+    return;
+  }
+  with_threads(give_back, 1, give_back_one);
+  munmap(area, AREA);
+}
+
 /* Processes with their own data at the same addresses, while others come and go */
 static unsigned long own[16][PAGE / 8];
 
@@ -831,7 +870,7 @@ static void check_moves(void)
 }
 
 static const struct { const char *name; void (*f)(void); } checks[] = {
-  { "remap", check_remap }, { "protect", check_protect }, { "code", check_code }, { "modules", check_modules },
+  { "remap", check_remap }, { "overlap", check_overlap }, { "protect", check_protect }, { "code", check_code }, { "modules", check_modules },
   { "written", check_written }, { "atomics", check_atomics }, { "pairs", check_pairs }, { "order", check_order }, { "clock", check_clock },
   { "signals", check_signals }, { "spaces", check_spaces }, { "moves", check_moves },
 };
