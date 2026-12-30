@@ -2144,7 +2144,7 @@ What did not help, in Node.js 26 on the same M4, SQLite and Lua alone, ns per in
 Bounds, measured with builds that are wrong on purpose: without any address check 12 to 15 % less time; every exit with twice its code +8 to +15 %; each store of a
 register twice +9 to +11 %, each load of one twice nothing.
 
-**The front end of the CPU.** The cloud has no M4 with counters, so a plugin of QEMU ran arm64 Node.js with a model of its caches: 192 KB of
+**The caches.** The cloud has no M4 with counters, so a plugin of QEMU ran arm64 Node.js with a model of its caches: 192 KB of
 instruction cache with 6 ways, 128 KB for data, branch predictors. The thread of the pod, per 1000 instructions of the host:
 
 | | misses of code | misses of data | wrong branches | wrong indirect branches |
