@@ -41,7 +41,8 @@ that name. `vm/` was called `wasmkernel/` until 2026-12-28.
   `GITHUB_TOKEN` and dispatches CI on the tag (a tag pushed with `GITHUB_TOKEN` triggers no workflow, a
   `workflow_dispatch` does; no GitHub App needed); the tag run of CI builds,
   pushes the node image as `<version>` and `latest`, attests and publishes the
-  release. CI on the release pull request is dispatched too, for the required checks. PR titles must
+  release. The checks of the release pull request wait for "Approve workflows to run"; a dispatched run does not
+  count for the required checks (tried 2026-12-30). PR titles must
   start with `feat`, `fix`, `chore` or `docs`
   (`pr-check.yaml`); squash merges make the PR title the commit message.
 - semrel knows a merged release by the trailer `Semrel-Release:` or the title `chore(release): vX.Y.Z`:

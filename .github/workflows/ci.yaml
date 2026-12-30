@@ -16,12 +16,11 @@ env:
   # module from its repository instead. The same proxy twice is no retry, Go remembers the error.
   GOPROXY: https://proxy.golang.org|direct
 
-# A new push to a pull request cancels its older run, and so does a new state of the
-# release pull request (the job release starts its run). Pushes to main and tags
+# A new push to a pull request cancels its older run. Pushes to main and tags
 # run side by side: only the release job is serialised (create-tag below).
 concurrency:
-  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.ref_name == 'semrel/release-main') && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_name == 'semrel/release-main' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Build and tests run side by side: the tests of a tab's node need the bundle,
@@ -473,21 +472,12 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
         run: gh workflow run ci.yaml --ref "${TAG}"
 
+      # Its checks wait for "Approve workflows to run", as for each pull request of
+      # GITHUB_TOKEN. A run of workflow_dispatch does not count as a required check.
       - name: Open or update the release pull request
-        id: pr
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: semrel release-pr --github-output
-
-      # The same goes for a pull request of GITHUB_TOKEN: its checks would wait for an
-      # approval. The checks of this run count for it, because they belong to its commit.
-      - name: Dispatch CI on the release pull request
-        if: contains(fromJSON('["created", "updated", "unchanged"]'), steps.pr.outputs.action)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          BRANCH: ${{ steps.pr.outputs.branch }}
-        run: gh workflow run ci.yaml --ref "${BRANCH}"
+        run: semrel release-pr
 
   publish:
     name: Publish release
