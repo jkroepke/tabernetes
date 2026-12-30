@@ -9,8 +9,8 @@
 //! address (top byte set) and for a write to a page that is not dirty yet.
 //! Everything else is the slow path here.
 //!
-//! There are 13 TLBs, and 4 for each CPU of a machine with several (`NCTX`). An address space (asid)
-//! gets one on its first use and keeps it until another asid needs it, so a switch flushes nothing.
+//! There are 13 TLBs (`NCTX`). An address space (asid) gets one on its first use and keeps it until
+//! another asid needs it, so a switch flushes nothing.
 
 use crate::layout::*;
 use crate::{ACC_EXEC, ACC_READ, ACC_WRITE, INFO};
@@ -41,6 +41,15 @@ const TLB_BYTES: usize = TLB_SIZE * 32;
 const NCTX: usize = NCTX_1 + ((TLB2_END - TLB2_BASE) as usize) / TLB_BYTES;
 const NCTX_1: usize = ((TLB_END - TLB_BASE) as usize) / TLB_BYTES;
 const NO_ASID: u32 = !0;
+/// How many of them this CPU has, and where the ones from NCTX_1 on are
+#[cfg(not(feature = "smp"))]
+const PLACES: usize = NCTX;
+#[cfg(not(feature = "smp"))]
+const TLB2: u32 = TLB2_BASE;
+#[cfg(feature = "smp")]
+static mut PLACES: usize = NCTX_1;
+#[cfg(feature = "smp")]
+static mut TLB2: u32 = 0;
 
 /// An access waits for `addend` and not for the compare of a tag, and on arm64 a field at 0
 /// is one instruction nearer: so `addend` is the first one.
@@ -156,7 +165,7 @@ fn ctx_xtlb(i: usize) -> *mut CodeEntry {
 
 #[inline(always)]
 fn ctx_tlb(i: usize) -> *mut TlbEntry {
-    let (base, n) = if i < NCTX_1 { (TLB_BASE, i) } else { (TLB2_BASE, i - NCTX_1) };
+    let (base, n) = if i < NCTX_1 { (TLB_BASE, i) } else { (unsafe { TLB2 }, i - NCTX_1) };
     (base as usize + n * TLB_BYTES) as *mut TlbEntry
 }
 
@@ -207,6 +216,14 @@ unsafe fn fill_ctx(i: usize) {
 
 pub unsafe fn init() {
     RANDOM = crate::now().to_bits();
+    // CPU 0 has the shared code where the others have their last TLBs. It takes those of the last CPU, which
+    // few machines have (the memory of the kernel begins behind all MAX_CPUS)
+    #[cfg(feature = "smp")]
+    {
+        let (n, last) = (crate::smp::number(), crate::smp::MAX_CPUS - 1);
+        TLB2 = if n == 0 { last * CPU_SIZE + SHARE } else { TLB2_BASE };
+        PLACES = if n == last { NCTX_1 } else { NCTX };
+    }
     for i in 0..NCTX {
         USED[i].fill(0);
         CTX[i].used = false;
@@ -232,7 +249,7 @@ pub unsafe fn set_space(pgd: u32, asid: u32) {
     }
     let mut best = 0;
     let mut found = false;
-    for i in 0..NCTX {
+    for i in 0..PLACES {
         if CTX[i].asid == asid {
             best = i;
             found = true;

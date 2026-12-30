@@ -21,8 +21,8 @@ same pull request.
   is an instruction or two of its own (compiled pages have about a fifth fewer Arm
   instructions with it). A JIT module keeps the registers in locals from block to block, and
   stores them where something reads them in memory: see "Registers stay in locals".
-- **TLB** (`src/mmu.rs`): 13 address spaces keep their TLB over a switch, 4 for each CPU of a machine with
-  several ("Programs with several processes"). The data TLB has
+- **TLB** (`src/mmu.rs`): 13 address spaces keep their TLB over a switch, on each CPU
+  ("Programs with several processes"). The data TLB has
   16384 entries of 32 bytes, indexed by the low bits of the page number (a hash of it was
   a multiplication at every access of a module; the kernel puts stack, heap and mappings
   at random pages, so they rarely share entries). One tag per kind of
@@ -694,13 +694,17 @@ made everything slower: nginx 83 -> 91 ms, Python 1198 -> 1237, Node.js 292 -> 3
 
 An address space that takes over the TLB of another one empties it, and its jump cells (`XGEN`) are gone, too. There were 4 places
 for that, and `pgbench` with 4 clients has more processes than that: a third of its switches (5,200 of 16,400 in 6 s) started
-with nothing, and searched about 1,200 modules again. Now a machine with one CPU has 13, in the 4.5 MiB that only machines with
-several CPUs use (`SHARE` in `src/layout.rs`). No code of a module changed. On the M4 PostgreSQL reads and writes 16 and 17 % faster,
+with nothing, and searched about 1,200 modules again. Now a CPU has 13, in the 4.5 MiB that only CPU 0 of a machine with
+several needs for something else (`SHARE` in `src/layout.rs`). No code of a module changed. On the M4 PostgreSQL reads and writes 16 and 17 % faster,
 and nothing else moved: [BENCH.md](BENCH.md), "Programs with several processes".
 
 - A place is written when it gets its first address space: a pod with few processes does not touch the memory.
 - The next address space takes a place without entries first (the kernel flushes the one of a process that ends), then the oldest.
-- A CPU of a machine with several still has 4: CPU 0 has the shared code there. Not measured with more.
+- **The kernel of a node**: CPU 0 has the shared code there, so it takes the 4.5 MiB of the last CPU, which has 4 places then. Only a machine
+  with 8 CPUs has that one, and the memory of the kernel begins behind all 8, however many there are.
+  A node with one CPU (Firefox, or a page that forbids the frame) gains as a pod does: `pgbench` takes 9 to 15 % less time on the M4.
+  With 4 CPUs each of them sees few processes, and only 1 to 7 % of the switches found nothing (a pod with 4 CPUs: none).
+  So a node with 4 CPUs gains little, and pays 1 to 2 % more memory of Chrome for the same code.
 - Dropped: cells of its own for each address space, which adds two operations to each exit. PostgreSQL gained 3 % more, and nginx, Node.js, SQLite,
   WordPress and Python lost 3 to 13 % (M4).
 

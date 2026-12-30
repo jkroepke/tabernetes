@@ -334,7 +334,9 @@ test("two tasks that take turns give the results of one task alone", async () =>
 
 test("more address spaces than the CPU keeps, with other code and data at the same addresses", async () => {
   const CODE = 0x10000000, DATA = 0x20000000, ROUNDS = 40;
-  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }]) {
+  // (in the kernel of a node, the first CPU keeps some elsewhere than the others, and the last one keeps fewer)
+  const [own] = WebAssembly.Module.customSections(new WebAssembly.Module(fs.readFileSync(wasm)), "cpus"), last = own && new Uint32Array(own, 0, 1)[0] - 1;
+  for (const opts of [{ jit: false }, { forceJit: true }, { threshold: 20 }, ...(last ? [{ forceJit: true, cpu: 1 }, { forceJit: true, cpu: last }] : [])]) {
     const { k, cpu } = await boot(opts);
     let seed = 7;
     const random = (n) => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0, (seed >>> 16) % n);
@@ -364,12 +366,12 @@ test("more address spaces than the CPU keeps, with other code and data at the sa
       k.setReg(task, 2, 8n);
       assert.equal(run({ task }), EV.FAULT);
     }
-    let last = all[0];
+    let before = all[0];
     for (let turn = 0; turn < 1500; turn++) {
       const s = all[random(3 + turn * 21 / 1500 | 0)], { task } = s;
       if (!random(20)) fill(s); // a program that replaces its pages, or
-      if (!random(8)) cpu.x.a64_flush_asid(last.task.space.asid); // all is flushed, as when a process ends: the next one gets its TLB
-      last = s;
+      if (!random(8)) cpu.x.a64_flush_asid(before.task.space.asid); // all is flushed, as when a process ends: the next one gets its TLB
+      before = s;
       cpu.x.a64_set_space(task.space.pgd, task.space.asid);
       k.setPc(task, CODE);
       [[2, DATA], [3, 0], [4, ROUNDS]].forEach(([r, v]) => k.setReg(task, r, BigInt(v)));
