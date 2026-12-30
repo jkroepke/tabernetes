@@ -2033,6 +2033,23 @@ list" is the first version, in a run of its own against the main of then (6 valu
 postgres-connect (a connection for each query) and dpkg are not in the suite. CPU time and memory are the same. The table for jumps (`TARGETS`) came between the
 first version and this one, so their columns have different builds of main below them.
 
+Starts and other servers, the same way (12 values for each build; "again" is the same build as main):
+
+| test | main | again | now |
+| --- | ---: | ---: | ---: |
+| nginx-start, ms | 187.6 | 180.0 | 187.7 |
+| python-start, ms | 1147 | 1156 | 1154 |
+| node-start, ms | 210.4 | 209.6 | 212.2 |
+| java-start, ms | 1008 | 1019 | 1014 |
+| postgres-start, ms | 3566 | 3609 | 3592 |
+| wordpress-start, ms | 2245 | 2252 | 2239 |
+| nginx-requests, /s | 7698 | 7440 | 7488 |
+| nginx-server, /s | 58301 | 58617 | 59365 |
+| python-compile | 65.21 | 65.10 | 65.07 |
+| wordpress-pages, /s | 3.204 | 3.196 | 3.177 |
+
+The two builds of main differ by 4 % in nginx-start and 3 % in nginx-requests, so a loss of 2 or 3 % there would not be visible.
+
 How many lookups of `find_helper` found a module that another process had used last at that place, with the same target (Node.js, x86 in
 the cloud, counters, before `TARGETS`): `/bin/true` in a loop 83 %, a script like `configure` 65 %, `pgbench` 65 %, Python 7 %, dpkg 6 %.
 With `TARGETS`, `pgbench` with 4 clients makes 2.2 to 3.0 million cells in 2 s, and 0.1 to 0.5 million with groups.
