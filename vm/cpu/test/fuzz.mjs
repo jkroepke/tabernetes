@@ -7,10 +7,11 @@
 // or the loop evaluates without the flags, jumps into the middle of something, faults, the way from the
 // interpreter to a module and back.
 //
-//   fuzz.mjs [--seed 1] [--count 1] [--steps 40000] [--floats 2] [--rounds 0] [--flush 1] [--arrays 4]
+//   fuzz.mjs [--seed 1] [--count 1] [--steps 40000] [--floats 2] [--rounds 0] [--flush 1] [--arrays 4] [--far 0]
 //
 // --floats: how many percent of the steps compute with floats. --rounds: the same for rounds of AES and GHASH. --flush: with flush to zero, and with numbers
-// next to the smallest normal one. --arrays: how many of 1000 steps are loops over arrays.
+// next to the smallest normal one. --arrays: how many of 1000 steps are loops over arrays. --far: how many of 1000 steps
+// call functions in other pages, which call and jump on through a table (jumps.mjs has pages that change meanwhile).
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -18,9 +19,11 @@ import { generate, rng } from "./difftest.mjs";
 import { loadCPU, Kernel, EV, REGS } from "./a64user.mjs";
 
 const dir = import.meta.dirname;
-const CODE = 0x100000, DATA = 0x8000000, DATA_SIZE = 1 << 18;
+const CODE = 0x100000, DATA = 0x8000000, DATA_SIZE = 1 << 18, CALLS = 0x9000000;
 // registers that a program does not write: the middle of its data, the rounds that are left, and the turns of a loop
 const BASE = 28, ROUNDS = 27, TURNS = 26;
+// the functions in other pages: how many pages, how many targets the table has, and the end of the list of return addresses
+const PAGES = 48, TARGETS = 64, FRAME = 29;
 
 // the code of a real program: which instructions follow each other there is what the joined ones were made for
 const code = (() => {
@@ -43,7 +46,7 @@ const VECTORS = /^(v3|s3|v2|s2|across|pairwise|vshift|sshift|vcvt|scvt|vindexed|
 const INTEGER = /^(addsub|logic|movw|bitfield|extr|adr|adc|ccmp|csel|dp|mul|ldst|ldapr|ldapur|v_ldst|hint|msr_nzcv|ld_literal)/;
 
 // The words of a program: three rounds through `count` steps of one to four instructions each.
-export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0, arrays = 4) {
+export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0, arrays = 4, far = 0) {
   const next = rng(Math.imul(seed, 7919) + 13), rnd = (n) => next() % n, pick = (list) => list[rnd(list.length)];
   const all = generate(120, seed).filter((c) => !NOT.test(c.cls) && !((c.flags >>> 20) & 31));      // FPCR stays 0
   const integer = generate(480, seed + 1).filter((c) => INTEGER.test(c.cls)), vectors = all.filter((c) => VECTORS.test(c.cls)), together = all.filter((c) => /^(v3|v2|across|vshift|vcvt|vindexed|tbl)/.test(c.cls));
@@ -328,8 +331,42 @@ export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0, ar
     return [point(b, !rnd(8)), movz(m, rnd(400)), { op: 0x10000000 + to, unit: 32, over }, ...pick(JOINED).map((kind) => KIND[kind]())];
   };
 
+  // Functions in other pages. TURNS is how many calls and jumps are left, so all of it ends. The return addresses are in a
+  // list of their own (x29), which no other store reaches.
+  let table = 0;
+  const functions = [], SAVE = 0xf80087be, RESTORE = 0xf85f8fbe, RET = 0xd65f03c0, NOP = 0xd503201f; // str x30, [x29], 8; ldr x30, [x29, -8]!
+  // the address of one of up to `n` targets, by what is left and a register
+  const target = (n = pick([1, 1, 2, 4, 16, TARGETS])) => {
+    const t = reg(), i = other(t), first = rnd(TARGETS / n) * n, at = { op: 0x10000000 + t, unit: 32, to: () => table + first * 2 };
+    if (n === 1) return [t, [at, 0xf9400000 + rn(t) + t]];
+    return [t, [at, 0xca000000 + rm(TURNS) + rn(rnd(3) ? i : 31) + i, 0x92400000 + (Math.log2(n) - 1) * 2 ** 10 + rn(i) + i, 0xf8607800 + rm(i) + rn(t) + t]];
+  };
+  const some = () => Array.from({ length: rnd(4) }, () => pick([
+    () => [three(pick(ADD))], () => [three(pick(LOGIC))], () => [0x91000000 + imm12(4096) + rn(reg()) + reg()], plain,
+  ])()).flat();
+  // if something is left: a call, or a jump that does not come back
+  const onward = (call, self) => {
+    const [t, load] = target(), direct = !rnd(4) && (self ?? (() => functions[first % functions.length]())), first = rnd(1000);
+    const go = direct ? [{ op: call ? 0x94000000 : 0x14000000, unit: 1, to: direct }] : self ? [{ op: 0x10000000 + t, unit: 32, to: self }, 0xd63f0000 + rn(t)] : [...load, (call ? 0xd63f0000 : 0xd61f0000) + rn(t)];
+    return [0xb4000000 + (go.length + (call ? 3 : 2)) * 32 + TURNS, 0xd1000400 + rn(TURNS) + TURNS, ...go, ...(call ? [NOP] : [])]; // cbz, sub; a return may go one instruction further
+  };
+  const back = () => { const r = reg(); return pick([() => [RET], () => [RET], () => [0x910013de, RET], () => [0xaa1e03e0 + r, pick([0xd61f0000, 0xd65f0000]) + rn(r)]])(); };
+  const end = () => pick([() => back(), () => [...onward(false), RET], () => [...onward(false), RET]])();
+  const func = (self) => pick([
+    () => [...some(), ...end()], () => [...some(), ...end()],
+    ...Array(3).fill(() => [SAVE, ...some(), ...onward(true), ...some(), ...(rnd(2) ? onward(true) : []), RESTORE, ...end()]),
+    () => [SAVE, ...some(), ...onward(true, self), ...some(), RESTORE, RET],                           // calls itself
+    () => [...some(), RESTORE, RET],                                                                   // returns for its caller, too
+  ])();
+  const web = () => {
+    const [t, load] = target(TARGETS);
+    // movz x29, CALLS; adr x30, the nop at the end: the return address of a function that returns for this code, too
+    return [0xd2a00000 + (CALLS >>> 16) * 32 + FRAME, movz(TURNS, 1 + rnd(pick([4, 30, 200]))), ...load, 0x10000000 + 4 * 32 + 30, SAVE, 0xd63f0000 + rn(t), NOP, NOP];
+  };
+
   const steps = [];
   while (steps.length < count) {
+    if (far && rnd(1000) < far) { steps.push(web()); continue; }
     if (rnd(1000) < arrays) { steps.push(strides()); continue; }
     if (rnd(100) < share) { steps.push(rnd(4) ? floats() : loop(floats)); continue; }
     if (crypt && rnd(100) < crypt) { steps.push(rnd(3) ? loop(rounds) : rounds()); continue; }
@@ -339,10 +376,31 @@ export function program(seed, count = 40000, share = 2, flush = 0, crypt = 0, ar
   }
   const start = [0];
   for (const s of steps) start.push(start.at(-1) + s.length);
-  steps.forEach((s, i) => s.forEach((w, j) => { if (w.op) s[j] = w.op + (start[Math.min(i + 1 + w.over, count)] - start[i] - j) * w.unit; }));
+  steps.forEach((s, i) => s.forEach((w, j) => { if (w.over) s[j] = w.op + (start[Math.min(i + 1 + w.over, count)] - start[i] - j) * w.unit; }));
   const n = start.at(-1);
   // subs x27, x27, 1; b.ne start; svc 0
-  const words = Uint32Array.from([...steps.flat(), 0xf1000400 + rn(ROUNDS) + ROUNDS, 0x54000001 + ((-(n + 1) & 0x7ffff) << 5), 0xd4000001]);
+  const text = [...steps.flat(), 0xf1000400 + rn(ROUNDS) + ROUNDS, 0x54000001 + ((-(n + 1) & 0x7ffff) << 5), 0xd4000001];
+  if (far) {
+    // the table, then a page with one or two functions each. Many are at places that share an entry of the table of all
+    // targets in the CPU (`target_of` in jit.rs): bits 2 to 13 of the address, with the number of the page
+    const to = (at) => text.push(...Array(at - text.length).fill(0)), first = Math.ceil(text.length / 1024), alias = rnd(512);
+    to(first * 1024);
+    table = first * 1024;
+    const pages = Array.from({ length: PAGES }, (_, i) => first + 1 + i);
+    for (const page of pages) {
+      const number = CODE / 4096 + page, places = rnd(3) ? [(alias ^ (number & 0x3fc) >>> 2) & 1023] : [rnd(400), 512 + rnd(400)];
+      for (const place of places) {
+        const at = page * 1024 + place;
+        to(at);
+        functions.push(() => at);
+        text.push(...func(() => at));
+      }
+    }
+    to((first + 1 + PAGES) * 1024);
+    for (let i = 0; i < TARGETS; i++) text[table + i * 2] = CODE + pick(functions)() * 4;
+  }
+  text.forEach((w, i) => { if (w.to) text[i] = (w.op + (w.unit === 1 ? (w.to() - i) & 0x3ffffff : ((w.to() - i) & 0x7ffff) << 5)) >>> 0; });
+  const words = Uint32Array.from(text);
   const regs = Array.from({ length: 31 }, () => BigInt.asUintN(64, (BigInt(next()) << BigInt(rnd(33))) - BigInt(rnd(3))));
   const data = Uint8Array.from({ length: DATA_SIZE }, () => next() & 255);
   if (flush) {
@@ -366,6 +424,7 @@ const WAYS = {
   "modules, small budgets": { small: true, opts: { forceJit: true } },
   "modules, each float with its own check": { config: [[12, 0]], opts: { forceJit: true } },
   "modules without tail calls": { config: [[13, 0]], opts: { forceJit: true } },
+  "modules with the address checks of an Arm host": { config: [[14, 1]], opts: { forceJit: true } },
   "both": { opts: { threshold: 3000 } },
 };
 
@@ -375,6 +434,7 @@ async function run(wasm, p, { step = 0, small = false, config = [], opts }, patc
   const t = k.exec(new Uint8Array(fs.readFileSync(path.join(dir, "bin/prog"))), ["prog", "hello"]), u32 = (at) => cpu.dv.getUint32(at, true);
   t.space.map(CODE, p.words.byteLength, 5, new Uint8Array(p.words.buffer));
   t.space.map(DATA, DATA_SIZE, 3, p.data);
+  t.space.map(CALLS, 8192, 3);
   p.regs.forEach((v, i) => k.setReg(t, i, v));
   k.setReg(t, 31, DATA + DATA_SIZE / 2); k.setReg(t, BASE, DATA + DATA_SIZE / 2 - 4096); k.setReg(t, ROUNDS, 3); k.setPc(t, CODE);
   for (let i = 0; i < 64; i++) cpu.dv.setBigUint64(t.regs + REGS.v + i * 8, BigInt.asUintN(64, BigInt(i * 0x1234567) * 0x9e3779b97f4a7c15n), true);
@@ -397,6 +457,7 @@ async function run(wasm, p, { step = 0, small = false, config = [], opts }, patc
       undefined_++; continue;
     }
     if (ev !== EV.STEP && ev !== EV.BUDGET) break;
+    if (cpu.icount - before > p.limit) { ev = "no end"; break; }
   }
   const hash = (bytes) => createHash("sha256").update(bytes).digest("hex").slice(0, 16);
   const state = { ended: ev, pc: k.pc(t).toString(16), instructions: cpu.icount - before, faults, where: where.digest("hex").slice(0, 16), pstate: u32(t.regs + REGS.pstate).toString(16) };
@@ -408,15 +469,15 @@ async function run(wasm, p, { step = 0, small = false, config = [], opts }, patc
 }
 
 // Runs the program of a seed in every way. differences: what is not as with one instruction at a time.
-export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps, floats, flush, rounds, arrays } = {}) {
-  const p = program(seed, steps, floats, flush, rounds, arrays), ways = Object.entries(WAYS), differences = [];
+export async function fuzz(seed, { wasm = process.env.A64_WASM || path.join(dir, "../../dist/a64-cpu.wasm"), steps, floats, flush, rounds, arrays, far } = {}) {
+  const p = program(seed, steps, floats, flush, rounds, arrays, far), ways = Object.entries(WAYS), differences = [];
   // random words may be undefined instructions: take them out (a load from the code sees that, so once is not enough)
   let undefined_ = 0;
   for (let n = 1; n; undefined_ += n) n = (await run(wasm, p, WAYS["the loop"], true)).undefined_;
   let want, modules = 0;
   for (const [name, way] of ways) {
     const r = await run(wasm, p, way);
-    want ??= r.state; modules = Math.max(modules, r.modules);
+    want ??= r.state; p.limit = 2 * want.instructions + 1e6; modules = Math.max(modules, r.modules);
     // the JIT saw that a module does not do what it was planned to do, and made it without the plan
     if (r.again) differences.push(`${name}: ${r.again} modules were made again`);
     for (const key in want) if (r.state[key] !== want[key]) differences.push(`${name}: ${key} is ${r.state[key]}, not ${want[key]}`);
@@ -429,7 +490,7 @@ if (process.argv[1] === import.meta.filename) {
   const first = arg("seed", 1);
   let bad = 0;
   for (let seed = first; seed < first + arg("count", 1); seed++) {
-    const r = await fuzz(seed, { steps: arg("steps", undefined), floats: arg("floats", undefined), flush: arg("flush", undefined), rounds: arg("rounds", undefined), arrays: arg("arrays", undefined) });
+    const r = await fuzz(seed, { steps: arg("steps", undefined), floats: arg("floats", undefined), flush: arg("flush", undefined), rounds: arg("rounds", undefined), arrays: arg("arrays", undefined), far: arg("far", undefined) });
     console.log(`seed ${seed}: ${r.words} instructions, ${r.undefined_} undefined ones taken out, ${r.instructions} executed, ${r.faults} faults, ${r.modules} modules, ${r.ended === EV.SYSCALL ? "" : `ended early with ${r.ended}, `}${r.differences.length} differences`);
     for (const d of r.differences) console.log("  " + d);
     bad += r.differences.length;

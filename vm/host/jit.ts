@@ -3,7 +3,7 @@
 
 // (module
 //   (type $module (func (param i32 i64 i32 i32 i32) (result i32)))
-//   (table (export "modules") 4097 4097 (ref $module) (ref.func $none))
+//   (table (export "modules") 4096 4096 (ref $module) (ref.func $none))
 //   (func $none (type $module) unreachable))
 // A module of the JIT calls the next one through this table. All of its entries are
 // functions of that type and its size is fixed, so the engine checks neither at a call.
@@ -12,11 +12,11 @@ const TABLE = new Uint8Array([
   0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
   1, 10, 1, 0x60, 5, 0x7f, 0x7e, 0x7f, 0x7f, 0x7f, 1, 0x7f,
   3, 2, 1, 0,
-  4, 13, 1, 0x40, 0, 0x64, 0, 1, 0x81, 0x20, 0x81, 0x20, 0xd2, 0, 0x0b,
+  4, 13, 1, 0x40, 0, 0x64, 0, 1, 0x80, 0x20, 0x80, 0x20, 0xd2, 0, 0x0b,
   7, 11, 1, 7, 0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65, 0x73, 1, 0,
   10, 5, 1, 3, 0, 0, 0x0b,
 ]);
-const SLOT_BASE = 4096, PROBE_SLOT = 4096;
+const SLOT_BASE = 4096, PROBE_SLOT = 4095;
 export const modulesTable = () => new WebAssembly.Instance(new WebAssembly.Module(TABLE)).exports.modules as WebAssembly.Table;
 
 /**

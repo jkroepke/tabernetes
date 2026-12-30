@@ -127,6 +127,11 @@ split): no gain, the numbers are in [cpu/BENCH.md](cpu/BENCH.md), "A profile-gui
 record: clang 20 writes the address of the counters + 16 into the records of the profile on Wasm, where the format has the
 distance from the record.
 
+With LTO (2026-12-30, `-flto` for all C files, one link of 65 s more): no gain either, alone or with the profile. The suite in Chrome on the M4,
+all tests within 2 % of main, CPU time of the starts 19.26 against 19.27 s. The download (zstd) grows from 1.26 to 1.36 MB, with
+the profile to 1.44 MB. With both, LLVM inlined so much that stack frames grew to 12.8 KB of the 16 KB (`page_cache_ra_unbounded`), and
+programs hung; `-inline-max-stacksize=192` and `-hot-callsite-threshold=600` for the link avoid that.
+
 ## Network
 
 ### Packets of 64 KiB with an MTU of 1500
