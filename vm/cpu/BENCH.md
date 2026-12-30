@@ -1988,7 +1988,7 @@ none. 17 million calls of `find_helper`, 4 million of them for code without a mo
 ## Servers under load (2026-12-30)
 
 Where the time goes on the thread of the pod, CPU profiles in Chrome 159 on an M4 before the 13 processes, medians of 3 in ms. "nginx-server" is
-nginx with a client of 2 KB in C, one connection. `nginx-requests` of the suite has curl as its client, which takes 70 % of the time
+nginx with a client of 2 KB in C, one connection. `nginx-requests` of the suite has `curl` as its client, which takes 70 % of the time
 (138,000 instructions per request, nginx 19,000), and `node-requests` is mostly the warm-up of V8 in the pod:
 
 | load | busy | modules | CPU (the loop and its helpers) | kernel | JavaScript |

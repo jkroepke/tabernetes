@@ -678,7 +678,7 @@ each other (DMB did nothing in `hot` at first), pairs whose half another CPU cha
 
 ## Servers under load (2026-12-30)
 
-nginx alone does 58 % of the requests that it does in Docker on the same M4, Node.js 9 to 10 %. The `nginx-requests` of the suite are mostly curl (19 %).
+nginx alone does 58 % of the requests that it does in Docker on the same M4, Node.js 9 to 10 %. The `nginx-requests` of the suite are mostly `curl` (19 %).
 Profiles and numbers are in [BENCH.md](BENCH.md#servers-under-load-2026-12-30). What costs nginx here, and what is left of it:
 
 - **A stack frame that lies across two pages** fails the one TLB check of its group, and the module returns through all of its callers, at the same places
