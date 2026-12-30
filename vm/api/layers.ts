@@ -13,7 +13,7 @@
 //
 // OPFS: <directory>/layers/<digest>.tar and <digest>.tabfs. The index is
 // written last: a layer without one was not unpacked to the end.
-// <digest>.used is touched whenever a pod starts with the layer.
+// <digest>.used is touched a second after a pod starts with the layer.
 // <digest>.parts and <digest>.have belong to a layer that is there in parts
 // (parts.ts).
 // <digest>.forgotten marks a layer that the embedder wanted to delete while a
@@ -24,7 +24,8 @@
 // the quota of the origin if that is less), the least recently used layers
 // go until 80 % are left. A layer that a pod in any tab runs with is never
 // collected (a shared Web Lock per layer, held by the worker of the pod), and
-// neither is one used in the last 2 minutes (imageMinimumGCAge). A browser may
+// neither is one used in the last 2 minutes (imageMinimumGCAge), except by a
+// pod that ended within a second. A browser may
 // have less room than its quota says: when a write fails for that, all other
 // layers go (makeRoom), as on a node with DiskPressure.
 //
@@ -534,13 +535,16 @@ class OPFSStore {
         return new Promise(() => {}); // until the worker ends
       }));
     }
-    // The time of use only orders the garbage collection. Writing it takes
-    // ~25 ms per layer (createWritable), so the pull does not wait for it.
-    (async () => {
-      const w = await (await this.dir.getFileHandle(fileName(digest) + ".used", { create: true })).createWritable();
-      await w.write(String(Date.now()));
-      await w.close();
-    })().catch(() => { /* another pod touches it right now */ });
+    // The time of use only orders the garbage collection. Writing it (createWritable) would
+    // slow down the opening of the layers, which goes on at the same time: 4 ms of an nginx
+    // start on an M4. A pod that ends within the second leaves the time as it was.
+    setTimeout(async () => {
+      try {
+        const w = await (await this.dir.getFileHandle(fileName(digest) + ".used", { create: true })).createWritable();
+        await w.write(String(Date.now()));
+        await w.close();
+      } catch { /* another pod touches it right now */ }
+    }, 1000);
   }
 
   // gc removes the least recently used layers that no pod uses, once they
