@@ -2219,7 +2219,7 @@ program in modules (Node.js, x86 in the cloud):
 | of these: the register was stored before in this visit of the page | 6.9 | 13.2 | 15.7 | 14.2 |
 | of these: only jumps forward between the two | 4.2 | 7.1 | 6.7 | 8.8 |
 
-So registers that stay in locals until the page is left, and groups over several blocks, are worth about 1 % each. Four prototypes, none of them kept:
+So registers that stay in locals until the page is left, and groups over several blocks, are worth about 1 % each. Four prototypes; only ent was kept, later (next section):
 
 - **ent**: a block that only jumps forward of its own page reach, or the block before it, has no place in the dispatch and no code that loads its registers.
 - **word**: an entry of the TLB has page and host address in one word: 8 instead of 9 Arm instructions for a check, and one load less.
@@ -2266,9 +2266,70 @@ for a tab, 18 for a build; the rest 12 for programs and 18 for starts):
 | CPU time of Node.js, SQLite, PostgreSQL | | -2.3, -1.3, -0.4 % |
 | node-requests, SQLite, postgres-read, wordpress-pages | | +2.1, +1.4, +1.4, +0.7 %, inside the spread of the tabs |
 
-The starts take as long as before. Why CoreMark gets more instructions in Chrome on the M4 is open: it takes the dispatch as often, has as many blocks and address checks,
-and arm64 Node.js in QEMU runs 1 % fewer instructions with ent, not more. Whoever finds the cause can take ent up again. Its review found one trap: when modules do not call
+The starts take as long as before. The cause is in the next section. CoreMark takes the dispatch as often, has as many blocks and address checks,
+and arm64 Node.js in QEMU, which has another V8, runs 1 % fewer instructions with ent, not more. The review of ent found one trap: when modules do not call
 each other (`a64_jit_config(3, 0)`), a call back inside the page goes through the dispatch, so its target needs an entry.
+
+## What V8 makes of a module (2026-12-30)
+
+**How to see the code of Chrome for Arm without a Mac.** Google has builds of d8, the shell of V8, for each V8 branch and for arm64 Linux:
+`v8-linux-arm64-rel-15.9.128.zip` in `chromium-v8/official/canary` on storage.googleapis.com is the branch of Chrome 159. It runs under
+`qemu-aarch64` 9.2 with `--no-sparkplug-plus --no-short-builtin-calls` (without them it crashes at the first call of Wasm), and a plugin of QEMU counts the
+instructions. `--perf-prof` writes the machine code of all functions into a file (jitdump), which objdump reads. `--print-wasm-code` does nothing there, because these
+builds have no disassembler. Node.js has another V8, and misled us in the round before.
+
+**Why "ent" made CoreMark slower.** d8 showed it at once: 2.5 % more instructions than main with `--no-liftoff`, 3.0 % with the tiers of Chrome (the M4 had
+3.8 %). Every jump back went through six more moves: V8 gave the start of the memory and `PBASE` swapped registers where the jumps back meet,
+so each turn swapped the two and swapped them back. The last code of the loop, the one after a call of another module, decided that: it read `SITE` first,
+which took the register of the memory. This is not special to ent: with main, 28 of 144 modules of SQLite and 17 of 136 of Python had it, with ent 44 of 151 and 47 of
+137. The code after a call now reads the memory and `PBASE` first. That costs nothing, and no module has the swap any more.
+
+Arm instructions per instruction of the program (d8 15.9.128 in QEMU, `--no-liftoff`, all code):
+
+| | CoreMark | Lua | SQLite |
+| --- | ---: | ---: | ---: |
+| main | 7.59 | 15.31 | 14.89 |
+| ent | 7.77 | 14.94 | 14.71 |
+| main, memory first | 7.46 | 15.23 | 14.74 |
+| ent, memory first | 7.38 | 14.78 | 14.53 |
+
+The compiled code of the pages of SQLite went from about 1510 to 1430 KB, of Python from 2580 to 2350 KB.
+
+`mise run bench` in Chrome 159 on an M4, two runs in opposite order, two tabs for each build in each (8 values, 12 for starts), in percent against main, plus is
+faster, in brackets the two runs:
+
+| test | memory first | ent, memory first |
+| --- | ---: | ---: |
+| CoreMark | +0.7 (+0.7, +0.7) | +1.6 (+1.5, +1.8) |
+| SQLite | +1.5 (+1.5, +1.2) | +2.8 (+3.2, +2.5) |
+| nginx-requests | -0.4 (+2.0, -1.5) | +2.8 (+3.8, +1.9) |
+| node-requests | +0.3 (+1.5, -0.5) | +2.3 (+3.2, +1.2) |
+| node-requests-warm | +2.0 (+3.8, -1.5) | +3.9 (+4.4, +1.5) |
+| postgres-read | -0.4 (-1.2, +0.4) | +1.2 (+1.0, +1.2) |
+| postgres-write | +1.4 (+1.6, +1.4) | +2.9 (+3.2, +2.9) |
+| wordpress-pages | +0.8 (+0.6, +1.1) | +1.0 (+1.5, +1.0) |
+| python-compile | 0.0 (+0.4, -0.4) | +0.9 (+0.7, +1.0) |
+| luajit-loop | -4.7 (+5.9, -9.9) | -4.2 (-0.3, -4.2) |
+| CPU time of the starts | -0.2 | -3.1 (-3.7, -2.8), no overlap |
+| CPU time of Node.js, nginx, SQLite | -1.3, -1.6, -1.0 | -4.2, -3.8, -2.2 |
+
+The single gains are small and partly inside the spread of the tabs, but the second column has the same sign in both runs. The starts take as long as before.
+
+luajit-loop has two speeds with every build, about 3.6 and 4.0, and a tab stays in one of them. In 12 tabs for each build (the runs above and four more), main had the
+slow one in 2 and ent in 5, which can be chance (p = 0.37). The medians of the 8 tabs of the four more runs: main 4.00, ent 3.92.
+
+A jump through a register (BR) inside a page to a block that so far only jumps forward reached leaves the module until the page is compiled again: 3646
+bails in a program made for it, about as many bails as before in 11 programs.
+
+**Loops of several blocks as loops of Wasm.** A jump back goes through the dispatch and costs about 16 Arm instructions, of which a loop of Wasm would save about 11.
+Jumps back per 100 instructions of the program in modules, all of them, and the ones of innermost loops without a call:
+
+| | CoreMark | nginx | PostgreSQL | WordPress | SQLite | Python | Node.js |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| all | 5.73 | 2.48 | 2.35 | 1.73 | 1.62 | 1.36 | 0.79 |
+| innermost, no call | 3.59 | 0.49 | 0.64 | 0.28 | 0.20 | 0.19 | 0.31 |
+
+So CoreMark could gain about 5 %, and real programs under 0.5 %, for about 200 lines. Not built.
 
 ## The first numbers (2026-12-24)
 
