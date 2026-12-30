@@ -216,11 +216,12 @@ flowchart LR
   kernel --> network["pod network"]
 ```
 
-A program has to turn it on. For nginx that is one line, in the `http` or the
-`server` block:
+nginx does this in every pod in the tab and on the nodes of `join --here`,
+without a change of its image or its manifest. When a program of an image with
+nginx reads the `openssl.cnf` of the image, it finds one more option there:
 
-```nginx
-ssl_conf_command Options KTLS;
+```ini
+tabernetes.Options = KTLS
 ```
 
 nginx over HTTPS with AES-128-GCM in Chrome on a Mac with an M4:
@@ -233,8 +234,20 @@ nginx over HTTPS with AES-128-GCM in Chrome on a Mac with an M4:
 | 4 KiB | 20,000 requests/s | 23,600 |
 | 1 KiB | 26,000 requests/s | 24,900 |
 
-- It works with the images as they are: the OpenSSL 3 of Debian and Alpine
-  knows kernel TLS.
+- The file keeps its size: some of the `####` lines in its comments are
+  shorter. The package manager sees a changed configuration file, for example
+  `dpkg --verify`.
+- To turn it off, set the variable `OPENSSL_CONF` of the container to
+  `/dev/null`, or mount an `openssl.cnf` of your own. Yours always wins.
+- It needs OpenSSL 3 with kernel TLS, as the images of Debian and Alpine have
+  it, and an `openssl.cnf` in the image. After an update of the package in a
+  running pod it is off if the package replaces that file.
+- It is only for images with nginx, because kernel TLS breaks some other
+  programs. PostgreSQL 16 and 17 lose their TLS connections with it, on the
+  server and in every program with their library `libpq`. An image with nginx
+  that has a file with `libpq` in its name stays as it is. But do not install
+  `psql` in a pod of nginx to connect with TLS, unless you set
+  `OPENSSL_CONF=/dev/null` for it.
 - Other programs can use it when they let OpenSSL send and receive, such as
   Python with the sockets of its module `ssl` (not with `asyncio`). Point the
   variable `OPENSSL_CONF` to a file that turns it on. It takes the place of the
@@ -250,8 +263,8 @@ nginx over HTTPS with AES-128-GCM in Chrome on a Mac with an M4:
   Options = KTLS
   ```
 
-  Do not set it for PostgreSQL 17 and older, or for programs with its library
-  libpq: they lose every TLS connection with it. PostgreSQL 18 works.
+  Do not set it for PostgreSQL 17 and older or programs with their `libpq`.
+  PostgreSQL 18 works.
 
 - Node.js and `curl` have OpenSSL, but send and receive the encrypted data
   themselves, and Go programs have TLS of their own. They gain nothing.

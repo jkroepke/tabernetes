@@ -10,7 +10,7 @@
 //              HTTP to the outside (page.mjs with OUTSIDE_PORT=80; default out.side.test.localhost)
 // VERBOSE=1    the output of every command
 const { execFileSync } = require("node:child_process"), fs = require("node:fs"), os = require("node:os"), path = require("node:path");
-const { openTab } = require("./tab.cjs");
+const { openTab } = require("./tab.cjs"), ktls = require("./ktls.cjs");
 
 const only = process.argv.slice(2);
 const outside = process.env.OUTSIDE ?? "out.side.test.localhost";
@@ -1033,6 +1033,16 @@ spec:
   }
   await gone("hook");
   await sh("kubectl delete service hook; kubectl delete configmap hook; kubectl delete secret hook");
+});
+
+check("kernel TLS: nginx uses it without a setting, OPENSSL_CONF turns it off", async () => {
+  for (const [env, want] of [[[], "same 1"], [[{ name: "OPENSSL_CONF", value: "/dev/null" }], "same 0"]]) {
+    await ok(ktls.pod({}, env));
+    await ready("tls");
+    const out = (await ok(ktls.ask)).trim();
+    assert(out === want, `${out}, not ${want}`);
+    await ok("kubectl delete pod tls --now");
+  }
 });
 
 check("PersistentVolumeClaim", async () => {

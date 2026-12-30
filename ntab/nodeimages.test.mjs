@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { nodeImages } from "./nodeimages.ts";
 
-function node() {
+function node(options) {
   const log = [], own = new Map([["blobs/a", new Blob(["late a"])]]), registry = { "a@sha256:1": ["l1", "l2"], "b@sha256:2": ["l2", "l3"] };
   const images = {
     get: async (image) => { log.push(`get ${image}`); return null; },
@@ -18,7 +18,7 @@ function node() {
   const ask = nodeImages({
     images, machine, open: async ({ layers }) => ({ layers: layers.map(({ id }) => `open ${id}`) }),
     file: async (path) => { if (path === "blobs/broken") throw new Error("no connection"); return own.get(path) ?? null; },
-    late: async () => ({ layers: [{ id: "late1" }, { id: "late2" }] }),
+    late: async () => ({ layers: [{ id: "late1" }, { id: "late2" }] }), ...options,
   });
   const get = async (path, options) => { const r = await ask(new URL(`http://node-image.tabernetes${path}`), options); return [r.status, await r.text()]; };
   return { log, machine, registry, get };
@@ -58,4 +58,11 @@ test("the layers of the node image are files of it, or in the request", async ()
   assert.deepEqual(await get("/blobs/broken"), [502, "no connection\n"]);
   assert.deepEqual(await get("/mounts/late"), [200, "0"]);
   assert.deepEqual(machine.mounts, [["open late1", "open late2"]]);
+});
+
+test("the layers below a container can be changed for each mount, those of the node cannot", async () => {
+  const { machine, get } = node({ container: (layers) => layers.map((l) => `own ${l}`) });
+  await get("/layers/l1?image=a%40sha256:1");
+  for (const path of ["/mounts/l1", "/mounts/l1,l2", "/mounts/late"]) assert.equal((await get(path))[0], 200);
+  assert.deepEqual(machine.mounts, [["own open l1"], ["own open l1", "own open l2"], ["open late1", "open late2"]]);
 });

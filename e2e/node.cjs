@@ -9,7 +9,7 @@
 //
 // The node image must have the agent of this tree (node/agent/vm.go).
 const os = require("node:os");
-const { openTab, prompt } = require("./tab.cjs");
+const { openTab, prompt } = require("./tab.cjs"), ktls = require("./ktls.cjs");
 
 const url = process.argv[2] ?? "http://127.0.0.1:8079";
 const t0 = Date.now();
@@ -91,6 +91,10 @@ EOF`);
     const sum = async (c) => (await tab.sh(c)).out.match(/^[0-9a-f]{32}/m)?.[0];
     const want = await sum("kubectl exec p2 -- md5sum /w/f"), got = await sum("kubectl exec p1 -- sh -c 'wget -T 30 -qO- http://p2/f | md5sum'");
     check("8 MiB between the nodes", want && want === got, `${want} ${got}`);
+    await tab.sh(`${ktls.pod({ nodeName: "node-1" })}\nkubectl wait --for=condition=Ready pod/tls --timeout=90s`);
+    r = await tab.sh(ktls.ask);
+    check("nginx uses kernel TLS without a setting", r.out.trim() === "same 1", r.out + (await tab.sh("kubectl describe pod tls | tail -5")).out);
+    await tab.sh("kubectl delete pod tls --now");
     // page.mjs has a mirror with a login, on another port and path, for ghcr.io
     await tab.sh(`kubectl run mirrored --image ghcr.io/library/busybox ${on(1)} -- sleep 9999`);
     r = await tab.sh("kubectl wait --for=condition=Ready pod/mirrored --timeout=60s");

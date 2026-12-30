@@ -28,9 +28,11 @@ interface NodeImagesOptions {
   file(path: string): Promise<Blob | null>;
   /** these layers, once all of them are there */
   late(): Promise<Layers>;
+  /** the layers below a container, as its programs get them: called for each mount, because images share layers */
+  container?(layers: Layer[]): Layer[];
 }
 
-export function nodeImages({ images, machine, open, file, late }: NodeImagesOptions) {
+export function nodeImages({ images, machine, open, file, late, container = (layers) => layers }: NodeImagesOptions) {
   const layers = new Map<string, Layer>(); // digest -> what the machine reads
   const pulls = new Map<string, Promise<void>>(); // image or digest -> promise
   // A pull that failed is tried again at the next request.
@@ -69,7 +71,7 @@ export function nodeImages({ images, machine, open, file, late }: NodeImagesOpti
       if (what === "mounts") {
         const wanted = rest === "late" ? (await open(await late())).layers : rest.split(",").map((digest) => layers.get(digest));
         if (!wanted.every(Boolean)) throw new Error("a layer is not there");
-        return new Response(String(machine.share({ layers: wanted as Layer[] })));
+        return new Response(String(machine.share({ layers: rest === "late" ? wanted as Layer[] : container(wanted as Layer[]) })));
       }
       const f = await file(url.pathname.slice(1));
       return f ? new Response(f) : new Response(null, { status: 404 });

@@ -20,6 +20,7 @@ import { Machine, exercise } from "../vm/api/machine.ts";
 import { browserOf } from "./browser.ts";
 import { Gateway } from "./gateway.ts";
 import { connectionsFor } from "./connections.ts";
+import { withKernelTLS } from "./ktls.ts";
 import { podLinks } from "./links.ts";
 import { packed } from "./packed.ts";
 import { openVolume } from "./volumes.ts";
@@ -428,23 +429,23 @@ const pullError = (e: PullError) => ({
 });
 
 // openLayers opens the layers of the images for the machine: each takes a few
-// file system calls (OPFS).
+// file system calls (OPFS). kernelTLS: for a container, not for a volume.
 const blobs = new Map<string, Promise<any>>(); // digest -> promise
-async function openLayers(img: PulledImage): Promise<MachineImage> {
+async function openLayers(img: PulledImage, kernelTLS = false): Promise<MachineImage> {
   const layers = await Promise.all(img.layers.map(async ({ id, index, blob }) => {
     if (blob) return { index, blob }; // it is still on its way
     if (!blobs.has(id)) blobs.set(id, images.store.layer(id));
     return { index, blob: await blobs.get(id) };
   }));
-  return { config: img.config, layers };
+  return { config: img.config, layers: kernelTLS ? withKernelTLS(layers) : layers };
 }
 
 // rootOf is the image of c, ready for the machine. When its files cannot be
 // opened, that is a failed pull too.
-async function rootOf(c: { index?: number; image: string }, pulled: Promise<PulledImage>) {
+async function rootOf(c: { index?: number; image: string }, pulled: Promise<PulledImage>, kernelTLS: boolean) {
   const img = await pulled;
   try {
-    return await openLayers(img);
+    return await openLayers(img, kernelTLS);
   } catch (e) {
     for (const { id } of img.layers) blobs.delete(id);
     throw Object.assign(e as Error, { container: c.index ?? 0, image: c.image });
@@ -491,7 +492,7 @@ async function start(m: StartMessage) {
   void Promise.allSettled([...pulls, ...volumePulls]).then((all: { status: string; value?: PulledImage }[]) => { if (all.some((r) => r.value && !r.value.present)) void makeRoom(); });
   const roots = containers.map(async (c, i) => {
     try {
-      return await rootOf(c, pulls[i]);
+      return await rootOf(c, pulls[i], !m.node);
     } catch (e) {
       if (!several) throw e;
       post(pullError(e as PullError));
@@ -500,7 +501,7 @@ async function start(m: StartMessage) {
   });
   let volumeRoots: MachineImage[];
   try {
-    [volumeRoots] = await Promise.all([Promise.all(imageVolumes.map((v, i) => rootOf(v, volumePulls[i]))), ...(several ? [] : roots)]);
+    [volumeRoots] = await Promise.all([Promise.all(imageVolumes.map((v, i) => rootOf(v, volumePulls[i], false))), ...(several ? [] : roots)]);
   } catch (e) {
     void drop();
     post(pullError(e as PullError));
@@ -581,7 +582,7 @@ async function add(c: ContainerSpec) {
     post(pullError(e as PullError));
     return;
   }
-  const added = Promise.all([openLayers(img), started]).then(([root]) => create(root, c, c.index!));
+  const added = Promise.all([openLayers(img, true), started]).then(([root]) => create(root, c, c.index!));
   adding.set(c.index!, added);
   const container = await added;
   if (c.start) void container.start();

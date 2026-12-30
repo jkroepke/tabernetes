@@ -228,6 +228,38 @@ export function layerIndex(entries: TarEntry[]) {
   return encode(root);
 }
 
+/** Looks a path up in the index of a layer, without following links. size and offset are those of a regular file, else 0. */
+export function findInIndex(index: Uint8Array, path: string): { offset: number; size: number } | null {
+  const v = new DataView(index.buffer, index.byteOffset, index.length), names = v.getUint32(12, true);
+  const u64 = (at: number) => v.getUint32(at, true) + v.getUint32(at + 4, true) * 0x100000000;
+  let o = HDR; // the entry of the root
+  for (const part of path.split("/")) {
+    if ((v.getUint16(o + 6, true) & S_IFMT) !== S_IFDIR) return null;
+    const name = enc.encode(part), end = HDR + (v.getUint32(o + 24, true) + v.getUint32(o + 28, true)) * ENT;
+    const is = (at: number) => {
+      if (v.getUint16(at + 4, true) !== name.length) return false;
+      const from = names + v.getUint32(at, true);
+      let i = name.length;
+      while (i && index[from + i - 1] === name[i - 1]) i--;
+      return !i;
+    };
+    o = HDR + v.getUint32(o + 24, true) * ENT;
+    while (o < end && !is(o)) o += ENT;
+    if (o >= end) return null;
+  }
+  const fmt = v.getUint16(o + 6, true) & S_IFMT;
+  if (!fmt) return null; // a whiteout
+  return fmt === S_IFREG ? { offset: u64(o + 28), size: u64(o + 36) } : { offset: 0, size: 0 };
+}
+
+/** Whether a name in the index of a layer has one of these texts in it, in any directory. */
+export function nameInIndex(index: Uint8Array, texts: string[]): boolean {
+  const names = new DataView(index.buffer, index.byteOffset, index.length).getUint32(12, true);
+  // a copy: TextDecoder does not take shared memory
+  const all = new TextDecoder("latin1").decode(index.slice(names));
+  return texts.some((t) => all.includes(t));
+}
+
 /** A file for filesIndex: with its data, or with the place of it in a blob, or with another name of the same file. */
 export interface FileEntry {
   mode: number;

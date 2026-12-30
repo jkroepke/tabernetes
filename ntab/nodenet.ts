@@ -1,5 +1,6 @@
 // The part of a node in the worker of its VM (podworker.ts, which runs it like a pod): its network, and the late
 // layers of its image. The page side is vmnode.ts.
+import { withKernelTLS } from "../ctab/ktls.ts";
 import { layerFile } from "../vm/api/layers.ts";
 import { ip4, ip4u, qname } from "../vm/host/addr.ts";
 import { ICMP, PORT, TCP, UDP } from "../vm/host/flows.ts";
@@ -71,6 +72,7 @@ export function nodeNetwork(host: NodeHost, machine: Machine, m: StartMessage, i
     images: host.images, machine, open: host.openLayers as (image: Layers) => ReturnType<NodeHost["openLayers"]>,
     file: (path) => lateFile(host, m, image, path),
     late: () => withLate(host, m, image, async (late) => ({ layers: await Promise.all(late) } as Layers)),
+    container: withKernelTLS,
   });
   // Services are for kube-proxy. A pod may start before its rules are there, and
   // must not take us for the cluster DNS or for the web server that it asks.
