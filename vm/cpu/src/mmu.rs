@@ -478,6 +478,20 @@ pub fn tag_only(va: u64) -> bool {
     va >> 56 != 0 && (va >> 48) as u8 == 0
 }
 
+/// The entry of the code TLB for a jump of a module, which must not fault here: null if there is no such page.
+#[inline(always)]
+pub unsafe fn code_entry(pc: u64) -> *mut CodeEntry {
+    let vpage = pc >> 12;
+    let e = (*XTLB).add(vpage as usize & XTLB_MASK);
+    if (*e).x == vpage {
+        return e;
+    }
+    if pc >> 48 != 0 {
+        return core::ptr::null_mut();
+    }
+    walk(pc, ACC_EXEC) as *mut CodeEntry
+}
+
 /// The addend of the code page of `pc` (host address = low 32 bits of the
 /// virtual address + addend), or None after a fault or for a pc with a tag
 /// (`tag_only`), which the caller takes off.
