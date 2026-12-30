@@ -16,6 +16,11 @@ on:
 
 permissions: {}
 
+env:
+  # The default has a comma: Go then ends at the first fault of the proxy. With | it gets the
+  # module from its repository instead. The same proxy twice is no retry, Go remembers the error.
+  GOPROXY: https://proxy.golang.org|direct
+
 jobs:
   bundle:
     name: Bundle of CI

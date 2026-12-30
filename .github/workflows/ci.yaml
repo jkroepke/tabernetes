@@ -16,6 +16,11 @@ on:
 
 permissions: {}
 
+env:
+  # The default has a comma: Go then ends at the first fault of the proxy. With | it gets the
+  # module from its repository instead. The same proxy twice is no retry, Go remembers the error.
+  GOPROXY: https://proxy.golang.org|direct
+
 # A new push to a pull request cancels its older run. Pushes to main and tags
 # run side by side: only the release job is serialised (create-tag below).
 concurrency:
