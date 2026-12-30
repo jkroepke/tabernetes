@@ -97,3 +97,18 @@ func TestLinkLate(t *testing.T) {
 		t.Error(page.mounts)
 	}
 }
+
+// The image was complete before the start: there is nothing to mount.
+func TestLinkLateComplete(t *testing.T) {
+	root, page := t.TempDir(), &testPage{}
+	if err := writeFile(filepath.Join(root, "usr/local/bin/runc"), "", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkLate(t.Context(), page, func(string, string) error {
+		t.Error("mounted")
+		return nil
+	}, root)
+	if len(page.mounts) != 0 {
+		t.Error(page.mounts)
+	}
+}

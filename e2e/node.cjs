@@ -121,6 +121,20 @@ EOF`);
     await tab.type("unjoin node-1\r");
     r = await tab.until("kubectl get nodes", (x) => !/node-1/.test(x.out), 15000);
     check("unjoin", r.ok && /node-2/.test(r.out), r.out);
+    // Now the browser has the whole node image before the start, so it has no late layers (linkLate in node/agent/vm.go)
+    r = await tab.page.evaluate(async () => {
+      let log = "";
+      const { name } = await globalThis.cluster.join({ here: true, log: (t) => { log += t; } });
+      for (const end = Date.now() + 60000; !log.includes(`${name} is Ready`) && Date.now() < end;) await new Promise((f) => setTimeout(f, 200));
+      const el = document.body.appendChild(document.createElement("div"));
+      const sh = await globalThis.cluster.shell(name, el, { command: ["/usr/local/bin/crictl", "--version"] });
+      const code = await Promise.race([sh.exited, new Promise((f) => setTimeout(f, 10000, "no end"))]);
+      await new Promise((f) => setTimeout(f, 2000));
+      sh.close();
+      el.remove();
+      return { name, code, errors: log.split("\n").filter((l) => l.includes("crictl:")) };
+    }).catch((e) => ({ errors: [e.message] }));
+    check("a node that joins again has crictl", r.code === 0 && !r.errors.length, JSON.stringify(r));
     await second.close();
     r = await tab.until("kubectl get nodes", (x) => !/node-2/.test(x.out), 15000);
     check("the node of a closed tab goes", r.ok, r.out);
