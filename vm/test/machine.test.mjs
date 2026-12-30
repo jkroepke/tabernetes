@@ -1,4 +1,4 @@
-// The volumes of a Machine (../api/machine.ts) on the kernel: storage that is slow, full, or broken.
+// A Machine (../api/machine.ts) on the kernel: its volumes with storage that is slow, full, or broken, and its devices.
 // Skipped without its files:
 //   INIT     the init of tabernetes
 //   IMAGES   directory with the images of test/pull.sh (busybox)
@@ -30,8 +30,8 @@ async function start(h, script, onVolumeError) {
   await machine.boot();
   const exited = new Promise((resolve) => (container.options.onExit = (code) => resolve(code)));
   void container.start();
-  /** waits until the container has said that */
-  const output = (re) => new Promise((resolve) => { seen = () => { if (re.test(text)) resolve(); }; seen(); });
+  /** waits until the container has said that, and tells all it said */
+  const output = (re) => new Promise((resolve) => { seen = () => { if (re.test(text)) resolve(text); }; seen(); });
   return { machine, container, exited, output };
 }
 
@@ -85,4 +85,9 @@ test("machine: a volume whose index cannot be read stays as it is", { skip }, as
   await assert.rejects(start(h, "true"), { message: "the volume has no index that can be read", volume: "vol" });
   assert.equal(closed, 3);
   assert.deepEqual([h.data, ...h.index].map((f) => f.size), [before.data, ...before.index].map((f) => f.size));
+});
+
+test("machine: the kernel has Web Crypto for kernel TLS", { skip }, async () => {
+  const { machine, output } = await start(handles(), "grep -A 4 gcm-aes-webcrypto /proc/crypto; echo end");
+  try { assert.match(await output(/end/), /^priority +: 400$/m); } finally { machine.close(); }
 });
