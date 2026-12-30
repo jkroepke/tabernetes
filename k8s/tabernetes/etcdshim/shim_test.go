@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -297,6 +298,54 @@ func TestSaveLoop(t *testing.T) {
 	s.del(s.rev, "/registry/pods/default/a")
 	s.mu.Unlock()
 	saved(true, "a deleted pod")
+}
+
+// Changes that come together are one save, and a change while a save runs is in the next one.
+func TestSaveLoopCombines(t *testing.T) {
+	s := newStore()
+	put := func(key string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.rev++
+		s.put(s.rev, []byte(key), []byte("x"), 0)
+	}
+	saves := make(chan []byte, 16)
+	during := make(chan string, 1) // a key to write while a save runs
+	go s.saveLoop(func(b []byte) {
+		select {
+		case key := <-during:
+			put(key)
+		default:
+		}
+		saves <- b
+	}, 200*time.Millisecond, nil)
+	next := func(keys ...string) {
+		t.Helper()
+		select {
+		case b := <-saves:
+			r := emptyStore()
+			if err := r.restore(b); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(r.sorted, keys) {
+				t.Fatalf("saved %v, want %v", r.sorted, keys)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("did not save %v", keys)
+		}
+	}
+	next()
+	during <- "/d"
+	put("/a")
+	put("/b")
+	put("/c")
+	next("/a", "/b", "/c")
+	next("/a", "/b", "/c", "/d")
+	select {
+	case <-saves:
+		t.Fatal("saved again without a change")
+	case <-time.After(500 * time.Millisecond):
+	}
 }
 
 // TestClient checks the in-process client: writes, reads, a watch, a lease
