@@ -2331,6 +2331,47 @@ Jumps back per 100 instructions of the program in modules, all of them, and the 
 
 So CoreMark could gain about 5 %, and real programs under 0.5 %, for about 200 lines. Not built.
 
+## Joined pages (2026-12-30)
+
+Design: [AGENTS.md](AGENTS.md#joined-pages-2026-12-30). How often programs change the page, per 100 instructions: SQLite 6.2, WordPress 5.8, the Python compiler 4.7.
+
+A jump alone, by a synthetic test in Chrome 159 on an M4 (ns, all blocks in one random cycle):
+
+| pages x blocks | a module for each page | one module, indirect calls | one module, direct calls |
+| --- | ---: | ---: | ---: |
+| 8 x 4 | 4.70 | 4.70 | 2.25 |
+| 40 x 4 | 16.20 | 4.80 | 2.50 |
+| 200 x 4 | 22.25 | 5.25 | 3.40 |
+| 40 x 16 | 15.45 | 5.65 | 2.90 |
+| 200 x 16 | 38.40 | 20.80 | 24.90 |
+| 600 x 16 | 45.05 | 30.30 | 44.45 |
+
+`mise run bench` in Chrome 159 on an M4, two runs in opposite order, two tabs for each build in each (8 values), in percent against main, plus is faster. The
+first join after 2 G instructions and 10 M for each page, or after 0.5 G and 2 M:
+
+| test | 2 G | 0.5 G |
+| --- | ---: | ---: |
+| python-fannkuch, -nbody, -strings | +3.0, +26.7, +10.2 | +12.2, +24.6, +10.1 |
+| SQLite | +0.7 | +4.8 |
+| python-compile | +0.1 | -11.2 |
+| postgres-read, -write | -0.3, -0.6 | -3.0, +1.4 |
+| starts of Python, PostgreSQL, WordPress | -0.4, +0.9, +0.7 | -8.0, -3.6, -4.1 |
+| CPU time of the starts | -0.4 | +34.2 |
+
+So a join waits. The same with programs that ran for 5 to 40 s before they were measured (2 G and 10 M for each page, 4 tabs for each build):
+
+| test | speed | CPU time of the pod |
+| --- | ---: | ---: |
+| SQLite | +31.6, no overlap | -9.7 |
+| postgres-read, -write | +6.3, no overlap; +1.9 | +10.0 |
+| nginx-requests | +5.4, no overlap | +3.9 |
+| python-compile | +0.4 | +19.8 |
+| wordpress-pages | +0.8 | +13.9 |
+| node-requests, -warm | -2.6, -3.2, the tabs overlap | +8.1 |
+
+The CPU time is V8, which compiles the joined pages again (7 ms for each, and python-compile had three joins with 500 pages in all). So the wait grows with the square of
+the number of pages now, 1 M instructions times that.
+
 ## The first numbers (2026-12-24)
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this

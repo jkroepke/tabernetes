@@ -9,6 +9,7 @@
 //! better.
 
 use crate::jit::{self, Made, Source, FLUSH};
+use crate::mmu;
 use crate::pages::{self, PAGE_FLUSH, PAGE_JIT, PAGE_LATE, PAGE_OWN, SLOTS};
 
 /// So many pages are on their way at most. With more, this thread compiles the next one: the other
@@ -22,6 +23,8 @@ const PATIENCE: f64 = 10.0;
 const ASK: u32 = 0;
 const THAT: u32 = 1;
 const OWN: u32 = 2;
+/// (3 is `FLUSH`) One module of the modules of many pages, see `join`.
+const JOIN: u32 = 4;
 
 #[repr(C)]
 struct Answer {
@@ -29,7 +32,7 @@ struct Answer {
     slot: u32,
     made: Made,
     /// 0: a module of this page of this machine. 1: one for all machines, and what follows is in it.
-    /// 2: there is none.
+    /// 2: there is none. 3: the module with many pages, `made.len` of them.
     kind: u32,
     ran: [u32; 32],
 }
@@ -166,6 +169,10 @@ pub unsafe fn arrived() {
         // code 0: the module that came with the answer
         (*a).made.start = 0;
         let Answer { id, slot, made, kind, ran } = &*a;
+        if *kind == 3 {
+            joined(made.len);
+            continue;
+        }
         let slot = *slot as usize;
         if WAITS[slot] != *id {
             continue;
@@ -186,9 +193,103 @@ pub unsafe fn arrived() {
             (*pm).flags |= PAGE_OWN;
             STAT[3] += 1;
         } else if jit::put(slot, made) {
+            FROM[slot] = *id;
             jit::entries(slot, &made.starts, made.fp);
         }
     }
+}
+
+/// Joined pages: a jump to another page leaves the instance of a module, and the other one reads the addresses
+/// of its memory and tables again. The caches of the processor feel it, too. So when a program has run for a while, the
+/// other thread makes one module with the functions of all its pages, and what goes from one of them to
+/// another is a direct call if the cells of the page had that target (`../../host/join.ts`).
+///
+/// Its functions have numbers from 1 on. A cell has the one of its target beside the slot; 0 is a function in a
+/// module of its own.
+pub static mut LINKED: [u16; SLOTS] = [0; SLOTS];
+/// the number that a page has in the module on its way, 0: none, or it got a new module since then
+static mut ASKED: [u16; SLOTS] = [0; SLOTS];
+/// the question that gave a page its module, 0: this thread made it
+static mut FROM: [u32; SLOTS] = [0; SLOTS];
+/// Is such a module on its way?
+pub static mut JOINING: bool = false;
+/// The first join comes after so many thousand instructions in modules, and not before so many times the square of the
+/// number of pages: V8 compiles each page again (some 7 ms of CPU time on an M4), and the more there are, the less a
+/// join gains. Set by `a64_jit_config(17 and 18)`; 0: no joins
+pub static mut JOIN_AFTER: [u32; 2] = [2_000_000, 1000];
+/// when to look again (`jit::STAT[2]`), and how many modules there were at the last join
+pub static mut NEXT_JOIN: u64 = 0;
+static mut JOINED_AT: u32 = 0;
+/// joins, pages of the last one
+pub static mut JOINS: [u32; 2] = [0; 2];
+/// targets of a page that get a direct call
+const TARGETS: usize = 16;
+
+/// The page has a new module, one of its own.
+pub unsafe fn alone(slot: usize) {
+    (LINKED[slot], ASKED[slot], FROM[slot]) = (0, 0, 0);
+}
+
+/// The program ran for a while: asks for a module with all pages, if that pays.
+#[cold]
+#[inline(never)]
+pub unsafe fn join() {
+    let ran = jit::STAT[2];
+    let [first, each] = JOIN_AFTER.map(|m| m as u64 * 1000);
+    NEXT_JOIN = ran + (first / 4).max(1);
+    if !THERE || JOINING || first == 0 || !jit::CHAIN || cfg!(feature = "prof") {
+        return;
+    }
+    let has = |s: usize| (*pages::meta(s)).key != 0 && (*pages::meta(s)).flags & PAGE_JIT != 0 && FROM[s] != 0;
+    let n = (0..SLOTS).filter(|&s| has(s)).count();
+    // few new modules since the last one: not worth it
+    if n < 2 || ran < first.max(each * (n * n) as u64) || jit::MODULES[0] - JOINED_AT < n as u32 / 4 + 1 {
+        return;
+    }
+    // (less than a million is for tests)
+    NEXT_JOIN = if first < 1_000_000 { ran + first } else { 2 * ran };
+    JOINED_AT = jit::MODULES[0];
+    ASKED = [0; SLOTS];
+    // id, slot, ask, the number of pages, and for each: slot, question, the number of targets, their slots
+    let at = crate::layout::JIT_BUF as *mut u32;
+    let (mut to, mut k) = (4, 0);
+    for s in (0..SLOTS).filter(|&s| has(s)) {
+        let targets = jit::leads_to(s, at.add(to + 3), TARGETS);
+        (*at.add(to), *at.add(to + 1), *at.add(to + 2)) = (s as u32, FROM[s], targets as u32);
+        to += 3 + targets;
+        k += 1;
+        ASKED[s] = k;
+    }
+    (*at, *at.add(1), *at.add(2), *at.add(3)) = (0, 0, JOIN, k as u32);
+    JOINING = true;
+    OPEN += 1;
+    crate::ahead(at as u32, 4 * to as u32);
+}
+
+/// The module is there (n: with so many functions). No module is running now.
+unsafe fn joined(n: u32) {
+    JOINING = false;
+    if n == 0 {
+        // the other thread had not all of them any more: the next try does not wait for new modules
+        JOINED_AT = 0;
+        return;
+    }
+    JOINS = [JOINS[0] + 1, 0];
+    for s in 0..SLOTS {
+        let there = (*pages::meta(s)).key != 0 && (*pages::meta(s)).flags & PAGE_JIT != 0;
+        // code 1: this function of the module that came with the answer
+        if there && ASKED[s] != 0 && crate::jit(1, ASKED[s] as u32, jit::SLOT_BASE + s as u32) != 0 {
+            LINKED[s] = ASKED[s];
+            JOINS[1] += 1;
+        } else if LINKED[s] != 0 {
+            // its function knows the numbers of the join before
+            LINKED[s] = 0;
+            if there {
+                pages::drop_page(s);
+            }
+        }
+    }
+    mmu::renew();
 }
 
 /// answers: modules that this CPU asked for, ones for all machines, none, and the ones that could not be used
@@ -199,6 +300,7 @@ pub static mut STAT: [u32; 4] = [0; 4];
 pub unsafe extern "C" fn a64_ahead(there: u32) {
     THERE = there != 0;
     OPEN = 0;
+    JOINING = false;
     forget_all();
 }
 
