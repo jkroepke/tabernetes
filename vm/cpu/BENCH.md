@@ -1985,6 +1985,61 @@ The slowest postgres-read with 13 is 7384 tx/s and the fastest of main 6668. CPU
 `pgbench` alone, 6 s in Node.js (x86 in the cloud, counters): 16,400 switches, 5,200 of them to an address space without a TLB; with 13
 none. 17 million calls of `find_helper`, 4 million of them for code without a module.
 
+## Servers under load (2026-12-30)
+
+Where the time goes on the thread of the pod, CPU profiles in Chrome 159 on an M4 before the 13 processes, medians of 3 in ms. "nginx-server" is
+nginx with a client of 2 KB in C, one connection. `nginx-requests` of the suite has curl as its client, which takes 70 % of the time
+(138,000 instructions per request, nginx 19,000), and `node-requests` is mostly the warm-up of V8 in the pod:
+
+| load | busy | modules | CPU (the loop and its helpers) | kernel | JavaScript |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nginx-server | 1693 | 838 | 280 | 432 | 120 |
+| nginx-requests | 818 | 473 | 233 | 76 | 31 |
+| node-requests | 7320 | 5074 | 2016 | 115 | 99 |
+
+The same images in Docker on the same Mac, on one CPU, requests per second:
+
+| load | Docker | pod | |
+| --- | ---: | ---: | ---: |
+| nginx-server | 101085 | 58493 | 58 % |
+| nginx-requests | 37945 | 7174 | 19 % |
+| node-requests | 27833 | 2613 | 9 % |
+| node-requests after 20,000 | 33164 | 3469 | 10 % |
+
+Three prototypes, `mise run bench`, medians of two runs of 3 rounds in opposite order:
+
+- **cache**: `find_helper` asks a table of the last 4096 targets first.
+- **targets**: an exit has a cell for each of its targets (two more operations in the exit).
+- **onward**: an instruction that the module leaves to the interpreter does not make all its callers return: a tail call runs it and what
+  follows until the next entry.
+
+| test | main | again | cache | targets | onward |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nginx-server | 56915 | 58152 | 56926 | 54639 | 61420 |
+| nginx-requests | 7193 | 7093 | 7277 | 6646 | 7362 |
+| node-requests | 2489 | 2584 | 2560 | 2453 | 2449 |
+| postgres-read | 6591 | 6519 | 6234 | 6329 | 6333 |
+| postgres-write | 1729 | 1717 | 1649 | 1663 | 1665 |
+| SQLite | 1.432 | 1.436 | 1.431 | 1.242 | 1.381 |
+| wordpress-pages | 3.080 | 3.065 | 3.018 | 2.827 | 2.983 |
+
+In the build of "onward", the Rust compiler no longer inlined `find` in `find_helper`, which costs PostgreSQL 4 %. Again with that fixed, and with the
+tables of 13 processes in all builds. nginx-server gains, but the starts and the CPU time (+1.5 and +2.5 % in the two runs) pay for it:
+
+| test | main | again | onward |
+| --- | ---: | ---: | ---: |
+| nginx-server, /s | 56276 | 57278 | 61242 |
+| nginx-requests, /s | 7218 | 7192 | 7388 |
+| node-requests, /s | 2561 | 2538 | 2515 |
+| postgres-read, tx/s | 7680 | 7534 | 7537 |
+| postgres-write, tx/s | 2074 | 2018 | 2002 |
+| SQLite, 1/s | 1.410 | 1.437 | 1.415 |
+| wordpress-pages, /s | 3.083 | 3.063 | 3.026 |
+| python-start, ms | 1162 | 1168 | 1194 |
+| postgres-start, ms | 3628 | 3626 | 3696 |
+| wordpress-start, ms | 2268 | 2281 | 2325 |
+| java-start, ms | 982 | 987 | 999 |
+
 ## The first numbers (2026-12-24)
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this
