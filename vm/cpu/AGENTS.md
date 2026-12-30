@@ -136,7 +136,7 @@ same pull request.
   Deeper calls are jumps and are counted, so that their returns are jumps as well. Which
   module that is says a cell of the exit: the address where it went the last time, the
   slot of its module and the number of the block there. The address is stored xor the number of the state of the address
-  space (`mmu::XGEN`); a flush of a page with cells, a change of a page with a module, a new module for a page
+  space (`mmu::XGEN`, which processes with the same code can share: "Processes that share their jumps"); a flush of a page with cells, a change of a page with a module, a new module for a page
   that has one (its blocks have other numbers) and a change of FPCR give the state a new number, so one compare is the check
   of all of it. The number is a random one of 64 bits, because a program can jump to any 64 bits: until
   2026-12-28 it was a small one in the bits 48 and up, `n << 48` fitted an empty cell, and any
@@ -760,6 +760,29 @@ and nothing else moved: [BENCH.md](BENCH.md), "Programs with several processes".
 - Dropped: cells of its own for each address space, which adds two operations to each exit. PostgreSQL gained 3 % more, and nginx, Node.js, SQLite,
   WordPress and Python lost 3 to 13 % (M4).
 
+### Processes that share their jumps (2026-12-30)
+
+Decoded instructions and modules go by the physical page, so all processes always shared them. The jump cells did not: each address
+space had its own `XGEN`, so the processes of a server that forks took the cells away from each other, and 65 % of the lookups of `pgbench` found the
+module that another process had just found. Now address spaces with the same code are a group with one number (`Group` in
+`src/mmu.rs`). On the M4 PostgreSQL with 4 clients reads 17 % and writes 9 % faster, and the other tests did not move ([BENCH.md](BENCH.md)). No
+code of a module changed, and no kernel. Only with one CPU; with several, each address space is a group of its own.
+
+- **The rule**: a page gets a cell with the number of a group only if all of its address spaces have mapped it, executable and to the same memory.
+  A flush of such a page, or of everything, makes the address space leave the group.
+- **The page tables of a process that does not run are taboo.** The kernel does not say when a process ends (`tlb_flush` in `asm/tlb.h`
+  returns), and its tables are used for something else then. The first version read them, and Node.js crashed. So each address space
+  looks in its own tables only: when it joins, and for a new page (`ASKED`) when it runs the next time. Until all have said yes, the page has no cell.
+- **A program that is alone must not pay.** The list of the pages is work for each new cell. The version that always had one lost 2 to 5 % in Node.js,
+  SQLite, dpkg and new connections to PostgreSQL (M4). Now an address space begins one after 16,384 cells, and only if another one ran within
+  the last 12 switches.
+- Not gained: a shell loop, `configure`, dpkg. 83 % of the lookups of a `/bin/true` loop repeat the ones of another process, but they are
+  3 % of its time, and such a process ends long before it would join. One number for all, which is wrong but the most that is
+  possible, gave them nothing beyond the noise.
+- A process that sleeps and lacks a new page of the others keeps it without cells until 4,096 were refused; then it has to leave.
+- Tests: "processes that run the same pages of code" and "a process that leaves the ones it shares jumps with" in `run.test.mjs`.
+  `a64_jit_config(15, n)` changes the 16,384, `a64_jit_stat(18)` counts who joined.
+
 ## Another thread compiles (2026-12-27)
 
 A module costs the thread of the pod 0.5 ms on an M4 and more on x86: V8 checks it, and compiles its function at the
@@ -1052,7 +1075,7 @@ PostgreSQL lost, in three versions:
 - **Most of the loss was `find`**: the new code called it, too, so the compiler no longer put it into `find_helper`. Main with only that
   change loses 3.9 and 4.0 %. PostgreSQL gets there about 3 million times a second (`pgbench` with 4 clients, Node.js in the cloud), two
   thirds of it because another process used the cell last, with the same target: the cells of a page belong to all processes, and
-  each address space has its own `XGEN`. So `find` is `inline(always)` now, and a look at the sizes of the functions belongs to each
+  each address space had its own `XGEN` (since then: "Processes that share their jumps"). So `find` is `inline(always)` now, and a look at the sizes of the functions belongs to each
   change of the CPU.
 - The cause of the last 2 % is not known: the modules of PostgreSQL had the same code as with main, except for addresses.
 - The next page can change, so the module has to ask before the loop. A review found three mistakes there: a flush of the next page alone
