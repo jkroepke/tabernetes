@@ -24,9 +24,12 @@ version, and a `!` in the title (`feat!: ...`) or a paragraph that starts with `
 the commit message a major version. Other types alone make no release. Changes on `main` wait as
 long as the pull request stays open. Do not edit its branch, the next push to `main` overwrites it.
 
-When the pull request is merged, the job creates the tag on its commit and starts CI on it (what
-`GITHUB_TOKEN` pushes does not start workflows by itself, a `workflow_dispatch` does; the checks of
-the release pull request start the same way). The tag run builds `dist/`, pushes the node image as
+To release, click "Approve workflows to run" on the pull request, wait for the checks and merge it.
+GitHub asks for the approval because the pull request comes from `GITHUB_TOKEN`, and asks again after
+each update.
+
+When the pull request is merged, the job creates the tag on its commit and starts CI on it (a tag
+pushed with `GITHUB_TOKEN` does not start workflows by itself, a `workflow_dispatch` does). The tag run builds `dist/`, pushes the node image as
 `ghcr.io/jkroepke/tabernetes:<version>` and `:latest`, and publishes the
 GitHub release with `tabernetes.tar.gz` and a build provenance attestation.
 The bundle of a release prints `docker run` with the node image of the same

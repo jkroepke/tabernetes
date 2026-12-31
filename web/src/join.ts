@@ -612,7 +612,8 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
         term.writeln(`${info.name} is Ready after ${Math.round((Date.now() - t0) / 1000)} s. ${B("kubectl get nodes")} shows it.`);
         break;
       }
-      await new Promise((r) => setTimeout(r, 50));
+      // the timer is for Ctrl-C
+      await Promise.race([node.whenReady.catch(() => {}), new Promise((r) => setTimeout(r, 50))]);
     }
     quiet = true;
     if (bar) term.writeln("");
@@ -810,14 +811,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
       if (inTab) {
         if (keepIt || docker || publish || advertise !== undefined) throw new TypeError("join: here is a node in this tab, without docker, keep, publish and advertise");
         const { info, node } = await here(log, { cpus, verbose, progress: onProgress, pulled: (m) => log(`${pulledText(m)}\n`) });
-        const ready = (async () => {
-          while (!node.ready) {
-            if (!alive(node)) throw new Error(`${info.name} ended: ${node.error || "it was removed"}`);
-            await new Promise((r) => setTimeout(r, 250));
-          }
-        })();
-        ready.catch(() => {}); // the caller may never await it
-        return { name: info.name, ready };
+        return { name: info.name, ready: node.whenReady };
       }
       if (advertise !== undefined && !/^[\w.:-]+(,[\w.:-]+)*$/.test(advertise)) throw new TypeError("join: advertise must be an IP address");
       const href = keepIt && relayURL(via);

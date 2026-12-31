@@ -44,10 +44,10 @@ func (b countedBody) Read(p []byte) (int, error) {
 
 // dcConn adapts a browser RTCDataChannel to an io.ReadWriteCloser.
 type dcConn struct {
-	dc        js.Value
-	mu        sync.Mutex
-	cond      *sync.Cond
-	buf       []byte
+	dc   js.Value
+	mu   sync.Mutex
+	cond *sync.Cond
+	rxBuffer
 	closed    bool
 	funcs     []js.Func
 	closeOnce sync.Once
@@ -65,17 +65,16 @@ func newDCConn(dc js.Value) *dcConn {
 	dc.Set("binaryType", "arraybuffer")
 	onMsg := js.FuncOf(func(this js.Value, a []js.Value) any {
 		data := a[0].Get("data")
-		var b []byte
+		n := 0
+		c.mu.Lock()
 		if data.Type() == js.TypeString {
-			b = []byte(data.String())
+			s := data.String()
+			n = copy(c.room(len(s)), s)
 		} else {
 			arr := js.Global().Get(uint8ArrayCtr).New(data)
-			b = make([]byte, arr.Get("length").Int())
-			js.CopyBytesToGo(b, arr)
+			n = js.CopyBytesToGo(c.room(arr.Length()), arr)
 		}
-		bytesReceived.Add(int64(len(b)))
-		c.mu.Lock()
-		c.buf = append(c.buf, b...)
+		bytesReceived.Add(int64(n))
 		c.cond.Broadcast()
 		c.mu.Unlock()
 		return nil
@@ -93,18 +92,13 @@ func newDCConn(dc js.Value) *dcConn {
 func (c *dcConn) Read(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for len(c.buf) == 0 && !c.closed {
+	for c.empty() && !c.closed {
 		c.cond.Wait()
 	}
-	if len(c.buf) == 0 {
+	if c.empty() {
 		return 0, io.EOF
 	}
-	n := copy(p, c.buf)
-	c.buf = c.buf[n:]
-	if len(c.buf) == 0 {
-		c.buf = nil
-	}
-	return n, nil
+	return c.take(p), nil
 }
 
 func (c *dcConn) Write(p []byte) (int, error) {
@@ -163,10 +157,10 @@ func splice(a, b io.ReadWriteCloser) {
 // (tabs.go): every message is an ArrayBuffer of data, null ends the
 // connection. The buffers are transferred, not copied.
 type portConn struct {
-	port   js.Value
-	mu     sync.Mutex
-	cond   *sync.Cond
-	buf    []byte
+	port js.Value
+	mu   sync.Mutex
+	cond *sync.Cond
+	rxBuffer
 	closed bool
 	onMsg  js.Func
 }
@@ -182,10 +176,8 @@ func newPortConn(port js.Value) *portConn {
 			c.closed = true
 		} else {
 			arr := js.Global().Get(uint8ArrayCtr).New(data)
-			n := len(c.buf)
-			c.buf = append(c.buf, make([]byte, arr.Get("length").Int())...)
-			js.CopyBytesToGo(c.buf[n:], arr)
-			bytesReceived.Add(int64(len(c.buf) - n))
+			n := js.CopyBytesToGo(c.room(arr.Length()), arr)
+			bytesReceived.Add(int64(n))
 		}
 		c.cond.Broadcast()
 		return nil
@@ -197,18 +189,13 @@ func newPortConn(port js.Value) *portConn {
 func (c *portConn) Read(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for len(c.buf) == 0 && !c.closed {
+	for c.empty() && !c.closed {
 		c.cond.Wait()
 	}
-	if len(c.buf) == 0 {
+	if c.empty() {
 		return 0, io.EOF
 	}
-	n := copy(p, c.buf)
-	c.buf = c.buf[n:]
-	if len(c.buf) == 0 {
-		c.buf = nil
-	}
-	return n, nil
+	return c.take(p), nil
 }
 
 func (c *portConn) Write(p []byte) (int, error) {

@@ -44,6 +44,10 @@ type store struct {
 	notify     chan struct{}
 	leases     map[int64]*lease
 	nextLease  int64
+	// expires is when expireLoop looks at the leases again, zero without one.
+	// earlier holds a token when a lease ends before that.
+	expires time.Time
+	earlier chan struct{}
 	// durable is the revision of the last change worth a save: one of a key
 	// that is not volatile (snapshot.go).
 	durable  int64
@@ -71,6 +75,7 @@ func emptyStore() *store {
 		notify:    make(chan struct{}),
 		dirty:     make(chan struct{}, 1),
 		leases:    map[int64]*lease{},
+		earlier:   make(chan struct{}, 1),
 		nextLease: 0x1000,
 		caches:    map[string][]*watcher{},
 	}
@@ -257,23 +262,51 @@ func (s *store) eventsSince(rev int64) []event {
 	return s.log[i:]
 }
 
-func (s *store) expireLoop() {
-	for range time.Tick(time.Second) {
-		now := time.Now()
-		s.mu.Lock()
-		changed := false
-		for id, l := range s.leases {
-			if now.After(l.expiry) {
-				if s.revokeLocked(id) {
-					changed = true
-				}
-			}
+// addLease must be called with mu held.
+func (s *store) addLease(id, ttl int64) {
+	l := &lease{id: id, ttl: ttl, expiry: time.Now().Add(time.Duration(ttl) * time.Second), keys: map[string]struct{}{}}
+	s.leases[id] = l
+	if s.expires.IsZero() || l.expiry.Before(s.expires) {
+		select {
+		case s.earlier <- struct{}{}:
+		default:
 		}
-		if changed {
-			s.wake()
+	}
+}
+
+// expireLoop revokes the leases at their end, and sleeps until the next one. A
+// lease that was renewed meanwhile only costs one look.
+func (s *store) expireLoop() {
+	for {
+		s.mu.Lock()
+		s.expires = s.expire(time.Now())
+		var next <-chan time.Time
+		if !s.expires.IsZero() {
+			next = time.After(time.Until(s.expires))
 		}
 		s.mu.Unlock()
+		select {
+		case <-next:
+		case <-s.earlier:
+		}
 	}
+}
+
+// expire revokes the leases that are over, and returns the end of the next one,
+// or zero. It must be called with mu held.
+func (s *store) expire(now time.Time) (next time.Time) {
+	changed := false
+	for id, l := range s.leases {
+		if !now.Before(l.expiry) {
+			changed = s.revokeLocked(id) || changed
+		} else if next.IsZero() || l.expiry.Before(next) {
+			next = l.expiry
+		}
+	}
+	if changed {
+		s.wake()
+	}
+	return next
 }
 
 func (s *store) revokeLocked(id int64) bool {

@@ -638,9 +638,22 @@ request. Paths start at the root of the repository, or are names of files in `k8
   work queue updates its metrics twice per second. The feature gate is off
   now, which is what 1.37 did (a watch that falls too far behind ends and
   the client starts again), and the metrics come every 30 s (patch.go).
-  The shared worker takes 32 instead of 81 ms of CPU per second. What
-  is left are the timers of the watch caches for bookmarks, once per second
-  and resource: kept, watches that start with a list wait for them.
+  The shared worker takes 32 instead of 81 ms of CPU per second.
+  Again on 2026-12-30, 79 -> 22 wake-ups per second, and ~25 -> ~11 ms
+  (headless Chromium of the shared worker (headless Chromium on a cloud machine). patch.go lets the ~60 watch caches
+  send their bookmarks together at the start of each second (each had its own
+  timer; watches that start with a list wait for a bookmark, so not less often), and two
+  controllers look for work once instead of 10 times per second (nodes to
+  taint with NoExecute, volumes to attach). The leases of the etcd shim have one
+  timer, for the next one that ends. Measured and dropped:
+  - Only the watch streams of the shim that a write is for wake up. Each write
+    wakes 63 streams for nothing, but with 900 writes in a minute the CPU time
+    stayed within the noise (4 runs, ~60 of 8500 ms expected), and a watch that misses an
+    event is worse.
+  - A NetworkPolicy check of the pods only after relevant changes of a pod: one costs 45 µs,
+    and 5 pods that start need 11.
+  - An index of the pod IPs, endpoints without sorting, the newest etcd record
+    without a search: 0.01 to 1 µs each (13 µs to sort 24 endpoints).
 - **Half of the small pods started up to 0.1 s later than the others** (2026-12-27).
   Since 1.38 (`ConsistentGetFromCache`), kube-apiserver answers a Get, and the
   read before an update, from its watch cache, as lists before. It asks etcd for

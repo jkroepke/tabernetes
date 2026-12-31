@@ -24,10 +24,9 @@ type vmConn struct {
 	h     js.Value // write(data, owned), read(n), end(), close() of vm.ts
 	funcs []js.Func
 
-	mu     sync.Mutex
-	cond   *sync.Cond
-	buf    []byte // what the pod sent, from off on
-	off    int
+	mu   sync.Mutex
+	cond *sync.Cond
+	rxBuffer
 	taken  int  // read and not reported
 	eof    bool // the pod closed its side, or the connection is gone
 	closed bool
@@ -37,6 +36,45 @@ type vmConn struct {
 	closeOnce sync.Once
 	local     net.Addr
 	remote    net.Addr
+}
+
+// rxBuffer is what came in and nobody has read, in one buffer that is used
+// again.
+type rxBuffer struct {
+	buf []byte // from off on
+	off int
+}
+
+func (b *rxBuffer) empty() bool { return b.off == len(b.buf) }
+
+// room returns n bytes at the end of the buffer, for the caller to fill.
+func (b *rxBuffer) room(n int) []byte {
+	if b.off == len(b.buf) {
+		b.buf, b.off = b.buf[:0], 0
+	}
+	if len(b.buf)+n > cap(b.buf) {
+		// the rest moves to the front, of a larger buffer if it has to be
+		rest := b.buf[b.off:]
+		to := b.buf[:0]
+		if len(rest)+n > cap(b.buf) {
+			to = make([]byte, 0, max(len(rest)+n, 2*cap(b.buf), 64<<10))
+		}
+		b.buf, b.off = append(to, rest...), 0
+	}
+	at := len(b.buf)
+	b.buf = b.buf[:at+n]
+	return b.buf[at:]
+}
+
+// take copies what is there to p.
+func (b *rxBuffer) take(p []byte) int {
+	n := copy(p, b.buf[b.off:])
+	b.off += n
+	// a large buffer of a burst does not stay with a connection that is idle
+	if b.empty() && cap(b.buf) > 1<<20 {
+		b.buf, b.off = nil, 0
+	}
+	return n
 }
 
 var uint8Array = js.Global().Get("Uint8Array")
@@ -87,25 +125,6 @@ func (c *vmConn) callbacks() (onConnect, onData, onEnd, onClose js.Func) {
 // connection with less traffic never sends one.
 const vmConnReport = 256 << 10
 
-// room returns n bytes at the end of the buffer, for the caller to fill.
-func (c *vmConn) room(n int) []byte {
-	if c.off == len(c.buf) {
-		c.buf, c.off = c.buf[:0], 0
-	}
-	if len(c.buf)+n > cap(c.buf) {
-		// the rest moves to the front, of a larger buffer if it has to be
-		rest := c.buf[c.off:]
-		to := c.buf[:0]
-		if len(rest)+n > cap(c.buf) {
-			to = make([]byte, 0, max(len(rest)+n, 2*cap(c.buf), 64<<10))
-		}
-		c.buf, c.off = append(to, rest...), 0
-	}
-	at := len(c.buf)
-	c.buf = c.buf[:at+n]
-	return c.buf[at:]
-}
-
 func (c *vmConn) setEOF() {
 	c.mu.Lock()
 	c.eof = true
@@ -115,23 +134,18 @@ func (c *vmConn) setEOF() {
 
 func (c *vmConn) Read(b []byte) (int, error) {
 	c.mu.Lock()
-	for c.off == len(c.buf) && !c.eof && !c.closed {
+	for c.empty() && !c.eof && !c.closed {
 		c.cond.Wait()
 	}
 	if c.closed {
 		c.mu.Unlock()
 		return 0, net.ErrClosed
 	}
-	if c.off == len(c.buf) {
+	if c.empty() {
 		c.mu.Unlock()
 		return 0, io.EOF
 	}
-	n := copy(b, c.buf[c.off:])
-	c.off += n
-	// a large buffer of a burst does not stay with a connection that is idle
-	if c.off == len(c.buf) && cap(c.buf) > 1<<20 {
-		c.buf, c.off = nil, 0
-	}
+	n := c.take(b)
 	report := 0
 	if c.taken += n; c.taken >= vmConnReport {
 		report, c.taken = c.taken, 0

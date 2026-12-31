@@ -3,11 +3,18 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
 )
 
@@ -160,4 +167,53 @@ func TestReturned(t *testing.T) {
 			t.Errorf("the node is not ready: %v", c)
 		}
 	}
+}
+
+// A heartbeat is one request, and what somebody else did to the lease does not
+// stop it.
+func TestRenewLease(t *testing.T) {
+	ctx, name := t.Context(), "tab-1"
+	cs := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: "u"}})
+	leases := cs.CoordinationV1().Leases(corev1.NamespaceNodeLease)
+	conflict := false
+	cs.PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if !conflict {
+			return false, nil, nil
+		}
+		conflict = false
+		return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "leases"}, name, nil)
+	})
+	var last *coordinationv1.Lease
+	renew := func(verbs ...string) {
+		t.Helper()
+		cs.ClearActions()
+		before := time.Now().Add(-time.Millisecond)
+		l, err := renewLease(ctx, cs, name, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = l
+		var got []string
+		for _, a := range cs.Actions() {
+			got = append(got, a.GetVerb())
+		}
+		if !slices.Equal(got, verbs) {
+			t.Errorf("requests %v, want %v", got, verbs)
+		}
+		if l, err = leases.Get(ctx, name, metav1.GetOptions{}); err != nil || l.Spec.RenewTime.Time.Before(before) || *l.Spec.HolderIdentity != name || l.OwnerReferences[0].UID != "u" {
+			t.Fatalf("lease %+v, %v", l, err)
+		}
+	}
+	renew("get", "get", "create") // the second one is the node
+	renew("update")
+	renew("update")
+	conflict = true
+	renew("update", "get", "update")
+	renew("update")
+	if err := leases.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	renew("update", "get", "get", "create")
+	last = nil // a new start of the page
+	renew("get", "update")
 }

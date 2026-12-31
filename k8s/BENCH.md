@@ -125,6 +125,9 @@ M4, Chrome 159, `mise run bench --only starts`, medians of 12 rounds in ms. The 
 | Idle page, shared worker, per second | 2026-12-25 | 81 -> 32 |
 | Idle page, all processes, per second | 2026-12-25 | 134 -> 85 |
 | Idle page, wake-ups per second | 2026-12-25 | 215 -> 76 |
+| Idle page, shared worker, per second, headless Chromium in the cloud, 6 windows | 2026-12-30 | 25 -> 11 |
+| The same, wake-ups per second (Wasm in Node.js) | 2026-12-30 | 79 -> 22 |
+| A message of 16 / 64 KiB from a joined node, µs (Wasm in Node.js) | 2026-12-30 | 35 / 100 -> 15 / 16 |
 | 200 ConfigMaps (apply, get, describe, delete) and a shell loop, 4 series | 2026-12-25 | 15-24 % less |
 | Memory that 40 `kubectl` leave behind | 2026-12-25 | 29 -> 1 MiB |
 
