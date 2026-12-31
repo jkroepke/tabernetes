@@ -6,7 +6,7 @@ import path from "node:path";
 import assert from "node:assert";
 import { test } from "node:test";
 import { compiler } from "../../host/ahead.ts";
-import { loadCPU, Kernel, runProgram } from "./a64user.mjs";
+import { loadCPU, Kernel, runProgram, PTE, REGS } from "./a64user.mjs";
 import { data, workloads } from "./workloads.mjs";
 
 const dir = import.meta.dirname;
@@ -105,4 +105,24 @@ test("the CPU compiles a page itself when no module comes", { skip }, async () =
   const before = cpu.modules;
   assert.equal(run("prog", ["fploop", "2000000"]), local.run("prog", ["fploop", "2000000"]));
   assert(cpu.modules > before, `${cpu.modules} modules`);
+});
+
+test("the first call of a joined page runs nothing of it, also with more blocks than a map has", { skip }, async () => {
+  const cpu = await loadCPU(wasm, 64 << 20, { ahead: 1, join: 50, threshold: 3000 }), { u32, dv, x } = cpu;
+  // at first the levels of the page table for 0x400000 to 0x5fffff, then pages at these addresses
+  const [root, a, b, c, regs, code, loop] = Array.from({ length: 7 }, (_, i) => cpu.end + 4096 * i);
+  [u32[root >> 2], u32[a >> 2], u32[(b >> 2) + 4]] = [a | PTE.P, b | PTE.P, c | PTE.P];
+  const RX = PTE.P | PTE.X | PTE.A;
+  [u32[c >> 2], u32[(c >> 2) + 2]] = [code | RX, loop | RX];
+  // 341 functions: mrs x0, cntvct_el0 (a call of the CPU, which a new instance of it has not); nop; ret
+  for (let i = 0; i < 341; i++) u32.set([0xd53be040, 0xd503201f, 0xd65f03c0], (code >> 2) + 3 * i);
+  // all: mov x1, x19; mov x2, #341; next: blr x1; add x1, x1, #12; sub x2, x2, #1; cbnz x2, next; b all
+  u32.set([0xaa1303e1, 0xd2802aa2, 0xd63f0020, 0x91003021, 0xd1000442, 0xb5ffffa2, 0x17fffffa], loop >> 2);
+  x.a64_code_changed(cpu.end, loop + 4096);
+  x.a64_set_space(root, 1);
+  dv.setBigUint64(regs + 19 * 8, 0x400000n, true);
+  dv.setBigUint64(regs + REGS.pc, 0x401000n, true);
+  // (the harness makes the first call of each function)
+  for (let i = 0; i < 200; i++) assert.equal(x.a64_run(regs, 20000, 0), 0);
+  assert(x.a64_jit_stat(30) > 0);
 });

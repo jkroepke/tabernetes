@@ -5839,10 +5839,11 @@ impl Jit {
             self.c32(1);
             self.b(0x6a);
         }
+        // (../../host/join.ts looks for this and the call that follows)
         self.get(E);
         self.mem(0x28, 2, cells + 12);
         self.get(E);
-        self.mem(0x28, 2, cells + 8);
+        self.mem(0x2f, 1, cells + 8);
     }
     /// An i32 on the stack that is not zero if TARGETS has the module for NPC. The place of its entry is in I0.
     unsafe fn target_of(&mut self) {
@@ -6112,7 +6113,11 @@ extern "C" fn find_helper(r: *mut crate::Regs, cell: u32, _: i32) -> i32 {
         match find(r, pc) {
             Some(slot) => {
                 *(cell as *mut u64) = mmu::cell_for(pc, false);
-                *((cell + 8) as *mut u32) = slot as u32;
+                #[cfg(feature = "smp")]
+                let linked = 0;
+                #[cfg(not(feature = "smp"))]
+                let linked = crate::ahead::LINKED[slot] as u32;
+                *((cell + 8) as *mut u32) = slot as u32 | linked << 16;
                 *((cell + 12) as *mut u32) = number(slot, pc);
                 *(target_of(pc) as *mut [u64; 2]) = *(cell as *const [u64; 2]);
                 1
@@ -6414,6 +6419,8 @@ pub unsafe fn put(slot: usize, made: &Made) -> bool {
         (*pm).limit = u32::MAX;
         return false;
     }
+    #[cfg(not(feature = "smp"))]
+    crate::ahead::alone(slot);
     MODULES[0] += 1;
     MODULES[1] += made.len;
     INLINED += made.inlined;
@@ -6633,19 +6640,46 @@ pub unsafe fn build(src: &Source) -> Made {
     }
 }
 
+/// Did a jump leave the page since the cells were renewed? (Or another page with the same group of cells.)
+#[cfg(not(feature = "smp"))]
+pub unsafe fn was_left(slot: usize) -> bool {
+    let cells = cells_of(((*pages::meta(slot)).key - 1) as *const u32) as *const u64;
+    (0..NCELLS as usize).any(|i| *cells.add(2 * i) != 0 && mmu::valid(*cells.add(2 * i)))
+}
+
+/// The slots that the cells of a page lead to, at most `most` of them, are put to `to`. Returns how many.
+#[cfg(not(feature = "smp"))]
+pub unsafe fn leads_to(slot: usize, to: *mut u32, most: usize) -> usize {
+    let cells = cells_of(((*pages::meta(slot)).key - 1) as *const u32);
+    let mut n = 0;
+    for i in 0..NCELLS {
+        let cell = cells + i * 16;
+        let target = *((cell + 8) as *const u16) as u32;
+        if n < most && *(cell as *const u64) != 0 && !(0..n).any(|k| *to.add(k) == target) {
+            *to.add(n) = target;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// The group of cells of a page, found by 64 words of it
+unsafe fn cells_of(code: *const u32) -> u32 {
+    let mut h = 0x811c_9dc5u32;
+    for i in 0..64 {
+        h = (h ^ *code.add(i * 16 + (i & 15))).wrapping_mul(0x0100_0193);
+        h ^= h >> 15;
+    }
+    CELLS + (h >> 10) % CELL_GROUPS * NCELLS * 16
+}
+
 /// None: the code does not do what `flow` was told
 unsafe fn make(src: &Source, keep: bool) -> Option<Made> {
     let mut j = Jit::new(src);
     // before the first look at the instructions, which tells `flow` what their code does
     j.fz = src.ask == FLUSH;
     FLOW.on = false;
-    // the group of cells, found by 64 words of the page
-    let mut h = 0x811c_9dc5u32;
-    for i in 0..64 {
-        h = (h ^ j.word(i * 16 + (i & 15))).wrapping_mul(0x0100_0193);
-        h ^= h >> 15;
-    }
-    j.cells = CELLS + (h >> 10) % CELL_GROUPS * NCELLS * 16;
+    j.cells = cells_of(src.code.as_ptr());
     let mut dec = [false; 1024];
     let mut unsup = [false; 1024];
     let mut xw = [0u32; 1024];

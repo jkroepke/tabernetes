@@ -150,6 +150,59 @@ test("a module of the thread that compiles: the machine takes a turn for it only
   ahead(0, 16);
   now += 0.2;
   assert.equal(ready(64), 2);
+  answer(0, 9);
+  assert.equal(ready(64), 1);
+
+  // the module of many pages takes long: it looks for it now and then, and pages come before it
+  const u32 = new Uint32Array(memory.buffer);
+  u32[2] = 4;
+  ahead(0, 16);
+  turns = 0;
+  for (const end = now + 1000; now < end; now += 0.1) turns += ready(64) === 2;
+  assert(turns > 40 && turns <= 50, `${turns} turns`);
+  u32[2] = 0;
+  ahead(0, 16);
+  now += 10;
+  assert.equal(ready(64), 2);
+  answer(0.2, 10);
+  assert.deepEqual([ready(64), jit.module, ready(64)], [1, "module 10", 0]);
+  const made = new Uint32Array(72);
+  made[39] = 3;
+  port.onmessage({ data: { made: new Uint8Array(made.buffer), module: "all", ms: 9 } });
+  assert.deepEqual([ready(1024), jit.module], [1, "all"]);
+  now += 1000;
+  turns = 0;
+  for (const end = now + 1000; now < end; now += 0.1) turns += ready(64) === 2;
+  assert.equal(turns, 30);
+});
+
+test("the module of many pages has their last modules, or there is none", () => {
+  const question = (id, slot) => {
+    const words = new Uint32Array(4 + 1024 + 32 + 32 + 1024 + 1);
+    words.set([id, slot, 2, id]);
+    return new Uint8Array(words.buffer);
+  };
+  // the pages: [slot, question, targets]
+  const all = (...pages) => new Uint8Array(Uint32Array.of(0, 0, 4, pages.length, ...pages.flatMap(([slot, id, to]) => [slot, id, to.length, ...to])).buffer);
+  const joined = [], ran = [];
+  const { machine, forget } = library({
+    compile: (sent) => ({ made: sent.slice(0, 160), module: "one", code: `code ${sent[0]}`, ms: 1 }),
+    join(pages) { joined.push(pages); return { module: "all", run: (i) => ran.push(i) }; },
+  }), a = machine();
+  const say = ({ made, module, steps = [] }) => { const words = new Uint32Array(made.buffer); steps.forEach((step) => step()); return [words[39], words[3], module]; };
+  assert.equal(a.get(question(1, 5)).code, undefined);
+  a.get(question(2, 6));
+  a.get(question(3, 5));
+  // slot 9 is no page of it
+  assert.deepEqual(say(a.get(all([5, 3, [6, 9]], [6, 2, [6, 5]]))), [3, 2, "all"]);
+  assert.deepEqual([joined, ran], [[[{ code: "code 3", targets: [1] }, { code: "code 2", targets: [1, 0] }]], [0, 1]]);
+  // the machine may still have the module before the last one, but none before that
+  assert.deepEqual(say(a.get(all([5, 1, []], [6, 2, []]))), [3, 2, "all"]);
+  a.get(question(4, 5));
+  assert.deepEqual(say(a.get(all([5, 1, []], [6, 2, []]))), [3, 0, undefined]);
+  assert.deepEqual(say(machine().get(all([5, 3, []]))), [3, 0, undefined]);
+  forget();
+  assert.deepEqual(say(a.get(all([5, 3, []]))), [3, 1, "all"]);
 });
 
 test("the thread that compiles keeps the modules for all machines", () => {
@@ -170,7 +223,7 @@ test("the thread that compiles keeps the modules for all machines", () => {
     return { made: new Uint8Array(made.buffer), module: `${words[4]}: ${words[1028]}`, ms: 1 };
   };
   const say = ({ made, module }) => { const words = new Uint32Array(made.buffer); return [words[0], ["its own", "for all", "none"][words[39]], module]; };
-  const { machine } = library(compile), a = machine(), b = machine();
+  const { machine } = library({ compile }), a = machine(), b = machine();
 
   assert.deepEqual(say(a.get(page(1, 77, 9, 1, { calls: [[3, 100]] }))), [1, "its own", "9: 1"]);
   assert.deepEqual([[...b.news()], [...b.news()], [...machine().news()]], [[77], [], [77]]);
@@ -189,7 +242,7 @@ test("the thread that compiles keeps the modules for all machines", () => {
   assert.deepEqual(say(a.get(page(4, 77, 9, 1, { ask: 2 }))), [4, "its own", "9: 1"]);
 
   // room for 4 pages: what the oldest machine used last makes room, but nothing that the machine used itself
-  const { machine: small, forget } = library(compile, 4 * 5656), old = small(), young = small();
+  const { machine: small, forget } = library({ compile }, 4 * 5656), old = small(), young = small();
   for (let i = 1; i < 6; i++) old.get(page(i, i, i, 1));
   assert.deepEqual([[...old.news()], [...small().news()]], [[1, 2, 3, 4], [1, 2, 3, 4]]);
   young.get(page(6, 4, 4, 1));

@@ -45,6 +45,7 @@ export function jitHost(memory: WebAssembly.Memory, onError: (error: unknown, co
   const made = tailCalls() ? 1 : 3;
   // the bytes of a module must not be shared
   const shared = !(memory.buffer instanceof ArrayBuffer);
+  let many: { module: WebAssembly.Module; exports: WebAssembly.Exports } | undefined;
   const host = {
     modules: 0, bytes: 0,
     failed: onError,
@@ -54,6 +55,14 @@ export function jitHost(memory: WebAssembly.Memory, onError: (error: unknown, co
     table: undefined as unknown as WebAssembly.Table,
     jit: (code: number, len: number, slot: number): number => {
       try {
+        if (code === 1) {
+          // function `len` of the module of many pages that came last (join.ts)
+          if (many?.module !== host.module) many = { module: host.module!, exports: new WebAssembly.Instance(host.module!, { env }).exports };
+          const f = many!.exports[len];
+          host.table.set(slot, f);
+          env.modules.set(slot - SLOT_BASE, f);
+          return made;
+        }
         const module = code ? new WebAssembly.Module(shared ? u8.slice(code, code + len) : u8.subarray(code, code + len)) : host.module!;
         const { exports: { f } } = new WebAssembly.Instance(module, { env });
         if (slot >= host.table.length) host.table.grow(slot + 1024 - host.table.length);

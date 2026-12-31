@@ -844,6 +844,30 @@ A pitfall: a table that `build` reads has to be there on the other thread too (`
 immediates (`sys::init`), every module lacked those instructions: all tests passed, and long programs took up to twice as
 long. The test compares the bytes of the modules of both now.
 
+## Joined pages (2026-12-30)
+
+Each page has a module of its own, so a jump to another page changes the instance: V8 loads the addresses of the memory and
+of the tables again, about 87 Arm instructions for a jump with its prologue and dispatch. Large programs do that 5 to 6 times per
+100 instructions. So when a program has run for a while, the thread that compiles makes one module with the functions
+of its pages (`join` in `src/ahead.rs`, `../host/join.ts`), and the CPU puts these into its tables.
+
+- **A jump becomes a direct call** for the targets that the cells of the page had at that time (at most 16). Each function has a number from 1
+  on, a cell has the one of its target beside the slot (`LINKED`), and the exit does a `br_table` on it. All other targets take the indirect call
+  as before, but in the same instance.
+- **The bytes of a page stay as they are** but for the calls at its exits, which `join.ts` finds by the instructions that
+  `next_module` writes. Change both together. A call that it does not find stays an indirect one.
+- **Numbers of two joins must not meet.** A new module of a page has `LINKED` 0, what changed since the question is left out (`ASKED`), a page that
+  only the join before had is dropped, and all cells are renewed. The switch comes between two modules (`arrived`), so no old function is on the stack.
+- **It costs CPU time**: V8 compiles each page again, 7 ms on an M4. That pays for a small program after seconds. With
+  hundreds of pages the gain is small, so the wait grows with the cube of their number (`JOIN_AFTER`). The next join comes after twice the time, and
+  only if more than a quarter of the pages is new. An early join of everything made starts 4 to 8 % slower.
+- **Only pages that ran lately count, and are joined.** Nothing tells which modules run, but a jump out of a page leaves a valid cell. So `join` looks for
+  these now and then, and renews all cells for the next look. Without that, a program of 20 pages counted 76, most of them from its start.
+- Not for a CPU of a node with several: these have no other thread that compiles.
+
+Numbers: [BENCH.md](BENCH.md#joined-pages-2026-12-30). Tests: the ways with "joined pages" of `test/jumps.mjs`, `JOIN=<n>` with
+`AHEAD=<n>` for all others (a join after n thousand instructions), `test/ahead.test.mjs` and `../test/host.test.mjs`.
+
 ## Pods share their modules (2026-12-27)
 
 Pods of the same image run the same code, and each of them had it compiled again: PostgreSQL makes 480 modules, at every start.
