@@ -7,6 +7,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -177,6 +178,20 @@ test("exec", { skip: !linux }, async (t) => {
       s.send(1);
     });
     assert.deepEqual([s.out.trim(), s.exit], [String(64 * (32 << 10)), 0]);
+  });
+
+  await t.test("frames that are larger than the pipe arrive whole", async () => {
+    const data = randomBytes(256 << 10), all = createHash("sha256");
+    const s = await run(vm, { cmd: ["sh", "-c", "sleep 0.1; dd bs=5000 2>/dev/null | sha256sum"], stdin: true }, async (s) => {
+      for (let i = 0; i < 4; i++) {
+        data[0] = i;
+        all.update(data);
+        s.send(0, data);
+        await s.wait((s) => s.acks === i + 1);
+      }
+      s.send(1);
+    });
+    assert.deepEqual([s.out.split(" ")[0], s.exit], [all.digest("hex"), 0]);
   });
 
   await t.test("a frame before the acknowledgement ends the session", async () => {

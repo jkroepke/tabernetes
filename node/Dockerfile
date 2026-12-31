@@ -59,7 +59,9 @@ RUN set -eux; \
     chmod +x */usr/local/bin/*; \
     # the pause image of this containerd, for the images stage
     containerd/usr/local/bin/containerd config default | sed -n "s/^ *sandbox = [\"']\(.*\)[\"']\$/\1/p" > /pause-image; \
-    grep . /pause-image
+    grep . /pause-image; \
+    # The same files with the same times are the same layer: who had the image before keeps it.
+    find . -exec touch -h -d @0 {} +
 
 # pasta from upstream, built for the musl of Alpine. A fixed commit, so the hash
 # checks what git fetches.
@@ -107,7 +109,9 @@ RUN set -eux; \
         if [ -n "$(find "${out}/blobs/sha256/${blob}" -size +256k 2>/dev/null)" ]; then mv "${out}/blobs/sha256/${blob}" "${late}/"; fi; \
       done; \
     done; \
-    find /out /late -type f -size +256k
+    find /out /late -type f -size +256k; \
+    # as in the download stage
+    find /out /late -exec touch -h -d @0 {} +
 
 # The network plugin of flannel. A node in a browser calls it here (agent/cni.go), and the pod of flannel copies it
 # to /opt/cni/bin (k8s/tabernetes/addons/flannel.yaml).

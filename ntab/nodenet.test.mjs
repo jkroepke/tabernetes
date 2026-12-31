@@ -1,7 +1,7 @@
 // node --test ntab/nodenet.test.mjs: the VXLAN packets of flannel, and the mirrors that a node asks. e2e/nodes.cjs has the network of a node.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askMirrors, unpacked } from "./nodenet.ts";
+import { askMirrors, lateFile, unpacked } from "./nodenet.ts";
 
 test("the IP packet in a VXLAN packet", () => {
   const inner = Uint8Array.from([0x45, 0, 0, 21, 0, 0, 0, 0, 64, 17, 0, 0, 10, 244, 1, 4, 10, 244, 2, 7, 42]);
@@ -55,4 +55,29 @@ test("a node asks the next mirror when one fails", async (t) => {
   await assert.rejects(ask(blob, 429, down), down);
   await assert.rejects(ask(blob, down, 200, AbortSignal.abort()), down);
   assert.equal(asked.length, 1, "the node does not want the answer anymore");
+});
+
+test("a file of a late layer does not wait for the other layers", async () => {
+  // a tar with one file
+  const tar = (name, data) => {
+    const b = new Uint8Array(2048), put = (at, text) => b.set(new TextEncoder().encode(text), at);
+    put(0, name); put(100, "0000644\0"); put(124, `${data.length.toString(8).padStart(11, "0")}\0`); put(156, "0"); put(257, "ustar\x0000");
+    put(148, "        ");
+    put(148, `${b.subarray(0, 512).reduce((n, v) => n + v, 0).toString(8).padStart(6, "0")}\0 `);
+    put(512, data);
+    return new Blob([b]);
+  };
+  const files = { proxy: tar("blobs/proxy", "the proxy"), dns: tar("blobs/dns", "the dns") }, pulls = [];
+  const host = { images: { store: { files: async (id) => ({ data: files[id] }) }, pull: async (...a) => { pulls.push(a); return null; } } };
+  const proxy = Promise.withResolvers(), image = { late: [proxy.promise, Promise.resolve({ id: "dns" })] }, m = { containers: [{ image: "node" }] };
+  const text = async (path) => (await lateFile(host, m, image, path))?.text();
+  assert.equal(await text("blobs/dns"), "the dns");
+  const later = [text("blobs/proxy"), text("blobs/none")];
+  proxy.resolve({ id: "proxy" });
+  assert.deepEqual(await Promise.all(later), ["the proxy", undefined]);
+  image.late[0] = Promise.reject(new Error("the connection broke"));
+  assert.equal(await text("blobs/dns"), "the dns");
+  assert.equal(pulls.length, 0);
+  await assert.rejects(text("blobs/proxy"), /the connection broke/);
+  assert.equal(pulls.length, 1, "it gets what is missing for the next request");
 });

@@ -85,7 +85,8 @@ const (
 	vmMinMemory      = 64 * mib   // less, and the VM does not start
 	vmMaxMemory      = 3584 * mib // a wasm memory ends at 4096 MiB
 	// of the kernel and of the emulator, which do not count against the
-	// limits of a pod on a real node either
+	// limits of a pod on a real node either. A VM ahead of its pod has room for it
+	// (SPARE_MEMORY of podworker.ts)
 	vmOverhead = 24 * mib
 )
 

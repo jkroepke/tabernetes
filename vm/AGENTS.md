@@ -241,6 +241,15 @@ Tried and dropped:
   with `-hot-cold-split`. The best one saves 4-12 % of the time in the kernel, but no pod starts sooner (first nginx
   pod 533 -> 539 ms), the module grows from 4.74 to 5.26 MB, and a profile has to be recorded again for every
   kernel.
+- **Small waits** (2026-12-31, cloud):
+  - Waits of less than a millisecond for the CPUs after the first (`wasm_timer_sleep_ms` rounds up). A CPU has 30 to
+    55 waits of up to 1 ms in the 12 to 17 s of PostgreSQL and of WordPress, of 500 waits in all: at most 0.4 % of
+    the time, for a change of the kernel. Not counted in a node.
+  - An exec whose client went away: init looks at its socket until the process has ended, which is 2 rounds of the loop.
+  - Two containers of a pod that pull the same image share its pull: nothing (1156 and 1161 ms, 6 rounds, Chromium).
+    The second one waits for the lock of each layer and finds it, so no layer comes twice.
+  - The worker of a pod with several CPUs starts before its kernel is compiled, on a page that is isolated itself: at most
+    the 65 ms that the kernel takes, of 1030 ms of the first such pod. The blog has the frame, which does it already.
 - **`wasm-opt` only in releases** (2026-12-28, Binaryen 134, v2.3.0): kernels with `-O2`, CPU
   with `-O3`, without names: gzip 1.69 -> 1.37 MB, the kernel of a node 2.86 -> 2.41, the CPU 132
   -> 123 KB, 75 s more in CI. All tests pass, but on the M4 (Chrome 159, the real page, 12

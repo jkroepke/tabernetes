@@ -1292,6 +1292,7 @@ typedef struct session {
   int has_proc;
   int stdin_on;   // stdin frames go to the process
   buf_t pending;  // a stdin frame that is not written yet
+  size_t written; // how much of it is
   int close_next; // stdin ended after the pending frame
   int closing;    // close once out is sent
   int gone;       // the peer went away
@@ -1348,14 +1349,15 @@ static void write_pending(session_t *s) {
   if (!s->pending.len && !s->close_next) return;
   int fd = stdin_target(s);
   while (s->pending.len && fd >= 0) {
-    ssize_t n = write(fd, s->pending.b, s->pending.len);
+    ssize_t n = write(fd, s->pending.b + s->written, s->pending.len - s->written);
     if (n < 0 && errno == EINTR) continue;
     if (n < 0 && errno == EAGAIN) return;
     if (n <= 0) break; // the reader is gone: drop the rest
-    buf_drop(&s->pending, n);
+    s->written += n;
+    if (s->written == s->pending.len) s->pending.len = 0;
   }
   int had = s->pending.len > 0 || !s->close_next;
-  s->pending.len = 0;
+  s->pending.len = s->written = 0;
   if (had) frame(s, OUT_STDIN_ACK, NULL, 0);
   if (s->close_next) {
     s->close_next = 0;
@@ -1855,17 +1857,19 @@ static void session_read(session_t *s) {
 }
 
 static void session_write(session_t *s) {
-  while (s->out.len) {
-    ssize_t n = write(s->fd, s->out.b, s->out.len);
+  size_t sent = 0;
+  while (sent < s->out.len) {
+    ssize_t n = write(s->fd, s->out.b + sent, s->out.len - sent);
     if (n < 0 && errno == EINTR) continue;
-    if (n < 0 && errno == EAGAIN) return;
+    if (n < 0 && errno == EAGAIN) break;
     if (n <= 0) {
       s->gone = 1;
       s->out.len = 0;
       return;
     }
-    buf_drop(&s->out, n);
+    sent += n;
   }
+  if (sent) buf_drop(&s->out, sent);
 }
 
 // session_step moves a session on; it returns 0 when the session is done.

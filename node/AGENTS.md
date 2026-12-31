@@ -140,7 +140,8 @@ decided something.
   in the shell of the shared worker (it waits forever), so the agent logs
   "is Ready" and `join --here` waits for that. The images that the node image
   brings, `crictl` and `runc` are its last layers, and the node starts before the page has them
-  (label `io.tabernetes.late-layers`): keep them last in `node/Dockerfile`. crun starts the containers, because runc
+  (label `io.tabernetes.late-layers`): keep them last in `node/Dockerfile`. All files that the build downloads get the same
+  time (`touch` there): v3.3.0 had the add-ons of v3.2.0 with new times, so who had the image loaded 109 MB again. crun starts the containers, because runc
   is a large Go program and takes three times as long on the emulated CPU (2026-12-27). containerd takes
   every layer from the image store of the page (`node/agent/snapshots.go`, 2026-12-27): before, all images
   were in the memory of the VM. The agent does ahead what the kubelet and flannel would wait for
