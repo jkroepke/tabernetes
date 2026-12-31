@@ -2396,6 +2396,48 @@ After a while (one value for each of two tabs):
 So a program that ends soon after its join pays 0.15 s of CPU time for nothing. With the square of the number of all pages, or its cube, only SQLite gained (+32 to +34 %): the
 pages of the start counted too, and the others never joined.
 
+### Pages are joined by what ran in them (2026-12-31)
+
+The rule above missed pages whose functions only return, and saw 125 of the 530 pages of PostgreSQL. Joining all pages that run (Chrome 159 on an M4, servers that ran for some
+time before, 2 values for each build, in percent against main):
+
+| test | speed, direct calls | speed, indirect calls | CPU time, direct calls |
+| --- | ---: | ---: | ---: |
+| nginx-requests | +6.4 | -0.7 | +3.2 |
+| postgres-read, -write | +4.6, +3.5 | +0.7, +0.9 | +4.4 |
+| wordpress-pages | +4.2 | +0.8 | +5.8 |
+| python-compile | +2.1 | +0.3 | +12.5 |
+| node-requests, -warm | -1.9, +0.1 | -1.3, -4.1 | +13.0 |
+| SQLite | +0.3 | -1.1 | -2.8 |
+
+So direct calls gain also with 500 pages, unlike in the synthetic test, but the compiles cost. Pages that have 80, 90, 95, 98 and 99 % of the instructions (samples, Node.js in the cloud):
+
+| program | 80 | 90 | 95 | 98 | 99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nginx | 11 | 19 | 31 | 46 | 57 |
+| SQLite | 18 | 27 | 33 | 40 | 46 |
+| Python compiler | 43 | 63 | 84 | 110 | 127 |
+| WordPress | 60 | 111 | 182 | 294 | 390 |
+| PostgreSQL | 121 | 210 | 313 | 465 | 591 |
+| Node.js | 151 | 312 | 507 | 774 | 975 |
+
+Now a page is joined by the instructions that ran in it. The same tests, two runs in opposite order, two tabs for each build in each, against main (the rule with the cube):
+
+| test | speed | CPU time | memory |
+| --- | ---: | ---: | ---: |
+| SQLite | +3.1, no overlap | -1.8 | +0.2 |
+| nginx-requests | +2.3, no overlap | +0.1 | +1.9 |
+| postgres-read, -write | +3.4, +1.4 | +1.7 | +1.0 |
+| wordpress-pages | +3.2 | +0.3 | +2.1 |
+| node-requests, -warm | -0.7, +1.9 | -0.4 | +0.5 |
+| python-compile | +1.2 | +8.2 | +4.1 |
+
+The usual suite (8 values): SQLite +6.4 % with 8.8 % less CPU time (no overlap), starts -2.3 to +1.6 % with the same CPU time, python-nbody -3.9 and -fannkuch +5.7 % (both have two
+speeds with each build), python-compile -0.3.
+
+Dropped: the same price for each page however many there are (python-compile +12.7 % CPU time, WordPress +4.8, from repeated joins; WordPress 1.7 points faster), and
+20 M instructions for a page instead of 10 M (nbody -8.8 %, strings -5.3).
+
 ## The first numbers (2026-12-24)
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this

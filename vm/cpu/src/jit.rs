@@ -6644,22 +6644,15 @@ pub unsafe fn build(src: &Source) -> Made {
     }
 }
 
-/// Did a jump leave the page since the cells were renewed? (Or another page with the same group of cells.)
+/// The slots that the cells of a page lead to and that `wanted` takes, at most `most` of them, are put to `to`. Returns how many.
 #[cfg(not(feature = "smp"))]
-pub unsafe fn was_left(slot: usize) -> bool {
-    let cells = cells_of(((*pages::meta(slot)).key - 1) as *const u32) as *const u64;
-    (0..NCELLS as usize).any(|i| *cells.add(2 * i) != 0 && mmu::valid(*cells.add(2 * i)))
-}
-
-/// The slots that the cells of a page lead to, at most `most` of them, are put to `to`. Returns how many.
-#[cfg(not(feature = "smp"))]
-pub unsafe fn leads_to(slot: usize, to: *mut u32, most: usize) -> usize {
+pub unsafe fn leads_to(slot: usize, to: *mut u32, most: usize, wanted: impl Fn(usize) -> bool) -> usize {
     let cells = cells_of(((*pages::meta(slot)).key - 1) as *const u32);
     let mut n = 0;
     for i in 0..NCELLS {
         let cell = cells + i * 16;
         let target = *((cell + 8) as *const u16) as u32;
-        if n < most && *(cell as *const u64) != 0 && !(0..n).any(|k| *to.add(k) == target) {
+        if n < most && *(cell as *const u64) != 0 && wanted(target as usize) && !(0..n).any(|k| *to.add(k) == target) {
             *to.add(n) = target;
             n += 1;
         }

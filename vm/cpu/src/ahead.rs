@@ -201,7 +201,7 @@ pub unsafe fn arrived() {
 
 /// Joined pages: a jump to another page leaves the instance of a module, and the other one reads the addresses
 /// of its memory and tables again. The caches of the processor feel it, too. So when a program has run for a while, the
-/// other thread makes one module with the functions of the pages that ran lately, and what goes from one of them to
+/// other thread makes one module with the functions of the pages that ran the most, and what goes from one of them to
 /// another is a direct call if the cells of the page had that target (`../../host/join.ts`).
 ///
 /// Its functions have numbers from 1 on. A cell has the one of its target beside the slot; 0 is a function in a
@@ -213,66 +213,103 @@ static mut ASKED: [u16; SLOTS] = [0; SLOTS];
 static mut FROM: [u32; SLOTS] = [0; SLOTS];
 /// Is such a module on its way?
 pub static mut JOINING: bool = false;
-/// The first join comes after so many thousand instructions in modules, and not before so many times the cube of the
-/// number of pages that ran lately: V8 compiles each page again (some 7 ms of CPU time on an M4), and the more there are, the less a
-/// join gains. Set by `a64_jit_config(17 and 18)`; 0: no joins
-pub static mut JOIN_AFTER: [u32; 2] = [1_000_000, 2];
+/// A page is joined after so many thousand instructions in it. V8 compiles it again for that, 4 to 7 ms of CPU time on an M4, and a
+/// large program becomes 2 to 6 % faster. Set by `a64_jit_config(17)`; 0: no joins
+pub static mut JOIN_AFTER: u32 = 10_000;
 /// when to look again (`jit::STAT[2]`)
 pub static mut NEXT_JOIN: u64 = 0;
-/// no other join before that
-static mut WAIT: u64 = 0;
-/// a bit for each of the last times that `join` looked: a jump had left the page
-static mut LEFT: [u8; SLOTS] = [0; SLOTS];
+/// Instructions that ran in a page since it has its module, in units of 1024 (`sample`)
+static mut HEAT: [u32; SLOTS] = [0; SLOTS];
+/// the last sample
+static mut SAMPLED: u64 = 0;
 /// joins, pages of the last one
 pub static mut JOINS: [u32; 2] = [0; 2];
+/// fewer pages gain nothing
+const LEAST: u64 = 8;
+/// with more pages than that, each costs more, by their number
+const CHEAP: u64 = 64;
+/// a page comes along with so much less
+const WARM: u64 = 4;
 /// targets of a page that get a direct call
 const TARGETS: usize = 16;
 
 /// The page has a new module, one of its own.
 pub unsafe fn alone(slot: usize) {
-    (LINKED[slot], ASKED[slot], FROM[slot], LEFT[slot]) = (0, 0, 0, 0);
+    (LINKED[slot], ASKED[slot], FROM[slot], HEAT[slot]) = (0, 0, 0, 0);
 }
 
-/// The program ran for a while: asks for a module with the pages that run, if that pays.
+/// The CPU stops at this pc because of the time, not because of the program: some 10,000 times in 1 G instructions. All
+/// that ran in modules since the last time counts for this page. Modules stop at jumps, so it is the page of the next
+/// target: short functions get the instructions before their calls. Nothing else tells which modules run.
+#[inline(always)]
+pub unsafe fn sample(pc: u64) {
+    let ran = (jit::STAT[2] - SAMPLED >> 10) as u32;
+    SAMPLED += (ran as u64) << 10;
+    let e = (*mmu::XTLB).add((pc >> 12) as usize & mmu::XTLB_MASK);
+    if (*e).tag == pc & !0xfff {
+        let heat = &mut HEAT[(*e).slot as usize - 1];
+        *heat = heat.saturating_add(ran);
+    }
+}
+
+/// The kernel gives the same budget all the time (100,000). A loop whose length fits to that would always stop in the same
+/// page. So the CPU stops a little earlier, each time by another number of instructions.
+#[inline(always)]
+pub unsafe fn earlier(budget: i32) -> i32 {
+    static mut RANDOM: u32 = 1;
+    if budget < 1 << 15 {
+        return 0;
+    }
+    RANDOM = RANDOM.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    (RANDOM >> 19) as i32
+}
+
+/// Asks for one module with the pages that ran the most, if that pays.
 #[cold]
 #[inline(never)]
 pub unsafe fn join() {
     let ran = jit::STAT[2];
-    let [first, each] = JOIN_AFTER.map(|m| m as u64 * 1000);
+    let after = JOIN_AFTER as u64 * 1000;
     // less than a million is for tests: joins again and again, of all pages
-    let tests = first < 1_000_000;
-    NEXT_JOIN = ran + if tests { first } else { (first / 4).max(ran / 8) };
-    if !THERE || JOINING || first == 0 || !jit::CHAIN || cfg!(feature = "prof") {
+    let tests = after < 1_000_000;
+    NEXT_JOIN = ran + if tests { after } else { (10 * after).max(ran / 16) };
+    if !THERE || JOINING || after == 0 || !jit::CHAIN || cfg!(feature = "prof") {
         return;
     }
-    // the pages that ran lately, and how many of them are not in the last join
-    let (mut n, mut new) = (0u64, 0u64);
-    for s in 0..SLOTS {
-        let there = (*pages::meta(s)).key != 0 && (*pages::meta(s)).flags & PAGE_JIT != 0 && FROM[s] != 0;
-        LEFT[s] = LEFT[s] << 1 | (there && (tests || jit::was_left(s))) as u8;
-        if there && LEFT[s] & 3 != 0 {
-            n += 1;
-            new += (LINKED[s] == 0) as u64;
+    let there = |s: usize| (*pages::meta(s)).key != 0 && (*pages::meta(s)).flags & PAGE_JIT != 0 && FROM[s] != 0;
+    let hot = |s: usize| tests || (HEAT[s] as u64) << 10 >= after;
+    // Short functions take little time, but the program goes to them all the time. So more pages come along than the ones that pay.
+    let warm = |s: usize| tests || (HEAT[s] as u64) << 10 >= after / WARM;
+    // Pages of the module, the ones that are new in it, what ran in these, and in others that are not joined. What is in the last
+    // join stays: its functions know the numbers of that one only.
+    let has = |s: usize| there(s) && (LINKED[s] != 0 || warm(s));
+    let (mut n, mut new, mut heat, mut rest) = (0u64, 0u64, 0u64, 0u64);
+    for s in (0..SLOTS).filter(|&s| there(s)) {
+        n += has(s) as u64;
+        if LINKED[s] == 0 {
+            new += hot(s) as u64;
+            *(if hot(s) { &mut heat } else { &mut rest }) += (HEAT[s] as u64) << 10;
         }
     }
-    // the next look sees only what runs from now on
-    mmu::renew();
-    if n < 2 || ran < WAIT || ran < first.max(each * n.pow(3)) || new <= if tests { 0 } else { n / 4 } {
+    // All pages are compiled, so the new ones pay for all. The more there are, the less each of them gains. The first join also waits
+    // for the pages with 80 % of what runs.
+    let price = after * n * n.max(CHEAP) / CHEAP;
+    if n < 2 || new == 0 || !tests && (n < LEAST || heat < price || JOINS[1] == 0 && heat < 4 * rest) {
         return;
     }
-    WAIT = if tests { 0 } else { 2 * ran };
-    // what is in the last join stays: its functions know the numbers of that one only
-    let has = |s: usize| (*pages::meta(s)).key != 0 && (*pages::meta(s)).flags & PAGE_JIT != 0 && FROM[s] != 0 && (LEFT[s] & 3 != 0 || LINKED[s] != 0);
     ASKED = [0; SLOTS];
-    // id, slot, ask, the number of pages, and for each: slot, question, the number of targets, their slots
-    let at = crate::layout::JIT_BUF as *mut u32;
-    let (mut to, mut k) = (4, 0);
+    let mut k = 0;
     for s in (0..SLOTS).filter(|&s| has(s)) {
-        let targets = jit::leads_to(s, at.add(to + 3), TARGETS);
-        (*at.add(to), *at.add(to + 1), *at.add(to + 2)) = (s as u32, FROM[s], targets as u32);
-        to += 3 + targets;
         k += 1;
         ASKED[s] = k;
+    }
+    // id, slot, ask, the number of pages, and for each: slot, question, the number of targets, their slots
+    let at = crate::layout::JIT_BUF as *mut u32;
+    let mut to = 4;
+    for s in (0..SLOTS).filter(|&s| ASKED[s] != 0) {
+        let targets = jit::leads_to(s, at.add(to + 3), TARGETS, |t| ASKED[t] != 0);
+        (*at.add(to), *at.add(to + 1), *at.add(to + 2)) = (s as u32, FROM[s], targets as u32);
+        to += 3 + targets;
     }
     (*at, *at.add(1), *at.add(2), *at.add(3)) = (0, 0, JOIN, k as u32);
     JOINING = true;
@@ -285,6 +322,7 @@ unsafe fn joined(n: u32) {
     JOINING = false;
     if n == 0 {
         // the other thread had not all of them any more
+        NEXT_JOIN = NEXT_JOIN.max(2 * jit::STAT[2]);
         return;
     }
     JOINS = [JOINS[0] + 1, 0];

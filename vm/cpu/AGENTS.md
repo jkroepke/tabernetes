@@ -871,11 +871,16 @@ of its pages (`join` in `src/ahead.rs`, `../host/join.ts`), and the CPU puts the
   `next_module` writes. Change both together. A call that it does not find stays an indirect one.
 - **Numbers of two joins must not meet.** A new module of a page has `LINKED` 0, what changed since the question is left out (`ASKED`), a page that
   only the join before had is dropped, and all cells are renewed. The switch comes between two modules (`arrived`), so no old function is on the stack.
-- **It costs CPU time**: V8 compiles each page again, 7 ms on an M4. That pays for a small program after seconds. With
-  hundreds of pages the gain is small, so the wait grows with the cube of their number (`JOIN_AFTER`). The next join comes after twice the time, and
-  only if more than a quarter of the pages is new. An early join of everything made starts 4 to 8 % slower.
-- **Only pages that ran lately count, and are joined.** Nothing tells which modules run, but a jump out of a page leaves a valid cell. So `join` looks for
-  these now and then, and renews all cells for the next look. Without that, a program of 20 pages counted 76, most of them from its start.
+- **It costs CPU time**: V8 compiles each page again, 7 ms on an M4. A small program gets that back after seconds, one with hundreds of pages
+  runs 2 to 6 % faster and needs minutes. So pages are joined by what ran in them (2026-12-31).
+- **Samples tell where a program runs** (`sample` in `src/ahead.rs`): when the CPU stops because its budget is used up or an interrupt waits, all that ran since
+  the last time counts for the page of the pc, 10,000 times in 1 G instructions. Modules stop at jumps, so it is the page of the next target. The kernel gives the same
+  budget all the time, and a loop that fits to it always stopped in the same page, so the CPU stops up to 8191 instructions earlier (`earlier`).
+- **90 % of the time is in few pages**: 20 of nginx, 27 of SQLite, 63 of the Python compiler, 115 of WordPress, 200 of PostgreSQL, 310 of Node.js; the programs use 2 to 10 times
+  as many. A page counts from 10 M instructions on (`JOIN_AFTER`), and with a quarter of that it comes along: short functions take little time, but the program goes to
+  them all the time.
+- **When**: the first join waits until the hot pages have 80 % of what ran. Each join compiles all pages, so the new ones must have run 10 M instructions for
+  every page of the module, and more for each if there are more than 64. A page that got a new module after a join is alone again, and if it is a hot one, that rule brings the next join soon.
 - Not for a CPU of a node with several: these have no other thread that compiles.
 
 Numbers: [BENCH.md](BENCH.md#joined-pages-2026-12-30). Tests: the ways with "joined pages" of `test/jumps.mjs`, `JOIN=<n>` with

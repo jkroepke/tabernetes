@@ -126,3 +126,29 @@ test("the first call of a joined page runs nothing of it, also with more blocks 
   for (let i = 0; i < 200; i++) assert.equal(x.a64_run(regs, 20000, 0), 0);
   assert(x.a64_jit_stat(30) > 0);
 });
+
+test("the pages in which enough instructions ran are joined, whatever fits to the budget", { skip }, async () => {
+  const cpu = await loadCPU(wasm, 64 << 20, { ahead: 1, join: 1000, threshold: 3000 }), { u32, dv, x } = cpu;
+  const [root, a, b, c, regs, start, loop, ...leaves] = Array.from({ length: 15 }, (_, i) => cpu.end + 4096 * i);
+  [u32[root >> 2], u32[a >> 2], u32[(b >> 2) + 4]] = [a | PTE.P, b | PTE.P, c | PTE.P];
+  [start, loop, ...leaves].forEach((page, i) => { u32[(c >> 2) + 2 * i] = page | PTE.P | PTE.X | PTE.A; });
+  const set = (reg, value) => dv.setBigUint64(regs + reg * 8, BigInt(value), true);
+  // 0x400000, a loop that ends after 20000 turns: sub x2, x2, #1; cbnz x2, 0x400000; ret x20
+  u32.set([0xd1000442, 0xb5ffffe2, 0xd65f0280], start >> 2);
+  // 0x401000: add x1, x1, #1 (31 times), blr x21 to x28, b 0x401000
+  u32.set([...Array(31).fill(0x91000421), ...leaves.map((_, i) => 0xd63f0000 | 21 + i << 5), 0x17ffffd9], loop >> 2);
+  // each of the others: mov x4, #33; loop: sub x4, x4, #1; cbnz x4, loop; ret
+  leaves.forEach((page, i) => { u32.set([0xd2800424, 0xd1000484, 0xb5ffffe4, 0xd65f03c0], page >> 2); set(21 + i, 0x402000 + 4096 * i); });
+  x.a64_code_changed(cpu.end, leaves.at(-1) + 4096);
+  x.a64_set_space(root, 1);
+  set(2, 20000);
+  set(20, 0x401000);
+  set(REGS.pc / 8, 0x400000);
+  // (584 instructions for each turn of the loop)
+  const go = (n) => { for (const end = cpu.icount + n; cpu.icount < end;) assert.equal(x.a64_run(regs, 584 * 171, 0), 0); };
+  go(3_000_000);
+  assert.deepEqual([cpu.modules, x.a64_jit_stat(30)], [10, 0]);
+  go(80_000_000);
+  // all but the page of the start
+  assert.deepEqual([x.a64_jit_stat(30), x.a64_jit_stat(31)], [1, 9]);
+});

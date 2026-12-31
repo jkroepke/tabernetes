@@ -2384,6 +2384,8 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
     let xp = r as *mut u64;
     jit::set_nzcv((*r).pstate as u32 & 0xf000_0000);
     let start = if step || budget < 1 { 1 } else { budget };
+    #[cfg(not(feature = "smp"))]
+    let start = start - crate::ahead::earlier(start);
     let mut left = start;
     EXCL = NO_EXCL;
     #[cfg(not(feature = "smp"))]
@@ -2521,6 +2523,10 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
             why = R_TABLE;
         }
     };
+    #[cfg(not(feature = "smp"))]
+    if ev == EV_BUDGET || ev == EV_PENDING {
+        crate::ahead::sample(pc);
+    }
     (*r).pstate = jit::nzcv() as u64;
     INFO.icount = INFO.icount.wrapping_add((start - left) as u64);
     ev

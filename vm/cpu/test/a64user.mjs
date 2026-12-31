@@ -83,9 +83,9 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   if (late) cpu.x.a64_ahead(1);
   if (opts.jit === false) cpu.x.a64_jit_config(0, 0);
   if (opts.threshold !== undefined) cpu.x.a64_jit_config(1, opts.threshold);
-  // opts.join, or JOIN=<n>: the pages are joined after n thousand instructions, and again after twice as many
+  // opts.join, or JOIN=<n>: the pages are joined every n thousand instructions, all of them
   const joined = late && Number(opts.join ?? globalThis.process?.env.JOIN ?? 0);
-  if (joined) { cpu.x.a64_jit_config(17, joined); cpu.x.a64_jit_config(18, 0); }
+  if (joined) cpu.x.a64_jit_config(17, joined);
   if (opts.forceJit) cpu.x.a64_jit_config(2, 1);
   if (cpu.x.a64_init() !== 1) throw new Error("a64_init: wrong ABI");
   jit.modules = 0; jit.bytes = 0;

@@ -276,12 +276,6 @@ pub unsafe fn cell_for(pc: u64, leaf: bool) -> u64 {
     pc ^ if leaf { *LEAF_XGEN } else { *XGEN }
 }
 
-/// Is this a cell that is valid now, in any address space? The numbers are random, and an address of a program has
-/// 48 bits.
-pub unsafe fn valid(cell: u64) -> bool {
-    (0..NCTX).any(|g| GROUPS[g].cells && (cell ^ GROUPS[g].gen[0]) >> 48 == 0)
-}
-
 /// Where a page is in the list of a group, or the free place for it
 #[inline(always)]
 unsafe fn place(g: usize, vpage: u64) -> *mut u64 {
