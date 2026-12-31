@@ -362,7 +362,7 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 				continue // the pod before wrote its volume back
 			}
 		}
-		if ctx.Err() != nil {
+		if v.stopped || ctx.Err() != nil {
 			return
 		}
 		if err == nil && len(cfg.errs) > 0 && !tp.several() {
