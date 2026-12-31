@@ -322,6 +322,8 @@ Tried or counted, and dropped:
 | A TLB entry in one word, 8 instead of 9 Arm instructions for a check | SQLite and a Python loop -3 % (M4) | Less code in compiled pages |
 | Groups of accesses that go on in later blocks and through copies of the register | 0.5 % fewer instructions for 250 lines | Less code in compiled pages |
 | A group on the stack split where it crossed a page 8192 times, page compiled at once | up to +14 % in the cloud, SQLite -11 % on the M4 | Less code in compiled pages |
+| A join that compiles only a part of its pages again | up to a third fewer compiles, but 13 to 58 % fewer direct calls in SQLite (counted) | Cheaper joins |
+| A call inside a page as a jump inside the module | bound 2 % for nginx, nothing for SQLite and Lua (counted) | Cheaper joins |
 | Smaller or no groups of accesses through SP | fewer bails, pods 1-3 % slower | third run |
 | A group split where it keeps crossing a page | nothing faster, Python +7 % with a compile at once | fifth review |
 | A page compiled again when one missing entry gets hot | PostgreSQL -2 %, Python +1-2 % and more CPU | fourth run |
