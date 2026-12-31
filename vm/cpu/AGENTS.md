@@ -324,6 +324,12 @@ Tried or counted, and dropped:
 | A group on the stack split where it crossed a page 8192 times, page compiled at once | up to +14 % in the cloud, SQLite -11 % on the M4 | Less code in compiled pages |
 | A join that compiles only a part of its pages again | up to a third fewer compiles, but 13 to 58 % fewer direct calls in SQLite (counted) | Cheaper joins |
 | A call inside a page as a jump inside the module | bound 2 % for nginx, nothing for SQLite and Lua (counted) | Cheaper joins |
+| Every sample of `ahead::sample` counts, also without a valid `tag` | Node.js loses 13 % of them, PostgreSQL and WordPress 4 to 5 %, but in pages that run little (counted) | Six ideas for joins |
+| Vector accesses in the groups with one check | 0.1 % of the time, nginx 0.3 % (counted) | Six ideas for joins |
+| A comparison instead of the table for a page with one target | at most 0.012 of 4 direct calls per 100 instructions (counted) | Six ideas for joins |
+| Own targets for calls and jumps of a joined page, or 64 instead of 16 | WordPress 6 % less compile time, or about 0.6 % faster; the others less (counted) | Six ideas for joins |
+| Pods share a joined module | no two joins had the same pages (counted) | Six ideas for joins |
+| The price of a join by its bytes | a better estimate, but it moves a join only, some 15 ms once (calculated) | Six ideas for joins |
 | Smaller or no groups of accesses through SP | fewer bails, pods 1-3 % slower | third run |
 | A group split where it keeps crossing a page | nothing faster, Python +7 % with a compile at once | fifth review |
 | A page compiled again when one missing entry gets hot | PostgreSQL -2 %, Python +1-2 % and more CPU | fourth run |

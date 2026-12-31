@@ -2473,6 +2473,53 @@ What saves compiles loses the direct calls that a join is for.
 A call with its return is about 115 Arm instructions, about 40 of them before the call. In QEMU, the change saved 12.53 -> 12.50 Arm instructions per instruction of the program for SQLite and
 14.79 -> 14.78 for Lua, which have 0.11 and 0.16 such calls. By the counts, nginx could gain 2 % at most and the others less. No program calls deeper than the 32 modules.
 
+## Six ideas for joins and address checks (2026-12-31, not kept)
+
+Ideas from outside, counted on a cloud machine (x86, Node.js, with the limits of an Arm host). Nothing here ran on the M4, because the counts left no gain that a
+measurement there would show. Counts are per 100 instructions in modules, one run for each program.
+
+**Samples that `sample` loses.** Its page has no valid `tag` in the TLB for code when `find` had just walked the page tables, or when the entry belongs to another page
+or none. Lost, in percent of the instructions, while the programs are warm:
+
+| | SQLite | nginx | Python compiler | PostgreSQL | WordPress | Node.js |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| after a walk | 0.0 | 0.1 | 0.1 | 1.4 | 2.0 | 2 to 3 |
+| entry of another page, or none | 0.0 | 0.0 | 0.5 | 2.5 | 3.0 | 10 |
+
+With all samples counted, more pages have 10 M instructions, but those pages run little: PostgreSQL 200 instead of 188 with 1.4 % of the instructions, WordPress 217 instead of 196
+with 1.5 %, Node.js 254 instead of 189 with 6.7 %. A join of more pages also waits longer (the price grows with the square of their number), and Node.js gained nothing from joins on the M4.
+
+**One check for vector accesses, too** (LDR, STR, LDP and STP of Q, D and S registers in the groups of `plan`): address checks 21.98 -> 21.45 in nginx, 26.17 -> 25.98 in Python,
+24.35 -> 24.19 in PostgreSQL, 33.70 -> 33.56 in WordPress, 26.27 -> 26.17 in Node.js, no fewer in SQLite. Without any check these programs would be 12 to 15 % faster, so that is 0.3 % for nginx and
+0.1 % for the others. With groups of 128 instead of 48 bytes on top, 1.9 to 3.3 % of the checks go, at most 0.5 %.
+
+**The direct calls of a join**, with a limit of 64 targets for a page and not 16. "Used" are the targets that a call or a jump of the page went to later. (PostgreSQL joined
+sooner than usual here, with 2 M instructions for each page.)
+
+| | SQLite | nginx | Python compiler | PostgreSQL | WordPress |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| pages | 55 | 60 | 141 | 529 | 331 |
+| direct calls and jumps | 4.12 | 2.13 | 1.33 | 2.07 | 2.92 |
+| of these in pages with one target | 0.012 | 0.000 | 0.003 | 0.002 | 0.000 |
+| of these to targets that the limit of 16 leaves out | 0.00 | 0.00 | 0.04 | 0.11 | 0.42 |
+| places with a direct call, for calls and for jumps, limit of 16 | 778 | 686 | 3224 | 9862 | 6598 |
+| used | 409 | 358 | 1858 | 3008 | 2000 |
+
+- A comparison instead of the `br_table` for pages with one target: there are hardly any, because all exits of a page share one call and one jump.
+- Own targets for calls and for jumps: 40 to 70 % of these places go away, but they never run. TurboFan needs 6 % less time for WordPress
+  (6.06 -> 5.67 ms for a page) and 0 to 1 % less for SQLite, nginx and Python. The code gets 1 to 6 % smaller.
+- 64 instead of 16 targets: 0.4 more direct calls in WordPress and 0.1 in PostgreSQL. All 2.5 direct calls of WordPress were worth 3.4 % on the M4, so this is about 0.6 % for one program.
+
+**Pods that share a joined module.** Two pods in one process, with the library of modules: SQLite joined 26 to 54 pages, nginx 43 and 45. No list of pages was the same twice, nginx had 41 pages in common.
+The samples and the slots differ. V8 itself shares the code of modules with the same bytes, if there were any.
+
+**A price by the bytes of the pages** instead of their number. That is the better estimate: TurboFan needs 0.29 to 0.32 ms for each KB of Wasm in all four programs, but
+2.97 ms for a page of nginx (10.3 KB), 3.94 of SQLite (13.4), 6.06 of WordPress (18.9) and 6.91 of Python (22.6). It only moves a join: nginx would join about a third sooner, Python as much later, with the same joins in a long run. By calculation
+that is some 15 ms, once for each join.
+
+A trap: `--no-liftoff` makes V8 put joined pages into each other, with three times the code and up to four times the time. With the usual tiers it does not: the code of SQLite's joins has the same size with
+`--no-wasm-inlining`. So compile joined modules alone only with that flag.
+
 ## The first numbers (2026-12-24)
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this
