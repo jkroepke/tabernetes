@@ -7,7 +7,8 @@
 //
 // The machine saves an open volume every few seconds, and when the node ends (vm/api/machine.ts).
 //
-// A pod reaches this host too. So a request needs the key that only the agent has.
+// A pod reaches this host too, and one with the network of the node can read what the agent sends. So a
+// request has a number and a signature of it with the key, which only the agent has, and a number counts once.
 
 import type { Machine } from "../vm/api/machine.ts";
 import type { VolumeStore } from "../vm/api/public.ts";
@@ -19,10 +20,23 @@ interface NodeVolumesOptions {
   key?: string;
   /** gets how many are open */
   opened(n: number): void;
+  /** calls back with the name of a volume that is to be deleted (ctab/volumes.ts) */
+  onRemove?(removed: (name: string) => void): void;
 }
 
 /** nodeVolumes answers a request, or returns null when it is for none of the volumes. */
-export function nodeVolumes({ machine, store, key, opened }: NodeVolumesOptions) {
+export function nodeVolumes({ machine, store, key, opened, onRemove }: NodeVolumesOptions) {
+  const numbers = new Set<string>(); // of the requests so far
+  const text = new TextEncoder();
+  const imported = key ? crypto.subtle.importKey("raw", text.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]) : null;
+  const signed = async (auth: string, method: string, url: URL) => {
+    const [, n, hex] = auth.match(/^(\d+) ([0-9a-f]{64})$/) ?? [];
+    if (!imported || !n || numbers.has(n)) return false;
+    const signature = Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16));
+    if (!await crypto.subtle.verify("HMAC", await imported, signature, text.encode(`${n} ${method} ${url.pathname}${url.search}`)) || numbers.has(n)) return false;
+    numbers.add(n);
+    return true;
+  };
   const open = new Map<string, number>(); // name -> its mount
   const turns = new Map<string, Promise<unknown>>(); // name -> the last request, the next one waits for it
   const inTurn = <T>(name: string, run: () => Promise<T>) => {
@@ -32,18 +46,22 @@ export function nodeVolumes({ machine, store, key, opened }: NodeVolumesOptions)
     turn.then(done, done);
     return turn;
   };
-  const close = (name: string) => {
+  const close = (name: string, discard = false) => {
     if (!open.has(name)) return;
-    machine.detach(open.get(name)!);
+    machine.detach(open.get(name)!, discard);
     open.delete(name);
     opened(open.size);
   };
 
+  // Its claim is gone, so nothing of it needs a save. Without this, a volume that the browser cannot
+  // save, because its storage is full, would stay open here, and could not be deleted to make room.
+  onRemove?.((name) => { void inTurn(name, async () => close(name, true)); });
+
   return (url: URL, { method, headers }: { method?: string; headers?: Headers } = {}): Promise<Response> | null => {
     const [, name] = url.pathname.match(/^\/volumes\/([\w.-]+)$/) ?? [];
     if (!name || /^\.+$/.test(name)) return null;
-    if (!key || headers?.get("authorization") !== `Bearer ${key}`) return Promise.resolve(new Response("this is for the agent of the node\n", { status: 403 }));
     return inTurn(name, async () => {
+      if (!await signed(headers?.get("authorization") ?? "", method ?? "GET", url)) return new Response("this is for the agent of the node\n", { status: 403 });
       try {
         if (method === "DELETE") {
           close(name);

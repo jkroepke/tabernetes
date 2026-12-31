@@ -93,7 +93,7 @@ func TestVolumeDriver(t *testing.T) {
 	if err := call("NodeStageVolume", "pvc-1", "", stage); err != f.openErr {
 		t.Errorf("stage: %v", err)
 	}
-	expect("in use", "open pvc-1")
+	expect("in use", "open pvc-1", "close pvc-1")
 	f.openErr, f.mountErr = nil, syscall.EINVAL
 	if call("NodeStageVolume", "pvc-1", "", stage) == nil {
 		t.Error("no error of the mount")
@@ -124,6 +124,30 @@ func TestVolumeDriver(t *testing.T) {
 	expect("unstage", "sync", "unmount stage", "close pvc-1")
 	ok(call("NodeUnstageVolume", "pvc-1", stage)) // the answer got lost
 	expect("unstage again", "close pvc-1")
+}
+
+// The kubelet gives up on a slow save, and a new pod gets the volume.
+func TestUnstageTooLate(t *testing.T) {
+	f := &fakeVolumes{}
+	d := f.driver()
+	stage := filepath.Join(t.TempDir(), "stage")
+	f.mounts[stage] = true
+	ctx, cancel := context.WithCancel(t.Context())
+	d.sync = func(string) error { cancel(); return nil }
+	if d.unstage(ctx, "pvc-1", stage) == nil || !f.mounts[stage] || len(f.log) != 0 {
+		t.Errorf("the volume went away: %q", f.log)
+	}
+	if err := d.stage(t.Context(), "pvc-1", stage); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestSign(t *testing.T) {
+	// the same as in ntab/nodevolumes.test.mjs
+	const want = "1 77ef2e79402746c65dcbbafb284759209168f7ae09253637b94ecd8b0750ff19"
+	if got := (&pageVolumes{key: "secret"}).sign(1, "POST", "/volumes/pvc-1?path=%2Fvar%2Flib%2Fx"); got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
 }
 
 func TestVolumeDriverInfo(t *testing.T) {

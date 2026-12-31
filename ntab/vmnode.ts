@@ -52,6 +52,8 @@ export interface NodeOptions {
   cpus?: number;
   /** whether its pods get the persistent volumes of this browser: those of the cluster are here */
   volumes?: boolean;
+  /** a volume could not be saved: again after a minute, as long as it lasts */
+  unsaved?(volume: string, message: string): void;
   /** whether the agent shows all that the kubelet and containerd log */
   verbose?: boolean;
   /** for the flows between its pods and those of the tabs (nodePeer in links.ts) */
@@ -66,7 +68,7 @@ export interface NodeOptions {
 }
 
 /** Starts a node. */
-export function nodeVM({ vm, image, info, token, cpus = CPUS, verbose = false, volumes = false, uplink, onChannel, log, progress, pulled }: NodeOptions): NodeVM {
+export function nodeVM({ vm, image, info, token, cpus = CPUS, verbose = false, volumes = false, unsaved, uplink, onChannel, log, progress, pulled }: NodeOptions): NodeVM {
   let isReady!: () => void, isOver!: (e: Error) => void;
   const whenReady = new Promise<void>((resolve, reject) => { isReady = resolve; isOver = reject; });
   whenReady.catch(() => {}); // the caller may never await it
@@ -128,7 +130,10 @@ export function nodeVM({ vm, image, info, token, cpus = CPUS, verbose = false, v
       log(text);
     },
     log: () => {},
-    unsaved: (volume, message) => log(`The volume ${volume} is not saved: ${message}\n`),
+    unsaved(volume, message) {
+      log(`The volume ${volume} is not saved: ${message}\n`);
+      unsaved?.(volume, message);
+    },
     exit: (i, code, message) => failed(message || `the node ended with exit code ${code}`),
     error: failed,
     dial(id) {

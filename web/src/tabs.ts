@@ -36,6 +36,7 @@ interface Calls {
   unjoin(name: string): void;
   nodeLeft(name: string): void;
   nodeAway(name: string, out: boolean): void;
+  volumeUnsaved(node: string, volume: string, message: string): void;
   forget(): number;
   poweroff(reboot: boolean): void;
   shutdown(): void;

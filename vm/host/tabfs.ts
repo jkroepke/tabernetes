@@ -604,6 +604,12 @@ export function tabfs({ mounts, stores = [], stats, onExport, onExportFailed }: 
   device.store = inMemory.files;
   device.changed = new Set<number>();
   device.mountStores = false;
+  /** Forgets the blob of a mount that is gone. The kernel gets EIO if it still reads from it. */
+  device.release = (blob: LayerBlob) => {
+    const id = ids.get(blob);
+    if (id !== undefined) blobs[id] = null;
+    ids.delete(blob);
+  };
   /**
    * The data of a file of an exported tree of a mount without a store of its own, as it was at the last
    * sync of the guest: what its layer has of it, and over that the pages that the guest wrote.

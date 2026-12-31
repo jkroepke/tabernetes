@@ -300,6 +300,7 @@ export class Machine {
   declare mounts: (MountLayer[] | null)[];
   declare stores: Map<number, OpenVolume>;
   declare pageStores: PageStore[];
+  declare detached: Set<number>;
   declare tabfs: ReturnType<typeof tabfs>;
   declare network: ReturnType<typeof net>["network"];
   declare line: ReturnType<typeof podline>;
@@ -358,6 +359,7 @@ export class Machine {
     // mounts them by number. Mount 0 is the root.
     this.mounts = [];
     this.stores = new Map(); // mount -> the volume that has a store
+    this.detached = new Set(); // the mounts that lost theirs (detach)
     this.pageStores = []; // by mount: where the kernel writes the pages of such a volume back
     this.tabfs = tabfs({ mounts: this.mounts, stores: this.pageStores, onExport: (id, entries) => this.#exported(id, entries), onExportFailed: (id, errno) => this.#notSaved(id, exportError(errno)) });
     const card = net({ ip: "192.168.86.100", gateway: "192.168.86.1" });
@@ -489,8 +491,15 @@ export class Machine {
       close();
       throw e;
     }
+    let index;
+    try {
+      ({ index } = filesIndex(opened.files, this.settings.storage));
+    } catch (e) {
+      opened.close();
+      throw e;
+    }
     const id = this.mounts.length;
-    this.mounts.push([{ index: filesIndex(opened.files, this.settings.storage).index, blob: opened.blob }]);
+    this.mounts.push([{ index, blob: opened.blob }]);
     opened.files = null!; // as in #volumes
     this.stores.set(id, { name, opened, mounted });
     this.pageStores[id] = opened.store;
@@ -498,13 +507,18 @@ export class Machine {
     return id;
   }
 
-  /** Closes a volume of attach. The program has saved it (syncfs) and unmounted it before. */
-  detach(id: number) {
+  /**
+   * Closes a volume of attach. The program has saved it (syncfs) and unmounted it before. If not, a sync
+   * fails from now on; with discard it does not, and what is written goes nowhere.
+   */
+  detach(id: number, discard = false) {
     const v = this.stores.get(id);
     if (!v?.mounted) return;
     v.opened?.close();
     this.stores.delete(id);
     delete this.pageStores[id];
+    if (!discard) this.detached.add(id);
+    if (v.opened) this.tabfs.release(v.opened.blob);
     this.mounts[id] = null;
   }
 
@@ -767,7 +781,7 @@ export class Machine {
   // wrote back are in the store of the volume, and the volume writes its index for this tree.
   #exported(id: number, entries: ExportedFile[]) {
     const v = this.stores.get(id);
-    if (!v) return 0;
+    if (!v) return this.detached.has(id) ? EIO : 0;
     try {
       v.opened!.commit(entries);
       v.failed = null;

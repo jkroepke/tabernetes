@@ -22,7 +22,7 @@ import { Gateway } from "./gateway.ts";
 import { connectionsFor } from "./connections.ts";
 import { podLinks } from "./links.ts";
 import { packed } from "./packed.ts";
-import { openVolume } from "./volumes.ts";
+import { onRemoveVolume, openVolume } from "./volumes.ts";
 import { ip4, ip4u, qname } from "../vm/host/addr.ts";
 import { compileFor } from "../vm/host/ahead.ts";
 import { HOST, PORT, UDP } from "../vm/host/flows.ts";
@@ -62,6 +62,8 @@ export interface NodeHost {
   openLayers(image: PulledImage): Promise<MachineImage>;
   /** opens the persistent volumes of this browser */
   volumeStore: VolumeStore;
+  /** calls back with the name of a volume that is to be deleted */
+  onRemoveVolume(removed: (name: string) => void): void;
   /** a message to Go */
   post: Send;
   /** the connections and flows, by id */
@@ -756,7 +758,7 @@ const nodeHost: NodeHost = {
   get images() { return images; },
   get internet() { return internet(); },
   nextID: () => --outbound,
-  openLayers, volumeStore: volumeStore as VolumeStore, post, conns, wire, setInternet, FETCH, uplink,
+  openLayers, volumeStore: volumeStore as VolumeStore, onRemoveVolume, post, conns, wire, setInternet, FETCH, uplink,
 };
 
 // The messages of the direct port, in the order in which they were sent:

@@ -134,11 +134,13 @@ decided something.
   registration labels the node (`topology.opfs.tabernetes.dev/tab`), which the affinity of the PVs asks for. gRPC is
   written by hand. It asks the page for a volume over HTTP (`ntab/nodevolumes.ts`) and mounts the
   tabfs that it gets, `export` as in a ctab pod. The exclusive handles of OPFS are the fence between nodes and tabs.
-  - The page takes such a request only with the key from the environment of the agent (`TABERNETES_VOLUMES`), because every pod
-    can reach the address. Only `join --here` in the browser of the cluster gives a key: a Docker node or
+  - The page takes such a request only with a signature by the key from the environment of the agent
+    (`TABERNETES_VOLUMES`), because every pod can reach the address. The key itself is never sent, and a number counts once:
+    a pod with `hostNetwork` can read eth0. Only `join --here` in the browser of the cluster gives a key: a Docker node or
     `join --remote` gets no driver and no label.
   - An unstage is syncfs, umount, then the last save of the page. If that fails, the volume stays and the
-    kubelet asks again. A mount of a pod is not in the mount namespace of init, so init syncs it
+    kubelet asks again, until the claim is gone: then the provisioner tells the node to drop it (`onRemoveVolume`), else
+    nobody could make room in a full storage. The pods get the event `VolumeSaveFailed` from the control plane. A mount of a pod is not in the mount namespace of init, so init syncs it
     through `/proc/<pid>/root` (`syncfs`).
   - fsync does not wait for OPFS, as in ctab pods: a closed tab loses up to 3 s.
 

@@ -448,7 +448,7 @@ func (v *vmPod) callbacks() map[string]any {
 		}),
 		// a persistent volume could not be saved (volume.ts): again after a minute, as long as it lasts
 		"unsaved": fn(func(a []js.Value) {
-			tp.event(corev1.EventTypeWarning, "VolumeSaveFailed", fmt.Sprintf("Unable to save volume %q in the storage of the browser: %s. Changes since the last save are lost if the pod ends", a[0].String(), a[1].String()))
+			tp.event(corev1.EventTypeWarning, "VolumeSaveFailed", unsavedMessage(a[0].String(), a[1].String()))
 		}),
 		"error": fn(func(a []js.Value) {
 			post(podEvent{kind: "error", msg: a[0].String(), pull: a[1].Truthy(), never: a[2].Truthy(), i: a[3].Int(), volume: a[4].String()})

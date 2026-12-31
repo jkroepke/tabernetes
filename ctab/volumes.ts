@@ -34,14 +34,27 @@ async function volumesDir(create: boolean) {
   return t.getDirectoryHandle("volumes", { create });
 }
 
-// removeVolume deletes the data of a volume (the provisioner, when its
-// claim is gone).
-export async function removeVolume(name: string) {
+// A node of join --here keeps a volume open until it is saved. This channel tells it that
+// nobody needs the volume any more (ntab/nodevolumes.ts).
+const REMOVED = "tabernetes-volume-removed";
+
+export function onRemoveVolume(removed: (name: string) => void) {
+  new BroadcastChannel(REMOVED).onmessage = ({ data }) => removed(data);
+}
+
+// removeVolume deletes the data of a volume (the provisioner). claimGone: its
+// claim was deleted, so a node that has it open lets go of it.
+export async function removeVolume(name: string, claimGone = false) {
   let dir;
   try {
     dir = await volumesDir(false);
   } catch {
     return; // nothing kept
+  }
+  if (claimGone) {
+    const channel = new BroadcastChannel(REMOVED);
+    channel.postMessage(name);
+    channel.close();
   }
   await remove(dir, name);
 }

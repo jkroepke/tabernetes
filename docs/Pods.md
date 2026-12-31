@@ -445,7 +445,8 @@ at its first use.
 - Nodes outside of your browser cannot use these volumes: `join` with Docker,
   and `join --remote`.
 - Deleting the claim deletes the volume and its data (reclaim policy
-  `Delete`).
+  `Delete`). With `Retain`, a new PersistentVolume of the type `csi` with the same
+  `volumeHandle` gets the data back.
 
 A PersistentVolume that you make yourself works too when it has a `hostPath`
 or is `local`, as in the

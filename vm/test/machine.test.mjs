@@ -118,6 +118,14 @@ test("machine: a volume that a program mounts by itself", { skip, timeout: 60000
   const second = await machine.attach("late", store, { container: 0, path: "/m" });
   assert.notEqual(second, first);
   assert.deepEqual(await run(`mount -t tabfs -o index=${second},export v /m; cat /m/a /m/b`), [0, "one\ntwo\n"]);
-  machine.close();
+  assert.deepEqual(await run("umount /m"), [0, ""]);
+  machine.detach(second);
   assert.equal(closed, 6);
+  // A volume that nobody wants any more goes away under its mount
+  const third = await machine.attach("late", store, { container: 0, path: "/m" });
+  assert.deepEqual(await run(`mount -t tabfs -o index=${third},export v /m; cat /m/a`), [0, "one\n"]);
+  machine.detach(third, true);
+  assert.deepEqual(await run("echo four > /m/d; umount /m"), [0, ""]);
+  assert.deepEqual(files(late), ["a:4", "b:4"]);
+  machine.close();
 });

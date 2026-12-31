@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -54,6 +58,28 @@ type volumeDriver struct {
 	unmount func(dir string) error
 	sync    func(dir string) error
 	mounted func(dir string) (bool, error) // a volume, not the directory for it
+
+	// The kubelet does one thing at a time with a volume, but a request that it gave up on
+	// may still run here.
+	busy sync.Map // volume -> *sync.Mutex
+}
+
+// lock waits for the request that has the volume, and fails if the kubelet gave up meanwhile.
+func (d *volumeDriver) lock(ctx context.Context, volume string) (unlock func(), err error) {
+	mu, _ := d.busy.LoadOrStore(volume, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	if err := ctx.Err(); err != nil {
+		mu.(*sync.Mutex).Unlock()
+		return nil, err
+	}
+	return mu.(*sync.Mutex).Unlock, nil
+}
+
+// giveBack closes the volume in the page, also when the kubelet does not wait any more.
+func (d *volumeDriver) giveBack(ctx context.Context, volume string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return d.page.close(ctx, volume)
 }
 
 // volumeSource is the page.
@@ -136,21 +162,26 @@ func (d *volumeDriver) call(ctx context.Context, method string, req pbMessage) (
 	return nil, grpcErrorf(grpcUnimplemented, "unknown method %s", method)
 }
 
-// stage mounts the volume for all pods of the node. The kubelet does one thing
-// at a time with a volume, and repeats what failed.
+// stage mounts the volume for all pods of the node. The kubelet repeats what failed.
 func (d *volumeDriver) stage(ctx context.Context, volume, dir string) error {
 	if volume == "" || dir == "" {
 		return grpcErrorf(grpcInvalidArgument, "no volume or no directory")
 	}
+	unlock, err := d.lock(ctx, volume)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if there, err := d.mounted(dir); err != nil || there {
 		return err
 	}
 	number, err := d.page.open(ctx, volume, dir)
 	if err != nil {
+		_ = d.giveBack(ctx, volume) // the page may have it open, and only the answer is lost
 		return err
 	}
 	if err := d.mount("tabfs", dir, "tabfs", 0, "index="+number+",export"); err != nil {
-		_ = d.page.close(ctx, volume)
+		_ = d.giveBack(ctx, volume)
 		return fmt.Errorf("mount the volume: %w", err)
 	}
 	return nil
@@ -159,6 +190,11 @@ func (d *volumeDriver) stage(ctx context.Context, volume, dir string) error {
 // unstage saves the volume and gives it back. While the browser cannot save it
 // (its storage is full), the node keeps it: what is not saved is only here.
 func (d *volumeDriver) unstage(ctx context.Context, volume, dir string) error {
+	unlock, err := d.lock(ctx, volume)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	there, err := d.mounted(dir)
 	if err != nil {
 		return err
@@ -166,6 +202,10 @@ func (d *volumeDriver) unstage(ctx context.Context, volume, dir string) error {
 	if there {
 		if err := d.sync(dir); err != nil {
 			return fmt.Errorf("the browser did not save the volume: %w", err)
+		}
+		// that took too long: the kubelet may want the volume for a new pod by now
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		// the init of the VM may look at it at this moment (sync_mount in vm/init/init.c)
 		for i := 0; ; i++ {
@@ -178,7 +218,7 @@ func (d *volumeDriver) unstage(ctx context.Context, volume, dir string) error {
 			return fmt.Errorf("unmount the volume: %w", err)
 		}
 	}
-	return d.page.close(ctx, volume)
+	return d.giveBack(ctx, volume)
 }
 
 func (d *volumeDriver) publish(from, to string, readOnly bool) error {
@@ -235,7 +275,18 @@ func syncVolume(dir string) error {
 }
 
 // pageVolumes asks the page (ntab/nodevolumes.ts).
-type pageVolumes struct{ url, key string }
+type pageVolumes struct {
+	url, key string
+	asked    atomic.Uint64
+}
+
+// sign makes the header of a request. A pod with the network of the node could read it, so it
+// has the key only in a signature, and holds for one request: the page takes a number once.
+func (p *pageVolumes) sign(n uint64, method, path string) string {
+	mac := hmac.New(sha256.New, []byte(p.key))
+	fmt.Fprintf(mac, "%d %s %s", n, method, path)
+	return fmt.Sprintf("%d %x", n, mac.Sum(nil))
+}
 
 func (p *pageVolumes) open(ctx context.Context, volume, dir string) (string, error) {
 	number, err := p.ask(ctx, http.MethodPost, volume, "?path="+url.QueryEscape(dir))
@@ -255,7 +306,7 @@ func (p *pageVolumes) ask(ctx context.Context, method, volume, query string) (st
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+p.key)
+	req.Header.Set("Authorization", p.sign(p.asked.Add(1), method, req.URL.RequestURI()))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", err

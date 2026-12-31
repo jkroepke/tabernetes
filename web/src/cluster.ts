@@ -463,6 +463,8 @@ const methods: Record<string, (id: string, ...args: any[]) => unknown> = {
     if (tab) tab.nodes = tab.nodes.filter((n, i) => i === 0 || n !== name);
     globalThis.tabernetes?.dropNode(name);
   },
+  // volumeUnsaved: a volume of a node in the tab could not be saved (join.ts)
+  volumeUnsaved(id, node: string, volume: string, message: string) { globalThis.tabernetes?.volumeUnsaved(node, volume, message); },
   // nodeAway: the tab that carries the guest name does not reach it (out), or does again.
   nodeAway(id, name: string, out: boolean) { globalThis.tabernetes?.nodeAway(name, out); },
   // meshNodes: the docker nodes a new tab connects to.

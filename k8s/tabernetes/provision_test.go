@@ -65,6 +65,8 @@ func TestCurrentVolume(t *testing.T) {
 	now := old.DeepCopy()
 	now.Spec.NodeAffinity = volumeAffinity()
 	now.Spec.PersistentVolumeSource = volumeSource("pvc-1")
+	restored := now.DeepCopy() // by the user, for the data of a retained volume
+	restored.Name = "restored"
 	other := old.DeepCopy()
 	other.Annotations = nil // of the user
 	for _, tc := range []struct {
@@ -73,6 +75,7 @@ func TestCurrentVolume(t *testing.T) {
 	}{
 		{"old", "/registry/persistentvolumes/pvc-1", stored(old), stored(now)},
 		{"current", "/registry/persistentvolumes/pvc-1", stored(now), stored(now)},
+		{"another name than its volume", "/registry/persistentvolumes/restored", stored(restored), stored(restored)},
 		{"of the user", "/registry/persistentvolumes/x", stored(other), stored(other)},
 		{"other kind", "/registry/pods/default/x", stored(old), stored(old)},
 		{"broken", "/registry/persistentvolumes/y", []byte("k8s\x00\xff"), []byte("k8s\x00\xff")},

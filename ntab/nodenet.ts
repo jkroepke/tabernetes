@@ -73,7 +73,7 @@ export function nodeNetwork(host: NodeHost, machine: Machine, m: StartMessage, i
     file: (path) => lateFile(host, m, image, path),
     late: () => withLate(host, m, image, async (late) => ({ layers: await Promise.all(late) } as Layers)),
   });
-  const volumes = nodeVolumes({ machine, store: host.volumeStore, key: m.volumeKey, opened: (open) => host.post({ type: "volumes", open }) });
+  const volumes = nodeVolumes({ machine, store: host.volumeStore, key: m.volumeKey, opened: (open) => host.post({ type: "volumes", open }), onRemove: host.onRemoveVolume });
   // Services are for kube-proxy. A pod may start before its rules are there, and
   // must not take us for the cluster DNS or for the web server that it asks.
   const elsewhere = (o: { reset(code: number): void }, ip: string) => {
