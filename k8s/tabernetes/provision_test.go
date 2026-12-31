@@ -31,7 +31,7 @@ func TestNewVolume(t *testing.T) {
 	if pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain || pv.Spec.StorageClassName != "standard" {
 		t.Errorf("reclaim %s, class %s", pv.Spec.PersistentVolumeReclaimPolicy, pv.Spec.StorageClassName)
 	}
-	if pv.Annotations[annProvisionedBy] != provisionerName || pv.Spec.Local == nil {
+	if pv.Annotations[annProvisionedBy] != provisionerName || pv.Spec.CSI == nil || pv.Spec.CSI.VolumeHandle != pv.Name {
 		t.Errorf("annotations %v, source %+v", pv.Annotations, pv.Spec.PersistentVolumeSource)
 	}
 	req := pv.Spec.NodeAffinity.Required.NodeSelectorTerms[0].MatchExpressions[0]
@@ -42,9 +42,13 @@ func TestNewVolume(t *testing.T) {
 	if req = pv.Spec.NodeAffinity.Required.NodeSelectorTerms[0].MatchExpressions[1]; req.Key != guestLabel || req.Operator != corev1.NodeSelectorOpDoesNotExist {
 		t.Errorf("node affinity %+v", req)
 	}
+	// or a node of join --here
+	if req = pv.Spec.NodeAffinity.Required.NodeSelectorTerms[1].MatchExpressions[0]; req.Key != volumeLabel || req.Operator != corev1.NodeSelectorOpExists {
+		t.Errorf("node affinity %+v", req)
+	}
 }
 
-func TestCurrentAffinity(t *testing.T) {
+func TestCurrentVolume(t *testing.T) {
 	stored := func(pv *corev1.PersistentVolume) []byte {
 		raw, err := pv.Marshal()
 		if err != nil {
@@ -54,12 +58,13 @@ func TestCurrentAffinity(t *testing.T) {
 	}
 	old := &corev1.PersistentVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: "pvc-1", Annotations: map[string]string{annProvisionedBy: provisionerName}},
-		Spec: corev1.PersistentVolumeSpec{NodeAffinity: &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+		Spec: corev1.PersistentVolumeSpec{PersistentVolumeSource: corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: "/var/lib/tabernetes/volumes/pvc-1"}}, NodeAffinity: &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
 			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelOSStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"browser"}}},
 		}}}}},
 	}
 	now := old.DeepCopy()
 	now.Spec.NodeAffinity = volumeAffinity()
+	now.Spec.PersistentVolumeSource = volumeSource("pvc-1")
 	other := old.DeepCopy()
 	other.Annotations = nil // of the user
 	for _, tc := range []struct {
@@ -72,7 +77,7 @@ func TestCurrentAffinity(t *testing.T) {
 		{"other kind", "/registry/pods/default/x", stored(old), stored(old)},
 		{"broken", "/registry/persistentvolumes/y", []byte("k8s\x00\xff"), []byte("k8s\x00\xff")},
 	} {
-		if got := currentAffinity(tc.key, tc.in); !bytes.Equal(got, tc.want) {
+		if got := currentVolume(tc.key, tc.in); !bytes.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}

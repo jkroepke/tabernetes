@@ -67,6 +67,11 @@ containerd as the runtime of such a node, because that runs its pods.
 default of CRI-O, and runc does on a node in Docker: on an emulated CPU, crun
 takes a third of the time. Some of its error messages read differently.
 
+A pod there can use a [PersistentVolumeClaim](Pods#persistentvolumeclaims) of the class
+`standard`. The data is in the storage of your browser, so it is still there after
+`unjoin`, and a pod of a tab or of another such node can go on with it. When the tab of
+the node closes, up to the last 3 seconds of writes are lost.
+
 It is there to look at how a real node works, and it is much slower than the
 kubelet of a tab: the node is Ready 1 to 5 seconds after `join --here`, plus the
 download of the first 45 MB of its image, and CoreDNS a few seconds later. It

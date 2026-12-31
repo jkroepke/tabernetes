@@ -102,7 +102,7 @@ func loadState() *savedState {
 		return nil
 	}
 	if st.Addons != addonsHash() { // from another build
-		if etcd, err := etcdshim.Map(st.Etcd, currentAffinity); err == nil {
+		if etcd, err := etcdshim.Map(st.Etcd, currentVolume); err == nil {
 			st.Etcd = etcd
 		}
 		// The address of the kube-apiserver up to v2.2.0: it would stay an endpoint

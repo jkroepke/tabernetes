@@ -27,20 +27,23 @@ import (
 // works like an external provisioner of a CSI driver or the local-path
 // provisioner of kind: once the scheduler chose a node for the first pod of
 // a claim (WaitForFirstConsumer), it creates a PersistentVolume of the type
-// local, and the PV controller of kube-controller-manager binds the two. A
+// csi, and the PV controller of kube-controller-manager binds the two. A
 // released volume of the reclaim policy Delete goes, with its data.
 //
 // The data is in the origin private file system (OPFS) of the browser,
 // in tabernetes/volumes/<PV name>, so every tab of this browser has it and it
-// survives a reload. The PV has a node affinity to the role browser: the
-// nodes from join cannot reach it, and neither can a browser elsewhere (join --remote), which has the role
-// too (guestLabel). The pod worker loads the files at the
+// survives a reload. The PV has a node affinity to the nodes that can reach it: the
+// tabs (the role browser, but not a browser elsewhere, join --remote, which has the role
+// too: guestLabel), and the nodes of join --here (volumeLabel). The pod worker loads the files at the
 // start and writes back what changed every few seconds and when the pod
-// stops (ctab/podworker.ts).
+// stops (ctab/podworker.ts). On a node of join --here, the kubelet mounts the volume with the CSI driver
+// of the agent (node/agent/csi.go). No attacher: the browser lets only one of them open a volume.
 
 const (
 	provisionerName = "tabernetes.dev/opfs"
-	volumesPath     = "/var/lib/tabernetes/volumes/" // what the PV shows; the data is in OPFS
+	csiDriverName   = "opfs.tabernetes.dev" // addons/storage.yaml and node/agent/csi.go
+	// The kubelet gives a node this label when the driver runs on it (csiTopology in csi.go).
+	volumeLabel = "topology.opfs.tabernetes.dev/tab"
 	// annotations of the PV controller and the scheduler
 	annProvisioner   = "volume.kubernetes.io/storage-provisioner"
 	annSelectedNode  = "volume.kubernetes.io/selected-node"
@@ -175,26 +178,32 @@ func newVolume(pvc *corev1.PersistentVolumeClaim, sc *storagev1.StorageClass) *c
 				Kind: "PersistentVolumeClaim", APIVersion: "v1",
 				Namespace: pvc.Namespace, Name: pvc.Name, UID: pvc.UID, ResourceVersion: pvc.ResourceVersion,
 			},
-			PersistentVolumeSource: corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: volumesPath + name}},
-			// every tab node has the OPFS of the browser, no node from join
-			NodeAffinity: volumeAffinity(),
+			PersistentVolumeSource: volumeSource(name),
+			NodeAffinity:           volumeAffinity(),
 		},
 	}
 }
 
-func volumeAffinity() *corev1.VolumeNodeAffinity {
-	return &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
-		MatchExpressions: []corev1.NodeSelectorRequirement{
-			{Key: roleBrowser, Operator: corev1.NodeSelectorOpExists},
-			{Key: guestLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
-		},
-	}}}}
+func volumeSource(name string) corev1.PersistentVolumeSource {
+	return corev1.PersistentVolumeSource{CSI: &corev1.CSIPersistentVolumeSource{Driver: csiDriverName, VolumeHandle: name}}
 }
 
-// currentAffinity gives a stored volume of an older build the node affinity of
-// this one. Up to v2.2.0 a tab had the label kubernetes.io/os=browser and the
-// volumes selected it, and the API does not let an affinity change.
-func currentAffinity(key string, v []byte) []byte {
+// volumeAffinity selects the nodes that have the OPFS of this browser.
+func volumeAffinity() *corev1.VolumeNodeAffinity {
+	return &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
+		{MatchExpressions: []corev1.NodeSelectorRequirement{
+			{Key: roleBrowser, Operator: corev1.NodeSelectorOpExists},
+			{Key: guestLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
+		}},
+		{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: volumeLabel, Operator: corev1.NodeSelectorOpExists}}},
+	}}}
+}
+
+// currentVolume gives a stored volume of an older build the source and the node
+// affinity of this one, because the API lets neither change. Up to v2.2.0 a tab had
+// the label kubernetes.io/os=browser and the volumes selected it. Until the nodes of
+// join --here got volumes, the source was local, for which the kubelet needs a directory.
+func currentVolume(key string, v []byte) []byte {
 	if !strings.HasPrefix(key, "/registry/persistentvolumes/") || !bytes.HasPrefix(v, protoMagic) {
 		return v
 	}
@@ -205,6 +214,7 @@ func currentAffinity(key string, v []byte) []byte {
 			return raw
 		}
 		pv.Spec.NodeAffinity = volumeAffinity()
+		pv.Spec.PersistentVolumeSource = volumeSource(pv.Name)
 		b, err := pv.Marshal()
 		if err != nil {
 			return raw

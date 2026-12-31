@@ -85,6 +85,10 @@ kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/reader --timeout=60s
     await check("a real node joins, and its pod reaches the Service", `kubectl rollout status -n kube-system deploy/coredns --timeout=90s &&
 { kubectl get pod onnode >/dev/null 2>&1 || kubectl run onnode --image busybox --overrides '{"spec":{"nodeName":"node-1"}}' -- sleep 600; } &&
 kubectl wait --for=condition=Ready pod/onnode --timeout=90s && kubectl exec onnode -- wget -T 10 -qO- http://web`, /Welcome to nginx/, 120000);
+    // its PersistentVolume is from the old build, which had no volumes for these nodes (currentVolume in provision.go)
+    await check("and a pod there has the volume", `kubectl delete pod reader --ignore-not-found; kubectl apply -f - <<'EOF'${pod("onnode2", "cat /d/f").replace("spec:", "spec:\n  nodeName: node-1")}
+EOF
+kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/onnode2 --timeout=60s; kubectl logs onnode2`, /^from-the-old$/m, 60000);
   } finally {
     await tab.close();
     server.close();

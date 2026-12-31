@@ -91,3 +91,33 @@ test("machine: the kernel has Web Crypto for kernel TLS", { skip }, async () => 
   const { machine, output } = await start(handles(), "grep -A 4 gcm-aes-webcrypto /proc/crypto; echo end");
   try { assert.match(await output(/end/), /^priority +: 400$/m); } finally { machine.close(); }
 });
+
+// as the agent of a node does it (node/agent/csi.go): the mount is in the namespace of the container only
+test("machine: a volume that a program mounts by itself", { skip, timeout: 60000 }, async () => {
+  const h = handles(), late = handles(), store = { open: async () => late };
+  let closed = 0;
+  for (const f of [late.data, ...late.index]) f.close = () => closed++;
+  const files = (x) => [...openVolume(copy(x)).files].filter(([p]) => p).map(([p, f]) => `${p}:${f.size}`).sort();
+  const { machine, container, output } = await start(h, "mkdir /m; echo up; sleep 1000");
+  const run = async (script) => {
+    const p = await container.exec(["sh", "-c", script]);
+    let out = "";
+    p.listen((_, b) => { out += new TextDecoder().decode(b); });
+    return [(await p.exited), out];
+  };
+  await output(/up/);
+  const first = await machine.attach("late", store, { container: 0, path: "/m" });
+  assert.deepEqual(await run(`mount -t tabfs -o index=${first},export v /m && echo one > /m/a`), [0, ""]);
+  await machine.sync();
+  assert.deepEqual(files(late), ["a:4"], "a sync of the machine saves it");
+  assert.deepEqual(await run("echo two > /m/b; umount /m"), [0, ""]);
+  assert.deepEqual(files(late), ["a:4", "b:4"], "and its unmount");
+  machine.detach(first);
+  assert.equal(closed, 3);
+  await machine.sync(); // without it
+  const second = await machine.attach("late", store, { container: 0, path: "/m" });
+  assert.notEqual(second, first);
+  assert.deepEqual(await run(`mount -t tabfs -o index=${second},export v /m; cat /m/a /m/b`), [0, "one\ntwo\n"]);
+  machine.close();
+  assert.equal(closed, 6);
+});

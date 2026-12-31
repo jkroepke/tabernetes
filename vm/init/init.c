@@ -1973,6 +1973,22 @@ static void sync_volumes(void) {
   }
 }
 
+#define TABFS_MAGIC 0x54414246
+
+// sync_mount hands over the tree of a persistent volume that a program of
+// container i mounted by itself, in its own mount namespace (join --here).
+static void sync_mount(int i, const char *path) {
+  if (i < 0 || i >= nctrs || !ctr_running(ctrs[i])) return;
+  char at[640];
+  snprintf(at, sizeof(at), "/proc/%d/root%s", ctrs[i]->proc.pid, path);
+  int fd = open(at, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return;
+  // not the file system below it, when the volume is not mounted yet or not anymore
+  struct statfs fs;
+  if (fstatfs(fd, &fs) == 0 && fs.f_type == TABFS_MAGIC) syncfs(fd);
+  close(fd);
+}
+
 // each_entry calls f for the entries of the directory at until it fails.
 static int each_entry(int at, int (*f)(int at, const char *name, void *arg), void *arg) {
   int fd = openat(at, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC), rc = 0;
@@ -2094,7 +2110,8 @@ static void ctr_renew(int i, const char *options, const char *root) {
 // command runs a line of the page: "start <i>", "kill <i> <signal>", "add <i>
 // <path>" (kubectl debug: a container in a file), "mount <options> <path>"
 // (the image of that container), "update <i> <path> <volume>" (new files for a
-// ConfigMap), "sync" (the page writes the persistent volumes back: tabfs hands
+// ConfigMap), "syncfs <i> <path>" (a volume that container i mounted, before a
+// "sync"), "sync" (the page writes the persistent volumes back: tabfs hands
 // the tree of a volume to the host at a sync), "memory <bytes>" (the limit of
 // the RAM: the kernel takes pages up to it when it needs them), "renew <i>
 // <options> <path>" (a container that starts again, with the files of its image).
@@ -2105,6 +2122,8 @@ static void command(char *line) {
   if (!strcmp(line, "sync")) {
     sync_volumes();
     report("synced");
+  } else if (sscanf(line, "syncfs %d %511s", &i, path) == 2) {
+    sync_mount(i, path);
   } else if (sscanf(line, "memory %lld", &memory) == 1) {
     if (set_memory(memory) < 0) report("memory %lld %s", memory, err_msg);
     else report("memory %lld", memory);

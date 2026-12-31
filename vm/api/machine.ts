@@ -52,6 +52,8 @@ interface OpenVolume extends MachineVolume {
   opened?: ReturnType<typeof openVolume> | null;
   /** it was not saved */
   failed?: { message: string; at: number } | null;
+  /** of attach: where a program of this container has mounted it */
+  mounted?: { container: number; path: string };
 }
 /** The user of a process. */
 export interface Identity { uid: number; gid: number; groups: number[] }
@@ -470,6 +472,42 @@ export class Machine {
    */
   share(image: Pick<MachineImage, "layers">) { return this.mounts.push(tabfsLayers(image)) - 1; }
 
+  /**
+   * Opens a volume that a program of the machine mounts by itself, while the machine runs (mount -t tabfs
+   * -o index=<the number that this returns>,export). It is saved like the volumes of configure.
+   * @param store opens the files of the volume
+   * @param mounted where the program mounts it, and in which container
+   */
+  async attach(name: string, store: VolumeStore, mounted: { container: number; path: string }) {
+    if (/\s/.test(mounted.path)) throw new WebtuxError("invalid-options", `${mounted.path} is no place for a volume`);
+    const handles = await store.open(name), close = () => { for (const h of [handles.data, ...handles.index]) h.close(); };
+    if (this.state === "closed") { close(); throw closed(); }
+    let opened: ReturnType<typeof openVolume>;
+    try {
+      opened = openVolume(handles, { onWarn: () => {} }); // as in openVolumes
+    } catch (e) {
+      close();
+      throw e;
+    }
+    const id = this.mounts.length;
+    this.mounts.push([{ index: filesIndex(opened.files, this.settings.storage).index, blob: opened.blob }]);
+    opened.files = null!; // as in #volumes
+    this.stores.set(id, { name, opened, mounted });
+    this.pageStores[id] = opened.store;
+    this.#writeBackSoon();
+    return id;
+  }
+
+  /** Closes a volume of attach. The program has saved it (syncfs) and unmounted it before. */
+  detach(id: number) {
+    const v = this.stores.get(id);
+    if (!v?.mounted) return;
+    v.opened?.close();
+    this.stores.delete(id);
+    delete this.pageStores[id];
+    this.mounts[id] = null;
+  }
+
   // ---- the start ----
 
   // Starts a container with onOutput. The first ones go with the configuration.
@@ -679,6 +717,7 @@ export class Machine {
   // sync(2) in the machine
   #sync() {
     const done = new Promise<void>((r) => this.syncs.push(r));
+    for (const { mounted } of this.stores.values()) if (mounted) this.command(`syncfs ${mounted.container} ${mounted.path}`);
     this.command("sync");
     return done;
   }
@@ -781,7 +820,7 @@ export class Machine {
     if (this.state === "closed") return;
     this.state = "closed";
     clearTimeout(this.writeBackTimer);
-    for (const v of this.volumes.values()) { v.opened?.close(); v.opened = null; }
+    for (const v of [...this.volumes.values(), ...this.stores.values()]) { v.opened?.close(); v.opened = null; }
     this.onConsole = () => {};
     this.booted?.(closed());
     this.vm?.halt();

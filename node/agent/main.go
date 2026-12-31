@@ -928,6 +928,13 @@ failCgroupV1: false
 		if snapshots, err = startSnapshotter(); err != nil {
 			log.Printf("the images go into the memory of the node: %v", err)
 		}
+		// without a key, the volumes of the cluster are in another browser, or the page is older
+		if key := os.Getenv(volumeKeyEnv); key != "" {
+			_ = os.Unsetenv(volumeKeyEnv) // not for the kubelet and containerd
+			if err := startVolumes(tok.Name, key); err != nil {
+				log.Printf("no persistent volumes on this node: %v", err)
+			}
+		}
 	}
 	containerdConfig := "version = 4\n" + snapshots +
 		"[plugins.'io.containerd.cri.v1.images']\n" +

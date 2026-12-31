@@ -27,7 +27,7 @@ import { ip4, ip4u, qname } from "../vm/host/addr.ts";
 import { compileFor } from "../vm/host/ahead.ts";
 import { HOST, PORT, UDP } from "../vm/host/flows.ts";
 import { run as runCPU } from "../vm/host/kernelworker.ts";
-import type { FileSpec, ImageRef } from "../vm/api/public.ts";
+import type { FileSpec, ImageRef, VolumeStore } from "../vm/api/public.ts";
 import type { Images, Mirror, PullOptions } from "../vm/api/images.ts";
 import type { Unzstd } from "../vm/api/layers.ts";
 import type { Network, TCPConnection } from "../vm/host/tcpip.ts";
@@ -60,6 +60,8 @@ export interface NodeHost {
   nextID(): number;
   /** opens the layers of an image for the machine */
   openLayers(image: PulledImage): Promise<MachineImage>;
+  /** opens the persistent volumes of this browser */
+  volumeStore: VolumeStore;
   /** a message to Go */
   post: Send;
   /** the connections and flows, by id */
@@ -754,7 +756,7 @@ const nodeHost: NodeHost = {
   get images() { return images; },
   get internet() { return internet(); },
   nextID: () => --outbound,
-  openLayers, post, conns, wire, setInternet, FETCH, uplink,
+  openLayers, volumeStore: volumeStore as VolumeStore, post, conns, wire, setInternet, FETCH, uplink,
 };
 
 // The messages of the direct port, in the order in which they were sent:

@@ -50,6 +50,8 @@ export interface NodeOptions {
   token: string;
   /** how many CPUs it may use */
   cpus?: number;
+  /** whether its pods get the persistent volumes of this browser: those of the cluster are here */
+  volumes?: boolean;
   /** whether the agent shows all that the kubelet and containerd log */
   verbose?: boolean;
   /** for the flows between its pods and those of the tabs (nodePeer in links.ts) */
@@ -64,7 +66,7 @@ export interface NodeOptions {
 }
 
 /** Starts a node. */
-export function nodeVM({ vm, image, info, token, cpus = CPUS, verbose = false, uplink, onChannel, log, progress, pulled }: NodeOptions): NodeVM {
+export function nodeVM({ vm, image, info, token, cpus = CPUS, verbose = false, volumes = false, uplink, onChannel, log, progress, pulled }: NodeOptions): NodeVM {
   let isReady!: () => void, isOver!: (e: Error) => void;
   const whenReady = new Promise<void>((resolve, reject) => { isReady = resolve; isOver = reject; });
   whenReady.catch(() => {}); // the caller may never await it
@@ -98,13 +100,16 @@ export function nodeVM({ vm, image, info, token, cpus = CPUS, verbose = false, u
     void handle.stop();
   }
 
+  // The agent finds the key in its environment. An older one does not look, and has no volumes.
+  const volumeKey = volumes ? crypto.randomUUID() : undefined;
+  const env = [...(verbose ? ["TABERNETES_VERBOSE=1"] : []), ...(volumeKey ? [`TABERNETES_VOLUMES=${volumeKey}`] : [])];
   const api = vmAPI({ ...vm, node: true });
   const handle: Handle = api.start({
-    node: true, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(mirrorsIn(vm.images)).map(([domain, m]) => [domain, mirrorEndpoint(m)])),
+    node: true, volumeKey, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(mirrorsIn(vm.images)).map(([domain, m]) => [domain, mirrorEndpoint(m)])),
     hostname: info.name, ip: info.ip, gateway: "100.80.0.1", memory: MEMORY, cpus,
     resolvConf: "nameserver 100.80.0.1\n",
     hosts: `127.0.0.1\tlocalhost\n${info.ip}\t${info.name}\n`,
-    containers: [{ name: "node", image, args: [token], env: verbose ? ["TABERNETES_VERBOSE=1"] : [], console: true, pullPolicy: "IfNotPresent" }],
+    containers: [{ name: "node", image, args: [token], env, console: true, pullPolicy: "IfNotPresent" }],
     start: ["0"],
     // The packets go through the firewall one by one. The kubelet adds its first rule while it has
     // connections, and of two packets in one batch, Linux drops the second one of a connection that
@@ -123,6 +128,7 @@ export function nodeVM({ vm, image, info, token, cpus = CPUS, verbose = false, u
       log(text);
     },
     log: () => {},
+    unsaved: (volume, message) => log(`The volume ${volume} is not saved: ${message}\n`),
     exit: (i, code, message) => failed(message || `the node ended with exit code ${code}`),
     error: failed,
     dial(id) {

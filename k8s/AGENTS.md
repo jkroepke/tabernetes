@@ -175,8 +175,10 @@ request. Paths start at the root of the repository, or are names of files in `k8
 - **PersistentVolumes in OPFS** (`provision.go`, `ctab/volumes.ts`,
   2026-11-27): the StorageClass `standard` (addons/storage.yaml, default,
   `WaitForFirstConsumer`) belongs to a provisioner in the control plane,
-  like an external provisioner: it creates a `local` PV with a node
-  affinity to the role `browser` (tab nodes come and go, OPFS is the
+  like an external provisioner: it creates a `csi` PV (since 2026-12-31, for the nodes of
+  `join --here`; `local` before) with a node
+  affinity to the role `browser` without guests, or to the label that the CSI driver of a
+  node sets (nodes come and go, OPFS is the
   same for all of them), and deletes a released one with its data. A volume
   is a mount of tabfs with the option `export`: the worker writes the changes
   back every 3 s and on `flush` (vm.ts `stop` waits for it, at most 9 s; a
@@ -196,7 +198,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
   Chromium, a file of 400 MiB: memory of the browser +1055 -> +250 MiB,
   longest pause of the pod 260 -> 30 ms, start of the next pod 2.7 -> 0.2 s.
   A volume of the old format (`index-N.json`, a file per file) is taken over
-  at its first use: test that with a volume that the release before wrote,
+  at its first use, and the PV of an older build is rewritten in the etcd snapshot (`currentVolume`),
+  because the API lets nobody change its affinity: test that with a volume that the release before wrote,
   the first version deleted the old files after a failed conversion. The
   sync access handles are exclusive, a second pod or tab gets "the volume is
   in use". Go allows one pod per volume at a
