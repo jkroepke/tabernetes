@@ -1004,9 +1004,9 @@ What is easy to break:
 - The init container of flannel writes the plugin to `/opt/cni/bin`, and a pod that starts at this moment fails the
   same way ("text file busy"). So the node image has the plugin in a directory of its own. Since 2026-12-31 the init
   container `install-cni` copies it from there, for nodes in Docker: the container `install-cni-plugin` of the upstream
-  manifest is gone, with its image. Headless Chromium, cloud, 5
-  rounds in turns, medians from the command on: the pod of flannel is Ready after 9.8 -> 9.0 s, CoreDNS after 14.0 -> 13.3 s, and
-  the browser takes 40.7 -> 39.3 s of CPU.
+  manifest is gone, with its image. M4, headless Chrome,
+  10 rounds in turns, medians, with one read of the image list in the agent instead of three: the start takes 13.4 -> 12.7 s of
+  CPU, and the pod of flannel is Ready after 2.87 -> 2.64 s, both in all rounds. The other pods are Ready as before.
 - The kubelet looked once per second whether a container has ended. With the feature gate `EventedPLEG` (alpha),
   containerd tells it. In Kubernetes 1.38 such an event only makes the kubelet look at this pod at once, and it still
   looks at all of them every second. Check again at a new containerd: when it sets `Timestamp` in its answer to
