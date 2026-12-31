@@ -76,17 +76,18 @@ decided something.
 
 - **Volumes of a node in Docker** (`addons/local-path-storage.yaml`, 2026-12-31): Joe wanted the local-path-provisioner of
   Rancher, as a DaemonSet for these nodes only. A Deployment would have a Pending pod in every cluster without one.
-  - Upstream has the leader election off in its code and no mode for one node, so with several nodes each copy works on every claim.
-    Mostly that is harmless: the name of the helper pod and that of the PV come from the claim, both copies take "already exists" for
-    success, and `mkdir -p` and `rm -rf` may run twice. A copy that is late can find the helper pod gone. Then the claim
-    has a `ProvisioningFailed` event although it is bound (in the CI, 2 of 4 claims with two nodes). `docker.cjs` prints these events.
-  - Known and left, from the source: a copy that cannot create the PV in 5 tries deletes the directory, without a look whether another
-    copy made the PV. For that it has to lose the kube-apiserver right after the helper pod, and get it back while it deletes.
+  - **One copy works at a time** (`leader.go`, Joe, 2026-12-31): upstream has the leader election off in its code, and its image has no shell. So the
+    agent of the node is the entry of the container (a `hostPath`): it waits for a Lease and runs the provisioner while its pod has it.
+    Before, every copy worked on every claim: 2 of 4 claims in the CI had a `ProvisioningFailed` event although they were bound.
+  - The provisioner deletes a directory when it cannot create the PV for 40 seconds, without a look whether another copy made the PV. So a copy
+    without a connection ends after 18 seconds, and the next one starts after 30. The Lease of a pod that is deleted is free at once: its token
+    ends with it, at most 10 seconds later. So nobody waits after a reload.
+  - The images of v3.3.0 set the label, but have no `tabernetes leader`: the pod ends again and again on a paired node of that release.
   - The token of the provisioner may create pods on every node, and it is on each Docker node, not on one as upstream.
   - The PV has only the name of its node. After a reload, the names start again at node-1, also for `join --here`.
   - The label `tabernetes.dev/node-type=docker` comes from the kubelet (`main.go`). `allowedTopologies` of the StorageClass has it too:
     without that, the scheduler may give a claim to a tab, where a `hostPath` is an empty directory.
-  - No readiness probe: `/ready` lists five kinds of objects each time, on the one thread of the control plane.
+  - No probes: a copy that waits does not answer, and `/ready` lists five kinds of objects each time, on the one thread of the control plane.
   - Its images are not in the node image, because `join --here` would download them too.
 
 ## The pods of a node in Docker and those in browsers

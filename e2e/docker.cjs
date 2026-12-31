@@ -143,7 +143,7 @@ EOF`);
     }, await joinByCall());
     check("cluster.join, accept and Ready, beside the first node", nodes === "connected", nodes);
     const second = container;
-    // now two provisioners see every claim, and both work on it
+    // one of the two provisioners works
     r = await tab.sh("kubectl rollout status -n local-path-storage ds/local-path-provisioner --timeout=60s", 70000);
     check("a local-path-provisioner on each node", !r.code, r.out);
     const several = ["one", "two", "three", "four"];
@@ -156,7 +156,10 @@ EOF`);
     r = await tab.until("kubectl get pv --no-headers", (x) => !/default\/(one|two|three|four)/.test(x.out), 60000);
     check("and their volumes go", r.ok, r.out);
     r = await tab.sh("kubectl get events -A --no-headers");
-    console.log(r.out.split("\n").filter((l) => /rovision|VolumeFailedDelete/.test(l)).join("\n"));
+    const wrong = r.out.split("\n").filter((l) => /ProvisioningFailed|VolumeFailedDelete/.test(l)).join("\n");
+    check("without an event of a second provisioner", !wrong, wrong);
+    const holder = async () => (await tab.sh("kubectl get lease -n local-path-storage local-path-provisioner -o jsonpath='{.spec.holderIdentity}'")).out.trim();
+    const leader = await holder();
 
     // which node has the connections of the pod to this machine
     const open = `:${TCP.toString(16).toUpperCase()} 01 `;
@@ -180,6 +183,11 @@ EOF`);
     await outside("through the second node");
     r = await tab.until("kubectl get nodes --no-headers", (x) => !x.out.includes(name), 30000);
     check("docker stop takes the node away", r.ok, r.out);
+    // the provisioner of the first node had the Lease
+    await tab.sh(`kubectl apply -f - <<'EOF'\n${claim("later")}${claimed("later-write", "echo kept > /v/file")}\nEOF`);
+    r = await succeeded("later-write");
+    const now = await holder();
+    check(`the other local-path-provisioner takes over: ${leader} -> ${now}`, r.ok && leader && now && now !== leader, `${r.out}\n${await about("later")}`);
     await hold(2);
     const answered = await joinByCall();
     // only its agent has to run for this, not its kubelet
