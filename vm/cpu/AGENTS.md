@@ -654,12 +654,9 @@ module: a pod does not pay for it.
   page, none of 9268 after it; the check `modules` of `../test/user/smptest.c`).
 - **Say that you have it, a fence, then read the code.** The CPU that changes code writes it first and looks then who has
   it (`ran_on`). Whoever keeps something of the code marks that first and reads the code again behind a fence, as
-  `hot::read_again` and `share::know` do. `inline_helper` marked its page (`PAGE_INL`) after it had compared the function: a
+  `hot::decoded` and `share::know` do. `inline_helper` marked its page (`PAGE_INL`) after it had compared the function: a
   change between the two reached nobody, and the CPU went on with the old function in the place of its call. That window is some
   nanoseconds: not seen in 1.3 million changes in Node.js, and at the first one when the CPU waits there for the change.
-  One fence is enough for all instructions that `hot::first_run` decodes at once, 4.9 on average (2026-12-31): it is 15 ns on x86, and a node
-  decodes 9.6 million until its first pod answers. The second look is a single one: a loop until nothing changed held a CPU up for 67 ms and more
-  while another one wrote to the page.
 - **The order of memory.** A load or a store without an order is one of Wasm without an order. x86 keeps
   those in order, on an Arm computer they are what the program expects of one. LDAR, STLR, LDAPR, the
   exclusives and the LSE atomics are atomic accesses, which are sequentially consistent in Wasm; DMB, DSB and
@@ -696,6 +693,10 @@ module: a pod does not pay for it.
   5.00 / 6.77, Java 5.75 / 15.5 -> 5.59 / 16.5 (Node.js on 4 cloud cores, 5 rounds), and an idle node takes 178 -> 184 ms
   of CPU per second (Chromium, two nodes side by side, 7 windows of 20 s). A page is compiled once its interpretation
   cost as much as the compile, so a bit sooner or later is the same.
+- **Tried and dropped: one fence for all instructions up to the next jump** in `hot::first_run`, instead of one for each (2026-12-31). It is 4.9
+  times fewer, and a node decodes 9.6 million instructions until its first pod answers. A fence is 15 ns on x86 (cloud machine), but 0.24 ns in Chrome
+  on the M4. There the node showed no gain in 5 rounds, and `pgbench` with 4 writing clients took 5 to 15 % longer for the same CPU time, maybe by chance.
+  The second look at the words must be a single one: a loop until nothing changed held a CPU up for 67 ms and more while another one wrote to the page.
 - **Seven ideas from reading the code, counted and dropped** (2026-12-31, cloud machine, x86; the node: `join --here` with 4 CPUs for 50 s, with
   nginx, PostgreSQL, `pgbench` and six more pods). Each would save less than 0.1 % of the time:
   - `flush_range` leaves the entries of other pages alone: 26,400 of code and 7,200 of data in the node were lost for nothing, one walk each.

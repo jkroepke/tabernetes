@@ -918,22 +918,23 @@ pub static mut ST_PC: u64 = 0;
 /// the address of the page that runs
 pub const PAGE: *mut u64 = PAGE_AT as *mut u64;
 
-/// what `first_run` read of the page
-#[cfg(feature = "smp")]
-static mut READ: [u32; 1024] = [0; 1024];
-
-/// The instructions of a page from `from` to `to` were decoded from READ. A CPU that changes the code writes it
-/// first and looks then who has decoded it (`ran_on`). So what is read after a fence is what the memory has, or
-/// its change is one of this CPU, too. One fence is enough for all of them, because all are decoded before it. And
-/// one look is: until none of them changed, a program that writes to one all the time could hold up this CPU.
-#[cfg(feature = "smp")]
-unsafe fn read_again(ops: *mut Uop, words: *const u32, from: usize, to: usize) {
-    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-    for i in from..to {
-        let now = words.add(i).read_volatile();
-        if now != READ[i] {
-            *(ops.add(i) as *mut u64) = prepare(now, i as u32);
+/// Decodes an instruction for the first time.
+#[inline(always)]
+unsafe fn decoded(to: *mut Uop, word: *const u32, i: u32) -> u64 {
+    let mut insn = word.read_volatile();
+    loop {
+        let op = prepare(insn, i);
+        *(to as *mut u64) = op;
+        if !cfg!(feature = "smp") {
+            return op;
         }
+        // A CPU that changes the code writes it first and looks then who has decoded it (`ran_on`)
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        let now = word.read_volatile();
+        if now == insn {
+            return op;
+        }
+        insn = now;
     }
 }
 
@@ -946,13 +947,7 @@ pub unsafe fn first_run(p: *mut Uop) {
     let from = p.offset_from(ops) as usize;
     let mut i = from;
     loop {
-        let insn = words.add(i).read_volatile();
-        #[cfg(feature = "smp")]
-        {
-            READ[i] = insn;
-        }
-        let op = prepare(insn, i as u32);
-        *(ops.add(i) as *mut u64) = op;
+        let op = decoded(ops.add(i), words.add(i), i as u32);
         let kind = op as u16;
         i += 1;
         // (what is behind the last one is decoded)
@@ -960,8 +955,6 @@ pub unsafe fn first_run(p: *mut Uop) {
             break;
         }
     }
-    #[cfg(feature = "smp")]
-    read_again(ops, words, from, i);
     join(ops, from.saturating_sub(LONGEST - 1), i);
 }
 
