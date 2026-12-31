@@ -550,19 +550,17 @@ request. Paths start at the root of the repository, or are names of files in `k8
   manager sleeps 20-40 ms between two controllers, Go goes idle and the
   messages of the tabs get through, and all controllers still run ~1.2 s
   after the start: a first pod in the 1.5 s after the prompt came 0.4 to 0.5 s sooner.
-- **The code of the first `kubectl run` is compiled while it is typed**
-  (`warm.go`, 2026-12-25): V8 compiles a Wasm function at its first call,
-  and the first `kubectl run` of a visit took ~140 ms longer than the
-  second one (kubectl itself, validation and admission of a pod, the token
-  of the service account). At the first key of a terminal the control
-  plane runs `kubectl run` as a dry run (client, then server), asks for a
-  token that nobody gets, and runs `kubectl get pods` (0.3-0.5 s
-  together). Before each of the four it waits until Go is quiet, and it
-  stops when a command line runs. On a return visit the first pod answers 0.12 s
-  sooner. What did not work: the same steps without the wait
-  made a first visit slower (2341 -> 2523 ms), because the controllers
-  still start then and Go has one thread. Started by itself once Go was
-  quiet, it met the real command 4 s after the prompt (2344 -> 2430 ms).
+- **The control plane warms up by itself** (`settle` and `warmUp` in `warm.go`, 2026-12-31): V8 compiles a Wasm
+  function at its first call, so the first kubectl of a visit took ~100 ms longer than the next one (kubectl
+  itself, validation and admission of a pod, the token of the service account). Once Go was idle for a second after
+  the start, it runs `kubectl run` and `kubectl apply` as dry runs on the server, asks for a token that nobody gets,
+  and runs `kubectl get pods`. Then it collects the garbage, once and only without a pod. A key in a terminal
+  starts the warm-up sooner. Until 2026-12-31 only the key did (since 2026-12-25), so a pasted command, a link and
+  the npm API had no warm-up, and without the `apply` the first `kubectl create -f` still took ~40 ms longer. A
+  control plane that wakes up from hibernation warms up too, its worker has no compiled code. Before each of the
+  four it waits until Go is quiet, and it stops when a command line runs in any tab. What did not work: the same
+  steps without the wait made a first visit slower (2341 -> 2523 ms), because the controllers still start then
+  and Go has one thread. `kubectl run --dry-run=client` before the others adds nothing.
   V8 has compilation hints for Wasm (which functions to compile early, on
   other threads), but Chrome 159 has them behind a flag.
 - **Time to the prompt** (2026-11-14): the shared worker is busy all the
@@ -704,7 +702,7 @@ request. Paths start at the root of the repository, or are names of files in `k8
     than Green Tea.
     The first one after the boot came after 10-30 MiB of commands, in some
     builds in the middle of the first `kubectl run`. Now it runs once the
-    controllers have started and the worker is idle (`collectWhenIdle`), if
+    controllers have started and the worker is idle (`settle`), if
     there is no pod yet: the first pod came ~90 ms sooner. A command typed in
     that moment (~1.4 s after the prompt) waits ~80 ms.
   - `registerResourceHandlers` was one function of 130 KB of Wasm that only

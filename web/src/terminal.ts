@@ -672,7 +672,7 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
       if (/[\r\n]/.test(data)) restart();
       return;
     }
-    // The first key: Go warms up while the command is typed (warm.go).
+    // The first key: Go warms up now, if it has not yet by itself (warm.go).
     if (!typed) {
       typed = true;
       session.typing();
