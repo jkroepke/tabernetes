@@ -144,6 +144,7 @@ func boot() (*cluster, error) {
 	shim, err := etcdshim.Start(l, opts)
 	must(err)
 	flushState = shim.Flush
+	claimed := shim.FirstPut("/registry/persistentvolumeclaims/")
 	go func() { must(shim.Serve(l)) }()
 	// kube-apiserver calls the shim directly instead of over gRPC (one
 	// connection per resource, ~0.5 s of the boot).
@@ -197,7 +198,7 @@ func boot() (*cluster, error) {
 		close(booted)
 		return c, nil
 	}
-	startControllers(250 * time.Millisecond)
+	startControllers(250*time.Millisecond, claimed)
 	close(booted)
 	status("ready")
 	current = c
@@ -284,14 +285,14 @@ func apiserverArgs() []string {
 
 // startControllers starts kube-controller-manager and kube-scheduler after
 // a delay. The status lines come at once: later ones would end up below the
-// prompt.
-func startControllers(after time.Duration) {
+// prompt. claimed is closed at the first write of a PersistentVolumeClaim.
+func startControllers(after time.Duration, claimed <-chan struct{}) {
 	status("starting kube-controller-manager")
 	status("starting kube-scheduler")
-	time.AfterFunc(after, runControllers)
+	time.AfterFunc(after, func() { runControllers(claimed) })
 }
 
-func runControllers() {
+func runControllers(claimed <-chan struct{}) {
 	// The scheduler first: it is ready ~0.3 s after its start when it has the
 	// thread to itself, but took ~2.5 s while the controller-manager started
 	// beside it, and a pod created at the prompt waited for it. The
@@ -301,13 +302,18 @@ func runControllers() {
 		fmt.Fprintln(os.Stderr, "tabernetes: kube-scheduler is not ready:", err)
 	}
 	// the provisioner of the StorageClass standard (provision.go), after the
-	// controllers have started and the first pods of a visitor
-	time.AfterFunc(8*time.Second, func() {
+	// controllers have started and the first pods of a visitor, or as soon as
+	// there is a claim that may need it
+	go func() {
+		select {
+		case <-claimed:
+		case <-time.After(8 * time.Second):
+		}
 		if err := runProvisioner(context.Background()); err != nil {
 			fmt.Fprintln(os.Stderr, "tabernetes: provisioner:", err)
 		}
-	})
-	// the same goes for the addresses of the load balancers (loadbalancer.go)
+	}()
+	// the 8 s go for the addresses of the load balancers, too (loadbalancer.go)
 	time.AfterFunc(8*time.Second, func() {
 		if err := runServiceController(context.Background()); err != nil {
 			fmt.Fprintln(os.Stderr, "tabernetes: service controller:", err)
