@@ -3,7 +3,7 @@
 // pods: two tabs with a real node each, pods on both, Services, cluster DNS and the VXLAN of
 // flannel between them. Takes about two minutes and 6 GB of memory. Needs playwright (NODE_PATH).
 // The first node has a CPU per core of this machine, at most 4. The page of the second one
-// forbids the frame that this needs, so it has one.
+// forbids the frame that this needs, so it has one. Its first mirror of Docker Hub is down.
 //
 //   node node.cjs [URL of page.mjs]
 //
@@ -24,7 +24,7 @@ const on = (n) => `--overrides '{"spec":{"nodeName":"node-${n}"}}'`;
   const tab = await openTab({ url });
   try {
     const second = await tab.context.newPage();
-    await second.goto(`${url}/?noframe`);
+    await second.goto(`${url}/?noframe&down=docker.io`);
     await prompt(second);
     await tab.type("join --here\r");
     const shown = await tab.shows((t) => /is Ready after|ended:|join: /.test(t), 120000).catch((e) => e.message);

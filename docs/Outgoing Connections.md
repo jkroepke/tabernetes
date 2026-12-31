@@ -50,6 +50,7 @@ flowchart LR
 | What goes out | Connections, in their default order | At the end |
 | --- | --- | --- |
 | [Images](Registry%20Mirrors) of the pods in the tab | `"backend"`, `"extension"`, `"node"` | the registry itself, if it sends CORS headers and needs no login |
+| Images of the pods on a node of [`join --here`](Joining%20Nodes#a-node-in-the-tab) | the servers of the same list | |
 | [TCP, UDP, ping and DNS](Internet%20for%20Pods) of these pods | `"backend"` with a token, `"node"` | only HTTP on port 80, to servers that send CORS headers |
 | Charts of `helm` from OCI registries | the first mirror or CORS proxy of the registry in the list of the images | the registry itself |
 | `git clone`, `git pull` and bases of kustomize on GitHub | the browser itself, and `"backend"` after the limit of GitHub | |

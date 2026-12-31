@@ -64,7 +64,8 @@ const ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.
 
 // ?old: a browser without JSPI, ?phone: one whose main pointer is a finger, ?noframe: no frames,
 // ?data: the URLs in data-* attributes, the old way to configure tabernetes.js, ?api: without a terminal,
-// ?own: without a shared worker, ?images=node,mirrors&broken=<registry>: the ways to the images in that order, and a mirror of a registry that answers nothing
+// ?own: without a shared worker, ?images=node,mirrors&broken=<registry>: the ways to the images in that order, and a mirror of a registry that answers nothing,
+// ?down=<registry>: such a mirror before the others, which still have that registry
 const page = (query) => `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -82,7 +83,7 @@ import * as tabernetes from "./tabernetes.js";
 const { createCluster, createNode, findExtension, invited } = tabernetes;
 const options = {
   terminal: ${query.has("api") ? "undefined" : 'document.getElementById("tabernetes")'},
-  assets: "/", css: false, ${env.BACKEND || query.has("nomirror") ? "" : env.MIRROR ? `outgoing: ${JSON.stringify({ images: [{ url: env.MIRROR }, "extension", "node"] })},` : waysTo({ ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) }, query.get("images"))} hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
+  assets: "/", css: false, ${env.BACKEND || query.has("nomirror") ? "" : env.MIRROR ? `outgoing: ${JSON.stringify({ images: [{ url: env.MIRROR }, "extension", "node"] })},` : waysTo({ ...mirrors(), ...(query.has("broken") && { [query.get("broken")]: "http://127.0.0.1:1" }) }, query.get("images"), query.get("down"))} hostname: "test", links: true, proxy: {}, backend: ${JSON.stringify(backend())},
   status: document.getElementById("tabernetes-status"), onNodes: (nodes) => { globalThis.lastNodes = nodes; },
   onProgress: (p) => { globalThis.firstProgress ??= p; globalThis.lastProgress = p; }, onStop: (how) => { globalThis.lastStop = how; },
   ${query.has("own") ? "sharedWorker: false," : ""}
@@ -99,9 +100,9 @@ const dataAttributes = () => `
   data-registry='${JSON.stringify(mirrors())}' data-hostname="test"`;
 
 // The option for the mirrors. A build before v3 has another one (bench/ and update.cjs run these).
-function waysTo(mirrors, images) {
+function waysTo(mirrors, images, down) {
   if (!fs.readFileSync(path.join(dist, "tabernetes.js"), "utf8").includes("outgoing.images")) return `registry: ${JSON.stringify(mirrors)},`;
-  return `outgoing: ${JSON.stringify({ images: (images ?? "mirrors,extension,node").split(",").map((way) => (way === "mirrors" ? mirrors : way)) })},`;
+  return `outgoing: ${JSON.stringify({ images: (images ?? "mirrors,extension,node").split(",").flatMap((way) => (way !== "mirrors" ? way : down ? [{ [down]: "http://127.0.0.1:1" }, mirrors] : mirrors)) })},`;
 }
 
 function backend() {
