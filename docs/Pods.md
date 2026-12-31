@@ -432,7 +432,8 @@ at its first use.
   it has the event `VolumeSaveFailed` (`kubectl describe pod`), which comes
   again every minute: what the pod wrote since the last save is lost if it
   ends.
-- The nodes from `join` cannot use these volumes.
+- The nodes from `join` cannot use these volumes. Those with Docker have
+  [volumes of their own](Joining%20Nodes#volumes-on-the-node).
 - Deleting the claim deletes the volume and its data (reclaim policy
   `Delete`).
 

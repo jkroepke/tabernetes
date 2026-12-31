@@ -52,6 +52,50 @@ A node of `join` leaves the cluster with its pods when its agent stops
 (Ctrl-C, `docker stop`): before it ends, it opens a data channel `bye` to
 every tab, and the tab drops the node.
 
+### Volumes on the node
+
+The StorageClass `standard` keeps its data in the browser, for the [pods of the tabs](Pods#persistentvolumeclaims).
+For pods on nodes of `join --docker` there is a second one, `local-path`, with the
+[local-path-provisioner](https://github.com/rancher/local-path-provisioner) that kind and k3s use, too:
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+spec:
+  storageClassName: local-path
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+spec:
+  containers:
+  - name: web
+    image: nginx
+    volumeMounts: [{name: data, mountPath: /usr/share/nginx/html}]
+  volumes:
+  - name: data
+    persistentVolumeClaim: {claimName: data}
+EOF
+```
+
+- The scheduler puts a pod with such a claim on a Docker node, without a `nodeName`. While there is
+  none, the pod stays `Pending`.
+- **The data stays on that node**, in `/opt/local-path-provisioner` of its container. Every later pod with the claim
+  runs there. No other node can read it.
+- **The data ends with the container.** With [`join --keep`](#paired-nodes) it survives a reload of the page and a
+  restart of the container. Without it, the node and its volumes are gone when you close the page, but the claim is
+  not: if a new node gets the same name, its pod starts there with an empty volume. Delete such claims.
+- Deleting the claim deletes the data. The size is not enforced.
+- The provisioner is the DaemonSet `local-path-provisioner` in the namespace `local-path-storage`. It runs only on
+  nodes with the label `tabernetes.dev/node-type=docker`, which the node agent sets. A paired node of an older release
+  does not have it: `kubectl label node node-1 tabernetes.dev/node-type=docker` adds it.
+
 ## A node in the tab
 
 `join --here` needs no other machine: the same node image runs in a Linux VM
