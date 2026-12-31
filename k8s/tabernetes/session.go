@@ -106,7 +106,6 @@ func openTab(host js.Value) (*session, error) {
 	sessions[s.name] = s
 	sessionsMu.Unlock()
 	go s.register()
-	go settle()
 	return s, nil
 }
 
@@ -283,7 +282,7 @@ func (s *session) api() js.Value {
 	// cwd(): the working directory of the shell
 	set("cwd", func([]js.Value) any { return s.sh.dir() })
 	// typing(): the first key of a visit, a command will follow
-	set("typing", func([]js.Value) any { go warmUp(); return nil })
+	set("typing", func([]js.Value) any { go s.warmUp(); return nil })
 	// cancel() stops the running command line (Ctrl-C)
 	set("cancel", func([]js.Value) any { s.sh.stop(); return nil })
 	return api
