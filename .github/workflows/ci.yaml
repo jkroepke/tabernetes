@@ -390,6 +390,27 @@ jobs:
           VALIDATE_SPELL_CODESPELL: true
           VALIDATE_YAML: true
 
+  # One check for all jobs of a pull request. It is skipped, which GitHub counts as passed,
+  # only when each of them succeeded: a job that never got a runner is no success either.
+  # Jobs that a pull request skips do not belong into needs, a skipped one is no success.
+  fail:
+    name: fail
+    if: cancelled() || !success()
+    needs:
+      - bundle
+      - go-tests
+      - vm-tests
+      - build
+      - image
+      - docker-node
+      - eslint
+      - super-lint
+    runs-on: ubuntu-26.04
+    permissions: {}
+    steps:
+      - name: A job failed, was cancelled or did not run
+        run: exit 1
+
   # Releases with semrel in release PR mode (.semrel.yaml, docs/Releasing.md): every push to
   # main opens or updates one pull request with the next version. The push that merges it
   # creates the tag.

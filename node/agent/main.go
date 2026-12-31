@@ -1023,14 +1023,19 @@ failCgroupV1: false
 	}
 	go syncCNI(ctx)
 	go supervise(ctx, "containerd", "containerd", "--config=/etc/tabernetes/containerd.toml")
-	go supervise(ctx, "kubelet", "kubelet",
+	kubeletArgs := []string{
 		"--bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf",
-		"--kubeconfig="+kubeletDir+"/kubeconfig",
-		"--config="+configFile,
-		"--hostname-override="+tok.Name,
-		"--node-ip="+tok.IP,
+		"--kubeconfig=" + kubeletDir + "/kubeconfig",
+		"--config=" + configFile,
+		"--hostname-override=" + tok.Name,
+		"--node-ip=" + tok.IP,
 		"--v=1",
-	)
+	}
+	if tok.Kind != "vm" {
+		// for the StorageClass local-path (k8s/tabernetes/addons/local-path-storage.yaml)
+		kubeletArgs = append(kubeletArgs, "--node-labels=tabernetes.dev/node-type=docker")
+	}
+	go supervise(ctx, "kubelet", "kubelet", kubeletArgs...)
 	if err := waitForSocket(ctx, containerdSocket, 30*time.Second); err != nil {
 		return fmt.Errorf("containerd did not start, see /var/log/containerd.log: %w", err)
 	}

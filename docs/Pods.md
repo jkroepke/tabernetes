@@ -442,8 +442,8 @@ at its first use.
   it has the event `VolumeSaveFailed` (`kubectl describe pod`), which comes
   again every minute: what the pod wrote since the last save is lost if it
   ends.
-- Nodes outside of your browser cannot use these volumes: `join` with Docker,
-  and `join --remote`.
+- Nodes outside of your browser cannot use these volumes. Those with Docker have
+  [volumes of their own](Joining%20Nodes#volumes-on-the-node), and `join --remote` has none.
 - Deleting the claim deletes the volume and its data (reclaim policy
   `Delete`). With `Retain`, a new PersistentVolume of the type `csi` with the same
   `volumeHandle` gets the data back. Create it before you delete the old one: data without
