@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall/js"
@@ -27,20 +28,23 @@ import (
 // works like an external provisioner of a CSI driver or the local-path
 // provisioner of kind: once the scheduler chose a node for the first pod of
 // a claim (WaitForFirstConsumer), it creates a PersistentVolume of the type
-// local, and the PV controller of kube-controller-manager binds the two. A
+// csi, and the PV controller of kube-controller-manager binds the two. A
 // released volume of the reclaim policy Delete goes, with its data.
 //
 // The data is in the origin private file system (OPFS) of the browser,
 // in tabernetes/volumes/<PV name>, so every tab of this browser has it and it
-// survives a reload. The PV has a node affinity to the role browser: the
-// nodes from join cannot reach it, and neither can a browser elsewhere (join --remote), which has the role
-// too (guestLabel). The pod worker loads the files at the
+// survives a reload. The PV has a node affinity to the nodes that can reach it: the
+// tabs (the role browser, but not a browser elsewhere, join --remote, which has the role
+// too: guestLabel), and the nodes of join --here (volumeLabel). The pod worker loads the files at the
 // start and writes back what changed every few seconds and when the pod
-// stops (ctab/podworker.ts).
+// stops (ctab/podworker.ts). On a node of join --here, the kubelet mounts the volume with the CSI driver
+// of the agent (node/agent/csi.go). No attacher: the browser lets only one of them open a volume.
 
 const (
 	provisionerName = "tabernetes.dev/opfs"
-	volumesPath     = "/var/lib/tabernetes/volumes/" // what the PV shows; the data is in OPFS
+	csiDriverName   = "opfs.tabernetes.dev" // addons/storage.yaml and node/agent/csi.go
+	// The kubelet gives a node this label when the driver runs on it (csiTopology in csi.go).
+	volumeLabel = "topology.opfs.tabernetes.dev/tab"
 	// annotations of the PV controller and the scheduler
 	annProvisioner   = "volume.kubernetes.io/storage-provisioner"
 	annSelectedNode  = "volume.kubernetes.io/selected-node"
@@ -175,26 +179,41 @@ func newVolume(pvc *corev1.PersistentVolumeClaim, sc *storagev1.StorageClass) *c
 				Kind: "PersistentVolumeClaim", APIVersion: "v1",
 				Namespace: pvc.Namespace, Name: pvc.Name, UID: pvc.UID, ResourceVersion: pvc.ResourceVersion,
 			},
-			PersistentVolumeSource: corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: volumesPath + name}},
-			// every tab node has the OPFS of the browser, no node from join
-			NodeAffinity: volumeAffinity(),
+			PersistentVolumeSource: volumeSource(name),
+			NodeAffinity:           volumeAffinity(),
 		},
 	}
 }
 
-func volumeAffinity() *corev1.VolumeNodeAffinity {
-	return &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
-		MatchExpressions: []corev1.NodeSelectorRequirement{
-			{Key: roleBrowser, Operator: corev1.NodeSelectorOpExists},
-			{Key: guestLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
-		},
-	}}}}
+func volumeSource(name string) corev1.PersistentVolumeSource {
+	return corev1.PersistentVolumeSource{CSI: &corev1.CSIPersistentVolumeSource{Driver: csiDriverName, VolumeHandle: name}}
 }
 
-// currentAffinity gives a stored volume of an older build the node affinity of
-// this one. Up to v2.2.0 a tab had the label kubernetes.io/os=browser and the
-// volumes selected it, and the API does not let an affinity change.
-func currentAffinity(key string, v []byte) []byte {
+// volumeAffinity selects the nodes that have the OPFS of this browser.
+func volumeAffinity() *corev1.VolumeNodeAffinity {
+	return &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
+		{MatchExpressions: []corev1.NodeSelectorRequirement{
+			{Key: roleBrowser, Operator: corev1.NodeSelectorOpExists},
+			{Key: guestLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
+		}},
+		{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: volumeLabel, Operator: corev1.NodeSelectorOpExists}}},
+	}}}
+}
+
+// volumeName is the directory of the volume. A PV that somebody makes for the data of an
+// older one (reclaim policy Retain) has another name than its volume.
+func volumeName(pv *corev1.PersistentVolume) string {
+	if csi := pv.Spec.CSI; csi != nil && csi.Driver == csiDriverName {
+		return csi.VolumeHandle
+	}
+	return pv.Name
+}
+
+// currentVolume gives a stored volume of an older build the source and the node
+// affinity of this one, because the API lets neither change. Up to v2.2.0 a tab had
+// the label kubernetes.io/os=browser and the volumes selected it. Until the nodes of
+// join --here got volumes, the source was local, for which the kubelet needs a directory.
+func currentVolume(key string, v []byte) []byte {
 	if !strings.HasPrefix(key, "/registry/persistentvolumes/") || !bytes.HasPrefix(v, protoMagic) {
 		return v
 	}
@@ -205,6 +224,7 @@ func currentAffinity(key string, v []byte) []byte {
 			return raw
 		}
 		pv.Spec.NodeAffinity = volumeAffinity()
+		pv.Spec.PersistentVolumeSource = volumeSource(volumeName(&pv))
 		b, err := pv.Marshal()
 		if err != nil {
 			return raw
@@ -229,13 +249,20 @@ func (pr *provisioner) syncVolume(ctx context.Context, name string) error {
 		pv.Status.Phase != corev1.VolumeReleased || pv.DeletionTimestamp != nil {
 		return nil
 	}
-	if volumeInUse(pv.Name) {
-		return fmt.Errorf("volume %s is still in use by a pod", pv.Name)
+	pvs, err := pr.cs.CoreV1().PersistentVolumes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
 	}
-	if err := removeVolumeData(ctx, pv.Name); err != nil {
-		return fmt.Errorf("deleting the data of %s: %w", pv.Name, err)
+	// the data stays while another PV has it (volumeName)
+	if !slices.ContainsFunc(pvs.Items, func(o corev1.PersistentVolume) bool { return o.Name != pv.Name && volumeName(&o) == volumeName(pv) }) {
+		if volumeInUse(volumeName(pv)) {
+			return fmt.Errorf("volume %s is still in use by a pod", pv.Name)
+		}
+		if err := removeVolumeData(ctx, volumeName(pv), true); err != nil {
+			return fmt.Errorf("deleting the data of %s: %w", pv.Name, err)
+		}
 	}
-	err := pr.cs.CoreV1().PersistentVolumes().Delete(ctx, pv.Name, metav1.DeleteOptions{})
+	err = pr.cs.CoreV1().PersistentVolumes().Delete(ctx, pv.Name, metav1.DeleteOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -260,8 +287,8 @@ func (pr *provisioner) event(ctx context.Context, pvc *corev1.PersistentVolumeCl
 	return err
 }
 
-// removeVolumeData deletes tabernetes/volumes/<name> from the OPFS.
-func removeVolumeData(ctx context.Context, name string) error {
+// removeVolumeData deletes tabernetes/volumes/<name> from the OPFS. claimGone: also if a node has it open.
+func removeVolumeData(ctx context.Context, name string, claimGone bool) error {
 	f := js.Global().Get("tabernetesRemoveVolume")
 	if f.Type() != js.TypeFunction {
 		return nil // no OPFS here: nothing was kept
@@ -278,7 +305,7 @@ func removeVolumeData(ctx context.Context, name string) error {
 		end(jsError(a))
 		return nil
 	})
-	f.Invoke(name).Call("then", ok, fail)
+	f.Invoke(name, claimGone).Call("then", ok, fail)
 	select {
 	case err := <-done:
 		return err
@@ -296,7 +323,7 @@ type volumeUser struct {
 
 var (
 	volumeUsersMu sync.Mutex
-	volumeUsers   = map[string]volumeUser{} // PV name -> pod
+	volumeUsers   = map[string]volumeUser{} // volumeName -> pod
 )
 
 // volumeInUse tells whether a pod of a tab node uses the volume.
@@ -318,7 +345,7 @@ func (tp *tabPod) releaseVolumes(gen int) {
 	}
 }
 
-// claimVolume returns the PV of the claim name of the pod, once it is bound
+// claimVolume returns the volume (volumeName) of the claim name of the pod, once it is bound
 // to a volume of this provisioner, or to one that names a directory of the
 // node, and takes it for the pod. own is for the claim of an ephemeral volume.
 func (tp *tabPod) claimVolume(ctx context.Context, name string, own bool) (string, error) {
@@ -342,7 +369,8 @@ func (tp *tabPod) claimVolume(ctx context.Context, name string, own bool) (strin
 	if err != nil {
 		return "", err
 	}
-	if pv.Annotations[annProvisionedBy] != provisionerName && pv.Spec.HostPath == nil && pv.Spec.Local == nil {
+	if pv.Annotations[annProvisionedBy] != provisionerName && pv.Spec.HostPath == nil && pv.Spec.Local == nil &&
+		(pv.Spec.CSI == nil || pv.Spec.CSI.Driver != csiDriverName) {
 		return "", fmt.Errorf("the tab node has only volumes of the StorageClass of %s and with a hostPath, not %s", provisionerName, pv.Name)
 	}
 	tp.mu.Lock()
@@ -350,15 +378,69 @@ func (tp *tabPod) claimVolume(ctx context.Context, name string, own bool) (strin
 	tp.mu.Unlock()
 	volumeUsersMu.Lock()
 	defer volumeUsersMu.Unlock()
-	switch u := volumeUsers[pv.Name]; {
+	switch u := volumeUsers[volumeName(pv)]; {
 	case u.tp != nil && u.tp != tp:
 		// the words of the attach/detach controller
 		return "", fmt.Errorf("Multi-Attach error for volume %q Volume is already used by pod(s) %s", pv.Name, u.tp.name)
 	case u.tp == tp && u.gen != gen:
 		return "", fmt.Errorf("volume %q is still being written back by the last sandbox of the pod", pv.Name)
 	}
-	volumeUsers[pv.Name] = volumeUser{tp, gen}
-	return pv.Name, nil
+	volumeUsers[volumeName(pv)] = volumeUser{tp, gen}
+	return volumeName(pv), nil
+}
+
+// volumeUnsaved gives the pods of a node of join --here that use the volume the event of
+// a pod of a tab (unsaved in vm.go): the page could not save it, the kubelet there does not know.
+func volumeUnsaved(ctx context.Context, node, volume, why string) error {
+	_, cs, err := podNetClient()
+	if err != nil {
+		return err
+	}
+	pvs, err := cs.CoreV1().PersistentVolumes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	for _, pv := range pvs.Items {
+		if volumeName(&pv) != volume || pv.Spec.ClaimRef == nil {
+			continue
+		}
+		pods, err := cs.CoreV1().Pods(pv.Spec.ClaimRef.Namespace).List(ctx, metav1.ListOptions{FieldSelector: "spec.nodeName=" + node})
+		if err != nil {
+			return err
+		}
+		for _, pod := range pods.Items {
+			if !usesClaim(&pod, pv.Spec.ClaimRef.Name) {
+				continue
+			}
+			now := metav1.Now()
+			if _, err := cs.CoreV1().Events(pod.Namespace).Create(ctx, &corev1.Event{
+				ObjectMeta:     metav1.ObjectMeta{GenerateName: pod.Name + ".", Namespace: pod.Namespace},
+				InvolvedObject: corev1.ObjectReference{Kind: "Pod", APIVersion: "v1", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID, ResourceVersion: pod.ResourceVersion},
+				Reason:         "VolumeSaveFailed",
+				Message:        unsavedMessage(volume, why),
+				Type:           corev1.EventTypeWarning,
+				Source:         corev1.EventSource{Component: "tabernetes", Host: node},
+				FirstTimestamp: now, LastTimestamp: now, Count: 1,
+			}, metav1.CreateOptions{}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func unsavedMessage(volume, why string) string {
+	return fmt.Sprintf("Unable to save volume %q in the storage of the browser: %s. Changes since the last save are lost if the pod ends", volume, why)
+}
+
+func usesClaim(pod *corev1.Pod, claim string) bool {
+	for _, v := range pod.Spec.Volumes {
+		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == claim ||
+			v.Ephemeral != nil && ephemeral.VolumeClaimName(pod, &v) == claim {
+			return true
+		}
+	}
+	return false
 }
 
 // sweep deletes the data of volumes that have no PV anymore: a cluster that
@@ -390,14 +472,22 @@ func (pr *provisioner) sweep(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	}
+	if len(l) == 0 {
+		return
+	}
+	pvs, err := pr.cs.CoreV1().PersistentVolumes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return
+	}
+	known := map[string]bool{}
+	for i := range pvs.Items {
+		known[volumeName(&pvs.Items[i])] = true
+	}
 	for _, name := range l {
-		if _, ok, _ := pr.pvs.GetByKey(name); ok || volumeInUse(name) {
+		if known[name] || volumeInUse(name) {
 			continue
 		}
-		if _, err := pr.cs.CoreV1().PersistentVolumes().Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-			continue
-		}
-		if err := removeVolumeData(ctx, name); err != nil {
+		if err := removeVolumeData(ctx, name, false); err != nil {
 			fmt.Fprintln(os.Stderr, "tabernetes: provisioner: deleting the data of", name+":", err)
 		}
 	}

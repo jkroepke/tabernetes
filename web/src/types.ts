@@ -130,6 +130,7 @@ export interface ControlPlane {
   attachPort(port: MessagePort, label: string): void;
   dropNode(name: string): void;
   nodeAway(name: string, out: boolean): void;
+  volumeUnsaved(node: string, volume: string, message: string): void;
   /** of the page: runs a command line outside of the terminal (capture in terminal.ts) */
   shell?: Capture;
 }

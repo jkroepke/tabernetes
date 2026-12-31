@@ -399,18 +399,27 @@ in the storage of the browser (OPFS, `k8s/tabernetes/provision.go`,
 ```mermaid
 flowchart LR
   pvc["PVC (standard)"] -- "first pod has a node<br/>(WaitForFirstConsumer)" --> prov["Provisioner<br/>in the control plane"]
-  prov --> pv["PV type local<br/>for the role browser"]
-  pv --> pod["Pod worker"]
+  prov --> pv["PV type csi<br/>for the nodes of this browser"]
+  pv --> pod["Pod worker, or<br/>node of join --here"]
   files[("OPFS volume")] -- "pages, when the pod reads them" --> pod
   pod -- "every 3 s and at stop:<br/>changed pages, then the index" --> files
 ```
 
 Like the local-path provisioner of kind, the volume is made when the first pod
 of the claim has a node (`WaitForFirstConsumer`), as a PersistentVolume of the
-type `local` with a node affinity to the role `browser`, and the PV
-controller binds it. All tabs of the browser share the storage, so the data
+type `csi` with a node affinity to the tabs of your browser and to its nodes of
+[`join --here`](Joining%20Nodes#a-node-in-the-tab), and the PV
+controller binds it. All of them share the storage, so the data
 survives a pod that is deleted, a closed tab and a reload: a StatefulSet finds
 its files again on a new tab node.
+
+On a node of `join --here`, the real kubelet mounts the volume with a CSI driver,
+`opfs.tabernetes.dev`, as in other clusters. The agent of the node is that driver
+(`node/agent/csi.go`): it gets the volume from the page. Several pods of such a node
+can use the same volume.
+
+One tab or node has a volume at a time. A pod elsewhere waits with a `FailedMount` event
+("the volume is in use") and tries again, until the first one has saved the volume.
 
 A private window of Safari gives a page no such storage. A pod with a claim then
 waits in `ContainerCreating`, and `kubectl describe pod` shows a `FailedMount`
@@ -419,23 +428,26 @@ event with the reason.
 The volume is a file of pages and an index. The kernel of the pod reads a
 page when the pod first needs it, so a large volume does not slow the start
 of a pod and is not held in the memory of the tab. Every 3 seconds and when
-the pod stops, init syncs the volume: the kernel writes the changed pages,
+the pod stops (on a node of `join --here`: when its last pod with the volume stops,
+or the node ends with `unjoin`), init syncs the volume: the kernel writes the changed pages,
 then the worker writes a new index, and only then the volume shows the new
 state. So a tab that closes loses up to the last 3 seconds of writes, and
 never has half of a sync. A volume that an older release wrote is taken over
 at its first use.
 
-- One pod at a time uses a volume (a second one waits with
+- In the tabs, one pod at a time uses a volume (a second one waits with
   `Multi-Attach error`).
 - The size is not enforced. When the storage of the browser is full, the pod
   goes on, and what it writes is saved once there is room again. Until then
   it has the event `VolumeSaveFailed` (`kubectl describe pod`), which comes
   again every minute: what the pod wrote since the last save is lost if it
   ends.
-- The nodes from `join` cannot use these volumes. Those with Docker have
-  [volumes of their own](Joining%20Nodes#volumes-on-the-node).
+- Nodes outside of your browser cannot use these volumes. Those with Docker have
+  [volumes of their own](Joining%20Nodes#volumes-on-the-node), and `join --remote` has none.
 - Deleting the claim deletes the volume and its data (reclaim policy
-  `Delete`).
+  `Delete`). With `Retain`, a new PersistentVolume of the type `csi` with the same
+  `volumeHandle` gets the data back. Create it before you delete the old one: data without
+  a PersistentVolume is deleted at the next start of the cluster.
 
 A PersistentVolume that you make yourself works too when it has a `hostPath`
 or is `local`, as in the

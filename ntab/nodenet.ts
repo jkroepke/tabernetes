@@ -5,6 +5,7 @@ import { ip4, ip4u, qname } from "../vm/host/addr.ts";
 import { ICMP, PORT, TCP, UDP } from "../vm/host/flows.ts";
 import { Router } from "../vm/host/router.ts";
 import { nodeImages, type Layers } from "./nodeimages.ts";
+import { nodeVolumes } from "./nodevolumes.ts";
 import type { Machine } from "../vm/api/machine.ts";
 import type { NodeHost } from "../ctab/podworker.ts";
 import type { Flow, ImageConfig, PulledImage, StartMessage } from "../ctab/types.ts";
@@ -72,6 +73,7 @@ export function nodeNetwork(host: NodeHost, machine: Machine, m: StartMessage, i
     file: (path) => lateFile(host, m, image, path),
     late: () => withLate(host, m, image, async (late) => ({ layers: await Promise.all(late) } as Layers)),
   });
+  const volumes = nodeVolumes({ machine, store: host.volumeStore, key: m.volumeKey, opened: (open) => host.post({ type: "volumes", open }), onRemove: host.onRemoveVolume });
   // Services are for kube-proxy. A pod may start before its rules are there, and
   // must not take us for the cluster DNS or for the web server that it asks.
   const elsewhere = (o: { reset(code: number): void }, ip: string) => {
@@ -115,7 +117,7 @@ export function nodeNetwork(host: NodeHost, machine: Machine, m: StartMessage, i
   // page these headers only, and containerd sends more (User-Agent).
   net.fetch = (url: any, options: any) => {
     const asked = new URL(url), { host: name, pathname, search } = asked;
-    if (name === NODE_IMAGE) return layers(asked, options);
+    if (name === NODE_IMAGE) return volumes(asked, options) ?? layers(asked, options);
     if (pathname.startsWith("/v2/") && Object.hasOwn(m.mirrors!, name)) {
       const mirror = (m.mirrors as Mirrors)[name];
       url = new URL(mirror.url.replace(/\/+$/, "") + pathname + search, self.location.href).href;

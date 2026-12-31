@@ -25,7 +25,7 @@ declare global {
   var tabernetesVersion: string;
   var tabernetesStatus: (text: string) => void;
   var tabernetesForwards: ((list: Forward[]) => void) | undefined;
-  var tabernetesRemoveVolume: (name: string) => Promise<unknown>;
+  var tabernetesRemoveVolume: (name: string, claimGone?: boolean) => Promise<unknown>;
   var tabernetesVolumeNames: () => Promise<string[]>;
   // for the tests and the console of the browser
   var tabernetesTerminal: RunningTerminal | undefined;

@@ -118,9 +118,50 @@ EOF`);
     r = await tab.sh("kubectl wait --for=condition=Ready pod/again --timeout=60s");
     check(`a pod with a present image: ${Date.now() - start} ms`, !r.code, r.out);
 
+    // The volumes of the browser (node/agent/csi.go): one node or tab has a volume at a time
+    const { out: tab1 } = await tab.sh("kubectl get nodes -l node-role.kubernetes.io/browser -o jsonpath='{.items[0].metadata.name}'");
+    const withData = async (name, node, command, ms = 60000) => {
+      await tab.sh(`kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 64Mi}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: ${name}}
+spec:
+  ${node}
+  terminationGracePeriodSeconds: 1
+  securityContext: {runAsUser: 1000, fsGroup: 2000}
+  containers: [{name: c, image: busybox, command: [sh, -c, "${command}; sleep 9999"], volumeMounts: [{name: data, mountPath: /data}]}]
+  volumes: [{name: data, persistentVolumeClaim: {claimName: data}}]
+EOF`);
+      return tab.until(`kubectl logs ${name}`, (x) => /end/.test(x.out), ms);
+    };
+    const nodeIs = (n) => `nodeName: ${n}`;
+    r = await withData("v1", "nodeSelector: {topology.opfs.tabernetes.dev/tab: 'true', kubernetes.io/hostname: node-2}", "echo 1 >> /data/n; cat /data/n; echo end");
+    check("a pod gets a new volume of the browser", r.ok && /^1\nend/.test(r.out), r.out + (await tab.sh("kubectl describe pod v1 | tail -5")).out);
+    r = await withData("v2", nodeIs("node-2"), "echo 2 >> /data/n; cat /data/n; echo end");
+    check("a second pod of the node has it too", r.ok && /^1\n2\nend/.test(r.out), r.out);
+    await withData("v3", nodeIs(tab1.trim()), "echo 3 >> /data/n; cat /data/n; echo end", 1000);
+    r = await tab.until("kubectl get events --field-selector involvedObject.name=v3", (x) => /in use/.test(x.out), 20000);
+    check("a pod of the tab has to wait for it", r.ok, r.out);
+    r = await tab.sh("kubectl exec v1 -- sh -c 'wget -T 5 -O- http://node-image.tabernetes/volumes/x'");
+    check("a pod cannot ask the page for a volume", /403/.test(r.out), r.out);
+    await tab.sh("kubectl delete pod v1 v2");
+    r = await tab.until("kubectl logs v3", (x) => /end/.test(x.out), 60000);
+    check("then the tab has it", r.ok && /^1\n2\n3\nend/.test(r.out), r.out);
+    await tab.sh("kubectl delete pod v3");
+    r = await withData("v4", nodeIs("node-1"), "echo 4 >> /data/n; cat /data/n; echo end");
+    check("and another node after it", r.ok && /^1\n2\n3\n4\nend/.test(r.out), r.out);
+    await tab.sh("kubectl exec v4 -- sh -c 'echo last > /data/last'");
+
     await tab.type("unjoin node-1\r");
     r = await tab.until("kubectl get nodes", (x) => !/node-1/.test(x.out), 15000);
     check("unjoin", r.ok && /node-2/.test(r.out), r.out);
+    r = await withData("v5", nodeIs("node-2"), "cat /data/last; echo end");
+    check("a node that ends saves its volume", r.ok && /^last\nend/.test(r.out), r.out);
     // Now the browser has the whole node image before the start, so it has no late layers (linkLate in node/agent/vm.go)
     r = await tab.page.evaluate(async () => {
       let log = "";
@@ -135,7 +176,14 @@ EOF`);
       return { name, code, errors: log.split("\n").filter((l) => l.includes("crictl:")) };
     }).catch((e) => ({ errors: [e.message] }));
     check("a node that joins again has crictl", r.code === 0 && !r.errors.length, JSON.stringify(r));
+    await tab.sh("kubectl exec v5 -- sh -c 'echo 5 >> /data/n'");
+    await new Promise((f) => setTimeout(f, 5000)); // the volume is saved every 3 s
     await second.close();
+    r = await withData("v6", nodeIs(tab1.trim()), "cat /data/n; echo end");
+    check("a tab that closes loses no more than the last seconds", r.ok && /^1\n2\n3\n4\n5\nend/.test(r.out), r.out);
+    await tab.sh("kubectl delete pod v6 --now; kubectl delete pvc data");
+    r = await tab.until("kubectl get pv", (x) => /No resources/.test(x.out), 20000);
+    check("the volume goes with its claim", r.ok, r.out);
     r = await tab.until("kubectl get nodes", (x) => !/node-2/.test(x.out), 15000);
     check("the node of a closed tab goes", r.ok, r.out);
   } finally {

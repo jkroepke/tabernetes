@@ -560,7 +560,11 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     const open = (label: string) => (node ? node.open(label) : Promise.reject(new Error("the node starts")));
     const { info, token, uplink } = await nodeInTab(open);
     node = nodeVM({
-      vm, image, info, token, cpus, verbose, uplink, log, progress, pulled,
+      vm, image, info, token, cpus, verbose, volumes: true, uplink, log, progress, pulled,
+      unsaved(volume, message) {
+        if (cluster) cluster.rpc("volumeUnsaved", info.name, volume, message).catch(() => {}); // or the cluster is gone
+        else globalThis.tabernetes.volumeUnsaved(info.name, volume, message);
+      },
       onChannel: (ch: RTCDataChannel) => (cluster ? cluster.bridge(ch) : globalThis.tabernetes.attachChannel(ch)),
     });
     if (cluster) cluster.dataChannels.set(info.name, open);

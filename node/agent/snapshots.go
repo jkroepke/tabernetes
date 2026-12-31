@@ -633,6 +633,10 @@ func (p *pageLayers) ask(ctx context.Context, path string, body []byte) (string,
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return pageAnswer(resp, b, err)
+}
+
+func pageAnswer(resp *http.Response, b []byte, err error) (string, error) {
 	if err != nil {
 		return "", err
 	}

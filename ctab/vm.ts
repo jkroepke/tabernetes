@@ -307,6 +307,7 @@ export function vmAPI({ version, unsupported, workerURL, kernelURL, cpuURL, seve
           case "memory": on.memory?.(m.bytes, m.message || ""); break;
           // without i: the pod (the VM) failed, or it did not get the persistent volume
           case "error": on.error(m.message, !!m.pull, !!m.never, m.i ?? -1, m.volume || ""); break;
+          case "volumes": pv = m.open > 0; break; // of a node (ntab/nodevolumes.ts)
           case "unsaved": on.unsaved?.(m.volume, m.message); break;
           case "conn": {
             const c = conns.get(m.id);

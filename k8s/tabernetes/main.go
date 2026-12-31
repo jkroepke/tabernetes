@@ -597,6 +597,16 @@ func main() {
 		go dropNode(name)
 		return nil
 	}))
+	// volumeUnsaved(node, volume, message: string): the page could not save a volume of a node of join --here.
+	api.Set("volumeUnsaved", js.FuncOf(func(this js.Value, a []js.Value) any {
+		node, volume, why := a[0].String(), a[1].String(), a[2].String()
+		go func() {
+			if err := volumeUnsaved(context.Background(), node, volume, why); err != nil {
+				fmt.Fprintln(os.Stderr, "tabernetes: volume", volume+":", err)
+			}
+		}()
+		return nil
+	}))
 	// nodeAway(name: string, out: boolean): the browser elsewhere that is this node does not answer, or does again.
 	api.Set("nodeAway", js.FuncOf(func(this js.Value, a []js.Value) any {
 		sessionsMu.Lock()

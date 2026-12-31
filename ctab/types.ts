@@ -197,6 +197,8 @@ export interface StartOptions {
   cluster?: string;
   mirrors?: Record<string, unknown>;
   hosts?: string;
+  /** what the agent says when it asks for a persistent volume; without it, the node gets none (nodevolumes.ts) */
+  volumeKey?: string;
 }
 
 /** What the pod tells its kubelet. i: the index of a container. */

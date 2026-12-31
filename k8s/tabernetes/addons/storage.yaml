@@ -1,5 +1,5 @@
 # The default StorageClass. Its volumes are in the storage of the browser
-# (OPFS), for the pods of the tab nodes (k8s/tabernetes/provision.go). Like
+# (OPFS), for the pods of the tab nodes and of join --here (k8s/tabernetes/provision.go). Like
 # the local-path provisioner of kind, a volume is made when the first pod of
 # its claim has a node.
 apiVersion: storage.k8s.io/v1
@@ -11,3 +11,16 @@ metadata:
 provisioner: tabernetes.dev/opfs
 reclaimPolicy: Delete
 volumeBindingMode: WaitForFirstConsumer
+---
+# How the kubelet of join --here mounts them: with the driver of the agent
+# (node/agent/csi.go). Nothing has to attach a volume to a node first.
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: opfs.tabernetes.dev
+spec:
+  attachRequired: false
+  podInfoOnMount: false
+  # the kubelet gives the files to the fsGroup of a pod
+  fsGroupPolicy: File
+  volumeLifecycleModes: [Persistent]
