@@ -73,4 +73,4 @@ node with Docker.
   with `fetch`.
 - [Building](Building): mise tasks, the patches of Kubernetes and its update.
 - [Benchmarks](Benchmarks): compare the speed of pods in two builds.
-- [Releasing](Releasing): semantic-release, the node image and npm.
+- [Releasing](Releasing): the release pull request, the node image and npm.

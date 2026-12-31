@@ -35,17 +35,18 @@ that name. `vm/` was called `wasmkernel/` until 2026-12-28.
   `content/tabernetes/index.md` stay in the blog. The
   blog moves from the `data-*` attributes to `createCluster` of `tabernetes.js`
   (Joe, 2026-12-27). Until that is live, `web/src/index.ts` has to know both.
-- Releases: semantic-release (`.releaserc.json`, commit analyzer only) runs on
-  every push to `main` and creates the tag with `GITHUB_TOKEN`, then dispatches
-  CI on the tag (a tag pushed with `GITHUB_TOKEN` triggers no workflow, a
+- Releases: semrel in release PR mode (`.semrel.yaml`, `docs/Releasing.md`). The job `release` of CI
+  opens or updates one pull request `chore(release): vX.Y.Z` on every push to `main`. Merging it is
+  the release, so only the maintainer merges it. The next run on `main` tags its commit with
+  `GITHUB_TOKEN` and dispatches CI on the tag (a tag pushed with `GITHUB_TOKEN` triggers no workflow, a
   `workflow_dispatch` does; no GitHub App needed); the tag run of CI builds,
   pushes the node image as `<version>` and `latest`, attests and publishes the
-  release. PR titles must start with `feat`, `fix`, `chore` or `docs`
+  release. The checks of the release pull request wait for "Approve workflows to run"; a dispatched run does not
+  count for the required checks (tried 2026-12-30). PR titles must
+  start with `feat`, `fix`, `chore` or `docs`
   (`pr-check.yaml`); squash merges make the PR title the commit message.
-- A push to `main` releases only when the repository variable `RELEASES_ENABLED`
-  is `true`. Set it to anything else to merge to `main` without releasing.
-  A manual run of CI on `main` with the input `release` creates a release
-  whatever the variable says.
+- semrel knows a merged release by the trailer `Semrel-Release:` or the title `chore(release): vX.Y.Z`:
+  never put one of them on a line of its own in another commit message.
 - The node image of a release is pinned in the bundle (`TABERNETES_VERSION`
   at build time). Local builds and PRs use `latest`.
 

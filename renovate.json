@@ -42,6 +42,17 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "semrel and its plugin for GitHub, which the job release of ci.yaml builds.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/ci\\.yaml$/"
+      ],
+      "matchStrings": [
+        "# renovate: go=(?<depName>\\S+)\\n\\s+\\w+: (?<currentValue>v\\S+)"
+      ],
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
       "description": "The pod kernel in vm/Dockerfile: a release of jkroepke/linux (v7.3.11-tabernetes-wasm.1) and the sha256 of its kernel.tar.gz. Releases of other architectures do not match the versioning.",
       "managerFilePatterns": [
         "/(^|/)vm/Dockerfile$/"
