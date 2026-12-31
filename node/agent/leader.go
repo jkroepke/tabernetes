@@ -162,8 +162,8 @@ func (e *elector) free(ctx context.Context, s leaseSpec) (bool, error) {
 	} else if time.Since(e.since) > e.times.expires {
 		return true, nil
 	}
-	// The token of a pod ends with the pod, so one that is deleted does
-	// nothing anymore, also where it still runs. After a reload of the page nobody has to wait.
+	// The token of a pod ends with the pod (the kube-apiserver remembers it for 10
+	// seconds), so one that is deleted does nothing anymore, also where it still runs. After a reload of the page nobody has to wait.
 	status, err := e.call(ctx, http.MethodGet, "/api/v1/namespaces/"+e.namespace+"/pods/"+s.HolderIdentity, nil, nil)
 	if status == http.StatusNotFound {
 		return true, nil
@@ -182,15 +182,18 @@ func (e *elector) renew(ctx context.Context) error {
 	status, err := e.call(ctx, http.MethodPut, e.leases()+"/"+e.name, l, &got)
 	if status == http.StatusConflict {
 		// from another pod, or from this one, when the answer to a renewal got lost
-		if _, err := e.call(ctx, http.MethodGet, e.leases()+"/"+e.name, nil, &got); err != nil {
+		status, err = e.call(ctx, http.MethodGet, e.leases()+"/"+e.name, nil, &got)
+		if status == http.StatusNotFound { // the page was reloaded, and its snapshot is older than the Lease
+			return errLeaseLost
+		}
+		if err != nil {
 			return err
 		}
 		if got.Spec.HolderIdentity != e.id {
 			return errLeaseLost
 		}
-		e.held = &got
-		l.Metadata = got.Metadata
-		got = lease{}
+		now := got
+		e.held, l.Metadata, got = &now, now.Metadata, lease{}
 		status, err = e.call(ctx, http.MethodPut, e.leases()+"/"+e.name, l, &got)
 	}
 	if status == http.StatusNotFound {

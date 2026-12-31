@@ -97,8 +97,8 @@ EOF
   nodes with the label `tabernetes.dev/node-type=docker`, which the node agent sets. A paired node that joined
   with an older release does not have it, also not after an update of its image:
   `kubectl label node node-1 tabernetes.dev/node-type=docker` adds it.
-- With several Docker nodes, one provisioner works for all of them, and the others wait. `kubectl get lease -n
-  local-path-storage` shows which one. When its node goes away, another one takes over, after about 40 seconds at most.
+- With several Docker nodes, one provisioner works for all of them, and the others wait.
+  `kubectl get lease -n local-path-storage` shows which one. When its node goes away, another one takes over, after about 40 seconds at most.
 - The provisioner needs a node image newer than v3.3.0. On a paired node of that release, its pod is in
   `CrashLoopBackOff`: the volumes that are there still work, but the node makes no new ones until its container runs the
   new image.

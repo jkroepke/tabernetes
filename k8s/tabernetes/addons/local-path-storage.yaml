@@ -76,6 +76,12 @@ metadata:
   name: local-path-provisioner
   namespace: local-path-storage
 spec:
+  # all at once: a pod of v3.3.0 works without the Lease, and with the default it would
+  # stay while the new pod of another node does not start
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 100%
   selector:
     matchLabels:
       app: local-path-provisioner

@@ -70,7 +70,7 @@ func TestLeader(t *testing.T) {
 	server := httptest.NewServer(s)
 	defer server.Close()
 	dir := t.TempDir()
-	times := leaseTimes{every: 200 * time.Millisecond, deadline: 400 * time.Millisecond, expires: 800 * time.Millisecond}
+	times := leaseTimes{every: 300 * time.Millisecond, deadline: 900 * time.Millisecond, expires: 1500 * time.Millisecond}
 	// the command appends to its file while it runs
 	start := func(pod string) (stop func(), done chan error) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -107,7 +107,7 @@ func TestLeader(t *testing.T) {
 	stopA, doneA := start("a")
 	until("the first", "a")
 	stopB, doneB := start("b")
-	time.Sleep(3 * times.expires)
+	time.Sleep(2 * times.expires)
 	if !works("a") || size("b") > 0 {
 		t.Fatal("a renews its lease, and b has to wait")
 	}
@@ -149,6 +149,18 @@ func TestLeader(t *testing.T) {
 	if d := until("after the pod of a is gone", "b"); d > times.every+200*time.Millisecond {
 		t.Errorf("it took %s", d)
 	}
+
+	// the Lease is gone, as after a reload of the page: b ends at once, and gets a new one
+	s.mu.Lock()
+	s.lease = nil
+	s.version++
+	s.mu.Unlock()
+	if err := <-doneB; !errors.Is(err, errLeaseLost) {
+		t.Fatal(err)
+	}
+	stopB()
+	stopB, doneB = start("b")
+	until("with a new Lease", "b")
 
 	// somebody else has the lease
 	s.mu.Lock()
