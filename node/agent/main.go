@@ -102,6 +102,12 @@ func main() {
 		runRuncWrapper(os.Args[1:])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "leader" {
+		if err := runLeader(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	stun := flag.String("stun", "stun:stun.l.google.com:19302", "STUN server, empty to disable")
 	noKubelet := flag.Bool("no-kubelet", false, "only run the tunnel (for testing)")
 	advertise := flag.String("advertise", "127.0.0.1", "extra host ICE candidate addresses, comma separated (for docker -p port mappings), empty to disable")

@@ -21,6 +21,9 @@ rules:
 - apiGroups: [""]
   resources: ["pods"]
   verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "create", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -89,24 +92,22 @@ spec:
       - name: local-path-provisioner
         image: docker.io/rancher/local-path-provisioner:v0.0.39
         imagePullPolicy: IfNotPresent
+        # one copy works, the others wait for its Lease (node/agent/leader.go):
+        # upstream has no leader election
         command:
+        - /tabernetes/tabernetes
+        - leader
+        - local-path-provisioner
         - local-path-provisioner
         - start
         - --config
         - /etc/config/config.json
-        ports:
-        - name: health
-          containerPort: 8080
-          protocol: TCP
-        # no probe of /ready: each one lists five kinds of objects, and the
-        # kube-apiserver shares one thread with the whole page
-        livenessProbe:
-          httpGet:
-            path: /health
-            port: health
-          initialDelaySeconds: 10
-          periodSeconds: 10
+        # no probes: a copy that waits does not answer, and each one of /ready lists
+        # five kinds of objects, while the kube-apiserver shares one thread with the page
         volumeMounts:
+        - name: agent
+          mountPath: /tabernetes/tabernetes
+          readOnly: true
         - name: config-volume
           mountPath: /etc/config/
         env:
@@ -121,9 +122,11 @@ spec:
               fieldPath: metadata.namespace
         - name: CONFIG_MOUNT_PATH
           value: /etc/config/
-        - name: HEALTH_PORT
-          value: "8080"
       volumes:
+      - name: agent
+        hostPath:
+          path: /usr/local/bin/tabernetes
+          type: File
       - name: config-volume
         configMap:
           name: local-path-config
