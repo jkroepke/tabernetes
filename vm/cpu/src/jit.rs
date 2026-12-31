@@ -6640,6 +6640,13 @@ pub unsafe fn build(src: &Source) -> Made {
     }
 }
 
+/// Did a jump leave the page since the cells were renewed? (Or another page with the same group of cells.)
+#[cfg(not(feature = "smp"))]
+pub unsafe fn was_left(slot: usize) -> bool {
+    let cells = cells_of(((*pages::meta(slot)).key - 1) as *const u32) as *const u64;
+    (0..NCELLS as usize).any(|i| *cells.add(2 * i) != 0 && mmu::valid(*cells.add(2 * i)))
+}
+
 /// The slots that the cells of a page lead to, at most `most` of them, are put to `to`. Returns how many.
 #[cfg(not(feature = "smp"))]
 pub unsafe fn leads_to(slot: usize, to: *mut u32, most: usize) -> usize {

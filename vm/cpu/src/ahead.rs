@@ -201,7 +201,7 @@ pub unsafe fn arrived() {
 
 /// Joined pages: a jump to another page leaves the instance of a module, and the other one reads the addresses
 /// of its memory and tables again. The caches of the processor feel it, too. So when a program has run for a while, the
-/// other thread makes one module with the functions of all its pages, and what goes from one of them to
+/// other thread makes one module with the functions of the pages that ran lately, and what goes from one of them to
 /// another is a direct call if the cells of the page had that target (`../../host/join.ts`).
 ///
 /// Its functions have numbers from 1 on. A cell has the one of its target beside the slot; 0 is a function in a
@@ -213,13 +213,16 @@ static mut ASKED: [u16; SLOTS] = [0; SLOTS];
 static mut FROM: [u32; SLOTS] = [0; SLOTS];
 /// Is such a module on its way?
 pub static mut JOINING: bool = false;
-/// The first join comes after so many thousand instructions in modules, and not before so many times the square of the
-/// number of pages: V8 compiles each page again (some 7 ms of CPU time on an M4), and the more there are, the less a
+/// The first join comes after so many thousand instructions in modules, and not before so many times the cube of the
+/// number of pages that ran lately: V8 compiles each page again (some 7 ms of CPU time on an M4), and the more there are, the less a
 /// join gains. Set by `a64_jit_config(17 and 18)`; 0: no joins
-pub static mut JOIN_AFTER: [u32; 2] = [2_000_000, 1000];
-/// when to look again (`jit::STAT[2]`), and how many modules there were at the last join
+pub static mut JOIN_AFTER: [u32; 2] = [1_000_000, 2];
+/// when to look again (`jit::STAT[2]`)
 pub static mut NEXT_JOIN: u64 = 0;
-static mut JOINED_AT: u32 = 0;
+/// no other join before that
+static mut WAIT: u64 = 0;
+/// a bit for each of the last times that `join` looked: a jump had left the page
+static mut LEFT: [u8; SLOTS] = [0; SLOTS];
 /// joins, pages of the last one
 pub static mut JOINS: [u32; 2] = [0; 2];
 /// targets of a page that get a direct call
@@ -227,28 +230,39 @@ const TARGETS: usize = 16;
 
 /// The page has a new module, one of its own.
 pub unsafe fn alone(slot: usize) {
-    (LINKED[slot], ASKED[slot], FROM[slot]) = (0, 0, 0);
+    (LINKED[slot], ASKED[slot], FROM[slot], LEFT[slot]) = (0, 0, 0, 0);
 }
 
-/// The program ran for a while: asks for a module with all pages, if that pays.
+/// The program ran for a while: asks for a module with the pages that run, if that pays.
 #[cold]
 #[inline(never)]
 pub unsafe fn join() {
     let ran = jit::STAT[2];
     let [first, each] = JOIN_AFTER.map(|m| m as u64 * 1000);
-    NEXT_JOIN = ran + (first / 4).max(1);
+    // less than a million is for tests: joins again and again, of all pages
+    let tests = first < 1_000_000;
+    NEXT_JOIN = ran + if tests { first } else { (first / 4).max(ran / 8) };
     if !THERE || JOINING || first == 0 || !jit::CHAIN || cfg!(feature = "prof") {
         return;
     }
-    let has = |s: usize| (*pages::meta(s)).key != 0 && (*pages::meta(s)).flags & PAGE_JIT != 0 && FROM[s] != 0;
-    let n = (0..SLOTS).filter(|&s| has(s)).count();
-    // few new modules since the last one: not worth it
-    if n < 2 || ran < first.max(each * (n * n) as u64) || jit::MODULES[0] - JOINED_AT < n as u32 / 4 + 1 {
+    // the pages that ran lately, and how many of them are not in the last join
+    let (mut n, mut new) = (0u64, 0u64);
+    for s in 0..SLOTS {
+        let there = (*pages::meta(s)).key != 0 && (*pages::meta(s)).flags & PAGE_JIT != 0 && FROM[s] != 0;
+        LEFT[s] = LEFT[s] << 1 | (there && (tests || jit::was_left(s))) as u8;
+        if there && LEFT[s] & 3 != 0 {
+            n += 1;
+            new += (LINKED[s] == 0) as u64;
+        }
+    }
+    // the next look sees only what runs from now on
+    mmu::renew();
+    if n < 2 || ran < WAIT || ran < first.max(each * n.pow(3)) || new <= if tests { 0 } else { n / 4 } {
         return;
     }
-    // (less than a million is for tests)
-    NEXT_JOIN = if first < 1_000_000 { ran + first } else { 2 * ran };
-    JOINED_AT = jit::MODULES[0];
+    WAIT = if tests { 0 } else { 2 * ran };
+    // what is in the last join stays: its functions know the numbers of that one only
+    let has = |s: usize| (*pages::meta(s)).key != 0 && (*pages::meta(s)).flags & PAGE_JIT != 0 && FROM[s] != 0 && (LEFT[s] & 3 != 0 || LINKED[s] != 0);
     ASKED = [0; SLOTS];
     // id, slot, ask, the number of pages, and for each: slot, question, the number of targets, their slots
     let at = crate::layout::JIT_BUF as *mut u32;
@@ -270,8 +284,7 @@ pub unsafe fn join() {
 unsafe fn joined(n: u32) {
     JOINING = false;
     if n == 0 {
-        // the other thread had not all of them any more: the next try does not wait for new modules
-        JOINED_AT = 0;
+        // the other thread had not all of them any more
         return;
     }
     JOINS = [JOINS[0] + 1, 0];
