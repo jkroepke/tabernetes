@@ -90,14 +90,18 @@ EOF
   runs there. No other node can read it.
 - **The data ends with the container.** With [`join --keep`](#paired-nodes) it survives a reload of the page and a
   restart of the container. Without it, the node and its volumes are gone when you close the page, but the claim is
-  not: if a new node gets the same name, its pod starts there with an empty volume. Delete such claims.
+  not: if a new node gets the same name, also one of `join --here`, its pod starts there with an empty volume. Delete such
+  claims. Their PersistentVolumes go once a Docker node is there again.
 - Deleting the claim deletes the data. The size is not enforced.
 - With several Docker nodes, `kubectl describe pvc` may show a `ProvisioningFailed` event with
   `pods "helper-pod-create-..." not found`, although the claim is bound. Ignore it: the provisioner of each node works on
   every claim, and the one that comes second finds the work done.
 - The provisioner is the DaemonSet `local-path-provisioner` in the namespace `local-path-storage`. It runs only on
-  nodes with the label `tabernetes.dev/node-type=docker`, which the node agent sets. A paired node of an older release
-  does not have it: `kubectl label node node-1 tabernetes.dev/node-type=docker` adds it.
+  nodes with the label `tabernetes.dev/node-type=docker`, which the node agent sets. A paired node that joined
+  with an older release does not have it, also not after an update of its image:
+  `kubectl label node node-1 tabernetes.dev/node-type=docker` adds it.
+- Its ServiceAccount can start pods on every node and delete every PersistentVolume, and its token is on each Docker
+  node. So join only machines whose administrators you trust.
 
 ## A node in the tab
 

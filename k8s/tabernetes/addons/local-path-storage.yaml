@@ -135,7 +135,7 @@ metadata:
 provisioner: rancher.io/local-path
 volumeBindingMode: WaitForFirstConsumer
 reclaimPolicy: Delete
-# keeps the pods of its claims away from the tabs and the nodes of join --here
+# a new volume is never made on a tab or a node of join --here
 allowedTopologies:
 - matchLabelExpressions:
   - key: tabernetes.dev/node-type
