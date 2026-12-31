@@ -98,13 +98,9 @@ RUN set -eux; \
       crane pull --platform "linux/${TARGETARCH}" --format oci --annotate-ref "${image}" "${out}"; \
     done < /images; \
     cat "${out}/index.json"; \
-    # its plugin once more, for a node in a browser (agent/cni.go)
-    plugin=/out/usr/local/lib/tabernetes/cni; \
-    mkdir -p "${plugin}"; \
-    crane export --platform "linux/${TARGETARCH}" "$(grep /flannel-cni-plugin: /images)" - | tar -xf - -C "${plugin}" flannel; \
     # The large blobs become layers of their own: join --here starts the node
     # before it has them.
-    for name in flannel-cni-plugin kube-proxy coredns flannel kube-network-policies; do \
+    for name in kube-proxy coredns flannel kube-network-policies; do \
       late="/late/${name}/usr/share/tabernetes/images/blobs/sha256"; \
       mkdir -p "${late}"; \
       grep "/${name}:" /images | xargs -n 1 crane manifest --platform "linux/${TARGETARCH}" | grep -o 'sha256:[0-9a-f]*' | cut -d: -f2 | while read -r blob; do \
@@ -112,6 +108,10 @@ RUN set -eux; \
       done; \
     done; \
     find /out /late -type f -size +256k
+
+# The network plugin of flannel. A node in a browser calls it here (agent/cni.go), and the pod of flannel copies it
+# to /opt/cni/bin (k8s/tabernetes/addons/flannel.yaml).
+FROM ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1 AS flannel-plugin
 
 FROM ${BASE_IMAGE}
 # ghcr.io links the package to the repository of this label
@@ -125,6 +125,7 @@ COPY --from=download /out/containerd/ /
 COPY --from=download /out/cni/ /
 COPY --from=passt /out/ /
 COPY --from=images /out/ /
+COPY --from=flannel-plugin /flannel /usr/local/lib/tabernetes/cni/flannel
 COPY --from=agent /tabernetes /usr/local/bin/tabernetes
 # containerd calls runc through the agent when the node is not privileged
 RUN ln -s tabernetes /usr/local/bin/tabernetes-runc
@@ -132,10 +133,9 @@ COPY crictl.yaml /etc/crictl.yaml
 # The last layers, as many as the label says, in the order in which a node in a
 # browser needs them: for Services and DNS, for the pods of other nodes, for
 # NetworkPolicies, and for its user (crictl, and runc, which only a node in Docker uses).
-LABEL io.tabernetes.late-layers="6"
+LABEL io.tabernetes.late-layers="5"
 COPY --from=images /late/kube-proxy/ /
 COPY --from=images /late/coredns/ /
-COPY --from=images /late/flannel-cni-plugin/ /
 COPY --from=images /late/flannel/ /
 COPY --from=images /late/kube-network-policies/ /
 COPY --from=download /out/late/ /

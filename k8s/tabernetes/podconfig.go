@@ -245,6 +245,29 @@ func (tp *tabPod) apiConfig(ctx context.Context) (*podConfig, error) {
 	return cfg, nil
 }
 
+// envRefs read the objects that the variables of a container name.
+type envRefs struct {
+	configMap func(name string) (*corev1.ConfigMap, error)
+	secret    func(name string) (*corev1.Secret, error)
+}
+
+// once calls get only the first time for a name.
+func once[T any](get func(string) (T, error)) func(string) (T, error) {
+	type result struct {
+		v   T
+		err error
+	}
+	done := map[string]result{}
+	return func(name string) (T, error) {
+		r, ok := done[name]
+		if !ok {
+			r.v, r.err = get(name)
+			done[name] = r
+		}
+		return r.v, r.err
+	}
+}
+
 // containerEnv is the environment of c, in the order of the kubelet:
 // envFrom, then env, each $(VAR) expanded by those before, then the
 // variables of the Services.
@@ -257,11 +280,20 @@ func (tp *tabPod) containerEnv(ctx context.Context, c *tabCtr, links []corev1.En
 		}
 		vars[k] = v
 	}
+	// one read for all variables of an object, as with the cache of the kubelet
+	refs := envRefs{
+		configMap: once(func(name string) (*corev1.ConfigMap, error) {
+			return tp.n.cs.CoreV1().ConfigMaps(tp.namespace).Get(ctx, name, metav1.GetOptions{})
+		}),
+		secret: once(func(name string) (*corev1.Secret, error) {
+			return tp.n.cs.CoreV1().Secrets(tp.namespace).Get(ctx, name, metav1.GetOptions{})
+		}),
+	}
 	for _, from := range c.spec.EnvFrom {
 		var data map[string]string
 		switch {
 		case from.ConfigMapRef != nil:
-			cm, err := tp.n.cs.CoreV1().ConfigMaps(tp.namespace).Get(ctx, from.ConfigMapRef.Name, metav1.GetOptions{})
+			cm, err := refs.configMap(from.ConfigMapRef.Name)
 			if err != nil {
 				if apierrors.IsNotFound(err) && ptr.Deref(from.ConfigMapRef.Optional, false) {
 					continue
@@ -270,7 +302,7 @@ func (tp *tabPod) containerEnv(ctx context.Context, c *tabCtr, links []corev1.En
 			}
 			data = cm.Data
 		case from.SecretRef != nil:
-			s, err := tp.n.cs.CoreV1().Secrets(tp.namespace).Get(ctx, from.SecretRef.Name, metav1.GetOptions{})
+			s, err := refs.secret(from.SecretRef.Name)
 			if err != nil {
 				if apierrors.IsNotFound(err) && ptr.Deref(from.SecretRef.Optional, false) {
 					continue
@@ -297,7 +329,7 @@ func (tp *tabPod) containerEnv(ctx context.Context, c *tabCtr, links []corev1.En
 	}
 	mapping := expansion.MappingFuncFor(vars, services)
 	for _, e := range c.spec.Env {
-		v, err := tp.envValue(ctx, c, e, mapping)
+		v, err := tp.envValue(ctx, c, refs, e, mapping)
 		if err != nil {
 			return nil, err
 		}
@@ -411,7 +443,7 @@ func notFound(kind, name string, err error) error {
 }
 
 // envValue is the value of e, or nil for an optional one that is missing.
-func (tp *tabPod) envValue(ctx context.Context, c *tabCtr, e corev1.EnvVar, mapping func(string) string) (*string, error) {
+func (tp *tabPod) envValue(ctx context.Context, c *tabCtr, refs envRefs, e corev1.EnvVar, mapping func(string) string) (*string, error) {
 	if e.ValueFrom == nil {
 		v := expansion.Expand(e.Value, mapping)
 		return &v, nil
@@ -429,7 +461,7 @@ func (tp *tabPod) envValue(ctx context.Context, c *tabCtr, e corev1.EnvVar, mapp
 		return &v, err
 	case f.ConfigMapKeyRef != nil:
 		r := f.ConfigMapKeyRef
-		cm, err := tp.n.cs.CoreV1().ConfigMaps(tp.namespace).Get(ctx, r.Name, metav1.GetOptions{})
+		cm, err := refs.configMap(r.Name)
 		if err != nil {
 			if apierrors.IsNotFound(err) && ptr.Deref(r.Optional, false) {
 				return nil, nil
@@ -450,7 +482,7 @@ func (tp *tabPod) envValue(ctx context.Context, c *tabCtr, e corev1.EnvVar, mapp
 		return &v, nil
 	case f.SecretKeyRef != nil:
 		r := f.SecretKeyRef
-		s, err := tp.n.cs.CoreV1().Secrets(tp.namespace).Get(ctx, r.Name, metav1.GetOptions{})
+		s, err := refs.secret(r.Name)
 		if err != nil {
 			if apierrors.IsNotFound(err) && ptr.Deref(r.Optional, false) {
 				return nil, nil

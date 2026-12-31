@@ -1002,7 +1002,11 @@ What is easy to break:
 - containerd gets the file of flannel only when `subnet.env` is there. With one but not the other (2026-12-26) the node
   was Ready, and its first pods failed and tried again after 10 to 15 s.
 - The init container of flannel writes the plugin to `/opt/cni/bin`, and a pod that starts at this moment fails the
-  same way ("text file busy"). So the node image has the plugin once more, in a directory of its own.
+  same way ("text file busy"). So the node image has the plugin in a directory of its own. Since 2026-12-31 the init
+  container `install-cni` copies it from there, for nodes in Docker: the container `install-cni-plugin` of the upstream
+  manifest is gone, with its image. Headless Chromium, cloud, 5
+  rounds in turns, medians from the command on: the pod of flannel is Ready after 9.8 -> 9.0 s, CoreDNS after 14.0 -> 13.3 s, and
+  the browser takes 40.7 -> 39.3 s of CPU.
 - The kubelet looked once per second whether a container has ended. With the feature gate `EventedPLEG` (alpha),
   containerd tells it. In Kubernetes 1.38 such an event only makes the kubelet look at this pod at once, and it still
   looks at all of them every second. Check again at a new containerd: when it sets `Timestamp` in its answer to
@@ -1084,6 +1088,12 @@ cgroups of all pods every 2 s 10 %, cAdvisor 10 %, the list of all containers ev
 - CoreDNS asked for its readiness every 10 instead of 2 s, and without its plugin `health`, which asks itself every
   second: no difference.
 - Timers of the kubelet alone that may be 4 ms late: 0 and 2 % less for the browser (two windows of 40 s), noise.
+- The feature gate `PodAndContainerStatsFromCRI` (2026-12-31), which turns the container discovery of cAdvisor off: 172
+  and 177 -> 197 and 163 ms per second, noise, because containerd reads the same files then. And
+  `/metrics/cadvisor` loses the series of pods and the pressure, and has CPU time in whole seconds only.
+- In the kubelet itself, so only with a build of our own (2026-12-31, profile of 95 s): it reads the directories of its
+  pods six times, once for each cgroup controller, which takes 0.9 % of its time, and its volume manager looks for ended pods
+  once per volume, 4.6 %. Together at most ~1 ms per second.
 
 To see what runs: `kubectl get --raw "/api/v1/nodes/node-1/proxy/debug/pprof/profile?seconds=50"` for the kubelet (`trace?seconds=10`
 shows every goroutine), and for containerd `[plugins.'io.containerd.server.v1.debug']` with `address = '127.0.0.1:6061'`. The CPU
@@ -1111,6 +1121,9 @@ MiB (M4).
 - containerd mounts the layers of a pod with a user namespace with other owners, and takes all mounts in
   the directory above along. So every mount of tabfs has a directory of its own.
 - Nobody checks `rootfs.diff_ids`, see the comment in `snapshots.go`.
+- One lock for all snapshots, also while the page is asked for a mount (5 to 24 ms, once per image), is enough
+  (2026-12-31): in the start of a node one of its snapshots waited for it, 11 ms, and with three nginx pods at once
+  two waited 4 ms, for the mount that they need too.
 - A private window has little storage: Chrome gives an origin 5 to 7 % of the memory of the computer there, and
   `navigator.storage.estimate()` says 10 GiB. The layers of the node image take 650 MB of it.
 
