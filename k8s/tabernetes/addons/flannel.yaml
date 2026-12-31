@@ -183,6 +183,9 @@ spec:
           if [ -e /node-cni/flannel ]; then
             cp -f /node-cni/flannel /opt/cni/bin/.flannel
             mv -f /opt/cni/bin/.flannel /opt/cni/bin/flannel
+          elif [ ! -e /opt/cni/bin/flannel ]; then
+            echo "this node image has no CNI plugin of flannel: use the node image of this release" >&2
+            exit 1
           fi
           conf=/etc/cni/net.d/10-flannel.conflist
           if [ -e /opt/cni/bin/ptp ]; then

@@ -983,8 +983,7 @@ program waited for another one, for a timer or for the download. Now:
    `crictl` and `runc` (`linkLate` in `node/agent/vm.go`).
 2. containerd and the kubelet start at once. The kubelet needs containerd, but not in the half second before it reads
    its configuration. So that file is a pipe, and the agent writes to it when the socket of containerd is there
-   (`holdFile`). It pulls `pause` and the images of flannel then: the kubelet asks for the second one of flannel only
-   when the first container has ended.
+   (`holdFile`). It pulls `pause` and the image of flannel then, before the kubelet asks for them.
 3. The agent gets the client certificate of the kubelet meanwhile (`node/agent/bootstrap.go`). The kubelet asks for its
    node before it has one, tries again after 0.8 to 1.6 s, and looks only once per second whether it has its node
    (`WaitForAPIServerSyncPeriod`) before it asks for its pods. So all pods came a second later in most starts.
