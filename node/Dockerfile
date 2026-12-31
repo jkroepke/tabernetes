@@ -90,6 +90,8 @@ COPY --from=addons *.yaml /addons/
 COPY --from=download /pause-image /pause-image
 # One crane call per image in a fixed order, so index.json is the same on every build.
 RUN set -eux; \
+    # only nodes in Docker need those of local-path-storage, and a node in a browser would download them too
+    rm /addons/local-path-storage.yaml; \
     sed -n 's/^ *image: *//p' /addons/*.yaml | sed "s/KUBERNETES_VERSION/${KUBERNETES_VERSION}/" | cat /pause-image - | sort -u > /images; \
     out=/out/usr/share/tabernetes/images; \
     while read -r image; do \

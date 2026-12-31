@@ -107,5 +107,7 @@ the list from the addon manifests in `k8s/tabernetes/addons/` and the pause
 image from containerd, so an update needs no extra step. The agent serves them
 to containerd from a read-only registry on 127.0.0.1
 (`node/agent/imagemirror.go`); every other image comes from its registry as
-before. Downloads from the registries stalled now and then on Docker Desktop,
+before. That includes the images of the local-path-provisioner
+([Volumes on the node](Joining%20Nodes#volumes-on-the-node)): only nodes in Docker need them, and a node in a
+tab downloads all of the node image. Downloads from the registries stalled now and then on Docker Desktop,
 and the join waited for the retries.

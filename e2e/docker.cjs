@@ -42,7 +42,7 @@ function check(name, ok, detail = "") {
     let r = await tab.until(`kubectl wait --for=condition=Ready node/${name} --timeout=1s`, (x) => !x.code, 90000);
     check("the node is Ready", r.ok, r.out);
     r = await tab.until("kubectl get pods -A --no-headers", (x) => x.out.trim() && !/ 0\/1 /.test(x.out), 90000);
-    check("kube-proxy, flannel, CoreDNS and kube-network-policies run", r.ok, r.ok || `${r.out}\n${(await tab.sh("kubectl logs -n kube-flannel ds/kube-flannel-ds --all-containers --tail 15")).out}`);
+    check("kube-proxy, flannel, CoreDNS, kube-network-policies and local-path-provisioner run", r.ok, r.ok || `${r.out}\n${(await tab.sh("kubectl logs -n kube-flannel ds/kube-flannel-ds --all-containers --tail 15")).out}`);
     await tab.sh(`kubectl run web --image nginx ${on} --port 80 --expose`);
     r = await tab.sh("kubectl wait --for=condition=Ready pod/web --timeout=100s", 120000);
     check("a pod of Docker Hub", !r.code, `${r.out}\n${(await tab.sh("kubectl describe pod web")).out}`);
@@ -108,6 +108,24 @@ EOF`);
     await tab.sh(`kubectl wait --for=condition=Ready pod/${debug} --timeout=60s`);
     r = await tab.sh(`kubectl exec ${debug} -- chroot /host ps`);
     check("kubectl debug node", r.out.includes("containerd") && r.out.includes("kubelet"), `${r.out}\n${(await tab.sh(`kubectl describe pod ${debug}`)).out}`);
+    // the StorageClass local-path (addons/local-path-storage.yaml). The scheduler has to find the node: these pods have no nodeName.
+    const claimed = (n, command) => `{apiVersion: v1, kind: Pod, metadata: {name: ${n}}, spec: {restartPolicy: Never, terminationGracePeriodSeconds: 0, volumes: [{name: v, persistentVolumeClaim: {claimName: ${n.split("-")[0]}}}], containers: [
+{name: c, image: busybox, command: [sh, -c, "${command}"], volumeMounts: [{name: v, mountPath: /v}]}]}}\n---\n`;
+    const claim = (n) => `{apiVersion: v1, kind: PersistentVolumeClaim, metadata: {name: ${n}}, spec: {storageClassName: local-path, accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}}\n---\n`;
+    const succeeded = (n) => tab.until(`kubectl get pod ${n} -o jsonpath='{.status.phase} {.spec.nodeName}'`, (x) => x.out.startsWith("Succeeded"), 60000);
+    const about = async (n) => (await tab.sh(`kubectl describe pvc,pod ${n}; kubectl logs -n local-path-storage -l app=local-path-provisioner --prefix --tail 30`)).out;
+    await tab.sh(`kubectl apply -f - <<'EOF'\n${claim("data")}${claimed("data-write", "echo kept > /v/file")}\nEOF`);
+    r = await succeeded("data-write");
+    check("a pod writes to a claim of local-path", r.ok && r.out.endsWith(` ${name}`), `${r.out}\n${await about("data")}`);
+    await tab.sh(`kubectl delete pod data-write; kubectl apply -f - <<'EOF'\n${claimed("data-read", "cat /v/file")}\nEOF`);
+    await succeeded("data-read");
+    r = await tab.sh("kubectl logs data-read");
+    check("a new pod reads it", r.out.trim() === "kept", `${r.out}\n${await about("data")}`);
+    const volumes = async () => (await tab.sh(`kubectl exec ${debug} -- ls /host/opt/local-path-provisioner`)).out.trim();
+    check("the data is on the node", (await volumes()).includes("_default_data"), await volumes());
+    await tab.sh("kubectl delete pod data-read; kubectl delete pvc data");
+    r = await tab.until("kubectl get pv --no-headers", (x) => !x.out.includes("default/data"), 60000);
+    check("and goes with the claim", r.ok && !(await volumes()), `${r.out}\n${await volumes()}\n${await about("data")}`);
     // the same with the calls for a page (cluster.join), as in a form, while the first node runs
     const first = container;
     const joinByCall = async () => {
@@ -125,6 +143,20 @@ EOF`);
     }, await joinByCall());
     check("cluster.join, accept and Ready, beside the first node", nodes === "connected", nodes);
     const second = container;
+    // now two provisioners see every claim, and both work on it
+    r = await tab.sh("kubectl rollout status -n local-path-storage ds/local-path-provisioner --timeout=60s", 70000);
+    check("a local-path-provisioner on each node", !r.code, r.out);
+    const several = ["one", "two", "three", "four"];
+    await tab.sh(`kubectl apply -f - <<'EOF'\n${several.map((n) => claim(n) + claimed(`${n}-write`, "echo kept > /v/file")).join("")}\nEOF`);
+    for (const n of several) {
+      r = await succeeded(`${n}-write`);
+      check(`a claim with two nodes: ${n}`, r.ok, `${r.out}\n${await about(n)}`);
+    }
+    await tab.sh(`kubectl delete pod ${several.map((n) => `${n}-write`).join(" ")}; kubectl delete pvc ${several.join(" ")}`);
+    r = await tab.until("kubectl get pv --no-headers", (x) => !/default\/(one|two|three|four)/.test(x.out), 60000);
+    check("and their volumes go", r.ok, r.out);
+    r = await tab.sh("kubectl get events -A --no-headers");
+    console.log(r.out.split("\n").filter((l) => /rovision|VolumeFailedDelete/.test(l)).join("\n"));
 
     // which node has the connections of the pod to this machine
     const open = `:${TCP.toString(16).toUpperCase()} 01 `;
