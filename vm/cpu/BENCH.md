@@ -2443,6 +2443,36 @@ each: main 1.45 to 2.72, new 1.98 to 2.57).
 Dropped: the same price for each page however many there are (python-compile +12.7 % CPU time, WordPress +4.8, from repeated joins; WordPress 1.7 points faster), and
 20 M instructions for a page instead of 10 M (nbody -8.8 %, strings -5.3).
 
+## Cheaper joins, and calls inside a page (2026-12-31, not kept)
+
+Counted on a cloud machine (x86, Node.js, with the limits of an Arm host). Nothing here ran on the M4, because the counts left no gain to measure.
+
+**Each join compiles all its pages again**, 6 to 9.5 ms of TurboFan per page. SQLite joins 26, 21, 43, 50 and 55 pages in a long run, and
+Python that compiles 86 and 143. About half of the pages of the later joins are the same as before. The calls to other pages in the module are 2 % of the
+compile time, and the phases of TurboFan are flat (registers 39 %, optimizations 36 %), so a page does not get cheaper. The prototype puts only a part of the pages
+into a further module beside the first one. "direct" are the calls and jumps between pages that stay in their module, per 100 instructions of the program:
+
+| a join compiles | SQLite, pages | direct | Python, pages | direct |
+| --- | ---: | ---: | ---: | ---: |
+| all pages (as it is) | 161 | 4.0 | 218 | 1.3 to 1.5 |
+| new pages, and modules that are not larger | 110 | 1.7 | 174 | 0.85 |
+| new pages, and those with 90 % of the calls to them | 153 | 3.5 | 187 | 1.0 to 1.4 |
+| new pages, and those with 70 % of the calls to them | 153 | 2.9 | 229 | 1.0 |
+
+What saves compiles loses the direct calls that a join is for.
+
+**A BL to a function of its own page as a jump inside the module**: its return goes through the dispatch of the page. Per 100 instructions in modules, warm programs:
+
+| | SQLite | Python | nginx | PostgreSQL | Node.js | WordPress |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| calls of a module | 2.13 | 1.64 | 2.67 | 1.77 | 1.46 | 1.55 |
+| of these BL inside the page | 0.04 | 0.30 | 0.44 | 0.09 | 0.11 | 0.04 |
+| BL to another page | 0.25 | 0.98 | 0.95 | 1.03 | 1.01 | 0.82 |
+| BLR, and stubs of the PLT | 1.84 | 0.36 | 1.28 | 0.66 | 0.35 | 0.69 |
+
+A call with its return is about 115 Arm instructions, about 40 of them before the call. In QEMU, the change saved 12.53 -> 12.50 Arm instructions per instruction of the program for SQLite and
+14.79 -> 14.78 for Lua, which have 0.11 and 0.16 such calls. By the counts, nginx could gain 2 % at most and the others less. No program calls deeper than the 32 modules.
+
 ## The first numbers (2026-12-24)
 
 Before the steps above (they made AWK, seq, gzip and mem 6-20 % faster on the M1; this
