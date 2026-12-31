@@ -174,8 +174,9 @@ flowchart LR
 - The pods of the node and those of `tab-N` and `browser-N` reach each other
   directly, with TCP and UDP ([Pod network](Pod%20Network#pods-on-other-nodes)).
 - The images come through the registry mirrors of the page, like those of tab
-  pods. Images of a registry without a mirror do not pull, except the ones that
-  the node image brings. While a Docker node is connected, the node image needs no mirror
+  pods. If one mirror fails, the node asks the next one of the list
+  ([Outgoing connections](Outgoing%20Connections#images)), but not the browser extension or a Docker node.
+  Images of a registry without a mirror do not pull, except the ones that the node image brings. While a Docker node is connected, the node image needs no mirror
   ([Registry mirrors](Registry%20Mirrors#through-a-docker-node)).
 - The images are not in the memory of the VM. Before containerd downloads a
   layer, a snapshotter (`node/agent/snapshots.go`) asks the page for it, and the

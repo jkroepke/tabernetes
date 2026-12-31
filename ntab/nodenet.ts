@@ -11,8 +11,8 @@ import type { NodeHost } from "../ctab/podworker.ts";
 import type { Flow, ImageConfig, PulledImage, StartMessage } from "../ctab/types.ts";
 
 type Late = NonNullable<PulledImage["late"]>;
-/** A mirror of a registry (mirrorEndpoint of vm/api/images.ts). */
-type Mirrors = Record<string, { url: string; headers?: Record<string, string> }>;
+/** The mirrors of the registries in their order (mirrorEndpoint of vm/api/images.ts). */
+type Mirrors = Record<string, { url: string; headers?: Record<string, string> }[]>;
 
 // The networks of the pods and of the nodes that are browsers (k8s/tabernetes/main.go), as
 // the start of a number.
@@ -60,6 +60,25 @@ export function unpacked(p: Uint8Array) {
   // the flag "there is a VNI", the VNI of flannel, and IPv4 inside
   const [flags, , , , vni2, vni1, vni0] = p.subarray(udp + 8);
   return flags === 8 && !vni2 && !vni1 && vni0 === 1 && p[inner - 2] === 8 && p[inner - 1] === 0 ? p.subarray(inner) : null;
+}
+
+// askMirrors sends a request of containerd to the mirrors of its registry, one after the other, until one has an
+// answer. A manifest that a mirror does not know is an answer too, as for the pods of the tab (Pull.get in
+// vm/api/images.ts). A mirror allows a page these headers only, and containerd sends more (User-Agent).
+export async function askMirrors(mirrors: Mirrors[string], path: string, options: RequestInit & { headers: Headers }): Promise<Response> {
+  for (const [i, mirror] of mirrors.entries()) {
+    const last = i === mirrors.length - 1;
+    const headers = new Headers(mirror.headers);
+    for (const h of ["accept", "range"]) if (options.headers.has(h)) headers.set(h, options.headers.get(h)!);
+    try {
+      const r = await fetch(new URL(mirror.url.replace(/\/+$/, "") + path, globalThis.location?.href).href, { ...options, headers });
+      if (last || r.ok || r.status === 404 && path.includes("/manifests/")) return r;
+      void r.body?.cancel().catch(() => {}); // else it keeps its connection
+    } catch (e) {
+      if (last || options.signal?.aborted) throw e;
+    }
+  }
+  throw new Error("no mirror");
 }
 
 // nodeNetwork is the network of a node (vmnode.ts): the kube-apiserver is
@@ -112,19 +131,12 @@ export function nodeNetwork(host: NodeHost, machine: Machine, m: StartMessage, i
     return name === null || name === NODE_IMAGE || Object.hasOwn(m.mirrors!, name) || type === AAAA ? undefined : host.internet!.resolve(q);
   };
   // containerd asks the registries that have a mirror without TLS
-  // (writeMirrors in node/agent/vm.go), and the request goes to the mirror.
-  // So the node sees neither its address nor its login. A mirror allows a
-  // page these headers only, and containerd sends more (User-Agent).
+  // (writeMirrors in node/agent/vm.go), and the request goes to the mirrors.
+  // So the node sees neither their addresses nor their logins.
   net.fetch = (url: any, options: any) => {
     const asked = new URL(url), { host: name, pathname, search } = asked;
     if (name === NODE_IMAGE) return volumes(asked, options) ?? layers(asked, options);
-    if (pathname.startsWith("/v2/") && Object.hasOwn(m.mirrors!, name)) {
-      const mirror = (m.mirrors as Mirrors)[name];
-      url = new URL(mirror.url.replace(/\/+$/, "") + pathname + search, self.location.href).href;
-      const headers = new Headers(mirror.headers);
-      for (const h of ["accept", "range"]) if (options.headers.has(h)) headers.set(h, options.headers.get(h));
-      options = { ...options, headers };
-    }
+    if (pathname.startsWith("/v2/") && Object.hasOwn(m.mirrors!, name)) return askMirrors((m.mirrors as Mirrors)[name], pathname + search, options);
     return fetch(url, options);
   };
   const nodes = new BroadcastChannel(`tabernetes-nodes-${m.cluster}`);

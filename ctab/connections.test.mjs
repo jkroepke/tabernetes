@@ -1,7 +1,7 @@
 // node --test ctab/connections.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mirrorsIn, connectionsFor } from "./connections.ts";
+import { allMirrorsIn, mirrorsIn, connectionsFor } from "./connections.ts";
 
 const A = { "docker.io": "https://a.example.com" }, B = { "docker.io": "https://b.example.com", "ghcr.io": "https://ghcr.example.com" };
 const to = (connections, domain, repository = "library/nginx") => connectionsFor(connections, { domain, repository }, { node: () => `node:${domain}`, extension: () => `extension:${domain}` });
@@ -25,4 +25,6 @@ test("a registry with the images of another one", () => {
 test("one mirror for each registry", () => {
   assert.deepEqual(mirrorsIn(["extension", "node", A, B]), { "docker.io": "https://a.example.com", "ghcr.io": "https://ghcr.example.com" });
   assert.deepEqual(mirrorsIn(), {});
+  assert.deepEqual(allMirrorsIn(["extension", "node", A, B]), { "docker.io": [A["docker.io"], B["docker.io"]], "ghcr.io": [B["ghcr.io"]] });
+  assert.deepEqual(allMirrorsIn(), {});
 });

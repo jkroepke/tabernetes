@@ -10,7 +10,7 @@
 // BroadcastChannel, also between tabs (nodeNetwork in nodenet.ts).
 import { openShell, type ShellOptions } from "./nodeshell.ts";
 import { mirrorEndpoint } from "../vm/api/images.ts";
-import { mirrorsIn } from "../ctab/connections.ts";
+import { allMirrorsIn } from "../ctab/connections.ts";
 import { vmAPI } from "../ctab/vm.ts";
 import type { Bytes, Conn, Handle, MachineUse, VMOptions } from "../ctab/types.ts";
 
@@ -107,7 +107,7 @@ export function nodeVM({ vm, image, info, token, cpus = CPUS, verbose = false, v
   const env = [...(verbose ? ["TABERNETES_VERBOSE=1"] : []), ...(volumeKey ? [`TABERNETES_VOLUMES=${volumeKey}`] : [])];
   const api = vmAPI({ ...vm, node: true });
   const handle: Handle = api.start({
-    node: true, volumeKey, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(mirrorsIn(vm.images)).map(([domain, m]) => [domain, mirrorEndpoint(m)])),
+    node: true, volumeKey, cluster: info.caHash, mirrors: Object.fromEntries(Object.entries(allMirrorsIn(vm.images)).map(([domain, all]) => [domain, all.map(mirrorEndpoint)])),
     hostname: info.name, ip: info.ip, gateway: "100.80.0.1", memory: MEMORY, cpus,
     resolvConf: "nameserver 100.80.0.1\n",
     hosts: `127.0.0.1\tlocalhost\n${info.ip}\t${info.name}\n`,

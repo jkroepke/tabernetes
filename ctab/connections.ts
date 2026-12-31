@@ -17,7 +17,16 @@ export function connectionsFor(connections: ImageConnections, ref: Pick<ImageRef
   return [...found.filter((m) => m !== undefined), undefined];
 }
 
-/** The first mirror of each registry: for the containerd of a node, and for helm, which try no other one. */
+/** The mirrors of each registry in their order, for the containerd of a node. */
+export function allMirrorsIn(connections: ImageConnections = []): Record<string, Mirror[]> {
+  const all: Record<string, Mirror[]> = {};
+  for (const connection of connections) {
+    if (typeof connection !== "string") for (const [name, mirror] of Object.entries(connection)) (all[name] ??= []).push(mirror);
+  }
+  return all;
+}
+
+/** The first mirror of each registry: for helm, which tries no other one. */
 export function mirrorsIn(connections: ImageConnections = []): Registry {
   return Object.assign({}, ...connections.filter((connection) => typeof connection !== "string").reverse()) as Registry;
 }
