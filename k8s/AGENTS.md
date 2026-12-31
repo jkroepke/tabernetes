@@ -550,19 +550,22 @@ request. Paths start at the root of the repository, or are names of files in `k8
   manager sleeps 20-40 ms between two controllers, Go goes idle and the
   messages of the tabs get through, and all controllers still run ~1.2 s
   after the start: a first pod in the 1.5 s after the prompt came 0.4 to 0.5 s sooner.
-- **The code of the first `kubectl run` is compiled while it is typed**
+- **The code of the first kubectl is compiled before it is typed**
   (`warm.go`, 2026-12-25): V8 compiles a Wasm function at its first call,
-  and the first `kubectl run` of a visit took ~140 ms longer than the
+  and the first kubectl of a visit took ~100 ms longer than the
   second one (kubectl itself, validation and admission of a pod, the token
-  of the service account). At the first key of a terminal the control
-  plane runs `kubectl run` as a dry run (client, then server), asks for a
-  token that nobody gets, and runs `kubectl get pods` (0.3-0.5 s
-  together). Before each of the four it waits until Go is quiet, and it
-  stops when a command line runs. On a return visit the first pod answers 0.12 s
-  sooner. What did not work: the same steps without the wait
+  of the service account). At the first key in a terminal, or when the pointer comes into it, the control
+  plane runs `kubectl run` as a dry run on the server, asks for a
+  token that nobody gets, and runs `kubectl get pods` and an `apply` as a dry run.
+  Before each of the four it waits until Go is quiet, and it
+  stops when a command line runs. What did not work: the same steps without the wait
   made a first visit slower (2341 -> 2523 ms), because the controllers
-  still start then and Go has one thread. Started by itself once Go was
-  quiet, it met the real command 4 s after the prompt (2344 -> 2430 ms).
+  still start then and Go has one thread.
+  Until 2026-12-31 only a key started it, and without the `apply` the first
+  `kubectl create -f` still took longer than the next.
+  A warm-up by itself, once Go was idle for a second, was dropped (M4, 6 rounds): `create -f`
+  82 -> 34 ms, first nginx pod 156 -> 132 ms, but each visit cost 0.2-0.4 s more CPU time (4-10 %), also for
+  who only reads the page. Half of that is V8 compiling on other threads. A command 1.2 s after the prompt gained nothing.
   V8 has compilation hints for Wasm (which functions to compile early, on
   other threads), but Chrome 159 has them behind a flag.
 - **Time to the prompt** (2026-11-14): the shared worker is busy all the

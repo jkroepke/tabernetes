@@ -118,6 +118,20 @@ M4, Chrome 159, `mise run bench --only starts`, medians of 12 rounds in ms. The 
 | CPU time of all, s | 19.3 | 17.5 |
 | Go time of a `kubectl get pod` | 10.4 | 4.5 |
 
+### The first command after a key or the pointer (2026-12-31)
+
+M4, Chrome 159, return visits, 6 rounds in a new browser each, medians in ms. The key, or the pointer in the terminal, comes 1 s
+before the command. "Itself": the control plane warmed up in each visit once it was idle, dropped.
+
+| First command, 4 s after the prompt | Neither | Key, before | Key, now | Pointer, now | Itself |
+| --- | --- | --- | --- | --- | --- |
+| `kubectl get pods` | 47 | 25 | 21 | 24 | 25 |
+| `kubectl create -f` | 89 | 57 | 28 | 35 | 34 |
+| `kubectl run` of nginx, to its first HTTP answer | 153 | 128 | 126 | 130 | 132 |
+| CPU time of a visit against neither, s | | +0.1 to 0.3 | +0.2 to 0.3 | +0.3 to 0.4 | +0.3 to 0.4 |
+
+"Itself" is from another run (there: neither 49, 82, 156). Without a key or the pointer, a visit costs what it did before.
+
 ## CPU time
 
 | What | Date | Before -> after |

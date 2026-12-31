@@ -665,18 +665,21 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
     await tourNext();
   }
   redraw();
-  let typed = false;
+  // Go warms up (warm.go) at the first sign of a command: the pointer or a key in the terminal, or its first text.
+  let warm = false;
+  const warmUp = () => {
+    if (warm || cluster?.ended?.off) return;
+    warm = true;
+    session.typing();
+  };
+  for (const type of ["pointermove", "pointerdown", "keydown"]) el?.addEventListener(type, warmUp, { capture: true, passive: true, signal: ends.signal });
   term.onData((data) => {
     // poweroff or reboot: the control plane is gone, Enter boots a new one.
     if (cluster?.ended?.off) {
       if (/[\r\n]/.test(data)) restart();
       return;
     }
-    // The first key: Go warms up while the command is typed (warm.go).
-    if (!typed) {
-      typed = true;
-      session.typing();
-    }
+    warmUp();
     // A builtin that asks for a line (join) gets the keys first.
     if (reader) return readerFeed(data);
     // Keys typed while a completion is running wait for it.
