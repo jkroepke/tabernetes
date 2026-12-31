@@ -881,6 +881,7 @@ of its pages (`join` in `src/ahead.rs`, `../host/join.ts`), and the CPU puts the
   them all the time.
 - **When**: the first join waits until the hot pages have 80 % of what ran. Each join compiles all pages, so the new ones must have run 10 M instructions for
   every page of the module, and more for each if there are more than 64. A page that got a new module after a join is alone again, and if it is a hot one, that rule brings the next join soon.
+- **On x86 no more than 48 pages** (`MOST_ON_X86`): larger programs do not gain there and pay for the compiles, WordPress was 3 % slower.
 - Not for a CPU of a node with several: these have no other thread that compiles.
 
 Numbers: [BENCH.md](BENCH.md#joined-pages-2026-12-30). Tests: the ways with "joined pages" of `test/jumps.mjs`, `JOIN=<n>` with

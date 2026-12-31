@@ -52,7 +52,7 @@ pub unsafe fn first() -> u32 {
 /// Address checks as on an Arm host (tests)
 pub static mut ARM: bool = false;
 /// 0 / 0 is a NaN with the sign bit on x86 and without it on Arm, and the engines hand it on.
-fn arm_host() -> bool {
+pub fn arm_host() -> bool {
     let zero = core::hint::black_box(0f64);
     (zero / zero).is_sign_positive()
 }

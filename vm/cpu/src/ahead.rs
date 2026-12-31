@@ -228,6 +228,8 @@ pub static mut JOINS: [u32; 2] = [0; 2];
 const LEAST: u64 = 8;
 /// with more pages than that, each costs more, by their number
 const CHEAP: u64 = 64;
+/// No more pages than that on x86, where larger programs got slower (WordPress 3 %)
+const MOST_ON_X86: u64 = 48;
 /// a page comes along with so much less
 const WARM: u64 = 4;
 /// targets of a page that get a direct call
@@ -294,7 +296,7 @@ pub unsafe fn join() {
     // All pages are compiled, so the new ones pay for all. The more there are, the less each of them gains. The first join also waits
     // for the pages with 80 % of what runs.
     let price = after * n * n.max(CHEAP) / CHEAP;
-    if n < 2 || new == 0 || !tests && (n < LEAST || heat < price || JOINS[1] == 0 && heat < 4 * rest) {
+    if n < 2 || new == 0 || !tests && (n < LEAST || n > MOST_ON_X86 && !jit::arm_host() || heat < price || JOINS[1] == 0 && heat < 4 * rest) {
         return;
     }
     ASKED = [0; SLOTS];

@@ -2435,6 +2435,11 @@ Now a page is joined by the instructions that ran in it. The same tests, two run
 The usual suite (8 values): SQLite +6.4 % with 8.8 % less CPU time (no overlap), starts -2.3 to +1.6 % with the same CPU time, python-nbody -3.9 and -fannkuch +5.7 % (both have two
 speeds with each build), python-compile -0.3.
 
+On x86 (Ryzen 9 5900X, Windows, the same tests) large programs do not gain: WordPress -3 % with 5 % more CPU time (no overlap), nginx -2 and 4 % more (no overlap), python-compile -1
+and 3 % more (no overlap), Node.js +1 to +3, PostgreSQL reads -5 (main varied by 15), SQLite +4, starts and short programs -1 to +2. So no more than 48 pages are joined there: that leaves SQLite (44 pages)
+and the Python loops (44), and WordPress, PostgreSQL, Node.js and the Python compiler as they were without joins. luajit-loop has a rare slow state with every build, also without joins (Node.js in the cloud, 30 runs
+each: main 1.45 to 2.72, new 1.98 to 2.57).
+
 Dropped: the same price for each page however many there are (python-compile +12.7 % CPU time, WordPress +4.8, from repeated joins; WordPress 1.7 points faster), and
 20 M instructions for a page instead of 10 M (nbody -8.8 %, strings -5.3).
 
