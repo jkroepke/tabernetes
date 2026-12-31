@@ -154,7 +154,7 @@ func (tp *tabPod) updateVolumes(v *vmPod, last map[string]string) {
 		if !ok {
 			continue
 		}
-		now, err := tp.volume(tp.ctx, vol)
+		now, err := tp.volume(tp.ctx, vol, v.gen)
 		if tp.ctx.Err() != nil || v.stopped {
 			return
 		}

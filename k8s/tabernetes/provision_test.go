@@ -113,17 +113,29 @@ func TestTakeVolume(t *testing.T) {
 	if busy == nil || busy.Error() != `Multi-Attach error for volume "pvc-1" Volume is already used by pod(s) old` {
 		t.Fatalf("the next pod: %v", busy)
 	}
-	if next.waitVolume(busy, time.Millisecond) {
+	if waitVolume(t.Context(), busy, time.Millisecond) {
 		t.Error("the volume is free while the pod runs")
 	}
 	time.AfterFunc(20*time.Millisecond, func() { old.releaseVolumes(1) })
-	if !next.waitVolume(busy, 10*time.Second) {
+	if !waitVolume(t.Context(), busy, 10*time.Second) {
 		t.Error("the volume does not get free")
 	}
 	if busy := take(next, 1); busy != nil {
 		t.Errorf("the volume is free, but: %v", busy)
 	}
+	// its sandbox ends: it keeps the volume until it wrote it back, and takes no other one
+	next.endVolumes(1)
+	if err := next.takeVolume("other", "pvc-2", 1); err == nil || volumeInUse("other") {
+		t.Errorf("a sandbox that ended takes a volume: %v", err)
+	}
+	if busy := take(next, 2); busy == nil {
+		t.Error("the next sandbox gets the volume before the last one wrote it back")
+	}
 	next.releaseVolumes(1)
+	if busy := take(next, 2); busy != nil {
+		t.Errorf("the next sandbox: %v", busy)
+	}
+	next.releaseVolumes(2)
 	if volumeInUse("vol") {
 		t.Error("still in use")
 	}

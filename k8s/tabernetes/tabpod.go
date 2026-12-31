@@ -146,7 +146,8 @@ type tabPod struct {
 	message    string
 	rejected   string // why the node does not run the pod at all
 	started    metav1.Time
-	vmGen      int         // the run of the sandbox that starts now (claimVolume)
+	vmGen      int         // the run of the sandbox that starts now
+	endedGen   int         // the last run that ended (endVolumes); volumeUsersMu protects it
 	specGen    int64       // the generation of the pod that the containers follow
 	push       sync.Mutex  // one status update at a time
 	down       *shutdown   // the containers end for good (lifecycle.go)

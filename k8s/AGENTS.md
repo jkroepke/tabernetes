@@ -219,6 +219,8 @@ request. Paths start at the root of the repository, or are names of files in `k8
   once per second whether a new claim is bound, now 10 times (`patch.go`): `kubectl apply` of a claim and its pod
   until Running 1.2-1.4 -> 0.35-0.6 s. The handles in OPFS are free by then (0.5 to 3 ms to open each, no
   retry), so the worker need not close them before it says that it wrote back.
+  A sandbox that ended takes no volume (`endVolumes`): before, one whose image did not come took it for itself
+  during the back-off, nobody released it, and the pod never started.
 - **An attach gets the output that it missed** (`unseen` in
   `tabkubelet.go`, 2026-12-26): `kubectl run -it` prints the log of the pod
   and attaches then. A container starts and ends within milliseconds here, so

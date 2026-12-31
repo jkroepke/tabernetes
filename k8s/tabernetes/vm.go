@@ -339,21 +339,31 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 			}
 		}
 	}
+	// A sandbox that ended must not take the volumes: the next one asks for itself.
+	ctx, cancel := context.WithCancel(tp.ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-v.gone:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	var last string
 	var quiet time.Time // until then, a volume that another pod has is no error
-	for tp.ctx.Err() == nil {
-		cfg, err := tp.apiConfig(tp.ctx)
+	for ctx.Err() == nil {
+		cfg, err := tp.apiConfig(ctx, v.gen)
 		var busy *volumeBusy
 		if errors.As(err, &busy) {
 			if quiet.IsZero() {
 				quiet = time.Now().Add(volumeSoon)
 			}
-			if tp.waitVolume(busy, time.Until(quiet)) {
+			if waitVolume(ctx, busy, time.Until(quiet)) {
 				continue // the pod before wrote its volume back
 			}
-			if tp.ctx.Err() != nil {
-				return
-			}
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		if err == nil && len(cfg.errs) > 0 && !tp.several() {
 			err = cfg.errs[0]
@@ -385,11 +395,11 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 			}
 		}
 		if busy != nil {
-			tp.waitVolume(busy, configRetry)
+			waitVolume(ctx, busy, configRetry)
 			// two pods that want the volumes of each other must not try in step
-			tp.sleep(wait.Jitter(20*time.Millisecond, 2))
-		} else if !tp.sleep(configRetry) {
-			return
+			sleepContext(ctx, wait.Jitter(20*time.Millisecond, 2))
+		} else {
+			sleepContext(ctx, configRetry)
 		}
 	}
 }
@@ -400,16 +410,23 @@ const volumeSoon = 500 * time.Millisecond
 
 // waitVolume waits until the sandbox that has the volume let go of it, at most for d, and
 // tells whether it did.
-func (tp *tabPod) waitVolume(busy *volumeBusy, d time.Duration) bool {
+func waitVolume(ctx context.Context, busy *volumeBusy, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-busy.freed:
 		return true
-	case <-tp.ctx.Done():
+	case <-ctx.Done():
 	case <-t.C:
 	}
 	return false
+}
+
+func sleepContext(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
 }
 
 // jsText is v as a string, "" for undefined.
@@ -529,6 +546,7 @@ func (v *vmPod) stop() {
 	}
 	v.stopped = true
 	close(v.gone)
+	v.tp.endVolumes(v.gen)
 	removeVM(v)
 	// the worker writes the persistent volumes back first (vm.ts), then the
 	// volumes are free for the next sandbox or pod

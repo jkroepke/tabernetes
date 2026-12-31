@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -358,7 +359,7 @@ func (tp *tabPod) releaseVolumes(gen int) {
 // claimVolume returns the volume (volumeName) of the claim name of the pod, once it is bound
 // to a volume of this provisioner, or to one that names a directory of the
 // node, and takes it for the pod. own is for the claim of an ephemeral volume.
-func (tp *tabPod) claimVolume(ctx context.Context, name string, own bool) (string, error) {
+func (tp *tabPod) claimVolume(ctx context.Context, name string, own bool, gen int) (string, error) {
 	_, cs, err := podNetClient()
 	if err != nil {
 		return "", err
@@ -383,13 +384,18 @@ func (tp *tabPod) claimVolume(ctx context.Context, name string, own bool) (strin
 		(pv.Spec.CSI == nil || pv.Spec.CSI.Driver != csiDriverName) {
 		return "", fmt.Errorf("the tab node has only volumes of the StorageClass of %s and with a hostPath, not %s", provisionerName, pv.Name)
 	}
-	tp.mu.Lock()
-	gen := tp.vmGen
-	tp.mu.Unlock()
 	if err := tp.takeVolume(volumeName(pv), pv.Name, gen); err != nil {
 		return "", err
 	}
 	return volumeName(pv), nil
+}
+
+// endVolumes lets the sandbox gen take no more volumes. It keeps the ones that it has until
+// releaseVolumes.
+func (tp *tabPod) endVolumes(gen int) {
+	volumeUsersMu.Lock()
+	defer volumeUsersMu.Unlock()
+	tp.endedGen = max(tp.endedGen, gen)
 }
 
 // takeVolume makes the sandbox gen of tp the user of a volume, unless another one has it.
@@ -398,6 +404,8 @@ func (tp *tabPod) takeVolume(volume, pv string, gen int) error {
 	defer volumeUsersMu.Unlock()
 	u, used := volumeUsers[volume]
 	switch {
+	case gen <= tp.endedGen:
+		return errors.New("the sandbox of the pod ended") // nobody would release the volume
 	case !used:
 		volumeUsers[volume] = volumeUser{tp, gen, make(chan struct{})}
 	case u.tp != tp:
