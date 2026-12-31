@@ -446,7 +446,8 @@ at its first use.
   and `join --remote`.
 - Deleting the claim deletes the volume and its data (reclaim policy
   `Delete`). With `Retain`, a new PersistentVolume of the type `csi` with the same
-  `volumeHandle` gets the data back.
+  `volumeHandle` gets the data back. Create it before you delete the old one: data without
+  a PersistentVolume is deleted at the next start of the cluster.
 
 A PersistentVolume that you make yourself works too when it has a `hostPath`
 or is `local`, as in the

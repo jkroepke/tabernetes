@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall/js"
@@ -248,13 +249,20 @@ func (pr *provisioner) syncVolume(ctx context.Context, name string) error {
 		pv.Status.Phase != corev1.VolumeReleased || pv.DeletionTimestamp != nil {
 		return nil
 	}
-	if volumeInUse(volumeName(pv)) {
-		return fmt.Errorf("volume %s is still in use by a pod", pv.Name)
+	pvs, err := pr.cs.CoreV1().PersistentVolumes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
 	}
-	if err := removeVolumeData(ctx, volumeName(pv), true); err != nil {
-		return fmt.Errorf("deleting the data of %s: %w", pv.Name, err)
+	// the data stays while another PV has it (volumeName)
+	if !slices.ContainsFunc(pvs.Items, func(o corev1.PersistentVolume) bool { return o.Name != pv.Name && volumeName(&o) == volumeName(pv) }) {
+		if volumeInUse(volumeName(pv)) {
+			return fmt.Errorf("volume %s is still in use by a pod", pv.Name)
+		}
+		if err := removeVolumeData(ctx, volumeName(pv), true); err != nil {
+			return fmt.Errorf("deleting the data of %s: %w", pv.Name, err)
+		}
 	}
-	err := pr.cs.CoreV1().PersistentVolumes().Delete(ctx, pv.Name, metav1.DeleteOptions{})
+	err = pr.cs.CoreV1().PersistentVolumes().Delete(ctx, pv.Name, metav1.DeleteOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
