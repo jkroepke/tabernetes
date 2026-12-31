@@ -91,6 +91,11 @@ that decided something.
     than the whole image for a visitor far away (200 Mbit/s and 100 ms).
   - No gain beyond the noise: places every 64 or 128 KiB, none or two parts
     ahead, a read-ahead that grows (on a near link).
+  - The small layers of an image do not wait for the indexes of the large ones (2026-12-31): with 60 ms and
+    12 MB/s, postgres (14 layers) runs after 1650 -> 1545 ms, nginx as before (headless Chromium, 5 and 6 rounds).
+  - Looked at and dropped (2026-12-31): the index before the list of `/first` (one round trip, at the same time), a cache of
+    the number of parts in the service (0.25 ms per request for a layer of 300 parts, 3 ms for one of
+    4000), an answer to each new reader alone (a copy of an index costs 1.2 ms per MiB).
   - Test: `e2e/parts.cjs`, with the backend.
 - **All registries share the files**, named by the digest of the layer. So the server checks the digest while it
   makes an index: no registry can bring one for a layer of another.

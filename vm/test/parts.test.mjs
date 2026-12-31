@@ -409,3 +409,22 @@ test("a program that ended has read all that it reads", async (t) => {
   assert.ok(performance.now() - from < 1000);
   await loaded;
 });
+
+test("a layer that no program reads needs no timer", async (t) => {
+  const { store } = await setup(t), load = async (l, first) => {
+    const m = mirror(l, undefined, first), loaded = new Loader(store, m.get).load(l.digest, Promise.resolve(l.diffID)), { blob } = await partBlob(store, l.digest);
+    await loaded;
+    await until(() => blob.has.length === 2 && blob.readInto);
+    return blob;
+  };
+  const unread = await load(layer(), ""), old = await load(layer(8));
+  await new Promise((r) => setTimeout(r, 100));
+  const timers = t.mock.method(globalThis, "setTimeout"), first = unread.first();
+  // a service that does not know such lists gets none, whatever the program reads
+  assert.deepEqual(await old.first(), { used: [], known: null });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(timers.mock.callCount(), 0);
+  timers.mock.restore();
+  unread.ended();
+  assert.deepEqual(await first, { used: [], known: [] });
+});

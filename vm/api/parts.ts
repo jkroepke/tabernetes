@@ -191,12 +191,13 @@ export async function partBlob(store: OPFSStore, digest: string, pace: Pace = { 
   // the parts in the order of the first read of each
   const used = new Set<number>();
   let watch = true; // whether a new one still matters
-  const ended = Promise.withResolvers<void>();
+  const begun = Promise.withResolvers<void>(), ended = Promise.withResolvers<void>();
   const use = (offset: number, length: number) => {
     if (!watch) return;
     const { size } = used;
     for (let i = partAt(outs, offset), end = partAt(outs, offset + length - 1); i <= end; i++) used.add(i);
     if (used.size > size) pace.last = performance.now();
+    if (!size) begun.resolve();
   };
   const handleOf = async () => (await store.dir.getFileHandle(fileName(digest) + ".tar"));
   const missing = (offset: number, length: number): Range | null => {
@@ -209,8 +210,12 @@ export async function partBlob(store: OPFSStore, digest: string, pace: Pace = { 
     has(offset, length) { use(offset, length); return handle !== null && !missing(offset, length); },
     readInto: (offset, dest) => handle!.read(dest, { at: offset }),
     async first() {
-      const up = async () => { while (watch && (!used.size || pace.waiting || performance.now() < pace.last + STARTED)) await sleep(STARTED / 4); };
-      await Promise.race([up(), ended.promise]);
+      // Many layers are never read, and not every service knows such lists: no timer for them.
+      const up = async () => {
+        await begun.promise;
+        while (watch && (pace.waiting || performance.now() < pace.last + STARTED)) await sleep(STARTED / 4);
+      };
+      if (known) await Promise.race([up(), ended.promise]);
       watch = false;
       return { used: [...used], known };
     },

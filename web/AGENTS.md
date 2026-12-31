@@ -80,6 +80,9 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   `onclose()`, which ends the goroutines of the old tabs. Tab numbers are
   the lowest free ones (tabs.go), else a hibernated cluster counts up
   forever. Firefox and Safari end the worker with the last tab: no image.
+  A reload hibernates too when the new page is not there after some 100 ms. The tab that joins ends the compression
+  (`voidHibernation`, 2026-12-31), which went on for 3 s for nothing: CPU of the browser in the 5 s after a reload
+  4.4 -> 1.9 s (headless Chromium, cloud, 4 reloads each).
 - **shutdown --keep** (`cluster.shutdown()`, 2026-12-27): the worker does what it does when the last
   tab closes, while the tabs are open: it drops their nodes, waits until the pods have
   written back their volumes, hibernates and closes. A tab that opens meanwhile must not void the

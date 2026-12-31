@@ -358,10 +358,10 @@ class Pull {
     return { digest, json: JSON.parse(new TextDecoder().decode(body)) };
   }
 
-  // cached tells whether the blob is in the Cache Storage.
-  async cached(digest: string) {
-    const c = await this.cache;
-    return !!(c && (await c.match(this.blobURL(digest))));
+  // kept returns a small blob from the Cache Storage, or null.
+  async kept(digest: string) {
+    const c = await this.cache, hit = c && (await c.match(this.blobURL(digest)));
+    return hit ? new Uint8Array(await hit.arrayBuffer()) : null;
   }
 
   // resolved returns what the last pull of this reference resolved it to:
@@ -399,11 +399,9 @@ class Pull {
     }, onBytes);
   }
 
-  // blob fetches a small blob (the config) through the Cache Storage.
+  // blob fetches a small blob (the config) and puts it into the Cache Storage.
   async blob(digest: string) {
     const c = await this.cache;
-    const hit = c && (await c.match(this.blobURL(digest)));
-    if (hit) return new Uint8Array(await hit.arrayBuffer());
     const r = await this.get(`blobs/${digest}`);
     if (!r.ok) throw this.refused(r, "failed to copy: httpReadSeeker: failed open: unexpected status code");
     const body = new Uint8Array(await r.arrayBuffer());
@@ -517,8 +515,8 @@ export class Images {
   async #unpackImage(p: Pull, ref: ImageRef, imageID: string, m: Manifest, { fetching, onProgress, matched = false, later, anyPlatform = false, parts = false }: UnpackOptions = {}): Promise<PulledImage | null> {
     const { store } = this, parallel = this.options.parallel ?? PULL_PARALLEL;
     await Promise.all(m.layers.map((l) => store.use(l.digest)));
-    const indexes = await Promise.all(m.layers.map((l) => store.index(l.digest)));
-    const present = (await p.cached(m.config.digest)) && indexes.every(Boolean);
+    const [kept, ...indexes] = await Promise.all([p.kept(m.config.digest), ...m.layers.map((l) => store.index(l.digest))]);
+    const present = !!kept && indexes.every(Boolean);
     // Layers that the pod can use before they are there (parts.ts). One worker loads them.
     const spawn = store.persistent && this.options.spawnUnpacker;
     const big = m.layers.map((l, i) => i).filter((i) => !indexes[i] && m.layers[i].size >= PARTS_MIN);
@@ -532,7 +530,7 @@ export class Images {
       fetching();
       pool = Array.from({ length: Math.min(parallel, indexes.filter((x) => !x).length) }, () => spawn && !inParts ? spawn() : null);
     }
-    const config = p.blob(m.config.digest).then((b) => {
+    const config = Promise.resolve(kept ?? p.blob(m.config.digest)).then((b) => {
       const c = JSON.parse(new TextDecoder().decode(b));
       if (!anyPlatform && c.architecture && c.architecture !== PLATFORM.architecture) {
         throw noPlatform(ref, `this one is ${c.os}/${c.architecture}`);
@@ -546,6 +544,8 @@ export class Images {
     if (!matched || later) await config;
     const first = m.layers.length - (later ? later((await config).config || {}) : 0); // of the late ones
     const missing = m.layers.map((l, i) => i).filter((i) => !indexes[i]);
+    // The layers in parts come last: a slot only waits for their index, which another worker asks for.
+    if (inParts) missing.sort((a, b) => Number(big.includes(a)) - Number(big.includes(b)));
     const n = Math.min(parallel, missing.length);
     const workers = pool ? pool.slice(0, n) : [];
     for (const w of pool?.slice(n) ?? []) w?.terminate();

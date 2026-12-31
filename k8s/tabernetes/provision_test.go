@@ -2,7 +2,11 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	corev1 "k8s.io/api/core/v1"
@@ -83,5 +87,44 @@ func TestCurrentVolume(t *testing.T) {
 		if got := currentVolume(tc.key, tc.in); !bytes.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A pod that replaces another one gets the volume as soon as that one let go of it.
+func TestTakeVolume(t *testing.T) {
+	old := &tabPod{name: "old", ctx: t.Context()}
+	next := &tabPod{name: "new", ctx: t.Context()}
+	take := func(tp *tabPod, gen int) *volumeBusy {
+		t.Helper()
+		err := tp.takeVolume("vol", "pvc-1", gen)
+		var busy *volumeBusy
+		if err != nil && !errors.As(fmt.Errorf("MountVolume.SetUp failed: %w", err), &busy) {
+			t.Fatal(err)
+		}
+		return busy
+	}
+	if take(old, 1) != nil || take(old, 1) != nil {
+		t.Fatal("the first pod does not get the volume")
+	}
+	if busy := take(old, 2); busy == nil || !strings.Contains(busy.Error(), "still being written back") {
+		t.Errorf("the next sandbox of the pod: %v", busy)
+	}
+	busy := take(next, 1)
+	if busy == nil || busy.Error() != `Multi-Attach error for volume "pvc-1" Volume is already used by pod(s) old` {
+		t.Fatalf("the next pod: %v", busy)
+	}
+	if next.waitVolume(busy, time.Millisecond) {
+		t.Error("the volume is free while the pod runs")
+	}
+	time.AfterFunc(20*time.Millisecond, func() { old.releaseVolumes(1) })
+	if !next.waitVolume(busy, 10*time.Second) {
+		t.Error("the volume does not get free")
+	}
+	if busy := take(next, 1); busy != nil {
+		t.Errorf("the volume is free, but: %v", busy)
+	}
+	next.releaseVolumes(1)
+	if volumeInUse("vol") {
+		t.Error("still in use")
 	}
 }

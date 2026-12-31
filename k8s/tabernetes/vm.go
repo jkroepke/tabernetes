@@ -13,6 +13,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/kubernetes/pkg/securitycontext"
 	"k8s.io/kubernetes/pkg/util/parsers"
 	"k8s.io/utils/ptr"
@@ -339,8 +340,21 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 		}
 	}
 	var last string
+	var quiet time.Time // until then, a volume that another pod has is no error
 	for tp.ctx.Err() == nil {
 		cfg, err := tp.apiConfig(tp.ctx)
+		var busy *volumeBusy
+		if errors.As(err, &busy) {
+			if quiet.IsZero() {
+				quiet = time.Now().Add(volumeSoon)
+			}
+			if tp.waitVolume(busy, time.Until(quiet)) {
+				continue // the pod before wrote its volume back
+			}
+			if tp.ctx.Err() != nil {
+				return
+			}
+		}
 		if err == nil && len(cfg.errs) > 0 && !tp.several() {
 			err = cfg.errs[0]
 		}
@@ -370,10 +384,32 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 				tp.event(corev1.EventTypeWarning, "FailedMount", err.Error())
 			}
 		}
-		if !tp.sleep(configRetry) {
+		if busy != nil {
+			tp.waitVolume(busy, configRetry)
+			// two pods that want the volumes of each other must not try in step
+			tp.sleep(wait.Jitter(20*time.Millisecond, 2))
+		} else if !tp.sleep(configRetry) {
 			return
 		}
 	}
+}
+
+// volumeSoon is how long a pod waits for the volume of another one before it says so: a pod
+// that replaces another one starts while that one still writes the volume back.
+const volumeSoon = 500 * time.Millisecond
+
+// waitVolume waits until the sandbox that has the volume let go of it, at most for d, and
+// tells whether it did.
+func (tp *tabPod) waitVolume(busy *volumeBusy, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-busy.freed:
+		return true
+	case <-tp.ctx.Done():
+	case <-t.C:
+	}
+	return false
 }
 
 // jsText is v as a string, "" for undefined.
