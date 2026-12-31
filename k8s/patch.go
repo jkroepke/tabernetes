@@ -136,6 +136,25 @@ func main() {
 		"const defaultUnfinishedWorkUpdatePeriod = 30 * time.Second",
 	)
 
+	// Each of the ~60 watch caches of kube-apiserver has a timer of about a second
+	// for its bookmarks, at a random time, and each wakes up the page. All at the
+	// start of a second are one wake-up. That is the middle of a bucket of watchers:
+	// at its edge, a timer that is a bit early would leave them to the next one.
+	edit("staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go",
+		"imer(wait.Jitter(time.Second, 0.25))", "imer(time.Second - time.Duration(c.clock.Now().Nanosecond()))",
+		"Reset(wait.Jitter(time.Second, 0.25))", "Reset(time.Second - time.Duration(c.clock.Now().Nanosecond()))",
+		"createTime:        clock.Now(),", "createTime:        clock.Now().Add(-time.Second/2 - time.Duration(clock.Now().Nanosecond())),",
+	)
+
+	// Two loops of the controllers look for work 10 times per second: nodes to
+	// taint with NoExecute, and volumes to attach.
+	edit("pkg/controller/nodelifecycle/scheduler/rate_limited_queue.go",
+		"NodeEvictionPeriod = 100 * time.Millisecond", "NodeEvictionPeriod = time.Second",
+	)
+	edit("pkg/controller/volume/attachdetach/attach_detach_controller.go",
+		"ReconcilerLoopPeriod:                              100 * time.Millisecond", "ReconcilerLoopPeriod:                              time.Second",
+	)
+
 	// mount-utils: move the unix syscalls into mount_helper_sys_{unix,js}.go.
 	edit("staging/src/k8s.io/mount-utils/mount_helper_unix.go",
 		"\t\terr = syscall.Access(path, syscall.F_OK)\n\t\tif err == nil {",
