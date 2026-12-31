@@ -276,6 +276,12 @@ pub unsafe fn cell_for(pc: u64, leaf: bool) -> u64 {
     pc ^ if leaf { *LEAF_XGEN } else { *XGEN }
 }
 
+/// Is this a cell that is valid now, in any address space? The numbers are random, and an address of a program has
+/// 48 bits.
+pub unsafe fn valid(cell: u64) -> bool {
+    (0..NCTX).any(|g| GROUPS[g].cells && (cell ^ GROUPS[g].gen[0]) >> 48 == 0)
+}
+
 /// Where a page is in the list of a group, or the free place for it
 #[inline(always)]
 unsafe fn place(g: usize, vpage: u64) -> *mut u64 {
@@ -461,10 +467,13 @@ fn ctx_tlb(i: usize) -> *mut TlbEntry {
 /// Slots of pages of code were given up: the entries of the code TLBs forget theirs. An
 /// entry has a slot only while that is the slot of its page (JIT code relies on it).
 pub unsafe fn forget_slots() {
-    let e = XTLB_BASE as *mut CodeEntry;
-    for i in 0..NCTX * XTLB_SIZE {
-        (*e.add(i)).slot = 0;
-        (*e.add(i)).tag = NO_TAG;
+    // (the others have no entries, and their memory may never have been touched)
+    for c in (0..NCTX).filter(|&c| CTX[c].used) {
+        for i in 0..XTLB_SIZE {
+            let e = ctx_xtlb(c).add(i);
+            (*e).slot = 0;
+            (*e).tag = NO_TAG;
+        }
     }
 }
 

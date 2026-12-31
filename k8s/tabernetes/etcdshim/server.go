@@ -610,7 +610,7 @@ func (srv *Server) LeaseGrant(ctx context.Context, r *pb.LeaseGrantRequest) (*pb
 	if ttl < 5 {
 		ttl = 5
 	}
-	s.leases[id] = &lease{id: id, ttl: ttl, expiry: time.Now().Add(time.Duration(ttl) * time.Second), keys: map[string]struct{}{}}
+	s.addLease(id, ttl)
 	return &pb.LeaseGrantResponse{Header: srv.header(), ID: id, TTL: ttl}, nil
 }
 

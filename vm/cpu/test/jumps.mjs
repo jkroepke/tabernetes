@@ -121,7 +121,7 @@ async function run(wasm, seed, turns, { config = [], small = false, opts }) {
     if (rnd(2)) flush(now, page);
     if (!rnd(3)) change();
   }
-  return { log, faults, left, modules: cpu.modules, instructions: cpu.icount };
+  return { log, faults, left, modules: cpu.modules, joins: x.a64_jit_stat(30), instructions: cpu.icount };
 }
 
 const WAYS = {
@@ -129,6 +129,11 @@ const WAYS = {
   "modules, small budgets": { small: true, opts: { forceJit: true } },
   "modules without tail calls": { config: [[13, 0]], opts: { forceJit: true } },
   "modules that do not call each other": { config: [[3, 0]], opts: { forceJit: true } },
+  "joined pages": { opts: { forceJit: true, ahead: 1, join: 3 } },
+  "joined pages that come late, tables by the last bits": { opts: { forceJit: true, ahead: 5, join: 2, full: 0 } },
+  "joined pages, small budgets": { small: true, opts: { forceJit: true, ahead: 2, join: 5, full: 0 } },
+  "joined pages without tail calls": { config: [[13, 0]], opts: { forceJit: true, ahead: 1, join: 3 } },
+  "joined pages and the interpreter": { opts: { threshold: 1500, ahead: 3, join: 2 } },
   "both": { opts: { threshold: 1500 } },
 };
 
@@ -136,13 +141,14 @@ const WAYS = {
 export async function jumps(seed, { wasm = process.env.A64_WASM || path.join(import.meta.dirname, "../../dist/a64-cpu.wasm"), turns = 300 } = {}) {
   const want = await run(wasm, seed, turns, { opts: { jit: false } }), differences = [];
   if (want.left) differences.push(`the interpreter: ${want.log.at(-1)}`);
-  let modules = 0;
+  let modules = 0, joins = 0;
   for (const [name, way] of Object.entries(WAYS)) {
     const got = await run(wasm, seed, turns, way), at = Array.from({ length: Math.max(got.log.length, want.log.length) }, (_, i) => i).find((i) => got.log[i] !== want.log[i]);
     if (at !== undefined) differences.push(`${name}: ${got.log[at]}; not ${want.log[at]} (${at} of ${want.log.length})`);
     modules = Math.max(modules, got.modules);
+    joins += got.joins;
   }
-  return { differences, modules, faults: want.faults, instructions: want.instructions };
+  return { differences, modules, joins, faults: want.faults, instructions: want.instructions };
 }
 
 if (process.argv[1] === import.meta.filename) {
@@ -151,7 +157,7 @@ if (process.argv[1] === import.meta.filename) {
   let bad = 0;
   for (let seed = first; seed < first + arg("count", 1); seed++) {
     const r = await jumps(seed, { turns: arg("turns", undefined) });
-    console.log(`seed ${seed}: ${r.instructions} instructions, ${r.faults} faults, ${r.modules} modules, ${r.differences.length} differences`);
+    console.log(`seed ${seed}: ${r.instructions} instructions, ${r.faults} faults, ${r.modules} modules, ${r.joins} joins, ${r.differences.length} differences`);
     for (const d of r.differences) console.log("  " + d);
     bad += r.differences.length;
   }

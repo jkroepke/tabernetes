@@ -199,7 +199,7 @@ func TestTxnAtomic(t *testing.T) {
 }
 
 func TestSnapshot(t *testing.T) {
-	s := newStore()
+	s := emptyStore() // the lease is over
 	s.mu.Lock()
 	s.leases[7] = &lease{id: 7, ttl: 60, expiry: time.Now(), keys: map[string]struct{}{}}
 	s.rev++
@@ -443,4 +443,74 @@ func TestFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	without.Flush() // does not block
+}
+
+// A lease ends on time, also when it came after a longer one or was renewed, and
+// a store without leases does not look for them.
+func TestLeaseExpiry(t *testing.T) {
+	s := newStore()
+	add := func(id, ttl int64) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.addLease(id, ttl)
+		s.rev++
+		s.put(s.rev, []byte{'0' + byte(id)}, nil, id)
+	}
+	want := func(keys string, leases bool) {
+		t.Helper()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		got := ""
+		for _, k := range s.sorted {
+			if s.current(k) != nil {
+				got += k
+			}
+		}
+		if got != keys || s.expires.IsZero() == leases {
+			t.Fatalf("keys %q, want %q, next look %s", got, keys, s.expires)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	want("", false)
+	add(1, 3600)
+	time.Sleep(50 * time.Millisecond) // the loop sleeps for an hour now
+	add(2, 1)
+	add(3, 2)
+	time.Sleep(500 * time.Millisecond)
+	want("123", true)
+	time.Sleep(time.Second) // 1.5 s
+	want("13", true)
+	s.mu.Lock()
+	s.leases[3].expiry = s.leases[3].expiry.Add(time.Second) // renewed
+	s.mu.Unlock()
+	time.Sleep(time.Second) // 2.5 s
+	want("13", true)
+	time.Sleep(time.Second) // 3.5 s
+	want("1", true)
+}
+
+// addLease wakes expireLoop only for a lease that ends before the next look.
+func TestLeaseEarlier(t *testing.T) {
+	s := emptyStore()
+	told := func() bool {
+		select {
+		case <-s.earlier:
+			return true
+		default:
+			return false
+		}
+	}
+	for i, tc := range []struct {
+		ttl  int64
+		want bool
+	}{{60, true}, {90, false}, {30, true}} {
+		s.addLease(int64(i+1), tc.ttl)
+		if got := told(); got != tc.want {
+			t.Errorf("lease of %d s: told %v", tc.ttl, got)
+		}
+		s.expires = s.expire(time.Now())
+	}
+	if d := time.Until(s.expires); d > 30*time.Second || d < 29*time.Second {
+		t.Errorf("the next look is in %s", d)
+	}
 }

@@ -14,7 +14,7 @@ const TABLES = 32 << 20;      // A64_CPU_TABLES of a64_cpu.h
 export const EV = { BUDGET: 0, PENDING: 1, SYSCALL: 2, FAULT: 3, UNDEF: 4, BRK: 5, ALIGN: 6, STEP: 7 };
 export const PTE = { P: 1, W: 2, X: 4, A: 8, D: 16 };
 export const REGS = { sp: 248, pc: 256, pstate: 264, tpidr: 272, fpcr: 280, fpsr: 284, v: 288, size: 800 };
-const PAGE = 4096;
+const PAGE = 4096, JOIN = 4;
 const PROT = { R: 1, W: 2, X: 4 };
 const E = { NOENT: 2, BADF: 9, NOMEM: 12, FAULT: 14, INVAL: 22, NOTTY: 25, NOSYS: 38, SPIPE: 29, AGAIN: 11, CHILD: 10, NOTDIR: 20 };
 
@@ -37,17 +37,23 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   // a module is there when the CPU asks for it the nth time. opts.onPage gets both for each page.
   // opts.other: one instance for several CPUs, compiler() of that file.
   const late = own || opts.onModule ? 0 : Number(opts.ahead ?? globalThis.process?.env.AHEAD ?? 0), answers = [];
-  const other = late ? opts.other ?? await compiler(module) : null, machine = other?.machine(), known = new Set(machine?.news());
+  const other = late ? opts.other ?? await compiler(module, opts.full) : null, machine = other?.machine(), known = new Set(machine?.news());
+  let many;
   const ahead = {
     ahead: (at, len) => {
       const page = cpu.u8.slice(at, at + len);
+      // the module of many pages takes longer, and what was asked after it can come first
+      if (new Uint32Array(page.buffer, 8, 1)[0] === JOIN) { many = { ...machine.get(page), asks: -late }; many.steps?.forEach((step) => step()); return; }
       answers.push({ ...machine.get(page), asks: 0 });
       for (const hash of machine.news()) known.add(hash);
       opts.onPage?.(cpu, other, page);
     },
     ready: (at) => {
-      if (!answers.length || ++answers[0].asks < late) return 0;
-      const { made, module } = answers.shift();
+      let answer = many;
+      if (many && ++many.asks >= late) many = undefined;
+      else if (answers.length && ++answers[0].asks >= late) answer = answers.shift();
+      else return 0;
+      const { made, module } = answer;
       cpu.u8.set(made, at);
       jit.module = module;
       return 1;
@@ -77,6 +83,9 @@ export async function loadCPU(wasmPath, memBytes = 256 << 20, opts = {}) {
   if (late) cpu.x.a64_ahead(1);
   if (opts.jit === false) cpu.x.a64_jit_config(0, 0);
   if (opts.threshold !== undefined) cpu.x.a64_jit_config(1, opts.threshold);
+  // opts.join, or JOIN=<n>: the pages are joined after n thousand instructions, and again after twice as many
+  const joined = late && Number(opts.join ?? globalThis.process?.env.JOIN ?? 0);
+  if (joined) { cpu.x.a64_jit_config(17, joined); cpu.x.a64_jit_config(18, 0); }
   if (opts.forceJit) cpu.x.a64_jit_config(2, 1);
   if (cpu.x.a64_init() !== 1) throw new Error("a64_init: wrong ABI");
   jit.modules = 0; jit.bytes = 0;

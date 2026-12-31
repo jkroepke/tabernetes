@@ -2387,8 +2387,13 @@ pub unsafe fn run(r: *mut Regs, budget: i32, step: bool) -> u32 {
     let mut left = start;
     EXCL = NO_EXCL;
     #[cfg(not(feature = "smp"))]
-    if crate::ahead::OPEN != 0 {
-        crate::ahead::arrived();
+    {
+        if crate::ahead::OPEN != 0 {
+            crate::ahead::arrived();
+        }
+        if jit::STAT[2] >= crate::ahead::NEXT_JOIN {
+            crate::ahead::join();
+        }
     }
     // why the instruction at the pc is the next one
     let mut why = if step { R_TABLE } else { R_START };
