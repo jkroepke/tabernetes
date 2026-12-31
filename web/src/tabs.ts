@@ -108,11 +108,11 @@ export async function connectCluster(url: string, tries = 0) {
   // Two at a time: the binary needs the workers too, and the control plane waits for both.
   const unpackAll = async (blobs: Blob[]) => {
     const { unpack, end } = unpacker(unzstdURL, 2);
-    let next = 0;
+    let next = 0, broken = false; // a worker that did not load answers nothing
     const some = async () => {
       while (next < blobs.length) {
         const n = next++;
-        const out = await unpack(blobs[n]).catch((e) => { console.warn("tabernetes:", e); return null; });
+        const out = broken ? null : await unpack(blobs[n]).catch((e) => { console.warn("tabernetes:", e); broken = true; return null; });
         port.postMessage({ type: "unpacked", n, out }, out ? [out.buffer] : []); // without out, the worker does it
       }
     };

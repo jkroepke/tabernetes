@@ -810,7 +810,7 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
             // a browser that is gone may come back, with another name too
             for (; now.state === "joined"; await new Promise<void>((r) => { setTimeout(r, 250); })) {
               const { name } = now;
-              if (await nodeReady!(name!)) { resolve(name!); return; }
+              if (await nodeReady!(name!).catch(() => false)) { resolve(name!); return; }
             }
             asking = false;
           };

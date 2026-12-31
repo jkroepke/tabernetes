@@ -72,7 +72,7 @@ export interface Image<Data = Uint8Array<ArrayBuffer>> {
 }
 
 const PAGE = 65536;
-const CHUNK = 65536;
+export const CHUNK = 65536;
 
 // trackFuncs makes the wrappers of js.FuncOf known by their Go id. It must
 // run before the program starts.

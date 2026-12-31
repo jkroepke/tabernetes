@@ -7,7 +7,7 @@
 // (k8s/tabernetes/session.go, bridge.ts): a tab runs no Go itself.
 import "./wasm_exec.js";
 import { installFS } from "./fs.ts";
-import { capture, pack, resume, trackFuncs, unpack, type Image } from "./hibernate.ts";
+import { capture, CHUNK, pack, resume, trackFuncs, unpack, type Image } from "./hibernate.ts";
 import { clusterState, dropHibernated, forget, loadHome, saveHibernated, saveHome, takeHibernated } from "./state.ts";
 import { coldParts } from "./coldparts.ts";
 import { instantiate, runGo } from "./wasm.ts";
@@ -127,7 +127,9 @@ void taken.then((image) => { if (!image) void home(); });
 const hibernated = Promise.all([taken, build]).then(async ([image, id]): Promise<Resumable | null> => {
   if (!image?.build || (id && image.build !== id)) return null;
   const blobs = Array.isArray(image.data) ? image.data : [image.data];
-  return { ...image, data: await (id === undefined ? Promise.all(blobs.map(unpack)) : unpackInTab(blobs)) };
+  const data = await (id === undefined ? Promise.all(blobs.map(unpack)) : unpackInTab(blobs));
+  if (data.reduce((n, b) => n + b.length, 0) !== image.chunks.length * CHUNK) throw new Error("its memory is not complete");
+  return { ...image, data };
 }).catch((e) => {
   console.warn("tabernetes: the hibernated control plane:", e);
   return null;
@@ -146,7 +148,8 @@ function unpacked(n: number, out?: Uint8Array<ArrayBuffer> | null) {
   const p = pieces[n];
   if (!p) return;
   delete pieces[n];
-  p.resolve(out ?? unpack(p.blob));
+  // an unzstd.js of v3.3.0 from the cache of the browser makes nothing of a Blob, without an error
+  p.resolve(out?.length ? out : unpack(p.blob));
 }
 let resumed = false; // this control plane was hibernated, it did not boot
 // hibernation counts the hibernations that started: a tab that joins, or
@@ -244,7 +247,7 @@ async function hibernate() {
     imaged = true;
     await saveHibernated(image);
     if (gen !== hibernation) await dropHibernated();
-    else console.info(`tabernetes: hibernated in ${Math.round(performance.now() - t0)} ms (Go paused for ${Math.round(image.ms)} ms), ${(image.data.size / 2 ** 20).toFixed(1)} MiB; tab objects left behind:`, image.dead);
+    else console.info(`tabernetes: hibernated in ${Math.round(performance.now() - t0)} ms (Go paused for ${Math.round(image.ms)} ms), ${(image.data.reduce((n: number, b: Blob) => n + b.size, 0) / 2 ** 20).toFixed(1)} MiB; tab objects left behind:`, image.dead);
   } catch (e) {
     console.warn("tabernetes: hibernating:", e);
   }

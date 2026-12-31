@@ -44,6 +44,14 @@ async function leave(tab, how) {
   await tab.close();
 }
 
+/** what whole and leave need of a page that openTab did not open */
+const tabOf = (page, context) => ({
+  page, context,
+  sh: (c) => page.evaluate(async (l) => { let out = ""; const code = await globalThis.tabernetesTerminal.capture(l, (s) => { out += s; }); return { out, code }; }, c),
+  screen: () => page.evaluate(() => { const b = globalThis.tabernetesTerminal.term.buffer.active; return Array.from({ length: b.length }, (_, i) => b.getLine(i).translateToString(true)).join("\n"); }),
+  close: () => context.close(),
+});
+
 let visits = 0;
 /** all that the visits before left behind, and that the cluster still works */
 async function whole(tab, resumed) {
@@ -89,6 +97,20 @@ const checks = {
         await whole(tab, resumed);
       });
     }
+    await check("the browser still has the unzstd.js of v3.3.0 in its cache", async () => {
+      await leave(tab);
+      const { chromium } = require("playwright");
+      const context = await chromium.launchPersistentContext(profile, {}), page = await context.newPage();
+      // what that one does with a Blob
+      await page.route("**/unzstd.js*", async (route) => {
+        const code = await (await route.fetch()).text();
+        await route.fulfill({ contentType: "text/javascript", body: `${code}\n{ const f = onmessage; onmessage = (e) => (e.data instanceof Blob ? postMessage({ out: new Uint8Array(0) }) : f(e)); }` });
+      });
+      await page.goto(url);
+      tab = tabOf(page, context);
+      await page.waitForFunction(() => typeof globalThis.tabernetesTerminal?.capture === "function", null, { timeout: 40000 });
+      await whole(tab, true);
+    });
     await check("the tab that unpacks the image closes", async () => {
       await leave(tab);
       // The first tab never answers for the image. Then it closes, and the second one still waits.
@@ -116,7 +138,7 @@ const checks = {
       await whole(tab);
     });
     await check("a tab opens while the cluster shuts down", async () => {
-      if (tab.page.isClosed()) tab = await openTab({ url, profile });
+      if (!tab.type) { await tab.close(); tab = await openTab({ url, profile }); }
       await tab.type("shutdown --keep\r");
       await tab.shows((t) => /power off|shut down/.test(t));
       const page = await tab.context.newPage(), t0 = Date.now();
@@ -126,10 +148,7 @@ const checks = {
       await page.waitForFunction(() => typeof globalThis.tabernetesTerminal?.capture === "function", null, { timeout: 40000 });
       const prompt = Date.now() - t0;
       await seen;
-      await whole({
-        sh: (c) => page.evaluate(async (l) => { let out = ""; const code = await globalThis.tabernetesTerminal.capture(l, (s) => { out += s; }); return { out, code }; }, c),
-        screen: () => page.evaluate(() => { const b = globalThis.tabernetesTerminal.term.buffer.active; return Array.from({ length: b.length }, (_, i) => b.getLine(i).translateToString(true)).join("\n"); }),
-      }, true);
+      await whole(tabOf(page), true);
       return `the prompt ${prompt - off} ms after the end`;
     });
   } finally {

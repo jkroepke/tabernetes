@@ -88,8 +88,10 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   `unzstd.ts` unpack two at a time; with four, the binary came later. The worker unpacks what a tab that closed
   did not. The index of the binary (`k8s/pack.mjs`) has the build, so an image of another build is not unpacked at all,
   and `instantiate` leaves out the 62 MiB of the heap snapshot when an image follows (20 ms). Prompt of a return visit
-  1009 -> 819 ms, with 4000 files in `/root` 1142 -> 960 ms, of the first visit after an update 2196 -> 1962 ms (CPU
-  6.7 -> 6.4 s; headless Chromium, cloud, medians of 3 alternating visits). Test: `e2e/resume.cjs`.
+  885 -> 772 ms (CPU the same), with 4000 files in `/root` 1142 -> 960 ms, of the first visit after an update
+  2196 -> 1962 ms (CPU 6.7 -> 6.4 s; headless Chromium, cloud, medians of 3 to 4 alternating visits). An `unzstd.js`
+  of v3.3.0 from the cache of the browser answers a Blob with no bytes and no error, so the worker checks the length.
+  Test: `e2e/resume.cjs`.
   Not tried: frames of their own for the heap snapshot, so that a resume need not unpack them either.
   Dropped: sharing the discovery of several `cluster.wait` calls, 1 to 3 ms per request.
 - **shutdown --keep** (`cluster.shutdown()`, 2026-12-27): the worker does what it does when the last
