@@ -467,10 +467,13 @@ fn ctx_tlb(i: usize) -> *mut TlbEntry {
 /// Slots of pages of code were given up: the entries of the code TLBs forget theirs. An
 /// entry has a slot only while that is the slot of its page (JIT code relies on it).
 pub unsafe fn forget_slots() {
-    let e = XTLB_BASE as *mut CodeEntry;
-    for i in 0..NCTX * XTLB_SIZE {
-        (*e.add(i)).slot = 0;
-        (*e.add(i)).tag = NO_TAG;
+    // (the others have no entries, and their memory may never have been touched)
+    for c in (0..NCTX).filter(|&c| CTX[c].used) {
+        for i in 0..XTLB_SIZE {
+            let e = ctx_xtlb(c).add(i);
+            (*e).slot = 0;
+            (*e).tag = NO_TAG;
+        }
     }
 }
 

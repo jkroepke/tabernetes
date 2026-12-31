@@ -693,6 +693,19 @@ module: a pod does not pay for it.
   5.00 / 6.77, Java 5.75 / 15.5 -> 5.59 / 16.5 (Node.js on 4 cloud cores, 5 rounds), and an idle node takes 178 -> 184 ms
   of CPU per second (Chromium, two nodes side by side, 7 windows of 20 s). A page is compiled once its interpretation
   cost as much as the compile, so a bit sooner or later is the same.
+- **Tried and dropped: one fence for all instructions up to the next jump** in `hot::first_run`, instead of one for each (2026-12-31). It is 4.9
+  times fewer, and a node decodes 9.6 million instructions until its first pod answers. A fence is 15 ns on x86 (cloud machine), but 0.24 ns in Chrome
+  on the M4. There the node showed no gain in 5 rounds, and `pgbench` with 4 writing clients took 5 to 15 % longer for the same CPU time, maybe by chance.
+  The second look at the words must be a single one: a loop until nothing changed held a CPU up for 67 ms and more while another one wrote to the page.
+- **Seven ideas from reading the code, counted and dropped** (2026-12-31, cloud machine, x86; the node: `join --here` with 4 CPUs for 50 s, with
+  nginx, PostgreSQL, `pgbench` and six more pods). Each would save less than 0.1 % of the time:
+  - `flush_range` leaves the entries of other pages alone: 26,400 of code and 7,200 of data in the node were lost for nothing, one walk each.
+  - A CPU that waits for another one is woken instead of napping: 2,260 waits in the node came to a nap, which ends 0.06 ms late on average: 0.13 s for 4 CPUs in 50 s.
+  - No look at all 4096 records of `share::room` once the ring went round: 9 to 14 us per module, and the node filled only 17 of its 32 MiB.
+  - More places in `PAIRS`: no program of the node and of six images changed a pair of 16 bytes.
+  - The library of `../host/ahead.ts` tells machines what it dropped: a machine asks for such a page once, a new machine never.
+  - No look for a module of another CPU until there is a new one: 6 to 7 ns, 224,000 times in a start of Java (4 CPUs).
+  - `jit::entries` goes over the places that changed only: 7 to 18 us per module in all.
 
 Tests: `A64_WASM=<dist/node/vmlinux.wasm>` runs all tests of this directory on CPU 0 of the module for
 several CPUs (difftest 86300 cases against QEMU 8.2 and `fuzz.mjs --count 20`: no difference). What only shows with more than

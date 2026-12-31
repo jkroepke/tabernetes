@@ -699,20 +699,24 @@ pub unsafe fn look(slot: usize, va: u64, src: &mut Source) -> bool {
         src.marks[i >> 5] |= ((*marks.add(i) == pages::JUMPED) as u32) << (i & 31);
         chance |= *marks.add(i) == pages::CHANCE;
         // where a call goes: out of the page, or where the interpreter saw it go
-        let (to, reg) = match decode(insn) {
-            Op::Bl => match jump_target(insn, i) {
-                Some(t) if !(0..1024).contains(&t) => (va.wrapping_add(t as u64 * 4), None),
-                _ => continue,
-            },
-            Op::Blr => {
-                let (at, rn) = (ops.add(i) as u32, insn >> 5 & 31);
-                let seen = CALLS[at as usize >> 3 & (NCALLS - 1)];
-                if seen.0 != at || rn >= 30 {
-                    continue;
-                }
-                (seen.1, Some(rn))
+        // (this thread is the one of the program: no `decode` of each instruction)
+        let (to, reg) = if insn >> 26 == 0b100101 {
+            // BL
+            let t = i as i64 + ((insn << 6) as i32 >> 6) as i64;
+            if (0..1024).contains(&t) {
+                continue;
             }
-            _ => continue,
+            (va.wrapping_add(t as u64 * 4), None)
+        } else if insn & 0xffff_fc1f == 0xd63f_0000 {
+            // BLR
+            let (at, rn) = (ops.add(i) as u32, insn >> 5 & 31);
+            let seen = CALLS[at as usize >> 3 & (NCALLS - 1)];
+            if seen.0 != at || rn >= 30 {
+                continue;
+            }
+            (seen.1, Some(rn))
+        } else {
+            continue;
         };
         let e = (*mmu::XTLB).add((to >> 12) as usize & mmu::XTLB_MASK);
         if (*e).x != to >> 12 || to & 3 != 0 || i == 1023 || n == CALLEES {
