@@ -210,7 +210,17 @@ request. Paths start at the root of the repository, or are names of files in `k8
   Ready of the first pod ~20 ms slower (10 rounds, noise-level but
   consistent). With the delays, 8 alternating rounds (headless Chromium,
   nginx:alpine 3 s after the prompt, against v1.25.1): median 772 -> 755
-  ms.
+  ms. So a claim in the first seconds of a visit waits for it, up to about 5 s.
+- **A pod with a volume starts as soon as it can** (2026-12-31, headless Chromium, cloud). A pod
+  that replaces another one on the same volume (a StatefulSet, `kubectl replace --force`) starts while the
+  worker of that one still writes back. It got a `Multi-Attach` event and tried again after 2 s: now
+  it waits until the volume is free (`waitVolume` in `vm.go`), and says so only after 0.5 s. A
+  StatefulSet pod that was deleted runs again after 2.2 -> 0.2 s. The scheduler looked
+  once per second whether a new claim is bound, now 10 times (`patch.go`): `kubectl apply` of a claim and its pod
+  until Running 1.2-1.4 -> 0.35-0.6 s. The handles in OPFS are free by then (0.5 to 3 ms to open each, no
+  retry), so the worker need not close them before it says that it wrote back.
+  A sandbox that ended takes no volume (`endVolumes`): before, one whose image did not come took it for itself
+  during the back-off, nobody released it, and the pod never started.
 - **An attach gets the output that it missed** (`unseen` in
   `tabkubelet.go`, 2026-12-26): `kubectl run -it` prints the log of the pod
   and attaches then. A container starts and ends within milliseconds here, so

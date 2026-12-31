@@ -1080,6 +1080,37 @@ spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 16Mi}}}
   await sh("kubectl delete pvc data --wait=false");
 });
 
+check("PersistentVolumeClaim: a pod whose image did not come gets the volume of another one", async () => {
+  const pod = (name, image) => `kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata: {name: ${name}}
+spec:
+  terminationGracePeriodSeconds: 0
+  containers: [{name: c, image: "${image}", command: [sleep, infinity], volumeMounts: [{name: v, mountPath: /d}]}]
+  volumes: [{name: v, persistentVolumeClaim: {claimName: handover}}]
+EOF`;
+  await ok(`kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: handover}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Mi}}}
+EOF`);
+  await ok(pod("holder", "alpine"));
+  await ready("holder", 60000);
+  await ok("kubectl exec holder -- sh -c 'echo kept > /d/file'");
+  await ok(pod("heir", "alpine:no-such-tag"));
+  await until("kubectl get pod heir", (r) => r.out.includes("ImagePullBackOff"));
+  // the volume gets free while no sandbox of the other pod runs
+  await ok("kubectl delete pod holder");
+  await sleep(2500);
+  await ok("kubectl set image pod/heir c=alpine");
+  await ready("heir", 30000);
+  assert((await ok("kubectl exec heir -- cat /d/file")).trim() === "kept", "the file is gone");
+  await gone("heir");
+  await ok("kubectl delete pvc handover");
+});
+
 check("PersistentVolumeClaim: deletes, renames, modes, owners, a file changed in place", async () => {
   const pod = (name, command) => `
 apiVersion: v1

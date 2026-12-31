@@ -13,6 +13,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/kubernetes/pkg/securitycontext"
 	"k8s.io/kubernetes/pkg/util/parsers"
 	"k8s.io/utils/ptr"
@@ -338,9 +339,32 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 			}
 		}
 	}
+	// A sandbox that ended must not take the volumes: the next one asks for itself.
+	ctx, cancel := context.WithCancel(tp.ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-v.gone:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	var last string
-	for tp.ctx.Err() == nil {
-		cfg, err := tp.apiConfig(tp.ctx)
+	var quiet time.Time // until then, a volume that another pod has is no error
+	for ctx.Err() == nil {
+		cfg, err := tp.apiConfig(ctx, v.gen)
+		var busy *volumeBusy
+		if errors.As(err, &busy) {
+			if quiet.IsZero() {
+				quiet = time.Now().Add(volumeSoon)
+			}
+			if waitVolume(ctx, busy, time.Until(quiet)) {
+				continue // the pod before wrote its volume back
+			}
+		}
+		if v.stopped || ctx.Err() != nil {
+			return
+		}
 		if err == nil && len(cfg.errs) > 0 && !tp.several() {
 			err = cfg.errs[0]
 		}
@@ -370,9 +394,38 @@ func (tp *tabPod) resolveConfig(v *vmPod) {
 				tp.event(corev1.EventTypeWarning, "FailedMount", err.Error())
 			}
 		}
-		if !tp.sleep(configRetry) {
-			return
+		if busy != nil {
+			waitVolume(ctx, busy, configRetry)
+			// two pods that want the volumes of each other must not try in step
+			sleepContext(ctx, wait.Jitter(20*time.Millisecond, 2))
+		} else {
+			sleepContext(ctx, configRetry)
 		}
+	}
+}
+
+// volumeSoon is how long a pod waits for the volume of another one before it says so: a pod
+// that replaces another one starts while that one still writes the volume back.
+const volumeSoon = 500 * time.Millisecond
+
+// waitVolume waits until the sandbox that has the volume let go of it, at most for d, and
+// tells whether it did.
+func waitVolume(ctx context.Context, busy *volumeBusy, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-busy.freed:
+		return true
+	case <-ctx.Done():
+	case <-t.C:
+	}
+	return false
+}
+
+func sleepContext(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
 	}
 }
 
@@ -493,6 +546,7 @@ func (v *vmPod) stop() {
 	}
 	v.stopped = true
 	close(v.gone)
+	v.tp.endVolumes(v.gen)
 	removeVM(v)
 	// the worker writes the persistent volumes back first (vm.ts), then the
 	// volumes are free for the next sandbox or pod

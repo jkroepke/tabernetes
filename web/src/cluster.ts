@@ -128,6 +128,11 @@ let resumed = false; // this control plane was hibernated, it did not boot
 // hibernation counts the hibernations that started: a tab that joins, or
 // forget, makes a running one void. imaged: this worker saved an image.
 let hibernation = 0, imaged = false;
+let packing: AbortController | null = null; // the compression of its image
+function voidHibernation() {
+  hibernation++;
+  packing?.abort();
+}
 
 // boot compiles the binary while the tab sends it, then starts the control plane.
 async function boot(stream: ReadableStream<Uint8Array<ArrayBuffer>>) {
@@ -202,8 +207,10 @@ async function hibernate() {
     const image = capture(go, fsys) as Image<any>;
     saved.pause(true);
     image.build = go.snapshot?.build;
-    image.data = await pack(image.data);
-    if (awake()) return;
+    packing = new AbortController();
+    const { signal } = packing;
+    image.data = await pack(image.data, signal).catch((e) => { if (signal.aborted) return null; throw e; });
+    if (!image.data || awake()) return;
     imaged = true;
     await saveHibernated(image);
     if (gen !== hibernation) await dropHibernated();
@@ -217,7 +224,7 @@ async function hibernate() {
 // change the cluster.
 function unhibernate() {
   if (stopping) return; // the tab waits for the next worker (tabs.ts)
-  hibernation++;
+  voidHibernation();
   clearTimeout(unused);
   saved.pause(false);
   if (imaged) void dropHibernated();
@@ -237,7 +244,7 @@ function exited(why: string) {
 let stopping: Promise<void> | null = null;
 function poweroff(id: string, reboot: boolean) {
   stopping ??= (async () => {
-    hibernation++; // a hibernation that runs now is void
+    voidHibernation(); // of a tab that closed before
     const wasReady = state === "ready";
     state = "stopping";
     down?.();
@@ -479,7 +486,7 @@ const methods: Record<string, (id: string, ...args: any[]) => unknown> = {
   // on until the last tab closes, but not beyond: the next visit starts new.
   forget() {
     forgotten = true;
-    hibernation++;
+    voidHibernation();
     return forget();
   },
   // poweroff: poweroff, shutdown and reboot in a tab. It answers once the

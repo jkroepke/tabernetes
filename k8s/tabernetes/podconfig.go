@@ -198,15 +198,15 @@ func (tp *tabPod) localConfig() (cfg *podConfig, pending bool) {
 	if tp.needsAPI() {
 		return nil, true
 	}
-	cfg, err := tp.apiConfig(context.Background())
+	cfg, err := tp.apiConfig(context.Background(), 0)
 	if err != nil || len(cfg.errs) > 0 {
 		return nil, true
 	}
 	return cfg, false
 }
 
-// apiConfig makes the config of the pod.
-func (tp *tabPod) apiConfig(ctx context.Context) (*podConfig, error) {
+// apiConfig makes the config of the pod for its sandbox gen, which gets the volumes.
+func (tp *tabPod) apiConfig(ctx context.Context, gen int) (*podConfig, error) {
 	cfg := &podConfig{env: map[string][]string{}, volumes: map[string]vmVolume{}}
 	links, err := tp.serviceEnv(ctx)
 	if err != nil {
@@ -227,13 +227,10 @@ func (tp *tabPod) apiConfig(ctx context.Context) (*podConfig, error) {
 		if !supportedVolume(v) {
 			continue
 		}
-		vol, err := tp.volume(ctx, v)
+		vol, err := tp.volume(ctx, v, gen)
 		if err != nil {
 			// let go of the claims of this try: two pods that wait for the
 			// volume of each other would wait forever
-			tp.mu.Lock()
-			gen := tp.vmGen
-			tp.mu.Unlock()
 			tp.releaseVolumes(gen)
 			return nil, fmt.Errorf("MountVolume.SetUp failed for volume %q : %w", v.Name, err)
 		}
@@ -689,8 +686,8 @@ func (tp *tabPod) vmMounts(c *tabCtr, env []string) []any {
 	return out
 }
 
-// volume makes the files of v.
-func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error) {
+// volume makes the files of v for the sandbox gen.
+func (tp *tabPod) volume(ctx context.Context, v corev1.Volume, gen int) (vmVolume, error) {
 	fsGroup := (*int64)(nil)
 	if sc := tp.pod.Spec.SecurityContext; sc != nil {
 		fsGroup = sc.FSGroup
@@ -698,10 +695,10 @@ func (tp *tabPod) volume(ctx context.Context, v corev1.Volume) (vmVolume, error)
 	s := v.VolumeSource
 	switch {
 	case s.PersistentVolumeClaim != nil:
-		pv, err := tp.claimVolume(ctx, s.PersistentVolumeClaim.ClaimName, false)
+		pv, err := tp.claimVolume(ctx, s.PersistentVolumeClaim.ClaimName, false, gen)
 		return vmVolume{pv: pv, fsGroup: fsGroup}, err
 	case s.Ephemeral != nil:
-		pv, err := tp.claimVolume(ctx, ephemeral.VolumeClaimName(tp.pod, &v), true)
+		pv, err := tp.claimVolume(ctx, ephemeral.VolumeClaimName(tp.pod, &v), true, gen)
 		return vmVolume{pv: pv, fsGroup: fsGroup}, err
 	case s.HostPath != nil: // the kubelet leaves the owner of the files alone
 		host, err := tp.hostPath(ctx, s.HostPath)

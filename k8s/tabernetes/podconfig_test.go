@@ -187,7 +187,7 @@ func TestVolumeFileOwners(t *testing.T) {
 			}
 			tp := &tabPod{n: &tabNode{cs: fake.NewClientset(cm)}, pod: pod, name: "web", namespace: "default"}
 			tp.tokens = map[string]podToken{" 0": {"secret", time.Now().Add(time.Hour)}}
-			v, err := tp.volume(t.Context(), corev1.Volume{Name: "v", VolumeSource: tt.vol})
+			v, err := tp.volume(t.Context(), corev1.Volume{Name: "v", VolumeSource: tt.vol}, 1)
 			if err != nil {
 				t.Fatal(err)
 			}

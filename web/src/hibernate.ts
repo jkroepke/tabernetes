@@ -287,9 +287,10 @@ function deadStandIn(kind: string) {
 
 // pack gzips the memory of an image into a Blob, unpack reverses it. The
 // memory is ~350 MiB, mostly old heap that the GC freed but did not zero;
-// gzip makes it ~37 MiB. CompressionStream runs outside this thread.
-export async function pack(data: Uint8Array<ArrayBuffer>) {
-  return new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+// gzip makes it ~37 MiB. CompressionStream runs outside this thread. It takes seconds
+// of CPU, so signal ends it when nobody needs the image anymore.
+export async function pack(data: Uint8Array<ArrayBuffer>, signal?: AbortSignal) {
+  return new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("gzip"), { signal })).blob();
 }
 
 export async function unpack(blob: Blob) {

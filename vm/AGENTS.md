@@ -649,7 +649,9 @@ compares what the kernel shows with a model of containerd (`MERGE_CASES=400 MERG
 
 **A sync of a volume that nobody changed** (2026-12-30, Node.js, cloud, ms of CPU, one every 3 s): 0.8 with 100 files, 2.4 with
 1000, 18 with 10000, so below 0.1 % of a core for a database. Not worth a counter of changes in the kernel, where a change that it
-misses (`mmap`, metadata) would be lost data.
+misses (`mmap`, metadata) would be lost data. Nor the holes of large files (2026-12-31): the index of a volume with a
+hole of 1 GiB takes 2.6 ms to write, with 1 GiB of data 3.5, and only after a change. The garbage collection of images
+could read fewer files (45 -> 18 ms for 60 layers), but it runs only after a pull, in the background.
 
 Not done: a store in OPFS for the written pages of other mounts (the root of a pod, an
 emptyDir), which would take a write-heavy pod out of the memory of the tab;

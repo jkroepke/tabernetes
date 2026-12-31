@@ -155,6 +155,12 @@ func main() {
 		"ReconcilerLoopPeriod:                              100 * time.Millisecond", "ReconcilerLoopPeriod:                              time.Second",
 	)
 
+	// The scheduler looks once per second whether the volumes of a pod are bound: a pod with a
+	// new claim waited for a second, although the provisioner takes some milliseconds.
+	edit("pkg/scheduler/framework/plugins/volumebinding/binder.go",
+		"wait.PollUntilContextTimeout(ctx, time.Second, b.bindTimeout, false,", "wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, b.bindTimeout, false,",
+	)
+
 	// mount-utils: move the unix syscalls into mount_helper_sys_{unix,js}.go.
 	edit("staging/src/k8s.io/mount-utils/mount_helper_unix.go",
 		"\t\terr = syscall.Access(path, syscall.F_OK)\n\t\tif err == nil {",
