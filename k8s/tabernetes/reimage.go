@@ -188,6 +188,7 @@ func (tp *tabPod) configFailed(v *vmPod, c *tabCtr, msg string) {
 		c.event(corev1.EventTypeWarning, "Failed", "Error: "+msg)
 		tp.setWaiting(c, "CreateContainerConfigError", msg)
 	}
+	watchConfigs() // the missing one may come before the next try
 	tp.tryLater(v, c, configRetry)
 	tp.pass(v, c)
 }

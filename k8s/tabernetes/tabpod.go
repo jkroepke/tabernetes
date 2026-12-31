@@ -161,6 +161,7 @@ type tabPod struct {
 	files      map[string][]vmFile // the volumes with files in the VM, by name (volumes.go)
 	tokens     map[string]podToken
 	refresh    chan struct{}
+	configs    chan struct{} // a ConfigMap or Secret of the pod changed (configSoon)
 	changed    chan struct{} // the image of a container changed (reimage.go)
 
 	// events of the VM and the probes for the loop of the pod (runVM)
@@ -188,6 +189,7 @@ func (n *tabNode) newPod(pod *corev1.Pod) *tabPod {
 		specGen:   pod.Generation,
 		notify:    make(chan struct{}, 1),
 		refresh:   make(chan struct{}, 1),
+		configs:   make(chan struct{}, 1),
 		changed:   make(chan struct{}, 1),
 	}
 	if pod.Spec.HostNetwork {

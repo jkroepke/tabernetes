@@ -95,12 +95,14 @@ func (tp *tabPod) probeLoop(ctx context.Context, v *vmPod, c *tabCtr, name strin
 	}
 	period, timeout := sec(p.PeriodSeconds, 10), sec(p.TimeoutSeconds, 1)
 	successes, failures := max(p.SuccessThreshold, 1), max(p.FailureThreshold, 1)
-	if d := time.Duration(p.InitialDelaySeconds) * time.Second; d > 0 {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(d):
-		}
+	// The delay counts from the start of the container, also after a startup probe.
+	tp.mu.Lock()
+	begin := c.runAt.Add(time.Duration(p.InitialDelaySeconds) * time.Second)
+	tp.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(time.Until(begin)):
 	}
 	// The kubelet runs a readiness probe again as soon as the state of the pod
 	// changes, not only once per period: mostly a second after the start of the
@@ -112,6 +114,7 @@ func (tp *tabPod) probeLoop(ctx context.Context, v *vmPod, c *tabCtr, name strin
 	}
 	var ok, failed int32
 	for {
+		start := time.Now()
 		pctx, cancel := context.WithTimeout(ctx, timeout)
 		res, out := tp.probe(pctx, v, c, p, timeout)
 		cancel()
@@ -153,10 +156,11 @@ func (tp *tabPod) probeLoop(ctx context.Context, v *vmPod, c *tabCtr, name strin
 				return
 			}
 		}
+		// The period is from start to start, as with the ticker of the kubelet.
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(pause):
+		case <-time.After(time.Until(start.Add(pause))):
 			pause = min(2*pause, period)
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/tools/cache"
+	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
 )
 
 // The files of a running pod follow the cluster, as with the kubelet: a
@@ -69,8 +70,34 @@ func (tp *tabPod) relabel(pod *corev1.Pod) {
 	tp.refreshSoon()
 }
 
+// names tells whether any part of the pod names the ConfigMap or Secret.
+func (tp *tabPod) names(secret bool, name string) (found bool) {
+	visit := podutil.VisitPodConfigmapNames
+	if secret {
+		visit = podutil.VisitPodSecretNames
+	}
+	// its result leaves out what it found in the containers
+	visit(tp.pod, func(n string) bool { found = found || n == name; return !found })
+	return found
+}
+
+// configSoon has the parts of the pod that wait for their config try again now.
+func (tp *tabPod) configSoon(v *vmPod) {
+	select {
+	case tp.configs <- struct{}{}: // resolveConfig
+	default:
+	}
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	for _, c := range tp.ctrs {
+		if c.configErr != "" { // configFailed
+			tp.post(podEvent{kind: "restart", gen: v.gen, ctr: c, run: c.run, i: -1})
+		}
+	}
+}
+
 // watchConfigs starts the informers of the ConfigMaps and Secrets of the
-// cluster, once a pod has files of one. They keep no data.
+// cluster, once a pod has files of one or waits for one. They keep no data.
 var watchConfigs = sync.OnceFunc(func() {
 	_, cs, err := podNetClient()
 	if err != nil {
@@ -89,7 +116,7 @@ var watchConfigs = sync.OnceFunc(func() {
 	for secret, i := range map[bool]cache.SharedIndexInformer{false: f.Core().V1().ConfigMaps().Informer(), true: f.Core().V1().Secrets().Informer()} {
 		changed := func(o any) {
 			key, _ := cache.DeletionHandlingMetaNamespaceKeyFunc(o)
-			if ns, name, err := cache.SplitMetaNamespaceKey(key); err == nil && name != rootCA {
+			if ns, name, err := cache.SplitMetaNamespaceKey(key); err == nil {
 				refreshReaders(secret, ns, name)
 			}
 		}
@@ -106,7 +133,11 @@ func refreshReaders(secret bool, ns, name string) {
 	vmsMu.Lock()
 	defer vmsMu.Unlock()
 	for v := range vms {
-		if v.tp.namespace == ns && v.tp.reads(secret, name) {
+		if v.tp.namespace != ns || !v.tp.names(secret, name) {
+			continue
+		}
+		v.tp.configSoon(v)
+		if name != rootCA && v.tp.reads(secret, name) {
 			v.tp.refreshSoon()
 		}
 	}

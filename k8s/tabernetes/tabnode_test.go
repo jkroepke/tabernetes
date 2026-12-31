@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"syscall/js"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
@@ -116,6 +118,35 @@ func TestAway(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the probes do not go on")
+	}
+}
+
+// The times of the probes are the ones of the kubelet: the delay counts from the start of the container, and the
+// period from the start of the probe before.
+func TestProbeTimes(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "1"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "a"}}}}
+	n, _ := fakeNode(t, pod)
+	tp := n.newPod(pod)
+	// a probe that takes as long as its timeout: nobody answers
+	dials := make(chan time.Time, 10)
+	connect := js.FuncOf(func(js.Value, []js.Value) any { dials <- time.Now(); return map[string]any{} })
+	defer connect.Release()
+	v := &vmPod{tp: tp, gone: make(chan struct{}), h: js.ValueOf(map[string]any{"connect": connect})}
+	tp.ctrs[0].runAt = time.Now().Add(-1500 * time.Millisecond) // the startup probe took this long
+	start := time.Now()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := &corev1.Probe{InitialDelaySeconds: 2, PeriodSeconds: 2, TimeoutSeconds: 1, ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(80)}}}
+	go tp.probeLoop(ctx, v, tp.ctrs[0], "Liveness", p, func(bool) bool { return false })
+	for _, want := range []time.Duration{500 * time.Millisecond, 2500 * time.Millisecond} {
+		select {
+		case at := <-dials:
+			if d := at.Sub(start); d < want-50*time.Millisecond || d > want+400*time.Millisecond {
+				t.Errorf("a probe after %v, want %v", d, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no probe")
+		}
 	}
 }
 
