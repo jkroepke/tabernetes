@@ -79,7 +79,7 @@ decided something.
   - Upstream has the leader election off in its code and no mode for one node, so with several nodes each copy works on every claim.
     That is safe: the name of the helper pod and that of the PV come from the claim, both copies take "already exists" for
     success, and `mkdir -p` and `rm -rf` may run twice. A copy that is late can find the helper pod gone. Then the claim
-    has a `ProvisioningFailed` event although it is bound. `docker.cjs` has two nodes and prints these events.
+    has a `ProvisioningFailed` event although it is bound (in the CI, 2 of 4 claims with two nodes). `docker.cjs` prints these events.
   - The label `tabernetes.dev/node-type=docker` comes from the kubelet (`main.go`). `allowedTopologies` of the StorageClass has it too:
     without that, the scheduler may give a claim to a tab, where a `hostPath` is an empty directory.
   - No readiness probe: `/ready` lists five kinds of objects each time, on the one thread of the control plane.
