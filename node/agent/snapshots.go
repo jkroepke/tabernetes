@@ -137,7 +137,7 @@ func newSnapshots(root string, layers layerSource) (*snapshots, error) {
 // startSnapshotter serves the snapshotter and returns the configuration of
 // containerd that uses it.
 func startSnapshotter() (string, error) {
-	m, err := loadImageMirror(imageLayoutDir)
+	m, err := nodeImages()
 	if err != nil {
 		m = &imageMirror{} // startImageMirror logs it
 	}

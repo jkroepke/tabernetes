@@ -174,21 +174,19 @@ spec:
           name: xtables-lock
       hostNetwork: true
       initContainers:
-      - args:
-        - -f
-        - /flannel
-        - /opt/cni/bin/flannel
-        command:
-        - cp
-        image: ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1
-        name: install-cni-plugin
-        volumeMounts:
-        - mountPath: /opt/cni/bin
-          name: cni-plugin
       # a paired node of an older release has no ptp in its image: it keeps its bridge
       - args:
         - |
           set -e
+          # The plugin is in the node image (node/Dockerfile): no init container and no image of its own. A
+          # node of a release before 2.3 has it from its first join.
+          if [ -e /node-cni/flannel ]; then
+            cp -f /node-cni/flannel /opt/cni/bin/.flannel
+            mv -f /opt/cni/bin/.flannel /opt/cni/bin/flannel
+          elif [ ! -e /opt/cni/bin/flannel ]; then
+            echo "this node image has no CNI plugin of flannel: use the node image of this release" >&2
+            exit 1
+          fi
           conf=/etc/cni/net.d/10-flannel.conflist
           if [ -e /opt/cni/bin/ptp ]; then
             cp -f /etc/kube-flannel/cni-conf.json "$conf"
@@ -203,6 +201,8 @@ spec:
         volumeMounts:
         - mountPath: /opt/cni/bin
           name: cni-plugin
+        - mountPath: /node-cni
+          name: node-cni
           readOnly: true
         - mountPath: /etc/cni/net.d
           name: cni
@@ -220,6 +220,9 @@ spec:
       - hostPath:
           path: /opt/cni/bin
         name: cni-plugin
+      - hostPath:
+          path: /usr/local/lib/tabernetes/cni
+        name: node-cni
       - hostPath:
           path: /etc/cni/net.d
         name: cni

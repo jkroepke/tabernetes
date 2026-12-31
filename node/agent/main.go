@@ -905,7 +905,7 @@ failCgroupV1: false
 		kubeletConfig += "featureGates:\n  KubeletInUserNamespace: true\n"
 	case tok.Kind == "vm":
 		// containerd tells the kubelet when a container ends. Else the kubelet
-		// only looks once per second, and flannel has two init containers.
+		// only looks once per second, and flannel has an init container.
 		kubeletConfig += "featureGates:\n  EventedPLEG: true\n"
 	}
 	for p, c := range files {

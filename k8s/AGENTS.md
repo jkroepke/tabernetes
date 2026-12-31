@@ -670,6 +670,10 @@ request. Paths start at the root of the repository, or are names of files in `k8
     and 5 pods that start need 11.
   - An index of the pod IPs, endpoints without sorting, the newest etcd record
     without a search: 0.01 to 1 µs each (13 µs to sort 24 endpoints).
+  - Fewer questions to the VMs for metrics and limits (2026-12-31). `/metrics` without them for pods without a claim: 12 -> 9 ms
+    per scrape. An `emptyDir` without a limit left out of the check every 10 s: no difference with 5000 files.
+- **The log of a second container goes to Go piece by piece on purpose** (2026-12-31): collected
+  for 20 ms or 4 KiB, as the console is, 15 MB took 3.5 instead of 2.9 s and 4.7 instead of 4.0 s of CPU.
 - **Half of the small pods started up to 0.1 s later than the others** (2026-12-27).
   Since 1.38 (`ConsistentGetFromCache`), kube-apiserver answers a Get, and the
   read before an update, from its watch cache, as lists before. It asks etcd for

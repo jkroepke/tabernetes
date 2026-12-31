@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -50,6 +51,10 @@ type imageMirror struct {
 	// the blobs of the images above
 	blobs map[string]bool
 }
+
+// nodeImages are the images of the node image. The snapshotter, the mirror and pullAhead need
+// them, and the start of a node waits for the first two.
+var nodeImages = sync.OnceValues(func() (*imageMirror, error) { return loadImageMirror(imageLayoutDir) })
 
 func loadImageMirror(dir string) (*imageMirror, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "index.json"))
@@ -195,7 +200,7 @@ func (m *imageMirror) serveLate(w http.ResponseWriter, r *http.Request, digest s
 // writes the hosts.toml that points containerd to it. It returns the URL, or ""
 // when the image has no layout.
 func startImageMirror(late string) string {
-	m, err := loadImageMirror(imageLayoutDir)
+	m, err := nodeImages()
 	if err != nil {
 		log.Printf("no preloaded images, every image comes from its registry: %v", err)
 		return ""

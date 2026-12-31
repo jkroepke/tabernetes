@@ -41,8 +41,8 @@ type flannelFiles struct {
 
 // write writes what the pod of flannel writes, for the pod CIDR of the node: the
 // configuration of the network plugin and subnet.env. In a VM in a tab, a
-// program takes a while to start. The node would be Ready after two init
-// containers, and flanneld looks only once per second whether it has the list of the
+// program takes a while to start. The node would be Ready after an init
+// container, and flanneld looks only once per second whether it has the list of the
 // nodes. The pod writes the same files again.
 func (f flannelFiles) write(root, podCIDR string) error {
 	env, err := subnetEnv(f.Net, podCIDR, "eth0")

@@ -29,10 +29,9 @@ import (
 const lateImages = "http://node-image.tabernetes"
 
 // pullAhead pulls images before the kubelet asks for them: pause, which every
-// pod needs, and the ones of flannel. The kubelet pulls the image of a container
-// only when the one before it has ended, and flannel has two init containers.
+// pod needs, and the one of flannel.
 func pullAhead(ctx context.Context) {
-	m, err := loadImageMirror(imageLayoutDir)
+	m, err := nodeImages()
 	if err != nil {
 		return // startImageMirror has logged it
 	}

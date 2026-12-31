@@ -229,7 +229,7 @@ func TestDownwardAPILimits(t *testing.T) {
 		tp := &tabPod{n: &tabNode{}, pod: &corev1.Pod{Spec: corev1.PodSpec{Resources: tt.pod, Containers: []corev1.Container{c}}}}
 		var got []string
 		for _, r := range []struct{ resource, divisor string }{{"limits.cpu", "1m"}, {"limits.memory", "1Mi"}} {
-			v, err := tp.envValue(t.Context(), &tabCtr{spec: c}, corev1.EnvVar{ValueFrom: &corev1.EnvVarSource{ResourceFieldRef: &corev1.ResourceFieldSelector{Resource: r.resource, Divisor: resource.MustParse(r.divisor)}}}, nil)
+			v, err := tp.envValue(t.Context(), &tabCtr{spec: c}, envRefs{}, corev1.EnvVar{ValueFrom: &corev1.EnvVarSource{ResourceFieldRef: &corev1.ResourceFieldSelector{Resource: r.resource, Divisor: resource.MustParse(r.divisor)}}}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -252,5 +252,37 @@ func TestFileKeyBeforeStart(t *testing.T) {
 	}
 	if v, found, err := parseEnvFile([]byte("# comment\nA='1'\nB='two\nlines'\n"), "B"); v != "two\nlines" || !found || err != nil {
 		t.Errorf("B: %q, %v, %v", v, found, err)
+	}
+}
+
+// All variables of one object come from one read of it.
+func TestEnvReadsAnObjectOnce(t *testing.T) {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "default"}, Data: map[string][]byte{"user": []byte("joe"), "password": []byte("x")}}
+	config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "default"}, Data: map[string]string{"host": "pg"}}
+	key := func(name, key string, optional bool) corev1.EnvVar {
+		return corev1.EnvVar{Name: key, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key, Optional: &optional,
+		}}}
+	}
+	ref := corev1.LocalObjectReference{Name: "db"}
+	c := corev1.Container{
+		Name:    "main",
+		EnvFrom: []corev1.EnvFromSource{{Prefix: "S_", SecretRef: &corev1.SecretEnvSource{LocalObjectReference: ref}}, {ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: ref}}},
+		Env: []corev1.EnvVar{
+			key("db", "user", false), key("db", "password", false), key("none", "a", true), key("none", "b", true),
+			{Name: "HOST", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: ref, Key: "host"}}},
+		},
+	}
+	cs := fake.NewClientset(secret, config)
+	tp := &tabPod{n: &tabNode{cs: cs}, pod: &corev1.Pod{}, name: "web", namespace: "default"}
+	env, err := tp.containerEnv(t.Context(), &tabCtr{spec: c}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"S_password=x", "S_user=joe", "host=pg", "user=joe", "password=x", "HOST=pg"}; !slices.Equal(env, want) {
+		t.Errorf("got %q, want %q", env, want)
+	}
+	if n := len(cs.Actions()); n != 3 {
+		t.Errorf("%d reads of 3 objects: %v", n, cs.Actions())
 	}
 }

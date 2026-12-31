@@ -104,7 +104,8 @@ Podman.
 The node image also brings the images that every join needs: pause,
 kube-proxy, flannel, CoreDNS and kube-network-policies. The `images` stage of `node/Dockerfile` takes
 the list from the addon manifests in `k8s/tabernetes/addons/` and the pause
-image from containerd, so an update needs no extra step. The agent serves them
+image from containerd, so an update needs no extra step. The network plugin of flannel is a program in the node
+image, and the pod of flannel only copies it. The agent serves them
 to containerd from a read-only registry on 127.0.0.1
 (`node/agent/imagemirror.go`); every other image comes from its registry as
 before. That includes the images of the local-path-provisioner
