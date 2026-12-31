@@ -116,17 +116,18 @@ export function clusterState(): SavedCluster {
 }
 
 // The hibernated control plane (hibernate.ts) is a second record of the
-// store "cluster": the image of the running program, its memory as a
-// gzipped Blob. It is newer than the etcd snapshot, and good for one start
+// store "cluster": the image of the running program, its memory as
+// gzipped Blobs. It is newer than the etcd snapshot, and good for one start
 // only: takeHibernated deletes it as it reads it, and so does a tab that
 // joins the running control plane, which may change the cluster after the
 // image was taken.
-export async function saveHibernated(image: Image<Blob>) {
+export async function saveHibernated(image: Image<Blob[]>) {
   if (forgotten) return;
   await tx("cluster", "readwrite", (s) => s.put(image, "hibernated"));
 }
 
-export async function takeHibernated(): Promise<Image<Blob> | null> {
+/** Up to v3.3.0 the memory was one Blob. */
+export async function takeHibernated(): Promise<Image<Blob[] | Blob> | null> {
   try {
     return (await tx("cluster", "readwrite", (s) => {
       const r = s.get("hibernated");

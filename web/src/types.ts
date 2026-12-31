@@ -237,6 +237,8 @@ export interface SavedCluster {
 
 /** The parts of the binary that the control plane starts without (coldparts.ts). */
 export interface PartSink {
+  /** the build of the binary, as soon as it is known, and the URL of unzstd.js */
+  build?(id: string, workerURL: string): void;
   add(n: number, frame: Uint8Array<ArrayBuffer>): void;
   end(): void;
 }

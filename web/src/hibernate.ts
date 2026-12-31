@@ -48,7 +48,7 @@ interface Saved {
   ends?: Record<string, number>;
 }
 
-/** The program as capture takes it. data is its memory, which IndexedDB gets as a gzipped Blob (pack). */
+/** The program as capture takes it. data is its memory, which IndexedDB gets as gzipped Blobs (pack). */
 export interface Image<Data = Uint8Array<ArrayBuffer>> {
   /** of the memory */
   pages: number;
@@ -166,9 +166,9 @@ export function capture(go: Go, fs: MemoryFS): Image {
     if (id !== undefined && id >= 7 && (v && (typeof v === "object" || typeof v === "function"))) return { id };
     return describe(v, depth);
   };
-  const values: (Saved | null)[] = [];
+  const values: (Saved | null)[] = [], free = new Set(go._idPool);
   for (let id = 7; id < go._values.length; id++) {
-    if (go._idPool.includes(id)) { values.push(null); continue; }
+    if (free.has(id)) { values.push(null); continue; }
     values.push(describe(go._values[id]));
   }
   const image: Omit<Image, "ms" | "dead"> & Partial<Image> = {
@@ -190,23 +190,24 @@ export function capture(go: Go, fs: MemoryFS): Image {
 }
 
 // resume runs a fresh instance of the same binary from the image, like
-// runGo in wasm.ts runs it from the snapshot of the build.
-export function resume(go: Go, instance: WebAssembly.Instance, image: Image, fs: MemoryFS) {
+// runGo in wasm.ts runs it from the snapshot of the build. The memory of the
+// instance must still be zero, without the data of the binary (instantiate in
+// wasm.ts): the image has only the chunks that are not.
+export function resume(go: Go, instance: WebAssembly.Instance, image: Image<Uint8Array<ArrayBuffer>[]>, fs: MemoryFS) {
   const exp = instance.exports as GoExports;
   if (JSON.stringify(go.env) !== JSON.stringify(image.env)) throw new Error("the environment differs from the hibernated one");
   const grow = image.pages - exp.mem.buffer.byteLength / PAGE;
   if (grow < 0) throw new Error("the hibernated memory is smaller than the binary's");
   if (grow) exp.mem.grow(grow);
   const mem = new Uint8Array(exp.mem.buffer);
-  // The data of the binary is there now. The chunks of the image overwrite
-  // it, the rest of the binary's data is zero in the image.
-  let next = 0;
-  image.chunks.forEach((c, i) => {
-    if (c > next) mem.fill(0, next * CHUNK, Math.min(c * CHUNK, (image.pages - grow) * PAGE));
-    mem.set(image.data.subarray(i * CHUNK, (i + 1) * CHUNK), c * CHUNK);
-    next = c + 1;
-  });
-  if (next * CHUNK < (image.pages - grow) * PAGE) mem.fill(0, next * CHUNK, (image.pages - grow) * PAGE);
+  // the chunks of the image, one after the other in its pieces
+  let piece = 0, at = 0;
+  for (const c of image.chunks) {
+    if (at === image.data[piece].length) { piece++; at = 0; }
+    mem.set(image.data[piece].subarray(at, at + CHUNK), c * CHUNK);
+    at += CHUNK;
+  }
+  image.data = []; // ~190 MiB, and the caller may keep the image
   image.globals.forEach((v, i) => { (exp[`g${i}`] as WebAssembly.Global).value = v; });
   fs.load(image.fs);
 
@@ -285,12 +286,17 @@ function deadStandIn(kind: string) {
   return v;
 }
 
-// pack gzips the memory of an image into a Blob, unpack reverses it. The
-// memory is ~350 MiB, mostly old heap that the GC freed but did not zero;
-// gzip makes it ~37 MiB. CompressionStream runs outside this thread. It takes seconds
-// of CPU, so signal ends it when nobody needs the image anymore.
+// pack gzips the memory of an image into Blobs, unpack reverses it for one of them. The
+// memory is ~190 MiB, mostly old heap that the GC freed but did not zero;
+// gzip makes it ~37 MiB. It takes seconds of CPU, so signal ends it when nobody needs the
+// image anymore. The memory is in pieces so that several threads can unpack it (cluster.ts).
+const PIECE = 384 * CHUNK; // 24 MiB
 export async function pack(data: Uint8Array<ArrayBuffer>, signal?: AbortSignal) {
-  return new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("gzip"), { signal })).blob();
+  const blobs: Blob[] = [];
+  for (let at = 0; at < data.length; at += PIECE) {
+    blobs.push(await new Response(new Blob([data.subarray(at, at + PIECE)]).stream().pipeThrough(new CompressionStream("gzip"), { signal })).blob());
+  }
+  return blobs;
 }
 
 export async function unpack(blob: Blob) {

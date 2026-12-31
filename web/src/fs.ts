@@ -212,8 +212,11 @@ export function createFS({ cwd = "/", onOutput = () => {}, persist = null }: { c
   function flush() {
     clearTimeout(timer);
     const put: FileRecord[] = [], del: string[] = [];
+    // A new directory and what is in it have all changed: each path once.
+    const seen = new Set<string>();
     const walk = (path: string, n: Node) => {
-      if (!kept(path)) return;
+      if (seen.has(path) || !kept(path)) return;
+      seen.add(path);
       put.push(record(path, n));
       if (isDir(n)) for (const [name, c] of n.children) walk(path + "/" + name, c);
     };

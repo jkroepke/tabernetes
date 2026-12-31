@@ -66,7 +66,7 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
 - **Hibernation** (`web/src/hibernate.ts`, `cluster.ts`): when the last tab
   closes, the worker copies memory, Wasm globals (the build exports them as
   `g<i>`), the fs and `go._values` in one JavaScript task, gzips the memory
-  (~360 MiB -> ~40 MB, ~5 s, CompressionStream) and puts it into IndexedDB
+  (~190 MiB -> ~40 MB, ~3 s, CompressionStream) and puts it into IndexedDB
   (`cluster` store, key `hibernated`). The next worker takes it (read and
   delete), unpacks it while the tab sends the binary, and resumes instead of
   `runGo`: prompt ~3.4 s instead of ~9 s (Chromium, 2026-11-12).
@@ -83,6 +83,15 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   A reload hibernates too when the new page is not there after some 100 ms. The tab that joins ends the compression
   (`voidHibernation`, 2026-12-31), which went on for 3 s for nothing: CPU of the browser in the 5 s after a reload
   4.4 -> 1.9 s (headless Chromium, cloud, 4 reloads each).
+  **The tab unpacks the image** (2026-12-31): a `DecompressionStream` runs on the thread of its owner, so the shared
+  worker did not even answer the tab for 0.4 s. The memory is in gzipped pieces of 24 MiB now, and the workers of
+  `unzstd.ts` unpack two at a time; with four, the binary came later. The worker unpacks what a tab that closed
+  did not. The index of the binary (`k8s/pack.mjs`) has the build, so an image of another build is not unpacked at all,
+  and `instantiate` leaves out the 62 MiB of the heap snapshot when an image follows (20 ms). Prompt of a return visit
+  1009 -> 819 ms, with 4000 files in `/root` 1142 -> 960 ms, of the first visit after an update 2196 -> 1962 ms (CPU
+  6.7 -> 6.4 s; headless Chromium, cloud, medians of 3 alternating visits). Test: `e2e/resume.cjs`.
+  Not tried: frames of their own for the heap snapshot, so that a resume need not unpack them either.
+  Dropped: sharing the discovery of several `cluster.wait` calls, 1 to 3 ms per request.
 - **shutdown --keep** (`cluster.shutdown()`, 2026-12-27): the worker does what it does when the last
   tab closes, while the tabs are open: it drops their nodes, waits until the pods have
   written back their volumes, hibernates and closes. A tab that opens meanwhile must not void the

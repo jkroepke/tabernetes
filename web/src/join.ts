@@ -798,17 +798,25 @@ export function joinNodes({ image, stun = DEFAULT_STUN, turn, relay = DEFAULT_RE
     async join({ here: inTab = false, cpus, verbose, log = () => {}, onProgress, keep: keepIt = false, relay: via = relay, docker, publish, advertise, remote: aGuest = false, kubelet, page, onChange }: AnyJoinOptions = {}, nodeReady?: (name: string) => Promise<boolean>): Promise<LocalNode | RemoteInvitation | JoiningNode> {
       if (aGuest) {
         if (inTab || keepIt || docker || publish || advertise !== undefined) throw new TypeError("join: remote is another browser, it goes with kubelet, page, relay and onChange only (for a docker node on another machine: publish)");
-        let joined!: (c: RemoteChange) => Promise<void>;
+        let changed!: (c: RemoteChange) => Promise<void>;
         const ready = new Promise<string>((resolve, reject) => {
-          joined = async (c) => {
+          let now: RemoteChange, asking = false;
+          changed = async (c) => {
+            now = c;
             if (c.state === "refused") reject(new Error(c.error));
-            if (c.state !== "joined") return;
-            while (!await nodeReady!(c.name!)) await new Promise<void>((r) => { setTimeout(r, 250); });
-            resolve(c.name!);
+            if (c.state === "removed") reject(new Error("the browser was removed"));
+            if (c.state !== "joined" || asking) return;
+            asking = true;
+            // a browser that is gone may come back, with another name too
+            for (; now.state === "joined"; await new Promise<void>((r) => { setTimeout(r, 250); })) {
+              const { name } = now;
+              if (await nodeReady!(name!)) { resolve(name!); return; }
+            }
+            asking = false;
           };
         });
         ready.catch(() => {}); // the caller may never await it
-        const p = await guest({ page, relay: via, kubelet, on: (c) => { joined(c).catch(() => {}); onChange?.(c); } });
+        const p = await guest({ page, relay: via, kubelet, on: (c) => { changed(c).catch(() => {}); onChange?.(c); } });
         return { url: p.url, svg: qrSVG(p.url), ready, close: p.close };
       }
       if (kubelet !== undefined) throw new TypeError("join: kubelet goes with remote only, the other nodes have a real one");

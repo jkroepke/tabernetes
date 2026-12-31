@@ -22,10 +22,11 @@ export function unpacker(url: string, count: number) {
   pool.users++;
   while (pool.workers.length < count) pool.workers.push(start(url));
   return {
-    unpack: (frame: Bytes) => new Promise<Bytes>((resolve, reject) => {
+    /** a zstd frame, or a Blob with gzip */
+    unpack: (frame: Bytes | Blob) => new Promise<Bytes>((resolve, reject) => {
       const { worker, queue } = pool.workers.reduce((a, b) => (b.queue.length < a.queue.length ? b : a));
       queue.push({ resolve, reject });
-      worker.postMessage(frame, [frame.buffer]);
+      worker.postMessage(frame, frame instanceof Blob ? [] : [frame.buffer]);
     }),
     end() {
       if (--pool.users) return;

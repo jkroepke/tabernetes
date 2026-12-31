@@ -3,6 +3,7 @@
 // Locks: the tab then runs the control plane itself.
 import { tabSession } from "./bridge.ts";
 import { tabLock } from "./running.ts";
+import { unpacker } from "./unpacker.ts";
 import type { Forward, GuestInfo, Isolated, JoinInfo, Pairing, PartSink, Pods, TabConfig, VMOptions } from "./types.ts";
 
 /** open of join.ts: a data channel to a node, on the connection pc if there is one. */
@@ -83,7 +84,8 @@ export async function connectCluster(url: string, tries = 0) {
   // reload of the only tab then joins the running cluster instead of
   // booting a new one: 3 s instead of 12.6 s to the prompt (v1.0.0).
   // The options must be the same for every tab of a page.
-  const worker = new SharedWorker(url, { name: workerName(), extendedLifetime: true });
+  const name = workerName();
+  const worker = new SharedWorker(url, { name, extendedLifetime: true });
   const port = worker.port;
   const calls = new Map<number, { resolve(v: any): void; reject(e: Error): void }>();
   const listeners: { [E in keyof Events]: ((data: Events[E]) => void)[] } = { status: [], failed: [], exited: [], mesh: [], shutdown: [], closed: [] };
@@ -93,12 +95,30 @@ export async function connectCluster(url: string, tries = 0) {
   let ended: Ended | null = null; // the message of the control plane that failed or exited
   let session: ReturnType<typeof tabSession> | null = null; // of this tab, once opened
   let left = false; // close was called
+  let next!: () => void; // the name of the next worker is known
+  const renamed = new Promise<void>((r) => { next = r; });
+  let unzstdURL = ""; // the worker that unpacks
   const gone = () => new Error(!ended ? "the tab left the cluster" : ended!.type === "failed" ? ended!.error : `the control plane exited${ended!.why ? `: ${ended!.why}` : ""}`);
   const greeted = new Promise<Hello>((resolve, reject) => {
     hello = resolve;
     worker.onerror = (e) => reject(new Error(`the shared worker failed: ${e.message || "no details"}`));
     setTimeout(() => reject(new Error("the shared worker does not answer")), 10000);
   });
+
+  // Two at a time: the binary needs the workers too, and the control plane waits for both.
+  const unpackAll = async (blobs: Blob[]) => {
+    const { unpack, end } = unpacker(unzstdURL, 2);
+    let next = 0;
+    const some = async () => {
+      while (next < blobs.length) {
+        const n = next++;
+        const out = await unpack(blobs[n]).catch((e) => { console.warn("tabernetes:", e); return null; });
+        port.postMessage({ type: "unpacked", n, out }, out ? [out.buffer] : []); // without out, the worker does it
+      }
+    };
+    await Promise.all([some(), some()]);
+    end();
+  };
 
   port.onmessage = ({ data }) => {
     switch (data.type) {
@@ -116,6 +136,7 @@ export async function connectCluster(url: string, tries = 0) {
           // and the pods of this tab have no kubelet left.
           ended = data;
           keepName(data.next);
+          if (data.next) next();
           for (const call of calls.values()) call.reject(gone());
           calls.clear();
           session?.stop();
@@ -129,6 +150,10 @@ export async function connectCluster(url: string, tries = 0) {
         data.error ? call.reject(new Error(data.error)) : call.resolve(data.result);
         break;
       }
+      case "unpack":
+        // the memory of the hibernated control plane: a shared worker cannot start workers
+        void unpackAll(data.blobs);
+        break;
       case "connect": {
         // The kube-apiserver to the kubelet of a docker node: a data channel.
         const openDC = dataChannels.get(data.dc);
@@ -143,10 +168,11 @@ export async function connectCluster(url: string, tries = 0) {
   const h = await greeted;
   // A control plane that failed, exited or goes down (poweroff): its worker
   // closes in a moment (cluster.ts), and the next one boots a new cluster.
+  // Its last message has the name of the next one, which can start at once.
   if (["failed", "exited", "stopping"].includes(h.state) && tries < (h.state === "stopping" ? 12 : 3)) {
+    if (workerName() === name) await Promise.race([renamed, new Promise((r) => { setTimeout(r, 1500); })]);
     port.close();
     release();
-    await new Promise((r) => setTimeout(r, 1500));
     return connectCluster(url, tries + 1);
   }
 
@@ -182,6 +208,10 @@ export async function connectCluster(url: string, tries = 0) {
     sendParts(url: string): PartSink {
       port.postMessage({ type: "parts", url });
       return {
+        build(id, workerURL) {
+          unzstdURL = workerURL;
+          port.postMessage({ type: "build", id });
+        },
         add(n, frame) { port.postMessage({ type: "part", n, frame }, [frame.buffer]); },
         end() { port.postMessage({ type: "partsEnd" }); },
       };
