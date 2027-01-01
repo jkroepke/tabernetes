@@ -792,6 +792,33 @@ request. Paths start at the root of the repository, or are names of files in `k8
     informer or from the last answer (`newest` in `tabpod.go`), and reads the pod only after a conflict. So the resource version
     must go along: a write without one would undo what others wrote. After the last init container the same
     status went out twice, and the containers waited for it.
+- **Waits of Kubernetes that one process does not need** (2027-01-01, ideas of Codex, headless Chromium, cloud,
+  3 rounds, ms; `k8s/patch.go`, `kubectl.go`, `main.go`):
+
+  | | Before | Now |
+  | --- | --- | --- |
+  | `kubectl delete -f` of 60 objects | 10170 | 190 |
+  | `kubectl delete namespace`, empty | 5090 | 600 |
+  | The same with an nginx Deployment | 10150 | 860 |
+  | The same with a pod that needs 3 s to end | 10190 | 4460 |
+  | The same with a pod that ignores SIGTERM (30 s) | 42140 | 32440 |
+  | A Job, from the end of its pod to Complete | 890 | 30 |
+  | `kubectl wait` for 5 pods that are Ready | 530 | 30 |
+  | `kubectl logs -f` right after `kubectl run` | 1060 | 150 |
+
+  - The dynamic client of kubectl had the 5 requests per second of client-go, and `delete` asks once per object.
+  - The namespace controller waits 5 s before it empties a namespace, for the other API servers and etcd members of
+    a cluster. 500 ms are left for requests that are under way: admission asks the storage as soon as a namespace
+    is deleted. 12 deletes while six clients created ConfigMaps without a break left nothing behind.
+    **Do not shorten only this wait**: while pods end, the controller looks again after half of their grace
+    period, and with a shorter first look a pod that needs 3 s to end took 17.2 s instead of 10.2 s. So it
+    also looks after 250 ms, 500 ms, 1 s and so on.
+  - `SyncJobBatchPeriod` of the Job controller is 100 ms for all pod events. Nothing depends on the larger one but the
+    number of syncs of large Jobs, and a tab has 8 pods. The backoff of failed pods stays.
+  - `UntilWithSync` of client-go polled its informer every 100 ms, per object.
+  - `kubectl logs -f` asks a container that still starts every 100 ms and not every second, and prints the error
+    once per second as before. 15 to 20 ms of CPU per second meanwhile, for at most the 20 s of
+    `--pod-running-timeout`. Not done: a message from the kubelet of the tab, which would not help with real nodes.
 
 - **No method is called by its name** (2026-12-25): while one reachable
   function does that, the linker keeps every exported method of every type.

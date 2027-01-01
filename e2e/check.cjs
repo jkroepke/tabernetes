@@ -418,6 +418,24 @@ check("files: dropped on the terminal, download", async () => {
   await ok("kubectl delete cm dropped; rm 'my map.yaml' v.txt; ls");
 });
 
+check("no fixed waits: delete of 60 objects, a namespace with a pod that ends slowly, a Job, logs -f", async () => {
+  const took = async (c, max) => { const t0 = Date.now(), out = await ok(c, 60000), s = (Date.now() - t0) / 1000; assert(s < max, `${c}: ${s.toFixed(1)} s`); return out; };
+  await apply(Array.from({ length: 60 }, (_, i) => `apiVersion: v1\nkind: ConfigMap\nmetadata: {name: many-${i}, labels: {many: "1"}}`).join("\n---\n"));
+  await took("kubectl delete configmap -l many=1", 5); // 10 s with 5 requests per second
+  await ok("kubectl create namespace slow");
+  await ok(`kubectl run -n slow slow --image=busybox -- sh -c 'trap "sleep 3; exit 0" TERM; while :; do sleep 0.1; done'`);
+  await ok("kubectl wait -n slow --for=condition=Ready pod/slow --timeout=60s", 90000);
+  await took("kubectl delete namespace slow", 9); // upstream 10 s, and 17 s with only the first wait shorter
+  await ok("kubectl create job quick --image=busybox -- true");
+  await ok("kubectl wait --for=condition=complete job/quick --timeout=60s", 90000);
+  await ok("kubectl delete job quick");
+  // the error once per second, as upstream, although it asks more often
+  await ok("kubectl run never --image=nope.invalid/never");
+  const { out } = await sh("kubectl logs -f never --pod-running-timeout=3s", 20000), said = out.split("waiting to start").length - 1;
+  await gone("never");
+  assert(said >= 2 && said <= 4, `logs -f said ${said} times why it waits: ${out}`);
+});
+
 check("git clone, and a kustomize base on GitHub", async () => {
   let r = await sh("git clone https://github.com/jkroepke/tabernetes && cd tabernetes && kubectl apply -f examples --dry-run=client", 30000);
   assert(r.code === 0 && r.out.includes("Cloning into 'tabernetes'...\n") && r.out.includes("deployment.apps/metrics-server created (dry run)"), `clone: ${r.out}`);
