@@ -730,6 +730,8 @@ and the frame below has to come first ("Numbers"). What the kernel does differen
   start, and two arrays take 28 ns.
 - **Any CPU may end the machine.** CPU 0 then has to give up its timers and what it waits for, else
   Node.js does not exit (`halt` in `host/kernel.ts`).
+- **With little to do, all tasks run on CPU 0** (2027-01-01), because waking a worker costs more than most of them:
+  "An idle node".
 - **The memory of a node** is all that a Wasm memory can have, 4 GiB; its kernel takes it only when it needs
   it ("RAM on demand"). Its image starts at 128 MiB, behind eight CPUs of 16 MiB: with the same memory
   it has 112 MiB less than the kernel for one CPU, so `Machine` adds them (`modulesOf` in `api/machine.ts`).
@@ -1089,7 +1091,7 @@ for the size of every layer every 10 seconds. With 10 and 60 seconds (`stats_col
 windows (9 of 20 s): one after the other, the same node takes 160 to 240 ms. Not kept (cloud machine):
 
 - `GOGC=400` for the kubelet and containerd: 187 -> 189 ms, and the node is not Ready sooner (200 and 400, 4 rounds).
-- All programs on one CPU: 192 -> 186 ms, noise.
+- All programs on one CPU: 192 -> 186 ms, noise. But see "Waking up the CPUs" below.
 - Timers that may be 4 ms late (`PR_SET_TIMERSLACK`), so that they fire together: 7 % less, but every process
   inherits it, and so the pods.
 
@@ -1103,7 +1105,6 @@ cgroups of all pods every 2 s 10 %, cAdvisor 10 %, the list of all containers ev
 
 - CoreDNS asked for its readiness every 10 instead of 2 s, and without its plugin `health`, which asks itself every
   second: no difference.
-- Timers of the kubelet alone that may be 4 ms late: 0 and 2 % less for the browser (two windows of 40 s), noise.
 - The feature gate `PodAndContainerStatsFromCRI` (2026-12-31), which turns the container discovery of cAdvisor off: 172
   and 177 -> 197 and 163 ms per second, noise, because containerd reads the same files then. And
   `/metrics/cadvisor` loses the series of pods and the pressure, and has CPU time in whole seconds only.
@@ -1113,9 +1114,38 @@ cgroups of all pods every 2 s 10 %, cAdvisor 10 %, the list of all containers ev
 
 To see what runs: `kubectl get --raw "/api/v1/nodes/node-1/proxy/debug/pprof/profile?seconds=50"` for the kubelet (`trace?seconds=10`
 shows every goroutine), and for containerd `[plugins.'io.containerd.server.v1.debug']` with `address = '127.0.0.1:6061'`. The CPU
-time of programs that end at once is in that of their parent only (`cutime` in `/proc/<pid>/stat`). In a browser without a
-GPU, the page takes 35 ms per second to draw the blinking cursor of the terminal, which has nothing to do with the node.
-On the M4 (headless) a cursor that does not blink made no difference.
+time of programs that end at once is in that of their parent only (`cutime` in `/proc/<pid>/stat`).
+
+**Waking up the CPUs** (2027-01-01, v3.4.0). The programs of a node stayed on the CPUs where its start had left them, and
+woke each other there: an idle node woke the workers of its four CPUs 400 times per second. Now the kernel sees that
+all CPUs together have little to do, and gathers the tasks on CPU 0 until there is more (`arch/wasm/kernel/quiet.c` in
+`jkroepke/linux`): 130 times per second. M4: the browser takes 92.7 -> 81.1 ms of CPU per second (lower in 22 of 24 windows), an
+nginx pod on that node is Ready as soon as before, and its start takes 351 -> 319 ms of CPU. All numbers:
+[BENCH.md](BENCH.md#an-idle-node-2027-01-01). What to know:
+
+- **A move must not lose a signal.** A task moves at the end of a system call. If a signal has ended that call and another
+  thread has taken the signal since, only `TIF_SIGPENDING` says that the call has to start again, and `schedule_tail()` cleared it: the
+  program saw errno 512. The check `ended` of `smptest` is for that.
+- **Work after a quiet time must not stay on one CPU.** Two threads that started to compute shared CPU 0 for half a second,
+  until the average of the load knew. So 20 ms with a task that waits end the quiet time at once (`wasm_spread()`, check `apart`).
+- **The tick stopped one wake-up too late**: Linux keeps it for the first sleep after some work, in case that there is more soon.
+  In both kernels it stops at once now if the last sleep was a long one (`arch_cpu_idle_enter`). A pod of the tab gains
+  more: with one CPU, the last millisecond before a timer is a busy loop (`idle` in `host/kernel.ts`), and a program that
+  sleeps for 20 ms in a loop went through the event loop 1266 times per second, now 56 times.
+- **Late timers were not worth it.** With timers of the node's daemons that may be 50 ms late, and so fire together, it woke 50 times
+  per second, but the M4 saw no difference (81.1 and 82.6 ms). And there is always somebody who needs the time: late
+  timeouts of `epoll` made a pod start 130 ms slower (the kubelet looks at its volumes every 100 ms), and with late
+  futexes the kubelet took 20 % more instructions, because the garbage collector of Go ends a race between two threads
+  with a timeout of 100 us, and one of them spins until then.
+- **CPU 1 instead of CPU 0** blocks its thread to sleep, which costs half of what CPU 0 pays in the event loop (23 and 50 us). The M4
+  saw 3 ms per second less, within the noise, and pods were Ready 13 ms later, because CPU 0 has the devices.
+- **The turns of the event loop are not worth it either.** For a timer that is less than 2 ms away, CPU 0 blocks for up to 0.2 ms and
+  then lets the event loop run, 60 times per second. With 8 of these turns the browser took 106.5 -> 105.5 ms per second, noise
+  (cloud, two nodes of each kind, 13 windows of 15 s).
+- What is left is work: of 52 ms per second on CPU 0, 28 are compiled code of the programs (most of it the kubelet, which
+  wakes up 48 times per second), 8 the interpreter, 5 the kernel, and 6 the sleep itself. Pages of code are still compiled for the
+  first time after 15 minutes, one every two seconds.
+- A perf map of V8 has stale names: a new function at the address of an old one may have the name of that one.
 
 **The images come from the store of the page** (2026-12-27, `node/agent/snapshots.go`, `ntab/nodeimages.ts`).
 containerd unpacked every image into its tmpfs, also a layer that the page had for its own pods. Now the

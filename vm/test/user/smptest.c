@@ -869,6 +869,83 @@ static void check_moves(void)
   ms = before;
 }
 
+/* A machine with little to do moves its tasks to one CPU when they are back from a system call (quiet.c in the
+ * kernel). A signal may have ended that call and be gone by then: the call has to start again. */
+static void check_ended(void)
+{
+  int to[2], from[2], failed = 0;
+  cpu_set_t before, both;
+  signed char c = 0;
+  pid_t child;
+
+  if (sysconf(_SC_NPROCESSORS_ONLN) < 2)
+    return;
+  sched_getaffinity(0, sizeof(before), &before);
+  CPU_ZERO(&both);
+  CPU_SET(0, &both);
+  CPU_SET(1, &both);
+  if (pipe(to) || pipe(from))
+    exit(97);
+  child = fork();
+  while (!child) {
+    on_cpu(1);
+    if (write(from[1], "", 1) != 1)
+      _exit(1);
+    c = read(to[0], &c, 1) == 1 ? sched_getcpu() : -1;
+    if (write(from[1], &c, 1) != 1)
+      _exit(1);
+  }
+  on_cpu(0);
+  /* it takes some seconds until the machine has forgotten the work of the checks before */
+  for (end = now() + 5000; seen < 100 && now() < end && !failed;) {
+    failed |= read(from[0], &c, 1) != 1;
+    usleep(seen ? 300 : 10000);
+    sched_setaffinity(child, sizeof(both), &both);
+    kill(child, SIGSTOP);
+    kill(child, SIGCONT);
+    usleep(300);
+    failed |= write(to[1], "", 1) != 1 || read(from[0], &c, 1) != 1 || c < 0;
+    seen += !c;
+  }
+  if (failed)
+    wrong("a call that a signal had ended, after moves", seen, 100);
+  kill(child, SIGKILL);
+  waitpid(child, NULL, 0);
+  close(to[0]), close(to[1]), close(from[0]), close(from[1]);
+  sched_setaffinity(0, sizeof(before), &before);
+}
+
+/* Two threads that get work after a quiet time have a CPU each, although they make system calls */
+static double used[2];
+static void *work_and_call(void *arg)
+{
+  struct timespec t;
+
+  while (!stop)
+    syscall(SYS_getppid);
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+  used[(long)arg] = t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+  return arg;
+}
+static void check_apart(void)
+{
+  int before = ms, percent;
+  double began;
+
+  if (sysconf(_SC_NPROCESSORS_ONLN) < 2)
+    return;
+  usleep(1500000);
+  /* they share one for the first 20 ms */
+  ms = 400;
+  began = now();
+  with_threads(work_and_call, 2, nothing);
+  percent = (used[0] + used[1]) / (now() - began) * 100;
+  if (percent < 150)
+    wrong("percent of a CPU for two threads", percent, 200);
+  seen = percent;
+  ms = before;
+}
+
 /* A CPU runs a long function for the first time while another one writes an instruction of it. What it ran then
  * may be old or new, but from the next time on it is the new one. */
 #define LONG 900
@@ -933,6 +1010,7 @@ static const struct { const char *name; void (*f)(void); } checks[] = {
   { "remap", check_remap }, { "overlap", check_overlap }, { "protect", check_protect }, { "code", check_code }, { "modules", check_modules }, { "first", check_first },
   { "written", check_written }, { "atomics", check_atomics }, { "pairs", check_pairs }, { "order", check_order }, { "clock", check_clock },
   { "signals", check_signals }, { "spaces", check_spaces }, { "moves", check_moves },
+  { "ended", check_ended }, { "apart", check_apart },
 };
 
 int main(int argc, char **argv)
@@ -951,6 +1029,8 @@ int main(int argc, char **argv)
       continue;
     bad = 0;
     version = seen = 0;
+    /* a task that the kernel has lost must not stop the tests for ever */
+    alarm(60);
     checks[i].f();
     if (bad)
       printf("FAIL %s: %s (%d times)\n", checks[i].name, why, (int)bad);
