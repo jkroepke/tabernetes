@@ -25,6 +25,7 @@ export function openTerm(el: HTMLElement | null | undefined, signal: AbortSignal
   // URLs in the output (join, proxy, kubectl) open in a new tab on a click.
   term.loadAddon(new WebLinksAddon());
   term.open(touch?.box ?? el);
+  blink(term, signal);
   touch?.attach(term);
   touchScroll(term, signal);
   fit.fit();
@@ -52,4 +53,28 @@ export function openTerm(el: HTMLElement | null | undefined, signal: AbortSignal
   });
   resized.observe(touch?.box ?? el);
   return { term, resized };
+}
+
+// The DOM renderer of xterm.js lets the cursor blink with a CSS animation. For one that runs, the browser
+// draws 60 or 120 frames per second, although this one changes twice in a second: that is more than the
+// rest of an idle page takes (web/AGENTS.md, "Terminal output"). So it stands still, and a timer moves it on.
+function blink(term: Terminal, signal: AbortSignal) {
+  const element = term.element!, style = document.createElement("style");
+  style.textContent = `.xterm[data-blink] .xterm-cursor-blink { animation-play-state: paused !important; }
+.xterm[data-blink="off"] .xterm-cursor-blink { animation-delay: -0.5s !important; }`;
+  element.append(style);
+  const show = (on: boolean) => {
+    if (element.dataset.blink !== (on ? "on" : "off")) element.dataset.blink = on ? "on" : "off";
+  };
+  show(true);
+  // while somebody types, the cursor stays
+  let moved = 0;
+  term.onCursorMove(() => {
+    moved = performance.now();
+    show(true);
+  });
+  const timer = setInterval(() => {
+    if (!document.hidden) show(element.dataset.blink === "off" || !element.classList.contains("focus") || performance.now() - moved < 400);
+  }, 500);
+  signal.addEventListener("abort", () => clearInterval(timer));
 }

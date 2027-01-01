@@ -166,6 +166,11 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   and got 7, so on Windows the text moved together at the prompt and looked
   like another font. 50,000 colored lines take the DOM renderer 0.57 s
   (headless Chromium), and `tabernetes.js` is 36 KB gzip smaller without the addon.
+  But it lets the cursor blink with a CSS animation, and for one that runs, Chrome
+  draws every frame of the screen, although this one changes twice per second. So it
+  stands still, and a timer moves it on (`blink` in `screen.ts`, 2027-01-01): an idle page
+  whose terminal has the focus updates its styles 6 instead of 60 times per second,
+  and the browser takes 23 instead of 50 ms of CPU per second (Chromium in a window, no GPU).
 - **Phones** (`web/src/touch.ts`, 2026-12-26): a keyboard of Android composes
   whole words, and xterm.js sends a word when it is finished. So the keys
   under the terminal are `keydown` events on the textarea of xterm.js, not
