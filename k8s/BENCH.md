@@ -159,18 +159,19 @@ before the command. "Itself": the control plane warmed up in each visit once it 
 ### Large manifests (2027-01-01)
 
 The four CRDs of the Gateway API (470 KB of YAML, `ratcheting_test_cases/crds/standard-install.yaml` in the tests of
-Kubernetes), 3 s after the prompt. Two builds of each side, 4 alternating rounds with a new browser each, so 8 values
-per side. The JSON strings are read eight bytes at a time ("JSON strings" in [AGENTS.md](AGENTS.md)).
+Kubernetes), 3 s after the prompt. The JSON strings are read eight bytes at a time ("JSON strings" in
+[AGENTS.md](AGENTS.md)). Two builds of each side and a new browser for each run, so 8 values per side in the cloud
+(4 rounds) and 16 on the M4 (Chrome 159, 8 rounds).
 
-| | Before -> after |
-| --- | --- |
-| First `kubectl apply` | 1345 -> 1241 |
-| The same once more | 470 -> 369 |
-| `kubectl get crd -o yaml` | 592 -> 527 |
-| `kubectl get crd -o json` | 73 -> 49 |
-| `kubectl delete` | 1380 -> 1262 |
-| CPU of all processes, all of them together | 6675 -> 6060 |
-| Five times create, get and delete of a small Deployment | 309 -> 314 |
+| | Cloud, before -> after | M4, before -> after |
+| --- | --- | --- |
+| First `kubectl apply` | 1345 -> 1241 | 580 -> 544 |
+| The same once more | 470 -> 369 | 216 -> 176 |
+| `kubectl get crd -o yaml` | 592 -> 527 | 307 -> 278 |
+| `kubectl get crd -o json` | 73 -> 49 | 40 -> 27 |
+| `kubectl delete` | 1380 -> 1262 | 694 -> 625 |
+| Five times create, get and delete of a small Deployment | 309 -> 314 | 98 -> 96 |
+| CPU of all processes, all of them together | 6675 -> 6060 | 3260 -> 3087 |
 
 ## Network through Go
 
