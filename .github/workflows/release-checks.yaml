@@ -116,6 +116,7 @@ jobs:
         browser: [chromium, firefox]
         include:
           - { check: open, browser: chromium }
+          - { check: resume, browser: chromium }
           - { check: kubeapi, browser: chromium }
           - { check: parts, browser: chromium }
           - { check: update, browser: chromium }

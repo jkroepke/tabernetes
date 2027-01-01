@@ -468,7 +468,7 @@ export interface RemoteInvitation {
   readonly url: string;
   /** The QR code of it, the text of an `<svg>` element with a white background. */
   readonly svg: string;
-  /** Resolves to the name of the node once it is Ready. Rejects when the browser was refused. */
+  /** Resolves to the name of the node once it is Ready. Rejects when the browser was refused or removed. */
   readonly ready: Promise<string>;
   /** Drops the link, and the browser if it joined. */
   close(): void;

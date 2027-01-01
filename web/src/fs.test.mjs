@@ -77,3 +77,12 @@ test("a reload keeps a remote file without its content", async () => {
   assert.equal((await call(next, "stat", "/root/r/k8s/a.yaml")).size, 2);
   assert.equal(await cat(next, "/root/r/k8s/a.yaml"), "a\n");
 });
+
+test("a new directory with files in it is saved once", async () => {
+  const puts = [], fs = createFS({ persist: { prefix: "/root", skip: [], save: async (put) => { puts.push(...put.map((r) => r.path)); } } });
+  fs.mkdirSync("/root/a/b/c");
+  fs.writeFileSync("/root/a/b/c/f", "x");
+  fs.writeFileSync("/root/a/g", "x");
+  await new Promise((ok) => { setTimeout(ok, 400); });
+  assert.deepEqual(puts.sort(), ["/root/a", "/root/a/b", "/root/a/b/c", "/root/a/b/c/f", "/root/a/g"]);
+});
