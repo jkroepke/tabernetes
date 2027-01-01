@@ -284,8 +284,8 @@ func apiserverArgs() []string {
 }
 
 func init() {
-	// The Job controller collects what happens to the pods of a Job for a second, twice
-	// at its end: first the Job counts the pod, then it is Complete.
+	// The Job controller collects what happens to the pods of a Job for a second before it
+	// looks, so a Job was Complete up to a second after its last pod.
 	job.SyncJobBatchPeriod = 100 * time.Millisecond
 }
 
