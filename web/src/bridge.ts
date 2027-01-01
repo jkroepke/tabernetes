@@ -224,6 +224,7 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
     return { done, cancel: () => port.postMessage({ t: "bic", run }) };
   };
   const workers = new Set<PodWorker>(); // of the pods of this tab, started for the worker
+  let stopped = false; // no pod may start anymore: its files are deleted meanwhile (poweroff)
   const requests = openRequests();
   const call = (m: string, a: unknown[], extra = {}, transfer: Transferable[] = []) => new Promise<any>((resolve, reject) => {
     calls.set(++seq, { resolve, reject });
@@ -263,7 +264,7 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
         if (d.m === "gpuAdapter") void answer(d.seq, gpuAdapter());
         else void answer(d.seq, Promise.reject(new Error(`unknown call ${d.m}`)));
         break;
-      case "spawn": relay(d.several ? severalWorker(d.url, d.several, isolated, () => takeWorker(d.url)) : takeWorker(d.url), d.p, d.d, workers); break;
+      case "spawn": if (!stopped) relay(d.several ? severalWorker(d.url, d.several, isolated, () => takeWorker(d.url)) : takeWorker(d.url), d.p, d.d, workers); break;
     }
   };
   const method = (m: string) => (...a: any[]) => call(m, a);
@@ -290,6 +291,7 @@ export function tabSession(port: MessagePort, { status, isolated }: { status(tex
     // stop ends the workers of the pods of this tab: the control plane is
     // gone (poweroff, reboot, a crash), and with it their kubelet.
     stop() {
+      stopped = true;
       for (const w of workers) w.terminate();
       workers.clear();
       requests.end();

@@ -14,6 +14,7 @@ import { instantiate, runGo } from "./wasm.ts";
 import { unpackFrame } from "./zstd.ts";
 import { serveTab } from "./bridge.ts";
 import { nodePeer } from "../../ctab/links.ts";
+import { layersFree } from "../../vm/api/layers.ts";
 import { nodeConnected, nodeLost, nodeMoved } from "./nodepods.ts";
 import { sayAllGone } from "./relay.ts";
 import { clusterLock } from "./running.ts";
@@ -34,6 +35,8 @@ interface TabPort extends MessagePort {
   guests?: MessagePort[];
   /** resolves once its pods have written back their volumes */
   stopped?: () => Promise<unknown> | undefined;
+  /** called once the tab has ended its pods (poweroff) */
+  podsEnded?: () => void;
   /** settles once joinTab has its session */
   opening?: Promise<void>;
 }
@@ -250,14 +253,16 @@ function poweroff(id: string, reboot: boolean) {
     down?.();
     rejectReady(new Error("the control plane is going down"));
     const by = tabs.get(id)?.nodes[0] ?? "";
+    const ended = Promise.all([...tabs.values()].map((port) => new Promise<void>((r) => { port.podsEnded = r; })));
     broadcast({ type: "shutdown", reboot, by });
     // The paired docker nodes stop too: the new cluster will not know them.
     const told = wasReady ? sayAllGone() : Promise.resolve();
-    // No more saves from here. The tabs end their pods on the broadcast;
+    // No more saves from here. The tabs end their pods on the broadcast and say so;
     // their Web Locks go a moment later, and with them the layers they
-    // read. A layer still in use gets a mark, the next page load deletes it.
+    // read. A tab that is frozen does not answer: a layer still in use gets a mark, the next
+    // page load deletes it.
     forgotten = true;
-    await Promise.all([told, new Promise((r) => setTimeout(r, 500))]);
+    await Promise.all([told, Promise.race([ended.then(() => layersFree("tabernetes", 500)), new Promise((r) => setTimeout(r, 500))])]);
     await Promise.race([forget(), new Promise((r) => setTimeout(r, 5000))]).catch(() => {});
     // next: the name of the next shared worker (tabs.ts)
     const next = crypto.randomUUID().slice(0, 8);
@@ -576,6 +581,9 @@ self.onconnect = (e) => {
         else ctl.enqueue(new Uint8Array(data.data));
         break;
       }
+      case "podsEnded":
+        port.podsEnded?.();
+        break;
       case "session":
         // the port of the session of the tab (bridge.ts), before joinTab
         port.session = data.port;

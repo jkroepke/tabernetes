@@ -34,13 +34,17 @@ async function main() {
       const end = (async () => { while (!(await reader.read()).done); return "end"; })().catch((e) => e.message);
       // a second call waits for the same new cluster
       const both = Promise.all([cluster.reset(), cluster.reset()]);
-      await new Promise((res) => { setTimeout(res, 300); });
-      const during = await cluster.exec("true").then((x) => `exit code ${x.exitCode}`, (e) => e.message);
+      const run = () => cluster.exec("true").then((x) => `exit code ${x.exitCode}`, (e) => e.message);
+      // at once: the old cluster is gone for a few milliseconds only, then a command waits for the new one
+      const during = await run();
+      await new Promise((res) => { setTimeout(res, 700); });
+      const booting = await run();
       await both;
-      return { end: await end, during, busy: cluster.busy };
+      return { end: await end, during, booting, busy: cluster.busy };
     });
     assert.match(r.end, /the control plane is gone/);
     assert.match(r.during, /the control plane is gone/);
+    assert.equal(r.booting, "exit code 0");
     assert.equal(r.busy, false);
   });
   await check("nothing of the old cluster is left", async () => {

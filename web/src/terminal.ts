@@ -8,6 +8,7 @@ import { unpacker } from "./unpacker.ts";
 import { zstdFrames, instantiate, runGo, stopGo } from "./wasm.ts";
 import { coldParts } from "./coldparts.ts";
 import { vmAPI, prepareWorker, unsupported } from "../../ctab/vm.ts";
+import { layersFree } from "../../vm/api/layers.ts";
 import { gpuAPI } from "./gpu.ts";
 import { openRequests } from "./bridge.ts";
 import { sayAllGone } from "./relay.ts";
@@ -480,7 +481,7 @@ export async function startTerminal(el: HTMLElement | undefined, opts: TerminalO
     joined!.end!();
     opts.closeNodes();
     // The workers of the pods give back their Web Locks a moment later, and with them the layers (cluster.ts).
-    await new Promise((r) => setTimeout(r, 500));
+    await layersFree("tabernetes", 500);
     await forget().catch(() => {});
     bootAgain();
     return 0;

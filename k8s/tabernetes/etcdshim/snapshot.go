@@ -73,6 +73,21 @@ func (s *Server) FirstPut(prefix, with string) <-chan struct{} {
 	return first.done
 }
 
+// Written returns a function that tells the revision of the last write or deletion below
+// one of the prefixes, zero without one since this call. What somebody read after such a
+// question is still right while the answer stays the same.
+func (s *Server) Written(prefixes ...string) func() int64 {
+	s.s.mu.Lock()
+	defer s.s.mu.Unlock()
+	m := &mark{prefixes: prefixes}
+	s.s.marks = append(s.s.marks, m)
+	return func() int64 {
+		s.s.mu.Lock()
+		defer s.s.mu.Unlock()
+		return m.rev
+	}
+}
+
 // Flush saves what has changed since the last snapshot now, not at the end of the
 // Interval. It returns once Save has. Without Save it does nothing.
 func (s *Server) Flush() {
