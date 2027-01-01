@@ -59,6 +59,12 @@ test("instantiate: the memory holds the data segments", async () => {
   }
 });
 
+test("instantiate: the memory stays empty for a hibernated control plane", async () => {
+  const go = { importObject: {} };
+  const { exports } = await instantiate(stream(module, 64), go, null, async () => true);
+  assert.ok(new Uint8Array(exports.mem.buffer).every((b) => !b));
+});
+
 test("splitData: a truncated binary fails", async () => {
   const { code, segments: got } = splitData(stream(module.subarray(0, module.length - 20), 16));
   await assert.rejects(new Response(code).arrayBuffer());
@@ -147,11 +153,12 @@ test("a memory that has the tables does not load them again", async () => {
 
 // ---- the file of pack.mjs ----
 const frame = (b) => zlib.zstdCompressSync(b, { pledgedSrcSize: b.length });
-const file = (first, cold) => {
-  const start = Buffer.concat(first.map(frame)), index = Buffer.alloc(12);
+const file = (first, cold, build = "") => {
+  const start = Buffer.concat(first.map(frame)), index = Buffer.alloc(12 + build.length);
   index.writeUInt32LE(0x184d2a50, 0);
-  index.writeUInt32LE(4, 4);
-  index.writeUInt32LE(12 + start.length, 8);
+  index.writeUInt32LE(4 + build.length, 4);
+  index.writeUInt32LE(index.length + start.length, 8);
+  index.write(build, 12);
   return Buffer.concat([index, start, ...cold.map(frame)]);
 };
 const zst = file([text("one"), text("two")], [text("part 0"), text("part 1"), text("part 2")]);
@@ -164,6 +171,13 @@ test("zstdFrames: the frames, and where the first binary ends", async () => {
     assert.deepEqual(at, [12 + frame(text("one")).length + frame(text("two")).length]);
   }
   await assert.rejects(async () => { for await (const f of zstdFrames(stream(zst.subarray(0, zst.length - 1), 64))) void f; }, /truncated/);
+});
+
+test("zstdFrames: the build of the binary comes before its first frame", async () => {
+  for (const build of ["", "3baf1ba87219e1c0"]) {
+    let got = null;
+    for await (const { last } of zstdFrames(stream(file([text("one")], [], build), 5), 0, (_, id) => { got = id; })) assert.ok(last && got === build);
+  }
 });
 
 test("coldParts: from the tab, and from the file when the tab is gone", async (t) => {

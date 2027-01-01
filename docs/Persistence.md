@@ -70,21 +70,22 @@ sequenceDiagram
   W->>W: copy memory, globals, fs, Go values (one task, ~0.25 s pause)
   W->>DB: gzipped image (key "hibernated")
   N->>DB: read and delete the image
-  N->>N: compile the binary as always
+  N->>N: compile the binary as always, and unpack the image in workers meanwhile
   N->>N: resume the image instead of booting kube-apiserver
 ```
 
 Go is paused between two JavaScript tasks, so a copy taken in a task of its
 own is consistent. The next visit compiles the binary as always, but resumes
-the image instead of booting kube-apiserver: the prompt comes after ~3.4 s
-instead of ~9 s.
+the image instead of booting kube-apiserver: the prompt comes after about 1 s
+instead of 2 s.
 
 Callbacks of `js.FuncOf` are made again by their Go ID, objects that Go built
 are rebuilt from their parts, and objects of the closed tabs (MessagePorts,
 data channels) become stand-ins that are closed at once, so the goroutines
 that used them end.
 
-The image runs only in the build that wrote it. After an update of the page, the next
+The image runs only in the build that wrote it. The first bytes of the binary say which build it is, so
+an image of another one is not unpacked. After an update of the page, the next
 visit boots from the snapshot of the etcd shim instead, so the worker saves that one, too,
 right before the image.
 

@@ -1089,7 +1089,7 @@ async function fetchBinary(term: Terminal, opts: TerminalOptions, parts: PartSin
     parts.end(); // only the .zst file has them
     return { stream: path.endsWith(".gz") ? counted.pipeThrough(new DecompressionStream("gzip")) : counted, cached };
   }
-  const frames = zstdFrames(counted, size, (n) => { total = n; known = true; });
+  const frames = zstdFrames(counted, size, (n, build) => { total = n; known = true; parts.build?.(build, opts.workerURL); });
   async function* first() {
     for (;;) {
       const { value, done } = await frames.next();

@@ -16,8 +16,8 @@ type Stream = ReadableStream<Bytes>;
 
 // zstdFrames yields each zstd frame of the stream once all of it is there.
 // last: it is the last one of the first binary. onIndex gets the length of the
-// file up to there, before the first frame.
-export async function* zstdFrames(stream: Stream, size?: number, onIndex?: (end: number) => void) {
+// file up to there and the build of the binary, before the first frame.
+export async function* zstdFrames(stream: Stream, size?: number, onIndex?: (end: number, build: string) => void) {
   let buf = new Uint8Array(size || 32 << 20), len = 0, start = 0, index = 0;
   const r = stream.getReader();
   for (;;) {
@@ -34,7 +34,7 @@ export async function* zstdFrames(stream: Stream, size?: number, onIndex?: (end:
     for (let end; (end = frameEnd(buf.subarray(start, len))); start += end) {
       if (skippable(buf[start])) {
         index = new DataView(buf.buffer, start + 8).getUint32(0, true);
-        onIndex?.(index);
+        onIndex?.(index, new TextDecoder().decode(buf.subarray(start + 12, start + end)));
       } else yield { frame: buf.slice(start, start + end), last: start + end === index };
     }
     if (done) {
@@ -70,22 +70,26 @@ function frameEnd(b: Uint8Array) {
 // instantiate compiles while the bytes still arrive. go is the Go of
 // wasm_exec.js that will run the instance; a binary with a snapshot of the
 // heap after init (k8s/snapshot.mjs) puts its description on go.snapshot.
-// parts are the ones of coldparts.ts.
-export async function instantiate(stream: Stream, go: Go, parts?: PartSource | null) {
-  // The data segments (the heap of the snapshot, ~140 MB) do not go through
+// parts are the ones of coldparts.ts. resumes tells whether a hibernated
+// control plane goes on in the instance (hibernate.ts): it brings all of the
+// memory, which stays empty here then.
+export async function instantiate(stream: Stream, go: Go, parts?: PartSource | null, resumes?: () => Promise<boolean>) {
+  // The data segments (the heap of the snapshot, ~60 MB) do not go through
   // the compiler: they are copied into the memory of the instance.
   const { code, segments } = splitData(stream);
   const result = await compile(code, go.importObject);
-  const mem = new Uint8Array((result.instance.exports as GoExports).mem.buffer);
-  for (const { offset, parts } of await segments) {
-    let at = offset;
-    for (const p of parts) {
-      mem.set(p, at);
-      at += p.length;
-    }
-  }
   const [sec] = WebAssembly.Module.customSections(result.module, "tabernetes.snapshot");
   if (sec) go.snapshot = JSON.parse(new TextDecoder().decode(sec));
+  if (!await resumes?.()) {
+    const mem = new Uint8Array((result.instance.exports as GoExports).mem.buffer);
+    for (const { offset, parts } of await segments) {
+      let at = offset;
+      for (const p of parts) {
+        mem.set(p, at);
+        at += p.length;
+      }
+    }
+  }
   // The cluster that a first visit starts from (k8s/tabernetes/seed.go).
   const [seed] = WebAssembly.Module.customSections(result.module, "tabernetes.seed");
   if (seed) globalThis.tabernetesSeed = new Uint8Array(seed);

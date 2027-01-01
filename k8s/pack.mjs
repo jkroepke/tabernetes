@@ -7,7 +7,8 @@
 // (0.6 % larger than one frame): the page unpacks each frame in a worker as
 // soon as it is downloaded, several in parallel. Each of the others is one
 // frame. The file starts with a frame that zstd skips. It says where the
-// others start.
+// others start, and the build of the binary (k8s/snapshot.mjs): the page knows it
+// before it has compiled the binary.
 import fs from "node:fs";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
@@ -23,10 +24,13 @@ const wasm = fs.readFileSync(firstPath), start = [];
 for (let i = 0; i < wasm.length; i += FRAME) start.push(frame(wasm.subarray(i, i + FRAME)));
 const parts = fs.readdirSync(coldDir).map((_, i) => frame(fs.readFileSync(`${coldDir}/${i}.wasm`)));
 const first = Buffer.concat(await Promise.all(start)), cold = await Promise.all(parts);
-const index = Buffer.alloc(12);
+const [meta] = WebAssembly.Module.customSections(await WebAssembly.compile(wasm), "tabernetes.snapshot");
+const build = Buffer.from(meta ? JSON.parse(Buffer.from(meta).toString()).build : "");
+const index = Buffer.alloc(12 + build.length);
 index.writeUInt32LE(0x184d2a50, 0); // the magic number of a skippable frame
-index.writeUInt32LE(4, 4); // its length
+index.writeUInt32LE(index.length - 8, 4); // its length
 index.writeUInt32LE(index.length + first.length, 8);
+build.copy(index, 12);
 fs.writeFileSync(outPath, Buffer.concat([index, first, ...cold]));
 const mb = (n) => (n / 1e6).toFixed(2);
 console.log(`pack: ${mb(first.length)} MB to start with, ${mb(cold.reduce((n, b) => n + b.length, 0))} MB in ${cold.length} parts for later (${cold.map((b) => mb(b.length)).join(", ")})`);

@@ -7,7 +7,7 @@
 // (k8s/tabernetes/session.go, bridge.ts): a tab runs no Go itself.
 import "./wasm_exec.js";
 import { installFS } from "./fs.ts";
-import { capture, pack, resume, trackFuncs, unpack, type Image } from "./hibernate.ts";
+import { capture, CHUNK, pack, resume, trackFuncs, unpack, type Image } from "./hibernate.ts";
 import { clusterState, dropHibernated, forget, loadHome, saveHibernated, saveHome, takeHibernated } from "./state.ts";
 import { coldParts } from "./coldparts.ts";
 import { instantiate, runGo } from "./wasm.ts";
@@ -99,8 +99,9 @@ const logs: string[] = [];
 const crash: string[] = [];
 let crashing = false;
 // The files of /root from the last visit (state.ts): the shells of all tabs
-// share them.
-const home = loadHome().catch(() => []);
+// share them. A hibernated control plane brings its own.
+let reading: ReturnType<typeof loadHome> | undefined;
+const home = () => reading ??= loadHome();
 let fsys: MemoryFS = null!; // the in-memory file system of Go (fs.ts)
 const output = (fd: number, s: string) => {
   if (crashing || /^(panic:|fatal error:)/m.test(s)) {
@@ -119,14 +120,40 @@ const output = (fd: number, s: string) => {
 const saved = clusterState();
 globalThis.tabernetesState = saved;
 // The control plane of the last visit, hibernated when its last tab closed
-// (hibernate.ts). It unpacks while the tab sends the binary.
-const hibernated = takeHibernated().then(async (image) => {
-  if (image) (image as unknown as Image).data = await unpack(image.data);
-  return image as unknown as Image | null;
+// (hibernate.ts). It runs only in the binary it was taken from. The tab knows the build
+// of the binary as soon as the download begins, and unpacks the image while it sends the binary.
+type Resumable = Image<Uint8Array<ArrayBuffer>[]>;
+let resolveBuild!: (id: string | undefined) => void;
+const build = new Promise<string | undefined>((r) => { resolveBuild = r; }); // undefined: the tab did not say it
+const taken = takeHibernated();
+void taken.then((image) => { if (!image) void home(); });
+const hibernated = Promise.all([taken, build]).then(async ([image, id]): Promise<Resumable | null> => {
+  if (!image?.build || (id && image.build !== id)) return null;
+  const blobs = Array.isArray(image.data) ? image.data : [image.data];
+  const data = await (id === undefined ? Promise.all(blobs.map(unpack)) : unpackInTab(blobs));
+  if (data.reduce((n, b) => n + b.length, 0) !== image.chunks.length * CHUNK) throw new Error("its memory is not complete");
+  return { ...image, data };
 }).catch((e) => {
   console.warn("tabernetes: the hibernated control plane:", e);
   return null;
 });
+// The tab has workers for it. What it does not unpack, because it closes for example, is
+// unpacked here. That keeps this thread busy for ~0.4 s.
+const pieces: { blob: Blob; resolve(b: Promise<Uint8Array<ArrayBuffer>> | Uint8Array<ArrayBuffer>): void }[] = [];
+function unpackInTab(blobs: Blob[]) {
+  const tab = tabs.get(binary!);
+  if (!tab) return Promise.all(blobs.map(unpack));
+  const all = blobs.map((blob, n) => new Promise<Uint8Array<ArrayBuffer>>((resolve) => { pieces[n] = { blob, resolve }; }));
+  tab.postMessage({ type: "unpack", blobs });
+  return Promise.all(all);
+}
+function unpacked(n: number, out?: Uint8Array<ArrayBuffer> | null) {
+  const p = pieces[n];
+  if (!p) return;
+  delete pieces[n];
+  // an unzstd.js of v3.3.0 from the cache of the browser makes nothing of a Blob, without an error
+  p.resolve(out?.length ? out : unpack(p.blob));
+}
 let resumed = false; // this control plane was hibernated, it did not boot
 // hibernation counts the hibernations that started: a tab that joins, or
 // forget, makes a running one void. imaged: this worker saved an image.
@@ -141,26 +168,32 @@ function voidHibernation() {
 async function boot(stream: ReadableStream<Uint8Array<ArrayBuffer>>) {
   state = "booting";
   try {
-    fsys = installFS(output, { records: await home, save: saveHome });
+    fsys = installFS(output, { records: [], save: saveHome });
     go = new globalThis.Go();
     go.env = { HOME: "/root", USER: "root", PATH: "/usr/bin" };
     trackFuncs(go);
     // The tab sends the binary unpacked: a shared worker cannot start
     // workers, so it would unpack the zstd frames one after the other.
-    const instance = await instantiate(stream, go, parts);
+    let image: Resumable | null = null;
+    const instance = await instantiate(stream, go, parts, async () => {
+      image = await hibernated;
+      if (image && image.build !== go.snapshot?.build) image = null;
+      return !!image;
+    });
     globalThis.tabernetesMemory = (instance.exports as GoExports).mem;
     // "uname -r" reads the release (TABERNETES_VERSION of the build).
     globalThis.tabernetesVersion = typeof TABERNETES_VERSION === "string" ? TABERNETES_VERSION : "dev";
     started = true;
-    // A hibernated control plane runs only in the binary it was taken from.
-    const image = await hibernated;
     let running;
-    if (image?.build && image.build === go.snapshot?.build) {
-      globalThis.tabernetesStatus(`resuming the control plane of your last visit (hibernated ${ago(image.at)})`);
+    if (image) {
+      globalThis.tabernetesStatus(`resuming the control plane of your last visit (hibernated ${ago((image as Resumable).at)})`);
       resumed = true;
       delete globalThis.tabernetesSeed; // only a new cluster needs it
       running = resume(go, instance, image, fsys);
-    } else running = runGo(go, instance);
+    } else {
+      fsys.restore(await home());
+      running = runGo(go, instance);
+    }
     running.then(() => exited(""), (e: any) => exited(e?.message ?? String(e)));
     await globalThis.tabernetes.ready;
     if (state !== "booting") return; // it exited meanwhile
@@ -217,7 +250,7 @@ async function hibernate() {
     imaged = true;
     await saveHibernated(image);
     if (gen !== hibernation) await dropHibernated();
-    else console.info(`tabernetes: hibernated in ${Math.round(performance.now() - t0)} ms (Go paused for ${Math.round(image.ms)} ms), ${(image.data.size / 2 ** 20).toFixed(1)} MiB; tab objects left behind:`, image.dead);
+    else console.info(`tabernetes: hibernated in ${Math.round(performance.now() - t0)} ms (Go paused for ${Math.round(image.ms)} ms), ${(image.data.reduce((n: number, b: Blob) => n + b.size, 0) / 2 ** 20).toFixed(1)} MiB; tab objects left behind:`, image.dead);
   } catch (e) {
     console.warn("tabernetes: hibernating:", e);
   }
@@ -543,6 +576,7 @@ self.onconnect = (e) => {
           leave(id, port.joined);
           if (!tabs.size && state === "ready") left.size ? unusedSoon() : void hibernate();
           if (id !== binary) return;
+          pieces.forEach((_, n) => unpacked(n));
           parts?.end();
           if (!feed && state !== "new") return;
           // It was to hand over the binary and did not get to the end of it:
@@ -572,10 +606,14 @@ self.onconnect = (e) => {
         else if (data.type === "part") parts!.add(data.n, data.frame);
         else parts!.end();
         break;
+      case "build":
+        if (id === binary) resolveBuild(data.id);
+        break;
+      case "unpacked": unpacked(data.n, data.out); break;
       case "chunk": {
         if (id !== binary || !feed) break;
         const ctl = feed;
-        if (data.done || data.error) feed = null;
+        if (data.done || data.error) { feed = null; resolveBuild(undefined); }
         if (data.error) ctl.error(new Error(data.error));
         else if (data.done) ctl.close();
         else ctl.enqueue(new Uint8Array(data.data));
