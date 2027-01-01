@@ -1,3 +1,11 @@
+## v3.4.1 (2027-01-01)
+
+### Bug Fixes
+
+* an idle node of join --here takes 12 % less CPU (#324)
+* the cursor of the terminal does not blink, so an idle page draws nothing (#323)
+* a blinking cursor does not draw the page 60 times per second (#320)
+
 ## v3.4.0 (2027-01-01)
 
 ### Features
