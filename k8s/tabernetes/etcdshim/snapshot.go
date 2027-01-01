@@ -62,6 +62,17 @@ func Start(l net.Listener, o Options) (*Server, error) {
 	return newServer(l, s), nil
 }
 
+// FirstPut returns a channel that is closed at the next write of a key with the
+// prefix. What a snapshot restored is no write. A watch would tell the same, but
+// costs a client and wakes up at every write. One caller per prefix.
+func (s *Server) FirstPut(prefix string) <-chan struct{} {
+	s.s.mu.Lock()
+	defer s.s.mu.Unlock()
+	first := make(chan struct{})
+	s.s.firsts[prefix] = first
+	return first
+}
+
 // Flush saves what has changed since the last snapshot now, not at the end of the
 // Interval. It returns once Save has. Without Save it does nothing.
 func (s *Server) Flush() {
