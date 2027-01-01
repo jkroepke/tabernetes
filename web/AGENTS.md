@@ -166,15 +166,11 @@ browser and nothing else: tests, build scripts, `vm/host/run.mjs` (a kernel in N
   and got 7, so on Windows the text moved together at the prompt and looked
   like another font. 50,000 colored lines take the DOM renderer 0.57 s
   (headless Chromium), and `tabernetes.js` is 36 KB gzip smaller without the addon.
-  But it lets the cursor blink with a CSS animation, and for one that runs, Chrome
-  draws every frame of the screen, although this one changes twice per second. So it
-  stands still, and a timer moves it on (`blink` in `screen.ts`, 2027-01-01): an idle page
-  whose terminal has the focus takes 42 instead of 79 ms of CPU per second (M4, Chrome in a visible
-  window, median). Without the focus it is 17, because each change of the cursor draws the window.
-  So it stops to blink when nothing has happened for 10 s, as in the programs of GTK, and then the page
-  draws nothing: 33.5 -> 14.3 ms with the focus, 10 without it (M4, headless). The text field that
-  xterm.js hides behind the terminal has a cursor of its own. Its blinking drew nothing, but made two
-  more frames per second (`caret-animation`).
+  **The cursor does not blink** (Joe, 2027-01-01), so an idle page draws nothing. The DOM renderer
+  lets it blink with a CSS animation, and for one that runs, Chrome draws every frame of the screen:
+  an idle page whose terminal has the focus took 79 ms of CPU per second (M4, visible window, median),
+  42 with a timer that moved the animation on twice per second, and 17 without the focus. The text field
+  that xterm.js hides behind the terminal has a cursor of its own: `caret-animation` in `screen.ts`.
 - **Phones** (`web/src/touch.ts`, 2026-12-26): a keyboard of Android composes
   whole words, and xterm.js sends a word when it is finished. So the keys
   under the terminal are `keydown` events on the textarea of xterm.js, not
